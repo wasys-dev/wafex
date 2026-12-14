@@ -4951,6 +4951,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     AllDirtyRegisters.AF = AllDirtyRegisters.AF || DirtyRegisters.AF;
   }
   DirtyRegisters = AllDirtyRegisters;
+  fextl::vector<bool> RawBackedgeTargets = NeedsLoopBudgetCheck;
   const bool AnyRawInteriorBackedge =
     std::any_of(NeedsLoopBudgetCheck.begin() + 1, NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
   if (EntryPointTargets.size() <= 4) {
@@ -5660,6 +5661,41 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     UseBlockLabels && !LoopStartsAtEntry && GuestEntries.size() > 1 && NeedsLoopBudgetCheck[0] && !HasInteriorBackedge;
   const bool UseDispatchTable = UseBlockLabels && !LoopStartsAtEntry && !SingleLoopHeaderMultiEntry;
   const bool UseBlock0FastDispatch = UseDispatchTable && NeedsLoopBudgetCheck[0];
+  fextl::vector<bool> DispatchableBlock = RawBackedgeTargets;
+  DispatchableBlock[EntryBlockIndex] = true;
+  for (const auto& Target : EntryPointTargets) {
+    DispatchableBlock[Target.BlockIndex] = true;
+  }
+  for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+    for (const auto& Target : BlockReturnTargets[Bi]) {
+      DispatchableBlock[Target.BlockIndex] = true;
+    }
+  }
+  if (HasDecodedSyscall) {
+    std::fill(DispatchableBlock.begin(), DispatchableBlock.end(), true);
+  }
+  fextl::vector<uint32_t> NonZeroDispatchTargets;
+  fextl::vector<uint32_t> AllDispatchTargets;
+  size_t DeadDispatchEntries = 0;
+  for (uint32_t I = 0; I < Blocks.size(); ++I) {
+    if (!DispatchableBlock[I]) {
+      ++DeadDispatchEntries;
+    }
+  }
+  for (uint32_t Pass = 0; Pass < 2; ++Pass) {
+    const bool WantBackedge = (Pass == 0);
+    for (uint32_t I = 0; I < Blocks.size(); ++I) {
+      if (!DispatchableBlock[I] || RawBackedgeTargets[I] != WantBackedge) {
+        continue;
+      }
+      AllDispatchTargets.push_back(I);
+      if (I != 0) {
+        NonZeroDispatchTargets.push_back(I);
+      }
+    }
+  }
+  const bool UseDirectSmallDispatch = !HasDecodedSyscall;
+  const bool PruneLargeDispatchTable = !HasDecodedSyscall && DeadDispatchEntries >= 16;
   if (GuestEntries.size() == 1) {
     Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
     Function.LocalSet(WasmActiveGuestRIPLocal);
@@ -5814,57 +5850,103 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   } else if (SingleLoopHeaderMultiEntry) {
     Function.Block(); // $Trap
-    fextl::vector<uint32_t> Depths;
-    Depths.reserve(Blocks.size() - 1);
     for (size_t I = 1; I < Blocks.size(); ++I) {
       Function.Block();
-      Depths.push_back(static_cast<uint32_t>(I));
     }
     Function.LocalGet(WasmBlockIndexLocal);
     Function.I32WrapI64();
     Function.If();
-      Function.LocalGet(WasmBlockIndexLocal);
-      Function.I32WrapI64();
-      Function.I64Const(0);
-      Function.LocalSet(WasmBlockIndexLocal);
-      Function.I32Const(1);
-      Function.I32Sub();
-      Require(Function.BrTable(std::span<const uint32_t>{Depths}, static_cast<uint32_t>(Blocks.size())),
-              "Wasm64 could not encode the single-header multi-entry dispatch table");
+      if (UseDirectSmallDispatch && NonZeroDispatchTargets.size() <= 2) {
+        Function.LocalGet(WasmBlockIndexLocal);
+        Function.LocalSet(WasmScratchLocal0);
+        Function.I64Const(0);
+        Function.LocalSet(WasmBlockIndexLocal);
+        for (uint32_t T : NonZeroDispatchTargets) {
+          Function.LocalGet(WasmScratchLocal0);
+          Function.I64Const(static_cast<int64_t>(T));
+          Function.I64Eq();
+          Require(Function.BrIf(T), "Wasm64 direct single-header multi-entry dispatch");
+        }
+        Require(Function.Br(static_cast<uint32_t>(Blocks.size())), "Wasm64 single-header dispatch trap");
+      } else {
+        fextl::vector<uint32_t> Depths;
+        Depths.reserve(Blocks.size() - 1);
+        for (size_t I = 1; I < Blocks.size(); ++I) {
+          Depths.push_back((!PruneLargeDispatchTable || DispatchableBlock[I])
+                             ? static_cast<uint32_t>(I)
+                             : static_cast<uint32_t>(Blocks.size()));
+        }
+        Function.LocalGet(WasmBlockIndexLocal);
+        Function.I32WrapI64();
+        Function.I64Const(0);
+        Function.LocalSet(WasmBlockIndexLocal);
+        Function.I32Const(1);
+        Function.I32Sub();
+        Require(Function.BrTable(std::span<const uint32_t>{Depths}, static_cast<uint32_t>(Blocks.size())),
+                "Wasm64 could not encode the single-header multi-entry dispatch table");
+      }
     Function.End();
   } else if (UseDispatchTable) {
     if (UseBlock0FastDispatch) {
       Function.Block(); // $Trap
-      fextl::vector<uint32_t> Depths;
-      Depths.reserve(Blocks.size() - 1);
       for (size_t I = 1; I < Blocks.size(); ++I) {
         Function.Block();
-        Depths.push_back(static_cast<uint32_t>(I));
       }
       Function.LocalGet(WasmBlockIndexLocal);
       Function.I32WrapI64();
       Function.If();
-        Function.LocalGet(WasmBlockIndexLocal);
-        Function.I32WrapI64();
-        Function.I32Const(1);
-        Function.I32Sub();
-        Require(Function.BrTable(std::span<const uint32_t>{Depths}, static_cast<uint32_t>(Blocks.size())),
-                "Wasm64 could not encode the block-0 fast dispatch table");
+        if (UseDirectSmallDispatch && NonZeroDispatchTargets.size() <= 2) {
+          for (uint32_t T : NonZeroDispatchTargets) {
+            Function.LocalGet(WasmBlockIndexLocal);
+            Function.I64Const(static_cast<int64_t>(T));
+            Function.I64Eq();
+            Require(Function.BrIf(T), "Wasm64 direct block-0 fast dispatch");
+          }
+          Require(Function.Br(static_cast<uint32_t>(Blocks.size())), "Wasm64 block-0 fast dispatch trap");
+        } else {
+          fextl::vector<uint32_t> Depths;
+          Depths.reserve(Blocks.size() - 1);
+          for (size_t I = 1; I < Blocks.size(); ++I) {
+            Depths.push_back((!PruneLargeDispatchTable || DispatchableBlock[I])
+                               ? static_cast<uint32_t>(I)
+                               : static_cast<uint32_t>(Blocks.size()));
+          }
+          Function.LocalGet(WasmBlockIndexLocal);
+          Function.I32WrapI64();
+          Function.I32Const(1);
+          Function.I32Sub();
+          Require(Function.BrTable(std::span<const uint32_t>{Depths}, static_cast<uint32_t>(Blocks.size())),
+                  "Wasm64 could not encode the block-0 fast dispatch table");
+        }
       Function.End();
     } else {
       // Each table target exits to the corresponding IR body. Only the
       // default reaches the trap.
       Function.Block();
-      fextl::vector<uint32_t> Depths;
-      Depths.reserve(Blocks.size());
       for (uint32_t Depth = 0; Depth < Blocks.size(); ++Depth) {
         Function.Block();
-        Depths.push_back(Depth);
       }
-      Function.LocalGet(WasmBlockIndexLocal);
-      Function.I32WrapI64();
-      Require(Function.BrTable(std::span<const uint32_t>{Depths}, static_cast<uint32_t>(Depths.size())),
-              "Wasm64 could not encode the IR dispatch table");
+      if (UseDirectSmallDispatch && AllDispatchTargets.size() <= 2) {
+        for (uint32_t T : AllDispatchTargets) {
+          Function.LocalGet(WasmBlockIndexLocal);
+          Function.I64Const(static_cast<int64_t>(T));
+          Function.I64Eq();
+          Require(Function.BrIf(T), "Wasm64 direct IR dispatch");
+        }
+        Require(Function.Br(static_cast<uint32_t>(Blocks.size())), "Wasm64 IR dispatch trap");
+      } else {
+        fextl::vector<uint32_t> Depths;
+        Depths.reserve(Blocks.size());
+        for (uint32_t Depth = 0; Depth < Blocks.size(); ++Depth) {
+          Depths.push_back((!PruneLargeDispatchTable || DispatchableBlock[Depth])
+                             ? Depth
+                             : static_cast<uint32_t>(Blocks.size()));
+        }
+        Function.LocalGet(WasmBlockIndexLocal);
+        Function.I32WrapI64();
+        Require(Function.BrTable(std::span<const uint32_t>{Depths}, static_cast<uint32_t>(Blocks.size())),
+                "Wasm64 could not encode the IR dispatch table");
+      }
     }
   }
 
