@@ -718,6 +718,69 @@ bool HasRegionOverlap(const RegionMap& Regions, uint64_t Base, uint64_t End) noe
   return It != Regions.end() && Overlaps(It->first, It->second, Base, End);
 }
 
+template<typename RegionMap>
+auto FirstOverlappingRegion(RegionMap& Regions, uint64_t Base, uint64_t End) noexcept {
+  auto It = Regions.upper_bound(Base);
+  if (It != Regions.begin()) {
+    auto Prev = std::prev(It);
+    if (Prev->second.End > Base) {
+      It = Prev;
+    }
+  }
+  if (It != Regions.end() && It->first < End && Overlaps(It->first, It->second, Base, End)) {
+    return It;
+  }
+  return Regions.end();
+}
+
+template<typename RegionMap, typename RegionT>
+void MergeRegionsAround(RegionMap& Regions, uint64_t Base, uint64_t End) noexcept {
+  auto It = Regions.upper_bound(Base);
+  if (It != Regions.begin()) {
+    auto Prev = std::prev(It);
+    if (Prev->second.End >= Base) {
+      It = Prev;
+    }
+  }
+  if (It != Regions.begin()) {
+    --It;
+  }
+  while (It != Regions.end() && It->first <= End) {
+    auto Next = std::next(It);
+    if (Next == Regions.end()) {
+      break;
+    }
+    if (CanMergeAdjacentRegions(It->first, It->second, Next->first, Next->second)) {
+      It->second.End = Next->second.End;
+      Regions.erase(Next);
+    } else {
+      ++It;
+    }
+  }
+  (void)sizeof(RegionT);
+}
+
+template<typename RegionMap, typename RegionT>
+void TrimRightEdge(const RegionT& Existing, uint64_t RegionStart, uint64_t End, RegionMap& Regions) {
+  if (Existing.End <= End) {
+    return;
+  }
+  RegionT Right = Existing;
+  if (!Right.BusError && !Right.LazyUnbacked) {
+    Right.HostBase += End - RegionStart;
+  }
+  if (Right.FileSource) {
+    Right.FileOffset += End - RegionStart;
+  }
+  if (Right.PrivateFileState) {
+    Right.PrivateFileImageOffset += End - RegionStart;
+  }
+  if (Right.SharedAnonymousSource) {
+    Right.SharedAnonymousOffset += End - RegionStart;
+  }
+  Regions.emplace(End, std::move(Right));
+}
+
 int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint64_t HostBase, uint32_t Protection,
                                        uint32_t MaximumProtection, bool Replace, const std::shared_ptr<void>& BackingOwner, bool BusError,
                                        bool Shared, const std::shared_ptr<const WasmGuestFileSource>& FileSource, uint64_t FileOffset,
@@ -797,77 +860,44 @@ int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t 
   }
 
   std::map<uint64_t, Region> Updated;
-  for (const auto& [RegionStart, Existing] : State.Regions) {
-    if (!Overlaps(RegionStart, Existing, Base, End)) {
-      Updated.emplace(RegionStart, Existing);
-      continue;
-    }
-
+  auto It = FirstOverlappingRegion(State.Regions, Base, End);
+  while (It != State.Regions.end() && It->first < End) {
+    const uint64_t RegionStart = It->first;
+    Region Existing = std::move(It->second);
     if (RegionStart < Base) {
       Region Left = Existing;
       Left.End = Base;
-      Updated.emplace(RegionStart, Left);
+      It->second = std::move(Left);
+      ++It;
+    } else {
+      It = State.Regions.erase(It);
     }
-    if (Existing.End > End) {
-      Region Right = Existing;
-      if (!Right.BusError && !Right.LazyUnbacked) {
-        Right.HostBase += End - RegionStart;
-      }
-      if (Right.FileSource) {
-        Right.FileOffset += End - RegionStart;
-      }
-      if (Right.PrivateFileState) {
-        Right.PrivateFileImageOffset += End - RegionStart;
-      }
-      if (Right.SharedAnonymousSource) {
-        Right.SharedAnonymousOffset += End - RegionStart;
-      }
-      Updated.emplace(End, Right);
-    }
+    TrimRightEdge<decltype(State.Regions), Region>(Existing, RegionStart, End, State.Regions);
   }
 
-  Updated.emplace(Base, Region {End, HostBase, static_cast<uint8_t>(Protection), BackingOwner, BusError, MaximumProtection, Shared,
-                                FileSource, FileOffset, PrivateFileState, PrivateFileImageOffset, SharedFileChunk, GrowDown,
-                                SharedAnonymousSource, SharedAnonymousOffset, WipeOnFork, DontFork, AuxiliaryReadBacking,
-                                LazyUnbacked});
-  State.Regions.swap(Updated);
-  MergeAdjacent(State);
+  State.Regions.emplace(Base, Region {End, HostBase, static_cast<uint8_t>(Protection), BackingOwner, BusError, MaximumProtection, Shared,
+                                      FileSource, FileOffset, PrivateFileState, PrivateFileImageOffset, SharedFileChunk, GrowDown,
+                                      SharedAnonymousSource, SharedAnonymousOffset, WipeOnFork, DontFork, AuxiliaryReadBacking,
+                                      LazyUnbacked});
+  MergeRegionsAround<decltype(State.Regions), Region>(State.Regions, Base, End);
   return 0;
 }
 
 int WasmGuestAddressSpace::UnmapSnapshot(Snapshot& State, uint64_t Base, uint64_t End) {
-  std::map<uint64_t, Region> Updated;
-  for (const auto& [RegionStart, Existing] : State.Regions) {
-    if (!Overlaps(RegionStart, Existing, Base, End)) {
-      Updated.emplace(RegionStart, Existing);
-      continue;
-    }
-
+  auto It = FirstOverlappingRegion(State.Regions, Base, End);
+  while (It != State.Regions.end() && It->first < End) {
+    const uint64_t RegionStart = It->first;
+    Region Existing = std::move(It->second);
     if (RegionStart < Base) {
       Region Left = Existing;
       Left.End = Base;
-      Updated.emplace(RegionStart, Left);
+      It->second = std::move(Left);
+      ++It;
+    } else {
+      It = State.Regions.erase(It);
     }
-    if (Existing.End > End) {
-      Region Right = Existing;
-      if (!Right.BusError && !Right.LazyUnbacked) {
-        Right.HostBase += End - RegionStart;
-      }
-      if (Right.FileSource) {
-        Right.FileOffset += End - RegionStart;
-      }
-      if (Right.PrivateFileState) {
-        Right.PrivateFileImageOffset += End - RegionStart;
-      }
-      if (Right.SharedAnonymousSource) {
-        Right.SharedAnonymousOffset += End - RegionStart;
-      }
-      Updated.emplace(End, Right);
-    }
+    TrimRightEdge<decltype(State.Regions), Region>(Existing, RegionStart, End, State.Regions);
   }
-
-  State.Regions.swap(Updated);
-  MergeAdjacent(State);
   return 0;
 }
 
@@ -897,23 +927,30 @@ int WasmGuestAddressSpace::ProtectSnapshot(Snapshot& State, uint64_t Base, uint6
     return -ENOMEM;
   }
 
-  for (const auto& [RegionStart, Existing] : State.Regions) {
-    if (Overlaps(RegionStart, Existing, Base, End) && !IsWithinMaximumProtection(Protection, Existing.MaximumProtection)) {
+  auto FirstIt = FirstOverlappingRegion(State.Regions, Base, End);
+  for (auto It = FirstIt; It != State.Regions.end() && It->first < End; ++It) {
+    if (!IsWithinMaximumProtection(Protection, It->second.MaximumProtection)) {
       return -EACCES;
     }
   }
 
-  std::map<uint64_t, Region> Updated;
-  for (const auto& [RegionStart, Existing] : State.Regions) {
-    if (!Overlaps(RegionStart, Existing, Base, End)) {
-      Updated.emplace(RegionStart, Existing);
-      continue;
-    }
+  if (FirstIt != State.Regions.end() && FirstIt->first == Base && FirstIt->second.End == End && !FirstIt->second.LazyUnbacked) {
+    FirstIt->second.Protection = static_cast<uint8_t>(Protection);
+    MergeRegionsAround<decltype(State.Regions), Region>(State.Regions, Base, End);
+    return 0;
+  }
 
+  auto It = FirstIt;
+  while (It != State.Regions.end() && It->first < End) {
+    const uint64_t RegionStart = It->first;
+    Region Existing = std::move(It->second);
     if (RegionStart < Base) {
       Region Left = Existing;
       Left.End = Base;
-      Updated.emplace(RegionStart, Left);
+      It->second = std::move(Left);
+      ++It;
+    } else {
+      It = State.Regions.erase(It);
     }
 
     const uint64_t ProtectedStart = std::max(RegionStart, Base);
@@ -949,32 +986,16 @@ int WasmGuestAddressSpace::ProtectSnapshot(Snapshot& State, uint64_t Base, uint6
     const uint64_t ProtectedImageOffset = Existing.PrivateFileState ? Existing.PrivateFileImageOffset + (ProtectedStart - RegionStart) : 0;
     const uint64_t ProtectedSharedAnonymousOffset =
       Existing.SharedAnonymousSource ? Existing.SharedAnonymousOffset + (ProtectedStart - RegionStart) : 0;
-    Updated.emplace(ProtectedStart, Region {ProtectedEnd, ProtectedHostBase, static_cast<uint8_t>(Protection), ProtectedBackingOwner,
-                                            Existing.BusError, Existing.MaximumProtection, Existing.Shared, Existing.FileSource,
-                                            ProtectedFileOffset, Existing.PrivateFileState, ProtectedImageOffset, Existing.SharedFileChunk,
-                                            Existing.GrowDown, Existing.SharedAnonymousSource, ProtectedSharedAnonymousOffset,
-                                            Existing.WipeOnFork, Existing.DontFork, Existing.AuxiliaryReadBacking, ProtectedLazyUnbacked});
+    State.Regions.emplace(ProtectedStart, Region {ProtectedEnd, ProtectedHostBase, static_cast<uint8_t>(Protection), ProtectedBackingOwner,
+                                                  Existing.BusError, Existing.MaximumProtection, Existing.Shared, Existing.FileSource,
+                                                  ProtectedFileOffset, Existing.PrivateFileState, ProtectedImageOffset, Existing.SharedFileChunk,
+                                                  Existing.GrowDown, Existing.SharedAnonymousSource, ProtectedSharedAnonymousOffset,
+                                                  Existing.WipeOnFork, Existing.DontFork, Existing.AuxiliaryReadBacking, ProtectedLazyUnbacked});
 
-    if (Existing.End > End) {
-      Region Right = Existing;
-      if (!Right.BusError && !Right.LazyUnbacked) {
-        Right.HostBase += End - RegionStart;
-      }
-      if (Right.FileSource) {
-        Right.FileOffset += End - RegionStart;
-      }
-      if (Right.PrivateFileState) {
-        Right.PrivateFileImageOffset += End - RegionStart;
-      }
-      if (Right.SharedAnonymousSource) {
-        Right.SharedAnonymousOffset += End - RegionStart;
-      }
-      Updated.emplace(End, Right);
-    }
+    TrimRightEdge<decltype(State.Regions), Region>(Existing, RegionStart, End, State.Regions);
   }
 
-  State.Regions.swap(Updated);
-  MergeAdjacent(State);
+  MergeRegionsAround<decltype(State.Regions), Region>(State.Regions, Base, End);
   return 0;
 }
 
@@ -1811,7 +1832,9 @@ int WasmGuestAddressSpace::PrepareProtect(uint64_t Base, uint64_t Length, uint32
     if (ProtectResult != 0) {
       return ProtectResult;
     }
-    RebuildSharedFileMappings(*Updated);
+    if (Previous->HasSharedFileMappings || Previous->HasWritableAuxiliaryBackings) {
+      RebuildSharedFileMappings(*Updated);
+    }
 
     PreparedMappings NewPrepared;
     NewPrepared.Owner = this;
@@ -1850,7 +1873,9 @@ int WasmGuestAddressSpace::PrepareBootstrapProtect(uint64_t Base, uint64_t Lengt
     if (ProtectResult != 0) {
       return ProtectResult;
     }
-    RebuildSharedFileMappings(*Updated);
+    if (Previous->HasSharedFileMappings || Previous->HasWritableAuxiliaryBackings) {
+      RebuildSharedFileMappings(*Updated);
+    }
 
     PreparedMappings NewPrepared;
     NewPrepared.Owner = this;
@@ -1899,7 +1924,9 @@ int WasmGuestAddressSpace::PrepareMapBacking(uint64_t GuestBase, uint64_t HostBa
     if (MapResult != 0) {
       return MapResult;
     }
-    RebuildSharedFileMappings(*Updated);
+    if (Shared || Previous->HasSharedFileMappings || Previous->HasWritableAuxiliaryBackings) {
+      RebuildSharedFileMappings(*Updated);
+    }
 
     PreparedMappings NewPrepared;
     NewPrepared.Owner = this;
@@ -1945,7 +1972,9 @@ int WasmGuestAddressSpace::PrepareUnmap(uint64_t Base, uint64_t Length, Prepared
     if (UnmapResult != 0) {
       return UnmapResult;
     }
-    RebuildSharedFileMappings(*Updated);
+    if (Previous->HasSharedFileMappings || Previous->HasWritableAuxiliaryBackings) {
+      RebuildSharedFileMappings(*Updated);
+    }
 
     PreparedMappings NewPrepared;
     NewPrepared.Owner = this;
@@ -2006,12 +2035,54 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
     }
     return false;
   };
+  auto NeedsCacheInvalidation = [](const Snapshot& Old, const Snapshot& New, uint64_t Base, uint64_t End) noexcept -> bool {
+    if (Base >= End) {
+      return false;
+    }
+    if ((Base == 0 && End == std::numeric_limits<uint64_t>::max()) || Old.PermissionsEnabled != New.PermissionsEnabled) {
+      return true;
+    }
+    auto OldIt = FirstOverlappingRegion(Old.Regions, Base, End);
+    if (OldIt == Old.Regions.end()) {
+      return false;
+    }
+    for (; OldIt != Old.Regions.end() && OldIt->first < End; ++OldIt) {
+      const uint64_t SubStart = std::max(OldIt->first, Base);
+      const uint64_t SubEnd = std::min(OldIt->second.End, End);
+      if (OldIt->second.BusError || OldIt->second.LazyUnbacked) {
+        continue;
+      }
+      uint64_t Cursor = SubStart;
+      auto NewIt = FirstOverlappingRegion(New.Regions, SubStart, SubEnd);
+      while (Cursor < SubEnd) {
+        if (NewIt == New.Regions.end() || NewIt->first > Cursor || NewIt->second.End <= Cursor) {
+          return true;
+        }
+        const auto& NR = NewIt->second;
+        if (NR.BusError || NR.LazyUnbacked || NR.Shared != OldIt->second.Shared ||
+            (OldIt->second.Protection & NR.Protection) != OldIt->second.Protection) {
+          return true;
+        }
+        const uint64_t ExpectedHost = OldIt->second.HostBase + (Cursor - OldIt->first);
+        const uint64_t NewHost = NR.HostBase + (Cursor - NewIt->first);
+        if (ExpectedHost != NewHost) {
+          return true;
+        }
+        Cursor = std::min(SubEnd, NR.End);
+        ++NewIt;
+      }
+    }
+    return false;
+  };
   const bool TouchesCode = (InvBase == 0 && InvEnd == std::numeric_limits<uint64_t>::max()) ||
                            RangeTouchesExecutable(*State, InvBase, InvEnd) ||
                            RangeTouchesExecutable(*Published, InvBase, InvEnd) ||
                            (InvEnd > InvBase && HasTrackedCodePageInRangeLocked(InvBase, InvEnd - InvBase));
+  const bool InvalidateMemCache = NeedsCacheInvalidation(*State, *Published, InvBase, InvEnd);
   WasmGuestMemorySeqWriteScope SeqScope;
-  InvalidateFlat32RangeLocked(InvBase, InvEnd);
+  if (InvalidateMemCache) {
+    InvalidateFlat32RangeLocked(InvBase, InvEnd);
+  }
   RetiredSnapshot = std::move(State);
   State = std::move(Published);
   PermissionsEnabledMirror.store(State->PermissionsEnabled, std::memory_order_release);
@@ -2021,7 +2092,9 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
   if (TouchesCode) {
     CodeWriteGeneration.fetch_add(1, std::memory_order_acq_rel);
   }
-  GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
+  if (InvalidateMemCache) {
+    GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
+  }
   return 0;
 }
 
