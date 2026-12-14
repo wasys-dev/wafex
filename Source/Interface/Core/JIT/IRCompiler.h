@@ -468,6 +468,7 @@ namespace Wasm64 {
     void Op_RmifNZCV(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_SetSmallNZV(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_AndNoFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_Neg(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_BitCount(IR::Ref CodeNode, const IR::IROp_Header* IROp);
@@ -490,7 +491,21 @@ namespace Wasm64 {
   void EmitProcessorInfo(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   std::optional<int32_t> ReadSpanDisplacement(const IR::IRListView& IR, IR::OrderedNodeWrapper Value);
   void BeginFlatSpan(LoweringContext& Context, IR::Ref First);
-  void Begin64BitSpan(LoweringContext& Context, IR::Ref First);
+  struct Planned64BitSpanStream {
+    IR::PhysicalRegister Base = IR::PhysicalRegister::Invalid();
+    IR::PhysicalRegister Index = IR::PhysicalRegister::Invalid();
+    uint8_t Shift {0};
+    int32_t Low {0};
+    int32_t High {0};
+    uint32_t Count {0};
+    bool HasWrite {false};
+  };
+  struct Planned64BitSpan {
+    Planned64BitSpanStream Stream0 {};
+    Planned64BitSpanStream Stream1 {};
+  };
+  std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref First);
+  void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, std::optional<uint32_t> SlowBranchDepth);
   void EmitScalarCompound(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitMemoryPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorShuffle(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);

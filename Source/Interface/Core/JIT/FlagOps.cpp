@@ -219,6 +219,41 @@ void LoweringContext::Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* I
   Function.LocalSet(LocalForRegister(Destination));
 }
 
+void LoweringContext::Op_AndNoFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  uint32_t Width;
+  switch (IROp->Size) {
+  case IR::OpSize::i8Bit: Width = 8; break;
+  case IR::OpSize::i16Bit: Width = 16; break;
+  case IR::OpSize::i32Bit: Width = 32; break;
+  case IR::OpSize::i64Bit: Width = 64; break;
+  default: Require(false, "Wasm64 AndNoFlags requires an 8, 16, 32, or 64-bit size"); return;
+  }
+
+  const auto* Op = IR.GetOp<IR::IROp_AndWithFlags>(CodeNode);
+  const uint64_t WidthMask = LowBitsMask(Width);
+
+  EmitValue(Function, IR, Op->Src1, GuestEntry);
+  if (Width < 64) {
+    Function.I64Const(static_cast<int64_t>(WidthMask));
+    Function.I64And();
+  }
+  Function.LocalSet(WasmScratchLocal0);
+
+  EmitValue(Function, IR, Op->Src2, GuestEntry);
+  if (Width < 64) {
+    Function.I64Const(static_cast<int64_t>(WidthMask));
+    Function.I64And();
+  }
+  Function.LocalSet(WasmScratchLocal1);
+
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64And();
+  const IR::PhysicalRegister Destination(CodeNode);
+  Require(!Destination.IsInvalid(), "Wasm64 AndNoFlags has an invalid destination register");
+  Function.LocalSet(LocalForRegister(Destination));
+}
+
 void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   if (IROp->Op == IR::IROps::OP_CARRYINVERT) {
     Function.LocalGet(WasmNZCVLocal);

@@ -6009,6 +6009,32 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_STOREAF:
           if (!IsDeferred && (Live & FlagBit_AF) == 0) {
             DeadFlagSkip[Rev] = 1;
+            const auto* StoreAF = IR.GetOp<IR::IROp_StoreAF>(Node);
+            if (!StoreAF->Value.IsInvalid() && !StoreAF->Value.IsImmediate()) {
+              const IR::Ref ValNode = IR.GetNode(StoreAF->Value);
+              if (ValNode->GetUses() == 1) {
+                const size_t Limit = Rev > 16 ? Rev - 16 : 0;
+                for (size_t Scan = Rev; Scan-- > Limit;) {
+                  if (BlockOps[Scan].first == ValNode) {
+                    const auto ScanOp = BlockOps[Scan].second->Op;
+                    const bool ScanIsDeferred =
+                      (DeferredTail && DeferredTail->ShouldSkip(Scan)) ||
+                      (DeferredCondTail &&
+                       (Scan == DeferredCondTail->TriggerIdx || DeferredCondTail->ShouldSkip(Scan)));
+                    if (!ScanIsDeferred && (ScanOp == IR::IROps::OP_XOR || ScanOp == IR::IROps::OP_NOT) &&
+                        BlockOps[Scan].second->Size <= IR::OpSize::i64Bit) {
+                      const IR::PhysicalRegister HelperDest(ValNode);
+                      if (!HelperDest.IsInvalid() &&
+                          (HelperDest.AsRegClass() == IR::RegClass::GPR ||
+                           (HelperDest.AsRegClass() == IR::RegClass::GPRFixed && HelperDest.Reg == GuestAFRegister))) {
+                        DeadFlagSkip[Scan] = 1;
+                      }
+                    }
+                    break;
+                  }
+                }
+              }
+            }
           }
           Live = static_cast<uint8_t>(Live & ~FlagBit_AF);
           break;
@@ -6037,6 +6063,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
           break;
         case IR::IROps::OP_ANDWITHFLAGS:
+          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+            DeadFlagDowngrade[Rev] = 1;
+          }
           Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
           break;
         case IR::IROps::OP_CARRYINVERT:
@@ -6791,7 +6820,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_TESTNZ:
       case IR::IROps::OP_TESTZ: Context.Op_TestFlags(CodeNode, IROp); break;
       case IR::IROps::OP_CMPPAIRZ: EmitCmpPairZ(Context, CodeNode, IROp); break;
-      case IR::IROps::OP_ANDWITHFLAGS: Context.Op_AndWithFlags(CodeNode, IROp); break;
+      case IR::IROps::OP_ANDWITHFLAGS:
+        if (CurOpIndex < DeadFlagDowngrade.size() && DeadFlagDowngrade[CurOpIndex]) {
+          Context.Op_AndNoFlags(CodeNode, IROp);
+        } else {
+          Context.Op_AndWithFlags(CodeNode, IROp);
+        }
+        break;
       case IR::IROps::OP_ADDWITHFLAGS:
       case IR::IROps::OP_SUBWITHFLAGS:
         if (CurOpIndex < DeadFlagDowngrade.size() && DeadFlagDowngrade[CurOpIndex]) {
@@ -6998,62 +7033,74 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     for (size_t Idx = 0; Idx < BlockOps.size(); ++Idx) {
       const auto [CodeNode, IROp] = BlockOps[Idx];
       if (CanStart64BitSpan(Idx, IROp)) {
-        Begin64BitSpan(Context, CodeNode);
-        if (Context.Span.Next < Context.Span.Count && Context.Span.LastNode != nullptr) {
-          std::optional<size_t> EndIdx;
-          bool CleanRange = true;
-          for (size_t K = Idx; K < BlockOps.size(); ++K) {
-            if (OverlapsSpecialControl(K)) {
-              CleanRange = false;
-              break;
+        if (auto PlannedSpan = Plan64BitSpan(Context, CodeNode)) {
+          if (Context.Span.Next < Context.Span.Count && Context.Span.LastNode != nullptr) {
+            std::optional<size_t> EndIdx;
+            bool CleanRange = true;
+            for (size_t K = Idx; K < BlockOps.size(); ++K) {
+              if (OverlapsSpecialControl(K)) {
+                CleanRange = false;
+                break;
+              }
+              if (BlockOps[K].first == Context.Span.LastNode) {
+                EndIdx = K;
+                break;
+              }
             }
-            if (BlockOps[K].first == Context.Span.LastNode) {
-              EndIdx = K;
-              break;
+            if (CleanRange && EndIdx.has_value()) {
+              using EmitMode = Wasm64::LoweringContext::MemorySpan::EmitMode;
+              const uint32_t SavedCount = Context.Span.Count;
+              const uint64_t SavedGuestRIP = Context.CurrentGuestRIP;
+              const bool SavedPendingGuestRIP = Context.PendingGuestRIP;
+              const auto SavedKnownGPRConstants = Context.KnownGPRConstants;
+              const auto SavedKnownFixedGPRConstants = Context.KnownFixedGPRConstants;
+              const auto SavedKnownReadOnlyBasePage = Context.KnownReadOnlyBasePage;
+              const auto SavedKnownFixedReadOnlyBasePage = Context.KnownFixedReadOnlyBasePage;
+
+              Function.Block();
+              const uint32_t DoneDepth = Function.CurrentControlDepth();
+              Function.Block();
+              const uint32_t FastDepth = Function.CurrentControlDepth();
+              Function.Block();
+              const uint32_t SlowDepth = Function.CurrentControlDepth();
+              Emit64BitSpanProbe(Context, *PlannedSpan, SlowDepth);
+              Require(Function.Br(Function.CurrentControlDepth() - FastDepth),
+                      "Wasm64 whole-span probe could not branch to fast arm");
+              Function.End();
+
+              Context.Span.Mode = EmitMode::Slow;
+              Context.Span.Next = 0;
+              for (size_t K = Idx; K <= *EndIdx; ++K) {
+                EmitBlockOp(K, BlockOps[K].first, BlockOps[K].second);
+              }
+              Require(Context.Span.Next == SavedCount, "Wasm64 whole-span slow arm did not consume all span ops");
+              Require(Function.Br(Function.CurrentControlDepth() - DoneDepth),
+                      "Wasm64 whole-span slow arm could not branch to done");
+              Function.End();
+
+              Context.CurrentGuestRIP = SavedGuestRIP;
+              Context.PendingGuestRIP = SavedPendingGuestRIP;
+              Context.KnownGPRConstants = SavedKnownGPRConstants;
+              Context.KnownFixedGPRConstants = SavedKnownFixedGPRConstants;
+              Context.KnownReadOnlyBasePage = SavedKnownReadOnlyBasePage;
+              Context.KnownFixedReadOnlyBasePage = SavedKnownFixedReadOnlyBasePage;
+              Context.Span.Mode = EmitMode::Fast;
+              Context.Span.Next = 0;
+              for (size_t K = Idx; K <= *EndIdx; ++K) {
+                EmitBlockOp(K, BlockOps[K].first, BlockOps[K].second);
+              }
+              Require(Context.Span.Next == SavedCount, "Wasm64 whole-span fast arm did not consume all span ops");
+              Function.End();
+
+              Context.Span.Mode = EmitMode::PerOp;
+              Context.Span.Next = SavedCount;
+              Context.Span.LastNode = nullptr;
+              Idx = *EndIdx;
+              continue;
             }
+            Emit64BitSpanProbe(Context, *PlannedSpan, std::nullopt);
+            Context.Span.Mode = Wasm64::LoweringContext::MemorySpan::EmitMode::PerOp;
           }
-          if (CleanRange && EndIdx.has_value()) {
-            using EmitMode = Wasm64::LoweringContext::MemorySpan::EmitMode;
-            const uint32_t SavedCount = Context.Span.Count;
-            const uint64_t SavedGuestRIP = Context.CurrentGuestRIP;
-            const bool SavedPendingGuestRIP = Context.PendingGuestRIP;
-            const auto SavedKnownGPRConstants = Context.KnownGPRConstants;
-            const auto SavedKnownFixedGPRConstants = Context.KnownFixedGPRConstants;
-            const auto SavedKnownReadOnlyBasePage = Context.KnownReadOnlyBasePage;
-            const auto SavedKnownFixedReadOnlyBasePage = Context.KnownFixedReadOnlyBasePage;
-
-            Function.LocalGet(WasmMemFastPtrLocal);
-            Function.I64Eqz();
-            Function.If();
-            Context.Span.Mode = EmitMode::Slow;
-            Context.Span.Next = 0;
-            for (size_t K = Idx; K <= *EndIdx; ++K) {
-              EmitBlockOp(K, BlockOps[K].first, BlockOps[K].second);
-            }
-            Require(Context.Span.Next == SavedCount, "Wasm64 whole-span slow arm did not consume all span ops");
-
-            Function.Else();
-            Context.CurrentGuestRIP = SavedGuestRIP;
-            Context.PendingGuestRIP = SavedPendingGuestRIP;
-            Context.KnownGPRConstants = SavedKnownGPRConstants;
-            Context.KnownFixedGPRConstants = SavedKnownFixedGPRConstants;
-            Context.KnownReadOnlyBasePage = SavedKnownReadOnlyBasePage;
-            Context.KnownFixedReadOnlyBasePage = SavedKnownFixedReadOnlyBasePage;
-            Context.Span.Mode = EmitMode::Fast;
-            Context.Span.Next = 0;
-            for (size_t K = Idx; K <= *EndIdx; ++K) {
-              EmitBlockOp(K, BlockOps[K].first, BlockOps[K].second);
-            }
-            Require(Context.Span.Next == SavedCount, "Wasm64 whole-span fast arm did not consume all span ops");
-            Function.End();
-
-            Context.Span.Mode = EmitMode::PerOp;
-            Context.Span.Next = SavedCount;
-            Context.Span.LastNode = nullptr;
-            Idx = *EndIdx;
-            continue;
-          }
-          Context.Span.Mode = Wasm64::LoweringContext::MemorySpan::EmitMode::PerOp;
         }
       }
       if (!EmitBlockOp(Idx, CodeNode, IROp)) {

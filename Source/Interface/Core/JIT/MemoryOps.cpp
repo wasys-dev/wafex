@@ -313,7 +313,7 @@ std::optional<int32_t> ReadSpanDisplacement(const IR::IRListView& IR, IR::Ordere
   return static_cast<int32_t>(Offset);
 }
 
-void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
+std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref First) {
   const auto& IR = Context.IR;
   auto& Span = Context.Span;
 
@@ -554,15 +554,7 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
     return std::nullopt;
   };
 
-  struct SpanStream {
-    IR::PhysicalRegister Base = IR::PhysicalRegister::Invalid();
-    IR::PhysicalRegister Index = IR::PhysicalRegister::Invalid();
-    uint8_t Shift {0};
-    int32_t Low {0};
-    int32_t High {0};
-    uint32_t Count {0};
-    bool HasWrite {false};
-
+  struct SpanStream : Planned64BitSpanStream {
     bool TryAdd(const AddrExpr& Expr, uint32_t Width, bool IsWrite) {
       if (Count == 0) {
         Base = Expr.Base;
@@ -759,7 +751,7 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
 
   if (Stream1.Count == 0 ? (Stream0.Count < (Stream0.HasWrite ? 2u : 3u))
                          : (Stream0.Count < 2 || Stream1.Count < 2)) {
-    return;
+    return std::nullopt;
   }
 
   Span.Next = 0;
@@ -772,10 +764,13 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
   for (uint32_t I = 0; I < Count; ++I) {
     Span.Offsets[I] -= (StreamMask & (1U << I)) ? Stream1.Low : Stream0.Low;
   }
+  return Planned64BitSpan {Stream0, Stream1};
+}
 
+void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, std::optional<uint32_t> SlowBranchDepth) {
   auto& Fn = Context.Function;
   Require(Context.HasHoistedPageCache, "Wasm64 memory span requires hoisted PageCache locals");
-  auto EmitStreamProbe = [&](const SpanStream& S, uint32_t DestLocal) {
+  auto EmitStreamProbe = [&](const Planned64BitSpanStream& S, uint32_t DestLocal) {
     auto EmitSpanAddr = [&]() {
       Fn.LocalGet(LocalForRegister(S.Base));
       if (!S.Index.IsInvalid()) {
@@ -813,8 +808,9 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
           Context.FastMem->EmitCall(Fn, WasmFastMemKind::ProbeWriteSpan, 0);
           Fn.LocalTee(DestLocal);
           Fn.I64Eqz();
-          Fn.I32Eqz();
-          Fn.If();
+          if (SlowBranchDepth.has_value()) {
+            Require(Fn.BrIf(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                    "Wasm64 span write probe could not branch to slow arm");
             Fn.LocalGet(WasmMemFastAddrLocal);
             Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
             Fn.I64And();
@@ -823,7 +819,19 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
             Fn.LocalGet(WasmMemFastAddrLocal);
             Fn.I64Sub();
             Fn.LocalSet(WasmMruWriteDeltaLocal);
-          Fn.End();
+          } else {
+            Fn.I32Eqz();
+            Fn.If();
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+              Fn.I64And();
+              Fn.LocalSet(WasmMruWritePageLocal);
+              Fn.LocalGet(DestLocal);
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.I64Sub();
+              Fn.LocalSet(WasmMruWriteDeltaLocal);
+            Fn.End();
+          }
         Fn.End();
       } else {
         const bool PreferWriteMru =
@@ -862,8 +870,9 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
             Context.FastMem->EmitCall(Fn, WasmFastMemKind::ProbeReadSpan, 0);
             Fn.LocalTee(DestLocal);
             Fn.I64Eqz();
-            Fn.I32Eqz();
-            Fn.If();
+            if (SlowBranchDepth.has_value()) {
+              Require(Fn.BrIf(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                      "Wasm64 span read probe could not branch to slow arm");
               Fn.LocalGet(WasmMemFastAddrLocal);
               Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
               Fn.I64And();
@@ -872,7 +881,19 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
               Fn.LocalGet(WasmMemFastAddrLocal);
               Fn.I64Sub();
               Fn.LocalSet(WasmMruReadDeltaLocal);
-            Fn.End();
+            } else {
+              Fn.I32Eqz();
+              Fn.If();
+                Fn.LocalGet(WasmMemFastAddrLocal);
+                Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+                Fn.I64And();
+                Fn.LocalSet(WasmMruReadPageLocal);
+                Fn.LocalGet(DestLocal);
+                Fn.LocalGet(WasmMemFastAddrLocal);
+                Fn.I64Sub();
+                Fn.LocalSet(WasmMruReadDeltaLocal);
+              Fn.End();
+            }
           Fn.End();
         Fn.End();
       }
@@ -898,7 +919,14 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
         Fn.LocalGet(WasmPageCacheLocal);
         Fn.LocalGet(WasmMemorySeqReadTagLocal);
         Context.FastMem->EmitCall(Fn, S.HasWrite ? WasmFastMemKind::ProbeWriteSpan : WasmFastMemKind::ProbeReadSpan, 0);
-        Fn.LocalSet(DestLocal);
+        if (SlowBranchDepth.has_value()) {
+          Fn.LocalTee(DestLocal);
+          Fn.I64Eqz();
+          Require(Fn.BrIf(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                  "Wasm64 stack-page span probe could not branch to slow arm");
+        } else {
+          Fn.LocalSet(DestLocal);
+        }
       Fn.End();
       return;
     }
@@ -908,23 +936,34 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
     Fn.LocalGet(WasmPageCacheLocal);
     Fn.LocalGet(WasmMemorySeqReadTagLocal);
     Context.FastMem->EmitCall(Fn, S.HasWrite ? WasmFastMemKind::ProbeWriteSpan : WasmFastMemKind::ProbeReadSpan, 0);
-    Fn.LocalSet(DestLocal);
+    if (SlowBranchDepth.has_value()) {
+      Fn.LocalTee(DestLocal);
+      Fn.I64Eqz();
+      Require(Fn.BrIf(Fn.CurrentControlDepth() - *SlowBranchDepth),
+              "Wasm64 fallback span probe could not branch to slow arm");
+    } else {
+      Fn.LocalSet(DestLocal);
+    }
   };
 
-  EmitStreamProbe(Stream0, WasmMemFastPtrLocal);
-  if (Stream1.Count > 0) {
-    Fn.LocalGet(WasmMemFastPtrLocal);
-    Fn.I64Eqz();
-    Fn.I32Eqz();
-    Fn.If();
-      EmitStreamProbe(Stream1, WasmMemFastValLocal);
-      Fn.LocalGet(WasmMemFastValLocal);
+  EmitStreamProbe(Plan.Stream0, WasmMemFastPtrLocal);
+  if (Plan.Stream1.Count > 0) {
+    if (SlowBranchDepth.has_value()) {
+      EmitStreamProbe(Plan.Stream1, WasmMemFastValLocal);
+    } else {
+      Fn.LocalGet(WasmMemFastPtrLocal);
       Fn.I64Eqz();
+      Fn.I32Eqz();
       Fn.If();
-        Fn.I64Const(0);
-        Fn.LocalSet(WasmMemFastPtrLocal);
+        EmitStreamProbe(Plan.Stream1, WasmMemFastValLocal);
+        Fn.LocalGet(WasmMemFastValLocal);
+        Fn.I64Eqz();
+        Fn.If();
+          Fn.I64Const(0);
+          Fn.LocalSet(WasmMemFastPtrLocal);
+        Fn.End();
       Fn.End();
-    Fn.End();
+    }
   }
 }
 
