@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "VectorState.h"
 
 #include <array>
+#include <bit>
 #include <cstdint>
 
 namespace FEXCore::CPU::Wasm64 {
@@ -582,7 +584,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::IROps::OP_LOADMEM: {
     const auto* Op = IR.GetOp<IR::IROp_LoadMem>(CodeNode);
     Require(Op->Class == IR::RegClass::FPR, "Wasm64 vector LoadMem requires FPR class");
-    FPRAccessBytes(IROp->Size, "FPR LoadMem");
+    const uint32_t AccessBytes = FPRAccessBytes(IROp->Size, "FPR LoadMem");
     if (Span.Next < Span.Count) {
       Require(!Span.NextIsStore() && Span.NextIsVector() && IROp->Size == IR::OpSize::i128Bit,
               "Wasm64 span lost its vector load");
@@ -615,6 +617,81 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       return;
     }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
+    if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
+      bool PreferWriteMru = false;
+      if (!Op->Addr.IsInvalid()) {
+        const IR::PhysicalRegister Reg =
+          Op->Addr.IsImmediate() ? IR::PhysicalRegister(Op->Addr) : IR::PhysicalRegister(IR.GetNode(Op->Addr));
+        PreferWriteMru = Reg.AsRegClass() == IR::RegClass::GPRFixed &&
+                         (Reg.Reg == FEXCore::X86State::REG_RBP || Reg.Reg == FEXCore::X86State::REG_RSP);
+      }
+      const uint32_t FirstPageLocal = PreferWriteMru ? WasmMruWritePageLocal : WasmMruReadPageLocal;
+      const uint32_t FirstDeltaLocal = PreferWriteMru ? WasmMruWriteDeltaLocal : WasmMruReadDeltaLocal;
+      const uint32_t SecondPageLocal = PreferWriteMru ? WasmMruReadPageLocal : WasmMruWritePageLocal;
+      const uint32_t SecondDeltaLocal = PreferWriteMru ? WasmMruReadDeltaLocal : WasmMruWriteDeltaLocal;
+      const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
+      auto EmitFPRHostLoad = [&]() {
+        if (IROp->Size == IR::OpSize::i128Bit) {
+          Function.LocalGet(WasmMemFastPtrLocal);
+          Require(Function.V128Load(0, 0), "Wasm64 MRU vector load128");
+        } else {
+          EmitZeroVector(Function);
+          Function.LocalGet(WasmMemFastPtrLocal);
+          EmitFPRScalarLoadOp(Function, IROp->Size, 0, 0, false);
+        }
+        Function.LocalSet(DestLocal);
+      };
+
+      Function.LocalTee(WasmMemFastAddrLocal);
+      Function.LocalGet(FirstPageLocal);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+      Function.I64LeU();
+      Function.If();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(FirstDeltaLocal);
+      Function.I64Add();
+      Function.LocalSet(WasmMemFastPtrLocal);
+      EmitFPRHostLoad();
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(SecondPageLocal);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+      Function.I64LeU();
+      Function.If();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(SecondDeltaLocal);
+      Function.I64Add();
+      Function.LocalSet(WasmMemFastPtrLocal);
+      EmitFPRHostLoad();
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.LocalGet(WasmMemorySeqReadTagLocal);
+      FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+      Function.LocalTee(WasmMemFastPtrLocal);
+      Function.I64Eqz();
+      Function.If();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      EmitGuestMemoryVectorLoad(*this, IROp->Size);
+      Function.LocalSet(DestLocal);
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+      Function.I64And();
+      Function.LocalSet(WasmMruReadPageLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Sub();
+      Function.LocalSet(WasmMruReadDeltaLocal);
+      EmitFPRHostLoad();
+      Function.End();
+      Function.End();
+      Function.End();
+      return;
+    }
     EmitGuestMemoryVectorLoad(*this, IROp->Size);
     Function.LocalSet(VectorDestinationLocal(CodeNode));
     return;
@@ -622,7 +699,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::IROps::OP_STOREMEM: {
     const auto* Op = IR.GetOp<IR::IROp_StoreMem>(CodeNode);
     Require(Op->Class == IR::RegClass::FPR, "Wasm64 vector StoreMem requires FPR class");
-    FPRAccessBytes(IROp->Size, "FPR StoreMem");
+    const uint32_t AccessBytes = FPRAccessBytes(IROp->Size, "FPR StoreMem");
     if (Span.Next < Span.Count) {
       Require(Span.NextIsStore() && Span.NextIsVector() && IROp->Size == IR::OpSize::i128Bit,
               "Wasm64 span lost its vector store");
@@ -654,6 +731,53 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       return;
     }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
+    if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
+      auto EmitFPRHostStore = [&]() {
+        if (IROp->Size == IR::OpSize::i128Bit) {
+          EmitFPR128StoreValue(Function, IR, Op->Value, "FPR MRU StoreMem");
+          Require(Function.V128Store(0, 0), "Wasm64 MRU vector store128");
+        } else {
+          EmitFPRScalarStoreOp(Function, IR, Op->Value, IROp->Size, 0, 0, false, "FPR MRU StoreMem");
+        }
+      };
+
+      Function.LocalTee(WasmMemFastAddrLocal);
+      Function.LocalGet(WasmMruWritePageLocal);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+      Function.I64LeU();
+      Function.If();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(WasmMruWriteDeltaLocal);
+      Function.I64Add();
+      EmitFPRHostStore();
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.LocalGet(WasmMemorySeqReadTagLocal);
+      FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+      Function.LocalTee(WasmMemFastPtrLocal);
+      Function.I64Eqz();
+      Function.If();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMem");
+      EmitGuestMemoryVectorStore(*this, IROp->Size);
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+      Function.I64And();
+      Function.LocalSet(WasmMruWritePageLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Sub();
+      Function.LocalSet(WasmMruWriteDeltaLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
+      EmitFPRHostStore();
+      Function.End();
+      Function.End();
+      return;
+    }
     EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMem");
     EmitGuestMemoryVectorStore(*this, IROp->Size);
     return;
