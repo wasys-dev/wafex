@@ -666,17 +666,39 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   bool KnownDirectIO = false;
   int DuplicatedFD = -1;
   if (!PreStatusNonRegular && Amount != 0 && Frame->WasmAddressSpace != nullptr) {
-    bool DuplicatedDirectIO = false;
-    mode_t NonRegularMode = 0;
-    DuplicatedFD = DuplicateWritableRegularFileFD(Descriptor, &DuplicatedDirectIO, &NonRegularMode);
-    if (DuplicatedFD >= 0) {
-      HasKnownDirectIO = true;
-      KnownDirectIO = DuplicatedDirectIO;
-    } else if (NonRegularMode != 0) {
-      RecordFdMode(Descriptor, NonRegularMode);
-      if (!FEX::HLE::ShouldProbeDirectIOForMode(NonRegularMode)) {
+    bool NeedRegularFileSync = true;
+    if (FEX::HLE::WasmAuxiliaryFileMappingScope::Current() == nullptr) {
+      struct stat Status {};
+      if (::fstat(Descriptor, &Status) == 0) {
+        if (!S_ISREG(Status.st_mode)) {
+          RecordFdMode(Descriptor, Status.st_mode);
+          if (!FEX::HLE::ShouldProbeDirectIOForMode(Status.st_mode)) {
+            HasKnownDirectIO = true;
+            KnownDirectIO = false;
+          }
+          NeedRegularFileSync = false;
+        } else {
+          FEXCore::CPU::WasmGuestMemoryGuard Guard;
+          if (!Frame->WasmAddressSpace->HasRegularFileMappingForInodeLocked(static_cast<uint64_t>(Status.st_dev),
+                                                                           static_cast<uint64_t>(Status.st_ino), Guard)) {
+            NeedRegularFileSync = false;
+          }
+        }
+      }
+    }
+    if (NeedRegularFileSync) {
+      bool DuplicatedDirectIO = false;
+      mode_t NonRegularMode = 0;
+      DuplicatedFD = DuplicateWritableRegularFileFD(Descriptor, &DuplicatedDirectIO, &NonRegularMode);
+      if (DuplicatedFD >= 0) {
         HasKnownDirectIO = true;
-        KnownDirectIO = false;
+        KnownDirectIO = DuplicatedDirectIO;
+      } else if (NonRegularMode != 0) {
+        RecordFdMode(Descriptor, NonRegularMode);
+        if (!FEX::HLE::ShouldProbeDirectIOForMode(NonRegularMode)) {
+          HasKnownDirectIO = true;
+          KnownDirectIO = false;
+        }
       }
     }
   }
