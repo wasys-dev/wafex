@@ -204,6 +204,8 @@ namespace Wasm64 {
   constexpr uint32_t WasmMruWritePageLocal = WasmNZCVLocal + 8;
   constexpr uint32_t WasmMruWriteDeltaLocal = WasmNZCVLocal + 9;
   constexpr uint32_t WasmBudgetLocal = WasmNZCVLocal + 10;
+  constexpr uint32_t WasmDeferredRetSrc1Local = WasmNZCVLocal + 11;
+  constexpr uint32_t WasmDeferredRetSrc2Local = WasmNZCVLocal + 12;
   constexpr uint64_t WasmInvalidStackPageSentinel = UINT64_C(0x5A5A5A5A5A5A5001);
 
 
@@ -366,6 +368,16 @@ namespace Wasm64 {
     bool HasHoistedFastSyscall = false;
     bool HasDeferredSyscallR11 = false;
     std::optional<uint64_t> DeferredSyscallRipStore {};
+    struct DeferredReturnFlagsState {
+      uint32_t Width = 0; // 32 or 64
+      bool IsSub = false;
+      bool ReplayCarryInvert = false;
+      bool ReplayPF = false;
+      bool ReplayAF = false;
+      IR::OpSize AfHelperSize = IR::OpSize::i64Bit;
+    };
+    std::optional<DeferredReturnFlagsState> ActiveDeferredReturnFlags {};
+    void EmitDeferredReturnFlagsReplay();
 
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.

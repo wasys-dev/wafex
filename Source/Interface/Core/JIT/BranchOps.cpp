@@ -1641,6 +1641,11 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     }
   }
 
+  if (ActiveDeferredReturnFlags.has_value()) {
+    EmitDeferredReturnFlagsReplay();
+    ActiveDeferredReturnFlags.reset();
+  }
+
   Function.LocalGet(WasmStateParameter);
   Function.LocalGet(WasmScratchLocal1);
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");

@@ -514,6 +514,43 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   return;
 }
 
+void LoweringContext::EmitDeferredReturnFlagsReplay() {
+  if (!ActiveDeferredReturnFlags.has_value()) {
+    return;
+  }
+  const auto& S = *ActiveDeferredReturnFlags;
+  if (S.Width < 64) {
+    const int64_t Mask = static_cast<int64_t>(LowBitsMask(S.Width));
+    Function.LocalGet(WasmDeferredRetSrc1Local);
+    Function.I64Const(Mask);
+    Function.I64And();
+    Function.LocalSet(WasmDeferredRetSrc1Local);
+
+    Function.LocalGet(WasmDeferredRetSrc2Local);
+    Function.I64Const(Mask);
+    Function.I64And();
+    Function.LocalSet(WasmDeferredRetSrc2Local);
+  }
+  EmitAddSubNZCVI32(Function, S.Width, S.IsSub, WasmDeferredRetSrc1Local, WasmDeferredRetSrc2Local,
+                    WasmArithmeticResultLocal);
+  if (S.ReplayCarryInvert) {
+    Function.I32Const(1 << 29);
+    Function.I32Xor();
+  }
+  Function.LocalSet(WasmNZCVLocal);
+  if (S.ReplayPF) {
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalSet(WasmFixedRegisterLocalBase + GuestPFRegister);
+  }
+  if (S.ReplayAF) {
+    Function.LocalGet(WasmDeferredRetSrc1Local);
+    Function.LocalGet(WasmDeferredRetSrc2Local);
+    Function.I64Xor();
+    NormalizeIntegerTop(Function, S.AfHelperSize);
+    Function.LocalSet(WasmFixedRegisterLocalBase + GuestAFRegister);
+  }
+}
+
 void LoweringContext::Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const bool IsAdd = IROp->Op == IR::IROps::OP_ADDWITHFLAGS || IROp->Op == IR::IROps::OP_ADDNZCV;
   const bool HasResult = IROp->Op == IR::IROps::OP_ADDWITHFLAGS || IROp->Op == IR::IROps::OP_SUBWITHFLAGS;
