@@ -37,13 +37,15 @@ namespace {
       std::uint64_t End;
     };
 
-    std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+    thread_local std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+    Mappings.clear();
     if (const int Result = AddressSpace.CaptureMappings(Mappings); Result != 0) {
       errno = Result < 0 ? -Result : EIO;
       return std::nullopt;
     }
 
-    std::vector<Range> Occupied;
+    thread_local std::vector<Range> Occupied;
+    Occupied.clear();
     try {
       if (Mappings.size() > std::numeric_limits<std::size_t>::max() - AdditionalOccupiedRanges.size()) {
         errno = ENOMEM;
@@ -51,7 +53,7 @@ namespace {
       }
       Occupied.reserve(Mappings.size() + AdditionalOccupiedRanges.size());
 
-      auto AddRange = [&](std::uint64_t Base, std::uint64_t RangeLength) {
+      auto PushMerged = [&](std::uint64_t Base, std::uint64_t RangeLength) {
         if (Base >= Limit || RangeLength == 0) {
           return;
         }
@@ -59,15 +61,74 @@ namespace {
           RangeLength > std::numeric_limits<std::uint64_t>::max() - Base ? std::numeric_limits<std::uint64_t>::max() : Base + RangeLength;
         const std::uint64_t ClippedEnd = std::min(End, Limit);
         if (Base < ClippedEnd) {
-          Occupied.push_back({Base, ClippedEnd});
+          if (!Occupied.empty() && Occupied.back().End >= Base) {
+            Occupied.back().End = std::max(Occupied.back().End, ClippedEnd);
+          } else {
+            Occupied.push_back({Base, ClippedEnd});
+          }
         }
       };
 
-      for (const auto& Mapping : Mappings) {
-        AddRange(Mapping.Base, Mapping.Length);
-      }
-      for (const auto& [Base, RangeLength] : AdditionalOccupiedRanges) {
-        AddRange(Base, RangeLength);
+      const bool AdditionalSorted = std::is_sorted(
+        AdditionalOccupiedRanges.begin(), AdditionalOccupiedRanges.end(),
+        [](const auto& Left, const auto& Right) { return Left.first < Right.first; });
+      if (AdditionalSorted) {
+        std::size_t I = 0;
+        std::size_t J = 0;
+        while (I < Mappings.size() && J < AdditionalOccupiedRanges.size()) {
+          if (Mappings[I].Base <= AdditionalOccupiedRanges[J].first) {
+            PushMerged(Mappings[I].Base, Mappings[I].Length);
+            ++I;
+          } else {
+            PushMerged(AdditionalOccupiedRanges[J].first, AdditionalOccupiedRanges[J].second);
+            ++J;
+          }
+        }
+        while (I < Mappings.size()) {
+          PushMerged(Mappings[I].Base, Mappings[I].Length);
+          ++I;
+        }
+        while (J < AdditionalOccupiedRanges.size()) {
+          PushMerged(AdditionalOccupiedRanges[J].first, AdditionalOccupiedRanges[J].second);
+          ++J;
+        }
+      } else {
+        for (const auto& Mapping : Mappings) {
+          if (Mapping.Base < Limit && Mapping.Length != 0) {
+            const std::uint64_t End =
+              Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.Base
+                ? std::numeric_limits<std::uint64_t>::max()
+                : Mapping.Base + Mapping.Length;
+            const std::uint64_t ClippedEnd = std::min(End, Limit);
+            if (Mapping.Base < ClippedEnd) {
+              Occupied.push_back({Mapping.Base, ClippedEnd});
+            }
+          }
+        }
+        for (const auto& [Base, RangeLength] : AdditionalOccupiedRanges) {
+          if (Base < Limit && RangeLength != 0) {
+            const std::uint64_t End =
+              RangeLength > std::numeric_limits<std::uint64_t>::max() - Base
+                ? std::numeric_limits<std::uint64_t>::max()
+                : Base + RangeLength;
+            const std::uint64_t ClippedEnd = std::min(End, Limit);
+            if (Base < ClippedEnd) {
+              Occupied.push_back({Base, ClippedEnd});
+            }
+          }
+        }
+        std::sort(Occupied.begin(), Occupied.end(), [](const Range& Left, const Range& Right) {
+          return Left.Base < Right.Base || (Left.Base == Right.Base && Left.End < Right.End);
+        });
+        std::size_t MergedCount = 0;
+        for (const Range& Existing : Occupied) {
+          if (MergedCount != 0 && Occupied[MergedCount - 1].End >= Existing.Base) {
+            Occupied[MergedCount - 1].End = std::max(Occupied[MergedCount - 1].End, Existing.End);
+          } else {
+            Occupied[MergedCount++] = Existing;
+          }
+        }
+        Occupied.resize(MergedCount);
       }
     } catch (const std::bad_alloc&) {
       errno = ENOMEM;
@@ -76,20 +137,6 @@ namespace {
       errno = ENOMEM;
       return std::nullopt;
     }
-
-    std::sort(Occupied.begin(), Occupied.end(), [](const Range& Left, const Range& Right) {
-      return Left.Base < Right.Base || (Left.Base == Right.Base && Left.End < Right.End);
-    });
-
-    std::size_t MergedCount = 0;
-    for (const Range& Existing : Occupied) {
-      if (MergedCount != 0 && Occupied[MergedCount - 1].End >= Existing.Base) {
-        Occupied[MergedCount - 1].End = std::max(Occupied[MergedCount - 1].End, Existing.End);
-      } else {
-        Occupied[MergedCount++] = Existing;
-      }
-    }
-    Occupied.resize(MergedCount);
 
     const auto IsFree = [&](std::uint64_t Candidate) {
       if (Candidate < GuestPageSize || Candidate > Limit || Length > Limit - Candidate) {

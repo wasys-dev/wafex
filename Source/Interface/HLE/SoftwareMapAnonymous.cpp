@@ -129,12 +129,15 @@ std::uint64_t WasmMapGuestAnonymous(FEXCore::Context::Context* Context, SyscallH
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);
 
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> ExistingVMARanges;
+    thread_local std::vector<std::pair<std::uint64_t, std::uint64_t>> ExistingVMARanges;
+    ExistingVMARanges.clear();
     if (NeedsGuestPlacement) {
       try {
         ExistingVMARanges.reserve(Handler->VMATracking.VMAs.size());
         for (const auto& [Base, VMA] : Handler->VMATracking.VMAs) {
-          ExistingVMARanges.emplace_back(Base, VMA.Length);
+          if (Base < PlacementAddressLimit) {
+            ExistingVMARanges.emplace_back(Base, VMA.Length);
+          }
         }
       } catch (const std::bad_alloc&) {
         return ErrorResult(ENOMEM);
