@@ -2478,7 +2478,8 @@ static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::I
 
   for (ssize_t Idx = static_cast<ssize_t>(CondJumpIdx) - 1; Idx >= 0; --Idx) {
     const auto Op = Ops[Idx].second->Op;
-    if (IsIgnorableMeta(Op) || Op == IR::IROps::OP_STOREREGISTER) {
+    if (IsIgnorableMeta(Op) || Op == IR::IROps::OP_STOREREGISTER || Op == IR::IROps::OP_COPY ||
+        Op == IR::IROps::OP_BFE) {
       continue;
     }
     if (Op == IR::IROps::OP_CARRYINVERT) {
@@ -2664,11 +2665,17 @@ static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::I
     if (IsIgnorableMeta(Header->Op)) {
       continue;
     }
-    if (Header->Op != IR::IROps::OP_STOREREGISTER) {
+    IR::OrderedNodeWrapper SrcWrapper {};
+    if (Header->Op == IR::IROps::OP_STOREREGISTER) {
+      SrcWrapper = IR.GetOp<IR::IROp_StoreRegister>(Node)->Value;
+    } else if (Header->Op == IR::IROps::OP_COPY) {
+      SrcWrapper = IR.GetOp<IR::IROp_Copy>(Node)->Source;
+    } else if (Header->Op == IR::IROps::OP_BFE) {
+      SrcWrapper = IR.GetOp<IR::IROp_Bfe>(Node)->Src;
+    } else {
       return std::nullopt;
     }
-    const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(Node);
-    const auto SrcReg = PhysicalRegForValue(IR, Store->Value);
+    const auto SrcReg = PhysicalRegForValue(IR, SrcWrapper);
     const IR::PhysicalRegister DstReg(Node);
     if (SrcReg.has_value() && RegInList(DeferredWrittenRegs, *SrcReg)) {
       return std::nullopt;
@@ -2869,14 +2876,6 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(const IR::IRListView& IR, const BlockV
         ReadMask = FlagBit_All;
         SawTerminator = true;
         break;
-      case IR::IROps::OP_LOADMEM:
-      case IR::IROps::OP_LOADMEMTSO:
-      case IR::IROps::OP_WASMLOADMEM:
-      case IR::IROps::OP_WASMLOADMEMTSO:
-      case IR::IROps::OP_STOREMEM:
-      case IR::IROps::OP_STOREMEMTSO:
-      case IR::IROps::OP_LOADMEMPAIR:
-      case IR::IROps::OP_STOREMEMPAIR:
       case IR::IROps::OP_ATOMICSWAP:
       case IR::IROps::OP_ATOMICFETCHADD:
       case IR::IROps::OP_ATOMICFETCHSUB:
@@ -3040,7 +3039,8 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTail(const IR::IRListVi
 
   for (ssize_t Idx = CondJumpIdx - 1; Idx >= 0; --Idx) {
     const auto Op = Ops[Idx].second->Op;
-    if (IsIgnorableMeta(Op) || Op == IR::IROps::OP_STOREREGISTER) {
+    if (IsIgnorableMeta(Op) || Op == IR::IROps::OP_STOREREGISTER || Op == IR::IROps::OP_COPY ||
+        Op == IR::IROps::OP_BFE) {
       continue;
     }
     if (Op == IR::IROps::OP_CARRYINVERT) {
@@ -3200,11 +3200,17 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTail(const IR::IRListVi
     if (IsIgnorableMeta(Header->Op)) {
       continue;
     }
-    if (Header->Op != IR::IROps::OP_STOREREGISTER) {
+    IR::OrderedNodeWrapper SrcWrapper {};
+    if (Header->Op == IR::IROps::OP_STOREREGISTER) {
+      SrcWrapper = IR.GetOp<IR::IROp_StoreRegister>(Node)->Value;
+    } else if (Header->Op == IR::IROps::OP_COPY) {
+      SrcWrapper = IR.GetOp<IR::IROp_Copy>(Node)->Source;
+    } else if (Header->Op == IR::IROps::OP_BFE) {
+      SrcWrapper = IR.GetOp<IR::IROp_Bfe>(Node)->Src;
+    } else {
       return std::nullopt;
     }
-    const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(Node);
-    const auto SrcReg = PhysicalRegForValue(IR, Store->Value);
+    const auto SrcReg = PhysicalRegForValue(IR, SrcWrapper);
     const IR::PhysicalRegister DstReg(Node);
     if (SrcReg.has_value() && RegInList(DeferredWrittenRegs, *SrcReg)) {
       return std::nullopt;
@@ -5242,7 +5248,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // The initial entry and every backedge select block zero in this case.
   // Keep the block labels for forward jumps but drop the index and switch.
   fextl::vector<uint8_t> FlagsLiveIn;
-  if (HasLocalBudget && !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 96) {
+  if (!CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 96) {
     FlagsLiveIn = ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget);
   }
   constexpr uint32_t MaxTableBlocks = 512;
@@ -5665,20 +5671,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_SYSCALL:
         case IR::IROps::OP_WASMSYSCALL:
         case IR::IROps::OP_THUNK:
-        case IR::IROps::OP_LOADMEM:
-        case IR::IROps::OP_LOADMEMTSO:
-        case IR::IROps::OP_WASMLOADMEM:
-        case IR::IROps::OP_WASMLOADMEMTSO:
-        case IR::IROps::OP_STOREMEM:
-        case IR::IROps::OP_STOREMEMTSO:
         case IR::IROps::OP_MEMSET:
         case IR::IROps::OP_MEMCPY:
         case IR::IROps::OP_WASMREPMEMSET32:
         case IR::IROps::OP_WASMREPMEMCPY32:
-        case IR::IROps::OP_PUSH:
-        case IR::IROps::OP_POP:
-        case IR::IROps::OP_PUSHTWO:
-        case IR::IROps::OP_POPTWO:
         case IR::IROps::OP_DIV:
         case IR::IROps::OP_UDIV:
         case IR::IROps::OP_RMWHANDLE:
