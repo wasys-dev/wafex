@@ -5695,7 +5695,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   }
   const bool UseDirectSmallDispatch = !HasDecodedSyscall;
-  const bool PruneLargeDispatchTable = !HasDecodedSyscall && DeadDispatchEntries >= 16;
+  const bool PruneLargeDispatchTable =
+    !HasDecodedSyscall && (DeadDispatchEntries >= 16 || (SingleLoopHeaderMultiEntry && DeadDispatchEntries > 0));
   if (GuestEntries.size() == 1) {
     Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
     Function.LocalSet(WasmActiveGuestRIPLocal);
