@@ -45,6 +45,67 @@ void EmitShiftedScalarSource(CodeEmitter::FunctionEmitter& Function, const IR::I
 void EmitScalarCompound(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   (void)RequireIntegerBitWidth(IROp->Size);
 
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    switch (IROp->Op) {
+    case IR::IROps::OP_ANDN: {
+      const auto* Op = Context.IR.GetOp<IR::IROp_Andn>(CodeNode);
+      EmitI32Value(Context.Function, Context.IR, Op->Src1, Context.GuestEntry);
+      EmitI32Value(Context.Function, Context.IR, Op->Src2, Context.GuestEntry);
+      Context.Function.I32Const(-1);
+      Context.Function.I32Xor();
+      Context.Function.I32And();
+      break;
+    }
+    case IR::IROps::OP_ADDSHIFT:
+    case IR::IROps::OP_SUBSHIFT: {
+      const bool IsAdd = IROp->Op == IR::IROps::OP_ADDSHIFT;
+      IR::OrderedNodeWrapper Src1 {};
+      IR::OrderedNodeWrapper Src2 {};
+      IR::ShiftType Shift {};
+      uint8_t ShiftAmount = 0;
+      if (IsAdd) {
+        const auto* Op = Context.IR.GetOp<IR::IROp_AddShift>(CodeNode);
+        Src1 = Op->Src1;
+        Src2 = Op->Src2;
+        Shift = Op->Shift;
+        ShiftAmount = Op->ShiftAmount;
+      } else {
+        const auto* Op = Context.IR.GetOp<IR::IROp_SubShift>(CodeNode);
+        Src1 = Op->Src1;
+        Src2 = Op->Src2;
+        Shift = Op->Shift;
+        ShiftAmount = Op->ShiftAmount;
+      }
+      Require(ShiftAmount < 32, "Wasm64 shifted arithmetic requires shift amount < {}", 32);
+      Require(Shift == IR::ShiftType::LSL || Shift == IR::ShiftType::LSR || Shift == IR::ShiftType::ASR,
+              "Wasm64 shifted arithmetic does not support shift type {}", static_cast<uint32_t>(Shift));
+      EmitI32Value(Context.Function, Context.IR, Src1, Context.GuestEntry);
+      EmitI32Value(Context.Function, Context.IR, Src2, Context.GuestEntry);
+      if (ShiftAmount != 0) {
+        Context.Function.I32Const(ShiftAmount);
+        switch (Shift) {
+        case IR::ShiftType::LSL: Context.Function.I32Shl(); break;
+        case IR::ShiftType::LSR: Context.Function.I32ShrU(); break;
+        case IR::ShiftType::ASR: Context.Function.I32ShrS(); break;
+        case IR::ShiftType::ROR: break;
+        }
+      }
+      if (IsAdd) {
+        Context.Function.I32Add();
+      } else {
+        Context.Function.I32Sub();
+      }
+      break;
+    }
+    default:
+      Require(false, "Wasm64 scalar compound lowering received unsupported IR opcode {}", IR::GetName(IROp->Op));
+      return;
+    }
+    Context.Function.I64ExtendI32U();
+    Context.Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
   switch (IROp->Op) {
   case IR::IROps::OP_ANDN: {
     const auto* Op = Context.IR.GetOp<IR::IROp_Andn>(CodeNode);

@@ -147,6 +147,7 @@ namespace Wasm {
     I64RemU = 0x82,
     I32Add = 0x6A,
     I32Sub = 0x6B,
+    I32Mul = 0x6C,
     I32And = 0x71,
     I32Or = 0x72,
     I32Xor = 0x73,

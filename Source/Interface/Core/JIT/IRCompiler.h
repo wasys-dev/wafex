@@ -216,6 +216,7 @@ namespace Wasm64 {
   void EmitContextStore(CodeEmitter::FunctionEmitter& Function, uint32_t Offset, IR::OpSize Size);
   void ValidateContextAccess(uint32_t Offset, IR::OpSize Size);
   void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry);
+  void EmitI32Value(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry);
   void EmitVectorValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry);
   void EmitFPRValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value);
   uint32_t MemoryAlignmentLog2(IR::OpSize Align, IR::OpSize AccessSize);

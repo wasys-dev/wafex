@@ -6715,16 +6715,31 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         return true;
       }
       if (DeferredReturnFlags && CurOpIndex == DeferredReturnFlags->AluIdx) {
-        EmitValue(Function, IR, DeferredReturnFlags->Src1, GuestEntry);
-        Function.LocalTee(WasmDeferredRetSrc1Local);
-        EmitValue(Function, IR, DeferredReturnFlags->Src2, GuestEntry);
-        Function.LocalTee(WasmDeferredRetSrc2Local);
-        if (DeferredReturnFlags->State.IsSub) {
-          Function.I64Sub();
+        if (DeferredReturnFlags->AluSize == IR::OpSize::i32Bit) {
+          EmitValue(Function, IR, DeferredReturnFlags->Src1, GuestEntry);
+          Function.LocalTee(WasmDeferredRetSrc1Local);
+          Function.I32WrapI64();
+          EmitValue(Function, IR, DeferredReturnFlags->Src2, GuestEntry);
+          Function.LocalTee(WasmDeferredRetSrc2Local);
+          Function.I32WrapI64();
+          if (DeferredReturnFlags->State.IsSub) {
+            Function.I32Sub();
+          } else {
+            Function.I32Add();
+          }
+          Function.I64ExtendI32U();
         } else {
-          Function.I64Add();
+          EmitValue(Function, IR, DeferredReturnFlags->Src1, GuestEntry);
+          Function.LocalTee(WasmDeferredRetSrc1Local);
+          EmitValue(Function, IR, DeferredReturnFlags->Src2, GuestEntry);
+          Function.LocalTee(WasmDeferredRetSrc2Local);
+          if (DeferredReturnFlags->State.IsSub) {
+            Function.I64Sub();
+          } else {
+            Function.I64Add();
+          }
+          NormalizeIntegerTop(Function, DeferredReturnFlags->AluSize);
         }
-        NormalizeIntegerTop(Function, DeferredReturnFlags->AluSize);
         Function.LocalSet(LocalForRegister(DeferredReturnFlags->DestReg));
         Context.ActiveDeferredReturnFlags = DeferredReturnFlags->State;
         return true;

@@ -80,6 +80,35 @@ namespace {
       return;
     }
 
+    if (IROp->Size == IR::OpSize::i32Bit) {
+      Require(Op->Shift == IR::ShiftType::LSL || Op->Shift == IR::ShiftType::LSR || Op->Shift == IR::ShiftType::ASR ||
+                Op->Shift == IR::ShiftType::ROR,
+              "Wasm64 shifted logical operation has unsupported shift type {}", static_cast<uint32_t>(Op->Shift));
+      EmitI32Value(Function, Context.IR, Op->Src1, Context.GuestEntry);
+      EmitI32Value(Function, Context.IR, Op->Src2, Context.GuestEntry);
+      if (Op->ShiftAmount != 0) {
+        Function.I32Const(Op->ShiftAmount);
+        switch (Op->Shift) {
+        case IR::ShiftType::LSL: Function.I32Shl(); break;
+        case IR::ShiftType::LSR: Function.I32ShrU(); break;
+        case IR::ShiftType::ASR: Function.I32ShrS(); break;
+        case IR::ShiftType::ROR: Function.I32Rotr(); break;
+        }
+      }
+      if (Operation == LogicalShiftOperation::XorNot) {
+        Function.I32Const(-1);
+        Function.I32Xor();
+      }
+      switch (Operation) {
+      case LogicalShiftOperation::And: Function.I32And(); break;
+      case LogicalShiftOperation::Xor:
+      case LogicalShiftOperation::XorNot: Function.I32Xor(); break;
+      }
+      Function.I64ExtendI32U();
+      Function.LocalSet(DestinationLocal);
+      return;
+    }
+
     // Save Src1 before writing the destination because allocation can
     // alias the result with either input.
     EmitValue(Function, Context.IR, Op->Src1, Context.GuestEntry);

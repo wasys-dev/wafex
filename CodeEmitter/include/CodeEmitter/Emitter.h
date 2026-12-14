@@ -772,6 +772,9 @@ public:
   void I32Sub() {
     EmitBinaryOrElideZero(ZeroConstKind::I32, Wasm::I32Sub);
   }
+  void I32Mul() {
+    Body.Emit8(Wasm::I32Mul);
+  }
   void I32And() {
     Body.Emit8(Wasm::I32And);
   }

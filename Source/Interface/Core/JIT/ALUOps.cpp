@@ -30,6 +30,16 @@ uint64_t LowBitsMask(uint32_t Width) {
   return (uint64_t {1} << Width) - 1;
 }
 
+void EmitI32Value(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry) {
+  uint64_t ConstVal = 0;
+  if (TryGetIntegerConstant(IR, Value, ConstVal)) {
+    Function.I32Const(static_cast<int32_t>(static_cast<uint32_t>(ConstVal)));
+    return;
+  }
+  EmitValue(Function, IR, Value, GuestEntry);
+  Function.I32WrapI64();
+}
+
 bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out) {
   if (Value.IsInvalid() || Value.IsImmediate()) {
     return false;
@@ -151,6 +161,15 @@ void LoweringContext::Op_Neg(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   (void)RequireIntegerBitWidth(IROp->Size);
   const auto* Neg = IR.GetOp<IR::IROp_Neg>(CodeNode);
 
+  if (IROp->Size == IR::OpSize::i32Bit && Neg->Cond == IR::CondClass::AL) {
+    Function.I32Const(0);
+    EmitI32Value(Function, IR, Neg->Src, GuestEntry);
+    Function.I32Sub();
+    Function.I64ExtendI32U();
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
   Function.I64Const(0);
   EmitValue(Function, IR, Neg->Src, GuestEntry);
   Function.I64Sub();
@@ -248,6 +267,14 @@ void LoweringContext::Op_Add(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.LocalSet(DestLocal);
     return;
   }
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Add->Src1, GuestEntry);
+    EmitI32Value(Function, IR, Add->Src2, GuestEntry);
+    Function.I32Add();
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
   EmitValue(Function, IR, Add->Src1, GuestEntry);
   EmitValue(Function, IR, Add->Src2, GuestEntry);
   Function.I64Add();
@@ -278,6 +305,14 @@ void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
   if (IsSameOperand(Sub->Src1, Sub->Src2)) {
     Function.I64Const(0);
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Sub->Src1, GuestEntry);
+    EmitI32Value(Function, IR, Sub->Src2, GuestEntry);
+    Function.I32Sub();
+    Function.I64ExtendI32U();
     Function.LocalSet(DestLocal);
     return;
   }
@@ -442,6 +477,14 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
         return;
       }
       if (std::has_single_bit(Masked)) {
+        if (Width == 32) {
+          EmitI32Value(Function, IR, VarOperand, GuestEntry);
+          Function.I32Const(static_cast<int32_t>(std::countr_zero(Masked)));
+          Function.I32Shl();
+          Function.I64ExtendI32U();
+          Function.LocalSet(DestLocal);
+          return;
+        }
         EmitValue(Function, IR, VarOperand, GuestEntry);
         Function.I64Const(std::countr_zero(Masked));
         Function.I64Shl();
@@ -449,6 +492,15 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
         Function.LocalSet(DestLocal);
         return;
       }
+    }
+
+    if (Width == 32) {
+      EmitI32Value(Function, IR, Src1, GuestEntry);
+      EmitI32Value(Function, IR, Src2, GuestEntry);
+      Function.I32Mul();
+      Function.I64ExtendI32U();
+      Function.LocalSet(DestLocal);
+      return;
     }
 
     EmitValue(Function, IR, Src1, GuestEntry);
@@ -609,6 +661,18 @@ void LoweringContext::Op_AddSubNoFlags(IR::Ref CodeNode, const IR::IROp_Header* 
     Src1 = Op->Src1;
     Src2 = Op->Src2;
   }
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Src1, GuestEntry);
+    EmitI32Value(Function, IR, Src2, GuestEntry);
+    if (IsAdd) {
+      Function.I32Add();
+    } else {
+      Function.I32Sub();
+    }
+    Function.I64ExtendI32U();
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
   EmitValue(Function, IR, Src1, GuestEntry);
   EmitValue(Function, IR, Src2, GuestEntry);
   if (IsAdd) {
@@ -768,6 +832,14 @@ void LoweringContext::Op_Not(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
 
   const auto* Not = IR.GetOp<IR::IROp_Not>(CodeNode);
+  if (BitWidth == 32) {
+    EmitI32Value(Function, IR, Not->Src, GuestEntry);
+    Function.I32Const(-1);
+    Function.I32Xor();
+    Function.I64ExtendI32U();
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
   EmitValue(Function, IR, Not->Src, GuestEntry);
   Function.I64Const(-1);
   Function.I64Xor();
@@ -865,6 +937,21 @@ void LoweringContext::Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     return;
   }
 
+  if (BitWidth == 32) {
+    EmitI32Value(Function, IR, Src1, GuestEntry);
+    EmitI32Value(Function, IR, Src2, GuestEntry);
+    if (IROp->Op == IR::IROps::OP_AND) {
+      Function.I32And();
+    } else if (IROp->Op == IR::IROps::OP_OR) {
+      Function.I32Or();
+    } else {
+      Function.I32Xor();
+    }
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+
   EmitValue(Function, IR, Src1, GuestEntry);
   EmitValue(Function, IR, Src2, GuestEntry);
   if (IROp->Op == IR::IROps::OP_AND) {
@@ -901,6 +988,33 @@ void LoweringContext::Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     BitShift = Fused->BitShift;
   }
   Require(BitShift < BitWidth, "Wasm64 fused OR shift is outside the selected bit width");
+
+  if (BitWidth == 32) {
+    EmitI32Value(Function, IR, Src1, GuestEntry);
+    EmitI32Value(Function, IR, Src2, GuestEntry);
+    if (IROp->Op == IR::IROps::OP_ORLSHL) {
+      if (BitShift != 0) {
+        Function.I32Const(BitShift);
+        Function.I32Shl();
+      }
+    } else if (IROp->Op == IR::IROps::OP_ORLSHR) {
+      if (BitShift != 0) {
+        Function.I32Const(BitShift);
+        Function.I32ShrU();
+      }
+    } else {
+      if (BitShift != 0) {
+        Function.I32Const(BitShift);
+        Function.I32Rotr();
+      }
+      Function.I32Const(-1);
+      Function.I32Xor();
+    }
+    Function.I32Or();
+    Function.I64ExtendI32U();
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
 
   EmitValue(Function, IR, Src1, GuestEntry);
   Function.LocalSet(WasmScratchLocal0);

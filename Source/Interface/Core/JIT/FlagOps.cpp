@@ -230,6 +230,14 @@ void LoweringContext::Op_AndNoFlags(IR::Ref CodeNode, const IR::IROp_Header* IRO
   }
 
   const auto* Op = IR.GetOp<IR::IROp_AndWithFlags>(CodeNode);
+  if (Width == 32) {
+    EmitI32Value(Function, IR, Op->Src1, GuestEntry);
+    EmitI32Value(Function, IR, Op->Src2, GuestEntry);
+    Function.I32And();
+    Function.I64ExtendI32U();
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
   const uint64_t WidthMask = LowBitsMask(Width);
 
   EmitValue(Function, IR, Op->Src1, GuestEntry);
