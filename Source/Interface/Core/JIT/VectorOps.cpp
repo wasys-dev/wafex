@@ -583,27 +583,35 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     const auto* Op = IR.GetOp<IR::IROp_LoadMem>(CodeNode);
     Require(Op->Class == IR::RegClass::FPR, "Wasm64 vector LoadMem requires FPR class");
     FPRAccessBytes(IROp->Size, "FPR LoadMem");
-    if (IROp->Size == IR::OpSize::i128Bit && Span.Next == Span.Count && FastMem &&
-        GuestAddressSize == IR::OpSize::i64Bit && HasHoistedPageCache && Op->Addr.IsImmediate()) {
-      Begin64BitSpan(*this, CodeNode);
-    }
     if (Span.Next < Span.Count) {
       Require(!Span.NextIsStore() && Span.NextIsVector() && IROp->Size == IR::OpSize::i128Bit,
               "Wasm64 span lost its vector load");
       const uint32_t HostPtrLocal = Span.NextUsesSecondStream() ? WasmMemFastValLocal : WasmMemFastPtrLocal;
       const uint32_t Disp = Span.Offsets[Span.Next++];
       const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
-      Function.LocalGet(WasmMemFastPtrLocal);
-      Function.I64Eqz();
-      Function.If();
-      EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
-      EmitGuestMemoryVectorLoad(*this, IROp->Size);
-      Function.LocalSet(DestLocal);
-      Function.Else();
-      Function.LocalGet(HostPtrLocal);
-      Require(Function.V128Load(Disp, 0), "Wasm64 span vector load128");
-      Function.LocalSet(DestLocal);
-      Function.End();
+      auto EmitSlow = [&]() {
+        EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
+        EmitGuestMemoryVectorLoad(*this, IROp->Size);
+        Function.LocalSet(DestLocal);
+      };
+      auto EmitFast = [&]() {
+        Function.LocalGet(HostPtrLocal);
+        Require(Function.V128Load(Disp, 0), "Wasm64 span vector load128");
+        Function.LocalSet(DestLocal);
+      };
+      if (Span.Mode == MemorySpan::EmitMode::Fast) {
+        EmitFast();
+      } else if (Span.Mode == MemorySpan::EmitMode::Slow) {
+        EmitSlow();
+      } else {
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Function.I64Eqz();
+        Function.If();
+        EmitSlow();
+        Function.Else();
+        EmitFast();
+        Function.End();
+      }
       return;
     }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
@@ -615,26 +623,34 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     const auto* Op = IR.GetOp<IR::IROp_StoreMem>(CodeNode);
     Require(Op->Class == IR::RegClass::FPR, "Wasm64 vector StoreMem requires FPR class");
     FPRAccessBytes(IROp->Size, "FPR StoreMem");
-    if (IROp->Size == IR::OpSize::i128Bit && Span.Next == Span.Count && FastMem &&
-        GuestAddressSize == IR::OpSize::i64Bit && HasHoistedPageCache && Op->Addr.IsImmediate()) {
-      Begin64BitSpan(*this, CodeNode);
-    }
     if (Span.Next < Span.Count) {
       Require(Span.NextIsStore() && Span.NextIsVector() && IROp->Size == IR::OpSize::i128Bit,
               "Wasm64 span lost its vector store");
       const uint32_t HostPtrLocal = Span.NextUsesSecondStream() ? WasmMemFastValLocal : WasmMemFastPtrLocal;
       const uint32_t Disp = Span.Offsets[Span.Next++];
-      Function.LocalGet(WasmMemFastPtrLocal);
-      Function.I64Eqz();
-      Function.If();
-      EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
-      EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMem");
-      EmitGuestMemoryVectorStore(*this, IROp->Size);
-      Function.Else();
-      Function.LocalGet(HostPtrLocal);
-      EmitFPR128StoreValue(Function, IR, Op->Value, "FPR Span StoreMem");
-      Require(Function.V128Store(Disp, 0), "Wasm64 span vector store128");
-      Function.End();
+      auto EmitSlow = [&]() {
+        EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
+        EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMem");
+        EmitGuestMemoryVectorStore(*this, IROp->Size);
+      };
+      auto EmitFast = [&]() {
+        Function.LocalGet(HostPtrLocal);
+        EmitFPR128StoreValue(Function, IR, Op->Value, "FPR Span StoreMem");
+        Require(Function.V128Store(Disp, 0), "Wasm64 span vector store128");
+      };
+      if (Span.Mode == MemorySpan::EmitMode::Fast) {
+        EmitFast();
+      } else if (Span.Mode == MemorySpan::EmitMode::Slow) {
+        EmitSlow();
+      } else {
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Function.I64Eqz();
+        Function.If();
+        EmitSlow();
+        Function.Else();
+        EmitFast();
+        Function.End();
+      }
       return;
     }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);

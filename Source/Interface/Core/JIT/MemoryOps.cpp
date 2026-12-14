@@ -578,6 +578,7 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
   uint32_t WriteMask = 0;
   uint32_t StreamMask = 0;
   uint32_t VectorMask = 0;
+  IR::Ref LastMemNode = nullptr;
 
   auto AddMemOp = [&](const AddrExpr& Expr, uint32_t Width, bool IsWrite, bool IsVector) -> bool {
     uint32_t StreamIdx = 0;
@@ -664,26 +665,32 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
 
     if (Op->Op == IR::OP_WASMLOADMEM) {
       if (!HandleLoad(IR.GetOp<IR::IROp_WasmLoadMem>(Node), true)) break;
+      LastMemNode = Node;
       continue;
     }
     if (Op->Op == IR::OP_WASMLOADMEMTSO) {
       if (!HandleLoad(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node), false)) break;
+      LastMemNode = Node;
       continue;
     }
     if (Op->Op == IR::OP_LOADMEM) {
       if (!HandleLoad(IR.GetOp<IR::IROp_LoadMem>(Node), true)) break;
+      LastMemNode = Node;
       continue;
     }
     if (Op->Op == IR::OP_LOADMEMTSO) {
       if (!HandleLoad(IR.GetOp<IR::IROp_LoadMemTSO>(Node), false)) break;
+      LastMemNode = Node;
       continue;
     }
     if (Op->Op == IR::OP_STOREMEM) {
       if (!HandleStore(IR.GetOp<IR::IROp_StoreMem>(Node), true)) break;
+      LastMemNode = Node;
       continue;
     }
     if (Op->Op == IR::OP_STOREMEMTSO) {
       if (!HandleStore(IR.GetOp<IR::IROp_StoreMemTSO>(Node), false)) break;
+      LastMemNode = Node;
       continue;
     }
 
@@ -743,6 +750,8 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
   Span.WriteMask = WriteMask;
   Span.StreamMask = StreamMask;
   Span.VectorMask = VectorMask;
+  Span.LastNode = LastMemNode;
+  Span.Mode = LoweringContext::MemorySpan::EmitMode::PerOp;
   for (uint32_t I = 0; I < Count; ++I) {
     Span.Offsets[I] -= (StreamMask & (1U << I)) ? Stream1.Low : Stream0.Low;
   }
@@ -946,18 +955,10 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   Require(Class == IR::RegClass::GPR || Class == IR::RegClass::FPR, "Wasm64 guest load supports only GPR and FPR register classes");
   const std::optional<uint32_t> Destination = MemoryLoadDestinationLocal(CodeNode, Class);
   if (Span.Next == Span.Count && FastMem && Addr.IsImmediate() &&
-      ((GuestAddressSize == IR::OpSize::i64Bit && HasHoistedPageCache && Destination &&
-        (Class == IR::RegClass::GPR ||
-         (Class == IR::RegClass::FPR && IROp->Size == IR::OpSize::i128Bit &&
-          (IROp->Op == IR::OP_LOADMEM || IROp->Op == IR::OP_WASMLOADMEM)))) ||
-       (GuestAddressSize != IR::OpSize::i64Bit && Class == IR::RegClass::GPR && Destination &&
-        (IROp->Op == IR::OP_WASMLOADMEM || IROp->Op == IR::OP_WASMLOADMEMTSO) &&
-        (IROp->Size == IR::OpSize::i8Bit || IROp->Size == IR::OpSize::i16Bit || IROp->Size == IR::OpSize::i32Bit)))) {
-    if (GuestAddressSize == IR::OpSize::i64Bit) {
-      Begin64BitSpan(*this, CodeNode);
-    } else {
-      BeginFlatSpan(*this, CodeNode);
-    }
+      GuestAddressSize != IR::OpSize::i64Bit && Class == IR::RegClass::GPR && Destination &&
+      (IROp->Op == IR::OP_WASMLOADMEM || IROp->Op == IR::OP_WASMLOADMEMTSO) &&
+      (IROp->Size == IR::OpSize::i8Bit || IROp->Size == IR::OpSize::i16Bit || IROp->Size == IR::OpSize::i32Bit)) {
+    BeginFlatSpan(*this, CodeNode);
   }
   if (Span.Next < Span.Count) {
     Require(!Span.NextIsStore() && Destination.has_value(), "Wasm64 span lost its load");
@@ -967,27 +968,39 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
             "Wasm64 span load class/width mismatch");
     const uint32_t HostPtrLocal = Span.NextUsesSecondStream() ? WasmMemFastValLocal : WasmMemFastPtrLocal;
     const uint32_t Disp = Span.Offsets[Span.Next++];
-    // Keep loads at their original RIP. A zero result stays zero throughout
-    // the group, even if a miss callback refills the cache or remaps a page.
-    Function.LocalGet(WasmMemFastPtrLocal);
-    Function.I64Eqz();
-    Function.If();
-    EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
-    if (IsVec) {
-      EmitGuestMemoryVectorLoad(*this, IROp->Size);
+    auto EmitSlow = [&]() {
+      EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
+      if (IsVec) {
+        EmitGuestMemoryVectorLoad(*this, IROp->Size);
+      } else {
+        EmitGuestMemoryLoad(*this, IROp->Size);
+      }
+      Function.LocalSet(*Destination);
+    };
+    auto EmitFast = [&]() {
+      if (IsVec) {
+        Function.LocalGet(HostPtrLocal);
+        Require(Function.V128Load(Disp, 0), "Wasm64 span vector load128");
+      } else {
+        EmitSpanLoad(Function, HostPtrLocal, Disp, IROp->Size);
+      }
+      Function.LocalSet(*Destination);
+    };
+    if (Span.Mode == MemorySpan::EmitMode::Fast) {
+      EmitFast();
+    } else if (Span.Mode == MemorySpan::EmitMode::Slow) {
+      EmitSlow();
     } else {
-      EmitGuestMemoryLoad(*this, IROp->Size);
+      // Keep loads at their original RIP. A zero result stays zero throughout
+      // the group, even if a miss callback refills the cache or remaps a page.
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.I64Eqz();
+      Function.If();
+      EmitSlow();
+      Function.Else();
+      EmitFast();
+      Function.End();
     }
-    Function.LocalSet(*Destination);
-    Function.Else();
-    if (IsVec) {
-      Function.LocalGet(HostPtrLocal);
-      Require(Function.V128Load(Disp, 0), "Wasm64 span vector load128");
-    } else {
-      EmitSpanLoad(Function, HostPtrLocal, Disp, IROp->Size);
-    }
-    Function.LocalSet(*Destination);
-    Function.End();
     return;
   }
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
@@ -1196,27 +1209,35 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     OffsetScale = Store->OffsetScale;
   }
   Require(Class == IR::RegClass::GPR, "Wasm64 only lowers scalar GPR memory stores");
-  if (Span.Next == Span.Count && FastMem && GuestAddressSize == IR::OpSize::i64Bit &&
-      HasHoistedPageCache && Addr.IsImmediate()) {
-    Begin64BitSpan(*this, CodeNode);
-  }
   const bool InSpan = Span.Next < Span.Count;
   if (InSpan) {
     Require(Span.NextIsStore() && !Span.NextIsVector(), "Wasm64 span lost its scalar store");
     const uint32_t HostPtrLocal =
       (GuestAddressSize == IR::OpSize::i64Bit && !Span.NextUsesSecondStream()) ? WasmMemFastPtrLocal : WasmMemFastValLocal;
     const uint32_t Displacement = Span.Offsets[Span.Next++];
-    Function.LocalGet(WasmMemFastPtrLocal);
-    Function.I64Eqz();
-    Function.If();
-    EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
-    EmitValue(Function, IR, Value, GuestEntry);
-    EmitGuestMemoryStore(*this, IROp->Size);
-    Function.Else();
-    Function.LocalGet(HostPtrLocal);
-    EmitValue(Function, IR, Value, GuestEntry);
-    EmitSpanStoreOp(Function, Displacement, IROp->Size);
-    Function.End();
+    auto EmitSlow = [&]() {
+      EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
+      EmitValue(Function, IR, Value, GuestEntry);
+      EmitGuestMemoryStore(*this, IROp->Size);
+    };
+    auto EmitFast = [&]() {
+      Function.LocalGet(HostPtrLocal);
+      EmitValue(Function, IR, Value, GuestEntry);
+      EmitSpanStoreOp(Function, Displacement, IROp->Size);
+    };
+    if (Span.Mode == MemorySpan::EmitMode::Fast) {
+      EmitFast();
+    } else if (Span.Mode == MemorySpan::EmitMode::Slow) {
+      EmitSlow();
+    } else {
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.I64Eqz();
+      Function.If();
+      EmitSlow();
+      Function.Else();
+      EmitFast();
+      Function.End();
+    }
     return;
   }
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);

@@ -5954,16 +5954,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     }
-    size_t BlockOpIndex = 0;
+    fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> BlockOps;
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
-      const size_t CurOpIndex = BlockOpIndex++;
+      BlockOps.emplace_back(CodeNode, IROp);
+    }
+    auto EmitBlockOp = [&](size_t CurOpIndex, IR::Ref CodeNode, const IR::IROp_Header* IROp) -> bool {
       if (Context.SawTerminator) {
         // FEX may append unreachable fallback operations after a terminator.
         // Ignore only the tail of this block; later blocks still compile.
-        break;
+        return false;
       }
       if (DeferredTail && DeferredTail->ShouldSkip(CurOpIndex)) {
-        continue;
+        return true;
       }
       if (DeferredCondTail && CurOpIndex == DeferredCondTail->TriggerIdx) {
         auto EmitReplayLoop = [&]() {
@@ -6017,13 +6019,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           EmitReplayLoop();
           Function.End();
         }
-        continue;
+        return true;
       }
       if (DeferredCondTail && DeferredCondTail->ShouldSkip(CurOpIndex)) {
-        continue;
+        return true;
       }
       if (CurOpIndex < DeadFlagSkip.size() && DeadFlagSkip[CurOpIndex]) {
-        continue;
+        return true;
       }
       if (DirectJumpTable && CurOpIndex == DirectJumpTable->TriggerIdx && Context.Span.Next == Context.Span.Count) {
         constexpr uint32_t kJumpTableMissBlock = std::numeric_limits<uint32_t>::max();
@@ -6093,7 +6095,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.CurrentGuestRIP = GuestEntry + Marker->GuestEntryOffset;
           Context.PendingGuestRIP = true;
         }
-        continue;
+        return true;
       }
 
       // Keep only the last marker across register-only work. Ordinary loads
@@ -6813,6 +6815,125 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Function.I64Const(0);
           Function.LocalSet(WasmMruWriteDeltaLocal);
         }
+      }
+      return true;
+    };
+
+    auto OverlapsSpecialControl = [&](size_t K) noexcept -> bool {
+      if (DeferredTail && (K == DeferredTail->CondJumpIdx || DeferredTail->ShouldSkip(K))) {
+        return true;
+      }
+      if (DeferredCondTail && (K == DeferredCondTail->TriggerIdx || DeferredCondTail->ShouldSkip(K))) {
+        return true;
+      }
+      if (DirectJumpTable && K == DirectJumpTable->TriggerIdx) {
+        return true;
+      }
+      return false;
+    };
+
+    auto CanStart64BitSpan = [&](size_t Idx, const IR::IROp_Header* IROp) noexcept -> bool {
+      if (Context.SawTerminator || Context.Span.Next != Context.Span.Count ||
+          Context.GuestAddressSize != IR::OpSize::i64Bit || !Context.HasHoistedPageCache || Context.FastMem == nullptr ||
+          Context.SkipStackPushUntil != nullptr || Context.SkipStackPopOps != 0) {
+        return false;
+      }
+      if (OverlapsSpecialControl(Idx) || (Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx])) {
+        return false;
+      }
+      const auto CheckLoad = [&](auto* Load, bool AllowFPRVec) noexcept {
+        if (!Load->Addr.IsImmediate()) {
+          return false;
+        }
+        if (Load->Class == IR::RegClass::GPR) {
+          return true;
+        }
+        return AllowFPRVec && Load->Class == IR::RegClass::FPR && IROp->Size == IR::OpSize::i128Bit;
+      };
+      const auto CheckStore = [&](auto* Store, bool AllowFPRVec) noexcept {
+        if (!Store->Addr.IsImmediate()) {
+          return false;
+        }
+        if (Store->Class == IR::RegClass::GPR) {
+          return true;
+        }
+        return AllowFPRVec && Store->Class == IR::RegClass::FPR && IROp->Size == IR::OpSize::i128Bit;
+      };
+      const IR::Ref CodeNode = BlockOps[Idx].first;
+      switch (IROp->Op) {
+      case IR::IROps::OP_LOADMEM: return CheckLoad(IR.GetOp<IR::IROp_LoadMem>(CodeNode), true);
+      case IR::IROps::OP_WASMLOADMEM: return CheckLoad(IR.GetOp<IR::IROp_WasmLoadMem>(CodeNode), true);
+      case IR::IROps::OP_LOADMEMTSO: return CheckLoad(IR.GetOp<IR::IROp_LoadMemTSO>(CodeNode), false);
+      case IR::IROps::OP_WASMLOADMEMTSO: return CheckLoad(IR.GetOp<IR::IROp_WasmLoadMemTSO>(CodeNode), false);
+      case IR::IROps::OP_STOREMEM: return CheckStore(IR.GetOp<IR::IROp_StoreMem>(CodeNode), true);
+      case IR::IROps::OP_STOREMEMTSO: return CheckStore(IR.GetOp<IR::IROp_StoreMemTSO>(CodeNode), false);
+      default: return false;
+      }
+    };
+
+    for (size_t Idx = 0; Idx < BlockOps.size(); ++Idx) {
+      const auto [CodeNode, IROp] = BlockOps[Idx];
+      if (CanStart64BitSpan(Idx, IROp)) {
+        Begin64BitSpan(Context, CodeNode);
+        if (Context.Span.Next < Context.Span.Count && Context.Span.LastNode != nullptr) {
+          std::optional<size_t> EndIdx;
+          bool CleanRange = true;
+          for (size_t K = Idx; K < BlockOps.size(); ++K) {
+            if (OverlapsSpecialControl(K)) {
+              CleanRange = false;
+              break;
+            }
+            if (BlockOps[K].first == Context.Span.LastNode) {
+              EndIdx = K;
+              break;
+            }
+          }
+          if (CleanRange && EndIdx.has_value()) {
+            using EmitMode = Wasm64::LoweringContext::MemorySpan::EmitMode;
+            const uint32_t SavedCount = Context.Span.Count;
+            const uint64_t SavedGuestRIP = Context.CurrentGuestRIP;
+            const bool SavedPendingGuestRIP = Context.PendingGuestRIP;
+            const auto SavedKnownGPRConstants = Context.KnownGPRConstants;
+            const auto SavedKnownFixedGPRConstants = Context.KnownFixedGPRConstants;
+            const auto SavedKnownReadOnlyBasePage = Context.KnownReadOnlyBasePage;
+            const auto SavedKnownFixedReadOnlyBasePage = Context.KnownFixedReadOnlyBasePage;
+
+            Function.LocalGet(WasmMemFastPtrLocal);
+            Function.I64Eqz();
+            Function.If();
+            Context.Span.Mode = EmitMode::Slow;
+            Context.Span.Next = 0;
+            for (size_t K = Idx; K <= *EndIdx; ++K) {
+              EmitBlockOp(K, BlockOps[K].first, BlockOps[K].second);
+            }
+            Require(Context.Span.Next == SavedCount, "Wasm64 whole-span slow arm did not consume all span ops");
+
+            Function.Else();
+            Context.CurrentGuestRIP = SavedGuestRIP;
+            Context.PendingGuestRIP = SavedPendingGuestRIP;
+            Context.KnownGPRConstants = SavedKnownGPRConstants;
+            Context.KnownFixedGPRConstants = SavedKnownFixedGPRConstants;
+            Context.KnownReadOnlyBasePage = SavedKnownReadOnlyBasePage;
+            Context.KnownFixedReadOnlyBasePage = SavedKnownFixedReadOnlyBasePage;
+            Context.Span.Mode = EmitMode::Fast;
+            Context.Span.Next = 0;
+            for (size_t K = Idx; K <= *EndIdx; ++K) {
+              EmitBlockOp(K, BlockOps[K].first, BlockOps[K].second);
+            }
+            Require(Context.Span.Next == SavedCount, "Wasm64 whole-span fast arm did not consume all span ops");
+            Function.End();
+
+            Context.Span.Mode = EmitMode::PerOp;
+            Context.Span.Next = SavedCount;
+            Context.Span.LastNode = nullptr;
+            Idx = *EndIdx;
+            continue;
+          }
+          Context.Span.Mode = Wasm64::LoweringContext::MemorySpan::EmitMode::PerOp;
+        }
+      }
+      if (!EmitBlockOp(Idx, CodeNode, IROp)) {
+        break;
       }
     }
 

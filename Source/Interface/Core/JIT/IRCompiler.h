@@ -370,12 +370,19 @@ namespace Wasm64 {
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.
     struct MemorySpan {
+      enum class EmitMode : uint8_t {
+        PerOp = 0,
+        Fast = 1,
+        Slow = 2,
+      };
       std::array<int32_t, 16> Offsets {};
       uint32_t WriteMask {};
       uint32_t StreamMask {};
       uint32_t VectorMask {};
       uint32_t Next {};
       uint32_t Count {};
+      IR::Ref LastNode = nullptr;
+      EmitMode Mode = EmitMode::PerOp;
 
       bool NextIsStore() const {
         return (WriteMask & (1U << Next)) != 0;
