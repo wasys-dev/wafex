@@ -1021,15 +1021,107 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64Const(static_cast<int64_t>(UINT64_C(0x80000000000007FF)));
     Fn.I64And();
     Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
-    Fn.I64Ne();
+    Fn.I64Eq();
 
     Fn.LocalGet(Exp);
     Fn.I64Const(15361);
     Fn.I64Sub();
     Fn.I64Const(2045);
+    Fn.I64LeU();
+    Fn.I32And();
+    Fn.If();
+      Fn.LocalGet(Se);
+      Fn.I64Const(15);
+      Fn.I64ShrU();
+      Fn.I64Const(63);
+      Fn.I64Shl();
+      Fn.LocalGet(Exp);
+      Fn.I64Const(15360);
+      Fn.I64Sub();
+      Fn.I64Const(52);
+      Fn.I64Shl();
+      Fn.I64Or();
+      Fn.LocalGet(Sig);
+      Fn.I64Const(11);
+      Fn.I64ShrU();
+      Fn.I64Const(static_cast<int64_t>(UINT64_C(0x000FFFFFFFFFFFFF)));
+      Fn.I64And();
+      Fn.I64Or();
+      Fn.LocalSet(Bits);
+      EmitPackScalar64Return(Fn, Bits);
+    Fn.End();
+
+    // Inexact 64->53 RNE rounding when PE is already sticky and FCW.RC == 0.
+    // Require Exp in [15361, 17405] so rounding carry cannot overflow f64 max.
+    Fn.LocalGet(Sig);
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+    Fn.I64And();
+    Fn.I64Eqz();
+
+    Fn.LocalGet(Exp);
+    Fn.I64Const(15361);
+    Fn.I64Sub();
+    Fn.I64Const(2044);
     Fn.I64GtU();
     Fn.I32Or();
+
+    Fn.LocalGet(Frame);
+    Require(Fn.I32Load8U(PEFlagOffset), "Wasm64 F80ToF64 load PE");
+    Fn.I32Eqz();
+    Fn.I32Or();
+
+    Fn.LocalGet(Frame);
+    Require(Fn.I32Load16U(FCWOffset), "Wasm64 F80ToF64 load FCW");
+    Fn.I32Const(0x0C00);
+    Fn.I32And();
+    Fn.I32Const(0);
+    Fn.I32Ne();
+    Fn.I32Or();
     BranchIfMiss(Fn, 0, "Wasm64 F80ToF64 slow fallback");
+
+    // Bits = Rem = Sig & 0x7FF; Sig = Sig >> 11 (has implicit bit 52 set).
+    Fn.LocalGet(Sig);
+    Fn.I64Const(0x7FF);
+    Fn.I64And();
+    Fn.LocalSet(Bits);
+    Fn.LocalGet(Sig);
+    Fn.I64Const(11);
+    Fn.I64ShrU();
+    Fn.LocalSet(Sig);
+
+    // RoundUp = (Rem > 0x400) | ((Rem == 0x400) & (Sig & 1))
+    Fn.LocalGet(Sig);
+    Fn.LocalGet(Bits);
+    Fn.I64Const(0x400);
+    Fn.I64GtU();
+    Fn.LocalGet(Bits);
+    Fn.I64Const(0x400);
+    Fn.I64Eq();
+    Fn.LocalGet(Sig);
+    Fn.I32WrapI64();
+    Fn.I32Const(1);
+    Fn.I32And();
+    Fn.I32And();
+    Fn.I32Or();
+    Fn.I64ExtendI32U();
+    Fn.I64Add();
+    Fn.LocalTee(Sig);
+
+    // If bit 53 is set, shift right by 1 and increment Exp.
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x0020000000000000)));
+    Fn.I64And();
+    Fn.I64Eqz();
+    Fn.I32Eqz();
+    Fn.If();
+      Fn.LocalGet(Sig);
+      Fn.I64Const(1);
+      Fn.I64ShrU();
+      Fn.LocalSet(Sig);
+      Fn.LocalGet(Exp);
+      Fn.I64Const(1);
+      Fn.I64Add();
+      Fn.LocalSet(Exp);
+    Fn.End();
 
     Fn.LocalGet(Se);
     Fn.I64Const(15);
@@ -1043,8 +1135,6 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64Shl();
     Fn.I64Or();
     Fn.LocalGet(Sig);
-    Fn.I64Const(11);
-    Fn.I64ShrU();
     Fn.I64Const(static_cast<int64_t>(UINT64_C(0x000FFFFFFFFFFFFF)));
     Fn.I64And();
     Fn.I64Or();
@@ -1363,13 +1453,16 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     {CodeEmitter::ValType::I32, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
      CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
      CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
-     CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32}};
+     CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
   constexpr uint32_t Frame = 0, Op = 1, Lhs = 2, Rhs = 3;
   constexpr uint32_t FCW = 4;
   constexpr uint32_t SigA = 5, SeA = 6, ExpA = 7;
   constexpr uint32_t SigB = 8, SeB = 9, ExpB = 10;
   constexpr uint32_t BitsA = 11, BitsB = 12, ResBits = 13;
   constexpr uint32_t Bits32A = 14, Bits32B = 15, ResBits32 = 16;
+  constexpr uint32_t T0 = 17, T1 = 18, T2 = 19, T3 = 20, T4 = 21, T5 = 22;
 
   Require(Fn.Block(), "Wasm64 F80Bin miss block");
 
@@ -1662,6 +1755,320 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.LocalSet(SeA);
     EmitPackExt80Return(Fn, SigA, SeA);
   Fn.End();
+
+  // Case 3: PC == 3 (64-bit extended precision — Linux default).
+  if (Kind == WasmFastMemKind::F80Mul || Kind == WasmFastMemKind::F80Add || Kind == WasmFastMemKind::F80Sub) {
+    Fn.LocalGet(FCW);
+    Fn.I32Const(3);
+    Fn.I32Eq();
+    Fn.If();
+      // Require both operands to be normalized finite non-zero numbers:
+      // 1 <= Exp <= 0x7FFE and integer bit (1<<63) set in Sig.
+      Fn.LocalGet(ExpA);
+      Fn.I64Const(1);
+      Fn.I64Sub();
+      Fn.I64Const(0x7FFD);
+      Fn.I64GtU();
+
+      Fn.LocalGet(ExpB);
+      Fn.I64Const(1);
+      Fn.I64Sub();
+      Fn.I64Const(0x7FFD);
+      Fn.I64GtU();
+      Fn.I32Or();
+
+      Fn.LocalGet(SigA);
+      Fn.LocalGet(SigB);
+      Fn.I64And();
+      Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+      Fn.I64And();
+      Fn.I64Eqz();
+      Fn.I32Or();
+      BranchIfMiss(Fn, 1, "Wasm64 F80Bin ext80 non-normal fallback");
+
+      auto EmitExt80RNERound = [&](uint32_t SigL, uint32_t RemL, uint32_t ExpL) {
+        // RoundUp = (Rem > 0x8000000000000000) | ((Rem == 0x8000000000000000) & (Sig & 1))
+        Fn.LocalGet(RemL);
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+        Fn.I64GtU();
+        Fn.LocalGet(RemL);
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+        Fn.I64Eq();
+        Fn.LocalGet(SigL);
+        Fn.I32WrapI64();
+        Fn.I32Const(1);
+        Fn.I32And();
+        Fn.I32And();
+        Fn.I32Or();
+        Fn.If();
+          Fn.LocalGet(SigL);
+          Fn.I64Const(1);
+          Fn.I64Add();
+          Fn.LocalTee(SigL);
+          Fn.I64Eqz();
+          Fn.If();
+            Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+            Fn.LocalSet(SigL);
+            Fn.LocalGet(ExpL);
+            Fn.I64Const(1);
+            Fn.I64Add();
+            Fn.LocalSet(ExpL);
+          Fn.End();
+        Fn.End();
+      };
+
+      if (Kind == WasmFastMemKind::F80Mul) {
+        // Sign = (SeA ^ SeB) & 0x8000 -> T5
+        Fn.LocalGet(SeA);
+        Fn.LocalGet(SeB);
+        Fn.I64Xor();
+        Fn.I64Const(0x8000);
+        Fn.I64And();
+        Fn.LocalSet(T5);
+
+        // ExpRes = ExpA + ExpB - 16383 -> ExpA
+        Fn.LocalGet(ExpA);
+        Fn.LocalGet(ExpB);
+        Fn.I64Add();
+        Fn.I64Const(16383);
+        Fn.I64Sub();
+        Fn.LocalSet(ExpA);
+
+        // 64x64 -> 128: A0=BitsA, A1=BitsB, B0=ResBits, B1=T0
+        Fn.LocalGet(SigA);
+        Fn.I64Const(0xFFFFFFFF);
+        Fn.I64And();
+        Fn.LocalSet(BitsA);
+        Fn.LocalGet(SigA);
+        Fn.I64Const(32);
+        Fn.I64ShrU();
+        Fn.LocalSet(BitsB);
+        Fn.LocalGet(SigB);
+        Fn.I64Const(0xFFFFFFFF);
+        Fn.I64And();
+        Fn.LocalSet(ResBits);
+        Fn.LocalGet(SigB);
+        Fn.I64Const(32);
+        Fn.I64ShrU();
+        Fn.LocalSet(T0);
+
+        // P00 -> T1, P01 -> T2, P10 -> T3, P11 -> T4
+        Fn.LocalGet(BitsA); Fn.LocalGet(ResBits); Fn.I64Mul(); Fn.LocalSet(T1);
+        Fn.LocalGet(BitsA); Fn.LocalGet(T0); Fn.I64Mul(); Fn.LocalSet(T2);
+        Fn.LocalGet(BitsB); Fn.LocalGet(ResBits); Fn.I64Mul(); Fn.LocalSet(T3);
+        Fn.LocalGet(BitsB); Fn.LocalGet(T0); Fn.I64Mul(); Fn.LocalSet(T4);
+
+        // Mid = (P00 >> 32) + (P01 & 0xFFFFFFFF) + (P10 & 0xFFFFFFFF) -> BitsA
+        Fn.LocalGet(T1); Fn.I64Const(32); Fn.I64ShrU();
+        Fn.LocalGet(T2); Fn.I64Const(0xFFFFFFFF); Fn.I64And(); Fn.I64Add();
+        Fn.LocalGet(T3); Fn.I64Const(0xFFFFFFFF); Fn.I64And(); Fn.I64Add();
+        Fn.LocalSet(BitsA);
+
+        // Lo = (P00 & 0xFFFFFFFF) | (Mid << 32) -> SigB
+        Fn.LocalGet(T1); Fn.I64Const(0xFFFFFFFF); Fn.I64And();
+        Fn.LocalGet(BitsA); Fn.I64Const(32); Fn.I64Shl();
+        Fn.I64Or();
+        Fn.LocalSet(SigB);
+
+        // Hi = P11 + (P01 >> 32) + (P10 >> 32) + (Mid >> 32) -> SigA
+        Fn.LocalGet(T4);
+        Fn.LocalGet(T2); Fn.I64Const(32); Fn.I64ShrU(); Fn.I64Add();
+        Fn.LocalGet(T3); Fn.I64Const(32); Fn.I64ShrU(); Fn.I64Add();
+        Fn.LocalGet(BitsA); Fn.I64Const(32); Fn.I64ShrU(); Fn.I64Add();
+        Fn.LocalTee(SigA);
+
+        // If Hi < 0 (i.e. bit 63 set): ExpA += 1; else shift (Hi, Lo) left by 1.
+        Fn.I64Const(0);
+        Fn.I64LtS();
+        Fn.If();
+          Fn.LocalGet(ExpA);
+          Fn.I64Const(1);
+          Fn.I64Add();
+          Fn.LocalSet(ExpA);
+        Fn.Else();
+          Fn.LocalGet(SigA); Fn.I64Const(1); Fn.I64Shl();
+          Fn.LocalGet(SigB); Fn.I64Const(63); Fn.I64ShrU();
+          Fn.I64Or();
+          Fn.LocalSet(SigA);
+          Fn.LocalGet(SigB); Fn.I64Const(1); Fn.I64Shl();
+          Fn.LocalSet(SigB);
+        Fn.End();
+
+        EmitExt80RNERound(SigA, SigB, ExpA);
+
+        Fn.LocalGet(ExpA);
+        Fn.I64Const(1);
+        Fn.I64Sub();
+        Fn.I64Const(0x7FFD);
+        Fn.I64GtU();
+        BranchIfMiss(Fn, 1, "Wasm64 F80Mul ext80 range fallback");
+
+        Fn.LocalGet(T5);
+        Fn.LocalGet(ExpA);
+        Fn.I64Or();
+        Fn.LocalSet(SeA);
+        EmitPackExt80Return(Fn, SigA, SeA);
+      } else {
+        if (Kind == WasmFastMemKind::F80Sub) {
+          Fn.LocalGet(SeB);
+          Fn.I64Const(0x8000);
+          Fn.I64Xor();
+          Fn.LocalSet(SeB);
+        }
+
+        // Ensure |A| >= |B| by swapping if ExpA < ExpB || (ExpA == ExpB && SigA < SigB).
+        Fn.LocalGet(ExpA);
+        Fn.LocalGet(ExpB);
+        Fn.I64LtU();
+        Fn.LocalGet(ExpA);
+        Fn.LocalGet(ExpB);
+        Fn.I64Eq();
+        Fn.LocalGet(SigA);
+        Fn.LocalGet(SigB);
+        Fn.I64LtU();
+        Fn.I32And();
+        Fn.I32Or();
+        Fn.If();
+          Fn.LocalGet(ExpA); Fn.LocalGet(ExpB); Fn.LocalSet(ExpA); Fn.LocalSet(ExpB);
+          Fn.LocalGet(SigA); Fn.LocalGet(SigB); Fn.LocalSet(SigA); Fn.LocalSet(SigB);
+          Fn.LocalGet(SeA); Fn.LocalGet(SeB); Fn.LocalSet(SeA); Fn.LocalSet(SeB);
+        Fn.End();
+
+        // Diff = ExpA - ExpB -> T0
+        Fn.LocalGet(ExpA);
+        Fn.LocalGet(ExpB);
+        Fn.I64Sub();
+        Fn.LocalSet(T0);
+
+        // Align B into (T1 = SigB_aligned, T2 = Rem).
+        Fn.LocalGet(T0);
+        Fn.I64Eqz();
+        Fn.If();
+          Fn.LocalGet(SigB); Fn.LocalSet(T1);
+          Fn.I64Const(0); Fn.LocalSet(T2);
+        Fn.Else();
+          Fn.LocalGet(T0);
+          Fn.I64Const(64);
+          Fn.I64LtU();
+          Fn.If();
+            Fn.LocalGet(SigB); Fn.LocalGet(T0); Fn.I64ShrU(); Fn.LocalSet(T1);
+            Fn.LocalGet(SigB); Fn.I64Const(64); Fn.LocalGet(T0); Fn.I64Sub(); Fn.I64Shl(); Fn.LocalSet(T2);
+          Fn.Else();
+            Fn.I64Const(0); Fn.LocalSet(T1);
+            Fn.LocalGet(T0);
+            Fn.I64Const(64);
+            Fn.I64Eq();
+            Fn.If();
+              Fn.LocalGet(SigB); Fn.LocalSet(T2);
+            Fn.Else();
+              Fn.I64Const(1); Fn.LocalSet(T2);
+            Fn.End();
+          Fn.End();
+        Fn.End();
+
+        // Same sign vs opposite sign:
+        Fn.LocalGet(SeA);
+        Fn.LocalGet(SeB);
+        Fn.I64Xor();
+        Fn.I64Const(0x8000);
+        Fn.I64And();
+        Fn.I64Eqz();
+        Fn.If();
+          // Same sign: Sum = SigA + T1 -> T3; Carry = (Sum < SigA)
+          Fn.LocalGet(SigA);
+          Fn.LocalGet(T1);
+          Fn.I64Add();
+          Fn.LocalTee(T3);
+          Fn.LocalGet(SigA);
+          Fn.I64LtU();
+          Fn.If();
+            // Rem = (T3 << 63) | (T2 >> 1) | (T2 != 0)
+            Fn.LocalGet(T3); Fn.I64Const(63); Fn.I64Shl();
+            Fn.LocalGet(T2); Fn.I64Const(1); Fn.I64ShrU(); Fn.I64Or();
+            Fn.LocalGet(T2); Fn.I64Eqz(); Fn.I32Eqz(); Fn.I64ExtendI32U(); Fn.I64Or();
+            Fn.LocalSet(T2);
+            Fn.LocalGet(T3); Fn.I64Const(1); Fn.I64ShrU();
+            Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+            Fn.I64Or();
+            Fn.LocalSet(T3);
+            Fn.LocalGet(ExpA); Fn.I64Const(1); Fn.I64Add(); Fn.LocalSet(ExpA);
+          Fn.End();
+          Fn.LocalGet(T3); Fn.LocalSet(SigA);
+        Fn.Else();
+          // Opposite sign: exact cancellation -> fallback
+          Fn.LocalGet(T0);
+          Fn.I64Eqz();
+          Fn.LocalGet(SigA);
+          Fn.LocalGet(SigB);
+          Fn.I64Eq();
+          Fn.I32And();
+          BranchIfMiss(Fn, 2, "Wasm64 F80Add/Sub exact cancellation fallback");
+
+          // Borrow = (T2 != 0), Sub = SigA - T1 - Borrow -> SigA; Rem = 0 - T2 -> T2
+          Fn.LocalGet(SigA);
+          Fn.LocalGet(T1);
+          Fn.I64Sub();
+          Fn.LocalGet(T2);
+          Fn.I64Eqz();
+          Fn.I32Eqz();
+          Fn.I64ExtendI32U();
+          Fn.I64Sub();
+          Fn.LocalTee(SigA);
+
+          Fn.I64Eqz();
+          BranchIfMiss(Fn, 2, "Wasm64 F80Add/Sub zero mantissa fallback");
+
+          Fn.I64Const(0);
+          Fn.LocalGet(T2);
+          Fn.I64Sub();
+          Fn.LocalSet(T2);
+
+          // Normalize via clz(SigA) -> T4
+          Fn.LocalGet(SigA);
+          Fn.I64Clz();
+          Fn.LocalTee(T4);
+          Fn.I64Eqz();
+          Fn.I32Eqz();
+          Fn.If();
+            Fn.LocalGet(T4);
+            Fn.LocalGet(ExpA);
+            Fn.I64GeU();
+            BranchIfMiss(Fn, 3, "Wasm64 F80Add/Sub subnormal fallback");
+
+            Fn.LocalGet(ExpA);
+            Fn.LocalGet(T4);
+            Fn.I64Sub();
+            Fn.LocalSet(ExpA);
+
+            Fn.LocalGet(SigA); Fn.LocalGet(T4); Fn.I64Shl();
+            Fn.LocalGet(T2); Fn.I64Const(64); Fn.LocalGet(T4); Fn.I64Sub(); Fn.I64ShrU();
+            Fn.I64Or();
+            Fn.LocalSet(SigA);
+
+            Fn.LocalGet(T2); Fn.LocalGet(T4); Fn.I64Shl();
+            Fn.LocalSet(T2);
+          Fn.End();
+        Fn.End();
+
+        EmitExt80RNERound(SigA, T2, ExpA);
+
+        Fn.LocalGet(ExpA);
+        Fn.I64Const(1);
+        Fn.I64Sub();
+        Fn.I64Const(0x7FFD);
+        Fn.I64GtU();
+        BranchIfMiss(Fn, 1, "Wasm64 F80Add/Sub ext80 range fallback");
+
+        Fn.LocalGet(SeA);
+        Fn.I64Const(0x8000);
+        Fn.I64And();
+        Fn.LocalGet(ExpA);
+        Fn.I64Or();
+        Fn.LocalSet(SeA);
+        EmitPackExt80Return(Fn, SigA, SeA);
+      }
+    Fn.End();
+  }
 
   Fn.End(); // miss
   Fn.LocalGet(Frame);
