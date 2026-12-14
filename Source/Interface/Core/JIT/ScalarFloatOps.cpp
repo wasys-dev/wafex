@@ -76,15 +76,11 @@ namespace {
   void EmitScalarFloatCallAndInsert(LoweringContext& Context, IR::Ref CodeNode, bool IsF32, uint32_t Import,
                                     WasmSSEOperation Operation, bool DeadResult, EmitOperandsFn&& EmitOperands) {
     auto& Function = Context.Function;
-    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
-    EmitPublishGuestRIP(Function);
-    EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
     Function.I32Const(static_cast<int32_t>(Operation));
     EmitOperands();
     Context.CallImport(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
-    EmitFinishPureForeignCall(Function);
 
     if (!DeadResult) {
       Function.LocalGet(WasmSecondaryVectorLocal);
@@ -111,7 +107,13 @@ namespace {
 
   constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
 
-  void EmitCheckDefaultMXCSR(CodeEmitter::FunctionEmitter& Function) {
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar float fast-path");
     Function.I64Const(0xFFC0);
@@ -189,7 +191,7 @@ namespace {
       Function.LocalSet(WasmSystemVectorLocal);
     }
 
-    EmitCheckDefaultMXCSR(Function);
+    EmitCheckDefaultMXCSR(Context);
     Function.If();
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);
@@ -244,7 +246,7 @@ namespace {
       Function.LocalSet(WasmSystemVectorLocal);
     }
 
-    EmitCheckDefaultMXCSR(Function);
+    EmitCheckDefaultMXCSR(Context);
     Function.If();
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);

@@ -117,15 +117,11 @@ namespace {
   template <typename EmitOperandsFn>
   void EmitSSEFloatRuntimeCall(LoweringContext& Context, uint32_t Import, WasmSSEOperation Operation, EmitOperandsFn&& EmitOperands) {
     auto& Function = Context.Function;
-    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
-    EmitPublishGuestRIP(Function);
-    EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
     Function.I32Const(static_cast<int32_t>(Operation));
     EmitOperands();
     Context.CallImport(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
-    EmitFinishPureForeignCall(Function);
 
     // Keep the original architectural status visible at the next lane's
     // foreign-call boundary. A changed generation returns above, preserving
@@ -245,7 +241,13 @@ namespace {
     EmitCommitFloatExceptionFlags(Context);
   }
 
-  void EmitCheckDefaultMXCSR(CodeEmitter::FunctionEmitter& Function) {
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for vector float fast-path");
     Function.I64Const(0xFFC0);
@@ -311,7 +313,7 @@ namespace {
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
     auto& Function = Context.Function;
 
-    EmitCheckDefaultMXCSR(Function);
+    EmitCheckDefaultMXCSR(Context);
     Function.If();
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);
@@ -349,7 +351,7 @@ namespace {
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
     auto& Function = Context.Function;
 
-    EmitCheckDefaultMXCSR(Function);
+    EmitCheckDefaultMXCSR(Context);
     Function.If();
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);

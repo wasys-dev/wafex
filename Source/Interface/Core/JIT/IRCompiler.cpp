@@ -4060,7 +4060,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmDeferredRetSrc2Local - WasmGPRLocalBase + 1, ValType::I64);
+  fextl::vector<ValType> Locals(WasmDefaultMxcsrLocal - WasmGPRLocalBase + 1, ValType::I64);
   std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
             Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
@@ -4423,11 +4423,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool HasInlineableSyscall = false;
   bool HasStringMemOp = false;
   bool WritesSystemFlags = false;
+  bool HasSSEFloatFastPathOp = false;
+  bool WritesMXCSR = false;
   bool HasUnexpectedMaterializeOp = false;
   fextl::vector<bool> BlockReadsIncomingR11(Blocks.size(), false);
   uint32_t StackPageOpCount = 0;
   bool EntryBlockHasStackPageOp = false;
   constexpr uint32_t Flags8Offset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[8]);
+  constexpr uint32_t MXCSRStateOffset = offsetof(FEXCore::Core::CPUState, mxcsr);
   fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
   fextl::vector<std::optional<uint32_t>> UncondSucc(Blocks.size());
   fextl::vector<std::optional<uint64_t>> ExitConstRIPs;
@@ -4509,15 +4512,35 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         UsedRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RAX);
         DirtyRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RAX);
       }
+      if (IROp->Op == IR::IROps::OP_VFADDSCALARINSERT || IROp->Op == IR::IROps::OP_VFSUBSCALARINSERT ||
+          IROp->Op == IR::IROps::OP_VFMULSCALARINSERT || IROp->Op == IR::IROps::OP_VFDIVSCALARINSERT ||
+          IROp->Op == IR::IROps::OP_VFSQRTSCALARINSERT || IROp->Op == IR::IROps::OP_VFADD ||
+          IROp->Op == IR::IROps::OP_VFSUB || IROp->Op == IR::IROps::OP_VFMUL ||
+          IROp->Op == IR::IROps::OP_VFDIV || IROp->Op == IR::IROps::OP_VFSQRT) {
+        HasSSEFloatFastPathOp = true;
+      }
+      if (IROp->Op == IR::IROps::OP_SETROUNDINGMODE || IROp->Op == IR::IROps::OP_PUSHROUNDINGMODE ||
+          IROp->Op == IR::IROps::OP_POPROUNDINGMODE || IROp->Op == IR::IROps::OP_WASMCHECKMXCSR ||
+          IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED || IROp->Op == IR::IROps::OP_CONTEXTCLEAR ||
+          IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_SYSCALL ||
+          IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+        WritesMXCSR = true;
+      }
       if (IROp->Op == IR::IROps::OP_STORECONTEXT) {
         const uint32_t Off = IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset;
         if (Off < Flags8Offset + 16 && Flags8Offset < Off + 32) {
           WritesSystemFlags = true;
         }
+        if (Off < MXCSRStateOffset + 4 && MXCSRStateOffset < Off + 32) {
+          WritesMXCSR = true;
+        }
       } else if (IROp->Op == IR::IROps::OP_STORECONTEXTPAIR) {
         const uint32_t Off = IR.GetOp<IR::IROp_StoreContextPair>(CodeNode)->Offset;
         if (Off < Flags8Offset + 16 && Flags8Offset < Off + 32) {
           WritesSystemFlags = true;
+        }
+        if (Off < MXCSRStateOffset + 4 && MXCSRStateOffset < Off + 32) {
+          WritesMXCSR = true;
         }
       } else if (IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED || IROp->Op == IR::IROps::OP_CONTEXTCLEAR ||
                  IROp->Op == IR::IROps::OP_THUNK) {
@@ -5524,6 +5547,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmMruWritePageLocal);
   }
+  const bool HasHoistedDefaultMxcsr = HasSSEFloatFastPathOp && !WritesMXCSR;
+  if (HasHoistedDefaultMxcsr) {
+    constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 prologue could not load MXCSR");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+    Function.I64ExtendI32U();
+    Function.LocalSet(WasmDefaultMxcsrLocal);
+  }
   const bool HasHoistedSysFlags = HasDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && !WritesSystemFlags;
   const bool HasHoistedFastSyscall =
     HasInlineableSyscall && HasInternalLoop && GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx;
@@ -6366,6 +6401,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasLocalBudget = HasLocalBudget;
     Context.HasHoistedFastSyscall = HasHoistedFastSyscall;
     Context.HasDeferredSyscallR11 = HasDeferredSyscallR11;
+    Context.HasHoistedDefaultMxcsr = HasHoistedDefaultMxcsr;
     const uint64_t LoopHeaderRIP = Context.CurrentGuestRIP;
     uint32_t SelfLoopDepth = 0;
     bool DeferredLoopClosed = false;
