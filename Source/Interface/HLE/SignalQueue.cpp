@@ -10,6 +10,7 @@
 
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/X86Enums.h>
+#include <FEXCore/Utils/CompilerDefs.h>
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXHeaderUtils/Syscalls.h>
 
@@ -247,7 +248,7 @@ void FEXWasmNoteGuestSignalAction(int Signal, bool HasCustomHandler) noexcept {
   GlobalWasmHasCustomGuestSignalHandler.store(NewMask != 0 ? 1u : 0u, std::memory_order_release);
 }
 
-extern "C" const std::atomic<uint32_t>* FEXWasmGetHasCustomGuestSignalHandlerPtr() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY const std::atomic<uint32_t>* FEXWasmGetHasCustomGuestSignalHandlerPtr() noexcept {
   return &GlobalWasmHasCustomGuestSignalHandler;
 }
 

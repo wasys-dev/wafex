@@ -12,8 +12,9 @@ if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 endif()
 
 option(WAFEX_BUILD_FEX "Build embedded External/FEX runtime from top-level wafex" OFF)
+option(FEX_BUILD_WASM_IR_PROBE "Build the native x86-to-Wasm IR probe tool" OFF)
 set(_wafex_top_fex OFF)
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND (WAFEX_BUILD_FEX OR CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64"))
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND (WAFEX_BUILD_FEX OR FEX_BUILD_WASM_IR_PROBE OR CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64"))
   set(_wafex_top_fex ON)
   if(CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
     set(ARCHITECTURE_wasm64 1)
@@ -203,7 +204,7 @@ target_include_directories(FEXWasmCodeRuntime
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include>
 )
 target_link_libraries(FEXWasmCodeRuntime PUBLIC FEXWasmCodeEmitter)
-if(NOT FEX_WASM_STANDALONE)
+if(NOT FEX_WASM_STANDALONE AND TARGET fmt::fmt)
   target_link_libraries(FEXWasmCodeRuntime PUBLIC fmt::fmt)
 endif()
 target_link_libraries(FEXWasmCodeRuntime PRIVATE ${CMAKE_DL_LIBS})
@@ -467,7 +468,6 @@ target_sources(FEXWasmBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/InstructionFetch.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/CodeValidation.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAIO.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestNuma.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocket.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocketCall.cpp"
@@ -551,6 +551,7 @@ endif()
 target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/HostFeatures.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIO.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProtection.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAdvice.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcessAdvice.cpp"
@@ -1188,6 +1189,20 @@ if(_wafex_top_fex)
     message(FATAL_ERROR "External/FEX submodule is missing; run git submodule update --init External/FEX")
   endif()
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/External/FEX")
+  if(NOT FEX_WASM_STANDALONE)
+    if(NOT TARGET fmt::fmt)
+      find_package(fmt QUIET)
+    endif()
+    if(TARGET fmt::fmt)
+      target_link_libraries(FEXWasmCodeRuntime PUBLIC fmt::fmt)
+    endif()
+  endif()
+  if(FEX_BUILD_WASM_IR_PROBE)
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" OR ARCHITECTURE_wasm64)
+      message(FATAL_ERROR "FEX_BUILD_WASM_IR_PROBE requires a native x86_64 build")
+    endif()
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/WasmIRProbe")
+  endif()
   if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
     target_compile_options(cephes_128bit PRIVATE -mno-tail-call)
   endif()
