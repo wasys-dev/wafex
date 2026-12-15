@@ -126,6 +126,45 @@ namespace {
     Function.LocalSet(DestinationLocal);
   }
 
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSRRCOffset, 2), "Wasm64 could not load MXCSR for vector float round fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
+
+  void EmitSIMD128Round(CodeEmitter::FunctionEmitter& Function, IR::OpSize ElementSize, IR::RoundMode Round) {
+    const bool IsF32 = ElementSize == IR::OpSize::i32Bit;
+    switch (Round) {
+    case IR::RoundMode::Host:
+    case IR::RoundMode::Nearest:
+      if (IsF32) Function.F32x4Nearest();
+      else Function.F64x2Nearest();
+      return;
+    case IR::RoundMode::NegInfinity:
+      if (IsF32) Function.F32x4Floor();
+      else Function.F64x2Floor();
+      return;
+    case IR::RoundMode::PosInfinity:
+      if (IsF32) Function.F32x4Ceil();
+      else Function.F64x2Ceil();
+      return;
+    case IR::RoundMode::TowardsZero:
+      if (IsF32) Function.F32x4Trunc();
+      else Function.F64x2Trunc();
+      return;
+    }
+    Require(false, "Wasm64 SIMD128 round received unsupported mode");
+  }
+
   void EmitSSEVectorFToI(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, const IR::IROp_Vector_FToI* Op,
                          uint32_t LaneCount) {
     auto& Function = Context.Function;
@@ -141,6 +180,18 @@ namespace {
       EmitFPRValue(Function, Context.IR, Op->Vector);
     }
     Function.LocalSet(WasmSystemVectorLocal);
+
+    if (IROp->Size == IR::OpSize::i128Bit) {
+      EmitCheckDefaultMXCSR(Context);
+      Function.If();
+      if (!DeadResult) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        EmitSIMD128Round(Function, IROp->ElementSize, Op->Round);
+        Function.LocalSet(VectorFloatRoundDestinationLocal(CodeNode));
+      }
+      Function.Else();
+    }
+
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);
       if (IROp->Size == IR::OpSize::i64Bit) {
@@ -180,6 +231,10 @@ namespace {
     EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
     if (!DeadResult) {
       Function.LocalSet(VectorFloatRoundDestinationLocal(CodeNode));
+    }
+
+    if (IROp->Size == IR::OpSize::i128Bit) {
+      Function.End();
     }
   }
 

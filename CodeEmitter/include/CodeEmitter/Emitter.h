@@ -517,6 +517,30 @@ public:
   void F32x4Add() {
     EmitSIMDOpcode(Wasm::SIMD::F32x4Add);
   }
+  void F32x4Ceil() {
+    EmitSIMDOpcode(Wasm::SIMD::F32x4Ceil);
+  }
+  void F32x4Floor() {
+    EmitSIMDOpcode(Wasm::SIMD::F32x4Floor);
+  }
+  void F32x4Trunc() {
+    EmitSIMDOpcode(Wasm::SIMD::F32x4Trunc);
+  }
+  void F32x4Nearest() {
+    EmitSIMDOpcode(Wasm::SIMD::F32x4Nearest);
+  }
+  void F64x2Ceil() {
+    EmitSIMDOpcode(Wasm::SIMD::F64x2Ceil);
+  }
+  void F64x2Floor() {
+    EmitSIMDOpcode(Wasm::SIMD::F64x2Floor);
+  }
+  void F64x2Trunc() {
+    EmitSIMDOpcode(Wasm::SIMD::F64x2Trunc);
+  }
+  void F64x2Nearest() {
+    EmitSIMDOpcode(Wasm::SIMD::F64x2Nearest);
+  }
   void F32x4Sub() {
     EmitSIMDOpcode(Wasm::SIMD::F32x4Sub);
   }
