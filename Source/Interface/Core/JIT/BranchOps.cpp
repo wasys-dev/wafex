@@ -239,7 +239,15 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
     // comparison width. Those IR nodes leave CompareSize invalid; test the
     // normalized 64-bit GPR value in that case. Keep an explicitly supplied
     // 32/64-bit width meaningful for callers that do provide one.
-    const uint32_t Width = CondJump->CompareSize == IR::OpSize::iInvalid ? 64 : RequireIntegerBitWidth(CondJump->CompareSize);
+    uint32_t Width = 64;
+  switch (CondJump->CompareSize) {
+  case IR::OpSize::iInvalid: Width = 64; break;
+  case IR::OpSize::i8Bit: Width = 8; break;
+  case IR::OpSize::i16Bit: Width = 16; break;
+  case IR::OpSize::i32Bit: Width = 32; break;
+  case IR::OpSize::i64Bit: Width = 64; break;
+  default: Require(false, "Wasm64 CondJump requires an 8, 16, 32, or 64-bit comparison size"); break;
+  }
     const uint64_t Bit = RequireInlineConstant(IR, CondJump->Cmp2, "bit-test condition");
     Require(Bit < Width, "Wasm64 bit-test condition index {} is outside its {}-bit operand", Bit, Width);
     EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry);
@@ -261,7 +269,15 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
   // The native backend interprets every non-i32 value as a 64-bit GPR test;
   // keep that contract for iInvalid while still rejecting unsupported explicit
   // widths in Wasm lowering.
-  const uint32_t Width = CondJump->CompareSize == IR::OpSize::iInvalid ? 64 : RequireIntegerBitWidth(CondJump->CompareSize);
+  uint32_t Width = 64;
+  switch (CondJump->CompareSize) {
+  case IR::OpSize::iInvalid: Width = 64; break;
+  case IR::OpSize::i8Bit: Width = 8; break;
+  case IR::OpSize::i16Bit: Width = 16; break;
+  case IR::OpSize::i32Bit: Width = 32; break;
+  case IR::OpSize::i64Bit: Width = 64; break;
+  default: Require(false, "Wasm64 CondJump requires an 8, 16, 32, or 64-bit comparison size"); break;
+  }
   if (Condition == IR::CondClass::MI || Condition == IR::CondClass::PL) {
     EmitSubtractionSignCondition(Function, IR, CondJump, Width, false, GuestEntry);
     return;
