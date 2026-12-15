@@ -314,7 +314,7 @@ namespace {
     auto& Function = Context.Function;
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalGet(WasmSecondaryVectorLocal);
@@ -352,7 +352,7 @@ namespace {
     auto& Function = Context.Function;
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);
       if (IsF32) {

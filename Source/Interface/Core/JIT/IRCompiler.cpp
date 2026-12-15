@@ -2632,7 +2632,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     Require(Function.I64Load(TailCachePtrOffset), "Wasm64 could not load TailCache pointer at tail exit");
     Function.LocalTee(WasmScratchLocal0);
     Function.I64Eqz();
-    Require(Function.BrIf(0), "Wasm64 could not branch on null TailCache pointer");
+    Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on null TailCache pointer");
 
     if (CheckCsIdx) {
       Function.LocalGet(WasmStateParameter);
@@ -2640,7 +2640,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       Function.LocalGet(WasmStateParameter);
       Require(Function.I32Load(ExpectedCsIdxOffset), "Wasm64 could not load expected cs_idx at tail exit");
       Function.I32Ne();
-      Require(Function.BrIf(0), "Wasm64 could not branch on cs_idx mismatch");
+      Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on cs_idx mismatch");
     }
 
     const bool Pure64Bit = Is64BitGuest && !CheckCsIdx;
@@ -2653,7 +2653,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
       Require(Function.I64Load(0), "Wasm64 could not load global TailCache epoch");
       Function.I64Ne();
-      Require(Function.BrIf(0), "Wasm64 could not branch on TailCache epoch mismatch");
+      Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on TailCache epoch mismatch");
 
       Function.LocalGet(WasmStateParameter);
       SelfReturnCallRelocs->push_back(Function.ReturnCallPlaceholder1Byte());
@@ -2673,7 +2673,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
                 "Wasm64 could not load constant-RIP TailCache entry GuestRIP");
         Function.I64Const(std::bit_cast<int64_t>(*ConstNewRIP));
         Function.I64Ne();
-        Require(Function.BrIf(0), "Wasm64 could not branch on constant-RIP TailCache GuestRIP miss");
+        Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on constant-RIP TailCache GuestRIP miss");
 
         Function.LocalGet(WasmScratchLocal0);
         Require(Function.I64Load(EntryByteOff + offsetof(WasmTailCacheEntry, Slot)),
@@ -2683,7 +2683,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Function.I64ShrU();
         Function.LocalGet(WasmForeignGenerationLocal);
         Function.I64Ne();
-        Require(Function.BrIf(0), "Wasm64 could not branch on constant-RIP TailCache entry epoch miss");
+        Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on constant-RIP TailCache entry epoch miss");
 
         Function.LocalGet(WasmStateParameter);
         Function.LocalGet(WasmScratchLocal1);
@@ -2732,7 +2732,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
                 "Wasm64 could not load TailCache entry GuestRIP");
         Function.LocalGet(WasmScratchLocal1);
         Function.I64Ne();
-        Require(Function.BrIf(0), "Wasm64 could not branch on TailCache GuestRIP miss");
+        Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on TailCache GuestRIP miss");
 
         Function.LocalGet(WasmScratchLocal2);
         Require(Function.I64Load(Entries + offsetof(WasmTailCacheEntry, Slot)),
@@ -2742,7 +2742,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Function.I64ShrU();
         Function.LocalGet(WasmForeignGenerationLocal);
         Function.I64Ne();
-        Require(Function.BrIf(0), "Wasm64 could not branch on TailCache entry epoch miss");
+        Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on TailCache entry epoch miss");
 
         Function.LocalGet(WasmStateParameter);
         Function.LocalGet(WasmScratchLocal1);
@@ -6380,7 +6380,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       Function.LocalGet(WasmBlockIndexLocal);
       Function.I32WrapI64();
-      Function.If();
+      Function.IfUnlikely();
         if (UseDirectSmallDispatch && NonZeroDispatchTargets.size() <= 2) {
           for (uint32_t T : NonZeroDispatchTargets) {
             Function.LocalGet(WasmBlockIndexLocal);

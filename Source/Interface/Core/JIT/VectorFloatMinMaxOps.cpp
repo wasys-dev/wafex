@@ -188,7 +188,7 @@ namespace {
     Function.LocalSet(WasmSecondaryVectorLocal);
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!IsDeadVectorFloatMinMaxResult(CodeNode, Operation)) {
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalGet(WasmSecondaryVectorLocal);

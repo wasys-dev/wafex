@@ -691,7 +691,7 @@ namespace {
     Function.LocalSet(WasmSystemVectorLocal);
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);
       Function.F32x4DemoteF64x2Zero();
@@ -844,7 +844,7 @@ namespace {
     Function.LocalSet(WasmSystemVectorLocal);
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);
       Function.F64x2PromoteLowF32x4();
@@ -948,7 +948,7 @@ namespace {
     }
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       Function.LocalGet(WasmSecondaryVectorLocal);
       Function.LocalGet(WasmSystemVectorLocal);

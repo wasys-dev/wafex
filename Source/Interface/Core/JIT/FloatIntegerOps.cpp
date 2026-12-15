@@ -293,7 +293,7 @@ namespace {
                              bool DeadResult, uint32_t DestinationLocal) {
     auto& Function = Context.Function;
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       EmitSnapshotRawScalarBits(Context, Scalar, SourceSize);
       EmitRoundToBits(Function, SourceSize, IR::RoundMode::Nearest);
@@ -378,7 +378,7 @@ void EmitFloatIntegerConvert(LoweringContext& Context, IR::Ref CodeNode, const I
                                                                                                   "f32/f64 sources");
     auto& Function = Context.Function;
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       EmitSnapshotRawScalarBits(Context, Op->Scalar, Op->SrcElementSize);
       EmitFloatInRange(Function, WasmScratchLocal0, Op->SrcElementSize, IROp->Size, true);

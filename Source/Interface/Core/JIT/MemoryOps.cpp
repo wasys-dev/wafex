@@ -878,7 +878,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
         Fn.I64Sub();
         Fn.I64Const(static_cast<int64_t>(MaxOffset));
         Fn.I64LeU();
-        Fn.IfLikely();
+        Fn.If();
           Fn.LocalGet(WasmMemFastAddrLocal);
           Fn.LocalGet(FirstDeltaLocal);
           Fn.I64Add();
@@ -1212,7 +1212,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.I64LeU();
-      Function.IfLikely();
+      Function.If();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.LocalGet(FirstDeltaLocal);
       Function.I64Add();

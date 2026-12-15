@@ -174,7 +174,7 @@ namespace {
         Function.I64Const(0x1F80);
         Function.I64Eq();
       }
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmSystemVectorLocal);
       Function.F32x4ConvertI32x4S();
       Function.LocalSet(DestinationLocal);

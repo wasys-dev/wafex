@@ -97,7 +97,7 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
   Context.Function.LocalSet(WasmScratchLocal0);
 
   EmitCheckDefaultMXCSR(Context);
-  Context.Function.If();
+  Context.Function.IfLikely();
   if (!DeadResult) {
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalGet(WasmScratchLocal0);

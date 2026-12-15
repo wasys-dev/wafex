@@ -226,7 +226,7 @@ namespace {
     auto& Function = Context.Function;
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
       Function.LocalSet(WasmSystemVectorLocal);
@@ -311,7 +311,7 @@ namespace {
     auto& Function = Context.Function;
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       EmitVectorValue(Function, Context.IR, Op->Vector, Context.GuestEntry);
       Function.LocalSet(WasmSystemVectorLocal);

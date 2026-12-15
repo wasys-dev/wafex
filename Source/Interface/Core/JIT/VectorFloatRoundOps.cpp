@@ -183,7 +183,7 @@ namespace {
 
     if (IROp->Size == IR::OpSize::i128Bit) {
       EmitCheckDefaultMXCSR(Context);
-      Function.If();
+      Function.IfLikely();
       if (!DeadResult) {
         Function.LocalGet(WasmSystemVectorLocal);
         EmitSIMD128Round(Function, IROp->ElementSize, Op->Round);

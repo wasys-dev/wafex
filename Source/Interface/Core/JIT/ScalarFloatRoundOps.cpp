@@ -124,7 +124,7 @@ namespace {
     }
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalGet(WasmScratchLocal0);

@@ -906,7 +906,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           Function.I32WrapI64();
           Function.I32Const(static_cast<int32_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
           Function.I32And();
-          Function.If();
+          Function.IfLikely();
           Function.I64Const(FastHostNR);
           for (int i = 0; i < 6; ++i) {
             Function.I64Const(0);
@@ -921,7 +921,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           auto BranchClkMiss = [&](const char* Msg) {
             const uint32_t CurDepth = Function.CurrentControlDepth();
             Require(CurDepth >= FastClkMissDepth, "Wasm64 fast clock_gettime miss depth underflow");
-            Require(Function.BrIf(CurDepth - FastClkMissDepth), Msg);
+            Require(Function.BrIfUnlikely(CurDepth - FastClkMissDepth), Msg);
           };
           Function.LocalGet(WasmMruReadDeltaLocal);
           Function.I64Const(static_cast<int64_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
@@ -960,7 +960,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           auto BranchRWMiss = [&](const char* Msg) {
             const uint32_t CurDepth = Function.CurrentControlDepth();
             Require(CurDepth >= FastRWMissDepth, "Wasm64 fast read/write miss depth underflow");
-            Require(Function.BrIf(CurDepth - FastRWMissDepth), Msg);
+            Require(Function.BrIfUnlikely(CurDepth - FastRWMissDepth), Msg);
           };
           constexpr int64_t FastRWFlags = static_cast<int64_t>(
             WasmFastSyscallContext::FlagSingleThreadedNoCustomSig |
@@ -1035,7 +1035,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           Function.LocalTee(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RAX);
           Function.I64Const(-static_cast<int64_t>(EBADF));
           Function.I64Eq();
-          Function.If();
+          Function.IfUnlikely();
           Function.LocalGet(WasmMruWritePageLocal);
           Function.LocalGet(WasmScratchLocal1);
           Function.I64Const(2);
@@ -1055,7 +1055,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       auto BranchMiss = [&](const char* Msg) {
         const uint32_t CurDepth = Function.CurrentControlDepth();
         Require(CurDepth >= MissDepth, "Wasm64 inline syscall miss depth underflow");
-        Require(Function.BrIf(CurDepth - MissDepth), Msg);
+        Require(Function.BrIfUnlikely(CurDepth - MissDepth), Msg);
       };
 
       // Load FastCtx pointer; null means fast syscall or SUD-free fast path is disabled.
@@ -1093,7 +1093,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I64Const(static_cast<int64_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
       Function.I64And();
       Function.I64Eqz();
-      Function.If();
+      Function.IfUnlikely();
       if (LazyMaterialize) {
         if (HasDeferredSyscallR11) {
           EmitFlushDeferredSyscallR11(Function, FastMem);
@@ -1114,12 +1114,12 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.I64Const(static_cast<int64_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
         Function.I64And();
         Function.I64Eqz();
-        Function.If();
+        Function.IfUnlikely();
         Function.LocalGet(WasmStateParameter);
         Require(Function.I64Load(GenOffset), "Wasm64 could not reload SignalRestoreGeneration");
         Function.LocalGet(WasmForeignGenerationLocal);
         Function.I64Ne();
-        Function.If();
+        Function.IfUnlikely();
         if (HasLocalBudget) {
           EmitFlushLocalBudget(Function);
         }

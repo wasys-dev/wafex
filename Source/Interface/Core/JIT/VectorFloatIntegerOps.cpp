@@ -521,7 +521,7 @@ namespace {
     auto& Function = Context.Function;
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     EmitF32VectorToI32FastPath(Context, CodeNode, Op->Vector, ResultBytes, false);
     Function.Else();
 
@@ -557,7 +557,7 @@ namespace {
     auto& Function = Context.Function;
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     EmitF32VectorToI32FastPath(Context, CodeNode, Op->Vector, ResultBytes, true);
     Function.Else();
 
@@ -598,7 +598,7 @@ namespace {
     }
 
     EmitCheckDefaultMXCSR(Context);
-    Function.If();
+    Function.IfLikely();
     if (!DeadResult) {
       constexpr std::array<uint8_t, 16> IndefiniteI32x2Zero {
         0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

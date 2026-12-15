@@ -231,7 +231,7 @@ namespace {
     }
     if (Op->SSECompare) {
       EmitCheckDefaultMXCSR(Context);
-      Function.If();
+      Function.IfLikely();
       Function.Else();
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for FCmp DAZ");

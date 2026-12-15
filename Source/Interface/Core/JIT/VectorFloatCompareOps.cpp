@@ -332,7 +332,7 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
       Function.I64Const(0x1F80);
       Function.I64Eq();
     }
-    Function.If();
+    Function.IfLikely();
     if (!IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
       EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
       Function.LocalSet(WasmSystemVectorLocal);
