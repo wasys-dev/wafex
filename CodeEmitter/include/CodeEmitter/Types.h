@@ -390,7 +390,9 @@ namespace Wasm {
       F64x2Div = 0xF3,
       I64x2Eq = 0xD6,
       I64x2GtS = 0xD9,
+      I32x4TruncSatF32x4S = 0xF8,
       F32x4ConvertI32x4S = 0xFA,
+      I32x4TruncSatF64x2SZero = 0xFC,
     };
   } // namespace SIMD
 

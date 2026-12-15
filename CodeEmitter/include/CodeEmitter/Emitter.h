@@ -556,6 +556,12 @@ public:
   void F32x4ConvertI32x4S() {
     EmitSIMDOpcode(Wasm::SIMD::F32x4ConvertI32x4S);
   }
+  void I32x4TruncSatF32x4S() {
+    EmitSIMDOpcode(Wasm::SIMD::I32x4TruncSatF32x4S);
+  }
+  void I32x4TruncSatF64x2SZero() {
+    EmitSIMDOpcode(Wasm::SIMD::I32x4TruncSatF64x2SZero);
+  }
   void F64x2Add() {
     EmitSIMDOpcode(Wasm::SIMD::F64x2Add);
   }

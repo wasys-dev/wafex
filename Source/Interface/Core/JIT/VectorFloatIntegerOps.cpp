@@ -459,6 +459,55 @@ namespace {
     }
   }
 
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for vector float-to-int fast path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
+
+  void EmitF32VectorToI32FastPath(LoweringContext& Context, IR::Ref CodeNode, IR::OrderedNodeWrapper Vector, uint32_t ResultBytes,
+                                  bool RoundNearest) {
+    if (IsDeadVectorFloatIntegerResult(CodeNode, RoundNearest ? "Vector_FToS" : "Vector_FToZS")) {
+      return;
+    }
+    auto& Function = Context.Function;
+    constexpr std::array<uint8_t, 16> IndefiniteI32x4 {
+      0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80,
+    };
+    constexpr std::array<uint8_t, 16> LimitF32x4 {
+      0x00, 0x00, 0x00, 0x4f, 0x00, 0x00, 0x00, 0x4f, 0x00, 0x00, 0x00, 0x4f, 0x00, 0x00, 0x00, 0x4f,
+    };
+    constexpr std::array<uint8_t, 16> Low64Mask {
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+
+    EmitFPRValue(Function, Context.IR, Vector);
+    if (RoundNearest) {
+      Function.F32x4Nearest();
+    }
+    Function.LocalTee(WasmSystemVectorLocal);
+    Function.I32x4TruncSatF32x4S();
+    Function.V128Const(IndefiniteI32x4);
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.V128Const(LimitF32x4);
+    Function.F32x4Lt();
+    Function.V128Bitselect();
+    if (ResultBytes == 8) {
+      Function.V128Const(Low64Mask);
+      Function.V128And();
+    }
+    Function.LocalSet(VectorFloatIntegerDestinationLocal(CodeNode));
+  }
+
   void EmitVectorFToZS(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     constexpr const char* Operation = "Vector_FToZS";
     const auto* Op = Context.IR.GetOp<IR::IROp_Vector_FToZS>(CodeNode);
@@ -470,6 +519,11 @@ namespace {
     const uint32_t LaneCount = ResultBytes / sizeof(uint32_t);
     const bool DeadResult = IsDeadVectorFloatIntegerResult(CodeNode, Operation);
     auto& Function = Context.Function;
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    EmitF32VectorToI32FastPath(Context, CodeNode, Op->Vector, ResultBytes, false);
+    Function.Else();
 
     Function.I64Const(0);
     Function.LocalSet(WasmForeignGenerationLocal);
@@ -487,6 +541,7 @@ namespace {
       EmitF32I32Lane(Function, WasmSystemVectorLocal, Lane, DeadResult);
     }
     EmitFinishVectorFloatInteger(Context, CodeNode, DeadResult);
+    Function.End();
   }
 
   void EmitVectorFToS(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -500,6 +555,11 @@ namespace {
     const uint32_t LaneCount = ResultBytes / sizeof(uint32_t);
     const bool DeadResult = IsDeadVectorFloatIntegerResult(CodeNode, Operation);
     auto& Function = Context.Function;
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    EmitF32VectorToI32FastPath(Context, CodeNode, Op->Vector, ResultBytes, true);
+    Function.Else();
 
     Function.I64Const(0);
     Function.LocalSet(WasmForeignGenerationLocal);
@@ -517,6 +577,7 @@ namespace {
       EmitF32S32Lane(Function, WasmSystemVectorLocal, Lane, DeadResult);
     }
     EmitFinishVectorFloatInteger(Context, CodeNode, DeadResult);
+    Function.End();
   }
 
   void EmitVectorF64ToI32(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -530,17 +591,58 @@ namespace {
     const bool DeadResult = IsDeadVectorFloatIntegerResult(CodeNode, Operation);
     auto& Function = Context.Function;
 
+    if (Op->Round != IR::RoundMode::Host) {
+      Require(Op->Round == IR::RoundMode::Nearest || Op->Round == IR::RoundMode::NegInfinity ||
+                Op->Round == IR::RoundMode::PosInfinity || Op->Round == IR::RoundMode::TowardsZero,
+              "Wasm64 Vector_F64ToI32 has unsupported rounding mode {}", static_cast<uint32_t>(Op->Round));
+    }
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    if (!DeadResult) {
+      constexpr std::array<uint8_t, 16> IndefiniteI32x2Zero {
+        0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      };
+      constexpr std::array<uint8_t, 16> LimitF64x2 {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x41,
+      };
+      constexpr std::array<uint8_t, 16> Low32Mask {
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      };
+
+      EmitFPRValue(Function, Context.IR, Op->Vector);
+      switch (Op->Round) {
+      case IR::RoundMode::Host:
+      case IR::RoundMode::Nearest: Function.F64x2Nearest(); break;
+      case IR::RoundMode::NegInfinity: Function.F64x2Floor(); break;
+      case IR::RoundMode::PosInfinity: Function.F64x2Ceil(); break;
+      case IR::RoundMode::TowardsZero: Function.F64x2Trunc(); break;
+      }
+      Function.LocalTee(WasmSystemVectorLocal);
+      Function.I32x4TruncSatF64x2SZero();
+      Function.V128Const(IndefiniteI32x2Zero);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.V128Const(LimitF64x2);
+      Function.F64x2Lt();
+      Function.LocalTee(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Require(Function.I8x16Shuffle({0, 1, 2, 3, 8, 9, 10, 11, 0, 0, 0, 0, 0, 0, 0, 0}),
+              "Wasm64 could not narrow f64x2 conversion mask");
+      Function.V128Bitselect();
+      if (LaneCount == 1) {
+        Function.V128Const(Low32Mask);
+        Function.V128And();
+      }
+      Function.LocalSet(VectorFloatIntegerDestinationLocal(CodeNode));
+    }
+    Function.Else();
+
     Function.I64Const(0);
     Function.LocalSet(WasmForeignGenerationLocal);
     // Host rounding is selected from the guest MXCSR at runtime. The rest of
     // the conversion uses locals so every lane's input is preserved even if
     // register allocation aliases source and destination.
     EmitLoadMXCSRRoundAndDAZ(Function);
-    if (Op->Round != IR::RoundMode::Host) {
-      Require(Op->Round == IR::RoundMode::Nearest || Op->Round == IR::RoundMode::NegInfinity ||
-                Op->Round == IR::RoundMode::PosInfinity || Op->Round == IR::RoundMode::TowardsZero,
-              "Wasm64 Vector_F64ToI32 has unsupported rounding mode {}", static_cast<uint32_t>(Op->Round));
-    }
 
     EmitFPRValue(Function, Context.IR, Op->Vector);
     Function.LocalSet(WasmSystemVectorLocal);
@@ -557,6 +659,7 @@ namespace {
       EmitF64I32Lane(Function, Lane, Op->Round, DeadResult);
     }
     EmitFinishVectorFloatInteger(Context, CodeNode, DeadResult);
+    Function.End();
   }
 } // namespace
 
