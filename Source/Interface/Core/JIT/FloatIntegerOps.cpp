@@ -262,9 +262,52 @@ namespace {
     }
   }
 
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for float-to-integer fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
+
+  void EmitSnapshotRawScalarBits(LoweringContext& Context, IR::OrderedNodeWrapper Scalar, IR::OpSize SourceSize) {
+    auto& Function = Context.Function;
+    EmitFPRValue(Function, Context.IR, Scalar);
+    if (SourceSize == IR::OpSize::i32Bit) {
+      Require(Function.I32x4ExtractLane(0), "Wasm64 could not snapshot a scalar f32 float-to-integer input");
+      Function.I64ExtendI32U();
+    } else {
+      Require(Function.I64x2ExtractLane(0), "Wasm64 could not snapshot a scalar f64 float-to-integer input");
+    }
+    Function.LocalSet(WasmScratchLocal0);
+  }
+
   void EmitRoundedFloatToGPR(LoweringContext& Context, IR::OrderedNodeWrapper Scalar, IR::OpSize SourceSize, IR::OpSize DestinationSize,
                              bool DeadResult, uint32_t DestinationLocal) {
     auto& Function = Context.Function;
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    if (!DeadResult) {
+      EmitSnapshotRawScalarBits(Context, Scalar, SourceSize);
+      EmitRoundToBits(Function, SourceSize, IR::RoundMode::Nearest);
+      EmitFloatInRange(Function, WasmScratchLocal2, SourceSize, DestinationSize, false);
+      Function.If();
+      EmitConversionFromLocal(Function, WasmScratchLocal2, SourceSize, DestinationSize);
+      Function.LocalSet(DestinationLocal);
+      Function.Else();
+      EmitSignedIndefinite(Function, DestinationSize);
+      Function.LocalSet(DestinationLocal);
+      Function.End();
+    }
+    Function.Else();
+
     EmitHostRoundedScalar(Context, Scalar, SourceSize);
     EmitFloatInRange(Function, WasmScratchLocal2, SourceSize, DestinationSize, false);
 
@@ -289,6 +332,7 @@ namespace {
     EmitSetStickyMXCSRFlag(Function, 1); // Invalid is IE only; do not add PE.
     Function.End();
     EmitCommitFloatToGPR(Context, DeadResult, DestinationLocal);
+    Function.End();
   }
 } // namespace
 
@@ -333,6 +377,21 @@ void EmitFloatIntegerConvert(LoweringContext& Context, IR::Ref CodeNode, const I
     Require(Op->SrcElementSize == IR::OpSize::i32Bit || Op->SrcElementSize == IR::OpSize::i64Bit, "Wasm64 Float_ToGPR_ZS supports only "
                                                                                                   "f32/f64 sources");
     auto& Function = Context.Function;
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    if (!DeadResult) {
+      EmitSnapshotRawScalarBits(Context, Op->Scalar, Op->SrcElementSize);
+      EmitFloatInRange(Function, WasmScratchLocal0, Op->SrcElementSize, IROp->Size, true);
+      Function.If();
+      EmitConversionFromLocal(Function, WasmScratchLocal0, Op->SrcElementSize, IROp->Size);
+      Function.LocalSet(DestinationLocal);
+      Function.Else();
+      EmitSignedIndefinite(Function, IROp->Size);
+      Function.LocalSet(DestinationLocal);
+      Function.End();
+    }
+    Function.Else();
+
     EmitSnapshotScalarBits(Context, Op->Scalar, Op->SrcElementSize);
     EmitFloatInRange(Function, WasmScratchLocal0, Op->SrcElementSize, IROp->Size, true);
 
@@ -357,6 +416,7 @@ void EmitFloatIntegerConvert(LoweringContext& Context, IR::Ref CodeNode, const I
     EmitSetStickyMXCSRFlag(Function, 1); // MXCSR.IE; invalid does not add PE.
     Function.End();
     EmitCommitFloatToGPR(Context, DeadResult, DestinationLocal);
+    Function.End();
     return;
   }
   case IR::IROps::OP_FLOAT_TOGPR_S: {

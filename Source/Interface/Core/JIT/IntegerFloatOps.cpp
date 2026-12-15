@@ -30,6 +30,20 @@ namespace {
     return LocalForRegister(Destination);
   }
 
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for integer-to-float fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
 } // namespace
 
 void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -82,6 +96,27 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
   }
   Context.Function.LocalSet(WasmScratchLocal0);
 
+  EmitCheckDefaultMXCSR(Context);
+  Context.Function.If();
+  if (!DeadResult) {
+    Context.Function.LocalGet(WasmSystemVectorLocal);
+    Context.Function.LocalGet(WasmScratchLocal0);
+    if (DestinationElementBytes == sizeof(float)) {
+      if (SourceElementBytes == sizeof(int32_t)) {
+        Context.Function.I32WrapI64();
+        Context.Function.F32ConvertI32S();
+      } else {
+        Context.Function.F32ConvertI64S();
+      }
+      Require(Context.Function.F32x4ReplaceLane(0), "Wasm64 could not encode fast f32 integer-to-float conversion");
+    } else {
+      Context.Function.F64ConvertI64S();
+      Require(Context.Function.F64x2ReplaceLane(0), "Wasm64 could not encode fast f64 integer-to-float conversion");
+    }
+    Context.Function.LocalSet(DestinationLocal);
+  }
+  Context.Function.Else();
+
   Context.Function.LocalGet(WasmStateParameter);
   Require(Context.Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for scalar integer-to-float conversion");
   Context.Function.I64Const(13);
@@ -118,7 +153,22 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
     }
     Context.Function.LocalSet(DestinationLocal);
   }
+  Context.Function.End();
 
   // The result becomes visible after the unmasked precision check succeeds.
 }
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for integer-to-float fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
 } // namespace FEXCore::CPU::Wasm64
