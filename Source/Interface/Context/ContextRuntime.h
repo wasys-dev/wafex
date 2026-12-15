@@ -19,6 +19,7 @@ namespace FEXCore::Context {
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
 inline std::shared_ptr<CPU::GeneratedCodeTransport> RetainWasmCodeTransport(ContextImpl& Context, Core::InternalThreadState* Thread);
 inline bool ResetWasmGeneratedCodeAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread);
+inline bool ResetWasmGeneratedCodeForExec(ContextImpl& Context, Core::InternalThreadState* Thread);
 #endif
 
 class ScopedWasmWorkerCodeCache final {
@@ -76,6 +77,7 @@ struct ContextImpl::WasmThreadRuntime {
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
 private:
   static bool ResetAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread);
+  static bool ResetForExec(ContextImpl& Context, Core::InternalThreadState* Thread);
 #endif
 
 private:
@@ -116,6 +118,9 @@ private:
 
   friend bool ResetWasmGeneratedCodeAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread) {
     return ResetAfterFork(Context, Thread);
+  }
+  friend bool ResetWasmGeneratedCodeForExec(ContextImpl& Context, Core::InternalThreadState* Thread) {
+    return ResetForExec(Context, Thread);
   }
 #endif
 };

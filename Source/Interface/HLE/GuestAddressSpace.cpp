@@ -2150,6 +2150,35 @@ int WasmGuestAddressSpace::ReplaceMappings(std::span<const Mapping> Mappings) no
   return PublishMappings(std::move(Prepared));
 }
 
+int WasmGuestAddressSpace::ResetForExec() noexcept {
+  auto FreshState = std::make_shared<Snapshot>();
+  std::shared_ptr<const Snapshot> RetiredSnapshot;
+  std::vector<uint64_t> RetiredHighCodePages;
+  {
+    WasmGuestMemoryGuard Guard;
+    WasmGuestMemorySeqWriteScope SeqScope;
+    InvalidateFlat32RangeLocked(0, uint64_t {1} << 32);
+    if (auto* BM = TrackedCodeBitmap32.load(std::memory_order_acquire)) {
+      std::memset(BM, 0, Flat32BitmapWords * sizeof(uint64_t));
+    }
+    RetiredHighCodePages = std::move(TrackedHighCodePages);
+    TrackedHighCodePages.clear();
+    TrackedHighCodePageCount.store(0, std::memory_order_release);
+    TrackedCodePageCount.store(0, std::memory_order_release);
+    DirtySharedFileChunkCount.store(0, std::memory_order_release);
+    RetiredSnapshot = std::move(State);
+    State = std::move(FreshState);
+    PermissionsEnabledMirror.store(false, std::memory_order_release);
+    HasSharedFileMappingsMirror.store(false, std::memory_order_release);
+    HasWritableAuxiliaryBackingsMirror.store(false, std::memory_order_release);
+    SnapshotSeq.fetch_add(1, std::memory_order_release);
+    CodeWriteGeneration.fetch_add(1, std::memory_order_acq_rel);
+    GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
+    FEXWasmBumpGuestMemoryCacheEpoch();
+  }
+  return 0;
+}
+
 bool WasmGuestAddressSpace::PermissionsEnabledLocked(const WasmGuestMemoryGuard& Guard) const noexcept {
   (void)Guard;
   return State->PermissionsEnabled;

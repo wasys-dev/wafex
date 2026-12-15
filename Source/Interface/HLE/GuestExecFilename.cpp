@@ -140,6 +140,13 @@ std::string_view WasmGuestProcExePath() noexcept {
   return ProcExePath;
 }
 
+void SetWasmGuestProcExePath(std::string_view Path) noexcept {
+  try {
+    ProcExePath.assign(Path);
+  } catch (...) {
+  }
+}
+
 int ConsumeWasmGuestExecFilename(char* const* Envp, bool IsFDLaunch, std::string& Result, bool& Present,
                                  int FEXFD, int AuxExecFD) noexcept {
   Present = false;

@@ -11,6 +11,7 @@
 #if defined(ARCHITECTURE_wasm64)
 #include "CodeLoader.h"
 #include "FEXWasm/GuestExecFilename.h"
+#include "FEXWasm/GuestInProcessExec.h"
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/GuestFork.h"
 #include "Linux/Utils/ELFContainer.h"
@@ -357,6 +358,37 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   if (auto GuestPath = Handler->FM.GetHostPath(ProcessPath, false); !GuestPath.empty()) {
     ProcessPath = std::move(GuestPath);
   }
+
+  {
+    static const bool InProcessExecDisabled = []() noexcept {
+      const char* Val = std::getenv("FEX_WASM_DISABLE_INPROCESS_EXEC");
+      return Val && Val[0] != '\0' && std::strcmp(Val, "0") != 0 && std::strcmp(Val, "false") != 0;
+    }();
+    const bool Borrowed =
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+      IsWasmBorrowedForkFrame(Frame);
+#else
+      false;
+#endif
+    auto* ThreadObject = ThreadManager::GetStateObjectFromCPUState(Frame);
+    const bool TargetIs64Bit = (Type == ELFLoader::ELFContainer::TYPE_X86_64);
+    if (!InProcessExecDisabled && !Borrowed && Frame->WasmSyscallDepth == 1 && Frame->WasmSignalHandlerDepth == 0 &&
+        ThreadObject != nullptr && !ThreadObject->ExecutionThread && Handler->TM.IsOnlyWasmThread(ThreadObject) &&
+        TargetIs64Bit == Handler->Is64BitMode() && !Handler->SeccompEmulator.HasFilter(Frame)) {
+      const WasmInProcessExecRequest Request {
+        .ExecFD = Readable.FD,
+        .ProcessPath = ProcessPath,
+        .GuestName = GuestName,
+        .Argv = Argv,
+        .Envp = Envp,
+        .TargetIs64Bit = TargetIs64Bit,
+      };
+      if (const auto Result = TryWasmInProcessExec(Frame, Request)) {
+        return *Result;
+      }
+    }
+  }
+
   std::array<std::string, 2> NameEnvironment;
   if (const int Error = BuildWasmFDExecFilenameEnvironment(GuestName, ProcessPath, NameEnvironment); Error != 0) {
     return ErrorResult(Error);

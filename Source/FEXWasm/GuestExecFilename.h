@@ -31,6 +31,7 @@ inline constexpr char WasmGuestExecFilenameEnvironment[] = "__FEX_WASM_EXEC_FILE
                                                     std::array<std::string, 2>& Result) noexcept;
 
 [[nodiscard]] std::string_view WasmGuestProcExePath() noexcept;
+void SetWasmGuestProcExePath(std::string_view Path) noexcept;
 
 // Consume the private handoff in a newly executed FEX process. It is accepted
 // only for an FEX FD/binfmt launch and removed from this process environment.

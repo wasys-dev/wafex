@@ -242,6 +242,7 @@ public:
   // after the guard leaves scope.
   int PublishMappingsLocked(PreparedMappings&& Prepared, std::shared_ptr<const void>& RetiredSnapshot, const WasmGuestMemoryGuard& Guard) noexcept;
   int ReplaceMappings(std::span<const Mapping> Mappings) noexcept;
+  int ResetForExec() noexcept;
 
   // Enabled by a successful full mapping publication, including an empty map.
   bool PermissionsEnabledLocked(const WasmGuestMemoryGuard& Guard) const noexcept;

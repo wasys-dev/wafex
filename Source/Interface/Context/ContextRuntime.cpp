@@ -219,6 +219,32 @@ bool ContextImpl::WasmThreadRuntime::ResetAfterFork(ContextImpl& Context, Core::
   CPU::FEXWasmResetActiveThreadCountAfterFork();
   return Runtime->Transport.FinishForkChildReset();
 }
+
+bool ContextImpl::WasmThreadRuntime::ResetForExec(ContextImpl& Context, Core::InternalThreadState* Thread) {
+  if (!Thread || !Thread->LookupCache || !Thread->CPUBackend) {
+    return false;
+  }
+  std::shared_ptr<WasmThreadRuntime> Runtime;
+  {
+    std::scoped_lock Lock {Context.CodeBufferListLock};
+    const auto It = Context.WasmRuntimes.find(Thread);
+    if (It == Context.WasmRuntimes.end() || !It->second) {
+      return false;
+    }
+    Runtime = It->second;
+  }
+  {
+    auto LookupLock = Thread->LookupCache->AcquireWriteLock();
+    Thread->LookupCache->ClearCache(LookupLock);
+  }
+  Runtime->SingleStepBlocks.clear();
+  Runtime->SlotReverseIndex.clear();
+  Thread->CPUBackend->ClearCache();
+  CPU::FEXWasmBumpTailCacheEpoch();
+  CPU::FEXWasmBumpGuestMemoryEpoch();
+  CPU::FEXWasmClearGuestMemoryPageCache();
+  return true;
+}
 #endif
 
 CPU::WasmGuestAddressSpace& ContextImpl::GetWasmAddressSpace() {
@@ -534,6 +560,19 @@ bool ResetWasmGeneratedCodeAfterFork(Core::InternalThreadState* Thread) {
   }
   auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Thread->CTX);
   return FEXCore::Context::ResetWasmGeneratedCodeAfterFork(*Context, Thread);
+#else
+  (void)Thread;
+  return true;
+#endif
+}
+
+bool ResetWasmGeneratedCodeForExec(Core::InternalThreadState* Thread) {
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+  if (!Thread || !Thread->CTX) {
+    return false;
+  }
+  auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Thread->CTX);
+  return FEXCore::Context::ResetWasmGeneratedCodeForExec(*Context, Thread);
 #else
   (void)Thread;
   return true;
