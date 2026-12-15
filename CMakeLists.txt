@@ -33,7 +33,14 @@ option(FEX_WASM_STANDALONE "Use the prototype FEXCore header subset" ${_fex_wasm
 option(FEX_WASM_BUILD_LINUX_RUNTIME "Build the SDK-linked wasm64 Linux runtime" OFF)
 option(FEX_WASM_SOFTWARE_MAPPINGS "Enable the experimental owned guest mapping backend" OFF)
 option(FEX_WASM_EXPERIMENTAL_AVX "Expose the private split-AVX experiment to guest feature detection" OFF)
-option(FEX_WASM_PRIVATE_CODE_ARENA "Use the private per-Worker generated code arena" OFF)
+option(WAFEX_CODE_ARENA "Use the per-Worker generated code arena" OFF)
+set(WAFEX_CODE_ARENA_IMPORT_MODULE "wasm_code_arena_v1" CACHE STRING
+  "Host Wasm import module name used by GeneratedCodeTransport (wasm_code_arena_v1 or fex_jit_v1)")
+option(FEX_WASM_PRIVATE_CODE_ARENA "Legacy alias for WAFEX_CODE_ARENA" OFF)
+set(_wafex_code_arena OFF)
+if(WAFEX_CODE_ARENA OR FEX_WASM_PRIVATE_CODE_ARENA)
+  set(_wafex_code_arena ON)
+endif()
 option(FEX_WASM_SHARED_GUEST_VFORK "Enable the private shared guest vfork execution path" OFF)
 
 if(DEFINED FEX_BINARY_DIR AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
@@ -218,13 +225,15 @@ if(ARCHITECTURE_wasm64 OR FEX_WASM_BUILD_LINUX_RUNTIME)
   )
 endif()
 
-if(FEX_WASM_PRIVATE_CODE_ARENA)
+if(_wafex_code_arena)
   if(NOT ARCHITECTURE_wasm64)
-    message(FATAL_ERROR "FEX_WASM_PRIVATE_CODE_ARENA requires the wasm64 FEX target")
+    message(FATAL_ERROR "WAFEX_CODE_ARENA / FEX_WASM_PRIVATE_CODE_ARENA requires the wasm64 FEX target")
   endif()
   target_sources(FEXWasmCodeRuntime PRIVATE Source/Interface/Utils/GeneratedCodeTransport.cpp)
   set_source_files_properties(Source/Interface/Utils/GeneratedCodeTransport.cpp
-    PROPERTIES COMPILE_OPTIONS "-fexceptions")
+    PROPERTIES
+      COMPILE_OPTIONS "-fexceptions"
+      COMPILE_DEFINITIONS "WAFEX_CODE_ARENA_IMPORT_MODULE=\"${WAFEX_CODE_ARENA_IMPORT_MODULE}\"")
 endif()
 
 if(FEX_WASM_STANDALONE)
@@ -390,7 +399,7 @@ endif()
 
 add_library(FEXWasmBackendSources INTERFACE)
 function(fex_wasm_configure_runtime_sources Target)
-  if(FEX_WASM_PRIVATE_CODE_ARENA)
+  if(_wafex_code_arena)
     # These three translation units share the WasmThreadRuntime layout.
     set_property(SOURCE
       "${CMAKE_CURRENT_SOURCE_DIR}/Interface/Core/Core.cpp"
@@ -490,7 +499,7 @@ target_link_libraries(FEXWasmBackendSources INTERFACE
 )
 target_compile_definitions(FEXWasmBackendSources INTERFACE
   FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
-if(FEX_WASM_PRIVATE_CODE_ARENA)
+if(_wafex_code_arena)
   # V128 parameters and results must cross directly between Wasm modules.
   # Export the typed helpers for the private Worker to bind when publishing.
   set(_fex_wasm_arena_helpers
@@ -515,8 +524,8 @@ if(FEX_WASM_SHARED_GUEST_VFORK)
   if(NOT FEX_WASM_SOFTWARE_MAPPINGS)
     message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires FEX_WASM_SOFTWARE_MAPPINGS")
   endif()
-  if(NOT FEX_WASM_PRIVATE_CODE_ARENA)
-    message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires FEX_WASM_PRIVATE_CODE_ARENA")
+  if(NOT _wafex_code_arena)
+    message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires WAFEX_CODE_ARENA / FEX_WASM_PRIVATE_CODE_ARENA")
   endif()
   if(NOT FEX_WASM_BORROWED_FORK_MUSL_SOURCE)
     message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires FEX_WASM_BORROWED_FORK_MUSL_SOURCE")
@@ -781,8 +790,9 @@ if(FEX_WASM_BUILD_LINUX_RUNTIME)
   target_link_libraries(FEXWasmLinuxRuntime PRIVATE FEXWasmCodeRuntime)
 endif()
 
-option(FEX_WASM_PRIVATE_GUI_BRIDGE "Enable private fex_disp_v1 / fex_gpu_v1 syscall bridge" OFF)
-if(FEX_WASM_PRIVATE_GUI_BRIDGE)
+option(WAFEX_GUI_BRIDGE "Enable the display / GPU / audio / Wayland syscall bridge" OFF)
+option(FEX_WASM_PRIVATE_GUI_BRIDGE "Legacy alias for WAFEX_GUI_BRIDGE" OFF)
+if(WAFEX_GUI_BRIDGE OR FEX_WASM_PRIVATE_GUI_BRIDGE)
   target_sources(FEXWasmCodeRuntime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestDisplayGpuBridge.cpp"
   )

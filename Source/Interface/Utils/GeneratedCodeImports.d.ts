@@ -21,13 +21,14 @@ export interface CreateGeneratedCodeImportsOptions {
 
 export interface GeneratedCodeImportsAdapter {
   imports: {
-    fex_jit_v1: {
+    wasm_code_arena_v1: {
       create(): number;
       destroy(id: number): number;
       publish(id: number, generation: number, bytes: bigint, size: bigint, count: number): bigint;
       release(id: number, generation: number): number;
       invoke(id: number, generation: number, ordinal: number, frame: bigint): bigint;
     };
+    fex_jit_v1: GeneratedCodeImportsAdapter["imports"]["wasm_code_arena_v1"];
   };
   close(): void;
   retire(): void;

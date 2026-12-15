@@ -11,8 +11,9 @@ build_dir="${FEX_WASM64_BUILD_DIR:-/tmp/fex-wasm64-sdk-build}"
 install_prefix="${FEX_WASM64_INSTALL_PREFIX:-/usr/local}"
 build_thunks=ON
 software_mappings="${FEX_WASM_SOFTWARE_MAPPINGS:-OFF}"
-private_code_arena="${FEX_WASM_PRIVATE_CODE_ARENA:-OFF}"
-private_gui_bridge="${FEX_WASM_PRIVATE_GUI_BRIDGE:-OFF}"
+private_code_arena="${WAFEX_CODE_ARENA:-${FEX_WASM_PRIVATE_CODE_ARENA:-OFF}}"
+code_arena_import_module="${WAFEX_CODE_ARENA_IMPORT_MODULE:-wasm_code_arena_v1}"
+private_gui_bridge="${WAFEX_GUI_BRIDGE:-${FEX_WASM_PRIVATE_GUI_BRIDGE:-OFF}}"
 shared_guest_vfork="${FEX_WASM_SHARED_GUEST_VFORK:-OFF}"
 borrowed_fork_musl_source="${FEX_WASM_BORROWED_FORK_MUSL_SOURCE:-}"
 
@@ -21,8 +22,9 @@ usage() {
 Usage: build-fex-sdk-wasm64.sh --sdk-root PATH [--host-thunkgen PATH] \
                                [--max-memory-pages COUNT] [--build-thunks ON|OFF] \
                                [--software-mappings ON|OFF] \
-                               [--private-code-arena ON|OFF] \
-                               [--private-gui-bridge ON|OFF] \
+                               [--code-arena ON|OFF] [--private-code-arena ON|OFF] \
+                               [--code-arena-import-module NAME] \
+                               [--gui-bridge ON|OFF] [--private-gui-bridge ON|OFF] \
                                [--shared-guest-vfork ON|OFF] \
                                [--borrowed-fork-musl-source PATH] \
                                [--source-dir PATH] [--build-dir PATH] \
@@ -96,7 +98,7 @@ while (($#)); do
     software_mappings="$2"
     shift 2
     ;;
-  --private-code-arena)
+  --code-arena|--private-code-arena)
     (($# >= 2)) || {
       usage >&2
       exit 2
@@ -104,7 +106,15 @@ while (($#)); do
     private_code_arena="$2"
     shift 2
     ;;
-  --private-gui-bridge)
+  --code-arena-import-module)
+    (($# >= 2)) || {
+      usage >&2
+      exit 2
+    }
+    code_arena_import_module="$2"
+    shift 2
+    ;;
+  --gui-bridge|--private-gui-bridge)
     (($# >= 2)) || {
       usage >&2
       exit 2
@@ -180,8 +190,13 @@ if [[ $software_mappings != ON && $software_mappings != OFF ]]; then
   exit 2
 fi
 if [[ $private_code_arena != ON && $private_code_arena != OFF ]]; then
-  printf 'invalid private code arena value: %s (expected ON or OFF for --private-code-arena or FEX_WASM_PRIVATE_CODE_ARENA)\n' \
+  printf 'invalid code arena value: %s (expected ON or OFF for --code-arena / --private-code-arena or WAFEX_CODE_ARENA / FEX_WASM_PRIVATE_CODE_ARENA)\n' \
     "$private_code_arena" >&2
+  exit 2
+fi
+if [[ $code_arena_import_module != wasm_code_arena_v1 && $code_arena_import_module != fex_jit_v1 ]]; then
+  printf 'invalid code arena import module: %s (expected wasm_code_arena_v1 or fex_jit_v1)\n' \
+    "$code_arena_import_module" >&2
   exit 2
 fi
 if [[ $private_gui_bridge != ON && $private_gui_bridge != OFF ]]; then
@@ -403,7 +418,10 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   "${thunkgen_option[@]}" \
   -DFEX_WASM_JIT_SOURCE_DIR:PATH="$script_dir/.." \
   -DFEX_WASM_SOFTWARE_MAPPINGS:BOOL="$software_mappings" \
+  -DWAFEX_CODE_ARENA:BOOL="$private_code_arena" \
+  -DWAFEX_CODE_ARENA_IMPORT_MODULE:STRING="$code_arena_import_module" \
   -DFEX_WASM_PRIVATE_CODE_ARENA:BOOL="$private_code_arena" \
+  -DWAFEX_GUI_BRIDGE:BOOL="$private_gui_bridge" \
   -DFEX_WASM_PRIVATE_GUI_BRIDGE:BOOL="$private_gui_bridge" \
   -DFEX_WASM_SHARED_GUEST_VFORK:BOOL="$shared_guest_vfork" \
   "${borrowed_fork_option[@]}" \

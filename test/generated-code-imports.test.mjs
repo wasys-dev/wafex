@@ -505,3 +505,24 @@ test("createGeneratedCodeImports publish() refreshes cachedCapacityBig after Sha
 
   adapter.close();
 });
+
+test("createGeneratedCodeImports exposes wasm_code_arena_v1 as primary namespace", () => {
+  const mem = testMemory();
+  const adapter = createGeneratedCodeImports({
+    memory: mem,
+    helpers: {},
+    maxSlots: 8,
+    maxBytes: 4096,
+    maxArenas: 1,
+  });
+  assert.equal(adapter.imports.wasm_code_arena_v1, adapter.imports.fex_jit_v1);
+  const host = adapter.imports.wasm_code_arena_v1;
+  const modBytes = makeModule([addConst(15)]);
+  const id = host.create();
+  new Uint8Array(mem.buffer, 0, modBytes.byteLength).set(modBytes);
+  assert.ok(host.publish(id, 0, 0n, BigInt(modBytes.byteLength), 1) > 0n);
+  assert.equal(host.invoke(id, 0, 0, 27n), 42n);
+  assert.equal(host.release(id, 0), 1);
+  assert.equal(host.destroy(id), 1);
+  adapter.close();
+});

@@ -6,16 +6,20 @@
 #include <limits>
 #include <stdexcept>
 
+#ifndef WAFEX_CODE_ARENA_IMPORT_MODULE
+#define WAFEX_CODE_ARENA_IMPORT_MODULE "wasm_code_arena_v1"
+#endif
+
 extern "C" {
-__attribute__((import_module("fex_jit_v1"), import_name("create")))
+__attribute__((import_module(WAFEX_CODE_ARENA_IMPORT_MODULE), import_name("create")))
 uint32_t fex_jit_create();
-__attribute__((import_module("fex_jit_v1"), import_name("destroy")))
+__attribute__((import_module(WAFEX_CODE_ARENA_IMPORT_MODULE), import_name("destroy")))
 uint32_t fex_jit_destroy(uint32_t);
-__attribute__((import_module("fex_jit_v1"), import_name("publish")))
+__attribute__((import_module(WAFEX_CODE_ARENA_IMPORT_MODULE), import_name("publish")))
 uint64_t fex_jit_publish(uint32_t, uint32_t, uint8_t const*, size_t, uint32_t);
-__attribute__((import_module("fex_jit_v1"), import_name("release")))
+__attribute__((import_module(WAFEX_CODE_ARENA_IMPORT_MODULE), import_name("release")))
 uint32_t fex_jit_release(uint32_t, uint32_t);
-__attribute__((import_module("fex_jit_v1"), import_name("invoke")))
+__attribute__((import_module(WAFEX_CODE_ARENA_IMPORT_MODULE), import_name("invoke")))
 uint64_t fex_jit_invoke(uint32_t, uint32_t, uint32_t, uint64_t);
 }
 
