@@ -399,7 +399,7 @@ endif()
 
 add_library(FEXWasmBackendSources INTERFACE)
 function(fex_wasm_configure_runtime_sources Target)
-  if(_wafex_code_arena)
+  if(WAFEX_CODE_ARENA OR FEX_WASM_PRIVATE_CODE_ARENA)
     # These three translation units share the WasmThreadRuntime layout.
     set_property(SOURCE
       "${CMAKE_CURRENT_SOURCE_DIR}/Interface/Core/Core.cpp"
@@ -435,6 +435,7 @@ function(fex_wasm_configure_runtime_sources Target)
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestStack.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Context/ContextRuntime.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/WasmThunks.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/LinuxSyscalls/Seccomp/SeccompEmulator.cpp"
     TARGET_DIRECTORY ${Target}
     PROPERTIES COMPILE_OPTIONS "-fexceptions"
   )
@@ -548,6 +549,12 @@ if(ARCHITECTURE_wasm64)
     FEX_WASM_HOST_FAULT_ADDRESS=${_fex_wasm_max_memory_bytes}ULL)
   target_sources(FEXWasmLinuxRuntimeSources INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Thunks.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/VDSO_Emulation.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Seccomp/SeccompEmulator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/SignalDelegator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/ThreadManager.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Utils/Threads.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/SyscallsSMCTracking.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/FD.cpp"

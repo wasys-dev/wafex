@@ -30,6 +30,18 @@ export function compileSpirvToWgsl(
 ): { hash: string; wgsl: string; cached: boolean; info?: unknown };
 
 export function vkFormatToWebGpu(vkFormat: number, device?: unknown): string | null;
+export function isWebGpuStorageTextureFormat(texFormat: string, device?: unknown): boolean;
+export function isEmulatedPackedVkFormat(vkFormat: number): boolean;
+export function unpackEmulatedVkFormatToRgba8(
+  vkFormat: number,
+  src: Uint8Array,
+  srcOffset: number,
+  srcBpr: number,
+  width: number,
+  height: number,
+  dst: Uint8Array,
+  dstOffset?: number,
+): void;
 export function isVulkanOpcode(type: number): boolean;
 export function decodeVulkanCommand(
   view: DataView,

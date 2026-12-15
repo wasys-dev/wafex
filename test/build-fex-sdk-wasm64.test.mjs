@@ -208,7 +208,7 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
       },
     );
     assert.equal(badGuiBridge.status, 2);
-    assert.match(badGuiBridge.stderr, /invalid private GUI bridge value/);
+    assert.match(badGuiBridge.stderr, /invalid GUI bridge value/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(buildDir, { recursive: true, force: true });

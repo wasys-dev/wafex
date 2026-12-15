@@ -200,7 +200,7 @@ if [[ $code_arena_import_module != wasm_code_arena_v1 && $code_arena_import_modu
   exit 2
 fi
 if [[ $private_gui_bridge != ON && $private_gui_bridge != OFF ]]; then
-  printf 'invalid private GUI bridge value: %s (expected ON or OFF for --private-gui-bridge or FEX_WASM_PRIVATE_GUI_BRIDGE)\n' \
+  printf 'invalid GUI bridge value: %s (expected ON or OFF for --gui-bridge / --private-gui-bridge or WAFEX_GUI_BRIDGE / FEX_WASM_PRIVATE_GUI_BRIDGE)\n' \
     "$private_gui_bridge" >&2
   exit 2
 fi
