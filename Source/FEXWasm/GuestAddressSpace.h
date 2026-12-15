@@ -215,6 +215,8 @@ public:
   // Returns sorted, non-overlapping shared file mappings only (avoiding
   // allocation/copy of private and anonymous regions on IPC sync hot paths).
   int CaptureSharedFileMappings(std::vector<Mapping>& Output, bool* PermissionsEnabled = nullptr) const noexcept;
+  void PlanProtectRange(uint64_t Base, uint64_t RequestedEnd, uint32_t NormalizedProtection, uint64_t& OutProtectLength,
+                        int& OutRangeResult, bool& OutPermissionsEnabled) const noexcept;
   // Pins just the published shared-file list. A null result means no mappings.
   // The caller can drop the memory guard before issuing blocking file I/O.
   [[nodiscard]] std::shared_ptr<const std::vector<Mapping>> AcquireSharedFileMappings() const noexcept;

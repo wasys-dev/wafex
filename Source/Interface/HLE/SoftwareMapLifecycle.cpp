@@ -256,37 +256,11 @@ std::uint64_t WasmProtectGuestMemory(FEXCore::Context::Context* Context, Syscall
     // violation stops the syscall, leaving the preceding changes in effect.
     // Plan that prefix before preparing its transactional snapshot so that a
     // failed allocation cannot be confused with an unmapped address.
-    std::vector<AddressSpaceType::Mapping> Mappings;
     bool PermissionsEnabled {};
-    if (const int CaptureResult = AddressSpace.CaptureMappings(Mappings, &PermissionsEnabled); CaptureResult != 0) {
-      return static_cast<std::uint64_t>(CaptureResult);
-    }
+    AddressSpace.PlanProtectRange(ProtectAddress, RequestedEnd, NormalizedProtection, ProtectLength, RangeResult, PermissionsEnabled);
     if (!PermissionsEnabled) {
       return ErrorResult(EOPNOTSUPP);
     }
-
-    std::uint64_t Cursor = ProtectAddress;
-    for (const auto& Mapping : Mappings) {
-      const std::uint64_t MappingEnd = Mapping.Base + Mapping.Length;
-      if (MappingEnd <= Cursor) {
-        continue;
-      }
-      if (Mapping.Base > Cursor) {
-        break;
-      }
-      if ((NormalizedProtection & ~Mapping.MaximumProtection) != 0) {
-        RangeResult = -EACCES;
-        break;
-      }
-      Cursor = std::min(RequestedEnd, MappingEnd);
-      if (Cursor == RequestedEnd) {
-        break;
-      }
-    }
-    if (Cursor != RequestedEnd && RangeResult == 0) {
-      RangeResult = -ENOMEM;
-    }
-    ProtectLength = Cursor - ProtectAddress;
     if (ProtectLength == 0) {
       return static_cast<std::uint64_t>(RangeResult);
     }

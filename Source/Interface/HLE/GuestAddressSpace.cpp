@@ -1806,6 +1806,48 @@ int WasmGuestAddressSpace::CaptureSharedFileMappings(std::vector<Mapping>& Outpu
   return CaptureMappingsImpl(Output, PermissionsEnabled, true);
 }
 
+void WasmGuestAddressSpace::PlanProtectRange(uint64_t Base, uint64_t RequestedEnd, uint32_t NormalizedProtection,
+                                             uint64_t& OutProtectLength, int& OutRangeResult,
+                                             bool& OutPermissionsEnabled) const noexcept {
+  WasmGuestMemoryReadGuard Guard;
+  const auto Current = State;
+  OutPermissionsEnabled = Current->PermissionsEnabled;
+  if (!OutPermissionsEnabled) {
+    OutProtectLength = 0;
+    OutRangeResult = 0;
+    return;
+  }
+
+  uint64_t Cursor = Base;
+  OutRangeResult = 0;
+  auto It = Current->Regions.upper_bound(Base);
+  if (It != Current->Regions.begin()) {
+    --It;
+  }
+  for (; It != Current->Regions.end(); ++It) {
+    const uint64_t RegionBase = It->first;
+    const uint64_t RegionEnd = It->second.End;
+    if (RegionEnd <= Cursor) {
+      continue;
+    }
+    if (RegionBase > Cursor) {
+      break;
+    }
+    if ((NormalizedProtection & ~It->second.MaximumProtection) != 0) {
+      OutRangeResult = -EACCES;
+      break;
+    }
+    Cursor = std::min(RequestedEnd, RegionEnd);
+    if (Cursor == RequestedEnd) {
+      break;
+    }
+  }
+  if (Cursor != RequestedEnd && OutRangeResult == 0) {
+    OutRangeResult = -ENOMEM;
+  }
+  OutProtectLength = Cursor - Base;
+}
+
 std::shared_ptr<const std::vector<WasmGuestAddressSpace::Mapping>> WasmGuestAddressSpace::AcquireSharedFileMappings() const noexcept {
   WasmGuestMemoryReadGuard Guard;
   return State->HasSharedFileMappings ? State->SharedFileMappings : nullptr;
