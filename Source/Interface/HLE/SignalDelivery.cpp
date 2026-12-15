@@ -781,4 +781,9 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmEndTemporarySyscallSignalMask(
     FEX::HLE::SavedSyscallSignalMask.reset();
   }
 }
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmResetSignalDeliveryThreadState() noexcept {
+  FEX::HLE::SavedSyscallSignalMask.reset();
+  FEX::HLE::FlattenedSignalStack.clear();
+}
 #endif

@@ -153,3 +153,8 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmClearSyscallUserDispatchForThread(
 FEX_DEFAULT_VISIBILITY const std::atomic<std::uint32_t>* FEXWasmGetSyscallUserDispatchFlagPtr() noexcept {
   return &g_sud_enabled_frames;
 }
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmResetSUDThreadState() noexcept {
+  g_sud_tls_fallback = {};
+  g_sud_tls_cache = {};
+}

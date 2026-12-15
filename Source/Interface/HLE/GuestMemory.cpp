@@ -1780,3 +1780,12 @@ FEXWasmMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32
 }
 
 } // namespace FEXCore::CPU
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmResetMemoryThreadState() noexcept {
+  FEXCore::CPU::ThreadJitExecutionState = {};
+#if defined(ARCHITECTURE_wasm64)
+  FEXCore::CPU::ThreadGuestMemoryPageCache.Clear();
+  FEXCore::CPU::ThreadTrackedWriteCache = {};
+  FEXCore::CPU::ThreadFileWriteHint = {};
+#endif
+}

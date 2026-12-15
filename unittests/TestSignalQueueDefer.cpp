@@ -580,7 +580,6 @@ int main() {
       // 22. GuestThreadTID / SignalTLS / GuestFork enforce single-owner TLS teardown invariants.
       const std::string ThreadTidSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestThreadTID.cpp");
       Ok &= Expect(ThreadTidSrc.find("ThreadObject->WasmExiting.store(true, std::memory_order_release)") != std::string::npos &&
-                     ThreadTidSrc.find("FEXCore::CPU::FEXWasmUntrackActiveThread()") != std::string::npos &&
                      ThreadTidSrc.find("->UninstallTLSState(") == std::string::npos &&
                      ThreadTidSrc.find(".UninstallTLSState(") == std::string::npos,
                    "GuestThreadTID::TryPrepareWasmThreadExit never calls UninstallTLSState directly");

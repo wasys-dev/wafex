@@ -595,6 +595,7 @@ target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSharedMemoryMapping.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFutex.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestThreadTID.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/WasmThreadPool.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestThreadArea.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLDT.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSegmentDescriptor.cpp"
@@ -922,6 +923,14 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   target_include_directories(TestSignalQueueDefer PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME SignalQueueDefer COMMAND TestSignalQueueDefer)
+
+  add_executable(TestWasmThreadPool
+    unittests/TestWasmThreadPool.cpp
+    Source/Interface/HLE/WasmThreadPool.cpp)
+  target_include_directories(TestWasmThreadPool PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  target_link_libraries(TestWasmThreadPool PRIVATE pthread)
+  add_test(NAME WasmThreadPool COMMAND TestWasmThreadPool)
 
   set(_FEX_WASM_DIR "")
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")

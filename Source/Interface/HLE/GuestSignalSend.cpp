@@ -5,6 +5,9 @@
 #include "FEXWasm/GuestSignalInfo32.h"
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/WasmThreadPool.h"
+#endif
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
@@ -536,6 +539,11 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigqueueinfo64(FEXCore::C
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestTgsigqueueinfo64(FEXCore::Core::CpuStateFrame* Frame, int32_t TGID,
                                                                          int32_t TID, int32_t Signal, uint64_t GuestInfo) {
+#if defined(ARCHITECTURE_wasm64)
+  if (TGID == ::getpid() && FEXWasmIsIdlePooledHostTID(TID)) {
+    return ErrorResult(ESRCH);
+  }
+#endif
   const long Arguments[] {SyscallWord(TGID), SyscallWord(TID), SyscallWord(Signal)};
   return CopyAndSend(Frame, static_cast<long>(SYS_rt_tgsigqueueinfo), Arguments, std::size(Arguments), GuestInfo);
 }
@@ -548,6 +556,11 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigqueueinfo32(FEXCore::C
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestTgsigqueueinfo32(FEXCore::Core::CpuStateFrame* Frame, int32_t TGID,
                                                                          int32_t TID, int32_t Signal, uint64_t GuestInfo) {
+#if defined(ARCHITECTURE_wasm64)
+  if (TGID == ::getpid() && FEXWasmIsIdlePooledHostTID(TID)) {
+    return ErrorResult(ESRCH);
+  }
+#endif
   const long Arguments[] {SyscallWord(TGID), SyscallWord(TID), SyscallWord(Signal)};
   return CopyAndSend32(Frame, static_cast<long>(SYS_rt_tgsigqueueinfo), Arguments, std::size(Arguments), Signal, GuestInfo);
 }

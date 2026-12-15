@@ -21,6 +21,7 @@
 #include "FEXWasm/GuestProcMaps.h"
 #include "FEXWasm/GuestThreadSegments.h"
 #include "FEXWasm/InstructionFetch.h"
+#include "FEXWasm/MemorySignalDeferral.h"
 #include "FEXWasm/TailCache.h"
 #include "FEXWasm/UserPoll.h"
 #include "Interface/Context/Context.h"
@@ -52,6 +53,10 @@
 #include <time.h>
 #include <unistd.h>
 
+extern "C" __attribute__((weak)) void FEXWasmInstallThreadPool() noexcept;
+extern "C" __attribute__((weak)) void FEXWasmShutdownThreadPool() noexcept;
+extern "C" __attribute__((weak)) bool FEXWasmIsIdlePooledHostTID(std::int32_t TID) noexcept;
+
 namespace FEX::HLE {
 __attribute__((weak)) bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,
                                                      char* OutName, std::size_t OutNameSize,
@@ -64,6 +69,8 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmPostStackPivot(std::uint64_t Stack
     FEXWasmMaybeFinishPThreadExit(StackTop);
   }
 }
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmResetDispatcherThreadState() noexcept;
 
 namespace {
   std::atomic<WasmFlattenedSignalReturnHandler> FlattenedSignalReturnHandler {nullptr};
@@ -973,6 +980,35 @@ namespace {
           }
         }
 
+#if defined(ARCHITECTURE_wasm64)
+        if (!CompatInt80 && FEXWasmIsIdlePooledHostTID != nullptr) {
+          const uint64_t TkillNum = Is64BitMode ? 200ull : 238ull;
+          const uint64_t TgkillNum = Is64BitMode ? 234ull : 270ull;
+          bool RejectIdlePooledTid = false;
+          if (SyscallNumber == TkillNum) {
+            const int32_t TID = static_cast<int32_t>(
+              Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI : FEXCore::X86State::REG_RBX]);
+            RejectIdlePooledTid = FEXWasmIsIdlePooledHostTID(TID);
+          } else if (SyscallNumber == TgkillNum) {
+            const int32_t TGID = static_cast<int32_t>(
+              Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI : FEXCore::X86State::REG_RBX]);
+            const int32_t TID = static_cast<int32_t>(
+              Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RSI : FEXCore::X86State::REG_RCX]);
+            RejectIdlePooledTid = (TGID == ::getpid()) && FEXWasmIsIdlePooledHostTID(TID);
+          }
+          if (RejectIdlePooledTid) {
+            Frame->State.gregs[FEXCore::X86State::REG_RAX] = static_cast<uint64_t>(-ESRCH);
+            auto& RIP = Frame->State.rip;
+            if (Is64BitMode) {
+              RIP += 2;
+            } else {
+              RIP = static_cast<uint32_t>(RIP + 2);
+            }
+            continue;
+          }
+        }
+#endif
+
         auto InvokeSyscallWithTrace = [&]() {
           const bool IsMmapOrMunmap = TraceSpin && (SyscallNumber == 9 || SyscallNumber == 11);
           uint64_t SyscallInsnRIP = 0;
@@ -1496,8 +1532,21 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
   return Slot;
 }
 
-Dispatcher::Dispatcher(Context::ContextImpl* Context) : CTX {Context} {}
-Dispatcher::~Dispatcher() = default;
+Dispatcher::Dispatcher(Context::ContextImpl* Context) : CTX {Context} {
+#if defined(ARCHITECTURE_wasm64)
+  if (FEXWasmInstallThreadPool != nullptr) {
+    FEXWasmInstallThreadPool();
+  }
+#endif
+}
+
+Dispatcher::~Dispatcher() {
+#if defined(ARCHITECTURE_wasm64)
+  if (FEXWasmShutdownThreadPool != nullptr) {
+    FEXWasmShutdownThreadPool();
+  }
+#endif
+}
 
 fextl::unique_ptr<Dispatcher> Dispatcher::Create(Context::ContextImpl* Context) {
   return fextl::make_unique<Dispatcher>(Context);
@@ -1593,6 +1642,17 @@ uint64_t Dispatcher::ExecuteSignalHandler(Core::CpuStateFrame* Frame) {
   // The signal controller owns RIP/RSP and signal-frame reconstruction. This
   // path only executes the already-installed guest handler until it returns.
   return RunDispatchLoop(CTX, Frame, DispatchMode::SignalHandler);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmResetDispatcherThreadState() noexcept {
+  FEXCore::CPU::ActiveTailDispatch = {};
+#if defined(ARCHITECTURE_wasm64)
+  FEXCore::CPU::ThreadFastSyscallContext = {};
+#endif
+  FEXCore::CPU::DeferredWasmSignalExit = {};
+#if defined(ARCHITECTURE_wasm64) || defined(__wasm64__) || defined(__wasm__)
+  FEXCore::CPU::GuestMemorySignalDeferralDetail::Depth.store(0, std::memory_order_relaxed);
+#endif
 }
 
 SignalDelegatorConfig Dispatcher::MakeSignalDelegatorConfig() const {

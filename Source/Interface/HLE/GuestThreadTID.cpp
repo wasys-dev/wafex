@@ -5,16 +5,20 @@
 #include "FEXWasm/GuestFutex.h"
 #include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/UserMemory.h"
+#include "FEXWasm/WasmThreadPool.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
 #include "LinuxSyscalls/Utils/Threads.h"
 
 #include <FEXCore/Utils/Allocator.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <limits>
 #include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 namespace {
 struct PendingWasmPThreadExitState {
@@ -69,8 +73,8 @@ bool TryPrepareWasmThreadExit(FEXCore::Core::CpuStateFrame* Frame, int Status) n
   ThreadObject->StatusCode = Status;
   // Returning true unwinds CTX->ExecuteThread directly to its caller
   // (Thread.cpp:99 / Thread.cpp:305 / GuestFork.cpp:213), which owns
-  // UninstallTLSState(Thread) immediately before TM.DestroyThread(Thread).
-  FEXCore::CPU::FEXWasmUntrackActiveThread();
+  // UninstallTLSState(Thread) immediately before TM.DestroyThread(Thread)
+  // (where FEXWasmUntrackActiveThread() is called).
   PendingWasmPThreadExit = {.Active = true, .Status = Status};
   return true;
 }
@@ -81,6 +85,12 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMaybeFinishPThreadExit(std::uint64
   }
   const int Status = PendingWasmPThreadExit.Status;
   PendingWasmPThreadExit = {};
+  if (FEXWasmIsCurrentThreadPooledWorker()) {
+    if (FEXCore::CPU::GlobalWasmActiveThreadCount.load(std::memory_order_acquire) == 0) {
+      ::syscall(static_cast<long>(SYS_exit_group), static_cast<long>(Status), 0L, 0L, 0L, 0L, 0L);
+    }
+    return;
+  }
   FEXCore::Allocator::YesIKnowImNotSupposedToUseTheGlibcAllocator::HardDisable();
   void* StackBase =
     reinterpret_cast<void*>(static_cast<std::uintptr_t>(StackTop - FEX::LinuxEmulation::Threads::STACK_SIZE));

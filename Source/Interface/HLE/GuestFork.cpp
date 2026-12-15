@@ -8,6 +8,7 @@
 #include "FEXWasm/GuestForkSyscall.h"
 #include "FEXWasm/GuestThreadTID.h"
 #include "FEXWasm/UserMemory.h"
+#include "FEXWasm/WasmThreadPool.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
@@ -825,6 +826,8 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
       return FailSetup(WriteError);
     }
   }
+
+  FEXWasmDrainThreadPoolForFork();
 
   Handler->LockBeforeFork(Frame->Thread);
   if (!SharesMemory && Frame->WasmAddressSpace) {
