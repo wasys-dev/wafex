@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestSignalSend.h"
+#include "wafex/GuestSignalSend.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestSignalInfo32.h"
-#include "FEXWasm/HostSyscall.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestSignalInfo32.h"
+#include "wafex/HostSyscall.h"
+#include "wafex/UserMemory.h"
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/WasmThreadPool.h"
+#include "wafex/WasmThreadPool.h"
 #endif
 
 #include <FEXCore/Core/CoreState.h>

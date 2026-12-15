@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestPathOps.h"
+#include "wafex/GuestPathOps.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestPath.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestPath.h"
 
 #include <cerrno>
 #include <cstdint>

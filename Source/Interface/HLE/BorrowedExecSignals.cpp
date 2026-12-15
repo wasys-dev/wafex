@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/BorrowedExecSignals.h"
+#include "wafex/BorrowedExecSignals.h"
 
-#include "FEXWasm/BorrowedSignalAction.h"
+#include "wafex/BorrowedSignalAction.h"
 
 #include <errno.h>
 

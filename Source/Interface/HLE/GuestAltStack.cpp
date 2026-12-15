@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestAltStack.h"
+#include "wafex/GuestAltStack.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/UserMemory.h"
 
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/GuestIOBounce.h"
+#include "wafex/GuestIOBounce.h"
 
 #include <FEXCore/Core/CoreState.h>
 

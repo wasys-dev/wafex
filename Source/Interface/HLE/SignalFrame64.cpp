@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SignalFrame64.h"
+#include "wafex/SignalFrame64.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/UserMemory.h"
 
 #include <ArchHelpers/UContext.h>
 #include <FEXCore/Core/CoreState.h>

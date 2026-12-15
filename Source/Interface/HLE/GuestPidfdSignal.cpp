@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestPidfdSignal.h"
+#include "wafex/GuestPidfdSignal.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestSignalInfo32.h"
-#include "FEXWasm/HostSyscall.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestSignalInfo32.h"
+#include "wafex/HostSyscall.h"
+#include "wafex/UserMemory.h"
 
 #include <array>
 #include <bit>

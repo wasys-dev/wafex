@@ -2,13 +2,13 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "FEXWasm/GuestAIO.h"
+#include "wafex/GuestAIO.h"
 
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/HostSyscall.h"
-#include "FEXWasm/TemporarySignalMask.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/HostSyscall.h"
+#include "wafex/TemporarySignalMask.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

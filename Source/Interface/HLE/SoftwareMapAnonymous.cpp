@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/AnonymousMapping.h"
-#include "FEXWasm/SoftwareMappings.h"
+#include "wafex/AnonymousMapping.h"
+#include "wafex/SoftwareMappings.h"
 
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"

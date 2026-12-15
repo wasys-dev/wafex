@@ -4,14 +4,14 @@
 #if defined(ARCHITECTURE_wasm64)
 #include "Interface/Core/Frontend.h"
 #include "Interface/Core/JIT/DebugData.h"
-#include "FEXWasm/Backend.h"
+#include "wafex/Backend.h"
 #include "Interface/Core/LookupCache.h"
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestMemory.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/GuestThreadSegments.h"
-#include "FEXWasm/GeneratedCodeFork.h"
-#include "FEXWasm/TailCache.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestMemory.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/GuestThreadSegments.h"
+#include "wafex/GeneratedCodeFork.h"
+#include "wafex/TailCache.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>

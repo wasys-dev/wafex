@@ -2,13 +2,13 @@
 
 #include "WasmThunks.h"
 
-#include "FEXWasm/CallbackABI.h"
-#include "FEXWasm/CallbackPacket.h"
-#include "FEXWasm/FrameProfile.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/ThunkArguments.h"
+#include "wafex/CallbackABI.h"
+#include "wafex/CallbackPacket.h"
+#include "wafex/FrameProfile.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/ThunkArguments.h"
 #include "Interface/Context/Context.h"
 
 #include <FEXCore/Core/CoreState.h>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GpuBridgeABI.h"
+#include "wafex/GpuBridgeABI.h"
 #include "ThunkLibs/libEGL/EGLBridgeRuntime.h"
 #include "ThunkLibs/libGL/GLBridgeRuntime.h"
 

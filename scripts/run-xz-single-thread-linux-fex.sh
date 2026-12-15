@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-run_linux_fex="$repo_root/fex-wasm-jit/scripts/run-linux-fex.sh"
+run_linux_fex="$script_dir/run-linux-fex.sh"
 work_dir="${WORK_DIR:-/tmp/luna-xz-single-thread-20261113}"
 sdk_root="${SDK_ROOT:-/nix/store/vbx25l1g1zgdwfbxi007q20qf4pwbr19-linux-wasm-dynamic-sdk-wasm64}"
 runtime_assets="${RUNTIME_ASSETS:-/nix/store/a8c526a6fbpw9kacp3cj4s6dgp06r9hc-linux-wasm-runtime-assets-wasm64}"

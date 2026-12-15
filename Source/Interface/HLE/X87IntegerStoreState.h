@@ -4,7 +4,7 @@
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
 
-#include "FEXWasm/GuestMemory.h"
+#include "wafex/GuestMemory.h"
 #include "X87IntegerStore.h"
 
 namespace FEXCore::CPU {

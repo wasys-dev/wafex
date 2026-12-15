@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestProcessAdvice.h"
+#include "wafex/GuestProcessAdvice.h"
 
-#include "FEXWasm/GuestAdvice.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestAdvice.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"

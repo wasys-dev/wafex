@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestTerminalControl.h"
+#include "wafex/GuestTerminalControl.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/HostSyscall.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/HostSyscall.h"
+#include "wafex/UserMemory.h"
 
 #include <cerrno>
 #include <bit>

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestPathAt.h"
+#include "wafex/GuestPathAt.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestPath.h"
-#include "FEXWasm/HostSyscall.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestPath.h"
+#include "wafex/HostSyscall.h"
 
 #include "LinuxSyscalls/WasmSyscallNumbers.h"
 

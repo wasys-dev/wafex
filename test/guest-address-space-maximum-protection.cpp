@@ -3,7 +3,7 @@
 // c++ -std=c++20 -ISource -I../FEX-wasm/FEXCore/include \
 //   test/guest-address-space-maximum-protection.cpp Source/Interface/HLE/GuestAddressSpace.cpp \
 //   -o /tmp/guest-address-space-maximum-protection && /tmp/guest-address-space-maximum-protection
-#include "FEXWasm/GuestAddressSpace.h"
+#include "wafex/GuestAddressSpace.h"
 
 #include <array>
 #include <cerrno>

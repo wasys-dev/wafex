@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SharedAnonymousBacking.h"
+#include "wafex/SharedAnonymousBacking.h"
 
-#include "FEXWasm/GuestBacking.h"
+#include "wafex/GuestBacking.h"
 
 #include <cerrno>
 #include <limits>

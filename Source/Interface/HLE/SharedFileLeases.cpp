@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SharedFileLeases.h"
+#include "wafex/SharedFileLeases.h"
 
-#include "FEXWasm/FileVerity.h"
-#include "FEXWasm/GuestBacking.h"
-#include "FEXWasm/SharedMemoryAccess.h"
+#include "wafex/FileVerity.h"
+#include "wafex/GuestBacking.h"
+#include "wafex/SharedMemoryAccess.h"
 
 #include <algorithm>
 #include <array>

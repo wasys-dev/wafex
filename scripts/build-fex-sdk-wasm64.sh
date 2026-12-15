@@ -165,11 +165,14 @@ while (($#)); do
 done
 
 if [[ -z $source_dir ]]; then
-  if [[ ! -d "$script_dir/../../FEX-wasm" ]]; then
-    printf 'default FEX source directory does not exist: %s\n' "$script_dir/../../FEX-wasm" >&2
+  if [[ -d "$script_dir/../External/FEX" ]]; then
+    source_dir="$(cd -- "$script_dir/../External/FEX" && pwd)"
+  elif [[ -d "$script_dir/../../FEX-wasm" ]]; then
+    source_dir="$(cd -- "$script_dir/../../FEX-wasm" && pwd)"
+  else
+    printf 'default FEX source directory does not exist: %s\n' "$script_dir/../External/FEX" >&2
     exit 2
   fi
-  source_dir="$(cd -- "$script_dir/../../FEX-wasm" && pwd)"
 fi
 if [[ $software_mappings != ON && $software_mappings != OFF ]]; then
   printf 'invalid software mappings value: %s (expected ON or OFF for --software-mappings or FEX_WASM_SOFTWARE_MAPPINGS)\n' \

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestThreadTID.h"
+#include "wafex/GuestThreadTID.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestFutex.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/UserMemory.h"
-#include "FEXWasm/WasmThreadPool.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestFutex.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/UserMemory.h"
+#include "wafex/WasmThreadPool.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
 #include "LinuxSyscalls/Utils/Threads.h"

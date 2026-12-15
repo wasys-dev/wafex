@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/GuestMemory.h"
+#include "wafex/GuestMemory.h"
 
 #include <atomic>
 #include <cstdint>

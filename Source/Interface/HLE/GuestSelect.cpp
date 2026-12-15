@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestSelect.h"
+#include "wafex/GuestSelect.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/UserMemory.h"
 
 #include <array>
 #include <bit>

@@ -2,7 +2,7 @@
 
 #include "GzipStream.h"
 
-#include <FEXWasm/ThunkArguments.h>
+#include <wafex/ThunkArguments.h>
 
 #pragma push_macro("GZIP")
 #undef GZIP

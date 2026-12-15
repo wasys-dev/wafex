@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/WaylandBridgeABI.h"
+#include "wafex/WaylandBridgeABI.h"
 #include "ThunkLibs/libX11/X11BridgeRuntime.h"
 #include "ThunkLibs/libwayland-client/WaylandBridgeRuntime.h"
 

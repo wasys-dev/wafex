@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/TailCache.h"
+#include "wafex/TailCache.h"
 
 #include <cassert>
 #include <chrono>

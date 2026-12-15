@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/WasmThreadPool.h"
+#include "wafex/WasmThreadPool.h"
 
 #include <atomic>
 #include <chrono>

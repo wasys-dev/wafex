@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/BorrowedTaskIdentity.h"
+#include "wafex/BorrowedTaskIdentity.h"
 
-#include "FEXWasm/HostSyscall.h"
+#include "wafex/HostSyscall.h"
 #include "LinuxSyscalls/x64/SyscallsEnum.h"
 
 #include <cerrno>

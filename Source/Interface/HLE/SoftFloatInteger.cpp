@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SoftFloatInteger.h"
+#include "wafex/SoftFloatInteger.h"
 #include "X87IntegerEdgeState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"

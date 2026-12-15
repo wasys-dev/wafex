@@ -2,14 +2,14 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "FEXWasm/GuestVMSplice.h"
+#include "wafex/GuestVMSplice.h"
 
-#include "FEXWasm/CodeInvalidation.h"
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/SharedFileBacking.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/CodeInvalidation.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/SharedFileBacking.h"
+#include "wafex/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
 #include <FEXCore/Core/CoreState.h>

@@ -3,7 +3,13 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-fex_source="${FEX_X86_SOURCE_DIR:-$(cd -- "$script_dir/../../FEX-wasm" && pwd)}"
+if [[ -n ${FEX_X86_SOURCE_DIR:-} ]]; then
+  fex_source="$FEX_X86_SOURCE_DIR"
+elif [[ -d "$script_dir/../External/FEX" ]]; then
+  fex_source="$(cd -- "$script_dir/../External/FEX" && pwd)"
+else
+  fex_source="$(cd -- "$script_dir/../../FEX-wasm" && pwd)"
+fi
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 guest_rootfs="${X86_DEV_ROOTFS:-}"
 build_dir="${FEX_X86_GUEST_THUNKS_BUILD_DIR:-/tmp/fex-guest-thunks-x86-build}"

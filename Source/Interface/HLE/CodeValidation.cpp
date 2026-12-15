@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/CodeValidation.h"
+#include "wafex/CodeValidation.h"
 
-#include "FEXWasm/InstructionFetch.h"
+#include "wafex/InstructionFetch.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>

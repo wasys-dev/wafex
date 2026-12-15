@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/ClassicBPF.h"
+#include "wafex/ClassicBPF.h"
 
 #include <linux/bpf_common.h>
 

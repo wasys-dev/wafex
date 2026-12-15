@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/RuntimeImports.h"
+#include "wafex/RuntimeImports.h"
 
 namespace FEXCore::CPU {
 void AddWasmRuntimeImports(BatchModuleCodeManager::Config& Config) {

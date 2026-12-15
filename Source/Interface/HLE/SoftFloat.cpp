@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SoftFloat.h"
+#include "wafex/SoftFloat.h"
 #include "X87BinaryEdgeState.h"
 #include "X87IntegerEdgeState.h"
 #include "X87PremExtractState.h"

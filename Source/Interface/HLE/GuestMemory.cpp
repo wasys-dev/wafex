@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestMemory.h"
-#include "FEXWasm/CodeInvalidation.h"
-#include "FEXWasm/FrameProfile.h"
-#include "FEXWasm/GuestMemoryCache.h"
+#include "wafex/GuestMemory.h"
+#include "wafex/CodeInvalidation.h"
+#include "wafex/FrameProfile.h"
+#include "wafex/GuestMemoryCache.h"
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestAuxiliaryReadBacking.h"
-#include "FEXWasm/GuestBacking.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestAuxiliaryReadBacking.h"
+#include "wafex/GuestBacking.h"
 #endif
 
 #include <FEXCore/Core/CoreState.h>

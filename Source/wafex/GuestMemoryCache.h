@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/MemorySignalDeferral.h"
+#include "wafex/MemorySignalDeferral.h"
 
 #include <algorithm>
 #include <array>

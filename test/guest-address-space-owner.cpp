@@ -3,8 +3,8 @@
 // c++ -std=c++20 -ISource -I../FEX-wasm/FEXCore/include \
 //   test/guest-address-space-owner.cpp Source/Interface/HLE/GuestAddressSpace.cpp \
 //   -o /tmp/guest-address-space-owner && /tmp/guest-address-space-owner
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestBacking.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestBacking.h"
 
 #include <array>
 #include <cerrno>

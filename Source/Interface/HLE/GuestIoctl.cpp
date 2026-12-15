@@ -2,13 +2,13 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "FEXWasm/GuestIoctl.h"
+#include "wafex/GuestIoctl.h"
 
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/FileVerity.h"
-#include "FEXWasm/HostSyscall.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/FileVerity.h"
+#include "wafex/HostSyscall.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

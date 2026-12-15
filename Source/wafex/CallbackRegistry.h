@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/CallbackABI.h"
+#include "wafex/CallbackABI.h"
 #include "Interface/Utils/LinuxModuleTransport.h"
 
 #include <cstdint>

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SharedFileLeaseConnection.h"
+#include "wafex/SharedFileLeaseConnection.h"
 
-#include "FEXWasm/SharedFileLeaseTransport.h"
-#include "FEXWasm/SharedFileLeases.h"
+#include "wafex/SharedFileLeaseTransport.h"
+#include "wafex/SharedFileLeases.h"
 
 #include <cerrno>
 #include <cstdint>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/WaylandBridgeABI.h"
+#include "wafex/WaylandBridgeABI.h"
 #include "WaylandThinABI.h"
 
 #ifdef __cplusplus

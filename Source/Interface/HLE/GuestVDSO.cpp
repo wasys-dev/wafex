@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestVDSO.h"
+#include "wafex/GuestVDSO.h"
 
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestMemory.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestMemory.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

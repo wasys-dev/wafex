@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestFileAllocation.h"
+#include "wafex/GuestFileAllocation.h"
 
-#include "FEXWasm/AuxiliaryFileMappingScope.h"
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestFileMutation.h"
-#include "FEXWasm/HostSyscall.h"
+#include "wafex/AuxiliaryFileMappingScope.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestFileMutation.h"
+#include "wafex/HostSyscall.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 

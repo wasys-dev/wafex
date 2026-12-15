@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestSyscallUserDispatch.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestSyscallUserDispatch.h"
+#include "wafex/UserMemory.h"
 
 #include <atomic>
 #include <cerrno>

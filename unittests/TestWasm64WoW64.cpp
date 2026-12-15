@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestThreadArea.h"
-#include "FEXWasm/GuestThreadSegments.h"
-#include "FEXWasm/TailCache.h"
+#include "wafex/GuestThreadArea.h"
+#include "wafex/GuestThreadSegments.h"
+#include "wafex/TailCache.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Utils/LogManager.h>

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#ifndef WAFEX_DISPATCHER_H_INCLUDED
+#define WAFEX_DISPATCHER_H_INCLUDED
 
 #include <FEXCore/fextl/memory.h>
 
@@ -34,3 +36,5 @@ private:
 };
 } // namespace CPU
 } // namespace FEXCore
+
+#endif // WAFEX_DISPATCHER_H_INCLUDED

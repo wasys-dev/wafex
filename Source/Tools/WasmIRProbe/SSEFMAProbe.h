@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/SSEFMA.h"
+#include "wafex/SSEFMA.h"
 #include "Interface/Core/JIT/IRCompiler.h"
 #include "Tools/WasmIRProbe/SoftFloatQuery.h"
 

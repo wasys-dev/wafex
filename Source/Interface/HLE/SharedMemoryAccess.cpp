@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SharedMemoryAccess.h"
+#include "wafex/SharedMemoryAccess.h"
 
 #include <cerrno>
 #include <dlfcn.h>

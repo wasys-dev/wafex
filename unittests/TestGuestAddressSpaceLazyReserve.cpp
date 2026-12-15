@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/AnonymousMapping.h"
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestMemoryCache.h"
+#include "wafex/AnonymousMapping.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestMemoryCache.h"
 
 #include <cstdint>
 #include <cstdio>

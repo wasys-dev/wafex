@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/PrivateFileMapping.h"
-#include "FEXWasm/GuestAuxiliaryReadBacking.h"
-#include "FEXWasm/SharedFileBacking.h"
+#include "wafex/PrivateFileMapping.h"
+#include "wafex/GuestAuxiliaryReadBacking.h"
+#include "wafex/SharedFileBacking.h"
 
 #include <algorithm>
 #include <array>

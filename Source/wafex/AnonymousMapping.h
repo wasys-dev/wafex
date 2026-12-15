@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestBacking.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestBacking.h"
 
 #include <cstdint>
 #include <memory>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestProtection.h"
+#include "wafex/GuestProtection.h"
 
 #include "Interface/Context/Context.h"
 

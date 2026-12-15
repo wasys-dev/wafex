@@ -4,7 +4,13 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 prototype_root="$(cd -- "$script_dir/.." && pwd)"
-fex_source="${FEX_WASM64_SOURCE_DIR:-$(cd -- "$script_dir/../../FEX-wasm" && pwd)}"
+if [[ -n ${FEX_WASM64_SOURCE_DIR:-} ]]; then
+  fex_source="$FEX_WASM64_SOURCE_DIR"
+elif [[ -d "$script_dir/../External/FEX" ]]; then
+  fex_source="$(cd -- "$script_dir/../External/FEX" && pwd)"
+else
+  fex_source="$(cd -- "$script_dir/../../FEX-wasm" && pwd)"
+fi
 build_dir="${FEX_WASM64_BUILD_DIR:-/tmp/fex-wasm64-d76ef92-build}"
 output_dir="${FEX_NONIDENTITY_IO_BUILD_DIR:-/tmp/fex-nonidentity-io-probe}"
 run_private="${FEX_PRIVATE_COMMAND_WRAPPER:-/tmp/fex-sdk-nix-bootstrap/run-private-command}"

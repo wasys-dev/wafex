@@ -7,7 +7,7 @@ $end_info$
 
 #include "X11BridgeRuntime.h"
 #include "common/Host.h"
-#include "FEXWasm/ThunkArguments.h"
+#include "wafex/ThunkArguments.h"
 
 #include <cstdlib>
 #include <cstring>

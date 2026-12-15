@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/AuxiliaryFileMappingScope.h"
+#include "wafex/AuxiliaryFileMappingScope.h"
 
 #include <cerrno>
 #include <sys/stat.h>

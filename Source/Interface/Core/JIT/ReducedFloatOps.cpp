@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 
-#include "FEXWasm/SoftFloat.h"
-#include "FEXWasm/SoftFloatUnary.h"
+#include "wafex/SoftFloat.h"
+#include "wafex/SoftFloatUnary.h"
 
 #include <array>
 #include <cstdint>

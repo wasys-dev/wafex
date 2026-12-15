@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/ThunkArguments.h"
+#include "wafex/ThunkArguments.h"
 
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestAuxiliaryReadBacking.h"
-#include "FEXWasm/GuestBacking.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestMemory.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestAuxiliaryReadBacking.h"
+#include "wafex/GuestBacking.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestMemory.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>

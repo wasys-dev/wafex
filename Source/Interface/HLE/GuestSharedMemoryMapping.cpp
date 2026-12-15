@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestSharedMemoryMapping.h"
+#include "wafex/GuestSharedMemoryMapping.h"
 
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/HostSyscall.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/HostSyscall.h"
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/SyscallsVMATracking.h"

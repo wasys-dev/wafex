@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestFileReadSync.h"
-#include "FEXWasm/GuestIOBounce.h"
+#include "wafex/GuestFileReadSync.h"
+#include "wafex/GuestIOBounce.h"
 #include "Interface/HLE/ClassicBPF.cpp"
 
 #include <array>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/CallbackTrampoline.h"
+#include "wafex/CallbackTrampoline.h"
 
 #include <CodeEmitter/Wasm/Emitter.h>
 

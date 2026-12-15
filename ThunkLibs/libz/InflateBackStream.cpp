@@ -2,8 +2,8 @@
 #include "InflateBackPackets.h"
 #include "StreamRegistry.h"
 
-#include <FEXWasm/CallbackPacket.h>
-#include <FEXWasm/ThunkArguments.h>
+#include <wafex/CallbackPacket.h>
+#include <wafex/ThunkArguments.h>
 
 #include <memory>
 

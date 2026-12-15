@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestLegacyUname.h"
+#include "wafex/GuestLegacyUname.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/UserMemory.h"
 
 #include "Common/Linux/LinuxVersion.h"
 #include "LinuxSyscalls/Syscalls.h"

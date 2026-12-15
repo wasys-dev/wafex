@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestMemoryCache.h"
+#include "wafex/GuestMemoryCache.h"
 
 #include <atomic>
 #include <cerrno>

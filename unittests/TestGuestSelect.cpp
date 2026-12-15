@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestEpollInternal.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestSelect.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestEpollInternal.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestSelect.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

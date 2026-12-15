@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/GuestBacking.h"
+#include "wafex/GuestBacking.h"
 
 #include <FEXCore/Utils/CompilerDefs.h>
 

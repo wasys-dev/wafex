@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/GpuBridgeABI.h"
+#include "wafex/GpuBridgeABI.h"
 
 #include <stddef.h>
 #include <stdint.h>

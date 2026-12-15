@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/Passes.h"
+#include "wafex/Passes.h"
 
-#include "FEXWasm/X87ControlWord.h"
+#include "wafex/X87ControlWord.h"
 #include "Interface/IR/IREmitter.h"
 
 #include <cstddef>

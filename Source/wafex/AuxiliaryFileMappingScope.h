@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/PrivateFileMapping.h"
+#include "wafex/PrivateFileMapping.h"
 
 #include <sys/types.h>
 

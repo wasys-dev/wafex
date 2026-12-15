@@ -2,16 +2,16 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "FEXWasm/GuestIOVector.h"
-#include "FEXWasm/GuestIOBounce.h"
-#include "FEXWasm/GuestIOVectorValidation.h"
+#include "wafex/GuestIOVector.h"
+#include "wafex/GuestIOBounce.h"
+#include "wafex/GuestIOVectorValidation.h"
 
-#include "FEXWasm/AuxiliaryFileMappingScope.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestFileReadSync.h"
-#include "FEXWasm/GuestFileMutation.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/AuxiliaryFileMappingScope.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestFileReadSync.h"
+#include "wafex/GuestFileMutation.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

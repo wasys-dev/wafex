@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
-#include "FEXWasm/SSEFloat.h"
+#include "wafex/SSEFloat.h"
 #include "SSEExceptionOps.h"
 
 #include <array>

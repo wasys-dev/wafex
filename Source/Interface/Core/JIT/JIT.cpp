@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "JITClass.h"
-#include <FEXWasm/Backend.h>
-#include <FEXWasm/GuestThreadSegments.h>
-#include <FEXWasm/InstructionFetch.h>
-#include <FEXWasm/Passes.h>
-#include <FEXWasm/TailCache.h>
+#include <wafex/Backend.h>
+#include <wafex/GuestThreadSegments.h>
+#include <wafex/InstructionFetch.h>
+#include <wafex/Passes.h>
+#include <wafex/TailCache.h>
 
 #include "Interface/Core/CodeManager.h"
 #include "Interface/Core/JIT/Relocations.h"

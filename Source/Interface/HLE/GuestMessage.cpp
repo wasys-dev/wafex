@@ -2,14 +2,14 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "FEXWasm/GuestMessage.h"
+#include "wafex/GuestMessage.h"
 #include "GuestMessageInternal.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestIOBounce.h"
-#include "FEXWasm/GuestMappingSync.h"
-#include "FEXWasm/HostSyscall.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestIOBounce.h"
+#include "wafex/GuestMappingSync.h"
+#include "wafex/HostSyscall.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

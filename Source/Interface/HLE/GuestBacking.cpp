@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestBacking.h"
-#include "FEXWasm/GuestAddressSpace.h"
+#include "wafex/GuestBacking.h"
+#include "wafex/GuestAddressSpace.h"
 
 #include <algorithm>
 #include <array>

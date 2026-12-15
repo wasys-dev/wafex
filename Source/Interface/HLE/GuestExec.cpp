@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestExec.h"
+#include "wafex/GuestExec.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -10,10 +10,10 @@
 
 #if defined(ARCHITECTURE_wasm64)
 #include "CodeLoader.h"
-#include "FEXWasm/GuestExecFilename.h"
-#include "FEXWasm/GuestInProcessExec.h"
-#include "FEXWasm/HostSyscall.h"
-#include "FEXWasm/GuestFork.h"
+#include "wafex/GuestExecFilename.h"
+#include "wafex/GuestInProcessExec.h"
+#include "wafex/HostSyscall.h"
+#include "wafex/GuestFork.h"
 #include "Linux/Utils/ELFContainer.h"
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Debug/InternalThreadState.h>

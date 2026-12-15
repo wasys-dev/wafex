@@ -2,11 +2,11 @@
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
-#include "FEXWasm/MemorySignalDeferral.h"
-#include "FEXWasm/SignalActionLock.h"
-#include "FEXWasm/SignalMaskCache.h"
-#include "FEXWasm/SignalSyscall.h"
-#include "FEXWasm/SignalSyscallDecision.h"
+#include "wafex/MemorySignalDeferral.h"
+#include "wafex/SignalActionLock.h"
+#include "wafex/SignalMaskCache.h"
+#include "wafex/SignalSyscall.h"
+#include "wafex/SignalSyscallDecision.h"
 
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/X86Enums.h>

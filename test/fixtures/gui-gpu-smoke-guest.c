@@ -4,9 +4,9 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "FEXWasm/DisplayBridgeABI.h"
-#include "FEXWasm/GpuBridgeABI.h"
-#include "FEXWasm/GuestGuiBridgeABI.h"
+#include "wafex/DisplayBridgeABI.h"
+#include "wafex/GpuBridgeABI.h"
+#include "wafex/GuestGuiBridgeABI.h"
 
 static inline long fex_syscall6(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
                                 uint64_t a3, uint64_t a4, uint64_t a5) {

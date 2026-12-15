@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/WasmThreadPool.h"
+#include "wafex/WasmThreadPool.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -16,7 +16,7 @@
 #include <utility>
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/Stack.h"
+#include "wafex/Stack.h"
 #include "LinuxSyscalls/ThreadManager.h"
 #include "LinuxSyscalls/Utils/Threads.h"
 

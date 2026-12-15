@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestSignalAction32.h"
+#include "wafex/GuestSignalAction32.h"
 
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/Types.h"
 #include "LinuxSyscalls/x32/Types.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/UserMemory.h"
 
 #include <array>
 #include <bit>

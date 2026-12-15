@@ -8,7 +8,7 @@ $end_info$
 #include "LinuxSyscalls/SignalDelegator.h"
 
 #include <FEXCore/Utils/LogManager.h>
-#include <FEXWasm/UserMemory.h>
+#include <wafex/UserMemory.h>
 
 #include <array>
 #include <bit>

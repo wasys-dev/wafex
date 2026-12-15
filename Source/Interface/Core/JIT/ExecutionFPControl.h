@@ -2,7 +2,7 @@
 #pragma once
 
 #include "IRCompiler.h"
-#include "FEXWasm/FPControl.h"
+#include "wafex/FPControl.h"
 
 #include <cstddef>
 #include <cstdint>

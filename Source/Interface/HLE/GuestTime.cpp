@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestTime.h"
+#include "wafex/GuestTime.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestTimeValidation.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestTimeValidation.h"
+#include "wafex/UserMemory.h"
 
 #include <bit>
 #include <cerrno>

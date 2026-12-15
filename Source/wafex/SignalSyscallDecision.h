@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/SignalSyscall.h"
+#include "wafex/SignalSyscall.h"
 
 #include <cerrno>
 #include <csignal>

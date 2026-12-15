@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/ELFImage.h"
+#include "wafex/ELFImage.h"
 
 #include "Tools/LinuxEmulation/LinuxSyscalls/Syscalls.h"
 
 #include <FEXCore/Utils/TypeDefines.h>
 
 #if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
-#include "FEXWasm/FixedELFLoader.h"
-#include "FEXWasm/GuestAddressSpace.h"
+#include "wafex/FixedELFLoader.h"
+#include "wafex/GuestAddressSpace.h"
 
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/FixedELFLoader.h"
+#include "wafex/FixedELFLoader.h"
 
-#include "FEXWasm/FixedELFImage.h"
-#include "FEXWasm/GuestAddressSpace.h"
+#include "wafex/FixedELFImage.h"
+#include "wafex/GuestAddressSpace.h"
 
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "EGLBridgeRuntime.h"
 #include "common/Host.h"
-#include "FEXWasm/ThunkArguments.h"
+#include "wafex/ThunkArguments.h"
 
 #include <algorithm>
 #include <cstdlib>

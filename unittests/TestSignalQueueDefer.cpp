@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SignalMaskCache.h"
-#include "FEXWasm/SignalSyscallDecision.h"
+#include "wafex/SignalMaskCache.h"
+#include "wafex/SignalSyscallDecision.h"
 
 #include <cerrno>
 #include <cstdio>

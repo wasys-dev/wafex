@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#ifndef WAFEX_X87_STATUS_H_INCLUDED
+#define WAFEX_X87_STATUS_H_INCLUDED
 
 #include <FEXCore/Core/X86Enums.h>
 
@@ -29,3 +31,5 @@ inline void RestoreWasmX87AdditionalStatus(uint8_t* Flags, uint16_t Status) noex
 }
 
 } // namespace FEXCore::CPU
+
+#endif // WAFEX_X87_STATUS_H_INCLUDED

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
-#include "FEXWasm/SSEFMA.h"
+#include "wafex/SSEFMA.h"
 #include "SSEExceptionOps.h"
 
 #include <array>

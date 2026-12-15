@@ -5,9 +5,9 @@
      test/loop-scalar-ioctl.cpp Source/Interface/HLE/GuestBlockIoctl.cpp \
      -Wl,--wrap=syscall -o /tmp/loop-scalar-ioctl && /tmp/loop-scalar-ioctl
 */
-#include "FEXWasm/GuestBlockIoctl.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestBlockIoctl.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

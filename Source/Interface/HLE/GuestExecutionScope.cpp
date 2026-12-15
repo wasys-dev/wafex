@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestExecutionScope.h"
+#include "wafex/GuestExecutionScope.h"
 
 namespace FEXCore::CPU {
 namespace {

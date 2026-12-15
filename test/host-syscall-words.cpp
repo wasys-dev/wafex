@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/HostSyscall.h"
+#include "wafex/HostSyscall.h"
 
 #include <array>
 #include <cassert>

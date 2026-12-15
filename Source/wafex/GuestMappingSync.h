@@ -8,7 +8,7 @@
 #include <ctime>
 #include <vector>
 
-#include "FEXWasm/GuestAddressSpace.h"
+#include "wafex/GuestAddressSpace.h"
 
 namespace FEXCore::Core {
 struct CpuStateFrame;

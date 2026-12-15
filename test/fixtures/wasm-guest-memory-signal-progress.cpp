@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/MemorySignalDeferral.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/MemorySignalDeferral.h"
 
 #include <atomic>
 #include <cerrno>

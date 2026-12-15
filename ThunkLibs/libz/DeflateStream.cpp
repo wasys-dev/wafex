@@ -8,7 +8,7 @@ $end_info$
 #include "InflateStream.h"
 #include "StreamRegistry.h"
 
-#include <FEXWasm/ThunkArguments.h>
+#include <wafex/ThunkArguments.h>
 
 #include <algorithm>
 #include <array>

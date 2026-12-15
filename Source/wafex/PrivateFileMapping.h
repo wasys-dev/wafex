@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/AnonymousMapping.h"
+#include "wafex/AnonymousMapping.h"
 
 #include <cstdint>
 #include <memory>

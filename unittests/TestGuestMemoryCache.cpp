@@ -3,8 +3,8 @@
 #undef NDEBUG
 #endif
 
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/FrameProfile.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/FrameProfile.h"
 
 #include <atomic>
 #include <cassert>
@@ -458,7 +458,7 @@ int main() {
       return Out;
     };
 
-    const std::string GuestMemHdr = ReadFileStr(Root + "Source/FEXWasm/GuestMemory.h");
+    const std::string GuestMemHdr = ReadFileStr(Root + "Source/wafex/GuestMemory.h");
     assert(GuestMemHdr.find("FEXWasmGetThreadGuestMemoryPageCache") != std::string::npos);
     assert(GuestMemHdr.find("FEXWasmMemoryBulkSet") != std::string::npos);
     assert(GuestMemHdr.find("FEXWasmMemoryBulkCopy") != std::string::npos);

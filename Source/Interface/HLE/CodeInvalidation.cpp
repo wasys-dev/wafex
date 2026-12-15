@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/CodeInvalidation.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/TailCache.h"
+#include "wafex/CodeInvalidation.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/TailCache.h"
 
 #include "Interface/Context/Context.h"
 

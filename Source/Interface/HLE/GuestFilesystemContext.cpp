@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestFilesystemContext.h"
+#include "wafex/GuestFilesystemContext.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/HostSyscall.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/HostSyscall.h"
+#include "wafex/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
 #include <FEXCore/Core/CoreState.h>

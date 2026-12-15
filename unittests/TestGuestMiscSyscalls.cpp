@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestEpollInternal.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestFutexValidation.h"
-#include "FEXWasm/GuestIOBounce.h"
-#include "FEXWasm/GuestIOVectorValidation.h"
-#include "FEXWasm/GuestMiscSyscalls.h"
-#include "FEXWasm/GuestPollBuffer.h"
-#include "FEXWasm/GuestSocketValidation.h"
-#include "FEXWasm/GuestTimeValidation.h"
-#include "FEXWasm/GuestPathCopy.h"
+#include "wafex/GuestEpollInternal.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestFutexValidation.h"
+#include "wafex/GuestIOBounce.h"
+#include "wafex/GuestIOVectorValidation.h"
+#include "wafex/GuestMiscSyscalls.h"
+#include "wafex/GuestPollBuffer.h"
+#include "wafex/GuestSocketValidation.h"
+#include "wafex/GuestTimeValidation.h"
+#include "wafex/GuestPathCopy.h"
 
 #include <FEXCore/Core/CoreState.h>
 

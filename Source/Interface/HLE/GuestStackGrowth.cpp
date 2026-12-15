@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestBacking.h"
-#include "FEXWasm/GuestStackGrowth.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestBacking.h"
+#include "wafex/GuestStackGrowth.h"
 
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"

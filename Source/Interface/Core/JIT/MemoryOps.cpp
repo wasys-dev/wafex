@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "IRCompiler.h"
-#include "FEXWasm/GuestMemoryCache.h"
+#include "wafex/GuestMemoryCache.h"
 
 #include <algorithm>
 #include <optional>

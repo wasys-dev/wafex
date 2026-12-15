@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/ProcessorInfo.h"
+#include "wafex/ProcessorInfo.h"
 
 #include <FEXCore/Utils/LogManager.h>
 

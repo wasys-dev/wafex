@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/DisplayBridgeABI.h"
-#include "FEXWasm/GpuBridgeABI.h"
-#include "FEXWasm/GuestDisplayGpuBridge.h"
-#include "FEXWasm/GuestGuiBridgeABI.h"
+#include "wafex/DisplayBridgeABI.h"
+#include "wafex/GpuBridgeABI.h"
+#include "wafex/GuestDisplayGpuBridge.h"
+#include "wafex/GuestGuiBridgeABI.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>

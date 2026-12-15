@@ -2,7 +2,7 @@
 
 #include "InflateStream.h"
 
-#include <FEXWasm/ThunkArguments.h>
+#include <wafex/ThunkArguments.h>
 
 #include <algorithm>
 #include <array>

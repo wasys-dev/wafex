@@ -17,7 +17,7 @@ $end_info$
 
 #include "ChecksumCombine.h"
 #include "common/Host.h"
-#include "FEXWasm/ThunkArguments.h"
+#include "wafex/ThunkArguments.h"
 
 #define FEXWASM_LIBZ_LOCAL_STREAM_ENGINE
 #include "InflateStream.cpp"

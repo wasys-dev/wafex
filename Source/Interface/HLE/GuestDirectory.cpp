@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestDirectory.h"
+#include "wafex/GuestDirectory.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestIOBounce.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestIOBounce.h"
+#include "wafex/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"

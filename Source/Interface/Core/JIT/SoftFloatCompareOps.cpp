@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
-#include "FEXWasm/SoftFloatCompare.h"
+#include "wafex/SoftFloatCompare.h"
 
 #include <FEXCore/Core/CoreState.h>
 

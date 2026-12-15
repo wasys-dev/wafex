@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-#include "FEXWasm/CallbackRegistry.h"
+#include "wafex/CallbackRegistry.h"
 
-#include "FEXWasm/CallbackTrampoline.h"
+#include "wafex/CallbackTrampoline.h"
 
 #include <limits>
 #include <new>

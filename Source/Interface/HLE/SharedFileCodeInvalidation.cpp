@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SharedFileCodeInvalidation.h"
+#include "wafex/SharedFileCodeInvalidation.h"
 
-#include "FEXWasm/GuestBacking.h"
+#include "wafex/GuestBacking.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 

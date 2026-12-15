@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestThreadSegments.h"
+#include "wafex/GuestThreadSegments.h"
 
 #include "LinuxSyscalls/ThreadManager.h"
 

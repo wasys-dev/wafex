@@ -5,7 +5,13 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 prototype_root="$(cd -- "$script_dir/.." && pwd)"
 libz_source="$prototype_root/ThunkLibs/libz"
-fex_source="${FEX_WASM64_SOURCE_DIR:-$prototype_root/../FEX-wasm}"
+if [[ -n ${FEX_WASM64_SOURCE_DIR:-} ]]; then
+  fex_source="$FEX_WASM64_SOURCE_DIR"
+elif [[ -d "$prototype_root/External/FEX" ]]; then
+  fex_source="$prototype_root/External/FEX"
+else
+  fex_source="$prototype_root/../FEX-wasm"
+fi
 sdk_root="${FEX_WASM64_SDK_ROOT:-}"
 sdk_toolchain=""
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"

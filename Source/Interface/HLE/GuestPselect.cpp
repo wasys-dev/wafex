@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestPselect.h"
-#include "FEXWasm/TemporarySignalMask.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestPselect.h"
+#include "wafex/TemporarySignalMask.h"
+#include "wafex/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
 #include <array>

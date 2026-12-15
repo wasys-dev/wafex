@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/SoftFloat.h"
+#include "wafex/SoftFloat.h"
 
 #include <cstdint>
 

@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/Dispatcher.h"
-#include "FEXWasm/FlattenedSignal.h"
-#include "FEXWasm/FrameProfile.h"
+#include "wafex/Dispatcher.h"
+#include "wafex/FlattenedSignal.h"
+#include "wafex/FrameProfile.h"
 #if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
-#include "FEXWasm/GuestDisplayGpuBridge.h"
+#include "wafex/GuestDisplayGpuBridge.h"
 #endif
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/FastSyscallContext.h"
-#include "FEXWasm/GuestAddressSpace.h"
+#include "wafex/FastSyscallContext.h"
+#include "wafex/GuestAddressSpace.h"
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
-#include "FEXWasm/GuestFork.h"
+#include "wafex/GuestFork.h"
 #endif
-#include "FEXWasm/GuestIO.h"
-#include "FEXWasm/GuestSyscallUserDispatch.h"
-#include "FEXWasm/HostSyscall.h"
+#include "wafex/GuestIO.h"
+#include "wafex/GuestSyscallUserDispatch.h"
+#include "wafex/HostSyscall.h"
 #endif
-#include "FEXWasm/GuestMemory.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestProcMaps.h"
-#include "FEXWasm/GuestThreadSegments.h"
-#include "FEXWasm/InstructionFetch.h"
-#include "FEXWasm/MemorySignalDeferral.h"
-#include "FEXWasm/TailCache.h"
-#include "FEXWasm/UserPoll.h"
+#include "wafex/GuestMemory.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestProcMaps.h"
+#include "wafex/GuestThreadSegments.h"
+#include "wafex/InstructionFetch.h"
+#include "wafex/MemorySignalDeferral.h"
+#include "wafex/TailCache.h"
+#include "wafex/UserPoll.h"
 #include "Interface/Context/Context.h"
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
 #include "Interface/Context/ContextRuntime.h"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/DisplayBridgeABI.h"
+#include "wafex/DisplayBridgeABI.h"
 
 #include <cassert>
 #include <cstdint>

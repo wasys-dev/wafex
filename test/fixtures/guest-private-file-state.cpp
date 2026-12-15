@@ -4,7 +4,7 @@
 //     -I../FEX-wasm/FEXCore/include test/fixtures/guest-private-file-state.cpp \
 //     Source/Interface/HLE/GuestBacking.cpp -o /tmp/guest-private-file-state
 //   /tmp/guest-private-file-state
-#include "FEXWasm/GuestBacking.h"
+#include "wafex/GuestBacking.h"
 
 #include <cerrno>
 #include <cstdint>

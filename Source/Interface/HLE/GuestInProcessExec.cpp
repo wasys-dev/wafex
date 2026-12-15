@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestInProcessExec.h"
+#include "wafex/GuestInProcessExec.h"
 
-#include "FEXWasm/FlattenedSignal.h"
-#include "FEXWasm/GeneratedCodeFork.h"
-#include "FEXWasm/GuestAIO.h"
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestSyscallUserDispatch.h"
-#include "FEXWasm/GuestThreadSegments.h"
-#include "FEXWasm/WasmThreadPool.h"
+#include "wafex/FlattenedSignal.h"
+#include "wafex/GeneratedCodeFork.h"
+#include "wafex/GuestAIO.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestSyscallUserDispatch.h"
+#include "wafex/GuestThreadSegments.h"
+#include "wafex/WasmThreadPool.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 

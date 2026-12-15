@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestMappings.h"
+#include "wafex/GuestMappings.h"
 
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/SyscallsVMATracking.h"
 
-#include "FEXWasm/GuestAddressSpace.h"
+#include "wafex/GuestAddressSpace.h"
 
 #include <array>
 #include <cerrno>

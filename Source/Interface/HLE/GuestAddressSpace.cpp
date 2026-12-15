@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/GuestAuxiliaryReadBacking.h"
-#include "FEXWasm/GuestBacking.h"
-#include "FEXWasm/SharedAnonymousBacking.h"
-#include "FEXWasm/SharedFileBacking.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/GuestAuxiliaryReadBacking.h"
+#include "wafex/GuestBacking.h"
+#include "wafex/SharedAnonymousBacking.h"
+#include "wafex/SharedFileBacking.h"
 
 #include <algorithm>
 #include <atomic>

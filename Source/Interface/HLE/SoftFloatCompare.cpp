@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SoftFloatCompare.h"
+#include "wafex/SoftFloatCompare.h"
 #include "X87CompareSqrtState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"

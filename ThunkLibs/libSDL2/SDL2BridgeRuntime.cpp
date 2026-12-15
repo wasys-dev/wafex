@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "SDL2BridgeRuntime.h"
-#include "../../include/FEXWasm/AudioBridgeABI.h"
+#include "../../include/wafex/AudioBridgeABI.h"
 
 #include <algorithm>
 #include <atomic>

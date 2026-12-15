@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/SoftFloat.h"
-#include "FEXWasm/SoftFloatInteger.h"
-#include "FEXWasm/SoftFloatUnary.h"
+#include "wafex/SoftFloat.h"
+#include "wafex/SoftFloatInteger.h"
+#include "wafex/SoftFloatUnary.h"
 #include "Interface/Context/Context.h"
 #include "Interface/Core/Frontend.h"
 #include "Interface/Core/LookupCache.h"

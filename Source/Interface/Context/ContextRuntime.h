@@ -13,7 +13,7 @@
 #else
 #include "Interface/Utils/LinuxModuleTransport.h"
 #endif
-#include "FEXWasm/RuntimeImports.h"
+#include "wafex/RuntimeImports.h"
 
 namespace FEXCore::Context {
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA

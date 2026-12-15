@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/ThreadManager.h"
-#include "FEXWasm/WasmThreadPool.h"
+#include "wafex/WasmThreadPool.h"
 
 #include <FEXCore/Utils/Allocator.h>
 #include <FEXCore/Utils/AllocatorHooks.h>

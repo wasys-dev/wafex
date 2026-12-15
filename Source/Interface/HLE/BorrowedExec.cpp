@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/BorrowedExec.h"
-#include "FEXWasm/HostSyscall.h"
+#include "wafex/BorrowedExec.h"
+#include "wafex/HostSyscall.h"
 
 #include <cerrno>
 #include <fcntl.h>

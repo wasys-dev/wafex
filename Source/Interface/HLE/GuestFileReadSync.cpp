@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestFileReadSync.h"
+#include "wafex/GuestFileReadSync.h"
 
-#include "FEXWasm/AuxiliaryFileMappingScope.h"
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/GuestIOBounce.h"
-#include "FEXWasm/GuestMappingSync.h"
-#include "FEXWasm/PrivateFileMapping.h"
-#include "FEXWasm/SharedFileLeaseClient.h"
+#include "wafex/AuxiliaryFileMappingScope.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/GuestIOBounce.h"
+#include "wafex/GuestMappingSync.h"
+#include "wafex/PrivateFileMapping.h"
+#include "wafex/SharedFileLeaseClient.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 

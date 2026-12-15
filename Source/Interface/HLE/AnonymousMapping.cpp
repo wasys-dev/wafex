@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/AnonymousMapping.h"
-#include "FEXWasm/SharedAnonymousBacking.h"
+#include "wafex/AnonymousMapping.h"
+#include "wafex/SharedAnonymousBacking.h"
 
 #include <cerrno>
 #include <algorithm>

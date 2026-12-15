@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/SSEFMA.h"
+#include "wafex/SSEFMA.h"
 
 #include "SSEFloatCommon.h"
 

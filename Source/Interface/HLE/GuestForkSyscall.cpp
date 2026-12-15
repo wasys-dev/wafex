@@ -2,7 +2,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "FEXWasm/GuestForkSyscall.h"
+#include "wafex/GuestForkSyscall.h"
 
 #include <cerrno>
 #include <climits>

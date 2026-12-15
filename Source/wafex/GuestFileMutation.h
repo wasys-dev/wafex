@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/SharedFileCodeInvalidation.h"
+#include "wafex/SharedFileCodeInvalidation.h"
 
 #include <cstddef>
 #include <cstdint>

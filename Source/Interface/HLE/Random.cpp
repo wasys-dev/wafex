@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/Random.h"
+#include "wafex/Random.h"
 
 #include <cstdint>
 

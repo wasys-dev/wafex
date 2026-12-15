@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "FEXWasm/GuestAddressSpace.h"
+#include "wafex/GuestAddressSpace.h"
 
 namespace FEXCore::Context {
 class Context;

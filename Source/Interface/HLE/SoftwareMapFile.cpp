@@ -2,12 +2,12 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "FEXWasm/GuestFileMappings.h"
-#include "FEXWasm/GuestMappingSync.h"
-#include "FEXWasm/AuxiliaryFileMappingScope.h"
-#include "FEXWasm/FileVerity.h"
-#include "FEXWasm/PrivateFileMapping.h"
-#include "FEXWasm/SoftwareMappings.h"
+#include "wafex/GuestFileMappings.h"
+#include "wafex/GuestMappingSync.h"
+#include "wafex/AuxiliaryFileMappingScope.h"
+#include "wafex/FileVerity.h"
+#include "wafex/PrivateFileMapping.h"
+#include "wafex/SoftwareMappings.h"
 
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"

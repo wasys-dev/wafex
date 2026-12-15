@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
-#include "FEXWasm/SoftFloatUnary.h"
+#include "wafex/SoftFloatUnary.h"
 #include "ScalarLoopOps.h"
 #include "SingleStepOps.h"
 #include "VectorState.h"
-#include "FEXWasm/FastSyscallContext.h"
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/TailCache.h"
+#include "wafex/FastSyscallContext.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/TailCache.h"
 
 #include <algorithm>
 #include <span>

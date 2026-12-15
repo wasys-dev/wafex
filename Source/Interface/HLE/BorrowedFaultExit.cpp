@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/BorrowedFaultExit.h"
+#include "wafex/BorrowedFaultExit.h"
 
-#include "FEXWasm/HostSyscall.h"
+#include "wafex/HostSyscall.h"
 
 #include <cstdint>
 #include <cstdlib>

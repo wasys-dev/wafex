@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestWait.h"
+#include "wafex/GuestWait.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestRusage32.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestRusage32.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

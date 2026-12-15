@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/FPControl.h"
+#include "wafex/FPControl.h"
 
 #include <array>
 #include <bit>

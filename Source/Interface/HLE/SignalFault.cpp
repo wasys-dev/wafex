@@ -16,11 +16,11 @@
 
 #if defined(ARCHITECTURE_wasm64)
 #include "LinuxSyscalls/Syscalls.h"
-#include "FEXWasm/GuestAddressSpace.h"
-#include "FEXWasm/GuestMemory.h"
-#include "FEXWasm/GuestStackGrowth.h"
+#include "wafex/GuestAddressSpace.h"
+#include "wafex/GuestMemory.h"
+#include "wafex/GuestStackGrowth.h"
 #if FEX_WASM_SHARED_GUEST_VFORK
-#include "FEXWasm/GuestFork.h"
+#include "wafex/GuestFork.h"
 #endif
 
 #include <FEXCore/Core/X86Enums.h>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 #include "ExecutionFPControl.h"
-#include "FEXWasm/SoftFloat.h"
+#include "wafex/SoftFloat.h"
 #include "SSEExceptionOps.h"
 
 #include <array>

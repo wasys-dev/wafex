@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestSocketCall.h"
+#include "wafex/GuestSocketCall.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestSocket.h"
-#include "FEXWasm/GuestSocketOptions.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestSocket.h"
+#include "wafex/GuestSocketOptions.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/FixedELFImage.h"
+#include "wafex/FixedELFImage.h"
 
 #include <cassert>
 #include <cerrno>

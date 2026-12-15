@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-#include "FEXWasm/GuestReadlink.h"
+#include "wafex/GuestReadlink.h"
 
-#include "FEXWasm/GuestExecFilename.h"
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestPath.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecFilename.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestPath.h"
+#include "wafex/UserMemory.h"
 
 #include "LinuxSyscalls/FileManagement.h"
 

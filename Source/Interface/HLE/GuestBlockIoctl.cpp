@@ -3,11 +3,11 @@
 #define _GNU_SOURCE
 #endif
 
-#include "FEXWasm/GuestBlockIoctl.h"
+#include "wafex/GuestBlockIoctl.h"
 
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/HostSyscall.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/HostSyscall.h"
+#include "wafex/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 
