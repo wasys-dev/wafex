@@ -204,11 +204,60 @@ namespace {
     EmitSSEArithmeticExceptionIf(Context, WasmScratchLocal1);
   }
 
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for vector float reduction fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
+
   void EmitVectorFloatAddPSSE(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, const IR::IROp_VFAddP* Op) {
     const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32, "VFAddP");
     const bool DeadResult = IsDeadVectorFloatReductionResult(CodeNode, "VFAddP");
     auto& Function = Context.Function;
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    if (!DeadResult) {
+      EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+      EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
+      Function.LocalSet(WasmSecondaryVectorLocal);
+
+      if (IsF32) {
+        static constexpr std::array<uint8_t, 16> EvenF32 {0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27};
+        static constexpr std::array<uint8_t, 16> OddF32 {4, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31};
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        Function.I8x16Shuffle(EvenF32);
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        Function.I8x16Shuffle(OddF32);
+        Function.F32x4Add();
+      } else {
+        static constexpr std::array<uint8_t, 16> EvenF64 {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23};
+        static constexpr std::array<uint8_t, 16> OddF64 {8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31};
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        Function.I8x16Shuffle(EvenF64);
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        Function.I8x16Shuffle(OddF64);
+        Function.F64x2Add();
+      }
+      Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+    }
+    Function.Else();
+
     if (!DeadResult) {
       Function.V128Const(ZeroVector);
       Function.LocalSet(WasmSystemVectorLocal);
@@ -252,6 +301,7 @@ namespace {
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
     }
+    Function.End();
   }
 
   void EmitVectorFloatAddVSSE(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, const IR::IROp_VFAddV* Op) {
@@ -259,6 +309,41 @@ namespace {
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32, "VFAddV");
     const bool DeadResult = IsDeadVectorFloatReductionResult(CodeNode, "VFAddV");
     auto& Function = Context.Function;
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    if (!DeadResult) {
+      EmitVectorValue(Function, Context.IR, Op->Vector, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+      Function.V128Const(ZeroVector);
+      if (IsF32) {
+        static constexpr std::array<uint8_t, 16> EvenF32 {0, 1, 2, 3, 8, 9, 10, 11, 0, 1, 2, 3, 0, 1, 2, 3};
+        static constexpr std::array<uint8_t, 16> OddF32 {4, 5, 6, 7, 12, 13, 14, 15, 4, 5, 6, 7, 4, 5, 6, 7};
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.I8x16Shuffle(EvenF32);
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.I8x16Shuffle(OddF32);
+        Function.F32x4Add();
+        Function.LocalTee(WasmSystemVectorLocal);
+        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast VFAddV f32 pair 0");
+        Function.LocalGet(WasmSystemVectorLocal);
+        Require(Function.F32x4ExtractLane(1), "Wasm64 could not extract fast VFAddV f32 pair 1");
+        Function.F32Add();
+        Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert fast VFAddV f32 result");
+      } else {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast VFAddV f64 lane 0");
+        Function.LocalGet(WasmSystemVectorLocal);
+        Require(Function.F64x2ExtractLane(1), "Wasm64 could not extract fast VFAddV f64 lane 1");
+        Function.F64Add();
+        Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert fast VFAddV f64 result");
+      }
+      Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+    }
+    Function.Else();
+
     if (IsF32 || !DeadResult) {
       Function.V128Const(ZeroVector);
       Function.LocalSet(WasmSystemVectorLocal);
@@ -297,6 +382,7 @@ namespace {
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
     }
+    Function.End();
   }
 
   void EmitVectorFloatAddP(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
