@@ -4583,9 +4583,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Mask.NZCV = true;
     }
     constexpr uint64_t XMMStart = offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data);
-    constexpr uint64_t XMMEnd = XMMStart + XMMRegisterCount * VectorRegisterBytes;
-    if (Start < XMMEnd && XMMStart < End) {
-      Mask.XMMMask = 0xFFFFu;
+    for (uint32_t Register = 0; Register < XMMRegisterCount; ++Register) {
+      const uint64_t RegStart = XMMStart + Register * VectorRegisterBytes;
+      if (Start < RegStart + VectorRegisterBytes && RegStart < End) {
+        Mask.XMMMask |= (1u << Register);
+      }
     }
   };
   bool WritesCsIdx = false;
@@ -4906,6 +4908,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   fextl::vector<std::optional<uint64_t>> ExitConstRIPs;
   fextl::vector<GuestRegisterMask> BlockDirtyRegisters(Blocks.size());
   GuestRegisterMask AllDirtyRegisters = DirtyRegisters;
+  uint32_t GuestMemOpCount = 0;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
     ConstTracker.Reset();
@@ -4932,6 +4935,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         IsStackPageOp = true;
         break;
       case IR::IROps::OP_LOADMEM: {
+        ++GuestMemOpCount;
         const auto* Load = IR.GetOp<IR::IROp_LoadMem>(CodeNode);
         if (Load->Class == IR::RegClass::GPR && IsRSPBase(Load->Addr)) {
           IsStackPageOp = true;
@@ -4939,6 +4943,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
       case IR::IROps::OP_WASMLOADMEM: {
+        ++GuestMemOpCount;
         const auto* Load = IR.GetOp<IR::IROp_WasmLoadMem>(CodeNode);
         if (Load->Class == IR::RegClass::GPR && IsRSPBase(Load->Addr)) {
           IsStackPageOp = true;
@@ -4946,12 +4951,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
       case IR::IROps::OP_STOREMEM: {
+        ++GuestMemOpCount;
         const auto* Store = IR.GetOp<IR::IROp_StoreMem>(CodeNode);
         if (Store->Class == IR::RegClass::GPR && IsRSPBase(Store->Addr)) {
           IsStackPageOp = true;
         }
         break;
       }
+      case IR::IROps::OP_LOADMEMTSO:
+      case IR::IROps::OP_WASMLOADMEMTSO:
+      case IR::IROps::OP_STOREMEMTSO:
+        ++GuestMemOpCount;
+        break;
       case IR::IROps::OP_WASMSYSCALL:
         if (IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst) {
           IsStackPageOp = true;
@@ -5281,7 +5292,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const uint32_t Offset = IsStore
           ? IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset
           : IR.GetOp<IR::IROp_LoadContext>(CodeNode)->Offset;
-        MarkContextOverlap(Offset, 32, IsStore);
+        auto ContextAccessBytes = [](IR::OpSize Size) noexcept -> uint64_t {
+          switch (Size) {
+          case IR::OpSize::i8Bit: return 1;
+          case IR::OpSize::i16Bit: return 2;
+          case IR::OpSize::i32Bit: return 4;
+          case IR::OpSize::i64Bit: return 8;
+          case IR::OpSize::i128Bit: return 16;
+          case IR::OpSize::i256Bit: return 32;
+          default: return 32;
+          }
+        };
+        MarkContextOverlap(Offset, ContextAccessBytes(IROp->Size), IsStore);
         break;
       }
       case IR::IROps::OP_LOADCONTEXTPAIR:
@@ -5295,7 +5317,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const uint32_t Offset = IsStore
           ? IR.GetOp<IR::IROp_StoreContextPair>(CodeNode)->Offset
           : IR.GetOp<IR::IROp_LoadContextPair>(CodeNode)->Offset;
-        MarkContextOverlap(Offset, 32, IsStore);
+        auto ContextPairBytes = [](IR::OpSize Size) noexcept -> uint64_t {
+          switch (Size) {
+          case IR::OpSize::i8Bit: return 2;
+          case IR::OpSize::i16Bit: return 4;
+          case IR::OpSize::i32Bit: return 8;
+          case IR::OpSize::i64Bit: return 16;
+          case IR::OpSize::i128Bit: return 32;
+          case IR::OpSize::i256Bit: return 64;
+          default: return 32;
+          }
+        };
+        MarkContextOverlap(Offset, ContextPairBytes(IROp->Size), IsStore);
         break;
       }
       case IR::IROps::OP_LOADCONTEXTINDEXED:
@@ -5593,6 +5626,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
 
   fextl::vector<GuestRegisterMask> ReachDirtyRegisters(Blocks.size(), DirtyRegisters);
+  fextl::vector<bool> BlockInLoop(Blocks.size(), true);
   if (!CheckTF && !WritesCsIdx) {
     fextl::vector<fextl::vector<uint32_t>> ForwardSuccs(Blocks.size());
     for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
@@ -5688,6 +5722,70 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Changed = true;
           }
         }
+      }
+    }
+    if (Blocks.size() >= 32 && GuestMemOpCount >= 64) {
+      const uint32_t N = static_cast<uint32_t>(Blocks.size());
+      fextl::vector<fextl::vector<uint32_t>> RevSuccs(N);
+      for (uint32_t U = 0; U < N; ++U) {
+        for (uint32_t V : ForwardSuccs[U]) {
+          RevSuccs[V].push_back(U);
+        }
+      }
+      fextl::vector<uint8_t> Visited(N, 0);
+      fextl::vector<uint32_t> Order;
+      Order.reserve(N);
+      fextl::vector<std::pair<uint32_t, uint32_t>> Stack;
+      for (uint32_t Start = 0; Start < N; ++Start) {
+        if (Visited[Start]) {
+          continue;
+        }
+        Visited[Start] = 1;
+        Stack.emplace_back(Start, 0u);
+        while (!Stack.empty()) {
+          auto& [U, NextIdx] = Stack.back();
+          if (NextIdx < ForwardSuccs[U].size()) {
+            const uint32_t V = ForwardSuccs[U][NextIdx++];
+            if (!Visited[V]) {
+              Visited[V] = 1;
+              Stack.emplace_back(V, 0u);
+            }
+          } else {
+            Order.push_back(U);
+            Stack.pop_back();
+          }
+        }
+      }
+      fextl::vector<int32_t> Comp(N, -1);
+      fextl::vector<uint32_t> CompSize;
+      fextl::vector<uint32_t> Work;
+      for (auto It = Order.rbegin(); It != Order.rend(); ++It) {
+        const uint32_t Start = *It;
+        if (Comp[Start] >= 0) {
+          continue;
+        }
+        const int32_t Cid = static_cast<int32_t>(CompSize.size());
+        uint32_t Size = 0;
+        Comp[Start] = Cid;
+        Work.push_back(Start);
+        while (!Work.empty()) {
+          const uint32_t U = Work.back();
+          Work.pop_back();
+          ++Size;
+          for (uint32_t V : RevSuccs[U]) {
+            if (Comp[V] < 0) {
+              Comp[V] = Cid;
+              Work.push_back(V);
+            }
+          }
+        }
+        CompSize.push_back(Size);
+      }
+      for (uint32_t Bi = 0; Bi < N; ++Bi) {
+        const bool SelfEdge =
+          Blocks[Bi].SelfLoopBranch != nullptr ||
+          std::find(ForwardSuccs[Bi].begin(), ForwardSuccs[Bi].end(), Bi) != ForwardSuccs[Bi].end();
+        BlockInLoop[Bi] = (CompSize[Comp[Bi]] > 1) || SelfEdge;
       }
     }
   }
@@ -6968,7 +7066,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasHoistedPageCache = HasHoistedPageCache;
     Context.HasHoistedSysFlags = HasHoistedSysFlags;
     Context.HasHoistedStackPage = HasHoistedStackPage;
-    Context.HasMruPageCache = HasMruPageCache;
+    Context.HasMruPageCache = HasMruPageCache && BlockInLoop[BlockIndex];
     Context.HasLocalBudget = HasLocalBudget;
     Context.HasHoistedFastSyscall = HasHoistedFastSyscall;
     Context.HasDeferredSyscallR11 = HasDeferredSyscallR11;
@@ -8357,7 +8455,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
     for (size_t Idx = 0; Idx < BlockOps.size(); ++Idx) {
       const auto [CodeNode, IROp] = BlockOps[Idx];
-      if (CanStart64BitSpan(Idx, IROp)) {
+      if (BlockInLoop[BlockIndex] && CanStart64BitSpan(Idx, IROp)) {
         if (auto PlannedSpan = Plan64BitSpan(Context, CodeNode)) {
           if (Context.Span.Next < Context.Span.Count && Context.Span.LastNode != nullptr) {
             std::optional<size_t> EndIdx;
