@@ -100,14 +100,19 @@ run_xz decompress "$work_dir/input.bin" \
   --guest-arg --stdout \
   --guest-arg /input.xz
 
+fex_binary="$fex_build/Bin/wafex"
+[[ -s $fex_binary ]] || fex_binary="$fex_build/Bin/FEX"
+fex_server="$fex_build/Bin/wafex-server"
+[[ -s $fex_server ]] || fex_server="$fex_build/Bin/FEXServer"
+
 sha256sum \
   "$guest_xz" \
   "$source_interp" \
   "$source_libc" \
   "$source_liblzma" \
   "$kernel_js" \
-  "$fex_build/Bin/FEX" \
-  "$fex_build/Bin/FEXServer" \
+  "$fex_binary" \
+  "$fex_server" \
   "$work_dir/input.bin" \
   "$work_dir/native-compressed.xz" \
   "$work_dir/native-roundtrip.bin" \

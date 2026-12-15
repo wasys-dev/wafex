@@ -1,12 +1,26 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.16)
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-  project(fex-wasm-jit C CXX ASM)
+  project(wafex C CXX ASM)
   set(CMAKE_CXX_STANDARD 20)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+set(WAFEX_LOADED TRUE)
+if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(WAFEX_LOADED TRUE PARENT_SCOPE)
+endif()
+
+option(WAFEX_BUILD_FEX "Build embedded External/FEX runtime from top-level wafex" OFF)
+set(_wafex_top_fex OFF)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND (WAFEX_BUILD_FEX OR CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64"))
+  set(_wafex_top_fex ON)
+  if(CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
+    set(ARCHITECTURE_wasm64 1)
+  endif()
+endif()
+
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND NOT _wafex_top_fex)
   set(_fex_wasm_default_standalone ON)
   set(_fex_wasm_default_tests ON)
 else()
@@ -34,8 +48,23 @@ endif()
 set(FEX_WASM64_SDK_ROOT "" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
 set(FEX_WASM64_MAX_MEMORY_PAGES "" CACHE STRING "Profile maximum shared memory64 pages")
 set(FEX_WASM_BORROWED_FORK_MUSL_SOURCE "" CACHE PATH "Matching musl source tree for the private borrowed-fork TLS targets")
+set(_WAFEX_FEX_DIR "")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/External/FEX/FEXCore/include/FEXCore/Core/CoreState.h")
+  set(_WAFEX_FEX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/External/FEX")
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
+  set(_WAFEX_FEX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm")
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
+  set(_WAFEX_FEX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm")
+endif()
+
 if(NOT DEFINED FEX_WASM_FEXCORE_INCLUDE_DIRS)
   set(FEX_WASM_FEXCORE_INCLUDE_DIRS "" CACHE STRING "Real FEXCore include roots for embedded builds")
+endif()
+if(_wafex_top_fex AND NOT FEX_WASM_FEXCORE_INCLUDE_DIRS AND _WAFEX_FEX_DIR)
+  set(FEX_WASM_FEXCORE_INCLUDE_DIRS
+    "${_WAFEX_FEX_DIR}/FEXCore/Source"
+    "${_WAFEX_FEX_DIR}/FEXCore/include"
+    "${CMAKE_BINARY_DIR}/include")
 endif()
 
 function(fex_wasm_profile_memory_bytes PagesVariable Output)
@@ -402,7 +431,7 @@ function(fex_wasm_configure_runtime_sources Target)
   set_property(SOURCE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Common/HostFeatures.cpp"
     TARGET_DIRECTORY ${Target}
     APPEND PROPERTY COMPILE_DEFINITIONS "FEX_WASM_EXPERIMENTAL_AVX=$<BOOL:${FEX_WASM_EXPERIMENTAL_AVX}>")
-  if(ARCHITECTURE_wasm64 AND EXISTS "${CMAKE_SOURCE_DIR}/Source/Tools/LinuxEmulation")
+  if(ARCHITECTURE_wasm64 AND _WAFEX_FEX_DIR AND EXISTS "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
     set_property(SOURCE
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAIO.cpp"
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestIO.cpp"
@@ -410,7 +439,7 @@ function(fex_wasm_configure_runtime_sources Target)
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestNuma.cpp"
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestFcntl.cpp"
       TARGET_DIRECTORY ${Target}
-      APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/Source/Tools/LinuxEmulation")
+      APPEND PROPERTY INCLUDE_DIRECTORIES "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
   endif()
 endfunction()
 if(ARCHITECTURE_wasm64)
@@ -747,13 +776,7 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   target_link_libraries(TestEmitter PRIVATE FEXWasmCodeEmitter)
   add_test(NAME Emitter COMMAND TestEmitter)
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
-    set(_FEX_CFB_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm")
-  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
-    set(_FEX_CFB_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm")
-  else()
-    set(_FEX_CFB_WASM_DIR "")
-  endif()
+  set(_FEX_CFB_WASM_DIR "${_WAFEX_FEX_DIR}")
 
   if(_FEX_CFB_WASM_DIR)
     add_executable(TestConditionalFlagBranch unittests/TestConditionalFlagBranch.cpp)
@@ -847,10 +870,8 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestAddressSpaceLazyReserve COMMAND TestGuestAddressSpaceLazyReserve)
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Utils/TypeDefines.h")
-    set(_FEX_ELF_TEST_CORE_INC "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include")
-  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCore/Utils/TypeDefines.h")
-    set(_FEX_ELF_TEST_CORE_INC "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include")
+  if(_WAFEX_FEX_DIR AND EXISTS "${_WAFEX_FEX_DIR}/FEXCore/include/FEXCore/Utils/TypeDefines.h")
+    set(_FEX_ELF_TEST_CORE_INC "${_WAFEX_FEX_DIR}/FEXCore/include")
   else()
     set(_FEX_ELF_TEST_CORE_INC "${CMAKE_CURRENT_SOURCE_DIR}/include")
   endif()
@@ -934,12 +955,7 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   target_link_libraries(TestWasmThreadPool PRIVATE pthread)
   add_test(NAME WasmThreadPool COMMAND TestWasmThreadPool)
 
-  set(_FEX_WASM_DIR "")
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
-    set(_FEX_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm")
-  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
-    set(_FEX_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm")
-  endif()
+  set(_FEX_WASM_DIR "${_WAFEX_FEX_DIR}")
 
   if(_FEX_WASM_DIR)
     add_executable(TestX87Scale unittests/TestX87Scale.cpp)
@@ -1164,5 +1180,23 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       USES_TERMINAL
       VERBATIM
     )
+  endif()
+endif()
+
+if(_wafex_top_fex)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/External/FEX/CMakeLists.txt")
+    message(FATAL_ERROR "External/FEX submodule is missing; run git submodule update --init External/FEX")
+  endif()
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/External/FEX")
+  if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
+    target_compile_options(cephes_128bit PRIVATE -mno-tail-call)
+  endif()
+  if(TARGET softfloat_3e)
+    target_compile_definitions(softfloat_3e PRIVATE SOFTFLOAT_ROUND_ODD=1)
+  endif()
+  if(CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64" AND TARGET FEXCore)
+    file(GENERATE
+      OUTPUT "${CMAKE_BINARY_DIR}/fex-wasm-runtime-artifacts.json"
+      CONTENT "{\"schemaVersion\":1,\"coreType\":\"$<TARGET_PROPERTY:FEXCore,TYPE>\",\"coreArtifact\":\"$<TARGET_FILE:FEXCore>\"}\n")
   endif()
 endif()

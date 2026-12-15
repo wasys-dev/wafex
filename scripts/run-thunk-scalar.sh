@@ -141,8 +141,10 @@ ON | OFF) ;;
 *) fail "FEX_WASM_SOFTWARE_MAPPINGS is not recorded as ON/OFF in the FEX build cache: ${software_mappings:-<missing>}" ;;
 esac
 
-fex_binary="$fex_build/Bin/FEX"
-fex_server="$fex_build/Bin/FEXServer"
+fex_binary="$fex_build/Bin/wafex"
+[[ -s $fex_binary ]] || fex_binary="$fex_build/Bin/FEX"
+fex_server="$fex_build/Bin/wafex-server"
+[[ -s $fex_server ]] || fex_server="$fex_build/Bin/FEXServer"
 host_thunk="$fex_build/HostLibs_64/libfex_thunk_test-host.so"
 implementation_module="$fex_build/ThunkLibs/HostLibs/libfex_thunk_test.so"
 for artifact in "$fex_binary" "$host_thunk" "$implementation_module"; do

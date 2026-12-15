@@ -462,7 +462,11 @@ if [[ $provider_from_build == true ]]; then
   configure_host_build
   printf 'Phase: build FEX runtime provider\n'
   cmake --build "$build_dir" --target FEX --parallel 2
-  provider="$build_dir/Bin/FEX"
+  if [[ -f "$build_dir/Bin/wafex" && ! -d "$build_dir/Bin/wafex" ]]; then
+    provider="$build_dir/Bin/wafex"
+  else
+    provider="$build_dir/Bin/FEX"
+  fi
   if [[ ! -f $provider || -d $provider ]]; then
     printf 'FEX provider target did not produce the expected wasm module: %s\n' "$provider" >&2
     exit 1

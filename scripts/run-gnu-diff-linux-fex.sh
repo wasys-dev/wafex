@@ -122,6 +122,11 @@ set -e
 [[ $oracle_different_status == 1 ]] || fail "native diff oracle returned $oracle_different_status for differing files"
 [[ $oracle_same_status == 0 && ! -s $expected_same ]] || fail 'native diff oracle failed the identical-file case'
 
+fex_binary="$fex_build/Bin/wafex"
+[[ -s $fex_binary ]] || fex_binary="$fex_build/Bin/FEX"
+fex_server="$fex_build/Bin/wafex-server"
+[[ -s $fex_server ]] || fex_server="$fex_build/Bin/FEXServer"
+
 manifest="$work_dir/manifest.txt"
 {
   printf 'diff=%s\n' "$diff_binary"
@@ -129,7 +134,7 @@ manifest="$work_dir/manifest.txt"
     "$sdk_root" "$runtime_assets" "$kernel_js" "$fex_build"
   printf 'native_diff_different_exit=%s\nnative_diff_same_exit=%s\n' \
     "$oracle_different_status" "$oracle_same_status"
-  sha256sum "$diff_binary" "$kernel_js" "$fex_build/Bin/FEX" "$fex_build/Bin/FEXServer"
+  sha256sum "$diff_binary" "$kernel_js" "$fex_binary" "$fex_server"
   for dependency in "${!dependency_paths[@]}"; do
     sha256sum "$(realpath -e -- "$dependency")"
   done

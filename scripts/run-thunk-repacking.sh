@@ -122,8 +122,10 @@ esac
 
 host_thunk="$fex_build/HostLibs_64/libfex_thunk_test-host.so"
 implementation_module="$fex_build/ThunkLibs/HostLibs/libfex_thunk_test.so"
-fex_binary="$fex_build/Bin/FEX"
-fex_server="$fex_build/Bin/FEXServer"
+fex_binary="$fex_build/Bin/wafex"
+[[ -s $fex_binary ]] || fex_binary="$fex_build/Bin/FEX"
+fex_server="$fex_build/Bin/wafex-server"
+[[ -s $fex_server ]] || fex_server="$fex_build/Bin/FEXServer"
 for artifact in "$host_thunk" "$implementation_module" "$fex_binary" "$fex_server"; do
   [[ -s $artifact ]] || fail "required FEX thunk/runtime artifact is missing: $artifact"
 done

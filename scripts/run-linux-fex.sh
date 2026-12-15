@@ -267,9 +267,14 @@ if [[ -n $bundle_manifest ]]; then
   done
 fi
 
+fex_binary="$fex_build/Bin/wafex"
+[[ -s $fex_binary ]] || fex_binary="$fex_build/Bin/FEX"
+fex_server="$fex_build/Bin/wafex-server"
+[[ -s $fex_server ]] || fex_server="$fex_build/Bin/FEXServer"
+
 for artifact in \
-  "$fex_build/Bin/FEX" \
-  "$fex_build/Bin/FEXServer" \
+  "$fex_binary" \
+  "$fex_server" \
   "$fex_build/CMakeCache.txt"; do
   [[ -s $artifact ]] || fail "required FEX build artifact is missing: $artifact"
 done
@@ -505,8 +510,8 @@ if [[ -n $expected_exit ]]; then
 fi
 
 # Keep executables adjacent so FEX can locate its server from its own path.
-install_rootfs_file /FEX "$fex_build/Bin/FEX" 0755
-install_rootfs_file /FEXServer "$fex_build/Bin/FEXServer" 0755
+install_rootfs_file /FEX "$fex_binary" 0755
+install_rootfs_file /FEXServer "$fex_server" 0755
 
 # Mirror the build's configured install tree for FEX data and its shared core,
 # when FEXCore is a shared target.

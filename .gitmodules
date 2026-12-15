@@ -1,0 +1,4 @@
+[submodule "External/FEX"]
+	path = External/FEX
+	url = https://github.com/wasys-dev/FEX.git
+	branch = wasm

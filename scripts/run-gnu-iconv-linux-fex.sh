@@ -145,12 +145,17 @@ grep -Fq "$utf16_module" "$native_trace_reverse" || fail 'reverse native trace d
 install -m 0644 -- "$utf8_input" "$rootfs_input/tmp/iconv-utf8.txt"
 install -m 0644 -- "$expected_utf16le" "$rootfs_input/tmp/iconv-utf16le.bin"
 
+fex_binary="$fex_build/Bin/wafex"
+[[ -s $fex_binary ]] || fex_binary="$fex_build/Bin/FEX"
+fex_server="$fex_build/Bin/wafex-server"
+[[ -s $fex_server ]] || fex_server="$fex_build/Bin/FEXServer"
+
 manifest="$work_dir/manifest.txt"
 {
   printf 'iconv=%s\nsdk=%s\nruntime_assets=%s\nkernel_js=%s\nfex_build=%s\n' \
     "$iconv_binary" "$sdk_root" "$runtime_assets" "$kernel_js" "$fex_build"
   printf 'gconv_cache=%s\nutf16_module=%s\n' "$gconv_cache" "$utf16_module"
-  sha256sum "$iconv_binary" "$kernel_js" "$fex_build/Bin/FEX" "$fex_build/Bin/FEXServer" \
+  sha256sum "$iconv_binary" "$kernel_js" "$fex_binary" "$fex_server" \
     "$gconv_cache" "$utf16_module" "$utf8_input" "$expected_utf16le" "$expected_utf8"
 } >"$manifest"
 

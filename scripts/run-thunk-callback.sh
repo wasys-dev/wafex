@@ -162,8 +162,10 @@ for relative in \
   printf 'Callback ABI source match: %s sha256=%s\n' "$relative" "$canonical_hash"
 done
 
-fex_binary="$fex_build/Bin/FEX"
-fex_server="$fex_build/Bin/FEXServer"
+fex_binary="$fex_build/Bin/wafex"
+[[ -s $fex_binary ]] || fex_binary="$fex_build/Bin/FEX"
+fex_server="$fex_build/Bin/wafex-server"
+[[ -s $fex_server ]] || fex_server="$fex_build/Bin/FEXServer"
 [[ -s $fex_binary && -s $fex_server ]] || fail 'FEX or FEXServer artifact is missing from the supplied build'
 
 mkdir -- "$work_dir/gen"
