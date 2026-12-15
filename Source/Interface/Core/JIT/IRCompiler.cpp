@@ -4909,6 +4909,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   fextl::vector<GuestRegisterMask> BlockDirtyRegisters(Blocks.size());
   GuestRegisterMask AllDirtyRegisters = DirtyRegisters;
   uint32_t GuestMemOpCount = 0;
+  fextl::vector<uint32_t> BlockMemOpCount(Blocks.size(), 0);
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
     ConstTracker.Reset();
@@ -4936,6 +4937,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       case IR::IROps::OP_LOADMEM: {
         ++GuestMemOpCount;
+        ++BlockMemOpCount[BlockIdx];
         const auto* Load = IR.GetOp<IR::IROp_LoadMem>(CodeNode);
         if (Load->Class == IR::RegClass::GPR && IsRSPBase(Load->Addr)) {
           IsStackPageOp = true;
@@ -4944,6 +4946,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       case IR::IROps::OP_WASMLOADMEM: {
         ++GuestMemOpCount;
+        ++BlockMemOpCount[BlockIdx];
         const auto* Load = IR.GetOp<IR::IROp_WasmLoadMem>(CodeNode);
         if (Load->Class == IR::RegClass::GPR && IsRSPBase(Load->Addr)) {
           IsStackPageOp = true;
@@ -4952,6 +4955,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       case IR::IROps::OP_STOREMEM: {
         ++GuestMemOpCount;
+        ++BlockMemOpCount[BlockIdx];
         const auto* Store = IR.GetOp<IR::IROp_StoreMem>(CodeNode);
         if (Store->Class == IR::RegClass::GPR && IsRSPBase(Store->Addr)) {
           IsStackPageOp = true;
@@ -4962,6 +4966,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_WASMLOADMEMTSO:
       case IR::IROps::OP_STOREMEMTSO:
         ++GuestMemOpCount;
+        ++BlockMemOpCount[BlockIdx];
         break;
       case IR::IROps::OP_WASMSYSCALL:
         if (IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst) {
@@ -5627,6 +5632,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   fextl::vector<GuestRegisterMask> ReachDirtyRegisters(Blocks.size(), DirtyRegisters);
   fextl::vector<bool> BlockInLoop(Blocks.size(), true);
+  bool DisableMegaSccMru = false;
   if (!CheckTF && !WritesCsIdx) {
     fextl::vector<fextl::vector<uint32_t>> ForwardSuccs(Blocks.size());
     for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
@@ -5724,7 +5730,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     }
-    if (Blocks.size() >= 32 && GuestMemOpCount >= 64) {
+    if (Blocks.size() >= 16 && GuestMemOpCount >= 32) {
       const uint32_t N = static_cast<uint32_t>(Blocks.size());
       fextl::vector<fextl::vector<uint32_t>> RevSuccs(N);
       for (uint32_t U = 0; U < N; ++U) {
@@ -5781,12 +5787,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         CompSize.push_back(Size);
       }
+      uint32_t LoopBlockCount = 0;
+      uint32_t LoopMemOpCount = 0;
       for (uint32_t Bi = 0; Bi < N; ++Bi) {
         const bool SelfEdge =
           Blocks[Bi].SelfLoopBranch != nullptr ||
           std::find(ForwardSuccs[Bi].begin(), ForwardSuccs[Bi].end(), Bi) != ForwardSuccs[Bi].end();
-        BlockInLoop[Bi] = (CompSize[Comp[Bi]] > 1) || SelfEdge;
+        const bool InLoop = (CompSize[Comp[Bi]] > 1) || SelfEdge;
+        BlockInLoop[Bi] = InLoop;
+        if (InLoop) {
+          ++LoopBlockCount;
+          LoopMemOpCount += BlockMemOpCount[Bi];
+        }
       }
+      DisableMegaSccMru = (LoopBlockCount >= 48 && LoopMemOpCount >= 120);
     }
   }
 
@@ -6124,7 +6138,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalSet(WasmStackHostDeltaLocal);
     Function.End();
   }
-  const bool HasMruPageCache = HasHoistedPageCache && HasInternalLoop && !HasInlineableSyscall;
+  const bool HasMruPageCache = HasHoistedPageCache && HasInternalLoop && !HasInlineableSyscall && !DisableMegaSccMru;
   if (HasMruPageCache) {
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmMruReadPageLocal);
