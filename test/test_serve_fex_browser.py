@@ -50,7 +50,7 @@ class ServeFexBrowserTests(unittest.TestCase):
             outside_js.write_text("console.log('secret');", encoding="utf-8")
             (kernel_dir / "escape.js").symlink_to(outside_js)
             (kernel_dir / "note.txt").write_text("nope", encoding="utf-8")
-            (kernel_dir / "boot.mjs").write_text("import { u8 } from '@lowland/bytes';\n", encoding="utf-8")
+            (kernel_dir / "boot.mjs").write_text("import { u8 } from '@wasys-dev/bytes';\n", encoding="utf-8")
 
             html_p.write_text("<h1>ok</h1>", encoding="utf-8")
             wasm_p.write_bytes(b"\x00asm\x01\x00\x00\x00")
@@ -108,7 +108,7 @@ class ServeFexBrowserTests(unittest.TestCase):
                     st_bad, _, _ = req("GET", bad_route)
                     self.assertEqual(st_bad, 404, msg=f"expected 404 for {bad_route}")
 
-                # 5. Kernel module @lowland/bytes rewrite + HEAD
+                # 5. Kernel module @wasys-dev/bytes rewrite + HEAD
                 st_k, hdrs_k, body_k = req("GET", "/kernel/dist/boot.mjs")
                 self.assertEqual(st_k, 200)
                 self.assertEqual(hdrs_k["Content-Type"], "application/javascript; charset=utf-8")

@@ -152,21 +152,21 @@ def validate_public_arena_package(package):
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError(f"cannot read @lowland/code-arena package manifest: {error}") from error
 
-    if manifest.get("name") != "@lowland/code-arena" or manifest.get("type") != "module":
-        raise ValueError("distro code-arena package must be @lowland/code-arena with type=module")
+    if manifest.get("name") not in ("@wasys-dev/code-arena", "@lowland/code-arena") or manifest.get("type") != "module":
+        raise ValueError("distro code-arena package must be @wasys-dev/code-arena with type=module")
     root_exports = (manifest.get("exports") or {}).get(".")
     if not isinstance(root_exports, dict):
-        raise ValueError("@lowland/code-arena must export its root entry with types/default fields")
+        raise ValueError("@wasys-dev/code-arena must export its root entry with types/default fields")
 
     entries = {}
     package_root = package.resolve(strict=True)
     for field in ("types", "default"):
         relative = root_exports.get(field)
         if not isinstance(relative, str) or not relative.startswith("./"):
-            raise ValueError(f"@lowland/code-arena root export is missing a relative {field} entry")
+            raise ValueError(f"@wasys-dev/code-arena root export is missing a relative {field} entry")
         target = (package_root / relative[2:]).resolve(strict=True)
         if not target.is_relative_to(package_root) or not target.is_file():
-            raise ValueError(f"@lowland/code-arena {field} export escapes the package or is missing")
+            raise ValueError(f"@wasys-dev/code-arena {field} export escapes the package or is missing")
         entries[field] = target
 
     source = entries["default"].parent
@@ -3491,7 +3491,10 @@ def build(args):
         raise ValueError(
             "the distro workspace must provide installed kernel Node types"
         )
-    bytes_package = (base / "node_modules/@lowland/bytes").resolve(strict=True)
+    bytes_dir = base / "node_modules/@wasys-dev/bytes"
+    if not bytes_dir.exists():
+        bytes_dir = base / "node_modules/@lowland/bytes"
+    bytes_package = bytes_dir.resolve(strict=True)
     vmlinux = (base / "vmlinux.wasm").resolve(strict=True)
     for asset in (
         bytes_package / "dist/index.d.ts",
@@ -3527,8 +3530,10 @@ def build(args):
         public_info = validate_public_arena_package(public_arena) if public_arena else None
         generic_worker_imports = supports_generic_worker_imports(kernel / "src", public_info)
         node_modules = kernel / "node_modules"
+        (node_modules / "@wasys-dev").mkdir(parents=True)
         (node_modules / "@lowland").mkdir(parents=True)
         (node_modules / "@types").symlink_to(types)
+        (node_modules / "@wasys-dev/bytes").symlink_to(bytes_package)
         (node_modules / "@lowland/bytes").symlink_to(bytes_package)
         if not generic_worker_imports:
             patch_kernel(kernel / "src", helpers)

@@ -73,7 +73,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             (source_package / "package.json").write_text(
                 json.dumps(
                     {
-                        "name": "@lowland/code-arena",
+                        "name": "@wasys-dev/code-arena",
                         "version": "0.1.0-test",
                         "type": "module",
                         "exports": {

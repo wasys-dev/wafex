@@ -3,7 +3,7 @@
  * Guest x86-64 floating-point environment entry points.
  *
  * The accepted modes and x87/MXCSR update sequence follow the pinned musl
- * implementation at HighCWu/musl d485dfd92bc6c6f94b7d1a8a10103f67e25209e8:
+ * implementation at wasys-dev/musl d485dfd92bc6c6f94b7d1a8a10103f67e25209e8:
  * src/fenv/fesetround.c and src/fenv/x86_64/fenv.s. These instructions must
  * execute in the guest CPU state; they must not use the Wasm host fenv.
  */

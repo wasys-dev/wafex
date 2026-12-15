@@ -2808,7 +2808,12 @@ def build_static_assets(
         "/env-check.js": (jit_root / "runtime/private-display/BrowserEnvCheck.js", "application/javascript; charset=utf-8"),
         "/naga_spv_wgsl.wasm": (swarm_root / "naga_spv_wgsl.wasm", "application/wasm"),
         "/kernel/vmlinux.wasm": (kernel_dir / "vmlinux.wasm", "application/wasm"),
-        "/bytes.js": (kernel_dir / "node_modules/@lowland/bytes/dist/index.js", "application/javascript; charset=utf-8"),
+        "/bytes.js": (
+            (kernel_dir / "node_modules/@wasys-dev/bytes/dist/index.js")
+            if (kernel_dir / "node_modules/@wasys-dev/bytes/dist/index.js").exists()
+            else (kernel_dir / "node_modules/@lowland/bytes/dist/index.js"),
+            "application/javascript; charset=utf-8",
+        ),
         "/initramfs.cpio": (initramfs_path, "application/octet-stream"),
     }
     if disk_img_path is not None:
@@ -4493,7 +4498,7 @@ def create_acceptance_http_server(
     static_assets: dict[str, tuple[Path, str]],
     kernel_dist: Path,
 ) -> socketserver.ThreadingMixIn:
-    bytes_re = re.compile(rb'(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["\'])@lowland/bytes\2')
+    bytes_re = re.compile(rb'(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["\'])(?:@wasys-dev|@lowland)/bytes\2')
     # Each server serves one staged build. Keep relative Worker imports at
     # the original URL depth so ../vmlinux.wasm still resolves correctly.
     build_id = secrets.token_hex(16)

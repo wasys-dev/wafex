@@ -39,7 +39,7 @@ DISK_ROUTE = "/disk.img"
 MAX_CPUS = 0xFFFF_FFFF
 KERNEL_PREFIX = "/kernel/dist/"
 KERNEL_MODULE = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:js|mjs)")
-BYTES_IMPORT = re.compile(rb"""(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["'])@lowland/bytes\2""")
+BYTES_IMPORT = re.compile(rb"""(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["'])(?:@wasys-dev|@lowland)/bytes\2""")
 RANGE_RE = re.compile(r"bytes=([0-9]*)-([0-9]*)")
 
 
@@ -102,7 +102,11 @@ def handler_for(assets, kernel_dist):
             return None
         # Browser module workers do not inherit the page's import map.
         # Rewrite the package specifier throughout the served JS graph.
-        body = BYTES_IMPORT.sub(rb"\1\2/bytes.js\2", raw) if b"@lowland/bytes" in raw else raw
+        body = (
+            BYTES_IMPORT.sub(rb"\1\2/bytes.js\2", raw)
+            if (b"@wasys-dev/bytes" in raw or b"@lowland/bytes" in raw)
+            else raw
+        )
         entry = (candidate, mime_type_for_path(candidate), body)
         kernel_cache[route] = entry
         return entry

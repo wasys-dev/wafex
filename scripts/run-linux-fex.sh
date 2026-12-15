@@ -254,8 +254,14 @@ if [[ -n $bundle_manifest ]]; then
   browser_kernel_package="${browser_kernel_dist%/dist}"
   browser_vmlinux="$(realpath -e -- "$browser_kernel_package/vmlinux.wasm")" ||
     fail 'browser bundle kernel package is missing vmlinux.wasm'
-  browser_bytes="$(realpath -e -- "$browser_kernel_package/node_modules/@lowland/bytes/dist/index.js")" ||
-    fail 'browser bundle kernel package is missing its bytes module'
+  browser_bytes=""
+  if [[ -e "$browser_kernel_package/node_modules/@wasys-dev/bytes/dist/index.js" ]]; then
+    browser_bytes="$(realpath -e -- "$browser_kernel_package/node_modules/@wasys-dev/bytes/dist/index.js")" ||
+      fail 'browser bundle kernel package is missing its bytes module'
+  else
+    browser_bytes="$(realpath -e -- "$browser_kernel_package/node_modules/@lowland/bytes/dist/index.js")" ||
+      fail 'browser bundle kernel package is missing its bytes module'
+  fi
   for asset in "$kernel_js" "$browser_vmlinux" "$browser_bytes"; do
     [[ -f $asset && -r $asset && -s $asset ]] || fail "browser bundle asset is unreadable or empty: $asset"
   done

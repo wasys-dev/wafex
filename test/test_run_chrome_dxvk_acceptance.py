@@ -40,7 +40,7 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
     def test_only_versioned_module_responses_are_cacheable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            (root / "worker.js").write_bytes(b'import "@lowland/bytes";')
+            (root / "worker.js").write_bytes(b'import "@wasys-dev/bytes";')
             (root / "bytes.js").write_bytes(b"export {};")
             (root / "disk.img").write_bytes(b"disk")
             (root / "index.html").write_bytes(b'<script type="module">import "/kernel/dist/worker.js?probe=1";</script>')
