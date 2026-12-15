@@ -538,6 +538,9 @@ if(ARCHITECTURE_wasm64)
   target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE
     FEX_WASM_HOST_FAULT_ADDRESS=${_fex_wasm_max_memory_bytes}ULL)
   target_sources(FEXWasmLinuxRuntimeSources INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Thunks.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/SyscallsSMCTracking.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/FD.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/FS.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Info.cpp"

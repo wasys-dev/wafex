@@ -13,6 +13,16 @@
 static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm code invalidation ABI requires 64-bit pointers");
 
 namespace FEXCore::CPU {
+void FEXWasmNotifyTrackActiveThread() noexcept {
+  FEXWasmTrackActiveThread();
+}
+void FEXWasmNotifyUntrackActiveThread() noexcept {
+  FEXWasmUntrackActiveThread();
+}
+void FEXWasmNotifyBumpTailCacheEpoch() noexcept {
+  FEXWasmBumpTailCacheEpoch();
+}
+
 void FEXWasmInvalidateCodeRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Base, std::uint64_t Length) noexcept {
   if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CTX == nullptr || Length == 0) {
     return;
