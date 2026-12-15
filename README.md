@@ -1,0 +1,47 @@
+# wafex
+
+WebAssembly64 JIT backend and Linux-on-Wasm runtime layer for [FEX](https://github.com/wasys-dev/FEX).
+
+## Repository Layout
+
+- `External/FEX`: `wasys-dev/FEX` (`wasm` branch) submodule containing the FEX frontend, IR, and Linux emulation integration.
+- `Source/wafex`, `include/wafex`: Wasm64 JIT backend, IR lowering, runtime imports, and guest/host bridge helpers.
+- `Source/Interface`: Context runtime, code manager, code cache, and Wasm module transport.
+- `CodeEmitter`: WebAssembly bytecode emitter (`FEXWasmCodeEmitter`).
+- `runtime`: JavaScript/TypeScript browser and Node runtime support.
+- `scripts`: Build, rootfs, and acceptance/benchmark helpers.
+- `unittests`, `test`: Standalone host C++ tests and JS/Python test suites.
+
+## Host Unit Tests
+
+```bash
+cmake -S . -B build-host
+cmake --build build-host -j
+ctest --test-dir build-host -E Wasm64WoW64 --output-on-failure
+```
+
+## Wasm64 Build
+
+Initialize the `External/FEX` submodule and configure from the top-level `wafex` tree with the `wasm64` toolchain and SDK:
+
+```bash
+git submodule update --init External/FEX
+cmake -S . -B build-wasm64 -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=External/FEX/Data/CMake/toolchain_wasm64.cmake \
+  -DCMAKE_PROJECT_FEX_INCLUDE="$PWD/cmake/wasm64-sjlj-nolto.cmake" \
+  -DFEX_WASM64_SDK_ROOT=/path/to/linux-wasm-dynamic-sdk-wasm64 \
+  -DFEX_WASM_MAX_MEMORY_PAGES=262144 \
+  -DFEX_WASM_SOFTWARE_MAPPINGS=ON \
+  -DFEX_WASM_PRIVATE_CODE_ARENA=ON \
+  -DBUILD_TESTING=OFF \
+  -DBUILD_FEXCONFIG=OFF \
+  -DBUILD_THUNKS=OFF
+cmake --build build-wasm64 --target FEX FEXServer -j
+```
+
+Outputs are placed in `build-wasm64/Bin/wafex` and `build-wasm64/Bin/wafex-server`.
+
+## License
+
+MIT — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

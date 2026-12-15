@@ -7,6 +7,8 @@ $end_info$
 */
 
 #pragma once
+#ifndef WAFEX_CODE_HANDLE_H_INCLUDED
+#define WAFEX_CODE_HANDLE_H_INCLUDED
 
 #include <cstdint>
 
@@ -38,3 +40,5 @@ private:
 };
 
 } // namespace FEXCore::CPU
+
+#endif // WAFEX_CODE_HANDLE_H_INCLUDED

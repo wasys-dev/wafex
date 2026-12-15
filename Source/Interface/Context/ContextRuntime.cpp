@@ -284,6 +284,24 @@ CPU::CodeManager& ContextImpl::GetWasmCodeManager(Core::InternalThreadState* Thr
   return Runtime->Manager;
 }
 
+std::shared_ptr<void> ContextImpl::DetachWasmThreadRuntime(Core::InternalThreadState* Thread) {
+  std::shared_ptr<WasmThreadRuntime> Runtime;
+  {
+    std::scoped_lock lk {CodeBufferListLock};
+    auto It = WasmRuntimes.find(Thread);
+    if (It != WasmRuntimes.end()) {
+      Runtime = std::move(It->second);
+      WasmRuntimes.erase(It);
+    }
+  }
+  return Runtime;
+}
+
+uintptr_t ContextImpl::CompileWasmBlockToSlot(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
+  auto Handle = CompileWasmBlock(Frame, GuestRIP, MaxInst);
+  return Handle ? GetWasmCodeManager(Frame->Thread).ResolveFunction(*Handle).value_or(0) : 0;
+}
+
 std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
   if (!Frame || !Frame->Thread || !Frame->Thread->LookupCache || !Frame->Thread->FrontendDecoder || !SyscallHandler) {
     return std::nullopt;

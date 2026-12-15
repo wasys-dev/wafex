@@ -11,8 +11,6 @@
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
 #include "wafex/GuestFork.h"
 #endif
-#include "wafex/GuestIO.h"
-#include "wafex/GuestSyscallUserDispatch.h"
 #include "wafex/HostSyscall.h"
 #endif
 #include "wafex/GuestMemory.h"
@@ -57,6 +55,13 @@ extern "C" __attribute__((weak)) void FEXWasmInstallThreadPool() noexcept;
 extern "C" __attribute__((weak)) void FEXWasmShutdownThreadPool() noexcept;
 extern "C" __attribute__((weak)) bool FEXWasmIsIdlePooledHostTID(std::int32_t TID) noexcept;
 extern "C" __attribute__((weak)) bool FEXWasmIsCurrentThreadPooledWorker() noexcept;
+extern "C" __attribute__((weak)) int FEXWasmHasSyscallUserDispatchEnabled() noexcept;
+__attribute__((weak)) const std::atomic<std::uint32_t>* FEXWasmGetSyscallUserDispatchFlagPtr() noexcept;
+extern "C" __attribute__((weak)) const std::atomic<uint32_t>* FEXWasmGetHasCustomGuestSignalHandlerPtr() noexcept;
+extern "C" __attribute__((weak)) void FEXWasmInvalidateFdModeCache(int FD) noexcept;
+extern "C" __attribute__((weak)) void FEXWasmClearFdModeCache() noexcept;
+extern "C" __attribute__((weak)) uint32_t FEXWasmGetFastNonRegularFdMode(FEXCore::Core::CpuStateFrame* Frame, int FD) noexcept;
+__attribute__((weak)) std::atomic<uint32_t>* FEXWasmGetFdModeCacheTable() noexcept;
 
 namespace FEX::HLE {
 __attribute__((weak)) bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,
@@ -684,12 +689,12 @@ namespace {
               Frame->Pointers.DispatcherLoopTop = 0;
             }
           }
-          const auto* SudPtr = FEXWasmGetSyscallUserDispatchFlagPtr();
+          const auto* SudPtr = FEXWasmGetSyscallUserDispatchFlagPtr ? FEXWasmGetSyscallUserDispatchFlagPtr() : nullptr;
           const bool SudActive = SudPtr != nullptr && SudPtr->load(std::memory_order_acquire) != 0;
-          if (AllowFastSyscall && !SudActive && Frame->WasmAddressSpace != nullptr &&
+          if (AllowFastSyscall && SudPtr != nullptr && !SudActive && Frame->WasmAddressSpace != nullptr &&
               Frame->WasmAddressSpace->PermissionsEnabledFast() && FastPageCache != nullptr) {
             const auto* HasSharedPtr = Frame->WasmAddressSpace->GetHasSharedFileMappingsPtr();
-            const auto* HasCustomSigPtr = FEXWasmGetHasCustomGuestSignalHandlerPtr();
+            const auto* HasCustomSigPtr = FEXWasmGetHasCustomGuestSignalHandlerPtr ? FEXWasmGetHasCustomGuestSignalHandlerPtr() : nullptr;
             const bool SingleThreaded = GlobalWasmActiveThreadCount.load(std::memory_order_acquire) <= 1;
             uint32_t FastFlags = 0;
             if (SingleThreaded && HasCustomSigPtr != nullptr &&
@@ -704,7 +709,7 @@ namespace {
               .SudEnabledPtr = SudPtr,
               .ActiveThreadCountPtr = &GlobalWasmActiveThreadCount,
               .HasSharedMappingsPtr = HasSharedPtr,
-              .FdModeTable = FEXWasmGetFdModeCacheTable(),
+              .FdModeTable = FEXWasmGetFdModeCacheTable ? FEXWasmGetFdModeCacheTable() : nullptr,
               .PageCache = FastPageCache,
               .MemorySeqPtr = &GlobalGuestMemorySeq,
               .WriterStatePtr = &GlobalGuestMemoryRWLock.WriterState,
@@ -1061,20 +1066,28 @@ namespace {
             if (Is64BitMode) {
               switch (SyscallNumber) {
               case 3:   // close
-                FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A0)));
+                if (FEXWasmInvalidateFdModeCache) {
+                  FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A0)));
+                }
                 break;
               case 33:  // dup2
               case 292: // dup3
-                FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A1)));
+                if (FEXWasmInvalidateFdModeCache) {
+                  FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A1)));
+                }
                 break;
               case 436: // close_range
               case 59:  // execve
               case 322: // execveat
-                FEXWasmClearFdModeCache();
+                if (FEXWasmClearFdModeCache) {
+                  FEXWasmClearFdModeCache();
+                }
                 break;
               case 72:  // fcntl
                 if (A1 == 0 || A1 == 1030) { // F_DUPFD / F_DUPFD_CLOEXEC
-                  FEXWasmClearFdModeCache();
+                  if (FEXWasmClearFdModeCache) {
+                    FEXWasmClearFdModeCache();
+                  }
                 }
                 break;
               default: break;
@@ -1082,21 +1095,29 @@ namespace {
             } else {
               switch (SyscallNumber) {
               case 6:   // close
-                FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A0)));
+                if (FEXWasmInvalidateFdModeCache) {
+                  FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A0)));
+                }
                 break;
               case 63:  // dup2
               case 330: // dup3
-                FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A1)));
+                if (FEXWasmInvalidateFdModeCache) {
+                  FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A1)));
+                }
                 break;
               case 436: // close_range
               case 11:  // execve
               case 358: // execveat
-                FEXWasmClearFdModeCache();
+                if (FEXWasmClearFdModeCache) {
+                  FEXWasmClearFdModeCache();
+                }
                 break;
               case 55:  // fcntl
               case 221: // fcntl64
                 if (A1 == 0 || A1 == 1030) { // F_DUPFD / F_DUPFD_CLOEXEC
-                  FEXWasmClearFdModeCache();
+                  if (FEXWasmClearFdModeCache) {
+                    FEXWasmClearFdModeCache();
+                  }
                 }
                 break;
               default: break;
@@ -1341,7 +1362,7 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame
   const auto* FastCtx = Frame ? reinterpret_cast<const WasmFastSyscallContext*>(Frame->Pointers.ThreadDispatchRemoveCodeEntry) : nullptr;
   if (__builtin_expect(!Frame || Frame != ActiveTailDispatch.Frame || !ActiveTailDispatch.AllowFastSyscall ||
                        (FastCtx ? FastCtx->SudEnabledPtr->load(std::memory_order_acquire) != 0
-                                : FEXWasmHasSyscallUserDispatchEnabled() != 0) ||
+                                : (FEXWasmHasSyscallUserDispatchEnabled && FEXWasmHasSyscallUserDispatchEnabled() != 0)) ||
                        static_cast<uint64_t>(Frame->State.cs_idx) != Frame->Pointers.DispatcherLoopTopFillSRA, 0)) {
     return 0;
   }
@@ -1436,7 +1457,7 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame
     if (FD < 0) {
       return 0;
     }
-    const uint32_t Mode = FEXWasmGetFastNonRegularFdMode(Frame, FD);
+    const uint32_t Mode = FEXWasmGetFastNonRegularFdMode ? FEXWasmGetFastNonRegularFdMode(Frame, FD) : 0;
     if (!S_ISCHR(Mode) && !S_ISFIFO(Mode)) {
       return 0;
     }
@@ -1453,7 +1474,9 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame
     Result = InvokeHost(SyscallNum == 0 ? SYS_read : SYS_write, static_cast<long>(FD),
                         reinterpret_cast<long>(HostBuf), static_cast<long>(Count));
     if (__builtin_expect(Result == static_cast<uint64_t>(-EBADF), 0)) {
-      FEXWasmInvalidateFdModeCache(FD);
+      if (FEXWasmInvalidateFdModeCache) {
+        FEXWasmInvalidateFdModeCache(FD);
+      }
     }
     break;
   }

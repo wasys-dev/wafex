@@ -467,7 +467,6 @@ target_sources(FEXWasmBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/InstructionFetch.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/CodeValidation.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAIO.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIO.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestNuma.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocket.cpp"
@@ -551,6 +550,7 @@ if(ARCHITECTURE_wasm64)
 endif()
 target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/HostFeatures.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIO.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProtection.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAdvice.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcessAdvice.cpp"

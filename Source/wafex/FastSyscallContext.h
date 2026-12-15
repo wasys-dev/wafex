@@ -27,5 +27,3 @@ struct WasmFastSyscallContext {
 static_assert(sizeof(std::atomic<uint32_t>) == 4);
 static_assert(sizeof(std::atomic<bool>) == 1);
 } // namespace FEXCore::CPU
-
-extern "C" const std::atomic<uint32_t>* FEXWasmGetHasCustomGuestSignalHandlerPtr() noexcept;
