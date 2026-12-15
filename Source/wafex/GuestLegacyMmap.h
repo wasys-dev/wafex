@@ -9,7 +9,7 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-struct FEXWasmLegacyMmapArguments {
+struct WafexLegacyMmapArguments {
   std::uint32_t Address;
   std::uint32_t Length;
   std::uint32_t Protection;
@@ -19,4 +19,4 @@ struct FEXWasmLegacyMmapArguments {
 };
 
 extern "C" FEX_DEFAULT_VISIBILITY int
-FEXWasmReadLegacyMmapArguments(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestArguments, FEXWasmLegacyMmapArguments* Arguments);
+WafexReadLegacyMmapArguments(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestArguments, WafexLegacyMmapArguments* Arguments);

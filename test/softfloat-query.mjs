@@ -188,12 +188,12 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
   }
 
   return {
-    FEXWasmSoftFloatBinaryLow: (...args) => beginPair('binary', args, 6),
-    FEXWasmSoftFloatBinaryHigh: (...args) => endPair('binary', args, 6),
-    FEXWasmSoftFloatConvertLow: (...args) => beginPair('convert', args, 4),
-    FEXWasmSoftFloatConvertHigh: (...args) => endPair('convert', args, 4),
-    FEXWasmSoftFloatUnaryLow: (...args) => beginPair('unary', args, 4),
-    FEXWasmSoftFloatUnaryHigh: (...args) => endPair('unary', args, 4),
-    FEXWasmSoftFloatToIntegerScalar: toInteger,
+    WafexSoftFloatBinaryLow: (...args) => beginPair('binary', args, 6),
+    WafexSoftFloatBinaryHigh: (...args) => endPair('binary', args, 6),
+    WafexSoftFloatConvertLow: (...args) => beginPair('convert', args, 4),
+    WafexSoftFloatConvertHigh: (...args) => endPair('convert', args, 4),
+    WafexSoftFloatUnaryLow: (...args) => beginPair('unary', args, 4),
+    WafexSoftFloatUnaryHigh: (...args) => endPair('unary', args, 4),
+    WafexSoftFloatToIntegerScalar: toInteger,
   };
 }

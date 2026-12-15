@@ -9,7 +9,7 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-enum class FEXWasmGuestFcntlABI : std::uint32_t {
+enum class WafexGuestFcntlABI : std::uint32_t {
   X86_64,
   X86_32,
   X86_32_Fcntl64,
@@ -18,9 +18,9 @@ enum class FEXWasmGuestFcntlABI : std::uint32_t {
 // x64 fcntl adapter. Pointer arguments are decoded into host-owned objects;
 // the argument is never forwarded as a guest address to host fcntl.
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFcntl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Command, std::uint64_t Argument);
+WafexGuestFcntl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Command, std::uint64_t Argument);
 
 // ABI-aware pointer command adapter used by the i386 syscall entrypoints.
 // Scalar commands remain in their existing frontend handlers.
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFcntlPointer(
-  FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Command, std::uint64_t Argument, FEXWasmGuestFcntlABI ABI);
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestFcntlPointer(
+  FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Command, std::uint64_t Argument, WafexGuestFcntlABI ABI);

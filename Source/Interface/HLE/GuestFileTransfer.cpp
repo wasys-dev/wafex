@@ -53,22 +53,22 @@ bool CopyOffsetFromGuest(std::uint64_t GuestAddress, std::int64_t* Offset) noexc
   if (GuestAddress > UINTPTR_MAX - sizeof(*Offset)) {
     return false;
   }
-  return FEXWasmCopyFromUser(Offset, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(*Offset)) == 0;
+  return Wasm64CopyFromUser(Offset, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(*Offset)) == 0;
 }
 
 bool CopyOffsetToGuest(std::uint64_t GuestAddress, const std::int64_t* Offset) noexcept {
   if (GuestAddress > UINTPTR_MAX - sizeof(*Offset)) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), Offset, sizeof(*Offset)) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), Offset, sizeof(*Offset)) == 0;
 }
 
 bool CopyOffset32FromGuest(std::uint32_t GuestAddress, std::int32_t* Offset) noexcept {
-  return FEXWasmCopyFromUser(Offset, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(*Offset)) == 0;
+  return Wasm64CopyFromUser(Offset, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(*Offset)) == 0;
 }
 
 bool CopyOffset32ToGuest(std::uint32_t GuestAddress, const std::int32_t* Offset) noexcept {
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), Offset, sizeof(*Offset)) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), Offset, sizeof(*Offset)) == 0;
 }
 
 class ScopedStableDescriptor final {
@@ -93,7 +93,7 @@ private:
 
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t OutFD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSendfile64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t OutFD,
                                                                        std::int32_t InFD, std::uint64_t GuestOffset, std::uint64_t Count) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -109,7 +109,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile64(FEXCore::
     HostOffset = &Offset;
   }
 
-  const long Result = FEX::HLE::FEXWasmSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Count);
+  const long Result = FEX::HLE::WafexSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Count);
   const int HostError = errno;
 
   // The Linux sendfile64 syscall writes the offset pointer back even when its
@@ -121,7 +121,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile64(FEXCore::
   return SyscallResult(Result, HostError);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t OutFD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSendfile32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t OutFD,
                                                                        std::int32_t InFD, std::uint32_t GuestOffset, std::uint32_t Count) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -149,16 +149,16 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile32(FEXCore::
     // transfer. Since it passes count=0, it cannot reproduce every
     // rw_verify_area check that uses the original requested count.
     if (Offset >= MaxNonLFS) {
-      Result = FEX::HLE::FEXWasmSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, 0);
+      Result = FEX::HLE::WafexSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, 0);
       if (Result >= 0) {
         ForcedError = EOVERFLOW;
       }
     } else {
       const auto Remaining = static_cast<std::uint64_t>(MaxNonLFS - Offset);
-      Result = FEX::HLE::FEXWasmSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Remaining);
+      Result = FEX::HLE::WafexSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Remaining);
     }
   } else {
-    Result = FEX::HLE::FEXWasmSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Count);
+    Result = FEX::HLE::WafexSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Count);
   }
   const int HostError = errno;
 
@@ -173,13 +173,13 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile32(FEXCore::
   return ForcedError != 0 ? ErrorResult(ForcedError) : SyscallResult(Result, HostError);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile64X32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSendfile64X32(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t OutFD, std::int32_t InFD, std::uint32_t GuestOffset, std::uint32_t Count) {
-  return FEXWasmGuestSendfile64(Frame, OutFD, InFD, static_cast<std::uint64_t>(GuestOffset), static_cast<std::uint64_t>(Count));
+  return WafexGuestSendfile64(Frame, OutFD, InFD, static_cast<std::uint64_t>(GuestOffset), static_cast<std::uint64_t>(Count));
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestCopyFileRange64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t InFD, std::uint64_t GuestInOffset, std::int32_t OutFD,
+WafexGuestCopyFileRange64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t InFD, std::uint64_t GuestInOffset, std::int32_t OutFD,
                             std::uint64_t GuestOutOffset, std::uint64_t Length, std::uint32_t Flags) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -220,7 +220,7 @@ FEXWasmGuestCopyFileRange64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t In
   }
 
   errno = 0;
-  const long Result = FEX::HLE::FEXWasmCopyFileRangeStable(Frame, FEX::HLE::_SyscallHandler, InFD, HostInOffset, OutFD,
+  const long Result = FEX::HLE::WafexCopyFileRangeStable(Frame, FEX::HLE::_SyscallHandler, InFD, HostInOffset, OutFD,
                                                            HostOutOffset, Length, Flags);
 
   if (Result <= 0) {
@@ -241,13 +241,13 @@ FEXWasmGuestCopyFileRange64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t In
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestCopyFileRange32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t InFD, std::uint32_t GuestInOffset, std::int32_t OutFD,
+WafexGuestCopyFileRange32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t InFD, std::uint32_t GuestInOffset, std::int32_t OutFD,
                             std::uint32_t GuestOutOffset, std::uint32_t Length, std::uint32_t Flags) {
-  return FEXWasmGuestCopyFileRange64(Frame, InFD, static_cast<std::uint64_t>(GuestInOffset), OutFD,
+  return WafexGuestCopyFileRange64(Frame, InFD, static_cast<std::uint64_t>(GuestInOffset), OutFD,
                                      static_cast<std::uint64_t>(GuestOutOffset), static_cast<std::uint64_t>(Length), Flags);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSplice64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t InFD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSplice64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t InFD,
                                                                      std::uint64_t GuestInOffset, std::int32_t OutFD,
                                                                      std::uint64_t GuestOutOffset, std::uint64_t Length, std::uint32_t Flags) {
   if (Frame == nullptr) {
@@ -295,11 +295,11 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSplice64(FEXCore::Co
   std::optional<long> PipeToFileResult;
   if (!OutOffsetCopyFailed && !InOffsetCopyFailed) {
     if (GuestInOffset == 0) {
-      PipeToFileResult = FEX::HLE::FEXWasmSplicePipeToFileStable(
+      PipeToFileResult = FEX::HLE::WafexSplicePipeToFileStable(
         Frame, FEX::HLE::_SyscallHandler, InFD, OutFD, GuestOutOffset != 0 ? &OutOffset : nullptr, Length, Flags);
     }
     if (!PipeToFileResult) {
-      const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareSpliceInputSync(
+      const std::uint64_t SyncResult = FEX::HLE::WafexPrepareSpliceInputSync(
         Frame, FEX::HLE::_SyscallHandler, InFD, OutFD, GuestInOffset != 0 ? &InOffset : nullptr, GuestOutOffset != 0, Length,
         StableInFD, BorrowedStableInFD);
       if (SyncResult != 0) {
@@ -313,7 +313,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSplice64(FEXCore::Co
   if (PipeToFileResult) {
     Result = *PipeToFileResult;
   } else {
-    if (BorrowedStableInFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(StableInFD)) {
+    if (BorrowedStableInFD && FEX::HLE::WafexBorrowedReadFDIsStale(StableInFD)) {
       errno = ESTALE;
       Result = -1;
     } else {
@@ -345,9 +345,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSplice64(FEXCore::Co
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSplice32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t InFD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSplice32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t InFD,
                                                                      std::uint32_t GuestInOffset, std::int32_t OutFD,
                                                                      std::uint32_t GuestOutOffset, std::uint32_t Length, std::uint32_t Flags) {
-  return FEXWasmGuestSplice64(Frame, InFD, static_cast<std::uint64_t>(GuestInOffset), OutFD, static_cast<std::uint64_t>(GuestOutOffset),
+  return WafexGuestSplice64(Frame, InFD, static_cast<std::uint64_t>(GuestInOffset), OutFD, static_cast<std::uint64_t>(GuestOutOffset),
                               static_cast<std::uint64_t>(Length), Flags);
 }

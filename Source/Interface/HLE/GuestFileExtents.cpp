@@ -74,12 +74,12 @@ bool IsValidGuestRange(std::uint64_t Address, std::size_t Size) noexcept {
 
 bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Size) noexcept {
   return IsValidGuestRange(GuestAddress, Size) &&
-         FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
+         Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t Size) noexcept {
   return IsValidGuestRange(GuestAddress, Size) &&
-         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
+         Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
 }
 
 std::uint64_t RunFileIoctl(std::uint32_t FD, std::uint32_t Command, const void* Buffer) noexcept {
@@ -153,7 +153,7 @@ std::uint64_t GuestFiemap(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
         OutputHeader.MappedExtents = 0;
         CopyFailed = true;
       } else {
-        const std::size_t Remaining = FEXWasmCopyToUserPartial(
+        const std::size_t Remaining = Wasm64CopyToUserPartial(
           reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument + FiemapHeaderSize)), Buffer + FiemapHeaderSize, ExtentBytes);
         if (Remaining != 0) {
           const std::size_t CopiedBytes = Remaining < ExtentBytes ? ExtentBytes - Remaining : 0;
@@ -238,12 +238,12 @@ std::uint64_t GuestFileBlockInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint3
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFiemap64(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) {
+WafexGuestFiemap64(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) {
   return GuestFiemap(Frame, FD, Command, GuestArgument);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFileBlockInfo64(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
+WafexGuestFileBlockInfo64(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
                             std::uint32_t Command, std::uint64_t GuestArgument) {
   return GuestFileBlockInfo(Frame, FD, Command, GuestArgument);
 }

@@ -65,9 +65,9 @@ FEXCore::CPU::WasmGuestExecutionScope::~WasmGuestExecutionScope() noexcept {
   CurrentFrame = PreviousFrame;
 }
 
-extern "C" int FEXWasmCopyFromUser(void*, const void*, std::size_t) { std::abort(); }
-extern "C" int FEXWasmCopyToUser(void*, const void*, std::size_t) { std::abort(); }
-extern "C" std::size_t FEXWasmCopyToUserPartial(void*, const void*, std::size_t) { std::abort(); }
+extern "C" int Wasm64CopyFromUser(void*, const void*, std::size_t) { std::abort(); }
+extern "C" int Wasm64CopyToUser(void*, const void*, std::size_t) { std::abort(); }
+extern "C" std::size_t Wasm64CopyToUserPartial(void*, const void*, std::size_t) { std::abort(); }
 
 extern "C" long __real_syscall(long Number, ...);
 extern "C" long __wrap_syscall(long Number, ...) {
@@ -96,24 +96,24 @@ int main() {
   constexpr std::uint32_t Word32 = 0x8765'1000U;
   // The backing fd is unsigned int in Linux. Ignore the high half of
   // the x86-64 immediate and zero-extend bit 31 in both ABIs.
-  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_CHANGE_FD, std::uint64_t {0xFEDC'3210'8000'0011ULL}, 0x8000'0011UL);
-  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_CHANGE_FD, std::uint32_t {0x8000'002AU}, 0x8000'002AUL, 0, EBADF);
+  CheckIoctl(WafexGuestBlockIoctl, LOOP_CHANGE_FD, std::uint64_t {0xFEDC'3210'8000'0011ULL}, 0x8000'0011UL);
+  CheckIoctl(WafexGuestBlockIoctl32, LOOP_CHANGE_FD, std::uint32_t {0x8000'002AU}, 0x8000'002AUL, 0, EBADF);
   // A high-only x86-64 immediate catches truncation to a disabled request.
   // The i386 sign bit catches sign-extension and either case catches bool conversion.
   constexpr std::uint64_t DirectIO64 = 0xF123'4567'0000'0000ULL;
   constexpr std::uint32_t DirectIO32 = 0x8000'0000U;
-  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_DIRECT_IO, DirectIO64, DirectIO64);
-  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_DIRECT_IO, DirectIO32, DirectIO32, 0, EINVAL);
-  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_DIRECT_IO, std::uint64_t {0}, 0);
-  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_DIRECT_IO, std::uint32_t {0}, 0);
-  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_CAPACITY, Word64, 0);
-  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_CAPACITY, Word32, 0);
-  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_BLOCK_SIZE, Word64, Word64);
-  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_BLOCK_SIZE, Word32, Word32);
-  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_CTL_ADD, std::uint64_t {0xFEDC'1234'FFFF'FFFE}, static_cast<unsigned long>(-2L), 42);
-  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_CTL_ADD, std::uint32_t {17}, 17, 17);
-  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_CTL_REMOVE, std::uint64_t {0xFEDC'1234'0000'002A}, 42);
-  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_CTL_REMOVE, std::uint32_t {0x8000'0000}, static_cast<unsigned long>(-2147483648L), 0,
+  CheckIoctl(WafexGuestBlockIoctl, LOOP_SET_DIRECT_IO, DirectIO64, DirectIO64);
+  CheckIoctl(WafexGuestBlockIoctl32, LOOP_SET_DIRECT_IO, DirectIO32, DirectIO32, 0, EINVAL);
+  CheckIoctl(WafexGuestBlockIoctl, LOOP_SET_DIRECT_IO, std::uint64_t {0}, 0);
+  CheckIoctl(WafexGuestBlockIoctl32, LOOP_SET_DIRECT_IO, std::uint32_t {0}, 0);
+  CheckIoctl(WafexGuestBlockIoctl, LOOP_SET_CAPACITY, Word64, 0);
+  CheckIoctl(WafexGuestBlockIoctl32, LOOP_SET_CAPACITY, Word32, 0);
+  CheckIoctl(WafexGuestBlockIoctl, LOOP_SET_BLOCK_SIZE, Word64, Word64);
+  CheckIoctl(WafexGuestBlockIoctl32, LOOP_SET_BLOCK_SIZE, Word32, Word32);
+  CheckIoctl(WafexGuestBlockIoctl, LOOP_CTL_ADD, std::uint64_t {0xFEDC'1234'FFFF'FFFE}, static_cast<unsigned long>(-2L), 42);
+  CheckIoctl(WafexGuestBlockIoctl32, LOOP_CTL_ADD, std::uint32_t {17}, 17, 17);
+  CheckIoctl(WafexGuestBlockIoctl, LOOP_CTL_REMOVE, std::uint64_t {0xFEDC'1234'0000'002A}, 42);
+  CheckIoctl(WafexGuestBlockIoctl32, LOOP_CTL_REMOVE, std::uint32_t {0x8000'0000}, static_cast<unsigned long>(-2147483648L), 0,
              EINVAL);
   std::puts("LOOP_SCALAR_IOCTL_ABI_OK");
 }

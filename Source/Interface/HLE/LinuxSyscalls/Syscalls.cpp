@@ -23,7 +23,7 @@ $end_info$
 #include "LinuxSyscalls/x32/Types.h"
 #include "LinuxSyscalls/x64/Types.h"
 #include "Thunks.h"
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
 #include "wafex/GuestFork.h"
 #endif
 #if defined(ARCHITECTURE_wasm64)
@@ -34,7 +34,7 @@ $end_info$
 #include "wafex/GuestStackGrowth.h"
 #include "wafex/GuestSyscallUserDispatch.h"
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 #include "wafex/UserCopyStackGrowth.h"
 #endif
@@ -215,7 +215,7 @@ static fextl::string GetShebangInterpFilename(const fextl::string& Filename) {
 
 uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname, char* const* argv, char* const* envp, ExecveAtArgs Args) {
   auto SyscallHandler = FEX::HLE::_SyscallHandler;
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
   if (!IsWasmBorrowedForkFrame(Frame)) {
     Frame->Thread->CTX->FlushAndCloseCodeMap();
   }
@@ -324,7 +324,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
 #if defined(ARCHITECTURE_wasm64)
   if (!IsFDExec && !RelativeExecDirect && !IsShebang && !SyscallHandler->IsInterpreterInstalled() &&
       (Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_32 || Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_64)) {
-    return FEXWasmExecNamedELF(Frame, Filename.c_str(), pathname, argv, envp, Args.flags);
+    return WafexExecNamedELF(Frame, Filename.c_str(), pathname, argv, envp, Args.flags);
   }
 #endif
   if (IsShebang) {
@@ -537,7 +537,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   }
 
   const auto ExecHost = [&](const char* Path, char* const* Arguments) -> uint64_t {
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
     if (const auto Queued = TryQueueWasmBorrowedExec(Frame, Args.dirfd, Path, Arguments, EnvpPtr, Args.flags)) {
       const int ExecError = errno;
       CloseSeccompFD();
@@ -553,8 +553,8 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
     }
 #endif
 #if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
-    const uint64_t Result = FEXWasm::HostSyscall(SYS_execveat, Args.dirfd, reinterpret_cast<long>(Path), reinterpret_cast<long>(Arguments),
+    FEX::HLE::WafexFlushDeferredHostSignalMask();
+    const uint64_t Result = Wafex::HostSyscall(SYS_execveat, Args.dirfd, reinterpret_cast<long>(Path), reinterpret_cast<long>(Arguments),
                                                  reinterpret_cast<long>(EnvpPtr), Args.flags);
 #else
     const uint64_t Result = ::syscall(SYS_execveat, Args.dirfd, Path, Arguments, EnvpPtr, Args.flags);
@@ -866,7 +866,7 @@ uint64_t CloneHandler(FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::clone3_args
   // Validate and own the i386 TLS descriptor before allocating or publishing
   // a CLONE_THREAD child. This is private state on the current clone_args.
   if (!FEX::HLE::_SyscallHandler->Is64BitMode() && (flags & CLONE_THREAD) && (flags & CLONE_SETTLS)) {
-    const auto TLSResult = FEXWasmGuestSnapshotThreadArea32(Frame, args->args.tls, args->WasmTLSDesc32Snapshot);
+    const auto TLSResult = WafexGuestSnapshotThreadArea32(Frame, args->args.tls, args->WasmTLSDesc32Snapshot);
     if (TLSResult != 0) {
       return TLSResult;
     }
@@ -994,13 +994,13 @@ SyscallHandler::SyscallHandler(FEXCore::Context::Context* _CTX, FEX::HLE::Signal
   SignalDelegation->RegisterHostSignalHandler(SIGSEGV, HandleSegfault, true);
 
   ExtendedMetaData = FEX::VolatileMetadata::ParseExtendedVolatileMetadata(FEXCore::Config::Get_EXTENDEDVOLATILEMETADATA()());
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   FEXCore::CPU::SetWasmUserCopyStackGrowthFunction(WasmTryGrowGuestStackForCopy);
 #endif
 }
 
 SyscallHandler::~SyscallHandler() {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   // The owning interpreter stops/destroys x86 threads before this manager.
   // An older instance must not revoke a subsequently installed instance.
   if (FEX::HLE::_SyscallHandler == this) {
@@ -1008,7 +1008,7 @@ SyscallHandler::~SyscallHandler() {
     FEX::HLE::_SyscallHandler = nullptr;
   }
 #endif
-#if !(defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS)
+#if !(defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS)
   FEXCore::Allocator::munmap(reinterpret_cast<void*>(DataSpace), DataSpaceMappedSize);
 #endif
 }
@@ -1059,7 +1059,7 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
   }
 
 #if ARCHITECTURE_wasm64
-  if (FEXWasmTrySyscallUserDispatch(Frame, JITPC) != 0) {
+  if (WafexTrySyscallUserDispatch(Frame, JITPC) != 0) {
     auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
     const uint64_t TrapPC = Is64Bit ? (JITPC + 2) : static_cast<uint32_t>(JITPC + 2);
     Thread->Thread->CurrentFrame->State.rip = TrapPC;
@@ -1079,11 +1079,11 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
 #if ARCHITECTURE_wasm64
   if constexpr (Is64Bit) {
     if (Entry == WasmSyscallEntry::Int80) {
-      SetResult(Frame, FEXWasmHandleInt80In64BitSyscall(Frame, JITPC));
+      SetResult(Frame, WafexHandleInt80In64BitSyscall(Frame, JITPC));
       return;
     }
     uint64_t Int80Result {};
-    if (Entry == WasmSyscallEntry::Unknown && FEXWasmTryInt80In64BitSyscall(Frame, JITPC, &Int80Result)) {
+    if (Entry == WasmSyscallEntry::Unknown && WafexTryInt80In64BitSyscall(Frame, JITPC, &Int80Result)) {
       SetResult(Frame, Int80Result);
       return;
     }
@@ -1091,7 +1091,7 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
 #endif
 
   const auto SyscallNum = GetArg(Is64Bit, Frame, 0);
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
   if (const auto Result = TryWasmBorrowedForkSyscall(Frame, SyscallNum, GetArg(Is64Bit, Frame, 1), GetArg(Is64Bit, Frame, 2),
                                                   GetArg(Is64Bit, Frame, 3), GetArg(Is64Bit, Frame, 4))) {
     SetResult(Frame, *Result);

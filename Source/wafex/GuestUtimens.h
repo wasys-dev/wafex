@@ -9,10 +9,10 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestUtimensat(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestUtimensat(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestTimes,
   std::int32_t Flags);
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestUtimensat32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestUtimensat32(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestTimes,
   std::int32_t Flags);

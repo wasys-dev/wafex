@@ -188,7 +188,7 @@ bool CopyFromGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Addres
     return true;
   }
   return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address &&
-         FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
+         Wasm64CopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
 }
 
 bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, const void* HostSource,
@@ -197,7 +197,7 @@ bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address,
     return true;
   }
   return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address &&
-         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
+         Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
 }
 
 std::uint64_t IoctlResult(int Result) noexcept {
@@ -425,13 +425,13 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
       Argument = &WindowSize;
     }
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
     return IoctlSyscallResult(Result);
   }
   case TCGETS: {
     X64KernelTermios Termios {};
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termios));
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termios));
     if (Result == -1) {
       return ErrorResult(errno);
     }
@@ -449,18 +449,18 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
       Argument = &Termios;
     }
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
     return IoctlSyscallResult(Result);
   }
   case TCGETA: {
     X86KernelTermio Termio {};
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termio));
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termio));
     if (Result == -1) {
       return ErrorResult(errno);
     }
     if (GuestArgument == 0 || GuestArgument > UINTPTR_MAX || sizeof(Termio) > UINTPTR_MAX - GuestArgument ||
-        FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Termio,
+        Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Termio,
                                  sizeof(Termio)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -475,13 +475,13 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
       Argument = &Termio;
     }
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
     return IoctlSyscallResult(Result);
   }
   case TCGETS2: {
     X64KernelTermios2 Termios {};
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termios));
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termios));
     if (Result == -1) {
       return ErrorResult(errno);
     }
@@ -499,13 +499,13 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
       Argument = &Termios;
     }
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
     return IoctlSyscallResult(Result);
   }
   case TIOCGPTN: {
     std::uint32_t PTYNumber {};
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&PTYNumber));
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&PTYNumber));
     if (Result == -1) {
       return ErrorResult(errno);
     }
@@ -521,13 +521,13 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
       Argument = &Lock;
     }
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
     return IoctlSyscallResult(Result);
   }
   case TIOCGPTLCK: {
     std::int32_t Lock {};
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Lock));
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Lock));
     if (Result == -1) {
       return ErrorResult(errno);
     }
@@ -542,13 +542,13 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     // flag word before passing it as the host syscall's machine word.
     const auto OpenFlags = static_cast<unsigned long>(static_cast<std::uint32_t>(GuestArgument));
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), OpenFlags);
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), OpenFlags);
     return IoctlSyscallResult(Result);
   }
   case RequestNSGetMntnsID: {
     std::uint64_t MntNsId {};
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),
+    const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),
                                              HostPointerWord(&MntNsId));
     if (Result == -1) {
       return ErrorResult(errno);
@@ -568,7 +568,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
+WafexGuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
                   std::uint64_t GuestArgument) {
   return GuestIoctl(Frame, FD, Command, GuestArgument);
 }

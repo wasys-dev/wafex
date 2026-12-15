@@ -94,12 +94,12 @@ std::uint64_t CopyTimeStructToGuest(std::uint64_t Address, const void* Value, st
   if (!GuestPointerFits(Address, Size)) {
     return ErrorResult(EFAULT);
   }
-  const int Error = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, Size);
+  const int Error = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, Size);
   return Error == 0 ? 0 : ErrorResult(Error);
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTime(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Output) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestTime(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Output) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -122,7 +122,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTime(FEXCore::Core::
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestClockGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t Output) {
+WafexGuestClockGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t Output) {
   if (Frame == nullptr || (Output == 0 && FEX::HLE::IsKnownValidClockId(Clock))) {
     return ErrorResult(EFAULT);
   }
@@ -137,7 +137,7 @@ FEXWasmGuestClockGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestClockGetres(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t Output) {
+WafexGuestClockGetres(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t Output) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -157,7 +157,7 @@ FEXWasmGuestClockGetres(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock,
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGettimeofday(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv, std::uint64_t Timezone) {
+WafexGuestGettimeofday(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv, std::uint64_t Timezone) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -189,7 +189,7 @@ FEXWasmGuestGettimeofday(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv, 
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTime32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Output) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestTime32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Output) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -216,7 +216,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTime32(FEXCore::Core
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestClockGettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t Output) {
+WafexGuestClockGettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t Output) {
   if (Frame == nullptr || (Output == 0 && FEX::HLE::IsKnownValidClockId(Clock))) {
     return ErrorResult(EFAULT);
   }
@@ -235,7 +235,7 @@ FEXWasmGuestClockGettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clo
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestClockGetres32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t Output) {
+WafexGuestClockGetres32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t Output) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -257,7 +257,7 @@ FEXWasmGuestClockGetres32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Cloc
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGettimeofday32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv, std::uint64_t Timezone) {
+WafexGuestGettimeofday32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv, std::uint64_t Timezone) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -291,7 +291,7 @@ FEXWasmGuestGettimeofday32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTimes32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTms) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestTimes32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTms) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }

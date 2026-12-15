@@ -3,18 +3,18 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -n ${FEX_WASM64_SOURCE_DIR:-} ]]; then
-  fex_source="$FEX_WASM64_SOURCE_DIR"
+if [[ -n ${WAFEX64_SOURCE_DIR:-} ]]; then
+  fex_source="$WAFEX64_SOURCE_DIR"
 elif [[ -d "$script_dir/../External/FEX" ]]; then
   fex_source="$(cd -- "$script_dir/../External/FEX" && pwd)"
 else
   fex_source="$(cd -- "$script_dir/../../FEX-wasm" && pwd)"
 fi
-sdk_root="${FEX_WASM64_SDK_ROOT:-}"
+sdk_root="${WAFEX64_SDK_ROOT:-}"
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 guest_rootfs="${X86_DEV_ROOTFS:-/}"
-build_dir="${FEX_WASM64_THUNK_TEST_LIBRARY_BUILD_DIR:-/tmp/fex-thunk-test-library-wasm64-build}"
-component="${FEX_WASM64_THUNK_TEST_LIBRARY_COMPONENT:-libfex_thunk_test}"
+build_dir="${WAFEX64_THUNK_TEST_LIBRARY_BUILD_DIR:-/tmp/fex-thunk-test-library-wasm64-build}"
+component="${WAFEX64_THUNK_TEST_LIBRARY_COMPONENT:-libfex_thunk_test}"
 legacy_sdk_reference_link=false
 software_mappings=""
 software_mappings_defaulted=false
@@ -116,7 +116,7 @@ guest_rootfs="$(realpath -e -- "$guest_rootfs")"
 build_dir="$(realpath -m -- "$build_dir")"
 if [[ -z $software_mappings ]]; then
   if [[ ! -f $build_dir/CMakeCache.txt ]] || \
-    ! grep -q '^FEX_WASM_SOFTWARE_MAPPINGS:BOOL=' "$build_dir/CMakeCache.txt"; then
+    ! grep -q '^WAFEX_SOFTWARE_MAPPINGS:BOOL=' "$build_dir/CMakeCache.txt"; then
     software_mappings=ON
     software_mappings_defaulted=true
   fi
@@ -236,12 +236,12 @@ printf 'Build output: %s\n' "$build_dir"
 cmake_args=(
   -S "$fex_source" -B "$build_dir" -G Ninja
   -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$fex_source/Data/CMake/toolchain_wasm64.cmake"
-  -DFEX_WASM64_SDK_ROOT:PATH="$sdk_root"
-  -DFEX_WASM_MAX_MEMORY_PAGES:STRING="$memory_pages"
+  -DWAFEX64_SDK_ROOT:PATH="$sdk_root"
+  -DWAFEX_MAX_MEMORY_PAGES:STRING="$memory_pages"
   -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen"
   -DFEX_THUNKGEN_HOST_FLAGS:STRING=-mabi=linux64
   -DFEX_HOST_THUNK_LIBRARIES:STRING=libfex_thunk_test
-  -DFEX_WASM_JIT_SOURCE_DIR:PATH="$script_dir/.."
+  -DWAFEX_JIT_SOURCE_DIR:PATH="$script_dir/.."
   -DX86_DEV_ROOTFS:PATH="$guest_rootfs"
   -DCMAKE_BUILD_TYPE:STRING=Release
   -DCMAKE_INSTALL_PREFIX:PATH="$build_dir/install"
@@ -251,7 +251,7 @@ cmake_args=(
   -DBUILD_THUNKS:BOOL=ON
 )
 if [[ -n $software_mappings ]]; then
-  cmake_args+=("-DFEX_WASM_SOFTWARE_MAPPINGS:BOOL=$software_mappings")
+  cmake_args+=("-DWAFEX_SOFTWARE_MAPPINGS:BOOL=$software_mappings")
 fi
 THUNKGEN_EXTRA_FLAGS= cmake "${cmake_args[@]}"
 

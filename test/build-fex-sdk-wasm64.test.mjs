@@ -98,13 +98,13 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
 
     const logText = fs.readFileSync(cmakeLog, "utf8");
     assert.match(logText, /-DCMAKE_INSTALL_PREFIX:PATH=\/usr\/local\b/);
-    assert.match(logText, /-DFEX_WASM_SOFTWARE_MAPPINGS:BOOL=ON\b/);
-    assert.match(logText, /-DFEX_WASM_PRIVATE_CODE_ARENA:BOOL=ON\b/);
-    assert.match(logText, /-DFEX_WASM_PRIVATE_GUI_BRIDGE:BOOL=ON\b/);
-    assert.match(logText, /-DFEX_WASM_SHARED_GUEST_VFORK:BOOL=ON\b/);
+    assert.match(logText, /-DWAFEX_SOFTWARE_MAPPINGS:BOOL=ON\b/);
+    assert.match(logText, /-DWAFEX_PRIVATE_CODE_ARENA:BOOL=ON\b/);
+    assert.match(logText, /-DWAFEX_PRIVATE_GUI_BRIDGE:BOOL=ON\b/);
+    assert.match(logText, /-DWAFEX_SHARED_GUEST_VFORK:BOOL=ON\b/);
     assert.match(
       logText,
-      new RegExp(`-DFEX_WASM_BORROWED_FORK_MUSL_SOURCE:PATH=${fs.realpathSync(muslSrc).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+      new RegExp(`-DWAFEX_BORROWED_FORK_MUSL_SOURCE:PATH=${fs.realpathSync(muslSrc).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
     );
 
     execFileSync(

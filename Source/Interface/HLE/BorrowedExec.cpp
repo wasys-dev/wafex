@@ -78,7 +78,7 @@ long BorrowedExec::Execute() const noexcept {
   }
   const int SavedErrno = errno;
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_execveat, AT_FDCWD, reinterpret_cast<long>(Pending->Path.c_str()),
+  const long Result = Wafex::HostSyscall(SYS_execveat, AT_FDCWD, reinterpret_cast<long>(Pending->Path.c_str()),
                                         reinterpret_cast<long>(Pending->NullArguments ? nullptr : Pending->ArgumentPointers.data()),
                                         reinterpret_cast<long>(Pending->NullEnvironment ? nullptr : Pending->EnvironmentPointers.data()), 0);
   const int HostError = errno;

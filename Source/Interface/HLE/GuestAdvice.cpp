@@ -211,7 +211,7 @@ namespace {
       // Linux madvise_willneed ignores vfs_fadvise's return value. fadvise64
       // reaches that same VFS hook while retaining the stable file reference.
       static_cast<void>(
-        FEXWasm::HostSyscall(SYS_fadvise64, static_cast<long>(Request.FD), Request.Offset, Request.Length, POSIX_FADV_WILLNEED));
+        Wafex::HostSyscall(SYS_fadvise64, static_cast<long>(Request.FD), Request.Offset, Request.Length, POSIX_FADV_WILLNEED));
     }
   }
 
@@ -231,7 +231,7 @@ namespace {
       // offsets into Wasm linear memory. Check their real host span instead
       // of treating the absent snapshot as a hole.
       if (Begin > std::numeric_limits<std::uintptr_t>::max() || Length > std::numeric_limits<std::size_t>::max() ||
-          FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Begin)), static_cast<std::size_t>(Length)) != 0) {
+          WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Begin)), static_cast<std::size_t>(Length)) != 0) {
         return -EFAULT;
       }
       return 0;
@@ -265,7 +265,7 @@ namespace {
         }
         if (Translation.Length == 0 || Translation.Length > Remaining || Translation.HostAddress > std::numeric_limits<std::uintptr_t>::max() ||
             Translation.Length > std::numeric_limits<std::size_t>::max() ||
-            FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Translation.HostAddress)),
+            WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Translation.HostAddress)),
                                      static_cast<std::size_t>(Translation.Length)) != 0) {
           return -EFAULT;
         }
@@ -697,7 +697,7 @@ namespace {
   int CallMadvRemove(const MadvRemoveRequest& Request) noexcept {
     constexpr int Mode = FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE;
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_fallocate, static_cast<long>(Request.FileSource->GetFileDescriptor()),
+    const long Result = Wafex::HostSyscall(SYS_fallocate, static_cast<long>(Request.FileSource->GetFileDescriptor()),
                                             static_cast<long>(Mode), static_cast<off_t>(Request.FileOffset),
                                             static_cast<off_t>(Request.Length));
     if (Result == -1) {

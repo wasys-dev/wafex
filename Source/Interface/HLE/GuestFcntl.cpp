@@ -84,11 +84,11 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
 }
 
-bool Is32BitABI(FEXWasmGuestFcntlABI ABI) noexcept {
-  return ABI != FEXWasmGuestFcntlABI::X86_64;
+bool Is32BitABI(WafexGuestFcntlABI ABI) noexcept {
+  return ABI != WafexGuestFcntlABI::X86_64;
 }
 
-bool IsValidGuestAddressABI(std::uint64_t Address, std::size_t Size, FEXWasmGuestFcntlABI ABI) noexcept {
+bool IsValidGuestAddressABI(std::uint64_t Address, std::size_t Size, WafexGuestFcntlABI ABI) noexcept {
   if (Size == 0) {
     return true;
   }
@@ -102,23 +102,23 @@ bool IsValidGuestAddressABI(std::uint64_t Address, std::size_t Size, FEXWasmGues
 }
 
 bool ValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::size_t Size, std::uint32_t Protection,
-                        FEXWasmGuestFcntlABI ABI) noexcept {
+                        WafexGuestFcntlABI ABI) noexcept {
   if (Size == 0) {
     return true;
   }
-  return IsValidGuestAddressABI(Address, Size, ABI) && FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
+  return IsValidGuestAddressABI(Address, Size, ABI) && WafexValidateGuestRange(Frame, Address, Size, Protection) == 0;
 }
 
 bool CopyFromGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination, std::size_t Size,
-                   FEXWasmGuestFcntlABI ABI) noexcept {
+                   WafexGuestFcntlABI ABI) noexcept {
   return IsValidGuestAddressABI(Address, Size, ABI) &&
-         FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
+         Wasm64CopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
 }
 
 bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, const void* HostSource, std::size_t Size,
-                 FEXWasmGuestFcntlABI ABI) noexcept {
+                 WafexGuestFcntlABI ABI) noexcept {
   return IsValidGuestAddressABI(Address, Size, ABI) &&
-         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
+         Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
 }
 
 void ToHostFlock(const X64GuestFlock& Guest, struct flock& Host) noexcept {
@@ -148,12 +148,12 @@ bool IsFlockCommand(int Command) noexcept {
          Command == F_OFD_SETLKW;
 }
 
-bool IsFlockCommandForABI(int Command, FEXWasmGuestFcntlABI ABI) noexcept {
+bool IsFlockCommandForABI(int Command, WafexGuestFcntlABI ABI) noexcept {
   if (IsFlockCommand(Command)) {
     return true;
   }
   if (Command == F_GETLK64_COMMAND || Command == F_SETLK64_COMMAND || Command == F_SETLKW64_COMMAND) {
-    return ABI == FEXWasmGuestFcntlABI::X86_32_Fcntl64;
+    return ABI == WafexGuestFcntlABI::X86_32_Fcntl64;
   }
   return false;
 }
@@ -229,16 +229,16 @@ int HostFlockCommand(int Command) noexcept {
   }
 }
 
-bool UsesWide32BitFlock(int Command, FEXWasmGuestFcntlABI ABI) noexcept {
-  if (ABI != FEXWasmGuestFcntlABI::X86_32_Fcntl64) {
+bool UsesWide32BitFlock(int Command, WafexGuestFcntlABI ABI) noexcept {
+  if (ABI != WafexGuestFcntlABI::X86_32_Fcntl64) {
     return Command == F_OFD_GETLK || Command == F_OFD_SETLK || Command == F_OFD_SETLKW;
   }
   return Command == F_GETLK64_COMMAND || Command == F_SETLK64_COMMAND || Command == F_SETLKW64_COMMAND || Command == F_OFD_GETLK ||
          Command == F_OFD_SETLK || Command == F_OFD_SETLKW;
 }
 
-std::uint64_t FcntlFlock(FEXCore::Core::CpuStateFrame* Frame, int FD, int Command, std::uint64_t GuestAddress, FEXWasmGuestFcntlABI ABI) {
-  if (ABI == FEXWasmGuestFcntlABI::X86_32 && (Command == F_GETLK64_COMMAND || Command == F_SETLK64_COMMAND || Command == F_SETLKW64_COMMAND ||
+std::uint64_t FcntlFlock(FEXCore::Core::CpuStateFrame* Frame, int FD, int Command, std::uint64_t GuestAddress, WafexGuestFcntlABI ABI) {
+  if (ABI == WafexGuestFcntlABI::X86_32 && (Command == F_GETLK64_COMMAND || Command == F_SETLK64_COMMAND || Command == F_SETLKW64_COMMAND ||
                                               Command == F_OFD_GETLK || Command == F_OFD_SETLK || Command == F_OFD_SETLKW)) {
     return ErrorResult(EINVAL);
   }
@@ -248,7 +248,7 @@ std::uint64_t FcntlFlock(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comman
   const bool Wide32BitFlock = Is32BitABI(ABI) && UsesWide32BitFlock(Command, ABI);
   std::size_t GuestLockSize {};
   struct flock HostLock {};
-  if (ABI == FEXWasmGuestFcntlABI::X86_64) {
+  if (ABI == WafexGuestFcntlABI::X86_64) {
     GuestLockSize = sizeof(X64GuestFlock);
     X64GuestFlock GuestLock {};
     if (!CopyFromGuest(Frame, GuestAddress, &GuestLock, GuestLockSize, ABI)) {
@@ -300,7 +300,7 @@ std::uint64_t FcntlFlock(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comman
       }
     }
 
-    if (ABI == FEXWasmGuestFcntlABI::X86_64) {
+    if (ABI == WafexGuestFcntlABI::X86_64) {
       X64GuestFlock GuestLock {};
       FromHostFlock(HostLock, GuestLock);
       if (!CopyToGuest(Frame, GuestAddress, &GuestLock, GuestLockSize, ABI)) {
@@ -322,7 +322,7 @@ std::uint64_t FcntlFlock(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comman
   return static_cast<std::uint64_t>(Result);
 }
 
-std::uint64_t FcntlOwner(FEXCore::Core::CpuStateFrame* Frame, int FD, int Command, std::uint64_t GuestAddress, FEXWasmGuestFcntlABI ABI) {
+std::uint64_t FcntlOwner(FEXCore::Core::CpuStateFrame* Frame, int FD, int Command, std::uint64_t GuestAddress, WafexGuestFcntlABI ABI) {
   struct f_owner_ex HostOwner {};
   X64GuestOwner GuestOwner {};
 
@@ -355,7 +355,7 @@ std::uint64_t FcntlOwner(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comman
   return static_cast<std::uint64_t>(Result);
 }
 
-std::uint64_t FcntlRWHint(FEXCore::Core::CpuStateFrame* Frame, int FD, int Command, std::uint64_t GuestAddress, FEXWasmGuestFcntlABI ABI) {
+std::uint64_t FcntlRWHint(FEXCore::Core::CpuStateFrame* Frame, int FD, int Command, std::uint64_t GuestAddress, WafexGuestFcntlABI ABI) {
   std::uint64_t Hint {};
   const bool IsGet = IsRWHintGetCommand(Command);
   if (IsGet) {
@@ -378,11 +378,11 @@ std::uint64_t FcntlRWHint(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comma
   return static_cast<std::uint64_t>(Result);
 }
 
-bool IsPointerCommandForABI(int Command, FEXWasmGuestFcntlABI ABI) noexcept {
+bool IsPointerCommandForABI(int Command, WafexGuestFcntlABI ABI) noexcept {
   return IsFlockCommandForABI(Command, ABI) || IsOwnerCommand(Command) || IsRWHintCommand(Command);
 }
 
-std::uint64_t DispatchPointerCommand(FEXCore::Core::CpuStateFrame* Frame, int FD, int Command, std::uint64_t Argument, FEXWasmGuestFcntlABI ABI) {
+std::uint64_t DispatchPointerCommand(FEXCore::Core::CpuStateFrame* Frame, int FD, int Command, std::uint64_t Argument, WafexGuestFcntlABI ABI) {
   if (IsFlockCommandForABI(Command, ABI)) {
     return FcntlFlock(Frame, FD, Command, Argument, ABI);
   }
@@ -396,7 +396,7 @@ std::uint64_t DispatchPointerCommand(FEXCore::Core::CpuStateFrame* Frame, int FD
 }
 
 std::uint64_t FcntlEntry(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Command, std::uint64_t Argument,
-                         FEXWasmGuestFcntlABI ABI, bool AllowScalar) {
+                         WafexGuestFcntlABI ABI, bool AllowScalar) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -445,11 +445,11 @@ std::uint64_t FcntlEntry(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFcntl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Command, std::uint64_t Argument) {
-  return FcntlEntry(Frame, FD, Command, Argument, FEXWasmGuestFcntlABI::X86_64, true);
+WafexGuestFcntl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Command, std::uint64_t Argument) {
+  return FcntlEntry(Frame, FD, Command, Argument, WafexGuestFcntlABI::X86_64, true);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFcntlPointer(
-  FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Command, std::uint64_t Argument, FEXWasmGuestFcntlABI ABI) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestFcntlPointer(
+  FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Command, std::uint64_t Argument, WafexGuestFcntlABI ABI) {
   return FcntlEntry(Frame, FD, Command, Argument, ABI, false);
 }

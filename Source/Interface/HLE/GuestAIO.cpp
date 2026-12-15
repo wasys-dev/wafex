@@ -176,7 +176,7 @@ bool ValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Addre
     return true;
   }
   return Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address &&
-         FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
+         WafexValidateGuestRange(Frame, Address, Size, Protection) == 0;
 }
 
 bool CopyFromGuest(void* HostDestination, std::uint64_t GuestAddress, std::size_t Size) noexcept {
@@ -186,7 +186,7 @@ bool CopyFromGuest(void* HostDestination, std::uint64_t GuestAddress, std::size_
   if (GuestAddress > UINTPTR_MAX || Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(std::uint64_t GuestAddress, const void* HostSource, std::size_t Size) noexcept {
@@ -196,7 +196,7 @@ bool CopyToGuest(std::uint64_t GuestAddress, const void* HostSource, std::size_t
   if (GuestAddress > UINTPTR_MAX || Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostSource, Size) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostSource, Size) == 0;
 }
 
 bool IsDirectIOFile(int FD) noexcept {
@@ -503,7 +503,7 @@ std::uint64_t RunGetEvents(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
   }
   std::vector<GuestAioEvent> HostEvents(MaxReap);
 
-  FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {
+  Wafex::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {
     Frame, WithSig && HostSig.Sigmask != nullptr, HostSigmask};
   if (WithSig && HostSig.Sigmask != nullptr) {
     HostSigmask = TemporarySignalMaskScope.HostMask();
@@ -512,13 +512,13 @@ std::uint64_t RunGetEvents(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
   errno = 0;
   long Result {};
   if (WithSig) {
-    Result = FEXWasm::HostSyscall(
+    Result = Wafex::HostSyscall(
       SYS_io_pgetevents, static_cast<long>(Ctx->HostCtx), static_cast<long>(MinNr), static_cast<long>(MaxReap),
       static_cast<long>(MaxReap == 0 ? 0 : reinterpret_cast<std::uintptr_t>(HostEvents.data())),
       static_cast<long>(TimeoutPtr == nullptr ? 0 : reinterpret_cast<std::uintptr_t>(TimeoutPtr)),
       static_cast<long>(HostSigPtr == nullptr ? 0 : reinterpret_cast<std::uintptr_t>(HostSigPtr)));
   } else {
-    Result = FEXWasm::HostSyscall(
+    Result = Wafex::HostSyscall(
       SYS_io_getevents, static_cast<long>(Ctx->HostCtx), static_cast<long>(MinNr), static_cast<long>(MaxReap),
       static_cast<long>(MaxReap == 0 ? 0 : reinterpret_cast<std::uintptr_t>(HostEvents.data())),
       static_cast<long>(TimeoutPtr == nullptr ? 0 : reinterpret_cast<std::uintptr_t>(TimeoutPtr)));
@@ -539,7 +539,7 @@ std::uint64_t RunGetEvents(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoSetup(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestIoSetup(
   FEXCore::Core::CpuStateFrame* Frame, std::uint32_t NrEvents, std::uint64_t GuestCtxPtr, bool Is32Bit) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -564,7 +564,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoSetup(
 
   std::uint64_t HostCtx = 0;
   errno = 0;
-  if (FEXWasm::HostSyscall(SYS_io_setup, static_cast<long>(NrEvents),
+  if (Wafex::HostSyscall(SYS_io_setup, static_cast<long>(NrEvents),
                            static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostCtx))) < 0) {
     return ErrorResult(SyscallErrno());
   }
@@ -590,7 +590,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoSetup(
   }
 
   if (GuestID == 0) {
-    (void)FEXWasm::HostSyscall(SYS_io_destroy, static_cast<long>(HostCtx));
+    (void)Wafex::HostSyscall(SYS_io_destroy, static_cast<long>(HostCtx));
     return ErrorResult(ENOMEM);
   }
 
@@ -608,14 +608,14 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoSetup(
       std::lock_guard<std::mutex> Lock(Table.TableMutex);
       Table.Contexts.erase(GuestID);
     }
-    (void)FEXWasm::HostSyscall(SYS_io_destroy, static_cast<long>(HostCtx));
+    (void)Wafex::HostSyscall(SYS_io_destroy, static_cast<long>(HostCtx));
     return ErrorResult(EFAULT);
   }
 
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoDestroy(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestIoDestroy(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestCtx) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -641,7 +641,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoDestroy(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_io_destroy, static_cast<long>(Entry->HostCtx));
+  const long Result = Wafex::HostSyscall(SYS_io_destroy, static_cast<long>(Entry->HostCtx));
   {
     std::lock_guard<std::mutex> ReqLock(Entry->ReqMutex);
     Entry->ActiveRequests.clear();
@@ -652,7 +652,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoDestroy(
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoSubmit(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestIoSubmit(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestCtx, std::int64_t Nr, std::uint64_t GuestIocbPP, bool Is32Bit) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -723,7 +723,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoSubmit(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(
+  const long Result = Wafex::HostSyscall(
     SYS_io_submit, static_cast<long>(Ctx->HostCtx), static_cast<long>(SubmitCount),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(HostPtrs.data())));
   const int SubmitErrno = Result < 0 ? SyscallErrno() : 0;
@@ -745,7 +745,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoSubmit(
   return static_cast<std::uint64_t>(Accepted);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoCancel(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestIoCancel(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestCtx, std::uint64_t GuestIocb, std::uint64_t GuestResult) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -788,7 +788,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoCancel(
 
   GuestAioEvent HostResult {};
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(
+  const long Result = Wafex::HostSyscall(
     SYS_io_cancel, static_cast<long>(Ctx->HostCtx),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(&TargetReq->HostIocb)),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostResult)));
@@ -805,18 +805,18 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoCancel(
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoGetevents(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestIoGetevents(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestCtx, std::int64_t MinNr, std::int64_t Nr,
   std::uint64_t GuestEvents, std::uint64_t GuestTimeout, bool Time64) {
   return RunGetEvents(Frame, GuestCtx, MinNr, Nr, GuestEvents, GuestTimeout, 0, Time64, false, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoPgetevents(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestIoPgetevents(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestCtx, std::int64_t MinNr, std::int64_t Nr,
   std::uint64_t GuestEvents, std::uint64_t GuestTimeout, std::uint64_t GuestUSig, bool Time64, bool Is32Bit) {
   return RunGetEvents(Frame, GuestCtx, MinNr, Nr, GuestEvents, GuestTimeout, GuestUSig, Time64, Is32Bit, true);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmResetAIOAfterFork() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexResetAIOAfterFork() noexcept {
   GetAIOTableStorage().store(new AIOTableState(), std::memory_order_release);
 }

@@ -27,7 +27,7 @@ std::uint64_t WasmBorrowedSignalMask(FEXCore::Core::CpuStateFrame* Frame, std::u
   if (GuestSet != 0) {
     std::uint64_t Set;
     if (GuestSet > std::numeric_limits<std::uintptr_t>::max() - sizeof(Set) ||
-        FEXWasmCopyFromUser(&Set, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSet)), sizeof(Set)) != 0) {
+        Wasm64CopyFromUser(&Set, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSet)), sizeof(Set)) != 0) {
       return static_cast<std::uint64_t>(-EFAULT);
     }
     // These are x86 Linux UAPI signal numbers, not host libc signal constants.
@@ -51,7 +51,7 @@ std::uint64_t WasmBorrowedSignalMask(FEXCore::Core::CpuStateFrame* Frame, std::u
   // output copy therefore must not roll back the successful mask operation.
   if (GuestOldSet != 0 &&
       (GuestOldSet > std::numeric_limits<std::uintptr_t>::max() - sizeof(OldMask) ||
-       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOldSet)), &OldMask, sizeof(OldMask)) != 0)) {
+       Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOldSet)), &OldMask, sizeof(OldMask)) != 0)) {
     return static_cast<std::uint64_t>(-EFAULT);
   }
   return 0;

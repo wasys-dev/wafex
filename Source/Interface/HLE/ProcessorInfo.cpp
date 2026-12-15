@@ -11,7 +11,7 @@
 
 static_assert(sizeof(long) == sizeof(void*), "Wasm processor-info bridge requires word-sized syscall pointer arguments");
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmProcessorID(FEXCore::Core::CpuStateFrame* Frame) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexProcessorID(FEXCore::Core::CpuStateFrame* Frame) {
   if (Frame == nullptr) {
     ERROR_AND_DIE_FMT("Wasm processor-ID bridge called without a CPU state frame");
   }

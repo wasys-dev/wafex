@@ -165,13 +165,13 @@ std::uint64_t AdviseGuestProcess(FEXCore::Core::CpuStateFrame* Frame, std::int32
       const std::uint64_t LengthAddress = EntryAddress + (IsCompat32 ? offsetof(GuestIOVectorEntry32, Length) : offsetof(GuestIOVectorEntry, Length));
       if (IsCompat32) {
         std::uint32_t CompatLength {};
-        if (FEXWasmCopyFromUser(&CompatLength, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(LengthAddress)), sizeof(CompatLength)) != 0) {
+        if (Wasm64CopyFromUser(&CompatLength, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(LengthAddress)), sizeof(CompatLength)) != 0) {
           return ErrorResult(EFAULT);
         }
         RawLength = CompatLength;
 
         std::uint32_t CompatBase {};
-        if (FEXWasmCopyFromUser(&CompatBase, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(EntryAddress)), sizeof(CompatBase)) != 0) {
+        if (Wasm64CopyFromUser(&CompatBase, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(EntryAddress)), sizeof(CompatBase)) != 0) {
           return ErrorResult(EFAULT);
         }
         if (std::bit_cast<std::int32_t>(CompatLength) < 0) {
@@ -179,12 +179,12 @@ std::uint64_t AdviseGuestProcess(FEXCore::Core::CpuStateFrame* Frame, std::int32
         }
         GuestEntries[Index] = {CompatBase, RawLength};
       } else {
-        if (FEXWasmCopyFromUser(&RawLength, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(LengthAddress)), sizeof(RawLength)) != 0) {
+        if (Wasm64CopyFromUser(&RawLength, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(LengthAddress)), sizeof(RawLength)) != 0) {
           return ErrorResult(EFAULT);
         }
 
         std::uint64_t Base {};
-        if (FEXWasmCopyFromUser(&Base, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(EntryAddress)), sizeof(Base)) != 0) {
+        if (Wasm64CopyFromUser(&Base, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(EntryAddress)), sizeof(Base)) != 0) {
           return ErrorResult(EFAULT);
         }
         if (std::bit_cast<std::int64_t>(RawLength) < 0) {
@@ -271,7 +271,7 @@ std::uint64_t AdviseGuestProcess(FEXCore::Core::CpuStateFrame* Frame, std::int32
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessMadvise64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestProcessMadvise64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t PidFD, std::uint64_t GuestIOV, std::uint64_t VLen, std::int32_t Advice, std::uint32_t Flags) {
   try {
     return AdviseGuestProcess(Frame, PidFD, GuestIOV, VLen, Advice, Flags, false);
@@ -282,7 +282,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessMadvise64(
   }
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessMadvise32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestProcessMadvise32(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t PidFD, std::uint32_t GuestIOV, std::uint32_t VLen, std::int32_t Advice,
   std::uint32_t Flags) {
   try {

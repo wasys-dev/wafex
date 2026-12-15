@@ -26,14 +26,14 @@
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 #endif
 
 namespace {
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
 }
 
@@ -114,7 +114,7 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
     if (GuestTimeoutIs32Bit) {
       X86KernelTimespec32 GuestTimeout32 {};
       if (!GuestRangeFits(GuestTimeout, sizeof(GuestTimeout32)) ||
-          FEXWasmCopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)),
+          Wasm64CopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)),
                               sizeof(GuestTimeout32)) != 0) {
         return ErrorResult(EFAULT);
       }
@@ -122,7 +122,7 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
       Timeout.Nanoseconds = GuestTimeout32.Nanoseconds;
     } else {
       if (!GuestRangeFits(GuestTimeout, sizeof(Timeout)) ||
-          FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
+          Wasm64CopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
         return ErrorResult(EFAULT);
       }
     }
@@ -140,7 +140,7 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
       return ErrorResult(EINVAL);
     }
     if (!GuestRangeFits(GuestSignalMask, sizeof(SignalMask)) ||
-        FEXWasmCopyFromUser(&SignalMask, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSignalMask)), sizeof(SignalMask)) != 0) {
+        Wasm64CopyFromUser(&SignalMask, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSignalMask)), sizeof(SignalMask)) != 0) {
       return ErrorResult(EFAULT);
     }
     HostSignalMask = &SignalMask;
@@ -178,7 +178,7 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
     PrePollError = EINVAL;
   } else if (!DescriptorRangeFits) {
     PrePollError = EFAULT;
-  } else if (InitialBytes != 0 && FEXWasmCopyFromUser(StackDescriptors.data(),
+  } else if (InitialBytes != 0 && Wasm64CopyFromUser(StackDescriptors.data(),
                                                       reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestFds)), InitialBytes) != 0) {
     PrePollError = EFAULT;
   } else {
@@ -194,7 +194,7 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
       std::memcpy(HeapDescriptors.get(), StackDescriptors.data(), InitialBytes);
       const std::size_t RemainingBytes = DescriptorBytes - InitialBytes;
       const std::uint64_t RemainingAddress = GuestAddressAt(GuestFds, InitialBytes);
-      if (FEXWasmCopyFromUser(HeapDescriptors.get() + InitialCount,
+      if (Wasm64CopyFromUser(HeapDescriptors.get() + InitialCount,
                               reinterpret_cast<const void*>(static_cast<std::uintptr_t>(RemainingAddress)), RemainingBytes) != 0) {
         PrePollError = EFAULT;
         HaveDescriptors = false;
@@ -214,7 +214,7 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   }
   std::uint64_t EffectiveSignalMask {};
   const std::uint64_t* EffectiveHostSignalMask = nullptr;
-  FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {Frame, HostSignalMask != nullptr, SignalMask};
+  Wafex::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {Frame, HostSignalMask != nullptr, SignalMask};
   if (HostSignalMask != nullptr) {
     EffectiveSignalMask = TemporarySignalMaskScope.HostMask();
     EffectiveHostSignalMask = &EffectiveSignalMask;
@@ -223,7 +223,7 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   }
   errno = 0;
   const long RawResult =
-    FEXWasm::HostSyscall(static_cast<long>(SYS_ppoll), HostAddress(Nfds == 0 || !HaveDescriptors ? nullptr : Descriptors),
+    Wafex::HostSyscall(static_cast<long>(SYS_ppoll), HostAddress(Nfds == 0 || !HaveDescriptors ? nullptr : Descriptors),
                          static_cast<unsigned long>(Nfds), HostAddress(HostTimeout), HostAddress(EffectiveHostSignalMask),
                          static_cast<unsigned long>(SignalSetSize));
   const int Error = RawResult == -1 ? (errno != 0 ? errno : EIO) : 0;
@@ -236,7 +236,7 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
       const std::size_t Offset = static_cast<std::size_t>(Index) * sizeof(struct pollfd) + offsetof(struct pollfd, revents);
       const std::uint64_t GuestRevents = GuestAddressAt(GuestFds, Offset);
       const auto* Revents = reinterpret_cast<const std::byte*>(Descriptors + Index) + offsetof(struct pollfd, revents);
-      if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRevents)), Revents, sizeof(Descriptors->revents)) != 0) {
+      if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRevents)), Revents, sizeof(Descriptors->revents)) != 0) {
         OutputError = EFAULT;
         break;
       }
@@ -256,10 +256,10 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
         .Seconds = static_cast<std::int32_t>(Timeout.Seconds),
         .Nanoseconds = static_cast<std::int32_t>(Timeout.Nanoseconds),
       };
-      (void)FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)), &GuestTimeout32,
+      (void)Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)), &GuestTimeout32,
                               sizeof(GuestTimeout32));
     } else {
-      (void)FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)), &Timeout, sizeof(Timeout));
+      (void)Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)), &Timeout, sizeof(Timeout));
     }
   }
 
@@ -275,13 +275,13 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   return RawResult == -1 ? ErrorResult(Error) : static_cast<std::uint64_t>(RawResult);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPpoll64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFds,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestPpoll64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFds,
                                                                     std::uint64_t Nfds, std::uint64_t GuestTimeout,
                                                                     std::uint64_t GuestSignalMask, std::uint64_t SignalSetSize) {
   return RunPpoll(Frame, GuestFds, Nfds, GuestTimeout, GuestSignalMask, SignalSetSize, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPpoll32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFds,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestPpoll32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFds,
                                                                     std::uint64_t Nfds, std::uint64_t GuestTimeout,
                                                                     std::uint64_t GuestSignalMask, std::uint64_t SignalSetSize) {
   return RunPpoll(Frame, GuestFds, Nfds, GuestTimeout, GuestSignalMask, SignalSetSize, true);

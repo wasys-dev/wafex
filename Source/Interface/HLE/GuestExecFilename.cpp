@@ -21,7 +21,7 @@
 namespace FEX::HLE {
 namespace {
 // An exec pathname ending in a slash cannot have named an executable file.
-constexpr std::string_view FDExecFrameMarker = "/__fex_wasm_fd_exec_v1__/";
+constexpr std::string_view FDExecFrameMarker = "/__wafex_fd_exec_v1__/";
 std::string ProcExePath;
 
 bool ValidFDExecName(std::string_view Name) noexcept {
@@ -97,7 +97,7 @@ int OpenWasmRelativeExecutable(int DirFD, const char* Pathname, int Flags, int& 
   if (!S_ISREG(Stat.st_mode)) {
     return Finish(EACCES);
   }
-  if (FEXWasm::HostSyscall(SYS_faccessat2, PathFD, reinterpret_cast<long>(""), X_OK, AT_EMPTY_PATH | AT_EACCESS) == -1) {
+  if (Wafex::HostSyscall(SYS_faccessat2, PathFD, reinterpret_cast<long>(""), X_OK, AT_EMPTY_PATH | AT_EACCESS) == -1) {
     return Finish(errno);
   }
 

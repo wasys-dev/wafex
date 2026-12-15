@@ -14,7 +14,7 @@ enum class WasmSSEFMAOperation : uint32_t {
 };
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmSSEResult FEXWasmSSEFMA32(
+extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmSSEResult WafexSSEFMA32(
   FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation, uint64_t LeftBits, uint64_t RightBits, uint64_t AddendBits);
-extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmSSEResult FEXWasmSSEFMA64(
+extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmSSEResult WafexSSEFMA64(
   FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation, uint64_t LeftBits, uint64_t RightBits, uint64_t AddendBits);

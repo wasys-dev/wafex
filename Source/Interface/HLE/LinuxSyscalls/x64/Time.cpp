@@ -38,7 +38,7 @@ namespace FEX::HLE::x64 {
 void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X64(gettimeofday, [](FEXCore::Core::CpuStateFrame* Frame, timeval* tv, struct timezone* tz) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestGettimeofday(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tv)),
+    return WafexGuestGettimeofday(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tv)),
                                     static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tz)));
 #else
     FaultSafeUserMemAccess::VerifyIsWritableOrNull(tv, sizeof(*tv));
@@ -52,7 +52,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X64(time, [](FEXCore::Core::CpuStateFrame* Frame, time_t* tloc) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestTime(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tloc)));
+    return WafexGuestTime(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tloc)));
 #else
     FaultSafeUserMemAccess::VerifyIsWritableOrNull(tloc, sizeof(time_t));
     uint64_t Result = ::time(tloc);
@@ -65,7 +65,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
     FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
     char HostPath[PATH_MAX];
     const int PathError =
-      FEX::HLE::FEXWasmCopyGuestPath(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(filename)), HostPath, sizeof(HostPath));
+      FEX::HLE::WafexCopyGuestPath(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(filename)), HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return static_cast<uint64_t>(-PathError);
     }
@@ -73,7 +73,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
     struct utimbuf HostTimes {};
     const struct utimbuf* HostTimesPointer = nullptr;
     if (times != nullptr) {
-      const int CopyError = FEXWasmCopyFromUser(&HostTimes, reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(times)), sizeof(HostTimes));
+      const int CopyError = Wasm64CopyFromUser(&HostTimes, reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(times)), sizeof(HostTimes));
       if (CopyError != 0) {
         return static_cast<uint64_t>(-CopyError);
       }
@@ -95,7 +95,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
     FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
     char HostPath[PATH_MAX];
     const int PathError =
-      FEX::HLE::FEXWasmCopyGuestPath(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(filename)), HostPath, sizeof(HostPath));
+      FEX::HLE::WafexCopyGuestPath(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(filename)), HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return static_cast<uint64_t>(-PathError);
     }
@@ -103,7 +103,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
     struct timeval HostTimes[2] {};
     const struct timeval* HostTimesPointer = nullptr;
     if (times != nullptr) {
-      const int CopyError = FEXWasmCopyFromUser(HostTimes, reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(times)), sizeof(HostTimes));
+      const int CopyError = Wasm64CopyFromUser(HostTimes, reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(times)), sizeof(HostTimes));
       if (CopyError != 0) {
         return static_cast<uint64_t>(-CopyError);
       }

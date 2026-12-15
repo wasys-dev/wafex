@@ -32,90 +32,90 @@ $end_info$
 // stream bridge calls out of the guest library's dynamic symbol table while
 // still letting this translation unit call them below.
 extern "C" {
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmZlibVersionBridge(uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateInit2WithAllocatorBridge(
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexZlibVersionBridge(uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateInit2WithAllocatorBridge(
   uint64_t, int, uint64_t, int, uint64_t, uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateRunBridge(uint64_t, int);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateBackInitBridge(
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateRunBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateBackInitBridge(
   uint64_t, int, uint64_t, uint64_t, int, uint64_t, uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateBackRunBridge(
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateBackRunBridge(
   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateBackEndBridge(uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateGetHeaderBridge(uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateSyncBridge(uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateSyncPointBridge(uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflatePrimeBridge(uint64_t, int, int);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateValidateBridge(uint64_t, int);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateUndermineBridge(uint64_t, int);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateCodesUsedBridge(uint64_t);
-__attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmInflateMarkBridge(uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateEndBridge(uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateResetBridge(uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateResetKeepBridge(uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateReset2Bridge(uint64_t, int);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateSetDictionaryBridge(
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateBackEndBridge(uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexInflateGetHeaderBridge(uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateSyncBridge(uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexInflateSyncPointBridge(uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexInflatePrimeBridge(uint64_t, int, int);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexInflateValidateBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexInflateUndermineBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateCodesUsedBridge(uint64_t);
+__attribute__((visibility("hidden"))) int64_t fexfn_pack_WafexInflateMarkBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateEndBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateResetBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateResetKeepBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateReset2Bridge(uint64_t, int);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateSetDictionaryBridge(
   uint64_t, uint64_t, uint32_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateGetDictionaryBridge(
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateGetDictionaryBridge(
   uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateCopyBridge(uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateInit2WithAllocatorBridge(
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexInflateCopyBridge(uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexDeflateInit2WithAllocatorBridge(
   uint64_t, int, int, int, int, int, uint64_t, int, uint64_t, uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateParamsBridge(
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexDeflateParamsBridge(
   uint64_t, int, int);
-__attribute__((visibility("hidden"))) uLong fexfn_pack_FEXWasmDeflateBoundBridge(uint64_t, uLong);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmDeflatePendingBridge(
+__attribute__((visibility("hidden"))) uLong fexfn_pack_WafexDeflateBoundBridge(uint64_t, uLong);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexDeflatePendingBridge(
   uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmDeflateTuneBridge(
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexDeflateTuneBridge(
   uint64_t, int, int, int, int);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmDeflatePrimeBridge(uint64_t, int, int);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmDeflateSetHeaderBridge(uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateRunBridge(uint64_t, int);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateEndBridge(uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateResetBridge(uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateResetKeepBridge(uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateSetDictionaryBridge(
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexDeflatePrimeBridge(uint64_t, int, int);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexDeflateSetHeaderBridge(uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexDeflateRunBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexDeflateEndBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexDeflateResetBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexDeflateResetKeepBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexDeflateSetDictionaryBridge(
   uint64_t, uint64_t, uint32_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateGetDictionaryBridge(
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexDeflateGetDictionaryBridge(
   uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateCopyBridge(uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipOpenBridge(uint64_t, int, uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipReadBridge(uint64_t, uint64_t, unsigned);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipWriteBridge(uint64_t, uint64_t, unsigned);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipReadItemsBridge(
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexDeflateCopyBridge(uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipOpenBridge(uint64_t, int, uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipReadBridge(uint64_t, uint64_t, unsigned);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipWriteBridge(uint64_t, uint64_t, unsigned);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexGzipReadItemsBridge(
   uint64_t, uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipWriteItemsBridge(
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexGzipWriteItemsBridge(
   uint64_t, uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipPutSBridge(uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipGetSBridge(
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipPutSBridge(uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipGetSBridge(
   uint64_t, uint64_t, int);
-__attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmGzipPrintfPrepareBridge(
+__attribute__((visibility("hidden"))) int64_t fexfn_pack_WafexGzipPrintfPrepareBridge(
   uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipPrintfFinishBridge(
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipPrintfFinishBridge(
   uint64_t, uint64_t, uint64_t, uint32_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipPrintfOutOfMemoryBridge(
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipPrintfOutOfMemoryBridge(
   uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipBufferBridge(uint64_t, unsigned);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipSetParamsBridge(
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipBufferBridge(uint64_t, unsigned);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipSetParamsBridge(
   uint64_t, int, int);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipDirectBridge(uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipFlushBridge(uint64_t, int);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipGetCBridge(uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipUngetCBridge(uint64_t, int);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipPutCBridge(uint64_t, int);
-__attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmGzipSeekBridge(
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipDirectBridge(uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipFlushBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipGetCBridge(uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipUngetCBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipPutCBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) int64_t fexfn_pack_WafexGzipSeekBridge(
   uint64_t, int64_t, int);
-__attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmGzipTellBridge(uint64_t);
-__attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmGzipOffsetBridge(uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipEofBridge(uint64_t);
-__attribute__((visibility("hidden"))) void fexfn_pack_FEXWasmGzipClearErrorBridge(uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipRewindBridge(uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipErrorBeginBridge(
+__attribute__((visibility("hidden"))) int64_t fexfn_pack_WafexGzipTellBridge(uint64_t);
+__attribute__((visibility("hidden"))) int64_t fexfn_pack_WafexGzipOffsetBridge(uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipEofBridge(uint64_t);
+__attribute__((visibility("hidden"))) void fexfn_pack_WafexGzipClearErrorBridge(uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipRewindBridge(uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipErrorBeginBridge(
   uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipErrorCopyBridge(
+__attribute__((visibility("hidden"))) int fexfn_pack_WafexGzipErrorCopyBridge(
   uint64_t, uint64_t, uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipCloseBridge(uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipCloseReadBridge(uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipCloseWriteBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexGzipCloseBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexGzipCloseReadBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_WafexGzipCloseWriteBridge(uint64_t);
 }
 #endif
 
@@ -174,7 +174,7 @@ __attribute__((destructor)) void ReleaseZlibVersion() noexcept {
 }
 
 struct GuestGzFileStorage {
-  FEXWasm::LibZInternal::GuestGzFile64 Prefix;
+  Wafex::LibZInternal::GuestGzFile64 Prefix;
   char* ErrorMessage;
   uint64_t ErrorMessageCapacity;
 };
@@ -192,7 +192,7 @@ struct GuestGzipErrorQueryResult {
 };
 
 static_assert(sizeof(GuestGzipErrorQueryResult) ==
-              sizeof(FEXWasm::LibZInternal::GuestGzipErrorQueryResult));
+              sizeof(Wafex::LibZInternal::GuestGzipErrorQueryResult));
 
 constexpr char GzipErrorOutOfMemory[] = "out of memory";
 
@@ -211,26 +211,26 @@ uint64_t GuestAddress(const void* Pointer) {
 }
 
 __attribute__((force_align_arg_pointer)) void THUNK_ABI GuestUnpackAllocate(uintptr_t Target, void* Argument) {
-  auto& Packet = *static_cast<FEXWasm::LibZInternal::GuestAllocatePacket*>(Argument);
+  auto& Packet = *static_cast<Wafex::LibZInternal::GuestAllocatePacket*>(Argument);
   const auto Allocate = reinterpret_cast<alloc_func>(Target);
   Packet.Result = GuestAddress(Allocate(reinterpret_cast<voidpf>(Packet.Opaque), Packet.Items, Packet.Size));
 }
 
 __attribute__((force_align_arg_pointer)) void THUNK_ABI GuestUnpackFree(uintptr_t Target, void* Argument) {
-  const auto& Packet = *static_cast<const FEXWasm::LibZInternal::GuestFreePacket*>(Argument);
+  const auto& Packet = *static_cast<const Wafex::LibZInternal::GuestFreePacket*>(Argument);
   const auto Free = reinterpret_cast<free_func>(Target);
   Free(reinterpret_cast<voidpf>(Packet.Opaque), reinterpret_cast<voidpf>(Packet.Address));
 }
 
 __attribute__((force_align_arg_pointer)) void THUNK_ABI GuestUnpackBackInput(uintptr_t Target, void* Argument) {
-  auto& Packet = *static_cast<FEXWasm::LibZInternal::BackInputPacket*>(Argument);
+  auto& Packet = *static_cast<Wafex::LibZInternal::BackInputPacket*>(Argument);
   z_const unsigned char* Data {};
   Packet.Length = reinterpret_cast<in_func>(Target)(reinterpret_cast<void*>(Packet.Opaque), &Data);
   Packet.Address = GuestAddress(Data);
 }
 
 __attribute__((force_align_arg_pointer)) void THUNK_ABI GuestUnpackBackOutput(uintptr_t Target, void* Argument) {
-  auto& Packet = *static_cast<FEXWasm::LibZInternal::BackOutputPacket*>(Argument);
+  auto& Packet = *static_cast<Wafex::LibZInternal::BackOutputPacket*>(Argument);
   Packet.Result = reinterpret_cast<out_func>(Target)(reinterpret_cast<void*>(Packet.Opaque),
                                                     reinterpret_cast<Bytef*>(Packet.Address), Packet.Length);
 }
@@ -260,28 +260,28 @@ const char MessageIncompatibleVersion[] = "incompatible version";
 
 const char* MessageFromID(uint32_t ID) {
   switch (ID) {
-  case FEXWasm::LibZInternal::InflateMessageIncorrectHeaderCheck: return MessageIncorrectHeaderCheck;
-  case FEXWasm::LibZInternal::InflateMessageUnknownCompressionMethod: return MessageUnknownCompressionMethod;
-  case FEXWasm::LibZInternal::InflateMessageInvalidWindowSize: return MessageInvalidWindowSize;
-  case FEXWasm::LibZInternal::InflateMessageUnknownHeaderFlags: return MessageUnknownHeaderFlags;
-  case FEXWasm::LibZInternal::InflateMessageHeaderCRCMismatch: return MessageHeaderCRCMismatch;
-  case FEXWasm::LibZInternal::InflateMessageInvalidBlockType: return MessageInvalidBlockType;
-  case FEXWasm::LibZInternal::InflateMessageInvalidStoredBlockLengths: return MessageInvalidStoredBlockLengths;
-  case FEXWasm::LibZInternal::InflateMessageTooManyLengthOrDistanceSymbols: return MessageTooManyLengthOrDistanceSymbols;
-  case FEXWasm::LibZInternal::InflateMessageInvalidCodeLengths: return MessageInvalidCodeLengths;
-  case FEXWasm::LibZInternal::InflateMessageInvalidBitLengthRepeat: return MessageInvalidBitLengthRepeat;
-  case FEXWasm::LibZInternal::InflateMessageMissingEndOfBlock: return MessageMissingEndOfBlock;
-  case FEXWasm::LibZInternal::InflateMessageInvalidLiteralLengths: return MessageInvalidLiteralLengths;
-  case FEXWasm::LibZInternal::InflateMessageInvalidDistances: return MessageInvalidDistances;
-  case FEXWasm::LibZInternal::InflateMessageInvalidLiteralLengthCode: return MessageInvalidLiteralLengthCode;
-  case FEXWasm::LibZInternal::InflateMessageInvalidDistanceCode: return MessageInvalidDistanceCode;
-  case FEXWasm::LibZInternal::InflateMessageDistanceTooFarBack: return MessageDistanceTooFarBack;
-  case FEXWasm::LibZInternal::InflateMessageIncorrectDataCheck: return MessageIncorrectDataCheck;
-  case FEXWasm::LibZInternal::InflateMessageIncorrectLengthCheck: return MessageIncorrectLengthCheck;
-  case FEXWasm::LibZInternal::InflateMessageStreamError: return MessageStreamError;
-  case FEXWasm::LibZInternal::InflateMessageInsufficientMemory: return MessageInsufficientMemory;
-  case FEXWasm::LibZInternal::InflateMessageBufferError: return MessageBufferError;
-  case FEXWasm::LibZInternal::InflateMessageIncompatibleVersion: return MessageIncompatibleVersion;
+  case Wafex::LibZInternal::InflateMessageIncorrectHeaderCheck: return MessageIncorrectHeaderCheck;
+  case Wafex::LibZInternal::InflateMessageUnknownCompressionMethod: return MessageUnknownCompressionMethod;
+  case Wafex::LibZInternal::InflateMessageInvalidWindowSize: return MessageInvalidWindowSize;
+  case Wafex::LibZInternal::InflateMessageUnknownHeaderFlags: return MessageUnknownHeaderFlags;
+  case Wafex::LibZInternal::InflateMessageHeaderCRCMismatch: return MessageHeaderCRCMismatch;
+  case Wafex::LibZInternal::InflateMessageInvalidBlockType: return MessageInvalidBlockType;
+  case Wafex::LibZInternal::InflateMessageInvalidStoredBlockLengths: return MessageInvalidStoredBlockLengths;
+  case Wafex::LibZInternal::InflateMessageTooManyLengthOrDistanceSymbols: return MessageTooManyLengthOrDistanceSymbols;
+  case Wafex::LibZInternal::InflateMessageInvalidCodeLengths: return MessageInvalidCodeLengths;
+  case Wafex::LibZInternal::InflateMessageInvalidBitLengthRepeat: return MessageInvalidBitLengthRepeat;
+  case Wafex::LibZInternal::InflateMessageMissingEndOfBlock: return MessageMissingEndOfBlock;
+  case Wafex::LibZInternal::InflateMessageInvalidLiteralLengths: return MessageInvalidLiteralLengths;
+  case Wafex::LibZInternal::InflateMessageInvalidDistances: return MessageInvalidDistances;
+  case Wafex::LibZInternal::InflateMessageInvalidLiteralLengthCode: return MessageInvalidLiteralLengthCode;
+  case Wafex::LibZInternal::InflateMessageInvalidDistanceCode: return MessageInvalidDistanceCode;
+  case Wafex::LibZInternal::InflateMessageDistanceTooFarBack: return MessageDistanceTooFarBack;
+  case Wafex::LibZInternal::InflateMessageIncorrectDataCheck: return MessageIncorrectDataCheck;
+  case Wafex::LibZInternal::InflateMessageIncorrectLengthCheck: return MessageIncorrectLengthCheck;
+  case Wafex::LibZInternal::InflateMessageStreamError: return MessageStreamError;
+  case Wafex::LibZInternal::InflateMessageInsufficientMemory: return MessageInsufficientMemory;
+  case Wafex::LibZInternal::InflateMessageBufferError: return MessageBufferError;
+  case Wafex::LibZInternal::InflateMessageIncompatibleVersion: return MessageIncompatibleVersion;
   default: return nullptr;
   }
 }
@@ -295,10 +295,10 @@ int DecodeStatus(uint64_t Result) {
 
 int ApplyResult(z_streamp Stream, uint64_t Result) {
   const uint32_t ID = static_cast<uint32_t>(Result >> 32);
-  if (ID == FEXWasm::LibZInternal::InflateMessagePreserve) {
+  if (ID == Wafex::LibZInternal::InflateMessagePreserve) {
     return DecodeStatus(Result);
   }
-  if (ID == FEXWasm::LibZInternal::InflateMessageNull) {
+  if (ID == Wafex::LibZInternal::InflateMessageNull) {
     Stream->msg = Z_NULL;
   } else if (const char* Message = MessageFromID(ID)) {
     Stream->msg = const_cast<char*>(Message);
@@ -317,7 +317,7 @@ extern "C" const char* ZEXPORT zlibVersion() {
   const int SavedErrno = errno;
   auto* Buffer = static_cast<char*>(std::malloc(ZlibVersionCapacity));
   char* Published = nullptr;
-  if (Buffer && fexfn_pack_FEXWasmZlibVersionBridge(GuestAddress(Buffer), ZlibVersionCapacity) == Z_OK &&
+  if (Buffer && fexfn_pack_WafexZlibVersionBridge(GuestAddress(Buffer), ZlibVersionCapacity) == Z_OK &&
       CachedZlibVersion.compare_exchange_strong(Published, Buffer, std::memory_order_acq_rel)) {
     // Match zlib's stable version pointer without exposing a host address.
     Published = Buffer;
@@ -361,7 +361,7 @@ extern "C" const z_crc_t* ZEXPORT get_crc_table() {
 
 extern "C" int ZEXPORT inflateInit2_(z_streamp Stream, int WindowBits,
                                        const char* Version, int StreamSize) {
-  const uint64_t Result = fexfn_pack_FEXWasmInflateInit2WithAllocatorBridge(
+  const uint64_t Result = fexfn_pack_WafexInflateInit2WithAllocatorBridge(
     GuestAddress(Stream), WindowBits, GuestAddress(Version), StreamSize,
     static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestDefaultAllocate)),
     static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestDefaultFree)),
@@ -376,7 +376,7 @@ extern "C" int ZEXPORT inflateInit_(z_streamp Stream, const char* Version, int S
 
 extern "C" int ZEXPORT inflateBackInit_(z_streamp Stream, int WindowBits, unsigned char* Window,
                                        const char* Version, int StreamSize) {
-  const auto Result = fexfn_pack_FEXWasmInflateBackInitBridge(
+  const auto Result = fexfn_pack_WafexInflateBackInitBridge(
     GuestAddress(Stream), WindowBits, GuestAddress(Window), GuestAddress(Version), StreamSize,
     reinterpret_cast<uintptr_t>(&GuestDefaultAllocate), reinterpret_cast<uintptr_t>(&GuestDefaultFree),
     reinterpret_cast<uintptr_t>(&GuestUnpackAllocate), reinterpret_cast<uintptr_t>(&GuestUnpackFree));
@@ -385,7 +385,7 @@ extern "C" int ZEXPORT inflateBackInit_(z_streamp Stream, int WindowBits, unsign
 
 extern "C" int ZEXPORT inflateBack(z_streamp Stream, in_func In, void* InputDescriptor,
                                   out_func Out, void* OutputDescriptor) {
-  auto Result = fexfn_pack_FEXWasmInflateBackRunBridge(
+  auto Result = fexfn_pack_WafexInflateBackRunBridge(
     GuestAddress(Stream), reinterpret_cast<uintptr_t>(In), GuestAddress(InputDescriptor),
     reinterpret_cast<uintptr_t>(Out), GuestAddress(OutputDescriptor), reinterpret_cast<uintptr_t>(&GuestUnpackBackInput),
     reinterpret_cast<uintptr_t>(&GuestUnpackBackOutput));
@@ -393,82 +393,82 @@ extern "C" int ZEXPORT inflateBack(z_streamp Stream, in_func In, void* InputDesc
 }
 
 extern "C" int ZEXPORT inflateBackEnd(z_streamp Stream) {
-  return ApplyResult(Stream, fexfn_pack_FEXWasmInflateBackEndBridge(GuestAddress(Stream)));
+  return ApplyResult(Stream, fexfn_pack_WafexInflateBackEndBridge(GuestAddress(Stream)));
 }
 
 extern "C" int ZEXPORT inflate(z_streamp Stream, int Flush) {
-  const uint64_t Result = fexfn_pack_FEXWasmInflateRunBridge(GuestAddress(Stream), Flush);
+  const uint64_t Result = fexfn_pack_WafexInflateRunBridge(GuestAddress(Stream), Flush);
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT inflateGetHeader(z_streamp Stream, gz_headerp Header) {
-  return fexfn_pack_FEXWasmInflateGetHeaderBridge(GuestAddress(Stream), GuestAddress(Header));
+  return fexfn_pack_WafexInflateGetHeaderBridge(GuestAddress(Stream), GuestAddress(Header));
 }
 
 extern "C" int ZEXPORT inflateSync(z_streamp Stream) {
-  return ApplyResult(Stream, fexfn_pack_FEXWasmInflateSyncBridge(GuestAddress(Stream)));
+  return ApplyResult(Stream, fexfn_pack_WafexInflateSyncBridge(GuestAddress(Stream)));
 }
 
 extern "C" int ZEXPORT inflateSyncPoint(z_streamp Stream) {
-  return fexfn_pack_FEXWasmInflateSyncPointBridge(GuestAddress(Stream));
+  return fexfn_pack_WafexInflateSyncPointBridge(GuestAddress(Stream));
 }
 
 extern "C" int ZEXPORT inflatePrime(z_streamp Stream, int Bits, int Value) {
-  return fexfn_pack_FEXWasmInflatePrimeBridge(GuestAddress(Stream), Bits, Value);
+  return fexfn_pack_WafexInflatePrimeBridge(GuestAddress(Stream), Bits, Value);
 }
 
 extern "C" int ZEXPORT inflateValidate(z_streamp Stream, int Check) {
-  return fexfn_pack_FEXWasmInflateValidateBridge(GuestAddress(Stream), Check);
+  return fexfn_pack_WafexInflateValidateBridge(GuestAddress(Stream), Check);
 }
 
 extern "C" int ZEXPORT inflateUndermine(z_streamp Stream, int Subvert) {
-  return fexfn_pack_FEXWasmInflateUndermineBridge(GuestAddress(Stream), Subvert);
+  return fexfn_pack_WafexInflateUndermineBridge(GuestAddress(Stream), Subvert);
 }
 
 extern "C" uLong ZEXPORT inflateCodesUsed(z_streamp Stream) {
-  return static_cast<uLong>(fexfn_pack_FEXWasmInflateCodesUsedBridge(GuestAddress(Stream)));
+  return static_cast<uLong>(fexfn_pack_WafexInflateCodesUsedBridge(GuestAddress(Stream)));
 }
 
 extern "C" long ZEXPORT inflateMark(z_streamp Stream) {
-  return static_cast<long>(fexfn_pack_FEXWasmInflateMarkBridge(GuestAddress(Stream)));
+  return static_cast<long>(fexfn_pack_WafexInflateMarkBridge(GuestAddress(Stream)));
 }
 
 extern "C" int ZEXPORT inflateEnd(z_streamp Stream) {
-  const uint64_t Result = fexfn_pack_FEXWasmInflateEndBridge(GuestAddress(Stream));
+  const uint64_t Result = fexfn_pack_WafexInflateEndBridge(GuestAddress(Stream));
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT inflateReset(z_streamp Stream) {
-  const uint64_t Result = fexfn_pack_FEXWasmInflateResetBridge(GuestAddress(Stream));
+  const uint64_t Result = fexfn_pack_WafexInflateResetBridge(GuestAddress(Stream));
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT inflateResetKeep(z_streamp Stream) {
-  const uint64_t Result = fexfn_pack_FEXWasmInflateResetKeepBridge(GuestAddress(Stream));
+  const uint64_t Result = fexfn_pack_WafexInflateResetKeepBridge(GuestAddress(Stream));
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT inflateReset2(z_streamp Stream, int WindowBits) {
-  const uint64_t Result = fexfn_pack_FEXWasmInflateReset2Bridge(GuestAddress(Stream), WindowBits);
+  const uint64_t Result = fexfn_pack_WafexInflateReset2Bridge(GuestAddress(Stream), WindowBits);
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT inflateSetDictionary(z_streamp Stream, const Bytef* Dictionary,
                                               uInt DictionaryLength) {
-  const uint64_t Result = fexfn_pack_FEXWasmInflateSetDictionaryBridge(
+  const uint64_t Result = fexfn_pack_WafexInflateSetDictionaryBridge(
     GuestAddress(Stream), GuestAddress(Dictionary), DictionaryLength);
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT inflateGetDictionary(z_streamp Stream, Bytef* Dictionary,
                                               uInt* DictionaryLength) {
-  const uint64_t Result = fexfn_pack_FEXWasmInflateGetDictionaryBridge(
+  const uint64_t Result = fexfn_pack_WafexInflateGetDictionaryBridge(
     GuestAddress(Stream), GuestAddress(Dictionary), GuestAddress(DictionaryLength));
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT inflateCopy(z_streamp Destination, z_streamp Source) {
-  const uint64_t Result = fexfn_pack_FEXWasmInflateCopyBridge(
+  const uint64_t Result = fexfn_pack_WafexInflateCopyBridge(
     GuestAddress(Destination), GuestAddress(Source));
   return ApplyResult(Destination, Result);
 }
@@ -476,7 +476,7 @@ extern "C" int ZEXPORT inflateCopy(z_streamp Destination, z_streamp Source) {
 extern "C" int ZEXPORT deflateInit2_(z_streamp Stream, int Level, int Method,
                                        int WindowBits, int MemoryLevel, int Strategy,
                                        const char* Version, int StreamSize) {
-  const uint64_t Result = fexfn_pack_FEXWasmDeflateInit2WithAllocatorBridge(
+  const uint64_t Result = fexfn_pack_WafexDeflateInit2WithAllocatorBridge(
     GuestAddress(Stream), Level, Method, WindowBits, MemoryLevel, Strategy,
     GuestAddress(Version), StreamSize,
     static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestDefaultAllocate)),
@@ -498,69 +498,69 @@ extern "C" int ZEXPORT deflateInit_(z_streamp Stream, int Level,
 }
 
 extern "C" int ZEXPORT deflate(z_streamp Stream, int Flush) {
-  const uint64_t Result = fexfn_pack_FEXWasmDeflateRunBridge(GuestAddress(Stream), Flush);
+  const uint64_t Result = fexfn_pack_WafexDeflateRunBridge(GuestAddress(Stream), Flush);
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT deflateParams(z_streamp Stream, int Level, int Strategy) {
-  const uint64_t Result = fexfn_pack_FEXWasmDeflateParamsBridge(
+  const uint64_t Result = fexfn_pack_WafexDeflateParamsBridge(
     GuestAddress(Stream), Level, Strategy);
   return ApplyResult(Stream, Result);
 }
 
 extern "C" uLong ZEXPORT deflateBound(z_streamp Stream, uLong SourceLength) {
-  return fexfn_pack_FEXWasmDeflateBoundBridge(GuestAddress(Stream), SourceLength);
+  return fexfn_pack_WafexDeflateBoundBridge(GuestAddress(Stream), SourceLength);
 }
 
 extern "C" int ZEXPORT deflatePending(z_streamp Stream, unsigned* Pending, int* Bits) {
-  return fexfn_pack_FEXWasmDeflatePendingBridge(
+  return fexfn_pack_WafexDeflatePendingBridge(
     GuestAddress(Stream), GuestAddress(Pending), GuestAddress(Bits));
 }
 
 extern "C" int ZEXPORT deflateTune(z_streamp Stream, int GoodLength, int MaxLazy,
                                     int NiceLength, int MaxChain) {
-  return fexfn_pack_FEXWasmDeflateTuneBridge(GuestAddress(Stream), GoodLength, MaxLazy, NiceLength, MaxChain);
+  return fexfn_pack_WafexDeflateTuneBridge(GuestAddress(Stream), GoodLength, MaxLazy, NiceLength, MaxChain);
 }
 
 extern "C" int ZEXPORT deflatePrime(z_streamp Stream, int Bits, int Value) {
-  return fexfn_pack_FEXWasmDeflatePrimeBridge(GuestAddress(Stream), Bits, Value);
+  return fexfn_pack_WafexDeflatePrimeBridge(GuestAddress(Stream), Bits, Value);
 }
 
 extern "C" int ZEXPORT deflateSetHeader(z_streamp Stream, gz_headerp Header) {
-  return fexfn_pack_FEXWasmDeflateSetHeaderBridge(GuestAddress(Stream), GuestAddress(Header));
+  return fexfn_pack_WafexDeflateSetHeaderBridge(GuestAddress(Stream), GuestAddress(Header));
 }
 
 extern "C" int ZEXPORT deflateEnd(z_streamp Stream) {
-  const uint64_t Result = fexfn_pack_FEXWasmDeflateEndBridge(GuestAddress(Stream));
+  const uint64_t Result = fexfn_pack_WafexDeflateEndBridge(GuestAddress(Stream));
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT deflateReset(z_streamp Stream) {
-  const uint64_t Result = fexfn_pack_FEXWasmDeflateResetBridge(GuestAddress(Stream));
+  const uint64_t Result = fexfn_pack_WafexDeflateResetBridge(GuestAddress(Stream));
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT deflateResetKeep(z_streamp Stream) {
-  const uint64_t Result = fexfn_pack_FEXWasmDeflateResetKeepBridge(GuestAddress(Stream));
+  const uint64_t Result = fexfn_pack_WafexDeflateResetKeepBridge(GuestAddress(Stream));
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT deflateSetDictionary(z_streamp Stream, const Bytef* Dictionary,
                                               uInt DictionaryLength) {
-  const uint64_t Result = fexfn_pack_FEXWasmDeflateSetDictionaryBridge(
+  const uint64_t Result = fexfn_pack_WafexDeflateSetDictionaryBridge(
     GuestAddress(Stream), GuestAddress(Dictionary), DictionaryLength);
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT deflateGetDictionary(z_streamp Stream, Bytef* Dictionary,
                                               uInt* DictionaryLength) {
-  const uint64_t Result = fexfn_pack_FEXWasmDeflateGetDictionaryBridge(
+  const uint64_t Result = fexfn_pack_WafexDeflateGetDictionaryBridge(
     GuestAddress(Stream), GuestAddress(Dictionary), GuestAddress(DictionaryLength));
   return ApplyResult(Stream, Result);
 }
 
 extern "C" int ZEXPORT deflateCopy(z_streamp Destination, z_streamp Source) {
-  const uint64_t Result = fexfn_pack_FEXWasmDeflateCopyBridge(
+  const uint64_t Result = fexfn_pack_WafexDeflateCopyBridge(
     GuestAddress(Destination), GuestAddress(Source));
   return ApplyResult(Destination, Result);
 }
@@ -591,7 +591,7 @@ gzFile OpenGzipDescriptor(int FD, const char* Mode) {
     return Z_NULL;
   }
 
-  const int Opened = fexfn_pack_FEXWasmGzipOpenBridge(
+  const int Opened = fexfn_pack_WafexGzipOpenBridge(
     GuestAddress(&GuestFile->Prefix), FD, GuestAddress(OwnedMode));
   const int Error = errno;
   std::free(OwnedMode);
@@ -666,48 +666,48 @@ extern "C" gzFile ZEXPORT gzopen64(const char* Path, const char* Mode) {
 }
 
 extern "C" int ZEXPORT gzread(gzFile File, voidp Buffer, unsigned Length) {
-  return fexfn_pack_FEXWasmGzipReadBridge(GuestAddress(File), GuestAddress(Buffer), Length);
+  return fexfn_pack_WafexGzipReadBridge(GuestAddress(File), GuestAddress(Buffer), Length);
 }
 
 extern "C" int ZEXPORT gzwrite(gzFile File, voidpc Buffer, unsigned Length) {
-  return fexfn_pack_FEXWasmGzipWriteBridge(GuestAddress(File), GuestAddress(Buffer), Length);
+  return fexfn_pack_WafexGzipWriteBridge(GuestAddress(File), GuestAddress(Buffer), Length);
 }
 
 extern "C" z_size_t ZEXPORT gzfread(voidp Buffer, z_size_t Size, z_size_t Items, gzFile File) {
-  return fexfn_pack_FEXWasmGzipReadItemsBridge(GuestAddress(File), GuestAddress(Buffer), Size, Items);
+  return fexfn_pack_WafexGzipReadItemsBridge(GuestAddress(File), GuestAddress(Buffer), Size, Items);
 }
 
 extern "C" z_size_t ZEXPORT gzfwrite(voidpc Buffer, z_size_t Size, z_size_t Items, gzFile File) {
-  return fexfn_pack_FEXWasmGzipWriteItemsBridge(GuestAddress(File), GuestAddress(Buffer), Size, Items);
+  return fexfn_pack_WafexGzipWriteItemsBridge(GuestAddress(File), GuestAddress(Buffer), Size, Items);
 }
 
 extern "C" int ZEXPORT gzputs(gzFile File, const char* String) {
-  return fexfn_pack_FEXWasmGzipPutSBridge(GuestAddress(File), GuestAddress(String));
+  return fexfn_pack_WafexGzipPutSBridge(GuestAddress(File), GuestAddress(String));
 }
 
 extern "C" char* ZEXPORT gzgets(gzFile File, char* Buffer, int Length) {
-  const int Copied = fexfn_pack_FEXWasmGzipGetSBridge(
+  const int Copied = fexfn_pack_WafexGzipGetSBridge(
     GuestAddress(File), GuestAddress(Buffer), Length);
   return Copied ? Buffer : nullptr;
 }
 
 extern "C" int ZEXPORT gzbuffer(gzFile File, unsigned Size) {
-  return fexfn_pack_FEXWasmGzipBufferBridge(GuestAddress(File), Size);
+  return fexfn_pack_WafexGzipBufferBridge(GuestAddress(File), Size);
 }
 
 extern "C" int ZEXPORT gzsetparams(gzFile File, int Level, int Strategy) {
-  return fexfn_pack_FEXWasmGzipSetParamsBridge(GuestAddress(File), Level, Strategy);
+  return fexfn_pack_WafexGzipSetParamsBridge(GuestAddress(File), Level, Strategy);
 }
 
 extern "C" int ZEXPORT gzdirect(gzFile File) {
-  return fexfn_pack_FEXWasmGzipDirectBridge(GuestAddress(File));
+  return fexfn_pack_WafexGzipDirectBridge(GuestAddress(File));
 }
 
 extern "C" int ZEXPORTVA gzvprintf(gzFile File, const char* Format, va_list Arguments) {
   // Prepare first, as zlib checks the stream and performs a pending seek before
   // it reads the format string or any variadic arguments.
   uint64_t SessionToken {};
-  const int64_t PreparedCapacity = fexfn_pack_FEXWasmGzipPrintfPrepareBridge(
+  const int64_t PreparedCapacity = fexfn_pack_WafexGzipPrintfPrepareBridge(
     GuestAddress(File), GuestAddress(&SessionToken));
   if (PreparedCapacity <= 0) {
     return static_cast<int>(PreparedCapacity);
@@ -722,7 +722,7 @@ extern "C" int ZEXPORTVA gzvprintf(gzFile File, const char* Format, va_list Argu
   const std::size_t Capacity = static_cast<std::size_t>(PreparedCapacity);
   auto* Buffer = static_cast<char*>(std::malloc(Capacity));
   if (!Buffer) {
-    return fexfn_pack_FEXWasmGzipPrintfOutOfMemoryBridge(
+    return fexfn_pack_WafexGzipPrintfOutOfMemoryBridge(
       GuestAddress(File), SessionToken);
   }
 
@@ -734,7 +734,7 @@ extern "C" int ZEXPORTVA gzvprintf(gzFile File, const char* Format, va_list Argu
     return 0;
   }
 
-  const int Result = fexfn_pack_FEXWasmGzipPrintfFinishBridge(
+  const int Result = fexfn_pack_WafexGzipPrintfFinishBridge(
     GuestAddress(File), SessionToken, GuestAddress(Buffer), static_cast<uint32_t>(Length));
   std::free(Buffer);
   return Result;
@@ -749,11 +749,11 @@ extern "C" int ZEXPORTVA gzprintf(gzFile File, const char* Format, ...) {
 }
 
 extern "C" int ZEXPORT gzflush(gzFile File, int Flush) {
-  return fexfn_pack_FEXWasmGzipFlushBridge(GuestAddress(File), Flush);
+  return fexfn_pack_WafexGzipFlushBridge(GuestAddress(File), Flush);
 }
 
 extern "C" int ZEXPORT gzgetc(gzFile File) {
-  return fexfn_pack_FEXWasmGzipGetCBridge(GuestAddress(File));
+  return fexfn_pack_WafexGzipGetCBridge(GuestAddress(File));
 }
 
 // The zlib 1.2.5.2 macro calls this symbol when the buffer is empty.
@@ -762,49 +762,49 @@ extern "C" int ZEXPORT gzgetc_(gzFile File) {
 }
 
 extern "C" int ZEXPORT gzungetc(int Character, gzFile File) {
-  return fexfn_pack_FEXWasmGzipUngetCBridge(GuestAddress(File), Character);
+  return fexfn_pack_WafexGzipUngetCBridge(GuestAddress(File), Character);
 }
 
 extern "C" int ZEXPORT gzputc(gzFile File, int Character) {
-  return fexfn_pack_FEXWasmGzipPutCBridge(GuestAddress(File), Character);
+  return fexfn_pack_WafexGzipPutCBridge(GuestAddress(File), Character);
 }
 
 extern "C" z_off_t ZEXPORT gzseek(gzFile File, z_off_t Offset, int Whence) {
   return static_cast<z_off_t>(
-    fexfn_pack_FEXWasmGzipSeekBridge(GuestAddress(File), static_cast<int64_t>(Offset), Whence));
+    fexfn_pack_WafexGzipSeekBridge(GuestAddress(File), static_cast<int64_t>(Offset), Whence));
 }
 
 extern "C" z_off64_t ZEXPORT gzseek64(gzFile File, z_off64_t Offset, int Whence) {
   return static_cast<z_off64_t>(
-    fexfn_pack_FEXWasmGzipSeekBridge(GuestAddress(File), static_cast<int64_t>(Offset), Whence));
+    fexfn_pack_WafexGzipSeekBridge(GuestAddress(File), static_cast<int64_t>(Offset), Whence));
 }
 
 extern "C" z_off_t ZEXPORT gztell(gzFile File) {
-  return static_cast<z_off_t>(fexfn_pack_FEXWasmGzipTellBridge(GuestAddress(File)));
+  return static_cast<z_off_t>(fexfn_pack_WafexGzipTellBridge(GuestAddress(File)));
 }
 
 extern "C" z_off64_t ZEXPORT gztell64(gzFile File) {
-  return static_cast<z_off64_t>(fexfn_pack_FEXWasmGzipTellBridge(GuestAddress(File)));
+  return static_cast<z_off64_t>(fexfn_pack_WafexGzipTellBridge(GuestAddress(File)));
 }
 
 extern "C" z_off_t ZEXPORT gzoffset(gzFile File) {
-  return static_cast<z_off_t>(fexfn_pack_FEXWasmGzipOffsetBridge(GuestAddress(File)));
+  return static_cast<z_off_t>(fexfn_pack_WafexGzipOffsetBridge(GuestAddress(File)));
 }
 
 extern "C" z_off64_t ZEXPORT gzoffset64(gzFile File) {
-  return static_cast<z_off64_t>(fexfn_pack_FEXWasmGzipOffsetBridge(GuestAddress(File)));
+  return static_cast<z_off64_t>(fexfn_pack_WafexGzipOffsetBridge(GuestAddress(File)));
 }
 
 extern "C" int ZEXPORT gzeof(gzFile File) {
-  return fexfn_pack_FEXWasmGzipEofBridge(GuestAddress(File));
+  return fexfn_pack_WafexGzipEofBridge(GuestAddress(File));
 }
 
 extern "C" void ZEXPORT gzclearerr(gzFile File) {
-  fexfn_pack_FEXWasmGzipClearErrorBridge(GuestAddress(File));
+  fexfn_pack_WafexGzipClearErrorBridge(GuestAddress(File));
 }
 
 extern "C" int ZEXPORT gzrewind(gzFile File) {
-  return fexfn_pack_FEXWasmGzipRewindBridge(GuestAddress(File));
+  return fexfn_pack_WafexGzipRewindBridge(GuestAddress(File));
 }
 
 extern "C" const char* ZEXPORT gzerror(gzFile File, int* ErrorNumber) {
@@ -813,15 +813,15 @@ extern "C" const char* ZEXPORT gzerror(gzFile File, int* ErrorNumber) {
   }
 
   GuestGzipErrorQueryResult Query {};
-  const int Begin = fexfn_pack_FEXWasmGzipErrorBeginBridge(
+  const int Begin = fexfn_pack_WafexGzipErrorBeginBridge(
     GuestAddress(File), GuestAddress(ErrorNumber), GuestAddress(&Query));
-  if (Begin == FEXWasm::LibZInternal::GzipErrorBeginOutOfMemory) {
+  if (Begin == Wafex::LibZInternal::GzipErrorBeginOutOfMemory) {
     if (ErrorNumber) {
       *ErrorNumber = Z_MEM_ERROR;
     }
     return GzipErrorOutOfMemory;
   }
-  if (Begin != FEXWasm::LibZInternal::GzipErrorBeginReady ||
+  if (Begin != Wafex::LibZInternal::GzipErrorBeginReady ||
       Query.MessageLength == 0 || Query.SnapshotToken == 0 ||
       Query.MessageLength > std::numeric_limits<std::size_t>::max()) {
     return nullptr;
@@ -838,9 +838,9 @@ extern "C" const char* ZEXPORT gzerror(gzFile File, int* ErrorNumber) {
       }
       return GzipErrorOutOfMemory;
     }
-    const int Copied = fexfn_pack_FEXWasmGzipErrorCopyBridge(
+    const int Copied = fexfn_pack_WafexGzipErrorCopyBridge(
       GuestAddress(File), Query.SnapshotToken, GuestAddress(Replacement), Query.MessageLength);
-    if (Copied != FEXWasm::LibZInternal::GzipErrorCopySucceeded) {
+    if (Copied != Wafex::LibZInternal::GzipErrorCopySucceeded) {
       std::free(Replacement);
       return nullptr;
     }
@@ -849,9 +849,9 @@ extern "C" const char* ZEXPORT gzerror(gzFile File, int* ErrorNumber) {
     Storage->ErrorMessageCapacity = Query.MessageLength;
     Message = Replacement;
   } else {
-    const int Copied = fexfn_pack_FEXWasmGzipErrorCopyBridge(
+    const int Copied = fexfn_pack_WafexGzipErrorCopyBridge(
       GuestAddress(File), Query.SnapshotToken, GuestAddress(Message), Query.MessageLength);
-    if (Copied != FEXWasm::LibZInternal::GzipErrorCopySucceeded) {
+    if (Copied != Wafex::LibZInternal::GzipErrorCopySucceeded) {
       return nullptr;
     }
   }
@@ -859,39 +859,39 @@ extern "C" const char* ZEXPORT gzerror(gzFile File, int* ErrorNumber) {
 }
 
 extern "C" int ZEXPORT gzclose(gzFile File) {
-  const uint64_t Result = fexfn_pack_FEXWasmGzipCloseBridge(GuestAddress(File));
-  if (FEXWasm::LibZInternal::GzipCloseConsumed(Result)) {
+  const uint64_t Result = fexfn_pack_WafexGzipCloseBridge(GuestAddress(File));
+  if (Wafex::LibZInternal::GzipCloseConsumed(Result)) {
     const int SavedErrno = errno;
     auto* Storage = reinterpret_cast<GuestGzFileStorage*>(File);
     std::free(Storage->ErrorMessage);
     std::free(File);
     errno = SavedErrno;
   }
-  return FEXWasm::LibZInternal::GzipCloseStatus(Result);
+  return Wafex::LibZInternal::GzipCloseStatus(Result);
 }
 
 extern "C" int ZEXPORT gzclose_r(gzFile File) {
-  const uint64_t Result = fexfn_pack_FEXWasmGzipCloseReadBridge(GuestAddress(File));
-  if (FEXWasm::LibZInternal::GzipCloseConsumed(Result)) {
+  const uint64_t Result = fexfn_pack_WafexGzipCloseReadBridge(GuestAddress(File));
+  if (Wafex::LibZInternal::GzipCloseConsumed(Result)) {
     const int SavedErrno = errno;
     auto* Storage = reinterpret_cast<GuestGzFileStorage*>(File);
     std::free(Storage->ErrorMessage);
     std::free(File);
     errno = SavedErrno;
   }
-  return FEXWasm::LibZInternal::GzipCloseStatus(Result);
+  return Wafex::LibZInternal::GzipCloseStatus(Result);
 }
 
 extern "C" int ZEXPORT gzclose_w(gzFile File) {
-  const uint64_t Result = fexfn_pack_FEXWasmGzipCloseWriteBridge(GuestAddress(File));
-  if (FEXWasm::LibZInternal::GzipCloseConsumed(Result)) {
+  const uint64_t Result = fexfn_pack_WafexGzipCloseWriteBridge(GuestAddress(File));
+  if (Wafex::LibZInternal::GzipCloseConsumed(Result)) {
     const int SavedErrno = errno;
     auto* Storage = reinterpret_cast<GuestGzFileStorage*>(File);
     std::free(Storage->ErrorMessage);
     std::free(File);
     errno = SavedErrno;
   }
-  return FEXWasm::LibZInternal::GzipCloseStatus(Result);
+  return Wafex::LibZInternal::GzipCloseStatus(Result);
 }
 
 LOAD_LIB(libz)

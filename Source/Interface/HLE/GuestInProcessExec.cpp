@@ -135,9 +135,9 @@ void ResetWasmGuestStateForExec(SyscallHandler* Handler, ThreadStateObject* Thre
     std::_Exit(EXIT_FAILURE);
   }
 
-  FEXWasmDrainThreadPoolForFork();
-  FEXWasmResetAIOAfterFork();
-  FEXWasmClearSyscallUserDispatchForThread(Frame);
+  WafexDrainThreadPoolForFork();
+  WafexResetAIOAfterFork();
+  WafexClearSyscallUserDispatchForThread(Frame);
 
   if (auto* Delegator = Handler->GetSignalDelegator()) {
     ResetGuestSignalHandlersForExec(*Delegator);
@@ -190,7 +190,7 @@ void ResetWasmGuestStateForExec(SyscallHandler* Handler, ThreadStateObject* Thre
   Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = SavedGDT;
   Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = SavedLDT;
   Frame->State.DeferredSignalRefCount.Store(0);
-  FEXWasmInitializeThreadSegments(Frame, ThreadObject, false, Handler->Is64BitMode());
+  WafexInitializeThreadSegments(Frame, ThreadObject, false, Handler->Is64BitMode());
 
   Frame->SynchronousFaultData = {};
   Frame->WasmMemoryFaultAddress = 0;

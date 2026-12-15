@@ -37,16 +37,16 @@
 #include <vector>
 
 #if defined(__wasm__) && __SIZEOF_POINTER__ == 8
-extern "C" std::int64_t FEXWasmKernelVfsWriteSeq()
+extern "C" std::int64_t WafexKernelVfsWriteSeq()
   __attribute__((import_module("linux_vfs_seq_v1"), import_name("read")));
-extern "C" std::int64_t FEXWasmKernelVfsInoDirty(std::int64_t Ino, std::int64_t SinceSeq)
+extern "C" std::int64_t WafexKernelVfsInoDirty(std::int64_t Ino, std::int64_t SinceSeq)
   __attribute__((import_module("linux_vfs_seq_v1"), import_name("ino_dirty")));
 #endif
 
 namespace {
 inline std::uint64_t ReadKernelVfsWriteSeq() noexcept {
 #if defined(__wasm__) && __SIZEOF_POINTER__ == 8
-  const std::int64_t Raw = ::FEXWasmKernelVfsWriteSeq();
+  const std::int64_t Raw = ::WafexKernelVfsWriteSeq();
   return Raw > 0 ? static_cast<std::uint64_t>(Raw) : 0ULL;
 #else
   return 0ULL;
@@ -61,7 +61,7 @@ inline std::int64_t ReadKernelVfsInoDirty(std::uint64_t Ino, std::uint64_t Since
   if (SinceSeq == 0 || Ino == 0) {
     return -1;
   }
-  return ::FEXWasmKernelVfsInoDirty(static_cast<std::int64_t>(Ino), static_cast<std::int64_t>(SinceSeq));
+  return ::WafexKernelVfsInoDirty(static_cast<std::int64_t>(Ino), static_cast<std::int64_t>(SinceSeq));
 #else
   (void)Ino;
   (void)SinceSeq;
@@ -129,7 +129,7 @@ struct FileSyncRequest {
 
   std::uint64_t Call(int FD) const noexcept {
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(Number, static_cast<long>(FD), static_cast<long>(Offset),
+    const long Result = Wafex::HostSyscall(Number, static_cast<long>(FD), static_cast<long>(Offset),
                                             static_cast<long>(Length), static_cast<long>(Flags));
     return Result < 0 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
   }
@@ -277,7 +277,7 @@ std::uint64_t WriteBackSharedMappingRange(const FEXCore::CPU::WasmGuestAddressSp
 }
 } // namespace
 
-std::uint64_t FEX::HLE::FEXWasmWriteBackSharedFileRange(
+std::uint64_t FEX::HLE::WafexWriteBackSharedFileRange(
   const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Mappings, std::uint64_t Device, std::uint64_t Inode,
   std::uint64_t FileOffset, std::uint64_t Length, bool Durable, bool IncludeWritableAuxiliary) noexcept {
   if (Length == 0 || Length > std::numeric_limits<std::uint64_t>::max() - FileOffset) {
@@ -423,7 +423,7 @@ std::uint64_t SyncMappedFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
   if (CaptureResult != 0) {
     return ErrorResult(CaptureResult == -ENOMEM ? ENOMEM : EIO);
   }
-  const auto WritebackResult = FEX::HLE::FEXWasmWriteBackSharedFileRange(
+  const auto WritebackResult = FEX::HLE::WafexWriteBackSharedFileRange(
     Mappings, static_cast<std::uint64_t>(Status.st_dev), static_cast<std::uint64_t>(Status.st_ino), Begin, End - Begin, false,
     !FlushManagedFileThroughBroker);
   if (WritebackResult != 0) {
@@ -442,11 +442,11 @@ std::uint64_t SyncMappedFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
 }
 } // namespace
 
-std::uint64_t FEXWasmGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, bool DataOnly) {
+std::uint64_t WafexGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, bool DataOnly) {
   return SyncMappedFile(Frame, FD, {DataOnly ? SYS_fdatasync : SYS_fsync});
 }
 
-std::uint64_t FEXWasmGuestSyncFileRange(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int64_t Offset,
+std::uint64_t WafexGuestSyncFileRange(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int64_t Offset,
                                         std::int64_t Length, std::uint32_t Flags) {
   const FileSyncRequest Request {SYS_sync_file_range, Offset, Length, Flags};
   if ((Flags & SYNC_FILE_RANGE_WRITE) == 0 || (Flags & ~ValidSyncRangeFlags) != 0 || Offset < 0 || Length < 0 ||
@@ -458,7 +458,7 @@ std::uint64_t FEXWasmGuestSyncFileRange(FEXCore::Core::CpuStateFrame* Frame, std
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestMsync64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::uint64_t Length, std::uint32_t Flags) {
+WafexGuestMsync64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::uint64_t Length, std::uint32_t Flags) {
   if ((Address & GuestPageMask) != 0 || (Flags & ~ValidFlags) != 0 || ((Flags & MS_ASYNC) != 0 && (Flags & MS_SYNC) != 0)) {
     return ErrorResult(EINVAL);
   }
@@ -577,7 +577,7 @@ FEXWasmGuestMsync64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, 
   return FoundUnmappedGap ? ErrorResult(ENOMEM) : 0;
 }
 
-void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+void WafexSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) noexcept {
   const int SavedErrno = errno;
   struct ErrnoRestoreGuard {
     int Saved;
@@ -980,11 +980,11 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
   }
 }
 
-void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+void WafexRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Frame) noexcept {
   RefreshSharedFileMappings(Frame, false);
 }
 
-void FEXWasmRefreshSmallSharedMappingsIfDueAt(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs,
+void WafexRefreshSmallSharedMappingsIfDueAt(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs,
                                              const struct timespec* MonotonicNow) noexcept {
   if (Frame == nullptr || Frame->WasmAddressSpace == nullptr) {
     return;
@@ -1018,6 +1018,6 @@ void FEXWasmRefreshSmallSharedMappingsIfDueAt(FEXCore::Core::CpuStateFrame* Fram
   RefreshSharedFileMappings(Frame, true);
 }
 
-void FEXWasmRefreshSmallSharedMappingsIfDue(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs) noexcept {
-  FEXWasmRefreshSmallSharedMappingsIfDueAt(Frame, MinIntervalNs, nullptr);
+void WafexRefreshSmallSharedMappingsIfDue(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs) noexcept {
+  WafexRefreshSmallSharedMappingsIfDueAt(Frame, MinIntervalNs, nullptr);
 }

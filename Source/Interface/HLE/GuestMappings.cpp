@@ -16,7 +16,7 @@
 #include <vector>
 
 namespace FEX::HLE {
-int FEXWasmPrepareGuestMappings(FEXCore::Context::Context* Context, const VMATracking::VMATracking& VMATracking,
+int WafexPrepareGuestMappings(FEXCore::Context::Context* Context, const VMATracking::VMATracking& VMATracking,
                                 FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings& Prepared) noexcept {
   if (Context == nullptr) {
     return -EINVAL;
@@ -57,9 +57,9 @@ int FEXWasmPrepareGuestMappings(FEXCore::Context::Context* Context, const VMATra
   }
 }
 
-int FEXWasmPublishGuestMappings(FEXCore::Context::Context* Context, const VMATracking::VMATracking& VMATracking) noexcept {
+int WafexPublishGuestMappings(FEXCore::Context::Context* Context, const VMATracking::VMATracking& VMATracking) noexcept {
   FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prepared;
-  const int PrepareResult = FEXWasmPrepareGuestMappings(Context, VMATracking, Prepared);
+  const int PrepareResult = WafexPrepareGuestMappings(Context, VMATracking, Prepared);
   if (PrepareResult != 0) {
     return PrepareResult;
   }

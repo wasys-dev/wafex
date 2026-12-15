@@ -37,7 +37,7 @@ int CopyGuestTID(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddress
   }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &TID, sizeof(TID)) != 0) {
+  if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &TID, sizeof(TID)) != 0) {
     return EFAULT;
   }
   return 0;
@@ -51,7 +51,7 @@ void ClearGuestTID(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddre
   // Linux clear_child_tid uses a shared-key FUTEX_WAKE. The current Wasm
   // futex backend can reject shared-key wakeups; do not substitute PRIVATE,
   // which would falsely claim the Linux join notification semantics.
-  (void)FEXWasmGuestFutex(Frame, GuestAddress, FUTEX_WAKE, 1, 0, 0, 0);
+  (void)WafexGuestFutex(Frame, GuestAddress, FUTEX_WAKE, 1, 0, 0, 0);
 }
 
 bool TryPrepareWasmThreadExit(FEXCore::Core::CpuStateFrame* Frame, int Status) noexcept {
@@ -74,18 +74,18 @@ bool TryPrepareWasmThreadExit(FEXCore::Core::CpuStateFrame* Frame, int Status) n
   // Returning true unwinds CTX->ExecuteThread directly to its caller
   // (Thread.cpp:99 / Thread.cpp:305 / GuestFork.cpp:213), which owns
   // UninstallTLSState(Thread) immediately before TM.DestroyThread(Thread)
-  // (where FEXWasmUntrackActiveThread() is called).
+  // (where WafexUntrackActiveThread() is called).
   PendingWasmPThreadExit = {.Active = true, .Status = Status};
   return true;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMaybeFinishPThreadExit(std::uint64_t StackTop) noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexMaybeFinishPThreadExit(std::uint64_t StackTop) noexcept {
   if (!PendingWasmPThreadExit.Active) {
     return;
   }
   const int Status = PendingWasmPThreadExit.Status;
   PendingWasmPThreadExit = {};
-  if (FEXWasmIsCurrentThreadPooledWorker()) {
+  if (WafexIsCurrentThreadPooledWorker()) {
     if (FEXCore::CPU::GlobalWasmActiveThreadCount.load(std::memory_order_acquire) == 0) {
       ::syscall(static_cast<long>(SYS_exit_group), static_cast<long>(Status), 0L, 0L, 0L, 0L, 0L);
     }

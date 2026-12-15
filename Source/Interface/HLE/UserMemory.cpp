@@ -17,7 +17,7 @@
 #include <span>
 
 namespace FEXCore::CPU {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
 namespace {
   constinit std::atomic<WasmUserCopyStackGrowthFunction> UserCopyStackGrowthFunction {};
 }
@@ -105,7 +105,7 @@ bool ValidateMappedGuestRangeLocked(FEXCore::CPU::WasmGuestAddressSpace* Address
         return false;
       }
       auto* Host = reinterpret_cast<void*>(static_cast<uintptr_t>(Translation.HostAddress));
-      if (FEXWasmValidateUserRange(Host, static_cast<std::size_t>(Translation.Length)) != 0) {
+      if (WafexValidateUserRange(Host, static_cast<std::size_t>(Translation.Length)) != 0) {
         return false;
       }
       if (Backing && Translation.Length == TotalSize) {
@@ -153,7 +153,7 @@ int ValidateGuestRangeLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Addre
   if (Address > UINTPTR_MAX) {
     return EFAULT;
   }
-  return FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Size);
+  return WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Size);
 }
 
 int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDirection Direction) {
@@ -186,7 +186,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
         const int GuestRangeError = ValidateGuestRangeLocked(Frame, GuestAddress, Size, RequiredProtection, Guard,
                                                              &UsesAddressSpace, true, false, &Source);
         if (GuestRangeError != 0) {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
           if (UsesAddressSpace && Frame != nullptr && Frame->WasmAddressSpace != nullptr) {
             const auto Check = Frame->WasmAddressSpace->CheckLocked(GuestAddress, static_cast<uint64_t>(Size), RequiredProtection, Guard);
             if (Check.Kind == FEXCore::CPU::WasmGuestAddressSpace::CheckKind::Unmapped) {
@@ -202,7 +202,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
           return EFAULT;
 #endif
         } else if (UsesAddressSpace) {
-          if (FEXWasmValidateUserRange(HostBuffer, Size) != 0) {
+          if (WafexValidateUserRange(HostBuffer, Size) != 0) {
             return EFAULT;
           }
           if (Source.SingleSpan) {
@@ -230,7 +230,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
           }
           return 0;
         } else {
-          if (FEXWasmValidateUserRange(Dest, Size) != 0 || FEXWasmValidateUserRange(Src, Size) != 0) {
+          if (WafexValidateUserRange(Dest, Size) != 0 || WafexValidateUserRange(Src, Size) != 0) {
             return EFAULT;
           }
           std::memcpy(Dest, Src, Size);
@@ -238,7 +238,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
         }
       }
 
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
       if (!NeedsGrowth || !FEXCore::CPU::TryGrowWasmUserCopyStack(Frame, FaultAddress, false)) {
         return EFAULT;
       }
@@ -258,7 +258,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
                                                          &UsesAddressSpace, false, true, &Target);
     if (GuestRangeError == 0) {
       if (!UsesAddressSpace) {
-        if (FEXWasmValidateUserRange(Dest, Size) != 0 || FEXWasmValidateUserRange(Src, Size) != 0) {
+        if (WafexValidateUserRange(Dest, Size) != 0 || WafexValidateUserRange(Src, Size) != 0) {
           return EFAULT;
         }
         std::memcpy(Dest, Src, Size);
@@ -266,7 +266,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
         return 0;
       }
       if (!Target.RequiresWriteTracking) {
-        if (FEXWasmValidateUserRange(HostBuffer, Size) != 0) {
+        if (WafexValidateUserRange(HostBuffer, Size) != 0) {
           return EFAULT;
         }
         if (Target.SingleSpan) {
@@ -308,7 +308,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
       const int GuestRangeError = ValidateGuestRangeLocked(Frame, GuestAddress, Size, RequiredProtection, Guard,
                                                            &UsesAddressSpace, !IsWrite, IsWrite);
       if (GuestRangeError != 0) {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
         if (UsesAddressSpace && Frame != nullptr && Frame->WasmAddressSpace != nullptr) {
           const auto Check = Frame->WasmAddressSpace->CheckLocked(GuestAddress, static_cast<uint64_t>(Size), RequiredProtection, Guard);
           if (Check.Kind == FEXCore::CPU::WasmGuestAddressSpace::CheckKind::Unmapped) {
@@ -324,7 +324,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
         return EFAULT;
 #endif
       } else if (UsesAddressSpace) {
-        if (FEXWasmValidateUserRange(HostBuffer, Size) != 0) {
+        if (WafexValidateUserRange(HostBuffer, Size) != 0) {
           return EFAULT;
         }
 
@@ -377,7 +377,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
       } else {
         // Without an enabled guest map, user pointers retain the legacy identity
         // mapping and both ranges must lie in Wasm linear memory.
-        if (FEXWasmValidateUserRange(Dest, Size) != 0 || FEXWasmValidateUserRange(Src, Size) != 0) {
+        if (WafexValidateUserRange(Dest, Size) != 0 || WafexValidateUserRange(Src, Size) != 0) {
           return EFAULT;
         }
         std::memcpy(Dest, Src, Size);
@@ -390,11 +390,11 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
 #if defined(ARCHITECTURE_wasm64)
       if (SmcRangeCount != 0) {
         if (SmcOverflowed) {
-          FEXCore::CPU::FEXWasmInvalidateCodeRange(Frame, GuestAddress & ~FEXCore::CPU::WasmMemoryPageMask,
+          FEXCore::CPU::WafexInvalidateCodeRange(Frame, GuestAddress & ~FEXCore::CPU::WasmMemoryPageMask,
                                                    static_cast<uint64_t>(Size) + FEXCore::CPU::WasmMemoryPageSize);
         } else {
           for (size_t i = 0; i < SmcRangeCount; ++i) {
-            FEXCore::CPU::FEXWasmInvalidateCodeRange(Frame, SmcRanges[i].Base, SmcRanges[i].Length);
+            FEXCore::CPU::WafexInvalidateCodeRange(Frame, SmcRanges[i].Base, SmcRanges[i].Length);
           }
         }
       }
@@ -402,7 +402,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
       return 0;
     }
 
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
     if (!NeedsGrowth || !FEXCore::CPU::TryGrowWasmUserCopyStack(Frame, FaultAddress, IsWrite)) {
       return EFAULT;
     }
@@ -434,7 +434,7 @@ int ValidateWasmCopyToGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t A
 } // namespace FEXCore::CPU
 
 extern "C" FEX_DEFAULT_VISIBILITY int
-FEXWasmValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size, uint32_t RequiredProtection) {
+WafexValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size, uint32_t RequiredProtection) {
   if (Size == 0) {
     return 0;
   }
@@ -444,13 +444,13 @@ FEXWasmValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address,
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY int
-FEXWasmPrepareGuestRangeForIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size,
+WafexPrepareGuestRangeForIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size,
                               uint32_t RequiredProtection) noexcept {
   if (Size == 0) {
     return 0;
   }
 
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   for (;;) {
     bool NeedsGrowth = false;
     uint64_t FaultAddress {};
@@ -485,17 +485,17 @@ FEXWasmPrepareGuestRangeForIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t Addr
 #endif
 }
 
-extern "C" int FEXWasmValidateUserRange(const void* Pointer, std::size_t Size) {
+extern "C" int WafexValidateUserRange(const void* Pointer, std::size_t Size) {
   if (Size == 0) {
     return 0;
   }
   return IsInLinearMemory(Pointer, Size, __builtin_wasm_memory_size(0)) ? 0 : EFAULT;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" FEX_DEFAULT_VISIBILITY int Wasm64CopyFromUser(void* Dest, const void* Src, std::size_t Size) {
   return CopyUserMemory(Dest, Src, Size, GuestBufferDirection::FromGuest);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCopyToUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" FEX_DEFAULT_VISIBILITY int Wasm64CopyToUser(void* Dest, const void* Src, std::size_t Size) {
   return CopyUserMemory(Dest, Src, Size, GuestBufferDirection::ToGuest);
 }

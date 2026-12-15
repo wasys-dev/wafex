@@ -78,12 +78,12 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 std::uint64_t RunHostMqNotify(std::int32_t FD, const X86KernelSigevent64* HostEvent) noexcept {
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_mq_notify, FD, HostAddress(HostEvent));
+  const long Result = Wafex::HostSyscall(SYS_mq_notify, FD, HostAddress(HostEvent));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -93,7 +93,7 @@ std::uint64_t RunHostMqNotify(std::int32_t FD, const X86KernelSigevent64* HostEv
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestMqNotify64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestEvent) {
+WafexGuestMqNotify64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestEvent) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -134,7 +134,7 @@ FEXWasmGuestMqNotify64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestMqNotify32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestEventAddress) {
+WafexGuestMqNotify32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestEventAddress) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }

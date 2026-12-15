@@ -14,7 +14,7 @@ constexpr uint8_t Characters[] {0x41, 0x00, 0xff, 0x80, 0x0a};
 constexpr char SuccessToken[] = "LIBZ_GZIP_CHAR_OK\n";
 
 bool PositionIs(gzFile File, z_off64_t Position) {
-#if defined(FEXWASM_GZIP_GUEST_TEST)
+#if defined(WAFEX_GZIP_GUEST_TEST)
   return File && File->have == 0 && File->next == nullptr && File->pos == Position;
 #else
   return File && File->pos == Position;

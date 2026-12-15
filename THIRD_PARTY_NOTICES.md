@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This repository (`fex-wasm-jit`) includes adaptations of ideas and utilities from the following open-source projects under the MIT License:
+This repository (`wafex`) includes adaptations of ideas and utilities from the following open-source projects under the MIT License:
 
 ---
 

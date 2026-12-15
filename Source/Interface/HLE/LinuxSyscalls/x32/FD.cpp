@@ -92,7 +92,7 @@ constexpr int OP_SETLKW64_32 = 14;
 auto fcntlHandler = [](FEXCore::Core::CpuStateFrame* Frame, int fd, int cmd, uint64_t arg) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
   switch (cmd) {
-  case F_SETFL: return FEXWasmGuestFcntl(Frame, fd, cmd, arg);
+  case F_SETFL: return WafexGuestFcntl(Frame, fd, cmd, arg);
   case F_GETLK:
   case F_SETLK:
   case F_SETLKW:
@@ -107,7 +107,7 @@ auto fcntlHandler = [](FEXCore::Core::CpuStateFrame* Frame, int fd, int cmd, uin
   case F_GET_RW_HINT:
   case F_SET_RW_HINT:
   case F_GET_FILE_RW_HINT:
-  case F_SET_FILE_RW_HINT: return FEXWasmGuestFcntlPointer(Frame, fd, cmd, arg, FEXWasmGuestFcntlABI::X86_32_Fcntl64);
+  case F_SET_FILE_RW_HINT: return WafexGuestFcntlPointer(Frame, fd, cmd, arg, WafexGuestFcntlABI::X86_32_Fcntl64);
   default: break;
   }
 #endif
@@ -216,7 +216,7 @@ auto fcntl32Handler = [](FEXCore::Core::CpuStateFrame* Frame, int fd, int cmd, u
   case F_GET_RW_HINT:
   case F_SET_RW_HINT:
   case F_GET_FILE_RW_HINT:
-  case F_SET_FILE_RW_HINT: return FEXWasmGuestFcntlPointer(Frame, fd, cmd, arg, FEXWasmGuestFcntlABI::X86_32);
+  case F_SET_FILE_RW_HINT: return WafexGuestFcntlPointer(Frame, fd, cmd, arg, WafexGuestFcntlABI::X86_32);
   default: break;
   }
 #endif
@@ -302,7 +302,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, struct pollfd* fds, nfds_t nfds, timespec32* timeout_ts,
                                const uint64_t* sigmask, size_t sigsetsize) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestPpoll32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(fds)), nfds,
+                              return WafexGuestPpoll32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(fds)), nfds,
                                                          static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(timeout_ts)),
                                                          static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(sigmask)),
                                                          static_cast<std::uint32_t>(sigsetsize));
@@ -339,7 +339,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     _llseek, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t fd, uint32_t offset_high, uint32_t offset_low, loff_t* result, uint32_t whence) -> uint64_t {
 #if ARCHITECTURE_wasm64
-      return FEXWasmGuestLLseek32(Frame, fd, offset_high, offset_low, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(result)), whence);
+      return WafexGuestLLseek32(Frame, fd, offset_high, offset_low, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(result)), whence);
 #else
       uint64_t Offset = (uint64_t(offset_high) << 32) | offset_low;
       uint64_t Result = lseek(fd, Offset, whence);
@@ -355,12 +355,12 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL_X32(readv, [](FEXCore::Core::CpuStateFrame* Frame, int fd, const struct iovec32* iov, int iovcnt) -> uint64_t {
-    return FEXWasmGuestReadv(Frame, static_cast<uint32_t>(fd), static_cast<uint32_t>(reinterpret_cast<uintptr_t>(iov)),
+    return WafexGuestReadv(Frame, static_cast<uint32_t>(fd), static_cast<uint32_t>(reinterpret_cast<uintptr_t>(iov)),
                              static_cast<uint32_t>(iovcnt), 32);
   });
 
   REGISTER_SYSCALL_IMPL_X32(writev, [](FEXCore::Core::CpuStateFrame* Frame, int fd, const struct iovec32* iov, int iovcnt) -> uint64_t {
-    return FEXWasmGuestWritev(Frame, static_cast<uint32_t>(fd), static_cast<uint32_t>(reinterpret_cast<uintptr_t>(iov)),
+    return WafexGuestWritev(Frame, static_cast<uint32_t>(fd), static_cast<uint32_t>(reinterpret_cast<uintptr_t>(iov)),
                               static_cast<uint32_t>(iovcnt), 32);
   });
 #else
@@ -381,7 +381,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(chown32, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, uid_t owner, gid_t group) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestFchownat64(Frame, AT_FDCWD, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pathname)),
+    return WafexGuestFchownat64(Frame, AT_FDCWD, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pathname)),
                                   static_cast<uint32_t>(owner), static_cast<uint32_t>(group), 0);
 #else
     uint64_t Result = ::chown(pathname, owner, group);
@@ -391,7 +391,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(lchown32, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, uid_t owner, gid_t group) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestFchownat64(Frame, AT_FDCWD, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pathname)),
+    return WafexGuestFchownat64(Frame, AT_FDCWD, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pathname)),
                                   static_cast<uint32_t>(owner), static_cast<uint32_t>(group), AT_SYMLINK_NOFOLLOW);
 #else
     uint64_t Result = ::lchown(pathname, owner, group);
@@ -401,7 +401,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(oldstat, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, oldstat32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestOldStat(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(pathname)),
+    return WafexGuestOldStat(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(pathname)),
                                static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct stat host_stat;
@@ -423,7 +423,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(oldfstat, [](FEXCore::Core::CpuStateFrame* Frame, int fd, oldstat32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestOldFstat(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
+    return WafexGuestOldFstat(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct stat host_stat;
     uint64_t Result = ::fstat(fd, &host_stat);
@@ -444,7 +444,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(oldlstat, [](FEXCore::Core::CpuStateFrame* Frame, const char* path, oldstat32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestOldLstat(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(path)),
+    return WafexGuestOldLstat(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(path)),
                                 static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct stat host_stat;
@@ -466,7 +466,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(stat, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, stat32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestStat32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(pathname)),
+    return WafexGuestStat32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(pathname)),
                               static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct stat host_stat;
@@ -481,7 +481,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(fstat, [](FEXCore::Core::CpuStateFrame* Frame, int fd, stat32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestFstat32(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
+    return WafexGuestFstat32(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct stat host_stat;
     uint64_t Result = ::fstat(fd, &host_stat);
@@ -495,7 +495,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(lstat, [](FEXCore::Core::CpuStateFrame* Frame, const char* path, stat32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestLstat32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(path)),
+    return WafexGuestLstat32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(path)),
                                static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct stat host_stat;
@@ -510,7 +510,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(stat64, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, stat64_32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestStat64(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(pathname)),
+    return WafexGuestStat64(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(pathname)),
                               static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct stat host_stat;
@@ -525,7 +525,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(lstat64, [](FEXCore::Core::CpuStateFrame* Frame, const char* path, stat64_32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestLstat64(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(path)),
+    return WafexGuestLstat64(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(path)),
                                static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct stat host_stat;
@@ -541,7 +541,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(fstat64, [](FEXCore::Core::CpuStateFrame* Frame, int fd, stat64_32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestFstat64(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
+    return WafexGuestFstat64(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct stat64 host_stat;
     uint64_t Result = ::fstat64(fd, &host_stat);
@@ -555,7 +555,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(statfs, [](FEXCore::Core::CpuStateFrame* Frame, const char* path, statfs32_32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestStatFS32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(path)),
+    return WafexGuestStatFS32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(path)),
                                 static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct statfs host_stat;
@@ -570,7 +570,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(fstatfs, [](FEXCore::Core::CpuStateFrame* Frame, int fd, statfs32_32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestFstatFS32(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
+    return WafexGuestFstatFS32(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     struct statfs host_stat;
     uint64_t Result = ::fstatfs(fd, &host_stat);
@@ -584,7 +584,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(fstatfs64, [](FEXCore::Core::CpuStateFrame* Frame, int fd, size_t sz, struct statfs64_32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestFstatFS64_32(Frame, fd, static_cast<std::uint32_t>(sz), static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
+    return WafexGuestFstatFS64_32(Frame, fd, static_cast<std::uint32_t>(sz), static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     LOGMAN_THROW_A_FMT(sz == sizeof(struct statfs64_32), "This needs to match");
 
@@ -600,7 +600,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(statfs64, [](FEXCore::Core::CpuStateFrame* Frame, const char* path, size_t sz, struct statfs64_32* buf) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestStatFS64_32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(path)),
+    return WafexGuestStatFS64_32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(path)),
                                    static_cast<std::uint32_t>(sz), static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)));
 #else
     LOGMAN_THROW_A_FMT(sz == sizeof(struct statfs64_32), "This needs to match");
@@ -652,8 +652,8 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     preadv, [](FEXCore::Core::CpuStateFrame* Frame, int fd, const struct iovec32* iov, uint32_t iovcnt, uint32_t pos_low, uint32_t pos_high) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
       int64_t Position {};
-      FEXWasmGuestVectorOffsetFromRaw(pos_low, pos_high, 32, &Position);
-      return FEXWasmGuestPreadv(Frame, static_cast<uint64_t>(fd), reinterpret_cast<uintptr_t>(iov), iovcnt, Position, 32);
+      WafexGuestVectorOffsetFromRaw(pos_low, pos_high, 32, &Position);
+      return WafexGuestPreadv(Frame, static_cast<uint64_t>(fd), reinterpret_cast<uintptr_t>(iov), iovcnt, Position, 32);
 #else
       FaultSafeUserMemAccess::VerifyIsReadable(iov, sizeof(struct iovec32) * SanitizeIOCount(iovcnt));
       fextl::vector<iovec> Host_iovec(iov, iov + SanitizeIOCount(iovcnt));
@@ -667,8 +667,8 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     pwritev, [](FEXCore::Core::CpuStateFrame* Frame, int fd, const struct iovec32* iov, uint32_t iovcnt, uint32_t pos_low, uint32_t pos_high) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
       int64_t Position {};
-      FEXWasmGuestVectorOffsetFromRaw(pos_low, pos_high, 32, &Position);
-      return FEXWasmGuestPwritev(Frame, static_cast<uint64_t>(fd), reinterpret_cast<uintptr_t>(iov), iovcnt, Position, 32);
+      WafexGuestVectorOffsetFromRaw(pos_low, pos_high, 32, &Position);
+      return WafexGuestPwritev(Frame, static_cast<uint64_t>(fd), reinterpret_cast<uintptr_t>(iov), iovcnt, Position, 32);
 #else
       FaultSafeUserMemAccess::VerifyIsReadable(iov, sizeof(struct iovec32) * SanitizeIOCount(iovcnt));
       fextl::vector<iovec> Host_iovec(iov, iov + SanitizeIOCount(iovcnt));
@@ -682,7 +682,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, pid_t pid, const struct iovec32* local_iov, unsigned long liovcnt,
                                const struct iovec32* remote_iov, unsigned long riovcnt, unsigned long flags) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestProcessVMReadv32(
+                              return WafexGuestProcessVMReadv32(
                                 Frame, pid, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(local_iov)), static_cast<uint32_t>(liovcnt),
                                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(remote_iov)), static_cast<uint32_t>(riovcnt),
                                 static_cast<uint32_t>(flags));
@@ -703,7 +703,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, pid_t pid, const struct iovec32* local_iov, unsigned long liovcnt,
                                const struct iovec32* remote_iov, unsigned long riovcnt, unsigned long flags) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestProcessVMWritev32(
+                              return WafexGuestProcessVMWritev32(
                                 Frame, pid, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(local_iov)), static_cast<uint32_t>(liovcnt),
                                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(remote_iov)), static_cast<uint32_t>(riovcnt),
                                 static_cast<uint32_t>(flags));
@@ -725,11 +725,11 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                                uint32_t pos_high, int flags) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
                               int64_t Position {};
-                              const int OffsetError = FEXWasmGuestVectorOffsetFromRaw(pos_low, pos_high, 32, &Position);
+                              const int OffsetError = WafexGuestVectorOffsetFromRaw(pos_low, pos_high, 32, &Position);
                               if (OffsetError != 0) {
                                 return static_cast<uint64_t>(OffsetError);
                               }
-                              return FEXWasmGuestPreadv2(Frame, static_cast<uint32_t>(fd),
+                              return WafexGuestPreadv2(Frame, static_cast<uint32_t>(fd),
                                                          static_cast<uint32_t>(reinterpret_cast<uintptr_t>(iov)), iovcnt, Position,
                                                          static_cast<uint32_t>(flags), 32);
 #else
@@ -746,11 +746,11 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                                uint32_t pos_high, int flags) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
                               int64_t Position {};
-                              const int OffsetError = FEXWasmGuestVectorOffsetFromRaw(pos_low, pos_high, 32, &Position);
+                              const int OffsetError = WafexGuestVectorOffsetFromRaw(pos_low, pos_high, 32, &Position);
                               if (OffsetError != 0) {
                                 return static_cast<uint64_t>(OffsetError);
                               }
-                              return FEXWasmGuestPwritev2(Frame, static_cast<uint32_t>(fd),
+                              return WafexGuestPwritev2(Frame, static_cast<uint32_t>(fd),
                                                           static_cast<uint32_t>(reinterpret_cast<uintptr_t>(iov)), iovcnt, Position,
                                                           static_cast<uint32_t>(flags), 32);
 #else
@@ -764,7 +764,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(fstatat_64, [](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, stat64_32* buf, int flag) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestFstatat64(Frame, dirfd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(pathname)),
+    return WafexGuestFstatat64(Frame, dirfd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(pathname)),
                                  static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(buf)), flag);
 #else
     struct stat64 host_stat;
@@ -781,7 +781,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(getdents, [](FEXCore::Core::CpuStateFrame* Frame, int fd, void* dirp, uint32_t count) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestGetdents32(Frame, fd, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dirp)), count);
+    return WafexGuestGetdents32(Frame, fd, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dirp)), count);
 #else
     return GetDentsEmulation<true>(fd, reinterpret_cast<FEX::HLE::x32::linux_dirent_32*>(dirp), count);
 #endif
@@ -789,7 +789,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(getdents64, [](FEXCore::Core::CpuStateFrame* Frame, int fd, void* dirp, uint32_t count) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestGetdents64(Frame, fd, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dirp)), count);
+    return WafexGuestGetdents64(Frame, fd, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dirp)), count);
 #else
     uint64_t Result = ::syscall(SYSCALL_DEF(getdents64), static_cast<uint64_t>(fd), dirp, static_cast<uint64_t>(count));
     if (Result != -1) {
@@ -812,7 +812,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(select, [](FEXCore::Core::CpuStateFrame* Frame, compat_select_args* arg) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestSelectArgs32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(arg)));
+    return WafexGuestSelectArgs32(Frame, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(arg)));
 #else
     return selectHandler(Frame, arg->nfds, arg->readfds, arg->writefds, arg->exceptfds, arg->timeout);
 #endif
@@ -822,7 +822,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, int nfds, fd_set32* readfds, fd_set32* writefds, fd_set32* exceptfds,
                                struct timeval32* timeout) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestSelect32(Frame, nfds, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(readfds)),
+                              return WafexGuestSelect32(Frame, nfds, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(readfds)),
                                                           static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(writefds)),
                                                           static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(exceptfds)),
                                                           static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(timeout)));
@@ -835,7 +835,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, int nfds, fd_set32* readfds, fd_set32* writefds, fd_set32* exceptfds,
                                timespec32* timeout, compat_ptr<sigset_argpack32> sigmaskpack) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestPselect32(Frame, nfds, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(readfds)),
+                              return WafexGuestPselect32(Frame, nfds, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(readfds)),
                                                            static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(writefds)),
                                                            static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(exceptfds)),
                                                            static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(timeout)),
@@ -907,7 +907,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     fadvise64, [](FEXCore::Core::CpuStateFrame* Frame, int32_t fd, uint32_t offset_low, uint32_t offset_high, uint32_t len, int advice) -> uint64_t {
       uint64_t Offset = (uint64_t(offset_high) << 32) | offset_low;
 #if ARCHITECTURE_wasm64
-      const long Result = FEXWasm::HostSyscall(SYS_fadvise64, fd, std::bit_cast<int64_t>(Offset), len, advice);
+      const long Result = Wafex::HostSyscall(SYS_fadvise64, fd, std::bit_cast<int64_t>(Offset), len, advice);
 #else
       uint64_t Result = ::posix_fadvise64(fd, Offset, len, advice);
 #endif
@@ -920,7 +920,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                               uint64_t Offset = (uint64_t(offset_high) << 32) | offset_low;
                               uint64_t Len = (uint64_t(len_high) << 32) | len_low;
 #if ARCHITECTURE_wasm64
-                              const long Result = FEXWasm::HostSyscall(SYS_fadvise64, fd, std::bit_cast<int64_t>(Offset),
+                              const long Result = Wafex::HostSyscall(SYS_fadvise64, fd, std::bit_cast<int64_t>(Offset),
                                                                       std::bit_cast<int64_t>(Len), advice);
 #else
                               uint64_t Result = ::posix_fadvise64(fd, Offset, Len, advice);
@@ -932,7 +932,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, int fd, int flags, const FEX::HLE::x32::old_itimerspec32* new_value,
                                FEX::HLE::x32::old_itimerspec32* old_value) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestTimerfdSettime32(Frame, fd, flags,
+                              return WafexGuestTimerfdSettime32(Frame, fd, flags,
                                                                   static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(new_value)),
                                                                   static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(old_value)));
 #else
@@ -959,7 +959,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(timerfd_gettime, [](FEXCore::Core::CpuStateFrame* Frame, int fd, FEX::HLE::x32::old_itimerspec32* curr_value) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEXWasmGuestTimerfdGettime32(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(curr_value)));
+    return WafexGuestTimerfdGettime32(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(curr_value)));
 #else
     struct itimerspec Host {};
 
@@ -978,7 +978,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, int nfds, fd_set32* readfds, fd_set32* writefds, fd_set32* exceptfds,
                                struct timespec* timeout, compat_ptr<sigset_argpack32> sigmaskpack) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestPselect32Time64(Frame, nfds,
+                              return WafexGuestPselect32Time64(Frame, nfds,
                                                                  static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(readfds)),
                                                                  static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(writefds)),
                                                                  static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(exceptfds)),
@@ -1038,7 +1038,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                             });
 
 #if ARCHITECTURE_wasm64
-  REGISTER_SYSCALL_IMPL_X32(sendfile, FEXWasmGuestSendfile32);
+  REGISTER_SYSCALL_IMPL_X32(sendfile, WafexGuestSendfile32);
 #else
   REGISTER_SYSCALL_IMPL_X32(sendfile, [](FEXCore::Core::CpuStateFrame* Frame, int out_fd, int in_fd, compat_off_t* offset, size_t count) -> uint64_t {
     off_t Local {};
@@ -1059,7 +1059,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     pread_64, [](FEXCore::Core::CpuStateFrame* Frame, int fd, void* buf, uint32_t count, uint32_t offset_low, uint32_t offset_high) -> uint64_t {
       uint64_t Offset = (uint64_t(offset_high) << 32) | offset_low;
 #if ARCHITECTURE_wasm64
-      return FEXWasmGuestPread(Frame, static_cast<uint64_t>(static_cast<int64_t>(fd)),
+      return WafexGuestPread(Frame, static_cast<uint64_t>(static_cast<int64_t>(fd)),
                                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)), count, std::bit_cast<int64_t>(Offset));
 #else
       uint64_t Result = ::pread64(fd, buf, count, Offset);
@@ -1071,7 +1071,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     pwrite_64, [](FEXCore::Core::CpuStateFrame* Frame, int fd, void* buf, uint32_t count, uint32_t offset_low, uint32_t offset_high) -> uint64_t {
       uint64_t Offset = (uint64_t(offset_high) << 32) | offset_low;
 #if ARCHITECTURE_wasm64
-      return FEXWasmGuestPwrite(Frame, static_cast<uint64_t>(static_cast<int64_t>(fd)),
+      return WafexGuestPwrite(Frame, static_cast<uint64_t>(static_cast<int64_t>(fd)),
                                 static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)), count, std::bit_cast<int64_t>(Offset));
 #else
       uint64_t Result = ::pwrite64(fd, buf, count, Offset);
@@ -1094,7 +1094,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                               uint64_t Len = (uint64_t(len_high) << 32) | len_low;
 
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestSyncFileRange(Frame, fd, std::bit_cast<int64_t>(Offset), std::bit_cast<int64_t>(Len), flags);
+                              return WafexGuestSyncFileRange(Frame, fd, std::bit_cast<int64_t>(Offset), std::bit_cast<int64_t>(Len), flags);
 #else
                               uint64_t Result = ::syscall(SYSCALL_DEF(sync_file_range), fd, Offset, Len, flags);
                               SYSCALL_ERRNO();
@@ -1108,7 +1108,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                               uint64_t Len = (uint64_t(len_high) << 32) | len_low;
 
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestFallocate64(Frame, fd, mode, std::bit_cast<int64_t>(Offset), std::bit_cast<int64_t>(Len));
+                              return WafexGuestFallocate64(Frame, fd, mode, std::bit_cast<int64_t>(Offset), std::bit_cast<int64_t>(Len));
 #else
                               uint64_t Result = ::fallocate(fd, mode, Offset, Len);
                               SYSCALL_ERRNO();
@@ -1118,7 +1118,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     vmsplice, [](FEXCore::Core::CpuStateFrame* Frame, int fd, const struct iovec32* iov, unsigned long nr_segs, unsigned int flags) -> uint64_t {
 #if ARCHITECTURE_wasm64
-      return FEXWasmGuestVMSplice32(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(iov)),
+      return WafexGuestVMSplice32(Frame, fd, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(iov)),
                                     static_cast<std::uint32_t>(nr_segs), flags);
 #else
       FaultSafeUserMemAccess::VerifyIsReadable(iov, sizeof(struct iovec32) * SanitizeIOCount(nr_segs));
@@ -1130,7 +1130,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(ftruncate, [](FEXCore::Core::CpuStateFrame* Frame, int fd, compat_off_t length) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEX::HLE::FEXWasmFtruncate(Frame, FEX::HLE::_SyscallHandler, fd,
+    return FEX::HLE::WafexFtruncate(Frame, FEX::HLE::_SyscallHandler, fd,
                                       static_cast<int64_t>(std::bit_cast<int32_t>(length)));
 #else
     uint64_t Result = ::syscall(SYSCALL_DEF(ftruncate), fd, static_cast<int64_t>(length));

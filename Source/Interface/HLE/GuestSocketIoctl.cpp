@@ -37,7 +37,7 @@ bool GuestArgumentFitsHostInt(std::uint64_t GuestArgument) noexcept {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
+WafexGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
                           std::uint64_t GuestArgument) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -63,7 +63,7 @@ FEXWasmGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, 
       return ErrorResult(errno == 0 ? EIO : errno);
     }
     if (!GuestArgumentFitsHostInt(GuestArgument) ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Value, sizeof(Value)) != 0) {
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Value, sizeof(Value)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);
@@ -76,7 +76,7 @@ FEXWasmGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, 
     int Value {};
     const void* Argument = reinterpret_cast<const void*>(UINTPTR_MAX);
     if (GuestArgumentFitsHostInt(GuestArgument) &&
-        FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) == 0) {
+        Wasm64CopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) == 0) {
       Argument = &Value;
     }
     errno = 0;
@@ -91,7 +91,7 @@ FEXWasmGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, 
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestUnhandledIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
+WafexGuestUnhandledIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
                             std::uint64_t GuestArgument) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -109,7 +109,7 @@ FEXWasmGuestUnhandledIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),
+  const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),
                                            static_cast<long>(GuestArgument));
   if (Result == -1) {
     return ErrorResult(errno == 0 ? EIO : errno);

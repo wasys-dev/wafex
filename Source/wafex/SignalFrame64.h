@@ -30,6 +30,6 @@ struct WasmSignalFrame64Layout {
 #endif // WAFEX_SIGNAL_FRAME64_STRUCT_INCLUDED
 } // namespace FEX::HLE
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCommitSignalFrame64(
+extern "C" FEX_DEFAULT_VISIBILITY int WafexCommitSignalFrame64(
   FEXCore::Core::CpuStateFrame* Frame, const FEX::HLE::WasmSignalFrame64Layout* Layout, const void* UContext, std::size_t UContextSize,
   const void* SigInfo, std::size_t SigInfoSize, const void* FPState, std::size_t FPStateSize) noexcept;

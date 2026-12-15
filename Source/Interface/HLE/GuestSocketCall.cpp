@@ -90,7 +90,7 @@ std::uint64_t ReturnHostResult(int Result) noexcept {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSocketCall32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Call, std::uint32_t GuestArguments) {
+WafexGuestSocketCall32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Call, std::uint32_t GuestArguments) {
   if (Call == 0 || Call >= SocketCallArgumentCounts.size()) {
     return ErrorResult(EINVAL);
   }
@@ -103,7 +103,7 @@ FEXWasmGuestSocketCall32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Call
   std::array<std::uint32_t, 6> Arguments {};
   const std::size_t ArgumentBytes = ArgumentCount * sizeof(std::uint32_t);
   if (GuestArguments == 0 || ArgumentBytes > std::numeric_limits<std::uint32_t>::max() - GuestArguments ||
-      FEXWasmCopyFromUser(Arguments.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArguments)), ArgumentBytes) != 0) {
+      Wasm64CopyFromUser(Arguments.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArguments)), ArgumentBytes) != 0) {
     return ErrorResult(EFAULT);
   }
 
@@ -111,28 +111,28 @@ FEXWasmGuestSocketCall32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Call
   case OP_SOCKET:
     errno = 0;
     return ReturnHostResult(::socket(SignedArgument(Arguments, 0), SignedArgument(Arguments, 1), SignedArgument(Arguments, 2)));
-  case OP_BIND: return FEXWasmGuestBind(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2]);
-  case OP_CONNECT: return FEXWasmGuestConnect(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2]);
+  case OP_BIND: return WafexGuestBind(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2]);
+  case OP_CONNECT: return WafexGuestConnect(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2]);
   case OP_LISTEN:
     if (SignedArgument(Arguments, 0) < 0) {
       return ErrorResult(EBADF);
     }
     errno = 0;
     return ReturnHostResult(::listen(SignedArgument(Arguments, 0), SignedArgument(Arguments, 1)));
-  case OP_ACCEPT: return FEXWasmGuestAccept4(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], 0);
-  case OP_GETSOCKNAME: return FEXWasmGuestGetSockName(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2]);
-  case OP_GETPEERNAME: return FEXWasmGuestGetPeerName(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2]);
+  case OP_ACCEPT: return WafexGuestAccept4(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], 0);
+  case OP_GETSOCKNAME: return WafexGuestGetSockName(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2]);
+  case OP_GETPEERNAME: return WafexGuestGetPeerName(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2]);
   case OP_SOCKETPAIR:
-    return FEXWasmGuestSocketPair(Frame, SignedArgument(Arguments, 0), SignedArgument(Arguments, 1), SignedArgument(Arguments, 2), Arguments[3]);
+    return WafexGuestSocketPair(Frame, SignedArgument(Arguments, 0), SignedArgument(Arguments, 1), SignedArgument(Arguments, 2), Arguments[3]);
   case OP_SEND:
-    return FEXWasmGuestSendTo(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], SignedArgument(Arguments, 3), 0, 0);
+    return WafexGuestSendTo(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], SignedArgument(Arguments, 3), 0, 0);
   case OP_RECV:
-    return FEXWasmGuestRecvFrom(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], SignedArgument(Arguments, 3), 0, 0);
+    return WafexGuestRecvFrom(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], SignedArgument(Arguments, 3), 0, 0);
   case OP_SENDTO:
-    return FEXWasmGuestSendTo(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], SignedArgument(Arguments, 3), Arguments[4],
+    return WafexGuestSendTo(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], SignedArgument(Arguments, 3), Arguments[4],
                               Arguments[5]);
   case OP_RECVFROM:
-    return FEXWasmGuestRecvFrom(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], SignedArgument(Arguments, 3), Arguments[4],
+    return WafexGuestRecvFrom(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], SignedArgument(Arguments, 3), Arguments[4],
                                 Arguments[5]);
   case OP_SHUTDOWN:
     if (SignedArgument(Arguments, 0) < 0) {
@@ -141,13 +141,13 @@ FEXWasmGuestSocketCall32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Call
     errno = 0;
     return ReturnHostResult(::shutdown(SignedArgument(Arguments, 0), SignedArgument(Arguments, 1)));
   case OP_SETSOCKOPT:
-    return FEXWasmGuestSetSockOpt(Frame, SignedArgument(Arguments, 0), SignedArgument(Arguments, 1), SignedArgument(Arguments, 2),
+    return WafexGuestSetSockOpt(Frame, SignedArgument(Arguments, 0), SignedArgument(Arguments, 1), SignedArgument(Arguments, 2),
                                   Arguments[3], Arguments[4]);
   case OP_GETSOCKOPT:
-    return FEXWasmGuestGetSockOpt(Frame, SignedArgument(Arguments, 0), SignedArgument(Arguments, 1), SignedArgument(Arguments, 2),
+    return WafexGuestGetSockOpt(Frame, SignedArgument(Arguments, 0), SignedArgument(Arguments, 1), SignedArgument(Arguments, 2),
                                   Arguments[3], Arguments[4]);
   case OP_ACCEPT4:
-    return FEXWasmGuestAccept4(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], SignedArgument(Arguments, 3));
+    return WafexGuestAccept4(Frame, SignedArgument(Arguments, 0), Arguments[1], Arguments[2], SignedArgument(Arguments, 3));
   default:
     // The four message calls are dispatched directly to their existing
     // guest-layout adapters at the FEX socketcall entry point.

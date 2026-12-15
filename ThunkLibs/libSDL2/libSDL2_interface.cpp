@@ -114,15 +114,15 @@ template<>
 struct fex_gen_config<&::SDL_GL_SetSwapInterval> : fexgen::custom_host_impl {};
 
 template<>
-struct fex_gen_config<&::FEXWasmSDL2CopyError>
+struct fex_gen_config<&::WafexSDL2CopyError>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>
-struct fex_gen_config<&::FEXWasmSDL2GetWindowSize>
+struct fex_gen_config<&::WafexSDL2GetWindowSize>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>
-struct fex_gen_config<&::FEXWasmSDL2UploadWindowPixels>
+struct fex_gen_config<&::WafexSDL2UploadWindowPixels>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>
@@ -155,7 +155,7 @@ template<>
 struct fex_gen_config<&::SDL_Vulkan_GetDrawableSize> : fexgen::custom_host_impl {};
 
 template<>
-struct fex_gen_config<&::FEXWasmSDL2GetKeyboardState>
+struct fex_gen_config<&::WafexSDL2GetKeyboardState>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>
@@ -165,7 +165,7 @@ template<>
 struct fex_gen_config<&::SDL_SetHint> : fexgen::custom_host_impl {};
 
 template<>
-struct fex_gen_config<&::FEXWasmSDL2CopyHint>
+struct fex_gen_config<&::WafexSDL2CopyHint>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>

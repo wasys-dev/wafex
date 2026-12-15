@@ -3,19 +3,19 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -n ${FEX_WASM64_SOURCE_DIR:-} ]]; then
-  fex_source="$FEX_WASM64_SOURCE_DIR"
+if [[ -n ${WAFEX64_SOURCE_DIR:-} ]]; then
+  fex_source="$WAFEX64_SOURCE_DIR"
 elif [[ -d "$script_dir/../External/FEX" ]]; then
   fex_source="$(cd -- "$script_dir/../External/FEX" && pwd)"
 else
   fex_source="$(cd -- "$script_dir/../../FEX-wasm" && pwd)"
 fi
-sdk_root="${FEX_WASM64_SDK_ROOT:-}"
+sdk_root="${WAFEX64_SDK_ROOT:-}"
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 guest_rootfs="${X86_DEV_ROOTFS:-}"
 guest_pkg_config_dir="${FEX_GUEST_THUNK_PKG_CONFIG_DIR:-}"
-build_dir="${FEX_WASM64_HOST_THUNKS_BUILD_DIR:-/tmp/fex-host-thunks-wasm64-build}"
-component="${FEX_WASM64_HOST_THUNK_COMPONENT:-libfex_thunk_test}"
+build_dir="${WAFEX64_HOST_THUNKS_BUILD_DIR:-/tmp/fex-host-thunks-wasm64-build}"
+component="${WAFEX64_HOST_THUNK_COMPONENT:-libfex_thunk_test}"
 provider=""
 import_stub_tool=""
 data_imports=()
@@ -388,12 +388,12 @@ configure_host_build() {
   local -a cmake_args=(
     -S "$fex_source" -B "$build_dir" -G Ninja
     -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$fex_source/Data/CMake/toolchain_wasm64.cmake"
-    -DFEX_WASM64_SDK_ROOT:PATH="$sdk_root"
-    -DFEX_WASM_MAX_MEMORY_PAGES:STRING="$memory_pages"
+    -DWAFEX64_SDK_ROOT:PATH="$sdk_root"
+    -DWAFEX_MAX_MEMORY_PAGES:STRING="$memory_pages"
     -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen"
     -DFEX_THUNKGEN_HOST_FLAGS:STRING=-mabi=linux64
     -DFEX_HOST_THUNK_LIBRARIES:STRING="$component"
-    -DFEX_WASM_JIT_SOURCE_DIR:PATH="$script_dir/.."
+    -DWAFEX_JIT_SOURCE_DIR:PATH="$script_dir/.."
     -DX86_DEV_ROOTFS:PATH="$guest_rootfs"
     -DCMAKE_BUILD_TYPE:STRING=Release
     -DCMAKE_INSTALL_PREFIX:PATH="$build_dir/install"
@@ -401,23 +401,23 @@ configure_host_build() {
     -DBUILD_FEX_LINUX_TESTS:BOOL=ON
     -DBUILD_FEXCONFIG:BOOL=OFF
     -DBUILD_THUNKS:BOOL=ON
-    "-DFEX_WASM_SOFTWARE_MAPPINGS:BOOL=$software_mappings"
+    "-DWAFEX_SOFTWARE_MAPPINGS:BOOL=$software_mappings"
   )
 
   if [[ $provider_was_set == true ]]; then
-    cmake_args+=("-DFEX_WASM_HOST_THUNK_PROVIDER:FILEPATH=$provider")
+    cmake_args+=("-DWAFEX_HOST_THUNK_PROVIDER:FILEPATH=$provider")
     if ((${#data_imports[@]})); then
       printf -v data_imports_cache '%s;' "${data_imports[@]}"
       data_imports_cache="${data_imports_cache%;}"
     fi
-    cmake_args+=("-DFEX_WASM_HOST_THUNK_DATA_IMPORTS:STRING=$data_imports_cache")
-    cmake_args+=("-DFEX_WASM_IMPORT_STUB_TOOL:FILEPATH=$import_stub_tool")
+    cmake_args+=("-DWAFEX_HOST_THUNK_DATA_IMPORTS:STRING=$data_imports_cache")
+    cmake_args+=("-DWAFEX_IMPORT_STUB_TOOL:FILEPATH=$import_stub_tool")
   else
     # Clear cached provider state during the runtime-only phase.
     cmake_args+=(
-      "-DFEX_WASM_HOST_THUNK_PROVIDER:FILEPATH="
-      "-DFEX_WASM_HOST_THUNK_DATA_IMPORTS:STRING="
-      "-DFEX_WASM_IMPORT_STUB_TOOL:FILEPATH="
+      "-DWAFEX_HOST_THUNK_PROVIDER:FILEPATH="
+      "-DWAFEX_HOST_THUNK_DATA_IMPORTS:STRING="
+      "-DWAFEX_IMPORT_STUB_TOOL:FILEPATH="
     )
   fi
 
@@ -490,9 +490,9 @@ fi
 printf 'Phase: configure normal FEX HostLibs target\n'
 configure_host_build
 
-configured_provider="$(sed -n 's/^FEX_WASM_HOST_THUNK_PROVIDER:FILEPATH=//p' "$build_dir/CMakeCache.txt" | tail -n 1)"
-configured_data_imports="$(sed -n 's/^FEX_WASM_HOST_THUNK_DATA_IMPORTS:STRING=//p' "$build_dir/CMakeCache.txt" | tail -n 1)"
-configured_import_stub_tool="$(sed -n 's/^FEX_WASM_IMPORT_STUB_TOOL:FILEPATH=//p' "$build_dir/CMakeCache.txt" | tail -n 1)"
+configured_provider="$(sed -n 's/^WAFEX_HOST_THUNK_PROVIDER:FILEPATH=//p' "$build_dir/CMakeCache.txt" | tail -n 1)"
+configured_data_imports="$(sed -n 's/^WAFEX_HOST_THUNK_DATA_IMPORTS:STRING=//p' "$build_dir/CMakeCache.txt" | tail -n 1)"
+configured_import_stub_tool="$(sed -n 's/^WAFEX_IMPORT_STUB_TOOL:FILEPATH=//p' "$build_dir/CMakeCache.txt" | tail -n 1)"
 if [[ -n $configured_provider ]]; then
   printf 'Configured provider: %s\n' "$configured_provider"
   printf 'Configured provider sha256: '

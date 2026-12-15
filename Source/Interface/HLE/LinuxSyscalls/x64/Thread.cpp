@@ -284,7 +284,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X64(sigaltstack, [](FEXCore::Core::CpuStateFrame* Frame, const stack_t* ss, stack_t* old_ss) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestSigaltstack(Frame, reinterpret_cast<uintptr_t>(ss), reinterpret_cast<uintptr_t>(old_ss), 64);
+    return WafexGuestSigaltstack(Frame, reinterpret_cast<uintptr_t>(ss), reinterpret_cast<uintptr_t>(old_ss), 64);
 #else
     FaultSafeUserMemAccess::VerifyIsReadableOrNull(ss, sizeof(*ss));
     FaultSafeUserMemAccess::VerifyIsWritableOrNull(old_ss, sizeof(*old_ss));
@@ -297,7 +297,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
   // currently does not propagate argv[0] correctly
   REGISTER_SYSCALL_IMPL_X64(execve, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, char* const argv[], char* const envp[]) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestExecve64(Frame, reinterpret_cast<uint64_t>(pathname), reinterpret_cast<uint64_t>(argv),
+    return WafexGuestExecve64(Frame, reinterpret_cast<uint64_t>(pathname), reinterpret_cast<uint64_t>(argv),
                               reinterpret_cast<uint64_t>(envp), AT_FDCWD, 0);
 #else
     fextl::vector<const char*> Args;
@@ -331,7 +331,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X64(execveat, ([](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, char* const argv[],
                                           char* const envp[], int flags) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-                              return FEXWasmGuestExecve64(Frame, reinterpret_cast<uint64_t>(pathname), reinterpret_cast<uint64_t>(argv),
+                              return WafexGuestExecve64(Frame, reinterpret_cast<uint64_t>(pathname), reinterpret_cast<uint64_t>(argv),
                                                         reinterpret_cast<uint64_t>(envp), dirfd, flags);
 #else
                               fextl::vector<const char*> Args;

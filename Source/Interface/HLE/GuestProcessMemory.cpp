@@ -94,7 +94,7 @@ int ReadGuestIovecs(uint64_t GuestIov, uint64_t Count, GuestIOVectorEntry* Entri
   if (Count <= FastIovCount) {
     std::array<GuestIOVectorEntry, FastIovCount> Batch64;
     if (IovWordSize == sizeof(uint64_t)) {
-      if (FEXWasmCopyFromUser(Batch64.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestIov)),
+      if (Wasm64CopyFromUser(Batch64.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestIov)),
                               static_cast<size_t>(DescriptorBytes)) == 0) {
         for (uint64_t Index = 0; Index < Count; ++Index) {
           if (std::bit_cast<int64_t>(Batch64[Index].Length) < 0) {
@@ -110,7 +110,7 @@ int ReadGuestIovecs(uint64_t GuestIov, uint64_t Count, GuestIOVectorEntry* Entri
         uint32_t Length;
       };
       std::array<GuestIOVec32, FastIovCount> Batch32;
-      if (FEXWasmCopyFromUser(Batch32.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestIov)),
+      if (Wasm64CopyFromUser(Batch32.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestIov)),
                               static_cast<size_t>(DescriptorBytes)) == 0) {
         for (uint64_t Index = 0; Index < Count; ++Index) {
           if (std::bit_cast<int32_t>(Batch32[Index].Length) < 0) {
@@ -128,7 +128,7 @@ int ReadGuestIovecs(uint64_t GuestIov, uint64_t Count, GuestIOVectorEntry* Entri
     uint64_t RawLength {};
     const auto* GuestLength = reinterpret_cast<const void*>(static_cast<uintptr_t>(Descriptor + IovWordSize));
     if (IovWordSize == sizeof(uint64_t)) {
-      if (FEXWasmCopyFromUser(&RawLength, GuestLength, sizeof(uint64_t)) != 0) {
+      if (Wasm64CopyFromUser(&RawLength, GuestLength, sizeof(uint64_t)) != 0) {
         return EFAULT;
       }
       if (std::bit_cast<int64_t>(RawLength) < 0) {
@@ -136,7 +136,7 @@ int ReadGuestIovecs(uint64_t GuestIov, uint64_t Count, GuestIOVectorEntry* Entri
       }
     } else {
       uint32_t RawLength32 {};
-      if (FEXWasmCopyFromUser(&RawLength32, GuestLength, sizeof(RawLength32)) != 0) {
+      if (Wasm64CopyFromUser(&RawLength32, GuestLength, sizeof(RawLength32)) != 0) {
         return EFAULT;
       }
       if (std::bit_cast<int32_t>(RawLength32) < 0) {
@@ -148,12 +148,12 @@ int ReadGuestIovecs(uint64_t GuestIov, uint64_t Count, GuestIOVectorEntry* Entri
     uint64_t Base {};
     const auto* GuestBase = reinterpret_cast<const void*>(static_cast<uintptr_t>(Descriptor));
     if (IovWordSize == sizeof(uint64_t)) {
-      if (FEXWasmCopyFromUser(&Base, GuestBase, sizeof(uint64_t)) != 0) {
+      if (Wasm64CopyFromUser(&Base, GuestBase, sizeof(uint64_t)) != 0) {
         return EFAULT;
       }
     } else {
       uint32_t Base32 {};
-      if (FEXWasmCopyFromUser(&Base32, GuestBase, sizeof(Base32)) != 0) {
+      if (Wasm64CopyFromUser(&Base32, GuestBase, sizeof(Base32)) != 0) {
         return EFAULT;
       }
       Base = Base32;
@@ -326,11 +326,11 @@ uint64_t GuestProcessVM(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64
 
       const uint64_t SourceAddress = IsWrite ? LocalAddress : RemoteAddress;
       const uint64_t DestinationAddress = IsWrite ? RemoteAddress : LocalAddress;
-      if (FEXWasmCopyFromUser(BounceBuffer.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(SourceAddress)),
+      if (Wasm64CopyFromUser(BounceBuffer.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(SourceAddress)),
                               static_cast<std::size_t>(Chunk)) != 0) {
         return FaultOrPrefix(Transferred);
       }
-      if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(DestinationAddress)), BounceBuffer.data(),
+      if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(DestinationAddress)), BounceBuffer.data(),
                             static_cast<std::size_t>(Chunk)) != 0) {
         return FaultOrPrefix(Transferred);
       }
@@ -346,25 +346,25 @@ uint64_t GuestProcessVM(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestProcessVMReadv(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t LocalIov,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestProcessVMReadv(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t LocalIov,
                                                                       uint64_t LocalIovCount, uint64_t RemoteIov, uint64_t RemoteIovCount,
                                                                       uint64_t Flags) {
   return GuestProcessVM(Frame, PID, LocalIov, LocalIovCount, RemoteIov, RemoteIovCount, Flags, false, sizeof(uint64_t), 64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestProcessVMWritev(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t LocalIov,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestProcessVMWritev(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t LocalIov,
                                                                        uint64_t LocalIovCount, uint64_t RemoteIov, uint64_t RemoteIovCount,
                                                                        uint64_t Flags) {
   return GuestProcessVM(Frame, PID, LocalIov, LocalIovCount, RemoteIov, RemoteIovCount, Flags, true, sizeof(uint64_t), 64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestProcessVMReadv32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t LocalIov,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestProcessVMReadv32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t LocalIov,
                                                                         uint32_t LocalIovCount, uint64_t RemoteIov, uint32_t RemoteIovCount,
                                                                         uint32_t Flags) {
   return GuestProcessVM(Frame, PID, LocalIov, LocalIovCount, RemoteIov, RemoteIovCount, Flags, false, sizeof(uint32_t), 32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestProcessVMWritev32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestProcessVMWritev32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID,
                                                                          uint64_t LocalIov, uint32_t LocalIovCount, uint64_t RemoteIov,
                                                                          uint32_t RemoteIovCount, uint32_t Flags) {
   return GuestProcessVM(Frame, PID, LocalIov, LocalIovCount, RemoteIov, RemoteIovCount, Flags, true, sizeof(uint32_t), 32);

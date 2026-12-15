@@ -14,12 +14,12 @@
 #include <utility>
 #include <zlib.h>
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 
 #if defined(__GNUC__) || defined(__clang__)
-#define FEXWASM_LIBZ_REGISTRY_HIDDEN __attribute__((visibility("hidden")))
+#define WAFEX_LIBZ_REGISTRY_HIDDEN __attribute__((visibility("hidden")))
 #else
-#define FEXWASM_LIBZ_REGISTRY_HIDDEN
+#define WAFEX_LIBZ_REGISTRY_HIDDEN
 #endif
 
 enum class StreamFamily : uint8_t {
@@ -35,7 +35,7 @@ struct InflateHeaderState {
   uint32_t StringOffset {};
 };
 
-struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
+struct WAFEX_LIBZ_REGISTRY_HIDDEN StreamSession {
   explicit StreamSession(uint64_t Address, StreamFamily Kind) noexcept
     : GuestAddress {Address}
     , Family {Kind} {}
@@ -86,11 +86,11 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
   bool ResetAdler {};
 };
 
-FEXWASM_LIBZ_REGISTRY_HIDDEN void CopyInflateHeader(StreamSession& Destination,
+WAFEX_LIBZ_REGISTRY_HIDDEN void CopyInflateHeader(StreamSession& Destination,
                                                   const StreamSession& Source) noexcept;
-FEXWASM_LIBZ_REGISTRY_HIDDEN uint32_t CaptureInflateStreamMessage(StreamSession& Session) noexcept;
+WAFEX_LIBZ_REGISTRY_HIDDEN uint32_t CaptureInflateStreamMessage(StreamSession& Session) noexcept;
 
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool ConfigureGuestStreamAllocator(
+WAFEX_LIBZ_REGISTRY_HIDDEN inline bool ConfigureGuestStreamAllocator(
   StreamSession& Session, uint64_t ActualAllocate, uint64_t ActualFree,
   uint64_t DefaultAllocate, uint64_t DefaultFree, uint64_t Opaque,
   uint64_t AllocateUnpacker, uint64_t FreeUnpacker) noexcept {
@@ -118,11 +118,11 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool ConfigureGuestStreamAllocator(
 #endif
 }
 
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline std::mutex RegistryMutex;
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline StreamSession* RegistryHead {};
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline uint64_t NextToken {1};
+WAFEX_LIBZ_REGISTRY_HIDDEN inline std::mutex RegistryMutex;
+WAFEX_LIBZ_REGISTRY_HIDDEN inline StreamSession* RegistryHead {};
+WAFEX_LIBZ_REGISTRY_HIDDEN inline uint64_t NextToken {1};
 
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline void ReleaseSession(StreamSession* Session) noexcept {
+WAFEX_LIBZ_REGISTRY_HIDDEN inline void ReleaseSession(StreamSession* Session) noexcept {
   if (Session == nullptr) {
     return;
   }
@@ -132,7 +132,7 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline void ReleaseSession(StreamSession* Session) 
   }
 }
 
-class FEXWASM_LIBZ_REGISTRY_HIDDEN SessionReference final {
+class WAFEX_LIBZ_REGISTRY_HIDDEN SessionReference final {
 public:
   SessionReference() noexcept = default;
   explicit SessionReference(StreamSession* Value) noexcept
@@ -157,7 +157,7 @@ private:
   StreamSession* Value {};
 };
 
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline StreamSession* AllocateSession(
+WAFEX_LIBZ_REGISTRY_HIDDEN inline StreamSession* AllocateSession(
   uint64_t GuestAddress, StreamFamily Family) noexcept {
   void* Memory = std::malloc(sizeof(StreamSession));
   if (!Memory) {
@@ -166,7 +166,7 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline StreamSession* AllocateSession(
   return new (Memory) StreamSession {GuestAddress, Family};
 }
 
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline SessionReference AcquireSession(
+WAFEX_LIBZ_REGISTRY_HIDDEN inline SessionReference AcquireSession(
   uint64_t GuestAddress, uint64_t Token, StreamFamily Family) noexcept {
   if (GuestAddress == 0 || Token == 0) {
     return {};
@@ -187,7 +187,7 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline SessionReference AcquireSession(
   return {};
 }
 
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool InsertInitializingSession(StreamSession* Session) noexcept {
+WAFEX_LIBZ_REGISTRY_HIDDEN inline bool InsertInitializingSession(StreamSession* Session) noexcept {
   if (Session == nullptr || Session->GuestAddress == 0) {
     return false;
   }
@@ -205,7 +205,7 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool InsertInitializingSession(StreamSession
   return true;
 }
 
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline void UnregisterSession(StreamSession* Session) noexcept {
+WAFEX_LIBZ_REGISTRY_HIDDEN inline void UnregisterSession(StreamSession* Session) noexcept {
   if (Session == nullptr) {
     return;
   }
@@ -230,7 +230,7 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline void UnregisterSession(StreamSession* Sessio
   }
 }
 
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool AssignSessionToken(StreamSession* Session) noexcept {
+WAFEX_LIBZ_REGISTRY_HIDDEN inline bool AssignSessionToken(StreamSession* Session) noexcept {
   if (Session == nullptr) {
     return false;
   }
@@ -243,7 +243,7 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool AssignSessionToken(StreamSession* Sessi
   return true;
 }
 
-FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool ActivateSession(StreamSession* Session) noexcept {
+WAFEX_LIBZ_REGISTRY_HIDDEN inline bool ActivateSession(StreamSession* Session) noexcept {
   if (Session == nullptr) {
     return false;
   }
@@ -256,5 +256,5 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool ActivateSession(StreamSession* Session)
   return true;
 }
 
-#undef FEXWASM_LIBZ_REGISTRY_HIDDEN
-} // namespace FEXWasm::LibZInternal
+#undef WAFEX_LIBZ_REGISTRY_HIDDEN
+} // namespace Wafex::LibZInternal

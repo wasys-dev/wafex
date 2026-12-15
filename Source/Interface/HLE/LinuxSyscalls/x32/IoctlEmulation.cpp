@@ -70,25 +70,25 @@ namespace BasicHandler {
     case SIOCSIFDSTADDR:
     case SIOCSIFBRDADDR:
     case SIOCSIFNETMASK:
-      return static_cast<uint32_t>(FEXWasmGuestNetworkIoctl32(Frame, static_cast<int32_t>(fd), cmd, args));
+      return static_cast<uint32_t>(WafexGuestNetworkIoctl32(Frame, static_cast<int32_t>(fd), cmd, args));
     case SIOCETHTOOL:
-      return static_cast<uint32_t>(FEXWasmGuestNetworkIoctl32(Frame, static_cast<int32_t>(fd), cmd, args));
+      return static_cast<uint32_t>(WafexGuestNetworkIoctl32(Frame, static_cast<int32_t>(fd), cmd, args));
     case SIOCGSTAMP_OLD:
     case SIOCGSTAMPNS_OLD:
     case SIOCGSTAMP_NEW:
     case SIOCGSTAMPNS_NEW:
-      return static_cast<uint32_t>(FEXWasmGuestSocketTimestampIoctl32(Frame, static_cast<int32_t>(fd), cmd, args));
+      return static_cast<uint32_t>(WafexGuestSocketTimestampIoctl32(Frame, static_cast<int32_t>(fd), cmd, args));
     case SIOCGIFCONF:
-      return static_cast<uint32_t>(FEXWasmGuestInterfaceList32(Frame, fd, static_cast<uint64_t>(args)));
+      return static_cast<uint32_t>(WafexGuestInterfaceList32(Frame, fd, static_cast<uint64_t>(args)));
     case 0x8901: // FIOSETOWN
     case 0x8902: // SIOCSPGRP
     case 0x8903: // FIOGETOWN
     case 0x8904: // SIOCGPGRP
     case 0x8905: // SIOCATMARK
     case 0x894B: // SIOCOUTQNSD
-      return static_cast<uint32_t>(FEXWasmGuestSocketIoctl64(Frame, fd, cmd, static_cast<uint64_t>(args)));
+      return static_cast<uint32_t>(WafexGuestSocketIoctl64(Frame, fd, cmd, static_cast<uint64_t>(args)));
     default:
-      return static_cast<uint32_t>(FEXWasmGuestUnhandledIoctl(Frame, fd, cmd, static_cast<uint64_t>(args)));
+      return static_cast<uint32_t>(WafexGuestUnhandledIoctl(Frame, fd, cmd, static_cast<uint64_t>(args)));
     }
 #else
     uint64_t Result = ::ioctl(fd, cmd, args);
@@ -1067,7 +1067,7 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case FIONBIO:
   case FIOASYNC:
   case FIOCLEX:
-  case FIONCLEX: return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, args));
+  case FIONCLEX: return static_cast<uint32_t>(WafexGuestIoctl(Frame, fd, request, args));
   // Linux x86 i386 and x86-64 share the 44-byte termios2 UAPI encoding.
   case 0x5405:     // TCGETA
   case 0x5406:     // TCSETA
@@ -1077,18 +1077,18 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x402C542B: // TCSETS2
   case 0x402C542C: // TCSETSW2
   case 0x402C542D: // TCSETSF2
-    return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, static_cast<uint64_t>(args)));
+    return static_cast<uint32_t>(WafexGuestIoctl(Frame, fd, request, static_cast<uint64_t>(args)));
   case FIOQSIZE:
   case 0x5760: // IOC_WATCH_QUEUE_SET_SIZE.
   case 0x5761: // IOC_WATCH_QUEUE_SET_FILTER.
   case 0xc0046686: // FS_IOC_MEASURE_VERITY.
   case 0x8008b705: // NS_GET_MNTNS_ID.
-    return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, static_cast<uint64_t>(args)));
+    return static_cast<uint32_t>(WafexGuestIoctl(Frame, fd, request, static_cast<uint64_t>(args)));
   case 0x80045430: // TIOCGPTN
   case 0x40045431: // TIOCSPTLCK
   case 0x80045439: // TIOCGPTLCK
   case 0x00005441: // TIOCGPTPEER (i386 scalar open flags)
-    return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, args));
+    return static_cast<uint32_t>(WafexGuestIoctl(Frame, fd, request, args));
   case 0x5409:     // TCSBRK
   case 0x540A:     // TCXONC
   case 0x540B:     // TCFLSH
@@ -1100,18 +1100,18 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x80045432: // TIOCGDEV
   case 0x5419:     // TIOCGSOFTCAR
   case 0x541A:     // TIOCSSOFTCAR
-    return static_cast<uint32_t>(FEXWasmGuestTerminalControl64(Frame, fd, request, args));
+    return static_cast<uint32_t>(WafexGuestTerminalControl64(Frame, fd, request, args));
   case 0x5411:     // TIOCOUTQ (SIOCOUTQ)
-    return static_cast<uint32_t>(FEXWasmGuestSocketIoctl64(Frame, fd, request, static_cast<uint64_t>(args)));
+    return static_cast<uint32_t>(WafexGuestSocketIoctl64(Frame, fd, request, static_cast<uint64_t>(args)));
   // i386 uses fixed-width FIEMAP records and 32-bit scalar arguments. The
   // helpers translate the guest pointers and own their host-side buffers.
   case 0xC020660B: // FS_IOC_FIEMAP
     return static_cast<uint32_t>(
-      FEXWasmGuestFiemap64(Frame, static_cast<uint32_t>(fd), request, static_cast<uint64_t>(args)));
+      WafexGuestFiemap64(Frame, static_cast<uint32_t>(fd), request, static_cast<uint64_t>(args)));
   case 0x00000001: // FIBMAP
   case 0x00000002: // FIGETBSZ
     return static_cast<uint32_t>(
-      FEXWasmGuestFileBlockInfo64(Frame, static_cast<uint32_t>(fd), request, static_cast<uint64_t>(args)));
+      WafexGuestFileBlockInfo64(Frame, static_cast<uint32_t>(fd), request, static_cast<uint64_t>(args)));
   // i386 block ioctl requests use compat-sized result encodings. The helper
   // maps BLKGETSIZE64 to the host request and owns every output buffer.
   case 0x80041272: // BLKGETSIZE64 (i386 _IOR size 4)
@@ -1143,7 +1143,7 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x4C80:     // LOOP_CTL_ADD
   case 0x4C81:     // LOOP_CTL_REMOVE
   case 0x4C82:     // LOOP_CTL_GET_FREE
-    return static_cast<uint32_t>(FEXWasmGuestBlockIoctl32(Frame, static_cast<int32_t>(fd), request, args));
+    return static_cast<uint32_t>(WafexGuestBlockIoctl32(Frame, static_cast<int32_t>(fd), request, args));
   case 0x400454CAU: // TUNSETIFF
   case 0x400454CBU: // TUNSETPERSIST
   case 0x400454CCU: // TUNSETOWNER
@@ -1155,7 +1155,7 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x800454D7U: // TUNGETVNETHDRSZ
   case 0x400454D8U: // TUNSETVNETHDRSZ
   case 0x400454D9U: // TUNSETQUEUE
-    return static_cast<uint32_t>(FEXWasmGuestNetworkIoctl32(Frame, static_cast<int32_t>(fd), request, args));
+    return static_cast<uint32_t>(WafexGuestNetworkIoctl32(Frame, static_cast<int32_t>(fd), request, args));
   // i386 long-valued filesystem ioctls carry four-byte payloads. The helper
   // maps those command encodings to the host's eight-byte variants; fixed
   // sized filesystem payloads keep their existing owned-copy paths.
@@ -1167,7 +1167,7 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x401C5820: // FS_IOC_FSSETXATTR
   case 0x81009431: // FS_IOC_GETFSLABEL
   case 0x41009432: // FS_IOC_SETFSLABEL
-    return static_cast<uint32_t>(FEXWasmGuestFileFlags32(Frame, static_cast<uint32_t>(fd), request, args));
+    return static_cast<uint32_t>(WafexGuestFileFlags32(Frame, static_cast<uint32_t>(fd), request, args));
   default: break;
   }
 #endif

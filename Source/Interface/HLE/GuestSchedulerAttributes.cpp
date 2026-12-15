@@ -72,7 +72,7 @@ bool CopyFromGuest(uint64_t GuestAddress, void* Destination, size_t Size) noexce
       Size > std::numeric_limits<uintptr_t>::max() - GuestAddress) {
     return false;
   }
-  return FEXWasmCopyFromUser(Destination, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(Destination, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(uint64_t GuestAddress, const void* Source, size_t Size) noexcept {
@@ -83,7 +83,7 @@ bool CopyToGuest(uint64_t GuestAddress, const void* Source, size_t Size) noexcep
       Size > std::numeric_limits<uintptr_t>::max() - GuestAddress) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Source, Size) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Source, Size) == 0;
 }
 
 uint64_t CaptureSyscallError() noexcept {
@@ -159,7 +159,7 @@ bool CopyGuestAttr(uint64_t GuestAttr, uint32_t Size, GuestSchedAttr& Attr) noex
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedSetattr64(FEXCore::Core::CpuStateFrame* Frame, int32_t PID,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSchedSetattr64(FEXCore::Core::CpuStateFrame* Frame, int32_t PID,
                                                                          uint64_t GuestAttr, uint32_t Flags) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -208,7 +208,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedSetattr64(FEXCore::C
   Attr.Size = sizeof(Attr);
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(static_cast<long>(SYS_sched_setattr), static_cast<long>(PID),
+    Wafex::HostSyscall(static_cast<long>(SYS_sched_setattr), static_cast<long>(PID),
                          static_cast<long>(reinterpret_cast<uintptr_t>(&Attr)), static_cast<long>(Flags));
   if (Result == -1) {
     return CaptureSyscallError();
@@ -216,7 +216,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedSetattr64(FEXCore::C
   return static_cast<uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedGetattr64(FEXCore::Core::CpuStateFrame* Frame, int32_t PID,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSchedGetattr64(FEXCore::Core::CpuStateFrame* Frame, int32_t PID,
                                                                          uint64_t GuestAttr, uint32_t Size, uint32_t Flags) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -235,7 +235,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedGetattr64(FEXCore::C
   // size here could make copy_struct_to_user clear past this local object.
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(static_cast<long>(SYS_sched_getattr), static_cast<long>(PID),
+    Wafex::HostSyscall(static_cast<long>(SYS_sched_getattr), static_cast<long>(PID),
                          static_cast<long>(reinterpret_cast<uintptr_t>(&Attr)), static_cast<long>(sizeof(Attr)),
                          static_cast<long>(Flags));
   if (Result == -1) {

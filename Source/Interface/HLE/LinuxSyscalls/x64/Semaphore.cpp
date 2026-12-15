@@ -36,7 +36,7 @@ void RegisterSemaphore(FEX::HLE::SyscallHandler* Handler) {
     static_assert(sizeof(FEX::HLE::x64::semun) == sizeof(uint64_t));
     static_assert(std::endian::native == std::endian::little);
     const uint64_t RawArgument = std::bit_cast<uint64_t>(semun);
-    return FEXWasmGuestSemctl64(Frame, semid, semnum, cmd, RawArgument);
+    return WafexGuestSemctl64(Frame, semid, semnum, cmd, RawArgument);
 #else
     uint64_t Result {};
     const auto PointerToSyscallWord = [](const void* Pointer) -> long {

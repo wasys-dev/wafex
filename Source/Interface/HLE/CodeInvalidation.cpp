@@ -13,23 +13,23 @@
 static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm code invalidation ABI requires 64-bit pointers");
 
 namespace FEXCore::CPU {
-void FEXWasmNotifyTrackActiveThread() noexcept {
-  FEXWasmTrackActiveThread();
+void Wasm64NotifyTrackActiveThread() noexcept {
+  WafexTrackActiveThread();
 }
-void FEXWasmNotifyUntrackActiveThread() noexcept {
-  FEXWasmUntrackActiveThread();
+void Wasm64NotifyUntrackActiveThread() noexcept {
+  WafexUntrackActiveThread();
 }
-void FEXWasmNotifyBumpTailCacheEpoch() noexcept {
-  FEXWasmBumpTailCacheEpoch();
+void Wasm64NotifyBumpTailCacheEpoch() noexcept {
+  WafexBumpTailCacheEpoch();
 }
 
-void FEXWasmInvalidateCodeRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Base, std::uint64_t Length) noexcept {
+void WafexInvalidateCodeRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Base, std::uint64_t Length) noexcept {
   if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CTX == nullptr || Length == 0) {
     return;
   }
   Frame->CooperativeDispatchBudget = 0;
   WasmGuestMemorySuspendJitReadScope SuspendJitRead;
-  FEXWasmBumpTailCacheEpoch();
+  WafexBumpTailCacheEpoch();
   auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Frame->Thread->CTX);
   if (Context->SyscallHandler != nullptr) {
     Context->SyscallHandler->InvalidateGuestCodeRange(Frame->Thread, Base, Length);
@@ -37,7 +37,7 @@ void FEXWasmInvalidateCodeRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64
 }
 } // namespace FEXCore::CPU
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInvalidateCode(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Entry) {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexInvalidateCode(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Entry) {
   if (Frame == nullptr) {
     ERROR_AND_DIE_FMT("Wasm code-invalidation bridge called without a CPU state frame");
   }
@@ -53,6 +53,6 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInvalidateCode(FEXCore::Core::CpuS
   // Reuse the standard HLE invalidation path so lookup-cache entries and JIT
   // code generations are retired with the same lifetime rules as native FEX.
   FEXCore::CPU::WasmGuestMemorySuspendJitReadScope SuspendJitRead;
-  FEXCore::CPU::FEXWasmBumpTailCacheEpoch();
+  FEXCore::CPU::WafexBumpTailCacheEpoch();
   FEXCore::Context::ContextImpl::ThreadRemoveCodeEntryFromJit(Frame, Entry);
 }

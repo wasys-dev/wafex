@@ -37,9 +37,9 @@ REQUIRED_PROVIDER_EXPORTS = {
     "dlopen",
     "dlsym",
     "_ZdlPvm",
-    "FEXWasmReadThunkArguments",
-    "FEXWasmWriteThunkResult",
-    "FEXWasmValidateThunkResultRange",
+    "Wasm64ReadThunkArguments",
+    "Wasm64WriteThunkResult",
+    "Wasm64ValidateThunkResultRange",
 }
 OBJECT_REL = Path(
     "ThunkLibs/HostLibs/CMakeFiles/fex_thunk_test-host-64.dir/"

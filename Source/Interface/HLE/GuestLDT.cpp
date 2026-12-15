@@ -118,14 +118,14 @@ int CopyToGuest(std::uint32_t GuestBuffer, std::size_t Offset, const void* Sourc
   if (!GuestRangeFits32(Address, Size)) {
     return EFAULT;
   }
-  return FEXWasmCopyToUser(GuestPointer(Address), Source, Size);
+  return Wasm64CopyToUser(GuestPointer(Address), Source, Size);
 }
 
 int CopyFromGuest(void* Destination, std::uint32_t GuestBuffer, std::size_t Size) noexcept {
   if (!GuestRangeFits32(GuestBuffer, Size)) {
     return EFAULT;
   }
-  return FEXWasmCopyFromUser(Destination, GuestConstPointer(GuestBuffer), Size);
+  return Wasm64CopyFromUser(Destination, GuestConstPointer(GuestBuffer), Size);
 }
 
 std::uint64_t ReadLDT(FEX::HLE::ThreadStateObject* Thread, std::uint32_t GuestBuffer, std::uint32_t ByteCount) noexcept {
@@ -246,7 +246,7 @@ std::uint64_t WriteLDT(FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::ThreadStat
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestModifyLDT32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Func,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestModifyLDT32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Func,
                                                                           std::uint32_t GuestBuffer,
                                                                           std::uint32_t ByteCount) noexcept {
   if (Frame == nullptr || Frame->Thread == nullptr) {

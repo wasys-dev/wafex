@@ -50,7 +50,7 @@ std::size_t LinearMemoryBytesAvailable(uint64_t Address) noexcept {
 
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Dest, const void* Src, std::size_t Size) {
+extern "C" FEX_DEFAULT_VISIBILITY std::size_t Wasm64CopyToUserPartial(void* Dest, const void* Src, std::size_t Size) {
   if (Size == 0) {
     return 0;
   }
@@ -60,7 +60,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
 
   // Never read beyond the owned result buffer, even if the guest destination
   // faults partway through its mapping.
-  if (FEXWasmValidateUserRange(Src, Size) != 0) {
+  if (WafexValidateUserRange(Src, Size) != 0) {
     return Size;
   }
 
@@ -160,11 +160,11 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
 
     if (SmcRangeCount != 0) {
       if (SmcOverflowed) {
-        FEXCore::CPU::FEXWasmInvalidateCodeRange(Frame, (GuestAddress + CopiedBefore) & ~FEXCore::CPU::WasmMemoryPageMask,
+        FEXCore::CPU::WafexInvalidateCodeRange(Frame, (GuestAddress + CopiedBefore) & ~FEXCore::CPU::WasmMemoryPageMask,
                                                  static_cast<uint64_t>(Copied - CopiedBefore) + FEXCore::CPU::WasmMemoryPageSize);
       } else {
         for (size_t i = 0; i < SmcRangeCount; ++i) {
-          FEXCore::CPU::FEXWasmInvalidateCodeRange(Frame, SmcRanges[i].Base, SmcRanges[i].Length);
+          FEXCore::CPU::WafexInvalidateCodeRange(Frame, SmcRanges[i].Base, SmcRanges[i].Length);
         }
       }
     }
@@ -172,7 +172,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
       return Size - Copied;
     }
 
-#if FEX_WASM_SOFTWARE_MAPPINGS
+#if WAFEX_SOFTWARE_MAPPINGS
     if (!NeedsGrowth || !FEXCore::CPU::TryGrowWasmUserCopyStack(Frame, FaultAddress, true)) {
       return Size - Copied;
     }

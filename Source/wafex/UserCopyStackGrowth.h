@@ -9,7 +9,7 @@ struct CpuStateFrame;
 }
 
 namespace FEXCore::CPU {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
 using WasmUserCopyStackGrowthFunction = bool (*)(Core::CpuStateFrame*, uint64_t, bool) noexcept;
 
 // Optional private execution service. Install/clear only with the Linux

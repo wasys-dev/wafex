@@ -185,7 +185,7 @@ bool TestInflateCopy(const std::vector<Bytef>& Plain,
     return false;
   }
 
-#if defined(FEXWASM_LIBZ_COPY_GUEST)
+#if defined(WAFEX_LIBZ_COPY_GUEST)
   z_stream Occupied {};
   z_stream Invalid {};
   if (::inflateInit(&Occupied) != Z_OK) {
@@ -275,7 +275,7 @@ bool TestDeflateCopy(const std::vector<Bytef>& Plain, AllocatorTrace* Allocator 
     return false;
   }
 
-#if defined(FEXWASM_LIBZ_COPY_GUEST)
+#if defined(WAFEX_LIBZ_COPY_GUEST)
   z_stream Occupied {};
   if (::deflateInit(&Occupied, Z_DEFAULT_COMPRESSION) != Z_OK) {
     (void)::deflateEnd(&Copy);

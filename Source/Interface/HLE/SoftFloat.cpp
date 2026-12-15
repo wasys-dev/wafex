@@ -330,9 +330,9 @@ namespace {
   }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
+extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatBinary(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
                                                                              WasmSoftFloatVector Left, WasmSoftFloatVector Right) {
-  RequireValidFrame(Frame, "FEXWasmSoftFloatBinary");
+  RequireValidFrame(Frame, "WafexSoftFloatBinary");
   const uint16_t FCW = Frame->State.FCW;
   const GuestVector LHS = ToGuestVector(Left);
   const GuestVector RHS = ToGuestVector(Right);
@@ -398,9 +398,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
   return ToWasmVector(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatConvert(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
+extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatConvert(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
                                                                               WasmSoftFloatVector Value) {
-  RequireValidFrame(Frame, "FEXWasmSoftFloatConvert");
+  RequireValidFrame(Frame, "WafexSoftFloatConvert");
   const uint16_t FCW = Frame->State.FCW;
 
   const auto Conversion = static_cast<WasmSoftFloatConversion>(Operation);

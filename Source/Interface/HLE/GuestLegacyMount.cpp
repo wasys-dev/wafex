@@ -41,7 +41,7 @@ std::uint64_t HostErrorResult() noexcept {
 }
 
 int CopyGuestPath(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddress, GuestPathBuffer& Path) noexcept {
-  return FEXWasmCopyGuestPath(Frame, GuestAddress, Path.data(), Path.size());
+  return WafexCopyGuestPath(Frame, GuestAddress, Path.data(), Path.size());
 }
 
 int RewritePath(FileManager* Manager, const char* GuestPath, fextl::string& HostPath) noexcept {
@@ -102,7 +102,7 @@ int CopyGuestMountData(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestD
     }
 
     std::byte Value {};
-    if (FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(Value)) != 0) {
+    if (Wasm64CopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(Value)) != 0) {
       break;
     }
     HostBuffer[Copied] = Value;
@@ -115,7 +115,7 @@ int CopyGuestMountData(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestD
 
 std::uint64_t RawPivotRoot(const char* NewRoot, const char* PutOld) noexcept {
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_pivot_root, reinterpret_cast<long>(NewRoot), reinterpret_cast<long>(PutOld));
+  const long Result = Wafex::HostSyscall(SYS_pivot_root, reinterpret_cast<long>(NewRoot), reinterpret_cast<long>(PutOld));
   return Result == -1 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
 }
 
@@ -139,7 +139,7 @@ const char* PathPointerForError(int Error, const GuestPathBuffer& Path, GuestPat
 }
 } // namespace
 
-std::uint64_t FEXWasmMount(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, std::uint64_t GuestSource,
+std::uint64_t WafexMount(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, std::uint64_t GuestSource,
                            std::uint64_t GuestTarget, std::uint64_t GuestFilesystem, std::uint64_t Flags,
                            std::uint64_t GuestData) {
   if (Frame == nullptr || Manager == nullptr) {
@@ -221,7 +221,7 @@ std::uint64_t FEXWasmMount(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
   return Result == -1 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
 }
 
-std::uint64_t FEXWasmUmount2(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, std::uint64_t GuestTarget,
+std::uint64_t WafexUmount2(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, std::uint64_t GuestTarget,
                              std::int32_t Flags) {
   if (Frame == nullptr || Manager == nullptr) {
     return ErrorResult(EFAULT);
@@ -249,7 +249,7 @@ std::uint64_t FEXWasmUmount2(FEXCore::Core::CpuStateFrame* Frame, FileManager* M
   return Result == -1 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
 }
 
-std::uint64_t FEXWasmChroot(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, std::uint64_t GuestPath) {
+std::uint64_t WafexChroot(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, std::uint64_t GuestPath) {
   if (Frame == nullptr || Manager == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -271,7 +271,7 @@ std::uint64_t FEXWasmChroot(FEXCore::Core::CpuStateFrame* Frame, FileManager* Ma
   return Result == -1 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
 }
 
-std::uint64_t FEXWasmPivotRoot(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
+std::uint64_t WafexPivotRoot(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
                                std::uint64_t GuestNewRoot, std::uint64_t GuestPutOld) {
   if (Frame == nullptr || Manager == nullptr) {
     return ErrorResult(EFAULT);

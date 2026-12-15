@@ -2,13 +2,13 @@
 #include "wafex/Dispatcher.h"
 #include "wafex/FlattenedSignal.h"
 #include "wafex/FrameProfile.h"
-#if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
+#if defined(WAFEX_PRIVATE_GUI_BRIDGE)
 #include "wafex/GuestDisplayGpuBridge.h"
 #endif
 #if defined(ARCHITECTURE_wasm64)
 #include "wafex/FastSyscallContext.h"
 #include "wafex/GuestAddressSpace.h"
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
 #include "wafex/GuestFork.h"
 #endif
 #include "wafex/HostSyscall.h"
@@ -23,7 +23,7 @@
 #include "wafex/TailCache.h"
 #include "wafex/UserPoll.h"
 #include "Interface/Context/Context.h"
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
 #include "Interface/Context/ContextRuntime.h"
 #endif
 #include "Interface/Core/CodeManager.h"
@@ -51,17 +51,17 @@
 #include <time.h>
 #include <unistd.h>
 
-extern "C" __attribute__((weak)) void FEXWasmInstallThreadPool() noexcept;
-extern "C" __attribute__((weak)) void FEXWasmShutdownThreadPool() noexcept;
-extern "C" __attribute__((weak)) bool FEXWasmIsIdlePooledHostTID(std::int32_t TID) noexcept;
-extern "C" __attribute__((weak)) bool FEXWasmIsCurrentThreadPooledWorker() noexcept;
-extern "C" __attribute__((weak)) int FEXWasmHasSyscallUserDispatchEnabled() noexcept;
-__attribute__((weak)) const std::atomic<std::uint32_t>* FEXWasmGetSyscallUserDispatchFlagPtr() noexcept;
-extern "C" __attribute__((weak)) const std::atomic<uint32_t>* FEXWasmGetHasCustomGuestSignalHandlerPtr() noexcept;
-extern "C" __attribute__((weak)) void FEXWasmInvalidateFdModeCache(int FD) noexcept;
-extern "C" __attribute__((weak)) void FEXWasmClearFdModeCache() noexcept;
-extern "C" __attribute__((weak)) uint32_t FEXWasmGetFastNonRegularFdMode(FEXCore::Core::CpuStateFrame* Frame, int FD) noexcept;
-__attribute__((weak)) std::atomic<uint32_t>* FEXWasmGetFdModeCacheTable() noexcept;
+extern "C" __attribute__((weak)) void WafexInstallThreadPool() noexcept;
+extern "C" __attribute__((weak)) void WafexShutdownThreadPool() noexcept;
+extern "C" __attribute__((weak)) bool WafexIsIdlePooledHostTID(std::int32_t TID) noexcept;
+extern "C" __attribute__((weak)) bool WafexIsCurrentThreadPooledWorker() noexcept;
+extern "C" __attribute__((weak)) int WafexHasSyscallUserDispatchEnabled() noexcept;
+__attribute__((weak)) const std::atomic<std::uint32_t>* WafexGetSyscallUserDispatchFlagPtr() noexcept;
+extern "C" __attribute__((weak)) const std::atomic<uint32_t>* WafexGetHasCustomGuestSignalHandlerPtr() noexcept;
+extern "C" __attribute__((weak)) void WafexInvalidateFdModeCache(int FD) noexcept;
+extern "C" __attribute__((weak)) void WafexClearFdModeCache() noexcept;
+extern "C" __attribute__((weak)) uint32_t WafexGetFastNonRegularFdMode(FEXCore::Core::CpuStateFrame* Frame, int FD) noexcept;
+__attribute__((weak)) std::atomic<uint32_t>* WafexGetFdModeCacheTable() noexcept;
 
 namespace FEX::HLE {
 __attribute__((weak)) bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,
@@ -69,14 +69,14 @@ __attribute__((weak)) bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFram
                                                      std::uint64_t* OutOffset, std::uint64_t* OutMapBase,
                                                      std::uint64_t* OutFileOffset) noexcept;
 __attribute__((weak)) bool TryPrepareWasmThreadExit(FEXCore::Core::CpuStateFrame* Frame, int Status) noexcept;
-extern "C" __attribute__((weak)) void FEXWasmMaybeFinishPThreadExit(std::uint64_t StackTop) noexcept;
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmPostStackPivot(std::uint64_t StackTop) noexcept {
-  if (FEXWasmMaybeFinishPThreadExit) {
-    FEXWasmMaybeFinishPThreadExit(StackTop);
+extern "C" __attribute__((weak)) void WafexMaybeFinishPThreadExit(std::uint64_t StackTop) noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY void WafexPostStackPivot(std::uint64_t StackTop) noexcept {
+  if (WafexMaybeFinishPThreadExit) {
+    WafexMaybeFinishPThreadExit(StackTop);
   }
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmResetDispatcherThreadState() noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY void WafexResetDispatcherThreadState() noexcept;
 
 namespace {
   std::atomic<WasmFlattenedSignalReturnHandler> FlattenedSignalReturnHandler {nullptr};
@@ -108,7 +108,7 @@ namespace {
   struct TailDispatchState {
     Core::CpuStateFrame* Frame {};
     CodeManager* Manager {};
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
     GeneratedCodeTransport* Transport {};
 #endif
     bool ProcessIs64Bit {};
@@ -156,12 +156,12 @@ namespace {
   }
 
   bool IsWasmSpinTraceEnabled() {
-    static const bool Enabled = IsWasmEnvFlagEnabled("FEX_WASM_TRACE_SPIN");
+    static const bool Enabled = IsWasmEnvFlagEnabled("WAFEX_TRACE_SPIN");
     return Enabled;
   }
 
   bool IsWasmMmapTraceAllEnabled() {
-    static const bool Enabled = IsWasmEnvFlagEnabled("FEX_WASM_TRACE_MMAP_ALL");
+    static const bool Enabled = IsWasmEnvFlagEnabled("WAFEX_TRACE_MMAP_ALL");
     return Enabled;
   }
 
@@ -316,7 +316,7 @@ namespace {
         "[fex-prof-mem] tid=%ld window_n=%u sample_every_n=%llu op=%s entry_n=%llu fast_return_n=%llu slow_path_n=%llu fast_sample_n=%llu fast_sample_ns_sum=%llu slow_sample_n=%llu slow_sample_ns_sum=%llu\n",
         GetSpinTraceTid(),
         WindowNum,
-        static_cast<unsigned long long>(FEXWasmMemoryHelperSampleEvery),
+        static_cast<unsigned long long>(WafexMemoryHelperSampleEvery),
         MemoryHelperNames[Index],
         static_cast<unsigned long long>(Helper.EntryCount),
         static_cast<unsigned long long>(Helper.FastReturnCount),
@@ -361,19 +361,19 @@ namespace {
 #if defined(ARCHITECTURE_wasm64)
     const bool ReuseWorkerCodeCache =
       Mode == DispatchMode::Normal &&
-      FEXWasmIsCurrentThreadPooledWorker != nullptr &&
-      FEXWasmIsCurrentThreadPooledWorker();
+      WafexIsCurrentThreadPooledWorker != nullptr &&
+      WafexIsCurrentThreadPooledWorker();
     Context::ScopedWasmWorkerCodeCache WorkerCodeCacheScope {CTX, Thread, ReuseWorkerCodeCache};
 #endif
 
     auto& Manager = CTX->GetWasmCodeManager(Thread);
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
     auto Transport = Context::RetainWasmCodeTransport(*CTX, Thread);
 #else
     using BlockEntry = uint64_t (*)(Core::CpuStateFrame*);
 #endif
     const bool TraceSpin = IsWasmSpinTraceEnabled();
-    const bool ProfEnabled = FEXWasmFrameProfileEnabled();
+    const bool ProfEnabled = WafexFrameProfileEnabled();
     uint64_t BlocksSinceSyscall = 0;
     uint64_t SyscallCount = 0;
     uint64_t StepCount = 0;
@@ -420,7 +420,7 @@ namespace {
         }
         if (Mode == DispatchMode::Normal && Frame->WasmSignalHandlerDepth == 0) {
           const bool Is64BitMode =
-            FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
+            FEX::HLE::WafexIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
           const uint64_t ExitSyscallNumber = Is64BitMode ? 60 : 1;
           const uint64_t Status = DeferredWasmSignalExit.Status;
           DeferredWasmSignalExit = {};
@@ -439,9 +439,9 @@ namespace {
       }
 
       const uint64_t CurrentRIP =
-        FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, CTX->Config.Is64BitMode, Frame->State.rip);
+        FEX::HLE::WafexNormalizeCodeSegmentRIP(Frame, CTX->Config.Is64BitMode, Frame->State.rip);
       Frame->State.rip = CurrentRIP;
-      const bool CurIs64 = FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
+      const bool CurIs64 = FEX::HLE::WafexIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
       if (TraceSpin && !CurIs64) {
         Last32BitRIP = CurrentRIP;
         if (CurrentRIP < 0x70000000ull) {
@@ -549,24 +549,24 @@ namespace {
       const bool IsSmcSingleStep = ForceSingleStepOnce;
       ForceSingleStepOnce = false;
       const bool SingleStep = IsSmcSingleStep || Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] != 0;
-      const uint64_t CacheKey = SingleStep ? 0 : FEX::HLE::FEXWasmCodeCacheKey(Frame, CTX->Config.Is64BitMode, CurrentRIP);
+      const uint64_t CacheKey = SingleStep ? 0 : FEX::HLE::WafexCodeCacheKey(Frame, CTX->Config.Is64BitMode, CurrentRIP);
       if (!SingleStep) {
         const uint64_t Epoch = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
         ResolvedSlot = ThreadWasmTailCache.Lookup(CacheKey, Epoch);
       }
       if (ResolvedSlot == 0) {
         const uint64_t EpochBefore = SingleStep ? 0 : GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
-        const uint64_t CompStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
+        const uint64_t CompStartNs = ProfEnabled ? WafexMonotonicNs() : 0;
         auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP, IsSmcSingleStep ? 1 : 0);
         if (ProfEnabled) {
-          auto& Prof = FEXWasmGetThreadFrameProfile();
-          Prof.CompileNs += FEXWasmMonotonicNs() - CompStartNs;
+          auto& Prof = WafexGetThreadFrameProfile();
+          Prof.CompileNs += WafexMonotonicNs() - CompStartNs;
           ++Prof.CompileCount;
         }
         if (!Handle.has_value()) {
           uint8_t GuestBytes[16] {};
           uint64_t FaultAddr = 0;
-          const bool ReadOk = FEXWasmReadGuestInstructionBytes(Thread, CurrentRIP, GuestBytes, sizeof(GuestBytes), &FaultAddr);
+          const bool ReadOk = Wasm64ReadGuestInstructionBytes(Thread, CurrentRIP, GuestBytes, sizeof(GuestBytes), &FaultAddr);
           char FailBuf[256];
           int FailLen = std::snprintf(
             FailBuf, sizeof(FailBuf),
@@ -575,7 +575,7 @@ namespace {
             static_cast<unsigned long long>(CurrentRIP),
             static_cast<unsigned long long>(PrevRIP),
             static_cast<unsigned>(Frame->State.cs_idx),
-            FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode) ? 1u : 0u);
+            FEX::HLE::WafexIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode) ? 1u : 0u);
           if (FailLen > 0 && static_cast<size_t>(FailLen) < sizeof(FailBuf)) {
             if (!ReadOk) {
               const int N = std::snprintf(FailBuf + FailLen, sizeof(FailBuf) - static_cast<size_t>(FailLen),
@@ -605,7 +605,7 @@ namespace {
           ThreadWasmTailCache.Insert(CacheKey, ResolvedSlot, EpochBefore, EpochAfter);
         }
       }
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
       Transport->MarkUsed(ResolvedSlot);
 #endif
 
@@ -652,7 +652,7 @@ namespace {
 #if defined(ARCHITECTURE_wasm64)
           WasmMemoryPageCache* FastPageCache = nullptr;
           if (Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->PermissionsEnabledFast()) {
-            if (auto* PageCache = FEXWasmGetThreadGuestMemoryPageCache()) {
+            if (auto* PageCache = WafexGetThreadGuestMemoryPageCache()) {
               FastPageCache = PageCache;
               const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
               if ((Seq & 1ULL) == 0) {
@@ -672,7 +672,7 @@ namespace {
               Frame->Pointers.DispatcherLoopTop = reinterpret_cast<uint64_t>(&GlobalGuestMemoryRWLock.ReaderStripes[StripeIdx].Readers);
               Frame->Pointers.ExitFunctionLinker = reinterpret_cast<uint64_t>(&GlobalGuestMemoryRWLock.WriterState);
             }
-            const bool WantFlat32 = !ProcessIs64Bit || !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, true);
+            const bool WantFlat32 = !ProcessIs64Bit || !FEX::HLE::WafexIs64BitCodeSegment(Frame, true);
             if (WantFlat32 || Frame->WasmAddressSpace->GetFlatReadPagesFast() != nullptr) {
               auto* ReadPages = WantFlat32 ? Frame->WasmAddressSpace->GetOrCreateFlatReadPages()
                                            : Frame->WasmAddressSpace->GetFlatReadPagesFast();
@@ -689,12 +689,12 @@ namespace {
               Frame->Pointers.DispatcherLoopTop = 0;
             }
           }
-          const auto* SudPtr = FEXWasmGetSyscallUserDispatchFlagPtr ? FEXWasmGetSyscallUserDispatchFlagPtr() : nullptr;
+          const auto* SudPtr = WafexGetSyscallUserDispatchFlagPtr ? WafexGetSyscallUserDispatchFlagPtr() : nullptr;
           const bool SudActive = SudPtr != nullptr && SudPtr->load(std::memory_order_acquire) != 0;
           if (AllowFastSyscall && SudPtr != nullptr && !SudActive && Frame->WasmAddressSpace != nullptr &&
               Frame->WasmAddressSpace->PermissionsEnabledFast() && FastPageCache != nullptr) {
             const auto* HasSharedPtr = Frame->WasmAddressSpace->GetHasSharedFileMappingsPtr();
-            const auto* HasCustomSigPtr = FEXWasmGetHasCustomGuestSignalHandlerPtr ? FEXWasmGetHasCustomGuestSignalHandlerPtr() : nullptr;
+            const auto* HasCustomSigPtr = WafexGetHasCustomGuestSignalHandlerPtr ? WafexGetHasCustomGuestSignalHandlerPtr() : nullptr;
             const bool SingleThreaded = GlobalWasmActiveThreadCount.load(std::memory_order_acquire) <= 1;
             uint32_t FastFlags = 0;
             if (SingleThreaded && HasCustomSigPtr != nullptr &&
@@ -709,7 +709,7 @@ namespace {
               .SudEnabledPtr = SudPtr,
               .ActiveThreadCountPtr = &GlobalWasmActiveThreadCount,
               .HasSharedMappingsPtr = HasSharedPtr,
-              .FdModeTable = FEXWasmGetFdModeCacheTable ? FEXWasmGetFdModeCacheTable() : nullptr,
+              .FdModeTable = WafexGetFdModeCacheTable ? WafexGetFdModeCacheTable() : nullptr,
               .PageCache = FastPageCache,
               .MemorySeqPtr = &GlobalGuestMemorySeq,
               .WriterStatePtr = &GlobalGuestMemoryRWLock.WriterState,
@@ -732,8 +732,8 @@ namespace {
             Frame->Pointers.L2Pointer = reinterpret_cast<uint64_t>(&ThreadWasmTailCache);
             Frame->Pointers.MonoBackpatcherWrite = reinterpret_cast<uint64_t>(&GlobalWasmTailCacheEpoch);
             Frame->Pointers.ThreadPauseHandlerSpillSRA =
-              (ProcessIs64Bit && !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, true))
-                ? FEX::HLE::FEXWasmCompat32CacheTag
+              (ProcessIs64Bit && !FEX::HLE::WafexIs64BitCodeSegment(Frame, true))
+                ? FEX::HLE::WafexCompat32CacheTag
                 : 0ULL;
             Frame->Pointers.DispatcherLoopTopFillSRA = static_cast<uint64_t>(Frame->State.cs_idx);
           } else {
@@ -764,11 +764,11 @@ namespace {
         WasmFastPathPointersScope(const WasmFastPathPointersScope&) = delete;
         WasmFastPathPointersScope& operator=(const WasmFastPathPointersScope&) = delete;
       };
-      const uint64_t JitStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
-      const uint64_t ThunkNsBefore = ProfEnabled ? FEXWasmGetThreadFrameProfile().ThunkNs : 0;
+      const uint64_t JitStartNs = ProfEnabled ? WafexMonotonicNs() : 0;
+      const uint64_t ThunkNsBefore = ProfEnabled ? WafexGetThreadFrameProfile().ThunkNs : 0;
       const uint64_t Reason = [&] {
         TailDispatchState Normal {Frame, &Manager};
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
         Normal.Transport = Transport.get();
 #endif
         Normal.ProcessIs64Bit = CTX->Config.Is64BitMode;
@@ -776,9 +776,9 @@ namespace {
         Normal.AllowFastSyscall =
           Mode == DispatchMode::Normal && !SingleStep && CTX->Config.Is64BitMode && !TraceSpin && !ProfEnabled &&
           Frame->WasmSyscallDepth == 0 && Frame->WasmSignalHandlerDepth == 0 &&
-          Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] == 0 && FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, true) &&
+          Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] == 0 && FEX::HLE::WafexIs64BitCodeSegment(Frame, true) &&
           CTX->SyscallHandler && !CTX->SyscallHandler->HasWasmSeccompFilter(Frame)
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
           && !FEX::HLE::IsWasmBorrowedForkFrame(Frame)
 #endif
           ;
@@ -789,7 +789,7 @@ namespace {
 #endif
         WasmFastPathPointersScope FastPathPointersScope {Frame, Mode, SingleStep, CTX->Config.Is64BitMode, Normal.AllowFastSyscall};
         WasmJitExecutionStateScope JitExecScope {true, SingleStep};
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
         return Transport->Invoke(ResolvedSlot, reinterpret_cast<uint64_t>(Frame));
 #else
         // A Wasm C++ function pointer is a canonical table index. Only the
@@ -799,8 +799,8 @@ namespace {
 #endif
       }();
       if (ProfEnabled) {
-        auto& Prof = FEXWasmGetThreadFrameProfile();
-        const uint64_t JitElapsed = FEXWasmMonotonicNs() - JitStartNs;
+        auto& Prof = WafexGetThreadFrameProfile();
+        const uint64_t JitElapsed = WafexMonotonicNs() - JitStartNs;
         const uint64_t ThunkDelta = Prof.ThunkNs >= ThunkNsBefore ? (Prof.ThunkNs - ThunkNsBefore) : 0;
         Prof.JitNs += JitElapsed >= ThunkDelta ? (JitElapsed - ThunkDelta) : 0;
         ++Prof.DispIters;
@@ -818,7 +818,7 @@ namespace {
           continue;
         }
         if (ProfEnabled) {
-          ++FEXWasmGetThreadFrameProfile().FaultCount;
+          ++WafexGetThreadFrameProfile().FaultCount;
         }
         static const bool TraceFaults = IsWasmEnvFlagEnabled("FEX_TRACE_GUEST_FAULTS");
         if (TraceFaults) {
@@ -844,10 +844,10 @@ namespace {
 
       // This is the materialized guest-state boundary: the Wasm block has
       // returned, so Linux may inspect/poll the user execution context now.
-      const uint64_t PollStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
-      const int32_t PollResult = FEXWasmUserPoll();
+      const uint64_t PollStartNs = ProfEnabled ? WafexMonotonicNs() : 0;
+      const int32_t PollResult = WafexUserPoll();
       if (ProfEnabled) {
-        FEXWasmGetThreadFrameProfile().PollNs += FEXWasmMonotonicNs() - PollStartNs;
+        WafexGetThreadFrameProfile().PollNs += WafexMonotonicNs() - PollStartNs;
       }
       if (PollResult != 0) {
         ERROR_AND_DIE_FMT("Wasm user execution poll failed with status {}", PollResult);
@@ -898,7 +898,7 @@ namespace {
             }
             const uint64_t RawSys = Frame->State.gregs[FEXCore::X86State::REG_RAX];
             const bool SampleIs64Bit =
-              FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
+              FEX::HLE::WafexIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
             const uint64_t SysNum =
               SampleIs64Bit ? RawSys : static_cast<uint32_t>(RawSys);
             char Buf[512];
@@ -941,7 +941,7 @@ namespace {
         // table. Never interpret them as native exit, signal or bridge IDs.
         const bool CompatInt80 = CTX->Config.Is64BitMode && Entry == EntryKind::Int80;
         const bool Is64BitMode =
-          FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
+          FEX::HLE::WafexIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
         const uint64_t RawSyscallNumber = Frame->State.gregs[FEXCore::X86State::REG_RAX];
         const uint64_t SyscallNumber =
           Is64BitMode ? RawSyscallNumber : static_cast<uint32_t>(RawSyscallNumber);
@@ -995,20 +995,20 @@ namespace {
         }
 
 #if defined(ARCHITECTURE_wasm64)
-        if (!CompatInt80 && FEXWasmIsIdlePooledHostTID != nullptr) {
+        if (!CompatInt80 && WafexIsIdlePooledHostTID != nullptr) {
           const uint64_t TkillNum = Is64BitMode ? 200ull : 238ull;
           const uint64_t TgkillNum = Is64BitMode ? 234ull : 270ull;
           bool RejectIdlePooledTid = false;
           if (SyscallNumber == TkillNum) {
             const int32_t TID = static_cast<int32_t>(
               Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI : FEXCore::X86State::REG_RBX]);
-            RejectIdlePooledTid = FEXWasmIsIdlePooledHostTID(TID);
+            RejectIdlePooledTid = WafexIsIdlePooledHostTID(TID);
           } else if (SyscallNumber == TgkillNum) {
             const int32_t TGID = static_cast<int32_t>(
               Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI : FEXCore::X86State::REG_RBX]);
             const int32_t TID = static_cast<int32_t>(
               Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RSI : FEXCore::X86State::REG_RCX]);
-            RejectIdlePooledTid = (TGID == ::getpid()) && FEXWasmIsIdlePooledHostTID(TID);
+            RejectIdlePooledTid = (TGID == ::getpid()) && WafexIsIdlePooledHostTID(TID);
           }
           if (RejectIdlePooledTid) {
             Frame->State.gregs[FEXCore::X86State::REG_RAX] = static_cast<uint64_t>(-ESRCH);
@@ -1066,27 +1066,27 @@ namespace {
             if (Is64BitMode) {
               switch (SyscallNumber) {
               case 3:   // close
-                if (FEXWasmInvalidateFdModeCache) {
-                  FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A0)));
+                if (WafexInvalidateFdModeCache) {
+                  WafexInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A0)));
                 }
                 break;
               case 33:  // dup2
               case 292: // dup3
-                if (FEXWasmInvalidateFdModeCache) {
-                  FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A1)));
+                if (WafexInvalidateFdModeCache) {
+                  WafexInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A1)));
                 }
                 break;
               case 436: // close_range
               case 59:  // execve
               case 322: // execveat
-                if (FEXWasmClearFdModeCache) {
-                  FEXWasmClearFdModeCache();
+                if (WafexClearFdModeCache) {
+                  WafexClearFdModeCache();
                 }
                 break;
               case 72:  // fcntl
                 if (A1 == 0 || A1 == 1030) { // F_DUPFD / F_DUPFD_CLOEXEC
-                  if (FEXWasmClearFdModeCache) {
-                    FEXWasmClearFdModeCache();
+                  if (WafexClearFdModeCache) {
+                    WafexClearFdModeCache();
                   }
                 }
                 break;
@@ -1095,28 +1095,28 @@ namespace {
             } else {
               switch (SyscallNumber) {
               case 6:   // close
-                if (FEXWasmInvalidateFdModeCache) {
-                  FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A0)));
+                if (WafexInvalidateFdModeCache) {
+                  WafexInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A0)));
                 }
                 break;
               case 63:  // dup2
               case 330: // dup3
-                if (FEXWasmInvalidateFdModeCache) {
-                  FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A1)));
+                if (WafexInvalidateFdModeCache) {
+                  WafexInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A1)));
                 }
                 break;
               case 436: // close_range
               case 11:  // execve
               case 358: // execveat
-                if (FEXWasmClearFdModeCache) {
-                  FEXWasmClearFdModeCache();
+                if (WafexClearFdModeCache) {
+                  WafexClearFdModeCache();
                 }
                 break;
               case 55:  // fcntl
               case 221: // fcntl64
                 if (A1 == 0 || A1 == 1030) { // F_DUPFD / F_DUPFD_CLOEXEC
-                  if (FEXWasmClearFdModeCache) {
-                    FEXWasmClearFdModeCache();
+                  if (WafexClearFdModeCache) {
+                    WafexClearFdModeCache();
                   }
                 }
                 break;
@@ -1199,14 +1199,14 @@ namespace {
           PrevRIP = CurrentRIP;
         };
 
-#if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
-        const uint64_t SysStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
+#if defined(WAFEX_PRIVATE_GUI_BRIDGE)
+        const uint64_t SysStartNs = ProfEnabled ? WafexMonotonicNs() : 0;
         if (!CompatInt80 && FEX::HLE::TryHandleGuiBridgeSyscall(Frame)) {
           if (ProfEnabled) {
-            auto& Prof = FEXWasmGetThreadFrameProfile();
-            Prof.SysGuiNs += FEXWasmMonotonicNs() - SysStartNs;
+            auto& Prof = WafexGetThreadFrameProfile();
+            Prof.SysGuiNs += WafexMonotonicNs() - SysStartNs;
             ++Prof.SysGuiCount;
-            MaybeFlushFrameProfile(Prof, FEXWasmMonotonicNs());
+            MaybeFlushFrameProfile(Prof, WafexMonotonicNs());
           }
           auto& RIP = Frame->State.rip;
           if (Is64BitMode) {
@@ -1217,18 +1217,18 @@ namespace {
         } else {
           InvokeSyscallWithTrace();
           if (ProfEnabled) {
-            auto& Prof = FEXWasmGetThreadFrameProfile();
-            const uint64_t NowNs = FEXWasmMonotonicNs();
+            auto& Prof = WafexGetThreadFrameProfile();
+            const uint64_t NowNs = WafexMonotonicNs();
             ClassifyAndRecordProfileSyscall(Prof, Is64BitMode, SyscallNumber, NowNs - SysStartNs);
             MaybeFlushFrameProfile(Prof, NowNs);
           }
         }
 #else
-        const uint64_t SysStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
+        const uint64_t SysStartNs = ProfEnabled ? WafexMonotonicNs() : 0;
         InvokeSyscallWithTrace();
         if (ProfEnabled) {
-          auto& Prof = FEXWasmGetThreadFrameProfile();
-          const uint64_t NowNs = FEXWasmMonotonicNs();
+          auto& Prof = WafexGetThreadFrameProfile();
+          const uint64_t NowNs = WafexMonotonicNs();
           ClassifyAndRecordProfileSyscall(Prof, Is64BitMode, SyscallNumber, NowNs - SysStartNs);
           MaybeFlushFrameProfile(Prof, NowNs);
         }
@@ -1249,9 +1249,9 @@ namespace {
         }
       } else if (Reason == static_cast<uint64_t>(WasmExitReason::Continue)) {
         if (ProfEnabled) {
-          auto& Prof = FEXWasmGetThreadFrameProfile();
+          auto& Prof = WafexGetThreadFrameProfile();
           if ((Prof.DispIters & 63u) == 0) {
-            MaybeFlushFrameProfile(Prof, FEXWasmMonotonicNs());
+            MaybeFlushFrameProfile(Prof, WafexMonotonicNs());
           }
         }
         if (TraceSpin) {
@@ -1313,22 +1313,22 @@ namespace {
 } // namespace
 
 #if defined(ARCHITECTURE_wasm64)
-extern "C" long FEXWasmRawLinuxSyscallV2(long Number, long Arg0, long Arg1, long Arg2, long Arg3, long Arg4, long Arg5)
+extern "C" long WafexRawLinuxSyscallV2(long Number, long Arg0, long Arg1, long Arg2, long Arg3, long Arg4, long Arg5)
   __attribute__((import_module("linux"), import_name("syscall_v2")));
 #endif
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmRawSyscall0(long Number) noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexRawSyscall0(long Number) noexcept {
 #if defined(ARCHITECTURE_wasm64)
-  return static_cast<uint64_t>(FEXWasmRawLinuxSyscallV2(Number, 0L, 0L, 0L, 0L, 0L, 0L));
+  return static_cast<uint64_t>(WafexRawLinuxSyscallV2(Number, 0L, 0L, 0L, 0L, 0L, 0L));
 #else
   (void)Number;
   return static_cast<uint64_t>(-ENOSYS);
 #endif
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmRawSyscall3(long Number, long A0, long A1, long A2) noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexRawSyscall3(long Number, long A0, long A1, long A2) noexcept {
 #if defined(ARCHITECTURE_wasm64)
-  return static_cast<uint64_t>(FEXWasmRawLinuxSyscallV2(Number, A0, A1, A2, 0L, 0L, 0L));
+  return static_cast<uint64_t>(WafexRawLinuxSyscallV2(Number, A0, A1, A2, 0L, 0L, 0L));
 #else
   (void)Number;
   (void)A0;
@@ -1338,10 +1338,10 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmRawSyscall3(long Number, long 
 #endif
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmRawSyscallV2(
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexRawSyscallV2(
   long Number, long A0, long A1, long A2, long A3, long A4, long A5) noexcept {
 #if defined(ARCHITECTURE_wasm64)
-  return static_cast<uint64_t>(FEXWasmRawLinuxSyscallV2(Number, A0, A1, A2, A3, A4, A5));
+  return static_cast<uint64_t>(WafexRawLinuxSyscallV2(Number, A0, A1, A2, A3, A4, A5));
 #else
   (void)Number;
   (void)A0;
@@ -1354,7 +1354,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmRawSyscallV2(
 #endif
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame* Frame) {
+extern "C" FEX_DEFAULT_VISIBILITY int32_t WafexFastSyscall(Core::CpuStateFrame* Frame) {
 #if !defined(ARCHITECTURE_wasm64)
   (void)Frame;
   return 0;
@@ -1362,7 +1362,7 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame
   const auto* FastCtx = Frame ? reinterpret_cast<const WasmFastSyscallContext*>(Frame->Pointers.ThreadDispatchRemoveCodeEntry) : nullptr;
   if (__builtin_expect(!Frame || Frame != ActiveTailDispatch.Frame || !ActiveTailDispatch.AllowFastSyscall ||
                        (FastCtx ? FastCtx->SudEnabledPtr->load(std::memory_order_acquire) != 0
-                                : (FEXWasmHasSyscallUserDispatchEnabled && FEXWasmHasSyscallUserDispatchEnabled() != 0)) ||
+                                : (WafexHasSyscallUserDispatchEnabled && WafexHasSyscallUserDispatchEnabled() != 0)) ||
                        static_cast<uint64_t>(Frame->State.cs_idx) != Frame->Pointers.DispatcherLoopTopFillSRA, 0)) {
     return 0;
   }
@@ -1372,14 +1372,14 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame
   uint64_t Result = 0;
 
   auto InvokeHost = [](long Number, long A0 = 0, long A1 = 0, long A2 = 0) noexcept -> uint64_t {
-    return static_cast<uint64_t>(FEXWasmRawLinuxSyscallV2(Number, A0, A1, A2, 0L, 0L, 0L));
+    return static_cast<uint64_t>(WafexRawLinuxSyscallV2(Number, A0, A1, A2, 0L, 0L, 0L));
   };
 
   auto TranslateFastGuest = [&](uint64_t GuestAddr, uint32_t Width, uint32_t RequiredPerm) noexcept -> void* {
     if (Frame->WasmAddressSpace == nullptr || !Frame->WasmAddressSpace->PermissionsEnabledFast()) {
       return nullptr;
     }
-    auto* PageCache = FEXWasmGetThreadGuestMemoryPageCache();
+    auto* PageCache = WafexGetThreadGuestMemoryPageCache();
     if (__builtin_expect(!PageCache, 0)) {
       return nullptr;
     }
@@ -1457,7 +1457,7 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame
     if (FD < 0) {
       return 0;
     }
-    const uint32_t Mode = FEXWasmGetFastNonRegularFdMode ? FEXWasmGetFastNonRegularFdMode(Frame, FD) : 0;
+    const uint32_t Mode = WafexGetFastNonRegularFdMode ? WafexGetFastNonRegularFdMode(Frame, FD) : 0;
     if (!S_ISCHR(Mode) && !S_ISFIFO(Mode)) {
       return 0;
     }
@@ -1474,8 +1474,8 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame
     Result = InvokeHost(SyscallNum == 0 ? SYS_read : SYS_write, static_cast<long>(FD),
                         reinterpret_cast<long>(HostBuf), static_cast<long>(Count));
     if (__builtin_expect(Result == static_cast<uint64_t>(-EBADF), 0)) {
-      if (FEXWasmInvalidateFdModeCache) {
-        FEXWasmInvalidateFdModeCache(FD);
+      if (WafexInvalidateFdModeCache) {
+        WafexInvalidateFdModeCache(FD);
       }
     }
     break;
@@ -1492,9 +1492,9 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame
 #endif
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuStateFrame* Frame) {
-  if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
-    ++FEXWasmGetThreadFrameProfile().TailSlowCount;
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexResolveTailTarget(Core::CpuStateFrame* Frame) {
+  if (__builtin_expect(WafexFrameProfileEnabled(), 0)) {
+    ++WafexGetThreadFrameProfile().TailSlowCount;
   }
   // ActiveTailDispatch.Frame is non-null only inside Normal RunDispatchLoop
   // (where Frame, Thread, CTX, Manager, Transport, and CurrentWasmGuestFrame
@@ -1508,7 +1508,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
   }
 
   const bool ProcessIs64Bit = ActiveTailDispatch.ProcessIs64Bit;
-  const bool TargetIs64BitCS = !ProcessIs64Bit || FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, true);
+  const bool TargetIs64BitCS = !ProcessIs64Bit || FEX::HLE::WafexIs64BitCodeSegment(Frame, true);
   // Keep inline TailCache CS expectations and Flat32 pointers synchronized across
   // WoW64 CS=0x33 <-> CS=0x23 transitions so we don't fall out to C++ for the
   // rest of the 4096-block dispatch slice.
@@ -1521,15 +1521,15 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
     }
     Frame->Pointers.DispatcherLoopTopFillSRA = static_cast<uint64_t>(Frame->State.cs_idx);
     Frame->Pointers.ThreadPauseHandlerSpillSRA =
-      (ProcessIs64Bit && !TargetIs64BitCS) ? FEX::HLE::FEXWasmCompat32CacheTag : 0ULL;
+      (ProcessIs64Bit && !TargetIs64BitCS) ? FEX::HLE::WafexCompat32CacheTag : 0ULL;
   }
-  const uint64_t RIP = FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, ProcessIs64Bit, Frame->State.rip);
+  const uint64_t RIP = FEX::HLE::WafexNormalizeCodeSegmentRIP(Frame, ProcessIs64Bit, Frame->State.rip);
   // Tag WoW64 compat32 (CS=0x23) keys with bit 63 so blocks can use the tail
   // cache without aliasing 64-bit blocks at identical low-4GB RIPs.
-  const uint64_t CacheKey = FEX::HLE::FEXWasmCodeCacheKey(Frame, ProcessIs64Bit, RIP);
+  const uint64_t CacheKey = FEX::HLE::WafexCodeCacheKey(Frame, ProcessIs64Bit, RIP);
   const uint64_t EpochBefore = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
   if (const uint64_t CachedSlot = ThreadWasmTailCache.Lookup(CacheKey, EpochBefore); CachedSlot != 0) {
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
     ActiveTailDispatch.Transport->MarkUsed(CachedSlot);
 #endif
     return CachedSlot;
@@ -1551,12 +1551,12 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
     }
   }
   if (Frame->WasmSignalRestoreGeneration != RestoreGeneration ||
-      FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, ProcessIs64Bit, Frame->State.rip) != RIP) {
+      FEX::HLE::WafexNormalizeCodeSegmentRIP(Frame, ProcessIs64Bit, Frame->State.rip) != RIP) {
     return 0;
   }
   const uint64_t EpochAfter = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
   ThreadWasmTailCache.Insert(CacheKey, Slot, EpochBefore, EpochAfter);
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
   if (Slot != 0) {
     ActiveTailDispatch.Transport->MarkUsed(Slot);
   }
@@ -1566,16 +1566,16 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
 
 Dispatcher::Dispatcher(Context::ContextImpl* Context) : CTX {Context} {
 #if defined(ARCHITECTURE_wasm64)
-  if (FEXWasmInstallThreadPool != nullptr) {
-    FEXWasmInstallThreadPool();
+  if (WafexInstallThreadPool != nullptr) {
+    WafexInstallThreadPool();
   }
 #endif
 }
 
 Dispatcher::~Dispatcher() {
 #if defined(ARCHITECTURE_wasm64)
-  if (FEXWasmShutdownThreadPool != nullptr) {
-    FEXWasmShutdownThreadPool();
+  if (WafexShutdownThreadPool != nullptr) {
+    WafexShutdownThreadPool();
   }
 #endif
 }
@@ -1604,7 +1604,7 @@ void Dispatcher::ExecuteJITCallback(Core::CpuStateFrame* Frame, uint64_t RIP) {
   }
 
   const bool Is64BitMode =
-    FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
+    FEX::HLE::WafexIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
   const uint64_t CallbackReturnAddress = Frame->Pointers.ThunkCallbackRet;
   const uint64_t OriginalRIP = Frame->State.rip;
   const uint64_t OriginalRSP = Frame->State.gregs[FEXCore::X86State::REG_RSP];
@@ -1632,10 +1632,10 @@ void Dispatcher::ExecuteJITCallback(Core::CpuStateFrame* Frame, uint64_t RIP) {
   CallbackStateRestore Restore {Frame, OriginalRIP, OriginalRSP};
   WasmGuestExecutionScope GuestExecution {Frame};
   if (Is64BitMode) {
-    FEXWasmMemoryStore(CallbackRSP, CallbackReturnAddress, Frame, sizeof(CallbackReturnAddress));
+    WafexMemoryStore(CallbackRSP, CallbackReturnAddress, Frame, sizeof(CallbackReturnAddress));
   } else {
     const uint32_t CallbackReturnAddress32 = static_cast<uint32_t>(CallbackReturnAddress);
-    FEXWasmMemoryStore(CallbackRSP, CallbackReturnAddress32, Frame, sizeof(CallbackReturnAddress32));
+    WafexMemoryStore(CallbackRSP, CallbackReturnAddress32, Frame, sizeof(CallbackReturnAddress32));
   }
   if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
     // Op_Thunk observes the pending guest fault after this import returns and
@@ -1676,7 +1676,7 @@ uint64_t Dispatcher::ExecuteSignalHandler(Core::CpuStateFrame* Frame) {
   return RunDispatchLoop(CTX, Frame, DispatchMode::SignalHandler);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmResetDispatcherThreadState() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexResetDispatcherThreadState() noexcept {
   FEXCore::CPU::ActiveTailDispatch = {};
 #if defined(ARCHITECTURE_wasm64)
   FEXCore::CPU::ThreadFastSyscallContext = {};

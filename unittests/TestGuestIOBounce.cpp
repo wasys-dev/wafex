@@ -321,9 +321,9 @@ int main() {
     std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIO.cpp");
     assert(In.is_open());
     const std::string GuestIOSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
-    const auto WritePos = GuestIOSrc.find("FEXWasmGuestWrite(");
+    const auto WritePos = GuestIOSrc.find("WafexGuestWrite(");
     assert(WritePos != std::string::npos);
-    const auto WriteEnd = GuestIOSrc.find("FEXWasmGuestPread(", WritePos);
+    const auto WriteEnd = GuestIOSrc.find("WafexGuestPread(", WritePos);
     assert(WriteEnd != std::string::npos);
     const auto WriteBody = GuestIOSrc.substr(WritePos, WriteEnd - WritePos);
     const auto Cached = WriteBody.find("if (CachedMode != 0)");

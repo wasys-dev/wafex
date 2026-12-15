@@ -13,7 +13,7 @@
 #include <sys/socket.h>
 #include <sys/uio.h>
 
-namespace FEXWasm::GuestMessageInternal {
+namespace Wafex::GuestMessageInternal {
 inline constexpr std::uint32_t GuestIovMax = 1024;
 
 enum class GuestMessageABI : std::uint8_t {
@@ -187,4 +187,4 @@ std::uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
 std::uint64_t SocketCallMessage(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestArguments, bool Receive);
 std::uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestMessages, std::uint32_t VLen,
                            std::int32_t Flags, GuestMessageABI ABI);
-} // namespace FEXWasm::GuestMessageInternal
+} // namespace Wafex::GuestMessageInternal

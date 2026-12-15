@@ -63,7 +63,7 @@ int ReadHostTimestamp(std::int32_t FD, std::uint32_t Command, X64SocketTimestamp
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSocketTimestampIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) {
+WafexGuestSocketTimestampIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -81,7 +81,7 @@ FEXWasmGuestSocketTimestampIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int
       return ErrorResult(Error);
     }
     if (!GuestRangeFits(GuestArgument, sizeof(Timestamp)) ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Timestamp, sizeof(Timestamp)) != 0) {
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Timestamp, sizeof(Timestamp)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);
@@ -91,7 +91,7 @@ FEXWasmGuestSocketTimestampIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSocketTimestampIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint32_t GuestArgument) {
+WafexGuestSocketTimestampIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint32_t GuestArgument) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -114,7 +114,7 @@ FEXWasmGuestSocketTimestampIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int
       static_cast<std::int32_t>(HostTimestamp.Subsecond),
     };
     if (!GuestRangeFits(GuestArgument, sizeof(GuestTimestamp)) ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestTimestamp, sizeof(GuestTimestamp)) != 0) {
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestTimestamp, sizeof(GuestTimestamp)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);
@@ -127,7 +127,7 @@ FEXWasmGuestSocketTimestampIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int
       return ErrorResult(Error);
     }
     if (!GuestRangeFits(GuestArgument, sizeof(Timestamp)) ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Timestamp, sizeof(Timestamp)) != 0) {
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Timestamp, sizeof(Timestamp)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);

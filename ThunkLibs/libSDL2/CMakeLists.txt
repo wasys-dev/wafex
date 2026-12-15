@@ -5,7 +5,7 @@ project(fex_libsdl2_thunk LANGUAGES CXX)
 set(FEX_LIBSDL2_THUNK_SIDE "" CACHE STRING "Build side: host or guest")
 set_property(CACHE FEX_LIBSDL2_THUNK_SIDE PROPERTY STRINGS host guest)
 
-foreach(_required IN ITEMS FEX_SOURCE_ROOT FEX_WASM_JIT_SOURCE_ROOT FEX_X86_DEV_ROOTFS FEX_HOST_THUNKGEN)
+foreach(_required IN ITEMS FEX_SOURCE_ROOT WAFEX_JIT_SOURCE_ROOT FEX_X86_DEV_ROOTFS FEX_HOST_THUNKGEN)
   if (NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
     message(FATAL_ERROR "Set ${_required} when configuring the libSDL2 thunk")
   endif()
@@ -29,8 +29,8 @@ file(MAKE_DIRECTORY "${_generated_dir}")
 
 if (FEX_LIBSDL2_THUNK_SIDE STREQUAL "host")
   foreach(_required IN ITEMS
-      FEX_WASM64_SDK_ROOT FEX_WASM_MAX_MEMORY_PAGES FEX_GENERATED_CONFIG_INCLUDE
-      FEX_THUNKGEN_HOST_ARGS_FILE FEX_WASM_HOST_THUNK_STUB)
+      WAFEX64_SDK_ROOT WAFEX_MAX_MEMORY_PAGES FEX_GENERATED_CONFIG_INCLUDE
+      FEX_THUNKGEN_HOST_ARGS_FILE WAFEX_HOST_THUNK_STUB)
     if (NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
       message(FATAL_ERROR "Set ${_required} for the wasm64 libSDL2 host thunk")
     endif()
@@ -60,11 +60,11 @@ if (FEX_LIBSDL2_THUNK_SIDE STREQUAL "host")
     "${_generated_dir}"
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${FEX_SOURCE_ROOT}/ThunkLibs/include"
-    "${FEX_WASM_JIT_SOURCE_ROOT}/Source"
+    "${WAFEX_JIT_SOURCE_ROOT}/Source"
     "${FEX_SOURCE_ROOT}/FEXCore/include"
     "${FEX_GENERATED_CONFIG_INCLUDE}")
   target_link_options(SDL2-host-64 PRIVATE
-    "${FEX_WASM_HOST_THUNK_STUB}"
+    "${WAFEX_HOST_THUNK_STUB}"
     "LINKER:--unresolved-symbols=report-all")
 elseif (FEX_LIBSDL2_THUNK_SIDE STREQUAL "guest")
   set(_generated_interface "${_generated_dir}/thunkgen_guest_libSDL2.inl")

@@ -128,16 +128,16 @@ int main() {
         std::fclose(FP);
         Ok &= Expect(Src.find("CachedAppliedHostSignalMask") != std::string::npos,
                      "SignalQueue.cpp defines thread-local CachedAppliedHostSignalMask");
-        Ok &= Expect(Src.find("FEXWasmApplyHostSignalMaskIfChanged") != std::string::npos,
-                     "SignalQueue.cpp exposes FEXWasmApplyHostSignalMaskIfChanged");
-        Ok &= Expect(Src.find("FEXWasmInvalidateHostSignalMaskCache") != std::string::npos,
+        Ok &= Expect(Src.find("WafexApplyHostSignalMaskIfChanged") != std::string::npos,
+                     "SignalQueue.cpp exposes WafexApplyHostSignalMaskIfChanged");
+        Ok &= Expect(Src.find("WafexInvalidateHostSignalMaskCache") != std::string::npos,
                      "SignalQueue.cpp invalidates host signal mask cache on kernel-frame/default mask change");
-        Ok &= Expect(Src.find("FEXWasmNoteAppliedHostSignalMask(ResumeHostMask)") != std::string::npos,
+        Ok &= Expect(Src.find("WafexNoteAppliedHostSignalMask(ResumeHostMask)") != std::string::npos,
                      "SignalQueue.cpp notes ResumeHostMask on deferred kernel-frame return instead of invalidating");
-        Ok &= Expect(Src.find("FEXWasmFlushDeferredHostSignalMask") != std::string::npos,
-                     "SignalQueue.cpp exposes FEXWasmFlushDeferredHostSignalMask");
-        Ok &= Expect(Src.find("FEX_WASM_TRACE_SIGMASK") != std::string::npos,
-                     "SignalQueue.cpp gates diagnostic trace on FEX_WASM_TRACE_SIGMASK");
+        Ok &= Expect(Src.find("WafexFlushDeferredHostSignalMask") != std::string::npos,
+                     "SignalQueue.cpp exposes WafexFlushDeferredHostSignalMask");
+        Ok &= Expect(Src.find("WAFEX_TRACE_SIGMASK") != std::string::npos,
+                     "SignalQueue.cpp gates diagnostic trace on WAFEX_TRACE_SIGMASK");
         Ok &= Expect(Src.find("Deferred.size() >= Deferred.capacity()") != std::string::npos,
                      "SignalQueue checks pre-reserved deferred capacity");
         Ok &= Expect(Src.find("Signal <= 0 ||\n      Signal > static_cast<int>(MAX_SIGNALS)") != std::string::npos,
@@ -168,7 +168,7 @@ int main() {
             BoundarySrc.append(Buf, N);
           }
           std::fclose(BoundaryFP);
-          Ok &= Expect(BoundarySrc.find("FEXWasmFlushDeferredHostSignalMask") != std::string::npos,
+          Ok &= Expect(BoundarySrc.find("WafexFlushDeferredHostSignalMask") != std::string::npos,
                        RelPath);
           Ok &= Expect(BoundarySrc.find("defined(ARCHITECTURE_wasm64)") != std::string::npos,
                        RelPath);
@@ -187,11 +187,11 @@ int main() {
             DeliverySrc.append(Buf, N);
           }
           std::fclose(DeliveryFP);
-          Ok &= Expect(DeliverySrc.find("FEXWasmInvalidateHostSignalMaskCache();") != std::string::npos,
+          Ok &= Expect(DeliverySrc.find("WafexInvalidateHostSignalMaskCache();") != std::string::npos,
                        "SignalDelivery.cpp HostSignalMaskScope invalidates cache on entry");
-          Ok &= Expect(DeliverySrc.find("FEXWasmNoteAppliedHostSignalMask(EntryMask);") != std::string::npos,
+          Ok &= Expect(DeliverySrc.find("WafexNoteAppliedHostSignalMask(EntryMask);") != std::string::npos,
                        "SignalDelivery.cpp HostSignalMaskScope notes EntryMask on exit");
-          Ok &= Expect(DeliverySrc.find("FEXWasmNoteAppliedHostSignalMask(Mask);") != std::string::npos,
+          Ok &= Expect(DeliverySrc.find("WafexNoteAppliedHostSignalMask(Mask);") != std::string::npos,
                        "SignalDelivery.cpp HostSignalMaskScope::Set notes Mask for guest handler execution");
         }
       }
@@ -208,9 +208,9 @@ int main() {
             TLSSrc.append(Buf, N);
           }
           std::fclose(TLSFP);
-          Ok &= Expect(TLSSrc.find("FEXWasmInvalidateHostSignalMaskCache();") != std::string::npos,
+          Ok &= Expect(TLSSrc.find("WafexInvalidateHostSignalMaskCache();") != std::string::npos,
                        "SignalTLS.cpp ScopedHostSignalMask invalidates cache on entry");
-          Ok &= Expect(TLSSrc.find("FEXWasmNoteAppliedHostSignalMask(OriginalMask);") != std::string::npos,
+          Ok &= Expect(TLSSrc.find("WafexNoteAppliedHostSignalMask(OriginalMask);") != std::string::npos,
                        "SignalTLS.cpp ScopedHostSignalMask notes OriginalMask on exit");
         }
       }
@@ -227,9 +227,9 @@ int main() {
             FaultSrc.append(Buf, N);
           }
           std::fclose(FaultFP);
-          Ok &= Expect(FaultSrc.find("FEXWasmInvalidateHostSignalMaskCache();") != std::string::npos,
+          Ok &= Expect(FaultSrc.find("WafexInvalidateHostSignalMaskCache();") != std::string::npos,
                        "SignalFault.cpp BlockHostSignalsAndGetMask invalidates cache on entry");
-          Ok &= Expect(FaultSrc.find("FEXWasmNoteAppliedHostSignalMask(Mask);") != std::string::npos,
+          Ok &= Expect(FaultSrc.find("WafexNoteAppliedHostSignalMask(Mask);") != std::string::npos,
                        "SignalFault.cpp ApplyHostSignalMask notes Mask on exit");
         }
       }
@@ -246,9 +246,9 @@ int main() {
             ForkSrc.append(Buf, N);
           }
           std::fclose(ForkFP);
-          Ok &= Expect(ForkSrc.find("FEXWasmInvalidateHostSignalMaskCache();") != std::string::npos,
+          Ok &= Expect(ForkSrc.find("WafexInvalidateHostSignalMaskCache();") != std::string::npos,
                        "GuestFork.cpp SetSignalMask invalidates cache when blocking");
-          Ok &= Expect(ForkSrc.find("FEXWasmNoteAppliedHostSignalMask(Mask);") != std::string::npos,
+          Ok &= Expect(ForkSrc.find("WafexNoteAppliedHostSignalMask(Mask);") != std::string::npos,
                        "GuestFork.cpp SetSignalMask notes restored Mask");
         }
       }

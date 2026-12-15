@@ -66,7 +66,7 @@ test("SnapshotStore falls back to memory backend and supports put/get/list/delet
   await assert.rejects(() => getSnapshot(store, "overlay.img"), /closed/);
 });
 
-test("SnapshotStore persists and reloads records through IndexedDB (fex-wasm-snapshots / snapshots)", async () => {
+test("SnapshotStore persists and reloads records through IndexedDB (wafex-snapshots / snapshots)", async () => {
   const backing = new Map();
   let createdStoreName = null;
   let openedDbName = null;
@@ -144,7 +144,7 @@ test("SnapshotStore persists and reloads records through IndexedDB (fex-wasm-sna
   const s1 = createSnapshotStore({ indexedDB: mockIndexedDb });
   await s1.ready;
   assert.equal(s1.backend, "indexeddb");
-  assert.equal(openedDbName, "fex-wasm-snapshots");
+  assert.equal(openedDbName, "wafex-snapshots");
   assert.equal(createdStoreName, "snapshots");
 
   await putSnapshot(s1, {

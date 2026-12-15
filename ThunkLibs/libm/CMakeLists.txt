@@ -5,7 +5,7 @@ project(fex_libm_thunk LANGUAGES CXX)
 set(FEX_LIBM_THUNK_SIDE "" CACHE STRING "Build side: host or guest")
 set_property(CACHE FEX_LIBM_THUNK_SIDE PROPERTY STRINGS host guest)
 
-foreach(_required IN ITEMS FEX_SOURCE_ROOT FEX_WASM_JIT_SOURCE_ROOT FEX_X86_DEV_ROOTFS FEX_HOST_THUNKGEN)
+foreach(_required IN ITEMS FEX_SOURCE_ROOT WAFEX_JIT_SOURCE_ROOT FEX_X86_DEV_ROOTFS FEX_HOST_THUNKGEN)
   if (NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
     message(FATAL_ERROR "Set ${_required} when configuring the libm thunk")
   endif()
@@ -14,7 +14,7 @@ endforeach()
 foreach(_required_path IN ITEMS
     "${FEX_SOURCE_ROOT}/ThunkLibs/include/common/Host.h"
     "${FEX_SOURCE_ROOT}/ThunkLibs/include/common/Guest.h"
-    "${FEX_WASM_JIT_SOURCE_ROOT}/scripts/prepare-thunk-provider.py"
+    "${WAFEX_JIT_SOURCE_ROOT}/scripts/prepare-thunk-provider.py"
     "${CMAKE_CURRENT_SOURCE_DIR}/libm_interface.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/licenses/musl-COPYRIGHT")
   if (NOT EXISTS "${_required_path}")
@@ -35,8 +35,8 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/licenses/musl-COPYRIGHT"
 
 if (FEX_LIBM_THUNK_SIDE STREQUAL "host")
   foreach(_required IN ITEMS
-      FEX_WASM64_SDK_ROOT FEX_WASM_MAX_MEMORY_PAGES FEX_GENERATED_CONFIG_INCLUDE
-      FEX_THUNKGEN_HOST_ARGS_FILE FEX_WASM_HOST_THUNK_STUB)
+      WAFEX64_SDK_ROOT WAFEX_MAX_MEMORY_PAGES FEX_GENERATED_CONFIG_INCLUDE
+      FEX_THUNKGEN_HOST_ARGS_FILE WAFEX_HOST_THUNK_STUB)
     if (NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
       message(FATAL_ERROR "Set ${_required} for the wasm64 libm host thunk")
     endif()
@@ -44,9 +44,9 @@ if (FEX_LIBM_THUNK_SIDE STREQUAL "host")
   foreach(_required_path IN ITEMS
       "${FEX_GENERATED_CONFIG_INCLUDE}"
       "${FEX_SOURCE_ROOT}/FEXCore/include"
-      "${FEX_WASM_JIT_SOURCE_ROOT}/Source"
+      "${WAFEX_JIT_SOURCE_ROOT}/Source"
       "${FEX_THUNKGEN_HOST_ARGS_FILE}"
-      "${FEX_WASM_HOST_THUNK_STUB}")
+      "${WAFEX_HOST_THUNK_STUB}")
     if (NOT EXISTS "${_required_path}")
       message(FATAL_ERROR "Required wasm64 host thunk input is missing: ${_required_path}")
     endif()
@@ -73,12 +73,12 @@ if (FEX_LIBM_THUNK_SIDE STREQUAL "host")
   target_include_directories(m-host-64 PRIVATE
     "${_generated_dir}"
     "${FEX_SOURCE_ROOT}/ThunkLibs/include"
-    "${FEX_WASM_JIT_SOURCE_ROOT}/Source"
+    "${WAFEX_JIT_SOURCE_ROOT}/Source"
     "${FEX_SOURCE_ROOT}/FEXCore/include"
     "${FEX_GENERATED_CONFIG_INCLUDE}")
   target_link_libraries(m-host-64 PRIVATE dl)
   target_link_options(m-host-64 PRIVATE
-    "${FEX_WASM_HOST_THUNK_STUB}"
+    "${WAFEX_HOST_THUNK_STUB}"
     "LINKER:--unresolved-symbols=report-all")
 elseif (FEX_LIBM_THUNK_SIDE STREQUAL "guest")
   if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libm-guest.map")

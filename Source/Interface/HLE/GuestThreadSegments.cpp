@@ -67,7 +67,7 @@ namespace {
   }
 } // namespace
 
-void FEXWasmInitializeThreadSegments(FEXCore::Core::CpuStateFrame* Frame, ThreadStateObject* Thread, bool HasInheritedThread, bool Is64BitMode) {
+void WafexInitializeThreadSegments(FEXCore::Core::CpuStateFrame* Frame, ThreadStateObject* Thread, bool HasInheritedThread, bool Is64BitMode) {
   LOGMAN_THROW_A_FMT(Frame != nullptr && Thread != nullptr, "Guest segment initialization requires a frame and owning thread");
 
   if (HasInheritedThread) {
@@ -102,7 +102,7 @@ void FEXWasmInitializeThreadSegments(FEXCore::Core::CpuStateFrame* Frame, Thread
   // initial CPUState so TLS setup remains owned by its existing path.
 }
 
-void FEXWasmSetSignalEntrySegments(FEXCore::Core::CpuStateFrame* Frame, ThreadStateObject* Thread, bool Is64BitMode) {
+void WafexSetSignalEntrySegments(FEXCore::Core::CpuStateFrame* Frame, ThreadStateObject* Thread, bool Is64BitMode) {
   LOGMAN_THROW_A_FMT(Frame != nullptr && Thread != nullptr, "Guest signal segment setup requires a frame and owning thread");
 
   auto& State = Frame->State;

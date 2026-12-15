@@ -134,8 +134,8 @@ private:
 
 } // namespace FEX::HLE
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInstallThreadPool() noexcept;
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmShutdownThreadPool() noexcept;
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmDrainThreadPoolForFork() noexcept;
-extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmIsIdlePooledHostTID(std::int32_t TID) noexcept;
-extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmIsCurrentThreadPooledWorker() noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY void WafexInstallThreadPool() noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY void WafexShutdownThreadPool() noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY void WafexDrainThreadPoolForFork() noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY bool WafexIsIdlePooledHostTID(std::int32_t TID) noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY bool WafexIsCurrentThreadPooledWorker() noexcept;

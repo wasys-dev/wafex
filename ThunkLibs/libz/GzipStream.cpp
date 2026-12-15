@@ -31,20 +31,20 @@
 // gzguts.h can redeclare this public function outside zlib.h's extern "C"
 // block when the target lacks _LFS64_LARGEFILE. Give the C symbol a distinct
 // C++ identifier so this translation unit still links to zlib's C entrypoint.
-#define FEXWASM_LIBZ_STRINGIFY_INNER(Value) #Value
-#define FEXWASM_LIBZ_STRINGIFY(Value) FEXWASM_LIBZ_STRINGIFY_INNER(Value)
-extern "C" z_off64_t ZEXPORT FEXWasmGzipTell64(gzFile File)
-  __asm__(FEXWASM_LIBZ_STRINGIFY(gztell64));
-extern "C" z_off64_t ZEXPORT FEXWasmGzipSeek64(gzFile File, z_off64_t Offset, int Whence)
-  __asm__(FEXWASM_LIBZ_STRINGIFY(gzseek64));
-extern "C" z_off64_t ZEXPORT FEXWasmGzipOffset64(gzFile File)
-  __asm__(FEXWASM_LIBZ_STRINGIFY(gzoffset64));
-extern "C" void FEXWasmGzipSetError(gz_statep State, int Error, const char* Message)
-  __asm__(FEXWASM_LIBZ_STRINGIFY(gz_error));
-#undef FEXWASM_LIBZ_STRINGIFY
-#undef FEXWASM_LIBZ_STRINGIFY_INNER
+#define WAFEX_LIBZ_STRINGIFY_INNER(Value) #Value
+#define WAFEX_LIBZ_STRINGIFY(Value) WAFEX_LIBZ_STRINGIFY_INNER(Value)
+extern "C" z_off64_t ZEXPORT WafexGzipTell64(gzFile File)
+  __asm__(WAFEX_LIBZ_STRINGIFY(gztell64));
+extern "C" z_off64_t ZEXPORT WafexGzipSeek64(gzFile File, z_off64_t Offset, int Whence)
+  __asm__(WAFEX_LIBZ_STRINGIFY(gzseek64));
+extern "C" z_off64_t ZEXPORT WafexGzipOffset64(gzFile File)
+  __asm__(WAFEX_LIBZ_STRINGIFY(gzoffset64));
+extern "C" void WafexGzipSetError(gz_statep State, int Error, const char* Message)
+  __asm__(WAFEX_LIBZ_STRINGIFY(gz_error));
+#undef WAFEX_LIBZ_STRINGIFY
+#undef WAFEX_LIBZ_STRINGIFY_INNER
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 namespace {
 
 static_assert(sizeof(void*) == sizeof(uint64_t));
@@ -205,12 +205,12 @@ GzipSessionReference AcquireSession(uint64_t GuestAddress, uint64_t Token) noexc
 
 void TriggerReadFault() noexcept {
   uint8_t Byte {};
-  (void)FEXWasmReadThunkArguments(&Byte, std::numeric_limits<uint64_t>::max(), sizeof(Byte));
+  (void)Wasm64ReadThunkArguments(&Byte, std::numeric_limits<uint64_t>::max(), sizeof(Byte));
 }
 
 void TriggerWriteFault() noexcept {
   const uint8_t Byte {};
-  (void)FEXWasmWriteThunkResult(std::numeric_limits<uint64_t>::max(), &Byte, sizeof(Byte));
+  (void)Wasm64WriteThunkResult(std::numeric_limits<uint64_t>::max(), &Byte, sizeof(Byte));
 }
 
 bool AddGuestOffset(uint64_t Base, uint64_t Offset, uint64_t* Result) noexcept {
@@ -244,7 +244,7 @@ bool ReadGuestString(uint64_t GuestString, OwnedGuestString* String) noexcept {
     }
 
     uint8_t Byte {};
-    if (!FEXWasmReadThunkArguments(&Byte, Address, sizeof(Byte))) {
+    if (!Wasm64ReadThunkArguments(&Byte, Address, sizeof(Byte))) {
       std::free(Data);
       return false;
     }
@@ -278,7 +278,7 @@ bool ReadGuestToken(uint64_t GuestFile, uint64_t* Token) noexcept {
     TriggerReadFault();
     return false;
   }
-  return FEXWasmReadThunkArguments(Token, TokenAddress, sizeof(*Token));
+  return Wasm64ReadThunkArguments(Token, TokenAddress, sizeof(*Token));
 }
 
 gz_statep GetHostState(gzFile File) noexcept {
@@ -306,11 +306,11 @@ bool WriteGuestPositionValue(uint64_t GuestFile, z_off64_t Position) noexcept {
     return false;
   }
   const int64_t GuestPosition = static_cast<int64_t>(Position);
-  return FEXWasmWriteThunkResult(PositionAddress, &GuestPosition, sizeof(GuestPosition));
+  return Wasm64WriteThunkResult(PositionAddress, &GuestPosition, sizeof(GuestPosition));
 }
 
 bool WriteGuestPosition(uint64_t GuestFile, gzFile HostFile) noexcept {
-  return WriteGuestPositionValue(GuestFile, FEXWasmGzipTell64(HostFile));
+  return WriteGuestPositionValue(GuestFile, WafexGzipTell64(HostFile));
 }
 
 bool CopyGzipItemChunk(bool ToGuest, uint64_t GuestBuffer, uint64_t Offset,
@@ -324,8 +324,8 @@ bool CopyGzipItemChunk(bool ToGuest, uint64_t GuestBuffer, uint64_t Offset,
     }
     return false;
   }
-  return ToGuest ? FEXWasmWriteThunkResult(GuestAddress, Buffer, Count) :
-                   FEXWasmReadThunkArguments(Buffer, GuestAddress, Count);
+  return ToGuest ? Wasm64WriteThunkResult(GuestAddress, Buffer, Count) :
+                   Wasm64ReadThunkArguments(Buffer, GuestAddress, Count);
 }
 
 uint64_t TransferGzipItems(bool Read, uint64_t GuestFile, uint64_t GuestBuffer,
@@ -415,7 +415,7 @@ int GzipStreamOpenResult(uint64_t GuestFile, int FD, uint64_t GuestMode) noexcep
   }
 
   uint64_t ValidatedGuestFile {};
-  if (!FEXWasmValidateThunkResultRange(GuestFile, 0, sizeof(GuestGzFile64),
+  if (!Wasm64ValidateThunkResultRange(GuestFile, 0, sizeof(GuestGzFile64),
                                       &ValidatedGuestFile)) {
     return 0;
   }
@@ -434,7 +434,7 @@ int GzipStreamOpenResult(uint64_t GuestFile, int FD, uint64_t GuestMode) noexcep
   // Complete fallible guest setup before gzdopen takes ownership of FD.
   GuestGzFile64 GuestState {};
   GuestState.Token = Session->Token;
-  if (!FEXWasmWriteThunkResult(GuestFile, &GuestState, sizeof(GuestState))) {
+  if (!Wasm64WriteThunkResult(GuestFile, &GuestState, sizeof(GuestState))) {
     UnregisterSession(Session);
     ReleaseSession(Session);
     return 0;
@@ -487,7 +487,7 @@ int GzipStreamReadResult(uint64_t GuestFile, uint64_t GuestBuffer, unsigned Leng
 
   uint64_t ValidatedGuestBuffer {};
   if (GuestBuffer == 0 ||
-      !FEXWasmValidateThunkResultRange(GuestBuffer, 0, Length, &ValidatedGuestBuffer)) {
+      !Wasm64ValidateThunkResultRange(GuestBuffer, 0, Length, &ValidatedGuestBuffer)) {
     TriggerWriteFault();
     return -1;
   }
@@ -502,7 +502,7 @@ int GzipStreamReadResult(uint64_t GuestFile, uint64_t GuestBuffer, unsigned Leng
   Errno.Capture();
   bool CopySucceeded = true;
   if (Result > 0) {
-    CopySucceeded = FEXWasmWriteThunkResult(GuestBuffer, Output, static_cast<std::size_t>(Result));
+    CopySucceeded = Wasm64WriteThunkResult(GuestBuffer, Output, static_cast<std::size_t>(Result));
   }
   std::free(Output);
 
@@ -555,7 +555,7 @@ int GzipStreamWriteResult(uint64_t GuestFile, uint64_t GuestBuffer, unsigned Len
     Errno.Capture();
     return 0;
   }
-  if (!FEXWasmReadThunkArguments(Input, GuestBuffer, Length)) {
+  if (!Wasm64ReadThunkArguments(Input, GuestBuffer, Length)) {
     std::free(Input);
     return 0;
   }
@@ -690,7 +690,7 @@ int GzipStreamGetSResult(
 
   bool CopySucceeded = true;
   if (CopyLength != 0) {
-    CopySucceeded = FEXWasmWriteThunkResult(GuestBuffer, Output, CopyLength);
+    CopySucceeded = Wasm64WriteThunkResult(GuestBuffer, Output, CopyLength);
   }
   if (Length > 1) {
     std::free(Output);
@@ -817,7 +817,7 @@ int64_t GzipStreamPrintfPrepareResult(
   if (State->size == 0) {
     return Z_STREAM_ERROR;
   }
-  if (!FEXWasmWriteThunkResult(GuestSessionToken, &Session->Token, sizeof(Session->Token))) {
+  if (!Wasm64WriteThunkResult(GuestSessionToken, &Session->Token, sizeof(Session->Token))) {
     return Z_STREAM_ERROR;
   }
   return static_cast<int64_t>(State->size);
@@ -848,7 +848,7 @@ int GzipStreamPrintfOutOfMemoryResult(
     return Result;
   }
 
-  FEXWasmGzipSetError(GetHostState(Session->HostFile), Z_MEM_ERROR, "out of memory");
+  WafexGzipSetError(GetHostState(Session->HostFile), Z_MEM_ERROR, "out of memory");
   Errno.Capture();
   return GetHostState(Session->HostFile)->err;
 }
@@ -892,14 +892,14 @@ int GzipStreamPrintfFinishResult(
   const std::size_t Count = Length;
   if (Count > std::numeric_limits<std::size_t>::max() / sizeof(uint64_t) ||
       Count > (std::numeric_limits<std::size_t>::max() - 1) / 2) {
-    FEXWasmGzipSetError(State, Z_MEM_ERROR, "out of memory");
+    WafexGzipSetError(State, Z_MEM_ERROR, "out of memory");
     Errno.Capture();
     return State->err;
   }
   const std::size_t ArgumentsSize = Count * sizeof(uint64_t);
   const std::size_t FormatSize = Count * 2 + 1;
   if (ArgumentsSize > std::numeric_limits<std::size_t>::max() - FormatSize) {
-    FEXWasmGzipSetError(State, Z_MEM_ERROR, "out of memory");
+    WafexGzipSetError(State, Z_MEM_ERROR, "out of memory");
     Errno.Capture();
     return State->err;
   }
@@ -907,13 +907,13 @@ int GzipStreamPrintfFinishResult(
   const std::size_t StorageSize = ArgumentsSize + FormatSize;
   auto* Storage = static_cast<uint8_t*>(std::malloc(StorageSize));
   if (!Storage) {
-    FEXWasmGzipSetError(State, Z_MEM_ERROR, "out of memory");
+    WafexGzipSetError(State, Z_MEM_ERROR, "out of memory");
     Errno.Capture();
     return State->err;
   }
 
   auto* Arguments = reinterpret_cast<uint64_t*>(Storage);
-  if (!FEXWasmReadThunkArguments(Storage, GuestBytes, Count)) {
+  if (!Wasm64ReadThunkArguments(Storage, GuestBytes, Count)) {
     std::free(Storage);
     return Z_STREAM_ERROR;
   }
@@ -1080,7 +1080,7 @@ int64_t GzipStreamSeekResult(uint64_t GuestFile, int64_t Offset, int Whence) noe
     return -1;
   }
 
-  const z_off64_t Result = FEXWasmGzipSeek64(Session->HostFile, Offset, Whence);
+  const z_off64_t Result = WafexGzipSeek64(Session->HostFile, Offset, Whence);
   Errno.Capture();
   if (Result < 0 || !WriteGuestPositionValue(GuestFile, Result)) {
     return -1;
@@ -1113,11 +1113,11 @@ static int64_t QueryGzipPosition(uint64_t GuestFile, z_off64_t (*Query)(gzFile))
 }
 
 int64_t GzipStreamTellResult(uint64_t GuestFile) noexcept {
-  return QueryGzipPosition(GuestFile, FEXWasmGzipTell64);
+  return QueryGzipPosition(GuestFile, WafexGzipTell64);
 }
 
 int64_t GzipStreamOffsetResult(uint64_t GuestFile) noexcept {
-  return QueryGzipPosition(GuestFile, FEXWasmGzipOffset64);
+  return QueryGzipPosition(GuestFile, WafexGzipOffset64);
 }
 
 int GzipStreamEofResult(uint64_t GuestFile) noexcept {
@@ -1225,7 +1225,7 @@ int GzipStreamErrorBeginResult(uint64_t GuestFile, uint64_t GuestErrnum,
   // zlib writes errnum before returning its message pointer. Keep this copyout
   // ahead of any snapshot allocation so a bad errnum retains precedence.
   if (GuestErrnum != 0 &&
-      !FEXWasmWriteThunkResult(GuestErrnum, &ErrorCode, sizeof(ErrorCode))) {
+      !Wasm64WriteThunkResult(GuestErrnum, &ErrorCode, sizeof(ErrorCode))) {
     return GzipErrorBeginFailed;
   }
 
@@ -1251,7 +1251,7 @@ int GzipStreamErrorBeginResult(uint64_t GuestFile, uint64_t GuestErrnum,
     .MessageLength = static_cast<uint64_t>(MessageLength),
     .SnapshotToken = SnapshotToken,
   };
-  if (!FEXWasmWriteThunkResult(GuestQueryResult, &Result, sizeof(Result))) {
+  if (!Wasm64WriteThunkResult(GuestQueryResult, &Result, sizeof(Result))) {
     std::free(Snapshot);
     return GzipErrorBeginFailed;
   }
@@ -1292,7 +1292,7 @@ int GzipStreamErrorCopyResult(uint64_t GuestFile, uint64_t SnapshotToken,
   if (MessageLength != Session->ErrorSnapshotLength) {
     return GzipErrorCopyFailed;
   }
-  if (!FEXWasmWriteThunkResult(GuestMessage, Session->ErrorSnapshot,
+  if (!Wasm64WriteThunkResult(GuestMessage, Session->ErrorSnapshot,
                                static_cast<std::size_t>(Session->ErrorSnapshotLength))) {
     return GzipErrorCopyFailed;
   }
@@ -1372,4 +1372,4 @@ uint64_t GzipStreamCloseWriteResult(uint64_t GuestFile) noexcept {
   return GzipStreamCloseModeResult(GuestFile, true);
 }
 
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal

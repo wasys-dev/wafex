@@ -24,12 +24,12 @@ WasmGuestExecutionScope::WasmGuestExecutionScope(FEXCore::Core::CpuStateFrame* F
 WasmGuestExecutionScope::~WasmGuestExecutionScope() noexcept = default;
 } // namespace FEXCore::CPU
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmValidateGuestRange(
+extern "C" FEX_DEFAULT_VISIBILITY int WafexValidateGuestRange(
   FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size, uint32_t /*RequiredProtection*/) {
   return (Frame != nullptr && (Size == 0 || Address != 0)) ? 0 : -EFAULT;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" FEX_DEFAULT_VISIBILITY int Wasm64CopyFromUser(void* Dest, const void* Src, std::size_t Size) {
   if (Size == 0) {
     return 0;
   }
@@ -40,7 +40,7 @@ extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCopyFromUser(void* Dest, const void
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCopyToUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" FEX_DEFAULT_VISIBILITY int Wasm64CopyToUser(void* Dest, const void* Src, std::size_t Size) {
   if (Size == 0) {
     return 0;
   }
@@ -55,24 +55,24 @@ int main() {
   FEXCore::Core::CpuStateFrame Frame {};
 
   // 1. Null frame / nfds==0 / null GuestFds / wraparound / RLIMIT_NOFILE fast paths.
-  assert(FEXWasmGuestPoll(nullptr, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
-  assert(FEXWasmGuestPoll(&Frame, 0xdeadbeefULL, 0, 0) == 0);
-  assert(FEXWasmGuestPoll(&Frame, 0, 1, 0) == static_cast<std::uint64_t>(-EFAULT));
-  assert(FEXWasmGuestPoll(&Frame, UINTPTR_MAX - 3, 1, 0) == static_cast<std::uint64_t>(-EFAULT));
-  assert(FEXWasmGuestPoll(&Frame, 0x1000ULL, UINT32_MAX, 0) == static_cast<std::uint64_t>(-EINVAL));
-  assert(FEXWasmGuestPipe(&Frame, UINTPTR_MAX - 3) == static_cast<std::uint64_t>(-EFAULT));
-  assert(FEXWasmGuestPipe2(&Frame, UINTPTR_MAX - 3, O_CLOEXEC) == static_cast<std::uint64_t>(-EFAULT));
+  assert(WafexGuestPoll(nullptr, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(WafexGuestPoll(&Frame, 0xdeadbeefULL, 0, 0) == 0);
+  assert(WafexGuestPoll(&Frame, 0, 1, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(WafexGuestPoll(&Frame, UINTPTR_MAX - 3, 1, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(WafexGuestPoll(&Frame, 0x1000ULL, UINT32_MAX, 0) == static_cast<std::uint64_t>(-EINVAL));
+  assert(WafexGuestPipe(&Frame, UINTPTR_MAX - 3) == static_cast<std::uint64_t>(-EFAULT));
+  assert(WafexGuestPipe2(&Frame, UINTPTR_MAX - 3, O_CLOEXEC) == static_cast<std::uint64_t>(-EFAULT));
 
-  // FEXWasmGuestPipe round-trip.
+  // WafexGuestPipe round-trip.
   int PlainPipeFds[2] {-1, -1};
-  assert(FEXWasmGuestPipe(&Frame, reinterpret_cast<std::uintptr_t>(PlainPipeFds)) == 0);
+  assert(WafexGuestPipe(&Frame, reinterpret_cast<std::uintptr_t>(PlainPipeFds)) == 0);
   assert(PlainPipeFds[0] >= 0 && PlainPipeFds[1] >= 0);
   (void)::close(PlainPipeFds[0]);
   (void)::close(PlainPipeFds[1]);
 
   // 2. Pipe2 + stack-buffer poll path (nfds <= kGuestPollStackFDCount).
   int PipeFds[2] {-1, -1};
-  assert(FEXWasmGuestPipe2(&Frame, reinterpret_cast<std::uintptr_t>(PipeFds), O_CLOEXEC | O_NONBLOCK) == 0);
+  assert(WafexGuestPipe2(&Frame, reinterpret_cast<std::uintptr_t>(PipeFds), O_CLOEXEC | O_NONBLOCK) == 0);
   assert(PipeFds[0] >= 0 && PipeFds[1] >= 0);
 
   const char Byte = 'x';
@@ -82,7 +82,7 @@ int main() {
     {.fd = PipeFds[0], .events = POLLIN, .revents = 0},
     {.fd = PipeFds[1], .events = POLLOUT, .revents = 0},
   }};
-  assert(FEXWasmGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(SmallFds.data()), SmallFds.size(), 0) == 2);
+  assert(WafexGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(SmallFds.data()), SmallFds.size(), 0) == 2);
   assert((SmallFds[0].revents & POLLIN) != 0);
   assert((SmallFds[1].revents & POLLOUT) != 0);
 
@@ -96,7 +96,7 @@ int main() {
   }
   LargeFds[LargeCount - 1].fd = PipeFds[0];
   LargeFds[LargeCount - 1].events = POLLIN;
-  assert(FEXWasmGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(LargeFds.data()), LargeFds.size(), 0) == 1);
+  assert(WafexGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(LargeFds.data()), LargeFds.size(), 0) == 1);
   assert(LargeFds[0].revents == 0);
   assert((LargeFds[LargeCount - 1].revents & POLLIN) != 0);
 
@@ -109,14 +109,14 @@ int main() {
   }
   BoundaryFds.back().fd = PipeFds[1];
   BoundaryFds.back().events = POLLOUT;
-  assert(FEXWasmGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(BoundaryFds.data()), BoundaryFds.size(), 0) == 1);
+  assert(WafexGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(BoundaryFds.data()), BoundaryFds.size(), 0) == 1);
   assert(BoundaryFds.front().revents == 0);
   assert((BoundaryFds.back().revents & POLLOUT) != 0);
 
   // 5. Pipe2 null-frame / null-pointer fast-fail and GuestInotify/GuestFanotify stack-buffer checks.
-  assert(FEXWasmGuestPipe2(nullptr, reinterpret_cast<std::uintptr_t>(PipeFds), 0) ==
+  assert(WafexGuestPipe2(nullptr, reinterpret_cast<std::uintptr_t>(PipeFds), 0) ==
          static_cast<std::uint64_t>(-EFAULT));
-  assert(FEXWasmGuestPipe2(&Frame, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(WafexGuestPipe2(&Frame, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
   {
     std::string TestFile(__FILE__);
     const std::size_t Pos = TestFile.rfind("unittests/");
@@ -136,7 +136,7 @@ int main() {
     for (const char* RelPath : {"Source/Interface/HLE/GuestInotify.cpp", "Source/Interface/HLE/GuestFanotify.cpp"}) {
       const std::string Src = ReadFileStr(Root + RelPath);
       assert(Src.find("char GuestPathBuffer[PATH_MAX];") != std::string::npos);
-      assert(Src.find("FEXWasmCopyGuestPath") != std::string::npos);
+      assert(Src.find("WafexCopyGuestPath") != std::string::npos);
       assert(Src.find("std::malloc") == std::string::npos);
       assert(Src.find("std::vector") == std::string::npos);
     }
@@ -146,7 +146,7 @@ int main() {
          {"Source/Interface/HLE/GuestUtimens.cpp", "Source/Interface/HLE/GuestStat.cpp", "Source/Interface/HLE/GuestStatx.cpp"}) {
       const std::string Src = ReadFileStr(Root + RelPath);
       assert(Src.find("char HostPath[PATH_MAX];") != std::string::npos);
-      assert(Src.find("FEXWasmCopyGuestPath") != std::string::npos);
+      assert(Src.find("WafexCopyGuestPath") != std::string::npos);
       assert(Src.find("std::malloc") == std::string::npos);
       assert(Src.find("std::vector") == std::string::npos);
     }
@@ -163,7 +163,7 @@ int main() {
 
     const std::string FileHandleSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileHandle.cpp");
     assert(FileHandleSrc.find("char HostPath[PATH_MAX];") != std::string::npos);
-    assert(FileHandleSrc.find("FEXWasmCopyGuestPath") != std::string::npos);
+    assert(FileHandleSrc.find("WafexCopyGuestPath") != std::string::npos);
     assert(FileHandleSrc.find("std::malloc") == std::string::npos);
     assert(FileHandleSrc.find("std::vector") == std::string::npos);
 
@@ -206,7 +206,7 @@ int main() {
     const std::string GuestFDSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFD.cpp");
     assert(GuestFDSrc.find("if (Nfds > FEX::HLE::kGuestPollStackFDCount)") != std::string::npos);
     struct pollfd TimeoutFd {.fd = -1, .events = POLLIN, .revents = 0x7fff};
-    assert(FEXWasmGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(&TimeoutFd), 1, 0) == 0);
+    assert(WafexGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(&TimeoutFd), 1, 0) == 0);
     assert(TimeoutFd.revents == 0);
 
     // 11. GuestPoll.cpp also skips getrlimit(RLIMIT_NOFILE) on stack-buffered poll (Nfds <= PollStackFDCount).

@@ -53,7 +53,7 @@ std::uint64_t BorrowedSignalActions::Syscall(FEXCore::Core::CpuStateFrame* Frame
   // Linux copies the proposed action before validating the signal number.
   if (GuestNew != 0 &&
       (GuestNew > std::numeric_limits<std::uintptr_t>::max() - sizeof(Next) ||
-       FEXWasmCopyFromUser(&Next, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestNew)), sizeof(Next)) != 0)) {
+       Wasm64CopyFromUser(&Next, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestNew)), sizeof(Next)) != 0)) {
     return static_cast<std::uint64_t>(-EFAULT);
   }
   if (!ValidSignal(Signal) || (GuestNew && (Signal == KillSignal || Signal == StopSignal))) {
@@ -72,7 +72,7 @@ std::uint64_t BorrowedSignalActions::Syscall(FEXCore::Core::CpuStateFrame* Frame
   // As with rt_sigaction, a failing old-action copy leaves the update applied.
   if (GuestOld != 0 &&
       (GuestOld > std::numeric_limits<std::uintptr_t>::max() - sizeof(Old) ||
-       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOld)), &Old, sizeof(Old)) != 0)) {
+       Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOld)), &Old, sizeof(Old)) != 0)) {
     return static_cast<std::uint64_t>(-EFAULT);
   }
   return 0;

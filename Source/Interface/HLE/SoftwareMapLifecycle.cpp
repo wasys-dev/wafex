@@ -266,7 +266,7 @@ std::uint64_t WasmProtectGuestMemory(FEXCore::Context::Context* Context, Syscall
     }
 
     const int PrepareResult =
-      FEXWasmPrepareGuestProtection(Context, ProtectAddress, ProtectLength, NormalizedProtection, Prepared);
+      WafexPrepareGuestProtection(Context, ProtectAddress, ProtectLength, NormalizedProtection, Prepared);
     if (PrepareResult != 0) {
       return static_cast<std::uint64_t>(PrepareResult);
     }

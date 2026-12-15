@@ -18,7 +18,7 @@ nix_store=$1
 reginfo=$2
 archive=$3
 shift 3
-roots=("$FEX_WASM64_SDK_ROOT" "$FEX_WASM64_RUNTIME_ASSETS")
+roots=("$WAFEX64_SDK_ROOT" "$WAFEX64_RUNTIME_ASSETS")
 if [[ -n $FEX_NATIVE_TOOLING_ROOT ]]; then
   roots+=("$FEX_NATIVE_TOOLING_ROOT")
 fi
@@ -237,8 +237,8 @@ def main():
             "NIX_USER_CONF_FILES": "/nix/etc/nix/disabled-user-config",
             "NIX_CONFIG": "build-users-group =\nsubstituters =\nmax-jobs = 0\n",
             "CCACHE_DIR": "/nix/cache/ccache",
-            "FEX_WASM64_SDK_ROOT": sdk,
-            "FEX_WASM64_RUNTIME_ASSETS": runtime,
+            "WAFEX64_SDK_ROOT": sdk,
+            "WAFEX64_RUNTIME_ASSETS": runtime,
             "FEX_NATIVE_TOOLING_ROOT": tooling,
         }
         env_args = [

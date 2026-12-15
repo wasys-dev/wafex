@@ -9,8 +9,8 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestQuotactlFD64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestQuotactlFD64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD, std::uint32_t Command, std::uint32_t ID, std::uint64_t GuestArgument);
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestQuotactlFD32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestQuotactlFD32(
   FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD, std::uint32_t Command, std::uint32_t ID, std::uint32_t GuestArgument);

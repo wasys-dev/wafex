@@ -1040,7 +1040,7 @@ bool CopyFromGuest(void* HostBuffer, uint64_t GuestAddress, std::size_t Size) no
   if (GuestAddress == 0 || GuestAddress > UINTPTR_MAX - Size) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(uint64_t GuestAddress, const void* HostBuffer, std::size_t Size) noexcept {
@@ -1050,7 +1050,7 @@ bool CopyToGuest(uint64_t GuestAddress, const void* HostBuffer, std::size_t Size
   if (GuestAddress == 0 || GuestAddress > UINTPTR_MAX - Size) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
 }
 
 constexpr std::size_t kStackSocketOptionBytes = 256;
@@ -1095,7 +1095,7 @@ uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   // Linux updates optlen before checking/copying optval. Preserve that order
   // for short buffers and for a known-invalid output range, without consuming
   // the retained SYN.
-  if (FEXWasmValidateGuestRange(Frame, GuestOptlenPointer, sizeof(uint32_t),
+  if (WafexValidateGuestRange(Frame, GuestOptlenPointer, sizeof(uint32_t),
                                 FEXCore::CPU::WasmGuestAddressSpace::Write) != 0) {
     return ErrorResult(EFAULT);
   }
@@ -1108,7 +1108,7 @@ uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
     return ErrorResult(EINVAL);
   }
 
-  if (FEXWasmValidateGuestRange(Frame, GuestOptval, RequiredLength,
+  if (WafexValidateGuestRange(Frame, GuestOptval, RequiredLength,
                                 FEXCore::CPU::WasmGuestAddressSpace::Write) != 0) {
     if (!CopyToGuest(GuestOptlenPointer, &GuestRequiredLength, sizeof(GuestRequiredLength))) {
       return ErrorResult(EFAULT);
@@ -2195,7 +2195,7 @@ uint64_t GetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
     if (RawGuestLength > sizeof(Address)) {
       return ErrorResult(EOVERFLOW);
     }
-    if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOptval)), &Address,
+    if (Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOptval)), &Address,
                                  RawGuestLength) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -2406,12 +2406,12 @@ uint64_t GetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSetSockOpt(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_t Level,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSetSockOpt(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_t Level,
                                                                   int32_t Option, uint64_t GuestOptval, uint32_t GuestOptlen) {
   return SetSocketOption(Frame, FD, Level, Option, GuestOptval, GuestOptlen);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestGetSockOpt(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_t Level,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestGetSockOpt(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_t Level,
                                                                   int32_t Option, uint64_t GuestOptval, uint64_t GuestOptlenPointer) {
   return GetSocketOption(Frame, FD, Level, Option, GuestOptval, GuestOptlenPointer);
 }

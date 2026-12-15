@@ -81,7 +81,7 @@ HostBufArray<T> AllocHostBufArray(size_t count) noexcept {
 }
 
 bool ReadGuestClientArray(void* dst, uint64_t guest_addr, size_t bytes) {
-  return FEXWasmReadThunkArguments(dst, guest_addr, bytes);
+  return Wasm64ReadThunkArguments(dst, guest_addr, bytes);
 }
 } // namespace
 
@@ -106,7 +106,7 @@ static void fexfn_impl_libGL_fex_glShaderSource(GLuint s, GLsizei c, const GLcha
   if (len) {
     local_len = AllocHostBuf<GLint>(count);
     if (!local_len ||
-        !FEXWasmReadThunkArguments(local_len.get(), reinterpret_cast<uint64_t>(len),
+        !Wasm64ReadThunkArguments(local_len.get(), reinterpret_cast<uint64_t>(len),
                                    count * sizeof(GLint))) {
       return;
     }
@@ -120,7 +120,7 @@ static void fexfn_impl_libGL_fex_glShaderSource(GLuint s, GLsizei c, const GLcha
   for (size_t i = 0; i < count; ++i) {
     uint64_t guest_str = 0;
     const uint64_t slot_addr = reinterpret_cast<uint64_t>(str) + i * sizeof(uint64_t);
-    if (!FEXWasmReadThunkPointer(slot_addr, sizeof(uint64_t), &guest_str)) {
+    if (!WafexReadThunkPointer(slot_addr, sizeof(uint64_t), &guest_str)) {
       return;
     }
     if (guest_str == 0) {
@@ -130,7 +130,7 @@ static void fexfn_impl_libGL_fex_glShaderSource(GLuint s, GLsizei c, const GLcha
       const size_t bytes = static_cast<size_t>(len_ptr[i]);
       str_bufs[i] = AllocHostBuf<char>(bytes + 1);
       if (!str_bufs[i] ||
-          (bytes > 0 && !FEXWasmReadThunkArguments(str_bufs[i].get(), guest_str, bytes))) {
+          (bytes > 0 && !Wasm64ReadThunkArguments(str_bufs[i].get(), guest_str, bytes))) {
         return;
       }
       local_ptrs[i] = str_bufs[i].get();
@@ -141,8 +141,8 @@ static void fexfn_impl_libGL_fex_glShaderSource(GLuint s, GLsizei c, const GLcha
         return;
       }
       size_t out_len = 0;
-      const auto res = FEXWasmReadThunkString(str_bufs[i].get(), guest_str, kMaxShaderSrc, &out_len);
-      if (res == FEXWasmThunkStringReadResult::GuestFault) {
+      const auto res = WafexReadThunkString(str_bufs[i].get(), guest_str, kMaxShaderSrc, &out_len);
+      if (res == WafexThunkStringReadResult::GuestFault) {
         return;
       }
       local_ptrs[i] = str_bufs[i].get();
@@ -171,7 +171,7 @@ static void GenResourceIds(void (*fn)(GLsizei, GLuint*), GLsizei n, GLuint* out)
     }
   }
   fn(n, ids);
-  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(out), ids,
+  (void)Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(out), ids,
                                 static_cast<size_t>(n) * sizeof(GLuint));
 }
 
@@ -195,7 +195,7 @@ static void fexfn_impl_libGL_fex_glBufferData(GLenum t, GLsizeiptr sz, const voi
     data_ptr = heap_data.get();
   }
   if (!data_ptr ||
-      !FEXWasmReadThunkArguments(data_ptr, reinterpret_cast<uint64_t>(d),
+      !Wasm64ReadThunkArguments(data_ptr, reinterpret_cast<uint64_t>(d),
                                  static_cast<size_t>(sz))) {
     return;
   }
@@ -225,7 +225,7 @@ static void fexfn_impl_libGL_fex_glTexImage2D(GLenum t, GLint lvl, GLint ifmt, G
     heap_px = AllocHostBuf<uint8_t>(bytes);
     px_ptr = heap_px.get();
   }
-  if (!px_ptr || !FEXWasmReadThunkArguments(px_ptr, reinterpret_cast<uint64_t>(px), bytes)) {
+  if (!px_ptr || !Wasm64ReadThunkArguments(px_ptr, reinterpret_cast<uint64_t>(px), bytes)) {
     return;
   }
   ::fex_glTexImage2D(t, lvl, ifmt, w, h, b, fmt, tp, px_ptr);
@@ -266,9 +266,9 @@ static GLint fexfn_impl_libGL_fex_glGetUniformLocation(GLuint program, const GLc
   }
   char local_name[512] = {};
   size_t out_len = 0;
-  const auto res = FEXWasmReadThunkString(local_name, reinterpret_cast<uint64_t>(name),
+  const auto res = WafexReadThunkString(local_name, reinterpret_cast<uint64_t>(name),
                                           sizeof(local_name), &out_len);
-  if (res == FEXWasmThunkStringReadResult::GuestFault) {
+  if (res == WafexThunkStringReadResult::GuestFault) {
     return -1;
   }
   return ::fex_glGetUniformLocation(program, local_name);
@@ -292,7 +292,7 @@ static void fexfn_impl_libGL_fex_glUniformMatrix4fv(GLint loc, GLsizei count, GL
     }
     ptr = heap_vals.get();
   }
-  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
+  if (!Wasm64ReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
     return;
   }
   ::fex_glUniformMatrix4fv(loc, count, transpose, ptr);
@@ -320,7 +320,7 @@ static void fexfn_impl_libGL_fex_glUniform4fv(GLint loc, GLsizei count, const GL
     }
     ptr = heap_vals.get();
   }
-  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
+  if (!Wasm64ReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
     return;
   }
   ::fex_glUniform4fv(loc, count, ptr);
@@ -350,7 +350,7 @@ static GLenum fexfn_impl_libGL_fex_glGetError(void) {
   return ::fex_glGetError();
 }
 
-static int fexfn_impl_libGL_FEXWasmGLCopyString(GLenum name, uint64_t dst_guest_addr,
+static int fexfn_impl_libGL_WafexGLCopyString(GLenum name, uint64_t dst_guest_addr,
                                                 uint32_t capacity) {
   if (!dst_guest_addr || capacity == 0) {
     return -1;
@@ -372,7 +372,7 @@ static int fexfn_impl_libGL_FEXWasmGLCopyString(GLenum name, uint64_t dst_guest_
     std::memcpy(dst_buf, str, copy_len);
   }
   dst_buf[copy_len] = '\0';
-  return FEXWasmWriteThunkResult(dst_guest_addr, dst_buf, copy_len + 1) ? static_cast<int>(copy_len) : -1;
+  return Wasm64WriteThunkResult(dst_guest_addr, dst_buf, copy_len + 1) ? static_cast<int>(copy_len) : -1;
 }
 
 static void fexfn_impl_libGL_fex_glGetIntegerv(GLenum pname, GLint* data) {
@@ -382,7 +382,7 @@ static void fexfn_impl_libGL_fex_glGetIntegerv(GLenum pname, GLint* data) {
   GLint vals[4] = {0, 0, 0, 0};
   ::fex_glGetIntegerv(pname, vals);
   const size_t count = (pname == GL_VIEWPORT) ? 4u : 1u;
-  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(data), vals, count * sizeof(GLint));
+  (void)Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(data), vals, count * sizeof(GLint));
 }
 
 static void fexfn_impl_libGL_fex_glBindAttribLocation(GLuint program, GLuint index, const GLchar* name) {
@@ -391,8 +391,8 @@ static void fexfn_impl_libGL_fex_glBindAttribLocation(GLuint program, GLuint ind
   }
   char local_name[256] = {};
   size_t out_len = 0;
-  if (FEXWasmReadThunkString(local_name, reinterpret_cast<uint64_t>(name), sizeof(local_name), &out_len) ==
-      FEXWasmThunkStringReadResult::GuestFault) {
+  if (WafexReadThunkString(local_name, reinterpret_cast<uint64_t>(name), sizeof(local_name), &out_len) ==
+      WafexThunkStringReadResult::GuestFault) {
     return;
   }
   ::fex_glBindAttribLocation(program, index, local_name);
@@ -412,7 +412,7 @@ static void fexfn_impl_libGL_fex_glGetShaderiv(GLuint shader, GLenum pname, GLin
   }
   GLint val = 0;
   ::fex_glGetShaderiv(shader, pname, &val);
-  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(params), &val, sizeof(val));
+  (void)Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(params), &val, sizeof(val));
 }
 
 static void fexfn_impl_libGL_fex_glGetProgramiv(GLuint program, GLenum pname, GLint* params) {
@@ -421,7 +421,7 @@ static void fexfn_impl_libGL_fex_glGetProgramiv(GLuint program, GLenum pname, GL
   }
   GLint val = 0;
   ::fex_glGetProgramiv(program, pname, &val);
-  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(params), &val, sizeof(val));
+  (void)Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(params), &val, sizeof(val));
 }
 
 static void fexfn_impl_libGL_fex_glGenFramebuffers(GLsizei n, GLuint* framebuffers) {
@@ -454,7 +454,7 @@ static void DeleteResourceIds(void (*fn)(GLsizei, const GLuint*), GLsizei n, con
     heap_ids = AllocHostBuf<GLuint>(static_cast<size_t>(n));
     dst_ids = heap_ids.get();
   }
-  if (!dst_ids || !FEXWasmReadThunkArguments(dst_ids, reinterpret_cast<uint64_t>(ids),
+  if (!dst_ids || !Wasm64ReadThunkArguments(dst_ids, reinterpret_cast<uint64_t>(ids),
                                              static_cast<size_t>(n) * sizeof(GLuint))) {
     return;
   }
@@ -494,7 +494,7 @@ static void fexfn_impl_libGL_fex_glTexSubImage2D(GLenum target, GLint level, GLi
     heap_buf = AllocHostBuf<uint8_t>(bytes);
     dst_buf = heap_buf.get();
   }
-  if (!dst_buf || !FEXWasmReadThunkArguments(dst_buf, reinterpret_cast<uint64_t>(pixels), bytes)) {
+  if (!dst_buf || !Wasm64ReadThunkArguments(dst_buf, reinterpret_cast<uint64_t>(pixels), bytes)) {
     return;
   }
   ::fex_glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, dst_buf);
@@ -558,7 +558,7 @@ static void fexfn_impl_libGL_fex_glUniform3fv(GLint location, GLsizei count, con
     }
     ptr = heap_vals.get();
   }
-  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
+  if (!Wasm64ReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
     return;
   }
   ::fex_glUniform3fv(location, count, ptr);
@@ -580,7 +580,7 @@ static void fexfn_impl_libGL_fex_glUniform1fv(GLint location, GLsizei count, con
     }
     ptr = heap_vals.get();
   }
-  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
+  if (!Wasm64ReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
     return;
   }
   ::fex_glUniform1fv(location, count, ptr);
@@ -606,13 +606,13 @@ static void fexfn_impl_libGL_fex_glRotatef(GLfloat angle, GLfloat x, GLfloat y, 
 static void fexfn_impl_libGL_fex_glLightfv(GLenum light, GLenum pname, const GLfloat* params) {
   if (!params) return;
   GLfloat buf[4] = {};
-  if (!FEXWasmReadThunkArguments(buf, reinterpret_cast<uint64_t>(params), sizeof(buf))) return;
+  if (!Wasm64ReadThunkArguments(buf, reinterpret_cast<uint64_t>(params), sizeof(buf))) return;
   ::fex_glLightfv(light, pname, buf);
 }
 static void fexfn_impl_libGL_fex_glMaterialfv(GLenum face, GLenum pname, const GLfloat* params) {
   if (!params) return;
   GLfloat buf[4] = {};
-  if (!FEXWasmReadThunkArguments(buf, reinterpret_cast<uint64_t>(params), sizeof(buf))) return;
+  if (!Wasm64ReadThunkArguments(buf, reinterpret_cast<uint64_t>(params), sizeof(buf))) return;
   ::fex_glMaterialfv(face, pname, buf);
 }
 static void fexfn_impl_libGL_fex_glShadeModel(GLenum mode) { ::fex_glShadeModel(mode); }

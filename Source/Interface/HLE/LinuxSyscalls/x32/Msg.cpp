@@ -30,7 +30,7 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::mqd_t mqdes, const char* msg_ptr, size_t msg_len,
                                unsigned int msg_prio, const struct timespec32* abs_timeout) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestMqTimedsend32(
+                              return WafexGuestMqTimedsend32(
                                 Frame, mqdes, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(msg_ptr)),
                                 static_cast<uint32_t>(msg_len), msg_prio,
                                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(abs_timeout)));
@@ -52,7 +52,7 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::mqd_t mqdes, char* msg_ptr, size_t msg_len,
                                unsigned int* msg_prio, const struct timespec32* abs_timeout) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestMqTimedreceive32(
+                              return WafexGuestMqTimedreceive32(
                                 Frame, mqdes, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(msg_ptr)),
                                 static_cast<uint32_t>(msg_len), static_cast<uint32_t>(reinterpret_cast<uintptr_t>(msg_prio)),
                                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(abs_timeout)));
@@ -73,7 +73,7 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     mq_open, [](FEXCore::Core::CpuStateFrame* Frame, const char* name, int oflag, mode_t mode, compat_ptr<FEX::HLE::x32::mq_attr32> attr) -> uint64_t {
 #if ARCHITECTURE_wasm64
-      return FEXWasmGuestMqOpen32(Frame, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(name)), oflag, mode,
+      return WafexGuestMqOpen32(Frame, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(name)), oflag, mode,
                                   static_cast<uint32_t>(static_cast<uintptr_t>(attr)));
 #else
       mq_attr HostAttr {};
@@ -93,7 +93,7 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     mq_notify, [](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::mqd_t mqdes, const compat_ptr<FEX::HLE::x32::sigevent32> sevp) -> uint64_t {
 #if ARCHITECTURE_wasm64
-      return FEXWasmGuestMqNotify32(Frame, mqdes, static_cast<uint32_t>(static_cast<uintptr_t>(sevp)));
+      return WafexGuestMqNotify32(Frame, mqdes, static_cast<uint32_t>(static_cast<uintptr_t>(sevp)));
 #else
       FaultSafeUserMemAccess::VerifyIsReadable(sevp, sizeof(*sevp));
       sigevent Host = *sevp;
@@ -106,7 +106,7 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::mqd_t mqdes, compat_ptr<FEX::HLE::x32::mq_attr32> newattr,
                                compat_ptr<FEX::HLE::x32::mq_attr32> oldattr) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestMqGetsetattr32(
+                              return WafexGuestMqGetsetattr32(
                                 Frame, mqdes, static_cast<uint32_t>(static_cast<uintptr_t>(newattr)),
                                 static_cast<uint32_t>(static_cast<uintptr_t>(oldattr)));
 #else

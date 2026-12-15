@@ -65,14 +65,14 @@ bool CopyFromGuest(uint64_t GuestAddress, void* Destination, size_t Size) noexce
   if (!ValidateGuestBuffer(GuestAddress, Size)) {
     return false;
   }
-  return FEXWasmCopyFromUser(Destination, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(Destination, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(uint64_t GuestAddress, const void* Source, size_t Size) noexcept {
   if (!ValidateGuestBuffer(GuestAddress, Size)) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Source, Size) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Source, Size) == 0;
 }
 
 bool ReadHeaderVersion(uint64_t GuestHeader, uint32_t& Version) noexcept {
@@ -102,7 +102,7 @@ uint64_t CaptureSyscallError() noexcept {
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapget64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestHeader,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestCapget64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestHeader,
                                                                   uint64_t GuestData) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -133,7 +133,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapget64(FEXCore::Core::C
   CapabilityHeader Header {Version, PID};
   std::array<CapabilityData, 2> Data {};
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_capget, static_cast<long>(reinterpret_cast<uintptr_t>(&Header)),
+  const long Result = Wafex::HostSyscall(SYS_capget, static_cast<long>(reinterpret_cast<uintptr_t>(&Header)),
                                           static_cast<long>(reinterpret_cast<uintptr_t>(Data.data())));
   if (Result == -1) {
     return CaptureSyscallError();
@@ -146,7 +146,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapget64(FEXCore::Core::C
   return static_cast<uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapset64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestHeader,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestCapset64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestHeader,
                                                                   uint64_t GuestData) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -168,7 +168,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapset64(FEXCore::Core::C
   }
   if (PID != 0) {
     errno = 0;
-    const long CurrentPID = FEXWasm::HostSyscall(SYS_getpid);
+    const long CurrentPID = Wafex::HostSyscall(SYS_getpid);
     if (CurrentPID == -1) {
       return CaptureSyscallError();
     }
@@ -185,7 +185,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapset64(FEXCore::Core::C
 
   CapabilityHeader Header {Version, PID};
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_capset, static_cast<long>(reinterpret_cast<uintptr_t>(&Header)),
+  const long Result = Wafex::HostSyscall(SYS_capset, static_cast<long>(reinterpret_cast<uintptr_t>(&Header)),
                                           static_cast<long>(reinterpret_cast<uintptr_t>(Data.data())));
   if (Result == -1) {
     return CaptureSyscallError();

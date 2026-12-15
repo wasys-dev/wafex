@@ -101,9 +101,9 @@ export function createSSEFMAImports({ query, memory, frameBase, mxcsrOffset }) {
   }
 
   return {
-    FEXWasmSSEFMA32Bits: makeBitsImport(32),
-    FEXWasmSSEFMA32Flags: makeFlagsImport(32),
-    FEXWasmSSEFMA64Bits: makeBitsImport(64),
-    FEXWasmSSEFMA64Flags: makeFlagsImport(64),
+    WafexSSEFMA32Bits: makeBitsImport(32),
+    WafexSSEFMA32Flags: makeFlagsImport(32),
+    WafexSSEFMA64Bits: makeBitsImport(64),
+    WafexSSEFMA64Flags: makeFlagsImport(64),
   };
 }

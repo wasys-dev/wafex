@@ -132,14 +132,14 @@ inline int RunSoftFloatQuery(int argc, char** argv) {
   if (Binary) {
     const std::array<uint64_t, 2> RightWords {RightLow, RightHigh};
     const auto Right = std::bit_cast<FEXCore::CPU::WasmSoftFloatVector>(RightWords);
-    Result = FEXWasmSoftFloatBinary(&Frame, Operation, Left, Right);
+    Result = WafexSoftFloatBinary(&Frame, Operation, Left, Right);
   } else if (Convert) {
-    Result = FEXWasmSoftFloatConvert(&Frame, Operation, Left);
+    Result = WafexSoftFloatConvert(&Frame, Operation, Left);
   } else if (Unary) {
-    Result = FEXWasmSoftFloatUnary(&Frame, Operation, Left);
+    Result = WafexSoftFloatUnary(&Frame, Operation, Left);
   } else {
     const uint64_t IntegerResult =
-      FEXWasmSoftFloatToInteger(&Frame, Operation, Truncate, std::bit_cast<FEXWasmSoftFloatIntegerVector>(LeftWords));
+      WafexSoftFloatToInteger(&Frame, Operation, Truncate, std::bit_cast<WafexSoftFloatIntegerVector>(LeftWords));
     Detail::PrintSoftFloatIntegerResult(Frame, IntegerResult);
     return 0;
   }
@@ -171,10 +171,10 @@ ImportSoftFloatProbeScalars(CodeEmitter::ModuleBuilder& Builder, bool Binary, bo
       {ValType::I64},
     };
     const uint32_t TypeIndex = Builder.GetOrAddType(ScalarBinaryType);
-    Imports.BinaryLow = Builder.TryImportFunction("env", "FEXWasmSoftFloatBinaryLow", TypeIndex);
-    Imports.BinaryHigh = Builder.TryImportFunction("env", "FEXWasmSoftFloatBinaryHigh", TypeIndex);
+    Imports.BinaryLow = Builder.TryImportFunction("env", "WafexSoftFloatBinaryLow", TypeIndex);
+    Imports.BinaryHigh = Builder.TryImportFunction("env", "WafexSoftFloatBinaryHigh", TypeIndex);
     if (!Imports.BinaryLow || !Imports.BinaryHigh) {
-      std::fprintf(stderr, "failed to import scalar FEXWasmSoftFloatBinary low/high helpers\n");
+      std::fprintf(stderr, "failed to import scalar WafexSoftFloatBinary low/high helpers\n");
       return std::nullopt;
     }
   }
@@ -185,10 +185,10 @@ ImportSoftFloatProbeScalars(CodeEmitter::ModuleBuilder& Builder, bool Binary, bo
       {ValType::I64},
     };
     const uint32_t TypeIndex = Builder.GetOrAddType(ScalarConvertType);
-    Imports.ConvertLow = Builder.TryImportFunction("env", "FEXWasmSoftFloatConvertLow", TypeIndex);
-    Imports.ConvertHigh = Builder.TryImportFunction("env", "FEXWasmSoftFloatConvertHigh", TypeIndex);
+    Imports.ConvertLow = Builder.TryImportFunction("env", "WafexSoftFloatConvertLow", TypeIndex);
+    Imports.ConvertHigh = Builder.TryImportFunction("env", "WafexSoftFloatConvertHigh", TypeIndex);
     if (!Imports.ConvertLow || !Imports.ConvertHigh) {
-      std::fprintf(stderr, "failed to import scalar FEXWasmSoftFloatConvert low/high helpers\n");
+      std::fprintf(stderr, "failed to import scalar WafexSoftFloatConvert low/high helpers\n");
       return std::nullopt;
     }
   }
@@ -199,10 +199,10 @@ ImportSoftFloatProbeScalars(CodeEmitter::ModuleBuilder& Builder, bool Binary, bo
       {ValType::I64},
     };
     const uint32_t TypeIndex = Builder.GetOrAddType(ScalarUnaryType);
-    Imports.UnaryLow = Builder.TryImportFunction("env", "FEXWasmSoftFloatUnaryLow", TypeIndex);
-    Imports.UnaryHigh = Builder.TryImportFunction("env", "FEXWasmSoftFloatUnaryHigh", TypeIndex);
+    Imports.UnaryLow = Builder.TryImportFunction("env", "WafexSoftFloatUnaryLow", TypeIndex);
+    Imports.UnaryHigh = Builder.TryImportFunction("env", "WafexSoftFloatUnaryHigh", TypeIndex);
     if (!Imports.UnaryLow || !Imports.UnaryHigh) {
-      std::fprintf(stderr, "failed to import scalar FEXWasmSoftFloatUnary low/high helpers\n");
+      std::fprintf(stderr, "failed to import scalar WafexSoftFloatUnary low/high helpers\n");
       return std::nullopt;
     }
   }

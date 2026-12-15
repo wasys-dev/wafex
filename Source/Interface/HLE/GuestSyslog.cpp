@@ -106,19 +106,19 @@ std::uint64_t GuestSyslog(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Type
     return 0;
   }
 
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), BufferPtr,
+  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), BufferPtr,
                                           static_cast<std::size_t>(Result));
   return CopyError == 0 ? static_cast<std::uint64_t>(Result) : ErrorResult(CopyError);
 }
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSyslog64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Type, std::uint64_t GuestBuffer, std::int32_t Length) {
+WafexGuestSyslog64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Type, std::uint64_t GuestBuffer, std::int32_t Length) {
   return GuestSyslog(Frame, Type, GuestBuffer, Length, FEX::HLE::SyscallHandler::TASK_MAX_64BIT);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSyslog32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Type, std::uint32_t GuestBuffer, std::int32_t Length) {
+WafexGuestSyslog32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Type, std::uint32_t GuestBuffer, std::int32_t Length) {
   constexpr std::uint64_t GuestAddressLimit32 = std::uint64_t {1} << 32;
   return GuestSyslog(Frame, Type, GuestBuffer, Length, GuestAddressLimit32);
 }

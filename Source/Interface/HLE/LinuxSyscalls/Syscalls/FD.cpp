@@ -42,7 +42,7 @@ namespace FEX::HLE {
 void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(poll, [](FEXCore::Core::CpuStateFrame* Frame, struct pollfd* fds, nfds_t nfds, int timeout) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestPoll(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fds)), static_cast<uint32_t>(nfds), timeout);
+    return WafexGuestPoll(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fds)), static_cast<uint32_t>(nfds), timeout);
 #else
     if (nfds) {
       // fds is allowed to be garbage if nfds is zero.
@@ -56,7 +56,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(open, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, int flags, uint32_t mode) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
     char HostPath[PATH_MAX];
-    const int PathError = FEXWasmCopyGuestPath(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)), HostPath, sizeof(HostPath));
+    const int PathError = WafexCopyGuestPath(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)), HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return static_cast<uint64_t>(-PathError);
     }
@@ -65,7 +65,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     flags = FEX::HLE::RemapFromX86Flags(flags);
 #if defined(ARCHITECTURE_wasm64)
     uint64_t ProcMapsResult;
-    if (FEXWasmTryOpenGuestProcMaps(Frame, pathname, flags, ProcMapsResult)) {
+    if (WafexTryOpenGuestProcMaps(Frame, pathname, flags, ProcMapsResult)) {
       return ProcMapsResult;
     }
 #endif
@@ -80,7 +80,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(chown, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, uid_t owner, gid_t group) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmChown(Frame, reinterpret_cast<uintptr_t>(pathname), owner, group);
+    return WafexChown(Frame, reinterpret_cast<uintptr_t>(pathname), owner, group);
 #else
     uint64_t Result = ::chown(pathname, owner, group);
     SYSCALL_ERRNO();
@@ -89,7 +89,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(lchown, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, uid_t owner, gid_t group) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmLchown(Frame, reinterpret_cast<uintptr_t>(pathname), owner, group);
+    return WafexLchown(Frame, reinterpret_cast<uintptr_t>(pathname), owner, group);
 #else
     uint64_t Result = ::lchown(pathname, owner, group);
     SYSCALL_ERRNO();
@@ -98,7 +98,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(access, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, int mode) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmAccess(Frame, &FEX::HLE::_SyscallHandler->FM, reinterpret_cast<uintptr_t>(pathname), mode);
+    return WafexAccess(Frame, &FEX::HLE::_SyscallHandler->FM, reinterpret_cast<uintptr_t>(pathname), mode);
 #else
     uint64_t Result = FEX::HLE::_SyscallHandler->FM.Access(pathname, mode);
     SYSCALL_ERRNO();
@@ -107,7 +107,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(pipe, [](FEXCore::Core::CpuStateFrame* Frame, int pipefd[2]) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestPipe(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pipefd)));
+    return WafexGuestPipe(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pipefd)));
 #else
     uint64_t Result = ::pipe(pipefd);
     SYSCALL_ERRNO();
@@ -128,7 +128,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(openat, [](FEXCore::Core::CpuStateFrame* Frame, int dirfs, const char* pathname, int flags, uint32_t mode) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
     char HostPath[PATH_MAX];
-    const int PathError = FEXWasmCopyGuestPath(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)), HostPath, sizeof(HostPath));
+    const int PathError = WafexCopyGuestPath(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)), HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return static_cast<uint64_t>(-PathError);
     }
@@ -137,7 +137,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     flags = FEX::HLE::RemapFromX86Flags(flags);
 #if defined(ARCHITECTURE_wasm64)
     uint64_t ProcMapsResult;
-    if (FEXWasmTryOpenGuestProcMapsAt(Frame, dirfs, pathname, flags, ProcMapsResult)) {
+    if (WafexTryOpenGuestProcMapsAt(Frame, dirfs, pathname, flags, ProcMapsResult)) {
       return ProcMapsResult;
     }
 #endif
@@ -147,7 +147,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(readlinkat, [](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, char* buf, size_t bufsiz) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmReadlink(Frame, &FEX::HLE::_SyscallHandler->FM, dirfd,
+    return WafexReadlink(Frame, &FEX::HLE::_SyscallHandler->FM, dirfd,
                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)), static_cast<uint32_t>(bufsiz), true);
 #else
@@ -158,7 +158,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(faccessat, [](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, int mode) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmFaccessat(Frame, &FEX::HLE::_SyscallHandler->FM, dirfd, reinterpret_cast<uintptr_t>(pathname), mode);
+    return WafexFaccessat(Frame, &FEX::HLE::_SyscallHandler->FM, dirfd, reinterpret_cast<uintptr_t>(pathname), mode);
 #else
     uint64_t Result = FEX::HLE::_SyscallHandler->FM.FAccessat(dirfd, pathname, mode);
     SYSCALL_ERRNO();
@@ -167,7 +167,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(faccessat2, [](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, int mode, int flags) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmFaccessat2(Frame, &FEX::HLE::_SyscallHandler->FM, dirfd, reinterpret_cast<uintptr_t>(pathname), mode, flags);
+    return WafexFaccessat2(Frame, &FEX::HLE::_SyscallHandler->FM, dirfd, reinterpret_cast<uintptr_t>(pathname), mode, flags);
 #else
     uint64_t Result = FEX::HLE::_SyscallHandler->FM.FAccessat2(dirfd, pathname, mode, flags);
     SYSCALL_ERRNO();
@@ -177,7 +177,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(
     openat2, [](FEXCore::Core::CpuStateFrame* Frame, int dirfs, const char* pathname, struct open_how* how, size_t usize) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-      return FEX::HLE::FEXWasmGuestOpenAt2(Frame, &FEX::HLE::_SyscallHandler->FM, dirfs,
+      return FEX::HLE::WafexGuestOpenAt2(Frame, &FEX::HLE::_SyscallHandler->FM, dirfs,
                                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
                                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(how)),
                                            static_cast<uint64_t>(usize));
@@ -200,7 +200,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(pipe2, [](FEXCore::Core::CpuStateFrame* Frame, int pipefd[2], int flags) -> uint64_t {
     flags = FEX::HLE::RemapFromX86Flags(flags);
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestPipe2(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pipefd)), flags);
+    return WafexGuestPipe2(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pipefd)), flags);
 #else
     uint64_t Result = ::pipe2(pipefd, flags);
     SYSCALL_ERRNO();
@@ -210,7 +210,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(
     statx, [](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, int flags, uint32_t mask, struct statx* statxbuf) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-      return FEXWasmStatx(Frame, &FEX::HLE::_SyscallHandler->FM, dirfd, reinterpret_cast<uintptr_t>(pathname), flags, mask,
+      return WafexStatx(Frame, &FEX::HLE::_SyscallHandler->FM, dirfd, reinterpret_cast<uintptr_t>(pathname), flags, mask,
                            reinterpret_cast<uintptr_t>(statxbuf));
 #else
       // Flags don't need remapped

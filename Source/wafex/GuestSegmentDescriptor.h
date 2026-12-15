@@ -9,5 +9,5 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmLoadSegmentDescriptor(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexLoadSegmentDescriptor(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Selector, std::uint32_t SegmentReg);

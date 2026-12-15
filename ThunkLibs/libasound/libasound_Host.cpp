@@ -123,13 +123,13 @@ HostBuf<T> AllocHostBuf(size_t count) noexcept {
 template <typename T>
 bool ReadGuest(const T* guest_ptr, T* out) {
   if (!guest_ptr) return false;
-  return FEXWasmReadThunkArguments(out, reinterpret_cast<uint64_t>(guest_ptr), sizeof(T));
+  return Wasm64ReadThunkArguments(out, reinterpret_cast<uint64_t>(guest_ptr), sizeof(T));
 }
 
 template <typename T>
 bool WriteGuest(T* guest_ptr, const T& val) {
   if (!guest_ptr) return false;
-  return FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(guest_ptr), &val, sizeof(T));
+  return Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(guest_ptr), &val, sizeof(T));
 }
 
 template <typename T, typename Fn>
@@ -178,8 +178,8 @@ static int fexfn_impl_libasound_snd_pcm_open(snd_pcm_t** pcmp, const char* name,
   const char* host_name = "default";
   if (name) {
     size_t len = 0;
-    if (FEXWasmReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) ==
-        FEXWasmThunkStringReadResult::Success) {
+    if (WafexReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) ==
+        WafexThunkStringReadResult::Success) {
       host_name = name_buf;
     }
   }
@@ -387,7 +387,7 @@ static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_writei(snd_pcm_t* pcm, con
     ptr = heap_buf.get();
   }
   const uint64_t guest_copy_start_ns = host_writei_timing.IsActive() ? MonotonicNowNs() : 0;
-  const bool copied = FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(buffer),
+  const bool copied = Wasm64ReadThunkArguments(ptr, reinterpret_cast<uint64_t>(buffer),
                                                 static_cast<size_t>(total_bytes));
   const uint64_t guest_copy_end_ns = host_writei_timing.IsActive() ? MonotonicNowNs() : 0;
   host_writei_timing.RecordGuestCopy(guest_copy_start_ns, guest_copy_end_ns);
@@ -442,8 +442,8 @@ static int fexfn_impl_libasound_snd_ctl_open(snd_ctl_t** ctl, const char* name, 
   const char* host_name = "hw:0";
   if (name) {
     size_t len = 0;
-    if (FEXWasmReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) ==
-        FEXWasmThunkStringReadResult::Success) {
+    if (WafexReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) ==
+        WafexThunkStringReadResult::Success) {
       host_name = name_buf;
     }
   }
@@ -565,7 +565,7 @@ static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_readi(snd_pcm_t* pcm, void
   if (frames > 0) {
     const ssize_t read_bytes = ::snd_pcm_frames_to_bytes(pcm, frames);
     if (read_bytes > 0 && read_bytes <= total_bytes &&
-        !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(buffer), ptr,
+        !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(buffer), ptr,
                                  static_cast<size_t>(read_bytes))) {
       return -EFAULT;
     }

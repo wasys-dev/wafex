@@ -133,7 +133,7 @@ struct ThunkHandler_impl final : public FEX::HLE::ThunkHandler {
   fextl::unordered_map<GuestcallInfo, HostToGuestTrampolinePtr*, GuestcallInfoHash> GuestcallToHostTrampoline;
 
 #if defined(ARCHITECTURE_wasm64)
-  FEXCore::CPU::WasmCallbackRegistry CallbackRegistry {FEX_WASM_MAX_MEMORY_PAGES};
+  FEXCore::CPU::WasmCallbackRegistry CallbackRegistry {WAFEX_MAX_MEMORY_PAGES};
 #else
   uint8_t* HostTrampolineInstanceDataPtr;
   size_t HostTrampolineInstanceDataAvailable = 0;
@@ -429,17 +429,17 @@ namespace ThunkFunctions {
     const uint64_t ArgsAddress = reinterpret_cast<uintptr_t>(ArgsV);
     const uint32_t GuestPointerSize = FEX::HLE::_SyscallHandler->Is64BitMode() ? sizeof(uint64_t) : sizeof(uint32_t);
     uint64_t GuestNameAddress {};
-    if (!FEXWasmReadThunkPointer(ArgsAddress, GuestPointerSize, &GuestNameAddress)) {
+    if (!WafexReadThunkPointer(ArgsAddress, GuestPointerSize, &GuestNameAddress)) {
       return;
     }
 
     std::array<char, MaxNameSize> Name {};
     std::size_t NameLength {};
-    const auto ReadResult = FEXWasmReadThunkString(Name.data(), GuestNameAddress, Name.size(), &NameLength);
-    if (ReadResult == FEXWasmThunkStringReadResult::GuestFault) {
+    const auto ReadResult = WafexReadThunkString(Name.data(), GuestNameAddress, Name.size(), &NameLength);
+    if (ReadResult == WafexThunkStringReadResult::GuestFault) {
       return;
     }
-    if (ReadResult == FEXWasmThunkStringReadResult::TooLong) {
+    if (ReadResult == WafexThunkStringReadResult::TooLong) {
       ERROR_AND_DIE_FMT("LoadLib: thunk library name exceeds {} bytes", MaxNameSize - 1);
     }
 
@@ -466,29 +466,29 @@ namespace ThunkFunctions {
     const uint64_t ArgsAddress = reinterpret_cast<uintptr_t>(ArgsRV);
     const uint32_t GuestPointerSize = FEX::HLE::_SyscallHandler->Is64BitMode() ? sizeof(uint64_t) : sizeof(uint32_t);
     uint64_t GuestNameAddress {};
-    if (!FEXWasmReadThunkPointer(ArgsAddress, GuestPointerSize, &GuestNameAddress)) {
+    if (!WafexReadThunkPointer(ArgsAddress, GuestPointerSize, &GuestNameAddress)) {
       return;
     }
 
     std::array<char, MaxNameSize> Name {};
     std::size_t NameLength {};
-    const auto ReadResult = FEXWasmReadThunkString(Name.data(), GuestNameAddress, Name.size(), &NameLength);
-    if (ReadResult == FEXWasmThunkStringReadResult::GuestFault) {
+    const auto ReadResult = WafexReadThunkString(Name.data(), GuestNameAddress, Name.size(), &NameLength);
+    if (ReadResult == WafexThunkStringReadResult::GuestFault) {
       return;
     }
 
     bool Loaded = false;
-    if (ReadResult == FEXWasmThunkStringReadResult::Success) {
+    if (ReadResult == WafexThunkStringReadResult::Success) {
       auto ThunkHandler = reinterpret_cast<ThunkHandler_impl*>(FEX::HLE::_SyscallHandler->GetThunkHandler());
       std::shared_lock lk(ThunkHandler->ThunksMutex);
       Loaded = ThunkHandler->Libs.contains(Name.data());
     }
 
     uint64_t ResultAddress {};
-    if (!FEXWasmValidateThunkResultRange(ArgsAddress, GuestPointerSize, sizeof(Loaded), &ResultAddress)) {
+    if (!Wasm64ValidateThunkResultRange(ArgsAddress, GuestPointerSize, sizeof(Loaded), &ResultAddress)) {
       return;
     }
-    (void)FEXWasmWriteThunkResult(ResultAddress, &Loaded, sizeof(Loaded));
+    (void)Wasm64WriteThunkResult(ResultAddress, &Loaded, sizeof(Loaded));
 #else
     auto& [Name, rv] = *reinterpret_cast<ArgsRV_t*>(ArgsRV);
     auto ThunkHandler = reinterpret_cast<ThunkHandler_impl*>(FEX::HLE::_SyscallHandler->GetThunkHandler());
@@ -540,7 +540,7 @@ namespace ThunkFunctions {
     static_assert(sizeof(GuestArgs64) == 2 * sizeof(uint64_t));
 
     GuestArgs64 Args {};
-    if (!FEXWasmReadThunkArguments(&Args, reinterpret_cast<uintptr_t>(argsv), sizeof(Args))) {
+    if (!Wasm64ReadThunkArguments(&Args, reinterpret_cast<uintptr_t>(argsv), sizeof(Args))) {
       return;
     }
 
@@ -581,12 +581,12 @@ namespace ThunkFunctions {
 
     const uint64_t ArgsAddress = reinterpret_cast<uintptr_t>(ArgsRV);
     GuestArgs64 GuestArgs {};
-    if (!FEXWasmReadThunkArguments(&GuestArgs, ArgsAddress, sizeof(GuestArgs))) {
+    if (!Wasm64ReadThunkArguments(&GuestArgs, ArgsAddress, sizeof(GuestArgs))) {
       return;
     }
 
     uint64_t ResultAddress {};
-    if (!FEXWasmValidateThunkResultRange(ArgsAddress, ResultOffset, sizeof(uint64_t), &ResultAddress)) {
+    if (!Wasm64ValidateThunkResultRange(ArgsAddress, ResultOffset, sizeof(uint64_t), &ResultAddress)) {
       return;
     }
 
@@ -601,7 +601,7 @@ namespace ThunkFunctions {
     if (!Is64BitGuest && Result > UINT32_MAX) {
       ERROR_AND_DIE_FMT("Wasm thunk callback token {:#x} cannot be represented by an x86-32 guest", Result);
     }
-    (void)FEXWasmWriteThunkResult(ResultAddress, &Result, sizeof(Result));
+    (void)Wasm64WriteThunkResult(ResultAddress, &Result, sizeof(Result));
 #else
     struct ArgsRV_t {
       uintptr_t GuestUnpacker;

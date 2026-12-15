@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 
 // x86-64 glibc/musl z_stream wire layout. State is reserved by this internal
 // session engine; it is not a host pointer and this header is not a public
@@ -104,40 +104,40 @@ struct InflateMessageSnapshot {
 // guest-memory helpers. The current profile requires default guest alloc/free
 // callbacks and intentionally does not expose host callback pointers or msg
 // pointers through GuestZStream64.
-#if defined(FEXWASM_LIBZ_LOCAL_STREAM_ENGINE)
-#define FEXWASM_LIBZ_INTERNAL static
+#if defined(WAFEX_LIBZ_LOCAL_STREAM_ENGINE)
+#define WAFEX_LIBZ_INTERNAL static
 #elif defined(__GNUC__) || defined(__clang__)
-#define FEXWASM_LIBZ_INTERNAL __attribute__((visibility("hidden")))
+#define WAFEX_LIBZ_INTERNAL __attribute__((visibility("hidden")))
 #else
-#define FEXWASM_LIBZ_INTERNAL
+#define WAFEX_LIBZ_INTERNAL
 #endif
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
                                                          uint64_t GuestVersion, int StreamSize,
                                                          uint64_t GuestDefaultAllocate,
                                                          uint64_t GuestDefaultFree,
                                                          uint64_t AllocateUnpacker = 0,
                                                          uint64_t FreeUnpacker = 0) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamGetHeader(uint64_t GuestStream, uint64_t GuestHeader) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamSyncResult(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamSyncPointResult(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamPrimeResult(uint64_t GuestStream, int Bits, int Value) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamValidate(uint64_t GuestStream, int Check) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamUndermine(uint64_t GuestStream, int Subvert) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamCodesUsed(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL int64_t InflateStreamMarkResult(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamEndResult(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamResetResult(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamResetKeepResult(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamReset2Result(uint64_t GuestStream,
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept;
+WAFEX_LIBZ_INTERNAL int InflateStreamGetHeader(uint64_t GuestStream, uint64_t GuestHeader) noexcept;
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamSyncResult(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL int InflateStreamSyncPointResult(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL int InflateStreamPrimeResult(uint64_t GuestStream, int Bits, int Value) noexcept;
+WAFEX_LIBZ_INTERNAL int InflateStreamValidate(uint64_t GuestStream, int Check) noexcept;
+WAFEX_LIBZ_INTERNAL int InflateStreamUndermine(uint64_t GuestStream, int Subvert) noexcept;
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamCodesUsed(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL int64_t InflateStreamMarkResult(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamEndResult(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamResetResult(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamResetKeepResult(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamReset2Result(uint64_t GuestStream,
                                                           int WindowBits) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamSetDictionaryResult(
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamSetDictionaryResult(
   uint64_t GuestStream, uint64_t GuestDictionary, uint32_t DictionaryLength) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamGetDictionaryResult(
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamGetDictionaryResult(
   uint64_t GuestStream, uint64_t GuestDictionary, uint64_t GuestDictionaryLength) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamCopyResult(
+WAFEX_LIBZ_INTERNAL uint64_t InflateStreamCopyResult(
   uint64_t GuestDestination, uint64_t GuestSource) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamInit2Result(uint64_t GuestStream, int Level,
+WAFEX_LIBZ_INTERNAL uint64_t DeflateStreamInit2Result(uint64_t GuestStream, int Level,
                                                          int Method, int WindowBits,
                                                          int MemoryLevel, int Strategy,
                                                          uint64_t GuestVersion, int StreamSize,
@@ -145,47 +145,47 @@ FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamInit2Result(uint64_t GuestStream, in
                                                          uint64_t GuestDefaultFree,
                                                          uint64_t AllocateUnpacker = 0,
                                                          uint64_t FreeUnpacker = 0) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamParamsResult(uint64_t GuestStream,
+WAFEX_LIBZ_INTERNAL uint64_t DeflateStreamParamsResult(uint64_t GuestStream,
                                                           int Level, int Strategy) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamBound(uint64_t GuestStream,
+WAFEX_LIBZ_INTERNAL uint64_t DeflateStreamBound(uint64_t GuestStream,
                                                    uint64_t SourceLength) noexcept;
-FEXWASM_LIBZ_INTERNAL int DeflateStreamTune(uint64_t GuestStream, int GoodLength, int MaxLazy,
+WAFEX_LIBZ_INTERNAL int DeflateStreamTune(uint64_t GuestStream, int GoodLength, int MaxLazy,
                                            int NiceLength, int MaxChain) noexcept;
-FEXWASM_LIBZ_INTERNAL int DeflateStreamPrime(uint64_t GuestStream, int Bits, int Value) noexcept;
-FEXWASM_LIBZ_INTERNAL int DeflateStreamSetHeader(uint64_t GuestStream, uint64_t GuestHeader) noexcept;
-FEXWASM_LIBZ_INTERNAL int DeflateStreamPending(uint64_t GuestStream,
+WAFEX_LIBZ_INTERNAL int DeflateStreamPrime(uint64_t GuestStream, int Bits, int Value) noexcept;
+WAFEX_LIBZ_INTERNAL int DeflateStreamSetHeader(uint64_t GuestStream, uint64_t GuestHeader) noexcept;
+WAFEX_LIBZ_INTERNAL int DeflateStreamPending(uint64_t GuestStream,
                                                uint64_t GuestPending,
                                                uint64_t GuestBits) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamEndResult(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamResetResult(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamResetKeepResult(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamSetDictionaryResult(
+WAFEX_LIBZ_INTERNAL uint64_t DeflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept;
+WAFEX_LIBZ_INTERNAL uint64_t DeflateStreamEndResult(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL uint64_t DeflateStreamResetResult(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL uint64_t DeflateStreamResetKeepResult(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL uint64_t DeflateStreamSetDictionaryResult(
   uint64_t GuestStream, uint64_t GuestDictionary, uint32_t DictionaryLength) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamGetDictionaryResult(
+WAFEX_LIBZ_INTERNAL uint64_t DeflateStreamGetDictionaryResult(
   uint64_t GuestStream, uint64_t GuestDictionary, uint64_t GuestDictionaryLength) noexcept;
-FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamCopyResult(
+WAFEX_LIBZ_INTERNAL uint64_t DeflateStreamCopyResult(
   uint64_t GuestDestination, uint64_t GuestSource) noexcept;
 
-FEXWASM_LIBZ_INTERNAL int InflateStreamInit2(uint64_t GuestStream, int WindowBits,
+WAFEX_LIBZ_INTERNAL int InflateStreamInit2(uint64_t GuestStream, int WindowBits,
                                               uint64_t GuestVersion, int StreamSize) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamRun(uint64_t GuestStream, int Flush) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamEnd(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamReset(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamReset2(uint64_t GuestStream, int WindowBits) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamSetDictionary(uint64_t GuestStream, uint64_t GuestDictionary,
+WAFEX_LIBZ_INTERNAL int InflateStreamRun(uint64_t GuestStream, int Flush) noexcept;
+WAFEX_LIBZ_INTERNAL int InflateStreamEnd(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL int InflateStreamReset(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL int InflateStreamReset2(uint64_t GuestStream, int WindowBits) noexcept;
+WAFEX_LIBZ_INTERNAL int InflateStreamSetDictionary(uint64_t GuestStream, uint64_t GuestDictionary,
                                                        uint32_t DictionaryLength) noexcept;
-FEXWASM_LIBZ_INTERNAL int InflateStreamGetDictionary(uint64_t GuestStream, uint64_t GuestDictionary,
+WAFEX_LIBZ_INTERNAL int InflateStreamGetDictionary(uint64_t GuestStream, uint64_t GuestDictionary,
                                                        uint64_t GuestDictionaryLength) noexcept;
-FEXWASM_LIBZ_INTERNAL int DeflateStreamInit2(uint64_t GuestStream, int Level, int Method,
+WAFEX_LIBZ_INTERNAL int DeflateStreamInit2(uint64_t GuestStream, int Level, int Method,
                                               int WindowBits, int MemoryLevel, int Strategy,
                                               uint64_t GuestVersion, int StreamSize) noexcept;
-FEXWASM_LIBZ_INTERNAL int DeflateStreamRun(uint64_t GuestStream, int Flush) noexcept;
-FEXWASM_LIBZ_INTERNAL int DeflateStreamEnd(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL int DeflateStreamReset(uint64_t GuestStream) noexcept;
-FEXWASM_LIBZ_INTERNAL int DeflateStreamSetDictionary(uint64_t GuestStream, uint64_t GuestDictionary,
+WAFEX_LIBZ_INTERNAL int DeflateStreamRun(uint64_t GuestStream, int Flush) noexcept;
+WAFEX_LIBZ_INTERNAL int DeflateStreamEnd(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL int DeflateStreamReset(uint64_t GuestStream) noexcept;
+WAFEX_LIBZ_INTERNAL int DeflateStreamSetDictionary(uint64_t GuestStream, uint64_t GuestDictionary,
                                                         uint32_t DictionaryLength) noexcept;
-FEXWASM_LIBZ_INTERNAL int DeflateStreamGetDictionary(uint64_t GuestStream, uint64_t GuestDictionary,
+WAFEX_LIBZ_INTERNAL int DeflateStreamGetDictionary(uint64_t GuestStream, uint64_t GuestDictionary,
                                                         uint64_t GuestDictionaryLength) noexcept;
 
 // Native engine tests use stable nonzero markers in place of guest function
@@ -196,9 +196,9 @@ inline constexpr uint64_t InflateTestDefaultFree = UINT64_C(0x100000002);
 
 // Keeps zlib's host-owned diagnostic text available to a later guest-facing
 // message bridge without exposing the host static-string address.
-FEXWASM_LIBZ_INTERNAL bool GetInflateStreamMessage(uint64_t GuestStream,
+WAFEX_LIBZ_INTERNAL bool GetInflateStreamMessage(uint64_t GuestStream,
                                                     InflateMessageSnapshot* Message) noexcept;
 
-#undef FEXWASM_LIBZ_INTERNAL
+#undef WAFEX_LIBZ_INTERNAL
 
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal

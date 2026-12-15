@@ -100,9 +100,9 @@ int main() {
   }
   std::memset(DatagramDestination, 0, DatagramSize);
 
-  const uint64_t Sent = FEXWasmGuestWrite(Frame, static_cast<uint64_t>(Sockets[0]), GuestAddress(DatagramSourceOffset), DatagramSize);
+  const uint64_t Sent = WafexGuestWrite(Frame, static_cast<uint64_t>(Sockets[0]), GuestAddress(DatagramSourceOffset), DatagramSize);
   REQUIRE(Sent == DatagramSize, 21, "guest write did not send the complete 100 KiB datagram");
-  const uint64_t Received = FEXWasmGuestRead(Frame, static_cast<uint64_t>(Sockets[1]), GuestAddress(DatagramDestinationOffset), DatagramSize);
+  const uint64_t Received = WafexGuestRead(Frame, static_cast<uint64_t>(Sockets[1]), GuestAddress(DatagramDestinationOffset), DatagramSize);
   REQUIRE(Received == DatagramSize, 22, "guest read did not receive the complete 100 KiB datagram");
   REQUIRE(std::memcmp(DatagramSource, DatagramDestination, DatagramSize) == 0, 23, "100 KiB datagram contents changed");
 
@@ -115,10 +115,10 @@ int main() {
   REQUIRE(::write(Sockets[0], QueuedMessage.data(), QueuedMessage.size()) == static_cast<ssize_t>(QueuedMessage.size()), 24,
           "could not queue bad-destination probe message");
   const uint64_t InvalidRead =
-    FEXWasmGuestRead(Frame, static_cast<uint64_t>(Sockets[1]), GuestAddress(BackingSize + 0x1000), QueuedMessage.size());
+    WafexGuestRead(Frame, static_cast<uint64_t>(Sockets[1]), GuestAddress(BackingSize + 0x1000), QueuedMessage.size());
   REQUIRE(IsError(InvalidRead, EFAULT), 25, "unmapped read destination did not return EFAULT");
   const uint64_t PreservedRead =
-    FEXWasmGuestRead(Frame, static_cast<uint64_t>(Sockets[1]), GuestAddress(SmallDestinationOffset), QueuedMessage.size());
+    WafexGuestRead(Frame, static_cast<uint64_t>(Sockets[1]), GuestAddress(SmallDestinationOffset), QueuedMessage.size());
   REQUIRE(PreservedRead == QueuedMessage.size(), 26, "bad destination consumed or changed the queued message");
   REQUIRE(std::memcmp(Backing.data() + SmallDestinationOffset, QueuedMessage.data(), QueuedMessage.size()) == 0, 27,
           "queued message bytes were not copied to the valid guest destination");
@@ -139,11 +139,11 @@ int main() {
   REQUIRE(::lseek(File, 7, SEEK_SET) == 7, 31, "could not set file offset before pwrite");
 
   const uint64_t PwriteResult =
-    FEXWasmGuestPwrite(Frame, static_cast<uint64_t>(File), GuestAddress(FileSourceOffset), FilePayload.size(), FileOffset);
+    WafexGuestPwrite(Frame, static_cast<uint64_t>(File), GuestAddress(FileSourceOffset), FilePayload.size(), FileOffset);
   REQUIRE(PwriteResult == FilePayload.size(), 32, "pwrite64 at an offset above 4 GiB failed");
   REQUIRE(::lseek(File, 0, SEEK_CUR) == 7, 33, "pwrite changed the file descriptor offset");
   const uint64_t PreadResult =
-    FEXWasmGuestPread(Frame, static_cast<uint64_t>(File), GuestAddress(FileDestinationOffset), FilePayload.size(), FileOffset);
+    WafexGuestPread(Frame, static_cast<uint64_t>(File), GuestAddress(FileDestinationOffset), FilePayload.size(), FileOffset);
   REQUIRE(PreadResult == FilePayload.size(), 34, "pread64 at an offset above 4 GiB failed");
   REQUIRE(std::memcmp(Backing.data() + FileDestinationOffset, FilePayload.data(), FilePayload.size()) == 0, 35,
           "pread64 returned data from the wrong offset");

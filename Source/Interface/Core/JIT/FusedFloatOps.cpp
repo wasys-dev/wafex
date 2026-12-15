@@ -81,7 +81,7 @@ namespace {
                       IR::OrderedNodeWrapper Vector1, IR::OrderedNodeWrapper Vector2, IR::OrderedNodeWrapper Addend, bool DeadResult) {
     auto& Function = Context.Function;
 
-    // FEXWasmSSEFMA32/64 is a pure numeric leaf: it only reads/updates MXCSR
+    // WafexSSEFMA32/64 is a pure numeric leaf: it only reads/updates MXCSR
     // status and stack-local soft-float state. It does not allocate, poll,
     // dispatch callbacks, or alter guest registers, so no foreign-call
     // materialization/generation protocol is needed here.

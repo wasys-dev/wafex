@@ -106,7 +106,7 @@ int ReadOverflowGID(std::uint16_t* OverflowGID) noexcept {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count, std::uint64_t GuestGroups) {
+WafexGuestGetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count, std::uint64_t GuestGroups) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -157,14 +157,14 @@ FEXWasmGuestGetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
   const std::size_t Bytes = static_cast<std::size_t>(Result) * sizeof(gid_t);
   if (Bytes != 0 &&
       (!ValidateGuestBuffer(GuestGroups, Bytes) ||
-       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestGroups)), GroupsPtr, Bytes) != 0)) {
+       Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestGroups)), GroupsPtr, Bytes) != 0)) {
     return ErrorResult(EFAULT);
   }
   return static_cast<std::uint64_t>(Result);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count, std::uint32_t GuestGroups) {
+WafexGuestGetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count, std::uint32_t GuestGroups) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -228,7 +228,7 @@ FEXWasmGuestGetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
       return ErrorResult(EFAULT);
     }
     const std::uint32_t EntryAddress = static_cast<std::uint32_t>(GuestGroups + Offset);
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(EntryAddress)), &LegacyGroup, sizeof(LegacyGroup)) != 0) {
+    if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(EntryAddress)), &LegacyGroup, sizeof(LegacyGroup)) != 0) {
       return ErrorResult(EFAULT);
     }
   }

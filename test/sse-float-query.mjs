@@ -8,7 +8,7 @@ export function createSSEFloatImports({ query, memory, frameBase, mxcsrOffset })
   let pending;
   const imports = {};
   for (const width of [32, 64]) {
-    const prefix = `FEXWasmSSEFloat${width}`;
+    const prefix = `WafexSSEFloat${width}`;
     imports[`${prefix}Low`] = (frame, operation, left, right) => {
       assert.equal(frame, expectedFrame);
       assert.equal(pending, undefined, 'each SSE result must be consumed once');

@@ -5,9 +5,9 @@
 #error "UserPoll.cpp is only for the wasm64 execution runtime"
 #endif
 
-extern "C" int32_t FEXWasmUserPollCheckpoint()
+extern "C" int32_t WafexUserPollCheckpoint()
   __attribute__((import_module("linux_user_poll_v1"), import_name("checkpoint")));
-extern "C" int32_t FEXWasmUserPollNeeded()
+extern "C" int32_t WafexUserPollNeeded()
   __attribute__((import_module("linux_user_poll_v1"), import_name("poll_needed")));
 
 extern "C" __attribute__((export_name("__wasm_user_poll_abi"))) int32_t __wasm_user_poll_abi() {
@@ -15,10 +15,10 @@ extern "C" __attribute__((export_name("__wasm_user_poll_abi"))) int32_t __wasm_u
 }
 
 namespace FEXCore::CPU {
-int32_t FEXWasmUserPoll() {
-  if (__builtin_expect(::FEXWasmUserPollNeeded() == 0, 1)) {
+int32_t WafexUserPoll() {
+  if (__builtin_expect(::WafexUserPollNeeded() == 0, 1)) {
     return 0;
   }
-  return ::FEXWasmUserPollCheckpoint();
+  return ::WafexUserPollCheckpoint();
 }
 } // namespace FEXCore::CPU

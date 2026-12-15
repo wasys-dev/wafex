@@ -44,7 +44,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
       FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
       GuestSigAction GuestAction {};
-      if (act != nullptr && FEXWasmCopyFromUser(&GuestAction, act, sizeof(GuestAction)) != 0) {
+      if (act != nullptr && Wasm64CopyFromUser(&GuestAction, act, sizeof(GuestAction)) != 0) {
         return -EFAULT;
       }
       if (act != nullptr) {
@@ -58,7 +58,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
       if (Result != 0) {
         return Result;
       }
-      if (oldact != nullptr && FEXWasmCopyToUser(oldact, &OldAction, sizeof(OldAction)) != 0) {
+      if (oldact != nullptr && Wasm64CopyToUser(oldact, &OldAction, sizeof(OldAction)) != 0) {
         // The action has already been installed, matching rt_sigaction's
         // copyout ordering; a fault copying oldact does not roll it back.
         return -EFAULT;
@@ -73,7 +73,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
     });
 
 #if defined(ARCHITECTURE_wasm64)
-  REGISTER_SYSCALL_IMPL_X64(rt_sigtimedwait, FEXWasmGuestSigTimedWait64);
+  REGISTER_SYSCALL_IMPL_X64(rt_sigtimedwait, WafexGuestSigTimedWait64);
 #else
   REGISTER_SYSCALL_IMPL_X64(
     rt_sigtimedwait,

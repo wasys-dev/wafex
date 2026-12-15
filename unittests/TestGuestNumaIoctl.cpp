@@ -26,7 +26,7 @@ WasmGuestExecutionScope::WasmGuestExecutionScope(FEXCore::Core::CpuStateFrame* F
 WasmGuestExecutionScope::~WasmGuestExecutionScope() noexcept = default;
 } // namespace FEXCore::CPU
 
-extern "C" int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" int Wasm64CopyFromUser(void* Dest, const void* Src, std::size_t Size) {
   if (Src == nullptr && Size != 0) {
     return EFAULT;
   }
@@ -36,7 +36,7 @@ extern "C" int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size
   return 0;
 }
 
-extern "C" int FEXWasmCopyToUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" int Wasm64CopyToUser(void* Dest, const void* Src, std::size_t Size) {
   if (Dest == nullptr && Size != 0) {
     return EFAULT;
   }
@@ -54,23 +54,23 @@ int main() {
   assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 
   int pid = static_cast<int>(::getpid());
-  assert(FEXWasmGuestSocketIoctl64(&Frame, sv[0], FIOSETOWN, reinterpret_cast<std::uintptr_t>(&pid)) == 0);
+  assert(WafexGuestSocketIoctl64(&Frame, sv[0], FIOSETOWN, reinterpret_cast<std::uintptr_t>(&pid)) == 0);
 
   int owner = -1;
-  assert(FEXWasmGuestSocketIoctl64(&Frame, sv[0], FIOGETOWN, reinterpret_cast<std::uintptr_t>(&owner)) == 0);
+  assert(WafexGuestSocketIoctl64(&Frame, sv[0], FIOGETOWN, reinterpret_cast<std::uintptr_t>(&owner)) == 0);
   assert(owner == pid);
 
-  assert(FEXWasmGuestSocketIoctl64(&Frame, sv[0], SIOCSPGRP, reinterpret_cast<std::uintptr_t>(&pid)) == 0);
+  assert(WafexGuestSocketIoctl64(&Frame, sv[0], SIOCSPGRP, reinterpret_cast<std::uintptr_t>(&pid)) == 0);
   int pgrp = -1;
-  assert(FEXWasmGuestSocketIoctl64(&Frame, sv[0], SIOCGPGRP, reinterpret_cast<std::uintptr_t>(&pgrp)) == 0);
+  assert(WafexGuestSocketIoctl64(&Frame, sv[0], SIOCGPGRP, reinterpret_cast<std::uintptr_t>(&pgrp)) == 0);
   assert(pgrp == pid);
 
   int atmark = -1;
-  assert(FEXWasmGuestSocketIoctl64(&Frame, sv[0], SIOCATMARK, reinterpret_cast<std::uintptr_t>(&atmark)) == 0);
+  assert(WafexGuestSocketIoctl64(&Frame, sv[0], SIOCATMARK, reinterpret_cast<std::uintptr_t>(&atmark)) == 0);
   assert(atmark == 0);
 
   // Faulting FIOSETOWN pointer must return EFAULT rather than crashing
-  const auto fault_res = FEXWasmGuestSocketIoctl64(&Frame, sv[0], FIOSETOWN, 0);
+  const auto fault_res = WafexGuestSocketIoctl64(&Frame, sv[0], FIOSETOWN, 0);
   assert(fault_res == static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
 
   ::close(sv[0]);
@@ -80,83 +80,83 @@ int main() {
   // legacy unencoded 0x89xx / 0x54xx ranges, while FIOCLEX (0x5451) forwards.
   constexpr std::uint32_t DummyReadIoctl = _IOR('x', 1, std::uint64_t);
   constexpr std::uint32_t DummyWriteIoctl = _IOW('x', 2, std::uint32_t);
-  assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, DummyReadIoctl, 0x1000) ==
+  assert(WafexGuestUnhandledIoctl(&Frame, 0, DummyReadIoctl, 0x1000) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
-  assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, DummyWriteIoctl, 0x1000) ==
+  assert(WafexGuestUnhandledIoctl(&Frame, 0, DummyWriteIoctl, 0x1000) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
-  assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x890B, 0x1000) ==
+  assert(WafexGuestUnhandledIoctl(&Frame, 0, 0x890B, 0x1000) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
 
   int pipefd[2] {-1, -1};
   assert(::pipe(pipefd) == 0);
-  assert(FEXWasmGuestUnhandledIoctl(&Frame, pipefd[0], FIOCLEX, 0) == 0);
+  assert(WafexGuestUnhandledIoctl(&Frame, pipefd[0], FIOCLEX, 0) == 0);
   ::close(pipefd[0]);
   ::close(pipefd[1]);
 
   // 3. GuestNuma dual-width (32-bit & 64-bit) get_mempolicy / set_mempolicy / move_pages
   std::int32_t mode32 = -1;
   std::uint32_t mask32[2] {0, 0};
-  const auto gm32 = FEXWasmGuestGetMempolicy(
+  const auto gm32 = WafexGuestGetMempolicy(
     &Frame, reinterpret_cast<std::uintptr_t>(&mode32),
     reinterpret_cast<std::uintptr_t>(mask32), 65, 0, 0, true);
   assert(gm32 == 0 || gm32 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)));
 
   std::int32_t mode64 = -1;
   std::uint64_t mask64 = 0;
-  const auto gm64 = FEXWasmGuestGetMempolicy(
+  const auto gm64 = WafexGuestGetMempolicy(
     &Frame, reinterpret_cast<std::uintptr_t>(&mode64),
     reinterpret_cast<std::uintptr_t>(&mask64), 65, 0, 0, false);
   assert(gm64 == 0 || gm64 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)));
 
   // Over-limit maxnode must return -EINVAL
-  assert(FEXWasmGuestSetMempolicy(&Frame, 0, reinterpret_cast<std::uintptr_t>(mask32), 100000, true) ==
+  assert(WafexGuestSetMempolicy(&Frame, 0, reinterpret_cast<std::uintptr_t>(mask32), 100000, true) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
 
   // move_pages with count=0
-  const auto mp0 = FEXWasmGuestMovePages(&Frame, 0, 0, 0, 0, 0, 0, true);
+  const auto mp0 = WafexGuestMovePages(&Frame, 0, 0, 0, 0, 0, 0, true);
   assert(mp0 == 0 || mp0 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)));
 
   // Fast-fail checks: over-limit maxnode on mbind/get_mempolicy/migrate_pages, move_pages count/null, unknown socket ioctl.
-  assert(FEXWasmGuestMbind(&Frame, 0, 0, 0, 0, 100000, 0, false) ==
+  assert(WafexGuestMbind(&Frame, 0, 0, 0, 0, 100000, 0, false) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
-  assert(FEXWasmGuestGetMempolicy(&Frame, 0, 0, 100000, 0, 0, false) ==
+  assert(WafexGuestGetMempolicy(&Frame, 0, 0, 100000, 0, 0, false) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
-  assert(FEXWasmGuestMigratePages(&Frame, 0, 100000, 0, 0, false) ==
+  assert(WafexGuestMigratePages(&Frame, 0, 100000, 0, 0, false) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
-  assert(FEXWasmGuestMovePages(&Frame, 0, (1ULL << 20) + 1, 0, 0, 0, 0, false) ==
+  assert(WafexGuestMovePages(&Frame, 0, (1ULL << 20) + 1, 0, 0, 0, 0, false) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOMEM)));
-  assert(FEXWasmGuestMovePages(&Frame, 0, 1, 0, 0, 0, 0, false) ==
+  assert(WafexGuestMovePages(&Frame, 0, 1, 0, 0, 0, 0, false) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-  assert(FEXWasmGuestSocketIoctl64(&Frame, -1, 0x12345678u, 0) ==
+  assert(WafexGuestSocketIoctl64(&Frame, -1, 0x12345678u, 0) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
 
   // 4. Null Frame fast-fail checks across GuestNuma entrypoints.
-  assert(FEXWasmGuestMbind(nullptr, 0, 0, 0, 0, 0, 0, false) ==
+  assert(WafexGuestMbind(nullptr, 0, 0, 0, 0, 0, 0, false) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-  assert(FEXWasmGuestSetMempolicy(nullptr, 0, 0, 0, false) ==
+  assert(WafexGuestSetMempolicy(nullptr, 0, 0, 0, false) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-  assert(FEXWasmGuestGetMempolicy(nullptr, 0, 0, 0, 0, 0, false) ==
+  assert(WafexGuestGetMempolicy(nullptr, 0, 0, 0, 0, 0, false) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-  assert(FEXWasmGuestMigratePages(nullptr, 0, 0, 0, 0, false) ==
+  assert(WafexGuestMigratePages(nullptr, 0, 0, 0, 0, false) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-  assert(FEXWasmGuestMovePages(nullptr, 0, 0, 0, 0, 0, 0, false) ==
+  assert(WafexGuestMovePages(nullptr, 0, 0, 0, 0, 0, 0, false) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
 
   // 5. Nodemask stack-to-heap boundary: maxnode=1025 (> 1024-bit stack) and exact MaxNumaNodesBits (32768) vs 32769.
   {
     std::array<std::uint32_t, 33> LargeMask32 {};
-    const auto gmLarge32 = FEXWasmGuestGetMempolicy(
+    const auto gmLarge32 = WafexGuestGetMempolicy(
       &Frame, reinterpret_cast<std::uintptr_t>(&mode32),
       reinterpret_cast<std::uintptr_t>(LargeMask32.data()), 1025, 0, 0, true);
     assert(gmLarge32 == 0 || gmLarge32 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)));
 
     std::array<std::uint64_t, 17> LargeMask64 {};
-    const auto gmLarge64 = FEXWasmGuestGetMempolicy(
+    const auto gmLarge64 = WafexGuestGetMempolicy(
       &Frame, reinterpret_cast<std::uintptr_t>(&mode64),
       reinterpret_cast<std::uintptr_t>(LargeMask64.data()), 1025, 0, 0, false);
     assert(gmLarge64 == 0 || gmLarge64 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)));
 
-    assert(FEXWasmGuestGetMempolicy(&Frame, 0, 0, 4096ULL * 8ULL + 1, 0, 0, false) ==
+    assert(WafexGuestGetMempolicy(&Frame, 0, 0, 4096ULL * 8ULL + 1, 0, 0, false) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
   }
 
@@ -165,13 +165,13 @@ int main() {
     std::array<std::uint32_t, 17> Pages32 {};
     std::array<std::uint64_t, 17> Pages64 {};
     std::array<std::int32_t, 17> Status {};
-    const auto mpStack32 = FEXWasmGuestMovePages(
+    const auto mpStack32 = WafexGuestMovePages(
       &Frame, 0, 16, reinterpret_cast<std::uintptr_t>(Pages32.data()), 0,
       reinterpret_cast<std::uintptr_t>(Status.data()), 0, true);
     assert(mpStack32 == 0 || mpStack32 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)) ||
            mpStack32 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
 
-    const auto mpHeap64 = FEXWasmGuestMovePages(
+    const auto mpHeap64 = WafexGuestMovePages(
       &Frame, 0, 17, reinterpret_cast<std::uintptr_t>(Pages64.data()), 0,
       reinterpret_cast<std::uintptr_t>(Status.data()), 0, false);
     assert(mpHeap64 == 0 || mpHeap64 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)) ||
@@ -180,40 +180,40 @@ int main() {
 
   // 7. GuestSocketIoctl boundary tests: null Frame, SIOCOUTQ/TIOCOUTQ, EFAULT/EBADF, FIONCLEX, 0x54xx/0x89xx edges.
   {
-    assert(FEXWasmGuestSocketIoctl64(nullptr, 0, SIOCOUTQ, 0) ==
+    assert(WafexGuestSocketIoctl64(nullptr, 0, SIOCOUTQ, 0) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-    assert(FEXWasmGuestUnhandledIoctl(nullptr, 0, FIOCLEX, 0) ==
+    assert(WafexGuestUnhandledIoctl(nullptr, 0, FIOCLEX, 0) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
 
     int sock[2] {-1, -1};
     assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, sock) == 0);
     int outq = -1;
-    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCOUTQ, reinterpret_cast<std::uintptr_t>(&outq)) == 0);
+    assert(WafexGuestSocketIoctl64(&Frame, sock[0], SIOCOUTQ, reinterpret_cast<std::uintptr_t>(&outq)) == 0);
     assert(outq == 0);
-    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCOUTQ, 0) ==
+    assert(WafexGuestSocketIoctl64(&Frame, sock[0], SIOCOUTQ, 0) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCATMARK, 0) ==
+    assert(WafexGuestSocketIoctl64(&Frame, sock[0], SIOCATMARK, 0) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-    assert(FEXWasmGuestSocketIoctl64(&Frame, -1, FIOSETOWN, reinterpret_cast<std::uintptr_t>(&outq)) ==
+    assert(WafexGuestSocketIoctl64(&Frame, -1, FIOSETOWN, reinterpret_cast<std::uintptr_t>(&outq)) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(EBADF)));
     ::close(sock[0]);
     ::close(sock[1]);
 
     int pfd[2] {-1, -1};
     assert(::pipe(pfd) == 0);
-    assert(FEXWasmGuestUnhandledIoctl(&Frame, pfd[0], FIONCLEX, 0) == 0);
+    assert(WafexGuestUnhandledIoctl(&Frame, pfd[0], FIONCLEX, 0) == 0);
     ::close(pfd[0]);
     ::close(pfd[1]);
 
-    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x5400, 0) ==
+    assert(WafexGuestUnhandledIoctl(&Frame, 0, 0x5400, 0) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
-    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x54FF, 0) ==
+    assert(WafexGuestUnhandledIoctl(&Frame, 0, 0x54FF, 0) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
-    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x8900, 0) ==
+    assert(WafexGuestUnhandledIoctl(&Frame, 0, 0x8900, 0) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
-    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x89FF, 0) ==
+    assert(WafexGuestUnhandledIoctl(&Frame, 0, 0x89FF, 0) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
-    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, _IOC(_IOC_NONE, 'x', 1, 4), 0) ==
+    assert(WafexGuestUnhandledIoctl(&Frame, 0, _IOC(_IOC_NONE, 'x', 1, 4), 0) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
   }
 
@@ -261,20 +261,20 @@ int main() {
     const auto EBadf = static_cast<std::uint64_t>(-static_cast<std::int64_t>(EBADF));
     const auto ENotty = static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY));
 
-    assert(FEXWasmGuestMbind(&Frame, 0, 0, 0, 0, OverMaxnode, 0, false) == EInval);
-    assert(FEXWasmGuestSetMempolicy(&Frame, 0, 0, OverMaxnode, false) == EInval);
-    assert(FEXWasmGuestGetMempolicy(&Frame, 0, 0, OverMaxnode, 0, 0, false) == EInval);
-    assert(FEXWasmGuestMigratePages(nullptr, 0, 0, 0, 0, false) == EFault);
-    assert(FEXWasmGuestMigratePages(&Frame, 0, OverMaxnode, 0, 0, false) == EInval);
-    assert(FEXWasmGuestMovePages(nullptr, 0, 0, 0, 0, 0, 0, false) == EFault);
-    assert(FEXWasmGuestMovePages(&Frame, 0, OverMovePages, 0, 0, 0, 0, false) == ENoMem);
-    assert(FEXWasmGuestMovePages(&Frame, 0, 1, 0, 0, 0, 0, false) == EFault);
+    assert(WafexGuestMbind(&Frame, 0, 0, 0, 0, OverMaxnode, 0, false) == EInval);
+    assert(WafexGuestSetMempolicy(&Frame, 0, 0, OverMaxnode, false) == EInval);
+    assert(WafexGuestGetMempolicy(&Frame, 0, 0, OverMaxnode, 0, 0, false) == EInval);
+    assert(WafexGuestMigratePages(nullptr, 0, 0, 0, 0, false) == EFault);
+    assert(WafexGuestMigratePages(&Frame, 0, OverMaxnode, 0, 0, false) == EInval);
+    assert(WafexGuestMovePages(nullptr, 0, 0, 0, 0, 0, 0, false) == EFault);
+    assert(WafexGuestMovePages(&Frame, 0, OverMovePages, 0, 0, 0, 0, false) == ENoMem);
+    assert(WafexGuestMovePages(&Frame, 0, 1, 0, 0, 0, 0, false) == EFault);
 
-    assert(FEXWasmGuestSocketIoctl64(nullptr, 0, SIOCOUTQ, 0) == EFault);
-    assert(FEXWasmGuestSocketIoctl64(&Frame, -1, SIOCOUTQ, 0) == EBadf);
-    assert(FEXWasmGuestSocketIoctl64(&Frame, -1, 0x12345678U, 0) == ENotty);
-    assert(FEXWasmGuestUnhandledIoctl(nullptr, 0, FIOCLEX, 0) == EFault);
-    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x5401U, 0) == ENotty);
+    assert(WafexGuestSocketIoctl64(nullptr, 0, SIOCOUTQ, 0) == EFault);
+    assert(WafexGuestSocketIoctl64(&Frame, -1, SIOCOUTQ, 0) == EBadf);
+    assert(WafexGuestSocketIoctl64(&Frame, -1, 0x12345678U, 0) == ENotty);
+    assert(WafexGuestUnhandledIoctl(nullptr, 0, FIOCLEX, 0) == EFault);
+    assert(WafexGuestUnhandledIoctl(&Frame, 0, 0x5401U, 0) == ENotty);
   }
 
   // 10. GuestSocketIoctl64 pointer-wraparound, SIOCGIF* rejection, and SIOCSPGRP/SIOCGPGRP round-trip.
@@ -285,19 +285,19 @@ int main() {
     assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, sock) == 0);
 
     const std::uint64_t WrapArg = static_cast<std::uint64_t>(UINTPTR_MAX) - 1ULL;
-    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCOUTQ, WrapArg) == EFault);
-    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCSPGRP, WrapArg) == EFault);
+    assert(WafexGuestSocketIoctl64(&Frame, sock[0], SIOCOUTQ, WrapArg) == EFault);
+    assert(WafexGuestSocketIoctl64(&Frame, sock[0], SIOCSPGRP, WrapArg) == EFault);
 
     for (const std::uint32_t IfCmd : {0x8912U /* SIOCGIFCONF */, 0x8913U /* SIOCGIFFLAGS */,
                                       0x8915U /* SIOCGIFADDR */, 0x8921U /* SIOCGIFMTU */}) {
-      assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], IfCmd, 0) == ENotty);
-      assert(FEXWasmGuestUnhandledIoctl(&Frame, sock[0], IfCmd, 0) == ENotty);
+      assert(WafexGuestSocketIoctl64(&Frame, sock[0], IfCmd, 0) == ENotty);
+      assert(WafexGuestUnhandledIoctl(&Frame, sock[0], IfCmd, 0) == ENotty);
     }
 
     int pgrp = 0;
-    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCSPGRP, reinterpret_cast<std::uintptr_t>(&pgrp)) == 0);
+    assert(WafexGuestSocketIoctl64(&Frame, sock[0], SIOCSPGRP, reinterpret_cast<std::uintptr_t>(&pgrp)) == 0);
     int out_pgrp = -1;
-    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCGPGRP, reinterpret_cast<std::uintptr_t>(&out_pgrp)) == 0);
+    assert(WafexGuestSocketIoctl64(&Frame, sock[0], SIOCGPGRP, reinterpret_cast<std::uintptr_t>(&out_pgrp)) == 0);
     assert(out_pgrp == 0);
 
     ::close(sock[0]);

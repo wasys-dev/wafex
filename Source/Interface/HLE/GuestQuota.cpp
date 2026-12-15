@@ -92,7 +92,7 @@ std::uint64_t HostPointer(const void* Pointer) noexcept {
 
 std::uint64_t RunQuotactlFD(std::uint32_t FD, std::uint32_t Command, std::uint32_t ID, const void* Argument) noexcept {
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_quotactl_fd, FD, Command, ID, static_cast<long>(HostPointer(Argument)));
+  const long Result = Wafex::HostSyscall(SYS_quotactl_fd, FD, Command, ID, static_cast<long>(HostPointer(Argument)));
   return Result == -1 ? SyscallError() : static_cast<std::uint64_t>(Result);
 }
 
@@ -101,7 +101,7 @@ std::uint64_t InputCommand(std::uint32_t FD, std::uint32_t Command, std::uint32_
   static_assert(GuestSize <= HostSize);
   alignas(8) std::array<std::byte, HostSize> Buffer {};
   const bool CopyFailed =
-    !GuestRangeFits(GuestArgument, GuestSize) || FEXWasmCopyFromUser(Buffer.data(), GuestPointer(GuestArgument), GuestSize) != 0;
+    !GuestRangeFits(GuestArgument, GuestSize) || Wasm64CopyFromUser(Buffer.data(), GuestPointer(GuestArgument), GuestSize) != 0;
   const void* HostArgument = CopyFailed ? reinterpret_cast<const void*>(std::numeric_limits<std::uintptr_t>::max()) : Buffer.data();
 
   // Preserve quotactl_fd's fd/type/mount/permission checks. For a bad guest
@@ -120,7 +120,7 @@ std::uint64_t OutputCommand(std::uint32_t FD, std::uint32_t Command, std::uint32
   }
 
   if (!GuestRangeFits(GuestArgument, GuestSize) ||
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), Buffer.data(), GuestSize) != 0) {
+      Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), Buffer.data(), GuestSize) != 0) {
     return ErrorResult(EFAULT);
   }
   return Result;
@@ -176,12 +176,12 @@ std::uint64_t GuestQuotactlFD(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestQuotactlFD64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestQuotactlFD64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD, std::uint32_t Command, std::uint32_t ID, std::uint64_t GuestArgument) {
   return GuestQuotactlFD(Frame, FD, Command, ID, GuestArgument, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestQuotactlFD32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestQuotactlFD32(
   FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD, std::uint32_t Command, std::uint32_t ID, std::uint32_t GuestArgument) {
   return GuestQuotactlFD(Frame, FD, Command, ID, GuestArgument, true);
 }

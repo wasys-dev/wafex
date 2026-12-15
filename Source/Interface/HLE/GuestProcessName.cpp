@@ -33,7 +33,7 @@ const void* CopyGuestName(std::uint64_t GuestAddress, std::array<char, LinuxTask
       return reinterpret_cast<const void*>(std::numeric_limits<std::uintptr_t>::max());
     }
 
-    if (FEXWasmCopyFromUser(&HostName[Index], reinterpret_cast<const void*>(static_cast<std::uintptr_t>(CurrentAddress)), 1) != 0) {
+    if (Wasm64CopyFromUser(&HostName[Index], reinterpret_cast<const void*>(static_cast<std::uintptr_t>(CurrentAddress)), 1) != 0) {
       return reinterpret_cast<const void*>(std::numeric_limits<std::uintptr_t>::max());
     }
     if (HostName[Index] == '\0') {
@@ -51,7 +51,7 @@ const void* CopyGuestName(std::uint64_t GuestAddress, std::array<char, LinuxTask
 #error "Wasm process-name support requires the target Linux prctl syscall number"
 #endif
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessName64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestProcessName64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Option, std::uint64_t Arg2, std::uint64_t Arg3, std::uint64_t Arg4, std::uint64_t Arg5) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -77,7 +77,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessName64(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_prctl, static_cast<long>(Option), static_cast<long>(Arg2), static_cast<long>(Arg3),
+  const long Result = Wafex::HostSyscall(SYS_prctl, static_cast<long>(Option), static_cast<long>(Arg2), static_cast<long>(Arg3),
                                           static_cast<long>(Arg4), static_cast<long>(Arg5));
   if (Result == -1) {
     const int Error = errno;
@@ -87,7 +87,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessName64(
   if (Option == PR_GET_NAME) {
     constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
     if (GuestNameAddress == 0 || GuestNameAddress > MaxAddress || HostName.size() > MaxAddress - GuestNameAddress ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestNameAddress)), HostName.data(), HostName.size()) != 0) {
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestNameAddress)), HostName.data(), HostName.size()) != 0) {
       return ErrorResult(EFAULT);
     }
   }

@@ -126,25 +126,25 @@ bool FitsGuestRange32(std::uint64_t Address, std::size_t Size) noexcept {
 bool CopyFromGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination,
                    std::size_t Size) noexcept {
   return FitsGuestRange64(Address, Size) &&
-         FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
+         Wasm64CopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
 }
 
 bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, const void* HostSource,
                  std::size_t Size) noexcept {
   return FitsGuestRange64(Address, Size) &&
-         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
+         Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
 }
 
 bool CopyFromGuest32(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination,
                      std::size_t Size) noexcept {
   return FitsGuestRange32(Address, Size) &&
-         FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
+         Wasm64CopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
 }
 
 bool CopyToGuest32(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, const void* HostSource,
                    std::size_t Size) noexcept {
   return FitsGuestRange32(Address, Size) &&
-         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
+         Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
 }
 
 long Syscall1(long Number, long A0) noexcept {
@@ -434,46 +434,46 @@ std::uint64_t TimerGetoverrun(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestTimerCreate(FEXCore::Core::CpuStateFrame* Frame, std::int32_t ClockID, std::uint64_t GuestEvent,
+WafexGuestTimerCreate(FEXCore::Core::CpuStateFrame* Frame, std::int32_t ClockID, std::uint64_t GuestEvent,
                         std::uint64_t GuestTimerID) {
   return TimerCreate(Frame, ClockID, GuestEvent, GuestTimerID);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestTimerCreate32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t ClockID, std::uint64_t GuestEvent,
+WafexGuestTimerCreate32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t ClockID, std::uint64_t GuestEvent,
                           std::uint64_t GuestTimerID) {
   return TimerCreate32(Frame, ClockID, GuestEvent, GuestTimerID);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestTimerDelete(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID) {
+WafexGuestTimerDelete(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID) {
   return TimerDelete(Frame, TimerID);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestTimerGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID, std::uint64_t GuestCurrentValue) {
+WafexGuestTimerGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID, std::uint64_t GuestCurrentValue) {
   return TimerGettime(Frame, TimerID, GuestCurrentValue);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestTimerGettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID,
+WafexGuestTimerGettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID,
                            std::uint64_t GuestCurrentValue) {
   return TimerGettime32(Frame, TimerID, GuestCurrentValue);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestTimerSettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID, std::int32_t Flags,
+WafexGuestTimerSettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID, std::int32_t Flags,
                          std::uint64_t GuestNewValue, std::uint64_t GuestOldValue) {
   return TimerSettime(Frame, TimerID, Flags, GuestNewValue, GuestOldValue);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestTimerSettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID, std::int32_t Flags,
+WafexGuestTimerSettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID, std::int32_t Flags,
                            std::uint64_t GuestNewValue, std::uint64_t GuestOldValue) {
   return TimerSettime32(Frame, TimerID, Flags, GuestNewValue, GuestOldValue);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestTimerGetoverrun(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID) {
+WafexGuestTimerGetoverrun(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID) {
   return TimerGetoverrun(Frame, TimerID);
 }

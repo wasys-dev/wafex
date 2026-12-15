@@ -78,19 +78,19 @@ bool TransferGuestCallbackPacket(CpuStateFrame* Frame, bool Is64BitGuest, void* 
   const uint64_t PacketAlignment = std::max<uint64_t>(16, static_cast<uint64_t>(Alignment));
 
   if (!Is64BitGuest && OriginalRSP > std::numeric_limits<uint32_t>::max()) {
-    FEXWasmRecordThunkWriteFault(OriginalRSP);
+    WafexRecordThunkWriteFault(OriginalRSP);
     return false;
   }
 
   if (OriginalRSP < RedZone || static_cast<uint64_t>(Size) > OriginalRSP - RedZone) {
-    FEXWasmRecordThunkWriteFault(0);
+    WafexRecordThunkWriteFault(0);
     return false;
   }
 
   const uint64_t UnalignedPacket = OriginalRSP - RedZone - static_cast<uint64_t>(Size);
   const uint64_t GuestPacket = UnalignedPacket & ~(PacketAlignment - 1);
   if (GuestPacket > std::numeric_limits<uint64_t>::max() - static_cast<uint64_t>(Size)) {
-    FEXWasmRecordThunkWriteFault(GuestPacket);
+    WafexRecordThunkWriteFault(GuestPacket);
     return false;
   }
   const uint64_t PacketEnd = GuestPacket + static_cast<uint64_t>(Size);
@@ -98,11 +98,11 @@ bool TransferGuestCallbackPacket(CpuStateFrame* Frame, bool Is64BitGuest, void* 
     InvalidCallbackPacketContext("aligned packet overlaps the guest red zone");
   }
   if (!Is64BitGuest && (GuestPacket > std::numeric_limits<uint32_t>::max() || PacketEnd > (uint64_t {1} << 32))) {
-    FEXWasmRecordThunkWriteFault(GuestPacket > std::numeric_limits<uint32_t>::max() ? GuestPacket : (uint64_t {1} << 32));
+    WafexRecordThunkWriteFault(GuestPacket > std::numeric_limits<uint32_t>::max() ? GuestPacket : (uint64_t {1} << 32));
     return false;
   }
 
-  if (!FEXWasmWriteThunkResult(GuestPacket, HostPacket, Size)) {
+  if (!Wasm64WriteThunkResult(GuestPacket, HostPacket, Size)) {
     return false;
   }
 
@@ -113,11 +113,11 @@ bool TransferGuestCallbackPacket(CpuStateFrame* Frame, bool Is64BitGuest, void* 
   if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
     return false;
   }
-  return FEXWasmReadThunkArguments(HostPacket, GuestPacket, Size);
+  return Wasm64ReadThunkArguments(HostPacket, GuestPacket, Size);
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmInvokeGuestCallbackPacket(const FEXCore::CPU::CallbackInstanceInfo* GuestCall,
+extern "C" FEX_DEFAULT_VISIBILITY bool Wasm64InvokeGuestCallbackPacket(const FEXCore::CPU::CallbackInstanceInfo* GuestCall,
                                                                         void* HostPacket, std::size_t Size, std::size_t Alignment) {
   CpuStateFrame* Frame = FEXCore::CPU::GetCurrentWasmGuestFrame();
   if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CTX == nullptr) {
@@ -133,7 +133,7 @@ extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmInvokeGuestCallbackPacket(const FE
   });
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmInvokeGuestCallbackPacket64(
+extern "C" FEX_DEFAULT_VISIBILITY bool Wasm64InvokeGuestCallbackPacket64(
   uint64_t Unpacker, uint64_t Target, void* HostPacket, std::size_t Size, std::size_t Alignment) {
   if (Unpacker == 0 || Target == 0 || HostPacket == nullptr || Size == 0 || !std::has_single_bit(Alignment)) {
     return false;
@@ -154,7 +154,7 @@ extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmInvokeGuestCallbackPacket64(
   });
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmThunk(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Args, std::uint64_t Hash0,
+extern "C" FEX_DEFAULT_VISIBILITY void WafexThunk(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Args, std::uint64_t Hash0,
                                                     std::uint64_t Hash1, std::uint64_t Hash2, std::uint64_t Hash3) {
   if (Frame == nullptr) {
     ERROR_AND_DIE_FMT("Wasm thunk called without a CPU state frame");
@@ -179,20 +179,20 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmThunk(FEXCore::Core::CpuStateFrame
 
   Frame->SynchronousFaultData = {};
   Frame->WasmMemoryFaultAddress = 0;
-  const bool ProfEnabled = FEXCore::CPU::FEXWasmFrameProfileEnabled();
-  const uint64_t ThunkStartNs = ProfEnabled ? FEXCore::CPU::FEXWasmMonotonicNs() : 0;
+  const bool ProfEnabled = FEXCore::CPU::WafexFrameProfileEnabled();
+  const uint64_t ThunkStartNs = ProfEnabled ? FEXCore::CPU::WafexMonotonicNs() : 0;
   try {
     if (!FEXCore::CPU::WasmThunkDetail::LookupAndInvoke(*Handler, Args, Hash0, Hash1, Hash2, Hash3)) {
       ERROR_AND_DIE_FMT("Wasm thunk lookup failed");
     }
-  } catch (const FEXWasmCallbackPacketFault&) {
+  } catch (const Wasm64CallbackPacketFault&) {
     if (!Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
       ERROR_AND_DIE_FMT("Wasm callback packet fault marker had no materialized guest fault");
     }
   }
   if (ProfEnabled) {
-    auto& Prof = FEXCore::CPU::FEXWasmGetThreadFrameProfile();
-    Prof.ThunkNs += FEXCore::CPU::FEXWasmMonotonicNs() - ThunkStartNs;
+    auto& Prof = FEXCore::CPU::WafexGetThreadFrameProfile();
+    Prof.ThunkNs += FEXCore::CPU::WafexMonotonicNs() - ThunkStartNs;
     ++Prof.ThunkCount;
   }
 }

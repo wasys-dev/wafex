@@ -121,7 +121,7 @@ const char* eglQueryString(EGLDisplay d, EGLint name) {
   if (!d) return nullptr;
   switch (name) {
     case EGL_VERSION: return "1.5";
-    case EGL_VENDOR: return "FEX-Wasm";
+    case EGL_VENDOR: return "Wafex";
     case EGL_CLIENT_APIS: return "OpenGL_ES OpenGL";
     default: return "";
   }

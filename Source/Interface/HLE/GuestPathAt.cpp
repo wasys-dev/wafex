@@ -36,7 +36,7 @@ uint64_t WithOnePath(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, Op
 
   FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};
   char HostPath[PATH_MAX];
-  const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   if (PathError != 0) {
     return ErrorResult(PathError);
   }
@@ -56,11 +56,11 @@ uint64_t WithTwoPaths(FEXCore::Core::CpuStateFrame* Frame, uint64_t FirstGuestPa
   char FirstHostPath[PATH_MAX];
   char SecondHostPath[PATH_MAX];
 
-  const int FirstPathError = FEXWasmCopyGuestPath(Frame, FirstGuestPath, FirstHostPath, sizeof(FirstHostPath));
+  const int FirstPathError = WafexCopyGuestPath(Frame, FirstGuestPath, FirstHostPath, sizeof(FirstHostPath));
   if (FirstPathError != 0) {
     return ErrorResult(FirstPathError);
   }
-  const int SecondPathError = FEXWasmCopyGuestPath(Frame, SecondGuestPath, SecondHostPath, sizeof(SecondHostPath));
+  const int SecondPathError = WafexCopyGuestPath(Frame, SecondGuestPath, SecondHostPath, sizeof(SecondHostPath));
   if (SecondPathError != 0) {
     return ErrorResult(SecondPathError);
   }
@@ -74,7 +74,7 @@ bool IsInvalidRelativeDirFD(const char* HostPath, int DirFD) noexcept {
 }
 } // namespace
 
-uint64_t FEXWasmMkdirat(FEXCore::Core::CpuStateFrame* Frame, int DirFD, uint64_t GuestPath, mode_t Mode) {
+uint64_t WafexMkdirat(FEXCore::Core::CpuStateFrame* Frame, int DirFD, uint64_t GuestPath, mode_t Mode) {
   return WithOnePath(Frame, GuestPath, [DirFD, Mode](const char* HostPath) -> long {
     if (HostPath[0] == '\0') {
       errno = ENOENT;
@@ -84,12 +84,12 @@ uint64_t FEXWasmMkdirat(FEXCore::Core::CpuStateFrame* Frame, int DirFD, uint64_t
       errno = EBADF;
       return -1;
     }
-    return FEXWasm::HostSyscall(SYS_mkdirat, static_cast<long>(DirFD), reinterpret_cast<uintptr_t>(HostPath),
+    return Wafex::HostSyscall(SYS_mkdirat, static_cast<long>(DirFD), reinterpret_cast<uintptr_t>(HostPath),
                                static_cast<unsigned long>(Mode));
   });
 }
 
-uint64_t FEXWasmUnlinkat(FEXCore::Core::CpuStateFrame* Frame, int DirFD, uint64_t GuestPath, int Flags) {
+uint64_t WafexUnlinkat(FEXCore::Core::CpuStateFrame* Frame, int DirFD, uint64_t GuestPath, int Flags) {
   return WithOnePath(Frame, GuestPath, [DirFD, Flags](const char* HostPath) -> long {
     if (HostPath[0] == '\0') {
       errno = ENOENT;
@@ -99,11 +99,11 @@ uint64_t FEXWasmUnlinkat(FEXCore::Core::CpuStateFrame* Frame, int DirFD, uint64_
       errno = EBADF;
       return -1;
     }
-    return FEXWasm::HostSyscall(SYS_unlinkat, static_cast<long>(DirFD), reinterpret_cast<uintptr_t>(HostPath), static_cast<long>(Flags));
+    return Wafex::HostSyscall(SYS_unlinkat, static_cast<long>(DirFD), reinterpret_cast<uintptr_t>(HostPath), static_cast<long>(Flags));
   });
 }
 
-uint64_t FEXWasmRenameat(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint64_t GuestOldPath, int NewDirFD,
+uint64_t WafexRenameat(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint64_t GuestOldPath, int NewDirFD,
                          uint64_t GuestNewPath) {
   return WithTwoPaths(Frame, GuestOldPath, GuestNewPath, [OldDirFD, NewDirFD](const char* HostOldPath, const char* HostNewPath) -> long {
     if (HostOldPath[0] == '\0' || HostNewPath[0] == '\0') {
@@ -114,12 +114,12 @@ uint64_t FEXWasmRenameat(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint
       errno = EBADF;
       return -1;
     }
-    return FEXWasm::HostSyscall(SYS_renameat, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath),
+    return Wafex::HostSyscall(SYS_renameat, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath),
                                static_cast<long>(NewDirFD), reinterpret_cast<uintptr_t>(HostNewPath));
   });
 }
 
-uint64_t FEXWasmRenameat2(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint64_t GuestOldPath, int NewDirFD,
+uint64_t WafexRenameat2(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint64_t GuestOldPath, int NewDirFD,
                           uint64_t GuestNewPath, unsigned int Flags) {
   return WithTwoPaths(Frame, GuestOldPath, GuestNewPath, [OldDirFD, NewDirFD, Flags](const char* HostOldPath, const char* HostNewPath) -> long {
     if (HostOldPath[0] == '\0' || HostNewPath[0] == '\0') {
@@ -130,12 +130,12 @@ uint64_t FEXWasmRenameat2(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uin
       errno = EBADF;
       return -1;
     }
-    return FEXWasm::HostSyscall(SYS_renameat2, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath),
+    return Wafex::HostSyscall(SYS_renameat2, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath),
                                static_cast<long>(NewDirFD), reinterpret_cast<uintptr_t>(HostNewPath), static_cast<unsigned long>(Flags));
   });
 }
 
-uint64_t FEXWasmLinkat(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint64_t GuestOldPath, int NewDirFD,
+uint64_t WafexLinkat(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint64_t GuestOldPath, int NewDirFD,
                        uint64_t GuestNewPath, int Flags) {
   return WithTwoPaths(Frame, GuestOldPath, GuestNewPath, [OldDirFD, NewDirFD, Flags](const char* HostOldPath, const char* HostNewPath) -> long {
     if (((Flags & AT_EMPTY_PATH) == 0 && HostOldPath[0] == '\0') || HostNewPath[0] == '\0') {
@@ -146,12 +146,12 @@ uint64_t FEXWasmLinkat(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint64
       errno = EBADF;
       return -1;
     }
-    return FEXWasm::HostSyscall(SYS_linkat, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath),
+    return Wafex::HostSyscall(SYS_linkat, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath),
                                static_cast<long>(NewDirFD), reinterpret_cast<uintptr_t>(HostNewPath), static_cast<long>(Flags));
   });
 }
 
-uint64_t FEXWasmSymlinkat(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestTarget, int NewDirFD, uint64_t GuestLinkPath) {
+uint64_t WafexSymlinkat(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestTarget, int NewDirFD, uint64_t GuestLinkPath) {
   return WithTwoPaths(Frame, GuestTarget, GuestLinkPath, [NewDirFD](const char* HostTarget, const char* HostLinkPath) -> long {
     if (HostTarget[0] == '\0' || HostLinkPath[0] == '\0') {
       errno = ENOENT;
@@ -161,7 +161,7 @@ uint64_t FEXWasmSymlinkat(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestTar
       errno = EBADF;
       return -1;
     }
-    return FEXWasm::HostSyscall(SYS_symlinkat, reinterpret_cast<uintptr_t>(HostTarget), static_cast<long>(NewDirFD),
+    return Wafex::HostSyscall(SYS_symlinkat, reinterpret_cast<uintptr_t>(HostTarget), static_cast<long>(NewDirFD),
                                reinterpret_cast<uintptr_t>(HostLinkPath));
   });
 }

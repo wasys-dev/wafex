@@ -24,7 +24,7 @@ $end_info$
 #include "deflate.h"
 #undef Code
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 namespace {
 
 using DeflateSession = StreamSession;
@@ -51,7 +51,7 @@ DeflateOwnedBytes DeflateAllocateBytes(std::size_t Size) noexcept {
 bool DeflateAddOffset(uint64_t Base, std::size_t Offset, uint64_t* Address) noexcept {
   if (Offset > std::numeric_limits<uint64_t>::max() - Base) {
     uint8_t Byte {};
-    (void)FEXWasmReadThunkArguments(&Byte, std::numeric_limits<uint64_t>::max(), sizeof(Byte));
+    (void)Wasm64ReadThunkArguments(&Byte, std::numeric_limits<uint64_t>::max(), sizeof(Byte));
     return false;
   }
   *Address = Base + static_cast<uint64_t>(Offset);
@@ -62,7 +62,7 @@ template<typename T>
 bool DeflateReadField(uint64_t Base, std::size_t Offset, T* Value) noexcept {
   uint64_t Address {};
   return DeflateAddOffset(Base, Offset, &Address) &&
-         FEXWasmReadThunkArguments(Value, Address, sizeof(*Value));
+         Wasm64ReadThunkArguments(Value, Address, sizeof(*Value));
 }
 
 struct GuestGzipHeader64 {
@@ -118,7 +118,7 @@ int CopyDeflateHeaderString(uint64_t Address, Bytef*& Output) noexcept {
 
 int CopyDeflateHeader(uint64_t Address, gz_header& Output) noexcept {
   GuestGzipHeader64 Header {};
-  if (!FEXWasmReadThunkArguments(&Header, Address, sizeof(Header))) {
+  if (!Wasm64ReadThunkArguments(&Header, Address, sizeof(Header))) {
     return Z_STREAM_ERROR;
   }
   Output.text = Header.Text;
@@ -134,7 +134,7 @@ int CopyDeflateHeader(uint64_t Address, gz_header& Output) noexcept {
     if (!Output.extra) {
       return Z_MEM_ERROR;
     }
-    if (WireLength != 0 && !FEXWasmReadThunkArguments(Output.extra, Header.Extra, WireLength)) {
+    if (WireLength != 0 && !Wasm64ReadThunkArguments(Output.extra, Header.Extra, WireLength)) {
       return Z_STREAM_ERROR;
     }
   }
@@ -147,15 +147,15 @@ bool DeflateWriteField(uint64_t Base, std::size_t Offset, const T& Value) noexce
   uint64_t Address {};
   if (Offset > std::numeric_limits<uint64_t>::max() - Base) {
     uint8_t Byte {};
-    (void)FEXWasmWriteThunkResult(std::numeric_limits<uint64_t>::max(), &Byte, sizeof(Byte));
+    (void)Wasm64WriteThunkResult(std::numeric_limits<uint64_t>::max(), &Byte, sizeof(Byte));
     return false;
   }
   Address = Base + static_cast<uint64_t>(Offset);
-  return FEXWasmWriteThunkResult(Address, &Value, sizeof(Value));
+  return Wasm64WriteThunkResult(Address, &Value, sizeof(Value));
 }
 
 bool DeflateReadStream(uint64_t GuestAddress, GuestZStream64* Stream) noexcept {
-  return FEXWasmReadThunkArguments(Stream, GuestAddress, sizeof(*Stream));
+  return Wasm64ReadThunkArguments(Stream, GuestAddress, sizeof(*Stream));
 }
 
 uint64_t DeflateResult(int Status, uint32_t MessageID) noexcept {
@@ -294,10 +294,10 @@ bool ReadDeflateDictionary(uint64_t GuestAddress, uint32_t Length, uint32_t Wind
     }
     if (TailStart > std::numeric_limits<uint64_t>::max() - GuestAddress) {
       Bytef InvalidByte {};
-      (void)FEXWasmReadThunkArguments(&InvalidByte, std::numeric_limits<uint64_t>::max(), 1);
+      (void)Wasm64ReadThunkArguments(&InvalidByte, std::numeric_limits<uint64_t>::max(), 1);
       return false;
     }
-    return FEXWasmReadThunkArguments(Tail->data(), GuestAddress + TailStart, Keep);
+    return Wasm64ReadThunkArguments(Tail->data(), GuestAddress + TailStart, Keep);
   }
 
   std::array<Bytef, DeflateDictionaryChunkCapacity> Chunk {};
@@ -307,10 +307,10 @@ bool ReadDeflateDictionary(uint64_t GuestAddress, uint32_t Length, uint32_t Wind
       std::min<uint64_t>(Chunk.size(), static_cast<uint64_t>(Length) - Offset));
     if (Offset > std::numeric_limits<uint64_t>::max() - GuestAddress) {
       Bytef InvalidByte {};
-      (void)FEXWasmReadThunkArguments(&InvalidByte, std::numeric_limits<uint64_t>::max(), 1);
+      (void)Wasm64ReadThunkArguments(&InvalidByte, std::numeric_limits<uint64_t>::max(), 1);
       return false;
     }
-    if (!FEXWasmReadThunkArguments(Chunk.data(), GuestAddress + Offset, ChunkLength)) {
+    if (!Wasm64ReadThunkArguments(Chunk.data(), GuestAddress + Offset, ChunkLength)) {
       return false;
     }
     *Adler = ::adler32(*Adler, Chunk.data(), ChunkLength);
@@ -330,12 +330,12 @@ bool ReadDeflateDictionary(uint64_t GuestAddress, uint32_t Length, uint32_t Wind
 
 } // namespace
 
-#if defined(FEXWASM_LIBZ_LOCAL_STREAM_ENGINE)
-#define FEXWASM_LIBZ_INTERNAL static
+#if defined(WAFEX_LIBZ_LOCAL_STREAM_ENGINE)
+#define WAFEX_LIBZ_INTERNAL static
 #elif defined(__GNUC__) || defined(__clang__)
-#define FEXWASM_LIBZ_INTERNAL __attribute__((visibility("hidden")))
+#define WAFEX_LIBZ_INTERNAL __attribute__((visibility("hidden")))
 #else
-#define FEXWASM_LIBZ_INTERNAL
+#define WAFEX_LIBZ_INTERNAL
 #endif
 
 uint64_t DeflateStreamInit2Result(uint64_t GuestStream, int Level, int Method,
@@ -350,7 +350,7 @@ uint64_t DeflateStreamInit2Result(uint64_t GuestStream, int Level, int Method,
   }
 
   Bytef GuestVersionFirstByte {};
-  if (!FEXWasmReadThunkArguments(&GuestVersionFirstByte, GuestVersion, sizeof(GuestVersionFirstByte))) {
+  if (!Wasm64ReadThunkArguments(&GuestVersionFirstByte, GuestVersion, sizeof(GuestVersionFirstByte))) {
     return DeflateResult(Z_VERSION_ERROR, InflateMessagePreserve);
   }
   if (GuestVersionFirstByte != static_cast<Bytef>(ZLIB_VERSION[0]) ||
@@ -464,7 +464,7 @@ uint64_t DeflateStreamInit2Result(uint64_t GuestStream, int Level, int Method,
   return DeflateResult(Z_OK, Session->Message.ID);
 }
 
-FEXWASM_LIBZ_INTERNAL int DeflateStreamInit2(uint64_t GuestStream, int Level, int Method,
+WAFEX_LIBZ_INTERNAL int DeflateStreamInit2(uint64_t GuestStream, int Level, int Method,
                                              int WindowBits, int MemoryLevel, int Strategy,
                                              uint64_t GuestVersion, int StreamSize) noexcept {
   return InflateResultStatus(DeflateStreamInit2Result(
@@ -578,7 +578,7 @@ uint64_t DeflateStreamParamsResult(uint64_t GuestStream, int Level, int Strategy
     if (!Input) {
       return DeflateResult(Z_MEM_ERROR, InflateMessagePreserve);
     }
-    if (!FEXWasmReadThunkArguments(Input.get(), Guest.NextIn, InputSize)) {
+    if (!Wasm64ReadThunkArguments(Input.get(), Guest.NextIn, InputSize)) {
       return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
     }
   }
@@ -615,7 +615,7 @@ uint64_t DeflateStreamParamsResult(uint64_t GuestStream, int Level, int Strategy
   // output space; if publication faults, the host stream cannot be replayed.
   Session->Stream.next_in = Z_NULL;
   Session->Stream.next_out = Z_NULL;
-  if (Produced != 0 && !FEXWasmWriteThunkResult(Guest.NextOut, Output.get(), Produced)) {
+  if (Produced != 0 && !Wasm64WriteThunkResult(Guest.NextOut, Output.get(), Produced)) {
     Session->Poisoned = true;
     return DeflateResult(Z_DATA_ERROR, MessageID);
   }
@@ -800,10 +800,10 @@ int DeflateStreamPending(uint64_t GuestStream, uint64_t GuestPending,
   // The upstream routine writes pending before bits. Keep that order and stop
   // immediately on a guest fault so an invalid bits pointer cannot undo the
   // already-visible pending value.
-  if (GuestPending != 0 && !FEXWasmWriteThunkResult(GuestPending, &Pending, sizeof(Pending))) {
+  if (GuestPending != 0 && !Wasm64WriteThunkResult(GuestPending, &Pending, sizeof(Pending))) {
     return Z_STREAM_ERROR;
   }
-  if (GuestBits != 0 && !FEXWasmWriteThunkResult(GuestBits, &Bits, sizeof(Bits))) {
+  if (GuestBits != 0 && !Wasm64WriteThunkResult(GuestBits, &Bits, sizeof(Bits))) {
     return Z_STREAM_ERROR;
   }
   return Result;
@@ -892,7 +892,7 @@ uint64_t DeflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
     std::memset(Aliased.get(), 0, static_cast<std::size_t>(RegionSize64));
     const std::size_t InputOffset = static_cast<std::size_t>(InputOffset64);
     OutputOffset = static_cast<std::size_t>(OutputOffset64);
-    if (InputSize != 0 && !FEXWasmReadThunkArguments(Aliased.get() + InputOffset, Guest.NextIn, InputSize)) {
+    if (InputSize != 0 && !Wasm64ReadThunkArguments(Aliased.get() + InputOffset, Guest.NextIn, InputSize)) {
       return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
     }
     LocalInput = Aliased.get() + InputOffset;
@@ -903,7 +903,7 @@ uint64_t DeflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
       if (!Input) {
         return DeflateResult(Z_MEM_ERROR, InflateMessagePreserve);
       }
-      if (!FEXWasmReadThunkArguments(Input.get(), Guest.NextIn, InputSize)) {
+      if (!Wasm64ReadThunkArguments(Input.get(), Guest.NextIn, InputSize)) {
         return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
       }
       LocalInput = Input.get();
@@ -938,7 +938,7 @@ uint64_t DeflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
   // In that case mark the session unusable until deflateReset or deflateEnd.
   Session->Stream.next_in = Z_NULL;
   Session->Stream.next_out = Z_NULL;
-  if (Produced != 0 && !FEXWasmWriteThunkResult(Guest.NextOut, ProducedBytes, Produced)) {
+  if (Produced != 0 && !Wasm64WriteThunkResult(Guest.NextOut, ProducedBytes, Produced)) {
     Session->Poisoned = true;
     return DeflateResult(Z_DATA_ERROR, MessageID);
   }
@@ -967,7 +967,7 @@ uint64_t DeflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
   return DeflateResult(Result, MessageID);
 }
 
-FEXWASM_LIBZ_INTERNAL int DeflateStreamRun(uint64_t GuestStream, int Flush) noexcept {
+WAFEX_LIBZ_INTERNAL int DeflateStreamRun(uint64_t GuestStream, int Flush) noexcept {
   return InflateResultStatus(DeflateStreamRunResult(GuestStream, Flush));
 }
 
@@ -1010,7 +1010,7 @@ uint64_t DeflateStreamEndResult(uint64_t GuestStream) noexcept {
   return DeflateResult(Result, InflateMessagePreserve);
 }
 
-FEXWASM_LIBZ_INTERNAL int DeflateStreamEnd(uint64_t GuestStream) noexcept {
+WAFEX_LIBZ_INTERNAL int DeflateStreamEnd(uint64_t GuestStream) noexcept {
   return InflateResultStatus(DeflateStreamEndResult(GuestStream));
 }
 
@@ -1068,7 +1068,7 @@ uint64_t DeflateStreamResetKeepResult(uint64_t GuestStream) noexcept {
   return ResetDeflateStreamResult(GuestStream, true);
 }
 
-FEXWASM_LIBZ_INTERNAL int DeflateStreamReset(uint64_t GuestStream) noexcept {
+WAFEX_LIBZ_INTERNAL int DeflateStreamReset(uint64_t GuestStream) noexcept {
   return InflateResultStatus(DeflateStreamResetResult(GuestStream));
 }
 
@@ -1179,7 +1179,7 @@ uint64_t DeflateStreamSetDictionaryResult(uint64_t GuestStream, uint64_t GuestDi
   return DeflateResult(Z_OK, InflateMessagePreserve);
 }
 
-FEXWASM_LIBZ_INTERNAL int DeflateStreamSetDictionary(uint64_t GuestStream,
+WAFEX_LIBZ_INTERNAL int DeflateStreamSetDictionary(uint64_t GuestStream,
                                                        uint64_t GuestDictionary,
                                                        uint32_t DictionaryLength) noexcept {
   return InflateResultStatus(DeflateStreamSetDictionaryResult(
@@ -1224,23 +1224,23 @@ uint64_t DeflateStreamGetDictionaryResult(uint64_t GuestStream, uint64_t GuestDi
     return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
   }
   if (GuestDictionary != 0 && DictionaryLength != 0 &&
-      !FEXWasmWriteThunkResult(GuestDictionary, Dictionary.data(), DictionaryLength)) {
+      !Wasm64WriteThunkResult(GuestDictionary, Dictionary.data(), DictionaryLength)) {
     return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
   }
   if (GuestDictionaryLength != 0 &&
-      !FEXWasmWriteThunkResult(GuestDictionaryLength, &DictionaryLength, sizeof(DictionaryLength))) {
+      !Wasm64WriteThunkResult(GuestDictionaryLength, &DictionaryLength, sizeof(DictionaryLength))) {
     return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
   }
   return DeflateResult(Result, InflateMessagePreserve);
 }
 
-FEXWASM_LIBZ_INTERNAL int DeflateStreamGetDictionary(uint64_t GuestStream,
+WAFEX_LIBZ_INTERNAL int DeflateStreamGetDictionary(uint64_t GuestStream,
                                                        uint64_t GuestDictionary,
                                                        uint64_t GuestDictionaryLength) noexcept {
   return InflateResultStatus(DeflateStreamGetDictionaryResult(
     GuestStream, GuestDictionary, GuestDictionaryLength));
 }
 
-#undef FEXWASM_LIBZ_INTERNAL
+#undef WAFEX_LIBZ_INTERNAL
 
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal

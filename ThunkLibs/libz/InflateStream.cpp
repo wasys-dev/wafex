@@ -31,7 +31,7 @@ $end_info$
 #include "inftrees.h"
 #include "inflate.h"
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 namespace {
 
 static_assert(sizeof(uInt) == sizeof(uint32_t));
@@ -79,7 +79,7 @@ using InflateSession = StreamSession;
 bool AddOffset(uint64_t Base, std::size_t Offset, uint64_t* Address) noexcept {
   if (Offset > std::numeric_limits<uint64_t>::max() - Base) {
     uint8_t Byte {};
-    (void)FEXWasmReadThunkArguments(&Byte, std::numeric_limits<uint64_t>::max(), sizeof(Byte));
+    (void)Wasm64ReadThunkArguments(&Byte, std::numeric_limits<uint64_t>::max(), sizeof(Byte));
     return false;
   }
   *Address = Base + static_cast<uint64_t>(Offset);
@@ -89,7 +89,7 @@ bool AddOffset(uint64_t Base, std::size_t Offset, uint64_t* Address) noexcept {
 template<typename T>
 bool ReadField(uint64_t Base, std::size_t Offset, T* Value) noexcept {
   uint64_t Address {};
-  return AddOffset(Base, Offset, &Address) && FEXWasmReadThunkArguments(Value, Address, sizeof(*Value));
+  return AddOffset(Base, Offset, &Address) && Wasm64ReadThunkArguments(Value, Address, sizeof(*Value));
 }
 
 template<typename T>
@@ -97,15 +97,15 @@ bool WriteField(uint64_t Base, std::size_t Offset, const T& Value) noexcept {
   uint64_t Address {};
   if (Offset > std::numeric_limits<uint64_t>::max() - Base) {
     uint8_t Byte {};
-    (void)FEXWasmWriteThunkResult(std::numeric_limits<uint64_t>::max(), &Byte, sizeof(Byte));
+    (void)Wasm64WriteThunkResult(std::numeric_limits<uint64_t>::max(), &Byte, sizeof(Byte));
     return false;
   }
   Address = Base + static_cast<uint64_t>(Offset);
-  return FEXWasmWriteThunkResult(Address, &Value, sizeof(Value));
+  return Wasm64WriteThunkResult(Address, &Value, sizeof(Value));
 }
 
 bool ReadStream(uint64_t GuestAddress, GuestZStream64* Stream) noexcept {
-  return FEXWasmReadThunkArguments(Stream, GuestAddress, sizeof(*Stream));
+  return Wasm64ReadThunkArguments(Stream, GuestAddress, sizeof(*Stream));
 }
 
 constexpr int HeaderFieldUnchanged = -2;
@@ -145,10 +145,10 @@ bool PublishInflateHeaderBytes(uint64_t Header, std::size_t PointerField, std::s
   }
   const auto Count = std::min<std::size_t>(Bytes.size(), Capacity - Stored);
   if (Stored > std::numeric_limits<uint64_t>::max() - Target) {
-    (void)FEXWasmWriteThunkResult(std::numeric_limits<uint64_t>::max(), Bytes.data(), 1);
+    (void)Wasm64WriteThunkResult(std::numeric_limits<uint64_t>::max(), Bytes.data(), 1);
     return false;
   }
-  if (!FEXWasmWriteThunkResult(Target + Stored, Bytes.data(), Count)) {
+  if (!Wasm64WriteThunkResult(Target + Stored, Bytes.data(), Count)) {
     return false;
   }
   Stored += static_cast<unsigned>(Count);
@@ -410,10 +410,10 @@ bool ReadInflateDictionary(uint64_t GuestAddress, uint32_t Length, uint32_t Wind
     }
     if (TailStart > std::numeric_limits<uint64_t>::max() - GuestAddress) {
       Bytef InvalidByte {};
-      (void)FEXWasmReadThunkArguments(&InvalidByte, std::numeric_limits<uint64_t>::max(), 1);
+      (void)Wasm64ReadThunkArguments(&InvalidByte, std::numeric_limits<uint64_t>::max(), 1);
       return false;
     }
-    return FEXWasmReadThunkArguments(Tail->data(), GuestAddress + TailStart, Keep);
+    return Wasm64ReadThunkArguments(Tail->data(), GuestAddress + TailStart, Keep);
   }
 
   std::array<Bytef, InflateDictionaryChunkCapacity> Chunk {};
@@ -423,10 +423,10 @@ bool ReadInflateDictionary(uint64_t GuestAddress, uint32_t Length, uint32_t Wind
       std::min<uint64_t>(Chunk.size(), static_cast<uint64_t>(Length) - Offset));
     if (Offset > std::numeric_limits<uint64_t>::max() - GuestAddress) {
       Bytef InvalidByte {};
-      (void)FEXWasmReadThunkArguments(&InvalidByte, std::numeric_limits<uint64_t>::max(), 1);
+      (void)Wasm64ReadThunkArguments(&InvalidByte, std::numeric_limits<uint64_t>::max(), 1);
       return false;
     }
-    if (!FEXWasmReadThunkArguments(Chunk.data(), GuestAddress + Offset, ChunkLength)) {
+    if (!Wasm64ReadThunkArguments(Chunk.data(), GuestAddress + Offset, ChunkLength)) {
       return false;
     }
     *Adler = ::adler32(*Adler, Chunk.data(), ChunkLength);
@@ -456,12 +456,12 @@ uint32_t CaptureInflateStreamMessage(StreamSession& Session) noexcept {
   return Session.Message.ID;
 }
 
-#if defined(FEXWASM_LIBZ_LOCAL_STREAM_ENGINE)
-#define FEXWASM_LIBZ_INTERNAL static
+#if defined(WAFEX_LIBZ_LOCAL_STREAM_ENGINE)
+#define WAFEX_LIBZ_INTERNAL static
 #elif defined(__GNUC__) || defined(__clang__)
-#define FEXWASM_LIBZ_INTERNAL __attribute__((visibility("hidden")))
+#define WAFEX_LIBZ_INTERNAL __attribute__((visibility("hidden")))
 #else
-#define FEXWASM_LIBZ_INTERNAL
+#define WAFEX_LIBZ_INTERNAL
 #endif
 
 uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
@@ -475,7 +475,7 @@ uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
   }
 
   Bytef GuestVersionFirstByte {};
-  if (!FEXWasmReadThunkArguments(&GuestVersionFirstByte, GuestVersion, sizeof(GuestVersionFirstByte))) {
+  if (!Wasm64ReadThunkArguments(&GuestVersionFirstByte, GuestVersion, sizeof(GuestVersionFirstByte))) {
     return ResultWithMessage(Z_VERSION_ERROR, InflateMessagePreserve);
   }
   if (GuestVersionFirstByte != static_cast<Bytef>(ZLIB_VERSION[0]) ||
@@ -601,7 +601,7 @@ uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
   return ResultWithMessage(Z_OK, Session->Message.ID);
 }
 
-FEXWASM_LIBZ_INTERNAL int InflateStreamInit2(uint64_t GuestStream, int WindowBits,
+WAFEX_LIBZ_INTERNAL int InflateStreamInit2(uint64_t GuestStream, int WindowBits,
                                              uint64_t GuestVersion, int StreamSize) noexcept {
   return InflateResultStatus(InflateStreamInit2Result(GuestStream, WindowBits, GuestVersion,
                                                        StreamSize, InflateTestDefaultAllocate,
@@ -711,7 +711,7 @@ uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
     std::memset(Aliased.get(), 0, static_cast<std::size_t>(RegionSize64));
     const std::size_t InputOffset = static_cast<std::size_t>(InputOffset64);
     OutputOffset = static_cast<std::size_t>(OutputOffset64);
-    if (!FEXWasmReadThunkArguments(Aliased.get() + InputOffset, Guest.NextIn, InputSize)) {
+    if (!Wasm64ReadThunkArguments(Aliased.get() + InputOffset, Guest.NextIn, InputSize)) {
       return ResultWithMessage(Z_DATA_ERROR, InflateMessagePreserve);
     }
     LocalInput = Aliased.get() + InputOffset;
@@ -722,7 +722,7 @@ uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
       if (!Input) {
         return ResultWithMessage(Z_MEM_ERROR, InflateMessagePreserve);
       }
-      if (!FEXWasmReadThunkArguments(Input.get(), Guest.NextIn, InputSize)) {
+      if (!Wasm64ReadThunkArguments(Input.get(), Guest.NextIn, InputSize)) {
         return ResultWithMessage(Z_DATA_ERROR, InflateMessagePreserve);
       }
       LocalInput = Input.get();
@@ -799,7 +799,7 @@ uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
     Session->Poisoned = true;
     return ResultWithMessage(Z_DATA_ERROR, MessageID);
   }
-  if (Produced != 0 && !FEXWasmWriteThunkResult(Guest.NextOut, ProducedBytes, Produced)) {
+  if (Produced != 0 && !Wasm64WriteThunkResult(Guest.NextOut, ProducedBytes, Produced)) {
     Session->Poisoned = true;
     return ResultWithMessage(Z_DATA_ERROR, MessageID);
   }
@@ -819,7 +819,7 @@ uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
   return ResultWithMessage(Result, MessageID);
 }
 
-FEXWASM_LIBZ_INTERNAL int InflateStreamRun(uint64_t GuestStream, int Flush) noexcept {
+WAFEX_LIBZ_INTERNAL int InflateStreamRun(uint64_t GuestStream, int Flush) noexcept {
   return InflateResultStatus(InflateStreamRunResult(GuestStream, Flush));
 }
 
@@ -851,7 +851,7 @@ uint64_t InflateStreamSyncResult(uint64_t GuestStream) noexcept {
     if (Offered != 0) {
       uint64_t Address {};
       if (!AddOffset(Guest.NextIn, Consumed, &Address) ||
-          !FEXWasmReadThunkArguments(Input.data(), Address, Offered)) {
+          !Wasm64ReadThunkArguments(Input.data(), Address, Offered)) {
         // An earlier chunk may already have advanced the marker search.
         Session->Poisoned = Consumed != 0;
         return ResultWithMessage(Z_DATA_ERROR, InflateMessagePreserve);
@@ -978,7 +978,7 @@ uint64_t InflateStreamEndResult(uint64_t GuestStream) noexcept {
   return ResultWithMessage(Z_OK, InflateMessagePreserve);
 }
 
-FEXWASM_LIBZ_INTERNAL int InflateStreamEnd(uint64_t GuestStream) noexcept {
+WAFEX_LIBZ_INTERNAL int InflateStreamEnd(uint64_t GuestStream) noexcept {
   return InflateResultStatus(InflateStreamEndResult(GuestStream));
 }
 
@@ -1068,11 +1068,11 @@ uint64_t InflateStreamResetKeepResult(uint64_t GuestStream) noexcept {
   return ResetInflateStreamResult(GuestStream, InflateResetMode::KeepWindow, 0);
 }
 
-FEXWASM_LIBZ_INTERNAL int InflateStreamReset(uint64_t GuestStream) noexcept {
+WAFEX_LIBZ_INTERNAL int InflateStreamReset(uint64_t GuestStream) noexcept {
   return InflateResultStatus(InflateStreamResetResult(GuestStream));
 }
 
-FEXWASM_LIBZ_INTERNAL int InflateStreamReset2(uint64_t GuestStream, int WindowBits) noexcept {
+WAFEX_LIBZ_INTERNAL int InflateStreamReset2(uint64_t GuestStream, int WindowBits) noexcept {
   return InflateResultStatus(InflateStreamReset2Result(GuestStream, WindowBits));
 }
 
@@ -1145,7 +1145,7 @@ uint64_t InflateStreamSetDictionaryResult(uint64_t GuestStream, uint64_t GuestDi
   return ResultWithMessage(Result, InflateMessagePreserve);
 }
 
-FEXWASM_LIBZ_INTERNAL int InflateStreamSetDictionary(uint64_t GuestStream,
+WAFEX_LIBZ_INTERNAL int InflateStreamSetDictionary(uint64_t GuestStream,
                                                        uint64_t GuestDictionary,
                                                        uint32_t DictionaryLength) noexcept {
   return InflateResultStatus(InflateStreamSetDictionaryResult(
@@ -1187,17 +1187,17 @@ uint64_t InflateStreamGetDictionaryResult(uint64_t GuestStream, uint64_t GuestDi
     return ResultWithMessage(Result, InflateMessagePreserve);
   }
   if (GuestDictionary != 0 && DictionaryLength != 0 &&
-      !FEXWasmWriteThunkResult(GuestDictionary, Dictionary.data(), DictionaryLength)) {
+      !Wasm64WriteThunkResult(GuestDictionary, Dictionary.data(), DictionaryLength)) {
     return ResultWithMessage(Z_DATA_ERROR, InflateMessagePreserve);
   }
   if (GuestDictionaryLength != 0 &&
-      !FEXWasmWriteThunkResult(GuestDictionaryLength, &DictionaryLength, sizeof(DictionaryLength))) {
+      !Wasm64WriteThunkResult(GuestDictionaryLength, &DictionaryLength, sizeof(DictionaryLength))) {
     return ResultWithMessage(Z_DATA_ERROR, InflateMessagePreserve);
   }
   return ResultWithMessage(Result, InflateMessagePreserve);
 }
 
-FEXWASM_LIBZ_INTERNAL int InflateStreamGetDictionary(uint64_t GuestStream,
+WAFEX_LIBZ_INTERNAL int InflateStreamGetDictionary(uint64_t GuestStream,
                                                        uint64_t GuestDictionary,
                                                        uint64_t GuestDictionaryLength) noexcept {
   return InflateResultStatus(InflateStreamGetDictionaryResult(
@@ -1224,6 +1224,6 @@ bool GetInflateStreamMessage(uint64_t GuestStream, InflateMessageSnapshot* Messa
   return true;
 }
 
-#undef FEXWASM_LIBZ_INTERNAL
+#undef WAFEX_LIBZ_INTERNAL
 
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal

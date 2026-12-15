@@ -127,18 +127,18 @@ cache_value() {
 
 install_prefix="$(cache_value CMAKE_INSTALL_PREFIX)"
 fex_source="$(cache_value FEX_SOURCE_DIR)"
-cache_sdk_root="$(cache_value FEX_WASM64_SDK_ROOT)"
-software_mappings="$(cache_value FEX_WASM_SOFTWARE_MAPPINGS)"
+cache_sdk_root="$(cache_value WAFEX64_SDK_ROOT)"
+software_mappings="$(cache_value WAFEX_SOFTWARE_MAPPINGS)"
 [[ $install_prefix == /* ]] || fail 'FEX build cache has no absolute CMAKE_INSTALL_PREFIX'
 [[ -n $fex_source && -d $fex_source ]] || fail 'FEX source path in CMakeCache.txt is missing'
-[[ -n $cache_sdk_root && -d $cache_sdk_root ]] || fail 'FEX build cache has no usable FEX_WASM64_SDK_ROOT'
+[[ -n $cache_sdk_root && -d $cache_sdk_root ]] || fail 'FEX build cache has no usable WAFEX64_SDK_ROOT'
 fex_source="$(realpath -e -- "$fex_source")"
 cache_sdk_root="$(realpath -e -- "$cache_sdk_root")"
 [[ $sdk_root == "$cache_sdk_root" ]] || \
   fail "requested SDK root does not match the FEX build cache (requested $sdk_root, cached $cache_sdk_root)"
 case "$software_mappings" in
 ON | OFF) ;;
-*) fail "FEX_WASM_SOFTWARE_MAPPINGS is not recorded as ON/OFF in the FEX build cache: ${software_mappings:-<missing>}" ;;
+*) fail "WAFEX_SOFTWARE_MAPPINGS is not recorded as ON/OFF in the FEX build cache: ${software_mappings:-<missing>}" ;;
 esac
 
 fex_binary="$fex_build/Bin/wafex"

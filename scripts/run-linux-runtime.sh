@@ -40,7 +40,7 @@ for tool in find realpath timeout; do
   fi
 done
 
-work_dir="$(mktemp -d /tmp/fex-wasm-runtime.XXXXXX)"
+work_dir="$(mktemp -d /tmp/wafex-runtime.XXXXXX)"
 trap 'rm -rf -- "$work_dir"' EXIT
 root="$work_dir/root"
 mkdir -p "$root/proc"

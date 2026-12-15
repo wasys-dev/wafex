@@ -52,7 +52,7 @@ namespace {
 
   template<typename HeaderType, typename SectionType, typename SymbolType>
   bool ParseGuestVDSOSymbols(std::span<const std::byte> Image, std::uint8_t ExpectedClass, std::uint16_t ExpectedMachine,
-                             std::uint64_t GuestBase, std::uint64_t GuestMappingSize, FEXWasmGuestVDSOSymbols& Symbols) noexcept {
+                             std::uint64_t GuestBase, std::uint64_t GuestMappingSize, WafexGuestVDSOSymbols& Symbols) noexcept {
     HeaderType Header {};
     if (!ReadObject(Image, 0, Header) || Header.e_ident[EI_MAG0] != ELFMAG0 || Header.e_ident[EI_MAG1] != ELFMAG1 ||
         Header.e_ident[EI_MAG2] != ELFMAG2 || Header.e_ident[EI_MAG3] != ELFMAG3 || Header.e_ident[EI_CLASS] != ExpectedClass ||
@@ -162,9 +162,9 @@ namespace {
 
 } // namespace
 
-bool FEXWasmParseGuestVDSOSymbols(std::span<const std::byte> Image, bool Is64Bit, std::uint64_t GuestBase, std::uint64_t GuestMappingSize,
-                                  FEXWasmGuestVDSOSymbols& Out) noexcept {
-  FEXWasmGuestVDSOSymbols Parsed {};
+bool WafexParseGuestVDSOSymbols(std::span<const std::byte> Image, bool Is64Bit, std::uint64_t GuestBase, std::uint64_t GuestMappingSize,
+                                  WafexGuestVDSOSymbols& Out) noexcept {
+  WafexGuestVDSOSymbols Parsed {};
   const bool Valid =
     Is64Bit ? ParseGuestVDSOSymbols<Elf64_Ehdr, Elf64_Shdr, Elf64_Sym>(Image, ELFCLASS64, EM_X86_64, GuestBase, GuestMappingSize, Parsed) :
               ParseGuestVDSOSymbols<Elf32_Ehdr, Elf32_Shdr, Elf32_Sym>(Image, ELFCLASS32, EM_386, GuestBase, GuestMappingSize, Parsed);
@@ -175,7 +175,7 @@ bool FEXWasmParseGuestVDSOSymbols(std::span<const std::byte> Image, bool Is64Bit
   return true;
 }
 
-bool FEXWasmInitializeGuestBytes(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddress, const void* Source, std::size_t Length) noexcept {
+bool WafexInitializeGuestBytes(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddress, const void* Source, std::size_t Length) noexcept {
   if (Length == 0) {
     return true;
   }
@@ -198,7 +198,7 @@ bool FEXWasmInitializeGuestBytes(FEXCore::Core::CpuStateFrame* Frame, std::uint6
         Translation.HostAddress == 0 || Translation.HostAddress > std::numeric_limits<std::uintptr_t>::max() ||
         Translation.Length > std::numeric_limits<std::size_t>::max() ||
         Translation.Length > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(Translation.HostAddress) ||
-        FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Translation.HostAddress)),
+        WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Translation.HostAddress)),
                                  static_cast<std::size_t>(Translation.Length)) != 0) {
       return false;
     }

@@ -9,12 +9,12 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-using FEXWasmSoftFloatIntegerVector = uint32_t __attribute__((vector_size(16)));
-static_assert(sizeof(FEXWasmSoftFloatIntegerVector) == 16);
+using WafexSoftFloatIntegerVector = uint32_t __attribute__((vector_size(16)));
+static_assert(sizeof(WafexSoftFloatIntegerVector) == 16);
 
-extern "C" FEX_DEFAULT_VISIBILITY FEXWasmSoftFloatIntegerVector
-FEXWasmSoftFloatFromInteger(FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, int64_t Value);
+extern "C" FEX_DEFAULT_VISIBILITY WafexSoftFloatIntegerVector
+WafexSoftFloatFromInteger(FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, int64_t Value);
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
-FEXWasmSoftFloatToInteger(FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, uint32_t Truncate,
-                          FEXWasmSoftFloatIntegerVector Value);
+WafexSoftFloatToInteger(FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, uint32_t Truncate,
+                          WafexSoftFloatIntegerVector Value);

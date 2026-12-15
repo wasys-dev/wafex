@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 set(_WAFEX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
-if(NOT TARGET FEXWasmIRCompiler)
-  message(FATAL_ERROR "WasmIRProbe requires FEXWasmIRCompiler")
+if(NOT TARGET WafexIRCompiler)
+  message(FATAL_ERROR "WasmIRProbe requires WafexIRCompiler")
 endif()
 if(NOT TARGET FEXCore)
   message(FATAL_ERROR "WasmIRProbe requires FEXCore")
@@ -37,7 +37,7 @@ target_include_directories(WasmIRProbe BEFORE PRIVATE
 target_compile_definitions(WasmIRProbe PRIVATE ARCHITECTURE_x86_64=1 JIT_ARM64)
 
 target_link_libraries(WasmIRProbe PRIVATE
-  FEXWasmIRCompiler
+  WafexIRCompiler
   FEXCore
   FEXCore_Base
   Common

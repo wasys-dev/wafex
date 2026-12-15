@@ -88,7 +88,7 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 std::uint64_t HostPageSizeForOversize() noexcept {
@@ -104,11 +104,11 @@ std::uint64_t HostPageSizeForOversize() noexcept {
 
 long InvokeCreateRuleset(const void* Attr, std::uint64_t Size, std::uint32_t Flags) noexcept {
   errno = 0;
-  return FEXWasm::HostSyscall(SYS_landlock_create_ruleset, HostAddress(Attr), static_cast<long>(Size), Flags);
+  return Wafex::HostSyscall(SYS_landlock_create_ruleset, HostAddress(Attr), static_cast<long>(Size), Flags);
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLandlockCreateRuleset64(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestLandlockCreateRuleset64(FEXCore::Core::CpuStateFrame* Frame,
                                                                                    std::uint64_t GuestAttr, std::uint64_t Size,
                                                                                    std::uint32_t Flags) {
   if (Frame == nullptr) {
@@ -148,7 +148,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLandlockCreateRulese
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLandlockAddRule64(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestLandlockAddRule64(FEXCore::Core::CpuStateFrame* Frame,
                                                                               std::int32_t RulesetFD,
                                                                               std::uint32_t RuleType,
                                                                               std::uint64_t GuestRuleAttr,
@@ -187,7 +187,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLandlockAddRule64(FE
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_landlock_add_rule, RulesetFD, RuleType, HostAddress(HostRuleAttr), Flags);
+  const long Result = Wafex::HostSyscall(SYS_landlock_add_rule, RulesetFD, RuleType, HostAddress(HostRuleAttr), Flags);
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

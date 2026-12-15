@@ -1,6 +1,6 @@
-# Private Rootless Xwayland & Thin `libX11` Bridge Plan (`fex-wasm-jit`)
+# Private Rootless Xwayland & Thin `libX11` Bridge Plan (`wafex`)
 
-> **Strictly Private Policy**: Lives exclusively in `fex-wasm-jit` (`docs/` and `ThunkLibs/libX11/`). Never push to public repos.
+> **Strictly Private Policy**: Lives exclusively in `wafex` (`docs/` and `ThunkLibs/libX11/`). Never push to public repos.
 
 ## 1. Two-Tier X11 Strategy Over `fex_wl_v1`
 

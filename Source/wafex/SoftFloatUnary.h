@@ -36,4 +36,4 @@ enum class WasmSoftFloatUnaryOperation : uint32_t {
 } // namespace FEXCore::CPU
 
 extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmSoftFloatVector
-FEXWasmSoftFloatUnary(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation, FEXCore::CPU::WasmSoftFloatVector Value);
+WafexSoftFloatUnary(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation, FEXCore::CPU::WasmSoftFloatVector Value);

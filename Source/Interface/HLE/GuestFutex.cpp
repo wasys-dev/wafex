@@ -391,14 +391,14 @@ bool SameFutexKey(const FutexKey& Left, const FutexKey& Right) noexcept {
 #if defined(ARCHITECTURE_wasm64)
 } // namespace
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 namespace {
 #endif
 
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
 }
 
@@ -515,7 +515,7 @@ int GetFutexWordPointerLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Gues
       return EFAULT;
     }
     auto* IdentityAddress = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(GuestAddress));
-    if (FEXWasmValidateUserRange(IdentityAddress, sizeof(uint32_t)) != 0) {
+    if (WafexValidateUserRange(IdentityAddress, sizeof(uint32_t)) != 0) {
       return EFAULT;
     }
     HostAddress = IdentityAddress;
@@ -528,7 +528,7 @@ int GetFutexWordPointerLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Gues
     return EFAULT;
   }
   const auto* HostBytes = reinterpret_cast<const void*>(static_cast<uintptr_t>(Translation.HostAddress));
-  if (FEXWasmValidateUserRange(HostBytes, sizeof(uint32_t)) != 0) {
+  if (WafexValidateUserRange(HostBytes, sizeof(uint32_t)) != 0) {
     return EFAULT;
   }
   HostAddress = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(Translation.HostAddress));
@@ -1127,7 +1127,7 @@ bool CopyTimeoutFromGuest(uint64_t GuestTimeout, void* HostTimeout, size_t Size)
   if (GuestTimeout == 0 || GuestTimeout > UINTPTR_MAX || Size > UINTPTR_MAX - GuestTimeout) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostTimeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), Size) == 0;
+  return Wasm64CopyFromUser(HostTimeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), Size) == 0;
 }
 
 int AddRelativeTimeoutToMonotonic(KernelTimespec64& Timeout) noexcept {
@@ -1251,7 +1251,7 @@ uint64_t RunWaitPrepared(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSp
   for (;;) {
     const long WaitResult = CallHostFutex(&Group.HostWord, HostOperation, 0, TimeoutPointer, FUTEX_BITSET_MATCH_ANY);
     if (SharedMode) {
-      FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
+      WafexRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
     }
     auto QueueGuard = FEXCore::GuardSignalDeferringSectionWithFallback(FutexQueueMutex, Frame->Thread);
     if (Group.SelectedIndex != std::numeric_limits<uint32_t>::max()) {
@@ -1315,12 +1315,12 @@ uint64_t RunPIFutex(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, 
   if (HasTimeout && GuestTimeout != 0) {
     if (TimeoutFormat == FutexTimeoutLayout::Time32) {
       KernelTimespec32 GuestTimeout32 {};
-      if (FEXWasmCopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(GuestTimeout32)) != 0) {
+      if (Wasm64CopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(GuestTimeout32)) != 0) {
         return ErrorResult(EFAULT);
       }
       Timeout.Seconds = GuestTimeout32.Seconds;
       Timeout.Nanoseconds = GuestTimeout32.Nanoseconds;
-    } else if (FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
+    } else if (Wasm64CopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
       return ErrorResult(EFAULT);
     }
     if (!IsValidTimespec(Timeout)) {
@@ -1427,13 +1427,13 @@ uint64_t RunWaitRequeuePI(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestSou
   if (GuestTimeout != 0) {
     if (TimeoutFormat == FutexTimeoutLayout::Time32) {
       KernelTimespec32 GuestTimeout32 {};
-      if (FEXWasmCopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)),
+      if (Wasm64CopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)),
                               sizeof(GuestTimeout32)) != 0) {
         return ErrorResult(EFAULT);
       }
       Timeout.Seconds = GuestTimeout32.Seconds;
       Timeout.Nanoseconds = GuestTimeout32.Nanoseconds;
-    } else if (FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)),
+    } else if (Wasm64CopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)),
                                   sizeof(Timeout)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -1780,7 +1780,7 @@ RunWaitv(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWaiters, uint32_t Co
     }
     const uint64_t EntryAddress = GuestWaiters + static_cast<uint64_t>(Index) * sizeof(FutexWaitvEntry);
     FutexWaitvEntry Input {};
-    if (FEXWasmCopyFromUser(&Input, reinterpret_cast<const void*>(static_cast<uintptr_t>(EntryAddress)), sizeof(Input)) != 0) {
+    if (Wasm64CopyFromUser(&Input, reinterpret_cast<const void*>(static_cast<uintptr_t>(EntryAddress)), sizeof(Input)) != 0) {
       return ErrorResult(EFAULT);
     }
 
@@ -1901,7 +1901,7 @@ RunWaitv(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWaiters, uint32_t Co
   for (;;) {
     const long WaitResult = CallHostFutex(&Group.HostWord, HostOperation, 0, TimeoutPointer, FUTEX_BITSET_MATCH_ANY);
     if (HasSharedEntry) {
-      FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
+      WafexRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
     }
     auto QueueGuard = FEXCore::GuardSignalDeferringSectionWithFallback(FutexQueueMutex, Frame->Thread);
     if (Group.SelectedIndex != std::numeric_limits<uint32_t>::max()) {
@@ -1982,7 +1982,7 @@ int CopyAndValidateFutex2RequeueEntry(FEXCore::Core::CpuStateFrame* Frame, uint6
     return EFAULT;
   }
   const uint64_t EntryAddress = GuestWaiters + static_cast<uint64_t>(Index) * sizeof(FutexWaitvEntry);
-  if (FEXWasmCopyFromUser(&Entry, reinterpret_cast<const void*>(static_cast<uintptr_t>(EntryAddress)), sizeof(Entry)) != 0) {
+  if (Wasm64CopyFromUser(&Entry, reinterpret_cast<const void*>(static_cast<uintptr_t>(EntryAddress)), sizeof(Entry)) != 0) {
     return EFAULT;
   }
   if (Entry.Reserved != 0) {
@@ -2021,17 +2021,17 @@ uint64_t RunFutex2Requeue(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWai
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestFutex(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, uint32_t Operation,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestFutex(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, uint32_t Operation,
                                                              uint32_t Value, uint64_t TimeoutOrValue2, uint64_t GuestAddress2, uint32_t Value3) {
   return RunFutex(Frame, GuestAddress, Operation, Value, TimeoutOrValue2, GuestAddress2, Value3, FutexTimeoutLayout::Time64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestFutex32(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, uint32_t Operation,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestFutex32(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, uint32_t Operation,
                                                                uint32_t Value, uint64_t TimeoutOrValue2, uint64_t GuestAddress2, uint32_t Value3) {
   return RunFutex(Frame, GuestAddress, Operation, Value, TimeoutOrValue2, GuestAddress2, Value3, FutexTimeoutLayout::Time32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestFutexWaitv64(
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestFutexWaitv64(
   FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWaiters, uint32_t Count, uint32_t Flags, uint64_t GuestTimeout, int32_t ClockID) {
   if (Frame == nullptr || Frame->Thread == nullptr) {
     return ErrorResult(EFAULT);
@@ -2040,7 +2040,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestFutexWaitv64(
   return RunWaitv(Frame, GuestWaiters, Count, Flags, GuestTimeout, ClockID);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestFutex2Wait64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, uint64_t Value,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestFutex2Wait64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, uint64_t Value,
                                                                     uint64_t Mask, uint32_t Flags, uint64_t GuestTimeout, int32_t ClockID) {
   if (Frame == nullptr || Frame->Thread == nullptr) {
     return ErrorResult(EFAULT);
@@ -2049,7 +2049,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestFutex2Wait64(FEXCore::Cor
   return RunFutex2Wait(Frame, GuestAddress, Value, Mask, Flags, GuestTimeout, ClockID);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestFutex2Wake64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestFutex2Wake64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress,
                                                                     uint64_t Mask, int32_t WakeCount, uint32_t Flags) {
   if (Frame == nullptr || Frame->Thread == nullptr) {
     return ErrorResult(EFAULT);
@@ -2058,7 +2058,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestFutex2Wake64(FEXCore::Cor
   return RunFutex2Wake(Frame, GuestAddress, Mask, WakeCount, Flags);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestFutex2Requeue64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWaiters,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestFutex2Requeue64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWaiters,
                                                                        uint32_t Flags, int32_t WakeCount, int32_t RequeueCount) {
   if (Frame == nullptr || Frame->Thread == nullptr) {
     return ErrorResult(EFAULT);
@@ -2067,7 +2067,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestFutex2Requeue64(FEXCore::
   return RunFutex2Requeue(Frame, GuestWaiters, Flags, WakeCount, RequeueCount);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmWakeGuestPrivateFutex(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, uint32_t Count) {
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexWakeGuestPrivateFutex(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, uint32_t Count) {
   if (Frame == nullptr || Frame->Thread == nullptr) {
     return ErrorResult(EFAULT);
   }

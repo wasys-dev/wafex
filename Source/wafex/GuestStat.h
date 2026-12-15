@@ -10,27 +10,27 @@ struct CpuStateFrame;
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestStat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFstat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput);
+WafexGuestStat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestFstat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
+WafexGuestLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestOldStat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
+WafexGuestOldStat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestOldFstat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput);
+WafexGuestOldFstat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestOldLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
+WafexGuestOldLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestStat32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFstat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput);
+WafexGuestStat32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestFstat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestLstat32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestNewFstatat(
+WafexGuestLstat32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestNewFstatat(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestOutput, std::int32_t Flags);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestStat64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
+WafexGuestStat64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestLstat64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFstat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput);
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFstatat64(
+WafexGuestLstat64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput);
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestFstat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput);
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestFstatat64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestOutput, std::int32_t Flags);

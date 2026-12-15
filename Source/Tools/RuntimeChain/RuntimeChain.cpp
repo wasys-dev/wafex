@@ -8,7 +8,7 @@ and alternate through dynamically published table64 slots.
 $end_info$
 */
 
-#if defined(FEX_WASM_LINUX_RUNTIME_MAIN)
+#if defined(WAFEX_LINUX_RUNTIME_MAIN)
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -18,7 +18,7 @@ $end_info$
 
 #include <CodeEmitter/Wasm/Emitter.h>
 
-#if !defined(FEX_WASM_NODE_MODULE_DUMP)
+#if !defined(WAFEX_NODE_MODULE_DUMP)
 #include "Interface/Utils/LinuxModuleTransport.h"
 #endif
 
@@ -29,14 +29,14 @@ $end_info$
 #include <new>
 #include <optional>
 
-#if defined(FEX_WASM_LINUX_RUNTIME_MAIN)
+#if defined(WAFEX_LINUX_RUNTIME_MAIN)
 #include <cerrno>
 #include <cstring>
 #include <sys/mount.h>
 #include <unistd.h>
 #endif
 
-#if defined(FEX_WASM_NODE_MODULE_DUMP)
+#if defined(WAFEX_NODE_MODULE_DUMP)
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -137,7 +137,7 @@ WasmFunctionBody EmitBlock1(FunctionEmitter& FE, uint32_t TypeIndex) {
   return EmitStep(FE, TypeIndex, 10, offsetof(RuntimeChainState, Slot0));
 }
 
-#if defined(FEX_WASM_NODE_MODULE_DUMP)
+#if defined(WAFEX_NODE_MODULE_DUMP)
 
 struct DumpContext {
   std::filesystem::path Directory;
@@ -307,7 +307,7 @@ private:
 
 } // namespace
 
-#if !defined(FEX_WASM_NODE_MODULE_DUMP)
+#if !defined(WAFEX_NODE_MODULE_DUMP)
 
 extern "C" uint64_t RuntimeChainCreate(uint64_t MaximumMemoryPages) {
   if (MaximumMemoryPages == 0) {
@@ -342,9 +342,9 @@ extern "C" uint32_t RuntimeChainDestroy(uint64_t ContextAddress) {
   return Deferred ? 0 : 1;
 }
 
-#if defined(FEX_WASM_LINUX_RUNTIME_MAIN)
-#ifndef FEX_WASM64_MAX_MEMORY_PAGES
-#error "FEX_WASM64_MAX_MEMORY_PAGES must come from the selected SDK profile"
+#if defined(WAFEX_LINUX_RUNTIME_MAIN)
+#ifndef WAFEX64_MAX_MEMORY_PAGES
+#error "WAFEX64_MAX_MEMORY_PAGES must come from the selected SDK profile"
 #endif
 
 int main() {
@@ -354,7 +354,7 @@ int main() {
     return 1;
   }
 
-  constexpr uint64_t MaximumMemoryPages = FEX_WASM64_MAX_MEMORY_PAGES;
+  constexpr uint64_t MaximumMemoryPages = WAFEX64_MAX_MEMORY_PAGES;
   uint64_t Context = RuntimeChainCreate(MaximumMemoryPages);
   if (Context == 0) {
     std::fprintf(stderr, "runtime chain initialization failed\n");
@@ -390,7 +390,7 @@ int main() {
 
 #endif
 
-#if defined(FEX_WASM_NODE_MODULE_DUMP)
+#if defined(WAFEX_NODE_MODULE_DUMP)
 int main(int Argc, char** Argv) {
   return DumpNodeModules(Argc, Argv);
 }

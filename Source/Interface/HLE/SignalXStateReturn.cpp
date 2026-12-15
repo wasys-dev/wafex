@@ -95,7 +95,7 @@ int ApplyXStateInitState(FEXCore::Context::Context* Context, FEXCore::Core::Inte
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY int
-FEXWasmRestoreSignalYMM64(FEXCore::Context::Context* Context, FEXCore::Core::InternalThreadState* Thread,
+WafexRestoreSignalYMM64(FEXCore::Context::Context* Context, FEXCore::Core::InternalThreadState* Thread,
                           uint64_t GuestFPStateAddress) noexcept {
   if (Context == nullptr || Thread == nullptr || Thread->CurrentFrame == nullptr || GuestFPStateAddress > UINTPTR_MAX) {
     return EINVAL;
@@ -109,7 +109,7 @@ FEXWasmRestoreSignalYMM64(FEXCore::Context::Context* Context, FEXCore::Core::Int
   // The legacy FXSAVE area contains sw_reserved. Read only that area first:
   // Linux accepts an FX-only frame even when the caller supplied no XSAVE tail.
   std::array<std::byte, LegacyFXStateSize> GuestState {};
-  if (FEXWasmCopyFromUser(GuestState.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestFPStateAddress)),
+  if (Wasm64CopyFromUser(GuestState.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestFPStateAddress)),
                           GuestState.size()) != 0) {
     return EFAULT;
   }
@@ -138,7 +138,7 @@ FEXWasmRestoreSignalYMM64(FEXCore::Context::Context* Context, FEXCore::Core::Int
   }
 
   uint32_t Magic2 {};
-  if (FEXWasmCopyFromUser(&Magic2, reinterpret_cast<const void*>(static_cast<uintptr_t>(MagicAddress)), sizeof(Magic2)) != 0) {
+  if (Wasm64CopyFromUser(&Magic2, reinterpret_cast<const void*>(static_cast<uintptr_t>(MagicAddress)), sizeof(Magic2)) != 0) {
     return EFAULT;
   }
   if (Magic2 != FEXCore::x86_64::fpx_sw_bytes::FP_XSTATE_MAGIC_2) {
@@ -154,7 +154,7 @@ FEXWasmRestoreSignalYMM64(FEXCore::Context::Context* Context, FEXCore::Core::Int
     return EFAULT;
   }
   FEXCore::x86_64::xstate_header Header {};
-  if (FEXWasmCopyFromUser(&Header, reinterpret_cast<const void*>(static_cast<uintptr_t>(HeaderAddress)), sizeof(Header)) != 0) {
+  if (Wasm64CopyFromUser(&Header, reinterpret_cast<const void*>(static_cast<uintptr_t>(HeaderAddress)), sizeof(Header)) != 0) {
     return EFAULT;
   }
   if (Header.reserved1[0] != 0) {
@@ -173,7 +173,7 @@ FEXWasmRestoreSignalYMM64(FEXCore::Context::Context* Context, FEXCore::Core::Int
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY int
-FEXWasmRestoreSignalYMM32(FEXCore::Context::Context* Context, FEXCore::Core::InternalThreadState* Thread,
+WafexRestoreSignalYMM32(FEXCore::Context::Context* Context, FEXCore::Core::InternalThreadState* Thread,
                           uint64_t GuestFPStateAddress) noexcept {
   if (Context == nullptr || Thread == nullptr || Thread->CurrentFrame == nullptr) {
     return EINVAL;
@@ -189,7 +189,7 @@ FEXWasmRestoreSignalYMM32(FEXCore::Context::Context* Context, FEXCore::Core::Int
   // xstate_size is relative to the following 512-byte FX area, while the
   // signal-frame pointer and marker address include that prefix.
   std::array<std::byte, LegacyStateSize32> GuestState {};
-  if (FEXWasmCopyFromUser(GuestState.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestFPStateAddress)),
+  if (Wasm64CopyFromUser(GuestState.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestFPStateAddress)),
                           GuestState.size()) != 0) {
     return EFAULT;
   }
@@ -217,7 +217,7 @@ FEXWasmRestoreSignalYMM32(FEXCore::Context::Context* Context, FEXCore::Core::Int
   }
 
   uint32_t Magic2 {};
-  if (FEXWasmCopyFromUser(&Magic2, reinterpret_cast<const void*>(static_cast<uintptr_t>(MagicAddress)), sizeof(Magic2)) != 0) {
+  if (Wasm64CopyFromUser(&Magic2, reinterpret_cast<const void*>(static_cast<uintptr_t>(MagicAddress)), sizeof(Magic2)) != 0) {
     return EFAULT;
   }
   if (Magic2 != FEXCore::x86::fpx_sw_bytes::FP_XSTATE_MAGIC_2) {
@@ -230,7 +230,7 @@ FEXWasmRestoreSignalYMM32(FEXCore::Context::Context* Context, FEXCore::Core::Int
   }
   const uint64_t HeaderAddress = GuestFPStateAddress + HeaderOffset;
   FEXCore::x86::xstate_header Header {};
-  if (FEXWasmCopyFromUser(&Header, reinterpret_cast<const void*>(static_cast<uintptr_t>(HeaderAddress)), sizeof(Header)) != 0) {
+  if (Wasm64CopyFromUser(&Header, reinterpret_cast<const void*>(static_cast<uintptr_t>(HeaderAddress)), sizeof(Header)) != 0) {
     return EFAULT;
   }
   if (Header.reserved1[0] != 0) {

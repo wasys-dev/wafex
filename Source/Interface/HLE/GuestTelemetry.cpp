@@ -8,7 +8,7 @@
 #include <atomic>
 #include <cstdint>
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmTelemetrySetValue(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Value,
+extern "C" FEX_DEFAULT_VISIBILITY void WafexTelemetrySetValue(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Value,
                                                                  std::uint32_t Index) {
   if (Frame == nullptr) {
     ERROR_AND_DIE_FMT("Wasm telemetry import called without a CPU state frame");

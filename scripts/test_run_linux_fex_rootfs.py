@@ -194,7 +194,7 @@ class RootedGuestPathsTest(unittest.TestCase):
             write_file(
                 os.path.join(fex_build, "CMakeCache.txt"),
                 (
-                    f"FEX_WASM64_SDK_ROOT:PATH={sdk_root}\n"
+                    f"WAFEX64_SDK_ROOT:PATH={sdk_root}\n"
                     "CMAKE_INSTALL_PREFIX:PATH=/lib/fex-stage\n"
                     f"FEX_SOURCE_DIR:PATH={fex_source}\n"
                 ).encode(),

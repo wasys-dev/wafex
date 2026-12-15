@@ -6,7 +6,7 @@
 #include <mutex>
 #include <zlib.h>
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 
 class [[gnu::visibility("hidden")]] GuestZlibAllocator final {
 public:
@@ -50,4 +50,4 @@ private:
   Allocation* Allocations {};
 };
 
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal

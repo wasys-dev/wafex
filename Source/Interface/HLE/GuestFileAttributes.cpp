@@ -34,7 +34,7 @@ std::uint64_t WithGuestPath(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Di
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   char HostPath[PATH_MAX];
-  const int PathError = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  const int PathError = FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   if (PathError != 0) {
     return ErrorResult(PathError);
   }
@@ -48,31 +48,31 @@ std::uint64_t WithGuestPath(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Di
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFchownat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
+WafexGuestFchownat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
                        std::uint32_t Owner, std::uint32_t Group, std::int32_t Flags) {
   return WithGuestPath(Frame, DirFD, GuestPath,
                        [Owner, Group, Flags](std::int32_t FD, const char* Path) {
-                         return FEXWasm::HostSyscall(SYS_fchownat, static_cast<long>(FD),
+                         return Wafex::HostSyscall(SYS_fchownat, static_cast<long>(FD),
                                                      static_cast<long>(reinterpret_cast<std::uintptr_t>(Path)),
                                                      static_cast<long>(Owner), static_cast<long>(Group), static_cast<long>(Flags));
                        });
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFchmodat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
+WafexGuestFchmodat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
                        std::uint32_t Mode) {
   return WithGuestPath(Frame, DirFD, GuestPath, [Mode](std::int32_t FD, const char* Path) {
-    return FEXWasm::HostSyscall(SYS_fchmodat, static_cast<long>(FD),
+    return Wafex::HostSyscall(SYS_fchmodat, static_cast<long>(FD),
                               static_cast<long>(reinterpret_cast<std::uintptr_t>(Path)), static_cast<unsigned long>(Mode));
   });
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFchmodat2_64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
+WafexGuestFchmodat2_64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
                          std::uint32_t Mode, std::int32_t Flags) {
   return WithGuestPath(Frame, DirFD, GuestPath,
                        [Mode, Flags](std::int32_t FD, const char* Path) {
-                         return FEXWasm::HostSyscall(SYS_fchmodat2, static_cast<long>(FD),
+                         return Wafex::HostSyscall(SYS_fchmodat2, static_cast<long>(FD),
                                                      static_cast<long>(reinterpret_cast<std::uintptr_t>(Path)),
                                                      static_cast<unsigned long>(Mode), static_cast<long>(Flags));
                        });

@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 
 // x86-64 zlib's public gzFile_s prefix is 24 bytes. The trailing token is
 // private thunk state and is never interpreted as a host pointer.
@@ -60,62 +60,62 @@ constexpr bool GzipCloseConsumed(uint64_t Result) noexcept {
   return (Result & GzipCloseConsumedBit) != 0;
 }
 
-#if defined(FEXWASM_LIBZ_LOCAL_GZIP_STREAM)
-#define FEXWASM_LIBZ_GZIP_INTERNAL static
+#if defined(WAFEX_LIBZ_LOCAL_GZIP_STREAM)
+#define WAFEX_LIBZ_GZIP_INTERNAL static
 #elif defined(__GNUC__) || defined(__clang__)
-#define FEXWASM_LIBZ_GZIP_INTERNAL __attribute__((visibility("hidden")))
+#define WAFEX_LIBZ_GZIP_INTERNAL __attribute__((visibility("hidden")))
 #else
-#define FEXWASM_LIBZ_GZIP_INTERNAL
+#define WAFEX_LIBZ_GZIP_INTERNAL
 #endif
 
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamOpenResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamOpenResult(
   uint64_t GuestFile, int FD, uint64_t GuestMode) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamReadResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamReadResult(
   uint64_t GuestFile, uint64_t GuestBuffer, unsigned Length) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamWriteResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamWriteResult(
   uint64_t GuestFile, uint64_t GuestBuffer, unsigned Length) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL uint64_t GzipStreamReadItemsResult(
+WAFEX_LIBZ_GZIP_INTERNAL uint64_t GzipStreamReadItemsResult(
   uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL uint64_t GzipStreamWriteItemsResult(
+WAFEX_LIBZ_GZIP_INTERNAL uint64_t GzipStreamWriteItemsResult(
   uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamPutSResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamPutSResult(
   uint64_t GuestFile, uint64_t GuestString) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamGetSResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamGetSResult(
   uint64_t GuestFile, uint64_t GuestBuffer, int Length) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int64_t GzipStreamPrintfPrepareResult(
+WAFEX_LIBZ_GZIP_INTERNAL int64_t GzipStreamPrintfPrepareResult(
   uint64_t GuestFile, uint64_t GuestSessionToken) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamPrintfFinishResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamPrintfFinishResult(
   uint64_t GuestFile, uint64_t SessionToken, uint64_t GuestBytes,
   uint32_t Length) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamPrintfOutOfMemoryResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamPrintfOutOfMemoryResult(
   uint64_t GuestFile, uint64_t SessionToken) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamBufferResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamBufferResult(
   uint64_t GuestFile, unsigned Size) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamSetParamsResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamSetParamsResult(
   uint64_t GuestFile, int Level, int Strategy) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamDirectResult(uint64_t GuestFile) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamFlushResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamDirectResult(uint64_t GuestFile) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamFlushResult(
   uint64_t GuestFile, int Flush) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamGetCResult(uint64_t GuestFile) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamUngetCResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamGetCResult(uint64_t GuestFile) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamUngetCResult(
   uint64_t GuestFile, int Character) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamPutCResult(uint64_t GuestFile, int Character) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int64_t GzipStreamSeekResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamPutCResult(uint64_t GuestFile, int Character) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL int64_t GzipStreamSeekResult(
   uint64_t GuestFile, int64_t Offset, int Whence) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int64_t GzipStreamTellResult(uint64_t GuestFile) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int64_t GzipStreamOffsetResult(uint64_t GuestFile) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamEofResult(uint64_t GuestFile) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL void GzipStreamClearErrorResult(uint64_t GuestFile) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamRewindResult(uint64_t GuestFile) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamErrorBeginResult(
+WAFEX_LIBZ_GZIP_INTERNAL int64_t GzipStreamTellResult(uint64_t GuestFile) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL int64_t GzipStreamOffsetResult(uint64_t GuestFile) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamEofResult(uint64_t GuestFile) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL void GzipStreamClearErrorResult(uint64_t GuestFile) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamRewindResult(uint64_t GuestFile) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamErrorBeginResult(
   uint64_t GuestFile, uint64_t GuestErrnum, uint64_t GuestQueryResult) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamErrorCopyResult(
+WAFEX_LIBZ_GZIP_INTERNAL int GzipStreamErrorCopyResult(
   uint64_t GuestFile, uint64_t SnapshotToken, uint64_t GuestMessage,
   uint64_t MessageLength) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL uint64_t GzipStreamCloseResult(uint64_t GuestFile) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL uint64_t GzipStreamCloseReadResult(uint64_t GuestFile) noexcept;
-FEXWASM_LIBZ_GZIP_INTERNAL uint64_t GzipStreamCloseWriteResult(uint64_t GuestFile) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL uint64_t GzipStreamCloseResult(uint64_t GuestFile) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL uint64_t GzipStreamCloseReadResult(uint64_t GuestFile) noexcept;
+WAFEX_LIBZ_GZIP_INTERNAL uint64_t GzipStreamCloseWriteResult(uint64_t GuestFile) noexcept;
 
-#undef FEXWASM_LIBZ_GZIP_INTERNAL
+#undef WAFEX_LIBZ_GZIP_INTERNAL
 
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal

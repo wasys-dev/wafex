@@ -10,12 +10,12 @@
 .import_module syscall_v2, linux
 .import_name syscall_v2, syscall_v2
 .functype syscall_v2 (i64, i64, i64, i64, i64, i64, i64) -> (i64)
-.globl FEXWasmPublishStackAndExit
-.functype FEXWasmPublishStackAndExit (i64, i32, i32) -> ()
-.section .text.FEXWasmPublishStackAndExit,"",@
-.type FEXWasmPublishStackAndExit,@function
-FEXWasmPublishStackAndExit:
-.functype FEXWasmPublishStackAndExit (i64, i32, i32) -> ()
+.globl WafexPublishStackAndExit
+.functype WafexPublishStackAndExit (i64, i32, i32) -> ()
+.section .text.WafexPublishStackAndExit,"",@
+.type WafexPublishStackAndExit,@function
+WafexPublishStackAndExit:
+.functype WafexPublishStackAndExit (i64, i32, i32) -> ()
 local.get 0
 i64.eqz
 if

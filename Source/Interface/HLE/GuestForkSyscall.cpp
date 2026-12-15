@@ -16,14 +16,14 @@
 static_assert(sizeof(long) == sizeof(std::int64_t), "Wasm64 raw syscall ABI requires 64-bit machine words");
 static_assert(sizeof(std::uintptr_t) == sizeof(long), "Wasm64 pointers must fit syscall machine words");
 
-extern "C" long FEXWasmRawLinuxSyscallV2(long Number, long Arg0, long Arg1, long Arg2, long Arg3, long Arg4, long Arg5)
+extern "C" long WafexRawLinuxSyscallV2(long Number, long Arg0, long Arg1, long Arg2, long Arg3, long Arg4, long Arg5)
   __attribute__((import_module("linux"), import_name("syscall_v2")));
 
-extern "C" FEX_DEFAULT_VISIBILITY std::int32_t FEXWasmCloneFork(std::uint64_t Flags) {
+extern "C" FEX_DEFAULT_VISIBILITY std::int32_t WafexCloneFork(std::uint64_t Flags) {
   // The flags-v2 import uses Linux's flags-first clone ABI. Keep all six
   // syscall argument words explicit so the import never sees callback-v1's
   // callback/argument layout.
-  const long Result = FEXWasmRawLinuxSyscallV2(static_cast<long>(SYS_clone), static_cast<long>(Flags), 0L, 0L, 0L, 0L, 0L);
+  const long Result = WafexRawLinuxSyscallV2(static_cast<long>(SYS_clone), static_cast<long>(Flags), 0L, 0L, 0L, 0L, 0L);
 
   // Linux raw syscall errors occupy [-4095, -1]. A different negative value
   // is outside the syscall ABI and must not be negated as signed overflow.

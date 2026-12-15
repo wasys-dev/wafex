@@ -85,12 +85,12 @@ uint64_t CopyReadlinkResult(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestB
     return ErrorResult(EFAULT);
   }
   FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestBuffer)), Result.data(), Result.size());
+  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestBuffer)), Result.data(), Result.size());
   return CopyError == 0 ? Result.size() : ErrorResult(EFAULT);
 }
 } // namespace
 
-uint64_t FEXWasmReadlink(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int DirFD, uint64_t GuestPath,
+uint64_t WafexReadlink(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int DirFD, uint64_t GuestPath,
                          uint64_t GuestBuffer, uint32_t BufferSizeBits, bool IsAt) {
   if (Frame == nullptr || Manager == nullptr) {
     return ErrorResult(EFAULT);
@@ -102,7 +102,7 @@ uint64_t FEXWasmReadlink(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manag
   }
 
   char HostPath[PATH_MAX];
-  const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   if (PathError != 0) {
     return ErrorResult(PathError);
   }

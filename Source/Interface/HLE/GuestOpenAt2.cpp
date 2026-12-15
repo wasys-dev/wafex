@@ -59,7 +59,7 @@ int CheckZeroedExtension(std::uint64_t GuestAddress, std::size_t Size) noexcept 
       return EFAULT;
     }
 
-    if (FEXWasmCopyFromUser(Buffer.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(CurrentAddress)), Chunk) == 0) {
+    if (Wasm64CopyFromUser(Buffer.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(CurrentAddress)), Chunk) == 0) {
       const auto FirstNonZero = std::find_if(Buffer.begin(), Buffer.begin() + Chunk, [](std::uint8_t Value) { return Value != 0; });
       if (FirstNonZero != Buffer.begin() + Chunk) {
         return E2BIG;
@@ -77,7 +77,7 @@ int CheckZeroedExtension(std::uint64_t GuestAddress, std::size_t Size) noexcept 
         return EFAULT;
       }
       std::uint8_t Value {};
-      if (FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(ByteAddress)), sizeof(Value)) != 0) {
+      if (Wasm64CopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(ByteAddress)), sizeof(Value)) != 0) {
         return EFAULT;
       }
       if (Value != 0) {
@@ -91,7 +91,7 @@ int CheckZeroedExtension(std::uint64_t GuestAddress, std::size_t Size) noexcept 
 }
 } // namespace
 
-std::uint64_t FEXWasmGuestOpenAt2(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, std::int32_t DirFD,
+std::uint64_t WafexGuestOpenAt2(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, std::int32_t DirFD,
                                  std::uint64_t GuestPath, std::uint64_t GuestHow, std::uint64_t Size) {
   if (Frame == nullptr || Manager == nullptr) {
     return ErrorResult(EFAULT);
@@ -121,7 +121,7 @@ std::uint64_t FEXWasmGuestOpenAt2(FEXCore::Core::CpuStateFrame* Frame, FileManag
   }
 
   if (GuestHow == 0 || GuestHow > std::numeric_limits<std::uint64_t>::max() - sizeof(HostHow) ||
-      FEXWasmCopyFromUser(&HostHow, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestHow)), sizeof(HostHow)) != 0) {
+      Wasm64CopyFromUser(&HostHow, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestHow)), sizeof(HostHow)) != 0) {
     return ErrorResult(EFAULT);
   }
 
@@ -146,7 +146,7 @@ std::uint64_t FEXWasmGuestOpenAt2(FEXCore::Core::CpuStateFrame* Frame, FileManag
   };
 
   char HostPath[PATH_MAX];
-  const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   if (PathError != 0) {
     // Linux validates open_how before copying the pathname. Defer the extra
     // validation syscall to the path-copy failure path to preserve
@@ -167,7 +167,7 @@ std::uint64_t FEXWasmGuestOpenAt2(FEXCore::Core::CpuStateFrame* Frame, FileManag
       }
     }
     std::uint64_t MapsResult {};
-    if (FEXWasmTryOpenGuestProcMapsAt(Frame, DirFD, HostPath, HostHow.flags, MapsResult)) {
+    if (WafexTryOpenGuestProcMapsAt(Frame, DirFD, HostPath, HostHow.flags, MapsResult)) {
       return MapsResult;
     }
   }

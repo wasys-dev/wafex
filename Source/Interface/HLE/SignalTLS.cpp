@@ -17,8 +17,8 @@
 #include <unistd.h>
 
 namespace FEX::HLE {
-void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept;
-void FEXWasmInvalidateHostSignalMaskCache() noexcept;
+void WafexNoteAppliedHostSignalMask(uint64_t Mask) noexcept;
+void WafexInvalidateHostSignalMaskCache() noexcept;
 
 namespace {
   static_assert(sizeof(long) == sizeof(void*), "Wasm signal TLS requires word-sized syscall pointer arguments");
@@ -36,7 +36,7 @@ namespace {
         const int Error = errno;
         ERROR_AND_DIE_FMT("Failed to block signals during Wasm signal TLS transition: errno={} ({})", Error, std::strerror(Error));
       }
-      FEXWasmInvalidateHostSignalMaskCache();
+      WafexInvalidateHostSignalMaskCache();
     }
 
     ScopedHostSignalMask(const ScopedHostSignalMask&) = delete;
@@ -51,7 +51,7 @@ namespace {
         ERROR_AND_DIE_FMT("Failed to restore signal mask after Wasm signal TLS transition: errno={} ({})", Error,
                           std::strerror(Error));
       }
-      FEXWasmNoteAppliedHostSignalMask(OriginalMask);
+      WafexNoteAppliedHostSignalMask(OriginalMask);
     }
 
     uint64_t OriginalMaskValue() const { return OriginalMask; }
@@ -123,7 +123,7 @@ void SignalDelegator::RegisterTLSState(FEX::HLE::ThreadStateObject* Thread) {
 
   void* Mapping = nullptr;
   bool ReusedPooledAltStack = false;
-  if (FEXWasmIsCurrentThreadPooledWorker() && PooledWorkerAltStack != nullptr) {
+  if (WafexIsCurrentThreadPooledWorker() && PooledWorkerAltStack != nullptr) {
     Mapping = PooledWorkerAltStack;
     PooledWorkerAltStack = nullptr;
     ReusedPooledAltStack = true;
@@ -195,7 +195,7 @@ void SignalDelegator::UninstallTLSState(FEX::HLE::ThreadStateObject* Thread) {
   void* Mapping = Thread->SignalInfo.AltStackPtr;
   ThreadStateObject* NullThread = nullptr;
   std::memcpy(Mapping, &NullThread, sizeof(NullThread));
-  if (FEXWasmIsCurrentThreadPooledWorker() && PooledWorkerAltStack == nullptr) {
+  if (WafexIsCurrentThreadPooledWorker() && PooledWorkerAltStack == nullptr) {
     PooledWorkerAltStack = Mapping;
   } else {
     errno = 0;
@@ -211,7 +211,7 @@ void SignalDelegator::UninstallTLSState(FEX::HLE::ThreadStateObject* Thread) {
 }
 } // namespace FEX::HLE
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmReleasePooledAltStack() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexReleasePooledAltStack() noexcept {
   void* Mapping = FEX::HLE::PooledWorkerAltStack;
   if (Mapping != nullptr) {
     FEX::HLE::PooledWorkerAltStack = nullptr;

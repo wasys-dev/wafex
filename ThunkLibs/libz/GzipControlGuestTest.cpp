@@ -16,7 +16,7 @@ constexpr std::size_t PayloadSize = sizeof(Payload) - 1;
 constexpr char SuccessToken[] = "LIBZ_GZIP_CONTROL_OK\n";
 
 bool PositionIs(gzFile File, z_off64_t Position) {
-#if defined(FEXWASM_GZIP_GUEST_TEST)
+#if defined(WAFEX_GZIP_GUEST_TEST)
   return File && File->have == 0 && File->next == nullptr && File->pos == Position;
 #else
   return File && File->pos == Position;

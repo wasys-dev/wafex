@@ -118,9 +118,9 @@ cache_value() {
   awk -v key="$1" 'index($0, key ":") == 1 { sub(/^[^=]*=/, ""); print; exit }' "$2"
 }
 fex_source="$(cache_value FEX_SOURCE_DIR "$cache")"
-jit_source="$(cache_value FEX_WASM_JIT_SOURCE_DIR "$cache")"
+jit_source="$(cache_value WAFEX_JIT_SOURCE_DIR "$cache")"
 install_prefix="$(cache_value CMAKE_INSTALL_PREFIX "$cache")"
-cached_sdk="$(cache_value FEX_WASM64_SDK_ROOT "$cache")"
+cached_sdk="$(cache_value WAFEX64_SDK_ROOT "$cache")"
 [[ -d $fex_source && -d $jit_source ]] || fail 'FEX or JIT source path is missing from CMakeCache.txt'
 [[ $install_prefix == /* ]] || fail 'FEX build cache has no absolute install prefix'
 [[ $cached_sdk == "$sdk_root" ]] || fail 'SDK root differs from FEX build CMakeCache.txt'
@@ -284,7 +284,7 @@ install_rootfs_file "$implementation_guest_path" "$implementation_module" 0644
 expected_stdout="$package_dir/expected.stdout"
 printf 'THUNK_CALLBACK_CALL\nTHUNK_CALLBACK_OK\n' >"$expected_stdout"
 printf 'FEX build: %s\n' "$fex_build"
-printf 'FEX_WASM_SOFTWARE_MAPPINGS: %s\n' "$(cache_value FEX_WASM_SOFTWARE_MAPPINGS "$cache")"
+printf 'WAFEX_SOFTWARE_MAPPINGS: %s\n' "$(cache_value WAFEX_SOFTWARE_MAPPINGS "$cache")"
 printf 'Host thunkgen: %s\n' "$host_thunkgen"
 printf 'Generated typed guest callback and host trampoline wrappers from: %s\n' "$thunk_fixture/interface.cpp"
 printf 'Host DSO staged at: %s\n' "$host_guest_path"

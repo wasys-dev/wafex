@@ -57,7 +57,7 @@ uint64_t RunSignalAction(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal, ui
   if (GuestActionAddress != 0) {
     std::array<std::byte, sizeof(CompatAction)> InputBytes {};
     if (!ValidateGuestBuffer(GuestActionAddress, InputBytes.size()) ||
-        FEXWasmCopyFromUser(InputBytes.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestActionAddress)), InputBytes.size()) != 0) {
+        Wasm64CopyFromUser(InputBytes.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestActionAddress)), InputBytes.size()) != 0) {
       return ErrorResult(EFAULT);
     }
     const CompatAction CompatInput = std::bit_cast<CompatAction>(InputBytes);
@@ -81,7 +81,7 @@ uint64_t RunSignalAction(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal, ui
   const CompatAction CompatOutput {OldAction};
   const auto OutputBytes = std::bit_cast<std::array<std::byte, sizeof(CompatAction)>>(CompatOutput);
   if (!ValidateGuestBuffer(GuestOldActionAddress, OutputBytes.size()) ||
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOldActionAddress)), OutputBytes.data(), OutputBytes.size()) != 0) {
+      Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOldActionAddress)), OutputBytes.data(), OutputBytes.size()) != 0) {
     // The action installation is already committed, matching Linux syscall
     // ordering: failure to copy oldact out does not roll it back.
     return ErrorResult(EFAULT);
@@ -90,12 +90,12 @@ uint64_t RunSignalAction(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal, ui
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigAction32(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSigAction32(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal,
                                                                    uint64_t GuestAction, uint64_t GuestOldAction) {
   return RunSignalAction<OldGuestSigAction_32>(Frame, Signal, GuestAction, GuestOldAction);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRtSigAction32(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestRtSigAction32(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal,
                                                                      uint64_t GuestAction, uint64_t GuestOldAction, uint64_t SigSetSize) {
   if (SigSetSize != sizeof(uint64_t)) {
     return ErrorResult(EINVAL);

@@ -22,15 +22,15 @@
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 #endif
 
-namespace FEXWasm::GuestMessageInternal {
+namespace Wafex::GuestMessageInternal {
 namespace {
   void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+    FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
   }
 
@@ -266,7 +266,7 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   }
   errno = 0;
   const long RawResult =
-    FEXWasm::HostSyscall(static_cast<long>(SYS_recvmmsg), static_cast<long>(FD),
+    Wafex::HostSyscall(static_cast<long>(SYS_recvmmsg), static_cast<long>(FD),
                          HostAddress(HostVLen == 0 ? nullptr : HostMessagesPtr), static_cast<unsigned long>(HostVLen),
                          static_cast<unsigned long>(HostFlags), HostAddress(HostTimeout));
   if (RawResult < 0) {
@@ -317,32 +317,32 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   }
   return ReceivedCount;
 }
-} // namespace FEXWasm::GuestMessageInternal
+} // namespace Wafex::GuestMessageInternal
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestRecvMMsg64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestRecvMMsg64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
                                                                        std::uint64_t GuestMessages, std::uint32_t VLen, std::int32_t Flags,
                                                                        std::uint64_t GuestTimeout) {
-  return FEXWasm::GuestMessageInternal::ReceiveMessages(Frame, FD, GuestMessages, VLen, Flags, GuestTimeout,
-                                                        FEXWasm::GuestMessageInternal::GuestMessageABI::X86_64, true);
+  return Wafex::GuestMessageInternal::ReceiveMessages(Frame, FD, GuestMessages, VLen, Flags, GuestTimeout,
+                                                        Wafex::GuestMessageInternal::GuestMessageABI::X86_64, true);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestRecvMMsg32Time32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestRecvMMsg32Time32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
                                                                              std::uint32_t GuestMessages, std::uint32_t VLen,
                                                                              std::int32_t Flags, std::uint32_t GuestTimeout) {
-  return FEXWasm::GuestMessageInternal::ReceiveMessages(Frame, FD, GuestMessages, VLen, Flags, GuestTimeout,
-                                                        FEXWasm::GuestMessageInternal::GuestMessageABI::X86_32, false);
+  return Wafex::GuestMessageInternal::ReceiveMessages(Frame, FD, GuestMessages, VLen, Flags, GuestTimeout,
+                                                        Wafex::GuestMessageInternal::GuestMessageABI::X86_32, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestRecvMMsg32Time64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestRecvMMsg32Time64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
                                                                              std::uint32_t GuestMessages, std::uint32_t VLen,
                                                                              std::int32_t Flags, std::uint32_t GuestTimeout) {
-  return FEXWasm::GuestMessageInternal::ReceiveMessages(Frame, FD, GuestMessages, VLen, Flags, GuestTimeout,
-                                                        FEXWasm::GuestMessageInternal::GuestMessageABI::X86_32, true);
+  return Wafex::GuestMessageInternal::ReceiveMessages(Frame, FD, GuestMessages, VLen, Flags, GuestTimeout,
+                                                        Wafex::GuestMessageInternal::GuestMessageABI::X86_32, true);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSocketCallRecvMMsg32Time32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestArguments) {
-  using namespace FEXWasm::GuestMessageInternal;
+WafexGuestSocketCallRecvMMsg32Time32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestArguments) {
+  using namespace Wafex::GuestMessageInternal;
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }

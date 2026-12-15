@@ -65,7 +65,7 @@ void* MutableGuestPointer(std::uint64_t Address) noexcept {
 int QueryMessageLimit(std::size_t* MessageLimit) noexcept {
   struct msginfo Information {};
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_msgctl, 0, IPC_INFO, static_cast<long>(reinterpret_cast<std::uintptr_t>(&Information)));
+  const long Result = Wafex::HostSyscall(SYS_msgctl, 0, IPC_INFO, static_cast<long>(reinterpret_cast<std::uintptr_t>(&Information)));
   if (Result == -1) {
     return errno != 0 ? errno : EIO;
   }
@@ -103,7 +103,7 @@ bool CopyFromGuestMessage(void* HostBuffer, std::uint64_t GuestAddress, std::siz
   if (!IsValidGuestRange(GuestAddress, Size, ABI)) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostBuffer, GuestPointer(GuestAddress), Size) == 0;
+  return Wasm64CopyFromUser(HostBuffer, GuestPointer(GuestAddress), Size) == 0;
 }
 
 bool CopyToGuestMessage(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t Size, GuestMessageABI ABI) noexcept {
@@ -113,7 +113,7 @@ bool CopyToGuestMessage(std::uint64_t GuestAddress, const void* HostBuffer, std:
   if (!IsValidGuestRange(GuestAddress, Size, ABI)) {
     return false;
   }
-  return FEXWasmCopyToUser(MutableGuestPointer(GuestAddress), HostBuffer, Size) == 0;
+  return Wasm64CopyToUser(MutableGuestPointer(GuestAddress), HostBuffer, Size) == 0;
 }
 
 bool CopyMessageTypeFromGuest(long* MessageType, std::uint64_t GuestMessage, GuestMessageABI ABI) noexcept {
@@ -182,7 +182,7 @@ std::uint64_t SendMessage(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Mess
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_msgsnd, MessageID, static_cast<long>(reinterpret_cast<std::uintptr_t>(Buffer.get())),
+  const long Result = Wafex::HostSyscall(SYS_msgsnd, MessageID, static_cast<long>(reinterpret_cast<std::uintptr_t>(Buffer.get())),
                                          static_cast<long>(PayloadSize), Flags);
   return Result == -1 ? SyscallError() : static_cast<std::uint64_t>(Result);
 }
@@ -236,7 +236,7 @@ std::uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, std::int32_t M
     // a guest copy fault into EFAULT; with the feature enabled, this invalid
     // host pointer reaches the same copy_from_user stage and returns EFAULT.
     errno = 0;
-    const long ProbeResult = FEXWasm::HostSyscall(SYS_msgrcv, MessageID, static_cast<long>(std::numeric_limits<std::uintptr_t>::max()),
+    const long ProbeResult = Wafex::HostSyscall(SYS_msgrcv, MessageID, static_cast<long>(std::numeric_limits<std::uintptr_t>::max()),
                                                 static_cast<long>(PayloadCapacity), static_cast<long>(MessageType), Flags);
     if (ProbeResult == -1) {
       return SyscallError();
@@ -245,7 +245,7 @@ std::uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, std::int32_t M
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_msgrcv, MessageID, static_cast<long>(reinterpret_cast<std::uintptr_t>(Buffer.get())),
+  const long Result = Wafex::HostSyscall(SYS_msgrcv, MessageID, static_cast<long>(reinterpret_cast<std::uintptr_t>(Buffer.get())),
                                          static_cast<long>(PayloadCapacity), static_cast<long>(MessageType), Flags);
   if (Result == -1) {
     return SyscallError();
@@ -281,30 +281,30 @@ std::uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, std::int32_t M
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMsgsnd64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMsgsnd64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t MessageID, std::uint64_t GuestMessage, std::uint64_t MessageSize, std::int32_t Flags) {
   return SendMessage(Frame, MessageID, GuestMessage, MessageSize, Flags);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMsgrcv64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MessageID,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMsgrcv64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MessageID,
                                                                      std::uint64_t GuestMessage, std::uint64_t MessageSize,
                                                                      std::int64_t MessageType, std::int32_t Flags) {
   return ReceiveMessage(Frame, MessageID, GuestMessage, MessageSize, MessageType, Flags);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMsgsnd32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMsgsnd32(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t MessageID, std::uint32_t GuestMessage, std::uint32_t MessageSize, std::int32_t Flags) {
   return SendMessage(Frame, MessageID, GuestMessage, MessageSize, Flags, GuestMessageABI::X86_32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMsgrcv32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MessageID,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMsgrcv32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MessageID,
                                                                      std::uint32_t GuestMessage, std::uint32_t MessageSize,
                                                                      std::int32_t MessageType, std::int32_t Flags) {
   return ReceiveMessage(Frame, MessageID, GuestMessage, MessageSize, MessageType, Flags, GuestMessageABI::X86_32);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestIPCMsgRcv32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MessageID, std::uint32_t MessageSize, std::int32_t Flags,
+WafexGuestIPCMsgRcv32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MessageID, std::uint32_t MessageSize, std::int32_t Flags,
                         std::uint32_t GuestMessageOrKludge, std::int32_t MessageType, std::uint32_t Version) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);

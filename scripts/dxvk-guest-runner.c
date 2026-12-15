@@ -1419,7 +1419,7 @@ int main(void) {
 
   const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG") || env_flag_enabled("DXVK_GUEST_RUNNER_DEBUG");
   const int trace_spin_mode =
-      (debug_mode || env_flag_enabled("FEX_WASM_TRACE_SPIN") || access("/etc/fex-trace-spin", F_OK) == 0);
+      (debug_mode || env_flag_enabled("WAFEX_TRACE_SPIN") || access("/etc/fex-trace-spin", F_OK) == 0);
   const int base_timeout_sec = parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 960);
   int app_timeout_sec = base_timeout_sec;
   if (!getenv("DXVK_GUEST_RUNNER_TIMEOUT_MS")) {
@@ -1665,9 +1665,9 @@ int main(void) {
     setenv("DISPLAY", ":0", 1);
     unsetenv("WAYLAND_DISPLAY");
     if (trace_spin_mode) {
-      setenv("FEX_WASM_TRACE_SPIN", "1", 1);
+      setenv("WAFEX_TRACE_SPIN", "1", 1);
     } else {
-      setenv("FEX_WASM_TRACE_SPIN", "0", 0);
+      setenv("WAFEX_TRACE_SPIN", "0", 0);
     }
     const int explorer_x11_trace =
         env_flag_enabled("DXVK_EXPLORER_X11_TRACE") || access("/etc/fex-explorer-x11-trace", F_OK) == 0;
@@ -1942,9 +1942,9 @@ int main(void) {
         setenv("DISPLAY", ":0", 1);
         unsetenv("WAYLAND_DISPLAY");
         if (trace_spin_mode) {
-          setenv("FEX_WASM_TRACE_SPIN", "1", 1);
+          setenv("WAFEX_TRACE_SPIN", "1", 1);
         } else {
-          setenv("FEX_WASM_TRACE_SPIN", "0", 0);
+          setenv("WAFEX_TRACE_SPIN", "0", 0);
         }
         setenv("FEX_VK_DEBUG", debug_mode ? "1" : "0", 1);
         setenv("DXVK_LOG_LEVEL", debug_mode ? "info" : "error", 0);
@@ -2095,9 +2095,9 @@ int main(void) {
     setenv("DISPLAY", ":0", 1);
     unsetenv("WAYLAND_DISPLAY");
     if (trace_spin_mode) {
-      setenv("FEX_WASM_TRACE_SPIN", "1", 1);
+      setenv("WAFEX_TRACE_SPIN", "1", 1);
     } else {
-      setenv("FEX_WASM_TRACE_SPIN", "0", 0);
+      setenv("WAFEX_TRACE_SPIN", "0", 0);
     }
     setenv("FEX_VK_DEBUG", debug_mode ? "1" : "0", 1);
     if (strcmp(profile->name, "audio-probe") == 0) {

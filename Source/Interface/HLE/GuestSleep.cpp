@@ -43,28 +43,28 @@ int CopyTimespecFromGuest(std::uint64_t Address, timespec* Value) noexcept {
   if (!GuestPointerFits(Address, sizeof(*Value))) {
     return EFAULT;
   }
-  return FEXWasmCopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value));
+  return Wasm64CopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value));
 }
 
 int CopyTimespecToGuest(std::uint64_t Address, const timespec* Value) noexcept {
   if (!GuestPointerFits(Address, sizeof(*Value))) {
     return EFAULT;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, sizeof(*Value));
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, sizeof(*Value));
 }
 
 int CopyTimespec32FromGuest(std::uint64_t Address, LinuxX86Timespec32* Value) noexcept {
   if (!GuestPointerFits(Address, sizeof(*Value))) {
     return EFAULT;
   }
-  return FEXWasmCopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value));
+  return Wasm64CopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value));
 }
 
 int CopyTimespec32ToGuest(std::uint64_t Address, const LinuxX86Timespec32* Value) noexcept {
   if (!GuestPointerFits(Address, sizeof(*Value))) {
     return EFAULT;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, sizeof(*Value));
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, sizeof(*Value));
 }
 
 timespec ToHostTimespec(const LinuxX86Timespec32& Value) noexcept {
@@ -77,7 +77,7 @@ LinuxX86Timespec32 ToGuestTimespec(const timespec& Value) noexcept {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestNanosleep(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRequest, std::uint64_t GuestRemaining) {
+WafexGuestNanosleep(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRequest, std::uint64_t GuestRemaining) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -97,7 +97,7 @@ FEXWasmGuestNanosleep(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRe
   const int Result = ::nanosleep(&Request, GuestRemaining == 0 ? nullptr : &Remaining);
   const int Error = Result == 0 ? 0 : (errno != 0 ? errno : EIO);
   if (Result == 0 || Error == EINTR) {
-    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
+    WafexRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
   }
   if (Result == 0) {
     return 0;
@@ -112,7 +112,7 @@ FEXWasmGuestNanosleep(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRe
   return ErrorResult(Error);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestClockNanosleep(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::int32_t Flags, std::uint64_t GuestRequest, std::uint64_t GuestRemaining) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -132,7 +132,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep(
   timespec Remaining {};
   const int Error = ::clock_nanosleep(static_cast<clockid_t>(Clock), Flags, &Request, Absolute || GuestRemaining == 0 ? nullptr : &Remaining);
   if (Error == 0 || Error == EINTR) {
-    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
+    WafexRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
   }
   if (Error == EINTR && !Absolute && GuestRemaining != 0) {
     const int RemainingCopyError = CopyTimespecToGuest(GuestRemaining, &Remaining);
@@ -144,7 +144,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep(
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestNanosleep32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRequest, std::uint64_t GuestRemaining) {
+WafexGuestNanosleep32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRequest, std::uint64_t GuestRemaining) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -165,7 +165,7 @@ FEXWasmGuestNanosleep32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
   const int Result = ::nanosleep(&Request, GuestRemaining == 0 ? nullptr : &Remaining);
   const int Error = Result == 0 ? 0 : (errno != 0 ? errno : EIO);
   if (Result == 0 || Error == EINTR) {
-    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
+    WafexRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
   }
   if (Result == 0) {
     return 0;
@@ -181,7 +181,7 @@ FEXWasmGuestNanosleep32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
   return ErrorResult(Error);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestClockNanosleep32(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::int32_t Flags, std::uint64_t GuestRequest, std::uint64_t GuestRemaining) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -202,7 +202,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep32(
   timespec Remaining {};
   const int Error = ::clock_nanosleep(static_cast<clockid_t>(Clock), Flags, &Request, Absolute || GuestRemaining == 0 ? nullptr : &Remaining);
   if (Error == 0 || Error == EINTR) {
-    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
+    WafexRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
   }
   if (Error == EINTR && !Absolute && GuestRemaining != 0) {
     const LinuxX86Timespec32 GuestRemaining32 = ToGuestTimespec(Remaining);

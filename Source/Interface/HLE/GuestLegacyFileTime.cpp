@@ -67,7 +67,7 @@ int CopyGuestTimes(std::uint64_t GuestTimes, T& Out) noexcept {
   if (GuestTimes > UINTPTR_MAX || sizeof(T) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestTimes)) {
     return EFAULT;
   }
-  return FEXWasmCopyFromUser(&Out, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimes)), sizeof(T));
+  return Wasm64CopyFromUser(&Out, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimes)), sizeof(T));
 }
 
 std::uint64_t RunUtime32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestTimes) {
@@ -93,13 +93,13 @@ std::uint64_t RunUtime32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   }
 
   char HostPath[PATH_MAX];
-  const int PathError = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  const int PathError = FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   if (PathError != 0) {
     return ErrorResult(PathError);
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(static_cast<long>(SYS_utimensat), static_cast<long>(AT_FDCWD), HostAddress(HostPath),
+  const long Result = Wafex::HostSyscall(static_cast<long>(SYS_utimensat), static_cast<long>(AT_FDCWD), HostAddress(HostPath),
                                           HostAddress(HostTimesPointer), 0L);
   if (Result == -1) {
     const int Error = errno;
@@ -139,7 +139,7 @@ std::uint64_t RunFutimesat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   char HostPath[PATH_MAX];
   const char* HostPathPointer = nullptr;
   if (GuestPath != 0) {
-    const int PathError = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+    const int PathError = FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return ErrorResult(PathError);
     }
@@ -147,7 +147,7 @@ std::uint64_t RunFutimesat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(static_cast<long>(SYS_utimensat), static_cast<long>(DirFD), HostAddress(HostPathPointer),
+  const long Result = Wafex::HostSyscall(static_cast<long>(SYS_utimensat), static_cast<long>(DirFD), HostAddress(HostPathPointer),
                                           HostAddress(HostTimesPointer), 0L);
   if (Result == -1) {
     const int Error = errno;
@@ -158,7 +158,7 @@ std::uint64_t RunFutimesat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFutimesat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestTimes) {
+WafexGuestFutimesat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestTimes) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -189,7 +189,7 @@ FEXWasmGuestFutimesat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, s
   char HostPath[PATH_MAX];
   const char* HostPathPointer = nullptr;
   if (GuestPath != 0) {
-    const int PathError = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+    const int PathError = FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return ErrorResult(PathError);
     }
@@ -197,7 +197,7 @@ FEXWasmGuestFutimesat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, s
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(static_cast<long>(SYS_utimensat), static_cast<long>(DirFD), HostAddress(HostPathPointer),
+  const long Result = Wafex::HostSyscall(static_cast<long>(SYS_utimensat), static_cast<long>(DirFD), HostAddress(HostPathPointer),
                                           HostAddress(HostTimesPointer), 0L);
   if (Result == -1) {
     const int Error = errno;
@@ -207,16 +207,16 @@ FEXWasmGuestFutimesat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, s
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestUtime32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestTimes) {
+WafexGuestUtime32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestTimes) {
   return RunUtime32(Frame, GuestPath, GuestTimes);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestUtimes32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestTimes) {
+WafexGuestUtimes32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestTimes) {
   return RunFutimesat32(Frame, AT_FDCWD, GuestPath, GuestTimes);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFutimesat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestTimes) {
+WafexGuestFutimesat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestTimes) {
   return RunFutimesat32(Frame, DirFD, GuestPath, GuestTimes);
 }

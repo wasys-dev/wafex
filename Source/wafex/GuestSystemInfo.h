@@ -10,8 +10,8 @@ struct CpuStateFrame;
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSysinfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestOutput);
+WafexGuestSysinfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestOutput);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSysinfo32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestOutput);
+WafexGuestSysinfo32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestOutput);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestTimes(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTms);
+WafexGuestTimes(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTms);

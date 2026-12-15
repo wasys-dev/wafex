@@ -193,7 +193,7 @@ EttoolQueryInitStatus InitializeEttoolQuery(std::uint32_t Command, std::uintptr_
   Input = {};
   if (Command == ETHTOOL_GSSET_INFO) {
     struct ethtool_sset_info Base {};
-    if (FEXWasmCopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
+    if (Wasm64CopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
       return EttoolQueryInitStatus::InvalidNestedPointer;
     }
 
@@ -206,7 +206,7 @@ EttoolQueryInitStatus InitializeEttoolQuery(std::uint32_t Command, std::uintptr_
 
   if (Command == ETHTOOL_GSTRINGS) {
     struct ethtool_gstrings Base {};
-    if (FEXWasmCopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
+    if (Wasm64CopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
       return EttoolQueryInitStatus::InvalidNestedPointer;
     }
     if (Base.string_set != ETH_SS_FEATURES) {
@@ -221,7 +221,7 @@ EttoolQueryInitStatus InitializeEttoolQuery(std::uint32_t Command, std::uintptr_
 
   if (Command == ETHTOOL_GFEATURES) {
     struct ethtool_gfeatures Base {};
-    if (FEXWasmCopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
+    if (Wasm64CopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
       return EttoolQueryInitStatus::InvalidNestedPointer;
     }
 
@@ -234,7 +234,7 @@ EttoolQueryInitStatus InitializeEttoolQuery(std::uint32_t Command, std::uintptr_
 
   if (Command == ETHTOOL_GLINKSETTINGS) {
     struct ethtool_link_settings Base {};
-    if (FEXWasmCopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
+    if (Wasm64CopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
       return EttoolQueryInitStatus::InvalidNestedPointer;
     }
 
@@ -354,7 +354,7 @@ int CopyEttoolQueryToGuest(std::uint32_t Command, std::uintptr_t GuestEttoolAddr
     if (!GuestRangeFits(GuestEttoolAddress, Size)) {
       return EFAULT;
     }
-    return FEXWasmCopyToUser(reinterpret_cast<void*>(GuestEttoolAddress), Buffer.Bytes.data(), Size);
+    return Wasm64CopyToUser(reinterpret_cast<void*>(GuestEttoolAddress), Buffer.Bytes.data(), Size);
   }
 
   if (Size == 0) {
@@ -364,7 +364,7 @@ int CopyEttoolQueryToGuest(std::uint32_t Command, std::uintptr_t GuestEttoolAddr
     return EFAULT;
   }
   if (!GuestRangeFits(GuestEttoolAddress, Size) ||
-      FEXWasmCopyToUserPartial(reinterpret_cast<void*>(GuestEttoolAddress), Buffer.Bytes.data(), BaseSize) != 0) {
+      Wasm64CopyToUserPartial(reinterpret_cast<void*>(GuestEttoolAddress), Buffer.Bytes.data(), BaseSize) != 0) {
     return EFAULT;
   }
   const std::size_t PayloadBytes = Size - BaseSize;
@@ -377,12 +377,12 @@ int CopyEttoolQueryToGuest(std::uint32_t Command, std::uintptr_t GuestEttoolAddr
   }
   auto* GuestPayloadAddress = reinterpret_cast<void*>(GuestEttoolAddress + BaseSize);
   const auto* HostPayload = Buffer.Bytes.data() + BaseSize;
-  return FEXWasmCopyToUserPartial(GuestPayloadAddress, HostPayload, PayloadBytes) == 0 ? 0 : EFAULT;
+  return Wasm64CopyToUserPartial(GuestPayloadAddress, HostPayload, PayloadBytes) == 0 ? 0 : EFAULT;
 }
 
 long RawIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t Argument) noexcept {
   errno = 0;
-  return FEXWasm::HostSyscall(SYS_ioctl, FD, Command, static_cast<long>(Argument));
+  return Wafex::HostSyscall(SYS_ioctl, FD, Command, static_cast<long>(Argument));
 }
 
 long RawIoctl(std::int32_t FD, std::uint32_t Command, void* Argument) noexcept {
@@ -416,7 +416,7 @@ std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t
       return FinishSyscall(Result);
     }
     return GuestRangeFits(GuestArgument, sizeof(Features)) &&
-               FEXWasmCopyToUser(GuestPointer, &Features, sizeof(Features)) == 0
+               Wasm64CopyToUser(GuestPointer, &Features, sizeof(Features)) == 0
              ? 0
              : NegativeErrno(EFAULT);
   }
@@ -426,7 +426,7 @@ std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t
     std::int32_t Value {};
     void* HostArgument = &Value;
     if (IsSetter && (!GuestRangeFits(GuestArgument, sizeof(Value)) ||
-                     FEXWasmCopyFromUser(&Value, GuestPointer, sizeof(Value)) != 0)) {
+                     Wasm64CopyFromUser(&Value, GuestPointer, sizeof(Value)) != 0)) {
       // The kernel checks that the file is attached before reading the size.
       HostArgument = InvalidHostPointer();
     }
@@ -439,9 +439,9 @@ std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t
     }
     // TUNGETSNDBUF uses copy_to_user. TUNGETVNETHDRSZ uses put_user.
     if (Command == TUNGETSNDBUF) {
-      return FEXWasmCopyToUserPartial(GuestPointer, &Value, sizeof(Value)) == 0 ? 0 : NegativeErrno(EFAULT);
+      return Wasm64CopyToUserPartial(GuestPointer, &Value, sizeof(Value)) == 0 ? 0 : NegativeErrno(EFAULT);
     }
-    return FEXWasmCopyToUser(GuestPointer, &Value, sizeof(Value)) == 0 ? 0 : NegativeErrno(EFAULT);
+    return Wasm64CopyToUser(GuestPointer, &Value, sizeof(Value)) == 0 ? 0 : NegativeErrno(EFAULT);
   }
 
   // These commands encode a four-byte argument but use the entire ifreq.
@@ -450,7 +450,7 @@ std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t
   X64Ifreq Ifreq {};
   void* HostArgument = &Ifreq;
   if (CopyIn && (!GuestRangeFits(GuestArgument, sizeof(GuestIfreq)) ||
-                 FEXWasmCopyFromUser(&Ifreq, GuestPointer, sizeof(GuestIfreq)) != 0)) {
+                 Wasm64CopyFromUser(&Ifreq, GuestPointer, sizeof(GuestIfreq)) != 0)) {
     // Retain the kernel's fd and ioctl validation order on a bad input.
     HostArgument = InvalidHostPointer();
   }
@@ -462,14 +462,14 @@ std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t
   // GETIFF never reads the guest object. For both commands Linux uses
   // copy_to_user, so a fault can leave an already-copied prefix in place.
   return GuestRangeFits(GuestArgument, sizeof(GuestIfreq)) &&
-             FEXWasmCopyToUserPartial(GuestPointer, &Ifreq, sizeof(GuestIfreq)) == 0
+             Wasm64CopyToUserPartial(GuestPointer, &Ifreq, sizeof(GuestIfreq)) == 0
            ? 0
            : NegativeErrno(EFAULT);
 }
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) {
+WafexGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) {
   if (Frame == nullptr) {
     return NegativeErrno(EFAULT);
   }
@@ -489,7 +489,7 @@ FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   if ((IsSupportedCommand(Command) || IsEttoolCommand) &&
       GuestArgument <= std::numeric_limits<std::uintptr_t>::max() &&
       GuestRangeFits(static_cast<std::uintptr_t>(GuestArgument), sizeof(Ifreq)) &&
-      FEXWasmCopyFromUser(&Ifreq, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Ifreq)) == 0) {
+      Wasm64CopyFromUser(&Ifreq, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Ifreq)) == 0) {
     HostArgument = &Ifreq;
   }
 
@@ -505,7 +505,7 @@ FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
     std::memcpy(OriginalEttoolPointer.data(), Ifreq.Union.data(), OriginalEttoolPointer.size());
     std::memcpy(&GuestEttoolAddress, OriginalEttoolPointer.data(), sizeof(GuestEttoolAddress));
 
-    if (FEXWasmCopyFromUser(&EttoolCommand, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEttoolAddress)),
+    if (Wasm64CopyFromUser(&EttoolCommand, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEttoolAddress)),
                             sizeof(EttoolCommand)) == 0) {
       const auto InitStatus = InitializeEttoolQuery(EttoolCommand, static_cast<std::uintptr_t>(GuestEttoolAddress),
                                                     EttoolBuffer, EttoolSize, EttoolInput);
@@ -549,13 +549,13 @@ FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
     return GuestResult;
   }
 
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Ifreq, sizeof(Ifreq));
+  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Ifreq, sizeof(Ifreq));
   return CopyError == 0 ? GuestResult : NegativeErrno(EFAULT);
 }
 
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint32_t GuestArgument) {
+WafexGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint32_t GuestArgument) {
   if (Frame == nullptr) {
     return NegativeErrno(EFAULT);
   }
@@ -576,7 +576,7 @@ FEXWasmGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   X32Ifreq GuestIfreq {};
   X64Ifreq HostIfreq {};
   void* HostArgument = InvalidHostPointer();
-  if (FEXWasmCopyFromUser(&GuestIfreq, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(GuestIfreq)) == 0) {
+  if (Wasm64CopyFromUser(&GuestIfreq, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(GuestIfreq)) == 0) {
     // Both ABIs place the 16-byte interface name and 16-byte ioctl union at
     // offsets 0 and 16. Zero the host-only union tail and copy the full i386
     // wire object so unused guest bytes survive the kernel round trip.
@@ -594,7 +594,7 @@ FEXWasmGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   if (IsEttoolCommand && IfreqWasCopied) {
     std::memcpy(&GuestEttoolAddress, GuestIfreq.Union.data(), sizeof(GuestEttoolAddress));
 
-    if (FEXWasmCopyFromUser(&EttoolCommand, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEttoolAddress)),
+    if (Wasm64CopyFromUser(&EttoolCommand, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEttoolAddress)),
                             sizeof(EttoolCommand)) == 0) {
       const auto InitStatus = InitializeEttoolQuery(EttoolCommand, static_cast<std::uintptr_t>(GuestEttoolAddress),
                                                     EttoolBuffer, EttoolSize, EttoolInput);
@@ -647,6 +647,6 @@ FEXWasmGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
     return GuestResult;
   }
 
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &HostIfreq, sizeof(GuestIfreq));
+  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &HostIfreq, sizeof(GuestIfreq));
   return CopyError == 0 ? GuestResult : NegativeErrno(EFAULT);
 }

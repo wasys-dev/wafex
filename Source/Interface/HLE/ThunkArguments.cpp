@@ -97,7 +97,7 @@ bool ValidateGuestRange(CpuStateFrame* Frame, uint64_t Address, std::size_t Size
         }
 
         const auto* Backing = reinterpret_cast<const void*>(static_cast<uintptr_t>(Translation.HostAddress));
-        if (FEXWasmValidateUserRange(Backing, static_cast<std::size_t>(Translation.Length)) != 0) {
+        if (WafexValidateUserRange(Backing, static_cast<std::size_t>(Translation.Length)) != 0) {
           uint64_t InvalidOffset = 0;
           const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
           if (Translation.HostAddress != 0 && (Translation.HostAddress >> WasmPageShift) < PageCount &&
@@ -135,7 +135,7 @@ bool IsValidLocalRange(const void* Local, std::size_t Size) noexcept {
   if (Size == 0) {
     return true;
   }
-  if (Local == nullptr || FEXWasmValidateUserRange(Local, Size) != 0) {
+  if (Local == nullptr || WafexValidateUserRange(Local, Size) != 0) {
     InvalidRuntimeContext();
   }
   return true;
@@ -150,7 +150,7 @@ bool CopyFromGuest(void* Local, uint64_t GuestAddress, std::size_t Size) noexcep
     RecordGuestPageFault(Frame, Fault, false);
     return false;
   }
-  if (FEXWasmCopyFromUser(Local, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0) {
+  if (Wasm64CopyFromUser(Local, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0) {
     return true;
   }
 
@@ -172,7 +172,7 @@ bool CopyToGuest(uint64_t GuestAddress, const void* Local, std::size_t Size) noe
     RecordGuestPageFault(Frame, Fault, true);
     return false;
   }
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Local, Size) == 0) {
+  if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Local, Size) == 0) {
     return true;
   }
 
@@ -185,13 +185,13 @@ bool CopyToGuest(uint64_t GuestAddress, const void* Local, std::size_t Size) noe
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY bool
-FEXWasmReadThunkArguments(void* Local, uint64_t GuestAddress, std::size_t Size) noexcept {
+Wasm64ReadThunkArguments(void* Local, uint64_t GuestAddress, std::size_t Size) noexcept {
   return CopyFromGuest(Local, GuestAddress, Size);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY bool
-FEXWasmReadThunkPointer(uint64_t GuestAddress, uint32_t GuestPointerSize, uint64_t* Pointer) noexcept {
-  if (Pointer == nullptr || FEXWasmValidateUserRange(Pointer, sizeof(*Pointer)) != 0) {
+WafexReadThunkPointer(uint64_t GuestAddress, uint32_t GuestPointerSize, uint64_t* Pointer) noexcept {
+  if (Pointer == nullptr || WafexValidateUserRange(Pointer, sizeof(*Pointer)) != 0) {
     InvalidRuntimeContext();
   }
 
@@ -210,10 +210,10 @@ FEXWasmReadThunkPointer(uint64_t GuestAddress, uint32_t GuestPointerSize, uint64
   InvalidRuntimeContext();
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY FEXWasmThunkStringReadResult
-FEXWasmReadThunkString(char* Local, uint64_t GuestAddress, std::size_t Capacity,
+extern "C" FEX_DEFAULT_VISIBILITY WafexThunkStringReadResult
+WafexReadThunkString(char* Local, uint64_t GuestAddress, std::size_t Capacity,
                        std::size_t* StringLength) noexcept {
-  if (StringLength == nullptr || FEXWasmValidateUserRange(StringLength, sizeof(*StringLength)) != 0 ||
+  if (StringLength == nullptr || WafexValidateUserRange(StringLength, sizeof(*StringLength)) != 0 ||
       Local == nullptr || Capacity == 0) {
     InvalidRuntimeContext();
   }
@@ -224,33 +224,33 @@ FEXWasmReadThunkString(char* Local, uint64_t GuestAddress, std::size_t Capacity,
       // Route address wrap through the normal guest fault recorder.
       char Byte {};
       (void)CopyFromGuest(&Byte, std::numeric_limits<uint64_t>::max(), sizeof(Byte));
-      return FEXWasmThunkStringReadResult::GuestFault;
+      return WafexThunkStringReadResult::GuestFault;
     }
 
     if (!CopyFromGuest(&Local[Offset], GuestAddress + Offset, sizeof(Local[Offset]))) {
-      return FEXWasmThunkStringReadResult::GuestFault;
+      return WafexThunkStringReadResult::GuestFault;
     }
     if (Local[Offset] == '\0') {
       *StringLength = Offset;
-      return FEXWasmThunkStringReadResult::Success;
+      return WafexThunkStringReadResult::Success;
     }
   }
 
-  return FEXWasmThunkStringReadResult::TooLong;
+  return WafexThunkStringReadResult::TooLong;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmWriteThunkResult(uint64_t GuestAddress, const void* Local, std::size_t Size) noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY bool Wasm64WriteThunkResult(uint64_t GuestAddress, const void* Local, std::size_t Size) noexcept {
   return CopyToGuest(GuestAddress, Local, Size);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmRecordThunkWriteFault(uint64_t GuestAddress) noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexRecordThunkWriteFault(uint64_t GuestAddress) noexcept {
   CpuStateFrame* Frame = GetFrame();
   RecordGuestPageFault(Frame, {GuestAddress, false}, true);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY bool
-FEXWasmValidateThunkResultRange(uint64_t GuestBase, std::size_t ResultOffset, std::size_t Size, uint64_t* ResultAddress) noexcept {
-  if (ResultAddress == nullptr || FEXWasmValidateUserRange(ResultAddress, sizeof(*ResultAddress)) != 0) {
+Wasm64ValidateThunkResultRange(uint64_t GuestBase, std::size_t ResultOffset, std::size_t Size, uint64_t* ResultAddress) noexcept {
+  if (ResultAddress == nullptr || WafexValidateUserRange(ResultAddress, sizeof(*ResultAddress)) != 0) {
     InvalidRuntimeContext();
   }
 
@@ -274,7 +274,7 @@ FEXWasmValidateThunkResultRange(uint64_t GuestBase, std::size_t ResultOffset, st
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void
-FEXWasmTrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
+WafexTrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
   auto* AddressSpace = GetFrame()->WasmAddressSpace;
   const uint64_t Identity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
   FEXCore::CPU::TrackGuestDirtyRange(
@@ -284,7 +284,7 @@ FEXWasmTrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void
-FEXWasmUntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
+WafexUntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
   auto* AddressSpace = GetFrame()->WasmAddressSpace;
   const uint64_t Identity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
   FEXCore::CPU::UntrackGuestDirtyRange(
@@ -294,7 +294,7 @@ FEXWasmUntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void
-FEXWasmMarkGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
+WafexMarkGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
   auto* AddressSpace = GetFrame()->WasmAddressSpace;
   const uint64_t Identity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
   FEXCore::CPU::MarkGuestDirtyRange(GuestBase, Size, Identity);
@@ -321,8 +321,8 @@ struct TrackedDirtySnapshotRollback final {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY bool
-FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::size_t Size,
-                                   FEXWasmDirtySpanCallback Callback, void* UserData) noexcept {
+WafexDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::size_t Size,
+                                   WafexDirtySpanCallback Callback, void* UserData) noexcept {
   if (Size == 0) {
     return true;
   }
@@ -500,7 +500,7 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
                 return false;
               }
               const auto* Backing = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Translation.HostAddress));
-              if (FEXWasmValidateUserRange(Backing, SpanLen) != 0) {
+              if (WafexValidateUserRange(Backing, SpanLen) != 0) {
                 QueueRun();
                 uint64_t InvalidOffset = 0;
                 const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
@@ -628,7 +628,7 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
           return false;
         }
         const auto* Backing = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Translation.HostAddress));
-        if (FEXWasmValidateUserRange(Backing, SpanLen) != 0) {
+        if (WafexValidateUserRange(Backing, SpanLen) != 0) {
           FlushRun();
           uint64_t InvalidOffset = 0;
           const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));

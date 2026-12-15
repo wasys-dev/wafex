@@ -64,7 +64,7 @@ bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept 
 #error "Wasm pidfd signaling requires the target Linux pidfd_send_signal syscall number"
 #endif
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestPidfdSendSignal64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t PidFD, std::int32_t Signal, std::uint64_t GuestInfo, std::uint32_t Flags) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -75,7 +75,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal64(
   const void* HostInfoPointer = nullptr;
   if (GuestInfo != 0) {
     if (ValidateGuestBuffer(GuestInfo, sizeof(Info)) &&
-        FEXWasmCopyFromUser(&Info, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestInfo)), sizeof(Info)) == 0) {
+        Wasm64CopyFromUser(&Info, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestInfo)), sizeof(Info)) == 0) {
       HostInfoPointer = &Info;
     } else {
       // Let the kernel validate flags and pidfd before reporting a bad info
@@ -85,7 +85,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal64(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_pidfd_send_signal, static_cast<long>(PidFD), static_cast<long>(Signal),
+  const long Result = Wafex::HostSyscall(SYS_pidfd_send_signal, static_cast<long>(PidFD), static_cast<long>(Signal),
                                           SyscallAddress(HostInfoPointer), static_cast<long>(Flags));
   if (Result == -1) {
     const int Error = errno;
@@ -94,7 +94,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal64(
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestPidfdSendSignal32(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t PidFD, std::int32_t Signal, std::uint64_t GuestInfo,
   std::uint32_t Flags) {
   if (Frame == nullptr) {
@@ -107,7 +107,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal32(
   const void* HostInfoPointer {};
   if (GuestInfo != 0) {
     if (ValidateGuestBuffer(GuestInfo, GuestInfo32.size()) &&
-        FEXWasmCopyFromUser(GuestInfo32.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestInfo)),
+        Wasm64CopyFromUser(GuestInfo32.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestInfo)),
                             GuestInfo32.size()) == 0) {
       // pidfd_send_signal preserves the embedded signal number so the kernel
       // can reject a mismatch with its separate signal argument.
@@ -121,7 +121,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal32(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_pidfd_send_signal, static_cast<long>(PidFD), static_cast<long>(Signal),
+  const long Result = Wafex::HostSyscall(SYS_pidfd_send_signal, static_cast<long>(PidFD), static_cast<long>(Signal),
                                           SyscallAddress(HostInfoPointer), static_cast<long>(Flags));
   if (Result == -1) {
     const int Error = errno;

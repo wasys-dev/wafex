@@ -285,7 +285,7 @@ int main() {
     assert(ThunkArgsSrc.find("Offset64 > std::numeric_limits<uint64_t>::max() - GuestBase") != std::string::npos);
 
     const std::string RuntimeImportsSrc = ReadSrc("Source/Interface/HLE/RuntimeImports.cpp");
-    assert(RuntimeImportsSrc.find("Config.FunctionImports.reserve(Config.FunctionImports.size() + 28);") != std::string::npos);
+    assert(RuntimeImportsSrc.find("Config.FunctionImports.reserve(Config.FunctionImports.size() + 30);") != std::string::npos);
 
     const std::string TelemetrySrc = ReadSrc("Source/Interface/HLE/GuestTelemetry.cpp");
     assert(TelemetrySrc.find("if (Frame == nullptr)") != std::string::npos);

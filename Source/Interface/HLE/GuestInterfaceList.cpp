@@ -79,14 +79,14 @@ std::uint64_t FinishSyscall(long Result) noexcept {
 
 long RawIfconfIoctl(std::int32_t FD, void* Argument) noexcept {
   errno = 0;
-  return FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(SIOCGIFCONF),
+  return Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(SIOCGIFCONF),
                               static_cast<long>(reinterpret_cast<std::uintptr_t>(Argument)));
 }
 
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestInterfaceList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestIfconfAddress) {
+WafexGuestInterfaceList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestIfconfAddress) {
   if (Frame == nullptr) {
     return NegativeErrno(EFAULT);
   }
@@ -97,7 +97,7 @@ FEXWasmGuestInterfaceList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
 
   X64Ifconf Ifconf {};
   if (!GuestRangeFits(GuestIfconfAddress, sizeof(Ifconf)) ||
-      FEXWasmCopyFromUser(&Ifconf, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), sizeof(Ifconf)) != 0) {
+      Wasm64CopyFromUser(&Ifconf, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), sizeof(Ifconf)) != 0) {
     return FinishSyscall(RawIfconfIoctl(FD, InvalidHostPointer()));
   }
 
@@ -156,7 +156,7 @@ FEXWasmGuestInterfaceList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
         return NegativeErrno(EFAULT);
       }
 
-      const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(Destination),
+      const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(Destination),
                                               static_cast<const std::byte*>(HostBuffer) + Offset, sizeof(X64IfreqStorage));
       if (CopyError != 0) {
         // The kernel preserves already copied records but skips ifc_len when
@@ -169,12 +169,12 @@ FEXWasmGuestInterfaceList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
   // dev_ifconf writes only ifc_len after all nested records succeed. Leave
   // outer padding and the original nested guest pointer untouched.
   const int CopyError =
-    FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), &ReturnedLength, sizeof(ReturnedLength));
+    Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), &ReturnedLength, sizeof(ReturnedLength));
   return CopyError == 0 ? GuestResult : NegativeErrno(EFAULT);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestInterfaceList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestIfconfAddress) {
+WafexGuestInterfaceList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestIfconfAddress) {
   if (Frame == nullptr) {
     return NegativeErrno(EFAULT);
   }
@@ -185,7 +185,7 @@ FEXWasmGuestInterfaceList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
 
   GuestIfconf32 GuestIfconf {};
   if (!GuestRangeFits(GuestIfconfAddress, sizeof(GuestIfconf)) ||
-      FEXWasmCopyFromUser(&GuestIfconf, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), sizeof(GuestIfconf)) != 0) {
+      Wasm64CopyFromUser(&GuestIfconf, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), sizeof(GuestIfconf)) != 0) {
     // ioctl validates the descriptor before copying the outer ifconf. Leave
     // that decision to the real host syscall when the guest input is bad.
     return FinishSyscall(RawIfconfIoctl(FD, InvalidHostPointer()));
@@ -292,7 +292,7 @@ FEXWasmGuestInterfaceList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
 
       const auto Destination = static_cast<std::uintptr_t>(static_cast<std::uint64_t>(GuestBuffer) + Offset);
       const auto* Source = static_cast<const std::byte*>(HostBuffer32) + Index * HostRecordSize;
-      if (FEXWasmCopyToUser(reinterpret_cast<void*>(Destination), Source, GuestRecordSize) != 0) {
+      if (Wasm64CopyToUser(reinterpret_cast<void*>(Destination), Source, GuestRecordSize) != 0) {
         // Match dev_ifconf's prefix behavior: retain already copied records,
         // but do not update the outer length after a nested copy fault.
         return NegativeErrno(EFAULT);
@@ -308,7 +308,7 @@ FEXWasmGuestInterfaceList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
 
   // Update only ifc_len after all nested records succeed. Leave the guest
   // buffer pointer and outer padding untouched.
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), &ReturnedGuestLength,
+  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), &ReturnedGuestLength,
                                           sizeof(ReturnedGuestLength));
   return CopyError == 0 ? 0 : NegativeErrno(EFAULT);
 }

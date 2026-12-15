@@ -91,31 +91,31 @@ int ValidateGuestString(std::uint64_t GuestAddress) noexcept {
   char Scratch[PATH_MAX];
   return FEX::HLE::CopyGuestPathChunked(GuestAddress, Scratch, sizeof(Scratch),
                                         [](std::uint64_t Address, char* Dst, std::size_t Size) noexcept {
-                                          return FEXWasmCopyFromUser(Dst, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)),
+                                          return Wasm64CopyFromUser(Dst, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)),
                                                                      Size);
                                         });
 }
 } // namespace
 
 #if !defined(ARCHITECTURE_wasm64)
-namespace FEXWasm {
+namespace Wafex {
 void SetGuestMemoryLockTestAddressSpace(FEXCore::CPU::WasmGuestAddressSpace* AddressSpace) noexcept {
   g_TestAddressSpace = AddressSpace;
 }
-} // namespace FEXWasm
+} // namespace Wafex
 #endif
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMlock64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMlock64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Addr, std::uint64_t Len) {
   return ValidateMappedRange(Frame, Addr, Len);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMunlock64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMunlock64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Addr, std::uint64_t Len) {
   return ValidateMappedRange(Frame, Addr, Len);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMlock264(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMlock264(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Addr, std::uint64_t Len, std::uint32_t Flags) {
   if ((Flags & ~GuestMlockOnFault) != 0) {
     return ErrorResult(EINVAL);
@@ -123,7 +123,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMlock264(
   return ValidateMappedRange(Frame, Addr, Len);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetMempolicyHomeNode64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSetMempolicyHomeNode64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Start, std::uint64_t Len,
   std::uint64_t HomeNode, std::uint64_t Flags) {
   if ((Start & GuestPageMask) != 0 || Flags != 0 || HomeNode != 0) {
@@ -132,7 +132,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetMempolicyHomeNode
   return ValidateMappedRange(Frame, Start, Len);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestAcct64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestAcct64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFilename) {
   if (GuestFilename == 0) {
     return ErrorResult(EPERM);
@@ -148,7 +148,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestAcct64(
   return ErrorResult(EPERM);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSwapon64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSwapon64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::int32_t SwapFlags) {
   (void)SwapFlags;
   if (Frame == nullptr || GuestPath == 0 || GuestPath > std::numeric_limits<std::uintptr_t>::max()) {
@@ -162,7 +162,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSwapon64(
   return ErrorResult(EPERM);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSwapoff64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSwapoff64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath) {
   if (Frame == nullptr || GuestPath == 0 || GuestPath > std::numeric_limits<std::uintptr_t>::max()) {
     return ErrorResult(EFAULT);
@@ -175,7 +175,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSwapoff64(
   return ErrorResult(EPERM);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMseal64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMseal64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Addr, std::uint64_t Len, std::uint64_t Flags) {
   (void)Frame;
   (void)Addr;
@@ -184,7 +184,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMseal64(
   return ErrorResult(ENOSYS);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPkeyMprotect64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestPkeyMprotect64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Addr, std::uint64_t Len,
   std::int32_t Prot, std::int32_t Pkey) {
   (void)Frame;

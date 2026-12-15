@@ -296,7 +296,7 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
           return FlushResult;
         }
       }
-      const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
+      const std::uint64_t SyncResult = WafexWriteBackSharedFileRange(
         Mappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), FileOffset,
         SyncLength, false, ManagedSession == nullptr);
       if (SyncResult != 0) {
@@ -315,23 +315,23 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
 }
 } // namespace
 
-bool FEXWasmBorrowedReadFDIsStale(int FD) noexcept {
+bool WafexBorrowedReadFDIsStale(int FD) noexcept {
   return CheckBorrowedReadFD(FD) == BorrowedReadFDStatus::Stale;
 }
 
-std::uint64_t FEXWasmPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
+std::uint64_t WafexPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
                                                std::uint64_t Count, int& StableFD, bool& Borrowed,
                                                GuestReadFileClassification* Classification) noexcept {
   return PrepareRegularFileReadInputSync(Frame, Handler, FD, true, 0, Count, StableFD, Borrowed, Classification);
 }
 
-std::uint64_t FEXWasmPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
+std::uint64_t WafexPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
                                            std::int64_t Offset, std::uint64_t Count, int& StableFD, bool& Borrowed,
                                            GuestReadFileClassification* Classification, const struct stat* PreStatus) noexcept {
   return PrepareRegularFileReadInputSync(Frame, Handler, FD, false, Offset, Count, StableFD, Borrowed, Classification, PreStatus);
 }
 
-std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
+std::uint64_t WafexPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
                                               std::int32_t InFD, const std::int64_t* InputOffset, std::uint64_t Count,
                                               int& StableInFD, bool& Borrowed) noexcept {
   StableInFD = -1;
@@ -441,7 +441,7 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
       // Later checks that depend on the requested byte count still belong to
       // the one real sendfile syscall. If one of those checks fails, this
       // buffered source writeback remains visible, as it cannot be rolled back.
-      const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
+      const std::uint64_t SyncResult = WafexWriteBackSharedFileRange(
         Mappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), FileOffset,
         SyncLength, false, ManagedSession == nullptr);
       if (SyncResult != 0) {
@@ -459,7 +459,7 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
   return 0;
 }
 
-std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
+std::uint64_t WafexPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
                                             std::int32_t OutFD, const std::int64_t* InputOffset, bool OutputOffsetPresent,
                                             std::uint64_t Length, int& StableInFD, bool& Borrowed) noexcept {
   StableInFD = -1;
@@ -583,7 +583,7 @@ std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame,
           return FlushResult;
         }
       }
-      const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
+      const std::uint64_t SyncResult = WafexWriteBackSharedFileRange(
         Mappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), FileOffset, SyncLength,
         false, ManagedSession == nullptr);
       if (SyncResult != 0) {

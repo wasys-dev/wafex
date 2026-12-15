@@ -72,7 +72,7 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
   if (KernelLength == 0) {
     std::byte Dummy {};
     const long Result =
-      FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), 0L, static_cast<long>(reinterpret_cast<uintptr_t>(&Dummy)));
+      Wafex::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), 0L, static_cast<long>(reinterpret_cast<uintptr_t>(&Dummy)));
     if (Result < 0) {
       const int HostError = errno;
       return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -100,7 +100,7 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
 
     errno = 0;
     const long Result =
-      FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(Capacity),
+      Wafex::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(Capacity),
                            static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
     if (Result < 0) {
       const int HostError = errno;
@@ -117,7 +117,7 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
 
     if (Result != 0 &&
         (!ValidateGuestBuffer(GuestMask, static_cast<std::size_t>(Result)) ||
-         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask, static_cast<std::size_t>(Result)) != 0)) {
+         Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask, static_cast<std::size_t>(Result)) != 0)) {
       return ErrorResult(EFAULT);
     }
     return static_cast<uint64_t>(Result);
@@ -143,7 +143,7 @@ int QueryHostCPUMaskSize(uint32_t* MaskSize) noexcept {
 
     errno = 0;
     const long Result =
-      FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(::getpid()), static_cast<long>(Capacity),
+      Wafex::HostSyscall(SYS_sched_getaffinity, static_cast<long>(::getpid()), static_cast<long>(Capacity),
                            static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
     if (Result >= 0) {
       if (Result == 0 || static_cast<uint64_t>(Result) > Capacity) {
@@ -318,7 +318,7 @@ uint64_t SchedGetAffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, ui
   }
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
+    Wafex::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
                          static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
   if (Result < 0) {
     const int HostError = errno;
@@ -333,7 +333,7 @@ uint64_t SchedGetAffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, ui
   const std::size_t CopySize = std::min<std::size_t>(Size, HostMaskSize);
   if (CopySize != 0 &&
       (!ValidateGuestBuffer(GuestMask, CopySize) ||
-       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask, CopySize) != 0)) {
+       Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask, CopySize) != 0)) {
     return ErrorResult(EFAULT);
   }
   return CopySize;
@@ -365,7 +365,7 @@ uint64_t SchedSetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
   }
   if (CopySize != 0 &&
       (!ValidateGuestBuffer(GuestMask, CopySize) ||
-       FEXWasmCopyFromUser(HostMask, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestMask)), CopySize) != 0)) {
+       Wasm64CopyFromUser(HostMask, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestMask)), CopySize) != 0)) {
     return ErrorResult(EFAULT);
   }
 
@@ -373,7 +373,7 @@ uint64_t SchedSetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
   // and CPU-availability checks after guest copyin has succeeded.
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_sched_setaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
+    Wafex::HostSyscall(SYS_sched_setaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
                          static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
   if (Result < 0) {
     const int HostError = errno;
@@ -383,22 +383,22 @@ uint64_t SchedSetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedGetaffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t Size,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSchedGetaffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t Size,
                                                                         uint64_t GuestMask) {
   return SchedGetAffinity(Frame, PID, Size, GuestMask);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedGetaffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint32_t Size,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSchedGetaffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint32_t Size,
                                                                           uint64_t GuestMask) {
   return SchedGetAffinity32(Frame, PID, Size, GuestMask);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedSetaffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t Size,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSchedSetaffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t Size,
                                                                         uint64_t GuestMask) {
   return SchedSetAffinity(Frame, PID, static_cast<uint32_t>(Size), GuestMask, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedSetaffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint32_t Size,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSchedSetaffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint32_t Size,
                                                                           uint64_t GuestMask) {
   return SchedSetAffinity(Frame, PID, Size, GuestMask, true);
 }

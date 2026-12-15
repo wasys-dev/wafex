@@ -59,7 +59,7 @@ bool ReadGuestStack(WireStack& Stack, uint64_t Address) noexcept {
   if (!ValidateGuestBuffer(Address, sizeof(Stack))) {
     return false;
   }
-  return FEXWasmCopyFromUser(&Stack, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), sizeof(Stack)) == 0;
+  return Wasm64CopyFromUser(&Stack, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), sizeof(Stack)) == 0;
 }
 
 template<typename WireStack>
@@ -67,7 +67,7 @@ bool WriteGuestStack(uint64_t Address, const WireStack& Stack) noexcept {
   if (!ValidateGuestBuffer(Address, sizeof(Stack))) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), &Stack, sizeof(Stack)) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), &Stack, sizeof(Stack)) == 0;
 }
 
 stack_t ToHostStack(uint64_t SS, int32_t Flags, uint64_t Size) noexcept {
@@ -101,7 +101,7 @@ bool ToGuestStack32(const stack_t& Stack, GuestStack32& Out) noexcept {
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigaltstack(FEXCore::Core::CpuStateFrame* Frame, uint64_t NewSS, uint64_t OldSS,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSigaltstack(FEXCore::Core::CpuStateFrame* Frame, uint64_t NewSS, uint64_t OldSS,
                                                                    uint32_t GuestWordBits) noexcept {
   if (Frame == nullptr || (GuestWordBits != 32 && GuestWordBits != 64)) {
     return static_cast<uint64_t>(-EINVAL);

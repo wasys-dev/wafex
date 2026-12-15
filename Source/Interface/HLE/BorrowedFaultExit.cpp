@@ -27,7 +27,7 @@ namespace FEX::HLE {
     std::_Exit(125);
   }
 
-  using FEXWasm::HostSyscall;
+  using Wafex::HostSyscall;
   const long PID = HostSyscall(SYS_getpid);
   const long TID = HostSyscall(SYS_gettid);
   if (PID <= 0 || TID <= 0 || HostSyscall(SYS_tgkill, PID, TID, Signal) != 0) {

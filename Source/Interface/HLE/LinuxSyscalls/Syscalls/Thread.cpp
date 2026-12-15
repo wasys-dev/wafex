@@ -130,7 +130,7 @@ FEX::HLE::ThreadStateObject* CreateNewThread(FEXCore::Context::Context* CTX, FEX
       // CloneHandler already copied and validated the guest descriptor. Apply
       // the owned snapshot so a guest write cannot change TLS after preflight.
       LOGMAN_THROW_A_FMT(args->WasmTLSDesc32SnapshotValid, "Missing validated i386 CLONE_SETTLS snapshot");
-      const auto TLSResult = FEXWasmGuestInstallThreadArea32(NewThread->Thread->CurrentFrame, args->WasmTLSDesc32Snapshot);
+      const auto TLSResult = WafexGuestInstallThreadArea32(NewThread->Thread->CurrentFrame, args->WasmTLSDesc32Snapshot);
       LOGMAN_THROW_A_FMT(TLSResult == 0, "Validated i386 CLONE_SETTLS installation failed: {}",
                          static_cast<int64_t>(TLSResult));
 #else
@@ -311,7 +311,7 @@ uint64_t HandleNewClone(FEX::HLE::ThreadStateObject* Thread, FEXCore::Context::C
 static int CloneFork(uint32_t flags, uint64_t exit_signal) {
   const uint64_t HostFlags = (flags & (CLONE_FS | CLONE_FILES)) | exit_signal;
 #if ARCHITECTURE_wasm64
-  return FEXWasmCloneFork(HostFlags);
+  return WafexCloneFork(HostFlags);
 #else
   return ::syscall(SYSCALL_DEF(clone), HostFlags, nullptr, nullptr, nullptr, nullptr);
 #endif
@@ -508,7 +508,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(clone3, ([](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::kernel_clone3_args* cl_args, size_t size) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                          return FEXWasmGuestClone3(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cl_args)), size);
+                          return WafexGuestClone3(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cl_args)), size);
 #else
                           FEX::HLE::clone3_args args {};
                           args.Type = TypeOfClone::TYPE_CLONE3;
@@ -569,15 +569,15 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
                           switch (option) {
 #if ARCHITECTURE_wasm64
                           case PR_SET_NAME:
-                          case PR_GET_NAME: return FEXWasmGuestProcessName64(Frame, option, arg2, arg3, arg4, arg5);
+                          case PR_GET_NAME: return WafexGuestProcessName64(Frame, option, arg2, arg3, arg4, arg5);
                           case PR_GET_PDEATHSIG:
                           case PR_GET_TID_ADDRESS:
-                          case PR_GET_CHILD_SUBREAPER: return FEXWasmGuestProcessQuery64(Frame, option, arg2, arg3, arg4, arg5);
+                          case PR_GET_CHILD_SUBREAPER: return WafexGuestProcessQuery64(Frame, option, arg2, arg3, arg4, arg5);
 #ifndef PR_SET_SYSCALL_USER_DISPATCH
 #define PR_SET_SYSCALL_USER_DISPATCH 59
 #endif
                           case PR_SET_SYSCALL_USER_DISPATCH:
-                            return FEXWasmSetSyscallUserDispatch64(Frame, arg2, arg3, arg4, arg5);
+                            return WafexSetSyscallUserDispatch64(Frame, arg2, arg3, arg4, arg5);
 #endif
                           case PR_SET_SECCOMP: {
                             uint32_t Operation {};
@@ -589,7 +589,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
                           case PR_GET_SECCOMP: return FEX::HLE::_SyscallHandler->SeccompEmulator.GetSeccomp(Frame);
                           case PR_GET_AUXV: {
 #if ARCHITECTURE_wasm64
-                            return FEXWasmGuestGetAuxv64(Frame, arg2, arg3, arg4, arg5);
+                            return WafexGuestGetAuxv64(Frame, arg2, arg3, arg4, arg5);
 #else
                             if (arg4 || arg5) {
                               return -EINVAL;
@@ -635,7 +635,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
       break;
     case 0x1003: // ARCH_GET_FS
 #if ARCHITECTURE_wasm64
-      Result = FEXWasmCopyToUser(reinterpret_cast<void*>(addr), &Frame->State.fs_cached, sizeof(uint64_t)) == 0 ? 0 : -EFAULT;
+      Result = Wasm64CopyToUser(reinterpret_cast<void*>(addr), &Frame->State.fs_cached, sizeof(uint64_t)) == 0 ? 0 : -EFAULT;
 #else
       *reinterpret_cast<uint64_t*>(addr) = Frame->State.fs_cached;
       Result = 0;
@@ -643,7 +643,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
       break;
     case 0x1004: // ARCH_GET_GS
 #if ARCHITECTURE_wasm64
-      Result = FEXWasmCopyToUser(reinterpret_cast<void*>(addr), &Frame->State.gs_cached, sizeof(uint64_t)) == 0 ? 0 : -EFAULT;
+      Result = Wasm64CopyToUser(reinterpret_cast<void*>(addr), &Frame->State.gs_cached, sizeof(uint64_t)) == 0 ? 0 : -EFAULT;
 #else
       *reinterpret_cast<uint64_t*>(addr) = Frame->State.gs_cached;
       Result = 0;

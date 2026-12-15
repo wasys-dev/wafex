@@ -35,7 +35,7 @@ std::uint64_t GetPageCount(std::uint64_t Length) noexcept {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestMincore64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::uint64_t Length, std::uint64_t VectorAddress) {
+WafexGuestMincore64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::uint64_t Length, std::uint64_t VectorAddress) {
   if ((Address & GuestPageMask) != 0) {
     return ErrorResult(EINVAL);
   }
@@ -116,7 +116,7 @@ FEXWasmGuestMincore64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address
 
     if (ChunkPagesReady != 0) {
       const std::uint64_t VectorChunkAddress = VectorAddress + PagesCompleted;
-      const std::size_t Remaining = FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(VectorChunkAddress)),
+      const std::size_t Remaining = Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(VectorChunkAddress)),
                                                              Status.data(), static_cast<std::size_t>(ChunkPagesReady));
       if (Remaining != 0) {
         return ErrorResult(EFAULT);

@@ -9,7 +9,7 @@ namespace FEX::HLE {
 
 // Private one-shot handoff from a Wasm guest exec syscall to the FEX loader.
 // This deliberately does not use FEX_'s configuration environment namespace.
-inline constexpr char WasmGuestExecFilenameEnvironment[] = "__FEX_WASM_EXEC_FILENAME";
+inline constexpr char WasmGuestExecFilenameEnvironment[] = "__WAFEX_EXEC_FILENAME";
 
 [[nodiscard]] bool IsWasmGuestExecFilenameEnvironment(std::string_view Entry) noexcept;
 [[nodiscard]] bool HasWasmGuestExecFilenameEnvironment(char* const* Envp) noexcept;

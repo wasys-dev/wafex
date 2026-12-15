@@ -42,8 +42,8 @@ function instantiate({ manifest, module }) {
   const frameBase = Number(manifest.state_pointer);
   const imports = WebAssembly.Module.imports(module);
   assert.ok(imports.some(item => item.kind === 'memory' && item.module === 'env' && item.name === 'memory'));
-  assert.ok(imports.some(item => item.kind === 'function' && item.name === 'FEXWasmMemoryLoadVectorLow'));
-  assert.ok(imports.some(item => item.kind === 'function' && item.name === 'FEXWasmMemoryLoadVectorHigh'));
+  assert.ok(imports.some(item => item.kind === 'function' && item.name === 'WafexMemoryLoadVectorLow'));
+  assert.ok(imports.some(item => item.kind === 'function' && item.name === 'WafexMemoryLoadVectorHigh'));
   const instance = new WebAssembly.Instance(module, {
     env: {
       memory,

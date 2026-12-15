@@ -27,7 +27,7 @@
 #include <vector>
 
 namespace FEX::HLE {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
 namespace {
 constexpr std::uint64_t GuestPageSize = 4096;
 constexpr std::uint64_t GuestStackMinimumAddress = 0x1'0000;

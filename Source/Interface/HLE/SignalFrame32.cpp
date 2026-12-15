@@ -38,7 +38,7 @@ bool GetOffset(uint64_t Address, std::size_t Size, uint64_t FrameStart, std::siz
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY int
-FEXWasmCommitSignalFrame32(FEXCore::Core::CpuStateFrame* Frame, const FEX::HLE::WasmSignalFrame32Layout* Layout, const void* SignalFrame,
+WafexCommitSignalFrame32(FEXCore::Core::CpuStateFrame* Frame, const FEX::HLE::WasmSignalFrame32Layout* Layout, const void* SignalFrame,
                            std::size_t SignalFrameSize, const void* FPState, std::size_t FPStateSize) noexcept {
   if (Frame == nullptr || Layout == nullptr || SignalFrame == nullptr || FPState == nullptr || Layout->FrameStart == 0 ||
       Layout->OriginalGuestSP > UINT32_MAX ||
@@ -94,5 +94,5 @@ FEXWasmCommitSignalFrame32(FEXCore::Core::CpuStateFrame* Frame, const FEX::HLE::
   std::memcpy(Scratch.data() + HostStackOffset, &EmptyHostStackSlot, sizeof(EmptyHostStackSlot));
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Layout->FrameStart)), Scratch.data(), FrameSize);
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Layout->FrameStart)), Scratch.data(), FrameSize);
 }

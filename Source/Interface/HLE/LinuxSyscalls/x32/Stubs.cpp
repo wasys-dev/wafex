@@ -33,7 +33,7 @@ void RegisterStubs(FEX::HLE::SyscallHandler* Handler) {
 #if defined(ARCHITECTURE_wasm64)
   REGISTER_SYSCALL_IMPL_X32(modify_ldt, [](FEXCore::Core::CpuStateFrame* Frame, int32_t Func, uint32_t GuestBuffer,
                                             uint32_t ByteCount) -> uint64_t {
-    return FEXWasmGuestModifyLDT32(Frame, Func, GuestBuffer, ByteCount);
+    return WafexGuestModifyLDT32(Frame, Func, GuestBuffer, ByteCount);
   });
 #else
   REGISTER_SYSCALL_IMPL_X32(modify_ldt, [](FEXCore::Core::CpuStateFrame* Frame) -> uint64_t { SYSCALL_STUB(readdir); });

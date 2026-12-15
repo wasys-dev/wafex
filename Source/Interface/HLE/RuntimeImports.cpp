@@ -5,74 +5,74 @@ namespace FEXCore::CPU {
 void AddWasmRuntimeImports(BatchModuleCodeManager::Config& Config) {
   using CodeEmitter::ValType;
   Config.FunctionImports.reserve(Config.FunctionImports.size() + 30);
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmResolveTailTarget"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexResolveTailTarget"},
                                     {{ValType::I64}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmFastSyscall"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexFastSyscall"},
                                     {{ValType::I64}, {ValType::I32}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmRawSyscall0"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexRawSyscall0"},
                                     {{ValType::I64}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmRawSyscall3"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexRawSyscall3"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I64}, {ValType::I64}}});
   Config.FunctionImports.push_back(
-    {CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmRawSyscallV2"},
+    {CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexRawSyscallV2"},
      {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmValidateCodeBytes"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexValidateCodeBytes"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I32}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryLoad"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexMemoryLoad"},
                                     {{ValType::I64, ValType::I64, ValType::I32}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryStore"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexMemoryStore"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I32}, {}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryLoadVector"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexMemoryLoadVector"},
                                     {{ValType::I64, ValType::I64, ValType::I32}, {ValType::V128}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryStoreVector"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexMemoryStoreVector"},
                                     {{ValType::I64, ValType::V128, ValType::I64, ValType::I32}, {}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryAtomic"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexMemoryAtomic"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I32, ValType::I32}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryCAS128"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexMemoryCAS128"},
                                     {{ValType::I64, ValType::V128, ValType::V128, ValType::I64}, {ValType::V128}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryBulkSet"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexMemoryBulkSet"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I32, ValType::I64}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryBulkCopy"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexMemoryBulkCopy"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I32, ValType::I64}, {ValType::I64}}});
-  for (const char* Name : {"FEXWasmSSEFloat32", "FEXWasmSSEFloat64"}) {
+  for (const char* Name : {"WafexSSEFloat32", "WafexSSEFloat64"}) {
     Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {Name},
                                       {{ValType::I64, ValType::I32, ValType::I64, ValType::I64}, {ValType::V128}}});
   }
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmSSEHalfConvert"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexSSEHalfConvert"},
                                     {{ValType::I64, ValType::I32, ValType::I32, ValType::I64}, {ValType::V128}}});
-  for (const char* Name : {"FEXWasmSSEFMA32", "FEXWasmSSEFMA64"}) {
+  for (const char* Name : {"WafexSSEFMA32", "WafexSSEFMA64"}) {
     Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {Name},
                                       {{ValType::I64, ValType::I32, ValType::I64, ValType::I64, ValType::I64}, {ValType::V128}}});
   }
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmThunk"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexThunk"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64}, {}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmCPUID"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexCPUID"},
                                     {{ValType::I64, ValType::I64, ValType::I64}, {ValType::V128}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmXGetBV"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexXGetBV"},
                                     {{ValType::I64, ValType::I64}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmCycleCounter"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexCycleCounter"},
                                     {{ValType::I64}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmProcessorID"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexProcessorID"},
                                     {{ValType::I64}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmLoadSegmentDescriptor"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexLoadSegmentDescriptor"},
                                     {{ValType::I64, ValType::I64, ValType::I32}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmTelemetrySetValue"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexTelemetrySetValue"},
                                     {{ValType::I64, ValType::I64, ValType::I32}, {}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmRandom"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexRandom"},
                                     {{ValType::I64, ValType::I64}, {ValType::V128}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmInvalidateCode"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexInvalidateCode"},
                                     {{ValType::I64, ValType::I64}, {}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmSoftFloatBinary"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexSoftFloatBinary"},
                                     {{ValType::I64, ValType::I32, ValType::V128, ValType::V128}, {ValType::V128}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmSoftFloatConvert"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexSoftFloatConvert"},
                                     {{ValType::I64, ValType::I32, ValType::V128}, {ValType::V128}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmSoftFloatFromInteger"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexSoftFloatFromInteger"},
                                     {{ValType::I64, ValType::I32, ValType::I64}, {ValType::V128}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmSoftFloatToInteger"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexSoftFloatToInteger"},
                                     {{ValType::I64, ValType::I32, ValType::I32, ValType::V128}, {ValType::I64}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmSoftFloatUnary"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexSoftFloatUnary"},
                                     {{ValType::I64, ValType::I32, ValType::V128}, {ValType::V128}}});
-  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmSoftFloatCompare"},
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexSoftFloatCompare"},
                                     {{ValType::I64, ValType::I32, ValType::V128, ValType::V128}, {ValType::I64}}});
 }
 } // namespace FEXCore::CPU

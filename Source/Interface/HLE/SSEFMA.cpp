@@ -170,9 +170,9 @@ namespace {
   }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFMA32(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
+extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFMA32(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
                                                                 uint64_t LeftBits, uint64_t RightBits, uint64_t AddendBits) {
-  RequireFrame(Frame, "FEXWasmSSEFMA32");
+  RequireFrame(Frame, "WafexSSEFMA32");
   if (Operation > static_cast<uint32_t>(WasmSSEFMAOperation::NegatedMultiplySubtract)) {
     UnknownOperation(Operation);
   }
@@ -241,9 +241,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFMA32(FEXCore::Core::C
   return MakeResult(FinalBits, NewFlags);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFMA64(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
+extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFMA64(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
                                                                 uint64_t LeftBits, uint64_t RightBits, uint64_t AddendBits) {
-  RequireFrame(Frame, "FEXWasmSSEFMA64");
+  RequireFrame(Frame, "WafexSSEFMA64");
   if (Operation > static_cast<uint32_t>(WasmSSEFMAOperation::NegatedMultiplySubtract)) {
     UnknownOperation(Operation);
   }

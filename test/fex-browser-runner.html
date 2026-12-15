@@ -1453,7 +1453,7 @@ try {
       const mod = await import("/kernel/dist/private-code-arena/PersistentCodeCache.js");
       if (typeof mod?.createPersistentCodeCache !== "function") return;
       const cache = mod.createPersistentCodeCache({
-        dbName: "fex-wasm-code-cache",
+        dbName: "wafex-code-cache",
         maxEntries: 65536,
         maxTotalBytes: 512 * 1024 * 1024,
       });

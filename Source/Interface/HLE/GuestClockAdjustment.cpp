@@ -213,7 +213,7 @@ std::uint64_t RunClockAdjustment(FEXCore::Core::CpuStateFrame* Frame, bool IsClo
     if (GuestAddress <= UINTPTR_MAX - CopySize) {
       const auto* GuestPointer = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress));
       const int CopyResult =
-        IsTimex32 ? FEXWasmCopyFromUser(&Timex32, GuestPointer, sizeof(Timex32)) : FEXWasmCopyFromUser(&Timex, GuestPointer, sizeof(Timex));
+        IsTimex32 ? Wasm64CopyFromUser(&Timex32, GuestPointer, sizeof(Timex32)) : Wasm64CopyFromUser(&Timex, GuestPointer, sizeof(Timex));
       if (CopyResult == 0) {
         if (IsTimex32) {
           ExpandTimex32(Timex32, Timex);
@@ -244,9 +244,9 @@ std::uint64_t RunClockAdjustment(FEXCore::Core::CpuStateFrame* Frame, bool IsClo
     int CopyResult;
     if (IsTimex32) {
       NarrowTimex32(Timex, Timex32);
-      CopyResult = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &Timex32, sizeof(Timex32));
+      CopyResult = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &Timex32, sizeof(Timex32));
     } else {
-      CopyResult = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &Timex, sizeof(Timex));
+      CopyResult = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &Timex, sizeof(Timex));
     }
     if (CopyResult != 0) {
       return ErrorResult(EFAULT);
@@ -261,19 +261,19 @@ std::uint64_t RunClockAdjustment(FEXCore::Core::CpuStateFrame* Frame, bool IsClo
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestClockAdjtime64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t ClockID, std::uint64_t GuestTimex) {
+WafexGuestClockAdjtime64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t ClockID, std::uint64_t GuestTimex) {
   return RunClockAdjustment(Frame, true, false, ClockID, GuestTimex);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestAdjtimex64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTimex) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestAdjtimex64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTimex) {
   return RunClockAdjustment(Frame, false, false, 0, GuestTimex);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestClockAdjtime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t ClockID, std::uint64_t GuestTimex) {
+WafexGuestClockAdjtime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t ClockID, std::uint64_t GuestTimex) {
   return RunClockAdjustment(Frame, true, true, ClockID, GuestTimex);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestAdjtimex32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTimex) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestAdjtimex32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTimex) {
   return RunClockAdjustment(Frame, false, true, 0, GuestTimex);
 }

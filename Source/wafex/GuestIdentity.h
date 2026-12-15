@@ -16,12 +16,12 @@ struct CpuStateFrame;
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetresuid64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t RealUID, std::uint64_t EffectiveUID, std::uint64_t SavedUID);
+WafexGuestGetresuid64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t RealUID, std::uint64_t EffectiveUID, std::uint64_t SavedUID);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetresgid64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t RealGID, std::uint64_t EffectiveGID, std::uint64_t SavedGID);
+WafexGuestGetresgid64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t RealGID, std::uint64_t EffectiveGID, std::uint64_t SavedGID);
 
 // i386 legacy getres* syscalls write 16-bit ids through 32-bit guest pointers.
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetresuid16(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t RealUID, std::uint32_t EffectiveUID, std::uint32_t SavedUID);
+WafexGuestGetresuid16(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t RealUID, std::uint32_t EffectiveUID, std::uint32_t SavedUID);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetresgid16(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t RealGID, std::uint32_t EffectiveGID, std::uint32_t SavedGID);
+WafexGuestGetresgid16(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t RealGID, std::uint32_t EffectiveGID, std::uint32_t SavedGID);

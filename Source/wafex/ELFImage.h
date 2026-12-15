@@ -15,8 +15,8 @@ struct InternalThreadState;
 namespace FEX::HLE {
 class SyscallMmapInterface;
 
-#ifndef WAFEX_ELF_IMAGE_STRUCT_INCLUDED
-#define WAFEX_ELF_IMAGE_STRUCT_INCLUDED
+#ifndef WASM64_ELF_IMAGE_STRUCT_INCLUDED
+#define WASM64_ELF_IMAGE_STRUCT_INCLUDED
 
 struct WasmELFImage {
   uintptr_t LoadBias {};
@@ -25,7 +25,7 @@ struct WasmELFImage {
   uintptr_t BrkBase {};
 };
 
-#endif // WAFEX_ELF_IMAGE_STRUCT_INCLUDED
+#endif // WASM64_ELF_IMAGE_STRUCT_INCLUDED
 
 [[nodiscard]] std::optional<WasmELFImage> LoadWasmDynamicELFImage(int FD, std::span<const Elf64_Phdr> Headers, size_t BrkReserve,
                                                                   SyscallMmapInterface* Handler, FEXCore::Core::InternalThreadState* Thread,

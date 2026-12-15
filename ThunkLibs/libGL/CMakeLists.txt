@@ -34,11 +34,11 @@ if (FEX_LIBGL_THUNK_SIDE STREQUAL "host")
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
     "${FEX_SOURCE_ROOT}/ThunkLibs/include"
-    "${FEX_WASM_JIT_SOURCE_ROOT}/Source"
+    "${WAFEX_JIT_SOURCE_ROOT}/Source"
     "${FEX_SOURCE_ROOT}/FEXCore/include"
     "${FEX_GENERATED_CONFIG_INCLUDE}")
   target_link_options(GL-host-64 PRIVATE
-    "${FEX_WASM_HOST_THUNK_STUB}"
+    "${WAFEX_HOST_THUNK_STUB}"
     "LINKER:--unresolved-symbols=report-all")
 elseif (FEX_LIBGL_THUNK_SIDE STREQUAL "guest")
   set(_generated_dir "${CMAKE_CURRENT_BINARY_DIR}/gen")

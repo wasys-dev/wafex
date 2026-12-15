@@ -4,14 +4,14 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 prototype_root="$(cd -- "$script_dir/.." && pwd)"
-if [[ -n ${FEX_WASM64_SOURCE_DIR:-} ]]; then
-  fex_source="$FEX_WASM64_SOURCE_DIR"
+if [[ -n ${WAFEX64_SOURCE_DIR:-} ]]; then
+  fex_source="$WAFEX64_SOURCE_DIR"
 elif [[ -d "$script_dir/../External/FEX" ]]; then
   fex_source="$(cd -- "$script_dir/../External/FEX" && pwd)"
 else
   fex_source="$(cd -- "$script_dir/../../FEX-wasm" && pwd)"
 fi
-build_dir="${FEX_WASM64_BUILD_DIR:-/tmp/fex-wasm64-d76ef92-build}"
+build_dir="${WAFEX64_BUILD_DIR:-/tmp/wafex64-d76ef92-build}"
 output_dir="${FEX_NONIDENTITY_MEMORY_BUILD_DIR:-/tmp/fex-nonidentity-memory-probe}"
 run_private="${FEX_PRIVATE_COMMAND_WRAPPER:-/tmp/fex-sdk-nix-bootstrap/run-private-command}"
 
@@ -21,7 +21,7 @@ Usage: build-nonidentity-memory-probe.sh [--build-dir PATH] [--output-dir PATH]
 
 Build a standalone Linux/Wasm consumer from the current GuestMemory,
 GuestAddressSpace, UserMemory, InstructionFetch, and GuestExecutionScope
-sources. The build uses flags from an existing FEX wasm64 compile database but
+sources. The build uses flags from an existing Wafex64 compile database but
 never invokes or writes to that build tree. Run the resulting module with the
 matching Linux/Wasm runtime, for example:
 
@@ -82,11 +82,11 @@ output = pathlib.Path(sys.argv[4])
 cache = (build / "CMakeCache.txt").read_text()
 sdk_root = None
 for line in cache.splitlines():
-    if line.startswith("FEX_WASM64_SDK_ROOT:PATH="):
+    if line.startswith("WAFEX64_SDK_ROOT:PATH="):
         sdk_root = line.split("=", 1)[1]
         break
 if not sdk_root:
-    raise SystemExit("CMakeCache.txt has no FEX_WASM64_SDK_ROOT:PATH")
+    raise SystemExit("CMakeCache.txt has no WAFEX64_SDK_ROOT:PATH")
 
 database = json.loads((build / "compile_commands.json").read_text())
 entry = next((item for item in database if item["file"].endswith("/Source/Interface/HLE/GuestMemory.cpp")), None)
@@ -99,8 +99,8 @@ except ValueError as error:
     raise SystemExit("GuestMemory compile command has no -o option") from error
 flags = tokens[1:output_index]
 
-old_fex = "/tmp/fex-wasm-local-source/FEX-wasm"
-old_prototype = "/tmp/fex-wasm-local-source/fex-wasm-jit"
+old_fex = "/tmp/wafex-local-source/FEX-wasm"
+old_prototype = "/tmp/wafex-local-source/wafex"
 flags = [arg.replace(old_fex, str(fex_source)).replace(old_prototype, str(prototype)) for arg in flags]
 # CMake marks AddressSpace as exception-enabled while the base probe source
 # uses -fno-exceptions. The final option matches that source-specific setting.

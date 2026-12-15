@@ -99,7 +99,7 @@ bool SyncGuestSurface(SDL_Window* win) {
     w = entry->w;
     h = entry->h;
   }
-  return fexfn_pack_FEXWasmSDL2UploadWindowPixels(win, src_addr, pitch, w, h) == 0;
+  return fexfn_pack_WafexSDL2UploadWindowPixels(win, src_addr, pitch, w, h) == 0;
 }
 
 } // namespace
@@ -109,7 +109,7 @@ extern "C" {
 const char* SDL_GetError(void) {
   static __thread char err_buf[256] = {};
   err_buf[0] = '\0';
-  (void)fexfn_pack_FEXWasmSDL2CopyError(reinterpret_cast<uint64_t>(err_buf), sizeof(err_buf));
+  (void)fexfn_pack_WafexSDL2CopyError(reinterpret_cast<uint64_t>(err_buf), sizeof(err_buf));
   return err_buf;
 }
 
@@ -119,7 +119,7 @@ SDL_Surface* SDL_GetWindowSurface(SDL_Window* window) {
   }
   int w = 0;
   int h = 0;
-  if (fexfn_pack_FEXWasmSDL2GetWindowSize(window, reinterpret_cast<uint64_t>(&w),
+  if (fexfn_pack_WafexSDL2GetWindowSize(window, reinterpret_cast<uint64_t>(&w),
                                           reinterpret_cast<uint64_t>(&h)) != 0 ||
       w <= 0 || h <= 0 || w > std::numeric_limits<int>::max() / 4 ||
       static_cast<size_t>(w) > std::numeric_limits<size_t>::max() / static_cast<size_t>(h) / sizeof(uint32_t)) {
@@ -197,7 +197,7 @@ void SDL_Quit(void) {
 const uint8_t* SDL_GetKeyboardState(int* numkeys) {
   static uint8_t guest_keystate[512] = {};
   int local_numkeys = 512;
-  (void)fexfn_pack_FEXWasmSDL2GetKeyboardState(
+  (void)fexfn_pack_WafexSDL2GetKeyboardState(
       reinterpret_cast<uint64_t>(guest_keystate), sizeof(guest_keystate),
       reinterpret_cast<uint64_t>(&local_numkeys));
   if (numkeys) {
@@ -231,7 +231,7 @@ const char* SDL_GetHint(const char* name) {
     return nullptr;
   }
   hint_buf[0] = '\0';
-  if (fexfn_pack_FEXWasmSDL2CopyHint(name, reinterpret_cast<uint64_t>(hint_buf),
+  if (fexfn_pack_WafexSDL2CopyHint(name, reinterpret_cast<uint64_t>(hint_buf),
                                     sizeof(hint_buf)) != 0) {
     return nullptr;
   }

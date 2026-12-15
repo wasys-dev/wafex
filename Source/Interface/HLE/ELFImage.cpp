@@ -5,7 +5,7 @@
 
 #include <FEXCore/Utils/TypeDefines.h>
 
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
 #include "wafex/FixedELFLoader.h"
 #include "wafex/GuestAddressSpace.h"
 
@@ -48,7 +48,7 @@ namespace {
     return true;
   }
 
-#if !defined(ARCHITECTURE_wasm64) || !FEX_WASM_SOFTWARE_MAPPINGS
+#if !defined(ARCHITECTURE_wasm64) || !WAFEX_SOFTWARE_MAPPINGS
   class AllocationRollback {
   public:
     AllocationRollback(SyscallMmapInterface* Handler, FEXCore::Core::InternalThreadState* Thread, void* Base, size_t Size)
@@ -88,7 +88,7 @@ namespace {
   }
 #endif
 
-#if !defined(ARCHITECTURE_wasm64) || !FEX_WASM_SOFTWARE_MAPPINGS
+#if !defined(ARCHITECTURE_wasm64) || !WAFEX_SOFTWARE_MAPPINGS
   [[nodiscard]] bool ReadExact(int FD, uintptr_t Destination, uint64_t FileOffset, uint64_t Size) {
     while (Size != 0) {
       const uint64_t MaxChunk = static_cast<uint64_t>(std::numeric_limits<ssize_t>::max());
@@ -129,7 +129,7 @@ namespace {
   }
 #endif
 
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   struct GuestRange {
     uint64_t Begin;
     uint64_t End;
@@ -370,7 +370,7 @@ std::optional<WasmELFImage> LoadWasmDynamicELFImage(int FD, std::span<const Elf6
     return {};
   }
 
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   if (Thread == nullptr || Thread->CTX == nullptr) {
     errno = EINVAL;
     return {};

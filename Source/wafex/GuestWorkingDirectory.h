@@ -9,6 +9,6 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestChdir(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath);
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestChdir(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetcwd(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestBuffer, std::uint64_t Size);
+WafexGuestGetcwd(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestBuffer, std::uint64_t Size);

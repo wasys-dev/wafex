@@ -46,8 +46,8 @@ bool CopyAuxvRange(std::uint64_t GuestSource, std::uint64_t GuestTarget, std::ui
     while (Remaining != 0) {
       const std::size_t Chunk = static_cast<std::size_t>(std::min<std::uint64_t>(Remaining, Buffer.size()));
       const std::uint64_t Offset = Remaining - Chunk;
-      if (FEXWasmCopyFromUser(Buffer.data(), GuestPointer(GuestSource + Offset), Chunk) != 0 ||
-          FEXWasmCopyToUser(GuestWritablePointer(GuestTarget + Offset), Buffer.data(), Chunk) != 0) {
+      if (Wasm64CopyFromUser(Buffer.data(), GuestPointer(GuestSource + Offset), Chunk) != 0 ||
+          Wasm64CopyToUser(GuestWritablePointer(GuestTarget + Offset), Buffer.data(), Chunk) != 0) {
         return false;
       }
       Remaining = Offset;
@@ -58,8 +58,8 @@ bool CopyAuxvRange(std::uint64_t GuestSource, std::uint64_t GuestTarget, std::ui
   std::uint64_t Offset {};
   while (Offset < Size) {
     const std::size_t Chunk = static_cast<std::size_t>(std::min<std::uint64_t>(Size - Offset, Buffer.size()));
-    if (FEXWasmCopyFromUser(Buffer.data(), GuestPointer(GuestSource + Offset), Chunk) != 0 ||
-        FEXWasmCopyToUser(GuestWritablePointer(GuestTarget + Offset), Buffer.data(), Chunk) != 0) {
+    if (Wasm64CopyFromUser(Buffer.data(), GuestPointer(GuestSource + Offset), Chunk) != 0 ||
+        Wasm64CopyToUser(GuestWritablePointer(GuestTarget + Offset), Buffer.data(), Chunk) != 0) {
       return false;
     }
     Offset += Chunk;
@@ -68,7 +68,7 @@ bool CopyAuxvRange(std::uint64_t GuestSource, std::uint64_t GuestTarget, std::ui
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetAuxv64(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestGetAuxv64(FEXCore::Core::CpuStateFrame* Frame,
                                                                        std::uint64_t GuestTarget,
                                                                        std::uint64_t UserSize,
                                                                        std::uint64_t Arg4,

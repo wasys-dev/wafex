@@ -44,55 +44,55 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
   }
   if (!ImportsCached) {
     CachedSystemImports = WasmSystemImports {
-      .MemoryLoad = Manager->FindFunctionImport("env", "FEXWasmMemoryLoad"),
-      .MemoryStore = Manager->FindFunctionImport("env", "FEXWasmMemoryStore"),
-      .MemoryLoadVector = Manager->FindFunctionImport("env", "FEXWasmMemoryLoadVector"),
-      .MemoryStoreVector = Manager->FindFunctionImport("env", "FEXWasmMemoryStoreVector"),
-      .MemoryAtomic = Manager->FindFunctionImport("env", "FEXWasmMemoryAtomic"),
-      .MemoryCAS128 = Manager->FindFunctionImport("env", "FEXWasmMemoryCAS128"),
-      .MemoryBulkSet = Manager->FindFunctionImport("env", "FEXWasmMemoryBulkSet"),
-      .MemoryBulkCopy = Manager->FindFunctionImport("env", "FEXWasmMemoryBulkCopy"),
-      .ValidateCodeBytes = Manager->FindFunctionImport("env", "FEXWasmValidateCodeBytes"),
-      .CPUID = Manager->FindFunctionImport("env", "FEXWasmCPUID"),
-      .XGetBV = Manager->FindFunctionImport("env", "FEXWasmXGetBV"),
-      .CycleCounter = Manager->FindFunctionImport("env", "FEXWasmCycleCounter"),
-      .ProcessorID = Manager->FindFunctionImport("env", "FEXWasmProcessorID"),
-      .SegmentDescriptor = Manager->FindFunctionImport("env", "FEXWasmLoadSegmentDescriptor"),
-      .TelemetrySetValue = Manager->FindFunctionImport("env", "FEXWasmTelemetrySetValue"),
-      .Random = Manager->FindFunctionImport("env", "FEXWasmRandom"),
-      .InvalidateCode = Manager->FindFunctionImport("env", "FEXWasmInvalidateCode"),
-      .SoftFloatBinary = Manager->FindFunctionImport("env", "FEXWasmSoftFloatBinary"),
-      .SoftFloatConvert = Manager->FindFunctionImport("env", "FEXWasmSoftFloatConvert"),
-      .SoftFloatFromInteger = Manager->FindFunctionImport("env", "FEXWasmSoftFloatFromInteger"),
-      .SoftFloatToInteger = Manager->FindFunctionImport("env", "FEXWasmSoftFloatToInteger"),
-      .SoftFloatUnary = Manager->FindFunctionImport("env", "FEXWasmSoftFloatUnary"),
-      .SoftFloatCompare = Manager->FindFunctionImport("env", "FEXWasmSoftFloatCompare"),
-      .SSEFloat32 = Manager->FindFunctionImport("env", "FEXWasmSSEFloat32"),
-      .SSEFloat64 = Manager->FindFunctionImport("env", "FEXWasmSSEFloat64"),
-      .SSEFMA32 = Manager->FindFunctionImport("env", "FEXWasmSSEFMA32"),
-      .SSEFMA64 = Manager->FindFunctionImport("env", "FEXWasmSSEFMA64"),
-      .SSEHalfConvert = Manager->FindFunctionImport("env", "FEXWasmSSEHalfConvert"),
-      .ResolveTailTarget = Manager->FindFunctionImport("env", "FEXWasmResolveTailTarget"),
-      .FastSyscall = Manager->FindFunctionImport("env", "FEXWasmFastSyscall"),
-      .RawSyscall0 = Manager->FindFunctionImport("env", "FEXWasmRawSyscall0"),
-      .RawSyscall3 = Manager->FindFunctionImport("env", "FEXWasmRawSyscall3"),
-      .RawSyscallV2 = Manager->FindFunctionImport("env", "FEXWasmRawSyscallV2"),
+      .MemoryLoad = Manager->FindFunctionImport("env", "WafexMemoryLoad"),
+      .MemoryStore = Manager->FindFunctionImport("env", "WafexMemoryStore"),
+      .MemoryLoadVector = Manager->FindFunctionImport("env", "WafexMemoryLoadVector"),
+      .MemoryStoreVector = Manager->FindFunctionImport("env", "WafexMemoryStoreVector"),
+      .MemoryAtomic = Manager->FindFunctionImport("env", "WafexMemoryAtomic"),
+      .MemoryCAS128 = Manager->FindFunctionImport("env", "WafexMemoryCAS128"),
+      .MemoryBulkSet = Manager->FindFunctionImport("env", "WafexMemoryBulkSet"),
+      .MemoryBulkCopy = Manager->FindFunctionImport("env", "WafexMemoryBulkCopy"),
+      .ValidateCodeBytes = Manager->FindFunctionImport("env", "WafexValidateCodeBytes"),
+      .CPUID = Manager->FindFunctionImport("env", "WafexCPUID"),
+      .XGetBV = Manager->FindFunctionImport("env", "WafexXGetBV"),
+      .CycleCounter = Manager->FindFunctionImport("env", "WafexCycleCounter"),
+      .ProcessorID = Manager->FindFunctionImport("env", "WafexProcessorID"),
+      .SegmentDescriptor = Manager->FindFunctionImport("env", "WafexLoadSegmentDescriptor"),
+      .TelemetrySetValue = Manager->FindFunctionImport("env", "WafexTelemetrySetValue"),
+      .Random = Manager->FindFunctionImport("env", "WafexRandom"),
+      .InvalidateCode = Manager->FindFunctionImport("env", "WafexInvalidateCode"),
+      .SoftFloatBinary = Manager->FindFunctionImport("env", "WafexSoftFloatBinary"),
+      .SoftFloatConvert = Manager->FindFunctionImport("env", "WafexSoftFloatConvert"),
+      .SoftFloatFromInteger = Manager->FindFunctionImport("env", "WafexSoftFloatFromInteger"),
+      .SoftFloatToInteger = Manager->FindFunctionImport("env", "WafexSoftFloatToInteger"),
+      .SoftFloatUnary = Manager->FindFunctionImport("env", "WafexSoftFloatUnary"),
+      .SoftFloatCompare = Manager->FindFunctionImport("env", "WafexSoftFloatCompare"),
+      .SSEFloat32 = Manager->FindFunctionImport("env", "WafexSSEFloat32"),
+      .SSEFloat64 = Manager->FindFunctionImport("env", "WafexSSEFloat64"),
+      .SSEFMA32 = Manager->FindFunctionImport("env", "WafexSSEFMA32"),
+      .SSEFMA64 = Manager->FindFunctionImport("env", "WafexSSEFMA64"),
+      .SSEHalfConvert = Manager->FindFunctionImport("env", "WafexSSEHalfConvert"),
+      .ResolveTailTarget = Manager->FindFunctionImport("env", "WafexResolveTailTarget"),
+      .FastSyscall = Manager->FindFunctionImport("env", "WafexFastSyscall"),
+      .RawSyscall0 = Manager->FindFunctionImport("env", "WafexRawSyscall0"),
+      .RawSyscall3 = Manager->FindFunctionImport("env", "WafexRawSyscall3"),
+      .RawSyscallV2 = Manager->FindFunctionImport("env", "WafexRawSyscallV2"),
       .TailBlockType = Manager->TailBlockTypeIndex(),
     };
-    CachedThunkImport = Manager->FindFunctionImport("env", "FEXWasmThunk");
+    CachedThunkImport = Manager->FindFunctionImport("env", "WafexThunk");
     ImportsCached = true;
   }
   LastExtraCodePages.clear();
   const auto* GuestContext = static_cast<const Context::ContextImpl*>(ThreadState->CTX);
   const bool EffectiveIs64BitMode =
-    FEX::HLE::FEXWasmIs64BitCodeSegment(ThreadState->CurrentFrame, GuestContext->Config.Is64BitMode);
+    FEX::HLE::WafexIs64BitCodeSegment(ThreadState->CurrentFrame, GuestContext->Config.Is64BitMode);
   const auto GuestAddressSize = EffectiveIs64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
   const WasmReadOnlyMemoryReader ReadOnlyReader {
     .Read = [](void* Ud, uint64_t Addr, void* Dst, size_t Len) noexcept {
-      return FEXWasmReadGuestReadOnlyData(static_cast<FEXCore::Core::InternalThreadState*>(Ud), Addr, Dst, Len);
+      return Wasm64ReadGuestReadOnlyData(static_cast<FEXCore::Core::InternalThreadState*>(Ud), Addr, Dst, Len);
     },
     .TranslatePage = [](void* Ud, uint64_t GuestPage, uint64_t* HostPageOut) noexcept {
-      return FEXWasmTranslateGuestReadOnlyPage(static_cast<FEXCore::Core::InternalThreadState*>(Ud), GuestPage, HostPageOut);
+      return Wasm64TranslateGuestReadOnlyPage(static_cast<FEXCore::Core::InternalThreadState*>(Ud), GuestPage, HostPageOut);
     },
     .UserData = ThreadState,
   };
@@ -138,7 +138,7 @@ fextl::vector<FEXCore::CPU::Relocation> Wasm64JITCore::TakeRelocations(uint64_t 
 }
 
 void Wasm64JITCore::ClearCache() {
-  FEXWasmBumpTailCacheEpoch();
+  WafexBumpTailCacheEpoch();
   fextl::vector<CodeHandle> Handles;
   Handles.reserve(SlotToHandle.size());
   for (const auto& [Slot, Handle] : SlotToHandle) {
@@ -151,7 +151,7 @@ void Wasm64JITCore::ClearCache() {
 }
 
 void Wasm64JITCore::RetireSlots(std::span<const uint64_t> SortedSlots) {
-  FEXWasmBumpTailCacheEpoch();
+  WafexBumpTailCacheEpoch();
   fextl::vector<CodeHandle> Retiring;
   Retiring.reserve(SortedSlots.size());
   for (const uint64_t Slot : SortedSlots) {

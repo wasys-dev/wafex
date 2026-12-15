@@ -9,8 +9,8 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestStatmount64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestStatmount64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Request, std::uint64_t Buffer, std::uint64_t BufferSize, std::uint32_t Flags);
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestListmount64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestListmount64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Request, std::uint64_t MountIDs, std::uint64_t MountIDCount, std::uint32_t Flags);

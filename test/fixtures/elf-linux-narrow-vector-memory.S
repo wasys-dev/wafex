@@ -173,7 +173,7 @@ _start:
 
 .section .rodata
 success_token:
-  .ascii "FEX_WASM_NARROW_VECTOR_OK\n"
+  .ascii "WAFEX_NARROW_VECTOR_OK\n"
 success_token_end:
 
 .section .bss

@@ -13,7 +13,7 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmThunk(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Args, std::uint64_t Hash0,
+extern "C" FEX_DEFAULT_VISIBILITY void WafexThunk(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Args, std::uint64_t Hash0,
                                                     std::uint64_t Hash1, std::uint64_t Hash2, std::uint64_t Hash3);
 
 namespace FEXCore::CPU::WasmThunkDetail {

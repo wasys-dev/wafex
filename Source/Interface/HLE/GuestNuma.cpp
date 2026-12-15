@@ -77,7 +77,7 @@ bool CopyFromGuest(void* HostDestination, std::uint64_t GuestAddress, std::size_
       Size > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(std::uint64_t GuestAddress, const void* HostSource, std::size_t Size) noexcept {
@@ -88,7 +88,7 @@ bool CopyToGuest(std::uint64_t GuestAddress, const void* HostSource, std::size_t
       Size > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostSource, Size) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostSource, Size) == 0;
 }
 
 int ReadGuestNodemask(std::uint64_t GuestNodemask, std::uint64_t Maxnode, bool Is32Bit,
@@ -162,7 +162,7 @@ int WriteGuestNodemask(std::uint64_t GuestNodemask, std::uint64_t Maxnode, bool 
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMbind(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMbind(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Addr, std::uint64_t Len, std::int32_t Mode,
   std::uint64_t GuestNodemask, std::uint64_t Maxnode, std::uint32_t Flags, bool Is32Bit) {
   if (Frame == nullptr) {
@@ -182,14 +182,14 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMbind(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(
+  const long Result = Wafex::HostSyscall(
     SYS_mbind, static_cast<long>(Addr), static_cast<long>(Len), static_cast<long>(Mode),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(HostMaskPtr)), static_cast<long>(HostMaxnode),
     static_cast<long>(Flags));
   return Result < 0 ? ErrorResult(SyscallErrno()) : static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetMempolicy(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSetMempolicy(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Mode, std::uint64_t GuestNodemask,
   std::uint64_t Maxnode, bool Is32Bit) {
   if (Frame == nullptr) {
@@ -209,13 +209,13 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetMempolicy(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(
+  const long Result = Wafex::HostSyscall(
     SYS_set_mempolicy, static_cast<long>(Mode),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(HostMaskPtr)), static_cast<long>(HostMaxnode));
   return Result < 0 ? ErrorResult(SyscallErrno()) : static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetMempolicy(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestGetMempolicy(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestModeOut, std::uint64_t GuestNodemaskOut,
   std::uint64_t Maxnode, std::uint64_t Addr, std::uint64_t Flags, bool Is32Bit) {
   if (Frame == nullptr) {
@@ -238,7 +238,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetMempolicy(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(
+  const long Result = Wafex::HostSyscall(
     SYS_get_mempolicy, static_cast<long>(reinterpret_cast<std::uintptr_t>(HostModePtr)),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(HostMaskPtr)), static_cast<long>(Maxnode),
     static_cast<long>(Addr), static_cast<long>(Flags));
@@ -259,7 +259,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetMempolicy(
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMigratePages(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMigratePages(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t Maxnode,
   std::uint64_t GuestOldNodes, std::uint64_t GuestNewNodes, bool Is32Bit) {
   if (Frame == nullptr) {
@@ -286,14 +286,14 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMigratePages(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(
+  const long Result = Wafex::HostSyscall(
     SYS_migrate_pages, static_cast<long>(Pid), static_cast<long>(Maxnode),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(HostOldPtr)),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(HostNewPtr)));
   return Result < 0 ? ErrorResult(SyscallErrno()) : static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMovePages(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMovePages(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t Count, std::uint64_t GuestPages,
   std::uint64_t GuestNodes, std::uint64_t GuestStatus, std::int32_t Flags, bool Is32Bit) {
   if (Frame == nullptr) {
@@ -341,7 +341,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMovePages(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(
+  const long Result = Wafex::HostSyscall(
     SYS_move_pages, static_cast<long>(Pid), static_cast<long>(Count),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(HostPages.empty() ? nullptr : HostPages.data())),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(HostNodes.empty() ? nullptr : HostNodes.data())),

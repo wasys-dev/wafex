@@ -114,7 +114,7 @@ def main():
                     Path(env_tmpdir).mkdir(parents=True, exist_ok=True)
                 work = Path(
                     cleanup.enter_context(
-                        TemporaryDirectory(prefix="fex-wasm-bundle-", dir=env_tmpdir or None)
+                        TemporaryDirectory(prefix="wafex-bundle-", dir=env_tmpdir or None)
                     )
                 )
                 writable = work / "data-ext4.img"

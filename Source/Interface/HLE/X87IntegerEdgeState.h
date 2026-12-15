@@ -6,7 +6,7 @@
 
 namespace FEXCore::CPU::X87IntegerEdge {
 
-// Commits FEXWasmSoftFloatToInteger flags (IE/PE, plus ES/B when unmasked) and
+// Commits WafexSoftFloatToInteger flags (IE/PE, plus ES/B when unmasked) and
 // returns the sign-extended 64-bit scalar result for 16/32/64-bit conversions.
 // Note: EvaluateX87IntegerStore already suppresses PE whenever IE is raised.
 inline uint64_t CommitScalarIntegerConversion(FEXCore::Core::CpuStateFrame* Frame, uint16_t FCW,

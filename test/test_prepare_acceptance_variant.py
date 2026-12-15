@@ -428,7 +428,7 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            self.assertIn('case "${1:-}" in *explorer.exe*) export FEX_WASM_TRACE_SPIN=0 ;; *) export FEX_WASM_TRACE_SPIN=1 ;; esac', cat_res.stdout)
+            self.assertIn('case "${1:-}" in *explorer.exe*) export WAFEX_TRACE_SPIN=0 ;; *) export WAFEX_TRACE_SPIN=1 ;; esac', cat_res.stdout)
             cat_spin = subprocess.run(
                 ["debugfs", "-R", "cat /etc/fex-trace-spin", str(out_img)],
                 check=True,

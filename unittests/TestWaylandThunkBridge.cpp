@@ -771,7 +771,7 @@ int main() {
     const uint32_t xdg_ver = 3u;
     reinterpret_cast<void (*)(void*, void*, int32_t, int32_t, int32_t, int32_t, int32_t,
                               const char*, const char*, int32_t)>(out_listener[0])(
-        &order, nullptr, 0, 0, 338, 190, 0, "FEX", "FEX-Wasm", 0);
+        &order, nullptr, 0, 0, 338, 190, 0, "FEX", "Wafex", 0);
     reinterpret_cast<void (*)(void*, void*, uint32_t, int32_t, int32_t, int32_t)>(out_listener[1])(
         &order, nullptr, 3u, 640, 480, 60000);
     reinterpret_cast<void (*)(void*, void*, int32_t)>(out_listener[3])(&order, nullptr, 1);

@@ -51,8 +51,8 @@ void RegisterNotImplemented(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_NO_PERM(kexec_load);
   REGISTER_SYSCALL_NO_PERM(finit_module);
 #if ARCHITECTURE_wasm64
-  REGISTER_SYSCALL_IMPL_X64(bpf, FEXWasmGuestBpf64);
-  REGISTER_SYSCALL_IMPL_X32(bpf, FEXWasmGuestBpf32);
+  REGISTER_SYSCALL_IMPL_X64(bpf, WafexGuestBpf64);
+  REGISTER_SYSCALL_IMPL_X32(bpf, WafexGuestBpf32);
 #else
   REGISTER_SYSCALL_NO_PERM(bpf);
 #endif

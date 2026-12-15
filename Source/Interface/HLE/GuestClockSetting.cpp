@@ -70,7 +70,7 @@ long CopyInArgument(std::uint64_t GuestAddress, void* HostBuffer, std::size_t Si
     return 0L;
   }
   if (GuestAddress > UINTPTR_MAX - Size ||
-      FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) != 0) {
+      Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) != 0) {
     // Keep a non-null invalid address for the raw syscall. This preserves the
     // kernel's validation order (for example, invalid clock IDs precede the
     // timespec copyin, and settimeofday validates timeval before timezone).
@@ -86,7 +86,7 @@ long CopyInTimespec32(std::uint64_t GuestAddress, KernelTimespec64& HostTimespec
 
   GuestTimespec32 GuestTimespec {};
   if (GuestAddress > UINTPTR_MAX - sizeof(GuestTimespec) ||
-      FEXWasmCopyFromUser(&GuestTimespec, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(GuestTimespec)) != 0) {
+      Wasm64CopyFromUser(&GuestTimespec, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(GuestTimespec)) != 0) {
     return InvalidUserPointer;
   }
 
@@ -109,8 +109,8 @@ long CopyInTimeval32(std::uint64_t GuestAddress, KernelTimeval64& HostTimeval, b
   std::int32_t Seconds {};
   std::int32_t Microseconds {};
   const auto* GuestBytes = reinterpret_cast<const std::byte*>(static_cast<std::uintptr_t>(GuestAddress));
-  if (FEXWasmCopyFromUser(&Seconds, GuestBytes, sizeof(Seconds)) != 0 ||
-      FEXWasmCopyFromUser(&Microseconds, GuestBytes + FieldSize, sizeof(Microseconds)) != 0) {
+  if (Wasm64CopyFromUser(&Seconds, GuestBytes, sizeof(Seconds)) != 0 ||
+      Wasm64CopyFromUser(&Microseconds, GuestBytes + FieldSize, sizeof(Microseconds)) != 0) {
     return InvalidUserPointer;
   }
 
@@ -122,7 +122,7 @@ long CopyInTimeval32(std::uint64_t GuestAddress, KernelTimeval64& HostTimeval, b
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestClockSettime64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t GuestTimespec) {
+WafexGuestClockSettime64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t GuestTimespec) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -136,7 +136,7 @@ FEXWasmGuestClockSettime64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clo
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestClockSettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t GuestTimespec) {
+WafexGuestClockSettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t GuestTimespec) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -150,7 +150,7 @@ FEXWasmGuestClockSettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clo
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSettimeofday64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTimeval, std::uint64_t GuestTimezone) {
+WafexGuestSettimeofday64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTimeval, std::uint64_t GuestTimezone) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -166,7 +166,7 @@ FEXWasmGuestSettimeofday64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSettimeofday32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTimeval, std::uint64_t GuestTimezone) {
+WafexGuestSettimeofday32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTimeval, std::uint64_t GuestTimezone) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }

@@ -38,7 +38,7 @@
 #include <vector>
 
 namespace FEX::HLE {
-std::uint64_t FEXWasmUnpositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+std::uint64_t WafexUnpositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
                                                 std::uint64_t Length, GuestFilePositionedWriteOperation Operation,
                                                 void* Opaque);
 } // namespace FEX::HLE
@@ -260,12 +260,12 @@ bool IsValidIdentityRange(uint64_t Address, std::size_t Size) noexcept {
   if (Size == 0) {
     return true;
   }
-  return Address <= UINTPTR_MAX && FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Size) == 0;
+  return Address <= UINTPTR_MAX && WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Size) == 0;
 }
 
 bool IsUnmappedGrowDownGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size,
                                  uint32_t Protection) noexcept {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   if (Frame == nullptr || Frame->WasmAddressSpace == nullptr) {
     return false;
   }
@@ -461,7 +461,7 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
     if (DescriptorError != 0) {
       return ErrorResult(DescriptorError);
     }
-    if (FEXWasmPrepareGuestRangeForIO(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Write) != 0) {
+    if (WafexPrepareGuestRangeForIO(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Write) != 0) {
       return ErrorResult(EFAULT);
     }
   }
@@ -470,7 +470,7 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
   bool BorrowedStableFD = false;
   FEX::HLE::GuestReadFileClassification Classification {};
   if (SynchronizeRegularFileSource) {
-    const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareRegularFileReadSync(
+    const std::uint64_t SyncResult = FEX::HLE::WafexPrepareRegularFileReadSync(
       Frame, FEX::HLE::_SyscallHandler, HostFD(FD), static_cast<std::uint64_t>(Amount), StableFD, BorrowedStableFD, &Classification);
     if (SyncResult != 0) {
       return SyncResult;
@@ -483,9 +483,9 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
 
   // No memory-map guard is held while read can block. A concurrent remap can
   // invalidate this preflight before the later copy, in which case read bytes
-  // may already have been consumed when FEXWasmCopyToUser reports EFAULT.
+  // may already have been consumed when Wasm64CopyToUser reports EFAULT.
   const int ReadFD = StableFD >= 0 ? StableFD : HostFD(FD);
-  if (BorrowedStableFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(ReadFD)) {
+  if (BorrowedStableFD && FEX::HLE::WafexBorrowedReadFDIsStale(ReadFD)) {
     return ErrorResult(ESTALE);
   }
 
@@ -511,7 +511,7 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
   }
   if (Result != 0 &&
       (Address == 0 || Address > UINTPTR_MAX || static_cast<std::size_t>(Result) > UINTPTR_MAX - Address ||
-       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), Buffer, static_cast<std::size_t>(Result)) != 0)) {
+       Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), Buffer, static_cast<std::size_t>(Result)) != 0)) {
     return ErrorResult(EFAULT);
   }
   return static_cast<uint64_t>(Result);
@@ -549,7 +549,7 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   int StableFD = -1;
   bool BorrowedStableFD = false;
   FEX::HLE::GuestReadFileClassification Classification {};
-  const std::uint64_t SyncResult = FEX::HLE::FEXWasmPreparePreadInputSync(
+  const std::uint64_t SyncResult = FEX::HLE::WafexPreparePreadInputSync(
     Frame, FEX::HLE::_SyscallHandler, Descriptor, Offset, static_cast<std::uint64_t>(Amount), StableFD, BorrowedStableFD, &Classification,
     &FileInfo);
   if (SyncResult != 0) {
@@ -561,7 +561,7 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   // EOF, short reads, and FD/offset errors before checking a possibly partial
   // guest output range.
   const int ReadFD = StableFD >= 0 ? StableFD : Descriptor;
-  if (BorrowedStableFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(ReadFD)) {
+  if (BorrowedStableFD && FEX::HLE::WafexBorrowedReadFDIsStale(ReadFD)) {
     return ErrorResult(ESTALE);
   }
 
@@ -586,7 +586,7 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
 
   const std::size_t ResultSize = static_cast<std::size_t>(Result);
   if (ResultSize > 0 && Address != 0 && Address <= UINTPTR_MAX && ResultSize <= UINTPTR_MAX - Address &&
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), Buffer, ResultSize) == 0) {
+      Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), Buffer, ResultSize) == 0) {
     return static_cast<uint64_t>(ResultSize);
   }
 
@@ -602,7 +602,7 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
 
     const std::size_t BytesToPageEnd = GuestPageSize - (GuestAddress & (GuestPageSize - 1));
     const std::size_t Chunk = std::min(ResultSize - Copied, BytesToPageEnd);
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Buffer + Copied, Chunk) != 0) {
+    if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Buffer + Copied, Chunk) != 0) {
       return Copied == 0 ? ErrorResult(EFAULT) : static_cast<uint64_t>(Copied);
     }
     Copied += Chunk;
@@ -640,7 +640,7 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   bool CopiedToStack = false;
   if (Amount != 0) {
     if (Amount <= sizeof(StackBuffer) && Address != 0 && Address <= UINTPTR_MAX && Amount <= UINTPTR_MAX - Address &&
-        FEXWasmCopyFromUser(StackBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) == 0) {
+        Wasm64CopyFromUser(StackBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) == 0) {
       CopiedToStack = true;
     } else if (Address == 0 || Address > UINTPTR_MAX || Amount > UINTPTR_MAX - Address ||
                FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0) {
@@ -652,7 +652,7 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
       if (DescriptorError != 0) {
         return ErrorResult(DescriptorError);
       }
-      if (FEXWasmPrepareGuestRangeForIO(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read) != 0) {
+      if (WafexPrepareGuestRangeForIO(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read) != 0) {
         return ErrorResult(EFAULT);
       }
     }
@@ -719,7 +719,7 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
         std::memmove(Buffer, StackBuffer, Amount);
       }
     } else if (Address == 0 || Address > UINTPTR_MAX || Amount > UINTPTR_MAX - Address ||
-               FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+               Wasm64CopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
       return ErrorResult(EFAULT);
     }
   }
@@ -736,7 +736,7 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
         auto* Context = static_cast<WriteContext*>(Opaque);
         return (*Context->HostOperation)(StableDescriptor, Context->Buffer, Context->Amount);
       };
-      return FEX::HLE::FEXWasmUnpositionedWriteStableFile(Frame, Handler, StableFD.Get(), Amount, InvokeWrite, &Context);
+      return FEX::HLE::WafexUnpositionedWriteStableFile(Frame, Handler, StableFD.Get(), Amount, InvokeWrite, &Context);
     }
 
     errno = 0;
@@ -830,7 +830,7 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
   if (Amount != 0) {
     if (Amount <= sizeof(StackBuffer)) {
       if (Address == 0 || Address > UINTPTR_MAX || Amount > UINTPTR_MAX - Address ||
-          FEXWasmCopyFromUser(StackBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+          Wasm64CopyFromUser(StackBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
         return ErrorResult(EFAULT);
       }
       CopiedToStack = true;
@@ -852,7 +852,7 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
     if (Buffer != StackBuffer) {
       std::memmove(Buffer, StackBuffer, Amount);
     }
-  } else if (FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+  } else if (Wasm64CopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
     return ErrorResult(EFAULT);
   }
   if (BorrowOriginalFD && !FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(GuestDescriptor)) {
@@ -882,10 +882,10 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
     Offset >= 0 ? static_cast<std::uint64_t>(Offset) : 0, Amount, std::span<const std::byte> {Buffer, Amount}, Offset >= 0,
     false, false,
   };
-  return FEX::HLE::FEXWasmPositionedWriteStableFile(Frame, Handler, StableDescriptor, Write, InvokeWrite, &Context);
+  return FEX::HLE::WafexPositionedWriteStableFile(Frame, Handler, StableDescriptor, Write, InvokeWrite, &Context);
 }
 bool MayHaveSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame) noexcept {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   if (Frame == nullptr || Frame->WasmAddressSpace == nullptr) {
     return false;
   }
@@ -897,7 +897,7 @@ bool MayHaveSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame) noexcept {
 #endif
 }
 bool NeedsSharedWriteSyncForIpcSend(FEXCore::Core::CpuStateFrame* Frame) noexcept {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   if (Frame == nullptr || Frame->WasmAddressSpace == nullptr) {
     return false;
   }
@@ -912,19 +912,19 @@ bool NeedsSharedWriteSyncForIpcSend(FEXCore::Core::CpuStateFrame* Frame) noexcep
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInvalidateFdModeCache(int FD) noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexInvalidateFdModeCache(int FD) noexcept {
   if (FD >= 0 && static_cast<std::size_t>(FD) < kNonRegularFdModeCacheSize) {
     CachedNonRegularFdModes[static_cast<std::size_t>(FD)].store(0, std::memory_order_release);
   }
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmClearFdModeCache() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexClearFdModeCache() noexcept {
   for (auto& Slot : CachedNonRegularFdModes) {
     Slot.store(0, std::memory_order_release);
   }
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
   const int Descriptor = HostFD(FD);
   const uint32_t RawMode = TryGetCachedFdMode(Descriptor);
   const uint32_t CachedMode = (RawMode != 0 && !S_ISREG(RawMode)) ? RawMode : 0;
@@ -934,7 +934,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
     [](int HostFDValue, void* HostBuffer, std::size_t Amount) { return ::read(HostFDValue, HostBuffer, Amount); },
     CachedMode == 0, CachedMode == 0 ? &Classification : nullptr);
   if (Res == ErrorResult(EBADF) && RawMode != 0) {
-    FEXWasmInvalidateFdModeCache(Descriptor);
+    WafexInvalidateFdModeCache(Descriptor);
   }
   uint32_t KnownMode = RawMode;
   if (KnownMode == 0 && Classification.HasMode) {
@@ -959,13 +959,13 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
       }
     }
     if (IsIpcFD) {
-      FEXWasmRefreshSharedMappingsAfterIpcRecv(Frame);
+      WafexRefreshSharedMappingsAfterIpcRecv(Frame);
     }
   }
   return Res;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
   const int Descriptor = HostFD(FD);
   const uint32_t RawMode = TryGetCachedFdMode(Descriptor);
   const uint32_t CachedMode = (RawMode != 0 && !S_ISREG(RawMode)) ? RawMode : 0;
@@ -975,13 +975,13 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuS
     St.st_mode = static_cast<mode_t>(CachedMode);
     HavePreStatus = true;
     if (Count != 0 && NeedsSharedWriteSyncForIpcSend(Frame) && FEX::HLE::IsGuestIpcMode(St.st_mode)) {
-      FEXWasmSyncSharedMappingsForIpcSend(Frame);
+      WafexSyncSharedMappingsForIpcSend(Frame);
     }
   } else if (Count != 0 && NeedsSharedWriteSyncForIpcSend(Frame) && ::fstat(Descriptor, &St) == 0) {
     HavePreStatus = true;
     RecordFdMode(Descriptor, St.st_mode);
     if (FEX::HLE::IsGuestIpcMode(St.st_mode)) {
-      FEXWasmSyncSharedMappingsForIpcSend(Frame);
+      WafexSyncSharedMappingsForIpcSend(Frame);
     }
   }
   const uint64_t Res = GuestWrite(
@@ -989,32 +989,32 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuS
     [](int HostFDValue, const void* HostBuffer, std::size_t Amount) { return ::write(HostFDValue, HostBuffer, Amount); },
     HavePreStatus ? &St : nullptr);
   if (Res == ErrorResult(EBADF) && RawMode != 0) {
-    FEXWasmInvalidateFdModeCache(Descriptor);
+    WafexInvalidateFdModeCache(Descriptor);
   } else if (RawMode == 0 && !HavePreStatus && static_cast<int64_t>(Res) >= 0 && ::fstat(Descriptor, &St) == 0) {
     RecordFdMode(Descriptor, St.st_mode);
   }
   return Res;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint32_t FEXWasmGetFastNonRegularFdMode(FEXCore::Core::CpuStateFrame* Frame, int FD) noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY uint32_t WafexGetFastNonRegularFdMode(FEXCore::Core::CpuStateFrame* Frame, int FD) noexcept {
   if (MayHaveSharedFileMappings(Frame)) {
     return 0;
   }
   return TryGetCachedNonRegularFdMode(FD);
 }
 
-FEX_DEFAULT_VISIBILITY std::atomic<uint32_t>* FEXWasmGetFdModeCacheTable() noexcept {
+FEX_DEFAULT_VISIBILITY std::atomic<uint32_t>* WafexGetFdModeCacheTable() noexcept {
   return CachedNonRegularFdModes.data();
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer,
                                                              uint64_t Count, int64_t Offset) {
   return GuestPread(Frame, FD, Buffer, Count, Offset, [Offset](int HostFDValue, void* HostBuffer, std::size_t Amount) {
     return ::pread64(HostFDValue, HostBuffer, Amount, static_cast<off64_t>(Offset));
   });
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer,
                                                               uint64_t Count, int64_t Offset) {
   return GuestPwrite(Frame, FD, Buffer, Count, Offset, [Offset](int HostFDValue, const void* HostBuffer, std::size_t Amount) {
     return ::pwrite64(HostFDValue, HostBuffer, Amount, static_cast<off64_t>(Offset));

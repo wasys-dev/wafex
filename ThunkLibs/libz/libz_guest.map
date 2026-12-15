@@ -10,7 +10,7 @@ ZLIB_1.2.0 {
     inflateBackEnd;
     inflateBackInit_;
     inflateCopy;
-  local: FEXWasmGzip*Bridge;
+  local: WafexGzip*Bridge;
 };
 ZLIB_1.2.0.2 {
   global:

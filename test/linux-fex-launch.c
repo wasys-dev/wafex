@@ -29,7 +29,7 @@ static char DefaultGuestPath[] = FEX_TEST_GUEST_PATH;
 static char DefaultGuestPath[] = "/x86-write-exit.elf";
 #endif
 
-static const char ExpectedGuestOutput[] = "FEX_WASM_STATIC_PIE_WRITE_OK\n";
+static const char ExpectedGuestOutput[] = "WAFEX_STATIC_PIE_WRITE_OK\n";
 #define OUTPUT_CAPACITY (1024U * 1024U)
 static const size_t OutputCapacity = OUTPUT_CAPACITY;
 static const char ExpectedOutputPath[] = "/.fex-test-expected-output";

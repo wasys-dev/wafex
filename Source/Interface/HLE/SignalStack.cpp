@@ -33,7 +33,7 @@ namespace {
     }
 
     std::array<std::byte, sizeof(T)> Bytes {};
-    if (FEXWasmCopyFromUser(Bytes.data(), reinterpret_cast<const void*>(FieldAddress), Bytes.size()) != 0) {
+    if (Wasm64CopyFromUser(Bytes.data(), reinterpret_cast<const void*>(FieldAddress), Bytes.size()) != 0) {
       ERROR_AND_DIE_FMT("Guest signal context altstack is outside readable Wasm linear memory");
     }
     return std::bit_cast<T>(Bytes);

@@ -52,7 +52,7 @@ bool WriteGuestCString(uint64_t dst_guest_addr, uint32_t capacity, const char* s
     std::memcpy(ptr, str, copy_len);
   }
   ptr[copy_len] = '\0';
-  return FEXWasmWriteThunkResult(dst_guest_addr, ptr, copy_len + 1);
+  return Wasm64WriteThunkResult(dst_guest_addr, ptr, copy_len + 1);
 }
 } // namespace
 
@@ -75,11 +75,11 @@ static SDL_Window* fexfn_impl_libSDL2_SDL_CreateWindow(const char* title, int x,
   if (title) {
     size_t len = 0;
     const auto res =
-        FEXWasmReadThunkString(title_buf, reinterpret_cast<uint64_t>(title), sizeof(title_buf), &len);
-    if (res == FEXWasmThunkStringReadResult::GuestFault) {
+        WafexReadThunkString(title_buf, reinterpret_cast<uint64_t>(title), sizeof(title_buf), &len);
+    if (res == WafexThunkStringReadResult::GuestFault) {
       return nullptr;
     }
-    host_title = (res == FEXWasmThunkStringReadResult::Success) ? title_buf : "";
+    host_title = (res == WafexThunkStringReadResult::Success) ? title_buf : "";
   }
   return ::SDL_CreateWindow(host_title, x, y, w, h, flags);
 }
@@ -112,7 +112,7 @@ static int fexfn_impl_libSDL2_SDL_UpdateWindowSurfaceRects(SDL_Window* window,
     }
     ptr = heap_rects.get();
   }
-  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(rects),
+  if (!Wasm64ReadThunkArguments(ptr, reinterpret_cast<uint64_t>(rects),
                                  static_cast<size_t>(numrects) * sizeof(SDL_Rect))) {
     return -1;
   }
@@ -150,7 +150,7 @@ static int fexfn_impl_libSDL2_SDL_UpdateTexture(SDL_Texture* texture,
   SDL_Rect local_rect{};
   const SDL_Rect* host_rect = nullptr;
   if (rect) {
-    if (!FEXWasmReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
+    if (!Wasm64ReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
                                    sizeof(local_rect))) {
       return -1;
     }
@@ -174,7 +174,7 @@ static int fexfn_impl_libSDL2_SDL_UpdateTexture(SDL_Texture* texture,
     }
     ptr = heap_pixels.get();
   }
-  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(pixels), total_bytes)) {
+  if (!Wasm64ReadThunkArguments(ptr, reinterpret_cast<uint64_t>(pixels), total_bytes)) {
     return -1;
   }
   return ::SDL_UpdateTexture(texture, host_rect, ptr, pitch);
@@ -193,14 +193,14 @@ static int fexfn_impl_libSDL2_SDL_RenderCopy(SDL_Renderer* renderer,
   const SDL_Rect* host_src = nullptr;
   const SDL_Rect* host_dst = nullptr;
   if (srcrect) {
-    if (!FEXWasmReadThunkArguments(&local_src, reinterpret_cast<uint64_t>(srcrect),
+    if (!Wasm64ReadThunkArguments(&local_src, reinterpret_cast<uint64_t>(srcrect),
                                    sizeof(local_src))) {
       return -1;
     }
     host_src = &local_src;
   }
   if (dstrect) {
-    if (!FEXWasmReadThunkArguments(&local_dst, reinterpret_cast<uint64_t>(dstrect),
+    if (!Wasm64ReadThunkArguments(&local_dst, reinterpret_cast<uint64_t>(dstrect),
                                    sizeof(local_dst))) {
       return -1;
     }
@@ -217,7 +217,7 @@ static int fexfn_impl_libSDL2_SDL_PollEvent(SDL_Event* event) {
   SDL_Event local_ev{};
   const int rc = ::SDL_PollEvent(&local_ev);
   if (rc == 1 && event &&
-      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(event), &local_ev, sizeof(local_ev))) {
+      !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(event), &local_ev, sizeof(local_ev))) {
     return 0;
   }
   return rc;
@@ -235,30 +235,30 @@ static void fexfn_impl_libSDL2_SDL_Delay(uint32_t ms) {
   ::SDL_Delay(ms);
 }
 
-static int fexfn_impl_libSDL2_FEXWasmSDL2CopyError(uint64_t dst_guest_addr, uint32_t capacity) {
+static int fexfn_impl_libSDL2_WafexSDL2CopyError(uint64_t dst_guest_addr, uint32_t capacity) {
   if (!dst_guest_addr || capacity == 0) {
     return -1;
   }
   return WriteGuestCString(dst_guest_addr, capacity, ::SDL_GetError()) ? 0 : -1;
 }
 
-static int fexfn_impl_libSDL2_FEXWasmSDL2GetWindowSize(SDL_Window* window, uint64_t out_w_guest_addr,
+static int fexfn_impl_libSDL2_WafexSDL2GetWindowSize(SDL_Window* window, uint64_t out_w_guest_addr,
                                                        uint64_t out_h_guest_addr) {
   int w = 0;
   int h = 0;
   if (!fex::sdl2::GetWindowDimensions(window, &w, &h)) {
     return -1;
   }
-  if (out_w_guest_addr && !FEXWasmWriteThunkResult(out_w_guest_addr, &w, sizeof(w))) {
+  if (out_w_guest_addr && !Wasm64WriteThunkResult(out_w_guest_addr, &w, sizeof(w))) {
     return -1;
   }
-  if (out_h_guest_addr && !FEXWasmWriteThunkResult(out_h_guest_addr, &h, sizeof(h))) {
+  if (out_h_guest_addr && !Wasm64WriteThunkResult(out_h_guest_addr, &h, sizeof(h))) {
     return -1;
   }
   return 0;
 }
 
-static int fexfn_impl_libSDL2_FEXWasmSDL2UploadWindowPixels(SDL_Window* window,
+static int fexfn_impl_libSDL2_WafexSDL2UploadWindowPixels(SDL_Window* window,
                                                             uint64_t src_pixels_guest_addr,
                                                             int src_pitch, int w, int h) {
   int dst_w = 0;
@@ -280,7 +280,7 @@ static int fexfn_impl_libSDL2_FEXWasmSDL2UploadWindowPixels(SDL_Window* window,
   auto* dst_bytes = reinterpret_cast<uint8_t*>(dst);
   for (int row = 0; row < copy_h; ++row) {
     const uint64_t src_row = src_pixels_guest_addr + static_cast<uint64_t>(row) * static_cast<uint64_t>(src_pitch);
-    if (!FEXWasmReadThunkArguments(dst_bytes + static_cast<size_t>(row) * static_cast<size_t>(dst_pitch),
+    if (!Wasm64ReadThunkArguments(dst_bytes + static_cast<size_t>(row) * static_cast<size_t>(dst_pitch),
                                    src_row, row_bytes)) {
       return -1;
     }
@@ -317,10 +317,10 @@ static void fexfn_impl_libSDL2_SDL_GetWindowSize(SDL_Window* window, int* w, int
   int lh = 0;
   ::SDL_GetWindowSize(window, &lw, &lh);
   if (w) {
-    (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(w), &lw, sizeof(lw));
+    (void)Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(w), &lw, sizeof(lw));
   }
   if (h) {
-    (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(h), &lh, sizeof(lh));
+    (void)Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(h), &lh, sizeof(lh));
   }
 }
 
@@ -330,11 +330,11 @@ static void fexfn_impl_libSDL2_SDL_SetWindowTitle(SDL_Window* window, const char
   if (title) {
     size_t len = 0;
     const auto res =
-        FEXWasmReadThunkString(title_buf, reinterpret_cast<uint64_t>(title), sizeof(title_buf), &len);
-    if (res == FEXWasmThunkStringReadResult::GuestFault) {
+        WafexReadThunkString(title_buf, reinterpret_cast<uint64_t>(title), sizeof(title_buf), &len);
+    if (res == WafexThunkStringReadResult::GuestFault) {
       return;
     }
-    host_title = (res == FEXWasmThunkStringReadResult::Success) ? title_buf : "";
+    host_title = (res == WafexThunkStringReadResult::Success) ? title_buf : "";
   }
   ::SDL_SetWindowTitle(window, host_title);
 }
@@ -355,21 +355,21 @@ static int fexfn_impl_libSDL2_SDL_RenderCopyEx(SDL_Renderer* renderer, SDL_Textu
   const SDL_Rect* host_dst = nullptr;
   const SDL_Point* host_center = nullptr;
   if (srcrect) {
-    if (!FEXWasmReadThunkArguments(&local_src, reinterpret_cast<uint64_t>(srcrect),
+    if (!Wasm64ReadThunkArguments(&local_src, reinterpret_cast<uint64_t>(srcrect),
                                    sizeof(local_src))) {
       return -1;
     }
     host_src = &local_src;
   }
   if (dstrect) {
-    if (!FEXWasmReadThunkArguments(&local_dst, reinterpret_cast<uint64_t>(dstrect),
+    if (!Wasm64ReadThunkArguments(&local_dst, reinterpret_cast<uint64_t>(dstrect),
                                    sizeof(local_dst))) {
       return -1;
     }
     host_dst = &local_dst;
   }
   if (center) {
-    if (!FEXWasmReadThunkArguments(&local_center, reinterpret_cast<uint64_t>(center),
+    if (!Wasm64ReadThunkArguments(&local_center, reinterpret_cast<uint64_t>(center),
                                    sizeof(local_center))) {
       return -1;
     }
@@ -389,11 +389,11 @@ static int fexfn_impl_libSDL2_SDL_Vulkan_LoadLibrary(const char* path) {
   if (path) {
     size_t len = 0;
     const auto res =
-        FEXWasmReadThunkString(path_buf, reinterpret_cast<uint64_t>(path), sizeof(path_buf), &len);
-    if (res == FEXWasmThunkStringReadResult::GuestFault) {
+        WafexReadThunkString(path_buf, reinterpret_cast<uint64_t>(path), sizeof(path_buf), &len);
+    if (res == WafexThunkStringReadResult::GuestFault) {
       return -1;
     }
-    host_path = (res == FEXWasmThunkStringReadResult::Success) ? path_buf : "";
+    host_path = (res == WafexThunkStringReadResult::Success) ? path_buf : "";
   }
   return ::SDL_Vulkan_LoadLibrary(host_path);
 }
@@ -412,7 +412,7 @@ static int fexfn_impl_libSDL2_SDL_Vulkan_CreateSurface(SDL_Window* window, void*
   uint64_t local_surface = 0;
   const int rc = ::SDL_Vulkan_CreateSurface(window, instance, &local_surface);
   if (rc && surface &&
-      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(surface), &local_surface,
+      !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(surface), &local_surface,
                                sizeof(local_surface))) {
     return 0;
   }
@@ -423,7 +423,7 @@ static void fexfn_impl_libSDL2_SDL_Vulkan_GetDrawableSize(SDL_Window* window, in
   fexfn_impl_libSDL2_SDL_GetWindowSize(window, w, h);
 }
 
-static int fexfn_impl_libSDL2_FEXWasmSDL2GetKeyboardState(uint64_t dst_guest_addr,
+static int fexfn_impl_libSDL2_WafexSDL2GetKeyboardState(uint64_t dst_guest_addr,
                                                           uint32_t capacity,
                                                           uint64_t out_numkeys_guest_addr) {
   uint8_t local_state[512] = {};
@@ -432,12 +432,12 @@ static int fexfn_impl_libSDL2_FEXWasmSDL2GetKeyboardState(uint64_t dst_guest_add
     return -1;
   }
   if (out_numkeys_guest_addr &&
-      !FEXWasmWriteThunkResult(out_numkeys_guest_addr, &numkeys, sizeof(numkeys))) {
+      !Wasm64WriteThunkResult(out_numkeys_guest_addr, &numkeys, sizeof(numkeys))) {
     return -1;
   }
   if (dst_guest_addr && capacity > 0) {
     const size_t n = std::min<size_t>(capacity, sizeof(local_state));
-    if (!FEXWasmWriteThunkResult(dst_guest_addr, local_state, n)) {
+    if (!Wasm64WriteThunkResult(dst_guest_addr, local_state, n)) {
       return -1;
     }
   }
@@ -455,24 +455,24 @@ static int fexfn_impl_libSDL2_SDL_SetHint(const char* name, const char* value) {
     return 0;
   }
   size_t len = 0;
-  if (FEXWasmReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) !=
-          FEXWasmThunkStringReadResult::Success ||
-      FEXWasmReadThunkString(val_buf, reinterpret_cast<uint64_t>(value), sizeof(val_buf), &len) !=
-          FEXWasmThunkStringReadResult::Success) {
+  if (WafexReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) !=
+          WafexThunkStringReadResult::Success ||
+      WafexReadThunkString(val_buf, reinterpret_cast<uint64_t>(value), sizeof(val_buf), &len) !=
+          WafexThunkStringReadResult::Success) {
     return 0;
   }
   return ::SDL_SetHint(name_buf, val_buf);
 }
 
-static int fexfn_impl_libSDL2_FEXWasmSDL2CopyHint(const char* name, uint64_t dst_guest_addr,
+static int fexfn_impl_libSDL2_WafexSDL2CopyHint(const char* name, uint64_t dst_guest_addr,
                                                   uint32_t capacity) {
   if (!name || !dst_guest_addr || capacity == 0) {
     return -1;
   }
   char name_buf[256] = {};
   size_t len = 0;
-  if (FEXWasmReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) !=
-      FEXWasmThunkStringReadResult::Success) {
+  if (WafexReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) !=
+      WafexThunkStringReadResult::Success) {
     return -1;
   }
   const char* val = ::SDL_GetHint(name_buf);
@@ -503,7 +503,7 @@ static int fexfn_impl_libSDL2_SDL_RenderDrawRect(SDL_Renderer* renderer, const S
   SDL_Rect local_rect{};
   const SDL_Rect* host_rect = nullptr;
   if (rect) {
-    if (!FEXWasmReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
+    if (!Wasm64ReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
                                    sizeof(local_rect))) {
       return -1;
     }
@@ -536,16 +536,16 @@ static int fexfn_impl_libSDL2_SDL_QueryTexture(SDL_Texture* texture, uint32_t* f
   if (rc != 0) {
     return rc;
   }
-  if (format && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(format), &lf, sizeof(lf))) {
+  if (format && !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(format), &lf, sizeof(lf))) {
     return -1;
   }
-  if (access && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(access), &la, sizeof(la))) {
+  if (access && !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(access), &la, sizeof(la))) {
     return -1;
   }
-  if (w && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(w), &lw, sizeof(lw))) {
+  if (w && !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(w), &lw, sizeof(lw))) {
     return -1;
   }
-  if (h && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(h), &lh, sizeof(lh))) {
+  if (h && !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(h), &lh, sizeof(lh))) {
     return -1;
   }
   return 0;
@@ -556,10 +556,10 @@ static uint32_t fexfn_impl_libSDL2_SDL_GetMouseState(int* x, int* y) {
   int ly = 0;
   const uint32_t buttons = ::SDL_GetMouseState(&lx, &ly);
   if (x) {
-    (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(x), &lx, sizeof(lx));
+    (void)Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(x), &lx, sizeof(lx));
   }
   if (y) {
-    (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(y), &ly, sizeof(ly));
+    (void)Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(y), &ly, sizeof(ly));
   }
   return buttons;
 }
@@ -596,8 +596,8 @@ static SDL_AudioDeviceID fexfn_impl_libSDL2_SDL_OpenAudioDevice(const char* devi
   const char* host_dev = nullptr;
   if (device) {
     size_t len = 0;
-    if (FEXWasmReadThunkString(dev_buf, reinterpret_cast<uint64_t>(device), sizeof(dev_buf), &len) ==
-        FEXWasmThunkStringReadResult::Success) {
+    if (WafexReadThunkString(dev_buf, reinterpret_cast<uint64_t>(device), sizeof(dev_buf), &len) ==
+        WafexThunkStringReadResult::Success) {
       host_dev = dev_buf;
     }
   }
@@ -605,7 +605,7 @@ static SDL_AudioDeviceID fexfn_impl_libSDL2_SDL_OpenAudioDevice(const char* devi
   SDL_AudioSpec local_obtained{};
   const SDL_AudioSpec* host_desired = nullptr;
   if (desired) {
-    if (!FEXWasmReadThunkArguments(&local_desired, reinterpret_cast<uint64_t>(desired),
+    if (!Wasm64ReadThunkArguments(&local_desired, reinterpret_cast<uint64_t>(desired),
                                    sizeof(local_desired))) {
       return 0;
     }
@@ -614,7 +614,7 @@ static SDL_AudioDeviceID fexfn_impl_libSDL2_SDL_OpenAudioDevice(const char* devi
   const SDL_AudioDeviceID id = ::SDL_OpenAudioDevice(
       host_dev, iscapture, host_desired, obtained ? &local_obtained : nullptr, allowed_changes);
   if (id != 0 && obtained) {
-    (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(obtained), &local_obtained,
+    (void)Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(obtained), &local_obtained,
                                   sizeof(local_obtained));
   }
   return id;
@@ -639,7 +639,7 @@ static int fexfn_impl_libSDL2_SDL_QueueAudio(SDL_AudioDeviceID dev, const void* 
     }
     ptr = heap_buf.get();
   }
-  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(data), len)) {
+  if (!Wasm64ReadThunkArguments(ptr, reinterpret_cast<uint64_t>(data), len)) {
     return -1;
   }
   return ::SDL_QueueAudio(dev, ptr, len);
@@ -661,7 +661,7 @@ static int fexfn_impl_libSDL2_SDL_RenderFillRect(SDL_Renderer* renderer, const S
   SDL_Rect local_rect{};
   const SDL_Rect* host_rect = nullptr;
   if (rect) {
-    if (!FEXWasmReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
+    if (!Wasm64ReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
                                    sizeof(local_rect))) {
       return -1;
     }
@@ -685,7 +685,7 @@ static int fexfn_impl_libSDL2_SDL_RenderFillRects(SDL_Renderer* renderer, const 
     }
     ptr = heap_rects.get();
   }
-  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(rects),
+  if (!Wasm64ReadThunkArguments(ptr, reinterpret_cast<uint64_t>(rects),
                                  static_cast<size_t>(count) * sizeof(SDL_Rect))) {
     return -1;
   }
@@ -703,7 +703,7 @@ static int fexfn_impl_libSDL2_SDL_UpdateYUVTexture(SDL_Texture* texture, const S
   const SDL_Rect* host_rect = nullptr;
   int h = fex::sdl2::GetTextureHeight(texture);
   if (rect) {
-    if (!FEXWasmReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
+    if (!Wasm64ReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
                                    sizeof(local_rect))) {
       return -1;
     }
@@ -726,9 +726,9 @@ static int fexfn_impl_libSDL2_SDL_UpdateYUVTexture(SDL_Texture* texture, const S
   auto u_buf = AllocHostBuf<uint8_t>(u_bytes);
   auto v_buf = AllocHostBuf<uint8_t>(v_bytes);
   if (!y_buf || !u_buf || !v_buf ||
-      !FEXWasmReadThunkArguments(y_buf.get(), reinterpret_cast<uint64_t>(Yplane), y_bytes) ||
-      !FEXWasmReadThunkArguments(u_buf.get(), reinterpret_cast<uint64_t>(Uplane), u_bytes) ||
-      !FEXWasmReadThunkArguments(v_buf.get(), reinterpret_cast<uint64_t>(Vplane), v_bytes)) {
+      !Wasm64ReadThunkArguments(y_buf.get(), reinterpret_cast<uint64_t>(Yplane), y_bytes) ||
+      !Wasm64ReadThunkArguments(u_buf.get(), reinterpret_cast<uint64_t>(Uplane), u_bytes) ||
+      !Wasm64ReadThunkArguments(v_buf.get(), reinterpret_cast<uint64_t>(Vplane), v_bytes)) {
     return -1;
   }
   return ::SDL_UpdateYUVTexture(texture, host_rect, y_buf.get(), Ypitch, u_buf.get(), Upitch,

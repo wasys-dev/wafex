@@ -36,14 +36,14 @@ int CopyPriorityFromGuest(std::uint64_t Address, std::int32_t* Priority) noexcep
   if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Priority)) {
     return EFAULT;
   }
-  return FEXWasmCopyFromUser(Priority, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Priority));
+  return Wasm64CopyFromUser(Priority, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Priority));
 }
 
 int CopyPriorityToGuest(std::uint64_t Address, const std::int32_t* Priority) noexcept {
   if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Priority)) {
     return EFAULT;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Priority, sizeof(*Priority));
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Priority, sizeof(*Priority));
 }
 
 template<typename T>
@@ -51,13 +51,13 @@ int CopyIntervalToGuest(std::uint64_t Address, const T& Value) noexcept {
   if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(T)) {
     return EFAULT;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), &Value, sizeof(T));
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), &Value, sizeof(T));
 }
 
 int GetHostSchedRRInterval(std::int32_t Pid, struct timespec* HostInterval, std::uint64_t* Result) noexcept {
   errno = 0;
   const long HostResult =
-    FEXWasm::HostSyscall(SYS_sched_rr_get_interval, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(HostInterval)));
+    Wafex::HostSyscall(SYS_sched_rr_get_interval, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(HostInterval)));
   if (HostResult == -1) {
     const int Error = errno;
     return Error != 0 ? Error : EIO;
@@ -86,7 +86,7 @@ static_assert(sizeof(timespec) == 16 && offsetof(timespec, tv_sec) == 0 && offse
               "host scheduler timespec must match the x86-64 ABI");
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSchedGetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t GuestParam) {
+WafexGuestSchedGetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t GuestParam) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -97,7 +97,7 @@ FEXWasmGuestSchedGetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid,
   std::int32_t HostPriority {};
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_sched_getparam, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
+    Wafex::HostSyscall(SYS_sched_getparam, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error != 0 ? Error : EIO);
@@ -108,7 +108,7 @@ FEXWasmGuestSchedGetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid,
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSchedSetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t GuestParam) {
+WafexGuestSchedSetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t GuestParam) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -122,7 +122,7 @@ FEXWasmGuestSchedSetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid,
 
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_sched_setparam, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
+    Wafex::HostSyscall(SYS_sched_setparam, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error != 0 ? Error : EIO);
@@ -131,7 +131,7 @@ FEXWasmGuestSchedSetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid,
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSchedSetscheduler(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::int32_t Policy, std::uint64_t GuestParam) {
+WafexGuestSchedSetscheduler(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::int32_t Policy, std::uint64_t GuestParam) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -145,7 +145,7 @@ FEXWasmGuestSchedSetscheduler(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
 
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_sched_setscheduler, static_cast<long>(Pid), static_cast<long>(Policy),
+    Wafex::HostSyscall(SYS_sched_setscheduler, static_cast<long>(Pid), static_cast<long>(Policy),
                          static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
   if (Result == -1) {
     const int Error = errno;
@@ -155,7 +155,7 @@ FEXWasmGuestSchedSetscheduler(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSchedRRGetInterval(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t GuestInterval) {
+WafexGuestSchedRRGetInterval(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t GuestInterval) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -174,7 +174,7 @@ FEXWasmGuestSchedRRGetInterval(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSchedRRGetInterval32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t GuestInterval) {
+WafexGuestSchedRRGetInterval32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t GuestInterval) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }

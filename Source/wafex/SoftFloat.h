@@ -43,8 +43,8 @@ enum class WasmSoftFloatConversion : uint32_t {
 };
 } // namespace FEXCore::CPU
 
-extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmSoftFloatVector FEXWasmSoftFloatBinary(
+extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmSoftFloatVector WafexSoftFloatBinary(
   FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation, FEXCore::CPU::WasmSoftFloatVector Left, FEXCore::CPU::WasmSoftFloatVector Right);
 
 extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmSoftFloatVector
-FEXWasmSoftFloatConvert(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation, FEXCore::CPU::WasmSoftFloatVector Value);
+WafexSoftFloatConvert(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation, FEXCore::CPU::WasmSoftFloatVector Value);

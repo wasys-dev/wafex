@@ -11,7 +11,7 @@
 #include "wafex/WasmThreadPool.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
 #include "wafex/BorrowedExec.h"
 #include "wafex/BorrowedExecSignals.h"
 #include "wafex/BorrowedFaultExit.h"
@@ -45,9 +45,9 @@
 
 namespace FEX::HLE {
 #if defined(ARCHITECTURE_wasm64)
-void FEXWasmFlushDeferredHostSignalMask();
-void FEXWasmNoteAppliedHostSignalMask(std::uint64_t Mask) noexcept;
-void FEXWasmInvalidateHostSignalMaskCache() noexcept;
+void WafexFlushDeferredHostSignalMask();
+void WafexNoteAppliedHostSignalMask(std::uint64_t Mask) noexcept;
+void WafexInvalidateHostSignalMaskCache() noexcept;
 #endif
 namespace {
 
@@ -74,7 +74,7 @@ std::uint64_t ErrorResult(int Error) {
 
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
 }
 
@@ -90,23 +90,23 @@ long SetSignalMask(const std::uint64_t& Mask, std::uint64_t* PreviousMask = null
 #if defined(ARCHITECTURE_wasm64)
   if (Result == 0) {
     if (PreviousMask != nullptr) {
-      FEX::HLE::FEXWasmInvalidateHostSignalMaskCache();
+      FEX::HLE::WafexInvalidateHostSignalMaskCache();
     } else {
-      FEX::HLE::FEXWasmNoteAppliedHostSignalMask(Mask);
+      FEX::HLE::WafexNoteAppliedHostSignalMask(Mask);
     }
   }
 #endif
   return Result;
 }
 
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
 struct BorrowedChildLaunch {
   ThreadStateObject* Parent;
   FEXCore::Core::CpuStateFrame* ParentFrame {};
   std::uint64_t StackPointer;
   std::uint64_t SignalMask {};
   std::uint64_t ChildSignalMask {};
-  FEXWasmBorrowedForkTLS TLS {};
+  WafexBorrowedForkTLS TLS {};
   BorrowedExec Exec {};
   BorrowedSignalActions SignalActions {};
   int FatalSignal {};
@@ -129,7 +129,7 @@ bool IsForkEnvFlagEnabled(const char* Val) noexcept {
 }
 
 bool ShouldTraceFork() noexcept {
-  static const bool TraceFork = IsForkEnvFlagEnabled(std::getenv("FEX_WASM_TRACE_FORK"));
+  static const bool TraceFork = IsForkEnvFlagEnabled(std::getenv("WAFEX_TRACE_FORK"));
   return TraceFork;
 }
 
@@ -155,9 +155,9 @@ long ExecuteBorrowedChildExec(BorrowedChildLaunch& Launch) {
 
 int RunBorrowedChild(void* Opaque) {
   auto& Launch = *static_cast<BorrowedChildLaunch*>(Opaque);
-  if (FEXWasmInstallBorrowedForkTLS(&Launch.TLS) != 0) {
+  if (WafexInstallBorrowedForkTLS(&Launch.TLS) != 0) {
     if (ShouldTraceFork()) {
-      std::fprintf(stderr, "[fex-fork] RunBorrowedChild: FEXWasmInstallBorrowedForkTLS failed\n");
+      std::fprintf(stderr, "[fex-fork] RunBorrowedChild: WafexInstallBorrowedForkTLS failed\n");
     }
     return 125;
   }
@@ -274,7 +274,7 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
   if (PrepareWasmForkStack(Stack) != 0) {
     return ErrorResult(errno);
   }
-  int Error = FEXWasmPrepareBorrowedForkTLS(&Launch.TLS);
+  int Error = WafexPrepareBorrowedForkTLS(&Launch.TLS);
   int PID = -1;
   bool SignalsBlocked = false;
   if (Error == 0) {
@@ -286,7 +286,7 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
       Error = errno;
     }
   }
-  (void)FEXWasmReleaseBorrowedForkTLS(&Launch.TLS);
+  (void)WafexReleaseBorrowedForkTLS(&Launch.TLS);
   ReleaseWasmForkStack(Stack);
   if (SignalsBlocked) {
     (void)SetSignalMask(Launch.SignalMask);
@@ -330,7 +330,7 @@ int PrepareForkWipeRanges(FEXCore::CPU::WasmGuestAddressSpace& AddressSpace, std
   }
   for (const auto& Range : Ranges) {
     const auto* Backing = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Range.BackingBase));
-    const int Error = FEXWasmValidateUserRange(Backing, Range.Length);
+    const int Error = WafexValidateUserRange(Backing, Range.Length);
     if (Error != 0) {
       return Error;
     }
@@ -353,7 +353,7 @@ int RunForkChild(void* Opaque) {
   if (!FEXCore::CPU::ResetWasmGeneratedCodeAfterFork(Frame->Thread)) {
     std::_Exit(EXIT_FAILURE);
   }
-  FEXWasmResetAIOAfterFork();
+  WafexResetAIOAfterFork();
   ReleaseWasmForkStack(PreviousStack);
   if (Launch.ChildMappings) {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
@@ -442,7 +442,7 @@ int RunForkChild(void* Opaque) {
 
 } // namespace
 
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
 bool IsWasmBorrowedForkFrame(FEXCore::Core::CpuStateFrame* Frame) noexcept {
   return BorrowedChild && Frame == BorrowedChild->Thread.Thread->CurrentFrame;
 }
@@ -708,7 +708,7 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   if (CreatePIDFD && (Flags & CLONE_PARENT_SETTID) && PIDFDAddress == Args.parent_tid) {
     return ErrorResult(EINVAL);
   }
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
   if (Is64Bit && Clone.Type == TYPE_CLONE3 && Args.exit_signal == SIGCHLD &&
       Flags == (static_cast<std::uint64_t>(CLONE_VM | CLONE_VFORK) | CLONE_CLEAR_SIGHAND) &&
       !Args.set_tid && !Args.set_tid_size) {
@@ -781,7 +781,7 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
     return ErrorResult(EOPNOTSUPP);
   }
   if (Parent->ExecutionThread || !Handler->TM.IsOnlyWasmThread(Parent)) {
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
     if (!SharesMemory && !CreatePIDFD && Frame->WasmAddressSpace != nullptr) {
       if (ShouldTraceFork()) {
         std::fprintf(stderr, "[fex-fork] TryWasmGuestFork: type=%d flags=0x%llx -> borrowed(private-copy)\n",
@@ -819,7 +819,7 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
     return FailSetup(errno);
   }
   if (CreatePIDFD) {
-    const int WriteError = FEXWasmPrepareGuestRangeForIO(Frame, PIDFDAddress, sizeof(std::int32_t),
+    const int WriteError = WafexPrepareGuestRangeForIO(Frame, PIDFDAddress, sizeof(std::int32_t),
                                                         FEXCore::CPU::WasmGuestAddressSpace::Write);
     if (WriteError != 0) {
       (void)SetSignalMask(Launch.SignalMask);
@@ -827,7 +827,7 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
     }
   }
 
-  FEXWasmDrainThreadPoolForFork();
+  WafexDrainThreadPoolForFork();
 
   Handler->LockBeforeFork(Frame->Thread);
   if (!SharesMemory && Frame->WasmAddressSpace) {

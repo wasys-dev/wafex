@@ -55,7 +55,7 @@ std::uint64_t FanotifyMark(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
     // mask, the fanotify fd, and some capabilities before it looks up path.
     // A bad host pointer lets that syscall retain the kernel's error order.
     PathForSyscall = reinterpret_cast<const char*>(UINTPTR_MAX);
-    const int PathError = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, GuestPathBuffer, sizeof(GuestPathBuffer));
+    const int PathError = FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, GuestPathBuffer, sizeof(GuestPathBuffer));
     if (PathError == 0) {
       PathForSyscall = GuestPathBuffer;
       HaveCopiedPath = true;
@@ -78,7 +78,7 @@ std::uint64_t FanotifyMark(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
     }
 
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_fanotify_mark, static_cast<long>(FD), static_cast<long>(Flags),
+    const long Result = Wafex::HostSyscall(SYS_fanotify_mark, static_cast<long>(FD), static_cast<long>(Flags),
                                             static_cast<long>(Mask), static_cast<long>(DirFD), SyscallWord(PathForSyscall));
     return SyscallResult(Result);
   } catch (const std::bad_alloc&) {
@@ -88,7 +88,7 @@ std::uint64_t FanotifyMark(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFanotifyMark64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Flags,
+WafexGuestFanotifyMark64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Flags,
                            std::uint64_t Mask, std::int32_t DirFD, std::uint64_t GuestPath) {
   return FanotifyMark(Frame, FD, Flags, Mask, DirFD, GuestPath);
 }

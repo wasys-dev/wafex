@@ -24,7 +24,7 @@ static_assert(offsetof(WasmTailCacheEntry, Slot) == 8 && offsetof(WasmTailCacheE
 
 inline std::atomic<uint64_t> GlobalWasmTailCacheEpoch {1};
 
-inline void FEXWasmBumpTailCacheEpoch() noexcept {
+inline void WafexBumpTailCacheEpoch() noexcept {
   uint64_t Cur = GlobalWasmTailCacheEpoch.load(std::memory_order_relaxed);
   for (;;) {
     uint64_t Next = Cur + 1;

@@ -331,7 +331,7 @@ def build_wine_x11_run_script(
     if app_trace_spin:
         x11_script = x11_script.replace(
             'export WINEDEBUG="${WINEDEBUG:--all}"\n',
-            'export WINEDEBUG="${WINEDEBUG:--all}"\ncase "${1:-}" in *explorer.exe*) export FEX_WASM_TRACE_SPIN=0 ;; *) export FEX_WASM_TRACE_SPIN=1 ;; esac\n',
+            'export WINEDEBUG="${WINEDEBUG:--all}"\ncase "${1:-}" in *explorer.exe*) export WAFEX_TRACE_SPIN=0 ;; *) export WAFEX_TRACE_SPIN=1 ;; esac\n',
             1,
         )
     if use_wasm64_wineserver:
@@ -1535,7 +1535,7 @@ def main() -> None:
     parser.add_argument(
         "--app-trace-spin",
         action="store_true",
-        help="Inject export FEX_WASM_TRACE_SPIN=\"${FEX_WASM_TRACE_SPIN:-1}\" into /usr/local/bin/wine-x11-run.",
+        help="Inject export WAFEX_TRACE_SPIN=\"${WAFEX_TRACE_SPIN:-1}\" into /usr/local/bin/wine-x11-run.",
     )
     parser.add_argument(
         "--explorer-x11-trace",

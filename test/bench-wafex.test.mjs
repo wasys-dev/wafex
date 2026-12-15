@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 
 import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "../runtime/private-gpu/SoftwareRasterizer.js";
 
-const BENCH_SCRIPT = fileURLToPath(new URL("../scripts/bench-fex-wasm.mjs", import.meta.url));
+const BENCH_SCRIPT = fileURLToPath(new URL("../scripts/bench-wafex.mjs", import.meta.url));
 
-test("bench-fex-wasm.mjs supports --samples N median sampling, display_buffer_reuse, and --compare", () => {
+test("bench-wafex.mjs supports --samples N median sampling, display_buffer_reuse, and --compare", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-bench-test-"));
   const beforePath = path.join(tmpDir, "before.json");
   const afterPath = path.join(tmpDir, "after.json");
@@ -119,7 +119,7 @@ test("SoftwareRasterizer clearRgbaBuffer and drawTrianglesToRgbaBuffer handle al
   assert.ok(fb[centerOff] > 0 || fb[centerOff + 1] > 0 || fb[centerOff + 2] > 0);
 });
 
-test("bench-fex-wasm.mjs rejects missing flag values, non-numeric --samples, and unknown arguments", () => {
+test("bench-wafex.mjs rejects missing flag values, non-numeric --samples, and unknown arguments", () => {
   const cases = [
     [["--suite"], /Missing value for --suite/],
     [["--output"], /Missing value for --output/],
@@ -140,7 +140,7 @@ test("bench-fex-wasm.mjs rejects missing flag values, non-numeric --samples, and
   }
 });
 
-test("bench-fex-wasm.mjs --compare handles non-numeric/null values, missing benchmarks object, and directory --output", () => {
+test("bench-wafex.mjs --compare handles non-numeric/null values, missing benchmarks object, and directory --output", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-bench-cmp-"));
   try {
     const basePath = path.join(tmpDir, "base.json");

@@ -342,9 +342,9 @@ test("dxvk-guest-runner.c registers d3d11-minigame profile and MINIGAME_FAIL mar
   assert.ok(src.includes('"MINIGAME_FAIL"'));
 });
 
-test("dxvk-guest-runner.c preserves FEX_WASM_TRACE_SPIN when not debug_mode and logs WOW64-CHILD tids", () => {
+test("dxvk-guest-runner.c preserves WAFEX_TRACE_SPIN when not debug_mode and logs WOW64-CHILD tids", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
-  assert.match(src, /setenv\("FEX_WASM_TRACE_SPIN",\s*"0",\s*0\)/);
+  assert.match(src, /setenv\("WAFEX_TRACE_SPIN",\s*"0",\s*0\)/);
   assert.match(src, /dump_wow64_child_tids\(elapsed, app_pid\)/);
   assert.match(src, /\[WOW64-CHILD t=%ds\] pid=%d tid=%d st=%c comm=%s stime=%llu d_stime=%llu/);
 });
@@ -520,13 +520,13 @@ test("dxvk-guest-runner.c logs DXVK_MEMINFO on clean wow64-probe / d3d11-minigam
   assert.match(src, /if \(g_done_marker && strstr\(line, g_done_marker\)\) g_saw_present_frames_ok = 1;/);
 });
 
-test("dxvk-guest-runner.c enables FEX_WASM_TRACE_SPIN and trace_split_proc when /etc/fex-trace-spin exists without enabling WINEDEBUG", () => {
+test("dxvk-guest-runner.c enables WAFEX_TRACE_SPIN and trace_split_proc when /etc/fex-trace-spin exists without enabling WINEDEBUG", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(
     src,
-    /const int trace_spin_mode =\s*\(debug_mode \|\| env_flag_enabled\("FEX_WASM_TRACE_SPIN"\) \|\| access\("\/etc\/fex-trace-spin", F_OK\) == 0\);/,
+    /const int trace_spin_mode =\s*\(debug_mode \|\| env_flag_enabled\("WAFEX_TRACE_SPIN"\) \|\| access\("\/etc\/fex-trace-spin", F_OK\) == 0\);/,
   );
-  const traceSpinSets = src.match(/if \(trace_spin_mode\) \{\s*setenv\("FEX_WASM_TRACE_SPIN", "1", 1\);/g) || [];
+  const traceSpinSets = src.match(/if \(trace_spin_mode\) \{\s*setenv\("WAFEX_TRACE_SPIN", "1", 1\);/g) || [];
   assert.equal(traceSpinSets.length, 3);
   assert.match(src, /const int trace_split_proc = \(step == 1 \|\| trace_spin_mode\);/);
   assert.match(src, /setenv\("WINEDEBUG", debug_mode \? "err\+all,warn\+vulkan" : "-all", 1\);/);

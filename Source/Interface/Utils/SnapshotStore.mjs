@@ -2,7 +2,7 @@
 // Adapted in part from MIT pithings/unkernel (js/core/snapshot.ts,
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>); see THIRD_PARTY_NOTICES.md.
 
-const DEFAULT_DB_NAME = "fex-wasm-snapshots";
+const DEFAULT_DB_NAME = "wafex-snapshots";
 const DEFAULT_STORE_NAME = "snapshots";
 const EMPTY_U8 = new Uint8Array(0);
 const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer === "function";
@@ -112,7 +112,7 @@ export function isSnapshotCompatible(record, expected) {
 }
 
 /**
- * Create a persistent snapshot store backed by IndexedDB (`fex-wasm-snapshots` /
+ * Create a persistent snapshot store backed by IndexedDB (`wafex-snapshots` /
  * `snapshots`) with automatic in-memory fallback when IndexedDB is unavailable.
  */
 export function createSnapshotStore({

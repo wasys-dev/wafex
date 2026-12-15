@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 #ifndef SYS_cachestat
-#error "The FEXWasm runtime ABI must provide SYS_cachestat"
+#error "The Wafex runtime ABI must provide SYS_cachestat"
 #endif
 
 namespace {
@@ -39,11 +39,11 @@ std::uint64_t ErrorResult(int Error) noexcept {
 }
 
 int CopyCachestatRangeFromGuest(std::uint64_t Address, X64CachestatRange* Range) noexcept {
-  return FEXWasmCopyFromUser(Range, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Range));
+  return Wasm64CopyFromUser(Range, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Range));
 }
 
 int CopyCachestatToGuest(std::uint64_t Address, const X64Cachestat* Statistics) noexcept {
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Statistics, sizeof(*Statistics));
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Statistics, sizeof(*Statistics));
 }
 
 bool GuestRecordRangeIsValid(std::uint64_t Address, std::size_t Size, std::uint32_t GuestWordBits) noexcept {
@@ -96,7 +96,7 @@ std::uint64_t RunGuestCachestat(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   // does not expose enough residency detail to reconstruct x86 4-KiB counts
   // for arbitrary partial-page ranges, so do not scale or synthesize counts.
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(static_cast<long>(SYS_cachestat), static_cast<unsigned long>(static_cast<std::uint32_t>(FD)),
+  const long Result = Wafex::HostSyscall(static_cast<long>(SYS_cachestat), static_cast<unsigned long>(static_cast<std::uint32_t>(FD)),
                                           static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Range)),
                                           static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Statistics)),
                                           static_cast<unsigned long>(Flags));
@@ -121,12 +121,12 @@ static_assert(sizeof(X64Cachestat) == 40 && offsetof(X64Cachestat, CachedPages) 
               offsetof(X64Cachestat, WritebackPages) == 16 && offsetof(X64Cachestat, EvictedPages) == 24 &&
               offsetof(X64Cachestat, RecentlyEvictedPages) == 32);
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestCachestat64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestCachestat64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestRange, std::uint64_t GuestCachestat, std::uint32_t Flags) {
   return RunGuestCachestat(Frame, FD, GuestRange, GuestCachestat, Flags, 64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestCachestat32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestCachestat32(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t GuestRange, std::uint32_t GuestCachestat, std::uint32_t Flags) {
   return RunGuestCachestat(Frame, FD, GuestRange, GuestCachestat, Flags, 32);
 }

@@ -71,7 +71,7 @@ namespace {
     if (Size == 0) {
       return 0;
     }
-    if (FEXWasmCopyFromUser(Destination, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Size) != 0) {
+    if (Wasm64CopyFromUser(Destination, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Size) != 0) {
       return EFAULT;
     }
     return 0;
@@ -84,7 +84,7 @@ namespace {
     if (Size == 0) {
       return 0;
     }
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), Source, Size) != 0) {
+    if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), Source, Size) != 0) {
       return EFAULT;
     }
     return 0;
@@ -117,7 +117,7 @@ namespace {
   }
 
   int CopyXattrName(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestName, char* HostName) noexcept {
-    const int Error = FEXWasmCopyGuestPath(Frame, GuestName, HostName, XattrNameCapacity);
+    const int Error = WafexCopyGuestPath(Frame, GuestName, HostName, XattrNameCapacity);
     if (Error == ENAMETOOLONG) {
       return ERANGE;
     }
@@ -144,7 +144,7 @@ namespace {
     if (!OutValue) {
       return ErrorResult(ENOMEM);
     }
-    if (FEXWasmCopyFromUser(OutValue, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestValue)), Size) != 0) {
+    if (Wasm64CopyFromUser(OutValue, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestValue)), Size) != 0) {
       return ErrorResult(EFAULT);
     }
     return 0;
@@ -207,14 +207,14 @@ namespace {
 
   uint64_t RawListxattrAt(int32_t DFD, unsigned long Path, uint32_t AtFlags, unsigned long List, uint64_t Size) noexcept {
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_listxattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), List,
+    const long Result = Wafex::HostSyscall(SYS_listxattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), List,
                                             static_cast<unsigned long>(Size));
     return RawResult(Result);
   }
 
   uint64_t RawRemovexattrAt(int32_t DFD, unsigned long Path, uint32_t AtFlags, unsigned long Name) noexcept {
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_removexattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), Name);
+    const long Result = Wafex::HostSyscall(SYS_removexattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), Name);
     return RawResult(Result);
   }
 
@@ -224,7 +224,7 @@ namespace {
 
 } // namespace
 
-uint64_t FEXWasmSetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int32_t DFD, uint64_t GuestPath, uint32_t AtFlags,
+uint64_t WafexSetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int32_t DFD, uint64_t GuestPath, uint32_t AtFlags,
                            uint64_t GuestName, uint64_t GuestArgs, uint64_t UserSize) {
   if (Frame == nullptr || Manager == nullptr) {
     return ErrorResult(EFAULT);
@@ -266,7 +266,7 @@ uint64_t FEXWasmSetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
   HostArgs.value = Args.size == 0 ? 0 : static_cast<uint64_t>(reinterpret_cast<uintptr_t>(Value));
   char HostPath[PATH_MAX];
   if (GuestPath != 0) {
-    const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+    const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return RawSetxattrAt(DFD, RawPathCopyFailurePointer(PathError, HostPath), AtFlags, HostPointer(HostName), &HostArgs);
     }
@@ -276,7 +276,7 @@ uint64_t FEXWasmSetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
   return HostResult(Manager->SetxattrAt(DFD, GuestPath == 0 ? nullptr : HostPath, AtFlags, HostName, &HostArgs, sizeof(HostArgs)));
 }
 
-uint64_t FEXWasmGetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int32_t DFD, uint64_t GuestPath, uint32_t AtFlags,
+uint64_t WafexGetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int32_t DFD, uint64_t GuestPath, uint32_t AtFlags,
                            uint64_t GuestName, uint64_t GuestArgs, uint64_t UserSize) {
   if (Frame == nullptr || Manager == nullptr) {
     return ErrorResult(EFAULT);
@@ -320,7 +320,7 @@ uint64_t FEXWasmGetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
   HostArgs.value = Amount == 0 ? 0 : static_cast<uint64_t>(reinterpret_cast<uintptr_t>(Value));
   char HostPath[PATH_MAX];
   if (GuestPath != 0) {
-    const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+    const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return RawGetxattrAt(DFD, RawPathCopyFailurePointer(PathError, HostPath), AtFlags, HostPointer(HostName), &HostArgs);
     }
@@ -338,7 +338,7 @@ uint64_t FEXWasmGetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
   return CopyXattrResult(Args.value, Result, Amount, Value);
 }
 
-uint64_t FEXWasmListxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int32_t DFD, uint64_t GuestPath, uint32_t AtFlags,
+uint64_t WafexListxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int32_t DFD, uint64_t GuestPath, uint32_t AtFlags,
                             uint64_t GuestList, uint64_t Size) {
   if (Frame == nullptr || Manager == nullptr) {
     return ErrorResult(EFAULT);
@@ -363,7 +363,7 @@ uint64_t FEXWasmListxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Ma
 
   char HostPath[PATH_MAX];
   if (GuestPath != 0) {
-    const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+    const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return RawListxattrAt(DFD, RawPathCopyFailurePointer(PathError, HostPath), AtFlags, Amount == 0 ? 0UL : HostPointer(List), Amount);
     }
@@ -381,7 +381,7 @@ uint64_t FEXWasmListxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Ma
   return CopyXattrResult(GuestList, Result, Amount, List);
 }
 
-uint64_t FEXWasmRemovexattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int32_t DFD, uint64_t GuestPath, uint32_t AtFlags,
+uint64_t WafexRemovexattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int32_t DFD, uint64_t GuestPath, uint32_t AtFlags,
                               uint64_t GuestName) {
   if (Frame == nullptr || Manager == nullptr) {
     return ErrorResult(EFAULT);
@@ -400,7 +400,7 @@ uint64_t FEXWasmRemovexattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* 
 
   char HostPath[PATH_MAX];
   if (GuestPath != 0) {
-    const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+    const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return RawRemovexattrAt(DFD, RawPathCopyFailurePointer(PathError, HostPath), AtFlags, HostPointer(HostName));
     }

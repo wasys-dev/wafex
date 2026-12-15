@@ -18,7 +18,7 @@ _start:
 
 .section .rodata
 guest_token:
-  .ascii "FEX_WASM_STATIC_PIE_WRITE_OK\n"
+  .ascii "WAFEX_STATIC_PIE_WRITE_OK\n"
 .equ guest_token_length, .-guest_token
 
 .section .note.GNU-stack,"",@progbits

@@ -76,18 +76,18 @@ struct GuestFilePositionedWrite {
 
 // Set ClampPrivateRangesToEOF for positioned writes; zero mutations may need
 // to cover a filesystem-defined EOF-page tail beyond the current file size.
-int FEXWasmPrepareFileByteMutationPlan(std::span<const FEXCore::CPU::WasmGuestAddressSpace::Mapping> CurrentMappings,
+int WafexPrepareFileByteMutationPlan(std::span<const FEXCore::CPU::WasmGuestAddressSpace::Mapping> CurrentMappings,
                                        const struct stat& FileStatus, std::uint64_t FileOffset, std::uint64_t Length,
                                        bool ClampPrivateRangesToEOF, GuestFileByteMutationPlan& Plan) noexcept;
 
 // Call with WasmGuestMemoryGuard held. ActualLength is the successful host
 // result prefix and is clamped to the request and copy source span.
-void FEXWasmApplyFileByteMutation(FEXCore::CPU::WasmGuestAddressSpace* AddressSpace,
+void WafexApplyFileByteMutation(FEXCore::CPU::WasmGuestAddressSpace* AddressSpace,
                                   std::span<const std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> SharedChunks,
                                   const GuestFileByteMutationPlan& Plan, const GuestFileByteMutation& Mutation,
                                   std::uint64_t ActualLength) noexcept;
 
-std::uint64_t FEXWasmMutateStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+std::uint64_t WafexMutateStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
                                       std::uint64_t RequestedSize, GuestFileSizePolicy SizePolicy, std::uint64_t ZeroBegin,
                                       std::uint64_t ZeroEnd, GuestFileMutationOperation Operation, void* Opaque,
                                       GuestFileMutationRangeResolver ResolveCacheRange = nullptr);
@@ -95,7 +95,7 @@ std::uint64_t FEXWasmMutateStableFile(FEXCore::Core::CpuStateFrame* Frame, Sysca
 // Refreshes mapped bytes after ext4 FALLOC_FL_COLLAPSE_RANGE/INSERT_RANGE.
 // Managed INSERT_RANGE uses the broker write transaction. Managed
 // COLLAPSE_RANGE requires all current lease spans to survive the shrink.
-std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+std::uint64_t WafexShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
                                           std::uint64_t Offset, std::uint64_t Length, bool Collapse,
                                           bool BorrowedManagedFD, GuestFileMutationOperation Operation, void* Opaque);
 
@@ -104,7 +104,7 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
 // through the call. Append and unknown-offset operations preserve host
 // semantics and do not update mapped file caches whose actual write offset
 // cannot be determined.
-std::uint64_t FEXWasmPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+std::uint64_t WafexPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
                                                const GuestFilePositionedWrite& Write,
                                                GuestFilePositionedWriteOperation Operation, void* Opaque);
 
@@ -112,7 +112,7 @@ std::uint64_t FEXWasmPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Fra
 // managed mappings of the same regular file. The operation's actual host
 // semantics (including O_APPEND) are preserved; ranges that require restoring
 // an unmapped EOF-backed region are left to the original operation path.
-std::uint64_t FEXWasmUnpositionedWriteStableFile(
+std::uint64_t WafexUnpositionedWriteStableFile(
     FEXCore::Core::CpuStateFrame *Frame, SyscallHandler *Handler, int StableFD,
     std::uint64_t Length, GuestFilePositionedWriteOperation Operation,
     void *Opaque);
@@ -120,26 +120,26 @@ std::uint64_t FEXWasmUnpositionedWriteStableFile(
 // sendfile to a regular file refreshes initialized destination aliases under
 // the same EOF/backing constraints as an unpositioned write. Pipe and socket
 // transfers retain source writeback and run outside the VMA lock.
-long FEXWasmSendfileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
+long WafexSendfileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
                            std::int32_t InFD, std::int64_t* InputOffset, std::uint64_t Count) noexcept;
 
 // Performs one copy_file_range while flushing dirty shared source bytes and
 // synchronizing destination mappings. A null OutputOffset preserves the host
 // open-file-description position and refreshes eligible initialized mappings
 // with the same EOF/backing constraints as an unpositioned write.
-long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
+long WafexCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
                                 std::int64_t* InputOffset, std::int32_t OutFD, std::int64_t* OutputOffset,
                                 std::uint64_t Length, std::uint32_t Flags) noexcept;
 
 // Recognizes a readable pipe and writable regular file. Owns the one host
 // splice with no VMA or guest-memory lock held and refreshes initialized
 // mappings. A disengaged result leaves the syscall to the caller.
-std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int InFD,
+std::optional<long> WafexSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int InFD,
                                                 int OutFD, std::int64_t* OutputOffset, std::uint64_t Length,
                                                 std::uint32_t Flags) noexcept;
 
-uint64_t FEXWasmTruncate(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, int64_t Length);
-uint64_t FEXWasmFtruncate(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int32_t FD, int64_t Length);
-uint64_t FEXWasmChown(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, uid_t Owner, gid_t Group);
-uint64_t FEXWasmLchown(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, uid_t Owner, gid_t Group);
+uint64_t WafexTruncate(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, int64_t Length);
+uint64_t WafexFtruncate(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int32_t FD, int64_t Length);
+uint64_t WafexChown(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, uid_t Owner, gid_t Group);
+uint64_t WafexLchown(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, uid_t Owner, gid_t Group);
 } // namespace FEX::HLE

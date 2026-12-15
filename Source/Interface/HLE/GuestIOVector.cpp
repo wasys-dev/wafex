@@ -37,7 +37,7 @@
 #include <unistd.h>
 
 namespace FEX::HLE {
-std::uint64_t FEXWasmUnpositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+std::uint64_t WafexUnpositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
                                                 std::uint64_t Length, GuestFilePositionedWriteOperation Operation,
                                                 void* Opaque);
 } // namespace FEX::HLE
@@ -376,7 +376,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
           return HostVectorIO(StableDescriptor, Context->Vectors, Context->Count, false, Context->IsPositioned,
                               Context->Offset, Context->IsV2, Context->Flags);
         };
-        return FEX::HLE::FEXWasmUnpositionedWriteStableFile(Frame, Handler, StableFD.Get(), SelectedTotal, InvokeWrite,
+        return FEX::HLE::WafexUnpositionedWriteStableFile(Frame, Handler, StableFD.Get(), SelectedTotal, InvokeWrite,
                                                             &Context);
       }
 
@@ -519,7 +519,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
     std::span<const std::byte> {Payload, static_cast<std::size_t>(SelectedTotal)}, true,
     IsV2 && (Flags & RWFAppendFlag) != 0, IsV2 && (Flags & RWFNoAppendFlag) != 0,
   };
-  return FEX::HLE::FEXWasmPositionedWriteStableFile(Frame, Handler, StableDescriptor, Write, Invoke, &Context);
+  return FEX::HLE::WafexPositionedWriteStableFile(Frame, Handler, StableDescriptor, Write, Invoke, &Context);
 }
 
 bool DecodeGuestIovec(const std::byte* Descriptor, uint32_t GuestWordBits, uint64_t& Base, uint64_t& Length) noexcept {
@@ -599,7 +599,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   }
   if (!IsNumericallyValidGuestRange(DescriptorAddress, DescriptorBytes, GuestWordBits) || DescriptorAddress == 0 ||
       DescriptorAddress > UINTPTR_MAX || DescriptorBytes > UINTPTR_MAX - DescriptorAddress ||
-      FEXWasmCopyFromUser(RawDescriptors, reinterpret_cast<const void*>(static_cast<uintptr_t>(DescriptorAddress)),
+      Wasm64CopyFromUser(RawDescriptors, reinterpret_cast<const void*>(static_cast<uintptr_t>(DescriptorAddress)),
                           DescriptorBytes) != 0) {
     return ErrorResult(EFAULT);
   }
@@ -686,7 +686,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
     for (uint32_t Index = 0; Index < VectorCount; ++Index) {
       const auto& Entry = Entries[Index];
       if (Entry.SelectedLength != 0) {
-        if (FEXWasmCopyFromUser(PayloadBase + PayloadOffset,
+        if (Wasm64CopyFromUser(PayloadBase + PayloadOffset,
                                 reinterpret_cast<const void*>(static_cast<uintptr_t>(Entry.Base)),
                                 Entry.SelectedLength) != 0) {
           return ErrorResult(EFAULT);
@@ -705,13 +705,13 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   bool BorrowedStableFD = false;
   FEX::HLE::GuestReadFileClassification Classification {};
   if (SelectedTotal != 0 && (!IsPositioned || (IsV2 && Offset == -1 && Flags == 0))) {
-    const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareRegularFileReadSync(
+    const std::uint64_t SyncResult = FEX::HLE::WafexPrepareRegularFileReadSync(
       Frame, FEX::HLE::_SyscallHandler, HostDescriptor, SelectedTotal, StableFD, BorrowedStableFD, &Classification);
     if (SyncResult != 0) {
       return SyncResult;
     }
   } else if (SelectedTotal != 0 && IsPositioned && Offset >= 0 && (!IsV2 || Flags == 0)) {
-    const std::uint64_t SyncResult = FEX::HLE::FEXWasmPreparePreadInputSync(
+    const std::uint64_t SyncResult = FEX::HLE::WafexPreparePreadInputSync(
       Frame, FEX::HLE::_SyscallHandler, HostDescriptor, Offset, SelectedTotal, StableFD, BorrowedStableFD);
     if (SyncResult != 0) {
       return SyncResult;
@@ -720,7 +720,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   ScopedHostFD StableSource {BorrowedStableFD ? -1 : StableFD};
 
   const int ReadFD = StableFD >= 0 ? StableFD : HostDescriptor;
-  if (BorrowedStableFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(ReadFD)) {
+  if (BorrowedStableFD && FEX::HLE::WafexBorrowedReadFDIsStale(ReadFD)) {
     return ErrorResult(ESTALE);
   }
   DirectIOLayout DirectLayout;
@@ -754,7 +754,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
           BytesRemaining < Entry.SelectedLength ? BytesRemaining : Entry.SelectedLength);
       if (CopyLength != 0) {
         if (Entry.Base == 0 || Entry.Base > UINTPTR_MAX || CopyLength > UINTPTR_MAX - Entry.Base ||
-            FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Entry.Base)), PayloadBase + PayloadOffset,
+            Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Entry.Base)), PayloadBase + PayloadOffset,
                               CopyLength) != 0) {
           return ErrorResult(EFAULT);
         }
@@ -768,44 +768,44 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestReadv(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestReadv(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD,
                                                               uint64_t GuestIov, uint32_t Count,
                                                               uint32_t GuestWordBits) {
   return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, true, false, 0, false, 0);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWritev(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestWritev(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD,
                                                                uint64_t GuestIov, uint32_t Count,
                                                                uint32_t GuestWordBits) {
   return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, false, false, 0, false, 0);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
-FEXWasmGuestPreadv(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
+WafexGuestPreadv(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
                    int64_t Offset, uint32_t GuestWordBits) {
   return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, true, true, Offset, false, 0);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
-FEXWasmGuestPwritev(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
+WafexGuestPwritev(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
                     int64_t Offset, uint32_t GuestWordBits) {
   return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, false, true, Offset, false, 0);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
-FEXWasmGuestPreadv2(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
+WafexGuestPreadv2(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
                     int64_t Offset, uint32_t Flags, uint32_t GuestWordBits) {
   return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, true, true, Offset, true, Flags);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
-FEXWasmGuestPwritev2(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
+WafexGuestPwritev2(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
                      int64_t Offset, uint32_t Flags, uint32_t GuestWordBits) {
   return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, false, true, Offset, true, Flags);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY int
-FEXWasmGuestVectorOffsetFromRaw(uint64_t PosLow, uint64_t PosHigh, uint32_t GuestWordBits, int64_t* Offset) {
+WafexGuestVectorOffsetFromRaw(uint64_t PosLow, uint64_t PosHigh, uint32_t GuestWordBits, int64_t* Offset) {
   if (Offset == nullptr) {
     return -EINVAL;
   }

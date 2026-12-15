@@ -106,7 +106,7 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
   switch (static_cast<IPCOp>(call)) {
   case OP_SEMOP: {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestSemop64(Frame, static_cast<int32_t>(first), static_cast<uint64_t>(ptr), second);
+    return WafexGuestSemop64(Frame, static_cast<int32_t>(first), static_cast<uint64_t>(ptr), second);
 #else
     Result = ::syscall(SYSCALL_DEF(semop), first, reinterpret_cast<struct sembuf*>(ptr), second);
 #endif
@@ -118,7 +118,7 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
   }
   case OP_SEMCTL: {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestSemctlLegacy32(Frame, std::bit_cast<int32_t>(first), std::bit_cast<int32_t>(second),
+    return WafexGuestSemctlLegacy32(Frame, std::bit_cast<int32_t>(first), std::bit_cast<int32_t>(second),
                                       std::bit_cast<int32_t>(third), ptr);
 #else
     uint32_t semid = first;
@@ -198,7 +198,7 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
   }
   case OP_SEMTIMEDOP: {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestSemtimedop32(Frame, static_cast<int32_t>(first), static_cast<uint64_t>(ptr), second, static_cast<uint64_t>(fifth));
+    return WafexGuestSemtimedop32(Frame, static_cast<int32_t>(first), static_cast<uint64_t>(ptr), second, static_cast<uint64_t>(fifth));
 #else
     timespec32* timeout = reinterpret_cast<timespec32*>(fifth);
     struct timespec tp64 {};
@@ -215,7 +215,7 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
   }
   case OP_MSGSND: {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestMsgsnd32(Frame, std::bit_cast<int32_t>(first), ptr, second, std::bit_cast<int32_t>(third));
+    return WafexGuestMsgsnd32(Frame, std::bit_cast<int32_t>(first), ptr, second, std::bit_cast<int32_t>(third));
 #else
     // Requires a temporary buffer
     fextl::vector<uint8_t> Tmp(second + sizeof(size_t));
@@ -232,7 +232,7 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
   }
   case OP_MSGRCV: {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestIPCMsgRcv32(Frame, std::bit_cast<int32_t>(first), second, std::bit_cast<int32_t>(third), ptr,
+    return WafexGuestIPCMsgRcv32(Frame, std::bit_cast<int32_t>(first), second, std::bit_cast<int32_t>(third), ptr,
                                    std::bit_cast<int32_t>(fifth), Version);
 #else
     fextl::vector<uint8_t> Tmp(second + sizeof(size_t));
@@ -272,7 +272,7 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
   }
   case OP_MSGCTL: {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestMsgctl32(Frame, std::bit_cast<int32_t>(first), std::bit_cast<int32_t>(second), ptr);
+    return WafexGuestMsgctl32(Frame, std::bit_cast<int32_t>(first), std::bit_cast<int32_t>(second), ptr);
 #else
     uint32_t msqid = first;
     int32_t cmd = second & 0xFF;
@@ -333,7 +333,7 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
     if (!FEX::HLE::HasSyscallError(Result)) {
 #if defined(ARCHITECTURE_wasm64)
       const uint32_t GuestAddress = static_cast<uint32_t>(Result);
-      if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(third)), &GuestAddress,
+      if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(third)), &GuestAddress,
                             sizeof(GuestAddress)) != 0) {
         // The kernel keeps a successful attachment when this legacy result
         // pointer faults; return EFAULT without detaching its mapping.
@@ -355,7 +355,7 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
   }
   case OP_SHMCTL: {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestShmctl32(Frame, std::bit_cast<int32_t>(first), std::bit_cast<int32_t>(second), ptr);
+    return WafexGuestShmctl32(Frame, std::bit_cast<int32_t>(first), std::bit_cast<int32_t>(second), ptr);
 #else
     int32_t shmid = first;
     int32_t shmcmd = second;
@@ -438,7 +438,7 @@ void RegisterSemaphore(FEX::HLE::SyscallHandler* Handler) {
 
 #if defined(ARCHITECTURE_wasm64)
   REGISTER_SYSCALL_IMPL_X32(semctl, [](FEXCore::Core::CpuStateFrame* Frame, int32_t semid, int32_t semnum, int32_t cmd, uint32_t arg) -> uint64_t {
-    return FEXWasmGuestSemctlDirect32(Frame, semid, semnum, cmd, arg);
+    return WafexGuestSemctlDirect32(Frame, semid, semnum, cmd, arg);
   });
 #else
   REGISTER_SYSCALL_IMPL_X32(semctl, [](FEXCore::Core::CpuStateFrame* Frame, int semid, int semnum, int cmd, semun_32* semun) -> uint64_t {

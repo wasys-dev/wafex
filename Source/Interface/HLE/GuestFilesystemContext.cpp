@@ -54,7 +54,7 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 enum class GuestStringResult {
@@ -105,7 +105,7 @@ std::uint64_t FinishSyscall(long Result) noexcept {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestOpenTree64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirectoryFD, std::uint64_t GuestPath, std::uint32_t Flags) {
+WafexGuestOpenTree64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirectoryFD, std::uint64_t GuestPath, std::uint32_t Flags) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -118,12 +118,12 @@ FEXWasmGuestOpenTree64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Directo
 
   errno = 0;
   return FinishSyscall(
-    FEXWasm::HostSyscall(static_cast<long>(SYS_open_tree), static_cast<long>(DirectoryFD), HostAddress(HostPath),
+    Wafex::HostSyscall(static_cast<long>(SYS_open_tree), static_cast<long>(DirectoryFD), HostAddress(HostPath),
                          static_cast<unsigned long>(Flags)));
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFsopen64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFilesystemName, std::uint32_t Flags) {
+WafexGuestFsopen64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFilesystemName, std::uint32_t Flags) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -162,11 +162,11 @@ FEXWasmGuestFsopen64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFil
   }
 
   errno = 0;
-  return FinishSyscall(FEXWasm::HostSyscall(static_cast<long>(SYS_fsopen), HostAddress(HostName), static_cast<unsigned long>(Flags)));
+  return FinishSyscall(Wafex::HostSyscall(static_cast<long>(SYS_fsopen), HostAddress(HostName), static_cast<unsigned long>(Flags)));
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFspick64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirectoryFD, std::uint64_t GuestPath, std::uint32_t Flags) {
+WafexGuestFspick64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirectoryFD, std::uint64_t GuestPath, std::uint32_t Flags) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -179,6 +179,6 @@ FEXWasmGuestFspick64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Directory
 
   errno = 0;
   return FinishSyscall(
-    FEXWasm::HostSyscall(static_cast<long>(SYS_fspick), static_cast<long>(DirectoryFD), HostAddress(HostPath),
+    Wafex::HostSyscall(static_cast<long>(SYS_fspick), static_cast<long>(DirectoryFD), HostAddress(HostPath),
                          static_cast<unsigned long>(Flags)));
 }

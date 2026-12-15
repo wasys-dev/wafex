@@ -22,14 +22,14 @@
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 #endif
 
 namespace {
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
 }
 
@@ -76,7 +76,7 @@ bool CopyFromGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, void* HostBuffer, ui
   if (GuestAddress == 0 || GuestAddress > UINTPTR_MAX || Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, uint64_t GuestAddress, const void* HostBuffer, std::size_t Size) noexcept {
@@ -86,7 +86,7 @@ bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, uint64_t GuestAddress,
   if (GuestAddress == 0 || GuestAddress > UINTPTR_MAX || Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
 }
 
 bool ReadGuestSocklen(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, int32_t& Length) noexcept {
@@ -163,7 +163,7 @@ uint64_t GuestGetName(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendTo(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Buffer,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSendTo(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Buffer,
                                                               uint64_t Length, int32_t Flags, uint64_t Sockaddr, uint32_t Addrlen) {
   if (!Frame) {
     return ErrorResult(EFAULT);
@@ -208,7 +208,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendTo(FEXCore::Core::Cpu
     return ErrorResult(EFAULT);
   }
 
-  FEXWasmSyncSharedMappingsForIpcSend(Frame);
+  WafexSyncSharedMappingsForIpcSend(Frame);
   errno = 0;
   const ssize_t Result = ::sendto(FD, HostBuffer, Amount, Flags, HostAddressPointer, HostAddressLength);
   if (Result < 0) {
@@ -220,7 +220,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendTo(FEXCore::Core::Cpu
   return static_cast<uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRecvFrom(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Buffer,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestRecvFrom(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Buffer,
                                                                 uint64_t Length, int32_t Flags, uint64_t Sockaddr, uint64_t AddrlenPointer) {
   if (!Frame || (Sockaddr != 0 && AddrlenPointer == 0)) {
     return ErrorResult(EFAULT);
@@ -304,11 +304,11 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRecvFrom(FEXCore::Core::C
     }
   }
 
-  FEXWasmRefreshSharedMappingsAfterIpcRecv(Frame);
+  WafexRefreshSharedMappingsAfterIpcRecv(Frame);
   return static_cast<uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSocketPair(FEXCore::Core::CpuStateFrame* Frame, int32_t Domain, int32_t Type,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSocketPair(FEXCore::Core::CpuStateFrame* Frame, int32_t Domain, int32_t Type,
                                                                   int32_t Protocol, uint64_t GuestFDs) {
   if (!Frame) {
     return ErrorResult(EFAULT);
@@ -330,17 +330,17 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSocketPair(FEXCore::Core:
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestGetSockName(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestGetSockName(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr,
                                                                    uint64_t AddrlenPointer) {
   return GuestGetName(Frame, FD, Sockaddr, AddrlenPointer, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestGetPeerName(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestGetPeerName(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr,
                                                                    uint64_t AddrlenPointer) {
   return GuestGetName(Frame, FD, Sockaddr, AddrlenPointer, true);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestAccept4(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestAccept4(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr,
                                                                uint64_t AddrlenPointer, int32_t Flags) {
   if (!Frame) {
     return ErrorResult(EFAULT);
@@ -376,7 +376,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestAccept4(FEXCore::Core::Cp
   return static_cast<uint64_t>(AcceptedFD);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestBind(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr, uint32_t Addrlen) {
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestBind(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr, uint32_t Addrlen) {
   if (!Frame) {
     return ErrorResult(EFAULT);
   }
@@ -402,7 +402,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestBind(FEXCore::Core::CpuSt
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestConnect(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr, uint32_t Addrlen) {
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestConnect(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr, uint32_t Addrlen) {
   if (!Frame) {
     return ErrorResult(EFAULT);
   }

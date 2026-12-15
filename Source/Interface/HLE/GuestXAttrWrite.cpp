@@ -43,7 +43,7 @@ uint64_t HostResult(uint64_t Result) noexcept {
 }
 
 int CopyGuestXAttrName(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestName, char* HostName) noexcept {
-  const int Error = FEXWasmCopyGuestPath(Frame, GuestName, HostName, XAttrNameCapacity);
+  const int Error = WafexCopyGuestPath(Frame, GuestName, HostName, XAttrNameCapacity);
   if (Error == ENAMETOOLONG) {
     return ERANGE;
   }
@@ -78,7 +78,7 @@ uint64_t CopyValue(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestValue, uin
     }
     TargetBuffer = HeapValue.get();
   }
-  if (FEXWasmCopyFromUser(TargetBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestValue)), static_cast<std::size_t>(Size)) != 0) {
+  if (Wasm64CopyFromUser(TargetBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestValue)), static_cast<std::size_t>(Size)) != 0) {
     return ErrorResult(EFAULT);
   }
   ValuePtr = TargetBuffer;
@@ -115,7 +115,7 @@ uint64_t PathSetXAttr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
   }
 
   char HostPath[PATH_MAX];
-  const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   if (PathError != 0) {
     return ErrorResult(PathError);
   }
@@ -172,7 +172,7 @@ uint64_t PathRemoveXAttr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manag
   }
 
   char HostPath[PATH_MAX];
-  const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   if (PathError != 0) {
     return ErrorResult(PathError);
   }
@@ -203,7 +203,7 @@ uint64_t FDRemoveXAttr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t Gue
 }
 } // namespace
 
-uint64_t FEXWasmSetxattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, uint64_t GuestPath, uint64_t GuestName,
+uint64_t WafexSetxattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, uint64_t GuestPath, uint64_t GuestName,
                          uint64_t GuestValue, uint64_t Size, int Flags) {
   return PathSetXAttr(Frame, Manager, GuestPath, GuestName, GuestValue, Size, Flags,
                       [](FileManager& FM, const char* Path, const char* Name, const void* Value, std::size_t Amount, int XAttrFlags) {
@@ -211,7 +211,7 @@ uint64_t FEXWasmSetxattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manag
                       });
 }
 
-uint64_t FEXWasmLSetxattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, uint64_t GuestPath, uint64_t GuestName,
+uint64_t WafexLSetxattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, uint64_t GuestPath, uint64_t GuestName,
                           uint64_t GuestValue, uint64_t Size, int Flags) {
   return PathSetXAttr(Frame, Manager, GuestPath, GuestName, GuestValue, Size, Flags,
                       [](FileManager& FM, const char* Path, const char* Name, const void* Value, std::size_t Amount, int XAttrFlags) {
@@ -219,29 +219,29 @@ uint64_t FEXWasmLSetxattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Mana
                       });
 }
 
-uint64_t FEXWasmFSetxattr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestName, uint64_t GuestValue, uint64_t Size, int Flags) {
+uint64_t WafexFSetxattr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestName, uint64_t GuestValue, uint64_t Size, int Flags) {
   return FDSetXAttr(Frame, FD, GuestName, GuestValue, Size, Flags,
                     [](int HostFD, const char* Name, const void* Value, std::size_t Amount, int XAttrFlags) {
                       return static_cast<uint64_t>(
-                        FEXWasm::HostSyscall(SYS_fsetxattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(Name),
+                        Wafex::HostSyscall(SYS_fsetxattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(Name),
                                              reinterpret_cast<uintptr_t>(Value), static_cast<unsigned long>(Amount),
                                              static_cast<unsigned long>(static_cast<unsigned int>(XAttrFlags))));
                     });
 }
 
-uint64_t FEXWasmRemovexattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, uint64_t GuestPath, uint64_t GuestName) {
+uint64_t WafexRemovexattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, uint64_t GuestPath, uint64_t GuestName) {
   return PathRemoveXAttr(Frame, Manager, GuestPath, GuestName,
                          [](FileManager& FM, const char* Path, const char* Name) { return FM.Removexattr(Path, Name); });
 }
 
-uint64_t FEXWasmLRemovexattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, uint64_t GuestPath, uint64_t GuestName) {
+uint64_t WafexLRemovexattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, uint64_t GuestPath, uint64_t GuestName) {
   return PathRemoveXAttr(Frame, Manager, GuestPath, GuestName,
                          [](FileManager& FM, const char* Path, const char* Name) { return FM.LRemovexattr(Path, Name); });
 }
 
-uint64_t FEXWasmFRemovexattr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestName) {
+uint64_t WafexFRemovexattr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestName) {
   return FDRemoveXAttr(Frame, FD, GuestName, [](int HostFD, const char* Name) {
-    return static_cast<uint64_t>(FEXWasm::HostSyscall(SYS_fremovexattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(Name)));
+    return static_cast<uint64_t>(Wafex::HostSyscall(SYS_fremovexattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(Name)));
   });
 }
 } // namespace FEX::HLE

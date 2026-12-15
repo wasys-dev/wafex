@@ -11,7 +11,7 @@ struct CpuStateFrame;
 
 // x86 Linux kcmp(2) syscall adapter. Translates the KCMP_EPOLL_TFD slot
 // descriptor from guest memory; X32 callers pass zero-extended idx1/idx2.
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestKcmp64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestKcmp64(
   FEXCore::Core::CpuStateFrame* Frame,
   std::int32_t Pid1,
   std::int32_t Pid2,

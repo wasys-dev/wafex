@@ -9,5 +9,5 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmValidateCodeBytes(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexValidateCodeBytes(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::uint64_t ExpectedLow, std::uint64_t ExpectedHigh, std::uint32_t Length);

@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 struct GuestAllocatePacket {
   uint64_t Opaque;
   uint32_t Items;
@@ -18,4 +18,4 @@ struct GuestFreePacket {
 
 static_assert(sizeof(GuestAllocatePacket) == 24);
 static_assert(sizeof(GuestFreePacket) == 16);
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal

@@ -64,7 +64,7 @@ void DestroyWorkerCodeCache(std::unique_ptr<WorkerPersistentCodeCache>& Cache) n
 void ContextImpl::WasmThreadRuntime::ClearRuntimeHandles(WasmThreadRuntime& Runtime,
                                                          fextl::unordered_map<uint64_t, CPU::CodeHandle>& SlotToHandle) {
   Runtime.SingleStepBlocks.clear();
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
   Runtime.SlotReverseIndex.clear();
 #endif
   if (!SlotToHandle.empty()) {
@@ -187,7 +187,7 @@ ScopedWasmWorkerCodeCache::~ScopedWasmWorkerCodeCache() {
   }
 }
 
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
 bool ContextImpl::WasmThreadRuntime::ResetAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread) {
   if (!Thread || !Thread->LookupCache || !Thread->CPUBackend) {
     return false;
@@ -213,10 +213,10 @@ bool ContextImpl::WasmThreadRuntime::ResetAfterFork(ContextImpl& Context, Core::
   Runtime->SingleStepBlocks.clear();
   Runtime->SlotReverseIndex.clear();
   Thread->CPUBackend->ClearCache();
-  CPU::FEXWasmBumpTailCacheEpoch();
-  CPU::FEXWasmBumpGuestMemoryEpoch();
-  CPU::FEXWasmClearGuestMemoryPageCache();
-  CPU::FEXWasmResetActiveThreadCountAfterFork();
+  CPU::WafexBumpTailCacheEpoch();
+  CPU::WafexBumpGuestMemoryEpoch();
+  CPU::WafexClearGuestMemoryPageCache();
+  CPU::WafexResetActiveThreadCountAfterFork();
   return Runtime->Transport.FinishForkChildReset();
 }
 
@@ -240,9 +240,9 @@ bool ContextImpl::WasmThreadRuntime::ResetForExec(ContextImpl& Context, Core::In
   Runtime->SingleStepBlocks.clear();
   Runtime->SlotReverseIndex.clear();
   Thread->CPUBackend->ClearCache();
-  CPU::FEXWasmBumpTailCacheEpoch();
-  CPU::FEXWasmBumpGuestMemoryEpoch();
-  CPU::FEXWasmClearGuestMemoryPageCache();
+  CPU::WafexBumpTailCacheEpoch();
+  CPU::WafexBumpGuestMemoryEpoch();
+  CPU::WafexClearGuestMemoryPageCache();
   return true;
 }
 #endif
@@ -307,7 +307,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     return std::nullopt;
   }
   auto* Thread = Frame->Thread;
-  GuestRIP = FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, Config.Is64BitMode, GuestRIP);
+  GuestRIP = FEX::HLE::WafexNormalizeCodeSegmentRIP(Frame, Config.Is64BitMode, GuestRIP);
   SyscallHandler->PreCompile();
   if (!Thread->CurrentFrame->WasmAddressSpace) {
     Thread->CurrentFrame->WasmAddressSpace = &GetWasmAddressSpace();
@@ -332,7 +332,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
       MaxInst = Config.MaxInstPerBlock;
     }
     static const uint64_t WasmMaxInstructionsPerBlock = []() -> uint64_t {
-      if (const char* Env = std::getenv("FEX_WASM_MAX_INST_PER_BLOCK"); Env && *Env) {
+      if (const char* Env = std::getenv("WAFEX_MAX_INST_PER_BLOCK"); Env && *Env) {
         char* End = nullptr;
         const unsigned long long Parsed = std::strtoull(Env, &End, 10);
         if (End != Env && *End == '\0' && Parsed >= 1 && Parsed <= 65536) {
@@ -345,8 +345,8 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
       MaxInst = std::min(MaxInst, WasmMaxInstructionsPerBlock);
     }
   }
-  const bool Is64BitCode = FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, Config.Is64BitMode);
-  const uint64_t CacheKey = FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);
+  const bool Is64BitCode = FEX::HLE::WafexIs64BitCodeSegment(Frame, Config.Is64BitMode);
+  const uint64_t CacheKey = FEX::HLE::WafexCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);
 
   const bool UseSoftwareMTrack =
     !HostFeatures.SupportsCodeByteValidation &&
@@ -374,7 +374,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
         }
       }
 
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
       auto Victims = Runtime->Transport.SelectEvictionSlots();
       if (!Victims.empty()) {
         std::sort(Victims.begin(), Victims.end());
@@ -496,7 +496,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
             }
             StaleHandles.push_back(Handle);
           }
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
           std::sort(StaleSlots.begin(), StaleSlots.end());
           StaleSlots.erase(std::unique(StaleSlots.begin(), StaleSlots.end()), StaleSlots.end());
           if (!StaleSlots.empty()) {
@@ -519,7 +519,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
         fextl::vector<uint64_t> CacheEntryPoints;
         CacheEntryPoints.reserve(BlockInfo->EntryPoints.size());
         for (const uint64_t EntryPoint : BlockInfo->EntryPoints) {
-          CacheEntryPoints.push_back(FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, EntryPoint));
+          CacheEntryPoints.push_back(FEX::HLE::WafexCodeCacheKey(Frame, Config.Is64BitMode, EntryPoint));
         }
         for (auto CodePage : CodePages) {
           (void)Thread->LookupCache->AddBlockExecutableRange(Thread, CacheEntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
@@ -530,9 +530,9 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
         if (!Slot.has_value()) {
           ERROR_AND_DIE_FMT("Unpublished Wasm code entrypoint");
         }
-        const uint64_t EntryKey = FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, Address);
+        const uint64_t EntryKey = FEX::HLE::WafexCodeCacheKey(Frame, Config.Is64BitMode, Address);
         Thread->LookupCache->AddWasmBlockMapping(Thread, EntryKey, CodePages, Handle);
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
         auto& SlotInfo = Runtime->SlotReverseIndex[*Slot];
         if (SlotInfo.Addresses.empty() && !CodePages.empty()) {
           SlotInfo.CodePages.assign(CodePages.begin(), CodePages.end());
@@ -566,13 +566,13 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
 }
 } // namespace FEXCore::Context
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmDestroyWorkerCodeCache() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexDestroyWorkerCodeCache() noexcept {
   FEXCore::Context::DestroyCurrentWasmWorkerCodeCache();
 }
 
 namespace FEXCore::CPU {
 bool ResetWasmGeneratedCodeAfterFork(Core::InternalThreadState* Thread) {
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
   if (!Thread || !Thread->CTX) {
     return false;
   }
@@ -585,7 +585,7 @@ bool ResetWasmGeneratedCodeAfterFork(Core::InternalThreadState* Thread) {
 }
 
 bool ResetWasmGeneratedCodeForExec(Core::InternalThreadState* Thread) {
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
   if (!Thread || !Thread->CTX) {
     return false;
   }

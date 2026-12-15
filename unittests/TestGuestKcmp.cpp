@@ -23,7 +23,7 @@ WasmGuestExecutionScope::WasmGuestExecutionScope(FEXCore::Core::CpuStateFrame* F
 WasmGuestExecutionScope::~WasmGuestExecutionScope() noexcept = default;
 } // namespace FEXCore::CPU
 
-extern "C" int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" int Wasm64CopyFromUser(void* Dest, const void* Src, std::size_t Size) {
   if (Src == nullptr && Size != 0) {
     return EFAULT;
   }
@@ -33,7 +33,7 @@ extern "C" int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size
   return 0;
 }
 
-extern "C" int FEXWasmCopyToUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" int Wasm64CopyToUser(void* Dest, const void* Src, std::size_t Size) {
   if (Dest == nullptr && Size != 0) {
     return EFAULT;
   }
@@ -48,20 +48,20 @@ int main() {
   const std::int32_t SelfPid = static_cast<std::int32_t>(::getpid());
 
   // 1. Fast-fail checks: null Frame, invalid Type, null/wraparound KCMP_EPOLL_TFD slot.
-  assert(FEXWasmGuestKcmp64(nullptr, SelfPid, SelfPid, KCMP_FILE, 0, 0) ==
+  assert(WafexGuestKcmp64(nullptr, SelfPid, SelfPid, KCMP_FILE, 0, 0) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-  assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, -1, 0, 0) ==
+  assert(WafexGuestKcmp64(&Frame, SelfPid, SelfPid, -1, 0, 0) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
-  assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD + 1, 0, 0) ==
+  assert(WafexGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD + 1, 0, 0) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
-  const auto FaultRes = FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0, 0);
+  const auto FaultRes = WafexGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0, 0);
   assert(FaultRes == static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-  assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0, std::numeric_limits<std::uintptr_t>::max()) ==
+  assert(WafexGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0, std::numeric_limits<std::uintptr_t>::max()) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
-  assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, std::numeric_limits<std::int32_t>::min(), 0, 0) ==
+  assert(WafexGuestKcmp64(&Frame, SelfPid, SelfPid, std::numeric_limits<std::int32_t>::min(), 0, 0) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
   // Off-by-one wraparound boundary: 12-byte slot starting at UINTPTR_MAX - 10 overflows uintptr_t.
-  assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0,
+  assert(WafexGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0,
                             std::numeric_limits<std::uintptr_t>::max() - sizeof(struct kcmp_epoll_slot) + 2) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
 
@@ -71,13 +71,13 @@ int main() {
   const int DupFD = ::dup(PipeFD[0]);
   assert(DupFD >= 0);
 
-  const auto FileSame = FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_FILE,
+  const auto FileSame = WafexGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_FILE,
                                            static_cast<std::uint64_t>(PipeFD[0]),
                                            static_cast<std::uint64_t>(DupFD));
   if (FileSame != static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS))) {
     assert(FileSame == 0);
 
-    const auto FileDiff = FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_FILE,
+    const auto FileDiff = WafexGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_FILE,
                                              static_cast<std::uint64_t>(PipeFD[0]),
                                              static_cast<std::uint64_t>(PipeFD[1]));
     assert(FileDiff == 1 || FileDiff == 2);
@@ -94,7 +94,7 @@ int main() {
     Slot.tfd = static_cast<std::uint32_t>(PipeFD[0]);
     Slot.toff = 0;
 
-    const auto EpollMatch = FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD,
+    const auto EpollMatch = WafexGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD,
                                                static_cast<std::uint64_t>(DupFD),
                                                reinterpret_cast<std::uintptr_t>(&Slot));
     if (EpollMatch != static_cast<std::uint64_t>(-static_cast<std::int64_t>(EPERM))) {

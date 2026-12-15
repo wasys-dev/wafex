@@ -32,11 +32,11 @@ class SyscallHandler;
 struct ThreadStateObject;
 } // namespace FEX::HLE
 
-extern "C" FEX_DEFAULT_VISIBILITY [[nodiscard]] int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size);
-extern "C" FEX_DEFAULT_VISIBILITY [[nodiscard]] int FEXWasmCopyToUser(void* Dest, const void* Src, std::size_t Size);
+extern "C" FEX_DEFAULT_VISIBILITY [[nodiscard]] int Wasm64CopyFromUser(void* Dest, const void* Src, std::size_t Size);
+extern "C" FEX_DEFAULT_VISIBILITY [[nodiscard]] int Wasm64CopyToUser(void* Dest, const void* Src, std::size_t Size);
 
-extern "C" FEX_DEFAULT_VISIBILITY void* FEXWasmStackPivotAndCall(void* Arg, void* (*Func)(void*), std::uint64_t StackTop);
-extern "C" [[noreturn]] FEX_DEFAULT_VISIBILITY void FEXWasmPublishStackAndExit(bool* Ready, int SyscallNr, int Status);
+extern "C" FEX_DEFAULT_VISIBILITY void* WafexStackPivotAndCall(void* Arg, void* (*Func)(void*), std::uint64_t StackTop);
+extern "C" [[noreturn]] FEX_DEFAULT_VISIBILITY void WafexPublishStackAndExit(bool* Ready, int SyscallNr, int Status);
 
 namespace FEXCore::CPU {
 
@@ -46,7 +46,7 @@ namespace FEXCore::CPU {
 #ifndef WAFEX_GUEST_VDSO_STRUCT_INCLUDED
 #define WAFEX_GUEST_VDSO_STRUCT_INCLUDED
 
-struct FEXWasmGuestVDSOSymbols {
+struct WafexGuestVDSOSymbols {
   std::uint64_t Sigreturn {};
   std::uint64_t RTSigreturn {};
   std::uint64_t CallbackReturn {};
@@ -54,9 +54,9 @@ struct FEXWasmGuestVDSOSymbols {
 
 #endif // WAFEX_GUEST_VDSO_STRUCT_INCLUDED
 
-FEX_DEFAULT_VISIBILITY bool FEXWasmParseGuestVDSOSymbols(std::span<const std::byte> Image, bool Is64Bit, std::uint64_t GuestBase,
-                                                         std::uint64_t GuestMappingSize, FEXWasmGuestVDSOSymbols& Out) noexcept;
-FEX_DEFAULT_VISIBILITY bool FEXWasmInitializeGuestBytes(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddress, const void* Source,
+FEX_DEFAULT_VISIBILITY bool WafexParseGuestVDSOSymbols(std::span<const std::byte> Image, bool Is64Bit, std::uint64_t GuestBase,
+                                                         std::uint64_t GuestMappingSize, WafexGuestVDSOSymbols& Out) noexcept;
+FEX_DEFAULT_VISIBILITY bool WafexInitializeGuestBytes(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddress, const void* Source,
                                                         std::size_t Length) noexcept;
 
 #ifndef WAFEX_GUEST_EXECUTION_SCOPE_CLASS_INCLUDED
@@ -78,12 +78,12 @@ private:
 
 FEX_DEFAULT_VISIBILITY FEXCore::Core::CpuStateFrame* GetCurrentWasmGuestFrame() noexcept;
 
-FEX_DEFAULT_VISIBILITY void FEXWasmNotifyTrackActiveThread() noexcept;
-FEX_DEFAULT_VISIBILITY void FEXWasmNotifyUntrackActiveThread() noexcept;
-FEX_DEFAULT_VISIBILITY void FEXWasmNotifyBumpTailCacheEpoch() noexcept;
+FEX_DEFAULT_VISIBILITY void Wasm64NotifyTrackActiveThread() noexcept;
+FEX_DEFAULT_VISIBILITY void Wasm64NotifyUntrackActiveThread() noexcept;
+FEX_DEFAULT_VISIBILITY void Wasm64NotifyBumpTailCacheEpoch() noexcept;
 
-#ifndef WAFEX_X87_STATUS_H_INCLUDED
-#define WAFEX_X87_STATUS_H_INCLUDED
+#ifndef WASM64_X87_STATUS_H_INCLUDED
+#define WASM64_X87_STATUS_H_INCLUDED
 
 // The other x87 status fields already have shared FEX save/restore paths.
 inline constexpr unsigned WasmX87AdditionalStatusFlags[] {
@@ -106,7 +106,7 @@ inline void RestoreWasmX87AdditionalStatus(uint8_t* Flags, uint16_t Status) noex
   }
 }
 
-#endif // WAFEX_X87_STATUS_H_INCLUDED
+#endif // WASM64_X87_STATUS_H_INCLUDED
 
 } // namespace FEXCore::CPU
 
@@ -116,7 +116,7 @@ std::uint64_t WasmInitializeGuestProtection(FEXCore::Context::Context* Context, 
                                            FEXCore::Core::InternalThreadState* Thread, std::uint64_t Address,
                                            std::uint64_t Length, int Protection);
 
-void FEXWasmInitializeThreadSegments(FEXCore::Core::CpuStateFrame* Frame, ThreadStateObject* Thread, bool HasInheritedThread, bool Is64BitMode);
+void WafexInitializeThreadSegments(FEXCore::Core::CpuStateFrame* Frame, ThreadStateObject* Thread, bool HasInheritedThread, bool Is64BitMode);
 
 #ifndef WAFEX_SIGNAL_ACTION_LOCK_CLASS_INCLUDED
 #define WAFEX_SIGNAL_ACTION_LOCK_CLASS_INCLUDED
@@ -200,10 +200,10 @@ struct WasmSignalFrame64Layout {
 } // namespace FEX::HLE
 
 extern "C" FEX_DEFAULT_VISIBILITY int
-FEXWasmCommitSignalFrame32(FEXCore::Core::CpuStateFrame* Frame, const FEX::HLE::WasmSignalFrame32Layout* Layout, const void* SignalFrame,
+WafexCommitSignalFrame32(FEXCore::Core::CpuStateFrame* Frame, const FEX::HLE::WasmSignalFrame32Layout* Layout, const void* SignalFrame,
                            std::size_t SignalFrameSize, const void* FPState, std::size_t FPStateSize) noexcept;
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCommitSignalFrame64(
+extern "C" FEX_DEFAULT_VISIBILITY int WafexCommitSignalFrame64(
   FEXCore::Core::CpuStateFrame* Frame, const FEX::HLE::WasmSignalFrame64Layout* Layout, const void* UContext, std::size_t UContextSize,
   const void* SigInfo, std::size_t SigInfoSize, const void* FPState, std::size_t FPStateSize) noexcept;
 

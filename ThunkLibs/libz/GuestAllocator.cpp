@@ -10,10 +10,10 @@
 #include <memory>
 #include <new>
 
-extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmInvokeGuestCallbackPacket64(
+extern "C" FEX_DEFAULT_VISIBILITY bool Wasm64InvokeGuestCallbackPacket64(
   std::uint64_t Unpacker, std::uint64_t Target, void* Packet, std::size_t Size, std::size_t Alignment);
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 namespace {
 
 struct ActiveAllocatorCallback;
@@ -38,7 +38,7 @@ template<typename Packet>
 bool InvokeAllocatorCallback(const GuestZlibAllocator& Allocator, std::uint64_t Unpacker,
                              std::uint64_t Target, Packet& Arguments) noexcept {
   const ActiveAllocatorCallback Scope {Allocator};
-  return FEXWasmInvokeGuestCallbackPacket64(Unpacker, Target, &Arguments, sizeof(Packet), alignof(Packet));
+  return Wasm64InvokeGuestCallbackPacket64(Unpacker, Target, &Arguments, sizeof(Packet), alignof(Packet));
 }
 
 } // namespace
@@ -178,4 +178,4 @@ void GuestZlibAllocator::FreeGuest(std::uint64_t Address) noexcept {
   (void)InvokeAllocatorCallback(*this, FreeUnpacker, FreeTarget, Arguments);
 }
 
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal

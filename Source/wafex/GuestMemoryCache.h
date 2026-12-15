@@ -15,10 +15,10 @@
 
 #if defined(ARCHITECTURE_wasm64) && __has_include(<FEXCore/Utils/SpinWaitLock.h>)
 #  include <FEXCore/Utils/SpinWaitLock.h>
-#  define FEXWASM_GUEST_MEMORY_SPIN_WAIT_MODE 2
+#  define WAFEX_GUEST_MEMORY_SPIN_WAIT_MODE 2
 #elif defined(ARCHITECTURE_wasm64) || defined(__wasm64__) || defined(__wasm__)
 #  include <thread>
-#  define FEXWASM_GUEST_MEMORY_SPIN_WAIT_MODE 1
+#  define WAFEX_GUEST_MEMORY_SPIN_WAIT_MODE 1
 #endif
 
 namespace FEXCore::CPU {
@@ -49,8 +49,8 @@ inline void ClearFlatWritePagesRange(std::atomic<uint64_t>* WritePages, uint64_t
 }
 
 inline void GuestMemoryYieldAfterPolls([[maybe_unused]] uint32_t& Polls) noexcept {
-#if defined(FEXWASM_GUEST_MEMORY_SPIN_WAIT_MODE)
-#  if FEXWASM_GUEST_MEMORY_SPIN_WAIT_MODE == 2
+#if defined(WAFEX_GUEST_MEMORY_SPIN_WAIT_MODE)
+#  if WAFEX_GUEST_MEMORY_SPIN_WAIT_MODE == 2
   FEXCore::Utils::SpinWaitLock::YieldAfterPolls(Polls);
 #  else
   if (++Polls == 64) {
@@ -246,12 +246,12 @@ private:
   bool Locked;
 };
 
-inline void FEXWasmBumpGuestMemoryEpoch() noexcept {
+inline void WafexBumpGuestMemoryEpoch() noexcept {
   GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
   GlobalGuestMemorySeq.fetch_add(2, std::memory_order_acq_rel);
 }
 
-inline void FEXWasmBumpGuestMemoryCacheEpoch() noexcept {
+inline void WafexBumpGuestMemoryCacheEpoch() noexcept {
   GlobalGuestMemorySeq.fetch_add(2, std::memory_order_acq_rel);
 }
 
@@ -267,15 +267,15 @@ public:
   WasmGuestMemorySeqWriteScope& operator=(const WasmGuestMemorySeqWriteScope&) = delete;
 };
 
-inline void FEXWasmTrackActiveThread() noexcept {
+inline void WafexTrackActiveThread() noexcept {
   GlobalWasmActiveThreadCount.fetch_add(1, std::memory_order_acq_rel);
 }
 
-inline void FEXWasmUntrackActiveThread() noexcept {
+inline void WafexUntrackActiveThread() noexcept {
   GlobalWasmActiveThreadCount.fetch_sub(1, std::memory_order_acq_rel);
 }
 
-inline void FEXWasmResetActiveThreadCountAfterFork() noexcept {
+inline void WafexResetActiveThreadCountAfterFork() noexcept {
   GlobalWasmActiveThreadCount.store(1, std::memory_order_release);
 }
 
@@ -325,7 +325,7 @@ struct TrackedDirtyRangeLock {
   }
 };
 
-#undef FEXWASM_GUEST_MEMORY_SPIN_WAIT_MODE
+#undef WAFEX_GUEST_MEMORY_SPIN_WAIT_MODE
 
 struct TrackedDirtyRangeGuard {
   TrackedDirtyRangeLock& LockRef;
@@ -381,7 +381,7 @@ inline bool IsGuestPageTrackedLocked(uint64_t GuestPage, bool* OutAnyClean = nul
 
 // Low bit of a FlatWritePages entry marks a 32-bit Vulkan-tracked dirty page
 // whose dirty state is recorded inline into FlatDirtyFlags[PageIdx] without
-// trapping out to C++ FEXWasmMemoryStore.
+// trapping out to C++ WafexMemoryStore.
 inline constexpr uint64_t FlatWritePageTrackedBit = 1ULL;
 
 inline void ClearFlatDirtyFlagsRange(std::atomic<uint8_t>* DirtyFlags, uint64_t GuestStart, uint64_t GuestEnd) noexcept {
@@ -509,7 +509,7 @@ inline void TrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t Add
     if (Inserted) {
       ClearFlatWritePagesRange(GetWritePages(), GuestStart, GuestEnd);
       if (NewRegistration) {
-        FEXWasmBumpGuestMemoryCacheEpoch();
+        WafexBumpGuestMemoryCacheEpoch();
       }
     }
   }

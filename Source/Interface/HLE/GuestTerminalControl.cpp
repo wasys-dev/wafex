@@ -52,7 +52,7 @@ std::uint64_t SyscallResult(long Result) noexcept {
 
 long HostIoctl(std::int32_t FD, std::uint32_t Command, unsigned long Argument) noexcept {
   errno = 0;
-  return FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), static_cast<long>(Argument));
+  return Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), static_cast<long>(Argument));
 }
 
 bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
@@ -83,7 +83,7 @@ std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int
       return SyscallResult(Result);
     }
     if (!ValidateGuestBuffer(GuestArgument, sizeof(Value)) ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Value, sizeof(Value)) != 0) {
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Value, sizeof(Value)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);
@@ -95,7 +95,7 @@ std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int
     std::uint32_t Value {};
     unsigned long HostArgument = static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Value));
     if (!ValidateGuestBuffer(GuestArgument, sizeof(Value)) ||
-        FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) != 0) {
+        Wasm64CopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) != 0) {
       // The kernel performs tty state checks before reading these words. Keep
       // that error precedence by letting its original get_user report EFAULT.
       HostArgument = static_cast<unsigned long>(UINTPTR_MAX);
@@ -118,7 +118,7 @@ std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTerminalControl64(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestTerminalControl64(FEXCore::Core::CpuStateFrame* Frame,
                                                                                 std::int32_t FD,
                                                                                 std::uint32_t Command,
                                                                                 std::uint64_t Argument) {

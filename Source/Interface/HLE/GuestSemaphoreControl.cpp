@@ -141,7 +141,7 @@ std::int64_t RunRawSemctl(std::int32_t SemaphoreID, std::int32_t SemaphoreNumber
   // x86-64 has IPC_64 == 0; semctl's syscall entry supplies IPC_64 as the
   // version argument. The command is matched exactly, so leave it unchanged.
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_semctl, SemaphoreID, SemaphoreNumber, Command, static_cast<long>(Argument));
+  const long Result = Wafex::HostSyscall(SYS_semctl, SemaphoreID, SemaphoreNumber, Command, static_cast<long>(Argument));
   if (Result == -1) {
     const int Error = errno;
     return -(Error != 0 ? Error : EIO);
@@ -205,7 +205,7 @@ std::uint64_t GuestSemctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Sema
     }
     const X86_64Semid64DS GuestInformation = ConvertHostSemid(HostInformation);
     if (!GuestRangeFits(Argument, sizeof(GuestInformation)) ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Argument)), &GuestInformation,
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Argument)), &GuestInformation,
                           sizeof(GuestInformation)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -220,7 +220,7 @@ std::uint64_t GuestSemctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Sema
       return static_cast<std::uint64_t>(Result);
     }
     if (!GuestRangeFits(Argument, sizeof(Information)) ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Argument)), &Information, sizeof(Information)) != 0) {
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Argument)), &Information, sizeof(Information)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);
@@ -228,7 +228,7 @@ std::uint64_t GuestSemctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Sema
   case IPC_SET: {
     X86_64Semid64DS GuestInformation {};
     if (!GuestRangeFits(Argument, sizeof(GuestInformation)) ||
-        FEXWasmCopyFromUser(&GuestInformation, GuestPointer(Argument), sizeof(GuestInformation)) != 0) {
+        Wasm64CopyFromUser(&GuestInformation, GuestPointer(Argument), sizeof(GuestInformation)) != 0) {
       return ErrorResult(EFAULT);
     }
     struct semid64_ds HostInformation {};
@@ -263,7 +263,7 @@ std::uint64_t GuestSemctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Sema
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSemctl64(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSemctl64(FEXCore::Core::CpuStateFrame* Frame,
                                                                         std::int32_t SemaphoreID, std::int32_t SemaphoreNumber,
                                                                         std::int32_t Command, std::uint64_t Argument) {
   return GuestSemctl(Frame, SemaphoreID, SemaphoreNumber, Command, Argument);
@@ -417,7 +417,7 @@ std::uint64_t CopyoutSeminfo(std::uint64_t GuestAddress, const struct seminfo& H
   Guest.Semvmx = Host.semvmx;
   Guest.Semaem = Host.semaem;
   if (!GuestRangeFits(GuestAddress, sizeof(Guest)) ||
-      FEXWasmCopyToUser(GuestWritablePointer(GuestAddress), &Guest, sizeof(Guest)) != 0) {
+      Wasm64CopyToUser(GuestWritablePointer(GuestAddress), &Guest, sizeof(Guest)) != 0) {
     return ErrorResult(EFAULT);
   }
   return 0;
@@ -518,7 +518,7 @@ std::uint64_t RunSemaphoreArrayOperation(std::int32_t SemaphoreID, std::int32_t 
   }
   if (NormalizedCommand == SETALL && ArrayBytes != 0 &&
       (!GuestRangeFits(GuestArgument, ArrayBytes) ||
-       FEXWasmCopyFromUser(HostArray, GuestPointer(GuestArgument), ArrayBytes) != 0)) {
+       Wasm64CopyFromUser(HostArray, GuestPointer(GuestArgument), ArrayBytes) != 0)) {
     return ErrorResult(EFAULT);
   }
 
@@ -529,7 +529,7 @@ std::uint64_t RunSemaphoreArrayOperation(std::int32_t SemaphoreID, std::int32_t 
   }
   if (NormalizedCommand == GETALL && ArrayBytes != 0 &&
       (!GuestRangeFits(GuestArgument, ArrayBytes) ||
-       FEXWasmCopyToUser(GuestWritablePointer(GuestArgument), HostArray, ArrayBytes) != 0)) {
+       Wasm64CopyToUser(GuestWritablePointer(GuestArgument), HostArray, ArrayBytes) != 0)) {
     return ErrorResult(EFAULT);
   }
   return static_cast<std::uint64_t>(Result);
@@ -594,14 +594,14 @@ std::uint64_t RunSemctl32(std::int32_t SemaphoreID, std::int32_t SemaphoreNumber
     if (Ipc64) {
       X86CompatIpc64Permission GuestPermission {};
       if (!GuestRangeFits(GuestArgument, sizeof(GuestPermission)) ||
-          FEXWasmCopyFromUser(&GuestPermission, GuestPointer(GuestArgument), sizeof(GuestPermission)) != 0) {
+          Wasm64CopyFromUser(&GuestPermission, GuestPointer(GuestArgument), sizeof(GuestPermission)) != 0) {
         return ErrorResult(EFAULT);
       }
       FromCompat64Permission(GuestPermission, &HostInformation.sem_perm);
     } else {
       X86CompatIpcPermission GuestPermission {};
       if (!GuestRangeFits(GuestArgument, sizeof(GuestPermission)) ||
-          FEXWasmCopyFromUser(&GuestPermission, GuestPointer(GuestArgument), sizeof(GuestPermission)) != 0) {
+          Wasm64CopyFromUser(&GuestPermission, GuestPointer(GuestArgument), sizeof(GuestPermission)) != 0) {
         return ErrorResult(EFAULT);
       }
       FromCompatPermission(GuestPermission, &HostInformation.sem_perm);
@@ -621,13 +621,13 @@ std::uint64_t RunSemctl32(std::int32_t SemaphoreID, std::int32_t SemaphoreNumber
     if (Ipc64) {
       const X86CompatSemid64DS GuestInformation = ToCompatSemid64DS(HostInformation);
       if (!GuestRangeFits(GuestArgument, sizeof(GuestInformation)) ||
-          FEXWasmCopyToUser(GuestWritablePointer(GuestArgument), &GuestInformation, sizeof(GuestInformation)) != 0) {
+          Wasm64CopyToUser(GuestWritablePointer(GuestArgument), &GuestInformation, sizeof(GuestInformation)) != 0) {
         return ErrorResult(EFAULT);
       }
     } else {
       const X86CompatSemidDS GuestInformation = ToCompatSemidDS(HostInformation);
       if (!GuestRangeFits(GuestArgument, sizeof(GuestInformation)) ||
-          FEXWasmCopyToUser(GuestWritablePointer(GuestArgument), &GuestInformation, sizeof(GuestInformation)) != 0) {
+          Wasm64CopyToUser(GuestWritablePointer(GuestArgument), &GuestInformation, sizeof(GuestInformation)) != 0) {
         return ErrorResult(EFAULT);
       }
     }
@@ -664,7 +664,7 @@ std::uint64_t RunSemctl32(std::int32_t SemaphoreID, std::int32_t SemaphoreNumber
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSemctlLegacy32(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSemctlLegacy32(FEXCore::Core::CpuStateFrame* Frame,
                                                                               std::int32_t SemaphoreID,
                                                                               std::int32_t SemaphoreNumber,
                                                                               std::int32_t Command,
@@ -678,14 +678,14 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSemctlLegacy32(FEXCo
   }
   std::uint32_t Argument {};
   if (sizeof(Argument) > std::numeric_limits<std::uint32_t>::max() - ArgumentCell ||
-      FEXWasmCopyFromUser(&Argument, GuestPointer(ArgumentCell), sizeof(Argument)) != 0) {
+      Wasm64CopyFromUser(&Argument, GuestPointer(ArgumentCell), sizeof(Argument)) != 0) {
     return ErrorResult(EFAULT);
   }
   const bool Ipc64 = (Command & GuestIPC64) != 0;
   return RunSemctl32(SemaphoreID, SemaphoreNumber, Command, Argument, Ipc64, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSemctlDirect32(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSemctlDirect32(FEXCore::Core::CpuStateFrame* Frame,
                                                                               std::int32_t SemaphoreID,
                                                                               std::int32_t SemaphoreNumber,
                                                                               std::int32_t Command,

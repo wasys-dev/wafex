@@ -280,7 +280,7 @@ ThreadManager::CreateThread(const FEXCore::Core::CPUState* NewThreadState, uint6
   }
 
 #if defined(ARCHITECTURE_wasm64)
-  FEXWasmInitializeThreadSegments(Frame, ThreadStateObject, InheritThread != nullptr, Is64BitMode());
+  WafexInitializeThreadSegments(Frame, ThreadStateObject, InheritThread != nullptr, Is64BitMode());
 #endif
 
   if (InheritThread) {
@@ -301,7 +301,7 @@ void ThreadManager::DestroyThread(FEX::HLE::ThreadStateObject* Thread, bool Need
     LOGMAN_THROW_A_FMT(It != Threads.end(), "Thread wasn't in Threads");
     Threads.erase(It);
 #if defined(ARCHITECTURE_wasm64)
-    FEXCore::CPU::FEXWasmNotifyUntrackActiveThread();
+    FEXCore::CPU::Wasm64NotifyUntrackActiveThread();
 #endif
     if (Threads.empty()) {
       Thread->Thread->CTX->FlushAndCloseCodeMap();

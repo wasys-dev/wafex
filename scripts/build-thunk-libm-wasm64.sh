@@ -5,22 +5,22 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 prototype_root="$(cd -- "$script_dir/.." && pwd)"
 libm_source="$prototype_root/ThunkLibs/libm"
-if [[ -n ${FEX_WASM64_SOURCE_DIR:-} ]]; then
-  fex_source="$FEX_WASM64_SOURCE_DIR"
+if [[ -n ${WAFEX64_SOURCE_DIR:-} ]]; then
+  fex_source="$WAFEX64_SOURCE_DIR"
 elif [[ -d "$prototype_root/External/FEX" ]]; then
   fex_source="$prototype_root/External/FEX"
 else
   fex_source="$prototype_root/../FEX-wasm"
 fi
-sdk_root="${FEX_WASM64_SDK_ROOT:-}"
+sdk_root="${WAFEX64_SDK_ROOT:-}"
 sdk_toolchain=""
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 host_args_file="${FEX_THUNKGEN_HOST_ARGS_FILE:-}"
 generated_config_include="${FEX_GENERATED_CONFIG_INCLUDE:-}"
-provider="${FEX_WASM_HOST_THUNK_PROVIDER:-}"
+provider="${WAFEX_HOST_THUNK_PROVIDER:-}"
 import_stub_tool=""
 x86_dev_rootfs="${X86_DEV_ROOTFS:-/}"
-build_dir="${FEX_WASM64_LIBM_THUNK_BUILD_DIR:-/tmp/fex-thunk-libm-wasm64-build}"
+build_dir="${WAFEX64_LIBM_THUNK_BUILD_DIR:-/tmp/fex-thunk-libm-wasm64-build}"
 side="all"
 jobs=2
 
@@ -179,14 +179,14 @@ PY
     -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$sdk_toolchain" \
     -DFEX_LIBM_THUNK_SIDE:STRING=host \
     -DFEX_SOURCE_ROOT:PATH="$fex_source" \
-    -DFEX_WASM_JIT_SOURCE_ROOT:PATH="$prototype_root" \
+    -DWAFEX_JIT_SOURCE_ROOT:PATH="$prototype_root" \
     -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen" \
     -DFEX_X86_DEV_ROOTFS:PATH="$x86_dev_rootfs" \
-    -DFEX_WASM64_SDK_ROOT:PATH="$sdk_root" \
-    -DFEX_WASM_MAX_MEMORY_PAGES:STRING="$max_memory_pages" \
+    -DWAFEX64_SDK_ROOT:PATH="$sdk_root" \
+    -DWAFEX_MAX_MEMORY_PAGES:STRING="$max_memory_pages" \
     -DFEX_GENERATED_CONFIG_INCLUDE:PATH="$generated_config_include" \
     -DFEX_THUNKGEN_HOST_ARGS_FILE:FILEPATH="$host_args_file" \
-    -DFEX_WASM_HOST_THUNK_STUB:FILEPATH="$provider_material/runtime-provider.stub" \
+    -DWAFEX_HOST_THUNK_STUB:FILEPATH="$provider_material/runtime-provider.stub" \
     -DCMAKE_BUILD_TYPE:STRING=Release
   cmake --build "$host_build" --target m-host-64 --parallel "$jobs"
   printf 'Host Wasm thunk: %s\n' "$host_build/HostLibs_64/libm-host.so"
@@ -207,7 +207,7 @@ if [[ $side == guest || $side == all ]]; then
   cmake -S "$libm_source" -B "$guest_build" -G Ninja \
     -DFEX_LIBM_THUNK_SIDE:STRING=guest \
     -DFEX_SOURCE_ROOT:PATH="$fex_source" \
-    -DFEX_WASM_JIT_SOURCE_ROOT:PATH="$prototype_root" \
+    -DWAFEX_JIT_SOURCE_ROOT:PATH="$prototype_root" \
     -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen" \
     -DFEX_X86_DEV_ROOTFS:PATH="$x86_dev_rootfs" \
     -DCMAKE_SYSROOT:PATH="$x86_dev_rootfs" \

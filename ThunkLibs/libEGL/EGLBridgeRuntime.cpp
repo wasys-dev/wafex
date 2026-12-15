@@ -430,7 +430,7 @@ const char* fex_eglQueryString(EGLDisplay dpy, EGLint name) {
     case EGL_VERSION:
       return "1.5";
     case EGL_VENDOR:
-      return "FEX-Wasm";
+      return "Wafex";
     case EGL_CLIENT_APIS:
       return "OpenGL_ES OpenGL";
     default:

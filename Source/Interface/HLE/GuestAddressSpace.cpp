@@ -569,7 +569,7 @@ bool WasmGuestAddressSpace::MarkCodePagesAndCheckGeneration(std::span<const uint
         }
 
         if (AddedAny) {
-          FEXWasmBumpGuestMemoryCacheEpoch();
+          WafexBumpGuestMemoryCacheEpoch();
         }
       }
     }
@@ -2174,7 +2174,7 @@ int WasmGuestAddressSpace::ResetForExec() noexcept {
     SnapshotSeq.fetch_add(1, std::memory_order_release);
     CodeWriteGeneration.fetch_add(1, std::memory_order_acq_rel);
     GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
-    FEXWasmBumpGuestMemoryCacheEpoch();
+    WafexBumpGuestMemoryCacheEpoch();
   }
   return 0;
 }

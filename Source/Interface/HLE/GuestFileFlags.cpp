@@ -72,18 +72,18 @@ bool IsValidGuestRange(std::uint64_t Address, std::size_t Size) noexcept {
 }
 
 bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Size) noexcept {
-  return IsValidGuestRange(GuestAddress, Size) && FEXWasmCopyFromUser(HostBuffer, GuestPointer(GuestAddress), Size) == 0;
+  return IsValidGuestRange(GuestAddress, Size) && Wasm64CopyFromUser(HostBuffer, GuestPointer(GuestAddress), Size) == 0;
 }
 
 bool CopyToGuest(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t Size) noexcept {
   return IsValidGuestRange(GuestAddress, Size) &&
-         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
+         Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
 }
 
 std::uint64_t RunIoctl(std::uint32_t FD, std::uint32_t Command, const void* Argument) noexcept {
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), static_cast<long>(HostPointer(Argument)));
+    Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), static_cast<long>(HostPointer(Argument)));
   return Result == -1 ? HostIoctlError() : static_cast<std::uint64_t>(Result);
 }
 
@@ -305,13 +305,13 @@ std::uint64_t GuestFileFlags(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t 
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFileFlags64(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
+WafexGuestFileFlags64(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
                         std::uint32_t Command, std::uint64_t GuestArgument) {
   return GuestFileFlags(Frame, FD, Command, GuestArgument);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFileFlags32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
+WafexGuestFileFlags32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
                         std::uint32_t Command, std::uint32_t GuestArgument) {
   std::uint32_t HostCommand {};
   switch (Command) {

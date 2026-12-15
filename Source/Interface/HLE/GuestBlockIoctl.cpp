@@ -84,7 +84,7 @@ long HostPointerWord(const void* Pointer) noexcept {
 
 long RunIoctlWord(std::int32_t FD, std::uint32_t Command, long Argument) noexcept {
   errno = 0;
-  return FEXWasm::HostSyscall(SYS_ioctl, FD, Command, Argument);
+  return Wafex::HostSyscall(SYS_ioctl, FD, Command, Argument);
 }
 
 long RunBlockIoctl(std::int32_t FD, std::uint32_t Command, void* HostOutput) noexcept {
@@ -104,7 +104,7 @@ std::uint64_t RunLoopInput(std::int32_t FD, std::uint32_t Command, std::uintptr_
   Value Input {};
   void* HostArgument = &Input;
   if (!IsValidGuestRange(GuestArgument, sizeof(Input)) ||
-      FEXWasmCopyFromUser(&Input, reinterpret_cast<const void*>(GuestArgument), sizeof(Input)) != 0) {
+      Wasm64CopyFromUser(&Input, reinterpret_cast<const void*>(GuestArgument), sizeof(Input)) != 0) {
     // Let Linux perform fd and permission checks before rejecting the buffer.
     HostArgument = reinterpret_cast<void*>(UINTPTR_MAX);
   }
@@ -141,7 +141,7 @@ std::uint64_t RunLoopIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_
       return LoopIoctlResult(Result);
     }
     return IsValidGuestRange(GuestArgument, sizeof(Output)) &&
-               FEXWasmCopyToUserPartial(reinterpret_cast<void*>(GuestArgument), &Output, sizeof(Output)) == 0
+               Wasm64CopyToUserPartial(reinterpret_cast<void*>(GuestArgument), &Output, sizeof(Output)) == 0
              ? 0
              : ErrorResult(EFAULT);
   }
@@ -155,7 +155,7 @@ std::uint64_t RunScalarMutation(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   std::int32_t Value {};
   void* HostArgument = &Value;
   if (!IsValidGuestRange(static_cast<std::uint64_t>(GuestArgument), sizeof(Value)) ||
-      FEXWasmCopyFromUser(&Value,
+      Wasm64CopyFromUser(&Value,
                           reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) != 0) {
     HostArgument = reinterpret_cast<void*>(UINTPTR_MAX);
   }
@@ -180,7 +180,7 @@ std::uint64_t RunRangeMutation(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
   static_assert(sizeof(Range) == 16);
   void* HostArgument = Range;
   if (!IsValidGuestRange(static_cast<std::uint64_t>(GuestArgument), sizeof(Range)) ||
-      FEXWasmCopyFromUser(&Range[0], reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)),
+      Wasm64CopyFromUser(&Range[0], reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)),
                           sizeof(Range)) != 0) {
     HostArgument = reinterpret_cast<void*>(UINTPTR_MAX);
   }
@@ -208,7 +208,7 @@ std::uint64_t RunQuery(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std
 
   const GuestValue GuestOutput = static_cast<GuestValue>(Output);
   if (!IsValidGuestRange(GuestArgument, sizeof(GuestOutput)) ||
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestOutput, sizeof(GuestOutput)) != 0) {
+      Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestOutput, sizeof(GuestOutput)) != 0) {
     return ErrorResult(EFAULT);
   }
   (void)Frame;
@@ -315,7 +315,7 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
     }
     const std::uint32_t GuestOutput = static_cast<std::uint32_t>(Output);
     if (!IsValidGuestRange(GuestArgument, sizeof(GuestOutput)) ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestOutput,
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestOutput,
                           sizeof(GuestOutput)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -336,13 +336,13 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
+WafexGuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
                        std::uint64_t GuestArgument) {
   return GuestBlockIoctl(Frame, FD, Command, GuestArgument);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
+WafexGuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
                          std::uint32_t GuestArgument) {
   return GuestBlockIoctl32(Frame, FD, Command, GuestArgument);
 }

@@ -23,7 +23,7 @@ $end_info$
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
 #include "wafex/SoftwareMappings.h"
 #include "wafex/GuestSharedMemoryMapping.h"
 #include "wafex/GuestRemap.h"
@@ -330,7 +330,7 @@ LoadCodeCache(FEXCore::Core::InternalThreadState& Thread, VMATracking::VMATracki
 
 void* SyscallHandler::GuestMmap(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, void* addr, size_t length, int prot, int flags,
                                 int fd, off_t offset) {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   constexpr std::uint64_t Guest32AddressLimit = std::uint64_t {1} << 32;
   constexpr std::uint64_t GuestMap32AddressLimit = std::uint64_t {1} << 31;
   constexpr std::uint32_t GuestMapFixedNoReplace = 0x100000;
@@ -418,7 +418,7 @@ void* SyscallHandler::GuestMmap(bool Is64Bit, FEXCore::Core::InternalThreadState
 }
 
 uint64_t SyscallHandler::GuestMunmap(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, void* addr, uint64_t length) {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   return WasmUnmapGuestMemory(CTX, this, Thread, reinterpret_cast<uint64_t>(addr), length);
 #endif
   LOGMAN_THROW_A_FMT(Is64Bit || (reinterpret_cast<uintptr_t>(addr) >> 32) == 0, "values must fit to 32 bits: {}", fmt::ptr(addr));
@@ -460,7 +460,7 @@ uint64_t SyscallHandler::GuestMunmap(bool Is64Bit, FEXCore::Core::InternalThread
 
 uint64_t SyscallHandler::GuestMremap(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, void* old_address, size_t old_size,
                                      size_t new_size, int flags, void* new_address) {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   constexpr std::uint64_t Guest32AddressLimit = std::uint64_t {1} << 32;
   const std::uint64_t GuestAddressLimit = Is64Bit ? TASK_MAX_64BIT : Guest32AddressLimit;
   return WasmRemapGuestMemory(CTX, this, Thread, reinterpret_cast<uint64_t>(old_address), old_size, new_size, flags,
@@ -543,7 +543,7 @@ int SyscallHandler::OpenCodeMapFile() {
 }
 
 uint64_t SyscallHandler::GuestMprotect(FEXCore::Core::InternalThreadState* Thread, void* addr, size_t len, int prot) {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   return WasmProtectGuestMemory(CTX, this, Thread, reinterpret_cast<uint64_t>(addr), len, prot);
 #endif
   uint64_t Result {};
@@ -595,7 +595,7 @@ uint64_t SyscallHandler::GuestMprotect(FEXCore::Core::InternalThreadState* Threa
 }
 
 uint64_t SyscallHandler::GuestShmat(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, int shmid, const void* shmaddr, int shmflg) {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   if (!Is64Bit) {
     const std::uint64_t GuestAddress = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(shmaddr));
     return WasmAttachGuestSharedMemory(Thread ? Thread->CTX : nullptr, this, Thread, shmid, GuestAddress, shmflg,
@@ -638,7 +638,7 @@ uint64_t SyscallHandler::GuestShmat(bool Is64Bit, FEXCore::Core::InternalThreadS
 }
 
 uint64_t SyscallHandler::GuestShmdt(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, const void* shmaddr) {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   if (!Is64Bit) {
     const std::uint64_t GuestAddress = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(shmaddr));
     return WasmDetachGuestSharedMemory(Thread ? Thread->CTX : nullptr, this, Thread, GuestAddress);
@@ -834,7 +834,7 @@ SyscallHandler::TrackMmap(FEXCore::Core::InternalThreadState* Thread, uint64_t a
 }
 
 void SyscallHandler::AddVirtualPage(FEXCore::Core::InternalThreadState* Thread, uint64_t addr, size_t length, int prot) {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
   WasmTrackGuestVirtualPage(CTX, this, Thread, addr, length, prot);
   return;
 #endif

@@ -10,17 +10,17 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmSetSyscallUserDispatch64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexSetSyscallUserDispatch64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Mode, std::uint64_t Offset,
   std::uint64_t Length, std::uint64_t SelectorGuestAddr);
 
 // Returns 1 if the syscall must be trapped with SIGSYS (SYS_USER_DISPATCH),
 // 0 if the syscall is allowed.
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmTrySyscallUserDispatch(
+extern "C" FEX_DEFAULT_VISIBILITY int WafexTrySyscallUserDispatch(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t JITPC);
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmClearSyscallUserDispatchForThread(
+extern "C" FEX_DEFAULT_VISIBILITY void WafexClearSyscallUserDispatchForThread(
   FEXCore::Core::CpuStateFrame* Frame);
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmHasSyscallUserDispatchEnabled() noexcept;
-FEX_DEFAULT_VISIBILITY const std::atomic<std::uint32_t>* FEXWasmGetSyscallUserDispatchFlagPtr() noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY int WafexHasSyscallUserDispatchEnabled() noexcept;
+FEX_DEFAULT_VISIBILITY const std::atomic<std::uint32_t>* WafexGetSyscallUserDispatchFlagPtr() noexcept;

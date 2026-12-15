@@ -5,7 +5,7 @@ project(fex_libz_thunk LANGUAGES C CXX)
 set(FEX_LIBZ_THUNK_SIDE "" CACHE STRING "Build side: host or guest")
 set_property(CACHE FEX_LIBZ_THUNK_SIDE PROPERTY STRINGS host guest)
 
-foreach(_required IN ITEMS FEX_SOURCE_ROOT FEX_WASM_JIT_SOURCE_ROOT FEX_X86_DEV_ROOTFS FEX_HOST_THUNKGEN FEX_ZLIB_SOURCE_ROOT)
+foreach(_required IN ITEMS FEX_SOURCE_ROOT WAFEX_JIT_SOURCE_ROOT FEX_X86_DEV_ROOTFS FEX_HOST_THUNKGEN FEX_ZLIB_SOURCE_ROOT)
   if (NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
     message(FATAL_ERROR "Set ${_required} when configuring the libz thunk")
   endif()
@@ -14,7 +14,7 @@ endforeach()
 foreach(_required_path IN ITEMS
     "${FEX_SOURCE_ROOT}/ThunkLibs/include/common/Host.h"
     "${FEX_SOURCE_ROOT}/ThunkLibs/include/common/Guest.h"
-    "${FEX_WASM_JIT_SOURCE_ROOT}/scripts/prepare-thunk-provider.py"
+    "${WAFEX_JIT_SOURCE_ROOT}/scripts/prepare-thunk-provider.py"
     "${CMAKE_CURRENT_SOURCE_DIR}/ChecksumCombine.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/libz_interface.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/DeflateStream.cpp"
@@ -73,8 +73,8 @@ set(_zlib_include_args
 
 if (FEX_LIBZ_THUNK_SIDE STREQUAL "host")
   foreach(_required IN ITEMS
-      FEX_WASM64_SDK_ROOT FEX_WASM_MAX_MEMORY_PAGES FEX_GENERATED_CONFIG_INCLUDE
-      FEX_THUNKGEN_HOST_ARGS_FILE FEX_WASM_HOST_THUNK_STUB)
+      WAFEX64_SDK_ROOT WAFEX_MAX_MEMORY_PAGES FEX_GENERATED_CONFIG_INCLUDE
+      FEX_THUNKGEN_HOST_ARGS_FILE WAFEX_HOST_THUNK_STUB)
     if (NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
       message(FATAL_ERROR "Set ${_required} for the wasm64 libz host thunk")
     endif()
@@ -82,9 +82,9 @@ if (FEX_LIBZ_THUNK_SIDE STREQUAL "host")
   foreach(_required_path IN ITEMS
       "${FEX_GENERATED_CONFIG_INCLUDE}"
       "${FEX_SOURCE_ROOT}/FEXCore/include"
-      "${FEX_WASM_JIT_SOURCE_ROOT}/Source"
+      "${WAFEX_JIT_SOURCE_ROOT}/Source"
       "${FEX_THUNKGEN_HOST_ARGS_FILE}"
-      "${FEX_WASM_HOST_THUNK_STUB}")
+      "${WAFEX_HOST_THUNK_STUB}")
     if (NOT EXISTS "${_required_path}")
       message(FATAL_ERROR "Required wasm64 host thunk input is missing: ${_required_path}")
     endif()
@@ -114,7 +114,7 @@ if (FEX_LIBZ_THUNK_SIDE STREQUAL "host")
   target_include_directories(z-host-64 PRIVATE
     "${_generated_dir}"
     "${FEX_SOURCE_ROOT}/ThunkLibs/include"
-    "${FEX_WASM_JIT_SOURCE_ROOT}/Source"
+    "${WAFEX_JIT_SOURCE_ROOT}/Source"
     "${FEX_SOURCE_ROOT}/FEXCore/include"
     "${FEX_GENERATED_CONFIG_INCLUDE}"
     "${FEX_ZLIB_SOURCE_ROOT}"
@@ -122,7 +122,7 @@ if (FEX_LIBZ_THUNK_SIDE STREQUAL "host")
   set_target_properties(zlibstatic PROPERTIES C_VISIBILITY_PRESET hidden)
   target_link_libraries(z-host-64 PRIVATE zlibstatic dl)
   target_link_options(z-host-64 PRIVATE
-    "${FEX_WASM_HOST_THUNK_STUB}"
+    "${WAFEX_HOST_THUNK_STUB}"
     "LINKER:--unresolved-symbols=report-all")
 
   # Compile the engine separately as a focused SDK check. The host DSO also
@@ -136,7 +136,7 @@ if (FEX_LIBZ_THUNK_SIDE STREQUAL "host")
     target_compile_options(z-${_stream_engine_lower}-stream-engine-obj PRIVATE -fwrapv -fno-builtin)
     target_include_directories(z-${_stream_engine_lower}-stream-engine-obj PRIVATE
       "${FEX_SOURCE_ROOT}/ThunkLibs/include"
-      "${FEX_WASM_JIT_SOURCE_ROOT}/Source"
+      "${WAFEX_JIT_SOURCE_ROOT}/Source"
       "${FEX_SOURCE_ROOT}/FEXCore/include"
       "${FEX_GENERATED_CONFIG_INCLUDE}"
       "${FEX_ZLIB_SOURCE_ROOT}"
@@ -281,7 +281,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
 
   add_executable(libz-copy-stream-consumer StreamCopyGuestTest.cpp)
   target_compile_features(libz-copy-stream-consumer PRIVATE cxx_std_20)
-  target_compile_definitions(libz-copy-stream-consumer PRIVATE FEXWASM_LIBZ_COPY_GUEST=1)
+  target_compile_definitions(libz-copy-stream-consumer PRIVATE WAFEX_LIBZ_COPY_GUEST=1)
   target_compile_options(libz-copy-stream-consumer PRIVATE -fno-builtin)
   target_include_directories(libz-copy-stream-consumer PRIVATE
     "${FEX_ZLIB_SOURCE_ROOT}"
@@ -302,7 +302,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
 
   add_executable(libz-gzip-stream-consumer GzipStreamGuestTest.cpp)
   target_compile_features(libz-gzip-stream-consumer PRIVATE cxx_std_20)
-  target_compile_definitions(libz-gzip-stream-consumer PRIVATE FEXWASM_GZIP_GUEST_TEST=1)
+  target_compile_definitions(libz-gzip-stream-consumer PRIVATE WAFEX_GZIP_GUEST_TEST=1)
   target_compile_options(libz-gzip-stream-consumer PRIVATE -fno-builtin)
   target_include_directories(libz-gzip-stream-consumer PRIVATE
     "${FEX_ZLIB_SOURCE_ROOT}"
@@ -323,7 +323,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
 
   add_executable(libz-gzip-char-consumer GzipCharGuestTest.cpp)
   target_compile_features(libz-gzip-char-consumer PRIVATE cxx_std_20)
-  target_compile_definitions(libz-gzip-char-consumer PRIVATE FEXWASM_GZIP_GUEST_TEST=1)
+  target_compile_definitions(libz-gzip-char-consumer PRIVATE WAFEX_GZIP_GUEST_TEST=1)
   target_compile_options(libz-gzip-char-consumer PRIVATE -fno-builtin)
   target_include_directories(libz-gzip-char-consumer PRIVATE
     "${FEX_ZLIB_SOURCE_ROOT}"
@@ -344,7 +344,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
 
   add_executable(libz-gzip-seek-consumer GzipSeekGuestTest.cpp)
   target_compile_features(libz-gzip-seek-consumer PRIVATE cxx_std_20)
-  target_compile_definitions(libz-gzip-seek-consumer PRIVATE FEXWASM_GZIP_GUEST_TEST=1)
+  target_compile_definitions(libz-gzip-seek-consumer PRIVATE WAFEX_GZIP_GUEST_TEST=1)
   target_compile_options(libz-gzip-seek-consumer PRIVATE -fno-builtin)
   target_include_directories(libz-gzip-seek-consumer PRIVATE
     "${FEX_ZLIB_SOURCE_ROOT}"
@@ -365,7 +365,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
 
   add_executable(libz-gzip-control-consumer GzipControlGuestTest.cpp)
   target_compile_features(libz-gzip-control-consumer PRIVATE cxx_std_20)
-  target_compile_definitions(libz-gzip-control-consumer PRIVATE FEXWASM_GZIP_GUEST_TEST=1)
+  target_compile_definitions(libz-gzip-control-consumer PRIVATE WAFEX_GZIP_GUEST_TEST=1)
   target_compile_options(libz-gzip-control-consumer PRIVATE -fno-builtin)
   target_include_directories(libz-gzip-control-consumer PRIVATE
     "${FEX_ZLIB_SOURCE_ROOT}"
@@ -486,7 +486,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
 
   add_executable(libz-gzip-printf-consumer GzipPrintfGuestTest.cpp)
   target_compile_features(libz-gzip-printf-consumer PRIVATE cxx_std_20)
-  target_compile_definitions(libz-gzip-printf-consumer PRIVATE FEXWASM_GZIP_GUEST_TEST=1)
+  target_compile_definitions(libz-gzip-printf-consumer PRIVATE WAFEX_GZIP_GUEST_TEST=1)
   target_compile_options(libz-gzip-printf-consumer PRIVATE -fno-builtin)
   target_include_directories(libz-gzip-printf-consumer PRIVATE
     "${FEX_ZLIB_SOURCE_ROOT}"
@@ -507,7 +507,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
 
   add_executable(libz-gzip-config-consumer GzipConfigGuestTest.cpp)
   target_compile_features(libz-gzip-config-consumer PRIVATE cxx_std_20)
-  target_compile_definitions(libz-gzip-config-consumer PRIVATE FEXWASM_GZIP_GUEST_TEST=1)
+  target_compile_definitions(libz-gzip-config-consumer PRIVATE WAFEX_GZIP_GUEST_TEST=1)
   target_compile_options(libz-gzip-config-consumer PRIVATE -fno-builtin)
   target_include_directories(libz-gzip-config-consumer PRIVATE
     "${FEX_ZLIB_SOURCE_ROOT}"
@@ -528,7 +528,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
 
   add_executable(libz-gzip-gets-consumer GzipGetsGuestTest.cpp)
   target_compile_features(libz-gzip-gets-consumer PRIVATE cxx_std_20)
-  target_compile_definitions(libz-gzip-gets-consumer PRIVATE FEXWASM_GZIP_GUEST_TEST=1)
+  target_compile_definitions(libz-gzip-gets-consumer PRIVATE WAFEX_GZIP_GUEST_TEST=1)
   target_compile_options(libz-gzip-gets-consumer PRIVATE -fno-builtin)
   target_include_directories(libz-gzip-gets-consumer PRIVATE
     "${FEX_ZLIB_SOURCE_ROOT}"
@@ -549,7 +549,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
 
   add_executable(libz-gzip-close-mode-consumer GzipCloseModeGuestTest.cpp)
   target_compile_features(libz-gzip-close-mode-consumer PRIVATE cxx_std_20)
-  target_compile_definitions(libz-gzip-close-mode-consumer PRIVATE FEXWASM_GZIP_GUEST_TEST=1)
+  target_compile_definitions(libz-gzip-close-mode-consumer PRIVATE WAFEX_GZIP_GUEST_TEST=1)
   target_compile_options(libz-gzip-close-mode-consumer PRIVATE -fno-builtin)
   target_include_directories(libz-gzip-close-mode-consumer PRIVATE
     "${FEX_ZLIB_SOURCE_ROOT}"
@@ -570,7 +570,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
 
   add_executable(libz-gzip-runtime-consumer GzipRuntimeGuestTest.cpp)
   target_compile_features(libz-gzip-runtime-consumer PRIVATE cxx_std_20)
-  target_compile_definitions(libz-gzip-runtime-consumer PRIVATE FEXWASM_GZIP_GUEST_TEST=1)
+  target_compile_definitions(libz-gzip-runtime-consumer PRIVATE WAFEX_GZIP_GUEST_TEST=1)
   target_compile_options(libz-gzip-runtime-consumer PRIVATE -fno-builtin)
   target_include_directories(libz-gzip-runtime-consumer PRIVATE
     "${FEX_ZLIB_SOURCE_ROOT}"

@@ -11,8 +11,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#if !defined(__wasm64__) || !defined(FEX_WASM_MAX_MEMORY_PAGES)
-#error "Build with the fixed Wasm64 SDK and its FEX_WASM_MAX_MEMORY_PAGES"
+#if !defined(__wasm64__) || !defined(WAFEX_MAX_MEMORY_PAGES)
+#error "Build with the fixed Wasm64 SDK and its WAFEX_MAX_MEMORY_PAGES"
 #endif
 
 __attribute__((import_module("fex_jit_v1"), import_name("create")))
@@ -26,7 +26,7 @@ uint32_t arena_release(uint32_t id, uint32_t generation);
 __attribute__((import_module("fex_jit_v1"), import_name("invoke")))
 uint64_t arena_invoke(uint32_t id, uint32_t generation, uint32_t ordinal, uint64_t value);
 
-__attribute__((export_name("FEXWasmProbeHelper")))
+__attribute__((export_name("WafexProbeHelper")))
 uint64_t probe_helper(uint64_t value) {
   return value;
 }
@@ -52,7 +52,7 @@ static size_t make_module(uint8_t *bytes, uint8_t increment) {
   *out++ = 2;
   *out++ = 7; // shared memory64 with a maximum
   *out++ = 0;
-  uint32_t pages = FEX_WASM_MAX_MEMORY_PAGES;
+  uint32_t pages = WAFEX_MAX_MEMORY_PAGES;
   do {
     const uint8_t low = pages & 0x7f;
     pages >>= 7;
@@ -63,7 +63,7 @@ static size_t make_module(uint8_t *bytes, uint8_t increment) {
   *out++ = 0x70; // funcref
   *out++ = 4; // table64
   *out++ = 0;
-  out = name(name(out, "env"), "FEXWasmProbeHelper");
+  out = name(name(out, "env"), "WafexProbeHelper");
   *out++ = 0; // function import of type zero
   *out++ = 0;
   *import_size = (uint8_t)(out - import_size - 1);

@@ -255,7 +255,7 @@ bool ProcessRobustFutex(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Futex
       // Use Linux's shared-key FUTEX_WAKE. The futex backend resolves private
       // VMAs and regular-file aliases; some shared-anonymous/special-file keys
       // remain unsupported and must not be changed into private wakes.
-      (void)FEXWasmGuestFutex(Frame, FutexAddress, FUTEX_WAKE, 1, 0, 0, 0);
+      (void)WafexGuestFutex(Frame, FutexAddress, FUTEX_WAKE, 1, 0, 0, 0);
       return true;
     case OwnerDiedResult::Retry: continue;
     }
@@ -309,7 +309,7 @@ bool AddAddress(std::uint64_t Base, std::uint64_t Offset, std::uint64_t& Result)
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSetRobustList64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Head, std::uint64_t Length) {
+WafexGuestSetRobustList64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Head, std::uint64_t Length) {
   if (Frame == nullptr || Frame->Thread == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -326,7 +326,7 @@ FEXWasmGuestSetRobustList64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t H
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSetRobustList32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Head, std::uint32_t Length) {
+WafexGuestSetRobustList32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Head, std::uint32_t Length) {
   // The compat ABI has a 12-byte robust_list_head. Like Linux, record the
   // guest pointer without probing it; the kernel does not read the head here.
   if (Length != 12) {
@@ -345,7 +345,7 @@ FEXWasmGuestSetRobustList32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t H
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetRobustList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t HeadOut, std::uint64_t LengthOut) {
+WafexGuestGetRobustList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t HeadOut, std::uint64_t LengthOut) {
   if (Frame == nullptr || Frame->Thread == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -368,18 +368,18 @@ FEXWasmGuestGetRobustList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pi
   // Linux writes the length first. If the head output then faults, the length
   // remains visible to the caller.
   if (!ValidateGuestBuffer(LengthOut, sizeof(Length)) ||
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(LengthOut)), &Length, sizeof(Length)) != 0) {
+      Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(LengthOut)), &Length, sizeof(Length)) != 0) {
     return ErrorResult(EFAULT);
   }
   if (!ValidateGuestBuffer(HeadOut, sizeof(Head)) ||
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(HeadOut)), &Head, sizeof(Head)) != 0) {
+      Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(HeadOut)), &Head, sizeof(Head)) != 0) {
     return ErrorResult(EFAULT);
   }
   return 0;
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetRobustList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint32_t HeadOut, std::uint32_t LengthOut) {
+WafexGuestGetRobustList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint32_t HeadOut, std::uint32_t LengthOut) {
   if (Frame == nullptr || Frame->Thread == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -404,11 +404,11 @@ FEXWasmGuestGetRobustList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pi
   // The compat kernel writes len_ptr first, then head_ptr. Preserve the
   // partial-write behavior when the second user copy fails.
   if (!ValidateGuestBuffer(LengthOut, sizeof(Length)) ||
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(LengthOut)), &Length, sizeof(Length)) != 0) {
+      Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(LengthOut)), &Length, sizeof(Length)) != 0) {
     return ErrorResult(EFAULT);
   }
   if (!ValidateGuestBuffer(HeadOut, sizeof(Head)) ||
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(HeadOut)), &Head, sizeof(Head)) != 0) {
+      Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(HeadOut)), &Head, sizeof(Head)) != 0) {
     return ErrorResult(EFAULT);
   }
   return 0;

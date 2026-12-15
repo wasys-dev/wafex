@@ -28,11 +28,11 @@ extern "C" long __wrap_syscall(long Number, ...) {
 }
 
 int main() {
-  assert(FEXWasm::HostSyscall(CaptureWords) == 17);
+  assert(Wafex::HostSyscall(CaptureWords) == 17);
   assert((Arguments == std::array<long, 6> {}));
-  assert(FEXWasm::HostSyscall(CaptureWords, -3, 4294967296L) == 17);
+  assert(Wafex::HostSyscall(CaptureWords, -3, 4294967296L) == 17);
   assert((Arguments == std::array<long, 6> {-3, 4294967296L, 0, 0, 0, 0}));
-  assert(FEXWasm::HostSyscall(CaptureWords, 1, 2, 3, 4, 5, -6) == 17);
+  assert(Wafex::HostSyscall(CaptureWords, 1, 2, 3, 4, 5, -6) == 17);
   assert((Arguments == std::array<long, 6> {1, 2, 3, 4, 5, -6}));
-  assert(FEXWasm::HostSyscall(SYS_getpid) == ::getpid());
+  assert(Wafex::HostSyscall(SYS_getpid) == ::getpid());
 }

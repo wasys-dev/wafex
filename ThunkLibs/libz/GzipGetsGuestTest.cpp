@@ -24,7 +24,7 @@ constexpr std::size_t FirstLineSize = sizeof(FirstLine) - 1;
 constexpr std::size_t SecondLineSize = sizeof(SecondLine) - 1;
 
 bool PositionIs(gzFile File, z_off64_t Position) {
-#if defined(FEXWASM_GZIP_GUEST_TEST)
+#if defined(WAFEX_GZIP_GUEST_TEST)
   return File && File->have == 0 && File->next == nullptr && File->pos == Position;
 #else
   return File && File->pos == Position;

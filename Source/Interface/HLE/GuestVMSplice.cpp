@@ -33,10 +33,10 @@ namespace {
 constexpr std::uint32_t GuestIovMax = IOV_MAX;
 constexpr std::uint64_t GuestPageSize = 4096;
 constexpr std::uint64_t GuestMaxRWCount = static_cast<std::uint64_t>(INT_MAX) & ~(GuestPageSize - 1);
-#ifndef FEX_WASM_HOST_FAULT_ADDRESS
-#error "FEX_WASM_HOST_FAULT_ADDRESS must reserve an inaccessible linear-memory address"
+#ifndef WAFEX_HOST_FAULT_ADDRESS
+#error "WAFEX_HOST_FAULT_ADDRESS must reserve an inaccessible linear-memory address"
 #endif
-constexpr std::uint64_t HostFaultAddress = FEX_WASM_HOST_FAULT_ADDRESS;
+constexpr std::uint64_t HostFaultAddress = WAFEX_HOST_FAULT_ADDRESS;
 static_assert(GuestIovMax == 1024);
 
 struct GuestIovec {
@@ -236,7 +236,7 @@ void MarkCapturedSharedFileWrites(const std::vector<FEXCore::CPU::WasmGuestAddre
       }
       const std::uint64_t HostAddress = BackingBase + MappingOffset;
       if (HostAddress > UINTPTR_MAX || SpanLength > SIZE_MAX ||
-          FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostAddress)),
+          WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostAddress)),
                                   static_cast<std::size_t>(SpanLength)) != 0) {
         return;
       }
@@ -305,7 +305,7 @@ int AppendTranslatedRange(const std::vector<FEXCore::CPU::WasmGuestAddressSpace:
     }
 
     if (SpanLength == 0 || HostAddress > UINTPTR_MAX || SpanLength > SIZE_MAX ||
-        FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostAddress)),
+        WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostAddress)),
                                  static_cast<std::size_t>(SpanLength)) != 0) {
       return AppendFaultSuffix();
     }
@@ -372,9 +372,9 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
     GuestIovec Entry {};
     // Linux imports iov_len before iov_base, then validates the signed length.
     // Reading the fields separately also preserves that order for split pages.
-    if (FEXWasmCopyFromUser(&Entry.Length,
+    if (Wasm64CopyFromUser(&Entry.Length,
                            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(DescriptorAddress + WordSize)), WordSize) != 0 ||
-        FEXWasmCopyFromUser(&Entry.Base,
+        Wasm64CopyFromUser(&Entry.Base,
                            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(DescriptorAddress)), WordSize) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -478,12 +478,12 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
       }
       if (SmcCount != 0) {
         if (Overflowed) {
-          FEXCore::CPU::FEXWasmInvalidateCodeRange(
+          FEXCore::CPU::WafexInvalidateCodeRange(
             Frame, GuestIovecsPtr[Index].Base & ~FEXCore::CPU::WasmMemoryPageMask,
             Span + FEXCore::CPU::WasmMemoryPageSize);
         } else {
           for (size_t i = 0; i < SmcCount; ++i) {
-            FEXCore::CPU::FEXWasmInvalidateCodeRange(Frame, SmcRanges[i].Base, SmcRanges[i].Length);
+            FEXCore::CPU::WafexInvalidateCodeRange(Frame, SmcRanges[i].Base, SmcRanges[i].Length);
           }
         }
       }
@@ -516,12 +516,12 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestVMSplice64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestVMSplice64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestIovec, std::uint64_t IovecCount, std::uint32_t Flags) {
   return GuestVMSplice(Frame, FD, GuestIovec, IovecCount, Flags, GuestIovecFormat::Native64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestVMSplice32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestVMSplice32(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t GuestIovec, std::uint32_t IovecCount, std::uint32_t Flags) {
   return GuestVMSplice(Frame, FD, GuestIovec, IovecCount, Flags, GuestIovecFormat::Compat32);
 }

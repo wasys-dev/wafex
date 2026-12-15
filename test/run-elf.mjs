@@ -91,7 +91,7 @@ let cooperativeYieldCount = 0;
 let guestManifest;
 let guestMemoryBytes;
 
-const cpuidLaneNames = ['FEXWasmCPUID_EAX', 'FEXWasmCPUID_EBX', 'FEXWasmCPUID_ECX', 'FEXWasmCPUID_EDX'];
+const cpuidLaneNames = ['WafexCPUID_EAX', 'WafexCPUID_EBX', 'WafexCPUID_ECX', 'WafexCPUID_EDX'];
 const cpuidLaneFields = ['eax', 'ebx', 'ecx', 'edx'];
 const maxU32 = 0xffff_ffffn;
 const maxU64 = 0xffff_ffff_ffff_ffffn;
@@ -339,19 +339,19 @@ try {
       return BigInt(queryCPUID(functionId, leaf)[field]);
     };
   }
-  systemImports.FEXWasmXGetBV = (framePointer, functionArg) => {
+  systemImports.WafexXGetBV = (framePointer, functionArg) => {
     assertFrameArgument(framePointer);
     return queryXGetBV(asU32(functionArg, 'XGetBV function'));
   };
-  systemImports.FEXWasmCycleCounter = framePointer => {
+  systemImports.WafexCycleCounter = framePointer => {
     assertFrameArgument(framePointer);
     return queryCycleCounter();
   };
-  systemImports.FEXWasmProcessorID = framePointer => {
+  systemImports.WafexProcessorID = framePointer => {
     assertFrameArgument(framePointer);
     return queryProcessorID();
   };
-  systemImports.FEXWasmInvalidateCode = (framePointer, guestEntryArgument) => {
+  systemImports.WafexInvalidateCode = (framePointer, guestEntryArgument) => {
     assertFrameArgument(framePointer);
     const guestEntry = asU64(guestEntryArgument, 'code invalidation entry');
     assert.ok(executableSegments.some(segment => guestEntry >= segment.address && guestEntry < segment.end),
@@ -360,7 +360,7 @@ try {
       `code invalidation entry 0x${guestEntry.toString(16)} must identify a cached Wasm block`);
     ++invalidateCodeCount;
   };
-  systemImports.FEXWasmRandomValue = (framePointer, reseedArgument) => {
+  systemImports.WafexRandomValue = (framePointer, reseedArgument) => {
     assertFrameArgument(framePointer);
     const reseed = parseRandomReseed(reseedArgument);
     assert.equal(pendingRandomResult, null, 'a random value query cannot start before the prior pair is consumed');
@@ -368,7 +368,7 @@ try {
     pendingRandomResult = { framePointer, reseed, ...result };
     return result.value;
   };
-  systemImports.FEXWasmRandomValid = (framePointer, reseedArgument) => {
+  systemImports.WafexRandomValid = (framePointer, reseedArgument) => {
     assertFrameArgument(framePointer);
     const reseed = parseRandomReseed(reseedArgument);
     assert.notEqual(pendingRandomResult, null, 'a random validity query must consume a pending value query');
@@ -390,62 +390,62 @@ try {
     assert.ok(imports.every(item => item.module === 'env'), 'all block imports must use env');
     const functionImports = imports.filter(item => item.kind === 'function').map(item => item.name);
     const allowedFunctionImports = new Set([
-      'FEXWasmValidateCodeBytes',
-      'FEXWasmMemoryLoad',
-      'FEXWasmMemoryStore',
-      'FEXWasmMemoryAtomic',
-      'FEXWasmMemoryLoadVectorLow',
-      'FEXWasmMemoryLoadVectorHigh',
-      'FEXWasmMemoryStoreVectorScalar',
-      'FEXWasmMemoryCAS128Low',
-      'FEXWasmMemoryCAS128High',
+      'WafexValidateCodeBytes',
+      'WafexMemoryLoad',
+      'WafexMemoryStore',
+      'WafexMemoryAtomic',
+      'WafexMemoryLoadVectorLow',
+      'WafexMemoryLoadVectorHigh',
+      'WafexMemoryStoreVectorScalar',
+      'WafexMemoryCAS128Low',
+      'WafexMemoryCAS128High',
       ...cpuidLaneNames,
-      'FEXWasmXGetBV',
-      'FEXWasmCycleCounter',
-      'FEXWasmProcessorID',
-      'FEXWasmRandomValue',
-      'FEXWasmRandomValid',
-      'FEXWasmInvalidateCode',
-      'FEXWasmSoftFloatBinaryLow',
-      'FEXWasmSoftFloatBinaryHigh',
-      'FEXWasmSoftFloatConvertLow',
-      'FEXWasmSoftFloatConvertHigh',
-      'FEXWasmSoftFloatUnaryLow',
-      'FEXWasmSoftFloatUnaryHigh',
-      'FEXWasmSoftFloatToIntegerScalar',
-      'FEXWasmSSEFloat32Low',
-      'FEXWasmSSEFloat32High',
-      'FEXWasmSSEFloat64Low',
-      'FEXWasmSSEFloat64High',
-      'FEXWasmSSEFMA32Bits',
-      'FEXWasmSSEFMA32Flags',
-      'FEXWasmSSEFMA64Bits',
-      'FEXWasmSSEFMA64Flags',
-      'FEXWasmSSEHalfConvertBits',
-      'FEXWasmSSEHalfConvertFlags',
+      'WafexXGetBV',
+      'WafexCycleCounter',
+      'WafexProcessorID',
+      'WafexRandomValue',
+      'WafexRandomValid',
+      'WafexInvalidateCode',
+      'WafexSoftFloatBinaryLow',
+      'WafexSoftFloatBinaryHigh',
+      'WafexSoftFloatConvertLow',
+      'WafexSoftFloatConvertHigh',
+      'WafexSoftFloatUnaryLow',
+      'WafexSoftFloatUnaryHigh',
+      'WafexSoftFloatToIntegerScalar',
+      'WafexSSEFloat32Low',
+      'WafexSSEFloat32High',
+      'WafexSSEFloat64Low',
+      'WafexSSEFloat64High',
+      'WafexSSEFMA32Bits',
+      'WafexSSEFMA32Flags',
+      'WafexSSEFMA64Bits',
+      'WafexSSEFMA64Flags',
+      'WafexSSEHalfConvertBits',
+      'WafexSSEHalfConvertFlags',
     ]);
     assert.ok(functionImports.every(name => allowedFunctionImports.has(name)), 'block imports an unknown system function');
     assert.equal(new Set(functionImports).size, functionImports.length, 'block contains duplicate function imports');
     const cpuidImportCount = functionImports.filter(name => cpuidLaneNames.includes(name)).length;
     assert.ok(cpuidImportCount === 0 || cpuidImportCount === cpuidLaneNames.length,
       'CPUID scalar imports must include either all four lanes or none');
-    const randomImportCount = functionImports.filter(name => name === 'FEXWasmRandomValue' || name === 'FEXWasmRandomValid').length;
+    const randomImportCount = functionImports.filter(name => name === 'WafexRandomValue' || name === 'WafexRandomValid').length;
     assert.ok(randomImportCount === 0 || randomImportCount === 2,
       'RDRAND scalar imports must include both value and valid getters or none');
-    const halfImportCount = functionImports.filter(name => name === 'FEXWasmSSEHalfConvertBits' ||
-      name === 'FEXWasmSSEHalfConvertFlags').length;
+    const halfImportCount = functionImports.filter(name => name === 'WafexSSEHalfConvertBits' ||
+      name === 'WafexSSEHalfConvertFlags').length;
     assert.ok(halfImportCount === 0 || halfImportCount === 2, 'SSE half imports must include both result and flags or none');
     for (const kind of ['Binary', 'Convert', 'Unary']) {
-      const count = functionImports.filter(name => name === `FEXWasmSoftFloat${kind}Low` ||
-        name === `FEXWasmSoftFloat${kind}High`).length;
+      const count = functionImports.filter(name => name === `WafexSoftFloat${kind}Low` ||
+        name === `WafexSoftFloat${kind}High`).length;
       assert.ok(count === 0 || count === 2, 'SoftFloat imports must include both result halves or none');
     }
-    const vectorLoadImportCount = functionImports.filter(name => name === 'FEXWasmMemoryLoadVectorLow' ||
-      name === 'FEXWasmMemoryLoadVectorHigh').length;
+    const vectorLoadImportCount = functionImports.filter(name => name === 'WafexMemoryLoadVectorLow' ||
+      name === 'WafexMemoryLoadVectorHigh').length;
     assert.ok(vectorLoadImportCount === 0 || vectorLoadImportCount === 2,
       'vector memory loads must include both low and high imports');
-    const cas128ImportCount = functionImports.filter(name => name === 'FEXWasmMemoryCAS128Low' ||
-      name === 'FEXWasmMemoryCAS128High').length;
+    const cas128ImportCount = functionImports.filter(name => name === 'WafexMemoryCAS128Low' ||
+      name === 'WafexMemoryCAS128High').length;
     assert.ok(cas128ImportCount === 0 || cas128ImportCount === 2,
       'CAS128 must include both low and high imports');
     const instance = await WebAssembly.instantiate(module, { env: systemImports });
@@ -513,7 +513,7 @@ try {
   assert.notEqual(exitCode, undefined, 'the program must exit within the development step bound');
   if (expectedFault) assert.ok(observedExpectedFault, 'the expected synchronous fault must occur');
   if (expectSMC) {
-    assert.ok(invalidateCodeCount > 0, 'the SMC fixture must invoke FEXWasmInvalidateCode');
+    assert.ok(invalidateCodeCount > 0, 'the SMC fixture must invoke WafexInvalidateCode');
     assert.ok(memoryBackedCompileCount > 0, 'the SMC fixture must recompile from current guest executable bytes');
   }
   if (expectCooperativeYield) {

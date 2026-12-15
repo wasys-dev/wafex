@@ -365,7 +365,7 @@ bool LinuxModuleTransport::Commit(uint32_t Generation, uint8_t const* ModuleByte
   }
 
   char Name[48];
-  int NameSize = std::snprintf(Name, sizeof(Name), "fex-wasm-jit-%u", Generation);
+  int NameSize = std::snprintf(Name, sizeof(Name), "wafex-%u", Generation);
   if (NameSize < 0 || static_cast<size_t>(NameSize) >= sizeof(Name)) {
     std::fprintf(stderr, "linux module transport: generation %u could not format memfd name\n", Generation);
     Modules.erase(RecordIt);

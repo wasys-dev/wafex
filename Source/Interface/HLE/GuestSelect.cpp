@@ -37,14 +37,14 @@ static_assert(offsetof(struct timespec, tv_nsec) == 8);
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 #endif
 
 namespace {
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
 }
 } // namespace
@@ -95,7 +95,7 @@ int CopyGuestFDSetIn(GuestFDSet& Set, std::size_t Size) noexcept {
     Set.Buffer.reset(Buffer);
   }
   Set.Data = Buffer;
-  return FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), Size);
+  return Wasm64CopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), Size);
 }
 
 int CopyGuestFDSetOut(GuestFDSet& Set, std::size_t Size) noexcept {
@@ -106,7 +106,7 @@ int CopyGuestFDSetOut(GuestFDSet& Set, std::size_t Size) noexcept {
     return EFAULT;
   }
 
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), Set.Data, Size);
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), Set.Data, Size);
 }
 
 int CopyGuestTimevalIn(std::uint64_t GuestAddress, struct timeval& HostTimeout) noexcept {
@@ -116,7 +116,7 @@ int CopyGuestTimevalIn(std::uint64_t GuestAddress, struct timeval& HostTimeout) 
   if (!GuestRangeFits(GuestAddress, sizeof(HostTimeout))) {
     return EFAULT;
   }
-  return FEXWasmCopyFromUser(&HostTimeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(HostTimeout));
+  return Wasm64CopyFromUser(&HostTimeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(HostTimeout));
 }
 
 int CopyGuestTimevalOut(std::uint64_t GuestAddress, const struct timeval& HostTimeout) noexcept {
@@ -126,7 +126,7 @@ int CopyGuestTimevalOut(std::uint64_t GuestAddress, const struct timeval& HostTi
   if (!GuestRangeFits(GuestAddress, sizeof(HostTimeout))) {
     return EFAULT;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &HostTimeout, sizeof(HostTimeout));
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &HostTimeout, sizeof(HostTimeout));
 }
 
 int ConvertTimevalToTimespec(const struct timeval& Timeout, struct timespec& KernelTimeout) noexcept {
@@ -153,7 +153,7 @@ void ConvertTimespecToTimeval(const struct timespec& KernelTimeout, struct timev
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSelect(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFDS,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSelect(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFDS,
                                                                    std::uint64_t GuestReadFDs, std::uint64_t GuestWriteFDs,
                                                                    std::uint64_t GuestExceptFDs, std::uint64_t GuestTimeout) {
   if (Frame == nullptr) {
@@ -343,7 +343,7 @@ int CopyGuestFDSet32In(GuestFDSet32& Set, std::size_t GuestWordCount, std::size_
     Set.HostWords = std::move(HeapHostWords);
   }
 
-  const int CopyError = FEXWasmCopyFromUser(
+  const int CopyError = Wasm64CopyFromUser(
     GuestBuf, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), GuestSize);
   if (CopyError != 0) {
     return CopyError;
@@ -388,7 +388,7 @@ int CopyGuestFDSet32Out(GuestFDSet32& Set, std::size_t GuestWordCount) noexcept 
     const std::uint64_t HostWord = Host[Index / 2];
     Guest[Index] = static_cast<std::uint32_t>(HostWord >> ((Index & 1) * 32));
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), GuestBuf, GuestSize);
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), GuestBuf, GuestSize);
 }
 
 int ConvertTimeval32ToTimespec(const GuestTimeval32& Guest, struct timespec& Host) noexcept {
@@ -431,7 +431,7 @@ std::uint64_t RunSelect32(std::int32_t NFDS, std::uint64_t GuestReadFDs, std::ui
     if (!GuestRangeFits(GuestTimeout, sizeof(GuestTimeval))) {
       return ErrorResult(EFAULT);
     }
-    const int CopyError = FEXWasmCopyFromUser(
+    const int CopyError = Wasm64CopyFromUser(
       &GuestTimeval, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(GuestTimeval));
     if (CopyError != 0) {
       return ErrorResult(CopyError);
@@ -448,7 +448,7 @@ std::uint64_t RunSelect32(std::int32_t NFDS, std::uint64_t GuestReadFDs, std::ui
   if (NFDS == 0 && GuestTimeout != 0 && KernelTimeout.tv_sec == 0 && KernelTimeout.tv_nsec == 0) {
     const GuestTimeval32 ZeroGuestTimeval = ConvertTimespecToTimeval32(KernelTimeout);
     const int TimeoutCopyError = GuestRangeFits(GuestTimeout, sizeof(ZeroGuestTimeval))
-                                   ? FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)),
+                                   ? Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)),
                                                        &ZeroGuestTimeval, sizeof(ZeroGuestTimeval))
                                    : EFAULT;
     return TimeoutCopyError != 0 ? ErrorResult(TimeoutCopyError) : 0;
@@ -498,7 +498,7 @@ std::uint64_t RunSelect32(std::int32_t NFDS, std::uint64_t GuestReadFDs, std::ui
   if (GuestTimeout != 0) {
     const GuestTimeval32 GuestTimeval = ConvertTimespecToTimeval32(KernelTimeout);
     const int TimeoutCopyError = GuestRangeFits(GuestTimeout, sizeof(GuestTimeval))
-                                   ? FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)), &GuestTimeval,
+                                   ? Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)), &GuestTimeval,
                                                        sizeof(GuestTimeval))
                                    : EFAULT;
     if (OutputError == 0) {
@@ -514,7 +514,7 @@ std::uint64_t RunSelect32(std::int32_t NFDS, std::uint64_t GuestReadFDs, std::ui
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSelect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFDS, std::uint64_t GuestReadFDs,
+WafexGuestSelect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFDS, std::uint64_t GuestReadFDs,
                      std::uint64_t GuestWriteFDs, std::uint64_t GuestExceptFDs, std::uint64_t GuestTimeout) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -524,7 +524,7 @@ FEXWasmGuestSelect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFDS, std
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSelectArgs32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestSelectArgs) {
+WafexGuestSelectArgs32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestSelectArgs) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -533,7 +533,7 @@ FEXWasmGuestSelectArgs32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   if (!GuestRangeFits(GuestSelectArgs, sizeof(Args))) {
     return ErrorResult(EFAULT);
   }
-  const int CopyError = FEXWasmCopyFromUser(
+  const int CopyError = Wasm64CopyFromUser(
     &Args, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSelectArgs)), sizeof(Args));
   if (CopyError != 0) {
     return ErrorResult(CopyError);

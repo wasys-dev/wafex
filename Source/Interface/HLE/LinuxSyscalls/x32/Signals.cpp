@@ -156,7 +156,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     sigaction, [](FEXCore::Core::CpuStateFrame* Frame, int signum, const OldGuestSigAction_32* act, OldGuestSigAction_32* oldact) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestSigAction32(Frame, signum, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(act)),
+      return WafexGuestSigAction32(Frame, signum, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(act)),
                                      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(oldact)));
 #else
       GuestSigAction* act64_p {};
@@ -192,7 +192,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
       }
 
 #if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestRtSigAction32(Frame, signum, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(act)),
+      return WafexGuestRtSigAction32(Frame, signum, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(act)),
                                        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(oldact)), sigsetsize);
 #else
       GuestSigAction* act64_p {};
@@ -224,7 +224,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, uint64_t* set, compat_ptr<FEXCore::x86::siginfo_t> info,
                                const struct timespec32* timeout, size_t sigsetsize) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-                              return FEXWasmGuestSigTimedWait32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(set)),
+                              return WafexGuestSigTimedWait32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(set)),
                                                                 static_cast<uint64_t>(static_cast<uintptr_t>(info)),
                                                                 static_cast<uint64_t>(reinterpret_cast<uintptr_t>(timeout)), sigsetsize);
 #else
@@ -253,7 +253,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, uint64_t* set, compat_ptr<FEXCore::x86::siginfo_t> info,
                                const struct timespec* timeout, size_t sigsetsize) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-                              return FEXWasmGuestSigTimedWaitTime64(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(set)),
+                              return WafexGuestSigTimedWaitTime64(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(set)),
                                                                     static_cast<uint64_t>(static_cast<uintptr_t>(info)),
                                                                     static_cast<uint64_t>(reinterpret_cast<uintptr_t>(timeout)), sigsetsize);
 #else
@@ -273,7 +273,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
     pidfd_send_signal,
     [](FEXCore::Core::CpuStateFrame* Frame, int pidfd, int sig, compat_ptr<FEXCore::x86::siginfo_t> info, unsigned int flags) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestPidfdSendSignal32(Frame, pidfd, sig, static_cast<uint64_t>(static_cast<uintptr_t>(info)), flags);
+      return WafexGuestPidfdSendSignal32(Frame, pidfd, sig, static_cast<uint64_t>(static_cast<uintptr_t>(info)), flags);
 #else
       siginfo_t* InfoHost_ptr {};
       siginfo_t InfoHost {};
@@ -291,7 +291,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     rt_sigqueueinfo, [](FEXCore::Core::CpuStateFrame* Frame, pid_t pid, int sig, compat_ptr<FEXCore::x86::siginfo_t> info) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestSigqueueinfo32(Frame, pid, sig, static_cast<uint64_t>(static_cast<uintptr_t>(info)));
+      return WafexGuestSigqueueinfo32(Frame, pid, sig, static_cast<uint64_t>(static_cast<uintptr_t>(info)));
 #else
       siginfo_t info64 {};
       siginfo_t* info64_p {};
@@ -310,7 +310,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     rt_tgsigqueueinfo, [](FEXCore::Core::CpuStateFrame* Frame, pid_t tgid, pid_t tid, int sig, compat_ptr<FEXCore::x86::siginfo_t> info) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestTgsigqueueinfo32(Frame, tgid, tid, sig, static_cast<uint64_t>(static_cast<uintptr_t>(info)));
+      return WafexGuestTgsigqueueinfo32(Frame, tgid, tid, sig, static_cast<uint64_t>(static_cast<uintptr_t>(info)));
 #else
       siginfo_t info64 {};
       siginfo_t* info64_p {};

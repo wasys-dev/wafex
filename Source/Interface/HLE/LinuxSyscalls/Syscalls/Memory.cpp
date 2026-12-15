@@ -6,7 +6,7 @@ $end_info$
 */
 
 #include "LinuxSyscalls/Syscalls.h"
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
 #include "wafex/GuestAdvice.h"
 #endif
 #include "LinuxSyscalls/x64/Syscalls.h"
@@ -28,7 +28,7 @@ void RegisterMemory(FEX::HLE::SyscallHandler* Handler) {
   });
 
   REGISTER_SYSCALL_IMPL(madvise, [](FEXCore::Core::CpuStateFrame* Frame, void* addr, size_t length, int32_t advice) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
     return FEX::HLE::WasmAdviseGuestMemory(Frame->Thread->CTX, _SyscallHandler, Frame->Thread,
                                          reinterpret_cast<uint64_t>(addr), length, advice);
 #endif

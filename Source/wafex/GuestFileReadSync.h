@@ -26,7 +26,7 @@ struct GuestReadFileClassification {
 // or access-mode errors are delegated to the host syscall to preserve its
 // ordinary EBADF behavior; a valid descriptor which no longer matches the
 // active managed-file scope is Stale.
-[[nodiscard]] bool FEXWasmBorrowedReadFDIsStale(int FD) noexcept;
+[[nodiscard]] bool WafexBorrowedReadFDIsStale(int FD) noexcept;
 
 // Prepare a current-position read whose regular-file source may have
 // guest-dirty shared mappings. The helper conservatively synchronizes the
@@ -36,7 +36,7 @@ struct GuestReadFileClassification {
 // for the original descriptor; the caller must not close it. A nonzero result
 // is a Linux negative errno encoded in uint64_t. The caller owns and must
 // close a nonnegative StableFD only when Borrowed is false.
-std::uint64_t FEXWasmPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
+std::uint64_t WafexPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
                                                std::uint64_t Count, int& StableFD, bool& Borrowed,
                                                GuestReadFileClassification* Classification = nullptr) noexcept;
 
@@ -46,7 +46,7 @@ std::uint64_t FEXWasmPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Fr
 // Borrowed is true only for the original descriptor; the caller must not close
 // it. A nonzero result is a Linux negative errno encoded in uint64_t. The
 // caller owns and must close a nonnegative StableFD only when Borrowed is false.
-std::uint64_t FEXWasmPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
+std::uint64_t WafexPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
                                            std::int64_t Offset, std::uint64_t Count, int& StableFD, bool& Borrowed,
                                            GuestReadFileClassification* Classification = nullptr,
                                            const struct stat* PreStatus = nullptr) noexcept;
@@ -58,7 +58,7 @@ std::uint64_t FEXWasmPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, 
 // must not close it. A nonzero result is a Linux negative errno encoded in
 // uint64_t. The caller owns and must close a nonnegative StableInFD only when
 // Borrowed is false.
-std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
+std::uint64_t WafexPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
                                               std::int32_t InFD, const std::int64_t* InputOffset, std::uint64_t Count,
                                               int& StableInFD, bool& Borrowed) noexcept;
 
@@ -69,7 +69,7 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
 // it. A nonzero result is a Linux negative errno encoded in uint64_t. The
 // caller owns and must close a nonnegative StableInFD only when Borrowed is
 // false.
-std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
+std::uint64_t WafexPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
                                             std::int32_t OutFD, const std::int64_t* InputOffset, bool OutputOffsetPresent,
                                             std::uint64_t Length, int& StableInFD, bool& Borrowed) noexcept;
 } // namespace FEX::HLE

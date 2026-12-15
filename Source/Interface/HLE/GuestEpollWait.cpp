@@ -38,14 +38,14 @@ static_assert(sizeof(((struct timespec*)nullptr)->tv_nsec) == sizeof(std::int64_
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 #endif
 
 namespace {
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
 }
 } // namespace
@@ -80,7 +80,7 @@ int CopySignalMask(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestSigna
     return EFAULT;
   }
   (void)Frame;
-  return FEXWasmCopyFromUser(&HostSignalMask, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSignalMask)), sizeof(HostSignalMask));
+  return Wasm64CopyFromUser(&HostSignalMask, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSignalMask)), sizeof(HostSignalMask));
 }
 
 struct HostEventBuffer {
@@ -140,7 +140,7 @@ int CopyHostEventsToGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
     std::memcpy(&HostEvent, HostBytes + Index * sizeof(struct epoll_event), sizeof(HostEvent));
     const FEX::HLE::EpollInternal::LinuxX64EpollEvent GuestEvent = FEX::HLE::EpollInternal::ToGuestEvent(HostEvent);
     const std::uint64_t GuestAddress = GuestEvents + Index * FEX::HLE::EpollInternal::LinuxKernelEpollEventSize;
-    const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &GuestEvent, sizeof(GuestEvent));
+    const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &GuestEvent, sizeof(GuestEvent));
     if (CopyError != 0) {
       // Linux ep_send_events_proc returns the number of events already copied
       // when a later event faults; only a fault on the first event is -EFAULT.
@@ -181,7 +181,7 @@ std::uint64_t FinishWait(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   if (RawResult < 0 || RawResult > FEX::HLE::EpollInternal::MaxLinuxEpollEvents) {
     return ErrorResult(EIO);
   }
-  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 1'000'000ULL);
+  WafexRefreshSmallSharedMappingsIfDue(Frame, 1'000'000ULL);
   if (RawResult == 0) {
     return 0;
   }
@@ -192,7 +192,7 @@ std::uint64_t FinishWait(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestEpollPwait64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollFD, std::uint64_t GuestEvents, std::int32_t MaxEvents,
+WafexGuestEpollPwait64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollFD, std::uint64_t GuestEvents, std::int32_t MaxEvents,
                          std::int32_t Timeout, std::uint64_t GuestSignalMask, std::uint64_t SignalSetSize) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -211,7 +211,7 @@ FEXWasmGuestEpollPwait64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Epoll
     return ErrorResult(AllocationError);
   }
 
-  FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {Frame, GuestSignalMask != 0, HostSignalMask};
+  Wafex::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {Frame, GuestSignalMask != 0, HostSignalMask};
   const std::uint64_t EffectiveHostSignalMask =
     GuestSignalMask != 0 ? TemporarySignalMaskScope.HostMask() : HostSignalMask;
 
@@ -220,7 +220,7 @@ FEXWasmGuestEpollPwait64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Epoll
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestEpollPwait2(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollFD, std::uint64_t GuestEvents, std::int32_t MaxEvents,
+WafexGuestEpollPwait2(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollFD, std::uint64_t GuestEvents, std::int32_t MaxEvents,
                         std::uint64_t GuestTimeout, std::uint64_t GuestSignalMask, std::uint64_t SignalSetSize) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -235,7 +235,7 @@ FEXWasmGuestEpollPwait2(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollF
       return ErrorResult(EFAULT);
     }
     const int CopyError =
-      FEXWasmCopyFromUser(&HostTimeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(HostTimeout));
+      Wasm64CopyFromUser(&HostTimeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(HostTimeout));
     if (CopyError != 0) {
       return ErrorResult(CopyError);
     }
@@ -257,7 +257,7 @@ FEXWasmGuestEpollPwait2(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollF
     return ErrorResult(AllocationError);
   }
 
-  FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {Frame, GuestSignalMask != 0, HostSignalMask};
+  Wafex::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {Frame, GuestSignalMask != 0, HostSignalMask};
   const std::uint64_t EffectiveHostSignalMask =
     GuestSignalMask != 0 ? TemporarySignalMaskScope.HostMask() : HostSignalMask;
 

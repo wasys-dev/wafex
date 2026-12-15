@@ -55,7 +55,7 @@ GLenum glGetError(void) { return fex_glGetError(); }
 const GLubyte* glGetString(GLenum name) {
   static __thread char str_buf[128] = {};
   str_buf[0] = '\0';
-  (void)fexfn_pack_FEXWasmGLCopyString(name, reinterpret_cast<uint64_t>(str_buf), sizeof(str_buf));
+  (void)fexfn_pack_WafexGLCopyString(name, reinterpret_cast<uint64_t>(str_buf), sizeof(str_buf));
   return reinterpret_cast<const GLubyte*>(str_buf);
 }
 void glGetIntegerv(GLenum pname, GLint* data) { fex_glGetIntegerv(pname, data); }

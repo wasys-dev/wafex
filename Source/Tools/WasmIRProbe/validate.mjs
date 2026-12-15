@@ -34,8 +34,8 @@ const { run } = new WebAssembly.Instance(
   {
     env: {
       memory,
-      FEXWasmValidateCodeBytes: () => 0n,
-      FEXWasmInvalidateCode: () => {},
+      WafexValidateCodeBytes: () => 0n,
+      WafexInvalidateCode: () => {},
     },
   },
 ).exports;

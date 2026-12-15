@@ -254,7 +254,7 @@ namespace {
         return -(errno != 0 ? errno : ENOMEM);
       }
       if (!Page->Owner || Page->HostAddress > std::numeric_limits<std::uintptr_t>::max() ||
-          FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Page->HostAddress)),
+          WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Page->HostAddress)),
                                    static_cast<std::size_t>(GuestPageSize)) != 0) {
         return -EFAULT;
       }
@@ -400,7 +400,7 @@ namespace {
 
         const std::uint64_t HostOverlayAddress = GuestBackingBase + OffsetInMapping;
         if (HostOverlayAddress > std::numeric_limits<std::uintptr_t>::max() || OverlayLength > std::numeric_limits<std::size_t>::max() ||
-            FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostOverlayAddress)),
+            WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostOverlayAddress)),
                                      static_cast<std::size_t>(OverlayLength)) != 0) {
           return -EFAULT;
         }
@@ -466,7 +466,7 @@ namespace {
             const std::uint64_t GuestTailAddress = Existing.Base + MappingOffset + TailOffset;
             const std::uint64_t HostTailAddress = GuestBackingBase + MappingOffset + TailOffset;
             if (HostTailAddress > std::numeric_limits<std::uintptr_t>::max() || TailLength > std::numeric_limits<std::size_t>::max() ||
-                FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostTailAddress)),
+                WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostTailAddress)),
                                          static_cast<std::size_t>(TailLength)) != 0) {
               return -EFAULT;
             }
@@ -521,7 +521,7 @@ namespace {
           const std::uint64_t GuestTailAddress = Existing.Base + MappingOffset + TailOffset;
           const std::uint64_t HostTailAddress = GuestBackingBase + MappingOffset + TailOffset;
           if (HostTailAddress > std::numeric_limits<std::uintptr_t>::max() || TailLength > std::numeric_limits<std::size_t>::max() ||
-              FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostTailAddress)),
+              WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostTailAddress)),
                                        static_cast<std::size_t>(TailLength)) != 0) {
             return -EFAULT;
           }
@@ -560,7 +560,7 @@ namespace {
 
     FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};
     char HostPath[PATH_MAX];
-    const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+    const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return ErrorResult(PathError);
     }
@@ -649,12 +649,12 @@ namespace {
       }
       return (*OperationContext->Operation)(StableFD, OperationContext->Length);
     };
-    return FEXWasmMutateStableFile(Frame, Handler, StableFD.Get(), static_cast<std::uint64_t>(Length), GuestFileSizePolicy::SetExact,
+    return WafexMutateStableFile(Frame, Handler, StableFD.Get(), static_cast<std::uint64_t>(Length), GuestFileSizePolicy::SetExact,
                                    0, 0, CallOperation, &Context);
   }
 } // namespace
 
-int FEXWasmPrepareFileByteMutationPlan(
+int WafexPrepareFileByteMutationPlan(
   std::span<const FEXCore::CPU::WasmGuestAddressSpace::Mapping> CurrentMappings, const struct stat& FileStatus,
   std::uint64_t FileOffset, std::uint64_t Length, bool ClampPrivateRangesToEOF, GuestFileByteMutationPlan& Plan) noexcept {
   Plan.PrivateRanges.clear();
@@ -720,7 +720,7 @@ int FEXWasmPrepareFileByteMutationPlan(
             OverlapLength - 1 > std::numeric_limits<std::uintptr_t>::max() - HostBase ||
             OverlapLength > std::numeric_limits<std::uint64_t>::max() - HostBase ||
             OverlapLength > std::numeric_limits<std::size_t>::max() ||
-            FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostBase)),
+            WafexValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(HostBase)),
                                      static_cast<std::size_t>(OverlapLength)) != 0) {
           return -EFAULT;
         }
@@ -742,7 +742,7 @@ int FEXWasmPrepareFileByteMutationPlan(
   return 0;
 }
 
-void FEXWasmApplyFileByteMutation(
+void WafexApplyFileByteMutation(
   FEXCore::CPU::WasmGuestAddressSpace* AddressSpace,
   std::span<const std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> SharedChunks,
   const GuestFileByteMutationPlan& Plan, const GuestFileByteMutation& Mutation, std::uint64_t ActualLength) noexcept {
@@ -809,7 +809,7 @@ void FEXWasmApplyFileByteMutation(
   }
 }
 
-std::uint64_t FEXWasmMutateStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+std::uint64_t WafexMutateStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
                                       std::uint64_t RequestedSize, GuestFileSizePolicy SizePolicy, std::uint64_t ZeroBegin,
                                       std::uint64_t ZeroEnd, GuestFileMutationOperation Operation, void* Opaque,
                                       GuestFileMutationRangeResolver ResolveCacheRange) {
@@ -940,7 +940,7 @@ std::uint64_t FEXWasmMutateStableFile(FEXCore::Core::CpuStateFrame* Frame, Sysca
     }
 
     if (ZeroBegin < ZeroEnd) {
-      const int PlanResult = FEXWasmPrepareFileByteMutationPlan(
+      const int PlanResult = WafexPrepareFileByteMutationPlan(
         CurrentMappings, FileStatus, ZeroBegin, ZeroEnd - ZeroBegin, false, ByteMutationPlan);
       if (PlanResult != 0) {
         return ErrorResult(ErrorFromNegativeResult(PlanResult));
@@ -986,7 +986,7 @@ std::uint64_t FEXWasmMutateStableFile(FEXCore::Core::CpuStateFrame* Frame, Sysca
                                                                 ZeroNewlyExposedBytes);
       if (ZeroBegin < ZeroEnd) {
         const GuestFileByteMutation Mutation {GuestFileByteMutationKind::Zero, ZeroBegin, ZeroEnd - ZeroBegin, {}};
-        FEXWasmApplyFileByteMutation(AddressSpace, SharedFileChunks, ByteMutationPlan, Mutation, Mutation.Length);
+        WafexApplyFileByteMutation(AddressSpace, SharedFileChunks, ByteMutationPlan, Mutation, Mutation.Length);
       }
       for (const CowPageRange& Range : CowRangesToClear) {
         Range.PrivateFileState->ClearCowRange(Range.ImageOffset, Range.Length);
@@ -1010,7 +1010,7 @@ std::uint64_t FEXWasmMutateStableFile(FEXCore::Core::CpuStateFrame* Frame, Sysca
   return Result;
 }
 
-std::uint64_t FEXWasmPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+std::uint64_t WafexPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
                                                const GuestFilePositionedWrite& Write,
                                                GuestFilePositionedWriteOperation Operation, void* Opaque) {
   constexpr std::uint64_t MaxFileSize = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
@@ -1192,7 +1192,7 @@ std::uint64_t FEXWasmPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Fra
       return ErrorResult(ENOMEM);
     }
 
-    const int PlanResult = FEXWasmPrepareFileByteMutationPlan(MutationMappings, FileStatus, Write.FileOffset, Write.Length, false,
+    const int PlanResult = WafexPrepareFileByteMutationPlan(MutationMappings, FileStatus, Write.FileOffset, Write.Length, false,
                                                               ByteMutationPlan);
     if (PlanResult != 0) {
       return ErrorResult(ErrorFromNegativeResult(PlanResult));
@@ -1261,7 +1261,7 @@ std::uint64_t FEXWasmPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Fra
       }
 
       const GuestFileByteMutation Mutation {GuestFileByteMutationKind::Copy, Write.FileOffset, Write.Length, Write.Source};
-      FEXWasmApplyFileByteMutation(AddressSpace, SharedFileChunks, ByteMutationPlan, Mutation, ActualLength);
+      WafexApplyFileByteMutation(AddressSpace, SharedFileChunks, ByteMutationPlan, Mutation, ActualLength);
       if (HasPreparedOverlays) {
         const int PublishResult = AddressSpace->PublishMappingsLocked(std::move(Prepared), RetiredSnapshot, MemoryGuard);
         if (PublishResult != 0) {
@@ -1317,7 +1317,7 @@ static void ReadBackMappedFileBytes(
         FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
         AddressSpace->GetSharedFileBacking().MergeInitializedBytesPreservingDirty(SharedChunks, Offset, Bytes);
         const GuestFileByteMutation Mutation {GuestFileByteMutationKind::Copy, Offset, Amount, Bytes};
-        FEXWasmApplyFileByteMutation(AddressSpace, {}, ByteMutationPlan, Mutation, Amount);
+        WafexApplyFileByteMutation(AddressSpace, {}, ByteMutationPlan, Mutation, Amount);
       }
       Offset += Amount;
     }
@@ -1468,7 +1468,7 @@ static std::uint64_t UnpositionedWriteStableFile(
     if (HasBusErrorMapping) {
       // Ask the host to resolve the actual write position, including append.
       // Only bytes below the old EOF can be written back before this operation.
-      const auto FlushResult = FEXWasmWriteBackSharedFileRange(CurrentMappings, static_cast<std::uint64_t>(FileStatus.st_dev),
+      const auto FlushResult = WafexWriteBackSharedFileRange(CurrentMappings, static_cast<std::uint64_t>(FileStatus.st_dev),
         static_cast<std::uint64_t>(FileStatus.st_ino), 0, OldSize, false);
       if (FlushResult != 0) {
         return FlushResult;
@@ -1557,7 +1557,7 @@ static std::uint64_t UnpositionedWriteStableFile(
     }
     MergeFileTransferRanges(ReadbackRanges);
 
-    const int PlanResult = FEXWasmPrepareFileByteMutationPlan(
+    const int PlanResult = WafexPrepareFileByteMutationPlan(
         CurrentMappings, FileStatus, MinimumFileOffset,
         MaximumFileEnd - MinimumFileOffset, false, ByteMutationPlan);
     if (PlanResult != 0) {
@@ -1596,7 +1596,7 @@ static std::uint64_t UnpositionedWriteStableFile(
       const auto FlushEnd = std::min(OldSize, MaximumFileEnd);
       const auto FlushLength = FlushEnd > MinimumFileOffset ? FlushEnd - MinimumFileOffset : 0;
       const std::uint64_t FlushResult =
-          FEX::HLE::FEXWasmWriteBackSharedFileRange(
+          FEX::HLE::WafexWriteBackSharedFileRange(
               CurrentMappings, static_cast<std::uint64_t>(FileStatus.st_dev),
               static_cast<std::uint64_t>(FileStatus.st_ino), MinimumFileOffset,
               FlushLength, false);
@@ -1663,7 +1663,7 @@ static std::uint64_t UnpositionedWriteStableFile(
   return HostResultBits;
 }
 
-std::uint64_t FEXWasmUnpositionedWriteStableFile(
+std::uint64_t WafexUnpositionedWriteStableFile(
     FEXCore::Core::CpuStateFrame *Frame, SyscallHandler *Handler, int StableFD,
     std::uint64_t Length, GuestFilePositionedWriteOperation Operation,
     void *Opaque) {
@@ -1689,7 +1689,7 @@ static int WriteBackFileTransferSource(
       }
     }
   }
-  const auto Result = FEXWasmWriteBackSharedFileRange(Mappings, static_cast<std::uint64_t>(Status.st_dev),
+  const auto Result = WafexWriteBackSharedFileRange(Mappings, static_cast<std::uint64_t>(Status.st_dev),
     static_cast<std::uint64_t>(Status.st_ino), Begin, Length, false);
   return Result != 0 ? ErrorFromNegativeResult(static_cast<int>(static_cast<std::int64_t>(Result))) : 0;
 }
@@ -1784,7 +1784,7 @@ static long TransferToImplicitFilePosition(FEXCore::Core::CpuStateFrame* Frame, 
 
 static long RawSendfile64(int SourceFD, int DestinationFD, std::int64_t* InputOffset, std::uint64_t Count) noexcept {
   errno = 0;
-  return FEXWasm::HostSyscall(SYS_sendfile64, DestinationFD, SourceFD,
+  return Wafex::HostSyscall(SYS_sendfile64, DestinationFD, SourceFD,
                              static_cast<long>(reinterpret_cast<std::uintptr_t>(InputOffset)), static_cast<long>(Count));
 }
 
@@ -2001,7 +2001,7 @@ static void RefreshMappedFileLocked(FEXCore::Core::CpuStateFrame* Frame, int Des
     MergeFileTransferRanges(ReadbackRanges);
     const auto RangeBegin = ReadbackRanges.front().Begin;
     Refresh.CoveredLength = ReadbackRanges.back().End - RangeBegin;
-    const int PlanResult = FEXWasmPrepareFileByteMutationPlan(Mappings, FileStatus, RangeBegin, Refresh.CoveredLength, true, Refresh.Plan);
+    const int PlanResult = WafexPrepareFileByteMutationPlan(Mappings, FileStatus, RangeBegin, Refresh.CoveredLength, true, Refresh.Plan);
     if (PlanResult != 0) {
       ERROR_AND_DIE_FMT("Wasm {} committed bytes but destination alias preparation failed: errno={}", Operation, -PlanResult);
     }
@@ -2067,7 +2067,7 @@ static void RefreshSpliceDestination(FEXCore::Core::CpuStateFrame* Frame, Syscal
   InvalidateMappedFileRefresh(Handler, Frame->Thread, Refresh);
 }
 
-std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+std::uint64_t WafexShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
                                           std::uint64_t Offset, std::uint64_t Length, bool Collapse,
                                           bool BorrowedManagedFD, GuestFileMutationOperation Operation, void* Opaque) {
   constexpr std::uint64_t MaxFileSize = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
@@ -2242,7 +2242,7 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
 
     const std::uint64_t FlushLength = OldSize > InvalidationBegin ? OldSize - InvalidationBegin : 0;
     if (FlushLength != 0) {
-      const auto FlushResult = FEXWasmWriteBackSharedFileRange(
+      const auto FlushResult = WafexWriteBackSharedFileRange(
         CurrentMappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino),
         InvalidationBegin, FlushLength, false);
       if (FlushResult != 0) {
@@ -2282,7 +2282,7 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
       }
     }
 
-    const int PlanResult = FEXWasmPrepareFileByteMutationPlan(
+    const int PlanResult = WafexPrepareFileByteMutationPlan(
       MutationMappings, FileStatus, InvalidationBegin, MutationEnd - InvalidationBegin, false, ByteMutationPlan);
     if (PlanResult != 0) {
       return ErrorResult(ErrorFromNegativeResult(PlanResult));
@@ -2406,7 +2406,7 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
   return Result;
 }
 
-std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int InFD,
+std::optional<long> WafexSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int InFD,
                                                 int OutFD, std::int64_t* OutputOffset, std::uint64_t Length,
                                                 std::uint32_t Flags) noexcept {
   constexpr std::uint32_t SupportedFlags = SPLICE_F_MOVE | SPLICE_F_NONBLOCK | SPLICE_F_MORE | SPLICE_F_GIFT;
@@ -2501,7 +2501,7 @@ std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* 
       }
     }
     if (FlushLength != 0) {
-      const auto FlushResult = FEXWasmWriteBackSharedFileRange(Mappings, static_cast<std::uint64_t>(DestinationStatus.st_dev),
+      const auto FlushResult = WafexWriteBackSharedFileRange(Mappings, static_cast<std::uint64_t>(DestinationStatus.st_dev),
         static_cast<std::uint64_t>(DestinationStatus.st_ino), Begin, FlushLength, false);
       if (FlushResult != 0) {
         errno = ErrorFromNegativeResult(static_cast<int>(static_cast<std::int64_t>(FlushResult)));
@@ -2513,7 +2513,7 @@ std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* 
   // Neither mapping nor memory synchronization may span a pipe operation.
   const auto CallHost = [&]() noexcept -> ssize_t {
     errno = 0;
-    return static_cast<ssize_t>(FEXWasm::HostSyscall(SYS_splice, Source.Get(), 0L, Destination.Get(),
+    return static_cast<ssize_t>(Wafex::HostSyscall(SYS_splice, Source.Get(), 0L, Destination.Get(),
       static_cast<long>(reinterpret_cast<std::uintptr_t>(OutputOffset)), static_cast<long>(Length), static_cast<long>(Flags)));
   };
   long Result {};
@@ -2594,7 +2594,7 @@ static std::optional<long> TrySendfileToRegularFile(FEXCore::Core::CpuStateFrame
     errno = EIO;
     return -1;
   }
-  if (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(Source.Get())) {
+  if (BorrowedManagedSource && WafexBorrowedReadFDIsStale(Source.Get())) {
     errno = ESTALE;
     return -1;
   }
@@ -2652,14 +2652,14 @@ static std::optional<long> TrySendfileToRegularFile(FEXCore::Core::CpuStateFrame
         errno = ESTALE;
         return -1;
       }
-      if (Context.BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(Context.SourceFD)) {
+      if (Context.BorrowedManagedSource && WafexBorrowedReadFDIsStale(Context.SourceFD)) {
         errno = ESTALE;
         return -1;
       }
 
       return RunManagedFileWriteTransaction(Session->Client, OutputFD, [&]() noexcept -> ssize_t {
         if (!MatchesManagedWritableFileSnapshot(OutputFD, Context.OutputStatus) ||
-            (Context.BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(Context.SourceFD))) {
+            (Context.BorrowedManagedSource && WafexBorrowedReadFDIsStale(Context.SourceFD))) {
           errno = ESTALE;
           return -1;
         }
@@ -2681,7 +2681,7 @@ static std::optional<long> TrySendfileToRegularFile(FEXCore::Core::CpuStateFrame
   }
 
   const auto CallHost = [&](int HostSourceFD, int HostDestinationFD) noexcept {
-    if (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(HostSourceFD)) {
+    if (BorrowedManagedSource && WafexBorrowedReadFDIsStale(HostSourceFD)) {
       errno = ESTALE;
       return -1L;
     }
@@ -2695,7 +2695,7 @@ static std::optional<long> TrySendfileToRegularFile(FEXCore::Core::CpuStateFrame
                                         InputOffset, Count, CallHost);
 }
 
-long FEXWasmSendfileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
+long WafexSendfileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
                            std::int32_t InFD, std::int64_t* InputOffset, std::uint64_t Count) noexcept {
   if (Count == 0 || Frame == nullptr) {
     return RawSendfile64(InFD, OutFD, InputOffset, Count);
@@ -2708,7 +2708,7 @@ long FEXWasmSendfileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* 
   // can block while a peer changes a mapping, so run it outside the VMA lock.
   int StableInFD = -1;
   bool BorrowedStableInFD = false;
-  const std::uint64_t PrepareResult = FEXWasmPrepareSendfileInputSync(Frame, Handler, OutFD, InFD, InputOffset, Count,
+  const std::uint64_t PrepareResult = WafexPrepareSendfileInputSync(Frame, Handler, OutFD, InFD, InputOffset, Count,
                                                                      StableInFD, BorrowedStableInFD);
   if (PrepareResult != 0) {
     const int Error = static_cast<int>(-static_cast<std::int64_t>(PrepareResult));
@@ -2716,14 +2716,14 @@ long FEXWasmSendfileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* 
     return -1;
   }
   const ScopedFileDescriptor Source {BorrowedStableInFD ? -1 : StableInFD};
-  if (BorrowedStableInFD && FEXWasmBorrowedReadFDIsStale(StableInFD)) {
+  if (BorrowedStableInFD && WafexBorrowedReadFDIsStale(StableInFD)) {
     errno = ESTALE;
     return -1;
   }
   return RawSendfile64(StableInFD >= 0 ? StableInFD : InFD, OutFD, InputOffset, Count);
 }
 
-long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
+long WafexCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
                                 std::int64_t* InputOffset, std::int32_t OutFD, std::int64_t* OutputOffset,
                                 std::uint64_t Length, std::uint32_t Flags) noexcept {
   static_assert(sizeof(long) == sizeof(std::uint64_t));
@@ -2845,13 +2845,13 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       const auto* Session = WasmAuxiliaryFileMappingScope::Current();
       if (Session == nullptr || !Session->Writable || !Session->Client ||
           !MatchesManagedWritableFileSnapshot(HostDestinationFD, CandidateStatus) ||
-          (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(HostSourceFD))) {
+          (BorrowedManagedSource && WafexBorrowedReadFDIsStale(HostSourceFD))) {
         errno = ESTALE;
         return -1L;
       }
       return static_cast<long>(RunManagedFileWriteTransaction(Session->Client, HostDestinationFD, [&]() noexcept -> ssize_t {
         if (!MatchesManagedWritableFileSnapshot(HostDestinationFD, CandidateStatus) ||
-            (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(HostSourceFD))) {
+            (BorrowedManagedSource && WafexBorrowedReadFDIsStale(HostSourceFD))) {
           errno = ESTALE;
           return -1;
         }
@@ -2860,7 +2860,7 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
     };
 
     const auto CallManagedSourceHost = [&](int HostSourceFD, int HostDestinationFD) noexcept {
-      if (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(HostSourceFD)) {
+      if (BorrowedManagedSource && WafexBorrowedReadFDIsStale(HostSourceFD)) {
         errno = ESTALE;
         return -1L;
       }
@@ -3028,13 +3028,13 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       }
       const auto* Session = WasmAuxiliaryFileMappingScope::Current();
       if (Session == nullptr || !Session->Writable || !Session->Client ||
-          (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(SourceFD))) {
+          (BorrowedManagedSource && WafexBorrowedReadFDIsStale(SourceFD))) {
         errno = ESTALE;
         return -1;
       }
       return RunManagedFileWriteTransaction(Session->Client, OutFD, [&]() noexcept -> ssize_t {
         if (!MatchesManagedWritableFileSnapshot(OutFD, CandidateStatus) ||
-            (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(SourceFD))) {
+            (BorrowedManagedSource && WafexBorrowedReadFDIsStale(SourceFD))) {
           errno = ESTALE;
           return -1;
         }
@@ -3156,7 +3156,7 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       return -1;
     }
 
-    const int PlanResult = FEXWasmPrepareFileByteMutationPlan(MutationMappings, FileStatus, OutputBegin, Length, false,
+    const int PlanResult = WafexPrepareFileByteMutationPlan(MutationMappings, FileStatus, OutputBegin, Length, false,
                                                               ByteMutationPlan);
     if (PlanResult != 0) {
       errno = ErrorFromNegativeResult(PlanResult);
@@ -3227,7 +3227,7 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       // its output. The writeback is buffered and may remain visible if the
       // following host syscall fails. New stores after this point remain dirty
       // and are preserved by the readback merge below.
-      const std::uint64_t SyncResult = FEX::HLE::FEXWasmWriteBackSharedFileRange(
+      const std::uint64_t SyncResult = FEX::HLE::WafexWriteBackSharedFileRange(
         CurrentMappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), OutputBegin,
         Length, false);
       if (SyncResult != 0) {
@@ -3237,7 +3237,7 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       }
     }
 
-    if (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(SourceFD)) {
+    if (BorrowedManagedSource && WafexBorrowedReadFDIsStale(SourceFD)) {
       errno = ESTALE;
       return -1;
     }
@@ -3250,7 +3250,7 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       }
       HostResult = static_cast<long>(RunManagedFileWriteTransaction(Session->Client, StableOutFD.Get(), [&]() noexcept -> ssize_t {
         if (!MatchesManagedWritableFileSnapshot(StableOutFD.Get(), FileStatus) ||
-            (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(SourceFD))) {
+            (BorrowedManagedSource && WafexBorrowedReadFDIsStale(SourceFD))) {
           errno = ESTALE;
           return -1;
         }
@@ -3335,7 +3335,7 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
             SharedFileChunks, FileOffset, std::span<const std::byte> {ReadbackBuffer.data(), Amount});
           const GuestFileByteMutation Mutation {GuestFileByteMutationKind::Copy, FileOffset, Amount,
                                                 std::span<const std::byte> {ReadbackBuffer.data(), Amount}};
-          FEXWasmApplyFileByteMutation(Frame->WasmAddressSpace, {}, ByteMutationPlan, Mutation, Amount);
+          WafexApplyFileByteMutation(Frame->WasmAddressSpace, {}, ByteMutationPlan, Mutation, Amount);
         }
         FileOffset += Amount;
       }
@@ -3363,7 +3363,7 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
   return HostResult;
 }
 
-uint64_t FEXWasmTruncate(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, int64_t Length) {
+uint64_t WafexTruncate(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, int64_t Length) {
   static_assert(sizeof(off_t) == sizeof(Length));
   // ksys_truncate rejects a negative length before it looks up the pathname.
   if (Length < 0) {
@@ -3382,7 +3382,7 @@ uint64_t FEXWasmTruncate(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath
 
   FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};
   char HostPath[PATH_MAX];
-  const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   if (PathError != 0) {
     return ErrorResult(PathError);
   }
@@ -3410,15 +3410,15 @@ uint64_t FEXWasmTruncate(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath
   return TruncateStableFile(Frame, Handler, StablePathFD.Get(), Length, true, CallHostTruncateViaPathFD);
 }
 
-uint64_t FEXWasmFtruncate(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int32_t FD, int64_t Length) {
+uint64_t WafexFtruncate(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int32_t FD, int64_t Length) {
   return TruncateStableFile(Frame, Handler, FD, Length, false, CallHostFtruncate);
 }
 
-uint64_t FEXWasmChown(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, uid_t Owner, gid_t Group) {
+uint64_t WafexChown(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, uid_t Owner, gid_t Group) {
   return WithGuestPath(Frame, GuestPath, [Owner, Group](const char* HostPath) { return ::chown(HostPath, Owner, Group); });
 }
 
-uint64_t FEXWasmLchown(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, uid_t Owner, gid_t Group) {
+uint64_t WafexLchown(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, uid_t Owner, gid_t Group) {
   return WithGuestPath(Frame, GuestPath, [Owner, Group](const char* HostPath) { return ::lchown(HostPath, Owner, Group); });
 }
 } // namespace FEX::HLE

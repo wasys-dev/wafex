@@ -1,6 +1,6 @@
-# Private High-Performance GUI & GPU Roadmap (`fex-wasm-jit`)
+# Private High-Performance GUI & GPU Roadmap (`wafex`)
 
-> **Strictly Private Policy**: All GUI (`libSDL2`, `Wayland`, `X11`) and GPU (`OpenGL`/`EGL`, `Vulkan`, WebGPU/SwiftShader) design docs, host import contracts, Thunk libraries, and browser runtime overlays live strictly inside private `fex-wasm-jit` (and `.swarm-tmp/` for scratch builds). **Nothing from this track is pushed to public open-source repos** (`HighCWu/distro`, `HighCWu/linux`, `HighCWu/linux-wasm-builder`, or upstream FEX).
+> **Strictly Private Policy**: All GUI (`libSDL2`, `Wayland`, `X11`) and GPU (`OpenGL`/`EGL`, `Vulkan`, WebGPU/SwiftShader) design docs, host import contracts, Thunk libraries, and browser runtime overlays live strictly inside private `wafex` (and `.swarm-tmp/` for scratch builds). **Nothing from this track is pushed to public open-source repos** (`HighCWu/distro`, `HighCWu/linux`, `HighCWu/linux-wasm-builder`, or upstream FEX).
 
 ## 1. Design Principles for High Performance on Wasm64 + Browser
 
@@ -14,7 +14,7 @@
    - Modifying SwiftShader's backend to WebGPU is **not** our primary high-performance path because SwiftShader is architected around CPU tile/lane software rasterization; SwiftShader (or `llvmpipe`) is reserved strictly as an **optional headless/compatibility fallback** (e.g. Node without WebGPU or unsupported Vulkan extensions).
 3. **Reuse Existing FEX Thunk + Private Overlay Substrate**:
    - Keep `FEX-wasm` changes minimal (`#if ARCHITECTURE_wasm64` gating / standard FEX `ThunkLibs` interface headers).
-   - Inject `fex_disp_v1` and `fex_gpu_v1` host imports only inside `fex-wasm-jit/scripts/build-private-code-arena-runtime.py` (the exact pattern already proven by `fex_jit_v1`).
+   - Inject `fex_disp_v1` and `fex_gpu_v1` host imports only inside `wafex/scripts/build-private-code-arena-runtime.py` (the exact pattern already proven by `fex_jit_v1`).
 
 ---
 
@@ -23,16 +23,16 @@
 ```
 Unmodified x86-64 App (SDL2 / Wayland / X11 / OpenGL / Vulkan)
    │
-   ├─► GUI Thunks (`fex-wasm-jit/ThunkLibs/`)
+   ├─► GUI Thunks (`wafex/ThunkLibs/`)
    │     ├── G1: libSDL2 (direct window/surface/renderer/event/audio -> fex_disp_v1 + fex_gpu_v1)
    │     ├── G2: libwayland-client (wl_compositor/wl_shm/xdg_wm_base/wl_seat + GPU buffer handle)
    │     └── G3: X11 (private rootless Xwayland over G2, or thin libX11/GLX bridge)
    │
-   ├─► GPU Thunks (`fex-wasm-jit/ThunkLibs/`)
+   ├─► GPU Thunks (`wafex/ThunkLibs/`)
    │     ├── GPU-1: libEGL + libGLESv2 / libGL (batched GL command stream -> WebGL2 / WebGPU via Zink)
    │     └── GPU-2: libvulkan ICD/Thunk (batched VkCommandBuffer + cached SPIR-V->WGSL -> WebGPU)
    │
-   └─► Private Runtime Overlay (`fex-wasm-jit/runtime/` + `build-private-code-arena-runtime.py`)
+   └─► Private Runtime Overlay (`wafex/runtime/` + `build-private-code-arena-runtime.py`)
          ├── `fex_disp_v1`: shared pixel surface, vsync present ring, DOM keyboard/mouse/wheel -> ring + virtio-input, WebAudio ring
          └── `fex_gpu_v1`: shared GPU command ring, persistent staging heap, WebGPU GPUDevice / WebGL2 executor in Worker/OffscreenCanvas
 ```
@@ -59,7 +59,7 @@ Unmodified x86-64 App (SDL2 / Wayland / X11 / OpenGL / Vulkan)
   - **Phase 1a (Fast Bringup)**: Batch GL state + draw calls + vertex/texture uploads into `fex_gpu_v1` command buffers routed to browser **WebGL2** on `OffscreenCanvas` (near-1:1 GLES 3.0 semantics with native GPU execution in Chrome, avoiding heavy shader emulation for GLES apps), plus a lightweight Desktop GL 3.3+ -> GLSL ES 3.00 / WGSL converter for common `libGL` apps.
   - **Phase 1b (Desktop GL Completeness)**: Route full Desktop OpenGL 4.x / compute shaders / SSBOs through either **Mesa Zink -> GPU-2 (`libvulkan`)** or unified WebGPU translation so desktop GL reuses the high-performance WebGPU core.
 - **GPU-2 — Thin Vulkan (`libvulkan` -> Direct WebGPU Executor)**:
-  - **Thin Thunk Shell**: Exports Vulkan 1.1/1.2 ICD / loader entrypoints from `fex-wasm-jit/ThunkLibs/libvulkan/`.
+  - **Thin Thunk Shell**: Exports Vulkan 1.1/1.2 ICD / loader entrypoints from `wafex/ThunkLibs/libvulkan/`.
   - **Resource & Descriptor Mapping**:
     - `VkDeviceMemory` host-visible allocations map directly onto pinned staging spans in `WebAssembly.Memory` flushed in dirty ranges at `vkFlushMappedMemoryRanges` / `vkQueueSubmit`.
     - `VkBuffer` -> `GPUBuffer`, `VkImage`/`VkImageView` -> `GPUTexture`/`GPUTextureView`, `VkDescriptorSet` -> `GPUBindGroup`, `VkRenderPass` + `VkPipeline` -> cached `GPURenderPipeline` / `GPUComputePipeline`.
@@ -70,14 +70,14 @@ Unmodified x86-64 App (SDL2 / Wayland / X11 / OpenGL / Vulkan)
 
 ## 4. Phased Schedule & Verification Gates
 
-| Phase | Target Window | Deliverables (`fex-wasm-jit` private only) | Acceptance Gate (Node + Chrome 153) |
+| Phase | Target Window | Deliverables (`wafex` private only) | Acceptance Gate (Node + Chrome 153) |
 | :--- | :--- | :--- | :--- |
 | **Phase 0** | Immediate (Week 1) | `fex_disp_v1` private overlay (`runtime/private-display/`), `build-private-code-arena-runtime.py --enable-display`, `serve-fex-browser.py` `<canvas>` + DOM input bridge, native `thunkgen` & x86/wasm64 Thunk build verification on `.swarm-tmp/` | Unit tests for ring buffer/surface ABI pass; Chrome 153 renders test framebuffer frames via `<canvas>` + receives keyboard/mouse events cleanly |
 | **Phase 1** | Week 1–2 | `ThunkLibs/libSDL2/` thin Thunk (`Init`, `Window`, `Surface`, `Renderer`, `Texture`, `PollEvent`, `Ticks`), x86-64 guest `.so` + wasm64 host Thunk | Unmodified x86-64 SDL2 2D bouncing-box / interactive input demo runs inside FEX -> Chrome 153 at interactive FPS (`>= 30-60 fps`), verified pixel hash + synthetic click/key test |
 | **Phase 2** | Week 2–3 | `fex_gpu_v1` batched binary command ring + `ThunkLibs/libEGL/` + `ThunkLibs/libGL/` -> OffscreenCanvas WebGL2 / WebGPU bridge + `SDL_GL_*` hookup | Real x86-64 OpenGL demo (`glxgears` / SDL2+GL3 textured cube + shader uniform updates) renders cleanly in Chrome 153 with hardware GPU acceleration |
 | **Phase 3** | Week 3–5 | `ThunkLibs/libvulkan/` thin Thunk + cached `naga` SPIR-V->WGSL + WebGPU `GPUDevice` / `GPUCommandEncoder` / `GPUCanvasContext` executor (`VkSwapchainKHR`, compute, graphics) + `SDL_Vulkan_*` | Real x86-64 Vulkan compute test + hardware-rendered triangle/`vkcube` passes in Chrome 153 WebGPU (plus headless Node structural command-ring validation) |
 | **Phase 4** | Week 5–6+ | `ThunkLibs/libwayland-client/` + private in-host Wayland compositor (`wl_shm` + GPU surface), rootless Xwayland (or thin X11/GLX fast-path), Desktop GL via Zink->WebGPU, staging ring & multi-thread command optimization | Unmodified Ubuntu Wayland + X11 GUI apps (GTK/Qt/SDL2-Wayland/X11) open, resize, accept input, and sustain smooth 60fps presentation in Chrome 153 |
-| **Phase 5** | Week 7–9+ | **Windows / Wine Ecosystem Readiness**: (1) Private `fex-wasm-jit` Soft-MMU lazy `PROT_NONE` zero-backing reservation + `mprotect` split/commit + demand-zero (`Source/Interface/HLE/AnonymousMapping.cpp`, `Source/FEXWasm/GuestAddressSpace.h`), multi-threaded safe `WasmMemoryPageCache` TLB fast-path (`Source/FEXWasm/GuestMemoryCache.h`), x86_64 `fs`/`gs` TEB segment base + precise `SIGSEGV`/`ucontext_t` SEH + `futex`/`eventfd` readiness, and standard-ABI C-library thunks (`libasound`/`libpulse`/`libfreetype`/`zlib`); (2) Separate open-source deliverables outside `fex-wasm-jit`: native wasm64 `wineserver` in public `linux-wasm` distro / standalone open-source repo over Unix socket IPC, plus replaceable x86_64 Wine (New WoW64) + zlib DXVK guest rootfs | Soft-MMU lazy `PROT_NONE` (multi-GiB reserve with zero backing + partial `mprotect` commit) & multi-threaded TLB unit tests pass; unmodified x86_64 Wine (New WoW64) + native wasm64 `wineserver` boots a Windows GUI/D3D test app through existing `libwayland-client`/`libvulkan`/`libGL`/`fex_audio_v1` thunks in Chrome 153 |
+| **Phase 5** | Week 7–9+ | **Windows / Wine Ecosystem Readiness**: (1) Private `wafex` Soft-MMU lazy `PROT_NONE` zero-backing reservation + `mprotect` split/commit + demand-zero (`Source/Interface/HLE/AnonymousMapping.cpp`, `Source/Wafex/GuestAddressSpace.h`), multi-threaded safe `WasmMemoryPageCache` TLB fast-path (`Source/Wafex/GuestMemoryCache.h`), x86_64 `fs`/`gs` TEB segment base + precise `SIGSEGV`/`ucontext_t` SEH + `futex`/`eventfd` readiness, and standard-ABI C-library thunks (`libasound`/`libpulse`/`libfreetype`/`zlib`); (2) Separate open-source deliverables outside `wafex`: native wasm64 `wineserver` in public `linux-wasm` distro / standalone open-source repo over Unix socket IPC, plus replaceable x86_64 Wine (New WoW64) + zlib DXVK guest rootfs | Soft-MMU lazy `PROT_NONE` (multi-GiB reserve with zero backing + partial `mprotect` commit) & multi-threaded TLB unit tests pass; unmodified x86_64 Wine (New WoW64) + native wasm64 `wineserver` boots a Windows GUI/D3D test app through existing `libwayland-client`/`libvulkan`/`libGL`/`fex_audio_v1` thunks in Chrome 153 |
 
 ---
 
@@ -106,14 +106,14 @@ Unmodified x86-64 App (SDL2 / Wayland / X11 / OpenGL / Vulkan)
 
 ## 7. Windows / Wine Readiness & Strict LGPL-2.1 Boundary (2026-11-29)
 
-To support unmodified Windows/Wine workloads cleanly without triggering LGPL-2.1 copyleft contamination inside the proprietary `fex-wasm-jit` engine:
+To support unmodified Windows/Wine workloads cleanly without triggering LGPL-2.1 copyleft contamination inside the proprietary `wafex` engine:
 
 1. **Four-Layer Licensing & Process Isolation Boundary**:
-   - **L1 (`fex-wasm-jit`, Proprietary Engine)**: Generic x86/x86_64-to-Wasm JIT, Soft-MMU, and standard public-ABI thunks (`libvulkan`, `libGL`, `libEGL`, `libwayland-client`, `libSDL2`, `libX11`, and future `libasound`/`libpulse`/`libfreetype`/`zlib`). **Zero** Wine source code, **zero** LGPL Wine headers (`wine/unixlib.h`, `server_protocol.h`), **zero** static/dynamic linking against Wine binaries or `__wine_unix_call` internals.
+   - **L1 (`wafex`, Proprietary Engine)**: Generic x86/x86_64-to-Wasm JIT, Soft-MMU, and standard public-ABI thunks (`libvulkan`, `libGL`, `libEGL`, `libwayland-client`, `libSDL2`, `libX11`, and future `libasound`/`libpulse`/`libfreetype`/`zlib`). **Zero** Wine source code, **zero** LGPL Wine headers (`wine/unixlib.h`, `server_protocol.h`), **zero** static/dynamic linking against Wine binaries or `__wine_unix_call` internals.
    - **L2 (`linux-wasm` / Public OS & Distro Layer, Open Source)**: Houses any native wasm64 `wineserver` build behind standard Linux `execve` / POSIX Unix-domain-socket IPC, completely decoupled from L1 proprietary host imports (`fex_*`).
    - **L3 (Replaceable Guest Rootfs Layer)**: Unmodified x86_64 Wine (New WoW64 mode, LGPL-2.1) + zlib-licensed DXVK + VKD3D/user libraries, replaceable independently by the user.
    - **L4 (Optional Open-Source Wine Fork)**: Any future upstream Wine optimizations (e.g., `winewayland.drv` or wasm64 `wineserver` build fixes) remain in a separate LGPL-2.1 repository, communicating with L1 strictly via standard Wayland / Vulkan / OpenGL / Audio protocols.
-2. **Soft-MMU Address-Space & Performance Prerequisites in L1 (`fex-wasm-jit`)**:
+2. **Soft-MMU Address-Space & Performance Prerequisites in L1 (`wafex`)**:
    - **Lazy `PROT_NONE` Reservation**: Skip eager `WasmGuestBacking::Allocate` when `Protection == 0` in `PrepareWasmAnonymousMapping`; track sparse zero-backing reserved ranges in `WasmGuestAddressSpace`, splitting and committing backing lazily on `mprotect` (`MEM_COMMIT`) and demand-zero access so Windows 48-bit fixed high addresses (`0x7ffe0000`, `0x140000000`, `0x7ff...`) compress into compact low Wasm linear memory without OOM.
    - **Multi-Threaded Soft-TLB**: Remove the `ActiveThreads > 1` fast-path bypass in `WasmMemoryPageCache::Lookup` (paired with epoch invalidation) so multi-threaded Wine processes retain hardware-comparable TLB speeds.
    - **OS/ABI Primitives & Standard C-Lib Thunks**: Verify x86_64 `fs`/`gs` TEB segment bases, precise `SIGSEGV`/`ucontext_t` delivery for Windows SEH, and `futex`/`eventfd` synchronization, while accelerating D3D -> DXVK -> `libvulkan` / `libGL` / `libwayland-client` / `fex_audio_v1` through standard L1 thunks.

@@ -223,10 +223,10 @@ namespace {
   }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEHalfConvert(FEXCore::Core::CpuStateFrame* Frame, uint32_t Direction,
+extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEHalfConvert(FEXCore::Core::CpuStateFrame* Frame, uint32_t Direction,
                                                                       uint32_t RoundingMode, uint64_t InputBits) {
   if (Frame == nullptr || Frame->Thread == nullptr) {
-    ERROR_AND_DIE_FMT("FEXWasmSSEHalfConvert called without an active FEX thread");
+    ERROR_AND_DIE_FMT("WafexSSEHalfConvert called without an active FEX thread");
   }
   if (Direction > static_cast<uint32_t>(WasmSSEHalfDirection::F32ToF16)) {
     UnknownDirection(Direction);

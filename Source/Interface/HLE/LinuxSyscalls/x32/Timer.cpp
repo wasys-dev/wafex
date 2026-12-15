@@ -34,7 +34,7 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, kernel_timer_t timerid, int flags,
                                const FEX::HLE::x32::old_itimerspec32* new_value, FEX::HLE::x32::old_itimerspec32* old_value) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-                              return FEXWasmGuestTimerSettime32(
+                              return WafexGuestTimerSettime32(
                                 Frame, timerid, flags,
                                 static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(new_value)),
                                 static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(old_value)));
@@ -60,7 +60,7 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     timer_gettime, [](FEXCore::Core::CpuStateFrame* Frame, kernel_timer_t timerid, FEX::HLE::x32::old_itimerspec32* curr_value) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestTimerGettime32(
+      return WafexGuestTimerGettime32(
         Frame, timerid, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(curr_value)));
 #else
       itimerspec curr_value_host {};
@@ -73,7 +73,7 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(getitimer, [](FEXCore::Core::CpuStateFrame* Frame, int which, FEX::HLE::x32::itimerval32* curr_value) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestGetitimer32(Frame, which,
+    return WafexGuestGetitimer32(Frame, which,
                                    static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(curr_value)));
 #else
     itimerval val {};
@@ -94,7 +94,7 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, int which, const FEX::HLE::x32::itimerval32* new_value,
                                FEX::HLE::x32::itimerval32* old_value) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-                              return FEXWasmGuestSetitimer32(
+                              return WafexGuestSetitimer32(
                                 Frame, which, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(new_value)),
                                 static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(old_value)));
 #else
@@ -127,7 +127,7 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
     timer_create,
     [](FEXCore::Core::CpuStateFrame* Frame, clockid_t clockid, compat_ptr<FEX::HLE::x32::sigevent32> sevp, kernel_timer_t* timerid) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestTimerCreate32(
+      return WafexGuestTimerCreate32(
         Frame, clockid, static_cast<std::uint32_t>(static_cast<std::uintptr_t>(sevp)),
         static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(timerid)));
 #else

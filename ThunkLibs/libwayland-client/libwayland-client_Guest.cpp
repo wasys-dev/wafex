@@ -405,7 +405,7 @@ int fex_wl_display_dispatch(wl_display* display) {
   }
   FexWlEventRing ring{};
   ring.capacity = FEX_WL_EVENT_RING_CAPACITY;
-  const int count = fexfn_pack_FEXWasmWaylandPollEvents(
+  const int count = fexfn_pack_WafexWaylandPollEvents(
       display, reinterpret_cast<uint64_t>(&ring), FEX_WL_EVENT_RING_CAPACITY);
   if (count <= 0) {
     return 0;
@@ -700,7 +700,7 @@ void fex_wl_surface_commit(wl_surface* surface) {
       std::fprintf(stderr, "[fex-wl] wl_surface_commit w=%d h=%d has_buf=%d\n", w, h, src_addr != 0 ? 1 : 0);
     }
     if (src_addr != 0) {
-      (void)fexfn_pack_FEXWasmWaylandUploadSurfacePixels(surface, src_addr, w, h, stride, format);
+      (void)fexfn_pack_WafexWaylandUploadSurfacePixels(surface, src_addr, w, h, stride, format);
       if (w > 0 && h > 0) {
         NotifySurfaceCommittedWithBuf();
       }
@@ -1555,7 +1555,7 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
         using GeoFn = void (*)(void*, void*, int32_t, int32_t, int32_t, int32_t, int32_t,
                                const char*, const char*, int32_t);
         reinterpret_cast<GeoFn>(out->listener[0])(out->user_data, out, 0, 0, 338, 190, 0,
-                                                 "FEX", "FEX-Wasm", 0);
+                                                 "FEX", "Wafex", 0);
       }
       if (out->listener[1]) {
         using ModeFn = void (*)(void*, void*, uint32_t, int32_t, int32_t, int32_t);

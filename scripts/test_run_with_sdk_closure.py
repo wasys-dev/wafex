@@ -29,13 +29,13 @@ case "$1" in
     ;;
   --import)
     [[ $(cat) == "compressed store export" && -f /nix/var/nix/mock-db ]]
-    mkdir -p "$FEX_WASM64_SDK_ROOT/bin" "$FEX_WASM64_RUNTIME_ASSETS"
-    printf '#!/bin/sh\nprintf "SDK %%s\\n" "$1"\n' >"$FEX_WASM64_SDK_ROOT/bin/wasm-linux-dlopen-cc"
-    printf '#!/bin/sh\nprintf "runtime %%s\\n" "$1"\n' >"$FEX_WASM64_RUNTIME_ASSETS/node"
-    chmod +x "$FEX_WASM64_SDK_ROOT/bin/wasm-linux-dlopen-cc" "$FEX_WASM64_RUNTIME_ASSETS/node"
+    mkdir -p "$WAFEX64_SDK_ROOT/bin" "$WAFEX64_RUNTIME_ASSETS"
+    printf '#!/bin/sh\nprintf "SDK %%s\\n" "$1"\n' >"$WAFEX64_SDK_ROOT/bin/wasm-linux-dlopen-cc"
+    printf '#!/bin/sh\nprintf "runtime %%s\\n" "$1"\n' >"$WAFEX64_RUNTIME_ASSETS/node"
+    chmod +x "$WAFEX64_SDK_ROOT/bin/wasm-linux-dlopen-cc" "$WAFEX64_RUNTIME_ASSETS/node"
     ;;
   --check-validity)
-    [[ $# == 3 && $2 == "$FEX_WASM64_SDK_ROOT" && $3 == "$FEX_WASM64_RUNTIME_ASSETS" ]]
+    [[ $# == 3 && $2 == "$WAFEX64_SDK_ROOT" && $3 == "$WAFEX64_RUNTIME_ASSETS" ]]
     [[ -d $2 && -d $3 ]]
     ;;
   *) exit 90 ;;
@@ -116,11 +116,11 @@ class ImportSdkClosureTest(unittest.TestCase):
             "/bin/bash",
             "-eu",
             "-c",
-            '[[ $PWD == "$1" && $FEX_WASM64_SDK_ROOT == "$2" && '
-            '$FEX_WASM64_RUNTIME_ASSETS == "$3" && $CCACHE_DIR == /nix/cache/ccache ]]; '
+            '[[ $PWD == "$1" && $WAFEX64_SDK_ROOT == "$2" && '
+            '$WAFEX64_RUNTIME_ASSETS == "$3" && $CCACHE_DIR == /nix/cache/ccache ]]; '
             'mkdir -p "$CCACHE_DIR"; '
-            '"$FEX_WASM64_SDK_ROOT/bin/wasm-linux-dlopen-cc" "$4"; '
-            '"$FEX_WASM64_RUNTIME_ASSETS/node" "$4"; exit 37',
+            '"$WAFEX64_SDK_ROOT/bin/wasm-linux-dlopen-cc" "$4"; '
+            '"$WAFEX64_RUNTIME_ASSETS/node" "$4"; exit 37',
             "sdk-check",
             str(self.root),
             SDK,

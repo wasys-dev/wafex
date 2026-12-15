@@ -105,7 +105,7 @@ void UpdateCachedSegmentBases(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t
   // In 64-bit mode (CS=0x33, e.g. Wine ntdll.so alloc_fs_sel via int 0x80),
   // set_thread_area only writes the GDT TLS slot; it must not clobber the
   // active 64-bit FS/GS TLS bases even if fs_idx/gs_idx was inherited as 0x63.
-  if (!FEX::HLE::FEXWasmIsCompat32CodeSelector(Frame->State.cs_idx)) {
+  if (!FEX::HLE::WafexIsCompat32CodeSelector(Frame->State.cs_idx)) {
     return;
   }
   const auto UsesGDTEntry = [Entry](auto Selector) {
@@ -170,7 +170,7 @@ UserDesc32 ReadGDTDescriptor(const FEXCore::Core::CPUState::gdt_segment& Descrip
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetThreadArea32(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSetThreadArea32(FEXCore::Core::CpuStateFrame* Frame,
                                                                                std::uint64_t GuestUserDesc) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -179,7 +179,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetThreadArea32(FEXC
 
   UserDesc32 Desc {};
   if (!GuestRangeFits(GuestUserDesc, sizeof(Desc)) ||
-      FEXWasmCopyFromUser(&Desc, GuestConstPointer(GuestUserDesc), sizeof(Desc)) != 0) {
+      Wasm64CopyFromUser(&Desc, GuestConstPointer(GuestUserDesc), sizeof(Desc)) != 0) {
     return ErrorResult(EFAULT);
   }
   if (!IsTLSDescriptorValid(Desc)) {
@@ -201,7 +201,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetThreadArea32(FEXC
   if (GDT == nullptr) {
     return ErrorResult(EFAULT);
   }
-  if (AllocateEntry && FEXWasmCopyToUser(GuestPointer(GuestUserDesc), &Entry, sizeof(Entry)) != 0) {
+  if (AllocateEntry && Wasm64CopyToUser(GuestPointer(GuestUserDesc), &Entry, sizeof(Entry)) != 0) {
     return ErrorResult(EFAULT);
   }
 
@@ -211,7 +211,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetThreadArea32(FEXC
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSnapshotThreadArea32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestUserDesc, std::uint32_t* Snapshot) {
+WafexGuestSnapshotThreadArea32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestUserDesc, std::uint32_t* Snapshot) {
   if (Frame == nullptr || Snapshot == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -219,7 +219,7 @@ FEXWasmGuestSnapshotThreadArea32(FEXCore::Core::CpuStateFrame* Frame, std::uint6
 
   UserDesc32 Desc {};
   if (!GuestRangeFits(GuestUserDesc, sizeof(Desc)) ||
-      FEXWasmCopyFromUser(&Desc, GuestConstPointer(GuestUserDesc), sizeof(Desc)) != 0) {
+      Wasm64CopyFromUser(&Desc, GuestConstPointer(GuestUserDesc), sizeof(Desc)) != 0) {
     return ErrorResult(EFAULT);
   }
   if (!IsTLSDescriptorValid(Desc)) {
@@ -238,7 +238,7 @@ FEXWasmGuestSnapshotThreadArea32(FEXCore::Core::CpuStateFrame* Frame, std::uint6
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestInstallThreadArea32(FEXCore::Core::CpuStateFrame* Frame, const std::uint32_t* Snapshot) {
+WafexGuestInstallThreadArea32(FEXCore::Core::CpuStateFrame* Frame, const std::uint32_t* Snapshot) {
   if (Frame == nullptr || Snapshot == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -260,7 +260,7 @@ FEXWasmGuestInstallThreadArea32(FEXCore::Core::CpuStateFrame* Frame, const std::
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetThreadArea32(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestGetThreadArea32(FEXCore::Core::CpuStateFrame* Frame,
                                                                                std::uint64_t GuestUserDesc) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -269,7 +269,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetThreadArea32(FEXC
 
   std::uint32_t Entry {};
   if (!GuestRangeFits(GuestUserDesc, sizeof(UserDesc32)) ||
-      FEXWasmCopyFromUser(&Entry, GuestConstPointer(GuestUserDesc), sizeof(Entry)) != 0) {
+      Wasm64CopyFromUser(&Entry, GuestConstPointer(GuestUserDesc), sizeof(Entry)) != 0) {
     return ErrorResult(EFAULT);
   }
   if (Entry < TLSFirstEntry || Entry > TLSLastEntry) {
@@ -281,14 +281,14 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetThreadArea32(FEXC
     return ErrorResult(EFAULT);
   }
   const UserDesc32 Result = ReadGDTDescriptor(GDT[Entry], Entry);
-  if (FEXWasmCopyToUser(GuestPointer(GuestUserDesc), &Result, sizeof(Result)) != 0) {
+  if (Wasm64CopyToUser(GuestPointer(GuestUserDesc), &Result, sizeof(Result)) != 0) {
     return ErrorResult(EFAULT);
   }
   return 0;
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY bool
-FEXWasmTryInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP, std::uint64_t* OutResult) {
+WafexTryInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP, std::uint64_t* OutResult) {
   if (Frame == nullptr || OutResult == nullptr) {
     return false;
   }
@@ -296,26 +296,26 @@ FEXWasmTryInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   {
     FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
     if (!GuestRangeFits(GuestRIP, sizeof(Insn)) ||
-        FEXWasmCopyFromUser(Insn, GuestConstPointer(GuestRIP), sizeof(Insn)) != 0) {
+        Wasm64CopyFromUser(Insn, GuestConstPointer(GuestRIP), sizeof(Insn)) != 0) {
       return false;
     }
   }
   if (Insn[0] != 0xCDU || Insn[1] != 0x80U) {
     return false;
   }
-  *OutResult = FEXWasmHandleInt80In64BitSyscall(Frame, GuestRIP);
+  *OutResult = WafexHandleInt80In64BitSyscall(Frame, GuestRIP);
   return true;
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmHandleInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP) {
+WafexHandleInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP) {
   const std::uint32_t Sys32 = static_cast<std::uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RAX]);
   const std::uint32_t Arg0 = static_cast<std::uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RBX]);
   switch (Sys32) {
   case 243: // ia32 set_thread_area
-    return FEXWasmGuestSetThreadArea32(Frame, Arg0);
+    return WafexGuestSetThreadArea32(Frame, Arg0);
   case 244: // ia32 get_thread_area
-    return FEXWasmGuestGetThreadArea32(Frame, Arg0);
+    return WafexGuestGetThreadArea32(Frame, Arg0);
   default: {
     char Buf[128];
     const int Len = std::snprintf(Buf, sizeof(Buf), "[fex-int80-64] unsupported ia32 sys=%u ebx=0x%x rip=0x%llx\n", Sys32, Arg0,

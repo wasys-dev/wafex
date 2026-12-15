@@ -135,9 +135,9 @@ int main() {
   std::memcpy(Backing.data() + AddressLengthOffset, &GuestAddressLength, sizeof(GuestAddressLength));
 
   const uint64_t Sent =
-    FEXWasmGuestSendTo(Frame, SocketA, GuestAddress(PayloadSourceOffset), DatagramSize, 0, GuestAddress(AddressInputOffset), AddressBLength);
+    WafexGuestSendTo(Frame, SocketA, GuestAddress(PayloadSourceOffset), DatagramSize, 0, GuestAddress(AddressInputOffset), AddressBLength);
   REQUIRE(Sent == DatagramSize, 24, "sendto did not send the complete 100 KiB guest payload");
-  const uint64_t Received = FEXWasmGuestRecvFrom(Frame, SocketB, GuestAddress(PayloadDestinationOffset), DatagramSize, 0,
+  const uint64_t Received = WafexGuestRecvFrom(Frame, SocketB, GuestAddress(PayloadDestinationOffset), DatagramSize, 0,
                                                  GuestAddress(AddressOutputOffset), GuestAddress(AddressLengthOffset));
   REQUIRE(Received == DatagramSize, 25, "recvfrom did not receive the complete 100 KiB guest payload");
   REQUIRE(std::memcmp(PayloadSource, PayloadDestination, DatagramSize) == 0, 26, "100 KiB datagram payload changed");
@@ -150,10 +150,10 @@ int main() {
   constexpr std::size_t TruncatedCapacity = 37;
   auto* TruncatedDestination = Backing.data() + TruncatedDestinationOffset;
   std::memset(TruncatedDestination, 0xa5, DatagramSize);
-  const uint64_t ConnectedSent = FEXWasmGuestSendTo(Frame, SocketA, GuestAddress(PayloadSourceOffset), DatagramSize, 0, 0, UINT32_MAX);
+  const uint64_t ConnectedSent = WafexGuestSendTo(Frame, SocketA, GuestAddress(PayloadSourceOffset), DatagramSize, 0, 0, UINT32_MAX);
   REQUIRE(ConnectedSent == DatagramSize, 29, "sendto with a null address did not use the connected peer");
   const uint64_t TruncatedResult =
-    FEXWasmGuestRecvFrom(Frame, SocketB, GuestAddress(TruncatedDestinationOffset), TruncatedCapacity, MSG_TRUNC, 0, UINT64_MAX);
+    WafexGuestRecvFrom(Frame, SocketB, GuestAddress(TruncatedDestinationOffset), TruncatedCapacity, MSG_TRUNC, 0, UINT64_MAX);
   REQUIRE(TruncatedResult == DatagramSize, 30, "MSG_TRUNC did not report the original datagram length");
   REQUIRE(std::memcmp(TruncatedDestination, PayloadSource, TruncatedCapacity) == 0, 31, "MSG_TRUNC copied the wrong payload prefix");
   for (std::size_t Index = TruncatedCapacity; Index < TruncatedCapacity + 16; ++Index) {
@@ -168,13 +168,13 @@ int main() {
   };
   std::memcpy(Backing.data() + SmallPayloadSourceOffset, SmallPayload.data(), SmallPayload.size());
   std::memset(Backing.data() + SmallPayloadDestinationOffset, 0, SmallPayload.size());
-  const uint64_t SmallSent = FEXWasmGuestSendTo(Frame, SocketA, GuestAddress(SmallPayloadSourceOffset), SmallPayload.size(), 0, 0, 0);
+  const uint64_t SmallSent = WafexGuestSendTo(Frame, SocketA, GuestAddress(SmallPayloadSourceOffset), SmallPayload.size(), 0, 0, 0);
   REQUIRE(SmallSent == SmallPayload.size(), 33, "could not queue the negative-socklen payload");
 
   std::memset(Backing.data() + AddressOutputOffset, 0xa5, SockaddrStorageSize);
   GuestAddressLength = UINT32_MAX;
   std::memcpy(Backing.data() + AddressLengthOffset, &GuestAddressLength, sizeof(GuestAddressLength));
-  const uint64_t NegativeLengthResult = FEXWasmGuestRecvFrom(Frame, SocketB, GuestAddress(SmallPayloadDestinationOffset), SmallPayload.size(),
+  const uint64_t NegativeLengthResult = WafexGuestRecvFrom(Frame, SocketB, GuestAddress(SmallPayloadDestinationOffset), SmallPayload.size(),
                                                              0, GuestAddress(AddressOutputOffset), GuestAddress(AddressLengthOffset));
   REQUIRE(IsError(NegativeLengthResult, EINVAL), 34, "negative socklen did not return EINVAL after receive");
   REQUIRE(std::memcmp(Backing.data() + SmallPayloadDestinationOffset, SmallPayload.data(), SmallPayload.size()) == 0, 35,

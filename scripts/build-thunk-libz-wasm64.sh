@@ -5,23 +5,23 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 prototype_root="$(cd -- "$script_dir/.." && pwd)"
 libz_source="$prototype_root/ThunkLibs/libz"
-if [[ -n ${FEX_WASM64_SOURCE_DIR:-} ]]; then
-  fex_source="$FEX_WASM64_SOURCE_DIR"
+if [[ -n ${WAFEX64_SOURCE_DIR:-} ]]; then
+  fex_source="$WAFEX64_SOURCE_DIR"
 elif [[ -d "$prototype_root/External/FEX" ]]; then
   fex_source="$prototype_root/External/FEX"
 else
   fex_source="$prototype_root/../FEX-wasm"
 fi
-sdk_root="${FEX_WASM64_SDK_ROOT:-}"
+sdk_root="${WAFEX64_SDK_ROOT:-}"
 sdk_toolchain=""
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 host_args_file="${FEX_THUNKGEN_HOST_ARGS_FILE:-}"
 generated_config_include="${FEX_GENERATED_CONFIG_INCLUDE:-}"
-provider="${FEX_WASM_HOST_THUNK_PROVIDER:-}"
+provider="${WAFEX_HOST_THUNK_PROVIDER:-}"
 import_stub_tool=""
 x86_dev_rootfs="${X86_DEV_ROOTFS:-/}"
 zlib_archive="${FEX_ZLIB_1_3_1_ARCHIVE:-}"
-build_dir="${FEX_WASM64_LIBZ_THUNK_BUILD_DIR:-/tmp/fex-thunk-libz-wasm64-build}"
+build_dir="${WAFEX64_LIBZ_THUNK_BUILD_DIR:-/tmp/fex-thunk-libz-wasm64-build}"
 deployment_dir=""
 side="all"
 jobs=2
@@ -238,15 +238,15 @@ PY
     -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$sdk_toolchain" \
     -DFEX_LIBZ_THUNK_SIDE:STRING=host \
     -DFEX_SOURCE_ROOT:PATH="$fex_source" \
-    -DFEX_WASM_JIT_SOURCE_ROOT:PATH="$prototype_root" \
+    -DWAFEX_JIT_SOURCE_ROOT:PATH="$prototype_root" \
     -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen" \
     -DFEX_X86_DEV_ROOTFS:PATH="$x86_dev_rootfs" \
     -DFEX_ZLIB_SOURCE_ROOT:PATH="$source_root" \
-    -DFEX_WASM64_SDK_ROOT:PATH="$sdk_root" \
-    -DFEX_WASM_MAX_MEMORY_PAGES:STRING="$max_memory_pages" \
+    -DWAFEX64_SDK_ROOT:PATH="$sdk_root" \
+    -DWAFEX_MAX_MEMORY_PAGES:STRING="$max_memory_pages" \
     -DFEX_GENERATED_CONFIG_INCLUDE:PATH="$generated_config_include" \
     -DFEX_THUNKGEN_HOST_ARGS_FILE:FILEPATH="$host_args_file" \
-    -DFEX_WASM_HOST_THUNK_STUB:FILEPATH="$provider_material/runtime-provider.stub" \
+    -DWAFEX_HOST_THUNK_STUB:FILEPATH="$provider_material/runtime-provider.stub" \
     -DCMAKE_BUILD_TYPE:STRING=Release
   cmake --build "$host_build" --target z-host-64 z-inflate-stream-engine-obj z-deflate-stream-engine-obj z-copy-stream-engine-obj z-gzip-stream-engine-obj --parallel "$jobs"
   printf 'Host Wasm thunk: %s\n' "$host_build/HostLibs_64/libz-host.so"
@@ -279,7 +279,7 @@ if [[ $side == guest || $side == all ]]; then
   cmake -S "$libz_source" -B "$guest_build" -G Ninja \
     -DFEX_LIBZ_THUNK_SIDE:STRING=guest \
     -DFEX_SOURCE_ROOT:PATH="$fex_source" \
-    -DFEX_WASM_JIT_SOURCE_ROOT:PATH="$prototype_root" \
+    -DWAFEX_JIT_SOURCE_ROOT:PATH="$prototype_root" \
     -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen" \
     -DFEX_X86_DEV_ROOTFS:PATH="$x86_dev_rootfs" \
     -DFEX_ZLIB_SOURCE_ROOT:PATH="$source_root" \
@@ -460,7 +460,7 @@ if [[ $side == guest || $side == all ]]; then
   done
   printf 'Guest gzip API exports:\n'
   guest_symbols="$(nm -D --defined-only "$guest_build/libz-guest.so")"
-  if printf '%s\n' "$guest_symbols" | grep -Eq '[[:space:]]FEXWasmGzip[^[:space:]]*Bridge$'; then
+  if printf '%s\n' "$guest_symbols" | grep -Eq '[[:space:]]WafexGzip[^[:space:]]*Bridge$'; then
     printf 'private gzip bridge alias leaked from guest DSO\n' >&2
     exit 1
   fi
@@ -474,7 +474,7 @@ if [[ $side == guest || $side == all ]]; then
     printf 'standard Base-version deflateParams symbol is missing or unexpectedly versioned\n' >&2
     exit 1
   fi
-  if printf '%s\n' "$guest_symbols" | grep -Eq '[[:space:]](FEXWasmDeflateParamsBridge|fexfn_pack_FEXWasmDeflateParamsBridge)$'; then
+  if printf '%s\n' "$guest_symbols" | grep -Eq '[[:space:]](WafexDeflateParamsBridge|fexfn_pack_WafexDeflateParamsBridge)$'; then
     printf 'private deflateParams bridge alias leaked from guest DSO\n' >&2
     exit 1
   fi
@@ -483,7 +483,7 @@ if [[ $side == guest || $side == all ]]; then
     printf 'standard ZLIB_1.2.0 deflateBound symbol is missing or has the wrong version\n' >&2
     exit 1
   fi
-  if printf '%s\n' "$guest_symbols" | grep -Eq '[[:space:]](FEXWasmDeflateBoundBridge|fexfn_pack_FEXWasmDeflateBoundBridge)$'; then
+  if printf '%s\n' "$guest_symbols" | grep -Eq '[[:space:]](WafexDeflateBoundBridge|fexfn_pack_WafexDeflateBoundBridge)$'; then
     printf 'private deflateBound bridge alias leaked from guest DSO\n' >&2
     exit 1
   fi
@@ -492,7 +492,7 @@ if [[ $side == guest || $side == all ]]; then
     printf 'standard ZLIB_1.2.5.1 deflatePending symbol is missing or has the wrong version\n' >&2
     exit 1
   fi
-  if printf '%s\n' "$guest_symbols" | grep -Eq '[[:space:]](FEXWasmDeflatePendingBridge|fexfn_pack_FEXWasmDeflatePendingBridge)(@@?[^[:space:]]+)?$'; then
+  if printf '%s\n' "$guest_symbols" | grep -Eq '[[:space:]](WafexDeflatePendingBridge|fexfn_pack_WafexDeflatePendingBridge)(@@?[^[:space:]]+)?$'; then
     printf 'private deflatePending bridge alias leaked from guest DSO\n' >&2
     exit 1
   fi

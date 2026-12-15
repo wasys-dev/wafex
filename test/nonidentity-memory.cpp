@@ -102,7 +102,7 @@ int main() {
   FEXCore::CPU::WasmGuestExecutionScope Scope(Frame);
 
   Print("stage:scalar-vector-atomic-cas\n", sizeof("stage:scalar-vector-atomic-cas\n") - 1);
-  FEXWasmMemoryStore(GuestPointer(GuestPageSize - 4), 0x0807060504030201ULL, Frame, 8);
+  WafexMemoryStore(GuestPointer(GuestPageSize - 4), 0x0807060504030201ULL, Frame, 8);
   if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
     PrintHex("store-signal=", Frame->SynchronousFaultData.Signal);
     PrintHex("store-trap=", Frame->SynchronousFaultData.TrapNo);
@@ -113,14 +113,14 @@ int main() {
   }
   REQUIRE(Frame->SynchronousFaultData.FaultToTopAndGeneratedException == false, 20,
           "valid cross-span scalar store faulted");
-  REQUIRE(FEXWasmMemoryLoad(GuestPointer(GuestPageSize - 4), Frame, 8) == 0x0807060504030201ULL, 21,
+  REQUIRE(WafexMemoryLoad(GuestPointer(GuestPageSize - 4), Frame, 8) == 0x0807060504030201ULL, 21,
           "cross-span scalar load returned wrong bytes");
 
   std::array<uint8_t, 8> UserInput {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
   std::array<uint8_t, 8> UserOutput {};
-  REQUIRE(FEXWasmCopyToUser(GuestVoidPointer(GuestPageSize - 4), UserInput.data(), UserInput.size()) == 0, 22,
+  REQUIRE(Wasm64CopyToUser(GuestVoidPointer(GuestPageSize - 4), UserInput.data(), UserInput.size()) == 0, 22,
           "copy-to-user across translated backing spans failed");
-  REQUIRE(FEXWasmCopyFromUser(UserOutput.data(), GuestVoidPointer(GuestPageSize - 4), UserOutput.size()) == 0, 23,
+  REQUIRE(Wasm64CopyFromUser(UserOutput.data(), GuestVoidPointer(GuestPageSize - 4), UserOutput.size()) == 0, 23,
           "copy-from-user across translated backing spans failed");
   REQUIRE(UserOutput == UserInput, 24, "user copy returned wrong bytes");
 
@@ -129,15 +129,15 @@ int main() {
     VectorInput[Index] = static_cast<uint8_t>(0xa0 + Index);
   }
   const auto VectorValue = std::bit_cast<FEXCore::CPU::WasmGuestMemoryVector>(VectorInput);
-  FEXWasmMemoryStoreVector(GuestPointer(GuestPageSize - 8), VectorValue, Frame, VectorInput.size());
-  const auto LoadedVector = FEXWasmMemoryLoadVector(GuestPointer(GuestPageSize - 8), Frame, VectorInput.size());
+  WafexMemoryStoreVector(GuestPointer(GuestPageSize - 8), VectorValue, Frame, VectorInput.size());
+  const auto LoadedVector = WafexMemoryLoadVector(GuestPointer(GuestPageSize - 8), Frame, VectorInput.size());
   REQUIRE((std::bit_cast<std::array<uint8_t, 16>>(LoadedVector) == VectorInput), 25,
           "cross-span vector load/store returned wrong bytes");
 
-  const uint64_t OldAtomic = FEXWasmMemoryAtomic(GuestPointer(GuestPageSize - 4), 0x10, 0, Frame, 8,
+  const uint64_t OldAtomic = WafexMemoryAtomic(GuestPointer(GuestPageSize - 4), 0x10, 0, Frame, 8,
                                                  static_cast<uint32_t>(FEXCore::CPU::WasmGuestAtomicOperation::Add));
   REQUIRE(OldAtomic == 0xABAAA9A8A7A6A5A4ULL, 26, "cross-span atomic add returned wrong old value");
-  REQUIRE(FEXWasmMemoryLoad(GuestPointer(GuestPageSize - 4), Frame, 8) == OldAtomic + 0x10, 27,
+  REQUIRE(WafexMemoryLoad(GuestPointer(GuestPageSize - 4), Frame, 8) == OldAtomic + 0x10, 27,
           "cross-span atomic add wrote wrong value");
 
   std::array<uint8_t, 16> CASInitial {};
@@ -148,16 +148,16 @@ int main() {
   }
   const auto CASInitialVector = std::bit_cast<FEXCore::CPU::WasmGuestMemoryVector>(CASInitial);
   const auto CASDesiredVector = std::bit_cast<FEXCore::CPU::WasmGuestMemoryVector>(CASDesired);
-  FEXWasmMemoryStoreVector(GuestPointer(64), CASInitialVector, Frame, CASInitial.size());
-  const auto CASObserved = FEXWasmMemoryCAS128(GuestPointer(64), CASInitialVector, CASDesiredVector, Frame);
+  WafexMemoryStoreVector(GuestPointer(64), CASInitialVector, Frame, CASInitial.size());
+  const auto CASObserved = WafexMemoryCAS128(GuestPointer(64), CASInitialVector, CASDesiredVector, Frame);
   REQUIRE((std::bit_cast<std::array<uint8_t, 16>>(CASObserved) == CASInitial), 28,
           "aligned compare-exchange-128 returned wrong old value");
-  REQUIRE((std::bit_cast<std::array<uint8_t, 16>>(FEXWasmMemoryLoadVector(GuestPointer(64), Frame, 16)) == CASDesired),
+  REQUIRE((std::bit_cast<std::array<uint8_t, 16>>(WafexMemoryLoadVector(GuestPointer(64), Frame, 16)) == CASDesired),
           29, "compare-exchange-128 did not write desired value");
-  const auto CASMismatch = FEXWasmMemoryCAS128(GuestPointer(64), CASInitialVector, CASInitialVector, Frame);
+  const auto CASMismatch = WafexMemoryCAS128(GuestPointer(64), CASInitialVector, CASInitialVector, Frame);
   REQUIRE((std::bit_cast<std::array<uint8_t, 16>>(CASMismatch) == CASDesired), 30,
           "compare-exchange-128 mismatch returned wrong old value");
-  REQUIRE((std::bit_cast<std::array<uint8_t, 16>>(FEXWasmMemoryLoadVector(GuestPointer(64), Frame, 16)) == CASDesired),
+  REQUIRE((std::bit_cast<std::array<uint8_t, 16>>(WafexMemoryLoadVector(GuestPointer(64), Frame, 16)) == CASDesired),
           31, "compare-exchange-128 mismatch modified memory");
 
   Print("stage:instruction-fetch-single-span\n", sizeof("stage:instruction-fetch-single-span\n") - 1);
@@ -170,12 +170,12 @@ int main() {
   std::memcpy(Backing.data() + SingleSpanOffset, SingleSpanBytes.data(), SingleSpanBytes.size());
   uint64_t SingleSpanFaultAddress {};
   SingleSpanOutput.fill(0x5a);
-  REQUIRE(FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, GuestPointer(SingleSpanOffset), SingleSpanOutput.data(), 1,
+  REQUIRE(FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestPointer(SingleSpanOffset), SingleSpanOutput.data(), 1,
                                                          &SingleSpanFaultAddress),
           52, "single-byte instruction fetch failed");
   REQUIRE(SingleSpanOutput[0] == SingleSpanBytes[0] && SingleSpanOutput[1] == 0x5a, 53,
           "single-byte instruction fetch copied the wrong width");
-  REQUIRE(FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, GuestPointer(SingleSpanOffset), SingleSpanOutput.data(),
+  REQUIRE(FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestPointer(SingleSpanOffset), SingleSpanOutput.data(),
                                                          SingleSpanOutput.size(), &SingleSpanFaultAddress),
           54, "single-span instruction fetch failed");
   REQUIRE(SingleSpanOutput == SingleSpanBytes, 55, "single-span instruction fetch returned wrong bytes");
@@ -189,7 +189,7 @@ int main() {
   std::memcpy(Backing.data() + GuestPageSize - 5, InstructionBytes.data(), 5);
   std::memcpy(Backing.data() + GuestPageSize * 2, InstructionBytes.data() + 5, InstructionBytes.size() - 5);
   uint64_t FaultAddress {};
-  REQUIRE(FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, GuestPointer(GuestPageSize - 5), FetchOutput.data(),
+  REQUIRE(FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestPointer(GuestPageSize - 5), FetchOutput.data(),
                                                          FetchOutput.size(), &FaultAddress),
           32, "cross-span instruction fetch failed");
   REQUIRE(FetchOutput == InstructionBytes, 33, "cross-span instruction fetch returned wrong bytes");
@@ -201,7 +201,7 @@ int main() {
   REQUIRE(AddressSpace.Protect(GuestBase + GuestPageSize, GuestPageSize, WasmGuestAddressSpace::Read) == 0, 34,
           "could not remove write/execute permission from second page");
 
-  FEXWasmMemoryStoreVector(GuestPointer(GuestPageSize - 8), VectorValue, Frame, VectorInput.size());
+  WafexMemoryStoreVector(GuestPointer(GuestPageSize - 8), VectorValue, Frame, VectorInput.size());
   REQUIRE(Frame->SynchronousFaultData.FaultToTopAndGeneratedException, 35,
           "protected cross-span vector store did not record a guest fault");
   REQUIRE(Frame->SynchronousFaultData.Signal == SIGSEGV && Frame->SynchronousFaultData.TrapNo == 14 &&
@@ -212,7 +212,7 @@ int main() {
               std::memcmp(Backing.data() + GuestPageSize * 2, BeforeFault.data() + 8, 8) == 0,
           37, "faulting vector store partially modified guest memory");
 
-  const uint64_t FailedAtomic = FEXWasmMemoryAtomic(GuestPointer(GuestPageSize - 4), 1, 0, Frame, 8,
+  const uint64_t FailedAtomic = WafexMemoryAtomic(GuestPointer(GuestPageSize - 4), 1, 0, Frame, 8,
                                                    static_cast<uint32_t>(FEXCore::CPU::WasmGuestAtomicOperation::Add));
   REQUIRE(FailedAtomic == 0 && Frame->SynchronousFaultData.FaultToTopAndGeneratedException &&
               Frame->WasmMemoryFaultAddress == GuestBase + GuestPageSize,
@@ -221,18 +221,18 @@ int main() {
               std::memcmp(Backing.data() + GuestPageSize * 2, BeforeFault.data() + 8, 8) == 0,
           45, "faulting atomic operation partially modified guest memory");
 
-  REQUIRE(FEXWasmCopyToUser(GuestVoidPointer(GuestPageSize - 4), UserInput.data(), UserInput.size()) == EFAULT, 38,
+  REQUIRE(Wasm64CopyToUser(GuestVoidPointer(GuestPageSize - 4), UserInput.data(), UserInput.size()) == EFAULT, 38,
           "copy-to-user ignored write protection on the second span");
   REQUIRE(std::memcmp(Backing.data() + GuestPageSize - 8, BeforeFault.data(), 8) == 0 &&
               std::memcmp(Backing.data() + GuestPageSize * 2, BeforeFault.data() + 8, 8) == 0,
           43, "faulting user copy partially modified guest memory");
-  REQUIRE(FEXWasmCopyFromUser(UserOutput.data(), GuestVoidPointer(GuestPageSize - 4), UserOutput.size()) == 0, 39,
+  REQUIRE(Wasm64CopyFromUser(UserOutput.data(), GuestVoidPointer(GuestPageSize - 4), UserOutput.size()) == 0, 39,
           "copy-from-user incorrectly rejected readable spans");
 
   std::array<uint8_t, 12> FetchSentinel {};
   FetchSentinel.fill(0x5a);
   FaultAddress = 0;
-  REQUIRE(!FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, GuestPointer(GuestPageSize - 5), FetchSentinel.data(),
+  REQUIRE(!FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestPointer(GuestPageSize - 5), FetchSentinel.data(),
                                                           FetchSentinel.size(), &FaultAddress),
           40, "instruction fetch ignored execute protection on the second span");
   REQUIRE(FaultAddress == GuestBase + GuestPageSize, 41, "instruction fetch reported the wrong protected guest address");
@@ -247,12 +247,12 @@ int main() {
     WasmGuestAddressSpace::Mapping {GuestBase + GuestPageSize, GuestPageSize, 0, BackingBase + GuestPageSize * 2},
   };
   REQUIRE(AddressSpace.ReplaceMappings(FaultMappings) == 0, 46, "could not publish read fault mappings");
-  REQUIRE(FEXWasmMemoryLoad(GuestPointer(GuestPageSize - 8), Frame, 8) == 0 &&
+  REQUIRE(WafexMemoryLoad(GuestPointer(GuestPageSize - 8), Frame, 8) == 0 &&
               Frame->SynchronousFaultData.FaultToTopAndGeneratedException && Frame->SynchronousFaultData.Signal == SIGSEGV &&
               Frame->SynchronousFaultData.TrapNo == 14 && Frame->SynchronousFaultData.si_code == SEGV_MAPERR &&
               Frame->SynchronousFaultData.err_code == 4 && Frame->WasmMemoryFaultAddress == GuestPointer(GuestPageSize - 8),
           47, "single-span read did not translate the missing backing fault to the guest address");
-  const auto FailedRead = FEXWasmMemoryLoadVector(GuestPointer(GuestPageSize - 8), Frame, 16);
+  const auto FailedRead = WafexMemoryLoadVector(GuestPointer(GuestPageSize - 8), Frame, 16);
   REQUIRE((std::bit_cast<std::array<uint8_t, 16>>(FailedRead) == std::array<uint8_t, 16> {}) &&
               Frame->SynchronousFaultData.FaultToTopAndGeneratedException && Frame->SynchronousFaultData.Signal == SIGSEGV &&
               Frame->SynchronousFaultData.TrapNo == 14 && Frame->SynchronousFaultData.si_code == SEGV_ACCERR &&

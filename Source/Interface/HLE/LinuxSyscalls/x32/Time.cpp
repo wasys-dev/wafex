@@ -42,7 +42,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(time, [](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::x32::old_time32_t* tloc) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestTime32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tloc)));
+    return WafexGuestTime32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tloc)));
 #else
     time_t Host {};
     uint64_t Result = ::time(&Host);
@@ -59,7 +59,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(times, [](FEXCore::Core::CpuStateFrame* Frame, struct FEX::HLE::x32::compat_tms* buf) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestTimes32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)));
+    return WafexGuestTimes32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)));
 #else
     struct tms Host {};
     uint64_t Result = ::times(&Host);
@@ -73,7 +73,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(utime, [](FEXCore::Core::CpuStateFrame* Frame, char* filename, const FEX::HLE::x32::old_utimbuf32* times) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestUtime32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(filename)),
+    return WafexGuestUtime32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(filename)),
                                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(times)));
 #else
     struct utimbuf Host {};
@@ -90,7 +90,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(gettimeofday, [](FEXCore::Core::CpuStateFrame* Frame, timeval32* tv, struct timezone* tz) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestGettimeofday32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tv)),
+    return WafexGuestGettimeofday32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tv)),
                                       static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tz)));
 #else
     struct timeval tv64 {};
@@ -111,7 +111,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(settimeofday, [](FEXCore::Core::CpuStateFrame* Frame, const timeval32* tv, const struct timezone* tz) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestSettimeofday32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tv)),
+    return WafexGuestSettimeofday32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tv)),
                                       static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tz)));
 #else
     struct timeval tv64 {};
@@ -129,7 +129,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(nanosleep, [](FEXCore::Core::CpuStateFrame* Frame, const timespec32* req, timespec32* rem) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestNanosleep32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(req)),
+    return WafexGuestNanosleep32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(req)),
                                    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(rem)));
 #else
     struct timespec rem64 {};
@@ -160,7 +160,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(clock_gettime, [](FEXCore::Core::CpuStateFrame* Frame, clockid_t clk_id, timespec32* tp) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestClockGettime32(Frame, static_cast<int32_t>(clk_id), static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tp)));
+    return WafexGuestClockGettime32(Frame, static_cast<int32_t>(clk_id), static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tp)));
 #else
     struct timespec tp64 {};
     uint64_t Result = ::clock_gettime(clk_id, &tp64);
@@ -174,7 +174,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(clock_getres, [](FEXCore::Core::CpuStateFrame* Frame, clockid_t clk_id, timespec32* tp) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestClockGetres32(Frame, static_cast<int32_t>(clk_id), static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tp)));
+    return WafexGuestClockGetres32(Frame, static_cast<int32_t>(clk_id), static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tp)));
 #else
     struct timespec tp64 {};
     uint64_t Result = ::clock_getres(clk_id, &tp64);
@@ -189,7 +189,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     clock_nanosleep, [](FEXCore::Core::CpuStateFrame* Frame, clockid_t clockid, int flags, const timespec32* request, timespec32* remain) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestClockNanosleep32(Frame, static_cast<int32_t>(clockid), flags,
+      return WafexGuestClockNanosleep32(Frame, static_cast<int32_t>(clockid), flags,
                                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(request)),
                                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(remain)));
 #else
@@ -225,7 +225,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(clock_settime, [](FEXCore::Core::CpuStateFrame* Frame, clockid_t clockid, const timespec32* tp) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestClockSettime32(Frame, static_cast<int32_t>(clockid),
+    return WafexGuestClockSettime32(Frame, static_cast<int32_t>(clockid),
                                       static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tp)));
 #else
     if (!tp) {
@@ -243,7 +243,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(futimesat, [](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, const timeval32 times[2]) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestFutimesat32(Frame, dirfd, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
+    return WafexGuestFutimesat32(Frame, dirfd, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
                                    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(times)));
 #else
     return FEX::HLE::futimesat_compat<timeval32>(dirfd, pathname, times);
@@ -253,7 +253,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     utimensat, [](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, const compat_ptr<timespec32> times, int flags) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestUtimensat32(Frame, dirfd, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
+      return WafexGuestUtimensat32(Frame, dirfd, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
                                      static_cast<uint64_t>(static_cast<uintptr_t>(times)), flags);
 #else
       uint64_t Result = 0;
@@ -272,7 +272,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(utimes, [](FEXCore::Core::CpuStateFrame* Frame, const char* filename, const timeval32 times[2]) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestUtimes32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(filename)),
+    return WafexGuestUtimes32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(filename)),
                                 static_cast<uint64_t>(reinterpret_cast<uintptr_t>(times)));
 #else
     uint64_t Result = 0;
@@ -291,7 +291,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X32(adjtimex, [](FEXCore::Core::CpuStateFrame* Frame, compat_ptr<FEX::HLE::x32::timex32> buf) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestAdjtimex32(Frame, static_cast<uint64_t>(static_cast<uintptr_t>(buf)));
+    return WafexGuestAdjtimex32(Frame, static_cast<uint64_t>(static_cast<uintptr_t>(buf)));
 #else
     FaultSafeUserMemAccess::VerifyIsReadable(buf, sizeof(*buf));
     struct timex Host {};
@@ -308,7 +308,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(clock_adjtime,
                             [](FEXCore::Core::CpuStateFrame* Frame, clockid_t clk_id, compat_ptr<FEX::HLE::x32::timex32> buf) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
-                              return FEXWasmGuestClockAdjtime32(Frame, static_cast<int32_t>(clk_id),
+                              return WafexGuestClockAdjtime32(Frame, static_cast<int32_t>(clk_id),
                                                                 static_cast<uint64_t>(static_cast<uintptr_t>(buf)));
 #else
                               FaultSafeUserMemAccess::VerifyIsReadable(buf, sizeof(*buf));

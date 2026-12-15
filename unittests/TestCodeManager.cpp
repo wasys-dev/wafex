@@ -553,7 +553,7 @@ void TestFunctionImportsUseAbsoluteIndicesAndDefinedExportNames(
 
   BatchModuleCodeManager::FunctionImport Import;
   Import.Module = CodeEmitter::WasmName{"env"};
-  Import.Field = CodeEmitter::WasmName{"FEXWasmThunk"};
+  Import.Field = CodeEmitter::WasmName{"WafexThunk"};
   Import.Type = CodeEmitter::FunctionType{
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
        CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
@@ -562,10 +562,10 @@ void TestFunctionImportsUseAbsoluteIndicesAndDefinedExportNames(
   Config.FunctionImports.push_back(Import);
 
   BatchModuleCodeManager Manager{Config};
-  const auto ImportIndex = Manager.FindFunctionImport("env", "FEXWasmThunk");
+  const auto ImportIndex = Manager.FindFunctionImport("env", "WafexThunk");
   assert(ImportIndex == std::optional<uint32_t>{0});
   assert(!Manager.FindFunctionImport("env", "missing").has_value());
-  assert(!Manager.FindFunctionImport(nullptr, "FEXWasmThunk").has_value());
+  assert(!Manager.FindFunctionImport(nullptr, "WafexThunk").has_value());
 
   CodeEmitter::FunctionEmitter Emitter{{CodeEmitter::ValType::I64}};
   for (int64_t I = 1; I <= 6; ++I) {
@@ -583,7 +583,7 @@ void TestFunctionImportsUseAbsoluteIndicesAndDefinedExportNames(
   assert(Manager.ResolveFunction(H1) == std::optional<uint64_t>{709});
   assert(!Callbacks.ModuleBytes.empty());
 
-  static constexpr char ImportField[] = "FEXWasmThunk";
+  static constexpr char ImportField[] = "WafexThunk";
   assert(std::search(Callbacks.ModuleBytes.begin(), Callbacks.ModuleBytes.end(),
                      ImportField, ImportField + sizeof(ImportField) - 1) !=
          Callbacks.ModuleBytes.end());

@@ -62,7 +62,7 @@ inline int RunSSEHalfQuery(int argc, char** argv) {
   Frame.Thread = &Thread;
   Frame.State.mxcsr = static_cast<uint32_t>(MXCSR);
   const auto Words = std::bit_cast<std::array<uint64_t, 2>>(
-    FEXWasmSSEHalfConvert(&Frame, static_cast<uint32_t>(Direction), static_cast<uint32_t>(Rounding), Input));
+    WafexSSEHalfConvert(&Frame, static_cast<uint32_t>(Direction), static_cast<uint32_t>(Rounding), Input));
   std::printf("{\"result\":\"0x%016" PRIx64 "\",\"flags\":%" PRIu64 ",\"mxcsr\":%u}\n", Words[0], Words[1], Frame.State.mxcsr);
   return 0;
 }
@@ -73,8 +73,8 @@ inline std::optional<SSEHalfProbeImports> ImportSSEHalfScalars(CodeEmitter::Modu
   if (!Needed) return Imports;
 
   const uint32_t Type = Builder.GetOrAddType({{ValType::I64, ValType::I32, ValType::I32, ValType::I64}, {ValType::I64}});
-  Imports.Bits = Builder.TryImportFunction("env", "FEXWasmSSEHalfConvertBits", Type);
-  Imports.Flags = Builder.TryImportFunction("env", "FEXWasmSSEHalfConvertFlags", Type);
+  Imports.Bits = Builder.TryImportFunction("env", "WafexSSEHalfConvertBits", Type);
+  Imports.Flags = Builder.TryImportFunction("env", "WafexSSEHalfConvertFlags", Type);
   if (!Imports.Bits || !Imports.Flags) return {};
   return Imports;
 }

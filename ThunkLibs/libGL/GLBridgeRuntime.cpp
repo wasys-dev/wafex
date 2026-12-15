@@ -1099,7 +1099,7 @@ GLenum fex_glGetError(void) {
 const GLubyte* fex_glGetString(GLenum name) {
   switch (name) {
     case GL_VENDOR:
-      return reinterpret_cast<const GLubyte*>("FEX Wasm");
+      return reinterpret_cast<const GLubyte*>("Wafex");
     case GL_RENDERER:
       return reinterpret_cast<const GLubyte*>("FEX WebGPU/WebGL2 Bridge");
     case GL_VERSION:

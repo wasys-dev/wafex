@@ -14,6 +14,6 @@ namespace FEX::HLE {
 // after updating the matching guest VMA metadata. A zero length is a no-op:
 // it returns success without changing Prepared, so the caller must not publish
 // for that request.
-int FEXWasmPrepareGuestProtection(FEXCore::Context::Context* Context, uint64_t Address, uint64_t Length, uint32_t Protection,
+int WafexPrepareGuestProtection(FEXCore::Context::Context* Context, uint64_t Address, uint64_t Length, uint32_t Protection,
                                   FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings& Prepared) noexcept;
 } // namespace FEX::HLE

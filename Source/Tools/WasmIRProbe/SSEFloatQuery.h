@@ -23,8 +23,8 @@ inline int RunSSEFloatQuery(int argc, char** argv) {
   FEXCore::Core::CpuStateFrame Frame {};
   Frame.Thread = &Thread;
   Frame.State.mxcsr = static_cast<uint32_t>(MXCSR);
-  const WasmSSEResult Result = Width == 32 ? FEXWasmSSEFloat32(&Frame, Operation, Left, Right)
-                                         : FEXWasmSSEFloat64(&Frame, Operation, Left, Right);
+  const WasmSSEResult Result = Width == 32 ? WafexSSEFloat32(&Frame, Operation, Left, Right)
+                                         : WafexSSEFloat64(&Frame, Operation, Left, Right);
   const auto Words = std::bit_cast<std::array<uint64_t, 2>>(Result);
   std::printf("{\"result\":\"0x%016" PRIx64 "\",\"flags\":%" PRIu64 ",\"mxcsr\":%u}\n",
               Words[0], Words[1], Frame.State.mxcsr);
@@ -36,8 +36,8 @@ inline std::optional<SSEFloatProbeImports> ImportSSEFloatScalars(CodeEmitter::Mo
   SSEFloatProbeImports Imports;
   const uint32_t Type = Builder.GetOrAddType({{ValType::I64, ValType::I32, ValType::I64, ValType::I64}, {ValType::I64}});
   const std::array<bool, 2> Needed {Float32, Float64};
-  const char* Names[2][2] {{"FEXWasmSSEFloat32Low", "FEXWasmSSEFloat32High"},
-                          {"FEXWasmSSEFloat64Low", "FEXWasmSSEFloat64High"}};
+  const char* Names[2][2] {{"WafexSSEFloat32Low", "WafexSSEFloat32High"},
+                          {"WafexSSEFloat64Low", "WafexSSEFloat64High"}};
   for (size_t Index = 0; Index < Needed.size(); ++Index) {
     if (!Needed[Index]) continue;
     Imports.Low[Index] = Builder.TryImportFunction("env", Names[Index][0], Type);

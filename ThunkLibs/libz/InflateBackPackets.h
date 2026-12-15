@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 
 struct BackInputPacket {
   uint64_t Opaque;
@@ -22,4 +22,4 @@ struct BackOutputPacket {
 static_assert(sizeof(BackInputPacket) == 24);
 static_assert(sizeof(BackOutputPacket) == 24);
 
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal

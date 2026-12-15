@@ -10,13 +10,13 @@
 	.text
 	.file	"Wasm64Stack.s"
 	.globaltype __stack_pointer, i64
-	.functype FEXWasmPostStackPivot (i64) -> ()
-	.globl	FEXWasmStackPivotAndCall
-	.functype FEXWasmStackPivotAndCall (i64, i64, i64) -> (i64)
-	.section	.text.FEXWasmStackPivotAndCall,"",@
-	.type	FEXWasmStackPivotAndCall,@function
-FEXWasmStackPivotAndCall:
-	.functype FEXWasmStackPivotAndCall (i64, i64, i64) -> (i64)
+	.functype WafexPostStackPivot (i64) -> ()
+	.globl	WafexStackPivotAndCall
+	.functype WafexStackPivotAndCall (i64, i64, i64) -> (i64)
+	.section	.text.WafexStackPivotAndCall,"",@
+	.type	WafexStackPivotAndCall,@function
+WafexStackPivotAndCall:
+	.functype WafexStackPivotAndCall (i64, i64, i64) -> (i64)
 	.local i64, i64
 	global.get __stack_pointer
 	local.set 3
@@ -31,6 +31,6 @@ FEXWasmStackPivotAndCall:
 	local.get 3
 	global.set __stack_pointer
 	local.get 2
-	call FEXWasmPostStackPivot
+	call WafexPostStackPivot
 	local.get 4
 	end_function

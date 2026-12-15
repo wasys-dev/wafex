@@ -13,10 +13,10 @@ $end_info$
 #include "wafex/Wasm64LinuxHooks.h"
 
 namespace FEX::HLE {
-void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask);
-void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask, uint64_t InstalledHostHandlerMask);
-void FEXWasmFlushDeferredHostSignalMask();
-void FEXWasmNoteGuestSignalAction(int Signal, bool HasCustomHandler) noexcept;
+void WafexApplyHostSignalMaskIfChanged(uint64_t Mask);
+void WafexApplyHostSignalMaskIfChanged(uint64_t Mask, uint64_t InstalledHostHandlerMask);
+void WafexFlushDeferredHostSignalMask();
+void WafexNoteGuestSignalAction(int Signal, bool HasCustomHandler) noexcept;
 }
 #endif
 
@@ -845,7 +845,7 @@ bool SignalDelegator::UpdateHostThunk(int Signal) {
     // We are ignoring this signal on the guest
     // Which means we need to ignore it on the host as well
 #if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+    FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
     SignalHandler.HostAction.handler = SIG_IGN;
   }
@@ -855,7 +855,7 @@ bool SignalDelegator::UpdateHostThunk(int Signal) {
     // Default handler on guest and default handler on host
     // With coredump and terminate then expect fireworks, but that is what the guest wants
 #if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+    FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
     SignalHandler.HostAction.handler = SIG_DFL;
   }
@@ -932,7 +932,7 @@ bool SignalDelegator::UpdateHostThunk(int Signal) {
 
 void SignalDelegator::UninstallHostHandler(int Signal) {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
   SignalHandler& SignalHandler = HostHandlers[Signal];
 
@@ -941,7 +941,7 @@ void SignalDelegator::UninstallHostHandler(int Signal) {
 
 void SignalDelegator::QueueSignal(pid_t tgid, pid_t tid, int Signal, siginfo_t* info, bool IgnoreMask) {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
   bool WasIgnored {};
   bool WasMasked {};
@@ -1231,7 +1231,7 @@ uint64_t SignalDelegator::RegisterGuestSignalHandler(int Signal, const GuestSigA
 #if defined(ARCHITECTURE_wasm64)
     HostHandlers[Signal].WasmResetToDefault = false;
     const auto Handler = Action->sigaction_handler.handler;
-    FEX::HLE::FEXWasmNoteGuestSignalAction(Signal, Handler != SIG_DFL && Handler != SIG_IGN);
+    FEX::HLE::WafexNoteGuestSignalAction(Signal, Handler != SIG_DFL && Handler != SIG_IGN);
 #endif
     // Only attempt to install a new thunk handler if we were installing a new guest action
     if (!InstallHostThunk(Signal)) {
@@ -1354,14 +1354,14 @@ uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, 
     switch (Storage) {
     case SignalSetStorage::Guest32: {
       uint32_t GuestSet32 {};
-      if (FEXWasmCopyFromUser(&GuestSet32, set, sizeof(GuestSet32)) != 0) {
+      if (Wasm64CopyFromUser(&GuestSet32, set, sizeof(GuestSet32)) != 0) {
         return -EFAULT;
       }
       GuestSet = GuestSet32;
       break;
     }
     case SignalSetStorage::Guest64:
-      if (FEXWasmCopyFromUser(&GuestSet, set, sizeof(GuestSet)) != 0) {
+      if (Wasm64CopyFromUser(&GuestSet, set, sizeof(GuestSet)) != 0) {
         return -EFAULT;
       }
       break;
@@ -1416,7 +1416,7 @@ uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, 
     }
 
 #if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::FEXWasmApplyHostSignalMaskIfChanged(HostMask, InstalledHandlerMask);
+    FEX::HLE::WafexApplyHostSignalMaskIfChanged(HostMask, InstalledHandlerMask);
 #else
     ::syscall(SYS_rt_sigprocmask, SIG_SETMASK, &HostMask, nullptr, 8);
 #endif
@@ -1428,10 +1428,10 @@ uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, 
     switch (Storage) {
     case SignalSetStorage::Guest32: {
       uint32_t OldSet32 = static_cast<uint32_t>(OldSet);
-      CopyFailed = FEXWasmCopyToUser(oldset, &OldSet32, sizeof(OldSet32)) != 0;
+      CopyFailed = Wasm64CopyToUser(oldset, &OldSet32, sizeof(OldSet32)) != 0;
       break;
     }
-    case SignalSetStorage::Guest64: CopyFailed = FEXWasmCopyToUser(oldset, &OldSet, sizeof(OldSet)) != 0; break;
+    case SignalSetStorage::Guest64: CopyFailed = Wasm64CopyToUser(oldset, &OldSet, sizeof(OldSet)) != 0; break;
     case SignalSetStorage::HostOwned64: *oldset = OldSet; break;
     default: return -EINVAL;
     }
@@ -1469,7 +1469,7 @@ uint64_t SignalDelegator::GuestSigPending(FEX::HLE::ThreadStateObject* Thread, u
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Thread->Thread->CurrentFrame};
 
   uint64_t PendingSignals = Thread->SignalInfo.PendingSignals;
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
   sigset_t HostSet {};
   if (sigpending(&HostSet) == 0) {
     uint64_t HostSignals {};
@@ -1486,9 +1486,9 @@ uint64_t SignalDelegator::GuestSigPending(FEX::HLE::ThreadStateObject* Thread, u
   switch (Storage) {
   case SignalSetStorage::Guest32: {
     uint32_t PendingSignals32 = static_cast<uint32_t>(PendingSignals);
-    return FEXWasmCopyToUser(set, &PendingSignals32, sizeof(PendingSignals32)) == 0 ? 0 : -EFAULT;
+    return Wasm64CopyToUser(set, &PendingSignals32, sizeof(PendingSignals32)) == 0 ? 0 : -EFAULT;
   }
-  case SignalSetStorage::Guest64: return FEXWasmCopyToUser(set, &PendingSignals, sizeof(PendingSignals)) == 0 ? 0 : -EFAULT;
+  case SignalSetStorage::Guest64: return Wasm64CopyToUser(set, &PendingSignals, sizeof(PendingSignals)) == 0 ? 0 : -EFAULT;
   case SignalSetStorage::HostOwned64:
     if (set == nullptr) {
       return -EFAULT;
@@ -1546,7 +1546,7 @@ static uint64_t GuestSigSuspendMask(FEX::HLE::ThreadStateObject* Thread, uint64_
   // Spin this in a loop until we aren't sigsuspended
   // This can happen in the case that the guest has sent signal that we can't block
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
   uint64_t Result = sigsuspend(&HostSet);
 
@@ -1572,7 +1572,7 @@ uint64_t SignalDelegator::GuestSigSuspend(FEX::HLE::ThreadStateObject* Thread, u
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Thread->Thread->CurrentFrame};
 
   uint64_t GuestSet {};
-  if (FEXWasmCopyFromUser(&GuestSet, set, sizeof(GuestSet)) != 0) {
+  if (Wasm64CopyFromUser(&GuestSet, set, sizeof(GuestSet)) != 0) {
     return -EFAULT;
   }
   // Snapshot input before changing the emulated mask; set may alias caller data
@@ -1598,7 +1598,7 @@ uint64_t SignalDelegator::GuestSigSuspendValue(FEX::HLE::ThreadStateObject* Thre
 
 uint64_t SignalDelegator::GuestSigTimedWait(uint64_t* set, siginfo_t* info, const struct timespec* timeout, size_t sigsetsize) {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
   uint64_t Result = ::syscall(SYS_rt_sigtimedwait, set, info, timeout, sigsetsize);
 
@@ -1611,7 +1611,7 @@ uint64_t SignalDelegator::GuestSignalFD(int fd, const uint64_t* set, size_t sigs
     return -EINVAL;
   }
   uint64_t LocalSet {};
-  if (FEXWasmCopyFromUser(&LocalSet, set, sizeof(LocalSet)) != 0) {
+  if (Wasm64CopyFromUser(&LocalSet, set, sizeof(LocalSet)) != 0) {
     return -EFAULT;
   }
   set = &LocalSet;

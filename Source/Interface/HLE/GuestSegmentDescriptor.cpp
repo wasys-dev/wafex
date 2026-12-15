@@ -63,7 +63,7 @@ void RecordSegmentNotPresentFault(FEXCore::Core::CpuStateFrame* Frame, std::uint
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmLoadSegmentDescriptor(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexLoadSegmentDescriptor(FEXCore::Core::CpuStateFrame* Frame,
                                                                                std::uint64_t SelectorValue,
                                                                                std::uint32_t SegmentReg) {
   if (Frame == nullptr) {

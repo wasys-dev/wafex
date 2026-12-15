@@ -19,7 +19,7 @@
 #include "wafex/GuestAddressSpace.h"
 #include "wafex/GuestMemory.h"
 #include "wafex/GuestStackGrowth.h"
-#if FEX_WASM_SHARED_GUEST_VFORK
+#if WAFEX_SHARED_GUEST_VFORK
 #include "wafex/GuestFork.h"
 #endif
 
@@ -29,8 +29,8 @@
 #include <shared_mutex>
 
 namespace FEX::HLE {
-void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept;
-void FEXWasmInvalidateHostSignalMaskCache() noexcept;
+void WafexNoteAppliedHostSignalMask(uint64_t Mask) noexcept;
+void WafexInvalidateHostSignalMaskCache() noexcept;
 
 namespace {
   class ScopedErrno final {
@@ -95,7 +95,7 @@ namespace {
       const int Error = errno;
       ERROR_AND_DIE_FMT("Failed to block host signals before Wasm guest-fault delivery: errno={} ({})", Error, std::strerror(Error));
     }
-    FEXWasmInvalidateHostSignalMaskCache();
+    WafexInvalidateHostSignalMaskCache();
     return PreviousMask;
   }
 
@@ -106,7 +106,7 @@ namespace {
       const int Error = errno;
       ERROR_AND_DIE_FMT("Failed to apply host signal mask after Wasm guest-fault delivery: errno={} ({})", Error, std::strerror(Error));
     }
-    FEXWasmNoteAppliedHostSignalMask(Mask);
+    WafexNoteAppliedHostSignalMask(Mask);
   }
 
   bool IsSupportedSynchronousGuestFault(int Signal) {
@@ -203,7 +203,7 @@ bool SignalDelegator::HandleWasmGuestFault(FEXCore::Core::InternalThreadState* T
 
   ClearSynchronousFaultOnExit ClearFault {Frame};
 
-#if FEX_WASM_SOFTWARE_MAPPINGS
+#if WAFEX_SOFTWARE_MAPPINGS
   if (Fault.TrapNo == FEXCore::X86State::X86_TRAPNO_PF && Fault.Signal == SIGSEGV && Fault.si_code == SEGV_MAPERR &&
       FEX::HLE::WasmTryGrowGuestStack(Frame, _SyscallHandler, Thread, Frame->WasmMemoryFaultAddress, Fault.err_code)) {
     // The generated load/store fault has been resolved by extending the
@@ -217,7 +217,7 @@ bool SignalDelegator::HandleWasmGuestFault(FEXCore::Core::InternalThreadState* T
   }
 #endif
 
-#if FEX_WASM_SHARED_GUEST_VFORK
+#if WAFEX_SHARED_GUEST_VFORK
   if (FEX::HLE::TryStopWasmBorrowedForkOnFault(Frame, Fault.Signal)) {
     // A borrowed child must not enter handlers owned by its suspended parent.
     // The dispatcher observes its stopped state after this safe boundary.

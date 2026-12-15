@@ -10,7 +10,7 @@ extern "C" {
  * opaque bookkeeping, not as a pthread layout or application ABI. Do not copy
  * a prepared owner. The child and parent may share it only under vfork rules.
  */
-typedef struct FEXWasmBorrowedForkTLS {
+typedef struct WafexBorrowedForkTLS {
   void *NativeMapping;
   size_t NativeMappingSize;
   void *CompilerMapping;
@@ -19,7 +19,7 @@ typedef struct FEXWasmBorrowedForkTLS {
   void *CompilerTLS;
   int ChildTID;
   unsigned int Installed;
-} FEXWasmBorrowedForkTLS;
+} WafexBorrowedForkTLS;
 
 /* Return zero or a positive errno, never a libc -1/errno convention.
  * Prepare rejects NULL with EINVAL and a nonempty owner with EBUSY.
@@ -28,9 +28,9 @@ typedef struct FEXWasmBorrowedForkTLS {
  * successful exec has stopped using the borrowed storage; it preserves errno.
  * Failed cleanup keeps each remaining mapping for an explicit later retry.
  */
-int FEXWasmPrepareBorrowedForkTLS(FEXWasmBorrowedForkTLS *State);
-int FEXWasmInstallBorrowedForkTLS(FEXWasmBorrowedForkTLS *State);
-int FEXWasmReleaseBorrowedForkTLS(FEXWasmBorrowedForkTLS *State);
+int WafexPrepareBorrowedForkTLS(WafexBorrowedForkTLS *State);
+int WafexInstallBorrowedForkTLS(WafexBorrowedForkTLS *State);
+int WafexReleaseBorrowedForkTLS(WafexBorrowedForkTLS *State);
 
 #ifdef __cplusplus
 }

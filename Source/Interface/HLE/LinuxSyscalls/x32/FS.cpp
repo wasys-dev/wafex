@@ -23,7 +23,7 @@ namespace FEX::HLE::x32 {
 void RegisterFS(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(umount, [](FEXCore::Core::CpuStateFrame* Frame, const char* target) -> uint64_t {
 #if ARCHITECTURE_wasm64
-    return FEX::HLE::FEXWasmUmount2(Frame, &FEX::HLE::_SyscallHandler->FM, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(target)), 0);
+    return FEX::HLE::WafexUmount2(Frame, &FEX::HLE::_SyscallHandler->FM, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(target)), 0);
 #else
     uint64_t Result = ::umount(target);
     SYSCALL_ERRNO();
@@ -34,7 +34,7 @@ void RegisterFS(FEX::HLE::SyscallHandler* Handler) {
     truncate64, [](FEXCore::Core::CpuStateFrame* Frame, const char* path, uint32_t offset_low, uint32_t offset_high) -> uint64_t {
 #if ARCHITECTURE_wasm64
       const uint64_t OffsetBits = (uint64_t(offset_high) << 32) | offset_low;
-      return FEX::HLE::FEXWasmTruncate(Frame, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(path)), std::bit_cast<int64_t>(OffsetBits));
+      return FEX::HLE::WafexTruncate(Frame, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(path)), std::bit_cast<int64_t>(OffsetBits));
 #else
       uint64_t Offset = (uint64_t(offset_high) << 32) | offset_low;
       uint64_t Result = ::truncate(path, Offset);
@@ -45,7 +45,7 @@ void RegisterFS(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(ftruncate64, [](FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t offset_low, uint32_t offset_high) -> uint64_t {
 #if ARCHITECTURE_wasm64
     const uint64_t OffsetBits = (uint64_t(offset_high) << 32) | offset_low;
-    return FEX::HLE::FEXWasmFtruncate(Frame, FEX::HLE::_SyscallHandler, fd, std::bit_cast<int64_t>(OffsetBits));
+    return FEX::HLE::WafexFtruncate(Frame, FEX::HLE::_SyscallHandler, fd, std::bit_cast<int64_t>(OffsetBits));
 #else
     uint64_t Offset = (uint64_t(offset_high) << 32) | offset_low;
     uint64_t Result = ::ftruncate(fd, Offset);

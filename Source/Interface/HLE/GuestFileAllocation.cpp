@@ -64,7 +64,7 @@ namespace {
   std::uint64_t CallHostFallocate(int FD, int Mode, std::int64_t Offset, std::int64_t Length) noexcept {
     static_assert(sizeof(off_t) == sizeof(std::int64_t));
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_fallocate, static_cast<long>(FD), static_cast<long>(Mode),
+    const long Result = Wafex::HostSyscall(SYS_fallocate, static_cast<long>(FD), static_cast<long>(Mode),
                                             static_cast<off_t>(Offset), static_cast<off_t>(Length));
     if (Result < 0) {
       return HostErrorResult();
@@ -172,7 +172,7 @@ namespace {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Mode, std::int64_t Offset, std::int64_t Length) {
+WafexGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int32_t Mode, std::int64_t Offset, std::int64_t Length) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -253,25 +253,25 @@ FEXWasmGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, st
   const std::uint64_t RequestedEnd = RequestedBegin + static_cast<std::uint64_t>(Length);
   FallocateOperationContext OperationContext {Mode, Offset, Length, BorrowOriginalFD};
   if (IsCollapseRange || IsInsertRange) {
-    return FEXWasmShiftFileRangeStable(Frame, Handler, StableDescriptor, RequestedBegin,
+    return WafexShiftFileRangeStable(Frame, Handler, StableDescriptor, RequestedBegin,
                                        static_cast<std::uint64_t>(Length), IsCollapseRange, BorrowOriginalFD,
                                        RunFallocateOperation, &OperationContext);
   }
   if (IsAllocation) {
     // Plain allocation can expose pages past the current EOF. Existing
     // bytes in the requested range, including dirty aliases, stay intact.
-    return FEXWasmMutateStableFile(Frame, Handler, StableDescriptor, RequestedEnd, GuestFileSizePolicy::GrowAtLeast,
+    return WafexMutateStableFile(Frame, Handler, StableDescriptor, RequestedEnd, GuestFileSizePolicy::GrowAtLeast,
                                    0, 0, RunFallocateOperation, &OperationContext);
   }
   if (IsZeroRange) {
-    return FEXWasmMutateStableFile(Frame, Handler, StableDescriptor, RequestedEnd, GuestFileSizePolicy::GrowAtLeast,
+    return WafexMutateStableFile(Frame, Handler, StableDescriptor, RequestedEnd, GuestFileSizePolicy::GrowAtLeast,
                                    RequestedBegin, RequestedEnd, RunFallocateOperation, &OperationContext);
   }
   if (IsPunchHole) {
-    return FEXWasmMutateStableFile(Frame, Handler, StableDescriptor, 0, GuestFileSizePolicy::PreserveCurrent, RequestedBegin,
+    return WafexMutateStableFile(Frame, Handler, StableDescriptor, 0, GuestFileSizePolicy::PreserveCurrent, RequestedBegin,
                                    RequestedEnd, RunFallocateOperation, &OperationContext, ResolveFallocateCacheRange);
   }
-  return FEXWasmMutateStableFile(Frame, Handler, StableDescriptor, 0, GuestFileSizePolicy::PreserveCurrent, RequestedBegin,
+  return WafexMutateStableFile(Frame, Handler, StableDescriptor, 0, GuestFileSizePolicy::PreserveCurrent, RequestedBegin,
                                  RequestedEnd, RunFallocateOperation, &OperationContext);
 }
 } // namespace FEX::HLE

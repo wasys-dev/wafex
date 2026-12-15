@@ -447,7 +447,7 @@ uint64_t CopyAndSend(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, co
 
   X86SigInfoWire Info {};
   if (!ValidateGuestBuffer(GuestInfo, sizeof(Info)) ||
-      FEXWasmCopyFromUser(&Info, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestInfo)), sizeof(Info)) != 0) {
+      Wasm64CopyFromUser(&Info, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestInfo)), sizeof(Info)) != 0) {
     return ErrorResult(EFAULT);
   }
 
@@ -459,10 +459,10 @@ uint64_t CopyAndSend(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, co
   errno = 0;
   switch (ArgumentCount) {
   case 2:
-    Result = FEXWasm::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], static_cast<long>(InfoAddress));
+    Result = Wafex::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], static_cast<long>(InfoAddress));
     break;
   case 3:
-    Result = FEXWasm::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], Arguments[2], static_cast<long>(InfoAddress));
+    Result = Wafex::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], Arguments[2], static_cast<long>(InfoAddress));
     break;
   default:
     return ErrorResult(EINVAL);
@@ -484,7 +484,7 @@ uint64_t CopyAndSend32(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, 
 
   CompatSigInfo32Wire GuestInfo32 {};
   if (!ValidateGuestBuffer(GuestInfo, sizeof(GuestInfo32)) ||
-      FEXWasmCopyFromUser(&GuestInfo32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestInfo)), sizeof(GuestInfo32)) != 0) {
+      Wasm64CopyFromUser(&GuestInfo32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestInfo)), sizeof(GuestInfo32)) != 0) {
     return ErrorResult(EFAULT);
   }
 
@@ -499,10 +499,10 @@ uint64_t CopyAndSend32(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, 
   errno = 0;
   switch (ArgumentCount) {
   case 2:
-    Result = FEXWasm::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], static_cast<long>(InfoAddress));
+    Result = Wafex::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], static_cast<long>(InfoAddress));
     break;
   case 3:
-    Result = FEXWasm::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], Arguments[2], static_cast<long>(InfoAddress));
+    Result = Wafex::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], Arguments[2], static_cast<long>(InfoAddress));
     break;
   default:
     return ErrorResult(EINVAL);
@@ -531,16 +531,16 @@ void ConvertHostSigInfoToCompat32(const siginfo_t& HostInfo, void* GuestWire) no
 }
 } // namespace FEX::HLE::Wasm
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigqueueinfo64(FEXCore::Core::CpuStateFrame* Frame, int32_t PID,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSigqueueinfo64(FEXCore::Core::CpuStateFrame* Frame, int32_t PID,
                                                                         int32_t Signal, uint64_t GuestInfo) {
   const long Arguments[] {SyscallWord(PID), SyscallWord(Signal)};
   return CopyAndSend(Frame, static_cast<long>(SYS_rt_sigqueueinfo), Arguments, std::size(Arguments), GuestInfo);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestTgsigqueueinfo64(FEXCore::Core::CpuStateFrame* Frame, int32_t TGID,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestTgsigqueueinfo64(FEXCore::Core::CpuStateFrame* Frame, int32_t TGID,
                                                                          int32_t TID, int32_t Signal, uint64_t GuestInfo) {
 #if defined(ARCHITECTURE_wasm64)
-  if (TGID == ::getpid() && FEXWasmIsIdlePooledHostTID(TID)) {
+  if (TGID == ::getpid() && WafexIsIdlePooledHostTID(TID)) {
     return ErrorResult(ESRCH);
   }
 #endif
@@ -548,16 +548,16 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestTgsigqueueinfo64(FEXCore:
   return CopyAndSend(Frame, static_cast<long>(SYS_rt_tgsigqueueinfo), Arguments, std::size(Arguments), GuestInfo);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigqueueinfo32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSigqueueinfo32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID,
                                                                         int32_t Signal, uint64_t GuestInfo) {
   const long Arguments[] {SyscallWord(PID), SyscallWord(Signal)};
   return CopyAndSend32(Frame, static_cast<long>(SYS_rt_sigqueueinfo), Arguments, std::size(Arguments), Signal, GuestInfo);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestTgsigqueueinfo32(FEXCore::Core::CpuStateFrame* Frame, int32_t TGID,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestTgsigqueueinfo32(FEXCore::Core::CpuStateFrame* Frame, int32_t TGID,
                                                                          int32_t TID, int32_t Signal, uint64_t GuestInfo) {
 #if defined(ARCHITECTURE_wasm64)
-  if (TGID == ::getpid() && FEXWasmIsIdlePooledHostTID(TID)) {
+  if (TGID == ::getpid() && WafexIsIdlePooledHostTID(TID)) {
     return ErrorResult(ESRCH);
   }
 #endif

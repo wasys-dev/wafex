@@ -78,14 +78,14 @@ uint64_t RunSemaphoreOperations(FEXCore::Core::CpuStateFrame* Frame, int32_t Sem
     if (TimeoutFormat == TimeoutLayout::Time32) {
       KernelTimespec32 GuestTimeout32 {};
       if (!GuestRangeFits(GuestTimeout, sizeof(GuestTimeout32)) ||
-          FEXWasmCopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(GuestTimeout32)) != 0) {
+          Wasm64CopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(GuestTimeout32)) != 0) {
         return ErrorResult(EFAULT);
       }
       Timeout.Seconds = GuestTimeout32.Seconds;
       Timeout.Nanoseconds = GuestTimeout32.Nanoseconds;
     } else {
       if (!GuestRangeFits(GuestTimeout, sizeof(Timeout)) ||
-          FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
+          Wasm64CopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
         return ErrorResult(EFAULT);
       }
     }
@@ -104,7 +104,7 @@ uint64_t RunSemaphoreOperations(FEXCore::Core::CpuStateFrame* Frame, int32_t Sem
   // timeout -> count -> operations-pointer error ordering.
   errno = 0;
   const long ProbeResult =
-    FEXWasm::HostSyscall(SYS_semtimedop, SemID, static_cast<long>(std::numeric_limits<uintptr_t>::max()), Count, TimeoutAddress);
+    Wafex::HostSyscall(SYS_semtimedop, SemID, static_cast<long>(std::numeric_limits<uintptr_t>::max()), Count, TimeoutAddress);
   if (ProbeResult != -1) {
     // The probe must fail at copy_from_user; it must never be mistaken for the
     // requested semaphore operation.
@@ -132,13 +132,13 @@ uint64_t RunSemaphoreOperations(FEXCore::Core::CpuStateFrame* Frame, int32_t Sem
 
   if (OperationBytes != 0 &&
       (!GuestRangeFits(GuestOperations, OperationBytes) ||
-       FEXWasmCopyFromUser(Operations, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestOperations)), OperationBytes) != 0)) {
+       Wasm64CopyFromUser(Operations, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestOperations)), OperationBytes) != 0)) {
     return ErrorResult(EFAULT);
   }
 
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_semtimedop, SemID, static_cast<long>(reinterpret_cast<uintptr_t>(Operations)), Count, TimeoutAddress);
+    Wafex::HostSyscall(SYS_semtimedop, SemID, static_cast<long>(reinterpret_cast<uintptr_t>(Operations)), Count, TimeoutAddress);
   if (Result == -1) {
     return SyscallError();
   }
@@ -146,17 +146,17 @@ uint64_t RunSemaphoreOperations(FEXCore::Core::CpuStateFrame* Frame, int32_t Sem
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSemop64(FEXCore::Core::CpuStateFrame* Frame, int32_t SemID, uint64_t GuestOperations,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSemop64(FEXCore::Core::CpuStateFrame* Frame, int32_t SemID, uint64_t GuestOperations,
                                                                uint64_t OperationCount) {
   return RunSemaphoreOperations(Frame, SemID, GuestOperations, OperationCount, 0, TimeoutLayout::None);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSemtimedop64(
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSemtimedop64(
   FEXCore::Core::CpuStateFrame* Frame, int32_t SemID, uint64_t GuestOperations, uint64_t OperationCount, uint64_t GuestTimeout) {
   return RunSemaphoreOperations(Frame, SemID, GuestOperations, OperationCount, GuestTimeout, TimeoutLayout::Time64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSemtimedop32(
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSemtimedop32(
   FEXCore::Core::CpuStateFrame* Frame, int32_t SemID, uint64_t GuestOperations, uint64_t OperationCount, uint64_t GuestTimeout) {
   return RunSemaphoreOperations(Frame, SemID, GuestOperations, OperationCount, GuestTimeout, TimeoutLayout::Time32);
 }

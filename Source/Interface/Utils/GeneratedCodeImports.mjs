@@ -52,9 +52,9 @@ export function createGeneratedCodeImports({
   const arenaHelpers =
     helpers &&
     typeof helpers === "object" &&
-    Object.hasOwn(helpers, "FEXWasmRawSyscallV2") &&
+    Object.hasOwn(helpers, "WafexRawSyscallV2") &&
     typeof globalThis.__fexRawSyscallV2 === "function"
-      ? { ...helpers, FEXWasmRawSyscallV2: globalThis.__fexRawSyscallV2 }
+      ? { ...helpers, WafexRawSyscallV2: globalThis.__fexRawSyscallV2 }
       : helpers;
   function create() {
     if (retired || arenas.size >= maxArenas || nextId > maxArenaId) return 0;

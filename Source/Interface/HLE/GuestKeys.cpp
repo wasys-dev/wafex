@@ -161,7 +161,7 @@ CapturedString CaptureGuestString(FEXCore::Core::CpuStateFrame* Frame, std::uint
       return {reinterpret_cast<const char*>(InvalidHostPointerValue), StringStatus::Fault};
     }
     const auto* GuestPointer = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(CurrentAddress));
-    if (FEXWasmCopyFromUser(&Storage[Index], GuestPointer, sizeof(Storage[Index])) != 0) {
+    if (Wasm64CopyFromUser(&Storage[Index], GuestPointer, sizeof(Storage[Index])) != 0) {
       return {reinterpret_cast<const char*>(InvalidHostPointerValue), StringStatus::Fault};
     }
     if (Storage[Index] == '\0') {
@@ -196,21 +196,21 @@ long FinishSyscall(long Result) noexcept {
 
 long RawAddKey(const void* Type, const void* Description, const void* Payload, std::uint64_t PayloadLength, std::int32_t KeyringID) noexcept {
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_add_key, PointerWord(Type), PointerWord(Description), PointerWord(Payload),
+  const long Result = Wafex::HostSyscall(SYS_add_key, PointerWord(Type), PointerWord(Description), PointerWord(Payload),
                                            Word(PayloadLength), KeyringID);
   return FinishSyscall(Result);
 }
 
 long RawRequestKey(const void* Type, const void* Description, const void* CalloutInfo, std::int32_t DestinationKeyringID) noexcept {
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_request_key, PointerWord(Type), PointerWord(Description), PointerWord(CalloutInfo),
+  const long Result = Wafex::HostSyscall(SYS_request_key, PointerWord(Type), PointerWord(Description), PointerWord(CalloutInfo),
                                            DestinationKeyringID);
   return FinishSyscall(Result);
 }
 
 long RawKeyctl(std::int32_t Command, long Arg2, long Arg3, long Arg4, long Arg5) noexcept {
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_keyctl, Command, Arg2, Arg3, Arg4, Arg5);
+  const long Result = Wafex::HostSyscall(SYS_keyctl, Command, Arg2, Arg3, Arg4, Arg5);
   return FinishSyscall(Result);
 }
 
@@ -287,7 +287,7 @@ std::uint64_t AddKeyPayload(FEXCore::Core::CpuStateFrame* Frame, const void* Typ
 
   const void* PayloadPointer = Payload.Get();
   if (!IsNumericallyValidGuestRange(GuestPayload, PayloadLength, GuestWordBits) || GuestPayload > std::numeric_limits<std::uintptr_t>::max() ||
-      FEXWasmCopyFromUser(Payload.Get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPayload)),
+      Wasm64CopyFromUser(Payload.Get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPayload)),
                           static_cast<std::size_t>(PayloadLength)) != 0) {
     PayloadPointer = InvalidHostPointer();
   }
@@ -361,7 +361,7 @@ std::uint64_t UpdateKey(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Comman
 
   long PayloadWord = PointerWord(Payload.Get());
   if (!IsNumericallyValidGuestRange(GuestPayload, PayloadLength, GuestWordBits) || GuestPayload > std::numeric_limits<std::uintptr_t>::max() ||
-      FEXWasmCopyFromUser(Payload.Get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPayload)),
+      Wasm64CopyFromUser(Payload.Get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPayload)),
                           static_cast<std::size_t>(PayloadLength)) != 0) {
     PayloadWord = PointerWord(InvalidHostPointer());
   }
@@ -399,7 +399,7 @@ std::uint64_t InstantiateKey(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t 
   }
 
   std::uint64_t HostPayload = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Payload.Get()));
-  if (FEXWasmCopyFromUser(Payload.Get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPayload)),
+  if (Wasm64CopyFromUser(Payload.Get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPayload)),
                           static_cast<std::size_t>(ImportedLength)) != 0) {
     // A page/mapping fault is later than key lookup in keyctl_instantiate_key_common.
     // Wasm user_prefix guarantees that a nonzero copy from address zero faults
@@ -440,7 +440,7 @@ std::uint64_t InstantiateKeyIOV(std::uint64_t KeyID, std::uint64_t GuestIOV, std
   std::array<GuestIOVectorEntry, LinuxMaxIOVec> Entries {};
   std::array<std::byte, LinuxMaxIOVec * EntrySize64> GuestDescriptors {};
   std::array<std::uint64_t, LinuxMaxIOVec> GuestBases {};
-  if (FEXWasmCopyFromUser(GuestDescriptors.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestIOV)),
+  if (Wasm64CopyFromUser(GuestDescriptors.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestIOV)),
                           static_cast<std::size_t>(DescriptorBytes)) != 0) {
     // Descriptor copying is part of import_iovec, before key authorization.
     return EncodeResult(RawKeyctl(KEYCTL_INSTANTIATE_IOV, Word(KeyID), PointerWord(InvalidHostPointer()), Word(Count), Word(RingID)));
@@ -545,7 +545,7 @@ std::uint64_t InstantiateKeyIOV(std::uint64_t KeyID, std::uint64_t GuestIOV, std
     }
 
     if (GuestBases[Index] > std::numeric_limits<std::uintptr_t>::max() ||
-        FEXWasmCopyFromUser(PayloadBytes + PayloadOffset, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestBases[Index])),
+        Wasm64CopyFromUser(PayloadBytes + PayloadOffset, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestBases[Index])),
                             static_cast<std::size_t>(Length)) != 0) {
       // The Linux Wasm usercopy shim treats a nonzero copy from address zero
       // as a deferred user fault after key authorization. Keep the imported
@@ -597,7 +597,7 @@ std::uint64_t ReadOutputKeyctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
       Capacity = ResultSize;
       continue;
     }
-    if (ResultSize != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Output.Get(),
+    if (ResultSize != 0 && Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Output.Get(),
                                              static_cast<std::size_t>(ResultSize)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -647,7 +647,7 @@ std::uint64_t GetKeySecurity(std::uint64_t KeyID, std::uint64_t GuestBuffer, std
     if (CopySize != 0 && !IsNumericallyValidGuestRange(GuestBuffer, CopySize, GuestWordBits)) {
       return ErrorResult(EFAULT);
     }
-    if (CopySize != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Output.Get(),
+    if (CopySize != 0 && Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Output.Get(),
                                            static_cast<std::size_t>(CopySize)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -695,7 +695,7 @@ std::uint64_t Capabilities(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
     if (PrefixSize != 0 && !IsNumericallyValidGuestRange(GuestBuffer, PrefixSize, GuestWordBits)) {
       return ErrorResult(EFAULT);
     }
-    if (PrefixSize != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Output.Get(),
+    if (PrefixSize != 0 && Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Output.Get(),
                                              static_cast<std::size_t>(PrefixSize)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -713,7 +713,7 @@ std::uint64_t Capabilities(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
       if (!IsNumericallyValidGuestRange(CurrentGuestAddress, Chunk, GuestWordBits)) {
         return ErrorResult(EFAULT);
       }
-      if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(CurrentGuestAddress)), Zeroes.data(), Chunk) != 0) {
+      if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(CurrentGuestAddress)), Zeroes.data(), Chunk) != 0) {
         return ErrorResult(EFAULT);
       }
       Offset += Chunk;
@@ -738,7 +738,7 @@ std::uint64_t DHComputeWithKDF(FEXCore::Core::CpuStateFrame* Frame, std::uint64_
 
   if (GuestWordBits == GuestWordBits32) {
     GuestKeyctlKDFParams32 KDF32 {};
-    if (FEXWasmCopyFromUser(&KDF32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestKDF)), sizeof(KDF32)) != 0) {
+    if (Wasm64CopyFromUser(&KDF32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestKDF)), sizeof(KDF32)) != 0) {
       return EncodeResult(RawKeyctl(KEYCTL_DH_COMPUTE, 0, 0, Word(GuestBufferLength), PointerWord(InvalidHostPointer())));
     }
     GuestHashName = KDF32.HashName;
@@ -747,7 +747,7 @@ std::uint64_t DHComputeWithKDF(FEXCore::Core::CpuStateFrame* Frame, std::uint64_
     std::copy(std::begin(KDF32.Spare), std::end(KDF32.Spare), GuestSpare.begin());
   } else {
     GuestKeyctlKDFParams64 KDF64 {};
-    if (FEXWasmCopyFromUser(&KDF64, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestKDF)), sizeof(KDF64)) != 0) {
+    if (Wasm64CopyFromUser(&KDF64, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestKDF)), sizeof(KDF64)) != 0) {
       return EncodeResult(RawKeyctl(KEYCTL_DH_COMPUTE, 0, 0, Word(GuestBufferLength), PointerWord(InvalidHostPointer())));
     }
     GuestHashName = KDF64.HashName;
@@ -782,7 +782,7 @@ std::uint64_t DHComputeWithKDF(FEXCore::Core::CpuStateFrame* Frame, std::uint64_
   const bool ParamsRangeValid = IsNumericallyValidGuestRange(GuestParams, sizeof(Params), GuestWordBits) &&
                                 GuestParams <= std::numeric_limits<std::uintptr_t>::max();
   if (!ParamsRangeValid ||
-      FEXWasmCopyFromUser(&Params, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestParams)), sizeof(Params)) != 0) {
+      Wasm64CopyFromUser(&Params, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestParams)), sizeof(Params)) != 0) {
     return CallHost(InvalidHostPointer(), EarlyOutput());
   }
 
@@ -812,7 +812,7 @@ std::uint64_t DHComputeWithKDF(FEXCore::Core::CpuStateFrame* Frame, std::uint64_
     const bool OtherInfoRangeValid = IsNumericallyValidGuestRange(GuestOtherInfo, GuestOtherInfoLength, GuestWordBits) &&
                                      GuestOtherInfo <= std::numeric_limits<std::uintptr_t>::max();
     if (!OtherInfoRangeValid ||
-        FEXWasmCopyFromUser(OtherInfoStorage.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestOtherInfo)),
+        Wasm64CopyFromUser(OtherInfoStorage.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestOtherInfo)),
                             GuestOtherInfoLength) != 0) {
       // The host kernel reads otherinfo only after the DH operation. Preserve
       // that error point with a sentinel; this owned snapshot can still read a
@@ -841,7 +841,7 @@ std::uint64_t DHComputeWithKDF(FEXCore::Core::CpuStateFrame* Frame, std::uint64_
         GuestBuffer > std::numeric_limits<std::uintptr_t>::max()) {
       return ErrorResult(EFAULT);
     }
-    if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Output.data(),
+    if (Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Output.data(),
                                  static_cast<std::size_t>(ResultSize)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -866,7 +866,7 @@ std::uint64_t DHCompute(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
   const bool ParamsRangeValid = IsNumericallyValidGuestRange(GuestParams, sizeof(Params), GuestWordBits) &&
                                 GuestParams <= std::numeric_limits<std::uintptr_t>::max();
   if (!ParamsRangeValid ||
-      FEXWasmCopyFromUser(&Params, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestParams)), sizeof(Params)) != 0) {
+      Wasm64CopyFromUser(&Params, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestParams)), sizeof(Params)) != 0) {
     // The kernel checks the non-null output/length pair before copying params.
     // A valid local byte is sufficient because the sentinel params pointer
     // faults first whenever that pair is valid.
@@ -909,7 +909,7 @@ std::uint64_t DHCompute(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
         GuestBuffer > std::numeric_limits<std::uintptr_t>::max()) {
       return ErrorResult(EFAULT);
     }
-    if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Output.Get(),
+    if (Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Output.Get(),
                                  static_cast<std::size_t>(ResultSize)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -945,7 +945,7 @@ std::uint64_t PkeyQuery(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t KeyID
       GuestOutput > std::numeric_limits<std::uintptr_t>::max()) {
     return ErrorResult(EFAULT);
   }
-  if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &Output, QueryPrefixSize) != 0) {
+  if (Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &Output, QueryPrefixSize) != 0) {
     return ErrorResult(EFAULT);
   }
 
@@ -959,7 +959,7 @@ std::uint64_t PkeyQuery(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t KeyID
     return ErrorResult(EFAULT);
   }
   std::array<std::byte, QuerySpareSize> ZeroSpare {};
-  if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestSpare)), ZeroSpare.data(), ZeroSpare.size()) != 0) {
+  if (Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestSpare)), ZeroSpare.data(), ZeroSpare.size()) != 0) {
     return ErrorResult(EFAULT);
   }
   return EncodeResult(Result);
@@ -986,7 +986,7 @@ PkeyInputCaptureResult CapturePkeyInput(std::uint64_t GuestAddress, std::uint32_
 
   if (!IsNumericallyValidGuestRange(GuestAddress, Length, GuestWordBits) ||
       GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
-      FEXWasmCopyFromUser(Storage.Get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Length) != 0) {
+      Wasm64CopyFromUser(Storage.Get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Length) != 0) {
     HostPointer = InvalidHostPointer();
     return PkeyInputCaptureResult::Fault;
   }
@@ -1006,7 +1006,7 @@ long PreparePkeyOperationPrefix(FEXCore::Core::CpuStateFrame* Frame, std::uint64
                                 std::uint32_t GuestWordBits, PkeyOperationPrefix& Prefix) noexcept {
   if (!IsNumericallyValidGuestRange(GuestParams, sizeof(Prefix.Params), GuestWordBits) ||
       GuestParams > std::numeric_limits<std::uintptr_t>::max() ||
-      FEXWasmCopyFromUser(&Prefix.Params, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestParams)),
+      Wasm64CopyFromUser(&Prefix.Params, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestParams)),
                           sizeof(Prefix.Params)) != 0) {
     // keyctl_pkey_params_get_2 copies this fixed wire object before touching
     // the info string or looking up its signed key serial.
@@ -1093,7 +1093,7 @@ std::uint64_t PkeyVerify(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   if (Query.max_sig_size != 0 &&
       (!IsNumericallyValidGuestRange(GuestInput2, Query.max_sig_size, GuestWordBits) ||
        GuestInput2 > std::numeric_limits<std::uintptr_t>::max() ||
-       FEXWasmCopyFromUser(SignatureStorage.Get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestInput2)),
+       Wasm64CopyFromUser(SignatureStorage.Get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestInput2)),
                            Query.max_sig_size) != 0)) {
     HostSignature = InvalidHostPointer();
   }
@@ -1159,7 +1159,7 @@ std::uint64_t PkeyEncrypt(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
         GuestOutput > std::numeric_limits<std::uintptr_t>::max()) {
       return ErrorResult(EFAULT);
     }
-    if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), OutputStorage.Get(),
+    if (Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), OutputStorage.Get(),
                                  static_cast<std::size_t>(ResultSize)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -1228,7 +1228,7 @@ std::uint64_t PkeyDecrypt(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
         GuestOutput > std::numeric_limits<std::uintptr_t>::max()) {
       return ErrorResult(EFAULT);
     }
-    if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), OutputStorage.Get(),
+    if (Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), OutputStorage.Get(),
                                  static_cast<std::size_t>(ResultSize)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -1294,7 +1294,7 @@ std::uint64_t PkeySign(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestP
         GuestOutput > std::numeric_limits<std::uintptr_t>::max()) {
       return ErrorResult(EFAULT);
     }
-    if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), OutputStorage.Get(),
+    if (Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), OutputStorage.Get(),
                                  static_cast<std::size_t>(ResultSize)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -1461,7 +1461,7 @@ std::uint64_t Keyctl32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Comman
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestAddKey64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Type,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestAddKey64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Type,
                                                                      std::uint64_t Description, std::uint64_t Payload,
                                                                      std::uint64_t PayloadLength, std::int32_t KeyringID) {
   if (Frame == nullptr) {
@@ -1471,7 +1471,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestAddKey64(FEXCore::Co
   return AddKey(Frame, Type, Description, Payload, PayloadLength, KeyringID);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestRequestKey64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Type,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestRequestKey64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Type,
                                                                          std::uint64_t Description, std::uint64_t CalloutInfo,
                                                                          std::int32_t DestinationKeyringID) {
   if (Frame == nullptr) {
@@ -1481,7 +1481,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestRequestKey64(FEXCore
   return RequestKey(Frame, Type, Description, CalloutInfo, DestinationKeyringID);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestKeyctl64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestKeyctl64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Command, std::uint64_t Arg2, std::uint64_t Arg3, std::uint64_t Arg4, std::uint64_t Arg5) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -1490,7 +1490,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestKeyctl64(
   return Keyctl(Frame, Command, Arg2, Arg3, Arg4, Arg5);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestAddKey32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Type,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestAddKey32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Type,
                                                                      std::uint32_t Description, std::uint32_t Payload,
                                                                      std::uint32_t PayloadLength, std::int32_t KeyringID) {
   if (Frame == nullptr) {
@@ -1500,7 +1500,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestAddKey32(FEXCore::Co
   return AddKey(Frame, Type, Description, Payload, PayloadLength, KeyringID, GuestWordBits32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestRequestKey32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Type,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestRequestKey32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Type,
                                                                          std::uint32_t Description, std::uint32_t CalloutInfo,
                                                                          std::int32_t DestinationKeyringID) {
   if (Frame == nullptr) {
@@ -1510,7 +1510,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestRequestKey32(FEXCore
   return RequestKey(Frame, Type, Description, CalloutInfo, DestinationKeyringID, GuestWordBits32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestKeyctl32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestKeyctl32(
   FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Command, std::uint32_t Arg2, std::uint32_t Arg3, std::uint32_t Arg4, std::uint32_t Arg5) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);

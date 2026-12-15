@@ -1321,51 +1321,51 @@ int __issignalingl(long double Value) noexcept {
 }
 
 double j0(double Value) noexcept {
-  return BesselJ<uint64_t>(0, Value, FEXWasmJ0Bridge);
+  return BesselJ<uint64_t>(0, Value, WafexJ0Bridge);
 }
 
 float j0f(float Value) noexcept {
-  return BesselJ<uint32_t>(0, Value, FEXWasmJ0fBridge);
+  return BesselJ<uint32_t>(0, Value, WafexJ0fBridge);
 }
 
 double j1(double Value) noexcept {
-  return BesselJ<uint64_t>(1, Value, FEXWasmJ1Bridge);
+  return BesselJ<uint64_t>(1, Value, WafexJ1Bridge);
 }
 
 float j1f(float Value) noexcept {
-  return BesselJ<uint32_t>(1, Value, FEXWasmJ1fBridge);
+  return BesselJ<uint32_t>(1, Value, WafexJ1fBridge);
 }
 
 double jn(int Order, double Value) noexcept {
-  return BesselJ<uint64_t>(Order, Value, [Order](double x) { return FEXWasmJnBridge(Order, x); });
+  return BesselJ<uint64_t>(Order, Value, [Order](double x) { return WafexJnBridge(Order, x); });
 }
 
 float jnf(int Order, float Value) noexcept {
-  return BesselJ<uint32_t>(Order, Value, [Order](float x) { return FEXWasmJnfBridge(Order, x); });
+  return BesselJ<uint32_t>(Order, Value, [Order](float x) { return WafexJnfBridge(Order, x); });
 }
 
 double y0(double Value) noexcept {
-  return BesselY<uint64_t>(Value, FEXWasmY0Bridge);
+  return BesselY<uint64_t>(Value, WafexY0Bridge);
 }
 
 float y0f(float Value) noexcept {
-  return BesselY<uint32_t>(Value, FEXWasmY0fBridge);
+  return BesselY<uint32_t>(Value, WafexY0fBridge);
 }
 
 double y1(double Value) noexcept {
-  return BesselY<uint64_t>(Value, FEXWasmY1Bridge);
+  return BesselY<uint64_t>(Value, WafexY1Bridge);
 }
 
 float y1f(float Value) noexcept {
-  return BesselY<uint32_t>(Value, FEXWasmY1fBridge);
+  return BesselY<uint32_t>(Value, WafexY1fBridge);
 }
 
 double yn(int Order, double Value) noexcept {
-  return BesselY<uint64_t>(Value, [Order](double x) { return FEXWasmYnBridge(Order, x); }, Order < 0 && (Order & 1));
+  return BesselY<uint64_t>(Value, [Order](double x) { return WafexYnBridge(Order, x); }, Order < 0 && (Order & 1));
 }
 
 float ynf(int Order, float Value) noexcept {
-  return BesselY<uint32_t>(Value, [Order](float x) { return FEXWasmYnfBridge(Order, x); }, Order < 0 && (Order & 1));
+  return BesselY<uint32_t>(Value, [Order](float x) { return WafexYnfBridge(Order, x); }, Order < 0 && (Order & 1));
 }
 extern __attribute__((weak, alias("__signgam"), visibility("default"))) int signgam;
 

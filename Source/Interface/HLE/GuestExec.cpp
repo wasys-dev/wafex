@@ -104,7 +104,7 @@ int AppendGuestCString(std::uint64_t GuestString, std::uint64_t MaxStringBytes, 
       return EFAULT;
     }
 
-    const int CopyError = FEXWasmCopyFromUser(Buffer.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(CurrentAddress)),
+    const int CopyError = Wasm64CopyFromUser(Buffer.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(CurrentAddress)),
                                               static_cast<std::size_t>(ChunkBytes));
     if (CopyError != 0) {
       return CopyError;
@@ -156,11 +156,11 @@ int CaptureGuestVector(std::uint64_t GuestVector, std::vector<char>& StringStora
     if (GuestPointerSize == sizeof(std::uint32_t)) {
       std::uint32_t GuestString32 {};
       PointerCopyError =
-        FEXWasmCopyFromUser(&GuestString32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(PointerAddress)), sizeof(GuestString32));
+        Wasm64CopyFromUser(&GuestString32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(PointerAddress)), sizeof(GuestString32));
       GuestString = GuestString32;
     } else {
       PointerCopyError =
-        FEXWasmCopyFromUser(&GuestString, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(PointerAddress)), sizeof(GuestString));
+        Wasm64CopyFromUser(&GuestString, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(PointerAddress)), sizeof(GuestString));
     }
     if (PointerCopyError != 0) {
       return PointerCopyError;
@@ -257,7 +257,7 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
     return std::nullopt;
   }
   bool AllowReadOnlyFD = false;
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
   AllowReadOnlyFD = !NamedGuestPath && IsWasmBorrowedForkFrame(Frame);
 #endif
   const auto CanPin = [AllowReadOnlyFD](int OpenFlags) {
@@ -292,7 +292,7 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   // Check execution against the pinned mount and effective credentials.
   // Apply the result after identifying an x86 ELF, leaving other formats to
   // their existing route.
-  const long Access = FEXWasm::HostSyscall(SYS_faccessat2, Path.FD, reinterpret_cast<long>(""), X_OK, AT_EMPTY_PATH | AT_EACCESS);
+  const long Access = Wafex::HostSyscall(SYS_faccessat2, Path.FD, reinterpret_cast<long>(""), X_OK, AT_EMPTY_PATH | AT_EACCESS);
   const int AccessError = Access < 0 ? errno : 0;
   // Reopen the pinned inode with its own file offset. A borrowed child's
   // inherited read-only descriptor can share its offset with the parent.
@@ -361,11 +361,11 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
 
   {
     static const bool InProcessExecDisabled = []() noexcept {
-      const char* Val = std::getenv("FEX_WASM_DISABLE_INPROCESS_EXEC");
+      const char* Val = std::getenv("WAFEX_DISABLE_INPROCESS_EXEC");
       return Val && Val[0] != '\0' && std::strcmp(Val, "0") != 0 && std::strcmp(Val, "false") != 0;
     }();
     const bool Borrowed =
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
       IsWasmBorrowedForkFrame(Frame);
 #else
       false;
@@ -405,7 +405,7 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   }
   Arguments.emplace_back(nullptr);
 
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
   if (!IsWasmBorrowedForkFrame(Frame)) {
     Frame->Thread->CTX->FlushAndCloseCodeMap();
   }
@@ -444,7 +444,7 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   }
   Environment.emplace_back(nullptr);
 
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
   if (IsWasmBorrowedForkFrame(Frame)) {
     if (Seccomp.FD >= 0) {
       return ErrorResult(EOPNOTSUPP);
@@ -457,7 +457,7 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
     return Queued.value_or(ErrorResult(EIO));
   }
 #endif
-  const long Result = FEXWasm::HostSyscall(SYS_execveat, AT_FDCWD, reinterpret_cast<long>("/proc/self/exe"),
+  const long Result = Wafex::HostSyscall(SYS_execveat, AT_FDCWD, reinterpret_cast<long>("/proc/self/exe"),
                                             reinterpret_cast<long>(Arguments.data()), reinterpret_cast<long>(Environment.data()), 0);
   return Result < 0 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
 }
@@ -490,7 +490,7 @@ std::optional<std::uint64_t> TryExecNativeWasmBinary(FEXCore::Core::CpuStateFram
   if (ReadBytes != static_cast<ssize_t>(Magic.size()) || Magic != WasmMagic) {
     return std::nullopt;
   }
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
   if (IsWasmBorrowedForkFrame(Frame)) {
     if (DirFD == AT_FDCWD && Flags == 0 && HostPath[0] != '\0') {
       return TryQueueWasmBorrowedExec(Frame, AT_FDCWD, HostPath, Argv, Envp, 0, -1).value_or(ErrorResult(EIO));
@@ -498,7 +498,7 @@ std::optional<std::uint64_t> TryExecNativeWasmBinary(FEXCore::Core::CpuStateFram
     return ErrorResult(EOPNOTSUPP);
   }
 #endif
-  const long Result = FEXWasm::HostSyscall(SYS_execveat, DirFD, reinterpret_cast<long>(HostPath),
+  const long Result = Wafex::HostSyscall(SYS_execveat, DirFD, reinterpret_cast<long>(HostPath),
                                             reinterpret_cast<long>(Argv), reinterpret_cast<long>(Envp), Flags);
   return Result < 0 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
 }
@@ -506,7 +506,7 @@ std::optional<std::uint64_t> TryExecNativeWasmBinary(FEXCore::Core::CpuStateFram
 } // namespace
 
 #if defined(ARCHITECTURE_wasm64)
-std::uint64_t FEXWasmExecNamedELF(FEXCore::Core::CpuStateFrame* Frame, const char* ResolvedPath,
+std::uint64_t WafexExecNamedELF(FEXCore::Core::CpuStateFrame* Frame, const char* ResolvedPath,
                                  const char* GuestPath, char* const* Argv, char* const* Envp, int Flags) {
   if (Flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) {
     return ErrorResult(EINVAL);
@@ -617,7 +617,7 @@ static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::u
 
     auto* HostPath = StringStorage.data() + PathOffset;
 #if defined(ARCHITECTURE_wasm64)
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
     if (FEX::HLE::IsWasmBorrowedForkFrame(Frame) && (DirFD != AT_FDCWD || Flags != 0)) {
       // Borrowed execution can hand off a verified x86 ELF descriptor.
       // Keep other execveat forms outside the generic host exec fallback.
@@ -655,13 +655,13 @@ static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::u
   }
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestExecve64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestExecve64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath,
                                                                      std::uint64_t GuestArgv, std::uint64_t GuestEnvp, std::int32_t DirFD,
                                                                      std::int32_t Flags) {
   return GuestExecveImpl(Frame, GuestPath, GuestArgv, GuestEnvp, DirFD, Flags, sizeof(std::uint64_t));
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestExecve32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestExecve32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath,
                                                                      std::uint64_t GuestArgv, std::uint64_t GuestEnvp, std::int32_t DirFD,
                                                                      std::int32_t Flags) {
   return GuestExecveImpl(Frame, GuestPath, GuestArgv, GuestEnvp, DirFD, Flags, sizeof(std::uint32_t));

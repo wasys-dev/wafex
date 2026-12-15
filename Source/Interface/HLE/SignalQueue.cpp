@@ -55,7 +55,7 @@ namespace {
   thread_local SignalMaskCache CachedAppliedHostSignalMask {};
 
   bool IsSigmaskTraceEnabled() noexcept {
-    const char* Val = std::getenv("FEX_WASM_TRACE_SIGMASK");
+    const char* Val = std::getenv("WAFEX_TRACE_SIGMASK");
     return Val != nullptr && std::strcmp(Val, "1") == 0;
   }
 
@@ -210,18 +210,18 @@ uint64_t ComputeWasmHostSignalMask(uint64_t GuestMask) noexcept {
   return MaskWasmHostSignals(GuestMask, CachedRequiredHostSignals.load(std::memory_order_relaxed));
 }
 
-void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask) {
+void WafexApplyHostSignalMaskIfChanged(uint64_t Mask) {
   ApplyHostSignalMask(Mask);
 }
 
-void FEXWasmApplyHostSignalMaskIfChanged(uint64_t HostMask, uint64_t InstalledHostHandlerMask) {
+void WafexApplyHostSignalMaskIfChanged(uint64_t HostMask, uint64_t InstalledHostHandlerMask) {
   if (!CachedAppliedHostSignalMask.ShouldApplyLazy(HostMask, InstalledHostHandlerMask, ActiveSigmaskStats())) {
     return;
   }
   CommitHostSignalMaskSyscall(HostMask);
 }
 
-void FEXWasmFlushDeferredHostSignalMask() {
+void WafexFlushDeferredHostSignalMask() {
   const auto PendingMask = CachedAppliedHostSignalMask.TakeDeferredMaskToFlush(ActiveSigmaskStats());
   if (!PendingMask.has_value()) {
     return;
@@ -229,15 +229,15 @@ void FEXWasmFlushDeferredHostSignalMask() {
   CommitHostSignalMaskSyscall(*PendingMask);
 }
 
-void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept {
+void WafexNoteAppliedHostSignalMask(uint64_t Mask) noexcept {
   CachedAppliedHostSignalMask.NoteApplied(Mask);
 }
 
-void FEXWasmInvalidateHostSignalMaskCache() noexcept {
+void WafexInvalidateHostSignalMaskCache() noexcept {
   CachedAppliedHostSignalMask.Invalidate();
 }
 
-void FEXWasmNoteGuestSignalAction(int Signal, bool HasCustomHandler) noexcept {
+void WafexNoteGuestSignalAction(int Signal, bool HasCustomHandler) noexcept {
   if (Signal < 1 || Signal > 64) {
     return;
   }
@@ -248,7 +248,7 @@ void FEXWasmNoteGuestSignalAction(int Signal, bool HasCustomHandler) noexcept {
   GlobalWasmHasCustomGuestSignalHandler.store(NewMask != 0 ? 1u : 0u, std::memory_order_release);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY const std::atomic<uint32_t>* FEXWasmGetHasCustomGuestSignalHandlerPtr() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY const std::atomic<uint32_t>* WafexGetHasCustomGuestSignalHandlerPtr() noexcept {
   return &GlobalWasmHasCustomGuestSignalHandler;
 }
 
@@ -280,11 +280,11 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   bool DeferInProgressSyscall = false;
   if (Async && HasKernelFrame && !MustDefer && !GuestMasked &&
       Thread->Thread->CurrentFrame->WasmSyscallDepth != 0) {
-    static const bool HasSignalSyscallABIv1 = (WasmSignals::FEXWasmSignalSyscallABI() == 1);
+    static const bool HasSignalSyscallABIv1 = (WasmSignals::WafexSignalSyscallABI() == 1);
     WasmSignals::SignalSyscallState SyscallSnapshot {};
     const bool SnapshotAvailable =
       HasSignalSyscallABIv1 &&
-      WasmSignals::FEXWasmSignalSyscallFrame(&SyscallSnapshot) == 0;
+      WasmSignals::WafexSignalSyscallFrame(&SyscallSnapshot) == 0;
     DeferInProgressSyscall = ShouldDeferAsyncSignalDuringSyscall(
       Async, HasKernelFrame, MustDefer, GuestMasked,
       Thread->Thread->CurrentFrame->WasmSyscallDepth, SnapshotAvailable, SyscallSnapshot);
@@ -334,7 +334,7 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
     SetContextSignalMask(Context, ResumeHostMask);
     if (HasKernelFrame) {
       // Kernel rt_sigreturn will install Context->uc_sigmask upon return.
-      FEXWasmNoteAppliedHostSignalMask(ResumeHostMask);
+      WafexNoteAppliedHostSignalMask(ResumeHostMask);
     }
     return;
   }
@@ -431,7 +431,7 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
       // Generated faults have no kernel signal frame to restore the old mask.
       // Unblock the signal explicitly so the default action runs before this
       // path can return to code that may have destroyed the thread object.
-      FEXWasmInvalidateHostSignalMaskCache();
+      WafexInvalidateHostSignalMaskCache();
       const uint64_t SignalMask = Bit;
       const long UnblockResult =
         ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_UNBLOCK),

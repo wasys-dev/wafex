@@ -157,12 +157,12 @@ std::uint64_t CopyStatToGuest(std::uint64_t GuestOutput, const struct stat& Host
   GuestStat.unused[1] = 0;
   GuestStat.unused[2] = 0;
 
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &GuestStat, sizeof(GuestStat));
+  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &GuestStat, sizeof(GuestStat));
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
 }
 
 int CopyGuestPath(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, char* HostPath) noexcept {
-  return FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, PATH_MAX);
+  return FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, HostPath, PATH_MAX);
 }
 
 GuestStat64X86 ConvertStat64(const struct stat& HostStat) noexcept {
@@ -323,7 +323,7 @@ std::uint64_t RunLegacyStat(FEXCore::Core::CpuStateFrame* Frame, LegacyStatOpera
   if (GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(GuestStat)) {
     return ErrorResult(EFAULT);
   }
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &GuestStat, sizeof(GuestStat));
+  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &GuestStat, sizeof(GuestStat));
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
 }
 
@@ -332,7 +332,7 @@ std::uint64_t CopyStat64ToGuest(std::uint64_t GuestOutput, const struct stat& Ho
     return ErrorResult(EFAULT);
   }
   const GuestStat64X86 GuestStat = ConvertStat64(HostStat);
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &GuestStat, sizeof(GuestStat));
+  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &GuestStat, sizeof(GuestStat));
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
 }
 
@@ -354,7 +354,7 @@ std::uint64_t RunStat64(FEXCore::Core::CpuStateFrame* Frame, Stat64Operation Ope
     bool EmptyPath = (GuestPath == 0);
     if (!EmptyPath) {
       char FirstByte = '\0';
-      if (FEXWasmCopyFromUser(&FirstByte, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPath)), 1) != 0) {
+      if (Wasm64CopyFromUser(&FirstByte, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPath)), 1) != 0) {
         return ErrorResult(EFAULT);
       }
       EmptyPath = (FirstByte == '\0');
@@ -403,7 +403,7 @@ std::uint64_t RunStat64(FEXCore::Core::CpuStateFrame* Frame, Stat64Operation Ope
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestStat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
+WafexGuestStat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -429,35 +429,35 @@ FEXWasmGuestStat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, s
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestOldStat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
+WafexGuestOldStat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
   return RunLegacyStat<GuestOldStat32>(Frame, LegacyStatOperation::Stat, 0, GuestPath, GuestOutput, ConvertOldStat32);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestOldFstat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput) {
+WafexGuestOldFstat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput) {
   return RunLegacyStat<GuestOldStat32>(Frame, LegacyStatOperation::Fstat, FD, 0, GuestOutput, ConvertOldStat32);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestOldLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
+WafexGuestOldLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
   return RunLegacyStat<GuestOldStat32>(Frame, LegacyStatOperation::Lstat, 0, GuestPath, GuestOutput, ConvertOldStat32);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestStat32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
+WafexGuestStat32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
   return RunLegacyStat<GuestStat32>(Frame, LegacyStatOperation::Stat, 0, GuestPath, GuestOutput, ConvertStat32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFstat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestFstat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput) {
   return RunLegacyStat<GuestStat32>(Frame, LegacyStatOperation::Fstat, FD, 0, GuestOutput, ConvertStat32);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestLstat32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
+WafexGuestLstat32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
   return RunLegacyStat<GuestStat32>(Frame, LegacyStatOperation::Lstat, 0, GuestPath, GuestOutput, ConvertStat32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFstat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestFstat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -473,7 +473,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFstat(FEXCore::Core:
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
+WafexGuestLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -498,7 +498,7 @@ FEXWasmGuestLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, 
   return CopyStatToGuest(GuestOutput, HostStat);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestNewFstatat(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestNewFstatat(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestOutput, std::int32_t Flags) {
   if (Frame == nullptr || (GuestPath == 0 && (Flags & AT_EMPTY_PATH) == 0)) {
     return ErrorResult(EFAULT);
@@ -509,7 +509,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestNewFstatat(
     bool EmptyPath = (GuestPath == 0);
     if (!EmptyPath) {
       char FirstByte = '\0';
-      if (FEXWasmCopyFromUser(&FirstByte, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPath)), 1) != 0) {
+      if (Wasm64CopyFromUser(&FirstByte, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPath)), 1) != 0) {
         return ErrorResult(EFAULT);
       }
       EmptyPath = (FirstByte == '\0');
@@ -544,20 +544,20 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestNewFstatat(
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestStat64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
+WafexGuestStat64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
   return RunStat64(Frame, Stat64Operation::Stat, 0, GuestPath, GuestOutput, 0);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestLstat64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
+WafexGuestLstat64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestOutput) {
   return RunStat64(Frame, Stat64Operation::Lstat, 0, GuestPath, GuestOutput, 0);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFstat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestFstat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput) {
   return RunStat64(Frame, Stat64Operation::Fstat, FD, 0, GuestOutput, 0);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFstatat64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestFstatat64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestOutput, std::int32_t Flags) {
   return RunStat64(Frame, Stat64Operation::Fstatat, DirFD, GuestPath, GuestOutput, Flags);
 }

@@ -3,19 +3,19 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-source_dir="${FEX_WASM64_SOURCE_DIR:-}"
-sdk_root="${FEX_WASM64_SDK_ROOT:-}"
+source_dir="${WAFEX64_SOURCE_DIR:-}"
+sdk_root="${WAFEX64_SDK_ROOT:-}"
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
-maximum_memory_pages="${FEX_WASM64_MAX_MEMORY_PAGES:-}"
-build_dir="${FEX_WASM64_BUILD_DIR:-/tmp/fex-wasm64-sdk-build}"
-install_prefix="${FEX_WASM64_INSTALL_PREFIX:-/usr/local}"
+maximum_memory_pages="${WAFEX64_MAX_MEMORY_PAGES:-}"
+build_dir="${WAFEX64_BUILD_DIR:-/tmp/wafex64-sdk-build}"
+install_prefix="${WAFEX64_INSTALL_PREFIX:-/usr/local}"
 build_thunks=ON
-software_mappings="${FEX_WASM_SOFTWARE_MAPPINGS:-OFF}"
-private_code_arena="${WAFEX_CODE_ARENA:-${FEX_WASM_PRIVATE_CODE_ARENA:-OFF}}"
+software_mappings="${WAFEX_SOFTWARE_MAPPINGS:-OFF}"
+private_code_arena="${WAFEX_CODE_ARENA:-${WAFEX_PRIVATE_CODE_ARENA:-OFF}}"
 code_arena_import_module="${WAFEX_CODE_ARENA_IMPORT_MODULE:-wasm_code_arena_v1}"
-private_gui_bridge="${WAFEX_GUI_BRIDGE:-${FEX_WASM_PRIVATE_GUI_BRIDGE:-OFF}}"
-shared_guest_vfork="${FEX_WASM_SHARED_GUEST_VFORK:-OFF}"
-borrowed_fork_musl_source="${FEX_WASM_BORROWED_FORK_MUSL_SOURCE:-}"
+private_gui_bridge="${WAFEX_GUI_BRIDGE:-${WAFEX_PRIVATE_GUI_BRIDGE:-OFF}}"
+shared_guest_vfork="${WAFEX_SHARED_GUEST_VFORK:-OFF}"
+borrowed_fork_musl_source="${WAFEX_BORROWED_FORK_MUSL_SOURCE:-}"
 
 usage() {
   cat <<'EOF'
@@ -30,23 +30,23 @@ Usage: build-fex-sdk-wasm64.sh --sdk-root PATH [--host-thunkgen PATH] \
                                [--source-dir PATH] [--build-dir PATH] \
                                [--install-prefix PATH]
 
-Configure and build the full FEX wasm64/Linux source tree using a previously
+Configure and build the full Wafex64/Linux source tree using a previously
 exported Linux64-ABI dynamic SDK. The SDK must contain wasm-linux-dlopen-cc/c++,
 its startup sysroot and compiler materials. The page count is checked against
 the SDK's executable linker response file before being passed as
-FEX_WASM_MAX_MEMORY_PAGES. Builds are kept under /tmp.
+WAFEX_MAX_MEMORY_PAGES. Builds are kept under /tmp.
 
 The native thunkgen path is required when BUILD_THUNKS is enabled (the default).
 Use --build-thunks OFF to build the core without a native thunkgen or optional
 thunk dependencies. No SDK or host tool is built by this script.
 
 Use --software-mappings ON to enable the private JIT's software address space.
-The option overrides FEX_WASM_SOFTWARE_MAPPINGS and defaults to OFF. Each run
+The option overrides WAFEX_SOFTWARE_MAPPINGS and defaults to OFF. Each run
 applies the selected value even when reusing a build directory.
 
 Use --private-code-arena ON only with a separately staged private runtime.
 This optional transport is currently validated for a single process and one
-Worker only. It overrides FEX_WASM_PRIVATE_CODE_ARENA and defaults to OFF;
+Worker only. It overrides WAFEX_PRIVATE_CODE_ARENA and defaults to OFF;
 each invocation explicitly applies its value to reused build directories.
 EOF
 }
@@ -185,12 +185,12 @@ if [[ -z $source_dir ]]; then
   fi
 fi
 if [[ $software_mappings != ON && $software_mappings != OFF ]]; then
-  printf 'invalid software mappings value: %s (expected ON or OFF for --software-mappings or FEX_WASM_SOFTWARE_MAPPINGS)\n' \
+  printf 'invalid software mappings value: %s (expected ON or OFF for --software-mappings or WAFEX_SOFTWARE_MAPPINGS)\n' \
     "$software_mappings" >&2
   exit 2
 fi
 if [[ $private_code_arena != ON && $private_code_arena != OFF ]]; then
-  printf 'invalid code arena value: %s (expected ON or OFF for --code-arena / --private-code-arena or WAFEX_CODE_ARENA / FEX_WASM_PRIVATE_CODE_ARENA)\n' \
+  printf 'invalid code arena value: %s (expected ON or OFF for --code-arena / --private-code-arena or WAFEX_CODE_ARENA / WAFEX_PRIVATE_CODE_ARENA)\n' \
     "$private_code_arena" >&2
   exit 2
 fi
@@ -200,12 +200,12 @@ if [[ $code_arena_import_module != wasm_code_arena_v1 && $code_arena_import_modu
   exit 2
 fi
 if [[ $private_gui_bridge != ON && $private_gui_bridge != OFF ]]; then
-  printf 'invalid GUI bridge value: %s (expected ON or OFF for --gui-bridge / --private-gui-bridge or WAFEX_GUI_BRIDGE / FEX_WASM_PRIVATE_GUI_BRIDGE)\n' \
+  printf 'invalid GUI bridge value: %s (expected ON or OFF for --gui-bridge / --private-gui-bridge or WAFEX_GUI_BRIDGE / WAFEX_PRIVATE_GUI_BRIDGE)\n' \
     "$private_gui_bridge" >&2
   exit 2
 fi
 if [[ $shared_guest_vfork != ON && $shared_guest_vfork != OFF ]]; then
-  printf 'invalid shared guest vfork value: %s (expected ON or OFF for --shared-guest-vfork or FEX_WASM_SHARED_GUEST_VFORK)\n' \
+  printf 'invalid shared guest vfork value: %s (expected ON or OFF for --shared-guest-vfork or WAFEX_SHARED_GUEST_VFORK)\n' \
     "$shared_guest_vfork" >&2
   exit 2
 fi
@@ -215,7 +215,7 @@ if [[ $shared_guest_vfork == ON ]]; then
     exit 2
   fi
   if [[ -z $borrowed_fork_musl_source ]]; then
-    printf 'borrowed fork musl source is required when --shared-guest-vfork ON; pass --borrowed-fork-musl-source or set FEX_WASM_BORROWED_FORK_MUSL_SOURCE\n' >&2
+    printf 'borrowed fork musl source is required when --shared-guest-vfork ON; pass --borrowed-fork-musl-source or set WAFEX_BORROWED_FORK_MUSL_SOURCE\n' >&2
     exit 2
   fi
   if [[ ! -d $borrowed_fork_musl_source ]]; then
@@ -224,7 +224,7 @@ if [[ $shared_guest_vfork == ON ]]; then
   fi
 fi
 if [[ -z $sdk_root ]]; then
-  printf 'Linux64-ABI dynamic SDK is required; pass --sdk-root or set FEX_WASM64_SDK_ROOT\n' >&2
+  printf 'Linux64-ABI dynamic SDK is required; pass --sdk-root or set WAFEX64_SDK_ROOT\n' >&2
   exit 2
 fi
 if [[ $build_thunks == ON && -z $host_thunkgen ]]; then
@@ -244,7 +244,7 @@ if [[ ! -d $source_dir || ! -f "$source_dir/CMakeLists.txt" ]]; then
   exit 2
 fi
 if [[ ! -f "$source_dir/Data/CMake/toolchain_wasm64.cmake" ]]; then
-  printf 'FEX wasm64 CMake toolchain is missing under source directory: %s\n' "$source_dir" >&2
+  printf 'Wafex64 CMake toolchain is missing under source directory: %s\n' "$source_dir" >&2
   exit 2
 fi
 
@@ -272,7 +272,7 @@ fi
 borrowed_fork_option=()
 if [[ -n $borrowed_fork_musl_source ]]; then
   borrowed_fork_musl_source="$(realpath -e -- "$borrowed_fork_musl_source")"
-  borrowed_fork_option+=("-DFEX_WASM_BORROWED_FORK_MUSL_SOURCE:PATH=$borrowed_fork_musl_source")
+  borrowed_fork_option+=("-DWAFEX_BORROWED_FORK_MUSL_SOURCE:PATH=$borrowed_fork_musl_source")
 fi
 
 case "$build_dir/" in
@@ -413,17 +413,21 @@ sjlj_nolto_include="$(realpath -e -- "$sjlj_nolto_include")"
 cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$source_dir/Data/CMake/toolchain_wasm64.cmake" \
   -DCMAKE_PROJECT_FEX_INCLUDE:FILEPATH="$sjlj_nolto_include" \
-  -DFEX_WASM64_SDK_ROOT:PATH="$sdk_root" \
-  -DFEX_WASM_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
+  -DWASM64_SDK_ROOT:PATH="$sdk_root" \
+  -DWASM64_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
+  -DWAFEX64_SDK_ROOT:PATH="$sdk_root" \
+  -DWAFEX_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
   "${thunkgen_option[@]}" \
-  -DFEX_WASM_JIT_SOURCE_DIR:PATH="$script_dir/.." \
-  -DFEX_WASM_SOFTWARE_MAPPINGS:BOOL="$software_mappings" \
+  -DWASM64_BACKEND_SOURCE_DIR:PATH="$script_dir/.." \
+  -DWASM64_SOFTWARE_MAPPINGS:BOOL="$software_mappings" \
+  -DWAFEX_JIT_SOURCE_DIR:PATH="$script_dir/.." \
+  -DWAFEX_SOFTWARE_MAPPINGS:BOOL="$software_mappings" \
   -DWAFEX_CODE_ARENA:BOOL="$private_code_arena" \
   -DWAFEX_CODE_ARENA_IMPORT_MODULE:STRING="$code_arena_import_module" \
-  -DFEX_WASM_PRIVATE_CODE_ARENA:BOOL="$private_code_arena" \
+  -DWAFEX_PRIVATE_CODE_ARENA:BOOL="$private_code_arena" \
   -DWAFEX_GUI_BRIDGE:BOOL="$private_gui_bridge" \
-  -DFEX_WASM_PRIVATE_GUI_BRIDGE:BOOL="$private_gui_bridge" \
-  -DFEX_WASM_SHARED_GUEST_VFORK:BOOL="$shared_guest_vfork" \
+  -DWAFEX_PRIVATE_GUI_BRIDGE:BOOL="$private_gui_bridge" \
+  -DWAFEX_SHARED_GUEST_VFORK:BOOL="$shared_guest_vfork" \
   "${borrowed_fork_option[@]}" \
   -DCMAKE_BUILD_TYPE:STRING=Release \
   -DCMAKE_INSTALL_PREFIX:PATH="$install_prefix" \
@@ -437,4 +441,4 @@ else
   cmake --build "$build_dir" --parallel 2
 fi
 
-printf 'built FEX wasm64/Linux tree (BUILD_THUNKS=%s) in %s\n' "$build_thunks" "$build_dir"
+printf 'built Wafex64/Linux tree (BUILD_THUNKS=%s) in %s\n' "$build_thunks" "$build_dir"

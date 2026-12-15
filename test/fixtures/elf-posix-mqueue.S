@@ -141,7 +141,7 @@ _start:
 
 .section .rodata
 queue_prefix:
-  .ascii "fex-wasm-mq-"
+  .ascii "wafex-mq-"
 queue_prefix_end:
 message:
   .ascii "wasm-mqueue"

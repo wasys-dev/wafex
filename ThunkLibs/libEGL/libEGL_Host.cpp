@@ -32,10 +32,10 @@ static EGLBoolean fexfn_impl_libEGL_fex_eglInitialize(EGLDisplay d, EGLint* maj,
   EGLint local_min = 0;
   const EGLBoolean ok = ::fex_eglInitialize(d, maj ? &local_maj : nullptr, min ? &local_min : nullptr);
   if (ok == EGL_TRUE) {
-    if (maj && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(maj), &local_maj, sizeof(local_maj))) {
+    if (maj && !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(maj), &local_maj, sizeof(local_maj))) {
       return EGL_FALSE;
     }
-    if (min && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(min), &local_min, sizeof(local_min))) {
+    if (min && !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(min), &local_min, sizeof(local_min))) {
       return EGL_FALSE;
     }
   }
@@ -67,12 +67,12 @@ static EGLBoolean fexfn_impl_libEGL_fex_eglChooseConfig(EGLDisplay d, const EGLi
   const EGLBoolean ok = ::fex_eglChooseConfig(
       d, a, cfg_ptr, s, n ? &local_n : nullptr);
   if (ok == EGL_TRUE) {
-    if (n && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(n), &local_n, sizeof(local_n))) {
+    if (n && !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(n), &local_n, sizeof(local_n))) {
       return EGL_FALSE;
     }
     if (c && s > 0 && local_n > 0) {
       const EGLint copy_count = std::min(s, local_n);
-      if (!FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), cfg_ptr,
+      if (!Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(c), cfg_ptr,
                                    static_cast<size_t>(copy_count) * sizeof(EGLConfig))) {
         return EGL_FALSE;
       }
@@ -95,7 +95,7 @@ static EGLBoolean fexfn_impl_libEGL_fex_eglGetConfigAttrib(EGLDisplay d, EGLConf
   EGLint local_val = 0;
   const EGLBoolean ok = ::fex_eglGetConfigAttrib(d, c, attr, val ? &local_val : nullptr);
   if (ok == EGL_TRUE && val &&
-      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(val), &local_val, sizeof(local_val))) {
+      !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(val), &local_val, sizeof(local_val))) {
     return EGL_FALSE;
   }
   return ok;
@@ -104,7 +104,7 @@ static EGLBoolean fexfn_impl_libEGL_fex_eglQuerySurface(EGLDisplay d, EGLSurface
   EGLint local_val = 0;
   const EGLBoolean ok = ::fex_eglQuerySurface(d, s, attr, val ? &local_val : nullptr);
   if (ok == EGL_TRUE && val &&
-      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(val), &local_val, sizeof(local_val))) {
+      !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(val), &local_val, sizeof(local_val))) {
     return EGL_FALSE;
   }
   return ok;
@@ -113,7 +113,7 @@ static EGLBoolean fexfn_impl_libEGL_fex_eglQueryContext(EGLDisplay d, EGLContext
   EGLint local_val = 0;
   const EGLBoolean ok = ::fex_eglQueryContext(d, c, attr, val ? &local_val : nullptr);
   if (ok == EGL_TRUE && val &&
-      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(val), &local_val, sizeof(local_val))) {
+      !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(val), &local_val, sizeof(local_val))) {
     return EGL_FALSE;
   }
   return ok;

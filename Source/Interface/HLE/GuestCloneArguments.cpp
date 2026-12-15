@@ -46,7 +46,7 @@ int CopyGuestBytes(std::uint64_t GuestAddress, void* Destination, std::size_t Si
   if (!IsLinuxUserRange(GuestAddress, Size)) {
     return EFAULT;
   }
-  return FEXWasmCopyFromUser(Destination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size);
+  return Wasm64CopyFromUser(Destination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size);
 }
 
 int CheckUnknownTailZero(std::uint64_t GuestArgs, std::uint64_t Size) noexcept {
@@ -72,7 +72,7 @@ int CheckUnknownTailZero(std::uint64_t GuestArgs, std::uint64_t Size) noexcept {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestClone3(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestArgs, std::uint64_t Size) {
+WafexGuestClone3(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestArgs, std::uint64_t Size) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }

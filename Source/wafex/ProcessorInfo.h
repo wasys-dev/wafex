@@ -10,4 +10,4 @@ struct CpuStateFrame;
 }
 
 // Private host function imported by Wasm-generated guest blocks.
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmProcessorID(FEXCore::Core::CpuStateFrame* Frame);
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexProcessorID(FEXCore::Core::CpuStateFrame* Frame);

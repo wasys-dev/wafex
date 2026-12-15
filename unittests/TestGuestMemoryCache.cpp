@@ -22,38 +22,38 @@ int main() {
   // Memory-helper path counts partition entries and retain real sample denominators.
   {
     WasmThreadFrameProfile Profile {};
-    for (uint64_t Index = 0; Index < FEXWasmMemoryHelperSampleEvery - 1; ++Index) {
-      const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
+    for (uint64_t Index = 0; Index < WafexMemoryHelperSampleEvery - 1; ++Index) {
+      const auto Sample = WafexBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
       assert(!Sample.Sampled);
-      FEXWasmBeginMemoryHelperSlowPath(Sample);
-      FEXWasmFinishMemoryHelperSlowPath(Sample);
+      WafexBeginMemoryHelperSlowPath(Sample);
+      WafexFinishMemoryHelperSlowPath(Sample);
     }
 
-    const auto FastSample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
+    const auto FastSample = WafexBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
     assert(FastSample.Sampled);
-    FEXWasmRecordMemoryHelperFastReturn(FastSample);
+    WafexRecordMemoryHelperFastReturn(FastSample);
 
-    for (uint64_t Index = 0; Index < FEXWasmMemoryHelperSampleEvery - 1; ++Index) {
-      const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
+    for (uint64_t Index = 0; Index < WafexMemoryHelperSampleEvery - 1; ++Index) {
+      const auto Sample = WafexBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
       assert(!Sample.Sampled);
-      FEXWasmBeginMemoryHelperSlowPath(Sample);
-      FEXWasmFinishMemoryHelperSlowPath(Sample);
+      WafexBeginMemoryHelperSlowPath(Sample);
+      WafexFinishMemoryHelperSlowPath(Sample);
     }
 
-    const auto SlowSample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
+    const auto SlowSample = WafexBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
     assert(SlowSample.Sampled);
-    FEXWasmBeginMemoryHelperSlowPath(SlowSample);
-    FEXWasmFinishMemoryHelperSlowPath(SlowSample);
+    WafexBeginMemoryHelperSlowPath(SlowSample);
+    WafexFinishMemoryHelperSlowPath(SlowSample);
 
     const auto& ScalarLoad = Profile.MemoryHelpers[static_cast<std::size_t>(WasmMemoryHelperKind::ScalarLoad)];
-    assert(ScalarLoad.EntryCount == 2 * FEXWasmMemoryHelperSampleEvery);
+    assert(ScalarLoad.EntryCount == 2 * WafexMemoryHelperSampleEvery);
     assert(ScalarLoad.FastReturnCount == 1);
     assert(ScalarLoad.SlowPathCount == ScalarLoad.EntryCount - ScalarLoad.FastReturnCount);
     assert(ScalarLoad.FastPathSampleCount == 1);
     assert(ScalarLoad.SlowPathSampleCount == 1);
 
     // Sampling uses an independent cursor for each operation kind.
-    const auto VectorSample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::VectorLoad);
+    const auto VectorSample = WafexBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::VectorLoad);
     assert(!VectorSample.Sampled);
   }
 
@@ -87,9 +87,9 @@ int main() {
   assert(Cache.Lookup(0x10, 8, 1, Id1, GlobalGuestMemoryEpoch.load(), 1) == 0);
 
   // Fork child reset restores active thread count to 1.
-  FEXWasmTrackActiveThread();
+  WafexTrackActiveThread();
   assert(GlobalWasmActiveThreadCount.load() == 2);
-  FEXWasmResetActiveThreadCountAfterFork();
+  WafexResetActiveThreadCountAfterFork();
   assert(GlobalWasmActiveThreadCount.load() == 1);
 
   // BoundAddressSpaceIdentity mismatch invalidates cache.
@@ -99,7 +99,7 @@ int main() {
   // Re-insert under Id2 with RW, then bump epoch -> invalidates.
   Cache.Insert(GuestPage, HostPage, 3 /* Read | Write */, Id2, GlobalGuestMemoryEpoch.load());
   assert(Cache.Lookup(GuestPage + 0x20, 16, 2, Id2, GlobalGuestMemoryEpoch.load(), 1) == HostPage + 0x20);
-  FEXWasmBumpGuestMemoryEpoch();
+  WafexBumpGuestMemoryEpoch();
   assert(Cache.Lookup(GuestPage + 0x20, 16, 2, Id2, GlobalGuestMemoryEpoch.load(), 1) == 0);
 
   // Verify 16384-entry cache size.
@@ -138,7 +138,7 @@ int main() {
   std::thread Writer([&]() {
     for (int i = 0; i < 200; ++i) {
       GlobalGuestMemoryRWLock.LockWrite();
-      FEXWasmBumpGuestMemoryEpoch();
+      WafexBumpGuestMemoryEpoch();
       SharedBackingEpoch.store(GlobalGuestMemoryEpoch.load(std::memory_order_relaxed),
                                std::memory_order_release);
       GlobalGuestMemoryRWLock.UnlockWrite();
@@ -243,7 +243,7 @@ int main() {
   assert(AltHits >= 990);
 
   // Epoch bump invalidates both micro-TLB entries as well as L1.
-  FEXWasmBumpGuestMemoryEpoch();
+  WafexBumpGuestMemoryEpoch();
   assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, GlobalGuestMemoryEpoch.load()) == 0);
   assert(Cache.LastEntry0.GuestPage == 0);
   assert(Cache.LastEntry1.GuestPage == 0);
@@ -330,7 +330,7 @@ int main() {
     assert(CodeInvSrc.find("Frame == nullptr") != std::string::npos);
     assert(CodeInvSrc.find("Thread == nullptr") != std::string::npos);
     assert(CodeInvSrc.find("Thread->CTX == nullptr") != std::string::npos);
-    assert(CodeInvSrc.find("FEXWasmBumpTailCacheEpoch()") != std::string::npos);
+    assert(CodeInvSrc.find("WafexBumpTailCacheEpoch()") != std::string::npos);
 
     const std::string CodeValSrc = ReadFileStr(Root + "Source/Interface/HLE/CodeValidation.cpp");
     assert(CodeValSrc.find("Length == 0 || Length > MaximumCodeValidationLength") != std::string::npos);
@@ -417,11 +417,11 @@ int main() {
     assert(ActiveTrackedDirtyRangeCount.load() == 0);
   }
 
-  // GlobalGuestMemorySeq seqlock parity & WasmGuestMemorySeqWriteScope / FEXWasmBumpGuestMemoryEpoch invariance.
+  // GlobalGuestMemorySeq seqlock parity & WasmGuestMemorySeqWriteScope / WafexBumpGuestMemoryEpoch invariance.
   {
     const uint64_t Seq0 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
     assert((Seq0 & 1ULL) == 0);
-    FEXWasmBumpGuestMemoryEpoch();
+    WafexBumpGuestMemoryEpoch();
     const uint64_t Seq1 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
     assert((Seq1 & 1ULL) == 0);
     assert(Seq1 == Seq0 + 2);
@@ -430,7 +430,7 @@ int main() {
       const uint64_t Odd = GlobalGuestMemorySeq.load(std::memory_order_acquire);
       assert((Odd & 1ULL) == 1);
       assert(Odd == Seq1 + 1);
-      FEXWasmBumpGuestMemoryEpoch();
+      WafexBumpGuestMemoryEpoch();
       const uint64_t OddAfterBump = GlobalGuestMemorySeq.load(std::memory_order_acquire);
       assert((OddAfterBump & 1ULL) == 1);
       assert(OddAfterBump == Odd + 2);
@@ -459,14 +459,14 @@ int main() {
     };
 
     const std::string GuestMemHdr = ReadFileStr(Root + "Source/wafex/GuestMemory.h");
-    assert(GuestMemHdr.find("FEXWasmGetThreadGuestMemoryPageCache") != std::string::npos);
-    assert(GuestMemHdr.find("FEXWasmMemoryBulkSet") != std::string::npos);
-    assert(GuestMemHdr.find("FEXWasmMemoryBulkCopy") != std::string::npos);
+    assert(GuestMemHdr.find("WafexGetThreadGuestMemoryPageCache") != std::string::npos);
+    assert(GuestMemHdr.find("WafexMemoryBulkSet") != std::string::npos);
+    assert(GuestMemHdr.find("WafexMemoryBulkCopy") != std::string::npos);
 
     const std::string GuestMemSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMemory.cpp");
     assert(GuestMemSrc.find("GlobalGuestMemorySeq.fetch_add") == std::string::npos);
-    assert(GuestMemSrc.find("FEXWasmMemoryBulkSet") != std::string::npos);
-    assert(GuestMemSrc.find("FEXWasmMemoryBulkCopy") != std::string::npos);
+    assert(GuestMemSrc.find("WafexMemoryBulkSet") != std::string::npos);
+    assert(GuestMemSrc.find("WafexMemoryBulkCopy") != std::string::npos);
     assert(GuestMemSrc.find("MarkFrameDirtyRange") != std::string::npos ||
            GuestMemSrc.find("MarkGuestDirtyRange") != std::string::npos);
     assert(GuestMemSrc.find("CurDst, ChunkBytes") != std::string::npos);
@@ -790,7 +790,7 @@ int main() {
       ThreadJitReaderLockState.FrameSeqReadTagSlot = &FrameSeqReadTag;
       {
         WasmGuestMemorySuspendJitReadScope Suspend;
-        FEXWasmBumpGuestMemoryEpoch();
+        WafexBumpGuestMemoryEpoch();
       }
       const uint64_t Seq1 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
       assert(Seq1 == Seq0 + 2);

@@ -7,8 +7,10 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 endif()
 
 set(WAFEX_LOADED TRUE)
+set(WASM64_BACKEND_LOADED TRUE)
 if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
   set(WAFEX_LOADED TRUE PARENT_SCOPE)
+  set(WASM64_BACKEND_LOADED TRUE PARENT_SCOPE)
 endif()
 
 option(WAFEX_BUILD_FEX "Build embedded External/FEX runtime from top-level wafex" OFF)
@@ -22,30 +24,30 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND (WAFEX_BUILD_FEX OR FE
 endif()
 
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND NOT _wafex_top_fex)
-  set(_fex_wasm_default_standalone ON)
-  set(_fex_wasm_default_tests ON)
+  set(_wafex_default_standalone ON)
+  set(_wafex_default_tests ON)
 else()
-  set(_fex_wasm_default_standalone OFF)
-  set(_fex_wasm_default_tests OFF)
+  set(_wafex_default_standalone OFF)
+  set(_wafex_default_tests OFF)
 endif()
-option(BUILD_TESTS "Build standalone host tests" ${_fex_wasm_default_tests})
-option(FEX_WASM_STANDALONE "Use the prototype FEXCore header subset" ${_fex_wasm_default_standalone})
-option(FEX_WASM_BUILD_LINUX_RUNTIME "Build the SDK-linked wasm64 Linux runtime" OFF)
-option(FEX_WASM_SOFTWARE_MAPPINGS "Enable the experimental owned guest mapping backend" OFF)
-option(FEX_WASM_EXPERIMENTAL_AVX "Expose the private split-AVX experiment to guest feature detection" OFF)
+option(BUILD_TESTS "Build standalone host tests" ${_wafex_default_tests})
+option(WAFEX_STANDALONE "Use the prototype FEXCore header subset" ${_wafex_default_standalone})
+option(WAFEX_BUILD_LINUX_RUNTIME "Build the SDK-linked wasm64 Linux runtime" OFF)
+option(WAFEX_SOFTWARE_MAPPINGS "Enable the experimental owned guest mapping backend" OFF)
+option(WAFEX_EXPERIMENTAL_AVX "Expose the private split-AVX experiment to guest feature detection" OFF)
 option(WAFEX_CODE_ARENA "Use the per-Worker generated code arena" OFF)
 set(WAFEX_CODE_ARENA_IMPORT_MODULE "wasm_code_arena_v1" CACHE STRING
   "Host Wasm import module name used by GeneratedCodeTransport (wasm_code_arena_v1 or fex_jit_v1)")
-option(FEX_WASM_PRIVATE_CODE_ARENA "Legacy alias for WAFEX_CODE_ARENA" OFF)
+option(WAFEX_PRIVATE_CODE_ARENA "Legacy alias for WAFEX_CODE_ARENA" OFF)
 set(_wafex_code_arena OFF)
-if(WAFEX_CODE_ARENA OR FEX_WASM_PRIVATE_CODE_ARENA)
+if(WAFEX_CODE_ARENA OR WAFEX_PRIVATE_CODE_ARENA)
   set(_wafex_code_arena ON)
 endif()
-option(FEX_WASM_SHARED_GUEST_VFORK "Enable the private shared guest vfork execution path" OFF)
+option(WAFEX_SHARED_GUEST_VFORK "Enable the private shared guest vfork execution path" OFF)
 
 if(DEFINED FEX_BINARY_DIR AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
   file(GENERATE
-    OUTPUT "${FEX_BINARY_DIR}/fex-wasm-runtime-artifacts.json"
+    OUTPUT "${FEX_BINARY_DIR}/wafex-runtime-artifacts.json"
     CONTENT "{\"schemaVersion\":1,\"coreType\":\"$<TARGET_PROPERTY:FEXCore,TYPE>\",\"coreArtifact\":\"$<TARGET_FILE:FEXCore>\"}\n")
 endif()
 
@@ -53,9 +55,33 @@ if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
   # Avoid LLVM Wasm64 -mtail-call clobbering indirect float128_t stack arguments in cephes_128bit wrappers.
   target_compile_options(cephes_128bit PRIVATE -mno-tail-call)
 endif()
-set(FEX_WASM64_SDK_ROOT "" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
-set(FEX_WASM64_MAX_MEMORY_PAGES "" CACHE STRING "Profile maximum shared memory64 pages")
-set(FEX_WASM_BORROWED_FORK_MUSL_SOURCE "" CACHE PATH "Matching musl source tree for the private borrowed-fork TLS targets")
+set(WAFEX64_SDK_ROOT "" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
+set(WAFEX64_MAX_MEMORY_PAGES "" CACHE STRING "Profile maximum shared memory64 pages")
+set(WAFEX_BORROWED_FORK_MUSL_SOURCE "" CACHE PATH "Matching musl source tree for the private borrowed-fork TLS targets")
+if(DEFINED WASM64_SDK_ROOT AND NOT "${WASM64_SDK_ROOT}" STREQUAL "" AND "${WAFEX64_SDK_ROOT}" STREQUAL "")
+  set(WAFEX64_SDK_ROOT "${WASM64_SDK_ROOT}" CACHE PATH "Root of sdk-dynamic-loader-wasm64" FORCE)
+elseif(DEFINED WAFEX64_SDK_ROOT AND NOT "${WAFEX64_SDK_ROOT}" STREQUAL "" AND NOT DEFINED WASM64_SDK_ROOT)
+  set(WASM64_SDK_ROOT "${WAFEX64_SDK_ROOT}" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
+endif()
+if(DEFINED WASM64_MAX_MEMORY_PAGES AND NOT "${WASM64_MAX_MEMORY_PAGES}" STREQUAL "" AND "${WAFEX_MAX_MEMORY_PAGES}" STREQUAL "")
+  set(WAFEX_MAX_MEMORY_PAGES "${WASM64_MAX_MEMORY_PAGES}" CACHE STRING "Maximum shared memory64 pages" FORCE)
+elseif(DEFINED WAFEX_MAX_MEMORY_PAGES AND NOT "${WAFEX_MAX_MEMORY_PAGES}" STREQUAL "" AND NOT DEFINED WASM64_MAX_MEMORY_PAGES)
+  set(WASM64_MAX_MEMORY_PAGES "${WAFEX_MAX_MEMORY_PAGES}" CACHE STRING "Maximum shared memory64 pages")
+endif()
+if(DEFINED WASM64_SOFTWARE_MAPPINGS)
+  set(WAFEX_SOFTWARE_MAPPINGS "${WASM64_SOFTWARE_MAPPINGS}")
+elseif(DEFINED WAFEX_SOFTWARE_MAPPINGS)
+  set(WASM64_SOFTWARE_MAPPINGS "${WAFEX_SOFTWARE_MAPPINGS}")
+endif()
+if(DEFINED WASM64_FEXCORE_INCLUDE_DIRS AND NOT DEFINED WAFEX_FEXCORE_INCLUDE_DIRS)
+  set(WAFEX_FEXCORE_INCLUDE_DIRS "${WASM64_FEXCORE_INCLUDE_DIRS}")
+endif()
+if(DEFINED WASM64_BACKEND_STANDALONE)
+  set(WAFEX_STANDALONE "${WASM64_BACKEND_STANDALONE}")
+endif()
+set(WASM64_BACKEND_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH "WebAssembly JIT backend source directory")
+set(FEX_INTERPRETER_OUTPUT_NAME "wafex" CACHE STRING "Output binary name for FEXInterpreter")
+set(FEX_SERVER_OUTPUT_NAME "wafex-server" CACHE STRING "Output binary name for FEXServer")
 set(_WAFEX_FEX_DIR "")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/External/FEX/FEXCore/include/FEXCore/Core/CoreState.h")
   set(_WAFEX_FEX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/External/FEX")
@@ -65,17 +91,17 @@ elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCor
   set(_WAFEX_FEX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm")
 endif()
 
-if(NOT DEFINED FEX_WASM_FEXCORE_INCLUDE_DIRS)
-  set(FEX_WASM_FEXCORE_INCLUDE_DIRS "" CACHE STRING "Real FEXCore include roots for embedded builds")
+if(NOT DEFINED WAFEX_FEXCORE_INCLUDE_DIRS)
+  set(WAFEX_FEXCORE_INCLUDE_DIRS "" CACHE STRING "Real FEXCore include roots for embedded builds")
 endif()
-if(_wafex_top_fex AND NOT FEX_WASM_FEXCORE_INCLUDE_DIRS AND _WAFEX_FEX_DIR)
-  set(FEX_WASM_FEXCORE_INCLUDE_DIRS
+if(_wafex_top_fex AND NOT WAFEX_FEXCORE_INCLUDE_DIRS AND _WAFEX_FEX_DIR)
+  set(WAFEX_FEXCORE_INCLUDE_DIRS
     "${_WAFEX_FEX_DIR}/FEXCore/Source"
     "${_WAFEX_FEX_DIR}/FEXCore/include"
     "${CMAKE_BINARY_DIR}/include")
 endif()
 
-function(fex_wasm_profile_memory_bytes PagesVariable Output)
+function(wafex_profile_memory_bytes PagesVariable Output)
   set(Pages "${${PagesVariable}}")
   if(NOT Pages MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR "${PagesVariable} must be a positive page count from the selected SDK profile")
@@ -91,134 +117,134 @@ endfunction()
 
 # The private Wasm emitter has a unique include entry because FEX already owns
 # the public CodeEmitter/Emitter.h path for its AArch64 emitter.
-add_library(FEXWasmCodeEmitter INTERFACE)
-target_include_directories(FEXWasmCodeEmitter INTERFACE
+add_library(WafexCodeEmitter INTERFACE)
+target_include_directories(WafexCodeEmitter INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include>
 )
 
 # Generated JIT modules resolve these helpers from the final Wasm execution
 # module. Keep their exports opt-in so tools that only compile or serve guest
 # modules do not inherit execution-backend linker requirements.
-add_library(FEXWasmRuntimeExports INTERFACE)
-target_compile_definitions(FEXWasmRuntimeExports INTERFACE
-  FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
+add_library(WafexRuntimeExports INTERFACE)
+target_compile_definitions(WafexRuntimeExports INTERFACE
+  WAFEX_SOFTWARE_MAPPINGS=$<BOOL:${WAFEX_SOFTWARE_MAPPINGS}>)
 if(TARGET softfloat_3e)
   # Preserve inexact information before rounding an SSE result to its format.
   target_compile_definitions(softfloat_3e PRIVATE SOFTFLOAT_ROUND_ODD=1)
 endif()
 if(ARCHITECTURE_wasm64)
-  fex_wasm_profile_memory_bytes(FEX_WASM_MAX_MEMORY_PAGES _fex_wasm_max_memory_bytes)
-  target_link_options(FEXWasmRuntimeExports INTERFACE
-    "-Wl,--max-memory=${_fex_wasm_max_memory_bytes}"
-    "-Wl,--undefined=FEXWasmThunk"
-    "-Wl,--export=FEXWasmThunk"
-    "-Wl,--undefined=FEXWasmReadThunkArguments"
-    "-Wl,--export=FEXWasmReadThunkArguments"
-    "-Wl,--undefined=FEXWasmWriteThunkResult"
-    "-Wl,--export=FEXWasmWriteThunkResult"
-    "-Wl,--undefined=FEXWasmValidateThunkResultRange"
-    "-Wl,--export=FEXWasmValidateThunkResultRange"
-    "-Wl,--undefined=FEXWasmInvokeGuestCallbackPacket64"
-    "-Wl,--export=FEXWasmInvokeGuestCallbackPacket64"
-    "-Wl,--undefined=FEXWasmCPUID"
-    "-Wl,--export=FEXWasmCPUID"
-    "-Wl,--undefined=FEXWasmXGetBV"
-    "-Wl,--export=FEXWasmXGetBV"
-    "-Wl,--undefined=FEXWasmCycleCounter"
-    "-Wl,--export=FEXWasmCycleCounter"
-    "-Wl,--undefined=FEXWasmProcessorID"
-    "-Wl,--export=FEXWasmProcessorID"
-    "-Wl,--undefined=FEXWasmLoadSegmentDescriptor"
-    "-Wl,--export=FEXWasmLoadSegmentDescriptor"
-    "-Wl,--undefined=FEXWasmTelemetrySetValue"
-    "-Wl,--export=FEXWasmTelemetrySetValue"
-    "-Wl,--undefined=FEXWasmRandom"
-    "-Wl,--export=FEXWasmRandom"
-    "-Wl,--undefined=FEXWasmInvalidateCode"
-    "-Wl,--export=FEXWasmInvalidateCode"
-    "-Wl,--undefined=FEXWasmSoftFloatBinary"
-    "-Wl,--export=FEXWasmSoftFloatBinary"
-    "-Wl,--undefined=FEXWasmSoftFloatConvert"
-    "-Wl,--export=FEXWasmSoftFloatConvert"
-    "-Wl,--undefined=FEXWasmSoftFloatFromInteger"
-    "-Wl,--export=FEXWasmSoftFloatFromInteger"
-    "-Wl,--undefined=FEXWasmSoftFloatToInteger"
-    "-Wl,--export=FEXWasmSoftFloatToInteger"
-    "-Wl,--undefined=FEXWasmSoftFloatUnary"
-    "-Wl,--export=FEXWasmSoftFloatUnary"
-    "-Wl,--undefined=FEXWasmSoftFloatCompare"
-    "-Wl,--export=FEXWasmSoftFloatCompare"
-    "-Wl,--undefined=FEXWasmSSEFloat32"
-    "-Wl,--export=FEXWasmSSEFloat32"
-    "-Wl,--undefined=FEXWasmSSEFloat64"
-    "-Wl,--export=FEXWasmSSEFloat64"
-    "-Wl,--undefined=FEXWasmSSEFMA32"
-    "-Wl,--export=FEXWasmSSEFMA32"
-    "-Wl,--undefined=FEXWasmSSEFMA64"
-    "-Wl,--export=FEXWasmSSEFMA64"
-    "-Wl,--undefined=FEXWasmSSEHalfConvert"
-    "-Wl,--export=FEXWasmSSEHalfConvert"
-    "-Wl,--undefined=FEXWasmMemoryLoad"
-    "-Wl,--export=FEXWasmMemoryLoad"
-    "-Wl,--undefined=FEXWasmValidateCodeBytes"
-    "-Wl,--export=FEXWasmValidateCodeBytes"
-    "-Wl,--undefined=FEXWasmResolveTailTarget"
-    "-Wl,--export=FEXWasmResolveTailTarget"
-    "-Wl,--undefined=FEXWasmMemoryStore"
-    "-Wl,--export=FEXWasmMemoryStore"
-    "-Wl,--undefined=FEXWasmMemoryLoadVector"
-    "-Wl,--export=FEXWasmMemoryLoadVector"
-    "-Wl,--undefined=FEXWasmMemoryStoreVector"
-    "-Wl,--export=FEXWasmMemoryStoreVector"
-    "-Wl,--undefined=FEXWasmMemoryAtomic"
-    "-Wl,--export=FEXWasmMemoryAtomic"
-    "-Wl,--undefined=FEXWasmMemoryCAS128"
-    "-Wl,--export=FEXWasmMemoryCAS128"
-    "-Wl,--undefined=FEXWasmMemoryBulkSet"
-    "-Wl,--export=FEXWasmMemoryBulkSet"
-    "-Wl,--undefined=FEXWasmMemoryBulkCopy"
-    "-Wl,--export=FEXWasmMemoryBulkCopy"
+  wafex_profile_memory_bytes(WAFEX_MAX_MEMORY_PAGES _wafex_max_memory_bytes)
+  target_link_options(WafexRuntimeExports INTERFACE
+    "-Wl,--max-memory=${_wafex_max_memory_bytes}"
+    "-Wl,--undefined=WafexThunk"
+    "-Wl,--export=WafexThunk"
+    "-Wl,--undefined=Wasm64ReadThunkArguments"
+    "-Wl,--export=Wasm64ReadThunkArguments"
+    "-Wl,--undefined=Wasm64WriteThunkResult"
+    "-Wl,--export=Wasm64WriteThunkResult"
+    "-Wl,--undefined=Wasm64ValidateThunkResultRange"
+    "-Wl,--export=Wasm64ValidateThunkResultRange"
+    "-Wl,--undefined=Wasm64InvokeGuestCallbackPacket64"
+    "-Wl,--export=Wasm64InvokeGuestCallbackPacket64"
+    "-Wl,--undefined=WafexCPUID"
+    "-Wl,--export=WafexCPUID"
+    "-Wl,--undefined=WafexXGetBV"
+    "-Wl,--export=WafexXGetBV"
+    "-Wl,--undefined=WafexCycleCounter"
+    "-Wl,--export=WafexCycleCounter"
+    "-Wl,--undefined=WafexProcessorID"
+    "-Wl,--export=WafexProcessorID"
+    "-Wl,--undefined=WafexLoadSegmentDescriptor"
+    "-Wl,--export=WafexLoadSegmentDescriptor"
+    "-Wl,--undefined=WafexTelemetrySetValue"
+    "-Wl,--export=WafexTelemetrySetValue"
+    "-Wl,--undefined=WafexRandom"
+    "-Wl,--export=WafexRandom"
+    "-Wl,--undefined=WafexInvalidateCode"
+    "-Wl,--export=WafexInvalidateCode"
+    "-Wl,--undefined=WafexSoftFloatBinary"
+    "-Wl,--export=WafexSoftFloatBinary"
+    "-Wl,--undefined=WafexSoftFloatConvert"
+    "-Wl,--export=WafexSoftFloatConvert"
+    "-Wl,--undefined=WafexSoftFloatFromInteger"
+    "-Wl,--export=WafexSoftFloatFromInteger"
+    "-Wl,--undefined=WafexSoftFloatToInteger"
+    "-Wl,--export=WafexSoftFloatToInteger"
+    "-Wl,--undefined=WafexSoftFloatUnary"
+    "-Wl,--export=WafexSoftFloatUnary"
+    "-Wl,--undefined=WafexSoftFloatCompare"
+    "-Wl,--export=WafexSoftFloatCompare"
+    "-Wl,--undefined=WafexSSEFloat32"
+    "-Wl,--export=WafexSSEFloat32"
+    "-Wl,--undefined=WafexSSEFloat64"
+    "-Wl,--export=WafexSSEFloat64"
+    "-Wl,--undefined=WafexSSEFMA32"
+    "-Wl,--export=WafexSSEFMA32"
+    "-Wl,--undefined=WafexSSEFMA64"
+    "-Wl,--export=WafexSSEFMA64"
+    "-Wl,--undefined=WafexSSEHalfConvert"
+    "-Wl,--export=WafexSSEHalfConvert"
+    "-Wl,--undefined=WafexMemoryLoad"
+    "-Wl,--export=WafexMemoryLoad"
+    "-Wl,--undefined=WafexValidateCodeBytes"
+    "-Wl,--export=WafexValidateCodeBytes"
+    "-Wl,--undefined=WafexResolveTailTarget"
+    "-Wl,--export=WafexResolveTailTarget"
+    "-Wl,--undefined=WafexMemoryStore"
+    "-Wl,--export=WafexMemoryStore"
+    "-Wl,--undefined=WafexMemoryLoadVector"
+    "-Wl,--export=WafexMemoryLoadVector"
+    "-Wl,--undefined=WafexMemoryStoreVector"
+    "-Wl,--export=WafexMemoryStoreVector"
+    "-Wl,--undefined=WafexMemoryAtomic"
+    "-Wl,--export=WafexMemoryAtomic"
+    "-Wl,--undefined=WafexMemoryCAS128"
+    "-Wl,--export=WafexMemoryCAS128"
+    "-Wl,--undefined=WafexMemoryBulkSet"
+    "-Wl,--export=WafexMemoryBulkSet"
+    "-Wl,--undefined=WafexMemoryBulkCopy"
+    "-Wl,--export=WafexMemoryBulkCopy"
   )
 endif()
 
-if(FEX_WASM_STANDALONE)
-  target_include_directories(FEXWasmCodeEmitter INTERFACE
+if(WAFEX_STANDALONE)
+  target_include_directories(WafexCodeEmitter INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   )
   # Keep source compatibility for the private HostApp and emitter unit test.
   # Embedded builds already define FEX's real CodeEmitter target.
   if(NOT TARGET CodeEmitter)
-    add_library(CodeEmitter ALIAS FEXWasmCodeEmitter)
+    add_library(CodeEmitter ALIAS WafexCodeEmitter)
   endif()
-elseif(FEX_WASM_FEXCORE_INCLUDE_DIRS)
+elseif(WAFEX_FEXCORE_INCLUDE_DIRS)
   # Real FEXCore headers must win over the prototype-only include/FEXCore
   # subset when this directory is added as a subproject.
-  target_include_directories(FEXWasmCodeEmitter BEFORE INTERFACE
-    ${FEX_WASM_FEXCORE_INCLUDE_DIRS}
+  target_include_directories(WafexCodeEmitter BEFORE INTERFACE
+    ${WAFEX_FEXCORE_INCLUDE_DIRS}
   )
 endif()
 
-add_library(FEXWasmCodeRuntime STATIC
+add_library(WafexCodeRuntime STATIC
   Source/Interface/Core/CodeManager.cpp
   Source/Interface/Utils/LinuxModuleTransport.cpp
   Source/Interface/Thunk/CallbackTrampoline.cpp
   Source/Interface/Thunk/CallbackRegistry.cpp
 )
-target_compile_features(FEXWasmCodeRuntime PUBLIC cxx_std_20)
-target_include_directories(FEXWasmCodeRuntime
+target_compile_features(WafexCodeRuntime PUBLIC cxx_std_20)
+target_include_directories(WafexCodeRuntime
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Source>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include>
 )
-target_link_libraries(FEXWasmCodeRuntime PUBLIC FEXWasmCodeEmitter)
-if(NOT FEX_WASM_STANDALONE AND TARGET fmt::fmt)
-  target_link_libraries(FEXWasmCodeRuntime PUBLIC fmt::fmt)
+target_link_libraries(WafexCodeRuntime PUBLIC WafexCodeEmitter)
+if(NOT WAFEX_STANDALONE AND TARGET fmt::fmt)
+  target_link_libraries(WafexCodeRuntime PUBLIC fmt::fmt)
 endif()
-target_link_libraries(FEXWasmCodeRuntime PRIVATE ${CMAKE_DL_LIBS})
+target_link_libraries(WafexCodeRuntime PRIVATE ${CMAKE_DL_LIBS})
 
-if(ARCHITECTURE_wasm64 OR FEX_WASM_BUILD_LINUX_RUNTIME)
-  target_sources(FEXWasmCodeRuntime PRIVATE Source/Interface/HLE/UserPoll.cpp)
-  target_link_options(FEXWasmCodeRuntime INTERFACE
+if(ARCHITECTURE_wasm64 OR WAFEX_BUILD_LINUX_RUNTIME)
+  target_sources(WafexCodeRuntime PRIVATE Source/Interface/HLE/UserPoll.cpp)
+  target_link_options(WafexCodeRuntime INTERFACE
     "-Wl,--undefined=__wasm_user_poll_abi"
     "-Wl,--export=__tls_base"
     "-Wl,--export=__wasm_user_poll_abi"
@@ -227,25 +253,25 @@ endif()
 
 if(_wafex_code_arena)
   if(NOT ARCHITECTURE_wasm64)
-    message(FATAL_ERROR "WAFEX_CODE_ARENA / FEX_WASM_PRIVATE_CODE_ARENA requires the wasm64 FEX target")
+    message(FATAL_ERROR "WAFEX_CODE_ARENA / WAFEX_PRIVATE_CODE_ARENA requires the wasm64 FEX target")
   endif()
-  target_sources(FEXWasmCodeRuntime PRIVATE Source/Interface/Utils/GeneratedCodeTransport.cpp)
+  target_sources(WafexCodeRuntime PRIVATE Source/Interface/Utils/GeneratedCodeTransport.cpp)
   set_source_files_properties(Source/Interface/Utils/GeneratedCodeTransport.cpp
     PROPERTIES
       COMPILE_OPTIONS "-fexceptions"
       COMPILE_DEFINITIONS "WAFEX_CODE_ARENA_IMPORT_MODULE=\"${WAFEX_CODE_ARENA_IMPORT_MODULE}\"")
 endif()
 
-if(FEX_WASM_STANDALONE)
-  target_include_directories(FEXWasmCodeRuntime BEFORE PUBLIC
+if(WAFEX_STANDALONE)
+  target_include_directories(WafexCodeRuntime BEFORE PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   )
-  target_sources(FEXWasmCodeRuntime PRIVATE Source/Interface/Utils/LogSink.cpp)
-elseif(FEX_WASM_FEXCORE_INCLUDE_DIRS)
-  target_include_directories(FEXWasmCodeRuntime BEFORE PUBLIC
-    ${FEX_WASM_FEXCORE_INCLUDE_DIRS}
+  target_sources(WafexCodeRuntime PRIVATE Source/Interface/Utils/LogSink.cpp)
+elseif(WAFEX_FEXCORE_INCLUDE_DIRS)
+  target_include_directories(WafexCodeRuntime BEFORE PUBLIC
+    ${WAFEX_FEXCORE_INCLUDE_DIRS}
   )
-  target_include_directories(FEXWasmCodeRuntime AFTER PUBLIC
+  target_include_directories(WafexCodeRuntime AFTER PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   )
 endif()
@@ -253,8 +279,8 @@ endif()
 # Compile the Wasm lowering sources as part of their consuming FEX or probe
 # target. Keeping them in an interface target shares one source list without
 # creating a separate library that could hide compile definitions from FEX.
-add_library(FEXWasmIRCompiler INTERFACE)
-target_sources(FEXWasmIRCompiler INTERFACE
+add_library(WafexIRCompiler INTERFACE)
+target_sources(WafexIRCompiler INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/IRCompiler.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ALUOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/AtomicOps.cpp"
@@ -377,29 +403,29 @@ target_sources(FEXWasmIRCompiler INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/Configuration.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/ContextAccessNormalization.cpp"
 )
-target_compile_features(FEXWasmIRCompiler INTERFACE cxx_std_20)
-target_include_directories(FEXWasmIRCompiler INTERFACE
+target_compile_features(WafexIRCompiler INTERFACE cxx_std_20)
+target_include_directories(WafexIRCompiler INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Source>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include>
 )
-if(FEX_WASM_FEXCORE_INCLUDE_DIRS)
-  target_include_directories(FEXWasmIRCompiler BEFORE INTERFACE
-    ${FEX_WASM_FEXCORE_INCLUDE_DIRS}
+if(WAFEX_FEXCORE_INCLUDE_DIRS)
+  target_include_directories(WafexIRCompiler BEFORE INTERFACE
+    ${WAFEX_FEXCORE_INCLUDE_DIRS}
   )
 endif()
-target_link_libraries(FEXWasmIRCompiler INTERFACE FEXWasmCodeEmitter)
-if(NOT ARCHITECTURE_wasm64 AND NOT FEX_WASM_STANDALONE)
+target_link_libraries(WafexIRCompiler INTERFACE WafexCodeEmitter)
+if(NOT ARCHITECTURE_wasm64 AND NOT WAFEX_STANDALONE)
   # The native IR probe selects the same guest lowering capabilities as the
   # Wasm runtime. The Wasm consumer gets this source from its Linux runtime.
-  target_sources(FEXWasmIRCompiler INTERFACE
+  target_sources(WafexIRCompiler INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/HostFeatures.cpp")
-  target_compile_definitions(FEXWasmIRCompiler INTERFACE
-    FEX_WASM_EXPERIMENTAL_AVX=$<BOOL:${FEX_WASM_EXPERIMENTAL_AVX}>)
+  target_compile_definitions(WafexIRCompiler INTERFACE
+    WAFEX_EXPERIMENTAL_AVX=$<BOOL:${WAFEX_EXPERIMENTAL_AVX}>)
 endif()
 
-add_library(FEXWasmBackendSources INTERFACE)
-function(fex_wasm_configure_runtime_sources Target)
-  if(WAFEX_CODE_ARENA OR FEX_WASM_PRIVATE_CODE_ARENA)
+add_library(WafexBackendSources INTERFACE)
+function(wafex_configure_runtime_sources Target)
+  if(WAFEX_CODE_ARENA OR WAFEX_PRIVATE_CODE_ARENA)
     # These three translation units share the WasmThreadRuntime layout.
     set_property(SOURCE
       "${CMAKE_CURRENT_SOURCE_DIR}/Interface/Core/Core.cpp"
@@ -407,7 +433,7 @@ function(fex_wasm_configure_runtime_sources Target)
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Core/Dispatcher/Dispatcher.cpp"
       TARGET_DIRECTORY ${Target}
       APPEND PROPERTY COMPILE_DEFINITIONS
-        FEX_WASM_PRIVATE_CODE_ARENA=1 FEX_WASM_PRIVATE_CODE_ARENA_SLOTS=32768)
+        WAFEX_PRIVATE_CODE_ARENA=1 WAFEX_PRIVATE_CODE_ARENA_SLOTS=32768)
   endif()
   set_source_files_properties(
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAddressSpace.cpp"
@@ -441,14 +467,26 @@ function(fex_wasm_configure_runtime_sources Target)
   )
   set_property(SOURCE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Common/HostFeatures.cpp"
     TARGET_DIRECTORY ${Target}
-    APPEND PROPERTY COMPILE_DEFINITIONS "FEX_WASM_EXPERIMENTAL_AVX=$<BOOL:${FEX_WASM_EXPERIMENTAL_AVX}>")
+    APPEND PROPERTY COMPILE_DEFINITIONS "WAFEX_EXPERIMENTAL_AVX=$<BOOL:${WAFEX_EXPERIMENTAL_AVX}>")
 endfunction()
+
+function(wasm64_configure_runtime_sources Target)
+  wafex_configure_runtime_sources(${Target})
+endfunction()
+
+add_library(Wasm64CodeEmitter ALIAS WafexCodeEmitter)
+add_library(Wasm64CodeRuntime ALIAS WafexCodeRuntime)
+if(TARGET WafexIRCompiler)
+  add_library(Wasm64IRCompiler ALIAS WafexIRCompiler)
+endif()
+add_library(Wasm64BackendSources ALIAS WafexBackendSources)
+add_library(Wasm64RuntimeExports ALIAS WafexRuntimeExports)
 if(ARCHITECTURE_wasm64)
-  target_sources(FEXWasmBackendSources INTERFACE
+  target_sources(WafexBackendSources INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/OpcodeDispatcher/WasmGather.cpp"
   )
 endif()
-target_sources(FEXWasmBackendSources INTERFACE
+target_sources(WafexBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Context/ContextRuntime.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/JIT.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher/Dispatcher.cpp"
@@ -494,46 +532,51 @@ target_sources(FEXWasmBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/ClassicBPF.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/CodeInvalidation.cpp"
 )
-target_link_libraries(FEXWasmBackendSources INTERFACE
-  FEXWasmIRCompiler
-  FEXWasmCodeRuntime
+target_link_libraries(WafexBackendSources INTERFACE
+  WafexIRCompiler
+  WafexCodeRuntime
 )
-target_compile_definitions(FEXWasmBackendSources INTERFACE
-  FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
+target_compile_definitions(WafexBackendSources INTERFACE
+  WAFEX_SOFTWARE_MAPPINGS=$<BOOL:${WAFEX_SOFTWARE_MAPPINGS}>)
+if(ARCHITECTURE_wasm64)
+  target_compile_definitions(WafexBackendSources INTERFACE
+    WAFEX_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES})
+endif()
 if(_wafex_code_arena)
   # V128 parameters and results must cross directly between Wasm modules.
   # Export the typed helpers for the private Worker to bind when publishing.
-  set(_fex_wasm_arena_helpers
+  set(_wafex_arena_helpers
     ResolveTailTarget ValidateCodeBytes MemoryLoad MemoryStore MemoryLoadVector
     MemoryStoreVector MemoryAtomic MemoryCAS128 SSEFloat32 SSEFloat64 SSEHalfConvert
     SSEFMA32 SSEFMA64 Thunk CPUID XGetBV CycleCounter ProcessorID
     LoadSegmentDescriptor TelemetrySetValue Random InvalidateCode SoftFloatBinary
     SoftFloatConvert SoftFloatFromInteger SoftFloatToInteger SoftFloatUnary SoftFloatCompare
   )
-  foreach(_helper IN LISTS _fex_wasm_arena_helpers)
-    target_link_options(FEXWasmCodeRuntime INTERFACE "-Wl,--export-if-defined=FEXWasm${_helper}")
+  foreach(_helper IN LISTS _wafex_arena_helpers)
+    target_link_options(WafexCodeRuntime INTERFACE "-Wl,--export-if-defined=Wafex${_helper}")
   endforeach()
 endif()
 
-add_library(FEXWasmLinuxRuntimeSources INTERFACE)
-target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE
-  FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
-if(FEX_WASM_SHARED_GUEST_VFORK)
+add_library(WafexLinuxRuntimeSources INTERFACE)
+add_library(Wasm64LinuxRuntimeSources ALIAS WafexLinuxRuntimeSources)
+target_compile_definitions(WafexLinuxRuntimeSources INTERFACE
+  WAFEX_SOFTWARE_MAPPINGS=$<BOOL:${WAFEX_SOFTWARE_MAPPINGS}>)
+if(WAFEX_SHARED_GUEST_VFORK)
   if(NOT ARCHITECTURE_wasm64 OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
-    message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires the wasm64 FEX target")
+    message(FATAL_ERROR "WAFEX_SHARED_GUEST_VFORK requires the wasm64 FEX target")
   endif()
-  if(NOT FEX_WASM_SOFTWARE_MAPPINGS)
-    message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires FEX_WASM_SOFTWARE_MAPPINGS")
+  if(NOT WAFEX_SOFTWARE_MAPPINGS)
+    message(FATAL_ERROR "WAFEX_SHARED_GUEST_VFORK requires WAFEX_SOFTWARE_MAPPINGS")
   endif()
   if(NOT _wafex_code_arena)
-    message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires WAFEX_CODE_ARENA / FEX_WASM_PRIVATE_CODE_ARENA")
+    message(FATAL_ERROR "WAFEX_SHARED_GUEST_VFORK requires WAFEX_CODE_ARENA / WAFEX_PRIVATE_CODE_ARENA")
   endif()
-  if(NOT FEX_WASM_BORROWED_FORK_MUSL_SOURCE)
-    message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires FEX_WASM_BORROWED_FORK_MUSL_SOURCE")
+  if(NOT WAFEX_BORROWED_FORK_MUSL_SOURCE)
+    message(FATAL_ERROR "WAFEX_SHARED_GUEST_VFORK requires WAFEX_BORROWED_FORK_MUSL_SOURCE")
   endif()
-  target_link_libraries(FEXWasmLinuxRuntimeSources INTERFACE FEXWasmBorrowedForkTLS)
-  target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE FEX_WASM_SHARED_GUEST_VFORK=1)
-  target_sources(FEXWasmLinuxRuntimeSources INTERFACE
+  target_link_libraries(WafexLinuxRuntimeSources INTERFACE WafexBorrowedForkTLS)
+  target_compile_definitions(WafexLinuxRuntimeSources INTERFACE WAFEX_SHARED_GUEST_VFORK=1)
+  target_sources(WafexLinuxRuntimeSources INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedExec.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedExecSignals.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedFaultExit.cpp"
@@ -545,9 +588,10 @@ endif()
 if(ARCHITECTURE_wasm64)
   # The first byte beyond the selected host memory must remain inaccessible
   # after any successful memory.grow.
-  target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE
-    FEX_WASM_HOST_FAULT_ADDRESS=${_fex_wasm_max_memory_bytes}ULL)
-  target_sources(FEXWasmLinuxRuntimeSources INTERFACE
+  target_compile_definitions(WafexLinuxRuntimeSources INTERFACE
+    WAFEX_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES}
+    WAFEX_HOST_FAULT_ADDRESS=${_wafex_max_memory_bytes}ULL)
+  target_sources(WafexLinuxRuntimeSources INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Thunks.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/VDSO_Emulation.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Seccomp/SeccompEmulator.cpp"
@@ -588,7 +632,7 @@ if(ARCHITECTURE_wasm64)
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/Thread.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/Time.cpp")
 endif()
-target_sources(FEXWasmLinuxRuntimeSources INTERFACE
+target_sources(WafexLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/HostFeatures.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIO.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
@@ -738,55 +782,55 @@ target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAltStack.cpp"
 )
 
-if(FEX_WASM_BORROWED_FORK_MUSL_SOURCE)
+if(WAFEX_BORROWED_FORK_MUSL_SOURCE)
   if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
-    message(FATAL_ERROR "FEX_WASM_BORROWED_FORK_MUSL_SOURCE requires the wasm64 toolchain")
+    message(FATAL_ERROR "WAFEX_BORROWED_FORK_MUSL_SOURCE requires the wasm64 toolchain")
   endif()
 
   set(_fex_borrowed_fork_musl_includes)
   foreach(_fex_musl_dir IN ITEMS arch/wasm32 arch/generic src/include src/internal)
-    set(_fex_musl_include "${FEX_WASM_BORROWED_FORK_MUSL_SOURCE}/${_fex_musl_dir}")
+    set(_fex_musl_include "${WAFEX_BORROWED_FORK_MUSL_SOURCE}/${_fex_musl_dir}")
     if(NOT IS_DIRECTORY "${_fex_musl_include}")
-      message(FATAL_ERROR "FEX_WASM_BORROWED_FORK_MUSL_SOURCE is missing ${_fex_musl_dir}")
+      message(FATAL_ERROR "WAFEX_BORROWED_FORK_MUSL_SOURCE is missing ${_fex_musl_dir}")
     endif()
     list(APPEND _fex_borrowed_fork_musl_includes "${_fex_musl_include}")
   endforeach()
 
-  add_library(FEXWasmBorrowedForkTLS STATIC EXCLUDE_FROM_ALL Source/Interface/HLE/BorrowedForkTLS.c)
-  target_compile_features(FEXWasmBorrowedForkTLS PRIVATE c_std_11)
-  target_include_directories(FEXWasmBorrowedForkTLS
+  add_library(WafexBorrowedForkTLS STATIC EXCLUDE_FROM_ALL Source/Interface/HLE/BorrowedForkTLS.c)
+  target_compile_features(WafexBorrowedForkTLS PRIVATE c_std_11)
+  target_include_directories(WafexBorrowedForkTLS
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Source>
   )
-  target_include_directories(FEXWasmBorrowedForkTLS SYSTEM PRIVATE ${_fex_borrowed_fork_musl_includes})
+  target_include_directories(WafexBorrowedForkTLS SYSTEM PRIVATE ${_fex_borrowed_fork_musl_includes})
 
-  add_executable(FEXWasmSharedVForkIsolatedTLS EXCLUDE_FROM_ALL test/fixtures/wasm-shared-vfork-isolated-tls.c)
-  target_compile_features(FEXWasmSharedVForkIsolatedTLS PRIVATE c_std_11)
-  target_link_libraries(FEXWasmSharedVForkIsolatedTLS PRIVATE FEXWasmBorrowedForkTLS)
-  set_target_properties(FEXWasmSharedVForkIsolatedTLS PROPERTIES OUTPUT_NAME wasm-shared-vfork-isolated-tls SUFFIX .wasm)
+  add_executable(WafexSharedVForkIsolatedTLS EXCLUDE_FROM_ALL test/fixtures/wasm-shared-vfork-isolated-tls.c)
+  target_compile_features(WafexSharedVForkIsolatedTLS PRIVATE c_std_11)
+  target_link_libraries(WafexSharedVForkIsolatedTLS PRIVATE WafexBorrowedForkTLS)
+  set_target_properties(WafexSharedVForkIsolatedTLS PROPERTIES OUTPUT_NAME wasm-shared-vfork-isolated-tls SUFFIX .wasm)
 endif()
 
-if(FEX_WASM_BUILD_LINUX_RUNTIME)
-  fex_wasm_profile_memory_bytes(FEX_WASM64_MAX_MEMORY_PAGES _fex_wasm_runtime_max_memory_bytes)
-  if(NOT FEX_WASM64_SDK_ROOT)
-    message(FATAL_ERROR "FEX_WASM64_SDK_ROOT must point at sdk-dynamic-loader-wasm64")
+if(WAFEX_BUILD_LINUX_RUNTIME)
+  wafex_profile_memory_bytes(WAFEX64_MAX_MEMORY_PAGES _wafex_runtime_max_memory_bytes)
+  if(NOT WAFEX64_SDK_ROOT)
+    message(FATAL_ERROR "WAFEX64_SDK_ROOT must point at sdk-dynamic-loader-wasm64")
   endif()
 
-  add_executable(FEXWasmLinuxRuntime
+  add_executable(WafexLinuxRuntime
     Source/Tools/RuntimeChain/RuntimeChain.cpp
     Source/Interface/Core/Dispatcher/Wasm64Dispatch.s
   )
-  target_compile_features(FEXWasmLinuxRuntime PRIVATE cxx_std_20)
-  set_target_properties(FEXWasmLinuxRuntime PROPERTIES
-    OUTPUT_NAME fexwasm64_runtime
+  target_compile_features(WafexLinuxRuntime PRIVATE cxx_std_20)
+  set_target_properties(WafexLinuxRuntime PROPERTIES
+    OUTPUT_NAME wafex64_runtime
     SUFFIX .wasm
   )
-  target_compile_definitions(FEXWasmLinuxRuntime PRIVATE
-    FEX_WASM_LINUX_RUNTIME_MAIN=1
-    FEX_WASM64_MAX_MEMORY_PAGES=${FEX_WASM64_MAX_MEMORY_PAGES}
+  target_compile_definitions(WafexLinuxRuntime PRIVATE
+    WAFEX_LINUX_RUNTIME_MAIN=1
+    WAFEX64_MAX_MEMORY_PAGES=${WAFEX64_MAX_MEMORY_PAGES}
   )
-  target_compile_options(FEXWasmLinuxRuntime PRIVATE -mtail-call -mreference-types)
-  target_link_options(FEXWasmLinuxRuntime PRIVATE
-    "-Wl,--max-memory=${_fex_wasm_runtime_max_memory_bytes}"
+  target_compile_options(WafexLinuxRuntime PRIVATE -mtail-call -mreference-types)
+  target_link_options(WafexLinuxRuntime PRIVATE
+    "-Wl,--max-memory=${_wafex_runtime_max_memory_bytes}"
     -Wl,--export=Wasm64Dispatch
     -Wl,--export=RuntimeChainCreate
     -Wl,--export=RuntimeChainRun
@@ -794,28 +838,28 @@ if(FEX_WASM_BUILD_LINUX_RUNTIME)
     -Wl,--export-table
     -Wl,--export=__stack_pointer
   )
-  target_link_libraries(FEXWasmLinuxRuntime PRIVATE FEXWasmCodeRuntime)
+  target_link_libraries(WafexLinuxRuntime PRIVATE WafexCodeRuntime)
 endif()
 
 option(WAFEX_GUI_BRIDGE "Enable the display / GPU / audio / Wayland syscall bridge" OFF)
-option(FEX_WASM_PRIVATE_GUI_BRIDGE "Legacy alias for WAFEX_GUI_BRIDGE" OFF)
-if(WAFEX_GUI_BRIDGE OR FEX_WASM_PRIVATE_GUI_BRIDGE)
-  target_sources(FEXWasmCodeRuntime PRIVATE
+option(WAFEX_PRIVATE_GUI_BRIDGE "Legacy alias for WAFEX_GUI_BRIDGE" OFF)
+if(WAFEX_GUI_BRIDGE OR WAFEX_PRIVATE_GUI_BRIDGE)
+  target_sources(WafexCodeRuntime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestDisplayGpuBridge.cpp"
   )
-  target_include_directories(FEXWasmCodeRuntime PRIVATE
+  target_include_directories(WafexCodeRuntime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
   )
-  target_compile_definitions(FEXWasmCodeRuntime PUBLIC FEX_WASM_PRIVATE_GUI_BRIDGE=1)
+  target_compile_definitions(WafexCodeRuntime PUBLIC WAFEX_PRIVATE_GUI_BRIDGE=1)
 endif()
 
-if(BUILD_TESTS AND FEX_WASM_STANDALONE)
+if(BUILD_TESTS AND WAFEX_STANDALONE)
   add_executable(HostApp Source/Tools/HostApp/main.cpp)
-  target_link_libraries(HostApp PRIVATE FEXWasmCodeEmitter)
+  target_link_libraries(HostApp PRIVATE WafexCodeEmitter)
 
   enable_testing()
   add_executable(TestEmitter unittests/TestEmitter.cpp)
-  target_link_libraries(TestEmitter PRIVATE FEXWasmCodeEmitter)
+  target_link_libraries(TestEmitter PRIVATE WafexCodeEmitter)
   add_test(NAME Emitter COMMAND TestEmitter)
 
   set(_FEX_CFB_WASM_DIR "${_WAFEX_FEX_DIR}")
@@ -827,7 +871,7 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       ${_FEX_CFB_WASM_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_link_libraries(TestConditionalFlagBranch PRIVATE FEXWasmCodeEmitter)
+    target_link_libraries(TestConditionalFlagBranch PRIVATE WafexCodeEmitter)
     add_test(NAME ConditionalFlagBranch COMMAND TestConditionalFlagBranch)
   endif()
 
@@ -997,69 +1041,69 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   target_link_libraries(TestWasmThreadPool PRIVATE pthread)
   add_test(NAME WasmThreadPool COMMAND TestWasmThreadPool)
 
-  set(_FEX_WASM_DIR "${_WAFEX_FEX_DIR}")
+  set(_WAFEX_DIR "${_WAFEX_FEX_DIR}")
 
-  if(_FEX_WASM_DIR)
+  if(_WAFEX_DIR)
     add_executable(TestX87Scale unittests/TestX87Scale.cpp)
     target_include_directories(TestX87Scale PRIVATE
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87Scale COMMAND TestX87Scale)
 
     add_executable(TestX87PremExtract unittests/TestX87PremExtract.cpp)
     target_include_directories(TestX87PremExtract PRIVATE
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87PremExtract COMMAND TestX87PremExtract)
 
     add_executable(TestX87Trig unittests/TestX87Trig.cpp)
     target_include_directories(TestX87Trig PRIVATE
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87Trig COMMAND TestX87Trig)
 
     add_executable(TestX87UnaryEdge unittests/TestX87UnaryEdge.cpp)
     target_include_directories(TestX87UnaryEdge PRIVATE
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87UnaryEdge COMMAND TestX87UnaryEdge)
 
     add_executable(TestX87BinaryEdge unittests/TestX87BinaryEdge.cpp)
     target_include_directories(TestX87BinaryEdge PRIVATE
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87BinaryEdge COMMAND TestX87BinaryEdge)
 
     add_executable(TestX87CompareSqrt unittests/TestX87CompareSqrt.cpp)
     target_include_directories(TestX87CompareSqrt PRIVATE
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87CompareSqrt COMMAND TestX87CompareSqrt)
 
     add_executable(TestX87IntegerEdge unittests/TestX87IntegerEdge.cpp)
     target_include_directories(TestX87IntegerEdge PRIVATE
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87IntegerEdge COMMAND TestX87IntegerEdge)
 
     add_executable(TestSIMDControl unittests/TestSIMDControl.cpp)
     target_include_directories(TestSIMDControl PRIVATE
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME SIMDControl COMMAND TestSIMDControl)
@@ -1068,14 +1112,14 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       unittests/TestGuiBridgeSyscall.cpp
       Source/Interface/HLE/GuestDisplayGpuBridge.cpp)
     target_include_directories(TestGuiBridgeSyscall PRIVATE
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME GuiBridgeSyscall COMMAND TestGuiBridgeSyscall)
   endif()
 
-  if(_FEX_WASM_DIR)
+  if(_WAFEX_DIR)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat/FEXCore/Config/ConfigValues.inl"
       "OPT_BASE(bool, General, IS64BIT_MODE, Is64BitMode, false)\n"
       "OPT_BASE(bool, General, PROFILESTATS, ProfileStats, false)\n"
@@ -1096,11 +1140,11 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       Source/Interface/HLE/GuestThreadArea.cpp
       Source/Interface/HLE/GuestThreadSegments.cpp)
     target_include_directories(TestWineSehContext PRIVATE
-      ${_FEX_WASM_DIR}/Source/Tools/LinuxEmulation
-      ${_FEX_WASM_DIR}/Source
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
-      ${_FEX_WASM_DIR}/External/unordered_dense/include
+      ${_WAFEX_DIR}/Source/Tools/LinuxEmulation
+      ${_WAFEX_DIR}/Source
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/External/unordered_dense/include
       ${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1113,16 +1157,16 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       unittests/TestWasm64WoW64.cpp
       Source/Interface/HLE/GuestThreadSegments.cpp)
     target_include_directories(TestWasm64WoW64 PRIVATE
-      ${_FEX_WASM_DIR}/Source/Tools/LinuxEmulation
-      ${_FEX_WASM_DIR}/Source
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/External/fmt/include
-      ${_FEX_WASM_DIR}/External/unordered_dense/include
+      ${_WAFEX_DIR}/Source/Tools/LinuxEmulation
+      ${_WAFEX_DIR}/Source
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/External/unordered_dense/include
       ${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_definitions(TestWasm64WoW64 PRIVATE
-      FEX_WASM_SOURCE_DIR="${_FEX_WASM_DIR}")
+      WAFEX_SOURCE_DIR="${_WAFEX_DIR}")
     target_compile_options(TestWasm64WoW64 PRIVATE
       $<$<CXX_COMPILER_ID:GNU>:-Wno-changes-meaning>
       -include x86intrin.h)
@@ -1132,11 +1176,11 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       unittests/TestGuestStatEmptyPath.cpp
       Source/Interface/HLE/GuestStat.cpp)
     target_include_directories(TestGuestStatEmptyPath PRIVATE
-      ${_FEX_WASM_DIR}/FEXCore/include
-      ${_FEX_WASM_DIR}/Source/Tools/LinuxEmulation
-      ${_FEX_WASM_DIR}/Source
-      ${_FEX_WASM_DIR}/External/fmt/include
-      ${_FEX_WASM_DIR}/External/unordered_dense/include
+      ${_WAFEX_DIR}/FEXCore/include
+      ${_WAFEX_DIR}/Source/Tools/LinuxEmulation
+      ${_WAFEX_DIR}/Source
+      ${_WAFEX_DIR}/External/fmt/include
+      ${_WAFEX_DIR}/External/unordered_dense/include
       ${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1204,21 +1248,21 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libasound)
   add_test(NAME AlsaThunkBridge COMMAND TestAlsaThunkBridge)
 
-  add_executable(FEXWasmNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
-  target_compile_definitions(FEXWasmNodeModuleDump PRIVATE FEX_WASM_NODE_MODULE_DUMP=1)
-  target_link_libraries(FEXWasmNodeModuleDump PRIVATE FEXWasmCodeRuntime)
+  add_executable(WafexNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
+  target_compile_definitions(WafexNodeModuleDump PRIVATE WAFEX_NODE_MODULE_DUMP=1)
+  target_link_libraries(WafexNodeModuleDump PRIVATE WafexCodeRuntime)
 
-  if(FEX_WASM64_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
-    find_program(FEX_WASM_NODE_EXECUTABLE node REQUIRED)
-    set(FEX_WASM_NODE_MODULE_DIR "${CMAKE_CURRENT_BINARY_DIR}/node-runtime-modules")
-    add_custom_target(FEXWasmRuntimeNodeTest
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${FEX_WASM_NODE_MODULE_DIR}"
-      COMMAND $<TARGET_FILE:FEXWasmNodeModuleDump>
-        "${FEX_WASM_NODE_MODULE_DIR}" "${FEX_WASM64_MAX_MEMORY_PAGES}"
-      COMMAND ${FEX_WASM_NODE_EXECUTABLE}
+  if(WAFEX64_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
+    find_program(WAFEX_NODE_EXECUTABLE node REQUIRED)
+    set(WAFEX_NODE_MODULE_DIR "${CMAKE_CURRENT_BINARY_DIR}/node-runtime-modules")
+    add_custom_target(WafexRuntimeNodeTest
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${WAFEX_NODE_MODULE_DIR}"
+      COMMAND $<TARGET_FILE:WafexNodeModuleDump>
+        "${WAFEX_NODE_MODULE_DIR}" "${WAFEX64_MAX_MEMORY_PAGES}"
+      COMMAND ${WAFEX_NODE_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/test/harness_runtime.mjs"
-        "${FEX_WASM_NODE_MODULE_DIR}" "${FEX_WASM64_MAX_MEMORY_PAGES}"
-      DEPENDS FEXWasmNodeModuleDump
+        "${WAFEX_NODE_MODULE_DIR}" "${WAFEX64_MAX_MEMORY_PAGES}"
+      DEPENDS WafexNodeModuleDump
       USES_TERMINAL
       VERBATIM
     )
@@ -1230,12 +1274,12 @@ if(_wafex_top_fex)
     message(FATAL_ERROR "External/FEX submodule is missing; run git submodule update --init External/FEX")
   endif()
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/External/FEX")
-  if(NOT FEX_WASM_STANDALONE)
+  if(NOT WAFEX_STANDALONE)
     if(NOT TARGET fmt::fmt)
       find_package(fmt QUIET)
     endif()
     if(TARGET fmt::fmt)
-      target_link_libraries(FEXWasmCodeRuntime PUBLIC fmt::fmt)
+      target_link_libraries(WafexCodeRuntime PUBLIC fmt::fmt)
     endif()
   endif()
   if(FEX_BUILD_WASM_IR_PROBE)
@@ -1252,7 +1296,7 @@ if(_wafex_top_fex)
   endif()
   if(CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64" AND TARGET FEXCore)
     file(GENERATE
-      OUTPUT "${CMAKE_BINARY_DIR}/fex-wasm-runtime-artifacts.json"
+      OUTPUT "${CMAKE_BINARY_DIR}/wafex-runtime-artifacts.json"
       CONTENT "{\"schemaVersion\":1,\"coreType\":\"$<TARGET_PROPERTY:FEXCore,TYPE>\",\"coreArtifact\":\"$<TARGET_FILE:FEXCore>\"}\n")
   endif()
 endif()

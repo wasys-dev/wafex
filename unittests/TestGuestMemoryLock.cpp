@@ -25,7 +25,7 @@ WasmGuestMemoryGuard::WasmGuestMemoryGuard() noexcept = default;
 WasmGuestMemoryGuard::~WasmGuestMemoryGuard() = default;
 } // namespace FEXCore::CPU
 
-extern "C" int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" int Wasm64CopyFromUser(void* Dest, const void* Src, std::size_t Size) {
   const auto Addr = reinterpret_cast<std::uintptr_t>(Src);
   if (Addr == 0 || Addr == 0x20000) {
     return EFAULT;
@@ -36,7 +36,7 @@ extern "C" int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size
   return 0;
 }
 
-extern "C" int FEXWasmCopyToUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" int Wasm64CopyToUser(void* Dest, const void* Src, std::size_t Size) {
   if (Dest == nullptr && Size != 0) {
     return EFAULT;
   }
@@ -57,70 +57,70 @@ int main() {
   assert(AddressSpace.Map(0x10000, 0x2000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write) == 0);
 
   FEXCore::Core::CpuStateFrame Frame {};
-  FEXWasm::SetGuestMemoryLockTestAddressSpace(&AddressSpace);
+  Wafex::SetGuestMemoryLockTestAddressSpace(&AddressSpace);
 
   // 1. mlock / munlock / mlock2: len == 0 always succeeds, mapped succeeds, unmapped -> ENOMEM, bad flags -> EINVAL.
-  assert(FEXWasmGuestMlock64(&Frame, 0x99999000ULL, 0) == 0);
-  assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0x2000) == 0);
-  assert(FEXWasmGuestMlock64(&Frame, 0x10010, 0x100) == 0);
-  assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0x3000) == Err(ENOMEM));
-  assert(FEXWasmGuestMlock64(&Frame, std::numeric_limits<std::uint64_t>::max() - 16, 64) == Err(ENOMEM));
+  assert(WafexGuestMlock64(&Frame, 0x99999000ULL, 0) == 0);
+  assert(WafexGuestMlock64(&Frame, 0x10000, 0x2000) == 0);
+  assert(WafexGuestMlock64(&Frame, 0x10010, 0x100) == 0);
+  assert(WafexGuestMlock64(&Frame, 0x10000, 0x3000) == Err(ENOMEM));
+  assert(WafexGuestMlock64(&Frame, std::numeric_limits<std::uint64_t>::max() - 16, 64) == Err(ENOMEM));
 
-  assert(FEXWasmGuestMunlock64(&Frame, 0x10000, 0x2000) == 0);
-  assert(FEXWasmGuestMunlock64(&Frame, 0x20000, 0x1000) == Err(ENOMEM));
+  assert(WafexGuestMunlock64(&Frame, 0x10000, 0x2000) == 0);
+  assert(WafexGuestMunlock64(&Frame, 0x20000, 0x1000) == Err(ENOMEM));
 
-  assert(FEXWasmGuestMlock264(&Frame, 0x10000, 0x2000, 0) == 0);
-  assert(FEXWasmGuestMlock264(&Frame, 0x10000, 0x2000, 1) == 0);
-  assert(FEXWasmGuestMlock264(&Frame, 0x10000, 0x2000, 2) == Err(EINVAL));
-  assert(FEXWasmGuestMlock264(&Frame, 0x20000, 0x1000, 1) == Err(ENOMEM));
+  assert(WafexGuestMlock264(&Frame, 0x10000, 0x2000, 0) == 0);
+  assert(WafexGuestMlock264(&Frame, 0x10000, 0x2000, 1) == 0);
+  assert(WafexGuestMlock264(&Frame, 0x10000, 0x2000, 2) == Err(EINVAL));
+  assert(WafexGuestMlock264(&Frame, 0x20000, 0x1000, 1) == Err(ENOMEM));
 
   // 2. set_mempolicy_home_node: page alignment, flags == 0, home_node == 0, mapped range.
-  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0x2000, 0, 0) == 0);
-  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10001, 0x1000, 0, 0) == Err(EINVAL));
-  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0x1000, 1, 0) == Err(EINVAL));
-  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0x1000, 0, 1) == Err(EINVAL));
-  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x20000, 0x1000, 0, 0) == Err(ENOMEM));
+  assert(WafexGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0x2000, 0, 0) == 0);
+  assert(WafexGuestSetMempolicyHomeNode64(&Frame, 0x10001, 0x1000, 0, 0) == Err(EINVAL));
+  assert(WafexGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0x1000, 1, 0) == Err(EINVAL));
+  assert(WafexGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0x1000, 0, 1) == Err(EINVAL));
+  assert(WafexGuestSetMempolicyHomeNode64(&Frame, 0x20000, 0x1000, 0, 0) == Err(ENOMEM));
 
   // 3. acct / swapon / swapoff: fault on unmapped guest string, EPERM on mapped guest string (or nullptr for acct).
-  assert(FEXWasmGuestAcct64(&Frame, 0) == Err(EPERM));
-  assert(FEXWasmGuestAcct64(&Frame, 0x20000) == Err(EFAULT));
-  assert(FEXWasmGuestSwapon64(&Frame, 0, 0) == Err(EFAULT));
-  assert(FEXWasmGuestSwapoff64(&Frame, 0x20000) == Err(EFAULT));
+  assert(WafexGuestAcct64(&Frame, 0) == Err(EPERM));
+  assert(WafexGuestAcct64(&Frame, 0x20000) == Err(EFAULT));
+  assert(WafexGuestSwapon64(&Frame, 0, 0) == Err(EFAULT));
+  assert(WafexGuestSwapoff64(&Frame, 0x20000) == Err(EFAULT));
 
   char PathBuf[64] {};
   std::memcpy(PathBuf, "/tmp/swap", 10);
   const auto PathAddr = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(PathBuf));
-  assert(FEXWasmGuestAcct64(&Frame, PathAddr) == Err(EPERM));
-  assert(FEXWasmGuestSwapon64(&Frame, PathAddr, 0) == Err(EPERM));
-  assert(FEXWasmGuestSwapoff64(&Frame, PathAddr) == Err(EPERM));
+  assert(WafexGuestAcct64(&Frame, PathAddr) == Err(EPERM));
+  assert(WafexGuestSwapon64(&Frame, PathAddr, 0) == Err(EPERM));
+  assert(WafexGuestSwapoff64(&Frame, PathAddr) == Err(EPERM));
 
   // 4. mseal / pkey_mprotect.
-  assert(FEXWasmGuestMseal64(&Frame, 0x10000, 0x1000, 0) == Err(ENOSYS));
-  assert(FEXWasmGuestPkeyMprotect64(&Frame, 0x10000, 0x1000, 1, 0) == Err(ENOSYS));
-  assert(FEXWasmGuestPkeyMprotect64(&Frame, 0x10000, 0x1000, 1, 3) == Err(EINVAL));
+  assert(WafexGuestMseal64(&Frame, 0x10000, 0x1000, 0) == Err(ENOSYS));
+  assert(WafexGuestPkeyMprotect64(&Frame, 0x10000, 0x1000, 1, 0) == Err(ENOSYS));
+  assert(WafexGuestPkeyMprotect64(&Frame, 0x10000, 0x1000, 1, 3) == Err(EINVAL));
 
   // 5. Fast-fail checks without Frame / scope and GuestTaskAddressLimit boundary.
-  assert(FEXWasmGuestAcct64(nullptr, 0) == Err(EPERM));
-  assert(FEXWasmGuestAcct64(nullptr, PathAddr) == Err(EFAULT));
-  assert(FEXWasmGuestSwapon64(nullptr, 0, 0) == Err(EFAULT));
-  assert(FEXWasmGuestSwapoff64(nullptr, 0) == Err(EFAULT));
-  assert(FEXWasmGuestMlock264(nullptr, 0x10000, 0x2000, 2) == Err(EINVAL));
-  assert(FEXWasmGuestSetMempolicyHomeNode64(nullptr, 0x10001, 0x1000, 0, 0) == Err(EINVAL));
-  assert(FEXWasmGuestMlock64(&Frame, std::uint64_t {1} << 48, 0x1000) == Err(ENOMEM));
+  assert(WafexGuestAcct64(nullptr, 0) == Err(EPERM));
+  assert(WafexGuestAcct64(nullptr, PathAddr) == Err(EFAULT));
+  assert(WafexGuestSwapon64(nullptr, 0, 0) == Err(EFAULT));
+  assert(WafexGuestSwapoff64(nullptr, 0) == Err(EFAULT));
+  assert(WafexGuestMlock264(nullptr, 0x10000, 0x2000, 2) == Err(EINVAL));
+  assert(WafexGuestSetMempolicyHomeNode64(nullptr, 0x10001, 0x1000, 0, 0) == Err(EINVAL));
+  assert(WafexGuestMlock64(&Frame, std::uint64_t {1} << 48, 0x1000) == Err(ENOMEM));
 
   // 6. Unaligned page-spanning mlock, UINT64_MAX length overflow, and zero-length mlock2/home_node.
-  assert(FEXWasmGuestMlock64(&Frame, 0x10FFF, 0x100) == 0);
-  assert(FEXWasmGuestMlock64(&Frame, 0x11FFF, 0x100) == Err(ENOMEM));
-  assert(FEXWasmGuestMlock64(&Frame, 0x10000, std::numeric_limits<std::uint64_t>::max()) == Err(ENOMEM));
-  assert(FEXWasmGuestMlock264(&Frame, 0x10000, 0, 1) == 0);
-  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0, 0, 0) == 0);
+  assert(WafexGuestMlock64(&Frame, 0x10FFF, 0x100) == 0);
+  assert(WafexGuestMlock64(&Frame, 0x11FFF, 0x100) == Err(ENOMEM));
+  assert(WafexGuestMlock64(&Frame, 0x10000, std::numeric_limits<std::uint64_t>::max()) == Err(ENOMEM));
+  assert(WafexGuestMlock264(&Frame, 0x10000, 0, 1) == 0);
+  assert(WafexGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0, 0, 0) == 0);
 
   // 7. Non-replacing Map() fast path: EEXIST on overlap, and adjacent left/right merge.
   assert(AddressSpace.Map(0x11000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write, false) == -EEXIST);
   assert(AddressSpace.Map(0x12000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write, false) == 0);
   assert(AddressSpace.Map(0x14000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write, false) == 0);
   assert(AddressSpace.Map(0x13000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write, false) == 0);
-  assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0x5000) == 0);
+  assert(WafexGuestMlock64(&Frame, 0x10000, 0x5000) == 0);
   std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Captured;
   assert(AddressSpace.CaptureMappings(Captured) == 0);
   assert(Captured.size() == 1 && Captured[0].Base == 0x10000 && Captured[0].Length == 0x5000);
@@ -146,8 +146,8 @@ int main() {
   // 10. GuestTaskAddressLimit exact boundary and overflow rounding.
   constexpr std::uint64_t TaskTopPage = (std::uint64_t {1} << 48) - 0x1000;
   assert(AddressSpace.Map(TaskTopPage, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read) == 0);
-  assert(FEXWasmGuestMlock64(&Frame, TaskTopPage, 0x1000) == 0);
-  assert(FEXWasmGuestMlock64(&Frame, TaskTopPage, 0x1001) == Err(ENOMEM));
+  assert(WafexGuestMlock64(&Frame, TaskTopPage, 0x1000) == 0);
+  assert(WafexGuestMlock64(&Frame, TaskTopPage, 0x1001) == Err(ENOMEM));
 
   // 11. ValidateGuestString PATH_MAX boundary (NUL within PATH_MAX -> EPERM, no NUL -> ENAMETOOLONG).
   {
@@ -155,18 +155,18 @@ int main() {
     MaxPath.fill('a');
     MaxPath.back() = '\0';
     const auto MaxPathAddr = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(MaxPath.data()));
-    assert(FEXWasmGuestAcct64(&Frame, MaxPathAddr) == Err(EPERM));
+    assert(WafexGuestAcct64(&Frame, MaxPathAddr) == Err(EPERM));
 
     MaxPath.back() = 'a';
-    assert(FEXWasmGuestAcct64(&Frame, MaxPathAddr) == Err(ENAMETOOLONG));
-    assert(FEXWasmGuestSwapon64(&Frame, MaxPathAddr, 0) == Err(ENAMETOOLONG));
-    assert(FEXWasmGuestSwapoff64(&Frame, MaxPathAddr) == Err(ENAMETOOLONG));
+    assert(WafexGuestAcct64(&Frame, MaxPathAddr) == Err(ENAMETOOLONG));
+    assert(WafexGuestSwapon64(&Frame, MaxPathAddr, 0) == Err(ENAMETOOLONG));
+    assert(WafexGuestSwapoff64(&Frame, MaxPathAddr) == Err(ENAMETOOLONG));
   }
 
   // 12. Null AddressSpace returns ENOMEM for non-zero Len and 0 for Len == 0.
-  FEXWasm::SetGuestMemoryLockTestAddressSpace(nullptr);
-  assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0x1000) == Err(ENOMEM));
-  assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0) == 0);
+  Wafex::SetGuestMemoryLockTestAddressSpace(nullptr);
+  assert(WafexGuestMlock64(&Frame, 0x10000, 0x1000) == Err(ENOMEM));
+  assert(WafexGuestMlock64(&Frame, 0x10000, 0) == 0);
 
   // 13. WasmGuestAddressSpace::PrepareMappings boundary checks (empty, unaligned, overlapping, valid sorted publish).
   {
@@ -249,24 +249,24 @@ int main() {
 
   // 15. Unmapped holes between mapped regions, wraparound near UINT64_MAX, and set_mempolicy_home_node edge cases.
   {
-    FEXWasm::SetGuestMemoryLockTestAddressSpace(&AddressSpace);
+    Wafex::SetGuestMemoryLockTestAddressSpace(&AddressSpace);
     assert(AddressSpace.Map(0x30000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read) == 0);
     assert(AddressSpace.Map(0x32000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read) == 0);
 
     // Spanning an unmapped hole [0x31000, 0x32000) fails with ENOMEM for mlock, munlock, mlock2, and set_mempolicy_home_node.
-    assert(FEXWasmGuestMlock64(&Frame, 0x30000, 0x3000) == Err(ENOMEM));
-    assert(FEXWasmGuestMunlock64(&Frame, 0x30000, 0x3000) == Err(ENOMEM));
-    assert(FEXWasmGuestMlock264(&Frame, 0x30000, 0x3000, 1) == Err(ENOMEM));
-    assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x30000, 0x3000, 0, 0) == Err(ENOMEM));
+    assert(WafexGuestMlock64(&Frame, 0x30000, 0x3000) == Err(ENOMEM));
+    assert(WafexGuestMunlock64(&Frame, 0x30000, 0x3000) == Err(ENOMEM));
+    assert(WafexGuestMlock264(&Frame, 0x30000, 0x3000, 1) == Err(ENOMEM));
+    assert(WafexGuestSetMempolicyHomeNode64(&Frame, 0x30000, 0x3000, 0, 0) == Err(ENOMEM));
 
     // Unaligned range crossing from mapped 0x30000 into unmapped 0x31000 fails; within mapped [0x30000, 0x31000) succeeds.
-    assert(FEXWasmGuestMlock64(&Frame, 0x30FFF, 2) == Err(ENOMEM));
-    assert(FEXWasmGuestMlock64(&Frame, 0x30FFF, 1) == 0);
+    assert(WafexGuestMlock64(&Frame, 0x30FFF, 2) == Err(ENOMEM));
+    assert(WafexGuestMlock64(&Frame, 0x30FFF, 1) == 0);
 
     // Wraparound near UINT64_MAX (Addr + Len overflow and End + GuestPageMask overflow).
-    assert(FEXWasmGuestMlock64(&Frame, std::numeric_limits<std::uint64_t>::max() - 0xFFFULL, 0x2000) == Err(ENOMEM));
-    assert(FEXWasmGuestMunlock64(&Frame, std::numeric_limits<std::uint64_t>::max() - 0x100ULL, 0x200) == Err(ENOMEM));
-    assert(FEXWasmGuestMlock264(&Frame, std::numeric_limits<std::uint64_t>::max() - 0x100ULL, 0x200, 1) == Err(ENOMEM));
+    assert(WafexGuestMlock64(&Frame, std::numeric_limits<std::uint64_t>::max() - 0xFFFULL, 0x2000) == Err(ENOMEM));
+    assert(WafexGuestMunlock64(&Frame, std::numeric_limits<std::uint64_t>::max() - 0x100ULL, 0x200) == Err(ENOMEM));
+    assert(WafexGuestMlock264(&Frame, std::numeric_limits<std::uint64_t>::max() - 0x100ULL, 0x200, 1) == Err(ENOMEM));
 
     // HasSharedFileMappingForInodeLocked and HasRegularFileMappingForInodeLocked return false when only anonymous mappings exist.
     {
@@ -277,8 +277,8 @@ int main() {
     }
 
     // set_mempolicy_home_node unaligned start with len == 0 -> EINVAL; >= GuestTaskAddressLimit with len > 0 -> ENOMEM.
-    assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x30001, 0, 0, 0) == Err(EINVAL));
-    assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, std::uint64_t {1} << 48, 0x1000, 0, 0) == Err(ENOMEM));
+    assert(WafexGuestSetMempolicyHomeNode64(&Frame, 0x30001, 0, 0, 0) == Err(EINVAL));
+    assert(WafexGuestSetMempolicyHomeNode64(&Frame, std::uint64_t {1} << 48, 0x1000, 0, 0) == Err(ENOMEM));
 
     // Verify Wave 324 hardening in GuestMappings.cpp and GuestMappingSync.cpp.
     auto ReadText = [](const char* Path) -> std::string {
@@ -323,8 +323,8 @@ int main() {
 
     // Pure behavioral check of libz GuestAllocatorPackets ABI layout and values.
     {
-      using FEXWasm::LibZInternal::GuestAllocatePacket;
-      using FEXWasm::LibZInternal::GuestFreePacket;
+      using Wafex::LibZInternal::GuestAllocatePacket;
+      using Wafex::LibZInternal::GuestFreePacket;
       static_assert(offsetof(GuestAllocatePacket, Opaque) == 0);
       static_assert(offsetof(GuestAllocatePacket, Items) == 8);
       static_assert(offsetof(GuestAllocatePacket, Size) == 12);

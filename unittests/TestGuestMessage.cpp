@@ -35,15 +35,15 @@ int ValidateWasmCopyToGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t A
 }
 } // namespace FEXCore::CPU
 
-void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* /*Frame*/) noexcept {}
-void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* /*Frame*/) noexcept {}
+void WafexSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* /*Frame*/) noexcept {}
+void WafexRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* /*Frame*/) noexcept {}
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmValidateGuestRange(
+extern "C" FEX_DEFAULT_VISIBILITY int WafexValidateGuestRange(
   FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size, uint32_t /*RequiredProtection*/) {
   return (Frame != nullptr && (Size == 0 || Address != 0)) ? 0 : -EFAULT;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" FEX_DEFAULT_VISIBILITY int Wasm64CopyFromUser(void* Dest, const void* Src, std::size_t Size) {
   if (Size == 0) {
     return 0;
   }
@@ -54,7 +54,7 @@ extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCopyFromUser(void* Dest, const void
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCopyToUser(void* Dest, const void* Src, std::size_t Size) {
+extern "C" FEX_DEFAULT_VISIBILITY int Wasm64CopyToUser(void* Dest, const void* Src, std::size_t Size) {
   if (Size == 0) {
     return 0;
   }
@@ -91,7 +91,7 @@ int main() {
   SendCmsg->cmsg_len = CMSG_LEN(sizeof(int));
   std::memcpy(CMSG_DATA(SendCmsg), &PipeFds[0], sizeof(int));
 
-  assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&SendMsg), 0) == SendPayload.size());
+  assert(WafexGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&SendMsg), 0) == SendPayload.size());
 
   std::array<std::byte, 64> RecvPayload {};
   struct iovec RecvIov {RecvPayload.data(), RecvPayload.size()};
@@ -102,7 +102,7 @@ int main() {
   RecvMsg.msg_control = RecvControl.data();
   RecvMsg.msg_controllen = RecvControl.size();
 
-  assert(FEXWasmGuestRecvMsg(&Frame, Sockets[1], reinterpret_cast<std::uintptr_t>(&RecvMsg), 0) == RecvPayload.size());
+  assert(WafexGuestRecvMsg(&Frame, Sockets[1], reinterpret_cast<std::uintptr_t>(&RecvMsg), 0) == RecvPayload.size());
   assert(RecvPayload[0] == std::byte {0x42});
   assert(RecvPayload[63] == std::byte {0x99});
   assert(RecvMsg.msg_controllen == CMSG_SPACE(sizeof(int)));
@@ -119,13 +119,13 @@ int main() {
 
   // Boundary tests: null Frame/GuestMsg EFAULT, empty MSG_DONTWAIT EAGAIN, and
   // GuestMessageControl / GuestRecvMMsg stack fast-path verification.
-  assert(FEXWasmGuestSendMsg(nullptr, Sockets[0], reinterpret_cast<std::uintptr_t>(&SendMsg), 0) ==
+  assert(WafexGuestSendMsg(nullptr, Sockets[0], reinterpret_cast<std::uintptr_t>(&SendMsg), 0) ==
          static_cast<std::uint64_t>(-EFAULT));
-  assert(FEXWasmGuestRecvMsg(nullptr, Sockets[1], reinterpret_cast<std::uintptr_t>(&RecvMsg), 0) ==
+  assert(WafexGuestRecvMsg(nullptr, Sockets[1], reinterpret_cast<std::uintptr_t>(&RecvMsg), 0) ==
          static_cast<std::uint64_t>(-EFAULT));
-  assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
-  assert(FEXWasmGuestRecvMsg(&Frame, Sockets[1], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
-  assert(FEXWasmGuestRecvMsg(&Frame, Sockets[1], reinterpret_cast<std::uintptr_t>(&RecvMsg), MSG_DONTWAIT) ==
+  assert(WafexGuestSendMsg(&Frame, Sockets[0], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(WafexGuestRecvMsg(&Frame, Sockets[1], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(WafexGuestRecvMsg(&Frame, Sockets[1], reinterpret_cast<std::uintptr_t>(&RecvMsg), MSG_DONTWAIT) ==
          static_cast<std::uint64_t>(-EAGAIN));
 
   {
@@ -174,18 +174,18 @@ int main() {
 
   // Additional cmsg/iovec/bounds/overflow safety checks on GuestMessage.cpp.
   {
-    assert(FEXWasmGuestSendMsg32(nullptr, Sockets[0], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
-    assert(FEXWasmGuestRecvMsg32(nullptr, Sockets[1], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
-    assert(FEXWasmGuestSendMMsg64(nullptr, Sockets[0], 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(WafexGuestSendMsg32(nullptr, Sockets[0], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(WafexGuestRecvMsg32(nullptr, Sockets[1], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(WafexGuestSendMMsg64(nullptr, Sockets[0], 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
 
     msghdr BadIovLen {};
     BadIovLen.msg_iovlen = 1025;
-    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&BadIovLen), 0) ==
+    assert(WafexGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&BadIovLen), 0) ==
            static_cast<std::uint64_t>(-EINVAL));
 
     msghdr BadCtrlLen {};
     BadCtrlLen.msg_controllen = static_cast<std::size_t>(INT_MAX) + 1ULL;
-    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&BadCtrlLen), 0) ==
+    assert(WafexGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&BadCtrlLen), 0) ==
            static_cast<std::uint64_t>(-ENOBUFS));
 
     iovec NegIov {};
@@ -194,7 +194,7 @@ int main() {
     msghdr BadNegIovMsg {};
     BadNegIovMsg.msg_iov = &NegIov;
     BadNegIovMsg.msg_iovlen = 1;
-    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&BadNegIovMsg), 0) ==
+    assert(WafexGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&BadNegIovMsg), 0) ==
            static_cast<std::uint64_t>(-EINVAL));
 
     iovec WrapIov {};
@@ -203,24 +203,24 @@ int main() {
     msghdr WrapIovMsg {};
     WrapIovMsg.msg_iov = &WrapIov;
     WrapIovMsg.msg_iovlen = 1;
-    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&WrapIovMsg), 0) ==
+    assert(WafexGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&WrapIovMsg), 0) ==
            static_cast<std::uint64_t>(-EFAULT));
 
     // UINTPTR_MAX wraparound on msghdr, msg_control, and sendmmsg GuestMessages.
-    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], std::numeric_limits<std::uintptr_t>::max() - 8, 0) ==
+    assert(WafexGuestSendMsg(&Frame, Sockets[0], std::numeric_limits<std::uintptr_t>::max() - 8, 0) ==
            static_cast<std::uint64_t>(-EFAULT));
-    assert(FEXWasmGuestRecvMsg(&Frame, Sockets[1], std::numeric_limits<std::uintptr_t>::max() - 8, 0) ==
+    assert(WafexGuestRecvMsg(&Frame, Sockets[1], std::numeric_limits<std::uintptr_t>::max() - 8, 0) ==
            static_cast<std::uint64_t>(-EFAULT));
-    assert(FEXWasmGuestSendMMsg64(&Frame, Sockets[0], std::numeric_limits<std::uintptr_t>::max() - 8, 1, 0) ==
+    assert(WafexGuestSendMMsg64(&Frame, Sockets[0], std::numeric_limits<std::uintptr_t>::max() - 8, 1, 0) ==
            static_cast<std::uint64_t>(-EFAULT));
-    assert(FEXWasmGuestSendMMsg64(&Frame, Sockets[0], 0x1000ULL, 0, 0) == 0);
-    assert(FEXWasmGuestSendMMsg64(&Frame, Sockets[0], 0x1000ULL, 1, static_cast<std::int32_t>(0x80000000U)) ==
+    assert(WafexGuestSendMMsg64(&Frame, Sockets[0], 0x1000ULL, 0, 0) == 0);
+    assert(WafexGuestSendMMsg64(&Frame, Sockets[0], 0x1000ULL, 1, static_cast<std::int32_t>(0x80000000U)) ==
            static_cast<std::uint64_t>(-EINVAL));
 
     msghdr WrapCtrlMsg {};
     WrapCtrlMsg.msg_control = reinterpret_cast<void*>(std::numeric_limits<std::uintptr_t>::max() - 4);
     WrapCtrlMsg.msg_controllen = 16;
-    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&WrapCtrlMsg), 0) ==
+    assert(WafexGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&WrapCtrlMsg), 0) ==
            static_cast<std::uint64_t>(-EFAULT));
 
     // Verify SendMessages stack fast-path (<= 8) and heap fallback (> 8) both send and populate msg_len.
@@ -234,7 +234,7 @@ int main() {
       BatchMsgs[i].msg_hdr.msg_iovlen = 1;
       BatchMsgs[i].msg_len = 0;
     }
-    assert(FEXWasmGuestSendMMsg64(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(BatchMsgs.data()), 2, 0) == 2);
+    assert(WafexGuestSendMMsg64(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(BatchMsgs.data()), 2, 0) == 2);
     assert(BatchMsgs[0].msg_len == 1 && BatchMsgs[1].msg_len == 1);
     std::array<std::uint8_t, 2> SmallRecv {};
     assert(::recv(Sockets[1], &SmallRecv[0], 1, 0) == 1 && SmallRecv[0] == 'a');
@@ -242,7 +242,7 @@ int main() {
     BatchMsgs[0].msg_len = 0;
     BatchMsgs[1].msg_len = 0;
 
-    assert(FEXWasmGuestSendMMsg64(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(BatchMsgs.data()), 10, 0) == 10);
+    assert(WafexGuestSendMMsg64(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(BatchMsgs.data()), 10, 0) == 10);
     for (std::size_t i = 0; i < 10; ++i) {
       assert(BatchMsgs[i].msg_len == 1);
     }
@@ -309,8 +309,8 @@ int main() {
     MsgRecv32->Control = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(CtrlRecv32));
     MsgRecv32->ControlLength = 64;
 
-    assert(FEXWasmGuestSendMsg32(&Frame, Sockets[0], static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(MsgSend32)), 0) == 1);
-    assert(FEXWasmGuestRecvMsg32(&Frame, Sockets[1], static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(MsgRecv32)), 0) == 1);
+    assert(WafexGuestSendMsg32(&Frame, Sockets[0], static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(MsgSend32)), 0) == 1);
+    assert(WafexGuestRecvMsg32(&Frame, Sockets[1], static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(MsgRecv32)), 0) == 1);
     assert(*RecvByte32 == 0x5a);
     CompatCmsgHdr RecvCmsg {};
     std::memcpy(&RecvCmsg, CtrlRecv32, sizeof(RecvCmsg));
@@ -323,20 +323,20 @@ int main() {
   }
 
   // Verify EBADF / ENOTSOCK take precedence over EFAULT msghdr even without upfront getsockopt on the hot path.
-  assert(FEXWasmGuestSendMsg(&Frame, -1, 0, 0) == static_cast<std::uint64_t>(-EBADF));
-  assert(FEXWasmGuestRecvMsg(&Frame, -1, 0, 0) == static_cast<std::uint64_t>(-EBADF));
-  assert(FEXWasmGuestSendMMsg64(&Frame, -1, 0, 0, 0) == static_cast<std::uint64_t>(-EBADF));
-  assert(FEXWasmGuestSendMsg(&Frame, PipeFds[0], 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
-  assert(FEXWasmGuestRecvMsg(&Frame, PipeFds[0], 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
-  assert(FEXWasmGuestSendMMsg64(&Frame, PipeFds[0], 0, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
-  assert(FEXWasmGuestSendMMsg64(&Frame, PipeFds[0], 0, 1, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
-  assert(FEXWasmGuestRecvMMsg64(&Frame, -1, 0, 0, 0, 0) == static_cast<std::uint64_t>(-EBADF));
-  assert(FEXWasmGuestRecvMMsg64(&Frame, -1, 0, 1, 0, 0) == static_cast<std::uint64_t>(-EBADF));
-  assert(FEXWasmGuestRecvMMsg64(&Frame, PipeFds[0], 0, 0, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
-  assert(FEXWasmGuestRecvMMsg64(&Frame, PipeFds[0], 0, 1, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
-  assert(FEXWasmGuestRecvMMsg64(&Frame, Sockets[1], std::numeric_limits<std::uintptr_t>::max() - 8, 1, MSG_DONTWAIT, 0) ==
+  assert(WafexGuestSendMsg(&Frame, -1, 0, 0) == static_cast<std::uint64_t>(-EBADF));
+  assert(WafexGuestRecvMsg(&Frame, -1, 0, 0) == static_cast<std::uint64_t>(-EBADF));
+  assert(WafexGuestSendMMsg64(&Frame, -1, 0, 0, 0) == static_cast<std::uint64_t>(-EBADF));
+  assert(WafexGuestSendMsg(&Frame, PipeFds[0], 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(WafexGuestRecvMsg(&Frame, PipeFds[0], 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(WafexGuestSendMMsg64(&Frame, PipeFds[0], 0, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(WafexGuestSendMMsg64(&Frame, PipeFds[0], 0, 1, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(WafexGuestRecvMMsg64(&Frame, -1, 0, 0, 0, 0) == static_cast<std::uint64_t>(-EBADF));
+  assert(WafexGuestRecvMMsg64(&Frame, -1, 0, 1, 0, 0) == static_cast<std::uint64_t>(-EBADF));
+  assert(WafexGuestRecvMMsg64(&Frame, PipeFds[0], 0, 0, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(WafexGuestRecvMMsg64(&Frame, PipeFds[0], 0, 1, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(WafexGuestRecvMMsg64(&Frame, Sockets[1], std::numeric_limits<std::uintptr_t>::max() - 8, 1, MSG_DONTWAIT, 0) ==
          static_cast<std::uint64_t>(-EFAULT));
-  assert(FEXWasmGuestRecvMMsg64(&Frame, Sockets[1], 0x1000ULL, 0, 0, 0) == 0);
+  assert(WafexGuestRecvMMsg64(&Frame, Sockets[1], 0x1000ULL, 0, 0, 0) == 0);
 
   {
     const std::string TestFile(__FILE__);
@@ -374,7 +374,7 @@ int main() {
 
   // Behavioral checks for GzipStream close-result packing/unpacking.
   {
-    using namespace FEXWasm::LibZInternal;
+    using namespace Wafex::LibZInternal;
     static_assert(GzipCloseStatus(PackGzipCloseResult(0, true)) == 0);
     static_assert(GzipCloseConsumed(PackGzipCloseResult(0, true)));
     static_assert(GzipCloseStatus(PackGzipCloseResult(-1, false)) == -1);

@@ -81,20 +81,20 @@ int Fail(int Code, const char* Message) {
 }
 
 bool InitStream(uint64_t StreamAddress, int WindowBits = MAX_WBITS) {
-  FEXWasm::LibZInternal::GuestZStream64 Stream {};
+  Wafex::LibZInternal::GuestZStream64 Stream {};
   StoreGuestObject(StreamAddress, Stream);
   constexpr uint64_t VersionAddress = GuestMemoryBase + 64;
   StoreGuest(VersionAddress, ZLIB_VERSION, sizeof(ZLIB_VERSION));
-  return FEXWasm::LibZInternal::InflateStreamInit2(
+  return Wafex::LibZInternal::InflateStreamInit2(
            StreamAddress, WindowBits, VersionAddress, sizeof(Stream)) == Z_OK;
 }
 
 bool InitDeflateStream(uint64_t StreamAddress) {
-  FEXWasm::LibZInternal::GuestZStream64 Stream {};
+  Wafex::LibZInternal::GuestZStream64 Stream {};
   StoreGuestObject(StreamAddress, Stream);
   constexpr uint64_t VersionAddress = GuestMemoryBase + 64;
   StoreGuest(VersionAddress, ZLIB_VERSION, sizeof(ZLIB_VERSION));
-  return FEXWasm::LibZInternal::DeflateStreamInit2(
+  return Wafex::LibZInternal::DeflateStreamInit2(
            StreamAddress, Z_BEST_COMPRESSION, Z_DEFLATED, MAX_WBITS, 8,
            Z_DEFAULT_STRATEGY, VersionAddress, sizeof(Stream)) == Z_OK;
 }
@@ -107,7 +107,7 @@ bool DeflateAllInChunks(uint64_t StreamAddress, uint64_t InputAddress,
   std::size_t ProducedTotal {};
   std::size_t Calls {};
   while (Calls++ < 10000) {
-    auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+    auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
     if (Stream.AvailableIn == 0 && Submitted < Plain.size()) {
       const std::size_t Chunk = std::min<std::size_t>(17, Plain.size() - Submitted);
       Stream.NextIn = InputAddress + Submitted;
@@ -127,8 +127,8 @@ bool DeflateAllInChunks(uint64_t StreamAddress, uint64_t InputAddress,
     const uint32_t InputBefore = Stream.AvailableIn;
     const uint32_t OutputBefore = Stream.AvailableOut;
     const int Flush = Submitted == Plain.size() ? Z_FINISH : Z_NO_FLUSH;
-    const int Result = FEXWasm::LibZInternal::DeflateStreamRun(StreamAddress, Flush);
-    const auto Updated = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+    const int Result = Wafex::LibZInternal::DeflateStreamRun(StreamAddress, Flush);
+    const auto Updated = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
     if (Updated.AvailableIn > InputBefore || Updated.AvailableOut > OutputBefore) {
       return false;
     }
@@ -168,32 +168,32 @@ bool CheckDeflateFamilyAndReset(const std::vector<uint8_t>& Plain) {
   }
   StoreGuest(InputAddress, Plain.data(), Plain.size());
 
-  const auto Initialized = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
-  if (Initialized.State == 0 || FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress) != Z_STREAM_ERROR ||
-      FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH) != Z_STREAM_ERROR ||
-      LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress).State != Initialized.State) {
-    (void)FEXWasm::LibZInternal::DeflateStreamEnd(StreamAddress);
+  const auto Initialized = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
+  if (Initialized.State == 0 || Wafex::LibZInternal::InflateStreamEnd(StreamAddress) != Z_STREAM_ERROR ||
+      Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH) != Z_STREAM_ERROR ||
+      LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress).State != Initialized.State) {
+    (void)Wafex::LibZInternal::DeflateStreamEnd(StreamAddress);
     return false;
   }
 
   std::vector<uint8_t> Compressed(OutputCapacity);
   if (!DeflateAllInChunks(StreamAddress, InputAddress, Plain, OutputAddress, &Compressed)) {
-    (void)FEXWasm::LibZInternal::DeflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::DeflateStreamEnd(StreamAddress);
     return false;
   }
 
-  const int Reset = FEXWasm::LibZInternal::DeflateStreamReset(StreamAddress);
-  const auto ResetState = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const int Reset = Wafex::LibZInternal::DeflateStreamReset(StreamAddress);
+  const auto ResetState = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   if (Reset != Z_OK || ResetState.State != Initialized.State || ResetState.TotalIn != 0 ||
       ResetState.TotalOut != 0 || ResetState.Adler != 1 || ResetState.DataType != Z_UNKNOWN ||
       ResetState.Message != 0) {
-    (void)FEXWasm::LibZInternal::DeflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::DeflateStreamEnd(StreamAddress);
     return false;
   }
 
   std::fill(Compressed.begin(), Compressed.end(), 0);
   if (!DeflateAllInChunks(StreamAddress, InputAddress, Plain, OutputAddress, &Compressed)) {
-    (void)FEXWasm::LibZInternal::DeflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::DeflateStreamEnd(StreamAddress);
     return false;
   }
 
@@ -202,8 +202,8 @@ bool CheckDeflateFamilyAndReset(const std::vector<uint8_t>& Plain) {
   const bool RoundTrip = ::uncompress(Decoded.data(), &DecodedSize,
                                        Compressed.data(), Compressed.size()) == Z_OK &&
                          DecodedSize == Plain.size() && Decoded == Plain;
-  const bool Ended = FEXWasm::LibZInternal::DeflateStreamEnd(StreamAddress) == Z_OK;
-  const bool DoubleEndRejected = FEXWasm::LibZInternal::DeflateStreamEnd(StreamAddress) == Z_STREAM_ERROR;
+  const bool Ended = Wafex::LibZInternal::DeflateStreamEnd(StreamAddress) == Z_OK;
+  const bool DoubleEndRejected = Wafex::LibZInternal::DeflateStreamEnd(StreamAddress) == Z_STREAM_ERROR;
   return RoundTrip && Ended && DoubleEndRejected;
 }
 
@@ -214,7 +214,7 @@ bool InflateAllInChunks(uint64_t StreamAddress, uint64_t InputAddress, const std
   std::size_t ProducedTotal {};
   std::size_t Calls {};
   while (Calls++ < 10000) {
-    auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+    auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
     if (Stream.AvailableIn == 0 && Submitted < Compressed.size()) {
       const std::size_t Chunk = std::min(InputChunk, Compressed.size() - Submitted);
       Stream.NextIn = InputAddress + Submitted;
@@ -233,8 +233,8 @@ bool InflateAllInChunks(uint64_t StreamAddress, uint64_t InputAddress, const std
 
     const uint32_t InputBefore = Stream.AvailableIn;
     const uint32_t OutputBefore = Stream.AvailableOut;
-    const int Result = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
-    const auto Updated = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+    const int Result = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
+    const auto Updated = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
     if (Updated.AvailableIn > InputBefore || Updated.AvailableOut > OutputBefore) {
       return false;
     }
@@ -273,13 +273,13 @@ bool CheckChunkedInflate(const std::vector<uint8_t>& Plain, const std::vector<ui
   std::vector<uint8_t> Output(Plain.size() + 64);
   if (!InflateAllInChunks(StreamAddress, InputAddress, Compressed, OutputAddress, &Output, 7, 19) ||
       Output.size() != Plain.size() || std::memcmp(Output.data(), Plain.data(), Plain.size()) != 0) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     return false;
   }
-  const auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   const bool TotalsMatch = Stream.TotalIn == Compressed.size() && Stream.TotalOut == Plain.size();
-  const bool Ended = FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
-  const bool DoubleEndRejected = FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress) == Z_STREAM_ERROR;
+  const bool Ended = Wafex::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
+  const bool DoubleEndRejected = Wafex::LibZInternal::InflateStreamEnd(StreamAddress) == Z_STREAM_ERROR;
   return TotalsMatch && Ended && DoubleEndRejected;
 }
 
@@ -292,7 +292,7 @@ bool CheckReadFaultDoesNotAdvance(const std::vector<uint8_t>& Plain,
     return false;
   }
   StoreGuest(InputAddress, Compressed.data(), Compressed.size());
-  auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   Stream.NextIn = InputAddress;
   Stream.AvailableIn = static_cast<uint32_t>(Compressed.size());
   Stream.NextOut = OutputAddress;
@@ -301,22 +301,22 @@ bool CheckReadFaultDoesNotAdvance(const std::vector<uint8_t>& Plain,
 
   Denied = {true, false, InputAddress, Compressed.size()};
   LastFault = {};
-  const int FaultResult = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
-  const auto FaultedStream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const int FaultResult = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
+  const auto FaultedStream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   if (FaultResult != Z_DATA_ERROR || !LastFault.Active || LastFault.Write ||
       FaultedStream.TotalIn != 0 || FaultedStream.TotalOut != 0 || FaultedStream.AvailableIn != Compressed.size()) {
     Denied = {};
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     return false;
   }
 
   Denied = {};
   LastFault = {};
-  const int Result = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
-  const auto Updated = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const int Result = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
+  const auto Updated = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   const bool OutputMatches = Result == Z_STREAM_END && Updated.TotalOut == Plain.size() &&
     std::memcmp(GuestPointer(OutputAddress), Plain.data(), Plain.size()) == 0;
-  const bool Ended = FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
+  const bool Ended = Wafex::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
   return OutputMatches && Ended;
 }
 
@@ -329,7 +329,7 @@ bool CheckWriteFaultPoisons(const std::vector<uint8_t>& Plain,
     return false;
   }
   StoreGuest(InputAddress, Compressed.data(), Compressed.size());
-  auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   Stream.NextIn = InputAddress;
   Stream.AvailableIn = static_cast<uint32_t>(Compressed.size());
   Stream.NextOut = OutputAddress;
@@ -338,19 +338,19 @@ bool CheckWriteFaultPoisons(const std::vector<uint8_t>& Plain,
 
   Denied = {true, true, OutputAddress, Plain.size() + 32};
   LastFault = {};
-  const int FaultResult = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
+  const int FaultResult = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
   if (FaultResult != Z_DATA_ERROR || !LastFault.Active || !LastFault.Write) {
     Denied = {};
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     return false;
   }
 
   Denied = {};
-  if (FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH) != Z_STREAM_ERROR) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+  if (Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH) != Z_STREAM_ERROR) {
+    (void)Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     return false;
   }
-  return FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
+  return Wafex::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
 }
 
 bool CheckMessageSnapshot() {
@@ -362,16 +362,16 @@ bool CheckMessageSnapshot() {
   }
   const std::array<uint8_t, 4> InvalidData {0, 0, 0, 0};
   StoreGuest(InputAddress, InvalidData.data(), InvalidData.size());
-  auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   Stream.NextIn = InputAddress;
   Stream.AvailableIn = InvalidData.size();
   Stream.NextOut = OutputAddress;
   Stream.AvailableOut = 16;
   StoreGuestObject(StreamAddress, Stream);
-  const int Result = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
-  FEXWasm::LibZInternal::InflateMessageSnapshot Message {};
-  const bool HasMessage = FEXWasm::LibZInternal::GetInflateStreamMessage(StreamAddress, &Message);
-  const bool Ended = FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
+  const int Result = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
+  Wafex::LibZInternal::InflateMessageSnapshot Message {};
+  const bool HasMessage = Wafex::LibZInternal::GetInflateStreamMessage(StreamAddress, &Message);
+  const bool Ended = Wafex::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
   return Result == Z_DATA_ERROR && HasMessage && Message.Length != 0 && Ended;
 }
 
@@ -387,7 +387,7 @@ bool CheckEndRunRace(const std::vector<uint8_t>& Plain, const std::vector<uint8_
       return false;
     }
     StoreGuest(InputAddress, Compressed.data(), Compressed.size());
-    auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+    auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
     Stream.NextIn = InputAddress;
     Stream.AvailableIn = static_cast<uint32_t>(Compressed.size());
     Stream.NextOut = OutputAddress;
@@ -400,12 +400,12 @@ bool CheckEndRunRace(const std::vector<uint8_t>& Plain, const std::vector<uint8_
     std::thread Runner {[&] {
       while (!Start.load(std::memory_order_acquire)) {
       }
-      RunResult = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
+      RunResult = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
     }};
     std::thread Ender {[&] {
       while (!Start.load(std::memory_order_acquire)) {
       }
-      EndResult = FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+      EndResult = Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     }};
     Start.store(true, std::memory_order_release);
     Runner.join();
@@ -414,7 +414,7 @@ bool CheckEndRunRace(const std::vector<uint8_t>& Plain, const std::vector<uint8_
     const bool RunResultValid = RunResult == Z_STREAM_ERROR || RunResult == Z_OK ||
                                 RunResult == Z_BUF_ERROR || RunResult == Z_STREAM_END;
     if (EndResult != Z_OK || !RunResultValid ||
-        FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH) != Z_STREAM_ERROR) {
+        Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH) != Z_STREAM_ERROR) {
       return false;
     }
   }
@@ -431,60 +431,60 @@ bool CheckResetSemantics(const std::vector<uint8_t>& Plain,
   }
   StoreGuest(InputAddress, Compressed.data(), Compressed.size());
 
-  auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   const uint64_t StateToken = Stream.State;
   Stream.NextIn = InputAddress;
   Stream.AvailableIn = static_cast<uint32_t>(std::min<std::size_t>(Compressed.size(), 13));
   Stream.NextOut = OutputAddress;
   Stream.AvailableOut = 64;
   StoreGuestObject(StreamAddress, Stream);
-  const int PartialResult = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
-  Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const int PartialResult = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
+  Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   if ((PartialResult != Z_OK && PartialResult != Z_BUF_ERROR) || Stream.TotalIn == 0 ||
       Stream.State != StateToken) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     return false;
   }
 
   Stream.DataType = 0x1234;
   Stream.Message = UINT64_C(0x12345678);
   StoreGuestObject(StreamAddress, Stream);
-  const uint64_t ResetPacked = FEXWasm::LibZInternal::InflateStreamResetResult(StreamAddress);
-  const int ResetResult = FEXWasm::LibZInternal::InflateResultStatus(ResetPacked);
-  const auto ResetStream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const uint64_t ResetPacked = Wafex::LibZInternal::InflateStreamResetResult(StreamAddress);
+  const int ResetResult = Wafex::LibZInternal::InflateResultStatus(ResetPacked);
+  const auto ResetStream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   if (ResetResult != Z_OK || ResetStream.TotalIn != 0 || ResetStream.TotalOut != 0 ||
       ResetStream.State != StateToken || ResetStream.DataType != 0x1234 ||
-      ResetStream.Adler != 1 || FEXWasm::LibZInternal::InflateResultMessageID(ResetPacked) !=
-        FEXWasm::LibZInternal::InflateMessageNull) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+      ResetStream.Adler != 1 || Wafex::LibZInternal::InflateResultMessageID(ResetPacked) !=
+        Wafex::LibZInternal::InflateMessageNull) {
+    (void)Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     return false;
   }
 
-  auto BeforeInvalid = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  auto BeforeInvalid = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   BeforeInvalid.Message = UINT64_C(0x87654321);
   StoreGuestObject(StreamAddress, BeforeInvalid);
-  const int InvalidReset = FEXWasm::LibZInternal::InflateStreamReset2(StreamAddress, 7);
-  const auto AfterInvalid = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const int InvalidReset = Wafex::LibZInternal::InflateStreamReset2(StreamAddress, 7);
+  const auto AfterInvalid = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   if (InvalidReset != Z_STREAM_ERROR || AfterInvalid.Message != BeforeInvalid.Message ||
       AfterInvalid.TotalIn != BeforeInvalid.TotalIn || AfterInvalid.TotalOut != BeforeInvalid.TotalOut ||
       AfterInvalid.State != StateToken) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     return false;
   }
 
-  const int GzipResetResult = FEXWasm::LibZInternal::InflateStreamReset2(StreamAddress, 31);
-  auto GzipResetStream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const int GzipResetResult = Wafex::LibZInternal::InflateStreamReset2(StreamAddress, 31);
+  auto GzipResetStream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   if (GzipResetResult != Z_OK || GzipResetStream.TotalIn != 0 || GzipResetStream.TotalOut != 0 ||
       GzipResetStream.State != StateToken || GzipResetStream.Adler != 0) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     return false;
   }
 
-  const int Reset2Result = FEXWasm::LibZInternal::InflateStreamReset2(StreamAddress, 0);
-  auto Reset2Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const int Reset2Result = Wafex::LibZInternal::InflateStreamReset2(StreamAddress, 0);
+  auto Reset2Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   if (Reset2Result != Z_OK || Reset2Stream.TotalIn != 0 || Reset2Stream.TotalOut != 0 ||
       Reset2Stream.State != StateToken || Reset2Stream.Adler != 1) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     return false;
   }
 
@@ -493,12 +493,12 @@ bool CheckResetSemantics(const std::vector<uint8_t>& Plain,
   Reset2Stream.NextOut = OutputAddress;
   Reset2Stream.AvailableOut = static_cast<uint32_t>(Plain.size());
   StoreGuestObject(StreamAddress, Reset2Stream);
-  const int InflateResult = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_FINISH);
-  const auto Inflated = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const int InflateResult = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_FINISH);
+  const auto Inflated = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   const bool OutputMatches = InflateResult == Z_STREAM_END && Inflated.TotalIn == Compressed.size() &&
     Inflated.TotalOut == Plain.size() &&
     std::memcmp(GuestPointer(OutputAddress), Plain.data(), Plain.size()) == 0;
-  const bool Ended = FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
+  const bool Ended = Wafex::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
   return OutputMatches && Ended;
 }
 
@@ -516,19 +516,19 @@ bool CheckEndResetRace() {
     std::thread Resetter {[&] {
       while (!Start.load(std::memory_order_acquire)) {
       }
-      ResetResult = FEXWasm::LibZInternal::InflateStreamReset(StreamAddress);
+      ResetResult = Wafex::LibZInternal::InflateStreamReset(StreamAddress);
     }};
     std::thread Ender {[&] {
       while (!Start.load(std::memory_order_acquire)) {
       }
-      EndResult = FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+      EndResult = Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     }};
     Start.store(true, std::memory_order_release);
     Resetter.join();
     Ender.join();
 
     if ((ResetResult != Z_OK && ResetResult != Z_STREAM_ERROR) || EndResult != Z_OK ||
-        FEXWasm::LibZInternal::InflateStreamReset(StreamAddress) != Z_STREAM_ERROR) {
+        Wafex::LibZInternal::InflateStreamReset(StreamAddress) != Z_STREAM_ERROR) {
       return false;
     }
   }
@@ -543,14 +543,14 @@ bool CheckAliasedBuffers(const std::vector<uint8_t>& Plain, const std::vector<ui
     return false;
   }
   StoreGuest(OverlapAddress, Compressed.data(), Compressed.size());
-  auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   Stream.NextIn = OverlapAddress;
   Stream.AvailableIn = static_cast<uint32_t>(Compressed.size());
   Stream.NextOut = OverlapAddress;
   Stream.AvailableOut = static_cast<uint32_t>(Capacity);
   StoreGuestObject(StreamAddress, Stream);
-  const int Result = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_FINISH);
-  const auto Updated = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const int Result = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_FINISH);
+  const auto Updated = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
 
   std::vector<uint8_t> NativeOverlap(Capacity);
   std::memcpy(NativeOverlap.data(), Compressed.data(), Compressed.size());
@@ -568,7 +568,7 @@ bool CheckAliasedBuffers(const std::vector<uint8_t>& Plain, const std::vector<ui
   if (NativeInit) {
     (void)::inflateEnd(&Native);
   }
-  const bool Ended = FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
+  const bool Ended = Wafex::LibZInternal::InflateStreamEnd(StreamAddress) == Z_OK;
   (void)Plain;
   return ResultMatches && Ended;
 }
@@ -578,11 +578,11 @@ bool InflateAfterDictionaryRequest(uint64_t StreamAddress, uint64_t InputAddress
                                    uint64_t OutputAddress, std::vector<uint8_t>* Output) {
   // The caller pre-submits the complete stream before the first NEED_DICT.
   std::size_t Submitted = Compressed.size();
-  auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   std::size_t ProducedTotal = static_cast<std::size_t>(Stream.TotalOut);
   std::size_t Calls {};
   while (Calls++ < 10000) {
-    Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+    Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
     if (Stream.AvailableIn == 0 && Submitted < Compressed.size()) {
       const std::size_t Chunk = std::min<std::size_t>(7, Compressed.size() - Submitted);
       Stream.NextIn = InputAddress + Submitted;
@@ -600,8 +600,8 @@ bool InflateAfterDictionaryRequest(uint64_t StreamAddress, uint64_t InputAddress
     StoreGuestObject(StreamAddress, Stream);
 
     const uint32_t OutputBefore = Stream.AvailableOut;
-    const int Result = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
-    const auto Updated = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+    const int Result = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_NO_FLUSH);
+    const auto Updated = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
     if (Updated.AvailableOut > OutputBefore) {
       return false;
     }
@@ -664,7 +664,7 @@ bool CheckPresetDictionary() {
   if (!InitDeflateStream(DeflateStreamAddress)) {
     return DictionaryFailure(1);
   }
-  auto Deflater = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(DeflateStreamAddress);
+  auto Deflater = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(DeflateStreamAddress);
   Deflater.NextIn = InputAddress + Plain.size() + 16;
   Deflater.AvailableIn = 29;
   StoreGuestObject(DeflateStreamAddress, Deflater);
@@ -674,34 +674,34 @@ bool CheckPresetDictionary() {
   // guest Adler field is unwritable, the failed operation must leave the
   // internal deflate window untouched so the caller can retry.
   Denied = {true, true, DeflateStreamAddress + offsetof(
-    FEXWasm::LibZInternal::GuestZStream64, Adler), sizeof(uint64_t)};
+    Wafex::LibZInternal::GuestZStream64, Adler), sizeof(uint64_t)};
   LastFault = {};
-  const int AdlerWriteFault = FEXWasm::LibZInternal::DeflateStreamSetDictionary(
+  const int AdlerWriteFault = Wafex::LibZInternal::DeflateStreamSetDictionary(
     DeflateStreamAddress, DictionaryAddress, static_cast<uint32_t>(Dictionary.size()));
   Denied = {};
   const uint32_t EmptyDeflateDictionaryLength = UINT32_C(0xffffffff);
   StoreGuest(DictionaryLengthAddress, &EmptyDeflateDictionaryLength,
               sizeof(EmptyDeflateDictionaryLength));
-  const int EmptyDeflateDictionary = FEXWasm::LibZInternal::DeflateStreamGetDictionary(
+  const int EmptyDeflateDictionary = Wafex::LibZInternal::DeflateStreamGetDictionary(
     DeflateStreamAddress, 0, DictionaryLengthAddress);
   if (AdlerWriteFault != Z_STREAM_ERROR || !LastFault.Active || !LastFault.Write ||
       LastFault.Address != DeflateStreamAddress + offsetof(
-        FEXWasm::LibZInternal::GuestZStream64, Adler) ||
+        Wafex::LibZInternal::GuestZStream64, Adler) ||
       EmptyDeflateDictionary != Z_OK ||
       LoadGuestObject<uint32_t>(DictionaryLengthAddress) != 0) {
-    (void)FEXWasm::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
+    (void)Wafex::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
     return DictionaryFailure(2);
   }
 
-  if (FEXWasm::LibZInternal::DeflateStreamSetDictionary(
+  if (Wafex::LibZInternal::DeflateStreamSetDictionary(
         DeflateStreamAddress, DictionaryAddress, static_cast<uint32_t>(Dictionary.size())) != Z_OK) {
-    (void)FEXWasm::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
+    (void)Wafex::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
     return DictionaryFailure(3);
   }
-  Deflater = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(DeflateStreamAddress);
+  Deflater = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(DeflateStreamAddress);
   if (Deflater.TotalIn != Dictionary.size() || Deflater.Adler != DictionaryAdler ||
       Deflater.NextIn != InputAddress + Plain.size() + 16 || Deflater.AvailableIn != 29) {
-    (void)FEXWasm::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
+    (void)Wafex::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
     return DictionaryFailure(4);
   }
 
@@ -711,9 +711,9 @@ bool CheckPresetDictionary() {
   const uint32_t DeflateLengthSentinel = UINT32_C(0xdeadbeef);
   StoreGuest(DictionaryOutputAddress, Dictionary.data(), Dictionary.size());
   StoreGuest(DictionaryOutputAddress, &DeflateLengthSentinel, sizeof(DeflateLengthSentinel));
-  if (FEXWasm::LibZInternal::DeflateStreamGetDictionary(
+  if (Wafex::LibZInternal::DeflateStreamGetDictionary(
         DeflateStreamAddress, DictionaryOutputAddress, DictionaryOutputAddress) != Z_OK) {
-    (void)FEXWasm::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
+    (void)Wafex::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
     return DictionaryFailure(5);
   }
   const uint32_t DeflateLength = LoadGuestObject<uint32_t>(DictionaryOutputAddress);
@@ -721,7 +721,7 @@ bool CheckPresetDictionary() {
       std::memcmp(GuestPointer(DictionaryOutputAddress) + sizeof(DeflateLength),
                   Dictionary.data() + sizeof(DeflateLength),
                   Dictionary.size() - sizeof(DeflateLength)) != 0) {
-    (void)FEXWasm::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
+    (void)Wafex::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
     return DictionaryFailure(6);
   }
 
@@ -733,10 +733,10 @@ bool CheckPresetDictionary() {
   std::vector<uint8_t> Compressed(8192);
   if (!DeflateAllInChunks(DeflateStreamAddress, InputAddress, Plain,
                           CompressedAddress, &Compressed, Dictionary.size())) {
-    (void)FEXWasm::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
+    (void)Wafex::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
     return DictionaryFailure(7);
   }
-  const int DeflateEnd = FEXWasm::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
+  const int DeflateEnd = Wafex::LibZInternal::DeflateStreamEnd(DeflateStreamAddress);
   if (DeflateEnd != Z_OK) {
     return DictionaryFailure(8);
   }
@@ -745,40 +745,40 @@ bool CheckPresetDictionary() {
     return DictionaryFailure(9);
   }
   StoreGuest(CompressedAddress, Compressed.data(), Compressed.size());
-  auto Inflater = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(InflateStreamAddress);
+  auto Inflater = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(InflateStreamAddress);
   Inflater.NextIn = CompressedAddress;
   Inflater.AvailableIn = static_cast<uint32_t>(Compressed.size());
   Inflater.NextOut = OutputAddress;
   Inflater.AvailableOut = static_cast<uint32_t>(Plain.size());
   StoreGuestObject(InflateStreamAddress, Inflater);
-  const int NeedDictionary = FEXWasm::LibZInternal::InflateStreamRun(
+  const int NeedDictionary = Wafex::LibZInternal::InflateStreamRun(
     InflateStreamAddress, Z_NO_FLUSH);
-  Inflater = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(InflateStreamAddress);
+  Inflater = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(InflateStreamAddress);
   if (NeedDictionary != Z_NEED_DICT || Inflater.Adler != DictionaryAdler ||
       Inflater.TotalOut != 0) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress);
     return DictionaryFailure(10);
   }
 
-  if (FEXWasm::LibZInternal::InflateStreamSetDictionary(
+  if (Wafex::LibZInternal::InflateStreamSetDictionary(
         InflateStreamAddress, WrongDictionaryAddress,
         static_cast<uint32_t>(WrongDictionary.size())) != Z_DATA_ERROR) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress);
     return DictionaryFailure(11);
   }
-  if (FEXWasm::LibZInternal::InflateStreamSetDictionary(
+  if (Wafex::LibZInternal::InflateStreamSetDictionary(
         InflateStreamAddress, DictionaryAddress,
         static_cast<uint32_t>(Dictionary.size())) != Z_OK) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress);
     return DictionaryFailure(12);
   }
 
   std::memset(GuestPointer(DictionaryOutputAddress), 0, Dictionary.size());
   const uint32_t InflateLengthSentinel = UINT32_C(0x13572468);
   StoreGuest(DictionaryOutputAddress, &InflateLengthSentinel, sizeof(InflateLengthSentinel));
-  if (FEXWasm::LibZInternal::InflateStreamGetDictionary(
+  if (Wafex::LibZInternal::InflateStreamGetDictionary(
         InflateStreamAddress, DictionaryOutputAddress, DictionaryOutputAddress) != Z_OK) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress);
     return DictionaryFailure(13);
   }
   const uint32_t InflateLength = LoadGuestObject<uint32_t>(DictionaryOutputAddress);
@@ -786,7 +786,7 @@ bool CheckPresetDictionary() {
       std::memcmp(GuestPointer(DictionaryOutputAddress) + sizeof(InflateLength),
                   Dictionary.data() + sizeof(InflateLength),
                   Dictionary.size() - sizeof(InflateLength)) != 0) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress);
     return DictionaryFailure(14);
   }
 
@@ -794,42 +794,42 @@ bool CheckPresetDictionary() {
   const bool InflateFinished = InflateAfterDictionaryRequest(InflateStreamAddress, CompressedAddress,
                                                               Compressed, OutputAddress, &Output);
   if (!InflateFinished || Output != Plain) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress);
     return DictionaryFailure(15);
   }
 
-  if (FEXWasm::LibZInternal::InflateStreamReset(InflateStreamAddress) != Z_OK) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress);
+  if (Wafex::LibZInternal::InflateStreamReset(InflateStreamAddress) != Z_OK) {
+    (void)Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress);
     return DictionaryFailure(16);
   }
   uint32_t ResetDictionaryLength = UINT32_C(0xffffffff);
-  if (FEXWasm::LibZInternal::InflateStreamGetDictionary(
+  if (Wafex::LibZInternal::InflateStreamGetDictionary(
         InflateStreamAddress, 0, DictionaryLengthAddress) != Z_OK) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress);
     return DictionaryFailure(17);
   }
   ResetDictionaryLength = LoadGuestObject<uint32_t>(DictionaryLengthAddress);
   if (ResetDictionaryLength != 0) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress);
     return DictionaryFailure(18);
   }
 
-  Inflater = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(InflateStreamAddress);
+  Inflater = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(InflateStreamAddress);
   Inflater.NextIn = CompressedAddress;
   Inflater.AvailableIn = static_cast<uint32_t>(Compressed.size());
   Inflater.NextOut = OutputAddress;
   Inflater.AvailableOut = static_cast<uint32_t>(Plain.size());
   StoreGuestObject(InflateStreamAddress, Inflater);
-  if (FEXWasm::LibZInternal::InflateStreamRun(InflateStreamAddress, Z_NO_FLUSH) != Z_NEED_DICT ||
-      FEXWasm::LibZInternal::InflateStreamSetDictionary(
+  if (Wafex::LibZInternal::InflateStreamRun(InflateStreamAddress, Z_NO_FLUSH) != Z_NEED_DICT ||
+      Wafex::LibZInternal::InflateStreamSetDictionary(
         InflateStreamAddress, DictionaryAddress, static_cast<uint32_t>(Dictionary.size())) != Z_OK) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress);
     return DictionaryFailure(19);
   }
   Output.assign(Plain.size() + 64, 0);
   const bool Replayed = InflateAfterDictionaryRequest(InflateStreamAddress, CompressedAddress,
                                                        Compressed, OutputAddress, &Output) && Output == Plain;
-  const bool InflaterEnded = FEXWasm::LibZInternal::InflateStreamEnd(InflateStreamAddress) == Z_OK;
+  const bool InflaterEnded = Wafex::LibZInternal::InflateStreamEnd(InflateStreamAddress) == Z_OK;
   return Replayed && InflaterEnded;
 }
 
@@ -851,42 +851,42 @@ bool CheckCrossTranslationUnitRegistry() {
     return false;
   }
 
-  const auto Initialized = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
-  const int CompetingDeflateInit = FEXWasm::LibZInternal::DeflateStreamInit2(
+  const auto Initialized = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
+  const int CompetingDeflateInit = Wafex::LibZInternal::DeflateStreamInit2(
     StreamAddress, Z_BEST_COMPRESSION, Z_DEFLATED, MAX_WBITS, 8,
     Z_DEFAULT_STRATEGY, GuestMemoryBase + 64, sizeof(Initialized));
-  const auto AfterRejectedInit = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const auto AfterRejectedInit = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   if (CompetingDeflateInit != Z_STREAM_ERROR || AfterRejectedInit.State != Initialized.State) {
-    (void)FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress);
+    (void)Wafex::LibZInternal::InflateStreamEnd(StreamAddress);
     if (CompetingDeflateInit == Z_OK) {
-      (void)FEXWasm::LibZInternal::DeflateStreamEnd(StreamAddress);
+      (void)Wafex::LibZInternal::DeflateStreamEnd(StreamAddress);
     }
     return false;
   }
 
   StoreGuest(InputAddress, Compressed.data(), Compressed.size());
-  auto Stream = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  auto Stream = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   Stream.NextIn = InputAddress;
   Stream.AvailableIn = static_cast<uint32_t>(Compressed.size());
   Stream.NextOut = OutputAddress;
   Stream.AvailableOut = static_cast<uint32_t>(Plain.size());
   StoreGuestObject(StreamAddress, Stream);
-  const int InflateResult = FEXWasm::LibZInternal::InflateStreamRun(StreamAddress, Z_FINISH);
-  const auto Inflated = LoadGuestObject<FEXWasm::LibZInternal::GuestZStream64>(StreamAddress);
+  const int InflateResult = Wafex::LibZInternal::InflateStreamRun(StreamAddress, Z_FINISH);
+  const auto Inflated = LoadGuestObject<Wafex::LibZInternal::GuestZStream64>(StreamAddress);
   const bool StillInflates = InflateResult == Z_STREAM_END && Inflated.TotalOut == Plain.size() &&
     std::memcmp(GuestPointer(OutputAddress), Plain.data(), Plain.size()) == 0;
-  if (FEXWasm::LibZInternal::InflateStreamEnd(StreamAddress) != Z_OK || !StillInflates) {
+  if (Wafex::LibZInternal::InflateStreamEnd(StreamAddress) != Z_OK || !StillInflates) {
     return false;
   }
 
   // The registry slot is released by inflateEnd, so the same public address
   // can now begin a deflate session.
   return InitDeflateStream(StreamAddress) &&
-         FEXWasm::LibZInternal::DeflateStreamEnd(StreamAddress) == Z_OK;
+         Wafex::LibZInternal::DeflateStreamEnd(StreamAddress) == Z_OK;
 }
 } // namespace
 
-extern "C" bool FEXWasmReadThunkArguments(void* Local, uint64_t GuestAddress, std::size_t Size) noexcept {
+extern "C" bool Wasm64ReadThunkArguments(void* Local, uint64_t GuestAddress, std::size_t Size) noexcept {
   std::lock_guard Lock {GuestMemoryMutex};
   if (!RangeValid(GuestAddress, Size) || DeniedAccess(GuestAddress, Size, false)) {
     LastFault = {true, false, GuestAddress};
@@ -898,7 +898,7 @@ extern "C" bool FEXWasmReadThunkArguments(void* Local, uint64_t GuestAddress, st
   return true;
 }
 
-extern "C" bool FEXWasmWriteThunkResult(uint64_t GuestAddress, const void* Local, std::size_t Size) noexcept {
+extern "C" bool Wasm64WriteThunkResult(uint64_t GuestAddress, const void* Local, std::size_t Size) noexcept {
   std::lock_guard Lock {GuestMemoryMutex};
   if (!RangeValid(GuestAddress, Size) || DeniedAccess(GuestAddress, Size, true)) {
     LastFault = {true, true, GuestAddress};

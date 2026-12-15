@@ -1557,7 +1557,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       EmitFlushLocalBudget(Function);
     }
 
-    // Fallback to C++ FEXWasmFastSyscall(Frame) when cooperative dispatch budget remains.
+    // Fallback to C++ WafexFastSyscall(Frame) when cooperative dispatch budget remains.
     Function.LocalGet(WasmStateParameter);
     Require(Function.I32Load(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at syscall fallback");
     Function.If();

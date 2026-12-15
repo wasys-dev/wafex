@@ -30,7 +30,7 @@ WasmGuestMemoryGuard::WasmGuestMemoryGuard() noexcept = default;
 WasmGuestMemoryGuard::~WasmGuestMemoryGuard() = default;
 } // namespace FEXCore::CPU
 
-extern "C" void FEXWasmBumpGuestMemoryEpoch() noexcept {}
+extern "C" void WafexBumpGuestMemoryEpoch() noexcept {}
 
 int main() {
   using namespace FEXCore::CPU;

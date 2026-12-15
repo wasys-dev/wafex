@@ -12,7 +12,7 @@ namespace FEX::HLE {
 
 std::optional<std::uint64_t> TryBorrowedTaskIdentitySyscall(std::uint64_t Number, std::uint64_t Arg0, std::uint64_t Arg1,
                                                           std::uint64_t Arg2) noexcept {
-  using FEXWasm::HostSyscall;
+  using Wafex::HostSyscall;
 
   const int SavedErrno = errno;
   errno = 0;

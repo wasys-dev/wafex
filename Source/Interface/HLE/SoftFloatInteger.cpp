@@ -11,8 +11,8 @@
 #include <cstring>
 
 namespace {
-FEXWasmSoftFloatIntegerVector ToWasmVector(FEXCore::VectorRegType Value) {
-  FEXWasmSoftFloatIntegerVector Result {};
+WafexSoftFloatIntegerVector ToWasmVector(FEXCore::VectorRegType Value) {
+  WafexSoftFloatIntegerVector Result {};
   std::memcpy(&Result, &Value, sizeof(Result));
   // ext80 occupies only 80 bits of the source vector; its remaining 48 bits
   // are ABI padding and must not leak uninitialized data across the Wasm call.
@@ -31,7 +31,7 @@ void ValidateFrame(FEXCore::Core::CpuStateFrame* Frame, const char* Operation) {
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY FEXWasmSoftFloatIntegerVector FEXWasmSoftFloatFromInteger(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY WafexSoftFloatIntegerVector WafexSoftFloatFromInteger(FEXCore::Core::CpuStateFrame* Frame,
                                                                                             uint32_t Width, int64_t Value) {
   ValidateFrame(Frame, "Wasm x87 integer-to-float bridge");
 
@@ -59,8 +59,8 @@ extern "C" FEX_DEFAULT_VISIBILITY FEXWasmSoftFloatIntegerVector FEXWasmSoftFloat
   }
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmSoftFloatToInteger(FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, uint32_t Truncate,
-                                                                     FEXWasmSoftFloatIntegerVector Value) {
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexSoftFloatToInteger(FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, uint32_t Truncate,
+                                                                     WafexSoftFloatIntegerVector Value) {
   ValidateFrame(Frame, "Wasm x87 float-to-integer bridge");
   if (Truncate > 1) {
     ERROR_AND_DIE_FMT("Wasm x87 float-to-integer bridge received invalid truncate value {}", Truncate);

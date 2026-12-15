@@ -17,7 +17,7 @@
 #endif
 hidden void __wasm_init_tls(void *);
 
-int FEXWasmReleaseBorrowedForkTLS(FEXWasmBorrowedForkTLS *State)
+int WafexReleaseBorrowedForkTLS(WafexBorrowedForkTLS *State)
 {
   const int saved = errno;
   if (!State) return EINVAL;
@@ -44,7 +44,7 @@ int FEXWasmReleaseBorrowedForkTLS(FEXWasmBorrowedForkTLS *State)
   return error;
 }
 
-int FEXWasmPrepareBorrowedForkTLS(FEXWasmBorrowedForkTLS *State)
+int WafexPrepareBorrowedForkTLS(WafexBorrowedForkTLS *State)
 {
   const int saved = errno;
   if (!State) return EINVAL;
@@ -99,13 +99,13 @@ int FEXWasmPrepareBorrowedForkTLS(FEXWasmBorrowedForkTLS *State)
   errno = saved;
   return 0;
 failed:
-  (void)FEXWasmReleaseBorrowedForkTLS(State);
+  (void)WafexReleaseBorrowedForkTLS(State);
   errno = saved;
   return error;
 }
 
 __attribute__((no_sanitize("coverage")))
-int FEXWasmInstallBorrowedForkTLS(FEXWasmBorrowedForkTLS *State)
+int WafexInstallBorrowedForkTLS(WafexBorrowedForkTLS *State)
 {
   // Even reading errno before this transition would access the borrowed TCB.
   if (!State || !State->NativeMapping || !State->CompilerMapping || !State->ThreadPointer ||

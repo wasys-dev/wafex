@@ -4,9 +4,9 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source_dir="$(cd -- "$script_dir/.." && pwd)"
-sdk_root="${FEX_WASM64_SDK_ROOT:-}"
-maximum_memory_pages="${FEX_WASM64_MAX_MEMORY_PAGES:-}"
-build_dir="${FEX_WASM64_BUILD_DIR:-/tmp/fex-wasm-jit-sdk-build}"
+sdk_root="${WAFEX64_SDK_ROOT:-}"
+maximum_memory_pages="${WAFEX64_MAX_MEMORY_PAGES:-}"
+build_dir="${WAFEX64_BUILD_DIR:-/tmp/wafex-sdk-build}"
 
 usage() {
   cat <<'EOF'
@@ -57,16 +57,16 @@ fi
 
 cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$script_dir/wasm64-toolchain.cmake" \
-  -DFEX_WASM64_SDK_ROOT:PATH="$sdk_root" \
-  -DFEX_WASM64_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
-  -DFEX_WASM_BUILD_LINUX_RUNTIME:BOOL=ON \
-  -DFEX_WASM_STANDALONE:BOOL=ON \
+  -DWAFEX64_SDK_ROOT:PATH="$sdk_root" \
+  -DWAFEX64_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
+  -DWAFEX_BUILD_LINUX_RUNTIME:BOOL=ON \
+  -DWAFEX_STANDALONE:BOOL=ON \
   -DBUILD_TESTS:BOOL=OFF
 
 if [[ -n "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]]; then
-  cmake --build "$build_dir" --target FEXWasmLinuxRuntime --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
+  cmake --build "$build_dir" --target WafexLinuxRuntime --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
 else
-  cmake --build "$build_dir" --target FEXWasmLinuxRuntime --parallel 2
+  cmake --build "$build_dir" --target WafexLinuxRuntime --parallel 2
 fi
 
-printf 'built %s\n' "$build_dir/fexwasm64_runtime.wasm"
+printf 'built %s\n' "$build_dir/wafex64_runtime.wasm"

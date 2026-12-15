@@ -39,25 +39,25 @@ int main() {
   FEXCore::Core::CpuStateFrame Frame {};
 
   // 1. remap_file_pages -> ENOSYS.
-  assert(FEXWasmGuestRemapFilePages64(&Frame, 0x10000, 0x1000, 0, 0, 0) == Err(ENOSYS));
+  assert(WafexGuestRemapFilePages64(&Frame, 0x10000, 0x1000, 0, 0, 0) == Err(ENOSYS));
 
   // 2. pkey_alloc / pkey_free.
-  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0) == Err(ENOSYS));
-  assert(FEXWasmGuestPkeyAlloc64(&Frame, 1, 0) == Err(EINVAL));
-  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x10) == Err(EINVAL));
-  assert(FEXWasmGuestPkeyFree64(&Frame, 0) == Err(EINVAL));
+  assert(WafexGuestPkeyAlloc64(&Frame, 0, 0) == Err(ENOSYS));
+  assert(WafexGuestPkeyAlloc64(&Frame, 1, 0) == Err(EINVAL));
+  assert(WafexGuestPkeyAlloc64(&Frame, 0, 0x10) == Err(EINVAL));
+  assert(WafexGuestPkeyFree64(&Frame, 0) == Err(EINVAL));
 
   // 3. membarrier: bad flags -> EINVAL, MEMBARRIER_CMD_QUERY succeeds (>= 0) or ENOSYS.
-  assert(FEXWasmGuestMembarrier64(&Frame, MEMBARRIER_CMD_QUERY, 1) == Err(EINVAL));
-  const auto QueryRes = FEXWasmGuestMembarrier64(&Frame, MEMBARRIER_CMD_QUERY, 0);
+  assert(WafexGuestMembarrier64(&Frame, MEMBARRIER_CMD_QUERY, 1) == Err(EINVAL));
+  const auto QueryRes = WafexGuestMembarrier64(&Frame, MEMBARRIER_CMD_QUERY, 0);
   assert(static_cast<std::int64_t>(QueryRes) >= 0 || QueryRes == Err(ENOSYS));
 
   // 4. mlockall / munlockall.
-  assert(FEXWasmGuestMlockall64(&Frame, 0) == Err(EINVAL));
-  assert(FEXWasmGuestMlockall64(&Frame, MCL_ONFAULT) == Err(EINVAL));
-  assert(FEXWasmGuestMlockall64(&Frame, 0x1000) == Err(EINVAL));
-  assert(FEXWasmGuestMlockall64(&Frame, MCL_CURRENT | MCL_FUTURE) == 0);
-  assert(FEXWasmGuestMunlockall64(&Frame) == 0);
+  assert(WafexGuestMlockall64(&Frame, 0) == Err(EINVAL));
+  assert(WafexGuestMlockall64(&Frame, MCL_ONFAULT) == Err(EINVAL));
+  assert(WafexGuestMlockall64(&Frame, 0x1000) == Err(EINVAL));
+  assert(WafexGuestMlockall64(&Frame, MCL_CURRENT | MCL_FUTURE) == 0);
+  assert(WafexGuestMunlockall64(&Frame) == 0);
 
   // 5. GuestIO stack bounce buffer avoids heap allocation for <= 4 KiB I/O.
   {
@@ -521,7 +521,7 @@ int main() {
     assert(AttrSrc.find("std::malloc") == std::string::npos);
     assert(AttrSrc.find("std::vector") == std::string::npos);
     assert(AttrSrc.find("char HostPath[PATH_MAX];") != std::string::npos);
-    assert(AttrSrc.find("FEXWasmCopyGuestPath") != std::string::npos);
+    assert(AttrSrc.find("WafexCopyGuestPath") != std::string::npos);
     assert(AttrSrc.find("Frame == nullptr") != std::string::npos);
 
     const std::string PosSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFilePosition.cpp");
@@ -529,7 +529,7 @@ int main() {
     assert(PosSrc.find("std::vector") == std::string::npos);
     assert(PosSrc.find("sizeof(off_t) == sizeof(std::int64_t)") != std::string::npos);
     assert(PosSrc.find("if (Frame == nullptr)") != std::string::npos);
-    assert(PosSrc.find("FEXWasmCopyToUser") != std::string::npos);
+    assert(PosSrc.find("Wasm64CopyToUser") != std::string::npos);
 
     // 21. Remaining HLE sysconf(_SC_PAGESIZE / _SC_ARG_MAX) sites cache valid results.
     const std::string FsCtxSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFilesystemContext.cpp");
@@ -755,21 +755,21 @@ int main() {
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.
-  assert(FEXWasmGuestMembarrier64(nullptr, MEMBARRIER_CMD_QUERY, 0) == Err(EFAULT));
-  assert(FEXWasmGuestMembarrier64(nullptr, MEMBARRIER_CMD_QUERY, 1) == Err(EFAULT));
-  assert(FEXWasmGuestMembarrier64(&Frame, MEMBARRIER_CMD_QUERY, 0xFFFFFFFFu) == Err(EINVAL));
-  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x1U) == Err(ENOSYS));
-  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x2U) == Err(ENOSYS));
-  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x3U) == Err(ENOSYS));
-  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x4U) == Err(EINVAL));
-  assert(FEXWasmGuestPkeyFree64(&Frame, -1) == Err(EINVAL));
-  assert(FEXWasmGuestPkeyFree64(&Frame, 15) == Err(EINVAL));
-  assert(FEXWasmGuestRemapFilePages64(nullptr, 0, 0, 0, 0, 0) == Err(ENOSYS));
-  assert(FEXWasmGuestMlockall64(&Frame, MCL_CURRENT | MCL_ONFAULT) == 0);
-  assert(FEXWasmGuestMlockall64(&Frame, MCL_FUTURE | MCL_ONFAULT) == 0);
-  assert(FEXWasmGuestMlockall64(&Frame, MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) == 0);
-  assert(FEXWasmGuestMlockall64(&Frame, -1) == Err(EINVAL));
-  assert(FEXWasmGuestMunlockall64(nullptr) == 0);
+  assert(WafexGuestMembarrier64(nullptr, MEMBARRIER_CMD_QUERY, 0) == Err(EFAULT));
+  assert(WafexGuestMembarrier64(nullptr, MEMBARRIER_CMD_QUERY, 1) == Err(EFAULT));
+  assert(WafexGuestMembarrier64(&Frame, MEMBARRIER_CMD_QUERY, 0xFFFFFFFFu) == Err(EINVAL));
+  assert(WafexGuestPkeyAlloc64(&Frame, 0, 0x1U) == Err(ENOSYS));
+  assert(WafexGuestPkeyAlloc64(&Frame, 0, 0x2U) == Err(ENOSYS));
+  assert(WafexGuestPkeyAlloc64(&Frame, 0, 0x3U) == Err(ENOSYS));
+  assert(WafexGuestPkeyAlloc64(&Frame, 0, 0x4U) == Err(EINVAL));
+  assert(WafexGuestPkeyFree64(&Frame, -1) == Err(EINVAL));
+  assert(WafexGuestPkeyFree64(&Frame, 15) == Err(EINVAL));
+  assert(WafexGuestRemapFilePages64(nullptr, 0, 0, 0, 0, 0) == Err(ENOSYS));
+  assert(WafexGuestMlockall64(&Frame, MCL_CURRENT | MCL_ONFAULT) == 0);
+  assert(WafexGuestMlockall64(&Frame, MCL_FUTURE | MCL_ONFAULT) == 0);
+  assert(WafexGuestMlockall64(&Frame, MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) == 0);
+  assert(WafexGuestMlockall64(&Frame, -1) == Err(EINVAL));
+  assert(WafexGuestMunlockall64(nullptr) == 0);
 
   return 0;
 }

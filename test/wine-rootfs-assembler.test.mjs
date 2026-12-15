@@ -72,7 +72,7 @@ test("assemble-wine-rootfs.py --dry-run writes valid manifest and rejects unsafe
   }
 });
 
-test("bench-fex-wasm.mjs --suite node produces JSON report and --compare prints Markdown table", () => {
+test("bench-wafex.mjs --suite node produces JSON report and --compare prints Markdown table", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-bench-test-"));
   try {
     const beforePath = path.join(tmpDir, "before.json");
@@ -80,12 +80,12 @@ test("bench-fex-wasm.mjs --suite node produces JSON report and --compare prints 
 
     execFileSync(
       "node",
-      [path.join(REPO_ROOT, "scripts/bench-fex-wasm.mjs"), "--suite", "node", "--output", beforePath],
+      [path.join(REPO_ROOT, "scripts/bench-wafex.mjs"), "--suite", "node", "--output", beforePath],
       { encoding: "utf8" },
     );
     execFileSync(
       "node",
-      [path.join(REPO_ROOT, "scripts/bench-fex-wasm.mjs"), "--suite", "node", "--output", afterPath],
+      [path.join(REPO_ROOT, "scripts/bench-wafex.mjs"), "--suite", "node", "--output", afterPath],
       { encoding: "utf8" },
     );
 
@@ -105,7 +105,7 @@ test("bench-fex-wasm.mjs --suite node produces JSON report and --compare prints 
 
     const markdown = execFileSync(
       "node",
-      [path.join(REPO_ROOT, "scripts/bench-fex-wasm.mjs"), "--compare", beforePath, afterPath],
+      [path.join(REPO_ROOT, "scripts/bench-wafex.mjs"), "--compare", beforePath, afterPath],
       { encoding: "utf8" },
     );
     assert.match(markdown, /\| Benchmark \| Metric \| Before \| After \| Delta \|/);
@@ -2276,7 +2276,7 @@ test("dxvk-guest-runner.c uses low-overhead default logging, wineserver -p prest
   const runnerSrc = fs.readFileSync(path.join(REPO_ROOT, "scripts/dxvk-guest-runner.c"), "utf8");
   assert.match(runnerSrc, /DXVK_RUNNER_DEBUG/);
   assert.match(runnerSrc, /setenv\("FEX_WL_DEBUG", debug_mode \? "1" : "0", 1\)/);
-  assert.match(runnerSrc, /setenv\("FEX_WASM_TRACE_SPIN", "0", 0\)/);
+  assert.match(runnerSrc, /setenv\("WAFEX_TRACE_SPIN", "0", 0\)/);
   assert.match(runnerSrc, /setenv\("FEX_VK_DEBUG", debug_mode \? "1" : "0", 1\)/);
   assert.match(runnerSrc, /"-all,trace\+explorer"/);
   assert.match(runnerSrc, /execl\("\/usr\/lib\/wine\/wineserver64", "wineserver64", "-f", "-p"/);

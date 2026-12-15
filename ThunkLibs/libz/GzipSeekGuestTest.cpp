@@ -24,7 +24,7 @@ constexpr int64_t ExpectedLength = 5;
 constexpr char SuccessToken[] = "LIBZ_GZIP_SEEK_OK\n";
 
 bool PositionIs(gzFile File, z_off64_t Position) {
-#if defined(FEXWASM_GZIP_GUEST_TEST)
+#if defined(WAFEX_GZIP_GUEST_TEST)
   return File && File->have == 0 && File->next == nullptr && File->pos == Position;
 #else
   return File && ::gztell64(File) == Position;

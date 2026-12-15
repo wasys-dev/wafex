@@ -8,7 +8,7 @@ export function createSSEHalfImports({ query, memory, frameBase, mxcsrOffset }) 
   let pending;
 
   return {
-    FEXWasmSSEHalfConvertBits(frame, direction, rounding, input) {
+    WafexSSEHalfConvertBits(frame, direction, rounding, input) {
       assert.equal(frame, expectedFrame);
       assert.equal(pending, undefined, 'each half conversion result must be consumed once');
       assert.ok(direction === 0 || direction === 1);
@@ -31,7 +31,7 @@ export function createSSEHalfImports({ query, memory, frameBase, mxcsrOffset }) 
       pending = { frame, direction, rounding, input, flags: BigInt(response.flags) };
       return result;
     },
-    FEXWasmSSEHalfConvertFlags(frame, direction, rounding, input) {
+    WafexSSEHalfConvertFlags(frame, direction, rounding, input) {
       assert.ok(pending, 'SSE half flags require a matching result');
       assert.equal(pending.frame, frame);
       assert.equal(pending.direction, direction);

@@ -54,7 +54,7 @@ struct WasmThreadFrameProfile {
   uint32_t ReportsEmitted {};
 };
 
-inline bool FEXWasmFrameProfileEnabled() noexcept {
+inline bool WafexFrameProfileEnabled() noexcept {
   static const bool Enabled = []() noexcept {
     const char* Val = std::getenv("FEX_FRAME_PROFILE");
     return Val != nullptr && Val[0] != '\0' && std::strcmp(Val, "0") != 0 &&
@@ -63,18 +63,18 @@ inline bool FEXWasmFrameProfileEnabled() noexcept {
   return Enabled;
 }
 
-inline WasmThreadFrameProfile& FEXWasmGetThreadFrameProfile() noexcept {
+inline WasmThreadFrameProfile& WafexGetThreadFrameProfile() noexcept {
   static thread_local WasmThreadFrameProfile Profile {};
   return Profile;
 }
 
-inline uint64_t FEXWasmMonotonicNs() noexcept {
+inline uint64_t WafexMonotonicNs() noexcept {
   struct timespec TS {};
   clock_gettime(CLOCK_MONOTONIC, &TS);
   return static_cast<uint64_t>(TS.tv_sec) * 1'000'000'000ULL + static_cast<uint64_t>(TS.tv_nsec);
 }
 
-inline constexpr uint64_t FEXWasmMemoryHelperSampleEvery = 1024;
+inline constexpr uint64_t WafexMemoryHelperSampleEvery = 1024;
 
 struct WasmMemoryHelperSample {
   WasmThreadFrameProfile* Profile {};
@@ -83,31 +83,31 @@ struct WasmMemoryHelperSample {
   bool Sampled {};
 };
 
-inline WasmMemoryHelperSample FEXWasmBeginMemoryHelperProfile(WasmThreadFrameProfile& Profile,
+inline WasmMemoryHelperSample WafexBeginMemoryHelperProfile(WasmThreadFrameProfile& Profile,
                                                               WasmMemoryHelperKind Kind) noexcept {
   auto& Helper = Profile.MemoryHelpers[static_cast<std::size_t>(Kind)];
   ++Helper.EntryCount;
-  const bool Sampled = (++Helper.SampleSequence % FEXWasmMemoryHelperSampleEvery) == 0;
-  return {&Profile, Kind, Sampled ? FEXWasmMonotonicNs() : 0, Sampled};
+  const bool Sampled = (++Helper.SampleSequence % WafexMemoryHelperSampleEvery) == 0;
+  return {&Profile, Kind, Sampled ? WafexMonotonicNs() : 0, Sampled};
 }
 
-inline void FEXWasmRecordMemoryHelperFastReturn(const WasmMemoryHelperSample& Sample) noexcept {
+inline void WafexRecordMemoryHelperFastReturn(const WasmMemoryHelperSample& Sample) noexcept {
   auto& Helper = Sample.Profile->MemoryHelpers[static_cast<std::size_t>(Sample.Kind)];
   ++Helper.FastReturnCount;
   if (Sample.Sampled) {
-    Helper.FastPathElapsedNs += FEXWasmMonotonicNs() - Sample.StartNs;
+    Helper.FastPathElapsedNs += WafexMonotonicNs() - Sample.StartNs;
     ++Helper.FastPathSampleCount;
   }
 }
 
-inline void FEXWasmBeginMemoryHelperSlowPath(const WasmMemoryHelperSample& Sample) noexcept {
+inline void WafexBeginMemoryHelperSlowPath(const WasmMemoryHelperSample& Sample) noexcept {
   ++Sample.Profile->MemoryHelpers[static_cast<std::size_t>(Sample.Kind)].SlowPathCount;
 }
 
-inline void FEXWasmFinishMemoryHelperSlowPath(const WasmMemoryHelperSample& Sample) noexcept {
+inline void WafexFinishMemoryHelperSlowPath(const WasmMemoryHelperSample& Sample) noexcept {
   if (Sample.Sampled) {
     auto& Helper = Sample.Profile->MemoryHelpers[static_cast<std::size_t>(Sample.Kind)];
-    Helper.SlowPathElapsedNs += FEXWasmMonotonicNs() - Sample.StartNs;
+    Helper.SlowPathElapsedNs += WafexMonotonicNs() - Sample.StartNs;
     ++Helper.SlowPathSampleCount;
   }
 }

@@ -89,12 +89,12 @@ uint64_t CopyStatxToGuest(uint64_t GuestOutput, const struct statx& Host) noexce
   }
   GuestStatx Guest;
   std::memcpy(&Guest, &Host, sizeof(Guest));
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOutput)), &Guest, sizeof(Guest));
+  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOutput)), &Guest, sizeof(Guest));
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
 }
 } // namespace
 
-uint64_t FEXWasmStatx(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int DirFD, uint64_t GuestPath, int Flags, uint32_t Mask,
+uint64_t WafexStatx(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int DirFD, uint64_t GuestPath, int Flags, uint32_t Mask,
                       uint64_t GuestOutput) {
   if (Frame == nullptr || Manager == nullptr || (GuestPath == 0 && (Flags & AT_EMPTY_PATH) == 0)) {
     return ErrorResult(EFAULT);
@@ -105,7 +105,7 @@ uint64_t FEXWasmStatx(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
     bool EmptyPath = (GuestPath == 0);
     if (!EmptyPath) {
       char FirstByte = '\0';
-      if (FEXWasmCopyFromUser(&FirstByte, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPath)), 1) != 0) {
+      if (Wasm64CopyFromUser(&FirstByte, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPath)), 1) != 0) {
         return ErrorResult(EFAULT);
       }
       EmptyPath = (FirstByte == '\0');
@@ -122,7 +122,7 @@ uint64_t FEXWasmStatx(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
   }
 
   char HostPath[PATH_MAX];
-  const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  const int PathError = WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   if (PathError != 0) {
     return ErrorResult(PathError);
   }

@@ -21,14 +21,14 @@
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 #endif
 
 namespace {
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
 }
 
@@ -124,14 +124,14 @@ bool CopyFromGuest(uint64_t GuestAddress, T& Value) {
   if (!ValidateGuestBuffer(GuestAddress, sizeof(T))) {
     return false;
   }
-  return FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), sizeof(T)) == 0;
+  return Wasm64CopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), sizeof(T)) == 0;
 }
 
 bool CopyToGuest(uint64_t GuestAddress, const void* Source, size_t Size) {
   if (!ValidateGuestBuffer(GuestAddress, Size)) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Source, Size) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Source, Size) == 0;
 }
 
 bool IsValidTimeout(const X86Timespec64& Timeout) {
@@ -177,7 +177,7 @@ uint64_t RunSignalTimedWait(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestS
 
   siginfo_t HostInfo {};
   FlushDeferredHostSignalMask();
-  const long Result = FEXWasm::HostSyscall(SYS_rt_sigtimedwait, static_cast<long>(reinterpret_cast<uintptr_t>(&SignalSet)),
+  const long Result = Wafex::HostSyscall(SYS_rt_sigtimedwait, static_cast<long>(reinterpret_cast<uintptr_t>(&SignalSet)),
                                           static_cast<long>(GuestInfo == 0 ? 0 : reinterpret_cast<uintptr_t>(&HostInfo)),
                                           static_cast<long>(TimeoutPointer == nullptr ? 0 : reinterpret_cast<uintptr_t>(TimeoutPointer)),
                                           static_cast<long>(sizeof(SignalSet)));
@@ -201,17 +201,17 @@ uint64_t RunSignalTimedWait(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestS
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigTimedWait64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestSet,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSigTimedWait64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestSet,
                                                                       uint64_t GuestInfo, uint64_t GuestTimeout, uint64_t SigSetSize) {
   return RunSignalTimedWait(Frame, GuestSet, GuestInfo, GuestTimeout, SigSetSize, TimeoutLayout::Time64, SigInfoLayout::X86_64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigTimedWait32(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestSet,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSigTimedWait32(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestSet,
                                                                       uint64_t GuestInfo, uint64_t GuestTimeout, uint64_t SigSetSize) {
   return RunSignalTimedWait(Frame, GuestSet, GuestInfo, GuestTimeout, SigSetSize, TimeoutLayout::Time32, SigInfoLayout::X86_32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigTimedWaitTime64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestSet,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSigTimedWaitTime64(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestSet,
                                                                           uint64_t GuestInfo, uint64_t GuestTimeout, uint64_t SigSetSize) {
   return RunSignalTimedWait(Frame, GuestSet, GuestInfo, GuestTimeout, SigSetSize, TimeoutLayout::Time64, SigInfoLayout::X86_32);
 }

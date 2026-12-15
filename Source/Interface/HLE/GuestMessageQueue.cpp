@@ -76,7 +76,7 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t Size) noexcept {
@@ -87,7 +87,7 @@ bool CopyToGuest(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
 }
 
 enum class NameCopyResult {
@@ -163,7 +163,7 @@ std::byte* AllocateMessageBuffer(std::size_t Size, std::byte* StackBuffer, std::
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqOpen64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMqOpen64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName,
                                                                      std::int32_t Flags, std::uint32_t Mode, std::uint64_t GuestAttr) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -183,7 +183,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqOpen64(FEXCore::Co
   const char* HostName = HostNamePointer(NameResult, Name);
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_mq_open, HostAddress(HostName), Flags, Mode, HostAddress(HostAttr));
+  const long Result = Wafex::HostSyscall(SYS_mq_open, HostAddress(HostName), Flags, Mode, HostAddress(HostAttr));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -191,7 +191,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqOpen64(FEXCore::Co
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqOpen32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMqOpen32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName,
                                                                      std::int32_t Flags, std::uint32_t Mode, std::uint64_t GuestAttr) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -220,7 +220,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqOpen32(FEXCore::Co
   const char* HostName = HostNamePointer(NameResult, Name);
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_mq_open, HostAddress(HostName), Flags, Mode, HostAddress(HostAttrPointer));
+  const long Result = Wafex::HostSyscall(SYS_mq_open, HostAddress(HostName), Flags, Mode, HostAddress(HostAttrPointer));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -228,7 +228,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqOpen32(FEXCore::Co
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedsend64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMqTimedsend64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
                                                                           std::uint64_t GuestMessage, std::uint64_t MessageLength,
                                                                           std::uint32_t Priority, std::uint64_t GuestTimeout) {
   if (Frame == nullptr) {
@@ -258,7 +258,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedsend64(FEXCor
 
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_mq_timedsend, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageLength), Priority, HostAddress(HostTimeout));
+    Wafex::HostSyscall(SYS_mq_timedsend, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageLength), Priority, HostAddress(HostTimeout));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -266,7 +266,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedsend64(FEXCor
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedsend32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMqTimedsend32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
                                                                           std::uint64_t GuestMessage, std::uint32_t MessageLength,
                                                                           std::uint32_t Priority, std::uint64_t GuestTimeout) {
   if (Frame == nullptr) {
@@ -293,7 +293,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedsend32(FEXCor
 
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_mq_timedsend, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageLength), Priority, HostAddress(HostTimeout));
+    Wafex::HostSyscall(SYS_mq_timedsend, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageLength), Priority, HostAddress(HostTimeout));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -301,7 +301,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedsend32(FEXCor
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMqTimedreceive64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
                                                                              std::uint64_t GuestMessage, std::uint64_t MessageCapacity,
                                                                              std::uint64_t GuestPriority, std::uint64_t GuestTimeout) {
   if (Frame == nullptr) {
@@ -332,7 +332,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive64(FEX
   std::uint32_t* HostPriority = GuestPriority == 0 ? nullptr : &Priority;
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_mq_timedreceive, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageCapacity),
+  const long Result = Wafex::HostSyscall(SYS_mq_timedreceive, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageCapacity),
                                          HostAddress(HostPriority), HostAddress(HostTimeout));
   if (Result == -1) {
     const int Error = errno;
@@ -353,7 +353,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive64(FEX
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMqTimedreceive32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
                                                                              std::uint64_t GuestMessage, std::uint32_t MessageCapacity,
                                                                              std::uint64_t GuestPriority, std::uint64_t GuestTimeout) {
   if (Frame == nullptr) {
@@ -381,7 +381,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive32(FEX
   std::uint32_t* HostPriority = GuestPriority == 0 ? nullptr : &Priority;
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_mq_timedreceive, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageCapacity),
+  const long Result = Wafex::HostSyscall(SYS_mq_timedreceive, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageCapacity),
                                          HostAddress(HostPriority), HostAddress(HostTimeout));
   if (Result == -1) {
     const int Error = errno;
@@ -400,7 +400,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive32(FEX
   return static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqUnlink64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMqUnlink64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -411,7 +411,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqUnlink64(FEXCore::
   const char* HostName = HostNamePointer(NameResult, Name);
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_mq_unlink, HostAddress(HostName));
+  const long Result = Wafex::HostSyscall(SYS_mq_unlink, HostAddress(HostName));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

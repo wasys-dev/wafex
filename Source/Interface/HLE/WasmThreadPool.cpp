@@ -420,47 +420,47 @@ size_t WasmThreadPoolCore::GetIdleCount() const noexcept {
 } // namespace FEX::HLE
 
 #if defined(ARCHITECTURE_wasm64)
-extern "C" void FEXWasmResetMemoryThreadState() noexcept;
-extern "C" void FEXWasmResetSUDThreadState() noexcept;
-extern "C" void FEXWasmResetSignalDeliveryThreadState() noexcept;
-extern "C" void FEXWasmResetDispatcherThreadState() noexcept;
-extern "C" void FEXWasmDestroyWorkerCodeCache() noexcept;
-extern "C" void FEXWasmReleasePooledAltStack() noexcept;
+extern "C" void WafexResetMemoryThreadState() noexcept;
+extern "C" void WafexResetSUDThreadState() noexcept;
+extern "C" void WafexResetSignalDeliveryThreadState() noexcept;
+extern "C" void WafexResetDispatcherThreadState() noexcept;
+extern "C" void WafexDestroyWorkerCodeCache() noexcept;
+extern "C" void WafexReleasePooledAltStack() noexcept;
 
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
-void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept;
-void FEXWasmInvalidateHostSignalMaskCache() noexcept;
+void WafexFlushDeferredHostSignalMask();
+void WafexNoteAppliedHostSignalMask(uint64_t Mask) noexcept;
+void WafexInvalidateHostSignalMaskCache() noexcept;
 
 namespace {
 void* WasmPivotInvoke(void* Arg, WasmThreadPoolCore::ThreadFn Func, void* PivotStackBase, size_t PivotStackSize) {
   const uint64_t StackTop = reinterpret_cast<uint64_t>(PivotStackBase) + PivotStackSize;
-  return FEXWasmStackPivotAndCall(Arg, Func, StackTop);
+  return WafexStackPivotAndCall(Arg, Func, StackTop);
 }
 
 void WasmResetAllTls() {
-  FEXWasmResetMemoryThreadState();
-  FEXWasmResetSUDThreadState();
-  FEXWasmResetSignalDeliveryThreadState();
-  FEXWasmResetDispatcherThreadState();
+  WafexResetMemoryThreadState();
+  WafexResetSUDThreadState();
+  WafexResetSignalDeliveryThreadState();
+  WafexResetDispatcherThreadState();
 }
 
 void WasmFinalizeWorker() {
-  FEXWasmReleasePooledAltStack();
-  FEXWasmDestroyWorkerCodeCache();
+  WafexReleasePooledAltStack();
+  WafexDestroyWorkerCodeCache();
   FEXCore::Allocator::FinalizeThread();
 }
 
 void WasmFlushSigMask() {
-  FEXWasmFlushDeferredHostSignalMask();
+  WafexFlushDeferredHostSignalMask();
 }
 
 void WasmNoteSigMask(uint64_t Mask) {
-  FEXWasmNoteAppliedHostSignalMask(Mask);
+  WafexNoteAppliedHostSignalMask(Mask);
 }
 
 void WasmInvalidateSigMask() {
-  FEXWasmInvalidateHostSignalMaskCache();
+  WafexInvalidateHostSignalMaskCache();
 }
 
 WasmThreadPoolCore& GetGlobalThreadPool() {
@@ -522,14 +522,14 @@ public:
     const uint64_t SavedMask = GetCurrentHostSignalMask();
     if (Flags.Internal) {
       SetCurrentHostSignalMask(~uint64_t {0});
-      FEXWasmInvalidateHostSignalMaskCache();
+      WafexInvalidateHostSignalMaskCache();
     }
 
     const int CreateResult = PThreadCreateWithRetry(&Thread, &Attr, DirectEntry, this);
 
     if (Flags.Internal) {
       SetCurrentHostSignalMask(SavedMask);
-      FEXWasmNoteAppliedHostSignalMask(SavedMask);
+      WafexNoteAppliedHostSignalMask(SavedMask);
     }
     ::pthread_attr_destroy(&Attr);
 
@@ -599,7 +599,7 @@ private:
 };
 
 bool IsThreadPoolDisabledByEnv() noexcept {
-  const char* Val = std::getenv("FEX_WASM_DISABLE_THREAD_POOL");
+  const char* Val = std::getenv("WAFEX_DISABLE_THREAD_POOL");
   return Val != nullptr && Val[0] != '\0' && std::strcmp(Val, "0") != 0 &&
          std::strcmp(Val, "false") != 0 && std::strcmp(Val, "FALSE") != 0;
 }
@@ -627,7 +627,7 @@ void CleanupAfterFork_WasmPool() {
 } // namespace
 } // namespace FEX::HLE
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInstallThreadPool() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexInstallThreadPool() noexcept {
   if (FEX::HLE::IsThreadPoolDisabledByEnv()) {
     return;
   }
@@ -638,19 +638,19 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInstallThreadPool() noexcept {
   FEXCore::Threads::Thread::SetInternalPointers(Ptrs);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmShutdownThreadPool() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexShutdownThreadPool() noexcept {
   FEX::HLE::GetGlobalThreadPool().Drain(true, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmDrainThreadPoolForFork() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexDrainThreadPoolForFork() noexcept {
   FEX::HLE::GetGlobalThreadPool().Drain(false, true);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmIsIdlePooledHostTID(std::int32_t TID) noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY bool WafexIsIdlePooledHostTID(std::int32_t TID) noexcept {
   return FEX::HLE::GetGlobalThreadPool().IsIdleHostTID(TID);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmIsCurrentThreadPooledWorker() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY bool WafexIsCurrentThreadPooledWorker() noexcept {
   return FEX::HLE::WasmThreadPoolCore::IsCurrentThreadPooledWorker();
 }
 #endif

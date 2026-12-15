@@ -378,7 +378,7 @@ void TestES2GearsGLAndEGLAdditions() {
   assert(fex_eglGetConfigAttrib(dpy, cfg, EGL_RENDERABLE_TYPE, &rend_type) == EGL_TRUE &&
          (rend_type & EGL_OPENGL_ES2_BIT) != 0);
   assert(std::strcmp(fex_eglQueryString(dpy, EGL_VERSION), "1.5") == 0);
-  assert(std::strcmp(fex_eglQueryString(dpy, EGL_VENDOR), "FEX-Wasm") == 0);
+  assert(std::strcmp(fex_eglQueryString(dpy, EGL_VENDOR), "Wafex") == 0);
   assert(std::strstr(fex_eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS),
                      "EGL_KHR_platform_wayland") != nullptr);
   assert(std::strstr(fex_eglQueryString(dpy, EGL_CLIENT_APIS), "OpenGL_ES") != nullptr);

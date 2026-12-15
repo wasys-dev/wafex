@@ -17,7 +17,7 @@ struct clone3_args;
 // A disengaged result leaves an unsupported profile to the caller.
 FEX_DEFAULT_VISIBILITY std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Frame, const clone3_args& Clone);
 
-#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
 FEX_DEFAULT_VISIBILITY bool IsWasmBorrowedForkFrame(FEXCore::Core::CpuStateFrame* Frame) noexcept;
 FEX_DEFAULT_VISIBILITY bool TryStopWasmBorrowedForkOnFault(FEXCore::Core::CpuStateFrame* Frame, int Signal) noexcept;
 FEX_DEFAULT_VISIBILITY std::optional<std::uint64_t> TryQueueWasmBorrowedExec(FEXCore::Core::CpuStateFrame* Frame, int DirFD,

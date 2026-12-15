@@ -37,7 +37,7 @@ template<typename T>
 static T CopyGuestObject(uint64_t Address) {
   static_assert(std::is_trivially_copyable_v<T>);
   std::array<std::byte, sizeof(T)> Bytes {};
-  if (FEXWasmCopyFromUser(Bytes.data(), reinterpret_cast<const void*>(Address), Bytes.size()) != 0) {
+  if (Wasm64CopyFromUser(Bytes.data(), reinterpret_cast<const void*>(Address), Bytes.size()) != 0) {
     ERROR_AND_DIE_FMT("Guest signal context is outside readable Wasm linear memory");
   }
   return std::bit_cast<T>(Bytes);
@@ -239,7 +239,7 @@ void SignalDelegator::RestoreFrame_x64(FEXCore::Core::InternalThreadState* Threa
 #if defined(ARCHITECTURE_wasm64)
     FEXCore::x86_64::xstate xstate_storage {};
     const size_t xstate_size = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-    if (FEXWasmCopyFromUser(&xstate_storage, guest_uctx->uc_mcontext.fpregs, xstate_size) != 0) {
+    if (Wasm64CopyFromUser(&xstate_storage, guest_uctx->uc_mcontext.fpregs, xstate_size) != 0) {
       ERROR_AND_DIE_FMT("Guest x86-64 floating-point context is outside readable Wasm linear memory");
     }
     auto* xstate = &xstate_storage;
@@ -347,7 +347,7 @@ void SignalDelegator::RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thre
 #if defined(ARCHITECTURE_wasm64)
     FEXCore::x86::xstate xstate_storage {};
     const size_t xstate_size = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-    if (FEXWasmCopyFromUser(&xstate_storage, reinterpret_cast<const void*>(static_cast<uint64_t>(guest_uctx->sc.fpstate)), xstate_size) != 0) {
+    if (Wasm64CopyFromUser(&xstate_storage, reinterpret_cast<const void*>(static_cast<uint64_t>(guest_uctx->sc.fpstate)), xstate_size) != 0) {
       ERROR_AND_DIE_FMT("Guest i386 floating-point context is outside readable Wasm linear memory");
     }
     auto* xstate = &xstate_storage;
@@ -454,7 +454,7 @@ void SignalDelegator::RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Th
 #if defined(ARCHITECTURE_wasm64)
     FEXCore::x86::xstate xstate_storage {};
     const size_t xstate_size = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-    if (FEXWasmCopyFromUser(&xstate_storage, reinterpret_cast<const void*>(static_cast<uint64_t>(guest_uctx->uc.uc_mcontext.fpregs)), xstate_size) != 0) {
+    if (Wasm64CopyFromUser(&xstate_storage, reinterpret_cast<const void*>(static_cast<uint64_t>(guest_uctx->uc.uc_mcontext.fpregs)), xstate_size) != 0) {
       ERROR_AND_DIE_FMT("Guest i386 realtime floating-point context is outside readable Wasm linear memory");
     }
     auto* xstate = &xstate_storage;
@@ -715,7 +715,7 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
   };
   const void* FPStateImage = SupportsAVX ? static_cast<const void*>(&xstate_storage) : static_cast<const void*>(&xstate_storage.fpstate);
   const std::size_t FPStateSize = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-  const int FrameWriteError = FEXWasmCommitSignalFrame64(Frame, &Layout, guest_uctx, sizeof(*guest_uctx), guest_siginfo,
+  const int FrameWriteError = WafexCommitSignalFrame64(Frame, &Layout, guest_uctx, sizeof(*guest_uctx), guest_siginfo,
                                                          sizeof(*guest_siginfo), FPStateImage, FPStateSize);
   if (FrameWriteError != 0) {
     ERROR_AND_DIE_FMT("Failed to write guest x86-64 signal frame: errno={}", FrameWriteError);
@@ -936,7 +936,7 @@ uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Th
   };
   const void* FPStateImage = SupportsAVX ? static_cast<const void*>(&xstate_storage) : static_cast<const void*>(&xstate_storage.fpstate);
   const std::size_t FPStateSize = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-  const int FrameWriteError = FEXWasmCommitSignalFrame32(Frame, &Layout, guest_uctx, sizeof(*guest_uctx), FPStateImage, FPStateSize);
+  const int FrameWriteError = WafexCommitSignalFrame32(Frame, &Layout, guest_uctx, sizeof(*guest_uctx), FPStateImage, FPStateSize);
   if (FrameWriteError != 0) {
     ERROR_AND_DIE_FMT("Failed to write guest x86-32 signal frame: errno={}", FrameWriteError);
   }
@@ -1239,7 +1239,7 @@ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* 
   };
   const void* FPStateImage = SupportsAVX ? static_cast<const void*>(&xstate_storage) : static_cast<const void*>(&xstate_storage.fpstate);
   const std::size_t FPStateSize = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-  const int FrameWriteError = FEXWasmCommitSignalFrame32(Frame, &FrameLayout, guest_uctx, sizeof(*guest_uctx), FPStateImage, FPStateSize);
+  const int FrameWriteError = WafexCommitSignalFrame32(Frame, &FrameLayout, guest_uctx, sizeof(*guest_uctx), FPStateImage, FPStateSize);
   if (FrameWriteError != 0) {
     ERROR_AND_DIE_FMT("Failed to write guest x86-32 realtime signal frame: errno={}", FrameWriteError);
   }

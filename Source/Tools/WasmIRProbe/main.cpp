@@ -202,9 +202,9 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
       {ValType::I64},
     };
     const uint32_t ValidateCodeBytesTypeIndex = Builder.GetOrAddType(ValidateCodeBytesType);
-    const auto ValidateCodeBytesImport = Builder.TryImportFunction("env", "FEXWasmValidateCodeBytes", ValidateCodeBytesTypeIndex);
+    const auto ValidateCodeBytesImport = Builder.TryImportFunction("env", "WafexValidateCodeBytes", ValidateCodeBytesTypeIndex);
     if (!ValidateCodeBytesImport) {
-      std::fprintf(stderr, "failed to import FEXWasmValidateCodeBytes\n");
+      std::fprintf(stderr, "failed to import WafexValidateCodeBytes\n");
       return std::nullopt;
     }
     Imports.ValidateCodeBytes = *ValidateCodeBytesImport;
@@ -231,9 +231,9 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
   if (NeedsInvalidateCode) {
     const FunctionType InvalidateCodeType {{ValType::I64, ValType::I64}, {}};
     const uint32_t InvalidateCodeTypeIndex = Builder.GetOrAddType(InvalidateCodeType);
-    const auto InvalidateCodeImport = Builder.TryImportFunction("env", "FEXWasmInvalidateCode", InvalidateCodeTypeIndex);
+    const auto InvalidateCodeImport = Builder.TryImportFunction("env", "WafexInvalidateCode", InvalidateCodeTypeIndex);
     if (!InvalidateCodeImport) {
-      std::fprintf(stderr, "failed to import FEXWasmInvalidateCode\n");
+      std::fprintf(stderr, "failed to import WafexInvalidateCode\n");
       return std::nullopt;
     }
     Imports.InvalidateCode = *InvalidateCodeImport;
@@ -244,9 +244,9 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
       {ValType::I64},
     };
     const uint32_t XGetBVTypeIndex = Builder.GetOrAddType(XGetBVType);
-    const auto XGetBVImport = Builder.TryImportFunction("env", "FEXWasmXGetBV", XGetBVTypeIndex);
+    const auto XGetBVImport = Builder.TryImportFunction("env", "WafexXGetBV", XGetBVTypeIndex);
     if (!XGetBVImport) {
-      std::fprintf(stderr, "failed to import scalar FEXWasmXGetBV\n");
+      std::fprintf(stderr, "failed to import scalar WafexXGetBV\n");
       return std::nullopt;
     }
     Imports.XGetBV = *XGetBVImport;
@@ -255,9 +255,9 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
   if (NeedsCycleCounter) {
     const FunctionType CycleCounterType {{ValType::I64}, {ValType::I64}};
     const uint32_t CycleCounterTypeIndex = Builder.GetOrAddType(CycleCounterType);
-    const auto CycleCounterImport = Builder.TryImportFunction("env", "FEXWasmCycleCounter", CycleCounterTypeIndex);
+    const auto CycleCounterImport = Builder.TryImportFunction("env", "WafexCycleCounter", CycleCounterTypeIndex);
     if (!CycleCounterImport) {
-      std::fprintf(stderr, "failed to import scalar FEXWasmCycleCounter\n");
+      std::fprintf(stderr, "failed to import scalar WafexCycleCounter\n");
       return std::nullopt;
     }
     Imports.CycleCounter = *CycleCounterImport;
@@ -266,9 +266,9 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
   if (NeedsProcessorID) {
     const FunctionType ProcessorIDType {{ValType::I64}, {ValType::I64}};
     const uint32_t ProcessorIDTypeIndex = Builder.GetOrAddType(ProcessorIDType);
-    const auto ProcessorIDImport = Builder.TryImportFunction("env", "FEXWasmProcessorID", ProcessorIDTypeIndex);
+    const auto ProcessorIDImport = Builder.TryImportFunction("env", "WafexProcessorID", ProcessorIDTypeIndex);
     if (!ProcessorIDImport) {
-      std::fprintf(stderr, "failed to import scalar FEXWasmProcessorID\n");
+      std::fprintf(stderr, "failed to import scalar WafexProcessorID\n");
       return std::nullopt;
     }
     Imports.ProcessorID = *ProcessorIDImport;
@@ -277,10 +277,10 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
   if (NeedsRandom) {
     const FunctionType RandomScalarType {{ValType::I64, ValType::I64}, {ValType::I64}};
     const uint32_t RandomScalarTypeIndex = Builder.GetOrAddType(RandomScalarType);
-    const auto ValueImport = Builder.TryImportFunction("env", "FEXWasmRandomValue", RandomScalarTypeIndex);
-    const auto ValidImport = Builder.TryImportFunction("env", "FEXWasmRandomValid", RandomScalarTypeIndex);
+    const auto ValueImport = Builder.TryImportFunction("env", "WafexRandomValue", RandomScalarTypeIndex);
+    const auto ValidImport = Builder.TryImportFunction("env", "WafexRandomValid", RandomScalarTypeIndex);
     if (!ValueImport || !ValidImport) {
-      std::fprintf(stderr, "failed to import scalar FEXWasmRandom value/valid getters\n");
+      std::fprintf(stderr, "failed to import scalar WafexRandom value/valid getters\n");
       return std::nullopt;
     }
     RandomValueImport = *ValueImport;
@@ -294,10 +294,10 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
     };
     const uint32_t ScalarCPUIDTypeIndex = Builder.GetOrAddType(ScalarCPUIDType);
     const char* const LaneImports[] {
-      "FEXWasmCPUID_EAX",
-      "FEXWasmCPUID_EBX",
-      "FEXWasmCPUID_ECX",
-      "FEXWasmCPUID_EDX",
+      "WafexCPUID_EAX",
+      "WafexCPUID_EBX",
+      "WafexCPUID_ECX",
+      "WafexCPUID_EDX",
     };
     std::array<uint32_t, 4> LaneImportIndices {};
     for (uint32_t Lane = 0; Lane < LaneImportIndices.size(); ++Lane) {
@@ -1155,9 +1155,9 @@ int RunRandomQuery(int argc, char** argv) {
   // The real helper currently needs only its Frame argument as an ABI slot;
   // its implementation obtains entropy directly from the Linux kernel RNG.
   FEXCore::Core::CpuStateFrame Frame {};
-  const FEXWasmRandomVector Result = FEXWasmRandom(&Frame, Reseed);
+  const WafexRandomVector Result = WafexRandom(&Frame, Reseed);
   if (Result[1] > 1 || (Result[1] == 0 && Result[0] != 0)) {
-    std::fprintf(stderr, "FEXWasmRandom returned an invalid value/valid pair\n");
+    std::fprintf(stderr, "WafexRandom returned an invalid value/valid pair\n");
     return 1;
   }
   std::printf("{\"value\":\"0x%016" PRIx64 "\",\"valid\":%" PRIu64 "}\n", Result[0], Result[1]);
@@ -1222,8 +1222,8 @@ int RunSystemQuery(int argc, char** argv, SystemQueryKind Query, bool EnableSoft
     FEXCore::Core::CpuStateFrame Frame {};
     Frame.Thread = &Thread;
     const uint64_t Value = Query == SystemQueryKind::CycleCounter
-      ? FEXWasmCycleCounter(&Frame)
-      : FEXWasmProcessorID(&Frame);
+      ? WafexCycleCounter(&Frame)
+      : WafexProcessorID(&Frame);
     std::printf("{\"value\":\"0x%016" PRIx64 "\"}\n", Value);
   }
   Context.reset();
@@ -1302,15 +1302,15 @@ int main(int argc, char** argv) {
   const bool AnyBranchCase = BranchCase || FoldBranchCase;
   const bool AnyVectorMemoryElement256Case = VectorMemoryElement256Case || VectorMemoryElement256FaultCase;
   const int PrefixIndex = MemoryCase || AnyBranchCase || ContextPair256Case || AnyVectorMemoryElement256Case || VectorMove256Case ? 2 : 1;
-  const std::string DefaultPrefix = MemoryCase ? "/tmp/fex-wasm-ir-probe-memory"
-    : BranchCase ? "/tmp/fex-wasm-ir-probe-branch"
-    : FoldBranchCase ? "/tmp/fex-wasm-ir-probe-fold-branch"
-    : ContextPair256Case ? "/tmp/fex-wasm-ir-probe-context-pair-256"
-    : VectorMemoryElement256Case ? "/tmp/fex-wasm-ir-probe-vector-memory-element-256"
-    : VectorMemoryElement256FaultCase ? "/tmp/fex-wasm-ir-probe-vector-memory-element-256-fault"
-    : VectorMove256Case ? "/tmp/fex-wasm-ir-probe-vector-move-256"
-    : ELFCase ? "/tmp/fex-wasm-ir-probe-elf"
-                 : "/tmp/fex-wasm-ir-probe";
+  const std::string DefaultPrefix = MemoryCase ? "/tmp/wafex-ir-probe-memory"
+    : BranchCase ? "/tmp/wafex-ir-probe-branch"
+    : FoldBranchCase ? "/tmp/wafex-ir-probe-fold-branch"
+    : ContextPair256Case ? "/tmp/wafex-ir-probe-context-pair-256"
+    : VectorMemoryElement256Case ? "/tmp/wafex-ir-probe-vector-memory-element-256"
+    : VectorMemoryElement256FaultCase ? "/tmp/wafex-ir-probe-vector-memory-element-256-fault"
+    : VectorMove256Case ? "/tmp/wafex-ir-probe-vector-move-256"
+    : ELFCase ? "/tmp/wafex-ir-probe-elf"
+                 : "/tmp/wafex-ir-probe";
   std::string Prefix = DefaultPrefix;
   std::string ELFPath;
   std::optional<uint64_t> RequestedEntry;

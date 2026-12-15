@@ -19,7 +19,7 @@
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 #endif
 
@@ -29,7 +29,7 @@ using FEX::HLE::Wasm::GuestTimeval64;
 
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
 }
 
@@ -55,7 +55,7 @@ bool CopyFieldToGuest(uint64_t GuestInfo, size_t Offset, const T& Value) noexcep
   if (Offset > UINT64_MAX - GuestInfo) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestInfo + Offset)), &Value, sizeof(Value)) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestInfo + Offset)), &Value, sizeof(Value)) == 0;
 }
 
 bool IsGuestRangeNumericallyValid(uint64_t Address, size_t Size, bool IsCompat32) noexcept {
@@ -97,7 +97,7 @@ uint64_t RunGuestWaitID(int32_t Which, int32_t PID, uint64_t GuestInfo, int32_t 
     FlushDeferredHostSignalMask();
   }
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_waitid, static_cast<long>(Which), static_cast<long>(PID),
+  const long Result = Wafex::HostSyscall(SYS_waitid, static_cast<long>(Which), static_cast<long>(PID),
                                           static_cast<long>(reinterpret_cast<uintptr_t>(&Info)), static_cast<long>(Options),
                                           static_cast<long>(GuestRusage == 0 ? 0 : reinterpret_cast<uintptr_t>(&Usage)));
   const int SyscallError = Result == -1 ? (errno != 0 ? errno : EIO) : 0;
@@ -112,13 +112,13 @@ uint64_t RunGuestWaitID(int32_t Which, int32_t PID, uint64_t GuestInfo, int32_t 
         return ErrorResult(EFAULT);
       }
       const FEX::HLE::Wasm::GuestRusage32 CompatUsage = FEX::HLE::Wasm::ToGuestRusage32(Usage);
-      if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestRusage)), &CompatUsage,
+      if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestRusage)), &CompatUsage,
                             sizeof(CompatUsage)) != 0) {
         return ErrorResult(EFAULT);
       }
     } else {
       if (!IsGuestRangeNumericallyValid(GuestRusage, sizeof(Usage), false) ||
-          FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestRusage)), &Usage, sizeof(Usage)) != 0) {
+          Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestRusage)), &Usage, sizeof(Usage)) != 0) {
         return ErrorResult(EFAULT);
       }
     }
@@ -160,7 +160,7 @@ static_assert(sizeof(struct rusage) >= sizeof(GuestRusage64) && offsetof(struct 
               offsetof(struct rusage, ru_nsignals) == 120 && offsetof(struct rusage, ru_nvcsw) == 128 &&
               offsetof(struct rusage, ru_nivcsw) == 136);
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWaitID64(FEXCore::Core::CpuStateFrame* Frame, int32_t Which,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestWaitID64(FEXCore::Core::CpuStateFrame* Frame, int32_t Which,
                                                                   int32_t PID, uint64_t GuestInfo, int32_t Options,
                                                                   uint64_t GuestRusage) {
   if (Frame == nullptr) {
@@ -170,7 +170,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWaitID64(FEXCore::Core::C
   return RunGuestWaitID(Which, PID, GuestInfo, Options, GuestRusage, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWaitID32(FEXCore::Core::CpuStateFrame* Frame, int32_t Which,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestWaitID32(FEXCore::Core::CpuStateFrame* Frame, int32_t Which,
                                                                   int32_t PID, uint64_t GuestInfo, int32_t Options,
                                                                   uint64_t GuestRusage) {
   if (Frame == nullptr) {

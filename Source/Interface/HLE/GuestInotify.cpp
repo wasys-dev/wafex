@@ -55,7 +55,7 @@ std::uint64_t InotifyAddWatch(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   if (GuestPath == 0) {
     PathForSyscall = nullptr;
   } else {
-    const int PathError = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, GuestPathBuffer, sizeof(GuestPathBuffer));
+    const int PathError = FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, GuestPathBuffer, sizeof(GuestPathBuffer));
     if (PathError == 0) {
       PathForSyscall = GuestPathBuffer;
       HaveCopiedPath = true;
@@ -77,7 +77,7 @@ std::uint64_t InotifyAddWatch(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
     }
 
     errno = 0;
-    const long Result = FEXWasm::HostSyscall(SYS_inotify_add_watch, static_cast<long>(FD), SyscallWord(PathForSyscall),
+    const long Result = Wafex::HostSyscall(SYS_inotify_add_watch, static_cast<long>(FD), SyscallWord(PathForSyscall),
                                             static_cast<long>(Mask));
     return SyscallResult(Result);
   } catch (const std::bad_alloc&) {
@@ -87,7 +87,7 @@ std::uint64_t InotifyAddWatch(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestInotifyAddWatch64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestPath,
+WafexGuestInotifyAddWatch64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestPath,
                               std::uint32_t Mask) {
   return InotifyAddWatch(Frame, FD, GuestPath, Mask);
 }

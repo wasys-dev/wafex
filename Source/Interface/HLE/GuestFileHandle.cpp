@@ -81,7 +81,7 @@ int CopyFromGuest(std::uint64_t GuestAddress, void* HostBuffer, std::size_t Size
   if (Size != 0 && GuestAddress > std::numeric_limits<std::uint64_t>::max() - (Size - 1)) {
     return EFAULT;
   }
-  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size);
+  return Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size);
 }
 
 int CopyToGuest(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t Size, std::uint32_t GuestWordBits = GuestWordBits64) noexcept {
@@ -91,7 +91,7 @@ int CopyToGuest(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t 
   if (Size != 0 && GuestAddress > std::numeric_limits<std::uint64_t>::max() - (Size - 1)) {
     return EFAULT;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostBuffer, Size);
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostBuffer, Size);
 }
 
 enum class PathCopyState {
@@ -124,7 +124,7 @@ PathCopyState CopyPath(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestP
       Error = ENAMETOOLONG;
     }
   } else {
-    Error = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+    Error = FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   }
   if (Error == 0) {
     return PathCopyState::Ready;
@@ -189,7 +189,7 @@ std::uint64_t NameToHandleAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   }
 
   errno = 0;
-  const long RawResult = FEXWasm::HostSyscall(
+  const long RawResult = Wafex::HostSyscall(
     static_cast<long>(SYS_name_to_handle_at), static_cast<long>(DirFD), HostAddress(MappedPathPointer), HostAddress(HostHandlePointer),
     HostAddress(WantsUniqueMountID ? static_cast<void*>(&UniqueMountID) : static_cast<void*>(&MountID)), static_cast<long>(Flags));
   const int RawError = RawResult == -1 ? (errno != 0 ? errno : EIO) : 0;
@@ -255,7 +255,7 @@ std::uint64_t OpenByHandleAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t M
   }
 
   errno = 0;
-  const long RawResult = FEXWasm::HostSyscall(static_cast<long>(SYS_open_by_handle_at), static_cast<long>(MountDirFD),
+  const long RawResult = Wafex::HostSyscall(static_cast<long>(SYS_open_by_handle_at), static_cast<long>(MountDirFD),
                                              HostAddress(HostHandlePointer), static_cast<long>(Flags));
   if (RawResult == -1) {
     const int Error = errno;
@@ -264,24 +264,24 @@ std::uint64_t OpenByHandleAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t M
   return static_cast<std::uint64_t>(RawResult);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestNameToHandleAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestNameToHandleAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD,
                                                                            std::uint64_t GuestPath, std::uint64_t GuestHandle,
                                                                            std::uint64_t GuestMountID, std::int32_t Flags) {
   return NameToHandleAt(Frame, DirFD, GuestPath, GuestHandle, GuestMountID, Flags, GuestWordBits64);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestOpenByHandleAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MountDirFD, std::uint64_t GuestHandle, std::int32_t Flags) {
+WafexGuestOpenByHandleAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MountDirFD, std::uint64_t GuestHandle, std::int32_t Flags) {
   return OpenByHandleAt(Frame, MountDirFD, GuestHandle, Flags, GuestWordBits64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestNameToHandleAt32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestNameToHandleAt32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD,
                                                                              std::uint32_t GuestPath, std::uint32_t GuestHandle,
                                                                              std::uint32_t GuestMountID, std::int32_t Flags) {
   return NameToHandleAt(Frame, DirFD, GuestPath, GuestHandle, GuestMountID, Flags, GuestWordBits32);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestOpenByHandleAt32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MountDirFD, std::uint32_t GuestHandle, std::int32_t Flags) {
+WafexGuestOpenByHandleAt32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MountDirFD, std::uint32_t GuestHandle, std::int32_t Flags) {
   return OpenByHandleAt(Frame, MountDirFD, GuestHandle, Flags, GuestWordBits32);
 }

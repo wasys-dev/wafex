@@ -148,7 +148,7 @@ void StackTracker::DeallocateStackObjectAndExit(void* Ptr, int Status) {
   // This assembly routine publishes Ready before making a raw syscall. It does
   // not touch the linear C stack after publication because another thread may
   // immediately reuse it.
-  FEXWasmPublishStackAndExit(ReadyToBeReaped, SYS_exit, Status);
+  WafexPublishStackAndExit(ReadyToBeReaped, SYS_exit, Status);
   FEX_UNREACHABLE;
 #else
   if (Ptr) {
@@ -176,7 +176,7 @@ void StackTracker::DeallocateStackObjectAndExit(void* Ptr, int Status) {
 #if defined(ARCHITECTURE_wasm64)
 static void StackPivotAndCall(void* Arg, FEXCore::Threads::ThreadFunc Func, uint64_t StackPivot) {
   // The SDK helper restores the previous linear C stack after Func returns.
-  (void)FEXWasmStackPivotAndCall(Arg, Func, StackPivot);
+  (void)WafexStackPivotAndCall(Arg, Func, StackPivot);
 }
 #elif defined(ARCHITECTURE_arm64)
 __attribute__((naked)) static void StackPivotAndCall(void* Arg, FEXCore::Threads::ThreadFunc Func, uint64_t StackPivot) {

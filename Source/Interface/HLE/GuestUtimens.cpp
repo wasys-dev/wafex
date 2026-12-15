@@ -58,7 +58,7 @@ std::uint64_t RunUtimensat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   if (GuestTimes != 0) {
     GuestTimespec32 GuestTimesValue[2] {};
     if (GuestTimes > UINTPTR_MAX || sizeof(GuestTimesValue) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestTimes) ||
-        FEXWasmCopyFromUser(GuestTimesValue, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimes)), sizeof(GuestTimesValue)) != 0) {
+        Wasm64CopyFromUser(GuestTimesValue, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimes)), sizeof(GuestTimesValue)) != 0) {
       return ErrorResult(EFAULT);
     }
 
@@ -83,7 +83,7 @@ std::uint64_t RunUtimensat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   char HostPath[PATH_MAX];
   const char* HostPathPointer = nullptr;
   if (GuestPath != 0) {
-    const int PathError = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+    const int PathError = FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return ErrorResult(PathError);
     }
@@ -91,7 +91,7 @@ std::uint64_t RunUtimensat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   }
 
   errno = 0;
-  if (FEXWasm::HostSyscall(SYS_utimensat, static_cast<long>(DirFD), static_cast<long>(reinterpret_cast<std::uintptr_t>(HostPathPointer)),
+  if (Wafex::HostSyscall(SYS_utimensat, static_cast<long>(DirFD), static_cast<long>(reinterpret_cast<std::uintptr_t>(HostPathPointer)),
                            static_cast<long>(reinterpret_cast<std::uintptr_t>(HostTimesPointer)), static_cast<long>(Flags)) != 0) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -102,7 +102,7 @@ std::uint64_t RunUtimensat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
 bool CopyTimesFromGuest(std::uint64_t Address, struct timespec (&HostTimes)[2]) noexcept {
   GuestTimespec64 GuestTimes[2] {};
   if (Address == 0 || Address > UINTPTR_MAX || sizeof(GuestTimes) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(Address) ||
-      FEXWasmCopyFromUser(GuestTimes, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)),
+      Wasm64CopyFromUser(GuestTimes, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)),
                           sizeof(GuestTimes)) != 0) {
     return false;
   }
@@ -115,7 +115,7 @@ bool CopyTimesFromGuest(std::uint64_t Address, struct timespec (&HostTimes)[2]) 
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestUtimensat(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestUtimensat(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestTimes,
   std::int32_t Flags) {
   if (Frame == nullptr) {
@@ -140,7 +140,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestUtimensat(
   char HostPath[PATH_MAX];
   const char* HostPathPointer = nullptr;
   if (GuestPath != 0) {
-    const int PathError = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+    const int PathError = FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
     if (PathError != 0) {
       return ErrorResult(PathError);
     }
@@ -156,7 +156,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestUtimensat(
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestUtimensat32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestUtimensat32(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestTimes,
   std::int32_t Flags) {
   return RunUtimensat32(Frame, DirFD, GuestPath, GuestTimes, Flags);

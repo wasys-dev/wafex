@@ -17,4 +17,4 @@ enum class WasmSSEHalfDirection : uint32_t {
 // The returned low qword contains result bits and the high qword contains only
 // newly raised MXCSR flags. The helper also ORs those flags into Frame->State.mxcsr.
 extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmSSEResult
-FEXWasmSSEHalfConvert(FEXCore::Core::CpuStateFrame* Frame, uint32_t Direction, uint32_t RoundingMode, uint64_t InputBits);
+WafexSSEHalfConvert(FEXCore::Core::CpuStateFrame* Frame, uint32_t Direction, uint32_t RoundingMode, uint64_t InputBits);

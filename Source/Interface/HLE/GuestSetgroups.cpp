@@ -72,7 +72,7 @@ int ProbeSetgroupsPermission() noexcept {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Count, std::uint64_t GuestGroups) {
+WafexGuestSetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Count, std::uint64_t GuestGroups) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -115,7 +115,7 @@ FEXWasmGuestSetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Count
 
   const std::size_t Bytes = static_cast<std::size_t>(KernelCount) * sizeof(gid_t);
   if (!ValidateGuestBuffer(GuestGroups, Bytes) ||
-      FEXWasmCopyFromUser(GroupsPtr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
+      Wasm64CopyFromUser(GroupsPtr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
     // Keep the kernel's permission-before-user-pointer precedence if setgroups
     // became unavailable between the initial probe and this copy.
     Error = ProbeSetgroupsPermission();
@@ -132,7 +132,7 @@ FEXWasmGuestSetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Count
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count, std::uint32_t GuestGroups) {
+WafexGuestSetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count, std::uint32_t GuestGroups) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -178,7 +178,7 @@ FEXWasmGuestSetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
 
   const std::size_t Bytes = static_cast<std::size_t>(KernelCount) * sizeof(std::uint16_t);
   if (GuestGroups == 0 || Bytes > std::numeric_limits<std::uint32_t>::max() - GuestGroups ||
-      FEXWasmCopyFromUser(LegacyPtr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
+      Wasm64CopyFromUser(LegacyPtr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
     Error = ProbeSetgroupsPermission();
     return ErrorResult(Error == 0 ? EFAULT : Error);
   }

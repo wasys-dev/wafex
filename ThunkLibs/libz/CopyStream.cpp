@@ -15,15 +15,15 @@ $end_info$
 #include <limits>
 #include <zlib.h>
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 namespace {
 
-#if defined(FEXWASM_LIBZ_LOCAL_STREAM_ENGINE)
-#define FEXWASM_LIBZ_COPY_INTERNAL static
+#if defined(WAFEX_LIBZ_LOCAL_STREAM_ENGINE)
+#define WAFEX_LIBZ_COPY_INTERNAL static
 #elif defined(__GNUC__) || defined(__clang__)
-#define FEXWASM_LIBZ_COPY_INTERNAL __attribute__((visibility("hidden")))
+#define WAFEX_LIBZ_COPY_INTERNAL __attribute__((visibility("hidden")))
 #else
-#define FEXWASM_LIBZ_COPY_INTERNAL
+#define WAFEX_LIBZ_COPY_INTERNAL
 #endif
 
 constexpr uint64_t StreamError() noexcept {
@@ -40,7 +40,7 @@ bool GuestRangeOverlap(uint64_t Left, uint64_t Right) noexcept {
 }
 
 bool ReadGuestStream(uint64_t Address, GuestZStream64* Stream) noexcept {
-  return FEXWasmReadThunkArguments(Stream, Address, sizeof(*Stream));
+  return Wasm64ReadThunkArguments(Stream, Address, sizeof(*Stream));
 }
 
 template<StreamFamily Family>
@@ -162,7 +162,7 @@ uint64_t CopyStream(uint64_t GuestDestination, uint64_t GuestSource) noexcept {
 
   GuestZStream64 DestinationGuest = SourceGuest;
   DestinationGuest.State = Destination->Token;
-  if (!FEXWasmWriteThunkResult(GuestDestination, &DestinationGuest,
+  if (!Wasm64WriteThunkResult(GuestDestination, &DestinationGuest,
                                sizeof(DestinationGuest))) {
     // The deep copy is live, but the guest cannot reach it reliably. Removing
     // the initializing registry entry drops it and calls the matching zlib
@@ -179,15 +179,15 @@ uint64_t CopyStream(uint64_t GuestDestination, uint64_t GuestSource) noexcept {
 
 } // namespace
 
-FEXWASM_LIBZ_COPY_INTERNAL uint64_t InflateStreamCopyResult(
+WAFEX_LIBZ_COPY_INTERNAL uint64_t InflateStreamCopyResult(
   uint64_t GuestDestination, uint64_t GuestSource) noexcept {
   return CopyStream<StreamFamily::Inflate>(GuestDestination, GuestSource);
 }
 
-FEXWASM_LIBZ_COPY_INTERNAL uint64_t DeflateStreamCopyResult(
+WAFEX_LIBZ_COPY_INTERNAL uint64_t DeflateStreamCopyResult(
   uint64_t GuestDestination, uint64_t GuestSource) noexcept {
   return CopyStream<StreamFamily::Deflate>(GuestDestination, GuestSource);
 }
 
-#undef FEXWASM_LIBZ_COPY_INTERNAL
-} // namespace FEXWasm::LibZInternal
+#undef WAFEX_LIBZ_COPY_INTERNAL
+} // namespace Wafex::LibZInternal

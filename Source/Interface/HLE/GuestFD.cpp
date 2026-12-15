@@ -39,7 +39,7 @@ bool ValidateGuestRange(Core::CpuStateFrame* Frame, std::uint64_t Address, std::
   if (Address > UINTPTR_MAX || Size > UINTPTR_MAX - Address) {
     return false;
   }
-  return FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
+  return WafexValidateGuestRange(Frame, Address, Size, Protection) == 0;
 }
 
 template<typename CreatePipe>
@@ -59,7 +59,7 @@ std::uint64_t GuestPipe(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, Crea
     return ErrorResult(Error);
   }
 
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestFds)), HostFds, sizeof(HostFds)) != 0) {
+  if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestFds)), HostFds, sizeof(HostFds)) != 0) {
     // A successful pipe syscall transfers ownership of both descriptors to
     // the guest. If publishing their numbers fails, revoke that ownership.
     (void)::close(HostFds[0]);
@@ -71,7 +71,7 @@ std::uint64_t GuestPipe(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, Crea
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32_t Nfds, std::int32_t Timeout) {
+WafexGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32_t Nfds, std::int32_t Timeout) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -113,7 +113,7 @@ FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32
   if (!Descriptors) {
     return ErrorResult(ENOMEM);
   }
-  if (FEXWasmCopyFromUser(Descriptors, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestFds)), DescriptorBytes) != 0) {
+  if (Wasm64CopyFromUser(Descriptors, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestFds)), DescriptorBytes) != 0) {
     return ErrorResult(EFAULT);
   }
 
@@ -128,7 +128,7 @@ FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32
       const std::size_t Offset = static_cast<std::size_t>(Index) * sizeof(struct pollfd) + offsetof(struct pollfd, revents);
       const std::uint64_t GuestRevents = GuestFds + Offset;
       const auto* Revents = reinterpret_cast<const std::byte*>(Descriptors + Index) + offsetof(struct pollfd, revents);
-      if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRevents)), Revents, sizeof(Descriptors->revents)) != 0) {
+      if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRevents)), Revents, sizeof(Descriptors->revents)) != 0) {
         return ErrorResult(EFAULT);
       }
     }
@@ -137,10 +137,10 @@ FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32
   return Result == -1 ? ErrorResult(PollError) : static_cast<std::uint64_t>(Result);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPipe(Core::CpuStateFrame* Frame, std::uint64_t GuestFds) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestPipe(Core::CpuStateFrame* Frame, std::uint64_t GuestFds) {
   return GuestPipe(Frame, GuestFds, [](int FDs[2]) { return ::pipe(FDs); });
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPipe2(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::int32_t Flags) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestPipe2(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::int32_t Flags) {
   return GuestPipe(Frame, GuestFds, [Flags](int FDs[2]) { return ::pipe2(FDs, Flags); });
 }

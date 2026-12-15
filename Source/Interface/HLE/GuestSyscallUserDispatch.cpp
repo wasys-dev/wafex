@@ -79,11 +79,11 @@ void SetStateForFrame(const FEXCore::Core::CpuStateFrame* Frame, const SyscallUs
 
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmHasSyscallUserDispatchEnabled() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY int WafexHasSyscallUserDispatchEnabled() noexcept {
   return g_sud_enabled_frames.load(std::memory_order_acquire) != 0 ? 1 : 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmSetSyscallUserDispatch64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexSetSyscallUserDispatch64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Mode, std::uint64_t Offset,
   std::uint64_t Length, std::uint64_t SelectorGuestAddr) {
   if (Mode == kPrSysDispatchOff) {
@@ -107,7 +107,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmSetSyscallUserDispatch64(
       return static_cast<std::uint64_t>(-EINVAL);
     }
     std::uint8_t SelectorProbe = 0;
-    if (FEXWasmCopyFromUser(
+    if (Wasm64CopyFromUser(
           &SelectorProbe,
           reinterpret_cast<const void*>(static_cast<std::uintptr_t>(SelectorGuestAddr)),
           sizeof(SelectorProbe)) != 0) {
@@ -119,7 +119,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmSetSyscallUserDispatch64(
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmTrySyscallUserDispatch(
+extern "C" FEX_DEFAULT_VISIBILITY int WafexTrySyscallUserDispatch(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t JITPC) {
   const SyscallUserDispatchState State = GetStateForFrame(Frame);
   if (!State.Enabled) {
@@ -135,7 +135,7 @@ extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmTrySyscallUserDispatch(
   }
 
   std::uint8_t Selector = 0;
-  if (FEXWasmCopyFromUser(
+  if (Wasm64CopyFromUser(
         &Selector,
         reinterpret_cast<const void*>(static_cast<std::uintptr_t>(State.SelectorGuestAddr)),
         sizeof(Selector)) != 0) {
@@ -145,16 +145,16 @@ extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmTrySyscallUserDispatch(
   return (Selector == kSyscallDispatchFilterAllow) ? 0 : 1;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmClearSyscallUserDispatchForThread(
+extern "C" FEX_DEFAULT_VISIBILITY void WafexClearSyscallUserDispatchForThread(
   FEXCore::Core::CpuStateFrame* Frame) {
   SetStateForFrame(Frame, SyscallUserDispatchState {});
 }
 
-FEX_DEFAULT_VISIBILITY const std::atomic<std::uint32_t>* FEXWasmGetSyscallUserDispatchFlagPtr() noexcept {
+FEX_DEFAULT_VISIBILITY const std::atomic<std::uint32_t>* WafexGetSyscallUserDispatchFlagPtr() noexcept {
   return &g_sud_enabled_frames;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmResetSUDThreadState() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexResetSUDThreadState() noexcept {
   g_sud_tls_fallback = {};
   g_sud_tls_cache = {};
 }

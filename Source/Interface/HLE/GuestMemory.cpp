@@ -39,11 +39,11 @@ namespace {
       const uint64_t TotalLen = (PageEnd >= PageStart && PageEnd - PageStart <= std::numeric_limits<uint64_t>::max() - WasmMemoryPageSize)
                                   ? (PageEnd - PageStart + WasmMemoryPageSize)
                                   : WasmMemoryPageSize;
-      FEXWasmInvalidateCodeRange(Frame, PageStart, TotalLen);
+      WafexInvalidateCodeRange(Frame, PageStart, TotalLen);
       return;
     }
     for (size_t i = 0; i < Count; ++i) {
-      FEXWasmInvalidateCodeRange(Frame, Ranges[i].Base, Ranges[i].Length);
+      WafexInvalidateCodeRange(Frame, Ranges[i].Base, Ranges[i].Length);
     }
   }
 
@@ -61,7 +61,7 @@ namespace {
 #endif
 } // namespace
 
-WasmJitExecutionState& FEXWasmGetThreadJitExecutionState() noexcept {
+WasmJitExecutionState& WafexGetThreadJitExecutionState() noexcept {
   return ThreadJitExecutionState;
 }
 
@@ -592,7 +592,7 @@ namespace {
     }
     return true;
   }
-  [[gnu::noinline]] uint64_t FEXWasmMemoryLoadSlow(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) noexcept {
+  [[gnu::noinline]] uint64_t WafexMemoryLoadSlow(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) noexcept {
     WasmGuestMemoryReadGuard Guard;
     std::array<uint8_t*, 16> BytePointers;
     std::array<uint8_t, 16> ReadScratch;
@@ -862,7 +862,7 @@ namespace {
     return Result;
   }
 
-  [[gnu::noinline]] WasmGuestMemoryVector FEXWasmMemoryLoadVectorSlow(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
+  [[gnu::noinline]] WasmGuestMemoryVector WafexMemoryLoadVectorSlow(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
                                                                       uint32_t Width) noexcept {
     WasmGuestMemoryReadGuard Guard;
     std::array<uint8_t*, 16> BytePointers {};
@@ -886,7 +886,7 @@ namespace {
     return std::bit_cast<WasmGuestMemoryVector>(Bytes);
   }
 
-  [[gnu::noinline]] void FEXWasmMemoryStoreVectorSlow(uint64_t Address, WasmGuestMemoryVector Value,
+  [[gnu::noinline]] void WafexMemoryStoreVectorSlow(uint64_t Address, WasmGuestMemoryVector Value,
                                                       FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) noexcept {
     {
       WasmGuestMemoryReadGuard ReadGuard;
@@ -994,7 +994,7 @@ namespace {
   }
 
   template<bool Profiled>
-  [[gnu::always_inline]] inline uint64_t FEXWasmMemoryLoadImpl(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
+  [[gnu::always_inline]] inline uint64_t WafexMemoryLoadImpl(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
                                                                uint32_t Width,
                                                                [[maybe_unused]] const WasmMemoryHelperSample& Sample) noexcept {
     RequireFrame(Frame);
@@ -1020,14 +1020,14 @@ namespace {
               }
             }
             if constexpr (Profiled) {
-              FEXWasmRecordMemoryHelperFastReturn(Sample);
+              WafexRecordMemoryHelperFastReturn(Sample);
             }
             return Value;
           }
           std::atomic_signal_fence(std::memory_order_acquire);
           if (__builtin_expect(GlobalGuestMemorySeq.load(std::memory_order_acquire) == Seq1, 1)) {
             if constexpr (Profiled) {
-              FEXWasmRecordMemoryHelperFastReturn(Sample);
+              WafexRecordMemoryHelperFastReturn(Sample);
             }
             return Value;
           }
@@ -1037,11 +1037,11 @@ namespace {
 #endif
 
     if constexpr (Profiled) {
-      FEXWasmBeginMemoryHelperSlowPath(Sample);
+      WafexBeginMemoryHelperSlowPath(Sample);
     }
-    const uint64_t Value = FEXWasmMemoryLoadSlow(Address, Frame, Width);
+    const uint64_t Value = WafexMemoryLoadSlow(Address, Frame, Width);
     if constexpr (Profiled) {
-      FEXWasmFinishMemoryHelperSlowPath(Sample);
+      WafexFinishMemoryHelperSlowPath(Sample);
     }
     return Value;
   }
@@ -1100,7 +1100,7 @@ namespace {
       }
       if constexpr (Profiled) {
         if (FastReturn) {
-          FEXWasmRecordMemoryHelperFastReturn(Sample);
+          WafexRecordMemoryHelperFastReturn(Sample);
           return true;
         }
       }
@@ -1108,17 +1108,17 @@ namespace {
 #endif
 
     if constexpr (Profiled) {
-      FEXWasmBeginMemoryHelperSlowPath(Sample);
+      WafexBeginMemoryHelperSlowPath(Sample);
     }
     const bool Result = AccessWasmGuestIntegerStoreSlow(Address, Value, Frame, Width, Write);
     if constexpr (Profiled) {
-      FEXWasmFinishMemoryHelperSlowPath(Sample);
+      WafexFinishMemoryHelperSlowPath(Sample);
     }
     return Result;
   }
 
   template<bool Profiled>
-  [[gnu::always_inline]] inline WasmGuestMemoryVector FEXWasmMemoryLoadVectorImpl(
+  [[gnu::always_inline]] inline WasmGuestMemoryVector WafexMemoryLoadVectorImpl(
     uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width,
     [[maybe_unused]] const WasmMemoryHelperSample& Sample) noexcept {
     RequireFrame(Frame);
@@ -1145,14 +1145,14 @@ namespace {
               }
             }
             if constexpr (Profiled) {
-              FEXWasmRecordMemoryHelperFastReturn(Sample);
+              WafexRecordMemoryHelperFastReturn(Sample);
             }
             return std::bit_cast<WasmGuestMemoryVector>(Bytes);
           }
           std::atomic_signal_fence(std::memory_order_acquire);
           if (__builtin_expect(GlobalGuestMemorySeq.load(std::memory_order_acquire) == Seq1, 1)) {
             if constexpr (Profiled) {
-              FEXWasmRecordMemoryHelperFastReturn(Sample);
+              WafexRecordMemoryHelperFastReturn(Sample);
             }
             return std::bit_cast<WasmGuestMemoryVector>(Bytes);
           }
@@ -1162,17 +1162,17 @@ namespace {
 #endif
 
     if constexpr (Profiled) {
-      FEXWasmBeginMemoryHelperSlowPath(Sample);
+      WafexBeginMemoryHelperSlowPath(Sample);
     }
-    const WasmGuestMemoryVector Value = FEXWasmMemoryLoadVectorSlow(Address, Frame, Width);
+    const WasmGuestMemoryVector Value = WafexMemoryLoadVectorSlow(Address, Frame, Width);
     if constexpr (Profiled) {
-      FEXWasmFinishMemoryHelperSlowPath(Sample);
+      WafexFinishMemoryHelperSlowPath(Sample);
     }
     return Value;
   }
 
   template<bool Profiled>
-  [[gnu::always_inline]] inline void FEXWasmMemoryStoreVectorImpl(
+  [[gnu::always_inline]] inline void WafexMemoryStoreVectorImpl(
     uint64_t Address, WasmGuestMemoryVector Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width,
     [[maybe_unused]] const WasmMemoryHelperSample& Sample) {
     RequireFrame(Frame);
@@ -1227,7 +1227,7 @@ namespace {
       }
       if constexpr (Profiled) {
         if (FastReturn) {
-          FEXWasmRecordMemoryHelperFastReturn(Sample);
+          WafexRecordMemoryHelperFastReturn(Sample);
           return;
         }
       }
@@ -1235,11 +1235,11 @@ namespace {
 #endif
 
     if constexpr (Profiled) {
-      FEXWasmBeginMemoryHelperSlowPath(Sample);
+      WafexBeginMemoryHelperSlowPath(Sample);
     }
-    FEXWasmMemoryStoreVectorSlow(Address, Value, Frame, Width);
+    WafexMemoryStoreVectorSlow(Address, Value, Frame, Width);
     if constexpr (Profiled) {
-      FEXWasmFinishMemoryHelperSlowPath(Sample);
+      WafexFinishMemoryHelperSlowPath(Sample);
     }
   }
 } // namespace
@@ -1273,14 +1273,14 @@ WasmGuestMemoryGuard::~WasmGuestMemoryGuard() {
   }
 }
 
-void FEXWasmClearGuestMemoryPageCache() noexcept {
+void WafexClearGuestMemoryPageCache() noexcept {
 #if defined(ARCHITECTURE_wasm64)
   ThreadGuestMemoryPageCache.Clear();
   ThreadTrackedWriteCache = {};
 #endif
 }
 
-WasmMemoryPageCache* FEXWasmGetThreadGuestMemoryPageCache() noexcept {
+WasmMemoryPageCache* WafexGetThreadGuestMemoryPageCache() noexcept {
 #if defined(ARCHITECTURE_wasm64)
   return &ThreadGuestMemoryPageCache;
 #else
@@ -1288,14 +1288,14 @@ WasmMemoryPageCache* FEXWasmGetThreadGuestMemoryPageCache() noexcept {
 #endif
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryLoad(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
-  if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
-    auto& Profile = FEXWasmGetThreadFrameProfile();
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexMemoryLoad(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+  if (__builtin_expect(WafexFrameProfileEnabled(), 0)) {
+    auto& Profile = WafexGetThreadFrameProfile();
     ++Profile.MemSlowLoadCount;
-    const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
-    return FEXWasmMemoryLoadImpl<true>(Address, Frame, Width, Sample);
+    const auto Sample = WafexBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
+    return WafexMemoryLoadImpl<true>(Address, Frame, Width, Sample);
   }
-  return FEXWasmMemoryLoadImpl<false>(Address, Frame, Width, {});
+  return WafexMemoryLoadImpl<false>(Address, Frame, Width, {});
 }
 
 bool AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width,
@@ -1303,38 +1303,38 @@ bool AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value, FEXCore::Core
   return AccessWasmGuestIntegerStoreImpl<false>(Address, Value, Frame, Width, Write, {});
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
-  if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
-    auto& Profile = FEXWasmGetThreadFrameProfile();
+extern "C" FEX_DEFAULT_VISIBILITY void WafexMemoryStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+  if (__builtin_expect(WafexFrameProfileEnabled(), 0)) {
+    auto& Profile = WafexGetThreadFrameProfile();
     ++Profile.MemSlowStoreCount;
-    const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarStore);
+    const auto Sample = WafexBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarStore);
     AccessWasmGuestIntegerStoreImpl<true>(Address, Value, Frame, Width, true, Sample);
     return;
   }
   AccessWasmGuestIntegerStore(Address, Value, Frame, Width, true);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryLoadVector(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector WafexMemoryLoadVector(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
                                                                                 uint32_t Width) {
-  if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
-    auto& Profile = FEXWasmGetThreadFrameProfile();
+  if (__builtin_expect(WafexFrameProfileEnabled(), 0)) {
+    auto& Profile = WafexGetThreadFrameProfile();
     ++Profile.MemSlowLoadCount;
-    const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::VectorLoad);
-    return FEXWasmMemoryLoadVectorImpl<true>(Address, Frame, Width, Sample);
+    const auto Sample = WafexBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::VectorLoad);
+    return WafexMemoryLoadVectorImpl<true>(Address, Frame, Width, Sample);
   }
-  return FEXWasmMemoryLoadVectorImpl<false>(Address, Frame, Width, {});
+  return WafexMemoryLoadVectorImpl<false>(Address, Frame, Width, {});
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void
-FEXWasmMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
-  if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
-    auto& Profile = FEXWasmGetThreadFrameProfile();
+WafexMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+  if (__builtin_expect(WafexFrameProfileEnabled(), 0)) {
+    auto& Profile = WafexGetThreadFrameProfile();
     ++Profile.MemSlowStoreCount;
-    const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::VectorStore);
-    FEXWasmMemoryStoreVectorImpl<true>(Address, Value, Frame, Width, Sample);
+    const auto Sample = WafexBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::VectorStore);
+    WafexMemoryStoreVectorImpl<true>(Address, Value, Frame, Width, Sample);
     return;
   }
-  FEXWasmMemoryStoreVectorImpl<false>(Address, Value, Frame, Width, {});
+  WafexMemoryStoreVectorImpl<false>(Address, Value, Frame, Width, {});
 }
 
 #if defined(ARCHITECTURE_wasm64)
@@ -1375,7 +1375,7 @@ FEXWasmMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, FEXCore:
   }
 #endif
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryAtomic(uint64_t Address, uint64_t Value, uint64_t Expected,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexMemoryAtomic(uint64_t Address, uint64_t Value, uint64_t Expected,
                                                                FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, uint32_t Operation) {
   RequireFrame(Frame);
   ClearFault(Frame);
@@ -1534,7 +1534,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryAtomic(uint64_t Address,
   return ReturnOld;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryCAS128(
+extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector WafexMemoryCAS128(
   uint64_t Address, WasmGuestMemoryVector Expected, WasmGuestMemoryVector Desired, FEXCore::Core::CpuStateFrame* Frame) {
   RequireFrame(Frame);
   ClearFault(Frame);
@@ -1593,7 +1593,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryCAS128(
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
-FEXWasmMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t ElemWidth, FEXCore::Core::CpuStateFrame* Frame) noexcept {
+WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t ElemWidth, FEXCore::Core::CpuStateFrame* Frame) noexcept {
   RequireFrame(Frame);
 #if defined(ARCHITECTURE_wasm64)
   if (ElemWidth == static_cast<uint32_t>(WasmScalarLoop::FillFourDwords)) {
@@ -1679,7 +1679,7 @@ FEXWasmMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t 
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
-FEXWasmMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t ElemWidth, FEXCore::Core::CpuStateFrame* Frame) noexcept {
+WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t ElemWidth, FEXCore::Core::CpuStateFrame* Frame) noexcept {
   RequireFrame(Frame);
 #if defined(ARCHITECTURE_wasm64)
   if (ElemWidth == static_cast<uint32_t>(WasmScalarLoop::CopyDword)) {
@@ -1706,7 +1706,7 @@ FEXWasmMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32
 
   if (OverlapForward) {
     while (Remaining > 0) {
-      const uint64_t Val = FEXWasmMemoryLoad(CurSrc, Frame, ElemWidth);
+      const uint64_t Val = WafexMemoryLoad(CurSrc, Frame, ElemWidth);
       if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
         return Remaining;
       }
@@ -1763,7 +1763,7 @@ FEXWasmMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32
     }
 #endif
 
-    const uint64_t Val = FEXWasmMemoryLoad(CurSrc, Frame, ElemWidth);
+    const uint64_t Val = WafexMemoryLoad(CurSrc, Frame, ElemWidth);
     if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
       return Remaining;
     }
@@ -1781,7 +1781,7 @@ FEXWasmMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32
 
 } // namespace FEXCore::CPU
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmResetMemoryThreadState() noexcept {
+extern "C" FEX_DEFAULT_VISIBILITY void WafexResetMemoryThreadState() noexcept {
   FEXCore::CPU::ThreadJitExecutionState = {};
 #if defined(ARCHITECTURE_wasm64)
   FEXCore::CPU::ThreadTrackedWriteCache = {};

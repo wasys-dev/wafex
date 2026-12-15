@@ -40,12 +40,12 @@ bool ReadGuestCString(const char* guest_str, char* out_buf, size_t capacity,
     return true;
   }
   size_t len = 0;
-  const auto res = FEXWasmReadThunkString(
+  const auto res = WafexReadThunkString(
       out_buf, reinterpret_cast<uint64_t>(guest_str), capacity, &len);
-  if (res == FEXWasmThunkStringReadResult::GuestFault) {
+  if (res == WafexThunkStringReadResult::GuestFault) {
     return false;
   }
-  *out_ptr = (res == FEXWasmThunkStringReadResult::Success) ? out_buf : "";
+  *out_ptr = (res == WafexThunkStringReadResult::Success) ? out_buf : "";
   return true;
 }
 
@@ -91,7 +91,7 @@ static void* fexfn_impl_libwayland_client_fex_wl_registry_bind(wl_registry* regi
     return nullptr;
   }
   wl_interface local_iface{};
-  if (!FEXWasmReadThunkArguments(&local_iface, reinterpret_cast<uint64_t>(interface),
+  if (!Wasm64ReadThunkArguments(&local_iface, reinterpret_cast<uint64_t>(interface),
                                  sizeof(local_iface))) {
     return nullptr;
   }
@@ -203,7 +203,7 @@ static int fexfn_impl_libwayland_client_fex_wl_pointer_add_listener(
   return pointer ? 0 : -1;
 }
 
-static int fexfn_impl_libwayland_client_FEXWasmWaylandUploadSurfacePixels(
+static int fexfn_impl_libwayland_client_WafexWaylandUploadSurfacePixels(
     wl_surface* surface, uint64_t src_pixels_guest_addr, int32_t width, int32_t height,
     int32_t stride, uint32_t format) {
   if (!surface || !src_pixels_guest_addr || width <= 0 || height <= 0 || stride <= 0 ||
@@ -220,14 +220,14 @@ static int fexfn_impl_libwayland_client_FEXWasmWaylandUploadSurfacePixels(
     dst_pixels = heap_pixels.get();
   }
   if (!dst_pixels ||
-      !FEXWasmReadThunkArguments(dst_pixels, src_pixels_guest_addr, total_bytes)) {
+      !Wasm64ReadThunkArguments(dst_pixels, src_pixels_guest_addr, total_bytes)) {
     return -1;
   }
   return fex::wl::SetSurfaceAttachedPixels(surface, dst_pixels, width, height, stride,
                                            format);
 }
 
-static int fexfn_impl_libwayland_client_FEXWasmWaylandPollEvents(wl_display* display,
+static int fexfn_impl_libwayland_client_WafexWaylandPollEvents(wl_display* display,
                                                                  uint64_t out_ring_guest_addr,
                                                                  uint32_t max_events) {
   if (!display || !out_ring_guest_addr || max_events == 0) {
@@ -236,7 +236,7 @@ static int fexfn_impl_libwayland_client_FEXWasmWaylandPollEvents(wl_display* dis
   FexWlEventRing local_ring{};
   const int count = fex::wl::PollDisplayEvents(display, &local_ring, max_events);
   if (count > 0 &&
-      !FEXWasmWriteThunkResult(out_ring_guest_addr, &local_ring, sizeof(local_ring))) {
+      !Wasm64WriteThunkResult(out_ring_guest_addr, &local_ring, sizeof(local_ring))) {
     return -1;
   }
   return count;
@@ -280,8 +280,8 @@ static void fexfn_impl_libwayland_client_fex_wl_data_source_offer(
   if (!mime_type) return;
   char buf[256] = {};
   size_t out_len = 0;
-  if (FEXWasmReadThunkString(buf, reinterpret_cast<uint64_t>(mime_type), sizeof(buf), &out_len) ==
-      FEXWasmThunkStringReadResult::GuestFault) {
+  if (WafexReadThunkString(buf, reinterpret_cast<uint64_t>(mime_type), sizeof(buf), &out_len) ==
+      WafexThunkStringReadResult::GuestFault) {
     return;
   }
   ::fex_wl_data_source_offer(src, buf);
@@ -298,8 +298,8 @@ static void fexfn_impl_libwayland_client_fex_wl_data_offer_receive(
   if (!mime_type) return;
   char buf[256] = {};
   size_t out_len = 0;
-  if (FEXWasmReadThunkString(buf, reinterpret_cast<uint64_t>(mime_type), sizeof(buf), &out_len) ==
-      FEXWasmThunkStringReadResult::GuestFault) {
+  if (WafexReadThunkString(buf, reinterpret_cast<uint64_t>(mime_type), sizeof(buf), &out_len) ==
+      WafexThunkStringReadResult::GuestFault) {
     return;
   }
   ::fex_wl_data_offer_receive(offer, buf, fd);
@@ -324,7 +324,7 @@ static void fexfn_impl_libwayland_client_fex_wl_clipboard_set_text(
   if (!dst_buf) {
     return;
   }
-  if (!FEXWasmReadThunkArguments(dst_buf, reinterpret_cast<uint64_t>(text), clamped)) {
+  if (!Wasm64ReadThunkArguments(dst_buf, reinterpret_cast<uint64_t>(text), clamped)) {
     return;
   }
   dst_buf[clamped] = '\0';
@@ -348,7 +348,7 @@ static uint32_t fexfn_impl_libwayland_client_fex_wl_clipboard_get_text(
   }
   const uint32_t total_len = ::fex_wl_clipboard_get_text(dst_buf, clamped);
   const uint32_t write_len = total_len < (clamped - 1u) ? (total_len + 1u) : clamped;
-  if (!FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(out_buf), dst_buf, write_len)) {
+  if (!Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(out_buf), dst_buf, write_len)) {
     return 0;
   }
   return total_len;

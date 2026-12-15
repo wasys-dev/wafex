@@ -41,11 +41,11 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestKcmp64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestKcmp64(
   FEXCore::Core::CpuStateFrame* Frame,
   std::int32_t Pid1,
   std::int32_t Pid2,
@@ -75,7 +75,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestKcmp64(
     KernelIdx2 = static_cast<long>(reinterpret_cast<std::uintptr_t>(&Slot));
   }
 
-  const long Result = FEXWasm::HostSyscall(
+  const long Result = Wafex::HostSyscall(
     SYS_kcmp,
     static_cast<long>(Pid1),
     static_cast<long>(Pid2),

@@ -3262,7 +3262,7 @@ void PopulateVulkanPropertiesPNext(void* pNext) {
       p12->pNext = saved_next;
       p12->driverID = 1u;
       std::strncpy(p12->driverName, "FEX WebGPU", sizeof(p12->driverName) - 1);
-      std::strncpy(p12->driverInfo, "FEX-Wasm Bridge", sizeof(p12->driverInfo) - 1);
+      std::strncpy(p12->driverInfo, "Wafex Bridge", sizeof(p12->driverInfo) - 1);
       p12->conformanceVersion[0] = 1u;
       p12->conformanceVersion[1] = 2u;
       p12->maxPerStageDescriptorUpdateAfterBindSamplers = 1024u;
@@ -3298,7 +3298,7 @@ void PopulateVulkanPropertiesPNext(void* pNext) {
       std::memset(dp->driverName, 0, sizeof(dp->driverName));
       std::memset(dp->driverInfo, 0, sizeof(dp->driverInfo));
       std::strncpy(dp->driverName, "FEX WebGPU", sizeof(dp->driverName) - 1);
-      std::strncpy(dp->driverInfo, "FEX-Wasm Bridge", sizeof(dp->driverInfo) - 1);
+      std::strncpy(dp->driverInfo, "Wafex Bridge", sizeof(dp->driverInfo) - 1);
       dp->conformanceVersion[0] = 1u;
       dp->conformanceVersion[1] = 2u;
       dp->conformanceVersion[2] = 0u;

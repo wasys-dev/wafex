@@ -22,10 +22,10 @@ static_assert(std::is_trivially_copyable_v<WasmVector>);
 
 void RequireValidFrame(GuestFrame* Frame) {
   if (Frame == nullptr) {
-    ERROR_AND_DIE_FMT("FEXWasmSoftFloatCompare called without a CPU state frame");
+    ERROR_AND_DIE_FMT("WafexSoftFloatCompare called without a CPU state frame");
   }
   if (Frame->Thread == nullptr) {
-    ERROR_AND_DIE_FMT("FEXWasmSoftFloatCompare called without an active FEX thread");
+    ERROR_AND_DIE_FMT("WafexSoftFloatCompare called without an active FEX thread");
   }
 }
 
@@ -41,7 +41,7 @@ WasmVector CanonicalizePseudoDenormalForNumericCompare(WasmVector Value) {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
-FEXWasmSoftFloatCompare(GuestFrame* Frame, uint32_t Quiet, WasmVector Left, WasmVector Right) {
+WafexSoftFloatCompare(GuestFrame* Frame, uint32_t Quiet, WasmVector Left, WasmVector Right) {
   RequireValidFrame(Frame);
 
   const uint16_t FCW = Frame->State.FCW;

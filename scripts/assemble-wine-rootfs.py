@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 
-"""Assemble an L3 Debian/Ubuntu Wine guest ext4 rootfs with FEX-Wasm thunks."""
+"""Assemble an L3 Debian/Ubuntu Wine guest ext4 rootfs with Wafex thunks."""
 
 import argparse
 from datetime import datetime, timezone

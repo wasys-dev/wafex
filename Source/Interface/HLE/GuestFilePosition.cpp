@@ -20,7 +20,7 @@ std::uint64_t ErrorResult(int Error) noexcept {
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLLseek32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestLLseek32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
                                                                      std::uint32_t OffsetHigh, std::uint32_t OffsetLow,
                                                                      std::uint32_t GuestResult, std::uint32_t Whence) {
   if (Frame == nullptr) {
@@ -43,7 +43,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLLseek32(FEXCore::Co
 
   const std::int64_t GuestOffset = static_cast<std::int64_t>(Result);
   void* GuestOutput = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestResult));
-  if (GuestResult == 0 || FEXWasmCopyToUser(GuestOutput, &GuestOffset, sizeof(GuestOffset)) != 0) {
+  if (GuestResult == 0 || Wasm64CopyToUser(GuestOutput, &GuestOffset, sizeof(GuestOffset)) != 0) {
     // Linux updates the open-file-description position before copying the
     // result to userspace; an EFAULT here does not roll that position back.
     return ErrorResult(EFAULT);

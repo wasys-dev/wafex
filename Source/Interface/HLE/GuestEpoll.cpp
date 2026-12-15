@@ -35,7 +35,7 @@ bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept 
 
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollCtl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollFD,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestEpollCtl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollFD,
                                                                      std::int32_t Operation, std::int32_t FD, std::uint64_t GuestEvent) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -49,7 +49,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollCtl(FEXCore::Co
     if (!ValidateGuestBuffer(GuestEvent, sizeof(Guest))) {
       return ErrorResult(EFAULT);
     }
-    const int CopyError = FEXWasmCopyFromUser(&Guest, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEvent)), sizeof(Guest));
+    const int CopyError = Wasm64CopyFromUser(&Guest, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEvent)), sizeof(Guest));
     if (CopyError != 0) {
       return CopyErrorResult(CopyError);
     }
@@ -67,7 +67,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollCtl(FEXCore::Co
   return 0;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollWait(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestEpollWait(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollFD, std::uint64_t GuestEvents, std::int32_t MaxEvents, std::int32_t Timeout) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -125,6 +125,6 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollWait(
     std::memcpy(HostBytes + Index * sizeof(LinuxX64EpollEvent), &GuestEvent, sizeof(GuestEvent));
   }
 
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestEvents)), HostEvents, GuestBufferSize);
+  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestEvents)), HostEvents, GuestBufferSize);
   return CopyError == 0 ? static_cast<std::uint64_t>(Result) : ErrorResult(CopyError);
 }

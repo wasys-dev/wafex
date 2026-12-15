@@ -653,7 +653,7 @@ print(w1)
   assert.equal(posted.length, 1);
   assert.deepEqual(posted[0], {
     type: "code_cache_module_share",
-    dbName: "fex-wasm-code-cache",
+    dbName: "wafex-code-cache",
     modules: [["hash-a", "mod-a"]],
   });
 
@@ -781,7 +781,7 @@ print(json.dumps({"workerPatched": w_p}))
 
   // Wait for async host code_cache_put / batched 32ms code_cache_module_share handling
   await new Promise((r) => setTimeout(r, 50));
-  if (!hostGlobals.__fexCodeCacheHostCompiledModules?.get("fex-wasm-code-cache")?.size) {
+  if (!hostGlobals.__fexCodeCacheHostCompiledModules?.get("wafex-code-cache")?.size) {
     assert.ok(w1.seenHashes.length >= 1);
     w1.getOpts().onModuleCompiled(w1.seenHashes[0], mod1);
     await new Promise((r) => setTimeout(r, 50));
@@ -913,7 +913,7 @@ const active_generated_code_retires = new Set();
     );
 
     const cpp = fs.readFileSync(path.join(REPO_ROOT, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-    const helpers = [...new Set([...cpp.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+    const helpers = [...new Set([...cpp.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
     fs.writeFileSync(
       path.join(runtimeDir, "private-code-arena-build.json"),
       JSON.stringify({ distroRevision: "0".repeat(40), helpers }),
@@ -971,7 +971,7 @@ const active_generated_code_retires = new Set();
       'switch (message.type) {\n                        case "code_cache_stats": {\n                            break;\n                        }\n                    }\n',
     );
     const cpp = fs.readFileSync(path.join(REPO_ROOT, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-    const helpers = [...new Set([...cpp.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+    const helpers = [...new Set([...cpp.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
     fs.writeFileSync(
       path.join(runtimeDir, "private-code-arena-build.json"),
       JSON.stringify({ distroRevision: "0".repeat(40), helpers }),
@@ -1199,7 +1199,7 @@ let shared_code_cache;
 const get_shared_code_cache = () => {
     if (!shared_code_cache) {
         shared_code_cache = createPersistentCodeCache({
-            dbName: "fex-wasm-code-cache",
+            dbName: "wafex-code-cache",
             maxEntries: 24576,
             maxTotalBytes: 192 * 1024 * 1024,
             hydrateFromHost: () => new Promise((resolve) => {
@@ -1212,7 +1212,7 @@ const get_shared_code_cache = () => {
                                 const d = ev?.data;
                                 finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);
                             };
-                postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
+                postMessage({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
             }),
             onPersist: (batch) => {
                     try {
@@ -1391,7 +1391,7 @@ const shared_compiled_modules = new Set();
 const get_shared_code_cache = () => {
     if (!shared_code_cache) {
         shared_code_cache = createPersistentCodeCache({
-            dbName: "fex-wasm-code-cache",
+            dbName: "wafex-code-cache",
             maxEntries: 24576,
             maxTotalBytes: 192 * 1024 * 1024,
             hydrateFromHost: () => new Promise((resolve) => {
@@ -1405,7 +1405,7 @@ const get_shared_code_cache = () => {
                     const compiledModules = d?.compiledModules ?? null;
                     finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules } : Array.isArray(d?.rows) ? d.rows : null);
                 };
-                postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+                postMessage({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
             }),
             onPersist: (batch) => {
                 try {
@@ -1840,7 +1840,7 @@ const get_shared_code_cache = () => {
     if (!shared_code_cache) {
         try {
             shared_code_cache = createPersistentCodeCache({
-                dbName: "fex-wasm-code-cache",
+                dbName: "wafex-code-cache",
                 maxEntries: 24576,
                 maxTotalBytes: 192 * 1024 * 1024,
                 hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
@@ -1857,7 +1857,7 @@ const get_shared_code_cache = () => {
                                 const compiledModules = d?.compiledModules ?? null;
                                 finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer } : null);
                             };
-                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
                         } catch { finish(null); }
                     })
                     : null,
@@ -1876,7 +1876,7 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
     const hd = cache.getStats?.()?.hydrateDebug;
     if (!hd || (hd.sharedBufferBytes > 0 && hd.skipReason !== "all_early_keys" && (hd.rowCount || 0) >= 1024 && (hd.modCount || 0) >= 1024))
         return;
-    postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+    postMessage({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
 };
 let code_cache_publish_count = 0;
 let code_cache_total_publish_ms = 0;
@@ -2036,7 +2036,7 @@ print(json.dumps({
     fs.writeFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "<html>maxEntries: 40960, maxTotalBytes: 320 * 1024 * 1024</html>", "utf8");
     fs.writeFileSync(
       path.join(runtimeDir, "private-code-arena-build.json"),
-      JSON.stringify({ codeCacheSynced: true, codeCacheDbName: "fex-wasm-code-cache", codeCacheMaxEntries: 40960, codeCacheMaxTotalBytes: 320 * 1024 * 1024 }, null, 2) + "\n",
+      JSON.stringify({ codeCacheSynced: true, codeCacheDbName: "wafex-code-cache", codeCacheMaxEntries: 40960, codeCacheMaxTotalBytes: 320 * 1024 * 1024 }, null, 2) + "\n",
       "utf8",
     );
 
@@ -2652,7 +2652,7 @@ test("memory-only workers receive compiled modules and subsequent invalidations"
   share("first");
   const received = await hydrate();
   assert.ok(new WebAssembly.Instance(received.compiledModules[0][1]));
-  const modules = host.__fexCodeCacheHostCompiledModules.get("fex-wasm-code-cache");
+  const modules = host.__fexCodeCacheHostCompiledModules.get("wafex-code-cache");
   const cached = modules.__cachedEntries;
   await hydrate();
   assert.ok(cached);

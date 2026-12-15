@@ -52,7 +52,7 @@ std::uint64_t GetrandomZeroLength(std::uint32_t Flags) noexcept {
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestGetrandom(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, uint64_t Length,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestGetrandom(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, uint64_t Length,
                                                                  uint32_t Flags) {
   if (Frame == nullptr) {
     if (Length == 0) {
@@ -110,7 +110,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestGetrandom(FEXCore::Core::
   }
 
   const auto ResultSize = static_cast<std::size_t>(Result);
-  const std::size_t NotCopied = FEXWasmCopyToUserPartial(
+  const std::size_t NotCopied = Wasm64CopyToUserPartial(
     reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), BounceBuffer.data(), ResultSize);
   if (NotCopied > ResultSize) {
     return ErrorResult(EIO);

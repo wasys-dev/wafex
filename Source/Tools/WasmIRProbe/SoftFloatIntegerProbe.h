@@ -32,9 +32,9 @@ inline std::optional<SoftFloatIntegerProbeImports> ImportSoftFloatIntegerProbeSc
     {ValType::I64},
   };
   const uint32_t TypeIndex = Builder.GetOrAddType(ScalarToIntegerType);
-  Imports.ToIntegerScalar = Builder.TryImportFunction("env", "FEXWasmSoftFloatToIntegerScalar", TypeIndex);
+  Imports.ToIntegerScalar = Builder.TryImportFunction("env", "WafexSoftFloatToIntegerScalar", TypeIndex);
   if (!Imports.ToIntegerScalar) {
-    std::fprintf(stderr, "failed to import scalar FEXWasmSoftFloatToIntegerScalar\n");
+    std::fprintf(stderr, "failed to import scalar WafexSoftFloatToIntegerScalar\n");
     return std::nullopt;
   }
   return Imports;

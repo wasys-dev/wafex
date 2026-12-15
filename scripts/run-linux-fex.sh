@@ -35,7 +35,7 @@ Usage: run-linux-fex.sh --sdk-root PATH --runtime-assets PATH --kernel-js PATH \
                         [--guest-arg VALUE]... \
                         [--expected-stdout PATH] [--expected-exit 0..255]
 
-Package the already-built FEX wasm64 binaries with a Linux init launcher and an
+Package the already-built Wafex64 binaries with a Linux init launcher and an
 x86 guest ELF (ELF64/EM_X86_64 or ELF32/EM_386), then run the initramfs through
 the Linux/Wasm runtime. Without
 --guest-elf, the built-in static PIE fixture and its original output/exit checks
@@ -281,7 +281,7 @@ done
 
 # New CMake builds describe the core target's real artifact and type. Older
 # builds have no metadata and retain the historical shared-library layout.
-runtime_artifact_metadata="$fex_build/fex-wasm-runtime-artifacts.json"
+runtime_artifact_metadata="$fex_build/wafex-runtime-artifacts.json"
 if [[ -e $runtime_artifact_metadata ]]; then
   [[ -s $runtime_artifact_metadata ]] || fail "runtime artifact metadata is empty: $runtime_artifact_metadata"
   read_runtime_metadata_field() {
@@ -306,8 +306,8 @@ if [[ -e $runtime_artifact_metadata ]]; then
       process.stdout.write(metadata[field]);
     ' "$runtime_artifact_metadata" "$1"
   }
-  core_type="$(read_runtime_metadata_field coreType)" || fail 'cannot read coreType from fex-wasm-runtime-artifacts.json'
-  core_artifact="$(read_runtime_metadata_field coreArtifact)" || fail 'cannot read coreArtifact from fex-wasm-runtime-artifacts.json'
+  core_type="$(read_runtime_metadata_field coreType)" || fail 'cannot read coreType from wafex-runtime-artifacts.json'
+  core_artifact="$(read_runtime_metadata_field coreArtifact)" || fail 'cannot read coreArtifact from wafex-runtime-artifacts.json'
   case "$core_type" in
   STATIC_LIBRARY | SHARED_LIBRARY) ;;
   *) fail "unsupported FEXCore target type in runtime metadata: $core_type" ;;
@@ -323,8 +323,8 @@ else
 fi
 
 cache_file="$fex_build/CMakeCache.txt"
-cache_sdk_root="$(sed -n -E 's/^FEX_WASM64_SDK_ROOT:PATH=(.*)$/\1/p' "$cache_file" | head -n 1)"
-[[ -n $cache_sdk_root ]] || fail 'FEX build cache is missing FEX_WASM64_SDK_ROOT:PATH'
+cache_sdk_root="$(sed -n -E 's/^WAFEX64_SDK_ROOT:PATH=(.*)$/\1/p' "$cache_file" | head -n 1)"
+[[ -n $cache_sdk_root ]] || fail 'FEX build cache is missing WAFEX64_SDK_ROOT:PATH'
 [[ -d $cache_sdk_root ]] || fail "FEX build SDK root from CMakeCache.txt does not exist: $cache_sdk_root"
 cache_sdk_root="$(realpath -e -- "$cache_sdk_root")" || fail 'cannot resolve the SDK root recorded in FEX CMakeCache.txt'
 [[ $sdk_root == "$cache_sdk_root" ]] || \

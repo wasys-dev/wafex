@@ -9,5 +9,5 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestGetcpu64(FEXCore::Core::CpuStateFrame* Frame, uint64_t CpuOut, uint64_t NodeOut,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestGetcpu64(FEXCore::Core::CpuStateFrame* Frame, uint64_t CpuOut, uint64_t NodeOut,
                                                                 uint64_t Cache);

@@ -38,8 +38,8 @@ void RegisterMemory(FEX::HLE::SyscallHandler* Handler) {
   };
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL_X32(mmap, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t GuestArguments) -> uint64_t {
-    FEXWasmLegacyMmapArguments Arguments {};
-    const int CaptureResult = FEXWasmReadLegacyMmapArguments(Frame, GuestArguments, &Arguments);
+    WafexLegacyMmapArguments Arguments {};
+    const int CaptureResult = WafexReadLegacyMmapArguments(Frame, GuestArguments, &Arguments);
     if (CaptureResult != 0) {
       return static_cast<uint64_t>(static_cast<int64_t>(CaptureResult));
     }

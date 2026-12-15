@@ -15,7 +15,7 @@ endif()
 set(_required_vars
   FEX_HOST_THUNKGEN
   FEX_SOURCE_ROOT
-  FEX_WASM_JIT_SOURCE_ROOT
+  WAFEX_JIT_SOURCE_ROOT
   FEX_X86_DEV_ROOTFS)
 foreach(_required IN LISTS _required_vars)
   if(NOT ${_required})
@@ -26,7 +26,7 @@ endforeach()
 set(_common_includes
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
-  "${FEX_WASM_JIT_SOURCE_ROOT}/Source"
+  "${WAFEX_JIT_SOURCE_ROOT}/Source"
   "${FEX_SOURCE_ROOT}/ThunkLibs/include")
 
 foreach(_required_path IN ITEMS
@@ -43,9 +43,9 @@ file(MAKE_DIRECTORY "${_generated_dir}")
 if(FEX_LIBASOUND_THUNK_SIDE STREQUAL "host")
   foreach(_required IN ITEMS
       FEX_THUNKGEN_HOST_ARGS_FILE
-      FEX_WASM_HOST_THUNK_STUB
+      WAFEX_HOST_THUNK_STUB
       FEX_GENERATED_CONFIG_INCLUDE
-      FEX_WASM64_SDK_ROOT)
+      WAFEX64_SDK_ROOT)
     if(NOT ${_required})
       message(FATAL_ERROR "Set ${_required} for the wasm64 libasound host thunk")
     endif()
@@ -88,7 +88,7 @@ if(FEX_LIBASOUND_THUNK_SIDE STREQUAL "host")
     OUTPUT_NAME asound-host
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/HostLibs_64")
   target_link_options(asound-host-64 PRIVATE
-    "${FEX_WASM_HOST_THUNK_STUB}"
+    "${WAFEX_HOST_THUNK_STUB}"
     "LINKER:--unresolved-symbols=report-all")
 elseif(FEX_LIBASOUND_THUNK_SIDE STREQUAL "guest")
   set(_generated_interface "${_generated_dir}/thunkgen_guest_libasound.inl")

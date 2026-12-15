@@ -79,14 +79,14 @@ int CopyFromGuest(void* Destination, std::uint64_t Address, std::size_t Size) no
   if (!ValidGuestRange(Address, Size)) {
     return EFAULT;
   }
-  return FEXWasmCopyFromUser(Destination, GuestPointer(Address), Size);
+  return Wasm64CopyFromUser(Destination, GuestPointer(Address), Size);
 }
 
 int CopyToGuest(std::uint64_t Address, const void* Source, std::size_t Size) noexcept {
   if (!ValidGuestRange(Address, Size)) {
     return EFAULT;
   }
-  return FEXWasmCopyToUser(GuestPointer(Address), Source, Size);
+  return Wasm64CopyToUser(GuestPointer(Address), Source, Size);
 }
 
 std::uint64_t ConvertSyscallResult(long Result) noexcept {
@@ -99,21 +99,21 @@ std::uint64_t ConvertSyscallResult(long Result) noexcept {
 
 std::uint64_t RawGetSelfAttr(std::uint32_t Attr, void* Context, std::uint32_t* Size, std::uint32_t Flags) noexcept {
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_lsm_get_self_attr, static_cast<long>(Attr), SyscallAddress(Context),
+  const long Result = Wafex::HostSyscall(SYS_lsm_get_self_attr, static_cast<long>(Attr), SyscallAddress(Context),
                                           SyscallAddress(Size), static_cast<long>(Flags));
   return ConvertSyscallResult(Result);
 }
 
 std::uint64_t RawSetSelfAttr(std::uint32_t Attr, const void* Context, std::uint32_t Size, std::uint32_t Flags) noexcept {
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_lsm_set_self_attr, static_cast<long>(Attr), SyscallAddress(Context),
+  const long Result = Wafex::HostSyscall(SYS_lsm_set_self_attr, static_cast<long>(Attr), SyscallAddress(Context),
                                           static_cast<long>(Size), static_cast<long>(Flags));
   return ConvertSyscallResult(Result);
 }
 
 std::uint64_t RawListModules(std::uint64_t* IDs, std::uint32_t* Size, std::uint32_t Flags) noexcept {
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_lsm_list_modules, SyscallAddress(IDs), SyscallAddress(Size), static_cast<long>(Flags));
+  const long Result = Wafex::HostSyscall(SYS_lsm_list_modules, SyscallAddress(IDs), SyscallAddress(Size), static_cast<long>(Flags));
   return ConvertSyscallResult(Result);
 }
 
@@ -393,12 +393,12 @@ std::uint64_t ListModules(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
 #error "Wasm LSM support requires the target Linux LSM syscall numbers"
 #endif
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLSMGetSelfAttr64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestLSMGetSelfAttr64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Attr, std::uint64_t GuestContext, std::uint64_t GuestSize, std::uint32_t Flags) {
   return GetSelfAttr(Frame, Attr, GuestContext, GuestSize, Flags);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLSMSetSelfAttr64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestLSMSetSelfAttr64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Attr, std::uint64_t GuestContext, std::uint32_t Size, std::uint32_t Flags) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -429,6 +429,6 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLSMSetSelfAttr64(
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestLSMListModules64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestIDs, std::uint64_t GuestSize, std::uint32_t Flags) {
+WafexGuestLSMListModules64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestIDs, std::uint64_t GuestSize, std::uint32_t Flags) {
   return ListModules(Frame, GuestIDs, GuestSize, Flags);
 }

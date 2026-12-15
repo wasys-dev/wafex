@@ -167,7 +167,7 @@ long FinishSyscall(long Result) noexcept {
 
 long RawBpf(std::int32_t Command, const void* Attribute, std::uint32_t AttrSize) noexcept {
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_bpf, Command, PointerWord(Attribute), AttrSize);
+  const long Result = Wafex::HostSyscall(SYS_bpf, Command, PointerWord(Attribute), AttrSize);
   return FinishSyscall(Result);
 }
 
@@ -478,7 +478,7 @@ TailCheckResult CheckGuestTailZero(FEXCore::Core::CpuStateFrame* Frame, std::uin
     }
 
     unsigned long WordValue {};
-    if (FEXWasmCopyFromUser(&WordValue, GuestPointer(AlignedAddress), sizeof(WordValue)) != 0) {
+    if (Wasm64CopyFromUser(&WordValue, GuestPointer(AlignedAddress), sizeof(WordValue)) != 0) {
       return TailCheckResult::Fault;
     }
 
@@ -561,7 +561,7 @@ long CaptureAttribute(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Command,
   if (PrefixSize != 0 &&
       (!IsNumericallyValidGuestRange(GuestAddress, PrefixSize, GuestWordBits) ||
        GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
-       FEXWasmCopyFromUser(Captured.Storage.Get(), GuestPointer(GuestAddress), PrefixSize) != 0)) {
+       Wasm64CopyFromUser(Captured.Storage.Get(), GuestPointer(GuestAddress), PrefixSize) != 0)) {
     return RawBpf(Command, nullptr, AttrSize);
   }
 
@@ -634,7 +634,7 @@ bool CaptureProgramLicense(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
     const std::size_t ChunkSize = Remaining < PageRemaining ? Remaining : PageRemaining;
     if (IsNumericallyValidGuestRange(Address, ChunkSize, GuestWordBits) &&
         Address + ChunkSize - 1 <= std::numeric_limits<std::uintptr_t>::max() &&
-        FEXWasmCopyFromUser(&License[Index], GuestPointer(Address), ChunkSize) == 0) {
+        Wasm64CopyFromUser(&License[Index], GuestPointer(Address), ChunkSize) == 0) {
       if (std::memchr(&License[Index], '\0', ChunkSize) != nullptr) {
         return true;
       }
@@ -644,7 +644,7 @@ bool CaptureProgramLicense(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
 
     if (!IsNumericallyValidGuestRange(Address, 1, GuestWordBits) ||
         Address > std::numeric_limits<std::uintptr_t>::max() ||
-        FEXWasmCopyFromUser(&License[Index], GuestPointer(Address), sizeof(License[Index])) != 0) {
+        Wasm64CopyFromUser(&License[Index], GuestPointer(Address), sizeof(License[Index])) != 0) {
       return false;
     }
     if (License[Index] == '\0') {
@@ -705,8 +705,8 @@ long HandleProgramLoad(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestA
     const bool GuestInstructionsReadable = InsnsFieldPresent &&
       IsNumericallyValidGuestRange(GuestInstructionAddress, InstructionBytes, GuestWordBits) &&
       GuestInstructionAddress <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmValidateGuestRange(Frame, GuestInstructionAddress, InstructionBytes, PROT_READ) == 0 &&
-      FEXWasmCopyFromUser(InstructionStorage.Get(), GuestPointer(GuestInstructionAddress), InstructionBytes) == 0;
+      WafexValidateGuestRange(Frame, GuestInstructionAddress, InstructionBytes, PROT_READ) == 0 &&
+      Wasm64CopyFromUser(InstructionStorage.Get(), GuestPointer(GuestInstructionAddress), InstructionBytes) == 0;
     Captured.Attribute->insns = GuestInstructionsReadable
       ? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(InstructionStorage.Get()))
       : static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
@@ -739,7 +739,7 @@ long HandleProgramLoad(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestA
       LogSize <= KernelBpfLogSizeMax) {
     GuestLogBufferWritable = IsNumericallyValidGuestRange(GuestLogAddress, LogSize, GuestWordBits) &&
       GuestLogAddress <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmValidateGuestRange(Frame, GuestLogAddress, LogSize, PROT_WRITE) == 0;
+      WafexValidateGuestRange(Frame, GuestLogAddress, LogSize, PROT_WRITE) == 0;
     if (GuestLogBufferWritable) {
       if (!LogStorage.Allocate(LogSize)) {
         return -ENOMEM;
@@ -790,7 +790,7 @@ long HandleProgramLoad(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestA
       LogBytesToCopy = FindCapturedLogLength(LogStorage.Get(), LogSize);
     }
     if (LogBytesToCopy != 0 &&
-        FEXWasmCopyToUser(MutableGuestPointer(GuestLogAddress), LogStorage.Get(), LogBytesToCopy) != 0) {
+        Wasm64CopyToUser(MutableGuestPointer(GuestLogAddress), LogStorage.Get(), LogBytesToCopy) != 0) {
       OutputFault = true;
     }
   }
@@ -803,7 +803,7 @@ long HandleProgramLoad(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestA
       const std::uint64_t GuestLogTrueSizeAddress = GuestAttributeAddress + LogTrueSizeOffset;
       if (!IsNumericallyValidGuestRange(GuestLogTrueSizeAddress, sizeof(LogTrueSize), GuestWordBits) ||
           GuestLogTrueSizeAddress > std::numeric_limits<std::uintptr_t>::max() ||
-          FEXWasmCopyToUser(MutableGuestPointer(GuestLogTrueSizeAddress), &LogTrueSize, sizeof(LogTrueSize)) != 0) {
+          Wasm64CopyToUser(MutableGuestPointer(GuestLogTrueSizeAddress), &LogTrueSize, sizeof(LogTrueSize)) != 0) {
         OutputFault = true;
       }
     }
@@ -899,7 +899,7 @@ long CopyGuestOutputPartial(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t G
   }
   if (!IsNumericallyValidGuestRange(GuestAddress, Length, GuestWordBits) ||
       GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
-      FEXWasmCopyToUserPartial(MutableGuestPointer(GuestAddress), Source, Length) != 0) {
+      Wasm64CopyToUserPartial(MutableGuestPointer(GuestAddress), Source, Length) != 0) {
     return -EFAULT;
   }
   (void)Frame;
@@ -1036,7 +1036,7 @@ long HandleProgramTestRun(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
     if (!ContextInputStorage.Allocate(ContextInputSize)) {
       return -ENOMEM;
     }
-    if (FEXWasmCopyFromUser(ContextInputStorage.Get(), GuestPointer(OriginalTest.ctx_in), ContextPrefixSize) != 0) {
+    if (Wasm64CopyFromUser(ContextInputStorage.Get(), GuestPointer(OriginalTest.ctx_in), ContextPrefixSize) != 0) {
       InvalidateTestRunPointers(Captured, OriginalAttribute);
       return RawBpf(BPF_PROG_TEST_RUN, Captured.Storage.Get(), Captured.Size);
     }
@@ -1069,7 +1069,7 @@ long HandleProgramTestRun(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
     if (!PacketInputStorage.Allocate(PacketInputSize)) {
       return -ENOMEM;
     }
-    if (FEXWasmCopyFromUser(PacketInputStorage.Get(), GuestPointer(OriginalTest.data_in), PacketInputSize) != 0) {
+    if (Wasm64CopyFromUser(PacketInputStorage.Get(), GuestPointer(OriginalTest.data_in), PacketInputSize) != 0) {
       InvalidateTestRunPointers(Captured, OriginalAttribute);
       if (OriginalTest.ctx_in != 0) {
         Captured.Attribute->test.ctx_in = static_cast<std::uint64_t>(PointerWord(ContextInputStorage.Get()));
@@ -1171,7 +1171,7 @@ long CopyGuestOutput(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAdd
   }
   if (!IsNumericallyValidGuestRange(GuestAddress, Length, GuestWordBits) ||
       GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
-      FEXWasmCopyToUser(MutableGuestPointer(GuestAddress), Source, Length) != 0) {
+      Wasm64CopyToUser(MutableGuestPointer(GuestAddress), Source, Length) != 0) {
     return -EFAULT;
   }
   return 0;
@@ -1203,8 +1203,8 @@ long HandleBTFLoad(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAttri
     }
     BTFInputReadable = IsNumericallyValidGuestRange(GuestBTFAddress, BTFSize, GuestWordBits) &&
       GuestBTFAddress <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmValidateGuestRange(Frame, GuestBTFAddress, BTFSize, PROT_READ) == 0 &&
-      FEXWasmCopyFromUser(BTFStorage.Get(), GuestPointer(GuestBTFAddress), BTFSize) == 0;
+      WafexValidateGuestRange(Frame, GuestBTFAddress, BTFSize, PROT_READ) == 0 &&
+      Wasm64CopyFromUser(BTFStorage.Get(), GuestPointer(GuestBTFAddress), BTFSize) == 0;
     Captured.Attribute->btf = BTFInputReadable
       ? PointerWord(BTFStorage.Get())
       : PointerWord(InvalidUserPointer());
@@ -1225,7 +1225,7 @@ long HandleBTFLoad(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAttri
   if (GuestLogAddress != 0 && LogSize != 0 && LogArgumentsValid && !KernelLog) {
     GuestLogBufferWritable = IsNumericallyValidGuestRange(GuestLogAddress, LogSize, GuestWordBits) &&
       GuestLogAddress <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmValidateGuestRange(Frame, GuestLogAddress, LogSize, PROT_WRITE) == 0;
+      WafexValidateGuestRange(Frame, GuestLogAddress, LogSize, PROT_WRITE) == 0;
     if (GuestLogBufferWritable && !LogStorage.Allocate(LogSize)) {
       return -ENOMEM;
     }
@@ -1336,7 +1336,7 @@ long HandleProgramGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
   if (InfoInputLength != 0 &&
       (!IsNumericallyValidGuestRange(GuestInfoAddress, InfoInputLength, GuestWordBits) ||
        GuestInfoAddress > std::numeric_limits<std::uintptr_t>::max() ||
-       FEXWasmCopyFromUser(&InputInfo, GuestPointer(GuestInfoAddress), InfoInputLength) != 0)) {
+       Wasm64CopyFromUser(&InputInfo, GuestPointer(GuestInfoAddress), InfoInputLength) != 0)) {
     // Keep the guest pointer out of the host syscall while allowing the real
     // BPF command to retain its own descriptor/permission/error ordering.
     Captured.Attribute->info.info = PointerWord(InvalidUserPointer());
@@ -1465,7 +1465,7 @@ long HandleProgramGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
         GuestInfoAddress > std::numeric_limits<std::uintptr_t>::max()) {
       return -EFAULT;
     }
-    if (FEXWasmCopyToUser(MutableGuestPointer(GuestInfoAddress), StagedInfo, OutputInfoLength) != 0) {
+    if (Wasm64CopyToUser(MutableGuestPointer(GuestInfoAddress), StagedInfo, OutputInfoLength) != 0) {
       return -EFAULT;
     }
   }
@@ -1522,7 +1522,7 @@ long HandleBTFGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAt
   if (InfoInputLength != 0 &&
       (!IsNumericallyValidGuestRange(GuestInfoAddress, InfoInputLength, GuestWordBits) ||
        GuestInfoAddress > std::numeric_limits<std::uintptr_t>::max() ||
-       FEXWasmCopyFromUser(&InputInfo, GuestPointer(GuestInfoAddress), InfoInputLength) != 0)) {
+       Wasm64CopyFromUser(&InputInfo, GuestPointer(GuestInfoAddress), InfoInputLength) != 0)) {
     Captured.Attribute->info.info = PointerWord(InvalidUserPointer());
     return RawBpf(BPF_OBJ_GET_INFO_BY_FD, Captured.Storage.Get(), Captured.Size);
   }
@@ -1544,7 +1544,7 @@ long HandleBTFGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAt
   if (BTFBytesToCopy != 0) {
     BTFOutputWritable = IsNumericallyValidGuestRange(GuestBTFAddress, BTFBytesToCopy, GuestWordBits) &&
       GuestBTFAddress <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmValidateGuestRange(Frame, GuestBTFAddress, BTFBytesToCopy, PROT_WRITE) == 0;
+      WafexValidateGuestRange(Frame, GuestBTFAddress, BTFBytesToCopy, PROT_WRITE) == 0;
     if (BTFOutputWritable && !BTFStorage.Allocate(BTFBytesToCopy)) {
       return -ENOMEM;
     }
@@ -1564,7 +1564,7 @@ long HandleBTFGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAt
   if (NameBytesToCopy != 0) {
     NameOutputWritable = IsNumericallyValidGuestRange(GuestNameAddress, NameBytesToCopy, GuestWordBits) &&
       GuestNameAddress <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmValidateGuestRange(Frame, GuestNameAddress, NameBytesToCopy, PROT_WRITE) == 0;
+      WafexValidateGuestRange(Frame, GuestNameAddress, NameBytesToCopy, PROT_WRITE) == 0;
     if (NameOutputWritable && !NameStorage.Allocate(NameBytesToCopy)) {
       return -ENOMEM;
     }
@@ -1744,7 +1744,7 @@ long HandleObjectGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   if (InfoInputLength != 0 &&
       (!IsNumericallyValidGuestRange(GuestInfoAddress, InfoInputLength, GuestWordBits) ||
        GuestInfoAddress > std::numeric_limits<std::uintptr_t>::max() ||
-       FEXWasmCopyFromUser(&InputInfo, GuestPointer(GuestInfoAddress), InfoInputLength) != 0)) {
+       Wasm64CopyFromUser(&InputInfo, GuestPointer(GuestInfoAddress), InfoInputLength) != 0)) {
     Captured.Attribute->info.info = PointerWord(InvalidUserPointer());
     return RawBpf(BPF_OBJ_GET_INFO_BY_FD, Captured.Storage.Get(), Captured.Size);
   }
@@ -1787,7 +1787,7 @@ long HandleObjectGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   if (GuestHashAddress != 0 && CapturedHashBytes == sizeof(InputInfo.hash)) {
     if (!IsNumericallyValidGuestRange(GuestHashAddress, MapHashBytes, GuestWordBits) ||
         GuestHashAddress > std::numeric_limits<std::uintptr_t>::max() ||
-        FEXWasmCopyToUser(MutableGuestPointer(GuestHashAddress), HashStorage, MapHashBytes) != 0) {
+        Wasm64CopyToUser(MutableGuestPointer(GuestHashAddress), HashStorage, MapHashBytes) != 0) {
       return -EFAULT;
     }
     auto* StagedInfo = static_cast<struct bpf_map_info*>(InfoStorage.Get());
@@ -1801,7 +1801,7 @@ long HandleObjectGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   if (OutputInfoLength != 0 &&
       (!IsNumericallyValidGuestRange(GuestInfoAddress, OutputInfoLength, GuestWordBits) ||
        GuestInfoAddress > std::numeric_limits<std::uintptr_t>::max() ||
-       FEXWasmCopyToUser(MutableGuestPointer(GuestInfoAddress), InfoStorage.Get(), OutputInfoLength) != 0)) {
+       Wasm64CopyToUser(MutableGuestPointer(GuestInfoAddress), InfoStorage.Get(), OutputInfoLength) != 0)) {
     return -EFAULT;
   }
 
@@ -1812,7 +1812,7 @@ long HandleObjectGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   const std::uint64_t GuestInfoLengthAddress = GuestAttributeAddress + InfoLengthOffset;
   if (!IsNumericallyValidGuestRange(GuestInfoLengthAddress, sizeof(OutputInfoLength), GuestWordBits) ||
       GuestInfoLengthAddress > std::numeric_limits<std::uintptr_t>::max() ||
-      FEXWasmCopyToUser(MutableGuestPointer(GuestInfoLengthAddress), &OutputInfoLength, sizeof(OutputInfoLength)) != 0) {
+      Wasm64CopyToUser(MutableGuestPointer(GuestInfoLengthAddress), &OutputInfoLength, sizeof(OutputInfoLength)) != 0) {
     return -EFAULT;
   }
   return Result;
@@ -1839,7 +1839,7 @@ long HandleMapFreeze(CapturedAttribute& Captured) noexcept {
 long HandleObjectPathCommand(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Command,
                              CapturedAttribute& Captured) {
   char GuestPath[PATH_MAX];
-  const int PathError = FEX::HLE::FEXWasmCopyGuestPath(
+  const int PathError = FEX::HLE::WafexCopyGuestPath(
     Frame, Captured.Attribute->pathname, GuestPath, sizeof(GuestPath));
 
   const char* HostPath {};
@@ -1905,7 +1905,7 @@ long HandleIDCommand(std::uint64_t GuestAttributeAddress, std::int32_t Command,
   const std::uint64_t GuestNextIDAddress = GuestAttributeAddress + NextIDOffset;
   if (!IsNumericallyValidGuestRange(GuestNextIDAddress, sizeof(NextID), GuestWordBits) ||
       GuestNextIDAddress > std::numeric_limits<std::uintptr_t>::max() ||
-      FEXWasmCopyToUser(MutableGuestPointer(GuestNextIDAddress), &NextID, sizeof(NextID)) != 0) {
+      Wasm64CopyToUser(MutableGuestPointer(GuestNextIDAddress), &NextID, sizeof(NextID)) != 0) {
     return -EFAULT;
   }
   return Result;
@@ -1986,14 +1986,14 @@ long HandleElementCommand(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Comm
              Command == BPF_MAP_LOOKUP_AND_DELETE_ELEM || (Command == BPF_MAP_GET_NEXT_KEY && HasKeyInput)) {
     if (!IsNumericallyValidGuestRange(GuestKey, KeySize, GuestWordBits) ||
         GuestKey > std::numeric_limits<std::uintptr_t>::max() ||
-        FEXWasmValidateGuestRange(Frame, GuestKey, KeySize, PROT_READ) != 0) {
+        WafexValidateGuestRange(Frame, GuestKey, KeySize, PROT_READ) != 0) {
       KeyInputValid = false;
       // NULL has a valid GET_NEXT_KEY meaning; use an invalid host pointer to
       // preserve EFAULT for a failed non-NULL guest key capture.
       Captured.Attribute->key = Command == BPF_MAP_GET_NEXT_KEY ? PointerWord(InvalidUserPointer()) : 0;
     } else if (!KeyStorage.Allocate(KeySize)) {
       return -ENOMEM;
-    } else if (FEXWasmCopyFromUser(KeyStorage.Get(), GuestPointer(GuestKey), KeySize) != 0) {
+    } else if (Wasm64CopyFromUser(KeyStorage.Get(), GuestPointer(GuestKey), KeySize) != 0) {
       KeyInputValid = false;
       Captured.Attribute->key = 0;
     } else {
@@ -2006,12 +2006,12 @@ long HandleElementCommand(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Comm
   if (KeyInputValid && Command == BPF_MAP_UPDATE_ELEM) {
     if (!IsNumericallyValidGuestRange(GuestValue, ValueSize, GuestWordBits) ||
         GuestValue > std::numeric_limits<std::uintptr_t>::max() ||
-        FEXWasmValidateGuestRange(Frame, GuestValue, ValueSize, PROT_READ) != 0) {
+        WafexValidateGuestRange(Frame, GuestValue, ValueSize, PROT_READ) != 0) {
       ValueInputValid = false;
       Captured.Attribute->value = 0;
     } else if (!ValueStorage.Allocate(ValueSize)) {
       return -ENOMEM;
-    } else if (FEXWasmCopyFromUser(ValueStorage.Get(), GuestPointer(GuestValue), ValueSize) != 0) {
+    } else if (Wasm64CopyFromUser(ValueStorage.Get(), GuestPointer(GuestValue), ValueSize) != 0) {
       ValueInputValid = false;
       Captured.Attribute->value = 0;
     } else {
@@ -2030,12 +2030,12 @@ long HandleElementCommand(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Comm
     Captured.Attribute->value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(ValueStorage.Get()));
     const bool CanCopyOut = IsNumericallyValidGuestRange(GuestValue, ValueSize, GuestWordBits) &&
       GuestValue <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmValidateGuestRange(Frame, GuestValue, ValueSize, PROT_WRITE) == 0;
+      WafexValidateGuestRange(Frame, GuestValue, ValueSize, PROT_WRITE) == 0;
     const long Result = RawBpf(Command, Captured.Storage.Get(), Captured.Size);
     if (Result < 0) {
       return Result;
     }
-    if (!CanCopyOut || FEXWasmCopyToUser(MutableGuestPointer(GuestValue), ValueStorage.Get(), ValueSize) != 0) {
+    if (!CanCopyOut || Wasm64CopyToUser(MutableGuestPointer(GuestValue), ValueStorage.Get(), ValueSize) != 0) {
       return -EFAULT;
     }
     return Result;
@@ -2050,12 +2050,12 @@ long HandleElementCommand(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Comm
     const std::uint64_t GuestNextKey = OriginalAttribute.next_key;
     const bool CanCopyOut = IsNumericallyValidGuestRange(GuestNextKey, KeySize, GuestWordBits) &&
       GuestNextKey <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmValidateGuestRange(Frame, GuestNextKey, KeySize, PROT_WRITE) == 0;
+      WafexValidateGuestRange(Frame, GuestNextKey, KeySize, PROT_WRITE) == 0;
     const long Result = RawBpf(Command, Captured.Storage.Get(), Captured.Size);
     if (Result < 0) {
       return Result;
     }
-    if (!CanCopyOut || FEXWasmCopyToUser(MutableGuestPointer(GuestNextKey), NextKeyStorage.Get(), KeySize) != 0) {
+    if (!CanCopyOut || Wasm64CopyToUser(MutableGuestPointer(GuestNextKey), NextKeyStorage.Get(), KeySize) != 0) {
       return -EFAULT;
     }
     return Result;
@@ -2146,7 +2146,7 @@ long HandleLookupBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   if (GuestInputCursor != 0) {
     InputCursorValid = IsNumericallyValidGuestRange(GuestInputCursor, CursorSize, GuestWordBits) &&
       GuestInputCursor <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmCopyFromUser(&InputCursor, GuestPointer(GuestInputCursor), CursorSize) == 0;
+      Wasm64CopyFromUser(&InputCursor, GuestPointer(GuestInputCursor), CursorSize) == 0;
   }
 
   std::size_t KeySize {};
@@ -2310,7 +2310,7 @@ long HandleUpdateBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   auto CopyCountToGuest = [&](std::uint32_t Count) noexcept {
     return IsNumericallyValidGuestRange(GuestCountAddress, sizeof(Count), GuestWordBits) &&
       GuestCountAddress <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmCopyToUser(MutableGuestPointer(GuestCountAddress), &Count, sizeof(Count)) == 0;
+      Wasm64CopyToUser(MutableGuestPointer(GuestCountAddress), &Count, sizeof(Count)) == 0;
   };
 
   // Linux publishes the initial zero before reading keys and values. Besides
@@ -2351,8 +2351,8 @@ long HandleUpdateBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
     const std::uint64_t GuestAddress = GuestBase + Offset;
     return IsNumericallyValidGuestRange(GuestAddress, Size, GuestWordBits) &&
       GuestAddress <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmValidateGuestRange(Frame, GuestAddress, Size, PROT_READ) == 0 &&
-      FEXWasmCopyFromUser(Destination, GuestPointer(GuestAddress), Size) == 0;
+      WafexValidateGuestRange(Frame, GuestAddress, Size, PROT_READ) == 0 &&
+      Wasm64CopyFromUser(Destination, GuestPointer(GuestAddress), Size) == 0;
   };
 
   // Keep the input capture order aligned with generic_map_update_batch: each
@@ -2464,7 +2464,7 @@ long HandleDeleteBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   auto CopyCountToGuest = [&](std::uint32_t Count) noexcept {
     return IsNumericallyValidGuestRange(GuestCountAddress, sizeof(Count), GuestWordBits) &&
       GuestCountAddress <= std::numeric_limits<std::uintptr_t>::max() &&
-      FEXWasmCopyToUser(MutableGuestPointer(GuestCountAddress), &Count, sizeof(Count)) == 0;
+      Wasm64CopyToUser(MutableGuestPointer(GuestCountAddress), &Count, sizeof(Count)) == 0;
   };
 
   // The kernel clears the count before copying any key. This also preserves
@@ -2496,8 +2496,8 @@ long HandleDeleteBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
     const std::uint64_t GuestKey = GuestKeys + KeyOffset;
     if (!IsNumericallyValidGuestRange(GuestKey, KeySize, GuestWordBits) ||
         GuestKey > std::numeric_limits<std::uintptr_t>::max() ||
-        FEXWasmValidateGuestRange(Frame, GuestKey, KeySize, PROT_READ) != 0 ||
-        FEXWasmCopyFromUser(static_cast<std::byte*>(KeyStorage.Get()) + KeyOffset, GuestPointer(GuestKey),
+        WafexValidateGuestRange(Frame, GuestKey, KeySize, PROT_READ) != 0 ||
+        Wasm64CopyFromUser(static_cast<std::byte*>(KeyStorage.Get()) + KeyOffset, GuestPointer(GuestKey),
                             KeySize) != 0) {
       InputFault = true;
       break;
@@ -2634,7 +2634,7 @@ std::uint64_t GuestBpf(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Command
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestBpf64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Command, std::uint64_t GuestAttr,
+WafexGuestBpf64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Command, std::uint64_t GuestAttr,
                   std::uint32_t AttrSize) {
   if (Frame == nullptr) {
     return EncodeResult(-EFAULT);
@@ -2644,7 +2644,7 @@ FEXWasmGuestBpf64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Command, std
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestBpf32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Command, std::uint32_t GuestAttr,
+WafexGuestBpf32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Command, std::uint32_t GuestAttr,
                   std::uint32_t AttrSize) {
   if (Frame == nullptr) {
     return EncodeResult(-EFAULT);

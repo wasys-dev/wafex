@@ -9,22 +9,22 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMbind(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMbind(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Addr, std::uint64_t Len, std::int32_t Mode,
   std::uint64_t GuestNodemask, std::uint64_t Maxnode, std::uint32_t Flags, bool Is32Bit);
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetMempolicy(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSetMempolicy(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Mode, std::uint64_t GuestNodemask,
   std::uint64_t Maxnode, bool Is32Bit);
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetMempolicy(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestGetMempolicy(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestModeOut, std::uint64_t GuestNodemaskOut,
   std::uint64_t Maxnode, std::uint64_t Addr, std::uint64_t Flags, bool Is32Bit);
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMigratePages(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMigratePages(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t Maxnode,
   std::uint64_t GuestOldNodes, std::uint64_t GuestNewNodes, bool Is32Bit);
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMovePages(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestMovePages(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t Count, std::uint64_t GuestPages,
   std::uint64_t GuestNodes, std::uint64_t GuestStatus, std::int32_t Flags, bool Is32Bit);

@@ -40,37 +40,37 @@ void TestWow64Compat32ModeAndIRCompile() {
   FEX::HLE::ThreadStateObject Thread {};
   Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Thread.gdt;
   Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = nullptr;
-  FEX::HLE::FEXWasmInitializeThreadSegments(&Frame, &Thread, false, true);
+  FEX::HLE::WafexInitializeThreadSegments(&Frame, &Thread, false, true);
 
-  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
-  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'1000ULL));
+  CHECK(FEX::HLE::WafexIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::WafexApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'1000ULL));
   CHECK(Frame.State.cs_idx == 0x23);
-  CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(!FEX::HLE::WafexIs64BitCodeSegment(&Frame, true));
   const auto* Seg = FEXCore::Core::CPUState::GetSegmentFromIndex(Frame.State, Frame.State.cs_idx);
   CHECK(Seg != nullptr);
   CHECK(Seg->L == 0 && Seg->D == 1);
 
   // 2. Verify RIP normalization and mode-tagged code-cache keys in Compat32Mode (CS=0x23) vs 64-bit mode (CS=0x33).
   constexpr uint64_t HighRIP = 0x12345678'0040'1000ULL;
-  CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, HighRIP) == 0x0040'1000ULL);
-  CHECK(FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, HighRIP) == (0x0040'1000ULL | FEX::HLE::FEXWasmCompat32CacheTag));
-  CHECK(FEX::HLE::FEXWasmCodeCacheKey(&Frame, false, HighRIP) == 0x0040'1000ULL);
-  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, HighRIP));
-  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
-  CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, HighRIP) == HighRIP);
-  CHECK(FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, 0x0040'1000ULL) == 0x0040'1000ULL);
-  CHECK(FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, 0x0040'1000ULL) !=
-        (0x0040'1000ULL | FEX::HLE::FEXWasmCompat32CacheTag));
+  CHECK(FEX::HLE::WafexNormalizeCodeSegmentRIP(&Frame, true, HighRIP) == 0x0040'1000ULL);
+  CHECK(FEX::HLE::WafexCodeCacheKey(&Frame, true, HighRIP) == (0x0040'1000ULL | FEX::HLE::WafexCompat32CacheTag));
+  CHECK(FEX::HLE::WafexCodeCacheKey(&Frame, false, HighRIP) == 0x0040'1000ULL);
+  CHECK(FEX::HLE::WafexApplyCodeSegmentTransition(&Frame, 0x33, HighRIP));
+  CHECK(FEX::HLE::WafexIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::WafexNormalizeCodeSegmentRIP(&Frame, true, HighRIP) == HighRIP);
+  CHECK(FEX::HLE::WafexCodeCacheKey(&Frame, true, 0x0040'1000ULL) == 0x0040'1000ULL);
+  CHECK(FEX::HLE::WafexCodeCacheKey(&Frame, true, 0x0040'1000ULL) !=
+        (0x0040'1000ULL | FEX::HLE::WafexCompat32CacheTag));
 
   // Verify WasmTailCache keeps Compat32 (CS=0x23) and 64-bit (CS=0x33) slots isolated at the same low-4GB RIP,
-  // and FEXWasmBumpTailCacheEpoch invalidates both.
+  // and WafexBumpTailCacheEpoch invalidates both.
   {
     FEXCore::CPU::WasmTailCache TailCache {};
     const uint64_t Epoch0 = FEXCore::CPU::GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
-    CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'1000ULL));
-    const uint64_t Key32 = FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, 0x0040'1000ULL);
-    CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x0040'1000ULL));
-    const uint64_t Key64 = FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, 0x0040'1000ULL);
+    CHECK(FEX::HLE::WafexApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'1000ULL));
+    const uint64_t Key32 = FEX::HLE::WafexCodeCacheKey(&Frame, true, 0x0040'1000ULL);
+    CHECK(FEX::HLE::WafexApplyCodeSegmentTransition(&Frame, 0x33, 0x0040'1000ULL));
+    const uint64_t Key64 = FEX::HLE::WafexCodeCacheKey(&Frame, true, 0x0040'1000ULL);
     CHECK(Key32 != Key64);
 
     TailCache.Insert(Key32, 101ULL, Epoch0, Epoch0);
@@ -78,7 +78,7 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(TailCache.Lookup(Key32, Epoch0) == 101ULL);
     CHECK(TailCache.Lookup(Key64, Epoch0) == 202ULL);
 
-    FEXCore::CPU::FEXWasmBumpTailCacheEpoch();
+    FEXCore::CPU::WafexBumpTailCacheEpoch();
     const uint64_t Epoch1 = FEXCore::CPU::GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
     CHECK(Epoch1 != Epoch0);
     CHECK(TailCache.Lookup(Key32, Epoch1) == 0ULL);
@@ -90,7 +90,7 @@ void TestWow64Compat32ModeAndIRCompile() {
   Frame.State.fs_cached = 0x7ffdf000ULL;
   Frame.State.gs_idx = 0;
   Frame.State.gs_cached = 0x7ffe0000ULL;
-  FEX::HLE::FEXWasmInitializeThreadSegments(&Frame, &Thread, false, true);
+  FEX::HLE::WafexInitializeThreadSegments(&Frame, &Thread, false, true);
   CHECK(Frame.State.cs_idx == 0x33 && Frame.State.ss_idx == 0x2b);
   CHECK(Frame.State.ds_idx == 0 && Frame.State.es_idx == 0);
   CHECK(Frame.State.fs_idx == 0x63 && Frame.State.fs_cached == 0x7ffdf000ULL);
@@ -107,12 +107,12 @@ void TestWow64Compat32ModeAndIRCompile() {
   // 64-bit signal entry restores CS=0x33 and replaces invalid SS (e.g. 0 or code selector 0x23) with 0x2b.
   Frame.State.cs_idx = 0x23;
   Frame.State.ss_idx = 0x23;
-  FEX::HLE::FEXWasmSetSignalEntrySegments(&Frame, &Thread, true);
+  FEX::HLE::WafexSetSignalEntrySegments(&Frame, &Thread, true);
   CHECK(Frame.State.cs_idx == 0x33 && Frame.State.ss_idx == 0x2b);
   CHECK(Frame.State.fs_cached == 0x7ffdf000ULL && Frame.State.gs_cached == 0x7ffe0000ULL);
 
   // 32-bit signal entry sets CS=0x23, SS=DS=ES=0x2b while preserving FS/GS.
-  FEX::HLE::FEXWasmSetSignalEntrySegments(&Frame, &Thread, false);
+  FEX::HLE::WafexSetSignalEntrySegments(&Frame, &Thread, false);
   CHECK(Frame.State.cs_idx == 0x23 && Frame.State.ss_idx == 0x2b);
   CHECK(Frame.State.ds_idx == 0x2b && Frame.State.es_idx == 0x2b);
   CHECK(Frame.State.fs_cached == 0x7ffdf000ULL && Frame.State.gs_cached == 0x7ffe0000ULL);
@@ -121,7 +121,7 @@ void TestWow64Compat32ModeAndIRCompile() {
   FEXCore::Core::CPUState::gdt_segment FakeLdt[2] {};
   Thread.ldt_entries = FakeLdt;
   Thread.ldt_entry_count = 2;
-  FEX::HLE::FEXWasmInitializeThreadSegments(&Frame, &Thread, true, true);
+  FEX::HLE::WafexInitializeThreadSegments(&Frame, &Thread, true, true);
   CHECK(Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] == FakeLdt);
   CHECK(Frame.State.cs_idx == 0x23 && Frame.State.fs_cached == 0x7ffdf000ULL);
   Thread.ldt_entries = nullptr;
@@ -147,19 +147,19 @@ void TestWow64Compat32ModeAndIRCompile() {
   Frame.State.fs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*TlsSeg);
   Frame.State.gs_cached = 0x7FFE'0000ULL;
   // Transition CS=0x33 -> CS=0x23 -> CS=0x33 preserves TEB32 (fs_cached) and TEB64 (gs_cached).
-  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x7F00'0000'1000ULL));
-  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
-  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x1234'0040'2000ULL));
-  CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::WafexApplyCodeSegmentTransition(&Frame, 0x33, 0x7F00'0000'1000ULL));
+  CHECK(FEX::HLE::WafexIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::WafexApplyCodeSegmentTransition(&Frame, 0x23, 0x1234'0040'2000ULL));
+  CHECK(!FEX::HLE::WafexIs64BitCodeSegment(&Frame, true));
   CHECK(Frame.State.rip == 0x0040'2000ULL);
   CHECK(Frame.State.fs_idx == 0x63 && Frame.State.fs_cached == Teb32Base);
   CHECK(Frame.State.gs_cached == 0x7FFE'0000ULL);
 
   // DF flag (RFLAG_DF_RAW_LOC) is preserved across CS=0x23 <-> CS=0x33 transitions.
   Frame.State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] = 1;
-  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x7F00'0000'2000ULL));
+  CHECK(FEX::HLE::WafexApplyCodeSegmentTransition(&Frame, 0x33, 0x7F00'0000'2000ULL));
   CHECK(Frame.State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] == 1);
-  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'3000ULL));
+  CHECK(FEX::HLE::WafexApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'3000ULL));
   CHECK(Frame.State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] == 1);
   Frame.State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] = 0;
 
@@ -176,7 +176,7 @@ void TestWow64Compat32ModeAndIRCompile() {
     const std::string DispSrc((std::istreambuf_iterator<char>(DispIn)), std::istreambuf_iterator<char>());
     CHECK(DispSrc.find("const uint64_t StackAdjustment = Is64BitMode ? 16 : 12;") != std::string::npos);
     CHECK(DispSrc.find("CallbackReturnAddress32 = static_cast<uint32_t>(CallbackReturnAddress);") != std::string::npos);
-    CHECK(DispSrc.find("FEX::HLE::FEXWasmCodeCacheKey(Frame, ProcessIs64Bit, RIP);") != std::string::npos);
+    CHECK(DispSrc.find("FEX::HLE::WafexCodeCacheKey(Frame, ProcessIs64Bit, RIP);") != std::string::npos);
     CHECK(DispSrc.find("FEX::HLE::TryPrepareWasmThreadExit(Frame, static_cast<int>(Status))") != std::string::npos);
     CHECK(DispSrc.find("Mode == DispatchMode::SignalHandler || Mode == DispatchMode::Callback") != std::string::npos);
     CHECK(DispSrc.find("if (Mode == DispatchMode::Normal && Frame->WasmSignalHandlerDepth == 0)") != std::string::npos);
@@ -187,20 +187,20 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(TidSrc.find("bool TryPrepareWasmThreadExit(") != std::string::npos);
     CHECK(TidSrc.find("WasmExiting.store(true, std::memory_order_release)") != std::string::npos);
     CHECK(TidSrc.find("_SyscallHandler->UninstallTLSState") == std::string::npos);
-    CHECK(TidSrc.find("FEXCore::CPU::FEXWasmUntrackActiveThread();") != std::string::npos);
-    CHECK(TidSrc.find("FEXWasmMaybeFinishPThreadExit(") != std::string::npos);
+    CHECK(TidSrc.find("FEXCore::CPU::WafexUntrackActiveThread();") != std::string::npos);
+    CHECK(TidSrc.find("WafexMaybeFinishPThreadExit(") != std::string::npos);
     CHECK(TidSrc.find("DeallocateStackObjectAndExit(") != std::string::npos);
-    CHECK(DispSrc.find("FEXWasmPostStackPivot(") != std::string::npos);
+    CHECK(DispSrc.find("WafexPostStackPivot(") != std::string::npos);
 
     std::ifstream StackIn(RepoRoot + "Source/Interface/Core/Dispatcher/Wasm64Stack.s");
     CHECK(StackIn.is_open());
     const std::string StackSrc((std::istreambuf_iterator<char>(StackIn)), std::istreambuf_iterator<char>());
-    CHECK(StackSrc.find("call FEXWasmPostStackPivot") != std::string::npos);
+    CHECK(StackSrc.find("call WafexPostStackPivot") != std::string::npos);
 
     std::ifstream CtxRtIn(RepoRoot + "Source/Interface/Context/ContextRuntime.cpp");
     CHECK(CtxRtIn.is_open());
     const std::string CtxRtSrc((std::istreambuf_iterator<char>(CtxRtIn)), std::istreambuf_iterator<char>());
-    CHECK(CtxRtSrc.find("FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);") != std::string::npos);
+    CHECK(CtxRtSrc.find("FEX::HLE::WafexCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);") != std::string::npos);
     CHECK(CtxRtSrc.find("AddBlockExecutableRange(Thread, CacheEntryPoints,") != std::string::npos);
 
     std::ifstream SegIn(RepoRoot + "Source/Interface/HLE/GuestSegmentDescriptor.cpp");
@@ -214,9 +214,9 @@ void TestWow64Compat32ModeAndIRCompile() {
     // and RoundingStateOps.cpp EmitCheckMXCSR 0xFFFF0000 check.
     Frame.State.mxcsr = 0x1F80U;
     Frame.WasmFPControl = 0x11U;
-    CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'4000ULL));
+    CHECK(FEX::HLE::WafexApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'4000ULL));
     CHECK(Frame.State.mxcsr == 0x1F80U && Frame.WasmFPControl == 0x11U);
-    CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x7F00'0000'4000ULL));
+    CHECK(FEX::HLE::WafexApplyCodeSegmentTransition(&Frame, 0x33, 0x7F00'0000'4000ULL));
     CHECK(Frame.State.mxcsr == 0x1F80U && Frame.WasmFPControl == 0x11U);
 
     std::ifstream RoundIn(RepoRoot + "Source/Interface/Core/JIT/RoundingStateOps.cpp");
@@ -295,7 +295,7 @@ void TestWow64Compat32ModeAndIRCompile() {
 
   // 5. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
   const std::string FrontendPath =
-    std::string(FEX_WASM_SOURCE_DIR) + "/FEXCore/Source/Interface/Core/Frontend.cpp";
+    std::string(WAFEX_SOURCE_DIR) + "/FEXCore/Source/Interface/Core/Frontend.cpp";
   std::ifstream In(FrontendPath);
   CHECK(In.is_open());
   const std::string Content((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());

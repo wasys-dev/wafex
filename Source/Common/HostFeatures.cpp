@@ -31,7 +31,7 @@ void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures) {
   FEX_CONFIG_OPT(SMCChecks, SMCCHECKS);
   // Under default CONFIG_SMC_MTRACK, WasmGuestAddressSpace write-protects
   // compiled writable code pages (software MTRACK) so we avoid emitting
-  // per-instruction FEXWasmValidateCodeBytes checks. Keep byte validation
+  // per-instruction WafexValidateCodeBytes checks. Keep byte validation
   // enabled only when CONFIG_SMC_FULL is explicitly requested (Linux builds
   // never activate ARM64EC MonoDetected backpatcher blocks).
   HostFeatures.SupportsCodeByteValidation = (SMCChecks() == FEXCore::Config::CONFIG_SMC_FULL);
@@ -59,7 +59,7 @@ void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures) {
   HostFeatures.SupportsRCPC = false;
   HostFeatures.SupportsTSOImm9 = false;
   HostFeatures.SupportsRAND = false;
-#if defined(FEX_WASM_EXPERIMENTAL_AVX) && FEX_WASM_EXPERIMENTAL_AVX
+#if defined(WAFEX_EXPERIMENTAL_AVX) && WAFEX_EXPERIMENTAL_AVX
   // This opt-in only makes the existing split AVX lowering reachable for
   // focused experiments. It does not imply complete AVX instruction support.
   HostFeatures.SupportsAVX = true;

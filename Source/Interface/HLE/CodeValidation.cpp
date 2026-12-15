@@ -40,7 +40,7 @@ void RecordInstructionFetchFault(FEXCore::Core::CpuStateFrame* Frame, std::uint6
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmValidateCodeBytes(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexValidateCodeBytes(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::uint64_t ExpectedLow, std::uint64_t ExpectedHigh, std::uint32_t Length) {
   RequireActiveFrame(Frame);
   if (Length == 0 || Length > MaximumCodeValidationLength) {
@@ -54,7 +54,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmValidateCodeBytes(
   }
   std::array<std::uint8_t, MaximumCodeValidationLength> CurrentBytes {};
   std::uint64_t FaultAddress = Address;
-  if (!FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Frame->Thread, Address, CurrentBytes.data(), Length, &FaultAddress)) {
+  if (!FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Frame->Thread, Address, CurrentBytes.data(), Length, &FaultAddress)) {
     RecordInstructionFetchFault(Frame, FaultAddress);
     return 0;
   }

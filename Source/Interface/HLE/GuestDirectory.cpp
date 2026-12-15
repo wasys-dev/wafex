@@ -442,7 +442,7 @@ std::uint64_t GetDents(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std
   if (Result != 0) {
     constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
     if (GuestOutput == 0 || GuestOutput > MaxAddress || Result > MaxAddress - GuestOutput ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), Buffer, static_cast<std::size_t>(Result)) != 0) {
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), Buffer, static_cast<std::size_t>(Result)) != 0) {
       return ErrorResult(EFAULT);
     }
   }
@@ -451,16 +451,16 @@ std::uint64_t GetDents(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetdents(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput, std::uint32_t Count) {
+WafexGuestGetdents(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput, std::uint32_t Count) {
   return GetDents(Frame, FD, GuestOutput, Count, false);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetdents32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput, std::uint32_t Count) {
+WafexGuestGetdents32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput, std::uint32_t Count) {
   return GetDents(Frame, FD, GuestOutput, Count, false, true);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetdents64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput, std::uint32_t Count) {
+WafexGuestGetdents64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestOutput, std::uint32_t Count) {
   return GetDents(Frame, FD, GuestOutput, Count, true);
 }

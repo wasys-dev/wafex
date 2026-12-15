@@ -13,7 +13,7 @@
 #include <time.h>
 
 static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm CPU feature bridge requires 64-bit pointers");
-static_assert(sizeof(FEXWasmCPUIDVector) == 16, "CPUID bridge result must match a Wasm v128");
+static_assert(sizeof(WafexCPUIDVector) == 16, "CPUID bridge result must match a Wasm v128");
 
 namespace {
 FEXCore::Context::Context* GetContext(FEXCore::Core::CpuStateFrame* Frame, const char* Operation) {
@@ -31,19 +31,19 @@ FEXCore::Context::Context* GetContext(FEXCore::Core::CpuStateFrame* Frame, const
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY FEXWasmCPUIDVector FEXWasmCPUID(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Function,
+extern "C" FEX_DEFAULT_VISIBILITY WafexCPUIDVector WafexCPUID(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Function,
                                                                     std::uint64_t Leaf) {
   const auto Results = GetContext(Frame, "Wasm CPUID bridge")
                          ->RunCPUIDFunction(static_cast<std::uint32_t>(Function), static_cast<std::uint32_t>(Leaf));
-  return FEXWasmCPUIDVector {Results.eax, Results.ebx, Results.ecx, Results.edx};
+  return WafexCPUIDVector {Results.eax, Results.ebx, Results.ecx, Results.edx};
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmXGetBV(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Function) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexXGetBV(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Function) {
   const auto Results = GetContext(Frame, "Wasm XGetBV bridge")->RunXCRFunction(static_cast<std::uint32_t>(Function));
   return (static_cast<std::uint64_t>(Results.edx) << 32) | Results.eax;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmCycleCounter(FEXCore::Core::CpuStateFrame* Frame) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexCycleCounter(FEXCore::Core::CpuStateFrame* Frame) {
   static_cast<void>(GetContext(Frame, "Wasm cycle-counter bridge"));
 
   timespec Time {};

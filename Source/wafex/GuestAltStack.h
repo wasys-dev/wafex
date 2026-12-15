@@ -9,5 +9,5 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigaltstack(FEXCore::Core::CpuStateFrame* Frame, uint64_t NewSS, uint64_t OldSS,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSigaltstack(FEXCore::Core::CpuStateFrame* Frame, uint64_t NewSS, uint64_t OldSS,
                                                                    uint32_t GuestWordBits) noexcept;

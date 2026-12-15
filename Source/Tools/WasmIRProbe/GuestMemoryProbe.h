@@ -97,26 +97,26 @@ inline std::optional<GuestMemoryProbeImports> ImportGuestMemoryProbeScalars(Code
 
   const FunctionType LoadType {{ValType::I64, ValType::I64, ValType::I32}, {ValType::I64}};
   const uint32_t LoadTypeIndex = Builder.GetOrAddType(LoadType);
-  Imports.Load = Builder.TryImportFunction("env", "FEXWasmMemoryLoad", LoadTypeIndex);
-  Imports.LoadVectorLow = Builder.TryImportFunction("env", "FEXWasmMemoryLoadVectorLow", LoadTypeIndex);
-  Imports.LoadVectorHigh = Builder.TryImportFunction("env", "FEXWasmMemoryLoadVectorHigh", LoadTypeIndex);
+  Imports.Load = Builder.TryImportFunction("env", "WafexMemoryLoad", LoadTypeIndex);
+  Imports.LoadVectorLow = Builder.TryImportFunction("env", "WafexMemoryLoadVectorLow", LoadTypeIndex);
+  Imports.LoadVectorHigh = Builder.TryImportFunction("env", "WafexMemoryLoadVectorHigh", LoadTypeIndex);
 
   const FunctionType StoreType {{ValType::I64, ValType::I64, ValType::I64, ValType::I32}, {}};
   const uint32_t StoreTypeIndex = Builder.GetOrAddType(StoreType);
-  Imports.Store = Builder.TryImportFunction("env", "FEXWasmMemoryStore", StoreTypeIndex);
+  Imports.Store = Builder.TryImportFunction("env", "WafexMemoryStore", StoreTypeIndex);
 
   const FunctionType StoreVectorType {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I32}, {}};
   const uint32_t StoreVectorTypeIndex = Builder.GetOrAddType(StoreVectorType);
-  Imports.StoreVectorScalar = Builder.TryImportFunction("env", "FEXWasmMemoryStoreVectorScalar", StoreVectorTypeIndex);
+  Imports.StoreVectorScalar = Builder.TryImportFunction("env", "WafexMemoryStoreVectorScalar", StoreVectorTypeIndex);
 
   const FunctionType AtomicType {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I32, ValType::I32}, {ValType::I64}};
   const uint32_t AtomicTypeIndex = Builder.GetOrAddType(AtomicType);
-  Imports.Atomic = Builder.TryImportFunction("env", "FEXWasmMemoryAtomic", AtomicTypeIndex);
+  Imports.Atomic = Builder.TryImportFunction("env", "WafexMemoryAtomic", AtomicTypeIndex);
 
   const FunctionType CAS128Type {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64}, {ValType::I64}};
   const uint32_t CAS128TypeIndex = Builder.GetOrAddType(CAS128Type);
-  Imports.CAS128Low = Builder.TryImportFunction("env", "FEXWasmMemoryCAS128Low", CAS128TypeIndex);
-  Imports.CAS128High = Builder.TryImportFunction("env", "FEXWasmMemoryCAS128High", CAS128TypeIndex);
+  Imports.CAS128Low = Builder.TryImportFunction("env", "WafexMemoryCAS128Low", CAS128TypeIndex);
+  Imports.CAS128High = Builder.TryImportFunction("env", "WafexMemoryCAS128High", CAS128TypeIndex);
 
   if (!Imports.Load || !Imports.Store || !Imports.Atomic || !Imports.LoadVectorLow || !Imports.LoadVectorHigh ||
       !Imports.StoreVectorScalar || !Imports.CAS128Low || !Imports.CAS128High) {

@@ -44,7 +44,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            BUILDER.patch_kernel(source, ["FEXWasmHelper"])
+            BUILDER.patch_kernel(source, ["WafexHelper"])
 
             wasm = (source / "wasm.ts").read_text(encoding="utf-8")
             typed = (source / "user-functions.ts").read_text(encoding="utf-8")
@@ -226,7 +226,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 generic_source,
                 generic_staged,
                 exported_package,
-                helper_names=["FEXWasmHelper"],
+                helper_names=["WafexHelper"],
                 generic_worker_imports=True,
             )
             self.assertTrue(generic_info["genericWorkerImportProviders"])
@@ -240,14 +240,14 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             provider_options = (generic_staged / "WorkerImportProviderOptions.js").read_text(
                 encoding="utf-8"
             )
-            self.assertIn('"helperNames": ["FEXWasmHelper"]', provider_options)
-            self.assertIn('"dbName": "fex-wasm-code-cache"', provider_options)
+            self.assertIn('"helperNames": ["WafexHelper"]', provider_options)
+            self.assertIn('"dbName": "wafex-code-cache"', provider_options)
             runtime_modules = BUILDER.runtime_arena_modules(
                 generic_staged,
                 {
                     "codeArenaSource": "distro-package",
                     "genericWorkerImportProviders": True,
-                    "helpers": ["FEXWasmHelper"],
+                    "helpers": ["WafexHelper"],
                 },
             )
             self.assertEqual(runtime_modules["WorkerImportProvider"], expected_wrapper)
@@ -322,10 +322,10 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                         "if (typeof provider.createInstance !== 'function') process.exit(6);"
                         "const core = await import(pathToFileURL(process.argv[1].replace('WorkerImportProvider.js', 'WorkerImports.js')).href);"
                         "if (core.receivedOptions.namespaces.join(',') !== 'wasm_code_arena_v1,fex_jit_v1') process.exit(7);"
-                        "if (core.receivedOptions.helperNames.join(',') !== 'FEXWasmHelper') process.exit(8);"
+                        "if (core.receivedOptions.helperNames.join(',') !== 'WafexHelper') process.exit(8);"
                         "if (core.receivedOptions.maxSlots !== 32768 || core.receivedOptions.maxBytes !== 192 * 1024 * 1024) process.exit(9);"
                         "if (core.receivedOptions.maxArenas !== 4) process.exit(10);"
-                        "if (core.receivedOptions.codeCache.dbName !== 'fex-wasm-code-cache') process.exit(11);"
+                        "if (core.receivedOptions.codeCache.dbName !== 'wafex-code-cache') process.exit(11);"
                         "if (core.receivedOptions.codeCache.maxEntries !== 65536 || core.receivedOptions.codeCache.maxTotalBytes !== 512 * 1024 * 1024) process.exit(12);"
                     ),
                     str(generic_staged / "WorkerImportProvider.js"),

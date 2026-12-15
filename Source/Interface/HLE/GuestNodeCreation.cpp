@@ -39,7 +39,7 @@ int CopyNodePath(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, c
   }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-  return FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  return FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
 }
 
 std::uint64_t CreateNodeAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
@@ -53,7 +53,7 @@ std::uint64_t CreateNodeAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Dir
   // mknodat is a raw syscall route. Only translate the guest pointer into a
   // safe host-owned pathname; preserve the kernel's dirfd/path/flags behavior.
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_mknodat, static_cast<long>(DirFD),
+  const long Result = Wafex::HostSyscall(SYS_mknodat, static_cast<long>(DirFD),
                                           static_cast<long>(reinterpret_cast<std::uintptr_t>(HostPath)),
                                           static_cast<unsigned long>(Mode), static_cast<unsigned long>(Device));
   return HostResult(Result);
@@ -95,13 +95,13 @@ std::uint64_t CreateNode(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestMknodat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
+WafexGuestMknodat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
                       std::uint32_t Mode, std::uint32_t Device) {
   return CreateNodeAt(Frame, DirFD, GuestPath, Mode, Device);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestMknod64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint32_t Mode,
+WafexGuestMknod64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint32_t Mode,
                     std::uint32_t Device) {
   return CreateNode(Frame, GuestPath, Mode, Device);
 }

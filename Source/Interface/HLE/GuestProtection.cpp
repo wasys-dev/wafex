@@ -9,7 +9,7 @@
 #include <sys/mman.h>
 
 namespace FEX::HLE {
-int FEXWasmPrepareGuestProtection(FEXCore::Context::Context* Context, uint64_t Address, uint64_t Length, uint32_t Protection,
+int WafexPrepareGuestProtection(FEXCore::Context::Context* Context, uint64_t Address, uint64_t Length, uint32_t Protection,
                                   FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings& Prepared) noexcept {
   constexpr uint64_t PageSize = 4096;
   constexpr uint64_t PageMask = PageSize - 1;

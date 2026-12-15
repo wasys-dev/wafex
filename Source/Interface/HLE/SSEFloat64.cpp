@@ -96,13 +96,13 @@ namespace {
   }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFloat64(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
+extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFloat64(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
                                                                   uint64_t LeftBits, uint64_t RightBits) {
   if (!Frame) {
-    ERROR_AND_DIE_FMT("FEXWasmSSEFloat64 called without a CPU state frame");
+    ERROR_AND_DIE_FMT("WafexSSEFloat64 called without a CPU state frame");
   }
   if (!Frame->Thread) {
-    ERROR_AND_DIE_FMT("FEXWasmSSEFloat64 called without an active FEX thread");
+    ERROR_AND_DIE_FMT("WafexSSEFloat64 called without an active FEX thread");
   }
   if (Operation > static_cast<uint32_t>(WasmSSEOperation::SquareRoot)) {
     UnknownOperation(Operation);

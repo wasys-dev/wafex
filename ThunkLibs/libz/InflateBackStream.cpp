@@ -7,13 +7,13 @@
 
 #include <memory>
 
-#if defined(FEXWASM_LIBZ_LOCAL_STREAM_ENGINE)
-#define FEXWASM_LIBZ_BACK_INTERNAL static
+#if defined(WAFEX_LIBZ_LOCAL_STREAM_ENGINE)
+#define WAFEX_LIBZ_BACK_INTERNAL static
 #else
-#define FEXWASM_LIBZ_BACK_INTERNAL [[gnu::visibility("hidden")]]
+#define WAFEX_LIBZ_BACK_INTERNAL [[gnu::visibility("hidden")]]
 #endif
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 namespace {
 
 constexpr uint64_t BackStreamError = PackInflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
@@ -21,13 +21,13 @@ constexpr uint64_t BackStreamError = PackInflateResult(Z_STREAM_ERROR, InflateMe
 template<typename T>
 bool ReadBackField(uint64_t Stream, std::size_t Member, T& Value) noexcept {
   const uint64_t Address = Member <= UINT64_MAX - Stream ? Stream + Member : UINT64_MAX;
-  return FEXWasmReadThunkArguments(&Value, Address, sizeof(Value));
+  return Wasm64ReadThunkArguments(&Value, Address, sizeof(Value));
 }
 
 template<typename T>
 bool WriteBackField(uint64_t Stream, std::size_t Member, const T& Value) noexcept {
   const uint64_t Address = Member <= UINT64_MAX - Stream ? Stream + Member : UINT64_MAX;
-  return FEXWasmWriteThunkResult(Address, &Value, sizeof(Value));
+  return Wasm64WriteThunkResult(Address, &Value, sizeof(Value));
 }
 
 SessionReference AcquireBackSession(uint64_t Stream) noexcept {
@@ -94,7 +94,7 @@ bool LoadBackInput(BackCallbacks& Run, uint64_t GuestAddress, unsigned Length) n
     Run.Input.reset(Storage);
     Run.InputCapacity = Length;
   }
-  if (!FEXWasmReadThunkArguments(Run.Input.get(), GuestAddress, Length)) {
+  if (!Wasm64ReadThunkArguments(Run.Input.get(), GuestAddress, Length)) {
     Run.BridgeError = Z_BUF_ERROR;
     return false;
   }
@@ -109,7 +109,7 @@ unsigned BackInput(void* Descriptor, z_const unsigned char** Input) {
     return 0;
   }
   BackInputPacket Packet {Run.InputDescriptor, 0, 0, 0};
-  if (!FEXWasmInvokeGuestCallbackPacket64(Run.InputUnpacker, Run.InputTarget, &Packet, sizeof(Packet), alignof(BackInputPacket))) {
+  if (!Wasm64InvokeGuestCallbackPacket64(Run.InputUnpacker, Run.InputTarget, &Packet, sizeof(Packet), alignof(BackInputPacket))) {
     Run.BridgeError = Z_BUF_ERROR;
     return 0;
   }
@@ -126,12 +126,12 @@ int BackOutput(void* Descriptor, Bytef* Data, unsigned Length) {
     return 1;
   }
   if (Data != Run.Session.BackWindow || Length > Run.Session.BackWindowSize ||
-      !FEXWasmWriteThunkResult(Run.Session.GuestBackWindow, Data, Length)) {
+      !Wasm64WriteThunkResult(Run.Session.GuestBackWindow, Data, Length)) {
     Run.BridgeError = Z_BUF_ERROR;
     return 1;
   }
   BackOutputPacket Packet {Run.OutputDescriptor, Run.Session.GuestBackWindow, Length, 0};
-  if (!FEXWasmInvokeGuestCallbackPacket64(Run.OutputUnpacker, Run.OutputTarget, &Packet, sizeof(Packet), alignof(BackOutputPacket))) {
+  if (!Wasm64InvokeGuestCallbackPacket64(Run.OutputUnpacker, Run.OutputTarget, &Packet, sizeof(Packet), alignof(BackOutputPacket))) {
     Run.BridgeError = Z_BUF_ERROR;
     return 1;
   }
@@ -145,11 +145,11 @@ int EndBackNative(StreamSession& Session) noexcept {
 
 } // namespace
 
-FEXWASM_LIBZ_BACK_INTERNAL uint64_t InflateBackInitResult(
+WAFEX_LIBZ_BACK_INTERNAL uint64_t InflateBackInitResult(
   uint64_t Stream, int WindowBits, uint64_t Window, uint64_t Version, int StreamSize,
   uint64_t DefaultAllocate, uint64_t DefaultFree, uint64_t AllocateUnpacker, uint64_t FreeUnpacker) noexcept {
   Bytef Major {};
-  if (!Version || !FEXWasmReadThunkArguments(&Major, Version, 1) || Major != ZLIB_VERSION[0] ||
+  if (!Version || !Wasm64ReadThunkArguments(&Major, Version, 1) || Major != ZLIB_VERSION[0] ||
       StreamSize != static_cast<int>(sizeof(GuestZStream64))) {
     return PackInflateResult(Z_VERSION_ERROR, InflateMessagePreserve);
   }
@@ -178,7 +178,7 @@ FEXWASM_LIBZ_BACK_INTERNAL uint64_t InflateBackInitResult(
   uint64_t Opaque {};
   uint64_t StateAddress {};
   if (!WriteBackField(Stream, offsetof(GuestZStream64, Message), Null) ||
-      !FEXWasmValidateThunkResultRange(Stream, offsetof(GuestZStream64, State), sizeof(Session->Token), &StateAddress) ||
+      !Wasm64ValidateThunkResultRange(Stream, offsetof(GuestZStream64, State), sizeof(Session->Token), &StateAddress) ||
       !ReadBackField(Stream, offsetof(GuestZStream64, Allocate), Allocate)) {
     return Fail(Z_STREAM_ERROR);
   }
@@ -218,14 +218,14 @@ FEXWASM_LIBZ_BACK_INTERNAL uint64_t InflateBackInitResult(
   }
   Session->Initialized = true;
   if (!AssignSessionToken(Session.get()) ||
-      !FEXWasmWriteThunkResult(StateAddress, &Session->Token, sizeof(Session->Token)) ||
+      !Wasm64WriteThunkResult(StateAddress, &Session->Token, sizeof(Session->Token)) ||
       !ActivateSession(Session.get())) {
     return Fail(Z_STREAM_ERROR);
   }
   return PackInflateResult(Z_OK, InflateMessageNull);
 }
 
-FEXWASM_LIBZ_BACK_INTERNAL uint64_t InflateBackRunResult(
+WAFEX_LIBZ_BACK_INTERNAL uint64_t InflateBackRunResult(
   uint64_t Stream, uint64_t In, uint64_t InDesc, uint64_t Out, uint64_t OutDesc,
   uint64_t InputUnpacker, uint64_t OutputUnpacker) noexcept {
   auto Session = AcquireBackSession(Stream);
@@ -273,7 +273,7 @@ FEXWASM_LIBZ_BACK_INTERNAL uint64_t InflateBackRunResult(
   return PackInflateResult(Run.BridgeError != Z_OK ? Run.BridgeError : Result, Message);
 }
 
-FEXWASM_LIBZ_BACK_INTERNAL uint64_t InflateBackEndResult(uint64_t Stream) noexcept {
+WAFEX_LIBZ_BACK_INTERNAL uint64_t InflateBackEndResult(uint64_t Stream) noexcept {
   auto Session = AcquireBackSession(Stream);
   if (!Session) {
     return BackStreamError;
@@ -291,6 +291,6 @@ FEXWASM_LIBZ_BACK_INTERNAL uint64_t InflateBackEndResult(uint64_t Stream) noexce
   return PackInflateResult(Published ? Result : Z_STREAM_ERROR, InflateMessagePreserve);
 }
 
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal
 
-#undef FEXWASM_LIBZ_BACK_INTERNAL
+#undef WAFEX_LIBZ_BACK_INTERNAL

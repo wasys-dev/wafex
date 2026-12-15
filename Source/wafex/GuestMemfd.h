@@ -10,4 +10,4 @@ struct CpuStateFrame;
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestMemfdCreate64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName, std::uint32_t Flags);
+WafexGuestMemfdCreate64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName, std::uint32_t Flags);

@@ -900,7 +900,7 @@ test("build-private-code-arena-runtime.py wires shared PersistentCodeCache into 
     "utf8",
   );
   assert.match(builderPy, /import\s*\{\s*createPersistentCodeCache\s*\}\s*from\s*"\.\/private-code-arena\/PersistentCodeCache\.js"/);
-  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*65536,\s*maxTotalBytes:\s*512 \* 1024 \* 1024/);
+  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"wafex-code-cache",\s*maxEntries:\s*65536,\s*maxTotalBytes:\s*512 \* 1024 \* 1024/);
   assert.match(builderPy, /codeCache:\s*get_shared_code_cache\(\)/);
   assert.match(builderPy, /PersistentCodeCache\.d\.ts/);
   assert.match(builderPy, /shared_code_cache[\s\S]*cache\.close\(\)/);
@@ -916,7 +916,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w132-sync-runtime-"));
   try {
@@ -1027,7 +1027,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     // 3. Mismatched helpers in private-code-arena-build.json must fail cleanly
     fs.writeFileSync(
       path.join(tmpDir, "private-code-arena-build.json"),
-      JSON.stringify({ distroRevision: "a".repeat(40), helpers: ["FEXWasmBogus"] }, null, 2),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers: ["WafexBogus"] }, null, 2),
       "utf8",
     );
     assert.throws(() =>
@@ -1348,7 +1348,7 @@ test("PersistentCodeCache close() synchronously submits remaining < 64 queuedWri
 test("PersistentCodeCache Round 1 -> Round 2 hydration skips already-compiled keys and runner probeCodeCache matches worker budget", async () => {
   const fs = await import("node:fs");
   const runnerHtml = fs.readFileSync(new URL("./fex-browser-runner.html", import.meta.url), "utf8");
-  assert.match(runnerHtml, /dbName:\s*"fex-wasm-code-cache"[\s\S]*maxEntries:\s*65536[\s\S]*maxTotalBytes:\s*512 \* 1024 \* 1024/);
+  assert.match(runnerHtml, /dbName:\s*"wafex-code-cache"[\s\S]*maxEntries:\s*65536[\s\S]*maxTotalBytes:\s*512 \* 1024 \* 1024/);
   assert.match(runnerHtml, /probeCodeCache\(1,\s*"prewarm"\)[\s\S]*probeCodeCache\(1,\s*"post-round"\)[\s\S]*probeCodeCache\(2,\s*"prewarm"\)[\s\S]*probeCodeCache\(2,\s*"post-round"\)/);
 
   const m1 = makeWasm64Module(91n);
@@ -2225,7 +2225,7 @@ test("PersistentCodeCache onPersist forwards batches synchronously during sync W
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w146-sync-runtime-"));
   try {
@@ -2510,7 +2510,7 @@ test("patched index.js code_cache_put reuses single IDB connection across concur
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w149-host-idb-"));
   const origIdb = globalThis.indexedDB;
@@ -3383,7 +3383,7 @@ test("build-private-code-arena-runtime.py worker onPersist transfers ArrayBuffer
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w158-transfer-"));
   try {
@@ -3594,7 +3594,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-on
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w164-runtime-sync-"));
   try {
@@ -3840,7 +3840,7 @@ test("patched worker upgrades await_shared_code_cache_ready to 25000ms and index
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w170-hydrate-host-"));
   try {
@@ -3863,7 +3863,7 @@ test("patched worker upgrades await_shared_code_cache_ready to 25000ms and index
       "    if (!shared_code_cache) {",
       "        try {",
       "            shared_code_cache = createPersistentCodeCache({",
-      '                dbName: "fex-wasm-code-cache",',
+      '                dbName: "wafex-code-cache",',
       "                maxEntries: 24576,",
       "                maxTotalBytes: 192 * 1024 * 1024,",
       "                onPersist: (batch) => {",
@@ -3954,7 +3954,7 @@ test("patched worker upgrades await_shared_code_cache_ready to 25000ms and index
           },
           close() {},
         };
-        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+        handle({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", port });
       });
     const [r1, r2, r3] = await Promise.all([makeReq(), makeReq(), makeReq()]);
     assert.equal(getAllCalls, 1);
@@ -3988,7 +3988,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w172-hydrate-ttl-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
@@ -4076,7 +4076,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
     const sendReq = () =>
       new Promise((resolve) => {
         const port = { postMessage: resolve, close() {} };
-        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+        handle({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", port });
       });
 
     // Concurrent requests within TTL share 1 getAll()
@@ -4139,7 +4139,7 @@ test("PersistentCodeCache hydrateFromHost evicts excess rows via onPersist and i
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w171-hydrate-err-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
@@ -4225,7 +4225,7 @@ test("PersistentCodeCache hydrateFromHost evicts excess rows via onPersist and i
     const sendReq = () =>
       new Promise((resolve) => {
         const port = { postMessage: resolve, close() {} };
-        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+        handle({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", port });
       });
     const first = await sendReq();
     assert.equal(first.rows, null);
@@ -4254,7 +4254,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w172-hydrate-ttl-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
@@ -4342,7 +4342,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
     const sendReq = () =>
       new Promise((resolve) => {
         const port = { postMessage: resolve, close() {} };
-        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+        handle({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", port });
       });
 
     // Concurrent requests within TTL share 1 getAll()
@@ -4409,7 +4409,7 @@ test("index.js __fexCodeCacheHostHydrateStats tracks requests, idbReads, sharedH
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w173-hydrate-stats-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
@@ -4497,7 +4497,7 @@ test("index.js __fexCodeCacheHostHydrateStats tracks requests, idbReads, sharedH
     const sendReq = () =>
       new Promise((resolve) => {
         const port = { postMessage: resolve, close() {} };
-        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+        handle({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", port });
       });
 
     // 1st request errors
@@ -4550,7 +4550,7 @@ test("patch_compiled_worker_js upgrades Wave-170 worker.js (2000 -> 25000, 15000
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w174-upgrade-worker-"));
   try {
@@ -4573,7 +4573,7 @@ test("patch_compiled_worker_js upgrades Wave-170 worker.js (2000 -> 25000, 15000
       "    if (!shared_code_cache) {",
       "        try {",
       "            shared_code_cache = createPersistentCodeCache({",
-      '                dbName: "fex-wasm-code-cache",',
+      '                dbName: "wafex-code-cache",',
       "                maxEntries: 24576,",
       "                maxTotalBytes: 192 * 1024 * 1024,",
       '                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"',
@@ -4595,7 +4595,7 @@ test("patch_compiled_worker_js upgrades Wave-170 worker.js (2000 -> 25000, 15000
       "                            };",
       "                            const timer = setTimeout(() => finish(null), 15000);",
       "                            ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);",
-      '                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);',
+      '                            postMessage({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", port: ch.port2 }, [ch.port2]);',
       "                        }",
       "                        catch {",
       "                            resolve(null);",
@@ -4719,7 +4719,7 @@ test("index.js __fexCodeCacheHostMirror shares newly put blocks within the same 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w179-host-mirror-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
@@ -4805,7 +4805,7 @@ test("index.js __fexCodeCacheHostMirror shares newly put blocks within the same 
     const sendReq = () =>
       new Promise((resolve) => {
         const port = { postMessage: resolve, close() {} };
-        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+        handle({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", port });
       });
 
     // 1. Cold Round 1 boot (init): IDB is empty -> 0 rows
@@ -4822,7 +4822,7 @@ test("index.js __fexCodeCacheHostMirror shares newly put blocks within the same 
         bytes: new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff]),
       });
     }
-    handle({ type: "code_cache_put", batch: { dbName: "fex-wasm-code-cache", clear: false, ops } });
+    handle({ type: "code_cache_put", batch: { dbName: "wafex-code-cache", clear: false, ops } });
 
     // 3. Later process (pe_win.exe) in the SAME Round 1 immediately hydrates all 200 blocks from host mirror
     const peWinHydrate = await sendReq();
@@ -4859,7 +4859,7 @@ test("non-code-arena workers skip code_cache_hydrate_req and supportsPacked shar
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w180-packed-sab-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
@@ -4979,7 +4979,7 @@ test("non-code-arena workers skip code_cache_hydrate_req and supportsPacked shar
     const sendPackedReq = () =>
       new Promise((resolve) => {
         const port = { postMessage: resolve, close() {} };
-        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: true, port });
+        handle({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", supportsPacked: true, port });
       });
 
     const [p1, p2] = await Promise.all([sendPackedReq(), sendPackedReq()]);
@@ -5030,7 +5030,7 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w181-packed-coalesce-"));
   try {
     const runtimeDir = path.join(tmpDir, "runtime");
@@ -5131,7 +5131,7 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
     const sendPackedReq = () =>
       new Promise((resolve) => {
         const port = { postMessage: resolve, close() {} };
-        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: true, port });
+        handle({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", supportsPacked: true, port });
       });
 
     const p1 = await sendPackedReq();
@@ -5144,7 +5144,7 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
     handle({
       type: "code_cache_put",
       batch: {
-        dbName: "fex-wasm-code-cache",
+        dbName: "wafex-code-cache",
         ops: [
           { op: "put", hash: hashWasmBytes(mod2), abiKey: "", bytes: mod2 },
           { op: "put", hash: hashWasmBytes(mod3), abiKey: "", bytes: mod3 },
@@ -5180,7 +5180,7 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
     handle({
       type: "code_cache_put",
       batch: {
-        dbName: "fex-wasm-code-cache",
+        dbName: "wafex-code-cache",
         ops: [
           { op: "put", hash: hashWasmBytes(mod4), abiKey: "", bytes: mod4 },
           { op: "put", hash: hashWasmBytes(mod5), abiKey: "", bytes: mod5 },
@@ -5358,7 +5358,7 @@ test("patch_compiled_worker_js passes init?.user?.module ?? init?.module to awai
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w184-user-module-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
@@ -5582,7 +5582,7 @@ test("patch_compiled_worker_js retires shared_code_cache in start_with_shared_ac
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w186-retire-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
@@ -5755,7 +5755,7 @@ test("index.js keeps host hydrate promise and packed SAB alive for 1800000ms wit
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w188-ttl-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
@@ -5841,13 +5841,13 @@ test("index.js keeps host hydrate promise and packed SAB alive for 1800000ms wit
     const sendPackedReq = () =>
       new Promise((resolve) => {
         const port = { postMessage: resolve, close() {} };
-        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: true, port });
+        handle({ type: "code_cache_hydrate_req", dbName: "wafex-code-cache", supportsPacked: true, port });
       });
 
     const p1 = await sendPackedReq();
     handle({
       type: "code_cache_put",
-      batch: { dbName: "fex-wasm-code-cache", ops: [{ op: "put", hash: hashWasmBytes(mod1), abiKey: "", bytes: mod1 }] },
+      batch: { dbName: "wafex-code-cache", ops: [{ op: "put", hash: hashWasmBytes(mod1), abiKey: "", bytes: mod1 }] },
     });
     const p2 = await sendPackedReq();
     assert.equal(p2.sharedBuffer, p1.sharedBuffer);
@@ -6212,7 +6212,7 @@ test("index.js code_cache_put skips duplicate mirror.rows updates and fast-path 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w193-dedup-mirror-"));
   try {
     const runtimeDir = path.join(tmpDir, "runtime");
@@ -7365,7 +7365,7 @@ test("host mirror caps delta retention at 64 MiB / 16384, compactSentinel avoids
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w217-retention-"));
   try {
     const runtimeDir = path.join(tmpDir, "runtime");
@@ -7503,7 +7503,7 @@ test("host mirror caps delta retention at 64 MiB / 16384, compactSentinel avoids
 test("PersistentCodeCache.clear() and close() release retainedBytes/packedU8 refs and GeneratedCodeArena.close() releases codeCache/gcNudger", async () => {
   const memory = new WebAssembly.Memory({ initial: 1n, maximum: 1n, shared: true, address: "i64" });
   const helpers = {
-    FEXWasmHelper: () => 0n,
+    WafexHelper: () => 0n,
   };
 
   // Build a packed SharedArrayBuffer with 1 valid Wasm block

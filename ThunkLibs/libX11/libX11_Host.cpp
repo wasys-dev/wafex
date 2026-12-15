@@ -40,12 +40,12 @@ bool ReadGuestCString(const char* guest_str, char* out_buf, size_t capacity,
     return true;
   }
   size_t len = 0;
-  const auto res = FEXWasmReadThunkString(
+  const auto res = WafexReadThunkString(
       out_buf, reinterpret_cast<uint64_t>(guest_str), capacity, &len);
-  if (res == FEXWasmThunkStringReadResult::GuestFault) {
+  if (res == WafexThunkStringReadResult::GuestFault) {
     return false;
   }
-  *out_ptr = (res == FEXWasmThunkStringReadResult::Success) ? out_buf : "";
+  *out_ptr = (res == WafexThunkStringReadResult::Success) ? out_buf : "";
   return true;
 }
 
@@ -113,7 +113,7 @@ static int fexfn_impl_libX11_fex_XPutImage(Display* display, Drawable d, GC gc, 
     return 0;
   }
   XImage local_img{};
-  if (!FEXWasmReadThunkArguments(&local_img, reinterpret_cast<uint64_t>(image),
+  if (!Wasm64ReadThunkArguments(&local_img, reinterpret_cast<uint64_t>(image),
                                  sizeof(local_img))) {
     return 0;
   }
@@ -140,7 +140,7 @@ static int fexfn_impl_libX11_fex_XPutImage(Display* display, Drawable d, GC gc, 
     dst_pixels = heap_pixels.get();
   }
   if (!dst_pixels ||
-      !FEXWasmReadThunkArguments(dst_pixels, reinterpret_cast<uint64_t>(local_img.data),
+      !Wasm64ReadThunkArguments(dst_pixels, reinterpret_cast<uint64_t>(local_img.data),
                                  total_bytes)) {
     return 0;
   }
@@ -164,7 +164,7 @@ static int fexfn_impl_libX11_fex_XNextEvent(Display* display, XEvent* event_retu
   XEvent local_ev{};
   const int rc = ::fex_XNextEvent(display, &local_ev);
   if (rc == 0 && event_return &&
-      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(event_return), &local_ev,
+      !Wasm64WriteThunkResult(reinterpret_cast<uint64_t>(event_return), &local_ev,
                                sizeof(local_ev))) {
     return -1;
   }

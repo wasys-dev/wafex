@@ -109,22 +109,22 @@ GuestItimerval32 FromHost32(const struct itimerval& Host) noexcept {
 
 bool CopyFromGuest(std::uint64_t Address, GuestItimerval64* Value) noexcept {
   return GuestRangeFits64(Address, sizeof(*Value)) &&
-         FEXWasmCopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value)) == 0;
+         Wasm64CopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value)) == 0;
 }
 
 bool CopyToGuest(std::uint64_t Address, const GuestItimerval64& Value) noexcept {
   return GuestRangeFits64(Address, sizeof(Value)) &&
-         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), &Value, sizeof(Value)) == 0;
+         Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), &Value, sizeof(Value)) == 0;
 }
 
 bool CopyFromGuest32(std::uint64_t Address, GuestItimerval32* Value) noexcept {
   return GuestRangeFits32(Address, sizeof(*Value)) &&
-         FEXWasmCopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value)) == 0;
+         Wasm64CopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value)) == 0;
 }
 
 bool CopyToGuest32(std::uint64_t Address, const GuestItimerval32& Value) noexcept {
   return GuestRangeFits32(Address, sizeof(Value)) &&
-         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), &Value, sizeof(Value)) == 0;
+         Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), &Value, sizeof(Value)) == 0;
 }
 
 bool IsValidItimerWhich(std::int32_t Which) noexcept {
@@ -133,7 +133,7 @@ bool IsValidItimerWhich(std::int32_t Which) noexcept {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetitimer(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which, std::uint64_t GuestCurrentValue) {
+WafexGuestGetitimer(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which, std::uint64_t GuestCurrentValue) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -153,7 +153,7 @@ FEXWasmGuestGetitimer(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which, s
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSetitimer(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which, std::uint64_t GuestNewValue,
+WafexGuestSetitimer(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which, std::uint64_t GuestNewValue,
                       std::uint64_t GuestOldValue) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -191,7 +191,7 @@ FEXWasmGuestSetitimer(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which, s
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetitimer32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which,
+WafexGuestGetitimer32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which,
                         std::uint64_t GuestCurrentValue) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -212,7 +212,7 @@ FEXWasmGuestGetitimer32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which,
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSetitimer32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which, std::uint64_t GuestNewValue,
+WafexGuestSetitimer32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which, std::uint64_t GuestNewValue,
                         std::uint64_t GuestOldValue) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);

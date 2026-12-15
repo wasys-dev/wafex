@@ -31,7 +31,7 @@ bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept 
 #error "Wasm process-query support requires the target Linux prctl syscall number"
 #endif
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessQuery64(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestProcessQuery64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Option, std::uint64_t Arg2, std::uint64_t Arg3, std::uint64_t Arg4, std::uint64_t Arg5) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -53,7 +53,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessQuery64(
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_prctl, static_cast<long>(Option), static_cast<long>(Arg2), static_cast<long>(Arg3),
+  const long Result = Wafex::HostSyscall(SYS_prctl, static_cast<long>(Option), static_cast<long>(Arg2), static_cast<long>(Arg3),
                                           static_cast<long>(Arg4), static_cast<long>(Arg5));
   if (Result == -1) {
     const int Error = errno;
@@ -65,7 +65,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessQuery64(
       return ErrorResult(EFAULT);
     }
     const int CopyError =
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutputAddress)), &HostOutput, sizeof(HostOutput));
+      Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutputAddress)), &HostOutput, sizeof(HostOutput));
     if (CopyError != 0) {
       return ErrorResult(CopyError);
     }
@@ -79,7 +79,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessQuery64(
     }
     const std::uint64_t GuestTidAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(ThreadObject->ThreadInfo.clear_child_tid));
     if (!ValidateGuestBuffer(GuestOutputAddress, sizeof(GuestTidAddress)) ||
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutputAddress)), &GuestTidAddress, sizeof(GuestTidAddress)) != 0) {
+        Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutputAddress)), &GuestTidAddress, sizeof(GuestTidAddress)) != 0) {
       return ErrorResult(EFAULT);
     }
   }

@@ -119,14 +119,14 @@ int main() {
   Print("stage:raw-offset-width-rules\n", sizeof("stage:raw-offset-width-rules\n") - 1);
   int64_t Offset {};
   constexpr uint64_t WideX64Offset = (uint64_t {1} << 40) + 0x123456;
-  REQUIRE(FEXWasmGuestVectorOffsetFromRaw(WideX64Offset, 0xdeadbeef, 64, &Offset) == 0, 20,
+  REQUIRE(WafexGuestVectorOffsetFromRaw(WideX64Offset, 0xdeadbeef, 64, &Offset) == 0, 20,
           "x86-64 raw offset decode failed");
   REQUIRE(Offset == static_cast<int64_t>(WideX64Offset), 21, "x86-64 raw low word was truncated or high word was used");
-  REQUIRE(FEXWasmGuestVectorOffsetFromRaw(0x12345678, 1, 32, &Offset) == 0, 22, "x32 raw offset decode failed");
+  REQUIRE(WafexGuestVectorOffsetFromRaw(0x12345678, 1, 32, &Offset) == 0, 22, "x32 raw offset decode failed");
   REQUIRE(Offset == static_cast<int64_t>(0x112345678ULL), 23, "x32 position halves were not combined");
-  REQUIRE(FEXWasmGuestVectorOffsetFromRaw(UINT32_MAX, UINT32_MAX, 32, &Offset) == 0 && Offset == -1, 24,
+  REQUIRE(WafexGuestVectorOffsetFromRaw(UINT32_MAX, UINT32_MAX, 32, &Offset) == 0 && Offset == -1, 24,
           "negative x32 offset did not preserve its signed bit pattern");
-  REQUIRE(FEXWasmGuestVectorOffsetFromRaw(0, 0, 16, &Offset) == -EINVAL, 25, "unsupported guest word size was accepted");
+  REQUIRE(WafexGuestVectorOffsetFromRaw(0, 0, 16, &Offset) == -EINVAL, 25, "unsupported guest word size was accepted");
 
   Print("stage:preadv-pwritev-x86-64-sparse-offset\n", sizeof("stage:preadv-pwritev-x86-64-sparse-offset\n") - 1);
   std::memcpy(Backing.data() + X64Source0Offset, FirstBytes.data(), FirstBytes.size());
@@ -144,14 +144,14 @@ int main() {
   const int File = ::open("/nonidentity-preadv-probe", O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
   REQUIRE(File >= 0, 30, "could not create the positioned vector-I/O probe file");
   REQUIRE(::lseek(File, 7, SEEK_SET) == 7, 31, "could not set the file offset before pwritev");
-  const uint64_t Pwrite64 = FEXWasmGuestPwritev(Frame, File, GuestAddress64(DescriptorOffset), 2, SparseOffset, 64);
+  const uint64_t Pwrite64 = WafexGuestPwritev(Frame, File, GuestAddress64(DescriptorOffset), 2, SparseOffset, 64);
   REQUIRE(Pwrite64 == FirstBytes.size() + SecondBytes.size(), 32, "x86-64 pwritev at a sparse offset failed");
   REQUIRE(::lseek(File, 0, SEEK_CUR) == 7, 33, "pwritev changed the descriptor offset");
 
   std::memset(Backing.data() + X64Destination0Offset, 0, FirstBytes.size());
   std::memset(Backing.data() + X64Destination1Offset, 0, SecondBytes.size());
   std::memcpy(Backing.data() + DescriptorOffset, X64DestinationIovecs.data(), sizeof(X64DestinationIovecs));
-  const uint64_t Pread64 = FEXWasmGuestPreadv(Frame, File, GuestAddress64(DescriptorOffset), 2, SparseOffset, 64);
+  const uint64_t Pread64 = WafexGuestPreadv(Frame, File, GuestAddress64(DescriptorOffset), 2, SparseOffset, 64);
   REQUIRE(Pread64 == FirstBytes.size() + SecondBytes.size(), 34, "x86-64 preadv at a sparse offset failed");
   REQUIRE(std::memcmp(Backing.data() + X64Destination0Offset, FirstBytes.data(), FirstBytes.size()) == 0, 35,
           "x86-64 preadv returned the wrong first vector");
@@ -172,13 +172,13 @@ int main() {
   std::memcpy(Backing.data() + X32Source1Offset, SecondBytes.data(), SecondBytes.size());
   std::memcpy(Backing.data() + X32DescriptorOffset, X32SourceIovecs.data(), sizeof(X32SourceIovecs));
   constexpr int64_t X32Offset = 0x123456789LL;
-  REQUIRE(FEXWasmGuestPwritev(Frame, File, GuestAddress32(X32DescriptorOffset), 2, X32Offset, 32) ==
+  REQUIRE(WafexGuestPwritev(Frame, File, GuestAddress32(X32DescriptorOffset), 2, X32Offset, 32) ==
             FirstBytes.size() + SecondBytes.size(),
           40, "x32 pwritev with 32-bit iovec descriptors failed");
   std::memset(Backing.data() + X32Destination0Offset, 0, FirstBytes.size());
   std::memset(Backing.data() + X32Destination1Offset, 0, SecondBytes.size());
   std::memcpy(Backing.data() + X32DescriptorOffset, X32DestinationIovecs.data(), sizeof(X32DestinationIovecs));
-  const uint64_t Pread32 = FEXWasmGuestPreadv(Frame, File, GuestAddress32(X32DescriptorOffset), 2, X32Offset, 32);
+  const uint64_t Pread32 = WafexGuestPreadv(Frame, File, GuestAddress32(X32DescriptorOffset), 2, X32Offset, 32);
   REQUIRE(Pread32 == FirstBytes.size() + SecondBytes.size(), 41, "x32 preadv with 32-bit iovec descriptors failed");
   REQUIRE(std::memcmp(Backing.data() + X32Destination0Offset, FirstBytes.data(), FirstBytes.size()) == 0, 42,
           "x32 preadv returned the wrong first vector");
@@ -186,9 +186,9 @@ int main() {
           "x32 preadv returned the wrong second vector");
 
   Print("stage:negative-offset-and-nonseekable-errors\n", sizeof("stage:negative-offset-and-nonseekable-errors\n") - 1);
-  REQUIRE(IsError(FEXWasmGuestPreadv(Frame, File, GuestAddress64(DescriptorOffset), 2, -1, 64), EINVAL), 50,
+  REQUIRE(IsError(WafexGuestPreadv(Frame, File, GuestAddress64(DescriptorOffset), 2, -1, 64), EINVAL), 50,
           "negative preadv offset did not return EINVAL");
-  REQUIRE(IsError(FEXWasmGuestPwritev(Frame, File, GuestAddress64(DescriptorOffset), 2, -1, 64), EINVAL), 51,
+  REQUIRE(IsError(WafexGuestPwritev(Frame, File, GuestAddress64(DescriptorOffset), 2, -1, 64), EINVAL), 51,
           "negative pwritev offset did not return EINVAL");
 
   int Pipe[2] {-1, -1};
@@ -198,13 +198,13 @@ int main() {
   std::memcpy(Backing.data() + PipeDescriptorOffset, &PipeIovec, sizeof(PipeIovec));
   REQUIRE(::write(Pipe[1], SecondBytes.data(), SecondBytes.size()) == static_cast<ssize_t>(SecondBytes.size()), 53,
           "could not queue pipe data");
-  REQUIRE(IsError(FEXWasmGuestPreadv(Frame, Pipe[0], GuestAddress64(PipeDescriptorOffset), 1, 0, 64), ESPIPE), 54,
+  REQUIRE(IsError(WafexGuestPreadv(Frame, Pipe[0], GuestAddress64(PipeDescriptorOffset), 1, 0, 64), ESPIPE), 54,
           "preadv on a pipe did not return ESPIPE");
   std::array<std::byte, SecondBytes.size()> PipeReadback {};
   REQUIRE(::read(Pipe[0], PipeReadback.data(), PipeReadback.size()) == static_cast<ssize_t>(PipeReadback.size()), 55,
           "failed preadv consumed pipe data");
   REQUIRE(PipeReadback == SecondBytes, 56, "pipe data changed after failed preadv");
-  REQUIRE(IsError(FEXWasmGuestPwritev(Frame, Pipe[1], GuestAddress64(PipeDescriptorOffset), 1, 0, 64), ESPIPE), 57,
+  REQUIRE(IsError(WafexGuestPwritev(Frame, Pipe[1], GuestAddress64(PipeDescriptorOffset), 1, 0, 64), ESPIPE), 57,
           "pwritev on a pipe did not return ESPIPE");
 
   (void)::close(Pipe[0]);

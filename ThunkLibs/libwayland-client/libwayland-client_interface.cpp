@@ -186,11 +186,11 @@ struct fex_gen_config<&::fex_wl_pointer_add_listener>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>
-struct fex_gen_config<&::FEXWasmWaylandUploadSurfacePixels>
+struct fex_gen_config<&::WafexWaylandUploadSurfacePixels>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>
-struct fex_gen_config<&::FEXWasmWaylandPollEvents>
+struct fex_gen_config<&::WafexWaylandPollEvents>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<> struct fex_gen_config<&::fex_wl_subcompositor_get_subsurface> : fexgen::custom_host_impl {};

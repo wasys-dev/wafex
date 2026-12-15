@@ -41,7 +41,7 @@ WasmGuestMemoryGuard::WasmGuestMemoryGuard() noexcept = default;
 WasmGuestMemoryGuard::~WasmGuestMemoryGuard() = default;
 } // namespace FEXCore::CPU
 
-extern "C" void FEXWasmBumpGuestMemoryEpoch() noexcept {}
+extern "C" void WafexBumpGuestMemoryEpoch() noexcept {}
 
 int main() {
   using namespace FEXCore::CPU;
@@ -543,7 +543,7 @@ int main() {
     };
     const std::string SyncSrc = ReadFile("Source/Interface/HLE/GuestMappingSync.cpp");
     const auto SyncPos = SyncSrc.find("SyncMappedFile(");
-    const auto SyncEnd = SyncSrc.find("FEXWasmGuestSyncFile(", SyncPos);
+    const auto SyncEnd = SyncSrc.find("WafexGuestSyncFile(", SyncPos);
     CHECK(SyncPos != std::string::npos && SyncEnd != std::string::npos && SyncEnd > SyncPos);
     const auto SyncBody = SyncSrc.substr(SyncPos, SyncEnd - SyncPos);
     CHECK(SyncBody.find("HasSharedFileMappingForInodeLocked(") != std::string::npos);
@@ -557,7 +557,7 @@ int main() {
     const std::string SharedSrc = ReadFile("Source/Interface/HLE/SharedFileBacking.cpp");
     CHECK(SharedSrc.find("static const long CachedHostPageSize =") != std::string::npos);
 
-    const auto RefreshPos = SyncSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt(");
+    const auto RefreshPos = SyncSrc.find("WafexRefreshSmallSharedMappingsIfDueAt(");
     CHECK(RefreshPos != std::string::npos);
     const auto RefreshBody = SyncSrc.substr(RefreshPos);
     const auto GuardPos = RefreshBody.find("HasSharedFileMappingsFast()");
@@ -570,7 +570,7 @@ int main() {
     CHECK(SyncSrc.find("thread_local std::vector<std::byte> ReadBuffer;") != std::string::npos);
 
     const auto RefreshImplPos = SyncSrc.find("void RefreshSharedFileMappings(");
-    const auto RefreshImplEnd = SyncSrc.find("\nvoid FEXWasmRefreshSharedMappingsAfterIpcRecv(", RefreshImplPos);
+    const auto RefreshImplEnd = SyncSrc.find("\nvoid WafexRefreshSharedMappingsAfterIpcRecv(", RefreshImplPos);
     CHECK(RefreshImplPos != std::string::npos && RefreshImplEnd != std::string::npos && RefreshImplEnd > RefreshImplPos);
     const auto RefreshImpl = SyncSrc.substr(RefreshImplPos, RefreshImplEnd - RefreshImplPos);
     const auto DirtyUnchangedPos = RefreshImpl.find("if (Span == 0)");
@@ -663,8 +663,8 @@ int main() {
     CHECK(Watermarks.FullSeq == 9 && Watermarks.SmallSeq == 12);
 
     const std::string TimeSrc = ReadFile("Source/Interface/HLE/GuestTime.cpp");
-    CHECK(TimeSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt") == std::string::npos);
-    const auto Gettime32Pos = TimeSrc.find("FEXWasmGuestClockGettime32(");
+    CHECK(TimeSrc.find("WafexRefreshSmallSharedMappingsIfDueAt") == std::string::npos);
+    const auto Gettime32Pos = TimeSrc.find("WafexGuestClockGettime32(");
     CHECK(Gettime32Pos != std::string::npos);
     const auto Gettime32Body = TimeSrc.substr(Gettime32Pos, 512);
     CHECK(Gettime32Body.find("RefreshSharedMappingsForClock") == std::string::npos);

@@ -8,7 +8,7 @@
 #include <new>
 #include <zlib.h>
 
-namespace FEXWasm::LibZInternal {
+namespace Wafex::LibZInternal {
 
 // zlib retains gz_header* and shallow-copies it in deflateCopy().
 class [[gnu::visibility("hidden")]] OwnedDeflateHeader final {
@@ -52,4 +52,4 @@ struct [[gnu::visibility("hidden")]] DeflateHeaderDeleter {
 
 using DeflateHeaderReference = std::unique_ptr<OwnedDeflateHeader, DeflateHeaderDeleter>;
 
-} // namespace FEXWasm::LibZInternal
+} // namespace Wafex::LibZInternal

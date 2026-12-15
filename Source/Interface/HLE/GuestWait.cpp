@@ -18,7 +18,7 @@
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 #endif
 
@@ -28,7 +28,7 @@ using FEX::HLE::Wasm::GuestTimeval64;
 
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
 }
 
@@ -92,7 +92,7 @@ std::uint64_t RunGuestWait4(std::int32_t Pid, std::uint64_t GuestStatus, std::in
     if (!ValidateGuestBuffer(GuestStatus, sizeof(GuestExitStatus))) {
       return ErrorResult(EFAULT);
     }
-    const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestStatus)), &GuestExitStatus,
+    const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestStatus)), &GuestExitStatus,
                                             sizeof(GuestExitStatus));
     if (CopyError != 0) {
       return ErrorResult(CopyError);
@@ -106,14 +106,14 @@ std::uint64_t RunGuestWait4(std::int32_t Pid, std::uint64_t GuestStatus, std::in
       if (!ValidateGuestBuffer(GuestRusage, sizeof(GuestUsage))) {
         return ErrorResult(EFAULT);
       }
-      CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRusage)), &GuestUsage,
+      CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRusage)), &GuestUsage,
                                     sizeof(GuestUsage));
     } else {
       const GuestRusage64 GuestUsage = FEX::HLE::Wasm::ToGuestRusage64(HostUsage);
       if (!ValidateGuestBuffer(GuestRusage, sizeof(GuestUsage))) {
         return ErrorResult(EFAULT);
       }
-      CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRusage)), &GuestUsage,
+      CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRusage)), &GuestUsage,
                                     sizeof(GuestUsage));
     }
     if (CopyError != 0) {
@@ -125,7 +125,7 @@ std::uint64_t RunGuestWait4(std::int32_t Pid, std::uint64_t GuestStatus, std::in
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestWait4(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestWait4(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t GuestStatus, std::int32_t Options, std::uint64_t GuestRusage) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -134,7 +134,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestWait4(
   return RunGuestWait4(Pid, GuestStatus, Options, GuestRusage, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestWait4_32(
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestWait4_32(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid, std::uint64_t GuestStatus, std::int32_t Options, std::uint64_t GuestRusage) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);

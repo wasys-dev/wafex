@@ -24,7 +24,7 @@ int main() {
   assert(Cache.Lookup(0x402000, E1) == 0);
 
   // Bumping the global epoch invalidates existing entries on next lookup.
-  FEXWasmBumpTailCacheEpoch();
+  WafexBumpTailCacheEpoch();
   const uint64_t E2 = GlobalWasmTailCacheEpoch.load();
   assert(E2 == 2);
   assert(Cache.Lookup(0x401000, E2) == 0);
@@ -74,7 +74,7 @@ int main() {
   assert(Cache.FastHits - AltBefore >= 990);
 
   // Epoch bump invalidates both MRU fast-path entries as well.
-  FEXWasmBumpTailCacheEpoch();
+  WafexBumpTailCacheEpoch();
   const uint64_t E3 = GlobalWasmTailCacheEpoch.load();
   assert(Cache.Lookup(0x501000, E3) == 0);
   assert(Cache.LastEntry0.GuestRIP == 0);
@@ -141,7 +141,7 @@ int main() {
       return Out;
     };
     const std::string DispSrc = ReadFileStr(Root + "Source/Interface/Core/Dispatcher/Dispatcher.cpp");
-    assert(DispSrc.find("if (!Frame || !Frame->Thread || !Frame->Thread->CTX || !Frame->Thread->LookupCache ||") != std::string::npos);
+    assert(DispSrc.find("if (!Thread || !Thread->CTX || !Thread->LookupCache || !ActiveTailDispatch.Manager)") != std::string::npos);
     assert(DispSrc.find("if (FailLen > 0 && static_cast<size_t>(FailLen) < sizeof(FailBuf))") != std::string::npos);
 
     const std::string JitSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/JIT.cpp");
@@ -153,7 +153,7 @@ int main() {
 
   static_assert(offsetof(WasmTailCache, Entries) % 64 == 0);
   GlobalWasmTailCacheEpoch.store(0xFFFFFFFFULL, std::memory_order_release);
-  FEXWasmBumpTailCacheEpoch();
+  WafexBumpTailCacheEpoch();
   assert(GlobalWasmTailCacheEpoch.load(std::memory_order_acquire) == 0x100000001ULL);
   GlobalWasmTailCacheEpoch.store(1, std::memory_order_release);
 

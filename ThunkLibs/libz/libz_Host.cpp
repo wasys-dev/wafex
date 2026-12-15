@@ -19,16 +19,16 @@ $end_info$
 #include "common/Host.h"
 #include "wafex/ThunkArguments.h"
 
-#define FEXWASM_LIBZ_LOCAL_STREAM_ENGINE
+#define WAFEX_LIBZ_LOCAL_STREAM_ENGINE
 #include "InflateStream.cpp"
 #include "InflateBackStream.cpp"
 #include "DeflateStream.cpp"
 #include "CopyStream.cpp"
-#undef FEXWASM_LIBZ_LOCAL_STREAM_ENGINE
+#undef WAFEX_LIBZ_LOCAL_STREAM_ENGINE
 
-#define FEXWASM_LIBZ_LOCAL_GZIP_STREAM
+#define WAFEX_LIBZ_LOCAL_GZIP_STREAM
 #include "GzipStream.cpp"
-#undef FEXWASM_LIBZ_LOCAL_GZIP_STREAM
+#undef WAFEX_LIBZ_LOCAL_GZIP_STREAM
 
 #include "thunkgen_host_libz.inl"
 
@@ -57,17 +57,17 @@ OwnedBytes AllocateBytes(uLong Size) noexcept {
 }
 
 bool ReadAndClearLength(guest_layout<uLongf*> GuestLength, uLongf* Capacity) {
-  if (!FEXWasmReadThunkArguments(Capacity, GuestLength.data, sizeof(*Capacity))) {
+  if (!Wasm64ReadThunkArguments(Capacity, GuestLength.data, sizeof(*Capacity))) {
     return false;
   }
 
   uint64_t ValidatedAddress {};
-  if (!FEXWasmValidateThunkResultRange(GuestLength.data, 0, sizeof(*Capacity), &ValidatedAddress)) {
+  if (!Wasm64ValidateThunkResultRange(GuestLength.data, 0, sizeof(*Capacity), &ValidatedAddress)) {
     return false;
   }
 
   const uLongf Zero {};
-  return FEXWasmWriteThunkResult(ValidatedAddress, &Zero, sizeof(Zero));
+  return Wasm64WriteThunkResult(ValidatedAddress, &Zero, sizeof(Zero));
 }
 
 bool ReadInput(guest_layout<const Bytef*> GuestInput, uLong InputSize, OwnedBytes* Input) {
@@ -80,14 +80,14 @@ bool ReadInput(guest_layout<const Bytef*> GuestInput, uLong InputSize, OwnedByte
   if (!*Input) {
     return false;
   }
-  return FEXWasmReadThunkArguments(Input->get(), GuestInput.data, static_cast<std::size_t>(InputSize));
+  return Wasm64ReadThunkArguments(Input->get(), GuestInput.data, static_cast<std::size_t>(InputSize));
 }
 
 bool WriteOutput(guest_layout<Bytef*> GuestOutput, const Bytef* Output, uLongf OutputSize) {
   if (OutputSize == 0) {
     return true;
   }
-  return FEXWasmWriteThunkResult(GuestOutput.data, Output, static_cast<std::size_t>(OutputSize));
+  return Wasm64WriteThunkResult(GuestOutput.data, Output, static_cast<std::size_t>(OutputSize));
 }
 
 using ChecksumFunction = uLong (*)(uLong, const Bytef*, z_size_t);
@@ -114,12 +114,12 @@ uLong ChecksumGuestInput(uLong Initial, guest_layout<const Bytef*> GuestInput, z
       // Reuse the normal guest read-fault path rather than wrapping the guest
       // pointer and accidentally reading from a low address.
       Bytef InvalidByte {};
-      (void)FEXWasmReadThunkArguments(&InvalidByte, std::numeric_limits<uint64_t>::max(), 1);
+      (void)Wasm64ReadThunkArguments(&InvalidByte, std::numeric_limits<uint64_t>::max(), 1);
       return Result;
     }
 
     const z_size_t ChunkSize = std::min<z_size_t>(InputSize - Offset, Buffer.size());
-    if (!FEXWasmReadThunkArguments(Buffer.data(), GuestInput.data + Offset, ChunkSize)) {
+    if (!Wasm64ReadThunkArguments(Buffer.data(), GuestInput.data + Offset, ChunkSize)) {
       return Result;
     }
     Result = Checksum(Result, Buffer.data(), ChunkSize);
@@ -133,13 +133,13 @@ static uLong fexfn_impl_libz_zlibCompileFlags() {
   return ::zlibCompileFlags();
 }
 
-static int fexfn_impl_libz_FEXWasmZlibVersionBridge(uint64_t GuestOutput, uint64_t Capacity) {
+static int fexfn_impl_libz_WafexZlibVersionBridge(uint64_t GuestOutput, uint64_t Capacity) {
   const char* Version = ::zlibVersion();
   const std::size_t Length = std::strlen(Version);
   if (Length >= Capacity) {
     return Z_BUF_ERROR;
   }
-  return FEXWasmWriteThunkResult(GuestOutput, Version, Length + 1) ? Z_OK : Z_STREAM_ERROR;
+  return Wasm64WriteThunkResult(GuestOutput, Version, Length + 1) ? Z_OK : Z_STREAM_ERROR;
 }
 
 static uLong fexfn_impl_libz_compressBound(uLong SourceSize) {
@@ -222,7 +222,7 @@ static int fexfn_impl_libz_compress2(guest_layout<Bytef*> GuestOutput,
     if (Produced > OutputCapacity) {
       return Z_STREAM_ERROR;
     }
-    if (!FEXWasmWriteThunkResult(GuestOutputSize.data, &Produced, sizeof(Produced))) {
+    if (!Wasm64WriteThunkResult(GuestOutputSize.data, &Produced, sizeof(Produced))) {
       return Z_STREAM_ERROR;
     }
     return Result;
@@ -247,7 +247,7 @@ static int fexfn_impl_libz_compress2(guest_layout<Bytef*> GuestOutput,
   if (!WriteOutput(GuestOutput, Output.get(), Produced)) {
     return Z_STREAM_ERROR;
   }
-  if (!FEXWasmWriteThunkResult(GuestOutputSize.data, &Produced, sizeof(Produced))) {
+  if (!Wasm64WriteThunkResult(GuestOutputSize.data, &Produced, sizeof(Produced))) {
     return Z_STREAM_ERROR;
   }
   return Result;
@@ -258,7 +258,7 @@ static int fexfn_impl_libz_uncompress(guest_layout<Bytef*> GuestOutput,
                                       guest_layout<const Bytef*> GuestInput,
                                       uLong InputSize) {
   uLongf OutputCapacity {};
-  if (!FEXWasmReadThunkArguments(&OutputCapacity, GuestOutputSize.data, sizeof(OutputCapacity))) {
+  if (!Wasm64ReadThunkArguments(&OutputCapacity, GuestOutputSize.data, sizeof(OutputCapacity))) {
     return Z_DATA_ERROR;
   }
 
@@ -266,11 +266,11 @@ static int fexfn_impl_libz_uncompress(guest_layout<Bytef*> GuestOutput,
   // zero; in that case it uses its private one-byte buffer for validation.
   if (OutputCapacity != 0) {
     uint64_t ValidatedAddress {};
-    if (!FEXWasmValidateThunkResultRange(GuestOutputSize.data, 0, sizeof(OutputCapacity), &ValidatedAddress)) {
+    if (!Wasm64ValidateThunkResultRange(GuestOutputSize.data, 0, sizeof(OutputCapacity), &ValidatedAddress)) {
       return Z_DATA_ERROR;
     }
     const uLongf Zero {};
-    if (!FEXWasmWriteThunkResult(ValidatedAddress, &Zero, sizeof(Zero))) {
+    if (!Wasm64WriteThunkResult(ValidatedAddress, &Zero, sizeof(Zero))) {
       return Z_DATA_ERROR;
     }
   }
@@ -290,7 +290,7 @@ static int fexfn_impl_libz_uncompress(guest_layout<Bytef*> GuestOutput,
     if (Produced > OutputCapacity) {
       return Z_DATA_ERROR;
     }
-    if (OutputCapacity != 0 && !FEXWasmWriteThunkResult(GuestOutputSize.data, &Produced, sizeof(Produced))) {
+    if (OutputCapacity != 0 && !Wasm64WriteThunkResult(GuestOutputSize.data, &Produced, sizeof(Produced))) {
       return Z_DATA_ERROR;
     }
     return Result;
@@ -315,7 +315,7 @@ static int fexfn_impl_libz_uncompress(guest_layout<Bytef*> GuestOutput,
   if (!WriteOutput(GuestOutput, Output.get(), Produced)) {
     return Z_DATA_ERROR;
   }
-  if (OutputCapacity != 0 && !FEXWasmWriteThunkResult(GuestOutputSize.data, &Produced, sizeof(Produced))) {
+  if (OutputCapacity != 0 && !Wasm64WriteThunkResult(GuestOutputSize.data, &Produced, sizeof(Produced))) {
     return Z_DATA_ERROR;
   }
   return Result;
@@ -328,12 +328,12 @@ static int fexfn_impl_libz_uncompress2(guest_layout<Bytef*> GuestOutput,
   // uncompress2 reads sourceLen before destLen. Keep that order, including
   // when the two guest length pointers alias.
   uLong InputCapacity {};
-  if (!FEXWasmReadThunkArguments(&InputCapacity, GuestInputSize.data, sizeof(InputCapacity))) {
+  if (!Wasm64ReadThunkArguments(&InputCapacity, GuestInputSize.data, sizeof(InputCapacity))) {
     return Z_DATA_ERROR;
   }
 
   uLongf OutputCapacity {};
-  if (!FEXWasmReadThunkArguments(&OutputCapacity, GuestOutputSize.data, sizeof(OutputCapacity))) {
+  if (!Wasm64ReadThunkArguments(&OutputCapacity, GuestOutputSize.data, sizeof(OutputCapacity))) {
     return Z_DATA_ERROR;
   }
 
@@ -342,11 +342,11 @@ static int fexfn_impl_libz_uncompress2(guest_layout<Bytef*> GuestOutput,
   // untouched while still writing sourceLen after inflate.
   if (OutputCapacity != 0) {
     uint64_t ValidatedAddress {};
-    if (!FEXWasmValidateThunkResultRange(GuestOutputSize.data, 0, sizeof(OutputCapacity), &ValidatedAddress)) {
+    if (!Wasm64ValidateThunkResultRange(GuestOutputSize.data, 0, sizeof(OutputCapacity), &ValidatedAddress)) {
       return Z_DATA_ERROR;
     }
     const uLongf Zero {};
-    if (!FEXWasmWriteThunkResult(ValidatedAddress, &Zero, sizeof(Zero))) {
+    if (!Wasm64WriteThunkResult(ValidatedAddress, &Zero, sizeof(Zero))) {
       return Z_DATA_ERROR;
     }
   }
@@ -421,313 +421,313 @@ static int fexfn_impl_libz_uncompress2(guest_layout<Bytef*> GuestOutput,
     return Z_DATA_ERROR;
   }
 
-  if (!FEXWasmWriteThunkResult(GuestInputSize.data, &SourceRemaining, sizeof(SourceRemaining))) {
+  if (!Wasm64WriteThunkResult(GuestInputSize.data, &SourceRemaining, sizeof(SourceRemaining))) {
     return Z_DATA_ERROR;
   }
   if (!LengthsAlias && OutputCapacity != 0 &&
-      !FEXWasmWriteThunkResult(GuestOutputSize.data, &Produced, sizeof(Produced))) {
+      !Wasm64WriteThunkResult(GuestOutputSize.data, &Produced, sizeof(Produced))) {
     return Z_DATA_ERROR;
   }
   return Result;
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateInit2WithAllocatorBridge(uint64_t GuestStream, int WindowBits,
+static uint64_t fexfn_impl_libz_WafexInflateInit2WithAllocatorBridge(uint64_t GuestStream, int WindowBits,
                                                            uint64_t GuestVersion, int StreamSize,
                                                            uint64_t GuestDefaultAllocate,
                                                            uint64_t GuestDefaultFree,
                                                            uint64_t AllocateUnpacker, uint64_t FreeUnpacker) {
-  return FEXWasm::LibZInternal::InflateStreamInit2Result(
+  return Wafex::LibZInternal::InflateStreamInit2Result(
     GuestStream, WindowBits, GuestVersion, StreamSize,
     GuestDefaultAllocate, GuestDefaultFree, AllocateUnpacker, FreeUnpacker);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateRunBridge(uint64_t GuestStream, int Flush) {
-  return FEXWasm::LibZInternal::InflateStreamRunResult(GuestStream, Flush);
+static uint64_t fexfn_impl_libz_WafexInflateRunBridge(uint64_t GuestStream, int Flush) {
+  return Wafex::LibZInternal::InflateStreamRunResult(GuestStream, Flush);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateBackInitBridge(
+static uint64_t fexfn_impl_libz_WafexInflateBackInitBridge(
   uint64_t Stream, int WindowBits, uint64_t Window, uint64_t Version, int StreamSize,
   uint64_t Allocate, uint64_t Free, uint64_t AllocateUnpacker, uint64_t FreeUnpacker) {
-  return FEXWasm::LibZInternal::InflateBackInitResult(
+  return Wafex::LibZInternal::InflateBackInitResult(
     Stream, WindowBits, Window, Version, StreamSize, Allocate, Free, AllocateUnpacker, FreeUnpacker);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateBackRunBridge(
+static uint64_t fexfn_impl_libz_WafexInflateBackRunBridge(
   uint64_t Stream, uint64_t In, uint64_t InDesc, uint64_t Out, uint64_t OutDesc,
   uint64_t InputUnpacker, uint64_t OutputUnpacker) {
-  return FEXWasm::LibZInternal::InflateBackRunResult(Stream, In, InDesc, Out, OutDesc, InputUnpacker, OutputUnpacker);
+  return Wafex::LibZInternal::InflateBackRunResult(Stream, In, InDesc, Out, OutDesc, InputUnpacker, OutputUnpacker);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateBackEndBridge(uint64_t Stream) {
-  return FEXWasm::LibZInternal::InflateBackEndResult(Stream);
+static uint64_t fexfn_impl_libz_WafexInflateBackEndBridge(uint64_t Stream) {
+  return Wafex::LibZInternal::InflateBackEndResult(Stream);
 }
 
-static int fexfn_impl_libz_FEXWasmInflateGetHeaderBridge(uint64_t GuestStream, uint64_t GuestHeader) {
-  return FEXWasm::LibZInternal::InflateStreamGetHeader(GuestStream, GuestHeader);
+static int fexfn_impl_libz_WafexInflateGetHeaderBridge(uint64_t GuestStream, uint64_t GuestHeader) {
+  return Wafex::LibZInternal::InflateStreamGetHeader(GuestStream, GuestHeader);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateSyncBridge(uint64_t GuestStream) {
-  return FEXWasm::LibZInternal::InflateStreamSyncResult(GuestStream);
+static uint64_t fexfn_impl_libz_WafexInflateSyncBridge(uint64_t GuestStream) {
+  return Wafex::LibZInternal::InflateStreamSyncResult(GuestStream);
 }
 
-static int fexfn_impl_libz_FEXWasmInflateSyncPointBridge(uint64_t GuestStream) {
-  return FEXWasm::LibZInternal::InflateStreamSyncPointResult(GuestStream);
+static int fexfn_impl_libz_WafexInflateSyncPointBridge(uint64_t GuestStream) {
+  return Wafex::LibZInternal::InflateStreamSyncPointResult(GuestStream);
 }
 
-static int fexfn_impl_libz_FEXWasmInflatePrimeBridge(uint64_t GuestStream, int Bits, int Value) {
-  return FEXWasm::LibZInternal::InflateStreamPrimeResult(GuestStream, Bits, Value);
+static int fexfn_impl_libz_WafexInflatePrimeBridge(uint64_t GuestStream, int Bits, int Value) {
+  return Wafex::LibZInternal::InflateStreamPrimeResult(GuestStream, Bits, Value);
 }
 
-static int fexfn_impl_libz_FEXWasmInflateValidateBridge(uint64_t GuestStream, int Check) {
-  return FEXWasm::LibZInternal::InflateStreamValidate(GuestStream, Check);
+static int fexfn_impl_libz_WafexInflateValidateBridge(uint64_t GuestStream, int Check) {
+  return Wafex::LibZInternal::InflateStreamValidate(GuestStream, Check);
 }
 
-static int fexfn_impl_libz_FEXWasmInflateUndermineBridge(uint64_t GuestStream, int Subvert) {
-  return FEXWasm::LibZInternal::InflateStreamUndermine(GuestStream, Subvert);
+static int fexfn_impl_libz_WafexInflateUndermineBridge(uint64_t GuestStream, int Subvert) {
+  return Wafex::LibZInternal::InflateStreamUndermine(GuestStream, Subvert);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateCodesUsedBridge(uint64_t GuestStream) {
-  return FEXWasm::LibZInternal::InflateStreamCodesUsed(GuestStream);
+static uint64_t fexfn_impl_libz_WafexInflateCodesUsedBridge(uint64_t GuestStream) {
+  return Wafex::LibZInternal::InflateStreamCodesUsed(GuestStream);
 }
 
-static int64_t fexfn_impl_libz_FEXWasmInflateMarkBridge(uint64_t GuestStream) {
-  return FEXWasm::LibZInternal::InflateStreamMarkResult(GuestStream);
+static int64_t fexfn_impl_libz_WafexInflateMarkBridge(uint64_t GuestStream) {
+  return Wafex::LibZInternal::InflateStreamMarkResult(GuestStream);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateEndBridge(uint64_t GuestStream) {
-  return FEXWasm::LibZInternal::InflateStreamEndResult(GuestStream);
+static uint64_t fexfn_impl_libz_WafexInflateEndBridge(uint64_t GuestStream) {
+  return Wafex::LibZInternal::InflateStreamEndResult(GuestStream);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateResetBridge(uint64_t GuestStream) {
-  return FEXWasm::LibZInternal::InflateStreamResetResult(GuestStream);
+static uint64_t fexfn_impl_libz_WafexInflateResetBridge(uint64_t GuestStream) {
+  return Wafex::LibZInternal::InflateStreamResetResult(GuestStream);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateResetKeepBridge(uint64_t GuestStream) {
-  return FEXWasm::LibZInternal::InflateStreamResetKeepResult(GuestStream);
+static uint64_t fexfn_impl_libz_WafexInflateResetKeepBridge(uint64_t GuestStream) {
+  return Wafex::LibZInternal::InflateStreamResetKeepResult(GuestStream);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateReset2Bridge(uint64_t GuestStream, int WindowBits) {
-  return FEXWasm::LibZInternal::InflateStreamReset2Result(GuestStream, WindowBits);
+static uint64_t fexfn_impl_libz_WafexInflateReset2Bridge(uint64_t GuestStream, int WindowBits) {
+  return Wafex::LibZInternal::InflateStreamReset2Result(GuestStream, WindowBits);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateSetDictionaryBridge(
+static uint64_t fexfn_impl_libz_WafexInflateSetDictionaryBridge(
   uint64_t GuestStream, uint64_t GuestDictionary, uint32_t DictionaryLength) {
-  return FEXWasm::LibZInternal::InflateStreamSetDictionaryResult(
+  return Wafex::LibZInternal::InflateStreamSetDictionaryResult(
     GuestStream, GuestDictionary, DictionaryLength);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateGetDictionaryBridge(
+static uint64_t fexfn_impl_libz_WafexInflateGetDictionaryBridge(
   uint64_t GuestStream, uint64_t GuestDictionary, uint64_t GuestDictionaryLength) {
-  return FEXWasm::LibZInternal::InflateStreamGetDictionaryResult(
+  return Wafex::LibZInternal::InflateStreamGetDictionaryResult(
     GuestStream, GuestDictionary, GuestDictionaryLength);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateCopyBridge(
+static uint64_t fexfn_impl_libz_WafexInflateCopyBridge(
   uint64_t GuestDestination, uint64_t GuestSource) {
-  return FEXWasm::LibZInternal::InflateStreamCopyResult(GuestDestination, GuestSource);
+  return Wafex::LibZInternal::InflateStreamCopyResult(GuestDestination, GuestSource);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmDeflateInit2WithAllocatorBridge(
+static uint64_t fexfn_impl_libz_WafexDeflateInit2WithAllocatorBridge(
   uint64_t GuestStream, int Level, int Method, int WindowBits,
   int MemoryLevel, int Strategy, uint64_t GuestVersion, int StreamSize,
   uint64_t GuestDefaultAllocate, uint64_t GuestDefaultFree,
   uint64_t AllocateUnpacker, uint64_t FreeUnpacker) {
-  return FEXWasm::LibZInternal::DeflateStreamInit2Result(
+  return Wafex::LibZInternal::DeflateStreamInit2Result(
     GuestStream, Level, Method, WindowBits, MemoryLevel, Strategy,
     GuestVersion, StreamSize, GuestDefaultAllocate, GuestDefaultFree, AllocateUnpacker, FreeUnpacker);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmDeflateRunBridge(uint64_t GuestStream, int Flush) {
-  return FEXWasm::LibZInternal::DeflateStreamRunResult(GuestStream, Flush);
+static uint64_t fexfn_impl_libz_WafexDeflateRunBridge(uint64_t GuestStream, int Flush) {
+  return Wafex::LibZInternal::DeflateStreamRunResult(GuestStream, Flush);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmDeflateParamsBridge(
+static uint64_t fexfn_impl_libz_WafexDeflateParamsBridge(
   uint64_t GuestStream, int Level, int Strategy) {
-  return FEXWasm::LibZInternal::DeflateStreamParamsResult(GuestStream, Level, Strategy);
+  return Wafex::LibZInternal::DeflateStreamParamsResult(GuestStream, Level, Strategy);
 }
 
-static uLong fexfn_impl_libz_FEXWasmDeflateBoundBridge(uint64_t GuestStream, uLong SourceLength) {
-  return FEXWasm::LibZInternal::DeflateStreamBound(GuestStream, SourceLength);
+static uLong fexfn_impl_libz_WafexDeflateBoundBridge(uint64_t GuestStream, uLong SourceLength) {
+  return Wafex::LibZInternal::DeflateStreamBound(GuestStream, SourceLength);
 }
 
-static int fexfn_impl_libz_FEXWasmDeflatePendingBridge(
+static int fexfn_impl_libz_WafexDeflatePendingBridge(
   uint64_t GuestStream, uint64_t GuestPending, uint64_t GuestBits) {
-  return FEXWasm::LibZInternal::DeflateStreamPending(GuestStream, GuestPending, GuestBits);
+  return Wafex::LibZInternal::DeflateStreamPending(GuestStream, GuestPending, GuestBits);
 }
 
-static int fexfn_impl_libz_FEXWasmDeflateTuneBridge(
+static int fexfn_impl_libz_WafexDeflateTuneBridge(
   uint64_t GuestStream, int GoodLength, int MaxLazy, int NiceLength, int MaxChain) {
-  return FEXWasm::LibZInternal::DeflateStreamTune(GuestStream, GoodLength, MaxLazy, NiceLength, MaxChain);
+  return Wafex::LibZInternal::DeflateStreamTune(GuestStream, GoodLength, MaxLazy, NiceLength, MaxChain);
 }
 
-static int fexfn_impl_libz_FEXWasmDeflatePrimeBridge(uint64_t GuestStream, int Bits, int Value) {
-  return FEXWasm::LibZInternal::DeflateStreamPrime(GuestStream, Bits, Value);
+static int fexfn_impl_libz_WafexDeflatePrimeBridge(uint64_t GuestStream, int Bits, int Value) {
+  return Wafex::LibZInternal::DeflateStreamPrime(GuestStream, Bits, Value);
 }
 
-static int fexfn_impl_libz_FEXWasmDeflateSetHeaderBridge(uint64_t GuestStream, uint64_t GuestHeader) {
-  return FEXWasm::LibZInternal::DeflateStreamSetHeader(GuestStream, GuestHeader);
+static int fexfn_impl_libz_WafexDeflateSetHeaderBridge(uint64_t GuestStream, uint64_t GuestHeader) {
+  return Wafex::LibZInternal::DeflateStreamSetHeader(GuestStream, GuestHeader);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmDeflateEndBridge(uint64_t GuestStream) {
-  return FEXWasm::LibZInternal::DeflateStreamEndResult(GuestStream);
+static uint64_t fexfn_impl_libz_WafexDeflateEndBridge(uint64_t GuestStream) {
+  return Wafex::LibZInternal::DeflateStreamEndResult(GuestStream);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmDeflateResetBridge(uint64_t GuestStream) {
-  return FEXWasm::LibZInternal::DeflateStreamResetResult(GuestStream);
+static uint64_t fexfn_impl_libz_WafexDeflateResetBridge(uint64_t GuestStream) {
+  return Wafex::LibZInternal::DeflateStreamResetResult(GuestStream);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmDeflateResetKeepBridge(uint64_t GuestStream) {
-  return FEXWasm::LibZInternal::DeflateStreamResetKeepResult(GuestStream);
+static uint64_t fexfn_impl_libz_WafexDeflateResetKeepBridge(uint64_t GuestStream) {
+  return Wafex::LibZInternal::DeflateStreamResetKeepResult(GuestStream);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmDeflateSetDictionaryBridge(
+static uint64_t fexfn_impl_libz_WafexDeflateSetDictionaryBridge(
   uint64_t GuestStream, uint64_t GuestDictionary, uint32_t DictionaryLength) {
-  return FEXWasm::LibZInternal::DeflateStreamSetDictionaryResult(
+  return Wafex::LibZInternal::DeflateStreamSetDictionaryResult(
     GuestStream, GuestDictionary, DictionaryLength);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmDeflateGetDictionaryBridge(
+static uint64_t fexfn_impl_libz_WafexDeflateGetDictionaryBridge(
   uint64_t GuestStream, uint64_t GuestDictionary, uint64_t GuestDictionaryLength) {
-  return FEXWasm::LibZInternal::DeflateStreamGetDictionaryResult(
+  return Wafex::LibZInternal::DeflateStreamGetDictionaryResult(
     GuestStream, GuestDictionary, GuestDictionaryLength);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmDeflateCopyBridge(
+static uint64_t fexfn_impl_libz_WafexDeflateCopyBridge(
   uint64_t GuestDestination, uint64_t GuestSource) {
-  return FEXWasm::LibZInternal::DeflateStreamCopyResult(GuestDestination, GuestSource);
+  return Wafex::LibZInternal::DeflateStreamCopyResult(GuestDestination, GuestSource);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipOpenBridge(uint64_t GuestFile, int FD,
+static int fexfn_impl_libz_WafexGzipOpenBridge(uint64_t GuestFile, int FD,
                                                   uint64_t GuestMode) {
-  return FEXWasm::LibZInternal::GzipStreamOpenResult(GuestFile, FD, GuestMode);
+  return Wafex::LibZInternal::GzipStreamOpenResult(GuestFile, FD, GuestMode);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipReadBridge(uint64_t GuestFile,
+static int fexfn_impl_libz_WafexGzipReadBridge(uint64_t GuestFile,
                                                   uint64_t GuestBuffer,
                                                   unsigned Length) {
-  return FEXWasm::LibZInternal::GzipStreamReadResult(GuestFile, GuestBuffer, Length);
+  return Wafex::LibZInternal::GzipStreamReadResult(GuestFile, GuestBuffer, Length);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipWriteBridge(uint64_t GuestFile,
+static int fexfn_impl_libz_WafexGzipWriteBridge(uint64_t GuestFile,
                                                    uint64_t GuestBuffer,
                                                    unsigned Length) {
-  return FEXWasm::LibZInternal::GzipStreamWriteResult(GuestFile, GuestBuffer, Length);
+  return Wafex::LibZInternal::GzipStreamWriteResult(GuestFile, GuestBuffer, Length);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmGzipReadItemsBridge(
+static uint64_t fexfn_impl_libz_WafexGzipReadItemsBridge(
   uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items) {
-  return FEXWasm::LibZInternal::GzipStreamReadItemsResult(GuestFile, GuestBuffer, Size, Items);
+  return Wafex::LibZInternal::GzipStreamReadItemsResult(GuestFile, GuestBuffer, Size, Items);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmGzipWriteItemsBridge(
+static uint64_t fexfn_impl_libz_WafexGzipWriteItemsBridge(
   uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items) {
-  return FEXWasm::LibZInternal::GzipStreamWriteItemsResult(GuestFile, GuestBuffer, Size, Items);
+  return Wafex::LibZInternal::GzipStreamWriteItemsResult(GuestFile, GuestBuffer, Size, Items);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipPutSBridge(uint64_t GuestFile, uint64_t GuestString) {
-  return FEXWasm::LibZInternal::GzipStreamPutSResult(GuestFile, GuestString);
+static int fexfn_impl_libz_WafexGzipPutSBridge(uint64_t GuestFile, uint64_t GuestString) {
+  return Wafex::LibZInternal::GzipStreamPutSResult(GuestFile, GuestString);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipGetSBridge(
+static int fexfn_impl_libz_WafexGzipGetSBridge(
   uint64_t GuestFile, uint64_t GuestBuffer, int Length) {
-  return FEXWasm::LibZInternal::GzipStreamGetSResult(GuestFile, GuestBuffer, Length);
+  return Wafex::LibZInternal::GzipStreamGetSResult(GuestFile, GuestBuffer, Length);
 }
 
-static int64_t fexfn_impl_libz_FEXWasmGzipPrintfPrepareBridge(
+static int64_t fexfn_impl_libz_WafexGzipPrintfPrepareBridge(
   uint64_t GuestFile, uint64_t GuestSessionToken) {
-  return FEXWasm::LibZInternal::GzipStreamPrintfPrepareResult(
+  return Wafex::LibZInternal::GzipStreamPrintfPrepareResult(
     GuestFile, GuestSessionToken);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipPrintfFinishBridge(
+static int fexfn_impl_libz_WafexGzipPrintfFinishBridge(
   uint64_t GuestFile, uint64_t SessionToken, uint64_t GuestBytes, uint32_t Length) {
-  return FEXWasm::LibZInternal::GzipStreamPrintfFinishResult(
+  return Wafex::LibZInternal::GzipStreamPrintfFinishResult(
     GuestFile, SessionToken, GuestBytes, Length);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipPrintfOutOfMemoryBridge(
+static int fexfn_impl_libz_WafexGzipPrintfOutOfMemoryBridge(
   uint64_t GuestFile, uint64_t SessionToken) {
-  return FEXWasm::LibZInternal::GzipStreamPrintfOutOfMemoryResult(
+  return Wafex::LibZInternal::GzipStreamPrintfOutOfMemoryResult(
     GuestFile, SessionToken);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipBufferBridge(uint64_t GuestFile, unsigned Size) {
-  return FEXWasm::LibZInternal::GzipStreamBufferResult(GuestFile, Size);
+static int fexfn_impl_libz_WafexGzipBufferBridge(uint64_t GuestFile, unsigned Size) {
+  return Wafex::LibZInternal::GzipStreamBufferResult(GuestFile, Size);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipSetParamsBridge(
+static int fexfn_impl_libz_WafexGzipSetParamsBridge(
   uint64_t GuestFile, int Level, int Strategy) {
-  return FEXWasm::LibZInternal::GzipStreamSetParamsResult(GuestFile, Level, Strategy);
+  return Wafex::LibZInternal::GzipStreamSetParamsResult(GuestFile, Level, Strategy);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipDirectBridge(uint64_t GuestFile) {
-  return FEXWasm::LibZInternal::GzipStreamDirectResult(GuestFile);
+static int fexfn_impl_libz_WafexGzipDirectBridge(uint64_t GuestFile) {
+  return Wafex::LibZInternal::GzipStreamDirectResult(GuestFile);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipFlushBridge(uint64_t GuestFile, int Flush) {
-  return FEXWasm::LibZInternal::GzipStreamFlushResult(GuestFile, Flush);
+static int fexfn_impl_libz_WafexGzipFlushBridge(uint64_t GuestFile, int Flush) {
+  return Wafex::LibZInternal::GzipStreamFlushResult(GuestFile, Flush);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipGetCBridge(uint64_t GuestFile) {
-  return FEXWasm::LibZInternal::GzipStreamGetCResult(GuestFile);
+static int fexfn_impl_libz_WafexGzipGetCBridge(uint64_t GuestFile) {
+  return Wafex::LibZInternal::GzipStreamGetCResult(GuestFile);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipUngetCBridge(uint64_t GuestFile, int Character) {
-  return FEXWasm::LibZInternal::GzipStreamUngetCResult(GuestFile, Character);
+static int fexfn_impl_libz_WafexGzipUngetCBridge(uint64_t GuestFile, int Character) {
+  return Wafex::LibZInternal::GzipStreamUngetCResult(GuestFile, Character);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipPutCBridge(uint64_t GuestFile, int Character) {
-  return FEXWasm::LibZInternal::GzipStreamPutCResult(GuestFile, Character);
+static int fexfn_impl_libz_WafexGzipPutCBridge(uint64_t GuestFile, int Character) {
+  return Wafex::LibZInternal::GzipStreamPutCResult(GuestFile, Character);
 }
 
-static int64_t fexfn_impl_libz_FEXWasmGzipSeekBridge(
+static int64_t fexfn_impl_libz_WafexGzipSeekBridge(
   uint64_t GuestFile, int64_t Offset, int Whence) {
-  return FEXWasm::LibZInternal::GzipStreamSeekResult(GuestFile, Offset, Whence);
+  return Wafex::LibZInternal::GzipStreamSeekResult(GuestFile, Offset, Whence);
 }
 
-static int64_t fexfn_impl_libz_FEXWasmGzipTellBridge(uint64_t GuestFile) {
-  return FEXWasm::LibZInternal::GzipStreamTellResult(GuestFile);
+static int64_t fexfn_impl_libz_WafexGzipTellBridge(uint64_t GuestFile) {
+  return Wafex::LibZInternal::GzipStreamTellResult(GuestFile);
 }
 
-static int64_t fexfn_impl_libz_FEXWasmGzipOffsetBridge(uint64_t GuestFile) {
-  return FEXWasm::LibZInternal::GzipStreamOffsetResult(GuestFile);
+static int64_t fexfn_impl_libz_WafexGzipOffsetBridge(uint64_t GuestFile) {
+  return Wafex::LibZInternal::GzipStreamOffsetResult(GuestFile);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipEofBridge(uint64_t GuestFile) {
-  return FEXWasm::LibZInternal::GzipStreamEofResult(GuestFile);
+static int fexfn_impl_libz_WafexGzipEofBridge(uint64_t GuestFile) {
+  return Wafex::LibZInternal::GzipStreamEofResult(GuestFile);
 }
 
-static void fexfn_impl_libz_FEXWasmGzipClearErrorBridge(uint64_t GuestFile) {
-  FEXWasm::LibZInternal::GzipStreamClearErrorResult(GuestFile);
+static void fexfn_impl_libz_WafexGzipClearErrorBridge(uint64_t GuestFile) {
+  Wafex::LibZInternal::GzipStreamClearErrorResult(GuestFile);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipRewindBridge(uint64_t GuestFile) {
-  return FEXWasm::LibZInternal::GzipStreamRewindResult(GuestFile);
+static int fexfn_impl_libz_WafexGzipRewindBridge(uint64_t GuestFile) {
+  return Wafex::LibZInternal::GzipStreamRewindResult(GuestFile);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipErrorBeginBridge(
+static int fexfn_impl_libz_WafexGzipErrorBeginBridge(
   uint64_t GuestFile, uint64_t GuestErrnum, uint64_t GuestQueryResult) {
-  return FEXWasm::LibZInternal::GzipStreamErrorBeginResult(
+  return Wafex::LibZInternal::GzipStreamErrorBeginResult(
     GuestFile, GuestErrnum, GuestQueryResult);
 }
 
-static int fexfn_impl_libz_FEXWasmGzipErrorCopyBridge(
+static int fexfn_impl_libz_WafexGzipErrorCopyBridge(
   uint64_t GuestFile, uint64_t SnapshotToken, uint64_t GuestMessage,
   uint64_t MessageLength) {
-  return FEXWasm::LibZInternal::GzipStreamErrorCopyResult(
+  return Wafex::LibZInternal::GzipStreamErrorCopyResult(
     GuestFile, SnapshotToken, GuestMessage, MessageLength);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmGzipCloseBridge(uint64_t GuestFile) {
-  return FEXWasm::LibZInternal::GzipStreamCloseResult(GuestFile);
+static uint64_t fexfn_impl_libz_WafexGzipCloseBridge(uint64_t GuestFile) {
+  return Wafex::LibZInternal::GzipStreamCloseResult(GuestFile);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmGzipCloseReadBridge(uint64_t GuestFile) {
-  return FEXWasm::LibZInternal::GzipStreamCloseReadResult(GuestFile);
+static uint64_t fexfn_impl_libz_WafexGzipCloseReadBridge(uint64_t GuestFile) {
+  return Wafex::LibZInternal::GzipStreamCloseReadResult(GuestFile);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmGzipCloseWriteBridge(uint64_t GuestFile) {
-  return FEXWasm::LibZInternal::GzipStreamCloseWriteResult(GuestFile);
+static uint64_t fexfn_impl_libz_WafexGzipCloseWriteBridge(uint64_t GuestFile) {
+  return Wafex::LibZInternal::GzipStreamCloseWriteResult(GuestFile);
 }
 
 extern "C" ExportEntry* fexthunks_exports_libz() {

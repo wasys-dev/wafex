@@ -25,7 +25,7 @@ static int child_value;
 enum child_action { EXIT_CHILD, EXEC_CHILD, FAIL_EXEC };
 
 struct launch {
-    FEXWasmBorrowedForkTLS *tls;
+    WafexBorrowedForkTLS *tls;
     pthread_t parent_thread;
     pthread_key_t key;
     int *parent_errno;
@@ -38,7 +38,7 @@ struct launch {
 static int child(void *opaque)
 {
     struct launch *args = opaque;
-    if (FEXWasmInstallBorrowedForkTLS(args->tls) != 0) return 11;
+    if (WafexInstallBorrowedForkTLS(args->tls) != 0) return 11;
     if (args->tls->ChildTID != gettid() || pthread_equal(pthread_self(), args->parent_thread) ||
         &errno == args->parent_errno || &sentinel == args->parent_sentinel || sentinel != 0x11223344) return 12;
     if (pthread_getspecific(args->key) != NULL || pthread_setspecific(args->key, &child_value) != 0 ||
@@ -80,9 +80,9 @@ static void finish(const char *error)
 static void run_child(pthread_key_t key, enum child_action action, int expected_status)
 {
     const size_t stack_size = 128 * 1024;
-    FEXWasmBorrowedForkTLS tls = {0};
-    if (FEXWasmPrepareBorrowedForkTLS(&tls) != 0) finish("prepare independent TLS blocks");
-    if (FEXWasmPrepareBorrowedForkTLS(&tls) == 0) finish("reject a second prepare");
+    WafexBorrowedForkTLS tls = {0};
+    if (WafexPrepareBorrowedForkTLS(&tls) != 0) finish("prepare independent TLS blocks");
+    if (WafexPrepareBorrowedForkTLS(&tls) == 0) finish("reject a second prepare");
     void *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stack == MAP_FAILED) finish("allocate child stack");
     sigset_t blocked, saved;
@@ -110,9 +110,9 @@ static void run_child(pthread_key_t key, enum child_action action, int expected_
     if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != expected_status)
         finish("wait for isolated TLS child");
     if (action == FAIL_EXEC && args.exec_error != ENOENT) finish("return exec error in shared memory");
-    if (FEXWasmReleaseBorrowedForkTLS(&tls) != 0 || errno != EDOM || tls.ThreadPointer ||
+    if (WafexReleaseBorrowedForkTLS(&tls) != 0 || errno != EDOM || tls.ThreadPointer ||
         tls.CompilerTLS || tls.NativeMapping || tls.CompilerMapping ||
-        FEXWasmReleaseBorrowedForkTLS(&tls) != 0) finish("reclaim both TLS blocks");
+        WafexReleaseBorrowedForkTLS(&tls) != 0) finish("reclaim both TLS blocks");
     if (sigprocmask(SIG_SETMASK, &saved, NULL) != 0 || munmap(stack, stack_size) != 0)
         finish("restore signals and reclaim child stack");
 }

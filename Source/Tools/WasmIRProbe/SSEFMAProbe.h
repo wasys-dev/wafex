@@ -56,8 +56,8 @@ inline int RunSSEFMAQuery(int argc, char** argv) {
   FEXCore::Core::CpuStateFrame Frame {};
   Frame.Thread = &Thread;
   Frame.State.mxcsr = static_cast<uint32_t>(MXCSR);
-  const WasmSSEResult Result = Width == 32 ? FEXWasmSSEFMA32(&Frame, static_cast<uint32_t>(Operation), Left, Right, Addend)
-                                           : FEXWasmSSEFMA64(&Frame, static_cast<uint32_t>(Operation), Left, Right, Addend);
+  const WasmSSEResult Result = Width == 32 ? WafexSSEFMA32(&Frame, static_cast<uint32_t>(Operation), Left, Right, Addend)
+                                           : WafexSSEFMA64(&Frame, static_cast<uint32_t>(Operation), Left, Right, Addend);
   const auto Words = std::bit_cast<std::array<uint64_t, 2>>(Result);
   std::printf("{\"result\":\"0x%016" PRIx64 "\",\"flags\":%" PRIu64 ",\"mxcsr\":%u}\n", Words[0], Words[1],
               Frame.State.mxcsr);
@@ -79,8 +79,8 @@ inline std::optional<SSEFMAProbeImports> ImportSSEFMAProbeScalars(CodeEmitter::M
 
   const uint32_t Type = Builder.GetOrAddType({{ValType::I64, ValType::I32, ValType::I64, ValType::I64, ValType::I64}, {ValType::I64}});
   const char* Names[2][2] {
-    {"FEXWasmSSEFMA32Bits", "FEXWasmSSEFMA32Flags"},
-    {"FEXWasmSSEFMA64Bits", "FEXWasmSSEFMA64Flags"},
+    {"WafexSSEFMA32Bits", "WafexSSEFMA32Flags"},
+    {"WafexSSEFMA64Bits", "WafexSSEFMA64Flags"},
   };
   for (size_t Index = 0; Index < Needed.size(); ++Index) {
     if (!Needed[Index]) {

@@ -47,7 +47,7 @@ NameCopyResult CopyName(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
 
     char Value {};
     const std::uint64_t CurrentAddress = GuestName + static_cast<std::uint64_t>(Offset);
-    const int CopyError = FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(CurrentAddress)), sizeof(Value));
+    const int CopyError = Wasm64CopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(CurrentAddress)), sizeof(Value));
     if (CopyError != 0) {
       return NameCopyResult::Fault;
     }
@@ -66,7 +66,7 @@ NameCopyResult CopyName(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestMemfdCreate64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName, std::uint32_t Flags) {
+WafexGuestMemfdCreate64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName, std::uint32_t Flags) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -82,7 +82,7 @@ FEXWasmGuestMemfdCreate64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
   }
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_memfd_create, static_cast<long>(reinterpret_cast<std::uintptr_t>(HostNamePointer)),
+  const long Result = Wafex::HostSyscall(SYS_memfd_create, static_cast<long>(reinterpret_cast<std::uintptr_t>(HostNamePointer)),
                                           static_cast<long>(Flags));
   if (Result == -1) {
     const int Error = errno;

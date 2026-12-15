@@ -55,7 +55,7 @@ std::uint64_t GetresIdentity(FEXCore::Core::CpuStateFrame* Frame, long SyscallNu
       return ErrorResult(EFAULT);
     }
     void* GuestOutput = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestIDs[Index]));
-    if (FEXWasmCopyToUser(GuestOutput, &HostIDs[Index], sizeof(HostIDs[Index])) != 0) {
+    if (Wasm64CopyToUser(GuestOutput, &HostIDs[Index], sizeof(HostIDs[Index])) != 0) {
       return ErrorResult(EFAULT);
     }
   }
@@ -151,7 +151,7 @@ std::uint64_t GetresIdentity16(FEXCore::Core::CpuStateFrame* Frame, long Syscall
       return ErrorResult(EFAULT);
     }
     void* const GuestOutput = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestIDs[Index]));
-    if (FEXWasmCopyToUser(GuestOutput, &GuestID, sizeof(GuestID)) != 0) {
+    if (Wasm64CopyToUser(GuestOutput, &GuestID, sizeof(GuestID)) != 0) {
       return ErrorResult(EFAULT);
     }
   }
@@ -166,21 +166,21 @@ int ReadOverflowID(const char* ProcPath, std::uint16_t* OverflowID) noexcept {
 } // namespace FEX::HLE
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetresuid64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t RealUID, std::uint64_t EffectiveUID, std::uint64_t SavedUID) {
+WafexGuestGetresuid64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t RealUID, std::uint64_t EffectiveUID, std::uint64_t SavedUID) {
   return GetresIdentity(Frame, static_cast<long>(SYS_getresuid), RealUID, EffectiveUID, SavedUID);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetresgid64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t RealGID, std::uint64_t EffectiveGID, std::uint64_t SavedGID) {
+WafexGuestGetresgid64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t RealGID, std::uint64_t EffectiveGID, std::uint64_t SavedGID) {
   return GetresIdentity(Frame, static_cast<long>(SYS_getresgid), RealGID, EffectiveGID, SavedGID);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetresuid16(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t RealUID, std::uint32_t EffectiveUID, std::uint32_t SavedUID) {
+WafexGuestGetresuid16(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t RealUID, std::uint32_t EffectiveUID, std::uint32_t SavedUID) {
   return GetresIdentity16(Frame, static_cast<long>(SYS_getresuid), "/proc/sys/kernel/overflowuid", RealUID, EffectiveUID, SavedUID);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetresgid16(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t RealGID, std::uint32_t EffectiveGID, std::uint32_t SavedGID) {
+WafexGuestGetresgid16(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t RealGID, std::uint32_t EffectiveGID, std::uint32_t SavedGID) {
   return GetresIdentity16(Frame, static_cast<long>(SYS_getresgid), "/proc/sys/kernel/overflowgid", RealGID, EffectiveGID, SavedGID);
 }

@@ -15,15 +15,15 @@ static_assert(sizeof(long) == sizeof(void*));
 
 #if defined(__wasm__)
 extern "C" __attribute__((import_module("linux_signal_syscall_v1"), import_name("abi")))
-int FEXWasmSignalSyscallABI();
+int WafexSignalSyscallABI();
 extern "C" __attribute__((import_module("linux_signal_syscall_v1"), import_name("frame")))
-int FEXWasmSignalSyscallFrame(SignalSyscallState* State);
+int WafexSignalSyscallFrame(SignalSyscallState* State);
 extern "C" __attribute__((import_module("linux_signal_syscall_v1"), import_name("finish")))
-int FEXWasmSignalSyscallFinish(const SignalSyscallState* State);
+int WafexSignalSyscallFinish(const SignalSyscallState* State);
 #else
-extern "C" int FEXWasmSignalSyscallABI();
-extern "C" int FEXWasmSignalSyscallFrame(SignalSyscallState* State);
-extern "C" int FEXWasmSignalSyscallFinish(const SignalSyscallState* State);
+extern "C" int WafexSignalSyscallABI();
+extern "C" int WafexSignalSyscallFrame(SignalSyscallState* State);
+extern "C" int WafexSignalSyscallFinish(const SignalSyscallState* State);
 #endif
 
 } // namespace FEX::HLE::WasmSignals

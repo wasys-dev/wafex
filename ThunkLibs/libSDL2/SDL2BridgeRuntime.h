@@ -10,12 +10,12 @@
 extern "C" {
 #endif
 
-int FEXWasmSDL2CopyError(uint64_t dst_guest_addr, uint32_t capacity);
-int FEXWasmSDL2CopyHint(const char* name, uint64_t dst_guest_addr, uint32_t capacity);
-int FEXWasmSDL2GetWindowSize(SDL_Window* window, uint64_t out_w_guest_addr, uint64_t out_h_guest_addr);
-int FEXWasmSDL2UploadWindowPixels(SDL_Window* window, uint64_t src_pixels_guest_addr, int src_pitch,
+int WafexSDL2CopyError(uint64_t dst_guest_addr, uint32_t capacity);
+int WafexSDL2CopyHint(const char* name, uint64_t dst_guest_addr, uint32_t capacity);
+int WafexSDL2GetWindowSize(SDL_Window* window, uint64_t out_w_guest_addr, uint64_t out_h_guest_addr);
+int WafexSDL2UploadWindowPixels(SDL_Window* window, uint64_t src_pixels_guest_addr, int src_pitch,
                                  int w, int h);
-int FEXWasmSDL2GetKeyboardState(uint64_t dst_guest_addr, uint32_t capacity,
+int WafexSDL2GetKeyboardState(uint64_t dst_guest_addr, uint32_t capacity,
                                 uint64_t out_numkeys_guest_addr);
 
 #ifdef __cplusplus

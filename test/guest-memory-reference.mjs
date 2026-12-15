@@ -83,7 +83,7 @@ function samePair(saved, values, label) {
 }
 
 /**
- * Build sequential reference imports for the native FEX WasmIRProbe.
+ * Build sequential reference imports for the native WafexIRProbe.
  * These model bounds faults and memory values; they do not model cross-thread
  * coordination or prove the production helper's synchronization behavior.
  */
@@ -324,14 +324,14 @@ export function createGuestMemoryImports({ memory, frameBase, synchronousFaultOf
   }
 
   return {
-    FEXWasmValidateCodeBytes: validateCodeBytes,
-    FEXWasmMemoryLoad: loadScalar,
-    FEXWasmMemoryStore: storeScalar,
-    FEXWasmMemoryAtomic: atomic,
-    FEXWasmMemoryLoadVectorLow: loadVectorLow,
-    FEXWasmMemoryLoadVectorHigh: loadVectorHigh,
-    FEXWasmMemoryStoreVectorScalar: storeVector,
-    FEXWasmMemoryCAS128Low: cas128Low,
-    FEXWasmMemoryCAS128High: cas128High,
+    WafexValidateCodeBytes: validateCodeBytes,
+    WafexMemoryLoad: loadScalar,
+    WafexMemoryStore: storeScalar,
+    WafexMemoryAtomic: atomic,
+    WafexMemoryLoadVectorLow: loadVectorLow,
+    WafexMemoryLoadVectorHigh: loadVectorHigh,
+    WafexMemoryStoreVectorScalar: storeVector,
+    WafexMemoryCAS128Low: cas128Low,
+    WafexMemoryCAS128High: cas128High,
   };
 }

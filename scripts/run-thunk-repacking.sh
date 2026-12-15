@@ -109,7 +109,7 @@ cache_value() {
 }
 install_prefix="$(cache_value CMAKE_INSTALL_PREFIX "$fex_cache")"
 fex_source="$(cache_value FEX_SOURCE_DIR "$fex_cache")"
-software_mappings="$(cache_value FEX_WASM_SOFTWARE_MAPPINGS "$fex_cache")"
+software_mappings="$(cache_value WAFEX_SOFTWARE_MAPPINGS "$fex_cache")"
 guest_source="$(cache_value FEX_PROJECT_SOURCE_DIR "$guest_cache")"
 [[ $install_prefix == /* ]] || fail 'FEX build cache has no absolute CMAKE_INSTALL_PREFIX'
 [[ -d $fex_source && -d $guest_source ]] || fail 'FEX source path is missing from a build cache'
@@ -117,7 +117,7 @@ fex_source="$(realpath -e -- "$fex_source")"
 guest_source="$(realpath -e -- "$guest_source")"
 case "$software_mappings" in
 ON | OFF) ;;
-*) fail "FEX_WASM_SOFTWARE_MAPPINGS is not recorded as ON/OFF: ${software_mappings:-<missing>}" ;;
+*) fail "WAFEX_SOFTWARE_MAPPINGS is not recorded as ON/OFF: ${software_mappings:-<missing>}" ;;
 esac
 
 host_thunk="$fex_build/HostLibs_64/libfex_thunk_test-host.so"
@@ -299,7 +299,7 @@ fi
 expected_stdout="$package_dir/expected.stdout"
 printf 'THUNK_REPACK_OK\n' >"$expected_stdout"
 printf 'FEX build: %s\n' "$fex_build"
-printf 'FEX_WASM_SOFTWARE_MAPPINGS: %s\n' "$software_mappings"
+printf 'WAFEX_SOFTWARE_MAPPINGS: %s\n' "$software_mappings"
 printf 'Host thunk artifact: %s\n' "$host_thunk"
 sha256sum -- "$host_thunk"
 printf 'Host implementation module staged at: %s\n' "$module_guest_path"

@@ -7,7 +7,7 @@ WebAssembly64 JIT backend and Linux-on-Wasm runtime layer for [FEX](https://gith
 - `External/FEX`: `wasys-dev/FEX` (`wasm` branch) submodule containing the FEX frontend, IR, and Linux emulation integration.
 - `Source/wafex`, `include/wafex`: Wasm64 JIT backend, IR lowering, runtime imports, and guest/host bridge helpers.
 - `Source/Interface`: Context runtime, code manager, code cache, and Wasm module transport.
-- `CodeEmitter`: WebAssembly bytecode emitter (`FEXWasmCodeEmitter`).
+- `CodeEmitter`: WebAssembly bytecode emitter (`WafexCodeEmitter`).
 - `runtime`: JavaScript/TypeScript browser and Node runtime support.
 - `scripts`: Build, rootfs, and acceptance/benchmark helpers.
 - `unittests`, `test`: Standalone host C++ tests and JS/Python test suites.
@@ -30,10 +30,10 @@ cmake -S . -B build-wasm64 -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE=External/FEX/Data/CMake/toolchain_wasm64.cmake \
   -DCMAKE_PROJECT_FEX_INCLUDE="$PWD/cmake/wasm64-sjlj-nolto.cmake" \
-  -DFEX_WASM64_SDK_ROOT=/path/to/linux-wasm-dynamic-sdk-wasm64 \
-  -DFEX_WASM_MAX_MEMORY_PAGES=262144 \
-  -DFEX_WASM_SOFTWARE_MAPPINGS=ON \
-  -DFEX_WASM_PRIVATE_CODE_ARENA=ON \
+  -DWAFEX64_SDK_ROOT=/path/to/linux-wasm-dynamic-sdk-wasm64 \
+  -DWAFEX_MAX_MEMORY_PAGES=262144 \
+  -DWAFEX_SOFTWARE_MAPPINGS=ON \
+  -DWAFEX_PRIVATE_CODE_ARENA=ON \
   -DBUILD_TESTING=OFF \
   -DBUILD_FEXCONFIG=OFF \
   -DBUILD_THUNKS=OFF

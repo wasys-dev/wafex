@@ -10,7 +10,7 @@
 // caller's stack pointer; this does not switch the JIT/dispatcher engine stack.
 // Non-local jumps are handled by the SDK's SjLj support. C++ exception
 // unwinding through this pivot is not supported.
-extern "C" FEX_DEFAULT_VISIBILITY void* FEXWasmStackPivotAndCall(void* Arg, void* (*Func)(void*), std::uint64_t StackTop);
+extern "C" FEX_DEFAULT_VISIBILITY void* WafexStackPivotAndCall(void* Arg, void* (*Func)(void*), std::uint64_t StackTop);
 
 // Publishes a retired stack and terminates the current thread through a raw Linux syscall.
-extern "C" [[noreturn]] FEX_DEFAULT_VISIBILITY void FEXWasmPublishStackAndExit(bool* Ready, int SyscallNr, int Status);
+extern "C" [[noreturn]] FEX_DEFAULT_VISIBILITY void WafexPublishStackAndExit(bool* Ready, int SyscallNr, int Status);

@@ -776,7 +776,7 @@ static void LoadFEXGeneratedCode(FEXCore::Core::InternalThreadState* Thread, boo
 #endif
   auto WriteGeneratedBytes = [&](std::uint64_t GuestAddress, const void* Bytes, std::size_t Size) {
 #if defined(ARCHITECTURE_wasm64)
-    const bool Written = FEXCore::CPU::FEXWasmInitializeGuestBytes(Thread->CurrentFrame, GuestAddress, Bytes, Size);
+    const bool Written = FEXCore::CPU::WafexInitializeGuestBytes(Thread->CurrentFrame, GuestAddress, Bytes, Size);
     GuestByteInitializationFailed |= !Written;
     return Written;
 #else
@@ -954,9 +954,9 @@ VDSOMapping LoadVDSOThunks(FEXCore::Core::InternalThreadState* Thread, bool Is64
       // validated guest addresses from the parser.
       std::unique_ptr<std::byte[]> VDSOImage;
       if (ReadOwnedVDSOImage(VDSOFD, RawVDSOImageSize, VDSOImage)) {
-        FEXCore::CPU::FEXWasmGuestVDSOSymbols Symbols {};
+        FEXCore::CPU::WafexGuestVDSOSymbols Symbols {};
         const std::span<const std::byte> Image {VDSOImage.get(), static_cast<std::size_t>(RawVDSOImageSize)};
-        if (FEXCore::CPU::FEXWasmParseGuestVDSOSymbols(Image, Is64Bit, reinterpret_cast<std::uintptr_t>(Mapping.VDSOBase), Mapping.VDSOSize,
+        if (FEXCore::CPU::WafexParseGuestVDSOSymbols(Image, Is64Bit, reinterpret_cast<std::uintptr_t>(Mapping.VDSOBase), Mapping.VDSOSize,
                                                        Symbols)) {
           if (Symbols.Sigreturn != 0) {
             VDSOPointers.VDSO_kernel_sigreturn = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Symbols.Sigreturn));

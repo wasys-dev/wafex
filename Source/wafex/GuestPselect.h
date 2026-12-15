@@ -9,14 +9,14 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPselect(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t NFDS,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestPselect(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t NFDS,
                                                                     std::uint64_t ReadFDs, std::uint64_t WriteFDs, std::uint64_t ExceptFDs,
                                                                     std::uint64_t Timeout, std::uint64_t SignalArg);
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPselect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFDS,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestPselect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFDS,
                                                                        std::uint64_t ReadFDs, std::uint64_t WriteFDs,
                                                                        std::uint64_t ExceptFDs, std::uint64_t Timeout32,
                                                                        std::uint64_t SignalArg32);
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPselect32Time64(FEXCore::Core::CpuStateFrame* Frame,
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestPselect32Time64(FEXCore::Core::CpuStateFrame* Frame,
                                                                             std::int32_t NFDS, std::uint64_t ReadFDs,
                                                                             std::uint64_t WriteFDs, std::uint64_t ExceptFDs,
                                                                             std::uint64_t Timeout64,

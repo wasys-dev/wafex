@@ -60,7 +60,7 @@ namespace {
   }
 } // namespace
 
-bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
+bool Wasm64ReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
                                       size_t Length, uint64_t* FaultAddress) noexcept {
   if (FaultAddress != nullptr) {
     *FaultAddress = GuestAddress;
@@ -187,7 +187,7 @@ bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread
   return true;
 }
 
-bool FEXWasmReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
+bool Wasm64ReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
                                   size_t Length) noexcept {
   if (Length == 0) {
     return true;
@@ -268,7 +268,7 @@ bool FEXWasmReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, ui
   return true;
 }
 
-bool FEXWasmTranslateGuestReadOnlyPage(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestPage,
+bool Wasm64TranslateGuestReadOnlyPage(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestPage,
                                        uint64_t* HostPageOut) noexcept {
   constexpr uint64_t GuestPageSize = uint64_t {1} << GuestPageShift;
   if (Thread == nullptr || Thread->CurrentFrame == nullptr || HostPageOut == nullptr ||

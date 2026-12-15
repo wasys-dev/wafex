@@ -809,7 +809,7 @@ test("DisplayImports enforces clipboard/ring bounds and clears cached SAB/memory
   assert.equal(api.clipboard_get(4096n, -1), -22);
 
   // 2. Valid UTF-8 clipboard roundtrip via SharedArrayBuffer + cap=0 size query + OOB get check
-  const utf8 = new TextEncoder().encode("FEX-Wasm-你好");
+  const utf8 = new TextEncoder().encode("Wafex-你好");
   new Uint8Array(memory.buffer).set(utf8, 4096);
   assert.equal(api.clipboard_set(4096n, utf8.byteLength), 0);
   assert.equal(api.clipboard_get(BigInt(memory.buffer.byteLength), 4), -22);
@@ -817,7 +817,7 @@ test("DisplayImports enforces clipboard/ring bounds and clears cached SAB/memory
   assert.equal(api.clipboard_get(8192n, 32), utf8.byteLength);
   assert.equal(
     new TextDecoder().decode(new Uint8Array(memory.buffer, 8192, utf8.byteLength).slice()),
-    "FEX-Wasm-你好",
+    "Wafex-你好",
   );
 
   // 3. retire() destroys active surfaces, is idempotent, and blocks subsequent calls with -9 (-EBADF)

@@ -24,7 +24,7 @@ void RegisterIO(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, aio_context_t ctx_id, long min_nr, long nr, struct io_event* events,
                                struct timespec32* timeout) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestIoGetevents(
+                              return WafexGuestIoGetevents(
                                 Frame, static_cast<uint32_t>(ctx_id), static_cast<int32_t>(min_nr), static_cast<int32_t>(nr),
                                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(events)),
                                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(timeout)), false);
@@ -46,7 +46,7 @@ void RegisterIO(FEX::HLE::SyscallHandler* Handler) {
                             [](FEXCore::Core::CpuStateFrame* Frame, aio_context_t ctx_id, long min_nr, long nr, struct io_event* events,
                                struct timespec32* timeout, const struct io_sigset* usig) -> uint64_t {
 #if ARCHITECTURE_wasm64
-                              return FEXWasmGuestIoPgetevents(
+                              return WafexGuestIoPgetevents(
                                 Frame, static_cast<uint32_t>(ctx_id), static_cast<int32_t>(min_nr), static_cast<int32_t>(nr),
                                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(events)),
                                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(timeout)),

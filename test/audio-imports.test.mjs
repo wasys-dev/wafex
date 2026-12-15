@@ -797,7 +797,7 @@ test("worker.js onPcmChunk slices exact chunk bytes without detaching pcmScratch
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
-  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w178-audio-patch-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
@@ -818,7 +818,7 @@ test("worker.js onPcmChunk slices exact chunk bytes without detaching pcmScratch
       "const get_shared_code_cache = () => {",
       "    if (!shared_code_cache) {",
       "        shared_code_cache = createPersistentCodeCache({",
-      '            dbName: "fex-wasm-code-cache",',
+      '            dbName: "wafex-code-cache",',
       "            maxEntries: 24576,",
       "            maxTotalBytes: 192 * 1024 * 1024,",
       "            hydrateFromHost: () => new Promise((resolve) => { let ch = null; setTimeout(() => finish(null), 30000); }),",

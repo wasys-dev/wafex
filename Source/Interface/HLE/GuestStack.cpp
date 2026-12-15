@@ -360,7 +360,7 @@ int BuildWasmGuestInitialStack(FEXCore::Core::CpuStateFrame* Frame, std::uint64_
     }
     FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};
     const int CopyResult =
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestStackPointer)), StackImage.data(), StackImage.size());
+      Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestStackPointer)), StackImage.data(), StackImage.size());
     if (CopyResult != 0) {
       return CopyResult;
     }
@@ -404,7 +404,7 @@ int InitializeWasmGuestVSyscall(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
   {
     FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};
     if (const int Error =
-          FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), VSyscallCode.data(), VSyscallCode.size());
+          Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), VSyscallCode.data(), VSyscallCode.size());
         Error != 0) {
       Cleanup();
       return Error;

@@ -26,14 +26,14 @@ std::uint64_t ErrorResult(int Error) noexcept {
 }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestChdir(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath) {
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestChdir(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   std::array<char, PATH_MAX> HostPath {};
-  const int PathError = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath.data(), HostPath.size());
+  const int PathError = FEX::HLE::WafexCopyGuestPath(Frame, GuestPath, HostPath.data(), HostPath.size());
   if (PathError != 0) {
     return ErrorResult(PathError);
   }
@@ -47,7 +47,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestChdir(FEXCore::Core:
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetcwd(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestBuffer, std::uint64_t Size) {
+WafexGuestGetcwd(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestBuffer, std::uint64_t Size) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -59,7 +59,7 @@ FEXWasmGuestGetcwd(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestBuffe
   // would instead return a pointer and may rewrite that path.
   std::array<char, PATH_MAX> HostPath {};
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_getcwd, reinterpret_cast<long>(HostPath.data()), static_cast<unsigned long>(Size));
+  const long Result = Wafex::HostSyscall(SYS_getcwd, reinterpret_cast<long>(HostPath.data()), static_cast<unsigned long>(Size));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error != 0 ? Error : EIO);
@@ -74,7 +74,7 @@ FEXWasmGuestGetcwd(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestBuffe
     return ErrorResult(EFAULT);
   }
   const int CopyError =
-    FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), HostPath.data(), CopySize);
+    Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), HostPath.data(), CopySize);
   if (CopyError != 0) {
     return ErrorResult(CopyError);
   }

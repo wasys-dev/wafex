@@ -51,15 +51,15 @@
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
+void WafexFlushDeferredHostSignalMask();
 }
 #endif
 
-namespace FEXWasm::GuestMessageInternal {
+namespace Wafex::GuestMessageInternal {
 
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+  FEX::HLE::WafexFlushDeferredHostSignalMask();
 #endif
 }
 
@@ -170,7 +170,7 @@ bool ValidateGuestWriteRangeABI(FEXCore::Core::CpuStateFrame* Frame, uint64_t Ad
     return false;
   }
   // These ABI-aware checks preflight ranges whose results are copied through
-  // FEXWasmCopyToUser, which can write explicitly typed auxiliary mappings.
+  // Wasm64CopyToUser, which can write explicitly typed auxiliary mappings.
   // Keep pointer-only validation strict for callers that hand guest addresses
   // directly to a host syscall.
   return FEXCore::CPU::ValidateWasmCopyToGuestRange(Frame, Address, Size) == 0;
@@ -329,7 +329,7 @@ bool CopyFromGuest(void* HostBuffer, uint64_t GuestAddress, std::size_t Size) no
       Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
-  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
+  return Wasm64CopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(uint64_t GuestAddress, const void* HostBuffer, std::size_t Size) noexcept {
@@ -340,7 +340,7 @@ bool CopyToGuest(uint64_t GuestAddress, const void* HostBuffer, std::size_t Size
       Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
 }
 
 int ValidateSocketFD(int32_t FD) noexcept {
@@ -535,10 +535,10 @@ uint64_t SendMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t G
   // though the wasm64 kernel ABI uses 64-bit fields. Pass an explicit x64
   // user_msghdr to the real Linux syscall instead of that lossy wrapper.
   const int32_t HostFlags = ABI == GuestMessageABI::X86_32 ? static_cast<int32_t>(static_cast<uint32_t>(Flags) & ~MsgCmsgCompat) : Flags;
-  FEXWasmSyncSharedMappingsForIpcSend(Frame);
+  WafexSyncSharedMappingsForIpcSend(Frame);
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_sendmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&HostMessage.Header)),
+    Wafex::HostSyscall(SYS_sendmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&HostMessage.Header)),
                          static_cast<long>(HostFlags));
   if (Result < 0) {
     const int HostError = errno;
@@ -1092,7 +1092,7 @@ uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   }
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_recvmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&Prepared.HostMessage)),
+    Wafex::HostSyscall(SYS_recvmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&Prepared.HostMessage)),
                          static_cast<long>(HostFlags));
   if (Result < 0) {
     const int HostError = errno;
@@ -1104,7 +1104,7 @@ uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   if (!FinishReceiveMessage(Frame, Prepared, static_cast<uint64_t>(Result), Flags, FinishError)) {
     return ErrorResult(FinishError);
   }
-  FEXWasmRefreshSharedMappingsAfterIpcRecv(Frame);
+  WafexRefreshSharedMappingsAfterIpcRecv(Frame);
   return static_cast<uint64_t>(Result);
 }
 
@@ -1207,10 +1207,10 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
   const bool GuestBatchContinues = PreparedCount < MessageCount;
   const uint32_t HostFlags =
     (ABI == GuestMessageABI::X86_32 ? OriginalFlags & ~MsgCmsgCompat : OriginalFlags) | (GuestBatchContinues ? MsgBatch : 0);
-  FEXWasmSyncSharedMappingsForIpcSend(Frame);
+  WafexSyncSharedMappingsForIpcSend(Frame);
   errno = 0;
   const long Result =
-    FEXWasm::HostSyscall(SYS_sendmmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(HostMessages)),
+    Wafex::HostSyscall(SYS_sendmmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(HostMessages)),
                          static_cast<long>(PreparedCount), static_cast<long>(HostFlags));
   if (Result < 0) {
     const int HostError = errno;
@@ -1230,46 +1230,46 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
   }
   return CompletedCount;
 }
-} // namespace FEXWasm::GuestMessageInternal
+} // namespace Wafex::GuestMessageInternal
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendMsg(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t GuestMsghdr, int32_t Flags) {
-  return FEXWasm::GuestMessageInternal::SendMessage(Frame, FD, GuestMsghdr, Flags, FEXWasm::GuestMessageInternal::GuestMessageABI::X86_64);
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSendMsg(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t GuestMsghdr, int32_t Flags) {
+  return Wafex::GuestMessageInternal::SendMessage(Frame, FD, GuestMsghdr, Flags, Wafex::GuestMessageInternal::GuestMessageABI::X86_64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRecvMsg(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t GuestMsghdr, int32_t Flags) {
-  return FEXWasm::GuestMessageInternal::ReceiveMessage(Frame, FD, GuestMsghdr, Flags, FEXWasm::GuestMessageInternal::GuestMessageABI::X86_64);
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestRecvMsg(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t GuestMsghdr, int32_t Flags) {
+  return Wafex::GuestMessageInternal::ReceiveMessage(Frame, FD, GuestMsghdr, Flags, Wafex::GuestMessageInternal::GuestMessageABI::X86_64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendMsg32(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint32_t GuestMsghdr,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSendMsg32(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint32_t GuestMsghdr,
                                                                  int32_t Flags) {
-  return FEXWasm::GuestMessageInternal::SendMessage(Frame, FD, GuestMsghdr, Flags, FEXWasm::GuestMessageInternal::GuestMessageABI::X86_32);
+  return Wafex::GuestMessageInternal::SendMessage(Frame, FD, GuestMsghdr, Flags, Wafex::GuestMessageInternal::GuestMessageABI::X86_32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRecvMsg32(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint32_t GuestMsghdr,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestRecvMsg32(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint32_t GuestMsghdr,
                                                                  int32_t Flags) {
-  return FEXWasm::GuestMessageInternal::ReceiveMessage(Frame, FD, GuestMsghdr, Flags, FEXWasm::GuestMessageInternal::GuestMessageABI::X86_32);
+  return Wafex::GuestMessageInternal::ReceiveMessage(Frame, FD, GuestMsghdr, Flags, Wafex::GuestMessageInternal::GuestMessageABI::X86_32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSocketCallSendMsg32(FEXCore::Core::CpuStateFrame* Frame, uint32_t GuestArguments) {
-  return FEXWasm::GuestMessageInternal::SocketCallMessage(Frame, GuestArguments, false);
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSocketCallSendMsg32(FEXCore::Core::CpuStateFrame* Frame, uint32_t GuestArguments) {
+  return Wafex::GuestMessageInternal::SocketCallMessage(Frame, GuestArguments, false);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSocketCallRecvMsg32(FEXCore::Core::CpuStateFrame* Frame, uint32_t GuestArguments) {
-  return FEXWasm::GuestMessageInternal::SocketCallMessage(Frame, GuestArguments, true);
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSocketCallRecvMsg32(FEXCore::Core::CpuStateFrame* Frame, uint32_t GuestArguments) {
+  return Wafex::GuestMessageInternal::SocketCallMessage(Frame, GuestArguments, true);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendMMsg64(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t GuestMessages,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSendMMsg64(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t GuestMessages,
                                                                   uint32_t VLen, int32_t Flags) {
-  return FEXWasm::GuestMessageInternal::SendMessages(Frame, FD, GuestMessages, VLen, Flags, FEXWasm::GuestMessageInternal::GuestMessageABI::X86_64);
+  return Wafex::GuestMessageInternal::SendMessages(Frame, FD, GuestMessages, VLen, Flags, Wafex::GuestMessageInternal::GuestMessageABI::X86_64);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendMMsg32(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint32_t GuestMessages,
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSendMMsg32(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint32_t GuestMessages,
                                                                   uint32_t VLen, int32_t Flags) {
-  return FEXWasm::GuestMessageInternal::SendMessages(Frame, FD, GuestMessages, VLen, Flags, FEXWasm::GuestMessageInternal::GuestMessageABI::X86_32);
+  return Wafex::GuestMessageInternal::SendMessages(Frame, FD, GuestMessages, VLen, Flags, Wafex::GuestMessageInternal::GuestMessageABI::X86_32);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSocketCallSendMMsg32(FEXCore::Core::CpuStateFrame* Frame, uint32_t GuestArguments) {
-  using namespace FEXWasm::GuestMessageInternal;
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestSocketCallSendMMsg32(FEXCore::Core::CpuStateFrame* Frame, uint32_t GuestArguments) {
+  using namespace Wafex::GuestMessageInternal;
   if (Frame == nullptr) {
     return static_cast<uint64_t>(-EFAULT);
   }

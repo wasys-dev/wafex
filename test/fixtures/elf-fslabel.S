@@ -33,7 +33,7 @@
 .Lpath:
   .asciz "/mnt/data/fex-fslabel-probe"
 .Lnew_label:
-  .ascii "FEX-WASM\0"
+  .ascii "WAFEX\0"
 .Lsuccess:
   .ascii "FSLABEL_OK\n"
 .Lsuccess_end:

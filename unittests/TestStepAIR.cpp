@@ -162,7 +162,7 @@ std::vector<uint8_t> BuildValidatableModule(const fextl::vector<uint8_t>& BodyBy
     {CodeEmitter::ValType::I64},
   };
   const uint32_t ResolveTypeIdx = Builder.GetOrAddType(ResolveType);
-  const auto ResolveImp = Builder.TryImportFunction("env", "FEXWasmResolveTailTarget", ResolveTypeIdx);
+  const auto ResolveImp = Builder.TryImportFunction("env", "WafexResolveTailTarget", ResolveTypeIdx);
   assert(ResolveImp && *ResolveImp == 0);
 
   const uint32_t FuncIdx = Builder.AddFunction(BlockTypeIdx);
@@ -434,9 +434,9 @@ void TestCompat32AddressSizeBlock() {
   assert(!Res.FunctionBody.empty());
   assert(Res.GuestEntry == 0x100000ULL);
   assert(Res.UsedImports.size() == 3);
-  assert(Res.UsedImports[0] == 10); // FEXWasmLoadSegmentDescriptor
-  assert(Res.UsedImports[1] == 20); // FEXWasmMemoryLoad
-  assert(Res.UsedImports[2] == 30); // FEXWasmMemoryStore
+  assert(Res.UsedImports[0] == 10); // WafexLoadSegmentDescriptor
+  assert(Res.UsedImports[1] == 20); // WafexMemoryLoad
+  assert(Res.UsedImports[2] == 30); // WafexMemoryStore
   assert(CountPattern(Res.FunctionBody, {0x10, 0x00}) == 1);
   assert(CountPattern(Res.FunctionBody, {0x10, 0x01}) == 1);
   assert(CountPattern(Res.FunctionBody, {0x10, 0x02}) == 1);

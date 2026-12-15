@@ -12,7 +12,7 @@ struct InternalThreadState;
 namespace FEX::HLE {
 class SyscallHandler;
 
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
 // Extends only an adjacent private anonymous MAP_GROWSDOWN VMA after a guest
 // MAPERR fault. A true return means the mapping was published and the faulting
 // instruction should be retried.

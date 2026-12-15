@@ -214,12 +214,12 @@ bool CopyToGuest(std::uint64_t Address, const void* Source, std::size_t Size) no
       Size > std::numeric_limits<std::uintptr_t>::max() - Address) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Source, Size) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Source, Size) == 0;
 }
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSysinfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestOutput) {
+WafexGuestSysinfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestOutput) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -237,7 +237,7 @@ FEXWasmGuestSysinfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestOutp
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestSysinfo32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestOutput) {
+WafexGuestSysinfo32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestOutput) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -255,7 +255,7 @@ FEXWasmGuestSysinfo32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestOu
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestTimes(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTms) {
+WafexGuestTimes(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTms) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }

@@ -103,7 +103,7 @@ void TestDlsymFailureRollsBackAndCanRetry() {
   // exports. The transport must count the import when validating bN indices.
   Config.FunctionImports.push_back({
       CodeEmitter::WasmName{"env"},
-      CodeEmitter::WasmName{"FEXWasmThunk"},
+      CodeEmitter::WasmName{"WafexThunk"},
       CodeEmitter::FunctionType{{CodeEmitter::ValType::I64,
                                  CodeEmitter::ValType::I64,
                                  CodeEmitter::ValType::I64,
@@ -139,7 +139,7 @@ void TestDlsymFailureRollsBackAndCanRetry() {
   // memfd is closed.
   assert(Observer.Calls == 1);
   assert(Observer.ModuleBytes.size() > 8);
-  static constexpr char ImportedThunk[] = "FEXWasmThunk";
+  static constexpr char ImportedThunk[] = "WafexThunk";
   assert(std::search(Observer.ModuleBytes.begin(), Observer.ModuleBytes.end(),
                      ImportedThunk, ImportedThunk + sizeof(ImportedThunk) - 1) !=
          Observer.ModuleBytes.end());

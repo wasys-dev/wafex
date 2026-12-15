@@ -344,7 +344,7 @@ std::uint64_t CreateReadOnlySnapshot(const std::string& Contents, int Flags) noe
   static_assert(sizeof(std::uintptr_t) == sizeof(std::uint64_t));
 
   errno = 0;
-  const long WritableFD = FEXWasm::HostSyscall(SYS_memfd_create, static_cast<long>(reinterpret_cast<std::uintptr_t>("guest-proc-maps")),
+  const long WritableFD = Wafex::HostSyscall(SYS_memfd_create, static_cast<long>(reinterpret_cast<std::uintptr_t>("guest-proc-maps")),
                                               static_cast<long>(MFD_CLOEXEC));
   if (WritableFD < 0) {
     const int Error = errno;
@@ -386,7 +386,7 @@ std::uint64_t CreateReadOnlySnapshot(const std::string& Contents, int Flags) noe
 }
 } // namespace
 
-bool FEXWasmTryOpenGuestProcMaps(FEXCore::Core::CpuStateFrame* Frame, const char* OwnedHostPath, std::uint64_t Flags,
+bool WafexTryOpenGuestProcMaps(FEXCore::Core::CpuStateFrame* Frame, const char* OwnedHostPath, std::uint64_t Flags,
                                  std::uint64_t& Result) noexcept {
   if (!IsSupportedPath(Frame, OwnedHostPath) || !IsSupportedFlags(Flags)) {
     return false;
@@ -421,12 +421,12 @@ bool FEXWasmTryOpenGuestProcMaps(FEXCore::Core::CpuStateFrame* Frame, const char
   return true;
 }
 
-bool FEXWasmTryOpenGuestProcMapsAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, const char* OwnedHostPath,
+bool WafexTryOpenGuestProcMapsAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, const char* OwnedHostPath,
                                    std::uint64_t Flags, std::uint64_t& Result) noexcept {
   if (!IsSupportedFlags(Flags)) {
     return false;
   }
-  if (FEXWasmTryOpenGuestProcMaps(Frame, OwnedHostPath, Flags, Result)) {
+  if (WafexTryOpenGuestProcMaps(Frame, OwnedHostPath, Flags, Result)) {
     return true;
   }
   if (OwnedHostPath == nullptr || std::strcmp(OwnedHostPath, "maps") != 0 ||
@@ -437,7 +437,7 @@ bool FEXWasmTryOpenGuestProcMapsAt(FEXCore::Core::CpuStateFrame* Frame, std::int
   // Directory identity and the host procfs open were verified above. Reuse
   // the common snapshot builder without constructing a path from untrusted
   // dirfd text.
-  return FEXWasmTryOpenGuestProcMaps(Frame, "/proc/self/maps", Flags, Result);
+  return WafexTryOpenGuestProcMaps(Frame, "/proc/self/maps", Flags, Result);
 }
 
 bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,

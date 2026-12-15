@@ -78,7 +78,7 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
       strcpy(Output->machine, "x86_64");
     }
 #if defined(ARCHITECTURE_wasm64)
-    if (FEXWasmCopyToUser(buf, Output, sizeof(*Output)) != 0) {
+    if (Wasm64CopyToUser(buf, Output, sizeof(*Output)) != 0) {
       return -EFAULT;
     }
 #endif

@@ -21,12 +21,12 @@ bool CopyToGuest(std::uint64_t Address, const std::uint32_t* Value) noexcept {
   if (Address == 0 || Address > MaxAddress || sizeof(*Value) > MaxAddress - Address) {
     return false;
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, sizeof(*Value)) == 0;
+  return Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, sizeof(*Value)) == 0;
 }
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
-FEXWasmGuestGetcpu64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t CpuOut, std::uint64_t NodeOut, std::uint64_t Cache) {
+WafexGuestGetcpu64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t CpuOut, std::uint64_t NodeOut, std::uint64_t Cache) {
   // Linux retains the third argument for ABI compatibility, but currently ignores it.
   // In particular, it is not a guest pointer that needs to be translated.
   (void)Cache;
@@ -42,7 +42,7 @@ FEXWasmGuestGetcpu64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t CpuOut, 
   const auto HostNode = NodeOut == 0 ? 0L : static_cast<long>(reinterpret_cast<std::uintptr_t>(&Node));
 
   errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_getcpu, HostCPU, HostNode);
+  const long Result = Wafex::HostSyscall(SYS_getcpu, HostCPU, HostNode);
   if (Result < 0) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

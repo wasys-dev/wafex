@@ -55,7 +55,7 @@ namespace {
 
     State.Result = -EINTR;
     State.Flags &= ~WasmSignals::RestartSyscall;
-    const int FinishResult = WasmSignals::FEXWasmSignalSyscallFinish(&State);
+    const int FinishResult = WasmSignals::WafexSignalSyscallFinish(&State);
     if (FinishResult != 0) {
       ERROR_AND_DIE_FMT("Could not cancel the interrupted Wasm kernel syscall: {}", FinishResult);
     }
@@ -98,12 +98,12 @@ bool SignalDelegator::HandleSignalPause(FEXCore::Core::InternalThreadState* Thre
     ERROR_AND_DIE_FMT("Unsupported Wasm internal signal event {}", static_cast<uint32_t>(Reason));
   }
 
-  if (FEX::HLE::WasmSignals::FEXWasmSignalSyscallABI() != 1) {
+  if (FEX::HLE::WasmSignals::WafexSignalSyscallABI() != 1) {
     ERROR_AND_DIE_FMT("Wasm signal syscall ABI v1 is unavailable");
   }
 
   FEX::HLE::WasmSignals::SignalSyscallState SyscallState {};
-  const int FrameResult = FEX::HLE::WasmSignals::FEXWasmSignalSyscallFrame(&SyscallState);
+  const int FrameResult = FEX::HLE::WasmSignals::WafexSignalSyscallFrame(&SyscallState);
   if (FrameResult != 0) {
     ERROR_AND_DIE_FMT("Could not read the active Wasm kernel signal syscall frame: {}", FrameResult);
   }

@@ -281,8 +281,8 @@ static double fexfn_impl_libm_remquo(double dividend, double divisor, guest_layo
   const double result = ::remquo(dividend, divisor, &quotient);
   if (fexfn_remquo_writes_quotient(dividend, divisor)) {
     uint64_t guest_quotient_address {};
-    if (!FEXWasmValidateThunkResultRange(quotient_pointer.data, 0, sizeof(quotient), &guest_quotient_address) ||
-        !FEXWasmWriteThunkResult(guest_quotient_address, &quotient, sizeof(quotient))) {
+    if (!Wasm64ValidateThunkResultRange(quotient_pointer.data, 0, sizeof(quotient), &guest_quotient_address) ||
+        !Wasm64WriteThunkResult(guest_quotient_address, &quotient, sizeof(quotient))) {
       // The thunk bridge checks the frame's synchronous fault before it
       // commits this placeholder result to the guest.
       errno = incoming_errno;
@@ -299,8 +299,8 @@ static float fexfn_impl_libm_remquof(float dividend, float divisor, guest_layout
   const float result = ::remquof(dividend, divisor, &quotient);
   if (fexfn_remquo_writes_quotient(dividend, divisor)) {
     uint64_t guest_quotient_address {};
-    if (!FEXWasmValidateThunkResultRange(quotient_pointer.data, 0, sizeof(quotient), &guest_quotient_address) ||
-        !FEXWasmWriteThunkResult(guest_quotient_address, &quotient, sizeof(quotient))) {
+    if (!Wasm64ValidateThunkResultRange(quotient_pointer.data, 0, sizeof(quotient), &guest_quotient_address) ||
+        !Wasm64WriteThunkResult(guest_quotient_address, &quotient, sizeof(quotient))) {
       errno = incoming_errno;
       return 0.0f;
     }
@@ -311,7 +311,7 @@ static float fexfn_impl_libm_remquof(float dividend, float divisor, guest_layout
 
 static double fexfn_impl_libm_modf(double value, guest_layout<double*> integral_pointer) {
   uint64_t guest_integral_address {};
-  if (!FEXWasmValidateThunkResultRange(integral_pointer.data, 0, sizeof(double), &guest_integral_address)) {
+  if (!Wasm64ValidateThunkResultRange(integral_pointer.data, 0, sizeof(double), &guest_integral_address)) {
     // The thunk bridge checks the frame's synchronous fault before committing
     // this local placeholder result to the guest.
     return 0.0;
@@ -319,7 +319,7 @@ static double fexfn_impl_libm_modf(double value, guest_layout<double*> integral_
 
   double integral_part {};
   const double fractional_part = ::modf(value, &integral_part);
-  if (!FEXWasmWriteThunkResult(guest_integral_address, &integral_part, sizeof(integral_part))) {
+  if (!Wasm64WriteThunkResult(guest_integral_address, &integral_part, sizeof(integral_part))) {
     return 0.0;
   }
   return fractional_part;
@@ -327,13 +327,13 @@ static double fexfn_impl_libm_modf(double value, guest_layout<double*> integral_
 
 static float fexfn_impl_libm_modff(float value, guest_layout<float*> integral_pointer) {
   uint64_t guest_integral_address {};
-  if (!FEXWasmValidateThunkResultRange(integral_pointer.data, 0, sizeof(float), &guest_integral_address)) {
+  if (!Wasm64ValidateThunkResultRange(integral_pointer.data, 0, sizeof(float), &guest_integral_address)) {
     return 0.0f;
   }
 
   float integral_part {};
   const float fractional_part = ::modff(value, &integral_part);
-  if (!FEXWasmWriteThunkResult(guest_integral_address, &integral_part, sizeof(integral_part))) {
+  if (!Wasm64WriteThunkResult(guest_integral_address, &integral_part, sizeof(integral_part))) {
     // The thunk bridge checks the frame's synchronous fault before committing
     // this local placeholder result to the guest.
     return 0.0f;
@@ -345,7 +345,7 @@ static_assert(sizeof(int) == sizeof(std::int32_t));
 
 static double fexfn_impl_libm_frexp(double value, guest_layout<int*> exponent_pointer) {
   uint64_t guest_exponent_address {};
-  if (!FEXWasmValidateThunkResultRange(exponent_pointer.data, 0, sizeof(int), &guest_exponent_address)) {
+  if (!Wasm64ValidateThunkResultRange(exponent_pointer.data, 0, sizeof(int), &guest_exponent_address)) {
     // The thunk bridge checks the frame's synchronous fault before committing
     // this local placeholder result to the guest.
     return 0.0;
@@ -353,7 +353,7 @@ static double fexfn_impl_libm_frexp(double value, guest_layout<int*> exponent_po
 
   int exponent {};
   const double fraction = ::frexp(value, &exponent);
-  if (!FEXWasmWriteThunkResult(guest_exponent_address, &exponent, sizeof(exponent))) {
+  if (!Wasm64WriteThunkResult(guest_exponent_address, &exponent, sizeof(exponent))) {
     // The thunk bridge checks the frame's synchronous fault before committing
     // this local placeholder result to the guest.
     return 0.0;
@@ -363,7 +363,7 @@ static double fexfn_impl_libm_frexp(double value, guest_layout<int*> exponent_po
 
 static float fexfn_impl_libm_frexpf(float value, guest_layout<int*> exponent_pointer) {
   uint64_t guest_exponent_address {};
-  if (!FEXWasmValidateThunkResultRange(exponent_pointer.data, 0, sizeof(int), &guest_exponent_address)) {
+  if (!Wasm64ValidateThunkResultRange(exponent_pointer.data, 0, sizeof(int), &guest_exponent_address)) {
     // The thunk bridge checks the frame's synchronous fault before committing
     // this local placeholder result to the guest.
     return 0.0f;
@@ -371,7 +371,7 @@ static float fexfn_impl_libm_frexpf(float value, guest_layout<int*> exponent_poi
 
   int exponent {};
   const float fraction = ::frexpf(value, &exponent);
-  if (!FEXWasmWriteThunkResult(guest_exponent_address, &exponent, sizeof(exponent))) {
+  if (!Wasm64WriteThunkResult(guest_exponent_address, &exponent, sizeof(exponent))) {
     // The thunk bridge checks the frame's synchronous fault before committing
     // this local placeholder result to the guest.
     return 0.0f;
@@ -381,7 +381,7 @@ static float fexfn_impl_libm_frexpf(float value, guest_layout<int*> exponent_poi
 
 static double fexfn_impl_libm_lgamma_r(double value, guest_layout<int*> sign_pointer) {
   uint64_t guest_sign_address {};
-  if (!FEXWasmValidateThunkResultRange(sign_pointer.data, 0, sizeof(int), &guest_sign_address)) {
+  if (!Wasm64ValidateThunkResultRange(sign_pointer.data, 0, sizeof(int), &guest_sign_address)) {
     // The thunk bridge checks the frame's synchronous fault before committing
     // this local placeholder result to the guest.
     return 0.0;
@@ -395,7 +395,7 @@ static double fexfn_impl_libm_lgamma_r(double value, guest_layout<int*> sign_poi
   if (std::isfinite(value) && value < 0.0 && std::trunc(value) == value) {
     errno = ERANGE;
   }
-  if (!FEXWasmWriteThunkResult(guest_sign_address, &sign, sizeof(sign))) {
+  if (!Wasm64WriteThunkResult(guest_sign_address, &sign, sizeof(sign))) {
     // The thunk bridge checks the frame's synchronous fault before committing
     // this local placeholder result to the guest.
     return 0.0;
@@ -405,7 +405,7 @@ static double fexfn_impl_libm_lgamma_r(double value, guest_layout<int*> sign_poi
 
 static float fexfn_impl_libm_lgammaf_r(float value, guest_layout<int*> sign_pointer) {
   uint64_t guest_sign_address {};
-  if (!FEXWasmValidateThunkResultRange(sign_pointer.data, 0, sizeof(int), &guest_sign_address)) {
+  if (!Wasm64ValidateThunkResultRange(sign_pointer.data, 0, sizeof(int), &guest_sign_address)) {
     // The thunk bridge checks the frame's synchronous fault before committing
     // this local placeholder result to the guest.
     return 0.0f;
@@ -417,7 +417,7 @@ static float fexfn_impl_libm_lgammaf_r(float value, guest_layout<int*> sign_poin
   if (std::isfinite(value) && value < 0.0f && std::trunc(value) == value) {
     errno = ERANGE;
   }
-  if (!FEXWasmWriteThunkResult(guest_sign_address, &sign, sizeof(sign))) {
+  if (!Wasm64WriteThunkResult(guest_sign_address, &sign, sizeof(sign))) {
     // The thunk bridge checks the frame's synchronous fault before committing
     // this local placeholder result to the guest.
     return 0.0f;
@@ -655,11 +655,11 @@ static float fexfn_impl_libm_tgammaf(float value) {
   return result;
 }
 
-static double fexfn_impl_libm_FEXWasmJ0Bridge(double value) {
+static double fexfn_impl_libm_WafexJ0Bridge(double value) {
   return ::j0(value);
 }
 
-static float fexfn_impl_libm_FEXWasmJ0fBridge(float value) {
+static float fexfn_impl_libm_WafexJ0fBridge(float value) {
   return ::j0f(value);
 }
 
@@ -671,19 +671,19 @@ static T fexfn_bessel_j_with_range_errno(T value, Fn function, Args... args) {
   return result;
 }
 
-static double fexfn_impl_libm_FEXWasmJ1Bridge(double value) {
+static double fexfn_impl_libm_WafexJ1Bridge(double value) {
   return fexfn_bessel_j_with_range_errno(value, ::j1);
 }
 
-static float fexfn_impl_libm_FEXWasmJ1fBridge(float value) {
+static float fexfn_impl_libm_WafexJ1fBridge(float value) {
   return fexfn_bessel_j_with_range_errno(value, ::j1f);
 }
 
-static double fexfn_impl_libm_FEXWasmJnBridge(int32_t order, double value) {
+static double fexfn_impl_libm_WafexJnBridge(int32_t order, double value) {
   return fexfn_bessel_j_with_range_errno(value, ::jn, order);
 }
 
-static float fexfn_impl_libm_FEXWasmJnfBridge(int32_t order, float value) {
+static float fexfn_impl_libm_WafexJnfBridge(int32_t order, float value) {
   return fexfn_bessel_j_with_range_errno(value, ::jnf, order);
 }
 
@@ -697,27 +697,27 @@ static T fexfn_bessel_y_with_range_errno(T value, Fn function, Args... args) {
   return result;
 }
 
-static double fexfn_impl_libm_FEXWasmY0Bridge(double value) {
+static double fexfn_impl_libm_WafexY0Bridge(double value) {
   return fexfn_bessel_y_with_range_errno(value, ::y0);
 }
 
-static float fexfn_impl_libm_FEXWasmY0fBridge(float value) {
+static float fexfn_impl_libm_WafexY0fBridge(float value) {
   return fexfn_bessel_y_with_range_errno(value, ::y0f);
 }
 
-static double fexfn_impl_libm_FEXWasmY1Bridge(double value) {
+static double fexfn_impl_libm_WafexY1Bridge(double value) {
   return fexfn_bessel_y_with_range_errno(value, ::y1);
 }
 
-static float fexfn_impl_libm_FEXWasmY1fBridge(float value) {
+static float fexfn_impl_libm_WafexY1fBridge(float value) {
   return fexfn_bessel_y_with_range_errno(value, ::y1f);
 }
 
-static double fexfn_impl_libm_FEXWasmYnBridge(int32_t order, double value) {
+static double fexfn_impl_libm_WafexYnBridge(int32_t order, double value) {
   return fexfn_bessel_y_with_range_errno(value, ::yn, order);
 }
 
-static float fexfn_impl_libm_FEXWasmYnfBridge(int32_t order, float value) {
+static float fexfn_impl_libm_WafexYnfBridge(int32_t order, float value) {
   return fexfn_bessel_y_with_range_errno(value, ::ynf, order);
 }
 
@@ -1198,8 +1198,8 @@ static long long fexfn_impl_libm_llroundf(float value) {
 template<typename T>
 static bool fexfn_write_sincos_output(guest_layout<T*> output_pointer, T value) {
   uint64_t guest_output_address {};
-  return FEXWasmValidateThunkResultRange(output_pointer.data, 0, sizeof(T), &guest_output_address) &&
-         FEXWasmWriteThunkResult(guest_output_address, &value, sizeof(T));
+  return Wasm64ValidateThunkResultRange(output_pointer.data, 0, sizeof(T), &guest_output_address) &&
+         Wasm64WriteThunkResult(guest_output_address, &value, sizeof(T));
 }
 
 static void fexfn_impl_libm_sincos(double value, guest_layout<double*> sine_pointer,

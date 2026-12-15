@@ -45,10 +45,10 @@ namespace {
 
   void RequireValidFrame(GuestFrame* Frame) {
     if (Frame == nullptr) {
-      ERROR_AND_DIE_FMT("FEXWasmSoftFloatUnary called without a CPU state frame");
+      ERROR_AND_DIE_FMT("WafexSoftFloatUnary called without a CPU state frame");
     }
     if (Frame->Thread == nullptr) {
-      ERROR_AND_DIE_FMT("FEXWasmSoftFloatUnary called without an active FEX thread");
+      ERROR_AND_DIE_FMT("WafexSoftFloatUnary called without an active FEX thread");
     }
   }
 
@@ -818,7 +818,7 @@ namespace {
   }
 } // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(GuestFrame* Frame, uint32_t Operation, WasmSoftFloatVector Value) {
+extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatUnary(GuestFrame* Frame, uint32_t Operation, WasmSoftFloatVector Value) {
   RequireValidFrame(Frame);
   const uint16_t FCW = Frame->State.FCW;
   const GuestVector Source = ToGuestVector(Value);
