@@ -56,6 +56,7 @@
 extern "C" __attribute__((weak)) void FEXWasmInstallThreadPool() noexcept;
 extern "C" __attribute__((weak)) void FEXWasmShutdownThreadPool() noexcept;
 extern "C" __attribute__((weak)) bool FEXWasmIsIdlePooledHostTID(std::int32_t TID) noexcept;
+extern "C" __attribute__((weak)) bool FEXWasmIsCurrentThreadPooledWorker() noexcept;
 
 namespace FEX::HLE {
 __attribute__((weak)) bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,
@@ -351,6 +352,14 @@ namespace {
     if (Mode == DispatchMode::SignalHandler && SignalHandlerDepth == 0) {
       ERROR_AND_DIE_FMT("Wasm signal-handler dispatch requires an active handler");
     }
+
+#if defined(ARCHITECTURE_wasm64)
+    const bool ReuseWorkerCodeCache =
+      Mode == DispatchMode::Normal &&
+      FEXWasmIsCurrentThreadPooledWorker != nullptr &&
+      FEXWasmIsCurrentThreadPooledWorker();
+    Context::ScopedWasmWorkerCodeCache WorkerCodeCacheScope {CTX, Thread, ReuseWorkerCodeCache};
+#endif
 
     auto& Manager = CTX->GetWasmCodeManager(Thread);
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA

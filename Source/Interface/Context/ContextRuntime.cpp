@@ -28,6 +28,165 @@
 #include <utility>
 
 namespace FEXCore::Context {
+namespace {
+struct WorkerPersistentCodeCache {
+  ContextImpl* OwnerCTX {nullptr};
+  std::shared_ptr<void> Runtime;
+  fextl::unique_ptr<GuestToHostMap> SharedMap;
+  fextl::unordered_map<uint64_t, CPU::CodeHandle> SlotToHandle;
+  uint64_t LastInvalidationEpoch {0};
+  bool Attached {false};
+};
+
+thread_local std::unique_ptr<WorkerPersistentCodeCache> ThreadWorkerCodeCache;
+
+void ClearWorkerCodeCacheEntries(WorkerPersistentCodeCache& Cache) {
+  if (Cache.SharedMap) {
+    auto Lock = Cache.SharedMap->AcquireWriteLock();
+    Cache.SharedMap->ClearCache(Lock);
+  }
+  if (Cache.Runtime) {
+    ClearWasmWorkerRuntimeHandles(Cache.Runtime.get(), Cache.SlotToHandle);
+  }
+}
+
+void DestroyWorkerCodeCache(std::unique_ptr<WorkerPersistentCodeCache>& Cache) noexcept {
+  if (!Cache) {
+    return;
+  }
+  ClearWorkerCodeCacheEntries(*Cache);
+  Cache->SharedMap.reset();
+  Cache->Runtime.reset();
+  Cache.reset();
+}
+} // namespace
+
+void ContextImpl::WasmThreadRuntime::ClearRuntimeHandles(WasmThreadRuntime& Runtime,
+                                                         fextl::unordered_map<uint64_t, CPU::CodeHandle>& SlotToHandle) {
+  Runtime.SingleStepBlocks.clear();
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+  Runtime.SlotReverseIndex.clear();
+#endif
+  if (!SlotToHandle.empty()) {
+    fextl::vector<CPU::CodeHandle> Handles;
+    Handles.reserve(SlotToHandle.size());
+    for (const auto& [Slot, Handle] : SlotToHandle) {
+      (void)Slot;
+      Handles.push_back(Handle);
+    }
+    SlotToHandle.clear();
+    Runtime.Manager.DestroyFunctions(Handles);
+    (void)Runtime.Manager.Flush();
+  }
+}
+
+bool ContextImpl::WasmThreadRuntime::AttachWorkerCodeCache(ContextImpl& Context, Core::InternalThreadState* Thread,
+                                                          std::shared_ptr<void>& SavedTempRuntime) {
+  if (!Thread || !Thread->LookupCache || !Thread->CPUBackend) {
+    return false;
+  }
+
+  auto CodeLock = GuardSignalDeferringSection<std::unique_lock>(Context.CodeInvalidationMutex, Thread);
+  std::scoped_lock lk {Context.CodeBufferListLock};
+
+  if (ThreadWorkerCodeCache && ThreadWorkerCodeCache->Attached) {
+    return false;
+  }
+  if (ThreadWorkerCodeCache && ThreadWorkerCodeCache->OwnerCTX != &Context) {
+    DestroyWorkerCodeCache(ThreadWorkerCodeCache);
+  }
+
+  const uint64_t CurrentEpoch = CPU::GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+  if (ThreadWorkerCodeCache != nullptr) {
+    if (ThreadWorkerCodeCache->LastInvalidationEpoch != CurrentEpoch) {
+      ClearWorkerCodeCacheEntries(*ThreadWorkerCodeCache);
+      ThreadWorkerCodeCache->LastInvalidationEpoch = CurrentEpoch;
+    }
+
+    auto TypedRuntime = std::static_pointer_cast<WasmThreadRuntime>(ThreadWorkerCodeCache->Runtime);
+    auto It = Context.WasmRuntimes.find(Thread);
+    if (It != Context.WasmRuntimes.end()) {
+      SavedTempRuntime = std::move(It->second);
+    }
+    Context.WasmRuntimes[Thread] = TypedRuntime;
+
+    Thread->LookupCache->WasmOwnedShared.swap(ThreadWorkerCodeCache->SharedMap);
+    Thread->LookupCache->Shared = Thread->LookupCache->WasmOwnedShared.get();
+
+    CPU::AttachWasm64PersistentRuntime(*Thread->CPUBackend, TypedRuntime->Manager,
+                                       ThreadWorkerCodeCache->SlotToHandle);
+    ThreadWorkerCodeCache->Attached = true;
+    return true;
+  }
+
+  std::shared_ptr<WasmThreadRuntime> Runtime;
+  auto It = Context.WasmRuntimes.find(Thread);
+  if (It == Context.WasmRuntimes.end() || !It->second) {
+    Runtime = std::make_shared<WasmThreadRuntime>();
+    Context.WasmRuntimes[Thread] = Runtime;
+  } else {
+    Runtime = It->second;
+  }
+
+  ThreadWorkerCodeCache = std::make_unique<WorkerPersistentCodeCache>();
+  ThreadWorkerCodeCache->OwnerCTX = &Context;
+  ThreadWorkerCodeCache->Runtime = std::move(Runtime);
+  ThreadWorkerCodeCache->LastInvalidationEpoch = CurrentEpoch;
+  ThreadWorkerCodeCache->Attached = true;
+  return true;
+}
+
+void ContextImpl::WasmThreadRuntime::DetachWorkerCodeCache(ContextImpl& Context, Core::InternalThreadState* Thread,
+                                                          std::shared_ptr<void>& SavedTempRuntime) {
+  if (!Thread || !Thread->LookupCache || !Thread->CPUBackend || !ThreadWorkerCodeCache ||
+      !ThreadWorkerCodeCache->Attached) {
+    return;
+  }
+
+  auto CodeLock = GuardSignalDeferringSection<std::unique_lock>(Context.CodeInvalidationMutex, Thread);
+  std::scoped_lock lk {Context.CodeBufferListLock};
+
+  auto TypedRuntime = std::static_pointer_cast<WasmThreadRuntime>(ThreadWorkerCodeCache->Runtime);
+  auto TypedSaved = std::static_pointer_cast<WasmThreadRuntime>(SavedTempRuntime);
+  SavedTempRuntime.reset();
+  CPU::CodeManager* FallbackManager =
+    TypedSaved ? &TypedSaved->Manager : &TypedRuntime->Manager;
+  CPU::DetachWasm64PersistentRuntime(*Thread->CPUBackend, ThreadWorkerCodeCache->SlotToHandle, FallbackManager);
+
+  if (!ThreadWorkerCodeCache->SharedMap) {
+    ThreadWorkerCodeCache->SharedMap = fextl::make_unique<GuestToHostMap>();
+  }
+  Thread->LookupCache->WasmOwnedShared.swap(ThreadWorkerCodeCache->SharedMap);
+  Thread->LookupCache->Shared = Thread->LookupCache->WasmOwnedShared.get();
+
+  if (TypedSaved) {
+    Context.WasmRuntimes[Thread] = std::move(TypedSaved);
+  } else {
+    Context.WasmRuntimes.erase(Thread);
+  }
+
+  ThreadWorkerCodeCache->LastInvalidationEpoch = CPU::GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+  ThreadWorkerCodeCache->Attached = false;
+}
+
+void ContextImpl::WasmThreadRuntime::DestroyCurrentWorkerCodeCache() noexcept {
+  DestroyWorkerCodeCache(ThreadWorkerCodeCache);
+}
+
+ScopedWasmWorkerCodeCache::ScopedWasmWorkerCodeCache(ContextImpl* Context, Core::InternalThreadState* Thread, bool Enable)
+  : Context {Context}
+  , Thread {Thread} {
+  if (Enable && Context != nullptr && Thread != nullptr) {
+    Active = AttachWasmWorkerCodeCache(*Context, Thread, SavedTempRuntime);
+  }
+}
+
+ScopedWasmWorkerCodeCache::~ScopedWasmWorkerCodeCache() {
+  if (Active && Context != nullptr && Thread != nullptr) {
+    DetachWasmWorkerCodeCache(*Context, Thread, SavedTempRuntime);
+  }
+}
+
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
 bool ContextImpl::WasmThreadRuntime::ResetAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread) {
   if (!Thread || !Thread->LookupCache || !Thread->CPUBackend) {
@@ -362,6 +521,10 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
   return std::nullopt;
 }
 } // namespace FEXCore::Context
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmDestroyWorkerCodeCache() noexcept {
+  FEXCore::Context::DestroyCurrentWasmWorkerCodeCache();
+}
 
 namespace FEXCore::CPU {
 bool ResetWasmGeneratedCodeAfterFork(Core::InternalThreadState* Thread) {

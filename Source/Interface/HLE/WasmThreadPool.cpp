@@ -427,6 +427,7 @@ extern "C" void FEXWasmResetMemoryThreadState() noexcept;
 extern "C" void FEXWasmResetSUDThreadState() noexcept;
 extern "C" void FEXWasmResetSignalDeliveryThreadState() noexcept;
 extern "C" void FEXWasmResetDispatcherThreadState() noexcept;
+extern "C" void FEXWasmDestroyWorkerCodeCache() noexcept;
 
 namespace FEX::HLE {
 void FEXWasmFlushDeferredHostSignalMask();
@@ -447,6 +448,7 @@ void WasmResetAllTls() {
 }
 
 void WasmFinalizeWorker() {
+  FEXWasmDestroyWorkerCodeCache();
   FEXCore::Allocator::FinalizeThread();
 }
 

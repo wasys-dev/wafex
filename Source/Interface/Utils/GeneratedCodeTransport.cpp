@@ -42,8 +42,6 @@ GeneratedCodeTransport::GeneratedCodeTransport(Config Config_) : Cfg{Config_} {
   if (Cfg.MaximumMemoryPages == 0 || Cfg.MaximumSlots == 0 || Cfg.MaximumModuleBytes < 2) {
     throw std::invalid_argument("generated code transport requires memory, slot, and byte limits");
   }
-  // All bookkeeping allocation precedes arena creation and publication.
-  Slots.resize(static_cast<size_t>(Cfg.MaximumSlots) + 1);
 }
 
 GeneratedCodeTransport::~GeneratedCodeTransport() {
@@ -80,6 +78,9 @@ bool GeneratedCodeTransport::ClaimOwnerForCommit() {
 
 bool GeneratedCodeTransport::CreateOwnedArena() {
   try {
+    if (Slots.empty()) {
+      Slots.resize(static_cast<size_t>(Cfg.MaximumSlots) + 1);
+    }
     ID = fex_jit_create();
     return ID != 0;
   } catch (...) {
@@ -198,7 +199,7 @@ CodeReleaseResult GeneratedCodeTransport::Release(uint32_t Generation, uint64_t 
   if (!IsOwnedByCurrentThread()) {
     return CodeReleaseResult::Deferred;
   }
-  if ((!ForkChildResetting && ID == 0) || !TableSlots || Count == 0 || Count > Cfg.MaximumSlots) {
+  if ((!ForkChildResetting && ID == 0) || Slots.empty() || !TableSlots || Count == 0 || Count > Cfg.MaximumSlots) {
     return CodeReleaseResult::Unsupported;
   }
   const uint64_t First = TableSlots[0];

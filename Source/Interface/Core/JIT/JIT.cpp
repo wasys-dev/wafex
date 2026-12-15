@@ -21,14 +21,16 @@
 namespace FEXCore::CPU {
 Wasm64JITCore::Wasm64JITCore(FEXCore::Context::ContextImpl* Context, FEXCore::Core::InternalThreadState* Thread, CodeManager& CodeManager)
   : CPUBackend(*Context, Thread)
-  , Manager(CodeManager) {
+  , Manager(&CodeManager) {
   LOGMAN_THROW_A_FMT(Context != nullptr && Thread != nullptr && static_cast<bool>(Thread->PassManager),
                      "Wasm64 JIT requires a valid context, thread, and pass manager");
   Wasm64::ConfigureWasmPasses(*Thread->PassManager);
 }
 
 Wasm64JITCore::~Wasm64JITCore() {
-  ClearCache();
+  if (!SlotToHandle.empty()) {
+    ClearCache();
+  }
 }
 
 CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
@@ -42,42 +44,42 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
   }
   if (!ImportsCached) {
     CachedSystemImports = WasmSystemImports {
-      .MemoryLoad = Manager.FindFunctionImport("env", "FEXWasmMemoryLoad"),
-      .MemoryStore = Manager.FindFunctionImport("env", "FEXWasmMemoryStore"),
-      .MemoryLoadVector = Manager.FindFunctionImport("env", "FEXWasmMemoryLoadVector"),
-      .MemoryStoreVector = Manager.FindFunctionImport("env", "FEXWasmMemoryStoreVector"),
-      .MemoryAtomic = Manager.FindFunctionImport("env", "FEXWasmMemoryAtomic"),
-      .MemoryCAS128 = Manager.FindFunctionImport("env", "FEXWasmMemoryCAS128"),
-      .MemoryBulkSet = Manager.FindFunctionImport("env", "FEXWasmMemoryBulkSet"),
-      .MemoryBulkCopy = Manager.FindFunctionImport("env", "FEXWasmMemoryBulkCopy"),
-      .ValidateCodeBytes = Manager.FindFunctionImport("env", "FEXWasmValidateCodeBytes"),
-      .CPUID = Manager.FindFunctionImport("env", "FEXWasmCPUID"),
-      .XGetBV = Manager.FindFunctionImport("env", "FEXWasmXGetBV"),
-      .CycleCounter = Manager.FindFunctionImport("env", "FEXWasmCycleCounter"),
-      .ProcessorID = Manager.FindFunctionImport("env", "FEXWasmProcessorID"),
-      .SegmentDescriptor = Manager.FindFunctionImport("env", "FEXWasmLoadSegmentDescriptor"),
-      .TelemetrySetValue = Manager.FindFunctionImport("env", "FEXWasmTelemetrySetValue"),
-      .Random = Manager.FindFunctionImport("env", "FEXWasmRandom"),
-      .InvalidateCode = Manager.FindFunctionImport("env", "FEXWasmInvalidateCode"),
-      .SoftFloatBinary = Manager.FindFunctionImport("env", "FEXWasmSoftFloatBinary"),
-      .SoftFloatConvert = Manager.FindFunctionImport("env", "FEXWasmSoftFloatConvert"),
-      .SoftFloatFromInteger = Manager.FindFunctionImport("env", "FEXWasmSoftFloatFromInteger"),
-      .SoftFloatToInteger = Manager.FindFunctionImport("env", "FEXWasmSoftFloatToInteger"),
-      .SoftFloatUnary = Manager.FindFunctionImport("env", "FEXWasmSoftFloatUnary"),
-      .SoftFloatCompare = Manager.FindFunctionImport("env", "FEXWasmSoftFloatCompare"),
-      .SSEFloat32 = Manager.FindFunctionImport("env", "FEXWasmSSEFloat32"),
-      .SSEFloat64 = Manager.FindFunctionImport("env", "FEXWasmSSEFloat64"),
-      .SSEFMA32 = Manager.FindFunctionImport("env", "FEXWasmSSEFMA32"),
-      .SSEFMA64 = Manager.FindFunctionImport("env", "FEXWasmSSEFMA64"),
-      .SSEHalfConvert = Manager.FindFunctionImport("env", "FEXWasmSSEHalfConvert"),
-      .ResolveTailTarget = Manager.FindFunctionImport("env", "FEXWasmResolveTailTarget"),
-      .FastSyscall = Manager.FindFunctionImport("env", "FEXWasmFastSyscall"),
-      .RawSyscall0 = Manager.FindFunctionImport("env", "FEXWasmRawSyscall0"),
-      .RawSyscall3 = Manager.FindFunctionImport("env", "FEXWasmRawSyscall3"),
-      .RawSyscallV2 = Manager.FindFunctionImport("env", "FEXWasmRawSyscallV2"),
-      .TailBlockType = Manager.TailBlockTypeIndex(),
+      .MemoryLoad = Manager->FindFunctionImport("env", "FEXWasmMemoryLoad"),
+      .MemoryStore = Manager->FindFunctionImport("env", "FEXWasmMemoryStore"),
+      .MemoryLoadVector = Manager->FindFunctionImport("env", "FEXWasmMemoryLoadVector"),
+      .MemoryStoreVector = Manager->FindFunctionImport("env", "FEXWasmMemoryStoreVector"),
+      .MemoryAtomic = Manager->FindFunctionImport("env", "FEXWasmMemoryAtomic"),
+      .MemoryCAS128 = Manager->FindFunctionImport("env", "FEXWasmMemoryCAS128"),
+      .MemoryBulkSet = Manager->FindFunctionImport("env", "FEXWasmMemoryBulkSet"),
+      .MemoryBulkCopy = Manager->FindFunctionImport("env", "FEXWasmMemoryBulkCopy"),
+      .ValidateCodeBytes = Manager->FindFunctionImport("env", "FEXWasmValidateCodeBytes"),
+      .CPUID = Manager->FindFunctionImport("env", "FEXWasmCPUID"),
+      .XGetBV = Manager->FindFunctionImport("env", "FEXWasmXGetBV"),
+      .CycleCounter = Manager->FindFunctionImport("env", "FEXWasmCycleCounter"),
+      .ProcessorID = Manager->FindFunctionImport("env", "FEXWasmProcessorID"),
+      .SegmentDescriptor = Manager->FindFunctionImport("env", "FEXWasmLoadSegmentDescriptor"),
+      .TelemetrySetValue = Manager->FindFunctionImport("env", "FEXWasmTelemetrySetValue"),
+      .Random = Manager->FindFunctionImport("env", "FEXWasmRandom"),
+      .InvalidateCode = Manager->FindFunctionImport("env", "FEXWasmInvalidateCode"),
+      .SoftFloatBinary = Manager->FindFunctionImport("env", "FEXWasmSoftFloatBinary"),
+      .SoftFloatConvert = Manager->FindFunctionImport("env", "FEXWasmSoftFloatConvert"),
+      .SoftFloatFromInteger = Manager->FindFunctionImport("env", "FEXWasmSoftFloatFromInteger"),
+      .SoftFloatToInteger = Manager->FindFunctionImport("env", "FEXWasmSoftFloatToInteger"),
+      .SoftFloatUnary = Manager->FindFunctionImport("env", "FEXWasmSoftFloatUnary"),
+      .SoftFloatCompare = Manager->FindFunctionImport("env", "FEXWasmSoftFloatCompare"),
+      .SSEFloat32 = Manager->FindFunctionImport("env", "FEXWasmSSEFloat32"),
+      .SSEFloat64 = Manager->FindFunctionImport("env", "FEXWasmSSEFloat64"),
+      .SSEFMA32 = Manager->FindFunctionImport("env", "FEXWasmSSEFMA32"),
+      .SSEFMA64 = Manager->FindFunctionImport("env", "FEXWasmSSEFMA64"),
+      .SSEHalfConvert = Manager->FindFunctionImport("env", "FEXWasmSSEHalfConvert"),
+      .ResolveTailTarget = Manager->FindFunctionImport("env", "FEXWasmResolveTailTarget"),
+      .FastSyscall = Manager->FindFunctionImport("env", "FEXWasmFastSyscall"),
+      .RawSyscall0 = Manager->FindFunctionImport("env", "FEXWasmRawSyscall0"),
+      .RawSyscall3 = Manager->FindFunctionImport("env", "FEXWasmRawSyscall3"),
+      .RawSyscallV2 = Manager->FindFunctionImport("env", "FEXWasmRawSyscallV2"),
+      .TailBlockType = Manager->TailBlockTypeIndex(),
     };
-    CachedThunkImport = Manager.FindFunctionImport("env", "FEXWasmThunk");
+    CachedThunkImport = Manager->FindFunctionImport("env", "FEXWasmThunk");
     ImportsCached = true;
   }
   LastExtraCodePages.clear();
@@ -103,14 +105,14 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
   for (const auto& Helper : Compilation.InternalHelpers) {
     InternalHelpers.push_back({Helper.Type, {Helper.Body.data(), Helper.Body.size()}});
   }
-  const CodeHandle Handle = Manager.CreateFunction(
+  const CodeHandle Handle = Manager->CreateFunction(
     Body, BlockType, nullptr, std::span<const uint32_t>{Compilation.UsedImports},
     std::span<const WasmInternalHelper>{InternalHelpers});
-  const bool Flushed = Handle.Valid() && Manager.Flush();
-  const auto Slot = Flushed ? Manager.ResolveFunction(Handle) : std::nullopt;
+  const bool Flushed = Handle.Valid() && Manager->Flush();
+  const auto Slot = Flushed ? Manager->ResolveFunction(Handle) : std::nullopt;
   if (!Slot.has_value()) {
     if (Handle.Valid()) {
-      Manager.DestroyFunction(Handle);
+      Manager->DestroyFunction(Handle);
     }
     CompiledCode Failed {};
     Failed.WasmStatus = WasmArtifactStatus::Failed;
@@ -142,8 +144,8 @@ void Wasm64JITCore::ClearCache() {
     Handles.push_back(Handle);
   }
   SlotToHandle.clear();
-  Manager.DestroyFunctions(Handles);
-  (void)Manager.Flush();
+  Manager->DestroyFunctions(Handles);
+  (void)Manager->Flush();
 }
 
 void Wasm64JITCore::RetireSlots(std::span<const uint64_t> SortedSlots) {
@@ -156,12 +158,39 @@ void Wasm64JITCore::RetireSlots(std::span<const uint64_t> SortedSlots) {
       SlotToHandle.erase(It);
     }
   }
-  Manager.DestroyFunctions(Retiring);
-  (void)Manager.Flush();
+  Manager->DestroyFunctions(Retiring);
+  (void)Manager->Flush();
+}
+
+void Wasm64JITCore::AttachPersistentRuntime(CodeManager& PersistentManager,
+                                            fextl::unordered_map<uint64_t, CodeHandle>& PersistentSlots) {
+  Manager = &PersistentManager;
+  SlotToHandle.swap(PersistentSlots);
+  ImportsCached = false;
+}
+
+void Wasm64JITCore::DetachPersistentRuntime(fextl::unordered_map<uint64_t, CodeHandle>& PersistentSlots,
+                                            CodeManager* FallbackManager) {
+  PersistentSlots.swap(SlotToHandle);
+  SlotToHandle.clear();
+  if (FallbackManager != nullptr) {
+    Manager = FallbackManager;
+  }
+  ImportsCached = false;
 }
 
 void RetireWasm64Slots(CPUBackend& Backend, std::span<const uint64_t> SortedSlots) {
   static_cast<Wasm64JITCore&>(Backend).RetireSlots(SortedSlots);
+}
+
+void AttachWasm64PersistentRuntime(CPUBackend& Backend, CodeManager& PersistentManager,
+                                 fextl::unordered_map<uint64_t, CodeHandle>& PersistentSlots) {
+  static_cast<Wasm64JITCore&>(Backend).AttachPersistentRuntime(PersistentManager, PersistentSlots);
+}
+
+void DetachWasm64PersistentRuntime(CPUBackend& Backend, fextl::unordered_map<uint64_t, CodeHandle>& PersistentSlots,
+                                 CodeManager* FallbackManager) {
+  static_cast<Wasm64JITCore&>(Backend).DetachPersistentRuntime(PersistentSlots, FallbackManager);
 }
 
 fextl::vector<uint64_t> Wasm64JITCore::TakeExtraCodePages() {

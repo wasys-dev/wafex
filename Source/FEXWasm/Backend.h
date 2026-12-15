@@ -2,6 +2,9 @@
 #pragma once
 
 #include "Interface/Core/CPUBackend.h"
+#include "Interface/Core/CodeHandle.h"
+
+#include <FEXCore/fextl/unordered_map.h>
 
 #include <span>
 
@@ -18,6 +21,12 @@ class CodeManager;
 
 // Only the Wasm dispatch owner's backend reaches this quiescent operation.
 void RetireWasm64Slots(CPUBackend& Backend, std::span<const uint64_t> SortedSlots);
+
+void AttachWasm64PersistentRuntime(CPUBackend& Backend, CodeManager& PersistentManager,
+                                 fextl::unordered_map<uint64_t, CodeHandle>& PersistentSlots);
+
+void DetachWasm64PersistentRuntime(CPUBackend& Backend, fextl::unordered_map<uint64_t, CodeHandle>& PersistentSlots,
+                                 CodeManager* FallbackManager);
 
 [[nodiscard]] fextl::vector<uint64_t> TakeWasm64ExtraCodePages(CPUBackend& Backend);
 
