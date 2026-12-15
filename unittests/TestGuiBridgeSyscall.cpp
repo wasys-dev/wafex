@@ -384,5 +384,70 @@ int main() {
     std::filesystem::remove_all(TempDir);
   }
 
+  // Verify Linux /dev/dri/renderD128 command-ring fallback backend via temp backing file.
+  {
+    const auto TempDir = std::filesystem::temp_directory_path() /
+                         ("wafex_drm_test_" + std::to_string(static_cast<long>(::getpid())));
+    std::filesystem::create_directories(TempDir);
+    const auto DrmPath = TempDir / "renderD128";
+    {
+      std::ofstream Out(DrmPath, std::ios::binary | std::ios::trunc);
+      assert(Out.is_open());
+    }
+
+    ::setenv("WAFEX_GPU_BACKEND", "drm", 1);
+    ::setenv("WAFEX_DRM_RENDER_PATH", DrmPath.c_str(), 1);
+
+    alignas(16) uint8_t RingBuf[sizeof(FexGpuCmdRingHeader) + 64] {};
+    auto* Hdr = reinterpret_cast<FexGpuCmdRingHeader*>(RingBuf);
+    Hdr->data_bytes = 64;
+    const uint32_t CmdWords[2] = {0x11223344u, 0xAABBCCDDu};
+    std::memcpy(RingBuf + sizeof(FexGpuCmdRingHeader), CmdWords, sizeof(CmdWords));
+    Hdr->write_offset = sizeof(CmdWords);
+
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_CREATE;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(RingBuf);
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = sizeof(RingBuf);
+    Frame.State.gregs[FEXCore::X86State::REG_R10] = 0;
+    Frame.State.gregs[FEXCore::X86State::REG_R8] = 0;
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    const int64_t Ctx = static_cast<int64_t>(Frame.State.gregs[FEXCore::X86State::REG_RAX]);
+    assert(Ctx >= 0x10000);
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_SUBMIT;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Ctx);
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = sizeof(CmdWords);
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = 0;
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+    assert(Hdr->read_offset == sizeof(CmdWords));
+    assert(Hdr->submit_seq == 1);
+
+    struct PacketHdr {
+      uint32_t Magic, Version;
+      int32_t CtxId;
+      uint32_t Flags, PayloadBytes, Seq;
+    } Pkt {};
+    uint32_t ReadCmd[2] {};
+    {
+      std::ifstream DrmIn(DrmPath, std::ios::binary);
+      DrmIn.read(reinterpret_cast<char*>(&Pkt), sizeof(Pkt));
+      DrmIn.read(reinterpret_cast<char*>(ReadCmd), sizeof(ReadCmd));
+      assert(Pkt.Magic == 0x57464750u && Pkt.Version == 1 && Pkt.PayloadBytes == sizeof(CmdWords) && Pkt.Seq == 1);
+      assert(ReadCmd[0] == CmdWords[0] && ReadCmd[1] == CmdWords[1]);
+    }
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_DESTROY;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Ctx);
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+
+    ::unsetenv("WAFEX_GPU_BACKEND");
+    ::unsetenv("WAFEX_DRM_RENDER_PATH");
+    std::filesystem::remove_all(TempDir);
+  }
+
   return 0;
 }

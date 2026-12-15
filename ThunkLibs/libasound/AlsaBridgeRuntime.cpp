@@ -10,10 +10,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <sys/uio.h>
 #include <unistd.h>
 
 namespace {
@@ -207,6 +209,8 @@ struct _snd_pcm {
   snd_pcm_uframes_t start_threshold = 1;
   snd_pcm_uframes_t avail_min = 1;
   int32_t stream_handle = 0;
+  bool uses_linux_device = false;
+  int dev_fd = -1;
   std::unique_ptr<uint8_t[]> ring_storage;
   uint32_t ring_capacity = 131072u;
   bool logged_first_write = false;
@@ -498,8 +502,82 @@ snd_pcm_uframes_t AvailFramesLocked(snd_pcm_t* pcm) noexcept {
   return avail_frames;
 }
 
+enum class AudioBackendMode {
+  Auto,
+  HostOnly,
+  LinuxDevice,
+};
+
+AudioBackendMode GetAudioBackendMode() noexcept {
+  const char* v = std::getenv("WAFEX_AUDIO_BACKEND");
+  if (!v || v[0] == '\0' || std::strcmp(v, "auto") == 0) {
+    return AudioBackendMode::Auto;
+  }
+  if (std::strcmp(v, "alsa_dev") == 0) {
+    return AudioBackendMode::LinuxDevice;
+  }
+  if (std::strcmp(v, "host") == 0) {
+    return AudioBackendMode::HostOnly;
+  }
+  return AudioBackendMode::Auto;
+}
+
+const char* GetAlsaPcmPath() noexcept {
+  const char* v = std::getenv("WAFEX_ALSA_PCM_PATH");
+  return (v && v[0] != '\0') ? v : "/dev/snd/pcmC0D0p";
+}
+
+int OpenLinuxAlsaPcm() noexcept {
+  const char* path = GetAlsaPcmPath();
+  int fd = ::open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0 && errno == EINVAL) {
+    fd = ::open(path, O_WRONLY | O_CLOEXEC);
+  }
+  return fd;
+}
+
+int32_t FlushLinuxAlsaRing(snd_pcm_t* pcm, uint32_t bytes_hint) noexcept {
+  if (!pcm || !pcm->uses_linux_device || pcm->dev_fd < 0 || !pcm->ring_storage) {
+    return -EBADF;
+  }
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
+  const uint32_t cap = hdr->capacity_bytes;
+  if (cap == 0) return -EINVAL;
+  const uint32_t r = hdr->read_pos % cap;
+  const uint32_t w = hdr->write_pos % cap;
+  const uint32_t buffered = (w >= r) ? (w - r) : (cap - r + w);
+  const uint32_t to_drain = (bytes_hint > 0 && bytes_hint < buffered) ? bytes_hint : buffered;
+  if (to_drain == 0) return 0;
+
+  const uint8_t* data = pcm->ring_storage.get() + FEX_AUDIO_RING_HEADER_BYTES;
+  struct iovec iov[2];
+  int iovcnt = 0;
+  const uint32_t first = std::min(to_drain, cap - r);
+  iov[iovcnt].iov_base = const_cast<uint8_t*>(data + r);
+  iov[iovcnt].iov_len = first;
+  ++iovcnt;
+  if (to_drain > first) {
+    iov[iovcnt].iov_base = const_cast<uint8_t*>(data);
+    iov[iovcnt].iov_len = to_drain - first;
+    ++iovcnt;
+  }
+  const ssize_t n = ::writev(pcm->dev_fd, iov, iovcnt);
+  if (n < 0) {
+    return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -errno;
+  }
+  hdr->read_pos = (r + static_cast<uint32_t>(n)) % cap;
+  return 0;
+}
+
 void ClosePcmStream(snd_pcm_t* pcm) {
-  if (pcm && pcm->stream_handle > 0) {
+  if (pcm && pcm->uses_linux_device) {
+    if (pcm->dev_fd >= 0) {
+      ::close(pcm->dev_fd);
+      pcm->dev_fd = -1;
+    }
+    pcm->uses_linux_device = false;
+    pcm->stream_handle = 0;
+  } else if (pcm && pcm->stream_handle > 0) {
     (void)fex_audio_stream_close(pcm->stream_handle);
     pcm->stream_handle = 0;
   }
@@ -525,12 +603,29 @@ bool EnsurePcmStreamOpen(snd_pcm_t* pcm) {
   hdr->format = fex_fmt;
   hdr->underrun_count = 0;
   pcm->last_underrun_count = 0;
-  pcm->stream_handle = fex_audio_stream_open(
-      hdr->sample_rate, hdr->channels, hdr->format,
-      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pcm->ring_storage.get())),
-      pcm->ring_capacity);
-  LogAlsaDebug("[fex-alsa] EnsurePcmStreamOpen stream_handle=%d rate=%u channels=%u format=%u cap=%u\n",
-               pcm->stream_handle, hdr->sample_rate, hdr->channels, hdr->format, pcm->ring_capacity);
+  const AudioBackendMode mode = GetAudioBackendMode();
+  if (mode != AudioBackendMode::LinuxDevice) {
+    pcm->stream_handle = fex_audio_stream_open(
+        hdr->sample_rate, hdr->channels, hdr->format,
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pcm->ring_storage.get())),
+        pcm->ring_capacity);
+  } else {
+    pcm->stream_handle = -ENOSYS;
+  }
+  if (pcm->stream_handle <= 0 &&
+      (mode == AudioBackendMode::LinuxDevice ||
+       (mode == AudioBackendMode::Auto && pcm->stream_handle == -ENOSYS))) {
+    const int fd = OpenLinuxAlsaPcm();
+    if (fd >= 0) {
+      static std::atomic<int32_t> next_dev_handle{0x20000};
+      pcm->uses_linux_device = true;
+      pcm->dev_fd = fd;
+      pcm->stream_handle = next_dev_handle.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  LogAlsaDebug("[fex-alsa] EnsurePcmStreamOpen stream_handle=%d rate=%u channels=%u format=%u cap=%u linux_dev=%d\n",
+               pcm->stream_handle, hdr->sample_rate, hdr->channels, hdr->format, pcm->ring_capacity,
+               pcm->uses_linux_device ? 1 : 0);
   return pcm->stream_handle > 0;
 }
 
@@ -550,6 +645,9 @@ ssize_t FramesToBytesLocked(const snd_pcm_t* pcm, snd_pcm_sframes_t frames) noex
 // while preserving the shared ring cursors, then retry the same notification.
 int32_t NotifyPcmStream(snd_pcm_t* pcm, std::unique_lock<std::mutex>& io_lock,
                         int32_t& notify_handle, uint32_t bytes_written) {
+  if (pcm->uses_linux_device) {
+    return FlushLinuxAlsaRing(pcm, bytes_written);
+  }
   int32_t notify_rc = fex_audio_stream_write_notify(notify_handle, bytes_written);
   if (notify_rc != -EBADF) return notify_rc;
 

@@ -20,6 +20,7 @@
 #include <mutex>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
@@ -195,8 +196,107 @@ int32_t g_next_device_handle = 0x10000;
 struct GpuBridgeState {
   TranslatedRegion CmdRing;
   TranslatedRegion Staging;
+  bool IsLinuxDevice = false;
+  int DrmFd = -1;
+  uint32_t ReadOffset = 0;
+  uint32_t CompletedSeq = 0;
 };
 std::unordered_map<int32_t, GpuBridgeState> g_gpu_contexts;
+
+enum class GpuBackendMode {
+  Auto,
+  HostOnly,
+  LinuxDevice,
+};
+
+GpuBackendMode GetGpuBackendMode() noexcept {
+  const char* Env = std::getenv("WAFEX_GPU_BACKEND");
+  if (!Env || Env[0] == '\0' || std::strcmp(Env, "auto") == 0) {
+    return GpuBackendMode::Auto;
+  }
+  if (std::strcmp(Env, "drm") == 0) {
+    return GpuBackendMode::LinuxDevice;
+  }
+  if (std::strcmp(Env, "host") == 0) {
+    return GpuBackendMode::HostOnly;
+  }
+  return GpuBackendMode::Auto;
+}
+
+struct alignas(4) LinuxDrmRingPacketHeader {
+  uint32_t Magic;
+  uint32_t Version;
+  int32_t CtxId;
+  uint32_t Flags;
+  uint32_t PayloadBytes;
+  uint32_t Seq;
+};
+
+int32_t CreateLinuxGpuContext(GpuBridgeState&& State) noexcept {
+  const char* DrmPath = std::getenv("WAFEX_DRM_RENDER_PATH");
+  if (!DrmPath || DrmPath[0] == '\0') {
+    DrmPath = "/dev/dri/renderD128";
+  }
+  const int Fd = ::open(DrmPath, O_RDWR | O_CLOEXEC);
+  if (Fd < 0) {
+    return -errno;
+  }
+  State.IsLinuxDevice = true;
+  State.DrmFd = Fd;
+  const int32_t Handle = g_next_device_handle++;
+  g_gpu_contexts.emplace(Handle, std::move(State));
+  return Handle;
+}
+
+int32_t SubmitLinuxGpuCommands(int32_t Ctx, GpuBridgeState& State, uint32_t WriteOffset, uint32_t Flags) noexcept {
+  auto* RingBase = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(State.CmdRing.HostPtr));
+  if (!RingBase || State.CmdRing.Bytes < sizeof(FexGpuCmdRingHeader)) {
+    return -EFAULT;
+  }
+  auto* Hdr = reinterpret_cast<FexGpuCmdRingHeader*>(RingBase);
+  const uint32_t DataCap = static_cast<uint32_t>(State.CmdRing.Bytes - sizeof(FexGpuCmdRingHeader));
+  if (DataCap == 0) {
+    return -EINVAL;
+  }
+  const uint32_t ReadOff = State.ReadOffset % DataCap;
+  const uint32_t WriteOff = WriteOffset % DataCap;
+  const uint32_t PayloadBytes = (WriteOff >= ReadOff) ? (WriteOff - ReadOff) : (DataCap - ReadOff + WriteOff);
+
+  const uint32_t NextSeq = State.CompletedSeq + 1u;
+  LinuxDrmRingPacketHeader Pkt{0x57464750u, 1u, Ctx, Flags, PayloadBytes, NextSeq};
+  const uint8_t* Data = RingBase + sizeof(FexGpuCmdRingHeader);
+  struct iovec Iov[3];
+  int IovCnt = 0;
+  Iov[IovCnt].iov_base = &Pkt;
+  Iov[IovCnt].iov_len = sizeof(Pkt);
+  ++IovCnt;
+  if (PayloadBytes > 0) {
+    const uint32_t First = std::min(PayloadBytes, DataCap - ReadOff);
+    Iov[IovCnt].iov_base = const_cast<uint8_t*>(Data + ReadOff);
+    Iov[IovCnt].iov_len = First;
+    ++IovCnt;
+    if (PayloadBytes > First) {
+      Iov[IovCnt].iov_base = const_cast<uint8_t*>(Data);
+      Iov[IovCnt].iov_len = PayloadBytes - First;
+      ++IovCnt;
+    }
+  }
+  if (::writev(State.DrmFd, Iov, IovCnt) < 0) {
+    return -errno;
+  }
+  State.ReadOffset = WriteOff;
+  State.CompletedSeq = NextSeq;
+  Hdr->read_offset = WriteOff;
+  Hdr->submit_seq = NextSeq;
+  return 0;
+}
+
+void DestroyLinuxGpuContext(GpuBridgeState& State) noexcept {
+  if (State.DrmFd >= 0) {
+    ::close(State.DrmFd);
+    State.DrmFd = -1;
+  }
+}
 
 void DestroyLinuxDisplaySurface(DisplaySurfaceState& Surface) noexcept {
   if (Surface.FbMapped != nullptr && Surface.FbMapped != MAP_FAILED && Surface.FbMapBytes > 0) {
@@ -667,18 +767,38 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
         Result = -EFAULT;
         break;
       }
-      const int32_t Ctx = CallGpuCreate(DispHandle, State.CmdRing.HostPtr, CmdRingBytes,
-                                        State.Staging.HostPtr, StagingBytes);
-      if (Ctx >= 1) {
-        g_gpu_contexts[Ctx] = std::move(State);
+      const GpuBackendMode Mode = GetGpuBackendMode();
+      int32_t Ctx = -ENOSYS;
+      if (Mode != GpuBackendMode::LinuxDevice) {
+        Ctx = CallGpuCreate(DispHandle, State.CmdRing.HostPtr, CmdRingBytes,
+                            State.Staging.HostPtr, StagingBytes);
+        if (Ctx >= 1) {
+          g_gpu_contexts[Ctx] = std::move(State);
+          Result = Ctx;
+          break;
+        }
       }
-      Result = Ctx;
+      if (Mode == GpuBackendMode::LinuxDevice ||
+          (Mode == GpuBackendMode::Auto && Ctx == -ENOSYS)) {
+        Result = CreateLinuxGpuContext(std::move(State));
+      } else {
+        Result = Ctx;
+      }
       break;
     }
     case FEX_SYS_GPU_CONTEXT_DESTROY: {
       const int32_t Ctx = static_cast<int32_t>(Arg0);
-      Result = CallGpuDestroy(Ctx);
-      g_gpu_contexts.erase(Ctx);
+      auto It = g_gpu_contexts.find(Ctx);
+      if (It != g_gpu_contexts.end() && It->second.IsLinuxDevice) {
+        DestroyLinuxGpuContext(It->second);
+        g_gpu_contexts.erase(It);
+        Result = 0;
+      } else {
+        Result = CallGpuDestroy(Ctx);
+        if (It != g_gpu_contexts.end()) {
+          g_gpu_contexts.erase(It);
+        }
+      }
       break;
     }
     case FEX_SYS_GPU_SUBMIT: {
@@ -708,7 +828,11 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
           break;
         }
       }
-      Result = CallGpuSubmit(Ctx, WriteOffset, Flags);
+      if (It != g_gpu_contexts.end() && It->second.IsLinuxDevice) {
+        Result = SubmitLinuxGpuCommands(Ctx, It->second, WriteOffset, Flags);
+      } else {
+        Result = CallGpuSubmit(Ctx, WriteOffset, Flags);
+      }
       if (Result >= 0 && It != g_gpu_contexts.end() && It->second.CmdRing.UsesShadow) {
         if (!CopyToGuest(Frame, It->second.CmdRing.GuestAddr, It->second.CmdRing.Shadow.data(),
                          sizeof(FexGpuCmdRingHeader))) {

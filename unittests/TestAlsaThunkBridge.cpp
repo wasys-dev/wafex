@@ -1456,6 +1456,44 @@ void TestStereoDefaultAvailMinFloorAndWriteiNotifySkip() {
   fex::alsa::ResetBridgeStateForTesting();
 }
 
+void TestLinuxAlsaDeviceBackend() {
+  const std::string pcm_path =
+      "/tmp/wafex_alsa_dev_test_" + std::to_string(static_cast<long>(::getpid())) + ".pcm";
+  {
+    std::FILE* init_fp = std::fopen(pcm_path.c_str(), "wb");
+    assert(init_fp != nullptr);
+    std::fclose(init_fp);
+  }
+  ::setenv("WAFEX_AUDIO_BACKEND", "alsa_dev", 1);
+  ::setenv("WAFEX_ALSA_PCM_PATH", pcm_path.c_str(), 1);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  assert(pcm != nullptr);
+  assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                            2, 48000, 1, 20000) == 0);
+  std::vector<int16_t> samples(256 * 2);
+  for (size_t i = 0; i < samples.size(); ++i) {
+    samples[i] = static_cast<int16_t>((i * 17) & 0x7fff);
+  }
+  assert(snd_pcm_writei(pcm, samples.data(), 256) == 256);
+  assert(snd_pcm_drain(pcm) == 0);
+  assert(snd_pcm_close(pcm) == 0);
+
+  std::FILE* fp = std::fopen(pcm_path.c_str(), "rb");
+  assert(fp != nullptr);
+  std::vector<int16_t> readback(256 * 2);
+  const size_t got = std::fread(readback.data(), sizeof(int16_t), readback.size(), fp);
+  std::fclose(fp);
+  assert(got == readback.size());
+  assert(readback == samples);
+
+  ::unlink(pcm_path.c_str());
+  ::unsetenv("WAFEX_AUDIO_BACKEND");
+  ::unsetenv("WAFEX_ALSA_PCM_PATH");
+  fex::alsa::ResetBridgeStateForTesting();
+}
+
 } // namespace
 
 int main() {
@@ -1483,5 +1521,6 @@ int main() {
   TestFloatLEStereoDefaultBufferClampsToRingCapacityAndPaces();
   TestSetPeriodsNearPreservesPeriodSizeAndClampsBufferTime();
   TestStereoDefaultAvailMinFloorAndWriteiNotifySkip();
+  TestLinuxAlsaDeviceBackend();
   return 0;
 }
