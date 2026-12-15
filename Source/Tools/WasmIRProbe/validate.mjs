@@ -31,7 +31,13 @@ const memory = new WebAssembly.Memory({
 });
 const { run } = new WebAssembly.Instance(
   await WebAssembly.compile(fs.readFileSync(modulePath)),
-  { env: { memory } },
+  {
+    env: {
+      memory,
+      FEXWasmValidateCodeBytes: () => 0n,
+      FEXWasmInvalidateCode: () => {},
+    },
+  },
 ).exports;
 
 const frameBase = 4096;
@@ -39,6 +45,9 @@ const frameView = new DataView(memory.buffer);
 const regOffset = (index) => frameBase + frameLayout.gregs_offset + index * frameLayout.register_size;
 function runWithRax(initialRax) {
   new Uint8Array(memory.buffer, frameBase, frameLayout.size).fill(0);
+  if (Number.isSafeInteger(frameLayout.cooperative_dispatch_budget_offset)) {
+    frameView.setUint32(frameBase + frameLayout.cooperative_dispatch_budget_offset, 64, true);
+  }
   for (let register = 0; register < 16; ++register) {
     frameView.setBigUint64(regOffset(register), 0x1000n + BigInt(register), true);
   }

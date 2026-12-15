@@ -14,6 +14,9 @@ namespace FEX::HLE {
 class SyscallHandler;
 struct ThreadStateObject;
 
+#ifndef WAFEX_GUEST_IN_PROCESS_EXEC_STRUCT_INCLUDED
+#define WAFEX_GUEST_IN_PROCESS_EXEC_STRUCT_INCLUDED
+
 struct WasmInProcessExecRequest {
   int ExecFD {-1};
   std::string_view ProcessPath;
@@ -25,6 +28,8 @@ struct WasmInProcessExecRequest {
 
 using WasmInProcessExecHandlerFn =
   std::optional<std::uint64_t> (*)(FEXCore::Core::CpuStateFrame* Frame, const WasmInProcessExecRequest& Request);
+
+#endif // WAFEX_GUEST_IN_PROCESS_EXEC_STRUCT_INCLUDED
 
 void SetWasmInProcessExecHandler(WasmInProcessExecHandlerFn Handler) noexcept;
 [[nodiscard]] std::optional<std::uint64_t> TryWasmInProcessExec(FEXCore::Core::CpuStateFrame* Frame,

@@ -16,6 +16,9 @@ namespace FEX::HLE {
 class SyscallMmapInterface;
 class SyscallHandler;
 
+#ifndef WAFEX_GUEST_STACK_STRUCTS_INCLUDED
+#define WAFEX_GUEST_STACK_STRUCTS_INCLUDED
+
 struct WasmGuestStack {
   uintptr_t Base {};
   size_t Size {};
@@ -31,6 +34,8 @@ struct WasmGuestInitialStackState {
   std::uint64_t AuxvAddress;
   std::uint64_t AuxvSize;
 };
+
+#endif // WAFEX_GUEST_STACK_STRUCTS_INCLUDED
 
 [[nodiscard]] std::optional<WasmGuestStack>
 AllocateWasmGuestStack(FEXCore::Core::InternalThreadState* Thread, SyscallMmapInterface* Handler, size_t Size, bool Executable);
