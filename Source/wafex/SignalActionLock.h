@@ -14,6 +14,9 @@ namespace FEX::HLE {
 // Signals must be blocked before taking the disposition lock: an interrupted
 // registration cannot let its own signal handler recursively take that lock.
 // Member destruction releases the mutex before restoring the caller's mask.
+#ifndef WAFEX_SIGNAL_ACTION_LOCK_CLASS_INCLUDED
+#define WAFEX_SIGNAL_ACTION_LOCK_CLASS_INCLUDED
+
 class WasmSignalActionLock final {
   class HostMask final {
   public:
@@ -53,4 +56,6 @@ private:
   HostMask Mask;
   std::lock_guard<std::mutex> Lock;
 };
+
+#endif // WAFEX_SIGNAL_ACTION_LOCK_CLASS_INCLUDED
 } // namespace FEX::HLE

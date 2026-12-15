@@ -12,11 +12,16 @@ struct CpuStateFrame;
 }
 
 namespace FEXCore::CPU {
+#ifndef WAFEX_GUEST_VDSO_STRUCT_INCLUDED
+#define WAFEX_GUEST_VDSO_STRUCT_INCLUDED
+
 struct FEXWasmGuestVDSOSymbols {
   std::uint64_t Sigreturn {};
   std::uint64_t RTSigreturn {};
   std::uint64_t CallbackReturn {};
 };
+
+#endif // WAFEX_GUEST_VDSO_STRUCT_INCLUDED
 
 // Parses an owned ELF image and returns guest virtual addresses for the
 // recognized entry points. Image is bounded by the original file length;

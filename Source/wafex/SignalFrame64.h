@@ -11,6 +11,9 @@ struct CpuStateFrame;
 }
 
 namespace FEX::HLE {
+#ifndef WAFEX_SIGNAL_FRAME64_STRUCT_INCLUDED
+#define WAFEX_SIGNAL_FRAME64_STRUCT_INCLUDED
+
 struct WasmSignalFrame64Layout {
   uint64_t GuestStackLowerBound;
   uint64_t OriginalGuestSP;
@@ -23,6 +26,8 @@ struct WasmSignalFrame64Layout {
   uint64_t FPStateLocation;
   uint64_t HostStackLocation;
 };
+
+#endif // WAFEX_SIGNAL_FRAME64_STRUCT_INCLUDED
 } // namespace FEX::HLE
 
 extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCommitSignalFrame64(

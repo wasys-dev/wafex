@@ -7,6 +7,9 @@
 
 namespace FEX::ArchHelpers::Context {
 
+#ifndef WAFEX_SIGNAL_CONTEXT_STRUCT_INCLUDED
+#define WAFEX_SIGNAL_CONTEXT_STRUCT_INCLUDED
+
 struct WasmContextBackup {
   FEXCore::Core::CPUState GuestState {};
   uint64_t sa_mask {};
@@ -20,5 +23,7 @@ struct WasmContextBackup {
   uint32_t Flags {};
   bool FaultToTopAndGeneratedException {};
 };
+
+#endif // WAFEX_SIGNAL_CONTEXT_STRUCT_INCLUDED
 
 } // namespace FEX::ArchHelpers::Context

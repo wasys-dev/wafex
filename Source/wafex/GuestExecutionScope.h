@@ -8,6 +8,9 @@ struct CpuStateFrame;
 }
 
 namespace FEXCore::CPU {
+#ifndef WAFEX_GUEST_EXECUTION_SCOPE_CLASS_INCLUDED
+#define WAFEX_GUEST_EXECUTION_SCOPE_CLASS_INCLUDED
+
 class FEX_DEFAULT_VISIBILITY WasmGuestExecutionScope final {
 public:
   explicit WasmGuestExecutionScope(FEXCore::Core::CpuStateFrame* Frame) noexcept;
@@ -19,6 +22,8 @@ public:
 private:
   FEXCore::Core::CpuStateFrame* PreviousFrame;
 };
+
+#endif // WAFEX_GUEST_EXECUTION_SCOPE_CLASS_INCLUDED
 
 FEX_DEFAULT_VISIBILITY FEXCore::Core::CpuStateFrame* GetCurrentWasmGuestFrame() noexcept;
 } // namespace FEXCore::CPU

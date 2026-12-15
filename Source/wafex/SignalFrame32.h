@@ -11,6 +11,9 @@ struct CpuStateFrame;
 }
 
 namespace FEX::HLE {
+#ifndef WAFEX_SIGNAL_FRAME32_STRUCT_INCLUDED
+#define WAFEX_SIGNAL_FRAME32_STRUCT_INCLUDED
+
 inline constexpr std::size_t WasmSignalFrame32ScratchSize = 4096;
 
 struct WasmSignalFrame32Layout {
@@ -21,6 +24,8 @@ struct WasmSignalFrame32Layout {
   uint64_t FPStateLocation;
   uint64_t HostStackLocation;
 };
+
+#endif // WAFEX_SIGNAL_FRAME32_STRUCT_INCLUDED
 } // namespace FEX::HLE
 
 extern "C" FEX_DEFAULT_VISIBILITY int
