@@ -537,6 +537,37 @@ if(ARCHITECTURE_wasm64)
   # after any successful memory.grow.
   target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE
     FEX_WASM_HOST_FAULT_ADDRESS=${_fex_wasm_max_memory_bytes}ULL)
+  target_sources(FEXWasmLinuxRuntimeSources INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/FD.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/FS.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Info.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Memory.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/NotImplemented.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Passthrough.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Signals.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Thread.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/EPoll.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/FD.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/FS.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/IO.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Info.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/IoctlEmulation.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Memory.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Msg.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Sched.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Semaphore.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Signals.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Socket.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Stubs.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Thread.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Time.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Timer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/EPoll.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/FD.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/Semaphore.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/Signals.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/Thread.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/Time.cpp")
 endif()
 target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/HostFeatures.cpp"
