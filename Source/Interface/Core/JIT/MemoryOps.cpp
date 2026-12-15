@@ -827,7 +827,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
         Fn.I64Sub();
         Fn.I64Const(static_cast<int64_t>(MaxOffset));
         Fn.I64LeU();
-        Fn.If();
+        Fn.IfLikely();
           Fn.LocalGet(WasmMemFastAddrLocal);
           Fn.LocalGet(WasmMruWriteDeltaLocal);
           Fn.I64Add();
@@ -841,7 +841,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
           Fn.LocalTee(DestLocal);
           Fn.I64Eqz();
           if (SlowBranchDepth.has_value()) {
-            Require(Fn.BrIf(Fn.CurrentControlDepth() - *SlowBranchDepth),
+            Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
                     "Wasm64 span write probe could not branch to slow arm");
             Fn.LocalGet(WasmMemFastAddrLocal);
             Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
@@ -853,7 +853,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
             Fn.LocalSet(WasmMruWriteDeltaLocal);
           } else {
             Fn.I32Eqz();
-            Fn.If();
+            Fn.IfLikely();
               Fn.LocalGet(WasmMemFastAddrLocal);
               Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
               Fn.I64And();
@@ -878,7 +878,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
         Fn.I64Sub();
         Fn.I64Const(static_cast<int64_t>(MaxOffset));
         Fn.I64LeU();
-        Fn.If();
+        Fn.IfLikely();
           Fn.LocalGet(WasmMemFastAddrLocal);
           Fn.LocalGet(FirstDeltaLocal);
           Fn.I64Add();
@@ -889,7 +889,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
           Fn.I64Sub();
           Fn.I64Const(static_cast<int64_t>(MaxOffset));
           Fn.I64LeU();
-          Fn.If();
+          Fn.IfLikely();
             Fn.LocalGet(WasmMemFastAddrLocal);
             Fn.LocalGet(SecondDeltaLocal);
             Fn.I64Add();
@@ -903,7 +903,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
             Fn.LocalTee(DestLocal);
             Fn.I64Eqz();
             if (SlowBranchDepth.has_value()) {
-              Require(Fn.BrIf(Fn.CurrentControlDepth() - *SlowBranchDepth),
+              Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
                       "Wasm64 span read probe could not branch to slow arm");
               Fn.LocalGet(WasmMemFastAddrLocal);
               Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
@@ -915,7 +915,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
               Fn.LocalSet(WasmMruReadDeltaLocal);
             } else {
               Fn.I32Eqz();
-              Fn.If();
+              Fn.IfLikely();
                 Fn.LocalGet(WasmMemFastAddrLocal);
                 Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
                 Fn.I64And();
@@ -940,7 +940,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
       Fn.I64Sub();
       Fn.I64Const(static_cast<int64_t>(MaxOffset));
       Fn.I64LeU();
-      Fn.If();
+      Fn.IfLikely();
         Fn.LocalGet(WasmMemFastAddrLocal);
         Fn.LocalGet(WasmStackHostDeltaLocal);
         Fn.I64Add();
@@ -954,7 +954,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
         if (SlowBranchDepth.has_value()) {
           Fn.LocalTee(DestLocal);
           Fn.I64Eqz();
-          Require(Fn.BrIf(Fn.CurrentControlDepth() - *SlowBranchDepth),
+          Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
                   "Wasm64 stack-page span probe could not branch to slow arm");
         } else {
           Fn.LocalSet(DestLocal);
@@ -971,7 +971,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
     if (SlowBranchDepth.has_value()) {
       Fn.LocalTee(DestLocal);
       Fn.I64Eqz();
-      Require(Fn.BrIf(Fn.CurrentControlDepth() - *SlowBranchDepth),
+      Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
               "Wasm64 fallback span probe could not branch to slow arm");
     } else {
       Fn.LocalSet(DestLocal);
@@ -986,11 +986,11 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
       Fn.LocalGet(WasmMemFastPtrLocal);
       Fn.I64Eqz();
       Fn.I32Eqz();
-      Fn.If();
+      Fn.IfLikely();
         EmitStreamProbe(Plan.Stream1, WasmMemFastValLocal);
         Fn.LocalGet(WasmMemFastValLocal);
         Fn.I64Eqz();
-        Fn.If();
+        Fn.IfUnlikely();
           Fn.I64Const(0);
           Fn.LocalSet(WasmMemFastPtrLocal);
         Fn.End();
@@ -1107,7 +1107,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       // the group, even if a miss callback refills the cache or remaps a page.
       Function.LocalGet(WasmMemFastPtrLocal);
       Function.I64Eqz();
-      Function.If();
+      Function.IfUnlikely();
       EmitSlow();
       Function.Else();
       EmitFast();
@@ -1130,7 +1130,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.I64Sub();
         Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
         Function.I64LeU();
-        Function.If();
+        Function.IfLikely();
         Function.LocalGet(WasmMemFastAddrLocal);
         Function.LocalGet(WasmStackHostDeltaLocal);
         Function.I64Add();
@@ -1168,7 +1168,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           Function.LocalTee(WasmMemFastPtrLocal);
           Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
           Function.I64LeU();
-          Function.If();
+          Function.IfLikely();
           Function.LocalGet(WasmMemFastPtrLocal);
           switch (AccessBytes) {
           case 1: Require(Function.I64Load8U(HostPage, 0), "Wasm64 ro-page load8"); break;
@@ -1212,7 +1212,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.I64LeU();
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.LocalGet(FirstDeltaLocal);
       Function.I64Add();
@@ -1229,7 +1229,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.I64LeU();
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.LocalGet(SecondDeltaLocal);
       Function.I64Add();
@@ -1248,7 +1248,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
       Function.LocalTee(WasmMemFastPtrLocal);
       Function.I64Eqz();
-      Function.If();
+      Function.IfUnlikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       EmitGuestMemoryLoad(*this, IROp->Size);
       if (Destination) {
@@ -1344,7 +1344,7 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     } else {
       Function.LocalGet(WasmMemFastPtrLocal);
       Function.I64Eqz();
-      Function.If();
+      Function.IfUnlikely();
       EmitSlow();
       Function.Else();
       EmitFast();
@@ -1366,7 +1366,7 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.I64LeU();
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.LocalGet(WasmStackHostDeltaLocal);
       Function.I64Add();
@@ -1387,7 +1387,7 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     Function.I64Sub();
     Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
     Function.I64LeU();
-    Function.If();
+    Function.IfLikely();
     Function.LocalGet(WasmMemFastAddrLocal);
     Function.LocalGet(WasmMruWriteDeltaLocal);
     Function.I64Add();
@@ -1401,7 +1401,7 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
     Function.LocalTee(WasmMemFastPtrLocal);
     Function.I64Eqz();
-    Function.If();
+    Function.IfUnlikely();
     Function.LocalGet(WasmMemFastAddrLocal);
     EmitValue(Function, IR, Value, GuestEntry);
     EmitGuestMemoryStore(*this, IROp->Size);
@@ -1528,7 +1528,7 @@ namespace {
     Function.I64Sub();
     Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - TotalBytes));
     Function.I64LeU();
-    Function.If();
+    Function.IfLikely();
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmStackHostDeltaLocal);
     Function.I64Add();
@@ -1726,7 +1726,7 @@ namespace {
     Function.I64Sub();
     Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - TotalBytes));
     Function.I64LeU();
-    Function.If();
+    Function.IfLikely();
     Function.LocalGet(WasmScratchLocal2);
     Function.LocalGet(WasmStackHostDeltaLocal);
     Function.I64Add();
@@ -1803,7 +1803,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 8));
       Function.I64LeU();
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmScratchLocal2);
       Function.LocalGet(WasmStackHostDeltaLocal);
       Function.I64Add();
@@ -1859,7 +1859,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.I64Sub();
         Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 2 * ValueBytes));
         Function.I64LeU();
-        Function.If();
+        Function.IfLikely();
         Function.LocalGet(WasmArithmeticResultLocal);
         Function.LocalGet(WasmStackHostDeltaLocal);
         Function.I64Add();
@@ -1878,7 +1878,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
         Function.LocalTee(WasmMemFastPtrLocal);
         Function.I64Eqz();
-        Function.If();
+        Function.IfUnlikely();
         Function.LocalGet(WasmArithmeticResultLocal);
         Function.I64Const(ValueBytes);
         Function.I64Add();
@@ -1905,7 +1905,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
         Function.LocalTee(WasmMemFastPtrLocal);
         Function.I64Eqz();
-        Function.If();
+        Function.IfUnlikely();
         Function.LocalGet(WasmArithmeticResultLocal);
         Function.I64Const(ValueBytes);
         Function.I64Add();
@@ -1964,7 +1964,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 8));
       Function.I64LeU();
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmScratchLocal0);
       Function.LocalGet(WasmStackHostDeltaLocal);
       Function.I64Add();
@@ -2016,7 +2016,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.I64Sub();
         Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 2 * ValueBytes));
         Function.I64LeU();
-        Function.If();
+        Function.IfLikely();
         Function.LocalGet(WasmScratchLocal0);
         Function.LocalGet(WasmStackHostDeltaLocal);
         Function.I64Add();
@@ -2033,7 +2033,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
         Function.LocalTee(WasmMemFastPtrLocal);
         Function.I64Eqz();
-        Function.If();
+        Function.IfUnlikely();
         Function.LocalGet(WasmScratchLocal0);
         EmitGuestMemoryLoad(*this, Pop->Size);
         Function.LocalSet(WasmScratchLocal1);
@@ -2056,7 +2056,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
         Function.LocalTee(WasmMemFastPtrLocal);
         Function.I64Eqz();
-        Function.If();
+        Function.IfUnlikely();
         Function.LocalGet(WasmScratchLocal0);
         EmitGuestMemoryLoad(*this, Pop->Size);
         Function.LocalSet(WasmScratchLocal1);

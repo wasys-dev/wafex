@@ -56,6 +56,7 @@ enum class WasmFastMemKind : uint8_t {
 struct WasmCompiledInternalHelper {
   CodeEmitter::FunctionType Type;
   fextl::vector<uint8_t> Body;
+  fextl::vector<CodeEmitter::BranchHint> BranchHints {};
 };
 
 struct WasmReadOnlyMemoryReader {
@@ -70,6 +71,7 @@ struct Wasm64IRCompileResult {
   fextl::vector<uint64_t> GuestEntries;
   fextl::vector<uint32_t> UsedImports;
   fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
+  fextl::vector<CodeEmitter::BranchHint> BranchHints {};
   fextl::vector<uint64_t> ExtraCodePages;
 };
 

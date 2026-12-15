@@ -67,6 +67,16 @@ struct WasmFunctionBody {
   size_t Size = 0;
 };
 
+enum class BranchHintKind : uint8_t {
+  Unlikely = 0,
+  Likely = 1,
+};
+
+struct BranchHint {
+  uint32_t Offset = 0;
+  uint8_t Value = 0; // 0 = unlikely, 1 = likely
+};
+
 /**
  * @brief Zero-allocation export name (module emission has no heap strings).
  */
@@ -1240,6 +1250,23 @@ public:
     Body.Emit8(Wasm::Empty);
     return true;
   }
+  bool If(BranchHintKind Hint) {
+    if (ControlDepth == std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
+    ResetPeepholeTrackers();
+    BranchHints.push_back(BranchHint{static_cast<uint32_t>(Body.Size()), static_cast<uint8_t>(Hint)});
+    ++ControlDepth;
+    Body.Emit8(Wasm::If);
+    Body.Emit8(Wasm::Empty);
+    return true;
+  }
+  bool IfLikely() {
+    return If(BranchHintKind::Likely);
+  }
+  bool IfUnlikely() {
+    return If(BranchHintKind::Unlikely);
+  }
   bool Loop() {
     if (ControlDepth == std::numeric_limits<uint32_t>::max()) {
       return false;
@@ -1269,6 +1296,28 @@ public:
     Body.Emit8(Wasm::BrIf);
     Body.EmitULEB128(Depth);
     return true;
+  }
+  bool BrIf(uint32_t Depth, BranchHintKind Hint) {
+    if (Depth > ControlDepth) {
+      return false;
+    }
+    ResetPeepholeTrackers();
+    BranchHints.push_back(BranchHint{static_cast<uint32_t>(Body.Size()), static_cast<uint8_t>(Hint)});
+    Body.Emit8(Wasm::BrIf);
+    Body.EmitULEB128(Depth);
+    return true;
+  }
+  bool BrIfLikely(uint32_t Depth) {
+    return BrIf(Depth, BranchHintKind::Likely);
+  }
+  bool BrIfUnlikely(uint32_t Depth) {
+    return BrIf(Depth, BranchHintKind::Unlikely);
+  }
+  std::span<const BranchHint> GetBranchHints() const {
+    return BranchHints;
+  }
+  fextl::vector<BranchHint> TakeBranchHints() {
+    return std::move(BranchHints);
   }
   bool BrTable(std::span<const uint32_t> Depths, uint32_t DefaultDepth) {
     if (Depths.size() > std::numeric_limits<uint32_t>::max() || DefaultDepth > ControlDepth) {
@@ -1374,6 +1423,10 @@ public:
       CodeBuffer Complete;
       Complete.Reserve(Body.Size() + 5 + 2 * UsedTypes.size());
       EmitLocalDeclarations(Complete, UsedTypes);
+      const uint32_t PrefixSize = static_cast<uint32_t>(Complete.Size());
+      for (auto& Hint : BranchHints) {
+        Hint.Offset += PrefixSize;
+      }
       Complete.Append(Body);
       Body = std::move(Complete);
     }
@@ -1474,6 +1527,7 @@ private:
   };
   fextl::vector<LocalMapping> LocalMap;
   fextl::vector<ValType> UsedTypes;
+  fextl::vector<BranchHint> BranchHints;
   CodeBuffer Body;
   uint32_t NumParams = 0;
   uint32_t ControlDepth = 0;
@@ -1744,6 +1798,23 @@ public:
     return true;
   }
 
+  bool SetBranchHints(uint32_t FuncIndex, std::span<const BranchHint> Hints) {
+    if (FuncIndex < NumImportedFunctions || FuncIndex >= NumFunctions()) {
+      return false;
+    }
+    if (Hints.empty()) {
+      BranchHintsByFuncIndex.erase(FuncIndex);
+      return true;
+    }
+    for (size_t I = 0; I < Hints.size(); ++I) {
+      if (Hints[I].Value > 1 || (I > 0 && Hints[I].Offset <= Hints[I - 1].Offset)) {
+        return false;
+      }
+    }
+    BranchHintsByFuncIndex[FuncIndex].assign(Hints.begin(), Hints.end());
+    return true;
+  }
+
   fextl::vector<uint8_t> Finalize() {
     CodeBuffer Out;
     Out.Reserve(512);
@@ -1885,6 +1956,27 @@ public:
       Out.Append(Sec);
     }
 
+    // Branch-hint custom section must precede Code section (10).
+    if (!BranchHintsByFuncIndex.empty() && !FunctionTypeIndices.empty()) {
+      CodeBuffer Sec;
+      static constexpr char BranchHintSectionName[] = "metadata.code.branch_hint";
+      Sec.EmitULEB128(sizeof(BranchHintSectionName) - 1);
+      Sec.Append(BranchHintSectionName, sizeof(BranchHintSectionName) - 1);
+      Sec.EmitULEB128(BranchHintsByFuncIndex.size());
+      for (const auto& [FuncIndex, Hints] : BranchHintsByFuncIndex) {
+        Sec.EmitULEB128(FuncIndex);
+        Sec.EmitULEB128(Hints.size());
+        for (const auto& Hint : Hints) {
+          Sec.EmitULEB128(Hint.Offset);
+          Sec.EmitULEB128(1);
+          Sec.Emit8(Hint.Value);
+        }
+      }
+      Out.Emit8(0);
+      Out.EmitULEB128(Sec.Size());
+      Out.Append(Sec);
+    }
+
     // Code section (10).
     if (!FunctionTypeIndices.empty()) {
       CodeBuffer Sec;
@@ -1956,6 +2048,7 @@ private:
   fextl::vector<FunctionImport> FunctionImports;
   fextl::vector<std::pair<WasmName, uint32_t>> Exports;
   fextl::map<uint32_t, CodeBuffer> CodeByFuncIndex;
+  fextl::map<uint32_t, fextl::vector<BranchHint>> BranchHintsByFuncIndex;
   ModuleConfig Config;
   uint32_t NumImportedFunctions = 0;
   bool TableDefined = false;

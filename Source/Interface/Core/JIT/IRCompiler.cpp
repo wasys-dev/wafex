@@ -272,7 +272,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_PE_LOC;
 
   auto BranchIfMiss = [](CodeEmitter::FunctionEmitter& Fn, uint32_t Depth, const char* Msg) {
-    Require(Fn.BrIf(Depth), Msg);
+    Require(Fn.BrIfUnlikely(Depth), Msg);
   };
 
   auto EmitPackExt80Return = [&](CodeEmitter::FunctionEmitter& Fn, uint32_t SigLocal, uint32_t SeLocal) {
@@ -813,7 +813,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.Return();
 
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
   }
 
   if (Kind == WasmFastMemKind::F80FromF32) {
@@ -896,7 +896,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.Call(FallbackLocalImport);
     Fn.Return();
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
   }
 
   if (Kind == WasmFastMemKind::F80FromF64) {
@@ -975,7 +975,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.Call(FallbackLocalImport);
     Fn.Return();
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
   }
 
   if (Kind == WasmFastMemKind::F80ToF64) {
@@ -1148,7 +1148,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.Call(FallbackLocalImport);
     Fn.Return();
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
   }
 
   if (Kind == WasmFastMemKind::F80ToF32) {
@@ -1279,7 +1279,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.Call(FallbackLocalImport);
     Fn.Return();
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
   }
 
   if (Kind == WasmFastMemKind::F80Cmp) {
@@ -1440,7 +1440,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.Call(FallbackLocalImport);
     Fn.Return();
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
   }
 
   // Binary arithmetic: F80Add, F80Sub, F80Mul, F80Div
@@ -2078,7 +2078,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
   Fn.Call(FallbackLocalImport);
   Fn.Return();
   const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 
 WasmCompiledInternalHelper BuildFlushDeferredR11Helper() {
@@ -2170,7 +2170,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   constexpr uint32_t FlatDirtyFlagsPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop);
 
   auto BranchIfMiss = [](CodeEmitter::FunctionEmitter& Fn, uint32_t Depth, const char* Msg) {
-    Require(Fn.BrIf(Depth), Msg);
+    Require(Fn.BrIfUnlikely(Depth), Msg);
   };
 
   constexpr uint32_t FaultFlagOffset = offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData) +
@@ -2259,7 +2259,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
       Fn.Return();
 
       const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-      return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+      return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
     }
 
     // Flat32 Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame) -> (result i32 fault)
@@ -2304,7 +2304,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I32WrapI64();
     Fn.I32Const(static_cast<int32_t>(FlatWritePageTrackedBit));
     Fn.I32And();
-    Fn.If();
+    Fn.IfUnlikely();
       Fn.LocalGet(Frame);
       Require(Fn.I64Load(FlatDirtyFlagsPtrOffset), "Wasm64 Flat32 store could not load FlatDirtyFlagsPtr");
       Fn.LocalTee(DirtyFlagAddr);
@@ -2359,7 +2359,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.Return();
 
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
   }
 
   // The 64-bit helpers receive hoisted PageCachePtr and SeqReadTag = ((*SeqPtr) << 32) | Read.
@@ -2444,7 +2444,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64Const(0);
     Fn.Return();
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
   }
 
   if (IsLoad) {
@@ -2480,7 +2480,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.Return();
 
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
   }
 
   // 64-bit PageCache Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame, param 3: i64 cachePtr, param 4: i64 seqReadTag) -> (result i32 fault)
@@ -2518,7 +2518,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   Fn.Return();
 
   const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
-  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 } // namespace
 
@@ -7524,7 +7524,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           EmitNormalizedJTIndex();
           Function.I64Const(static_cast<int64_t>(DirectJumpTable->TargetBlocks.size()));
           Function.I64LtU();
-          Function.If();
+          Function.IfLikely();
           const uint32_t IfDepth = Function.CurrentControlDepth();
           for (size_t b = 0; b < BackwardTargets.size(); ++b) {
             Function.Block();
@@ -8509,6 +8509,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   }
   auto Body = Function.FinishAndTake();
+  auto BranchHints = Function.TakeBranchHints();
   Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
   return Wasm64IRCompileResult {
     .FunctionBody = std::move(Body),
@@ -8516,6 +8517,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     .GuestEntries = std::move(GuestEntries),
     .UsedImports = std::move(ImportTracker.UsedImports),
     .InternalHelpers = std::move(InternalHelpers),
+    .BranchHints = std::move(BranchHints),
     .ExtraCodePages = std::move(ExtraCodePages),
   };
 }

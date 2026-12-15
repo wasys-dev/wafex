@@ -146,7 +146,8 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
                                        CodeEmitter::FunctionType Type,
                                        JITEnvironment *Env,
                                        std::optional<std::span<const uint32_t>> UsedImports,
-                                       std::span<const WasmInternalHelper> InternalHelpers) {
+                                       std::span<const WasmInternalHelper> InternalHelpers,
+                                       std::span<const CodeEmitter::BranchHint> BranchHints) {
   // Captured environments are not encoded in this module format yet.
   if (Env != nullptr) {
     LOGMAN_MSG_A_FMT(
@@ -184,7 +185,8 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
   const uint32_t DefinedOrdinal = BlocksInGeneration;
   uint32_t FuncIndex = Builder.AddFunction(TypeIndex);
   if (!Builder.SetCodeBody(FuncIndex, Body) ||
-      !Builder.ExportFunction(FuncIndex, BlockName(DefinedOrdinal))) {
+      !Builder.ExportFunction(FuncIndex, BlockName(DefinedOrdinal)) ||
+      (!BranchHints.empty() && !Builder.SetBranchHints(FuncIndex, BranchHints))) {
     LOGMAN_MSG_A_FMT("CodeManager failed to emit a function definition");
     GenerationExhausted = true;
     return {};
@@ -200,7 +202,8 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
       }
       const uint32_t HelperTypeIndex = Builder.GetOrAddType(Helper.Type);
       const uint32_t HelperFuncIndex = Builder.AddFunction(HelperTypeIndex);
-      if (!Builder.SetCodeBody(HelperFuncIndex, Helper.Body)) {
+      if (!Builder.SetCodeBody(HelperFuncIndex, Helper.Body) ||
+          (!Helper.BranchHints.empty() && !Builder.SetBranchHints(HelperFuncIndex, Helper.BranchHints))) {
         LOGMAN_MSG_A_FMT("CodeManager failed to emit an internal helper body");
         GenerationExhausted = true;
         return {};

@@ -35,6 +35,7 @@ using WasmFunctionBody = CodeEmitter::WasmFunctionBody;
 struct WasmInternalHelper {
   CodeEmitter::FunctionType Type;
   WasmFunctionBody Body;
+  std::span<const CodeEmitter::BranchHint> BranchHints {};
 };
 
 /**
@@ -80,7 +81,8 @@ public:
                                     CodeEmitter::FunctionType Type,
                                     JITEnvironment *Env,
                                     std::optional<std::span<const uint32_t>> UsedImports = std::nullopt,
-                                    std::span<const WasmInternalHelper> InternalHelpers = {}) = 0;
+                                    std::span<const WasmInternalHelper> InternalHelpers = {},
+                                    std::span<const CodeEmitter::BranchHint> BranchHints = {}) = 0;
   virtual void DestroyFunction(CodeHandle Handle) = 0;
   /** Same logical invalidation as individual calls; implementations may batch
    * structural retirement work while preserving callback ordering. */
@@ -170,7 +172,8 @@ public:
                             CodeEmitter::FunctionType Type,
                             JITEnvironment *Env,
                             std::optional<std::span<const uint32_t>> UsedImports = std::nullopt,
-                            std::span<const WasmInternalHelper> InternalHelpers = {}) override;
+                            std::span<const WasmInternalHelper> InternalHelpers = {},
+                            std::span<const CodeEmitter::BranchHint> BranchHints = {}) override;
   void DestroyFunction(CodeHandle Handle) override;
   void DestroyFunctions(std::span<const CodeHandle> Handles) override;
   std::optional<uint64_t> ResolveFunction(CodeHandle Handle) const override;

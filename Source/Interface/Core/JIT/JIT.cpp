@@ -103,11 +103,13 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
   fextl::vector<WasmInternalHelper> InternalHelpers;
   InternalHelpers.reserve(Compilation.InternalHelpers.size());
   for (const auto& Helper : Compilation.InternalHelpers) {
-    InternalHelpers.push_back({Helper.Type, {Helper.Body.data(), Helper.Body.size()}});
+    InternalHelpers.push_back(
+      {Helper.Type, {Helper.Body.data(), Helper.Body.size()}, std::span<const CodeEmitter::BranchHint>{Helper.BranchHints}});
   }
   const CodeHandle Handle = Manager->CreateFunction(
     Body, BlockType, nullptr, std::span<const uint32_t>{Compilation.UsedImports},
-    std::span<const WasmInternalHelper>{InternalHelpers});
+    std::span<const WasmInternalHelper>{InternalHelpers},
+    std::span<const CodeEmitter::BranchHint>{Compilation.BranchHints});
   const bool Flushed = Handle.Valid() && Manager->Flush();
   const auto Slot = Flushed ? Manager->ResolveFunction(Handle) : std::nullopt;
   if (!Slot.has_value()) {

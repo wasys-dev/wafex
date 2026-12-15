@@ -28,7 +28,7 @@ namespace {
   }
 
 void EmitMemoryFaultIfOnStack(LoweringContext& Context, bool MaterializeGuestState, GuestMemoryFaultEmitter EmitFaultState) {
-  Context.Function.If();
+  Context.Function.IfUnlikely();
   // This arm exits. The success path still has a pending marker and may
   // encounter another faulting access before the next guest instruction.
   if (MaterializeGuestState && Context.PendingGuestRIP) {
@@ -188,7 +188,7 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
       Function.I64Const(static_cast<int64_t>(Width - 1));
       Function.I64And();
       Function.I64Eqz();
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmScratchLocal0);
       Function.I64Const(static_cast<int64_t>(GuestPageSize - Width));
       Function.LocalGet(WasmPageCacheLocal);
@@ -208,7 +208,7 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.I64Eqz();
     Function.I32Eqz();
-    Function.If();
+    Function.IfLikely();
     Function.LocalGet(WasmArithmeticResultLocal);
     if (Operation == WasmGuestAtomicOperation::CompareExchange) {
       Function.LocalGet(WasmScratchLocal2);

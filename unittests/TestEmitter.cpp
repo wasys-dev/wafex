@@ -1625,6 +1625,124 @@ int main() {
     assert(!F.I64x2ReplaceLane(2));
     assert(!F.I64Load(0, 4));
   }
+  {
+    using namespace CodeEmitter;
+    // Branch hinting metadata.code.branch_hint emission for Declared and FirstUse local layouts.
+    ModuleBuilder MB;
+    const uint32_t ImportType = MB.GetOrAddType(FunctionType {{ValType::I64}, {ValType::I64}});
+    const auto Imp = MB.TryImportFunction("env", "imp", ImportType);
+    assert(Imp.has_value() && *Imp == 0);
+    const uint32_t FnType = MB.GetOrAddType(FunctionType {{ValType::I64}, {ValType::I64}});
+    const uint32_t FnDeclared = MB.AddFunction(FnType);
+    const uint32_t FnFirstUse = MB.AddFunction(FnType);
+    assert(FnDeclared == 1 && FnFirstUse == 2);
+
+    FunctionEmitter FDecl {{ValType::I64}, {ValType::I64}};
+    assert(FDecl.Block());
+    FDecl.LocalGet(0);
+    FDecl.I64Const(0);
+    FDecl.I64Eq();
+    assert(FDecl.BrIfUnlikely(0));
+    FDecl.LocalGet(0);
+    FDecl.I64Const(1);
+    FDecl.I64Eq();
+    assert(FDecl.IfLikely());
+    FDecl.I64Const(42);
+    FDecl.Return();
+    assert(FDecl.End());
+    assert(FDecl.End());
+    FDecl.I64Const(0);
+    const WasmFunctionBody DeclBody = FDecl.Finish();
+    const auto DeclHints = FDecl.TakeBranchHints();
+    assert(DeclHints.size() == 2);
+    assert(DeclHints[0].Value == 0 && DeclBody.Data[DeclHints[0].Offset] == 0x0D);
+    assert(DeclHints[1].Value == 1 && DeclBody.Data[DeclHints[1].Offset] == 0x04);
+    assert(MB.SetCodeBody(FnDeclared, DeclBody));
+    assert(MB.SetBranchHints(FnDeclared, DeclHints));
+
+    FunctionEmitter FUse {{ValType::I64}, {ValType::I64, ValType::I32}, FunctionEmitter::LocalLayout::FirstUse};
+    assert(FUse.Block());
+    FUse.LocalGet(0);
+    FUse.LocalSet(1);
+    FUse.LocalGet(1);
+    FUse.I64Const(0);
+    FUse.I64Ne();
+    assert(FUse.BrIfLikely(0));
+    FUse.LocalGet(0);
+    FUse.I64Eqz();
+    assert(FUse.IfUnlikely());
+    FUse.I64Const(7);
+    FUse.Return();
+    assert(FUse.End());
+    assert(FUse.End());
+    FUse.I64Const(1);
+    const WasmFunctionBody UseBody = FUse.Finish();
+    const auto UseHints = FUse.TakeBranchHints();
+    assert(UseHints.size() == 2);
+    assert(UseHints[0].Value == 1 && UseBody.Data[UseHints[0].Offset] == 0x0D);
+    assert(UseHints[1].Value == 0 && UseBody.Data[UseHints[1].Offset] == 0x04);
+    assert(MB.SetCodeBody(FnFirstUse, UseBody));
+    assert(MB.SetBranchHints(FnFirstUse, UseHints));
+
+    // Reject invalid function index, invalid hint value, and non-increasing offsets.
+    assert(!MB.SetBranchHints(0, DeclHints));
+    assert(!MB.SetBranchHints(3, DeclHints));
+    const BranchHint BadVal[] = {{0, 2}};
+    assert(!MB.SetBranchHints(FnDeclared, BadVal));
+    const BranchHint Unsorted[] = {{5, 0}, {5, 1}};
+    assert(!MB.SetBranchHints(FnDeclared, Unsorted));
+
+    const auto ModuleBytes = MB.Finalize();
+    auto ReadULEB = [&](size_t& Pos) -> uint32_t {
+      uint32_t Val = 0;
+      uint32_t Shift = 0;
+      while (true) {
+        assert(Pos < ModuleBytes.size());
+        const uint8_t Byte = ModuleBytes[Pos++];
+        Val |= static_cast<uint32_t>(Byte & 0x7Fu) << Shift;
+        if ((Byte & 0x80u) == 0) {
+          return Val;
+        }
+        Shift += 7;
+      }
+    };
+    size_t Pos = 8; // skip magic + version
+    bool SawBranchHint = false;
+    bool SawCodeAfterBranchHint = false;
+    while (Pos < ModuleBytes.size()) {
+      const uint8_t SecId = ModuleBytes[Pos++];
+      const uint32_t SecLen = ReadULEB(Pos);
+      const size_t SecEnd = Pos + SecLen;
+      if (SecId == 0) {
+        const uint32_t NameLen = ReadULEB(Pos);
+        if (NameLen == 25 && std::memcmp(ModuleBytes.data() + Pos, "metadata.code.branch_hint", 25) == 0) {
+          Pos += NameLen;
+          SawBranchHint = true;
+          assert(ReadULEB(Pos) == 2); // 2 functions
+          assert(ReadULEB(Pos) == FnDeclared);
+          assert(ReadULEB(Pos) == 2);
+          assert(ReadULEB(Pos) == DeclHints[0].Offset);
+          assert(ReadULEB(Pos) == 1 && ModuleBytes[Pos++] == 0);
+          assert(ReadULEB(Pos) == DeclHints[1].Offset);
+          assert(ReadULEB(Pos) == 1 && ModuleBytes[Pos++] == 1);
+          assert(ReadULEB(Pos) == FnFirstUse);
+          assert(ReadULEB(Pos) == 2);
+          assert(ReadULEB(Pos) == UseHints[0].Offset);
+          assert(ReadULEB(Pos) == 1 && ModuleBytes[Pos++] == 1);
+          assert(ReadULEB(Pos) == UseHints[1].Offset);
+          assert(ReadULEB(Pos) == 1 && ModuleBytes[Pos++] == 0);
+          assert(Pos == SecEnd);
+        }
+      } else if (SecId == 10) {
+        assert(SawBranchHint);
+        SawCodeAfterBranchHint = true;
+      } else {
+        assert(!SawBranchHint);
+      }
+      Pos = SecEnd;
+    }
+    assert(SawBranchHint && SawCodeAfterBranchHint);
+  }
   printf("TestEmitter: all pass\n");
   return 0;
 }

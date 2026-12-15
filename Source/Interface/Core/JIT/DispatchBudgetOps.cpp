@@ -14,7 +14,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
   if (Context.HasLocalBudget) {
     Function.LocalGet(WasmBudgetLocal);
     Function.I64Eqz();
-    Function.If();
+    Function.IfUnlikely();
     if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
       if (Context.HasDeferredSyscallR11) {
         EmitFlushDeferredSyscallR11(Function, Context.FastMem);
@@ -40,7 +40,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
   Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not load the cooperative dispatch budget");
   Function.LocalTee(WasmScratchLocal0);
   Function.I64Eqz();
-  Function.If();
+  Function.IfUnlikely();
 
   // This exit is at a guest block boundary, where the local register cache can
   // be fully materialized before returning to the dispatcher.

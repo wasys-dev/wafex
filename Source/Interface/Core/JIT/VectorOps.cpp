@@ -608,7 +608,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       } else {
         Function.LocalGet(WasmMemFastPtrLocal);
         Function.I64Eqz();
-        Function.If();
+        Function.IfUnlikely();
         EmitSlow();
         Function.Else();
         EmitFast();
@@ -647,7 +647,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.I64LeU();
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.LocalGet(FirstDeltaLocal);
       Function.I64Add();
@@ -659,7 +659,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.I64LeU();
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.LocalGet(SecondDeltaLocal);
       Function.I64Add();
@@ -673,7 +673,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
       Function.LocalTee(WasmMemFastPtrLocal);
       Function.I64Eqz();
-      Function.If();
+      Function.IfUnlikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       EmitGuestMemoryVectorLoad(*this, IROp->Size);
       Function.LocalSet(DestLocal);
@@ -722,7 +722,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       } else {
         Function.LocalGet(WasmMemFastPtrLocal);
         Function.I64Eqz();
-        Function.If();
+        Function.IfUnlikely();
         EmitSlow();
         Function.Else();
         EmitFast();
@@ -746,7 +746,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.I64LeU();
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.LocalGet(WasmMruWriteDeltaLocal);
       Function.I64Add();
@@ -759,7 +759,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
       Function.LocalTee(WasmMemFastPtrLocal);
       Function.I64Eqz();
-      Function.If();
+      Function.IfUnlikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMem");
       EmitGuestMemoryVectorStore(*this, IROp->Size);
