@@ -49,28 +49,81 @@ public:
     memcpy(&Data[Data.size() - 8], &V, 8);
   }
 
+  static size_t ULEB128Size(uint64_t V) noexcept {
+    if (__builtin_expect(V < 0x80, 1)) {
+      return 1;
+    }
+    size_t N = 0;
+    do {
+      V >>= 7;
+      ++N;
+    } while (V != 0);
+    return N;
+  }
+
   void EmitULEB128(uint64_t V) {
+    if (__builtin_expect(V < 0x80, 1)) {
+      Data.push_back(static_cast<uint8_t>(V));
+      return;
+    }
+    uint8_t Tmp[10];
+    size_t N = 0;
     do {
       uint8_t Byte = V & 0x7F;
       V >>= 7;
       if (V != 0) {
         Byte |= 0x80;
       }
-      Data.push_back(Byte);
+      Tmp[N++] = Byte;
     } while (V != 0);
+    Append(Tmp, N);
+  }
+
+  void EmitOpcodeAndULEB128(uint8_t Op, uint64_t V) {
+    if (__builtin_expect(V < 0x80, 1)) {
+      const size_t Old = Data.size();
+      if (__builtin_expect(Old + 2 <= Data.capacity(), 1)) {
+        Data.resize(Old + 2);
+        Data[Old] = Op;
+        Data[Old + 1] = static_cast<uint8_t>(V);
+      } else {
+        const uint8_t Pair[2] = {Op, static_cast<uint8_t>(V)};
+        Append(Pair, 2);
+      }
+      return;
+    }
+    uint8_t Tmp[11];
+    Tmp[0] = Op;
+    size_t N = 1;
+    do {
+      uint8_t Byte = V & 0x7F;
+      V >>= 7;
+      if (V != 0) {
+        Byte |= 0x80;
+      }
+      Tmp[N++] = Byte;
+    } while (V != 0);
+    Append(Tmp, N);
   }
 
   void EmitSLEB128(int64_t V) {
+    if (__builtin_expect(V >= -64 && V <= 63, 1)) {
+      Data.push_back(static_cast<uint8_t>(V & 0x7F));
+      return;
+    }
+    uint8_t Tmp[10];
+    size_t N = 0;
     // Canonical signed LEB128 (fits in 64 bits, loop terminates on sign bits).
     for (;;) {
       uint8_t Byte = V & 0x7F;
       V >>= 7; // Arithmetic shift; implementation-defined pre-C++20 but fine on our targets.
       bool SignBitSet = (Byte & 0x40) != 0;
       if ((V == 0 && !SignBitSet) || (V == -1 && SignBitSet)) {
-        Data.push_back(Byte);
+        Tmp[N++] = Byte;
+        Append(Tmp, N);
         return;
       }
-      Data.push_back(Byte | 0x80);
+      Tmp[N++] = Byte | 0x80;
     }
   }
 
@@ -78,8 +131,9 @@ public:
     if (Size == 0 || Ptr == nullptr) {
       return;
     }
-    Data.resize(Data.size() + Size);
-    memcpy(&Data[Data.size() - Size], Ptr, Size);
+    const size_t Old = Data.size();
+    Data.resize(Old + Size);
+    memcpy(Data.data() + Old, Ptr, Size);
   }
 
   void Append(CodeBuffer const& Other) {

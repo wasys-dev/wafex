@@ -8,6 +8,7 @@
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -16,6 +17,17 @@ namespace FEXCore::CPU {
 namespace {
   constexpr uint32_t GuestPageShift = 12; // Linux x86 guest mapping granularity.
   constexpr uint32_t WasmPageShift = 16; // WebAssembly linear-memory page size.
+  constexpr size_t ExecPageCacheSize = 16;
+
+  struct ExecPageCacheEntry {
+    uint64_t Identity {};
+    uint64_t Epoch {};
+    uint64_t Seq {};
+    uint64_t GuestPage {~uint64_t {0}};
+    uint64_t HostPage {};
+  };
+
+  thread_local std::array<ExecPageCacheEntry, ExecPageCacheSize> ExecPageCache {};
 
   bool IsInLinearMemory(uint64_t Address, uint64_t Length, uint64_t PageCount, uint64_t& FirstInvalidOffset) noexcept {
     FirstInvalidOffset = 0;
@@ -65,6 +77,35 @@ bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread
   auto* Frame = Thread->CurrentFrame;
 
   if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
+    const bool CanUsePageCache =
+      (RequestedLength - 1 <= std::numeric_limits<uint64_t>::max() - GuestAddress) &&
+      ((GuestAddress >> GuestPageShift) == ((GuestAddress + RequestedLength - 1) >> GuestPageShift));
+    if (CanUsePageCache) {
+      const uint64_t Identity = AddressSpace->GetIdentity();
+      const uint64_t Epoch = GlobalGuestMemoryEpoch.load(std::memory_order_acquire);
+      const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+      const uint64_t GuestPage = GuestAddress & ~uint64_t {WasmMemoryPageMask};
+      auto& Slot = ExecPageCache[((GuestPage >> GuestPageShift) ^ (GuestPage >> (GuestPageShift + 4))) & (ExecPageCacheSize - 1)];
+      if (Slot.Identity == Identity && Slot.Epoch == Epoch && Slot.Seq == Seq && Slot.GuestPage == GuestPage) {
+        std::memcpy(HostDestination,
+                    reinterpret_cast<const void*>(static_cast<uintptr_t>(Slot.HostPage + (GuestAddress & WasmMemoryPageMask))), Length);
+        return true;
+      }
+      auto PageTrans = AddressSpace->TranslateLocked(GuestPage, WasmMemoryPageSize, WasmGuestAddressSpace::Execute, Guard);
+      if (PageTrans.Kind == WasmGuestAddressSpace::CheckKind::None && PageTrans.Length == WasmMemoryPageSize &&
+          PageTrans.AuxiliaryReadBacking == nullptr) {
+        const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+        uint64_t InvalidOffset {};
+        if (IsInLinearMemory(PageTrans.HostAddress, WasmMemoryPageSize, PageCount, InvalidOffset)) {
+          Slot = {Identity, Epoch, Seq, GuestPage, PageTrans.HostAddress};
+          std::memcpy(HostDestination,
+                      reinterpret_cast<const void*>(static_cast<uintptr_t>(PageTrans.HostAddress + (GuestAddress & WasmMemoryPageMask))),
+                      Length);
+          return true;
+        }
+      }
+    }
+
     const auto Access = AddressSpace->CheckLocked(GuestAddress, RequestedLength, WasmGuestAddressSpace::Execute, Guard);
     if (Access.Kind != WasmGuestAddressSpace::CheckKind::None) {
       *FaultAddress = Access.Address;

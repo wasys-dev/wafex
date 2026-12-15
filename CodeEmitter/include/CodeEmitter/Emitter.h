@@ -122,7 +122,7 @@ public:
   FunctionEmitter(fextl::vector<ValType> Params, fextl::vector<ValType> Locals = {},
                   LocalLayout Layout = LocalLayout::Declared) {
     NumParams = Params.size();
-    Body.Reserve(Locals.size() * 2 + 256);
+    Body.Reserve(Locals.size() * 2 + 2048);
     if (Layout == LocalLayout::FirstUse && !Locals.empty()) {
       // The IR allocator names the whole register file. Keep its numbering
       // outside the emitter, but allocate only referenced Wasm locals.
@@ -183,22 +183,19 @@ public:
       return;
     }
     LastLocalSetOffset = SIZE_MAX;
-    Body.Emit8(Wasm::LocalGet);
-    Body.EmitULEB128(LocalIndex(Index));
+    Body.EmitOpcodeAndULEB128(Wasm::LocalGet, LocalIndex(Index));
   }
   void LocalSet(uint32_t Index) {
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
     LastLocalSetOffset = Body.Size();
     LastLocalSetIndex = Index;
-    Body.Emit8(Wasm::LocalSet);
-    Body.EmitULEB128(LocalIndex(Index));
+    Body.EmitOpcodeAndULEB128(Wasm::LocalSet, LocalIndex(Index));
     LastLocalSetEnd = Body.Size();
   }
   void LocalTee(uint32_t Index) {
     ResetPeepholeTrackers();
-    Body.Emit8(Wasm::LocalTee);
-    Body.EmitULEB128(LocalIndex(Index));
+    Body.EmitOpcodeAndULEB128(Wasm::LocalTee, LocalIndex(Index));
   }
   void I32Const(int32_t V) {
     LastLocalSetOffset = SIZE_MAX;
@@ -1585,6 +1582,9 @@ public:
 
   uint32_t AddFunction(uint32_t TypeIndex) {
     FunctionTypeIndices.push_back(TypeIndex);
+    CodeBodies.emplace_back();
+    HasCodeBody.push_back(0);
+    BranchHintsByDefined.emplace_back();
     return NumImportedFunctions + static_cast<uint32_t>(FunctionTypeIndices.size()) - 1;
   }
 
@@ -1792,9 +1792,11 @@ public:
     if (BodyBytes.Size != 0 && BodyBytes.Data == nullptr) {
       return false;
     }
-    CodeBuffer& Slot = CodeByFuncIndex[FuncIndex];
+    const uint32_t DefinedIdx = FuncIndex - NumImportedFunctions;
+    CodeBuffer& Slot = CodeBodies[DefinedIdx];
     Slot.Clear();
     Slot.Append(BodyBytes.Data, BodyBytes.Size);
+    HasCodeBody[DefinedIdx] = 1;
     return true;
   }
 
@@ -1802,8 +1804,12 @@ public:
     if (FuncIndex < NumImportedFunctions || FuncIndex >= NumFunctions()) {
       return false;
     }
+    const uint32_t DefinedIdx = FuncIndex - NumImportedFunctions;
     if (Hints.empty()) {
-      BranchHintsByFuncIndex.erase(FuncIndex);
+      if (!BranchHintsByDefined[DefinedIdx].empty()) {
+        BranchHintsByDefined[DefinedIdx].clear();
+        --NonEmptyBranchHintCount;
+      }
       return true;
     }
     for (size_t I = 0; I < Hints.size(); ++I) {
@@ -1811,27 +1817,43 @@ public:
         return false;
       }
     }
-    BranchHintsByFuncIndex[FuncIndex].assign(Hints.begin(), Hints.end());
+    if (BranchHintsByDefined[DefinedIdx].empty()) {
+      ++NonEmptyBranchHintCount;
+    }
+    BranchHintsByDefined[DefinedIdx].assign(Hints.begin(), Hints.end());
     return true;
   }
 
   fextl::vector<uint8_t> Finalize() {
+    size_t CodeSecSize = 0;
+    if (!FunctionTypeIndices.empty()) {
+      CodeSecSize = CodeBuffer::ULEB128Size(FunctionTypeIndices.size());
+      for (uint32_t i = 0; i < FunctionTypeIndices.size(); ++i) {
+        const size_t EntrySize = HasCodeBody[i] ? CodeBodies[i].Size() : 3;
+        CodeSecSize += CodeBuffer::ULEB128Size(EntrySize) + EntrySize;
+      }
+    }
+
     CodeBuffer Out;
-    Out.Reserve(512);
+    Out.Reserve(512 + CodeSecSize + static_cast<size_t>(NonEmptyBranchHintCount) * 64);
     // Magic + version.
     Out.Emit32(0x6D736100);
     Out.Emit32(1);
+
+    CodeBuffer Sec;
+    Sec.Reserve(256);
 
     // The standardized dynamic-linking marker is required to be the first
     // section, so emit it before the ordinary type/import/... sections.
     if (HasDylinkInfo) {
       CodeBuffer Payload;
+      Payload.Reserve(20);
       Payload.EmitULEB128(Dylink.MemorySize);
       Payload.EmitULEB128(Dylink.MemoryAlignmentLog2);
       Payload.EmitULEB128(Dylink.TableSize);
       Payload.EmitULEB128(Dylink.TableAlignmentLog2);
 
-      CodeBuffer Sec;
+      Sec.Clear();
       static constexpr char DylinkSectionName[] = "dylink.0";
       Sec.EmitULEB128(sizeof(DylinkSectionName) - 1);
       Sec.Append(DylinkSectionName, sizeof(DylinkSectionName) - 1);
@@ -1844,7 +1866,7 @@ public:
     }
 
     if (HasTailDispatchV1) {
-      CodeBuffer Sec;
+      Sec.Clear();
       static constexpr char TailDispatchSectionName[] = "linux.dylink.tail.v1";
       Sec.EmitULEB128(sizeof(TailDispatchSectionName) - 1);
       Sec.Append(TailDispatchSectionName, sizeof(TailDispatchSectionName) - 1);
@@ -1856,7 +1878,7 @@ public:
 
     // Type section (1).
     if (!Types.empty()) {
-      CodeBuffer Sec;
+      Sec.Clear();
       Sec.EmitULEB128(Types.size());
       for (const auto& Type : Types) {
         Sec.Emit8(0x60);
@@ -1876,7 +1898,7 @@ public:
 
     // Import section (2).
     if (!FunctionImports.empty() || TableImported || MemoryImported || SecondMemoryImported) {
-      CodeBuffer Sec;
+      Sec.Clear();
       Sec.EmitULEB128(FunctionImports.size() + static_cast<uint32_t>(TableImported) + static_cast<uint32_t>(MemoryImported) +
                       static_cast<uint32_t>(SecondMemoryImported));
       for (const auto& Import : FunctionImports) {
@@ -1905,7 +1927,7 @@ public:
 
     // Function section (3).
     if (!FunctionTypeIndices.empty()) {
-      CodeBuffer Sec;
+      Sec.Clear();
       Sec.EmitULEB128(FunctionTypeIndices.size());
       for (auto T : FunctionTypeIndices) {
         Sec.EmitULEB128(T);
@@ -1917,7 +1939,7 @@ public:
 
     // Table section (4).
     if (TableDefined) {
-      CodeBuffer Sec;
+      Sec.Clear();
       Sec.EmitULEB128(1);
       Sec.Emit8(static_cast<uint8_t>(ValType::FuncRef));
       EmitTableLimits(Sec);
@@ -1929,7 +1951,7 @@ public:
     // Memory section (5). memory64: limits flag 0x04/0x05 (shared/plain with
     // i64 min), max flag bit 0x1. Prototype: plain, i64 min, optional max.
     if (MemoryDefined) {
-      CodeBuffer Sec;
+      Sec.Clear();
       Sec.EmitULEB128(1);
       Sec.Emit8(MemoryMax ? 0x05 : 0x04);
       Sec.EmitULEB128(MemoryMin);
@@ -1943,7 +1965,7 @@ public:
 
     // Export section (7).
     if (!Exports.empty()) {
-      CodeBuffer Sec;
+      Sec.Clear();
       Sec.EmitULEB128(Exports.size());
       for (const auto& [Name, FuncIndex] : Exports) {
         Sec.EmitULEB128(Name.Size());
@@ -1957,14 +1979,18 @@ public:
     }
 
     // Branch-hint custom section must precede Code section (10).
-    if (!BranchHintsByFuncIndex.empty() && !FunctionTypeIndices.empty()) {
-      CodeBuffer Sec;
+    if (NonEmptyBranchHintCount != 0 && !FunctionTypeIndices.empty()) {
+      Sec.Clear();
       static constexpr char BranchHintSectionName[] = "metadata.code.branch_hint";
       Sec.EmitULEB128(sizeof(BranchHintSectionName) - 1);
       Sec.Append(BranchHintSectionName, sizeof(BranchHintSectionName) - 1);
-      Sec.EmitULEB128(BranchHintsByFuncIndex.size());
-      for (const auto& [FuncIndex, Hints] : BranchHintsByFuncIndex) {
-        Sec.EmitULEB128(FuncIndex);
+      Sec.EmitULEB128(NonEmptyBranchHintCount);
+      for (uint32_t i = 0; i < FunctionTypeIndices.size(); ++i) {
+        const auto& Hints = BranchHintsByDefined[i];
+        if (Hints.empty()) {
+          continue;
+        }
+        Sec.EmitULEB128(NumImportedFunctions + i);
         Sec.EmitULEB128(Hints.size());
         for (const auto& Hint : Hints) {
           Sec.EmitULEB128(Hint.Offset);
@@ -1979,27 +2005,19 @@ public:
 
     // Code section (10).
     if (!FunctionTypeIndices.empty()) {
-      CodeBuffer Sec;
-      Sec.EmitULEB128(FunctionTypeIndices.size());
-      for (uint32_t i = 0; i < FunctionTypeIndices.size(); ++i) {
-        uint32_t FuncIndex = NumImportedFunctions + i;
-        auto Iter = CodeByFuncIndex.find(FuncIndex);
-        // Every defined function needs a body; missing bodies are a builder
-        // misuse and must be caught by unit tests, not silently dropped.
-        CodeBuffer Entry;
-        if (Iter != CodeByFuncIndex.end()) {
-          Entry.Append(Iter->second);
-        } else {
-          Entry.Emit8(0x00); // empty locals
-          Entry.Emit8(Wasm::Unreachable);
-          Entry.Emit8(Wasm::End);
-        }
-        Sec.EmitULEB128(Entry.Size());
-        Sec.Append(Entry);
-      }
       Out.Emit8(10);
-      Out.EmitULEB128(Sec.Size());
-      Out.Append(Sec);
+      Out.EmitULEB128(CodeSecSize);
+      Out.EmitULEB128(FunctionTypeIndices.size());
+      static constexpr uint8_t EmptyBody[3] = {0x00, Wasm::Unreachable, Wasm::End};
+      for (uint32_t i = 0; i < FunctionTypeIndices.size(); ++i) {
+        if (HasCodeBody[i]) {
+          Out.EmitULEB128(CodeBodies[i].Size());
+          Out.Append(CodeBodies[i]);
+        } else {
+          Out.EmitULEB128(sizeof(EmptyBody));
+          Out.Append(EmptyBody, sizeof(EmptyBody));
+        }
+      }
     }
 
     return Out.TakeData();
@@ -2047,8 +2065,10 @@ private:
   fextl::vector<uint32_t> FunctionTypeIndices;
   fextl::vector<FunctionImport> FunctionImports;
   fextl::vector<std::pair<WasmName, uint32_t>> Exports;
-  fextl::map<uint32_t, CodeBuffer> CodeByFuncIndex;
-  fextl::map<uint32_t, fextl::vector<BranchHint>> BranchHintsByFuncIndex;
+  fextl::vector<CodeBuffer> CodeBodies;
+  fextl::vector<uint8_t> HasCodeBody;
+  fextl::vector<fextl::vector<BranchHint>> BranchHintsByDefined;
+  uint32_t NonEmptyBranchHintCount = 0;
   ModuleConfig Config;
   uint32_t NumImportedFunctions = 0;
   bool TableDefined = false;
