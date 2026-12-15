@@ -3,6 +3,7 @@
 #include "FEXWasm/GuestAdvice.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/SharedFileCodeInvalidation.h"
 #include "FEXWasm/SharedFileBacking.h"
@@ -17,9 +18,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
 #include <fcntl.h>
 #include <linux/falloc.h>
 #include <limits>
@@ -435,6 +441,127 @@ namespace {
     return 0;
   }
 
+  bool ZeroPageIfNonZero(std::uint8_t* PagePtr) noexcept {
+#if defined(__wasm_simd128__)
+    const auto* VecPtr = reinterpret_cast<const v128_t*>(PagePtr);
+    v128_t Acc = wasm_i64x2_splat(0);
+    for (std::size_t i = 0; i < GuestPageSize / sizeof(v128_t); i += 4) {
+      const v128_t V0 = wasm_v128_load(&VecPtr[i + 0]);
+      const v128_t V1 = wasm_v128_load(&VecPtr[i + 1]);
+      const v128_t V2 = wasm_v128_load(&VecPtr[i + 2]);
+      const v128_t V3 = wasm_v128_load(&VecPtr[i + 3]);
+      Acc = wasm_v128_or(Acc, wasm_v128_or(wasm_v128_or(V0, V1), wasm_v128_or(V2, V3)));
+    }
+    if (!wasm_v128_any_true(Acc)) {
+      return false;
+    }
+#else
+    std::uint64_t Acc = 0;
+    for (std::size_t Off = 0; Off < GuestPageSize; Off += sizeof(std::uint64_t)) {
+      std::uint64_t Word = 0;
+      std::memcpy(&Word, PagePtr + Off, sizeof(Word));
+      Acc |= Word;
+    }
+    if (Acc == 0) {
+      return false;
+    }
+#endif
+    std::memset(PagePtr, 0, GuestPageSize);
+    return true;
+  }
+
+  bool TryResetPrivateAnonymousInPlace(const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& CurrentMappings,
+                                       FEXCore::CPU::WasmGuestAddressSpace& AddressSpace,
+                                       std::uint64_t Begin, std::uint64_t End) noexcept {
+    if (Begin >= End || ((Begin | End) & GuestPageMask) != 0) {
+      return false;
+    }
+
+    std::uint64_t Cursor = Begin;
+    for (const auto& Mapping : CurrentMappings) {
+      if (Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.Base) {
+        return false;
+      }
+      const std::uint64_t MappingEnd = Mapping.Base + Mapping.Length;
+      if (MappingEnd <= Cursor) {
+        continue;
+      }
+      if (Mapping.Base > Cursor) {
+        return false;
+      }
+      if (Mapping.Shared || Mapping.FileSource || Mapping.BusError || Mapping.AuxiliaryReadBacking ||
+          (Mapping.Protection & FEXCore::CPU::WasmGuestAddressSpace::Execute) != 0) {
+        return false;
+      }
+      const std::uint64_t SliceBegin = Cursor;
+      const std::uint64_t SliceEnd = std::min(End, MappingEnd);
+      if (!Mapping.LazyUnbacked) {
+        if (Mapping.Protection == 0 || !Mapping.BackingBase.has_value()) {
+          return false;
+        }
+        const std::uint64_t Offset = SliceBegin - Mapping.Base;
+        const std::uint64_t SliceLen = SliceEnd - SliceBegin;
+        if (*Mapping.BackingBase > std::numeric_limits<std::uint64_t>::max() - Offset ||
+            *Mapping.BackingBase + Offset > std::numeric_limits<std::uint64_t>::max() - SliceLen) {
+          return false;
+        }
+        const std::uint64_t SliceHostBegin = *Mapping.BackingBase + Offset;
+        const std::uint64_t SliceHostEnd = SliceHostBegin + SliceLen;
+        for (const auto& Other : CurrentMappings) {
+          if (Other.Base == Mapping.Base && Other.Length == Mapping.Length) {
+            continue;
+          }
+          if (Other.LazyUnbacked || !Other.BackingBase.has_value() || Other.Length == 0) {
+            continue;
+          }
+          if (*Other.BackingBase > std::numeric_limits<std::uint64_t>::max() - Other.Length) {
+            return false;
+          }
+          const std::uint64_t OtherHostBegin = *Other.BackingBase;
+          const std::uint64_t OtherHostEnd = OtherHostBegin + Other.Length;
+          if (SliceHostBegin < OtherHostEnd && OtherHostBegin < SliceHostEnd) {
+            return false;
+          }
+        }
+      }
+      Cursor = SliceEnd;
+      if (Cursor == End) {
+        break;
+      }
+    }
+    if (Cursor != End) {
+      return false;
+    }
+
+    const std::uint64_t Identity = AddressSpace.GetIdentity();
+    const bool TrackDirty = FEXCore::CPU::ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) != 0;
+
+    Cursor = Begin;
+    for (const auto& Mapping : CurrentMappings) {
+      const std::uint64_t MappingEnd = Mapping.Base + Mapping.Length;
+      if (MappingEnd <= Cursor) {
+        continue;
+      }
+      const std::uint64_t SliceBegin = Cursor;
+      const std::uint64_t SliceEnd = std::min(End, MappingEnd);
+      const std::uint64_t SliceLen = SliceEnd - SliceBegin;
+      if (!Mapping.LazyUnbacked) {
+        const std::uint64_t HostBase = *Mapping.BackingBase + (SliceBegin - Mapping.Base);
+        for (std::uint64_t Off = 0; Off < SliceLen; Off += GuestPageSize) {
+          auto* PagePtr = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(HostBase + Off));
+          if (ZeroPageIfNonZero(PagePtr) && TrackDirty) {
+            FEXCore::CPU::MarkGuestDirtyRange(SliceBegin + Off, GuestPageSize, Identity);
+          }
+        }
+      }
+      Cursor = SliceEnd;
+      if (Cursor == End) {
+        break;
+      }
+    }
+    return true;
+  }
+
   int ValidateSharedDontneedMappings(const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& CurrentMappings,
                                     std::uint64_t Begin, std::uint64_t End, bool FileBackedVMA) noexcept {
     std::uint64_t Cursor = Begin;
@@ -822,6 +949,10 @@ std::uint64_t WasmAdviseGuestMemory(FEXCore::Context::Context* Context, SyscallH
         if (DontneedAdvice && VMA.Flags.Shared) {
           // No overlay: preserve the shared backing and any EOF BusError
           // mappings, as a fault after Linux's PTE zap restores the same data.
+        } else if (!(DontneedAdvice && FileBackedVMA) &&
+                   TryResetPrivateAnonymousInPlace(CurrentMappings, *AddressSpace, RegionBegin, RegionEnd)) {
+          // Non-executable private anonymous range reset in place without
+          // churning host backing or bumping the guest memory epoch.
         } else {
           std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Overlays;
           const int OverlayResult = BuildResetOverlays(CurrentMappings, RegionBegin, RegionEnd,

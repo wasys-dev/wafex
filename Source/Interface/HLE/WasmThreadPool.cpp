@@ -183,9 +183,6 @@ void* WasmThreadPoolCore::WorkerMain(void* Opaque) {
     if (Task->HasThreadName) {
       ::pthread_setname_np(::pthread_self(), Task->ThreadName);
     }
-    if (Pool->Cfg.ResetTls != nullptr) {
-      Pool->Cfg.ResetTls();
-    }
     errno = 0;
     SetCurrentHostSignalMask(Task->InitialSignalMask);
     if (Pool->Cfg.NoteSigMask != nullptr) {
@@ -428,6 +425,7 @@ extern "C" void FEXWasmResetSUDThreadState() noexcept;
 extern "C" void FEXWasmResetSignalDeliveryThreadState() noexcept;
 extern "C" void FEXWasmResetDispatcherThreadState() noexcept;
 extern "C" void FEXWasmDestroyWorkerCodeCache() noexcept;
+extern "C" void FEXWasmReleasePooledAltStack() noexcept;
 
 namespace FEX::HLE {
 void FEXWasmFlushDeferredHostSignalMask();
@@ -448,6 +446,7 @@ void WasmResetAllTls() {
 }
 
 void WasmFinalizeWorker() {
+  FEXWasmReleasePooledAltStack();
   FEXWasmDestroyWorkerCodeCache();
   FEXCore::Allocator::FinalizeThread();
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/ThreadManager.h"
+#include "FEXWasm/WasmThreadPool.h"
 
 #include <FEXCore/Utils/Allocator.h>
 #include <FEXCore/Utils/AllocatorHooks.h>
@@ -78,6 +79,14 @@ namespace {
     return CachedAltStackSize;
   }
 
+  thread_local void* PooledWorkerAltStack {nullptr};
+
+  void* AllocateFreshAltStack(size_t AltStackSize) {
+  errno = 0;
+  void* Mapping = FEXCore::Allocator::mmap(nullptr, AltStackSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  return Mapping;
+  }
+
   int UnmapAndUninstallTLS(FEX::HLE::ThreadStateObject* Thread, void* Mapping, size_t Size) {
     int UnmapError = 0;
     if (Mapping != nullptr && Mapping != MAP_FAILED) {
@@ -112,8 +121,15 @@ void SignalDelegator::RegisterTLSState(FEX::HLE::ThreadStateObject* Thread) {
     throw;
   }
 
-  errno = 0;
-  void* Mapping = FEXCore::Allocator::mmap(nullptr, AltStackSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void* Mapping = nullptr;
+  bool ReusedPooledAltStack = false;
+  if (FEXWasmIsCurrentThreadPooledWorker() && PooledWorkerAltStack != nullptr) {
+    Mapping = PooledWorkerAltStack;
+    PooledWorkerAltStack = nullptr;
+    ReusedPooledAltStack = true;
+  } else {
+    Mapping = AllocateFreshAltStack(AltStackSize);
+  }
   if (Mapping == MAP_FAILED || Mapping == nullptr) {
     const int Error = errno;
     FEXCore::Allocator::UninstallTLSData(Thread->Thread);
@@ -130,7 +146,9 @@ void SignalDelegator::RegisterTLSState(FEX::HLE::ThreadStateObject* Thread) {
     ERROR_AND_DIE_FMT("Wasm host signal altstack address range overflows uintptr_t");
   }
 
-  FEXCore::Allocator::VirtualName("FEXMem_Misc", Mapping, AltStackSize);
+  if (!ReusedPooledAltStack) {
+    FEXCore::Allocator::VirtualName("FEXMem_Misc", Mapping, AltStackSize);
+  }
   // Wasm is NOMMU: keep the allocation genuinely writable instead of
   // claiming a mprotect guard page that the runtime cannot provide.
   std::memcpy(Mapping, &Thread, sizeof(Thread));
@@ -175,10 +193,16 @@ void SignalDelegator::UninstallTLSState(FEX::HLE::ThreadStateObject* Thread) {
   }
 
   void* Mapping = Thread->SignalInfo.AltStackPtr;
-  errno = 0;
-  if (FEXCore::Allocator::munmap(Mapping, GetAltStackSize()) != 0) {
-    const int Error = errno;
-    ERROR_AND_DIE_FMT("Failed to unmap disabled Wasm host signal altstack: errno={} ({})", Error, std::strerror(Error));
+  ThreadStateObject* NullThread = nullptr;
+  std::memcpy(Mapping, &NullThread, sizeof(NullThread));
+  if (FEXWasmIsCurrentThreadPooledWorker() && PooledWorkerAltStack == nullptr) {
+    PooledWorkerAltStack = Mapping;
+  } else {
+    errno = 0;
+    if (FEXCore::Allocator::munmap(Mapping, GetAltStackSize()) != 0) {
+      const int Error = errno;
+      ERROR_AND_DIE_FMT("Failed to unmap disabled Wasm host signal altstack: errno={} ({})", Error, std::strerror(Error));
+    }
   }
 
   Thread->SignalInfo.AltStackPtr = nullptr;
@@ -186,3 +210,11 @@ void SignalDelegator::UninstallTLSState(FEX::HLE::ThreadStateObject* Thread) {
   FEXCore::Allocator::UninstallTLSData(Thread->Thread);
 }
 } // namespace FEX::HLE
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmReleasePooledAltStack() noexcept {
+  void* Mapping = FEX::HLE::PooledWorkerAltStack;
+  if (Mapping != nullptr) {
+    FEX::HLE::PooledWorkerAltStack = nullptr;
+    (void)FEXCore::Allocator::munmap(Mapping, FEX::HLE::GetAltStackSize());
+  }
+}
