@@ -44,6 +44,45 @@ namespace {
     EmitSSEArithmeticExceptionIf(Context, WasmArithmeticResultLocal);
   }
 
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(FloatRoundOps::MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar float round fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
+
+  void EmitNativeScalarRound(CodeEmitter::FunctionEmitter& Function, IR::OpSize ElementSize, IR::RoundMode Round) {
+    const bool IsF32 = ElementSize == IR::OpSize::i32Bit;
+    switch (Round) {
+    case IR::RoundMode::Host:
+    case IR::RoundMode::Nearest:
+      if (IsF32) Function.F32Nearest();
+      else Function.F64Nearest();
+      return;
+    case IR::RoundMode::NegInfinity:
+      if (IsF32) Function.F32Floor();
+      else Function.F64Floor();
+      return;
+    case IR::RoundMode::PosInfinity:
+      if (IsF32) Function.F32Ceil();
+      else Function.F64Ceil();
+      return;
+    case IR::RoundMode::TowardsZero:
+      if (IsF32) Function.F32Trunc();
+      else Function.F64Trunc();
+      return;
+    }
+    Require(false, "Wasm64 scalar float round received unsupported mode");
+  }
+
   void EmitVFToIScalarInsert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     const auto* Op = Context.IR.GetOp<IR::IROp_VFToIScalarInsert>(CodeNode);
     Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VFToIScalarInsert supports only 128-bit vectors");
@@ -84,6 +123,25 @@ namespace {
       Function.LocalSet(WasmSystemVectorLocal);
     }
 
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmScratchLocal0);
+      if (IROp->ElementSize == IR::OpSize::i32Bit) {
+        Function.I32WrapI64();
+        Function.F32ReinterpretI32();
+        EmitNativeScalarRound(Function, IROp->ElementSize, Op->Round);
+        Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert fast rounded f32 scalar");
+      } else {
+        Function.F64ReinterpretI64();
+        EmitNativeScalarRound(Function, IROp->ElementSize, Op->Round);
+        Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert fast rounded f64 scalar");
+      }
+      Function.LocalSet(DestinationLocal);
+    }
+    Function.Else();
+
     EmitRoundScalar(Context, IROp->ElementSize, Op->Round, Op->SuppressPrecision);
 
     if (!DeadResult) {
@@ -97,6 +155,7 @@ namespace {
       }
       Function.LocalSet(DestinationLocal);
     }
+    Function.End();
 
     // ZeroUpperBits concerns the non-returned upper half of a 256-bit AVX value.
     // This lowering accepts only the 128-bit SSE/AVX form, whose remaining lanes
