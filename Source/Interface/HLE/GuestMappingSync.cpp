@@ -38,9 +38,9 @@
 
 #if defined(__wasm__) && __SIZEOF_POINTER__ == 8
 extern "C" std::int64_t WafexKernelVfsWriteSeq()
-  __attribute__((import_module("linux_vfs_seq_v1"), import_name("read")));
+  __attribute__((import_module("linux_vfs_seq"), import_name("read")));
 extern "C" std::int64_t WafexKernelVfsInoDirty(std::int64_t Ino, std::int64_t SinceSeq)
-  __attribute__((import_module("linux_vfs_seq_v1"), import_name("ino_dirty")));
+  __attribute__((import_module("linux_vfs_seq"), import_name("ino_dirty")));
 #endif
 
 namespace {

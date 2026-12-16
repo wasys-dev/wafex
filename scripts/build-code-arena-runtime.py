@@ -693,8 +693,7 @@ def ensure_dylink_extra_host_functions(source):
   if (!userPoll && (!extraHostFunctions || extraHostFunctions.size === 0)) return undefined;
   const merged = new Map<string, ReadonlyMap<string, CallableFunction>>();
   if (userPoll) {
-    merged.set("linux_user_poll_v1", new Map([["checkpoint", userPoll.checkpoint]]));
-    merged.set("linux_user_poll_v2", new Map([["checkpoint", userPoll.checkpoint]]));
+    merged.set("linux_user_poll", new Map([["checkpoint", userPoll.checkpoint]]));
   }
   if (extraHostFunctions) {
     for (const [mod, fns] of extraHostFunctions) {
@@ -715,8 +714,7 @@ type Options = {""",
     updated_dylink, count = re.subn(
         r"const hostFunctions = this\.#options\.userPoll\s*\?\s*"
         r"new Map<string,\s*ReadonlyMap<string,\s*CallableFunction>>\(\[\s*"
-        r'\["linux_user_poll_v1",\s*new Map\(\[\["checkpoint",\s*this\.#options\.userPoll\.checkpoint\]\]\)\],\s*'
-        r'\["linux_user_poll_v2",\s*new Map\(\[\["checkpoint",\s*this\.#options\.userPoll\.checkpoint\]\]\)\],\s*'
+        r'\["linux_user_poll",\s*new Map\(\[\["checkpoint",\s*this\.#options\.userPoll\.checkpoint\]\]\)\],\s*'
         r"\]\)\s*:\s*undefined;",
         "const hostFunctions = mergeHostFunctions(this.#options.userPoll, this.#options.extraHostFunctions);",
         dylink.read_text(encoding="utf-8"),

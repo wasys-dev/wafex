@@ -14,11 +14,11 @@ static_assert(sizeof(SignalSyscallState) == 2 * sizeof(long));
 static_assert(sizeof(long) == sizeof(void*));
 
 #if defined(__wasm__)
-extern "C" __attribute__((import_module("linux_signal_syscall_v1"), import_name("abi")))
+extern "C" __attribute__((import_module("linux_signal_syscall"), import_name("abi")))
 int WafexSignalSyscallABI();
-extern "C" __attribute__((import_module("linux_signal_syscall_v1"), import_name("frame")))
+extern "C" __attribute__((import_module("linux_signal_syscall"), import_name("frame")))
 int WafexSignalSyscallFrame(SignalSyscallState* State);
-extern "C" __attribute__((import_module("linux_signal_syscall_v1"), import_name("finish")))
+extern "C" __attribute__((import_module("linux_signal_syscall"), import_name("finish")))
 int WafexSignalSyscallFinish(const SignalSyscallState* State);
 #else
 extern "C" int WafexSignalSyscallABI();
