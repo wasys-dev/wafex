@@ -2803,8 +2803,8 @@ def build_static_assets(
     disk_img_path: Path | None,
 ) -> dict[str, tuple[Path, str]]:
     env_check_candidates = [
-        runtime_dir / "private-display/BrowserEnvCheck.js",
-        kernel_dir / "dist/private-display/BrowserEnvCheck.js",
+        runtime_dir / "display/BrowserEnvCheck.js",
+        kernel_dir / "dist/display/BrowserEnvCheck.js",
         jit_root / "node_modules/@wasys-dev/web-devices/src/display/BrowserEnvCheck.js",
     ]
     if os.environ.get("WAFEX_DISTRO_DIR"):
@@ -2822,9 +2822,7 @@ def build_static_assets(
         "/naga_spv_wgsl.wasm": (swarm_root / "naga_spv_wgsl.wasm", "application/wasm"),
         "/kernel/vmlinux.wasm": (kernel_dir / "vmlinux.wasm", "application/wasm"),
         "/bytes.js": (
-            (kernel_dir / "node_modules/@wasys-dev/bytes/dist/index.js")
-            if (kernel_dir / "node_modules/@wasys-dev/bytes/dist/index.js").exists()
-            else (kernel_dir / "node_modules/@lowland/bytes/dist/index.js"),
+            kernel_dir / "node_modules/@wasys-dev/bytes/dist/index.js",
             "application/javascript; charset=utf-8",
         ),
         "/initramfs.cpio": (initramfs_path, "application/octet-stream"),
@@ -4511,7 +4509,7 @@ def create_acceptance_http_server(
     static_assets: dict[str, tuple[Path, str]],
     kernel_dist: Path,
 ) -> socketserver.ThreadingMixIn:
-    bytes_re = re.compile(rb'(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["\'])(?:@wasys-dev|@lowland)/bytes\2')
+    bytes_re = re.compile(rb'(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["\'])@wasys-dev/bytes\2')
     # Each server serves one staged build. Keep relative Worker imports at
     # the original URL depth so ../vmlinux.wasm still resolves correctly.
     build_id = secrets.token_hex(16)

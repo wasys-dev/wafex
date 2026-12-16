@@ -11,9 +11,9 @@ build_dir="${WAFEX64_BUILD_DIR:-/tmp/wafex64-sdk-build}"
 install_prefix="${WAFEX64_INSTALL_PREFIX:-/usr/local}"
 build_thunks=ON
 software_mappings="${WAFEX_SOFTWARE_MAPPINGS:-OFF}"
-private_code_arena="${WAFEX_CODE_ARENA:-${WAFEX_PRIVATE_CODE_ARENA:-OFF}}"
+code_arena="${WAFEX_CODE_ARENA:-OFF}"
 code_arena_import_module="${WAFEX_CODE_ARENA_IMPORT_MODULE:-wasm_code_arena}"
-private_gui_bridge="${WAFEX_GUI_BRIDGE:-${WAFEX_PRIVATE_GUI_BRIDGE:-OFF}}"
+gui_bridge="${WAFEX_GUI_BRIDGE:-OFF}"
 shared_guest_vfork="${WAFEX_SHARED_GUEST_VFORK:-OFF}"
 borrowed_fork_musl_source="${WAFEX_BORROWED_FORK_MUSL_SOURCE:-}"
 
@@ -22,9 +22,9 @@ usage() {
 Usage: build-fex-sdk-wasm64.sh --sdk-root PATH [--host-thunkgen PATH] \
                                [--max-memory-pages COUNT] [--build-thunks ON|OFF] \
                                [--software-mappings ON|OFF] \
-                               [--code-arena ON|OFF] [--private-code-arena ON|OFF] \
+                               [--code-arena ON|OFF] \
                                [--code-arena-import-module NAME] \
-                               [--gui-bridge ON|OFF] [--private-gui-bridge ON|OFF] \
+                               [--gui-bridge ON|OFF] \
                                [--shared-guest-vfork ON|OFF] \
                                [--borrowed-fork-musl-source PATH] \
                                [--source-dir PATH] [--build-dir PATH] \
@@ -44,9 +44,9 @@ Use --software-mappings ON to enable the private JIT's software address space.
 The option overrides WAFEX_SOFTWARE_MAPPINGS and defaults to OFF. Each run
 applies the selected value even when reusing a build directory.
 
-Use --private-code-arena ON only with a separately staged private runtime.
+Use --code-arena ON with a staged code-arena runtime.
 This optional transport is currently validated for a single process and one
-Worker only. It overrides WAFEX_PRIVATE_CODE_ARENA and defaults to OFF;
+Worker only. It overrides WAFEX_CODE_ARENA and defaults to OFF;
 each invocation explicitly applies its value to reused build directories.
 EOF
 }
@@ -98,12 +98,12 @@ while (($#)); do
     software_mappings="$2"
     shift 2
     ;;
-  --code-arena|--private-code-arena)
+  --code-arena)
     (($# >= 2)) || {
       usage >&2
       exit 2
     }
-    private_code_arena="$2"
+    code_arena="$2"
     shift 2
     ;;
   --code-arena-import-module)
@@ -114,12 +114,12 @@ while (($#)); do
     code_arena_import_module="$2"
     shift 2
     ;;
-  --gui-bridge|--private-gui-bridge)
+  --gui-bridge)
     (($# >= 2)) || {
       usage >&2
       exit 2
     }
-    private_gui_bridge="$2"
+    gui_bridge="$2"
     shift 2
     ;;
   --shared-guest-vfork)
@@ -189,9 +189,9 @@ if [[ $software_mappings != ON && $software_mappings != OFF ]]; then
     "$software_mappings" >&2
   exit 2
 fi
-if [[ $private_code_arena != ON && $private_code_arena != OFF ]]; then
-  printf 'invalid code arena value: %s (expected ON or OFF for --code-arena / --private-code-arena or WAFEX_CODE_ARENA / WAFEX_PRIVATE_CODE_ARENA)\n' \
-    "$private_code_arena" >&2
+if [[ $code_arena != ON && $code_arena != OFF ]]; then
+  printf 'invalid code arena value: %s (expected ON or OFF for --code-arena or WAFEX_CODE_ARENA)\n' \
+    "$code_arena" >&2
   exit 2
 fi
 if [[ $code_arena_import_module != wasm_code_arena ]]; then
@@ -199,9 +199,9 @@ if [[ $code_arena_import_module != wasm_code_arena ]]; then
     "$code_arena_import_module" >&2
   exit 2
 fi
-if [[ $private_gui_bridge != ON && $private_gui_bridge != OFF ]]; then
-  printf 'invalid GUI bridge value: %s (expected ON or OFF for --gui-bridge / --private-gui-bridge or WAFEX_GUI_BRIDGE / WAFEX_PRIVATE_GUI_BRIDGE)\n' \
-    "$private_gui_bridge" >&2
+if [[ $gui_bridge != ON && $gui_bridge != OFF ]]; then
+  printf 'invalid GUI bridge value: %s (expected ON or OFF for --gui-bridge or WAFEX_GUI_BRIDGE)\n' \
+    "$gui_bridge" >&2
   exit 2
 fi
 if [[ $shared_guest_vfork != ON && $shared_guest_vfork != OFF ]]; then
@@ -210,8 +210,8 @@ if [[ $shared_guest_vfork != ON && $shared_guest_vfork != OFF ]]; then
   exit 2
 fi
 if [[ $shared_guest_vfork == ON ]]; then
-  if [[ $software_mappings != ON || $private_code_arena != ON ]]; then
-    printf '%s\n' '--shared-guest-vfork ON requires --software-mappings ON and --private-code-arena ON' >&2
+  if [[ $software_mappings != ON || $code_arena != ON ]]; then
+    printf '%s\n' '--shared-guest-vfork ON requires --software-mappings ON and --code-arena ON' >&2
     exit 2
   fi
   if [[ -z $borrowed_fork_musl_source ]]; then
@@ -397,8 +397,8 @@ if [[ $build_thunks == ON ]]; then
 fi
 printf 'Build FEX thunks: %s\n' "$build_thunks"
 printf 'Software mappings profile: %s\n' "$software_mappings"
-printf 'Private code arena profile: %s\n' "$private_code_arena"
-printf 'Private GUI bridge profile: %s\n' "$private_gui_bridge"
+printf 'Code arena profile: %s\n' "$code_arena"
+printf 'GUI bridge profile: %s\n' "$gui_bridge"
 printf 'Shared guest vfork profile: %s\n' "$shared_guest_vfork"
 if [[ -n $borrowed_fork_musl_source ]]; then
   printf 'Borrowed fork musl source: %s\n' "$borrowed_fork_musl_source"
@@ -422,11 +422,9 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DWASM64_SOFTWARE_MAPPINGS:BOOL="$software_mappings" \
   -DWAFEX_JIT_SOURCE_DIR:PATH="$script_dir/.." \
   -DWAFEX_SOFTWARE_MAPPINGS:BOOL="$software_mappings" \
-  -DWAFEX_CODE_ARENA:BOOL="$private_code_arena" \
+  -DWAFEX_CODE_ARENA:BOOL="$code_arena" \
   -DWAFEX_CODE_ARENA_IMPORT_MODULE:STRING="$code_arena_import_module" \
-  -DWAFEX_PRIVATE_CODE_ARENA:BOOL="$private_code_arena" \
-  -DWAFEX_GUI_BRIDGE:BOOL="$private_gui_bridge" \
-  -DWAFEX_PRIVATE_GUI_BRIDGE:BOOL="$private_gui_bridge" \
+  -DWAFEX_GUI_BRIDGE:BOOL="$gui_bridge" \
   -DWAFEX_SHARED_GUEST_VFORK:BOOL="$shared_guest_vfork" \
   "${borrowed_fork_option[@]}" \
   -DCMAKE_BUILD_TYPE:STRING=Release \

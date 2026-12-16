@@ -795,24 +795,24 @@ test("worker.js onPcmChunk slices exact chunk bytes without detaching pcmScratch
 
   // 2. Verify patch_compiled_worker_js upgrades legacy onPcmChunk(chunk) { const buf = chunk.samples.buffer; }
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w178-audio-patch-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
     fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
     const legacyWorker = [
-      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
-      'import { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";',
+      'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
+      'import { createPersistentCodeCache } from "./code-arena/PersistentCodeCache.js";',
       "const active_generated_code_retires = new Set();",
       "let shared_code_cache;",
       "const get_shared_code_cache = () => {",

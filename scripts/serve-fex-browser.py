@@ -39,7 +39,7 @@ DISK_ROUTE = "/disk.img"
 MAX_CPUS = 0xFFFF_FFFF
 KERNEL_PREFIX = "/kernel/dist/"
 KERNEL_MODULE = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:js|mjs)")
-BYTES_IMPORT = re.compile(rb"""(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["'])(?:@wasys-dev|@lowland)/bytes\2""")
+BYTES_IMPORT = re.compile(rb"""(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["'])@wasys-dev/bytes\2""")
 RANGE_RE = re.compile(r"bytes=([0-9]*)-([0-9]*)")
 
 
@@ -104,7 +104,7 @@ def handler_for(assets, kernel_dist):
         # Rewrite the package specifier throughout the served JS graph.
         body = (
             BYTES_IMPORT.sub(rb"\1\2/bytes.js\2", raw)
-            if (b"@wasys-dev/bytes" in raw or b"@lowland/bytes" in raw)
+            if b"@wasys-dev/bytes" in raw
             else raw
         )
         entry = (candidate, mime_type_for_path(candidate), body)
@@ -336,7 +336,7 @@ def main():
         repo_root = Path(__file__).resolve().parent.parent
         page = (repo_root / "test/fex-browser-runner.html").resolve(strict=True)
         env_check_candidates = [
-            kernel_dist / "private-display/BrowserEnvCheck.js",
+            kernel_dist / "display/BrowserEnvCheck.js",
             repo_root / "node_modules/@wasys-dev/web-devices/src/display/BrowserEnvCheck.js",
         ]
         if os.environ.get("WAFEX_DISTRO_DIR"):

@@ -364,12 +364,12 @@ test("createPersistentCodeCache hydrateIncremental absorbs mid-round deltaRows a
   await cache.close();
 });
 
-test("build-private-code-arena-runtime triggers early-bootstrap packed rebuild and preserves MRU mirror blocks", async () => {
+test("build-code-arena-runtime triggers early-bootstrap packed rebuild and preserves MRU mirror blocks", async () => {
   const { execFileSync } = await import("node:child_process");
   const path = await import("node:path");
   const { fileURLToPath } = await import("node:url");
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const script = path.join(root, "scripts", "build-private-code-arena-runtime.py");
+  const script = path.join(root, "scripts", "build-code-arena-runtime.py");
   const pyOut = execFileSync(
     "python3",
     [
@@ -487,17 +487,17 @@ test("createPersistentCodeCache applies deltaRows on all_early_keys packed hydra
   await cacheCold.close();
 });
 
-test("build-private-code-arena-runtime wires one-shot maybe_rehydrate_shared_code_cache in worker.js idempotently", async () => {
+test("build-code-arena-runtime wires one-shot maybe_rehydrate_shared_code_cache in worker.js idempotently", async () => {
   const { execFileSync } = await import("node:child_process");
   const pyOut = execFileSync(
     "python3",
     [
       "-c",
       `import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", "scripts/build-private-code-arena-runtime.py")
+spec = importlib.util.spec_from_file_location("b", "scripts/build-code-arena-runtime.py")
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
 const retire_active_generated_code = () => {
     active_generated_code_retires.clear();
@@ -572,7 +572,7 @@ test("PersistentCodeCache hydrateIncremental shares compiledModules without dupl
     [
       "-c",
       `import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", "scripts/build-private-code-arena-runtime.py")
+spec = importlib.util.spec_from_file_location("b", "scripts/build-code-arena-runtime.py")
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 stub = '''switch (message.type) {
@@ -657,14 +657,14 @@ test("PersistentCodeCache materializes SharedArrayBuffer-backed packed entries a
   await cache.close();
 });
 
-test("build-private-code-arena-runtime triggers cross-worker rebuild when mirrorEntry.rows.size >= 1024 and packed.count < 1024", async () => {
+test("build-code-arena-runtime triggers cross-worker rebuild when mirrorEntry.rows.size >= 1024 and packed.count < 1024", async () => {
   const { execFileSync } = await import("node:child_process");
   const pyOut = execFileSync(
     "python3",
     [
       "-c",
       `import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", "scripts/build-private-code-arena-runtime.py")
+spec = importlib.util.spec_from_file_location("b", "scripts/build-code-arena-runtime.py")
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 stub = '''switch (message.type) {
@@ -782,17 +782,17 @@ test("PersistentCodeCache maybeCheckIdleModules protects hot reused modules duri
   await cache.close();
 });
 
-test("build-private-code-arena-runtime triggers modCount < 1024 one-shot rehydrate and weights precompiled modules >= 2", async () => {
+test("build-code-arena-runtime triggers modCount < 1024 one-shot rehydrate and weights precompiled modules >= 2", async () => {
   const { execFileSync } = await import("node:child_process");
   const pyOut = execFileSync(
     "python3",
     [
       "-c",
       `import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", "scripts/build-private-code-arena-runtime.py")
+spec = importlib.util.spec_from_file_location("b", "scripts/build-code-arena-runtime.py")
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
 const retire_active_generated_code = () => {
     active_generated_code_retires.clear();
@@ -1280,7 +1280,7 @@ test("PersistentCodeCache passes rehydrate metadata to hydrateFromHost and low-h
   await cache.close();
 
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const script = path.join(root, "scripts", "build-private-code-arena-runtime.py");
+  const script = path.join(root, "scripts", "build-code-arena-runtime.py");
   const pyOut = execFileSync(
     "python3",
     [

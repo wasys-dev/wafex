@@ -38,11 +38,7 @@ option(WAFEX_EXPERIMENTAL_AVX "Expose the private split-AVX experiment to guest 
 option(WAFEX_CODE_ARENA "Use the per-Worker generated code arena" OFF)
 set(WAFEX_CODE_ARENA_IMPORT_MODULE "wasm_code_arena" CACHE STRING
   "Host Wasm import module name used by GeneratedCodeTransport")
-option(WAFEX_PRIVATE_CODE_ARENA "Legacy alias for WAFEX_CODE_ARENA" OFF)
-set(_wafex_code_arena OFF)
-if(WAFEX_CODE_ARENA OR WAFEX_PRIVATE_CODE_ARENA)
-  set(_wafex_code_arena ON)
-endif()
+set(_wafex_code_arena "${WAFEX_CODE_ARENA}")
 option(WAFEX_SHARED_GUEST_VFORK "Enable the private shared guest vfork execution path" OFF)
 
 if(DEFINED FEX_BINARY_DIR AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
@@ -253,7 +249,7 @@ endif()
 
 if(_wafex_code_arena)
   if(NOT ARCHITECTURE_wasm64)
-    message(FATAL_ERROR "WAFEX_CODE_ARENA / WAFEX_PRIVATE_CODE_ARENA requires the wasm64 FEX target")
+    message(FATAL_ERROR "WAFEX_CODE_ARENA requires the wasm64 FEX target")
   endif()
   target_sources(WafexCodeRuntime PRIVATE Source/Interface/Utils/GeneratedCodeTransport.cpp)
   set_source_files_properties(Source/Interface/Utils/GeneratedCodeTransport.cpp
@@ -425,7 +421,7 @@ endif()
 
 add_library(WafexBackendSources INTERFACE)
 function(wafex_configure_runtime_sources Target)
-  if(WAFEX_CODE_ARENA OR WAFEX_PRIVATE_CODE_ARENA)
+  if(WAFEX_CODE_ARENA)
     # These three translation units share the WasmThreadRuntime layout.
     set_property(SOURCE
       "${CMAKE_CURRENT_SOURCE_DIR}/Interface/Core/Core.cpp"
@@ -433,7 +429,7 @@ function(wafex_configure_runtime_sources Target)
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Core/Dispatcher/Dispatcher.cpp"
       TARGET_DIRECTORY ${Target}
       APPEND PROPERTY COMPILE_DEFINITIONS
-        WAFEX_PRIVATE_CODE_ARENA=1 WAFEX_PRIVATE_CODE_ARENA_SLOTS=32768)
+        WAFEX_CODE_ARENA=1 WAFEX_CODE_ARENA_SLOTS=32768)
   endif()
   set_source_files_properties(
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAddressSpace.cpp"
@@ -611,7 +607,7 @@ if(WAFEX_SHARED_GUEST_VFORK)
     message(FATAL_ERROR "WAFEX_SHARED_GUEST_VFORK requires WAFEX_SOFTWARE_MAPPINGS")
   endif()
   if(NOT _wafex_code_arena)
-    message(FATAL_ERROR "WAFEX_SHARED_GUEST_VFORK requires WAFEX_CODE_ARENA / WAFEX_PRIVATE_CODE_ARENA")
+    message(FATAL_ERROR "WAFEX_SHARED_GUEST_VFORK requires WAFEX_CODE_ARENA")
   endif()
   if(NOT WAFEX_BORROWED_FORK_MUSL_SOURCE)
     message(FATAL_ERROR "WAFEX_SHARED_GUEST_VFORK requires WAFEX_BORROWED_FORK_MUSL_SOURCE")
@@ -885,15 +881,14 @@ if(WAFEX_BUILD_LINUX_RUNTIME)
 endif()
 
 option(WAFEX_GUI_BRIDGE "Enable the display / GPU / audio / Wayland syscall bridge" OFF)
-option(WAFEX_PRIVATE_GUI_BRIDGE "Legacy alias for WAFEX_GUI_BRIDGE" OFF)
-if(WAFEX_GUI_BRIDGE OR WAFEX_PRIVATE_GUI_BRIDGE)
+if(WAFEX_GUI_BRIDGE)
   target_sources(WafexCodeRuntime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestDisplayGpuBridge.cpp"
   )
   target_include_directories(WafexCodeRuntime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
   )
-  target_compile_definitions(WafexCodeRuntime PUBLIC WAFEX_PRIVATE_GUI_BRIDGE=1)
+  target_compile_definitions(WafexCodeRuntime PUBLIC WAFEX_GUI_BRIDGE=1)
 endif()
 
 if(BUILD_TESTS AND WAFEX_STANDALONE)

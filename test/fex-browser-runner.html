@@ -342,7 +342,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
       plugins: devices,
       workerImportProviders: [{
         id: "code-arena",
-        module: new URL("/kernel/dist/private-code-arena/WorkerImportProvider.js", location.href).href,
+        module: new URL("/kernel/dist/code-arena/WorkerImportProvider.js", location.href).href,
       }],
       onWorkerMessage(provider, message) {
         if (provider === "code-arena") {
@@ -1114,7 +1114,7 @@ if (displayEnabled || params.get("gpu") === "1" || params.get("audio") === "1") 
     ({
       registerSharedInputRing: registerSharedInputRingFn,
       pushEventToSharedRing: pushEventToSharedRingFn,
-    } = await import("/kernel/dist/private-display/DisplayImports.js"));
+    } = await import("/kernel/dist/display/DisplayImports.js"));
   } catch (err) {
     console.warn("[fex-input] shared input helpers unavailable", err);
   }
@@ -1122,19 +1122,19 @@ if (displayEnabled || params.get("gpu") === "1" || params.get("audio") === "1") 
 if (displayEnabled && params.get("gpu") !== "1") {
   try {
     ({ createGpuDisplayPresenter: createGpuDisplayPresenterFn } = await import(
-      "/kernel/dist/private-display/GpuDisplayPresenter.js"
+      "/kernel/dist/display/GpuDisplayPresenter.js"
     ));
   } catch {}
   try {
     ({ createMultiWindowCompositor: createMultiWindowCompositorFn } = await import(
-      "/kernel/dist/private-display/MultiWindowCompositor.js"
+      "/kernel/dist/display/MultiWindowCompositor.js"
     ));
   } catch {}
 }
 if (displayEnabled || params.get("audio") === "1") {
   try {
     ({ createWebAudioPlayer: createWebAudioPlayerFn } = await import(
-      "/kernel/dist/private-audio/WebAudioPlayer.js"
+      "/kernel/dist/audio/WebAudioPlayer.js"
     ));
   } catch {}
 }
@@ -1153,7 +1153,7 @@ try {
   envCheckModule = await import("/env-check.js");
 } catch {
   try {
-    envCheckModule = await import("/kernel/dist/private-display/BrowserEnvCheck.js");
+    envCheckModule = await import("/kernel/dist/display/BrowserEnvCheck.js");
   } catch {}
 }
 
@@ -1305,7 +1305,7 @@ try {
   const kernel = await bounded(import("/kernel/dist/index.js"), bootTimeout, "kernel module import");
   try {
     privateCodeCacheHost = await bounded(
-      import("/kernel/dist/private-code-arena/CodeCacheHost.js"),
+      import("/kernel/dist/code-arena/CodeCacheHost.js"),
       bootTimeout,
       "private code-cache host module import",
     );
@@ -1332,7 +1332,7 @@ try {
       throw new Error("opfsName must be a safe filename");
     }
     const { createOpfsBlockDevice } = await bounded(
-      import("/kernel/dist/private-display/OpfsBlockDevice.js"), bootTimeout, "OPFS block device module import",
+      import("/kernel/dist/display/OpfsBlockDevice.js"), bootTimeout, "OPFS block device module import",
     );
     const headResponse = await fetch("/disk.img", { method: "HEAD", signal: AbortSignal.timeout(bootTimeout) });
     if (!headResponse.ok) throw new Error(`disk HEAD failed: HTTP ${headResponse.status}`);
@@ -1382,7 +1382,7 @@ try {
     };
   } else if (diskMode === "http-cow") {
     const { createHttpCowBlockDevice, MAX_HTTP_COW_DISK_BYTES } = await bounded(
-      import("/kernel/dist/private-display/HttpCowBlockDevice.js"), bootTimeout, "HTTP-CoW block device module import",
+      import("/kernel/dist/display/HttpCowBlockDevice.js"), bootTimeout, "HTTP-CoW block device module import",
     );
     const headResponse = await fetch("/disk.img", { method: "HEAD", signal: AbortSignal.timeout(bootTimeout) });
     if (!headResponse.ok) throw new Error(`disk HEAD failed: HTTP ${headResponse.status}`);
@@ -1450,7 +1450,7 @@ try {
         // Release host-side packed SAB, mirror, and hydrate promise caches before reading IDB.
         globalThis.__fexCloseHostCodeCache?.();
       }
-      const mod = await import("/kernel/dist/private-code-arena/PersistentCodeCache.js");
+      const mod = await import("/kernel/dist/code-arena/PersistentCodeCache.js");
       if (typeof mod?.createPersistentCodeCache !== "function") return;
       const cache = mod.createPersistentCodeCache({
         dbName: "wafex-code-cache",

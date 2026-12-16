@@ -63,7 +63,7 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
     const { sdkRoot, fexSrc, muslSrc, mockBin, cmakeLog } = setupFixtures(tmpDir);
     const helpOut = execFileSync("bash", [SCRIPT_PATH, "--help"], { encoding: "utf8" });
     assert.match(helpOut, /--install-prefix PATH/);
-    assert.match(helpOut, /--private-gui-bridge ON\|OFF/);
+    assert.match(helpOut, /--gui-bridge ON\|OFF/);
     assert.match(helpOut, /--shared-guest-vfork ON\|OFF/);
     assert.match(helpOut, /--borrowed-fork-musl-source PATH/);
 
@@ -79,9 +79,9 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
         buildDir,
         "--software-mappings",
         "ON",
-        "--private-code-arena",
+        "--code-arena",
         "ON",
-        "--private-gui-bridge",
+        "--gui-bridge",
         "ON",
         "--shared-guest-vfork",
         "ON",
@@ -99,8 +99,8 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
     const logText = fs.readFileSync(cmakeLog, "utf8");
     assert.match(logText, /-DCMAKE_INSTALL_PREFIX:PATH=\/usr\/local\b/);
     assert.match(logText, /-DWAFEX_SOFTWARE_MAPPINGS:BOOL=ON\b/);
-    assert.match(logText, /-DWAFEX_PRIVATE_CODE_ARENA:BOOL=ON\b/);
-    assert.match(logText, /-DWAFEX_PRIVATE_GUI_BRIDGE:BOOL=ON\b/);
+    assert.match(logText, /-DWAFEX_CODE_ARENA:BOOL=ON\b/);
+    assert.match(logText, /-DWAFEX_GUI_BRIDGE:BOOL=ON\b/);
     assert.match(logText, /-DWAFEX_SHARED_GUEST_VFORK:BOOL=ON\b/);
     assert.match(
       logText,
@@ -147,7 +147,7 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
         buildDir,
         "--software-mappings",
         "ON",
-        "--private-code-arena",
+        "--code-arena",
         "ON",
         "--shared-guest-vfork",
         "ON",
@@ -185,7 +185,7 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
       },
     );
     assert.equal(missingMappings.status, 2);
-    assert.match(missingMappings.stderr, /--software-mappings ON and --private-code-arena ON/);
+    assert.match(missingMappings.stderr, /--software-mappings ON and --code-arena ON/);
 
     const badGuiBridge = spawnSync(
       "bash",
@@ -197,7 +197,7 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
         fexSrc,
         "--build-dir",
         buildDir,
-        "--private-gui-bridge",
+        "--gui-bridge",
         "INVALID",
         "--build-thunks",
         "OFF",

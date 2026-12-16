@@ -1405,11 +1405,11 @@ test("GpuImports supports 512 KiB ring, 8 MiB staging slices, and cross-worker c
   gpu2.close();
 });
 
-test("build-private-code-arena-runtime.py wires single GpuServiceWorker RPC and shutdown lifecycle", async () => {
+test("build-code-arena-runtime.py wires single GpuServiceWorker RPC and shutdown lifecycle", async () => {
   const fs = await import("node:fs");
-  const builderPy = fs.readFileSync(new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url), "utf8");
+  const builderPy = fs.readFileSync(new URL("../scripts/build-code-arena-runtime.py", import.meta.url), "utf8");
   assert.match(builderPy, /"GpuServiceWorker"/);
-  assert.match(builderPy, /new URL\("\.\/private-gpu\/GpuServiceWorker\.js", import\.meta\.url\)[\s\S]{0,160}new Worker\(/);
+  assert.match(builderPy, /new URL\("\.\/gpu\/GpuServiceWorker\.js", import\.meta\.url\)[\s\S]{0,160}new Worker\(/);
   assert.match(builderPy, /name: "fex-gpu-service"/);
   assert.match(builderPy, /case "gpu_rpc_attach":/);
   assert.match(builderPy, /gpuServiceWorker\.postMessage\(\{ type: "shutdown" \}\)/);

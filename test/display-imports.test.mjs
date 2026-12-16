@@ -378,10 +378,10 @@ test("DisplayImports reuses per-surface RGBA scratch buffer and cached memory vi
   disp.close();
 });
 
-test("build-private-code-arena-runtime.py calls ensureDisplayBridge() eagerly and includes PersistentCodeCache", async () => {
+test("build-code-arena-runtime.py calls ensureDisplayBridge() eagerly and includes PersistentCodeCache", async () => {
   const fs = await import("node:fs");
   const buildPy = fs.readFileSync(
-    new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url),
+    new URL("../scripts/build-code-arena-runtime.py", import.meta.url),
     "utf8",
   );
   assert.match(buildPy, /ARENA_SOURCES\s*=\s*\([^)]*"PersistentCodeCache"/);
@@ -546,7 +546,7 @@ test("DisplayImports clamps overhanging/negative damage rects and early-outs on 
 
 test("display_init carries sharedInputRing and fex-browser-runner registers it in activeInputRings", async () => {
   const fs = await import("node:fs");
-  const builderPy = fs.readFileSync(new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url), "utf8");
+  const builderPy = fs.readFileSync(new URL("../scripts/build-code-arena-runtime.py", import.meta.url), "utf8");
   assert.match(
     builderPy,
     /type:\s*"display_init";[\s\S]{0,120}?sharedInputRing\?:\s*SharedArrayBuffer\s*\|\s*ArrayBuffer;/,

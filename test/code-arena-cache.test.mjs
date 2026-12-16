@@ -14,7 +14,7 @@ import {
   selectPrecompileCandidates,
 } from "@wasys-dev/code-arena/PersistentCodeCache.mjs";
 
-const codeCacheHostImport = /^import \{ handleCodeCacheHostMessage \} from "\.\/private-code-arena\/CodeCacheHost\.js";\s*$/m;
+const codeCacheHostImport = /^import \{ handleCodeCacheHostMessage \} from "\.\/code-arena\/CodeCacheHost\.js";\s*$/m;
 
 function createCodeCacheIndexFactory(indexSource) {
   assert.match(indexSource, codeCacheHostImport, "compiled index imports the standalone cache host");
@@ -32,7 +32,7 @@ function createCodeCacheIndexFactory(indexSource) {
 
 function readCompiledCodeCacheHost(fs, path, kernelDist, repoRoot) {
   const source = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
-  const copied = fs.readFileSync(path.join(kernelDist, "private-code-arena/CodeCacheHost.js"), "utf8");
+  const copied = fs.readFileSync(path.join(kernelDist, "code-arena/CodeCacheHost.js"), "utf8");
   assert.equal(copied, source, "runtime build copies the production code-cache host module");
   return copied;
 }
@@ -894,20 +894,20 @@ test("PersistentCodeCache tracks hydratedMs across rounds and fex-browser-runner
   }
 });
 
-test("build-private-code-arena-runtime.py wires shared PersistentCodeCache into createGeneratedCodeImports", async () => {
+test("build-code-arena-runtime.py wires shared PersistentCodeCache into createGeneratedCodeImports", async () => {
   const fs = await import("node:fs");
   const builderPy = fs.readFileSync(
-    new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url),
+    new URL("../scripts/build-code-arena-runtime.py", import.meta.url),
     "utf8",
   );
-  assert.match(builderPy, /import\s*\{\s*createPersistentCodeCache\s*\}\s*from\s*"\.\/private-code-arena\/PersistentCodeCache\.js"/);
+  assert.match(builderPy, /import\s*\{\s*createPersistentCodeCache\s*\}\s*from\s*"\.\/code-arena\/PersistentCodeCache\.js"/);
   assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"wafex-code-cache",\s*maxEntries:\s*65536,\s*maxTotalBytes:\s*512 \* 1024 \* 1024/);
   assert.match(builderPy, /codeCache:\s*get_shared_code_cache\(\)/);
   assert.match(builderPy, /PersistentCodeCache\.d\.ts/);
   assert.match(builderPy, /shared_code_cache[\s\S]*cache\.close\(\)/);
 });
 
-test("build-private-code-arena-runtime.py --sync-runtime-dir updates external runtime idempotently and rejects helper mismatch", async () => {
+test("build-code-arena-runtime.py --sync-runtime-dir updates external runtime idempotently and rejects helper mismatch", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");
   const path = await import("node:path");
@@ -915,20 +915,20 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w132-sync-runtime-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
-    const arenaDir = path.join(kernelDist, "private-code-arena");
+    const arenaDir = path.join(kernelDist, "code-arena");
     const runtimeDir = path.join(tmpDir, "runtime");
     fs.mkdirSync(arenaDir, { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
 
     const oldWorker = [
-      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+      'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
       "const active_generated_code_retires = new Set();",
       "const retire_active_generated_code = () => {",
       "    for (const retire of active_generated_code_retires) { try { retire(); } catch {} }",
@@ -954,12 +954,12 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     fs.writeFileSync(path.join(kernelDist, "worker.js"), oldWorker, "utf8");
     fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html>old</html>", "utf8");
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
 
-    // 1. Sync updates private-code-arena/*.js, worker.js, fex-browser-runner.html, and manifest
+    // 1. Sync updates code-arena/*.js, worker.js, fex-browser-runner.html, and manifest
     const out1 = JSON.parse(
       execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
         encoding: "utf8",
@@ -985,7 +985,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializations/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializeMs/);
-    const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpDir, "private-code-arena-build.json"), "utf8"));
+    const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpDir, "code-arena-build.json"), "utf8"));
     assert.equal(manifestAfter.codeCacheMaxEntries, 65536);
     assert.equal(manifestAfter.codeCacheMaxTotalBytes, 512 * 1024 * 1024);
 
@@ -1025,9 +1025,9 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
       /cache\.flushSync\?\.\(\);\s*emit_code_cache_stats\(cache\)/,
     );
 
-    // 3. Mismatched helpers in private-code-arena-build.json must fail cleanly
+    // 3. Mismatched helpers in code-arena-build.json must fail cleanly
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers: ["WafexBogus"] }, null, 2),
       "utf8",
     );
@@ -2179,7 +2179,7 @@ test("PersistentCodeCache releases raw Wasm bytes/words after IDB commit and dur
   }
 });
 
-test("PersistentCodeCache onPersist forwards batches synchronously during sync Wasm and build-private-code-arena-runtime wires await_shared_code_cache_ready + code_cache_put", async () => {
+test("PersistentCodeCache onPersist forwards batches synchronously during sync Wasm and build-code-arena-runtime wires await_shared_code_cache_ready + code_cache_put", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");
   const path = await import("node:path");
@@ -2222,22 +2222,22 @@ test("PersistentCodeCache onPersist forwards batches synchronously during sync W
   assert.equal(hostStore.size, 70);
   await c1.close();
 
-  // 2. Verify build-private-code-arena-runtime.py patches worker.js (await_shared_code_cache_ready + code_cache_put) & index.js (case "code_cache_put")
+  // 2. Verify build-code-arena-runtime.py patches worker.js (await_shared_code_cache_ready + code_cache_put) & index.js (case "code_cache_put")
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w146-sync-runtime-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
-    const arenaDir = path.join(kernelDist, "private-code-arena");
+    const arenaDir = path.join(kernelDist, "code-arena");
     const runtimeDir = path.join(tmpDir, "runtime");
     fs.mkdirSync(arenaDir, { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
 
     const workerSrc = [
-      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+      'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
       "const active_generated_code_retires = new Set();",
       "const retire_active_generated_code = () => {",
       "    for (const retire of active_generated_code_retires) { try { retire(); } catch {} }",
@@ -2282,7 +2282,7 @@ test("PersistentCodeCache onPersist forwards batches synchronously during sync W
     fs.writeFileSync(path.join(kernelDist, "worker.js"), workerSrc, "utf8");
     fs.writeFileSync(path.join(kernelDist, "index.js"), indexSrc, "utf8");
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "b".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -2304,7 +2304,7 @@ test("PersistentCodeCache onPersist forwards batches synchronously during sync W
     const patchedIndex = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
     assert.match(patchedIndex, /case "code_cache_put":/);
     assert.match(patchedIndex, /case "code_cache_stats":/);
-    assert.match(patchedIndex, /import \{ handleCodeCacheHostMessage \} from "\.\/private-code-arena\/CodeCacheHost\.js";/);
+    assert.match(patchedIndex, /import \{ handleCodeCacheHostMessage \} from "\.\/code-arena\/CodeCacheHost\.js";/);
     assert.match(patchedIndex, /handleCodeCacheHostMessage\(message\)/);
     const hostModule = readCompiledCodeCacheHost(fs, path, kernelDist, repoRoot);
     assert.match(hostModule, /__fexCodeCacheHostSeen/);
@@ -2509,7 +2509,7 @@ test("patched index.js code_cache_put reuses single IDB connection across concur
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
@@ -2517,11 +2517,11 @@ test("patched index.js code_cache_put reuses single IDB connection across concur
   const origIdb = globalThis.indexedDB;
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -2545,7 +2545,7 @@ test("patched index.js code_cache_put reuses single IDB connection across concur
       "utf8",
     );
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "c".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -3374,7 +3374,7 @@ test("PersistentCodeCache lazy hydration with words:null validates unaligned and
   }
 });
 
-test("build-private-code-arena-runtime.py worker onPersist transfers ArrayBuffers zero-copy via postMessage", async () => {
+test("build-code-arena-runtime.py worker onPersist transfers ArrayBuffers zero-copy via postMessage", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");
   const path = await import("node:path");
@@ -3382,21 +3382,21 @@ test("build-private-code-arena-runtime.py worker onPersist transfers ArrayBuffer
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w158-transfer-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
-    const arenaDir = path.join(kernelDist, "private-code-arena");
+    const arenaDir = path.join(kernelDist, "code-arena");
     const runtimeDir = path.join(tmpDir, "runtime");
     fs.mkdirSync(arenaDir, { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -3416,7 +3416,7 @@ test("build-private-code-arena-runtime.py worker onPersist transfers ArrayBuffer
     );
     fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "b".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -3576,16 +3576,16 @@ test("PersistentCodeCache mixed selective get(), getOrCompile() hit/miss, set(),
   }
 });
 
-test("build-private-code-arena-runtime.py await_shared_code_cache_ready clears 2s fallback timer on fast ready", async () => {
+test("build-code-arena-runtime.py await_shared_code_cache_ready clears 2s fallback timer on fast ready", async () => {
   const fs = await import("node:fs");
   const builderPy = fs.readFileSync(
-    new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url),
+    new URL("../scripts/build-code-arena-runtime.py", import.meta.url),
     "utf8",
   );
   assert.match(builderPy, /await_shared_code_cache_ready[\s\S]*clearTimeout\(timer\)/);
 });
 
-test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-only syncs VulkanWebGPUExecutor.js and WebAudioPlayer.js into kernel/dist and runtime", async () => {
+test("build-code-arena-runtime.py --sync-runtime-dir --update-runtime-only syncs VulkanWebGPUExecutor.js and WebAudioPlayer.js into kernel/dist and runtime", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");
   const path = await import("node:path");
@@ -3593,7 +3593,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-on
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
@@ -3602,14 +3602,14 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-on
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
     for (const base of [kernelDist, runtimeDir]) {
-      fs.mkdirSync(path.join(base, "private-code-arena"), { recursive: true });
-      fs.mkdirSync(path.join(base, "private-audio"), { recursive: true });
-      fs.mkdirSync(path.join(base, "private-gpu"), { recursive: true });
+      fs.mkdirSync(path.join(base, "code-arena"), { recursive: true });
+      fs.mkdirSync(path.join(base, "audio"), { recursive: true });
+      fs.mkdirSync(path.join(base, "gpu"), { recursive: true });
     }
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -3641,24 +3641,24 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-on
       ].join("\n"),
       "utf8",
     );
-    fs.writeFileSync(path.join(kernelDist, "private-gpu", "VulkanWebGPUExecutor.js"), "// stale", "utf8");
-    fs.writeFileSync(path.join(runtimeDir, "private-gpu", "VulkanWebGPUExecutor.js"), "// stale", "utf8");
-    fs.writeFileSync(path.join(kernelDist, "private-audio", "WebAudioPlayer.js"), "// stale", "utf8");
-    fs.writeFileSync(path.join(runtimeDir, "private-audio", "WebAudioPlayer.js"), "// stale", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "gpu", "VulkanWebGPUExecutor.js"), "// stale", "utf8");
+    fs.writeFileSync(path.join(runtimeDir, "gpu", "VulkanWebGPUExecutor.js"), "// stale", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "audio", "WebAudioPlayer.js"), "// stale", "utf8");
+    fs.writeFileSync(path.join(runtimeDir, "audio", "WebAudioPlayer.js"), "// stale", "utf8");
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "c".repeat(40), helpers }, null, 2),
       "utf8",
     );
 
-    // 1. --update-code-arena-only leaves private-gpu/private-audio untouched
+    // 1. --update-code-arena-only leaves gpu/audio untouched
     const outArenaOnly = JSON.parse(
       execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
         encoding: "utf8",
       }),
     );
     assert.equal(outArenaOnly.runtimeModulesSynced, 0);
-    assert.equal(fs.readFileSync(path.join(kernelDist, "private-gpu", "VulkanWebGPUExecutor.js"), "utf8"), "// stale");
+    assert.equal(fs.readFileSync(path.join(kernelDist, "gpu", "VulkanWebGPUExecutor.js"), "utf8"), "// stale");
 
     // 2. --update-runtime-only syncs VulkanWebGPUExecutor.js, WebAudioPlayer.js, worker.js, index.js, and runner
     fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html>stale-runner</html>", "utf8");
@@ -3675,10 +3675,10 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-on
     assert.match(fs.readFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "utf8"), /probeCodeCache/);
     const expectedVulkan = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js")), "utf8");
     const expectedAudio = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/audio/WebAudioPlayer.js")), "utf8");
-    assert.equal(fs.readFileSync(path.join(kernelDist, "private-gpu", "VulkanWebGPUExecutor.js"), "utf8"), expectedVulkan);
-    assert.equal(fs.readFileSync(path.join(runtimeDir, "private-gpu", "VulkanWebGPUExecutor.js"), "utf8"), expectedVulkan);
-    assert.equal(fs.readFileSync(path.join(kernelDist, "private-audio", "WebAudioPlayer.js"), "utf8"), expectedAudio);
-    assert.equal(fs.readFileSync(path.join(runtimeDir, "private-audio", "WebAudioPlayer.js"), "utf8"), expectedAudio);
+    assert.equal(fs.readFileSync(path.join(kernelDist, "gpu", "VulkanWebGPUExecutor.js"), "utf8"), expectedVulkan);
+    assert.equal(fs.readFileSync(path.join(runtimeDir, "gpu", "VulkanWebGPUExecutor.js"), "utf8"), expectedVulkan);
+    assert.equal(fs.readFileSync(path.join(kernelDist, "audio", "WebAudioPlayer.js"), "utf8"), expectedAudio);
+    assert.equal(fs.readFileSync(path.join(runtimeDir, "audio", "WebAudioPlayer.js"), "utf8"), expectedAudio);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -3839,7 +3839,7 @@ test("patched worker upgrades await_shared_code_cache_ready to 25000ms and index
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
@@ -3847,17 +3847,17 @@ test("patched worker upgrades await_shared_code_cache_ready to 25000ms and index
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
     fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
     const legacyPatchedWorker = [
-      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
-      'import { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";',
+      'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
+      'import { createPersistentCodeCache } from "./code-arena/PersistentCodeCache.js";',
       "const active_generated_code_retires = new Set();",
       "let shared_code_cache;",
       "const get_shared_code_cache = () => {",
@@ -3987,17 +3987,17 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w172-hydrate-ttl-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -4005,7 +4005,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -4138,17 +4138,17 @@ test("PersistentCodeCache hydrateFromHost evicts excess rows via onPersist and i
   const { execFileSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w171-hydrate-err-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -4156,7 +4156,7 @@ test("PersistentCodeCache hydrateFromHost evicts excess rows via onPersist and i
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -4253,17 +4253,17 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w172-hydrate-ttl-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -4271,7 +4271,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -4408,17 +4408,17 @@ test("index.js __fexCodeCacheHostHydrateStats tracks requests, idbReads, sharedH
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w173-hydrate-stats-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -4426,7 +4426,7 @@ test("index.js __fexCodeCacheHostHydrateStats tracks requests, idbReads, sharedH
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -4549,7 +4549,7 @@ test("patch_compiled_worker_js upgrades Wave-170 worker.js (2000 -> 25000, 15000
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
@@ -4557,17 +4557,17 @@ test("patch_compiled_worker_js upgrades Wave-170 worker.js (2000 -> 25000, 15000
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
     fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
     const wave170Worker = [
-      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
-      'import { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";',
+      'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
+      'import { createPersistentCodeCache } from "./code-arena/PersistentCodeCache.js";',
       "const active_generated_code_retires = new Set();",
       "let shared_code_cache;",
       "const get_shared_code_cache = () => {",
@@ -4718,17 +4718,17 @@ test("index.js __fexCodeCacheHostMirror shares newly put blocks within the same 
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w179-host-mirror-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -4736,7 +4736,7 @@ test("index.js __fexCodeCacheHostMirror shares newly put blocks within the same 
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -4858,17 +4858,17 @@ test("non-code-arena workers skip code_cache_hydrate_req and supportsPacked shar
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w180-packed-sab-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -4876,7 +4876,7 @@ test("non-code-arena workers skip code_cache_hydrate_req and supportsPacked shar
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -5029,17 +5029,17 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w181-packed-coalesce-"));
   try {
     const runtimeDir = path.join(tmpDir, "runtime");
     const kernelDist = path.join(tmpDir, "kernel", "dist");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -5047,7 +5047,7 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -5357,17 +5357,17 @@ test("patch_compiled_worker_js passes init?.user?.module ?? init?.module to awai
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w184-user-module-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -5379,7 +5379,7 @@ test("patch_compiled_worker_js passes init?.user?.module ?? init?.module to awai
     );
     // First patch a clean unpatched worker.js, then downgrade it to Wave 180-183's init?.module / message?.module
     const baseWorker = [
-      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+      'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
       "const active_generated_code_retires = new Set();",
       "const retire_active_generated_code = () => {",
       "    active_generated_code_retires.clear();",
@@ -5581,17 +5581,17 @@ test("patch_compiled_worker_js retires shared_code_cache in start_with_shared_ac
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w186-retire-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -5604,7 +5604,7 @@ test("patch_compiled_worker_js retires shared_code_cache in start_with_shared_ac
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => {",
         "    active_generated_code_retires.clear();",
@@ -5754,17 +5754,17 @@ test("index.js keeps host hydrate promise and packed SAB alive for 1800000ms wit
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w188-ttl-"));
   try {
     const kernelDist = path.join(tmpDir, "kernel", "dist");
     const runtimeDir = path.join(tmpDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -6211,17 +6211,17 @@ test("index.js code_cache_put skips duplicate mirror.rows updates and fast-path 
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w193-dedup-mirror-"));
   try {
     const runtimeDir = path.join(tmpDir, "runtime");
     const kernelDist = path.join(tmpDir, "kernel", "dist");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -6229,7 +6229,7 @@ test("index.js code_cache_put skips duplicate mirror.rows updates and fast-path 
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
         "function init(context, helpers) {",
@@ -7364,17 +7364,17 @@ test("host mirror caps delta retention at 64 MiB / 16384, compactSentinel avoids
   const { fileURLToPath } = await import("node:url");
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
   const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w217-retention-"));
   try {
     const runtimeDir = path.join(tmpDir, "runtime");
     const kernelDist = path.join(tmpDir, "kernel", "dist");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, "private-code-arena-build.json"),
+      path.join(tmpDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
       "utf8",
     );
@@ -7382,7 +7382,7 @@ test("host mirror caps delta retention at 64 MiB / 16384, compactSentinel avoids
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
       [
-        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
         "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
         "function init(context, helpers) {",
@@ -7780,7 +7780,7 @@ test("patch_compiled_worker_js upgrades maybe_rehydrate_shared_code_cache and hy
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
   const sampleWorker = `
-import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -7811,7 +7811,7 @@ u1, uch1 = mod.patch_compiled_worker_js(legacy)
 u2, uch2 = mod.patch_compiled_worker_js(u1)
 print(json.dumps({"ch1": ch1, "ch2": ch2, "uch1": uch1, "uch2": uch2, "p1": p1, "u1": u1}))
 `,
-      path.join(repoRoot, "scripts", "build-private-code-arena-runtime.py"),
+      path.join(repoRoot, "scripts", "build-code-arena-runtime.py"),
     ],
     { input: sampleWorker, encoding: "utf8" },
   );

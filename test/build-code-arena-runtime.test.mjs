@@ -15,7 +15,7 @@ import {
 import { handleCodeCacheHostMessage } from "@wasys-dev/code-arena/CodeCacheHost.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-private-code-arena-runtime.py");
+const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-code-arena-runtime.py");
 const RUNNER_HTML = path.join(REPO_ROOT, "test", "fex-browser-runner.html");
 
 function runPython(code) {
@@ -39,7 +39,7 @@ p1, ch1 = m.patch_compiled_index_js(idx_stub)
 p2, ch2 = m.patch_compiled_index_js(p1)
 host = m.code_cache_host_module_source()
 
-w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -143,17 +143,17 @@ with tempfile.TemporaryDirectory() as temp:
 test("private browser runner opts into the staged public Worker provider", () => {
   const html = fs.readFileSync(RUNNER_HTML, "utf8");
   assert.match(html, /workerImportProviders:\s*\[\s*\{\s*id:\s*"code-arena"/);
-  assert.match(html, /private-code-arena\/WorkerImportProvider\.js/);
+  assert.match(html, /code-arena\/WorkerImportProvider\.js/);
   assert.match(html, /onWorkerMessage\(provider, message\)/);
   assert.match(html, /privateCodeCacheHost\.handleCodeCacheHostMessage\(message, \{ round \}\)/);
-  assert.match(html, /private-code-arena\/CodeCacheHost\.js/);
+  assert.match(html, /code-arena\/CodeCacheHost\.js/);
   assert.match(html, /globalThis\.__fexCodeCacheSink = \(message, roundNum\)/);
 });
 
 test("private Node entry wires the provider and isolates compiled modules by machine", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "node-code-arena-"));
   try {
-    const arena = path.join(tmp, "private-code-arena");
+    const arena = path.join(tmp, "code-arena");
     fs.mkdirSync(arena);
     fs.writeFileSync(path.join(tmp, "package.json"), '{"type":"module"}');
     fs.writeFileSync(path.join(tmp, "index.js"), `
@@ -494,7 +494,7 @@ test("patch_compiled_worker_js hydrateFromHost forwards compiledModules and rehy
 import importlib.util
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -594,7 +594,7 @@ test("patch_compiled_worker_js onModuleCompiled batches code_cache_module_share,
 import importlib.util
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -678,7 +678,7 @@ test("end-to-end 2-worker host round-trip shares WebAssembly.Module via code_cac
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -889,14 +889,14 @@ test("sync_runtime_dir copies SnapshotCodec.js (and SnapshotStore.js if present)
   try {
     const runtimeDir = path.join(tmpDir, "rt");
     const kernelDist = path.join(runtimeDir, "kernel", "dist");
-    const arenaDir = path.join(kernelDist, "private-code-arena");
-    const mirroredArena = path.join(runtimeDir, "runtime", "private-code-arena");
+    const arenaDir = path.join(kernelDist, "code-arena");
+    const mirroredArena = path.join(runtimeDir, "runtime", "code-arena");
     fs.mkdirSync(arenaDir, { recursive: true });
     fs.mkdirSync(mirroredArena, { recursive: true });
 
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
-      `import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+      `import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -915,7 +915,7 @@ const active_generated_code_retires = new Set();
     const cpp = fs.readFileSync(path.join(REPO_ROOT, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
     const helpers = [...new Set([...cpp.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
     fs.writeFileSync(
-      path.join(runtimeDir, "private-code-arena-build.json"),
+      path.join(runtimeDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "0".repeat(40), helpers }),
     );
 
@@ -940,22 +940,22 @@ const active_generated_code_retires = new Set();
   }
 });
 
-test("--check-sync verifies private-display/audio/gpu byte-for-byte and runs node --check read-only", () => {
+test("--check-sync verifies display/audio/gpu byte-for-byte and runs node --check read-only", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-sync-runtime-"));
   try {
     const runtimeDir = path.join(tmpDir, "rt");
     const kernelDist = path.join(runtimeDir, "kernel", "dist");
-    const arenaDir = path.join(kernelDist, "private-code-arena");
+    const arenaDir = path.join(kernelDist, "code-arena");
     fs.mkdirSync(arenaDir, { recursive: true });
-    for (const sub of ["private-display", "private-audio", "private-gpu"]) {
+    for (const sub of ["display", "audio", "gpu"]) {
       fs.mkdirSync(path.join(kernelDist, sub), { recursive: true });
       fs.mkdirSync(path.join(runtimeDir, "runtime", sub), { recursive: true });
     }
-    fs.mkdirSync(path.join(runtimeDir, "runtime", "private-code-arena"), { recursive: true });
+    fs.mkdirSync(path.join(runtimeDir, "runtime", "code-arena"), { recursive: true });
 
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
-      `import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+      `import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -973,7 +973,7 @@ const active_generated_code_retires = new Set();
     const cpp = fs.readFileSync(path.join(REPO_ROOT, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
     const helpers = [...new Set([...cpp.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
     fs.writeFileSync(
-      path.join(runtimeDir, "private-code-arena-build.json"),
+      path.join(runtimeDir, "code-arena-build.json"),
       JSON.stringify({ distroRevision: "0".repeat(40), helpers }),
     );
 
@@ -1001,8 +1001,8 @@ const active_generated_code_retires = new Set();
     assert.equal(fs.readFileSync(indexPath, "utf8"), old);
     fs.writeFileSync(indexPath, current);
 
-    // 2. Content mismatch in private-display fails --check-sync without modifying file
-    const dispPath = path.join(kernelDist, "private-display", "DisplayImports.js");
+    // 2. Content mismatch in display fails --check-sync without modifying file
+    const dispPath = path.join(kernelDist, "display", "DisplayImports.js");
     const origDisp = fs.readFileSync(dispPath, "utf8");
     const staleDisp = `${origDisp}\n// stale-edit\n`;
     fs.writeFileSync(dispPath, staleDisp);
@@ -1012,7 +1012,7 @@ const active_generated_code_retires = new Set();
     assert.equal(fs.readFileSync(dispPath, "utf8"), staleDisp);
     fs.writeFileSync(dispPath, origDisp);
 
-    // 3. Syntax error in private-code-arena/*.js fails --check-sync
+    // 3. Syntax error in code-arena/*.js fails --check-sync
     const brokenPath = path.join(arenaDir, "broken.js");
     fs.writeFileSync(brokenPath, "const x = (;");
     assert.throws(() => {
@@ -1029,7 +1029,7 @@ import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
 async function start() {
     let generatedCode;
@@ -1193,7 +1193,7 @@ test("patch_compiled_worker_js upgrades already-hoisted worker.js with supportsC
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_hoisted = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_hoisted = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
 let shared_code_cache;
 const get_shared_code_cache = () => {
@@ -1384,7 +1384,7 @@ test("patch_compiled_worker_js upgrades audio bridge with onStreamOpen and onErr
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_audio = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_audio = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
 let shared_code_cache;
 const shared_compiled_modules = new Set();
@@ -1474,11 +1474,11 @@ test("patch_compiled_worker_js and patch_compiled_index_js wire fex_audio_regist
   const res = JSON.parse(
     runPython(`
 import importlib.util, json
-spec = importlib.util.spec_from_file_location("bpc", "scripts/build-private-code-arena-runtime.py")
+spec = importlib.util.spec_from_file_location("bpc", "scripts/build-code-arena-runtime.py")
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
-w_in = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_in = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
 const endpoint = platform.worker_endpoint();
 function start_with_shared_ack(init) {
@@ -1658,7 +1658,7 @@ test("patch_compiled_worker_js emit_code_cache_stats forwards rehydrateAttempts 
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
 const retire_active_generated_code = () => {
     active_generated_code_retires.clear();
@@ -1690,7 +1690,7 @@ print(json.dumps({
   assert.equal(res.hasHits, true);
 });
 
-test("build-private-code-arena-runtime.py routes gpuTrace, gpu_error, and gpu_trace to __fexDisplaySink", () => {
+test("build-code-arena-runtime.py routes gpuTrace, gpu_error, and gpu_trace to __fexDisplaySink", () => {
   const script = fs.readFileSync(BUILD_SCRIPT, "utf8");
   assert.match(script, /gpuWorkerUrl\.searchParams\.set\("gpuTrace", "1"\)/);
   assert.match(script, /gpuServiceWorker\.postMessage\(\{ type: "init", gpuTrace: gpuTraceEnabled \}\)/);
@@ -1706,7 +1706,7 @@ spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 stub = '''    let gpuServiceWorker = null;
     if (typeof Worker === "function") {
-        gpuServiceWorker = new Worker(new URL("./private-gpu/GpuServiceWorker.js", import.meta.url), {
+        gpuServiceWorker = new Worker(new URL("./gpu/GpuServiceWorker.js", import.meta.url), {
             type: "module",
             name: "fex-gpu-service",
         });
@@ -1756,7 +1756,7 @@ print(json.dumps({
   assert.equal(res.hasSwitchTrace, true);
 });
 
-test("build-private-code-arena-runtime.py wires wasm_gpu.buffer_readback in source and patch_compiled_worker_js", () => {
+test("build-code-arena-runtime.py wires wasm_gpu.buffer_readback in source and patch_compiled_worker_js", () => {
   const script = fs.readFileSync(BUILD_SCRIPT, "utf8");
   assert.match(script, /GPU_IMPORTS = \("context_create", "context_destroy", "submit", "buffer_readback"\)/);
   assert.match(script, /GPU_NAMESPACES = \(GPU_NAMESPACE,\)/);
@@ -1768,7 +1768,7 @@ test("build-private-code-arena-runtime.py wires wasm_gpu.buffer_readback in sour
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
 const retire_active_generated_code = () => {
     active_generated_code_retires.clear();
@@ -1832,8 +1832,8 @@ test("patch_compiled_worker_js injects (info) and rehydrate/knownCount into supp
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
-import { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+import { createPersistentCodeCache } from "./code-arena/PersistentCodeCache.js";
 const active_generated_code_retires = new Set();
 let shared_code_cache;
 const shared_compiled_modules = new Set();
@@ -1916,19 +1916,19 @@ print(json.dumps({
   assert.equal(res.knownCountCount, 1);
 });
 
-test("--patch-runtime-dir patches index.js + worker.js, copies PersistentCodeCache.js + private-gpu/*.js, runs node --check, and is idempotent", () => {
+test("--patch-runtime-dir patches index.js + worker.js, copies PersistentCodeCache.js + gpu/*.js, runs node --check, and is idempotent", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "patch-runtime-dir-"));
   try {
     const runtimeDir = path.join(tmpDir, "rt");
     const kernelDist = path.join(runtimeDir, "kernel", "dist");
-    const arenaDir = path.join(kernelDist, "private-code-arena");
-    const gpuDir = path.join(kernelDist, "private-gpu");
+    const arenaDir = path.join(kernelDist, "code-arena");
+    const gpuDir = path.join(kernelDist, "gpu");
     fs.mkdirSync(arenaDir, { recursive: true });
     fs.mkdirSync(gpuDir, { recursive: true });
 
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
-      `import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+      `import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -1948,7 +1948,7 @@ const active_generated_code_retires = new Set();
     fs.mkdirSync(runtimeSub, { recursive: true });
     fs.writeFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "<html>stale 24576</html>", "utf8");
     fs.writeFileSync(
-      path.join(runtimeDir, "private-code-arena-build.json"),
+      path.join(runtimeDir, "code-arena-build.json"),
       JSON.stringify({ codeCacheMaxEntries: 24576, codeCacheMaxTotalBytes: 192 * 1024 * 1024 }, null, 2) + "\n",
       "utf8",
     );
@@ -1968,7 +1968,7 @@ const active_generated_code_retires = new Set();
     const runnerAfter = fs.readFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "utf8");
     assert.match(runnerAfter, /maxEntries:\s*65536/);
     assert.match(runnerAfter, /maxTotalBytes:\s*512 \* 1024 \* 1024/);
-    const manifestAfter = JSON.parse(fs.readFileSync(path.join(runtimeDir, "private-code-arena-build.json"), "utf8"));
+    const manifestAfter = JSON.parse(fs.readFileSync(path.join(runtimeDir, "code-arena-build.json"), "utf8"));
     assert.equal(manifestAfter.codeCacheMaxEntries, 65536);
     assert.equal(manifestAfter.codeCacheMaxTotalBytes, 512 * 1024 * 1024);
 
@@ -1992,8 +1992,8 @@ test("--patch-runtime-dir upgrades stale 40960 / 320 MiB worker.js, index.js, ru
   try {
     const runtimeDir = path.join(tmpDir, "rt");
     const kernelDist = path.join(runtimeDir, "kernel", "dist");
-    const arenaDir = path.join(kernelDist, "private-code-arena");
-    const gpuDir = path.join(kernelDist, "private-gpu");
+    const arenaDir = path.join(kernelDist, "code-arena");
+    const gpuDir = path.join(kernelDist, "gpu");
     const runtimeSub = path.join(runtimeDir, "runtime");
     fs.mkdirSync(arenaDir, { recursive: true });
     fs.mkdirSync(gpuDir, { recursive: true });
@@ -2005,7 +2005,7 @@ import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 w_cur, _ = m.patch_compiled_worker_js(
-    'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";\\n'
+    'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";\\n'
     'const active_generated_code_retires = new Set();\\n'
     '                generatedCode = createGeneratedCodeImports({\\n'
     '                    memory: context.memory,\\n'
@@ -2036,7 +2036,7 @@ print(json.dumps({
     fs.writeFileSync(path.join(kernelDist, "index.js"), indexStale, "utf8");
     fs.writeFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "<html>maxEntries: 40960, maxTotalBytes: 320 * 1024 * 1024</html>", "utf8");
     fs.writeFileSync(
-      path.join(runtimeDir, "private-code-arena-build.json"),
+      path.join(runtimeDir, "code-arena-build.json"),
       JSON.stringify({ codeCacheSynced: true, codeCacheDbName: "wafex-code-cache", codeCacheMaxEntries: 40960, codeCacheMaxTotalBytes: 320 * 1024 * 1024 }, null, 2) + "\n",
       "utf8",
     );
@@ -2053,7 +2053,7 @@ print(json.dumps({
     const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
     assert.match(workerAfter, /maxEntries:\s*65536/);
     assert.match(workerAfter, /maxTotalBytes:\s*512 \* 1024 \* 1024/);
-    const manifestAfter = JSON.parse(fs.readFileSync(path.join(runtimeDir, "private-code-arena-build.json"), "utf8"));
+    const manifestAfter = JSON.parse(fs.readFileSync(path.join(runtimeDir, "code-arena-build.json"), "utf8"));
     assert.equal(manifestAfter.codeCacheMaxEntries, 65536);
     assert.equal(manifestAfter.codeCacheMaxTotalBytes, 512 * 1024 * 1024);
 
@@ -2556,14 +2556,14 @@ test("patch_compiled_index_js avoids cold-boot packedRebuilds when mirrorEntry.r
   assert.equal(g.__fexCodeCacheHostHydrateStats.sharedHits, 1);
 });
 
-test("patch_runtime_dir syncs private-display, private-audio, private-gpu, and private-wayland so --check-sync passes", () => {
+test("patch_runtime_dir syncs display, audio, gpu, and wayland so --check-sync passes", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-patch-runtime-sync-"));
   try {
     const runtimeDir = path.join(tmpDir, "rt");
     const kernelDist = path.join(runtimeDir, "kernel", "dist");
     const mirroredRuntime = path.join(runtimeDir, "runtime");
-    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
-    for (const sub of ["private-display", "private-audio", "private-gpu", "private-wayland"]) {
+    fs.mkdirSync(path.join(kernelDist, "code-arena"), { recursive: true });
+    for (const sub of ["display", "audio", "gpu", "wayland"]) {
       fs.mkdirSync(path.join(kernelDist, sub), { recursive: true });
       fs.mkdirSync(path.join(mirroredRuntime, sub), { recursive: true });
     }
@@ -2574,7 +2574,7 @@ test("patch_runtime_dir syncs private-display, private-audio, private-gpu, and p
     );
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
-      `import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+      `import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -2586,22 +2586,22 @@ const active_generated_code_retires = new Set();
 `,
       "utf8",
     );
-    // Seed stale files in private-display, private-audio, private-gpu, and private-wayland
-    fs.writeFileSync(path.join(kernelDist, "private-display", "DisplayImports.js"), "// stale\n", "utf8");
-    fs.writeFileSync(path.join(mirroredRuntime, "private-display", "DisplayImports.js"), "// stale\n", "utf8");
-    fs.writeFileSync(path.join(kernelDist, "private-audio", "AudioImports.js"), "// stale\n", "utf8");
-    fs.writeFileSync(path.join(mirroredRuntime, "private-audio", "AudioImports.js"), "// stale\n", "utf8");
-    fs.writeFileSync(path.join(kernelDist, "private-gpu", "GpuImports.js"), "// stale\n", "utf8");
-    fs.writeFileSync(path.join(mirroredRuntime, "private-wayland", "WaylandCompositor.js"), "// stale\n", "utf8");
+    // Seed stale files in display, audio, gpu, and wayland
+    fs.writeFileSync(path.join(kernelDist, "display", "DisplayImports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(mirroredRuntime, "display", "DisplayImports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "audio", "AudioImports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(mirroredRuntime, "audio", "AudioImports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "gpu", "GpuImports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(mirroredRuntime, "wayland", "WaylandCompositor.js"), "// stale\n", "utf8");
 
     const patchOut = JSON.parse(
       execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
     );
     assert.equal(patchOut.ok, true);
-    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("private-display/DisplayImports.js")));
-    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("private-audio/AudioImports.js")));
-    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("private-gpu/GpuImports.js")));
-    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("private-wayland/WaylandCompositor.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("display/DisplayImports.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("audio/AudioImports.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("gpu/GpuImports.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("wayland/WaylandCompositor.js")));
 
     const syncOut = JSON.parse(
       execFileSync("python3", [BUILD_SCRIPT, "--check-sync", runtimeDir], { encoding: "utf8" }),
@@ -2610,7 +2610,7 @@ const active_generated_code_retires = new Set();
     assert.deepEqual(syncOut.mismatches, []);
     assert.deepEqual(syncOut.syntaxErrors, []);
 
-    const waylandDst = fs.readFileSync(path.join(mirroredRuntime, "private-wayland", "WaylandCompositor.js"));
+    const waylandDst = fs.readFileSync(path.join(mirroredRuntime, "wayland", "WaylandCompositor.js"));
     const waylandSrc = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/wayland/WaylandCompositor.js")));
     assert.equal(waylandDst.equals(waylandSrc), true);
     const workerPatchedText = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
@@ -2625,7 +2625,7 @@ const active_generated_code_retires = new Set();
   }
 });
 
-test("build-private-code-arena-runtime.py clears gpuServiceWorker.onmessage and closes mainWgslCache on teardown", () => {
+test("build-code-arena-runtime.py clears gpuServiceWorker.onmessage and closes mainWgslCache on teardown", () => {
   const buildSrc = fs.readFileSync(BUILD_SCRIPT, "utf8");
   assert.match(buildSrc, /gpuServiceWorker\.onmessage = null;/);
   assert.match(buildSrc, /void mainWgslCache\.close\(\)\.catch\(\(\) => \{\}\);/);

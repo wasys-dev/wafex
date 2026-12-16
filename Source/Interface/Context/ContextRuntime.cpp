@@ -64,7 +64,7 @@ void DestroyWorkerCodeCache(std::unique_ptr<WorkerPersistentCodeCache>& Cache) n
 void ContextImpl::WasmThreadRuntime::ClearRuntimeHandles(WasmThreadRuntime& Runtime,
                                                          fextl::unordered_map<uint64_t, CPU::CodeHandle>& SlotToHandle) {
   Runtime.SingleStepBlocks.clear();
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
   Runtime.SlotReverseIndex.clear();
 #endif
   if (!SlotToHandle.empty()) {
@@ -187,7 +187,7 @@ ScopedWasmWorkerCodeCache::~ScopedWasmWorkerCodeCache() {
   }
 }
 
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
 bool ContextImpl::WasmThreadRuntime::ResetAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread) {
   if (!Thread || !Thread->LookupCache || !Thread->CPUBackend) {
     return false;
@@ -374,7 +374,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
         }
       }
 
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
       auto Victims = Runtime->Transport.SelectEvictionSlots();
       if (!Victims.empty()) {
         std::sort(Victims.begin(), Victims.end());
@@ -496,7 +496,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
             }
             StaleHandles.push_back(Handle);
           }
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
           std::sort(StaleSlots.begin(), StaleSlots.end());
           StaleSlots.erase(std::unique(StaleSlots.begin(), StaleSlots.end()), StaleSlots.end());
           if (!StaleSlots.empty()) {
@@ -532,7 +532,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
         }
         const uint64_t EntryKey = FEX::HLE::WafexCodeCacheKey(Frame, Config.Is64BitMode, Address);
         Thread->LookupCache->AddWasmBlockMapping(Thread, EntryKey, CodePages, Handle);
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
         auto& SlotInfo = Runtime->SlotReverseIndex[*Slot];
         if (SlotInfo.Addresses.empty() && !CodePages.empty()) {
           SlotInfo.CodePages.assign(CodePages.begin(), CodePages.end());
@@ -572,7 +572,7 @@ extern "C" FEX_DEFAULT_VISIBILITY void WafexDestroyWorkerCodeCache() noexcept {
 
 namespace FEXCore::CPU {
 bool ResetWasmGeneratedCodeAfterFork(Core::InternalThreadState* Thread) {
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
   if (!Thread || !Thread->CTX) {
     return false;
   }
@@ -585,7 +585,7 @@ bool ResetWasmGeneratedCodeAfterFork(Core::InternalThreadState* Thread) {
 }
 
 bool ResetWasmGeneratedCodeForExec(Core::InternalThreadState* Thread) {
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
   if (!Thread || !Thread->CTX) {
     return false;
   }

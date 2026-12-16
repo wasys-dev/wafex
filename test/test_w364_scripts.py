@@ -19,7 +19,7 @@ def _load_module(name: str, rel_path: str):
     return mod
 
 
-ARENA_MOD = _load_module("build_private_code_arena_runtime", "scripts/build-private-code-arena-runtime.py")
+ARENA_MOD = _load_module("build_private_code_arena_runtime", "scripts/build-code-arena-runtime.py")
 ASSEMBLE_MOD = _load_module("assemble_wine_rootfs", "scripts/assemble-wine-rootfs.py")
 
 

@@ -5,7 +5,7 @@
 
 #if defined(ARCHITECTURE_wasm64)
 #include "Interface/Core/CodeManager.h"
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
 #include "Interface/Utils/GeneratedCodeTransport.h"
 
 #include <memory>
@@ -16,7 +16,7 @@
 #include "wafex/RuntimeImports.h"
 
 namespace FEXCore::Context {
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
 inline std::shared_ptr<CPU::GeneratedCodeTransport> RetainWasmCodeTransport(ContextImpl& Context, Core::InternalThreadState* Thread);
 inline bool ResetWasmGeneratedCodeAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread);
 inline bool ResetWasmGeneratedCodeForExec(ContextImpl& Context, Core::InternalThreadState* Thread);
@@ -48,9 +48,9 @@ void ClearWasmWorkerRuntimeHandles(void* Runtime,
                                    fextl::unordered_map<uint64_t, CPU::CodeHandle>& SlotToHandle);
 
 struct ContextImpl::WasmThreadRuntime {
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
   using TransportType = CPU::GeneratedCodeTransport;
-  TransportType Transport {{WAFEX_MAX_MEMORY_PAGES, WAFEX_PRIVATE_CODE_ARENA_SLOTS}};
+  TransportType Transport {{WAFEX_MAX_MEMORY_PAGES, WAFEX_CODE_ARENA_SLOTS}};
 #else
   using TransportType = CPU::LinuxModuleTransport;
   TransportType Transport {{WAFEX_MAX_MEMORY_PAGES}};
@@ -66,7 +66,7 @@ struct ContextImpl::WasmThreadRuntime {
   // Match both address and handle so invalidation/recompilation cannot make a
   // normal multi-instruction block eligible for a later single-step request.
   fextl::unordered_map<uint64_t, uint64_t> SingleStepBlocks;
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
   struct SlotReverseEntry {
     fextl::vector<uint64_t> Addresses;
     fextl::vector<uint64_t> CodePages;
@@ -74,7 +74,7 @@ struct ContextImpl::WasmThreadRuntime {
   fextl::unordered_map<uint64_t, SlotReverseEntry> SlotReverseIndex;
 #endif
 
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
 private:
   static bool ResetAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread);
   static bool ResetForExec(ContextImpl& Context, Core::InternalThreadState* Thread);
@@ -105,7 +105,7 @@ private:
     ClearRuntimeHandles(*static_cast<WasmThreadRuntime*>(Runtime), SlotToHandle);
   }
 
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
   static std::shared_ptr<TransportType> RetainTransport(ContextImpl& Context, Core::InternalThreadState* Thread) {
     std::scoped_lock Lock {Context.CodeBufferListLock};
     const auto& Runtime = Context.WasmRuntimes.at(Thread);

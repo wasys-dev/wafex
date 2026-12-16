@@ -189,7 +189,7 @@ test("fex-browser-runner.html wires diskMode === http-cow with HttpCowBlockDevic
   const html = fs.readFileSync(runnerPath, "utf8");
   assert.match(html, /diskMode !== "http-cow"/);
   assert.match(html, /diskMode === "http-cow"/);
-  assert.match(html, /\/kernel\/dist\/private-display\/HttpCowBlockDevice\.js/);
+  assert.match(html, /\/kernel\/dist\/display\/HttpCowBlockDevice\.js/);
   assert.match(html, /createHttpCowBlockDevice/);
 });
 

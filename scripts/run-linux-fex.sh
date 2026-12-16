@@ -259,7 +259,7 @@ if [[ -n $bundle_manifest ]]; then
     browser_bytes="$(realpath -e -- "$browser_kernel_package/node_modules/@wasys-dev/bytes/dist/index.js")" ||
       fail 'browser bundle kernel package is missing its bytes module'
   else
-    browser_bytes="$(realpath -e -- "$browser_kernel_package/node_modules/@lowland/bytes/dist/index.js")" ||
+    browser_bytes="$(realpath -e -- "$browser_kernel_package/node_modules/@wasys-dev/bytes/dist/index.js")" ||
       fail 'browser bundle kernel package is missing its bytes module'
   fi
   for asset in "$kernel_js" "$browser_vmlinux" "$browser_bytes"; do

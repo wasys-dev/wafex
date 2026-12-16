@@ -9,7 +9,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts/build-private-code-arena-runtime.py"
+SCRIPT = ROOT / "scripts/build-code-arena-runtime.py"
 SPEC = importlib.util.spec_from_file_location("build_private_code_arena_runtime", SCRIPT)
 BUILDER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUILDER)
@@ -183,7 +183,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertTrue(source_result["workerImports"])
 
             kernel_source = temp / "kernel/src"
-            staged = temp / "kernel/dist/private-code-arena"
+            staged = temp / "kernel/dist/code-arena"
             kernel_source.mkdir(parents=True)
             staged_info = BUILDER.stage_arena(kernel_source, staged, exported_package)
             self.assertEqual(staged_info["codeArenaSource"], "distro-package")
@@ -202,7 +202,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 (staged / "GeneratedCodeArena.js").read_text(encoding="utf-8"),
                 "export class GeneratedCodeArena {}\n",
             )
-            imports_types = (kernel_source / "private-code-arena/GeneratedCodeImports.d.ts").read_text(
+            imports_types = (kernel_source / "code-arena/GeneratedCodeImports.d.ts").read_text(
                 encoding="utf-8"
             )
             self.assertNotIn("fex_jit_v1", imports_types)
@@ -212,7 +212,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 "Fixture notice retained with the published package.\n",
             )
 
-            generic_staged = temp / "generic/kernel/dist/private-code-arena"
+            generic_staged = temp / "generic/kernel/dist/code-arena"
             generic_staged.parent.mkdir(parents=True)
             generic_source = temp / "generic/kernel/src"
             generic_source.mkdir(parents=True)
@@ -361,12 +361,12 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             fallback_source = temp / "fallback/src"
             fallback_source.mkdir(parents=True)
             fallback = BUILDER.stage_arena(
-                fallback_source, temp / "fallback/dist/private-code-arena"
+                fallback_source, temp / "fallback/dist/code-arena"
             )
-            self.assertEqual(fallback["codeArenaSource"], "private-compat-fallback")
+            self.assertEqual(fallback["codeArenaSource"], "compat-fallback")
             self.assertIsNone(fallback["codeArenaVersion"])
             self.assertTrue(
-                (temp / "fallback/dist/private-code-arena/PersistentCodeCache.js").is_file()
+                (temp / "fallback/dist/code-arena/PersistentCodeCache.js").is_file()
             )
 
             (source_package / "package.json").unlink()

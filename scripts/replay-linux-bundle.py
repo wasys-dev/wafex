@@ -92,7 +92,7 @@ def main():
         package = kernel_dist.parent
         bytes_candidate = package / "node_modules/@wasys-dev/bytes/dist/index.js"
         if not bytes_candidate.exists():
-            bytes_candidate = package / "node_modules/@lowland/bytes/dist/index.js"
+            bytes_candidate = package / "node_modules/@wasys-dev/bytes/dist/index.js"
         if (
             readable_asset(vmlinux) != (package / "vmlinux.wasm").resolve(strict=True)
             or readable_asset(bytes_module) != bytes_candidate.resolve(strict=True)

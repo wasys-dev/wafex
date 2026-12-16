@@ -2,7 +2,7 @@
 #include "wafex/Dispatcher.h"
 #include "wafex/FlattenedSignal.h"
 #include "wafex/FrameProfile.h"
-#if defined(WAFEX_PRIVATE_GUI_BRIDGE)
+#if defined(WAFEX_GUI_BRIDGE)
 #include "wafex/GuestDisplayGpuBridge.h"
 #endif
 #if defined(ARCHITECTURE_wasm64)
@@ -23,7 +23,7 @@
 #include "wafex/TailCache.h"
 #include "wafex/UserPoll.h"
 #include "Interface/Context/Context.h"
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
 #include "Interface/Context/ContextRuntime.h"
 #endif
 #include "Interface/Core/CodeManager.h"
@@ -108,7 +108,7 @@ namespace {
   struct TailDispatchState {
     Core::CpuStateFrame* Frame {};
     CodeManager* Manager {};
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
     GeneratedCodeTransport* Transport {};
 #endif
     bool ProcessIs64Bit {};
@@ -367,7 +367,7 @@ namespace {
 #endif
 
     auto& Manager = CTX->GetWasmCodeManager(Thread);
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
     auto Transport = Context::RetainWasmCodeTransport(*CTX, Thread);
 #else
     using BlockEntry = uint64_t (*)(Core::CpuStateFrame*);
@@ -605,7 +605,7 @@ namespace {
           ThreadWasmTailCache.Insert(CacheKey, ResolvedSlot, EpochBefore, EpochAfter);
         }
       }
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
       Transport->MarkUsed(ResolvedSlot);
 #endif
 
@@ -768,7 +768,7 @@ namespace {
       const uint64_t ThunkNsBefore = ProfEnabled ? WafexGetThreadFrameProfile().ThunkNs : 0;
       const uint64_t Reason = [&] {
         TailDispatchState Normal {Frame, &Manager};
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
         Normal.Transport = Transport.get();
 #endif
         Normal.ProcessIs64Bit = CTX->Config.Is64BitMode;
@@ -789,7 +789,7 @@ namespace {
 #endif
         WasmFastPathPointersScope FastPathPointersScope {Frame, Mode, SingleStep, CTX->Config.Is64BitMode, Normal.AllowFastSyscall};
         WasmJitExecutionStateScope JitExecScope {true, SingleStep};
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
         return Transport->Invoke(ResolvedSlot, reinterpret_cast<uint64_t>(Frame));
 #else
         // A Wasm C++ function pointer is a canonical table index. Only the
@@ -1199,7 +1199,7 @@ namespace {
           PrevRIP = CurrentRIP;
         };
 
-#if defined(WAFEX_PRIVATE_GUI_BRIDGE)
+#if defined(WAFEX_GUI_BRIDGE)
         const uint64_t SysStartNs = ProfEnabled ? WafexMonotonicNs() : 0;
         if (!CompatInt80 && FEX::HLE::TryHandleGuiBridgeSyscall(Frame)) {
           if (ProfEnabled) {
@@ -1529,7 +1529,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexResolveTailTarget(Core::CpuState
   const uint64_t CacheKey = FEX::HLE::WafexCodeCacheKey(Frame, ProcessIs64Bit, RIP);
   const uint64_t EpochBefore = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
   if (const uint64_t CachedSlot = ThreadWasmTailCache.Lookup(CacheKey, EpochBefore); CachedSlot != 0) {
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
     ActiveTailDispatch.Transport->MarkUsed(CachedSlot);
 #endif
     return CachedSlot;
@@ -1556,7 +1556,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexResolveTailTarget(Core::CpuState
   }
   const uint64_t EpochAfter = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
   ThreadWasmTailCache.Insert(CacheKey, Slot, EpochBefore, EpochAfter);
-#if defined(WAFEX_PRIVATE_CODE_ARENA) && WAFEX_PRIVATE_CODE_ARENA
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
   if (Slot != 0) {
     ActiveTailDispatch.Transport->MarkUsed(Slot);
   }
