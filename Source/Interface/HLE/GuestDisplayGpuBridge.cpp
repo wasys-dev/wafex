@@ -152,6 +152,13 @@ bool BindGuestRegion(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddr, si
   return true;
 }
 
+enum class FbPixelTransform : uint8_t {
+  Copy = 0,
+  SwapRB = 1,
+  Rotr8 = 2,
+  Bswap32 = 3,
+};
+
 struct DisplaySurfaceState {
   TranslatedRegion Region;
   uint32_t Width = 0;
@@ -169,7 +176,8 @@ struct DisplaySurfaceState {
   uint32_t FbStride = 0;
   bool HasFbIoctl = false;
   struct fb_var_screeninfo CachedVarInfo {};
-  bool FbSwizzleRB = false;
+  FbPixelTransform PixelTransform = FbPixelTransform::Copy;
+  uint8_t ModKeyMask = 0;
   int32_t CursorX = 0;
   int32_t CursorY = 0;
 };
@@ -252,6 +260,52 @@ int32_t CreateLinuxGpuContext(GpuBridgeState&& State) noexcept {
   return Handle;
 }
 
+int32_t WriteAllIov(int Fd, struct iovec* Iov, int IovCnt) noexcept {
+  int Idx = 0;
+  while (Idx < IovCnt) {
+    const ssize_t Written = ::writev(Fd, Iov + Idx, IovCnt - Idx);
+    if (Written < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return -errno;
+    }
+    if (Written == 0) {
+      return -EIO;
+    }
+    size_t Remaining = static_cast<size_t>(Written);
+    while (Idx < IovCnt && Remaining > 0) {
+      if (Remaining >= Iov[Idx].iov_len) {
+        Remaining -= Iov[Idx].iov_len;
+        ++Idx;
+      } else {
+        Iov[Idx].iov_base = static_cast<uint8_t*>(Iov[Idx].iov_base) + Remaining;
+        Iov[Idx].iov_len -= Remaining;
+        Remaining = 0;
+      }
+    }
+  }
+  return 0;
+}
+
+int32_t PwriteAll(int Fd, const uint8_t* Buf, size_t Len, off_t Off) noexcept {
+  size_t Done = 0;
+  while (Done < Len) {
+    const ssize_t Written = ::pwrite(Fd, Buf + Done, Len - Done, Off + static_cast<off_t>(Done));
+    if (Written < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return -errno;
+    }
+    if (Written == 0) {
+      return -EIO;
+    }
+    Done += static_cast<size_t>(Written);
+  }
+  return 0;
+}
+
 int32_t SubmitLinuxGpuCommands(int32_t Ctx, GpuBridgeState& State, uint32_t WriteOffset, uint32_t Flags) noexcept {
   auto* RingBase = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(State.CmdRing.HostPtr));
   if (!RingBase || State.CmdRing.Bytes < sizeof(FexGpuCmdRingHeader)) {
@@ -285,8 +339,9 @@ int32_t SubmitLinuxGpuCommands(int32_t Ctx, GpuBridgeState& State, uint32_t Writ
       ++IovCnt;
     }
   }
-  if (::writev(State.DrmFd, Iov, IovCnt) < 0) {
-    return -errno;
+  const int32_t WriteRc = WriteAllIov(State.DrmFd, Iov, IovCnt);
+  if (WriteRc < 0) {
+    return WriteRc;
   }
   State.ReadOffset = WriteOff;
   State.CompletedSeq = NextSeq;
@@ -302,17 +357,56 @@ void DestroyLinuxGpuContext(GpuBridgeState& State) noexcept {
   }
 }
 
-inline void CopyPixelsRow(uint8_t* Dst, const uint8_t* Src, size_t Bytes, bool SwizzleRB) noexcept {
-  if (!SwizzleRB) {
+FbPixelTransform SelectFbPixelTransform(const struct fb_var_screeninfo& VInfo, uint32_t Format) noexcept {
+  if (VInfo.red.offset == 16 && VInfo.blue.offset == 0) {
+    if (Format == FEX_DISP_FORMAT_ABGR8888) {
+      return FbPixelTransform::SwapRB;
+    }
+    if (Format == FEX_DISP_FORMAT_RGBA8888) {
+      return FbPixelTransform::Rotr8;
+    }
+    return FbPixelTransform::Copy;
+  }
+  if (VInfo.red.offset == 0 && VInfo.blue.offset == 16) {
+    if (Format == FEX_DISP_FORMAT_ARGB8888) {
+      return FbPixelTransform::SwapRB;
+    }
+    if (Format == FEX_DISP_FORMAT_RGBA8888) {
+      return FbPixelTransform::Bswap32;
+    }
+    return FbPixelTransform::Copy;
+  }
+  return FbPixelTransform::Copy;
+}
+
+inline void CopyPixelsRow(uint8_t* Dst, const uint8_t* Src, size_t Bytes, FbPixelTransform Transform) noexcept {
+  if (Transform == FbPixelTransform::Copy) {
     std::memcpy(Dst, Src, Bytes);
     return;
   }
   size_t i = 0;
-  for (; i + 4 <= Bytes; i += 4) {
-    uint32_t Px = 0;
-    std::memcpy(&Px, Src + i, 4);
-    Px = ((Px & 0x00ff0000u) >> 16) | (Px & 0xff00ff00u) | ((Px & 0x000000ffu) << 16);
-    std::memcpy(Dst + i, &Px, 4);
+  if (Transform == FbPixelTransform::SwapRB) {
+    for (; i + 4 <= Bytes; i += 4) {
+      uint32_t Px = 0;
+      std::memcpy(&Px, Src + i, 4);
+      Px = ((Px & 0x00ff0000u) >> 16) | (Px & 0xff00ff00u) | ((Px & 0x000000ffu) << 16);
+      std::memcpy(Dst + i, &Px, 4);
+    }
+  } else if (Transform == FbPixelTransform::Rotr8) {
+    for (; i + 4 <= Bytes; i += 4) {
+      uint32_t Px = 0;
+      std::memcpy(&Px, Src + i, 4);
+      Px = (Px >> 8) | (Px << 24);
+      std::memcpy(Dst + i, &Px, 4);
+    }
+  } else {
+    for (; i + 4 <= Bytes; i += 4) {
+      uint32_t Px = 0;
+      std::memcpy(&Px, Src + i, 4);
+      Px = ((Px & 0x000000ffu) << 24) | ((Px & 0x0000ff00u) << 8) |
+           ((Px & 0x00ff0000u) >> 8) | ((Px & 0xff000000u) >> 24);
+      std::memcpy(Dst + i, &Px, 4);
+    }
   }
   for (; i < Bytes; ++i) {
     Dst[i] = Src[i];
@@ -414,7 +508,7 @@ int32_t CreateLinuxDisplaySurface(uint32_t Width, uint32_t Height, uint32_t Form
       Surface.CachedVarInfo = VInfo;
       Surface.CachedVarInfo.xoffset = 0;
       Surface.CachedVarInfo.yoffset = 0;
-      Surface.FbSwizzleRB = (VInfo.red.offset == 16 && VInfo.blue.offset == 0 && Format == FEX_DISP_FORMAT_RGBA8888);
+      Surface.PixelTransform = SelectFbPixelTransform(VInfo, Format);
     }
   }
   if (!Surface.HasFbIoctl) {
@@ -455,22 +549,24 @@ int32_t PresentLinuxDisplaySurface(DisplaySurfaceState& Surface, uint32_t X, uin
   if (RowBytes > 0 && CopyH > 0) {
     if (Surface.FbMapped != nullptr) {
       if (StartX == 0 && CopyW == Surface.Width && Surface.StrideBytes == Surface.FbStride &&
-          static_cast<size_t>(StartY + CopyH) * Surface.FbStride <= Surface.FbMapBytes) {
+          static_cast<size_t>(StartY + CopyH) * Surface.FbStride <= Surface.FbMapBytes &&
+          static_cast<size_t>(StartY + CopyH) * Surface.StrideBytes <= Surface.Region.Bytes) {
         const size_t Off = static_cast<size_t>(StartY) * Surface.FbStride;
         CopyPixelsRow(Surface.FbMapped + Off, SrcBase + Off, static_cast<size_t>(CopyH) * Surface.FbStride,
-                      Surface.FbSwizzleRB);
+                      Surface.PixelTransform);
       } else {
         for (uint32_t Row = 0; Row < CopyH; ++Row) {
           const size_t SrcOff = static_cast<size_t>(StartY + Row) * Surface.StrideBytes + static_cast<size_t>(StartX) * 4u;
           const size_t DstOff = static_cast<size_t>(StartY + Row) * Surface.FbStride + static_cast<size_t>(StartX) * 4u;
           if (DstOff + RowBytes <= Surface.FbMapBytes && SrcOff + RowBytes <= Surface.Region.Bytes) {
-            CopyPixelsRow(Surface.FbMapped + DstOff, SrcBase + SrcOff, RowBytes, Surface.FbSwizzleRB);
+            CopyPixelsRow(Surface.FbMapped + DstOff, SrcBase + SrcOff, RowBytes, Surface.PixelTransform);
           }
         }
       }
     } else {
       std::vector<uint8_t> RowBuf;
-      if (Surface.FbSwizzleRB) {
+      const bool NeedsTransform = Surface.PixelTransform != FbPixelTransform::Copy;
+      if (NeedsTransform) {
         RowBuf.resize(RowBytes);
       }
       for (uint32_t Row = 0; Row < CopyH; ++Row) {
@@ -478,12 +574,13 @@ int32_t PresentLinuxDisplaySurface(DisplaySurfaceState& Surface, uint32_t X, uin
         const size_t DstOff = static_cast<size_t>(StartY + Row) * Surface.FbStride + static_cast<size_t>(StartX) * 4u;
         if (SrcOff + RowBytes <= Surface.Region.Bytes) {
           const uint8_t* WritePtr = SrcBase + SrcOff;
-          if (Surface.FbSwizzleRB) {
-            CopyPixelsRow(RowBuf.data(), WritePtr, RowBytes, true);
+          if (NeedsTransform) {
+            CopyPixelsRow(RowBuf.data(), WritePtr, RowBytes, Surface.PixelTransform);
             WritePtr = RowBuf.data();
           }
-          if (::pwrite(Surface.FbFd, WritePtr, RowBytes, static_cast<off_t>(DstOff)) < 0) {
-            return -errno;
+          const int32_t WriteRc = PwriteAll(Surface.FbFd, WritePtr, RowBytes, static_cast<off_t>(DstOff));
+          if (WriteRc < 0) {
+            return WriteRc;
           }
         }
       }
@@ -496,6 +593,60 @@ int32_t PresentLinuxDisplaySurface(DisplaySurfaceState& Surface, uint32_t X, uin
   return 0;
 }
 
+void UpdateModifierMask(uint8_t& Mask, uint16_t Code, int32_t Value) noexcept {
+  uint8_t Bit = 0;
+  switch (Code) {
+    case KEY_LEFTSHIFT:
+      Bit = 1u << 0;
+      break;
+    case KEY_RIGHTSHIFT:
+      Bit = 1u << 1;
+      break;
+    case KEY_LEFTCTRL:
+      Bit = 1u << 2;
+      break;
+    case KEY_RIGHTCTRL:
+      Bit = 1u << 3;
+      break;
+    case KEY_LEFTALT:
+      Bit = 1u << 4;
+      break;
+    case KEY_RIGHTALT:
+      Bit = 1u << 5;
+      break;
+    case KEY_LEFTMETA:
+      Bit = 1u << 6;
+      break;
+    case KEY_RIGHTMETA:
+      Bit = 1u << 7;
+      break;
+    default:
+      return;
+  }
+  if (Value != 0) {
+    Mask |= Bit;
+  } else {
+    Mask &= static_cast<uint8_t>(~Bit);
+  }
+}
+
+uint32_t ComputeDispModifiers(uint8_t Mask) noexcept {
+  uint32_t Mods = FEX_DISP_MOD_NONE;
+  if (Mask & ((1u << 0) | (1u << 1))) {
+    Mods |= FEX_DISP_MOD_SHIFT;
+  }
+  if (Mask & ((1u << 2) | (1u << 3))) {
+    Mods |= FEX_DISP_MOD_CTRL;
+  }
+  if (Mask & ((1u << 4) | (1u << 5))) {
+    Mods |= FEX_DISP_MOD_ALT;
+  }
+  if (Mask & ((1u << 6) | (1u << 7))) {
+    Mods |= FEX_DISP_MOD_META;
+  }
+  return Mods;
+}
+
 int32_t PollLinuxDisplayEvents(DisplaySurfaceState& Surface, FexDispEventRing* Ring, uint32_t MaxEvents) noexcept {
   if (!Ring) {
     return -EFAULT;
@@ -504,109 +655,185 @@ int32_t PollLinuxDisplayEvents(DisplaySurfaceState& Surface, FexDispEventRing* R
     return 0;
   }
 
+  const uint32_t RawCap = __atomic_load_n(&Ring->capacity, __ATOMIC_RELAXED);
+  const uint32_t Cap = (RawCap == 0u || RawCap > FEX_DISP_EVENT_RING_CAPACITY)
+                           ? FEX_DISP_EVENT_RING_CAPACITY
+                           : RawCap;
+  const uint32_t Avail = fex_disp_event_ring_available(Ring);
+  const uint32_t RingFree = (Avail < Cap) ? (Cap - Avail) : 0u;
+  const uint32_t Limit = std::min(MaxEvents, RingFree);
+  if (Limit == 0) {
+    return 0;
+  }
+
   int32_t Pushed = 0;
-  struct input_event Ev {};
-  for (size_t FdIdx = 0; FdIdx < Surface.EvdevFdCount && static_cast<uint32_t>(Pushed) < MaxEvents; ++FdIdx) {
+  struct input_event Batch[64] {};
+  for (size_t FdIdx = 0; FdIdx < Surface.EvdevFdCount && static_cast<uint32_t>(Pushed) < Limit; ++FdIdx) {
     const int EvFd = Surface.EvdevFds[FdIdx];
     if (EvFd < 0) {
       continue;
     }
-    while (static_cast<uint32_t>(Pushed) < MaxEvents) {
-      const ssize_t N = ::read(EvFd, &Ev, sizeof(Ev));
-      if (N != static_cast<ssize_t>(sizeof(Ev))) {
+    bool HasPendingMotion = false;
+    FexDispEvent PendingMotion {};
+    auto FlushPendingMotion = [&]() -> bool {
+      if (!HasPendingMotion) {
+        return true;
+      }
+      HasPendingMotion = false;
+      if (!fex_disp_event_ring_push(Ring, &PendingMotion)) {
+        return false;
+      }
+      ++Pushed;
+      return true;
+    };
+
+    bool RingFull = false;
+    while (static_cast<uint32_t>(Pushed) < Limit && !RingFull) {
+      const size_t Want = std::min<size_t>(Limit - static_cast<uint32_t>(Pushed), 64u);
+      ssize_t N = 0;
+      do {
+        N = ::read(EvFd, Batch, Want * sizeof(struct input_event));
+      } while (N < 0 && errno == EINTR);
+      if (N < static_cast<ssize_t>(sizeof(struct input_event))) {
         break;
       }
 
-      FexDispEvent Out {};
-      Out.timestamp_ms = static_cast<uint32_t>(
-        static_cast<uint64_t>(Ev.input_event_sec) * 1000ull +
-        static_cast<uint64_t>(Ev.input_event_usec) / 1000ull);
+      const size_t Count = static_cast<size_t>(N) / sizeof(struct input_event);
+      for (size_t i = 0; i < Count && static_cast<uint32_t>(Pushed) < Limit; ++i) {
+        const struct input_event& Ev = Batch[i];
+        const uint32_t TimestampMs = static_cast<uint32_t>(
+          static_cast<uint64_t>(Ev.input_event_sec) * 1000ull +
+          static_cast<uint64_t>(Ev.input_event_usec) / 1000ull);
 
-      if (Ev.type == EV_KEY) {
-        if (Ev.code == BTN_LEFT || Ev.code == BTN_RIGHT || Ev.code == BTN_MIDDLE
+        if (Ev.type == EV_SYN) {
+          if (Ev.code == SYN_REPORT && !FlushPendingMotion()) {
+            RingFull = true;
+            break;
+          }
+          continue;
+        }
+
+        if (Ev.type == EV_REL && (Ev.code == REL_X || Ev.code == REL_Y)) {
+          if (!HasPendingMotion) {
+            HasPendingMotion = true;
+            PendingMotion = {};
+            PendingMotion.type = FEX_DISP_EVENT_MOUSE_MOTION;
+          }
+          if (Ev.code == REL_X) {
+            Surface.CursorX += Ev.value;
+            PendingMotion.dx += Ev.value;
+          } else {
+            Surface.CursorY += Ev.value;
+            PendingMotion.dy += Ev.value;
+          }
+          PendingMotion.timestamp_ms = TimestampMs;
+          PendingMotion.modifiers = ComputeDispModifiers(Surface.ModKeyMask);
+          PendingMotion.x = Surface.CursorX;
+          PendingMotion.y = Surface.CursorY;
+          continue;
+        }
+
+        if (Ev.type == EV_ABS && (Ev.code == ABS_X || Ev.code == ABS_Y)) {
+          if (!HasPendingMotion) {
+            HasPendingMotion = true;
+            PendingMotion = {};
+            PendingMotion.type = FEX_DISP_EVENT_MOUSE_MOTION;
+          }
+          if (Ev.code == ABS_X) {
+            PendingMotion.dx += Ev.value - Surface.CursorX;
+            Surface.CursorX = Ev.value;
+          } else {
+            PendingMotion.dy += Ev.value - Surface.CursorY;
+            Surface.CursorY = Ev.value;
+          }
+          PendingMotion.timestamp_ms = TimestampMs;
+          PendingMotion.modifiers = ComputeDispModifiers(Surface.ModKeyMask);
+          PendingMotion.x = Surface.CursorX;
+          PendingMotion.y = Surface.CursorY;
+          continue;
+        }
+
+        if (!FlushPendingMotion()) {
+          RingFull = true;
+          break;
+        }
+        if (static_cast<uint32_t>(Pushed) >= Limit) {
+          break;
+        }
+
+        FexDispEvent Out {};
+        Out.timestamp_ms = TimestampMs;
+
+        if (Ev.type == EV_KEY) {
+          if (Ev.code == BTN_LEFT || Ev.code == BTN_RIGHT || Ev.code == BTN_MIDDLE
 #ifdef BTN_SIDE
-            || Ev.code == BTN_SIDE
+              || Ev.code == BTN_SIDE
 #endif
 #ifdef BTN_EXTRA
-            || Ev.code == BTN_EXTRA
+              || Ev.code == BTN_EXTRA
 #endif
-        ) {
-          Out.type = Ev.value ? FEX_DISP_EVENT_MOUSE_BUTTON_DOWN : FEX_DISP_EVENT_MOUSE_BUTTON_UP;
-          if (Ev.code == BTN_LEFT) {
-            Out.key_or_button = 1;
-          } else if (Ev.code == BTN_RIGHT) {
-            Out.key_or_button = 2;
-          } else if (Ev.code == BTN_MIDDLE) {
-            Out.key_or_button = 3;
-          }
+          ) {
+            Out.type = Ev.value ? FEX_DISP_EVENT_MOUSE_BUTTON_DOWN : FEX_DISP_EVENT_MOUSE_BUTTON_UP;
+            if (Ev.code == BTN_LEFT) {
+              Out.key_or_button = 1;
+            } else if (Ev.code == BTN_RIGHT) {
+              Out.key_or_button = 2;
+            } else if (Ev.code == BTN_MIDDLE) {
+              Out.key_or_button = 3;
+            }
 #ifdef BTN_SIDE
-          else if (Ev.code == BTN_SIDE) {
-            Out.key_or_button = 4;
+            else if (Ev.code == BTN_SIDE) {
+              Out.key_or_button = 4;
+            }
+#endif
+            else {
+              Out.key_or_button = 5;
+            }
+          } else {
+            UpdateModifierMask(Surface.ModKeyMask, Ev.code, Ev.value);
+            Out.type = Ev.value ? FEX_DISP_EVENT_KEY_DOWN : FEX_DISP_EVENT_KEY_UP;
+            Out.key_or_button = static_cast<int32_t>(Ev.code);
+          }
+          Out.modifiers = ComputeDispModifiers(Surface.ModKeyMask);
+          Out.x = Surface.CursorX;
+          Out.y = Surface.CursorY;
+        } else if (Ev.type == EV_REL) {
+          if (Ev.code == REL_WHEEL) {
+            Out.type = FEX_DISP_EVENT_MOUSE_WHEEL;
+            Out.modifiers = ComputeDispModifiers(Surface.ModKeyMask);
+            Out.x = Surface.CursorX;
+            Out.y = Surface.CursorY;
+            Out.dy = Ev.value;
+          }
+#ifdef REL_HWHEEL
+          else if (Ev.code == REL_HWHEEL) {
+            Out.type = FEX_DISP_EVENT_MOUSE_WHEEL;
+            Out.modifiers = ComputeDispModifiers(Surface.ModKeyMask);
+            Out.x = Surface.CursorX;
+            Out.y = Surface.CursorY;
+            Out.dx = Ev.value;
           }
 #endif
           else {
-            Out.key_or_button = 5;
+            continue;
           }
         } else {
-          Out.type = Ev.value ? FEX_DISP_EVENT_KEY_DOWN : FEX_DISP_EVENT_KEY_UP;
-          Out.key_or_button = static_cast<int32_t>(Ev.code);
-        }
-        Out.x = Surface.CursorX;
-        Out.y = Surface.CursorY;
-      } else if (Ev.type == EV_REL) {
-        if (Ev.code == REL_X) {
-          Surface.CursorX += Ev.value;
-          Out.type = FEX_DISP_EVENT_MOUSE_MOTION;
-          Out.x = Surface.CursorX;
-          Out.y = Surface.CursorY;
-          Out.dx = Ev.value;
-        } else if (Ev.code == REL_Y) {
-          Surface.CursorY += Ev.value;
-          Out.type = FEX_DISP_EVENT_MOUSE_MOTION;
-          Out.x = Surface.CursorX;
-          Out.y = Surface.CursorY;
-          Out.dy = Ev.value;
-        } else if (Ev.code == REL_WHEEL) {
-          Out.type = FEX_DISP_EVENT_MOUSE_WHEEL;
-          Out.x = Surface.CursorX;
-          Out.y = Surface.CursorY;
-          Out.dy = Ev.value;
-        }
-#ifdef REL_HWHEEL
-        else if (Ev.code == REL_HWHEEL) {
-          Out.type = FEX_DISP_EVENT_MOUSE_WHEEL;
-          Out.x = Surface.CursorX;
-          Out.y = Surface.CursorY;
-          Out.dx = Ev.value;
-        }
-#endif
-        else {
           continue;
         }
-      } else if (Ev.type == EV_ABS) {
-        if (Ev.code == ABS_X) {
-          Out.dx = Ev.value - Surface.CursorX;
-          Surface.CursorX = Ev.value;
-          Out.type = FEX_DISP_EVENT_MOUSE_MOTION;
-          Out.x = Surface.CursorX;
-          Out.y = Surface.CursorY;
-        } else if (Ev.code == ABS_Y) {
-          Out.dy = Ev.value - Surface.CursorY;
-          Surface.CursorY = Ev.value;
-          Out.type = FEX_DISP_EVENT_MOUSE_MOTION;
-          Out.x = Surface.CursorX;
-          Out.y = Surface.CursorY;
-        } else {
-          continue;
+
+        if (!fex_disp_event_ring_push(Ring, &Out)) {
+          RingFull = true;
+          break;
         }
-      } else {
-        continue;
+        ++Pushed;
       }
 
-      if (!fex_disp_event_ring_push(Ring, &Out)) {
+      if (N < static_cast<ssize_t>(Want * sizeof(struct input_event))) {
         break;
       }
-      ++Pushed;
+    }
+    if (!RingFull && static_cast<uint32_t>(Pushed) < Limit) {
+      FlushPendingMotion();
     }
   }
   return Pushed;

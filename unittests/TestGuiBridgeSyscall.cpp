@@ -536,5 +536,183 @@ int main() {
     std::filesystem::remove_all(TempDir);
   }
 
+  // Verify evdev EV_SYN motion coalescing, modifier tracking, and bounded MaxEvents pagination.
+  {
+    const auto TempDir = std::filesystem::temp_directory_path() /
+                         ("wafex_evdev_coalesce_test_" + std::to_string(static_cast<long>(::getpid())));
+    std::filesystem::create_directories(TempDir);
+    const auto FbPath = TempDir / "fb0.bin";
+    const auto EvPath = TempDir / "event0.bin";
+
+    {
+      std::ofstream FbOut(FbPath, std::ios::binary | std::ios::trunc);
+      std::vector<uint8_t> Zeros(64, 0);
+      FbOut.write(reinterpret_cast<const char*>(Zeros.data()), static_cast<std::streamsize>(Zeros.size()));
+    }
+    {
+      struct input_event Evs[13] {};
+      Evs[0].type = EV_ABS; Evs[0].code = ABS_X; Evs[0].value = 100;
+      Evs[1].type = EV_ABS; Evs[1].code = ABS_Y; Evs[1].value = 200;
+      Evs[2].type = EV_SYN; Evs[2].code = SYN_REPORT; Evs[2].value = 0;
+      Evs[3].type = EV_REL; Evs[3].code = REL_X; Evs[3].value = 5;
+      Evs[4].type = EV_REL; Evs[4].code = REL_Y; Evs[4].value = -3;
+      Evs[5].type = EV_SYN; Evs[5].code = SYN_REPORT; Evs[5].value = 0;
+      Evs[6].type = EV_KEY; Evs[6].code = KEY_LEFTSHIFT; Evs[6].value = 1;
+      Evs[7].type = EV_KEY; Evs[7].code = KEY_RIGHTSHIFT; Evs[7].value = 1;
+      Evs[8].type = EV_KEY; Evs[8].code = KEY_A; Evs[8].value = 1;
+      Evs[9].type = EV_KEY; Evs[9].code = KEY_LEFTSHIFT; Evs[9].value = 0;
+      Evs[10].type = EV_KEY; Evs[10].code = KEY_B; Evs[10].value = 1;
+      Evs[11].type = EV_KEY; Evs[11].code = KEY_RIGHTSHIFT; Evs[11].value = 0;
+      Evs[12].type = EV_KEY; Evs[12].code = KEY_C; Evs[12].value = 1;
+      std::ofstream EvOut(EvPath, std::ios::binary | std::ios::trunc);
+      EvOut.write(reinterpret_cast<const char*>(Evs), sizeof(Evs));
+    }
+
+    ::setenv("WAFEX_DISPLAY_BACKEND", "fbdev", 1);
+    ::setenv("WAFEX_FBDEV_PATH", FbPath.c_str(), 1);
+    ::setenv("WAFEX_EVDEV_PATH", EvPath.c_str(), 1);
+
+    std::vector<uint8_t> GuestFB(4 * 4 * 4, 0);
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_CREATE;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 4;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = 4;
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = FEX_DISP_FORMAT_ABGR8888;
+    Frame.State.gregs[FEXCore::X86State::REG_R10] = reinterpret_cast<uint64_t>(GuestFB.data());
+    Frame.State.gregs[FEXCore::X86State::REG_R8] = 16;
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    const int64_t Surf = static_cast<int64_t>(Frame.State.gregs[FEXCore::X86State::REG_RAX]);
+    assert(Surf >= 0x10000);
+
+    // First poll with MaxEvents=2 must not drop events beyond the 2-event batch.
+    FexDispEventRing Ring1 {};
+    fex_disp_event_ring_init(&Ring1, FEX_DISP_EVENT_RING_CAPACITY);
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_POLL_EVENTS;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Surf);
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(&Ring1);
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = 2;
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 2);
+    assert(Ring1.events[0].type == FEX_DISP_EVENT_MOUSE_MOTION &&
+           Ring1.events[0].x == 100 && Ring1.events[0].y == 200 &&
+           Ring1.events[0].dx == 100 && Ring1.events[0].dy == 200);
+    assert(Ring1.events[1].type == FEX_DISP_EVENT_MOUSE_MOTION &&
+           Ring1.events[1].x == 105 && Ring1.events[1].y == 197 &&
+           Ring1.events[1].dx == 5 && Ring1.events[1].dy == -3);
+
+    // Second poll drains remaining key events with Shift modifier tracking.
+    FexDispEventRing Ring2 {};
+    fex_disp_event_ring_init(&Ring2, FEX_DISP_EVENT_RING_CAPACITY);
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_POLL_EVENTS;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Surf);
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(&Ring2);
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = 16;
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 7);
+    assert(Ring2.events[2].type == FEX_DISP_EVENT_KEY_DOWN && Ring2.events[2].key_or_button == KEY_A);
+    assert((Ring2.events[2].modifiers & FEX_DISP_MOD_SHIFT) != 0);
+    assert(Ring2.events[4].type == FEX_DISP_EVENT_KEY_DOWN && Ring2.events[4].key_or_button == KEY_B);
+    assert((Ring2.events[4].modifiers & FEX_DISP_MOD_SHIFT) != 0);
+    assert(Ring2.events[6].type == FEX_DISP_EVENT_KEY_DOWN && Ring2.events[6].key_or_button == KEY_C);
+    assert(Ring2.events[6].modifiers == 0);
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_DESTROY;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Surf);
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+
+    ::unsetenv("WAFEX_DISPLAY_BACKEND");
+    ::unsetenv("WAFEX_FBDEV_PATH");
+    ::unsetenv("WAFEX_EVDEV_PATH");
+    std::filesystem::remove_all(TempDir);
+  }
+
+  // Verify DRM command-ring wraparound submission (3-iovec WriteAllIov).
+  {
+    const auto TempDir = std::filesystem::temp_directory_path() /
+                         ("wafex_drm_wrap_test_" + std::to_string(static_cast<long>(::getpid())));
+    std::filesystem::create_directories(TempDir);
+    const auto DrmPath = TempDir / "renderD128";
+    {
+      std::ofstream Out(DrmPath, std::ios::binary | std::ios::trunc);
+      assert(Out.is_open());
+    }
+
+    ::setenv("WAFEX_GPU_BACKEND", "drm", 1);
+    ::setenv("WAFEX_DRM_RENDER_PATH", DrmPath.c_str(), 1);
+
+    alignas(16) uint8_t RingBuf[sizeof(FexGpuCmdRingHeader) + 32] {};
+    auto* Hdr = reinterpret_cast<FexGpuCmdRingHeader*>(RingBuf);
+    Hdr->data_bytes = 32;
+    uint8_t* Data = RingBuf + sizeof(FexGpuCmdRingHeader);
+
+    // Batch 1: 24 bytes [0..24)
+    const uint32_t Batch1[6] = {1u, 2u, 3u, 4u, 5u, 6u};
+    std::memcpy(Data, Batch1, sizeof(Batch1));
+    Hdr->write_offset = 24;
+
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_CREATE;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(RingBuf);
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = sizeof(RingBuf);
+    Frame.State.gregs[FEXCore::X86State::REG_R10] = 0;
+    Frame.State.gregs[FEXCore::X86State::REG_R8] = 0;
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    const int64_t Ctx = static_cast<int64_t>(Frame.State.gregs[FEXCore::X86State::REG_RAX]);
+    assert(Ctx >= 0x10000);
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_SUBMIT;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Ctx);
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = 24;
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = 0;
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+    assert(Hdr->read_offset == 24 && Hdr->submit_seq == 1);
+
+    // Batch 2: 16 bytes wrapping [24..32) + [0..8)
+    const uint32_t Batch2Tail[2] = {0xDEAD0001u, 0xDEAD0002u};
+    const uint32_t Batch2Head[2] = {0xBEEF0003u, 0xBEEF0004u};
+    std::memcpy(Data + 24, Batch2Tail, sizeof(Batch2Tail));
+    std::memcpy(Data, Batch2Head, sizeof(Batch2Head));
+    Hdr->write_offset = 8;
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_SUBMIT;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Ctx);
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = 8;
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = 0;
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+    assert(Hdr->read_offset == 8 && Hdr->submit_seq == 2);
+
+    struct PacketHdr {
+      uint32_t Magic, Version;
+      int32_t CtxId;
+      uint32_t Flags, PayloadBytes, Seq;
+    } Pkt1 {}, Pkt2 {};
+    uint32_t Read1[6] {};
+    uint32_t Read2[4] {};
+    {
+      std::ifstream DrmIn(DrmPath, std::ios::binary);
+      DrmIn.read(reinterpret_cast<char*>(&Pkt1), sizeof(Pkt1));
+      DrmIn.read(reinterpret_cast<char*>(Read1), sizeof(Read1));
+      DrmIn.read(reinterpret_cast<char*>(&Pkt2), sizeof(Pkt2));
+      DrmIn.read(reinterpret_cast<char*>(Read2), sizeof(Read2));
+      assert(Pkt1.Magic == 0x57464750u && Pkt1.Seq == 1 && Pkt1.PayloadBytes == 24);
+      assert(Pkt2.Magic == 0x57464750u && Pkt2.Seq == 2 && Pkt2.PayloadBytes == 16);
+      assert(Read2[0] == 0xDEAD0001u && Read2[1] == 0xDEAD0002u);
+      assert(Read2[2] == 0xBEEF0003u && Read2[3] == 0xBEEF0004u);
+    }
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_DESTROY;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Ctx);
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+
+    ::unsetenv("WAFEX_GPU_BACKEND");
+    ::unsetenv("WAFEX_DRM_RENDER_PATH");
+    std::filesystem::remove_all(TempDir);
+  }
+
   return 0;
 }
