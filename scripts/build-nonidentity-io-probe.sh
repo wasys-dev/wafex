@@ -13,7 +13,7 @@ else
 fi
 build_dir="${WAFEX64_BUILD_DIR:-/tmp/wafex64-d76ef92-build}"
 output_dir="${FEX_NONIDENTITY_IO_BUILD_DIR:-/tmp/fex-nonidentity-io-probe}"
-run_private="${FEX_PRIVATE_COMMAND_WRAPPER:-/tmp/fex-sdk-nix-bootstrap/run-private-command}"
+command_wrapper="${WAFEX_COMMAND_WRAPPER:-/tmp/wafex-sdk-nix-bootstrap/run-command}"
 
 usage() {
   cat <<'EOF'
@@ -48,7 +48,7 @@ while (($#)); do
   esac
 done
 
-for required in "$build_dir/compile_commands.json" "$build_dir/CMakeCache.txt" "$fex_source/FEXCore/include/FEXCore/Core/CoreState.h" "$run_private"; do
+for required in "$build_dir/compile_commands.json" "$build_dir/CMakeCache.txt" "$fex_source/FEXCore/include/FEXCore/Core/CoreState.h" "$command_wrapper"; do
   [[ -e $required ]] || { printf 'required input is missing: %s\n' "$required" >&2; exit 2; }
 done
 
@@ -64,7 +64,7 @@ printf 'FEX headers: %s\n' "$fex_source"
 printf 'Compile flags: %s\n' "$build_dir/compile_commands.json"
 printf 'Output module: %s/nonidentity-io.wasm\n' "$output_dir"
 
-"$run_private" python3 - "$build_dir" "$fex_source" "$prototype_root" "$output_dir" <<'PY'
+"$command_wrapper" python3 - "$build_dir" "$fex_source" "$prototype_root" "$output_dir" <<'PY'
 import json
 import pathlib
 import shlex

@@ -9,7 +9,7 @@ sdk_root="${SDK_ROOT:-/nix/store/vbx25l1g1zgdwfbxi007q20qf4pwbr19-linux-wasm-dyn
 runtime_assets="${RUNTIME_ASSETS:-/nix/store/a8c526a6fbpw9kacp3cj4s6dgp06r9hc-linux-wasm-runtime-assets-wasm64}"
 kernel_js="${KERNEL_JS:-/tmp/linux-wasm-c5debac-worker-publication-runtime-20261113/dist/index.js}"
 fex_build="${FEX_BUILD:-/tmp/fex-main-mawk-division-20261113/fex-build}"
-private_command="${PRIVATE_COMMAND:-/tmp/fex-sdk-nix-bootstrap/run-private-command}"
+command_wrapper="${WAFEX_COMMAND_WRAPPER:-/tmp/wafex-sdk-nix-bootstrap/run-command}"
 
 if [[ -e $work_dir ]]; then
   printf 'xz fixture work directory already exists; preserve it and choose a fresh WORK_DIR: %s\n' "$work_dir" >&2
@@ -74,7 +74,7 @@ run_xz() {
   local expected_stdout="$2"
   shift 2
 
-  "$private_command" "$run_linux_fex" \
+  "$command_wrapper" "$run_linux_fex" \
     --sdk-root "$sdk_root" \
     --runtime-assets "$runtime_assets" \
     --kernel-js "$kernel_js" \

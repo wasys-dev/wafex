@@ -36,7 +36,7 @@ Build the libm thunk surface. Host and guest use separate CMake build trees:
 the host is compiled with the wasm64 Linux64 SDK,
 while the x86-64 guest thunk is compiled with the native host compiler. Invoke
 this script in the selected SDK environment (for example, through the SDK's
-run-private-command wrapper).
+run-command wrapper).
 EOF
 }
 

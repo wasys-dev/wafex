@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if (($# != 2)); then
-  echo 'usage: run-linux-runtime.sh <runtime-assets-wasm64-store-path> <private-runtime.wasm>' >&2
+  echo 'usage: run-linux-runtime.sh <runtime-assets-wasm64-store-path> <runtime.wasm>' >&2
   exit 2
 fi
 
@@ -15,7 +15,7 @@ if [[ ! $runtime_assets =~ ^/nix/store/${store_hash}-linux-wasm-runtime-assets-w
   exit 2
 fi
 if [[ ! -s $runtime_wasm ]]; then
-  printf 'private runtime wasm is missing or empty: %s\n' "$runtime_wasm" >&2
+  printf 'runtime wasm is missing or empty: %s\n' "$runtime_wasm" >&2
   exit 2
 fi
 

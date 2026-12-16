@@ -30,7 +30,7 @@ import subprocess
 
 DEFAULT_BUILD = Path("/tmp/fex-host-thunks-wasm64-build")
 DEFAULT_OUTPUT = Path("/tmp/fex-thunk-host-reference-main-provider")
-DEFAULT_RUNNER = Path("/tmp/fex-sdk-nix-bootstrap/run-private-command")
+DEFAULT_RUNNER = Path("/tmp/wafex-sdk-nix-bootstrap/run-command")
 TARGET = "fex_thunk_test-host-64"
 REQUIRED_PROVIDER_EXPORTS = {
     "abort",
@@ -456,15 +456,15 @@ def main() -> int:
         type=Path,
         help="module output path; defaults to the diagnostic output directory",
     )
-    parser.add_argument("--run-private-command", type=Path, default=DEFAULT_RUNNER)
+    parser.add_argument("--command-wrapper", type=Path, default=DEFAULT_RUNNER)
     args = parser.parse_args()
 
     build_dir = resolve_existing_path(args.build_dir, "--build-dir")
     if not build_dir.is_dir():
         fail(f"--build-dir is not a directory: {build_dir}")
-    runner = resolve_existing_path(args.run_private_command, "--run-private-command")
+    runner = resolve_existing_path(args.command_wrapper, "--command-wrapper")
     if not runner.is_file() or not os.access(runner, os.X_OK):
-        fail(f"--run-private-command is not an executable file: {runner}")
+        fail(f"--command-wrapper is not an executable file: {runner}")
     if args.output_dir.is_symlink() or (args.output_dir.exists() and not args.output_dir.is_dir()):
         fail(f"--output-dir must be a directory (not a symlink or file): {args.output_dir}")
     output_dir = args.output_dir.resolve()

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Run from the private JIT root on a Linux x86-64 host.
    c++ -std=c++20 -DARCHITECTURE_wasm64=1 -ISource \
-     -isystem ../FEX-wasm/FEXCore/include -isystem ../FEX-wasm/External/fmt/include \
+     -isystem External/FEX/FEXCore/include -isystem External/FEX/External/fmt/include \
      test/loop-scalar-ioctl.cpp Source/Interface/HLE/GuestBlockIoctl.cpp \
      -Wl,--wrap=syscall -o /tmp/loop-scalar-ioctl && /tmp/loop-scalar-ioctl
 */
