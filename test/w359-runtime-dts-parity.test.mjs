@@ -8,16 +8,21 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 
-test("All runtime/private-{gpu,display,audio,wayland} .d.ts declarations match .js exports", async () => {
+const WEB_DEVICES_SRC = path.join(
+  path.dirname(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/package.json"))),
+  "src",
+);
+
+test("All @wasys-dev/web-devices {gpu,display,audio,wayland} .d.ts declarations match .js exports", async () => {
   const dirs = [
-    "runtime/audio",
-    "runtime/display",
-    "runtime/gpu",
-    "runtime/wayland",
+    "audio",
+    "display",
+    "gpu",
+    "wayland",
   ];
   let checked = 0;
   for (const relDir of dirs) {
-    const absDir = path.join(REPO_ROOT, relDir);
+    const absDir = path.join(WEB_DEVICES_SRC, relDir);
     for (const file of fs.readdirSync(absDir)) {
       if (!file.endsWith(".d.ts")) continue;
       const base = file.slice(0, -5);

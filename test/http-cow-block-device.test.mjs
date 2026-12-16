@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   createHttpCowBlockDevice,
   MAX_HTTP_COW_DISK_BYTES,
-} from "../runtime/display/HttpCowBlockDevice.js";
+} from "@wasys-dev/web-devices/display/HttpCowBlockDevice.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");

@@ -6,24 +6,24 @@ import path from "node:path";
 import process from "node:process";
 import { performance } from "node:perf_hooks";
 
-import { FexAudioFormat, createAudioImports } from "../runtime/audio/AudioImports.js";
-import { createDisplayImports } from "../runtime/display/DisplayImports.js";
-import { createOpfsBlockDevice } from "../runtime/display/OpfsBlockDevice.js";
+import { FexAudioFormat, createAudioImports } from "@wasys-dev/web-devices/audio/AudioImports.js";
+import { createDisplayImports } from "@wasys-dev/web-devices/display/DisplayImports.js";
+import { createOpfsBlockDevice } from "@wasys-dev/web-devices/display/OpfsBlockDevice.js";
 import {
   FEX_GPU_RING_HEADER_BYTES,
   FEX_GPU_RING_MAGIC,
   FexGpuOpcode,
   createGpuImports,
   createTraceBackend,
-} from "../runtime/gpu/GpuImports.js";
+} from "@wasys-dev/web-devices/gpu/GpuImports.js";
 import {
   createNagaSpirvCompiler,
   lowerPushConstantsWgsl,
   splitCombinedImageSamplers,
-} from "../runtime/gpu/NagaSpirvBridge.js";
-import { translateSpirvToWgsl } from "../runtime/gpu/SpirvToWgsl.js";
-import { createVulkanWebGPUExecutor, FexGpuVulkanOpcode } from "../runtime/gpu/VulkanWebGPUExecutor.js";
-import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "../runtime/gpu/SoftwareRasterizer.js";
+} from "@wasys-dev/web-devices/gpu/NagaSpirvBridge.js";
+import { translateSpirvToWgsl } from "@wasys-dev/web-devices/gpu/SpirvToWgsl.js";
+import { createVulkanWebGPUExecutor, FexGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "@wasys-dev/web-devices/gpu/SoftwareRasterizer.js";
 import { GeneratedCodeArena } from "../Source/Interface/Utils/GeneratedCodeArena.mjs";
 import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
 

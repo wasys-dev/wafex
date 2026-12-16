@@ -9,9 +9,9 @@ import {
   WL_SHM_FORMAT_ARGB8888,
   attachDisplayInput,
   createWaylandCompositor,
-} from "../runtime/wayland/WaylandCompositor.js";
-import { createGpuDisplayPresenter } from "../runtime/display/GpuDisplayPresenter.js";
-import { createDisplayImports } from "../runtime/display/DisplayImports.js";
+} from "@wasys-dev/web-devices/wayland/WaylandCompositor.js";
+import { createGpuDisplayPresenter } from "@wasys-dev/web-devices/display/GpuDisplayPresenter.js";
+import { createDisplayImports } from "@wasys-dev/web-devices/display/DisplayImports.js";
 
 function fnv1a(bytes) {
   let h = 0x811c9dc5;

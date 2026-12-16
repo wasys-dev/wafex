@@ -1,0 +1,11 @@
+{
+  "name": "@wasys-dev/wafex",
+  "private": true,
+  "description": "WebAssembly x86-64 JIT emulator runtime and tests backed by @wasys-dev/distro packages.",
+  "license": "MIT",
+  "dependencies": {
+    "@wasys-dev/code-arena": "file:../linux-wasm-builder/sources/distro/packages/code-arena",
+    "@wasys-dev/host-abi-spec": "file:../linux-wasm-builder/sources/distro/packages/host-abi-spec",
+    "@wasys-dev/web-devices": "file:../linux-wasm-builder/sources/distro/packages/web-devices"
+  }
+}

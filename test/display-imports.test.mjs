@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const GPU_SERVICE_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/gpu/GpuServiceWorker.js");
 
 import {
   FEX_DISP_EVENT_BYTES,
@@ -16,9 +19,9 @@ import {
   writeClipboardToSharedBuffer,
   readClipboardFromSharedBuffer,
   pushEventToSharedRing,
-} from "../runtime/display/DisplayImports.js";
-import { createGpuDisplayPresenter } from "../runtime/display/GpuDisplayPresenter.js";
-import { createMultiWindowCompositor } from "../runtime/display/MultiWindowCompositor.js";
+} from "@wasys-dev/web-devices/display/DisplayImports.js";
+import { createGpuDisplayPresenter } from "@wasys-dev/web-devices/display/GpuDisplayPresenter.js";
+import { createMultiWindowCompositor } from "@wasys-dev/web-devices/display/MultiWindowCompositor.js";
 
 function makeRingInMemory(memory, offset, capacity) {
   const view = new DataView(memory.buffer, offset);
@@ -563,7 +566,7 @@ test("display_init carries sharedInputRing and fex-browser-runner registers it i
 
 test("GpuServiceWorker prewarms high-performance WebGPU with 5000ms timeout and logs fallback reason", async () => {
   const fs = await import("node:fs");
-  const gpuSvc = fs.readFileSync(new URL("../runtime/gpu/GpuServiceWorker.js", import.meta.url), "utf8");
+  const gpuSvc = fs.readFileSync(fileURLToPath(GPU_SERVICE_WORKER_URL), "utf8");
   assert.match(gpuSvc, /requestAdapter\(\{\s*powerPreference:\s*"high-performance"\s*\}\)/);
   assert.match(gpuSvc, /Promise\.race\(\[[\s\S]{0,400}?5000\)/);
   assert.match(gpuSvc, /console\.warn\(\s*"\[fex-gpu-service\] webgpu unavailable, falling back:"/);
@@ -742,7 +745,7 @@ test("GpuServiceWorker attach_client, RPC Atomics wakeup, and shutdown cleanup a
   });
 
   try {
-    await import(`../runtime/gpu/GpuServiceWorker.js?w119b=${Date.now()}`);
+    await import(`${GPU_SERVICE_WORKER_URL}?w119b=${Date.now()}`);
     await new Promise((r) => setTimeout(r, 20));
 
     let portClosed = false;
@@ -882,7 +885,7 @@ test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource m
     FEX_GPU_RING_MAGIC,
     FEX_GPU_ABI_VERSION,
     FEX_GPU_RING_HEADER_BYTES,
-  } = await import("../runtime/gpu/GpuImports.js");
+  } = await import("@wasys-dev/web-devices/gpu/GpuImports.js");
 
   // 1. GpuImports WebGL2 multi-round retire() cleanup
   const deleted = { shaders: 0, programs: 0, buffers: 0, textures: 0, vaos: 0, fbos: 0 };
@@ -1010,7 +1013,7 @@ test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource m
     for (let round = 0; round < 2; round++) {
       const scope = { postMessage() {}, close() {} };
       globalThis.self = scope;
-      await import(`../runtime/gpu/GpuServiceWorker.js?w128-r=${round}-${Date.now()}`);
+      await import(`${GPU_SERVICE_WORKER_URL}?w128-r=${round}-${Date.now()}`);
       await new Promise((r) => setTimeout(r, 25));
       const port = { onmessage: null, start() {}, close() {} };
       await scope.onmessage({ data: { type: "attach_client", port } });
@@ -1042,7 +1045,7 @@ test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource m
 });
 
 test("DisplayImports, GpuDisplayPresenter, and MultiWindowCompositor release listeners, surfaces, and buffers across multi-round restarts", async () => {
-  const { createGpuDisplayPresenter } = await import("../runtime/display/GpuDisplayPresenter.js");
+  const { createGpuDisplayPresenter } = await import("@wasys-dev/web-devices/display/GpuDisplayPresenter.js");
 
   for (let round = 0; round < 2; round++) {
     const listeners = new Map();
@@ -1179,7 +1182,7 @@ test("GpuServiceWorker emits wgslCacheHits/Misses/Entries in gpu_backend_info an
   });
 
   try {
-    await import(`../runtime/gpu/GpuServiceWorker.js?w131-status=${Date.now()}`);
+    await import(`${GPU_SERVICE_WORKER_URL}?w131-status=${Date.now()}`);
     await new Promise((r) => setTimeout(r, 30));
 
     const info = posted.find((m) => m?.type === "gpu_backend_info");
@@ -1216,7 +1219,7 @@ test("GpuServiceWorker emits wgslCacheHits/Misses/Entries in gpu_backend_info an
 });
 
 test("createIndexedDbWgslCache enforces maxEntries LRU eviction across memory and IndexedDB and GpuServiceWorker reports wgslCacheMaxEntries/Evictions", async () => {
-  const { createIndexedDbWgslCache } = await import("../runtime/gpu/NagaSpirvBridge.js");
+  const { createIndexedDbWgslCache } = await import("@wasys-dev/web-devices/gpu/NagaSpirvBridge.js");
 
   const deleted = [];
   const storeMap = new Map();
@@ -1297,7 +1300,7 @@ test("createIndexedDbWgslCache enforces maxEntries LRU eviction across memory an
     await cache.close();
 
     const gpuSvcSrc = (await import("node:fs")).readFileSync(
-      new URL("../runtime/gpu/GpuServiceWorker.js", import.meta.url),
+      fileURLToPath(GPU_SERVICE_WORKER_URL),
       "utf8",
     );
     assert.match(gpuSvcSrc, /maxEntries:\s*1024/);
@@ -1375,7 +1378,7 @@ test("GpuServiceWorker flushes and closes workerWgslCache/IndexedDB before destr
   });
 
   try {
-    await import(`../runtime/gpu/GpuServiceWorker.js?w137b-order=${Date.now()}`);
+    await import(`${GPU_SERVICE_WORKER_URL}?w137b-order=${Date.now()}`);
     await new Promise((r) => setTimeout(r, 30));
     await scope.onmessage({ data: { type: "shutdown" } });
 
@@ -1460,11 +1463,11 @@ test("GpuServiceWorker exposes workerWgslCache loadAll/size/getStats and hydrate
 
   try {
     const fs = await import("node:fs");
-    const gpuSvcSrc = fs.readFileSync(new URL("../runtime/gpu/GpuServiceWorker.js", import.meta.url), "utf8");
+    const gpuSvcSrc = fs.readFileSync(fileURLToPath(GPU_SERVICE_WORKER_URL), "utf8");
     assert.match(gpuSvcSrc, /loadAll:\s*\(targetMap\)\s*=>/);
     assert.match(gpuSvcSrc, /getStats:\s*\(\)\s*=>/);
 
-    await import(`../runtime/gpu/GpuServiceWorker.js?w127-wgsl=${Date.now()}`);
+    await import(`${GPU_SERVICE_WORKER_URL}?w127-wgsl=${Date.now()}`);
     await new Promise((r) => setTimeout(r, 30));
 
     const info = posted.find((m) => m?.type === "gpu_backend_info");

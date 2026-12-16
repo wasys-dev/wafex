@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createOpfsBlockDevice } from "../runtime/display/OpfsBlockDevice.js";
+const OPFS_BLOCK_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/display/OpfsBlockWorker.js");
+
+import { createOpfsBlockDevice } from "@wasys-dev/web-devices/display/OpfsBlockDevice.js";
 
 function createMockOpfsRoot({ supportSyncAccessHandle = false } = {}) {
   const files = new Map();
@@ -729,7 +731,7 @@ test("OpfsBlockDevice protects active multi-page span during eviction and OpfsBl
   });
 
   try {
-    await import("../runtime/display/OpfsBlockWorker.js");
+    await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js");
     globalThis.self.onmessage({ data: { id: 1, op: "open", name: "t.img", totalBytes: 4096, reset: true } });
     const writeBuf = new ArrayBuffer(512);
     new Uint8Array(writeBuf)[0] = 0x5a;
@@ -892,7 +894,7 @@ test("OpfsBlockDevice skips all-zero chunks during seeding and OpfsBlockWorker d
   });
 
   try {
-    const { handleOpfsWorkerMessage } = await import("../runtime/display/OpfsBlockWorker.js");
+    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js");
     await handleOpfsWorkerMessage({ id: 1, op: "open", name: "nospace.img", totalBytes: 4096, reset: false });
     await handleOpfsWorkerMessage({ id: 2, op: "write", offset: 0, buffer: new ArrayBuffer(512) });
 
@@ -1055,7 +1057,7 @@ test("OpfsBlockWorker reuses and grows scratch Uint8Array buffer across reads an
   });
 
   try {
-    const { handleOpfsWorkerMessage } = await import("../runtime/display/OpfsBlockWorker.js");
+    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js");
     await handleOpfsWorkerMessage({ id: 1, op: "open", name: "scratch.img", totalBytes: 131072, reset: false });
     await handleOpfsWorkerMessage({ id: 2, op: "read", offset: 0, length: 4096 });
     await handleOpfsWorkerMessage({ id: 3, op: "read", offset: 4096, length: 4096 });
@@ -1260,7 +1262,7 @@ test("OpfsBlockWorker onmessage serializes pipelined RPCs in FIFO order and hand
   });
 
   try {
-    await import("../runtime/display/OpfsBlockWorker.js?fifo=1");
+    await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js?fifo=1");
     const scope = globalThis.self;
     const payload = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
     scope.onmessage({ data: { id: 10, op: "open", name: "fifo.img", totalBytes: 8192, reset: false } });
@@ -1501,7 +1503,7 @@ test("OpfsBlockDevice recovers cleanly after interrupted 8 MiB seeding on both s
       },
     });
 
-    const workerMod = await import("../runtime/display/OpfsBlockWorker.js?recover=1");
+    const workerMod = await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js?recover=1");
     globalThis.Worker = class MockSeedRecoverWorker {
       constructor() {
         this.onmessage = null;
@@ -2060,7 +2062,7 @@ test("OpfsBlockDevice worker backend cleans up workerPending on postMessage thro
 });
 
 test("OpfsBlockWorker idempotent close, negative read/write bounds, and abortSeed cleanup on close throw", async () => {
-  const { handleOpfsWorkerMessage } = await import("../runtime/display/OpfsBlockWorker.js");
+  const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js");
   const origSelf = globalThis.self;
   const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const replies = [];
@@ -2566,7 +2568,7 @@ test("OpfsBlockDevice and OpfsBlockWorker track dirtySinceFlush to skip flush() 
   });
 
   try {
-    const { handleOpfsWorkerMessage } = await import("../runtime/display/OpfsBlockWorker.js?cleanflush=1");
+    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js?cleanflush=1");
     await handleOpfsWorkerMessage({ id: 1, op: "open", name: "w-clean.img", totalBytes: 16384, sparse: true });
     await handleOpfsWorkerMessage({ id: 2, op: "flush" });
     assert.equal(workerFlushCalls, 0);
@@ -2770,7 +2772,7 @@ test("OpfsBlockDevice synchronizes uid and writeGeneration across OpfsBlockWorke
     },
   });
 
-  const workerMod = await import(`../runtime/display/OpfsBlockWorker.js?syncdev=${Date.now()}`);
+  const workerMod = await import(`${OPFS_BLOCK_WORKER_URL}?syncdev=${Date.now()}`);
   globalThis.Worker = class SyncSnapWorker {
     constructor() {
       this.onmessage = null;
@@ -3034,7 +3036,7 @@ test("OpfsBlockDevice exposes zeroPageReadHits and worker skippedZeroWrites in g
     },
   });
 
-  const workerMod = await import(`../runtime/display/OpfsBlockWorker.js?w207stats=${Date.now()}`);
+  const workerMod = await import(`${OPFS_BLOCK_WORKER_URL}?w207stats=${Date.now()}`);
   globalThis.Worker = class ZeroStatsWorker {
     constructor() {
       this.onmessage = null;
@@ -3460,7 +3462,7 @@ test("OpfsBlockWorker validates write buffers, preserves Uint32Array bytes, and 
   });
 
   try {
-    const { handleOpfsWorkerMessage } = await import(`../runtime/display/OpfsBlockWorker.js?w226b=${Date.now()}`);
+    const { handleOpfsWorkerMessage } = await import(`${OPFS_BLOCK_WORKER_URL}?w226b=${Date.now()}`);
     await handleOpfsWorkerMessage({ id: 1, op: "open", name: "worker-err.img", totalBytes: 4096 });
     assert.equal(posted.at(-1).ok, true);
 

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { GeneratedCodeArena } from "../Source/Interface/Utils/GeneratedCodeArena.mjs";
 import { createGeneratedCodeImports } from "../Source/Interface/Utils/GeneratedCodeImports.mjs";
 import { inspectGeneratedCode } from "../Source/Interface/Utils/GeneratedCodeModule.mjs";
-import { handleCodeCacheHostMessage } from "../runtime/code-arena/CodeCacheHost.mjs";
+import { handleCodeCacheHostMessage } from "@wasys-dev/code-arena/CodeCacheHost.mjs";
 import {
   createPersistentCodeCache,
   createWasmModuleGcNudger,
@@ -30,7 +31,7 @@ function createCodeCacheIndexFactory(indexSource) {
 }
 
 function readCompiledCodeCacheHost(fs, path, kernelDist, repoRoot) {
-  const source = fs.readFileSync(path.join(repoRoot, "runtime/code-arena/CodeCacheHost.mjs"), "utf8");
+  const source = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
   const copied = fs.readFileSync(path.join(kernelDist, "private-code-arena/CodeCacheHost.js"), "utf8");
   assert.equal(copied, source, "runtime build copies the production code-cache host module");
   return copied;
@@ -3672,8 +3673,8 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-on
     assert.ok(outRuntime.runtimeModulesSynced >= 16);
     assert.match(fs.readFileSync(path.join(kernelDist, "index.js"), "utf8"), /case "code_cache_put":/);
     assert.match(fs.readFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "utf8"), /probeCodeCache/);
-    const expectedVulkan = fs.readFileSync(path.join(repoRoot, "runtime/gpu/VulkanWebGPUExecutor.js"), "utf8");
-    const expectedAudio = fs.readFileSync(path.join(repoRoot, "runtime/audio/WebAudioPlayer.js"), "utf8");
+    const expectedVulkan = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js")), "utf8");
+    const expectedAudio = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/audio/WebAudioPlayer.js")), "utf8");
     assert.equal(fs.readFileSync(path.join(kernelDist, "private-gpu", "VulkanWebGPUExecutor.js"), "utf8"), expectedVulkan);
     assert.equal(fs.readFileSync(path.join(runtimeDir, "private-gpu", "VulkanWebGPUExecutor.js"), "utf8"), expectedVulkan);
     assert.equal(fs.readFileSync(path.join(kernelDist, "private-audio", "WebAudioPlayer.js"), "utf8"), expectedAudio);
@@ -5791,7 +5792,7 @@ test("index.js keeps host hydrate promise and packed SAB alive for 1800000ms wit
       ],
       { input: indexSrc, encoding: "utf8" },
     );
-    const hostModule = fs.readFileSync(path.join(repoRoot, "runtime/code-arena/CodeCacheHost.mjs"), "utf8");
+    const hostModule = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
     assert.match(hostModule, /rawTtl\s*:\s*1800000/);
     assert.match(hostModule, /rawRebuildTtl\s*:\s*1800000/);
 

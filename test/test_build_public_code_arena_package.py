@@ -189,9 +189,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertEqual(staged_info["codeArenaSource"], "distro-package")
             self.assertEqual(staged_info["codeArenaVersion"], "0.1.0-test")
             self.assertIn("inspectGeneratedCode", staged_info["codeArenaExports"])
-            host_source = (ROOT / "runtime/code-arena/CodeCacheHost.mjs").read_text(
-                encoding="utf-8"
-            )
+            host_source = BUILDER.code_cache_host_module_source()
             self.assertEqual(
                 (staged / "CodeCacheHost.js").read_text(encoding="utf-8"),
                 host_source,

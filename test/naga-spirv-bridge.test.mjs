@@ -14,12 +14,12 @@ import {
   sanitizeNonFiniteBitcastWgsl,
   sanitizeSpirvForWebGpu,
   splitCombinedImageSamplers,
-} from "../runtime/gpu/NagaSpirvBridge.js";
+} from "@wasys-dev/web-devices/gpu/NagaSpirvBridge.js";
 import {
   compileSpirvToWgsl,
   createVulkanWebGPUExecutor,
   hashSpirvWords,
-} from "../runtime/gpu/VulkanWebGPUExecutor.js";
+} from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
 
 function findNagaWasmPath() {
   if (process.env.NAGA_SPV_WGSL_WASM) {
@@ -244,7 +244,7 @@ void main() {
 });
 
 test("createNagaSpirvCompiler FNV-1a LRU cache hits on repeated compiles and evicts LRU", async () => {
-  const { getCacheStats } = await import("../runtime/gpu/NagaSpirvBridge.js");
+  const { getCacheStats } = await import("@wasys-dev/web-devices/gpu/NagaSpirvBridge.js");
   const compiler = createNagaSpirvCompiler(wasmBytes, { maxCacheEntries: 2 });
 
   const spv1 = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(1.0); }\n", "vert");
@@ -336,7 +336,7 @@ test("createNagaSpirvCompiler maxCacheEntries=1 eviction, stress cycling, and in
 });
 
 test("splitCombinedImageSamplers rewrites SPIR-V 1.6 OpEntryPoint interface vars and OpName targets", async () => {
-  const { splitCombinedImageSamplers } = await import("../runtime/gpu/NagaSpirvBridge.js");
+  const { splitCombinedImageSamplers } = await import("@wasys-dev/web-devices/gpu/NagaSpirvBridge.js");
   // Minimal SPIR-V 1.6 module with OpEntryPoint listing combined var %8 and OpName %8 "tex"
   const enc = (op, wc) => ((wc & 0xffff) << 16) | (op & 0xffff);
   const words = [
@@ -872,7 +872,7 @@ void main() {
 });
 
 test("createNagaSpirvCompiler isolates cache keys by stageHint/executionModel and same-length SPIR-V content", async () => {
-  const { getCacheStats } = await import("../runtime/gpu/NagaSpirvBridge.js");
+  const { getCacheStats } = await import("@wasys-dev/web-devices/gpu/NagaSpirvBridge.js");
   const nagaPath = findNagaWasmPath();
   assert.ok(nagaPath, "naga_spv_wgsl.wasm must exist for test");
   const compiler = createNagaSpirvCompiler(fs.readFileSync(nagaPath));
@@ -903,7 +903,7 @@ void main() { gl_Position = vec4(p, 2.0); }
 });
 
 test("createIndexedDbWgslCache exposes getStats(), settles tx.onabort cleanly, and persists across rounds", async () => {
-  const { createIndexedDbWgslCache } = await import("../runtime/gpu/NagaSpirvBridge.js");
+  const { createIndexedDbWgslCache } = await import("@wasys-dev/web-devices/gpu/NagaSpirvBridge.js");
 
   // 1. Memory fallback stats
   const origIdb = globalThis.indexedDB;

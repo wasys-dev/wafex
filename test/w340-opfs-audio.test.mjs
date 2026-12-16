@@ -2,13 +2,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createOpfsBlockDevice } from "../runtime/display/OpfsBlockDevice.js";
-import { handleOpfsWorkerMessage } from "../runtime/display/OpfsBlockWorker.js";
+import { createOpfsBlockDevice } from "@wasys-dev/web-devices/display/OpfsBlockDevice.js";
+import { handleOpfsWorkerMessage } from "@wasys-dev/web-devices/display/OpfsBlockWorker.js";
 import {
   createAudioImports,
   FEX_AUDIO_RING_HEADER_BYTES,
   FexAudioFormat,
-} from "../runtime/audio/AudioImports.js";
+} from "@wasys-dev/web-devices/audio/AudioImports.js";
 
 test("OpfsBlockDevice throws on negative or out-of-range syncHandle.read error codes", async () => {
   const syncHandle = {

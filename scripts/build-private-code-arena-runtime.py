@@ -614,10 +614,10 @@ def stage_arena(
             worker_import_provider_options_module_source(helper_names),
             encoding="utf-8",
         )
-    shutil.copyfile(
-        PROJECT / "runtime" / "code-arena" / "CodeCacheHost.mjs",
-        output / "CodeCacheHost.js",
+    code_cache_host = _resolve_code_cache_host(
+        public_package.parent.parent if public_package else None
     )
+    shutil.copyfile(code_cache_host, output / "CodeCacheHost.js")
     notice_source = public_package / "THIRD_PARTY_NOTICES.md" if public_info else None
     notice_included = bool(notice_source and notice_source.is_file())
     if notice_included:
@@ -986,19 +986,43 @@ const retire_active_displays = () => {
 
 
 def _resolve_distro_or_local_dir(kind, distro_root=None):
+    candidates = []
     if distro_root is not None:
-        candidate = Path(distro_root) / "packages" / "web-devices" / "src" / kind
+        candidates.append(Path(distro_root) / "packages" / "web-devices" / "src" / kind)
+    candidates.append(PROJECT / "node_modules" / "@wasys-dev" / "web-devices" / "src" / kind)
+    env_distro = os.environ.get("WAFEX_DISTRO_DIR")
+    if env_distro:
+        candidates.append(Path(env_distro) / "packages" / "web-devices" / "src" / kind)
+    candidates.append(
+        PROJECT.parent / "linux-wasm-builder" / "sources" / "distro" / "packages" / "web-devices" / "src" / kind
+    )
+    for candidate in candidates:
         if candidate.is_dir():
             return candidate
-    return PROJECT / "runtime" / kind
+    raise FileNotFoundError(
+        f"cannot locate @wasys-dev/web-devices src/{kind}; run 'pnpm install --no-lockfile', "
+        "set WAFEX_DISTRO_DIR, or pass --distro-source"
+    )
 
 
 def _resolve_code_cache_host(distro_root=None):
+    candidates = []
     if distro_root is not None:
-        candidate = Path(distro_root) / "packages" / "code-arena" / "src" / "CodeCacheHost.mjs"
+        candidates.append(Path(distro_root) / "packages" / "code-arena" / "src" / "CodeCacheHost.mjs")
+    candidates.append(PROJECT / "node_modules" / "@wasys-dev" / "code-arena" / "src" / "CodeCacheHost.mjs")
+    env_distro = os.environ.get("WAFEX_DISTRO_DIR")
+    if env_distro:
+        candidates.append(Path(env_distro) / "packages" / "code-arena" / "src" / "CodeCacheHost.mjs")
+    candidates.append(
+        PROJECT.parent / "linux-wasm-builder" / "sources" / "distro" / "packages" / "code-arena" / "src" / "CodeCacheHost.mjs"
+    )
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
-    return PROJECT / "runtime" / "code-arena" / "CodeCacheHost.mjs"
+    raise FileNotFoundError(
+        "cannot locate @wasys-dev/code-arena src/CodeCacheHost.mjs; run 'pnpm install --no-lockfile', "
+        "set WAFEX_DISTRO_DIR, or pass --distro-source"
+    )
 
 
 def stage_display(source, output, distro_root=None):
@@ -3153,7 +3177,7 @@ def sync_runtime_dir(args):
             ("gpu", "private-gpu", GPU_SOURCES),
         )
         for src_subdir, dst_subdir, names in runtime_groups:
-            src_dir = PROJECT / "runtime" / src_subdir
+            src_dir = _resolve_distro_or_local_dir(src_subdir)
             for base_dir in (kernel_dist / dst_subdir, resolved / "runtime" / dst_subdir):
                 if not base_dir.is_dir():
                     continue
@@ -3260,7 +3284,7 @@ def check_sync_runtime_dir(args):
         mismatches.append({"path": str(index_js), "reason": "stale-cache-dispatch"})
 
     for src_subdir, dst_subdir, names in runtime_groups:
-        src_dir = PROJECT / "runtime" / src_subdir
+        src_dir = _resolve_distro_or_local_dir(src_subdir)
         for base_dir in (kernel_dist / dst_subdir, resolved / "runtime" / dst_subdir):
             if not base_dir.is_dir():
                 continue
@@ -3393,7 +3417,7 @@ def patch_runtime_dir(args):
         ("gpu", "private-gpu"),
         ("wayland", "private-wayland"),
     ):
-        src_dir = PROJECT / "runtime" / src_subdir
+        src_dir = _resolve_distro_or_local_dir(src_subdir)
         if not src_dir.is_dir():
             continue
         src_files = sorted(src_dir.glob("*.js"))
@@ -3653,7 +3677,7 @@ def main():
     parser.add_argument(
         "--patch-runtime-dir",
         type=Path,
-        help="Idempotently patch kernel/dist/index.js + worker.js, copy PersistentCodeCache.mjs + runtime/private-{display,audio,gpu,wayland}/*.js, and run node --check.",
+        help="Idempotently patch kernel/dist/index.js + worker.js, copy PersistentCodeCache.mjs + @wasys-dev/web-devices modules, and run node --check.",
     )
     parser.add_argument(
         "--check-sync",

@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createGpuDisplayPresenter } from "../runtime/display/GpuDisplayPresenter.js";
-import { createMultiWindowCompositor } from "../runtime/display/MultiWindowCompositor.js";
+import { createGpuDisplayPresenter } from "@wasys-dev/web-devices/display/GpuDisplayPresenter.js";
+import { createMultiWindowCompositor } from "@wasys-dev/web-devices/display/MultiWindowCompositor.js";
 
 function makeMockWebGL2Context({ failCompile = false } = {}) {
   const calls = [];

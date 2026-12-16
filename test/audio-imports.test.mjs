@@ -7,8 +7,8 @@ import {
   FEX_AUDIO_RING_HEADER_BYTES,
   FexAudioFormat,
   createAudioImports,
-} from "../runtime/audio/AudioImports.js";
-import { createWebAudioPlayer } from "../runtime/audio/WebAudioPlayer.js";
+} from "@wasys-dev/web-devices/audio/AudioImports.js";
+import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/WebAudioPlayer.js";
 
 function writeRingBytes(memory, ringOffset, capacityBytes, payload) {
   const header = new DataView(memory.buffer, ringOffset, FEX_AUDIO_RING_HEADER_BYTES);

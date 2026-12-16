@@ -5,7 +5,7 @@ import test from "node:test";
 import {
   FexDispPixelFormat,
   createDisplayImports,
-} from "../runtime/display/DisplayImports.js";
+} from "@wasys-dev/web-devices/display/DisplayImports.js";
 import {
   FEX_GPU_ABI_VERSION,
   FEX_GPU_RING_HEADER_BYTES,
@@ -19,8 +19,8 @@ import {
   createWebGL2Backend,
   createWebGPUBackend,
   normalizeGlslTo300Es,
-} from "../runtime/gpu/GpuImports.js";
-import { FexGpuVulkanOpcode } from "../runtime/gpu/VulkanWebGPUExecutor.js";
+} from "@wasys-dev/web-devices/gpu/GpuImports.js";
+import { FexGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
 
 function initRing(memory, ringOffset, ringBytes) {
   const view = new DataView(memory.buffer, ringOffset, FEX_GPU_RING_HEADER_BYTES);

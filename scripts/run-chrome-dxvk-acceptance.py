@@ -2802,10 +2802,23 @@ def build_static_assets(
     initramfs_path: Path,
     disk_img_path: Path | None,
 ) -> dict[str, tuple[Path, str]]:
+    env_check_candidates = [
+        runtime_dir / "private-display/BrowserEnvCheck.js",
+        kernel_dir / "dist/private-display/BrowserEnvCheck.js",
+        jit_root / "node_modules/@wasys-dev/web-devices/src/display/BrowserEnvCheck.js",
+    ]
+    if os.environ.get("WAFEX_DISTRO_DIR"):
+        env_check_candidates.append(
+            Path(os.environ["WAFEX_DISTRO_DIR"]) / "packages/web-devices/src/display/BrowserEnvCheck.js"
+        )
+    env_check_candidates.append(
+        jit_root.parent / "linux-wasm-builder/sources/distro/packages/web-devices/src/display/BrowserEnvCheck.js"
+    )
+    env_check_path = next((p for p in env_check_candidates if p.is_file()), env_check_candidates[-1])
     assets: dict[str, tuple[Path, str]] = {
         "/": (runtime_dir / "fex-browser-runner.html", "text/html; charset=utf-8"),
         "/index.html": (runtime_dir / "fex-browser-runner.html", "text/html; charset=utf-8"),
-        "/env-check.js": (jit_root / "runtime/display/BrowserEnvCheck.js", "application/javascript; charset=utf-8"),
+        "/env-check.js": (env_check_path, "application/javascript; charset=utf-8"),
         "/naga_spv_wgsl.wasm": (swarm_root / "naga_spv_wgsl.wasm", "application/wasm"),
         "/kernel/vmlinux.wasm": (kernel_dir / "vmlinux.wasm", "application/wasm"),
         "/bytes.js": (
