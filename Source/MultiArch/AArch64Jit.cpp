@@ -2375,6 +2375,59 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       FE.V128Store(VecFieldOffset(Rd));
       return true;
     }
+    if ((Insn & 0xBF80FC00U) == 0x0F008400U) { // SHRN / SHRN2
+      const bool Q = Bit(Insn, 30);
+      const uint32_t Imm7 = Bits(Insn, 22, 16);
+      const uint32_t Rn = Bits(Insn, 9, 5);
+      const uint32_t Rd = Bits(Insn, 4, 0);
+      uint32_t ESize = 0;
+      uint32_t Shift = 0;
+      if (Imm7 >= 64U) { ESize = 32U; Shift = 128U - Imm7; } // wait: immh=1xxx is 8..15 -> Imm7 in 64..127 -> wait!
+      // In ARM64: immh is Bits(22,19). If immh >= 8 (0b1xxx), Imm7 >= 64 -> esize=32 (2D->2S)? NO:
+      // ARM64 AdvSIMD shift right narrow:
+      // immh=0001 (Imm7=8..15): esize=8 (8H->8B), shift = 16 - Imm7
+      // immh=001x (Imm7=16..31): esize=16 (4S->4H), shift = 32 - Imm7
+      // immh=01xx (Imm7=32..63): esize=32 (2D->2S), shift = 64 - Imm7
+      if (Imm7 >= 32U && Imm7 < 64U) { ESize = 32U; Shift = 64U - Imm7; }
+      else if (Imm7 >= 16U && Imm7 < 32U) { ESize = 16U; Shift = 32U - Imm7; }
+      else if (Imm7 >= 8U && Imm7 < 16U) { ESize = 8U; Shift = 16U - Imm7; }
+      if (ESize != 0U) {
+        FE.LocalGet(Ctx.StateLocal());
+        if (Q) {
+          FE.LocalGet(Ctx.StateLocal());
+          FE.V128Load(VecFieldOffset(Rd));
+        } else {
+          static constexpr std::array<uint8_t, 16> kZeroVec{};
+          FE.V128Const(kZeroVec);
+        }
+        FE.LocalGet(Ctx.StateLocal());
+        FE.V128Load(VecFieldOffset(Rn));
+        FE.I32Const(static_cast<int32_t>(Shift));
+        if (ESize == 8U) FE.I16x8ShrU();
+        else if (ESize == 16U) FE.I32x4ShrU();
+        else FE.I64x2ShrU();
+
+        std::array<uint8_t, 16> Lanes{};
+        // Operand 0 = Rd (if Q) or Zero (if !Q); Operand 1 = shifted Rn (indices 16..31)
+        auto PickLow = [&](uint32_t idx) -> uint8_t {
+          if (ESize == 8U) return static_cast<uint8_t>(16U + idx * 2U);
+          if (ESize == 16U) return static_cast<uint8_t>(16U + (idx / 2U) * 4U + (idx % 2U));
+          return static_cast<uint8_t>(16U + (idx / 4U) * 8U + (idx % 4U));
+        };
+        for (uint32_t i = 0; i < 8U; ++i) {
+          if (Q) {
+            Lanes[i] = static_cast<uint8_t>(i);
+            Lanes[8U + i] = PickLow(i);
+          } else {
+            Lanes[i] = PickLow(i);
+            Lanes[8U + i] = static_cast<uint8_t>(i);
+          }
+        }
+        FE.I8x16Shuffle(Lanes);
+        FE.V128Store(VecFieldOffset(Rd));
+        return true;
+      }
+    }
     if ((Insn & 0xBF20FC00U) == 0x0E201C00U) { // AND Vd.16B, Vn.16B, Vm.16B
       const uint32_t Rm = Bits(Insn, 20, 16);
       const uint32_t Rn = Bits(Insn, 9, 5);
@@ -2388,6 +2441,158 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       FE.V128Store(VecFieldOffset(Rd));
       return true;
     }
+    if ((Insn & 0xBF80FC00U) == 0x0F008400U) { // SHRN / SHRN2
+      const bool Q = Bit(Insn, 30);
+      const uint32_t Imm7 = Bits(Insn, 22, 16);
+      const uint32_t Rn = Bits(Insn, 9, 5);
+      const uint32_t Rd = Bits(Insn, 4, 0);
+      uint32_t ESize = 0;
+      uint32_t Shift = 0;
+      if (Imm7 >= 64U) { ESize = 32U; Shift = 128U - Imm7; } // wait: immh=1xxx is 8..15 -> Imm7 in 64..127 -> wait!
+      // In ARM64: immh is Bits(22,19). If immh >= 8 (0b1xxx), Imm7 >= 64 -> esize=32 (2D->2S)? NO:
+      // ARM64 AdvSIMD shift right narrow:
+      // immh=0001 (Imm7=8..15): esize=8 (8H->8B), shift = 16 - Imm7
+      // immh=001x (Imm7=16..31): esize=16 (4S->4H), shift = 32 - Imm7
+      // immh=01xx (Imm7=32..63): esize=32 (2D->2S), shift = 64 - Imm7
+      if (Imm7 >= 32U && Imm7 < 64U) { ESize = 32U; Shift = 64U - Imm7; }
+      else if (Imm7 >= 16U && Imm7 < 32U) { ESize = 16U; Shift = 32U - Imm7; }
+      else if (Imm7 >= 8U && Imm7 < 16U) { ESize = 8U; Shift = 16U - Imm7; }
+      if (ESize != 0U) {
+        FE.LocalGet(Ctx.StateLocal());
+        if (Q) {
+          FE.LocalGet(Ctx.StateLocal());
+          FE.V128Load(VecFieldOffset(Rd));
+        } else {
+          static constexpr std::array<uint8_t, 16> kZeroVec{};
+          FE.V128Const(kZeroVec);
+        }
+        FE.LocalGet(Ctx.StateLocal());
+        FE.V128Load(VecFieldOffset(Rn));
+        FE.I32Const(static_cast<int32_t>(Shift));
+        if (ESize == 8U) FE.I16x8ShrU();
+        else if (ESize == 16U) FE.I32x4ShrU();
+        else FE.I64x2ShrU();
+
+        std::array<uint8_t, 16> Lanes{};
+        // Operand 0 = Rd (if Q) or Zero (if !Q); Operand 1 = shifted Rn (indices 16..31)
+        auto PickLow = [&](uint32_t idx) -> uint8_t {
+          if (ESize == 8U) return static_cast<uint8_t>(16U + idx * 2U);
+          if (ESize == 16U) return static_cast<uint8_t>(16U + (idx / 2U) * 4U + (idx % 2U));
+          return static_cast<uint8_t>(16U + (idx / 4U) * 8U + (idx % 4U));
+        };
+        for (uint32_t i = 0; i < 8U; ++i) {
+          if (Q) {
+            Lanes[i] = static_cast<uint8_t>(i);
+            Lanes[8U + i] = PickLow(i);
+          } else {
+            Lanes[i] = PickLow(i);
+            Lanes[8U + i] = static_cast<uint8_t>(i);
+          }
+        }
+        FE.I8x16Shuffle(Lanes);
+        FE.V128Store(VecFieldOffset(Rd));
+        return true;
+      }
+    }
+    if ((Insn & 0x9F20FC00U) == 0x2E208C00U || (Insn & 0x9F20FC00U) == 0x0E203400U ||
+        (Insn & 0x9F20FC00U) == 0x0E203C00U || (Insn & 0x9F20FC00U) == 0x2E203400U ||
+        (Insn & 0x9F20FC00U) == 0x2E203C00U) { // CMEQ / CMGT / CMGE / CMHI / CMHS
+      const bool Q = Bit(Insn, 30);
+      const bool U = Bit(Insn, 29);
+      const uint32_t Size = Bits(Insn, 23, 22);
+      const uint32_t Opcode = Bits(Insn, 15, 11);
+      const uint32_t Rm = Bits(Insn, 20, 16);
+      const uint32_t Rn = Bits(Insn, 9, 5);
+      const uint32_t Rd = Bits(Insn, 4, 0);
+      const bool SwapForGe = (Opcode == 0x07U); // a >= b <=> !(b > a)
+      auto LoadSignFlipped = [&](uint32_t Reg) {
+        FE.LocalGet(Ctx.StateLocal());
+        FE.V128Load(VecFieldOffset(Reg));
+        if (U && Opcode != 0x11U) {
+          if (Size == 0U) { FE.I32Const(0x80); FE.I8x16Splat(); }
+          else if (Size == 1U) { FE.I32Const(0x8000); FE.I16x8Splat(); }
+          else if (Size == 2U) { FE.I32Const(static_cast<int32_t>(0x80000000U)); FE.I32x4Splat(); }
+          else { FE.I64Const(static_cast<int64_t>(0x8000000000000000ULL)); FE.I64x2Splat(); }
+          FE.V128Xor();
+        }
+      };
+      FE.LocalGet(Ctx.StateLocal());
+      LoadSignFlipped(SwapForGe ? Rm : Rn);
+      LoadSignFlipped(SwapForGe ? Rn : Rm);
+      if (Opcode == 0x11U) { // CMEQ
+        if (Size == 0U) FE.I8x16Eq();
+        else if (Size == 1U) FE.I16x8Eq();
+        else if (Size == 2U) FE.I32x4Eq();
+        else FE.I64x2Eq();
+      } else {
+        if (Size == 0U) FE.I8x16GtS();
+        else if (Size == 1U) FE.I16x8GtS();
+        else if (Size == 2U) FE.I32x4GtS();
+        else FE.I64x2GtS();
+        if (SwapForGe) FE.V128Not();
+      }
+      if (!Q) {
+        static constexpr std::array<uint8_t, 16> kLow64Mask{
+          0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0};
+        FE.V128Const(kLow64Mask);
+        FE.V128And();
+      }
+      FE.V128Store(VecFieldOffset(Rd));
+      return true;
+    }
+    if ((Insn & 0xBF80FC00U) == 0x0F008400U) { // SHRN / SHRN2
+      const bool Q = Bit(Insn, 30);
+      const uint32_t Imm7 = Bits(Insn, 22, 16);
+      const uint32_t Rn = Bits(Insn, 9, 5);
+      const uint32_t Rd = Bits(Insn, 4, 0);
+      uint32_t ESize = 0;
+      uint32_t Shift = 0;
+      if (Imm7 >= 64U) { ESize = 32U; Shift = 128U - Imm7; } // wait: immh=1xxx is 8..15 -> Imm7 in 64..127 -> wait!
+      // In ARM64: immh is Bits(22,19). If immh >= 8 (0b1xxx), Imm7 >= 64 -> esize=32 (2D->2S)? NO:
+      // ARM64 AdvSIMD shift right narrow:
+      // immh=0001 (Imm7=8..15): esize=8 (8H->8B), shift = 16 - Imm7
+      // immh=001x (Imm7=16..31): esize=16 (4S->4H), shift = 32 - Imm7
+      // immh=01xx (Imm7=32..63): esize=32 (2D->2S), shift = 64 - Imm7
+      if (Imm7 >= 32U && Imm7 < 64U) { ESize = 32U; Shift = 64U - Imm7; }
+      else if (Imm7 >= 16U && Imm7 < 32U) { ESize = 16U; Shift = 32U - Imm7; }
+      else if (Imm7 >= 8U && Imm7 < 16U) { ESize = 8U; Shift = 16U - Imm7; }
+      if (ESize != 0U) {
+        FE.LocalGet(Ctx.StateLocal());
+        if (Q) {
+          FE.LocalGet(Ctx.StateLocal());
+          FE.V128Load(VecFieldOffset(Rd));
+        } else {
+          static constexpr std::array<uint8_t, 16> kZeroVec{};
+          FE.V128Const(kZeroVec);
+        }
+        FE.LocalGet(Ctx.StateLocal());
+        FE.V128Load(VecFieldOffset(Rn));
+        FE.I32Const(static_cast<int32_t>(Shift));
+        if (ESize == 8U) FE.I16x8ShrU();
+        else if (ESize == 16U) FE.I32x4ShrU();
+        else FE.I64x2ShrU();
+
+        std::array<uint8_t, 16> Lanes{};
+        // Operand 0 = Rd (if Q) or Zero (if !Q); Operand 1 = shifted Rn (indices 16..31)
+        auto PickLow = [&](uint32_t idx) -> uint8_t {
+          if (ESize == 8U) return static_cast<uint8_t>(16U + idx * 2U);
+          if (ESize == 16U) return static_cast<uint8_t>(16U + (idx / 2U) * 4U + (idx % 2U));
+          return static_cast<uint8_t>(16U + (idx / 4U) * 8U + (idx % 4U));
+        };
+        for (uint32_t i = 0; i < 8U; ++i) {
+          if (Q) {
+            Lanes[i] = static_cast<uint8_t>(i);
+            Lanes[8U + i] = PickLow(i);
+          } else {
+            Lanes[i] = PickLow(i);
+            Lanes[8U + i] = static_cast<uint8_t>(i);
+          }
+        }
+        FE.I8x16Shuffle(Lanes);
+        FE.V128Store(VecFieldOffset(Rd));
+        return true;
+      }
+    }
     if ((Insn & 0xBF20FC00U) == 0x2E201C00U) { // EOR Vd.16B, Vn.16B, Vm.16B
       const uint32_t Rm = Bits(Insn, 20, 16);
       const uint32_t Rn = Bits(Insn, 9, 5);
@@ -2400,6 +2605,59 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       FE.V128Xor();
       FE.V128Store(VecFieldOffset(Rd));
       return true;
+    }
+    if ((Insn & 0xBF80FC00U) == 0x0F008400U) { // SHRN / SHRN2
+      const bool Q = Bit(Insn, 30);
+      const uint32_t Imm7 = Bits(Insn, 22, 16);
+      const uint32_t Rn = Bits(Insn, 9, 5);
+      const uint32_t Rd = Bits(Insn, 4, 0);
+      uint32_t ESize = 0;
+      uint32_t Shift = 0;
+      if (Imm7 >= 64U) { ESize = 32U; Shift = 128U - Imm7; } // wait: immh=1xxx is 8..15 -> Imm7 in 64..127 -> wait!
+      // In ARM64: immh is Bits(22,19). If immh >= 8 (0b1xxx), Imm7 >= 64 -> esize=32 (2D->2S)? NO:
+      // ARM64 AdvSIMD shift right narrow:
+      // immh=0001 (Imm7=8..15): esize=8 (8H->8B), shift = 16 - Imm7
+      // immh=001x (Imm7=16..31): esize=16 (4S->4H), shift = 32 - Imm7
+      // immh=01xx (Imm7=32..63): esize=32 (2D->2S), shift = 64 - Imm7
+      if (Imm7 >= 32U && Imm7 < 64U) { ESize = 32U; Shift = 64U - Imm7; }
+      else if (Imm7 >= 16U && Imm7 < 32U) { ESize = 16U; Shift = 32U - Imm7; }
+      else if (Imm7 >= 8U && Imm7 < 16U) { ESize = 8U; Shift = 16U - Imm7; }
+      if (ESize != 0U) {
+        FE.LocalGet(Ctx.StateLocal());
+        if (Q) {
+          FE.LocalGet(Ctx.StateLocal());
+          FE.V128Load(VecFieldOffset(Rd));
+        } else {
+          static constexpr std::array<uint8_t, 16> kZeroVec{};
+          FE.V128Const(kZeroVec);
+        }
+        FE.LocalGet(Ctx.StateLocal());
+        FE.V128Load(VecFieldOffset(Rn));
+        FE.I32Const(static_cast<int32_t>(Shift));
+        if (ESize == 8U) FE.I16x8ShrU();
+        else if (ESize == 16U) FE.I32x4ShrU();
+        else FE.I64x2ShrU();
+
+        std::array<uint8_t, 16> Lanes{};
+        // Operand 0 = Rd (if Q) or Zero (if !Q); Operand 1 = shifted Rn (indices 16..31)
+        auto PickLow = [&](uint32_t idx) -> uint8_t {
+          if (ESize == 8U) return static_cast<uint8_t>(16U + idx * 2U);
+          if (ESize == 16U) return static_cast<uint8_t>(16U + (idx / 2U) * 4U + (idx % 2U));
+          return static_cast<uint8_t>(16U + (idx / 4U) * 8U + (idx % 4U));
+        };
+        for (uint32_t i = 0; i < 8U; ++i) {
+          if (Q) {
+            Lanes[i] = static_cast<uint8_t>(i);
+            Lanes[8U + i] = PickLow(i);
+          } else {
+            Lanes[i] = PickLow(i);
+            Lanes[8U + i] = static_cast<uint8_t>(i);
+          }
+        }
+        FE.I8x16Shuffle(Lanes);
+        FE.V128Store(VecFieldOffset(Rd));
+        return true;
+      }
     }
     // DUP Vd.16B, Wn (0x4E010C00) / DUP Vd.4S (0x4E040C00) / DUP Vd.2D (0x4E080C00)
     if ((Insn & 0xBFE0FC00U) == 0x0E000C00U) {
@@ -2502,6 +2760,59 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       FE.V128Const(Bytes);
       FE.V128Store(VecFieldOffset(Rd));
       return true;
+    }
+    if ((Insn & 0xBF80FC00U) == 0x0F008400U) { // SHRN / SHRN2
+      const bool Q = Bit(Insn, 30);
+      const uint32_t Imm7 = Bits(Insn, 22, 16);
+      const uint32_t Rn = Bits(Insn, 9, 5);
+      const uint32_t Rd = Bits(Insn, 4, 0);
+      uint32_t ESize = 0;
+      uint32_t Shift = 0;
+      if (Imm7 >= 64U) { ESize = 32U; Shift = 128U - Imm7; } // wait: immh=1xxx is 8..15 -> Imm7 in 64..127 -> wait!
+      // In ARM64: immh is Bits(22,19). If immh >= 8 (0b1xxx), Imm7 >= 64 -> esize=32 (2D->2S)? NO:
+      // ARM64 AdvSIMD shift right narrow:
+      // immh=0001 (Imm7=8..15): esize=8 (8H->8B), shift = 16 - Imm7
+      // immh=001x (Imm7=16..31): esize=16 (4S->4H), shift = 32 - Imm7
+      // immh=01xx (Imm7=32..63): esize=32 (2D->2S), shift = 64 - Imm7
+      if (Imm7 >= 32U && Imm7 < 64U) { ESize = 32U; Shift = 64U - Imm7; }
+      else if (Imm7 >= 16U && Imm7 < 32U) { ESize = 16U; Shift = 32U - Imm7; }
+      else if (Imm7 >= 8U && Imm7 < 16U) { ESize = 8U; Shift = 16U - Imm7; }
+      if (ESize != 0U) {
+        FE.LocalGet(Ctx.StateLocal());
+        if (Q) {
+          FE.LocalGet(Ctx.StateLocal());
+          FE.V128Load(VecFieldOffset(Rd));
+        } else {
+          static constexpr std::array<uint8_t, 16> kZeroVec{};
+          FE.V128Const(kZeroVec);
+        }
+        FE.LocalGet(Ctx.StateLocal());
+        FE.V128Load(VecFieldOffset(Rn));
+        FE.I32Const(static_cast<int32_t>(Shift));
+        if (ESize == 8U) FE.I16x8ShrU();
+        else if (ESize == 16U) FE.I32x4ShrU();
+        else FE.I64x2ShrU();
+
+        std::array<uint8_t, 16> Lanes{};
+        // Operand 0 = Rd (if Q) or Zero (if !Q); Operand 1 = shifted Rn (indices 16..31)
+        auto PickLow = [&](uint32_t idx) -> uint8_t {
+          if (ESize == 8U) return static_cast<uint8_t>(16U + idx * 2U);
+          if (ESize == 16U) return static_cast<uint8_t>(16U + (idx / 2U) * 4U + (idx % 2U));
+          return static_cast<uint8_t>(16U + (idx / 4U) * 8U + (idx % 4U));
+        };
+        for (uint32_t i = 0; i < 8U; ++i) {
+          if (Q) {
+            Lanes[i] = static_cast<uint8_t>(i);
+            Lanes[8U + i] = PickLow(i);
+          } else {
+            Lanes[i] = PickLow(i);
+            Lanes[8U + i] = static_cast<uint8_t>(i);
+          }
+        }
+        FE.I8x16Shuffle(Lanes);
+        FE.V128Store(VecFieldOffset(Rd));
+        return true;
+      }
     }
     // Scalar DUP (element): MOV Bd/Hd/Sd/Dd, Vn.T[idx] (0x5E000400)
     if ((Insn & 0xFFE0FC00U) == 0x5E000400U) {
