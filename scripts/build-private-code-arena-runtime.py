@@ -999,10 +999,26 @@ const retire_active_displays = () => {
     )
 
 
-def stage_display(source, output):
+def _resolve_distro_or_local_dir(kind, distro_root=None):
+    if distro_root is not None:
+        candidate = Path(distro_root) / "packages" / "web-devices" / "src" / kind
+        if candidate.is_dir():
+            return candidate
+    return PROJECT / "runtime" / kind
+
+
+def _resolve_code_cache_host(distro_root=None):
+    if distro_root is not None:
+        candidate = Path(distro_root) / "packages" / "code-arena" / "src" / "CodeCacheHost.mjs"
+        if candidate.is_file():
+            return candidate
+    return PROJECT / "runtime" / "code-arena" / "CodeCacheHost.mjs"
+
+
+def stage_display(source, output, distro_root=None):
     declarations = source / "private-display"
     declarations.mkdir()
-    assets = PROJECT / "runtime" / "display"
+    assets = _resolve_distro_or_local_dir("display", distro_root)
     for name in DISP_SOURCES:
         decl = assets / f"{name}.d.ts"
         if decl.is_file():
@@ -1245,10 +1261,10 @@ const retire_active_audios = () => {
     )
 
 
-def stage_audio(source, output):
+def stage_audio(source, output, distro_root=None):
     declarations = source / "private-audio"
     declarations.mkdir()
-    assets = PROJECT / "runtime" / "audio"
+    assets = _resolve_distro_or_local_dir("audio", distro_root)
     for name in AUDIO_SOURCES:
         decl = assets / f"{name}.d.ts"
         if decl.is_file():
@@ -1694,10 +1710,10 @@ const mainWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");''',
     )
 
 
-def stage_gpu(source, output):
+def stage_gpu(source, output, distro_root=None):
     declarations = source / "private-gpu"
     declarations.mkdir()
-    assets = PROJECT / "runtime" / "gpu"
+    assets = _resolve_distro_or_local_dir("gpu", distro_root)
     for name in GPU_SOURCES:
         decl = assets / f"{name}.d.ts"
         if decl.is_file():
@@ -2992,9 +3008,9 @@ def _upgrade_index_gpu_routing(index_text):
     return patched
 
 
-def code_cache_host_module_source():
+def code_cache_host_module_source(distro_root=None):
     """Read the importable cache host module staged for provider and legacy paths."""
-    source = PROJECT / "runtime" / "code-arena" / "CodeCacheHost.mjs"
+    source = _resolve_code_cache_host(distro_root)
     return source.read_text(encoding="utf-8")
 
 
@@ -3601,13 +3617,13 @@ def build(args):
                 gen_imports_js.write_text(gen_text, encoding="utf-8")
         if args.enable_display:
             patch_display_kernel(kernel / "src")
-            stage_display(kernel / "src", kernel / "dist/private-display")
+            stage_display(kernel / "src", kernel / "dist/private-display", distro_root=distro)
         if args.enable_audio or args.enable_display:
             patch_audio_kernel(kernel / "src")
-            stage_audio(kernel / "src", kernel / "dist/private-audio")
+            stage_audio(kernel / "src", kernel / "dist/private-audio", distro_root=distro)
         if args.enable_gpu:
             patch_gpu_kernel(kernel / "src")
-            stage_gpu(kernel / "src", kernel / "dist/private-gpu")
+            stage_gpu(kernel / "src", kernel / "dist/private-gpu", distro_root=distro)
         subprocess.run([tsc, "-p", "tsconfig.json"], cwd=kernel, check=True)
         if not (kernel / "dist/index.js").is_file():
             raise ValueError("TypeScript did not emit the runtime")
