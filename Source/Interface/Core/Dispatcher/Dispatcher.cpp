@@ -1314,7 +1314,7 @@ namespace {
 
 #if defined(ARCHITECTURE_wasm64)
 extern "C" long WafexRawLinuxSyscallV2(long Number, long Arg0, long Arg1, long Arg2, long Arg3, long Arg4, long Arg5)
-  __attribute__((import_module("linux"), import_name("syscall_v2")));
+  __attribute__((import_module("linux"), import_name("syscall_flags")));
 #endif
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexRawSyscall0(long Number) noexcept {

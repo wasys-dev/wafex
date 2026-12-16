@@ -187,7 +187,14 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(TidSrc.find("bool TryPrepareWasmThreadExit(") != std::string::npos);
     CHECK(TidSrc.find("WasmExiting.store(true, std::memory_order_release)") != std::string::npos);
     CHECK(TidSrc.find("_SyscallHandler->UninstallTLSState") == std::string::npos);
-    CHECK(TidSrc.find("FEXCore::CPU::WafexUntrackActiveThread();") != std::string::npos);
+    std::ifstream TmIn(RepoRoot + "Source/Interface/HLE/LinuxSyscalls/ThreadManager.cpp");
+    CHECK(TmIn.is_open());
+    const std::string TmSrc((std::istreambuf_iterator<char>(TmIn)), std::istreambuf_iterator<char>());
+    CHECK(TmSrc.find("FEXCore::CPU::Wasm64NotifyUntrackActiveThread();") != std::string::npos);
+    std::ifstream InvIn(RepoRoot + "Source/Interface/HLE/CodeInvalidation.cpp");
+    CHECK(InvIn.is_open());
+    const std::string InvSrc((std::istreambuf_iterator<char>(InvIn)), std::istreambuf_iterator<char>());
+    CHECK(InvSrc.find("WafexUntrackActiveThread();") != std::string::npos);
     CHECK(TidSrc.find("WafexMaybeFinishPThreadExit(") != std::string::npos);
     CHECK(TidSrc.find("DeallocateStackObjectAndExit(") != std::string::npos);
     CHECK(DispSrc.find("WafexPostStackPivot(") != std::string::npos);
@@ -252,7 +259,7 @@ void TestWow64Compat32ModeAndIRCompile() {
     std::ifstream CondFlagIn(RepoRoot + "Source/Interface/Core/JIT/ConditionalFlagOps.cpp");
     CHECK(CondFlagIn.is_open());
     const std::string CondFlagSrc((std::istreambuf_iterator<char>(CondFlagIn)), std::istreambuf_iterator<char>());
-    CHECK(CondFlagSrc.find("LowBitsMask(Width)") != std::string::npos);
+    CHECK(CondFlagSrc.find("EmitAddSubFlags(Src1, Src2, Width, Subtract);") != std::string::npos);
     CHECK(CondFlagSrc.find("FalseNZCV & 0xF") != std::string::npos);
 
     std::ifstream IntFloatIn(RepoRoot + "Source/Interface/Core/JIT/IntegerFloatOps.cpp");

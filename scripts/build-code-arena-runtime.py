@@ -407,8 +407,8 @@ const stop_worker = () => {
     anchor = "    created = new WebAssembly.Instance(context.module, {\n"
     replace_once(
         worker,
-        '          syscall_v2: syscall("flags-v2"),',
-        '          syscall_v2: ((globalThis as { __fexRawSyscallV2?: unknown }).__fexRawSyscallV2 = syscall("flags-v2")),',
+        '          syscall_flags: syscall("flags-v2"),',
+        '          syscall_flags: ((globalThis as { __fexRawSyscallV2?: unknown }).__fexRawSyscallV2 = syscall("flags-v2")),',
     )
     replace_once(
         worker,
@@ -2189,10 +2189,10 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
         )
     if "maxSlots: 16384," in patched:
         patched = patched.replace("maxSlots: 16384,", "maxSlots: 32768,", 1)
-    if 'syscall_v2: syscall("flags-v2"),' in patched:
+    if 'syscall_flags: syscall("flags-v2"),' in patched:
         patched = patched.replace(
-            'syscall_v2: syscall("flags-v2"),',
-            'syscall_v2: (globalThis.__fexRawSyscallV2 = syscall("flags-v2")),',
+            'syscall_flags: syscall("flags-v2"),',
+            'syscall_flags: (globalThis.__fexRawSyscallV2 = syscall("flags-v2")),',
             1,
         )
     if "maxBytes: 128 * 1024 * 1024," in patched:
@@ -3672,8 +3672,8 @@ def build(args):
         else:
             replace_once(
                 kernel / "src/worker.ts",
-                '          syscall_v2: syscall("flags-v2"),',
-                '          syscall_v2: ((globalThis as { __fexRawSyscallV2?: unknown }).__fexRawSyscallV2 = syscall("flags-v2")),',
+                '          syscall_flags: syscall("flags-v2"),',
+                '          syscall_flags: ((globalThis as { __fexRawSyscallV2?: unknown }).__fexRawSyscallV2 = syscall("flags-v2")),',
             )
         patch_termination_reason_compatibility(kernel / "src")
         arena_manifest = stage_arena(

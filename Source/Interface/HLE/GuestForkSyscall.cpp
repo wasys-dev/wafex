@@ -17,7 +17,7 @@ static_assert(sizeof(long) == sizeof(std::int64_t), "Wasm64 raw syscall ABI requ
 static_assert(sizeof(std::uintptr_t) == sizeof(long), "Wasm64 pointers must fit syscall machine words");
 
 extern "C" long WafexRawLinuxSyscallV2(long Number, long Arg0, long Arg1, long Arg2, long Arg3, long Arg4, long Arg5)
-  __attribute__((import_module("linux"), import_name("syscall_v2")));
+  __attribute__((import_module("linux"), import_name("syscall_flags")));
 
 extern "C" FEX_DEFAULT_VISIBILITY std::int32_t WafexCloneFork(std::uint64_t Flags) {
   // The flags-v2 import uses Linux's flags-first clone ABI. Keep all six

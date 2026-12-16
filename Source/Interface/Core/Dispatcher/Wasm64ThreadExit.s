@@ -7,9 +7,9 @@
 
 .text
 .file "Wasm64ThreadExit.s"
-.import_module syscall_v2, linux
-.import_name syscall_v2, syscall_v2
-.functype syscall_v2 (i64, i64, i64, i64, i64, i64, i64) -> (i64)
+.import_module syscall_flags, linux
+.import_name syscall_flags, syscall_flags
+.functype syscall_flags (i64, i64, i64, i64, i64, i64, i64) -> (i64)
 .globl WafexPublishStackAndExit
 .functype WafexPublishStackAndExit (i64, i32, i32) -> ()
 .section .text.WafexPublishStackAndExit,"",@
@@ -34,7 +34,7 @@ i64.const 0
 i64.const 0
 i64.const 0
 i64.const 0
-call syscall_v2
+call syscall_flags
 drop
 unreachable
 end_function
