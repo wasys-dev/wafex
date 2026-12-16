@@ -207,11 +207,33 @@ static inline __attribute__((noreturn)) void sys_exit(int code) {
   __builtin_unreachable();
 }`,
   },
+  {
+    arch: "arm32",
+    label: "arm32-thumb2",
+    compile: (cPath, elfPath) =>
+      execFileSync("clang", ["--target=armv7a-linux-gnueabihf", "-march=armv7ve", "-mfpu=none", "-mthumb", "-O2", "-nostdlib", "-static", "-fuse-ld=lld", "-Wl,-e,_start", cPath, "-o", elfPath]),
+    asmSys: `
+static inline long sys_write(int fd, const void *buf, unsigned long len) {
+  register long r0 __asm__("r0") = fd;
+  register long r1 __asm__("r1") = (long)buf;
+  register long r2 __asm__("r2") = (long)len;
+  register long r7 __asm__("r7") = 4;
+  __asm__ volatile("svc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r7) : "memory");
+  return r0;
+}
+static inline __attribute__((noreturn)) void sys_exit(int code) {
+  register long r0 __asm__("r0") = code;
+  register long r7 __asm__("r7") = 248;
+  __asm__ volatile("svc #0" : : "r"(r0), "r"(r7));
+  __builtin_unreachable();
+}`,
+  },
 ];
 
 for (const spec of ARCH_SPECS) {
-  test(`MultiArch ${spec.arch} -> Wasm JIT executes compute, fib(18), div/mod, and syscalls in V8`, async () => {
-    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `wafex-${spec.arch}-`));
+  const label = spec.label || spec.arch;
+  test(`MultiArch ${label} -> Wasm JIT executes compute, fib(18), div/mod, and syscalls in V8`, async () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `wafex-${label}-`));
     const cPath = path.join(workDir, "prog.c");
     const elfPath = path.join(workDir, "prog.elf");
     fs.writeFileSync(
@@ -238,9 +260,11 @@ __attribute__((noinline)) static unsigned int loop_sum(unsigned int n) {
 void _start(void) {
   unsigned int f = fib(18);
   unsigned int s = loop_sum(10000);
-  sys_write(1, "${spec.arch.toUpperCase()}_OK\\n", ${spec.arch.length + 4});
+  unsigned int dm = (s / 377U) + (s % 377U);
+  sys_write(1, "${label.toUpperCase()}_OK\\n", ${label.length + 4});
   write_u32(f);
   write_u32(s);
+  write_u32(dm);
   sys_exit(0);
 }
 `
@@ -248,8 +272,8 @@ void _start(void) {
     spec.compile(cPath, elfPath);
     const res = await runGuestElfInV8(elfPath, spec.arch, workDir);
     assert.equal(res.exitCode, 0);
-    assert.equal(res.stdout, `${spec.arch.toUpperCase()}_OK\n2584\n352251840\n`);
-    console.log(`[${spec.arch} V8] elapsed=${res.elapsedMs.toFixed(2)}ms, blocks=${res.meta.blockCount}, insns=${res.meta.totalInsns}`);
+    assert.equal(res.stdout, `${label.toUpperCase()}_OK\n2584\n352251840\n934360\n`);
+    console.log(`[${label} V8] elapsed=${res.elapsedMs.toFixed(2)}ms, blocks=${res.meta.blockCount}, insns=${res.meta.totalInsns}`);
     fs.rmSync(workDir, { recursive: true, force: true });
   });
 }

@@ -175,6 +175,7 @@ struct A32Term {
   Kind Type {Kind::Normal};
   uint64_t TargetPC {0};
   uint64_t FallthroughPC {0};
+  bool IsLink {false};
 };
 
 A32Term ClassifyA32(uint32_t Insn, uint64_t PC) noexcept {
@@ -324,6 +325,18 @@ bool EmitA32Instruction(A32EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       Ctx.LoadR(Ra, PC, false);
       FE.I64Add();
     }
+    Ctx.StoreR(Rd);
+    Ok = true;
+  } else if ((Insn & 0x0FF000F0U) == 0x00600090U) { // MLS
+    const uint32_t Rd = Bits(Insn, 19, 16);
+    const uint32_t Ra = Bits(Insn, 15, 12);
+    const uint32_t Rm = Bits(Insn, 11, 8);
+    const uint32_t Rn = Bits(Insn, 3, 0);
+    Ctx.LoadR(Ra, PC, false);
+    Ctx.LoadR(Rn, PC, false);
+    Ctx.LoadR(Rm, PC, false);
+    FE.I64Mul();
+    FE.I64Sub();
     Ctx.StoreR(Rd);
     Ok = true;
   } else if ((Insn & 0x0FA000F0U) == 0x00800090U) { // UMULL / UMLAL / SMULL / SMLAL
@@ -566,16 +579,959 @@ bool EmitA32Instruction(A32EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
 
 struct A32ScannedBlock {
   uint64_t StartPC {0};
+  bool IsThumb {false};
   std::vector<uint32_t> Insns;
+  std::vector<uint8_t> ThumbWidths;
+  std::vector<uint8_t> ThumbConds;
   A32Term Term {};
   bool HasIntraLoop {false};
 };
+
+inline bool IsThumb32Prefix(uint16_t H) noexcept {
+  const uint32_t Top5 = (H >> 11) & 0x1FU;
+  return Top5 == 0x1DU || Top5 == 0x1EU || Top5 == 0x1FU;
+}
+
+inline uint32_t ThumbExpandImm(uint32_t Imm12) noexcept {
+  const uint32_t Top = (Imm12 >> 10) & 3U;
+  const uint32_t Low8 = Imm12 & 0xFFU;
+  if (Top == 0U) {
+    const uint32_t Sub = (Imm12 >> 8) & 3U;
+    if (Sub == 0U) return Low8;
+    if (Sub == 1U) return (Low8 << 16) | Low8;
+    if (Sub == 2U) return (Low8 << 24) | (Low8 << 8);
+    return (Low8 << 24) | (Low8 << 16) | (Low8 << 8) | Low8;
+  }
+  const uint32_t Val = 0x80U | (Imm12 & 0x7FU);
+  const uint32_t Rot = (Imm12 >> 7) & 0x1FU;
+  return Ror32(Val, Rot);
+}
+
+A32Term ClassifyThumb(uint32_t Word, uint8_t Width, uint64_t PC) noexcept {
+  A32Term Out {};
+  const uint64_t CleanPC = PC & ~1ULL;
+  Out.FallthroughPC = (CleanPC + Width) | 1ULL;
+
+  if (Width == 2) {
+    const uint16_t H = static_cast<uint16_t>(Word & 0xFFFFU);
+    if ((H & 0xF000U) == 0xD000U) {
+      const uint32_t Cond = (H >> 8) & 0xFU;
+      if (Cond < 14U) {
+        const int64_t Off = SignExtend(H & 0xFFU, 8) * 2 + 4;
+        Out.Type = A32Term::Kind::CondBranch;
+        Out.TargetPC = static_cast<uint64_t>(static_cast<int64_t>(CleanPC) + Off) | 1ULL;
+        return Out;
+      }
+      if (Cond == 15U) {
+        Out.Type = A32Term::Kind::Syscall;
+        return Out;
+      }
+    }
+    if ((H & 0xF800U) == 0xE000U) { // B imm11
+      const int64_t Off = SignExtend(H & 0x7FFU, 11) * 2 + 4;
+      Out.Type = A32Term::Kind::UncondBranch;
+      Out.TargetPC = static_cast<uint64_t>(static_cast<int64_t>(CleanPC) + Off) | 1ULL;
+      return Out;
+    }
+    if ((H & 0xF500U) == 0xB100U) { // CBZ / CBNZ
+      const uint32_t I = (H >> 9) & 1U;
+      const uint32_t Imm5 = (H >> 3) & 0x1FU;
+      const uint64_t Off = static_cast<uint64_t>((I << 6) | (Imm5 << 1)) + 4ULL;
+      Out.Type = A32Term::Kind::CondBranch;
+      Out.TargetPC = (CleanPC + Off) | 1ULL;
+      return Out;
+    }
+    if ((H & 0xFF00U) == 0x4700U) { // BX / BLX Rm
+      Out.Type = A32Term::Kind::IndirectBranch;
+      Out.IsLink = ((H >> 7) & 1U) != 0;
+      return Out;
+    }
+    if ((H & 0xFF00U) == 0xBD00U) { // POP {..., pc}
+      Out.Type = A32Term::Kind::IndirectBranch;
+      return Out;
+    }
+    if ((H & 0xFF87U) == 0x4687U) { // MOV pc, Rm
+      Out.Type = A32Term::Kind::IndirectBranch;
+      return Out;
+    }
+    return Out;
+  }
+
+  const uint16_t H0 = static_cast<uint16_t>((Word >> 16) & 0xFFFFU);
+  const uint16_t H1 = static_cast<uint16_t>(Word & 0xFFFFU);
+  if ((H0 & 0xF800U) == 0xF000U && (H1 & 0x8000U) == 0x8000U) {
+    const uint32_t S = (H0 >> 10) & 1U;
+    const uint32_t J1 = (H1 >> 13) & 1U;
+    const uint32_t J2 = (H1 >> 11) & 1U;
+    if ((H1 & 0x5000U) == 0x5000U || (H1 & 0xD000U) == 0x9000U) {
+      // BL, BLX(imm), or B.W
+      const bool IsBL = (H1 & 0xD000U) == 0xD000U;
+      const bool IsBLX = (H1 & 0xD000U) == 0xC000U;
+      const uint32_t I1 = ~(J1 ^ S) & 1U;
+      const uint32_t I2 = ~(J2 ^ S) & 1U;
+      const uint32_t Imm24 = (S << 23) | (I1 << 22) | (I2 << 21) | ((H0 & 0x3FFU) << 11) | (H1 & 0x7FFU);
+      const int64_t Off = SignExtend(Imm24, 24) * 2 + 4;
+      Out.Type = A32Term::Kind::UncondBranch;
+      Out.IsLink = IsBL || IsBLX;
+      if (IsBLX) {
+        Out.TargetPC = (static_cast<uint64_t>(static_cast<int64_t>((CleanPC + 4ULL) & ~3ULL) + (Off - 4))) & ~3ULL;
+      } else {
+        Out.TargetPC = static_cast<uint64_t>(static_cast<int64_t>(CleanPC) + Off) | 1ULL;
+      }
+      return Out;
+    }
+    if ((H1 & 0xD000U) == 0x8000U) {
+      // B.cond.W
+      const uint32_t Cond = (H0 >> 6) & 0xFU;
+      if (Cond < 14U) {
+        const uint32_t Imm20 = (S << 19) | (J2 << 18) | (J1 << 17) | ((H0 & 0x3FU) << 11) | (H1 & 0x7FFU);
+        const int64_t Off = SignExtend(Imm20, 20) * 2 + 4;
+        Out.Type = A32Term::Kind::CondBranch;
+        Out.TargetPC = static_cast<uint64_t>(static_cast<int64_t>(CleanPC) + Off) | 1ULL;
+        return Out;
+      }
+    }
+  }
+  if (H0 == 0xE8BDU && (H1 & 0x8000U) != 0) { // POP.W / LDMIA sp!, {..., pc}
+    Out.Type = A32Term::Kind::IndirectBranch;
+    return Out;
+  }
+  return Out;
+}
+
+bool EmitThumbInstruction(A32EmitCtx& Ctx,
+                          uint32_t Word,
+                          uint8_t Width,
+                          uint8_t Cond,
+                          uint64_t PC,
+                          bool InLoopWrapper) {
+  auto& FE = Ctx.FE;
+  const uint64_t CleanPC = PC & ~1ULL;
+
+  // IT instruction itself is a no-op at emit time (condition already tracked in Cond)
+  if (Width == 2 && (Word & 0xFF00U) == 0xBF00U) {
+    return true;
+  }
+
+  const bool HasCond = (Cond < 14U);
+  if (HasCond) {
+    Ctx.EmitCondition(Cond);
+    FE.If();
+  }
+
+  auto LoadImm32 = [&](uint32_t V) {
+    FE.I64Const(static_cast<int64_t>(V));
+  };
+
+  auto EmitMemLoad = [&](uint32_t Rt, uint32_t Bytes, bool Signed) {
+    FE.LocalSet(kLocalAddr);
+    if (Bytes == 1) {
+      if (Signed) FE.I64Load8S(0); else FE.I64Load8U(0);
+    } else if (Bytes == 2) {
+      if (Signed) FE.I64Load16S(0); else FE.I64Load16U(0);
+    } else {
+      FE.I64Load32U(0);
+    }
+    if (Bytes != 4 || Signed) {
+      FE.LocalGet(kLocalAddr);
+      // Wait: address must be on stack BEFORE load! Fixed below per call site.
+    }
+    Ctx.StoreR(Rt);
+  };
+  (void)EmitMemLoad;
+
+  auto EmitLoadAtAddrLocal = [&](uint32_t Rt, uint32_t Bytes, bool Signed) {
+    FE.LocalGet(kLocalAddr);
+    if (Bytes == 1) {
+      if (Signed) FE.I64Load8S(0); else FE.I64Load8U(0);
+    } else if (Bytes == 2) {
+      if (Signed) FE.I64Load16S(0); else FE.I64Load16U(0);
+    } else {
+      FE.I64Load32U(0);
+    }
+    Ctx.StoreR(Rt);
+  };
+
+  auto EmitStoreAtAddrLocal = [&](uint32_t Rt, uint32_t Bytes) {
+    FE.LocalGet(kLocalAddr);
+    Ctx.LoadR(Rt, PC, true);
+    if (Bytes == 1) FE.I64Store8(0);
+    else if (Bytes == 2) FE.I64Store16(0);
+    else FE.I64Store32(0);
+  };
+
+  bool Ok = false;
+
+  if (Width == 2) {
+    const uint16_t H = static_cast<uint16_t>(Word & 0xFFFFU);
+    const uint32_t Top5 = (H >> 11) & 0x1FU;
+    const uint32_t Top6 = (H >> 10) & 0x3FU;
+
+    if (Top5 <= 2U) { // LSL / LSR / ASR imm5
+      const uint32_t Imm5 = (H >> 6) & 0x1FU;
+      const uint32_t Rm = (H >> 3) & 7U;
+      const uint32_t Rd = H & 7U;
+      Ctx.LoadR(Rm, PC, true);
+      if (Top5 == 0U) {
+        if (Imm5 != 0U) { FE.I64Const(Imm5); FE.I64Shl(); }
+      } else if (Top5 == 1U) {
+        const uint32_t Sh = Imm5 == 0U ? 32U : Imm5;
+        if (Sh == 32U) { FE.Drop(); FE.I64Const(0); }
+        else { FE.I64Const(Sh); FE.I64ShrU(); }
+      } else {
+        const uint32_t Sh = Imm5 == 0U ? 32U : Imm5;
+        FE.I32WrapI64();
+        FE.I64ExtendI32S();
+        FE.I64Const(Sh == 32U ? 31U : Sh);
+        FE.I64ShrS();
+      }
+      FE.I64Const(0xFFFFFFFFULL); FE.I64And();
+      FE.LocalSet(kLocalRes);
+      FE.LocalGet(kLocalRes);
+      Ctx.StoreR(Rd);
+      if (!HasCond) Ctx.EmitLogicalFlags32();
+      Ok = true;
+    } else if (Top5 == 3U) { // ADD/SUB reg/imm3
+      const uint32_t Op = (H >> 9) & 3U;
+      const uint32_t RnRm = (H >> 6) & 7U;
+      const uint32_t Rn = (H >> 3) & 7U;
+      const uint32_t Rd = H & 7U;
+      const bool IsSub = (Op & 1U) != 0;
+      const bool IsImm = (Op & 2U) != 0;
+      Ctx.LoadR(Rn, PC, true); FE.LocalSet(kLocalOp1);
+      if (IsImm) { FE.I64Const(RnRm); } else { Ctx.LoadR(RnRm, PC, true); }
+      FE.LocalSet(kLocalOp2);
+      FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2);
+      if (IsSub) FE.I64Sub(); else FE.I64Add();
+      FE.I64Const(0xFFFFFFFFULL); FE.I64And();
+      FE.LocalSet(kLocalRes);
+      FE.LocalGet(kLocalRes); Ctx.StoreR(Rd);
+      if (!HasCond) Ctx.EmitAddSubFlags32(IsSub);
+      Ok = true;
+    } else if (Top5 >= 4U && Top5 <= 7U) { // MOV / CMP / ADD / SUB imm8
+      const uint32_t Rdn = (H >> 8) & 7U;
+      const uint32_t Imm8 = H & 0xFFU;
+      if (Top5 == 4U) { // MOVS Rd, #imm8
+        FE.I64Const(Imm8);
+        FE.LocalSet(kLocalRes);
+        FE.LocalGet(kLocalRes);
+        Ctx.StoreR(Rdn);
+        if (!HasCond) Ctx.EmitLogicalFlags32();
+      } else if (Top5 == 5U) { // CMP Rn, #imm8
+        Ctx.LoadR(Rdn, PC, true); FE.LocalSet(kLocalOp1);
+        FE.I64Const(Imm8); FE.LocalSet(kLocalOp2);
+        FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Sub();
+        FE.I64Const(0xFFFFFFFFULL); FE.I64And();
+        FE.LocalSet(kLocalRes);
+        Ctx.EmitAddSubFlags32(true);
+      } else { // ADD / SUB Rdn, #imm8
+        const bool IsSub = (Top5 == 7U);
+        Ctx.LoadR(Rdn, PC, true); FE.LocalSet(kLocalOp1);
+        FE.I64Const(Imm8); FE.LocalSet(kLocalOp2);
+        FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2);
+        if (IsSub) FE.I64Sub(); else FE.I64Add();
+        FE.I64Const(0xFFFFFFFFULL); FE.I64And();
+        FE.LocalSet(kLocalRes);
+        FE.LocalGet(kLocalRes); Ctx.StoreR(Rdn);
+        if (!HasCond) Ctx.EmitAddSubFlags32(IsSub);
+      }
+      Ok = true;
+    } else if (Top6 == 0x10U) { // Data-processing (register)
+      const uint32_t Op = (H >> 6) & 0xFU;
+      const uint32_t Rm = (H >> 3) & 7U;
+      const uint32_t Rdn = H & 7U;
+      Ctx.LoadR(Rdn, PC, true); FE.LocalSet(kLocalOp1);
+      Ctx.LoadR(Rm, PC, true); FE.LocalSet(kLocalOp2);
+      switch (Op) {
+        case 0: FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64And(); break; // AND
+        case 1: FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Xor(); break; // EOR
+        case 2: FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Const(0xFF); FE.I64And(); FE.I64Shl(); break; // LSL
+        case 3: FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Const(0xFF); FE.I64And(); FE.I64ShrU(); break; // LSR
+        case 4: // ASR
+          FE.LocalGet(kLocalOp1); FE.I32WrapI64(); FE.I64ExtendI32S();
+          FE.LocalGet(kLocalOp2); FE.I64Const(31); FE.I64And(); FE.I64ShrS();
+          break;
+        case 5: // ADC
+          Ctx.EnsureFlagsLoaded();
+          FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Add();
+          FE.LocalGet(kLocalNZCV); FE.I64Const(29); FE.I64ShrU(); FE.I64Const(1); FE.I64And();
+          FE.I64Add();
+          break;
+        case 6: // SBC
+          Ctx.EnsureFlagsLoaded();
+          FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Sub();
+          FE.I64Const(1); FE.LocalGet(kLocalNZCV); FE.I64Const(29); FE.I64ShrU(); FE.I64Const(1); FE.I64And(); FE.I64Sub();
+          FE.I64Sub();
+          break;
+        case 7: // ROR
+          FE.LocalGet(kLocalOp1); FE.I32WrapI64();
+          FE.LocalGet(kLocalOp2); FE.I32WrapI64(); FE.I32Rotr();
+          FE.I64ExtendI32U();
+          break;
+        case 8: FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64And(); break; // TST
+        case 9: // RSB (NEG) Rd, Rn, #0
+          FE.I64Const(0); FE.LocalGet(kLocalOp2); FE.I64Sub();
+          FE.LocalSet(kLocalRes);
+          FE.LocalGet(kLocalOp2); FE.LocalSet(kLocalOp2);
+          FE.I64Const(0); FE.LocalSet(kLocalOp1);
+          FE.LocalGet(kLocalRes);
+          break;
+        case 10: FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Sub(); break; // CMP
+        case 11: FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Add(); break; // CMN
+        case 12: FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Or(); break;  // ORR
+        case 13: FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Mul(); break; // MUL
+        case 14: FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Const(-1LL); FE.I64Xor(); FE.I64And(); break; // BIC
+        case 15: FE.LocalGet(kLocalOp2); FE.I64Const(-1LL); FE.I64Xor(); break; // MVN
+      }
+      FE.I64Const(0xFFFFFFFFULL); FE.I64And();
+      FE.LocalSet(kLocalRes);
+      if (Op != 8 && Op != 10 && Op != 11) {
+        FE.LocalGet(kLocalRes);
+        Ctx.StoreR(Rdn);
+      }
+      if (!HasCond || Op == 8 || Op == 10 || Op == 11) {
+        if (Op == 5 || Op == 9 || Op == 10) Ctx.EmitAddSubFlags32(Op != 5);
+        else if (Op == 6 || Op == 11) Ctx.EmitAddSubFlags32(Op == 6);
+        else Ctx.EmitLogicalFlags32();
+      }
+      Ok = true;
+    } else if (Top6 == 0x11U) { // Special data & branch exchange
+      const uint32_t Op = (H >> 8) & 3U;
+      const uint32_t D = (H >> 7) & 1U;
+      const uint32_t Rm = (H >> 3) & 0xFU;
+      const uint32_t Rdn = (D << 3) | (H & 7U);
+      if (Op == 0U) { // ADD Rdn, Rm
+        Ctx.LoadR(Rdn, PC, true);
+        Ctx.LoadR(Rm, PC, true);
+        FE.I64Add();
+        Ctx.StoreR(Rdn);
+        Ok = true;
+      } else if (Op == 1U) { // CMP Rn, Rm
+        Ctx.LoadR(Rdn, PC, true); FE.LocalSet(kLocalOp1);
+        Ctx.LoadR(Rm, PC, true); FE.LocalSet(kLocalOp2);
+        FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Sub();
+        FE.I64Const(0xFFFFFFFFULL); FE.I64And();
+        FE.LocalSet(kLocalRes);
+        Ctx.EmitAddSubFlags32(true);
+        Ok = true;
+      } else if (Op == 2U) { // MOV Rd, Rm
+        Ctx.LoadR(Rm, PC, true);
+        Ctx.StoreR(Rdn);
+        Ok = true;
+      } else { // BX / BLX Rm
+        Ctx.LoadR(Rm, PC, true);
+        FE.LocalSet(GuestGPRCache::kTemp0);
+        if (D != 0U) { // BLX Rm -> LR = (CleanPC + 2) | 1
+          LoadImm32(static_cast<uint32_t>((CleanPC + 2ULL) | 1ULL));
+          Ctx.StoreR(14);
+        }
+        Ctx.FlushFlags();
+        EmitIndirectBranchExit(FE, Ctx.Cache, GuestGPRCache::kTemp0, GuestGPRCache::kTempI32, Ctx.Imports);
+        Ok = true;
+      }
+    } else if (Top5 == 9U) { // LDR Rt, [PC, #imm8*4]
+      const uint32_t Rt = (H >> 8) & 7U;
+      const uint32_t Imm = (H & 0xFFU) * 4U;
+      const uint64_t TargetAddr = ((CleanPC + 4ULL) & ~3ULL) + Imm;
+      FE.I64Const(static_cast<int64_t>(TargetAddr - Ctx.GuestMemBaseVAddr));
+      FE.LocalSet(kLocalAddr);
+      EmitLoadAtAddrLocal(Rt, 4, false);
+      Ok = true;
+    } else if ((H & 0xF000U) == 0x5000U) { // Load/store register offset
+      const uint32_t Op = (H >> 9) & 7U;
+      const uint32_t Rm = (H >> 6) & 7U;
+      const uint32_t Rn = (H >> 3) & 7U;
+      const uint32_t Rt = H & 7U;
+      Ctx.LoadR(Rn, PC, true);
+      Ctx.LoadR(Rm, PC, true);
+      FE.I64Add();
+      if (Ctx.GuestMemBaseVAddr != 0) {
+        FE.I64Const(static_cast<int64_t>(Ctx.GuestMemBaseVAddr));
+        FE.I64Sub();
+      }
+      FE.LocalSet(kLocalAddr);
+      switch (Op) {
+        case 0: EmitStoreAtAddrLocal(Rt, 4); break;
+        case 1: EmitStoreAtAddrLocal(Rt, 2); break;
+        case 2: EmitStoreAtAddrLocal(Rt, 1); break;
+        case 3: EmitLoadAtAddrLocal(Rt, 1, true); break;
+        case 4: EmitLoadAtAddrLocal(Rt, 4, false); break;
+        case 5: EmitLoadAtAddrLocal(Rt, 2, false); break;
+        case 6: EmitLoadAtAddrLocal(Rt, 1, false); break;
+        case 7: EmitLoadAtAddrLocal(Rt, 2, true); break;
+      }
+      Ok = true;
+    } else if ((H & 0xE000U) == 0x6000U || (H & 0xF000U) == 0x8000U) { // LDR/STR/LDRB/STRB/LDRH/STRH imm5
+      const uint32_t Imm5 = (H >> 6) & 0x1FU;
+      const uint32_t Rn = (H >> 3) & 7U;
+      const uint32_t Rt = H & 7U;
+      const bool IsLoad = ((H >> 11) & 1U) != 0;
+      uint32_t Bytes = 4U;
+      if ((H & 0xF000U) == 0x7000U) Bytes = 1U;
+      else if ((H & 0xF000U) == 0x8000U) Bytes = 2U;
+      Ctx.LoadR(Rn, PC, true);
+      FE.I64Const(static_cast<int64_t>(Imm5 * Bytes) - static_cast<int64_t>(Ctx.GuestMemBaseVAddr));
+      FE.I64Add();
+      FE.LocalSet(kLocalAddr);
+      if (IsLoad) EmitLoadAtAddrLocal(Rt, Bytes, false);
+      else EmitStoreAtAddrLocal(Rt, Bytes);
+      Ok = true;
+    } else if (Top5 == 18U || Top5 == 19U) { // STR/LDR Rt, [SP, #imm8*4]
+      const uint32_t Rt = (H >> 8) & 7U;
+      const uint32_t Imm = (H & 0xFFU) * 4U;
+      Ctx.LoadR(13, PC, true);
+      FE.I64Const(static_cast<int64_t>(Imm) - static_cast<int64_t>(Ctx.GuestMemBaseVAddr));
+      FE.I64Add();
+      FE.LocalSet(kLocalAddr);
+      if (Top5 == 19U) EmitLoadAtAddrLocal(Rt, 4, false);
+      else EmitStoreAtAddrLocal(Rt, 4);
+      Ok = true;
+    } else if (Top5 == 20U || Top5 == 21U) { // ADR / ADD Rd, SP, #imm8*4
+      const uint32_t Rd = (H >> 8) & 7U;
+      const uint32_t Imm = (H & 0xFFU) * 4U;
+      if (Top5 == 20U) {
+        LoadImm32(static_cast<uint32_t>(((CleanPC + 4ULL) & ~3ULL) + Imm));
+      } else {
+        Ctx.LoadR(13, PC, true);
+        FE.I64Const(Imm);
+        FE.I64Add();
+      }
+      Ctx.StoreR(Rd);
+      Ok = true;
+    } else if ((H & 0xFF00U) == 0xB000U) { // ADD/SUB SP, #imm7*4
+      const bool IsSub = ((H >> 7) & 1U) != 0;
+      const uint32_t Imm = (H & 0x7FU) * 4U;
+      Ctx.LoadR(13, PC, true);
+      FE.I64Const(Imm);
+      if (IsSub) FE.I64Sub(); else FE.I64Add();
+      Ctx.StoreR(13);
+      Ok = true;
+    } else if ((H & 0xF500U) == 0xB100U) { // CBZ / CBNZ
+      const bool IsNZ = ((H >> 11) & 1U) != 0;
+      const uint32_t Rn = H & 7U;
+      const uint32_t I = (H >> 9) & 1U;
+      const uint32_t Imm5 = (H >> 3) & 0x1FU;
+      const uint64_t TargetPC = (CleanPC + static_cast<uint64_t>((I << 6) | (Imm5 << 1)) + 4ULL) | 1ULL;
+      Ctx.LoadR(Rn, PC, true);
+      FE.I64Eqz();
+      if (IsNZ) { FE.I32Eqz(); }
+      FE.If();
+      if (InLoopWrapper && TargetPC == Ctx.BlockStartPC) {
+        FE.Br(HasCond ? 2 : 1);
+      } else {
+        Ctx.EmitBranchTo(TargetPC);
+      }
+      FE.End();
+      Ok = true;
+    } else if ((H & 0xFF00U) == 0xB200U) { // SXTH / SXTB / UXTH / UXTB
+      const uint32_t Op = (H >> 6) & 3U;
+      const uint32_t Rm = (H >> 3) & 7U;
+      const uint32_t Rd = H & 7U;
+      Ctx.LoadR(Rm, PC, true);
+      if (Op == 0U) { FE.I64Const(16); FE.I64Shl(); FE.I32WrapI64(); FE.I64ExtendI32S(); FE.I64Const(16); FE.I64ShrS(); }
+      else if (Op == 1U) { FE.I64Const(24); FE.I64Shl(); FE.I32WrapI64(); FE.I64ExtendI32S(); FE.I64Const(24); FE.I64ShrS(); }
+      else if (Op == 2U) { FE.I64Const(0xFFFFU); FE.I64And(); }
+      else { FE.I64Const(0xFFU); FE.I64And(); }
+      Ctx.StoreR(Rd);
+      Ok = true;
+    } else if ((H & 0xFE00U) == 0xB400U) { // PUSH
+      const uint32_t M = (H >> 8) & 1U;
+      const uint32_t Mask = (H & 0xFFU) | (M << 14);
+      const uint32_t Count = static_cast<uint32_t>(__builtin_popcount(Mask));
+      Ctx.LoadR(13, PC, true);
+      FE.I64Const(static_cast<int64_t>(Count) * 4LL);
+      FE.I64Sub();
+      FE.LocalTee(kLocalOp1);
+      Ctx.StoreR(13);
+      uint32_t Idx = 0;
+      for (uint32_t R = 0; R < 16; ++R) {
+        if ((Mask & (1U << R)) == 0) continue;
+        FE.LocalGet(kLocalOp1);
+        FE.I64Const(static_cast<int64_t>(Idx) * 4LL - static_cast<int64_t>(Ctx.GuestMemBaseVAddr));
+        FE.I64Add();
+        Ctx.LoadR(R, PC, true);
+        FE.I64Store32(0);
+        ++Idx;
+      }
+      Ok = true;
+    } else if ((H & 0xFE00U) == 0xBC00U) { // POP
+      const uint32_t P = (H >> 8) & 1U;
+      const uint32_t Mask = (H & 0xFFU) | (P << 15);
+      const uint32_t Count = static_cast<uint32_t>(__builtin_popcount(Mask));
+      Ctx.LoadR(13, PC, true);
+      FE.LocalSet(kLocalOp1);
+      uint32_t Idx = 0;
+      bool LoadedPC = false;
+      for (uint32_t R = 0; R < 16; ++R) {
+        if ((Mask & (1U << R)) == 0) continue;
+        FE.LocalGet(kLocalOp1);
+        FE.I64Const(static_cast<int64_t>(Idx) * 4LL - static_cast<int64_t>(Ctx.GuestMemBaseVAddr));
+        FE.I64Add();
+        FE.I64Load32U(0);
+        if (R == 15) {
+          FE.LocalSet(GuestGPRCache::kTemp0);
+          LoadedPC = true;
+        } else {
+          Ctx.StoreR(R);
+        }
+        ++Idx;
+      }
+      FE.LocalGet(kLocalOp1);
+      FE.I64Const(static_cast<int64_t>(Count) * 4LL);
+      FE.I64Add();
+      Ctx.StoreR(13);
+      if (LoadedPC) {
+        Ctx.FlushFlags();
+        EmitIndirectBranchExit(FE, Ctx.Cache, GuestGPRCache::kTemp0, GuestGPRCache::kTempI32, Ctx.Imports);
+      }
+      Ok = true;
+    } else if ((H & 0xF000U) == 0xD000U) {
+      const uint32_t BCond = (H >> 8) & 0xFU;
+      if (BCond < 14U) {
+        const int64_t Off = SignExtend(H & 0xFFU, 8) * 2 + 4;
+        const uint64_t TargetPC = static_cast<uint64_t>(static_cast<int64_t>(CleanPC) + Off) | 1ULL;
+        Ctx.EmitCondition(BCond);
+        FE.If();
+        if (InLoopWrapper && TargetPC == Ctx.BlockStartPC) {
+          FE.Br(HasCond ? 2 : 1);
+        } else {
+          Ctx.EmitBranchTo(TargetPC);
+        }
+        FE.End();
+        Ok = true;
+      } else if (BCond == 15U) { // SVC #imm8
+        Ctx.FlushFlags();
+        FE.LocalGet(Ctx.StateLocal());
+        Ctx.LoadR(7, PC, true);
+        FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
+        for (uint32_t I = 0; I < 6; ++I) {
+          FE.LocalGet(Ctx.StateLocal());
+          Ctx.LoadR(I, PC, true);
+          FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8ULL);
+        }
+        EmitSyscallInvocation(FE, Ctx.Cache, (CleanPC + 2ULL) | 1ULL, Ctx.Imports);
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
+        Ctx.StoreR(0);
+        Ok = true;
+      }
+    } else if ((H & 0xF800U) == 0xE000U) { // B imm11
+      const int64_t Off = SignExtend(H & 0x7FFU, 11) * 2 + 4;
+      const uint64_t TargetPC = static_cast<uint64_t>(static_cast<int64_t>(CleanPC) + Off) | 1ULL;
+      if (InLoopWrapper && TargetPC == Ctx.BlockStartPC) {
+        FE.Br(HasCond ? 1 : 0);
+      } else {
+        Ctx.EmitBranchTo(TargetPC);
+      }
+      Ok = true;
+    }
+  } else {
+    // 32-bit Thumb-2 (T32)
+    const uint16_t H0 = static_cast<uint16_t>((Word >> 16) & 0xFFFFU);
+    const uint16_t H1 = static_cast<uint16_t>(Word & 0xFFFFU);
+    const auto Term = ClassifyThumb(Word, 4, PC);
+
+    if (Term.Type == A32Term::Kind::UncondBranch || Term.Type == A32Term::Kind::CondBranch) {
+      if (Term.Type == A32Term::Kind::UncondBranch) {
+        if (Term.IsLink) {
+          LoadImm32(static_cast<uint32_t>((CleanPC + 4ULL) | 1ULL));
+          Ctx.StoreR(14);
+        }
+        if (InLoopWrapper && !Term.IsLink && Term.TargetPC == Ctx.BlockStartPC) {
+          FE.Br(HasCond ? 1 : 0);
+        } else {
+          Ctx.EmitBranchTo(Term.TargetPC);
+        }
+        Ok = true;
+      } else {
+        const uint32_t BCond = (H0 >> 6) & 0xFU;
+        Ctx.EmitCondition(BCond);
+        FE.If();
+        if (InLoopWrapper && Term.TargetPC == Ctx.BlockStartPC) {
+          FE.Br(HasCond ? 2 : 1);
+        } else {
+          Ctx.EmitBranchTo(Term.TargetPC);
+        }
+        FE.End();
+        Ok = true;
+      }
+    } else if ((H0 & 0xFE00U) == 0xEA00U && (H1 & 0x8000U) == 0U) { // Data processing (shifted register)
+      const uint32_t Op = (H0 >> 5) & 0xFU;
+      const bool S = ((H0 >> 4) & 1U) != 0;
+      const uint32_t Rn = H0 & 0xFU;
+      const uint32_t Rd = (H1 >> 8) & 0xFU;
+      const uint32_t Rm = H1 & 0xFU;
+      const uint32_t Imm3 = (H1 >> 12) & 7U;
+      const uint32_t Imm2 = (H1 >> 6) & 3U;
+      const uint32_t ShiftType = (H1 >> 4) & 3U;
+      const uint32_t ShiftAmt = (Imm3 << 2) | Imm2;
+      // Compute shifted Rm -> kLocalOp2
+      Ctx.LoadR(Rm, PC, true);
+      if (ShiftType == 0U) { // LSL
+        if (ShiftAmt != 0U) { FE.I64Const(ShiftAmt); FE.I64Shl(); FE.I64Const(0xFFFFFFFFULL); FE.I64And(); }
+      } else if (ShiftType == 1U) { // LSR
+        const uint32_t Sh = ShiftAmt == 0U ? 32U : ShiftAmt;
+        if (Sh == 32U) { FE.Drop(); FE.I64Const(0); }
+        else { FE.I64Const(Sh); FE.I64ShrU(); }
+      } else if (ShiftType == 2U) { // ASR
+        const uint32_t Sh = ShiftAmt == 0U ? 31U : ShiftAmt;
+        FE.I32WrapI64(); FE.I64ExtendI32S(); FE.I64Const(Sh); FE.I64ShrS(); FE.I64Const(0xFFFFFFFFULL); FE.I64And();
+      } else { // ROR / RRX
+        const uint32_t Sh = ShiftAmt == 0U ? 1U : ShiftAmt;
+        FE.I32WrapI64(); FE.I32Const(static_cast<int32_t>(Sh)); FE.I32Rotr(); FE.I64ExtendI32U();
+      }
+      FE.LocalSet(kLocalOp2);
+      if (Rn == 15U && (Op == 2U || Op == 3U)) { // MOV.W / MVN.W (shifted reg)
+        FE.LocalGet(kLocalOp2);
+        if (Op == 3U) { FE.I64Const(-1LL); FE.I64Xor(); FE.I64Const(0xFFFFFFFFULL); FE.I64And(); }
+        FE.LocalSet(kLocalRes);
+        FE.LocalGet(kLocalRes);
+        Ctx.StoreR(Rd);
+        if (S && !HasCond) Ctx.EmitLogicalFlags32();
+        Ok = true;
+      } else {
+        Ctx.LoadR(Rn, PC, true); FE.LocalSet(kLocalOp1);
+        bool IsAddSub = false, IsSub = false;
+        const bool WriteRd = (Rd != 15U);
+        if (Op == 0U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64And(); Ok = true; }
+        else if (Op == 1U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Const(-1LL); FE.I64Xor(); FE.I64And(); Ok = true; }
+        else if (Op == 2U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Or(); Ok = true; }
+        else if (Op == 3U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Const(-1LL); FE.I64Xor(); FE.I64Or(); Ok = true; }
+        else if (Op == 4U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Xor(); Ok = true; }
+        else if (Op == 8U || Op == 10U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Add(); IsAddSub = true; IsSub = false; Ok = true; }
+        else if (Op == 13U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Sub(); IsAddSub = true; IsSub = true; Ok = true; }
+        else if (Op == 14U) { FE.LocalGet(kLocalOp2); FE.LocalGet(kLocalOp1); FE.I64Sub(); IsAddSub = true; IsSub = true; Ok = true; }
+        if (Ok) {
+          FE.I64Const(0xFFFFFFFFULL); FE.I64And();
+          FE.LocalSet(kLocalRes);
+          if (WriteRd) { FE.LocalGet(kLocalRes); Ctx.StoreR(Rd); }
+          if (S && !HasCond) {
+            if (Op == 14U) {
+              FE.LocalGet(kLocalOp1); FE.LocalSet(GuestGPRCache::kTemp0);
+              FE.LocalGet(kLocalOp2); FE.LocalSet(kLocalOp1);
+              FE.LocalGet(GuestGPRCache::kTemp0); FE.LocalSet(kLocalOp2);
+            }
+            if (IsAddSub) Ctx.EmitAddSubFlags32(IsSub);
+            else Ctx.EmitLogicalFlags32();
+          }
+        }
+      }
+    } else if ((H0 & 0xFB50U) == 0xF240U && (H1 & 0x8000U) == 0U) { // MOVW / MOVT
+      const bool IsTop = ((H0 >> 7) & 1U) != 0;
+      const uint32_t Imm4 = H0 & 0xFU;
+      const uint32_t I = (H0 >> 10) & 1U;
+      const uint32_t Imm3 = (H1 >> 12) & 7U;
+      const uint32_t Rd = (H1 >> 8) & 0xFU;
+      const uint32_t Imm8 = H1 & 0xFFU;
+      const uint32_t Imm16 = (Imm4 << 12) | (I << 11) | (Imm3 << 8) | Imm8;
+      if (IsTop) {
+        Ctx.LoadR(Rd, PC, true);
+        FE.I64Const(0xFFFFULL);
+        FE.I64And();
+        FE.I64Const(static_cast<int64_t>(Imm16) << 16);
+        FE.I64Or();
+      } else {
+        FE.I64Const(Imm16);
+      }
+      Ctx.StoreR(Rd);
+      Ok = true;
+    } else if ((H0 & 0xFA00U) == 0xF000U && (H1 & 0x8000U) == 0U) { // Data processing (modified immediate)
+      const uint32_t Op = (H0 >> 5) & 0xFU;
+      const bool S = ((H0 >> 4) & 1U) != 0;
+      const uint32_t Rn = H0 & 0xFU;
+      const uint32_t Rd = (H1 >> 8) & 0xFU;
+      const uint32_t Imm12 = (((H0 >> 10) & 1U) << 11) | (((H1 >> 12) & 7U) << 8) | (H1 & 0xFFU);
+      const uint32_t Imm = ThumbExpandImm(Imm12);
+      if (Rn == 15U && (Op == 2U || Op == 3U)) { // MOV.W / MVN.W Rd, #imm
+        const uint32_t V = (Op == 3U) ? ~Imm : Imm;
+        LoadImm32(V);
+        FE.LocalSet(kLocalRes);
+        FE.LocalGet(kLocalRes);
+        Ctx.StoreR(Rd);
+        if (S && !HasCond) Ctx.EmitLogicalFlags32();
+        Ok = true;
+      } else {
+        Ctx.LoadR(Rn, PC, true); FE.LocalSet(kLocalOp1);
+        LoadImm32(Imm); FE.LocalSet(kLocalOp2);
+        bool IsAddSub = false, IsSub = false, WriteRd = (Rd != 15U);
+        if (Op == 0U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64And(); } // AND / TST
+        else if (Op == 1U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Const(-1LL); FE.I64Xor(); FE.I64And(); } // BIC
+        else if (Op == 2U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Or(); } // ORR
+        else if (Op == 4U) { FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Xor(); } // EOR
+        else if (Op == 8U || Op == 10U) { // ADD / CMN
+          FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Add();
+          IsAddSub = true; IsSub = false;
+        } else if (Op == 13U) { // SUB / CMP
+          FE.LocalGet(kLocalOp1); FE.LocalGet(kLocalOp2); FE.I64Sub();
+          IsAddSub = true; IsSub = true;
+        } else if (Op == 14U) { // RSB
+          FE.LocalGet(kLocalOp2); FE.LocalGet(kLocalOp1); FE.I64Sub();
+          FE.LocalSet(kLocalRes);
+          FE.LocalGet(kLocalRes);
+          Ctx.StoreR(Rd);
+          if (S && !HasCond) {
+            FE.LocalGet(kLocalOp1); FE.LocalSet(GuestGPRCache::kTemp0);
+            FE.LocalGet(kLocalOp2); FE.LocalSet(kLocalOp1);
+            FE.LocalGet(GuestGPRCache::kTemp0); FE.LocalSet(kLocalOp2);
+            Ctx.EmitAddSubFlags32(true);
+          }
+          Ok = true;
+        } else {
+          WriteRd = false;
+        }
+        if (!Ok && (Op == 0U || Op == 1U || Op == 2U || Op == 4U || Op == 8U || Op == 10U || Op == 13U)) {
+          FE.I64Const(0xFFFFFFFFULL); FE.I64And();
+          FE.LocalSet(kLocalRes);
+          if (WriteRd) {
+            FE.LocalGet(kLocalRes);
+            Ctx.StoreR(Rd);
+          }
+          if (S && !HasCond) {
+            if (IsAddSub) Ctx.EmitAddSubFlags32(IsSub);
+            else Ctx.EmitLogicalFlags32();
+          }
+          Ok = true;
+        }
+      }
+    } else if ((H0 & 0xFFE0U) == 0xFB00U && (H1 & 0x00E0U) == 0x0000U) { // MUL.W / MLA / MLS
+      const uint32_t Rn = H0 & 0xFU;
+      const uint32_t Ra = (H1 >> 12) & 0xFU;
+      const uint32_t Rd = (H1 >> 8) & 0xFU;
+      const uint32_t Rm = H1 & 0xFU;
+      if ((H1 & 0xF0U) == 0x10U) { // MLS: Ra - Rn * Rm
+        Ctx.LoadR(Ra, PC, true);
+        Ctx.LoadR(Rn, PC, true);
+        Ctx.LoadR(Rm, PC, true);
+        FE.I64Mul();
+        FE.I64Sub();
+      } else {
+        Ctx.LoadR(Rn, PC, true);
+        Ctx.LoadR(Rm, PC, true);
+        FE.I64Mul();
+        if (Ra != 15U) {
+          Ctx.LoadR(Ra, PC, true);
+          FE.I64Add();
+        }
+      }
+      Ctx.StoreR(Rd);
+      Ok = true;
+    } else if ((H0 & 0xFFD0U) == 0xFB80U && (H1 & 0x00F0U) == 0x0000U) { // SMULL / UMULL
+      const bool IsUnsigned = ((H0 >> 5) & 1U) != 0;
+      const uint32_t Rn = H0 & 0xFU;
+      const uint32_t RdLo = (H1 >> 12) & 0xFU;
+      const uint32_t RdHi = (H1 >> 8) & 0xFU;
+      const uint32_t Rm = H1 & 0xFU;
+      if (IsUnsigned) {
+        Ctx.LoadR(Rn, PC, true);
+        Ctx.LoadR(Rm, PC, true);
+      } else {
+        Ctx.LoadR(Rn, PC, true); FE.I32WrapI64(); FE.I64ExtendI32S();
+        Ctx.LoadR(Rm, PC, true); FE.I32WrapI64(); FE.I64ExtendI32S();
+      }
+      FE.I64Mul();
+      FE.LocalTee(kLocalRes);
+      Ctx.StoreR(RdLo);
+      FE.LocalGet(kLocalRes);
+      FE.I64Const(32);
+      FE.I64ShrU();
+      Ctx.StoreR(RdHi);
+      Ok = true;
+    } else if ((H0 & 0xFFD0U) == 0xFB90U && (H1 & 0x00F0U) == 0x00F0U) { // SDIV / UDIV
+      const bool IsUnsigned = ((H0 >> 5) & 1U) != 0;
+      const uint32_t Rn = H0 & 0xFU;
+      const uint32_t Rd = (H1 >> 8) & 0xFU;
+      const uint32_t Rm = H1 & 0xFU;
+      Ctx.LoadR(Rm, PC, true);
+      FE.I64Eqz();
+      FE.If();
+      FE.I64Const(0);
+      Ctx.StoreR(Rd);
+      FE.Else();
+      if (IsUnsigned) {
+        Ctx.LoadR(Rn, PC, true);
+        Ctx.LoadR(Rm, PC, true);
+        FE.I64DivU();
+      } else {
+        Ctx.LoadR(Rn, PC, true); FE.I32WrapI64(); FE.I64ExtendI32S();
+        Ctx.LoadR(Rm, PC, true); FE.I32WrapI64(); FE.I64ExtendI32S();
+        FE.I64DivS();
+      }
+      Ctx.StoreR(Rd);
+      FE.End();
+      Ok = true;
+    } else if ((H0 & 0xFF00U) == 0xF800U) { // Load/store single data item (T32)
+      const uint32_t SizeBits = (H0 >> 5) & 3U;
+      const uint32_t Bytes = (SizeBits == 0U) ? 1U : (SizeBits == 1U ? 2U : 4U);
+      const bool IsSigned = ((H0 >> 8) & 1U) != 0; // wait: 0xF9xx is signed load
+      const bool IsLoad = ((H0 >> 4) & 1U) != 0;
+      const uint32_t Rn = H0 & 0xFU;
+      const uint32_t Rt = (H1 >> 12) & 0xFU;
+      const bool IsUImm12 = ((H0 >> 7) & 1U) != 0;
+      if (IsUImm12) {
+        const uint32_t Imm12 = H1 & 0xFFFU;
+        if (Rn == 15U) {
+          const uint64_t Base = (CleanPC + 4ULL) & ~3ULL;
+          FE.I64Const(static_cast<int64_t>(Base + Imm12 - Ctx.GuestMemBaseVAddr));
+        } else {
+          Ctx.LoadR(Rn, PC, true);
+          FE.I64Const(static_cast<int64_t>(Imm12) - static_cast<int64_t>(Ctx.GuestMemBaseVAddr));
+          FE.I64Add();
+        }
+        FE.LocalSet(kLocalAddr);
+        if (IsLoad) EmitLoadAtAddrLocal(Rt, Bytes, IsSigned);
+        else EmitStoreAtAddrLocal(Rt, Bytes);
+        Ok = true;
+      } else if ((H1 & 0x0FC0U) == 0x0000U) { // Register offset shifted by imm2
+        const uint32_t Rm = H1 & 0xFU;
+        const uint32_t Shift = (H1 >> 4) & 3U;
+        Ctx.LoadR(Rn, PC, true);
+        Ctx.LoadR(Rm, PC, true);
+        if (Shift != 0U) { FE.I64Const(Shift); FE.I64Shl(); }
+        FE.I64Add();
+        if (Ctx.GuestMemBaseVAddr != 0) {
+          FE.I64Const(static_cast<int64_t>(Ctx.GuestMemBaseVAddr));
+          FE.I64Sub();
+        }
+        FE.LocalSet(kLocalAddr);
+        if (IsLoad) EmitLoadAtAddrLocal(Rt, Bytes, IsSigned);
+        else EmitStoreAtAddrLocal(Rt, Bytes);
+        Ok = true;
+      }
+    } else if (H0 == 0xE92DU || H0 == 0xE8BDU) { // PUSH.W / POP.W
+      const bool IsPop = (H0 == 0xE8BDU);
+      const uint32_t Mask = H1 & 0xFFFFU;
+      const uint32_t Count = static_cast<uint32_t>(__builtin_popcount(Mask));
+      if (!IsPop) {
+        Ctx.LoadR(13, PC, true);
+        FE.I64Const(static_cast<int64_t>(Count) * 4LL);
+        FE.I64Sub();
+        FE.LocalTee(kLocalOp1);
+        Ctx.StoreR(13);
+        uint32_t Idx = 0;
+        for (uint32_t R = 0; R < 16; ++R) {
+          if ((Mask & (1U << R)) == 0) continue;
+          FE.LocalGet(kLocalOp1);
+          FE.I64Const(static_cast<int64_t>(Idx) * 4LL - static_cast<int64_t>(Ctx.GuestMemBaseVAddr));
+          FE.I64Add();
+          Ctx.LoadR(R, PC, true);
+          FE.I64Store32(0);
+          ++Idx;
+        }
+      } else {
+        Ctx.LoadR(13, PC, true);
+        FE.LocalSet(kLocalOp1);
+        uint32_t Idx = 0;
+        bool LoadedPC = false;
+        for (uint32_t R = 0; R < 16; ++R) {
+          if ((Mask & (1U << R)) == 0) continue;
+          FE.LocalGet(kLocalOp1);
+          FE.I64Const(static_cast<int64_t>(Idx) * 4LL - static_cast<int64_t>(Ctx.GuestMemBaseVAddr));
+          FE.I64Add();
+          FE.I64Load32U(0);
+          if (R == 15) {
+            FE.LocalSet(GuestGPRCache::kTemp0);
+            LoadedPC = true;
+          } else {
+            Ctx.StoreR(R);
+          }
+          ++Idx;
+        }
+        FE.LocalGet(kLocalOp1);
+        FE.I64Const(static_cast<int64_t>(Count) * 4LL);
+        FE.I64Add();
+        Ctx.StoreR(13);
+        if (LoadedPC) {
+          Ctx.FlushFlags();
+          EmitIndirectBranchExit(FE, Ctx.Cache, GuestGPRCache::kTemp0, GuestGPRCache::kTempI32, Ctx.Imports);
+        }
+      }
+      Ok = true;
+    }
+  }
+
+  if (HasCond) {
+    FE.End();
+  }
+  return Ok;
+}
+
+A32ScannedBlock ScanThumbBlock(const uint8_t* Mem,
+                               size_t MemSize,
+                               uint64_t BaseVAddr,
+                               uint64_t StartPC,
+                               const WasmJitOptions& Opts) {
+  A32ScannedBlock Block {};
+  Block.StartPC = StartPC;
+  Block.IsThumb = true;
+  uint64_t PC = StartPC;
+  uint8_t ITState = 0; // low 4 bits = mask, high 4 bits = firstcond
+  for (uint32_t I = 0; I < Opts.MaxBlockInsns; ++I) {
+    uint16_t H0 = 0;
+    if (!ReadGuestU16(Mem, MemSize, BaseVAddr, PC, H0)) {
+      Block.Term.FallthroughPC = PC;
+      break;
+    }
+    uint32_t Word = H0;
+    uint8_t Width = 2;
+    if (IsThumb32Prefix(H0)) {
+      uint16_t H1 = 0;
+      if (!ReadGuestU16(Mem, MemSize, BaseVAddr, (PC & ~1ULL) + 2ULL, H1)) {
+        Block.Term.FallthroughPC = PC;
+        break;
+      }
+      Word = (static_cast<uint32_t>(H0) << 16) | H1;
+      Width = 4;
+    }
+    uint8_t Cond = 14;
+    if ((ITState & 0xFU) != 0) {
+      Cond = (ITState >> 4) & 0xFU;
+      if ((ITState & 0x7U) == 0) {
+        ITState = 0;
+      } else {
+        ITState = static_cast<uint8_t>((ITState & 0xE0U) | ((ITState << 1) & 0x1FU));
+      }
+    }
+    if (Width == 2 && (H0 & 0xFF00U) == 0xBF00U && (H0 & 0xFU) != 0U) {
+      ITState = static_cast<uint8_t>(H0 & 0xFFU);
+    }
+
+    Block.Insns.push_back(Word);
+    Block.ThumbWidths.push_back(Width);
+    Block.ThumbConds.push_back(Cond);
+
+    const auto Term = ClassifyThumb(Word, Width, PC);
+    if (Term.Type == A32Term::Kind::CondBranch || Term.Type == A32Term::Kind::UncondBranch) {
+      if (Opts.EnableInlineLoops && Term.TargetPC == StartPC && !Term.IsLink) {
+        Block.HasIntraLoop = true;
+        if (Term.Type == A32Term::Kind::CondBranch) {
+          PC = ((PC & ~1ULL) + Width) | 1ULL;
+          continue;
+        }
+      }
+      Block.Term = Term;
+      break;
+    }
+    if (Term.Type == A32Term::Kind::IndirectBranch) {
+      Block.Term = Term;
+      break;
+    }
+    PC = ((PC & ~1ULL) + Width) | 1ULL;
+    if (I + 1 == Opts.MaxBlockInsns) {
+      Block.Term.Type = A32Term::Kind::Normal;
+      Block.Term.FallthroughPC = PC;
+    }
+  }
+  return Block;
+}
 
 A32ScannedBlock ScanA32Block(const uint8_t* Mem,
                              size_t MemSize,
                              uint64_t BaseVAddr,
                              uint64_t StartPC,
                              const WasmJitOptions& Opts) {
+  if ((StartPC & 1ULL) != 0) {
+    return ScanThumbBlock(Mem, MemSize, BaseVAddr, StartPC, Opts);
+  }
   A32ScannedBlock Block {};
   Block.StartPC = StartPC;
   uint64_t PC = StartPC;
@@ -634,8 +1590,13 @@ fextl::vector<uint8_t> EmitA32BlockBody(const A32ScannedBlock& Block,
   uint64_t PC = Block.StartPC;
   for (size_t I = 0; I < Block.Insns.size(); ++I) {
     const uint32_t Insn = Block.Insns[I];
-    const auto Term = ClassifyA32(Insn, PC);
-    if (!EmitA32Instruction(Ctx, Insn, PC, Block.HasIntraLoop)) {
+    const uint8_t Width = Block.IsThumb ? Block.ThumbWidths[I] : 4;
+    const uint8_t TCond = Block.IsThumb ? Block.ThumbConds[I] : 14;
+    const auto Term = Block.IsThumb ? ClassifyThumb(Insn, Width, PC) : ClassifyA32(Insn, PC);
+    const bool Emitted = Block.IsThumb
+        ? EmitThumbInstruction(Ctx, Insn, Width, TCond, PC, Block.HasIntraLoop)
+        : EmitA32Instruction(Ctx, Insn, PC, Block.HasIntraLoop);
+    if (!Emitted) {
       Ctx.FlushFlags();
       Cache.FlushAll();
       FE.LocalGet(0); FE.I64Const(static_cast<int64_t>(PC)); FE.I64Store(offsetof(MultiArchGuestState, TrapPC));
@@ -653,11 +1614,11 @@ fextl::vector<uint8_t> EmitA32BlockBody(const A32ScannedBlock& Block,
     }
     if (I + 1 == Block.Insns.size() && Term.Type == A32Term::Kind::CondBranch &&
         !(Block.HasIntraLoop && Term.TargetPC == Block.StartPC)) {
-      Ctx.EmitBranchTo(PC + 4);
+      Ctx.EmitBranchTo(Term.FallthroughPC);
       Terminated = true;
       break;
     }
-    PC += 4;
+    PC = Block.IsThumb ? (((PC & ~1ULL) + Width) | 1ULL) : (PC + 4ULL);
   }
 
   if (Block.HasIntraLoop) {
@@ -679,8 +1640,7 @@ bool CompileArm32Block(const uint8_t* GuestMem,
                        CompiledWasmBlock& OutBlock,
                        const WasmJitOptions& Opts,
                        std::string* ErrorOut) {
-  const uint64_t CleanPC = EntryPC & ~1ULL;
-  const auto Block = ScanA32Block(GuestMem, GuestMemSize, GuestMemBaseVAddr, CleanPC, Opts);
+  const auto Block = ScanA32Block(GuestMem, GuestMemSize, GuestMemBaseVAddr, EntryPC, Opts);
   if (Block.Insns.empty()) {
     if (ErrorOut) *ErrorOut = "No readable ARM32 instructions";
     return false;
@@ -694,8 +1654,8 @@ bool CompileArm32Block(const uint8_t* GuestMem,
 
   auto Finalized = Builder.Finalize();
   OutBlock = CompiledWasmBlock{};
-  OutBlock.EntryPC = CleanPC;
-  OutBlock.EndPC = CleanPC + Block.Insns.size() * 4ULL;
+  OutBlock.EntryPC = EntryPC;
+  OutBlock.EndPC = (EntryPC & ~1ULL) + Block.Insns.size() * (Block.IsThumb ? 2ULL : 4ULL);
   OutBlock.InsnCount = static_cast<uint32_t>(Block.Insns.size());
   OutBlock.WasmModuleBytes.assign(Finalized.begin(), Finalized.end());
   return true;
@@ -715,9 +1675,10 @@ bool CompileArm32Region(const uint8_t* GuestMem,
 
   auto Enqueue = [&](uint64_t PC) {
     const uint64_t Clean = PC & ~1ULL;
+    const uint64_t MinBytes = (PC & 1ULL) ? 2ULL : 4ULL;
     if (Clean >= GuestMemBaseVAddr && IsExecutablePC(Clean, Opts) &&
-        (Clean - GuestMemBaseVAddr) + 4 <= GuestMemSize) {
-      if (Visited.insert(Clean).second) Queue.push_back(Clean);
+        (Clean - GuestMemBaseVAddr) + MinBytes <= GuestMemSize) {
+      if (Visited.insert(PC).second) Queue.push_back(PC);
     }
   };
 
@@ -731,16 +1692,18 @@ bool CompileArm32Region(const uint8_t* GuestMem,
     if (Scanned.Insns.empty()) continue;
 
     uint64_t CurPC = Scanned.StartPC;
-    for (uint32_t Insn : Scanned.Insns) {
-      const auto Term = ClassifyA32(Insn, CurPC);
+    for (size_t I = 0; I < Scanned.Insns.size(); ++I) {
+      const uint32_t Insn = Scanned.Insns[I];
+      const uint8_t Width = Scanned.IsThumb ? Scanned.ThumbWidths[I] : 4;
+      const auto Term = Scanned.IsThumb ? ClassifyThumb(Insn, Width, CurPC) : ClassifyA32(Insn, CurPC);
       if (Term.Type == A32Term::Kind::CondBranch) {
         Enqueue(Term.TargetPC);
         Enqueue(Term.FallthroughPC);
       } else if (Term.Type == A32Term::Kind::UncondBranch) {
         Enqueue(Term.TargetPC);
-        if (Bit(Insn, 24)) Enqueue(Term.FallthroughPC);
+        if (Scanned.IsThumb ? Term.IsLink : Bit(Insn, 24)) Enqueue(Term.FallthroughPC);
       }
-      CurPC += 4;
+      CurPC = Scanned.IsThumb ? (((CurPC & ~1ULL) + Width) | 1ULL) : (CurPC + 4ULL);
     }
     if (Scanned.Term.Type == A32Term::Kind::Normal) Enqueue(Scanned.Term.FallthroughPC);
     Blocks.push_back(std::move(Scanned));
@@ -762,7 +1725,7 @@ bool CompileArm32Region(const uint8_t* GuestMem,
     const uint32_t FuncIdx = PCToFunc.at(B.StartPC);
     const auto Body = EmitA32BlockBody(B, GuestMemBaseVAddr, Imports, &PCToFunc);
     Builder.SetCodeBody(FuncIdx, CodeEmitter::WasmFunctionBody{Body.data(), Body.size()});
-    if (B.StartPC == (EntryPC & ~1ULL)) Builder.ExportFunction(FuncIdx, "run");
+    if (B.StartPC == EntryPC) Builder.ExportFunction(FuncIdx, "run");
     char ExportName[32];
     std::snprintf(ExportName, sizeof(ExportName), "b_%llx", static_cast<unsigned long long>(B.StartPC));
     Builder.ExportFunction(FuncIdx, ExportName);
@@ -773,7 +1736,7 @@ bool CompileArm32Region(const uint8_t* GuestMem,
   auto Finalized = Builder.Finalize();
   OutProgram = CompiledWasmProgram{};
   OutProgram.Arch = GuestArch::ARM32;
-  OutProgram.EntryPC = EntryPC & ~1ULL;
+  OutProgram.EntryPC = EntryPC;
   OutProgram.TotalInsns = TotalInsns;
   OutProgram.BlockPCs = std::move(BlockPCs);
   OutProgram.PCToFuncIndex = std::move(PCToFunc);

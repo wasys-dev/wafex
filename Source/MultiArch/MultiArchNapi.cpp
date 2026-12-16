@@ -92,6 +92,7 @@ napi_value CompileElfNapi(napi_env env, napi_callback_info info) {
 
   Wafex::MultiArch::CompiledWasmProgram Program;
   Wafex::MultiArch::WasmJitOptions Opts;
+  Opts.MaxRegionBlocks = 512;
   for (const auto& Seg : Image.Segments) {
     if ((Seg.Flags & 1U) != 0 && Seg.MemSize > 0) {
       Opts.ExecRanges.push_back({Seg.GuestVAddr, Seg.GuestVAddr + Seg.MemSize});

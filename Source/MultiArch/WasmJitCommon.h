@@ -24,7 +24,7 @@ struct WasmJitOptions {
   uint32_t MaxRegionBlocks {4096};
   bool EnableInlineLoops {true};
   bool EnableSIMD {true};
-  uint64_t InitialMemoryPages {512};   // 32 MiB
+  uint64_t InitialMemoryPages {64};    // 4 MiB
   uint64_t MaximumMemoryPages {16384}; // 1 GiB
   std::vector<ExecRange> ExecRanges;
 };

@@ -468,6 +468,47 @@ bool EmitRVInstruction(RVEmitCtx& Ctx, uint32_t Insn, uint64_t PC, uint32_t Len,
         Ctx.LoadX(Rs1); Ctx.LoadX(Rs2); FE.I64Mul();
         FE.I32WrapI64(); FE.I64ExtendI32S(); Ctx.StoreX(Rd); return true;
       }
+      if (Funct3 >= 4 && Funct3 <= 7) { // DIVW, DIVUW, REMW, REMUW
+        const bool IsUnsigned = (Funct3 & 1U) != 0;
+        const bool IsRem = (Funct3 >= 6U);
+        Ctx.LoadX(Rs2);
+        FE.I32WrapI64();
+        FE.I32Eqz();
+        FE.If();
+        if (IsRem) {
+          if (IsUnsigned) Ctx.LoadXU32(Rs1);
+          else { Ctx.LoadX(Rs1); FE.I32WrapI64(); FE.I64ExtendI32S(); }
+        } else {
+          FE.I64Const(-1LL);
+        }
+        FE.I32WrapI64(); FE.I64ExtendI32S();
+        Ctx.StoreX(Rd);
+        FE.Else();
+        if (IsUnsigned) {
+          Ctx.LoadXU32(Rs1);
+          Ctx.LoadXU32(Rs2);
+          if (IsRem) FE.I64RemU(); else FE.I64DivU();
+        } else {
+          Ctx.LoadX(Rs1); FE.I32WrapI64(); FE.I64ExtendI32S();
+          Ctx.LoadX(Rs2); FE.I32WrapI64(); FE.I64ExtendI32S();
+          FE.LocalTee(kLocalOp2);
+          FE.I64Const(-1LL);
+          FE.I64Eq();
+          FE.If();
+          FE.Drop();
+          if (IsRem) FE.I64Const(0);
+          else { Ctx.LoadX(Rs1); FE.I32WrapI64(); FE.I64ExtendI32S(); }
+          FE.Else();
+          FE.LocalGet(kLocalOp2);
+          if (IsRem) FE.I64RemS(); else FE.I64DivS();
+          FE.End();
+        }
+        FE.I32WrapI64(); FE.I64ExtendI32S();
+        Ctx.StoreX(Rd);
+        FE.End();
+        return true;
+      }
+      return false;
     }
     switch (Funct3) {
       case 0:

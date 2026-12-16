@@ -85,19 +85,20 @@ void EmitIndirectBranchExit(CodeEmitter::FunctionEmitter& FE,
                             const MultiArchModuleImports& Imports) {
   Cache.FlushAll();
 
-  FE.LocalGet(Cache.StateLocal());
-  FE.LocalGet(PCLocal);
-  FE.I64Store(offsetof(MultiArchGuestState, PC));
-
-  // Inline direct-mapped indirect branch cache at statePtr + 1024 (1024 entries x 16 bytes):
+  // Inline 4096-entry (64 KiB) direct-mapped indirect branch cache at statePtr + 1024:
   // { uint64_t pc; uint32_t slot; uint32_t valid; }
+  // Index: ((pc >> 2) ^ (pc >> 14)) & 4095
   FE.LocalGet(Cache.StateLocal());
   FE.I64Const(1024);
   FE.I64Add();
   FE.LocalGet(PCLocal);
   FE.I64Const(2);
   FE.I64ShrU();
-  FE.I64Const(1023);
+  FE.LocalGet(PCLocal);
+  FE.I64Const(14);
+  FE.I64ShrU();
+  FE.I64Xor();
+  FE.I64Const(4095);
   FE.I64And();
   FE.I64Const(4);
   FE.I64Shl();
@@ -116,6 +117,10 @@ void EmitIndirectBranchExit(CodeEmitter::FunctionEmitter& FE,
   FE.ReturnCallIndirect(Imports.BlockTypeIdx, 0);
   FE.End();
   FE.End();
+
+  FE.LocalGet(Cache.StateLocal());
+  FE.LocalGet(PCLocal);
+  FE.I64Store(offsetof(MultiArchGuestState, PC));
 
   FE.LocalGet(Cache.StateLocal());
   FE.LocalGet(PCLocal);

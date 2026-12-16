@@ -200,13 +200,18 @@ bool LoadStaticELF(const uint8_t* Data,
     }
   }
 
-  const uint64_t StackReserve = 2ULL * 1024ULL * 1024ULL;
+  const uint64_t StackReserve = 1ULL * 1024ULL * 1024ULL;
   uint64_t GuestMemBaseVAddr = 0;
   if (MaxVAddr + StackReserve > GuestMemorySizeBytes) {
     GuestMemBaseVAddr = MinVAddr;
     if ((MaxVAddr - GuestMemBaseVAddr) + StackReserve > GuestMemorySizeBytes) {
       return SetError("ELF image exceeds guest memory window");
     }
+  }
+
+  uint64_t ActualMemSize = AlignUp((MaxVAddr - GuestMemBaseVAddr) + 3ULL * 1024ULL * 1024ULL, 65536ULL);
+  if (ActualMemSize > GuestMemorySizeBytes) {
+    ActualMemSize = GuestMemorySizeBytes;
   }
 
   OutImage = LoadedELFImage {};
@@ -218,12 +223,12 @@ bool LoadStaticELF(const uint8_t* Data,
   OutImage.PhentSize = Phentsize;
   OutImage.Phnum = Phnum;
   OutImage.GuestMemBaseVAddr = GuestMemBaseVAddr;
-  OutImage.Memory.assign(GuestMemorySizeBytes, 0);
+  OutImage.Memory.assign(ActualMemSize, 0);
 
   for (const auto& Seg : LoadPhdrs) {
     const uint64_t SegVAddr = Seg.VAddr + LoadBias;
     const size_t MemOff = static_cast<size_t>(SegVAddr - GuestMemBaseVAddr);
-    if (MemOff + Seg.MemSz > GuestMemorySizeBytes) {
+    if (MemOff + Seg.MemSz > ActualMemSize) {
       return SetError("Segment out of guest memory bounds");
     }
     if (Seg.FileSz > 0) {
@@ -245,7 +250,7 @@ bool LoadStaticELF(const uint8_t* Data,
   OutImage.BrkBase = AlignUp(MaxVAddr, 4096);
 
   // Build initial Linux user stack at top of guest memory.
-  uint64_t StackTop = GuestMemBaseVAddr + GuestMemorySizeBytes - 4096;
+  uint64_t StackTop = GuestMemBaseVAddr + ActualMemSize - 4096;
   auto PushBytes = [&](const void* Bytes, size_t Len) -> uint64_t {
     StackTop -= Len;
     std::memcpy(OutImage.Memory.data() + (StackTop - GuestMemBaseVAddr), Bytes, Len);
