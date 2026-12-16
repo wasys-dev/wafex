@@ -9,7 +9,7 @@ import { GeneratedCodeArena } from '@wasys-dev/code-arena/generated-code-arena';
 
 const [moduleDirectory, maximumMemoryPagesText] = process.argv.slice(2);
 if (!moduleDirectory || !maximumMemoryPagesText || !/^\d+$/.test(maximumMemoryPagesText)) {
-  throw new Error('usage: node harness_runtime.mjs MODULE_DIRECTORY MAX_MEMORY_PAGES');
+  throw new Error('usage: node harness-runtime.mjs MODULE_DIRECTORY MAX_MEMORY_PAGES');
 }
 
 const maximumMemoryPages = BigInt(maximumMemoryPagesText);

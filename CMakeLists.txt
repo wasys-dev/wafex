@@ -1298,7 +1298,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
       COMMAND $<TARGET_FILE:WafexNodeModuleDump>
         "${WAFEX_NODE_MODULE_DIR}" "${WAFEX64_MAX_MEMORY_PAGES}"
       COMMAND ${WAFEX_NODE_EXECUTABLE}
-        "${CMAKE_CURRENT_SOURCE_DIR}/test/harness_runtime.mjs"
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/harness-runtime.mjs"
         "${WAFEX_NODE_MODULE_DIR}" "${WAFEX64_MAX_MEMORY_PAGES}"
       DEPENDS WafexNodeModuleDump
       USES_TERMINAL
