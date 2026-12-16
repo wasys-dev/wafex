@@ -404,6 +404,11 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertTrue(BUILDER.supports_generic_worker_imports(source, public_info))
             self.assertFalse(BUILDER.supports_generic_worker_imports(source, {"workerImports": False}))
 
+    def test_render_arena_module_injects_wafex_raw_syscall_v2(self):
+        rendered = BUILDER.render_arena_module("GeneratedCodeImports")
+        self.assertIn("WafexRawSyscallV2", rendered)
+        self.assertIn("__fexRawSyscallV2", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1749,6 +1749,16 @@ def stage_gpu(source, output, distro_root=None):
         (output / f"{name}.js").write_text((assets / f"{name}.js").read_text(encoding="utf-8"), encoding="utf-8")
 
 
+def _inject_wafex_raw_syscall_v2(text):
+    if "__fexRawSyscallV2" not in text and "const arena = new GeneratedCodeArena({ memory, helpers," in text:
+        return text.replace(
+            "const arena = new GeneratedCodeArena({ memory, helpers,",
+            'const arenaHelpers = helpers && typeof helpers === "object" && Object.hasOwn(helpers, "WafexRawSyscallV2") && typeof globalThis.__fexRawSyscallV2 === "function" ? { ...helpers, WafexRawSyscallV2: globalThis.__fexRawSyscallV2 } : helpers;\n      const arena = new GeneratedCodeArena({ memory, helpers: arenaHelpers,',
+            1,
+        )
+    return text
+
+
 def render_arena_module(name):
     assets = (
         _resolve_code_arena_src()
@@ -1759,6 +1769,8 @@ def render_arena_module(name):
     for dependency in (*ARENA_SOURCES, *OPTIONAL_ARENA_SOURCES):
         script = script.replace(f'"./{dependency}.mjs"', f'"./{dependency}.js"')
         script = script.replace(f"'./{dependency}.mjs'", f"'./{dependency}.js'")
+    if name == "GeneratedCodeImports":
+        script = _inject_wafex_raw_syscall_v2(script)
     return script
 
 
@@ -3636,13 +3648,9 @@ def build(args):
         gen_imports_js = kernel / "dist/private-code-arena/GeneratedCodeImports.js"
         if gen_imports_js.is_file():
             gen_text = gen_imports_js.read_text(encoding="utf-8")
-            if "__fexRawSyscallV2" not in gen_text and "const arena = new GeneratedCodeArena({ memory, helpers," in gen_text:
-                gen_text = gen_text.replace(
-                    "const arena = new GeneratedCodeArena({ memory, helpers,",
-                    'const arenaHelpers = helpers && typeof helpers === "object" && Object.hasOwn(helpers, "WafexRawSyscallV2") && typeof globalThis.__fexRawSyscallV2 === "function" ? { ...helpers, WafexRawSyscallV2: globalThis.__fexRawSyscallV2 } : helpers;\n      const arena = new GeneratedCodeArena({ memory, helpers: arenaHelpers,',
-                    1,
-                )
-                gen_imports_js.write_text(gen_text, encoding="utf-8")
+            patched_gen_text = _inject_wafex_raw_syscall_v2(gen_text)
+            if patched_gen_text != gen_text:
+                gen_imports_js.write_text(patched_gen_text, encoding="utf-8")
         if args.enable_display:
             patch_display_kernel(kernel / "src")
             stage_display(kernel / "src", kernel / "dist/private-display", distro_root=distro)
