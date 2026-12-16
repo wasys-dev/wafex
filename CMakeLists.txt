@@ -1286,6 +1286,28 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libasound)
   add_test(NAME AlsaThunkBridge COMMAND TestAlsaThunkBridge)
 
+  add_library(WafexMultiArch STATIC
+    Source/MultiArch/GuestELF.cpp
+    Source/MultiArch/WasmJitCommon.cpp
+    Source/MultiArch/AArch64Jit.cpp
+    Source/MultiArch/RiscVJit.cpp
+    Source/MultiArch/Arm32Jit.cpp)
+  target_include_directories(WafexMultiArch PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(WafexMultiArch PUBLIC WafexCodeEmitter)
+
+  add_executable(wafex-multiarch Source/MultiArch/MultiArchRunner.cpp)
+  target_link_libraries(wafex-multiarch PRIVATE WafexMultiArch)
+
+  add_executable(TestMultiArchARM64 unittests/TestMultiArchARM64.cpp)
+  target_link_libraries(TestMultiArchARM64 PRIVATE WafexMultiArch)
+  add_test(NAME MultiArchARM64 COMMAND TestMultiArchARM64)
+
+  add_executable(TestMultiArchRVAndARM32 unittests/TestMultiArchRVAndARM32.cpp)
+  target_link_libraries(TestMultiArchRVAndARM32 PRIVATE WafexMultiArch)
+  add_test(NAME MultiArchRVAndARM32 COMMAND TestMultiArchRVAndARM32)
+
   add_executable(WafexNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
   target_compile_definitions(WafexNodeModuleDump PRIVATE WAFEX_NODE_MODULE_DUMP=1)
   target_link_libraries(WafexNodeModuleDump PRIVATE WafexCodeRuntime)

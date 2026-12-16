@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT
+#include "WasmJitCommon.h"
+
+namespace Wafex::MultiArch {
+
+void EmitLoadStateField64(CodeEmitter::FunctionEmitter& FE, uint32_t StateLocal, uint64_t Offset) {
+  FE.LocalGet(StateLocal);
+  FE.I64Load(Offset);
+}
+
+void EmitStoreStateField64(CodeEmitter::FunctionEmitter& FE, uint32_t StateLocal, uint64_t Offset) {
+  (void)StateLocal;
+  FE.I64Store(Offset);
+}
+
+void EmitLoadStateField32U(CodeEmitter::FunctionEmitter& FE, uint32_t StateLocal, uint64_t Offset) {
+  FE.LocalGet(StateLocal);
+  FE.I64Load32U(Offset);
+}
+
+void EmitStoreStateField32(CodeEmitter::FunctionEmitter& FE, uint32_t StateLocal, uint64_t Offset) {
+  (void)StateLocal;
+  FE.I32Store(Offset);
+}
+
+MultiArchModuleImports InitMultiArchModule(CodeEmitter::ModuleBuilder& Builder,
+                                           const WasmJitOptions& Opts) {
+  MultiArchModuleImports Imports {};
+  Imports.BlockTypeIdx = Builder.GetOrAddType(CodeEmitter::BlockABIType());
+  const uint32_t SyscallType = Builder.GetOrAddType(
+    CodeEmitter::FunctionType{{CodeEmitter::ValType::I64}, {CodeEmitter::ValType::I32}});
+  const uint32_t ResolveType = Builder.GetOrAddType(
+    CodeEmitter::FunctionType{{CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}, {CodeEmitter::ValType::I32}});
+
+  Imports.SyscallFunc = *Builder.TryImportFunction("env", "syscall", SyscallType);
+  Imports.ResolveBlockFunc = *Builder.TryImportFunction("env", "resolve_block", ResolveType);
+  Builder.ImportSharedMemory64("env", "memory", Opts.InitialMemoryPages, Opts.MaximumMemoryPages);
+  Builder.ImportTable("env", "table", 0);
+  return Imports;
+}
+
+void EmitDirectBranchExit(CodeEmitter::FunctionEmitter& FE,
+                          GuestGPRCache& Cache,
+                          uint64_t TargetPC,
+                          const std::unordered_map<uint64_t, uint32_t>* PCToFunc,
+                          uint32_t ResolveBlockFunc) {
+  Cache.FlushAll();
+  if (PCToFunc != nullptr) {
+    auto It = PCToFunc->find(TargetPC);
+    if (It != PCToFunc->end()) {
+      FE.LocalGet(Cache.StateLocal());
+      FE.ReturnCall(It->second);
+      return;
+    }
+  }
+
+  // Fallback: store PC and ask host/table via resolve_block if available, else return Branch.
+  FE.LocalGet(Cache.StateLocal());
+  FE.I64Const(static_cast<int64_t>(TargetPC));
+  FE.I64Store(offsetof(MultiArchGuestState, PC));
+
+  FE.LocalGet(Cache.StateLocal());
+  FE.I64Const(static_cast<int64_t>(TargetPC));
+  FE.Call(ResolveBlockFunc);
+  FE.LocalTee(GuestGPRCache::kTempI32);
+  FE.I32Const(0);
+  FE.I32GeS();
+  FE.If();
+  FE.LocalGet(Cache.StateLocal());
+  FE.LocalGet(GuestGPRCache::kTempI32);
+  FE.ReturnCallIndirect(0, 0); // BlockABIType is type 0
+  FE.End();
+
+  FE.LocalGet(Cache.StateLocal());
+  FE.I32Const(static_cast<int32_t>(MultiArchExitReason::Branch));
+  FE.I32Store(offsetof(MultiArchGuestState, ExitReason));
+  FE.I64Const(static_cast<int64_t>(MultiArchExitReason::Branch));
+  FE.Return();
+}
+
+void EmitIndirectBranchExit(CodeEmitter::FunctionEmitter& FE,
+                            GuestGPRCache& Cache,
+                            uint32_t PCLocal,
+                            uint32_t TempI32Local,
+                            const MultiArchModuleImports& Imports) {
+  Cache.FlushAll();
+
+  FE.LocalGet(Cache.StateLocal());
+  FE.LocalGet(PCLocal);
+  FE.I64Store(offsetof(MultiArchGuestState, PC));
+
+  FE.LocalGet(Cache.StateLocal());
+  FE.LocalGet(PCLocal);
+  FE.Call(Imports.ResolveBlockFunc);
+  FE.LocalTee(TempI32Local);
+  FE.I32Const(0);
+  FE.I32GeS();
+  FE.If();
+  FE.LocalGet(Cache.StateLocal());
+  FE.LocalGet(TempI32Local);
+  FE.ReturnCallIndirect(Imports.BlockTypeIdx, 0);
+  FE.End();
+
+  FE.LocalGet(Cache.StateLocal());
+  FE.I32Const(static_cast<int32_t>(MultiArchExitReason::IndirectBranch));
+  FE.I32Store(offsetof(MultiArchGuestState, ExitReason));
+  FE.I64Const(static_cast<int64_t>(MultiArchExitReason::IndirectBranch));
+  FE.Return();
+}
+
+void EmitSyscallInvocation(CodeEmitter::FunctionEmitter& FE,
+                           GuestGPRCache& Cache,
+                           uint64_t NextPC,
+                           const MultiArchModuleImports& Imports) {
+  Cache.FlushAll();
+  FE.LocalGet(Cache.StateLocal());
+  FE.I64Const(static_cast<int64_t>(NextPC));
+  FE.I64Store(offsetof(MultiArchGuestState, PC));
+
+  FE.LocalGet(Cache.StateLocal());
+  FE.Call(Imports.SyscallFunc);
+  FE.If();
+  FE.LocalGet(Cache.StateLocal());
+  FE.I32Const(static_cast<int32_t>(MultiArchExitReason::Halt));
+  FE.I32Store(offsetof(MultiArchGuestState, ExitReason));
+  FE.I64Const(static_cast<int64_t>(MultiArchExitReason::Halt));
+  FE.Return();
+  FE.End();
+
+  // Reload any cached GPRs that the syscall handler may have updated (e.g. X0/A0/R0).
+  Cache.ReloadAll();
+}
+
+} // namespace Wafex::MultiArch
