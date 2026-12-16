@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <span>
 
+#ifndef WASM64_CALLBACK_ABI_DEFINED
+#define WASM64_CALLBACK_ABI_DEFINED
+
 namespace FEXCore::CPU {
 enum class CallbackValueType : uint8_t {
   Void = 0,
@@ -29,3 +32,5 @@ struct CallbackInstanceInfo {
   uintptr_t GuestTarget;
 };
 } // namespace FEXCore::CPU
+
+#endif // WASM64_CALLBACK_ABI_DEFINED

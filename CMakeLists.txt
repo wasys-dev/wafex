@@ -474,6 +474,41 @@ function(wasm64_configure_runtime_sources Target)
   wafex_configure_runtime_sources(${Target})
 endfunction()
 
+function(wasm64_configure_host_thunk_provider PROVIDER_INPUT PROVIDER_DEPENDENCY IMPORT_STUB_TOOL DATA_IMPORTS OUT_STUB OUT_ALLOW OUT_TARGET)
+  set(_script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/prepare-thunk-provider.py")
+  if(NOT EXISTS "${_script}")
+    message(FATAL_ERROR "Missing wasm64 host thunk provider script: ${_script}")
+  endif()
+
+  set(_provider_material_dir "${CMAKE_CURRENT_BINARY_DIR}/wasm-runtime-provider")
+  set(_provider_stub "${_provider_material_dir}/runtime-provider.stub")
+  set(_provider_allow_file "${_provider_material_dir}/runtime-provider-data-imports.allow")
+  set(_provider_prepare_args
+    --import-stub-tool "${IMPORT_STUB_TOOL}"
+    --provider "${PROVIDER_INPUT}"
+    --stub-output "${_provider_stub}"
+    --allow-output "${_provider_allow_file}")
+  foreach(_symbol IN LISTS DATA_IMPORTS)
+    list(APPEND _provider_prepare_args --data-import "${_symbol}")
+  endforeach()
+
+  add_custom_command(
+    OUTPUT "${_provider_stub}" "${_provider_allow_file}"
+    COMMAND "${Python3_EXECUTABLE}" "${_script}"
+      ${_provider_prepare_args}
+    DEPENDS
+      ${PROVIDER_DEPENDENCY}
+      "${_script}"
+      "${IMPORT_STUB_TOOL}"
+    VERBATIM)
+  add_custom_target(wasm64_host_thunk_provider DEPENDS
+    "${_provider_stub}" "${_provider_allow_file}")
+
+  set(${OUT_STUB} "${_provider_stub}" PARENT_SCOPE)
+  set(${OUT_ALLOW} "${_provider_allow_file}" PARENT_SCOPE)
+  set(${OUT_TARGET} "wasm64_host_thunk_provider" PARENT_SCOPE)
+endfunction()
+
 add_library(Wasm64CodeEmitter ALIAS WafexCodeEmitter)
 add_library(Wasm64CodeRuntime ALIAS WafexCodeRuntime)
 if(TARGET WafexIRCompiler)
@@ -559,6 +594,13 @@ endif()
 
 add_library(WafexLinuxRuntimeSources INTERFACE)
 add_library(Wasm64LinuxRuntimeSources ALIAS WafexLinuxRuntimeSources)
+add_library(WafexInterpreterSources INTERFACE)
+add_library(Wasm64InterpreterSources ALIAS WafexInterpreterSources)
+if(ARCHITECTURE_wasm64)
+  target_sources(WafexInterpreterSources INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Wasm64InterpreterSupport.cpp"
+  )
+endif()
 target_compile_definitions(WafexLinuxRuntimeSources INTERFACE
   WAFEX_SOFTWARE_MAPPINGS=$<BOOL:${WAFEX_SOFTWARE_MAPPINGS}>)
 if(WAFEX_SHARED_GUEST_VFORK)
@@ -592,6 +634,7 @@ if(ARCHITECTURE_wasm64)
     WAFEX_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES}
     WAFEX_HOST_FAULT_ADDRESS=${_wafex_max_memory_bytes}ULL)
   target_sources(WafexLinuxRuntimeSources INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Wasm64ELFStack.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Thunks.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/VDSO_Emulation.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Seccomp/SeccompEmulator.cpp"

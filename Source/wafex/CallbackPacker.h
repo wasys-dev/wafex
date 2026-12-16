@@ -9,6 +9,9 @@
 #include <span>
 #include <type_traits>
 
+#ifndef WASM64_CALLBACK_PACKER_DEFINED
+#define WASM64_CALLBACK_PACKER_DEFINED
+
 namespace FEXCore::CPU {
 namespace CallbackPackerDetail {
 template <typename> inline constexpr bool UnsupportedCallbackType = false;
@@ -80,3 +83,5 @@ const CallbackSignature *GetWasmCallbackSignature() {
       Packer>();
 }
 } // namespace FEXCore::CPU
+
+#endif // WASM64_CALLBACK_PACKER_DEFINED
