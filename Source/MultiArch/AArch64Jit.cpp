@@ -2897,7 +2897,36 @@ struct A64ScannedBlock {
   std::vector<uint32_t> Insns;
   DecodedTerminator Term {};
   bool HasIntraLoop {false};
+  bool FuseTrailingCmpBranch {false};
 };
+
+inline bool IsNZCVDeadAlongPath(const uint8_t* Mem,
+                                 size_t MemSize,
+                                 uint64_t BaseVAddr,
+                                 uint64_t StartPC,
+                                 const WasmJitOptions& Opts) noexcept {
+  uint64_t PC = StartPC;
+  for (int Step = 0; Step < 8; ++Step) {
+    if (!IsExecutablePC(PC, Opts)) return false;
+    uint32_t Insn = 0;
+    if (!ReadGuestU32(Mem, MemSize, BaseVAddr, PC, Insn) || Insn == 0U) return false;
+    const bool IsBCond = (Insn & 0xFF000010U) == 0x54000000U;
+    const bool IsCSel = (Insn & 0x1FE00000U) == 0x1A800000U;
+    const bool IsCCmp = (Insn & 0x1FE00C00U) == 0x1A400000U;
+    const bool IsAdcSbc = (Insn & 0x1FE00000U) == 0x1A000000U;
+    if (IsBCond || IsCSel || IsCCmp || IsAdcSbc) return false;
+    const bool WritesNZCV =
+        (Insn & 0x1F800000U) == 0x31000000U || // ADDS/SUBS imm
+        (Insn & 0x1F200000U) == 0x2B000000U || // ADDS/SUBS reg
+        (Insn & 0x7FE00000U) == 0x6A000000U || // ANDS reg
+        (Insn & 0x7F800000U) == 0x72000000U;   // ANDS imm
+    if (WritesNZCV) return true;
+    const auto Cl = ClassifyInsn(Insn, PC);
+    if (Cl.Kind != InsnKind::Normal) return false;
+    PC += 4;
+  }
+  return false;
+}
 
 A64ScannedBlock ScanA64Block(const uint8_t* Mem,
                              size_t MemSize,
@@ -2941,6 +2970,18 @@ A64ScannedBlock ScanA64Block(const uint8_t* Mem,
     if (I + 1 == Opts.MaxBlockInsns) {
       Block.Term.Kind = InsnKind::Normal;
       Block.Term.FallthroughPC = PC;
+    }
+  }
+  if (Block.Insns.size() >= 2 && Block.Term.Kind == InsnKind::CondBranch) {
+    const uint32_t BrInsn = Block.Insns.back();
+    const uint32_t CmpInsn = Block.Insns[Block.Insns.size() - 2];
+    const uint32_t Cond = Bits(BrInsn, 3, 0);
+    const bool IsBCond = (BrInsn & 0xFF000010U) == 0x54000000U && Cond != 6 && Cond != 7 && Cond < 14;
+    const bool IsCmp = (CmpInsn & 0x7FE0FC1FU) == 0x6B00001FU || (CmpInsn & 0x7F80001FU) == 0x7100001FU;
+    if (IsBCond && IsCmp && Block.Term.TargetPC != Block.StartPC &&
+        IsNZCVDeadAlongPath(Mem, MemSize, BaseVAddr, Block.Term.TargetPC, Opts) &&
+        IsNZCVDeadAlongPath(Mem, MemSize, BaseVAddr, Block.Term.FallthroughPC, Opts)) {
+      Block.FuseTrailingCmpBranch = true;
     }
   }
   return Block;
@@ -3055,6 +3096,73 @@ bool TryEmitFusedLoopCmpBranch(A64EmitCtx& Ctx,
   }
 
   return false;
+}
+
+bool TryEmitFusedTrailingCmpBranch(A64EmitCtx& Ctx,
+                                   uint32_t CmpInsn,
+                                   uint32_t BrInsn,
+                                   uint64_t BrPC) {
+  if ((BrInsn & 0xFF000010U) != 0x54000000U) return false;
+  const uint32_t Cond = Bits(BrInsn, 3, 0);
+  if (Cond == 6 || Cond == 7 || Cond >= 14) return false;
+  const int64_t Off = SignExtend(Bits(BrInsn, 23, 5), 19) * 4;
+  const uint64_t TargetPC = static_cast<uint64_t>(static_cast<int64_t>(BrPC) + Off);
+  const bool IsCmpReg = (CmpInsn & 0x7FE0FC1FU) == 0x6B00001FU;
+  const bool IsCmpImm = (CmpInsn & 0x7F80001FU) == 0x7100001FU;
+  if (!IsCmpReg && !IsCmpImm) return false;
+
+  const bool Is64 = Bit(CmpInsn, 31);
+  const uint32_t Rn = Bits(CmpInsn, 9, 5);
+  const bool SignedCond = (Cond >= 10 && Cond <= 13);
+  auto& FE = Ctx.FE;
+
+  if (SignedCond && !Is64) {
+    Ctx.LoadGPR(Rn, true, false);
+    FE.I32WrapI64(); FE.I64ExtendI32S();
+  } else {
+    Ctx.LoadGPR(Rn, true, Is64);
+  }
+  if (IsCmpReg) {
+    const uint32_t Rm = Bits(CmpInsn, 20, 16);
+    if (SignedCond && !Is64) {
+      Ctx.LoadGPR(Rm, false, false);
+      FE.I32WrapI64(); FE.I64ExtendI32S();
+    } else {
+      Ctx.LoadGPR(Rm, false, Is64);
+    }
+  } else {
+    const uint64_t Imm = Bits(CmpInsn, 21, 10) << (Bit(CmpInsn, 22) ? 12U : 0U);
+    if (SignedCond && !Is64) FE.I64Const(static_cast<int64_t>(static_cast<int32_t>(Imm)));
+    else FE.I64Const(static_cast<int64_t>(Imm));
+  }
+
+  switch (Cond) {
+    case 0: FE.I64Eq(); break;
+    case 1: FE.I64Ne(); break;
+    case 2: FE.I64GeU(); break;
+    case 3: FE.I64LtU(); break;
+    case 4:
+    case 5: {
+      FE.I64Sub();
+      if (!Is64) { FE.I32WrapI64(); FE.I64ExtendI32S(); }
+      FE.I64Const(0);
+      if (Cond == 4) FE.I64LtS(); else FE.I64GeS();
+      break;
+    }
+    case 8: FE.I64GtU(); break;
+    case 9: FE.I64LeU(); break;
+    case 10: FE.I64GeS(); break;
+    case 11: FE.I64LtS(); break;
+    case 12: FE.I64GtS(); break;
+    case 13: FE.I64LeS(); break;
+    default: return false;
+  }
+
+  FE.If();
+  Ctx.EmitBranchTo(TargetPC);
+  FE.End();
+  Ctx.EmitBranchTo(BrPC + 4ULL);
+  return true;
 }
 
 bool TryEmitFusedCmpCset(A64EmitCtx& Ctx,
@@ -3242,6 +3350,11 @@ fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
         PC += 8;
         continue;
       }
+      if (I + 2 == Block.Insns.size() && Block.FuseTrailingCmpBranch &&
+          TryEmitFusedTrailingCmpBranch(Ctx, Insn, Block.Insns[I + 1], PC + 4)) {
+        Terminated = true;
+        break;
+      }
       if (TryEmitFusedCmpCset(Ctx, Block.Insns, I, PC)) {
         continue;
       }
@@ -3407,6 +3520,9 @@ bool CompileAArch64Region(const uint8_t* GuestMem,
   std::vector<A64ScannedBlock> Blocks;
 
   auto Enqueue = [&](uint64_t PC) {
+    if (PC != EntryPC && Opts.SkipPCs != nullptr && Opts.SkipPCs->count(PC) != 0) {
+      return;
+    }
     uint32_t Word = 0;
     if (PC >= GuestMemBaseVAddr && (PC & 3U) == 0 && IsExecutablePC(PC, Opts) &&
         ReadGuestU32(GuestMem, GuestMemSize, GuestMemBaseVAddr, PC, Word) && Word != 0U) {

@@ -54,6 +54,23 @@ void EmitDirectBranchExit(CodeEmitter::FunctionEmitter& FE,
     }
   }
 
+  // Probe compile-time-constant slot in the 4096-entry (64 KiB) inline cache at statePtr + 1024
+  const uint64_t EntryOff = 1024ULL + ((((TargetPC >> 2) ^ (TargetPC >> 14)) & 4095ULL) << 4);
+  FE.LocalGet(Cache.StateLocal());
+  FE.I32Load(EntryOff + 12);
+  FE.If();
+  FE.LocalGet(Cache.StateLocal());
+  FE.I64Load(EntryOff);
+  FE.I64Const(static_cast<int64_t>(TargetPC));
+  FE.I64Eq();
+  FE.If();
+  FE.LocalGet(Cache.StateLocal());
+  FE.LocalGet(Cache.StateLocal());
+  FE.I32Load(EntryOff + 8);
+  FE.ReturnCallIndirect(0, 0);
+  FE.End();
+  FE.End();
+
   // Fallback: store PC and ask host/table via resolve_block if available, else return Branch.
   FE.LocalGet(Cache.StateLocal());
   FE.I64Const(static_cast<int64_t>(TargetPC));

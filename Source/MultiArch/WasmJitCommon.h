@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace Wafex::MultiArch {
@@ -27,6 +28,7 @@ struct WasmJitOptions {
   uint64_t InitialMemoryPages {64};    // 4 MiB
   uint64_t MaximumMemoryPages {16384}; // 1 GiB
   std::vector<ExecRange> ExecRanges;
+  const std::unordered_set<uint64_t>* SkipPCs {nullptr};
 };
 
 inline bool IsExecutablePC(uint64_t PC, const WasmJitOptions& Opts) {

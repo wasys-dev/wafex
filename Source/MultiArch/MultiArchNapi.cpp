@@ -17,6 +17,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -26,6 +27,7 @@ struct CachedElfState {
   uint64_t BaseVAddr {0};
   std::vector<uint8_t> Memory;
   std::vector<Wafex::MultiArch::ExecRange> ExecRanges;
+  std::unordered_set<uint64_t> CompiledPCs;
 };
 
 std::mutex g_Mutex;
@@ -92,7 +94,7 @@ napi_value CompileElfNapi(napi_env env, napi_callback_info info) {
 
   Wafex::MultiArch::CompiledWasmProgram Program;
   Wafex::MultiArch::WasmJitOptions Opts;
-  Opts.MaxRegionBlocks = 512;
+  Opts.MaxRegionBlocks = 256;
   for (const auto& Seg : Image.Segments) {
     if ((Seg.Flags & 1U) != 0 && Seg.MemSize > 0) {
       Opts.ExecRanges.push_back({Seg.GuestVAddr, Seg.GuestVAddr + Seg.MemSize});
@@ -162,6 +164,7 @@ napi_value CompileElfNapi(napi_env env, napi_callback_info info) {
   State->BaseVAddr = Image.GuestMemBaseVAddr;
   State->Memory = std::move(Image.Memory);
   State->ExecRanges = std::move(Opts.ExecRanges);
+  State->CompiledPCs.insert(Program.BlockPCs.begin(), Program.BlockPCs.end());
 
   uint32_t handleId = 0;
   {
@@ -200,7 +203,8 @@ napi_value CompileRegionNapi(napi_env env, napi_callback_info info) {
     return nullptr;
   }
 
-  const CachedElfState* State = nullptr;
+  CachedElfState* State = nullptr;
+  std::unordered_set<uint64_t> SkipSnapshot;
   {
     std::lock_guard<std::mutex> Lock(g_Mutex);
     auto It = g_Handles.find(handleId);
@@ -209,12 +213,14 @@ napi_value CompileRegionNapi(napi_env env, napi_callback_info info) {
       return nullptr;
     }
     State = It->second.get();
+    SkipSnapshot = State->CompiledPCs;
   }
 
   Wafex::MultiArch::CompiledWasmProgram Program;
   Wafex::MultiArch::WasmJitOptions Opts;
-  Opts.MaxRegionBlocks = 256;
+  Opts.MaxRegionBlocks = 64;
   Opts.ExecRanges = State->ExecRanges;
+  Opts.SkipPCs = &SkipSnapshot;
   std::string Err;
   bool Ok = false;
   switch (State->Arch) {
@@ -238,6 +244,13 @@ napi_value CompileRegionNapi(napi_env env, napi_callback_info info) {
   if (!Ok) {
     napi_throw_error(env, nullptr, Err.c_str());
     return nullptr;
+  }
+  {
+    std::lock_guard<std::mutex> Lock(g_Mutex);
+    auto It = g_Handles.find(handleId);
+    if (It != g_Handles.end()) {
+      It->second->CompiledPCs.insert(Program.BlockPCs.begin(), Program.BlockPCs.end());
+    }
   }
   return MakeUint8ArrayCopy(env, Program.WasmModuleBytes.data(), Program.WasmModuleBytes.size());
 }
