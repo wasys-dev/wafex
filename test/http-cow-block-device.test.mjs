@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   createHttpCowBlockDevice,
   MAX_HTTP_COW_DISK_BYTES,
-} from "@wasys-dev/web-devices/display/HttpCowBlockDevice.js";
+} from "@wasys-dev/web-devices/display/http-cow-block-device.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -189,7 +189,7 @@ test("fex-browser-runner.html wires diskMode === http-cow with HttpCowBlockDevic
   const html = fs.readFileSync(runnerPath, "utf8");
   assert.match(html, /diskMode !== "http-cow"/);
   assert.match(html, /diskMode === "http-cow"/);
-  assert.match(html, /\/kernel\/dist\/display\/HttpCowBlockDevice\.js/);
+  assert.match(html, /\/kernel\/dist\/display\/http-cow-block-device\.js/);
   assert.match(html, /createHttpCowBlockDevice/);
 });
 

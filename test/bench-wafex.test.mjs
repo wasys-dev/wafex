@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "@wasys-dev/web-devices/gpu/SoftwareRasterizer.js";
+import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "@wasys-dev/web-devices/gpu/software-rasterizer.js";
 
 const BENCH_SCRIPT = fileURLToPath(new URL("../scripts/bench-wafex.mjs", import.meta.url));
 

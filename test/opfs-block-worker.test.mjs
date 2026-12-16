@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const OPFS_BLOCK_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/display/OpfsBlockWorker.js");
+const OPFS_BLOCK_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/display/opfs-block-worker.js");
 
 function setupMockWorkerEnv({
   totalBytes = 131072,
@@ -94,7 +94,7 @@ function setupMockWorkerEnv({
 test("OpfsBlockWorker open validation, reset truncation, not-open guards, and unsupported op", async () => {
   const env = setupMockWorkerEnv({ totalBytes: 8192, initialSize: 4096 });
   try {
-    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js?t1=1");
+    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/opfs-block-worker.js?t1=1");
 
     // Operations before open must fail cleanly
     await handleOpfsWorkerMessage({ id: 1, op: "read", offset: 0, length: 64 });
@@ -156,7 +156,7 @@ test("OpfsBlockWorker open validation, reset truncation, not-open guards, and un
 test("OpfsBlockWorker partial-sector read/write, scratch reuse/growth, and out-of-bounds rejection", async () => {
   const env = setupMockWorkerEnv({ totalBytes: 131072, initialSize: 131072 });
   try {
-    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js?t2=1");
+    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/opfs-block-worker.js?t2=1");
     await handleOpfsWorkerMessage({ id: 1, op: "open", name: "partial.img", totalBytes: 131072, reset: false });
 
     // 0-byte read uses EMPTY_U8 without growing scratch
@@ -213,7 +213,7 @@ test("OpfsBlockWorker decodes short writes and negative/unsigned FILE_ERROR code
     writeOverride: () => nextWriteRet,
   });
   try {
-    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js?t3=1");
+    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/opfs-block-worker.js?t3=1");
     await handleOpfsWorkerMessage({ id: 1, op: "open", totalBytes: 4096, reset: false });
 
     nextWriteRet = 4;
@@ -240,7 +240,7 @@ test("OpfsBlockWorker decodes short writes and negative/unsigned FILE_ERROR code
 test("OpfsBlockWorker onmessage serializes >36 pipelined RPCs in FIFO order and ignores invalid events", async () => {
   const env = setupMockWorkerEnv({ totalBytes: 8192, asyncDelayMs: 5 });
   try {
-    await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js?t4=1");
+    await import("@wasys-dev/web-devices/display/opfs-block-worker.js?t4=1");
     const scope = globalThis.self;
 
     // Invalid events ignored cleanly
@@ -330,7 +330,7 @@ test("OpfsBlockWorker deferFinalize keeps size != totalBytes until finalizeSeed 
   });
 
   try {
-    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js?t5=1");
+    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/opfs-block-worker.js?t5=1");
     // 1. Open with deferFinalize -> does not expand to 8 MiB upfront; abortSeed truncates to 0 and closes
     await handleOpfsWorkerMessage({
       id: 1,
@@ -446,7 +446,7 @@ test("OpfsBlockWorker handles transient open retry, reopen cleanup, and close cl
   });
 
   try {
-    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/OpfsBlockWorker.js?t_reopen=1");
+    const { handleOpfsWorkerMessage } = await import("@wasys-dev/web-devices/display/opfs-block-worker.js?t_reopen=1");
 
     // 1. Failed open after createSyncAccessHandle must close handle cleanly
     throwTruncate = true;

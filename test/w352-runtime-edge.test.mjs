@@ -6,8 +6,8 @@ import {
   createAudioImports,
   WASM_AUDIO_RING_HEADER_BYTES,
   WasmAudioFormat,
-} from "@wasys-dev/web-devices/audio/AudioImports.js";
-import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/WebAudioPlayer.js";
+} from "@wasys-dev/web-devices/audio/audio-imports.js";
+import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/web-audio-player.js";
 
 function writeS16MonoRing(memory, ringOffset, capacityBytes, writePos, readPos, samplesI16) {
   const view = new DataView(memory.buffer);

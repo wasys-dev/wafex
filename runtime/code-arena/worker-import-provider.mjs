@@ -2,8 +2,8 @@
 import {
   createWorkerImportProvider as create,
   workerImportFunctions as publicFunctions,
-} from "./WorkerImports.js";
-import { createWorkerImportProviderOptions } from "./WorkerImportProviderOptions.js";
+} from "./worker-imports.js";
+import { createWorkerImportProviderOptions } from "./worker-import-provider-options.js";
 
 export const workerImportFunctions = publicFunctions;
 

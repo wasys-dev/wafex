@@ -2,13 +2,13 @@
 // Staged next to dist/index.js so the standard runner can also resolve
 // ./immutable-image.js relative to the entry point for disk-backed runs.
 import { bootMachine as bootKernel } from "./index.js";
-import { handleCodeCacheHostMessage } from "./code-arena/CodeCacheHost.js";
+import { handleCodeCacheHostMessage } from "./code-arena/code-cache-host.js";
 
 export * from "./index.js";
 
 const provider = {
   id: "code-arena",
-  module: new URL("./code-arena/WorkerImportProvider.js", import.meta.url).href,
+  module: new URL("./code-arena/worker-import-provider.js", import.meta.url).href,
 };
 
 export async function bootMachine(options) {

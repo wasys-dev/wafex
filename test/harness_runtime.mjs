@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { GeneratedCodeArena } from '@wasys-dev/code-arena/GeneratedCodeArena.mjs';
+import { GeneratedCodeArena } from '@wasys-dev/code-arena/generated-code-arena';
 
 const [moduleDirectory, maximumMemoryPagesText] = process.argv.slice(2);
 if (!moduleDirectory || !maximumMemoryPagesText || !/^\d+$/.test(maximumMemoryPagesText)) {

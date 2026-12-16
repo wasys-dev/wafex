@@ -6,8 +6,8 @@ import {
   createDisplayImports,
   WasmDispPixelFormat,
   WasmDispPresentFlags,
-} from "@wasys-dev/web-devices/display/DisplayImports.js";
-import { createMultiWindowCompositor } from "@wasys-dev/web-devices/display/MultiWindowCompositor.js";
+} from "@wasys-dev/web-devices/display/display-imports.js";
+import { createMultiWindowCompositor } from "@wasys-dev/web-devices/display/multi-window-compositor.js";
 
 test("DisplayImports validates surface_create bounds, clips surface_present, and cleans up on retire", () => {
   const memory = new WebAssembly.Memory({ initial: 2 });

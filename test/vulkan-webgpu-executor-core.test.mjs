@@ -7,7 +7,7 @@ import {
   createVulkanWebGPUExecutor,
   decodeVulkanCommand,
   isVulkanOpcode,
-} from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+} from "@wasys-dev/web-devices/gpu/vulkan-webgpu-executor.js";
 
 function createMockWebGpuDevice() {
   let submitCount = 0;

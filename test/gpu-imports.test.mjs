@@ -5,7 +5,7 @@ import test from "node:test";
 import {
   WasmDispPixelFormat,
   createDisplayImports,
-} from "@wasys-dev/web-devices/display/DisplayImports.js";
+} from "@wasys-dev/web-devices/display/display-imports.js";
 import {
   WASM_GPU_ABI_VERSION,
   WASM_GPU_RING_HEADER_BYTES,
@@ -19,8 +19,8 @@ import {
   createWebGL2Backend,
   createWebGPUBackend,
   normalizeGlslTo300Es,
-} from "@wasys-dev/web-devices/gpu/GpuImports.js";
-import { WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+} from "@wasys-dev/web-devices/gpu/gpu-imports.js";
+import { WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/vulkan-webgpu-executor.js";
 
 function initRing(memory, ringOffset, ringBytes) {
   const view = new DataView(memory.buffer, ringOffset, WASM_GPU_RING_HEADER_BYTES);
@@ -1408,8 +1408,8 @@ test("GpuImports supports 512 KiB ring, 8 MiB staging slices, and cross-worker c
 test("build-code-arena-runtime.py wires single GpuServiceWorker RPC and shutdown lifecycle", async () => {
   const fs = await import("node:fs");
   const builderPy = fs.readFileSync(new URL("../scripts/build-code-arena-runtime.py", import.meta.url), "utf8");
-  assert.match(builderPy, /"GpuServiceWorker"/);
-  assert.match(builderPy, /new URL\("\.\/gpu\/GpuServiceWorker\.js", import\.meta\.url\)[\s\S]{0,160}new Worker\(/);
+  assert.match(builderPy, /"gpu-service-worker"/);
+  assert.match(builderPy, /new URL\("\.\/gpu\/gpu-service-worker\.js", import\.meta\.url\)[\s\S]{0,160}new Worker\(/);
   assert.match(builderPy, /name: "fex-gpu-service"/);
   assert.match(builderPy, /case "gpu_rpc_attach":/);
   assert.match(builderPy, /gpuServiceWorker\.postMessage\(\{ type: "shutdown" \}\)/);

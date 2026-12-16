@@ -2803,16 +2803,16 @@ def build_static_assets(
     disk_img_path: Path | None,
 ) -> dict[str, tuple[Path, str]]:
     env_check_candidates = [
-        runtime_dir / "display/BrowserEnvCheck.js",
-        kernel_dir / "dist/display/BrowserEnvCheck.js",
-        jit_root / "node_modules/@wasys-dev/web-devices/src/display/BrowserEnvCheck.js",
+        runtime_dir / "display/browser-env-check.js",
+        kernel_dir / "dist/display/browser-env-check.js",
+        jit_root / "node_modules/@wasys-dev/web-devices/src/display/browser-env-check.js",
     ]
     if os.environ.get("WAFEX_DISTRO_DIR"):
         env_check_candidates.append(
-            Path(os.environ["WAFEX_DISTRO_DIR"]) / "packages/web-devices/src/display/BrowserEnvCheck.js"
+            Path(os.environ["WAFEX_DISTRO_DIR"]) / "packages/web-devices/src/display/browser-env-check.js"
         )
     env_check_candidates.append(
-        jit_root.parent / "linux-wasm-builder/sources/distro/packages/web-devices/src/display/BrowserEnvCheck.js"
+        jit_root.parent / "linux-wasm-builder/sources/distro/packages/web-devices/src/display/browser-env-check.js"
     )
     env_check_path = next((p for p in env_check_candidates if p.is_file()), env_check_candidates[-1])
     assets: dict[str, tuple[Path, str]] = {

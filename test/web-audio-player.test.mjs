@@ -5,9 +5,9 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/WebAudioPlayer.js";
+import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/web-audio-player.js";
 
-const WEB_AUDIO_PLAYER_PATH = fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/audio/WebAudioPlayer.js"));
+const WEB_AUDIO_PLAYER_PATH = fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/audio/web-audio-player.js"));
 
 function makeMockBuffersourceCtor({ suspended = false, onResume, onClose } = {}) {
   const scheduled = [];

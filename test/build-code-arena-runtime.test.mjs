@@ -6,13 +6,13 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createPersistentCodeCache } from "@wasys-dev/code-arena/PersistentCodeCache.mjs";
+import { createPersistentCodeCache } from "@wasys-dev/code-arena/persistent-code-cache";
 import {
   WasmDispPixelFormat,
   WasmDispPresentFlags,
   createDisplayImports,
-} from "@wasys-dev/web-devices/display/DisplayImports.js";
-import { handleCodeCacheHostMessage } from "@wasys-dev/code-arena/CodeCacheHost.mjs";
+} from "@wasys-dev/web-devices/display/display-imports.js";
+import { handleCodeCacheHostMessage } from "@wasys-dev/code-arena/code-cache-host";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-code-arena-runtime.py");
@@ -39,7 +39,7 @@ p1, ch1 = m.patch_compiled_index_js(idx_stub)
 p2, ch2 = m.patch_compiled_index_js(p1)
 host = m.code_cache_host_module_source()
 
-w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -143,10 +143,10 @@ with tempfile.TemporaryDirectory() as temp:
 test("private browser runner opts into the staged public Worker provider", () => {
   const html = fs.readFileSync(RUNNER_HTML, "utf8");
   assert.match(html, /workerImportProviders:\s*\[\s*\{\s*id:\s*"code-arena"/);
-  assert.match(html, /code-arena\/WorkerImportProvider\.js/);
+  assert.match(html, /code-arena\/worker-import-provider\.js/);
   assert.match(html, /onWorkerMessage\(provider, message\)/);
   assert.match(html, /privateCodeCacheHost\.handleCodeCacheHostMessage\(message, \{ round \}\)/);
-  assert.match(html, /code-arena\/CodeCacheHost\.js/);
+  assert.match(html, /code-arena\/code-cache-host\.js/);
   assert.match(html, /globalThis\.__fexCodeCacheSink = \(message, roundNum\)/);
 });
 
@@ -165,8 +165,8 @@ test("private Node entry wires the provider and isolates compiled modules by mac
     `);
     const source = path.join(REPO_ROOT, "runtime/code-arena");
     const entry = path.join(tmp, "node-code-arena.js");
-    fs.copyFileSync(path.join(source, "NodeKernel.mjs"), entry);
-    fs.copyFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), path.join(arena, "CodeCacheHost.js"));
+    fs.copyFileSync(path.join(source, "node-kernel.mjs"), entry);
+    fs.copyFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/code-cache-host")), path.join(arena, "code-cache-host.js"));
     const kernel = await import(pathToFileURL(entry));
     assert.equal(kernel.device, 12);
     const events = [];
@@ -176,7 +176,7 @@ test("private Node entry wires the provider and isolates compiled modules by mac
     };
     const a = await kernel.bootMachine(options);
     const b = await kernel.bootMachine(options);
-    const provider = { id: "code-arena", module: pathToFileURL(path.join(arena, "WorkerImportProvider.js")).href };
+    const provider = { id: "code-arena", module: pathToFileURL(path.join(arena, "worker-import-provider.js")).href };
     assert.deepEqual(a.options.workerImportProviders, [...options.workerImportProviders, provider]);
     a.options.onWorkerMessage("other", "hello");
     const module = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
@@ -213,7 +213,7 @@ test("private CodeCacheHost routes provider cache messages, transferred ports, a
     "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n" +
     "print(m.code_cache_host_module_source())\n"
   );
-  assert.equal(source.trim(), fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8").trim());
+  assert.equal(source.trim(), fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/code-cache-host")), "utf8").trim());
   const host = {
     __fexCodeCacheHostCompiledModules: new Map(),
   };
@@ -494,7 +494,7 @@ test("patch_compiled_worker_js hydrateFromHost forwards compiledModules and rehy
 import importlib.util
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -594,7 +594,7 @@ test("patch_compiled_worker_js onModuleCompiled batches code_cache_module_share,
 import importlib.util
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -678,7 +678,7 @@ test("end-to-end 2-worker host round-trip shares WebAssembly.Module via code_cac
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -896,7 +896,7 @@ test("sync_runtime_dir copies SnapshotCodec.js (and SnapshotStore.js if present)
 
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
-      `import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+      `import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -955,7 +955,7 @@ test("--check-sync verifies display/audio/gpu byte-for-byte and runs node --chec
 
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
-      `import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+      `import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -1002,7 +1002,7 @@ const active_generated_code_retires = new Set();
     fs.writeFileSync(indexPath, current);
 
     // 2. Content mismatch in display fails --check-sync without modifying file
-    const dispPath = path.join(kernelDist, "display", "DisplayImports.js");
+    const dispPath = path.join(kernelDist, "display", "display-imports.js");
     const origDisp = fs.readFileSync(dispPath, "utf8");
     const staleDisp = `${origDisp}\n// stale-edit\n`;
     fs.writeFileSync(dispPath, staleDisp);
@@ -1029,7 +1029,7 @@ import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
 async function start() {
     let generatedCode;
@@ -1193,7 +1193,7 @@ test("patch_compiled_worker_js upgrades already-hoisted worker.js with supportsC
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_hoisted = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+w_hoisted = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
 let shared_code_cache;
 const get_shared_code_cache = () => {
@@ -1306,7 +1306,7 @@ print(json.dumps({"ch1":ch1, "ch2":ch2, "same":p1 == p2, "oldBodyRemoved":"__fex
   assert.equal(upgraded.oldBodyRemoved, true);
   assert.equal(upgraded.usesHost, true);
 
-  const cacheHostSource = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
+  const cacheHostSource = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/code-cache-host")), "utf8");
   assert.match(cacheHostSource, /rawDirtyThresh\s*:\s*16384/);
   assert.match(cacheHostSource, /Math\.floor\(rawMaxPre\) : 2048/);
   assert.match(cacheHostSource, /Math\.floor\(rawMaxMods\) : 32768/);
@@ -1384,7 +1384,7 @@ test("patch_compiled_worker_js upgrades audio bridge with onStreamOpen and onErr
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_audio = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+w_audio = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
 let shared_code_cache;
 const shared_compiled_modules = new Set();
@@ -1478,7 +1478,7 @@ spec = importlib.util.spec_from_file_location("bpc", "scripts/build-code-arena-r
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
-w_in = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+w_in = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
 const endpoint = platform.worker_endpoint();
 function start_with_shared_ack(init) {
@@ -1620,14 +1620,14 @@ test("fex-browser-runner.html cleans up host code cache, presenter, compositor, 
 });
 
 test("CodeCacheHost clears ranked precompile arrays and releases hydrated rows after respond", () => {
-  const source = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
+  const source = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/code-cache-host")), "utf8");
   assert.equal((source.match(/ranked\.length = 0;/g) || []).length, 2);
   assert.match(source, /baseRows = null;/);
   assert.match(source, /effectiveBase = null;/);
 });
 
 test("CodeCacheHost invalidates compacted hydration on clear", () => {
-  const source = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
+  const source = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/code-cache-host")), "utf8");
   assert.match(source, /host\.__fexCodeCacheHostHydratePromises\?\.delete\(dbName\)/);
 });
 
@@ -1658,7 +1658,7 @@ test("patch_compiled_worker_js emit_code_cache_stats forwards rehydrateAttempts 
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
 const retire_active_generated_code = () => {
     active_generated_code_retires.clear();
@@ -1706,7 +1706,7 @@ spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 stub = '''    let gpuServiceWorker = null;
     if (typeof Worker === "function") {
-        gpuServiceWorker = new Worker(new URL("./gpu/GpuServiceWorker.js", import.meta.url), {
+        gpuServiceWorker = new Worker(new URL("./gpu/gpu-service-worker.js", import.meta.url), {
             type: "module",
             name: "fex-gpu-service",
         });
@@ -1768,7 +1768,7 @@ test("build-code-arena-runtime.py wires wasm_gpu.buffer_readback in source and p
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
 const retire_active_generated_code = () => {
     active_generated_code_retires.clear();
@@ -1821,7 +1821,7 @@ print(json.dumps({
 });
 
 test("CodeCacheHost rebuilds packed SAB from existing packed state and mirror rows", () => {
-  const source = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
+  const source = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/code-cache-host")), "utf8");
   assert.match(source, /hasRows \|\| packed\?\.sharedBuffer/);
   assert.match(source, /mergedMap\.set\(mh, mr\)/);
 });
@@ -1832,8 +1832,8 @@ test("patch_compiled_worker_js injects (info) and rehydrate/knownCount into supp
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-w_stub = '''import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
-import { createPersistentCodeCache } from "./code-arena/PersistentCodeCache.js";
+w_stub = '''import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
+import { createPersistentCodeCache } from "./code-arena/persistent-code-cache.js";
 const active_generated_code_retires = new Set();
 let shared_code_cache;
 const shared_compiled_modules = new Set();
@@ -1916,7 +1916,7 @@ print(json.dumps({
   assert.equal(res.knownCountCount, 1);
 });
 
-test("--patch-runtime-dir patches index.js + worker.js, copies PersistentCodeCache.js + gpu/*.js, runs node --check, and is idempotent", () => {
+test("--patch-runtime-dir patches index.js + worker.js, copies persistent-code-cache.js + gpu/*.js, runs node --check, and is idempotent", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "patch-runtime-dir-"));
   try {
     const runtimeDir = path.join(tmpDir, "rt");
@@ -1928,7 +1928,7 @@ test("--patch-runtime-dir patches index.js + worker.js, copies PersistentCodeCac
 
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
-      `import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+      `import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -1961,8 +1961,8 @@ const active_generated_code_retires = new Set();
     assert.equal(first.workerPatched, true);
     assert.equal(first.runnerSynced, true);
     assert.equal(first.manifestUpdated, true);
-    assert.ok(first.copiedFiles.includes(path.join(arenaDir, "PersistentCodeCache.js")));
-    assert.ok(first.copiedFiles.includes(path.join(gpuDir, "GpuImports.js")));
+    assert.ok(first.copiedFiles.includes(path.join(arenaDir, "persistent-code-cache.js")));
+    assert.ok(first.copiedFiles.includes(path.join(gpuDir, "gpu-imports.js")));
     assert.ok(first.copiedFiles.includes(path.join(runtimeSub, "fex-browser-runner.html")));
     assert.ok(first.checkedFiles >= 9);
     const runnerAfter = fs.readFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "utf8");
@@ -2005,7 +2005,7 @@ import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 w_cur, _ = m.patch_compiled_worker_js(
-    'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";\\n'
+    'import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";\\n'
     'const active_generated_code_retires = new Set();\\n'
     '                generatedCode = createGeneratedCodeImports({\\n'
     '                    memory: context.memory,\\n'
@@ -2574,7 +2574,7 @@ test("patch_runtime_dir syncs display, audio, gpu, and wayland so --check-sync p
     );
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
-      `import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";
+      `import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -2587,21 +2587,21 @@ const active_generated_code_retires = new Set();
       "utf8",
     );
     // Seed stale files in display, audio, gpu, and wayland
-    fs.writeFileSync(path.join(kernelDist, "display", "DisplayImports.js"), "// stale\n", "utf8");
-    fs.writeFileSync(path.join(mirroredRuntime, "display", "DisplayImports.js"), "// stale\n", "utf8");
-    fs.writeFileSync(path.join(kernelDist, "audio", "AudioImports.js"), "// stale\n", "utf8");
-    fs.writeFileSync(path.join(mirroredRuntime, "audio", "AudioImports.js"), "// stale\n", "utf8");
-    fs.writeFileSync(path.join(kernelDist, "gpu", "GpuImports.js"), "// stale\n", "utf8");
-    fs.writeFileSync(path.join(mirroredRuntime, "wayland", "WaylandCompositor.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "display", "display-imports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(mirroredRuntime, "display", "display-imports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "audio", "audio-imports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(mirroredRuntime, "audio", "audio-imports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "gpu", "gpu-imports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(mirroredRuntime, "wayland", "wayland-compositor.js"), "// stale\n", "utf8");
 
     const patchOut = JSON.parse(
       execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
     );
     assert.equal(patchOut.ok, true);
-    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("display/DisplayImports.js")));
-    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("audio/AudioImports.js")));
-    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("gpu/GpuImports.js")));
-    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("wayland/WaylandCompositor.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("display/display-imports.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("audio/audio-imports.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("gpu/gpu-imports.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("wayland/wayland-compositor.js")));
 
     const syncOut = JSON.parse(
       execFileSync("python3", [BUILD_SCRIPT, "--check-sync", runtimeDir], { encoding: "utf8" }),
@@ -2610,8 +2610,8 @@ const active_generated_code_retires = new Set();
     assert.deepEqual(syncOut.mismatches, []);
     assert.deepEqual(syncOut.syntaxErrors, []);
 
-    const waylandDst = fs.readFileSync(path.join(mirroredRuntime, "wayland", "WaylandCompositor.js"));
-    const waylandSrc = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/wayland/WaylandCompositor.js")));
+    const waylandDst = fs.readFileSync(path.join(mirroredRuntime, "wayland", "wayland-compositor.js"));
+    const waylandSrc = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/wayland/wayland-compositor.js")));
     assert.equal(waylandDst.equals(waylandSrc), true);
     const workerPatchedText = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
     assert.match(workerPatchedText, /maxSlots:\s*32768,/);
@@ -2723,7 +2723,7 @@ test("patch_compiled_index_js appends in-place via SharedArrayBuffer.grow and fa
   assert.equal(mirror.rows.size, 0);
 
   // Verify PersistentCodeCache hydrates all 4 entries (original + appended) cleanly
-  const { createPersistentCodeCache } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache } = await import("@wasys-dev/code-arena/persistent-code-cache");
   const cache = createPersistentCodeCache({
     abiKey: "abi",
     hydrateFromHost: async () => posted2[0],
@@ -2866,9 +2866,9 @@ test("patch_compiled_index_js cold-start default 512MiB maxByteLength grows in-p
 
 test("zero-readback 2D canvas, steady-state FPS logging, and async WASM_GPU_SUBMIT_NONE backpressure wiring", async () => {
   const runnerHtml = fs.readFileSync(RUNNER_HTML, "utf8");
-  const presenterJs = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/display/GpuDisplayPresenter.js")), "utf8");
+  const presenterJs = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/display/gpu-display-presenter.js")), "utf8");
   const builderPy = fs.readFileSync(BUILD_SCRIPT, "utf8");
-  const gpuWorkerJs = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/gpu/GpuServiceWorker.js")), "utf8");
+  const gpuWorkerJs = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/gpu/gpu-service-worker.js")), "utf8");
 
   // 1. Display 2D contexts must not use willReadFrequently: true on primary canvas
   assert.match(presenterJs, /canvas\.getContext\("2d",\s*\{\s*alpha:\s*false\s*\}\)/);

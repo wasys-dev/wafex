@@ -4,9 +4,9 @@ import fs from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-const GPU_SERVICE_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/gpu/GpuServiceWorker.js");
-import { WASM_GPU_ABI_VERSION, WASM_GPU_RING_MAGIC } from "@wasys-dev/web-devices/gpu/GpuImports.js";
-import { WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+const GPU_SERVICE_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/gpu/gpu-service-worker.js");
+import { WASM_GPU_ABI_VERSION, WASM_GPU_RING_MAGIC } from "@wasys-dev/web-devices/gpu/gpu-imports.js";
+import { WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/vulkan-webgpu-executor.js";
 
 test("GpuServiceWorker requests BCn/timestamp features, sRGB viewFormats, tracks uncapturederror & device.lost, and cleans up on shutdown", async () => {
   const origSelf = globalThis.self;
@@ -281,7 +281,7 @@ test("GpuServiceWorker caches Int32Array ctrl views per SharedArrayBuffer across
 
   let attachedPort = null;
   globalThis.self = {
-    location: { href: "http://127.0.0.1/runtime/gpu/GpuServiceWorker.js" },
+    location: { href: "http://127.0.0.1/runtime/gpu/gpu-service-worker.js" },
     postMessage: () => {},
     close: () => {},
   };

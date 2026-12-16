@@ -76,7 +76,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                         "exports": {
                             ".": {
                                 "types": "./src/index.d.ts",
-                                "default": "./src/index.mjs",
+                                "default": "./src/index.js",
                             }
                         },
                     }
@@ -86,62 +86,62 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             (source_package / "THIRD_PARTY_NOTICES.md").write_text(
                 "Fixture notice retained with the published package.\n", encoding="utf-8"
             )
-            (source / "index.mjs").write_text(
+            (source / "index.js").write_text(
                 "\n".join(
                     (
-                        'export { GeneratedCodeArena } from "./GeneratedCodeArena.mjs";',
-                        'export { createGeneratedCodeImports } from "./GeneratedCodeImports.mjs";',
-                        'export { createPersistentCodeCache } from "./PersistentCodeCache.mjs";',
-                        'export { inspectGeneratedCode } from "./GeneratedCodeModule.mjs";',
-                        'export { createWorkerImportProvider, workerImportFunctions } from "./WorkerImports.mjs";',
+                        'export { GeneratedCodeArena } from "./generated-code-arena.js";',
+                        'export { createGeneratedCodeImports } from "./generated-code-imports.js";',
+                        'export { createPersistentCodeCache } from "./persistent-code-cache.js";',
+                        'export { inspectGeneratedCode } from "./generated-code-module.js";',
+                        'export { createWorkerImportProvider, workerImportFunctions } from "./worker-imports.js";',
                         "",
                     )
                 ),
                 encoding="utf-8",
             )
             (source / "index.d.ts").write_text(
-                'export { GeneratedCodeArena } from "./GeneratedCodeArena.js";\n'
-                'export { createGeneratedCodeImports } from "./GeneratedCodeImports.js";\n'
-                'export { inspectGeneratedCode } from "./GeneratedCodeModule.js";\n'
-                'export * from "./PersistentCodeCache.js";\n',
+                'export { GeneratedCodeArena } from "./generated-code-arena.js";\n'
+                'export { createGeneratedCodeImports } from "./generated-code-imports.js";\n'
+                'export { inspectGeneratedCode } from "./generated-code-module.js";\n'
+                'export * from "./persistent-code-cache.js";\n',
                 encoding="utf-8",
             )
             with (source / "index.d.ts").open("a", encoding="utf-8") as index_types:
                 index_types.write(
-                    'export { createWorkerImportProvider, workerImportFunctions } from "./WorkerImports.js";\n'
+                    'export { createWorkerImportProvider, workerImportFunctions } from "./worker-imports.js";\n'
                 )
-            (source / "WorkerImports.mjs").write_text(
+            (source / "worker-imports.js").write_text(
                 "export const workerImportFunctions = [{ module: 'wasm_code_arena', name: 'create', parameters: [], results: [127] }];\n"
                 "export let receivedOptions;\n"
                 "export function createWorkerImportProvider(options) { receivedOptions = options; return { createInstance() { return {}; } }; }\n",
                 encoding="utf-8",
             )
-            (source / "WorkerImports.d.ts").write_text(
+            (source / "worker-imports.d.ts").write_text(
                 "export const workerImportFunctions: readonly unknown[];\n"
                 "export function createWorkerImportProvider(): unknown;\n",
                 encoding="utf-8",
             )
-            (source / "GeneratedCodeArena.mjs").write_text(
+            (source / "generated-code-arena.js").write_text(
                 "export class GeneratedCodeArena {}\n", encoding="utf-8"
             )
-            (source / "GeneratedCodeImports.mjs").write_text(
-                'import { createPersistentCodeCache } from "./PersistentCodeCache.mjs";\n'
+            (source / "generated-code-imports.js").write_text(
+                'import { createPersistentCodeCache } from "./persistent-code-cache.js";\n'
                 "export function createGeneratedCodeImports() { return createPersistentCodeCache(); }\n",
                 encoding="utf-8",
             )
-            (source / "PersistentCodeCache.mjs").write_text(
+            (source / "persistent-code-cache.js").write_text(
                 'export function createPersistentCodeCache() { return { source: "public" }; }\n',
                 encoding="utf-8",
             )
-            (source / "GeneratedCodeModule.mjs").write_text(
+            (source / "generated-code-module.js").write_text(
                 "export function inspectGeneratedCode() { return true; }\n",
                 encoding="utf-8",
             )
             declarations = {
-                "GeneratedCodeArena": "export declare class GeneratedCodeArena {}\n",
-                "GeneratedCodeImports": "export declare function createGeneratedCodeImports(): unknown;\n",
-                "PersistentCodeCache": "export declare function createPersistentCodeCache(): unknown;\n",
-                "GeneratedCodeModule": "export declare function inspectGeneratedCode(): void;\n",
+                "generated-code-arena": "export declare class GeneratedCodeArena {}\n",
+                "generated-code-imports": "export declare function createGeneratedCodeImports(): unknown;\n",
+                "persistent-code-cache": "export declare function createPersistentCodeCache(): unknown;\n",
+                "generated-code-module": "export declare function inspectGeneratedCode(): void;\n",
             }
             for name in BUILDER.ARENA_SOURCES:
                 (source / f"{name}.d.ts").write_text(declarations[name], encoding="utf-8")
@@ -191,18 +191,18 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertIn("inspectGeneratedCode", staged_info["codeArenaExports"])
             host_source = BUILDER.code_cache_host_module_source()
             self.assertEqual(
-                (staged / "CodeCacheHost.js").read_text(encoding="utf-8"),
+                (staged / "code-cache-host.js").read_text(encoding="utf-8"),
                 host_source,
             )
             self.assertIn(
-                'from "./PersistentCodeCache.js"',
-                (staged / "GeneratedCodeImports.js").read_text(encoding="utf-8"),
+                'from "./persistent-code-cache.js"',
+                (staged / "generated-code-imports.js").read_text(encoding="utf-8"),
             )
             self.assertEqual(
-                (staged / "GeneratedCodeArena.js").read_text(encoding="utf-8"),
+                (staged / "generated-code-arena.js").read_text(encoding="utf-8"),
                 "export class GeneratedCodeArena {}\n",
             )
-            imports_types = (kernel_source / "code-arena/GeneratedCodeImports.d.ts").read_text(
+            imports_types = (kernel_source / "code-arena/generated-code-imports.d.ts").read_text(
                 encoding="utf-8"
             )
             self.assertNotIn("fex_jit_v1", imports_types)
@@ -224,14 +224,14 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 generic_worker_imports=True,
             )
             self.assertTrue(generic_info["genericWorkerImportProviders"])
-            self.assertTrue((generic_staged / "WorkerImports.js").is_file())
-            provider_wrapper = (generic_staged / "WorkerImportProvider.js").read_text(encoding="utf-8")
+            self.assertTrue((generic_staged / "worker-imports.js").is_file())
+            provider_wrapper = (generic_staged / "worker-import-provider.js").read_text(encoding="utf-8")
             expected_wrapper = (
-                (ROOT / "runtime/code-arena/WorkerImportProvider.mjs")
+                (ROOT / "runtime/code-arena/worker-import-provider.mjs")
                 .read_text(encoding="utf-8")
             )
             self.assertEqual(provider_wrapper, expected_wrapper)
-            provider_options = (generic_staged / "WorkerImportProviderOptions.js").read_text(
+            provider_options = (generic_staged / "worker-import-provider-options.js").read_text(
                 encoding="utf-8"
             )
             self.assertIn('"helperNames": ["WafexHelper"]', provider_options)
@@ -244,36 +244,36 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                     "helpers": ["WafexHelper"],
                 },
             )
-            self.assertEqual(runtime_modules["WorkerImportProvider"], expected_wrapper)
-            self.assertEqual(runtime_modules["WorkerImportProviderOptions"], provider_options)
+            self.assertEqual(runtime_modules["worker-import-provider"], expected_wrapper)
+            self.assertEqual(runtime_modules["worker-import-provider-options"], provider_options)
             preserved_modules = BUILDER.runtime_arena_modules(
                 generic_staged,
                 {"codeArenaSource": "distro-package", "genericWorkerImportProviders": True},
             )
-            self.assertEqual(preserved_modules["WorkerImportProvider"], provider_wrapper)
-            self.assertEqual(preserved_modules["WorkerImportProviderOptions"], provider_options)
+            self.assertEqual(preserved_modules["worker-import-provider"], provider_wrapper)
+            self.assertEqual(preserved_modules["worker-import-provider-options"], provider_options)
             default_options_provider = (
-                'import { createWorkerImportProvider as create, workerImportFunctions as publicFunctions } from "./WorkerImports.js";\n'
-                'import options from "./WorkerImportProviderOptions.js";\n'
+                'import { createWorkerImportProvider as create, workerImportFunctions as publicFunctions } from "./worker-imports.js";\n'
+                'import options from "./worker-import-provider-options.js";\n'
                 'export const workerImportFunctions = publicFunctions;\n'
                 'export function createWorkerImportProvider(_options, emit) { return create(options, emit); }\n'
             )
             default_options_module = 'export default { "helperNames": ["PinnedHelper"] };\n'
-            (generic_staged / "WorkerImportProvider.js").write_text(
+            (generic_staged / "worker-import-provider.js").write_text(
                 default_options_provider, encoding="utf-8"
             )
-            (generic_staged / "WorkerImportProviderOptions.js").write_text(
+            (generic_staged / "worker-import-provider-options.js").write_text(
                 default_options_module, encoding="utf-8"
             )
             default_pair_modules = BUILDER.runtime_arena_modules(
                 generic_staged,
                 {"codeArenaSource": "distro-package", "genericWorkerImportProviders": True},
             )
-            self.assertEqual(default_pair_modules["WorkerImportProvider"], default_options_provider)
-            self.assertEqual(default_pair_modules["WorkerImportProviderOptions"], default_options_module)
-            (generic_staged / "WorkerImportProvider.js").write_text(provider_wrapper, encoding="utf-8")
-            (generic_staged / "WorkerImportProviderOptions.js").write_text(provider_options, encoding="utf-8")
-            cache_host = (generic_staged / "CodeCacheHost.js").read_text(encoding="utf-8")
+            self.assertEqual(default_pair_modules["worker-import-provider"], default_options_provider)
+            self.assertEqual(default_pair_modules["worker-import-provider-options"], default_options_module)
+            (generic_staged / "worker-import-provider.js").write_text(provider_wrapper, encoding="utf-8")
+            (generic_staged / "worker-import-provider-options.js").write_text(provider_options, encoding="utf-8")
+            cache_host = (generic_staged / "code-cache-host.js").read_text(encoding="utf-8")
             self.assertEqual(cache_host, host_source)
             self.assertIn("export function handleCodeCacheHostMessage", cache_host)
             self.assertIn('case "code_cache_hydrate_req":', cache_host)
@@ -293,7 +293,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                         "if (typeof mod.createGeneratedCodeImports !== 'function') process.exit(2);"
                         'if (mod.createGeneratedCodeImports().source !== "public") process.exit(3);'
                     ),
-                    str(staged / "GeneratedCodeImports.js"),
+                    str(staged / "generated-code-imports.js"),
                 ],
                 capture_output=True,
                 text=True,
@@ -314,7 +314,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                         "if (!mod.workerImportFunctions.some((f) => f.module === 'wasm_code_arena')) process.exit(5);"
                         "const provider = mod.createWorkerImportProvider();"
                         "if (typeof provider.createInstance !== 'function') process.exit(6);"
-                        "const core = await import(pathToFileURL(process.argv[1].replace('WorkerImportProvider.js', 'WorkerImports.js')).href);"
+                        "const core = await import(pathToFileURL(process.argv[1].replace('worker-import-provider.js', 'worker-imports.js')).href);"
                         "if (core.receivedOptions.namespaces.join(',') !== 'wasm_code_arena') process.exit(7);"
                         "if (core.receivedOptions.helperNames.join(',') !== 'WafexHelper') process.exit(8);"
                         "if (core.receivedOptions.maxSlots !== 32768 || core.receivedOptions.maxBytes !== 192 * 1024 * 1024) process.exit(9);"
@@ -322,7 +322,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                         "if (core.receivedOptions.codeCache.dbName !== 'wafex-code-cache') process.exit(11);"
                         "if (core.receivedOptions.codeCache.maxEntries !== 65536 || core.receivedOptions.codeCache.maxTotalBytes !== 512 * 1024 * 1024) process.exit(12);"
                     ),
-                    str(generic_staged / "WorkerImportProvider.js"),
+                    str(generic_staged / "worker-import-provider.js"),
                 ],
                 capture_output=True,
                 text=True,
@@ -330,21 +330,21 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertEqual(provider_check.returncode, 0, provider_check.stderr)
 
             legacy_provider = (
-                'import { createWorkerImportProvider as create, workerImportFunctions as publicFunctions } from "./WorkerImports.js";\n'
+                'import { createWorkerImportProvider as create, workerImportFunctions as publicFunctions } from "./worker-imports.js";\n'
                 'export const workerImportFunctions = publicFunctions;\n'
                 'export function createWorkerImportProvider(_options, emit) {\n'
                 '  return create({"namespaces": ["wasm_code_arena"], "helperNames": ["PinnedHelper"], "maxSlots": 32768}, emit);\n'
                 '}\n'
             )
-            (generic_staged / "WorkerImportProvider.js").write_text(legacy_provider, encoding="utf-8")
-            (generic_staged / "WorkerImportProviderOptions.js").unlink()
+            (generic_staged / "worker-import-provider.js").write_text(legacy_provider, encoding="utf-8")
+            (generic_staged / "worker-import-provider-options.js").unlink()
             legacy_modules = BUILDER.runtime_arena_modules(
                 generic_staged,
                 {"codeArenaSource": "distro-package", "genericWorkerImportProviders": True},
             )
-            self.assertEqual(legacy_modules["WorkerImportProvider"], legacy_provider)
-            self.assertNotIn("WorkerImportProviderOptions", legacy_modules)
-            (generic_staged / "WorkerImportProvider.js").write_text(expected_wrapper, encoding="utf-8")
+            self.assertEqual(legacy_modules["worker-import-provider"], legacy_provider)
+            self.assertNotIn("worker-import-provider-options", legacy_modules)
+            (generic_staged / "worker-import-provider.js").write_text(expected_wrapper, encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "imports missing options module"):
                 BUILDER.runtime_arena_modules(
                     generic_staged,
@@ -366,7 +366,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertEqual(fallback["codeArenaSource"], "compat-fallback")
             self.assertIsNone(fallback["codeArenaVersion"])
             self.assertTrue(
-                (temp / "fallback/dist/code-arena/PersistentCodeCache.js").is_file()
+                (temp / "fallback/dist/code-arena/persistent-code-cache.js").is_file()
             )
 
             (source_package / "package.json").unlink()
@@ -396,7 +396,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 'loadWorkerImportProviders; type: "worker_extension"\n',
                 encoding="utf-8",
             )
-            (source / "dylink_process.ts").write_text(
+            (source / "dylink-process.ts").write_text(
                 "workerImportHostFunctions?: readonly unknown[]\n",
                 encoding="utf-8",
             )
@@ -405,7 +405,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertFalse(BUILDER.supports_generic_worker_imports(source, {"workerImports": False}))
 
     def test_render_arena_module_injects_wafex_raw_syscall_v2(self):
-        rendered = BUILDER.render_arena_module("GeneratedCodeImports")
+        rendered = BUILDER.render_arena_module("generated-code-imports")
         self.assertIn("WafexRawSyscallV2", rendered)
         self.assertIn("__fexRawSyscallV2", rendered)
 

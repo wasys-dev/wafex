@@ -7,8 +7,8 @@ import {
   WASM_AUDIO_RING_HEADER_BYTES,
   WasmAudioFormat,
   createAudioImports,
-} from "@wasys-dev/web-devices/audio/AudioImports.js";
-import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/WebAudioPlayer.js";
+} from "@wasys-dev/web-devices/audio/audio-imports.js";
+import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/web-audio-player.js";
 
 function writeRingBytes(memory, ringOffset, capacityBytes, payload) {
   const header = new DataView(memory.buffer, ringOffset, WASM_AUDIO_RING_HEADER_BYTES);
@@ -811,8 +811,8 @@ test("worker.js onPcmChunk slices exact chunk bytes without detaching pcmScratch
     );
     fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
     const legacyWorker = [
-      'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";',
-      'import { createPersistentCodeCache } from "./code-arena/PersistentCodeCache.js";',
+      'import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";',
+      'import { createPersistentCodeCache } from "./code-arena/persistent-code-cache.js";',
       "const active_generated_code_retires = new Set();",
       "let shared_code_cache;",
       "const get_shared_code_cache = () => {",

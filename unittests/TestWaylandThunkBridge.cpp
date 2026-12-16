@@ -1937,7 +1937,7 @@ int main() {
     fex_wl_display_disconnect(dpy);
   }
 
-  // Wave 188: verify FexDispEvent / FexWlEvent ABI wire layout matches DisplayImports.js
+  // Wave 188: verify FexDispEvent / FexWlEvent ABI wire layout matches display-imports.js
   {
     static_assert(sizeof(FexDispEvent) == 32, "FexDispEvent must be 32 bytes");
     static_assert(offsetof(FexDispEvent, type) == 0);

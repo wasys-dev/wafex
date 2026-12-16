@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-const GPU_SERVICE_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/gpu/GpuServiceWorker.js");
+const GPU_SERVICE_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/gpu/gpu-service-worker.js");
 
 import {
   WASM_DISP_EVENT_BYTES,
@@ -19,9 +19,9 @@ import {
   writeClipboardToSharedBuffer,
   readClipboardFromSharedBuffer,
   pushEventToSharedRing,
-} from "@wasys-dev/web-devices/display/DisplayImports.js";
-import { createGpuDisplayPresenter } from "@wasys-dev/web-devices/display/GpuDisplayPresenter.js";
-import { createMultiWindowCompositor } from "@wasys-dev/web-devices/display/MultiWindowCompositor.js";
+} from "@wasys-dev/web-devices/display/display-imports.js";
+import { createGpuDisplayPresenter } from "@wasys-dev/web-devices/display/gpu-display-presenter.js";
+import { createMultiWindowCompositor } from "@wasys-dev/web-devices/display/multi-window-compositor.js";
 
 function makeRingInMemory(memory, offset, capacity) {
   const view = new DataView(memory.buffer, offset);
@@ -384,7 +384,7 @@ test("build-code-arena-runtime.py calls ensureDisplayBridge() eagerly and includ
     new URL("../scripts/build-code-arena-runtime.py", import.meta.url),
     "utf8",
   );
-  assert.match(buildPy, /ARENA_SOURCES\s*=\s*\([^)]*"PersistentCodeCache"/);
+  assert.match(buildPy, /ARENA_SOURCES\s*=\s*\([^)]*"persistent-code-cache"/);
   assert.match(buildPy, /extraHostFunctions\.set\(\s*"\{DISP_NAMESPACE\}"[\s\S]*?\);\s*ensureDisplayBridge\(\);/);
 });
 
@@ -885,7 +885,7 @@ test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource m
     WASM_GPU_RING_MAGIC,
     WASM_GPU_ABI_VERSION,
     WASM_GPU_RING_HEADER_BYTES,
-  } = await import("@wasys-dev/web-devices/gpu/GpuImports.js");
+  } = await import("@wasys-dev/web-devices/gpu/gpu-imports.js");
 
   // 1. GpuImports WebGL2 multi-round retire() cleanup
   const deleted = { shaders: 0, programs: 0, buffers: 0, textures: 0, vaos: 0, fbos: 0 };
@@ -1045,7 +1045,7 @@ test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource m
 });
 
 test("DisplayImports, GpuDisplayPresenter, and MultiWindowCompositor release listeners, surfaces, and buffers across multi-round restarts", async () => {
-  const { createGpuDisplayPresenter } = await import("@wasys-dev/web-devices/display/GpuDisplayPresenter.js");
+  const { createGpuDisplayPresenter } = await import("@wasys-dev/web-devices/display/gpu-display-presenter.js");
 
   for (let round = 0; round < 2; round++) {
     const listeners = new Map();
@@ -1219,7 +1219,7 @@ test("GpuServiceWorker emits wgslCacheHits/Misses/Entries in gpu_backend_info an
 });
 
 test("createIndexedDbWgslCache enforces maxEntries LRU eviction across memory and IndexedDB and GpuServiceWorker reports wgslCacheMaxEntries/Evictions", async () => {
-  const { createIndexedDbWgslCache } = await import("@wasys-dev/web-devices/gpu/NagaSpirvBridge.js");
+  const { createIndexedDbWgslCache } = await import("@wasys-dev/web-devices/gpu/naga-spirv-bridge.js");
 
   const deleted = [];
   const storeMap = new Map();

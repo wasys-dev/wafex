@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { GeneratedCodeArena } from '@wasys-dev/code-arena/GeneratedCodeArena.mjs';
-import { createGeneratedCodeImports } from '@wasys-dev/code-arena/GeneratedCodeImports.mjs';
+import { GeneratedCodeArena } from '@wasys-dev/code-arena/generated-code-arena';
+import { createGeneratedCodeImports } from '@wasys-dev/code-arena/generated-code-imports';
 
 const memoryMaximum = 2;
 const i32 = 0x7f;
@@ -644,7 +644,7 @@ test('GeneratedCodeArena tracks publishFailures, releaseCount, and codeCacheStat
 });
 
 test('GeneratedCodeImports handles memory.grow() view refresh, arena-full rollback, codeCache zero-copy hits, and multi-round retire', async () => {
-  const { createPersistentCodeCache } = await import('@wasys-dev/code-arena/PersistentCodeCache.mjs');
+  const { createPersistentCodeCache } = await import('@wasys-dev/code-arena/persistent-code-cache');
   const codeCache = createPersistentCodeCache({ maxEntries: 16 });
   await codeCache.ready;
 
@@ -707,7 +707,7 @@ test('GeneratedCodeImports handles memory.grow() view refresh, arena-full rollba
 });
 
 test('GeneratedCodeArena reuses cached beforeCompile options across varying functionCounts and keeps table dense across grows', async () => {
-  const { createPersistentCodeCache } = await import('@wasys-dev/code-arena/PersistentCodeCache.mjs');
+  const { createPersistentCodeCache } = await import('@wasys-dev/code-arena/persistent-code-cache');
   const seenOpts = [];
   const innerCache = createPersistentCodeCache({ maxEntries: 16 });
   await innerCache.ready;
@@ -790,7 +790,7 @@ test('GeneratedCodeImports recovers cleanly when codeCache.getOrCompile throws a
 });
 
 test('GeneratedCodeImports + GeneratedCodeArena preserve prewarm bytesSaved and hitRate consistency across codeCache evictions', async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import('@wasys-dev/code-arena/PersistentCodeCache.mjs');
+  const { createPersistentCodeCache, hashWasmBytes } = await import('@wasys-dev/code-arena/persistent-code-cache');
   const mod1 = generatedModule([add(10)]);
   const mod2 = generatedModule([add(20)]);
   const mod3 = generatedModule([add(30)]);
@@ -884,7 +884,7 @@ test('GeneratedCodeImports + GeneratedCodeArena preserve prewarm bytesSaved and 
 });
 
 test('GeneratedCodeImports + GeneratedCodeArena handle 10000+ published blocks with geometric table growth and full retire cleanup', async () => {
-  const { createPersistentCodeCache } = await import('@wasys-dev/code-arena/PersistentCodeCache.mjs');
+  const { createPersistentCodeCache } = await import('@wasys-dev/code-arena/persistent-code-cache');
   const codeCache = createPersistentCodeCache({ maxEntries: 16384, maxTotalBytes: 64 * 1024 * 1024 });
   await codeCache.ready;
 
@@ -1034,7 +1034,7 @@ test('GeneratedCodeArena multi-function publish/release reuses contiguous multi-
 });
 
 test("inspectGeneratedCode validates >31 types (extraBlockTypes), multi-byte LEB128 counts, and rejects leading-zero/out-of-order exports and u32 overflow", async () => {
-  const { inspectGeneratedCode } = await import("@wasys-dev/code-arena/GeneratedCodeModule.mjs");
+  const { inspectGeneratedCode } = await import("@wasys-dev/code-arena/generated-code-module");
   // Build a module with 33 types where type 32 is (i64) -> i64 and types 0..31 are () -> ()
   const encodeU32 = (n) => {
     const out = [];
@@ -1181,7 +1181,7 @@ test("GeneratedCodeArena balances gcNudger onCompile/onRelease when instantiatio
 });
 
 test('GeneratedCodeArena and PersistentCodeCache getStats() expose totalPublishMs, totalHashMs, and totalInstantiateMs', async () => {
-  const { createPersistentCodeCache } = await import('@wasys-dev/code-arena/PersistentCodeCache.mjs');
+  const { createPersistentCodeCache } = await import('@wasys-dev/code-arena/persistent-code-cache');
   const memory = new WebAssembly.Memory({ initial: 1n, maximum: 1n, shared: true, address: 'i64' });
   const codeCache = createPersistentCodeCache({ maxEntries: 16 });
   await codeCache.ready;

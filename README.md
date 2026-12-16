@@ -9,7 +9,7 @@ WebAssembly64 JIT backend and Linux-on-Wasm runtime layer for [FEX](https://gith
 - `Source/Interface`: Context runtime, code manager, code cache, and Wasm module transport.
 - `CodeEmitter`: WebAssembly bytecode emitter (`WafexCodeEmitter`).
 - `package.json`: Consumes `@wasys-dev/{code-arena,host-abi-spec,web-devices}` from `wasys-dev/distro` (currently via local `link:` during workspace development; will switch to published npm version ranges upon release).
-- `runtime/code-arena`: Thin staging glue (`NodeKernel.mjs`, `WorkerImportProvider.mjs`) binding staged runtime outputs to `@wasys-dev/code-arena`.
+- `runtime/code-arena`: Thin staging glue (`node-kernel.mjs`, `worker-import-provider.mjs`) binding staged runtime outputs to `@wasys-dev/code-arena`.
 - `scripts`: Build, rootfs, and acceptance/benchmark helpers.
 - `unittests`, `test`: Standalone host C++ tests and JS/Python test suites.
 

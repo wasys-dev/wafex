@@ -23,7 +23,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 NAMESPACE = "wasm_code_arena"
 ARENA_NAMESPACES = (NAMESPACE,)
 IMPORTS = ("create", "destroy", "publish", "release", "invoke")
-ARENA_SOURCES = ("PersistentCodeCache", "GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
+ARENA_SOURCES = ("persistent-code-cache", "generated-code-imports", "generated-code-arena", "generated-code-module")
 OPTIONAL_ARENA_SOURCES = ("SnapshotCodec", "SnapshotStore", "SnapshotManager")
 PUBLIC_ARENA_EXPORTS = (
     "GeneratedCodeArena",
@@ -43,15 +43,15 @@ def active_arena_sources(assets=None):
 DISP_NAMESPACE = "wasm_display"
 DISP_NAMESPACES = (DISP_NAMESPACE,)
 DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events", "clipboard_set", "clipboard_get")
-DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter", "MultiWindowCompositor", "BrowserEnvCheck", "OpfsBlockDevice", "OpfsBlockWorker", "HttpCowBlockDevice")
+DISP_SOURCES = ("display-imports", "gpu-display-presenter", "multi-window-compositor", "browser-env-check", "opfs-block-device", "opfs-block-worker", "http-cow-block-device")
 AUDIO_NAMESPACE = "wasm_audio"
 AUDIO_NAMESPACES = (AUDIO_NAMESPACE,)
 AUDIO_IMPORTS = ("stream_open", "stream_write_notify", "stream_pause", "stream_close")
-AUDIO_SOURCES = ("AudioImports", "WebAudioPlayer")
+AUDIO_SOURCES = ("audio-imports", "web-audio-player")
 GPU_NAMESPACE = "wasm_gpu"
 GPU_NAMESPACES = (GPU_NAMESPACE,)
 GPU_IMPORTS = ("context_create", "context_destroy", "submit", "buffer_readback")
-GPU_SOURCES = ("GpuImports", "GpuServiceWorker", "NagaSpirvBridge", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
+GPU_SOURCES = ("gpu-imports", "gpu-service-worker", "naga-spirv-bridge", "software-rasterizer", "spirv-to-wgsl", "vulkan-webgpu-executor")
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -174,14 +174,14 @@ def validate_public_arena_package(package):
     source = entries["default"].parent
     declarations = entries["types"].read_text(encoding="utf-8")
     for name in ARENA_SOURCES:
-        for suffix in (".mjs", ".d.ts"):
+        for suffix in (".js", ".d.ts"):
             declaration_path = source / f"{name}.d.ts"
             if not (source / f"{name}{suffix}").is_file():
                 raise ValueError(f"@wasys-dev/code-arena is missing src/{name}{suffix}")
             if suffix == ".d.ts":
                 declarations += "\n" + declaration_path.read_text(encoding="utf-8")
-    worker_imports_module = source / "WorkerImports.mjs"
-    worker_imports_types = source / "WorkerImports.d.ts"
+    worker_imports_module = source / "worker-imports.js"
+    worker_imports_types = source / "worker-imports.d.ts"
     if worker_imports_module.is_file() != worker_imports_types.is_file():
         raise ValueError("@wasys-dev/code-arena has an incomplete WorkerImports module")
     has_worker_imports = worker_imports_module.is_file()
@@ -235,7 +235,7 @@ def supports_generic_worker_imports(kernel_source, public_info):
         return False
     index = (kernel_source / "index.ts").read_text(encoding="utf-8")
     worker = (kernel_source / "worker.ts").read_text(encoding="utf-8")
-    dylink = (kernel_source / "dylink_process.ts").read_text(encoding="utf-8")
+    dylink = (kernel_source / "dylink-process.ts").read_text(encoding="utf-8")
     return (
         (kernel_source / "worker-imports.ts").is_file()
         and "workerImportProviders?: readonly WorkerImportProviderDescriptor[]" in index
@@ -295,8 +295,8 @@ def patch_kernel(source, helpers):
         worker,
         anchor,
         anchor
-        + '\nimport { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";'
-        + '\nimport { createPersistentCodeCache } from "./code-arena/PersistentCodeCache.js";',
+        + '\nimport { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";'
+        + '\nimport { createPersistentCodeCache } from "./code-arena/persistent-code-cache.js";',
     )
     replace_once(
         worker,
@@ -506,12 +506,12 @@ def worker_import_provider_options_module_source(helper_names):
 
 
 def worker_import_provider_module_source():
-    source = PROJECT / "runtime" / "code-arena" / "WorkerImportProvider.mjs"
+    source = PROJECT / "runtime" / "code-arena" / "worker-import-provider.mjs"
     return source.read_text(encoding="utf-8")
 
 
 def node_kernel_source():
-    return (PROJECT / "runtime/code-arena/NodeKernel.mjs").read_text(encoding="utf-8")
+    return (PROJECT / "runtime/code-arena/node-kernel.mjs").read_text(encoding="utf-8")
 
 
 def stage_arena(
@@ -530,14 +530,14 @@ def stage_arena(
 
     if public_info:
         for name in ARENA_SOURCES:
-            if name != "GeneratedCodeImports":
+            if name != "generated-code-imports":
                 shutil.copyfile(assets / f"{name}.d.ts", declarations / f"{name}.d.ts")
         if generic_worker_imports:
             if not public_info.get("workerImports"):
                 raise ValueError("generic Worker imports require the public WorkerImports module")
-            shutil.copyfile(assets / "WorkerImports.d.ts", declarations / "WorkerImports.d.ts")
+            shutil.copyfile(assets / "worker-imports.d.ts", declarations / "worker-imports.d.ts")
     else:
-        (declarations / "PersistentCodeCache.d.ts").write_text(
+        (declarations / "persistent-code-cache.d.ts").write_text(
             """export function createPersistentCodeCache(options?: {
   dbName?: string;
   abiKey?: string;
@@ -562,7 +562,7 @@ def stage_arena(
             encoding="utf-8",
         )
 
-    (declarations / "GeneratedCodeImports.d.ts").write_text(
+    (declarations / "generated-code-imports.d.ts").write_text(
         f"""export function createGeneratedCodeImports(options: {{
   memory: WebAssembly.Memory;
   helpers: Record<string, Function>;
@@ -590,34 +590,34 @@ def stage_arena(
 
     module_sources = {name: assets for name in ARENA_SOURCES}
     if generic_worker_imports:
-        module_sources["WorkerImports"] = assets
+        module_sources["worker-imports"] = assets
     module_sources.update(
         {
             name: optional_assets
             for name in OPTIONAL_ARENA_SOURCES
-            if (optional_assets / f"{name}.mjs").is_file()
+            if (optional_assets / f"{name}.js").is_file()
         }
     )
     output.mkdir(parents=True)
     for name, module_assets in module_sources.items():
-        script = (module_assets / f"{name}.mjs").read_text(encoding="utf-8")
+        script = (module_assets / f"{name}.js").read_text(encoding="utf-8")
         for dependency in (*ARENA_SOURCES, *OPTIONAL_ARENA_SOURCES):
             script = script.replace(f'"./{dependency}.mjs"', f'"./{dependency}.js"')
             script = script.replace(f"'./{dependency}.mjs'", f"'./{dependency}.js'")
         (output / f"{name}.js").write_text(script, encoding="utf-8")
     if generic_worker_imports:
-        (output / "WorkerImportProvider.js").write_text(
+        (output / "worker-import-provider.js").write_text(
             worker_import_provider_module_source(),
             encoding="utf-8",
         )
-        (output / "WorkerImportProviderOptions.js").write_text(
+        (output / "worker-import-provider-options.js").write_text(
             worker_import_provider_options_module_source(helper_names),
             encoding="utf-8",
         )
     code_cache_host = _resolve_code_cache_host(
         public_package.parent.parent if public_package else None
     )
-    shutil.copyfile(code_cache_host, output / "CodeCacheHost.js")
+    shutil.copyfile(code_cache_host, output / "code-cache-host.js")
     notice_source = public_package / "THIRD_PARTY_NOTICES.md" if public_info else None
     notice_included = bool(notice_source and notice_source.is_file())
     if notice_included:
@@ -770,7 +770,7 @@ def patch_display_kernel(source):
     replace_once(
         worker,
         anchor,
-        anchor + '\nimport { createDisplayImports } from "./display/DisplayImports.js";',
+        anchor + '\nimport { createDisplayImports } from "./display/display-imports.js";',
     )
     anchor = '  | { type: "worker_exit" };'
     replace_once(
@@ -1028,19 +1028,19 @@ def _resolve_code_arena_src(distro_root=None):
 def _resolve_code_cache_host(distro_root=None):
     candidates = []
     if distro_root is not None:
-        candidates.append(Path(distro_root) / "packages" / "code-arena" / "src" / "CodeCacheHost.mjs")
-    candidates.append(PROJECT / "node_modules" / "@wasys-dev" / "code-arena" / "src" / "CodeCacheHost.mjs")
+        candidates.append(Path(distro_root) / "packages" / "code-arena" / "src" / "code-cache-host.js")
+    candidates.append(PROJECT / "node_modules" / "@wasys-dev" / "code-arena" / "src" / "code-cache-host.js")
     env_distro = os.environ.get("WAFEX_DISTRO_DIR")
     if env_distro:
-        candidates.append(Path(env_distro) / "packages" / "code-arena" / "src" / "CodeCacheHost.mjs")
+        candidates.append(Path(env_distro) / "packages" / "code-arena" / "src" / "code-cache-host.js")
     candidates.append(
-        PROJECT.parent / "linux-wasm-builder" / "sources" / "distro" / "packages" / "code-arena" / "src" / "CodeCacheHost.mjs"
+        PROJECT.parent / "linux-wasm-builder" / "sources" / "distro" / "packages" / "code-arena" / "src" / "code-cache-host.js"
     )
     for candidate in candidates:
         if candidate.is_file():
             return candidate
     raise FileNotFoundError(
-        "cannot locate @wasys-dev/code-arena src/CodeCacheHost.mjs; run 'pnpm install --no-lockfile', "
+        "cannot locate @wasys-dev/code-arena src/code-cache-host.js; run 'pnpm install --no-lockfile', "
         "set WAFEX_DISTRO_DIR, or pass --distro-source"
     )
 
@@ -1108,7 +1108,7 @@ def patch_audio_kernel(source):
     replace_once(
         worker,
         anchor,
-        anchor + '\nimport { createAudioImports } from "./audio/AudioImports.js";\nlet shared_audio_registry_sab: SharedArrayBuffer | null = null;',
+        anchor + '\nimport { createAudioImports } from "./audio/audio-imports.js";\nlet shared_audio_registry_sab: SharedArrayBuffer | null = null;',
     )
     anchor = '  | { type: "worker_exit" };'
     replace_once(
@@ -1354,7 +1354,7 @@ def patch_gpu_kernel(source):
         anchor,
         anchor
         + '''
-import { createGpuImports } from "./gpu/GpuImports.js";''',
+import { createGpuImports } from "./gpu/gpu-imports.js";''',
     )
     anchor = '  | { type: "worker_exit" };'
     replace_once(
@@ -1644,7 +1644,7 @@ const retire_active_gpus = () => {
         idx_import_anchor,
         idx_import_anchor
         + '''
-import { createIndexedDbWgslCache } from "./gpu/NagaSpirvBridge.js";
+import { createIndexedDbWgslCache } from "./gpu/naga-spirv-bridge.js";
 
 const mainWgslCache = createIndexedDbWgslCache("wafex-wgsl-cache");''',
     )
@@ -1660,7 +1660,7 @@ const mainWgslCache = createIndexedDbWgslCache("wafex-wgsl-cache");''',
     typeof (globalThis as { process?: { getBuiltinModule?: unknown } }).process?.getBuiltinModule !== "function"
   ) {
     const gpuTraceEnabled = Boolean((globalThis as { __fexGpuTrace?: unknown }).__fexGpuTrace);
-    const gpuWorkerUrl = new URL("./gpu/GpuServiceWorker.js", import.meta.url);
+    const gpuWorkerUrl = new URL("./gpu/gpu-service-worker.js", import.meta.url);
     if (gpuTraceEnabled) {
       gpuWorkerUrl.searchParams.set("gpuTrace", "1");
     }
@@ -1765,11 +1765,12 @@ def render_arena_module(name):
         if name in ARENA_SOURCES
         else PROJECT / "Source" / "Interface" / "Utils"
     )
-    script = (assets / f"{name}.mjs").read_text(encoding="utf-8")
+    src_ext = ".js" if name in ARENA_SOURCES else ".mjs"
+    script = (assets / f"{name}{src_ext}").read_text(encoding="utf-8")
     for dependency in (*ARENA_SOURCES, *OPTIONAL_ARENA_SOURCES):
         script = script.replace(f'"./{dependency}.mjs"', f'"./{dependency}.js"')
         script = script.replace(f"'./{dependency}.mjs'", f"'./{dependency}.js'")
-    if name == "GeneratedCodeImports":
+    if name == "generated-code-imports":
         script = _inject_wafex_raw_syscall_v2(script)
     return script
 
@@ -1782,16 +1783,16 @@ def runtime_arena_modules(code_arena_dir, manifest):
     if generic_worker_imports:
         if manifest.get("codeArenaSource") != "distro-package":
             raise ValueError("generic Worker import providers require a staged public code-arena package")
-        names.extend(("WorkerImports", "WorkerImportProvider"))
-        staged_provider = code_arena_dir / "WorkerImportProvider.js"
-        staged_options = code_arena_dir / "WorkerImportProviderOptions.js"
+        names.extend(("worker-imports", "worker-import-provider"))
+        staged_provider = code_arena_dir / "worker-import-provider.js"
+        staged_options = code_arena_dir / "worker-import-provider-options.js"
         helper_names = manifest.get("helpers")
         if helper_names is not None:
             provider_module = worker_import_provider_module_source()
             provider_options_module = worker_import_provider_options_module_source(helper_names)
         elif staged_provider.is_file():
             provider_text = staged_provider.read_text(encoding="utf-8")
-            if "./WorkerImportProviderOptions.js" in provider_text and not staged_options.is_file():
+            if "./worker-import-provider-options.js" in provider_text and not staged_options.is_file():
                 raise ValueError(
                     f"staged Worker provider imports missing options module: {staged_options}"
                 )
@@ -1804,13 +1805,13 @@ def runtime_arena_modules(code_arena_dir, manifest):
             )
     if manifest.get("codeArenaSource") != "distro-package":
         modules = {name: render_arena_module(name) for name in names}
-        modules["CodeCacheHost"] = code_cache_host_module_source()
+        modules["code-cache-host"] = code_cache_host_module_source()
         return modules
 
     modules = {}
     for name in names:
         staged = code_arena_dir / f"{name}.js"
-        if name == "WorkerImportProvider":
+        if name == "worker-import-provider":
             modules[name] = provider_module
         elif staged.is_file():
             modules[name] = staged.read_text(encoding="utf-8")
@@ -1819,21 +1820,21 @@ def runtime_arena_modules(code_arena_dir, manifest):
         else:
             modules[name] = render_arena_module(name)
     if provider_options_module is not None:
-        modules["WorkerImportProviderOptions"] = provider_options_module
-    modules["CodeCacheHost"] = code_cache_host_module_source()
+        modules["worker-import-provider-options"] = provider_options_module
+    modules["code-cache-host"] = code_cache_host_module_source()
     return modules
 
 
 def patch_compiled_worker_arena_js(worker_text, arena_import_check):
     patched = worker_text
-    import_anchor = 'import { createGeneratedCodeImports } from "./code-arena/GeneratedCodeImports.js";'
+    import_anchor = 'import { createGeneratedCodeImports } from "./code-arena/generated-code-imports.js";'
     if import_anchor not in patched:
         raise ValueError("worker.js missing createGeneratedCodeImports import anchor")
     if "createPersistentCodeCache" not in patched:
         patched = patched.replace(
             import_anchor,
             import_anchor
-            + '\nimport { createPersistentCodeCache } from "./code-arena/PersistentCodeCache.js";',
+            + '\nimport { createPersistentCodeCache } from "./code-arena/persistent-code-cache.js";',
             1,
         )
 
@@ -3010,12 +3011,12 @@ def _upgrade_index_gpu_routing(index_text):
     patched = index_text
     if 'gpuServiceWorker = new Worker(' in patched and 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' not in patched:
         patched = re.sub(
-            r'^([ \t]*)gpuServiceWorker = new Worker\(new URL\("./gpu/GpuServiceWorker\.js", import\.meta\.url\), \{\s*\n'
+            r'^([ \t]*)gpuServiceWorker = new Worker\(new URL\("./gpu/gpu-service-worker\.js", import\.meta\.url\), \{\s*\n'
             r'[ \t]*type: "module",\s*\n'
             r'[ \t]*name: "fex-gpu-service",\s*\n'
             r'[ \t]*\}\);',
             r'\1const gpuTraceEnabled = Boolean(globalThis.__fexGpuTrace);\n'
-            r'\1const gpuWorkerUrl = new URL("./gpu/GpuServiceWorker.js", import.meta.url);\n'
+            r'\1const gpuWorkerUrl = new URL("./gpu/gpu-service-worker.js", import.meta.url);\n'
             r'\1if (gpuTraceEnabled) {\n'
             r'\1    gpuWorkerUrl.searchParams.set("gpuTrace", "1");\n'
             r'\1}\n'
@@ -3082,7 +3083,7 @@ def patch_compiled_index_js(index_text):
         return patched, patched != index_text
 
     original = index_text
-    host_import = 'import { handleCodeCacheHostMessage } from "./code-arena/CodeCacheHost.js";'
+    host_import = 'import { handleCodeCacheHostMessage } from "./code-arena/code-cache-host.js";'
     if host_import in index_text and 'handleCodeCacheHostMessage(message);' in index_text:
         patched = _upgrade_index_gpu_routing(_upgrade_index_audio_registry(index_text))
         return patched, patched != original
@@ -3302,18 +3303,18 @@ def check_sync_runtime_dir(args):
     check_asset(index_js)
     index = index_js.read_text(encoding="utf-8") if index_js.is_file() else ""
     generic = 'case "worker_extension":' in index
-    check_asset(code_arena_dir / "CodeCacheHost.js", code_cache_host_module_source().encode())
+    check_asset(code_arena_dir / "code-cache-host.js", code_cache_host_module_source().encode())
     if generic != bool(manifest.get("genericWorkerImportProviders")):
         mismatches.append({"path": str(index_js), "reason": "provider-manifest-mismatch"})
     if generic:
         check_asset(kernel_dist / "node-code-arena.js", node_kernel_source().encode())
-        check_asset(code_arena_dir / "WorkerImports.js")
-        check_asset(code_arena_dir / "WorkerImportProvider.js", worker_import_provider_module_source().encode())
+        check_asset(code_arena_dir / "worker-imports.js")
+        check_asset(code_arena_dir / "worker-import-provider.js", worker_import_provider_module_source().encode())
         options = manifest.get("helpers")
-        check_asset(code_arena_dir / "WorkerImportProviderOptions.js",
+        check_asset(code_arena_dir / "worker-import-provider-options.js",
                     worker_import_provider_options_module_source(options).encode() if options is not None else None)
     elif index and not (
-        'from "./code-arena/CodeCacheHost.js"' in index
+        'from "./code-arena/code-cache-host.js"' in index
         and 'case "code_cache_hydrate_req":' in index
         and "handleCodeCacheHostMessage(message);" in index
     ):
@@ -3419,11 +3420,11 @@ def patch_runtime_dir(args):
             copied_files.append(str(node_entry))
         check_targets.append(node_entry)
 
-    code_cache_content = arena_contents["PersistentCodeCache"]
-    code_cache_targets = [arena_dist / "PersistentCodeCache.js"]
+    code_cache_content = arena_contents["persistent-code-cache"]
+    code_cache_targets = [arena_dist / "persistent-code-cache.js"]
     mirrored_arena = resolved / "runtime" / "code-arena"
     if mirrored_arena.is_dir():
-        code_cache_targets.append(mirrored_arena / "PersistentCodeCache.js")
+        code_cache_targets.append(mirrored_arena / "persistent-code-cache.js")
     for dst in code_cache_targets:
         dst.parent.mkdir(parents=True, exist_ok=True)
         existing = dst.read_text(encoding="utf-8") if dst.is_file() else None
@@ -3432,7 +3433,7 @@ def patch_runtime_dir(args):
             copied_files.append(str(dst))
         check_targets.append(dst)
 
-    for name in ("WorkerImports", "WorkerImportProvider", "WorkerImportProviderOptions", "CodeCacheHost"):
+    for name in ("worker-imports", "worker-import-provider", "worker-import-provider-options", "code-cache-host"):
         content = arena_contents.get(name)
         if content is None:
             continue
@@ -3475,8 +3476,8 @@ def patch_runtime_dir(args):
                 check_targets.append(dst_file)
 
     if arena_dist.is_dir():
-        mod_dst = arena_dist / "GeneratedCodeModule.js"
-        mod_bytes = arena_contents["GeneratedCodeModule"].encode("utf-8")
+        mod_dst = arena_dist / "generated-code-module.js"
+        mod_bytes = arena_contents["generated-code-module"].encode("utf-8")
         if not mod_dst.is_file() or mod_dst.read_bytes() != mod_bytes:
             mod_dst.write_bytes(mod_bytes)
             copied_files.append(str(mod_dst))
@@ -3641,7 +3642,7 @@ def build(args):
             helper_names=helpers,
             generic_worker_imports=generic_worker_imports,
         )
-        gen_imports_js = kernel / "dist/code-arena/GeneratedCodeImports.js"
+        gen_imports_js = kernel / "dist/code-arena/generated-code-imports.js"
         if gen_imports_js.is_file():
             gen_text = gen_imports_js.read_text(encoding="utf-8")
             patched_gen_text = _inject_wafex_raw_syscall_v2(gen_text)
@@ -3705,7 +3706,7 @@ def main():
     parser.add_argument(
         "--patch-runtime-dir",
         type=Path,
-        help="Idempotently patch kernel/dist/index.js + worker.js, copy PersistentCodeCache.mjs + @wasys-dev/web-devices modules, and run node --check.",
+        help="Idempotently patch kernel/dist/index.js + worker.js, copy persistent-code-cache.js + @wasys-dev/web-devices modules, and run node --check.",
     )
     parser.add_argument(
         "--check-sync",

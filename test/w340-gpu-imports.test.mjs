@@ -8,7 +8,7 @@ import {
   copyStagingRange,
   createGpuImports,
   createStagingSlab,
-} from "@wasys-dev/web-devices/gpu/GpuImports.js";
+} from "@wasys-dev/web-devices/gpu/gpu-imports.js";
 
 function initRing(memory, ringAddr, ringBytes) {
   const dv = new DataView(memory.buffer, ringAddr, ringBytes);

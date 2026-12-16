@@ -11,7 +11,7 @@ import {
   unpackEmulatedVkFormatToRgba8,
   vkFormatToWebGpu,
   vkVertexFormatToWebGpu,
-} from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+} from "@wasys-dev/web-devices/gpu/vulkan-webgpu-executor.js";
 
 test("vkFormatToWebGpu maps DXVK swapchain formats B8G8R8A8_UNORM, R8G8B8A8_UNORM, and B8G8R8A8_SRGB", () => {
   assert.equal(vkFormatToWebGpu(44), "bgra8unorm"); // VK_FORMAT_B8G8R8A8_UNORM

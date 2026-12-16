@@ -5,11 +5,11 @@ import assert from "node:assert/strict";
 import {
   attachDisplayInput,
   createWaylandCompositor,
-} from "@wasys-dev/web-devices/wayland/WaylandCompositor.js";
+} from "@wasys-dev/web-devices/wayland/wayland-compositor.js";
 import {
   clearRgbaBuffer,
   drawTrianglesToRgbaBuffer,
-} from "@wasys-dev/web-devices/gpu/SoftwareRasterizer.js";
+} from "@wasys-dev/web-devices/gpu/software-rasterizer.js";
 
 test("WaylandCompositor guards invalid shm pool/buffer bounds and NaN input coordinates", () => {
   const memory = new WebAssembly.Memory({ initial: 1 });

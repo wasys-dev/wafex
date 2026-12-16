@@ -6,26 +6,26 @@ import path from "node:path";
 import process from "node:process";
 import { performance } from "node:perf_hooks";
 
-import { WasmAudioFormat, createAudioImports } from "@wasys-dev/web-devices/audio/AudioImports.js";
-import { createDisplayImports } from "@wasys-dev/web-devices/display/DisplayImports.js";
-import { createOpfsBlockDevice } from "@wasys-dev/web-devices/display/OpfsBlockDevice.js";
+import { WasmAudioFormat, createAudioImports } from "@wasys-dev/web-devices/audio/audio-imports.js";
+import { createDisplayImports } from "@wasys-dev/web-devices/display/display-imports.js";
+import { createOpfsBlockDevice } from "@wasys-dev/web-devices/display/opfs-block-device.js";
 import {
   WASM_GPU_RING_HEADER_BYTES,
   WASM_GPU_RING_MAGIC,
   WasmGpuOpcode,
   createGpuImports,
   createTraceBackend,
-} from "@wasys-dev/web-devices/gpu/GpuImports.js";
+} from "@wasys-dev/web-devices/gpu/gpu-imports.js";
 import {
   createNagaSpirvCompiler,
   lowerPushConstantsWgsl,
   splitCombinedImageSamplers,
-} from "@wasys-dev/web-devices/gpu/NagaSpirvBridge.js";
-import { translateSpirvToWgsl } from "@wasys-dev/web-devices/gpu/SpirvToWgsl.js";
-import { createVulkanWebGPUExecutor, WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
-import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "@wasys-dev/web-devices/gpu/SoftwareRasterizer.js";
-import { GeneratedCodeArena } from "@wasys-dev/code-arena/GeneratedCodeArena.mjs";
-import { createPersistentCodeCache } from "@wasys-dev/code-arena/PersistentCodeCache.mjs";
+} from "@wasys-dev/web-devices/gpu/naga-spirv-bridge.js";
+import { translateSpirvToWgsl } from "@wasys-dev/web-devices/gpu/spirv-to-wgsl.js";
+import { createVulkanWebGPUExecutor, WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/vulkan-webgpu-executor.js";
+import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "@wasys-dev/web-devices/gpu/software-rasterizer.js";
+import { GeneratedCodeArena } from "@wasys-dev/code-arena/generated-code-arena";
+import { createPersistentCodeCache } from "@wasys-dev/code-arena/persistent-code-cache";
 
 function parseArgs(argv) {
   const args = {

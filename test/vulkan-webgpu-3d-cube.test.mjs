@@ -9,12 +9,12 @@ import {
   WasmGpuVulkanOpcode,
   createVulkanWebGPUExecutor,
   vkFormatToWebGpu,
-} from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+} from "@wasys-dev/web-devices/gpu/vulkan-webgpu-executor.js";
 import {
   createNagaSpirvCompiler,
   sanitizeSpirvForWebGpu,
   splitCombinedImageSamplers,
-} from "@wasys-dev/web-devices/gpu/NagaSpirvBridge.js";
+} from "@wasys-dev/web-devices/gpu/naga-spirv-bridge.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 

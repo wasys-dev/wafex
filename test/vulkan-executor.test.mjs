@@ -5,14 +5,14 @@ import test from "node:test";
 import {
   WasmDispPixelFormat,
   createDisplayImports,
-} from "@wasys-dev/web-devices/display/DisplayImports.js";
+} from "@wasys-dev/web-devices/display/display-imports.js";
 import {
   WASM_GPU_ABI_VERSION,
   WASM_GPU_RING_HEADER_BYTES,
   WASM_GPU_RING_MAGIC,
   WasmGpuSubmitFlags,
   createGpuImports,
-} from "@wasys-dev/web-devices/gpu/GpuImports.js";
+} from "@wasys-dev/web-devices/gpu/gpu-imports.js";
 import {
   WasmGpuVulkanOpcode,
   SPIRV_MAGIC,
@@ -21,7 +21,7 @@ import {
   decodeVulkanCommand,
   inspectSpirvHeader,
   vkFormatToWebGpu,
-} from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+} from "@wasys-dev/web-devices/gpu/vulkan-webgpu-executor.js";
 
 function makeDummySpirv(executionModel) {
   // 5-word header + OpCapability(2 words) + OpEntryPoint(3 words) = 10 words = 40 bytes
@@ -1873,7 +1873,7 @@ test("Vulkan 0x126..0x12A indirect/blend/stencil, compute push constants, and se
 });
 
 test("vkFormatToWebGpu, 0x12B/0x12C ext image/view, and 0x12D extended dynamic state variants", async () => {
-  const { vkFormatToWebGpu } = await import("@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js");
+  const { vkFormatToWebGpu } = await import("@wasys-dev/web-devices/gpu/vulkan-webgpu-executor.js");
 
   assert.equal(vkFormatToWebGpu(9), "r8unorm");
   assert.equal(vkFormatToWebGpu(97), "rgba16float");

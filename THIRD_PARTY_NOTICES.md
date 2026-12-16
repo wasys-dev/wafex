@@ -10,11 +10,11 @@ This repository (`wafex`) includes adaptations of ideas and utilities from the f
 - **License**: MIT License
 - **Copyright**: `Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>`
 - **Adapted Patterns**:
-  - `js/core/jit.ts`: V8 GC pressure nudging via `FinalizationRegistry` + `ArrayBuffer.transfer(0)` (`PersistentCodeCache.mjs`, `GeneratedCodeArena.mjs`).
-  - `js/core/opfs-disk.ts`, `js/core/block.ts`: OPFS sparse-extent / capacity-truncate hygiene, `dirtySinceFlush` clean-handle flush skipping, and monotonic disk `writeGeneration` sealing (`OpfsBlockDevice.js`, `OpfsBlockWorker.js`).
+  - `js/core/jit.ts`: V8 GC pressure nudging via `FinalizationRegistry` + `ArrayBuffer.transfer(0)` (`persistent-code-cache.js`, `generated-code-arena.js`).
+  - `js/core/opfs-disk.ts`, `js/core/block.ts`: OPFS sparse-extent / capacity-truncate hygiene, `dirtySinceFlush` clean-handle flush skipping, and monotonic disk `writeGeneration` sealing (`opfs-block-device.js`, `opfs-block-worker.js`).
   - `js/core/snapshot.ts`, `js/core/kwsparse.ts`: Sparse page-granularity memory snapshot encoding/decoding skipping all-zero pages (`SnapshotCodec.mjs`).
-  - `js/core/sound-ring.ts`: SPSC audio queued-frame delay tracking, underrun accounting, and clean stop-drain reset (`WebAudioPlayer.js`).
-  - `js/core/vk-formats.ts`: Extended `VkFormat` to WebGPU texture format & texel byte-size mappings (`VulkanWebGPUExecutor.js`).
+  - `js/core/sound-ring.ts`: SPSC audio queued-frame delay tracking, underrun accounting, and clean stop-drain reset (`web-audio-player.js`).
+  - `js/core/vk-formats.ts`: Extended `VkFormat` to WebGPU texture format & texel byte-size mappings (`vulkan-webgpu-executor.js`).
 - **Scope Note**: Only MIT-licensed `js/core/*` SDK patterns listed above are adapted. GPL-2.0-or-later portions of `pithings/unkernel` are **NOT** included or copied in this repository.
 
 ```text
@@ -48,7 +48,7 @@ SOFTWARE.
 - **Source**: `https://github.com/tidemarksh/tidemark` (`packages/engine/src/index.ts`, `crates/io/gpu/vulkan`)
 - **License**: Dual-licensed `MIT OR Apache-2.0` (used in this repository under the **MIT License**)
 - **Copyright**: `Copyright (c) Tidemark contributors`
-- **Scope Note**: Adapted patterns include `FinalizationRegistry`-based GC tracking / pressure nudging, idle module eviction, growable `SharedArrayBuffer` / cross-worker `WebAssembly.Module` sharing, and Vulkan-to-WebGPU format/upload patterns (`VulkanWebGPUExecutor.js`).
+- **Scope Note**: Adapted patterns include `FinalizationRegistry`-based GC tracking / pressure nudging, idle module eviction, growable `SharedArrayBuffer` / cross-worker `WebAssembly.Module` sharing, and Vulkan-to-WebGPU format/upload patterns (`vulkan-webgpu-executor.js`).
 
 ```text
 MIT License

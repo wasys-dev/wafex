@@ -336,19 +336,19 @@ def main():
         repo_root = Path(__file__).resolve().parent.parent
         page = (repo_root / "test/fex-browser-runner.html").resolve(strict=True)
         env_check_candidates = [
-            kernel_dist / "display/BrowserEnvCheck.js",
-            repo_root / "node_modules/@wasys-dev/web-devices/src/display/BrowserEnvCheck.js",
+            kernel_dist / "display/browser-env-check.js",
+            repo_root / "node_modules/@wasys-dev/web-devices/src/display/browser-env-check.js",
         ]
         if os.environ.get("WAFEX_DISTRO_DIR"):
             env_check_candidates.append(
-                Path(os.environ["WAFEX_DISTRO_DIR"]) / "packages/web-devices/src/display/BrowserEnvCheck.js"
+                Path(os.environ["WAFEX_DISTRO_DIR"]) / "packages/web-devices/src/display/browser-env-check.js"
             )
         env_check_candidates.append(
-            repo_root.parent / "linux-wasm-builder/sources/distro/packages/web-devices/src/display/BrowserEnvCheck.js"
+            repo_root.parent / "linux-wasm-builder/sources/distro/packages/web-devices/src/display/browser-env-check.js"
         )
         env_check = next((p.resolve(strict=True) for p in env_check_candidates if p.is_file()), None)
         if env_check is None:
-            raise FileNotFoundError("cannot locate BrowserEnvCheck.js in kernel_dist or @wasys-dev/web-devices")
+            raise FileNotFoundError("cannot locate browser-env-check.js in kernel_dist or @wasys-dev/web-devices")
         if not entry.is_file() or not entry.is_relative_to(kernel_dist) or entry.suffix != ".js":
             parser.error("--kernel-dist must contain index.js below the canonical directory")
         assets = {

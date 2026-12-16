@@ -2,8 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createVulkanWebGPUExecutor, WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
-import { createIndexedDbWgslCache } from "@wasys-dev/web-devices/gpu/NagaSpirvBridge.js";
+import { createVulkanWebGPUExecutor, WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/vulkan-webgpu-executor.js";
+import { createIndexedDbWgslCache } from "@wasys-dev/web-devices/gpu/naga-spirv-bridge.js";
 
 test("VulkanWebGPUExecutor readBuffer destroys staging buffer when mapAsync rejects", async () => {
   let destroyedCount = 0;
