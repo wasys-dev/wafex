@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createMultiWindowCompositor } from "../runtime/private-display/MultiWindowCompositor.js";
+import { createMultiWindowCompositor } from "../runtime/display/MultiWindowCompositor.js";
 
 function makeMockPresenterLog() {
   const calls = [];

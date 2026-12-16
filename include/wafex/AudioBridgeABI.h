@@ -61,17 +61,21 @@ FEX_AUDIO_STATIC_ASSERT(offsetof(FexAudioRingHeader, underrun_count) == 28,
 #undef FEX_AUDIO_STATIC_ASSERT
 
 #if defined(__wasm__)
-__attribute__((import_module("fex_audio_v1"), import_name("stream_open")))
+#ifndef WAFEX_AUDIO_IMPORT_MODULE
+#define WAFEX_AUDIO_IMPORT_MODULE "wasm_audio_v1"
+#endif
+
+__attribute__((import_module(WAFEX_AUDIO_IMPORT_MODULE), import_name("stream_open")))
 int32_t fex_audio_stream_open(uint32_t sample_rate, uint32_t channels, uint32_t format,
                               uint64_t ring_guest_ptr, uint32_t capacity_bytes);
 
-__attribute__((import_module("fex_audio_v1"), import_name("stream_write_notify")))
+__attribute__((import_module(WAFEX_AUDIO_IMPORT_MODULE), import_name("stream_write_notify")))
 int32_t fex_audio_stream_write_notify(int32_t handle, uint32_t bytes_written);
 
-__attribute__((import_module("fex_audio_v1"), import_name("stream_pause")))
+__attribute__((import_module(WAFEX_AUDIO_IMPORT_MODULE), import_name("stream_pause")))
 int32_t fex_audio_stream_pause(int32_t handle, uint32_t paused);
 
-__attribute__((import_module("fex_audio_v1"), import_name("stream_close")))
+__attribute__((import_module(WAFEX_AUDIO_IMPORT_MODULE), import_name("stream_close")))
 int32_t fex_audio_stream_close(int32_t handle);
 #else
 typedef struct FexAudioHostDispatch {

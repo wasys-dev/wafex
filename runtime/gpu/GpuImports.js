@@ -2203,14 +2203,17 @@ export function createGpuImports({
     stagingSlab.cursor = 0;
   }
 
+  const gpuOps = {
+    context_create,
+    context_destroy,
+    submit,
+    buffer_readback,
+  };
+
   return {
     imports: {
-      fex_gpu_v1: {
-        context_create,
-        context_destroy,
-        submit,
-        buffer_readback,
-      },
+      wasm_gpu_v1: gpuOps,
+      fex_gpu_v1: gpuOps,
     },
     backend: activeBackend,
     backendInfo,

@@ -10,10 +10,10 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 
 test("All runtime/private-{gpu,display,audio,wayland} .d.ts declarations match .js exports", async () => {
   const dirs = [
-    "runtime/private-audio",
-    "runtime/private-display",
-    "runtime/private-gpu",
-    "runtime/private-wayland",
+    "runtime/audio",
+    "runtime/display",
+    "runtime/gpu",
+    "runtime/wayland",
   ];
   let checked = 0;
   for (const relDir of dirs) {

@@ -1169,16 +1169,19 @@ export function createDisplayImports({
     return 0;
   }
 
+  const displayOps = {
+    surface_create,
+    surface_destroy,
+    surface_present,
+    poll_events,
+    clipboard_set,
+    clipboard_get,
+  };
+
   return {
     imports: {
-      fex_disp_v1: {
-        surface_create,
-        surface_destroy,
-        surface_present,
-        poll_events,
-        clipboard_set,
-        clipboard_get,
-      },
+      wasm_display_v1: displayOps,
+      fex_disp_v1: displayOps,
     },
     sharedInputRing,
     sharedClipboardBuffer: clipboardBuffer,

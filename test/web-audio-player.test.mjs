@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { createWebAudioPlayer } from "../runtime/private-audio/WebAudioPlayer.js";
+import { createWebAudioPlayer } from "../runtime/audio/WebAudioPlayer.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -851,7 +851,7 @@ test("WebAudioPlayer bounds suspended PCM before MessagePort and resumes with th
     assert.equal(player.getStats().framesPlayed, 64);
 
     // The worklet's own queue also caps defensively and renders the newest retained frame first.
-    const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+    const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/audio/WebAudioPlayer.js"), "utf8");
     const match = source.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
     let ProcessorCtor = null;
     class BaseProcessor {
@@ -918,7 +918,7 @@ test("WebAudioPlayer bounds suspended PCM before MessagePort and resumes with th
 
 test("FexPcmWorkletProcessor duplicates mono (channels=1) samples to L/R without 2x stride skip", () => {
   const src = fs.readFileSync(
-    path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"),
+    path.join(REPO_ROOT, "runtime/audio/WebAudioPlayer.js"),
     "utf8",
   );
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
@@ -952,7 +952,7 @@ test("FexPcmWorkletProcessor duplicates mono (channels=1) samples to L/R without
 });
 
 test("FexPcmWorkletProcessor resamples 44.1 kHz continuously across chunks and reports rendered signal", () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
   assert.ok(m, "WORKLET_PROCESSOR_SOURCE should exist");
 
@@ -1001,7 +1001,7 @@ test("FexPcmWorkletProcessor resamples 44.1 kHz continuously across chunks and r
 });
 
 test("FexPcmWorkletProcessor freezes a stream's phase while another stream continues", () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
   assert.ok(m);
   const hadSampleRate = Object.hasOwn(globalThis, "sampleRate");
@@ -1079,7 +1079,7 @@ test("WebAudioPlayer tracks queuedFrames, underruns, and resets queued state on 
   player.close();
 
   // Verify FexPcmWorkletProcessor underrun & queuedFrames accounting after first PCM
-  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
   let Ctor = null;
   class BaseProc {
@@ -1109,7 +1109,7 @@ test("WebAudioPlayer tracks queuedFrames, underruns, and resets queued state on 
 });
 
 test("FexPcmWorkletProcessor batches empty quantum remainder and preserves pause/resume accounting", () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
   assert.ok(m, "WORKLET_PROCESSOR_SOURCE should exist");
 
@@ -1215,7 +1215,7 @@ test("FexPcmWorkletProcessor batches empty quantum remainder and preserves pause
 });
 
 test("FexPcmWorkletProcessor isolates clear(handle) per stream and WebAudioPlayer guards NaN RMS + single-clear close", () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
   let Ctor = null;
   class BaseProc {
@@ -1254,7 +1254,7 @@ test("FexPcmWorkletProcessor isolates clear(handle) per stream and WebAudioPlaye
 });
 
 test("FexPcmWorkletProcessor bounds paused queues without evicting committed samples", () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
   let Ctor = null;
   class BaseProc {
@@ -1314,7 +1314,7 @@ test("WebAudioPlayer rejects NaN sampleRate/channels and FexPcmWorkletProcessor 
   assert.equal(player.getStats().framesPlayed, 1);
   player.close();
 
-  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
   let Ctor = null;
   class BaseProc {

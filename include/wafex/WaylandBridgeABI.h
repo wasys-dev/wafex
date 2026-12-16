@@ -57,41 +57,45 @@ FEX_WL_STATIC_ASSERT(sizeof(FexWlEventRing) == 16 + FEX_WL_EVENT_RING_CAPACITY *
 #undef FEX_WL_STATIC_ASSERT
 
 #if defined(__wasm__)
-__attribute__((import_module("fex_wl_v1"), import_name("connect")))
+#ifndef WAFEX_WAYLAND_IMPORT_MODULE
+#define WAFEX_WAYLAND_IMPORT_MODULE "wasm_wayland_v1"
+#endif
+
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("connect")))
 int32_t fex_wl_connect(uint64_t name_ptr, uint32_t name_bytes);
 
-__attribute__((import_module("fex_wl_v1"), import_name("disconnect")))
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("disconnect")))
 int32_t fex_wl_disconnect(int32_t display_handle);
 
-__attribute__((import_module("fex_wl_v1"), import_name("flush")))
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("flush")))
 int32_t fex_wl_flush(int32_t display_handle);
 
-__attribute__((import_module("fex_wl_v1"), import_name("roundtrip")))
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("roundtrip")))
 int32_t fex_wl_roundtrip(int32_t display_handle);
 
-__attribute__((import_module("fex_wl_v1"), import_name("create_shm_pool")))
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("create_shm_pool")))
 int32_t fex_wl_create_shm_pool(int32_t display_handle, uint64_t shm_guest_ptr,
                                uint32_t size_bytes);
 
-__attribute__((import_module("fex_wl_v1"), import_name("create_surface")))
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("create_surface")))
 int32_t fex_wl_create_surface(int32_t display_handle);
 
-__attribute__((import_module("fex_wl_v1"), import_name("attach_buffer")))
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("attach_buffer")))
 int32_t fex_wl_attach_buffer(int32_t surface_id, uint64_t pixels_ptr,
                              uint32_t width, uint32_t height,
                              uint32_t stride_bytes, uint32_t wl_format);
 
-__attribute__((import_module("fex_wl_v1"), import_name("damage_surface")))
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("damage_surface")))
 int32_t fex_wl_damage_surface(int32_t surface_id, int32_t x, int32_t y,
                               int32_t width, int32_t height);
 
-__attribute__((import_module("fex_wl_v1"), import_name("commit_surface")))
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("commit_surface")))
 int32_t fex_wl_commit_surface(int32_t surface_id);
 
-__attribute__((import_module("fex_wl_v1"), import_name("set_toplevel_title")))
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("set_toplevel_title")))
 int32_t fex_wl_set_toplevel_title(int32_t surface_id, uint64_t title_ptr, uint32_t title_bytes);
 
-__attribute__((import_module("fex_wl_v1"), import_name("poll_events")))
+__attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("poll_events")))
 int32_t fex_wl_poll_events(int32_t display_handle, uint64_t ring_ptr, uint32_t max_events);
 #else
 typedef struct FexWlHostDispatch {

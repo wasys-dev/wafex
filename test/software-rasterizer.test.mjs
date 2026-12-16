@@ -5,7 +5,7 @@ import test from "node:test";
 import {
   clearRgbaBuffer,
   drawTrianglesToRgbaBuffer,
-} from "../runtime/private-gpu/SoftwareRasterizer.js";
+} from "../runtime/gpu/SoftwareRasterizer.js";
 
 function makeVertices(coords) {
   const buf = new ArrayBuffer(coords.length * 4);

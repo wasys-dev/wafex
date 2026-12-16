@@ -721,14 +721,17 @@ export function createAudioImports(options) {
     lastStream = null;
   }
 
+  const audioOps = {
+    stream_open,
+    stream_write_notify,
+    stream_pause,
+    stream_close,
+  };
+
   return {
     imports: {
-      fex_audio_v1: {
-        stream_open,
-        stream_write_notify,
-        stream_pause,
-        stream_close,
-      },
+      wasm_audio_v1: audioOps,
+      fex_audio_v1: audioOps,
     },
     getStream(handle) {
       const s = getStreamFast(handle);

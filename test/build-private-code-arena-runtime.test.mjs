@@ -11,8 +11,8 @@ import {
   FexDispPixelFormat,
   FexDispPresentFlags,
   createDisplayImports,
-} from "../runtime/private-display/DisplayImports.js";
-import { handleCodeCacheHostMessage } from "../runtime/private-code-arena/CodeCacheHost.mjs";
+} from "../runtime/display/DisplayImports.js";
+import { handleCodeCacheHostMessage } from "../runtime/code-arena/CodeCacheHost.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-private-code-arena-runtime.py");
@@ -163,7 +163,7 @@ test("private Node entry wires the provider and isolates compiled modules by mac
       }
       export const device = 12;
     `);
-    const source = path.join(REPO_ROOT, "runtime/private-code-arena");
+    const source = path.join(REPO_ROOT, "runtime/code-arena");
     const entry = path.join(tmp, "node-code-arena.js");
     fs.copyFileSync(path.join(source, "NodeKernel.mjs"), entry);
     fs.copyFileSync(path.join(source, "CodeCacheHost.mjs"), path.join(arena, "CodeCacheHost.js"));
@@ -213,7 +213,7 @@ test("private CodeCacheHost routes provider cache messages, transferred ports, a
     "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n" +
     "print(m.code_cache_host_module_source())\n"
   );
-  assert.equal(source.trim(), fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8").trim());
+  assert.equal(source.trim(), fs.readFileSync(path.join(REPO_ROOT, "runtime/code-arena/CodeCacheHost.mjs"), "utf8").trim());
   const host = {
     __fexCodeCacheHostCompiledModules: new Map(),
   };
@@ -1306,7 +1306,7 @@ print(json.dumps({"ch1":ch1, "ch2":ch2, "same":p1 == p2, "oldBodyRemoved":"__fex
   assert.equal(upgraded.oldBodyRemoved, true);
   assert.equal(upgraded.usesHost, true);
 
-  const cacheHostSource = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  const cacheHostSource = fs.readFileSync(path.join(REPO_ROOT, "runtime/code-arena/CodeCacheHost.mjs"), "utf8");
   assert.match(cacheHostSource, /rawDirtyThresh\s*:\s*16384/);
   assert.match(cacheHostSource, /Math\.floor\(rawMaxPre\) : 2048/);
   assert.match(cacheHostSource, /Math\.floor\(rawMaxMods\) : 32768/);
@@ -1620,14 +1620,14 @@ test("fex-browser-runner.html cleans up host code cache, presenter, compositor, 
 });
 
 test("CodeCacheHost clears ranked precompile arrays and releases hydrated rows after respond", () => {
-  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/code-arena/CodeCacheHost.mjs"), "utf8");
   assert.equal((source.match(/ranked\.length = 0;/g) || []).length, 2);
   assert.match(source, /baseRows = null;/);
   assert.match(source, /effectiveBase = null;/);
 });
 
 test("CodeCacheHost invalidates compacted hydration on clear", () => {
-  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/code-arena/CodeCacheHost.mjs"), "utf8");
   assert.match(source, /host\.__fexCodeCacheHostHydratePromises\?\.delete\(dbName\)/);
 });
 
@@ -1759,7 +1759,8 @@ print(json.dumps({
 test("build-private-code-arena-runtime.py wires fex_gpu_v1.buffer_readback in source and patch_compiled_worker_js", () => {
   const script = fs.readFileSync(BUILD_SCRIPT, "utf8");
   assert.match(script, /GPU_IMPORTS = \("context_create", "context_destroy", "submit", "buffer_readback"\)/);
-  assert.match(script, /\["\{GPU_NAMESPACE\}", "buffer_readback", \[i, i, w, w, i\], i\]/);
+  assert.match(script, /GPU_NAMESPACES = \(GPU_NAMESPACE, GPU_PUBLIC_NAMESPACE\)/);
+  assert.match(script, /\["\{ns\}", "buffer_readback", \[i, i, w, w, i\], i\]/);
   assert.match(script, /op: "buffer_readback"/);
 
   const res = JSON.parse(
@@ -1820,7 +1821,7 @@ print(json.dumps({
 });
 
 test("CodeCacheHost rebuilds packed SAB from existing packed state and mirror rows", () => {
-  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/code-arena/CodeCacheHost.mjs"), "utf8");
   assert.match(source, /hasRows \|\| packed\?\.sharedBuffer/);
   assert.match(source, /mergedMap\.set\(mh, mr\)/);
 });
@@ -2610,7 +2611,7 @@ const active_generated_code_retires = new Set();
     assert.deepEqual(syncOut.syntaxErrors, []);
 
     const waylandDst = fs.readFileSync(path.join(mirroredRuntime, "private-wayland", "WaylandCompositor.js"));
-    const waylandSrc = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-wayland/WaylandCompositor.js"));
+    const waylandSrc = fs.readFileSync(path.join(REPO_ROOT, "runtime/wayland/WaylandCompositor.js"));
     assert.equal(waylandDst.equals(waylandSrc), true);
     const workerPatchedText = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
     assert.match(workerPatchedText, /maxSlots:\s*32768,/);
@@ -2865,9 +2866,9 @@ test("patch_compiled_index_js cold-start default 512MiB maxByteLength grows in-p
 
 test("zero-readback 2D canvas, steady-state FPS logging, and async FEX_GPU_SUBMIT_NONE backpressure wiring", async () => {
   const runnerHtml = fs.readFileSync(RUNNER_HTML, "utf8");
-  const presenterJs = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-display/GpuDisplayPresenter.js"), "utf8");
+  const presenterJs = fs.readFileSync(path.join(REPO_ROOT, "runtime/display/GpuDisplayPresenter.js"), "utf8");
   const builderPy = fs.readFileSync(BUILD_SCRIPT, "utf8");
-  const gpuWorkerJs = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-gpu/GpuServiceWorker.js"), "utf8");
+  const gpuWorkerJs = fs.readFileSync(path.join(REPO_ROOT, "runtime/gpu/GpuServiceWorker.js"), "utf8");
 
   // 1. Display 2D contexts must not use willReadFrequently: true on primary canvas
   assert.match(presenterJs, /canvas\.getContext\("2d",\s*\{\s*alpha:\s*false\s*\}\)/);

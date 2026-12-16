@@ -193,7 +193,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertEqual(staged_info["codeArenaSource"], "distro-package")
             self.assertEqual(staged_info["codeArenaVersion"], "0.1.0-test")
             self.assertIn("inspectGeneratedCode", staged_info["codeArenaExports"])
-            host_source = (ROOT / "runtime/private-code-arena/CodeCacheHost.mjs").read_text(
+            host_source = (ROOT / "runtime/code-arena/CodeCacheHost.mjs").read_text(
                 encoding="utf-8"
             )
             self.assertEqual(
@@ -233,7 +233,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertTrue((generic_staged / "WorkerImports.js").is_file())
             provider_wrapper = (generic_staged / "WorkerImportProvider.js").read_text(encoding="utf-8")
             expected_wrapper = (
-                (ROOT / "runtime/private-code-arena/WorkerImportProvider.mjs")
+                (ROOT / "runtime/code-arena/WorkerImportProvider.mjs")
                 .read_text(encoding="utf-8")
             )
             self.assertEqual(provider_wrapper, expected_wrapper)

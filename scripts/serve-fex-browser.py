@@ -334,7 +334,7 @@ def main():
         kernel_dist = kernel_dist.resolve(strict=True)
         entry = (kernel_dist / "index.js").resolve(strict=True)
         page = (Path(__file__).resolve().parent.parent / "test/fex-browser-runner.html").resolve(strict=True)
-        env_check = (Path(__file__).resolve().parent.parent / "runtime/private-display/BrowserEnvCheck.js").resolve(strict=True)
+        env_check = (Path(__file__).resolve().parent.parent / "runtime/display/BrowserEnvCheck.js").resolve(strict=True)
         if not entry.is_file() or not entry.is_relative_to(kernel_dist) or entry.suffix != ".js":
             parser.error("--kernel-dist must contain index.js below the canonical directory")
         assets = {

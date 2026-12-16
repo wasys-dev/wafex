@@ -7,7 +7,7 @@ import {
   createVulkanWebGPUExecutor,
   decodeVulkanCommand,
   isVulkanOpcode,
-} from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
+} from "../runtime/gpu/VulkanWebGPUExecutor.js";
 
 function createMockWebGpuDevice() {
   let submitCount = 0;

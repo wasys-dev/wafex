@@ -2805,7 +2805,7 @@ def build_static_assets(
     assets: dict[str, tuple[Path, str]] = {
         "/": (runtime_dir / "fex-browser-runner.html", "text/html; charset=utf-8"),
         "/index.html": (runtime_dir / "fex-browser-runner.html", "text/html; charset=utf-8"),
-        "/env-check.js": (jit_root / "runtime/private-display/BrowserEnvCheck.js", "application/javascript; charset=utf-8"),
+        "/env-check.js": (jit_root / "runtime/display/BrowserEnvCheck.js", "application/javascript; charset=utf-8"),
         "/naga_spv_wgsl.wasm": (swarm_root / "naga_spv_wgsl.wasm", "application/wasm"),
         "/kernel/vmlinux.wasm": (kernel_dir / "vmlinux.wasm", "application/wasm"),
         "/bytes.js": (

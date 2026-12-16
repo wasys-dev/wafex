@@ -12,7 +12,7 @@ import {
   lowerPushConstantsWgsl,
   sanitizeSpirvForWebGpu,
   splitCombinedImageSamplers,
-} from "../runtime/private-gpu/NagaSpirvBridge.js";
+} from "../runtime/gpu/NagaSpirvBridge.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 

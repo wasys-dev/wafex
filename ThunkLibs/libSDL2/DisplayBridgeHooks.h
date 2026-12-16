@@ -47,24 +47,28 @@ typedef struct FexDispEventRing {
 } FexDispEventRing;
 
 #if defined(__wasm__)
-__attribute__((import_module("fex_disp_v1"), import_name("surface_create")))
+#ifndef WAFEX_DISPLAY_IMPORT_MODULE
+#define WAFEX_DISPLAY_IMPORT_MODULE "wasm_display_v1"
+#endif
+
+__attribute__((import_module(WAFEX_DISPLAY_IMPORT_MODULE), import_name("surface_create")))
 int32_t fex_disp_surface_create(uint32_t width, uint32_t height, uint32_t format,
                                 uint64_t shm_guest_ptr, uint32_t stride_bytes);
 
-__attribute__((import_module("fex_disp_v1"), import_name("surface_destroy")))
+__attribute__((import_module(WAFEX_DISPLAY_IMPORT_MODULE), import_name("surface_destroy")))
 int32_t fex_disp_surface_destroy(int32_t handle);
 
-__attribute__((import_module("fex_disp_v1"), import_name("surface_present")))
+__attribute__((import_module(WAFEX_DISPLAY_IMPORT_MODULE), import_name("surface_present")))
 int32_t fex_disp_surface_present(int32_t handle, uint32_t x, uint32_t y,
                                  uint32_t w, uint32_t h, uint32_t flags);
 
-__attribute__((import_module("fex_disp_v1"), import_name("poll_events")))
+__attribute__((import_module(WAFEX_DISPLAY_IMPORT_MODULE), import_name("poll_events")))
 int32_t fex_disp_poll_events(int32_t handle, uint64_t ring_ptr, uint32_t max_events);
 
-__attribute__((import_module("fex_disp_v1"), import_name("clipboard_set")))
+__attribute__((import_module(WAFEX_DISPLAY_IMPORT_MODULE), import_name("clipboard_set")))
 int32_t fex_disp_clipboard_set(uint64_t utf8_ptr, uint32_t utf8_len);
 
-__attribute__((import_module("fex_disp_v1"), import_name("clipboard_get")))
+__attribute__((import_module(WAFEX_DISPLAY_IMPORT_MODULE), import_name("clipboard_get")))
 int32_t fex_disp_clipboard_get(uint64_t out_ptr, uint32_t out_cap);
 #else
 typedef struct FexDispHostDispatch {

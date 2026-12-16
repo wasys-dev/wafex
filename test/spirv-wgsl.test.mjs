@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { parseWgslResourceBindings, translateSpirvToWgsl } from "../runtime/private-gpu/SpirvToWgsl.js";
+import { parseWgslResourceBindings, translateSpirvToWgsl } from "../runtime/gpu/SpirvToWgsl.js";
 
 function compileGlslToSpirv(glsl, stage) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "spirv-test-"));
@@ -129,7 +129,7 @@ void main() { v[gl_GlobalInvocationID.x] = gl_GlobalInvocationID.x + 1u; }`,
 });
 
 test("SpirvToWgsl FNV-1a LRU cache hits on repeated translation and reports getCacheStats()", async () => {
-  const { getCacheStats } = await import("../runtime/private-gpu/SpirvToWgsl.js");
+  const { getCacheStats } = await import("../runtime/gpu/SpirvToWgsl.js");
   const spv = compileGlslToSpirv(
     `#version 450
 layout(location = 0) out vec4 frag_color;
@@ -184,7 +184,7 @@ void main() {
 });
 
 test("SpirvToWgsl rejects invalid header/schema/bound/truncation and enforces 256-entry LRU bound", async () => {
-  const { getCacheStats } = await import("../runtime/private-gpu/SpirvToWgsl.js");
+  const { getCacheStats } = await import("../runtime/gpu/SpirvToWgsl.js");
 
   assert.throws(() => translateSpirvToWgsl("not-uint8"), /expected Uint8Array/);
   assert.throws(() => translateSpirvToWgsl(new Uint8Array(16)), /invalid SPIR-V byte length/);
@@ -231,7 +231,7 @@ void main() { frag_color = vec4(1.0, 0.25, 0.5, 1.0); }`,
 });
 
 test("SpirvToWgsl handles readonly vs read_write storage buffers, PushConstant group remap, and multi-line @binding/@group order", async () => {
-  const { parseWgslResourceBindings } = await import("../runtime/private-gpu/SpirvToWgsl.js");
+  const { parseWgslResourceBindings } = await import("../runtime/gpu/SpirvToWgsl.js");
 
   // 1. readonly buffer -> var<storage, read> even in compute/vertex
   const roSpv = compileGlslToSpirv(
@@ -929,7 +929,7 @@ test("SpirvToWgsl translates ImageQuerySize/SizeLod/Levels (incl. 2D array vec3)
 });
 
 test("SpirvToWgsl reuses cached translations across alternating shaders and caches parseWgslResourceBindings", async () => {
-  const { getCacheStats } = await import("../runtime/private-gpu/SpirvToWgsl.js");
+  const { getCacheStats } = await import("../runtime/gpu/SpirvToWgsl.js");
   const op = (opcode, ...args) => [((args.length + 1) << 16) | opcode, ...args];
   const makeCompute = (val) =>
     new Uint8Array(

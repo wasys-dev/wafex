@@ -5,7 +5,7 @@ import test from "node:test";
 import {
   FexGpuVulkanOpcode,
   createVulkanWebGPUExecutor,
-} from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
+} from "../runtime/gpu/VulkanWebGPUExecutor.js";
 
 function createThrowingDrawExecutor({ throwOnDraw = true, throwOnDrawIndexed = true } = {}) {
   const loggedErrors = [];

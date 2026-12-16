@@ -446,15 +446,19 @@ FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdGenerateMipmap) == 16, "FexGpuCmdGenerateM
 #undef FEX_GPU_STATIC_ASSERT
 
 #if defined(__wasm__)
-__attribute__((import_module("fex_gpu_v1"), import_name("context_create")))
+#ifndef WAFEX_GPU_IMPORT_MODULE
+#define WAFEX_GPU_IMPORT_MODULE "wasm_gpu_v1"
+#endif
+
+__attribute__((import_module(WAFEX_GPU_IMPORT_MODULE), import_name("context_create")))
 int32_t fex_gpu_context_create(int32_t disp_handle, uint64_t cmd_ring_ptr,
                                uint32_t cmd_ring_bytes, uint64_t staging_ptr,
                                uint32_t staging_bytes);
 
-__attribute__((import_module("fex_gpu_v1"), import_name("context_destroy")))
+__attribute__((import_module(WAFEX_GPU_IMPORT_MODULE), import_name("context_destroy")))
 int32_t fex_gpu_context_destroy(int32_t ctx_handle);
 
-__attribute__((import_module("fex_gpu_v1"), import_name("submit")))
+__attribute__((import_module(WAFEX_GPU_IMPORT_MODULE), import_name("submit")))
 int32_t fex_gpu_submit(int32_t ctx_handle, uint32_t write_offset, uint32_t flags);
 #else
 typedef struct FexGpuHostDispatch {

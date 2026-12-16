@@ -5,14 +5,14 @@ import test from "node:test";
 import {
   FexDispPixelFormat,
   createDisplayImports,
-} from "../runtime/private-display/DisplayImports.js";
+} from "../runtime/display/DisplayImports.js";
 import {
   FEX_GPU_ABI_VERSION,
   FEX_GPU_RING_HEADER_BYTES,
   FEX_GPU_RING_MAGIC,
   FexGpuSubmitFlags,
   createGpuImports,
-} from "../runtime/private-gpu/GpuImports.js";
+} from "../runtime/gpu/GpuImports.js";
 import {
   FexGpuVulkanOpcode,
   SPIRV_MAGIC,
@@ -21,7 +21,7 @@ import {
   decodeVulkanCommand,
   inspectSpirvHeader,
   vkFormatToWebGpu,
-} from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
+} from "../runtime/gpu/VulkanWebGPUExecutor.js";
 
 function makeDummySpirv(executionModel) {
   // 5-word header + OpCapability(2 words) + OpEntryPoint(3 words) = 10 words = 40 bytes
@@ -1873,7 +1873,7 @@ test("Vulkan 0x126..0x12A indirect/blend/stencil, compute push constants, and se
 });
 
 test("vkFormatToWebGpu, 0x12B/0x12C ext image/view, and 0x12D extended dynamic state variants", async () => {
-  const { vkFormatToWebGpu } = await import("../runtime/private-gpu/VulkanWebGPUExecutor.js");
+  const { vkFormatToWebGpu } = await import("../runtime/gpu/VulkanWebGPUExecutor.js");
 
   assert.equal(vkFormatToWebGpu(9), "r8unorm");
   assert.equal(vkFormatToWebGpu(97), "rgba16float");

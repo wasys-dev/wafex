@@ -8,7 +8,7 @@ import {
   copyStagingRange,
   createGpuImports,
   createStagingSlab,
-} from "../runtime/private-gpu/GpuImports.js";
+} from "../runtime/gpu/GpuImports.js";
 
 function initRing(memory, ringAddr, ringBytes) {
   const dv = new DataView(memory.buffer, ringAddr, ringBytes);

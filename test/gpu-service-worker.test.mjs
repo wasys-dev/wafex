@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { FEX_GPU_ABI_VERSION, FEX_GPU_RING_MAGIC } from "../runtime/private-gpu/GpuImports.js";
-import { FexGpuVulkanOpcode } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
+import { FEX_GPU_ABI_VERSION, FEX_GPU_RING_MAGIC } from "../runtime/gpu/GpuImports.js";
+import { FexGpuVulkanOpcode } from "../runtime/gpu/VulkanWebGPUExecutor.js";
 
 test("GpuServiceWorker requests BCn/timestamp features, sRGB viewFormats, tracks uncapturederror & device.lost, and cleans up on shutdown", async () => {
   const origSelf = globalThis.self;
@@ -80,7 +80,7 @@ test("GpuServiceWorker requests BCn/timestamp features, sRGB viewFormats, tracks
   };
 
   try {
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?w142b=${Date.now()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?w142b=${Date.now()}`);
     await new Promise((r) => setTimeout(r, 30));
 
     assert.equal(requestDeviceArgs.length, 1);
@@ -211,7 +211,7 @@ test("GpuServiceWorker reset and shutdown retire gpuBridge, release ring ctrl SA
   };
 
   try {
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?w144b-reset=${Date.now()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?w144b-reset=${Date.now()}`);
     await new Promise((r) => setTimeout(r, 30));
 
     let portClosed = false;
@@ -278,7 +278,7 @@ test("GpuServiceWorker caches Int32Array ctrl views per SharedArrayBuffer across
 
   let attachedPort = null;
   globalThis.self = {
-    location: { href: "http://127.0.0.1/runtime/private-gpu/GpuServiceWorker.js" },
+    location: { href: "http://127.0.0.1/runtime/gpu/GpuServiceWorker.js" },
     postMessage: () => {},
     close: () => {},
   };
@@ -290,7 +290,7 @@ test("GpuServiceWorker caches Int32Array ctrl views per SharedArrayBuffer across
   globalThis.fetch = async () => { throw new Error("no wasm"); };
 
   try {
-    const modUrl = new URL(`../runtime/private-gpu/GpuServiceWorker.js?t=${Date.now()}_cache`, import.meta.url);
+    const modUrl = new URL(`../runtime/gpu/GpuServiceWorker.js?t=${Date.now()}_cache`, import.meta.url);
     await import(modUrl.href);
 
     const port = {
@@ -389,7 +389,7 @@ test("GpuServiceWorker reuses frameBitmapMsg/transferList on PRESENT and closes 
   };
 
   try {
-    const modUrl = new URL(`../runtime/private-gpu/GpuServiceWorker.js?t=${Date.now()}_swap`, import.meta.url);
+    const modUrl = new URL(`../runtime/gpu/GpuServiceWorker.js?t=${Date.now()}_swap`, import.meta.url);
     await import(modUrl.href);
 
     const port = { onmessage: null, start: () => {}, close: () => {} };
@@ -466,7 +466,7 @@ test("GpuServiceWorker MRU-caches lastCtrlView on consecutive submits", async ()
     globalThis.OffscreenCanvas = undefined;
     globalThis.fetch = undefined;
 
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?mru=${Date.now()}_${Math.random()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?mru=${Date.now()}_${Math.random()}`);
     const port = { onmessage: null, start() {}, close() {} };
     attachedPort = port;
     await globalThis.self.onmessage({ data: { type: "attach_client", port } });
@@ -542,7 +542,7 @@ test("GpuServiceWorker detach_client destroys leaked GPU contexts and clears ctr
     globalThis.OffscreenCanvas = undefined;
     globalThis.fetch = undefined;
 
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?detach=${Date.now()}_${Math.random()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?detach=${Date.now()}_${Math.random()}`);
     port1 = { onmessage: null, start() {}, close() { port1Closed = true; } };
     port2 = { onmessage: null, start() {}, close() {} };
     await globalThis.self.onmessage({ data: { type: "attach_client", port: port1 } });
@@ -619,7 +619,7 @@ test("GpuServiceWorker guards detach_client racing with attach_client init and r
     globalThis.OffscreenCanvas = undefined;
     globalThis.fetch = undefined;
 
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?race=${Date.now()}_${Math.random()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?race=${Date.now()}_${Math.random()}`);
 
     let racingStarted = false;
     let racingClosed = false;
@@ -729,7 +729,7 @@ test("GpuServiceWorker reuses prewarmedGpuDevice across reset/re-attach without 
       onmessage: null,
     };
 
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?multiround=${Date.now()}_${Math.random()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?multiround=${Date.now()}_${Math.random()}`);
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(requestAdapterCalls, 1);
     assert.equal(requestDeviceCalls, 1);
@@ -854,7 +854,7 @@ test("GpuServiceWorker detaches listener on device.lost and re-acquires fresh GP
       onmessage: null,
     };
 
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?devlost=${Date.now()}_${Math.random()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?devlost=${Date.now()}_${Math.random()}`);
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(requestDeviceCalls, 1);
 
@@ -951,7 +951,7 @@ test("GpuServiceWorker does not leak OffscreenCanvases or bridge when reset race
       onmessage: null,
     };
 
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?resetrace=${Date.now()}_${Math.random()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?resetrace=${Date.now()}_${Math.random()}`);
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(canvases.length, 0);
 
@@ -1054,7 +1054,7 @@ test("GpuServiceWorker posts rate-limited gpu_error messages on uncapturederror 
   };
 
   try {
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?w252err=${Date.now()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?w252err=${Date.now()}`);
     await new Promise((r) => setTimeout(r, 30));
 
     assert.ok(configureCalls.length >= 1);
@@ -1102,7 +1102,7 @@ test("GpuServiceWorker init gpuTrace=true sets __fexGpuTrace and rate-limits gpu
   };
 
   try {
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?w255trace=${Date.now()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?w255trace=${Date.now()}`);
     await globalThis.self.onmessage({ data: { type: "init", gpuTrace: true } });
     assert.equal(globalThis.__fexGpuTrace, true);
     assert.equal(typeof globalThis.__fexGpuTraceCallback, "function");
@@ -1143,7 +1143,7 @@ test("GpuServiceWorker handles buffer_readback RPC and notifies ctrl with -38 wh
   };
 
   try {
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?w256readback=${Date.now()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?w256readback=${Date.now()}`);
     const port = { onmessage: null, start() {}, close() {} };
     await globalThis.self.onmessage({ data: { type: "attach_client", port } });
     assert.equal(typeof port.onmessage, "function");
@@ -1167,7 +1167,7 @@ test("GpuServiceWorker handles buffer_readback RPC and notifies ctrl with -38 wh
 });
 
 test("GpuServiceWorker onSwapBuffers emits [fex-gpu-trace] for first 5 presents with canvas/bitmap/error info", async () => {
-  const src = fs.readFileSync(new URL("../runtime/private-gpu/GpuServiceWorker.js", import.meta.url), "utf8");
+  const src = fs.readFileSync(new URL("../runtime/gpu/GpuServiceWorker.js", import.meta.url), "utf8");
   assert.match(src, /swapPresentTraceCount\s*<\s*5/);
   assert.match(src, /\[fex-gpu-trace\] present#\$\{swapPresentTraceCount\} backend=\$\{backendLabel\} canvasSize=\$\{canvasSize\} bitmapSize=\$\{bitmapSize\} bitmapValid=\$\{bitmapValid\} uncapturedErrorCount=\$\{uncapturedErrorCount\} lastUncapturedError=/);
   assert.match(src, /typeof bridge\?\.backend\?\.readBuffer === "function"/);
@@ -1284,7 +1284,7 @@ test("GpuServiceWorker swiftshader-readback handles non-256-aligned w=300,h=4, r
   };
 
   try {
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?w260ss=${Date.now()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?w260ss=${Date.now()}`);
     const port = { onmessage: null, start() {}, close() {} };
     await globalThis.self.onmessage({ data: { type: "attach_client", port } });
 
@@ -1457,7 +1457,7 @@ test("GpuServiceWorker buffer_readback forwards ctxHandle to bridge.backend.read
   };
 
   try {
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?w262rb=${Date.now()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?w262rb=${Date.now()}`);
     const port = { onmessage: null, start() {}, close() {} };
     await globalThis.self.onmessage({ data: { type: "attach_client", port } });
 
@@ -1610,7 +1610,7 @@ test("GpuServiceWorker swiftshader-readback coalesces overlapping presents while
   };
 
   try {
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?w264coalesce=${Date.now()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?w264coalesce=${Date.now()}`);
     const port = { onmessage: null, start() {}, close() {} };
     await globalThis.self.onmessage({ data: { type: "attach_client", port } });
     const mem = new WebAssembly.Memory({ initial: 2 });
@@ -1745,7 +1745,7 @@ test("GpuServiceWorker reset destroys SwiftShader offscreen texture and staging 
   };
 
   try {
-    await import(`../runtime/private-gpu/GpuServiceWorker.js?w354reset=${Date.now()}`);
+    await import(`../runtime/gpu/GpuServiceWorker.js?w354reset=${Date.now()}`);
     const port = { onmessage: null, start() {}, close() {} };
     await globalThis.self.onmessage({ data: { type: "attach_client", port } });
     const mem = new WebAssembly.Memory({ initial: 2 });

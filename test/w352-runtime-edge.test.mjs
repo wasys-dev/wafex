@@ -6,8 +6,8 @@ import {
   createAudioImports,
   FEX_AUDIO_RING_HEADER_BYTES,
   FexAudioFormat,
-} from "../runtime/private-audio/AudioImports.js";
-import { createWebAudioPlayer } from "../runtime/private-audio/WebAudioPlayer.js";
+} from "../runtime/audio/AudioImports.js";
+import { createWebAudioPlayer } from "../runtime/audio/WebAudioPlayer.js";
 
 function writeS16MonoRing(memory, ringOffset, capacityBytes, writePos, readPos, samplesI16) {
   const view = new DataView(memory.buffer);

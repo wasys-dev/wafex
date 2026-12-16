@@ -48,9 +48,13 @@ void WriteHostVkDebug(const char* buf, int n, size_t cap) {
 } // namespace
 
 #if defined(__wasm__)
+#ifndef WAFEX_GPU_IMPORT_MODULE
+#define WAFEX_GPU_IMPORT_MODULE "wasm_gpu_v1"
+#endif
+
 extern "C" {
 
-__attribute__((import_module("fex_gpu_v1"), import_name("buffer_readback")))
+__attribute__((import_module(WAFEX_GPU_IMPORT_MODULE), import_name("buffer_readback")))
 int32_t fex_gpu_buffer_readback(int32_t ctx_handle, uint32_t buffer_id, uint64_t offset,
                                 uint64_t dst_ptr, uint32_t size_bytes);
 

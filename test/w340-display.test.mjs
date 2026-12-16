@@ -6,8 +6,8 @@ import {
   createDisplayImports,
   FexDispPixelFormat,
   FexDispPresentFlags,
-} from "../runtime/private-display/DisplayImports.js";
-import { createMultiWindowCompositor } from "../runtime/private-display/MultiWindowCompositor.js";
+} from "../runtime/display/DisplayImports.js";
+import { createMultiWindowCompositor } from "../runtime/display/MultiWindowCompositor.js";
 
 test("DisplayImports validates surface_create bounds, clips surface_present, and cleans up on retire", () => {
   const memory = new WebAssembly.Memory({ initial: 2 });

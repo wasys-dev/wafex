@@ -42,12 +42,18 @@ def active_arena_sources(assets=None):
         name for name in OPTIONAL_ARENA_SOURCES if os.path.exists(assets / f"{name}.mjs")
     ]
 DISP_NAMESPACE = "fex_disp_v1"
+DISP_PUBLIC_NAMESPACE = "wasm_display_v1"
+DISP_NAMESPACES = (DISP_NAMESPACE, DISP_PUBLIC_NAMESPACE)
 DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events", "clipboard_set", "clipboard_get")
 DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter", "MultiWindowCompositor", "BrowserEnvCheck", "OpfsBlockDevice", "OpfsBlockWorker", "HttpCowBlockDevice")
 AUDIO_NAMESPACE = "fex_audio_v1"
+AUDIO_PUBLIC_NAMESPACE = "wasm_audio_v1"
+AUDIO_NAMESPACES = (AUDIO_NAMESPACE, AUDIO_PUBLIC_NAMESPACE)
 AUDIO_IMPORTS = ("stream_open", "stream_write_notify", "stream_pause", "stream_close")
 AUDIO_SOURCES = ("AudioImports", "WebAudioPlayer")
 GPU_NAMESPACE = "fex_gpu_v1"
+GPU_PUBLIC_NAMESPACE = "wasm_gpu_v1"
+GPU_NAMESPACES = (GPU_NAMESPACE, GPU_PUBLIC_NAMESPACE)
 GPU_IMPORTS = ("context_create", "context_destroy", "submit", "buffer_readback")
 GPU_SOURCES = ("GpuImports", "GpuServiceWorker", "NagaSpirvBridge", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
 
@@ -505,12 +511,12 @@ def worker_import_provider_options_module_source(helper_names):
 
 
 def worker_import_provider_module_source():
-    source = PROJECT / "runtime" / "private-code-arena" / "WorkerImportProvider.mjs"
+    source = PROJECT / "runtime" / "code-arena" / "WorkerImportProvider.mjs"
     return source.read_text(encoding="utf-8")
 
 
 def node_kernel_source():
-    return (PROJECT / "runtime/private-code-arena/NodeKernel.mjs").read_text(encoding="utf-8")
+    return (PROJECT / "runtime/code-arena/NodeKernel.mjs").read_text(encoding="utf-8")
 
 
 def stage_arena(
@@ -621,7 +627,7 @@ def stage_arena(
             encoding="utf-8",
         )
     shutil.copyfile(
-        PROJECT / "runtime" / "private-code-arena" / "CodeCacheHost.mjs",
+        PROJECT / "runtime" / "code-arena" / "CodeCacheHost.mjs",
         output / "CodeCacheHost.js",
     )
     notice_source = public_package / "THIRD_PARTY_NOTICES.md" if public_info else None
@@ -734,22 +740,30 @@ def patch_display_kernel(source):
     ensure_dylink_extra_host_functions(source)
     wasm = source / "wasm.ts"
     anchor = '  "env\\0memory\\0memory",'
-    allowed = "\n".join(rf'  "{DISP_NAMESPACE}\0{name}\0function",' for name in DISP_IMPORTS)
+    allowed = "\n".join(
+        rf'  "{ns}\0{name}\0function",'
+        for ns in DISP_NAMESPACES
+        for name in DISP_IMPORTS
+    )
     replace_once(wasm, anchor, f"{anchor}\n{allowed}")
 
     typed = source / "user-functions.ts"
     anchor = "  const code = signatures.flatMap"
+    disp_sigs = "\n".join(
+        f'''      ["{ns}", "surface_create", [i, i, i, w, i], i],
+      ["{ns}", "surface_destroy", [i], i],
+      ["{ns}", "surface_present", [i, i, i, i, i, i], i],
+      ["{ns}", "poll_events", [i, w, i], i],
+      ["{ns}", "clipboard_set", [w, i], i],
+      ["{ns}", "clipboard_get", [w, i], i],'''
+        for ns in DISP_NAMESPACES
+    )
     replace_once(
         typed,
         anchor,
         f'''  if (address === "i64") {{
     signatures.push(
-      ["{DISP_NAMESPACE}", "surface_create", [i, i, i, w, i], i],
-      ["{DISP_NAMESPACE}", "surface_destroy", [i], i],
-      ["{DISP_NAMESPACE}", "surface_present", [i, i, i, i, i, i], i],
-      ["{DISP_NAMESPACE}", "poll_events", [i, w, i], i],
-      ["{DISP_NAMESPACE}", "clipboard_set", [w, i], i],
-      ["{DISP_NAMESPACE}", "clipboard_get", [w, i], i],
+{disp_sigs}
     );
   }}
 {anchor}''',
@@ -759,7 +773,7 @@ def patch_display_kernel(source):
         typed,
         anchor,
         f'''{anchor}
-  if (address !== "i64" && functions.some((entry) => entry.module === "{DISP_NAMESPACE}"))
+  if (address !== "i64" && functions.some((entry) => entry.module === "{DISP_NAMESPACE}" || entry.module === "{DISP_PUBLIC_NAMESPACE}"))
     return false;''',
     )
 
@@ -903,38 +917,37 @@ const retire_active_displays = () => {
       return displayBridge;
     }};
     getDisplayForGpu = () => ensureDisplayBridge();
-    const displayImports = () => ensureDisplayBridge().imports.{DISP_NAMESPACE};
-    extraHostFunctions.set(
-      "{DISP_NAMESPACE}",
-      new Map<string, CallableFunction>([
-        [
-          "surface_create",
-          (w: number, h: number, fmt: number, ptr: bigint, stride: number) =>
-            displayImports().surface_create(w, h, fmt, ptr, stride),
-        ],
-        ["surface_destroy", (handle: number) => displayImports().surface_destroy(handle)],
-        [
-          "surface_present",
-          (handle: number, x: number, y: number, w: number, h: number, flags: number) =>
-            displayImports().surface_present(handle, x, y, w, h, flags),
-        ],
-        [
-          "poll_events",
-          (handle: number, ringPtr: bigint, maxEvents: number) =>
-            displayImports().poll_events(handle, ringPtr, maxEvents),
-        ],
-        [
-          "clipboard_set",
-          (utf8Ptr: bigint, utf8Len: number) =>
-            displayImports().clipboard_set(utf8Ptr, utf8Len),
-        ],
-        [
-          "clipboard_get",
-          (outPtr: bigint, outCap: number) =>
-            displayImports().clipboard_get(outPtr, outCap),
-        ],
-      ]),
-    );
+    const displayImports = () => ensureDisplayBridge().imports.{DISP_PUBLIC_NAMESPACE} ?? ensureDisplayBridge().imports.{DISP_NAMESPACE};
+    const displayHostFunctionMap = new Map<string, CallableFunction>([
+      [
+        "surface_create",
+        (w: number, h: number, fmt: number, ptr: bigint, stride: number) =>
+          displayImports().surface_create(w, h, fmt, ptr, stride),
+      ],
+      ["surface_destroy", (handle: number) => displayImports().surface_destroy(handle)],
+      [
+        "surface_present",
+        (handle: number, x: number, y: number, w: number, h: number, flags: number) =>
+          displayImports().surface_present(handle, x, y, w, h, flags),
+      ],
+      [
+        "poll_events",
+        (handle: number, ringPtr: bigint, maxEvents: number) =>
+          displayImports().poll_events(handle, ringPtr, maxEvents),
+      ],
+      [
+        "clipboard_set",
+        (utf8Ptr: bigint, utf8Len: number) =>
+          displayImports().clipboard_set(utf8Ptr, utf8Len),
+      ],
+      [
+        "clipboard_get",
+        (outPtr: bigint, outCap: number) =>
+          displayImports().clipboard_get(outPtr, outCap),
+      ],
+    ]);
+    extraHostFunctions.set("{DISP_NAMESPACE}", displayHostFunctionMap);
+    extraHostFunctions.set("{DISP_PUBLIC_NAMESPACE}", displayHostFunctionMap);
     ensureDisplayBridge();
 {anchor}''',
     )
@@ -943,24 +956,26 @@ const retire_active_displays = () => {
         worker,
         anchor,
         f'''    const requestsDisplay = WebAssembly.Module.imports(context.module).some(
-      (entry) => entry.module === "{DISP_NAMESPACE}",
+      (entry) => entry.module === "{DISP_NAMESPACE}" || entry.module === "{DISP_PUBLIC_NAMESPACE}",
     );
     if (requestsDisplay && context.address !== "i64")
       throw new Error("display bridge requires a wasm64 process");
-{anchor}      ...(requestsDisplay ? {{
-        {DISP_NAMESPACE}: {{
-          surface_create: (w: number, h: number, fmt: number, ptr: bigint, stride: number) =>
-            displayImports().surface_create(w, h, fmt, ptr, stride),
-          surface_destroy: (handle: number) => displayImports().surface_destroy(handle),
-          surface_present: (handle: number, x: number, y: number, w: number, h: number, flags: number) =>
-            displayImports().surface_present(handle, x, y, w, h, flags),
-          poll_events: (handle: number, ringPtr: bigint, maxEvents: number) =>
-            displayImports().poll_events(handle, ringPtr, maxEvents),
-          clipboard_set: (utf8Ptr: bigint, utf8Len: number) =>
-            displayImports().clipboard_set(utf8Ptr, utf8Len),
-          clipboard_get: (outPtr: bigint, outCap: number) =>
-            displayImports().clipboard_get(outPtr, outCap),
-        }},
+    const displayHostImports = requestsDisplay ? {{
+      surface_create: (w: number, h: number, fmt: number, ptr: bigint, stride: number) =>
+        displayImports().surface_create(w, h, fmt, ptr, stride),
+      surface_destroy: (handle: number) => displayImports().surface_destroy(handle),
+      surface_present: (handle: number, x: number, y: number, w: number, h: number, flags: number) =>
+        displayImports().surface_present(handle, x, y, w, h, flags),
+      poll_events: (handle: number, ringPtr: bigint, maxEvents: number) =>
+        displayImports().poll_events(handle, ringPtr, maxEvents),
+      clipboard_set: (utf8Ptr: bigint, utf8Len: number) =>
+        displayImports().clipboard_set(utf8Ptr, utf8Len),
+      clipboard_get: (outPtr: bigint, outCap: number) =>
+        displayImports().clipboard_get(outPtr, outCap),
+    }} : undefined;
+{anchor}      ...(displayHostImports ? {{
+        {DISP_NAMESPACE}: displayHostImports,
+        {DISP_PUBLIC_NAMESPACE}: displayHostImports,
       }} : {{}}),
 ''',
     )
@@ -987,7 +1002,7 @@ const retire_active_displays = () => {
 def stage_display(source, output):
     declarations = source / "private-display"
     declarations.mkdir()
-    assets = PROJECT / "runtime" / "private-display"
+    assets = PROJECT / "runtime" / "display"
     for name in DISP_SOURCES:
         decl = assets / f"{name}.d.ts"
         if decl.is_file():
@@ -1007,20 +1022,28 @@ def patch_audio_kernel(source):
     ensure_dylink_extra_host_functions(source)
     wasm = source / "wasm.ts"
     anchor = '  "env\\0memory\\0memory",'
-    allowed = "\n".join(rf'  "{AUDIO_NAMESPACE}\0{name}\0function",' for name in AUDIO_IMPORTS)
+    allowed = "\n".join(
+        rf'  "{ns}\0{name}\0function",'
+        for ns in AUDIO_NAMESPACES
+        for name in AUDIO_IMPORTS
+    )
     replace_once(wasm, anchor, f"{anchor}\n{allowed}")
 
     typed = source / "user-functions.ts"
     anchor = "  const code = signatures.flatMap"
+    audio_sigs = "\n".join(
+        f'''      ["{ns}", "stream_open", [i, i, i, w, i], i],
+      ["{ns}", "stream_write_notify", [i, i], i],
+      ["{ns}", "stream_pause", [i, i], i],
+      ["{ns}", "stream_close", [i], i],'''
+        for ns in AUDIO_NAMESPACES
+    )
     replace_once(
         typed,
         anchor,
         f'''  if (address === "i64") {{
     signatures.push(
-      ["{AUDIO_NAMESPACE}", "stream_open", [i, i, i, w, i], i],
-      ["{AUDIO_NAMESPACE}", "stream_write_notify", [i, i], i],
-      ["{AUDIO_NAMESPACE}", "stream_pause", [i, i], i],
-      ["{AUDIO_NAMESPACE}", "stream_close", [i], i],
+{audio_sigs}
     );
   }}
 {anchor}''',
@@ -1030,7 +1053,7 @@ def patch_audio_kernel(source):
         typed,
         anchor,
         f'''{anchor}
-  if (address !== "i64" && functions.some((entry) => entry.module === "{AUDIO_NAMESPACE}"))
+  if (address !== "i64" && functions.some((entry) => entry.module === "{AUDIO_NAMESPACE}" || entry.module === "{AUDIO_PUBLIC_NAMESPACE}"))
     return false;''',
     )
 
@@ -1155,27 +1178,26 @@ const retire_active_audios = () => {
       }}
       return audioBridge;
     }};
-    const audioImports = () => ensureAudioBridge().imports.{AUDIO_NAMESPACE};
-    extraHostFunctions.set(
-      "{AUDIO_NAMESPACE}",
-      new Map<string, CallableFunction>([
-        [
-          "stream_open",
-          (rate: number, ch: number, fmt: number, ringPtr: bigint, capBytes: number) =>
-            audioImports().stream_open(rate, ch, fmt, ringPtr, capBytes),
-        ],
-        [
-          "stream_write_notify",
-          (handle: number, bytesWritten: number) =>
-            audioImports().stream_write_notify(handle, bytesWritten),
-        ],
-        [
-          "stream_pause",
-          (handle: number, paused: number) => audioImports().stream_pause(handle, paused),
-        ],
-        ["stream_close", (handle: number) => audioImports().stream_close(handle)],
-      ]),
-    );
+    const audioImports = () => ensureAudioBridge().imports.{AUDIO_PUBLIC_NAMESPACE} ?? ensureAudioBridge().imports.{AUDIO_NAMESPACE};
+    const audioHostFunctionMap = new Map<string, CallableFunction>([
+      [
+        "stream_open",
+        (rate: number, ch: number, fmt: number, ringPtr: bigint, capBytes: number) =>
+          audioImports().stream_open(rate, ch, fmt, ringPtr, capBytes),
+      ],
+      [
+        "stream_write_notify",
+        (handle: number, bytesWritten: number) =>
+          audioImports().stream_write_notify(handle, bytesWritten),
+      ],
+      [
+        "stream_pause",
+        (handle: number, paused: number) => audioImports().stream_pause(handle, paused),
+      ],
+      ["stream_close", (handle: number) => audioImports().stream_close(handle)],
+    ]);
+    extraHostFunctions.set("{AUDIO_NAMESPACE}", audioHostFunctionMap);
+    extraHostFunctions.set("{AUDIO_PUBLIC_NAMESPACE}", audioHostFunctionMap);
 {anchor}''',
     )
     anchor = "    created = new WebAssembly.Instance(context.module, {\n"
@@ -1183,20 +1205,22 @@ const retire_active_audios = () => {
         worker,
         anchor,
         f'''    const requestsAudio = WebAssembly.Module.imports(context.module).some(
-      (entry) => entry.module === "{AUDIO_NAMESPACE}",
+      (entry) => entry.module === "{AUDIO_NAMESPACE}" || entry.module === "{AUDIO_PUBLIC_NAMESPACE}",
     );
     if (requestsAudio && context.address !== "i64")
       throw new Error("audio bridge requires a wasm64 process");
-{anchor}      ...(requestsAudio ? {{
-        {AUDIO_NAMESPACE}: {{
-          stream_open: (rate: number, ch: number, fmt: number, ringPtr: bigint, capBytes: number) =>
-            audioImports().stream_open(rate, ch, fmt, ringPtr, capBytes),
-          stream_write_notify: (handle: number, bytesWritten: number) =>
-            audioImports().stream_write_notify(handle, bytesWritten),
-          stream_pause: (handle: number, paused: number) =>
-            audioImports().stream_pause(handle, paused),
-          stream_close: (handle: number) => audioImports().stream_close(handle),
-        }},
+    const audioHostImports = requestsAudio ? {{
+      stream_open: (rate: number, ch: number, fmt: number, ringPtr: bigint, capBytes: number) =>
+        audioImports().stream_open(rate, ch, fmt, ringPtr, capBytes),
+      stream_write_notify: (handle: number, bytesWritten: number) =>
+        audioImports().stream_write_notify(handle, bytesWritten),
+      stream_pause: (handle: number, paused: number) =>
+        audioImports().stream_pause(handle, paused),
+      stream_close: (handle: number) => audioImports().stream_close(handle),
+    }} : undefined;
+{anchor}      ...(audioHostImports ? {{
+        {AUDIO_NAMESPACE}: audioHostImports,
+        {AUDIO_PUBLIC_NAMESPACE}: audioHostImports,
       }} : {{}}),
 ''',
     )
@@ -1224,7 +1248,7 @@ const retire_active_audios = () => {
 def stage_audio(source, output):
     declarations = source / "private-audio"
     declarations.mkdir()
-    assets = PROJECT / "runtime" / "private-audio"
+    assets = PROJECT / "runtime" / "audio"
     for name in AUDIO_SOURCES:
         decl = assets / f"{name}.d.ts"
         if decl.is_file():
@@ -1244,20 +1268,28 @@ def patch_gpu_kernel(source):
     ensure_dylink_extra_host_functions(source)
     wasm = source / "wasm.ts"
     anchor = '  "env\\0memory\\0memory",'
-    allowed = "\n".join(rf'  "{GPU_NAMESPACE}\0{name}\0function",' for name in GPU_IMPORTS)
+    allowed = "\n".join(
+        rf'  "{ns}\0{name}\0function",'
+        for ns in GPU_NAMESPACES
+        for name in GPU_IMPORTS
+    )
     replace_once(wasm, anchor, f"{anchor}\n{allowed}")
 
     typed = source / "user-functions.ts"
     anchor = "  const code = signatures.flatMap"
+    gpu_sigs = "\n".join(
+        f'''      ["{ns}", "context_create", [i, w, i, w, i], i],
+      ["{ns}", "context_destroy", [i], i],
+      ["{ns}", "submit", [i, i, i], i],
+      ["{ns}", "buffer_readback", [i, i, w, w, i], i],'''
+        for ns in GPU_NAMESPACES
+    )
     replace_once(
         typed,
         anchor,
         f'''  if (address === "i64") {{
     signatures.push(
-      ["{GPU_NAMESPACE}", "context_create", [i, w, i, w, i], i],
-      ["{GPU_NAMESPACE}", "context_destroy", [i], i],
-      ["{GPU_NAMESPACE}", "submit", [i, i, i], i],
-      ["{GPU_NAMESPACE}", "buffer_readback", [i, i, w, w, i], i],
+{gpu_sigs}
     );
   }}
 {anchor}''',
@@ -1267,7 +1299,7 @@ def patch_gpu_kernel(source):
         typed,
         anchor,
         f'''{anchor}
-  if (address !== "i64" && functions.some((entry) => entry.module === "{GPU_NAMESPACE}"))
+  if (address !== "i64" && functions.some((entry) => entry.module === "{GPU_NAMESPACE}" || entry.module === "{GPU_PUBLIC_NAMESPACE}"))
     return false;''',
     )
 
@@ -1492,42 +1524,41 @@ const retire_active_gpus = () => {
             sharedInputRing: dispForInput?.sharedInputRing,
           }});
           active_gpu_retires.add(() => gpuBridge?.retire());
-          gpuRpcImports = gpuBridge.imports.{GPU_NAMESPACE};
+          gpuRpcImports = gpuBridge.imports.{GPU_PUBLIC_NAMESPACE} ?? gpuBridge.imports.{GPU_NAMESPACE};
         }}
       }}
       return gpuRpcImports;
     }};
-    extraHostFunctions.set(
-      "{GPU_NAMESPACE}",
-      new Map<string, CallableFunction>([
-        [
-          "context_create",
-          (
-            dispHandle: number,
-            cmdRingPtr: bigint,
-            cmdRingBytes: number,
-            stagingPtr: bigint,
-            stagingBytes: number,
-          ) => gpuImports().context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes),
-        ],
-        ["context_destroy", (ctxHandle: number) => gpuImports().context_destroy(ctxHandle)],
-        [
-          "submit",
-          (ctxHandle: number, writeOffset: number, flags: number) =>
-            gpuImports().submit(ctxHandle, writeOffset, flags),
-        ],
-        [
-          "buffer_readback",
-          (
-            ctxHandle: number,
-            bufferId: number,
-            offset: bigint,
-            dstPtr: bigint,
-            sizeBytes: number,
-          ) => gpuImports().buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes),
-        ],
-      ]),
-    );
+    const gpuHostFunctionMap = new Map<string, CallableFunction>([
+      [
+        "context_create",
+        (
+          dispHandle: number,
+          cmdRingPtr: bigint,
+          cmdRingBytes: number,
+          stagingPtr: bigint,
+          stagingBytes: number,
+        ) => gpuImports().context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes),
+      ],
+      ["context_destroy", (ctxHandle: number) => gpuImports().context_destroy(ctxHandle)],
+      [
+        "submit",
+        (ctxHandle: number, writeOffset: number, flags: number) =>
+          gpuImports().submit(ctxHandle, writeOffset, flags),
+      ],
+      [
+        "buffer_readback",
+        (
+          ctxHandle: number,
+          bufferId: number,
+          offset: bigint,
+          dstPtr: bigint,
+          sizeBytes: number,
+        ) => gpuImports().buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes),
+      ],
+    ]);
+    extraHostFunctions.set("{GPU_NAMESPACE}", gpuHostFunctionMap);
+    extraHostFunctions.set("{GPU_PUBLIC_NAMESPACE}", gpuHostFunctionMap);
 {anchor}''',
     )
     anchor = "    created = new WebAssembly.Instance(context.module, {\n"
@@ -1535,30 +1566,32 @@ const retire_active_gpus = () => {
         worker,
         anchor,
         f'''    const requestsGpu = WebAssembly.Module.imports(context.module).some(
-      (entry) => entry.module === "{GPU_NAMESPACE}",
+      (entry) => entry.module === "{GPU_NAMESPACE}" || entry.module === "{GPU_PUBLIC_NAMESPACE}",
     );
     if (requestsGpu && context.address !== "i64")
       throw new Error("gpu bridge requires a wasm64 process");
-{anchor}      ...(requestsGpu ? {{
-        {GPU_NAMESPACE}: {{
-          context_create: (
-            dispHandle: number,
-            cmdRingPtr: bigint,
-            cmdRingBytes: number,
-            stagingPtr: bigint,
-            stagingBytes: number,
-          ) => gpuImports().context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes),
-          context_destroy: (ctxHandle: number) => gpuImports().context_destroy(ctxHandle),
-          submit: (ctxHandle: number, writeOffset: number, flags: number) =>
-            gpuImports().submit(ctxHandle, writeOffset, flags),
-          buffer_readback: (
-            ctxHandle: number,
-            bufferId: number,
-            offset: bigint,
-            dstPtr: bigint,
-            sizeBytes: number,
-          ) => gpuImports().buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes),
-        }},
+    const gpuHostImports = requestsGpu ? {{
+      context_create: (
+        dispHandle: number,
+        cmdRingPtr: bigint,
+        cmdRingBytes: number,
+        stagingPtr: bigint,
+        stagingBytes: number,
+      ) => gpuImports().context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes),
+      context_destroy: (ctxHandle: number) => gpuImports().context_destroy(ctxHandle),
+      submit: (ctxHandle: number, writeOffset: number, flags: number) =>
+        gpuImports().submit(ctxHandle, writeOffset, flags),
+      buffer_readback: (
+        ctxHandle: number,
+        bufferId: number,
+        offset: bigint,
+        dstPtr: bigint,
+        sizeBytes: number,
+      ) => gpuImports().buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes),
+    }} : undefined;
+{anchor}      ...(gpuHostImports ? {{
+        {GPU_NAMESPACE}: gpuHostImports,
+        {GPU_PUBLIC_NAMESPACE}: gpuHostImports,
       }} : {{}}),
 ''',
     )
@@ -1664,7 +1697,7 @@ const mainWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");''',
 def stage_gpu(source, output):
     declarations = source / "private-gpu"
     declarations.mkdir()
-    assets = PROJECT / "runtime" / "private-gpu"
+    assets = PROJECT / "runtime" / "gpu"
     for name in GPU_SOURCES:
         decl = assets / f"{name}.d.ts"
         if decl.is_file():
@@ -2961,7 +2994,7 @@ def _upgrade_index_gpu_routing(index_text):
 
 def code_cache_host_module_source():
     """Read the importable cache host module staged for provider and legacy paths."""
-    source = PROJECT / "runtime" / "private-code-arena" / "CodeCacheHost.mjs"
+    source = PROJECT / "runtime" / "code-arena" / "CodeCacheHost.mjs"
     return source.read_text(encoding="utf-8")
 
 
@@ -3119,13 +3152,13 @@ def sync_runtime_dir(args):
     runtime_check_targets = []
     if not args.update_code_arena_only:
         runtime_groups = (
-            ("private-display", DISP_SOURCES),
-            ("private-audio", AUDIO_SOURCES),
-            ("private-gpu", GPU_SOURCES),
+            ("display", "private-display", DISP_SOURCES),
+            ("audio", "private-audio", AUDIO_SOURCES),
+            ("gpu", "private-gpu", GPU_SOURCES),
         )
-        for subdir, names in runtime_groups:
-            src_dir = PROJECT / "runtime" / subdir
-            for base_dir in (kernel_dist / subdir, resolved / "runtime" / subdir):
+        for src_subdir, dst_subdir, names in runtime_groups:
+            src_dir = PROJECT / "runtime" / src_subdir
+            for base_dir in (kernel_dist / dst_subdir, resolved / "runtime" / dst_subdir):
                 if not base_dir.is_dir():
                     continue
                 for name in names:
@@ -3188,9 +3221,9 @@ def check_sync_runtime_dir(args):
             raise ValueError(f"runtime directory missing required folder: {required}")
 
     runtime_groups = (
-        ("private-display", DISP_SOURCES),
-        ("private-audio", AUDIO_SOURCES),
-        ("private-gpu", GPU_SOURCES),
+        ("display", "private-display", DISP_SOURCES),
+        ("audio", "private-audio", AUDIO_SOURCES),
+        ("gpu", "private-gpu", GPU_SOURCES),
     )
     mismatches = []
     checked_files = []
@@ -3230,9 +3263,9 @@ def check_sync_runtime_dir(args):
     ):
         mismatches.append({"path": str(index_js), "reason": "stale-cache-dispatch"})
 
-    for subdir, names in runtime_groups:
-        src_dir = PROJECT / "runtime" / subdir
-        for base_dir in (kernel_dist / subdir, resolved / "runtime" / subdir):
+    for src_subdir, dst_subdir, names in runtime_groups:
+        src_dir = PROJECT / "runtime" / src_subdir
+        for base_dir in (kernel_dist / dst_subdir, resolved / "runtime" / dst_subdir):
             if not base_dir.is_dir():
                 continue
             for name in names:
@@ -3358,15 +3391,20 @@ def patch_runtime_dir(args):
                 copied_files.append(str(dst))
             check_targets.append(dst)
 
-    for subdir in ("private-display", "private-audio", "private-gpu", "private-wayland"):
-        src_dir = PROJECT / "runtime" / subdir
+    for src_subdir, dst_subdir in (
+        ("display", "private-display"),
+        ("audio", "private-audio"),
+        ("gpu", "private-gpu"),
+        ("wayland", "private-wayland"),
+    ):
+        src_dir = PROJECT / "runtime" / src_subdir
         if not src_dir.is_dir():
             continue
         src_files = sorted(src_dir.glob("*.js"))
-        dist_sub = kernel_dist / subdir
-        mirrored_sub = resolved / "runtime" / subdir
+        dist_sub = kernel_dist / dst_subdir
+        mirrored_sub = resolved / "runtime" / dst_subdir
         target_dirs = []
-        if subdir in ("private-display", "private-audio", "private-gpu") or dist_sub.is_dir():
+        if dst_subdir in ("private-display", "private-audio", "private-gpu") or dist_sub.is_dir():
             target_dirs.append(dist_sub)
         if mirrored_sub.is_dir():
             target_dirs.append(mirrored_sub)
