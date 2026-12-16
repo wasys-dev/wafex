@@ -2,9 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  FEX_GPU_ABI_VERSION,
-  FEX_GPU_RING_HEADER_BYTES,
-  FEX_GPU_RING_MAGIC,
+  WASM_GPU_ABI_VERSION,
+  WASM_GPU_RING_HEADER_BYTES,
+  WASM_GPU_RING_MAGIC,
   copyStagingRange,
   createGpuImports,
   createStagingSlab,
@@ -12,10 +12,10 @@ import {
 
 function initRing(memory, ringAddr, ringBytes) {
   const dv = new DataView(memory.buffer, ringAddr, ringBytes);
-  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
-  dv.setUint32(8, FEX_GPU_RING_HEADER_BYTES, true);
-  dv.setUint32(12, ringBytes - FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(4, WASM_GPU_ABI_VERSION, true);
+  dv.setUint32(8, WASM_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(12, ringBytes - WASM_GPU_RING_HEADER_BYTES, true);
   dv.setUint32(16, 0, true);
   dv.setUint32(20, 0, true);
   dv.setUint32(24, 0, true);

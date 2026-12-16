@@ -4,14 +4,14 @@ import assert from "node:assert/strict";
 
 import {
   createAudioImports,
-  FEX_AUDIO_RING_HEADER_BYTES,
+  WASM_AUDIO_RING_HEADER_BYTES,
   FexAudioFormat,
 } from "@wasys-dev/web-devices/audio/AudioImports.js";
 import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/WebAudioPlayer.js";
 
 function writeS16MonoRing(memory, ringOffset, capacityBytes, writePos, readPos, samplesI16) {
   const view = new DataView(memory.buffer);
-  const dataBase = ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_AUDIO_RING_HEADER_BYTES;
   for (let i = 0; i < samplesI16.length; i += 1) {
     const byteOff = (readPos + i * 2) % capacityBytes;
     view.setInt16(dataBase + byteOff, samplesI16[i], true);
@@ -157,7 +157,7 @@ test("AudioImports and WebAudioPlayer handle concurrent multi-stream enqueue, pa
 
   // Enqueue 480 stereo frames on h2
   const view = new DataView(memory.buffer);
-  const data2 = 32768 + FEX_AUDIO_RING_HEADER_BYTES;
+  const data2 = 32768 + WASM_AUDIO_RING_HEADER_BYTES;
   for (let i = 0; i < 480 * 2; i += 1) {
     view.setFloat32(data2 + i * 4, 0.5, true);
   }

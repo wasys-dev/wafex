@@ -6,7 +6,7 @@ import { createOpfsBlockDevice } from "@wasys-dev/web-devices/display/OpfsBlockD
 import { handleOpfsWorkerMessage } from "@wasys-dev/web-devices/display/OpfsBlockWorker.js";
 import {
   createAudioImports,
-  FEX_AUDIO_RING_HEADER_BYTES,
+  WASM_AUDIO_RING_HEADER_BYTES,
   FexAudioFormat,
 } from "@wasys-dev/web-devices/audio/AudioImports.js";
 
@@ -73,7 +73,7 @@ test("AudioImports handles wrapped DataView sample reads at ring boundary withou
 
   // Simulate an unaligned read_pos (15) with 4 bytes queued (wraps across 15 -> 0,1,2)
   const view = new DataView(memory.buffer);
-  const dataBase = ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_AUDIO_RING_HEADER_BYTES;
   const u8 = new Uint8Array(memory.buffer);
   u8[dataBase + 15] = 0x00;
   u8[dataBase + 0] = 0x40; // 0x4000 = 16384 -> 0.5

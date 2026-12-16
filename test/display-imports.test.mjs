@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 const GPU_SERVICE_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/gpu/GpuServiceWorker.js");
 
 import {
-  FEX_DISP_EVENT_BYTES,
-  FEX_DISP_EVENT_RING_HEADER_BYTES,
-  FEX_DISP_CLIPBOARD_BUFFER_BYTES,
+  WASM_DISP_EVENT_BYTES,
+  WASM_DISP_EVENT_RING_HEADER_BYTES,
+  WASM_DISP_CLIPBOARD_BUFFER_BYTES,
   FexDispEventType,
   FexDispPixelFormat,
   FexDispPresentFlags,
@@ -33,7 +33,7 @@ function makeRingInMemory(memory, offset, capacity) {
 
 function readEventFromMemory(memory, ringOffset, index) {
   const view = new DataView(memory.buffer);
-  const off = ringOffset + FEX_DISP_EVENT_RING_HEADER_BYTES + index * FEX_DISP_EVENT_BYTES;
+  const off = ringOffset + WASM_DISP_EVENT_RING_HEADER_BYTES + index * WASM_DISP_EVENT_BYTES;
   return {
     type: view.getUint32(off + 0, true),
     timestampMs: view.getUint32(off + 4, true),
@@ -287,7 +287,7 @@ test("MultiWindowCompositor manages concurrent windows, titles, focus, and readP
 test("DisplayImports clipboard_set/clipboard_get supports UTF-8 multi-byte, truncation, and SharedArrayBuffer sync", () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const sab = createSharedClipboardBuffer();
-  assert.equal(sab.byteLength, FEX_DISP_CLIPBOARD_BUFFER_BYTES);
+  assert.equal(sab.byteLength, WASM_DISP_CLIPBOARD_BUFFER_BYTES);
 
   const events = [];
   const disp = createDisplayImports({
@@ -882,9 +882,9 @@ test("DisplayImports guards zero/huge dimensions, detached memory.buffer, and on
 test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource maps, and IDB across multi-round restarts", async () => {
   const {
     createGpuImports,
-    FEX_GPU_RING_MAGIC,
-    FEX_GPU_ABI_VERSION,
-    FEX_GPU_RING_HEADER_BYTES,
+    WASM_GPU_RING_MAGIC,
+    WASM_GPU_ABI_VERSION,
+    WASM_GPU_RING_HEADER_BYTES,
   } = await import("@wasys-dev/web-devices/gpu/GpuImports.js");
 
   // 1. GpuImports WebGL2 multi-round retire() cleanup
@@ -911,11 +911,11 @@ test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource m
     deleteFramebuffer: () => { deleted.fbos++; },
   };
   const memory = new WebAssembly.Memory({ initial: 2 });
-  const ringHdr = new DataView(memory.buffer, 1024, FEX_GPU_RING_HEADER_BYTES);
-  ringHdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-  ringHdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
-  ringHdr.setUint32(8, FEX_GPU_RING_HEADER_BYTES, true);
-  ringHdr.setUint32(12, 4096 - FEX_GPU_RING_HEADER_BYTES, true);
+  const ringHdr = new DataView(memory.buffer, 1024, WASM_GPU_RING_HEADER_BYTES);
+  ringHdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+  ringHdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
+  ringHdr.setUint32(8, WASM_GPU_RING_HEADER_BYTES, true);
+  ringHdr.setUint32(12, 4096 - WASM_GPU_RING_HEADER_BYTES, true);
   for (let round = 0; round < 2; round++) {
     const gpu = createGpuImports({ memory, gl: mockGl, glCanvas: { width: 128, height: 128 } });
     const fns = gpu.imports.wasm_gpu;

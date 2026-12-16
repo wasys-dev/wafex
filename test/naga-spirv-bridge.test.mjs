@@ -479,11 +479,11 @@ test("lowerPushConstantsWgsl avoids colliding with D3D11 @group(0)/@group(1) bin
 
   const lowered = lowerPushConstantsWgsl(wgsl);
   assert.equal(lowered.pushConstantGroup, 2);
-  assert.match(lowered.wgsl, /\/\* fex_push_const \*\/ @group\(2\) @binding\(0\)/);
+  assert.match(lowered.wgsl, /\/\* wasm_push_const \*\/ @group\(2\) @binding\(0\)/);
 
   const remapped = remapPushConstantGroupWgsl(lowered.wgsl, 2, 3);
-  assert.match(remapped, /\/\* fex_push_const \*\/ @group\(3\) @binding\(0\)/);
-  assert.match(remapped, /\/\/ fex_push_group=3/);
+  assert.match(remapped, /\/\* wasm_push_const \*\/ @group\(3\) @binding\(0\)/);
+  assert.match(remapped, /\/\/ wasm_push_group=3/);
 });
 
 test("createNagaSpirvCompiler handles large SPIR-V memory.grow, invalid SPIR-V recovery, and multi-round IndexedDB cache", async () => {
@@ -740,16 +740,16 @@ test("sanitizeNonFiniteBitcastWgsl places diagnostic(off, derivative_uniformity)
   assert.equal(sanitizeNonFiniteBitcastWgsl(out3), out3);
 });
 
-test("lowerPushConstantsWgsl and remapPushConstantGroupWgsl handle inline fex_push_const, @binding/@group order, and invalid group guards", () => {
-  // 1. Inline /* fex_push_const */ without // fex_push_group=N (e.g. from SpirvToWgsl)
-  const inlineWgsl = `/* fex_push_const */ @binding(0) @group(2) var<uniform> pc: vec4<f32>;`;
+test("lowerPushConstantsWgsl and remapPushConstantGroupWgsl handle inline wasm_push_const, @binding/@group order, and invalid group guards", () => {
+  // 1. Inline /* wasm_push_const */ without // wasm_push_group=N (e.g. from SpirvToWgsl)
+  const inlineWgsl = `/* wasm_push_const */ @binding(0) @group(2) var<uniform> pc: vec4<f32>;`;
   const loweredInline = lowerPushConstantsWgsl(inlineWgsl);
   assert.equal(loweredInline.pushConstantGroup, 2);
 
   // 2. Remap tagged @binding(0) @group(2) -> @group(5) @binding(0)
   const remapped = remapPushConstantGroupWgsl(inlineWgsl, 2, 5);
-  assert.match(remapped, /\/\* fex_push_const \*\/ @group\(5\) @binding\(0\)/);
-  assert.match(remapped, /\/\/ fex_push_group=5/);
+  assert.match(remapped, /\/\* wasm_push_const \*\/ @group\(5\) @binding\(0\)/);
+  assert.match(remapped, /\/\/ wasm_push_group=5/);
 
   // 3. Re-lower after remap must report new group 5
   assert.equal(lowerPushConstantsWgsl(remapped).pushConstantGroup, 5);
@@ -757,7 +757,7 @@ test("lowerPushConstantsWgsl and remapPushConstantGroupWgsl handle inline fex_pu
   // 4. Untagged reversed @binding(0) @group(1) var<uniform> remapping
   const untagged = `@binding(0) @group(1) var<uniform> pc2: vec4<f32>;`;
   const remappedUntagged = remapPushConstantGroupWgsl(untagged, 1, 3);
-  assert.match(remappedUntagged, /\/\* fex_push_const \*\/ @group\(3\) @binding\(0\)/);
+  assert.match(remappedUntagged, /\/\* wasm_push_const \*\/ @group\(3\) @binding\(0\)/);
 
   // 5. Invalid newGroup (-1 / null) is a safe no-op
   assert.equal(remapPushConstantGroupWgsl(inlineWgsl, 2, -1), inlineWgsl);
@@ -1310,7 +1310,7 @@ test("remapPushConstantGroupWgsl guards non-integer/unmatched inputs and splitCo
   assert.equal(remapPushConstantGroupWgsl(sampleWgsl, 1, Number.NaN), sampleWgsl);
   assert.equal(remapPushConstantGroupWgsl(sampleWgsl, 1, 1.5), sampleWgsl);
   assert.equal(remapPushConstantGroupWgsl(sampleWgsl, Number.NaN, 2), sampleWgsl);
-  // Unmatched group 3 must not append a bogus // fex_push_group=5 tag
+  // Unmatched group 3 must not append a bogus // wasm_push_group=5 tag
   assert.equal(remapPushConstantGroupWgsl(sampleWgsl, 3, 5), sampleWgsl);
 
   const vs = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(0.0); }\n", "vert");
@@ -1353,7 +1353,7 @@ test("NagaSpirvBridge compiles compute push_constant shader, sanitizes splat NaN
   assert.match(wgsl, /@group\(1\)\s*@binding\(0\)/);
   const remapped = remapPushConstantGroupWgsl(wgsl, 1, 2);
   assert.match(remapped, /@group\(2\)\s*@binding\(0\)/);
-  assert.match(remapped, /\/\/ fex_push_group=2/);
+  assert.match(remapped, /\/\/ wasm_push_group=2/);
 
   // sanitizeNonFiniteBitcastWgsl handles vec4 splat NaN + float/uint div0
   const dirtyWgsl =

@@ -7,9 +7,9 @@ import {
   createDisplayImports,
 } from "@wasys-dev/web-devices/display/DisplayImports.js";
 import {
-  FEX_GPU_ABI_VERSION,
-  FEX_GPU_RING_HEADER_BYTES,
-  FEX_GPU_RING_MAGIC,
+  WASM_GPU_ABI_VERSION,
+  WASM_GPU_RING_HEADER_BYTES,
+  WASM_GPU_RING_MAGIC,
   FexGpuSubmitFlags,
   createGpuImports,
 } from "@wasys-dev/web-devices/gpu/GpuImports.js";
@@ -252,10 +252,10 @@ test("wasm_gpu submit dispatches 0x100..0x115 Vulkan packets to WebGPU backend",
   const stagingBytes = 512;
 
   const v = new DataView(memory.buffer);
-  v.setUint32(ringOffset + 0, FEX_GPU_RING_MAGIC, true);
-  v.setUint32(ringOffset + 4, FEX_GPU_ABI_VERSION, true);
-  v.setUint32(ringOffset + 8, FEX_GPU_RING_HEADER_BYTES, true);
-  v.setUint32(ringOffset + 12, ringBytes - FEX_GPU_RING_HEADER_BYTES, true);
+  v.setUint32(ringOffset + 0, WASM_GPU_RING_MAGIC, true);
+  v.setUint32(ringOffset + 4, WASM_GPU_ABI_VERSION, true);
+  v.setUint32(ringOffset + 8, WASM_GPU_RING_HEADER_BYTES, true);
+  v.setUint32(ringOffset + 12, ringBytes - WASM_GPU_RING_HEADER_BYTES, true);
   v.setUint32(ringOffset + 16, 0, true);
   v.setUint32(ringOffset + 20, 0, true);
   v.setUint32(ringOffset + 24, 0, true);
@@ -285,7 +285,7 @@ test("wasm_gpu submit dispatches 0x100..0x115 Vulkan packets to WebGPU backend",
   const cs = makeDummySpirv(5);
   new Uint8Array(memory.buffer, stagingOffset, cs.byteLength).set(cs);
 
-  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_GPU_RING_HEADER_BYTES;
   let off = 0;
   writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24);
   v.setUint32(dataBase + off + 8, 1, true);
@@ -341,10 +341,10 @@ test("Vulkan render-pass + draw + submit + present produces RGBA pixels on Displ
   const stagingBytes = 512;
 
   const v = new DataView(memory.buffer);
-  v.setUint32(ringOffset + 0, FEX_GPU_RING_MAGIC, true);
-  v.setUint32(ringOffset + 4, FEX_GPU_ABI_VERSION, true);
-  v.setUint32(ringOffset + 8, FEX_GPU_RING_HEADER_BYTES, true);
-  v.setUint32(ringOffset + 12, ringBytes - FEX_GPU_RING_HEADER_BYTES, true);
+  v.setUint32(ringOffset + 0, WASM_GPU_RING_MAGIC, true);
+  v.setUint32(ringOffset + 4, WASM_GPU_ABI_VERSION, true);
+  v.setUint32(ringOffset + 8, WASM_GPU_RING_HEADER_BYTES, true);
+  v.setUint32(ringOffset + 12, ringBytes - WASM_GPU_RING_HEADER_BYTES, true);
   v.setUint32(ringOffset + 16, 0, true);
   v.setUint32(ringOffset + 20, 0, true);
   v.setUint32(ringOffset + 24, 0, true);
@@ -354,7 +354,7 @@ test("Vulkan render-pass + draw + submit + present produces RGBA pixels on Displ
   const ctx = api.context_create(dispHandle, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
   assert.equal(ctx, 1);
 
-  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_GPU_RING_HEADER_BYTES;
   let off = 0;
 
   writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, 32);
@@ -469,10 +469,10 @@ test("Vulkan WebGPU executor handles swapchain resize/configure, multiple QUEUE_
   const stagingOffset = 4096;
   const stagingBytes = 512;
   const v = new DataView(memory.buffer);
-  v.setUint32(ringOffset + 0, FEX_GPU_RING_MAGIC, true);
-  v.setUint32(ringOffset + 4, FEX_GPU_ABI_VERSION, true);
-  v.setUint32(ringOffset + 8, FEX_GPU_RING_HEADER_BYTES, true);
-  v.setUint32(ringOffset + 12, ringBytes - FEX_GPU_RING_HEADER_BYTES, true);
+  v.setUint32(ringOffset + 0, WASM_GPU_RING_MAGIC, true);
+  v.setUint32(ringOffset + 4, WASM_GPU_ABI_VERSION, true);
+  v.setUint32(ringOffset + 8, WASM_GPU_RING_HEADER_BYTES, true);
+  v.setUint32(ringOffset + 12, ringBytes - WASM_GPU_RING_HEADER_BYTES, true);
 
   // Use the same memory instance as gpu
   const exec = createVulkanWebGPUExecutor({

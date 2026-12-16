@@ -262,13 +262,13 @@ void main() {
   );
   const pcWgsl = translateSpirvToWgsl(pcSpv);
   assert.match(pcWgsl, /@group\(0\) @binding\(0\) var<uniform> ubo:/);
-  assert.match(pcWgsl, /\/\* fex_push_const \*\/ @group\(1\) @binding\(0\) var<uniform> pc:/);
+  assert.match(pcWgsl, /\/\* wasm_push_const \*\/ @group\(1\) @binding\(0\) var<uniform> pc:/);
 
   // 3. parseWgslResourceBindings handles @binding(B) @group(G) order and multi-line declarations
   const sampleWgsl = `
 @binding(3) @group(2)
 var<storage, read_write> rw_buf : array<u32>;
-/* fex_push_const */
+/* wasm_push_const */
 @group(4)
 @binding(0)
 var<uniform> push_ubo : PushStruct;

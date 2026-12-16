@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
-repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd -- "$script_dir/../.." && pwd)"
 run_linux_fex="$script_dir/run-linux-fex.sh"
 work_dir="${WORK_DIR:-/tmp/luna-xz-single-thread-20261113}"
 sdk_root="${SDK_ROOT:-/nix/store/vbx25l1g1zgdwfbxi007q20qf4pwbr19-linux-wasm-dynamic-sdk-wasm64}"

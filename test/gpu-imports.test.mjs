@@ -7,9 +7,9 @@ import {
   createDisplayImports,
 } from "@wasys-dev/web-devices/display/DisplayImports.js";
 import {
-  FEX_GPU_ABI_VERSION,
-  FEX_GPU_RING_HEADER_BYTES,
-  FEX_GPU_RING_MAGIC,
+  WASM_GPU_ABI_VERSION,
+  WASM_GPU_RING_HEADER_BYTES,
+  WASM_GPU_RING_MAGIC,
   FexGpuOpcode,
   FexGpuSubmitFlags,
   copyStagingRange,
@@ -23,11 +23,11 @@ import {
 import { FexGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
 
 function initRing(memory, ringOffset, ringBytes) {
-  const view = new DataView(memory.buffer, ringOffset, FEX_GPU_RING_HEADER_BYTES);
-  view.setUint32(0, FEX_GPU_RING_MAGIC, true);
-  view.setUint32(4, FEX_GPU_ABI_VERSION, true);
-  view.setUint32(8, FEX_GPU_RING_HEADER_BYTES, true); // data_offset = 32
-  view.setUint32(12, ringBytes - FEX_GPU_RING_HEADER_BYTES, true); // data_bytes
+  const view = new DataView(memory.buffer, ringOffset, WASM_GPU_RING_HEADER_BYTES);
+  view.setUint32(0, WASM_GPU_RING_MAGIC, true);
+  view.setUint32(4, WASM_GPU_ABI_VERSION, true);
+  view.setUint32(8, WASM_GPU_RING_HEADER_BYTES, true); // data_offset = 32
+  view.setUint32(12, ringBytes - WASM_GPU_RING_HEADER_BYTES, true); // data_bytes
   view.setUint32(16, 0, true); // read_offset
   view.setUint32(20, 0, true); // write_offset
   view.setUint32(24, 0, true); // submit_seq
@@ -143,7 +143,7 @@ test("batched command packet decode, staging upload, and 1-submit N-draws + swap
   for (let i = 0; i < 6; i++) stgView.setFloat32(i * 4, i * 0.5, true);
 
   // Encode VIEWPORT(24) + CLEAR_COLOR(24) + CLEAR(16) + BUFFER_DATA_STAGING(32) + 2x DRAW_ARRAYS(24) + SWAP_BUFFERS(16)
-  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_GPU_RING_HEADER_BYTES;
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
@@ -301,7 +301,7 @@ test("GL clear + shader/buffer + draw_arrays + swap_buffers renders RGBA pixels 
   const ctx = api.context_create(dispHandle, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
   assert.equal(ctx, 1);
 
-  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_GPU_RING_HEADER_BYTES;
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
@@ -401,7 +401,7 @@ test("normalizeGlslTo300Es, WebGL2 VERTEX_ATTRIB_PTR+DRAW_ARRAYS, WebGPU vertex 
   const fs120 = "#version 120\nvarying vec3 v_col;\nvoid main(){ gl_FragColor=vec4(v_col,1.0); }\n";
   const fs120Es = normalizeGlslTo300Es(fs120, 0x8b30);
   assert.ok(fs120Es.includes("in vec3 v_col;"));
-  assert.ok(fs120Es.includes("out vec4 fex_FragColor;"));
+  assert.ok(fs120Es.includes("out vec4 wasm_FragColor;"));
 
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const ringOffset = 1024;
@@ -448,7 +448,7 @@ test("normalizeGlslTo300Es, WebGL2 VERTEX_ATTRIB_PTR+DRAW_ARRAYS, WebGPU vertex 
   new TextEncoder().encodeInto(vs330, new Uint8Array(memory.buffer, stagingOffset, 256));
   new Uint8Array(memory.buffer, stagingOffset + 256, 24).fill(1);
 
-  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_GPU_RING_HEADER_BYTES;
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
@@ -576,7 +576,7 @@ test("WebGL2 backend executes 0x020..0x02C state, VAO, texture, and REGISTER_UNI
   const stg = new DataView(memory.buffer, stagingOffset, stagingBytes);
   stg.setFloat32(16, 2.5, true);
 
-  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_GPU_RING_HEADER_BYTES;
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
@@ -696,9 +696,9 @@ test("WebGL2 backend executes 0x02D BIND_ATTRIB_LOCATION, 0x02E ENABLE_VERTEX_AT
   assert.ok(vs300.includes("in vec3 position;"));
   assert.ok(vs300.includes("in vec3 normal;"));
   assert.ok(vs300.includes("out vec4 Color;"));
-  assert.ok(fs300.startsWith("#version 300 es\nprecision mediump float;\nout vec4 fex_FragColor;\n"));
+  assert.ok(fs300.startsWith("#version 300 es\nprecision mediump float;\nout vec4 wasm_FragColor;\n"));
   assert.ok(fs300.includes("in vec4 Color;"));
-  assert.ok(fs300.includes("fex_FragColor = Color;"));
+  assert.ok(fs300.includes("wasm_FragColor = Color;"));
 
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const ringOffset = 1024;
@@ -733,7 +733,7 @@ test("WebGL2 backend executes 0x02D BIND_ATTRIB_LOCATION, 0x02E ENABLE_VERTEX_AT
   new Uint8Array(memory.buffer, stagingOffset, posBytes.byteLength).set(posBytes);
   new Uint8Array(memory.buffer, stagingOffset + 32, normBytes.byteLength).set(normBytes);
 
-  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_GPU_RING_HEADER_BYTES;
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
@@ -818,7 +818,7 @@ test("WebGL2 backend preserves existing buffer object on repeated CREATE_BUFFER 
   const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
 
   new Uint8Array(memory.buffer, stagingOffset, 12).set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_GPU_RING_HEADER_BYTES;
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
@@ -893,7 +893,7 @@ test("WebGL2 backend executes 0x02F..0x035 FBO, texSubImage2D, delete, cull/fron
   new Uint8Array(memory.buffer, stagingOffset, uName.byteLength).set(uName);
   new Uint8Array(memory.buffer, stagingOffset + 64, 16).fill(0x55);
 
-  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_GPU_RING_HEADER_BYTES;
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
@@ -1086,8 +1086,8 @@ test("GpuImports reuses ring/staging typed-array views across multiple submits",
   const dataBytes = ringBytes - dataOffset;
 
   const dv = new DataView(memory.buffer, ringAddr, ringBytes);
-  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(4, WASM_GPU_ABI_VERSION, true);
   dv.setUint32(8, dataOffset, true);
   dv.setUint32(12, dataBytes, true);
   dv.setUint32(16, 0, true);
@@ -1130,8 +1130,8 @@ test("GpuImports WebGL2 MRU resource caches hit on repeated binds and invalidate
   const stgAddr = 16384;
   const stgBytes = 4096;
   const dv = new DataView(memory.buffer, ringAddr, ringBytes);
-  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(4, WASM_GPU_ABI_VERSION, true);
   dv.setUint32(8, dataOffset, true);
   dv.setUint32(12, ringBytes - dataOffset, true);
   dv.setUint32(16, 0, true);
@@ -1206,8 +1206,8 @@ test("GpuImports ringU32 fast decode skips NOPs, increments submit_seq, and reus
   const stgAddr = 16384;
   const stgBytes = 4096;
   const dv = new DataView(memory.buffer, ringAddr, ringBytes);
-  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(4, WASM_GPU_ABI_VERSION, true);
   dv.setUint32(8, dataOffset, true);
   dv.setUint32(12, dataBytes, true);
   dv.setUint32(16, 0, true);
@@ -1265,8 +1265,8 @@ test("GpuImports submit coalesces empty/NOP-only batches and guards cached ringU
   const stgAddr = 8192;
   const stgBytes = 4096;
   const dv = new DataView(memory.buffer, ringAddr, ringBytes);
-  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(4, WASM_GPU_ABI_VERSION, true);
   dv.setUint32(8, dataOffset, true);
   dv.setUint32(12, dataBytes, true);
   dv.setUint32(16, 0, true);
@@ -1327,8 +1327,8 @@ test("GpuImports supports 512 KiB ring, 8 MiB staging slices, and cross-worker c
   const stgAddr = 1024 * 1024;
 
   const hdr = new DataView(memory.buffer, ringAddr, ringBytes);
-  hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-  hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  hdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+  hdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
   hdr.setUint32(8, dataOffset, true);
   hdr.setUint32(12, dataBytes, true);
   hdr.setUint32(16, 0, true);
@@ -1431,8 +1431,8 @@ test("createGpuImports with allowPerContextMemory serves multiple WebAssembly.Me
 
   const initRing = (mem, ringAddr, stgAddr) => {
     const dv = new DataView(mem.buffer, ringAddr, 4096);
-    dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
-    dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    dv.setUint32(0, WASM_GPU_RING_MAGIC, true);
+    dv.setUint32(4, WASM_GPU_ABI_VERSION, true);
     dv.setUint32(8, 32, true);
     dv.setUint32(12, 4096 - 32, true);
     dv.setUint32(16, 0, true);
@@ -1466,8 +1466,8 @@ test("GpuImports reuses frozen EMPTY_COMMANDS across empty PRESENT submits and u
   const ringBytes = 4096;
   const stgAddr = 8192;
   const dv = new DataView(memory.buffer, ringAddr, ringBytes);
-  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(4, WASM_GPU_ABI_VERSION, true);
   dv.setUint32(8, 32, true);
   dv.setUint32(12, ringBytes - 32, true);
 
@@ -1492,7 +1492,7 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
     const memory = new WebAssembly.Memory({ initial: 2, maximum: 6, shared });
     const ringAddr = 1024;
     const dataBytes = 128;
-    const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
+    const ringBytes = WASM_GPU_RING_HEADER_BYTES + dataBytes;
     const stgAddr = 4096;
     const stgBytes = 8192;
     initRing(memory, ringAddr, ringBytes);
@@ -1506,7 +1506,7 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
     const ctx1 = api1.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
     assert.ok(ctx1 > 0);
 
-    const dataBase = ringAddr + FEX_GPU_RING_HEADER_BYTES;
+    const dataBase = ringAddr + WASM_GPU_RING_HEADER_BYTES;
     const stg = new Uint8Array(memory.buffer, stgAddr, stgBytes);
     let dv = new DataView(memory.buffer);
 
@@ -1576,12 +1576,12 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
     assert.ok(ctx2 > 0);
 
     new Uint8Array(memory.buffer, highStgAddr, 64).fill(0x9e);
-    writeHeader(dv, highRingAddr + FEX_GPU_RING_HEADER_BYTES, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
-    dv.setUint32(highRingAddr + FEX_GPU_RING_HEADER_BYTES + 8, 100, true);
-    dv.setUint32(highRingAddr + FEX_GPU_RING_HEADER_BYTES + 12, 0x8892, true);
-    dv.setUint32(highRingAddr + FEX_GPU_RING_HEADER_BYTES + 16, 0, true);
-    dv.setUint32(highRingAddr + FEX_GPU_RING_HEADER_BYTES + 20, 64, true);
-    dv.setUint32(highRingAddr + FEX_GPU_RING_HEADER_BYTES + 24, 0x88e4, true);
+    writeHeader(dv, highRingAddr + WASM_GPU_RING_HEADER_BYTES, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+    dv.setUint32(highRingAddr + WASM_GPU_RING_HEADER_BYTES + 8, 100, true);
+    dv.setUint32(highRingAddr + WASM_GPU_RING_HEADER_BYTES + 12, 0x8892, true);
+    dv.setUint32(highRingAddr + WASM_GPU_RING_HEADER_BYTES + 16, 0, true);
+    dv.setUint32(highRingAddr + WASM_GPU_RING_HEADER_BYTES + 20, 64, true);
+    dv.setUint32(highRingAddr + WASM_GPU_RING_HEADER_BYTES + 24, 0x88e4, true);
     assert.equal(api2.submit(ctx2, 32, FexGpuSubmitFlags.NONE), 0);
     assert.equal(rebindBatches.length, 1);
     assert.equal(rebindBatches[0][0].data.byteLength, 64);
@@ -1610,7 +1610,7 @@ test("GpuImports context_create/destroy lifecycle, invalid packets/opcodes, and 
 
   // Bad ring header magic
   const ringA = 4096;
-  const ringBytes = FEX_GPU_RING_HEADER_BYTES + 128;
+  const ringBytes = WASM_GPU_RING_HEADER_BYTES + 128;
   const stgA = 8192;
   const dv = new DataView(memory.buffer);
   dv.setUint32(ringA, 0xdeadbeef, true);
@@ -1634,7 +1634,7 @@ test("GpuImports context_create/destroy lifecycle, invalid packets/opcodes, and 
   assert.equal(api.submit(ctx1, 129, FexGpuSubmitFlags.NONE), -22);
 
   // Packet length < 8 -> -EINVAL (-22)
-  const dataBase = ringA + FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringA + WASM_GPU_RING_HEADER_BYTES;
   writeHeader(dv, dataBase, FexGpuOpcode.NOP, 4);
   assert.equal(api.submit(ctx1, 8, FexGpuSubmitFlags.NONE), -22);
 
@@ -1674,9 +1674,9 @@ test("GpuImports context_create/destroy lifecycle, invalid packets/opcodes, and 
 
 test("GpuImports high-throughput ring wraparound, executeBatch error propagation, and multi-round teardown", () => {
   const initRing = (dv, ptr, bytes) => {
-    dv.setUint32(ptr + 0, FEX_GPU_RING_MAGIC, true);
-    dv.setUint32(ptr + 4, FEX_GPU_ABI_VERSION, true);
-    dv.setUint32(ptr + 8, FEX_GPU_RING_HEADER_BYTES, true);
+    dv.setUint32(ptr + 0, WASM_GPU_RING_MAGIC, true);
+    dv.setUint32(ptr + 4, WASM_GPU_ABI_VERSION, true);
+    dv.setUint32(ptr + 8, WASM_GPU_RING_HEADER_BYTES, true);
     dv.setUint32(ptr + 12, bytes, true);
     dv.setUint32(ptr + 16, 0, true);
     dv.setUint32(ptr + 20, 0, true);
@@ -1687,7 +1687,7 @@ test("GpuImports high-throughput ring wraparound, executeBatch error propagation
   const dv = new DataView(memory.buffer);
   const ringPtr = 1024;
   const dataBytes = 128;
-  const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
+  const ringBytes = WASM_GPU_RING_HEADER_BYTES + dataBytes;
   const stgPtr = 4096;
   initRing(dv, ringPtr, dataBytes);
 
@@ -1721,8 +1721,8 @@ test("GpuImports high-throughput ring wraparound, executeBatch error propagation
   let wOff = 0;
   for (let i = 0; i < 120; i++) {
     if (wOff + 16 > dataBytes) wOff = 0;
-    writeHeader(dv, ringPtr + FEX_GPU_RING_HEADER_BYTES + wOff, FexGpuOpcode.CLEAR, 16);
-    dv.setUint32(ringPtr + FEX_GPU_RING_HEADER_BYTES + wOff + 8, i, true);
+    writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES + wOff, FexGpuOpcode.CLEAR, 16);
+    dv.setUint32(ringPtr + WASM_GPU_RING_HEADER_BYTES + wOff + 8, i, true);
     wOff += 16;
     assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.NONE), 0);
   }
@@ -1732,7 +1732,7 @@ test("GpuImports high-throughput ring wraparound, executeBatch error propagation
   // executeBatch error returns -EINVAL (-22) on both command and flag-only paths
   failNextBatch = true;
   if (wOff + 16 > dataBytes) wOff = 0;
-  writeHeader(dv, ringPtr + FEX_GPU_RING_HEADER_BYTES + wOff, FexGpuOpcode.CLEAR, 16);
+  writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES + wOff, FexGpuOpcode.CLEAR, 16);
   wOff += 16;
   assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.NONE), -22);
   assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.PRESENT), -22);
@@ -1772,19 +1772,19 @@ test("GpuImports retire() destroys WebGPUBackend vulkanExecutor resources across
     canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
   });
   const dv = new DataView(memory.buffer);
-  dv.setUint32(1024 + 0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(1024 + 4, FEX_GPU_ABI_VERSION, true);
-  dv.setUint32(1024 + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(1024 + 0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(1024 + 4, WASM_GPU_ABI_VERSION, true);
+  dv.setUint32(1024 + 8, WASM_GPU_RING_HEADER_BYTES, true);
   dv.setUint32(1024 + 12, 256, true);
   dv.setUint32(1024 + 16, 0, true);
   dv.setUint32(1024 + 20, 0, true);
   dv.setUint32(1024 + 24, 0, true);
   dv.setUint32(1024 + 28, 0, true);
-  const ctx = gpu.imports.wasm_gpu.context_create(1, 1024n, FEX_GPU_RING_HEADER_BYTES + 256, 4096n, 256);
+  const ctx = gpu.imports.wasm_gpu.context_create(1, 1024n, WASM_GPU_RING_HEADER_BYTES + 256, 4096n, 256);
   assert.ok(ctx > 0);
 
   // Submit a VK_CREATE_IMAGE packet (opcode 0x106, 24 bytes) so vulkanExecutor allocates a texture
-  const cmdOff = 1024 + FEX_GPU_RING_HEADER_BYTES;
+  const cmdOff = 1024 + WASM_GPU_RING_HEADER_BYTES;
   writeHeader(dv, cmdOff, 0x106, 24);
   dv.setUint32(cmdOff + 8, 55, true); // imageId
   dv.setUint32(cmdOff + 12, 32, true); // width
@@ -1804,13 +1804,13 @@ test("GpuImports enforces 4-byte ring alignment bounds and tears down multi-cont
   const dv = new DataView(memory.buffer);
 
   // 1. Unaligned dataOffset / dataBytes in ring header must return -22 (-EINVAL)
-  dv.setUint32(1024 + 0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(1024 + 4, FEX_GPU_ABI_VERSION, true);
-  dv.setUint32(1024 + 8, FEX_GPU_RING_HEADER_BYTES + 2, true); // unaligned dataOffset
+  dv.setUint32(1024 + 0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(1024 + 4, WASM_GPU_ABI_VERSION, true);
+  dv.setUint32(1024 + 8, WASM_GPU_RING_HEADER_BYTES + 2, true); // unaligned dataOffset
   dv.setUint32(1024 + 12, 256, true);
   assert.equal(api.context_create(1, 1024n, 512, 4096n, 256), -22);
 
-  dv.setUint32(1024 + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(1024 + 8, WASM_GPU_RING_HEADER_BYTES, true);
   dv.setUint32(1024 + 12, 255, true); // unaligned dataBytes
   assert.equal(api.context_create(1, 1024n, 512, 4096n, 256), -22);
 
@@ -1838,9 +1838,9 @@ test("GpuImports enforces 4-byte ring alignment bounds and tears down multi-cont
 test("GpuImports rolls back failed createContext, guards detached memory on submit, and survives throwing destroyContext in retire()", () => {
   const memory = new WebAssembly.Memory({ initial: 2 });
   const dv = new DataView(memory.buffer);
-  dv.setUint32(1024 + 0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(1024 + 4, FEX_GPU_ABI_VERSION, true);
-  dv.setUint32(1024 + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(1024 + 0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(1024 + 4, WASM_GPU_ABI_VERSION, true);
+  dv.setUint32(1024 + 8, WASM_GPU_RING_HEADER_BYTES, true);
   dv.setUint32(1024 + 12, 256, true);
   dv.setUint32(1024 + 16, 0, true);
 
@@ -1899,8 +1899,8 @@ test("GpuImports avoids duplicate DataView on context_create, reuses EMPTY_U8 fo
   const dataBytes = ringBytes - dataOffset;
 
   const dv = new DataView(memory.buffer, ringAddr, ringBytes);
-  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(4, WASM_GPU_ABI_VERSION, true);
   dv.setUint32(8, dataOffset, true);
   dv.setUint32(12, dataBytes, true);
   dv.setUint32(16, 0, true);
@@ -1967,8 +1967,8 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
   assert.ok(ctx > 0);
 
   let dv = new DataView(memory.buffer);
-  const dataBase = ringAddr + FEX_GPU_RING_HEADER_BYTES;
-  const dataBytes = ringBytes - FEX_GPU_RING_HEADER_BYTES;
+  const dataBase = ringAddr + WASM_GPU_RING_HEADER_BYTES;
+  const dataBytes = ringBytes - WASM_GPU_RING_HEADER_BYTES;
 
   const writeMat4Submit = (writeOff, valBase) => {
     for (let i = 0; i < 16; i++) {
@@ -2232,10 +2232,10 @@ test("GpuImports WebGL2 guards null createProgram, WebGPUBackend drains vkComman
   const dv = new DataView(memory.buffer);
   const ringPtr = 1024;
   const dataBytes = 128;
-  const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
-  dv.setUint32(ringPtr + 0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(ringPtr + 4, FEX_GPU_ABI_VERSION, true);
-  dv.setUint32(ringPtr + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  const ringBytes = WASM_GPU_RING_HEADER_BYTES + dataBytes;
+  dv.setUint32(ringPtr + 0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(ringPtr + 4, WASM_GPU_ABI_VERSION, true);
+  dv.setUint32(ringPtr + 8, WASM_GPU_RING_HEADER_BYTES, true);
   dv.setUint32(ringPtr + 12, dataBytes, true);
   dv.setUint32(ringPtr + 16, 0, true);
   dv.setUint32(ringPtr + 20, 0, true);
@@ -2258,12 +2258,12 @@ test("GpuImports WebGL2 guards null createProgram, WebGPUBackend drains vkComman
   const ctx = api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
   assert.ok(ctx > 0);
   // Write bad packet at offset 0 -> -EINVAL
-  writeHeader(dv, ringPtr + FEX_GPU_RING_HEADER_BYTES, 0x7fff, 8);
+  writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES, 0x7fff, 8);
   assert.equal(api.submit(ctx, 8, FexGpuSubmitFlags.NONE), -22);
   // Reset ring readOffset = 8, writeOffset = 8 -> submit_seq advances and next valid packet succeeds
   dv.setUint32(ringPtr + 16, 8, true);
   assert.equal(api.submit(ctx, 8, FexGpuSubmitFlags.NONE), 0);
-  writeHeader(dv, ringPtr + FEX_GPU_RING_HEADER_BYTES + 8, FexGpuOpcode.CLEAR, 16);
+  writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES + 8, FexGpuOpcode.CLEAR, 16);
   assert.equal(api.submit(ctx, 24, FexGpuSubmitFlags.NONE), 0);
   assert.equal(batches, 1);
   gpu.retire();
@@ -2288,10 +2288,10 @@ test("GpuImports guards negative/4GiB-wraparound stagingBytes, cmdRingBytes, NaN
   const dv = new DataView(memory.buffer);
   const ringPtr = 1024;
   const dataBytes = 128;
-  const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
-  dv.setUint32(ringPtr + 0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(ringPtr + 4, FEX_GPU_ABI_VERSION, true);
-  dv.setUint32(ringPtr + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  const ringBytes = WASM_GPU_RING_HEADER_BYTES + dataBytes;
+  dv.setUint32(ringPtr + 0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(ringPtr + 4, WASM_GPU_ABI_VERSION, true);
+  dv.setUint32(ringPtr + 8, WASM_GPU_RING_HEADER_BYTES, true);
   dv.setUint32(ringPtr + 12, dataBytes, true);
 
   const gpu = createGpuImports({ memory });
@@ -2321,10 +2321,10 @@ test("GpuImports wasm_gpu.buffer_readback copies backend bytes into guest memory
   const dv = new DataView(memory.buffer);
   const ringPtr = 1024;
   const dataBytes = 128;
-  const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
-  dv.setUint32(ringPtr + 0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(ringPtr + 4, FEX_GPU_ABI_VERSION, true);
-  dv.setUint32(ringPtr + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  const ringBytes = WASM_GPU_RING_HEADER_BYTES + dataBytes;
+  dv.setUint32(ringPtr + 0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(ringPtr + 4, WASM_GPU_ABI_VERSION, true);
+  dv.setUint32(ringPtr + 8, WASM_GPU_RING_HEADER_BYTES, true);
   dv.setUint32(ringPtr + 12, dataBytes, true);
 
   const readCalls = [];
@@ -2423,10 +2423,10 @@ test("GpuImports.buffer_readback reuses cached memoryU8 after submit and handles
   const dv = new DataView(memory.buffer);
   const ringPtr = 1024;
   const dataBytes = 128;
-  const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
-  dv.setUint32(ringPtr + 0, FEX_GPU_RING_MAGIC, true);
-  dv.setUint32(ringPtr + 4, FEX_GPU_ABI_VERSION, true);
-  dv.setUint32(ringPtr + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  const ringBytes = WASM_GPU_RING_HEADER_BYTES + dataBytes;
+  dv.setUint32(ringPtr + 0, WASM_GPU_RING_MAGIC, true);
+  dv.setUint32(ringPtr + 4, WASM_GPU_ABI_VERSION, true);
+  dv.setUint32(ringPtr + 8, WASM_GPU_RING_HEADER_BYTES, true);
   dv.setUint32(ringPtr + 12, dataBytes, true);
 
   let payload = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]);

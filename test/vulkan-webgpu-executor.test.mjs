@@ -824,7 +824,7 @@ test("VulkanWebGPUExecutor pads missing WGSL bindgroup entries with typed dummy 
     "@group(1) @binding(0) var<uniform> pc: vec4<f32>;\n" +
     "@fragment fn main() -> @location(0) vec4<f32> {\n" +
     "  return textureSample(s_img, smp0, vec2<f32>(0.0)) + textureSample(s_gamma, smp1, 0.0) + pc;\n" +
-    "}\n// fex_push_group=1\n";
+    "}\n// wasm_push_group=1\n";
 
   ex.executeBatch([
     { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },

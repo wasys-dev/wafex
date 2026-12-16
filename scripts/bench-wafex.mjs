@@ -10,8 +10,8 @@ import { FexAudioFormat, createAudioImports } from "@wasys-dev/web-devices/audio
 import { createDisplayImports } from "@wasys-dev/web-devices/display/DisplayImports.js";
 import { createOpfsBlockDevice } from "@wasys-dev/web-devices/display/OpfsBlockDevice.js";
 import {
-  FEX_GPU_RING_HEADER_BYTES,
-  FEX_GPU_RING_MAGIC,
+  WASM_GPU_RING_HEADER_BYTES,
+  WASM_GPU_RING_MAGIC,
   FexGpuOpcode,
   createGpuImports,
   createTraceBackend,
@@ -291,13 +291,13 @@ function benchGpuCommandRing() {
   const view = new DataView(memory.buffer);
   const cmdOffset = 4096;
   const packetCount = 128;
-  const cmdBytes = FEX_GPU_RING_HEADER_BYTES + packetCount * 8;
-  view.setUint32(cmdOffset + 0, FEX_GPU_RING_MAGIC, true);
+  const cmdBytes = WASM_GPU_RING_HEADER_BYTES + packetCount * 8;
+  view.setUint32(cmdOffset + 0, WASM_GPU_RING_MAGIC, true);
   view.setUint32(cmdOffset + 4, 1, true);
   view.setUint32(cmdOffset + 8, packetCount * 8, true);
   view.setUint32(cmdOffset + 12, packetCount, true);
   for (let i = 0; i < packetCount; i++) {
-    const off = cmdOffset + FEX_GPU_RING_HEADER_BYTES + i * 8;
+    const off = cmdOffset + WASM_GPU_RING_HEADER_BYTES + i * 8;
     view.setUint16(off + 0, FexGpuOpcode.NOP ?? 0, true);
     view.setUint16(off + 2, 0, true);
     view.setUint32(off + 4, 8, true);

@@ -5,7 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const GPU_SERVICE_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/gpu/GpuServiceWorker.js");
-import { FEX_GPU_ABI_VERSION, FEX_GPU_RING_MAGIC } from "@wasys-dev/web-devices/gpu/GpuImports.js";
+import { WASM_GPU_ABI_VERSION, WASM_GPU_RING_MAGIC } from "@wasys-dev/web-devices/gpu/GpuImports.js";
 import { FexGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
 
 test("GpuServiceWorker requests BCn/timestamp features, sRGB viewFormats, tracks uncapturederror & device.lost, and cleans up on shutdown", async () => {
@@ -229,8 +229,8 @@ test("GpuServiceWorker reset and shutdown retire gpuBridge, release ring ctrl SA
     // Round 1 context_create + context_destroy via RPC port
     const mem = new WebAssembly.Memory({ initial: 2 });
     const hdr = new DataView(mem.buffer, 1024, 32);
-    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
     hdr.setUint32(8, 32, true);
     hdr.setUint32(12, 4096 - 32, true);
     const ctrl = new Int32Array(new SharedArrayBuffer(16));
@@ -306,8 +306,8 @@ test("GpuServiceWorker caches Int32Array ctrl views per SharedArrayBuffer across
 
     const mem = new WebAssembly.Memory({ initial: 2 });
     const hdr = new DataView(mem.buffer, 1024, 32);
-    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
     hdr.setUint32(8, 32, true);
     hdr.setUint32(12, 4096 - 32, true);
     const ctrlA = new Int32Array(new SharedArrayBuffer(16));
@@ -401,8 +401,8 @@ test("GpuServiceWorker reuses frameBitmapMsg/transferList on PRESENT and closes 
 
     const mem = new WebAssembly.Memory({ initial: 2 });
     const hdr = new DataView(mem.buffer, 1024, 32);
-    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
     hdr.setUint32(8, 32, true);
     hdr.setUint32(12, 4096 - 32, true);
     const ctrl = new Int32Array(new SharedArrayBuffer(16));
@@ -476,8 +476,8 @@ test("GpuServiceWorker MRU-caches lastCtrlView on consecutive submits", async ()
 
     const mem = new WebAssembly.Memory({ initial: 2 });
     const hdr = new DataView(mem.buffer, 1024, 32);
-    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
     hdr.setUint32(8, 32, true);
     hdr.setUint32(12, 4096 - 32, true);
     const ctrl = new Int32Array(new SharedArrayBuffer(16));
@@ -553,8 +553,8 @@ test("GpuServiceWorker detach_client destroys leaked GPU contexts and clears ctr
 
     const mem = new WebAssembly.Memory({ initial: 2 });
     const hdr = new DataView(mem.buffer, 1024, 32);
-    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
     hdr.setUint32(8, 32, true);
     hdr.setUint32(12, 4096 - 32, true);
 
@@ -1293,8 +1293,8 @@ test("GpuServiceWorker swiftshader-readback handles non-256-aligned w=300,h=4, r
 
     const mem = new WebAssembly.Memory({ initial: 2 });
     const hdr = new DataView(mem.buffer, 1024, 32);
-    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
     hdr.setUint32(8, 32, true);
     hdr.setUint32(12, 4096 - 32, true);
     const ctrl = new SharedArrayBuffer(16);
@@ -1466,8 +1466,8 @@ test("GpuServiceWorker buffer_readback forwards ctxHandle to bridge.backend.read
 
     const mem = new WebAssembly.Memory({ initial: 2, maximum: 3, shared: true });
     const hdr = new DataView(mem.buffer, 1024, 32);
-    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
     hdr.setUint32(8, 32, true);
     hdr.setUint32(12, 4096 - 32, true);
     const ctrl = new SharedArrayBuffer(16);
@@ -1618,8 +1618,8 @@ test("GpuServiceWorker swiftshader-readback coalesces overlapping presents while
     await globalThis.self.onmessage({ data: { type: "attach_client", port } });
     const mem = new WebAssembly.Memory({ initial: 2 });
     const hdr = new DataView(mem.buffer, 1024, 32);
-    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
     hdr.setUint32(8, 32, true);
     hdr.setUint32(12, 4096 - 32, true);
     const ctrl = new SharedArrayBuffer(16);
@@ -1753,8 +1753,8 @@ test("GpuServiceWorker reset destroys SwiftShader offscreen texture and staging 
     await globalThis.self.onmessage({ data: { type: "attach_client", port } });
     const mem = new WebAssembly.Memory({ initial: 2 });
     const hdr = new DataView(mem.buffer, 1024, 32);
-    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
-    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(0, WASM_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, WASM_GPU_ABI_VERSION, true);
     hdr.setUint32(8, 32, true);
     hdr.setUint32(12, 4096 - 32, true);
     const ctrl = new SharedArrayBuffer(16);

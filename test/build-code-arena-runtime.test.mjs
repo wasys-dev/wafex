@@ -2653,7 +2653,7 @@ test("memory-only workers receive compiled modules and subsequent invalidations"
   share("first");
   const received = await hydrate();
   assert.ok(new WebAssembly.Instance(received.compiledModules[0][1]));
-  const modules = host.__fexCodeCacheHostCompiledModules.get("wafex-code-cache");
+  const modules = host.__fexCodeCacheHostCompiledModules.get("wasys-code-cache");
   const cached = modules.__cachedEntries;
   await hydrate();
   assert.ok(cached);
@@ -2864,7 +2864,7 @@ test("patch_compiled_index_js cold-start default 512MiB maxByteLength grows in-p
   g.__fexCloseHostCodeCache?.();
 });
 
-test("zero-readback 2D canvas, steady-state FPS logging, and async FEX_GPU_SUBMIT_NONE backpressure wiring", async () => {
+test("zero-readback 2D canvas, steady-state FPS logging, and async WASM_GPU_SUBMIT_NONE backpressure wiring", async () => {
   const runnerHtml = fs.readFileSync(RUNNER_HTML, "utf8");
   const presenterJs = fs.readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/web-devices/display/GpuDisplayPresenter.js")), "utf8");
   const builderPy = fs.readFileSync(BUILD_SCRIPT, "utf8");
@@ -2878,7 +2878,7 @@ test("zero-readback 2D canvas, steady-state FPS logging, and async FEX_GPU_SUBMI
   assert.match(runnerHtml, /\[fex-gpu-fps\]/);
   assert.match(runnerHtml, /gpuRoundPresents\s*===\s*5\s*\|\|\s*gpuRoundPresents\s*===\s*15\s*\|\|\s*gpuRoundPresents\s*===\s*30\s*\|\|\s*gpuRoundPresents\s*===\s*60/);
 
-  // 2. Async FEX_GPU_SUBMIT_NONE wiring in builder and GpuServiceWorker
+  // 2. Async WASM_GPU_SUBMIT_NONE wiring in builder and GpuServiceWorker
   assert.match(builderPy, /GPU_CTRL_INFLIGHT_IDX\s*=\s*2/);
   assert.match(builderPy, /GPU_MAX_INFLIGHT_ASYNC_SUBMITS\s*=\s*4/);
   assert.match(builderPy, /asyncSubmit:\s*true/);

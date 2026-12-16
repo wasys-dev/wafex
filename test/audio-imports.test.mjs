@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  FEX_AUDIO_ABI_VERSION,
-  FEX_AUDIO_RING_HEADER_BYTES,
+  WASM_AUDIO_ABI_VERSION,
+  WASM_AUDIO_RING_HEADER_BYTES,
   FexAudioFormat,
   createAudioImports,
 } from "@wasys-dev/web-devices/audio/AudioImports.js";
 import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/WebAudioPlayer.js";
 
 function writeRingBytes(memory, ringOffset, capacityBytes, payload) {
-  const header = new DataView(memory.buffer, ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+  const header = new DataView(memory.buffer, ringOffset, WASM_AUDIO_RING_HEADER_BYTES);
   const writePos = header.getUint32(0, true);
-  const dataBase = ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
+  const dataBase = ringOffset + WASM_AUDIO_RING_HEADER_BYTES;
   const start = (writePos % capacityBytes) >>> 0;
   const firstLen = Math.min(payload.length, capacityBytes - start);
   new Uint8Array(memory.buffer, dataBase + start, firstLen).set(payload.subarray(0, firstLen));
@@ -45,7 +45,7 @@ test("PCM conversions read both parts of a wrapped memory64 ring above 4 GiB", (
     const api = bridge.imports.wasm_audio;
     const handle = api.stream_open(48000, 1, format, BigInt(offset), pcm.byteLength);
     assert.ok(handle > 0);
-    const header = new DataView(memory.buffer, offset, FEX_AUDIO_RING_HEADER_BYTES);
+    const header = new DataView(memory.buffer, offset, WASM_AUDIO_RING_HEADER_BYTES);
     header.setUint32(0, pcm.BYTES_PER_ELEMENT, true);
     header.setUint32(4, pcm.BYTES_PER_ELEMENT, true);
     writeRingBytes(memory, offset, pcm.byteLength, new Uint8Array(pcm.buffer));
@@ -56,8 +56,8 @@ test("PCM conversions read both parts of a wrapped memory64 ring above 4 GiB", (
 });
 
 test("wasm_audio stream_open, write_notify, wraparound, pause, underrun, and retire", () => {
-  assert.equal(FEX_AUDIO_ABI_VERSION, 1);
-  assert.equal(FEX_AUDIO_RING_HEADER_BYTES, 32);
+  assert.equal(WASM_AUDIO_ABI_VERSION, 1);
+  assert.equal(WASM_AUDIO_RING_HEADER_BYTES, 32);
 
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const events = [];
@@ -487,7 +487,7 @@ test("AudioImports handles uint32 2^32 header wraparound across non-pow2 capacit
   assert.ok(h > 0);
 
   // Position write_pos & read_pos near 2^32 boundary: 0xfffffff8 (mod 24 = 16)
-  const hdr = new DataView(memory.buffer, ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+  const hdr = new DataView(memory.buffer, ringOffset, WASM_AUDIO_RING_HEADER_BYTES);
   const startPos = 0xfffffff8;
   hdr.setUint32(0, startPos, true);
   hdr.setUint32(4, startPos, true);
@@ -516,7 +516,7 @@ test("AudioImports handles uint32 2^32 header wraparound across non-pow2 capacit
   const audioNoChunk = createAudioImports({ memory });
   const api2 = audioNoChunk.imports.wasm_audio;
   const h3 = api2.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(12288), capBytes);
-  const hdr3 = new DataView(memory.buffer, 12288, FEX_AUDIO_RING_HEADER_BYTES);
+  const hdr3 = new DataView(memory.buffer, 12288, WASM_AUDIO_RING_HEADER_BYTES);
   hdr3.setUint32(0, 0xfffffffc, true);
   hdr3.setUint32(4, 0xfffffffc, true);
   writeRingBytes(memory, 12288, capBytes, payload.subarray(0, 8));
