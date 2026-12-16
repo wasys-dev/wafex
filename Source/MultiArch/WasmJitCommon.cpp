@@ -89,6 +89,34 @@ void EmitIndirectBranchExit(CodeEmitter::FunctionEmitter& FE,
   FE.LocalGet(PCLocal);
   FE.I64Store(offsetof(MultiArchGuestState, PC));
 
+  // Inline direct-mapped indirect branch cache at statePtr + 1024 (1024 entries x 16 bytes):
+  // { uint64_t pc; uint32_t slot; uint32_t valid; }
+  FE.LocalGet(Cache.StateLocal());
+  FE.I64Const(1024);
+  FE.I64Add();
+  FE.LocalGet(PCLocal);
+  FE.I64Const(2);
+  FE.I64ShrU();
+  FE.I64Const(1023);
+  FE.I64And();
+  FE.I64Const(4);
+  FE.I64Shl();
+  FE.I64Add();
+  FE.LocalTee(GuestGPRCache::kTemp2);
+  FE.I32Load(12);
+  FE.If();
+  FE.LocalGet(GuestGPRCache::kTemp2);
+  FE.I64Load(0);
+  FE.LocalGet(PCLocal);
+  FE.I64Eq();
+  FE.If();
+  FE.LocalGet(Cache.StateLocal());
+  FE.LocalGet(GuestGPRCache::kTemp2);
+  FE.I32Load(8);
+  FE.ReturnCallIndirect(Imports.BlockTypeIdx, 0);
+  FE.End();
+  FE.End();
+
   FE.LocalGet(Cache.StateLocal());
   FE.LocalGet(PCLocal);
   FE.Call(Imports.ResolveBlockFunc);
@@ -112,7 +140,6 @@ void EmitSyscallInvocation(CodeEmitter::FunctionEmitter& FE,
                            GuestGPRCache& Cache,
                            uint64_t NextPC,
                            const MultiArchModuleImports& Imports) {
-  Cache.FlushAll();
   FE.LocalGet(Cache.StateLocal());
   FE.I64Const(static_cast<int64_t>(NextPC));
   FE.I64Store(offsetof(MultiArchGuestState, PC));
@@ -120,15 +147,13 @@ void EmitSyscallInvocation(CodeEmitter::FunctionEmitter& FE,
   FE.LocalGet(Cache.StateLocal());
   FE.Call(Imports.SyscallFunc);
   FE.If();
+  Cache.FlushAll();
   FE.LocalGet(Cache.StateLocal());
   FE.I32Const(static_cast<int32_t>(MultiArchExitReason::Halt));
   FE.I32Store(offsetof(MultiArchGuestState, ExitReason));
   FE.I64Const(static_cast<int64_t>(MultiArchExitReason::Halt));
   FE.Return();
   FE.End();
-
-  // Reload any cached GPRs that the syscall handler may have updated (e.g. X0/A0/R0).
-  Cache.ReloadAll();
 }
 
 } // namespace Wafex::MultiArch

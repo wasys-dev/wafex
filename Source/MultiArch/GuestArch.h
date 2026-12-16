@@ -62,6 +62,15 @@ struct alignas(16) MultiArchGuestState {
   uint64_t StepBudget {0};
   uint64_t InsnCount {0};
   alignas(16) uint8_t Vec[32][16] {};
+  uint32_t FastSyscallEnabled {0};
+  uint32_t Reserved2 {0};
+  uint64_t Pid {1000};
+  uint64_t Ppid {1};
+  uint64_t Tid {1000};
+  uint64_t Uid {0};
+  uint64_t Euid {0};
+  uint64_t Gid {0};
+  uint64_t Egid {0};
 };
 
 static_assert(offsetof(MultiArchGuestState, GPR) == 0);
@@ -85,7 +94,11 @@ static_assert(offsetof(MultiArchGuestState, MemSize) == 416);
 static_assert(offsetof(MultiArchGuestState, StepBudget) == 424);
 static_assert(offsetof(MultiArchGuestState, InsnCount) == 432);
 static_assert(offsetof(MultiArchGuestState, Vec) == 448);
-static_assert(sizeof(MultiArchGuestState) == 960);
+static_assert(offsetof(MultiArchGuestState, FastSyscallEnabled) == 960);
+static_assert(offsetof(MultiArchGuestState, Pid) == 968);
+static_assert(offsetof(MultiArchGuestState, Ppid) == 976);
+static_assert(offsetof(MultiArchGuestState, Tid) == 984);
+static_assert(sizeof(MultiArchGuestState) == 1024);
 
 GuestArch DetectELFArch(const uint8_t* Data, size_t Size) noexcept;
 

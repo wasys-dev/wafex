@@ -715,7 +715,8 @@ bool CompileArm32Region(const uint8_t* GuestMem,
 
   auto Enqueue = [&](uint64_t PC) {
     const uint64_t Clean = PC & ~1ULL;
-    if (Clean >= GuestMemBaseVAddr && (Clean - GuestMemBaseVAddr) + 4 <= GuestMemSize) {
+    if (Clean >= GuestMemBaseVAddr && IsExecutablePC(Clean, Opts) &&
+        (Clean - GuestMemBaseVAddr) + 4 <= GuestMemSize) {
       if (Visited.insert(Clean).second) Queue.push_back(Clean);
     }
   };

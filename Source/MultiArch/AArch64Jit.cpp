@@ -824,25 +824,75 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
 
     // SVC #imm16
     if ((Insn & 0xFFE0001FU) == 0xD4000001U) {
-      // SyscallNr = X8, SyscallArgs[0..5] = X0..X5
+      // Ensure X0 is loaded into Local 1 before branching so both FastSyscall
+      // and Else paths see consistent GuestGPRCache state.
+      Ctx.Cache.Get(0);
+      FE.Drop();
+      // SyscallNr = X8
       Ctx.LoadGPR(8, false, true);
       FE.LocalSet(GuestGPRCache::kTemp0);
+
+      // Fast state-backed path for read-only identity syscalls when enabled by host:
+      // 172=getpid, 173=getppid, 174=getuid, 175=geteuid, 176=getgid, 177=getegid, 178=gettid
       FE.LocalGet(Ctx.StateLocal());
+      FE.I32Load(offsetof(MultiArchGuestState, FastSyscallEnabled));
       FE.LocalGet(GuestGPRCache::kTemp0);
-      FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
-      for (uint32_t I = 0; I < 6; ++I) {
-        Ctx.LoadGPR(I, false, true);
-        FE.LocalSet(GuestGPRCache::kTemp0);
+      FE.I64Const(172);
+      FE.I64GeU();
+      FE.I32And();
+      FE.LocalGet(GuestGPRCache::kTemp0);
+      FE.I64Const(178);
+      FE.I64LeU();
+      FE.I32And();
+      FE.If();
+      {
+        auto EmitFastCase = [&](int64_t Nr, uint64_t Off) {
+          FE.LocalGet(GuestGPRCache::kTemp0);
+          FE.I64Const(Nr);
+          FE.I64Eq();
+          FE.If();
+          FE.LocalGet(Ctx.StateLocal());
+          FE.I64Load(Off);
+          Ctx.StoreGPR(0, false, true);
+          FE.Else();
+        };
+        EmitFastCase(172, offsetof(MultiArchGuestState, Pid));
+        EmitFastCase(173, offsetof(MultiArchGuestState, Ppid));
+        EmitFastCase(178, offsetof(MultiArchGuestState, Tid));
+        EmitFastCase(174, offsetof(MultiArchGuestState, Uid));
+        EmitFastCase(175, offsetof(MultiArchGuestState, Euid));
+        EmitFastCase(176, offsetof(MultiArchGuestState, Gid));
+        // 177 = getegid (guaranteed by range 172..178)
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Load(offsetof(MultiArchGuestState, Egid));
+        Ctx.StoreGPR(0, false, true);
+        for (int K = 0; K < 6; ++K) FE.End();
+      }
+      FE.Else();
+      {
         FE.LocalGet(Ctx.StateLocal());
         FE.LocalGet(GuestGPRCache::kTemp0);
-        FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
+        FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
+        for (uint32_t I = 0; I < 6; ++I) {
+          if (I == 0 || Ctx.Cache.IsLoaded(I)) {
+            FE.LocalGet(1 + I);
+          } else {
+            FE.LocalGet(Ctx.StateLocal());
+            FE.I64Load(static_cast<uint64_t>(I) * 8);
+          }
+          FE.LocalSet(GuestGPRCache::kTemp0);
+          FE.LocalGet(Ctx.StateLocal());
+          FE.LocalGet(GuestGPRCache::kTemp0);
+          FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
+        }
+        Ctx.FlushFlags();
+        EmitSyscallInvocation(FE, Ctx.Cache, PC + 4, Ctx.Imports);
+        // Load SyscallRet -> X0
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
+        Ctx.StoreGPR(0, false, true);
       }
-      Ctx.FlushFlags();
-      EmitSyscallInvocation(FE, Ctx.Cache, PC + 4, Ctx.Imports);
-      // Load SyscallRet -> X0
-      FE.LocalGet(Ctx.StateLocal());
-      FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
-      Ctx.StoreGPR(0, false, true);
+      FE.End();
       return true;
     }
 
@@ -2046,6 +2096,142 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       }
     }
 
+    // AdvSIMD Permute: UZP1(1), TRN1(2), ZIP1(3), UZP2(5), TRN2(6), ZIP2(7)
+    // Encoding: 0 Q 0 01110 size 0 Rm 0 opc[2:0] 10 Rn Rd
+    if ((Insn & 0xBF208C00U) == 0x0E000800U) {
+      const bool Q = Bit(Insn, 30);
+      const uint32_t Size = Bits(Insn, 23, 22);
+      const uint32_t Rm = Bits(Insn, 20, 16);
+      const uint32_t Opc = Bits(Insn, 14, 12);
+      const uint32_t Rn = Bits(Insn, 9, 5);
+      const uint32_t Rd = Bits(Insn, 4, 0);
+      if (Opc == 1 || Opc == 2 || Opc == 3 || Opc == 5 || Opc == 6 || Opc == 7) {
+        const uint32_t ElemBytes = 1U << Size;
+        const uint32_t TotalBytes = Q ? 16U : 8U;
+        const uint32_t NumElems = TotalBytes / ElemBytes;
+        std::array<uint8_t, 16> Lanes {};
+        Lanes.fill(0);
+        for (uint32_t E = 0; E < NumElems; ++E) {
+          uint32_t SrcElem = 0;
+          bool FromM = false;
+          if (Opc == 1 || Opc == 5) { // UZP1 / UZP2
+            const uint32_t PairIdx = (E * 2U) + (Opc == 5 ? 1U : 0U);
+            if (PairIdx < NumElems) {
+              SrcElem = PairIdx;
+              FromM = false;
+            } else {
+              SrcElem = PairIdx - NumElems;
+              FromM = true;
+            }
+          } else if (Opc == 3 || Opc == 7) { // ZIP1 / ZIP2
+            const uint32_t Base = (Opc == 7) ? (NumElems / 2U) : 0U;
+            SrcElem = Base + (E / 2U);
+            FromM = (E & 1U) != 0;
+          } else { // TRN1 (2) / TRN2 (6)
+            SrcElem = (E & ~1U) + (Opc == 6 ? 1U : 0U);
+            FromM = (E & 1U) != 0;
+          }
+          const uint32_t SrcByteBase = (FromM ? 16U : 0U) + SrcElem * ElemBytes;
+          for (uint32_t B = 0; B < ElemBytes; ++B) {
+            Lanes[E * ElemBytes + B] = static_cast<uint8_t>(SrcByteBase + B);
+          }
+        }
+        FE.LocalGet(Ctx.StateLocal());
+        FE.LocalGet(Ctx.StateLocal());
+        FE.V128Load(VecFieldOffset(Rn));
+        FE.LocalGet(Ctx.StateLocal());
+        FE.V128Load(VecFieldOffset(Rm));
+        FE.I8x16Shuffle(Lanes);
+        FE.V128Store(VecFieldOffset(Rd));
+        if (!Q) {
+          FE.LocalGet(Ctx.StateLocal());
+          FE.I64Const(0);
+          FE.I64Store(VecFieldOffset(Rd) + 8);
+        }
+        return true;
+      }
+    }
+
+    // MLA / MLS Vd.T, Vn.T, Vm.T (0x0E209400 / 0x2E209400 / 0x4E209400 / 0x6E209400)
+    if ((Insn & 0x9F20FC00U) == 0x0E209400U) {
+      const bool Q = Bit(Insn, 30);
+      const bool IsSub = Bit(Insn, 29);
+      const uint32_t Size = Bits(Insn, 23, 22);
+      const uint32_t Rm = Bits(Insn, 20, 16);
+      const uint32_t Rn = Bits(Insn, 9, 5);
+      const uint32_t Rd = Bits(Insn, 4, 0);
+      if (Size == 0 || Size == 1 || Size == 2) {
+        FE.LocalGet(Ctx.StateLocal());
+        FE.LocalGet(Ctx.StateLocal());
+        FE.V128Load(VecFieldOffset(Rd));
+        if (Size == 0) {
+          std::array<uint8_t, 16> EvenBytes = {0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30};
+          FE.LocalGet(Ctx.StateLocal()); FE.V128Load(VecFieldOffset(Rn)); FE.I16x8ExtendLowI8x16U();
+          FE.LocalGet(Ctx.StateLocal()); FE.V128Load(VecFieldOffset(Rm)); FE.I16x8ExtendLowI8x16U();
+          FE.I16x8Mul();
+          FE.LocalGet(Ctx.StateLocal()); FE.V128Load(VecFieldOffset(Rn)); FE.I16x8ExtendHighI8x16U();
+          FE.LocalGet(Ctx.StateLocal()); FE.V128Load(VecFieldOffset(Rm)); FE.I16x8ExtendHighI8x16U();
+          FE.I16x8Mul();
+          FE.I8x16Shuffle(EvenBytes);
+          if (IsSub) FE.I8x16Sub(); else FE.I8x16Add();
+        } else {
+          FE.LocalGet(Ctx.StateLocal()); FE.V128Load(VecFieldOffset(Rn));
+          FE.LocalGet(Ctx.StateLocal()); FE.V128Load(VecFieldOffset(Rm));
+          if (Size == 1) { FE.I16x8Mul(); if (IsSub) FE.I16x8Sub(); else FE.I16x8Add(); }
+          else { FE.I32x4Mul(); if (IsSub) FE.I32x4Sub(); else FE.I32x4Add(); }
+        }
+        FE.V128Store(VecFieldOffset(Rd));
+        if (!Q) {
+          FE.LocalGet(Ctx.StateLocal());
+          FE.I64Const(0);
+          FE.I64Store(VecFieldOffset(Rd) + 8);
+        }
+        return true;
+      }
+    }
+
+    // ADDP Vd.T, Vn.T, Vm.T (0x0E20BC00 / 0x4E20BC00)
+    if ((Insn & 0xBF20FC00U) == 0x0E20BC00U) {
+      const bool Q = Bit(Insn, 30);
+      const uint32_t Size = Bits(Insn, 23, 22);
+      const uint32_t Rm = Bits(Insn, 20, 16);
+      const uint32_t Rn = Bits(Insn, 9, 5);
+      const uint32_t Rd = Bits(Insn, 4, 0);
+      const uint32_t ElemBytes = 1U << Size;
+      const uint32_t TotalBytes = Q ? 16U : 8U;
+      const uint32_t NumElems = TotalBytes / ElemBytes;
+      std::array<uint8_t, 16> Even {};
+      std::array<uint8_t, 16> Odd {};
+      for (uint32_t E = 0; E < NumElems; ++E) {
+        const bool FromM = (E * 2U) >= NumElems;
+        const uint32_t SrcBase = (FromM ? 16U : 0U) + ((E * 2U) % NumElems) * ElemBytes;
+        for (uint32_t B = 0; B < ElemBytes; ++B) {
+          Even[E * ElemBytes + B] = static_cast<uint8_t>(SrcBase + B);
+          Odd[E * ElemBytes + B] = static_cast<uint8_t>(SrcBase + ElemBytes + B);
+        }
+      }
+      FE.LocalGet(Ctx.StateLocal());
+      FE.LocalGet(Ctx.StateLocal()); FE.V128Load(VecFieldOffset(Rn));
+      FE.LocalGet(Ctx.StateLocal()); FE.V128Load(VecFieldOffset(Rm));
+      FE.I8x16Shuffle(Even);
+      FE.LocalGet(Ctx.StateLocal()); FE.V128Load(VecFieldOffset(Rn));
+      FE.LocalGet(Ctx.StateLocal()); FE.V128Load(VecFieldOffset(Rm));
+      FE.I8x16Shuffle(Odd);
+      switch (Size) {
+        case 0: FE.I8x16Add(); break;
+        case 1: FE.I16x8Add(); break;
+        case 2: FE.I32x4Add(); break;
+        case 3: FE.I64x2Add(); break;
+      }
+      FE.V128Store(VecFieldOffset(Rd));
+      if (!Q) {
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Const(0);
+        FE.I64Store(VecFieldOffset(Rd) + 8);
+      }
+      return true;
+    }
+
     // EXT Vd.T, Vn.T, Vm.T, #imm4 (0x2E000000 / 0x6E000000)
     if ((Insn & 0xBFE08400U) == 0x2E000000U) {
       const bool Q = Bit(Insn, 30);
@@ -2252,24 +2438,63 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
         Fill64(Pair);
       };
       if (Cmode == 0xE) {
-        uint64_t Val = 0;
-        for (uint32_t B = 0; B < 8; ++B) {
-          if ((Imm8 >> B) & 1U) Val |= (0xFFULL << (B * 8));
+        if (!Op) { // MOVI Vd.8B/16B, #imm8
+          for (uint32_t B = 0; B < (Q ? 16U : 8U); ++B) {
+            Bytes[B] = Imm8;
+          }
+        } else { // MOVI Vd.2D, #imm64 (0xE, Op==1)
+          uint64_t Val = 0;
+          for (uint32_t B = 0; B < 8; ++B) {
+            if ((Imm8 >> B) & 1U) Val |= (0xFFULL << (B * 8));
+          }
+          Fill64(Val);
         }
-        Fill64(Val);
       } else if ((Cmode & 0x9U) == 0x0U) { // 32-bit shifted
         const uint32_t Shift = (Cmode >> 1) * 8;
         Fill32(static_cast<uint32_t>(Imm8) << Shift);
       } else if (Cmode == 0xC || Cmode == 0xD) { // 32-bit shifting ones
         const uint32_t Shift = (Cmode == 0xC) ? 8 : 16;
         Fill32((static_cast<uint32_t>(Imm8) << Shift) | ((1U << Shift) - 1U));
-      } else if (Cmode == 0x8 || Cmode == 0xA) { // 16-bit
-        const uint32_t Shift = (Cmode == 0x8) ? 0 : 8;
+      } else if (Cmode == 0x8 || Cmode == 0xA || Cmode == 0x9 || Cmode == 0xB) { // 16-bit MOVI/MVNI/ORR/BIC
+        const uint32_t Shift = (Cmode == 0x8 || Cmode == 0x9) ? 0 : 8;
+        const bool IsModify = (Cmode & 1U) != 0;
         uint16_t V16 = static_cast<uint16_t>(Imm8 << Shift);
         if (Op) V16 = static_cast<uint16_t>(~V16);
         uint32_t Pair = static_cast<uint32_t>(V16) | (static_cast<uint32_t>(V16) << 16);
         uint64_t Quad = static_cast<uint64_t>(Pair) | (static_cast<uint64_t>(Pair) << 32);
         Fill64(Quad);
+        if (IsModify) {
+          FE.LocalGet(Ctx.StateLocal());
+          FE.LocalGet(Ctx.StateLocal());
+          FE.V128Load(VecFieldOffset(Rd));
+          FE.V128Const(Bytes);
+          if (Op) FE.V128And(); else FE.V128Or();
+          FE.V128Store(VecFieldOffset(Rd));
+          if (!Q) {
+            FE.LocalGet(Ctx.StateLocal());
+            FE.I64Const(0);
+            FE.I64Store(VecFieldOffset(Rd) + 8);
+          }
+          return true;
+        }
+      } else if ((Cmode & 0x9U) == 0x1U) { // 32-bit shifted ORR/BIC
+        const uint32_t Shift = (Cmode >> 1) * 8;
+        uint32_t Val = static_cast<uint32_t>(Imm8) << Shift;
+        if (Op) Val = ~Val;
+        uint64_t Pair = static_cast<uint64_t>(Val) | (static_cast<uint64_t>(Val) << 32);
+        Fill64(Pair);
+        FE.LocalGet(Ctx.StateLocal());
+        FE.LocalGet(Ctx.StateLocal());
+        FE.V128Load(VecFieldOffset(Rd));
+        FE.V128Const(Bytes);
+        if (Op) FE.V128And(); else FE.V128Or();
+        FE.V128Store(VecFieldOffset(Rd));
+        if (!Q) {
+          FE.LocalGet(Ctx.StateLocal());
+          FE.I64Const(0);
+          FE.I64Store(VecFieldOffset(Rd) + 8);
+        }
+        return true;
       } else {
         return false;
       }
@@ -2278,6 +2503,57 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       FE.V128Store(VecFieldOffset(Rd));
       return true;
     }
+    // Scalar DUP (element): MOV Bd/Hd/Sd/Dd, Vn.T[idx] (0x5E000400)
+    if ((Insn & 0xFFE0FC00U) == 0x5E000400U) {
+      const uint32_t Imm5 = Bits(Insn, 20, 16);
+      const uint32_t Rn = Bits(Insn, 9, 5);
+      const uint32_t Rd = Bits(Insn, 4, 0);
+      if ((Imm5 & 7U) == 4) { // S[idx]
+        const uint32_t Idx = Imm5 >> 3;
+        FE.LocalGet(Ctx.StateLocal());
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Load32U(VecFieldOffset(Rn) + static_cast<uint64_t>(Idx) * 4);
+        FE.I64Store(VecFieldOffset(Rd));
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Const(0);
+        FE.I64Store(VecFieldOffset(Rd) + 8);
+        return true;
+      }
+      if ((Imm5 & 15U) == 8) { // D[idx]
+        const uint32_t Idx = Imm5 >> 4;
+        FE.LocalGet(Ctx.StateLocal());
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Load(VecFieldOffset(Rn) + static_cast<uint64_t>(Idx) * 8);
+        FE.I64Store(VecFieldOffset(Rd));
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Const(0);
+        FE.I64Store(VecFieldOffset(Rd) + 8);
+        return true;
+      }
+      if ((Imm5 & 3U) == 2) { // H[idx]
+        const uint32_t Idx = Imm5 >> 2;
+        FE.LocalGet(Ctx.StateLocal());
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Load16U(VecFieldOffset(Rn) + static_cast<uint64_t>(Idx) * 2);
+        FE.I64Store(VecFieldOffset(Rd));
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Const(0);
+        FE.I64Store(VecFieldOffset(Rd) + 8);
+        return true;
+      }
+      if ((Imm5 & 1U) == 1) { // B[idx]
+        const uint32_t Idx = Imm5 >> 1;
+        FE.LocalGet(Ctx.StateLocal());
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Load8U(VecFieldOffset(Rn) + static_cast<uint64_t>(Idx));
+        FE.I64Store(VecFieldOffset(Rd));
+        FE.LocalGet(Ctx.StateLocal());
+        FE.I64Const(0);
+        FE.I64Store(VecFieldOffset(Rd) + 8);
+        return true;
+      }
+    }
+
     // UMOV Wd/Xd, Vn.T[idx] (0x0E003C00 / 0x4E003C00)
     if ((Insn & 0xBFE0FC00U) == 0x0E003C00U) {
       const bool Q = Bit(Insn, 30);
@@ -2321,8 +2597,13 @@ A64ScannedBlock ScanA64Block(const uint8_t* Mem,
   Block.StartPC = StartPC;
   uint64_t PC = StartPC;
   for (uint32_t I = 0; I < Opts.MaxBlockInsns; ++I) {
+    if (!IsExecutablePC(PC, Opts)) {
+      Block.Term.Kind = Block.Insns.empty() ? InsnKind::Unimplemented : InsnKind::Normal;
+      Block.Term.FallthroughPC = PC;
+      break;
+    }
     uint32_t Insn = 0;
-    if (!ReadGuestU32(Mem, MemSize, BaseVAddr, PC, Insn)) {
+    if (!ReadGuestU32(Mem, MemSize, BaseVAddr, PC, Insn) || Insn == 0U) {
       Block.Term.Kind = InsnKind::Unimplemented;
       Block.Term.FallthroughPC = PC;
       break;
@@ -2354,6 +2635,117 @@ A64ScannedBlock ScanA64Block(const uint8_t* Mem,
   return Block;
 }
 
+bool TryEmitFusedLoopCmpBranch(A64EmitCtx& Ctx,
+                               uint32_t CmpInsn,
+                               uint32_t BrInsn,
+                               uint64_t BrPC,
+                               bool InLoopWrapper) {
+  if (!InLoopWrapper || (BrInsn & 0xFF000010U) != 0x54000000U) {
+    return false;
+  }
+  const int64_t Off = SignExtend(Bits(BrInsn, 23, 5), 19) * 4;
+  const uint64_t TargetPC = static_cast<uint64_t>(static_cast<int64_t>(BrPC) + Off);
+  if (TargetPC != Ctx.BlockStartPC) {
+    return false;
+  }
+  const uint32_t Cond = Bits(BrInsn, 3, 0);
+  if (Cond == 6 || Cond == 7 || Cond >= 14) { // VS/VC/AL/NV
+    return false;
+  }
+
+  auto& FE = Ctx.FE;
+  auto EmitCompare = [&](bool Is64) -> bool {
+    switch (Cond) {
+      case 0: FE.I64Eq(); return true;   // EQ
+      case 1: FE.I64Ne(); return true;   // NE
+      case 2: FE.I64GeU(); return true;  // CS/HS
+      case 3: FE.I64LtU(); return true;  // CC/LO
+      case 4: // MI: (lhs - rhs) < 0
+      case 5: // PL: (lhs - rhs) >= 0
+      {
+        FE.I64Sub();
+        if (!Is64) { FE.I32WrapI64(); FE.I64ExtendI32S(); }
+        FE.I64Const(0);
+        if (Cond == 4) FE.I64LtS(); else FE.I64GeS();
+        return true;
+      }
+      case 8: FE.I64GtU(); return true;  // HI
+      case 9: FE.I64LeU(); return true;  // LS
+      case 10: // GE (signed)
+      case 11: // LT (signed)
+      case 12: // GT (signed)
+      case 13: // LE (signed)
+        if (Cond == 10) FE.I64GeS();
+        else if (Cond == 11) FE.I64LtS();
+        else if (Cond == 12) FE.I64GtS();
+        else FE.I64LeS();
+        return true;
+      default: return false;
+    }
+  };
+
+  // Case 1: SUBS Rd/XZR, Rn, #imm12 (0x71000000)
+  if ((CmpInsn & 0x7F800000U) == 0x71000000U) {
+    const bool Is64 = Bit(CmpInsn, 31);
+    const uint32_t Rn = Bits(CmpInsn, 9, 5);
+    const uint32_t Rd = Bits(CmpInsn, 4, 0);
+    const uint64_t Imm = Bits(CmpInsn, 21, 10) << (Bit(CmpInsn, 22) ? 12U : 0U);
+    const bool SignedCond = (Cond >= 10 && Cond <= 13);
+
+    if (Rd != 31) {
+      if (Cond != 0 && Cond != 1) return false;
+      Ctx.LoadGPR(Rn, true, Is64);
+      FE.I64Const(static_cast<int64_t>(Imm));
+      FE.I64Sub();
+      if (!Is64) {
+        FE.I64Const(0xFFFFFFFFLL);
+        FE.I64And();
+      }
+      FE.LocalTee(GuestGPRCache::kTemp0);
+      Ctx.StoreGPR(Rd, false, Is64);
+      FE.LocalGet(GuestGPRCache::kTemp0);
+      FE.I64Const(0);
+      if (Cond == 0) FE.I64Eq(); else FE.I64Ne();
+      FE.BrIf(0);
+      return true;
+    }
+
+    if (SignedCond && !Is64) {
+      Ctx.LoadGPR(Rn, true, false);
+      FE.I32WrapI64(); FE.I64ExtendI32S();
+      FE.I64Const(static_cast<int64_t>(static_cast<int32_t>(Imm)));
+    } else {
+      Ctx.LoadGPR(Rn, true, Is64);
+      FE.I64Const(static_cast<int64_t>(Imm));
+    }
+    if (!EmitCompare(Is64)) return false;
+    FE.BrIf(0);
+    return true;
+  }
+
+  // Case 2: CMP Rn, Rm (unshifted reg, Rd == 31, 0x6B00001F)
+  if ((CmpInsn & 0x7FE0FC1FU) == 0x6B00001FU) {
+    const bool Is64 = Bit(CmpInsn, 31);
+    const uint32_t Rm = Bits(CmpInsn, 20, 16);
+    const uint32_t Rn = Bits(CmpInsn, 9, 5);
+    const bool SignedCond = (Cond >= 10 && Cond <= 13);
+    if (SignedCond && !Is64) {
+      Ctx.LoadGPR(Rn, true, false);
+      FE.I32WrapI64(); FE.I64ExtendI32S();
+      Ctx.LoadGPR(Rm, false, false);
+      FE.I32WrapI64(); FE.I64ExtendI32S();
+    } else {
+      Ctx.LoadGPR(Rn, true, Is64);
+      Ctx.LoadGPR(Rm, false, Is64);
+    }
+    if (!EmitCompare(Is64)) return false;
+    FE.BrIf(0);
+    return true;
+  }
+
+  return false;
+}
+
 fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
                                         uint64_t BaseVAddr,
                                         const MultiArchModuleImports& Imports,
@@ -2380,6 +2772,7 @@ fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
       if (UsedRegs[R]) {
         Cache.Get(R);
         FE.Drop();
+        Cache.MarkDirty(R);
       }
     }
     Ctx.EnsureFlagsLoaded();
@@ -2391,6 +2784,32 @@ fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
   for (size_t I = 0; I < Block.Insns.size(); ++I) {
     const uint32_t Insn = Block.Insns[I];
     const auto Kind = ClassifyInsn(Insn, PC);
+    if (I + 1 < Block.Insns.size()) {
+      bool FlagsLive = false;
+      for (size_t K = I + 2; K < Block.Insns.size(); ++K) {
+        const uint32_t Follow = Block.Insns[K];
+        const bool IsBCond = (Follow & 0xFF000010U) == 0x54000000U;
+        const bool IsCSel = (Follow & 0x1FE00000U) == 0x1A800000U;
+        const bool IsCCmp = (Follow & 0x1FE00C00U) == 0x1A400000U;
+        const bool IsAdcSbc = (Follow & 0x1FE00000U) == 0x1A000000U;
+        if (IsBCond || IsCSel || IsCCmp || IsAdcSbc) {
+          FlagsLive = true;
+          break;
+        }
+        if ((Follow & 0x1F800000U) == 0x31000000U ||
+            (Follow & 0x1F200000U) == 0x2B000000U ||
+            (Follow & 0x7FE00000U) == 0x6A000000U ||
+            (Follow & 0x7F800000U) == 0x72000000U) {
+          break;
+        }
+      }
+      if (!FlagsLive &&
+          TryEmitFusedLoopCmpBranch(Ctx, Insn, Block.Insns[I + 1], PC + 4, Block.HasIntraLoop)) {
+        ++I;
+        PC += 8;
+        continue;
+      }
+    }
     if (!EmitA64Instruction(Ctx, Insn, PC, Block.HasIntraLoop)) {
       Ctx.FlushStateForExit();
       FE.LocalGet(0);
@@ -2552,7 +2971,9 @@ bool CompileAArch64Region(const uint8_t* GuestMem,
   std::vector<A64ScannedBlock> Blocks;
 
   auto Enqueue = [&](uint64_t PC) {
-    if (PC >= GuestMemBaseVAddr && (PC & 3U) == 0 && (PC - GuestMemBaseVAddr) + 4 <= GuestMemSize) {
+    uint32_t Word = 0;
+    if (PC >= GuestMemBaseVAddr && (PC & 3U) == 0 && IsExecutablePC(PC, Opts) &&
+        ReadGuestU32(GuestMem, GuestMemSize, GuestMemBaseVAddr, PC, Word) && Word != 0U) {
       if (Visited.insert(PC).second) {
         Queue.push_back(PC);
       }
@@ -2587,7 +3008,7 @@ bool CompileAArch64Region(const uint8_t* GuestMem,
       }
       CurPC += 4;
     }
-    if (Scanned.Term.Kind == InsnKind::Normal) {
+    if (Scanned.Term.Kind == InsnKind::Normal || Scanned.Term.Kind == InsnKind::Syscall) {
       Enqueue(Scanned.Term.FallthroughPC);
     }
 

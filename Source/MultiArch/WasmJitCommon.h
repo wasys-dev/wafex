@@ -14,6 +14,11 @@
 
 namespace Wafex::MultiArch {
 
+struct ExecRange {
+  uint64_t Start {0};
+  uint64_t End {0};
+};
+
 struct WasmJitOptions {
   uint32_t MaxBlockInsns {256};
   uint32_t MaxRegionBlocks {4096};
@@ -21,7 +26,20 @@ struct WasmJitOptions {
   bool EnableSIMD {true};
   uint64_t InitialMemoryPages {512};   // 32 MiB
   uint64_t MaximumMemoryPages {16384}; // 1 GiB
+  std::vector<ExecRange> ExecRanges;
 };
+
+inline bool IsExecutablePC(uint64_t PC, const WasmJitOptions& Opts) {
+  if (Opts.ExecRanges.empty()) {
+    return true;
+  }
+  for (const auto& R : Opts.ExecRanges) {
+    if (PC >= R.Start && PC + 4 <= R.End) {
+      return true;
+    }
+  }
+  return false;
+}
 
 struct CompiledWasmBlock {
   uint64_t EntryPC {0};
@@ -84,6 +102,10 @@ public:
     return Locals;
   }
 
+  bool IsLoaded(uint32_t Reg) const noexcept {
+    return Reg < 32 && Loaded_[Reg];
+  }
+
   void Get(uint32_t Reg) {
     if (Reg < 32 && !Loaded_[Reg]) {
       FE_.LocalGet(StateLocal_);
@@ -110,6 +132,12 @@ public:
       Loaded_[Reg] = true;
       Dirty_[Reg] = true;
       FE_.LocalTee(1 + Reg);
+    }
+  }
+
+  void MarkDirty(uint32_t Reg) {
+    if (Reg < 32) {
+      Dirty_[Reg] = true;
     }
   }
 

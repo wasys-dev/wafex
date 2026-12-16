@@ -938,7 +938,8 @@ bool CompileRiscVRegion(GuestArch Arch,
   std::vector<RVScannedBlock> Blocks;
 
   auto Enqueue = [&](uint64_t PC) {
-    if (PC >= GuestMemBaseVAddr && (PC & 1U) == 0 && (PC - GuestMemBaseVAddr) + 2 <= GuestMemSize) {
+    if (PC >= GuestMemBaseVAddr && (PC & 1U) == 0 && IsExecutablePC(PC, Opts) &&
+        (PC - GuestMemBaseVAddr) + 2 <= GuestMemSize) {
       if (Visited.insert(PC).second) Queue.push_back(PC);
     }
   };

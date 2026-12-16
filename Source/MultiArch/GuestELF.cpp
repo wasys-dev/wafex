@@ -177,7 +177,7 @@ bool LoadStaticELF(const uint8_t* Data,
     if (Info.Type == kPtPhdr) {
       ExplicitPhdrVAddr = Info.VAddr;
     } else if (Info.Type == kPtLoad && Info.MemSz > 0) {
-      if (Info.Offset + Info.FileSz > Size) {
+      if (Info.FileSz > 0 && (Info.Offset > Size || Info.FileSz > Size - Info.Offset)) {
         return SetError("ELF PT_LOAD segment exceeds file size");
       }
       MinVAddr = std::min(MinVAddr, AlignDown(Info.VAddr, 4096));
