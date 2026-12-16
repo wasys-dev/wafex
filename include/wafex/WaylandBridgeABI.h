@@ -58,7 +58,7 @@ FEX_WL_STATIC_ASSERT(sizeof(FexWlEventRing) == 16 + FEX_WL_EVENT_RING_CAPACITY *
 
 #if defined(__wasm__)
 #ifndef WAFEX_WAYLAND_IMPORT_MODULE
-#define WAFEX_WAYLAND_IMPORT_MODULE "wasm_wayland_v1"
+#define WAFEX_WAYLAND_IMPORT_MODULE "wasm_wayland"
 #endif
 
 __attribute__((import_module(WAFEX_WAYLAND_IMPORT_MODULE), import_name("connect")))

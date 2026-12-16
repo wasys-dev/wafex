@@ -52,7 +52,7 @@ test("createGpuImports rejects BigInt pointer overflow and validates buffer_read
       },
     },
   });
-  const fns = bridge.imports.fex_gpu_v1;
+  const fns = bridge.imports.wasm_gpu;
 
   assert.equal(fns.context_create(1, BigInt(Number.MAX_SAFE_INTEGER), 4096, 4096n, 256), -22);
   const ctx = fns.context_create(1, BigInt(ringAddr), ringBytes, 4096n, 256);

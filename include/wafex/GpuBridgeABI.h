@@ -447,7 +447,7 @@ FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdGenerateMipmap) == 16, "FexGpuCmdGenerateM
 
 #if defined(__wasm__)
 #ifndef WAFEX_GPU_IMPORT_MODULE
-#define WAFEX_GPU_IMPORT_MODULE "wasm_gpu_v1"
+#define WAFEX_GPU_IMPORT_MODULE "wasm_gpu"
 #endif
 
 __attribute__((import_module(WAFEX_GPU_IMPORT_MODULE), import_name("context_create")))

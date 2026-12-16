@@ -15,15 +15,15 @@
 #error "Build with the fixed Wasm64 SDK and its WAFEX_MAX_MEMORY_PAGES"
 #endif
 
-__attribute__((import_module("fex_jit_v1"), import_name("create")))
+__attribute__((import_module("wasm_code_arena"), import_name("create")))
 uint32_t arena_create(void);
-__attribute__((import_module("fex_jit_v1"), import_name("destroy")))
+__attribute__((import_module("wasm_code_arena"), import_name("destroy")))
 uint32_t arena_destroy(uint32_t id);
-__attribute__((import_module("fex_jit_v1"), import_name("publish")))
+__attribute__((import_module("wasm_code_arena"), import_name("publish")))
 uint64_t arena_publish(uint32_t id, uint32_t generation, const uint8_t *module, size_t length, uint32_t count);
-__attribute__((import_module("fex_jit_v1"), import_name("release")))
+__attribute__((import_module("wasm_code_arena"), import_name("release")))
 uint32_t arena_release(uint32_t id, uint32_t generation);
-__attribute__((import_module("fex_jit_v1"), import_name("invoke")))
+__attribute__((import_module("wasm_code_arena"), import_name("invoke")))
 uint64_t arena_invoke(uint32_t id, uint32_t generation, uint32_t ordinal, uint64_t value);
 
 __attribute__((export_name("WafexProbeHelper")))

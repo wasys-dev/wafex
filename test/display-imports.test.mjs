@@ -55,7 +55,7 @@ test("surface create, dirty-rect present with ARGB8888->RGBA swizzle, and destro
     onPresent: (ev) => presented.push(ev),
     onSurfaceDestroy: (ev) => destroyed.push(ev),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   assert.equal(api.surface_create(0, 10, FexDispPixelFormat.ARGB8888, 0n, 40), -22);
   assert.equal(api.surface_create(4, 4, 99, 0n, 16), -22);
@@ -96,7 +96,7 @@ test("poll_events drains both sharedInputRing and pushEvent into FexDispEventRin
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const sharedRing = createSharedInputRing(8);
   const disp = createDisplayImports({ memory, sharedInputRing: sharedRing });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   const guestRingOffset = 4096;
   makeRingInMemory(memory, guestRingOffset, 64);
@@ -292,7 +292,7 @@ test("DisplayImports clipboard_set/clipboard_get supports UTF-8 multi-byte, trun
     sharedClipboardBuffer: sab,
     onClipboardSet: (text) => events.push(text),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   // Guest -> Host UTF-8 multi-byte clipboard_set
   const text1 = "Hello 🌍 剪贴板!";
@@ -349,7 +349,7 @@ test("DisplayImports reuses per-surface RGBA scratch buffer and cached memory vi
     memory,
     onPresent: (ev) => presented.push(ev),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
   const shmAddr = 4096;
   const handle = api.surface_create(16, 16, FexDispPixelFormat.ABGR8888, BigInt(shmAddr), 64);
   assert.ok(handle > 0);
@@ -392,7 +392,7 @@ test("DisplayImports ARGB8888 and XRGB8888 swizzle matches byte-exact RGBA for a
     memory,
     onPresent: (ev) => presented.push(new Uint8Array(ev.pixels)),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
   const memBytes = new Uint8Array(memory.buffer);
 
   // Aligned ARGB8888 (offset 1024, stride 8)
@@ -438,7 +438,7 @@ test("DisplayImports 1-entry MRU surface lookup cache hits on repeated presents 
     memory,
     onPresent: (ev) => presented.push(ev.handle),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
   const h1 = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 1024n, 16);
   const h2 = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 2048n, 16);
   assert.ok(h1 > 0 && h2 > 0);
@@ -464,7 +464,7 @@ test("DisplayImports reuses exact pixel view references on repeated full-frame a
     memory,
     onPresent: (ev) => presented.push(ev.pixels),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
   const shmAddr = 2048;
   // 4x4 ARGB8888 with padded stride 24 bytes (6 u32s per row)
   const h = api.surface_create(4, 4, FexDispPixelFormat.ARGB8888, BigInt(shmAddr), 24);
@@ -511,7 +511,7 @@ test("DisplayImports clamps overhanging/negative damage rects and early-outs on 
     memory,
     onPresent: (ev) => events.push({ x: ev.x, y: ev.y, w: ev.width, h: ev.height, pixels: new Uint8Array(ev.pixels) }),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
   const shmAddr = 1024;
   const h = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, BigInt(shmAddr), 16);
   const memBytes = new Uint8Array(memory.buffer);
@@ -572,7 +572,7 @@ test("GpuServiceWorker prewarms high-performance WebGPU with 5000ms timeout and 
 test("DisplayImports poll_events handles aligned Int32Array fast-path, unaligned DataView fallback, and batch splice", () => {
   const memory = new WebAssembly.Memory({ initial: 1 });
   const disp = createDisplayImports({ memory });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   // Aligned guest ring at 4096
   const alignedPtr = 4096;
@@ -655,7 +655,7 @@ test("DisplayImports stress-tests input-ring wraparound (including uint32 head/t
     sharedInputRing: sharedRing,
     onPresent: (ev) => events.push({ x: ev.x, y: ev.y, w: ev.width, h: ev.height }),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   // 1. Corrupt/undersized shared ring guards
   assert.equal(pushEventToSharedRing(new ArrayBuffer(8), { type: 1 }), false);
@@ -797,7 +797,7 @@ test("DisplayImports enforces clipboard/ring bounds and clears cached SAB/memory
     sharedInputRing,
     onSurfaceDestroy: ({ handle }) => destroyed.push(handle),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   // 1. Invalid clipboard pointers/lengths return -22 (-EINVAL)
   assert.equal(api.clipboard_set(null, 4), -22);
@@ -842,7 +842,7 @@ test("DisplayImports guards zero/huge dimensions, detached memory.buffer, and on
       if (failCreate) throw new Error("onSurfaceCreate boom");
     },
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   // 1. Zero / huge / invalid stride dimensions return -22 (-EINVAL)
   assert.equal(api.surface_create(0, 8, FexDispPixelFormat.ARGB8888, 0n, 32), -22);
@@ -915,7 +915,7 @@ test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource m
   ringHdr.setUint32(12, 4096 - FEX_GPU_RING_HEADER_BYTES, true);
   for (let round = 0; round < 2; round++) {
     const gpu = createGpuImports({ memory, gl: mockGl, glCanvas: { width: 128, height: 128 } });
-    const fns = gpu.imports.fex_gpu_v1;
+    const fns = gpu.imports.wasm_gpu;
     const h = fns.context_create(0, 1024n, 4096, 8192n, 4096);
     assert.ok(h > 0);
     // Calling retire() must destroy backend contexts and clear state cleanly
@@ -1121,7 +1121,7 @@ test("DisplayImports, GpuDisplayPresenter, and MultiWindowCompositor release lis
       onPresent: presenter.onPresent,
       onSurfaceDestroy: presenter.onSurfaceDestroy,
     });
-    const api = disp.imports.fex_disp_v1;
+    const api = disp.imports.wasm_display;
     const h = api.surface_create(16, 16, FexDispPixelFormat.ARGB8888, 1024n, 64);
     assert.ok(h > 0);
     assert.equal(api.surface_present(h, 0, 0, 16, 16, 0), 0);
@@ -1524,7 +1524,7 @@ test("DisplayImports poll_events(0, ...) drains browser input-probe sequence fro
   guestView.setUint32(4, 0, true);
   guestView.setUint32(8, 64, true);
 
-  const count = disp.imports.fex_disp_v1.poll_events(0, BigInt(guestRingPtr), 64);
+  const count = disp.imports.wasm_display.poll_events(0, BigInt(guestRingPtr), 64);
   assert.equal(count, 5);
 
   const readEv = (i) => {
@@ -1581,7 +1581,7 @@ test("DisplayImports getInputStats tracks pollEventsCalls, sharedRingPopped, eve
   const guestView = new DataView(memory.buffer, guestRingPtr);
   guestView.setUint32(8, 64, true);
 
-  assert.equal(disp.imports.fex_disp_v1.poll_events(0, BigInt(guestRingPtr), 2), 2);
+  assert.equal(disp.imports.wasm_display.poll_events(0, BigInt(guestRingPtr), 2), 2);
   assert.deepEqual(disp.getInputStats(), {
     pollEventsCalls: 1,
     sharedRingPopped: 3,
@@ -1589,7 +1589,7 @@ test("DisplayImports getInputStats tracks pollEventsCalls, sharedRingPopped, eve
     queuedEvents: 1,
   });
 
-  assert.equal(disp.imports.fex_disp_v1.poll_events(0, BigInt(guestRingPtr), 64), 1);
+  assert.equal(disp.imports.wasm_display.poll_events(0, BigInt(guestRingPtr), 64), 1);
   assert.deepEqual(disp.getInputStats(), {
     pollEventsCalls: 2,
     sharedRingPopped: 3,
@@ -1603,7 +1603,7 @@ test("DisplayImports poll_events(0, ...) aligns FexDispEvent wire bytes for Spac
   const memory = new WebAssembly.Memory({ initial: 2, maximum: 4, shared: true });
   const sharedRing = createSharedInputRing(64);
   const disp = createDisplayImports({ memory, sharedInputRing: sharedRing });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   assert.equal(
     pushEventToSharedRing(sharedRing, {
@@ -1666,7 +1666,7 @@ test("registerSharedInputRing and fex-browser-runner deduplicate aliased SharedA
   const memory = new WebAssembly.Memory({ initial: 1 });
   const sharedRing = createSharedInputRing();
   const disp = createDisplayImports({ memory, sharedInputRing: sharedRing });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   const cloneViaMessageChannel = (sab) =>
     new Promise((resolve) => {
@@ -1736,7 +1736,7 @@ test("registerSharedInputRing and fex-browser-runner deduplicate aliased SharedA
 test("DisplayImports poll_events allocates single DataView per ring and clipboard_get caches encoded UTF-8 bytes", () => {
   const memory = new WebAssembly.Memory({ initial: 2 });
   const disp = createDisplayImports({ memory });
-  const api = disp.imports.fex_gpu_v1 ? null : disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   const guestRingPtr = 8192;
   makeRingInMemory(memory, guestRingPtr, 64);
@@ -1777,7 +1777,7 @@ test("DisplayImports poll_events drains sharedInputRing directly into guest ring
   const memory = new WebAssembly.Memory({ initial: 2 });
   const sharedInputRing = createSharedInputRing(8);
   const disp = createDisplayImports({ memory, sharedInputRing });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   const guestRingPtr = 8192;
   makeRingInMemory(memory, guestRingPtr, 16);
@@ -1835,7 +1835,7 @@ test("DisplayImports poll_events drains sharedInputRing directly into guest ring
 test("DisplayImports clipboard_set (SAB) and full clipboard_get avoid redundant subarray allocations across memory.grow", () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const disp = createDisplayImports({ memory });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   const text = "hello-clipboard-w211b";
   const encoded = new TextEncoder().encode(text);
@@ -1877,7 +1877,7 @@ test("DisplayImports clipboard_set (SAB) and full clipboard_get avoid redundant 
 test("DisplayImports poll_events clears full eventQueue without Array.prototype.splice allocations", () => {
   const memory = new WebAssembly.Memory({ initial: 1 });
   const disp = createDisplayImports({ memory });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
   const guestRingPtr = 4096;
   makeRingInMemory(memory, guestRingPtr, 16);
 
@@ -1906,7 +1906,7 @@ test("DisplayImports poll_events clears full eventQueue without Array.prototype.
 test("DisplayImports poll_events partial drain compacts eventQueue without splice and surface destroy invalidates stale handle", () => {
   const memory = new WebAssembly.Memory({ initial: 2 });
   const disp = createDisplayImports({ memory });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
   const guestRingPtr = 4096;
   makeRingInMemory(memory, guestRingPtr, 16);
 
@@ -1957,7 +1957,7 @@ test("DisplayImports poll_events partial drain compacts eventQueue without splic
 test("DisplayImports empty poll_events fast path performs zero Array allocations and skips redundant memory refreshes", () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const disp = createDisplayImports({ memory });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
   const guestRingPtr = 4096;
   makeRingInMemory(memory, guestRingPtr, 16);
 
@@ -2015,12 +2015,12 @@ test("DisplayImports guards null events in pushEventToSharedRing/pushEvent and c
   const guestRingPtr = 4096;
   makeRingInMemory(memory, guestRingPtr, 16);
   // First poll: 2 already in eventQueue + room=2 popped from sharedInputRing = 4 total; deliver limit=3 -> 1 remains queued
-  assert.equal(disp.imports.fex_disp_v1.poll_events(0, BigInt(guestRingPtr), 3), 3);
+  assert.equal(disp.imports.wasm_display.poll_events(0, BigInt(guestRingPtr), 3), 3);
   assert.equal(disp.getInputStats().sharedRingPopped, 2);
   assert.equal(disp.getInputStats().queuedEvents, 1);
 
   // Second poll: 1 in eventQueue + remaining 2 from sharedInputRing -> 3 delivered
-  assert.equal(disp.imports.fex_disp_v1.poll_events(0, BigInt(guestRingPtr), 16), 3);
+  assert.equal(disp.imports.wasm_display.poll_events(0, BigInt(guestRingPtr), 16), 3);
   assert.equal(disp.getInputStats().sharedRingPopped, 4);
   assert.equal(disp.getInputStats().eventsDelivered, 6);
   assert.equal(disp.getInputStats().queuedEvents, 0);
@@ -2035,7 +2035,7 @@ test("DisplayImports guards 4GiB/NaN wraparound in clipboard, surface_present, a
     memory,
     onPresent: (ev) => presents.push(ev),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
   const h = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 4096n, 16);
   assert.ok(h > 0);
 

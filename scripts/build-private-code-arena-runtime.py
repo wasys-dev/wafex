@@ -20,9 +20,8 @@ import tempfile
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-NAMESPACE = "fex_jit_v1"
-PUBLIC_NAMESPACE = "wasm_code_arena_v1"
-ARENA_NAMESPACES = (NAMESPACE, PUBLIC_NAMESPACE)
+NAMESPACE = "wasm_code_arena"
+ARENA_NAMESPACES = (NAMESPACE,)
 IMPORTS = ("create", "destroy", "publish", "release", "invoke")
 ARENA_SOURCES = ("PersistentCodeCache", "GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
 OPTIONAL_ARENA_SOURCES = ("SnapshotCodec", "SnapshotStore", "SnapshotManager")
@@ -41,19 +40,16 @@ def active_arena_sources(assets=None):
     return list(ARENA_SOURCES) + [
         name for name in OPTIONAL_ARENA_SOURCES if os.path.exists(assets / f"{name}.mjs")
     ]
-DISP_NAMESPACE = "fex_disp_v1"
-DISP_PUBLIC_NAMESPACE = "wasm_display_v1"
-DISP_NAMESPACES = (DISP_NAMESPACE, DISP_PUBLIC_NAMESPACE)
+DISP_NAMESPACE = "wasm_display"
+DISP_NAMESPACES = (DISP_NAMESPACE,)
 DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events", "clipboard_set", "clipboard_get")
 DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter", "MultiWindowCompositor", "BrowserEnvCheck", "OpfsBlockDevice", "OpfsBlockWorker", "HttpCowBlockDevice")
-AUDIO_NAMESPACE = "fex_audio_v1"
-AUDIO_PUBLIC_NAMESPACE = "wasm_audio_v1"
-AUDIO_NAMESPACES = (AUDIO_NAMESPACE, AUDIO_PUBLIC_NAMESPACE)
+AUDIO_NAMESPACE = "wasm_audio"
+AUDIO_NAMESPACES = (AUDIO_NAMESPACE,)
 AUDIO_IMPORTS = ("stream_open", "stream_write_notify", "stream_pause", "stream_close")
 AUDIO_SOURCES = ("AudioImports", "WebAudioPlayer")
-GPU_NAMESPACE = "fex_gpu_v1"
-GPU_PUBLIC_NAMESPACE = "wasm_gpu_v1"
-GPU_NAMESPACES = (GPU_NAMESPACE, GPU_PUBLIC_NAMESPACE)
+GPU_NAMESPACE = "wasm_gpu"
+GPU_NAMESPACES = (GPU_NAMESPACE,)
 GPU_IMPORTS = ("context_create", "context_destroy", "submit", "buffer_readback")
 GPU_SOURCES = ("GpuImports", "GpuServiceWorker", "NagaSpirvBridge", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
 
@@ -288,7 +284,7 @@ def patch_kernel(source, helpers):
         anchor,
         f'''{anchor}
   if (address !== "i64" && functions.some(
-    (entry) => entry.module === "{NAMESPACE}" || entry.module === "{PUBLIC_NAMESPACE}",
+    (entry) => entry.module === "{NAMESPACE}",
   ))
     return false;''',
     )
@@ -421,7 +417,7 @@ const stop_worker = () => {
           codeCache: get_shared_code_cache(),
         }});
       }}
-      return generatedCode.imports.{PUBLIC_NAMESPACE} ?? generatedCode.imports.{NAMESPACE};
+      return generatedCode.imports.{NAMESPACE};
     }};
     const generatedCodeHostImports = {{
       create: () => generatedImports().create(),
@@ -438,13 +434,12 @@ const stop_worker = () => {
         generatedImports().invoke(id, generation, ordinal, frame),
     }};
     const requestsGeneratedCode = WebAssembly.Module.imports(context.module).some(
-      (entry) => entry.module === "{NAMESPACE}" || entry.module === "{PUBLIC_NAMESPACE}",
+      (entry) => entry.module === "{NAMESPACE}",
     );
     if (requestsGeneratedCode && context.address !== "i64")
       throw new Error("generated code requires a wasm64 process");
 {anchor}      ...(requestsGeneratedCode ? {{
         {NAMESPACE}: generatedCodeHostImports,
-        {PUBLIC_NAMESPACE}: generatedCodeHostImports,
       }} : {{}}),
 ''',
     )
@@ -487,7 +482,7 @@ def patch_termination_reason_compatibility(source):
 
 def worker_import_provider_options(helper_names):
     return {
-        "namespaces": [PUBLIC_NAMESPACE, NAMESPACE],
+        "namespaces": [NAMESPACE],
         "helperNames": sorted(set(helper_names)),
         "maxSlots": 32768,
         "maxBytes": 192 * 1024 * 1024,
@@ -579,13 +574,6 @@ def stage_arena(
 }}): {{
   imports: {{
     {NAMESPACE}: {{
-      create(): number;
-      destroy(id: number): number;
-      publish(id: number, generation: number, bytes: bigint, size: bigint, count: number): bigint;
-      release(id: number, generation: number): number;
-      invoke(id: number, generation: number, ordinal: number, frame: bigint): bigint;
-    }};
-    {PUBLIC_NAMESPACE}: {{
       create(): number;
       destroy(id: number): number;
       publish(id: number, generation: number, bytes: bigint, size: bigint, count: number): bigint;
@@ -773,7 +761,7 @@ def patch_display_kernel(source):
         typed,
         anchor,
         f'''{anchor}
-  if (address !== "i64" && functions.some((entry) => entry.module === "{DISP_NAMESPACE}" || entry.module === "{DISP_PUBLIC_NAMESPACE}"))
+  if (address !== "i64" && functions.some((entry) => entry.module === "{DISP_NAMESPACE}"))
     return false;''',
     )
 
@@ -917,7 +905,7 @@ const retire_active_displays = () => {
       return displayBridge;
     }};
     getDisplayForGpu = () => ensureDisplayBridge();
-    const displayImports = () => ensureDisplayBridge().imports.{DISP_PUBLIC_NAMESPACE} ?? ensureDisplayBridge().imports.{DISP_NAMESPACE};
+    const displayImports = () => ensureDisplayBridge().imports.{DISP_NAMESPACE};
     const displayHostFunctionMap = new Map<string, CallableFunction>([
       [
         "surface_create",
@@ -947,7 +935,6 @@ const retire_active_displays = () => {
       ],
     ]);
     extraHostFunctions.set("{DISP_NAMESPACE}", displayHostFunctionMap);
-    extraHostFunctions.set("{DISP_PUBLIC_NAMESPACE}", displayHostFunctionMap);
     ensureDisplayBridge();
 {anchor}''',
     )
@@ -956,7 +943,7 @@ const retire_active_displays = () => {
         worker,
         anchor,
         f'''    const requestsDisplay = WebAssembly.Module.imports(context.module).some(
-      (entry) => entry.module === "{DISP_NAMESPACE}" || entry.module === "{DISP_PUBLIC_NAMESPACE}",
+      (entry) => entry.module === "{DISP_NAMESPACE}",
     );
     if (requestsDisplay && context.address !== "i64")
       throw new Error("display bridge requires a wasm64 process");
@@ -975,7 +962,6 @@ const retire_active_displays = () => {
     }} : undefined;
 {anchor}      ...(displayHostImports ? {{
         {DISP_NAMESPACE}: displayHostImports,
-        {DISP_PUBLIC_NAMESPACE}: displayHostImports,
       }} : {{}}),
 ''',
     )
@@ -1069,7 +1055,7 @@ def patch_audio_kernel(source):
         typed,
         anchor,
         f'''{anchor}
-  if (address !== "i64" && functions.some((entry) => entry.module === "{AUDIO_NAMESPACE}" || entry.module === "{AUDIO_PUBLIC_NAMESPACE}"))
+  if (address !== "i64" && functions.some((entry) => entry.module === "{AUDIO_NAMESPACE}"))
     return false;''',
     )
 
@@ -1194,7 +1180,7 @@ const retire_active_audios = () => {
       }}
       return audioBridge;
     }};
-    const audioImports = () => ensureAudioBridge().imports.{AUDIO_PUBLIC_NAMESPACE} ?? ensureAudioBridge().imports.{AUDIO_NAMESPACE};
+    const audioImports = () => ensureAudioBridge().imports.{AUDIO_NAMESPACE};
     const audioHostFunctionMap = new Map<string, CallableFunction>([
       [
         "stream_open",
@@ -1213,7 +1199,6 @@ const retire_active_audios = () => {
       ["stream_close", (handle: number) => audioImports().stream_close(handle)],
     ]);
     extraHostFunctions.set("{AUDIO_NAMESPACE}", audioHostFunctionMap);
-    extraHostFunctions.set("{AUDIO_PUBLIC_NAMESPACE}", audioHostFunctionMap);
 {anchor}''',
     )
     anchor = "    created = new WebAssembly.Instance(context.module, {\n"
@@ -1221,7 +1206,7 @@ const retire_active_audios = () => {
         worker,
         anchor,
         f'''    const requestsAudio = WebAssembly.Module.imports(context.module).some(
-      (entry) => entry.module === "{AUDIO_NAMESPACE}" || entry.module === "{AUDIO_PUBLIC_NAMESPACE}",
+      (entry) => entry.module === "{AUDIO_NAMESPACE}",
     );
     if (requestsAudio && context.address !== "i64")
       throw new Error("audio bridge requires a wasm64 process");
@@ -1236,7 +1221,6 @@ const retire_active_audios = () => {
     }} : undefined;
 {anchor}      ...(audioHostImports ? {{
         {AUDIO_NAMESPACE}: audioHostImports,
-        {AUDIO_PUBLIC_NAMESPACE}: audioHostImports,
       }} : {{}}),
 ''',
     )
@@ -1315,7 +1299,7 @@ def patch_gpu_kernel(source):
         typed,
         anchor,
         f'''{anchor}
-  if (address !== "i64" && functions.some((entry) => entry.module === "{GPU_NAMESPACE}" || entry.module === "{GPU_PUBLIC_NAMESPACE}"))
+  if (address !== "i64" && functions.some((entry) => entry.module === "{GPU_NAMESPACE}"))
     return false;''',
     )
 
@@ -1540,7 +1524,7 @@ const retire_active_gpus = () => {
             sharedInputRing: dispForInput?.sharedInputRing,
           }});
           active_gpu_retires.add(() => gpuBridge?.retire());
-          gpuRpcImports = gpuBridge.imports.{GPU_PUBLIC_NAMESPACE} ?? gpuBridge.imports.{GPU_NAMESPACE};
+          gpuRpcImports = gpuBridge.imports.{GPU_NAMESPACE};
         }}
       }}
       return gpuRpcImports;
@@ -1574,7 +1558,6 @@ const retire_active_gpus = () => {
       ],
     ]);
     extraHostFunctions.set("{GPU_NAMESPACE}", gpuHostFunctionMap);
-    extraHostFunctions.set("{GPU_PUBLIC_NAMESPACE}", gpuHostFunctionMap);
 {anchor}''',
     )
     anchor = "    created = new WebAssembly.Instance(context.module, {\n"
@@ -1582,7 +1565,7 @@ const retire_active_gpus = () => {
         worker,
         anchor,
         f'''    const requestsGpu = WebAssembly.Module.imports(context.module).some(
-      (entry) => entry.module === "{GPU_NAMESPACE}" || entry.module === "{GPU_PUBLIC_NAMESPACE}",
+      (entry) => entry.module === "{GPU_NAMESPACE}",
     );
     if (requestsGpu && context.address !== "i64")
       throw new Error("gpu bridge requires a wasm64 process");
@@ -1607,7 +1590,6 @@ const retire_active_gpus = () => {
     }} : undefined;
 {anchor}      ...(gpuHostImports ? {{
         {GPU_NAMESPACE}: gpuHostImports,
-        {GPU_PUBLIC_NAMESPACE}: gpuHostImports,
       }} : {{}}),
 ''',
     )
@@ -2496,7 +2478,7 @@ const flush_shared_compiled_modules = () => {
         patched = patched.replace(
             "void get_shared_code_cache();",
             """// deferred until a code-arena import: void get_shared_code_cache();
-const module_requests_code_cache = (mod) => Boolean(mod && typeof WebAssembly?.Module?.imports === "function" && WebAssembly.Module.imports(mod).some((e) => e.module === "fex_jit_v1" || e.module === "wasm_code_arena_v1"));
+const module_requests_code_cache = (mod) => Boolean(mod && typeof WebAssembly?.Module?.imports === "function" && WebAssembly.Module.imports(mod).some((e) => e.module === "wasm_code_arena"));
 const await_shared_code_cache_ready = async (mod) => {
     if (!module_requests_code_cache(mod))
         return;
@@ -2529,7 +2511,7 @@ const await_shared_code_cache_ready = async (mod) => {
     if "module_requests_code_cache" not in patched and "const await_shared_code_cache_ready = async () => {" in patched:
         patched = patched.replace(
             "const await_shared_code_cache_ready = async () => {",
-            """const module_requests_code_cache = (mod) => Boolean(mod && typeof WebAssembly?.Module?.imports === "function" && WebAssembly.Module.imports(mod).some((e) => e.module === "fex_jit_v1" || e.module === "wasm_code_arena_v1"));
+            """const module_requests_code_cache = (mod) => Boolean(mod && typeof WebAssembly?.Module?.imports === "function" && WebAssembly.Module.imports(mod).some((e) => e.module === "wasm_code_arena"));
 const await_shared_code_cache_ready = async (mod) => {
     if (!module_requests_code_cache(mod))
         return;""",
@@ -2693,9 +2675,7 @@ def patch_compiled_worker_js(worker_text):
         and "worker_import_providers" in worker_text
         and 'type: "worker_extension"' in worker_text
     )
-    arena_import_check = (
-        f'.some((e) => e.module === "{NAMESPACE}" || e.module === "{PUBLIC_NAMESPACE}")'
-    )
+    arena_import_check = f'.some((e) => e.module === "{NAMESPACE}")'
     if (not generic_worker_imports and (
         "createPersistentCodeCache" in worker_text
         and "get_shared_code_cache" in worker_text
@@ -2852,7 +2832,7 @@ def patch_compiled_worker_js(worker_text):
             r"""context_create: (dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes) => {
                             const rc = callGpuRpc({\1});
                             if (rc > 0) {
-                                const localHandle = captureBridge.imports.fex_gpu_v1.context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes);
+                                const localHandle = captureBridge.imports.wasm_gpu.context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes);
                                 if (localHandle > 0) {
                                     localCtxMap.set(rc, localHandle);
                                 }
@@ -2868,7 +2848,7 @@ def patch_compiled_worker_js(worker_text):
                             const localHandle = localCtxMap.get(ctxHandle);
                             if (localHandle !== undefined) {
                                 localCtxMap.delete(ctxHandle);
-                                captureBridge.imports.fex_gpu_v1.context_destroy(localHandle);
+                                captureBridge.imports.wasm_gpu.context_destroy(localHandle);
                             }
                             return callGpuRpc({ op: "context_destroy", ctxHandle });
                         },""",
@@ -2882,7 +2862,7 @@ def patch_compiled_worker_js(worker_text):
                                 const localHandle = localCtxMap.get(ctxHandle);
                                 if (localHandle !== undefined) {
                                     capturedAsyncCommands = null;
-                                    const localRc = captureBridge.imports.fex_gpu_v1.submit(localHandle, writeOffset, 0);
+                                    const localRc = captureBridge.imports.wasm_gpu.submit(localHandle, writeOffset, 0);
                                     if (localRc !== 0) return localRc;
                                     const commands = capturedAsyncCommands;
                                     capturedAsyncCommands = null;
@@ -3701,17 +3681,17 @@ def main():
     parser.add_argument(
         "--enable-display",
         action="store_true",
-        help="Include private fex_disp_v1 display and input ring imports.",
+        help="Include wasm_display display and input ring imports.",
     )
     parser.add_argument(
         "--enable-audio",
         action="store_true",
-        help="Include private fex_audio_v1 shared-memory PCM ring imports.",
+        help="Include wasm_audio shared-memory PCM ring imports.",
     )
     parser.add_argument(
         "--enable-gpu",
         action="store_true",
-        help="Include private fex_gpu_v1 WebGPU/WebGL2 command-ring executor.",
+        help="Include wasm_gpu WebGPU/WebGL2 command-ring executor.",
     )
     try:
         build(parser.parse_args())

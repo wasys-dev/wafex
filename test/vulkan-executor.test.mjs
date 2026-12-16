@@ -244,7 +244,7 @@ test("batched Vulkan compute dispatch + graphics render-pass + present in one QU
   executor.destroy();
 });
 
-test("fex_gpu_v1 submit dispatches 0x100..0x115 Vulkan packets to WebGPU backend", () => {
+test("wasm_gpu submit dispatches 0x100..0x115 Vulkan packets to WebGPU backend", () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const ringOffset = 1024;
   const ringBytes = 512;
@@ -278,7 +278,7 @@ test("fex_gpu_v1 submit dispatches 0x100..0x115 Vulkan packets to WebGPU backend
   };
 
   const gpu = createGpuImports({ memory, gpuDevice: mockDevice });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
   assert.equal(ctx, 1);
 
@@ -326,7 +326,7 @@ test("Vulkan render-pass + draw + submit + present produces RGBA pixels on Displ
     memory,
     onPresent: (ev) => presented.push(ev),
   });
-  const dispHandle = disp.imports.fex_disp_v1.surface_create(
+  const dispHandle = disp.imports.wasm_display.surface_create(
     16,
     16,
     FexDispPixelFormat.ARGB8888,
@@ -350,7 +350,7 @@ test("Vulkan render-pass + draw + submit + present produces RGBA pixels on Displ
   v.setUint32(ringOffset + 24, 0, true);
 
   const gpu = createGpuImports({ memory, display: disp });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(dispHandle, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
   assert.equal(ctx, 1);
 
@@ -461,7 +461,7 @@ test("Vulkan WebGPU executor handles swapchain resize/configure, multiple QUEUE_
     detail: "MockDawn",
     onSwapBuffers: (ev) => presents.push(ev),
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
 
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const ringOffset = 1024;

@@ -62,7 +62,7 @@ FEX_AUDIO_STATIC_ASSERT(offsetof(FexAudioRingHeader, underrun_count) == 28,
 
 #if defined(__wasm__)
 #ifndef WAFEX_AUDIO_IMPORT_MODULE
-#define WAFEX_AUDIO_IMPORT_MODULE "wasm_audio_v1"
+#define WAFEX_AUDIO_IMPORT_MODULE "wasm_audio"
 #endif
 
 __attribute__((import_module(WAFEX_AUDIO_IMPORT_MODULE), import_name("stream_open")))

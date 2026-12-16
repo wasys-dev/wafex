@@ -7,7 +7,7 @@
 #include <stdexcept>
 
 #ifndef WAFEX_CODE_ARENA_IMPORT_MODULE
-#define WAFEX_CODE_ARENA_IMPORT_MODULE "wasm_code_arena_v1"
+#define WAFEX_CODE_ARENA_IMPORT_MODULE "wasm_code_arena"
 #endif
 
 extern "C" {

@@ -5,12 +5,7 @@ import {
 } from "./WorkerImports.js";
 import { createWorkerImportProviderOptions } from "./WorkerImportProviderOptions.js";
 
-const legacyNamespace = "fex_jit_v1";
-
-export const workerImportFunctions = [
-  ...publicFunctions,
-  ...publicFunctions.map((signature) => ({ ...signature, module: legacyNamespace })),
-];
+export const workerImportFunctions = publicFunctions;
 
 export function createWorkerImportProvider(_options, emit) {
   return create(createWorkerImportProviderOptions(), emit);

@@ -22,7 +22,7 @@ function fnv1a(bytes) {
   return h;
 }
 
-test("wl_shm pool mmap/attach/damage/commit presents exact pixel checksum via fex_disp_v1", () => {
+test("wl_shm pool mmap/attach/damage/commit presents exact pixel checksum via wasm_display", () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const presented = [];
   const surfaces = new Map();
@@ -579,7 +579,7 @@ test("WaylandCompositor rejects stale seat focus, drops uncommitted callbacks on
     },
   });
 
-  const compositor = createWaylandCompositor({ display: display.imports.fex_disp_v1 });
+  const compositor = createWaylandCompositor({ display: display.imports.wasm_display });
   const pool = compositor.createShmPool(0n, 32 * 32 * 4);
   const buf = compositor.createShmBuffer(pool, 0, 32, 32, 32 * 4, WL_SHM_FORMAT_ARGB8888);
   const s1 = compositor.createSurface();
@@ -624,8 +624,8 @@ test("WaylandCompositor rejects stale seat focus, drops uncommitted callbacks on
   assert.equal(compositor.seat.modifiers, 0);
 
   // DisplayImports.retire() must clean up all surfaces even if onSurfaceDestroy throws
-  const h1 = display.imports.fex_disp_v1.surface_create(8, 8, 1, 0n, 32);
-  const h2 = display.imports.fex_disp_v1.surface_create(8, 8, 1, 0n, 32);
+  const h1 = display.imports.wasm_display.surface_create(8, 8, 1, 0n, 32);
+  const h2 = display.imports.wasm_display.surface_create(8, 8, 1, 0n, 32);
   assert.equal(h1 > 0 && h2 > 0, true);
   destroyCalls = 0;
   throwOnDestroy = true;

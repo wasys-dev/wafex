@@ -77,7 +77,7 @@ test("createGeneratedCodeImports validates maxArenas and arena capacity lifecycl
     maxBytes: 4096,
     maxArenas: 1,
   });
-  assert.equal(badArenaFactory.imports.fex_jit_v1.create(), 0);
+  assert.equal(badArenaFactory.imports.wasm_code_arena.create(), 0);
   badArenaFactory.close();
 
   const owner = createGeneratedCodeImports({
@@ -87,7 +87,7 @@ test("createGeneratedCodeImports validates maxArenas and arena capacity lifecycl
     maxBytes: 4096,
     maxArenas: 2,
   });
-  const host = owner.imports.fex_jit_v1;
+  const host = owner.imports.wasm_code_arena;
   const a1 = host.create();
   const a2 = host.create();
   assert.ok(a1 > 0 && a2 > 0 && a1 !== a2);
@@ -110,7 +110,7 @@ test("publish validates bounds, generation monotonicity, and rolls back on inval
     maxBytes: 1024,
     maxArenas: 1,
   });
-  const host = owner.imports.fex_jit_v1;
+  const host = owner.imports.wasm_code_arena;
   const id = host.create();
   const mod = makeModule([addConst(7)]);
   const addr = 256n;
@@ -171,7 +171,7 @@ test("release, invoke, close, and retire enforce active-invocation guards and MR
       },
     },
   });
-  const host = owner.imports.fex_jit_v1;
+  const host = owner.imports.wasm_code_arena;
   id = host.create();
   const mod = makeModule([[0x20, 0, 0x10, 0]], { helpers: ["probe"] });
   new Uint8Array(memory.buffer).set(mod, 256);
@@ -208,7 +208,7 @@ test("GeneratedCodeImports shares PersistentCodeCache across arenas and handles 
     maxArenas: 2,
     codeCache,
   });
-  const host = owner.imports.fex_jit_v1;
+  const host = owner.imports.wasm_code_arena;
   const a1 = host.create();
   const a2 = host.create();
 
@@ -296,7 +296,7 @@ test("GeneratedCodeImports recovers from corrupt lazy hydrated PersistentCodeCac
       maxArenas: 2,
       codeCache,
     });
-    const host = owner.imports.fex_jit_v1;
+    const host = owner.imports.wasm_code_arena;
     const a1 = host.create();
     const a2 = host.create();
 
@@ -328,7 +328,7 @@ test("GeneratedCodeImports publish() rejects invalid args before view allocation
     maxBytes: 4096,
     maxArenas: 1,
   });
-  const host = adapter.imports.fex_jit_v1;
+  const host = adapter.imports.wasm_code_arena;
   const arenaId = host.create();
   assert.equal(arenaId, 1);
 
@@ -394,7 +394,7 @@ test("GeneratedCodeImports shares cached WebAssembly.Module across arenas and cl
     maxArenas: 2,
     codeCache: fakeCache,
   });
-  const host = adapter.imports.fex_jit_v1;
+  const host = adapter.imports.wasm_code_arena;
   const modBytes = makeModule([addConst(9)]);
   new Uint8Array(memory.buffer, 0, modBytes.byteLength).set(modBytes);
 
@@ -447,7 +447,7 @@ test("createGeneratedCodeImports retire/close releases memory, helpers, codeCach
     codeCache: cacheObj,
     onPublishError: errCb,
   });
-  const host = adapterRef.imports.fex_jit_v1;
+  const host = adapterRef.imports.wasm_code_arena;
   const callHelperMod = makeModule([[0x20, 0, 0x10, 0]], { helpers: ["helper"] });
   new Uint8Array(mem.buffer, 0, callHelperMod.byteLength).set(callHelperMod);
   const id = host.create();
@@ -486,7 +486,7 @@ test("createGeneratedCodeImports publish() refreshes cachedCapacityBig after Sha
     maxBytes: 4096,
     maxArenas: 1,
   });
-  const host = adapter.imports.fex_jit_v1;
+  const host = adapter.imports.wasm_code_arena;
   const modBytes = makeModule([addConst(12)]);
   const id = host.create();
 
@@ -506,7 +506,7 @@ test("createGeneratedCodeImports publish() refreshes cachedCapacityBig after Sha
   adapter.close();
 });
 
-test("createGeneratedCodeImports exposes wasm_code_arena_v1 as primary namespace", () => {
+test("createGeneratedCodeImports exposes wasm_code_arena as primary namespace", () => {
   const mem = testMemory();
   const adapter = createGeneratedCodeImports({
     memory: mem,
@@ -515,8 +515,8 @@ test("createGeneratedCodeImports exposes wasm_code_arena_v1 as primary namespace
     maxBytes: 4096,
     maxArenas: 1,
   });
-  assert.equal(adapter.imports.wasm_code_arena_v1, adapter.imports.fex_jit_v1);
-  const host = adapter.imports.wasm_code_arena_v1;
+  assert.equal(adapter.imports.fex_jit_v1, undefined);
+  const host = adapter.imports.wasm_code_arena;
   const modBytes = makeModule([addConst(15)]);
   const id = host.create();
   new Uint8Array(mem.buffer, 0, modBytes.byteLength).set(modBytes);

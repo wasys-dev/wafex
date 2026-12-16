@@ -36,8 +36,8 @@ option(WAFEX_BUILD_LINUX_RUNTIME "Build the SDK-linked wasm64 Linux runtime" OFF
 option(WAFEX_SOFTWARE_MAPPINGS "Enable the experimental owned guest mapping backend" OFF)
 option(WAFEX_EXPERIMENTAL_AVX "Expose the private split-AVX experiment to guest feature detection" OFF)
 option(WAFEX_CODE_ARENA "Use the per-Worker generated code arena" OFF)
-set(WAFEX_CODE_ARENA_IMPORT_MODULE "wasm_code_arena_v1" CACHE STRING
-  "Host Wasm import module name used by GeneratedCodeTransport (wasm_code_arena_v1 or fex_jit_v1)")
+set(WAFEX_CODE_ARENA_IMPORT_MODULE "wasm_code_arena" CACHE STRING
+  "Host Wasm import module name used by GeneratedCodeTransport")
 option(WAFEX_PRIVATE_CODE_ARENA "Legacy alias for WAFEX_CODE_ARENA" OFF)
 set(_wafex_code_arena OFF)
 if(WAFEX_CODE_ARENA OR WAFEX_PRIVATE_CODE_ARENA)

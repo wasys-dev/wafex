@@ -259,12 +259,12 @@ def main():
     parser.add_argument(
         "--enable-display",
         action="store_true",
-        help="Enable opt-in fex_disp_v1 <canvas> rendering and DOM input capture on the runner page.",
+        help="Enable opt-in wasm_display <canvas> rendering and DOM input capture on the runner page.",
     )
     parser.add_argument(
         "--enable-gpu",
         action="store_true",
-        help="Enable opt-in fex_gpu_v1 WebGPU/WebGL2 command-ring execution mode.",
+        help="Enable opt-in wasm_gpu WebGPU/WebGL2 command-ring execution mode.",
     )
     parser.add_argument(
         "--naga-wasm",

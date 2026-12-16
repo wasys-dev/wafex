@@ -466,7 +466,7 @@ test("builder display present transfers full frames then replaces scratch and co
       delivered.push(structuredClone({ pixels: buffer }, { transfer: [buffer] }));
     },
   });
-  const api = display.imports.fex_disp_v1;
+  const api = display.imports.wasm_display;
   const handle = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 0n, 16);
   assert.ok(handle > 0);
   const guestPixels = new Uint8Array(memory.buffer, 0, 4 * 4 * 4);
@@ -1043,7 +1043,7 @@ async function start() {
                     maxArenas: 4,
                 });
         }
-        return generatedCode.imports.fex_jit_v1;
+        return generatedCode.imports.wasm_code_arena;
     };
     const { module } = await init();
 }
@@ -1234,7 +1234,7 @@ const await_shared_code_cache_ready = async (mod) => {
     cache.flushSync?.();
     emit_code_cache_stats(cache);
 };
-// deferred until fex_jit_v1: void get_shared_code_cache();
+// deferred until wasm_code_arena: void get_shared_code_cache();
 function emit_code_cache_stats(cache) {}
                 generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
@@ -1427,7 +1427,7 @@ const await_shared_code_cache_ready = async (mod) => {
     cache.flushSync?.();
     emit_code_cache_stats(cache);
 };
-// deferred until fex_jit_v1: void get_shared_code_cache();
+// deferred until wasm_code_arena: void get_shared_code_cache();
 function emit_code_cache_stats(cache) {}
 audioBridge = createAudioImports({
     memory: context.memory,
@@ -1756,10 +1756,10 @@ print(json.dumps({
   assert.equal(res.hasSwitchTrace, true);
 });
 
-test("build-private-code-arena-runtime.py wires fex_gpu_v1.buffer_readback in source and patch_compiled_worker_js", () => {
+test("build-private-code-arena-runtime.py wires wasm_gpu.buffer_readback in source and patch_compiled_worker_js", () => {
   const script = fs.readFileSync(BUILD_SCRIPT, "utf8");
   assert.match(script, /GPU_IMPORTS = \("context_create", "context_destroy", "submit", "buffer_readback"\)/);
-  assert.match(script, /GPU_NAMESPACES = \(GPU_NAMESPACE, GPU_PUBLIC_NAMESPACE\)/);
+  assert.match(script, /GPU_NAMESPACES = \(GPU_NAMESPACE,\)/);
   assert.match(script, /\["\{ns\}", "buffer_readback", \[i, i, w, w, i\], i\]/);
   assert.match(script, /op: "buffer_readback"/);
 
@@ -1787,13 +1787,13 @@ gpuRpcImports = {
     context_destroy: (ctxHandle) => callGpuRpc({ op: "context_destroy", ctxHandle }),
     submit: (ctxHandle, writeOffset, flags) => callGpuRpc({ op: "submit", ctxHandle, writeOffset, flags }),
 };
-extraHostFunctions.set("fex_gpu_v1", new Map([
+extraHostFunctions.set("wasm_gpu", new Map([
     ["context_create", (d, r, rb, s, sb) => gpuImports().context_create(d, r, rb, s, sb)],
     ["context_destroy", (ctxHandle) => gpuImports().context_destroy(ctxHandle)],
     ["submit", (ctxHandle, writeOffset, flags) => gpuImports().submit(ctxHandle, writeOffset, flags)],
 ]));
 created = new WebAssembly.Instance(context.module, {
-    fex_gpu_v1: {
+    wasm_gpu: {
         context_create: (d, r, rb, s, sb) => gpuImports().context_create(d, r, rb, s, sb),
         context_destroy: (ctxHandle) => gpuImports().context_destroy(ctxHandle),
         submit: (ctxHandle, writeOffset, flags) => gpuImports().submit(ctxHandle, writeOffset, flags),
@@ -1869,7 +1869,7 @@ const get_shared_code_cache = () => {
     }
     return shared_code_cache;
 };
-// deferred until fex_jit_v1: void get_shared_code_cache();
+// deferred until wasm_code_arena: void get_shared_code_cache();
 const module_requests_code_cache = (mod) => false;
 const await_shared_code_cache_ready = async (mod) => { setTimeout(resolve, 25000); };
 let code_cache_rehydrated_once = false;

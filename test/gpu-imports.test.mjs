@@ -48,7 +48,7 @@ test("Vulkan update and upload packets share a bounded staging reader in the rea
   staging.set([1, 2, 3, 4, 5, 6, 7, 8], 16);
   const batches = [];
   const gpu = createGpuImports({ memory, onBatch: (batch) => batches.push(batch.commands) });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, 1024n, 512, 4096n, 128);
   assert.ok(ctx > 0);
   writeHeader(view, 32, FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, 32);
@@ -93,7 +93,7 @@ test("capture submits own only the staged bytes sent to another Worker", () => {
         executeBatch(_ctx, commands) { sent.push(structuredClone(commands)); },
       },
     });
-    const api = gpu.imports.fex_gpu_v1;
+    const api = gpu.imports.wasm_gpu;
     const ctx = api.context_create(1, 1024n, 512, 4096n, staging.length);
     assert.ok(ctx > 0);
     function upload(pos, offset, length) {
@@ -133,7 +133,7 @@ test("batched command packet decode, staging upload, and 1-submit N-draws + swap
     onBatch: (b) => batches.push(b),
     onSwapBuffers: (s) => swaps.push(s),
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
 
   const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
   assert.equal(ctx, 1);
@@ -231,7 +231,7 @@ test("command ring wrap-around with NOP tail padding and mock WebGPU/WebGL2 back
     memory,
     backend: createWebGPUBackend({ device: mockDevice, canvasContext: mockCanvasContext }),
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
 
   // Set read_offset = 48, write NOP(16) at [48..64), then DRAW_ARRAYS(24) at [0..24), write_offset = 24
@@ -276,7 +276,7 @@ test("GL clear + shader/buffer + draw_arrays + swap_buffers renders RGBA pixels 
     memory,
     onPresent: (ev) => presented.push(ev),
   });
-  const dispHandle = disp.imports.fex_disp_v1.surface_create(
+  const dispHandle = disp.imports.wasm_display.surface_create(
     16,
     16,
     FexDispPixelFormat.ABGR8888,
@@ -297,7 +297,7 @@ test("GL clear + shader/buffer + draw_arrays + swap_buffers renders RGBA pixels 
   for (let i = 0; i < verts.length; i++) stgView.setFloat32(i * 4, verts[i], true);
 
   const gpu = createGpuImports({ memory, display: disp });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(dispHandle, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
   assert.equal(ctx, 1);
 
@@ -443,7 +443,7 @@ test("normalizeGlslTo300Es, WebGL2 VERTEX_ATTRIB_PTR+DRAW_ARRAYS, WebGPU vertex 
   });
   assert.deepEqual(gpu.backendInfo, { kind: "webgl2", detail: "MockGL", shaderCompiler: "builtin" });
 
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
   new TextEncoder().encodeInto(vs330, new Uint8Array(memory.buffer, stagingOffset, 256));
   new Uint8Array(memory.buffer, stagingOffset + 256, 24).fill(1);
@@ -568,7 +568,7 @@ test("WebGL2 backend executes 0x020..0x02C state, VAO, texture, and REGISTER_UNI
   };
 
   const gpu = createGpuImports({ memory, gl: mockGl, canvas: { width: 256, height: 256 } });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
 
   // Stage "uMVP" at staging+0 (4 bytes) and 16 floats at staging+16 (64 bytes)
@@ -724,7 +724,7 @@ test("WebGL2 backend executes 0x02D BIND_ATTRIB_LOCATION, 0x02E ENABLE_VERTEX_AT
   };
 
   const gpu = createGpuImports({ memory, gl: mockGl, canvas: { width: 300, height: 300 } });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
 
   const enc = new TextEncoder();
@@ -814,7 +814,7 @@ test("WebGL2 backend preserves existing buffer object on repeated CREATE_BUFFER 
   };
 
   const gpu = createGpuImports({ memory, gl: mockGl, canvas: { width: 300, height: 300 } });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
 
   new Uint8Array(memory.buffer, stagingOffset, 12).set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
@@ -886,7 +886,7 @@ test("WebGL2 backend executes 0x02F..0x035 FBO, texSubImage2D, delete, cull/fron
   };
 
   const gpu = createGpuImports({ memory, gl: mockGl, canvas: { width: 256, height: 256 } });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
 
   const uName = new TextEncoder().encode("uVec");
@@ -1030,7 +1030,7 @@ test("GpuImports WebGL2 decodes and executes 0x036..0x039 instancing and mipmaps
     memory,
     backend: createWebGL2Backend({ gl }),
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringPtr), ringBytes, BigInt(stagingPtr), stagingBytes);
   assert.ok(ctx > 0);
 
@@ -1106,7 +1106,7 @@ test("GpuImports reuses ring/staging typed-array views across multiple submits",
       },
     },
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
   assert.ok(ctx > 0);
 
@@ -1160,7 +1160,7 @@ test("GpuImports WebGL2 MRU resource caches hit on repeated binds and invalidate
   };
 
   const gpu = createGpuImports({ memory, backend: createWebGL2Backend({ gl: mockGl }) });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
   assert.ok(ctx > 0);
 
@@ -1219,7 +1219,7 @@ test("GpuImports ringU32 fast decode skips NOPs, increments submit_seq, and reus
     memory,
     onBatch: (b) => seenBatches.push(b.commands),
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
   assert.ok(ctx > 0);
 
@@ -1278,7 +1278,7 @@ test("GpuImports submit coalesces empty/NOP-only batches and guards cached ringU
     memory,
     onBatch: (b) => batches.push({ count: b.commands.length, flags: b.flags }),
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
   assert.ok(ctx > 0);
 
@@ -1353,7 +1353,7 @@ test("GpuImports supports 512 KiB ring, 8 MiB staging slices, and cross-worker c
     memory,
     onBatch: (b) => batches1.push(b.commands),
   });
-  const api1 = gpu1.imports.fex_gpu_v1;
+  const api1 = gpu1.imports.wasm_gpu;
   const ctx1 = api1.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
   assert.ok(ctx1 > 0);
 
@@ -1381,7 +1381,7 @@ test("GpuImports supports 512 KiB ring, 8 MiB staging slices, and cross-worker c
     memory,
     onBatch: (b) => batches2.push(b.commands),
   });
-  const api2 = gpu2.imports.fex_gpu_v1;
+  const api2 = gpu2.imports.wasm_gpu;
   const ctx2 = api2.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
   assert.ok(ctx2 > 0);
 
@@ -1446,17 +1446,17 @@ test("createGpuImports with allowPerContextMemory serves multiple WebAssembly.Me
 
   const r1 = initRing(mem1, 4096, 8192);
   const r2 = initRing(mem2, 16384, 20480);
-  const c1 = gpu.imports.fex_gpu_v1.context_create(1, r1.ringAddr, 4096, r1.stgAddr, 4096, mem1);
-  const c2 = gpu.imports.fex_gpu_v1.context_create(2, r2.ringAddr, 4096, r2.stgAddr, 4096, mem2);
+  const c1 = gpu.imports.wasm_gpu.context_create(1, r1.ringAddr, 4096, r1.stgAddr, 4096, mem1);
+  const c2 = gpu.imports.wasm_gpu.context_create(2, r2.ringAddr, 4096, r2.stgAddr, 4096, mem2);
   assert.ok(c1 > 0 && c2 > 0 && c1 !== c2);
-  assert.equal(gpu.imports.fex_gpu_v1.submit(c1, 16, FexGpuSubmitFlags.NONE), 0);
-  assert.equal(gpu.imports.fex_gpu_v1.submit(c2, 16, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(gpu.imports.wasm_gpu.submit(c1, 16, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(gpu.imports.wasm_gpu.submit(c2, 16, FexGpuSubmitFlags.NONE), 0);
   assert.deepEqual(batches, [
     { handle: c1, count: 1 },
     { handle: c2, count: 1 },
   ]);
-  assert.equal(gpu.imports.fex_gpu_v1.context_destroy(c1), 0);
-  assert.equal(gpu.imports.fex_gpu_v1.context_destroy(c2), 0);
+  assert.equal(gpu.imports.wasm_gpu.context_destroy(c1), 0);
+  assert.equal(gpu.imports.wasm_gpu.context_destroy(c2), 0);
   gpu.retire();
 });
 
@@ -1476,7 +1476,7 @@ test("GpuImports reuses frozen EMPTY_COMMANDS across empty PRESENT submits and u
     memory,
     onBatch: (b) => seenCommands.push(b.commands),
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), 4096);
   assert.equal(api.submit(ctx, 0, FexGpuSubmitFlags.PRESENT), 0);
   assert.equal(api.submit(ctx, 0, FexGpuSubmitFlags.PRESENT), 0);
@@ -1502,7 +1502,7 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
       memory,
       onBatch: (b) => batches.push(b.commands.map((c) => ({ type: c.type, data: c.data ? c.data.slice() : null }))),
     });
-    const api1 = gpu1.imports.fex_gpu_v1;
+    const api1 = gpu1.imports.wasm_gpu;
     const ctx1 = api1.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
     assert.ok(ctx1 > 0);
 
@@ -1571,7 +1571,7 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
       memory,
       onBatch: (b) => rebindBatches.push(b.commands),
     });
-    const api2 = gpu2.imports.fex_gpu_v1;
+    const api2 = gpu2.imports.wasm_gpu;
     const ctx2 = api2.context_create(2, BigInt(highRingAddr), ringBytes, BigInt(highStgAddr), 4096);
     assert.ok(ctx2 > 0);
 
@@ -1600,7 +1600,7 @@ test("GpuImports context_create/destroy lifecycle, invalid packets/opcodes, and 
     maxContexts: 2,
     onBatch: (b) => batches.push(b),
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
 
   // Invalid context_create parameters
   assert.equal(api.context_create(1, 1024, 256, 2048n, 256), -22); // non-BigInt ptr
@@ -1713,7 +1713,7 @@ test("GpuImports high-throughput ring wraparound, executeBatch error propagation
       },
     },
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx1 = api.context_create(1, BigInt(ringPtr), ringBytes, BigInt(stgPtr), 256);
   assert.ok(ctx1 > 0);
 
@@ -1780,7 +1780,7 @@ test("GpuImports retire() destroys WebGPUBackend vulkanExecutor resources across
   dv.setUint32(1024 + 20, 0, true);
   dv.setUint32(1024 + 24, 0, true);
   dv.setUint32(1024 + 28, 0, true);
-  const ctx = gpu.imports.fex_gpu_v1.context_create(1, 1024n, FEX_GPU_RING_HEADER_BYTES + 256, 4096n, 256);
+  const ctx = gpu.imports.wasm_gpu.context_create(1, 1024n, FEX_GPU_RING_HEADER_BYTES + 256, 4096n, 256);
   assert.ok(ctx > 0);
 
   // Submit a VK_CREATE_IMAGE packet (opcode 0x106, 24 bytes) so vulkanExecutor allocates a texture
@@ -1790,7 +1790,7 @@ test("GpuImports retire() destroys WebGPUBackend vulkanExecutor resources across
   dv.setUint32(cmdOff + 12, 32, true); // width
   dv.setUint32(cmdOff + 16, 32, true); // height
   dv.setUint32(cmdOff + 20, 37, true); // format
-  assert.equal(gpu.imports.fex_gpu_v1.submit(ctx, 24, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(gpu.imports.wasm_gpu.submit(ctx, 24, FexGpuSubmitFlags.NONE), 0);
   assert.equal(destroyedTextures.length, 0);
 
   gpu.retire();
@@ -1800,7 +1800,7 @@ test("GpuImports retire() destroys WebGPUBackend vulkanExecutor resources across
 test("GpuImports enforces 4-byte ring alignment bounds and tears down multi-context SharedArrayBuffer state cleanly", () => {
   const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
   const gpu = createGpuImports({ memory });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const dv = new DataView(memory.buffer);
 
   // 1. Unaligned dataOffset / dataBytes in ring header must return -22 (-EINVAL)
@@ -1863,7 +1863,7 @@ test("GpuImports rolls back failed createContext, guards detached memory on subm
   };
 
   const gpu = createGpuImports({ memory, backend: mockBackend });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
 
   // 1. Failing backend createContext rolls back cleanly without leaking handle
   assert.equal(api.context_create(1, 1024n, 512, 4096n, 256), -22);
@@ -1922,7 +1922,7 @@ test("GpuImports avoids duplicate DataView on context_create, reuses EMPTY_U8 fo
   };
 
   const gpu = createGpuImports({ memory, backend });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const OrigDataView = globalThis.DataView;
   let dataViewCount = 0;
   globalThis.DataView = class CountingDataView extends OrigDataView {
@@ -1962,7 +1962,7 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
     memory,
     onBatch: (b) => batches.push(b.commands),
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
   assert.ok(ctx > 0);
 
@@ -2056,7 +2056,7 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
       memory: sabMem,
       onBatch: (b) => sabBatches.push(b.commands),
     });
-    const sabApi = sabGpu.imports.fex_gpu_v1;
+    const sabApi = sabGpu.imports.wasm_gpu;
     const sabCtx = sabApi.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
     assert.ok(sabCtx > 0);
     const sabDv = new DataView(sabMem.buffer);
@@ -2254,7 +2254,7 @@ test("GpuImports WebGL2 guards null createProgram, WebGPUBackend drains vkComman
       },
     },
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
   assert.ok(ctx > 0);
   // Write bad packet at offset 0 -> -EINVAL
@@ -2295,7 +2295,7 @@ test("GpuImports guards negative/4GiB-wraparound stagingBytes, cmdRingBytes, NaN
   dv.setUint32(ringPtr + 12, dataBytes, true);
 
   const gpu = createGpuImports({ memory });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
 
   // Negative or 4GiB-wrapping sizes must fail with -EINVAL (-22)
   assert.equal(api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, -4), -22);
@@ -2316,7 +2316,7 @@ test("GpuImports guards negative/4GiB-wraparound stagingBytes, cmdRingBytes, NaN
   assert.equal(api.buffer_readback(ctx, 1, 0n, 4096n, 4), -9);
 });
 
-test("GpuImports fex_gpu_v1.buffer_readback copies backend bytes into guest memory and returns -38 when unsupported", () => {
+test("GpuImports wasm_gpu.buffer_readback copies backend bytes into guest memory and returns -38 when unsupported", () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
   const dv = new DataView(memory.buffer);
   const ringPtr = 1024;
@@ -2341,7 +2341,7 @@ test("GpuImports fex_gpu_v1.buffer_readback copies backend bytes into guest memo
       },
     },
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
   assert.ok(ctx > 0);
 
@@ -2364,7 +2364,7 @@ test("GpuImports fex_gpu_v1.buffer_readback copies backend bytes into guest memo
       executeBatch() {},
     },
   });
-  const api2 = gpuNoReadback.imports.fex_gpu_v1;
+  const api2 = gpuNoReadback.imports.wasm_gpu;
   const ctx2 = api2.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
   assert.equal(api2.buffer_readback(ctx2, 7, 0n, dstPtr, 4), -38);
   gpuNoReadback.retire();
@@ -2442,7 +2442,7 @@ test("GpuImports.buffer_readback reuses cached memoryU8 after submit and handles
       },
     },
   });
-  const api = gpu.imports.fex_gpu_v1;
+  const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
   // submit() caches ctx.memoryU8 on ctx.cachedBuffer
   assert.equal(api.submit(ctx, 0, 0), 0);

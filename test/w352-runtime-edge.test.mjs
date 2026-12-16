@@ -39,7 +39,7 @@ test("AudioImports mono 44100Hz 4410-frame write and ring wraparound", () => {
     },
   });
 
-  const handle = audio.imports.fex_audio_v1.stream_open(
+  const handle = audio.imports.wasm_audio.stream_open(
     44100,
     1,
     FexAudioFormat.S16LE,
@@ -54,7 +54,7 @@ test("AudioImports mono 44100Hz 4410-frame write and ring wraparound", () => {
     firstBatch[i] = i % 2 === 0 ? 16384 : -16384;
   }
   writeS16MonoRing(memory, ringOffset, capacityBytes, framesPerWrite * 2, 0, firstBatch);
-  const queued1 = audio.imports.fex_audio_v1.stream_write_notify(handle, framesPerWrite * 2);
+  const queued1 = audio.imports.wasm_audio.stream_write_notify(handle, framesPerWrite * 2);
   assert.equal(queued1, framesPerWrite * 2);
 
   // Second 4410-frame write (8820 bytes): wraps around 16384 (8820 -> 17640)
@@ -70,7 +70,7 @@ test("AudioImports mono 44100Hz 4410-frame write and ring wraparound", () => {
     framesPerWrite * 2,
     secondBatch,
   );
-  const queued2 = audio.imports.fex_audio_v1.stream_write_notify(handle, framesPerWrite * 2);
+  const queued2 = audio.imports.wasm_audio.stream_write_notify(handle, framesPerWrite * 2);
   assert.equal(queued2, framesPerWrite * 2);
 
   assert.equal(receivedChunks.length, 2);
@@ -92,7 +92,7 @@ test("AudioImports mono 44100Hz 4410-frame write and ring wraparound", () => {
   assert.equal(info.totalBytesWritten, framesPerWrite * 4);
   assert.equal(info.totalBytesConsumed, framesPerWrite * 4);
 
-  assert.equal(audio.imports.fex_audio_v1.stream_close(handle), 0);
+  assert.equal(audio.imports.wasm_audio.stream_close(handle), 0);
   audio.retire();
 });
 
@@ -145,15 +145,15 @@ test("AudioImports and WebAudioPlayer handle concurrent multi-stream enqueue, pa
   });
 
   // Stream 1: mono 44100Hz S16LE
-  const h1 = audio.imports.fex_audio_v1.stream_open(44100, 1, FexAudioFormat.S16LE, 1024, 16384);
+  const h1 = audio.imports.wasm_audio.stream_open(44100, 1, FexAudioFormat.S16LE, 1024, 16384);
   // Stream 2: stereo 48000Hz F32LE
-  const h2 = audio.imports.fex_audio_v1.stream_open(48000, 2, FexAudioFormat.F32LE, 32768, 16384);
+  const h2 = audio.imports.wasm_audio.stream_open(48000, 2, FexAudioFormat.F32LE, 32768, 16384);
   assert.ok(h1 > 0 && h2 > 0 && h1 !== h2);
 
   // Enqueue 4410 mono frames on h1
   const mono4410 = new Int16Array(4410).fill(16384);
   writeS16MonoRing(memory, 1024, 16384, 8820, 0, mono4410);
-  assert.equal(audio.imports.fex_audio_v1.stream_write_notify(h1, 8820), 8820);
+  assert.equal(audio.imports.wasm_audio.stream_write_notify(h1, 8820), 8820);
 
   // Enqueue 480 stereo frames on h2
   const view = new DataView(memory.buffer);
@@ -163,15 +163,15 @@ test("AudioImports and WebAudioPlayer handle concurrent multi-stream enqueue, pa
   }
   view.setUint32(32768 + 0, 480 * 8, true);
   view.setUint32(32768 + 4, 0, true);
-  assert.equal(audio.imports.fex_audio_v1.stream_write_notify(h2, 480 * 8), 480 * 8);
+  assert.equal(audio.imports.wasm_audio.stream_write_notify(h2, 480 * 8), 480 * 8);
 
   // Pause h1, keep h2 active
-  assert.equal(audio.imports.fex_audio_v1.stream_pause(h1, 1), 0);
+  assert.equal(audio.imports.wasm_audio.stream_pause(h1, 1), 0);
   writeS16MonoRing(memory, 1024, 16384, 8820 + 2048, 8820, new Int16Array(1024).fill(8192));
-  assert.equal(audio.imports.fex_audio_v1.stream_write_notify(h1, 2048), 2048);
+  assert.equal(audio.imports.wasm_audio.stream_write_notify(h1, 2048), 2048);
 
   // Close h1 while h2 remains open
-  assert.equal(audio.imports.fex_audio_v1.stream_close(h1), 0);
+  assert.equal(audio.imports.wasm_audio.stream_close(h1), 0);
   const statsMid = audio.getStats();
   assert.equal(statsMid.streams, 1);
 
@@ -180,7 +180,7 @@ test("AudioImports and WebAudioPlayer handle concurrent multi-stream enqueue, pa
     view.setFloat32(data2 + (480 * 8 + i * 4) % 16384, -0.25, true);
   }
   view.setUint32(32768 + 0, (480 + 240) * 8, true);
-  assert.equal(audio.imports.fex_audio_v1.stream_write_notify(h2, 240 * 8), 240 * 8);
+  assert.equal(audio.imports.wasm_audio.stream_write_notify(h2, 240 * 8), 240 * 8);
 
   assert.equal(createdSources.length, 3); // 1 from h1 (before pause), 2 from h2
   assert.equal(createdSources[0].buffer.sampleRate, 44100);

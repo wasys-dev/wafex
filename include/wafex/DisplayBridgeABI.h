@@ -168,7 +168,7 @@ static inline int fex_disp_event_ring_pop(FexDispEventRing* ring, FexDispEvent* 
 
 #if defined(__wasm__)
 #ifndef WAFEX_DISPLAY_IMPORT_MODULE
-#define WAFEX_DISPLAY_IMPORT_MODULE "wasm_display_v1"
+#define WAFEX_DISPLAY_IMPORT_MODULE "wasm_display"
 #endif
 
 __attribute__((import_module(WAFEX_DISPLAY_IMPORT_MODULE), import_name("surface_create")))

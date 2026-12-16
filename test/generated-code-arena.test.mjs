@@ -248,7 +248,7 @@ test('instance retirement waits for nested calls across arenas to finish', () =>
       },
     },
   });
-  const host = owner.imports.fex_jit_v1;
+  const host = owner.imports.wasm_code_arena;
   const outer = host.create();
   inner = host.create();
   function publish(id, generation, module) {
@@ -280,7 +280,7 @@ test('GeneratedCodeImports 1-entry MRU arena cache handles repeated invoke, rele
     maxBytes: 4096,
     helpers: {},
   });
-  const host = owner.imports.fex_jit_v1;
+  const host = owner.imports.wasm_code_arena;
   const a1 = host.create();
   const a2 = host.create();
   assert.ok(a1 > 0 && a2 > 0);
@@ -470,7 +470,7 @@ test('GeneratedCodeImports + GeneratedCodeArena multi-round teardown releases le
       maxBytes: 4096,
       helpers: {},
     });
-    const host = owner.imports.fex_jit_v1;
+    const host = owner.imports.wasm_code_arena;
     const a1 = host.create();
     const a2 = host.create();
     assert.ok(a1 > 0 && a2 > 0);
@@ -520,7 +520,7 @@ test('GeneratedCodeImports guards detached memory on publish, supports destroy/r
       },
     },
   });
-  host = owner.imports.fex_jit_v1;
+  host = owner.imports.wasm_code_arena;
 
   // Round 1: create -> publish -> release -> destroy -> recreate within maxArenas=1
   const a1 = host.create();
@@ -659,7 +659,7 @@ test('GeneratedCodeImports handles memory.grow() view refresh, arena-full rollba
     maxArenas: 1,
     codeCache,
   });
-  const h1 = g1.imports.fex_jit_v1;
+  const h1 = g1.imports.wasm_code_arena;
   const a1 = h1.create();
   assert.equal(a1, 1);
 
@@ -695,7 +695,7 @@ test('GeneratedCodeImports handles memory.grow() view refresh, arena-full rollba
     maxArenas: 1,
     codeCache,
   });
-  const h2 = g2.imports.fex_jit_v1;
+  const h2 = g2.imports.wasm_code_arena;
   const a2 = h2.create();
   assert.equal(h2.publish(a2, 1, 65536n, BigInt(mod.byteLength), 1), 1n);
   assert.equal(h2.invoke(a2, 1, 0, 20n), 29n);
@@ -774,7 +774,7 @@ test('GeneratedCodeImports recovers cleanly when codeCache.getOrCompile throws a
     maxArenas: 1,
     codeCache: flakyCache,
   });
-  const h = g.imports.fex_jit_v1;
+  const h = g.imports.wasm_code_arena;
   const a = h.create();
   new Uint8Array(memory.buffer).set(mod, 1024);
 
@@ -903,7 +903,7 @@ test('GeneratedCodeImports + GeneratedCodeArena handle 10000+ published blocks w
     maxArenas: 1,
     codeCache,
   });
-  const h = g.imports.fex_jit_v1;
+  const h = g.imports.wasm_code_arena;
   const a = h.create();
   assert.equal(a, 1);
 

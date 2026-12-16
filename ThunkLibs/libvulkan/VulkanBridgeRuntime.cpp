@@ -49,7 +49,7 @@ void WriteHostVkDebug(const char* buf, int n, size_t cap) {
 
 #if defined(__wasm__)
 #ifndef WAFEX_GPU_IMPORT_MODULE
-#define WAFEX_GPU_IMPORT_MODULE "wasm_gpu_v1"
+#define WAFEX_GPU_IMPORT_MODULE "wasm_gpu"
 #endif
 
 extern "C" {

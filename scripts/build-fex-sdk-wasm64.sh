@@ -12,7 +12,7 @@ install_prefix="${WAFEX64_INSTALL_PREFIX:-/usr/local}"
 build_thunks=ON
 software_mappings="${WAFEX_SOFTWARE_MAPPINGS:-OFF}"
 private_code_arena="${WAFEX_CODE_ARENA:-${WAFEX_PRIVATE_CODE_ARENA:-OFF}}"
-code_arena_import_module="${WAFEX_CODE_ARENA_IMPORT_MODULE:-wasm_code_arena_v1}"
+code_arena_import_module="${WAFEX_CODE_ARENA_IMPORT_MODULE:-wasm_code_arena}"
 private_gui_bridge="${WAFEX_GUI_BRIDGE:-${WAFEX_PRIVATE_GUI_BRIDGE:-OFF}}"
 shared_guest_vfork="${WAFEX_SHARED_GUEST_VFORK:-OFF}"
 borrowed_fork_musl_source="${WAFEX_BORROWED_FORK_MUSL_SOURCE:-}"
@@ -194,8 +194,8 @@ if [[ $private_code_arena != ON && $private_code_arena != OFF ]]; then
     "$private_code_arena" >&2
   exit 2
 fi
-if [[ $code_arena_import_module != wasm_code_arena_v1 && $code_arena_import_module != fex_jit_v1 ]]; then
-  printf 'invalid code arena import module: %s (expected wasm_code_arena_v1 or fex_jit_v1)\n' \
+if [[ $code_arena_import_module != wasm_code_arena ]]; then
+  printf 'invalid code arena import module: %s (expected wasm_code_arena)\n' \
     "$code_arena_import_module" >&2
   exit 2
 fi

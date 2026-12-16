@@ -62,7 +62,7 @@ test("AudioImports handles wrapped DataView sample reads at ring boundary withou
     memory,
     onPcmChunk: (chunk) => chunks.push(chunk.samples.slice()),
   });
-  const handle = audio.imports.fex_audio_v1.stream_open(
+  const handle = audio.imports.wasm_audio.stream_open(
     48000,
     2,
     FexAudioFormat.S16LE,
@@ -82,7 +82,7 @@ test("AudioImports handles wrapped DataView sample reads at ring boundary withou
   view.setUint32(ringOffset + 0, 19, true); // write_pos
   view.setUint32(ringOffset + 4, 15, true); // read_pos (unaligned)
 
-  const queued = audio.imports.fex_audio_v1.stream_write_notify(handle, 4);
+  const queued = audio.imports.wasm_audio.stream_write_notify(handle, 4);
   assert.equal(queued, 4);
   assert.equal(chunks.length, 1);
   assert.equal(chunks[0][0], 0.5);

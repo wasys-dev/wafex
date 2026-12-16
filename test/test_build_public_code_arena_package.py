@@ -50,15 +50,11 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             typed = (source / "user-functions.ts").read_text(encoding="utf-8")
             worker = (source / "worker.ts").read_text(encoding="utf-8")
             index = (source / "index.ts").read_text(encoding="utf-8")
-            self.assertIn("wasm_code_arena_v1\\0create\\0function", wasm)
-            self.assertIn('["wasm_code_arena_v1", "invoke", [i, i, i, w], w]', typed)
-            self.assertIn('entry.module === "wasm_code_arena_v1"', typed)
-            self.assertIn(
-                "return generatedCode.imports.wasm_code_arena_v1 ?? generatedCode.imports.fex_jit_v1;",
-                worker,
-            )
-            self.assertIn("fex_jit_v1: generatedCodeHostImports", worker)
-            self.assertIn("wasm_code_arena_v1: generatedCodeHostImports", worker)
+            self.assertIn("wasm_code_arena\\0create\\0function", wasm)
+            self.assertIn('["wasm_code_arena", "invoke", [i, i, i, w], w]', typed)
+            self.assertIn('entry.module === "wasm_code_arena"', typed)
+            self.assertIn("return generatedCode.imports.wasm_code_arena;", worker)
+            self.assertIn("wasm_code_arena: generatedCodeHostImports", worker)
             self.assertIn('type: "code_cache_stats"', worker)
             self.assertIn('case "code_cache_stats"', index)
 
@@ -115,7 +111,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                     'export { createWorkerImportProvider, workerImportFunctions } from "./WorkerImports.js";\n'
                 )
             (source / "WorkerImports.mjs").write_text(
-                "export const workerImportFunctions = [{ module: 'wasm_code_arena_v1', name: 'create', parameters: [], results: [127] }];\n"
+                "export const workerImportFunctions = [{ module: 'wasm_code_arena', name: 'create', parameters: [], results: [127] }];\n"
                 "export let receivedOptions;\n"
                 "export function createWorkerImportProvider(options) { receivedOptions = options; return { createInstance() { return {}; } }; }\n",
                 encoding="utf-8",
@@ -211,8 +207,8 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             imports_types = (kernel_source / "private-code-arena/GeneratedCodeImports.d.ts").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("fex_jit_v1", imports_types)
-            self.assertIn("wasm_code_arena_v1", imports_types)
+            self.assertNotIn("fex_jit_v1", imports_types)
+            self.assertIn("wasm_code_arena", imports_types)
             self.assertEqual(
                 (staged / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"),
                 "Fixture notice retained with the published package.\n",
@@ -261,7 +257,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             default_options_provider = (
                 'import { createWorkerImportProvider as create, workerImportFunctions as publicFunctions } from "./WorkerImports.js";\n'
                 'import options from "./WorkerImportProviderOptions.js";\n'
-                'export const workerImportFunctions = [...publicFunctions, ...publicFunctions.map((signature) => ({ ...signature, module: "fex_jit_v1" }))];\n'
+                'export const workerImportFunctions = publicFunctions;\n'
                 'export function createWorkerImportProvider(_options, emit) { return create(options, emit); }\n'
             )
             default_options_module = 'export default { "helperNames": ["PinnedHelper"] };\n'
@@ -316,12 +312,12 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                         "const mod = await import(pathToFileURL(process.argv[1]).href);"
                         "if (typeof mod.createWorkerImportProvider !== 'function') process.exit(2);"
                         "if (!Array.isArray(mod.workerImportFunctions)) process.exit(3);"
-                        "if (mod.workerImportFunctions.length !== 2) process.exit(4);"
-                        "if (!mod.workerImportFunctions.some((f) => f.module === 'fex_jit_v1')) process.exit(5);"
+                        "if (mod.workerImportFunctions.length !== 1) process.exit(4);"
+                        "if (!mod.workerImportFunctions.some((f) => f.module === 'wasm_code_arena')) process.exit(5);"
                         "const provider = mod.createWorkerImportProvider();"
                         "if (typeof provider.createInstance !== 'function') process.exit(6);"
                         "const core = await import(pathToFileURL(process.argv[1].replace('WorkerImportProvider.js', 'WorkerImports.js')).href);"
-                        "if (core.receivedOptions.namespaces.join(',') !== 'wasm_code_arena_v1,fex_jit_v1') process.exit(7);"
+                        "if (core.receivedOptions.namespaces.join(',') !== 'wasm_code_arena') process.exit(7);"
                         "if (core.receivedOptions.helperNames.join(',') !== 'WafexHelper') process.exit(8);"
                         "if (core.receivedOptions.maxSlots !== 32768 || core.receivedOptions.maxBytes !== 192 * 1024 * 1024) process.exit(9);"
                         "if (core.receivedOptions.maxArenas !== 4) process.exit(10);"
@@ -337,9 +333,9 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
 
             legacy_provider = (
                 'import { createWorkerImportProvider as create, workerImportFunctions as publicFunctions } from "./WorkerImports.js";\n'
-                'export const workerImportFunctions = [...publicFunctions, ...publicFunctions.map((signature) => ({ ...signature, module: "fex_jit_v1" }))];\n'
+                'export const workerImportFunctions = publicFunctions;\n'
                 'export function createWorkerImportProvider(_options, emit) {\n'
-                '  return create({"namespaces": ["wasm_code_arena_v1", "fex_jit_v1"], "helperNames": ["PinnedHelper"], "maxSlots": 32768}, emit);\n'
+                '  return create({"namespaces": ["wasm_code_arena"], "helperNames": ["PinnedHelper"], "maxSlots": 32768}, emit);\n'
                 '}\n'
             )
             (generic_staged / "WorkerImportProvider.js").write_text(legacy_provider, encoding="utf-8")

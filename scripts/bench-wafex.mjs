@@ -304,7 +304,7 @@ function benchGpuCommandRing() {
   }
   const backend = createTraceBackend();
   const gpu = createGpuImports({ memory, backend });
-  const fexGpu = gpu.imports.fex_gpu_v1;
+  const fexGpu = gpu.imports.wasm_gpu;
   const ctx = fexGpu.context_create(0, 0);
   const iterations = 1000;
   const t0 = performance.now();
@@ -377,7 +377,7 @@ function benchDisplayImportsBlit() {
     onPresent: () => {},
     onSurfaceDestroy: () => {},
   });
-  const fexDisp = disp.imports.fex_disp_v1;
+  const fexDisp = disp.imports.wasm_display;
   const handle = fexDisp.surface_create(width, height, 1);
   const iterations = 120;
   const t0 = performance.now();
@@ -556,7 +556,7 @@ function benchDisplayBufferReuse() {
     },
     onSurfaceDestroy: () => {},
   });
-  const fexDisp = disp.imports.fex_disp_v1;
+  const fexDisp = disp.imports.wasm_display;
   const handle = fexDisp.surface_create(width, height, 1, 4096n, width * 4);
   const iterations = 60;
 
@@ -606,7 +606,7 @@ function benchDisplaySwizzleThroughput() {
     onPresent: () => {},
     onSurfaceDestroy: () => {},
   });
-  const fexDisp = disp.imports.fex_disp_v1;
+  const fexDisp = disp.imports.wasm_display;
   const handle = fexDisp.surface_create(width, height, 1, 4096n, width * 4);
   const iterations = 60;
   const t0 = performance.now();
@@ -705,7 +705,7 @@ function benchAudioPcmRingThroughput() {
       totalSamples += chunk.samples.length;
     },
   });
-  const api = audio.imports.fex_audio_v1;
+  const api = audio.imports.wasm_audio;
   const handle = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
   const hdr = new DataView(memory.buffer, ringOffset, 32);
   const ringData = new Int16Array(memory.buffer, ringOffset + 32, capacityBytes / 2);
@@ -745,7 +745,7 @@ function benchAudioPcmRingWrapThroughput() {
       totalSamples += chunk.samples.length;
     },
   });
-  const api = audio.imports.fex_audio_v1;
+  const api = audio.imports.wasm_audio;
   const handle = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
   const hdr = new DataView(memory.buffer, ringOffset, 32);
   const ringData = new Int16Array(memory.buffer, ringOffset + 32, capacityBytes / 2);

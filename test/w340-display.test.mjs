@@ -18,7 +18,7 @@ test("DisplayImports validates surface_create bounds, clips surface_present, and
     onPresent: (ev) => presents.push(ev),
     onSurfaceDestroy: (ev) => destroyed.push(ev.handle),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
 
   // Reject invalid width, height, stride < width*4, and out-of-bounds shm pointer.
   assert.equal(api.surface_create(0, 4, FexDispPixelFormat.ARGB8888, 0n, 16) < 0, true);
@@ -85,7 +85,7 @@ test("DisplayImports writeSurfaceRgba handles unaligned XRGB8888 without swappin
     memory,
     onPresent: (ev) => presents.push(ev),
   });
-  const api = disp.imports.fex_disp_v1;
+  const api = disp.imports.wasm_display;
   // Use unaligned shmGuestPtr (2n) so writeSurfaceRgba hits the byte-by-byte fallback.
   const handle = api.surface_create(2, 1, FexDispPixelFormat.XRGB8888, 2n, 8);
   assert.ok(handle > 0);

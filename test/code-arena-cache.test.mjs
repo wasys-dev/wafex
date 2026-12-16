@@ -4916,14 +4916,14 @@ test("non-code-arena workers skip code_cache_hydrate_req and supportsPacked shar
       Uint8Array.from([
         0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
         ...section(1, vector([[0x60, 0, 0]])),
-        ...section(2, vector([[...name("fex_jit_v1"), ...name("create"), 0, 0]])),
+        ...section(2, vector([[...name("wasm_code_arena"), ...name("create"), 0, 0]])),
       ]),
     );
     const publicCodeArenaMod = new WebAssembly.Module(
       Uint8Array.from([
         0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
         ...section(1, vector([[0x60, 0, 0]])),
-        ...section(2, vector([[...name("wasm_code_arena_v1"), ...name("create"), 0, 0]])),
+        ...section(2, vector([[...name("wasm_code_arena"), ...name("create"), 0, 0]])),
       ]),
     );
     assert.equal(checkMod(nonJitMod), false);
@@ -5435,7 +5435,7 @@ test("patch_compiled_worker_js passes init?.user?.module ?? init?.module to awai
     assert.equal(out2.workerPatched, false);
     assert.equal(out2.indexPatched, false);
 
-    // Functional check: init.user.module triggers ready wait for fex_jit_v1, skips for non-FEX (wineserver/sh)
+    // Functional check: init.user.module triggers ready wait for wasm_code_arena, skips for non-FEX (wineserver/sh)
     const mMatch = workerAfter.match(/const module_requests_code_cache = [\s\S]*?;/);
     assert.ok(mMatch);
     const nonJitMod = new WebAssembly.Module(makeWasm64Module(0n));
@@ -5443,7 +5443,7 @@ test("patch_compiled_worker_js passes init?.user?.module ?? init?.module to awai
       Uint8Array.from([
         0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
         ...section(1, vector([[0x60, 0, 0]])),
-        ...section(2, vector([[...name("fex_jit_v1"), ...name("create"), 0, 0]])),
+        ...section(2, vector([[...name("wasm_code_arena"), ...name("create"), 0, 0]])),
       ]),
     );
     const checkMod = new Function(`${mMatch[0]}\nreturn module_requests_code_cache;`)();
@@ -6674,7 +6674,7 @@ test("createGeneratedCodeImports fast-paths repeated invoke and invalidates last
     maxBytes: 1024 * 1024,
     maxArenas: 1,
   });
-  const api = adapter.imports.fex_jit_v1;
+  const api = adapter.imports.wasm_code_arena;
   const arenaId = api.create();
   assert.ok(arenaId > 0);
 
@@ -6956,16 +6956,16 @@ test("createGeneratedCodeImports invokes onPublishError with (err, { id, generat
     },
   });
 
-  const arenaId = adapter.imports.fex_jit_v1.create();
+  const arenaId = adapter.imports.wasm_code_arena.create();
   assert.equal(arenaId, 1);
 
   // Write invalid Wasm bytes at offset 64 so publish() fails WebAssembly.Module compilation.
   const badBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4]);
   new Uint8Array(memory.buffer, 64, badBytes.length).set(badBytes);
 
-  const first = adapter.imports.fex_jit_v1.publish(arenaId, 7, 64n, BigInt(badBytes.length), 1);
+  const first = adapter.imports.wasm_code_arena.publish(arenaId, 7, 64n, BigInt(badBytes.length), 1);
   assert.equal(first, 0n);
-  const second = adapter.imports.fex_jit_v1.publish(arenaId, 8, 64n, BigInt(badBytes.length), 2);
+  const second = adapter.imports.wasm_code_arena.publish(arenaId, 8, 64n, BigInt(badBytes.length), 2);
   assert.equal(second, 0n);
 
   assert.equal(recorded.length, 2);
@@ -6973,7 +6973,7 @@ test("createGeneratedCodeImports invokes onPublishError with (err, { id, generat
   assert.deepEqual(recorded[0].info, { id: arenaId, generation: 7, size: BigInt(badBytes.length), count: 1 });
   assert.deepEqual(recorded[1].info, { id: arenaId, generation: 8, size: BigInt(badBytes.length), count: 2 });
 
-  assert.equal(adapter.imports.fex_jit_v1.destroy(arenaId), 1);
+  assert.equal(adapter.imports.wasm_code_arena.destroy(arenaId), 1);
 });
 
 test("PersistentCodeCache hydrateCompiledModules refreshes lastUsedAt grace timestamp so evictIdleModules keeps modules until first hit", async () => {
@@ -7163,12 +7163,12 @@ test("GeneratedCodeImports release() fast-paths lastGenRaw and invoke() rejects 
     maxArenas: 1,
   });
 
-  const arenaId = adapter.imports.fex_jit_v1.create();
+  const arenaId = adapter.imports.wasm_code_arena.create();
   assert.equal(arenaId, 1);
 
   const modBytes = makeWasm64Module(3n);
   new Uint8Array(memory.buffer, 0, modBytes.byteLength).set(modBytes);
-  const slot = adapter.imports.fex_jit_v1.publish(arenaId, 42, 0n, BigInt(modBytes.byteLength), 1);
+  const slot = adapter.imports.wasm_code_arena.publish(arenaId, 42, 0n, BigInt(modBytes.byteLength), 1);
   assert.equal(slot, 1n);
 
   // Spy on Map.prototype.get to verify fast-path invoke and release skip Map lookups
@@ -7182,17 +7182,17 @@ test("GeneratedCodeImports release() fast-paths lastGenRaw and invoke() rejects 
   };
   try {
     // 1. Repeated invoke on lastGenRaw (42) hits lastGenLease with 0 Map.get calls
-    assert.equal(adapter.imports.fex_jit_v1.invoke(arenaId, 42, 0, 10n), 13n);
-    assert.equal(adapter.imports.fex_jit_v1.invoke(arenaId, 42, 0, 20n), 23n);
+    assert.equal(adapter.imports.wasm_code_arena.invoke(arenaId, 42, 0, 10n), 13n);
+    assert.equal(adapter.imports.wasm_code_arena.invoke(arenaId, 42, 0, 20n), 23n);
     assert.equal(mapGetCalls, 0);
 
     // 2. Invalid generation throws TypeError without calling Map.get(undefined)
-    assert.throws(() => adapter.imports.fex_jit_v1.invoke(arenaId, 1.5, 0, 10n), TypeError);
+    assert.throws(() => adapter.imports.wasm_code_arena.invoke(arenaId, 1.5, 0, 10n), TypeError);
     assert.equal(sawUndefinedKey, false);
     assert.equal(mapGetCalls, 0);
 
     // 3. Releasing lastGenRaw (42) hits lastGenLease fast-path with 0 Map.get calls
-    assert.equal(adapter.imports.fex_jit_v1.release(arenaId, 42), 1);
+    assert.equal(adapter.imports.wasm_code_arena.release(arenaId, 42), 1);
     assert.equal(mapGetCalls, 0);
   } finally {
     Map.prototype.get = origMapGet;
