@@ -3,15 +3,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  FexDispPixelFormat,
+  WasmDispPixelFormat,
   createDisplayImports,
 } from "@wasys-dev/web-devices/display/DisplayImports.js";
 import {
   WASM_GPU_ABI_VERSION,
   WASM_GPU_RING_HEADER_BYTES,
   WASM_GPU_RING_MAGIC,
-  FexGpuOpcode,
-  FexGpuSubmitFlags,
+  WasmGpuOpcode,
+  WasmGpuSubmitFlags,
   copyStagingRange,
   createGpuImports,
   createSoftwareRasterBackend,
@@ -20,7 +20,7 @@ import {
   createWebGPUBackend,
   normalizeGlslTo300Es,
 } from "@wasys-dev/web-devices/gpu/GpuImports.js";
-import { FexGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+import { WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
 
 function initRing(memory, ringOffset, ringBytes) {
   const view = new DataView(memory.buffer, ringOffset, WASM_GPU_RING_HEADER_BYTES);
@@ -51,12 +51,12 @@ test("Vulkan update and upload packets share a bounded staging reader in the rea
   const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, 1024n, 512, 4096n, 128);
   assert.ok(ctx > 0);
-  writeHeader(view, 32, FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, 32);
+  writeHeader(view, 32, WasmGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, 32);
   view.setUint32(40, 17, true);
   view.setBigUint64(48, 128n, true);
   view.setUint32(56, 16, true);
   view.setUint32(60, 4, true);
-  writeHeader(view, 64, FexGpuVulkanOpcode.VK_UPLOAD_STAGING, 32);
+  writeHeader(view, 64, WasmGpuVulkanOpcode.VK_UPLOAD_STAGING, 32);
   view.setUint32(72, 17, true);
   view.setUint32(76, 20, true);
   view.setBigUint64(80, 132n, true);
@@ -68,7 +68,7 @@ test("Vulkan update and upload packets share a bounded staging reader in the rea
     [17, 128, 1, 2, 3, 4],
     [17, 132, 5, 6, 7, 8],
   ]);
-  writeHeader(view, 96, FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, 24);
+  writeHeader(view, 96, WasmGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, 24);
   assert.equal(api.submit(ctx, 88, 0), -22);
   assert.equal(view.getUint32(16, true), 64);
   assert.equal(batches.length, 1);
@@ -97,7 +97,7 @@ test("capture submits own only the staged bytes sent to another Worker", () => {
     const ctx = api.context_create(1, 1024n, 512, 4096n, staging.length);
     assert.ok(ctx > 0);
     function upload(pos, offset, length) {
-      writeHeader(view, pos, FexGpuVulkanOpcode.VK_UPLOAD_STAGING, 32);
+      writeHeader(view, pos, WasmGpuVulkanOpcode.VK_UPLOAD_STAGING, 32);
       view.setUint32(pos + 8, 9, true);
       view.setUint32(pos + 12, offset, true);
       view.setBigUint64(pos + 16, 0n, true);
@@ -147,25 +147,25 @@ test("batched command packet decode, staging upload, and 1-submit N-draws + swap
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.VIEWPORT, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.VIEWPORT, 24);
   v.setInt32(dataBase + cursor + 8, 0, true);
   v.setInt32(dataBase + cursor + 12, 0, true);
   v.setUint32(dataBase + cursor + 16, 640, true);
   v.setUint32(dataBase + cursor + 20, 480, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CLEAR_COLOR, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CLEAR_COLOR, 24);
   v.setFloat32(dataBase + cursor + 8, 0.25, true);
   v.setFloat32(dataBase + cursor + 12, 0.5, true);
   v.setFloat32(dataBase + cursor + 16, 0.75, true);
   v.setFloat32(dataBase + cursor + 20, 1.0, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CLEAR, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CLEAR, 16);
   v.setUint32(dataBase + cursor + 8, 0x4000, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.BUFFER_DATA_STAGING, 32);
   v.setUint32(dataBase + cursor + 8, 7, true); // buffer_id
   v.setUint32(dataBase + cursor + 12, 0x8892, true);
   v.setUint32(dataBase + cursor + 16, 0, true); // staging_offset
@@ -174,19 +174,19 @@ test("batched command packet decode, staging upload, and 1-submit N-draws + swap
   cursor += 32;
 
   for (let d = 0; d < 2; d++) {
-    writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ARRAYS, 24);
+    writeHeader(v, dataBase + cursor, WasmGpuOpcode.DRAW_ARRAYS, 24);
     v.setUint32(dataBase + cursor + 8, 4, true);
     v.setInt32(dataBase + cursor + 12, 0, true);
     v.setUint32(dataBase + cursor + 16, 3, true);
     cursor += 24;
   }
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.SWAP_BUFFERS, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.SWAP_BUFFERS, 16);
   v.setInt32(dataBase + cursor + 8, 1, true);
   v.setUint32(dataBase + cursor + 12, 1, true);
   cursor += 16;
 
-  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(api.submit(ctx, cursor, WasmGpuSubmitFlags.PRESENT), 0);
   assert.equal(batches.length, 1);
   assert.equal(batches[0].commands.length, 7);
   assert.equal(swaps.length, 1);
@@ -238,13 +238,13 @@ test("command ring wrap-around with NOP tail padding and mock WebGPU/WebGL2 back
   const v = new DataView(memory.buffer);
   v.setUint32(ringOffset + 16, 48, true);
   const dataBase = ringOffset + 32;
-  writeHeader(v, dataBase + 48, FexGpuOpcode.NOP, 16);
-  writeHeader(v, dataBase + 0, FexGpuOpcode.DRAW_ARRAYS, 24);
+  writeHeader(v, dataBase + 48, WasmGpuOpcode.NOP, 16);
+  writeHeader(v, dataBase + 0, WasmGpuOpcode.DRAW_ARRAYS, 24);
   v.setUint32(dataBase + 8, 4, true);
   v.setInt32(dataBase + 12, 0, true);
   v.setUint32(dataBase + 16, 6, true);
 
-  assert.equal(api.submit(ctx, 24, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, 24, WasmGpuSubmitFlags.NONE), 0);
   assert.ok(webgpuCalls.some((c) => c[0] === "draw" && c[1] === 6));
   assert.ok(webgpuCalls.some((c) => c[0] === "submit" && c[1] === 1));
   gpu.close();
@@ -262,8 +262,8 @@ test("command ring wrap-around with NOP tail padding and mock WebGPU/WebGL2 back
   glBackend.executeBatch(
     { handle: 1 },
     [
-      { type: FexGpuOpcode.VIEWPORT, x: 0, y: 0, width: 320, height: 240 },
-      { type: FexGpuOpcode.DRAW_ARRAYS, mode: 4, first: 0, count: 3 },
+      { type: WasmGpuOpcode.VIEWPORT, x: 0, y: 0, width: 320, height: 240 },
+      { type: WasmGpuOpcode.DRAW_ARRAYS, mode: 4, first: 0, count: 3 },
     ],
   );
   assert.equal(glCalls.length, 2);
@@ -279,7 +279,7 @@ test("GL clear + shader/buffer + draw_arrays + swap_buffers renders RGBA pixels 
   const dispHandle = disp.imports.wasm_display.surface_create(
     16,
     16,
-    FexDispPixelFormat.ABGR8888,
+    WasmDispPixelFormat.ABGR8888,
     BigInt(65536),
     16 * 4,
   );
@@ -305,35 +305,35 @@ test("GL clear + shader/buffer + draw_arrays + swap_buffers renders RGBA pixels 
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.VIEWPORT, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.VIEWPORT, 24);
   v.setInt32(dataBase + cursor + 8, 0, true);
   v.setInt32(dataBase + cursor + 12, 0, true);
   v.setUint32(dataBase + cursor + 16, 16, true);
   v.setUint32(dataBase + cursor + 20, 16, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CLEAR_COLOR, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CLEAR_COLOR, 24);
   v.setFloat32(dataBase + cursor + 8, 0.0, true);
   v.setFloat32(dataBase + cursor + 12, 0.0, true);
   v.setFloat32(dataBase + cursor + 16, 0.2, true);
   v.setFloat32(dataBase + cursor + 20, 1.0, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CLEAR, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CLEAR, 16);
   v.setUint32(dataBase + cursor + 8, 0x4000, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_BUFFER, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CREATE_BUFFER, 16);
   v.setUint32(dataBase + cursor + 8, 1, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.BUFFER_DATA_STAGING, 32);
   v.setUint32(dataBase + cursor + 8, 1, true);
   v.setUint32(dataBase + cursor + 16, 0, true);
   v.setUint32(dataBase + cursor + 20, 24, true);
   cursor += 32;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.VERTEX_ATTRIB_PTR, 40);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.VERTEX_ATTRIB_PTR, 40);
   v.setUint32(dataBase + cursor + 8, 0, true);
   v.setInt32(dataBase + cursor + 12, 2, true);
   v.setUint32(dataBase + cursor + 24, 8, true);
@@ -341,18 +341,18 @@ test("GL clear + shader/buffer + draw_arrays + swap_buffers renders RGBA pixels 
   v.setUint32(dataBase + cursor + 32, 1, true);
   cursor += 40;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ARRAYS, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.DRAW_ARRAYS, 24);
   v.setUint32(dataBase + cursor + 8, 4, true);
   v.setInt32(dataBase + cursor + 12, 0, true);
   v.setUint32(dataBase + cursor + 16, 3, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.SWAP_BUFFERS, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.SWAP_BUFFERS, 16);
   v.setInt32(dataBase + cursor + 8, dispHandle, true);
   v.setUint32(dataBase + cursor + 12, 1, true);
   cursor += 16;
 
-  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(api.submit(ctx, cursor, WasmGpuSubmitFlags.PRESENT), 0);
   assert.equal(presented.length, 1);
   assert.equal(presented[0].width, 16);
   assert.equal(presented[0].height, 16);
@@ -452,42 +452,42 @@ test("normalizeGlslTo300Es, WebGL2 VERTEX_ATTRIB_PTR+DRAW_ARRAYS, WebGPU vertex 
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.VIEWPORT, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.VIEWPORT, 24);
   v.setUint32(dataBase + cursor + 16, 128, true);
   v.setUint32(dataBase + cursor + 20, 128, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_SHADER, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CREATE_SHADER, 24);
   v.setUint32(dataBase + cursor + 8, 1, true);
   v.setUint32(dataBase + cursor + 12, 0x8b31, true);
   v.setUint32(dataBase + cursor + 16, 0, true);
   v.setUint32(dataBase + cursor + 20, vs330.length, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.BUFFER_DATA_STAGING, 32);
   v.setUint32(dataBase + cursor + 8, 5, true);
   v.setUint32(dataBase + cursor + 12, 0x8892, true);
   v.setUint32(dataBase + cursor + 16, 256, true);
   v.setUint32(dataBase + cursor + 20, 24, true);
   cursor += 32;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.VERTEX_ATTRIB_PTR, 40);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.VERTEX_ATTRIB_PTR, 40);
   v.setUint32(dataBase + cursor + 8, 0, true);
   v.setInt32(dataBase + cursor + 12, 2, true);
   v.setUint32(dataBase + cursor + 24, 8, true);
   v.setUint32(dataBase + cursor + 32, 5, true);
   cursor += 40;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ARRAYS, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.DRAW_ARRAYS, 24);
   v.setUint32(dataBase + cursor + 8, 4, true);
   v.setUint32(dataBase + cursor + 16, 3, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.SWAP_BUFFERS, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.SWAP_BUFFERS, 16);
   v.setInt32(dataBase + cursor + 8, 1, true);
   cursor += 16;
 
-  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(api.submit(ctx, cursor, WasmGpuSubmitFlags.PRESENT), 0);
   assert.equal(mockCanvas.width, 128);
   assert.ok(glOps.some((o) => o[0] === "shaderSource" && o[1] === "#version 300 es"));
   assert.ok(glOps.some((o) => o[0] === "bufferData" && o[1] === true && o[2] === true));
@@ -519,13 +519,13 @@ test("normalizeGlslTo300Es, WebGL2 VERTEX_ATTRIB_PTR+DRAW_ARRAYS, WebGPU vertex 
   });
   wgpu.createContext({ handle: 1 });
   wgpu.executeBatch({ handle: 1 }, [
-    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: new TextEncoder().encode("@vertex fn main(){}") },
-    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 2, shaderType: 0x8b30, sourceBytes: new TextEncoder().encode("@fragment fn main(){}") },
-    { type: FexGpuOpcode.CREATE_PROGRAM, programId: 3 },
-    { type: FexGpuOpcode.LINK_PROGRAM, programId: 3, vsId: 1, fsId: 2 },
-    { type: FexGpuOpcode.USE_PROGRAM, programId: 3 },
-    { type: FexGpuOpcode.VERTEX_ATTRIB_PTR, index: 0, size: 2, stride: 8, offset: 0, bufferId: 1 },
-    { type: FexGpuOpcode.DRAW_ARRAYS, mode: 4, first: 0, count: 3 },
+    { type: WasmGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: new TextEncoder().encode("@vertex fn main(){}") },
+    { type: WasmGpuOpcode.CREATE_SHADER, shaderId: 2, shaderType: 0x8b30, sourceBytes: new TextEncoder().encode("@fragment fn main(){}") },
+    { type: WasmGpuOpcode.CREATE_PROGRAM, programId: 3 },
+    { type: WasmGpuOpcode.LINK_PROGRAM, programId: 3, vsId: 1, fsId: 2 },
+    { type: WasmGpuOpcode.USE_PROGRAM, programId: 3 },
+    { type: WasmGpuOpcode.VERTEX_ATTRIB_PTR, index: 0, size: 2, stride: 8, offset: 0, bufferId: 1 },
+    { type: WasmGpuOpcode.DRAW_ARRAYS, mode: 4, first: 0, count: 3 },
   ]);
   assert.equal(capturedPipelineDesc.vertex.buffers[0].arrayStride, 8);
   assert.equal(capturedPipelineDesc.vertex.buffers[0].attributes[0].format, "float32x2");
@@ -580,81 +580,81 @@ test("WebGL2 backend executes 0x020..0x02C state, VAO, texture, and REGISTER_UNI
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.ENABLE, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.ENABLE, 16);
   v.setUint32(dataBase + cursor + 8, 0x0b71, true); // GL_DEPTH_TEST
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.DEPTH_FUNC, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.DEPTH_FUNC, 16);
   v.setUint32(dataBase + cursor + 8, 0x0201, true); // GL_LESS
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.BLEND_FUNC, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.BLEND_FUNC, 16);
   v.setUint32(dataBase + cursor + 8, 0x0302, true);
   v.setUint32(dataBase + cursor + 12, 0x0303, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.SCISSOR, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.SCISSOR, 24);
   v.setInt32(dataBase + cursor + 8, 1, true);
   v.setInt32(dataBase + cursor + 12, 2, true);
   v.setUint32(dataBase + cursor + 16, 100, true);
   v.setUint32(dataBase + cursor + 20, 120, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.GEN_VERTEX_ARRAYS, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.GEN_VERTEX_ARRAYS, 16);
   v.setUint32(dataBase + cursor + 8, 1, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.BIND_VERTEX_ARRAY, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.BIND_VERTEX_ARRAY, 16);
   v.setUint32(dataBase + cursor + 8, 1, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_PROGRAM, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CREATE_PROGRAM, 16);
   v.setUint32(dataBase + cursor + 8, 10, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.USE_PROGRAM, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.USE_PROGRAM, 16);
   v.setUint32(dataBase + cursor + 8, 10, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.REGISTER_UNIFORM, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.REGISTER_UNIFORM, 24);
   v.setUint32(dataBase + cursor + 8, 10, true);
   v.setInt32(dataBase + cursor + 12, 0, true);
   v.setUint32(dataBase + cursor + 16, 0, true);
   v.setUint32(dataBase + cursor + 20, 4, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.UNIFORM_MAT4FV, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.UNIFORM_MAT4FV, 24);
   v.setInt32(dataBase + cursor + 8, 0, true);
   v.setUint32(dataBase + cursor + 12, 1, true);
   v.setUint8(dataBase + cursor + 16, 0);
   v.setUint32(dataBase + cursor + 20, 16, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.UNIFORM_1I, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.UNIFORM_1I, 16);
   v.setInt32(dataBase + cursor + 8, 0, true);
   v.setInt32(dataBase + cursor + 12, 3, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.ACTIVE_TEXTURE, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.ACTIVE_TEXTURE, 16);
   v.setUint32(dataBase + cursor + 8, 0x84c0, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_TEXTURE_2D, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CREATE_TEXTURE_2D, 16);
   v.setUint32(dataBase + cursor + 8, 5, true);
   v.setUint32(dataBase + cursor + 12, 0x0de1, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.TEX_PARAMETERI, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.TEX_PARAMETERI, 24);
   v.setUint32(dataBase + cursor + 8, 0x0de1, true);
   v.setUint32(dataBase + cursor + 12, 0x2801, true);
   v.setInt32(dataBase + cursor + 16, 0x2600, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CLEAR, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CLEAR, 16);
   v.setUint32(dataBase + cursor + 8, 0x4100, true);
   cursor += 16;
 
-  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, cursor, WasmGpuSubmitFlags.NONE), 0);
   assert.ok(ops.some((o) => o[0] === "enable" && o[1] === 0x0b71));
   assert.ok(ops.some((o) => o[0] === "depthFunc" && o[1] === 0x0201));
   assert.ok(ops.some((o) => o[0] === "bindVertexArray" && o[1] === true));
@@ -737,12 +737,12 @@ test("WebGL2 backend executes 0x02D BIND_ATTRIB_LOCATION, 0x02E ENABLE_VERTEX_AT
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_PROGRAM, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CREATE_PROGRAM, 16);
   v.setUint32(dataBase + cursor + 8, 1, true);
   cursor += 16;
 
   // 0x02D BIND_ATTRIB_LOCATION(program=1, index=0, "position")
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.BIND_ATTRIB_LOCATION, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.BIND_ATTRIB_LOCATION, 24);
   v.setUint32(dataBase + cursor + 8, 1, true);
   v.setUint32(dataBase + cursor + 12, 0, true);
   v.setUint32(dataBase + cursor + 16, 0, true);
@@ -750,7 +750,7 @@ test("WebGL2 backend executes 0x02D BIND_ATTRIB_LOCATION, 0x02E ENABLE_VERTEX_AT
   cursor += 24;
 
   // 0x02D BIND_ATTRIB_LOCATION(program=1, index=1, "normal")
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.BIND_ATTRIB_LOCATION, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.BIND_ATTRIB_LOCATION, 24);
   v.setUint32(dataBase + cursor + 8, 1, true);
   v.setUint32(dataBase + cursor + 12, 1, true);
   v.setUint32(dataBase + cursor + 16, 32, true);
@@ -758,30 +758,30 @@ test("WebGL2 backend executes 0x02D BIND_ATTRIB_LOCATION, 0x02E ENABLE_VERTEX_AT
   cursor += 24;
 
   // 0x02E ENABLE_VERTEX_ATTRIB(index=0, enable=1)
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.ENABLE_VERTEX_ATTRIB, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.ENABLE_VERTEX_ATTRIB, 16);
   v.setUint32(dataBase + cursor + 8, 0, true);
   v.setUint32(dataBase + cursor + 12, 1, true);
   cursor += 16;
 
   // 0x02E ENABLE_VERTEX_ATTRIB(index=1, enable=0)
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.ENABLE_VERTEX_ATTRIB, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.ENABLE_VERTEX_ATTRIB, 16);
   v.setUint32(dataBase + cursor + 8, 1, true);
   v.setUint32(dataBase + cursor + 12, 0, true);
   cursor += 16;
 
   // 0x02B BIND_VERTEX_ARRAY(0) -> default VAO (null)
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.BIND_VERTEX_ARRAY, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.BIND_VERTEX_ARRAY, 16);
   v.setUint32(dataBase + cursor + 8, 0, true);
   cursor += 16;
 
   // 0x00D DRAW_ARRAYS(GL_TRIANGLE_STRIP=5, first=0, count=42)
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ARRAYS, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.DRAW_ARRAYS, 24);
   v.setUint32(dataBase + cursor + 8, 5, true);
   v.setUint32(dataBase + cursor + 12, 0, true);
   v.setUint32(dataBase + cursor + 16, 42, true);
   cursor += 24;
 
-  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, cursor, WasmGpuSubmitFlags.NONE), 0);
   assert.ok(ops.some((o) => o[0] === "bindAttribLocation" && o[1] === true && o[2] === 0 && o[3] === "position"));
   assert.ok(ops.some((o) => o[0] === "bindAttribLocation" && o[1] === true && o[2] === 1 && o[3] === "normal"));
   assert.ok(ops.some((o) => o[0] === "enableVertexAttribArray" && o[1] === 0));
@@ -823,13 +823,13 @@ test("WebGL2 backend preserves existing buffer object on repeated CREATE_BUFFER 
   let cursor = 0;
 
   // First CREATE_BUFFER (buffer_id=7, GL_ARRAY_BUFFER=0x8892)
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_BUFFER, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CREATE_BUFFER, 16);
   v.setUint32(dataBase + cursor + 8, 7, true);
   v.setUint32(dataBase + cursor + 12, 0x8892, true);
   cursor += 16;
 
   // BUFFER_DATA_STAGING for buffer_id=7
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.BUFFER_DATA_STAGING, 32);
   v.setUint32(dataBase + cursor + 8, 7, true);
   v.setUint32(dataBase + cursor + 12, 0x8892, true);
   v.setUint32(dataBase + cursor + 16, 0, true);
@@ -838,12 +838,12 @@ test("WebGL2 backend preserves existing buffer object on repeated CREATE_BUFFER 
   cursor += 32;
 
   // Subsequent re-bind via CREATE_BUFFER (buffer_id=7) must NOT call gl.createBuffer() again
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_BUFFER, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CREATE_BUFFER, 16);
   v.setUint32(dataBase + cursor + 8, 7, true);
   v.setUint32(dataBase + cursor + 12, 0x8892, true);
   cursor += 16;
 
-  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, cursor, WasmGpuSubmitFlags.NONE), 0);
   assert.equal(createdCount, 1);
   assert.equal(uploads.length, 1);
   assert.deepEqual(uploads[0], [0x8892, 12, 0x88e4]);
@@ -897,39 +897,39 @@ test("WebGL2 backend executes 0x02F..0x035 FBO, texSubImage2D, delete, cull/fron
   const v = new DataView(memory.buffer);
   let cursor = 0;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_PROGRAM, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CREATE_PROGRAM, 16);
   v.setUint32(dataBase + cursor + 8, 1, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.USE_PROGRAM, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.USE_PROGRAM, 16);
   v.setUint32(dataBase + cursor + 8, 1, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.REGISTER_UNIFORM, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.REGISTER_UNIFORM, 24);
   v.setUint32(dataBase + cursor + 8, 1, true);
   v.setInt32(dataBase + cursor + 12, 3, true);
   v.setUint32(dataBase + cursor + 16, 0, true);
   v.setUint32(dataBase + cursor + 20, uName.byteLength, true);
   cursor += 24;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_TEXTURE_2D, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CREATE_TEXTURE_2D, 16);
   v.setUint32(dataBase + cursor + 8, 7, true);
   v.setUint32(dataBase + cursor + 12, 0x0de1, true);
   cursor += 16;
 
   // 0x02F GEN_FRAMEBUFFERS
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.GEN_FRAMEBUFFERS, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.GEN_FRAMEBUFFERS, 16);
   v.setUint32(dataBase + cursor + 8, 2, true);
   cursor += 16;
 
   // 0x030 BIND_FRAMEBUFFER
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.BIND_FRAMEBUFFER, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.BIND_FRAMEBUFFER, 16);
   v.setUint32(dataBase + cursor + 8, 0x8d40, true);
   v.setUint32(dataBase + cursor + 12, 2, true);
   cursor += 16;
 
   // 0x031 FRAMEBUFFER_TEXTURE_2D
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.FRAMEBUFFER_TEXTURE_2D, 32);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.FRAMEBUFFER_TEXTURE_2D, 32);
   v.setUint32(dataBase + cursor + 8, 0x8d40, true);
   v.setUint32(dataBase + cursor + 12, 0x8ce0, true);
   v.setUint32(dataBase + cursor + 16, 0x0de1, true);
@@ -938,7 +938,7 @@ test("WebGL2 backend executes 0x02F..0x035 FBO, texSubImage2D, delete, cull/fron
   cursor += 32;
 
   // 0x032 TEX_SUB_IMAGE_STAGING (56B)
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.TEX_SUB_IMAGE_STAGING, 56);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.TEX_SUB_IMAGE_STAGING, 56);
   v.setUint32(dataBase + cursor + 8, 7, true);
   v.setUint32(dataBase + cursor + 12, 0x0de1, true);
   v.setInt32(dataBase + cursor + 16, 0, true);
@@ -953,18 +953,18 @@ test("WebGL2 backend executes 0x02F..0x035 FBO, texSubImage2D, delete, cull/fron
   cursor += 56;
 
   // 0x034 CULL_FRONT_FACE (cullFace + frontFace)
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CULL_FRONT_FACE, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CULL_FRONT_FACE, 16);
   v.setUint32(dataBase + cursor + 8, 1, true);
   v.setUint32(dataBase + cursor + 12, 0x0405, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.CULL_FRONT_FACE, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.CULL_FRONT_FACE, 16);
   v.setUint32(dataBase + cursor + 8, 2, true);
   v.setUint32(dataBase + cursor + 12, 0x0901, true);
   cursor += 16;
 
   // 0x035 UNIFORM_1F_2F_3F (componentCount=3)
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.UNIFORM_1F_2F_3F, 32);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.UNIFORM_1F_2F_3F, 32);
   v.setInt32(dataBase + cursor + 8, 3, true);
   v.setUint32(dataBase + cursor + 12, 1, true);
   v.setFloat32(dataBase + cursor + 16, 1.5, true);
@@ -974,17 +974,17 @@ test("WebGL2 backend executes 0x02F..0x035 FBO, texSubImage2D, delete, cull/fron
   cursor += 32;
 
   // 0x033 DELETE_RESOURCE (fbo=6, tex=2)
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.DELETE_RESOURCE, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.DELETE_RESOURCE, 16);
   v.setUint32(dataBase + cursor + 8, 6, true);
   v.setUint32(dataBase + cursor + 12, 2, true);
   cursor += 16;
 
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.DELETE_RESOURCE, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.DELETE_RESOURCE, 16);
   v.setUint32(dataBase + cursor + 8, 2, true);
   v.setUint32(dataBase + cursor + 12, 7, true);
   cursor += 16;
 
-  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, cursor, WasmGpuSubmitFlags.NONE), 0);
   assert.ok(ops.some((o) => o[0] === "bindFramebuffer" && o[1] === 0x8d40 && o[2] === true));
   assert.ok(ops.some((o) => o[0] === "framebufferTexture2D" && o[2] === 0x8ce0 && o[4] === true));
   assert.ok(ops.some((o) => o[0] === "texSubImage2D" && o[3] === 2 && o[4] === 4 && o[9] === 16));
@@ -1039,18 +1039,18 @@ test("GpuImports WebGL2 decodes and executes 0x036..0x039 instancing and mipmaps
   let cursor = 0;
 
   // 0x038 VERTEX_ATTRIB_DIVISOR
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.VERTEX_ATTRIB_DIVISOR, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.VERTEX_ATTRIB_DIVISOR, 16);
   v.setUint32(dataBase + cursor + 8, 2, true);
   v.setUint32(dataBase + cursor + 12, 1, true);
   cursor += 16;
 
   // 0x039 GENERATE_MIPMAP
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.GENERATE_MIPMAP, 16);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.GENERATE_MIPMAP, 16);
   v.setUint32(dataBase + cursor + 8, 0x0de1, true);
   cursor += 16;
 
   // 0x036 DRAW_ARRAYS_INSTANCED
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ARRAYS_INSTANCED, 24);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.DRAW_ARRAYS_INSTANCED, 24);
   v.setUint32(dataBase + cursor + 8, 4, true);
   v.setInt32(dataBase + cursor + 12, 0, true);
   v.setUint32(dataBase + cursor + 16, 6, true);
@@ -1058,7 +1058,7 @@ test("GpuImports WebGL2 decodes and executes 0x036..0x039 instancing and mipmaps
   cursor += 24;
 
   // 0x037 DRAW_ELEMENTS_INSTANCED
-  writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ELEMENTS_INSTANCED, 32);
+  writeHeader(v, dataBase + cursor, WasmGpuOpcode.DRAW_ELEMENTS_INSTANCED, 32);
   v.setUint32(dataBase + cursor + 8, 4, true);
   v.setUint32(dataBase + cursor + 12, 36, true);
   v.setUint32(dataBase + cursor + 16, 0x1403, true);
@@ -1066,7 +1066,7 @@ test("GpuImports WebGL2 decodes and executes 0x036..0x039 instancing and mipmaps
   v.setUint32(dataBase + cursor + 24, 8, true);
   cursor += 32;
 
-  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, cursor, WasmGpuSubmitFlags.NONE), 0);
   assert.deepEqual(ops, [
     ["vertexAttribDivisor", 2, 1],
     ["generateMipmap", 0x0de1],
@@ -1114,9 +1114,9 @@ test("GpuImports reuses ring/staging typed-array views across multiple submits",
     const readOff = dv.getUint32(16, true);
     const abs = ringAddr + dataOffset + readOff;
     const full = new DataView(memory.buffer);
-    writeHeader(full, abs, FexGpuOpcode.CLEAR, 16);
+    writeHeader(full, abs, WasmGpuOpcode.CLEAR, 16);
     full.setUint32(abs + 8, 0x4000, true);
-    assert.equal(api.submit(ctx, readOff + 16, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(api.submit(ctx, readOff + 16, WasmGpuSubmitFlags.NONE), 0);
   }
   assert.equal(batches, 4);
   gpu.close();
@@ -1172,23 +1172,23 @@ test("GpuImports WebGL2 MRU resource caches hit on repeated binds and invalidate
     fill(abs);
     cur += bytes;
   };
-  emit(FexGpuOpcode.CREATE_BUFFER, 16, (a) => {
+  emit(WasmGpuOpcode.CREATE_BUFFER, 16, (a) => {
     full.setUint32(a + 8, 10, true);
     full.setUint32(a + 12, 0x8892, true);
   });
-  emit(FexGpuOpcode.CREATE_BUFFER, 16, (a) => {
+  emit(WasmGpuOpcode.CREATE_BUFFER, 16, (a) => {
     full.setUint32(a + 8, 10, true);
     full.setUint32(a + 12, 0x8892, true);
   });
-  emit(FexGpuOpcode.DELETE_RESOURCE, 16, (a) => {
+  emit(WasmGpuOpcode.DELETE_RESOURCE, 16, (a) => {
     full.setUint32(a + 8, 1, true);
     full.setUint32(a + 12, 10, true);
   });
-  emit(FexGpuOpcode.CREATE_BUFFER, 16, (a) => {
+  emit(WasmGpuOpcode.CREATE_BUFFER, 16, (a) => {
     full.setUint32(a + 8, 10, true);
     full.setUint32(a + 12, 0x8892, true);
   });
-  assert.equal(api.submit(ctx, cur, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, cur, WasmGpuSubmitFlags.NONE), 0);
 
   assert.equal(boundBufs[0], 1);
   assert.equal(boundBufs[1], 1);
@@ -1228,14 +1228,14 @@ test("GpuImports ringU32 fast decode skips NOPs, increments submit_seq, and reus
   stg.set([1, 2, 3, 4], 0);
   let cur = 0;
   // Emit NOP padding packet + CLEAR + NOP + BUFFER_DATA
-  writeHeader(full, ringAddr + dataOffset + cur, FexGpuOpcode.NOP, 8);
+  writeHeader(full, ringAddr + dataOffset + cur, WasmGpuOpcode.NOP, 8);
   cur += 8;
-  writeHeader(full, ringAddr + dataOffset + cur, FexGpuOpcode.CLEAR, 16);
+  writeHeader(full, ringAddr + dataOffset + cur, WasmGpuOpcode.CLEAR, 16);
   full.setUint32(ringAddr + dataOffset + cur + 8, 0x4000, true);
   cur += 16;
-  writeHeader(full, ringAddr + dataOffset + cur, FexGpuOpcode.NOP, 16);
+  writeHeader(full, ringAddr + dataOffset + cur, WasmGpuOpcode.NOP, 16);
   cur += 16;
-  writeHeader(full, ringAddr + dataOffset + cur, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  writeHeader(full, ringAddr + dataOffset + cur, WasmGpuOpcode.BUFFER_DATA_STAGING, 32);
   full.setUint32(ringAddr + dataOffset + cur + 8, 7, true);
   full.setUint32(ringAddr + dataOffset + cur + 12, 0x8892, true);
   full.setUint32(ringAddr + dataOffset + cur + 16, 0, true);
@@ -1243,11 +1243,11 @@ test("GpuImports ringU32 fast decode skips NOPs, increments submit_seq, and reus
   full.setUint32(ringAddr + dataOffset + cur + 24, 0x88e4, true);
   cur += 32;
 
-  assert.equal(api.submit(ctx, cur, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, cur, WasmGpuSubmitFlags.NONE), 0);
   assert.equal(seenBatches.length, 1);
   assert.equal(seenBatches[0].length, 2);
-  assert.equal(seenBatches[0][0].type, FexGpuOpcode.CLEAR);
-  assert.equal(seenBatches[0][1].type, FexGpuOpcode.BUFFER_DATA_STAGING);
+  assert.equal(seenBatches[0][0].type, WasmGpuOpcode.CLEAR);
+  assert.equal(seenBatches[0][1].type, WasmGpuOpcode.BUFFER_DATA_STAGING);
   assert.deepEqual(Array.from(seenBatches[0][1].data), [1, 2, 3, 4]);
   assert.equal(dv.getUint32(16, true), cur);
   assert.equal(dv.getUint32(20, true), cur);
@@ -1283,20 +1283,20 @@ test("GpuImports submit coalesces empty/NOP-only batches and guards cached ringU
   assert.ok(ctx > 0);
 
   // Empty submit with NONE skips executeBatch while advancing submit_seq
-  assert.equal(api.submit(ctx, 0, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, 0, WasmGpuSubmitFlags.NONE), 0);
   assert.equal(batches.length, 0);
   assert.equal(dv.getUint32(24, true), 1);
 
   // Empty submit with PRESENT still dispatches
-  assert.equal(api.submit(ctx, 0, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(api.submit(ctx, 0, WasmGpuSubmitFlags.PRESENT), 0);
   assert.equal(batches.length, 1);
-  assert.deepEqual(batches[0], { count: 0, flags: FexGpuSubmitFlags.PRESENT });
+  assert.deepEqual(batches[0], { count: 0, flags: WasmGpuSubmitFlags.PRESENT });
   assert.equal(dv.getUint32(24, true), 2);
 
   // NOP-only range advances read_offset/submit_seq without calling executeBatch
   const full = new DataView(memory.buffer);
-  writeHeader(full, ringAddr + dataOffset, FexGpuOpcode.NOP, 16);
-  assert.equal(api.submit(ctx, 16, FexGpuSubmitFlags.NONE), 0);
+  writeHeader(full, ringAddr + dataOffset, WasmGpuOpcode.NOP, 16);
+  assert.equal(api.submit(ctx, 16, WasmGpuSubmitFlags.NONE), 0);
   assert.equal(batches.length, 1);
   assert.equal(dv.getUint32(16, true), 16);
   assert.equal(dv.getUint32(24, true), 3);
@@ -1305,11 +1305,11 @@ test("GpuImports submit coalesces empty/NOP-only batches and guards cached ringU
   memory.grow(1);
   const full2 = new DataView(memory.buffer);
   const dv2 = new DataView(memory.buffer, ringAddr, ringBytes);
-  writeHeader(full2, ringAddr + dataOffset + 16, FexGpuOpcode.CLEAR, 16);
+  writeHeader(full2, ringAddr + dataOffset + 16, WasmGpuOpcode.CLEAR, 16);
   full2.setUint32(ringAddr + dataOffset + 24, 0x4000, true);
-  assert.equal(api.submit(ctx, 32, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, 32, WasmGpuSubmitFlags.NONE), 0);
   assert.equal(batches.length, 2);
-  assert.deepEqual(batches[1], { count: 1, flags: FexGpuSubmitFlags.NONE });
+  assert.deepEqual(batches[1], { count: 1, flags: WasmGpuSubmitFlags.NONE });
   assert.equal(dv2.getUint32(16, true), 32);
   assert.equal(dv2.getUint32(24, true), 4);
 
@@ -1359,14 +1359,14 @@ test("GpuImports supports 512 KiB ring, 8 MiB staging slices, and cross-worker c
 
   const full = new DataView(memory.buffer);
   let cursor = 0;
-  writeHeader(full, ringAddr + dataOffset + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  writeHeader(full, ringAddr + dataOffset + cursor, WasmGpuOpcode.BUFFER_DATA_STAGING, 32);
   full.setUint32(ringAddr + dataOffset + cursor + 8, 0x8892, true); // GL_ARRAY_BUFFER
   full.setUint32(ringAddr + dataOffset + cursor + 12, 0x88e4, true); // GL_STATIC_DRAW
   full.setUint32(ringAddr + dataOffset + cursor + 16, 0, true); // stagingOffset = 0
   full.setUint32(ringAddr + dataOffset + cursor + 20, stgBytes, true); // 8 MiB
   cursor += 32;
 
-  assert.equal(api1.submit(ctx1, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api1.submit(ctx1, cursor, WasmGpuSubmitFlags.NONE), 0);
   assert.equal(batches1.length, 1);
   assert.equal(batches1[0].length, 1);
   assert.equal(batches1[0][0].data.byteLength, stgBytes);
@@ -1387,14 +1387,14 @@ test("GpuImports supports 512 KiB ring, 8 MiB staging slices, and cross-worker c
 
   stg[128] = 0x33;
   stg[129] = 0x44;
-  writeHeader(full, ringAddr + dataOffset + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  writeHeader(full, ringAddr + dataOffset + cursor, WasmGpuOpcode.BUFFER_DATA_STAGING, 32);
   full.setUint32(ringAddr + dataOffset + cursor + 8, 0x8892, true);
   full.setUint32(ringAddr + dataOffset + cursor + 12, 0x88e4, true);
   full.setUint32(ringAddr + dataOffset + cursor + 16, 128, true);
   full.setUint32(ringAddr + dataOffset + cursor + 20, 2, true);
   cursor += 32;
 
-  assert.equal(api2.submit(ctx2, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api2.submit(ctx2, cursor, WasmGpuSubmitFlags.NONE), 0);
   assert.equal(batches2.length, 1);
   assert.equal(batches2[0].length, 1);
   assert.deepEqual(Array.from(batches2[0][0].data), [0x33, 0x44]);
@@ -1439,7 +1439,7 @@ test("createGpuImports with allowPerContextMemory serves multiple WebAssembly.Me
     dv.setUint32(20, 0, true);
     dv.setUint32(24, 0, true);
     dv.setUint32(28, 0, true);
-    writeHeader(dv, 32, FexGpuOpcode.CLEAR, 16);
+    writeHeader(dv, 32, WasmGpuOpcode.CLEAR, 16);
     dv.setUint32(40, 0x4000, true);
     return { ringAddr: BigInt(ringAddr), stgAddr: BigInt(stgAddr) };
   };
@@ -1449,8 +1449,8 @@ test("createGpuImports with allowPerContextMemory serves multiple WebAssembly.Me
   const c1 = gpu.imports.wasm_gpu.context_create(1, r1.ringAddr, 4096, r1.stgAddr, 4096, mem1);
   const c2 = gpu.imports.wasm_gpu.context_create(2, r2.ringAddr, 4096, r2.stgAddr, 4096, mem2);
   assert.ok(c1 > 0 && c2 > 0 && c1 !== c2);
-  assert.equal(gpu.imports.wasm_gpu.submit(c1, 16, FexGpuSubmitFlags.NONE), 0);
-  assert.equal(gpu.imports.wasm_gpu.submit(c2, 16, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(gpu.imports.wasm_gpu.submit(c1, 16, WasmGpuSubmitFlags.NONE), 0);
+  assert.equal(gpu.imports.wasm_gpu.submit(c2, 16, WasmGpuSubmitFlags.NONE), 0);
   assert.deepEqual(batches, [
     { handle: c1, count: 1 },
     { handle: c2, count: 1 },
@@ -1478,8 +1478,8 @@ test("GpuImports reuses frozen EMPTY_COMMANDS across empty PRESENT submits and u
   });
   const api = gpu.imports.wasm_gpu;
   const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), 4096);
-  assert.equal(api.submit(ctx, 0, FexGpuSubmitFlags.PRESENT), 0);
-  assert.equal(api.submit(ctx, 0, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(api.submit(ctx, 0, WasmGpuSubmitFlags.PRESENT), 0);
+  assert.equal(api.submit(ctx, 0, WasmGpuSubmitFlags.PRESENT), 0);
   assert.equal(seenCommands.length, 2);
   assert.equal(seenCommands[0], seenCommands[1]);
   assert.equal(seenCommands[0].length, 0);
@@ -1520,11 +1520,11 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
       if (writeOff + 32 > dataBytes) {
         const tailPad = dataBytes - writeOff;
         if (tailPad >= 8) {
-          writeHeader(dv, dataBase + writeOff, FexGpuOpcode.NOP, tailPad);
+          writeHeader(dv, dataBase + writeOff, WasmGpuOpcode.NOP, tailPad);
         }
         writeOff = 0;
       }
-      writeHeader(dv, dataBase + writeOff, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+      writeHeader(dv, dataBase + writeOff, WasmGpuOpcode.BUFFER_DATA_STAGING, 32);
       dv.setUint32(dataBase + writeOff + 8, 10 + round, true);
       dv.setUint32(dataBase + writeOff + 12, 0x8892, true);
       dv.setUint32(dataBase + writeOff + 16, stgOff, true);
@@ -1532,7 +1532,7 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
       dv.setUint32(dataBase + writeOff + 24, 0x88e4, true);
       writeOff = (writeOff + 32) % dataBytes;
 
-      assert.equal(api1.submit(ctx1, writeOff, FexGpuSubmitFlags.NONE), 0);
+      assert.equal(api1.submit(ctx1, writeOff, WasmGpuSubmitFlags.NONE), 0);
       const lastCmd = batches[batches.length - 1][0];
       assert.equal(lastCmd.data.byteLength, payloadLen);
       assert.equal(lastCmd.data[0], (round + 1) & 0xff);
@@ -1547,10 +1547,10 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
 
     if (writeOff + 32 > dataBytes) {
       const tailPad = dataBytes - writeOff;
-      if (tailPad >= 8) writeHeader(dv, dataBase + writeOff, FexGpuOpcode.NOP, tailPad);
+      if (tailPad >= 8) writeHeader(dv, dataBase + writeOff, WasmGpuOpcode.NOP, tailPad);
       writeOff = 0;
     }
-    writeHeader(dv, dataBase + writeOff, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+    writeHeader(dv, dataBase + writeOff, WasmGpuOpcode.BUFFER_DATA_STAGING, 32);
     dv.setUint32(dataBase + writeOff + 8, 99, true);
     dv.setUint32(dataBase + writeOff + 12, 0x8892, true);
     dv.setUint32(dataBase + writeOff + 16, 512, true);
@@ -1558,7 +1558,7 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
     dv.setUint32(dataBase + writeOff + 24, 0x88e4, true);
     writeOff = (writeOff + 32) % dataBytes;
 
-    assert.equal(api1.submit(ctx1, writeOff, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(api1.submit(ctx1, writeOff, WasmGpuSubmitFlags.NONE), 0);
     assert.equal(batches[batches.length - 1][0].data.byteLength, 1024);
     assert.equal(batches[batches.length - 1][0].data[0], 0x7c);
 
@@ -1576,13 +1576,13 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
     assert.ok(ctx2 > 0);
 
     new Uint8Array(memory.buffer, highStgAddr, 64).fill(0x9e);
-    writeHeader(dv, highRingAddr + WASM_GPU_RING_HEADER_BYTES, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+    writeHeader(dv, highRingAddr + WASM_GPU_RING_HEADER_BYTES, WasmGpuOpcode.BUFFER_DATA_STAGING, 32);
     dv.setUint32(highRingAddr + WASM_GPU_RING_HEADER_BYTES + 8, 100, true);
     dv.setUint32(highRingAddr + WASM_GPU_RING_HEADER_BYTES + 12, 0x8892, true);
     dv.setUint32(highRingAddr + WASM_GPU_RING_HEADER_BYTES + 16, 0, true);
     dv.setUint32(highRingAddr + WASM_GPU_RING_HEADER_BYTES + 20, 64, true);
     dv.setUint32(highRingAddr + WASM_GPU_RING_HEADER_BYTES + 24, 0x88e4, true);
-    assert.equal(api2.submit(ctx2, 32, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(api2.submit(ctx2, 32, WasmGpuSubmitFlags.NONE), 0);
     assert.equal(rebindBatches.length, 1);
     assert.equal(rebindBatches[0][0].data.byteLength, 64);
     assert.equal(rebindBatches[0][0].data[0], 0x9e);
@@ -1628,46 +1628,46 @@ test("GpuImports context_create/destroy lifecycle, invalid packets/opcodes, and 
   // Destroy ctx2 and verify double-destroy/submit returns -EBADF (-9)
   assert.equal(api.context_destroy(ctx2), 0);
   assert.equal(api.context_destroy(ctx2), -9);
-  assert.equal(api.submit(ctx2, 0, FexGpuSubmitFlags.NONE), -9);
+  assert.equal(api.submit(ctx2, 0, WasmGpuSubmitFlags.NONE), -9);
 
   // Invalid writeOffset > dataBytes
-  assert.equal(api.submit(ctx1, 129, FexGpuSubmitFlags.NONE), -22);
+  assert.equal(api.submit(ctx1, 129, WasmGpuSubmitFlags.NONE), -22);
 
   // Packet length < 8 -> -EINVAL (-22)
   const dataBase = ringA + WASM_GPU_RING_HEADER_BYTES;
-  writeHeader(dv, dataBase, FexGpuOpcode.NOP, 4);
-  assert.equal(api.submit(ctx1, 8, FexGpuSubmitFlags.NONE), -22);
+  writeHeader(dv, dataBase, WasmGpuOpcode.NOP, 4);
+  assert.equal(api.submit(ctx1, 8, WasmGpuSubmitFlags.NONE), -22);
 
   // Packet length extending past writeOffset -> -EINVAL (-22)
-  writeHeader(dv, dataBase, FexGpuOpcode.NOP, 32);
-  assert.equal(api.submit(ctx1, 16, FexGpuSubmitFlags.NONE), -22);
+  writeHeader(dv, dataBase, WasmGpuOpcode.NOP, 32);
+  assert.equal(api.submit(ctx1, 16, WasmGpuSubmitFlags.NONE), -22);
 
   // Unknown opcode -> -EINVAL (-22)
   writeHeader(dv, dataBase, 0x7fff, 8);
-  assert.equal(api.submit(ctx1, 8, FexGpuSubmitFlags.NONE), -22);
+  assert.equal(api.submit(ctx1, 8, WasmGpuSubmitFlags.NONE), -22);
 
   // True command-ring wraparound: readOffset=96, writeOffset=16 (32B tail + 16B head)
   dv.setUint32(ringA + 16, 96, true); // readOffset
-  writeHeader(dv, dataBase + 96, FexGpuOpcode.CLEAR_COLOR, 24);
+  writeHeader(dv, dataBase + 96, WasmGpuOpcode.CLEAR_COLOR, 24);
   dv.setFloat32(dataBase + 104, 0.25, true);
   dv.setFloat32(dataBase + 108, 0.5, true);
   dv.setFloat32(dataBase + 112, 0.75, true);
   dv.setFloat32(dataBase + 116, 1.0, true);
-  writeHeader(dv, dataBase + 120, FexGpuOpcode.NOP, 8);
-  writeHeader(dv, dataBase, FexGpuOpcode.CLEAR, 16);
+  writeHeader(dv, dataBase + 120, WasmGpuOpcode.NOP, 8);
+  writeHeader(dv, dataBase, WasmGpuOpcode.CLEAR, 16);
   dv.setUint32(dataBase + 8, 0x4000, true);
-  assert.equal(api.submit(ctx1, 16, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(api.submit(ctx1, 16, WasmGpuSubmitFlags.PRESENT), 0);
   assert.equal(batches.length, 1);
   assert.equal(batches[0].commands.length, 2);
-  assert.equal(batches[0].commands[0].type, FexGpuOpcode.CLEAR_COLOR);
-  assert.equal(batches[0].commands[1].type, FexGpuOpcode.CLEAR);
+  assert.equal(batches[0].commands[0].type, WasmGpuOpcode.CLEAR_COLOR);
+  assert.equal(batches[0].commands[1].type, WasmGpuOpcode.CLEAR);
   assert.equal(dv.getUint32(ringA + 16, true), 16);
   assert.equal(dv.getUint32(ringA + 20, true), 16); // writeOffset
   assert.equal(dv.getUint32(ringA + 24, true), 1); // submit_seq
 
   // Retire invalidates remaining contexts
   gpu.retire();
-  assert.equal(api.submit(ctx1, 0, FexGpuSubmitFlags.NONE), -9);
+  assert.equal(api.submit(ctx1, 0, WasmGpuSubmitFlags.NONE), -9);
   assert.equal(api.context_destroy(ctx1), -9);
   assert.equal(api.context_create(1, BigInt(ringA), ringBytes, BigInt(stgA), 256), -22);
 });
@@ -1721,10 +1721,10 @@ test("GpuImports high-throughput ring wraparound, executeBatch error propagation
   let wOff = 0;
   for (let i = 0; i < 120; i++) {
     if (wOff + 16 > dataBytes) wOff = 0;
-    writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES + wOff, FexGpuOpcode.CLEAR, 16);
+    writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES + wOff, WasmGpuOpcode.CLEAR, 16);
     dv.setUint32(ringPtr + WASM_GPU_RING_HEADER_BYTES + wOff + 8, i, true);
     wOff += 16;
-    assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(api.submit(ctx1, wOff, WasmGpuSubmitFlags.NONE), 0);
   }
   assert.equal(seenCommands.length, 120);
   assert.equal(dv.getUint32(ringPtr + 24, true), 120);
@@ -1732,17 +1732,17 @@ test("GpuImports high-throughput ring wraparound, executeBatch error propagation
   // executeBatch error returns -EINVAL (-22) on both command and flag-only paths
   failNextBatch = true;
   if (wOff + 16 > dataBytes) wOff = 0;
-  writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES + wOff, FexGpuOpcode.CLEAR, 16);
+  writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES + wOff, WasmGpuOpcode.CLEAR, 16);
   wOff += 16;
-  assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.NONE), -22);
-  assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.PRESENT), -22);
+  assert.equal(api.submit(ctx1, wOff, WasmGpuSubmitFlags.NONE), -22);
+  assert.equal(api.submit(ctx1, wOff, WasmGpuSubmitFlags.PRESENT), -22);
   failNextBatch = false;
 
   // Throwing destroyContext still removes ctx1 so Round 2 can create a new context under maxContexts=1
   failDestroy = true;
   assert.throws(() => api.context_destroy(ctx1), /destroyContext boom/);
   failDestroy = false;
-  assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.NONE), -9);
+  assert.equal(api.submit(ctx1, wOff, WasmGpuSubmitFlags.NONE), -9);
   const ctx2 = api.context_create(1, BigInt(ringPtr), ringBytes, BigInt(stgPtr), 256);
   assert.ok(ctx2 > ctx1);
 
@@ -1790,7 +1790,7 @@ test("GpuImports retire() destroys WebGPUBackend vulkanExecutor resources across
   dv.setUint32(cmdOff + 12, 32, true); // width
   dv.setUint32(cmdOff + 16, 32, true); // height
   dv.setUint32(cmdOff + 20, 37, true); // format
-  assert.equal(gpu.imports.wasm_gpu.submit(ctx, 24, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(gpu.imports.wasm_gpu.submit(ctx, 24, WasmGpuSubmitFlags.NONE), 0);
   assert.equal(destroyedTextures.length, 0);
 
   gpu.retire();
@@ -1821,16 +1821,16 @@ test("GpuImports enforces 4-byte ring alignment bounds and tears down multi-cont
   const c2 = api.context_create(2, 1024n, 512, 4096n, 256);
   assert.ok(c1 > 0 && c2 > 0 && c1 !== c2);
 
-  assert.equal(api.submit(c1, 3, FexGpuSubmitFlags.NONE), -22); // unaligned wOff
+  assert.equal(api.submit(c1, 3, WasmGpuSubmitFlags.NONE), -22); // unaligned wOff
   dv.setUint32(1024 + 16, 5, true); // corrupt unaligned readOffset
-  assert.equal(api.submit(c1, 8, FexGpuSubmitFlags.NONE), -22);
+  assert.equal(api.submit(c1, 8, WasmGpuSubmitFlags.NONE), -22);
   dv.setUint32(1024 + 16, 0, true);
 
   // 3. Destroy c1, then retire() cleans up remaining c2 and blocks further ops
   assert.equal(api.context_destroy(c1), 0);
   gpu.retire();
   gpu.retire(); // idempotent
-  assert.equal(api.submit(c2, 0, FexGpuSubmitFlags.NONE), -9); // -EBADF
+  assert.equal(api.submit(c2, 0, WasmGpuSubmitFlags.NONE), -9); // -EBADF
   assert.equal(api.context_destroy(c2), -9);
   assert.equal(api.context_create(3, 1024n, 512, 4096n, 256), -22);
 });
@@ -1882,13 +1882,13 @@ test("GpuImports rolls back failed createContext, guards detached memory on subm
     },
   });
   forceDetached = true;
-  assert.equal(api.submit(c1, 0, FexGpuSubmitFlags.NONE), -22);
+  assert.equal(api.submit(c1, 0, WasmGpuSubmitFlags.NONE), -22);
 
   // 3. retire() cleans up all contexts and calls backend.destroy() even if destroyContext throws
   gpu.retire();
   assert.equal(destroyCtxCalls, 2);
   assert.equal(backendDestroyed, true);
-  assert.equal(api.submit(c2, 0, FexGpuSubmitFlags.NONE), -9);
+  assert.equal(api.submit(c2, 0, WasmGpuSubmitFlags.NONE), -9);
 });
 
 test("GpuImports avoids duplicate DataView on context_create, reuses EMPTY_U8 for 0-byte staging, and pools software vkCommands", () => {
@@ -1944,8 +1944,8 @@ test("GpuImports avoids duplicate DataView on context_create, reuses EMPTY_U8 fo
   assert.equal(createdCtx.stagingView.byteLength, 0);
 
   // Submitting empty ring twice reuses cached views cleanly
-  assert.equal(api.submit(h1, 0, FexGpuSubmitFlags.NONE), 0);
-  assert.equal(api.submit(h2, 0, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(h1, 0, WasmGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(h2, 0, WasmGpuSubmitFlags.NONE), 0);
   gpu.retire();
 });
 
@@ -1975,7 +1975,7 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
       dv.setFloat32(stgAddr + i * 4, valBase + i * 0.5, true);
     }
     const off = dataBase + writeOff;
-    writeHeader(dv, off, FexGpuOpcode.UNIFORM_MAT4FV, 24);
+    writeHeader(dv, off, WasmGpuOpcode.UNIFORM_MAT4FV, 24);
     dv.setInt32(off + 8, 3, true); // location
     dv.setUint32(off + 12, 1, true); // count
     dv.setUint8(off + 16, 0); // transpose
@@ -2013,7 +2013,7 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
   try {
     // 1st submit: lazily caches stagingDv (1 DataView) for non-shared ArrayBuffer
     writeOff = writeMat4Submit(writeOff, 1);
-    assert.equal(api.submit(ctx, writeOff, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(api.submit(ctx, writeOff, WasmGpuSubmitFlags.NONE), 0);
     assert.equal(dvCount, 1);
     assert.equal(u8Count, 0);
     assert.equal(u32Count, 0);
@@ -2021,9 +2021,9 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
     // 2nd & 3rd submits: 0 DataView, 0 Uint8Array, 0 Uint32Array allocations
     dvCount = 0;
     writeOff = writeMat4Submit(writeOff, 10);
-    assert.equal(api.submit(ctx, writeOff, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(api.submit(ctx, writeOff, WasmGpuSubmitFlags.NONE), 0);
     writeOff = writeMat4Submit(writeOff, 20);
-    assert.equal(api.submit(ctx, writeOff, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(api.submit(ctx, writeOff, WasmGpuSubmitFlags.NONE), 0);
     assert.equal(dvCount, 0);
     assert.equal(u8Count, 0);
     assert.equal(u32Count, 0);
@@ -2043,7 +2043,7 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
   memory.grow(1);
   dv = new DataView(memory.buffer);
   writeOff = writeMat4Submit(writeOff, 42);
-  assert.equal(api.submit(ctx, writeOff, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, writeOff, WasmGpuSubmitFlags.NONE), 0);
   assert.equal(batches.length, 4);
   assert.equal(batches[3][0].floats[0], 42);
 
@@ -2061,7 +2061,7 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
     assert.ok(sabCtx > 0);
     const sabDv = new DataView(sabMem.buffer);
     for (let i = 0; i < 16; i++) sabDv.setFloat32(stgAddr + i * 4, 100 + i, true);
-    writeHeader(sabDv, dataBase, FexGpuOpcode.UNIFORM_MAT4FV, 24);
+    writeHeader(sabDv, dataBase, WasmGpuOpcode.UNIFORM_MAT4FV, 24);
     sabDv.setInt32(dataBase + 8, 5, true);
     sabDv.setUint32(dataBase + 12, 1, true);
     sabDv.setUint8(dataBase + 16, 1);
@@ -2075,7 +2075,7 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
       }
     };
     try {
-      assert.equal(sabApi.submit(sabCtx, 24, FexGpuSubmitFlags.NONE), 0);
+      assert.equal(sabApi.submit(sabCtx, 24, WasmGpuSubmitFlags.NONE), 0);
     } finally {
       globalThis.DataView = OrigDataView;
     }
@@ -2111,8 +2111,8 @@ test("normalizeGlslTo300Es handles non-string input and WebGL2 backend guards nu
   const ctx = { handle: 1 };
   backend.createContext(ctx);
   backend.executeBatch(ctx, [
-    { type: FexGpuOpcode.VIEWPORT, x: 1, y: 2, width: 100, height: 80 },
-    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: new TextEncoder().encode("void main(){}") },
+    { type: WasmGpuOpcode.VIEWPORT, x: 1, y: 2, width: 100, height: 80 },
+    { type: WasmGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: new TextEncoder().encode("void main(){}") },
   ]);
   assert.equal(shaderSourceCalls, 0);
   backend.destroyContext(ctx);
@@ -2141,11 +2141,11 @@ test("createWebGPUBackend caches GPUShaderModule across repeated LINK_PROGRAM an
   wgpu.createContext(ctx);
   const enc = new TextEncoder();
   wgpu.executeBatch(ctx, [
-    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: enc.encode("@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }") },
-    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 2, shaderType: 0x8b30, sourceBytes: enc.encode("@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }") },
-    { type: FexGpuOpcode.CREATE_PROGRAM, programId: 10 },
-    { type: FexGpuOpcode.LINK_PROGRAM, programId: 10, vsId: 1, fsId: 2 },
-    { type: FexGpuOpcode.LINK_PROGRAM, programId: 10, vsId: 1, fsId: 2 },
+    { type: WasmGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: enc.encode("@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }") },
+    { type: WasmGpuOpcode.CREATE_SHADER, shaderId: 2, shaderType: 0x8b30, sourceBytes: enc.encode("@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }") },
+    { type: WasmGpuOpcode.CREATE_PROGRAM, programId: 10 },
+    { type: WasmGpuOpcode.LINK_PROGRAM, programId: 10, vsId: 1, fsId: 2 },
+    { type: WasmGpuOpcode.LINK_PROGRAM, programId: 10, vsId: 1, fsId: 2 },
   ]);
   assert.equal(shaderModuleCount, 2); // cached across repeated LINK_PROGRAM
   assert.equal(pipelineCount, 2);
@@ -2155,9 +2155,9 @@ test("createWebGPUBackend caches GPUShaderModule across repeated LINK_PROGRAM an
   const sw = createSoftwareRasterBackend();
   sw.createContext(ctx);
   sw.executeBatch(ctx, [
-    { type: FexGpuOpcode.VIEWPORT, x: 0, y: 0, width: 32, height: 32 },
-    { type: FexGpuOpcode.VIEWPORT, x: 1, y: 2, width: 16, height: 16 },
-    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: new Uint8Array(4) },
+    { type: WasmGpuOpcode.VIEWPORT, x: 0, y: 0, width: 32, height: 32 },
+    { type: WasmGpuOpcode.VIEWPORT, x: 1, y: 2, width: 16, height: 16 },
+    { type: WasmGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: new Uint8Array(4) },
   ]);
   const st = sw.contexts.get(1);
   assert.deepEqual(st.viewport, { x: 1, y: 2, width: 16, height: 16 });
@@ -2181,8 +2181,8 @@ test("GpuImports WebGL2 guards null createProgram, WebGPUBackend drains vkComman
   const glCtx = { handle: 1 };
   glBackend.createContext(glCtx);
   glBackend.executeBatch(glCtx, [
-    { type: FexGpuOpcode.CREATE_PROGRAM, programId: 42 },
-    { type: FexGpuOpcode.USE_PROGRAM, programId: 42 },
+    { type: WasmGpuOpcode.CREATE_PROGRAM, programId: 42 },
+    { type: WasmGpuOpcode.USE_PROGRAM, programId: 42 },
   ]);
   assert.deepEqual(progCalls, [null]);
   glBackend.destroy();
@@ -2215,15 +2215,15 @@ test("GpuImports WebGL2 guards null createProgram, WebGPUBackend drains vkComman
   assert.throws(
     () =>
       wgpu.executeBatch(wgCtx, [
-        { type: FexGpuOpcode.VIEWPORT, x: 0, y: 0, width: 16, height: 16 },
-        { type: FexGpuOpcode.VIEWPORT, x: 0, y: 0, width: 32, height: 32 },
+        { type: WasmGpuOpcode.VIEWPORT, x: 0, y: 0, width: 16, height: 16 },
+        { type: WasmGpuOpcode.VIEWPORT, x: 0, y: 0, width: 32, height: 32 },
       ]),
     /gl boom/,
   );
   assert.equal(viewportCalls, 1);
   glFail = false;
   viewportCalls = 0;
-  wgpu.executeBatch(wgCtx, [{ type: FexGpuOpcode.VIEWPORT, x: 0, y: 0, width: 64, height: 64 }]);
+  wgpu.executeBatch(wgCtx, [{ type: WasmGpuOpcode.VIEWPORT, x: 0, y: 0, width: 64, height: 64 }]);
   assert.equal(viewportCalls, 1); // previous failed glCommands were drained
   wgpu.destroy();
 
@@ -2259,12 +2259,12 @@ test("GpuImports WebGL2 guards null createProgram, WebGPUBackend drains vkComman
   assert.ok(ctx > 0);
   // Write bad packet at offset 0 -> -EINVAL
   writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES, 0x7fff, 8);
-  assert.equal(api.submit(ctx, 8, FexGpuSubmitFlags.NONE), -22);
+  assert.equal(api.submit(ctx, 8, WasmGpuSubmitFlags.NONE), -22);
   // Reset ring readOffset = 8, writeOffset = 8 -> submit_seq advances and next valid packet succeeds
   dv.setUint32(ringPtr + 16, 8, true);
-  assert.equal(api.submit(ctx, 8, FexGpuSubmitFlags.NONE), 0);
-  writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES + 8, FexGpuOpcode.CLEAR, 16);
-  assert.equal(api.submit(ctx, 24, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(ctx, 8, WasmGpuSubmitFlags.NONE), 0);
+  writeHeader(dv, ringPtr + WASM_GPU_RING_HEADER_BYTES + 8, WasmGpuOpcode.CLEAR, 16);
+  assert.equal(api.submit(ctx, 24, WasmGpuSubmitFlags.NONE), 0);
   assert.equal(batches, 1);
   gpu.retire();
 });
@@ -2408,7 +2408,7 @@ test("createWebGPUBackend exposes readBuffer forwarding to VulkanWebGPUExecutor.
   });
   const ctx = { handle: 1 };
   backend.createContext(ctx);
-  backend.executeBatch(ctx, [{ type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 5, sizeBytes: 16, usage: 0x80 }], 0);
+  backend.executeBatch(ctx, [{ type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 5, sizeBytes: 16, usage: 0x80 }], 0);
   const out = await backend.readBuffer(5, 0, 4, ctx.handle);
   assert.equal(copyBufCalls.length, 1);
   assert.deepEqual(Array.from(out), [0x12, 0x34, 0x56, 0x78]);

@@ -6,7 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
-  FexGpuVulkanOpcode,
+  WasmGpuVulkanOpcode,
   createVulkanWebGPUExecutor,
   vkFormatToWebGpu,
 } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
@@ -246,26 +246,26 @@ test("VulkanWebGPUExecutor 3D Cube: index buffers (uint16/uint32), depth32float/
   // Build 1: setup swapchain, buffers (VBO=1, IBO16=2, IBO32=3, UBO_STG=4, UBO=5, TEX_STG=6),
   // 64x64 R8G8B8A8_UNORM texture, D32_SFLOAT + D24_UNORM_S8_UINT depth textures, sampler, shaders, pipeline, bind group
   executor.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, width: 256, height: 256, format: 44 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 1024, usage: 0x80 }, // VBO
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x40 }, // IBO16
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 256, usage: 0x40 }, // IBO32
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 4, sizeBytes: 256, usage: 0x01 }, // UBO staging
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 5, sizeBytes: 512, usage: 0x10 }, // UBO
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 6, sizeBytes: 64 * 64 * 4, usage: 0x01 }, // Tex staging
-    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 4, offsetBytes: 0, sizeBytes: 64, data: mvpBytes },
-    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 4, dstBufferId: 5, srcOffset: 0, dstOffset: 0, sizeBytes: 64 },
-    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 6, offsetBytes: 0, sizeBytes: texPixels.byteLength, data: texPixels },
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, vkFormat: 37, mipLevels: 1, depthOrLayers: 1, usage: 0x16 }, // R8G8B8A8_UNORM
-    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 6, imageId: 10, width: 64, height: 64, bufferOffset: 0, mipLevel: 0, arrayLayer: 0 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 256, height: 256, vkFormat: 126, mipLevels: 1, depthOrLayers: 1, usage: 0x20 }, // D32_SFLOAT
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 256, height: 256, vkFormat: 129, mipLevels: 1, depthOrLayers: 1, usage: 0x20 }, // D24_UNORM_S8_UINT
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 13, width: 256, height: 256, vkFormat: 44, mipLevels: 1, depthOrLayers: 1, usage: 0x10 }, // Color RT
-    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 20, magFilter: 1, minFilter: 1, mipmapFilter: 1, addressModeU: 0, addressModeV: 0 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, stageHint: 1, code: vsBytes },
-    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, stageHint: 2, code: fsBytes },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, width: 256, height: 256, format: 44 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 1024, usage: 0x80 }, // VBO
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x40 }, // IBO16
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 256, usage: 0x40 }, // IBO32
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 4, sizeBytes: 256, usage: 0x01 }, // UBO staging
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 5, sizeBytes: 512, usage: 0x10 }, // UBO
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 6, sizeBytes: 64 * 64 * 4, usage: 0x01 }, // Tex staging
+    { type: WasmGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 4, offsetBytes: 0, sizeBytes: 64, data: mvpBytes },
+    { type: WasmGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 4, dstBufferId: 5, srcOffset: 0, dstOffset: 0, sizeBytes: 64 },
+    { type: WasmGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 6, offsetBytes: 0, sizeBytes: texPixels.byteLength, data: texPixels },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, vkFormat: 37, mipLevels: 1, depthOrLayers: 1, usage: 0x16 }, // R8G8B8A8_UNORM
+    { type: WasmGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 6, imageId: 10, width: 64, height: 64, bufferOffset: 0, mipLevel: 0, arrayLayer: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 256, height: 256, vkFormat: 126, mipLevels: 1, depthOrLayers: 1, usage: 0x20 }, // D32_SFLOAT
+    { type: WasmGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 256, height: 256, vkFormat: 129, mipLevels: 1, depthOrLayers: 1, usage: 0x20 }, // D24_UNORM_S8_UINT
+    { type: WasmGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 13, width: 256, height: 256, vkFormat: 44, mipLevels: 1, depthOrLayers: 1, usage: 0x10 }, // Color RT
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 20, magFilter: 1, minFilter: 1, mipmapFilter: 1, addressModeU: 0, addressModeV: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, stageHint: 1, code: vsBytes },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, stageHint: 2, code: fsBytes },
     {
-      type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE,
+      type: WasmGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE,
       pipelineId: 100,
       vsModuleId: 1,
       fsModuleId: 2,
@@ -276,8 +276,8 @@ test("VulkanWebGPUExecutor 3D Cube: index buffers (uint16/uint32), depth32float/
       attribMask: 3, // pos(vec3) + uv(vec2)
     },
     // Bind UBO at binding 0 + COMBINED_IMAGE_SAMPLER at binding 1 (splits to texture@1 + sampler@17)
-    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 50, layoutId: 1, binding: 0, bufferId: 5, bufferOffset: 0, range: 256, flags: 0 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 50, layoutId: 1, binding: 1, bufferId: 10, bufferOffset: 20, flags: 1 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 50, layoutId: 1, binding: 0, bufferId: 5, bufferOffset: 0, range: 256, flags: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 50, layoutId: 1, binding: 1, bufferId: 10, bufferOffset: 20, flags: 1 },
   ], 0);
 
   assert.equal(compileCount, 2);
@@ -294,7 +294,7 @@ test("VulkanWebGPUExecutor 3D Cube: index buffers (uint16/uint32), depth32float/
   // Round 1: Render pass with D32_SFLOAT depth + uint16 index buffer + dynamic depthCompare + dynamic UBO offset
   executor.executeBatch([
     {
-      type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT,
+      type: WasmGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT,
       colorImageIds: [13],
       depthImageId: 11,
       width: 256,
@@ -302,12 +302,12 @@ test("VulkanWebGPUExecutor 3D Cube: index buffers (uint16/uint32), depth32float/
       flags: 2, // hasDepth
       r: 0.06, g: 0.12, b: 0.25, a: 1.0,
     },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 100, bindPoint: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, setIndex: 0, groupId: 50, bindPoint: 0, dynamicOffset: 256 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, indexType: 0, offsetBytes: 3 }, // uint16 aligned to 2
-    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 36, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 100, bindPoint: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, setIndex: 0, groupId: 50, bindPoint: 0, dynamicOffset: 256 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, indexType: 0, offsetBytes: 3 }, // uint16 aligned to 2
+    { type: WasmGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 36, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
   ], 0);
 
   // Pipeline variant must override depthStencil.format to "depth32float" to match depthImageId=11
@@ -321,7 +321,7 @@ test("VulkanWebGPUExecutor 3D Cube: index buffers (uint16/uint32), depth32float/
   // Round 2: Render pass with D24_UNORM_S8_UINT + ClearDepthStencilView (aspectMask=2) + uint32 index buffer + depthCompare="less"
   executor.executeBatch([
     {
-      type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT,
+      type: WasmGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT,
       colorImageIds: [13],
       depthImageId: 12,
       width: 256,
@@ -329,16 +329,16 @@ test("VulkanWebGPUExecutor 3D Cube: index buffers (uint16/uint32), depth32float/
       flags: 2,
       r: 0.06, g: 0.12, b: 0.25, a: 1.0,
     },
-    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 2, depth: 0.5 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 100, bindPoint: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 4, value0: 1 }, // depthWriteEnable=true
-    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 5, value0: 1 }, // depthCompare=less
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, setIndex: 0, groupId: 50, bindPoint: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 3, indexType: 1, offsetBytes: 6 }, // uint32 aligned to 4
-    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 36, instanceCount: 1, firstIndex: 6, vertexOffset: -4, firstInstance: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
-    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 2, depth: 0.5 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 100, bindPoint: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 4, value0: 1 }, // depthWriteEnable=true
+    { type: WasmGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 5, value0: 1 }, // depthCompare=less
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, setIndex: 0, groupId: 50, bindPoint: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 3, indexType: 1, offsetBytes: 6 }, // uint32 aligned to 4
+    { type: WasmGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 36, instanceCount: 1, firstIndex: 6, vertexOffset: -4, firstInstance: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: WasmGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0 },
   ], 0);
 
   // Clear pass (depth-only) must preserve stencilLoadOp: "load", and reopen pass must use depthLoadOp: "load" & stencilLoadOp: "load"

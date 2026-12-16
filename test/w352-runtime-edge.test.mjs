@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
   createAudioImports,
   WASM_AUDIO_RING_HEADER_BYTES,
-  FexAudioFormat,
+  WasmAudioFormat,
 } from "@wasys-dev/web-devices/audio/AudioImports.js";
 import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/WebAudioPlayer.js";
 
@@ -42,7 +42,7 @@ test("AudioImports mono 44100Hz 4410-frame write and ring wraparound", () => {
   const handle = audio.imports.wasm_audio.stream_open(
     44100,
     1,
-    FexAudioFormat.S16LE,
+    WasmAudioFormat.S16LE,
     ringOffset,
     capacityBytes,
   );
@@ -145,9 +145,9 @@ test("AudioImports and WebAudioPlayer handle concurrent multi-stream enqueue, pa
   });
 
   // Stream 1: mono 44100Hz S16LE
-  const h1 = audio.imports.wasm_audio.stream_open(44100, 1, FexAudioFormat.S16LE, 1024, 16384);
+  const h1 = audio.imports.wasm_audio.stream_open(44100, 1, WasmAudioFormat.S16LE, 1024, 16384);
   // Stream 2: stereo 48000Hz F32LE
-  const h2 = audio.imports.wasm_audio.stream_open(48000, 2, FexAudioFormat.F32LE, 32768, 16384);
+  const h2 = audio.imports.wasm_audio.stream_open(48000, 2, WasmAudioFormat.F32LE, 32768, 16384);
   assert.ok(h1 > 0 && h2 > 0 && h1 !== h2);
 
   // Enqueue 4410 mono frames on h1

@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 
 import {
   createDisplayImports,
-  FexDispPixelFormat,
-  FexDispPresentFlags,
+  WasmDispPixelFormat,
+  WasmDispPresentFlags,
 } from "@wasys-dev/web-devices/display/DisplayImports.js";
 import { createMultiWindowCompositor } from "@wasys-dev/web-devices/display/MultiWindowCompositor.js";
 
@@ -21,14 +21,14 @@ test("DisplayImports validates surface_create bounds, clips surface_present, and
   const api = disp.imports.wasm_display;
 
   // Reject invalid width, height, stride < width*4, and out-of-bounds shm pointer.
-  assert.equal(api.surface_create(0, 4, FexDispPixelFormat.ARGB8888, 0n, 16) < 0, true);
-  assert.equal(api.surface_create(4, 4, FexDispPixelFormat.ARGB8888, 0n, 12) < 0, true);
-  assert.equal(api.surface_create(4, 4, FexDispPixelFormat.ARGB8888, 0x100000n, 16) < 0, true);
+  assert.equal(api.surface_create(0, 4, WasmDispPixelFormat.ARGB8888, 0n, 16) < 0, true);
+  assert.equal(api.surface_create(4, 4, WasmDispPixelFormat.ARGB8888, 0n, 12) < 0, true);
+  assert.equal(api.surface_create(4, 4, WasmDispPixelFormat.ARGB8888, 0x100000n, 16) < 0, true);
 
-  const handle = api.surface_create(4, 4, FexDispPixelFormat.RGBA8888, 0n, 16);
+  const handle = api.surface_create(4, 4, WasmDispPixelFormat.RGBA8888, 0n, 16);
   assert.ok(handle > 0);
   // Clip negative/oversized rect cleanly without throwing.
-  assert.equal(api.surface_present(handle, -2, -2, 4, 4, FexDispPresentFlags.NONE), 0);
+  assert.equal(api.surface_present(handle, -2, -2, 4, 4, WasmDispPresentFlags.NONE), 0);
   assert.equal(presents.length, 1);
   assert.equal(presents[0].x, 0);
   assert.equal(presents[0].y, 0);
@@ -37,7 +37,7 @@ test("DisplayImports validates surface_create bounds, clips surface_present, and
 
   disp.retire();
   assert.deepEqual(destroyed, [handle]);
-  assert.equal(api.surface_present(handle, 0, 0, 4, 4, FexDispPresentFlags.FULL) < 0, true);
+  assert.equal(api.surface_present(handle, 0, 0, 4, 4, WasmDispPresentFlags.FULL) < 0, true);
 });
 
 test("MultiWindowCompositor rejects overflowing surface sizes without leaking container nodes", () => {
@@ -87,11 +87,11 @@ test("DisplayImports writeSurfaceRgba handles unaligned XRGB8888 without swappin
   });
   const api = disp.imports.wasm_display;
   // Use unaligned shmGuestPtr (2n) so writeSurfaceRgba hits the byte-by-byte fallback.
-  const handle = api.surface_create(2, 1, FexDispPixelFormat.XRGB8888, 2n, 8);
+  const handle = api.surface_create(2, 1, WasmDispPixelFormat.XRGB8888, 2n, 8);
   assert.ok(handle > 0);
   const rgba = new Uint8Array([10, 20, 30, 0, 40, 50, 60, 128]);
   assert.equal(disp.writeSurfaceRgba(handle, rgba), 0);
-  assert.equal(api.surface_present(handle, 0, 0, 2, 1, FexDispPresentFlags.FULL), 0);
+  assert.equal(api.surface_present(handle, 0, 0, 2, 1, WasmDispPresentFlags.FULL), 0);
   assert.equal(presents.length, 1);
   assert.deepEqual(Array.from(presents[0].pixels), [10, 20, 30, 255, 40, 50, 60, 255]);
   disp.retire();

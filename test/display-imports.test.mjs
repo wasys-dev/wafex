@@ -9,9 +9,9 @@ import {
   WASM_DISP_EVENT_BYTES,
   WASM_DISP_EVENT_RING_HEADER_BYTES,
   WASM_DISP_CLIPBOARD_BUFFER_BYTES,
-  FexDispEventType,
-  FexDispPixelFormat,
-  FexDispPresentFlags,
+  WasmDispEventType,
+  WasmDispPixelFormat,
+  WasmDispPresentFlags,
   createDisplayImports,
   createSharedInputRing,
   registerSharedInputRing,
@@ -60,15 +60,15 @@ test("surface create, dirty-rect present with ARGB8888->RGBA swizzle, and destro
   });
   const api = disp.imports.wasm_display;
 
-  assert.equal(api.surface_create(0, 10, FexDispPixelFormat.ARGB8888, 0n, 40), -22);
+  assert.equal(api.surface_create(0, 10, WasmDispPixelFormat.ARGB8888, 0n, 40), -22);
   assert.equal(api.surface_create(4, 4, 99, 0n, 16), -22);
-  assert.equal(api.surface_create(4, 4, FexDispPixelFormat.ARGB8888, 0n, 8), -22);
-  assert.equal(api.surface_create(4, 4, FexDispPixelFormat.ARGB8888, 65536n, 16), -22);
+  assert.equal(api.surface_create(4, 4, WasmDispPixelFormat.ARGB8888, 0n, 8), -22);
+  assert.equal(api.surface_create(4, 4, WasmDispPixelFormat.ARGB8888, 65536n, 16), -22);
 
   // Create 4x4 ARGB8888 surface at offset 1024, stride 16
   // Little-endian ARGB8888 ((a<<24)|(r<<16)|(g<<8)|b) -> bytes [b, g, r, a]
   const shmOffset = 1024;
-  const handle = api.surface_create(4, 4, FexDispPixelFormat.ARGB8888, BigInt(shmOffset), 16);
+  const handle = api.surface_create(4, 4, WasmDispPixelFormat.ARGB8888, BigInt(shmOffset), 16);
   assert.equal(handle, 1);
   assert.equal(created.length, 1);
 
@@ -79,11 +79,11 @@ test("surface create, dirty-rect present with ARGB8888->RGBA swizzle, and destro
   memBytes[pxOffset + 2] = 0x33; // R
   memBytes[pxOffset + 3] = 0x44; // A
 
-  assert.equal(api.surface_present(handle, 1, 2, 1, 1, FexDispPresentFlags.VSYNC), 0);
+  assert.equal(api.surface_present(handle, 1, 2, 1, 1, WasmDispPresentFlags.VSYNC), 0);
   assert.equal(presented.length, 1);
   assert.deepEqual(Array.from(presented[0].pixels), [0x33, 0x22, 0x11, 0x44]);
 
-  assert.equal(api.surface_present(handle, 0, 0, 0, 0, FexDispPresentFlags.FULL), 0);
+  assert.equal(api.surface_present(handle, 0, 0, 0, 0, WasmDispPresentFlags.FULL), 0);
   assert.equal(presented.length, 2);
   assert.equal(presented[1].width, 4);
   assert.equal(presented[1].height, 4);
@@ -106,7 +106,7 @@ test("poll_events drains both sharedInputRing and pushEvent into FexDispEventRin
 
   assert.equal(
     disp.pushEvent({
-      type: FexDispEventType.MOUSE_MOTION,
+      type: WasmDispEventType.MOUSE_MOTION,
       timestampMs: 23456,
       keyOrButton: 0,
       modifiers: 0,
@@ -119,7 +119,7 @@ test("poll_events drains both sharedInputRing and pushEvent into FexDispEventRin
   );
   assert.equal(
     pushEventToSharedRing(sharedRing, {
-      type: FexDispEventType.KEY_DOWN,
+      type: WasmDispEventType.KEY_DOWN,
       timestampMs: 12345,
       keyOrButton: 65,
       modifiers: 1,
@@ -139,14 +139,14 @@ test("poll_events drains both sharedInputRing and pushEvent into FexDispEventRin
   assert.equal(view.getUint32(4, true), 2); // tail = 2
 
   const ev0 = readEventFromMemory(memory, guestRingOffset, 0);
-  assert.equal(ev0.type, FexDispEventType.MOUSE_MOTION);
+  assert.equal(ev0.type, WasmDispEventType.MOUSE_MOTION);
   assert.equal(ev0.x, 120);
   assert.equal(ev0.y, 240);
   assert.equal(ev0.dx, 3);
   assert.equal(ev0.dy, -4);
 
   const ev1 = readEventFromMemory(memory, guestRingOffset, 1);
-  assert.equal(ev1.type, FexDispEventType.KEY_DOWN);
+  assert.equal(ev1.type, WasmDispEventType.KEY_DOWN);
   assert.equal(ev1.keyOrButton, 65);
   assert.equal(ev1.timestampMs, 12345);
 
@@ -354,7 +354,7 @@ test("DisplayImports reuses per-surface RGBA scratch buffer and cached memory vi
   });
   const api = disp.imports.wasm_display;
   const shmAddr = 4096;
-  const handle = api.surface_create(16, 16, FexDispPixelFormat.ABGR8888, BigInt(shmAddr), 64);
+  const handle = api.surface_create(16, 16, WasmDispPixelFormat.ABGR8888, BigInt(shmAddr), 64);
   assert.ok(handle > 0);
 
   const px = new Uint8Array(memory.buffer, shmAddr, 16 * 16 * 4);
@@ -399,25 +399,25 @@ test("DisplayImports ARGB8888 and XRGB8888 swizzle matches byte-exact RGBA for a
   const memBytes = new Uint8Array(memory.buffer);
 
   // Aligned ARGB8888 (offset 1024, stride 8)
-  const h1 = api.surface_create(2, 1, FexDispPixelFormat.ARGB8888, 1024n, 8);
+  const h1 = api.surface_create(2, 1, WasmDispPixelFormat.ARGB8888, 1024n, 8);
   memBytes.set([0x11, 0x22, 0x33, 0x44, 0xaa, 0xbb, 0xcc, 0xdd], 1024);
   assert.equal(api.surface_present(h1, 0, 0, 2, 1, 0), 0);
   assert.deepEqual(Array.from(presented[0]), [0x33, 0x22, 0x11, 0x44, 0xcc, 0xbb, 0xaa, 0xdd]);
 
   // Aligned XRGB8888 (forces alpha=0xFF)
-  const h2 = api.surface_create(2, 1, FexDispPixelFormat.XRGB8888, 2048n, 8);
+  const h2 = api.surface_create(2, 1, WasmDispPixelFormat.XRGB8888, 2048n, 8);
   memBytes.set([0x10, 0x20, 0x30, 0x00, 0x40, 0x50, 0x60, 0x12], 2048);
   assert.equal(api.surface_present(h2, 0, 0, 2, 1, 0), 0);
   assert.deepEqual(Array.from(presented[1]), [0x30, 0x20, 0x10, 0xff, 0x60, 0x50, 0x40, 0xff]);
 
   // Unaligned XRGB8888 (offset 3073, stride 9)
-  const h3 = api.surface_create(2, 1, FexDispPixelFormat.XRGB8888, 3073n, 9);
+  const h3 = api.surface_create(2, 1, WasmDispPixelFormat.XRGB8888, 3073n, 9);
   memBytes.set([0x01, 0x02, 0x03, 0x00, 0x04, 0x05, 0x06, 0x77], 3073);
   assert.equal(api.surface_present(h3, 0, 0, 2, 1, 0), 0);
   assert.deepEqual(Array.from(presented[2]), [0x03, 0x02, 0x01, 0xff, 0x06, 0x05, 0x04, 0xff]);
 
   // Aligned RGBA8888 ([a, b, g, r] -> [r, g, b, a])
-  const h4 = api.surface_create(2, 1, FexDispPixelFormat.RGBA8888, 4096n, 8);
+  const h4 = api.surface_create(2, 1, WasmDispPixelFormat.RGBA8888, 4096n, 8);
   memBytes.set([0x44, 0x11, 0x22, 0x33, 0xdd, 0xaa, 0xbb, 0xcc], 4096);
   assert.equal(api.surface_present(h4, 0, 0, 2, 1, 0), 0);
   assert.deepEqual(Array.from(presented[3]), [0x33, 0x22, 0x11, 0x44, 0xcc, 0xbb, 0xaa, 0xdd]);
@@ -442,21 +442,21 @@ test("DisplayImports 1-entry MRU surface lookup cache hits on repeated presents 
     onPresent: (ev) => presented.push(ev.handle),
   });
   const api = disp.imports.wasm_display;
-  const h1 = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 1024n, 16);
-  const h2 = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 2048n, 16);
+  const h1 = api.surface_create(4, 4, WasmDispPixelFormat.ABGR8888, 1024n, 16);
+  const h2 = api.surface_create(4, 4, WasmDispPixelFormat.ABGR8888, 2048n, 16);
   assert.ok(h1 > 0 && h2 > 0);
 
   for (let i = 0; i < 4; i++) {
-    assert.equal(api.surface_present(h1, 0, 0, 4, 4, FexDispPresentFlags.FULL), 0);
+    assert.equal(api.surface_present(h1, 0, 0, 4, 4, WasmDispPresentFlags.FULL), 0);
   }
   assert.deepEqual(presented, [h1, h1, h1, h1]);
   assert.equal(api.surface_destroy(h1), 0);
-  assert.equal(api.surface_present(h1, 0, 0, 4, 4, FexDispPresentFlags.FULL), -9);
+  assert.equal(api.surface_present(h1, 0, 0, 4, 4, WasmDispPresentFlags.FULL), -9);
   assert.equal(disp.getSurface(h1), undefined);
 
-  assert.equal(api.surface_present(h2, 0, 0, 4, 4, FexDispPresentFlags.FULL), 0);
+  assert.equal(api.surface_present(h2, 0, 0, 4, 4, WasmDispPresentFlags.FULL), 0);
   disp.retire();
-  assert.equal(api.surface_present(h2, 0, 0, 4, 4, FexDispPresentFlags.FULL), -9);
+  assert.equal(api.surface_present(h2, 0, 0, 4, 4, WasmDispPresentFlags.FULL), -9);
   assert.equal(disp.getSurface(h2), undefined);
 });
 
@@ -470,7 +470,7 @@ test("DisplayImports reuses exact pixel view references on repeated full-frame a
   const api = disp.imports.wasm_display;
   const shmAddr = 2048;
   // 4x4 ARGB8888 with padded stride 24 bytes (6 u32s per row)
-  const h = api.surface_create(4, 4, FexDispPixelFormat.ARGB8888, BigInt(shmAddr), 24);
+  const h = api.surface_create(4, 4, WasmDispPixelFormat.ARGB8888, BigInt(shmAddr), 24);
   assert.ok(h > 0);
 
   const memBytes = new Uint8Array(memory.buffer);
@@ -493,13 +493,13 @@ test("DisplayImports reuses exact pixel view references on repeated full-frame a
   assert.deepEqual(Array.from(presented[1].subarray(0, 4)), [0xa3, 0xa2, 0xa1, 0xee]);
 
   // Repeated full-frame presents must reuse the exact same rgbaBuffer Uint8Array instance
-  assert.equal(api.surface_present(h, 0, 0, 0, 0, FexDispPresentFlags.FULL), 0);
-  assert.equal(api.surface_present(h, 0, 0, 0, 0, FexDispPresentFlags.FULL), 0);
+  assert.equal(api.surface_present(h, 0, 0, 0, 0, WasmDispPresentFlags.FULL), 0);
+  assert.equal(api.surface_present(h, 0, 0, 0, 0, WasmDispPresentFlags.FULL), 0);
   assert.equal(presented[2], presented[3]);
   assert.equal(presented[2].byteLength, 4 * 4 * 4);
 
   // ABGR8888 dirty-rect 32-bit copy with padded stride preserves exact bytes
-  const hAbgr = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 4096n, 24);
+  const hAbgr = api.surface_create(4, 4, WasmDispPixelFormat.ABGR8888, 4096n, 24);
   memBytes.set([0x10, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0xff], 4096 + 2 * 24 + 1 * 4);
   assert.equal(api.surface_present(hAbgr, 1, 2, 2, 1, 0), 0);
   assert.deepEqual(Array.from(presented[4]), [0x10, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0xff]);
@@ -516,7 +516,7 @@ test("DisplayImports clamps overhanging/negative damage rects and early-outs on 
   });
   const api = disp.imports.wasm_display;
   const shmAddr = 1024;
-  const h = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, BigInt(shmAddr), 16);
+  const h = api.surface_create(4, 4, WasmDispPixelFormat.ABGR8888, BigInt(shmAddr), 16);
   const memBytes = new Uint8Array(memory.buffer);
   for (let i = 0; i < 16; i++) {
     memBytes.set([i, i + 1, i + 2, 0xff], shmAddr + i * 4);
@@ -691,7 +691,7 @@ test("DisplayImports stress-tests input-ring wraparound (including uint32 head/t
   }
 
   // 3. Dirty-rect boundary checks: off-top, off-right, 0x0 full-frame, and 1x1 bottom-right corner
-  const h = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 8192n, 16);
+  const h = api.surface_create(4, 4, WasmDispPixelFormat.ABGR8888, 8192n, 16);
   assert.equal(api.surface_present(h, 0, -4, 4, 4, 0), 0); // completely above
   assert.equal(api.surface_present(h, 4, 0, 2, 4, 0), 0); // completely right
   assert.equal(events.length, 0);
@@ -824,7 +824,7 @@ test("DisplayImports enforces clipboard/ring bounds and clears cached SAB/memory
   );
 
   // 3. retire() destroys active surfaces, is idempotent, and blocks subsequent calls with -9 (-EBADF)
-  const h = api.surface_create(8, 8, FexDispPixelFormat.ABGR8888, 12288n, 32);
+  const h = api.surface_create(8, 8, WasmDispPixelFormat.ABGR8888, 12288n, 32);
   assert.ok(h > 0);
   disp.retire();
   disp.retire();
@@ -848,18 +848,18 @@ test("DisplayImports guards zero/huge dimensions, detached memory.buffer, and on
   const api = disp.imports.wasm_display;
 
   // 1. Zero / huge / invalid stride dimensions return -22 (-EINVAL)
-  assert.equal(api.surface_create(0, 8, FexDispPixelFormat.ARGB8888, 0n, 32), -22);
-  assert.equal(api.surface_create(8, 0, FexDispPixelFormat.ARGB8888, 0n, 32), -22);
-  assert.equal(api.surface_create(99999, 8, FexDispPixelFormat.ARGB8888, 0n, 400000), -22);
-  assert.equal(api.surface_create(8, 8, FexDispPixelFormat.ARGB8888, 0n, 16), -22);
+  assert.equal(api.surface_create(0, 8, WasmDispPixelFormat.ARGB8888, 0n, 32), -22);
+  assert.equal(api.surface_create(8, 0, WasmDispPixelFormat.ARGB8888, 0n, 32), -22);
+  assert.equal(api.surface_create(99999, 8, WasmDispPixelFormat.ARGB8888, 0n, 400000), -22);
+  assert.equal(api.surface_create(8, 8, WasmDispPixelFormat.ARGB8888, 0n, 16), -22);
 
   // 2. Throwing onSurfaceCreate rolls back maxSurfaces slot so subsequent create succeeds
-  assert.equal(api.surface_create(8, 8, FexDispPixelFormat.ARGB8888, 0n, 32), -22);
+  assert.equal(api.surface_create(8, 8, WasmDispPixelFormat.ARGB8888, 0n, 32), -22);
   failCreate = false;
-  const h = api.surface_create(8, 8, FexDispPixelFormat.ARGB8888, 0n, 32);
+  const h = api.surface_create(8, 8, WasmDispPixelFormat.ARGB8888, 0n, 32);
   assert.ok(h > 0);
   // maxSurfaces=1 enforced now that slot is occupied
-  assert.equal(api.surface_create(8, 8, FexDispPixelFormat.ARGB8888, 512n, 32), -12); // -ENOMEM
+  assert.equal(api.surface_create(8, 8, WasmDispPixelFormat.ARGB8888, 512n, 32), -12); // -ENOMEM
 
   // 3. Detached/empty memory.buffer returns -22 (-EINVAL) on surface_present and surface_create
   const origDesc = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, "buffer");
@@ -1125,7 +1125,7 @@ test("DisplayImports, GpuDisplayPresenter, and MultiWindowCompositor release lis
       onSurfaceDestroy: presenter.onSurfaceDestroy,
     });
     const api = disp.imports.wasm_display;
-    const h = api.surface_create(16, 16, FexDispPixelFormat.ARGB8888, 1024n, 64);
+    const h = api.surface_create(16, 16, WasmDispPixelFormat.ARGB8888, 1024n, 64);
     assert.ok(h > 0);
     assert.equal(api.surface_present(h, 0, 0, 16, 16, 0), 0);
 
@@ -1134,7 +1134,7 @@ test("DisplayImports, GpuDisplayPresenter, and MultiWindowCompositor release lis
     assert.equal(disp.getSurface(h), undefined);
     assert.equal(listeners.get("webglcontextlost")?.size, 0);
     assert.equal(listeners.get("webglcontextrestored")?.size, 0);
-    assert.equal(api.surface_create(16, 16, FexDispPixelFormat.ARGB8888, 1024n, 64), -22);
+    assert.equal(api.surface_create(16, 16, WasmDispPixelFormat.ARGB8888, 1024n, 64), -22);
   }
 });
 
@@ -1515,11 +1515,11 @@ test("DisplayImports poll_events(0, ...) drains browser input-probe sequence fro
     Atomics.store(words, 1, ((tail + 1) >>> 0) | 0);
   };
 
-  pushDomEvent({ type: FexDispEventType.MOUSE_MOTION, timestampMs: 10, x: 128, y: 128 });
-  pushDomEvent({ type: FexDispEventType.MOUSE_BUTTON_DOWN, timestampMs: 11, keyOrButton: 1, x: 128, y: 128 });
-  pushDomEvent({ type: FexDispEventType.MOUSE_BUTTON_UP, timestampMs: 12, keyOrButton: 1, x: 128, y: 128 });
-  pushDomEvent({ type: FexDispEventType.KEY_DOWN, timestampMs: 13, keyOrButton: 30 });
-  pushDomEvent({ type: FexDispEventType.KEY_UP, timestampMs: 14, keyOrButton: 30 });
+  pushDomEvent({ type: WasmDispEventType.MOUSE_MOTION, timestampMs: 10, x: 128, y: 128 });
+  pushDomEvent({ type: WasmDispEventType.MOUSE_BUTTON_DOWN, timestampMs: 11, keyOrButton: 1, x: 128, y: 128 });
+  pushDomEvent({ type: WasmDispEventType.MOUSE_BUTTON_UP, timestampMs: 12, keyOrButton: 1, x: 128, y: 128 });
+  pushDomEvent({ type: WasmDispEventType.KEY_DOWN, timestampMs: 13, keyOrButton: 30 });
+  pushDomEvent({ type: WasmDispEventType.KEY_UP, timestampMs: 14, keyOrButton: 30 });
 
   const guestRingPtr = 4096;
   const guestView = new DataView(memory.buffer, guestRingPtr);
@@ -1539,11 +1539,11 @@ test("DisplayImports poll_events(0, ...) drains browser input-probe sequence fro
       y: guestView.getInt32(off + 20, true),
     };
   };
-  assert.deepEqual(readEv(0), { type: FexDispEventType.MOUSE_MOTION, keyOrButton: 0, x: 128, y: 128 });
-  assert.deepEqual(readEv(1), { type: FexDispEventType.MOUSE_BUTTON_DOWN, keyOrButton: 1, x: 128, y: 128 });
-  assert.deepEqual(readEv(2), { type: FexDispEventType.MOUSE_BUTTON_UP, keyOrButton: 1, x: 128, y: 128 });
-  assert.deepEqual(readEv(3), { type: FexDispEventType.KEY_DOWN, keyOrButton: 30, x: 0, y: 0 });
-  assert.deepEqual(readEv(4), { type: FexDispEventType.KEY_UP, keyOrButton: 30, x: 0, y: 0 });
+  assert.deepEqual(readEv(0), { type: WasmDispEventType.MOUSE_MOTION, keyOrButton: 0, x: 128, y: 128 });
+  assert.deepEqual(readEv(1), { type: WasmDispEventType.MOUSE_BUTTON_DOWN, keyOrButton: 1, x: 128, y: 128 });
+  assert.deepEqual(readEv(2), { type: WasmDispEventType.MOUSE_BUTTON_UP, keyOrButton: 1, x: 128, y: 128 });
+  assert.deepEqual(readEv(3), { type: WasmDispEventType.KEY_DOWN, keyOrButton: 30, x: 0, y: 0 });
+  assert.deepEqual(readEv(4), { type: WasmDispEventType.KEY_UP, keyOrButton: 30, x: 0, y: 0 });
   disp.retire();
 });
 
@@ -1575,7 +1575,7 @@ test("DisplayImports getInputStats tracks pollEventsCalls, sharedRingPopped, eve
   for (let i = 0; i < 3; i++) {
     const tail = Atomics.load(words, 1) >>> 0;
     const off = 16 + ((tail % capacity) >>> 0) * 32;
-    view.setUint32(off + 0, FexDispEventType.KEY_DOWN, true);
+    view.setUint32(off + 0, WasmDispEventType.KEY_DOWN, true);
     view.setInt32(off + 8, 30 + i, true);
     Atomics.store(words, 1, ((tail + 1) >>> 0) | 0);
   }
@@ -1610,7 +1610,7 @@ test("DisplayImports poll_events(0, ...) aligns FexDispEvent wire bytes for Spac
 
   assert.equal(
     pushEventToSharedRing(sharedRing, {
-      type: FexDispEventType.KEY_DOWN,
+      type: WasmDispEventType.KEY_DOWN,
       timestampMs: 101,
       keyOrButton: 57, // Space evdev
       modifiers: 1, // Shift
@@ -1621,7 +1621,7 @@ test("DisplayImports poll_events(0, ...) aligns FexDispEvent wire bytes for Spac
   );
   assert.equal(
     pushEventToSharedRing(sharedRing, {
-      type: FexDispEventType.MOUSE_MOTION,
+      type: WasmDispEventType.MOUSE_MOTION,
       timestampMs: 102,
       keyOrButton: 0,
       modifiers: 0,
@@ -1634,7 +1634,7 @@ test("DisplayImports poll_events(0, ...) aligns FexDispEvent wire bytes for Spac
   );
   assert.equal(
     pushEventToSharedRing(sharedRing, {
-      type: FexDispEventType.MOUSE_BUTTON_DOWN,
+      type: WasmDispEventType.MOUSE_BUTTON_DOWN,
       timestampMs: 103,
       keyOrButton: 1, // Left click -> BTN_LEFT (272) in WaylandBridgeRuntime
       modifiers: 2, // Ctrl
@@ -1702,7 +1702,7 @@ test("registerSharedInputRing and fex-browser-runner deduplicate aliased SharedA
   for (const r of ringSet) {
     assert.equal(
       pushEventToSharedRing(r, {
-        type: FexDispEventType.KEY_DOWN,
+        type: WasmDispEventType.KEY_DOWN,
         timestampMs: 200,
         keyOrButton: 30,
         modifiers: 0,
@@ -1789,7 +1789,7 @@ test("DisplayImports poll_events drains sharedInputRing directly into guest ring
   for (let i = 0; i < 5; i++) {
     assert.equal(
       pushEventToSharedRing(sharedInputRing, {
-        type: FexDispEventType.KEY_DOWN,
+        type: WasmDispEventType.KEY_DOWN,
         timestampMs: 100 + i,
         keyOrButton: 30 + i,
         modifiers: 1,
@@ -1885,7 +1885,7 @@ test("DisplayImports poll_events clears full eventQueue without Array.prototype.
   makeRingInMemory(memory, guestRingPtr, 16);
 
   for (let i = 0; i < 4; i++) {
-    assert.equal(disp.pushEvent({ type: FexDispEventType.KEY_DOWN, keyOrButton: 10 + i }), true);
+    assert.equal(disp.pushEvent({ type: WasmDispEventType.KEY_DOWN, keyOrButton: 10 + i }), true);
   }
 
   const origSplice = Array.prototype.splice;
@@ -1914,7 +1914,7 @@ test("DisplayImports poll_events partial drain compacts eventQueue without splic
   makeRingInMemory(memory, guestRingPtr, 16);
 
   // Create surface 1, then destroy it and verify stale handle is rejected everywhere
-  const h1 = api.surface_create(64, 64, FexDispPixelFormat.ARGB8888, 16384n, 64 * 4);
+  const h1 = api.surface_create(64, 64, WasmDispPixelFormat.ARGB8888, 16384n, 64 * 4);
   assert.ok(h1 > 0);
   assert.equal(api.surface_destroy(h1), 0);
   assert.equal(api.surface_destroy(h1), -9); // -EBADF
@@ -1922,12 +1922,12 @@ test("DisplayImports poll_events partial drain compacts eventQueue without splic
   assert.equal(api.poll_events(h1, BigInt(guestRingPtr), 4), -9); // -EBADF
 
   // Recreate at new dimensions (resize flow)
-  const h2 = api.surface_create(128, 96, FexDispPixelFormat.ARGB8888, 16384n, 128 * 4);
+  const h2 = api.surface_create(128, 96, WasmDispPixelFormat.ARGB8888, 16384n, 128 * 4);
   assert.ok(h2 > h1);
   assert.equal(api.surface_present(h2, 0, 0, 128, 96, 0), 0);
 
   for (let i = 0; i < 6; i++) {
-    assert.equal(disp.pushEvent({ type: FexDispEventType.KEY_DOWN, keyOrButton: 50 + i }), true);
+    assert.equal(disp.pushEvent({ type: WasmDispEventType.KEY_DOWN, keyOrButton: 50 + i }), true);
   }
 
   const origSplice = Array.prototype.splice;
@@ -1993,7 +1993,7 @@ test("DisplayImports empty poll_events fast path performs zero Array allocations
   memory.grow(1);
   const newRingPtr = 65536;
   makeRingInMemory(memory, newRingPtr, 16);
-  assert.equal(disp.pushEvent({ type: FexDispEventType.KEY_DOWN, keyOrButton: 77 }), true);
+  assert.equal(disp.pushEvent({ type: WasmDispEventType.KEY_DOWN, keyOrButton: 77 }), true);
   assert.equal(api.poll_events(0, BigInt(newRingPtr), 16), 1);
   assert.equal(new DataView(memory.buffer, newRingPtr).getInt32(16 + 8, true), 77);
 
@@ -2008,11 +2008,11 @@ test("DisplayImports guards null events in pushEventToSharedRing/pushEvent and c
 
   const disp = createDisplayImports({ memory, sharedInputRing: sharedRing, maxQueuedEvents: 4 });
   assert.equal(disp.pushEvent(null), false);
-  assert.equal(disp.pushEvent({ type: FexDispEventType.KEY_DOWN, keyOrButton: 1 }), true);
-  assert.equal(disp.pushEvent({ type: FexDispEventType.KEY_DOWN, keyOrButton: 2 }), true);
+  assert.equal(disp.pushEvent({ type: WasmDispEventType.KEY_DOWN, keyOrButton: 1 }), true);
+  assert.equal(disp.pushEvent({ type: WasmDispEventType.KEY_DOWN, keyOrButton: 2 }), true);
 
   for (let k = 3; k <= 6; k++) {
-    assert.equal(pushEventToSharedRing(sharedRing, { type: FexDispEventType.KEY_DOWN, keyOrButton: k }), true);
+    assert.equal(pushEventToSharedRing(sharedRing, { type: WasmDispEventType.KEY_DOWN, keyOrButton: k }), true);
   }
 
   const guestRingPtr = 4096;
@@ -2039,7 +2039,7 @@ test("DisplayImports guards 4GiB/NaN wraparound in clipboard, surface_present, a
     onPresent: (ev) => presents.push(ev),
   });
   const api = disp.imports.wasm_display;
-  const h = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 4096n, 16);
+  const h = api.surface_create(4, 4, WasmDispPixelFormat.ABGR8888, 4096n, 16);
   assert.ok(h > 0);
 
   // clipboard_set / clipboard_get reject NaN and >2GiB wraparound

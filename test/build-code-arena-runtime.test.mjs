@@ -8,8 +8,8 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createPersistentCodeCache } from "@wasys-dev/code-arena/PersistentCodeCache.mjs";
 import {
-  FexDispPixelFormat,
-  FexDispPresentFlags,
+  WasmDispPixelFormat,
+  WasmDispPresentFlags,
   createDisplayImports,
 } from "@wasys-dev/web-devices/display/DisplayImports.js";
 import { handleCodeCacheHostMessage } from "@wasys-dev/code-arena/CodeCacheHost.mjs";
@@ -467,23 +467,23 @@ test("builder display present transfers full frames then replaces scratch and co
     },
   });
   const api = display.imports.wasm_display;
-  const handle = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 0n, 16);
+  const handle = api.surface_create(4, 4, WasmDispPixelFormat.ABGR8888, 0n, 16);
   assert.ok(handle > 0);
   const guestPixels = new Uint8Array(memory.buffer, 0, 4 * 4 * 4);
   guestPixels.fill(0x11);
   guestPixels.set([0x44, 0x55, 0x66, 0x77], (1 * 4 + 1) * 4);
 
-  assert.equal(api.surface_present(handle, 1, 1, 1, 1, FexDispPresentFlags.NONE), 0);
+  assert.equal(api.surface_present(handle, 1, 1, 1, 1, WasmDispPresentFlags.NONE), 0);
   assert.equal(delivered[0].pixels.byteLength, 4, "partial subview transfers only its exact pixel length");
   assert.deepEqual(Array.from(new Uint8Array(delivered[0].pixels)), [0x44, 0x55, 0x66, 0x77]);
   assert.equal(sourceBuffers[0].byteLength, 4 * 4 * 4, "partial view leaves the reusable backing buffer attached");
 
-  assert.equal(api.surface_present(handle, 0, 0, 4, 4, FexDispPresentFlags.FULL), 0);
+  assert.equal(api.surface_present(handle, 0, 0, 4, 4, WasmDispPresentFlags.FULL), 0);
   assert.equal(delivered[1].pixels.byteLength, 4 * 4 * 4);
   assert.equal(sourceBuffers[1], sourceBuffers[0]);
   assert.equal(sourceBuffers[1].byteLength, 0, "full-frame transfer detaches the reusable scratch buffer");
 
-  assert.equal(api.surface_present(handle, 0, 0, 4, 4, FexDispPresentFlags.FULL), 0);
+  assert.equal(api.surface_present(handle, 0, 0, 4, 4, WasmDispPresentFlags.FULL), 0);
   assert.notEqual(sourceBuffers[2], sourceBuffers[1]);
   assert.equal(delivered[2].pixels.byteLength, 4 * 4 * 4);
   assert.equal(sourceBuffers[2].byteLength, 0);

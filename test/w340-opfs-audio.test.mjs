@@ -7,7 +7,7 @@ import { handleOpfsWorkerMessage } from "@wasys-dev/web-devices/display/OpfsBloc
 import {
   createAudioImports,
   WASM_AUDIO_RING_HEADER_BYTES,
-  FexAudioFormat,
+  WasmAudioFormat,
 } from "@wasys-dev/web-devices/audio/AudioImports.js";
 
 test("OpfsBlockDevice throws on negative or out-of-range syncHandle.read error codes", async () => {
@@ -65,7 +65,7 @@ test("AudioImports handles wrapped DataView sample reads at ring boundary withou
   const handle = audio.imports.wasm_audio.stream_open(
     48000,
     2,
-    FexAudioFormat.S16LE,
+    WasmAudioFormat.S16LE,
     ringOffset,
     capacityBytes,
   );

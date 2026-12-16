@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import fs from "node:fs";
 import {
   hashWasmBytes,
   createWasmModuleGcNudger,
@@ -388,9 +389,7 @@ print(json.dumps({
     "ch1": ch1,
     "ch2": ch2,
     "same": i1 == i2,
-    "hasEarlyBootstrap512": "fastPacked.dirtyOps >= 512 && fastPacked.count < 2048" in i1,
-    "hasEarlyBootstrap2x": "mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096" in i1,
-    "hasMruMirrorTouch": "mirror.rows.set(op.hash, existingMirror);" in i1,
+    "hasHostDispatch": "handleCodeCacheHostMessage(message);" in i1,
 }))`,
     ],
     { encoding: "utf8" },
@@ -399,9 +398,11 @@ print(json.dumps({
   assert.equal(res.ch1, true);
   assert.equal(res.ch2, false);
   assert.equal(res.same, true);
-  assert.equal(res.hasEarlyBootstrap512, true);
-  assert.equal(res.hasEarlyBootstrap2x, true);
-  assert.equal(res.hasMruMirrorTouch, true);
+  assert.equal(res.hasHostDispatch, true);
+  const hostSrc = fs.readFileSync(new URL(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
+  assert.ok(hostSrc.includes("packed.dirtyOps >= 512 && packed.count < 2048"));
+  assert.ok(hostSrc.includes("mirrorRows > packed.count * 2 && packed.count < 4096"));
+  assert.ok(hostSrc.includes("mirror.rows.set(op.hash, existingMirror);"));
 });
 
 test("createPersistentCodeCache applies deltaRows on all_early_keys packed hydrate and supports cold hydrateIncremental", async () => {
@@ -586,8 +587,7 @@ print(json.dumps({
     "ch1": ch1,
     "ch2": ch2,
     "same": i1 == i2,
-    "hasModHits": "modMap.__hits" in i1,
-    "hasHitProbe": "if (++probed >= 16)" in i1,
+    "hasHostDispatch": "handleCodeCacheHostMessage(message);" in i1,
 }))`,
     ],
     { encoding: "utf8" },
@@ -596,8 +596,10 @@ print(json.dumps({
   assert.equal(res.ch1, true);
   assert.equal(res.ch2, false);
   assert.equal(res.same, true);
-  assert.equal(res.hasModHits, true);
-  assert.equal(res.hasHitProbe, true);
+  assert.equal(res.hasHostDispatch, true);
+  const hostSrc = fs.readFileSync(new URL(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
+  assert.ok(hostSrc.includes("modMap.__hits"));
+  assert.ok(hostSrc.includes("if (++probed >= 16)"));
 });
 
 test("PersistentCodeCache materializes SharedArrayBuffer-backed packed entries and SAB caller views via scratch buffer", async () => {
@@ -678,8 +680,7 @@ print(json.dumps({
     "ch1": ch1,
     "ch2": ch2,
     "same": i1 == i2,
-    "hasRespondMirror1024": "((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)" in i1,
-    "hasFastPackedMirror1024": "((mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 1024)" in i1,
+    "hasHostDispatch": "handleCodeCacheHostMessage(message);" in i1,
 }))`,
     ],
     { encoding: "utf8" },
@@ -688,8 +689,9 @@ print(json.dumps({
   assert.equal(res.ch1, true);
   assert.equal(res.ch2, false);
   assert.equal(res.same, true);
-  assert.equal(res.hasRespondMirror1024, true);
-  assert.equal(res.hasFastPackedMirror1024, true);
+  assert.equal(res.hasHostDispatch, true);
+  const hostSrc = fs.readFileSync(new URL(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
+  assert.ok(hostSrc.includes("(mirrorRows >= 1024 && packed.count < 1024)"));
 });
 
 test("PersistentCodeCache evictIdleModules drops byte-released and shared modules after idleMs and re-materializes from callerBytes", async () => {
@@ -823,7 +825,7 @@ print(json.dumps({
     "ich2": ich2,
     "isame": i1 == i2,
     "hasModCount1024": "(hd.modCount || 0) >= 1024" in w1,
-    "hasPrecompileWeight2": "Math.max(modMap.__hits.get(key) || 0, hitScore, 2)" in i1,
+    "hasHostDispatch": "handleCodeCacheHostMessage(message);" in i1,
 }))`,
     ],
     { encoding: "utf8" },
@@ -836,7 +838,9 @@ print(json.dumps({
   assert.equal(res.ich2, false);
   assert.equal(res.isame, true);
   assert.equal(res.hasModCount1024, true);
-  assert.equal(res.hasPrecompileWeight2, true);
+  assert.equal(res.hasHostDispatch, true);
+  const hostSrc = fs.readFileSync(new URL(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
+  assert.ok(hostSrc.includes("Math.max(modMap.__hits.get(key) || 0, hitScore, 2)"));
 });
 
 test("PersistentCodeCache re-hydrates from host at 32 and 128 misses when initial hydration was sparse (< 4096 rows) or all_early_keys", async () => {
@@ -1299,7 +1303,7 @@ print(json.dumps({
     "ch1": ch1,
     "ch2": ch2,
     "same": i1 == i2,
-    "hasRehydrateRebuild": "message.rehydrate === true && fastPacked.dirtyOps >= 1024" in i1,
+    "hasHostDispatch": "handleCodeCacheHostMessage(message);" in i1,
 }))`,
     ],
     { encoding: "utf8" },
@@ -1308,7 +1312,9 @@ print(json.dumps({
   assert.equal(res.ch1, true);
   assert.equal(res.ch2, false);
   assert.equal(res.same, true);
-  assert.equal(res.hasRehydrateRebuild, true);
+  assert.equal(res.hasHostDispatch, true);
+  const hostSrc = fs.readFileSync(new URL(import.meta.resolve("@wasys-dev/code-arena/CodeCacheHost.mjs")), "utf8");
+  assert.ok(hostSrc.includes("message.rehydrate === true && packed.dirtyOps >= 1024"));
 });
 
 test("PersistentCodeCache stuck on skipReason=all_early_keys (rowCount=128) ingests newly published packed rows once host count grows", async () => {

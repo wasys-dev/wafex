@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  FexGpuVulkanOpcode,
+  WasmGpuVulkanOpcode,
   createVulkanWebGPUExecutor,
 } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
 
@@ -77,7 +77,7 @@ test("VulkanWebGPUExecutor records drawErrorCount and keeps didDrawSincePush=fal
   try {
     executor.executeBatch([
       {
-        type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN,
+        type: WasmGpuVulkanOpcode.VK_CREATE_SWAPCHAIN,
         swapchainId: 1,
         dispHandle: 1,
         width: 256,
@@ -85,7 +85,7 @@ test("VulkanWebGPUExecutor records drawErrorCount and keeps didDrawSincePush=fal
         format: 44,
       },
       {
-        type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
+        type: WasmGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
         swapchainId: 1,
         width: 256,
         height: 256,
@@ -96,7 +96,7 @@ test("VulkanWebGPUExecutor records drawErrorCount and keeps didDrawSincePush=fal
         loadOp: 1,
       },
       {
-        type: FexGpuVulkanOpcode.VK_CMD_DRAW,
+        type: WasmGpuVulkanOpcode.VK_CMD_DRAW,
         vertexCount: 3,
         instanceCount: 1,
         firstVertex: 0,
@@ -123,7 +123,7 @@ test("VulkanWebGPUExecutor records drawErrorCount and keeps didDrawSincePush=fal
   try {
     executor.executeBatch([
       {
-        type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN,
+        type: WasmGpuVulkanOpcode.VK_CREATE_SWAPCHAIN,
         swapchainId: 2,
         dispHandle: 2,
         width: 256,
@@ -131,13 +131,13 @@ test("VulkanWebGPUExecutor records drawErrorCount and keeps didDrawSincePush=fal
         format: 44,
       },
       {
-        type: FexGpuVulkanOpcode.VK_CREATE_BUFFER,
+        type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER,
         bufferId: 99,
         sizeBytes: 64,
         usage: 0x0040,
       },
       {
-        type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
+        type: WasmGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
         swapchainId: 2,
         width: 256,
         height: 256,
@@ -148,13 +148,13 @@ test("VulkanWebGPUExecutor records drawErrorCount and keeps didDrawSincePush=fal
         loadOp: 1,
       },
       {
-        type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER,
+        type: WasmGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER,
         bufferId: 99,
         offsetBytes: 0,
         indexType: 0,
       },
       {
-        type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED,
+        type: WasmGpuVulkanOpcode.VK_CMD_DRAW_INDEXED,
         indexCount: 3,
         instanceCount: 1,
         firstIndex: 0,

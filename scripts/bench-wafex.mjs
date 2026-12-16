@@ -6,13 +6,13 @@ import path from "node:path";
 import process from "node:process";
 import { performance } from "node:perf_hooks";
 
-import { FexAudioFormat, createAudioImports } from "@wasys-dev/web-devices/audio/AudioImports.js";
+import { WasmAudioFormat, createAudioImports } from "@wasys-dev/web-devices/audio/AudioImports.js";
 import { createDisplayImports } from "@wasys-dev/web-devices/display/DisplayImports.js";
 import { createOpfsBlockDevice } from "@wasys-dev/web-devices/display/OpfsBlockDevice.js";
 import {
   WASM_GPU_RING_HEADER_BYTES,
   WASM_GPU_RING_MAGIC,
-  FexGpuOpcode,
+  WasmGpuOpcode,
   createGpuImports,
   createTraceBackend,
 } from "@wasys-dev/web-devices/gpu/GpuImports.js";
@@ -22,7 +22,7 @@ import {
   splitCombinedImageSamplers,
 } from "@wasys-dev/web-devices/gpu/NagaSpirvBridge.js";
 import { translateSpirvToWgsl } from "@wasys-dev/web-devices/gpu/SpirvToWgsl.js";
-import { createVulkanWebGPUExecutor, FexGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+import { createVulkanWebGPUExecutor, WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
 import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "@wasys-dev/web-devices/gpu/SoftwareRasterizer.js";
 import { GeneratedCodeArena } from "@wasys-dev/code-arena/GeneratedCodeArena.mjs";
 import { createPersistentCodeCache } from "@wasys-dev/code-arena/PersistentCodeCache.mjs";
@@ -298,7 +298,7 @@ function benchGpuCommandRing() {
   view.setUint32(cmdOffset + 12, packetCount, true);
   for (let i = 0; i < packetCount; i++) {
     const off = cmdOffset + WASM_GPU_RING_HEADER_BYTES + i * 8;
-    view.setUint16(off + 0, FexGpuOpcode.NOP ?? 0, true);
+    view.setUint16(off + 0, WasmGpuOpcode.NOP ?? 0, true);
     view.setUint16(off + 2, 0, true);
     view.setUint32(off + 4, 8, true);
   }
@@ -459,19 +459,19 @@ function benchVulkanBindGroupCacheHit() {
     "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
   );
   exec.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, flags: 0, bufferId: 1, sizeBytes: 64, usage: 0x10 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, flags: 0, groupId: 1, layoutId: 1, binding: 0, bufferId: 1, bufferOffset: 0, range: 64 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 1, stageHint: 0, code: vsWgsl },
-    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 2, stageHint: 4, code: fsWgsl },
-    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, flags: 0, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, vertexStride: 0, attribMask: 0, depthEnable: 0, cullMode: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, flags: 0, bufferId: 1, sizeBytes: 64, usage: 0x10 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BIND_GROUP, flags: 0, groupId: 1, layoutId: 1, binding: 0, bufferId: 1, bufferOffset: 0, range: 64 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 1, stageHint: 0, code: vsWgsl },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 2, stageHint: 4, code: fsWgsl },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, flags: 0, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, vertexStride: 0, attribMask: 0, depthEnable: 0, cullMode: 0 },
   ]);
   const drawBatch = [
-    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 0, swapchainId: 1, width: 64, height: 64, r: 0, g: 0, b: 0, a: 1 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, flags: 0, bindPoint: 0, pipelineId: 1 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, flags: 0, bindPoint: 0, setIndex: 0, groupId: 1 },
-    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, flags: 0 },
-    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, flags: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 0, swapchainId: 1, width: 64, height: 64, r: 0, g: 0, b: 0, a: 1 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, flags: 0, bindPoint: 0, pipelineId: 1 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, flags: 0, bindPoint: 0, setIndex: 0, groupId: 1 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, flags: 0 },
+    { type: WasmGpuVulkanOpcode.VK_QUEUE_SUBMIT, flags: 0 },
   ];
   const iterations = 1000;
   const t0 = performance.now();
@@ -656,21 +656,21 @@ function benchGpuSubmitBatchLatency() {
     "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
   );
   exec.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, flags: 0, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 37 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, flags: 0, bufferId: 1, sizeBytes: 64, usage: 0x10 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, flags: 0, groupId: 1, layoutId: 1, binding: 0, bufferId: 1, bufferOffset: 0, range: 64 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 1, stageHint: 0, code: vsWgsl },
-    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 2, stageHint: 4, code: fsWgsl },
-    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, flags: 0, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, vertexStride: 0, attribMask: 0, depthEnable: 0, cullMode: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, flags: 0, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 37 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, flags: 0, bufferId: 1, sizeBytes: 64, usage: 0x10 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BIND_GROUP, flags: 0, groupId: 1, layoutId: 1, binding: 0, bufferId: 1, bufferOffset: 0, range: 64 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 1, stageHint: 0, code: vsWgsl },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 2, stageHint: 4, code: fsWgsl },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, flags: 0, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, vertexStride: 0, attribMask: 0, depthEnable: 0, cullMode: 0 },
   ]);
   const batch = [
-    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 0, swapchainId: 1, width: 64, height: 64, r: 0, g: 0, b: 0, a: 1 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, flags: 0, bindPoint: 0, pipelineId: 1 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, flags: 0, bindPoint: 0, setIndex: 0, groupId: 1 },
-    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, flags: 0 },
-    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, flags: 0 },
-    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, flags: 0, swapchainId: 1, imageIndex: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 0, swapchainId: 1, width: 64, height: 64, r: 0, g: 0, b: 0, a: 1 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, flags: 0, bindPoint: 0, pipelineId: 1 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, flags: 0, bindPoint: 0, setIndex: 0, groupId: 1 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, flags: 0 },
+    { type: WasmGpuVulkanOpcode.VK_QUEUE_SUBMIT, flags: 0 },
+    { type: WasmGpuVulkanOpcode.VK_QUEUE_PRESENT, flags: 0, swapchainId: 1, imageIndex: 0 },
   ];
   const iterations = 500;
   const t0 = performance.now();
@@ -706,7 +706,7 @@ function benchAudioPcmRingThroughput() {
     },
   });
   const api = audio.imports.wasm_audio;
-  const handle = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
+  const handle = api.stream_open(48000, 2, WasmAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
   const hdr = new DataView(memory.buffer, ringOffset, 32);
   const ringData = new Int16Array(memory.buffer, ringOffset + 32, capacityBytes / 2);
   for (let i = 0; i < ringData.length; i++) {
@@ -746,7 +746,7 @@ function benchAudioPcmRingWrapThroughput() {
     },
   });
   const api = audio.imports.wasm_audio;
-  const handle = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
+  const handle = api.stream_open(48000, 2, WasmAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
   const hdr = new DataView(memory.buffer, ringOffset, 32);
   const ringData = new Int16Array(memory.buffer, ringOffset + 32, capacityBytes / 2);
   for (let i = 0; i < ringData.length; i++) {

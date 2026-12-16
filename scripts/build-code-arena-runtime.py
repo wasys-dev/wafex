@@ -1646,7 +1646,7 @@ const retire_active_gpus = () => {
         + '''
 import { createIndexedDbWgslCache } from "./gpu/NagaSpirvBridge.js";
 
-const mainWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");''',
+const mainWgslCache = createIndexedDbWgslCache("wafex-wgsl-cache");''',
     )
     replace_once(
         index,

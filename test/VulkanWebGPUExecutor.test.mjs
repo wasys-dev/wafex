@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  FexGpuVulkanOpcode,
+  WasmGpuVulkanOpcode,
   createVulkanWebGPUExecutor,
   decodeVulkanCommand,
   isVulkanOpcode,
@@ -218,8 +218,8 @@ test("VK_DESTROY_BUFFER flushes ordered work and releases buffer references acro
   assert.throws(() => decodeVulkanCommand(packetView, 0, 0x147, 0, 8, new Uint8Array()), /truncated VK_DESTROY_BUFFER/);
 
   executor.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x80 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x80 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x80 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x80 },
   ]);
   const destroyedBuffer = executor.state.buffers.get(1);
   const group = {
@@ -245,8 +245,8 @@ test("VK_DESTROY_BUFFER flushes ordered work and releases buffer references acro
   events.length = 0;
 
   executor.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 2, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
-    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 2, dstBufferId: 1, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 2, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 2, dstBufferId: 1, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
     destroy,
   ]);
 
@@ -268,18 +268,18 @@ test("VK_DESTROY_BUFFER flushes ordered work and releases buffer references acro
   assert.equal(executor.state.bindGroupCache.has("pipeline:2:b:10:0:64"), true, "id 1 must not match the id 10 signature");
   assert.equal(executor.state.bindGroupCache.has("unrelated"), true);
 
-  executor.executeBatch([{ type: FexGpuVulkanOpcode.VK_DESTROY_BUFFER, bufferId: 2, deviceId: 9 }]);
+  executor.executeBatch([{ type: WasmGpuVulkanOpcode.VK_DESTROY_BUFFER, bufferId: 2, deviceId: 9 }]);
   assert.equal(liveBuffers.size, 0);
   assert.equal(executor.state.bindGroupCache.has("pipeline:1:b:2:0:64"), false);
   assert.equal(executor.state.bindGroupCache.has("pipeline:2:b:10:0:64"), true);
   assert.equal(executor.state.bindGroupCache.has("unrelated"), true);
   for (let i = 0; i < 64; i++) {
     executor.executeBatch([
-      { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 100, sizeBytes: 64, usage: 0x80 },
-      { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 101, sizeBytes: 64, usage: 0x80 },
-      { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 100, dstBufferId: 101, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
-      { type: FexGpuVulkanOpcode.VK_DESTROY_BUFFER, bufferId: 100, deviceId: 9 },
-      { type: FexGpuVulkanOpcode.VK_DESTROY_BUFFER, bufferId: 101, deviceId: 9 },
+      { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 100, sizeBytes: 64, usage: 0x80 },
+      { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 101, sizeBytes: 64, usage: 0x80 },
+      { type: WasmGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 100, dstBufferId: 101, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
+      { type: WasmGpuVulkanOpcode.VK_DESTROY_BUFFER, bufferId: 100, deviceId: 9 },
+      { type: WasmGpuVulkanOpcode.VK_DESTROY_BUFFER, bufferId: 101, deviceId: 9 },
     ]);
     assert.equal(liveBuffers.size, 0);
     assert.equal(executor.state.buffers.size, 0);
@@ -348,11 +348,11 @@ test("VK_DESTROY_IMAGE_VIEW and VK_DESTROY_IMAGE release only owned image state 
   );
 
   executor.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 4, height: 4, format: 37, usage: 0x14 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 2, width: 4, height: 4, format: 37, usage: 0x14 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 101, imageId: 1, format: 37, aspectMask: 1 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 102, imageId: 1, format: 37, aspectMask: 1 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 110, imageId: 2, format: 37, aspectMask: 1 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 4, height: 4, format: 37, usage: 0x14 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 2, width: 4, height: 4, format: 37, usage: 0x14 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 101, imageId: 1, format: 37, aspectMask: 1 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 102, imageId: 1, format: 37, aspectMask: 1 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 110, imageId: 2, format: 37, aspectMask: 1 },
   ]);
   const image1 = executor.state.images.get(1);
   const image2 = executor.state.images.get(2);
@@ -386,7 +386,7 @@ test("VK_DESTROY_IMAGE_VIEW and VK_DESTROY_IMAGE release only owned image state 
   events.length = 0;
   executor.executeBatch([
     {
-      type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE,
+      type: WasmGpuVulkanOpcode.VK_CMD_COPY_IMAGE,
       srcImageId: 1,
       dstImageId: 2,
       width: 4,
@@ -440,7 +440,7 @@ test("VK_DESTROY_IMAGE_VIEW and VK_DESTROY_IMAGE release only owned image state 
   assert.equal(image2.destroyed, false);
 
   executor.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 700, width: 8, height: 8, format: 44, minImageCount: 2 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 700, width: 8, height: 8, format: 44, minImageCount: 2 },
   ]);
   const swapchainImage = executor.state.images.get(701);
   events.length = 0;
@@ -453,7 +453,7 @@ test("VK_DESTROY_IMAGE_VIEW and VK_DESTROY_IMAGE release only owned image state 
   let softwareDestroyed = false;
   softwareExecutor.state.images.set(99, { destroy() { softwareDestroyed = true; } });
   softwareExecutor.state.imageMeta.set(99, { width: 1, height: 1 });
-  softwareExecutor.executeBatch([{ type: FexGpuVulkanOpcode.VK_DESTROY_IMAGE, imageId: 99, deviceId: 9 }]);
+  softwareExecutor.executeBatch([{ type: WasmGpuVulkanOpcode.VK_DESTROY_IMAGE, imageId: 99, deviceId: 9 }]);
   assert.equal(softwareDestroyed, true);
   assert.equal(softwareExecutor.state.images.has(99), false);
   softwareExecutor.destroy();
@@ -475,10 +475,10 @@ test("VK_UPLOAD_STAGING skips mid-frame flushEncoder when target buffer was not 
   });
 
   executor.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, width: 16, height: 16, format: 44, minImageCount: 2 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x80 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x80 },
-    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 1, dstOffset: 0, data: new Uint8Array(64) },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, width: 16, height: 16, format: 44, minImageCount: 2 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x80 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x80 },
+    { type: WasmGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 1, dstOffset: 0, data: new Uint8Array(64) },
   ]);
   mock.resetSubmitCount();
 
@@ -486,7 +486,7 @@ test("VK_UPLOAD_STAGING skips mid-frame flushEncoder when target buffer was not 
   // Should NOT flush mid-frame; only 1 queue.submit at end of executeBatch.
   executor.executeBatch([
     {
-      type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
+      type: WasmGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
       swapchainId: 1,
       imageIndex: 0,
       flags: 0,
@@ -496,10 +496,10 @@ test("VK_UPLOAD_STAGING skips mid-frame flushEncoder when target buffer was not 
       b: 0,
       a: 1,
     },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
-    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 0, data: new Uint8Array(32) },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: WasmGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 0, data: new Uint8Array(32) },
   ]);
 
   assert.equal(mock.getSubmitCount(), 1);
@@ -521,18 +521,18 @@ test("VK_UPLOAD_STAGING flushes encoder mid-frame when target buffer WAS read by
   });
 
   executor.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, width: 16, height: 16, format: 44, minImageCount: 2 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x80 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x40 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 64, usage: 0x01 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 4, sizeBytes: 64, usage: 0x02 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, width: 16, height: 16, format: 44, minImageCount: 2 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x80 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x40 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 64, usage: 0x01 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 4, sizeBytes: 64, usage: 0x02 },
   ]);
 
   // Case 1: upload to bound index buffer (buffer 2) after drawIndexed
   mock.resetSubmitCount();
   executor.executeBatch([
     {
-      type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
+      type: WasmGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
       swapchainId: 1,
       imageIndex: 0,
       flags: 0,
@@ -542,13 +542,13 @@ test("VK_UPLOAD_STAGING flushes encoder mid-frame when target buffer WAS read by
       b: 0,
       a: 1,
     },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, indexType: 0, offsetBytes: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 3, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
-    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 0, data: new Uint8Array(16) },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, indexType: 0, offsetBytes: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 3, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: WasmGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 0, data: new Uint8Array(16) },
     {
-      type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
+      type: WasmGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
       swapchainId: 1,
       imageIndex: 0,
       flags: 0,
@@ -558,17 +558,17 @@ test("VK_UPLOAD_STAGING flushes encoder mid-frame when target buffer WAS read by
       b: 0,
       a: 1,
     },
-    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 3, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
-    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: WasmGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 3, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
   ]);
   assert.equal(mock.getSubmitCount(), 2);
 
   // Case 2: upload to copyBufferToBuffer src (buffer 3) after copyBufferToBuffer
   mock.resetSubmitCount();
   executor.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 3, dstBufferId: 4, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
-    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 3, dstOffset: 0, data: new Uint8Array(16) },
-    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 3, dstBufferId: 4, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
+    { type: WasmGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 3, dstBufferId: 4, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
+    { type: WasmGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 3, dstOffset: 0, data: new Uint8Array(16) },
+    { type: WasmGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 3, dstBufferId: 4, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
   ]);
   assert.equal(mock.getSubmitCount(), 2);
 
@@ -588,11 +588,11 @@ test("VK_UPLOAD_STAGING keeps bufferShadow for TRANSFER_SRC|VERTEX_BUFFER when d
 
     executor.executeBatch([
       // Unified staging+VB buffer (TRANSFER_SRC=0x01 | VERTEX_BUFFER=0x80) must keep shadow
-      { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 256, usage: 0x01 | 0x80 },
-      { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 10, dstOffset: 0, data: new Uint8Array(64).fill(0x55) },
+      { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 256, usage: 0x01 | 0x80 },
+      { type: WasmGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 10, dstOffset: 0, data: new Uint8Array(64).fill(0x55) },
       // Pure vertex buffer (0x80 only) still skips shadow
-      { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 11, sizeBytes: 256, usage: 0x80 },
-      { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 11, dstOffset: 0, data: new Uint8Array(64).fill(0x77) },
+      { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 11, sizeBytes: 256, usage: 0x80 },
+      { type: WasmGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 11, dstOffset: 0, data: new Uint8Array(64).fill(0x77) },
     ]);
     assert.equal(executor.state.bufferShadow.has(10), true);
     assert.equal(executor.state.bufferShadow.has(11), false);

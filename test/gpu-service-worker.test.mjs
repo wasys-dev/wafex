@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const GPU_SERVICE_WORKER_URL = import.meta.resolve("@wasys-dev/web-devices/gpu/GpuServiceWorker.js");
 import { WASM_GPU_ABI_VERSION, WASM_GPU_RING_MAGIC } from "@wasys-dev/web-devices/gpu/GpuImports.js";
-import { FexGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+import { WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
 
 test("GpuServiceWorker requests BCn/timestamp features, sRGB viewFormats, tracks uncapturederror & device.lost, and cleans up on shutdown", async () => {
   const origSelf = globalThis.self;
@@ -417,7 +417,7 @@ test("GpuServiceWorker reuses frameBitmapMsg/transferList on PRESENT and closes 
     const writeSwapPacket = (ringOffset) => {
       const p = 1024 + 32 + ringOffset;
       const pdv = new DataView(mem.buffer, p, 16);
-      pdv.setUint16(0, 15, true); // FexGpuOpcode.SWAP_BUFFERS
+      pdv.setUint16(0, 15, true); // WasmGpuOpcode.SWAP_BUFFERS
       pdv.setUint16(2, 0, true);
       pdv.setUint32(4, 16, true);
       pdv.setInt32(8, 1, true);
@@ -1478,7 +1478,7 @@ test("GpuServiceWorker buffer_readback forwards ctxHandle to bridge.backend.read
     assert.ok(ctxHandle > 0);
 
     const cmd = new DataView(mem.buffer, 1024 + 32, 32);
-    cmd.setUint16(0, FexGpuVulkanOpcode.VK_CREATE_BUFFER, true);
+    cmd.setUint16(0, WasmGpuVulkanOpcode.VK_CREATE_BUFFER, true);
     cmd.setUint32(4, 32, true);
     cmd.setUint32(8, 9, true);
     cmd.setUint32(12, 1, true);

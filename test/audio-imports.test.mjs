@@ -5,7 +5,7 @@ import test from "node:test";
 import {
   WASM_AUDIO_ABI_VERSION,
   WASM_AUDIO_RING_HEADER_BYTES,
-  FexAudioFormat,
+  WasmAudioFormat,
   createAudioImports,
 } from "@wasys-dev/web-devices/audio/AudioImports.js";
 import { createWebAudioPlayer } from "@wasys-dev/web-devices/audio/WebAudioPlayer.js";
@@ -35,9 +35,9 @@ test("PCM conversions read both parts of a wrapped memory64 ring above 4 GiB", (
   }
   const offset = 2 ** 32 + 4096;
   const cases = [
-    [FexAudioFormat.S16LE, new Int16Array([16384, -8192])],
-    [FexAudioFormat.S32LE, new Int32Array([2 ** 30, -(2 ** 29)])],
-    [FexAudioFormat.F32LE, new Float32Array([0.5, -0.25])],
+    [WasmAudioFormat.S16LE, new Int16Array([16384, -8192])],
+    [WasmAudioFormat.S32LE, new Int32Array([2 ** 30, -(2 ** 29)])],
+    [WasmAudioFormat.F32LE, new Float32Array([0.5, -0.25])],
   ];
   for (const [format, pcm] of cases) {
     const received = [];
@@ -71,13 +71,13 @@ test("wasm_audio stream_open, write_notify, wraparound, pause, underrun, and ret
   const api = audio.imports.wasm_audio;
 
   // Invalid parameters
-  assert.equal(api.stream_open(100, 2, FexAudioFormat.S16LE, 1024n, 64), -22);
-  assert.equal(api.stream_open(48000, 2, FexAudioFormat.S16LE, 1024n, 63), -22); // unaligned to 4B frame
-  assert.equal(api.stream_open(48000, 2, FexAudioFormat.S16LE, 0n, 64), -22);
+  assert.equal(api.stream_open(100, 2, WasmAudioFormat.S16LE, 1024n, 64), -22);
+  assert.equal(api.stream_open(48000, 2, WasmAudioFormat.S16LE, 1024n, 63), -22); // unaligned to 4B frame
+  assert.equal(api.stream_open(48000, 2, WasmAudioFormat.S16LE, 0n, 64), -22);
 
   const ringOffset = 2048;
   const capacityBytes = 16; // 4 stereo S16LE frames
-  const handle = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
+  const handle = api.stream_open(48000, 2, WasmAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
   assert.equal(handle, 1);
   assert.equal(audio.getStream(handle).frameBytes, 4);
 
@@ -140,7 +140,7 @@ test("AudioImports onPcmChunk wraparound + WebAudioPlayer headless and buffersou
 
   const ringOffset = 3072;
   const capacityBytes = 8; // 2 stereo S16LE frames
-  const handle = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
+  const handle = api.stream_open(48000, 2, WasmAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
   assert.equal(handle, 1);
 
   // Frame 1: [+16384, -16384] -> [+0.5, -0.5]
@@ -220,7 +220,7 @@ test("AudioImports reuses pre-allocated PCM scratch buffer across stream_write_n
   const api = audio.imports.wasm_audio;
   const ringOffset = 4096;
   const capBytes = 1024;
-  const handle = api.stream_open(48000, 1, FexAudioFormat.S16LE, BigInt(ringOffset), capBytes);
+  const handle = api.stream_open(48000, 1, WasmAudioFormat.S16LE, BigInt(ringOffset), capBytes);
   assert.ok(handle > 0);
 
   const hdr = new DataView(memory.buffer, ringOffset, 32);
@@ -249,7 +249,7 @@ test("AudioImports typed-array view cache handles memory growth and F32LE/S32LE 
   const api = audio.imports.wasm_audio;
   const ringOffset = 4096;
   const capBytes = 16; // 4 F32LE mono samples
-  const handle = api.stream_open(48000, 1, FexAudioFormat.F32LE, BigInt(ringOffset), capBytes);
+  const handle = api.stream_open(48000, 1, WasmAudioFormat.F32LE, BigInt(ringOffset), capBytes);
   assert.ok(handle > 0);
 
   // Grow memory to invalidate cached ArrayBuffer and verify view re-creation.
@@ -279,8 +279,8 @@ test("AudioImports 1-entry MRU stream cache hits on repeated notifies and invali
     onPcmChunk: (c) => received.push({ handle: c.handle, sample0: c.samples[0] }),
   });
   const api = audio.imports.wasm_audio;
-  const h1 = api.stream_open(48000, 1, FexAudioFormat.S16LE, 4096n, 256);
-  const h2 = api.stream_open(48000, 1, FexAudioFormat.S16LE, 8192n, 256);
+  const h1 = api.stream_open(48000, 1, WasmAudioFormat.S16LE, 4096n, 256);
+  const h2 = api.stream_open(48000, 1, WasmAudioFormat.S16LE, 8192n, 256);
   assert.ok(h1 > 0 && h2 > 0);
 
   const f = new Uint8Array(2);
@@ -315,7 +315,7 @@ test("AudioImports hdrU32 and power-of-2 ring wraparound handle S32LE and F32LE 
   const api = audio.imports.wasm_audio;
   const ringOffset = 4096; // 4-byte aligned -> hdrU32 fast-path
   const capBytes = 16; // power-of-2 (4 S32LE mono frames)
-  const h = api.stream_open(48000, 1, FexAudioFormat.S32LE, BigInt(ringOffset), capBytes);
+  const h = api.stream_open(48000, 1, WasmAudioFormat.S32LE, BigInt(ringOffset), capBytes);
   assert.ok(h > 0);
 
   const s1 = new Int32Array([1073741824, -1073741824, 536870912]);
@@ -343,7 +343,7 @@ test("AudioImports unaligned DataView fallback handles S16LE/F32LE/S32LE cleanly
   const api = audio.imports.wasm_audio;
   const ringOffset = 4097; // intentionally unaligned -> lazy DataView fallback
   const capBytes = 12;
-  const h = api.stream_open(48000, 1, FexAudioFormat.F32LE, BigInt(ringOffset), capBytes);
+  const h = api.stream_open(48000, 1, WasmAudioFormat.F32LE, BigInt(ringOffset), capBytes);
   assert.ok(h > 0);
 
   const f1 = new Float32Array([0.5, -0.25]);
@@ -440,7 +440,7 @@ test("AudioImports handles pow2 vs non-pow2 frameBytes, partial-frame tail reten
   // 3-channel S16LE -> 6 bytes/frame (non-power-of-2)
   const ringOffset = 4096;
   const capBytes = 24; // 4 frames
-  const h = api.stream_open(48000, 3, FexAudioFormat.S16LE, BigInt(ringOffset), capBytes);
+  const h = api.stream_open(48000, 3, WasmAudioFormat.S16LE, BigInt(ringOffset), capBytes);
   assert.ok(h > 0);
   const s = audio.getStream(h);
   assert.equal(s.frameBytes, 6);
@@ -483,7 +483,7 @@ test("AudioImports handles uint32 2^32 header wraparound across non-pow2 capacit
 
   const ringOffset = 4096;
   const capBytes = 24; // non-pow2 (6 stereo S16LE frames)
-  const h = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capBytes);
+  const h = api.stream_open(48000, 2, WasmAudioFormat.S16LE, BigInt(ringOffset), capBytes);
   assert.ok(h > 0);
 
   // Position write_pos & read_pos near 2^32 boundary: 0xfffffff8 (mod 24 = 16)
@@ -512,10 +512,10 @@ test("AudioImports handles uint32 2^32 header wraparound across non-pow2 capacit
   assert.ok(Math.abs(chunks[0][6] + 1.0) < 1e-3);
 
   // Also verify consumeFrames across uint32 wraparound
-  const h2 = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(8192), capBytes);
+  const h2 = api.stream_open(48000, 2, WasmAudioFormat.S16LE, BigInt(8192), capBytes);
   const audioNoChunk = createAudioImports({ memory });
   const api2 = audioNoChunk.imports.wasm_audio;
-  const h3 = api2.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(12288), capBytes);
+  const h3 = api2.stream_open(48000, 2, WasmAudioFormat.S16LE, BigInt(12288), capBytes);
   const hdr3 = new DataView(memory.buffer, 12288, WASM_AUDIO_RING_HEADER_BYTES);
   hdr3.setUint32(0, 0xfffffffc, true);
   hdr3.setUint32(4, 0xfffffffc, true);
@@ -574,7 +574,7 @@ test("WebAudioPlayer + AudioImports handle suspend/resume, closeStream, AudioCon
       onStreamClose: ({ handle }) => player.closeStream(handle),
     });
     const api = audio.imports.wasm_audio;
-    const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+    const h = api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
     assert.ok(h > 0);
 
     const payload = new Uint8Array(16);
@@ -592,7 +592,7 @@ test("WebAudioPlayer + AudioImports handle suspend/resume, closeStream, AudioCon
 
     audio.retire();
     audio.retire(); // idempotent
-    assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+    assert.equal(api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256), -22);
     player.close();
     player.close(); // idempotent, must not double-close AudioContext
     assert.equal(player.setPaused(h, true), false);
@@ -616,8 +616,8 @@ test("AudioImports guards detached/shrunk ring buffer and completes retire() eve
     },
   });
   const api = audio.imports.wasm_audio;
-  const h1 = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
-  const h2 = api.stream_open(48000, 2, FexAudioFormat.F32LE, 8192n, 256);
+  const h1 = api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
+  const h2 = api.stream_open(48000, 2, WasmAudioFormat.F32LE, 8192n, 256);
   assert.ok(h1 > 0 && h2 > 0);
 
   // Simulate detached/shrunk ring buffer via proxy memory returning a 0-byte ArrayBuffer
@@ -625,7 +625,7 @@ test("AudioImports guards detached/shrunk ring buffer and completes retire() eve
   const origDescriptor = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, "buffer");
   let forceDetached = false;
   const wrappedAudio = createAudioImports({ memory: detachedMem });
-  const hDetached = wrappedAudio.imports.wasm_audio.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  const hDetached = wrappedAudio.imports.wasm_audio.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
   assert.ok(hDetached > 0);
   // Swap getter on detachedMem instance only to simulate detached ArrayBuffer (byteLength === 0)
   Object.defineProperty(detachedMem, "buffer", {
@@ -660,20 +660,20 @@ test("AudioImports rejects negative/NaN sampleRate, channelCount > 16, zero capa
   const api = audio.imports.wasm_audio;
 
   // 1. Invalid sampleRate, channels, format, capacityBytes -> -22 (-EINVAL)
-  assert.equal(api.stream_open(-48000, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
-  assert.equal(api.stream_open(Number.NaN, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
-  assert.equal(api.stream_open(48000 + 0x100000000, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
-  assert.equal(api.stream_open(48000, 0, FexAudioFormat.F32LE, 4096n, 256), -22);
-  assert.equal(api.stream_open(48000, 17, FexAudioFormat.F32LE, 4096n, 256), -22);
-  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 0), -22);
-  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, -256), -22);
+  assert.equal(api.stream_open(-48000, 2, WasmAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(Number.NaN, 2, WasmAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(48000 + 0x100000000, 2, WasmAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(48000, 0, WasmAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(48000, 17, WasmAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 0), -22);
+  assert.equal(api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, -256), -22);
 
   // 2. Throwing onStreamOpen rolls back maxStreams=1 slot cleanly
-  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256), -22);
   failOpen = false;
-  const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  const h = api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
   assert.ok(h > 0);
-  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 8192n, 256), -12); // -ENOMEM
+  assert.equal(api.stream_open(48000, 2, WasmAudioFormat.F32LE, 8192n, 256), -12); // -ENOMEM
 
   // 3. Invalid handles on write_notify/pause/close return -9 (-EBADF)
   assert.equal(api.stream_write_notify(999, 16), -9);
@@ -729,7 +729,7 @@ test("AudioImports and WebAudioPlayer release streams, AudioContext, and buffers
         onStreamClose: player.onStreamClose,
       });
       const api = audio.imports.wasm_audio;
-      const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+      const h = api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
       assert.ok(h > 0);
       assert.equal(player.getStats().streams, 0); // created lazily on enqueuePcm
       player.enqueuePcm({ handle: h, sampleRate: 48000, channels: 2, samples: new Float32Array(64) });
@@ -739,7 +739,7 @@ test("AudioImports and WebAudioPlayer release streams, AudioContext, and buffers
       player.close();
       assert.equal(audio.getStream(h), undefined);
       assert.equal(player.getStats().streams, 0);
-      assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+      assert.equal(api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256), -22);
     }
     assert.equal(ctxClosed, 2);
   } finally {
@@ -767,7 +767,7 @@ test("worker.js onPcmChunk slices exact chunk bytes without detaching pcmScratch
       posted.push({ handle: chunk.handle, sampleRate: chunk.sampleRate, channels: chunk.channels, samples: buf });
     },
   });
-  const handle = audio.imports.wasm_audio.stream_open(44100, 1, FexAudioFormat.S16LE, 4096n, 256);
+  const handle = audio.imports.wasm_audio.stream_open(44100, 1, WasmAudioFormat.S16LE, 4096n, 256);
   assert.ok(handle > 0);
   const pcm16 = new Int16Array([16384, -16384, 16384, -16384]);
   writeRingBytes(mem, 4096, 256, new Uint8Array(pcm16.buffer));
@@ -908,7 +908,7 @@ test("AudioImports unaligned DataView fallback wraps uint32 2^32 across non-pow2
     const api1 = audio1.imports.wasm_audio;
     const ringOffset = 4097; // unaligned -> DataView fallback
     const capBytes = 24; // non-pow2 (6 F32LE mono frames)
-    const h1 = api1.stream_open(48000, 1, FexAudioFormat.F32LE, BigInt(ringOffset), capBytes);
+    const h1 = api1.stream_open(48000, 1, WasmAudioFormat.F32LE, BigInt(ringOffset), capBytes);
     assert.ok(h1 > 0);
 
     mem1.grow(1); // grow mid-round -> invalidates cached ArrayBuffer
@@ -944,7 +944,7 @@ test("AudioImports unaligned DataView fallback wraps uint32 2^32 across non-pow2
       onPcmChunk: (chunk) => player2.enqueuePcm(chunk),
       onStreamClose: player2.onStreamClose,
     });
-    const h2 = audio2.imports.wasm_audio.stream_open(48000, 1, FexAudioFormat.F32LE, 4096n, 24);
+    const h2 = audio2.imports.wasm_audio.stream_open(48000, 1, WasmAudioFormat.F32LE, 4096n, 24);
     assert.ok(h2 > 0);
     writeRingBytes(mem2, 4096, 24, new Uint8Array(new Float32Array([0.5, -0.5]).buffer));
     assert.equal(audio2.imports.wasm_audio.stream_write_notify(h2, 8), 8);
@@ -980,7 +980,7 @@ test("AudioImports forwards WebAudioPlayer queuedFrames and underruns via getSta
     onPcmChunk: () => {},
   });
   const api = audio.imports.wasm_audio;
-  const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  const h = api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
   assert.ok(h > 0);
   writeRingBytes(memory, 4096, 256, new Uint8Array(16));
   assert.equal(api.stream_write_notify(h, 16), 16);
@@ -1065,7 +1065,7 @@ test("AudioImports F32LE stream_write_notify copies directly without f32View.sub
   const api = audio.imports.wasm_audio;
   const ringOffset = 4096;
   const capBytes = 16; // 4 float32 samples
-  const h = api.stream_open(48000, 1, FexAudioFormat.F32LE, BigInt(ringOffset), capBytes);
+  const h = api.stream_open(48000, 1, WasmAudioFormat.F32LE, BigInt(ringOffset), capBytes);
   assert.ok(h > 0);
 
   const origSubarray = Float32Array.prototype.subarray;
@@ -1104,7 +1104,7 @@ test("AudioImports tracks streamOpenCalls/Failures/lastOpenError, writeNotifyCal
 
   // Trigger 10 stream_open failures -> onError rate-limited to 8
   for (let i = 0; i < 10; i += 1) {
-    assert.equal(api.stream_open(0, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+    assert.equal(api.stream_open(0, 2, WasmAudioFormat.F32LE, 4096n, 256), -22);
   }
   assert.equal(errors.length, 8);
   assert.equal(errors[0].op, "stream_open");
@@ -1112,7 +1112,7 @@ test("AudioImports tracks streamOpenCalls/Failures/lastOpenError, writeNotifyCal
   assert.match(errors[0].reason, /invalid params/);
 
   // Open 1 valid stream + 1 valid write + 2 EBADF writes
-  const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  const h = api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
   assert.ok(h > 0);
   writeRingBytes(memory, 4096, 256, new Uint8Array(16));
   assert.equal(api.stream_write_notify(h, 16), 16);
@@ -1136,7 +1136,7 @@ test("AudioImports tracks streamOpenCalls/Failures/lastOpenError, writeNotifyCal
   try {
     const audioNoCb = createAudioImports({ memory });
     for (let i = 0; i < 10; i += 1) {
-      assert.equal(audioNoCb.imports.wasm_audio.stream_open(48000, 0, FexAudioFormat.S16LE, 4096n, 256), -22);
+      assert.equal(audioNoCb.imports.wasm_audio.stream_open(48000, 0, WasmAudioFormat.S16LE, 4096n, 256), -22);
     }
     assert.equal(warnCalls, 8);
     audioNoCb.retire();
@@ -1168,7 +1168,7 @@ test("AudioImports shares streams across worker instances via sharedRegistrySab"
   const apiB = audioB.imports.wasm_audio;
 
   // Worker A opens stream; Worker B writes to it via sharedRegistrySab
-  const h1 = apiA.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  const h1 = apiA.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
   assert.equal(h1, 1);
 
   const pcm = new Float32Array([0.25, -0.25, 0.5, -0.5]);
@@ -1193,7 +1193,7 @@ test("AudioImports shares streams across worker instances via sharedRegistrySab"
   assert.equal(apiB.stream_write_notify(h1, 8), -9);
 
   const audioC = createAudioImports({ memory, sharedRegistrySab });
-  const h2 = audioC.imports.wasm_audio.stream_open(44100, 1, FexAudioFormat.S16LE, 8192n, 256);
+  const h2 = audioC.imports.wasm_audio.stream_open(44100, 1, WasmAudioFormat.S16LE, 8192n, 256);
   assert.equal(h2, 1);
   assert.equal(audioC.imports.wasm_audio.stream_close(h2), 0);
   audioB.retire();
@@ -1231,8 +1231,8 @@ test("AudioImports sharedRegistrySab multi-worker edge cases: slot allocation/re
   const apiC = audioC.imports.wasm_audio;
 
   // 1. Concurrent slot allocation across workers A and B + onStreamOpen callback
-  const h1 = apiA.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
-  const h2 = apiB.stream_open(44100, 1, FexAudioFormat.S16LE, 8192n, 256);
+  const h1 = apiA.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
+  const h2 = apiB.stream_open(44100, 1, WasmAudioFormat.S16LE, 8192n, 256);
   assert.equal(h1, 1);
   assert.equal(h2, 2);
   assert.equal(openedA.length, 1);
@@ -1240,7 +1240,7 @@ test("AudioImports sharedRegistrySab multi-worker edge cases: slot allocation/re
   assert.equal(openedA[0].sampleRate, 48000);
 
   // 2. Out-of-slots (-ENOMEM = -12) across workers when maxStreams=2 is reached globally
-  assert.equal(apiC.stream_open(48000, 2, FexAudioFormat.F32LE, 12288n, 256), -12);
+  assert.equal(apiC.stream_open(48000, 2, WasmAudioFormat.F32LE, 12288n, 256), -12);
   assert.equal(audioC.getStats().streamOpenCalls, 1);
   assert.equal(audioC.getStats().streamOpenFailures, 1);
 
@@ -1259,7 +1259,7 @@ test("AudioImports sharedRegistrySab multi-worker edge cases: slot allocation/re
   assert.equal(chunksB[0].sampleRate, 48000);
 
   assert.equal(apiA.stream_close(h1), 0);
-  const h1Reopened = apiC.stream_open(44100, 2, FexAudioFormat.F32LE, 12288n, 256);
+  const h1Reopened = apiC.stream_open(44100, 2, WasmAudioFormat.F32LE, 12288n, 256);
   assert.equal(h1Reopened, 1);
   assert.equal(openedC.length, 1);
   assert.equal(openedC[0].handle, 1);
@@ -1289,7 +1289,7 @@ test("AudioImports handles uint32 writePos/readPos wraparound and non-pow2 capac
   const api = audio.imports.wasm_audio;
 
   // 1. Power-of-2 ring (64 bytes, S16LE 2ch -> frameBytes=4) with uint32 wraparound across 0xfffffff8 -> 0x00000008
-  const h1 = api.stream_open(48000, 2, FexAudioFormat.S16LE, 4096n, 64);
+  const h1 = api.stream_open(48000, 2, WasmAudioFormat.S16LE, 4096n, 64);
   assert.equal(h1, 1);
   const hdr1 = new Uint32Array(memory.buffer, 4096, 8);
   hdr1[1] = 0xfffffff8; // read_pos
@@ -1313,7 +1313,7 @@ test("AudioImports handles uint32 writePos/readPos wraparound and non-pow2 capac
   assert.equal(hdr1[1], 0x00000008);
 
   // 2. Non-pow2 capacity (24 bytes, 3ch S16LE -> frameBytes=6) wrapping from offset 18 -> 6
-  const h2 = api.stream_open(44100, 3, FexAudioFormat.S16LE, 8192n, 24);
+  const h2 = api.stream_open(44100, 3, WasmAudioFormat.S16LE, 8192n, 24);
   assert.equal(h2, 2);
   const hdr2 = new Uint32Array(memory.buffer, 8192, 8);
   hdr2[1] = 18; // read_pos
@@ -1356,7 +1356,7 @@ test("AudioImports retire() in sharedRegistrySab mode clears views/scratch and b
     onPcmChunk: (c) => chunksC.push(c),
   });
 
-  const h1 = audioA.imports.wasm_audio.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  const h1 = audioA.imports.wasm_audio.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
   assert.equal(h1, 1);
 
   writeRingBytes(memory, 4096, 256, new Uint8Array(new Float32Array([0.25, -0.25]).buffer));
@@ -1390,16 +1390,16 @@ test("AudioImports guards null/OOB ring pointers, maxStreams=0, and double strea
   const sharedRegistrySab = new SharedArrayBuffer(64 * 16 * 4);
 
   const zeroMax = createAudioImports({ memory, maxStreams: 0 });
-  assert.equal(zeroMax.imports.wasm_audio.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256), -12); // -ENOMEM
+  assert.equal(zeroMax.imports.wasm_audio.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256), -12); // -ENOMEM
   zeroMax.retire();
 
   const audio = createAudioImports({ memory, sharedRegistrySab, maxStreams: 2 });
   const api = audio.imports.wasm_audio;
-  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, null, 256), -22); // -EINVAL
-  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 1n << 60n, 256), -22); // -EINVAL
-  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 65500n, 256), -22); // -EINVAL (ring exceeds memory)
+  assert.equal(api.stream_open(48000, 2, WasmAudioFormat.F32LE, null, 256), -22); // -EINVAL
+  assert.equal(api.stream_open(48000, 2, WasmAudioFormat.F32LE, 1n << 60n, 256), -22); // -EINVAL
+  assert.equal(api.stream_open(48000, 2, WasmAudioFormat.F32LE, 65500n, 256), -22); // -EINVAL (ring exceeds memory)
 
-  const h1 = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  const h1 = api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
   assert.equal(h1, 1);
   assert.equal(api.stream_close(h1), 0);
   assert.equal(api.stream_close(h1), -9); // -EBADF on double close
@@ -1411,7 +1411,7 @@ test("AudioImports consumeFrames updates underrunCount on both SAB (hdrI32) and 
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared });
     const audio = createAudioImports({ memory });
     const api = audio.imports.wasm_audio;
-    const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+    const h = api.stream_open(48000, 2, WasmAudioFormat.F32LE, 4096n, 256);
     assert.ok(h > 0);
     const res = audio.consumeFrames(h, 4);
     assert.equal(res.underrun, true);

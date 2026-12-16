@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createVulkanWebGPUExecutor, FexGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
+import { createVulkanWebGPUExecutor, WasmGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
 import { createIndexedDbWgslCache } from "@wasys-dev/web-devices/gpu/NagaSpirvBridge.js";
 
 test("VulkanWebGPUExecutor readBuffer destroys staging buffer when mapAsync rejects", async () => {
@@ -43,7 +43,7 @@ test("VulkanWebGPUExecutor readBuffer destroys staging buffer when mapAsync reje
 
   const exec = createVulkanWebGPUExecutor({ device: fakeDevice });
   exec.executeBatch([
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 16, usage: 0x80 },
+    { type: WasmGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 16, usage: 0x80 },
   ]);
 
   await assert.rejects(() => exec.readBuffer(1, 0, 16), /simulated mapAsync failure/);
