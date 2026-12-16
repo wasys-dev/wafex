@@ -52,6 +52,15 @@ GPU_NAMESPACE = "wasm_gpu"
 GPU_NAMESPACES = (GPU_NAMESPACE,)
 GPU_IMPORTS = ("context_create", "context_destroy", "submit", "buffer_readback")
 GPU_SOURCES = ("gpu-imports", "gpu-service-worker", "naga-spirv-bridge", "software-rasterizer", "spirv-to-wgsl", "vulkan-webgpu-executor")
+VIRTIO_SOURCES = (
+    "fbdev-presenter-bridge",
+    "virtio-gpu-presenter-bridge",
+    "virtio-gpu-3d-backend",
+    "virtio-input-bridge",
+    "virtio-sound-bridge",
+    "standard-device-suite",
+    "index",
+)
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -1749,6 +1758,19 @@ def stage_gpu(source, output, distro_root=None):
         (output / f"{name}.js").write_text((assets / f"{name}.js").read_text(encoding="utf-8"), encoding="utf-8")
 
 
+def stage_virtio(source, output, distro_root=None):
+    declarations = source / "virtio"
+    declarations.mkdir(exist_ok=True)
+    assets = _resolve_distro_or_local_dir("virtio", distro_root)
+    for name in VIRTIO_SOURCES:
+        decl = assets / f"{name}.d.ts"
+        if decl.is_file():
+            (declarations / f"{name}.d.ts").write_text(decl.read_text(encoding="utf-8"), encoding="utf-8")
+    output.mkdir(parents=True, exist_ok=True)
+    for name in VIRTIO_SOURCES:
+        (output / f"{name}.js").write_text((assets / f"{name}.js").read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def _inject_wafex_raw_syscall_v2(text):
     if "__fexRawSyscallV2" not in text and "const arena = new GeneratedCodeArena({ memory, helpers," in text:
         return text.replace(
@@ -3212,6 +3234,7 @@ def sync_runtime_dir(args):
             ("display", "display", DISP_SOURCES),
             ("audio", "audio", AUDIO_SOURCES),
             ("gpu", "gpu", GPU_SOURCES),
+            ("virtio", "virtio", VIRTIO_SOURCES),
         )
         for src_subdir, dst_subdir, names in runtime_groups:
             src_dir = _resolve_distro_or_local_dir(src_subdir)
@@ -3281,6 +3304,7 @@ def check_sync_runtime_dir(args):
         ("display", "display", DISP_SOURCES),
         ("audio", "audio", AUDIO_SOURCES),
         ("gpu", "gpu", GPU_SOURCES),
+        ("virtio", "virtio", VIRTIO_SOURCES),
     )
     mismatches = []
     checked_files = []
@@ -3452,6 +3476,7 @@ def patch_runtime_dir(args):
         ("display", "display"),
         ("audio", "audio"),
         ("gpu", "gpu"),
+        ("virtio", "virtio"),
         ("wayland", "wayland"),
     ):
         src_dir = _resolve_distro_or_local_dir(src_subdir)
@@ -3461,7 +3486,7 @@ def patch_runtime_dir(args):
         dist_sub = kernel_dist / dst_subdir
         mirrored_sub = resolved / "runtime" / dst_subdir
         target_dirs = []
-        if dst_subdir in ("display", "audio", "gpu") or dist_sub.is_dir():
+        if dst_subdir in ("display", "audio", "gpu", "virtio") or dist_sub.is_dir():
             target_dirs.append(dist_sub)
         if mirrored_sub.is_dir():
             target_dirs.append(mirrored_sub)
@@ -3657,6 +3682,8 @@ def build(args):
         if args.enable_gpu:
             patch_gpu_kernel(kernel / "src")
             stage_gpu(kernel / "src", kernel / "dist/gpu", distro_root=distro)
+        if args.enable_display or args.enable_audio or args.enable_gpu:
+            stage_virtio(kernel / "src", kernel / "dist/virtio", distro_root=distro)
         subprocess.run([tsc, "-p", "tsconfig.json"], cwd=kernel, check=True)
         if not (kernel / "dist/index.js").is_file():
             raise ValueError("TypeScript did not emit the runtime")

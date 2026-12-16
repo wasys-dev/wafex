@@ -125,6 +125,22 @@ class ServeFexBrowserTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_standard_device_suite_and_posix_exec_wiring(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        builder_text = (root / "scripts/build-code-arena-runtime.py").read_text(encoding="utf-8")
+        self.assertIn("VIRTIO_SOURCES", builder_text)
+        self.assertIn("standard-device-suite", builder_text)
+        self.assertIn("virtio-gpu-3d-backend", builder_text)
+        self.assertIn("def stage_virtio(", builder_text)
+        self.assertIn('("virtio", "virtio", VIRTIO_SOURCES)', builder_text)
+
+        runner_html = (root / "test/fex-browser-runner.html").read_text(encoding="utf-8")
+        self.assertIn('params.get("standardDevices") === "1"', runner_html)
+        self.assertIn('params.get("posixExec") === "1"', runner_html)
+        self.assertIn("/kernel/dist/virtio/standard-device-suite.js", runner_html)
+        self.assertIn("/kernel/dist/code-arena/posix-exec-worker-provider.js", runner_html)
+        self.assertIn("standardDeviceSuite?.destroy()", runner_html)
+
 
 if __name__ == "__main__":
     unittest.main()

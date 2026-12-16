@@ -22,6 +22,8 @@ const pass = "::vm-test::pass";
 const fail = "::vm-test::fail";
 const params = new URL(location.href).searchParams;
 const displayEnabled = params.get("display") === "1";
+const standardDevicesEnabled = params.get("standardDevices") === "1";
+const posixExecEnabled = params.get("posixExec") === "1";
 const cpuArgument = params.get("cpus") ?? "1";
 const cpus = Number(cpuArgument);
 const expectedStage = params.get("stage");
@@ -326,24 +328,55 @@ async function runRound(kernel, initcpio, round, createDisk) {
     kernel.consoleDevice(null, consoleSink((line) => observe(line, true), recordError)),
     kernel.entropyDevice(),
   ];
+  let standardDeviceSuite = null;
+  let standardPresenter = null;
+  let standardPlayer = null;
   let attachedDeviceCount = devices.length;
   let startup;
   let machine;
   let bootConsole;
   try {
     if (createDisk) devices.push(await createDisk(round));
+    if (standardDevicesEnabled && typeof createStandardDeviceSuiteFn === "function") {
+      const container = document.querySelector("#display-container");
+      const canvas = document.querySelector("#fex-display");
+      if (container) container.hidden = false;
+      if (canvas && typeof createGpuDisplayPresenterFn === "function") {
+        standardPresenter = createGpuDisplayPresenterFn({ canvas });
+      }
+      if (typeof createWebAudioPlayerFn === "function") {
+        standardPlayer = createWebAudioPlayerFn();
+      }
+      standardDeviceSuite = createStandardDeviceSuiteFn({
+        presenter: standardPresenter,
+        player: standardPlayer,
+        element: canvas,
+        windowTarget: window,
+        width: canvas?.width || 640,
+        height: canvas?.height || 480,
+      });
+      const suiteKit = standardDeviceSuite.createKernelPlugins(kernel);
+      devices.push(...suiteKit.plugins);
+    }
     attachedDeviceCount = devices.length;
-    if (devices.some((device) => typeof device.closed?.then !== "function")) {
+    if (devices.some((device) => device !== standardDeviceSuite?.fb && typeof device.closed?.then !== "function")) {
       throw new Error("runtime device closure is unavailable");
+    }
+    const workerImportProviders = [{
+      id: "code-arena",
+      module: new URL("/kernel/dist/code-arena/worker-import-provider.js", location.href).href,
+    }];
+    if (posixExecEnabled) {
+      workerImportProviders.push({
+        id: "posix-exec",
+        module: new URL("/kernel/dist/code-arena/posix-exec-worker-provider.js", location.href).href,
+      });
     }
     startup = kernel.bootMachine({
       cpus,
       initcpio,
       plugins: devices,
-      workerImportProviders: [{
-        id: "code-arena",
-        module: new URL("/kernel/dist/code-arena/worker-import-provider.js", location.href).href,
-      }],
+      workerImportProviders,
       onWorkerMessage(provider, message) {
         if (provider === "code-arena") {
           if (typeof privateCodeCacheHost?.handleCodeCacheHostMessage !== "function") {
@@ -380,7 +413,8 @@ async function runRound(kernel, initcpio, round, createDisk) {
         // ignore canvas readback failure
       }
     }
-    const closing = devices.map((device) => device.closed);
+    const closableDevices = devices.filter((device) => typeof device.closed?.then === "function");
+    const closing = closableDevices.map((device) => device.closed);
     if (machine) {
       closing.push(machine.closed, bootConsole);
       try {
@@ -389,7 +423,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
         recordError(error);
       }
     } else {
-      for (const device of devices) closing.push(Promise.resolve().then(() => kernel.closeDevice(device)));
+      for (const device of closableDevices) closing.push(Promise.resolve().then(() => kernel.closeDevice(device)));
       // A startup that missed the watchdog can still finish later. Close any
       // resulting machine even after this round has already reported failure.
       if (startup) {
@@ -401,12 +435,15 @@ async function runRound(kernel, initcpio, round, createDisk) {
     }
     try {
       const results = await bounded(Promise.allSettled(closing), shutdownTimeout, `${phase} shutdown`);
-      devicesClosed = devices.every((device) => typeof device.closed?.then === "function") &&
-        results.slice(0, devices.length).length === devices.length &&
-        results.slice(0, devices.length).every((value) => value.status === "fulfilled");
+      devicesClosed = closableDevices.length === closing.slice(0, closableDevices.length).length &&
+        results.slice(0, closableDevices.length).length === closableDevices.length &&
+        results.slice(0, closableDevices.length).every((value) => value.status === "fulfilled");
       for (const value of results) {
         if (value.status === "rejected") recordError(value.reason);
       }
+      standardDeviceSuite?.destroy();
+      standardPlayer?.close?.();
+      standardPresenter?.destroy?.();
       if (machine && typeof machine.closed?.then === "function" && closing.includes(machine.closed)) {
         const mcRes = results[devices.length];
         if (mcRes && mcRes.status === "fulfilled") machineClosed = true;
@@ -1107,6 +1144,7 @@ function setupDisplayBridge(
 let createGpuDisplayPresenterFn = null;
 let createMultiWindowCompositorFn = null;
 let createWebAudioPlayerFn = null;
+let createStandardDeviceSuiteFn = null;
 let registerSharedInputRingFn = null;
 let pushEventToSharedRingFn = null;
 if (displayEnabled || params.get("gpu") === "1" || params.get("audio") === "1") {
@@ -1119,7 +1157,7 @@ if (displayEnabled || params.get("gpu") === "1" || params.get("audio") === "1") 
     console.warn("[fex-input] shared input helpers unavailable", err);
   }
 }
-if (displayEnabled && params.get("gpu") !== "1") {
+if ((displayEnabled && params.get("gpu") !== "1") || standardDevicesEnabled) {
   try {
     ({ createGpuDisplayPresenter: createGpuDisplayPresenterFn } = await import(
       "/kernel/dist/display/gpu-display-presenter.js"
@@ -1131,10 +1169,17 @@ if (displayEnabled && params.get("gpu") !== "1") {
     ));
   } catch {}
 }
-if (displayEnabled || params.get("audio") === "1") {
+if (displayEnabled || params.get("audio") === "1" || standardDevicesEnabled) {
   try {
     ({ createWebAudioPlayer: createWebAudioPlayerFn } = await import(
       "/kernel/dist/audio/web-audio-player.js"
+    ));
+  } catch {}
+}
+if (standardDevicesEnabled) {
+  try {
+    ({ createStandardDeviceSuite: createStandardDeviceSuiteFn } = await import(
+      "/kernel/dist/virtio/standard-device-suite.js"
     ));
   } catch {}
 }
