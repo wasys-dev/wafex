@@ -24,6 +24,13 @@ NAMESPACE = "wasm_code_arena"
 ARENA_NAMESPACES = (NAMESPACE,)
 IMPORTS = ("create", "destroy", "publish", "release", "invoke")
 ARENA_SOURCES = ("persistent-code-cache", "generated-code-imports", "generated-code-arena", "generated-code-module")
+POSIX_EXEC_ARENA_SOURCES = (
+    "fragment-packer",
+    "exec-lookup-table",
+    "call-indirect-rewriter",
+    "posix-exec-arena",
+    "posix-exec-worker-provider",
+)
 OPTIONAL_ARENA_SOURCES = ("SnapshotCodec", "SnapshotStore", "SnapshotManager")
 PUBLIC_ARENA_EXPORTS = (
     "GeneratedCodeArena",
@@ -598,6 +605,9 @@ def stage_arena(
     )
 
     module_sources = {name: assets for name in ARENA_SOURCES}
+    for name in POSIX_EXEC_ARENA_SOURCES:
+        if (assets / f"{name}.js").is_file():
+            module_sources[name] = assets
     if generic_worker_imports:
         module_sources["worker-imports"] = assets
     module_sources.update(
@@ -1843,6 +1853,14 @@ def runtime_arena_modules(code_arena_dir, manifest):
             modules[name] = render_arena_module(name)
     if provider_options_module is not None:
         modules["worker-import-provider-options"] = provider_options_module
+    for name in POSIX_EXEC_ARENA_SOURCES:
+        staged = code_arena_dir / f"{name}.js"
+        if staged.is_file():
+            modules[name] = staged.read_text(encoding="utf-8")
+        else:
+            src_file = _resolve_code_arena_src() / f"{name}.js"
+            if src_file.is_file():
+                modules[name] = src_file.read_text(encoding="utf-8")
     modules["code-cache-host"] = code_cache_host_module_source()
     return modules
 
@@ -3457,7 +3475,7 @@ def patch_runtime_dir(args):
             copied_files.append(str(dst))
         check_targets.append(dst)
 
-    for name in ("worker-imports", "worker-import-provider", "worker-import-provider-options", "code-cache-host"):
+    for name in ("worker-imports", "worker-import-provider", "worker-import-provider-options", "code-cache-host", *POSIX_EXEC_ARENA_SOURCES):
         content = arena_contents.get(name)
         if content is None:
             continue

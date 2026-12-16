@@ -129,6 +129,8 @@ class ServeFexBrowserTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         builder_text = (root / "scripts/build-code-arena-runtime.py").read_text(encoding="utf-8")
         self.assertIn("VIRTIO_SOURCES", builder_text)
+        self.assertIn("POSIX_EXEC_ARENA_SOURCES", builder_text)
+        self.assertIn("posix-exec-worker-provider", builder_text)
         self.assertIn("standard-device-suite", builder_text)
         self.assertIn("virtio-gpu-3d-backend", builder_text)
         self.assertIn("def stage_virtio(", builder_text)
@@ -139,6 +141,9 @@ class ServeFexBrowserTests(unittest.TestCase):
         self.assertIn('params.get("posixExec") === "1"', runner_html)
         self.assertIn("/kernel/dist/virtio/standard-device-suite.js", runner_html)
         self.assertIn("/kernel/dist/code-arena/posix-exec-worker-provider.js", runner_html)
+        self.assertIn("suiteFbPlugin = suiteKit.fb ?? null", runner_html)
+        self.assertNotIn("standardDeviceSuite?.fb", runner_html)
+        self.assertIn("closing.indexOf(machine.closed)", runner_html)
         self.assertIn("standardDeviceSuite?.destroy()", runner_html)
 
 

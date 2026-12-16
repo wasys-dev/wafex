@@ -331,6 +331,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
   let standardDeviceSuite = null;
   let standardPresenter = null;
   let standardPlayer = null;
+  let suiteFbPlugin = null;
   let attachedDeviceCount = devices.length;
   let startup;
   let machine;
@@ -356,10 +357,11 @@ async function runRound(kernel, initcpio, round, createDisk) {
         height: canvas?.height || 480,
       });
       const suiteKit = standardDeviceSuite.createKernelPlugins(kernel);
+      suiteFbPlugin = suiteKit.fb ?? null;
       devices.push(...suiteKit.plugins);
     }
     attachedDeviceCount = devices.length;
-    if (devices.some((device) => device !== standardDeviceSuite?.fb && typeof device.closed?.then !== "function")) {
+    if (devices.some((device) => device !== suiteFbPlugin && typeof device.closed?.then !== "function")) {
       throw new Error("runtime device closure is unavailable");
     }
     const workerImportProviders = [{
@@ -445,7 +447,8 @@ async function runRound(kernel, initcpio, round, createDisk) {
       standardPlayer?.close?.();
       standardPresenter?.destroy?.();
       if (machine && typeof machine.closed?.then === "function" && closing.includes(machine.closed)) {
-        const mcRes = results[devices.length];
+        const mcIdx = closing.indexOf(machine.closed);
+        const mcRes = mcIdx >= 0 ? results[mcIdx] : null;
         if (mcRes && mcRes.status === "fulfilled") machineClosed = true;
       }
     } catch (error) {
