@@ -1289,6 +1289,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   add_library(WafexMultiArch STATIC
     Source/MultiArch/GuestELF.cpp
     Source/MultiArch/WasmJitCommon.cpp
+    Source/MultiArch/WasmAccelIR.cpp
     Source/MultiArch/AArch64Jit.cpp
     Source/MultiArch/RiscVJit.cpp
     Source/MultiArch/Arm32Jit.cpp)
@@ -1323,6 +1324,10 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   add_executable(TestMultiArchRVAndARM32 unittests/TestMultiArchRVAndARM32.cpp)
   target_link_libraries(TestMultiArchRVAndARM32 PRIVATE WafexMultiArch)
   add_test(NAME MultiArchRVAndARM32 COMMAND TestMultiArchRVAndARM32)
+
+  add_executable(TestWasmAccelIR unittests/TestWasmAccelIR.cpp)
+  target_link_libraries(TestWasmAccelIR PRIVATE WafexMultiArch)
+  add_test(NAME WasmAccelIR COMMAND TestWasmAccelIR)
 
   add_executable(WafexNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
   target_compile_definitions(WafexNodeModuleDump PRIVATE WAFEX_NODE_MODULE_DUMP=1)

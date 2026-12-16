@@ -16,6 +16,8 @@ void NormalizeWasmX87ControlWords(IR::IREmitter *IREmit);
 // edge.
 void NormalizeWasmSMCBranches(IR::IREmitter *IREmit);
 void NormalizeWasmContextAccesses(IR::IREmitter *IREmit);
+void NormalizeWasmDeadFlagALU(IR::IREmitter *IREmit);
+void NormalizeWasmFlagSelects(IR::IREmitter *IREmit);
 // Fold a dead SubNZCV producer into a direct integer comparison branch.
 // The caller must establish that NZCV is dead on every outgoing path.
 bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,

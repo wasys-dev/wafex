@@ -830,6 +830,18 @@ public:
   void I32ShrS() {
     EmitBinaryOrElideZero(ZeroConstKind::I32, Wasm::I32ShrS);
   }
+  void I32Clz() {
+    Body.Emit8(0x67);
+  }
+  void I32Ctz() {
+    Body.Emit8(0x68);
+  }
+  void I32Popcnt() {
+    Body.Emit8(0x69);
+  }
+  void I32Rotl() {
+    Body.Emit8(0x77);
+  }
   void I32Rotr() {
     Body.Emit8(Wasm::I32Rotr);
   }
@@ -986,6 +998,9 @@ public:
   void I64ShrS() {
     EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64ShrS);
   }
+  void I64Rotl() {
+    Body.Emit8(0x89);
+  }
   void I64Rotr() {
     Body.Emit8(Wasm::I64Rotr);
   }
@@ -1005,6 +1020,17 @@ public:
   // The stack order is value-if-true, value-if-false, condition.
   void Select() {
     Body.Emit8(Wasm::Select);
+  }
+  void MemoryCopy(uint32_t DstMemory = 0, uint32_t SrcMemory = 0) {
+    Body.Emit8(0xFC);
+    Body.EmitULEB128(0x0A);
+    Body.EmitULEB128(DstMemory);
+    Body.EmitULEB128(SrcMemory);
+  }
+  void MemoryFill(uint32_t DstMemory = 0) {
+    Body.Emit8(0xFC);
+    Body.EmitULEB128(0x0B);
+    Body.EmitULEB128(DstMemory);
   }
 
   // -- Linear memory access --------------------------------------------------

@@ -787,4 +787,179 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
   IREmit->Remove(CompareNode);
   return true;
 }
+
+namespace {
+bool IsNZCVReaderOp(const IR::IRListView& CurrentIR, const IR::IROp_Header* Header) {
+  switch (Header->Op) {
+  case IR::OP_CONDJUMP:
+    return CurrentIR.GetOp<const IR::IROp_CondJump>(
+               CurrentIR.WrapNode(reinterpret_cast<const IR::OrderedNode*>(Header)))->FromNZCV;
+  case IR::OP_NZCVSELECT:
+  case IR::OP_NZCVSELECTINCREMENT:
+  case IR::OP_NZCVSELECTINVERT:
+  case IR::OP_NZCVSELECTNEG:
+  case IR::OP_LOADNZCV:
+  case IR::OP_ADCWITHFLAGS:
+  case IR::OP_SBCWITHFLAGS:
+  case IR::OP_ADC:
+  case IR::OP_SBC:
+  case IR::OP_RMIF:
+  case IR::OP_SETNZCV:
+  case IR::OP_AXFLAG:
+  case IR::OP_XAFLAG:
+    return true;
+  case IR::OP_NEG:
+    return reinterpret_cast<const IR::IROp_Neg*>(Header)->Cond != IR::CondClass::AL;
+  default:
+    return false;
+  }
+}
+
+bool IsUnconditionalNZCVWriterOp(IR::IROps Op) {
+  switch (Op) {
+  case IR::OP_ADDWITHFLAGS:
+  case IR::OP_SUBWITHFLAGS:
+  case IR::OP_ADDNZCV:
+  case IR::OP_SUBNZCV:
+  case IR::OP_TESTNZ:
+  case IR::OP_TESTZ:
+  case IR::OP_ANDWITHFLAGS:
+  case IR::OP_STORENZCV:
+    return true;
+  default:
+    return false;
+  }
+}
+} // namespace
+
+void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
+  auto CurrentIR = IREmit->ViewIR();
+  std::vector<IR::Ref> Nodes;
+  std::vector<IR::Ref> ToRemove;
+
+  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    Nodes.clear();
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      Nodes.push_back(Node);
+    }
+    bool NZCVDeadAfter = false;
+    for (size_t I = Nodes.size(); I-- > 0;) {
+      IR::Ref Node = Nodes[I];
+      auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+      if (Header->Op == IR::OP_CONDJUMP) {
+        const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
+        if (CJ->FromNZCV) {
+          NZCVDeadAfter = false;
+        }
+        continue;
+      }
+      if (IsNZCVReaderOp(CurrentIR, Header)) {
+        NZCVDeadAfter = false;
+        continue;
+      }
+      if (NZCVDeadAfter) {
+        if (Header->Op == IR::OP_ADDWITHFLAGS &&
+            (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
+          Header->Op = IR::OP_ADD;
+          continue;
+        }
+        if (Header->Op == IR::OP_SUBWITHFLAGS &&
+            (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
+          Header->Op = IR::OP_SUB;
+          continue;
+        }
+        if ((Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_ADDNZCV ||
+             Header->Op == IR::OP_TESTNZ || Header->Op == IR::OP_TESTZ) &&
+            Node->GetUses() == 0) {
+          ToRemove.push_back(Node);
+          continue;
+        }
+      }
+      if (IsUnconditionalNZCVWriterOp(Header->Op)) {
+        NZCVDeadAfter = true;
+      }
+    }
+  }
+
+  for (IR::Ref Node : ToRemove) {
+    IREmit->Remove(Node);
+  }
+}
+
+void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
+  auto CurrentIR = IREmit->ViewIR();
+  struct RewriteItem {
+    IR::Ref SubNode;
+    IR::Ref SelNode;
+  };
+  std::vector<RewriteItem> Rewrites;
+  std::vector<IR::Ref> Nodes;
+
+  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    Nodes.clear();
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      Nodes.push_back(Node);
+    }
+    for (size_t I = 0; I < Nodes.size(); ++I) {
+      IR::Ref SubNode = Nodes[I];
+      const auto* SubHeader = CurrentIR.GetOp<IR::IROp_Header>(SubNode);
+      if (SubHeader->Op != IR::OP_SUBNZCV || SubNode->GetUses() != 0 ||
+          (SubHeader->Size != IR::OpSize::i32Bit && SubHeader->Size != IR::OpSize::i64Bit)) {
+        continue;
+      }
+      const auto* SubOp = CurrentIR.GetOp<IR::IROp_SubNZCV>(SubNode);
+      if (SubOp->Src1.IsInvalid() || SubOp->Src2.IsInvalid() || !SubOp->Src1.IsPointer() || !SubOp->Src2.IsPointer()) {
+        continue;
+      }
+      size_t J = I + 1;
+      IR::Ref SelNode = nullptr;
+      for (; J < Nodes.size(); ++J) {
+        const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Nodes[J]);
+        if (H->Op == IR::OP_NZCVSELECT) {
+          const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Nodes[J]);
+          if (IsIntegerCompareCondition(Sel->Cond)) {
+            SelNode = Nodes[J];
+          }
+          break;
+        }
+        if (!IsFlagNeutralGap(H->Op) && H->Op != IR::OP_CONSTANT && H->Op != IR::OP_INLINECONSTANT) {
+          break;
+        }
+      }
+      if (!SelNode) continue;
+
+      // Verify NZCV is overwritten later in the same block before any other flag reader.
+      bool DeadAfter = false;
+      for (size_t K = J + 1; K < Nodes.size(); ++K) {
+        const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Nodes[K]);
+        if (H->Op == IR::OP_CONDJUMP) {
+          if (CurrentIR.GetOp<IR::IROp_CondJump>(Nodes[K])->FromNZCV) break;
+          continue;
+        }
+        if (IsNZCVReaderOp(CurrentIR, H)) break;
+        if (IsUnconditionalNZCVWriterOp(H->Op)) {
+          DeadAfter = true;
+          break;
+        }
+      }
+      if (DeadAfter) {
+        Rewrites.push_back({SubNode, SelNode});
+      }
+    }
+  }
+
+  for (const auto& Item : Rewrites) {
+    CurrentIR = IREmit->ViewIR();
+    const auto* SubOp = CurrentIR.GetOp<IR::IROp_SubNZCV>(Item.SubNode);
+    const auto* SelOp = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Item.SelNode);
+    IREmit->SetWriteCursorBefore(Item.SelNode);
+    auto NewSel = IREmit->_Select(
+        SelOp->Header.Size, SelOp->Cond, SubOp->Header.Size,
+        CurrentIR.GetNode(SubOp->Src1), CurrentIR.GetNode(SubOp->Src2),
+        CurrentIR.GetNode(SelOp->TrueVal), CurrentIR.GetNode(SelOp->FalseVal));
+    IREmit->ReplaceAllUsesWith(Item.SelNode, NewSel);
+    IREmit->Remove(Item.SelNode);
+    IREmit->Remove(Item.SubNode);
+  }
+}
 } // namespace FEXCore::CPU::Wasm64

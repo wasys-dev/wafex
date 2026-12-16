@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "AArch64Jit.h"
+#include "WasmAccelIR.h"
 
 #include <algorithm>
 #include <array>
@@ -3165,6 +3166,177 @@ bool TryEmitFusedTrailingCmpBranch(A64EmitCtx& Ctx,
   return true;
 }
 
+bool TryEmitA64BulkMemLoop(A64EmitCtx& Ctx, const A64ScannedBlock& Block) {
+  if (!Block.HasIntraLoop) return false;
+  // Pattern 1 (4-insn loop prefix): LDR Rt, [Src], #E; STR Rt, [Dst], #E; SUBS Cnt, Cnt, #1; B.NE StartPC
+  // Pattern 2 (3-insn loop prefix): STR Rt, [Dst], #E; SUBS Cnt, Cnt, #1; B.NE StartPC
+  const size_t TotalN = Block.Insns.size();
+  const size_t LoopLen = (TotalN >= 4 && (Block.Insns[3] & 0xFF00001FU) == 0x54000001U) ? 4
+                       : (TotalN >= 3 && (Block.Insns[2] & 0xFF00001FU) == 0x54000001U) ? 3
+                       : 0;
+  if (LoopLen == 0) return false;
+
+  const uint32_t BrInsn = Block.Insns[LoopLen - 1];
+  const uint32_t SubsInsn = Block.Insns[LoopLen - 2];
+  const uint64_t BrPC = Block.StartPC + (LoopLen - 1) * 4ULL;
+  const uint64_t TargetPC = static_cast<uint64_t>(static_cast<int64_t>(BrPC) + SignExtend(Bits(BrInsn, 23, 5), 19) * 4);
+  if (TargetPC != Block.StartPC) return false;
+
+  // SUBS Xcnt, Xcnt, #1 (sf=1, op=1, S=1, imm12=1, sh=0)
+  if ((SubsInsn & 0xFFFFFC00U) != 0xF1000400U) return false;
+  const uint32_t CntReg = Bits(SubsInsn, 4, 0);
+  const uint32_t SubsRn = Bits(SubsInsn, 9, 5);
+  if (CntReg == 31 || CntReg != SubsRn) return false;
+
+  auto MatchPostIdxMem = [](uint32_t Insn, bool& IsLoad, uint32_t& ElemBytes, uint32_t& Rn, uint32_t& Rt) -> bool {
+    const uint32_t Size = Bits(Insn, 31, 30);
+    if ((Insn & 0x3F200C00U) != 0x38000400U) return false;
+    const uint32_t Opc = Bits(Insn, 23, 22);
+    if (Opc > 1U) return false; // 0=STR, 1=LDR
+    IsLoad = (Opc == 1U);
+    ElemBytes = 1U << Size;
+    const int64_t Imm9 = SignExtend(Bits(Insn, 20, 12), 9);
+    if (Imm9 != static_cast<int64_t>(ElemBytes)) return false;
+    Rn = Bits(Insn, 9, 5);
+    Rt = Bits(Insn, 4, 0);
+    return Rn != 31;
+  };
+
+  auto& FE = Ctx.FE;
+  if (LoopLen == 4) {
+    bool L1 = false, L2 = false;
+    uint32_t E1 = 0, E2 = 0, SrcReg = 0, DstReg = 0, Rt1 = 0, Rt2 = 0;
+    if (!MatchPostIdxMem(Block.Insns[0], L1, E1, SrcReg, Rt1) || !L1) return false;
+    if (!MatchPostIdxMem(Block.Insns[1], L2, E2, DstReg, Rt2) || L2) return false;
+    if (E1 != E2 || Rt1 != Rt2 || Rt1 == 31) return false;
+    if (SrcReg == DstReg || SrcReg == CntReg || DstReg == CntReg || Rt1 == SrcReg || Rt1 == DstReg || Rt1 == CntReg) return false;
+
+    EmitWasmBulkMemCopy(FE, Ctx.Cache, DstReg, SrcReg, CntReg, E1, Ctx.GuestMemBaseVAddr, GuestGPRCache::kTemp0);
+    Ctx.EmitBranchTo(BrPC + 4ULL);
+    return true;
+  } else {
+    bool L = false;
+    uint32_t ElemBytes = 0, DstReg = 0, Rt = 0;
+    if (!MatchPostIdxMem(Block.Insns[0], L, ElemBytes, DstReg, Rt) || L) return false;
+    if (DstReg == CntReg || Rt == DstReg || Rt == CntReg) return false;
+    if (ElemBytes != 1U && Rt != 31U) return false;
+
+    EmitWasmBulkMemFill(FE, Ctx.Cache, DstReg, Rt == 31U ? UINT32_MAX : Rt, CntReg, ElemBytes, Ctx.GuestMemBaseVAddr, GuestGPRCache::kTemp0);
+    Ctx.EmitBranchTo(BrPC + 4ULL);
+    return true;
+  }
+}
+
+bool TryEmitA64FusedCmpCsel(A64EmitCtx& Ctx,
+                            const std::vector<uint32_t>& Insns,
+                            size_t& Index,
+                            uint64_t& PC) {
+  if (Index + 1 >= Insns.size()) return false;
+  const uint32_t CmpInsn = Insns[Index];
+  const bool IsCmpReg = (CmpInsn & 0x7FE0FC1FU) == 0x6B00001FU;
+  const bool IsCmpImm = (CmpInsn & 0x7F80001FU) == 0x7100001FU;
+  if (!IsCmpReg && !IsCmpImm) return false;
+
+  const uint32_t CselInsn = Insns[Index + 1];
+  // CSEL Rd, Rn, Rm, cond: sf 0 0 11010100 Rm cond 0 0 Rn Rd
+  if ((CselInsn & 0x7FE00C00U) != 0x1A800000U) return false;
+  const uint32_t Cond = Bits(CselInsn, 15, 12);
+  if (Cond == 6 || Cond == 7 || Cond >= 14) return false;
+
+  // Verify NZCV is dead after CSEL
+  bool FlagsLive = false;
+  for (size_t K = Index + 2; K < Insns.size(); ++K) {
+    const uint32_t Follow = Insns[K];
+    if ((Follow & 0xFF000010U) == 0x54000000U || (Follow & 0x1FE00000U) == 0x1A800000U ||
+        (Follow & 0x1FE00C00U) == 0x1A400000U || (Follow & 0x1FE00000U) == 0x1A000000U) {
+      FlagsLive = true;
+      break;
+    }
+    if ((Follow & 0x1F800000U) == 0x31000000U || (Follow & 0x1F200000U) == 0x2B000000U ||
+        (Follow & 0x7FE00000U) == 0x6A000000U || (Follow & 0x7F800000U) == 0x72000000U) {
+      break;
+    }
+  }
+  if (FlagsLive) return false;
+
+  const bool CmpIs64 = Bit(CmpInsn, 31);
+  const uint32_t CmpRn = Bits(CmpInsn, 9, 5);
+  const bool RdIs64 = Bit(CselInsn, 31);
+  const uint32_t Rd = Bits(CselInsn, 4, 0);
+  const uint32_t TrueReg = Bits(CselInsn, 9, 5);
+  const uint32_t FalseReg = Bits(CselInsn, 20, 16);
+  const bool SignedCond = (Cond >= 10 && Cond <= 13);
+
+  WasmAccelCmpCond AccelCond = WasmAccelCmpCond::Eq;
+  switch (Cond) {
+    case 0: AccelCond = WasmAccelCmpCond::Eq; break;
+    case 1: AccelCond = WasmAccelCmpCond::Ne; break;
+    case 2: AccelCond = WasmAccelCmpCond::GeU; break;
+    case 3: AccelCond = WasmAccelCmpCond::LtU; break;
+    case 8: AccelCond = WasmAccelCmpCond::GtU; break;
+    case 9: AccelCond = WasmAccelCmpCond::LeU; break;
+    case 10: AccelCond = WasmAccelCmpCond::GeS; break;
+    case 11: AccelCond = WasmAccelCmpCond::LtS; break;
+    case 12: AccelCond = WasmAccelCmpCond::GtS; break;
+    case 13: AccelCond = WasmAccelCmpCond::LeS; break;
+    default: return false;
+  }
+
+  auto& FE = Ctx.FE;
+  auto LoadCmpOp = [&](bool IsRhs) {
+    if (IsRhs && !IsCmpReg) {
+      const uint64_t Imm = Bits(CmpInsn, 21, 10) << (Bit(CmpInsn, 22) ? 12U : 0U);
+      if (SignedCond && !CmpIs64) FE.I64Const(static_cast<int64_t>(static_cast<int32_t>(Imm)));
+      else FE.I64Const(static_cast<int64_t>(Imm));
+      return;
+    }
+    const uint32_t Reg = IsRhs ? Bits(CmpInsn, 20, 16) : CmpRn;
+    if (SignedCond && !CmpIs64) {
+      Ctx.LoadGPR(Reg, true, false);
+      FE.I32WrapI64(); FE.I64ExtendI32S();
+    } else {
+      Ctx.LoadGPR(Reg, true, CmpIs64);
+    }
+  };
+
+  EmitWasmFusedCmpSelect(
+      FE, AccelCond, CmpIs64,
+      [&]() { LoadCmpOp(false); },
+      [&]() { LoadCmpOp(true); },
+      [&]() { Ctx.LoadGPR(TrueReg, false, RdIs64); },
+      [&]() { Ctx.LoadGPR(FalseReg, false, RdIs64); });
+  Ctx.StoreGPR(Rd, false, RdIs64);
+  ++Index;
+  PC += 8;
+  return true;
+}
+
+bool TryEmitA64RbitClz(A64EmitCtx& Ctx,
+                       const std::vector<uint32_t>& Insns,
+                       size_t& Index,
+                       uint64_t& PC) {
+  if (Index + 1 >= Insns.size()) return false;
+  const uint32_t RbitInsn = Insns[Index];
+  const uint32_t ClzInsn = Insns[Index + 1];
+  // RBIT: sf 1 0 11010110 00000 000000 Rn Rd -> (Insn & 0x7FFFFC00U) == 0x5AC00000U
+  // CLZ:  sf 1 0 11010110 00000 000100 Rn Rd -> (Insn & 0x7FFFFC00U) == 0x5AC01000U
+  if ((RbitInsn & 0x7FFFFC00U) != 0x5AC00000U || (ClzInsn & 0x7FFFFC00U) != 0x5AC01000U) return false;
+  const bool Is64 = Bit(RbitInsn, 31);
+  if (Bit(ClzInsn, 31) != Is64) return false;
+  const uint32_t Rn = Bits(RbitInsn, 9, 5);
+  const uint32_t Mid = Bits(RbitInsn, 4, 0);
+  const uint32_t ClzRn = Bits(ClzInsn, 9, 5);
+  const uint32_t Rd = Bits(ClzInsn, 4, 0);
+  if (Mid == 31 || ClzRn != Mid || Rd != Mid) return false;
+
+  Ctx.LoadGPR(Rn, false, Is64);
+  EmitWasmNativeBitOp(Ctx.FE, WasmAccelBitOp::Ctz, Is64);
+  Ctx.StoreGPR(Rd, false, Is64);
+  ++Index;
+  PC += 8;
+  return true;
+}
+
 bool TryEmitFusedCmpCset(A64EmitCtx& Ctx,
                            const std::vector<uint32_t>& Insns,
                            size_t& Index,
@@ -3297,6 +3469,10 @@ fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
   GuestGPRCache Cache(FE, 0);
   A64EmitCtx Ctx{FE, Cache, Imports, PCToFunc, BaseVAddr, Block.StartPC};
 
+  if (TryEmitA64BulkMemLoop(Ctx, Block)) {
+    return FE.FinishAndTake();
+  }
+
   if (Block.HasIntraLoop) {
     // Pre-load all GPRs referenced in the loop (plus LR/SP) and NZCV BEFORE Loop()
     // so back-edges keep everything in Wasm locals with zero memory traffic.
@@ -3358,6 +3534,12 @@ fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
       if (TryEmitFusedCmpCset(Ctx, Block.Insns, I, PC)) {
         continue;
       }
+      if (TryEmitA64FusedCmpCsel(Ctx, Block.Insns, I, PC)) {
+        continue;
+      }
+      if (TryEmitA64RbitClz(Ctx, Block.Insns, I, PC)) {
+        continue;
+      }
     }
     if (!EmitA64Instruction(Ctx, Insn, PC, Block.HasIntraLoop)) {
       Ctx.FlushStateForExit();
@@ -3391,6 +3573,10 @@ fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
       break;
     }
     PC += 4;
+  }
+
+  if (TryEmitA64BulkMemLoop(Ctx, Block)) {
+    return FE.FinishAndTake();
   }
 
   if (Block.HasIntraLoop) {

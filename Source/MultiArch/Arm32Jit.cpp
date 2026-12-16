@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Arm32Jit.h"
+#include "WasmAccelIR.h"
 
 #include <array>
 #include <cstdio>
@@ -269,20 +270,21 @@ bool EmitA32Instruction(A32EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
   }
   // SVC #imm24
   else if ((Insn & 0x0F000000U) == 0x0F000000U) {
-    Ctx.LoadR(7, PC, false);
-    FE.LocalSet(GuestGPRCache::kTemp0);
-    FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
-    for (uint32_t I = 0; I < 6; ++I) {
-      Ctx.LoadR(I, PC, false);
-      FE.LocalSet(GuestGPRCache::kTemp0);
-      FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(GuestGPRCache::kTemp0);
-      FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
-    }
     Ctx.FlushFlags();
-    EmitSyscallInvocation(FE, Ctx.Cache, PC + 4, Ctx.Imports);
-    FE.LocalGet(Ctx.StateLocal());
-    FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
-    Ctx.StoreR(0);
+    EmitWasmFastInlineSyscall(
+        FE, Ctx.Cache, GuestArch::ARM32, 7, 0, PC + 4,
+        [&]() {
+          FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
+          for (uint32_t I = 0; I < 6; ++I) {
+            FE.LocalGet(Ctx.StateLocal());
+            Ctx.LoadR(I, PC, false);
+            FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
+          }
+          EmitSyscallInvocation(FE, Ctx.Cache, PC + 4, Ctx.Imports);
+          FE.LocalGet(Ctx.StateLocal());
+          FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
+          Ctx.StoreR(0);
+        });
     Ok = true;
   }
   // MRC p15, 0, Rt, c13, c0, 3 (TPIDRURO)
@@ -1101,18 +1103,23 @@ bool EmitThumbInstruction(A32EmitCtx& Ctx,
         Ok = true;
       } else if (BCond == 15U) { // SVC #imm8
         Ctx.FlushFlags();
-        FE.LocalGet(Ctx.StateLocal());
-        Ctx.LoadR(7, PC, true);
-        FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
-        for (uint32_t I = 0; I < 6; ++I) {
-          FE.LocalGet(Ctx.StateLocal());
-          Ctx.LoadR(I, PC, true);
-          FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8ULL);
-        }
-        EmitSyscallInvocation(FE, Ctx.Cache, (CleanPC + 2ULL) | 1ULL, Ctx.Imports);
-        FE.LocalGet(Ctx.StateLocal());
-        FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
-        Ctx.StoreR(0);
+        const uint64_t NextThumbPC = (CleanPC + 2ULL) | 1ULL;
+        EmitWasmFastInlineSyscall(
+            FE, Ctx.Cache, GuestArch::ARM32, 7, 0, NextThumbPC,
+            [&]() {
+              FE.LocalGet(Ctx.StateLocal());
+              FE.LocalGet(GuestGPRCache::kTemp0);
+              FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
+              for (uint32_t I = 0; I < 6; ++I) {
+                FE.LocalGet(Ctx.StateLocal());
+                Ctx.LoadR(I, PC, true);
+                FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8ULL);
+              }
+              EmitSyscallInvocation(FE, Ctx.Cache, NextThumbPC, Ctx.Imports);
+              FE.LocalGet(Ctx.StateLocal());
+              FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
+              Ctx.StoreR(0);
+            });
         Ok = true;
       }
     } else if ((H & 0xF800U) == 0xE000U) { // B imm11
@@ -1567,6 +1574,136 @@ A32ScannedBlock ScanA32Block(const uint8_t* Mem,
   return Block;
 }
 
+bool TryEmitA32BulkMemLoop(A32EmitCtx& Ctx, const A32ScannedBlock& Block) {
+  if (!Block.HasIntraLoop || Block.IsThumb) return false;
+  const size_t TotalN = Block.Insns.size();
+  const size_t N = (TotalN >= 4 && (Block.Insns[3] & 0xFF000000U) == 0x1A000000U) ? 4
+                 : (TotalN >= 3 && (Block.Insns[2] & 0xFF000000U) == 0x1A000000U) ? 3
+                 : 0;
+  if (N == 0) return false;
+  const uint32_t BrInsn = Block.Insns[N - 1];
+  const uint32_t SubsInsn = Block.Insns[N - 2];
+  const uint64_t BrPC = Block.StartPC + (N - 1) * 4ULL;
+  const uint64_t TargetPC = static_cast<uint64_t>(static_cast<int64_t>(BrPC) + SignExtend(Bits(BrInsn, 23, 0), 24) * 4 + 8);
+  if (TargetPC != Block.StartPC) return false;
+  // SUBS Rcnt, Rcnt, #1: cond=E, 001 0010 1 Rn Rd 0000 00000001
+  if ((SubsInsn & 0xFFF00FFFU) != 0xE2500001U) return false;
+  const uint32_t CntReg = Bits(SubsInsn, 15, 12);
+  if (CntReg >= 13 || CntReg != Bits(SubsInsn, 19, 16)) return false;
+
+  auto MatchPostIdx = [](uint32_t Insn, bool& IsLoad, uint32_t& ElemBytes, uint32_t& Rn, uint32_t& Rt) -> bool {
+    if ((Insn & 0xFF300000U) != 0xE4100000U && (Insn & 0xFF300000U) != 0xE4000000U) return false;
+    if (Bit(Insn, 24) || !Bit(Insn, 23) || Bit(Insn, 21)) return false;
+    IsLoad = Bit(Insn, 20);
+    ElemBytes = Bit(Insn, 22) ? 1U : 4U;
+    if (Bits(Insn, 11, 0) != ElemBytes) return false;
+    Rn = Bits(Insn, 19, 16);
+    Rt = Bits(Insn, 15, 12);
+    return Rn < 13 && Rt < 13;
+  };
+
+  if (N == 4) {
+    bool L1 = false, L2 = false;
+    uint32_t E1 = 0, E2 = 0, SrcReg = 0, DstReg = 0, Rt1 = 0, Rt2 = 0;
+    if (!MatchPostIdx(Block.Insns[0], L1, E1, SrcReg, Rt1) || !L1) return false;
+    if (!MatchPostIdx(Block.Insns[1], L2, E2, DstReg, Rt2) || L2) return false;
+    if (E1 != E2 || Rt1 != Rt2) return false;
+    if (SrcReg == DstReg || SrcReg == CntReg || DstReg == CntReg || Rt1 == SrcReg || Rt1 == DstReg || Rt1 == CntReg) return false;
+    EmitWasmBulkMemCopy(Ctx.FE, Ctx.Cache, DstReg, SrcReg, CntReg, E1, Ctx.GuestMemBaseVAddr, GuestGPRCache::kTemp0);
+    Ctx.EmitBranchTo(BrPC + 4ULL);
+    return true;
+  } else {
+    bool L = false;
+    uint32_t ElemBytes = 0, DstReg = 0, Rt = 0;
+    if (!MatchPostIdx(Block.Insns[0], L, ElemBytes, DstReg, Rt) || L || ElemBytes != 1U) return false;
+    if (DstReg == CntReg || Rt == DstReg || Rt == CntReg) return false;
+    EmitWasmBulkMemFill(Ctx.FE, Ctx.Cache, DstReg, Rt, CntReg, 1U, Ctx.GuestMemBaseVAddr, GuestGPRCache::kTemp0);
+    Ctx.EmitBranchTo(BrPC + 4ULL);
+    return true;
+  }
+}
+
+bool TryEmitA32FusedCmpSelect(A32EmitCtx& Ctx,
+                              const std::vector<uint32_t>& Insns,
+                              size_t& Index,
+                              uint64_t& PC) {
+  if (Index + 1 >= Insns.size()) return false;
+  const uint32_t CmpInsn = Insns[Index];
+  const uint32_t MovInsn = Insns[Index + 1];
+  // Unconditional CMP Rn, #imm or Rm (cond=E, opcode=1010, S=1, Rd=0)
+  if ((CmpInsn & 0xFDF0F000U) != 0xE1500000U) return false;
+  if (!Bit(CmpInsn, 25) && (Bit(CmpInsn, 7) || Bit(CmpInsn, 4))) return false;
+  if (!Bit(CmpInsn, 25) && Bits(CmpInsn, 11, 4) != 0) return false; // unshifted Rm
+  // Conditional MOVcc Rd, Rm/#imm (cond < 14, opcode=1101, S=0)
+  const uint32_t Cond = Bits(MovInsn, 31, 28);
+  if (Cond == 6 || Cond == 7 || Cond >= 14) return false;
+  if ((MovInsn & 0x0DF00000U) != 0x01A00000U) return false;
+  if (!Bit(MovInsn, 25) && Bits(MovInsn, 11, 4) != 0) return false;
+  const uint32_t Rd = Bits(MovInsn, 15, 12);
+  if (Rd >= 15) return false;
+
+  // Verify NZCV is dead after MOVcc (followed by unconditional S=1 data-proc or CMP/TST in block)
+  bool FlagsDead = false;
+  for (size_t K = Index + 2; K < Insns.size(); ++K) {
+    const uint32_t F = Insns[K];
+    if (Bits(F, 31, 28) != 14U) break; // conditional read
+    if (Bits(F, 27, 26) == 0 && !(Bit(F, 25) == 0 && Bit(F, 7) && Bit(F, 4)) && Bit(F, 20)) {
+      FlagsDead = true;
+      break;
+    }
+    if ((F & 0x0F000000U) == 0x0A000000U) break;
+  }
+  if (!FlagsDead) return false;
+
+  WasmAccelCmpCond AccelCond = WasmAccelCmpCond::Eq;
+  switch (Cond) {
+    case 0: AccelCond = WasmAccelCmpCond::Eq; break;
+    case 1: AccelCond = WasmAccelCmpCond::Ne; break;
+    case 2: AccelCond = WasmAccelCmpCond::GeU; break;
+    case 3: AccelCond = WasmAccelCmpCond::LtU; break;
+    case 8: AccelCond = WasmAccelCmpCond::GtU; break;
+    case 9: AccelCond = WasmAccelCmpCond::LeU; break;
+    case 10: AccelCond = WasmAccelCmpCond::GeS; break;
+    case 11: AccelCond = WasmAccelCmpCond::LtS; break;
+    case 12: AccelCond = WasmAccelCmpCond::GtS; break;
+    case 13: AccelCond = WasmAccelCmpCond::LeS; break;
+    default: return false;
+  }
+
+  const bool SignedCond = (Cond >= 10 && Cond <= 13);
+  const uint32_t Rn = Bits(CmpInsn, 19, 16);
+  auto& FE = Ctx.FE;
+  auto LoadCmpVal = [&](uint32_t R) {
+    Ctx.LoadR(R, PC, false);
+    if (SignedCond) { FE.I32WrapI64(); FE.I64ExtendI32S(); }
+  };
+  auto LoadMovTrue = [&]() {
+    if (Bit(MovInsn, 25)) {
+      const uint32_t Rot = Bits(MovInsn, 11, 8) * 2;
+      FE.I64Const(Ror32(Bits(MovInsn, 7, 0), Rot));
+    } else {
+      Ctx.LoadR(Bits(MovInsn, 3, 0), PC + 4, false);
+    }
+  };
+  EmitWasmFusedCmpSelect(
+      FE, AccelCond, false,
+      [&]() { LoadCmpVal(Rn); },
+      [&]() {
+        if (Bit(CmpInsn, 25)) {
+          const uint32_t V = Ror32(Bits(CmpInsn, 7, 0), Bits(CmpInsn, 11, 8) * 2);
+          FE.I64Const(SignedCond ? static_cast<int64_t>(static_cast<int32_t>(V)) : static_cast<int64_t>(V));
+        } else {
+          LoadCmpVal(Bits(CmpInsn, 3, 0));
+        }
+      },
+      LoadMovTrue,
+      [&]() { Ctx.LoadR(Rd, PC + 4, false); });
+  Ctx.StoreR(Rd);
+  ++Index;
+  PC += 8;
+  return true;
+}
+
 fextl::vector<uint8_t> EmitA32BlockBody(const A32ScannedBlock& Block,
                                         uint64_t BaseVAddr,
                                         const MultiArchModuleImports& Imports,
@@ -1576,6 +1713,10 @@ fextl::vector<uint8_t> EmitA32BlockBody(const A32ScannedBlock& Block,
                                   CodeEmitter::FunctionEmitter::LocalLayout::FirstUse);
   GuestGPRCache Cache(FE, 0);
   A32EmitCtx Ctx{FE, Cache, Imports, PCToFunc, BaseVAddr, Block.StartPC};
+
+  if (TryEmitA32BulkMemLoop(Ctx, Block)) {
+    return FE.FinishAndTake();
+  }
 
   if (Block.HasIntraLoop) {
     for (uint32_t R = 0; R < 15; ++R) {
@@ -1589,6 +1730,9 @@ fextl::vector<uint8_t> EmitA32BlockBody(const A32ScannedBlock& Block,
   bool Terminated = false;
   uint64_t PC = Block.StartPC;
   for (size_t I = 0; I < Block.Insns.size(); ++I) {
+    if (!Block.IsThumb && TryEmitA32FusedCmpSelect(Ctx, Block.Insns, I, PC)) {
+      continue;
+    }
     const uint32_t Insn = Block.Insns[I];
     const uint8_t Width = Block.IsThumb ? Block.ThumbWidths[I] : 4;
     const uint8_t TCond = Block.IsThumb ? Block.ThumbConds[I] : 14;
@@ -1619,6 +1763,10 @@ fextl::vector<uint8_t> EmitA32BlockBody(const A32ScannedBlock& Block,
       break;
     }
     PC = Block.IsThumb ? (((PC & ~1ULL) + Width) | 1ULL) : (PC + 4ULL);
+  }
+
+  if (TryEmitA32BulkMemLoop(Ctx, Block)) {
+    return FE.FinishAndTake();
   }
 
   if (Block.HasIntraLoop) {

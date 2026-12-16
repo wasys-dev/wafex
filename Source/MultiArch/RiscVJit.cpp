@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "RiscVJit.h"
+#include "WasmAccelIR.h"
 
 #include <array>
 #include <cstdio>
@@ -585,19 +586,20 @@ bool EmitRVInstruction(RVEmitCtx& Ctx, uint32_t Insn, uint64_t PC, uint32_t Len,
     return true;
   }
   if (Insn == 0x00000073U) { // ECALL: a7=x17 nr, a0..a5=x10..x15 args, a0=x10 ret
-    Ctx.LoadX(17);
-    FE.LocalSet(GuestGPRCache::kTemp0);
-    FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
-    for (uint32_t I = 0; I < 6; ++I) {
-      Ctx.LoadX(10 + I);
-      FE.LocalSet(GuestGPRCache::kTemp0);
-      FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(GuestGPRCache::kTemp0);
-      FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
-    }
-    EmitSyscallInvocation(FE, Ctx.Cache, PC + Len, Ctx.Imports);
-    FE.LocalGet(Ctx.StateLocal());
-    FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
-    Ctx.StoreX(10);
+    EmitWasmFastInlineSyscall(
+        FE, Ctx.Cache, Ctx.Is64 ? GuestArch::RISCV64 : GuestArch::RISCV32, 17, 10, PC + Len,
+        [&]() {
+          FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
+          for (uint32_t I = 0; I < 6; ++I) {
+            FE.LocalGet(Ctx.StateLocal());
+            Ctx.LoadX(10 + I);
+            FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
+          }
+          EmitSyscallInvocation(FE, Ctx.Cache, PC + Len, Ctx.Imports);
+          FE.LocalGet(Ctx.StateLocal());
+          FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
+          Ctx.StoreX(10);
+        });
     return true;
   }
   if (Opcode == 0x07U) { // FLW / FLD
@@ -729,6 +731,120 @@ RVScannedBlock ScanRVBlock(const uint8_t* Mem,
   return Block;
 }
 
+bool TryEmitRVBulkMemLoop(RVEmitCtx& Ctx, const RVScannedBlock& Block) {
+  if (!Block.HasIntraLoop) return false;
+  const size_t TotalN = Block.Insns.size();
+  const size_t N = (TotalN >= 6 && (Block.Insns[5].Insn & 0x0000707FU) == 0x00001063U && Bits(Block.Insns[5].Insn, 24, 20) == 0) ? 6
+                 : (TotalN >= 4 && (Block.Insns[3].Insn & 0x0000707FU) == 0x00001063U && Bits(Block.Insns[3].Insn, 24, 20) == 0) ? 4
+                 : 0;
+  if (N == 0) return false;
+
+  const uint32_t BrInsn = Block.Insns[N - 1].Insn;
+  const uint32_t DecInsn = Block.Insns[N - 2].Insn;
+  const uint32_t CntReg = Bits(BrInsn, 19, 15);
+  if (CntReg == 0) return false;
+  const auto BrTerm = ClassifyRV(BrInsn, Block.Insns[N - 1].PC, Block.Insns[N - 1].Len);
+  if (BrTerm.TargetPC != Block.StartPC) return false;
+  const uint64_t FallthroughPC = Block.Insns[N - 1].PC + Block.Insns[N - 1].Len;
+
+  // ADDI Cnt, Cnt, -1
+  if ((DecInsn & 0xFFF0707FU) != 0xFFF00013U) return false;
+  if (Bits(DecInsn, 11, 7) != CntReg || Bits(DecInsn, 19, 15) != CntReg) return false;
+
+  auto MatchAddi = [](uint32_t Insn, uint32_t& Reg, int64_t& Imm) -> bool {
+    if ((Insn & 0x0000707FU) != 0x00000013U) return false;
+    Reg = Bits(Insn, 11, 7);
+    if (Reg == 0 || Reg != Bits(Insn, 19, 15)) return false;
+    Imm = SignExtend(Bits(Insn, 31, 20), 12);
+    return true;
+  };
+
+  if (N == 6) {
+    const uint32_t Ld = Block.Insns[0].Insn;
+    const uint32_t St = Block.Insns[1].Insn;
+    if ((Ld & 0xFFF0007FU) != 0x00000003U || (St & 0xFE000FFFU) != 0x00000023U) return false;
+    const uint32_t LdF3 = Bits(Ld, 14, 12);
+    const uint32_t StF3 = Bits(St, 14, 12);
+    uint32_t ElemBytes = 0;
+    if ((LdF3 == 4 || LdF3 == 0) && StF3 == 0) ElemBytes = 1;
+    else if ((LdF3 == 2 || LdF3 == 6) && StF3 == 2) ElemBytes = 4;
+    else if (LdF3 == 3 && StF3 == 3 && Ctx.Is64) ElemBytes = 8;
+    else return false;
+
+    const uint32_t SrcReg = Bits(Ld, 19, 15);
+    const uint32_t ValReg = Bits(Ld, 11, 7);
+    const uint32_t DstReg = Bits(St, 19, 15);
+    const uint32_t StVal = Bits(St, 24, 20);
+    if (ValReg == 0 || ValReg != StVal) return false;
+    uint32_t Inc1 = 0, Inc2 = 0;
+    int64_t Imm1 = 0, Imm2 = 0;
+    if (!MatchAddi(Block.Insns[2].Insn, Inc1, Imm1) || !MatchAddi(Block.Insns[3].Insn, Inc2, Imm2)) return false;
+    if (Imm1 != static_cast<int64_t>(ElemBytes) || Imm2 != static_cast<int64_t>(ElemBytes)) return false;
+    if (!((Inc1 == SrcReg && Inc2 == DstReg) || (Inc1 == DstReg && Inc2 == SrcReg))) return false;
+    if (SrcReg == DstReg || SrcReg == CntReg || DstReg == CntReg || ValReg == SrcReg || ValReg == DstReg || ValReg == CntReg) return false;
+
+    EmitWasmBulkMemCopy(Ctx.FE, Ctx.Cache, DstReg, SrcReg, CntReg, ElemBytes, Ctx.GuestMemBaseVAddr, GuestGPRCache::kTemp0);
+    EmitDirectBranchExit(Ctx.FE, Ctx.Cache, FallthroughPC, Ctx.PCToFunc, Ctx.Imports.ResolveBlockFunc);
+    return true;
+  } else {
+    const uint32_t St = Block.Insns[0].Insn;
+    if ((St & 0xFE000FFFU) != 0x00000023U) return false;
+    const uint32_t StF3 = Bits(St, 14, 12);
+    const uint32_t ValReg = Bits(St, 24, 20);
+    const uint32_t DstReg = Bits(St, 19, 15);
+    uint32_t ElemBytes = 0;
+    if (StF3 == 0) ElemBytes = 1;
+    else if (StF3 == 2 && ValReg == 0) ElemBytes = 4;
+    else if (StF3 == 3 && ValReg == 0 && Ctx.Is64) ElemBytes = 8;
+    else return false;
+
+    uint32_t IncReg = 0;
+    int64_t Imm = 0;
+    if (!MatchAddi(Block.Insns[1].Insn, IncReg, Imm) || IncReg != DstReg || Imm != static_cast<int64_t>(ElemBytes)) return false;
+    if (DstReg == CntReg || ValReg == DstReg || ValReg == CntReg) return false;
+
+    EmitWasmBulkMemFill(Ctx.FE, Ctx.Cache, DstReg, ValReg == 0 ? UINT32_MAX : ValReg, CntReg, ElemBytes, Ctx.GuestMemBaseVAddr, GuestGPRCache::kTemp0);
+    EmitDirectBranchExit(Ctx.FE, Ctx.Cache, FallthroughPC, Ctx.PCToFunc, Ctx.Imports.ResolveBlockFunc);
+    return true;
+  }
+}
+
+bool TryEmitRVRotate(RVEmitCtx& Ctx, const std::vector<RVScannedInsn>& Insns, size_t& Index, uint64_t& NextPC) {
+  if (Index + 2 >= Insns.size()) return false;
+  const uint32_t I0 = Insns[Index].Insn;
+  const uint32_t I1 = Insns[Index + 1].Insn;
+  const uint32_t I2 = Insns[Index + 2].Insn;
+  // Match SRLI t, src, k; SLLI t2, src, (W-k); OR dst, t, t2 (with t != src, t2 != src, dst == t or t2)
+  const uint32_t Width = Ctx.Is64 ? 64U : 32U;
+  auto IsShiftImm = [&](uint32_t Insn, uint32_t F3, uint32_t& Rd, uint32_t& Rs1, uint32_t& Sh) -> bool {
+    if ((Insn & 0x0000707FU) != (0x00000013U | (F3 << 12))) return false;
+    if (Ctx.Is64 && Bits(Insn, 31, 26) != 0) return false;
+    if (!Ctx.Is64 && Bits(Insn, 31, 25) != 0) return false;
+    Rd = Bits(Insn, 11, 7);
+    Rs1 = Bits(Insn, 19, 15);
+    Sh = Ctx.Is64 ? Bits(Insn, 25, 20) : Bits(Insn, 24, 20);
+    return Rd != 0 && Rs1 != 0 && Sh > 0 && Sh < Width;
+  };
+  uint32_t Rd0 = 0, Rs0 = 0, Sh0 = 0, Rd1 = 0, Rs1 = 0, Sh1 = 0;
+  if (!IsShiftImm(I0, 5, Rd0, Rs0, Sh0) || !IsShiftImm(I1, 1, Rd1, Rs1, Sh1)) return false;
+  if (Rs0 != Rs1 || Rd0 == Rd1 || Rd0 == Rs0 || Rd1 == Rs0 || Sh0 + Sh1 != Width) return false;
+  // OR dst, Rd0, Rd1 (or Rd1, Rd0)
+  if ((I2 & 0xFE00707FU) != 0x00006033U) return false;
+  const uint32_t OrRd = Bits(I2, 11, 7);
+  const uint32_t OrA = Bits(I2, 19, 15);
+  const uint32_t OrB = Bits(I2, 24, 20);
+  if (!((OrA == Rd0 && OrB == Rd1) || (OrA == Rd1 && OrB == Rd0))) return false;
+  if (OrRd != Rd0 && OrRd != Rd1) return false;
+
+  Ctx.LoadX(Rs0);
+  Ctx.FE.I64Const(static_cast<int64_t>(Sh0));
+  EmitWasmNativeBitOp(Ctx.FE, WasmAccelBitOp::Rotr, Ctx.Is64);
+  Ctx.StoreX(OrRd);
+  NextPC = Insns[Index + 2].PC + Insns[Index + 2].Len;
+  Index += 2;
+  return true;
+}
+
 fextl::vector<uint8_t> EmitRVBlockBody(const RVScannedBlock& Block,
                                        uint64_t BaseVAddr,
                                        bool Is64,
@@ -739,6 +855,10 @@ fextl::vector<uint8_t> EmitRVBlockBody(const RVScannedBlock& Block,
                                   CodeEmitter::FunctionEmitter::LocalLayout::FirstUse);
   GuestGPRCache Cache(FE, 0);
   RVEmitCtx Ctx{FE, Cache, Imports, PCToFunc, BaseVAddr, Block.StartPC, Is64};
+
+  if (TryEmitRVBulkMemLoop(Ctx, Block)) {
+    return FE.FinishAndTake();
+  }
 
   if (Block.HasIntraLoop) {
     std::array<bool, 32> UsedRegs {};
@@ -759,6 +879,9 @@ fextl::vector<uint8_t> EmitRVBlockBody(const RVScannedBlock& Block,
   bool Terminated = false;
   uint64_t NextPC = Block.StartPC;
   for (size_t I = 0; I < Block.Insns.size(); ++I) {
+    if (TryEmitRVRotate(Ctx, Block.Insns, I, NextPC)) {
+      continue;
+    }
     const auto& S = Block.Insns[I];
     const auto Term = ClassifyRV(S.Insn, S.PC, S.Len);
     if (!EmitRVInstruction(Ctx, S.Insn, S.PC, S.Len, Block.HasIntraLoop)) {
@@ -783,6 +906,10 @@ fextl::vector<uint8_t> EmitRVBlockBody(const RVScannedBlock& Block,
       break;
     }
     NextPC = S.PC + S.Len;
+  }
+
+  if (TryEmitRVBulkMemLoop(Ctx, Block)) {
+    return FE.FinishAndTake();
   }
 
   if (Block.HasIntraLoop) {
