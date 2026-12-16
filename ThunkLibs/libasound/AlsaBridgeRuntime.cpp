@@ -543,12 +543,14 @@ int32_t FlushLinuxAlsaRing(snd_pcm_t* pcm, uint32_t bytes_hint) noexcept {
   auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
   const uint32_t cap = hdr->capacity_bytes;
   if (cap == 0) return -EINVAL;
-  const uint32_t r = hdr->read_pos % cap;
-  const uint32_t w = hdr->write_pos % cap;
-  const uint32_t buffered = (w >= r) ? (w - r) : (cap - r + w);
+  const uint32_t read_pos = hdr->read_pos;
+  const uint32_t write_pos = hdr->write_pos;
+  const uint32_t buffered = write_pos - read_pos;
+  if (buffered > cap) return -EIO;
   const uint32_t to_drain = (bytes_hint > 0 && bytes_hint < buffered) ? bytes_hint : buffered;
   if (to_drain == 0) return 0;
 
+  const uint32_t r = read_pos % cap;
   const uint8_t* data = pcm->ring_storage.get() + FEX_AUDIO_RING_HEADER_BYTES;
   struct iovec iov[2];
   int iovcnt = 0;
@@ -561,11 +563,14 @@ int32_t FlushLinuxAlsaRing(snd_pcm_t* pcm, uint32_t bytes_hint) noexcept {
     iov[iovcnt].iov_len = to_drain - first;
     ++iovcnt;
   }
-  const ssize_t n = ::writev(pcm->dev_fd, iov, iovcnt);
+  ssize_t n;
+  do {
+    n = ::writev(pcm->dev_fd, iov, iovcnt);
+  } while (n < 0 && errno == EINTR);
   if (n < 0) {
     return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -errno;
   }
-  hdr->read_pos = (r + static_cast<uint32_t>(n)) % cap;
+  hdr->read_pos = read_pos + static_cast<uint32_t>(n);
   return 0;
 }
 

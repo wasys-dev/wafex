@@ -1494,6 +1494,48 @@ void TestLinuxAlsaDeviceBackend() {
   fex::alsa::ResetBridgeStateForTesting();
 }
 
+void TestLinuxAlsaDeviceBackendWraparound() {
+  fex::alsa::ResetBridgeStateForTesting();
+  const std::string pcm_path =
+      "/tmp/test_wafex_alsa_dev_wrap_" + std::to_string(static_cast<long>(::getpid())) + ".pcm";
+  {
+    std::FILE* init_fp = std::fopen(pcm_path.c_str(), "wb");
+    assert(init_fp != nullptr);
+    std::fclose(init_fp);
+  }
+  ::setenv("WAFEX_AUDIO_BACKEND", "alsa_dev", 1);
+  ::setenv("WAFEX_ALSA_PCM_PATH", pcm_path.c_str(), 1);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  assert(pcm != nullptr);
+  assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                            2, 48000, 1, 20000) == 0);
+
+  // Write 60,000 stereo S16_LE frames (240,000 bytes > 131,072-byte ring capacity)
+  // in 4,000-frame chunks to verify monotonic read_pos across ring wraparound.
+  constexpr size_t kChunkFrames = 4000;
+  constexpr size_t kChunks = 15;
+  std::vector<int16_t> chunk(kChunkFrames * 2, 0x1122);
+  for (size_t c = 0; c < kChunks; ++c) {
+    assert(snd_pcm_writei(pcm, chunk.data(), kChunkFrames) == static_cast<snd_pcm_sframes_t>(kChunkFrames));
+  }
+  assert(snd_pcm_drain(pcm) == 0);
+  assert(snd_pcm_close(pcm) == 0);
+
+  std::FILE* fp = std::fopen(pcm_path.c_str(), "rb");
+  assert(fp != nullptr);
+  assert(std::fseek(fp, 0, SEEK_END) == 0);
+  const long file_bytes = std::ftell(fp);
+  std::fclose(fp);
+  assert(file_bytes == static_cast<long>(kChunkFrames * kChunks * 4));
+
+  ::unlink(pcm_path.c_str());
+  ::unsetenv("WAFEX_AUDIO_BACKEND");
+  ::unsetenv("WAFEX_ALSA_PCM_PATH");
+  fex::alsa::ResetBridgeStateForTesting();
+}
+
 } // namespace
 
 int main() {
@@ -1522,5 +1564,6 @@ int main() {
   TestSetPeriodsNearPreservesPeriodSizeAndClampsBufferTime();
   TestStereoDefaultAvailMinFloorAndWriteiNotifySkip();
   TestLinuxAlsaDeviceBackend();
+  TestLinuxAlsaDeviceBackendWraparound();
   return 0;
 }
