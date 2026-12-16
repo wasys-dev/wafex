@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { inspectGeneratedCode } from "../Source/Interface/Utils/GeneratedCodeModule.mjs";
+import { inspectGeneratedCode } from "@wasys-dev/code-arena/GeneratedCodeModule.mjs";
 
 function uleb(value) {
   const out = [];

@@ -3,16 +3,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { GeneratedCodeArena } from "../Source/Interface/Utils/GeneratedCodeArena.mjs";
-import { createGeneratedCodeImports } from "../Source/Interface/Utils/GeneratedCodeImports.mjs";
-import { inspectGeneratedCode } from "../Source/Interface/Utils/GeneratedCodeModule.mjs";
+import { GeneratedCodeArena } from "@wasys-dev/code-arena/GeneratedCodeArena.mjs";
+import { createGeneratedCodeImports } from "@wasys-dev/code-arena/GeneratedCodeImports.mjs";
+import { inspectGeneratedCode } from "@wasys-dev/code-arena/GeneratedCodeModule.mjs";
 import { handleCodeCacheHostMessage } from "@wasys-dev/code-arena/CodeCacheHost.mjs";
 import {
   createPersistentCodeCache,
   createWasmModuleGcNudger,
   hashWasmBytes,
   selectPrecompileCandidates,
-} from "../Source/Interface/Utils/PersistentCodeCache.mjs";
+} from "@wasys-dev/code-arena/PersistentCodeCache.mjs";
 
 const codeCacheHostImport = /^import \{ handleCodeCacheHostMessage \} from "\.\/private-code-arena\/CodeCacheHost\.js";\s*$/m;
 
@@ -4373,7 +4373,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
 });
 
 test("inspectGeneratedCode validates imports without TextDecoder allocations and rejects reserved names with wrong kind", async () => {
-  const { inspectGeneratedCode } = await import("../Source/Interface/Utils/GeneratedCodeModule.mjs");
+  const { inspectGeneratedCode } = await import("@wasys-dev/code-arena/GeneratedCodeModule.mjs");
   const origDecode = TextDecoder.prototype.decode;
   let decodeCalls = 0;
   TextDecoder.prototype.decode = function (...args) {
@@ -5294,7 +5294,7 @@ test("PersistentCodeCache hydrateFromPackedBuffer works when TextDecoder rejects
 });
 
 test("Blink WebIDL SharedArrayBuffer audit: inspectGeneratedCode and getOrCompile(takeOwnership:true) never pass shared views to WebIDL APIs", async () => {
-  const { inspectGeneratedCode } = await import("../Source/Interface/Utils/GeneratedCodeModule.mjs");
+  const { inspectGeneratedCode } = await import("@wasys-dev/code-arena/GeneratedCodeModule.mjs");
   const OrigTextDecoder = globalThis.TextDecoder;
   globalThis.TextDecoder = class StrictBlinkTextDecoder extends OrigTextDecoder {
     decode(input, options) {
@@ -6155,7 +6155,7 @@ test("PersistentCodeCache schedules no timers or onPersist after close() and evi
 
 test("PersistentCodeCache avoids 32-bit byteOffset truncation on Wasm64 memory and compiles SharedArrayBuffer slices safely", async () => {
   const { readFileSync } = await import("node:fs");
-  const src = readFileSync(new URL("../Source/Interface/Utils/PersistentCodeCache.mjs", import.meta.url), "utf8");
+  const src = readFileSync(fileURLToPath(import.meta.resolve("@wasys-dev/code-arena/PersistentCodeCache.mjs")), "utf8");
   assert.equal(/byteOffset\s*>>>\s*2/.test(src), false);
   assert.equal(/byteOffset\s*&\s*3/.test(src), false);
 
@@ -6763,8 +6763,8 @@ test("evictIdleModules clears lastEntry and retains zero strong WeakRef refs aft
   const { fileURLToPath } = await import("node:url");
   const path = await import("node:path");
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const cacheUrl = new URL("../Source/Interface/Utils/PersistentCodeCache.mjs", import.meta.url).href;
-  const arenaUrl = new URL("../Source/Interface/Utils/GeneratedCodeArena.mjs", import.meta.url).href;
+  const cacheUrl = import.meta.resolve("@wasys-dev/code-arena/PersistentCodeCache.mjs");
+  const arenaUrl = import.meta.resolve("@wasys-dev/code-arena/GeneratedCodeArena.mjs");
 
   const m0Bytes = Array.from(makeWasm64Module(51n));
   const script = `

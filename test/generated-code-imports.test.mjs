@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createGeneratedCodeImports } from "../Source/Interface/Utils/GeneratedCodeImports.mjs";
-import { createPersistentCodeCache, hashWasmBytes } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
+import { createGeneratedCodeImports } from "@wasys-dev/code-arena/GeneratedCodeImports.mjs";
+import { createPersistentCodeCache, hashWasmBytes } from "@wasys-dev/code-arena/PersistentCodeCache.mjs";
 
 const memoryMaximum = 2;
 const i64 = 0x7e;

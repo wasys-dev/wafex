@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
+import { createPersistentCodeCache } from "@wasys-dev/code-arena/PersistentCodeCache.mjs";
 import {
   FexDispPixelFormat,
   FexDispPresentFlags,
@@ -2723,7 +2723,7 @@ test("patch_compiled_index_js appends in-place via SharedArrayBuffer.grow and fa
   assert.equal(mirror.rows.size, 0);
 
   // Verify PersistentCodeCache hydrates all 4 entries (original + appended) cleanly
-  const { createPersistentCodeCache } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const cache = createPersistentCodeCache({
     abiKey: "abi",
     hydrateFromHost: async () => posted2[0],

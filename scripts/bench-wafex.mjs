@@ -24,8 +24,8 @@ import {
 import { translateSpirvToWgsl } from "@wasys-dev/web-devices/gpu/SpirvToWgsl.js";
 import { createVulkanWebGPUExecutor, FexGpuVulkanOpcode } from "@wasys-dev/web-devices/gpu/VulkanWebGPUExecutor.js";
 import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "@wasys-dev/web-devices/gpu/SoftwareRasterizer.js";
-import { GeneratedCodeArena } from "../Source/Interface/Utils/GeneratedCodeArena.mjs";
-import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
+import { GeneratedCodeArena } from "@wasys-dev/code-arena/GeneratedCodeArena.mjs";
+import { createPersistentCodeCache } from "@wasys-dev/code-arena/PersistentCodeCache.mjs";
 
 function parseArgs(argv) {
   const args = {

@@ -7,7 +7,7 @@ import {
   createWasmModuleGcNudger,
   createPersistentCodeCache,
   selectPrecompileCandidates,
-} from "../Source/Interface/Utils/PersistentCodeCache.mjs";
+} from "@wasys-dev/code-arena/PersistentCodeCache.mjs";
 
 function makeWasmBytes(seed, len = 32) {
   const out = new Uint8Array(len);
@@ -405,7 +405,7 @@ print(json.dumps({
 });
 
 test("createPersistentCodeCache applies deltaRows on all_early_keys packed hydrate and supports cold hydrateIncremental", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const modBytes1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const modBytes2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
   const h1 = hashWasmBytes(modBytes1);
@@ -534,7 +534,7 @@ print(json.dumps({
 });
 
 test("PersistentCodeCache hydrateIncremental shares compiledModules without duplicating bytes and host modMap preserves hot blocks", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const modBytes1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const modBytes2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
   const h1 = hashWasmBytes(modBytes1);
@@ -601,7 +601,7 @@ print(json.dumps({
 });
 
 test("PersistentCodeCache materializes SharedArrayBuffer-backed packed entries and SAB caller views via scratch buffer", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const modBytes1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const modBytes2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
   const h1 = hashWasmBytes(modBytes1);
@@ -693,7 +693,7 @@ print(json.dumps({
 });
 
 test("PersistentCodeCache evictIdleModules drops byte-released and shared modules after idleMs and re-materializes from callerBytes", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const modBytes1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const modBytes2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
   const h1 = hashWasmBytes(modBytes1);
@@ -740,7 +740,7 @@ test("PersistentCodeCache evictIdleModules drops byte-released and shared module
 });
 
 test("PersistentCodeCache maybeCheckIdleModules protects hot reused modules during compilation bursts while dropping cold ones", async () => {
-  const { createPersistentCodeCache } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, tag & 0xff]);
   const hotBytes = makeMod(1);
   const coldBytes = makeMod(2);
@@ -840,7 +840,7 @@ print(json.dumps({
 });
 
 test("PersistentCodeCache re-hydrates from host at 32 and 128 misses when initial hydration was sparse (< 4096 rows) or all_early_keys", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
 
   const sharedBytesList = Array.from({ length: 10 }, (_, i) => makeMod(1000 + i));
@@ -896,7 +896,7 @@ test("PersistentCodeCache re-hydrates from host at 32 and 128 misses when initia
 });
 
 test("PersistentCodeCache re-hydrates at 256 misses when ready settled late or initial retries returned empty", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
   const sharedModBytes = makeMod(5001);
   const sharedHash = hashWasmBytes(sharedModBytes);
@@ -949,7 +949,7 @@ test("PersistentCodeCache re-hydrates at 256 misses when ready settled late or i
 });
 
 test("PersistentCodeCache keeps rehydrating past 4 attempts when skipReason=all_early_keys and hydratedEntries<4096", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
   const packRows = (rows) => {
     const enc = new TextEncoder();
@@ -1049,7 +1049,7 @@ test("PersistentCodeCache keeps rehydrating past 4 attempts when skipReason=all_
 });
 
 test("PersistentCodeCache supersedes wedged rehydrateInFlight after rehydrateStaleMs", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
   const sharedMod = makeMod(30001);
 
@@ -1106,7 +1106,7 @@ test("PersistentCodeCache supersedes wedged rehydrateInFlight after rehydrateSta
 });
 
 test("PersistentCodeCache shares lazily materialized modules to host pool and sibling with >=4096 lazy rows rehydrates them as sharedModuleHits", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
   const packRows = (rows) => {
     const enc = new TextEncoder();
@@ -1199,7 +1199,7 @@ test("PersistentCodeCache shares lazily materialized modules to host pool and si
 });
 
 test("PersistentCodeCache passes rehydrate metadata to hydrateFromHost and low-hydration worker absorbs post-rebuild packed entries", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const { execFileSync } = await import("node:child_process");
   const path = await import("node:path");
   const { fileURLToPath } = await import("node:url");
@@ -1312,7 +1312,7 @@ print(json.dumps({
 });
 
 test("PersistentCodeCache stuck on skipReason=all_early_keys (rowCount=128) ingests newly published packed rows once host count grows", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
   const packRows = (rows) => {
     const enc = new TextEncoder();
@@ -1389,7 +1389,7 @@ test("PersistentCodeCache stuck on skipReason=all_early_keys (rowCount=128) inge
 });
 
 test("PersistentCodeCache recovers from rowCount=128/deltaCount=256 all_early_keys and fires deferred rehydratePending once in-flight clears", async () => {
-  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { createPersistentCodeCache, hashWasmBytes } = await import("@wasys-dev/code-arena/PersistentCodeCache.mjs");
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
   const packRows = (rows) => {
     const enc = new TextEncoder();

@@ -524,9 +524,9 @@ def stage_arena(
 ):
     declarations = source / "private-code-arena"
     declarations.mkdir()
-    compatibility_assets = PROJECT / "Source" / "Interface" / "Utils"
+    optional_assets = PROJECT / "Source" / "Interface" / "Utils"
     public_info = validate_public_arena_package(public_package) if public_package else None
-    assets = public_info["source"] if public_info else compatibility_assets
+    assets = public_info["source"] if public_info else _resolve_code_arena_src()
 
     if public_info:
         for name in ARENA_SOURCES:
@@ -593,9 +593,9 @@ def stage_arena(
         module_sources["WorkerImports"] = assets
     module_sources.update(
         {
-            name: compatibility_assets
+            name: optional_assets
             for name in OPTIONAL_ARENA_SOURCES
-            if (compatibility_assets / f"{name}.mjs").is_file()
+            if (optional_assets / f"{name}.mjs").is_file()
         }
     )
     output.mkdir(parents=True)
@@ -1001,6 +1001,26 @@ def _resolve_distro_or_local_dir(kind, distro_root=None):
             return candidate
     raise FileNotFoundError(
         f"cannot locate @wasys-dev/web-devices src/{kind}; run 'pnpm install --no-lockfile', "
+        "set WAFEX_DISTRO_DIR, or pass --distro-source"
+    )
+
+
+def _resolve_code_arena_src(distro_root=None):
+    candidates = []
+    if distro_root is not None:
+        candidates.append(Path(distro_root) / "packages" / "code-arena" / "src")
+    candidates.append(PROJECT / "node_modules" / "@wasys-dev" / "code-arena" / "src")
+    env_distro = os.environ.get("WAFEX_DISTRO_DIR")
+    if env_distro:
+        candidates.append(Path(env_distro) / "packages" / "code-arena" / "src")
+    candidates.append(
+        PROJECT.parent / "linux-wasm-builder" / "sources" / "distro" / "packages" / "code-arena" / "src"
+    )
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    raise FileNotFoundError(
+        "cannot locate @wasys-dev/code-arena src; run 'pnpm install --no-lockfile', "
         "set WAFEX_DISTRO_DIR, or pass --distro-source"
     )
 
@@ -1730,7 +1750,11 @@ def stage_gpu(source, output, distro_root=None):
 
 
 def render_arena_module(name):
-    assets = PROJECT / "Source" / "Interface" / "Utils"
+    assets = (
+        _resolve_code_arena_src()
+        if name in ARENA_SOURCES
+        else PROJECT / "Source" / "Interface" / "Utils"
+    )
     script = (assets / f"{name}.mjs").read_text(encoding="utf-8")
     for dependency in (*ARENA_SOURCES, *OPTIONAL_ARENA_SOURCES):
         script = script.replace(f'"./{dependency}.mjs"', f'"./{dependency}.js"')
