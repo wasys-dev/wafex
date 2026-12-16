@@ -1292,10 +1292,26 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/MultiArch/AArch64Jit.cpp
     Source/MultiArch/RiscVJit.cpp
     Source/MultiArch/Arm32Jit.cpp)
+  set_target_properties(WafexMultiArch PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_include_directories(WafexMultiArch PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(WafexMultiArch PUBLIC WafexCodeEmitter)
+
+  find_path(NODE_NAPI_INCLUDE_DIR node_api.h
+    HINTS "$ENV{NODE_INCLUDE_DIR}"
+          "/home/whc/.nvm/versions/node/v25.9.0/include/node"
+          "/usr/include/node"
+          "/usr/local/include/node")
+  if(NODE_NAPI_INCLUDE_DIR)
+    add_library(wafex_multiarch_napi SHARED Source/MultiArch/MultiArchNapi.cpp)
+    target_include_directories(wafex_multiarch_napi PRIVATE ${NODE_NAPI_INCLUDE_DIR})
+    target_link_libraries(wafex_multiarch_napi PRIVATE WafexMultiArch)
+    set_target_properties(wafex_multiarch_napi PROPERTIES
+      PREFIX ""
+      OUTPUT_NAME "wafex_multiarch"
+      SUFFIX ".node")
+  endif()
 
   add_executable(wafex-multiarch Source/MultiArch/MultiArchRunner.cpp)
   target_link_libraries(wafex-multiarch PRIVATE WafexMultiArch)

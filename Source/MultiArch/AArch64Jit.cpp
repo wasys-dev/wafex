@@ -2746,6 +2746,128 @@ bool TryEmitFusedLoopCmpBranch(A64EmitCtx& Ctx,
   return false;
 }
 
+bool TryEmitFusedCmpCset(A64EmitCtx& Ctx,
+                           const std::vector<uint32_t>& Insns,
+                           size_t& Index,
+                           uint64_t& PC) {
+  if (Index + 1 >= Insns.size()) {
+    return false;
+  }
+  const uint32_t CmpInsn = Insns[Index];
+  const bool IsCmpReg = (CmpInsn & 0x7FE0FC1FU) == 0x6B00001FU;
+  const bool IsCmpImm = (CmpInsn & 0x7F80001FU) == 0x7100001FU;
+  if (!IsCmpReg && !IsCmpImm) {
+    return false;
+  }
+
+  auto IsCset = [](uint32_t Insn) -> bool {
+    // CSINC Rd, XZR/WZR, XZR/WZR, inv_cond: sf 0 0 11010100 11111 cond 0 1 11111 Rd
+    return (Insn & 0x7FFF0FE0U) == 0x1A9F07E0U;
+  };
+  if (!IsCset(Insns[Index + 1])) {
+    return false;
+  }
+  size_t CsetCount = 1;
+  if (Index + 2 < Insns.size() && IsCset(Insns[Index + 2])) {
+    CsetCount = 2;
+  }
+
+  // Verify NZCV is dead after the CSET(s)
+  bool FlagsLive = false;
+  bool ReachedTerminator = false;
+  for (size_t K = Index + 1 + CsetCount; K < Insns.size(); ++K) {
+    const uint32_t Follow = Insns[K];
+    const bool IsBCond = (Follow & 0xFF000010U) == 0x54000000U;
+    const bool IsCSel = (Follow & 0x1FE00000U) == 0x1A800000U;
+    const bool IsCCmp = (Follow & 0x1FE00C00U) == 0x1A400000U;
+    const bool IsAdcSbc = (Follow & 0x1FE00000U) == 0x1A000000U;
+    if (IsBCond || IsCSel || IsCCmp || IsAdcSbc) {
+      FlagsLive = true;
+      break;
+    }
+    if ((Follow & 0x1F800000U) == 0x31000000U ||
+        (Follow & 0x1F200000U) == 0x2B000000U ||
+        (Follow & 0x7FE00000U) == 0x6A000000U ||
+        (Follow & 0x7F800000U) == 0x72000000U) {
+      break;
+    }
+    // RET / BR / BLR / B / BL: end of block
+    if ((Follow & 0xFE1FFC1FU) == 0xD61F0000U || (Follow & 0x7C000000U) == 0x14000000U) {
+      ReachedTerminator = true;
+      break;
+    }
+  }
+  if (FlagsLive || !ReachedTerminator) {
+    return false;
+  }
+
+  // Check all CSET conditions are supported (not VS/VC/AL/NV)
+  for (size_t C = 0; C < CsetCount; ++C) {
+    const uint32_t InvCond = Bits(Insns[Index + 1 + C], 15, 12);
+    const uint32_t TrueCond = InvCond ^ 1U;
+    if (TrueCond == 6 || TrueCond == 7 || TrueCond >= 14) {
+      return false;
+    }
+    // MI/PL (4/5) need subtraction sign; keep simple to EQ/NE/CS/CC/HI/LS/GE/LT/GT/LE
+    if (TrueCond == 4 || TrueCond == 5) {
+      return false;
+    }
+  }
+
+  const bool CmpIs64 = Bit(CmpInsn, 31);
+  const uint32_t Rn = Bits(CmpInsn, 9, 5);
+  auto& FE = Ctx.FE;
+
+  Ctx.LoadGPR(Rn, true, CmpIs64);
+  FE.LocalSet(GuestGPRCache::kTemp1);
+  if (IsCmpReg) {
+    const uint32_t Rm = Bits(CmpInsn, 20, 16);
+    Ctx.LoadGPR(Rm, false, CmpIs64);
+  } else {
+    const uint64_t Imm = Bits(CmpInsn, 21, 10) << (Bit(CmpInsn, 22) ? 12U : 0U);
+    FE.I64Const(static_cast<int64_t>(Imm));
+  }
+  FE.LocalSet(GuestGPRCache::kTemp2);
+
+  for (size_t C = 0; C < CsetCount; ++C) {
+    const uint32_t CsetInsn = Insns[Index + 1 + C];
+    const bool RdIs64 = Bit(CsetInsn, 31);
+    const uint32_t Rd = Bits(CsetInsn, 4, 0);
+    const uint32_t TrueCond = Bits(CsetInsn, 15, 12) ^ 1U;
+    const bool SignedCond = (TrueCond >= 10 && TrueCond <= 13);
+
+    FE.LocalGet(GuestGPRCache::kTemp1);
+    if (SignedCond && !CmpIs64) {
+      FE.I32WrapI64();
+      FE.I64ExtendI32S();
+    }
+    FE.LocalGet(GuestGPRCache::kTemp2);
+    if (SignedCond && !CmpIs64) {
+      FE.I32WrapI64();
+      FE.I64ExtendI32S();
+    }
+
+    switch (TrueCond) {
+      case 0: FE.I64Eq(); break;
+      case 1: FE.I64Ne(); break;
+      case 2: FE.I64GeU(); break;
+      case 3: FE.I64LtU(); break;
+      case 8: FE.I64GtU(); break;
+      case 9: FE.I64LeU(); break;
+      case 10: FE.I64GeS(); break;
+      case 11: FE.I64LtS(); break;
+      case 12: FE.I64GtS(); break;
+      case 13: FE.I64LeS(); break;
+    }
+    FE.I64ExtendI32U();
+    Ctx.StoreGPR(Rd, false, RdIs64);
+  }
+
+  Index += CsetCount;
+  PC += (1 + CsetCount) * 4;
+  return true;
+}
+
 fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
                                         uint64_t BaseVAddr,
                                         const MultiArchModuleImports& Imports,
@@ -2807,6 +2929,9 @@ fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
           TryEmitFusedLoopCmpBranch(Ctx, Insn, Block.Insns[I + 1], PC + 4, Block.HasIntraLoop)) {
         ++I;
         PC += 8;
+        continue;
+      }
+      if (TryEmitFusedCmpCset(Ctx, Block.Insns, I, PC)) {
         continue;
       }
     }
