@@ -180,6 +180,9 @@ struct DisplaySurfaceState {
   uint8_t ModKeyMask = 0;
   int32_t CursorX = 0;
   int32_t CursorY = 0;
+  FexDispEvent PendingQueue[64] {};
+  uint8_t PendingHead = 0;
+  uint8_t PendingCount = 0;
 };
 
 enum class DisplayBackendMode {
@@ -429,6 +432,9 @@ void DestroyLinuxDisplaySurface(DisplaySurfaceState& Surface) noexcept {
     }
   }
   Surface.EvdevFdCount = 0;
+  Surface.PendingHead = 0;
+  Surface.PendingCount = 0;
+  Surface.ModKeyMask = 0;
 }
 
 void OpenLinuxEvdevDevices(DisplaySurfaceState& Surface) noexcept {
@@ -667,48 +673,71 @@ int32_t PollLinuxDisplayEvents(DisplaySurfaceState& Surface, FexDispEventRing* R
   }
 
   int32_t Pushed = 0;
+  while (Surface.PendingCount > 0 && static_cast<uint32_t>(Pushed) < Limit) {
+    if (!fex_disp_event_ring_push(Ring, &Surface.PendingQueue[Surface.PendingHead])) {
+      return Pushed;
+    }
+    Surface.PendingHead = static_cast<uint8_t>((Surface.PendingHead + 1u) & 63u);
+    --Surface.PendingCount;
+    ++Pushed;
+  }
+  if (static_cast<uint32_t>(Pushed) >= Limit) {
+    return Pushed;
+  }
+
+  bool RingFull = false;
+  auto EmitEvent = [&](const FexDispEvent& Ev) {
+    if (!RingFull && static_cast<uint32_t>(Pushed) < Limit) {
+      if (fex_disp_event_ring_push(Ring, &Ev)) {
+        ++Pushed;
+        return;
+      }
+      RingFull = true;
+    }
+    if (Surface.PendingCount < 64u) {
+      const uint8_t Tail = static_cast<uint8_t>((Surface.PendingHead + Surface.PendingCount) & 63u);
+      Surface.PendingQueue[Tail] = Ev;
+      ++Surface.PendingCount;
+    }
+  };
+
   struct input_event Batch[64] {};
-  for (size_t FdIdx = 0; FdIdx < Surface.EvdevFdCount && static_cast<uint32_t>(Pushed) < Limit; ++FdIdx) {
+  for (size_t FdIdx = 0;
+       FdIdx < Surface.EvdevFdCount && static_cast<uint32_t>(Pushed) < Limit && !RingFull && Surface.PendingCount == 0;
+       ++FdIdx) {
     const int EvFd = Surface.EvdevFds[FdIdx];
     if (EvFd < 0) {
       continue;
     }
     bool HasPendingMotion = false;
     FexDispEvent PendingMotion {};
-    auto FlushPendingMotion = [&]() -> bool {
+    auto FlushPendingMotion = [&]() {
       if (!HasPendingMotion) {
-        return true;
+        return;
       }
       HasPendingMotion = false;
-      if (!fex_disp_event_ring_push(Ring, &PendingMotion)) {
-        return false;
-      }
-      ++Pushed;
-      return true;
+      EmitEvent(PendingMotion);
     };
 
-    bool RingFull = false;
-    while (static_cast<uint32_t>(Pushed) < Limit && !RingFull) {
-      const size_t Want = std::min<size_t>(Limit - static_cast<uint32_t>(Pushed), 64u);
+    while (static_cast<uint32_t>(Pushed) < Limit && !RingFull && Surface.PendingCount == 0) {
       ssize_t N = 0;
       do {
-        N = ::read(EvFd, Batch, Want * sizeof(struct input_event));
+        N = ::read(EvFd, Batch, sizeof(Batch));
       } while (N < 0 && errno == EINTR);
       if (N < static_cast<ssize_t>(sizeof(struct input_event))) {
         break;
       }
 
       const size_t Count = static_cast<size_t>(N) / sizeof(struct input_event);
-      for (size_t i = 0; i < Count && static_cast<uint32_t>(Pushed) < Limit; ++i) {
+      for (size_t i = 0; i < Count; ++i) {
         const struct input_event& Ev = Batch[i];
         const uint32_t TimestampMs = static_cast<uint32_t>(
           static_cast<uint64_t>(Ev.input_event_sec) * 1000ull +
           static_cast<uint64_t>(Ev.input_event_usec) / 1000ull);
 
         if (Ev.type == EV_SYN) {
-          if (Ev.code == SYN_REPORT && !FlushPendingMotion()) {
-            RingFull = true;
-            break;
+          if (Ev.code == SYN_REPORT) {
+            FlushPendingMotion();
           }
           continue;
         }
@@ -753,13 +782,7 @@ int32_t PollLinuxDisplayEvents(DisplaySurfaceState& Surface, FexDispEventRing* R
           continue;
         }
 
-        if (!FlushPendingMotion()) {
-          RingFull = true;
-          break;
-        }
-        if (static_cast<uint32_t>(Pushed) >= Limit) {
-          break;
-        }
+        FlushPendingMotion();
 
         FexDispEvent Out {};
         Out.timestamp_ms = TimestampMs;
@@ -821,20 +844,14 @@ int32_t PollLinuxDisplayEvents(DisplaySurfaceState& Surface, FexDispEventRing* R
           continue;
         }
 
-        if (!fex_disp_event_ring_push(Ring, &Out)) {
-          RingFull = true;
-          break;
-        }
-        ++Pushed;
+        EmitEvent(Out);
       }
 
-      if (N < static_cast<ssize_t>(Want * sizeof(struct input_event))) {
+      if (N < static_cast<ssize_t>(sizeof(Batch))) {
         break;
       }
     }
-    if (!RingFull && static_cast<uint32_t>(Pushed) < Limit) {
-      FlushPendingMotion();
-    }
+    FlushPendingMotion();
   }
   return Pushed;
 }

@@ -627,6 +627,84 @@ int main() {
     std::filesystem::remove_all(TempDir);
   }
 
+  // Verify MaxEvents=1 zero-drop PendingQueue regression test.
+  {
+    const auto TempDir = std::filesystem::temp_directory_path() /
+                         ("wafex_evdev_max1_test_" + std::to_string(static_cast<long>(::getpid())));
+    std::filesystem::create_directories(TempDir);
+    const auto FbPath = TempDir / "fb0.bin";
+    const auto EvPath = TempDir / "event0.bin";
+
+    {
+      std::ofstream FbOut(FbPath, std::ios::binary | std::ios::trunc);
+      std::vector<uint8_t> Zeros(64, 0);
+      FbOut.write(reinterpret_cast<const char*>(Zeros.data()), static_cast<std::streamsize>(Zeros.size()));
+    }
+    {
+      struct input_event Evs[6] {};
+      Evs[0].type = EV_ABS; Evs[0].code = ABS_X; Evs[0].value = 100;
+      Evs[1].type = EV_KEY; Evs[1].code = KEY_A; Evs[1].value = 1;
+      Evs[2].type = EV_ABS; Evs[2].code = ABS_X; Evs[2].value = 120;
+      Evs[3].type = EV_ABS; Evs[3].code = ABS_Y; Evs[3].value = 240;
+      Evs[4].type = EV_SYN; Evs[4].code = SYN_REPORT; Evs[4].value = 0;
+      Evs[5].type = EV_KEY; Evs[5].code = KEY_B; Evs[5].value = 1;
+      std::ofstream EvOut(EvPath, std::ios::binary | std::ios::trunc);
+      EvOut.write(reinterpret_cast<const char*>(Evs), sizeof(Evs));
+    }
+
+    ::setenv("WAFEX_DISPLAY_BACKEND", "fbdev", 1);
+    ::setenv("WAFEX_FBDEV_PATH", FbPath.c_str(), 1);
+    ::setenv("WAFEX_EVDEV_PATH", EvPath.c_str(), 1);
+
+    std::vector<uint8_t> GuestFB(4 * 4 * 4, 0);
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_CREATE;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 4;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = 4;
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = FEX_DISP_FORMAT_ABGR8888;
+    Frame.State.gregs[FEXCore::X86State::REG_R10] = reinterpret_cast<uint64_t>(GuestFB.data());
+    Frame.State.gregs[FEXCore::X86State::REG_R8] = 16;
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    const int64_t Surf = static_cast<int64_t>(Frame.State.gregs[FEXCore::X86State::REG_RAX]);
+    assert(Surf >= 0x10000);
+
+    auto PollOne = [&](FexDispEvent& Out) -> int64_t {
+      FexDispEventRing Ring {};
+      fex_disp_event_ring_init(&Ring, FEX_DISP_EVENT_RING_CAPACITY);
+      Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_POLL_EVENTS;
+      Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Surf);
+      Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(&Ring);
+      Frame.State.gregs[FEXCore::X86State::REG_RDX] = 1;
+      assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+      const int64_t Rc = static_cast<int64_t>(Frame.State.gregs[FEXCore::X86State::REG_RAX]);
+      if (Rc == 1) {
+        Out = Ring.events[0];
+      }
+      return Rc;
+    };
+
+    FexDispEvent Ev {};
+    assert(PollOne(Ev) == 1);
+    assert(Ev.type == FEX_DISP_EVENT_MOUSE_MOTION && Ev.x == 100 && Ev.dx == 100);
+    assert(PollOne(Ev) == 1);
+    assert(Ev.type == FEX_DISP_EVENT_KEY_DOWN && Ev.key_or_button == KEY_A);
+    assert(PollOne(Ev) == 1);
+    assert(Ev.type == FEX_DISP_EVENT_MOUSE_MOTION && Ev.x == 120 && Ev.y == 240 && Ev.dx == 20 && Ev.dy == 240);
+    assert(PollOne(Ev) == 1);
+    assert(Ev.type == FEX_DISP_EVENT_KEY_DOWN && Ev.key_or_button == KEY_B);
+    assert(PollOne(Ev) == 0);
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_DESTROY;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Surf);
+    assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+    assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+
+    ::unsetenv("WAFEX_DISPLAY_BACKEND");
+    ::unsetenv("WAFEX_FBDEV_PATH");
+    ::unsetenv("WAFEX_EVDEV_PATH");
+    std::filesystem::remove_all(TempDir);
+  }
+
   // Verify DRM command-ring wraparound submission (3-iovec WriteAllIov).
   {
     const auto TempDir = std::filesystem::temp_directory_path() /
