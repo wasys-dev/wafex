@@ -292,6 +292,21 @@ namespace {
   void EmitRoundedFloatToGPR(LoweringContext& Context, IR::OrderedNodeWrapper Scalar, IR::OpSize SourceSize, IR::OpSize DestinationSize,
                              bool DeadResult, uint32_t DestinationLocal) {
     auto& Function = Context.Function;
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        EmitSnapshotRawScalarBits(Context, Scalar, SourceSize);
+        EmitRoundToBits(Function, SourceSize, IR::RoundMode::Nearest);
+        EmitFloatInRange(Function, WasmScratchLocal2, SourceSize, DestinationSize, false);
+        Function.If();
+        EmitConversionFromLocal(Function, WasmScratchLocal2, SourceSize, DestinationSize);
+        Function.LocalSet(DestinationLocal);
+        Function.Else();
+        EmitSignedIndefinite(Function, DestinationSize);
+        Function.LocalSet(DestinationLocal);
+        Function.End();
+      }
+      return;
+    }
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
     if (!DeadResult) {
