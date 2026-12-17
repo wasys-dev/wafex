@@ -217,8 +217,9 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
   const isArm64 = manifest.arch === 'arm64';
   const syscallTable = makeSyscallTable(manifest.arch);
   const traceSyscalls = Boolean(process.env.TRACE_SYSCALLS);
+  const enableFastPid = Boolean(process.env.WAFEX_FAST_PID);
   if (frame.fast_pid_off) {
-    view.setBigUint64(frameBase + frame.fast_pid_off, (isArm64 && !traceSyscalls) ? 1000n : 0n, true);
+    view.setBigUint64(frameBase + frame.fast_pid_off, (isArm64 && !traceSyscalls && enableFastPid) ? 1000n : 0n, true);
   }
 
   const table = new WebAssembly.Table({ element: 'anyfunc', initial: 4096n, address: 'i64' });

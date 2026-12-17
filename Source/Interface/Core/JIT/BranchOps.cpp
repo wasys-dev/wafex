@@ -4,6 +4,8 @@
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 
+#include <FEXCore/Core/GuestArch.h>
+
 #include <bit>
 #include <cerrno>
 #include <cstddef>
@@ -1572,6 +1574,94 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     Function.End();
     Function.End();
   } else {
+    if (!IsDecodedSyscall && HasRawSyscall && SystemImports && SystemImports->FastSyscall &&
+        SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
+        GuestAddressSize == IR::OpSize::i64Bit) {
+      constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
+      constexpr uint32_t RaxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
+      constexpr uint32_t GuestArchOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.GuestArchTag);
+      constexpr uint32_t SyscallNrOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.SyscallNr);
+      constexpr uint32_t FastCtxPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry);
+
+      Function.Block();
+      const uint32_t Arm64FastMissDepth = Function.CurrentControlDepth();
+      auto BranchArm64FastMiss = [&](const char* Msg) {
+        const uint32_t CurDepth = Function.CurrentControlDepth();
+        Require(CurDepth >= Arm64FastMissDepth, "Wasm64 Arm64 fast syscall miss depth underflow");
+        Require(Function.BrIfUnlikely(CurDepth - Arm64FastMissDepth), Msg);
+      };
+
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I32Load(GuestArchOffset), "Wasm64 could not load GuestArchTag at Arm64 fast syscall");
+      Function.I32Const(static_cast<int32_t>(FEXCore::GuestArch::Arm64));
+      Function.I32Ne();
+      BranchArm64FastMiss("Wasm64 could not branch on non-Arm64 guest at fast syscall");
+
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(FastCtxPtrOffset), "Wasm64 could not load FastSyscallContext ptr");
+      Function.LocalTee(WasmScratchLocal1);
+      Function.I64Eqz();
+      BranchArm64FastMiss("Wasm64 could not branch on null FastSyscallContext");
+
+      Function.LocalGet(WasmScratchLocal1);
+      Require(Function.I32Load(offsetof(WasmFastSyscallContext, FastFlags)),
+              "Wasm64 could not load FastSyscallContext::FastFlags");
+      Function.I32Const(static_cast<int32_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
+      Function.I32And();
+      Function.I32Eqz();
+      BranchArm64FastMiss("Wasm64 could not branch on FastFlags");
+
+      Function.LocalGet(WasmScratchLocal1);
+      Require(Function.I64Load(offsetof(WasmFastSyscallContext, SudEnabledPtr)),
+              "Wasm64 could not load FastSyscallContext::SudEnabledPtr");
+      Function.LocalTee(WasmScratchLocal0);
+      Function.I64Eqz();
+      BranchArm64FastMiss("Wasm64 could not branch on null SudEnabledPtr");
+      Function.LocalGet(WasmScratchLocal0);
+      Require(Function.I32Load(0), "Wasm64 could not load SudEnabled");
+      BranchArm64FastMiss("Wasm64 could not branch on active SUD");
+
+      // Arm64 __NR_{sched_yield=124, getpid=172, getppid=173, gettid=178} match wasm64 linux.syscall_flags.
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(SyscallNrOffset), "Wasm64 could not load GuestExt.SyscallNr");
+      Function.LocalTee(WasmScratchLocal2);
+      Function.I64Const(172);
+      Function.I64Eq();
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(173);
+      Function.I64Eq();
+      Function.I32Or();
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(178);
+      Function.I64Eq();
+      Function.I32Or();
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(124);
+      Function.I64Eq();
+      Function.I32Or();
+      Function.I32Eqz();
+      BranchArm64FastMiss("Wasm64 could not branch on non-leaf Arm64 syscall");
+
+      Function.LocalGet(WasmScratchLocal2);
+      if (SystemImports->RawSyscallFlags) {
+        for (int i = 0; i < 6; ++i) {
+          Function.I64Const(0);
+        }
+        Function.Call(ImportTracker->Map(*SystemImports->RawSyscallFlags));
+      } else {
+        Function.Call(ImportTracker->Map(*SystemImports->RawSyscall0));
+      }
+      Function.LocalSet(WasmScratchLocal2);
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal2);
+      Require(Function.I64Store(RaxOffset), "Wasm64 could not store Arm64 raw syscall return");
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(RipOffset), "Wasm64 could not load Arm64 RIP after raw syscall");
+      Function.LocalSet(WasmScratchLocal1);
+      EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
+                           std::nullopt, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
+      Function.End();
+    }
     if (!IsDecodedSyscall && SystemImports && SystemImports->InlineArm64GetpidOffset &&
         SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
         GuestAddressSize == IR::OpSize::i64Bit) {
