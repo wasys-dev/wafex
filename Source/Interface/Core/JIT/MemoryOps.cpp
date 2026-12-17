@@ -1324,7 +1324,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.I64LeU();
-      Function.If();
+      Function.IfLikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.LocalGet(FirstDeltaLocal);
       Function.I64Add();

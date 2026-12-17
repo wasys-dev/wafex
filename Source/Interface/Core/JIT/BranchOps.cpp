@@ -419,12 +419,16 @@ void EmitBlockJump(LoweringContext& Context, uint32_t Target) {
   Require(Context.Function.Br(DepthToDispatchLoop(Context)), "Wasm64 could not jump back to the dispatcher");
 }
 
-void EmitConditionalBlockJump(LoweringContext& Context, uint32_t Target) {
+void EmitConditionalBlockJump(LoweringContext& Context, uint32_t Target, bool Likely = false) {
   if (const auto Depth = DirectBranchDepth(Context, Target)) {
     Require(Context.Function.BrIf(*Depth), "Wasm64 could not emit conditional direct block jump to {}", Target);
     return;
   }
-  Context.Function.If();
+  if (Likely) {
+    Context.Function.IfLikely();
+  } else {
+    Context.Function.If();
+  }
   Context.Function.I64Const(Target);
   Context.Function.LocalSet(WasmBlockIndexLocal);
   Require(Context.Function.Br(DepthToDispatchLoop(Context)), "Wasm64 could not emit conditional dispatch jump to {}", Target);
@@ -1807,7 +1811,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
         Function.LocalGet(WasmScratchLocal1);
         Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
         Function.I64Eq();
-        EmitConditionalBlockJump(*this, Target.BlockIndex);
+        EmitConditionalBlockJump(*this, Target.BlockIndex, true);
       }
     } else if (EntryPointTargets != nullptr && !EntryPointTargets->empty()) {
       const size_t Limit = Exit->Hint == IR::BranchHint::Return ? 8u : (Exit->Hint == IR::BranchHint::None ? 64u : 4u);

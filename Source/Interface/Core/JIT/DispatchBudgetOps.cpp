@@ -13,8 +13,14 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
 
   if (Context.HasLocalBudget) {
     Function.LocalGet(WasmBudgetLocal);
-    Function.I64Eqz();
+    Function.I64Const(1);
+    Function.I64Sub();
+    Function.LocalTee(WasmBudgetLocal);
+    Function.I64Const(0);
+    Function.I64LtS();
     Function.IfUnlikely();
+    Function.I64Const(0);
+    Function.LocalSet(WasmBudgetLocal);
     Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
     Function.LocalSet(WasmActiveGuestRIPLocal);
     if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
@@ -30,10 +36,6 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
       Function.Return();
     }
     Function.End();
-    Function.LocalGet(WasmBudgetLocal);
-    Function.I64Const(1);
-    Function.I64Sub();
-    Function.LocalSet(WasmBudgetLocal);
     return;
   }
 
