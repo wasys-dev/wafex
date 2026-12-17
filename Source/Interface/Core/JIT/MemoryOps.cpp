@@ -216,6 +216,15 @@ void LoweringContext::Op_LoadContext(IR::Ref CodeNode, const IR::IROp_Header* IR
   const auto* Load = IR.GetOp<IR::IROp_LoadContext>(CodeNode);
   Require(Load->Class == IR::RegClass::GPR, "Wasm64 only lowers GPR context loads");
   ValidateContextAccess(Load->Offset, IROp->Size);
+  if (CacheExtGPR) {
+    if (const auto ExtIdx = TryGetExtGPRIndex(Load->Offset, IROp->Size)) {
+      const IR::PhysicalRegister Destination(CodeNode);
+      Require(!Destination.IsInvalid(), "Wasm64 LoadContext has an invalid destination register");
+      Function.LocalGet(WasmExtGPRLocalBase + *ExtIdx);
+      Function.LocalSet(LocalForRegister(Destination));
+      return;
+    }
+  }
   if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(IROp->Size))) {
     EmitFlushContextRawFlags(Function);
   }
@@ -231,6 +240,13 @@ void LoweringContext::Op_StoreContext(IR::Ref CodeNode, const IR::IROp_Header* I
   const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
   Require(Store->Class == IR::RegClass::GPR, "Wasm64 only lowers GPR context stores");
   ValidateContextAccess(Store->Offset, IROp->Size);
+  if (CacheExtGPR) {
+    if (const auto ExtIdx = TryGetExtGPRIndex(Store->Offset, IROp->Size)) {
+      EmitValue(Function, IR, Store->Value, GuestEntry);
+      Function.LocalSet(WasmExtGPRLocalBase + *ExtIdx);
+      return;
+    }
+  }
   const bool OverlapsRawFlags = ContextAccessOverlapsRawFlags(Store->Offset, ScalarSize(IROp->Size));
   if (OverlapsRawFlags) {
     EmitFlushContextRawFlags(Function);

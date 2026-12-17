@@ -1571,8 +1571,38 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
                          std::nullopt, GuestEntry, SelfReturnCallRelocs, false, false, FastMem);
     Function.End();
     Function.End();
-  } else if (HasLocalBudget) {
-    EmitFlushLocalBudget(Function);
+  } else {
+    if (!IsDecodedSyscall && SystemImports && SystemImports->InlineArm64GetpidOffset &&
+        SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
+        GuestAddressSize == IR::OpSize::i64Bit) {
+      constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
+      constexpr uint32_t RaxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
+      constexpr uint32_t SyscallNrOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.SyscallNr);
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(*SystemImports->InlineArm64GetpidOffset),
+              "Wasm64 could not load inline Arm64 getpid value");
+      Function.LocalTee(WasmScratchLocal2);
+      Function.I64Eqz();
+      Function.I32Eqz();
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(SyscallNrOffset), "Wasm64 could not load GuestExt.SyscallNr");
+      Function.I64Const(172); // Arm64 __NR_getpid
+      Function.I64Eq();
+      Function.I32And();
+      Function.If();
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal2);
+      Require(Function.I64Store(RaxOffset), "Wasm64 could not store inline Arm64 getpid return");
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(RipOffset), "Wasm64 could not load Arm64 RIP after inline getpid");
+      Function.LocalSet(WasmScratchLocal1);
+      EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
+                           std::nullopt, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
+      Function.End();
+    }
+    if (HasLocalBudget) {
+      EmitFlushLocalBudget(Function);
+    }
   }
   Function.I64Const(static_cast<int64_t>(Reason));
   Function.Return();
@@ -1670,6 +1700,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
                           SystemImports->TailBlockType && SelfReturnCallRelocs != nullptr;
   const bool HasSmallerExitDirty =
     ExitDirtyRegisters.GPRMask != DirtyRegisters.GPRMask ||
+    ExitDirtyRegisters.ExtGPRMask != DirtyRegisters.ExtGPRMask ||
     ExitDirtyRegisters.XMMMask != DirtyRegisters.XMMMask ||
     ExitDirtyRegisters.NZCV != DirtyRegisters.NZCV ||
     ExitDirtyRegisters.PF != DirtyRegisters.PF ||

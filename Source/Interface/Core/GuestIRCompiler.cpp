@@ -218,6 +218,10 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     Imports.ResolveTailTarget = *ResolveIdx;
     Imports.TailBlockType = BlockTypeIdx;
     Imports.DirectFunctionBaseIndex = *ResolveIdx + 1;
+    if (Arch == FEXCore::GuestArch::Arm64) {
+      Imports.InlineArm64GetpidOffset =
+          offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry);
+    }
   }
 
   const FEXCore::IR::OpSize AddrSize =

@@ -158,6 +158,7 @@ struct WasmSystemImports {
   std::optional<uint32_t> SSEHalfConvert;
   std::optional<uint32_t> ResolveTailTarget;
   std::optional<uint32_t> FastSyscall;
+  std::optional<uint32_t> InlineArm64GetpidOffset;
   std::optional<uint32_t> RawSyscall0;
   std::optional<uint32_t> RawSyscall3;
   std::optional<uint32_t> RawSyscallFlags;
@@ -238,7 +239,28 @@ namespace Wasm64 {
   constexpr uint32_t WasmDeferredRetSrc1Local = WasmNZCVLocal + 11;
   constexpr uint32_t WasmDeferredRetSrc2Local = WasmNZCVLocal + 12;
   constexpr uint32_t WasmDefaultMxcsrLocal = WasmNZCVLocal + 13;
+  constexpr uint32_t GuestExtGPRCount = 16;
+  constexpr uint32_t WasmExtGPRLocalBase = WasmDefaultMxcsrLocal + 1;
   constexpr uint64_t WasmInvalidStackPageSentinel = UINT64_C(0x5A5A5A5A5A5A5001);
+
+  inline std::optional<uint32_t> TryGetExtGPRIndex(uint32_t Offset, IR::OpSize Size) noexcept {
+    if (Size != IR::OpSize::i64Bit) {
+      return std::nullopt;
+    }
+    constexpr uint32_t Base = offsetof(FEXCore::Core::CPUState, GuestExt.ExtGPR[0]);
+    constexpr uint32_t End = Base + GuestExtGPRCount * sizeof(uint64_t);
+    if (Offset < Base || Offset >= End || ((Offset - Base) & 7u) != 0) {
+      return std::nullopt;
+    }
+    return static_cast<uint32_t>((Offset - Base) >> 3);
+  }
+
+  inline bool ContextAccessOverlapsExtGPR(uint32_t Offset, uint64_t Bytes) noexcept {
+    constexpr uint64_t Base = offsetof(FEXCore::Core::CPUState, GuestExt.ExtGPR[0]);
+    constexpr uint64_t End = Base + GuestExtGPRCount * sizeof(uint64_t);
+    const uint64_t Start = Offset;
+    return Start < End && (Start + Bytes) > Base;
+  }
 
 
   uint32_t LocalForRegister(IR::PhysicalRegister Register);
@@ -274,9 +296,10 @@ namespace Wasm64 {
     bool AF = false;
     bool NZCV = false;
     uint32_t XMMMask = 0;
+    uint16_t ExtGPRMask = 0;
 
     static constexpr GuestRegisterMask All() {
-      return {0xFFFFu, true, true, true, 0xFFFFu};
+      return {0xFFFFu, true, true, true, 0xFFFFu, 0u};
     }
   };
 
@@ -402,6 +425,7 @@ namespace Wasm64 {
     bool HasHoistedFastSyscall = false;
     bool HasDeferredSyscallR11 = false;
     bool HasHoistedDefaultMxcsr = false;
+    bool CacheExtGPR = false;
     std::optional<uint64_t> DeferredSyscallRipStore {};
     struct DeferredReturnFlagsState {
       uint32_t Width = 0; // 32 or 64

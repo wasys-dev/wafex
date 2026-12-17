@@ -195,7 +195,7 @@ void PrintManifest(const LoadedELF& Elf) {
               static_cast<unsigned long long>(Elf.MemoryPages * 65536ULL));
   std::printf("\"frame\":{\"size\":%zu,\"rip\":%llu,\"gregs\":%llu,\"extgpr\":%llu,\"xmm\":%llu,\"budget\":%llu,"
               "\"tpidr\":%llu,\"syscall_nr\":%llu,\"syscall_args\":%llu,"
-              "\"tail_cache_ptr\":%llu,\"global_epoch_ptr\":%llu},"
+              "\"tail_cache_ptr\":%llu,\"global_epoch_ptr\":%llu,\"fast_pid_off\":%llu},"
               "\"tail_cache\":{\"size\":%zu,\"entries_off\":%zu,\"bytes\":%zu},",
               sizeof(CpuStateFrame),
               static_cast<unsigned long long>(RipOffset),
@@ -208,6 +208,7 @@ void PrintManifest(const LoadedELF& Elf) {
               static_cast<unsigned long long>(SyscallArgsOffset),
               static_cast<unsigned long long>(offsetof(CpuStateFrame, Pointers.L2Pointer)),
               static_cast<unsigned long long>(offsetof(CpuStateFrame, Pointers.MonoBackpatcherWrite)),
+              static_cast<unsigned long long>(offsetof(CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry)),
               FEXCore::CPU::WasmTailCacheSize,
               offsetof(FEXCore::CPU::WasmTailCache, Entries),
               sizeof(FEXCore::CPU::WasmTailCache));
