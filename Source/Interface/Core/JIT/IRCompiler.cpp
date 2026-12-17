@@ -2771,7 +2771,8 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
                           const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker,
                           bool CheckCsIdx, bool Is64BitGuest, std::optional<uint64_t> ConstNewRIP,
                           uint64_t GuestEntry, fextl::vector<size_t>* SelfReturnCallRelocs,
-                          bool HasLocalBudget, bool HasDeferredSyscallR11, WasmFastMemTracker* FastMem) {
+                          bool HasLocalBudget, bool HasDeferredSyscallR11, WasmFastMemTracker* FastMem,
+                          bool IsReturnExit) {
   if (HasDeferredSyscallR11) {
     EmitFlushDeferredSyscallR11(Function, FastMem);
   }
@@ -2807,6 +2808,8 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     }
 
     const bool Pure64Bit = Is64BitGuest && !CheckCsIdx;
+    const std::optional<uint32_t> DirectModuleTarget =
+      (Pure64Bit && ConstNewRIP && SystemImports) ? SystemImports->FindDirectModuleTarget(*ConstNewRIP) : std::nullopt;
     constexpr uint32_t Entries = offsetof(WasmTailCache, Entries);
     if (Pure64Bit && ConstNewRIP && *ConstNewRIP == GuestEntry && SelfReturnCallRelocs != nullptr) {
       // Self-call fast path: check full 64-bit LocalEpoch == *GlobalTailEpochPtr, then tail-call self directly.
@@ -2820,7 +2823,38 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
 
       Function.LocalGet(WasmStateParameter);
       SelfReturnCallRelocs->push_back(Function.ReturnCallPlaceholder1Byte());
+    } else if (DirectModuleTarget.has_value()) {
+      // Cross-region direct call/jump within the same Wasm module (epoch-checked for SMC safety).
+      Function.LocalGet(WasmScratchLocal0);
+      Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load TailCache LocalEpoch");
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
+      Require(Function.I64Load(0), "Wasm64 could not load global TailCache epoch");
+      Function.I64Ne();
+      Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on TailCache epoch mismatch");
+
+      Function.LocalGet(WasmStateParameter);
+      Function.ReturnCall(*DirectModuleTarget);
     } else {
+      if (Pure64Bit && !ConstNewRIP && IsReturnExit && !SystemImports->DirectModuleReturnTargets.empty()) {
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load TailCache LocalEpoch");
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
+        Require(Function.I64Load(0), "Wasm64 could not load global TailCache epoch");
+        Function.I64Eq();
+        Function.IfLikely();
+        for (const auto& Target : SystemImports->DirectModuleReturnTargets) {
+          Function.LocalGet(WasmScratchLocal1);
+          Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+          Function.I64Eq();
+          Function.If();
+          Function.LocalGet(WasmStateParameter);
+          Function.ReturnCall(Target.WasmFuncIndex);
+          Function.End();
+        }
+        Function.End();
+      }
       // Load low-32 bits of global epoch directly into WasmForeignGenerationLocal (never 0).
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
@@ -2931,6 +2965,23 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     Function.LocalGet(WasmScratchLocal0);
     Function.ReturnCallIndirect(*SystemImports->TailBlockType);
     Function.End();
+  } else if (Is64BitGuest && !CheckCsIdx && SystemImports) {
+    if (ConstNewRIP) {
+      if (const auto DirectTarget = SystemImports->FindDirectModuleTarget(*ConstNewRIP); DirectTarget.has_value()) {
+        Function.LocalGet(WasmStateParameter);
+        Function.ReturnCall(*DirectTarget);
+      }
+    } else if (IsReturnExit && !SystemImports->DirectModuleReturnTargets.empty()) {
+      for (const auto& Target : SystemImports->DirectModuleReturnTargets) {
+        Function.LocalGet(WasmScratchLocal1);
+        Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+        Function.I64Eq();
+        Function.If();
+        Function.LocalGet(WasmStateParameter);
+        Function.ReturnCall(Target.WasmFuncIndex);
+        Function.End();
+      }
+    }
   }
   Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
   Function.Return();

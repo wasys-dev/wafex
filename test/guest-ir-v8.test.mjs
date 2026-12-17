@@ -288,3 +288,46 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(dv, statePtr, 2), 2n, 'Batch b2 X2 = 2');
   console.log('[V8 PASS] ARM64 multi-function BatchModuleCodeManager (3 regions -> 1 Wasm64 module)');
 }
+
+// 7. Cross-region static direct calls & checked returns (b0 -> return_call b2 -> return_call b1)
+{
+  const bytes = fs.readFileSync(path.join(outDir, 'fexir_arm64_direct_call_batch.wasm'));
+  const mod = new WebAssembly.Module(bytes);
+  const memory = new WebAssembly.Memory({ initial: 4n, maximum: 4n, shared: true, address: 'i64' });
+  const table = new WebAssembly.Table({ initial: 8n, maximum: 16n, element: 'anyfunc', address: 'i64' });
+  const instance = new WebAssembly.Instance(mod, {
+    env: {
+      memory,
+      __indirect_function_table: table,
+    },
+  });
+
+  const dv = new DataView(memory.buffer);
+  const statePtr = 0x2000;
+  const resetState = (entryPc, setupFn) => {
+    new Uint8Array(memory.buffer, statePtr, OFFSETS.frame).fill(0);
+    dv.setBigUint64(statePtr + OFFSETS.rip, entryPc, true);
+    dv.setUint32(statePtr + OFFSETS.budget, 1000, true);
+    if (setupFn) setupFn(dv, statePtr);
+  };
+
+  // Call b0 ONCE: must tail-call b2, then checked-return to b1, hitting SVC #0!
+  resetState(0x10000n);
+  const exitB0 = instance.exports.b0(BigInt(statePtr));
+  assert.equal(exitB0, 1n, 'DirectCallBatch b0->b2->b1 exitReason = Syscall (1)');
+  assert.equal(getGpr(dv, statePtr, 0), 35n, 'DirectCallBatch X0 = (10+20)+5 = 35');
+  assert.equal(getGpr(dv, statePtr, 8), 93n, 'DirectCallBatch X8 = 93');
+  assert.equal(getGpr(dv, statePtr, 30), 0x1000Cn, 'DirectCallBatch X30 = 0x1000C');
+
+  // Call b2 directly with unknown X30=0xdead0000: checked return must miss & fall back to Continue (0)
+  resetState(0x20000n, (d, base) => {
+    setGpr(d, base, 0, 7n);
+    setGpr(d, base, 1, 8n);
+    setGpr(d, base, 30, 0xdead0000n);
+  });
+  const exitFallback = instance.exports.b2(BigInt(statePtr));
+  assert.equal(exitFallback, 0n, 'DirectCallBatch unknown RET exitReason = Continue (0)');
+  assert.equal(getGpr(dv, statePtr, 0), 15n, 'DirectCallBatch X0 = 7+8 = 15');
+  assert.equal(dv.getBigUint64(statePtr + OFFSETS.rip, true), 0xdead0000n, 'DirectCallBatch fallback RIP = 0xdead0000');
+  console.log('[V8 PASS] ARM64 cross-region direct return_call + checked return (b0 -> b2 -> b1)');
+}

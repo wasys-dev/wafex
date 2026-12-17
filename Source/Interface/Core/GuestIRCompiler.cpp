@@ -307,7 +307,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     FEXCore::GuestArch Arch,
     std::span<const GuestRegionSpec> Regions,
     uint64_t MemoryPages,
-    bool EnableTailChaining) {
+    bool EnableTailChaining,
+    bool EnableDirectModuleCalls) {
   GuestBatchCompileResult Result;
   Result.Arch = Arch;
   Result.RegionCount = static_cast<uint32_t>(Regions.size());
@@ -352,8 +353,37 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     }
   }
 
+  std::vector<FEXCore::CPU::WasmDirectModuleTarget> DirectTargets;
+  std::vector<FEXCore::CPU::WasmDirectModuleTarget> DirectReturnTargets;
+  std::vector<size_t> ExpectedHelperCounts;
+  if (EnableDirectModuleCalls && Regions.size() > 1) {
+    DirectTargets.reserve(Regions.size());
+    ExpectedHelperCounts.reserve(Regions.size());
+    uint32_t NextIdx = Manager.NextDefinedFunctionIndex().value_or(0);
+    for (const auto& Region : Regions) {
+      FEXCore::CPU::WasmSystemImports Pass1Imports = BaseImports;
+      Pass1Imports.DirectFunctionBaseIndex = NextIdx;
+      uint32_t Decoded = 0;
+      FEXCore::CPU::Wasm64IRCompileResult Pass1Comp;
+      if (!CompileSingleRegionIR(
+              Impl_->CtxImpl, Impl_->Thread, Arch, Region, Pass1Imports,
+              Decoded, nullptr, Pass1Comp, Result.Error)) {
+        return Result;
+      }
+      DirectTargets.push_back({Region.EntryPC, NextIdx});
+      if (Region.IsReturnTarget) {
+        DirectReturnTargets.push_back({Region.EntryPC, NextIdx});
+      }
+      ExpectedHelperCounts.push_back(Pass1Comp.InternalHelpers.size());
+      NextIdx += 1u + static_cast<uint32_t>(Pass1Comp.InternalHelpers.size());
+    }
+    BaseImports.DirectModuleTargets = DirectTargets;
+    BaseImports.DirectModuleReturnTargets = DirectReturnTargets;
+  }
+
   Result.DecodedInstructions.reserve(Regions.size());
-  for (const auto& Region : Regions) {
+  for (size_t i = 0; i < Regions.size(); ++i) {
+    const auto& Region = Regions[i];
     FEXCore::CPU::WasmSystemImports RegionImports = BaseImports;
     RegionImports.DirectFunctionBaseIndex = Manager.NextDefinedFunctionIndex();
 
@@ -362,6 +392,10 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     if (!CompileSingleRegionIR(
             Impl_->CtxImpl, Impl_->Thread, Arch, Region, RegionImports,
             Decoded, nullptr, Compilation, Result.Error)) {
+      return Result;
+    }
+    if (!ExpectedHelperCounts.empty() && Compilation.InternalHelpers.size() != ExpectedHelperCounts[i]) {
+      Result.Error = "Internal helper count changed between batch pass 1 and pass 2";
       return Result;
     }
     Result.DecodedInstructions.push_back(Decoded);

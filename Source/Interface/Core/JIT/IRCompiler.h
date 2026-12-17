@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <utility>
 
 namespace FEXCore::CPU {
@@ -127,6 +128,11 @@ struct WasmImportTracker {
   }
 };
 
+struct WasmDirectModuleTarget {
+  uint64_t GuestRIP {};
+  uint32_t WasmFuncIndex {};
+};
+
 struct WasmSystemImports {
   std::optional<uint32_t> MemoryLoad;
   std::optional<uint32_t> MemoryStore;
@@ -172,6 +178,17 @@ struct WasmSystemImports {
   // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
   // at *DirectFunctionBaseIndex + 1 + i).
   std::optional<uint32_t> DirectFunctionBaseIndex;
+  std::span<const WasmDirectModuleTarget> DirectModuleTargets {};
+  std::span<const WasmDirectModuleTarget> DirectModuleReturnTargets {};
+
+  std::optional<uint32_t> FindDirectModuleTarget(uint64_t GuestRIP) const {
+    for (const auto& Target : DirectModuleTargets) {
+      if (Target.GuestRIP == GuestRIP) {
+        return Target.WasmFuncIndex;
+      }
+    }
+    return std::nullopt;
+  }
 };
 
 [[nodiscard]] Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF,
@@ -353,7 +370,7 @@ namespace Wasm64 {
                             std::optional<uint64_t> ConstNewRIP = std::nullopt, uint64_t GuestEntry = 0,
                             fextl::vector<size_t>* SelfReturnCallRelocs = nullptr,
                             bool HasLocalBudget = false, bool HasDeferredSyscallR11 = false,
-                            WasmFastMemTracker* FastMem = nullptr);
+                            WasmFastMemTracker* FastMem = nullptr, bool IsReturnExit = false);
 
   using BlockIndexMap = fextl::unordered_map<uint32_t, uint32_t>;
   using SpillLocalMap = fextl::unordered_map<uint64_t, uint32_t>;

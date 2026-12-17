@@ -1865,6 +1865,13 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   const bool IsSelfCall = HasConstRIP && ConstRIP == GuestEntry && GuestAddressSize == IR::OpSize::i64Bit &&
                           !WritesCsIdx && SystemImports && SystemImports->ResolveTailTarget &&
                           SystemImports->TailBlockType && SelfReturnCallRelocs != nullptr;
+  const bool IsDirectModuleTarget =
+    HasConstRIP && GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
+    SystemImports && SystemImports->FindDirectModuleTarget(ConstRIP).has_value();
+  const bool HasDirectModuleReturns =
+    !HasConstRIP && Exit->Hint == IR::BranchHint::Return &&
+    GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
+    SystemImports && !SystemImports->DirectModuleReturnTargets.empty();
   const bool HasSmallerExitDirty =
     ExitDirtyRegisters.GPRMask != DirtyRegisters.GPRMask ||
     ExitDirtyRegisters.ExtGPRMask != DirtyRegisters.ExtGPRMask ||
@@ -1876,7 +1883,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   const bool PreferInlineTailExit =
     !IsSelfCall && GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
     ExternalExitFunctionCount <= 8 && (HasConstRIP || HasSmallerExitDirty);
-  if (SharedTailExitDepth != 0 && !IsSelfCall && !PreferInlineTailExit) {
+  if (SharedTailExitDepth != 0 && !IsSelfCall && !IsDirectModuleTarget && !HasDirectModuleReturns && !PreferInlineTailExit) {
     const auto Depth = Function.CurrentControlDepth();
     Require(Depth >= SharedTailExitDepth, "Wasm64 shared tail exit block is not open");
     Require(Function.Br(Depth - SharedTailExitDepth), "Wasm64 could not branch to shared tail exit");
@@ -1887,7 +1894,8 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
                        SystemImports, ImportTracker, WritesCsIdx,
                        GuestAddressSize == IR::OpSize::i64Bit,
                        HasConstRIP ? std::optional<uint64_t> {ConstRIP} : std::nullopt,
-                       GuestEntry, SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, FastMem);
+                       GuestEntry, SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, FastMem,
+                       Exit->Hint == IR::BranchHint::Return);
   SawTerminator = true;
   return;
 }

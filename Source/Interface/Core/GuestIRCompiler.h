@@ -45,6 +45,7 @@ struct GuestRegionSpec {
   uint64_t EntryPC {0};
   uint32_t MaxInstructions {256};
   bool IsThumb {false};
+  bool IsReturnTarget {false};
 };
 
 struct GuestBatchCompileResult {
@@ -80,7 +81,8 @@ public:
       FEXCore::GuestArch Arch,
       std::span<const GuestRegionSpec> Regions,
       uint64_t MemoryPages = 4,
-      bool EnableTailChaining = false);
+      bool EnableTailChaining = false,
+      bool EnableDirectModuleCalls = false);
 
 private:
   struct Impl;

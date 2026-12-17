@@ -178,6 +178,36 @@ int main(int argc, char** argv) {
   std::printf("[PASS] ARM64 BatchModule (3 regions -> 1 Wasm64 module): wasm=%zuB\n",
               R64Batch.WasmModuleBytes.size());
 
+  // 1g. Cross-region static direct call (b0 -> BL b2 -> RET b1) in 1 Wasm64 module
+  std::vector<uint8_t> Arm64CallerCode;
+  AppendU32(Arm64CallerCode, 0xD2800140u); // MOV X0, #10
+  AppendU32(Arm64CallerCode, 0xD2800281u); // MOV X1, #20
+  AppendU32(Arm64CallerCode, 0x94003FFEu); // BL 0x20000 (from PC=0x10008, delta=+0xFFF8)
+
+  std::vector<uint8_t> Arm64CallerContCode;
+  AppendU32(Arm64CallerContCode, 0x91001400u); // ADD X0, X0, #5
+  AppendU32(Arm64CallerContCode, 0xD2800BA8u); // MOV X8, #93
+  AppendU32(Arm64CallerContCode, 0xD4000001u); // SVC #0
+
+  std::vector<uint8_t> Arm64CalleeCode;
+  AppendU32(Arm64CalleeCode, 0x8B010000u); // ADD X0, X0, X1
+  AppendU32(Arm64CalleeCode, 0xD65F03C0u); // RET
+
+  const GuestRegionSpec DirectCallRegions[3] = {
+    {Arm64CallerCode.data(), Arm64CallerCode.size(), 0x10000, 0x10000, 256, false, false},
+    {Arm64CallerContCode.data(), Arm64CallerContCode.size(), 0x1000C, 0x1000C, 256, false, true},
+    {Arm64CalleeCode.data(), Arm64CalleeCode.size(), 0x20000, 0x20000, 256, false, false},
+  };
+  auto R64DirectBatch = Compiler.CompileBatchRegions(
+      FEXCore::GuestArch::Arm64, DirectCallRegions, 4, false, true);
+  if (!R64DirectBatch.Success) {
+    std::fprintf(stderr, "ARM64 DirectCallBatch compile failed: %s\n", R64DirectBatch.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_direct_call_batch.wasm", R64DirectBatch.WasmModuleBytes);
+  std::printf("[PASS] ARM64 DirectCallBatch (b0 -> b2 -> b1): wasm=%zuB\n",
+              R64DirectBatch.WasmModuleBytes.size());
+
   // 1d. ARM64 CMP + CSET + CSET + SUB (SubNZCV -> NZCVSELECT fusion, both dead-NZCV and live-NZCV)
   std::vector<uint8_t> Arm64CmpCsetDeadCode;
   AppendU32(Arm64CmpCsetDeadCode, 0x6B00005Fu); // cmp w2, w0
