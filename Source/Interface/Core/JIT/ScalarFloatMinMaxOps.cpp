@@ -176,9 +176,10 @@ namespace {
       Function.LocalSet(WasmSecondaryVectorLocal);
     }
 
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    if (!DeadResult) {
+    auto EmitFastBody = [&]() {
+      if (DeadResult) {
+        return;
+      }
       if (SameOperand) {
         Function.LocalGet(WasmSystemVectorLocal);
       } else {
@@ -217,7 +218,16 @@ namespace {
         }
       }
       Function.LocalSet(DestinationLocal);
+    };
+
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      EmitFastBody();
+      return;
     }
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.IfLikely();
+    EmitFastBody();
     Function.Else();
 
     // Keep Vector1 on the operand stack as the upper-lane snapshot when live

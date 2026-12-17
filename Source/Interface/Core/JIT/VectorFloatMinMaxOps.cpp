@@ -187,9 +187,10 @@ namespace {
     EmitVectorValue(Function, Context.IR, Op->Vector2, Context.GuestEntry);
     Function.LocalSet(WasmSecondaryVectorLocal);
 
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    if (!IsDeadVectorFloatMinMaxResult(CodeNode, Operation)) {
+    auto EmitFastBody = [&]() {
+      if (IsDeadVectorFloatMinMaxResult(CodeNode, Operation)) {
+        return;
+      }
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalGet(WasmSecondaryVectorLocal);
       Function.LocalGet(WasmSystemVectorLocal);
@@ -209,7 +210,16 @@ namespace {
       }
       Function.V128Bitselect();
       Function.LocalSet(VectorFloatMinMaxDestinationLocal(CodeNode));
+    };
+
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      EmitFastBody();
+      return;
     }
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.IfLikely();
+    EmitFastBody();
     Function.Else();
 
     Function.LocalGet(WasmStateParameter);
