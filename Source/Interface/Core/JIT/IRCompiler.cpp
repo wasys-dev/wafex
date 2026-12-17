@@ -6486,16 +6486,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.Return();
   };
   auto EmitPrologueWriterPoll = [&](uint32_t BudgetValLocal) {
-    // Poll Budget == 0 and WriterStatePtr together once every 64 block entries.
-    // Budget == 0 implies (Budget & 63) == 0, so the common 63/64 path skips both checks.
+    // Poll Budget == 0 and WriterStatePtr together once every 256 block entries.
+    // Budget == 0 implies (Budget & 255) == 0, so the common 255/256 path skips both checks.
     Function.LocalGet(BudgetValLocal);
-    Function.I64Const(63);
+    Function.I64Const(255);
     Function.I64And();
     Function.I64Eqz();
-    Function.If();
+    Function.IfUnlikely();
       Function.LocalGet(BudgetValLocal);
       Function.I64Eqz();
-      Function.If();
+      Function.IfUnlikely();
         EmitPrologueBudgetYield();
       Function.End();
 
@@ -6508,7 +6508,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.If();
         Function.LocalGet(WasmScratchLocal1);
         Require(Function.I32Load(0), "Wasm64 prologue could not load WriterState");
-        Function.If();
+        Function.IfUnlikely();
           EmitPrologueBudgetYield();
         Function.End();
       Function.End();
@@ -6517,13 +6517,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   auto EmitPrologueWriterPollI32 = [&](uint32_t BudgetValLocal) {
     Function.LocalGet(BudgetValLocal);
-    Function.I32Const(63);
+    Function.I32Const(255);
     Function.I32And();
     Function.I32Eqz();
-    Function.If();
+    Function.IfUnlikely();
       Function.LocalGet(BudgetValLocal);
       Function.I32Eqz();
-      Function.If();
+      Function.IfUnlikely();
         EmitPrologueBudgetYield();
       Function.End();
 
@@ -6536,7 +6536,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.If();
         Function.LocalGet(WasmScratchLocal1);
         Require(Function.I32Load(0), "Wasm64 prologue could not load WriterState");
-        Function.If();
+        Function.IfUnlikely();
           EmitPrologueBudgetYield();
         Function.End();
       Function.End();
