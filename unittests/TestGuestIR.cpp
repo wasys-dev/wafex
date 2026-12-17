@@ -208,9 +208,12 @@ int main(int argc, char** argv) {
   std::printf("[PASS] ARM64 DirectCallBatch (b0 -> b2 -> b1): wasm=%zuB\n",
               R64DirectBatch.WasmModuleBytes.size());
 
-  // 1h. ARM64 NativeFloatMath vector/scalar int<->float conversions (SCVTF V0.4S + FCVTZS W1, D3)
+  // 1h. ARM64 NativeFloatMath vector/scalar int<->float conversions (SCVTF/FCVTZS/FCVTNS)
   std::vector<uint8_t> Arm64FloatCvtCode;
   AppendU32(Arm64FloatCvtCode, 0x4E21D820u); // scvtf v0.4s, v1.4s
+  AppendU32(Arm64FloatCvtCode, 0x4EA1B882u); // fcvtzs v2.4s, v4.4s
+  AppendU32(Arm64FloatCvtCode, 0x4E21A885u); // fcvtns v5.4s, v4.4s
+  AppendU32(Arm64FloatCvtCode, 0x1E600060u); // fcvtns w0, d3
   AppendU32(Arm64FloatCvtCode, 0x1E780061u); // fcvtzs w1, d3
   AppendU32(Arm64FloatCvtCode, 0xD2800BA8u); // mov x8, #93
   AppendU32(Arm64FloatCvtCode, 0xD4000001u); // svc #0

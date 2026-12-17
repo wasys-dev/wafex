@@ -336,14 +336,23 @@ const setGpr = (dv, base, idx, val) => {
 {
   const r = runWasm(path.join(outDir, 'fexir_arm64_float_cvt.wasm'), (dv, base) => {
     const v1 = [-7, 0, 42, 12345];
+    const v4 = [-3.7, -0.5, 2.6, 3.5];
     for (let i = 0; i < 4; ++i) {
       dv.setInt32(base + OFFSETS.xmm + 1 * 16 + i * 4, v1[i], true);
+      dv.setFloat32(base + OFFSETS.xmm + 4 * 16 + i * 4, v4[i], true);
     }
     dv.setFloat64(base + OFFSETS.xmm + 3 * 16, 3.6, true);
   });
   assert.equal(r.exitReason, 1n, 'FloatCvt exitReason');
   assert.equal(r.dv.getFloat32(r.statePtr + OFFSETS.xmm + 0 * 16 + 0, true), -7.0, 'SCVTF lane 0');
   assert.equal(r.dv.getFloat32(r.statePtr + OFFSETS.xmm + 0 * 16 + 12, true), 12345.0, 'SCVTF lane 3');
+  const expZ = [-3, 0, 2, 3];
+  const expN = [-4, 0, 3, 4];
+  for (let i = 0; i < 4; ++i) {
+    assert.equal(r.dv.getInt32(r.statePtr + OFFSETS.xmm + 2 * 16 + i * 4, true), expZ[i], `FCVTZS lane ${i}`);
+    assert.equal(r.dv.getInt32(r.statePtr + OFFSETS.xmm + 5 * 16 + i * 4, true), expN[i], `FCVTNS lane ${i}`);
+  }
+  assert.equal(getGpr(r.dv, r.statePtr, 0), 4n, 'FCVTNS W0 = round(3.6) = 4');
   assert.equal(getGpr(r.dv, r.statePtr, 1), 3n, 'FCVTZS W1 = trunc(3.6) = 3');
-  console.log('[V8 PASS] ARM64 NativeFloatMath SCVTF.4S / FCVTZS');
+  console.log('[V8 PASS] ARM64 NativeFloatMath SCVTF.4S / FCVTZS.4S / FCVTNS.4S / scalar FCVTNS');
 }
