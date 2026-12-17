@@ -331,3 +331,19 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(dv.getBigUint64(statePtr + OFFSETS.rip, true), 0xdead0000n, 'DirectCallBatch fallback RIP = 0xdead0000');
   console.log('[V8 PASS] ARM64 cross-region direct return_call + checked return (b0 -> b2 -> b1)');
 }
+
+// 8. ARM64 NativeFloatMath vector & scalar int<->float conversions
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm64_float_cvt.wasm'), (dv, base) => {
+    const v1 = [-7, 0, 42, 12345];
+    for (let i = 0; i < 4; ++i) {
+      dv.setInt32(base + OFFSETS.xmm + 1 * 16 + i * 4, v1[i], true);
+    }
+    dv.setFloat64(base + OFFSETS.xmm + 3 * 16, 3.6, true);
+  });
+  assert.equal(r.exitReason, 1n, 'FloatCvt exitReason');
+  assert.equal(r.dv.getFloat32(r.statePtr + OFFSETS.xmm + 0 * 16 + 0, true), -7.0, 'SCVTF lane 0');
+  assert.equal(r.dv.getFloat32(r.statePtr + OFFSETS.xmm + 0 * 16 + 12, true), 12345.0, 'SCVTF lane 3');
+  assert.equal(getGpr(r.dv, r.statePtr, 1), 3n, 'FCVTZS W1 = trunc(3.6) = 3');
+  console.log('[V8 PASS] ARM64 NativeFloatMath SCVTF.4S / FCVTZS');
+}

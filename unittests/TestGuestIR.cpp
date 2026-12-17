@@ -208,6 +208,20 @@ int main(int argc, char** argv) {
   std::printf("[PASS] ARM64 DirectCallBatch (b0 -> b2 -> b1): wasm=%zuB\n",
               R64DirectBatch.WasmModuleBytes.size());
 
+  // 1h. ARM64 NativeFloatMath vector/scalar int<->float conversions (SCVTF V0.4S + FCVTZS W1, D3)
+  std::vector<uint8_t> Arm64FloatCvtCode;
+  AppendU32(Arm64FloatCvtCode, 0x4E21D820u); // scvtf v0.4s, v1.4s
+  AppendU32(Arm64FloatCvtCode, 0x1E780061u); // fcvtzs w1, d3
+  AppendU32(Arm64FloatCvtCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64FloatCvtCode, 0xD4000001u); // svc #0
+  auto R64FloatCvt = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, Arm64FloatCvtCode.data(), Arm64FloatCvtCode.size(), 0x10000, 0x10000);
+  if (!R64FloatCvt.Success) {
+    std::fprintf(stderr, "ARM64 FloatCvt compile failed: %s\n", R64FloatCvt.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_float_cvt.wasm", R64FloatCvt.WasmModuleBytes);
+
   // 1d. ARM64 CMP + CSET + CSET + SUB (SubNZCV -> NZCVSELECT fusion, both dead-NZCV and live-NZCV)
   std::vector<uint8_t> Arm64CmpCsetDeadCode;
   AppendU32(Arm64CmpCsetDeadCode, 0x6B00005Fu); // cmp w2, w0
