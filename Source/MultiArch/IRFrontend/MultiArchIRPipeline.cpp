@@ -4,6 +4,7 @@
 
 #include "Common/HostFeatures.h"
 #include "Interface/Context/Context.h"
+#include "Interface/Core/Frontends/GuestFrontend.h"
 #include "Interface/Core/JIT/IRCompiler.h"
 #include "Interface/Core/OpcodeDispatcher.h"
 #include "Interface/IR/IREmitter.h"
@@ -42,34 +43,18 @@ bool AccessWasmGuestIntegerStore(uint64_t, uint64_t, FEXCore::Core::CpuStateFram
 
 namespace Wafex::MultiArch::IRFrontend {
 
-// Implemented in AArch64IRFrontend.cpp, Arm32IRFrontend.cpp, RiscVIRFrontend.cpp
-bool EmitAArch64RegionToIR(FEXCore::IR::IREmitter& Emitter,
-                           const uint8_t* Code,
-                           size_t CodeSize,
-                           uint64_t BasePC,
-                           uint64_t EntryPC,
-                           uint32_t MaxInstructions,
-                           uint32_t& OutDecodedInsns);
-
-bool EmitArm32RegionToIR(FEXCore::IR::IREmitter& Emitter,
-                         const uint8_t* Code,
-                         size_t CodeSize,
-                         uint64_t BasePC,
-                         uint64_t EntryPC,
-                         uint32_t MaxInstructions,
-                         bool IsThumb,
-                         uint32_t& OutDecodedInsns);
-
-bool EmitRiscVRegionToIR(FEXCore::IR::IREmitter& Emitter,
-                         const uint8_t* Code,
-                         size_t CodeSize,
-                         uint64_t BasePC,
-                         uint64_t EntryPC,
-                         uint32_t MaxInstructions,
-                         bool Is64Bit,
-                         uint32_t& OutDecodedInsns);
-
 namespace {
+FEXCore::GuestArch ToFEXGuestArch(GuestArch Arch) noexcept {
+  switch (Arch) {
+  case GuestArch::ARM64: return FEXCore::GuestArch::Arm64;
+  case GuestArch::ARM32: return FEXCore::GuestArch::Arm32;
+  case GuestArch::RISCV64: return FEXCore::GuestArch::RiscV64;
+  case GuestArch::RISCV32: return FEXCore::GuestArch::RiscV32;
+  case GuestArch::X86_64: return FEXCore::GuestArch::X86_64;
+  case GuestArch::X86_32: return FEXCore::GuestArch::X86_32;
+  default: return FEXCore::GuestArch::Unknown;
+  }
+}
 class DummySignalDelegator final : public FEXCore::SignalDelegator {};
 
 class DummySyscallHandler final : public FEXCore::HLE::SyscallHandler {
@@ -191,24 +176,13 @@ MultiArchIRCompileResult MultiArchIRCompiler::CompileRegion(
   Emitter.ResetWorkingList();
 
   uint32_t DecodedInsns = 0;
-  bool Emitted = false;
-  switch (Arch) {
-  case GuestArch::ARM64:
-    Emitted = EmitAArch64RegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, DecodedInsns);
-    break;
-  case GuestArch::ARM32:
-    Emitted = EmitArm32RegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb, DecodedInsns);
-    break;
-  case GuestArch::RISCV64:
-    Emitted = EmitRiscVRegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, true, DecodedInsns);
-    break;
-  case GuestArch::RISCV32:
-    Emitted = EmitRiscVRegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, false, DecodedInsns);
-    break;
-  default:
+  const FEXCore::GuestArch FEXArch = ToFEXGuestArch(Arch);
+  if (FEXArch == FEXCore::GuestArch::Unknown) {
     Result.Error = "Unsupported GuestArch for MultiArchIRCompiler";
     return Result;
   }
+  const bool Emitted = FEXCore::Frontend::DecodeGuestRegion(
+      FEXArch, Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb, DecodedInsns);
 
   if (!Emitted) {
     Result.Error = "Frontend IR emission failed";

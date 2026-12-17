@@ -1356,6 +1356,11 @@ if(_wafex_top_fex)
   if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/External/FEX/CMakeLists.txt")
     message(FATAL_ERROR "External/FEX submodule is missing; run git submodule update --init External/FEX")
   endif()
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/WasmIR.json")
+    list(APPEND FEX_EXTRA_IR_JSON "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/WasmIR.json")
+    list(REMOVE_DUPLICATES FEX_EXTRA_IR_JSON)
+    set(FEX_EXTRA_IR_JSON "${FEX_EXTRA_IR_JSON}" CACHE STRING "Extra IR JSON files" FORCE)
+  endif()
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/External/FEX")
   if(NOT WAFEX_STANDALONE)
     if(NOT TARGET fmt::fmt)
@@ -1375,9 +1380,6 @@ if(_wafex_top_fex)
 
     add_library(WafexMultiArchIR STATIC
       Source/MultiArch/IRFrontend/MultiArchIRPipeline.cpp
-      Source/MultiArch/IRFrontend/AArch64IRFrontend.cpp
-      Source/MultiArch/IRFrontend/Arm32IRFrontend.cpp
-      Source/MultiArch/IRFrontend/RiscVIRFrontend.cpp
       Source/Interface/HLE/CPUFeatures.cpp
       Source/Interface/HLE/ProcessorInfo.cpp
       Source/Interface/HLE/Random.cpp

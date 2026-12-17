@@ -221,7 +221,7 @@ int main(int argc, char** argv) {
               offsetof(FEXCore::Core::CpuStateFrame, State.rip),
               offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
               offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data[0]),
-              offsetof(FEXCore::Core::CpuStateFrame, State.mm[0][0]),
+              offsetof(FEXCore::Core::CpuStateFrame, State.MultiArch.ExtGPR[0]),
               offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget));
   return 0;
 }
