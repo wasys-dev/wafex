@@ -106,6 +106,26 @@ const setGpr = (dv, base, idx, val) => {
   console.log('[V8 PASS] ARM64 DeferredExternalReturnFlags external NZCV + recursion');
 }
 
+// 1c. ARM64 CMP + CCMP + B.cc (SubCondSub) fusion
+{
+  const cases = [
+    [0n, 5n, 2n, 0x40000000],
+    [5n, 0n, 2n, 0x60000000],
+    [0n, 0n, 2n, 0x40000000],
+    [3n, 4n, 1n, 0x20000000],
+  ];
+  for (const [x0, x1, expX2, expNzcv] of cases) {
+    const r = runWasm(path.join(outDir, 'fexir_arm64_sub_cond_sub.wasm'), (dv, base) => {
+      setGpr(dv, base, 0, x0);
+      setGpr(dv, base, 1, x1);
+    });
+    assert.equal(r.exitReason, 1n, `SubCondSub (${x0},${x1}) exitReason`);
+    assert.equal(getGpr(r.dv, r.statePtr, 2), expX2, `SubCondSub (${x0},${x1}) X2`);
+    assert.equal(r.dv.getUint32(r.statePtr + OFFSETS.flags, true), expNzcv, `SubCondSub (${x0},${x1}) NZCV`);
+  }
+  console.log('[V8 PASS] ARM64 SubCondSub (CMP + CCMP + B.cc) fusion');
+}
+
 // 2. ARM32 A32 V8 execution
 {
   const { exitReason, dv, statePtr } = runWasm(path.join(outDir, 'fexir_arm32.wasm'));

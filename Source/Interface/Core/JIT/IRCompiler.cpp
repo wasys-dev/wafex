@@ -3364,6 +3364,7 @@ struct DeferredCondJumpTail {
   enum class CompareKind : uint8_t {
     Sub,
     Test,
+    SubCondSub,
   };
   CompareKind Kind = CompareKind::Sub;
   size_t TriggerIdx {};
@@ -3373,6 +3374,11 @@ struct DeferredCondJumpTail {
   IR::OrderedNodeWrapper Cmp1 {};
   IR::OrderedNodeWrapper Cmp2 {};
   IR::CondClass EffectiveCond {};
+  IR::OpSize FirstCompareSize {};
+  IR::OrderedNodeWrapper FirstCmp1 {};
+  IR::OrderedNodeWrapper FirstCmp2 {};
+  IR::CondClass GateCond {};
+  bool FallbackCondResult {false};
   uint8_t ReplayMaskOnTrue {0};
   uint8_t ReplayMaskOnFalse {0};
   uint8_t DeferExtRetOnTrue {0};
@@ -3625,6 +3631,7 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
   };
 
   ssize_t CompareIdx = -1;
+  ssize_t CondSubIdx = -1;
   ssize_t StorePFIdx = -1;
   ssize_t StoreAFIdx = -1;
   uint32_t CarryInvertCount = 0;
@@ -3643,6 +3650,17 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
       const bool OverlapsNZCV = Store->Offset < NZCVOff + sizeof(uint32_t) && Store->Offset + Bytes > NZCVOff;
       if (!ContextAccessOverlapsRawFlags(Store->Offset, Bytes) && !OverlapsNZCV) {
         continue;
+      }
+      return std::nullopt;
+    }
+    if (Op == IR::IROps::OP_CONDSUBNZCV && CondSubIdx < 0 && CarryInvertCount == 0 && StorePFIdx < 0 && StoreAFIdx < 0) {
+      CondSubIdx = Idx;
+      continue;
+    }
+    if (CondSubIdx >= 0) {
+      if (Op == IR::IROps::OP_SUBNZCV) {
+        CompareIdx = Idx;
+        break;
       }
       return std::nullopt;
     }
@@ -3668,6 +3686,93 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
   }
   if (CompareIdx < 0) {
     return std::nullopt;
+  }
+
+  if (CondSubIdx >= 0) {
+    const auto [FirstNode, FirstHeader] = Ops[CompareIdx];
+    const auto [CondSubNode, CondSubHeader] = Ops[CondSubIdx];
+    if (FirstHeader->Op != IR::IROps::OP_SUBNZCV ||
+        (FirstHeader->Size != IR::OpSize::i32Bit && FirstHeader->Size != IR::OpSize::i64Bit) ||
+        (CondSubHeader->Size != IR::OpSize::i32Bit && CondSubHeader->Size != IR::OpSize::i64Bit)) {
+      return std::nullopt;
+    }
+    const auto* FirstSub = IR.GetOp<IR::IROp_SubNZCV>(FirstNode);
+    const auto* CondSub = IR.GetOp<IR::IROp_CondSubNZCV>(CondSubNode);
+    const auto GateCond = NormalizeDeferredSelfLoopCond(CondSub->Cond, 0);
+    const auto BranchCond = NormalizeDeferredSelfLoopCond(Jump->Cond, 0);
+    auto EvalConstNZCVCond = [](IR::CondClass C, uint8_t Nzcv4) -> std::optional<bool> {
+      const bool N = ((Nzcv4 >> 3) & 1u) != 0;
+      const bool Z = ((Nzcv4 >> 2) & 1u) != 0;
+      const bool CBit = ((Nzcv4 >> 1) & 1u) != 0;
+      const bool V = (Nzcv4 & 1u) != 0;
+      switch (C) {
+      case IR::CondClass::EQ: return Z;
+      case IR::CondClass::NEQ: return !Z;
+      case IR::CondClass::UGE: return CBit;
+      case IR::CondClass::ULT: return !CBit;
+      case IR::CondClass::UGT: return CBit && !Z;
+      case IR::CondClass::ULE: return !CBit || Z;
+      case IR::CondClass::MI: return N;
+      case IR::CondClass::PL: return !N;
+      case IR::CondClass::VS: return V;
+      case IR::CondClass::VC: return !V;
+      case IR::CondClass::SGE: return N == V;
+      case IR::CondClass::SLT: return N != V;
+      case IR::CondClass::SGT: return !Z && (N == V);
+      case IR::CondClass::SLE: return Z || (N != V);
+      case IR::CondClass::AL: return true;
+      default: return std::nullopt;
+      }
+    };
+    if (!GateCond.has_value() || !BranchCond.has_value() ||
+        FirstSub->Src1.IsInvalid() || FirstSub->Src2.IsInvalid() ||
+        CondSub->Src1.IsInvalid() || CondSub->Src2.IsInvalid()) {
+      return std::nullopt;
+    }
+    const auto FallbackResult = EvalConstNZCVCond(*BranchCond, CondSub->FalseNZCV);
+    if (!FallbackResult.has_value()) {
+      return std::nullopt;
+    }
+    const auto F1Reg = PhysicalRegForValue(IR, FirstSub->Src1);
+    const auto F2Reg = PhysicalRegForValue(IR, FirstSub->Src2);
+    const auto S1Reg = PhysicalRegForValue(IR, CondSub->Src1);
+    const auto S2Reg = PhysicalRegForValue(IR, CondSub->Src2);
+    for (size_t Idx = static_cast<size_t>(CompareIdx) + 1; Idx < static_cast<size_t>(CondJumpIdx); ++Idx) {
+      if (Idx == static_cast<size_t>(CondSubIdx)) {
+        continue;
+      }
+      const auto [Node, Header] = Ops[Idx];
+      if (IsIgnorableMeta(Header->Op) || Header->Op == IR::IROps::OP_STORECONTEXT) {
+        continue;
+      }
+      if (Header->Op != IR::IROps::OP_STOREREGISTER && Header->Op != IR::IROps::OP_COPY &&
+          Header->Op != IR::IROps::OP_BFE) {
+        return std::nullopt;
+      }
+      const IR::PhysicalRegister DstReg(Node);
+      if ((F1Reg.has_value() && *F1Reg == DstReg) || (F2Reg.has_value() && *F2Reg == DstReg) ||
+          (Idx > static_cast<size_t>(CondSubIdx) &&
+           ((S1Reg.has_value() && *S1Reg == DstReg) || (S2Reg.has_value() && *S2Reg == DstReg)))) {
+        return std::nullopt;
+      }
+    }
+    DeferredCondJumpTail Result;
+    Result.Kind = DeferredCondJumpTail::CompareKind::SubCondSub;
+    Result.TriggerIdx = static_cast<size_t>(CondSubIdx);
+    Result.CondJumpIdx = static_cast<size_t>(CondJumpIdx);
+    Result.CondJumpNode = Ops[CondJumpIdx].first;
+    Result.CompareSize = CondSubHeader->Size;
+    Result.Cmp1 = CondSub->Src1;
+    Result.Cmp2 = CondSub->Src2;
+    Result.EffectiveCond = *BranchCond;
+    Result.FirstCompareSize = FirstHeader->Size;
+    Result.FirstCmp1 = FirstSub->Src1;
+    Result.FirstCmp2 = FirstSub->Src2;
+    Result.GateCond = *GateCond;
+    Result.FallbackCondResult = *FallbackResult;
+    Result.SkipIndices = {static_cast<size_t>(CompareIdx), static_cast<size_t>(CondSubIdx)};
+    Result.ReplayNodes = {Ops[CompareIdx], Ops[CondSubIdx]};
+    return Result;
   }
 
   const auto [CompareNode, CompareHeader] = Ops[CompareIdx];
@@ -8005,13 +8110,41 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_CARRYINVERT:
             if ((Mask & FlagBit_NZCV) != 0) Context.Op_CarryArithmetic(ReplayNode, ReplayOp);
             break;
+          case IR::IROps::OP_CONDSUBNZCV:
+            if ((Mask & FlagBit_NZCV) != 0) EmitConditionalFlags(Context, ReplayNode, ReplayOp);
+            break;
           default:
             Require(false, "Wasm64 unexpected deferred condjump replay op {}", IR::GetName(ReplayOp->Op));
           }
         }
       };
       if (DeferredCondTail && CurOpIndex == DeferredCondTail->TriggerIdx) {
-        if (DeferredCondTail->Kind == DeferredCondJumpTail::CompareKind::Sub) {
+        if (DeferredCondTail->Kind == DeferredCondJumpTail::CompareKind::SubCondSub) {
+          IR::IROp_CondJump GateSynthetic = *IR.GetOp<IR::IROp_CondJump>(DeferredCondTail->CondJumpNode);
+          GateSynthetic.FromNZCV = false;
+          GateSynthetic.CompareSize = DeferredCondTail->FirstCompareSize;
+          GateSynthetic.Cmp1 = DeferredCondTail->FirstCmp1;
+          GateSynthetic.Cmp2 = DeferredCondTail->FirstCmp2;
+          GateSynthetic.Cond = DeferredCondTail->GateCond;
+          EmitCondJumpCondition(Function, IR, &GateSynthetic, GuestEntry);
+          if (DeferredCondTail->FallbackCondResult) {
+            Function.I32Eqz();
+          }
+
+          IR::IROp_CondJump SubSynthetic = *IR.GetOp<IR::IROp_CondJump>(DeferredCondTail->CondJumpNode);
+          SubSynthetic.FromNZCV = false;
+          SubSynthetic.CompareSize = DeferredCondTail->CompareSize;
+          SubSynthetic.Cmp1 = DeferredCondTail->Cmp1;
+          SubSynthetic.Cmp2 = DeferredCondTail->Cmp2;
+          SubSynthetic.Cond = DeferredCondTail->EffectiveCond;
+          EmitCondJumpCondition(Function, IR, &SubSynthetic, GuestEntry);
+
+          if (DeferredCondTail->FallbackCondResult) {
+            Function.I32Or();
+          } else {
+            Function.I32And();
+          }
+        } else if (DeferredCondTail->Kind == DeferredCondJumpTail::CompareKind::Sub) {
           IR::IROp_CondJump Synthetic = *IR.GetOp<IR::IROp_CondJump>(DeferredCondTail->CondJumpNode);
           Synthetic.FromNZCV = false;
           Synthetic.CompareSize = DeferredCondTail->CompareSize;

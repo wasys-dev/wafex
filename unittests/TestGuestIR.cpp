@@ -141,6 +141,25 @@ int main(int argc, char** argv) {
     return 1;
   }
   WriteFile(OutDir + "/fexir_arm64_ext_ret_flags.wasm", R64ExtRet.WasmModuleBytes);
+
+  // 1c. ARM64 CMP + CCMP + B.cc (SubCondSub) fusion test
+  std::vector<uint8_t> Arm64SubCondSubCode;
+  AppendU32(Arm64SubCondSubCode, 0xF100001Fu); // cmp x0, #0
+  AppendU32(Arm64SubCondSubCode, 0xFA401824u); // ccmp x1, #0, #4, ne
+  AppendU32(Arm64SubCondSubCode, 0x54000080u); // b.eq +0x10 (-> 0x10018)
+  AppendU32(Arm64SubCondSubCode, 0xD2800022u); // mov x2, #1
+  AppendU32(Arm64SubCondSubCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64SubCondSubCode, 0xD4000001u); // svc #0
+  AppendU32(Arm64SubCondSubCode, 0xD2800042u); // mov x2, #2
+  AppendU32(Arm64SubCondSubCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64SubCondSubCode, 0xD4000001u); // svc #0
+  auto R64SubCondSub = Compiler.CompileRegion(
+    FEXCore::GuestArch::Arm64, Arm64SubCondSubCode.data(), Arm64SubCondSubCode.size(), 0x10000, 0x10000);
+  if (!R64SubCondSub.Success) {
+    std::fprintf(stderr, "ARM64 SubCondSub compile failed: %s\n", R64SubCondSub.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_sub_cond_sub.wasm", R64SubCondSub.WasmModuleBytes);
   std::printf("[PASS] ARM64 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u subnzcv=%u->%u nzcvsel=%u->%u loadctx=%u->%u wasm=%zuB\n",
               R64.Telemetry.PreBlockCount, R64.Telemetry.PostBlockCount,
               R64.Telemetry.PreSubNZCVCount, R64.Telemetry.PostSubNZCVCount,
