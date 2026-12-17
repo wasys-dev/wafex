@@ -35,7 +35,7 @@ Usage: run-linux-fex.sh --sdk-root PATH --runtime-assets PATH --kernel-js PATH \
                         [--guest-arg VALUE]... \
                         [--expected-stdout PATH] [--expected-exit 0..255]
 
-Package the already-built Wafex64 binaries with a Linux init launcher and an
+Package the already-built Wafex binaries with a Linux init launcher and an
 x86 guest ELF (ELF64/EM_X86_64 or ELF32/EM_386), then run the initramfs through
 the Linux/Wasm runtime. Without
 --guest-elf, the built-in static PIE fixture and its original output/exit checks
@@ -323,8 +323,8 @@ else
 fi
 
 cache_file="$fex_build/CMakeCache.txt"
-cache_sdk_root="$(sed -n -E 's/^WAFEX64_SDK_ROOT:PATH=(.*)$/\1/p' "$cache_file" | head -n 1)"
-[[ -n $cache_sdk_root ]] || fail 'FEX build cache is missing WAFEX64_SDK_ROOT:PATH'
+cache_sdk_root="$(sed -n -E 's/^WAFEX_SDK_ROOT:PATH=(.*)$/\1/p' "$cache_file" | head -n 1)"
+[[ -n $cache_sdk_root ]] || fail 'FEX build cache is missing WAFEX_SDK_ROOT:PATH'
 [[ -d $cache_sdk_root ]] || fail "FEX build SDK root from CMakeCache.txt does not exist: $cache_sdk_root"
 cache_sdk_root="$(realpath -e -- "$cache_sdk_root")" || fail 'cannot resolve the SDK root recorded in FEX CMakeCache.txt'
 [[ $sdk_root == "$cache_sdk_root" ]] || \

@@ -3,7 +3,7 @@
 
 #include "Tools/LinuxEmulation/AuxiliaryFileMappingScope.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "wafex/GuestIOBounce.h"
 #include "Tools/LinuxEmulation/GuestMappingSync.h"

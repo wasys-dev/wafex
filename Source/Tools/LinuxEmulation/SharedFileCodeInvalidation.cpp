@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/SharedFileCodeInvalidation.h"
 
-#include "Tools/LinuxEmulation/GuestBacking.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 

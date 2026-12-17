@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestTime.h"
 
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "wafex/GuestTimeValidation.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 

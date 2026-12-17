@@ -10,7 +10,7 @@ $end_info$
 #include "LinuxSyscalls/Syscalls/Thread.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestSignalWait.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 #endif

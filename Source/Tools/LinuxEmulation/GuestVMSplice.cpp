@@ -6,9 +6,9 @@
 
 #include "Interface/Core/Helpers/CodeInvalidation.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
-#include "Tools/LinuxEmulation/SharedFileBacking.h"
+#include "Interface/Core/Runtime/SharedFileBacking.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 

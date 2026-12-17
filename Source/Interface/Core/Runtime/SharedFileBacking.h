@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "Tools/LinuxEmulation/GuestBacking.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
 
 #include <FEXCore/Utils/CompilerDefs.h>
 

@@ -41,13 +41,13 @@ echo "=== Native Linux x86-64 ==="
 cat "$NATIVE_OUT"
 
 if [[ -z "$FEX_RUNNER" ]]; then
-  echo "FEX_RUNNER not set; skipping Wafex64 comparison."
+  echo "FEX_RUNNER not set; skipping Wafex comparison."
   exit 0
 fi
 
 FEX_OUT="$TMP_DIR/fex.out"
 timeout -k 5 60 $FEX_RUNNER "$ELF_BIN" >"$FEX_OUT"
-echo "=== Wafex64 ==="
+echo "=== Wafex ==="
 cat "$FEX_OUT"
 
 python3 - "$NATIVE_OUT" "$FEX_OUT" <<'PY'

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/UserPoll.h"
+#include "Interface/Core/Runtime/UserPoll.h"
 
 #if !defined(__wasm__) || __SIZEOF_POINTER__ != 8
 #error "UserPoll.cpp is only for the wasm64 execution runtime"

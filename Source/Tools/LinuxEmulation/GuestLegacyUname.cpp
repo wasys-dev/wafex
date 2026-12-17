@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestLegacyUname.h"
 
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include "Common/Linux/LinuxVersion.h"

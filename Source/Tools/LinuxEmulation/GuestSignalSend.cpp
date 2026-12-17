@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestSignalSend.h"
 
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestSignalInfo32.h"
-#include "Tools/LinuxEmulation/HostSyscall.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 #if defined(ARCHITECTURE_wasm64)
 #include "Tools/LinuxEmulation/WasmThreadPool.h"

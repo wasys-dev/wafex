@@ -3,18 +3,18 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -n ${WAFEX64_SOURCE_DIR:-} ]]; then
-  fex_source="$WAFEX64_SOURCE_DIR"
+if [[ -n ${WAFEX_SOURCE_DIR:-} ]]; then
+  fex_source="$WAFEX_SOURCE_DIR"
 elif [[ -d "$script_dir/../External/FEX" ]]; then
   fex_source="$(cd -- "$script_dir/../External/FEX" && pwd)"
 else
   fex_source="$(cd -- "$script_dir/../../FEX-wasm" && pwd)"
 fi
-sdk_root="${WAFEX64_SDK_ROOT:-}"
+sdk_root="${WAFEX_SDK_ROOT:-}"
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 guest_rootfs="${X86_DEV_ROOTFS:-/}"
-build_dir="${WAFEX64_THUNK_TEST_LIBRARY_BUILD_DIR:-/tmp/fex-thunk-test-library-wasm64-build}"
-component="${WAFEX64_THUNK_TEST_LIBRARY_COMPONENT:-libfex_thunk_test}"
+build_dir="${WAFEX_THUNK_TEST_LIBRARY_BUILD_DIR:-/tmp/fex-thunk-test-library-wasm64-build}"
+component="${WAFEX_THUNK_TEST_LIBRARY_COMPONENT:-libfex_thunk_test}"
 legacy_sdk_reference_link=false
 software_mappings=""
 software_mappings_defaulted=false
@@ -236,7 +236,7 @@ printf 'Build output: %s\n' "$build_dir"
 cmake_args=(
   -S "$fex_source" -B "$build_dir" -G Ninja
   -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$fex_source/Data/CMake/toolchain_wasm64.cmake"
-  -DWAFEX64_SDK_ROOT:PATH="$sdk_root"
+  -DWAFEX_SDK_ROOT:PATH="$sdk_root"
   -DWAFEX_MAX_MEMORY_PAGES:STRING="$memory_pages"
   -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen"
   -DFEX_THUNKGEN_HOST_FLAGS:STRING=-mabi=linux64

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/BorrowedFaultExit.h"
 
-#include "Tools/LinuxEmulation/HostSyscall.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
 
 #include <cstdint>
 #include <cstdlib>

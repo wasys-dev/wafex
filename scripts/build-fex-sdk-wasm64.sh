@@ -3,12 +3,12 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-source_dir="${WAFEX64_SOURCE_DIR:-}"
-sdk_root="${WAFEX64_SDK_ROOT:-}"
+source_dir="${WAFEX_SOURCE_DIR:-}"
+sdk_root="${WAFEX_SDK_ROOT:-}"
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 maximum_memory_pages="${WAFEX_MAX_MEMORY_PAGES:-}"
-build_dir="${WAFEX64_BUILD_DIR:-/tmp/wafex64-sdk-build}"
-install_prefix="${WAFEX64_INSTALL_PREFIX:-/usr/local}"
+build_dir="${WAFEX_BUILD_DIR:-/tmp/wafex-sdk-build}"
+install_prefix="${WAFEX_INSTALL_PREFIX:-/usr/local}"
 build_thunks=ON
 software_mappings="${WAFEX_SOFTWARE_MAPPINGS:-OFF}"
 code_arena="${WAFEX_CODE_ARENA:-OFF}"
@@ -30,7 +30,7 @@ Usage: build-fex-sdk-wasm64.sh --sdk-root PATH [--host-thunkgen PATH] \
                                [--source-dir PATH] [--build-dir PATH] \
                                [--install-prefix PATH]
 
-Configure and build the full Wafex64/Linux source tree using a previously
+Configure and build the full Wafex/Linux source tree using a previously
 exported Linux64-ABI dynamic SDK. The SDK must contain wasm-linux-dlopen-cc/c++,
 its startup sysroot and compiler materials. The page count is checked against
 the SDK's executable linker response file before being passed as
@@ -224,7 +224,7 @@ if [[ $shared_guest_vfork == ON ]]; then
   fi
 fi
 if [[ -z $sdk_root ]]; then
-  printf 'Linux64-ABI dynamic SDK is required; pass --sdk-root or set WAFEX64_SDK_ROOT\n' >&2
+  printf 'Linux64-ABI dynamic SDK is required; pass --sdk-root or set WAFEX_SDK_ROOT\n' >&2
   exit 2
 fi
 if [[ $build_thunks == ON && -z $host_thunkgen ]]; then
@@ -244,7 +244,7 @@ if [[ ! -d $source_dir || ! -f "$source_dir/CMakeLists.txt" ]]; then
   exit 2
 fi
 if [[ ! -f "$source_dir/Data/CMake/toolchain_wasm64.cmake" ]]; then
-  printf 'Wafex64 CMake toolchain is missing under source directory: %s\n' "$source_dir" >&2
+  printf 'Wafex CMake toolchain is missing under source directory: %s\n' "$source_dir" >&2
   exit 2
 fi
 
@@ -415,7 +415,7 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_PROJECT_FEX_INCLUDE:FILEPATH="$sjlj_nolto_include" \
   -DWASM64_SDK_ROOT:PATH="$sdk_root" \
   -DWASM64_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
-  -DWAFEX64_SDK_ROOT:PATH="$sdk_root" \
+  -DWAFEX_SDK_ROOT:PATH="$sdk_root" \
   -DWAFEX_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
   "${thunkgen_option[@]}" \
   -DWASM64_BACKEND_SOURCE_DIR:PATH="$script_dir/.." \
@@ -439,4 +439,4 @@ else
   cmake --build "$build_dir" --parallel 2
 fi
 
-printf 'built Wafex64/Linux tree (BUILD_THUNKS=%s) in %s\n' "$build_thunks" "$build_dir"
+printf 'built Wafex/Linux tree (BUILD_THUNKS=%s) in %s\n' "$build_thunks" "$build_dir"

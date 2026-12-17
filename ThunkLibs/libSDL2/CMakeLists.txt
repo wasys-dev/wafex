@@ -29,7 +29,7 @@ file(MAKE_DIRECTORY "${_generated_dir}")
 
 if (FEX_LIBSDL2_THUNK_SIDE STREQUAL "host")
   foreach(_required IN ITEMS
-      WAFEX64_SDK_ROOT WAFEX_MAX_MEMORY_PAGES FEX_GENERATED_CONFIG_INCLUDE
+      WAFEX_SDK_ROOT WAFEX_MAX_MEMORY_PAGES FEX_GENERATED_CONFIG_INCLUDE
       FEX_THUNKGEN_HOST_ARGS_FILE WAFEX_HOST_THUNK_STUB)
     if (NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
       message(FATAL_ERROR "Set ${_required} for the wasm64 libSDL2 host thunk")

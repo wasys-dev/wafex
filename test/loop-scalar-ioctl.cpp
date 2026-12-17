@@ -6,7 +6,7 @@
      -Wl,--wrap=syscall -o /tmp/loop-scalar-ioctl && /tmp/loop-scalar-ioctl
 */
 #include "Tools/LinuxEmulation/GuestBlockIoctl.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>

@@ -25,7 +25,7 @@ $end_info$
 #include "Tools/LinuxEmulation/GuestStatFS.h"
 #include "Tools/LinuxEmulation/GuestTimerFD.h"
 #include "Tools/LinuxEmulation/GuestVMSplice.h"
-#include "Tools/LinuxEmulation/HostSyscall.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
 #endif
 #include "LinuxSyscalls/x32/IoctlEmulation.h"
 #include "LinuxSyscalls/x32/Syscalls.h"

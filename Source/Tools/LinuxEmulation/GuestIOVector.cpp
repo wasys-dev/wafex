@@ -7,7 +7,7 @@
 #include "wafex/GuestIOVectorValidation.h"
 
 #include "Tools/LinuxEmulation/AuxiliaryFileMappingScope.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestFileReadSync.h"
 #include "Tools/LinuxEmulation/GuestFileMutation.h"

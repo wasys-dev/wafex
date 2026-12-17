@@ -2,9 +2,9 @@
 #include "Tools/LinuxEmulation/GuestProcMaps.h"
 
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestBacking.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
-#include "Tools/LinuxEmulation/HostSyscall.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
 
 #include "LinuxSyscalls/FileManagement.h"
 #include "LinuxSyscalls/Syscalls.h"

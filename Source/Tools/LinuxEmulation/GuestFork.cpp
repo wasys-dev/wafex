@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestFork.h"
 
-#include "Tools/LinuxEmulation/FlattenedSignal.h"
+#include "Interface/Core/Runtime/FlattenedSignal.h"
 #include "Interface/Core/GeneratedCodeFork.h"
 #include "Tools/LinuxEmulation/GuestAIO.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"

@@ -54,34 +54,18 @@ if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
 endif()
 set(WAFEX_SDK_ROOT "" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
 set(WAFEX_MAX_MEMORY_PAGES "" CACHE STRING "Profile maximum shared memory64 pages")
-set(WAFEX64_SDK_ROOT "" CACHE PATH "Legacy alias for WAFEX_SDK_ROOT")
-set(WAFEX_MAX_MEMORY_PAGES "" CACHE STRING "Legacy alias for WAFEX_MAX_MEMORY_PAGES")
 set(WAFEX_BORROWED_FORK_MUSL_SOURCE "" CACHE PATH "Matching musl source tree for the private borrowed-fork TLS targets")
-if("${WAFEX_SDK_ROOT}" STREQUAL "")
-  if(NOT "${WAFEX64_SDK_ROOT}" STREQUAL "")
-    set(WAFEX_SDK_ROOT "${WAFEX64_SDK_ROOT}" CACHE PATH "Root of sdk-dynamic-loader-wasm64" FORCE)
-  elseif(DEFINED WASM64_SDK_ROOT AND NOT "${WASM64_SDK_ROOT}" STREQUAL "")
-    set(WAFEX_SDK_ROOT "${WASM64_SDK_ROOT}" CACHE PATH "Root of sdk-dynamic-loader-wasm64" FORCE)
-  endif()
+if("${WAFEX_SDK_ROOT}" STREQUAL "" AND DEFINED WASM64_SDK_ROOT AND NOT "${WASM64_SDK_ROOT}" STREQUAL "")
+  set(WAFEX_SDK_ROOT "${WASM64_SDK_ROOT}" CACHE PATH "Root of sdk-dynamic-loader-wasm64" FORCE)
 endif()
-if(NOT "${WAFEX_SDK_ROOT}" STREQUAL "")
-  set(WAFEX64_SDK_ROOT "${WAFEX_SDK_ROOT}" CACHE PATH "Legacy alias for WAFEX_SDK_ROOT" FORCE)
-  if(NOT DEFINED WASM64_SDK_ROOT)
-    set(WASM64_SDK_ROOT "${WAFEX_SDK_ROOT}" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
-  endif()
+if(NOT "${WAFEX_SDK_ROOT}" STREQUAL "" AND NOT DEFINED WASM64_SDK_ROOT)
+  set(WASM64_SDK_ROOT "${WAFEX_SDK_ROOT}" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
 endif()
-if("${WAFEX_MAX_MEMORY_PAGES}" STREQUAL "")
-  if(NOT "${WAFEX_MAX_MEMORY_PAGES}" STREQUAL "")
-    set(WAFEX_MAX_MEMORY_PAGES "${WAFEX_MAX_MEMORY_PAGES}" CACHE STRING "Profile maximum shared memory64 pages" FORCE)
-  elseif(DEFINED WASM64_MAX_MEMORY_PAGES AND NOT "${WASM64_MAX_MEMORY_PAGES}" STREQUAL "")
-    set(WAFEX_MAX_MEMORY_PAGES "${WASM64_MAX_MEMORY_PAGES}" CACHE STRING "Profile maximum shared memory64 pages" FORCE)
-  endif()
+if("${WAFEX_MAX_MEMORY_PAGES}" STREQUAL "" AND DEFINED WASM64_MAX_MEMORY_PAGES AND NOT "${WASM64_MAX_MEMORY_PAGES}" STREQUAL "")
+  set(WAFEX_MAX_MEMORY_PAGES "${WASM64_MAX_MEMORY_PAGES}" CACHE STRING "Profile maximum shared memory64 pages" FORCE)
 endif()
-if(NOT "${WAFEX_MAX_MEMORY_PAGES}" STREQUAL "")
-  set(WAFEX_MAX_MEMORY_PAGES "${WAFEX_MAX_MEMORY_PAGES}" CACHE STRING "Legacy alias for WAFEX_MAX_MEMORY_PAGES" FORCE)
-  if(NOT DEFINED WASM64_MAX_MEMORY_PAGES)
-    set(WASM64_MAX_MEMORY_PAGES "${WAFEX_MAX_MEMORY_PAGES}" CACHE STRING "Maximum shared memory64 pages")
-  endif()
+if(NOT "${WAFEX_MAX_MEMORY_PAGES}" STREQUAL "" AND NOT DEFINED WASM64_MAX_MEMORY_PAGES)
+  set(WASM64_MAX_MEMORY_PAGES "${WAFEX_MAX_MEMORY_PAGES}" CACHE STRING "Maximum shared memory64 pages")
 endif()
 if(DEFINED WASM64_SOFTWARE_MAPPINGS)
   set(WAFEX_SOFTWARE_MAPPINGS "${WASM64_SOFTWARE_MAPPINGS}")
@@ -258,7 +242,7 @@ endif()
 target_link_libraries(WafexCodeRuntime PRIVATE ${CMAKE_DL_LIBS})
 
 if(ARCHITECTURE_wasm64 OR WAFEX_BUILD_LINUX_RUNTIME)
-  target_sources(WafexCodeRuntime PRIVATE Source/Tools/LinuxEmulation/UserPoll.cpp)
+  target_sources(WafexCodeRuntime PRIVATE Source/Interface/Core/Runtime/UserPoll.cpp)
   target_link_options(WafexCodeRuntime INTERFACE
     "-Wl,--undefined=__wasm_user_poll_abi"
     "-Wl,--export=__tls_base"
@@ -456,10 +440,10 @@ function(wafex_configure_runtime_sources Target)
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestProcMaps.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestMappings.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/ELFImage.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestBacking.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/SharedFileBacking.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Core/Runtime/GuestBacking.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Core/Runtime/SharedFileBacking.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/SharedFileCodeInvalidation.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/FixedELFImage.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/FixedELFLoader.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/SoftwareMapAnonymous.cpp"
@@ -551,9 +535,9 @@ target_sources(WafexBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime/GuestMemory.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLegacyMmap.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime/GuestAddressSpace.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestBacking.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedFileBacking.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime/GuestBacking.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime/SharedFileBacking.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/InstructionFetch.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/CodeValidation.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAIO.cpp"
@@ -579,7 +563,7 @@ target_sources(WafexBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/SoftFloatCompare.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/UserMemory.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/UserMemoryPartial.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestExecutionScope.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime/GuestExecutionScope.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/ClassicBPF.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/CodeInvalidation.cpp"
 )
@@ -871,7 +855,7 @@ endif()
 if(WAFEX_BUILD_LINUX_RUNTIME)
   wafex_profile_memory_bytes(WAFEX_MAX_MEMORY_PAGES _wafex_runtime_max_memory_bytes)
   if(NOT WAFEX_SDK_ROOT)
-    message(FATAL_ERROR "WAFEX_SDK_ROOT (or legacy WAFEX64_SDK_ROOT) must point at sdk-dynamic-loader-wasm64")
+    message(FATAL_ERROR "WAFEX_SDK_ROOT must point at sdk-dynamic-loader-wasm64")
   endif()
 
   add_executable(WafexLinuxRuntime
@@ -880,7 +864,7 @@ if(WAFEX_BUILD_LINUX_RUNTIME)
   )
   target_compile_features(WafexLinuxRuntime PRIVATE cxx_std_20)
   set_target_properties(WafexLinuxRuntime PROPERTIES
-    OUTPUT_NAME wafex64_runtime
+    OUTPUT_NAME wafex_runtime
     SUFFIX .wasm
   )
   target_compile_definitions(WafexLinuxRuntime PRIVATE
@@ -961,10 +945,10 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   add_executable(TestGuestMemoryLock
     unittests/TestGuestMemoryLock.cpp
     Source/Interface/Core/Runtime/GuestAddressSpace.cpp
-    Source/Tools/LinuxEmulation/GuestBacking.cpp
+    Source/Interface/Core/Runtime/GuestBacking.cpp
     Source/Tools/LinuxEmulation/GuestMemoryLock.cpp
-    Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
-    Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
+    Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp
+    Source/Interface/Core/Runtime/SharedFileBacking.cpp)
   target_include_directories(TestGuestMemoryLock PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -982,9 +966,9 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     unittests/TestSharedFileIpcSync.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
     Source/Interface/Core/Runtime/GuestAddressSpace.cpp
-    Source/Tools/LinuxEmulation/GuestBacking.cpp
-    Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
-    Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
+    Source/Interface/Core/Runtime/GuestBacking.cpp
+    Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp
+    Source/Interface/Core/Runtime/SharedFileBacking.cpp)
   target_include_directories(TestSharedFileIpcSync PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -994,9 +978,9 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     unittests/TestBorrowedPrivateFork.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
     Source/Interface/Core/Runtime/GuestAddressSpace.cpp
-    Source/Tools/LinuxEmulation/GuestBacking.cpp
-    Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
-    Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
+    Source/Interface/Core/Runtime/GuestBacking.cpp
+    Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp
+    Source/Interface/Core/Runtime/SharedFileBacking.cpp)
   target_include_directories(TestBorrowedPrivateFork PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1006,9 +990,9 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     unittests/TestGuestAddressSpaceLazyReserve.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
     Source/Interface/Core/Runtime/GuestAddressSpace.cpp
-    Source/Tools/LinuxEmulation/GuestBacking.cpp
-    Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
-    Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
+    Source/Interface/Core/Runtime/GuestBacking.cpp
+    Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp
+    Source/Interface/Core/Runtime/SharedFileBacking.cpp)
   target_include_directories(TestGuestAddressSpaceLazyReserve PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1025,9 +1009,9 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Tools/LinuxEmulation/FixedELFImage.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
     Source/Interface/Core/Runtime/GuestAddressSpace.cpp
-    Source/Tools/LinuxEmulation/GuestBacking.cpp
-    Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
-    Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
+    Source/Interface/Core/Runtime/GuestBacking.cpp
+    Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp
+    Source/Interface/Core/Runtime/SharedFileBacking.cpp)
   target_include_directories(TestFixedELFImage PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include

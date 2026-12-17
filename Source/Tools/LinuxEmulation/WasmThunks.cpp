@@ -6,7 +6,7 @@
 #include "Interface/Thunk/CallbackPacket.h"
 #include "Interface/Core/FrameProfile.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Tools/LinuxEmulation/ThunkArguments.h"
 #include "Interface/Context/Context.h"

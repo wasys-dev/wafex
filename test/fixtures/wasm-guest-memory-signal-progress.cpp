@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
-#include "Tools/LinuxEmulation/MemorySignalDeferral.h"
+#include "Interface/Core/Runtime/MemorySignalDeferral.h"
 
 #include <atomic>
 #include <cerrno>

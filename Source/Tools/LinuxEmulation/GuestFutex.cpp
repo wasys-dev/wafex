@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestFutex.h"
 
-#include "Tools/LinuxEmulation/GuestBacking.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "wafex/GuestFutexValidation.h"
 #include "Tools/LinuxEmulation/GuestMappingSync.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"

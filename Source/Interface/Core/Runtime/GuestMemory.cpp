@@ -5,8 +5,8 @@
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 #if defined(ARCHITECTURE_wasm64)
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestAuxiliaryReadBacking.h"
-#include "Tools/LinuxEmulation/GuestBacking.h"
+#include "Interface/Core/Runtime/GuestAuxiliaryReadBacking.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
 #endif
 
 #include <FEXCore/Core/CoreState.h>

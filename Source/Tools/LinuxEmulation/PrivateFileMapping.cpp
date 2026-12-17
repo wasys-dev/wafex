@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/PrivateFileMapping.h"
-#include "Tools/LinuxEmulation/GuestAuxiliaryReadBacking.h"
-#include "Tools/LinuxEmulation/SharedFileBacking.h"
+#include "Interface/Core/Runtime/GuestAuxiliaryReadBacking.h"
+#include "Interface/Core/Runtime/SharedFileBacking.h"
 
 #include <algorithm>
 #include <array>

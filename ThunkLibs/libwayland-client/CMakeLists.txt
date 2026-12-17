@@ -45,7 +45,7 @@ if(FEX_LIBWAYLAND_CLIENT_THUNK_SIDE STREQUAL "host")
       FEX_THUNKGEN_HOST_ARGS_FILE
       WAFEX_HOST_THUNK_STUB
       FEX_GENERATED_CONFIG_INCLUDE
-      WAFEX64_SDK_ROOT)
+      WAFEX_SDK_ROOT)
     if(NOT ${_required})
       message(FATAL_ERROR "Set ${_required} for the wasm64 libwayland-client host thunk")
     endif()

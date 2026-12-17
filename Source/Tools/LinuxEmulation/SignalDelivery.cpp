@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-#include "Tools/LinuxEmulation/FlattenedSignal.h"
+#include "Interface/Core/Runtime/FlattenedSignal.h"
 #include "Tools/LinuxEmulation/SignalSyscall.h"
 #include "Tools/LinuxEmulation/SignalContext.h"
 #include "Interface/Core/Helpers/FPControl.h"

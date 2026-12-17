@@ -2,9 +2,9 @@
 #include "Tools/LinuxEmulation/ThunkArguments.h"
 
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestAuxiliaryReadBacking.h"
-#include "Tools/LinuxEmulation/GuestBacking.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestAuxiliaryReadBacking.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Interface/Core/Runtime/GuestMemory.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Tools/LinuxEmulation/UserMemory.h"

@@ -4,14 +4,14 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 prototype_root="$(cd -- "$script_dir/.." && pwd)"
-if [[ -n ${WAFEX64_SOURCE_DIR:-} ]]; then
-  fex_source="$WAFEX64_SOURCE_DIR"
+if [[ -n ${WAFEX_SOURCE_DIR:-} ]]; then
+  fex_source="$WAFEX_SOURCE_DIR"
 elif [[ -d "$script_dir/../External/FEX" ]]; then
   fex_source="$(cd -- "$script_dir/../External/FEX" && pwd)"
 else
   fex_source="$(cd -- "$script_dir/../../FEX-wasm" && pwd)"
 fi
-build_dir="${WAFEX64_BUILD_DIR:-/tmp/wafex64-d76ef92-build}"
+build_dir="${WAFEX_BUILD_DIR:-/tmp/wafex-d76ef92-build}"
 output_dir="${FEX_NONIDENTITY_SOCKET_BUILD_DIR:-/tmp/fex-nonidentity-socket-probe}"
 command_wrapper="${WAFEX_COMMAND_WRAPPER:-/tmp/wafex-sdk-nix-bootstrap/run-command}"
 
@@ -78,11 +78,11 @@ output = pathlib.Path(sys.argv[4])
 cache = (build / "CMakeCache.txt").read_text()
 sdk_root = None
 for line in cache.splitlines():
-    if line.startswith("WAFEX64_SDK_ROOT:PATH="):
+    if line.startswith("WAFEX_SDK_ROOT:PATH="):
         sdk_root = line.split("=", 1)[1]
         break
 if not sdk_root:
-    raise SystemExit("CMakeCache.txt has no WAFEX64_SDK_ROOT:PATH")
+    raise SystemExit("CMakeCache.txt has no WAFEX_SDK_ROOT:PATH")
 
 database = json.loads((build / "compile_commands.json").read_text())
 entry = next((item for item in database if item["file"].endswith("/Source/Interface/Core/Runtime/GuestMemory.cpp")), None)
@@ -106,7 +106,7 @@ sources = [
     prototype / "Source/Interface/Core/Runtime/GuestAddressSpace.cpp",
     prototype / "Source/Tools/LinuxEmulation/UserMemory.cpp",
     prototype / "Source/Interface/Core/Helpers/InstructionFetch.cpp",
-    prototype / "Source/Tools/LinuxEmulation/GuestExecutionScope.cpp",
+    prototype / "Source/Interface/Core/Runtime/GuestExecutionScope.cpp",
     prototype / "Source/Tools/LinuxEmulation/GuestIO.cpp",
     prototype / "Source/Tools/LinuxEmulation/GuestSocket.cpp",
 ]

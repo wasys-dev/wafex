@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "Tools/LinuxEmulation/MemorySignalDeferral.h"
+#include "Interface/Core/Runtime/MemorySignalDeferral.h"
 
 #include <algorithm>
 #include <array>

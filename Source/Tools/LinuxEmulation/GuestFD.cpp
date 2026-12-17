@@ -2,7 +2,7 @@
 #include "Tools/LinuxEmulation/GuestFD.h"
 
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "wafex/GuestPollBuffer.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 

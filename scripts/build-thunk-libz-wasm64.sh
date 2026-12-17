@@ -5,14 +5,14 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 prototype_root="$(cd -- "$script_dir/.." && pwd)"
 libz_source="$prototype_root/ThunkLibs/libz"
-if [[ -n ${WAFEX64_SOURCE_DIR:-} ]]; then
-  fex_source="$WAFEX64_SOURCE_DIR"
+if [[ -n ${WAFEX_SOURCE_DIR:-} ]]; then
+  fex_source="$WAFEX_SOURCE_DIR"
 elif [[ -d "$prototype_root/External/FEX" ]]; then
   fex_source="$prototype_root/External/FEX"
 else
   fex_source="$prototype_root/../FEX-wasm"
 fi
-sdk_root="${WAFEX64_SDK_ROOT:-}"
+sdk_root="${WAFEX_SDK_ROOT:-}"
 sdk_toolchain=""
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 host_args_file="${FEX_THUNKGEN_HOST_ARGS_FILE:-}"
@@ -21,7 +21,7 @@ provider="${WAFEX_HOST_THUNK_PROVIDER:-}"
 import_stub_tool=""
 x86_dev_rootfs="${X86_DEV_ROOTFS:-/}"
 zlib_archive="${FEX_ZLIB_1_3_1_ARCHIVE:-}"
-build_dir="${WAFEX64_LIBZ_THUNK_BUILD_DIR:-/tmp/fex-thunk-libz-wasm64-build}"
+build_dir="${WAFEX_LIBZ_THUNK_BUILD_DIR:-/tmp/fex-thunk-libz-wasm64-build}"
 deployment_dir=""
 side="all"
 jobs=2
@@ -242,7 +242,7 @@ PY
     -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen" \
     -DFEX_X86_DEV_ROOTFS:PATH="$x86_dev_rootfs" \
     -DFEX_ZLIB_SOURCE_ROOT:PATH="$source_root" \
-    -DWAFEX64_SDK_ROOT:PATH="$sdk_root" \
+    -DWAFEX_SDK_ROOT:PATH="$sdk_root" \
     -DWAFEX_MAX_MEMORY_PAGES:STRING="$max_memory_pages" \
     -DFEX_GENERATED_CONFIG_INCLUDE:PATH="$generated_config_include" \
     -DFEX_THUNKGEN_HOST_ARGS_FILE:FILEPATH="$host_args_file" \

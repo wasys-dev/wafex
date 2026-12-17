@@ -2,7 +2,7 @@
 #include "Tools/LinuxEmulation/SharedFileLeases.h"
 
 #include "Tools/LinuxEmulation/FileVerity.h"
-#include "Tools/LinuxEmulation/GuestBacking.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
 #include "Tools/LinuxEmulation/SharedMemoryAccess.h"
 
 #include <algorithm>

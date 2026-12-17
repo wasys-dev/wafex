@@ -3,8 +3,8 @@
 
 #include "Interface/Core/Helpers/CodeInvalidation.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestAuxiliaryReadBacking.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestAuxiliaryReadBacking.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Tools/LinuxEmulation/UserCopyStackGrowth.h"
 #include "Interface/Core/Runtime/GuestMemory.h"

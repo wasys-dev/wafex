@@ -2,7 +2,7 @@
 #include "Tools/LinuxEmulation/GuestSharedMemoryMapping.h"
 
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/HostSyscall.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/SyscallsVMATracking.h"

@@ -3,9 +3,9 @@
 
 #include "Tools/LinuxEmulation/AuxiliaryFileMappingScope.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestFileMutation.h"
-#include "Tools/LinuxEmulation/HostSyscall.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 

@@ -197,6 +197,11 @@ struct WasmSignalFrame64Layout {
 
 #endif // WAFEX_SIGNAL_FRAME64_STRUCT_INCLUDED
 
+bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept;
+#if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
+FEX_DEFAULT_VISIBILITY bool IsWasmBorrowedForkFrame(FEXCore::Core::CpuStateFrame* Frame) noexcept;
+#endif
+
 } // namespace FEX::HLE
 
 extern "C" FEX_DEFAULT_VISIBILITY int

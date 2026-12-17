@@ -31,7 +31,7 @@ $end_info$
 #include "Tools/LinuxEmulation/GuestExec.h"
 #include "Tools/LinuxEmulation/GuestExecFilename.h"
 #include "Tools/LinuxEmulation/GuestThreadArea.h"
-#include "Tools/LinuxEmulation/HostSyscall.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
 #include "Tools/LinuxEmulation/GuestStackGrowth.h"
 #include "Tools/LinuxEmulation/GuestSyscallUserDispatch.h"
 namespace FEX::HLE {

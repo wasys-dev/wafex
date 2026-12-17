@@ -3,14 +3,14 @@
 #include "wafex/GuestIOBounce.h"
 
 #include "Tools/LinuxEmulation/AuxiliaryFileMappingScope.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestMappingSync.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestFileReadSync.h"
 #include "Tools/LinuxEmulation/GuestFileMutation.h"
 #include "Interface/Core/Runtime/GuestMemory.h"
 #include "Tools/LinuxEmulation/SharedFileCodeInvalidation.h"
-#include "Tools/LinuxEmulation/SharedFileBacking.h"
+#include "Interface/Core/Runtime/SharedFileBacking.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"

@@ -4,7 +4,7 @@
 //   test/guest-address-space-owner.cpp Source/Interface/Core/Runtime/GuestAddressSpace.cpp \
 //   -o /tmp/guest-address-space-owner && /tmp/guest-address-space-owner
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestBacking.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
 
 #include <array>
 #include <cerrno>

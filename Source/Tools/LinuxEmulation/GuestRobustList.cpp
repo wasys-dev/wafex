@@ -2,7 +2,7 @@
 #include "Tools/LinuxEmulation/GuestRobustList.h"
 
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestFutex.h"
 #include "Interface/Core/Runtime/GuestMemory.h"
 #include "Tools/LinuxEmulation/UserMemory.h"

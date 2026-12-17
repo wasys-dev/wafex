@@ -346,7 +346,7 @@ int main() {
     assert(MapRemapSrc.find("RoundGuestLength") != std::string::npos);
     assert(MapRemapSrc.find("RangeEnd") != std::string::npos);
 
-    const std::string SharedAnonSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp");
+    const std::string SharedAnonSrc = ReadFileStr(Root + "Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp");
     assert(SharedAnonSrc.find("ObjectSize > std::numeric_limits<std::uint64_t>::max() - ObjectHostBase") != std::string::npos);
   }
 

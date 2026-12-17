@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestExec.h"
 
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
@@ -12,7 +12,7 @@
 #include "CodeLoader.h"
 #include "Tools/LinuxEmulation/GuestExecFilename.h"
 #include "Tools/LinuxEmulation/GuestInProcessExec.h"
-#include "Tools/LinuxEmulation/HostSyscall.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
 #include "Tools/LinuxEmulation/GuestFork.h"
 #include "Linux/Utils/ELFContainer.h"
 #include <FEXCore/Core/Context.h>

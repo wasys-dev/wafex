@@ -3,7 +3,7 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-sdk_root="${WAFEX64_SDK_ROOT:-}"
+sdk_root="${WAFEX_SDK_ROOT:-}"
 forward_args=()
 
 usage() {
@@ -11,7 +11,7 @@ usage() {
 Usage: build-sdk-wasm64.sh [--sdk-root PATH] [--build-dir PATH]
 
 Build the standalone prototype RuntimeChain with the public dynamic wasm64
-SDK. Supply an already-installed SDK with --sdk-root or WAFEX64_SDK_ROOT.
+SDK. Supply an already-installed SDK with --sdk-root or WAFEX_SDK_ROOT.
 When omitted, the script only requests the public SDK from Nix substituters;
 local and remote builds are disabled. The profile maximum is read from the
 SDK's wasm-linux-executable.rsp and passed to build-wasm64.sh.
@@ -50,13 +50,13 @@ done
 
 if [[ -z $sdk_root ]]; then
   if ! command -v nix >/dev/null 2>&1; then
-    printf 'No SDK path was supplied and nix is unavailable. Set WAFEX64_SDK_ROOT to an imported public dynamic SDK.\n' >&2
+    printf 'No SDK path was supplied and nix is unavailable. Set WAFEX_SDK_ROOT to an imported public dynamic SDK.\n' >&2
     exit 2
   fi
 
   distro_dir="${WAFEX_DISTRO_DIR:-$script_dir/../../linux-wasm-builder/sources/distro}"
   if [[ ! -f "$distro_dir/flake.nix" ]]; then
-    printf 'Public SDK flake was not found at %s. Set WAFEX_DISTRO_DIR or WAFEX64_SDK_ROOT.\n' "$distro_dir" >&2
+    printf 'Public SDK flake was not found at %s. Set WAFEX_DISTRO_DIR or WAFEX_SDK_ROOT.\n' "$distro_dir" >&2
     exit 2
   fi
   distro_dir="$(cd -- "$distro_dir" && pwd)"
@@ -64,10 +64,10 @@ if [[ -z $sdk_root ]]; then
     cat >&2 <<EOF
 The public dynamic SDK was not available from the local Nix store or configured substituters.
 No local SDK build was started. Export/import the public linux64-abi-dynamic-wasm64 SDK closure,
-then set WAFEX64_SDK_ROOT to its linux-wasm-dynamic-sdk-wasm64 store path. For example:
+then set WAFEX_SDK_ROOT to its linux-wasm-dynamic-sdk-wasm64 store path. For example:
 
   zstd -d -c sdk-linux64-abi-dynamic-wasm64-<commit>.nar.zst | nix-store --import
-  WAFEX64_SDK_ROOT=/nix/store/<hash>-linux-wasm-dynamic-sdk-wasm64 $script_dir/build-sdk-wasm64.sh
+  WAFEX_SDK_ROOT=/nix/store/<hash>-linux-wasm-dynamic-sdk-wasm64 $script_dir/build-sdk-wasm64.sh
 
 The closure artifact is produced by the distro repository's workflow_dispatch SDK export mode.
 EOF
@@ -89,7 +89,7 @@ if [[ ! -x "$sdk_root/bin/wasm-linux-dlopen-cc" || ! -x "$sdk_root/bin/wasm-linu
 fi
 if [[ ! -f $linker_response ]]; then
   printf 'SDK executable linker response file is missing: %s\n' "$linker_response" >&2
-  printf 'Use an imported public dynamic SDK and set WAFEX64_SDK_ROOT to its store path.\n' >&2
+  printf 'Use an imported public dynamic SDK and set WAFEX_SDK_ROOT to its store path.\n' >&2
   exit 2
 fi
 

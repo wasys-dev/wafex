@@ -73,8 +73,8 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
       ],
       { encoding: "utf8" },
     );
-    assert.match(compatCheck, /#ifdef __x86_64__\s+#define WAFEX64_RESTORE_X86_64 1\s+#undef __x86_64__/);
-    assert.match(compatCheck, /#include <sys\/epoll\.h>\s+#ifdef WAFEX64_RESTORE_X86_64\s+#define __x86_64__ 1/);
+    assert.match(compatCheck, /#ifdef __x86_64__\s+#define WAFEX_RESTORE_X86_64 1\s+#undef __x86_64__/);
+    assert.match(compatCheck, /#include <sys\/epoll\.h>\s+#ifdef WAFEX_RESTORE_X86_64\s+#define __x86_64__ 1/);
     assert.match(compatCheck, /sizeof\(struct epoll_event\) == 16/);
     assert.match(compatCheck, /offsetof\(struct epoll_event, data\) == 8/);
     assert.match(compatCheck, /sizeof\(struct msghdr\) == 56/);
@@ -100,15 +100,15 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
     assert.match(compatCheck, /#ifndef CLOCK_MONOTONIC\s+#error/);
     assert.match(compatCheck, /#ifndef CLOCK_MONOTONIC_RAW\s+#error/);
     assert.match(compatCheck, /if \(name == _SC_PAGESIZE\) return 4096L;/);
-    assert.match(compatCheck, /#define sysconf\(name\) wafex64_wineserver_sysconf\(name\)/);
-    assert.match(compatCheck, /wafex64_wineserver_mmap/);
+    assert.match(compatCheck, /#define sysconf\(name\) wafex_wineserver_sysconf\(name\)/);
+    assert.match(compatCheck, /wafex_wineserver_mmap/);
     assert.match(compatCheck, /4000000ULL/);
     assert.match(compatCheck, /16000000ULL/);
-    assert.match(compatCheck, /memcmp\(wafex64_user_shared_data_shadow, wafex64_user_shared_data_ptr, wafex64_user_shared_data_size\) == 0/);
-    assert.match(compatCheck, /pwrite\(wafex64_user_shared_data_fd, wafex64_user_shared_data_ptr, wafex64_user_shared_data_size, 0\)/);
-    assert.match(compatCheck, /#define mmap\(addr, length, prot, flags, fd, offset\) wafex64_wineserver_mmap/);
-    assert.match(compatCheck, /#define epoll_wait\(epfd, events, maxevents, timeout\) wafex64_wineserver_epoll_wait/);
-    assert.match(compatCheck, /#define poll\(fds, nfds, timeout\) wafex64_wineserver_poll/);
+    assert.match(compatCheck, /memcmp\(wafex_user_shared_data_shadow, wafex_user_shared_data_ptr, wafex_user_shared_data_size\) == 0/);
+    assert.match(compatCheck, /pwrite\(wafex_user_shared_data_fd, wafex_user_shared_data_ptr, wafex_user_shared_data_size, 0\)/);
+    assert.match(compatCheck, /#define mmap\(addr, length, prot, flags, fd, offset\) wafex_wineserver_mmap/);
+    assert.match(compatCheck, /#define epoll_wait\(epfd, events, maxevents, timeout\) wafex_wineserver_epoll_wait/);
+    assert.match(compatCheck, /#define poll\(fds, nfds, timeout\) wafex_wineserver_poll/);
 
     // Verify Stage 2 configure receives ac_cv_func_epoll_create=yes
     const wineSrc = path.join(tmpDir, "wine-src");

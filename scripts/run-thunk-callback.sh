@@ -120,7 +120,7 @@ cache_value() {
 fex_source="$(cache_value FEX_SOURCE_DIR "$cache")"
 jit_source="$(cache_value WAFEX_JIT_SOURCE_DIR "$cache")"
 install_prefix="$(cache_value CMAKE_INSTALL_PREFIX "$cache")"
-cached_sdk="$(cache_value WAFEX64_SDK_ROOT "$cache")"
+cached_sdk="$(cache_value WAFEX_SDK_ROOT "$cache")"
 [[ -d $fex_source && -d $jit_source ]] || fail 'FEX or JIT source path is missing from CMakeCache.txt'
 [[ $install_prefix == /* ]] || fail 'FEX build cache has no absolute install prefix'
 [[ $cached_sdk == "$sdk_root" ]] || fail 'SDK root differs from FEX build CMakeCache.txt'

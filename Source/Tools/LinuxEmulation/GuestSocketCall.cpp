@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestSocketCall.h"
 
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestSocket.h"
 #include "Tools/LinuxEmulation/GuestSocketOptions.h"
 #include "Tools/LinuxEmulation/UserMemory.h"

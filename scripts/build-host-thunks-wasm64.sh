@@ -3,19 +3,19 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -n ${WAFEX64_SOURCE_DIR:-} ]]; then
-  fex_source="$WAFEX64_SOURCE_DIR"
+if [[ -n ${WAFEX_SOURCE_DIR:-} ]]; then
+  fex_source="$WAFEX_SOURCE_DIR"
 elif [[ -d "$script_dir/../External/FEX" ]]; then
   fex_source="$(cd -- "$script_dir/../External/FEX" && pwd)"
 else
   fex_source="$(cd -- "$script_dir/../../FEX-wasm" && pwd)"
 fi
-sdk_root="${WAFEX64_SDK_ROOT:-}"
+sdk_root="${WAFEX_SDK_ROOT:-}"
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 guest_rootfs="${X86_DEV_ROOTFS:-}"
 guest_pkg_config_dir="${FEX_GUEST_THUNK_PKG_CONFIG_DIR:-}"
-build_dir="${WAFEX64_HOST_THUNKS_BUILD_DIR:-/tmp/fex-host-thunks-wasm64-build}"
-component="${WAFEX64_HOST_THUNK_COMPONENT:-libfex_thunk_test}"
+build_dir="${WAFEX_HOST_THUNKS_BUILD_DIR:-/tmp/fex-host-thunks-wasm64-build}"
+component="${WAFEX_HOST_THUNK_COMPONENT:-libfex_thunk_test}"
 provider=""
 import_stub_tool=""
 data_imports=()
@@ -388,7 +388,7 @@ configure_host_build() {
   local -a cmake_args=(
     -S "$fex_source" -B "$build_dir" -G Ninja
     -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$fex_source/Data/CMake/toolchain_wasm64.cmake"
-    -DWAFEX64_SDK_ROOT:PATH="$sdk_root"
+    -DWAFEX_SDK_ROOT:PATH="$sdk_root"
     -DWAFEX_MAX_MEMORY_PAGES:STRING="$memory_pages"
     -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen"
     -DFEX_THUNKGEN_HOST_FLAGS:STRING=-mabi=linux64

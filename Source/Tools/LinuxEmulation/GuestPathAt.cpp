@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestPathAt.h"
 
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestPath.h"
-#include "Tools/LinuxEmulation/HostSyscall.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
 
 #include "LinuxSyscalls/WasmSyscallNumbers.h"
 

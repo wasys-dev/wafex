@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestBacking.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
 #include "Tools/LinuxEmulation/GuestMappingSync.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
-#include "Tools/LinuxEmulation/SharedAnonymousBacking.h"
-#include "Tools/LinuxEmulation/SharedFileBacking.h"
+#include "Interface/Core/Runtime/SharedAnonymousBacking.h"
+#include "Interface/Core/Runtime/SharedFileBacking.h"
 #include "Tools/LinuxEmulation/GuestMappingRefresh.h"
 
 #include <sys/mman.h>
@@ -550,11 +550,11 @@ int main() {
     CHECK(SyncBody.find("CaptureSharedFileMappings(Mappings)") != std::string::npos);
     CHECK(SyncBody.find("CaptureMappings(") == std::string::npos);
 
-    const std::string BackingSrc = ReadFile("Source/Tools/LinuxEmulation/GuestBacking.cpp");
+    const std::string BackingSrc = ReadFile("Source/Interface/Core/Runtime/GuestBacking.cpp");
     CHECK(BackingSrc.find("static const long CachedPageSize =") != std::string::npos);
     CHECK(BackingSrc.find("static const long CachedHostPageSize =") != std::string::npos);
 
-    const std::string SharedSrc = ReadFile("Source/Tools/LinuxEmulation/SharedFileBacking.cpp");
+    const std::string SharedSrc = ReadFile("Source/Interface/Core/Runtime/SharedFileBacking.cpp");
     CHECK(SharedSrc.find("static const long CachedHostPageSize =") != std::string::npos);
 
     const auto RefreshPos = SyncSrc.find("WafexRefreshSmallSharedMappingsIfDueAt(");

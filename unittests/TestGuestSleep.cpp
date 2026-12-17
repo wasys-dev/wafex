@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestMappingSync.h"
 #include "Tools/LinuxEmulation/GuestSleep.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
@@ -190,7 +190,7 @@ int main() {
     assert(ThunkArgsSrc.find("Size64 > std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
     assert(ThunkArgsSrc.find("Offset > std::numeric_limits<uint64_t>::max() - GuestAddress") != std::string::npos);
 
-    const std::string UserPollSrc = ReadText("Source/Tools/LinuxEmulation/UserPoll.cpp");
+    const std::string UserPollSrc = ReadText("Source/Interface/Core/Runtime/UserPoll.cpp");
     assert(UserPollSrc.find("WafexUserPollCheckpoint") != std::string::npos);
 
     const std::string WasmThunksSrc = ReadText("Source/Tools/LinuxEmulation/WasmThunks.cpp");

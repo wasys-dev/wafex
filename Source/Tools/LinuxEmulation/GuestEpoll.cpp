@@ -2,7 +2,7 @@
 #include "Tools/LinuxEmulation/GuestEpoll.h"
 #include "Tools/LinuxEmulation/GuestEpollInternal.h"
 
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <array>

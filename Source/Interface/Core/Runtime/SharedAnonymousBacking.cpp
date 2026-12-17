@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/SharedAnonymousBacking.h"
+#include "Interface/Core/Runtime/SharedAnonymousBacking.h"
 
-#include "Tools/LinuxEmulation/GuestBacking.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
 
 #include <cerrno>
 #include <limits>

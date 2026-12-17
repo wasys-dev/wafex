@@ -2,7 +2,7 @@
 #define _GNU_SOURCE
 
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestSocket.h"
 
 #include "Common/JitSymbols.h"

@@ -5,10 +5,10 @@
 #include "Tools/LinuxEmulation/GuestMessage.h"
 #include "GuestMessageInternal.h"
 
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "wafex/GuestIOBounce.h"
 #include "Tools/LinuxEmulation/GuestMappingSync.h"
-#include "Tools/LinuxEmulation/HostSyscall.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>

@@ -2,7 +2,7 @@
 #include "Tools/LinuxEmulation/GuestReadlink.h"
 
 #include "Tools/LinuxEmulation/GuestExecFilename.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestPath.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 

@@ -2,7 +2,7 @@
 #include "Tools/LinuxEmulation/GuestMemoryLock.h"
 
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Interface/Core/Runtime/GuestMemory.h"
 #include "wafex/GuestPathCopy.h"
 #include "Tools/LinuxEmulation/UserMemory.h"

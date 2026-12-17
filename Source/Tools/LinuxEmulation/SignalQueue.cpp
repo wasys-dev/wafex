@@ -2,7 +2,7 @@
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
-#include "Tools/LinuxEmulation/MemorySignalDeferral.h"
+#include "Interface/Core/Runtime/MemorySignalDeferral.h"
 #include "Tools/LinuxEmulation/SignalActionLock.h"
 #include "Tools/LinuxEmulation/SignalMaskCache.h"
 #include "Tools/LinuxEmulation/SignalSyscall.h"
