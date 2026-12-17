@@ -64,6 +64,19 @@ void LoweringContext::Op_BitCount(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   // Width < 64, setting bit Width via OR makes i64.ctz return Width on zero
   // without masking or a zero-check select.
   EmitValue(Function, IR, Src, GuestEntry);
+  if (Width == 32 && (IsFindLSB || IsFindTrailingZeroes || IsPopcount || IsCountLeadingZeroes)) {
+    Function.I32WrapI64();
+    if (IsFindLSB || IsFindTrailingZeroes) {
+      Function.I32Ctz();
+    } else if (IsPopcount) {
+      Function.I32Popcnt();
+    } else {
+      Function.I32Clz();
+    }
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
   if (IsFindLSB || IsFindTrailingZeroes) {
     if (Width < 64) {
       Function.I64Const(static_cast<int64_t>(uint64_t {1} << Width));

@@ -490,6 +490,31 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_rv64_atomic_minmax.wasm", RRvAtomicMinMax.WasmModuleBytes);
 
+  // 14. ARM64 32-bit/64-bit CLZ/CLS + CASB/CASH
+  std::vector<uint8_t> Arm64BitCountCasCode;
+  auto Arm64Clz = [](uint32_t Sf, uint32_t Rn, uint32_t Rd) -> uint32_t {
+    return (Sf << 31) | 0x5AC01000u | (Rn << 5) | Rd;
+  };
+  auto Arm64Cls = [](uint32_t Sf, uint32_t Rn, uint32_t Rd) -> uint32_t {
+    return (Sf << 31) | 0x5AC01400u | (Rn << 5) | Rd;
+  };
+  AppendU32(Arm64BitCountCasCode, Arm64Clz(0, 0, 10));                      // clz w10, w0
+  AppendU32(Arm64BitCountCasCode, Arm64Clz(0, 1, 11));                      // clz w11, w1
+  AppendU32(Arm64BitCountCasCode, Arm64Cls(0, 2, 12));                      // cls w12, w2
+  AppendU32(Arm64BitCountCasCode, Arm64Cls(0, 3, 13));                      // cls w13, w3
+  AppendU32(Arm64BitCountCasCode, Arm64Cls(1, 4, 14));                      // cls x14, x4
+  AppendU32(Arm64BitCountCasCode, 0x08A07C00u | (5u << 16) | (7u << 5) | 6u);   // casb w5, w6, [x7]
+  AppendU32(Arm64BitCountCasCode, 0x48A07C00u | (16u << 16) | (15u << 5) | 17u); // cash w16, w17, [x15]
+  AppendU32(Arm64BitCountCasCode, 0xD2800BA8u);                             // mov x8, #93
+  AppendU32(Arm64BitCountCasCode, 0xD4000001u);                             // svc #0
+  auto RArm64BitCountCas = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, Arm64BitCountCasCode.data(), Arm64BitCountCasCode.size(), 0x80000, 0x80000);
+  if (!RArm64BitCountCas.Success) {
+    std::fprintf(stderr, "ARM64 bitcount/cas compile failed: %s\n", RArm64BitCountCas.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_bitcount_cas.wasm", RArm64BitCountCas.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);

@@ -479,3 +479,33 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(r.dv.getBigInt64(0x7018, true), 12n, 'amomax.d mem = 12');
   console.log('[V8 PASS] RISC-V 64 AMOMIN/AMOMAX/AMOMINU/AMOMAXU');
 }
+
+// 14. ARM64 CLZ/CLS (32/64-bit) + CASB/CASH
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm64_bitcount_cas.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, 0n);
+    setGpr(dv, base, 1, 0x00100000n);
+    setGpr(dv, base, 2, 0n);
+    setGpr(dv, base, 3, 0xFFFFFFFFn);
+    setGpr(dv, base, 4, 0x8000000000000000n);
+    setGpr(dv, base, 5, 0x12n);
+    setGpr(dv, base, 6, 0x34n);
+    setGpr(dv, base, 7, 0x7000n);
+    setGpr(dv, base, 15, 0x7002n);
+    setGpr(dv, base, 16, 0x1234n);
+    setGpr(dv, base, 17, 0x5678n);
+    dv.setUint8(0x7000, 0x12);
+    dv.setUint16(0x7002, 0x1234, true);
+  });
+  assert.equal(r.exitReason, 1n, 'ARM64 bitcount/cas exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 10), 32n, 'clz w10, 0 = 32');
+  assert.equal(getGpr(r.dv, r.statePtr, 11), 11n, 'clz w11, 0x00100000 = 11');
+  assert.equal(getGpr(r.dv, r.statePtr, 12), 31n, 'cls w12, 0 = 31');
+  assert.equal(getGpr(r.dv, r.statePtr, 13), 31n, 'cls w13, -1 = 31');
+  assert.equal(getGpr(r.dv, r.statePtr, 14), 0n, 'cls x14, INT64_MIN = 0');
+  assert.equal(getGpr(r.dv, r.statePtr, 5) & 0xFFn, 0x12n, 'casb w5 old = 0x12');
+  assert.equal(r.dv.getUint8(0x7000), 0x34, 'casb mem = 0x34');
+  assert.equal(getGpr(r.dv, r.statePtr, 16) & 0xFFFFn, 0x1234n, 'cash w16 old = 0x1234');
+  assert.equal(r.dv.getUint16(0x7002, true), 0x5678, 'cash mem = 0x5678');
+  console.log('[V8 PASS] ARM64 CLZ/CLS + CASB/CASH');
+}
