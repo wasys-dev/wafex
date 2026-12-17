@@ -685,6 +685,15 @@ namespace {
     constexpr uint32_t ResultLocal = WasmSecondaryVectorLocal;
     const bool DeadResult = IsDeadVectorFloatConvertResult(CodeNode, "Vector_FToF");
 
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        EmitFPRValue(Function, Context.IR, Source);
+        Function.F32x4DemoteF64x2Zero();
+        Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+      }
+      return;
+    }
+
     // Snapshot before writing the result: post-RA allocation can alias both
     // the source and destination FPR locals.
     EmitFPRValue(Function, Context.IR, Source);
@@ -838,6 +847,15 @@ namespace {
     constexpr uint32_t ResultLocal = WasmSecondaryVectorLocal;
     const bool DeadResult = IsDeadVectorFloatConvertResult(CodeNode, "Vector_FToF");
 
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        EmitFPRValue(Function, Context.IR, Source);
+        Function.F64x2PromoteLowF32x4();
+        Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+      }
+      return;
+    }
+
     // Preserve both input lanes before writing the result in case post-RA
     // allocation aliases the source and destination FPRs.
     EmitFPRValue(Function, Context.IR, Source);
@@ -947,9 +965,10 @@ namespace {
       return;
     }
 
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    if (!DeadResult) {
+    auto EmitFastScalarBody = [&]() {
+      if (DeadResult) {
+        return;
+      }
       Function.LocalGet(WasmSecondaryVectorLocal);
       Function.LocalGet(WasmSystemVectorLocal);
       if (SourceElementSize == IR::OpSize::i64Bit) {
@@ -962,7 +981,16 @@ namespace {
         Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert fast scalar f32->f64 result");
       }
       Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    };
+
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      EmitFastScalarBody();
+      return;
     }
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.IfLikely();
+    EmitFastScalarBody();
     Function.Else();
 
     Function.I64Const(0);

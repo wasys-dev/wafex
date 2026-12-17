@@ -229,7 +229,7 @@ namespace {
     if (!SameOperand) {
       EmitScalarBits(Context, Op->Scalar2, ElementBytes, WasmScratchLocal1);
     }
-    if (Op->SSECompare) {
+    if (Op->SSECompare && !(Context.SystemImports && Context.SystemImports->NativeFloatMath)) {
       EmitCheckDefaultMXCSR(Context);
       Function.IfLikely();
       Function.Else();

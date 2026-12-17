@@ -96,9 +96,10 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
   }
   Context.Function.LocalSet(WasmScratchLocal0);
 
-  EmitCheckDefaultMXCSR(Context);
-  Context.Function.IfLikely();
-  if (!DeadResult) {
+  auto EmitFastBody = [&]() {
+    if (DeadResult) {
+      return;
+    }
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalGet(WasmScratchLocal0);
     if (DestinationElementBytes == sizeof(float)) {
@@ -114,7 +115,16 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
       Require(Context.Function.F64x2ReplaceLane(0), "Wasm64 could not encode fast f64 integer-to-float conversion");
     }
     Context.Function.LocalSet(DestinationLocal);
+  };
+
+  if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+    EmitFastBody();
+    return;
   }
+
+  EmitCheckDefaultMXCSR(Context);
+  Context.Function.IfLikely();
+  EmitFastBody();
   Context.Function.Else();
 
   Context.Function.LocalGet(WasmStateParameter);

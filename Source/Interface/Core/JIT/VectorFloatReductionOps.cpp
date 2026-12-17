@@ -225,9 +225,10 @@ namespace {
     const bool DeadResult = IsDeadVectorFloatReductionResult(CodeNode, "VFAddP");
     auto& Function = Context.Function;
 
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    if (!DeadResult) {
+    auto EmitFastBody = [&]() {
+      if (DeadResult) {
+        return;
+      }
       EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
       Function.LocalSet(WasmSystemVectorLocal);
       EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
@@ -255,7 +256,16 @@ namespace {
         Function.F64x2Add();
       }
       Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+    };
+
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      EmitFastBody();
+      return;
     }
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.IfLikely();
+    EmitFastBody();
     Function.Else();
 
     if (!DeadResult) {
@@ -310,9 +320,10 @@ namespace {
     const bool DeadResult = IsDeadVectorFloatReductionResult(CodeNode, "VFAddV");
     auto& Function = Context.Function;
 
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    if (!DeadResult) {
+    auto EmitFastBody = [&]() {
+      if (DeadResult) {
+        return;
+      }
       EmitVectorValue(Function, Context.IR, Op->Vector, Context.GuestEntry);
       Function.LocalSet(WasmSystemVectorLocal);
       Function.V128Const(ZeroVector);
@@ -341,7 +352,16 @@ namespace {
         Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert fast VFAddV f64 result");
       }
       Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+    };
+
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      EmitFastBody();
+      return;
     }
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.IfLikely();
+    EmitFastBody();
     Function.Else();
 
     if (IsF32 || !DeadResult) {
