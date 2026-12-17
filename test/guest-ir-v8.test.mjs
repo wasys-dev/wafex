@@ -419,3 +419,63 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 2) & 0xFFFFFFFFn, 0xFFFFFFEBn, 'vmov r2, s14 = -21 (u32)');
   console.log('[V8 PASS] ARM32 VFP VMOV/VCVT/VADD.F64/VMUL.F64/VNEG.F64');
 }
+
+// 12. ARM64 LSE atomic min/max (LDSMAX/LDSMIN/LDUMAX/LDUMIN)
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm64_atomic_minmax.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, 0x7000n);
+    setGpr(dv, base, 1, 3n);
+    setGpr(dv, base, 2, 0x7008n);
+    setGpr(dv, base, 3, 0x700Cn);
+    setGpr(dv, base, 4, 5n);
+    setGpr(dv, base, 5, 0x7010n);
+    dv.setBigInt64(0x7000, -5n, true);
+    dv.setInt32(0x7008, -5, true);
+    dv.setUint32(0x700C, 0xFFFFFFFB, true);
+    dv.setBigUint64(0x7010, 12n, true);
+  });
+  assert.equal(r.exitReason, 1n, 'ARM64 atomic min/max exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 10), 0xFFFFFFFFFFFFFFFBn, 'ldsmax old = -5');
+  assert.equal(r.dv.getBigInt64(0x7000, true), 3n, 'ldsmax mem = 3');
+  assert.equal(getGpr(r.dv, r.statePtr, 11) & 0xFFFFFFFFn, 0xFFFFFFFBn, 'ldsmin old = -5');
+  assert.equal(r.dv.getInt32(0x7008, true), -5, 'ldsmin mem = -5');
+  assert.equal(getGpr(r.dv, r.statePtr, 12) & 0xFFFFFFFFn, 0xFFFFFFFBn, 'ldumax old = 0xFFFFFFFB');
+  assert.equal(r.dv.getUint32(0x700C, true), 0xFFFFFFFB, 'ldumax mem = 0xFFFFFFFB');
+  assert.equal(getGpr(r.dv, r.statePtr, 13), 12n, 'ldumin old = 12');
+  assert.equal(r.dv.getBigUint64(0x7010, true), 5n, 'ldumin mem = 5');
+  console.log('[V8 PASS] ARM64 LSE LDSMAX/LDSMIN/LDUMAX/LDUMIN');
+}
+
+// 13. RISC-V 64 A-extension atomic min/max (AMOMIN/AMOMAX/AMOMINU/AMOMAXU)
+{
+  const r = runWasm(path.join(outDir, 'fexir_rv64_atomic_minmax.wasm'), (dv, base) => {
+    setGpr(dv, base, 10, 0x7000n);
+    setGpr(dv, base, 11, 3n);
+    setGpr(dv, base, 12, 0x7004n);
+    setGpr(dv, base, 13, 0x7008n);
+    setGpr(dv, base, 14, 0x700Cn);
+    setGpr(dv, base, 15, 0x7010n);
+    setGpr(dv, base, 16, 0x7018n);
+    setGpr(dv, base, 17, 12n);
+    dv.setInt32(0x7000, -5, true);
+    dv.setInt32(0x7004, -5, true);
+    dv.setUint32(0x7008, 0xFFFFFFFB, true);
+    dv.setUint32(0x700C, 0xFFFFFFFB, true);
+    dv.setBigInt64(0x7010, -5n, true);
+    dv.setBigInt64(0x7018, 5n, true);
+  });
+  assert.equal(r.exitReason, 1n, 'RV64 atomic min/max exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 20), 0xFFFFFFFFFFFFFFFBn, 'amomin.w old = sign_ext(-5)');
+  assert.equal(r.dv.getInt32(0x7000, true), -5, 'amomin.w mem = -5');
+  assert.equal(getGpr(r.dv, r.statePtr, 21), 0xFFFFFFFFFFFFFFFBn, 'amomax.w old = sign_ext(-5)');
+  assert.equal(r.dv.getInt32(0x7004, true), 3, 'amomax.w mem = 3');
+  assert.equal(getGpr(r.dv, r.statePtr, 22), 0xFFFFFFFFFFFFFFFBn, 'amominu.w old = sign_ext(0xFFFFFFFB)');
+  assert.equal(r.dv.getUint32(0x7008, true), 3, 'amominu.w mem = 3');
+  assert.equal(getGpr(r.dv, r.statePtr, 23), 0xFFFFFFFFFFFFFFFBn, 'amomaxu.w old = sign_ext(0xFFFFFFFB)');
+  assert.equal(r.dv.getUint32(0x700C, true), 0xFFFFFFFB, 'amomaxu.w mem = 0xFFFFFFFB');
+  assert.equal(getGpr(r.dv, r.statePtr, 24), 0xFFFFFFFFFFFFFFFBn, 'amomin.d old = -5');
+  assert.equal(r.dv.getBigInt64(0x7010, true), -5n, 'amomin.d mem = -5');
+  assert.equal(getGpr(r.dv, r.statePtr, 25), 5n, 'amomax.d old = 5');
+  assert.equal(r.dv.getBigInt64(0x7018, true), 12n, 'amomax.d mem = 12');
+  console.log('[V8 PASS] RISC-V 64 AMOMIN/AMOMAX/AMOMINU/AMOMAXU');
+}

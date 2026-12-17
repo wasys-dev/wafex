@@ -450,6 +450,46 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_arm32_vfp.wasm", RArm32Vfp.WasmModuleBytes);
 
+  // 12. ARM64 LSE atomic min/max: LDSMAX, LDSMIN, LDUMAX, LDUMIN
+  auto Arm64Lse = [](uint32_t SizeBits, uint32_t OpcA, uint32_t Rs, uint32_t Rn, uint32_t Rt) -> uint32_t {
+    return (SizeBits << 30) | 0x38200000u | (Rs << 16) | (OpcA << 12) | (Rn << 5) | Rt;
+  };
+  std::vector<uint8_t> Arm64AtomicMinMaxCode;
+  AppendU32(Arm64AtomicMinMaxCode, Arm64Lse(3, 4, 1, 0, 10)); // ldsmax x1, x10, [x0]
+  AppendU32(Arm64AtomicMinMaxCode, Arm64Lse(2, 5, 1, 2, 11)); // ldsmin w1, w11, [x2]
+  AppendU32(Arm64AtomicMinMaxCode, Arm64Lse(2, 6, 1, 3, 12)); // ldumax w1, w12, [x3]
+  AppendU32(Arm64AtomicMinMaxCode, Arm64Lse(3, 7, 4, 5, 13)); // ldumin x4, x13, [x5]
+  AppendU32(Arm64AtomicMinMaxCode, 0xD2800BA8u);               // mov x8, #93
+  AppendU32(Arm64AtomicMinMaxCode, 0xD4000001u);               // svc #0
+  auto RArm64AtomicMinMax = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, Arm64AtomicMinMaxCode.data(), Arm64AtomicMinMaxCode.size(), 0x60000, 0x60000);
+  if (!RArm64AtomicMinMax.Success) {
+    std::fprintf(stderr, "ARM64 atomic min/max compile failed: %s\n", RArm64AtomicMinMax.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_atomic_minmax.wasm", RArm64AtomicMinMax.WasmModuleBytes);
+
+  // 13. RISC-V 64 A-extension atomic min/max: amomin.w, amomax.w, amominu.w, amomaxu.w, amomin.d, amomax.d
+  auto RvAmo = [](uint32_t Funct5, uint32_t Funct3, uint32_t Rs2, uint32_t Rs1, uint32_t Rd) -> uint32_t {
+    return (Funct5 << 27) | (Rs2 << 20) | (Rs1 << 15) | (Funct3 << 12) | (Rd << 7) | 0x2Fu;
+  };
+  std::vector<uint8_t> RvAtomicMinMaxCode;
+  AppendU32(RvAtomicMinMaxCode, RvAmo(0x10u, 2u, 11u, 10u, 20u)); // amomin.w x20, x11, (x10)
+  AppendU32(RvAtomicMinMaxCode, RvAmo(0x14u, 2u, 11u, 12u, 21u)); // amomax.w x21, x11, (x12)
+  AppendU32(RvAtomicMinMaxCode, RvAmo(0x18u, 2u, 11u, 13u, 22u)); // amominu.w x22, x11, (x13)
+  AppendU32(RvAtomicMinMaxCode, RvAmo(0x1Cu, 2u, 11u, 14u, 23u)); // amomaxu.w x23, x11, (x14)
+  AppendU32(RvAtomicMinMaxCode, RvAmo(0x10u, 3u, 11u, 15u, 24u)); // amomin.d x24, x11, (x15)
+  AppendU32(RvAtomicMinMaxCode, RvAmo(0x14u, 3u, 17u, 16u, 25u)); // amomax.d x25, x17, (x16)
+  AppendU32(RvAtomicMinMaxCode, 0x05D00893u);                     // addi a7, x0, 93
+  AppendU32(RvAtomicMinMaxCode, 0x00000073u);                     // ecall
+  auto RRvAtomicMinMax = Compiler.CompileRegion(
+      FEXCore::GuestArch::RiscV64, RvAtomicMinMaxCode.data(), RvAtomicMinMaxCode.size(), 0x70000, 0x70000);
+  if (!RRvAtomicMinMax.Success) {
+    std::fprintf(stderr, "RV64 atomic min/max compile failed: %s\n", RRvAtomicMinMax.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_rv64_atomic_minmax.wasm", RRvAtomicMinMax.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);
