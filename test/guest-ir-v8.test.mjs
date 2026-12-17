@@ -403,3 +403,17 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 14), 0xFFFFFFFFFFFFFFE9n, 'fcvt.w.d x14 = sign_ext(-23)');
   console.log('[V8 PASS] RISC-V 64 F/D FCVT/FADD/FMADD/FMIN/FMAX/FSGNJN/FLT/FEQ/FCVT.W.D');
 }
+
+// 11. ARM32 VFP floating-point (VMOV S<->R, VCVT.F64.S32, VADD.F64, VMUL.F64, VNEG.F64, VCVT.S32.F64)
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm32_vfp.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, 3n);
+    setGpr(dv, base, 1, 4n);
+  });
+  assert.equal(r.exitReason, 1n, 'ARM32 VFP exitReason');
+  assert.equal(r.dv.getFloat64(r.statePtr + OFFSETS.xmm + 4 * 16, true), 7.0, 'vadd.f64 d4 = 3+4 = 7');
+  assert.equal(r.dv.getFloat64(r.statePtr + OFFSETS.xmm + 5 * 16, true), 21.0, 'vmul.f64 d5 = 7*3 = 21');
+  assert.equal(r.dv.getFloat64(r.statePtr + OFFSETS.xmm + 6 * 16, true), -21.0, 'vneg.f64 d6 = -21');
+  assert.equal(getGpr(r.dv, r.statePtr, 2) & 0xFFFFFFFFn, 0xFFFFFFEBn, 'vmov r2, s14 = -21 (u32)');
+  console.log('[V8 PASS] ARM32 VFP VMOV/VCVT/VADD.F64/VMUL.F64/VNEG.F64');
+}

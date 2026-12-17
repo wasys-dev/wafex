@@ -425,6 +425,27 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_rv64_fp.wasm", RRV64FP.WasmModuleBytes);
 
+  // 4c. ARM32 VFP floating-point (VMOV S<->R, VCVT.F64.S32, VADD.F64, VMUL.F64, VNEG.F64, VCVT.S32.F64)
+  std::vector<uint8_t> Arm32VfpCode;
+  AppendU32(Arm32VfpCode, 0xEE000A10u); // vmov s0, r0
+  AppendU32(Arm32VfpCode, 0xEE001A90u); // vmov s1, r1
+  AppendU32(Arm32VfpCode, 0xEEB82BC0u); // vcvt.f64.s32 d2, s0
+  AppendU32(Arm32VfpCode, 0xEEB83BE0u); // vcvt.f64.s32 d3, s1
+  AppendU32(Arm32VfpCode, 0xEE324B03u); // vadd.f64 d4, d2, d3
+  AppendU32(Arm32VfpCode, 0xEE245B02u); // vmul.f64 d5, d4, d2
+  AppendU32(Arm32VfpCode, 0xEEB16B45u); // vneg.f64 d6, d5
+  AppendU32(Arm32VfpCode, 0xEEBD7BC6u); // vcvt.s32.f64 s14, d6
+  AppendU32(Arm32VfpCode, 0xEE172A10u); // vmov r2, s14
+  AppendU32(Arm32VfpCode, 0xE3A07001u); // mov r7, #1
+  AppendU32(Arm32VfpCode, 0xEF000000u); // svc #0
+  auto RArm32Vfp = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm32, Arm32VfpCode.data(), Arm32VfpCode.size(), 0x50000, 0x50000);
+  if (!RArm32Vfp.Success) {
+    std::fprintf(stderr, "ARM32 VFP compile failed: %s\n", RArm32Vfp.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm32_vfp.wasm", RArm32Vfp.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);
