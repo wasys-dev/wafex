@@ -6539,33 +6539,96 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.End();
   }
   const bool HasMruPageCache = HasHoistedPageCache && HasInternalLoop && !HasInlineableSyscall && !DisableMegaSccMru;
-  auto AnalyzeBlockMruHints = [&](uint32_t Bi, std::array<uint32_t, 64>& RegBaseLocals,
+  auto ResolveRegBaseIn = [&](const std::array<uint32_t, 64>& RegBaseLocals, IR::OrderedNodeWrapper W) noexcept -> uint32_t {
+    if (W.IsInvalid()) {
+      return UINT32_MAX;
+    }
+    if (!W.IsImmediate()) {
+      const auto* H = IR.GetOp<IR::IROp_Header>(W);
+      if (H->Op == IR::IROps::OP_INLINECONSTANT || H->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+        return UINT32_MAX;
+      }
+    }
+    const IR::PhysicalRegister Reg = W.IsImmediate() ? IR::PhysicalRegister(W) : IR::PhysicalRegister(IR.GetNode(W));
+    if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Reg)) {
+      if (*Slot < RegBaseLocals.size() && RegBaseLocals[*Slot] != UINT32_MAX) {
+        return RegBaseLocals[*Slot];
+      }
+      return LocalForRegister(Reg);
+    }
+    return UINT32_MAX;
+  };
+  auto UpdateRegBaseLocal = [&](std::array<uint32_t, 64>& RegBaseLocals, IR::Ref Node, const IR::IROp_Header* Op) {
+    switch (Op->Op) {
+    case IR::IROps::OP_LOADCONTEXT: {
+      const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
+      const IR::PhysicalRegister Dest(Node);
+      if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
+        uint32_t Mapped = UINT32_MAX;
+        if (CacheExtGPR && Load->Class == IR::RegClass::GPR) {
+          if (const auto ExtIdx = TryGetExtGPRIndex(Load->Offset, Op->Size)) {
+            Mapped = WasmExtGPRLocalBase + *ExtIdx;
+          }
+        }
+        RegBaseLocals[*Slot] = Mapped;
+      }
+      break;
+    }
+    case IR::IROps::OP_STOREREGISTER: {
+      const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(Node);
+      const IR::PhysicalRegister Dest(Node);
+      if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
+        RegBaseLocals[*Slot] = ResolveRegBaseIn(RegBaseLocals, Store->Value);
+      }
+      break;
+    }
+    case IR::IROps::OP_COPY: {
+      const auto* Copy = IR.GetOp<IR::IROp_Copy>(Node);
+      const IR::PhysicalRegister Dest(Node);
+      if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
+        RegBaseLocals[*Slot] = ResolveRegBaseIn(RegBaseLocals, Copy->Source);
+      }
+      break;
+    }
+    case IR::IROps::OP_ADD:
+    case IR::IROps::OP_SUB:
+    case IR::IROps::OP_ADDSHIFT: {
+      const IR::PhysicalRegister Dest(Node);
+      if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
+        uint32_t Mapped = UINT32_MAX;
+        if (Op->Size == IR::OpSize::i64Bit) {
+          const IR::OrderedNodeWrapper Src1 =
+            Op->Op == IR::IROps::OP_ADD ? IR.GetOp<IR::IROp_Add>(Node)->Src1 :
+            Op->Op == IR::IROps::OP_SUB ? IR.GetOp<IR::IROp_Sub>(Node)->Src1 :
+                                          IR.GetOp<IR::IROp_AddShift>(Node)->Src1;
+          Mapped = ResolveRegBaseIn(RegBaseLocals, Src1);
+          if (Mapped == UINT32_MAX && Op->Op == IR::IROps::OP_ADD) {
+            Mapped = ResolveRegBaseIn(RegBaseLocals, IR.GetOp<IR::IROp_Add>(Node)->Src2);
+          }
+        }
+        RegBaseLocals[*Slot] = Mapped;
+      }
+      break;
+    }
+    default:
+      if (IR::GetHasDest(Op->Op)) {
+        const IR::PhysicalRegister Dest(Node);
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
+          RegBaseLocals[*Slot] = UINT32_MAX;
+        }
+      }
+      break;
+    }
+  };
+  auto AnalyzeBlockMruHints = [&](uint32_t Bi,
                                   std::array<uint32_t, 8>& StoreBaseLocals, uint32_t& StoreBaseCount,
                                   std::array<uint32_t, 8>& WriteSlot1Locals, uint32_t& WriteSlot1Count) {
     StoreBaseCount = 0;
     WriteSlot1Count = 0;
-    RegBaseLocals.fill(UINT32_MAX);
-    auto ResolveRegBase = [&](IR::OrderedNodeWrapper W) noexcept -> uint32_t {
-      if (W.IsInvalid()) {
-        return UINT32_MAX;
-      }
-      if (!W.IsImmediate()) {
-        const auto* H = IR.GetOp<IR::IROp_Header>(W);
-        if (H->Op == IR::IROps::OP_INLINECONSTANT || H->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
-          return UINT32_MAX;
-        }
-      }
-      const IR::PhysicalRegister Reg = W.IsImmediate() ? IR::PhysicalRegister(W) : IR::PhysicalRegister(IR.GetNode(W));
-      if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Reg)) {
-        if (*Slot < RegBaseLocals.size() && RegBaseLocals[*Slot] != UINT32_MAX) {
-          return RegBaseLocals[*Slot];
-        }
-        return LocalForRegister(Reg);
-      }
-      return UINT32_MAX;
-    };
+    std::array<uint32_t, 64> TmpRegBase {};
+    TmpRegBase.fill(UINT32_MAX);
     auto RecordStoreBase = [&](IR::OrderedNodeWrapper Addr) noexcept {
-      const uint32_t BaseLocal = ResolveRegBase(Addr);
+      const uint32_t BaseLocal = ResolveRegBaseIn(TmpRegBase, Addr);
       if (BaseLocal == UINT32_MAX || (HasHoistedStackPage && BaseLocal == StackBaseLocal)) {
         return;
       }
@@ -6582,68 +6645,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     };
     for (const auto [Node, Op] : BlockFullOps(Bi)) {
-      switch (Op->Op) {
-      case IR::IROps::OP_LOADCONTEXT: {
-        const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
-        const IR::PhysicalRegister Dest(Node);
-        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
-          uint32_t Mapped = UINT32_MAX;
-          if (CacheExtGPR && Load->Class == IR::RegClass::GPR) {
-            if (const auto ExtIdx = TryGetExtGPRIndex(Load->Offset, Op->Size)) {
-              Mapped = WasmExtGPRLocalBase + *ExtIdx;
-            }
-          }
-          RegBaseLocals[*Slot] = Mapped;
-        }
-        break;
-      }
-      case IR::IROps::OP_STOREREGISTER: {
-        const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(Node);
-        const IR::PhysicalRegister Dest(Node);
-        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
-          RegBaseLocals[*Slot] = ResolveRegBase(Store->Value);
-        }
-        break;
-      }
-      case IR::IROps::OP_COPY: {
-        const auto* Copy = IR.GetOp<IR::IROp_Copy>(Node);
-        const IR::PhysicalRegister Dest(Node);
-        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
-          RegBaseLocals[*Slot] = ResolveRegBase(Copy->Source);
-        }
-        break;
-      }
-      case IR::IROps::OP_ADD:
-      case IR::IROps::OP_SUB:
-      case IR::IROps::OP_ADDSHIFT: {
-        const IR::PhysicalRegister Dest(Node);
-        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
-          uint32_t Mapped = UINT32_MAX;
-          if (Op->Size == IR::OpSize::i64Bit) {
-            const IR::OrderedNodeWrapper Src1 =
-              Op->Op == IR::IROps::OP_ADD ? IR.GetOp<IR::IROp_Add>(Node)->Src1 :
-              Op->Op == IR::IROps::OP_SUB ? IR.GetOp<IR::IROp_Sub>(Node)->Src1 :
-                                            IR.GetOp<IR::IROp_AddShift>(Node)->Src1;
-            Mapped = ResolveRegBase(Src1);
-          }
-          RegBaseLocals[*Slot] = Mapped;
-        }
-        break;
-      }
-      case IR::IROps::OP_STOREMEM:
+      if (Op->Op == IR::IROps::OP_STOREMEM) {
         RecordStoreBase(IR.GetOp<IR::IROp_StoreMem>(Node)->Addr);
-        break;
-      case IR::IROps::OP_STOREMEMTSO:
+      } else if (Op->Op == IR::IROps::OP_STOREMEMTSO) {
         RecordStoreBase(IR.GetOp<IR::IROp_StoreMemTSO>(Node)->Addr);
-        break;
-      default:
-        if (IR::GetHasDest(Op->Op)) {
-          const IR::PhysicalRegister Dest(Node);
-          if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
-            RegBaseLocals[*Slot] = UINT32_MAX;
-          }
-        }
-        break;
+      } else {
+        UpdateRegBaseLocal(TmpRegBase, Node, Op);
       }
     }
   };
@@ -6655,7 +6662,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalSet(WasmMruRead2PageLocal);
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmMruWritePageLocal);
-    std::array<uint32_t, 64> TmpRegBase {};
     std::array<uint32_t, 8> TmpStoreBase {};
     std::array<uint32_t, 8> TmpSlot1 {};
     uint32_t TmpStoreCount = 0;
@@ -6664,7 +6670,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (!BlockInLoop[Bi]) {
         continue;
       }
-      AnalyzeBlockMruHints(Bi, TmpRegBase, TmpStoreBase, TmpStoreCount, TmpSlot1, TmpSlot1Count);
+      AnalyzeBlockMruHints(Bi, TmpStoreBase, TmpStoreCount, TmpSlot1, TmpSlot1Count);
       if (TmpStoreCount >= 2) {
         HasDualWriteMru = true;
         break;
@@ -7597,9 +7603,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasMruPageCache = HasMruPageCache && BlockInLoop[BlockIndex];
     Context.HasDualWriteMru = HasDualWriteMru && Context.HasMruPageCache;
     if (Context.HasMruPageCache || Context.HasHoistedStackPage) {
-      AnalyzeBlockMruHints(BlockIndex, Context.RegBaseLocals,
+      AnalyzeBlockMruHints(BlockIndex,
                            Context.BlockStoreBaseLocals, Context.BlockStoreBaseCount,
                            Context.BlockWriteSlot1Locals, Context.BlockWriteSlot1Count);
+      Context.RegBaseLocals.fill(UINT32_MAX);
     } else {
       Context.ResetBlockMruHints();
     }
@@ -9035,6 +9042,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Function.LocalSet(WasmMruWriteDeltaLocal);
         }
       }
+      if (Context.HasMruPageCache || Context.HasHoistedStackPage) {
+        UpdateRegBaseLocal(Context.RegBaseLocals, CodeNode, IROp);
+      }
       return true;
     };
 
@@ -9130,6 +9140,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               const auto SavedKnownFixedGPRConstants = Context.KnownFixedGPRConstants;
               const auto SavedKnownReadOnlyBasePage = Context.KnownReadOnlyBasePage;
               const auto SavedKnownFixedReadOnlyBasePage = Context.KnownFixedReadOnlyBasePage;
+              const auto SavedRegBaseLocals = Context.RegBaseLocals;
 
               Function.Block();
               const uint32_t DoneDepth = Function.CurrentControlDepth();
@@ -9158,6 +9169,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Context.KnownFixedGPRConstants = SavedKnownFixedGPRConstants;
               Context.KnownReadOnlyBasePage = SavedKnownReadOnlyBasePage;
               Context.KnownFixedReadOnlyBasePage = SavedKnownFixedReadOnlyBasePage;
+              Context.RegBaseLocals = SavedRegBaseLocals;
               Context.Span.Mode = EmitMode::Fast;
               Context.Span.Next = 0;
               for (size_t K = Idx; K <= *EndIdx; ++K) {
