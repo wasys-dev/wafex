@@ -411,14 +411,23 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
       }
       case IR::OP_LOADCONTEXT: {
         const auto* Load = CurrentIR.GetOp<IR::IROp_LoadContext>(Node);
-        if (Load->Class == IR::RegClass::GPR || Load->Class == IR::RegClass::FPR) {
+        if ((Load->Class == IR::RegClass::GPR && (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) ||
+            (Load->Class == IR::RegClass::FPR &&
+             (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit || Header->Size == IR::OpSize::i128Bit))) {
+          bool Forwarded = false;
           for (size_t I = 0; I < ActiveCount; ++I) {
             const auto& Slot = ActiveStores[I];
             if (Slot.Offset == Load->Offset && Slot.Class == Load->Class && Slot.Size == Header->Size) {
               IREmit->ReplaceUsesWithAfter(Node, Slot.Value, Node);
               ToRemove.push_back(Node);
+              Forwarded = true;
               break;
             }
+          }
+          if (!Forwarded && ActiveCount < ActiveStores.size()) {
+            const uint32_t Bytes = SizeBytes(Header->Size);
+            InvalidateRange(Load->Offset, Bytes);
+            ActiveStores[ActiveCount++] = {Load->Offset, Bytes, Header->Size, Load->Class, Node};
           }
         }
         break;
