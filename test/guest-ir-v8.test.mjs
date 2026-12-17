@@ -551,3 +551,39 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 0) & 0xFFFFFFFFn, 0xFFFFFA02n, 'bfi+bfc on r0');
   console.log('[V8 PASS] ARM32 A32 SDIV/UDIV/BFI/BFC/REV/REV16/REVSH');
 }
+
+// 17. ARM64 AdvSIMD SMAX/UMIN/CNT/ABS/NEG/NOT
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm64_neon_ops.wasm'), (dv, base) => {
+    const v1 = [-5, 3, -100, 7];
+    const v2 = [2, -1, 50, 0x0F];
+    for (let i = 0; i < 4; ++i) {
+      dv.setInt32(base + OFFSETS.xmm + 1 * 16 + i * 4, v1[i], true);
+      dv.setInt32(base + OFFSETS.xmm + 2 * 16 + i * 4, v2[i], true);
+    }
+  });
+  assert.equal(r.exitReason, 1n, 'ARM64 NEON ops exitReason');
+  assert.deepEqual(
+    [0, 1, 2, 3].map((i) => r.dv.getInt32(r.statePtr + OFFSETS.xmm + 3 * 16 + i * 4, true)),
+    [2, 3, 50, 15],
+    'smax.4s'
+  );
+  assert.deepEqual(
+    [0, 1, 2, 3].map((i) => r.dv.getUint32(r.statePtr + OFFSETS.xmm + 4 * 16 + i * 4, true)),
+    [2, 3, 50, 7],
+    'umin.4s'
+  );
+  assert.equal(r.dv.getUint8(r.statePtr + OFFSETS.xmm + 5 * 16 + 4), 2, 'cnt.16b byte 4 (val=3 -> 2)');
+  assert.deepEqual(
+    [0, 1, 2, 3].map((i) => r.dv.getInt32(r.statePtr + OFFSETS.xmm + 6 * 16 + i * 4, true)),
+    [5, 3, 100, 7],
+    'abs.4s'
+  );
+  assert.deepEqual(
+    [0, 1, 2, 3].map((i) => r.dv.getInt32(r.statePtr + OFFSETS.xmm + 7 * 16 + i * 4, true)),
+    [5, -3, 100, -7],
+    'neg.4s'
+  );
+  assert.equal(r.dv.getUint32(r.statePtr + OFFSETS.xmm + 8 * 16 + 12, true), 0xFFFFFFF0, 'not.16b');
+  console.log('[V8 PASS] ARM64 AdvSIMD SMAX/UMIN/CNT/ABS/NEG/NOT');
+}

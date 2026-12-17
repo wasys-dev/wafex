@@ -564,6 +564,24 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_arm32_bitops_div.wasm", RArm32BitDiv.WasmModuleBytes);
 
+  // 17. ARM64 AdvSIMD SMAX/UMIN, CNT, ABS, NEG, NOT
+  std::vector<uint8_t> Arm64NeonOpsCode;
+  AppendU32(Arm64NeonOpsCode, 0x4EA26423u); // smax v3.4s, v1.4s, v2.4s
+  AppendU32(Arm64NeonOpsCode, 0x6EA26C24u); // umin v4.4s, v1.4s, v2.4s
+  AppendU32(Arm64NeonOpsCode, 0x4E205825u); // cnt v5.16b, v1.16b
+  AppendU32(Arm64NeonOpsCode, 0x4EA0B826u); // abs v6.4s, v1.4s
+  AppendU32(Arm64NeonOpsCode, 0x6EA0B827u); // neg v7.4s, v1.4s
+  AppendU32(Arm64NeonOpsCode, 0x6E205848u); // not v8.16b, v2.16b
+  AppendU32(Arm64NeonOpsCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64NeonOpsCode, 0xD4000001u); // svc #0
+  auto RArm64NeonOps = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, Arm64NeonOpsCode.data(), Arm64NeonOpsCode.size(), 0xB0000, 0xB0000);
+  if (!RArm64NeonOps.Success) {
+    std::fprintf(stderr, "ARM64 NEON ops compile failed: %s\n", RArm64NeonOps.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_neon_ops.wasm", RArm64NeonOps.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);
