@@ -12,7 +12,7 @@ fs.mkdirSync(outDir, { recursive: true });
 const stdout = execFileSync(binPath, [outDir], { encoding: 'utf8' });
 process.stdout.write(stdout);
 
-const m = stdout.match(/OFFSETS frame=(\d+) rip=(\d+) gregs=(\d+) xmm=(\d+) extgpr=(\d+) budget=(\d+)/);
+const m = stdout.match(/OFFSETS frame=(\d+) rip=(\d+) gregs=(\d+) xmm=(\d+) extgpr=(\d+) budget=(\d+) flags=(\d+)/);
 assert.ok(m, 'TestGuestIR must print OFFSETS');
 const OFFSETS = {
   frame: Number(m[1]),
@@ -21,6 +21,7 @@ const OFFSETS = {
   xmm: Number(m[4]),
   extgpr: Number(m[5]),
   budget: Number(m[6]),
+  flags: Number(m[7]),
 };
 
 function runWasm(wasmPath, setupFn) {
@@ -79,6 +80,30 @@ const setGpr = (dv, base, idx, val) => {
   }
   function baseOffset(s) { return s + OFFSETS.xmm + 0 * 16; }
   console.log('[V8 PASS] ARM64 unified FEXCore::IR -> PassManager -> CompileWasm64IR');
+}
+
+// 1b. ARM64 recursive BL -> RET with cross-block DeferredExternalReturnFlags
+{
+  // Case A: base case w0=1 -> b.ls taken -> external ret; NZCV from cmp(1,1) = Z|C (0x60000000)
+  const baseRun = runWasm(path.join(outDir, 'fexir_arm64_ext_ret_flags.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, 1n);
+    setGpr(dv, base, 30, 0xdead0000n);
+    setGpr(dv, base, 31, 0x38000n);
+  });
+  assert.equal(baseRun.dv.getBigUint64(baseRun.statePtr + OFFSETS.rip, true), 0xdead0000n, 'ARM64 ext-ret base RIP');
+  assert.equal(getGpr(baseRun.dv, baseRun.statePtr, 0), 1n, 'ARM64 ext-ret base X0');
+  assert.equal(baseRun.dv.getUint32(baseRun.statePtr + OFFSETS.flags, true), 0x60000000, 'ARM64 ext-ret base NZCV');
+
+  // Case B: recursive w0=5 -> sum(1..5)=15 -> external ret; NZCV from cmp(5,1) = C (0x20000000)
+  const recRun = runWasm(path.join(outDir, 'fexir_arm64_ext_ret_flags.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, 5n);
+    setGpr(dv, base, 30, 0xdead0000n);
+    setGpr(dv, base, 31, 0x38000n);
+  });
+  assert.equal(recRun.dv.getBigUint64(recRun.statePtr + OFFSETS.rip, true), 0xdead0000n, 'ARM64 ext-ret rec RIP');
+  assert.equal(getGpr(recRun.dv, recRun.statePtr, 0), 15n, 'ARM64 ext-ret rec X0');
+  assert.equal(recRun.dv.getUint32(recRun.statePtr + OFFSETS.flags, true), 0x20000000, 'ARM64 ext-ret rec NZCV');
+  console.log('[V8 PASS] ARM64 DeferredExternalReturnFlags external NZCV + recursion');
 }
 
 // 2. ARM32 A32 V8 execution

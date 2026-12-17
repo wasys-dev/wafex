@@ -618,6 +618,54 @@ void LoweringContext::EmitDeferredReturnFlagsReplay() {
   }
 }
 
+void EmitRegionDeferredExtRetFlagsReplay(CodeEmitter::FunctionEmitter& Function, uint8_t Kinds) {
+  if (Kinds == 0) {
+    return;
+  }
+  auto EmitKind = [&](uint32_t Width, bool IsSub) {
+    if (Width < 64) {
+      const int64_t Mask = static_cast<int64_t>(LowBitsMask(Width));
+      Function.LocalGet(WasmDeferredRetSrc1Local);
+      Function.I64Const(Mask);
+      Function.I64And();
+      Function.LocalSet(WasmDeferredRetSrc1Local);
+
+      Function.LocalGet(WasmDeferredRetSrc2Local);
+      Function.I64Const(Mask);
+      Function.I64And();
+      Function.LocalSet(WasmDeferredRetSrc2Local);
+    }
+    EmitAddSubNZCVI32(Function, Width, IsSub, WasmDeferredRetSrc1Local, WasmDeferredRetSrc2Local,
+                      WasmArithmeticResultLocal);
+    Function.LocalSet(WasmNZCVLocal);
+  };
+
+  Function.LocalGet(WasmDeferredRetKindLocal);
+  Function.I64Const(0);
+  Function.I64Ne();
+  Function.If();
+  if ((Kinds & (Kinds - 1u)) == 0) {
+    const uint32_t SingleWidth = (Kinds & (1u << 1)) != 0 ? 32u : 64u;
+    EmitKind(SingleWidth, true);
+  } else {
+    Function.LocalGet(WasmDeferredRetKindLocal);
+    Function.I64Const(1);
+    Function.I64Eq();
+    Function.If();
+    EmitKind(32u, true);
+    Function.Else();
+    EmitKind(64u, true);
+    Function.End();
+  }
+  Function.I64Const(0);
+  Function.LocalSet(WasmDeferredRetKindLocal);
+  Function.End();
+}
+
+void LoweringContext::EmitRegionDeferredExtRetFlagsReplay() {
+  Wasm64::EmitRegionDeferredExtRetFlagsReplay(Function, RegionDeferredExtRetFlagKinds);
+}
+
 void LoweringContext::Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const bool IsAdd = IROp->Op == IR::IROps::OP_ADDWITHFLAGS || IROp->Op == IR::IROps::OP_ADDNZCV;
   const bool HasResult = IROp->Op == IR::IROps::OP_ADDWITHFLAGS || IROp->Op == IR::IROps::OP_SUBWITHFLAGS;

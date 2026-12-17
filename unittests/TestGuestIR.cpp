@@ -121,6 +121,26 @@ int main(int argc, char** argv) {
   CHECK(R64.Telemetry.PostSubNZCVCount < R64.Telemetry.PreSubNZCVCount);
   CHECK(R64.Telemetry.PostNZCVSelectCount < R64.Telemetry.PreNZCVSelectCount);
   WriteFile(OutDir + "/fexir_arm64.wasm", R64.WasmModuleBytes);
+
+  // 1b. ARM64 recursive BL -> RET with cross-block DeferredExternalReturnFlags
+  std::vector<uint8_t> Arm64ExtRetCode;
+  AppendU32(Arm64ExtRetCode, 0x7100041Fu); // cmp w0, #1
+  AppendU32(Arm64ExtRetCode, 0x54000109u); // b.ls +0x20 (-> 0x10024)
+  AppendU32(Arm64ExtRetCode, 0xA9BF7BF3u); // stp x19, x30, [sp, #-16]!
+  AppendU32(Arm64ExtRetCode, 0x2A0003F3u); // mov w19, w0
+  AppendU32(Arm64ExtRetCode, 0x51000400u); // sub w0, w0, #1
+  AppendU32(Arm64ExtRetCode, 0x97FFFFFBu); // bl -0x14 (-> 0x10000)
+  AppendU32(Arm64ExtRetCode, 0x0B130000u); // add w0, w0, w19
+  AppendU32(Arm64ExtRetCode, 0x7100067Fu); // cmp w19, #1
+  AppendU32(Arm64ExtRetCode, 0xA8C17BF3u); // ldp x19, x30, [sp], #16
+  AppendU32(Arm64ExtRetCode, 0xD65F03C0u); // ret
+  auto R64ExtRet =
+    Compiler.CompileRegion(FEXCore::GuestArch::Arm64, Arm64ExtRetCode.data(), Arm64ExtRetCode.size(), 0x10000, 0x10000);
+  if (!R64ExtRet.Success) {
+    std::fprintf(stderr, "ARM64 ext-ret compile failed: %s\n", R64ExtRet.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_ext_ret_flags.wasm", R64ExtRet.WasmModuleBytes);
   std::printf("[PASS] ARM64 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u subnzcv=%u->%u nzcvsel=%u->%u loadctx=%u->%u wasm=%zuB\n",
               R64.Telemetry.PreBlockCount, R64.Telemetry.PostBlockCount,
               R64.Telemetry.PreSubNZCVCount, R64.Telemetry.PostSubNZCVCount,
@@ -285,12 +305,13 @@ int main(int argc, char** argv) {
   static_assert(ELFLoader::ELFContainer::Is32BitELFType(ELFT::TYPE_RISCV32));
 
   // Print CpuStateFrame offsets for V8 verification script
-  std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu\n",
+  std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),
               offsetof(FEXCore::Core::CpuStateFrame, State.rip),
               offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
               offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data[0]),
               offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtGPR[0]),
-              offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget));
+              offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget),
+              offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]));
   return 0;
 }

@@ -1847,6 +1847,9 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     }
   }
 
+  if (RegionDeferredExtRetFlagKinds != 0) {
+    EmitRegionDeferredExtRetFlagsReplay();
+  }
   if (ActiveDeferredReturnFlags.has_value()) {
     EmitDeferredReturnFlagsReplay();
     ActiveDeferredReturnFlags.reset();

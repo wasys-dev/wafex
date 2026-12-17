@@ -248,6 +248,7 @@ namespace Wasm64 {
   constexpr uint32_t WasmMruWrite2DeltaLocal = WasmMruWrite2PageLocal + 1;
   constexpr uint32_t WasmMruRead2PageLocal = WasmMruWrite2DeltaLocal + 1;
   constexpr uint32_t WasmMruRead2DeltaLocal = WasmMruRead2PageLocal + 1;
+  constexpr uint32_t WasmDeferredRetKindLocal = WasmMruRead2DeltaLocal + 1;
   constexpr uint64_t WasmInvalidStackPageSentinel = UINT64_C(0x5A5A5A5A5A5A5001);
 
   inline uint64_t ResolveSignedGuestOffset(uint64_t Base, uint32_t Offset) noexcept {
@@ -568,6 +569,8 @@ namespace Wasm64 {
     };
     std::optional<DeferredReturnFlagsState> ActiveDeferredReturnFlags {};
     void EmitDeferredReturnFlagsReplay();
+    uint8_t RegionDeferredExtRetFlagKinds {0};
+    void EmitRegionDeferredExtRetFlagsReplay();
 
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.
@@ -680,6 +683,8 @@ namespace Wasm64 {
     void Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header* IROp);
   };
+
+  void EmitRegionDeferredExtRetFlagsReplay(CodeEmitter::FunctionEmitter& Function, uint8_t Kinds);
 
   void EmitAtomicPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitConditionalFlags(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);

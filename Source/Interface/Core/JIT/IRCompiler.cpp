@@ -3375,6 +3375,8 @@ struct DeferredCondJumpTail {
   IR::CondClass EffectiveCond {};
   uint8_t ReplayMaskOnTrue {0};
   uint8_t ReplayMaskOnFalse {0};
+  uint8_t DeferExtRetOnTrue {0};
+  uint8_t DeferExtRetOnFalse {0};
   fextl::vector<size_t> SkipIndices;
   fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> ReplayNodes;
 
@@ -3389,15 +3391,16 @@ struct DeferredCondJumpTail {
 };
 
 template<typename BlockVec>
-fextl::vector<uint8_t> ComputeFlagsLiveIn(const IR::IRListView& IR, const BlockVec& Blocks,
-                                          const FastBlockMap& BlockIndexByNode,
-                                          const fextl::vector<int32_t>& InternalExitTarget,
-                                          std::span<const OpPair> AllOps) {
+fextl::vector<uint8_t> ComputeFlagsLiveIn(
+  const IR::IRListView& IR, const BlockVec& Blocks, const FastBlockMap& BlockIndexByNode,
+  const fextl::vector<int32_t>& InternalExitTarget, std::span<const OpPair> AllOps,
+  const fextl::vector<fextl::vector<LoweringContext::EntryPointTarget>>* ReturnTargetsByBlock = nullptr) {
   const size_t N = Blocks.size();
   fextl::vector<uint8_t> Gen(N, 0);
   fextl::vector<uint8_t> Kill(N, 0);
   fextl::vector<uint8_t> FixedLiveOut(N, 0);
   fextl::vector<std::pair<int32_t, int32_t>> Succs(N, {-1, -1});
+  fextl::vector<uint8_t> UseReturnSuccs(ReturnTargetsByBlock != nullptr ? N : 0, 0);
 
   auto LookupBlock = [&](IR::OrderedNodeWrapper Target) -> int32_t {
     if (Target.IsInvalid()) {
@@ -3443,6 +3446,9 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(const IR::IRListView& IR, const BlockV
       case IR::IROps::OP_EXITFUNCTION:
         if (InternalExitTarget[Bi] >= 0) {
           Succs[Bi] = {InternalExitTarget[Bi], -1};
+        } else if (ReturnTargetsByBlock != nullptr && !(*ReturnTargetsByBlock)[Bi].empty() &&
+                   IR.GetOp<IR::IROp_ExitFunction>(Node)->Hint == IR::BranchHint::Return) {
+          UseReturnSuccs[Bi] = 1;
         } else {
           FixedLiveOut[Bi] = FlagBit_All;
           ReadMask = FlagBit_All;
@@ -3570,6 +3576,11 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(const IR::IRListView& IR, const BlockV
       }
       if (Succs[Bi].second >= 0) {
         LiveOut = static_cast<uint8_t>(LiveOut | LiveIn[Succs[Bi].second]);
+      }
+      if (!UseReturnSuccs.empty() && UseReturnSuccs[Bi]) {
+        for (const auto& T : (*ReturnTargetsByBlock)[Bi]) {
+          LiveOut = static_cast<uint8_t>(LiveOut | (T.BlockIndex < N ? LiveIn[T.BlockIndex] : FlagBit_All));
+        }
       }
       const uint8_t NewIn = static_cast<uint8_t>(Gen[Bi] | (LiveOut & ~Kill[Bi]));
       if (NewIn != LiveIn[Bi]) {
@@ -4725,7 +4736,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmMruRead2DeltaLocal + 1 - WasmGPRLocalBase, ValType::I64);
+  fextl::vector<ValType> Locals(WasmDeferredRetKindLocal + 1 - WasmGPRLocalBase, ValType::I64);
   std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
             Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
@@ -6752,8 +6763,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // The initial entry and every backedge select block zero in this case.
   // Keep the block labels for forward jumps but drop the index and switch.
   fextl::vector<uint8_t> FlagsLiveIn;
+  fextl::vector<uint8_t> FlagsLiveInIgnoringReturnExit;
   if (!CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 96) {
     FlagsLiveIn = ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps);
+    bool AnyReturnTarget = false;
+    for (size_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+      if (!BlockReturnTargets[Bi].empty() && InternalExitTarget[Bi] < 0) {
+        AnyReturnTarget = true;
+        break;
+      }
+    }
+    if (AnyReturnTarget) {
+      FlagsLiveInIgnoringReturnExit =
+        ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps, &BlockReturnTargets);
+    }
   }
   constexpr uint32_t MaxTableBlocks = 512;
   const bool UseBlockLabels = Blocks.size() > 1 && Blocks.size() <= MaxTableBlocks;
@@ -6788,7 +6811,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
   }
-  const bool LoopStartsAtEntry = UseBlockLabels && GuestEntries.size() == 1 && EntryBlockIndex == 0 && !AnyRawInteriorBackedge;
+  const bool LoopStartsAtEntry = UseBlockLabels && GuestEntries.size() == 1 && EntryBlockIndex == 0 && !HasInteriorBackedge;
   const bool SingleLoopHeaderMultiEntry =
     UseBlockLabels && !LoopStartsAtEntry && GuestEntries.size() > 1 && NeedsLoopBudgetCheck[0] && !HasInteriorBackedge;
   const bool UseDispatchTable = UseBlockLabels && !LoopStartsAtEntry && !SingleLoopHeaderMultiEntry;
@@ -7304,6 +7327,294 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   }
 
+  fextl::vector<std::optional<DeferredSelfLoopTail>> BlockDeferredSelfLoopTails(Blocks.size());
+  for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
+    const auto& Block = Blocks[BlockIndex];
+    if (Block.SelfLoopBranch && (UseDispatchTable || (LoopStartsAtEntry && BlockIndex == 0)) &&
+        NeedsLoopBudgetCheck[BlockIndex] && !CheckTF && GuestAddressSize == IR::OpSize::i64Bit &&
+        EntryPointTargets.size() <= 4) {
+      BlockDeferredSelfLoopTails[BlockIndex] = MatchDeferredSelfLoopTail(IR, Block.Node, Block.SelfLoopBranch);
+    }
+  }
+  fextl::vector<std::optional<DeferredCondJumpTail>> BlockDeferredCondTails(Blocks.size());
+  uint8_t RegionDeferredExtRetFlagKinds = 0;
+  if (!FlagsLiveIn.empty() && EntryPointTargets.size() <= 96) {
+    for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
+      const auto& Block = Blocks[BlockIndex];
+      const auto* SelfLoopBranch = UseDispatchTable ? Block.SelfLoopBranch : nullptr;
+      if (BlockDeferredSelfLoopTails[BlockIndex].has_value() || SelfLoopBranch ||
+          Block.TermOp != IR::IROps::OP_CONDJUMP) {
+        continue;
+      }
+      const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Block.TermNode);
+      if (!Jump->FromNZCV || Jump->TrueBlock == Jump->FalseBlock) {
+        continue;
+      }
+      const int32_t TIdx = BlockIndexByNode.Find(Jump->TrueBlock.ID().Value);
+      const int32_t FIdx = BlockIndexByNode.Find(Jump->FalseBlock.ID().Value);
+      if (TIdx < 0 || FIdx < 0) {
+        continue;
+      }
+      uint8_t TLive = FlagsLiveIn[TIdx];
+      uint8_t FLive = FlagsLiveIn[FIdx];
+      const bool HasSwitchCand = BlockDirectJumpTables[TIdx].has_value() ||
+                                 BlockDirectJumpTables[FIdx].has_value();
+      const bool CanIgnoreRet = !FlagsLiveInIgnoringReturnExit.empty();
+      const bool MaybeExtRetDefer =
+        CanIgnoreRet &&
+        (((TLive & FlagBit_NZCV) != 0 && (FlagsLiveInIgnoringReturnExit[TIdx] & FlagBit_NZCV) == 0) ||
+         ((FLive & FlagBit_NZCV) != 0 && (FlagsLiveInIgnoringReturnExit[FIdx] & FlagBit_NZCV) == 0));
+      if ((TLive & FlagBit_NZCV) != 0 && (FLive & FlagBit_NZCV) != 0 && !HasSwitchCand && !MaybeExtRetDefer) {
+        continue;
+      }
+      if (auto Cand = MatchDeferredCondJumpTailOps(IR, BlockTermOps(BlockIndex))) {
+        uint8_t CandWriteMask = FlagBit_NZCV;
+        for (const auto& [RNode, RHeader] : Cand->ReplayNodes) {
+          (void)RNode;
+          if (RHeader->Op == IR::IROps::OP_STOREPF) {
+            CandWriteMask |= FlagBit_PF;
+          } else if (RHeader->Op == IR::IROps::OP_STOREAF) {
+            CandWriteMask |= FlagBit_AF;
+          }
+        }
+        TLive = static_cast<uint8_t>(TLive & CandWriteMask);
+        FLive = static_cast<uint8_t>(FLive & CandWriteMask);
+        auto RefineGuardedJumpTableLive = [&](uint32_t SuccBi, bool IsTrueEdge, uint8_t CurLive) -> uint8_t {
+          if (Cand->Kind != DeferredCondJumpTail::CompareKind::Sub) {
+            return CurLive;
+          }
+          if (!BlockDirectJumpTables[SuccBi].has_value()) {
+            return CurLive;
+          }
+          const auto& JT = *BlockDirectJumpTables[SuccBi];
+          constexpr uint32_t kJumpTableMissBlock = std::numeric_limits<uint32_t>::max();
+          bool HasMissEntry = false;
+          uint8_t InternalLive = 0;
+          for (const uint32_t T : JT.TargetBlocks) {
+            if (T == kJumpTableMissBlock) {
+              HasMissEntry = true;
+            } else if (T >= FlagsLiveIn.size()) {
+              InternalLive = FlagBit_All;
+            } else {
+              InternalLive = static_cast<uint8_t>(InternalLive | (FlagsLiveIn[T] & CandWriteMask));
+            }
+          }
+          const auto Cmp1Reg = PhysicalRegForValue(IR, Cand->Cmp1);
+          const auto JTIdxReg = PhysicalRegForValue(IR, JT.IndexWrapper);
+          uint64_t Cmp2Const = 0;
+          if (Cand->CompareSize != IR::OpSize::i64Bit || !Cmp1Reg.has_value() || !JTIdxReg.has_value() ||
+              !TryGetIntegerConstant(IR, Cand->Cmp2, Cmp2Const)) {
+            return CurLive;
+          }
+          const auto CurBlockOps = BlockTermOps(BlockIndex);
+          auto OverwritesReg = [&](IR::Ref N, const IR::IROp_Header* H, IR::PhysicalRegister R) -> bool {
+            if (!(IR::GetHasDest(H->Op) || H->Op == IR::IROps::OP_STOREREGISTER)) {
+              return false;
+            }
+            if (!(IR::PhysicalRegister(N) == R)) {
+              return false;
+            }
+            if (H->Op == IR::IROps::OP_LOADREGISTER) {
+              const auto* LR = IR.GetOp<IR::IROp_LoadRegister>(N);
+              if (LR->Class == IR::RegClass::GPR && R.AsRegClass() == IR::RegClass::GPRFixed && R.Reg == LR->Reg) {
+                return false;
+              }
+            }
+            return true;
+          };
+          if (*Cmp1Reg == *JTIdxReg) {
+            for (size_t OpIdx = Cand->TriggerIdx + 1; OpIdx < Cand->CondJumpIdx && OpIdx < CurBlockOps.size(); ++OpIdx) {
+              if (OverwritesReg(CurBlockOps[OpIdx].first, CurBlockOps[OpIdx].second, *JTIdxReg)) {
+                return CurLive;
+              }
+            }
+          } else {
+            ssize_t LastWriteIdx = -1;
+            for (size_t OpIdx = 0; OpIdx < Cand->CondJumpIdx && OpIdx < CurBlockOps.size(); ++OpIdx) {
+              if (OverwritesReg(CurBlockOps[OpIdx].first, CurBlockOps[OpIdx].second, *JTIdxReg)) {
+                LastWriteIdx = static_cast<ssize_t>(OpIdx);
+              }
+            }
+            if (LastWriteIdx < 0) {
+              return CurLive;
+            }
+            const auto [LastNode, LastHeader] = CurBlockOps[static_cast<size_t>(LastWriteIdx)];
+            IR::OrderedNodeWrapper SrcWrapper {};
+            if (LastHeader->Op == IR::IROps::OP_STOREREGISTER) {
+              SrcWrapper = IR.GetOp<IR::IROp_StoreRegister>(LastNode)->Value;
+            } else if (LastHeader->Op == IR::IROps::OP_COPY) {
+              SrcWrapper = IR.GetOp<IR::IROp_Copy>(LastNode)->Source;
+            } else {
+              return CurLive;
+            }
+            const bool SizeCompatible =
+              LastHeader->Size == IR::OpSize::i64Bit ||
+              (LastHeader->Size == IR::OpSize::i32Bit && !Cand->Cmp1.IsImmediate() &&
+               IR.GetOp<IR::IROp_Header>(Cand->Cmp1)->Size == IR::OpSize::i32Bit);
+            if (!SizeCompatible) {
+              return CurLive;
+            }
+            const bool DirectNodeMatch =
+              !Cand->Cmp1.IsImmediate() && !SrcWrapper.IsImmediate() && SrcWrapper.ID() == Cand->Cmp1.ID();
+            if (!DirectNodeMatch) {
+              const auto SrcReg = PhysicalRegForValue(IR, SrcWrapper);
+              if (!SrcReg.has_value() || !(*SrcReg == *Cmp1Reg)) {
+                return CurLive;
+              }
+              const size_t Lo = std::min(static_cast<size_t>(LastWriteIdx), Cand->TriggerIdx);
+              const size_t Hi = std::max(static_cast<size_t>(LastWriteIdx), Cand->TriggerIdx);
+              for (size_t OpIdx = Lo + 1; OpIdx < Hi && OpIdx < CurBlockOps.size(); ++OpIdx) {
+                if (OverwritesReg(CurBlockOps[OpIdx].first, CurBlockOps[OpIdx].second, *Cmp1Reg)) {
+                  return CurLive;
+                }
+              }
+            }
+          }
+          size_t SuccOpIdx = 0;
+          bool NoSuccFlagRead = true;
+          for (const auto [SNode, SHeader] : BlockFullOps(SuccBi)) {
+            if (SHeader->Op == IR::IROps::OP_EXITFUNCTION) {
+              break;
+            }
+            if (SuccOpIdx < JT.TriggerIdx && OverwritesReg(SNode, SHeader, *JTIdxReg)) {
+              return CurLive;
+            }
+            switch (SHeader->Op) {
+            case IR::IROps::OP_LOADNZCV:
+            case IR::IROps::OP_LOADPF:
+            case IR::IROps::OP_LOADAF:
+            case IR::IROps::OP_SELECT:
+            case IR::IROps::OP_NZCVSELECT:
+            case IR::IROps::OP_NZCVSELECTINCREMENT:
+            case IR::IROps::OP_NZCVSELECTV:
+            case IR::IROps::OP_CONDSUBNZCV:
+            case IR::IROps::OP_CONDADDNZCV:
+            case IR::IROps::OP_CARRYINVERT:
+            case IR::IROps::OP_RMIFNZCV:
+            case IR::IROps::OP_SETSMALLNZV:
+            case IR::IROps::OP_SHIFTFLAGS:
+            case IR::IROps::OP_ROTATEFLAGS:
+            case IR::IROps::OP_ADC:
+            case IR::IROps::OP_ADCNZCV:
+            case IR::IROps::OP_ADCWITHFLAGS:
+            case IR::IROps::OP_ADCZERO:
+            case IR::IROps::OP_ADCZEROWITHFLAGS:
+            case IR::IROps::OP_SBB:
+            case IR::IROps::OP_SBBNZCV:
+            case IR::IROps::OP_SBBWITHFLAGS:
+            case IR::IROps::OP_NEG:
+            case IR::IROps::OP_PARITY:
+            case IR::IROps::OP_AXFLAG:
+            case IR::IROps::OP_LOADCONTEXT:
+            case IR::IROps::OP_LOADCONTEXTPAIR:
+            case IR::IROps::OP_LOADCONTEXTINDEXED:
+            case IR::IROps::OP_STORECONTEXTINDEXED:
+            case IR::IROps::OP_CONTEXTCLEAR:
+            case IR::IROps::OP_SYSCALL:
+            case IR::IROps::OP_WASMSYSCALL:
+            case IR::IROps::OP_THUNK:
+            case IR::IROps::OP_BREAK:
+            case IR::IROps::OP_CPUID:
+            case IR::IROps::OP_CALLBACKRETURN:
+            case IR::IROps::OP_DIV:
+            case IR::IROps::OP_UDIV:
+            case IR::IROps::OP_ATOMICSWAP:
+            case IR::IROps::OP_ATOMICFETCHADD:
+            case IR::IROps::OP_ATOMICFETCHSUB:
+            case IR::IROps::OP_ATOMICFETCHAND:
+            case IR::IROps::OP_ATOMICFETCHCLR:
+            case IR::IROps::OP_ATOMICFETCHOR:
+            case IR::IROps::OP_ATOMICFETCHXOR:
+            case IR::IROps::OP_ATOMICFETCHNEG:
+            case IR::IROps::OP_CONDJUMP:
+            case IR::IROps::OP_JUMP:
+              NoSuccFlagRead = false;
+              break;
+            default:
+              break;
+            }
+            ++SuccOpIdx;
+          }
+          const uint64_t N = JT.TargetBlocks.size();
+          const bool InBounds =
+            (!IsTrueEdge && Cand->EffectiveCond == IR::CondClass::UGT && Cmp2Const < N) ||
+            (!IsTrueEdge && Cand->EffectiveCond == IR::CondClass::UGE && Cmp2Const <= N) ||
+            (IsTrueEdge && Cand->EffectiveCond == IR::CondClass::ULE && Cmp2Const < N) ||
+            (IsTrueEdge && Cand->EffectiveCond == IR::CondClass::ULT && Cmp2Const <= N);
+          if (!InBounds) {
+            return CurLive;
+          }
+          const bool SingleForwardPred =
+            SuccBi > BlockIndex && BlockPredCount[SuccBi] == 1 && JT.TargetBlocks.size() >= 2;
+          if (SingleForwardPred) {
+            BlockDirectJumpTables[SuccBi]->ProvenInBounds = true;
+          }
+          if (!NoSuccFlagRead) {
+            return CurLive;
+          }
+          if (!HasMissEntry) {
+            return InternalLive;
+          }
+          if (SingleForwardPred && *Cmp1Reg == *JTIdxReg &&
+              JTIdxReg->AsRegClass() == IR::RegClass::GPRFixed &&
+              JTIdxReg->Reg != GuestPFRegister && JTIdxReg->Reg != GuestAFRegister) {
+            const uint8_t HotLive = static_cast<uint8_t>(InternalLive | (CandWriteMask & FlagBit_AF));
+            const uint8_t MissMask = static_cast<uint8_t>(CandWriteMask & ~HotLive);
+            if ((HotLive & FlagBit_NZCV) == 0 && MissMask != 0) {
+              BlockDirectJumpTables[SuccBi]->MissReplayMask = MissMask;
+              BlockDirectJumpTables[SuccBi]->MissReplayNodes = Cand->ReplayNodes;
+              return HotLive;
+            }
+          }
+          return CurLive;
+        };
+        TLive = RefineGuardedJumpTableLive(static_cast<uint32_t>(TIdx), true, TLive);
+        FLive = RefineGuardedJumpTableLive(static_cast<uint32_t>(FIdx), false, FLive);
+
+        uint8_t DeferKind = 0;
+        if (!FlagsLiveInIgnoringReturnExit.empty() && !HasInlineableSyscall &&
+            Cand->Kind == DeferredCondJumpTail::CompareKind::Sub &&
+            (Cand->CompareSize == IR::OpSize::i32Bit || Cand->CompareSize == IR::OpSize::i64Bit) &&
+            Cand->ReplayNodes.size() == 1 && Cand->ReplayNodes[0].second->Op == IR::IROps::OP_SUBNZCV) {
+          DeferKind = (Cand->CompareSize == IR::OpSize::i32Bit) ? 1u : 2u;
+        }
+        uint8_t TDefer = 0;
+        uint8_t FDefer = 0;
+        if (DeferKind != 0) {
+          if ((TLive & FlagBit_NZCV) != 0 && (TLive & (FlagBit_PF | FlagBit_AF)) == 0 &&
+              (FlagsLiveInIgnoringReturnExit[TIdx] & FlagBit_NZCV) == 0) {
+            TDefer = DeferKind;
+            TLive = static_cast<uint8_t>(TLive & ~FlagBit_NZCV);
+          }
+          if ((FLive & FlagBit_NZCV) != 0 && (FLive & (FlagBit_PF | FlagBit_AF)) == 0 &&
+              (FlagsLiveInIgnoringReturnExit[FIdx] & FlagBit_NZCV) == 0) {
+            FDefer = DeferKind;
+            FLive = static_cast<uint8_t>(FLive & ~FlagBit_NZCV);
+          }
+        }
+        const bool BothNZCVDead = !HasInlineableSyscall && EntryPointTargets.size() <= 96 &&
+                                  (TLive & FlagBit_NZCV) == 0 && (FLive & FlagBit_NZCV) == 0;
+        const bool OneSidedNZCV = ((TLive & FlagBit_NZCV) == 0) != ((FLive & FlagBit_NZCV) == 0);
+        if (BothNZCVDead || OneSidedNZCV) {
+          Cand->ReplayMaskOnTrue = TLive;
+          Cand->ReplayMaskOnFalse = FLive;
+          Cand->DeferExtRetOnTrue = TDefer;
+          Cand->DeferExtRetOnFalse = FDefer;
+          if (TDefer != 0) {
+            RegionDeferredExtRetFlagKinds |= static_cast<uint8_t>(1u << TDefer);
+          }
+          if (FDefer != 0) {
+            RegionDeferredExtRetFlagKinds |= static_cast<uint8_t>(1u << FDefer);
+          }
+          BlockDeferredCondTails[BlockIndex] = std::move(Cand);
+        }
+      }
+    }
+  }
+  if (RegionDeferredExtRetFlagKinds != 0) {
+    DirtyRegisters.NZCV = true;
+  }
+
   fextl::vector<size_t> SelfReturnCallRelocs;
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const auto& Block = Blocks[BlockIndex];
@@ -7321,241 +7632,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     // An interior self-loop in the indexed layout still needs its own loop.
     // The direct layout already has a label for its only possible backedge.
     const auto* SelfLoopBranch = UseDispatchTable ? Block.SelfLoopBranch : nullptr;
-    std::optional<DeferredSelfLoopTail> DeferredTail;
-    if (Block.SelfLoopBranch && (UseDispatchTable || (LoopStartsAtEntry && BlockIndex == 0)) &&
-        NeedsLoopBudgetCheck[BlockIndex] && !CheckTF && GuestAddressSize == IR::OpSize::i64Bit &&
-        EntryPointTargets.size() <= 4) {
-      DeferredTail = MatchDeferredSelfLoopTail(IR, Block.Node, Block.SelfLoopBranch);
-    }
-    std::optional<DeferredCondJumpTail> DeferredCondTail;
-    if (!DeferredTail && !SelfLoopBranch && EntryPointTargets.size() <= 96 && !FlagsLiveIn.empty() &&
-        Block.TermOp == IR::IROps::OP_CONDJUMP) {
-      const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Block.TermNode);
-      if (Jump->FromNZCV && Jump->TrueBlock != Jump->FalseBlock) {
-        const int32_t TIdx = BlockIndexByNode.Find(Jump->TrueBlock.ID().Value);
-        const int32_t FIdx = BlockIndexByNode.Find(Jump->FalseBlock.ID().Value);
-        if (TIdx >= 0 && FIdx >= 0) {
-          uint8_t TLive = FlagsLiveIn[TIdx];
-          uint8_t FLive = FlagsLiveIn[FIdx];
-          const bool HasSwitchCand = BlockDirectJumpTables[TIdx].has_value() ||
-                                     BlockDirectJumpTables[FIdx].has_value();
-          if ((TLive & FlagBit_NZCV) == 0 || (FLive & FlagBit_NZCV) == 0 || HasSwitchCand) {
-            if (auto Cand = MatchDeferredCondJumpTailOps(IR, BlockTermOps(BlockIndex))) {
-                uint8_t CandWriteMask = FlagBit_NZCV;
-                for (const auto& [RNode, RHeader] : Cand->ReplayNodes) {
-                  (void)RNode;
-                  if (RHeader->Op == IR::IROps::OP_STOREPF) {
-                    CandWriteMask |= FlagBit_PF;
-                  } else if (RHeader->Op == IR::IROps::OP_STOREAF) {
-                    CandWriteMask |= FlagBit_AF;
-                  }
-                }
-                TLive = static_cast<uint8_t>(TLive & CandWriteMask);
-                FLive = static_cast<uint8_t>(FLive & CandWriteMask);
-                auto RefineGuardedJumpTableLive = [&](uint32_t SuccBi, bool IsTrueEdge, uint8_t CurLive) -> uint8_t {
-                  if (Cand->Kind != DeferredCondJumpTail::CompareKind::Sub) {
-                    return CurLive;
-                  }
-                  if (!BlockDirectJumpTables[SuccBi].has_value()) {
-                    return CurLive;
-                  }
-                  const auto& JT = *BlockDirectJumpTables[SuccBi];
-                  constexpr uint32_t kJumpTableMissBlock = std::numeric_limits<uint32_t>::max();
-                  bool HasMissEntry = false;
-                  uint8_t InternalLive = 0;
-                  for (const uint32_t T : JT.TargetBlocks) {
-                    if (T == kJumpTableMissBlock) {
-                      HasMissEntry = true;
-                    } else if (T >= FlagsLiveIn.size()) {
-                      InternalLive = FlagBit_All;
-                    } else {
-                      InternalLive = static_cast<uint8_t>(InternalLive | (FlagsLiveIn[T] & CandWriteMask));
-                    }
-                  }
-                  const auto Cmp1Reg = PhysicalRegForValue(IR, Cand->Cmp1);
-                  const auto JTIdxReg = PhysicalRegForValue(IR, JT.IndexWrapper);
-                  uint64_t Cmp2Const = 0;
-                  if (Cand->CompareSize != IR::OpSize::i64Bit || !Cmp1Reg.has_value() || !JTIdxReg.has_value() ||
-                      !TryGetIntegerConstant(IR, Cand->Cmp2, Cmp2Const)) {
-                    return CurLive;
-                  }
-                  const auto CurBlockOps = BlockTermOps(BlockIndex);
-                  auto OverwritesReg = [&](IR::Ref N, const IR::IROp_Header* H, IR::PhysicalRegister R) -> bool {
-                    if (!(IR::GetHasDest(H->Op) || H->Op == IR::IROps::OP_STOREREGISTER)) {
-                      return false;
-                    }
-                    if (!(IR::PhysicalRegister(N) == R)) {
-                      return false;
-                    }
-                    if (H->Op == IR::IROps::OP_LOADREGISTER) {
-                      const auto* LR = IR.GetOp<IR::IROp_LoadRegister>(N);
-                      if (LR->Class == IR::RegClass::GPR && R.AsRegClass() == IR::RegClass::GPRFixed && R.Reg == LR->Reg) {
-                        return false;
-                      }
-                    }
-                    return true;
-                  };
-                  if (*Cmp1Reg == *JTIdxReg) {
-                    for (size_t OpIdx = Cand->TriggerIdx + 1; OpIdx < Cand->CondJumpIdx && OpIdx < CurBlockOps.size(); ++OpIdx) {
-                      if (OverwritesReg(CurBlockOps[OpIdx].first, CurBlockOps[OpIdx].second, *JTIdxReg)) {
-                        return CurLive;
-                      }
-                    }
-                  } else {
-                    ssize_t LastWriteIdx = -1;
-                    for (size_t OpIdx = 0; OpIdx < Cand->CondJumpIdx && OpIdx < CurBlockOps.size(); ++OpIdx) {
-                      if (OverwritesReg(CurBlockOps[OpIdx].first, CurBlockOps[OpIdx].second, *JTIdxReg)) {
-                        LastWriteIdx = static_cast<ssize_t>(OpIdx);
-                      }
-                    }
-                    if (LastWriteIdx < 0) {
-                      return CurLive;
-                    }
-                    const auto [LastNode, LastHeader] = CurBlockOps[static_cast<size_t>(LastWriteIdx)];
-                    IR::OrderedNodeWrapper SrcWrapper {};
-                    if (LastHeader->Op == IR::IROps::OP_STOREREGISTER) {
-                      SrcWrapper = IR.GetOp<IR::IROp_StoreRegister>(LastNode)->Value;
-                    } else if (LastHeader->Op == IR::IROps::OP_COPY) {
-                      SrcWrapper = IR.GetOp<IR::IROp_Copy>(LastNode)->Source;
-                    } else {
-                      return CurLive;
-                    }
-                    const bool SizeCompatible =
-                      LastHeader->Size == IR::OpSize::i64Bit ||
-                      (LastHeader->Size == IR::OpSize::i32Bit && !Cand->Cmp1.IsImmediate() &&
-                       IR.GetOp<IR::IROp_Header>(Cand->Cmp1)->Size == IR::OpSize::i32Bit);
-                    if (!SizeCompatible) {
-                      return CurLive;
-                    }
-                    const bool DirectNodeMatch =
-                      !Cand->Cmp1.IsImmediate() && !SrcWrapper.IsImmediate() && SrcWrapper.ID() == Cand->Cmp1.ID();
-                    if (!DirectNodeMatch) {
-                      const auto SrcReg = PhysicalRegForValue(IR, SrcWrapper);
-                      if (!SrcReg.has_value() || !(*SrcReg == *Cmp1Reg)) {
-                        return CurLive;
-                      }
-                      const size_t Lo = std::min(static_cast<size_t>(LastWriteIdx), Cand->TriggerIdx);
-                      const size_t Hi = std::max(static_cast<size_t>(LastWriteIdx), Cand->TriggerIdx);
-                      for (size_t OpIdx = Lo + 1; OpIdx < Hi && OpIdx < CurBlockOps.size(); ++OpIdx) {
-                        if (OverwritesReg(CurBlockOps[OpIdx].first, CurBlockOps[OpIdx].second, *Cmp1Reg)) {
-                          return CurLive;
-                        }
-                      }
-                    }
-                  }
-                  size_t SuccOpIdx = 0;
-                  bool NoSuccFlagRead = true;
-                  for (const auto [SNode, SHeader] : BlockFullOps(SuccBi)) {
-                    if (SHeader->Op == IR::IROps::OP_EXITFUNCTION) {
-                      break;
-                    }
-                    if (SuccOpIdx < JT.TriggerIdx && OverwritesReg(SNode, SHeader, *JTIdxReg)) {
-                      return CurLive;
-                    }
-                    switch (SHeader->Op) {
-                    case IR::IROps::OP_LOADNZCV:
-                    case IR::IROps::OP_LOADPF:
-                    case IR::IROps::OP_LOADAF:
-                    case IR::IROps::OP_SELECT:
-                    case IR::IROps::OP_NZCVSELECT:
-                    case IR::IROps::OP_NZCVSELECTINCREMENT:
-                    case IR::IROps::OP_NZCVSELECTV:
-                    case IR::IROps::OP_CONDSUBNZCV:
-                    case IR::IROps::OP_CONDADDNZCV:
-                    case IR::IROps::OP_CARRYINVERT:
-                    case IR::IROps::OP_RMIFNZCV:
-                    case IR::IROps::OP_SETSMALLNZV:
-                    case IR::IROps::OP_SHIFTFLAGS:
-                    case IR::IROps::OP_ROTATEFLAGS:
-                    case IR::IROps::OP_ADC:
-                    case IR::IROps::OP_ADCNZCV:
-                    case IR::IROps::OP_ADCWITHFLAGS:
-                    case IR::IROps::OP_ADCZERO:
-                    case IR::IROps::OP_ADCZEROWITHFLAGS:
-                    case IR::IROps::OP_SBB:
-                    case IR::IROps::OP_SBBNZCV:
-                    case IR::IROps::OP_SBBWITHFLAGS:
-                    case IR::IROps::OP_NEG:
-                    case IR::IROps::OP_PARITY:
-                    case IR::IROps::OP_AXFLAG:
-                    case IR::IROps::OP_LOADCONTEXT:
-                    case IR::IROps::OP_LOADCONTEXTPAIR:
-                    case IR::IROps::OP_LOADCONTEXTINDEXED:
-                    case IR::IROps::OP_STORECONTEXTINDEXED:
-                    case IR::IROps::OP_CONTEXTCLEAR:
-                    case IR::IROps::OP_SYSCALL:
-                    case IR::IROps::OP_WASMSYSCALL:
-                    case IR::IROps::OP_THUNK:
-                    case IR::IROps::OP_BREAK:
-                    case IR::IROps::OP_CPUID:
-                    case IR::IROps::OP_CALLBACKRETURN:
-                    case IR::IROps::OP_DIV:
-                    case IR::IROps::OP_UDIV:
-                    case IR::IROps::OP_ATOMICSWAP:
-                    case IR::IROps::OP_ATOMICFETCHADD:
-                    case IR::IROps::OP_ATOMICFETCHSUB:
-                    case IR::IROps::OP_ATOMICFETCHAND:
-                    case IR::IROps::OP_ATOMICFETCHCLR:
-                    case IR::IROps::OP_ATOMICFETCHOR:
-                    case IR::IROps::OP_ATOMICFETCHXOR:
-                    case IR::IROps::OP_ATOMICFETCHNEG:
-                    case IR::IROps::OP_CONDJUMP:
-                    case IR::IROps::OP_JUMP:
-                      NoSuccFlagRead = false;
-                      break;
-                    default:
-                      break;
-                    }
-                    ++SuccOpIdx;
-                  }
-                  const uint64_t N = JT.TargetBlocks.size();
-                  const bool InBounds =
-                    (!IsTrueEdge && Cand->EffectiveCond == IR::CondClass::UGT && Cmp2Const < N) ||
-                    (!IsTrueEdge && Cand->EffectiveCond == IR::CondClass::UGE && Cmp2Const <= N) ||
-                    (IsTrueEdge && Cand->EffectiveCond == IR::CondClass::ULE && Cmp2Const < N) ||
-                    (IsTrueEdge && Cand->EffectiveCond == IR::CondClass::ULT && Cmp2Const <= N);
-                  if (!InBounds) {
-                    return CurLive;
-                  }
-                  const bool SingleForwardPred =
-                    SuccBi > BlockIndex && BlockPredCount[SuccBi] == 1 && JT.TargetBlocks.size() >= 2;
-                  if (SingleForwardPred) {
-                    BlockDirectJumpTables[SuccBi]->ProvenInBounds = true;
-                  }
-                  if (!NoSuccFlagRead) {
-                    return CurLive;
-                  }
-                  if (!HasMissEntry) {
-                    return InternalLive;
-                  }
-                  if (SingleForwardPred && *Cmp1Reg == *JTIdxReg &&
-                      JTIdxReg->AsRegClass() == IR::RegClass::GPRFixed &&
-                      JTIdxReg->Reg != GuestPFRegister && JTIdxReg->Reg != GuestAFRegister) {
-                    const uint8_t HotLive = static_cast<uint8_t>(InternalLive | (CandWriteMask & FlagBit_AF));
-                    const uint8_t MissMask = static_cast<uint8_t>(CandWriteMask & ~HotLive);
-                    if ((HotLive & FlagBit_NZCV) == 0 && MissMask != 0) {
-                      BlockDirectJumpTables[SuccBi]->MissReplayMask = MissMask;
-                      BlockDirectJumpTables[SuccBi]->MissReplayNodes = Cand->ReplayNodes;
-                      return HotLive;
-                    }
-                  }
-                  return CurLive;
-                };
-                TLive = RefineGuardedJumpTableLive(static_cast<uint32_t>(TIdx), true, TLive);
-                FLive = RefineGuardedJumpTableLive(static_cast<uint32_t>(FIdx), false, FLive);
-                const bool BothNZCVDead = !HasInlineableSyscall && EntryPointTargets.size() <= 96 &&
-                                          (TLive & FlagBit_NZCV) == 0 && (FLive & FlagBit_NZCV) == 0;
-                const bool OneSidedNZCV = ((TLive & FlagBit_NZCV) == 0) != ((FLive & FlagBit_NZCV) == 0);
-                if (BothNZCVDead || OneSidedNZCV) {
-                  DeferredCondTail = std::move(Cand);
-                  DeferredCondTail->ReplayMaskOnTrue = TLive;
-                  DeferredCondTail->ReplayMaskOnFalse = FLive;
-                }
-              }
-            }
-          }
-      }
-    }
+    std::optional<DeferredSelfLoopTail> DeferredTail = std::move(BlockDeferredSelfLoopTails[BlockIndex]);
+    std::optional<DeferredCondJumpTail> DeferredCondTail = std::move(BlockDeferredCondTails[BlockIndex]);
     std::optional<DeferredReturnFlagsPlan> DeferredReturnFlags;
     if (!CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && !FlagsLiveIn.empty() &&
         !DeferredTail && !DeferredCondTail && !SelfLoopBranch &&
@@ -7571,6 +7649,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SpillLocals = &SpillLocals;
     Context.SHA256LocalBase = SHA256LocalBase;
     Context.SystemImports = &SystemImports;
+    Context.RegionDeferredExtRetFlagKinds = RegionDeferredExtRetFlagKinds;
     Context.CurrentGuestRIP = Block.Header->EntryPoint
       ? (GuestEntry + Block.Header->GuestEntryOffset)
       : ResolveSignedGuestOffset(GuestEntry, static_cast<uint32_t>(Block.Header->GuestEntryOffset));
@@ -8031,28 +8110,66 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
         const uint8_t TMask = DeferredCondTail->ReplayMaskOnTrue;
         const uint8_t FMask = DeferredCondTail->ReplayMaskOnFalse;
-        if (TMask == FMask) {
+        const uint8_t TDefer = DeferredCondTail->DeferExtRetOnTrue;
+        const uint8_t FDefer = DeferredCondTail->DeferExtRetOnFalse;
+        auto EmitDeferExtRet = [&](uint8_t Kind) {
+          if (Kind == 0) {
+            return;
+          }
+          EmitValue(Function, IR, DeferredCondTail->Cmp1, GuestEntry);
+          Function.LocalSet(WasmDeferredRetSrc1Local);
+          EmitValue(Function, IR, DeferredCondTail->Cmp2, GuestEntry);
+          Function.LocalSet(WasmDeferredRetSrc2Local);
+          Function.I64Const(static_cast<int64_t>(Kind));
+          Function.LocalSet(WasmDeferredRetKindLocal);
+        };
+        if (TMask == FMask && TDefer == FDefer) {
           EmitReplayMask(DeferredCondTail->ReplayNodes, TMask);
-        } else if (TMask != 0 && FMask == 0) {
+          if (TDefer == 0 && (TMask & FlagBit_NZCV) != 0 && Context.RegionDeferredExtRetFlagKinds != 0) {
+            Function.I64Const(0);
+            Function.LocalSet(WasmDeferredRetKindLocal);
+          }
+          EmitDeferExtRet(TDefer);
+        } else if ((TMask != 0 || TDefer != 0) && FMask == 0 && FDefer == 0) {
           Function.LocalGet(WasmMemoryResultLocal);
           Function.I32WrapI64();
           Function.If();
           EmitReplayMask(DeferredCondTail->ReplayNodes, TMask);
+          if (TDefer == 0 && (TMask & FlagBit_NZCV) != 0 && Context.RegionDeferredExtRetFlagKinds != 0) {
+            Function.I64Const(0);
+            Function.LocalSet(WasmDeferredRetKindLocal);
+          }
+          EmitDeferExtRet(TDefer);
           Function.End();
-        } else if (TMask == 0 && FMask != 0) {
+        } else if (TMask == 0 && TDefer == 0 && (FMask != 0 || FDefer != 0)) {
           Function.LocalGet(WasmMemoryResultLocal);
           Function.I32WrapI64();
           Function.I32Eqz();
           Function.If();
           EmitReplayMask(DeferredCondTail->ReplayNodes, FMask);
+          if (FDefer == 0 && (FMask & FlagBit_NZCV) != 0 && Context.RegionDeferredExtRetFlagKinds != 0) {
+            Function.I64Const(0);
+            Function.LocalSet(WasmDeferredRetKindLocal);
+          }
+          EmitDeferExtRet(FDefer);
           Function.End();
         } else {
           Function.LocalGet(WasmMemoryResultLocal);
           Function.I32WrapI64();
           Function.If();
           EmitReplayMask(DeferredCondTail->ReplayNodes, TMask);
+          if (TDefer == 0 && (TMask & FlagBit_NZCV) != 0 && Context.RegionDeferredExtRetFlagKinds != 0) {
+            Function.I64Const(0);
+            Function.LocalSet(WasmDeferredRetKindLocal);
+          }
+          EmitDeferExtRet(TDefer);
           Function.Else();
           EmitReplayMask(DeferredCondTail->ReplayNodes, FMask);
+          if (FDefer == 0 && (FMask & FlagBit_NZCV) != 0 && Context.RegionDeferredExtRetFlagKinds != 0) {
+            Function.I64Const(0);
+            Function.LocalSet(WasmDeferredRetKindLocal);
+          }
+          EmitDeferExtRet(FDefer);
           Function.End();
         }
         return true;
@@ -8091,6 +8208,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         Function.LocalSet(LocalForRegister(DeferredReturnFlags->DestReg));
         Context.ActiveDeferredReturnFlags = DeferredReturnFlags->State;
+        if (Context.RegionDeferredExtRetFlagKinds != 0) {
+          Function.I64Const(0);
+          Function.LocalSet(WasmDeferredRetKindLocal);
+        }
         return true;
       }
       if (CurOpIndex < DeadFlagSkip.size() && DeadFlagSkip[CurOpIndex]) {
@@ -8801,8 +8922,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         break;
       case IR::IROps::OP_WASMSYSCALL:
-      case IR::IROps::OP_SYSCALL: Context.Op_Syscall(CodeNode, IROp); break;
-      case IR::IROps::OP_CALLBACKRETURN: EmitCallbackReturn(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_SYSCALL:
+        if (Context.RegionDeferredExtRetFlagKinds != 0) {
+          Context.EmitRegionDeferredExtRetFlagsReplay();
+        }
+        Context.Op_Syscall(CodeNode, IROp);
+        break;
+      case IR::IROps::OP_CALLBACKRETURN:
+        if (Context.RegionDeferredExtRetFlagKinds != 0) {
+          Context.EmitRegionDeferredExtRetFlagsReplay();
+        }
+        EmitCallbackReturn(Context, CodeNode, IROp);
+        break;
       case IR::IROps::OP_COPY: Context.Op_Copy(CodeNode, IROp); break;
       case IR::IROps::OP_RMWHANDLE: EmitRMWHandle(Context, CodeNode, IROp); break;
       case IR::IROps::OP_ADD: Context.Op_Add(CodeNode, IROp); break;
@@ -8938,6 +9069,61 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VSDOT4: EmitVectorDot(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VFCVTL2: EmitVectorFloatWidenHigh(Context, CodeNode, IROp); break;
       default: EmitUnsupported(IROp);
+      }
+
+      if (Context.RegionDeferredExtRetFlagKinds != 0) {
+        const bool IsDowngraded = CurOpIndex < DeadFlagDowngrade.size() && DeadFlagDowngrade[CurOpIndex];
+        bool WroteNZCV = false;
+        if (!IsDowngraded) {
+          switch (IROp->Op) {
+          case IR::IROps::OP_STORENZCV:
+          case IR::IROps::OP_AXFLAG:
+          case IR::IROps::OP_ADDNZCV:
+          case IR::IROps::OP_SUBNZCV:
+          case IR::IROps::OP_ADDWITHFLAGS:
+          case IR::IROps::OP_SUBWITHFLAGS:
+          case IR::IROps::OP_ANDWITHFLAGS:
+          case IR::IROps::OP_TESTNZ:
+          case IR::IROps::OP_TESTZ:
+          case IR::IROps::OP_CARRYINVERT:
+          case IR::IROps::OP_ADCNZCV:
+          case IR::IROps::OP_SBBNZCV:
+          case IR::IROps::OP_ADCWITHFLAGS:
+          case IR::IROps::OP_SBBWITHFLAGS:
+          case IR::IROps::OP_ADCZEROWITHFLAGS:
+          case IR::IROps::OP_CONDSUBNZCV:
+          case IR::IROps::OP_CONDADDNZCV:
+          case IR::IROps::OP_RMIFNZCV:
+          case IR::IROps::OP_SETSMALLNZV:
+          case IR::IROps::OP_SHIFTFLAGS:
+          case IR::IROps::OP_ROTATEFLAGS:
+          case IR::IROps::OP_NEG:
+          case IR::IROps::OP_FCMP:
+          case IR::IROps::OP_RDRAND:
+            WroteNZCV = true;
+            break;
+          case IR::IROps::OP_STORECONTEXTINDEXED:
+          case IR::IROps::OP_CONTEXTCLEAR:
+            WroteNZCV = true;
+            break;
+          case IR::IROps::OP_STORECONTEXT: {
+            const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
+            WroteNZCV = ContextAccessOverlapsRawFlags(Store->Offset, ContextAccessBytes(IROp->Size));
+            break;
+          }
+          case IR::IROps::OP_STORECONTEXTPAIR: {
+            const auto* Store = IR.GetOp<IR::IROp_StoreContextPair>(CodeNode);
+            WroteNZCV = ContextAccessOverlapsRawFlags(Store->Offset, ScalarSize(IROp->Size) * 2);
+            break;
+          }
+          default:
+            break;
+          }
+        }
+        if (WroteNZCV) {
+          Function.I64Const(0);
+          Function.LocalSet(WasmDeferredRetKindLocal);
+        }
       }
 
       if (!Context.SawTerminator) {
@@ -9221,6 +9407,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (HasLocalBudget) {
     EmitFlushLocalBudget(Function);
   }
+  if (RegionDeferredExtRetFlagKinds != 0) {
+    EmitRegionDeferredExtRetFlagsReplay(Function, RegionDeferredExtRetFlagKinds);
+  }
   EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   EmitPublishGuestRIP(Function);
   Function.Return();
@@ -9232,6 +9421,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     if (HasLocalBudget) {
       EmitFlushLocalBudget(Function);
+    }
+    if (RegionDeferredExtRetFlagKinds != 0) {
+      EmitRegionDeferredExtRetFlagsReplay(Function, RegionDeferredExtRetFlagKinds);
     }
     EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     EmitPublishGuestRIP(Function);
