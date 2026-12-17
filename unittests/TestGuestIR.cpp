@@ -515,6 +515,36 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_arm64_bitcount_cas.wasm", RArm64BitCountCas.WasmModuleBytes);
 
+  // 15. RISC-V 64 Zbb bitmanip: clz/ctz/cpop/sext.b/sext.h/zext.h/min/max/andn/orn/xnor/rol/rori/rev8
+  std::vector<uint8_t> RvZbbCode;
+  auto RvOpImm = [](uint32_t Imm12, uint32_t Rs1, uint32_t Funct3, uint32_t Rd, uint32_t Opcode = 0x13u) -> uint32_t {
+    return ((Imm12 & 0xFFFu) << 20) | (Rs1 << 15) | (Funct3 << 12) | (Rd << 7) | Opcode;
+  };
+  auto RvOp = [](uint32_t Funct7, uint32_t Rs2, uint32_t Rs1, uint32_t Funct3, uint32_t Rd, uint32_t Opcode = 0x33u) -> uint32_t {
+    return (Funct7 << 25) | (Rs2 << 20) | (Rs1 << 15) | (Funct3 << 12) | (Rd << 7) | Opcode;
+  };
+  AppendU32(RvZbbCode, RvOpImm(0x600u, 10u, 1u, 20u));          // clz x20, x10
+  AppendU32(RvZbbCode, RvOpImm(0x601u, 10u, 1u, 21u));          // ctz x21, x10
+  AppendU32(RvZbbCode, RvOpImm(0x602u, 10u, 1u, 22u));          // cpop x22, x10
+  AppendU32(RvZbbCode, RvOpImm(0x604u, 10u, 1u, 23u));          // sext.b x23, x10
+  AppendU32(RvZbbCode, RvOpImm(0x605u, 10u, 1u, 24u));          // sext.h x24, x10
+  AppendU32(RvZbbCode, RvOp(0x04u, 0u, 10u, 4u, 25u, 0x3Bu));   // zext.h x25, x10
+  AppendU32(RvZbbCode, RvOp(0x05u, 12u, 11u, 4u, 26u));         // min x26, x11, x12
+  AppendU32(RvZbbCode, RvOp(0x05u, 12u, 11u, 6u, 27u));         // max x27, x11, x12
+  AppendU32(RvZbbCode, RvOp(0x20u, 12u, 11u, 7u, 28u));         // andn x28, x11, x12
+  AppendU32(RvZbbCode, RvOp(0x30u, 13u, 10u, 1u, 29u));         // rol x29, x10, x13
+  AppendU32(RvZbbCode, RvOpImm(0x6B8u, 10u, 5u, 30u));          // rev8 x30, x10
+  AppendU32(RvZbbCode, RvOpImm(0x604u, 10u, 5u, 31u));          // rori x31, x10, 4
+  AppendU32(RvZbbCode, 0x05D00893u);                            // addi a7, x0, 93
+  AppendU32(RvZbbCode, 0x00000073u);                            // ecall
+  auto RRvZbb = Compiler.CompileRegion(
+      FEXCore::GuestArch::RiscV64, RvZbbCode.data(), RvZbbCode.size(), 0x90000, 0x90000);
+  if (!RRvZbb.Success) {
+    std::fprintf(stderr, "RV64 Zbb compile failed: %s\n", RRvZbb.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_rv64_zbb.wasm", RRvZbb.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);

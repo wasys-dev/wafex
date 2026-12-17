@@ -509,3 +509,27 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(r.dv.getUint16(0x7002, true), 0x5678, 'cash mem = 0x5678');
   console.log('[V8 PASS] ARM64 CLZ/CLS + CASB/CASH');
 }
+
+// 15. RISC-V 64 Zbb bitmanip
+{
+  const r = runWasm(path.join(outDir, 'fexir_rv64_zbb.wasm'), (dv, base) => {
+    setGpr(dv, base, 10, 0x00000000000080F0n);
+    setGpr(dv, base, 11, 0xFFFFFFFFFFFFFFFBn); // -5
+    setGpr(dv, base, 12, 3n);
+    setGpr(dv, base, 13, 8n);
+  });
+  assert.equal(r.exitReason, 1n, 'RV64 Zbb exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 20), 48n, 'clz x20 = 48');
+  assert.equal(getGpr(r.dv, r.statePtr, 21), 4n, 'ctz x21 = 4');
+  assert.equal(getGpr(r.dv, r.statePtr, 22), 5n, 'cpop x22 = 5');
+  assert.equal(getGpr(r.dv, r.statePtr, 23), 0xFFFFFFFFFFFFFFF0n, 'sext.b x23');
+  assert.equal(getGpr(r.dv, r.statePtr, 24), 0xFFFFFFFFFFFF80F0n, 'sext.h x24');
+  assert.equal(getGpr(r.dv, r.statePtr, 25), 0x80F0n, 'zext.h x25');
+  assert.equal(getGpr(r.dv, r.statePtr, 26), 0xFFFFFFFFFFFFFFFBn, 'min(-5, 3) = -5');
+  assert.equal(getGpr(r.dv, r.statePtr, 27), 3n, 'max(-5, 3) = 3');
+  assert.equal(getGpr(r.dv, r.statePtr, 28), 0xFFFFFFFFFFFFFFF8n, 'andn(-5, 3) = ~3 & -5');
+  assert.equal(getGpr(r.dv, r.statePtr, 29), 0x80F000n, 'rol(0x80F0, 8)');
+  assert.equal(getGpr(r.dv, r.statePtr, 30), 0xF080000000000000n, 'rev8(0x80F0)');
+  assert.equal(getGpr(r.dv, r.statePtr, 31), 0x80Fn, 'rori(0x80F0, 4)');
+  console.log('[V8 PASS] RISC-V 64 Zbb CLZ/CTZ/CPOP/SEXT/ZEXT/MIN/MAX/ANDN/ROL/REV8/RORI');
+}
