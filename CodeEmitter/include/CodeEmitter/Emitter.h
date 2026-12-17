@@ -1150,8 +1150,26 @@ public:
   bool V128Load(uint64_t Offset, uint32_t AlignLog2 = 4, uint32_t MemoryIndex = 0) {
     return EmitSIMDMemoryAccess(Wasm::SIMD::V128Load, Offset, AlignLog2, 4, MemoryIndex);
   }
+  bool V128Load32Zero(uint64_t Offset, uint32_t AlignLog2 = 2, uint32_t MemoryIndex = 0) {
+    return EmitSIMDMemoryAccess(Wasm::SIMD::V128Load32Zero, Offset, AlignLog2, 2, MemoryIndex);
+  }
+  bool V128Load64Zero(uint64_t Offset, uint32_t AlignLog2 = 3, uint32_t MemoryIndex = 0) {
+    return EmitSIMDMemoryAccess(Wasm::SIMD::V128Load64Zero, Offset, AlignLog2, 3, MemoryIndex);
+  }
   bool V128Store(uint64_t Offset, uint32_t AlignLog2 = 4, uint32_t MemoryIndex = 0) {
     return EmitSIMDMemoryAccess(Wasm::SIMD::V128Store, Offset, AlignLog2, 4, MemoryIndex);
+  }
+  bool V128Store8Lane(uint64_t Offset, uint32_t AlignLog2, uint8_t Lane, uint32_t MemoryIndex = 0) {
+    return EmitSIMDMemoryLaneAccess(Wasm::SIMD::V128Store8Lane, Offset, AlignLog2, 0, Lane, 16, MemoryIndex);
+  }
+  bool V128Store16Lane(uint64_t Offset, uint32_t AlignLog2, uint8_t Lane, uint32_t MemoryIndex = 0) {
+    return EmitSIMDMemoryLaneAccess(Wasm::SIMD::V128Store16Lane, Offset, AlignLog2, 1, Lane, 8, MemoryIndex);
+  }
+  bool V128Store32Lane(uint64_t Offset, uint32_t AlignLog2, uint8_t Lane, uint32_t MemoryIndex = 0) {
+    return EmitSIMDMemoryLaneAccess(Wasm::SIMD::V128Store32Lane, Offset, AlignLog2, 2, Lane, 4, MemoryIndex);
+  }
+  bool V128Store64Lane(uint64_t Offset, uint32_t AlignLog2, uint8_t Lane, uint32_t MemoryIndex = 0) {
+    return EmitSIMDMemoryLaneAccess(Wasm::SIMD::V128Store64Lane, Offset, AlignLog2, 3, Lane, 2, MemoryIndex);
   }
 
   // -- Sequentially consistent atomic synchronization ----------------------
@@ -1548,6 +1566,18 @@ private:
     Body.Emit8(Wasm::SIMD::Prefix);
     Body.EmitULEB128(Subopcode);
     EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
+    return true;
+  }
+
+  bool EmitSIMDMemoryLaneAccess(uint8_t Subopcode, uint64_t Offset, uint32_t AlignLog2, uint32_t NaturalAlignLog2,
+                                uint8_t Lane, uint8_t LaneCount, uint32_t MemoryIndex) {
+    if (AlignLog2 > NaturalAlignLog2 || Lane >= LaneCount) {
+      return false;
+    }
+    Body.Emit8(Wasm::SIMD::Prefix);
+    Body.EmitULEB128(Subopcode);
+    EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
+    Body.Emit8(Lane);
     return true;
   }
 

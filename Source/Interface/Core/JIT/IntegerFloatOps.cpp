@@ -71,8 +71,7 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
     EmitValue(Function, Context.IR, Op->Src, Context.GuestEntry);
     Function.I32WrapI64();
     Function.F64ConvertI32S();
-    Function.I64ReinterpretF64();
-    Require(Function.I64x2ReplaceLane(0), "Wasm64 could not encode f64 lane-zero integer-to-float conversion");
+    Require(Function.F64x2ReplaceLane(0), "Wasm64 could not encode f64 lane-zero integer-to-float conversion");
     Function.LocalSet(DestinationLocal);
     return;
   }

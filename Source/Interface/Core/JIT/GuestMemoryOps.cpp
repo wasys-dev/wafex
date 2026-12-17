@@ -145,7 +145,11 @@ void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemory
 void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
   const uint32_t Width = VectorSizeBytes(Size);
   if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
-    if (Width < 16) {
+    if (Width == 4) {
+      Require(Context.Function.V128Load32Zero(0, 0), "Wasm64 flat vector load32_zero");
+    } else if (Width == 8) {
+      Require(Context.Function.V128Load64Zero(0, 0), "Wasm64 flat vector load64_zero");
+    } else if (Width < 16) {
       EmitGuestMemoryLoad(Context, Size, {});
       Context.Function.LocalSet(WasmMemoryResultLocal);
       Context.Function.V128Const(std::array<uint8_t, 16> {});
@@ -183,11 +187,13 @@ void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
 void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size) {
   const uint32_t Width = VectorSizeBytes(Size);
   if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
-    if (Width < 16) {
-      Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract flat narrow vector store value");
-      EmitGuestMemoryStore(Context, Size, {});
-    } else {
-      Require(Context.Function.V128Store(0, 0), "Wasm64 flat vector store128");
+    switch (Width) {
+    case 1: Require(Context.Function.V128Store8Lane(0, 0, 0), "Wasm64 flat vector store8_lane"); break;
+    case 2: Require(Context.Function.V128Store16Lane(0, 0, 0), "Wasm64 flat vector store16_lane"); break;
+    case 4: Require(Context.Function.V128Store32Lane(0, 0, 0), "Wasm64 flat vector store32_lane"); break;
+    case 8: Require(Context.Function.V128Store64Lane(0, 0, 0), "Wasm64 flat vector store64_lane"); break;
+    case 16: Require(Context.Function.V128Store(0, 0), "Wasm64 flat vector store128"); break;
+    default: Require(false, "Wasm64 unsupported flat vector store width {}", Width); break;
     }
     return;
   }

@@ -1743,6 +1743,21 @@ int main() {
     }
     assert(SawBranchHint && SawCodeAfterBranchHint);
   }
+  {
+    CodeEmitter::FunctionEmitter Fn {{}};
+    assert(Fn.V128Load32Zero(0, 0));
+    assert(Fn.V128Load64Zero(8, 3));
+    assert(Fn.V128Store8Lane(0, 0, 15));
+    assert(!Fn.V128Store8Lane(0, 0, 16));
+    assert(Fn.V128Store16Lane(0, 0, 7));
+    assert(!Fn.V128Store16Lane(0, 0, 8));
+    assert(Fn.V128Store32Lane(0, 0, 3));
+    assert(!Fn.V128Store32Lane(0, 0, 4));
+    assert(Fn.V128Store64Lane(0, 0, 1));
+    assert(!Fn.V128Store64Lane(0, 0, 2));
+    const auto Body = Fn.Finish();
+    assert(Body.Size > 0);
+  }
   printf("TestEmitter: all pass\n");
   return 0;
 }
