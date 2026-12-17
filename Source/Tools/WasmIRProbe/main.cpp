@@ -391,6 +391,7 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
   if (!FEXCore::CPU::Wasm64::Probe::DefineSoftFloatIntegerProbeAdapters(Builder, *SoftFloatIntegerImports, Imports)) {
     return std::nullopt;
   }
+  Imports.DirectFunctionBaseIndex = Builder.NumFunctions();
   return Imports;
 }
 
@@ -406,9 +407,25 @@ bool WriteModule(CodeEmitter::ModuleBuilder& Builder, const std::string& Path,
   }
 
   const WasmFunctionBody Body {Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
-  if (!Builder.SetCodeBody(Function, Body)) {
+  if (!Builder.SetCodeBody(Function, Body) ||
+      (!Compilation.BranchHints.empty() && !Builder.SetBranchHints(Function, Compilation.BranchHints))) {
     std::fprintf(stderr, "failed to install compiled block body\n");
     return false;
+  }
+
+  for (const auto& Helper : Compilation.InternalHelpers) {
+    if (Helper.Body.empty()) {
+      std::fprintf(stderr, "compiled internal helper has empty body\n");
+      return false;
+    }
+    const uint32_t HelperTypeIndex = Builder.GetOrAddType(Helper.Type);
+    const uint32_t HelperFuncIndex = Builder.AddFunction(HelperTypeIndex);
+    const WasmFunctionBody HelperBody {Helper.Body.data(), Helper.Body.size()};
+    if (!Builder.SetCodeBody(HelperFuncIndex, HelperBody) ||
+        (!Helper.BranchHints.empty() && !Builder.SetBranchHints(HelperFuncIndex, Helper.BranchHints))) {
+      std::fprintf(stderr, "failed to install compiled internal helper body\n");
+      return false;
+    }
   }
 
   const auto Module = Builder.Finalize();

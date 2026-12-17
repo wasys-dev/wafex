@@ -77,6 +77,7 @@ struct Wasm64IRCompileResult {
 
 struct WasmImportTracker {
   static constexpr size_t MaxTrackedImports = 64;
+  bool IdentityMode = false;
   fextl::vector<uint32_t> UsedImports;
   std::array<int16_t, MaxTrackedImports> GlobalToLocal;
 
@@ -86,6 +87,26 @@ struct WasmImportTracker {
   }
 
   uint32_t Map(uint32_t GlobalIndex) {
+    if (IdentityMode) {
+      if (GlobalIndex < MaxTrackedImports) {
+        if (GlobalToLocal[GlobalIndex] < 0) {
+          UsedImports.push_back(GlobalIndex);
+          GlobalToLocal[GlobalIndex] = 1;
+        }
+      } else {
+        bool Seen = false;
+        for (uint32_t Existing : UsedImports) {
+          if (Existing == GlobalIndex) {
+            Seen = true;
+            break;
+          }
+        }
+        if (!Seen) {
+          UsedImports.push_back(GlobalIndex);
+        }
+      }
+      return GlobalIndex;
+    }
     if (GlobalIndex < MaxTrackedImports) {
       if (GlobalToLocal[GlobalIndex] >= 0) {
         return static_cast<uint32_t>(GlobalToLocal[GlobalIndex]);
@@ -142,6 +163,10 @@ struct WasmSystemImports {
   std::optional<uint32_t> RawSyscallV2;
   std::optional<uint32_t> TailBlockType;
   bool DirectFlatGuestMemory = false;
+  // When set, CompileWasm64IR keeps global function indices unremapped and
+  // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
+  // at *DirectFunctionBaseIndex + 1 + i).
+  std::optional<uint32_t> DirectFunctionBaseIndex;
 };
 
 [[nodiscard]] Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF,

@@ -5936,6 +5936,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     SharedConstExitRIP.reset();
   }
   WasmImportTracker ImportTracker;
+  ImportTracker.IdentityMode = SystemImports.DirectFunctionBaseIndex.has_value();
   WasmFastMemTracker FastMem;
   CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals),
                                          CodeEmitter::FunctionEmitter::LocalLayout::FirstUse};
@@ -8676,8 +8677,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                          GuestAddressSize == IR::OpSize::i64Bit, SharedConstExitRIP,
                          GuestEntry, &SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, &FastMem);
   }
+  const uint32_t BlockFuncIdx = SystemImports.DirectFunctionBaseIndex.value_or(
+    static_cast<uint32_t>(ImportTracker.UsedImports.size()));
   if (!SelfReturnCallRelocs.empty()) {
-    const uint32_t SelfFuncIdx = static_cast<uint32_t>(ImportTracker.UsedImports.size());
+    const uint32_t SelfFuncIdx = BlockFuncIdx;
     Require(SelfFuncIdx < 128, "Wasm64 self function index {} exceeds 1-byte ULEB128", SelfFuncIdx);
     for (size_t PatchOffset : SelfReturnCallRelocs) {
       Require(Function.PatchCall1Byte(PatchOffset, static_cast<uint8_t>(SelfFuncIdx)),
@@ -8686,7 +8689,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
   if (!FastMem.Specs.empty()) {
-    const uint32_t BaseHelperIdx = static_cast<uint32_t>(ImportTracker.UsedImports.size()) + 1u;
+    const uint32_t BaseHelperIdx = BlockFuncIdx + 1u;
     Require(BaseHelperIdx + FastMem.Specs.size() < 128,
             "Wasm64 FastMem helper index {} exceeds 1-byte ULEB128", BaseHelperIdx + FastMem.Specs.size());
     for (const auto& Reloc : FastMem.Relocs) {

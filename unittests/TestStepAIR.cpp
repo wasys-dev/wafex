@@ -1072,6 +1072,51 @@ void TestDeferredSelfLoopTailFolding() {
   assert(CountPattern(Res.FunctionBody, I64Const64LtU) == 1);
 }
 
+void TestDirectFunctionBaseIndexPreservesIndices() {
+  SyntheticIR Builder;
+  Builder.InitHeader();
+
+  FEXCore::IR::IROp_CodeBlock* B0 = nullptr;
+  auto B0W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B0);
+  B0->EntryPoint = true;
+  B0->GuestBlockBoundary = true;
+  B0->GuestEntryOffset = 0;
+
+  FEXCore::IR::IROp_BeginBlock* Begin0 = nullptr;
+  auto Begin0W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin0);
+  B0->Begin = Begin0W;
+
+  FEXCore::IR::IROp_InlineConstant* C0 = nullptr;
+  auto C0W = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, 0, &C0);
+  C0->Constant = 0x200000ULL;
+
+  FEXCore::IR::IROp_ExitFunction* Exit0 = nullptr;
+  auto Exit0W = Builder.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, 1, &Exit0);
+  Exit0->NewRIP = C0W;
+  Exit0->Hint = FEXCore::IR::BranchHint::None;
+
+  FEXCore::IR::IROp_EndBlock* End0 = nullptr;
+  auto End0W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End0);
+  End0->BlockHeader = B0W;
+
+  Builder.LinkNext(Begin0W, C0W);
+  Builder.LinkNext(C0W, Exit0W);
+  Builder.LinkNext(Exit0W, End0W);
+  Builder.LinkBlock(B0W, End0W);
+
+  FEXCore::CPU::WasmSystemImports Imports;
+  Imports.ResolveTailTarget = 6;
+  Imports.TailBlockType = 0;
+  Imports.DirectFunctionBaseIndex = 7;
+
+  const auto Res = FEXCore::CPU::CompileWasm64IR(Builder.View(1, B0W), 0x100000ULL, false, std::nullopt, Imports);
+  assert(Res.UsedImports.size() == 1);
+  assert(Res.UsedImports[0] == 6);
+  // DirectFunctionBaseIndex must preserve global import index 6 (`call 6` = 0x10 0x06) instead of remapping to 0.
+  assert(FindPattern(Res.FunctionBody, {0x10, 0x06}) != static_cast<size_t>(-1));
+  assert(FindPattern(Res.FunctionBody, {0x10, 0x00}) == static_cast<size_t>(-1));
+}
+
 } // namespace
 
 int main(int Argc, char** Argv) {
@@ -1090,6 +1135,7 @@ int main(int Argc, char** Argv) {
   TestConstantRaxSyscallSpecialization();
   TestLocalBudgetInLoop();
   TestDeferredSelfLoopTailFolding();
+  TestDirectFunctionBaseIndexPreservesIndices();
   std::puts("TestStepAIR: all pass");
   return 0;
 }
