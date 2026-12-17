@@ -625,7 +625,7 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
         return BaseExpr;
       }
     }
-    if (OffsetW.IsImmediate() && std::has_single_bit(OffsetScale) && OffsetScale <= 8) {
+    if (OffsetW.IsImmediate() && std::has_single_bit(OffsetScale) && OffsetScale <= 16) {
       const int IdxSlot = SlotForReg(IR::PhysicalRegister {OffsetW});
       if (IdxSlot >= 0 && Exprs[IdxSlot].Valid() &&
           BaseExpr.IndexLocal == UINT32_MAX && Exprs[IdxSlot].IndexLocal == UINT32_MAX && Exprs[IdxSlot].Offset == 0) {
