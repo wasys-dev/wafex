@@ -274,12 +274,12 @@ int main(int argc, char** argv) {
   // Verify ELFContainer multi-architecture classification
   using ELFT = ELFLoader::ELFContainer::ELFType;
   static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_X86_64));
-  static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_AARCH64));
+  static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_ARM64));
   static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_ARM32));
   static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_RISCV64));
   static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_RISCV32));
   static_assert(!ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_OTHER_ELF));
-  static_assert(ELFLoader::ELFContainer::Is64BitELFType(ELFT::TYPE_AARCH64));
+  static_assert(ELFLoader::ELFContainer::Is64BitELFType(ELFT::TYPE_ARM64));
   static_assert(ELFLoader::ELFContainer::Is64BitELFType(ELFT::TYPE_RISCV64));
   static_assert(ELFLoader::ELFContainer::Is32BitELFType(ELFT::TYPE_ARM32));
   static_assert(ELFLoader::ELFContainer::Is32BitELFType(ELFT::TYPE_RISCV32));
