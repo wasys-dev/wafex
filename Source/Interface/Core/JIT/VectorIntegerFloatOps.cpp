@@ -116,6 +116,35 @@ namespace {
     Require(SourceBits == 64 || SourceBits == 128, "Wasm64 Vector_SToF source has unsupported width {}", SourceBits);
     Require(SourceBits >= ResultBytes * 8, "Wasm64 Vector_SToF source is narrower than its result width");
 
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      if (IROp->ElementSize == IR::OpSize::i32Bit) {
+        EmitFPRValue(Function, Context.IR, Op->Vector);
+        Function.F32x4ConvertI32x4S();
+        if (IROp->Size == IR::OpSize::i64Bit) {
+          Function.I64Const(0);
+          Require(Function.I64x2ReplaceLane(1), "Wasm64 could not zero high lane for 64-bit Vector_SToF");
+        }
+        Function.LocalSet(DestinationLocal);
+        return;
+      }
+
+      EmitFPRValue(Function, Context.IR, Op->Vector);
+      Function.LocalSet(WasmSystemVectorLocal);
+      Function.V128Const(std::array<uint8_t, 16> {});
+      Function.LocalGet(WasmSystemVectorLocal);
+      Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract i64 lane 0 for NativeFloatMath Vector_SToF");
+      Function.F64ConvertI64S();
+      Require(Function.F64x2ReplaceLane(0), "Wasm64 could not replace f64 lane 0 for NativeFloatMath Vector_SToF");
+      if (IROp->Size == IR::OpSize::i128Bit) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Require(Function.I64x2ExtractLane(1), "Wasm64 could not extract i64 lane 1 for NativeFloatMath Vector_SToF");
+        Function.F64ConvertI64S();
+        Require(Function.F64x2ReplaceLane(1), "Wasm64 could not replace f64 lane 1 for NativeFloatMath Vector_SToF");
+      }
+      Function.LocalSet(DestinationLocal);
+      return;
+    }
+
     // Keep the complete source stable before clearing/writing the output. The
     // result register may alias this source register.
     EmitFPRValue(Function, Context.IR, Op->Vector);
