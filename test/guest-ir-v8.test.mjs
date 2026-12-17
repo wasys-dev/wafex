@@ -356,3 +356,32 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 1), 3n, 'FCVTZS W1 = trunc(3.6) = 3');
   console.log('[V8 PASS] ARM64 NativeFloatMath SCVTF.4S / FCVTZS.4S / FCVTNS.4S / scalar FCVTNS');
 }
+
+// 9. ARM64 NativeFloatMath vector & scalar FMAX/FMIN/FRINT*
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm64_float_minmax_round.wasm'), (dv, base) => {
+    const v1 = [-5.0, 1.5, 2.0, 10.0];
+    const v4 = [-3.75, -0.5, 2.25, 3.5];
+    for (let i = 0; i < 4; ++i) {
+      dv.setFloat32(base + OFFSETS.xmm + 1 * 16 + i * 4, v1[i], true);
+      dv.setFloat32(base + OFFSETS.xmm + 4 * 16 + i * 4, v4[i], true);
+    }
+    dv.setFloat64(base + OFFSETS.xmm + 2 * 16, -2.5, true);
+    dv.setFloat64(base + OFFSETS.xmm + 3 * 16, 3.75, true);
+  });
+  assert.equal(r.exitReason, 1n, 'FloatMinMaxRound exitReason');
+  const expMax = [-3.75, 1.5, 2.25, 10.0];
+  const expMin = [-5.0, -0.5, 2.0, 3.5];
+  const expCeil = [-3.0, -0.0, 3.0, 4.0];
+  const expFloor = [-4.0, -1.0, 2.0, 3.0];
+  for (let i = 0; i < 4; ++i) {
+    assert.equal(r.dv.getFloat32(r.statePtr + OFFSETS.xmm + 6 * 16 + i * 4, true), expMax[i], `FMAX.4S lane ${i}`);
+    assert.equal(r.dv.getFloat32(r.statePtr + OFFSETS.xmm + 7 * 16 + i * 4, true), expMin[i], `FMIN.4S lane ${i}`);
+    assert.equal(r.dv.getFloat32(r.statePtr + OFFSETS.xmm + 8 * 16 + i * 4, true), expCeil[i], `FRINTP.4S lane ${i}`);
+    assert.equal(r.dv.getFloat32(r.statePtr + OFFSETS.xmm + 9 * 16 + i * 4, true), expFloor[i], `FRINTM.4S lane ${i}`);
+  }
+  assert.equal(r.dv.getFloat64(r.statePtr + OFFSETS.xmm + 10 * 16, true), 3.75, 'scalar FMAX d10');
+  assert.equal(r.dv.getFloat64(r.statePtr + OFFSETS.xmm + 11 * 16, true), -2.5, 'scalar FMIN d11');
+  assert.equal(r.dv.getFloat64(r.statePtr + OFFSETS.xmm + 12 * 16, true), 3.0, 'scalar FRINTZ d12');
+  console.log('[V8 PASS] ARM64 NativeFloatMath FMAX/FMIN/FRINTP/FRINTM/FRINTZ (vector + scalar)');
+}

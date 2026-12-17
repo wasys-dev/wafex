@@ -225,6 +225,25 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_arm64_float_cvt.wasm", R64FloatCvt.WasmModuleBytes);
 
+  // 1i. ARM64 NativeFloatMath vector/scalar FMAX/FMIN/FRINT*
+  std::vector<uint8_t> Arm64FloatMinMaxRoundCode;
+  AppendU32(Arm64FloatMinMaxRoundCode, 0x4E24F426u); // fmax v6.4s, v1.4s, v4.4s
+  AppendU32(Arm64FloatMinMaxRoundCode, 0x4EA4F427u); // fmin v7.4s, v1.4s, v4.4s
+  AppendU32(Arm64FloatMinMaxRoundCode, 0x4EA18888u); // frintp v8.4s, v4.4s
+  AppendU32(Arm64FloatMinMaxRoundCode, 0x4E219889u); // frintm v9.4s, v4.4s
+  AppendU32(Arm64FloatMinMaxRoundCode, 0x1E63484Au); // fmax d10, d2, d3
+  AppendU32(Arm64FloatMinMaxRoundCode, 0x1E63584Bu); // fmin d11, d2, d3
+  AppendU32(Arm64FloatMinMaxRoundCode, 0x1E65C06Cu); // frintz d12, d3
+  AppendU32(Arm64FloatMinMaxRoundCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64FloatMinMaxRoundCode, 0xD4000001u); // svc #0
+  auto R64FloatMinMaxRound = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, Arm64FloatMinMaxRoundCode.data(), Arm64FloatMinMaxRoundCode.size(), 0x10000, 0x10000);
+  if (!R64FloatMinMaxRound.Success) {
+    std::fprintf(stderr, "ARM64 FloatMinMaxRound compile failed: %s\n", R64FloatMinMaxRound.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_float_minmax_round.wasm", R64FloatMinMaxRound.WasmModuleBytes);
+
   // 1d. ARM64 CMP + CSET + CSET + SUB (SubNZCV -> NZCVSELECT fusion, both dead-NZCV and live-NZCV)
   std::vector<uint8_t> Arm64CmpCsetDeadCode;
   AppendU32(Arm64CmpCsetDeadCode, 0x6B00005Fu); // cmp w2, w0
