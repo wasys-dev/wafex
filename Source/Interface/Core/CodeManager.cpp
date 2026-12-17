@@ -139,6 +139,16 @@ void BatchModuleCodeManager::StartGeneration(std::optional<std::span<const uint3
                      "invalid dylink.0 metadata");
   NewBuilder.SetTailDispatchV1();
   Builder = std::move(NewBuilder);
+  DefinedFunctionsInGeneration = 0;
+}
+
+uint32_t BatchModuleCodeManager::NextDefinedFunctionIndex() const {
+  if (Cfg.BlocksPerGeneration == 1) {
+    return 0;
+  }
+  const uint32_t PendingOffset =
+      (BlocksInGeneration >= Cfg.BlocksPerGeneration) ? 0u : DefinedFunctionsInGeneration;
+  return static_cast<uint32_t>(Cfg.FunctionImports.size()) + PendingOffset;
 }
 
 CodeHandle
@@ -192,8 +202,6 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
     return {};
   }
   if (!InternalHelpers.empty()) {
-    LOGMAN_THROW_A_FMT(Cfg.BlocksPerGeneration == 1,
-                       "BatchModuleCodeManager internal helpers require BlocksPerGeneration == 1");
     for (const auto& Helper : InternalHelpers) {
       if (Helper.Body.Data == nullptr || Helper.Body.Size == 0) {
         LOGMAN_MSG_A_FMT("CodeManager received an empty internal helper body");
@@ -210,6 +218,7 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
       }
     }
   }
+  DefinedFunctionsInGeneration += 1u + static_cast<uint32_t>(InternalHelpers.size());
 
   CodeHandle Handle = CodeHandle::FromId(NextHandleId++);
   CurrentHandles.push_back(Handle.Id());
@@ -256,6 +265,7 @@ bool BatchModuleCodeManager::DiscardAbandonedGeneration() {
   }
   CurrentHandles.clear();
   BlocksInGeneration = 0;
+  DefinedFunctionsInGeneration = 0;
   return true;
 }
 
@@ -342,6 +352,7 @@ bool BatchModuleCodeManager::CommitCurrentGeneration() {
 
   CurrentHandles.clear();
   BlocksInGeneration = 0;
+  DefinedFunctionsInGeneration = 0;
   if (Generation == UINT32_MAX) {
     GenerationExhausted = true;
     return true;

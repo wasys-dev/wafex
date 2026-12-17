@@ -849,6 +849,70 @@ void TestInternalHelpersAndCallPatching() {
          St.ModuleBytes[2] == 0x73 && St.ModuleBytes[3] == 0x6D);
 }
 
+void TestBatchedMultiFunctionWithInternalHelpers() {
+  ImportCommitState Callbacks;
+  Callbacks.ExpectedFunctionCount = 2;
+  BatchModuleCodeManager::Config Config;
+  Config.BlocksPerGeneration = 2;
+  Config.MaximumMemoryPages = 262144;
+  Config.UserData = &Callbacks;
+  Config.Commit = ImportCommitState::Commit;
+
+  BatchModuleCodeManager::FunctionImport Import;
+  Import.Module = CodeEmitter::WasmName{"env"};
+  Import.Field = CodeEmitter::WasmName{"WafexThunk"};
+  Import.Type = CodeEmitter::FunctionType{
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+       CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+       CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
+      {}};
+  Config.FunctionImports.push_back(Import);
+
+  BatchModuleCodeManager Manager{Config};
+  CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
+
+  CodeEmitter::FunctionEmitter HelperFn{{CodeEmitter::ValType::I64}, {}};
+  HelperFn.LocalGet(0);
+  HelperFn.I64Const(7);
+  HelperFn.I64Add();
+  HelperFn.Return();
+  const auto HelperBody = HelperFn.Finish();
+
+  // Block 0 (index 1 = 1 import) + 1 internal helper (index 2).
+  assert(Manager.NextDefinedFunctionIndex() == 1u);
+  CodeEmitter::FunctionEmitter Fn0{{CodeEmitter::ValType::I64}, {}};
+  Fn0.I64Const(10);
+  Fn0.Call(Manager.NextDefinedFunctionIndex() + 1u);
+  Fn0.Return();
+  const auto Body0 = Fn0.Finish();
+  WasmInternalHelper Helper0{BlockType, HelperBody};
+  const CodeHandle H0 = Manager.CreateFunction(Body0, BlockType, nullptr, std::nullopt,
+                                               std::span<const WasmInternalHelper>{&Helper0, 1});
+  assert(H0.Valid());
+
+  // Block 1 (index 3 = 1 import + 1 block + 1 helper) + 2 internal helpers (indices 4, 5).
+  assert(Manager.NextDefinedFunctionIndex() == 3u);
+  CodeEmitter::FunctionEmitter Fn1{{CodeEmitter::ValType::I64}, {}};
+  Fn1.I64Const(20);
+  Fn1.Call(Manager.NextDefinedFunctionIndex() + 1u);
+  Fn1.Call(Manager.NextDefinedFunctionIndex() + 2u);
+  Fn1.Return();
+  const auto Body1 = Fn1.Finish();
+  WasmInternalHelper Helpers1[2] = {
+      {BlockType, HelperBody},
+      {BlockType, HelperBody},
+  };
+  const CodeHandle H1 = Manager.CreateFunction(Body1, BlockType, nullptr, std::nullopt,
+                                               std::span<const WasmInternalHelper>{Helpers1, 2});
+  assert(H1.Valid());
+  assert(Manager.ResolveFunction(H0) == std::optional<uint64_t>{701});
+  assert(Manager.ResolveFunction(H1) == std::optional<uint64_t>{709});
+  assert(FindFunctionExportIndex(Callbacks.ModuleBytes, "b0") == std::optional<uint32_t>{1});
+  assert(FindFunctionExportIndex(Callbacks.ModuleBytes, "b1") == std::optional<uint32_t>{3});
+  // Next generation resets back to index 1.
+  assert(Manager.NextDefinedFunctionIndex() == 1u);
+}
+
 } // namespace
 
 int main(int Argc, char **Argv) {
@@ -867,6 +931,7 @@ int main(int Argc, char **Argv) {
   TestResolveFunctionHotPathStates();
   TestAbandonedFlushAndDeferredSlotReuseInvariants();
   TestInternalHelpersAndCallPatching();
+  TestBatchedMultiFunctionWithInternalHelpers();
 
   // Optional binary output lets the private Node probe execute the actual
   // CodeManager module without making ordinary unit-test runs write files.

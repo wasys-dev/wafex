@@ -110,6 +110,12 @@ public:
   virtual std::optional<uint32_t> TailBlockTypeIndex() const { return std::nullopt; }
 
   /**
+   * @brief Absolute Wasm function index that the next CreateFunction() primary
+   * body will receive inside the active module generation.
+   */
+  virtual uint32_t NextDefinedFunctionIndex() const { return 0; }
+
+  /**
    * @brief Flushes batched compilation and retries deferred retirements.
    *
    * False means the current module generation was not committed. Its handles
@@ -179,6 +185,7 @@ public:
   std::optional<uint64_t> ResolveFunction(CodeHandle Handle) const override;
   std::optional<uint32_t> FindFunctionImport(const char *Module, const char *Field) const override;
   std::optional<uint32_t> TailBlockTypeIndex() const override { return BlockTypeIndex; }
+  uint32_t NextDefinedFunctionIndex() const override;
   bool Flush() override;
 
   /**
@@ -245,6 +252,7 @@ private:
   fextl::vector<ReleasedHandleRange> ReleasedHandleRanges;
   uint32_t BlockTypeIndex = 0;
   uint32_t BlocksInGeneration = 0;
+  uint32_t DefinedFunctionsInGeneration = 0;
   uint32_t Generation = 0;
   uint64_t NextHandleId = 0;
   uint32_t ReleaseCallbackDepth = 0;
