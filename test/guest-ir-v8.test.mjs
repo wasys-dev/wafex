@@ -156,6 +156,27 @@ const setGpr = (dv, base, idx, val) => {
   console.log('[V8 PASS] ARM64 SubNZCV -> NZCVSELECT fusion (dead + live NZCV)');
 }
 
+// 1e. ARM64 NEON SMULL / SMULL2 / UMULL (native Wasm SIMD128 extmul)
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm64_simd_extmul.wasm'), (dv, base) => {
+    // v1.4s = [-3, 10, -5, 100], v2.4s = [7, 20, -4, 30]
+    const v1 = [-3, 10, -5, 100];
+    const v2 = [7, 20, -4, 30];
+    for (let i = 0; i < 4; ++i) {
+      dv.setInt32(base + OFFSETS.xmm + 1 * 16 + i * 4, v1[i], true);
+      dv.setInt32(base + OFFSETS.xmm + 2 * 16 + i * 4, v2[i], true);
+    }
+  });
+  assert.equal(r.exitReason, 1n, 'SimdExtmul exitReason');
+  assert.equal(r.dv.getBigInt64(r.statePtr + OFFSETS.xmm + 0 * 16 + 0, true), -21n, 'SMULL lane 0');
+  assert.equal(r.dv.getBigInt64(r.statePtr + OFFSETS.xmm + 0 * 16 + 8, true), 200n, 'SMULL lane 1');
+  assert.equal(r.dv.getBigInt64(r.statePtr + OFFSETS.xmm + 3 * 16 + 0, true), 20n, 'SMULL2 lane 0');
+  assert.equal(r.dv.getBigInt64(r.statePtr + OFFSETS.xmm + 3 * 16 + 8, true), 3000n, 'SMULL2 lane 1');
+  assert.equal(r.dv.getBigUint64(r.statePtr + OFFSETS.xmm + 4 * 16 + 0, true), 0xFFFFFFFDn * 7n, 'UMULL lane 0');
+  assert.equal(r.dv.getBigUint64(r.statePtr + OFFSETS.xmm + 4 * 16 + 8, true), 200n, 'UMULL lane 1');
+  console.log('[V8 PASS] ARM64 NEON SMULL/SMULL2/UMULL native SIMD128 extmul');
+}
+
 // 2. ARM32 A32 V8 execution
 {
   const { exitReason, dv, statePtr } = runWasm(path.join(outDir, 'fexir_arm32.wasm'));

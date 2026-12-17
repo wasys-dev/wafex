@@ -598,6 +598,54 @@ public:
   void I64x2Mul() {
     EmitSIMDOpcode(Wasm::SIMD::I64x2Mul);
   }
+  void I16x8ExtaddPairwiseI8x16S() {
+    EmitSIMDOpcode(Wasm::SIMD::I16x8ExtaddPairwiseI8x16S);
+  }
+  void I16x8ExtaddPairwiseI8x16U() {
+    EmitSIMDOpcode(Wasm::SIMD::I16x8ExtaddPairwiseI8x16U);
+  }
+  void I32x4ExtaddPairwiseI16x8S() {
+    EmitSIMDOpcode(Wasm::SIMD::I32x4ExtaddPairwiseI16x8S);
+  }
+  void I32x4ExtaddPairwiseI16x8U() {
+    EmitSIMDOpcode(Wasm::SIMD::I32x4ExtaddPairwiseI16x8U);
+  }
+  void I16x8ExtmulLowI8x16S() {
+    EmitSIMDOpcode(Wasm::SIMD::I16x8ExtmulLowI8x16S);
+  }
+  void I16x8ExtmulHighI8x16S() {
+    EmitSIMDOpcode(Wasm::SIMD::I16x8ExtmulHighI8x16S);
+  }
+  void I16x8ExtmulLowI8x16U() {
+    EmitSIMDOpcode(Wasm::SIMD::I16x8ExtmulLowI8x16U);
+  }
+  void I16x8ExtmulHighI8x16U() {
+    EmitSIMDOpcode(Wasm::SIMD::I16x8ExtmulHighI8x16U);
+  }
+  void I32x4ExtmulLowI16x8S() {
+    EmitSIMDOpcode(Wasm::SIMD::I32x4ExtmulLowI16x8S);
+  }
+  void I32x4ExtmulHighI16x8S() {
+    EmitSIMDOpcode(Wasm::SIMD::I32x4ExtmulHighI16x8S);
+  }
+  void I32x4ExtmulLowI16x8U() {
+    EmitSIMDOpcode(Wasm::SIMD::I32x4ExtmulLowI16x8U);
+  }
+  void I32x4ExtmulHighI16x8U() {
+    EmitSIMDOpcode(Wasm::SIMD::I32x4ExtmulHighI16x8U);
+  }
+  void I64x2ExtmulLowI32x4S() {
+    EmitSIMDOpcode(Wasm::SIMD::I64x2ExtmulLowI32x4S);
+  }
+  void I64x2ExtmulHighI32x4S() {
+    EmitSIMDOpcode(Wasm::SIMD::I64x2ExtmulHighI32x4S);
+  }
+  void I64x2ExtmulLowI32x4U() {
+    EmitSIMDOpcode(Wasm::SIMD::I64x2ExtmulLowI32x4U);
+  }
+  void I64x2ExtmulHighI32x4U() {
+    EmitSIMDOpcode(Wasm::SIMD::I64x2ExtmulHighI32x4U);
+  }
 
   // Count the set bits independently in each byte lane.
   void I8x16Popcnt() {

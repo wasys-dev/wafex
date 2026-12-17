@@ -6797,7 +6797,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.LocalSet(WasmMruWrite2PageLocal);
     }
   }
-  const bool HasHoistedDefaultMxcsr = HasSSEFloatFastPathOp && !WritesMXCSR;
+  const bool HasHoistedDefaultMxcsr = !SystemImports.NativeFloatMath && HasSSEFloatFastPathOp && !WritesMXCSR;
   if (HasHoistedDefaultMxcsr) {
     constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
     Function.LocalGet(WasmStateParameter);

@@ -15,7 +15,7 @@ struct CpuStateFrame;
 struct InternalThreadState;
 } // namespace Core
 namespace CPU {
-inline constexpr uint32_t WasmDispatchBudget = 32768;
+inline constexpr uint32_t WasmDispatchBudget = 262144;
 class Dispatcher final {
 public:
   explicit Dispatcher(Context::ContextImpl* Context);

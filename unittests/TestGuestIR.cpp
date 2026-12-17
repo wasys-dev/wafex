@@ -190,6 +190,21 @@ int main(int argc, char** argv) {
     return 1;
   }
   WriteFile(OutDir + "/fexir_arm64_cmp_cset_live.wasm", R64CmpCsetLive.WasmModuleBytes);
+
+  // 1e. ARM64 NEON SMULL / SMULL2 / UMULL (native Wasm SIMD128 extmul)
+  std::vector<uint8_t> Arm64SimdExtmulCode;
+  AppendU32(Arm64SimdExtmulCode, 0x0EA2C020u); // smull v0.2d, v1.2s, v2.2s
+  AppendU32(Arm64SimdExtmulCode, 0x4EA2C023u); // smull2 v3.2d, v1.4s, v2.4s
+  AppendU32(Arm64SimdExtmulCode, 0x2EA2C024u); // umull v4.2d, v1.2s, v2.2s
+  AppendU32(Arm64SimdExtmulCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64SimdExtmulCode, 0xD4000001u); // svc #0
+  auto R64SimdExtmul = Compiler.CompileRegion(
+    FEXCore::GuestArch::Arm64, Arm64SimdExtmulCode.data(), Arm64SimdExtmulCode.size(), 0x10000, 0x10000);
+  if (!R64SimdExtmul.Success) {
+    std::fprintf(stderr, "ARM64 SimdExtmul compile failed: %s\n", R64SimdExtmul.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_simd_extmul.wasm", R64SimdExtmul.WasmModuleBytes);
   std::printf("[PASS] ARM64 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u subnzcv=%u->%u nzcvsel=%u->%u loadctx=%u->%u wasm=%zuB\n",
               R64.Telemetry.PreBlockCount, R64.Telemetry.PostBlockCount,
               R64.Telemetry.PreSubNZCVCount, R64.Telemetry.PostSubNZCVCount,

@@ -84,6 +84,26 @@ namespace {
 
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
     const uint32_t DestinationLocal = PairwiseLongDestinationLocal(CodeNode);
+
+    if (ResultWidth == 16 || ResultWidth == 32) {
+      EmitVectorValue(Context.Function, Context.IR, Op->Vector, Context.GuestEntry);
+      if (ResultWidth == 16) {
+        Context.Function.I16x8ExtaddPairwiseI8x16S();
+      } else {
+        Context.Function.I32x4ExtaddPairwiseI16x8S();
+      }
+      if constexpr (Accumulate) {
+        EmitVectorValue(Context.Function, Context.IR, Op->Acc, Context.GuestEntry);
+        if (ResultWidth == 16) {
+          Context.Function.I16x8Add();
+        } else {
+          Context.Function.I32x4Add();
+        }
+      }
+      Context.Function.LocalSet(DestinationLocal);
+      return;
+    }
+
     const uint32_t ResultLaneCount = 128 / ResultWidth;
 
     // Keep the result on the Wasm stack until all source and accumulator lanes
