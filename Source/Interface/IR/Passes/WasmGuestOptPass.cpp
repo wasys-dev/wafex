@@ -36,6 +36,55 @@ uint32_t SizeBytes(IR::OpSize Size) {
   default: return 8;
   }
 }
+
+bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
+  const auto* H = IR.GetOp<IR::IROp_Header>(Node);
+  switch (H->Op) {
+  case IR::OP_CONSTANT:
+    return (IR.GetOp<IR::IROp_Constant>(Node)->Constant >> 32) == 0;
+  case IR::OP_INLINECONSTANT:
+    return (IR.GetOp<IR::IROp_InlineConstant>(Node)->Constant >> 32) == 0;
+  case IR::OP_BFE: {
+    const auto* Bfe = IR.GetOp<IR::IROp_Bfe>(Node);
+    return Bfe->Width <= 32 && Bfe->lsb == 0;
+  }
+  case IR::OP_LOADMEM:
+  case IR::OP_LOADMEMTSO:
+  case IR::OP_WASMLOADMEM:
+  case IR::OP_WASMLOADMEMTSO:
+    return H->Size <= IR::OpSize::i32Bit;
+  case IR::OP_ADD:
+  case IR::OP_SUB:
+  case IR::OP_MUL:
+  case IR::OP_UMUL:
+  case IR::OP_AND:
+  case IR::OP_OR:
+  case IR::OP_XOR:
+  case IR::OP_LSHL:
+  case IR::OP_LSHR:
+  case IR::OP_ASHR:
+  case IR::OP_ROR:
+  case IR::OP_NEG:
+  case IR::OP_NOT:
+  case IR::OP_ADDWITHFLAGS:
+  case IR::OP_SUBWITHFLAGS:
+  case IR::OP_ADC:
+  case IR::OP_SBB:
+  case IR::OP_ADCWITHFLAGS:
+  case IR::OP_SBBWITHFLAGS:
+  case IR::OP_SELECT:
+  case IR::OP_NZCVSELECT:
+  case IR::OP_NZCVSELECTINCREMENT:
+  case IR::OP_FINDLSB:
+  case IR::OP_FINDMSB:
+  case IR::OP_POPCOUNT:
+  case IR::OP_COUNTLEADINGZEROES:
+  case IR::OP_FINDTRAILINGZEROES:
+    return H->Size == IR::OpSize::i32Bit;
+  default:
+    return false;
+  }
+}
 } // namespace
 
 void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
@@ -150,6 +199,17 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         TryIdentity(Op->Src1, Op->Src2, false);
         break;
       }
+      case IR::OP_BFE: {
+        const auto* Op = CurrentIR.GetOp<IR::IROp_Bfe>(Node);
+        if (Op->Width == 32 && Op->lsb == 0 && Op->Src.IsPointer()) {
+          IR::Ref SrcNode = CurrentIR.GetNode(Op->Src);
+          if (IsKnownZeroExt32(CurrentIR, SrcNode)) {
+            IREmit->ReplaceUsesWithAfter(Node, SrcNode, Node);
+            ToRemove.push_back(Node);
+          }
+        }
+        break;
+      }
       default:
         break;
       }
@@ -158,6 +218,73 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
 
   for (IR::Ref Node : ToRemove) {
     IREmit->Remove(Node);
+  }
+  ToRemove.clear();
+
+  // Strip redundant OP_BFE(32, 0, Src) from 32-bit operand consumers.
+  CurrentIR = IREmit->ViewIR();
+  std::vector<IR::Ref> CandidateBFEs;
+  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    Nodes.clear();
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      Nodes.push_back(Node);
+    }
+    for (IR::Ref Node : Nodes) {
+      CurrentIR = IREmit->ViewIR();
+      const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+      uint8_t CheckArgs = 0;
+      switch (Header->Op) {
+      case IR::OP_ADD:
+      case IR::OP_SUB:
+      case IR::OP_MUL:
+      case IR::OP_AND:
+      case IR::OP_OR:
+      case IR::OP_XOR:
+      case IR::OP_ADDWITHFLAGS:
+      case IR::OP_SUBWITHFLAGS:
+      case IR::OP_ADDNZCV:
+      case IR::OP_SUBNZCV:
+        if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 2;
+        break;
+      case IR::OP_CONDJUMP: {
+        const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
+        if (!CJ->FromNZCV && CJ->CompareSize == IR::OpSize::i32Bit) CheckArgs = 2;
+        break;
+      }
+      case IR::OP_SELECT: {
+        const auto* Sel = CurrentIR.GetOp<IR::IROp_Select>(Node);
+        if (Sel->Cond != IR::CondClass::AL && Sel->CompareSize == IR::OpSize::i32Bit) CheckArgs = 2;
+        break;
+      }
+      case IR::OP_STOREMEM:
+      case IR::OP_STOREMEMTSO:
+        if (Header->Size <= IR::OpSize::i32Bit) CheckArgs = 1;
+        break;
+      default:
+        break;
+      }
+      for (uint8_t ArgIdx = 0; ArgIdx < CheckArgs; ++ArgIdx) {
+        const auto Arg = Header->Args[ArgIdx];
+        if (Arg.IsInvalid() || !Arg.IsPointer()) continue;
+        IR::Ref ArgNode = CurrentIR.GetNode(Arg);
+        const auto* ArgHeader = CurrentIR.GetOp<IR::IROp_Header>(ArgNode);
+        if (ArgHeader->Op == IR::OP_BFE) {
+          const auto* Bfe = CurrentIR.GetOp<IR::IROp_Bfe>(ArgNode);
+          if (Bfe->Width == 32 && Bfe->lsb == 0 && Bfe->Src.IsPointer()) {
+            IREmit->ReplaceNodeArgument(Node, ArgIdx, CurrentIR.GetNode(Bfe->Src));
+            CandidateBFEs.push_back(ArgNode);
+          }
+        }
+      }
+    }
+  }
+
+  std::sort(CandidateBFEs.begin(), CandidateBFEs.end());
+  CandidateBFEs.erase(std::unique(CandidateBFEs.begin(), CandidateBFEs.end()), CandidateBFEs.end());
+  for (IR::Ref BfeNode : CandidateBFEs) {
+    if (BfeNode->GetUses() == 0) {
+      IREmit->Remove(BfeNode);
+    }
   }
 }
 

@@ -15,6 +15,8 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
     Function.LocalGet(WasmBudgetLocal);
     Function.I64Eqz();
     Function.IfUnlikely();
+    Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
+    Function.LocalSet(WasmActiveGuestRIPLocal);
     if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
       if (Context.HasDeferredSyscallR11) {
         EmitFlushDeferredSyscallR11(Function, Context.FastMem);
@@ -27,12 +29,11 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
       Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
       Function.Return();
     }
-    Function.Else();
+    Function.End();
     Function.LocalGet(WasmBudgetLocal);
     Function.I64Const(1);
     Function.I64Sub();
     Function.LocalSet(WasmBudgetLocal);
-    Function.End();
     return;
   }
 
@@ -42,6 +43,8 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
   Function.I64Eqz();
   Function.IfUnlikely();
 
+  Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
+  Function.LocalSet(WasmActiveGuestRIPLocal);
   // This exit is at a guest block boundary, where the local register cache can
   // be fully materialized before returning to the dispatcher.
   if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
@@ -56,12 +59,11 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
     Function.Return();
   }
 
-  Function.Else();
+  Function.End();
   Function.LocalGet(WasmStateParameter);
   Function.LocalGet(WasmScratchLocal0);
   Function.I64Const(1);
   Function.I64Sub();
   Require(Function.I64Store32(BudgetOffset), "Wasm64 could not decrement the cooperative dispatch budget");
-  Function.End();
 }
 } // namespace FEXCore::CPU::Wasm64

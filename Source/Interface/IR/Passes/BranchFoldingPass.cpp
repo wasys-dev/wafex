@@ -902,7 +902,8 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
   struct RewriteItem {
     IR::Ref SubNode;
-    IR::Ref SelNode;
+    std::vector<IR::Ref> SelNodes;
+    bool RemoveSub;
   };
   std::vector<RewriteItem> Rewrites;
   std::vector<IR::Ref> Nodes;
@@ -923,41 +924,39 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       if (SubOp->Src1.IsInvalid() || SubOp->Src2.IsInvalid() || !SubOp->Src1.IsPointer() || !SubOp->Src2.IsPointer()) {
         continue;
       }
-      size_t J = I + 1;
-      IR::Ref SelNode = nullptr;
-      for (; J < Nodes.size(); ++J) {
+      std::vector<IR::Ref> SelNodes;
+      bool DeadAfter = false;
+      for (size_t J = I + 1; J < Nodes.size(); ++J) {
         const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Nodes[J]);
         if (H->Op == IR::OP_NZCVSELECT) {
           const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Nodes[J]);
           if (IsIntegerCompareCondition(Sel->Cond)) {
-            SelNode = Nodes[J];
+            SelNodes.push_back(Nodes[J]);
+            continue;
           }
           break;
         }
-        if (!IsFlagNeutralGap(CurrentIR, Nodes[J]) && H->Op != IR::OP_CONSTANT && H->Op != IR::OP_INLINECONSTANT &&
-            H->Op != IR::OP_LOADREGISTER && H->Op != IR::OP_LOADCONTEXT &&
-            H->Op != IR::OP_BFE && H->Op != IR::OP_SBFE) {
-          break;
-        }
-      }
-      if (!SelNode) continue;
-
-      // Verify NZCV is overwritten later in the same block before any other flag reader.
-      bool DeadAfter = false;
-      for (size_t K = J + 1; K < Nodes.size(); ++K) {
-        const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Nodes[K]);
         if (H->Op == IR::OP_CONDJUMP) {
-          if (CurrentIR.GetOp<IR::IROp_CondJump>(Nodes[K])->FromNZCV) break;
+          if (CurrentIR.GetOp<IR::IROp_CondJump>(Nodes[J])->FromNZCV) break;
           continue;
         }
-        if (IsNZCVReaderOp(CurrentIR, H)) break;
+        if (IsNZCVReaderOp(CurrentIR, H)) {
+          break;
+        }
         if (IsUnconditionalNZCVWriterOp(H->Op)) {
           DeadAfter = true;
           break;
         }
+        if (!IsFlagNeutralGap(CurrentIR, Nodes[J]) && H->Op != IR::OP_CONSTANT && H->Op != IR::OP_INLINECONSTANT &&
+            H->Op != IR::OP_LOADREGISTER && H->Op != IR::OP_LOADCONTEXT &&
+            H->Op != IR::OP_BFE && H->Op != IR::OP_SBFE &&
+            H->Op != IR::OP_ADD && H->Op != IR::OP_SUB &&
+            H->Op != IR::OP_AND && H->Op != IR::OP_OR && H->Op != IR::OP_XOR) {
+          break;
+        }
       }
-      if (DeadAfter) {
-        Rewrites.push_back({SubNode, SelNode});
+      if (!SelNodes.empty()) {
+        Rewrites.push_back({SubNode, std::move(SelNodes), DeadAfter});
       }
     }
   }
@@ -965,15 +964,23 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   for (const auto& Item : Rewrites) {
     CurrentIR = IREmit->ViewIR();
     const auto* SubOp = CurrentIR.GetOp<IR::IROp_SubNZCV>(Item.SubNode);
-    const auto* SelOp = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Item.SelNode);
-    IREmit->SetWriteCursorBefore(Item.SelNode);
-    auto NewSel = IREmit->_Select(
-        SelOp->Header.Size, SubOp->Header.Size, SelOp->Cond,
-        CurrentIR.GetNode(SubOp->Src1), CurrentIR.GetNode(SubOp->Src2),
-        CurrentIR.GetNode(SelOp->TrueVal), CurrentIR.GetNode(SelOp->FalseVal));
-    IREmit->ReplaceUsesWithAfter(Item.SelNode, NewSel.Node, Item.SelNode);
-    IREmit->Remove(Item.SelNode);
-    IREmit->Remove(Item.SubNode);
+    const IR::OpSize CmpSize = SubOp->Header.Size;
+    const IR::Ref Src1 = CurrentIR.GetNode(SubOp->Src1);
+    const IR::Ref Src2 = CurrentIR.GetNode(SubOp->Src2);
+    for (IR::Ref SelNode : Item.SelNodes) {
+      CurrentIR = IREmit->ViewIR();
+      const auto* SelOp = CurrentIR.GetOp<IR::IROp_NZCVSelect>(SelNode);
+      IREmit->SetWriteCursorBefore(SelNode);
+      auto NewSel = IREmit->_Select(
+          SelOp->Header.Size, CmpSize, SelOp->Cond,
+          Src1, Src2,
+          CurrentIR.GetNode(SelOp->TrueVal), CurrentIR.GetNode(SelOp->FalseVal));
+      IREmit->ReplaceUsesWithAfter(SelNode, NewSel.Node, SelNode);
+      IREmit->Remove(SelNode);
+    }
+    if (Item.RemoveSub) {
+      IREmit->Remove(Item.SubNode);
+    }
   }
 }
 } // namespace FEXCore::CPU::Wasm64

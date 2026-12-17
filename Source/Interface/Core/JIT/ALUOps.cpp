@@ -147,6 +147,21 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
     CondJump.CompareSize = Select->CompareSize;
     CondJump.FromNZCV = false;
 
+    uint64_t TrueConst = 0;
+    uint64_t FalseConst = 0;
+    if (IROp->Size <= IR::OpSize::i64Bit &&
+        TryResolveConstantValue(Select->TrueVal, TrueConst) &&
+        TryResolveConstantValue(Select->FalseVal, FalseConst) &&
+        ((TrueConst == 1 && FalseConst == 0) || (TrueConst == 0 && FalseConst == 1))) {
+      EmitCondJumpCondition(Function, IR, &CondJump, GuestEntry);
+      if (TrueConst == 0) {
+        Function.I32Eqz();
+      }
+      Function.I64ExtendI32U();
+      Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+      return;
+    }
+
     EmitValue(Function, IR, Select->TrueVal, GuestEntry);
     EmitValue(Function, IR, Select->FalseVal, GuestEntry);
     EmitCondJumpCondition(Function, IR, &CondJump, GuestEntry);

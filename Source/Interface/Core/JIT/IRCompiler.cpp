@@ -3625,6 +3625,16 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
         Op == IR::IROps::OP_BFE) {
       continue;
     }
+    if (Op == IR::IROps::OP_STORECONTEXT) {
+      const auto* Store = IR.GetOp<IR::IROp_StoreContext>(Ops[Idx].first);
+      const uint32_t Bytes = ContextAccessBytes(Ops[Idx].second->Size);
+      constexpr uint32_t NZCVOff = offsetof(FEXCore::Core::CPUState, flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
+      const bool OverlapsNZCV = Store->Offset < NZCVOff + sizeof(uint32_t) && Store->Offset + Bytes > NZCVOff;
+      if (!ContextAccessOverlapsRawFlags(Store->Offset, Bytes) && !OverlapsNZCV) {
+        continue;
+      }
+      return std::nullopt;
+    }
     if (Op == IR::IROps::OP_CARRYINVERT) {
       ++CarryInvertCount;
       CarryInvertIndices.push_back(static_cast<size_t>(Idx));
@@ -3840,8 +3850,12 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
       continue;
     }
     IR::OrderedNodeWrapper SrcWrapper {};
+    bool HasDstReg = true;
     if (Header->Op == IR::IROps::OP_STOREREGISTER) {
       SrcWrapper = IR.GetOp<IR::IROp_StoreRegister>(Node)->Value;
+    } else if (Header->Op == IR::IROps::OP_STORECONTEXT) {
+      SrcWrapper = IR.GetOp<IR::IROp_StoreContext>(Node)->Value;
+      HasDstReg = false;
     } else if (Header->Op == IR::IROps::OP_COPY) {
       SrcWrapper = IR.GetOp<IR::IROp_Copy>(Node)->Source;
     } else if (Header->Op == IR::IROps::OP_BFE) {
@@ -3850,22 +3864,24 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
       return std::nullopt;
     }
     const auto SrcReg = PhysicalRegForValue(IR, SrcWrapper);
-    const IR::PhysicalRegister DstReg(Node);
     if (SrcReg.has_value() && RegInList(DeferredWrittenRegs, *SrcReg)) {
       return std::nullopt;
     }
-    if (RegInList(DeferredWrittenRegs, DstReg)) {
-      return std::nullopt;
-    }
-    if (Idx < static_cast<size_t>(CompareIdx) &&
-        ((Cmp1Reg.has_value() && *Cmp1Reg == DstReg) || (Cmp2Reg.has_value() && *Cmp2Reg == DstReg))) {
-      return std::nullopt;
-    }
-    if (StoreAFIdx >= 0 && Idx < static_cast<size_t>(StoreAFIdx) && StoreAFValReg.has_value() && *StoreAFValReg == DstReg) {
-      return std::nullopt;
-    }
-    if (StorePFIdx >= 0 && Idx < static_cast<size_t>(StorePFIdx) && StorePFValReg.has_value() && *StorePFValReg == DstReg) {
-      return std::nullopt;
+    if (HasDstReg) {
+      const IR::PhysicalRegister DstReg(Node);
+      if (RegInList(DeferredWrittenRegs, DstReg)) {
+        return std::nullopt;
+      }
+      if (Idx < static_cast<size_t>(CompareIdx) &&
+          ((Cmp1Reg.has_value() && *Cmp1Reg == DstReg) || (Cmp2Reg.has_value() && *Cmp2Reg == DstReg))) {
+        return std::nullopt;
+      }
+      if (StoreAFIdx >= 0 && Idx < static_cast<size_t>(StoreAFIdx) && StoreAFValReg.has_value() && *StoreAFValReg == DstReg) {
+        return std::nullopt;
+      }
+      if (StorePFIdx >= 0 && Idx < static_cast<size_t>(StorePFIdx) && StorePFValReg.has_value() && *StorePFValReg == DstReg) {
+        return std::nullopt;
+      }
     }
   }
 
@@ -6536,7 +6552,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const bool SingleLoopHeaderMultiEntry =
     UseBlockLabels && !LoopStartsAtEntry && GuestEntries.size() > 1 && NeedsLoopBudgetCheck[0] && !HasInteriorBackedge;
   const bool UseDispatchTable = UseBlockLabels && !LoopStartsAtEntry && !SingleLoopHeaderMultiEntry;
-  const bool UseBlock0FastDispatch = UseDispatchTable && NeedsLoopBudgetCheck[0];
+  const bool UseBlock0FastDispatch = UseDispatchTable && (NeedsLoopBudgetCheck[0] || (GuestEntries.size() == 1 && EntryBlockIndex == 0));
   fextl::vector<bool> DispatchableBlock = RawBackedgeTargets;
   DispatchableBlock[EntryBlockIndex] = true;
   for (const auto& Target : EntryPointTargets) {
@@ -7354,8 +7370,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     uint32_t SelfLoopDepth = 0;
     bool DeferredLoopClosed = false;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
-      Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
-      Function.LocalSet(WasmActiveGuestRIPLocal);
+      if (SystemImports.DirectFlatGuestMemory && !CheckTF) {
+        Context.PendingGuestRIP = true;
+      } else {
+        Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
+        Function.LocalSet(WasmActiveGuestRIPLocal);
+      }
       if (NeedsLoopBudgetCheck[BlockIndex]) {
         EmitDispatchBudgetCheck(Context, Context.CurrentGuestRIP);
       }
@@ -7363,8 +7383,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         Function.Loop();
         SelfLoopDepth = Function.CurrentControlDepth();
         if (!DeferredTail->FirstOpIsGuestOpcode) {
-          Function.I64Const(std::bit_cast<int64_t>(LoopHeaderRIP));
-          Function.LocalSet(WasmActiveGuestRIPLocal);
+          if (SystemImports.DirectFlatGuestMemory && !CheckTF) {
+            Context.CurrentGuestRIP = LoopHeaderRIP;
+            Context.PendingGuestRIP = true;
+          } else {
+            Function.I64Const(std::bit_cast<int64_t>(LoopHeaderRIP));
+            Function.LocalSet(WasmActiveGuestRIPLocal);
+          }
         }
       }
       if (CheckTF && Block.Header->EntryPoint) {
@@ -7948,6 +7973,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.SkipStackPopOps > 0 && (IROp->Op == IR::IROps::OP_POP || IROp->Op == IR::IROps::OP_POPTWO);
         if (!SkippingPop) {
           switch (IROp->Op) {
+          case IR::IROps::OP_BEGINBLOCK:
+          case IR::IROps::OP_ENDBLOCK:
           case IR::IROps::OP_GUESTOPCODE:
           case IR::IROps::OP_INVALIDATEFLAGS:
           case IR::IROps::OP_LOADMEM:
@@ -7956,6 +7983,54 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_WASMLOADMEMTSO:
           case IR::IROps::OP_STOREMEM:
           case IR::IROps::OP_STOREMEMTSO: break;
+          case IR::IROps::OP_LOADCONTEXT:
+          case IR::IROps::OP_STORECONTEXT:
+          case IR::IROps::OP_LOADCONTEXTPAIR:
+          case IR::IROps::OP_STORECONTEXTPAIR:
+          case IR::IROps::OP_LOADREGISTER:
+          case IR::IROps::OP_STOREREGISTER:
+          case IR::IROps::OP_SPILLREGISTER:
+          case IR::IROps::OP_FILLREGISTER:
+          case IR::IROps::OP_JUMP:
+          case IR::IROps::OP_CONDJUMP:
+          case IR::IROps::OP_EXITFUNCTION:
+          case IR::IROps::OP_VMOV:
+          case IR::IROps::OP_VECTORIMM:
+          case IR::IROps::OP_VADD:
+          case IR::IROps::OP_VSUB:
+          case IR::IROps::OP_VAND:
+          case IR::IROps::OP_VANDN:
+          case IR::IROps::OP_VOR:
+          case IR::IROps::OP_VORN:
+          case IR::IROps::OP_VNOT:
+          case IR::IROps::OP_VBSL:
+          case IR::IROps::OP_VXOR:
+          case IR::IROps::OP_VFADD:
+          case IR::IROps::OP_VFSUB:
+          case IR::IROps::OP_VFMUL:
+          case IR::IROps::OP_VFDIV:
+          case IR::IROps::OP_VFSQRT:
+          case IR::IROps::OP_VFABS:
+          case IR::IROps::OP_VFNEG:
+          case IR::IROps::OP_VFCOPYSIGN:
+          case IR::IROps::OP_VEXTRACTTOGPR:
+          case IR::IROps::OP_VDUPFROMGPR:
+          case IR::IROps::OP_VINSGPR:
+          case IR::IROps::OP_VINSELEMENT:
+          case IR::IROps::OP_VDUPELEMENT:
+          case IR::IROps::OP_VFADDSCALARINSERT:
+          case IR::IROps::OP_VFSUBSCALARINSERT:
+          case IR::IROps::OP_VFMULSCALARINSERT:
+          case IR::IROps::OP_VFDIVSCALARINSERT:
+          case IR::IROps::OP_VFSQRTSCALARINSERT:
+          case IR::IROps::OP_VFTOFSCALARINSERT:
+          case IR::IROps::OP_VFTOISCALARINSERT:
+            if (SystemImports.DirectFlatGuestMemory && !CheckTF) {
+              break;
+            }
+            Context.EmitPendingGuestRIP();
+            Context.PendingGuestRIP = false;
+            break;
           default:
             Context.EmitPendingGuestRIP();
             Context.PendingGuestRIP = false;
