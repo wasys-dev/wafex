@@ -1792,6 +1792,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     ExitDirtyRegisters.GPRMask != DirtyRegisters.GPRMask ||
     ExitDirtyRegisters.ExtGPRMask != DirtyRegisters.ExtGPRMask ||
     ExitDirtyRegisters.XMMMask != DirtyRegisters.XMMMask ||
+    ExitDirtyRegisters.ExtVecMask != DirtyRegisters.ExtVecMask ||
     ExitDirtyRegisters.NZCV != DirtyRegisters.NZCV ||
     ExitDirtyRegisters.PF != DirtyRegisters.PF ||
     ExitDirtyRegisters.AF != DirtyRegisters.AF;

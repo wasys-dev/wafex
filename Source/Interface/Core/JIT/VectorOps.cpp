@@ -563,6 +563,13 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::IROps::OP_LOADCONTEXT: {
     const auto* Op = IR.GetOp<IR::IROp_LoadContext>(CodeNode);
     Require(Op->Class == IR::RegClass::FPR, "Wasm64 vector LoadContext requires FPR class");
+    if (CacheExtVec) {
+      if (const auto ExtIdx = TryGetExtVecIndex(Op->Offset, IROp->Size)) {
+        Function.LocalGet(WasmExtVecLocalBase + *ExtIdx);
+        Function.LocalSet(VectorDestinationLocal(CodeNode));
+        return;
+      }
+    }
     const uint32_t AccessBytes = FPRAccessBytes(IROp->Size, "FPR LoadContext");
     ValidateVectorContextAccess(Op->Offset, AccessBytes);
     if (ContextAccessOverlapsRawFlags(Op->Offset, AccessBytes)) {
@@ -574,6 +581,13 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::IROps::OP_STORECONTEXT: {
     const auto* Op = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
     Require(Op->Class == IR::RegClass::FPR, "Wasm64 vector StoreContext requires FPR class");
+    if (CacheExtVec) {
+      if (const auto ExtIdx = TryGetExtVecIndex(Op->Offset, IROp->Size)) {
+        EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreContext");
+        Function.LocalSet(WasmExtVecLocalBase + *ExtIdx);
+        return;
+      }
+    }
     const uint32_t AccessBytes = FPRAccessBytes(IROp->Size, "FPR StoreContext");
     ValidateVectorContextAccess(Op->Offset, AccessBytes);
     const bool OverlapsRawFlags = ContextAccessOverlapsRawFlags(Op->Offset, AccessBytes);

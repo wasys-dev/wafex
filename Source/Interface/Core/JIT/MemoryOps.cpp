@@ -1524,7 +1524,7 @@ namespace {
       const auto [Node, Op] = *It;
       if (Op->Op == IR::IROps::OP_GUESTOPCODE) {
         const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(Node);
-        ScanRIP = Context.GuestEntry + Marker->GuestEntryOffset;
+        ScanRIP = ResolveSignedGuestOffset(Context.GuestEntry, static_cast<uint32_t>(Marker->GuestEntryOffset));
         ++It;
         continue;
       }
@@ -1720,7 +1720,7 @@ namespace {
       const auto [Node, Op] = *It;
       if (Op->Op == IR::IROps::OP_GUESTOPCODE) {
         const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(Node);
-        ScanRIP = Context.GuestEntry + Marker->GuestEntryOffset;
+        ScanRIP = ResolveSignedGuestOffset(Context.GuestEntry, static_cast<uint32_t>(Marker->GuestEntryOffset));
         ++It;
         continue;
       }

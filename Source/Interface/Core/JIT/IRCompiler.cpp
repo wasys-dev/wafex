@@ -308,6 +308,18 @@ void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function, const
       Require(Function.I64Store(Offset), "Wasm64 could not store guest ExtGPR {}", Register);
     }
   }
+  if (Mask.ExtVecMask != 0) {
+    constexpr uint32_t ExtVecStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtVec[0][0]);
+    for (uint32_t Register = 0; Register < GuestExtVecCount; ++Register) {
+      if ((Mask.ExtVecMask & (1u << Register)) == 0) {
+        continue;
+      }
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmExtVecLocalBase + Register);
+      const uint32_t Offset = ExtVecStateOffset + Register * 16u;
+      Require(Function.V128Store(Offset, 4), "Wasm64 could not store guest ExtVec {}", Register);
+    }
+  }
 }
 
 void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask) {
@@ -348,6 +360,18 @@ void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function, const Gue
       const uint32_t Offset = ExtGPRStateOffset + Register * sizeof(uint64_t);
       Require(Function.I64Load(Offset), "Wasm64 could not load guest ExtGPR {}", Register);
       Function.LocalSet(WasmExtGPRLocalBase + Register);
+    }
+  }
+  if (Mask.ExtVecMask != 0) {
+    constexpr uint32_t ExtVecStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtVec[0][0]);
+    for (uint32_t Register = 0; Register < GuestExtVecCount; ++Register) {
+      if ((Mask.ExtVecMask & (1u << Register)) == 0) {
+        continue;
+      }
+      Function.LocalGet(WasmStateParameter);
+      const uint32_t Offset = ExtVecStateOffset + Register * 16u;
+      Require(Function.V128Load(Offset, 4), "Wasm64 could not load guest ExtVec {}", Register);
+      Function.LocalSet(WasmExtVecLocalBase + Register);
     }
   }
 }
@@ -4234,8 +4258,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     (void)Header;
     const auto* Block = IR.GetOp<IR::IROp_CodeBlock>(Node);
     Require(Block != nullptr, "Wasm64 JIT encountered null code block header");
-    Require(Block->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - Entry,
-            "Wasm64 guest block entrypoint overflows for offset {}", Block->GuestEntryOffset);
+    if (Block->EntryPoint) {
+      Require(Block->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - Entry,
+              "Wasm64 guest block entrypoint overflows for offset {}", Block->GuestEntryOffset);
+    }
     Require(Blocks.size() < std::numeric_limits<uint32_t>::max(), "Wasm64 IR block count overflows uint32_t");
 
     const uint32_t Index = static_cast<uint32_t>(Blocks.size());
@@ -4683,11 +4709,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmExtGPRLocalBase + GuestExtGPRCount - WasmGPRLocalBase, ValType::I64);
+  fextl::vector<ValType> Locals(WasmExtVecLocalBase + GuestExtVecCount - WasmGPRLocalBase, ValType::I64);
   std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
             Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
   Locals[WasmNZCVLocal - WasmGPRLocalBase] = ValType::I32;
+  std::fill(Locals.begin() + (WasmExtVecLocalBase - WasmGPRLocalBase), Locals.end(), ValType::V128);
   SpillLocalMap SpillLocals;
   uint32_t SHA256LocalBase = 0;
   GuestRegisterMask UsedRegisters {0u, false, false, false, 0u};
@@ -5058,6 +5085,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   fextl::vector<GuestRegisterMask> BlockDirtyRegisters(Blocks.size());
   GuestRegisterMask AllDirtyRegisters = DirtyRegisters;
   bool CanCacheExtGPR = true;
+  bool CanCacheExtVec = true;
   uint32_t GuestMemOpCount = 0;
   fextl::vector<uint32_t> BlockMemOpCount(Blocks.size(), 0);
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
@@ -5479,6 +5507,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             CanCacheExtGPR = false;
           }
         }
+        if (ContextAccessOverlapsExtVec(Offset, AccessBytes)) {
+          if (const auto ExtIdx = (CtxClass == IR::RegClass::FPR) ? TryGetExtVecIndex(Offset, IROp->Size) : std::nullopt) {
+            UsedRegisters.ExtVecMask |= static_cast<uint16_t>(1u << *ExtIdx);
+            if (IsStore) {
+              DirtyRegisters.ExtVecMask |= static_cast<uint16_t>(1u << *ExtIdx);
+            }
+          } else {
+            CanCacheExtVec = false;
+          }
+        }
         MarkContextOverlap(Offset, AccessBytes, IsStore);
         break;
       }
@@ -5508,6 +5546,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         if (ContextAccessOverlapsExtGPR(Offset, PairBytes)) {
           CanCacheExtGPR = false;
         }
+        if (ContextAccessOverlapsExtVec(Offset, PairBytes)) {
+          CanCacheExtVec = false;
+        }
         MarkContextOverlap(Offset, PairBytes, IsStore);
         break;
       }
@@ -5515,6 +5556,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_STORECONTEXTINDEXED: {
         HasUnexpectedMaterializeOp = true;
         CanCacheExtGPR = false;
+        CanCacheExtVec = false;
         const bool IsStore = IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED;
         const uint32_t BaseOffset = IsStore
           ? IR.GetOp<IR::IROp_StoreContextIndexed>(CodeNode)->BaseOffset
@@ -5534,6 +5576,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_THUNK:
         HasUnexpectedMaterializeOp = true;
         CanCacheExtGPR = false;
+        CanCacheExtVec = false;
         UsedRegisters = GuestRegisterMask::All();
         DirtyRegisters = GuestRegisterMask::All();
         WritesCsIdx = true;
@@ -5650,6 +5693,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     AllDirtyRegisters.GPRMask |= DirtyRegisters.GPRMask;
     AllDirtyRegisters.ExtGPRMask |= DirtyRegisters.ExtGPRMask;
     AllDirtyRegisters.XMMMask |= DirtyRegisters.XMMMask;
+    AllDirtyRegisters.ExtVecMask |= DirtyRegisters.ExtVecMask;
     AllDirtyRegisters.NZCV = AllDirtyRegisters.NZCV || DirtyRegisters.NZCV;
     AllDirtyRegisters.PF = AllDirtyRegisters.PF || DirtyRegisters.PF;
     AllDirtyRegisters.AF = AllDirtyRegisters.AF || DirtyRegisters.AF;
@@ -5660,6 +5704,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     AllDirtyRegisters.ExtGPRMask = 0;
     for (auto& Mask : BlockDirtyRegisters) {
       Mask.ExtGPRMask = 0;
+    }
+  }
+  const bool CacheExtVec = CanCacheExtVec && ((UsedRegisters.ExtVecMask | AllDirtyRegisters.ExtVecMask) != 0);
+  if (!CacheExtVec) {
+    UsedRegisters.ExtVecMask = 0;
+    AllDirtyRegisters.ExtVecMask = 0;
+    for (auto& Mask : BlockDirtyRegisters) {
+      Mask.ExtVecMask = 0;
     }
   }
   auto BlockFullOps = [&](size_t Bi) -> std::span<const OpPair> {
@@ -5776,7 +5828,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     const bool Exists = std::any_of(Sites.begin(), Sites.end(),
                                                     [Idx = *RetBlockIdx](const auto& S) { return S.BlockIndex == Idx; });
                     if (!Exists) {
-                      Sites.push_back({GuestEntry + Blocks[*RetBlockIdx].Header->GuestEntryOffset, *RetBlockIdx});
+                      const uint64_t RetRIP = Blocks[*RetBlockIdx].Header->EntryPoint
+                        ? (GuestEntry + Blocks[*RetBlockIdx].Header->GuestEntryOffset)
+                        : ResolveSignedGuestOffset(GuestEntry, static_cast<uint32_t>(Blocks[*RetBlockIdx].Header->GuestEntryOffset));
+                      Sites.push_back({RetRIP, *RetBlockIdx});
                     }
                     break;
                   }
@@ -5896,17 +5951,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           const uint32_t OldGPR = Dst.GPRMask;
           const uint16_t OldExtGPR = Dst.ExtGPRMask;
           const uint32_t OldXMM = Dst.XMMMask;
+          const uint16_t OldExtVec = Dst.ExtVecMask;
           const bool OldNZCV = Dst.NZCV;
           const bool OldPF = Dst.PF;
           const bool OldAF = Dst.AF;
           Dst.GPRMask |= Src.GPRMask;
           Dst.ExtGPRMask |= Src.ExtGPRMask;
           Dst.XMMMask |= Src.XMMMask;
+          Dst.ExtVecMask |= Src.ExtVecMask;
           Dst.NZCV = Dst.NZCV || Src.NZCV;
           Dst.PF = Dst.PF || Src.PF;
           Dst.AF = Dst.AF || Src.AF;
           if (Dst.GPRMask != OldGPR || Dst.ExtGPRMask != OldExtGPR || Dst.XMMMask != OldXMM ||
-              Dst.NZCV != OldNZCV || Dst.PF != OldPF || Dst.AF != OldAF) {
+              Dst.ExtVecMask != OldExtVec || Dst.NZCV != OldNZCV || Dst.PF != OldPF || Dst.AF != OldAF) {
             Changed = true;
           }
         }
@@ -6101,18 +6158,25 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     for (auto [CodeNode, IROp] : IR.GetCode(Blocks[EntryBlockIndex].Node)) {
       std::optional<uint32_t> ExtLoadIdx;
       std::optional<uint32_t> ExtStoreIdx;
-      if (CacheExtGPR && IROp->Op == IR::IROps::OP_LOADCONTEXT) {
+      std::optional<uint32_t> ExtVecLoadIdx;
+      std::optional<uint32_t> ExtVecStoreIdx;
+      if (IROp->Op == IR::IROps::OP_LOADCONTEXT) {
         const auto* Load = IR.GetOp<IR::IROp_LoadContext>(CodeNode);
-        if (Load->Class == IR::RegClass::GPR) {
+        if (CacheExtGPR && Load->Class == IR::RegClass::GPR) {
           ExtLoadIdx = TryGetExtGPRIndex(Load->Offset, IROp->Size);
+        } else if (CacheExtVec && Load->Class == IR::RegClass::FPR) {
+          ExtVecLoadIdx = TryGetExtVecIndex(Load->Offset, IROp->Size);
         }
-      } else if (CacheExtGPR && IROp->Op == IR::IROps::OP_STORECONTEXT) {
+      } else if (IROp->Op == IR::IROps::OP_STORECONTEXT) {
         const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
-        if (Store->Class == IR::RegClass::GPR) {
+        if (CacheExtGPR && Store->Class == IR::RegClass::GPR) {
           ExtStoreIdx = TryGetExtGPRIndex(Store->Offset, IROp->Size);
+        } else if (CacheExtVec && Store->Class == IR::RegClass::FPR) {
+          ExtVecStoreIdx = TryGetExtVecIndex(Store->Offset, IROp->Size);
         }
       }
-      if (!IsRegisterOnlyOp(IROp->Op) && !ExtLoadIdx.has_value() && !ExtStoreIdx.has_value()) {
+      if (!IsRegisterOnlyOp(IROp->Op) && !ExtLoadIdx.has_value() && !ExtStoreIdx.has_value() &&
+          !ExtVecLoadIdx.has_value() && !ExtVecStoreIdx.has_value()) {
         break;
       }
       // First mark all inputs read by this op.
@@ -6131,6 +6195,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       if (ExtLoadIdx.has_value()) {
         SeenRead.ExtGPRMask |= static_cast<uint16_t>(1u << *ExtLoadIdx);
+      }
+      if (ExtVecLoadIdx.has_value()) {
+        SeenRead.ExtVecMask |= static_cast<uint16_t>(1u << *ExtVecLoadIdx);
       }
       switch (IROp->Op) {
       case IR::IROps::OP_LOADREGISTER: {
@@ -6171,6 +6238,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           DefBeforeUse.ExtGPRMask |= Bit;
         }
       }
+      if (ExtVecStoreIdx.has_value()) {
+        const uint16_t Bit = static_cast<uint16_t>(1u << *ExtVecStoreIdx);
+        if ((SeenRead.ExtVecMask & Bit) == 0) {
+          DefBeforeUse.ExtVecMask |= Bit;
+        }
+      }
       switch (IROp->Op) {
       case IR::IROps::OP_STOREPF:
         if (!SeenRead.PF) DefBeforeUse.PF = true;
@@ -6194,6 +6267,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     RestoreRegisters.GPRMask &= ~DefBeforeUse.GPRMask;
     RestoreRegisters.ExtGPRMask &= ~DefBeforeUse.ExtGPRMask;
     RestoreRegisters.XMMMask &= ~DefBeforeUse.XMMMask;
+    RestoreRegisters.ExtVecMask &= ~DefBeforeUse.ExtVecMask;
     if (DefBeforeUse.PF) RestoreRegisters.PF = false;
     if (DefBeforeUse.AF) RestoreRegisters.AF = false;
     if (DefBeforeUse.NZCV) RestoreRegisters.NZCV = false;
@@ -7241,7 +7315,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SpillLocals = &SpillLocals;
     Context.SHA256LocalBase = SHA256LocalBase;
     Context.SystemImports = &SystemImports;
-    Context.CurrentGuestRIP = GuestEntry + Block.Header->GuestEntryOffset;
+    Context.CurrentGuestRIP = Block.Header->EntryPoint
+      ? (GuestEntry + Block.Header->GuestEntryOffset)
+      : ResolveSignedGuestOffset(GuestEntry, static_cast<uint32_t>(Block.Header->GuestEntryOffset));
     Context.SharedColdExitDepth = SharedColdExitDepth;
     Context.SharedInvalidateExitDepth = SharedInvalidateExitDepth;
     Context.SharedTailExitDepth = SharedTailExitDepth;
@@ -7273,6 +7349,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasDeferredSyscallR11 = HasDeferredSyscallR11;
     Context.HasHoistedDefaultMxcsr = HasHoistedDefaultMxcsr;
     Context.CacheExtGPR = CacheExtGPR;
+    Context.CacheExtVec = CacheExtVec;
     const uint64_t LoopHeaderRIP = Context.CurrentGuestRIP;
     uint32_t SelfLoopDepth = 0;
     bool DeferredLoopClosed = false;
@@ -7856,9 +7933,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         if (IROp->Op == IR::IROps::OP_GUESTOPCODE) {
           const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(CodeNode);
           Require(Marker != nullptr, "Wasm64 GuestOpcode marker missing payload");
-          Require(Marker->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - GuestEntry,
-                  "Wasm64 instruction RIP overflows");
-          Context.CurrentGuestRIP = GuestEntry + Marker->GuestEntryOffset;
+          Context.CurrentGuestRIP = ResolveSignedGuestOffset(GuestEntry, static_cast<uint32_t>(Marker->GuestEntryOffset));
           Context.PendingGuestRIP = true;
         }
         return true;
@@ -7898,8 +7973,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_GUESTOPCODE: {
         const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(CodeNode);
         Require(Marker != nullptr, "Wasm64 GuestOpcode marker missing payload");
-        Require(Marker->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - GuestEntry, "Wasm64 instruction RIP overflows");
-        Context.CurrentGuestRIP = GuestEntry + Marker->GuestEntryOffset;
+        Context.CurrentGuestRIP = ResolveSignedGuestOffset(GuestEntry, static_cast<uint32_t>(Marker->GuestEntryOffset));
         Context.PendingGuestRIP = true;
         break;
       }
