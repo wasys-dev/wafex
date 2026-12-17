@@ -398,6 +398,7 @@ target_sources(WafexIRCompiler INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/X87ControlNormalization.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/Configuration.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/ContextAccessNormalization.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/WasmMultiArchOpt.cpp"
 )
 target_compile_features(WafexIRCompiler INTERFACE cxx_std_20)
 target_include_directories(WafexIRCompiler INTERFACE
@@ -1368,6 +1369,51 @@ if(_wafex_top_fex)
       message(FATAL_ERROR "FEX_BUILD_WASM_IR_PROBE requires a native x86_64 build")
     endif()
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/WasmIRProbe")
+
+    find_package(Threads REQUIRED)
+
+    add_library(WafexMultiArchIR STATIC
+      Source/MultiArch/IRFrontend/MultiArchIRPipeline.cpp
+      Source/MultiArch/IRFrontend/AArch64IRFrontend.cpp
+      Source/MultiArch/IRFrontend/Arm32IRFrontend.cpp
+      Source/MultiArch/IRFrontend/RiscVIRFrontend.cpp
+      Source/Interface/HLE/CPUFeatures.cpp
+      Source/Interface/HLE/ProcessorInfo.cpp
+      Source/Interface/HLE/Random.cpp
+      Source/Interface/HLE/SoftFloat.cpp
+      Source/Interface/HLE/SoftFloatUnary.cpp
+      Source/Interface/HLE/SoftFloatInteger.cpp
+      Source/Interface/HLE/SSEFloat32.cpp
+      Source/Interface/HLE/SSEFloat64.cpp
+      Source/Interface/HLE/SSEFMA.cpp
+      Source/Interface/HLE/SSEHalf.cpp
+    )
+    target_include_directories(WafexMultiArchIR BEFORE PUBLIC
+      "${_WAFEX_FEX_DIR}/Source"
+      "${_WAFEX_FEX_DIR}/Source/Tools/CommonTools"
+      "${_WAFEX_FEX_DIR}/FEXCore/Source"
+      "${_WAFEX_FEX_DIR}/FEXCore/include"
+      "${CMAKE_BINARY_DIR}/include"
+      "${_WAFEX_FEX_DIR}/CodeEmitter"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Source"
+      "${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include"
+    )
+    target_compile_definitions(WafexMultiArchIR PUBLIC
+      ARCHITECTURE_x86_64=1 JIT_ARM64)
+    target_compile_definitions(WafexMultiArchIR PRIVATE
+      WAFEX_MULTIARCH_PROVIDE_STUBS=1)
+    target_link_libraries(WafexMultiArchIR PUBLIC
+      WafexIRCompiler
+      FEXCore
+      FEXCore_Base
+      Common
+      JemallocDummy
+      CodeEmitter
+      Threads::Threads
+    )
+
+    add_executable(TestMultiArchFEXIR unittests/TestMultiArchFEXIR.cpp)
+    target_link_libraries(TestMultiArchFEXIR PRIVATE WafexMultiArchIR)
   endif()
   if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
     target_compile_options(cephes_128bit PRIVATE -mno-tail-call)

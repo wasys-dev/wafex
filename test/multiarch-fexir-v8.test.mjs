@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const rootDir = path.resolve(import.meta.dirname, '..');
+const binPath = path.join(rootDir, 'build-fex-ir', 'TestMultiArchFEXIR');
+const outDir = '/tmp/wafex-fexir-test';
+fs.mkdirSync(outDir, { recursive: true });
+
+const stdout = execFileSync(binPath, [outDir], { encoding: 'utf8' });
+process.stdout.write(stdout);
+
+const m = stdout.match(/OFFSETS frame=(\d+) rip=(\d+) gregs=(\d+) xmm=(\d+) gdt=(\d+) budget=(\d+)/);
+assert.ok(m, 'TestMultiArchFEXIR must print OFFSETS');
+const OFFSETS = {
+  frame: Number(m[1]),
+  rip: Number(m[2]),
+  gregs: Number(m[3]),
+  xmm: Number(m[4]),
+  gdt: Number(m[5]),
+  budget: Number(m[6]),
+};
+
+function runWasm(wasmPath, setupFn) {
+  const bytes = fs.readFileSync(wasmPath);
+  const mod = new WebAssembly.Module(bytes);
+  const memory = new WebAssembly.Memory({ initial: 4n, maximum: 4n, shared: true, address: 'i64' });
+  const instance = new WebAssembly.Instance(mod, { env: { memory } });
+  const dv = new DataView(memory.buffer);
+  const statePtr = 0x2000;
+  new Uint8Array(memory.buffer, statePtr, OFFSETS.frame).fill(0);
+  dv.setBigUint64(statePtr + OFFSETS.rip, 0x10000n, true);
+  dv.setUint32(statePtr + OFFSETS.budget, 1000, true);
+  if (setupFn) setupFn(dv, statePtr);
+  const exitReason = instance.exports.run(BigInt(statePtr));
+  return { exitReason, dv, statePtr };
+}
+
+const getGpr = (dv, base, idx) =>
+  idx < 16
+    ? dv.getBigUint64(base + OFFSETS.gregs + idx * 8, true)
+    : dv.getBigUint64(base + OFFSETS.gdt + (idx - 16) * 8, true);
+
+const setGpr = (dv, base, idx, val) => {
+  const off = idx < 16 ? base + OFFSETS.gregs + idx * 8 : base + OFFSETS.gdt + (idx - 16) * 8;
+  dv.setBigUint64(off, BigInt(val), true);
+};
+
+// 1. ARM64 V8 execution
+{
+  const { exitReason, dv, statePtr } = runWasm(path.join(outDir, 'fexir_arm64.wasm'), (dv, base) => {
+    // SP = 0x38000 (inside 4-page memory64, away from statePtr)
+    setGpr(dv, base, 31, 0x38000n);
+    // V1.4S = [1, 2, 3, 4], V2.4S = [10, 20, 30, 40]
+    for (let i = 0; i < 4; ++i) {
+      dv.setUint32(base + OFFSETS.xmm + 1 * 16 + i * 4, i + 1, true);
+      dv.setUint32(base + OFFSETS.xmm + 2 * 16 + i * 4, (i + 1) * 10, true);
+    }
+  });
+  assert.equal(exitReason, 1n, 'ARM64 exitReason should be Syscall (1)');
+  assert.equal(getGpr(dv, statePtr, 0), 15n, 'ARM64 X0 loop sum');
+  assert.equal(getGpr(dv, statePtr, 1), 0n, 'ARM64 X1 loop counter');
+  assert.equal(getGpr(dv, statePtr, 2), 115n, 'ARM64 X2 ADDS');
+  assert.equal(getGpr(dv, statePtr, 3), 22n, 'ARM64 X3 CSEL');
+  assert.equal(getGpr(dv, statePtr, 4), 23n, 'ARM64 X4 ADDS');
+  assert.equal(getGpr(dv, statePtr, 5), 22n, 'ARM64 X5 LDR from [SP]');
+  assert.equal(getGpr(dv, statePtr, 8), 93n, 'ARM64 X8 syscall nr');
+  assert.equal(getGpr(dv, statePtr, 19), 10n, 'ARM64 X19');
+  assert.equal(getGpr(dv, statePtr, 20), 12n, 'ARM64 X20');
+  assert.equal(getGpr(dv, statePtr, 21), 22n, 'ARM64 X21');
+  assert.equal(getGpr(dv, statePtr, 22), 10n, 'ARM64 X22 MRS TPIDR_EL0 forwarded');
+  for (let i = 0; i < 4; ++i) {
+    assert.equal(dv.getUint32(baseOffset(statePtr) + i * 4, true), (i + 1) * 11, `ARM64 NEON V0[${i}]`);
+  }
+  function baseOffset(s) { return s + OFFSETS.xmm + 0 * 16; }
+  console.log('[V8 PASS] ARM64 unified FEXCore::IR -> PassManager -> CompileWasm64IR');
+}
+
+// 2. ARM32 A32 V8 execution
+{
+  const { exitReason, dv, statePtr } = runWasm(path.join(outDir, 'fexir_arm32.wasm'));
+  assert.equal(exitReason, 1n, 'ARM32 A32 exitReason should be Syscall (1)');
+  assert.equal(getGpr(dv, statePtr, 0), 15n, 'ARM32 A32 R0 loop sum');
+  assert.equal(getGpr(dv, statePtr, 1), 0n, 'ARM32 A32 R1 loop counter');
+  assert.equal(getGpr(dv, statePtr, 7), 1n, 'ARM32 A32 R7 syscall nr');
+  console.log('[V8 PASS] ARM32 A32 unified FEXCore::IR -> PassManager -> CompileWasm64IR');
+}
+
+// 3. ARM32 Thumb-2 V8 execution
+{
+  const { exitReason, dv, statePtr } = runWasm(path.join(outDir, 'fexir_thumb2.wasm'));
+  assert.equal(exitReason, 1n, 'ARM32 Thumb-2 exitReason should be Syscall (1)');
+  assert.equal(getGpr(dv, statePtr, 0), 15n, 'ARM32 Thumb-2 R0 loop sum');
+  assert.equal(getGpr(dv, statePtr, 1), 0n, 'ARM32 Thumb-2 R1 loop counter');
+  assert.equal(getGpr(dv, statePtr, 7), 1n, 'ARM32 Thumb-2 R7 syscall nr');
+  console.log('[V8 PASS] ARM32 Thumb-2 unified FEXCore::IR -> PassManager -> CompileWasm64IR');
+}
+
+// 4. RISC-V 64 V8 execution
+{
+  const { exitReason, dv, statePtr } = runWasm(path.join(outDir, 'fexir_rv64.wasm'));
+  assert.equal(exitReason, 1n, 'RV64 exitReason should be Syscall (1)');
+  assert.equal(getGpr(dv, statePtr, 10), 15n, 'RV64 x10 loop sum');
+  assert.equal(getGpr(dv, statePtr, 11), 0n, 'RV64 x11 loop counter');
+  assert.equal(getGpr(dv, statePtr, 12), 25n, 'RV64 x12 = x10 + x21');
+  assert.equal(getGpr(dv, statePtr, 17), 93n, 'RV64 x17 syscall nr');
+  assert.equal(getGpr(dv, statePtr, 20), 7n, 'RV64 x20');
+  assert.equal(getGpr(dv, statePtr, 21), 10n, 'RV64 x21');
+  console.log('[V8 PASS] RISC-V 64 unified FEXCore::IR -> PassManager -> CompileWasm64IR');
+}
+
+// 5. RISC-V 32 V8 execution
+{
+  const { exitReason, dv, statePtr } = runWasm(path.join(outDir, 'fexir_rv32.wasm'));
+  assert.equal(exitReason, 1n, 'RV32 exitReason should be Syscall (1)');
+  assert.equal(getGpr(dv, statePtr, 10), 15n, 'RV32 x10 loop sum');
+  assert.equal(getGpr(dv, statePtr, 11), 0n, 'RV32 x11 loop counter');
+  assert.equal(getGpr(dv, statePtr, 12), 25n, 'RV32 x12 = x10 + x21');
+  assert.equal(getGpr(dv, statePtr, 17), 93n, 'RV32 x17 syscall nr');
+  console.log('[V8 PASS] RISC-V 32 unified FEXCore::IR -> PassManager -> CompileWasm64IR');
+}

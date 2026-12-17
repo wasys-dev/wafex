@@ -792,21 +792,21 @@ namespace {
 bool IsNZCVReaderOp(const IR::IRListView& CurrentIR, const IR::IROp_Header* Header) {
   switch (Header->Op) {
   case IR::OP_CONDJUMP:
-    return CurrentIR.GetOp<const IR::IROp_CondJump>(
-               CurrentIR.WrapNode(reinterpret_cast<const IR::OrderedNode*>(Header)))->FromNZCV;
+    return reinterpret_cast<const IR::IROp_CondJump*>(Header)->FromNZCV;
   case IR::OP_NZCVSELECT:
   case IR::OP_NZCVSELECTINCREMENT:
-  case IR::OP_NZCVSELECTINVERT:
-  case IR::OP_NZCVSELECTNEG:
+  case IR::OP_NZCVSELECTV:
   case IR::OP_LOADNZCV:
   case IR::OP_ADCWITHFLAGS:
-  case IR::OP_SBCWITHFLAGS:
+  case IR::OP_SBBWITHFLAGS:
   case IR::OP_ADC:
-  case IR::OP_SBC:
-  case IR::OP_RMIF:
-  case IR::OP_SETNZCV:
+  case IR::OP_SBB:
+  case IR::OP_ADCZERO:
+  case IR::OP_ADCZEROWITHFLAGS:
+  case IR::OP_ADCNZCV:
+  case IR::OP_SBBNZCV:
+  case IR::OP_RMIFNZCV:
   case IR::OP_AXFLAG:
-  case IR::OP_XAFLAG:
     return true;
   case IR::OP_NEG:
     return reinterpret_cast<const IR::IROp_Neg*>(Header)->Cond != IR::CondClass::AL;
@@ -922,7 +922,9 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           }
           break;
         }
-        if (!IsFlagNeutralGap(H->Op) && H->Op != IR::OP_CONSTANT && H->Op != IR::OP_INLINECONSTANT) {
+        if (!IsFlagNeutralGap(H->Op) && H->Op != IR::OP_CONSTANT && H->Op != IR::OP_INLINECONSTANT &&
+            H->Op != IR::OP_LOADREGISTER && H->Op != IR::OP_LOADCONTEXT &&
+            H->Op != IR::OP_BFE && H->Op != IR::OP_SBFE) {
           break;
         }
       }
@@ -954,10 +956,10 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
     const auto* SelOp = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Item.SelNode);
     IREmit->SetWriteCursorBefore(Item.SelNode);
     auto NewSel = IREmit->_Select(
-        SelOp->Header.Size, SelOp->Cond, SubOp->Header.Size,
+        SelOp->Header.Size, SubOp->Header.Size, SelOp->Cond,
         CurrentIR.GetNode(SubOp->Src1), CurrentIR.GetNode(SubOp->Src2),
         CurrentIR.GetNode(SelOp->TrueVal), CurrentIR.GetNode(SelOp->FalseVal));
-    IREmit->ReplaceAllUsesWith(Item.SelNode, NewSel);
+    IREmit->ReplaceUsesWithAfter(Item.SelNode, NewSel.Node, Item.SelNode);
     IREmit->Remove(Item.SelNode);
     IREmit->Remove(Item.SubNode);
   }

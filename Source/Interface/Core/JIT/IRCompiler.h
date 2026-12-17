@@ -141,6 +141,7 @@ struct WasmSystemImports {
   std::optional<uint32_t> RawSyscall3;
   std::optional<uint32_t> RawSyscallV2;
   std::optional<uint32_t> TailBlockType;
+  bool DirectFlatGuestMemory = false;
 };
 
 [[nodiscard]] Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF,

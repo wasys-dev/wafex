@@ -6178,6 +6178,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
 
   const bool HasHoistedPageCache =
+    !SystemImports.DirectFlatGuestMemory &&
     GuestAddressSize == IR::OpSize::i64Bit && HasPotentialGuestMem &&
     (SystemImports.MemoryLoad.has_value() || SystemImports.MemoryStore.has_value() ||
      SystemImports.MemoryAtomic.has_value());

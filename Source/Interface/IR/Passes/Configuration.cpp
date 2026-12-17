@@ -17,8 +17,10 @@ class ContextAccessNormalization final : public IR::Pass {
 public:
   void Run(IR::IREmitter *IREmit) override {
     NormalizeWasmSMCBranches(IREmit);
+    NormalizeWasmAlgebraic(IREmit);
     NormalizeWasmFlagSelects(IREmit);
     NormalizeWasmDeadFlagALU(IREmit);
+    NormalizeWasmLocalContextForwarding(IREmit);
     NormalizeWasmContextAccesses(IREmit);
   }
 };

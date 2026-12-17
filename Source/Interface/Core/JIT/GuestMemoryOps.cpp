@@ -72,6 +72,17 @@ void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestSt
 
 void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState) {
   const uint32_t Width = ScalarSize(Size);
+  if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
+    // Direct flat Wasm64 linear memory load (address i64 is already on the stack).
+    switch (Width) {
+    case 1: Require(Context.Function.I64Load8U(0, 0), "Wasm64 flat load8"); break;
+    case 2: Require(Context.Function.I64Load16U(0, 0), "Wasm64 flat load16"); break;
+    case 4: Require(Context.Function.I64Load32U(0, 0), "Wasm64 flat load32"); break;
+    case 8: Require(Context.Function.I64Load(0, 0), "Wasm64 flat load64"); break;
+    default: Require(false, "Wasm64 unsupported scalar load width {}", Width); break;
+    }
+    return;
+  }
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryLoad, "guest scalar load");
 
   // The address is already on the stack.
@@ -99,6 +110,17 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryF
 
 void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState) {
   const uint32_t Width = ScalarSize(Size);
+  if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
+    // Direct flat Wasm64 linear memory store ([address: i64, value: i64] on stack).
+    switch (Width) {
+    case 1: Require(Context.Function.I64Store8(0, 0), "Wasm64 flat store8"); break;
+    case 2: Require(Context.Function.I64Store16(0, 0), "Wasm64 flat store16"); break;
+    case 4: Require(Context.Function.I64Store32(0, 0), "Wasm64 flat store32"); break;
+    case 8: Require(Context.Function.I64Store(0, 0), "Wasm64 flat store64"); break;
+    default: Require(false, "Wasm64 unsupported scalar store width {}", Width); break;
+    }
+    return;
+  }
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryStore, "guest scalar store");
 
   // The address and value are already on the stack.
@@ -122,6 +144,18 @@ void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemory
 
 void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
   const uint32_t Width = VectorSizeBytes(Size);
+  if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
+    if (Width < 16) {
+      EmitGuestMemoryLoad(Context, Size, {});
+      Context.Function.LocalSet(WasmMemoryResultLocal);
+      Context.Function.V128Const(std::array<uint8_t, 16> {});
+      Context.Function.LocalGet(WasmMemoryResultLocal);
+      Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not zero-extend flat narrow vector load");
+    } else {
+      Require(Context.Function.V128Load(0, 0), "Wasm64 flat vector load128");
+    }
+    return;
+  }
   if (Width < 16 && Context.FastMem != nullptr && Context.SystemImports != nullptr &&
       Context.SystemImports->MemoryLoad.has_value()) {
     EmitGuestMemoryLoad(Context, Size, {});
@@ -148,6 +182,15 @@ void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
 
 void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size) {
   const uint32_t Width = VectorSizeBytes(Size);
+  if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
+    if (Width < 16) {
+      Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract flat narrow vector store value");
+      EmitGuestMemoryStore(Context, Size, {});
+    } else {
+      Require(Context.Function.V128Store(0, 0), "Wasm64 flat vector store128");
+    }
+    return;
+  }
   if (Width < 16 && Context.FastMem != nullptr && Context.SystemImports != nullptr &&
       Context.SystemImports->MemoryStore.has_value()) {
     Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract a narrow guest vector store value");
@@ -169,6 +212,85 @@ void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size) {
 
 void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestAtomicOperation Operation) {
   const uint32_t Width = ScalarSize(Size);
+  if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory &&
+      Operation != WasmGuestAtomicOperation::Negate) {
+    auto& Function = Context.Function;
+    // Stack holds [address, value, expected].
+    Function.LocalSet(WasmScratchLocal2);
+    Function.LocalSet(WasmScratchLocal1);
+    Function.LocalSet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal0);
+    if (Operation == WasmGuestAtomicOperation::CompareExchange) {
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal1);
+      switch (Width) {
+      case 1: Require(Function.I64AtomicRmw8CmpxchgU(0), "Wasm64 flat atomic cmpxchg8"); break;
+      case 2: Require(Function.I64AtomicRmw16CmpxchgU(0), "Wasm64 flat atomic cmpxchg16"); break;
+      case 4: Require(Function.I64AtomicRmw32CmpxchgU(0), "Wasm64 flat atomic cmpxchg32"); break;
+      case 8: Require(Function.I64AtomicRmwCmpxchg(0), "Wasm64 flat atomic cmpxchg64"); break;
+      }
+    } else {
+      Function.LocalGet(WasmScratchLocal1);
+      if (Operation == WasmGuestAtomicOperation::Clear) {
+        Function.I64Const(-1);
+        Function.I64Xor();
+      }
+      switch (Operation) {
+      case WasmGuestAtomicOperation::Swap:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8SwapU(0), "Wasm64 flat atomic swap8"); break;
+        case 2: Require(Function.I64AtomicRmw16SwapU(0), "Wasm64 flat atomic swap16"); break;
+        case 4: Require(Function.I64AtomicRmw32SwapU(0), "Wasm64 flat atomic swap32"); break;
+        case 8: Require(Function.I64AtomicRmwSwap(0), "Wasm64 flat atomic swap64"); break;
+        }
+        break;
+      case WasmGuestAtomicOperation::Add:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8AddU(0), "Wasm64 flat atomic add8"); break;
+        case 2: Require(Function.I64AtomicRmw16AddU(0), "Wasm64 flat atomic add16"); break;
+        case 4: Require(Function.I64AtomicRmw32AddU(0), "Wasm64 flat atomic add32"); break;
+        case 8: Require(Function.I64AtomicRmwAdd(0), "Wasm64 flat atomic add64"); break;
+        }
+        break;
+      case WasmGuestAtomicOperation::Subtract:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8SubU(0), "Wasm64 flat atomic sub8"); break;
+        case 2: Require(Function.I64AtomicRmw16SubU(0), "Wasm64 flat atomic sub16"); break;
+        case 4: Require(Function.I64AtomicRmw32SubU(0), "Wasm64 flat atomic sub32"); break;
+        case 8: Require(Function.I64AtomicRmwSub(0), "Wasm64 flat atomic sub64"); break;
+        }
+        break;
+      case WasmGuestAtomicOperation::And:
+      case WasmGuestAtomicOperation::Clear:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8AndU(0), "Wasm64 flat atomic and8"); break;
+        case 2: Require(Function.I64AtomicRmw16AndU(0), "Wasm64 flat atomic and16"); break;
+        case 4: Require(Function.I64AtomicRmw32AndU(0), "Wasm64 flat atomic and32"); break;
+        case 8: Require(Function.I64AtomicRmwAnd(0), "Wasm64 flat atomic and64"); break;
+        }
+        break;
+      case WasmGuestAtomicOperation::Or:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8OrU(0), "Wasm64 flat atomic or8"); break;
+        case 2: Require(Function.I64AtomicRmw16OrU(0), "Wasm64 flat atomic or16"); break;
+        case 4: Require(Function.I64AtomicRmw32OrU(0), "Wasm64 flat atomic or32"); break;
+        case 8: Require(Function.I64AtomicRmwOr(0), "Wasm64 flat atomic or64"); break;
+        }
+        break;
+      case WasmGuestAtomicOperation::Xor:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8XorU(0), "Wasm64 flat atomic xor8"); break;
+        case 2: Require(Function.I64AtomicRmw16XorU(0), "Wasm64 flat atomic xor16"); break;
+        case 4: Require(Function.I64AtomicRmw32XorU(0), "Wasm64 flat atomic xor32"); break;
+        case 8: Require(Function.I64AtomicRmwXor(0), "Wasm64 flat atomic xor64"); break;
+        }
+        break;
+      default:
+        break;
+      }
+    }
+    return;
+  }
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryAtomic, "guest scalar atomic");
 
   if (Context.GuestAddressSize == IR::OpSize::i64Bit && Context.HasHoistedPageCache &&

@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MIT
+#include "MultiArch/IRFrontend/MultiArchCPUState.h"
+#include "MultiArch/IRFrontend/MultiArchIRPipeline.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#define CHECK(cond)                                                               \
+  do {                                                                            \
+    if (!(cond)) {                                                                \
+      std::fprintf(stderr, "CHECK FAILED at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+      std::exit(1);                                                               \
+    }                                                                             \
+  } while (0)
+
+using namespace Wafex::MultiArch;
+using namespace Wafex::MultiArch::IRFrontend;
+
+namespace {
+
+void WriteFile(const std::string& Path, const std::vector<uint8_t>& Bytes) {
+  std::ofstream Out(Path, std::ios::binary);
+  Out.write(reinterpret_cast<const char*>(Bytes.data()), static_cast<std::streamsize>(Bytes.size()));
+  CHECK(Out.good());
+}
+
+void AppendU32(std::vector<uint8_t>& Buf, uint32_t V) {
+  Buf.push_back(static_cast<uint8_t>(V & 0xFFu));
+  Buf.push_back(static_cast<uint8_t>((V >> 8) & 0xFFu));
+  Buf.push_back(static_cast<uint8_t>((V >> 16) & 0xFFu));
+  Buf.push_back(static_cast<uint8_t>((V >> 24) & 0xFFu));
+}
+
+void AppendU16(std::vector<uint8_t>& Buf, uint16_t V) {
+  Buf.push_back(static_cast<uint8_t>(V & 0xFFu));
+  Buf.push_back(static_cast<uint8_t>((V >> 8) & 0xFFu));
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  const std::string OutDir = (argc > 1) ? argv[1] : "/tmp";
+
+  MultiArchIRCompiler Compiler;
+
+  // -------------------------------------------------------------------------
+  // 1. ARM64 multi-block loop + CMP+CSEL + ADDS dead-flag + X19..X21 forwarding + SVC
+  //    X0 = 0 (sum), X1 = 5 (counter), X19 = 10, X20 = X19 + 2 (=12), X21 = X19 + X20 (=22)
+  //    loop:
+  //      ADD X0, X0, X1
+  //      SUBS X1, X1, #1
+  //      B.NE loop (-8)
+  //    ADDS X2, X0, #100   (dead flags! overwritten by CMP below)
+  //    CMP X0, #15         (SubNZCV folded into CSEL -> Select!)
+  //    CSEL X3, X21, X2, EQ
+  //    ADDS X4, X3, #1     (proves NZCV is dead after CSEL -> folds CMP+CSEL & ADDS X2!)
+  //    MSR TPIDR_EL0, X19
+  //    MRS X22, TPIDR_EL0  (forwarded directly from MSR -> eliminates LoadContext!)
+  //    STR X3, [SP]
+  //    LDR X5, [SP]        (DirectFlatGuestMemory store + load)
+  //    ADD V0.4S, V1.4S, V2.4S (NEON SIMD via FEXCore::IR)
+  //    MOV X8, #93
+  //    SVC #0
+  // -------------------------------------------------------------------------
+  std::vector<uint8_t> Arm64Code;
+  AppendU32(Arm64Code, 0xD2800000u); // MOV X0, #0
+  AppendU32(Arm64Code, 0xD28000A1u); // MOV X1, #5
+  AppendU32(Arm64Code, 0xD2800153u); // MOV X19, #10
+  AppendU32(Arm64Code, 0x91000A74u); // ADD X20, X19, #2 (=12)
+  AppendU32(Arm64Code, 0x8B140275u); // ADD X21, X19, X20 (=22)
+  // loop (PC + 20):
+  AppendU32(Arm64Code, 0x8B010000u); // ADD X0, X0, X1
+  AppendU32(Arm64Code, 0xF1000421u); // SUBS X1, X1, #1
+  AppendU32(Arm64Code, 0x54FFFFC1u); // B.NE -8 (offset -2*4 = -8 -> 0x54FFFFC1)
+  AppendU32(Arm64Code, 0xB1019002u); // ADDS X2, X0, #100 (15+100=115, dead flags)
+  AppendU32(Arm64Code, 0xF1003C1Fu); // CMP X0, #15
+  AppendU32(Arm64Code, 0x9A8202A3u); // CSEL X3, X21, X2, EQ (X3 = X21 = 22)
+  AppendU32(Arm64Code, 0xB1000464u); // ADDS X4, X3, #1 (=23)
+  AppendU32(Arm64Code, 0xD51BD053u); // MSR TPIDR_EL0, X19
+  AppendU32(Arm64Code, 0xD53BD056u); // MRS X22, TPIDR_EL0
+  AppendU32(Arm64Code, 0xF90003E3u); // STR X3, [SP]
+  AppendU32(Arm64Code, 0xF94003E5u); // LDR X5, [SP]
+  AppendU32(Arm64Code, 0x4EA28420u); // ADD V0.4S, V1.4S, V2.4S
+  AppendU32(Arm64Code, 0xD2800BA8u); // MOV X8, #93
+  AppendU32(Arm64Code, 0xD4000001u); // SVC #0
+
+  auto R64 = Compiler.CompileRegion(GuestArch::ARM64, Arm64Code.data(), Arm64Code.size(), 0x10000, 0x10000);
+  if (!R64.Success) {
+    std::fprintf(stderr, "ARM64 compile failed: %s\n", R64.Error.c_str());
+    return 1;
+  }
+  CHECK(R64.Telemetry.PostRA);
+  CHECK(R64.Telemetry.PostBlockCount >= 3);
+  // NormalizeWasmLocalContextForwarding should eliminate redundant X19/X20 LoadContext!
+  CHECK(R64.Telemetry.PostLoadContextCount < R64.Telemetry.PreLoadContextCount);
+  // NormalizeWasmFlagSelects + DeadFlag should eliminate SUBNZCV & NZCVSELECT!
+  CHECK(R64.Telemetry.PostSubNZCVCount < R64.Telemetry.PreSubNZCVCount);
+  CHECK(R64.Telemetry.PostNZCVSelectCount < R64.Telemetry.PreNZCVSelectCount);
+  WriteFile(OutDir + "/fexir_arm64.wasm", R64.WasmModuleBytes);
+  std::printf("[PASS] ARM64 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u subnzcv=%u->%u nzcvsel=%u->%u loadctx=%u->%u wasm=%zuB\n",
+              R64.Telemetry.PreBlockCount, R64.Telemetry.PostBlockCount,
+              R64.Telemetry.PreSubNZCVCount, R64.Telemetry.PostSubNZCVCount,
+              R64.Telemetry.PreNZCVSelectCount, R64.Telemetry.PostNZCVSelectCount,
+              R64.Telemetry.PreLoadContextCount, R64.Telemetry.PostLoadContextCount,
+              R64.WasmModuleBytes.size());
+
+  // -------------------------------------------------------------------------
+  // 2. ARM32 A32 multi-block loop + SVC
+  //    MOV R0, #0; MOV R1, #5
+  //    loop: ADD R0, R0, R1; SUBS R1, R1, #1; BNE loop; MOV R7, #1; SVC #0
+  // -------------------------------------------------------------------------
+  std::vector<uint8_t> Arm32Code;
+  AppendU32(Arm32Code, 0xE3A00000u); // MOV R0, #0
+  AppendU32(Arm32Code, 0xE3A01005u); // MOV R1, #5
+  AppendU32(Arm32Code, 0xE0800001u); // ADD R0, R0, R1
+  AppendU32(Arm32Code, 0xE2511001u); // SUBS R1, R1, #1
+  AppendU32(Arm32Code, 0x1AFFFFFCu); // BNE -16 (PC+8-16 = PC-8 -> loop)
+  AppendU32(Arm32Code, 0xE3A07001u); // MOV R7, #1
+  AppendU32(Arm32Code, 0xEF000000u); // SVC #0
+
+  auto R32 = Compiler.CompileRegion(GuestArch::ARM32, Arm32Code.data(), Arm32Code.size(), 0x10000, 0x10000, 256, false);
+  if (!R32.Success) {
+    std::fprintf(stderr, "ARM32 A32 compile failed: %s\n", R32.Error.c_str());
+    return 1;
+  }
+  CHECK(R32.Telemetry.PostRA);
+  CHECK(R32.Telemetry.PostBlockCount >= 3);
+  WriteFile(OutDir + "/fexir_arm32.wasm", R32.WasmModuleBytes);
+  std::printf("[PASS] ARM32 A32 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u wasm=%zuB\n",
+              R32.Telemetry.PreBlockCount, R32.Telemetry.PostBlockCount, R32.WasmModuleBytes.size());
+
+  // -------------------------------------------------------------------------
+  // 3. ARM32 Thumb-2 multi-block loop + SVC
+  //    MOVS R0, #0; MOVS R1, #5
+  //    loop: ADD R0, R0, R1 (1840); SUBS R1, #1 (3901); BNE -8 (D1FC); MOVS R7, #1 (2701); SVC #0 (DF00)
+  // -------------------------------------------------------------------------
+  std::vector<uint8_t> ThumbCode;
+  AppendU16(ThumbCode, 0x2000u); // MOVS R0, #0
+  AppendU16(ThumbCode, 0x2105u); // MOVS R1, #5
+  AppendU16(ThumbCode, 0x1840u); // ADDS R0, R0, R1
+  AppendU16(ThumbCode, 0x3901u); // SUBS R1, #1
+  AppendU16(ThumbCode, 0xD1FCu); // BNE -8 (PC+4-8 = PC-4)
+  AppendU16(ThumbCode, 0x2701u); // MOVS R7, #1
+  AppendU16(ThumbCode, 0xDF00u); // SVC #0
+
+  auto RThumb = Compiler.CompileRegion(GuestArch::ARM32, ThumbCode.data(), ThumbCode.size(), 0x10000, 0x10000, 256, true);
+  if (!RThumb.Success) {
+    std::fprintf(stderr, "ARM32 Thumb-2 compile failed: %s\n", RThumb.Error.c_str());
+    return 1;
+  }
+  CHECK(RThumb.Telemetry.PostRA);
+  CHECK(RThumb.Telemetry.PostBlockCount >= 3);
+  WriteFile(OutDir + "/fexir_thumb2.wasm", RThumb.WasmModuleBytes);
+  std::printf("[PASS] ARM32 Thumb-2 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u wasm=%zuB\n",
+              RThumb.Telemetry.PreBlockCount, RThumb.Telemetry.PostBlockCount, RThumb.WasmModuleBytes.size());
+
+  // -------------------------------------------------------------------------
+  // 4. RISC-V 64 (RV64GC) multi-block loop + x20 context forwarding + ECALL
+  //    ADDI x10, x0, 0   (a0 = 0)
+  //    ADDI x11, x0, 5   (a1 = 5)
+  //    ADDI x20, x0, 7   (s4 = 7)
+  //    ADDI x21, x20, 3  (s5 = 10 -> tests x20 forwarding!)
+  //    loop:
+  //      ADD x10, x10, x11
+  //      ADDI x11, x11, -1
+  //      BNE x11, x0, -8
+  //    ADD x12, x10, x21 (a2 = 15 + 10 = 25)
+  //    ADDI x17, x0, 93  (a7 = 93)
+  //    ECALL
+  // -------------------------------------------------------------------------
+  std::vector<uint8_t> Rv64Code;
+  AppendU32(Rv64Code, 0x00000513u); // ADDI x10, x0, 0
+  AppendU32(Rv64Code, 0x00500593u); // ADDI x11, x0, 5
+  AppendU32(Rv64Code, 0x00700A13u); // ADDI x20, x0, 7
+  AppendU32(Rv64Code, 0x003A0A93u); // ADDI x21, x20, 3
+  AppendU32(Rv64Code, 0x00B50533u); // ADD x10, x10, x11
+  AppendU32(Rv64Code, 0xFFF58593u); // ADDI x11, x11, -1
+  AppendU32(Rv64Code, 0xFE059CE3u); // BNE x11, x0, -8
+  AppendU32(Rv64Code, 0x01550633u); // ADD x12, x10, x21
+  AppendU32(Rv64Code, 0x05D00893u); // ADDI x17, x0, 93
+  AppendU32(Rv64Code, 0x00000073u); // ECALL
+
+  auto RRV64 = Compiler.CompileRegion(GuestArch::RISCV64, Rv64Code.data(), Rv64Code.size(), 0x10000, 0x10000);
+  if (!RRV64.Success) {
+    std::fprintf(stderr, "RISC-V 64 compile failed: %s\n", RRV64.Error.c_str());
+    return 1;
+  }
+  CHECK(RRV64.Telemetry.PostRA);
+  CHECK(RRV64.Telemetry.PostBlockCount >= 3);
+  CHECK(RRV64.Telemetry.PostLoadContextCount <= RRV64.Telemetry.PreLoadContextCount);
+  WriteFile(OutDir + "/fexir_rv64.wasm", RRV64.WasmModuleBytes);
+  std::printf("[PASS] RISC-V 64 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u loadctx=%u->%u wasm=%zuB\n",
+              RRV64.Telemetry.PreBlockCount, RRV64.Telemetry.PostBlockCount,
+              RRV64.Telemetry.PreLoadContextCount, RRV64.Telemetry.PostLoadContextCount,
+              RRV64.WasmModuleBytes.size());
+
+  // -------------------------------------------------------------------------
+  // 5. RISC-V 32 (RV32GC) multi-block loop + ECALL
+  // -------------------------------------------------------------------------
+  auto RRV32 = Compiler.CompileRegion(GuestArch::RISCV32, Rv64Code.data(), Rv64Code.size(), 0x10000, 0x10000);
+  if (!RRV32.Success) {
+    std::fprintf(stderr, "RISC-V 32 compile failed: %s\n", RRV32.Error.c_str());
+    return 1;
+  }
+  CHECK(RRV32.Telemetry.PostRA);
+  CHECK(RRV32.Telemetry.PostBlockCount >= 3);
+  WriteFile(OutDir + "/fexir_rv32.wasm", RRV32.WasmModuleBytes);
+  std::printf("[PASS] RISC-V 32 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u wasm=%zuB\n",
+              RRV32.Telemetry.PreBlockCount, RRV32.Telemetry.PostBlockCount, RRV32.WasmModuleBytes.size());
+
+  // Print CpuStateFrame offsets for V8 verification script
+  std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu gdt=%zu budget=%zu\n",
+              sizeof(FEXCore::Core::CpuStateFrame),
+              offsetof(FEXCore::Core::CpuStateFrame, State.rip),
+              offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
+              offsetof(FEXCore::Core::CpuStateFrame, State.xmm.avx.data[0]),
+              offsetof(FEXCore::Core::CpuStateFrame, State.private_gdt[0]),
+              offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget));
+  return 0;
+}
