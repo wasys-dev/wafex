@@ -307,10 +307,33 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           if (Op->Width == 32 && IsKnownZeroExt32(CurrentIR, SrcNode)) {
             IREmit->ReplaceUsesWithAfter(Node, SrcNode, Node);
             ToRemove.push_back(Node);
+          } else if (SrcH->Op == IR::OP_BFE && CurrentIR.GetOp<IR::IROp_Bfe>(SrcNode)->lsb == 0 &&
+                     CurrentIR.GetOp<IR::IROp_Bfe>(SrcNode)->Width <= Op->Width &&
+                     SrcH->Size == Header->Size) {
+            IREmit->ReplaceUsesWithAfter(Node, SrcNode, Node);
+            ToRemove.push_back(Node);
           } else if ((SrcH->Op == IR::OP_LOADMEM || SrcH->Op == IR::OP_LOADMEMTSO ||
                       SrcH->Op == IR::OP_WASMLOADMEM || SrcH->Op == IR::OP_WASMLOADMEMTSO) &&
                      SizeBytes(SrcH->Size) * 8 <= Op->Width) {
             IREmit->ReplaceUsesWithAfter(Node, SrcNode, Node);
+            ToRemove.push_back(Node);
+          }
+        }
+        break;
+      }
+      case IR::OP_SELECT: {
+        const auto* Op = CurrentIR.GetOp<IR::IROp_Select>(Node);
+        if (Op->Cond == IR::CondClass::AL && Op->TrueVal.IsPointer()) {
+          IR::Ref T = CurrentIR.GetNode(Op->TrueVal);
+          if (CurrentIR.GetOp<IR::IROp_Header>(T)->Size == Header->Size) {
+            IREmit->ReplaceUsesWithAfter(Node, T, Node);
+            ToRemove.push_back(Node);
+          }
+        } else if (Op->TrueVal.IsPointer() && Op->FalseVal.IsPointer() &&
+                   CurrentIR.GetNode(Op->TrueVal) == CurrentIR.GetNode(Op->FalseVal)) {
+          IR::Ref T = CurrentIR.GetNode(Op->TrueVal);
+          if (CurrentIR.GetOp<IR::IROp_Header>(T)->Size == Header->Size) {
+            IREmit->ReplaceUsesWithAfter(Node, T, Node);
             ToRemove.push_back(Node);
           }
         }
