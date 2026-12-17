@@ -160,6 +160,36 @@ int main(int argc, char** argv) {
     return 1;
   }
   WriteFile(OutDir + "/fexir_arm64_sub_cond_sub.wasm", R64SubCondSub.WasmModuleBytes);
+
+  // 1d. ARM64 CMP + CSET + CSET + SUB (SubNZCV -> NZCVSELECT fusion, both dead-NZCV and live-NZCV)
+  std::vector<uint8_t> Arm64CmpCsetDeadCode;
+  AppendU32(Arm64CmpCsetDeadCode, 0x6B00005Fu); // cmp w2, w0
+  AppendU32(Arm64CmpCsetDeadCode, 0x1A9FD7E1u); // cset w1, gt
+  AppendU32(Arm64CmpCsetDeadCode, 0x1A9FA7E0u); // cset w0, lt
+  AppendU32(Arm64CmpCsetDeadCode, 0x4B000020u); // sub w0, w1, w0
+  AppendU32(Arm64CmpCsetDeadCode, 0x6B03007Fu); // cmp w3, w3 (kills earlier NZCV)
+  AppendU32(Arm64CmpCsetDeadCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64CmpCsetDeadCode, 0xD4000001u); // svc #0
+  auto R64CmpCsetDead = Compiler.CompileRegion(
+    FEXCore::GuestArch::Arm64, Arm64CmpCsetDeadCode.data(), Arm64CmpCsetDeadCode.size(), 0x10000, 0x10000);
+  if (!R64CmpCsetDead.Success) {
+    std::fprintf(stderr, "ARM64 CmpCsetDead compile failed: %s\n", R64CmpCsetDead.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_cmp_cset_dead.wasm", R64CmpCsetDead.WasmModuleBytes);
+
+  std::vector<uint8_t> Arm64CmpCsetLiveCode;
+  AppendU32(Arm64CmpCsetLiveCode, 0x6B00005Fu); // cmp w2, w0
+  AppendU32(Arm64CmpCsetLiveCode, 0x1A9FD7E1u); // cset w1, gt
+  AppendU32(Arm64CmpCsetLiveCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64CmpCsetLiveCode, 0xD4000001u); // svc #0
+  auto R64CmpCsetLive = Compiler.CompileRegion(
+    FEXCore::GuestArch::Arm64, Arm64CmpCsetLiveCode.data(), Arm64CmpCsetLiveCode.size(), 0x10000, 0x10000);
+  if (!R64CmpCsetLive.Success) {
+    std::fprintf(stderr, "ARM64 CmpCsetLive compile failed: %s\n", R64CmpCsetLive.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_cmp_cset_live.wasm", R64CmpCsetLive.WasmModuleBytes);
   std::printf("[PASS] ARM64 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u subnzcv=%u->%u nzcvsel=%u->%u loadctx=%u->%u wasm=%zuB\n",
               R64.Telemetry.PreBlockCount, R64.Telemetry.PostBlockCount,
               R64.Telemetry.PreSubNZCVCount, R64.Telemetry.PostSubNZCVCount,

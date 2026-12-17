@@ -7844,6 +7844,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     auto& DeadFlagDowngrade = Scratch.DeadFlagDowngrade;
     DeadFlagSkip.clear();
     DeadFlagDowngrade.clear();
+    fextl::vector<std::optional<LoweringContext::FusedNZCVSelectInfo>> FusedNZCVSelects;
     if (!CheckTF) {
       const auto BlockOps = BlockTermOps(BlockIndex);
       if (HasHoistedFastSyscall && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
@@ -7863,6 +7864,185 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           if (Store->Class == IR::RegClass::GPR && BlockOps[ScanIdx].second->Size == IR::OpSize::i64Bit &&
               Store->Offset == offsetof(FEXCore::Core::CpuStateFrame, State.rip)) {
             DeferredSyscallRipStoreIdx = static_cast<size_t>(ScanIdx);
+          }
+        }
+      }
+      FusedNZCVSelects.assign(BlockOps.size(), std::nullopt);
+      {
+        auto IsFusableSubSelectCond = [](IR::CondClass C) noexcept {
+          switch (C) {
+          case IR::CondClass::EQ:
+          case IR::CondClass::NEQ:
+          case IR::CondClass::UGE:
+          case IR::CondClass::ULT:
+          case IR::CondClass::UGT:
+          case IR::CondClass::ULE:
+          case IR::CondClass::SGE:
+          case IR::CondClass::SLT:
+          case IR::CondClass::SGT:
+          case IR::CondClass::SLE:
+          case IR::CondClass::AL: return true;
+          default: return false;
+          }
+        };
+        auto IsFusableTestSelectCond = [](IR::CondClass C) noexcept {
+          switch (C) {
+          case IR::CondClass::EQ:
+          case IR::CondClass::NEQ:
+          case IR::CondClass::MI:
+          case IR::CondClass::PL:
+          case IR::CondClass::SLT:
+          case IR::CondClass::SGE:
+          case IR::CondClass::AL: return true;
+          default: return false;
+          }
+        };
+        auto OverwritesReg = [&](IR::Ref N, const IR::IROp_Header* H, IR::PhysicalRegister R) -> bool {
+          if (!(IR::GetHasDest(H->Op) || H->Op == IR::IROps::OP_STOREREGISTER)) {
+            return false;
+          }
+          if (!(IR::PhysicalRegister(N) == R)) {
+            return false;
+          }
+          if (H->Op == IR::IROps::OP_LOADREGISTER) {
+            const auto* LR = IR.GetOp<IR::IROp_LoadRegister>(N);
+            if (LR->Class == IR::RegClass::GPR && R.AsRegClass() == IR::RegClass::GPRFixed && R.Reg == LR->Reg) {
+              return false;
+            }
+          }
+          return true;
+        };
+
+        std::optional<LoweringContext::FusedNZCVSelectInfo> ActiveCmp;
+        std::optional<IR::PhysicalRegister> Cmp1Reg;
+        std::optional<IR::PhysicalRegister> Cmp2Reg;
+        for (size_t OpIdx = 0; OpIdx < BlockOps.size(); ++OpIdx) {
+          const auto [Node, Header] = BlockOps[OpIdx];
+          switch (Header->Op) {
+          case IR::IROps::OP_SUBNZCV: {
+            ActiveCmp.reset();
+            if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
+              const auto* Op = IR.GetOp<IR::IROp_SubNZCV>(Node);
+              ActiveCmp = LoweringContext::FusedNZCVSelectInfo {Op->Src1, Op->Src2, Header->Size, false};
+              Cmp1Reg = PhysicalRegForValue(IR, Op->Src1);
+              Cmp2Reg = PhysicalRegForValue(IR, Op->Src2);
+            }
+            break;
+          }
+          case IR::IROps::OP_SUBWITHFLAGS: {
+            ActiveCmp.reset();
+            if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
+              const auto* Op = IR.GetOp<IR::IROp_SubWithFlags>(Node);
+              const auto R1 = PhysicalRegForValue(IR, Op->Src1);
+              const auto R2 = PhysicalRegForValue(IR, Op->Src2);
+              if (!((R1 && OverwritesReg(Node, Header, *R1)) || (R2 && OverwritesReg(Node, Header, *R2)))) {
+                ActiveCmp = LoweringContext::FusedNZCVSelectInfo {Op->Src1, Op->Src2, Header->Size, false};
+                Cmp1Reg = R1;
+                Cmp2Reg = R2;
+              }
+            }
+            break;
+          }
+          case IR::IROps::OP_TESTNZ:
+          case IR::IROps::OP_TESTZ: {
+            ActiveCmp.reset();
+            if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
+              IR::OrderedNodeWrapper S1 {};
+              IR::OrderedNodeWrapper S2 {};
+              if (Header->Op == IR::IROps::OP_TESTNZ) {
+                const auto* Op = IR.GetOp<IR::IROp_TestNZ>(Node);
+                S1 = Op->Src1;
+                S2 = Op->Src2;
+              } else {
+                const auto* Op = IR.GetOp<IR::IROp_TestZ>(Node);
+                S1 = Op->Src1;
+                S2 = Op->Src2;
+              }
+              ActiveCmp = LoweringContext::FusedNZCVSelectInfo {S1, S2, Header->Size, true};
+              Cmp1Reg = PhysicalRegForValue(IR, S1);
+              Cmp2Reg = PhysicalRegForValue(IR, S2);
+            }
+            break;
+          }
+          case IR::IROps::OP_NZCVSELECT:
+          case IR::IROps::OP_NZCVSELECTINCREMENT: {
+            const IR::CondClass Cond = (Header->Op == IR::IROps::OP_NZCVSELECT)
+                                         ? IR.GetOp<IR::IROp_NZCVSelect>(Node)->Cond
+                                         : IR.GetOp<IR::IROp_NZCVSelectIncrement>(Node)->Cond;
+            if (ActiveCmp.has_value()) {
+              const bool Fusable = ActiveCmp->IsTest ? IsFusableTestSelectCond(Cond) : IsFusableSubSelectCond(Cond);
+              if (Fusable) {
+                FusedNZCVSelects[OpIdx] = *ActiveCmp;
+              }
+              if ((Cmp1Reg && OverwritesReg(Node, Header, *Cmp1Reg)) ||
+                  (Cmp2Reg && OverwritesReg(Node, Header, *Cmp2Reg))) {
+                ActiveCmp.reset();
+              }
+            }
+            break;
+          }
+          case IR::IROps::OP_ADDNZCV:
+          case IR::IROps::OP_ADDWITHFLAGS:
+          case IR::IROps::OP_ANDWITHFLAGS:
+          case IR::IROps::OP_STORENZCV:
+          case IR::IROps::OP_AXFLAG:
+          case IR::IROps::OP_CARRYINVERT:
+          case IR::IROps::OP_RMIFNZCV:
+          case IR::IROps::OP_SETSMALLNZV:
+          case IR::IROps::OP_CONDSUBNZCV:
+          case IR::IROps::OP_CONDADDNZCV:
+          case IR::IROps::OP_ADCNZCV:
+          case IR::IROps::OP_SBBNZCV:
+          case IR::IROps::OP_ADCWITHFLAGS:
+          case IR::IROps::OP_SBBWITHFLAGS:
+          case IR::IROps::OP_ADCZEROWITHFLAGS:
+          case IR::IROps::OP_SHIFTFLAGS:
+          case IR::IROps::OP_ROTATEFLAGS:
+          case IR::IROps::OP_INVALIDATEFLAGS:
+          case IR::IROps::OP_LOADMEM:
+          case IR::IROps::OP_LOADMEMTSO:
+          case IR::IROps::OP_WASMLOADMEM:
+          case IR::IROps::OP_WASMLOADMEMTSO:
+          case IR::IROps::OP_STOREMEM:
+          case IR::IROps::OP_STOREMEMTSO:
+          case IR::IROps::OP_DIV:
+          case IR::IROps::OP_UDIV:
+          case IR::IROps::OP_ATOMICSWAP:
+          case IR::IROps::OP_ATOMICFETCHADD:
+          case IR::IROps::OP_ATOMICFETCHSUB:
+          case IR::IROps::OP_ATOMICFETCHAND:
+          case IR::IROps::OP_ATOMICFETCHCLR:
+          case IR::IROps::OP_ATOMICFETCHOR:
+          case IR::IROps::OP_ATOMICFETCHXOR:
+          case IR::IROps::OP_ATOMICFETCHNEG:
+          case IR::IROps::OP_CAS:
+          case IR::IROps::OP_CASPAIR:
+          case IR::IROps::OP_SYSCALL:
+          case IR::IROps::OP_WASMSYSCALL:
+          case IR::IROps::OP_THUNK:
+          case IR::IROps::OP_BREAK:
+          case IR::IROps::OP_CPUID:
+          case IR::IROps::OP_CALLBACKRETURN:
+          case IR::IROps::OP_MEMSET:
+          case IR::IROps::OP_MEMCPY:
+          case IR::IROps::OP_WASMREPMEMSET32:
+          case IR::IROps::OP_WASMREPMEMCPY32:
+          case IR::IROps::OP_LOADCONTEXT:
+          case IR::IROps::OP_LOADCONTEXTPAIR:
+          case IR::IROps::OP_LOADCONTEXTINDEXED:
+          case IR::IROps::OP_STORECONTEXT:
+          case IR::IROps::OP_STORECONTEXTPAIR:
+          case IR::IROps::OP_STORECONTEXTINDEXED:
+          case IR::IROps::OP_CONTEXTCLEAR:
+            ActiveCmp.reset();
+            break;
+          default:
+            if (ActiveCmp.has_value() &&
+                ((Cmp1Reg && OverwritesReg(Node, Header, *Cmp1Reg)) ||
+                 (Cmp2Reg && OverwritesReg(Node, Header, *Cmp2Reg)))) {
+              ActiveCmp.reset();
+            }
+            break;
           }
         }
       }
@@ -8023,6 +8203,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_SELECT:
         case IR::IROps::OP_NZCVSELECT:
         case IR::IROps::OP_NZCVSELECTINCREMENT:
+          if (!FusedNZCVSelects[Rev].has_value()) {
+            Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
+          }
+          break;
         case IR::IROps::OP_NZCVSELECTV:
         case IR::IROps::OP_NEG:
         case IR::IROps::OP_ADC:
@@ -8617,6 +8801,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_ENTRYPOINTOFFSET: Context.Op_EntrypointOffset(CodeNode, IROp); break;
       case IR::IROps::OP_NZCVSELECT:
       case IR::IROps::OP_NZCVSELECTINCREMENT:
+        Context.ActiveFusedNZCVSelect =
+          (CurOpIndex < FusedNZCVSelects.size() && FusedNZCVSelects[CurOpIndex].has_value())
+            ? &*FusedNZCVSelects[CurOpIndex]
+            : nullptr;
+        Context.Op_ConditionalSelect(CodeNode, IROp);
+        Context.ActiveFusedNZCVSelect = nullptr;
+        break;
       case IR::IROps::OP_SELECT: Context.Op_ConditionalSelect(CodeNode, IROp); break;
       case IR::IROps::OP_NZCVSELECTV: EmitVectorConditionalSelect(Context, CodeNode, IROp); break;
       case IR::IROps::OP_CONDADDNZCV:

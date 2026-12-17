@@ -94,15 +94,107 @@ void EmitShiftCount(CodeEmitter::FunctionEmitter& Function, const IR::IRListView
 
 
 void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  auto EmitNZCVOrFusedCond = [&](IR::CondClass Cond) {
+    if (ActiveFusedNZCVSelect == nullptr) {
+      EmitNZCVCondition(Function, Cond);
+      return;
+    }
+    if (Cond == IR::CondClass::AL) {
+      Function.I32Const(1);
+      return;
+    }
+    if (!ActiveFusedNZCVSelect->IsTest) {
+      IR::IROp_CondJump CondJump;
+      CondJump.Cmp1 = ActiveFusedNZCVSelect->Cmp1;
+      CondJump.Cmp2 = ActiveFusedNZCVSelect->Cmp2;
+      CondJump.Cond = Cond;
+      CondJump.CompareSize = ActiveFusedNZCVSelect->CompareSize;
+      CondJump.FromNZCV = false;
+      EmitCondJumpCondition(Function, IR, &CondJump, GuestEntry);
+      return;
+    }
+    const uint32_t Width = IR::OpSizeAsBits(ActiveFusedNZCVSelect->CompareSize);
+    const bool Same = IsSameOperand(ActiveFusedNZCVSelect->Cmp1, ActiveFusedNZCVSelect->Cmp2);
+    if (Width == 32) {
+      EmitValue(Function, IR, ActiveFusedNZCVSelect->Cmp1, GuestEntry);
+      Function.I32WrapI64();
+      if (!Same) {
+        EmitValue(Function, IR, ActiveFusedNZCVSelect->Cmp2, GuestEntry);
+        Function.I32WrapI64();
+        Function.I32And();
+      }
+      switch (Cond) {
+      case IR::CondClass::EQ: Function.I32Eqz(); break;
+      case IR::CondClass::NEQ:
+        Function.I32Const(0);
+        Function.I32Ne();
+        break;
+      case IR::CondClass::MI:
+      case IR::CondClass::SLT:
+        Function.I32Const(0);
+        Function.I32LtS();
+        break;
+      case IR::CondClass::PL:
+      case IR::CondClass::SGE:
+        Function.I32Const(0);
+        Function.I32GeS();
+        break;
+      default:
+        Require(false, "Wasm64 fused TestNZCVSelect encountered unsupported condition {}", static_cast<uint32_t>(Cond));
+        break;
+      }
+    } else {
+      EmitValue(Function, IR, ActiveFusedNZCVSelect->Cmp1, GuestEntry);
+      if (!Same) {
+        EmitValue(Function, IR, ActiveFusedNZCVSelect->Cmp2, GuestEntry);
+        Function.I64And();
+      }
+      switch (Cond) {
+      case IR::CondClass::EQ: Function.I64Eqz(); break;
+      case IR::CondClass::NEQ:
+        Function.I64Const(0);
+        Function.I64Ne();
+        break;
+      case IR::CondClass::MI:
+      case IR::CondClass::SLT:
+        Function.I64Const(0);
+        Function.I64LtS();
+        break;
+      case IR::CondClass::PL:
+      case IR::CondClass::SGE:
+        Function.I64Const(0);
+        Function.I64GeS();
+        break;
+      default:
+        Require(false, "Wasm64 fused TestNZCVSelect encountered unsupported condition {}", static_cast<uint32_t>(Cond));
+        break;
+      }
+    }
+  };
+
   if (IROp->Op == IR::IROps::OP_NZCVSELECT) {
     (void)RequireIntegerBitWidth(IROp->Size);
     const auto* Select = IR.GetOp<IR::IROp_NZCVSelect>(CodeNode);
     if (IsSameOperand(Select->TrueVal, Select->FalseVal)) {
       EmitValue(Function, IR, Select->TrueVal, GuestEntry);
     } else {
+      uint64_t TrueConst = 0;
+      uint64_t FalseConst = 0;
+      if (IROp->Size <= IR::OpSize::i64Bit &&
+          TryResolveConstantValue(Select->TrueVal, TrueConst) &&
+          TryResolveConstantValue(Select->FalseVal, FalseConst) &&
+          ((TrueConst == 1 && FalseConst == 0) || (TrueConst == 0 && FalseConst == 1))) {
+        EmitNZCVOrFusedCond(Select->Cond);
+        if (TrueConst == 0) {
+          Function.I32Eqz();
+        }
+        Function.I64ExtendI32U();
+        Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+        return;
+      }
       EmitValue(Function, IR, Select->TrueVal, GuestEntry);
       EmitValue(Function, IR, Select->FalseVal, GuestEntry);
-      EmitNZCVCondition(Function, Select->Cond);
+      EmitNZCVOrFusedCond(Select->Cond);
       Function.Select();
     }
     NormalizeIntegerTop(Function, IROp->Size);
@@ -120,7 +212,7 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
     EmitValue(Function, IR, Select->FalseVal, GuestEntry);
     Function.I64Const(1);
     Function.I64Add();
-    EmitNZCVCondition(Function, Select->Cond);
+    EmitNZCVOrFusedCond(Select->Cond);
     Function.Select();
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));

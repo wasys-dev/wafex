@@ -126,6 +126,36 @@ const setGpr = (dv, base, idx, val) => {
   console.log('[V8 PASS] ARM64 SubCondSub (CMP + CCMP + B.cc) fusion');
 }
 
+// 1d. ARM64 CMP + CSET + CSET + SUB (SubNZCV -> NZCVSELECT fusion, dead-NZCV and live-NZCV)
+{
+  const deadCases = [
+    [10n, 5n, 1n],
+    [5n, 5n, 0n],
+    [0xFFFFFFFDn, 2n, 0xFFFFFFFFn],
+    [0x7FFFFFFFn, 0x80000000n, 1n],
+  ];
+  for (const [w2, w0, expW0] of deadCases) {
+    const r = runWasm(path.join(outDir, 'fexir_arm64_cmp_cset_dead.wasm'), (dv, base) => {
+      setGpr(dv, base, 0, w0);
+      setGpr(dv, base, 2, w2);
+      setGpr(dv, base, 3, 7n);
+    });
+    assert.equal(r.exitReason, 1n, `CmpCsetDead (${w2},${w0}) exitReason`);
+    assert.equal(getGpr(r.dv, r.statePtr, 0) & 0xFFFFFFFFn, expW0, `CmpCsetDead (${w2},${w0}) W0`);
+    assert.equal(r.dv.getUint32(r.statePtr + OFFSETS.flags, true), 0x60000000, 'CmpCsetDead final NZCV = Z|C');
+  }
+
+  const liveRun = runWasm(path.join(outDir, 'fexir_arm64_cmp_cset_live.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, 0x80000000n);
+    setGpr(dv, base, 2, 0x7FFFFFFFn);
+  });
+  assert.equal(liveRun.exitReason, 1n, 'CmpCsetLive exitReason');
+  assert.equal(getGpr(liveRun.dv, liveRun.statePtr, 1), 1n, 'CmpCsetLive W1 = 1');
+  // 0x7fffffff - 0x80000000 = 0xffffffff (N=1, Z=0, C=0, V=1 -> 0x90000000)
+  assert.equal(liveRun.dv.getUint32(liveRun.statePtr + OFFSETS.flags, true), 0x90000000, 'CmpCsetLive NZCV preserved');
+  console.log('[V8 PASS] ARM64 SubNZCV -> NZCVSELECT fusion (dead + live NZCV)');
+}
+
 // 2. ARM32 A32 V8 execution
 {
   const { exitReason, dv, statePtr } = runWasm(path.join(outDir, 'fexir_arm32.wasm'));

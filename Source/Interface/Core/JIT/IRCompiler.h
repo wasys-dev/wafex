@@ -448,6 +448,13 @@ namespace Wasm64 {
     };
     const fextl::vector<EntryPointTarget>* EntryPointTargets = nullptr;
     const fextl::vector<EntryPointTarget>* ReturnTargets = nullptr;
+    struct FusedNZCVSelectInfo {
+      IR::OrderedNodeWrapper Cmp1 {};
+      IR::OrderedNodeWrapper Cmp2 {};
+      IR::OpSize CompareSize {IR::OpSize::i64Bit};
+      bool IsTest {false};
+    };
+    const FusedNZCVSelectInfo* ActiveFusedNZCVSelect {nullptr};
     bool CheckTF = false;
     fextl::vector<size_t>* SelfReturnCallRelocs = nullptr;
     bool HasHoistedPageCache = false;
