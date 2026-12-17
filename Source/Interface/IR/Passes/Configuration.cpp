@@ -24,10 +24,10 @@ public:
     if (!Manager || Manager->IsX86GuestMode()) {
       NormalizeWasmSMCBranches(IREmit);
     }
+    NormalizeWasmLocalContextForwarding(IREmit);
     NormalizeWasmAlgebraic(IREmit);
     NormalizeWasmFlagSelects(IREmit);
     NormalizeWasmDeadFlagALU(IREmit);
-    NormalizeWasmLocalContextForwarding(IREmit);
     NormalizeWasmContextAccesses(IREmit);
   }
 };

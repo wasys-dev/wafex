@@ -147,41 +147,60 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         return false;
       };
 
+      auto EmitFoldedConst = [&](uint64_t Value) {
+        if (Header->Size == IR::OpSize::i32Bit) {
+          Value &= 0xFFFFFFFFULL;
+        }
+        IREmit->SetWriteCursorBefore(Node);
+        auto C = IREmit->_Constant(Value);
+        C.first->Header.Size = Header->Size;
+        IREmit->ReplaceUsesWithAfter(Node, C.Node, Node);
+        ToRemove.push_back(Node);
+      };
+
       switch (Header->Op) {
       case IR::OP_ADD: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Add>(Node);
-        TryIdentity(Op->Src1, Op->Src2, true);
+        uint64_t C1 = 0, C2 = 0;
+        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+          EmitFoldedConst(C1 + C2);
+        } else {
+          TryIdentity(Op->Src1, Op->Src2, true);
+        }
         break;
       }
       case IR::OP_SUB: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Sub>(Node);
-        if (!TryIdentity(Op->Src1, Op->Src2, false)) {
+        uint64_t C1 = 0, C2 = 0;
+        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+          EmitFoldedConst(C1 - C2);
+        } else if (!TryIdentity(Op->Src1, Op->Src2, false)) {
           if (Op->Src1.IsPointer() && Op->Src2.IsPointer() &&
               CurrentIR.GetNode(Op->Src1) == CurrentIR.GetNode(Op->Src2)) {
-            IREmit->SetWriteCursorBefore(Node);
-            auto Z = IREmit->_Constant(0);
-            Z.first->Header.Size = Header->Size;
-            IREmit->ReplaceUsesWithAfter(Node, Z.Node, Node);
-            ToRemove.push_back(Node);
+            EmitFoldedConst(0);
           }
         }
         break;
       }
       case IR::OP_OR: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Or>(Node);
-        TryIdentity(Op->Src1, Op->Src2, true);
+        uint64_t C1 = 0, C2 = 0;
+        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+          EmitFoldedConst(C1 | C2);
+        } else {
+          TryIdentity(Op->Src1, Op->Src2, true);
+        }
         break;
       }
       case IR::OP_XOR: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Xor>(Node);
-        if (!TryIdentity(Op->Src1, Op->Src2, true)) {
+        uint64_t C1 = 0, C2 = 0;
+        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+          EmitFoldedConst(C1 ^ C2);
+        } else if (!TryIdentity(Op->Src1, Op->Src2, true)) {
           if (Op->Src1.IsPointer() && Op->Src2.IsPointer() &&
               CurrentIR.GetNode(Op->Src1) == CurrentIR.GetNode(Op->Src2)) {
-            IREmit->SetWriteCursorBefore(Node);
-            auto Z = IREmit->_Constant(0);
-            Z.first->Header.Size = Header->Size;
-            IREmit->ReplaceUsesWithAfter(Node, Z.Node, Node);
-            ToRemove.push_back(Node);
+            EmitFoldedConst(0);
           }
         }
         break;
@@ -190,13 +209,11 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         const auto* Op = CurrentIR.GetOp<IR::IROp_And>(Node);
         uint64_t C1 = 0, C2 = 0;
         const uint64_t AllOnes = (Header->Size == IR::OpSize::i32Bit) ? 0xFFFFFFFFULL : ~0ULL;
-        if ((TryGetConstValue(CurrentIR, Op->Src2, C2) && C2 == 0) ||
+        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+          EmitFoldedConst(C1 & C2);
+        } else if ((TryGetConstValue(CurrentIR, Op->Src2, C2) && C2 == 0) ||
             (TryGetConstValue(CurrentIR, Op->Src1, C1) && C1 == 0)) {
-          IREmit->SetWriteCursorBefore(Node);
-          auto Z = IREmit->_Constant(0);
-          Z.first->Header.Size = Header->Size;
-          IREmit->ReplaceUsesWithAfter(Node, Z.Node, Node);
-          ToRemove.push_back(Node);
+          EmitFoldedConst(0);
         } else if (TryGetConstValue(CurrentIR, Op->Src2, C2) && (C2 & AllOnes) == AllOnes && Op->Src1.IsPointer()) {
           IR::Ref S1 = CurrentIR.GetNode(Op->Src1);
           if (CurrentIR.GetOp<IR::IROp_Header>(S1)->Size == Header->Size) {
@@ -215,13 +232,11 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_MUL: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Mul>(Node);
         uint64_t C1 = 0, C2 = 0;
-        if ((TryGetConstValue(CurrentIR, Op->Src2, C2) && C2 == 0) ||
+        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+          EmitFoldedConst(C1 * C2);
+        } else if ((TryGetConstValue(CurrentIR, Op->Src2, C2) && C2 == 0) ||
             (TryGetConstValue(CurrentIR, Op->Src1, C1) && C1 == 0)) {
-          IREmit->SetWriteCursorBefore(Node);
-          auto Z = IREmit->_Constant(0);
-          Z.first->Header.Size = Header->Size;
-          IREmit->ReplaceUsesWithAfter(Node, Z.Node, Node);
-          ToRemove.push_back(Node);
+          EmitFoldedConst(0);
         } else if (TryGetConstValue(CurrentIR, Op->Src2, C2) && C2 == 1 && Op->Src1.IsPointer()) {
           IR::Ref S1 = CurrentIR.GetNode(Op->Src1);
           if (CurrentIR.GetOp<IR::IROp_Header>(S1)->Size == Header->Size) {
@@ -239,22 +254,54 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
       case IR::OP_LSHL: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Lshl>(Node);
-        TryIdentity(Op->Src1, Op->Src2, false);
+        uint64_t C1 = 0, C2 = 0;
+        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+          if (Header->Size == IR::OpSize::i32Bit) {
+            EmitFoldedConst(static_cast<uint32_t>(C1) << (C2 & 31));
+          } else {
+            EmitFoldedConst(C1 << (C2 & 63));
+          }
+        } else {
+          TryIdentity(Op->Src1, Op->Src2, false);
+        }
         break;
       }
       case IR::OP_LSHR: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Lshr>(Node);
-        TryIdentity(Op->Src1, Op->Src2, false);
+        uint64_t C1 = 0, C2 = 0;
+        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+          if (Header->Size == IR::OpSize::i32Bit) {
+            EmitFoldedConst(static_cast<uint32_t>(C1) >> (C2 & 31));
+          } else {
+            EmitFoldedConst(C1 >> (C2 & 63));
+          }
+        } else {
+          TryIdentity(Op->Src1, Op->Src2, false);
+        }
         break;
       }
       case IR::OP_ASHR: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Ashr>(Node);
-        TryIdentity(Op->Src1, Op->Src2, false);
+        uint64_t C1 = 0, C2 = 0;
+        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+          if (Header->Size == IR::OpSize::i32Bit) {
+            EmitFoldedConst(static_cast<uint32_t>(static_cast<int32_t>(C1) >> (C2 & 31)));
+          } else {
+            EmitFoldedConst(static_cast<uint64_t>(static_cast<int64_t>(C1) >> (C2 & 63)));
+          }
+        } else {
+          TryIdentity(Op->Src1, Op->Src2, false);
+        }
         break;
       }
       case IR::OP_BFE: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Bfe>(Node);
-        if (Op->lsb == 0 && Op->Src.IsPointer()) {
+        uint64_t C1 = 0;
+        if (TryGetConstValue(CurrentIR, Op->Src, C1)) {
+          const uint64_t Mask = Op->Width >= 64 ? ~0ULL : ((1ULL << Op->Width) - 1ULL);
+          const uint64_t Val = (Op->Width == 0 || Op->lsb >= 64) ? 0ULL : ((C1 >> Op->lsb) & Mask);
+          EmitFoldedConst(Val);
+        } else if (Op->lsb == 0 && Op->Src.IsPointer()) {
           IR::Ref SrcNode = CurrentIR.GetNode(Op->Src);
           const auto* SrcH = CurrentIR.GetOp<IR::IROp_Header>(SrcNode);
           if (Op->Width == 32 && IsKnownZeroExt32(CurrentIR, SrcNode)) {
@@ -266,6 +313,18 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
             IREmit->ReplaceUsesWithAfter(Node, SrcNode, Node);
             ToRemove.push_back(Node);
           }
+        }
+        break;
+      }
+      case IR::OP_SBFE: {
+        const auto* Op = CurrentIR.GetOp<IR::IROp_Sbfe>(Node);
+        uint64_t C1 = 0;
+        if (TryGetConstValue(CurrentIR, Op->Src, C1) && Op->Width > 0 && Op->Width <= 64 && Op->lsb < 64) {
+          const uint64_t Shifted = C1 >> Op->lsb;
+          const uint64_t Val = Op->Width == 64
+            ? Shifted
+            : static_cast<uint64_t>(static_cast<int64_t>(Shifted << (64 - Op->Width)) >> (64 - Op->Width));
+          EmitFoldedConst(Val);
         }
         break;
       }
@@ -359,6 +418,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
     IR::OpSize Size;
     IR::RegClass Class;
     IR::Ref Value;
+    IR::Ref LastStoreNode {nullptr};
   };
   std::array<CachedSlot, 64> ActiveStores {};
   size_t ActiveCount = 0;
@@ -380,6 +440,12 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
     ActiveCount = Out;
   };
 
+  auto ClearPendingStores = [&]() {
+    for (size_t I = 0; I < ActiveCount; ++I) {
+      ActiveStores[I].LastStoreNode = nullptr;
+    }
+  };
+
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     ActiveCount = 0;
     Nodes.clear();
@@ -394,6 +460,13 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
       case IR::OP_STORECONTEXT: {
         const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
         const uint32_t Bytes = SizeBytes(Header->Size);
+        for (size_t I = 0; I < ActiveCount; ++I) {
+          const auto& Slot = ActiveStores[I];
+          if (Slot.LastStoreNode != nullptr && Slot.Offset == Store->Offset &&
+              Slot.Class == Store->Class && Slot.Bytes <= Bytes) {
+            ToRemove.push_back(Slot.LastStoreNode);
+          }
+        }
         InvalidateRange(Store->Offset, Bytes);
         const bool IsSupportedGPR =
           Store->Class == IR::RegClass::GPR &&
@@ -404,7 +477,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
         if ((IsSupportedGPR || IsSupportedFPR) && Store->Value.IsPointer() && ActiveCount < ActiveStores.size()) {
           IR::Ref ValNode = CurrentIR.GetNode(Store->Value);
           if (CurrentIR.GetOp<IR::IROp_Header>(ValNode)->Size == Header->Size) {
-            ActiveStores[ActiveCount++] = {Store->Offset, Bytes, Header->Size, Store->Class, ValNode};
+            ActiveStores[ActiveCount++] = {Store->Offset, Bytes, Header->Size, Store->Class, ValNode, Node};
           }
         }
         break;
@@ -424,14 +497,50 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
               break;
             }
           }
-          if (!Forwarded && ActiveCount < ActiveStores.size()) {
+          if (!Forwarded) {
             const uint32_t Bytes = SizeBytes(Header->Size);
-            InvalidateRange(Load->Offset, Bytes);
-            ActiveStores[ActiveCount++] = {Load->Offset, Bytes, Header->Size, Load->Class, Node};
+            const uint32_t End = Load->Offset + Bytes;
+            for (size_t I = 0; I < ActiveCount; ++I) {
+              const uint32_t SlotStart = ActiveStores[I].Offset;
+              const uint32_t SlotEnd = SlotStart + ActiveStores[I].Bytes;
+              if (Load->Offset < SlotEnd && End > SlotStart) {
+                ActiveStores[I].LastStoreNode = nullptr;
+              }
+            }
+            if (ActiveCount < ActiveStores.size()) {
+              InvalidateRange(Load->Offset, Bytes);
+              ActiveStores[ActiveCount++] = {Load->Offset, Bytes, Header->Size, Load->Class, Node, nullptr};
+            }
           }
+        } else {
+          ClearPendingStores();
         }
         break;
       }
+      case IR::OP_LOADMEM:
+      case IR::OP_LOADMEMPAIR:
+      case IR::OP_LOADMEMTSO:
+      case IR::OP_STOREMEM:
+      case IR::OP_STOREMEMPAIR:
+      case IR::OP_STOREMEMTSO:
+      case IR::OP_WASMLOADMEM:
+      case IR::OP_WASMLOADMEMTSO:
+      case IR::OP_CAS:
+      case IR::OP_CASPAIR:
+      case IR::OP_ATOMICSWAP:
+      case IR::OP_ATOMICFETCHADD:
+      case IR::OP_ATOMICFETCHSUB:
+      case IR::OP_ATOMICFETCHAND:
+      case IR::OP_ATOMICFETCHCLR:
+      case IR::OP_ATOMICFETCHOR:
+      case IR::OP_ATOMICFETCHXOR:
+      case IR::OP_ATOMICFETCHNEG:
+      case IR::OP_LOADCONTEXTINDEXED:
+      case IR::OP_LOADCONTEXTPAIR:
+      case IR::OP_DIV:
+      case IR::OP_UDIV:
+        ClearPendingStores();
+        break;
       case IR::OP_SYSCALL:
       case IR::OP_WASMSYSCALL:
       case IR::OP_THUNK:
