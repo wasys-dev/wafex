@@ -5260,6 +5260,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         UsedRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RAX);
         DirtyRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RAX);
+      } else if (IROp->Op == IR::IROps::OP_SYSCALL && SystemImports.IsArm64Guest &&
+                 SystemImports.FastSyscall && (SystemImports.RawSyscallFlags || SystemImports.RawSyscall0)) {
+        HasInlineableSyscall = true;
       }
       if (IROp->Op == IR::IROps::OP_VFADDSCALARINSERT || IROp->Op == IR::IROps::OP_VFSUBSCALARINSERT ||
           IROp->Op == IR::IROps::OP_VFMULSCALARINSERT || IROp->Op == IR::IROps::OP_VFDIVSCALARINSERT ||
@@ -6354,7 +6357,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const bool HasInternalLoop =
     std::any_of(NeedsLoopBudgetCheck.begin(), NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
   const bool HasLocalBudget =
-    HasInternalLoop && !HasStringMemOp && (EntryPointTargets.size() <= 4 || (HasInlineableSyscall && EntryPointTargets.size() <= 96));
+    HasInternalLoop && !HasStringMemOp && (EntryPointTargets.size() <= 64 || (HasInlineableSyscall && EntryPointTargets.size() <= 96));
 
   auto EmitPrologueBudgetYield = [&]() {
     constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
@@ -6729,8 +6732,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             "Wasm64 prologue could not load FastFlags");
     Function.LocalSet(WasmMruReadDeltaLocal);
     Function.LocalGet(WasmMruReadPageLocal);
-    Require(Function.I64Load(offsetof(WasmFastSyscallContext, FdModeTable)),
-            "Wasm64 prologue could not load FdModeTable");
+    Require(Function.I64Load(SystemImports.IsArm64Guest ? offsetof(WasmFastSyscallContext, SudEnabledPtr)
+                                                        : offsetof(WasmFastSyscallContext, FdModeTable)),
+            "Wasm64 prologue could not load hoisted fast-syscall context field");
     Function.LocalSet(WasmMruWritePageLocal);
     Function.End();
     if (HasDeferredSyscallR11) {

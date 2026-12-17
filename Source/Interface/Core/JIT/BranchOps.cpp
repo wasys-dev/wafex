@@ -1612,29 +1612,50 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         BranchArm64FastMiss("Wasm64 could not branch on non-Arm64 guest at fast syscall");
       }
 
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(FastCtxPtrOffset), "Wasm64 could not load FastSyscallContext ptr");
-      Function.LocalTee(WasmScratchLocal1);
-      Function.I64Eqz();
-      BranchArm64FastMiss("Wasm64 could not branch on null FastSyscallContext");
+      if (HasHoistedFastSyscall && SystemImports->IsArm64Guest) {
+        Function.LocalGet(WasmMruReadPageLocal);
+        Function.I64Eqz();
+        BranchArm64FastMiss("Wasm64 could not branch on null hoisted FastSyscallContext");
 
-      Function.LocalGet(WasmScratchLocal1);
-      Require(Function.I32Load(offsetof(WasmFastSyscallContext, FastFlags)),
-              "Wasm64 could not load FastSyscallContext::FastFlags");
-      Function.I32Const(static_cast<int32_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
-      Function.I32And();
-      Function.I32Eqz();
-      BranchArm64FastMiss("Wasm64 could not branch on FastFlags");
+        Function.LocalGet(WasmMruReadDeltaLocal);
+        Function.I32WrapI64();
+        Function.I32Const(static_cast<int32_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
+        Function.I32And();
+        Function.I32Eqz();
+        BranchArm64FastMiss("Wasm64 could not branch on hoisted FastFlags");
 
-      Function.LocalGet(WasmScratchLocal1);
-      Require(Function.I64Load(offsetof(WasmFastSyscallContext, SudEnabledPtr)),
-              "Wasm64 could not load FastSyscallContext::SudEnabledPtr");
-      Function.LocalTee(WasmScratchLocal0);
-      Function.I64Eqz();
-      BranchArm64FastMiss("Wasm64 could not branch on null SudEnabledPtr");
-      Function.LocalGet(WasmScratchLocal0);
-      Require(Function.I32Load(0), "Wasm64 could not load SudEnabled");
-      BranchArm64FastMiss("Wasm64 could not branch on active SUD");
+        Function.LocalGet(WasmMruWritePageLocal);
+        Function.LocalTee(WasmScratchLocal0);
+        Function.I64Eqz();
+        BranchArm64FastMiss("Wasm64 could not branch on null hoisted SudEnabledPtr");
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I32Load(0), "Wasm64 could not load SudEnabled");
+        BranchArm64FastMiss("Wasm64 could not branch on active SUD");
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(FastCtxPtrOffset), "Wasm64 could not load FastSyscallContext ptr");
+        Function.LocalTee(WasmScratchLocal1);
+        Function.I64Eqz();
+        BranchArm64FastMiss("Wasm64 could not branch on null FastSyscallContext");
+
+        Function.LocalGet(WasmScratchLocal1);
+        Require(Function.I32Load(offsetof(WasmFastSyscallContext, FastFlags)),
+                "Wasm64 could not load FastSyscallContext::FastFlags");
+        Function.I32Const(static_cast<int32_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
+        Function.I32And();
+        Function.I32Eqz();
+        BranchArm64FastMiss("Wasm64 could not branch on FastFlags");
+
+        Function.LocalGet(WasmScratchLocal1);
+        Require(Function.I64Load(offsetof(WasmFastSyscallContext, SudEnabledPtr)),
+                "Wasm64 could not load FastSyscallContext::SudEnabledPtr");
+        Function.LocalTee(WasmScratchLocal0);
+        Function.I64Eqz();
+        BranchArm64FastMiss("Wasm64 could not branch on null SudEnabledPtr");
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I32Load(0), "Wasm64 could not load SudEnabled");
+        BranchArm64FastMiss("Wasm64 could not branch on active SUD");
+      }
 
       // Arm64 __NR_{sched_yield=124, getpid=172, getppid=173, gettid=178} match wasm64 linux.syscall_flags.
       if (KnownArm64Leaf) {

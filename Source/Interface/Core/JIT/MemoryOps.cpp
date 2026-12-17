@@ -528,7 +528,7 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     IR::Ref Node;
     const IR::IROp_Header* Op;
   };
-  std::array<LookbackItem, 4> Lookback {};
+  std::array<LookbackItem, 8> Lookback {};
   size_t LookbackCount = 0;
   auto Prev = IR.at(First);
   while (Prev != IR.begin() && LookbackCount < Lookback.size()) {
