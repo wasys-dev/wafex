@@ -171,6 +171,24 @@ namespace {
     const bool DeadResult = IsDeadVectorFloatRoundResult(CodeNode);
     const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
 
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      if (DeadResult) {
+        return;
+      }
+      if (IROp->Size == IR::OpSize::i128Bit) {
+        EmitVectorValue(Function, Context.IR, Op->Vector, Context.GuestEntry);
+      } else {
+        EmitFPRValue(Function, Context.IR, Op->Vector);
+      }
+      EmitSIMD128Round(Function, IROp->ElementSize, Op->Round);
+      if (IROp->Size == IR::OpSize::i64Bit) {
+        Function.I64Const(0);
+        Require(Function.I64x2ReplaceLane(1), "Wasm64 could not clear the high half of a 64-bit SSE ROUND result");
+      }
+      Function.LocalSet(VectorFloatRoundDestinationLocal(CodeNode));
+      return;
+    }
+
     // Keep the original input and build the result on the Wasm operand stack
     // so unmasked exceptions leave the destination untouched even when it
     // aliases source.
