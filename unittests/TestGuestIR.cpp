@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <FEXCore/Core/GuestState.h>
+#include "Interface/Core/Frontends/GuestFrontend.h"
 #include "Interface/Core/GuestIRCompiler.h"
 #include "Linux/Utils/ELFContainer.h"
 #include "LinuxSyscalls/Guest/GuestSyscallTable.h"
@@ -254,6 +255,21 @@ int main(int argc, char** argv) {
   CHECK(FEX::HLE::TranslateGuestSyscallToX32(FEXCore::GuestArch::Arm32, 20) == 20);     // getpid
   CHECK(FEX::HLE::TranslateGuestSyscallToX32(FEXCore::GuestArch::Arm32, 248) == 252);   // exit_group
   CHECK(FEX::HLE::TranslateGuestSyscallToX32(FEXCore::GuestArch::RiscV32, 64) == 4);    // write
+
+  // Verify Frontends/X86 bridge, GuestState offsets, and FEX::HLE::Guest::* namespaces
+  static_assert(FEXCore::Frontend::GuestArchUsesNativeX86Frontend(FEXCore::GuestArch::X86_64));
+  static_assert(FEXCore::Frontend::GuestArchUsesNativeX86Frontend(FEXCore::GuestArch::X86_32));
+  static_assert(!FEXCore::Frontend::GuestArchUsesNativeX86Frontend(FEXCore::GuestArch::Arm64));
+  static_assert(!FEXCore::Frontend::GuestArchUsesNativeX86Frontend(FEXCore::GuestArch::Arm32));
+  static_assert(!FEXCore::Frontend::GuestArchUsesNativeX86Frontend(FEXCore::GuestArch::RiscV64));
+  static_assert(!FEXCore::Frontend::GuestArchUsesNativeX86Frontend(FEXCore::GuestArch::RiscV32));
+  static_assert(!FEXCore::Frontend::GuestArchUsesNativeX86Frontend(FEXCore::GuestArch::Unknown));
+  CHECK(FEXCore::Frontend::X86::IsNativeX86FrontendLinked());
+  static_assert(FEXCore::Frontend::CPUStateOffsets::RIP == offsetof(FEXCore::Core::CPUState, rip));
+  CHECK(std::strcmp(FEX::HLE::Guest::Arm64::LookupSyscallName(93), "exit") == 0);
+  CHECK(std::strcmp(FEX::HLE::Guest::Arm32::LookupSyscallName(20), "getpid") == 0);
+  CHECK(std::strcmp(FEX::HLE::Guest::RiscV64::LookupSyscallName(64), "write") == 0);
+  CHECK(std::strcmp(FEX::HLE::Guest::RiscV32::LookupSyscallName(64), "write") == 0);
 
   // Verify ELFContainer multi-architecture classification
   using ELFT = ELFLoader::ELFContainer::ELFType;

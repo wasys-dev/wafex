@@ -166,8 +166,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Emitter.ResetWorkingList();
 
   uint32_t DecodedInsns = 0;
-  if (Arch == FEXCore::GuestArch::Unknown) {
-    Result.Error = "Unsupported GuestArch for GuestIRCompiler";
+  if (Arch == FEXCore::GuestArch::Unknown || FEXCore::Frontend::GuestArchUsesNativeX86Frontend(Arch)) {
+    Result.Error = "GuestIRCompiler only compiles non-x86 guest frontends (x86/x86_64 uses native FEX Frontend)";
     return Result;
   }
   const bool Emitted = FEXCore::Frontend::DecodeGuestRegion(

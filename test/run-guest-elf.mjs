@@ -393,11 +393,19 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
         setGpr(retRegIdx, len);
       } else if (name === 'uname') {
         const uts = arg(0);
+        const linuxUnameMachine = {
+          arm64: 'aarch64',
+          arm32: 'armv7l',
+          riscv64: 'riscv64',
+          riscv32: 'riscv32',
+          x86_64: 'x86_64',
+          x86_32: 'i686',
+        }[manifest.arch] || manifest.arch;
         bytes.fill(0, uts, uts + 390);
         bytes.set(Buffer.from('Linux\0'), uts);
         bytes.set(Buffer.from('wasys\0'), uts + 65);
         bytes.set(Buffer.from('6.12.0-wasm\0'), uts + 130);
-        bytes.set(Buffer.from(manifest.arch + '\0'), uts + 260);
+        bytes.set(Buffer.from(linuxUnameMachine + '\0'), uts + 260);
         setGpr(retRegIdx, 0);
       } else if (name === 'fstat' || name === 'newfstatat') {
         const fd = arg(0);
