@@ -167,6 +167,7 @@ struct WasmSystemImports {
   // Emit direct native Wasm IEEE-754 scalar/vector float ops without x86
   // MXCSR checks or SSE runtime helper imports (for non-x86 guests).
   bool NativeFloatMath = false;
+  bool IsArm64Guest = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and
   // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
   // at *DirectFunctionBaseIndex + 1 + i).
@@ -243,6 +244,10 @@ namespace Wasm64 {
   constexpr uint32_t WasmExtGPRLocalBase = WasmDefaultMxcsrLocal + 1;
   constexpr uint32_t GuestExtVecCount = 16;
   constexpr uint32_t WasmExtVecLocalBase = WasmExtGPRLocalBase + GuestExtGPRCount;
+  constexpr uint32_t WasmMruWrite2PageLocal = WasmExtVecLocalBase + GuestExtVecCount;
+  constexpr uint32_t WasmMruWrite2DeltaLocal = WasmMruWrite2PageLocal + 1;
+  constexpr uint32_t WasmMruRead2PageLocal = WasmMruWrite2DeltaLocal + 1;
+  constexpr uint32_t WasmMruRead2DeltaLocal = WasmMruRead2PageLocal + 1;
   constexpr uint64_t WasmInvalidStackPageSentinel = UINT64_C(0x5A5A5A5A5A5A5001);
 
   inline uint64_t ResolveSignedGuestOffset(uint64_t Base, uint32_t Offset) noexcept {
@@ -423,6 +428,7 @@ namespace Wasm64 {
     WasmImportTracker* ImportTracker = nullptr;
     WasmFastMemTracker* FastMem = nullptr;
     std::optional<uint64_t> LastConstantRIP {};
+    std::optional<uint64_t> LastConstantArm64SyscallNr {};
     std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownGPRConstants {};
     std::array<std::optional<uint64_t>, Wasm64FixedGPRCount> KnownFixedGPRConstants {};
     WasmReadOnlyMemoryReader ReadOnlyMemory {};
@@ -447,12 +453,110 @@ namespace Wasm64 {
     bool HasHoistedSysFlags = false;
     bool HasHoistedStackPage = false;
     bool HasMruPageCache = false;
+    bool HasDualWriteMru = false;
     bool HasLocalBudget = false;
     bool HasHoistedFastSyscall = false;
     bool HasDeferredSyscallR11 = false;
     bool HasHoistedDefaultMxcsr = false;
     bool CacheExtGPR = false;
     bool CacheExtVec = false;
+    uint32_t StackBaseLocal = WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP;
+    std::array<uint32_t, 8> BlockStoreBaseLocals {};
+    uint32_t BlockStoreBaseCount = 0;
+    std::array<uint32_t, 8> BlockWriteSlot1Locals {};
+    uint32_t BlockWriteSlot1Count = 0;
+    std::array<uint32_t, 64> RegBaseLocals {};
+
+    void ResetBlockMruHints() noexcept {
+      BlockStoreBaseCount = 0;
+      BlockWriteSlot1Count = 0;
+      RegBaseLocals.fill(UINT32_MAX);
+    }
+
+    uint8_t GetWriteSlotForBaseLocal(uint32_t BaseLocal) const noexcept {
+      if (!HasDualWriteMru || BaseLocal == UINT32_MAX) {
+        return 0;
+      }
+      for (uint32_t I = 0; I < BlockWriteSlot1Count; ++I) {
+        if (BlockWriteSlot1Locals[I] == BaseLocal) {
+          return 1;
+        }
+      }
+      return 0;
+    }
+
+    bool IsStoreBaseLocal(uint32_t BaseLocal) const noexcept {
+      if (BaseLocal == UINT32_MAX) {
+        return false;
+      }
+      for (uint32_t I = 0; I < BlockStoreBaseCount; ++I) {
+        if (BlockStoreBaseLocals[I] == BaseLocal) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    std::pair<uint32_t, uint32_t> GetWriteMruLocals(uint32_t BaseLocal) const noexcept {
+      if (GetWriteSlotForBaseLocal(BaseLocal) == 1) {
+        return {WasmMruWrite2PageLocal, WasmMruWrite2DeltaLocal};
+      }
+      return {WasmMruWritePageLocal, WasmMruWriteDeltaLocal};
+    }
+
+    void GetReadMruLocals(uint32_t BaseLocal, bool FallbackPreferWrite,
+                          uint32_t& FirstPageLocal, uint32_t& FirstDeltaLocal,
+                          uint32_t& SecondPageLocal, uint32_t& SecondDeltaLocal) const noexcept {
+      if (IsStoreBaseLocal(BaseLocal)) {
+        const auto [WritePage, WriteDelta] = GetWriteMruLocals(BaseLocal);
+        FirstPageLocal = WritePage;
+        FirstDeltaLocal = WriteDelta;
+        SecondPageLocal = WasmMruReadPageLocal;
+        SecondDeltaLocal = WasmMruReadDeltaLocal;
+        return;
+      }
+      if (FallbackPreferWrite) {
+        FirstPageLocal = WasmMruWritePageLocal;
+        FirstDeltaLocal = WasmMruWriteDeltaLocal;
+        SecondPageLocal = WasmMruReadPageLocal;
+        SecondDeltaLocal = WasmMruReadDeltaLocal;
+        return;
+      }
+      FirstPageLocal = WasmMruReadPageLocal;
+      FirstDeltaLocal = WasmMruReadDeltaLocal;
+      SecondPageLocal = WasmMruRead2PageLocal;
+      SecondDeltaLocal = WasmMruRead2DeltaLocal;
+    }
+
+    static std::optional<uint32_t> SlotIndexForReg(IR::PhysicalRegister Reg) noexcept {
+      if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < GuestGPRCount) {
+        return static_cast<uint32_t>(Reg.Reg);
+      }
+      if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < WasmGPRLocalCount) {
+        return GuestGPRCount + Reg.Reg;
+      }
+      return std::nullopt;
+    }
+
+    uint32_t ResolveBaseLocal(IR::OrderedNodeWrapper Addr) const noexcept {
+      if (Addr.IsInvalid()) {
+        return UINT32_MAX;
+      }
+      if (!Addr.IsImmediate()) {
+        const auto* Header = IR.GetOp<IR::IROp_Header>(Addr);
+        if (Header->Op == IR::IROps::OP_INLINECONSTANT || Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+          return UINT32_MAX;
+        }
+      }
+      const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
+      if (const auto Slot = SlotIndexForReg(Reg)) {
+        if (*Slot < RegBaseLocals.size() && RegBaseLocals[*Slot] != UINT32_MAX) {
+          return RegBaseLocals[*Slot];
+        }
+        return LocalForRegister(Reg);
+      }
+      return UINT32_MAX;
+    }
     std::optional<uint64_t> DeferredSyscallRipStore {};
     struct DeferredReturnFlagsState {
       uint32_t Width = 0; // 32 or 64
@@ -592,6 +696,8 @@ namespace Wasm64 {
   struct Planned64BitSpanStream {
     IR::PhysicalRegister Base = IR::PhysicalRegister::Invalid();
     IR::PhysicalRegister Index = IR::PhysicalRegister::Invalid();
+    uint32_t BaseLocal {UINT32_MAX};
+    uint32_t IndexLocal {UINT32_MAX};
     uint8_t Shift {0};
     int32_t Low {0};
     int32_t High {0};

@@ -13,10 +13,17 @@ void NormalizeWasmIR(IR::IREmitter* IREmit) {
   NormalizeWasmMemoryEffects(IREmit);
 }
 
+void NormalizeWasmNonX86IR(IR::IREmitter* IREmit) {
+  NormalizeWasmVectors(IREmit);
+  NormalizeWasmMemoryEffects(IREmit);
+}
+
 class ContextAccessNormalization final : public IR::Pass {
 public:
   void Run(IR::IREmitter *IREmit) override {
-    NormalizeWasmSMCBranches(IREmit);
+    if (!Manager || Manager->IsX86GuestMode()) {
+      NormalizeWasmSMCBranches(IREmit);
+    }
     NormalizeWasmAlgebraic(IREmit);
     NormalizeWasmFlagSelects(IREmit);
     NormalizeWasmDeadFlagALU(IREmit);
@@ -29,6 +36,7 @@ public:
 void ConfigureWasmPasses(IR::PassManager &PassManager) {
   PassManager.SetDeadFlagBranchFolder(FoldDeadCompareBranch);
   PassManager.SetIRNormalizer(NormalizeWasmIR);
+  PassManager.SetNonX86IRNormalizer(NormalizeWasmNonX86IR);
   Require(PassManager.InsertPassBefore(
               fextl::make_unique<ContextAccessNormalization>(), "RA") !=
               nullptr,

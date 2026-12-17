@@ -97,6 +97,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
   if (IsNonX86Guest) {
     EffectiveImports.NativeFloatMath = true;
   }
+  EffectiveImports.IsArm64Guest = (GuestArch == FEXCore::GuestArch::Arm64);
   const WasmReadOnlyMemoryReader ReadOnlyReader {
     .Read = [](void* Ud, uint64_t Addr, void* Dst, size_t Len) noexcept {
       return Wasm64ReadGuestReadOnlyData(static_cast<FEXCore::Core::InternalThreadState*>(Ud), Addr, Dst, Len);

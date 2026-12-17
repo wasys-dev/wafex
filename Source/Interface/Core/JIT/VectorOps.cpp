@@ -643,17 +643,16 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
     if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
-      bool PreferWriteMru = false;
+      bool FallbackPreferWrite = false;
       if (!Op->Addr.IsInvalid()) {
         const IR::PhysicalRegister Reg =
           Op->Addr.IsImmediate() ? IR::PhysicalRegister(Op->Addr) : IR::PhysicalRegister(IR.GetNode(Op->Addr));
-        PreferWriteMru = Reg.AsRegClass() == IR::RegClass::GPRFixed &&
-                         (Reg.Reg == FEXCore::X86State::REG_RBP || Reg.Reg == FEXCore::X86State::REG_RSP);
+        FallbackPreferWrite = Reg.AsRegClass() == IR::RegClass::GPRFixed &&
+                              (Reg.Reg == FEXCore::X86State::REG_RBP || Reg.Reg == FEXCore::X86State::REG_RSP);
       }
-      const uint32_t FirstPageLocal = PreferWriteMru ? WasmMruWritePageLocal : WasmMruReadPageLocal;
-      const uint32_t FirstDeltaLocal = PreferWriteMru ? WasmMruWriteDeltaLocal : WasmMruReadDeltaLocal;
-      const uint32_t SecondPageLocal = PreferWriteMru ? WasmMruReadPageLocal : WasmMruWritePageLocal;
-      const uint32_t SecondDeltaLocal = PreferWriteMru ? WasmMruReadDeltaLocal : WasmMruWriteDeltaLocal;
+      uint32_t FirstPageLocal = 0, FirstDeltaLocal = 0, SecondPageLocal = 0, SecondDeltaLocal = 0;
+      GetReadMruLocals(ResolveBaseLocal(Op->Addr), FallbackPreferWrite,
+                       FirstPageLocal, FirstDeltaLocal, SecondPageLocal, SecondDeltaLocal);
       const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
       auto EmitFPRHostLoad = [&]() {
         if (IROp->Size == IR::OpSize::i128Bit) {
@@ -703,6 +702,10 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       EmitGuestMemoryVectorLoad(*this, IROp->Size);
       Function.LocalSet(DestLocal);
       Function.Else();
+      Function.LocalGet(WasmMruReadPageLocal);
+      Function.LocalSet(WasmMruRead2PageLocal);
+      Function.LocalGet(WasmMruReadDeltaLocal);
+      Function.LocalSet(WasmMruRead2DeltaLocal);
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
       Function.I64And();
@@ -766,14 +769,15 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         }
       };
 
+      const auto [WritePageLocal, WriteDeltaLocal] = GetWriteMruLocals(ResolveBaseLocal(Op->Addr));
       Function.LocalTee(WasmMemFastAddrLocal);
-      Function.LocalGet(WasmMruWritePageLocal);
+      Function.LocalGet(WritePageLocal);
       Function.I64Sub();
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.I64LeU();
       Function.IfLikely();
       Function.LocalGet(WasmMemFastAddrLocal);
-      Function.LocalGet(WasmMruWriteDeltaLocal);
+      Function.LocalGet(WriteDeltaLocal);
       Function.I64Add();
       EmitFPRHostStore();
       Function.Else();
@@ -792,11 +796,11 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
       Function.I64And();
-      Function.LocalSet(WasmMruWritePageLocal);
+      Function.LocalSet(WritePageLocal);
       Function.LocalGet(WasmMemFastPtrLocal);
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Sub();
-      Function.LocalSet(WasmMruWriteDeltaLocal);
+      Function.LocalSet(WriteDeltaLocal);
       Function.LocalGet(WasmMemFastPtrLocal);
       EmitFPRHostStore();
       Function.End();

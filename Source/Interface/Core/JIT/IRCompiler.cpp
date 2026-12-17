@@ -4725,12 +4725,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmExtVecLocalBase + GuestExtVecCount - WasmGPRLocalBase, ValType::I64);
+  fextl::vector<ValType> Locals(WasmMruRead2DeltaLocal + 1 - WasmGPRLocalBase, ValType::I64);
   std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
             Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
   Locals[WasmNZCVLocal - WasmGPRLocalBase] = ValType::I32;
-  std::fill(Locals.begin() + (WasmExtVecLocalBase - WasmGPRLocalBase), Locals.end(), ValType::V128);
+  std::fill(Locals.begin() + (WasmExtVecLocalBase - WasmGPRLocalBase),
+            Locals.begin() + (WasmExtVecLocalBase + GuestExtVecCount - WasmGPRLocalBase), ValType::V128);
   SpillLocalMap SpillLocals;
   uint32_t SHA256LocalBase = 0;
   GuestRegisterMask UsedRegisters {0u, false, false, false, 0u};
@@ -5093,6 +5094,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   fextl::vector<bool> BlockReadsIncomingR11(Blocks.size(), false);
   uint32_t StackPageOpCount = 0;
   bool EntryBlockHasStackPageOp = false;
+  uint32_t Arm64StackPageOpCount = 0;
+  bool EntryBlockHasArm64StackPageOp = false;
+  std::array<bool, 64> BlockArm64Sp {};
   constexpr uint32_t Flags8Offset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[8]);
   constexpr uint32_t MXCSRStateOffset = offsetof(FEXCore::Core::CPUState, mxcsr);
   fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
@@ -5111,6 +5115,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Block.TermOp = IR::IROps::OP_DUMMY;
     ConstTracker.Reset();
     DirtyRegisters = GuestRegisterMask {};
+    BlockArm64Sp.fill(false);
     bool HasComplexExitOrString = false;
     bool BlockWroteR11 = false;
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
@@ -5130,7 +5135,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
         return Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg == FEXCore::X86State::REG_RSP;
       };
+      auto IsArm64SpBase = [&](IR::OrderedNodeWrapper Addr) {
+        if (Addr.IsInvalid()) {
+          return false;
+        }
+        const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Reg)) {
+          return BlockArm64Sp[*Slot];
+        }
+        return false;
+      };
       bool IsStackPageOp = false;
+      bool IsArm64StackPageOp = false;
       switch (IROp->Op) {
       case IR::IROps::OP_PUSH:
       case IR::IROps::OP_POP:
@@ -5142,8 +5158,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
         const auto* Load = IR.GetOp<IR::IROp_LoadMem>(CodeNode);
-        if (Load->Class == IR::RegClass::GPR && IsRSPBase(Load->Addr)) {
-          IsStackPageOp = true;
+        if (Load->Class == IR::RegClass::GPR) {
+          if (IsRSPBase(Load->Addr)) {
+            IsStackPageOp = true;
+          } else if (IsArm64SpBase(Load->Addr)) {
+            IsArm64StackPageOp = true;
+          }
         }
         break;
       }
@@ -5160,8 +5180,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
         const auto* Store = IR.GetOp<IR::IROp_StoreMem>(CodeNode);
-        if (Store->Class == IR::RegClass::GPR && IsRSPBase(Store->Addr)) {
-          IsStackPageOp = true;
+        if (Store->Class == IR::RegClass::GPR) {
+          if (IsRSPBase(Store->Addr)) {
+            IsStackPageOp = true;
+          } else if (IsArm64SpBase(Store->Addr)) {
+            IsArm64StackPageOp = true;
+          }
         }
         break;
       }
@@ -5179,10 +5203,46 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       default:
         break;
       }
+      if (IROp->Op == IR::IROps::OP_LOADCONTEXT) {
+        const auto* Load = IR.GetOp<IR::IROp_LoadContext>(CodeNode);
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
+          bool IsSp = false;
+          if (Load->Class == IR::RegClass::GPR) {
+            if (const auto ExtIdx = TryGetExtGPRIndex(Load->Offset, IROp->Size)) {
+              IsSp = (*ExtIdx == 15);
+            }
+          }
+          BlockArm64Sp[*Slot] = IsSp;
+        }
+      } else if (IROp->Op == IR::IROps::OP_ADD || IROp->Op == IR::IROps::OP_SUB) {
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
+          const IR::OrderedNodeWrapper Src1 =
+            IROp->Op == IR::IROps::OP_ADD ? IR.GetOp<IR::IROp_Add>(CodeNode)->Src1
+                                          : IR.GetOp<IR::IROp_Sub>(CodeNode)->Src1;
+          BlockArm64Sp[*Slot] = (IROp->Size == IR::OpSize::i64Bit) && IsArm64SpBase(Src1);
+        }
+      } else if (IROp->Op == IR::IROps::OP_STOREREGISTER || IROp->Op == IR::IROps::OP_COPY) {
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
+          const IR::OrderedNodeWrapper Src =
+            IROp->Op == IR::IROps::OP_STOREREGISTER ? IR.GetOp<IR::IROp_StoreRegister>(CodeNode)->Value
+                                                    : IR.GetOp<IR::IROp_Copy>(CodeNode)->Source;
+          BlockArm64Sp[*Slot] = IsArm64SpBase(Src);
+        }
+      } else if (IR::GetHasDest(IROp->Op)) {
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
+          BlockArm64Sp[*Slot] = false;
+        }
+      }
       if (IsStackPageOp) {
         ++StackPageOpCount;
         if (BlockIdx == EntryBlockIndex) {
           EntryBlockHasStackPageOp = true;
+        }
+      }
+      if (IsArm64StackPageOp) {
+        ++Arm64StackPageOpCount;
+        if (BlockIdx == EntryBlockIndex) {
+          EntryBlockHasArm64StackPageOp = true;
         }
       }
       if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
@@ -6336,6 +6396,34 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.End();
   };
 
+  auto EmitPrologueWriterPollI32 = [&](uint32_t BudgetValLocal) {
+    Function.LocalGet(BudgetValLocal);
+    Function.I32Const(63);
+    Function.I32And();
+    Function.I32Eqz();
+    Function.If();
+      Function.LocalGet(BudgetValLocal);
+      Function.I32Eqz();
+      Function.If();
+        EmitPrologueBudgetYield();
+      Function.End();
+
+      constexpr uint32_t WriterStatePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionLinker);
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(WriterStatePtrOffset), "Wasm64 prologue could not load WriterStatePtr");
+      Function.LocalTee(WasmScratchLocal1);
+      Function.I64Eqz();
+      Function.I32Eqz();
+      Function.If();
+        Function.LocalGet(WasmScratchLocal1);
+        Require(Function.I32Load(0), "Wasm64 prologue could not load WriterState");
+        Function.If();
+          EmitPrologueBudgetYield();
+        Function.End();
+      Function.End();
+    Function.End();
+  };
+
   if (HasLocalBudget) {
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
     Function.LocalGet(WasmStateParameter);
@@ -6353,14 +6441,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   } else if (!(GuestEntries.size() == 1 && NeedsLoopBudgetCheck[EntryBlockIndex])) {
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
     Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(BudgetOffset), "Wasm64 prologue could not load cooperative dispatch budget");
-    Function.LocalSet(WasmScratchLocal0);
-    EmitPrologueWriterPoll(WasmScratchLocal0);
+    Require(Function.I32Load(BudgetOffset), "Wasm64 prologue could not load cooperative dispatch budget");
+    Function.LocalSet(WasmNZCVLocal);
+    EmitPrologueWriterPollI32(WasmNZCVLocal);
     Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(1);
-    Function.I64Sub();
-    Require(Function.I64Store32(BudgetOffset), "Wasm64 prologue could not decrement cooperative dispatch budget");
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(1);
+    Function.I32Sub();
+    Require(Function.I32Store(BudgetOffset), "Wasm64 prologue could not decrement cooperative dispatch budget");
   }
 
   const bool HasHoistedPageCache =
@@ -6368,13 +6456,23 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     GuestAddressSize == IR::OpSize::i64Bit && HasPotentialGuestMem &&
     (SystemImports.MemoryLoad.has_value() || SystemImports.MemoryStore.has_value() ||
      SystemImports.MemoryAtomic.has_value());
-  const bool HasHoistedStackPage =
+  const bool HasX86StackPage =
     HasHoistedPageCache &&
     (UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RSP)) != 0 &&
     EntryBlockHasStackPageOp &&
     StackPageOpCount >= 2;
-  if (HasHoistedStackPage) {
+  const bool HasArm64StackPage =
+    !HasX86StackPage && HasHoistedPageCache && CacheExtGPR &&
+    (UsedRegisters.ExtGPRMask & (1u << 15)) != 0 &&
+    EntryBlockHasArm64StackPageOp &&
+    Arm64StackPageOpCount >= 2;
+  const bool HasHoistedStackPage = HasX86StackPage || HasArm64StackPage;
+  const uint32_t StackBaseLocal =
+    HasArm64StackPage ? (WasmExtGPRLocalBase + 15u) : (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP);
+  if (HasX86StackPage) {
     RestoreRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RSP);
+  } else if (HasArm64StackPage) {
+    RestoreRegisters.ExtGPRMask |= (1u << 15);
   }
   EmitRestoreGuestRegisters(Function, RestoreRegisters);
   if (HasHoistedPageCache) {
@@ -6399,7 +6497,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalGet(WasmPageCacheLocal);
     Function.I64Eqz();
     Require(Function.BrIf(0), "Wasm64 prologue could not branch on null PageCache for stack page");
-    Function.LocalGet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP);
+    Function.LocalGet(StackBaseLocal);
     Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
     Function.I64And();
     Function.LocalTee(WasmScratchLocal0);
@@ -6438,11 +6536,141 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.End();
   }
   const bool HasMruPageCache = HasHoistedPageCache && HasInternalLoop && !HasInlineableSyscall && !DisableMegaSccMru;
+  auto AnalyzeBlockMruHints = [&](uint32_t Bi, std::array<uint32_t, 64>& RegBaseLocals,
+                                  std::array<uint32_t, 8>& StoreBaseLocals, uint32_t& StoreBaseCount,
+                                  std::array<uint32_t, 8>& WriteSlot1Locals, uint32_t& WriteSlot1Count) {
+    StoreBaseCount = 0;
+    WriteSlot1Count = 0;
+    RegBaseLocals.fill(UINT32_MAX);
+    auto ResolveRegBase = [&](IR::OrderedNodeWrapper W) noexcept -> uint32_t {
+      if (W.IsInvalid()) {
+        return UINT32_MAX;
+      }
+      if (!W.IsImmediate()) {
+        const auto* H = IR.GetOp<IR::IROp_Header>(W);
+        if (H->Op == IR::IROps::OP_INLINECONSTANT || H->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+          return UINT32_MAX;
+        }
+      }
+      const IR::PhysicalRegister Reg = W.IsImmediate() ? IR::PhysicalRegister(W) : IR::PhysicalRegister(IR.GetNode(W));
+      if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Reg)) {
+        if (*Slot < RegBaseLocals.size() && RegBaseLocals[*Slot] != UINT32_MAX) {
+          return RegBaseLocals[*Slot];
+        }
+        return LocalForRegister(Reg);
+      }
+      return UINT32_MAX;
+    };
+    auto RecordStoreBase = [&](IR::OrderedNodeWrapper Addr) noexcept {
+      const uint32_t BaseLocal = ResolveRegBase(Addr);
+      if (BaseLocal == UINT32_MAX || (HasHoistedStackPage && BaseLocal == StackBaseLocal)) {
+        return;
+      }
+      for (uint32_t I = 0; I < StoreBaseCount; ++I) {
+        if (StoreBaseLocals[I] == BaseLocal) {
+          return;
+        }
+      }
+      if (StoreBaseCount < StoreBaseLocals.size()) {
+        StoreBaseLocals[StoreBaseCount++] = BaseLocal;
+        if ((StoreBaseCount & 1u) == 0u && WriteSlot1Count < WriteSlot1Locals.size()) {
+          WriteSlot1Locals[WriteSlot1Count++] = BaseLocal;
+        }
+      }
+    };
+    for (const auto [Node, Op] : BlockFullOps(Bi)) {
+      switch (Op->Op) {
+      case IR::IROps::OP_LOADCONTEXT: {
+        const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
+        const IR::PhysicalRegister Dest(Node);
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
+          uint32_t Mapped = UINT32_MAX;
+          if (CacheExtGPR && Load->Class == IR::RegClass::GPR) {
+            if (const auto ExtIdx = TryGetExtGPRIndex(Load->Offset, Op->Size)) {
+              Mapped = WasmExtGPRLocalBase + *ExtIdx;
+            }
+          }
+          RegBaseLocals[*Slot] = Mapped;
+        }
+        break;
+      }
+      case IR::IROps::OP_STOREREGISTER: {
+        const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(Node);
+        const IR::PhysicalRegister Dest(Node);
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
+          RegBaseLocals[*Slot] = ResolveRegBase(Store->Value);
+        }
+        break;
+      }
+      case IR::IROps::OP_COPY: {
+        const auto* Copy = IR.GetOp<IR::IROp_Copy>(Node);
+        const IR::PhysicalRegister Dest(Node);
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
+          RegBaseLocals[*Slot] = ResolveRegBase(Copy->Source);
+        }
+        break;
+      }
+      case IR::IROps::OP_ADD:
+      case IR::IROps::OP_SUB:
+      case IR::IROps::OP_ADDSHIFT: {
+        const IR::PhysicalRegister Dest(Node);
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
+          uint32_t Mapped = UINT32_MAX;
+          if (Op->Size == IR::OpSize::i64Bit) {
+            const IR::OrderedNodeWrapper Src1 =
+              Op->Op == IR::IROps::OP_ADD ? IR.GetOp<IR::IROp_Add>(Node)->Src1 :
+              Op->Op == IR::IROps::OP_SUB ? IR.GetOp<IR::IROp_Sub>(Node)->Src1 :
+                                            IR.GetOp<IR::IROp_AddShift>(Node)->Src1;
+            Mapped = ResolveRegBase(Src1);
+          }
+          RegBaseLocals[*Slot] = Mapped;
+        }
+        break;
+      }
+      case IR::IROps::OP_STOREMEM:
+        RecordStoreBase(IR.GetOp<IR::IROp_StoreMem>(Node)->Addr);
+        break;
+      case IR::IROps::OP_STOREMEMTSO:
+        RecordStoreBase(IR.GetOp<IR::IROp_StoreMemTSO>(Node)->Addr);
+        break;
+      default:
+        if (IR::GetHasDest(Op->Op)) {
+          const IR::PhysicalRegister Dest(Node);
+          if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Dest)) {
+            RegBaseLocals[*Slot] = UINT32_MAX;
+          }
+        }
+        break;
+      }
+    }
+  };
+  bool HasDualWriteMru = false;
   if (HasMruPageCache) {
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmMruReadPageLocal);
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+    Function.LocalSet(WasmMruRead2PageLocal);
+    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmMruWritePageLocal);
+    std::array<uint32_t, 64> TmpRegBase {};
+    std::array<uint32_t, 8> TmpStoreBase {};
+    std::array<uint32_t, 8> TmpSlot1 {};
+    uint32_t TmpStoreCount = 0;
+    uint32_t TmpSlot1Count = 0;
+    for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+      if (!BlockInLoop[Bi]) {
+        continue;
+      }
+      AnalyzeBlockMruHints(Bi, TmpRegBase, TmpStoreBase, TmpStoreCount, TmpSlot1, TmpSlot1Count);
+      if (TmpStoreCount >= 2) {
+        HasDualWriteMru = true;
+        break;
+      }
+    }
+    if (HasDualWriteMru) {
+      Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+      Function.LocalSet(WasmMruWrite2PageLocal);
+    }
   }
   const bool HasHoistedDefaultMxcsr = HasSSEFloatFastPathOp && !WritesMXCSR;
   if (HasHoistedDefaultMxcsr) {
@@ -7361,7 +7589,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasHoistedPageCache = HasHoistedPageCache;
     Context.HasHoistedSysFlags = HasHoistedSysFlags;
     Context.HasHoistedStackPage = HasHoistedStackPage;
+    Context.StackBaseLocal = StackBaseLocal;
     Context.HasMruPageCache = HasMruPageCache && BlockInLoop[BlockIndex];
+    Context.HasDualWriteMru = HasDualWriteMru && Context.HasMruPageCache;
+    if (Context.HasMruPageCache || Context.HasHoistedStackPage) {
+      AnalyzeBlockMruHints(BlockIndex, Context.RegBaseLocals,
+                           Context.BlockStoreBaseLocals, Context.BlockStoreBaseCount,
+                           Context.BlockWriteSlot1Locals, Context.BlockWriteSlot1Count);
+    } else {
+      Context.ResetBlockMruHints();
+    }
     Context.HasLocalBudget = HasLocalBudget;
     Context.HasHoistedFastSyscall = HasHoistedFastSyscall;
     Context.HasDeferredSyscallR11 = HasDeferredSyscallR11;
@@ -7381,6 +7618,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (NeedsLoopBudgetCheck[BlockIndex]) {
         EmitDispatchBudgetCheck(Context, Context.CurrentGuestRIP);
       }
+    }
+    if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       if (DeferredTail) {
         Function.Loop();
         SelfLoopDepth = Function.CurrentControlDepth();
@@ -7985,6 +8224,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_WASMLOADMEMTSO:
           case IR::IROps::OP_STOREMEM:
           case IR::IROps::OP_STOREMEMTSO: break;
+          case IR::IROps::OP_JUMP:
+          case IR::IROps::OP_CONDJUMP:
+          case IR::IROps::OP_EXITFUNCTION:
+            if (SystemImports.DirectFlatGuestMemory && !CheckTF) {
+              break;
+            }
+            Context.EmitPendingGuestRIP();
+            Context.PendingGuestRIP = false;
+            break;
           case IR::IROps::OP_LOADCONTEXT:
           case IR::IROps::OP_STORECONTEXT:
           case IR::IROps::OP_LOADCONTEXTPAIR:
@@ -7993,13 +8241,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_STOREREGISTER:
           case IR::IROps::OP_SPILLREGISTER:
           case IR::IROps::OP_FILLREGISTER:
-          case IR::IROps::OP_JUMP:
-          case IR::IROps::OP_CONDJUMP:
-          case IR::IROps::OP_EXITFUNCTION:
+          case IR::IROps::OP_COPY:
+          case IR::IROps::OP_CONDADDNZCV:
+          case IR::IROps::OP_CONDSUBNZCV:
+          case IR::IROps::OP_NZCVSELECTINCREMENT:
+          case IR::IROps::OP_NZCVSELECTV:
           case IR::IROps::OP_VMOV:
           case IR::IROps::OP_VECTORIMM:
           case IR::IROps::OP_VADD:
           case IR::IROps::OP_VSUB:
+          case IR::IROps::OP_VMUL:
           case IR::IROps::OP_VAND:
           case IR::IROps::OP_VANDN:
           case IR::IROps::OP_VOR:
@@ -8016,10 +8267,51 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_VFNEG:
           case IR::IROps::OP_VFCOPYSIGN:
           case IR::IROps::OP_VEXTRACTTOGPR:
+          case IR::IROps::OP_VCASTFROMGPR:
           case IR::IROps::OP_VDUPFROMGPR:
           case IR::IROps::OP_VINSGPR:
           case IR::IROps::OP_VINSELEMENT:
           case IR::IROps::OP_VDUPELEMENT:
+          case IR::IROps::OP_VSIGNBITMASK:
+          case IR::IROps::OP_VSTOFVECTORINSERT:
+          case IR::IROps::OP_FLOAT_FROMGPR_S:
+          case IR::IROps::OP_VLOADTWOGPRS:
+          case IR::IROps::OP_VSXTL:
+          case IR::IROps::OP_VSXTL2:
+          case IR::IROps::OP_VUXTL:
+          case IR::IROps::OP_VUXTL2:
+          case IR::IROps::OP_VCMPEQ:
+          case IR::IROps::OP_VCMPEQZ:
+          case IR::IROps::OP_VCMPGTZ:
+          case IR::IROps::OP_VCMPLTZ:
+          case IR::IROps::OP_VCMPGT:
+          case IR::IROps::OP_VUMIN:
+          case IR::IROps::OP_VUMAX:
+          case IR::IROps::OP_VSMIN:
+          case IR::IROps::OP_VSMAX:
+          case IR::IROps::OP_VADDP:
+          case IR::IROps::OP_VUSHL:
+          case IR::IROps::OP_VUSHR:
+          case IR::IROps::OP_VSSHR:
+          case IR::IROps::OP_VUSHRNI:
+          case IR::IROps::OP_VUSHRNI2:
+          case IR::IROps::OP_VUMULL:
+          case IR::IROps::OP_VSMULL:
+          case IR::IROps::OP_VUMULL2:
+          case IR::IROps::OP_VSMULL2:
+          case IR::IROps::OP_VNEG:
+          case IR::IROps::OP_VABS:
+          case IR::IROps::OP_VUSHRSWIDE:
+          case IR::IROps::OP_VUSHLSWIDE:
+          case IR::IROps::OP_VSSHRSWIDE:
+          case IR::IROps::OP_VECTOR_STOF:
+          case IR::IROps::OP_VECTOR_FTOS:
+          case IR::IROps::OP_VECTOR_FTOZS:
+          case IR::IROps::OP_VECTOR_F64TOI32:
+          case IR::IROps::OP_FLOAT_FTOF:
+          case IR::IROps::OP_VZIP:
+          case IR::IROps::OP_VUNZIP:
+          case IR::IROps::OP_VUNZIP2:
           case IR::IROps::OP_VFADDSCALARINSERT:
           case IR::IROps::OP_VFSUBSCALARINSERT:
           case IR::IROps::OP_VFMULSCALARINSERT:
@@ -8027,7 +8319,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_VFSQRTSCALARINSERT:
           case IR::IROps::OP_VFTOFSCALARINSERT:
           case IR::IROps::OP_VFTOISCALARINSERT:
-            if (SystemImports.DirectFlatGuestMemory && !CheckTF) {
+            if (!CheckTF) {
               break;
             }
             Context.EmitPendingGuestRIP();
@@ -8799,9 +9091,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
     for (size_t Idx = 0; Idx < BlockOps.size(); ++Idx) {
       const auto [CodeNode, IROp] = BlockOps[Idx];
-      if (BlockInLoop[BlockIndex] && CanStart64BitSpan(Idx, IROp)) {
+      if ((BlockInLoop[BlockIndex] || Context.HasHoistedStackPage) && CanStart64BitSpan(Idx, IROp)) {
         if (auto PlannedSpan = Plan64BitSpan(Context, CodeNode)) {
-          if (Context.Span.Next < Context.Span.Count && Context.Span.LastNode != nullptr) {
+          const bool AcyclicStackOnly =
+            !BlockInLoop[BlockIndex] &&
+            (PlannedSpan->Stream1.Count != 0 || PlannedSpan->Stream0.Count < 2 ||
+             PlannedSpan->Stream0.BaseLocal != Context.StackBaseLocal ||
+             PlannedSpan->Stream0.IndexLocal != UINT32_MAX);
+          if (AcyclicStackOnly) {
+            Context.Span.Next = 0;
+            Context.Span.Count = 0;
+            Context.Span.LastNode = nullptr;
+            Context.Span.Mode = Wasm64::LoweringContext::MemorySpan::EmitMode::PerOp;
+          }
+          if (!AcyclicStackOnly && Context.Span.Next < Context.Span.Count && Context.Span.LastNode != nullptr) {
             std::optional<size_t> EndIdx;
             bool CleanRange = true;
             for (size_t K = Idx; K < BlockOps.size(); ++K) {

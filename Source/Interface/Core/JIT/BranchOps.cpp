@@ -378,7 +378,11 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmMruReadPageLocal);
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+    Function.LocalSet(WasmMruRead2PageLocal);
+    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmMruWritePageLocal);
+    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+    Function.LocalSet(WasmMruWrite2PageLocal);
   }
   return;
 }
@@ -650,8 +654,13 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && SystemImports && SystemImports->FastSyscall &&
     SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
     (!LastConstantRAX.has_value() || IsFastInlineSyscall(*LastConstantRAX));
+  auto IsArm64LeafSyscall = [](uint64_t Nr) noexcept {
+    return Nr == 124 || Nr == 172 || Nr == 173 || Nr == 178;
+  };
+  const bool KnownArm64Leaf = LastConstantArm64SyscallNr.has_value() && IsArm64LeafSyscall(*LastConstantArm64SyscallNr);
+  const bool KnownArm64NonLeaf = LastConstantArm64SyscallNr.has_value() && !KnownArm64Leaf;
   const bool CanArm64InlineFast =
-    !IsDecodedSyscall && HasRawSyscall && SystemImports && SystemImports->FastSyscall &&
+    !IsDecodedSyscall && !KnownArm64NonLeaf && HasRawSyscall && SystemImports && SystemImports->FastSyscall &&
     SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
     GuestAddressSize == IR::OpSize::i64Bit;
   const bool LazyMaterialize = CanInlineFast && HasRawSyscall && NextEntryBlockIndex.has_value();
@@ -1595,11 +1604,13 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Require(Function.BrIfUnlikely(CurDepth - Arm64FastMissDepth), Msg);
       };
 
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I32Load(GuestArchOffset), "Wasm64 could not load GuestArchTag at Arm64 fast syscall");
-      Function.I32Const(static_cast<int32_t>(FEXCore::GuestArch::Arm64));
-      Function.I32Ne();
-      BranchArm64FastMiss("Wasm64 could not branch on non-Arm64 guest at fast syscall");
+      if (!SystemImports->IsArm64Guest) {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I32Load(GuestArchOffset), "Wasm64 could not load GuestArchTag at Arm64 fast syscall");
+        Function.I32Const(static_cast<int32_t>(FEXCore::GuestArch::Arm64));
+        Function.I32Ne();
+        BranchArm64FastMiss("Wasm64 could not branch on non-Arm64 guest at fast syscall");
+      }
 
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load(FastCtxPtrOffset), "Wasm64 could not load FastSyscallContext ptr");
@@ -1626,27 +1637,31 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       BranchArm64FastMiss("Wasm64 could not branch on active SUD");
 
       // Arm64 __NR_{sched_yield=124, getpid=172, getppid=173, gettid=178} match wasm64 linux.syscall_flags.
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(SyscallNrOffset), "Wasm64 could not load GuestExt.SyscallNr");
-      Function.LocalTee(WasmScratchLocal2);
-      Function.I64Const(172);
-      Function.I64Eq();
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Const(173);
-      Function.I64Eq();
-      Function.I32Or();
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Const(178);
-      Function.I64Eq();
-      Function.I32Or();
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Const(124);
-      Function.I64Eq();
-      Function.I32Or();
-      Function.I32Eqz();
-      BranchArm64FastMiss("Wasm64 could not branch on non-leaf Arm64 syscall");
+      if (KnownArm64Leaf) {
+        Function.I64Const(static_cast<int64_t>(*LastConstantArm64SyscallNr));
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(SyscallNrOffset), "Wasm64 could not load GuestExt.SyscallNr");
+        Function.LocalTee(WasmScratchLocal2);
+        Function.I64Const(172);
+        Function.I64Eq();
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Const(173);
+        Function.I64Eq();
+        Function.I32Or();
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Const(178);
+        Function.I64Eq();
+        Function.I32Or();
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Const(124);
+        Function.I64Eq();
+        Function.I32Or();
+        Function.I32Eqz();
+        BranchArm64FastMiss("Wasm64 could not branch on non-leaf Arm64 syscall");
 
-      Function.LocalGet(WasmScratchLocal2);
+        Function.LocalGet(WasmScratchLocal2);
+      }
       if (SystemImports->RawSyscallFlags) {
         for (int i = 0; i < 6; ++i) {
           Function.I64Const(0);
