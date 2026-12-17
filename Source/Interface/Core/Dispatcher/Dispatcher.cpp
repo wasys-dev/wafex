@@ -1338,7 +1338,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexRawSyscall3(long Number, long A0
 #endif
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexRawSyscallV2(
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexRawSyscallFlags(
   long Number, long A0, long A1, long A2, long A3, long A4, long A5) noexcept {
 #if defined(ARCHITECTURE_wasm64)
   return static_cast<uint64_t>(WafexRawLinuxSyscallV2(Number, A0, A1, A2, A3, A4, A5));

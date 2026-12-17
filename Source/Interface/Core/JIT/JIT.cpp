@@ -76,7 +76,7 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
       .FastSyscall = Manager->FindFunctionImport("env", "WafexFastSyscall"),
       .RawSyscall0 = Manager->FindFunctionImport("env", "WafexRawSyscall0"),
       .RawSyscall3 = Manager->FindFunctionImport("env", "WafexRawSyscall3"),
-      .RawSyscallV2 = Manager->FindFunctionImport("env", "WafexRawSyscallV2"),
+      .RawSyscallFlags = Manager->FindFunctionImport("env", "WafexRawSyscallFlags"),
       .TailBlockType = Manager->TailBlockTypeIndex(),
     };
     CachedThunkImport = Manager->FindFunctionImport("env", "WafexThunk");

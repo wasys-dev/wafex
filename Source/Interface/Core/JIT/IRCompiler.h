@@ -160,7 +160,7 @@ struct WasmSystemImports {
   std::optional<uint32_t> FastSyscall;
   std::optional<uint32_t> RawSyscall0;
   std::optional<uint32_t> RawSyscall3;
-  std::optional<uint32_t> RawSyscallV2;
+  std::optional<uint32_t> RawSyscallFlags;
   std::optional<uint32_t> TailBlockType;
   bool DirectFlatGuestMemory = false;
   // Emit direct native Wasm IEEE-754 scalar/vector float ops without x86

@@ -884,7 +884,7 @@ test("patch_compiled_index_js background precompiles top-N IDB rows and aborts c
   assert.equal(hostGlobals.__fexCodeCacheHostCompiledModules.size, 0);
 });
 
-test("sync_runtime_dir copies SnapshotCodec.js (and SnapshotStore.js if present) into temp runtime dir", () => {
+test("sync_runtime_dir copies snapshot-codec.js (and snapshot-store.js if present) into temp runtime dir", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sync-runtime-snap-"));
   try {
     const runtimeDir = path.join(tmpDir, "rt");
@@ -921,20 +921,20 @@ const active_generated_code_retires = new Set();
 
     execFileSync("python3", [BUILD_SCRIPT, "--sync-runtime-dir", runtimeDir], { stdio: "pipe" });
 
-    assert.equal(fs.existsSync(path.join(arenaDir, "SnapshotCodec.js")), true);
-    assert.equal(fs.existsSync(path.join(mirroredArena, "SnapshotCodec.js")), true);
-    for (const modName of ["SnapshotCodec", "SnapshotStore", "SnapshotManager"]) {
-      const mjsExists = fs.existsSync(path.join(REPO_ROOT, `Source/Interface/Utils/${modName}.mjs`));
+    assert.equal(fs.existsSync(path.join(arenaDir, "snapshot-codec.js")), true);
+    assert.equal(fs.existsSync(path.join(mirroredArena, "snapshot-codec.js")), true);
+    for (const modName of ["snapshot-codec", "snapshot-store", "snapshot-manager"]) {
+      const mjsExists = fs.existsSync(path.join(REPO_ROOT, `runtime/snapshot/${modName}.mjs`));
       assert.equal(mjsExists, true, `${modName}.mjs should exist`);
       const outPath = path.join(arenaDir, `${modName}.js`);
       assert.equal(fs.existsSync(outPath), true, `${modName}.js should be synced`);
       assert.equal(fs.existsSync(path.join(mirroredArena, `${modName}.js`)), true);
       execFileSync(process.execPath, ["--check", outPath], { stdio: "pipe" });
     }
-    const syncedMgr = fs.readFileSync(path.join(arenaDir, "SnapshotManager.js"), "utf8");
-    assert.match(syncedMgr, /"\.\/SnapshotCodec\.js"/);
-    assert.match(syncedMgr, /"\.\/SnapshotStore\.js"/);
-    assert.doesNotMatch(syncedMgr, /"\.\/Snapshot(?:Codec|Store)\.mjs"/);
+    const syncedMgr = fs.readFileSync(path.join(arenaDir, "snapshot-manager.js"), "utf8");
+    assert.match(syncedMgr, /"\.\/snapshot-codec\.js"/);
+    assert.match(syncedMgr, /"\.\/snapshot-store\.js"/);
+    assert.doesNotMatch(syncedMgr, /"\.\/snapshot-(?:codec|store)\.mjs"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

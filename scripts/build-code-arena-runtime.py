@@ -31,7 +31,7 @@ POSIX_EXEC_ARENA_SOURCES = (
     "posix-exec-arena",
     "posix-exec-worker-provider",
 )
-OPTIONAL_ARENA_SOURCES = ("SnapshotCodec", "SnapshotStore", "SnapshotManager")
+OPTIONAL_ARENA_SOURCES = ("snapshot-codec", "snapshot-store", "snapshot-manager")
 PUBLIC_ARENA_EXPORTS = (
     "GeneratedCodeArena",
     "createGeneratedCodeImports",
@@ -43,7 +43,7 @@ PUBLIC_WORKER_IMPORT_EXPORTS = ("createWorkerImportProvider", "workerImportFunct
 
 def active_arena_sources(assets=None):
     if assets is None:
-        assets = PROJECT / "Source" / "Interface" / "Utils"
+        assets = PROJECT / "runtime" / "snapshot"
     return list(ARENA_SOURCES) + [
         name for name in OPTIONAL_ARENA_SOURCES if os.path.exists(assets / f"{name}.mjs")
     ]
@@ -408,7 +408,7 @@ const stop_worker = () => {
     replace_once(
         worker,
         '          syscall_flags: syscall("flags-v2"),',
-        '          syscall_flags: ((globalThis as { __fexRawSyscallV2?: unknown }).__fexRawSyscallV2 = syscall("flags-v2")),',
+        '          syscall_flags: ((globalThis as { __fexRawSyscallFlags?: unknown }).__fexRawSyscallFlags = syscall("flags-v2")),',
     )
     replace_once(
         worker,
@@ -540,7 +540,7 @@ def stage_arena(
 ):
     declarations = source / "code-arena"
     declarations.mkdir()
-    optional_assets = PROJECT / "Source" / "Interface" / "Utils"
+    optional_assets = PROJECT / "runtime" / "snapshot"
     public_info = validate_public_arena_package(public_package) if public_package else None
     assets = public_info["source"] if public_info else _resolve_code_arena_src()
 
@@ -1779,11 +1779,11 @@ def stage_virtio(source, output, distro_root=None):
         (output / f"{name}.js").write_text((assets / f"{name}.js").read_text(encoding="utf-8"), encoding="utf-8")
 
 
-def _inject_wafex_raw_syscall_v2(text):
-    if "__fexRawSyscallV2" not in text and "const arena = new GeneratedCodeArena({ memory, helpers," in text:
+def _inject_wafex_raw_syscall_flags(text):
+    if "__fexRawSyscallFlags" not in text and "const arena = new GeneratedCodeArena({ memory, helpers," in text:
         return text.replace(
             "const arena = new GeneratedCodeArena({ memory, helpers,",
-            'const arenaHelpers = helpers && typeof helpers === "object" && Object.hasOwn(helpers, "WafexRawSyscallV2") && typeof globalThis.__fexRawSyscallV2 === "function" ? { ...helpers, WafexRawSyscallV2: globalThis.__fexRawSyscallV2 } : helpers;\n      const arena = new GeneratedCodeArena({ memory, helpers: arenaHelpers,',
+            'const arenaHelpers = helpers && typeof helpers === "object" && Object.hasOwn(helpers, "WafexRawSyscallFlags") && typeof globalThis.__fexRawSyscallFlags === "function" ? { ...helpers, WafexRawSyscallFlags: globalThis.__fexRawSyscallFlags } : helpers;\n      const arena = new GeneratedCodeArena({ memory, helpers: arenaHelpers,',
             1,
         )
     return text
@@ -1793,7 +1793,7 @@ def render_arena_module(name):
     assets = (
         _resolve_code_arena_src()
         if name in ARENA_SOURCES
-        else PROJECT / "Source" / "Interface" / "Utils"
+        else PROJECT / "runtime" / "snapshot"
     )
     src_ext = ".js" if name in ARENA_SOURCES else ".mjs"
     script = (assets / f"{name}{src_ext}").read_text(encoding="utf-8")
@@ -1801,7 +1801,7 @@ def render_arena_module(name):
         script = script.replace(f'"./{dependency}.mjs"', f'"./{dependency}.js"')
         script = script.replace(f"'./{dependency}.mjs'", f"'./{dependency}.js'")
     if name == "generated-code-imports":
-        script = _inject_wafex_raw_syscall_v2(script)
+        script = _inject_wafex_raw_syscall_flags(script)
     return script
 
 
@@ -2192,7 +2192,7 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
     if 'syscall_flags: syscall("flags-v2"),' in patched:
         patched = patched.replace(
             'syscall_flags: syscall("flags-v2"),',
-            'syscall_flags: (globalThis.__fexRawSyscallV2 = syscall("flags-v2")),',
+            'syscall_flags: (globalThis.__fexRawSyscallFlags = syscall("flags-v2")),',
             1,
         )
     if "maxBytes: 128 * 1024 * 1024," in patched:
@@ -3673,7 +3673,7 @@ def build(args):
             replace_once(
                 kernel / "src/worker.ts",
                 '          syscall_flags: syscall("flags-v2"),',
-                '          syscall_flags: ((globalThis as { __fexRawSyscallV2?: unknown }).__fexRawSyscallV2 = syscall("flags-v2")),',
+                '          syscall_flags: ((globalThis as { __fexRawSyscallFlags?: unknown }).__fexRawSyscallFlags = syscall("flags-v2")),',
             )
         patch_termination_reason_compatibility(kernel / "src")
         arena_manifest = stage_arena(
@@ -3686,7 +3686,7 @@ def build(args):
         gen_imports_js = kernel / "dist/code-arena/generated-code-imports.js"
         if gen_imports_js.is_file():
             gen_text = gen_imports_js.read_text(encoding="utf-8")
-            patched_gen_text = _inject_wafex_raw_syscall_v2(gen_text)
+            patched_gen_text = _inject_wafex_raw_syscall_flags(gen_text)
             if patched_gen_text != gen_text:
                 gen_imports_js.write_text(patched_gen_text, encoding="utf-8")
         if args.enable_display:

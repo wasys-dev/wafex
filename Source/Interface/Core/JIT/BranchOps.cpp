@@ -642,7 +642,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     }
   }
   const bool HasRawSyscall =
-    SystemImports && (SystemImports->RawSyscallV2.has_value() ||
+    SystemImports && (SystemImports->RawSyscallFlags.has_value() ||
                       (SystemImports->RawSyscall0.has_value() && SystemImports->RawSyscall3.has_value()));
   const bool CanInlineFast =
     IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && SystemImports && SystemImports->FastSyscall &&
@@ -893,7 +893,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
 #endif
 
       bool SkipDuplicateInlineBlock = false;
-      if (HasHoistedFastSyscall && !WritesCsIdx && LazyMaterialize && SystemImports->RawSyscallV2) {
+      if (HasHoistedFastSyscall && !WritesCsIdx && LazyMaterialize && SystemImports->RawSyscallFlags) {
         if (LastConstantRAX.has_value() &&
             (*LastConstantRAX == 110 || *LastConstantRAX == 39 || *LastConstantRAX == 186 || *LastConstantRAX == 24)) {
           SkipDuplicateInlineBlock = true;
@@ -911,7 +911,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           for (int i = 0; i < 6; ++i) {
             Function.I64Const(0);
           }
-          CallImport(*SystemImports->RawSyscallV2);
+          CallImport(*SystemImports->RawSyscallFlags);
           Function.LocalSet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RAX);
           EmitNestedBlockJump(*this, *NextEntryBlockIndex);
           Function.End();
@@ -950,7 +950,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           Function.I64Const(0);
           Function.I64Const(0);
           Function.I64Const(0);
-          CallImport(*SystemImports->RawSyscallV2);
+          CallImport(*SystemImports->RawSyscallFlags);
           Function.LocalSet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RAX);
           EmitNestedBlockJump(*this, *NextEntryBlockIndex);
           Function.End();
@@ -1031,7 +1031,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           Function.I64Const(0);
           Function.I64Const(0);
           Function.I64Const(0);
-          CallImport(*SystemImports->RawSyscallV2);
+          CallImport(*SystemImports->RawSyscallFlags);
           Function.LocalTee(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RAX);
           Function.I64Const(-static_cast<int64_t>(EBADF));
           Function.I64Eq();
@@ -1299,11 +1299,11 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
 
       auto EmitLeaf0Syscall = [&](int64_t HostNR) {
         Function.I64Const(HostNR);
-        if (SystemImports->RawSyscallV2) {
+        if (SystemImports->RawSyscallFlags) {
           for (int i = 0; i < 6; ++i) {
             Function.I64Const(0);
           }
-          CallImport(*SystemImports->RawSyscallV2);
+          CallImport(*SystemImports->RawSyscallFlags);
         } else {
           CallImport(*SystemImports->RawSyscall0);
         }
@@ -1325,11 +1325,11 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.I64Const(1);
         Function.LocalGet(WasmScratchLocal2);
         Function.I64Const(0);
-        if (SystemImports->RawSyscallV2) {
+        if (SystemImports->RawSyscallFlags) {
           Function.I64Const(0);
           Function.I64Const(0);
           Function.I64Const(0);
-          CallImport(*SystemImports->RawSyscallV2);
+          CallImport(*SystemImports->RawSyscallFlags);
         } else {
           CallImport(*SystemImports->RawSyscall3);
         }
@@ -1343,11 +1343,11 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.LocalGet(WasmScratchLocal1);
         Function.LocalGet(WasmScratchLocal2);
         Function.LocalGet(WasmMemFastValLocal);
-        if (SystemImports->RawSyscallV2) {
+        if (SystemImports->RawSyscallFlags) {
           Function.I64Const(0);
           Function.I64Const(0);
           Function.I64Const(0);
-          CallImport(*SystemImports->RawSyscallV2);
+          CallImport(*SystemImports->RawSyscallFlags);
         } else {
           CallImport(*SystemImports->RawSyscall3);
         }
@@ -1419,7 +1419,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
 
         if (ConstIsRead.has_value()) {
           EmitReadWriteArm(*ConstIsRead);
-        } else if (HasHoistedStackPage && SystemImports->RawSyscallV2) {
+        } else if (HasHoistedStackPage && SystemImports->RawSyscallFlags) {
           Function.LocalGet(WasmMemFastAddrLocal);
           Function.LocalGet(WasmStackGuestPageLocal);
           Function.I64Sub();
@@ -1439,7 +1439,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
             Function.I64Const(0);
             Function.I64Const(0);
             Function.I64Const(0);
-            CallImport(*SystemImports->RawSyscallV2);
+            CallImport(*SystemImports->RawSyscallFlags);
             Function.LocalTee(WasmScratchLocal2);
             Function.I64Const(-static_cast<int64_t>(EBADF));
             Function.I64Eq();

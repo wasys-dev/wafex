@@ -14,7 +14,7 @@ void AddWasmRuntimeImports(BatchModuleCodeManager::Config& Config) {
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexRawSyscall3"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I64}, {ValType::I64}}});
   Config.FunctionImports.push_back(
-    {CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexRawSyscallV2"},
+    {CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexRawSyscallFlags"},
      {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64}, {ValType::I64}}});
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"WafexValidateCodeBytes"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I32}, {ValType::I64}}});
