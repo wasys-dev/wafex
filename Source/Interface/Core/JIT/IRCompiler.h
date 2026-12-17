@@ -244,6 +244,7 @@ namespace Wasm64 {
   uint32_t LocalForRegister(IR::PhysicalRegister Register);
   uint32_t HighLocalForRegister(IR::PhysicalRegister Register);
   uint32_t ScalarSize(IR::OpSize Size);
+  uint32_t ContextAccessBytes(IR::OpSize Size);
   void EmitContextLoad(CodeEmitter::FunctionEmitter& Function, uint32_t Offset, IR::OpSize Size);
   void EmitContextStore(CodeEmitter::FunctionEmitter& Function, uint32_t Offset, IR::OpSize Size);
   void ValidateContextAccess(uint32_t Offset, IR::OpSize Size);

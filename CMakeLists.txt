@@ -1379,6 +1379,9 @@ if(_wafex_top_fex)
     target_include_directories(TestGuestIR PRIVATE
       "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
     target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
+
+    add_executable(WafexGuestELFProbe Source/Tools/WasmIRProbe/GuestELFProbe.cpp)
+    target_link_libraries(WafexGuestELFProbe PRIVATE WafexGuestIR)
   endif()
   if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
     target_compile_options(cephes_128bit PRIVATE -mno-tail-call)

@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: MIT
+#include "Interface/Core/GuestIRCompiler.h"
+#include "Interface/Core/TailCache.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/GuestArch.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/Utils/LogManager.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <elf.h>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Segment {
+  uint64_t VAddr {0};
+  uint64_t MemSz {0};
+  uint64_t FileSz {0};
+  uint64_t FileOff {0};
+  uint32_t Flags {0};
+};
+
+struct Relocation {
+  uint64_t Addr {0};
+  uint64_t Val {0};
+};
+
+struct LoadedELF {
+  FEXCore::GuestArch Arch {FEXCore::GuestArch::Unknown};
+  bool Is64Bit {false};
+  uint64_t Entry {0};
+  uint64_t LoadBias {0};
+  uint64_t PhdrAddr {0};
+  uint16_t PhentSize {0};
+  uint16_t Phnum {0};
+  uint64_t MemoryPages {1024}; // 64 MiB default
+  std::vector<uint8_t> FileBytes;
+  std::vector<Segment> Segments;
+  std::vector<Relocation> Relocations;
+};
+
+const char* ArchName(FEXCore::GuestArch Arch) {
+  switch (Arch) {
+  case FEXCore::GuestArch::Arm64: return "arm64";
+  case FEXCore::GuestArch::Arm32: return "arm32";
+  case FEXCore::GuestArch::RiscV64: return "riscv64";
+  case FEXCore::GuestArch::RiscV32: return "riscv32";
+  default: return "unknown";
+  }
+}
+
+bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
+  std::ifstream In(Path, std::ios::binary | std::ios::ate);
+  if (!In) {
+    Err = "Failed to open ELF file: " + Path;
+    return false;
+  }
+  const auto Sz = In.tellg();
+  if (Sz < static_cast<std::streamoff>(sizeof(Elf32_Ehdr))) {
+    Err = "File too small for ELF header";
+    return false;
+  }
+  Out.FileBytes.resize(static_cast<size_t>(Sz));
+  In.seekg(0);
+  In.read(reinterpret_cast<char*>(Out.FileBytes.data()), Sz);
+
+  const auto* Ident = Out.FileBytes.data();
+  if (std::memcmp(Ident, ELFMAG, SELFMAG) != 0 || Ident[EI_DATA] != ELFDATA2LSB) {
+    Err = "Only little-endian ELF files are supported";
+    return false;
+  }
+
+  uint64_t MaxEnd = 0;
+  if (Ident[EI_CLASS] == ELFCLASS64) {
+    if (Out.FileBytes.size() < sizeof(Elf64_Ehdr)) {
+      Err = "Truncated ELF64 header";
+      return false;
+    }
+    Elf64_Ehdr Ehdr {};
+    std::memcpy(&Ehdr, Out.FileBytes.data(), sizeof(Ehdr));
+    if (Ehdr.e_machine == EM_AARCH64) Out.Arch = FEXCore::GuestArch::Arm64;
+    else if (Ehdr.e_machine == EM_RISCV) Out.Arch = FEXCore::GuestArch::RiscV64;
+    else {
+      Err = "Unsupported ELF64 e_machine";
+      return false;
+    }
+    Out.Is64Bit = true;
+    Out.LoadBias = (Ehdr.e_type == ET_DYN) ? 0x01000000ULL : 0ULL;
+    Out.Entry = Ehdr.e_entry + Out.LoadBias;
+    Out.PhentSize = Ehdr.e_phentsize;
+    Out.Phnum = Ehdr.e_phnum;
+
+    for (uint16_t i = 0; i < Ehdr.e_phnum; ++i) {
+      const size_t Off = Ehdr.e_phoff + static_cast<size_t>(i) * Ehdr.e_phentsize;
+      if (Off + sizeof(Elf64_Phdr) > Out.FileBytes.size()) break;
+      Elf64_Phdr Ph {};
+      std::memcpy(&Ph, Out.FileBytes.data() + Off, sizeof(Ph));
+      if (Ph.p_type == PT_PHDR) {
+        Out.PhdrAddr = Ph.p_vaddr + Out.LoadBias;
+      }
+      if (Ph.p_type == PT_LOAD && Ph.p_memsz > 0) {
+        Segment S {Ph.p_vaddr + Out.LoadBias, Ph.p_memsz, Ph.p_filesz, Ph.p_offset, Ph.p_flags};
+        Out.Segments.push_back(S);
+        MaxEnd = std::max(MaxEnd, S.VAddr + S.MemSz);
+        if (Out.PhdrAddr == 0 && Ehdr.e_phoff >= Ph.p_offset && Ehdr.e_phoff < Ph.p_offset + Ph.p_filesz) {
+          Out.PhdrAddr = S.VAddr + (Ehdr.e_phoff - Ph.p_offset);
+        }
+      }
+    }
+    for (uint16_t i = 0; i < Ehdr.e_shnum; ++i) {
+      const size_t Off = Ehdr.e_shoff + static_cast<size_t>(i) * Ehdr.e_shentsize;
+      if (Off + sizeof(Elf64_Shdr) > Out.FileBytes.size()) break;
+      Elf64_Shdr Sh {};
+      std::memcpy(&Sh, Out.FileBytes.data() + Off, sizeof(Sh));
+      if (Sh.sh_type == SHT_RELA && Sh.sh_entsize == sizeof(Elf64_Rela)) {
+        for (size_t ROff = Sh.sh_offset; ROff + sizeof(Elf64_Rela) <= Sh.sh_offset + Sh.sh_size && ROff + sizeof(Elf64_Rela) <= Out.FileBytes.size();
+             ROff += sizeof(Elf64_Rela)) {
+          Elf64_Rela R {};
+          std::memcpy(&R, Out.FileBytes.data() + ROff, sizeof(R));
+          const uint32_t Type = ELF64_R_TYPE(R.r_info);
+          if ((Out.Arch == FEXCore::GuestArch::Arm64 && Type == 1027 /* R_AARCH64_RELATIVE */) ||
+              (Out.Arch == FEXCore::GuestArch::RiscV64 && Type == 3 /* R_RISCV_RELATIVE */)) {
+            Out.Relocations.push_back({R.r_offset + Out.LoadBias, static_cast<uint64_t>(R.r_addend) + Out.LoadBias});
+          }
+        }
+      }
+    }
+  } else if (Ident[EI_CLASS] == ELFCLASS32) {
+    Elf32_Ehdr Ehdr {};
+    std::memcpy(&Ehdr, Out.FileBytes.data(), sizeof(Ehdr));
+    if (Ehdr.e_machine == EM_ARM) Out.Arch = FEXCore::GuestArch::Arm32;
+    else if (Ehdr.e_machine == EM_RISCV) Out.Arch = FEXCore::GuestArch::RiscV32;
+    else {
+      Err = "Unsupported ELF32 e_machine";
+      return false;
+    }
+    Out.Is64Bit = false;
+    Out.LoadBias = (Ehdr.e_type == ET_DYN) ? 0x01000000ULL : 0ULL;
+    Out.Entry = static_cast<uint64_t>(Ehdr.e_entry) + Out.LoadBias;
+
+    for (uint16_t i = 0; i < Ehdr.e_phnum; ++i) {
+      const size_t Off = Ehdr.e_phoff + static_cast<size_t>(i) * Ehdr.e_phentsize;
+      if (Off + sizeof(Elf32_Phdr) > Out.FileBytes.size()) break;
+      Elf32_Phdr Ph {};
+      std::memcpy(&Ph, Out.FileBytes.data() + Off, sizeof(Ph));
+      if (Ph.p_type == PT_LOAD && Ph.p_memsz > 0) {
+        Segment S {static_cast<uint64_t>(Ph.p_vaddr) + Out.LoadBias, Ph.p_memsz, Ph.p_filesz, Ph.p_offset, Ph.p_flags};
+        Out.Segments.push_back(S);
+        MaxEnd = std::max(MaxEnd, S.VAddr + S.MemSz);
+      }
+    }
+  } else {
+    Err = "Unknown ELF class";
+    return false;
+  }
+
+  if (Out.Segments.empty()) {
+    Err = "No PT_LOAD segments found";
+    return false;
+  }
+  // Reserve enough pages for ELF + 32 MiB brk/mmap/stack + 3 MiB TailCache headroom (capped at 4096 pages = 256 MiB).
+  const uint64_t NeededBytes = MaxEnd + 35ULL * 1024 * 1024;
+  Out.MemoryPages = std::min<uint64_t>(4096, std::max<uint64_t>(1024, (NeededBytes + 65535ULL) / 65536ULL));
+  return true;
+}
+
+void PrintManifest(const LoadedELF& Elf) {
+  using FEXCore::Core::CpuStateFrame;
+  const uint64_t ExtOffset = offsetof(CpuStateFrame, State.GuestExt.ExtGPR[0]);
+  const uint64_t GregsOffset = offsetof(CpuStateFrame, State.gregs[0]);
+  const uint64_t RipOffset = offsetof(CpuStateFrame, State.rip);
+  const uint64_t XmmOffset = offsetof(CpuStateFrame, State.xmm.avx.data[0][0]);
+  const uint64_t BudgetOffset = offsetof(CpuStateFrame, CooperativeDispatchBudget);
+  const uint64_t TpidrOffset = offsetof(CpuStateFrame, State.GuestExt.TPIDR);
+  const uint64_t SyscallNrOffset = offsetof(CpuStateFrame, State.GuestExt.SyscallNr);
+  const uint64_t SyscallArgsOffset = offsetof(CpuStateFrame, State.GuestExt.SyscallArgs[0]);
+
+  std::printf("{\"arch\":\"%s\",\"is64\":%s,\"entry\":\"0x%llx\",\"phdr\":\"0x%llx\",\"phent\":%u,\"phnum\":%u,\"memory_pages\":%llu,\"stack_top\":\"0x%llx\",",
+              ArchName(Elf.Arch), Elf.Is64Bit ? "true" : "false",
+              static_cast<unsigned long long>(Elf.Entry),
+              static_cast<unsigned long long>(Elf.PhdrAddr),
+              static_cast<unsigned>(Elf.PhentSize),
+              static_cast<unsigned>(Elf.Phnum),
+              static_cast<unsigned long long>(Elf.MemoryPages),
+              static_cast<unsigned long long>(Elf.MemoryPages * 65536ULL));
+  std::printf("\"frame\":{\"size\":%zu,\"rip\":%llu,\"gregs\":%llu,\"extgpr\":%llu,\"xmm\":%llu,\"budget\":%llu,"
+              "\"tpidr\":%llu,\"syscall_nr\":%llu,\"syscall_args\":%llu,"
+              "\"tail_cache_ptr\":%llu,\"global_epoch_ptr\":%llu},"
+              "\"tail_cache\":{\"size\":%zu,\"entries_off\":%zu,\"bytes\":%zu},",
+              sizeof(CpuStateFrame),
+              static_cast<unsigned long long>(RipOffset),
+              static_cast<unsigned long long>(GregsOffset),
+              static_cast<unsigned long long>(ExtOffset),
+              static_cast<unsigned long long>(XmmOffset),
+              static_cast<unsigned long long>(BudgetOffset),
+              static_cast<unsigned long long>(TpidrOffset),
+              static_cast<unsigned long long>(SyscallNrOffset),
+              static_cast<unsigned long long>(SyscallArgsOffset),
+              static_cast<unsigned long long>(offsetof(CpuStateFrame, Pointers.L2Pointer)),
+              static_cast<unsigned long long>(offsetof(CpuStateFrame, Pointers.MonoBackpatcherWrite)),
+              FEXCore::CPU::WasmTailCacheSize,
+              offsetof(FEXCore::CPU::WasmTailCache, Entries),
+              sizeof(FEXCore::CPU::WasmTailCache));
+  std::printf("\"segments\":[");
+  for (size_t i = 0; i < Elf.Segments.size(); ++i) {
+    const auto& S = Elf.Segments[i];
+    if (i) std::printf(",");
+    std::printf("{\"vaddr\":\"0x%llx\",\"memsz\":%llu,\"filesz\":%llu,\"offset\":%llu,\"flags\":%u}",
+                static_cast<unsigned long long>(S.VAddr),
+                static_cast<unsigned long long>(S.MemSz),
+                static_cast<unsigned long long>(S.FileSz),
+                static_cast<unsigned long long>(S.FileOff),
+                S.Flags);
+  }
+  std::printf("],\"relocations\":[");
+  for (size_t i = 0; i < Elf.Relocations.size(); ++i) {
+    const auto& R = Elf.Relocations[i];
+    if (i) std::printf(",");
+    std::printf("{\"addr\":\"0x%llx\",\"val\":\"0x%llx\"}",
+                static_cast<unsigned long long>(R.Addr),
+                static_cast<unsigned long long>(R.Val));
+  }
+  std::printf("]}\n");
+}
+
+int ServeELF(const LoadedELF& Elf) {
+  Wafex::GuestIR::GuestIRCompiler Compiler;
+  std::string Line;
+  while (std::getline(std::cin, Line)) {
+    if (Line.empty()) continue;
+    if (Line[0] == 'Q') break;
+    if (Line[0] != 'C') continue;
+
+    std::istringstream Iss(Line.substr(1));
+    std::string PcHex;
+    uint32_t MaxInsns = 512;
+    Iss >> PcHex >> MaxInsns;
+    const uint64_t RawPC = std::strtoull(PcHex.c_str(), nullptr, 16);
+    const bool IsThumb = (Elf.Arch == FEXCore::GuestArch::Arm32) && ((RawPC & 1ULL) != 0);
+    const uint64_t PC = (Elf.Arch == FEXCore::GuestArch::Arm32) ? (RawPC & ~1ULL) : RawPC;
+
+    const Segment* Found = nullptr;
+    for (const auto& S : Elf.Segments) {
+      if (PC >= S.VAddr && PC < S.VAddr + S.FileSz) {
+        Found = &S;
+        break;
+      }
+    }
+
+    uint32_t Header[4] {1, 0, 0, 0};
+    if (!Found || Found->FileOff + Found->FileSz > Elf.FileBytes.size()) {
+      char Buf[128];
+      std::snprintf(Buf, sizeof(Buf), "PC 0x%llx outside executable file-backed PT_LOAD",
+                    static_cast<unsigned long long>(RawPC));
+      std::string Err(Buf);
+      Header[1] = static_cast<uint32_t>(Err.size());
+      std::fwrite(Header, sizeof(Header), 1, stdout);
+      std::fwrite(Err.data(), 1, Err.size(), stdout);
+      std::fflush(stdout);
+      continue;
+    }
+
+    const auto T0 = std::chrono::steady_clock::now();
+    const auto Res = Compiler.CompileRegion(
+        Elf.Arch,
+        Elf.FileBytes.data() + Found->FileOff,
+        static_cast<size_t>(Found->FileSz),
+        Found->VAddr,
+        PC,
+        MaxInsns,
+        IsThumb,
+        Elf.MemoryPages,
+        true);
+    const auto T1 = std::chrono::steady_clock::now();
+    const uint32_t CompileUs = static_cast<uint32_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(T1 - T0).count());
+
+    if (!Res.Success) {
+      Header[0] = 1;
+      Header[1] = static_cast<uint32_t>(Res.Error.size());
+      Header[3] = CompileUs;
+      std::fwrite(Header, sizeof(Header), 1, stdout);
+      std::fwrite(Res.Error.data(), 1, Res.Error.size(), stdout);
+    } else {
+      Header[0] = 0;
+      Header[1] = static_cast<uint32_t>(Res.WasmModuleBytes.size());
+      Header[2] = Res.DecodedInstructions;
+      Header[3] = CompileUs;
+      std::fwrite(Header, sizeof(Header), 1, stdout);
+      std::fwrite(Res.WasmModuleBytes.data(), 1, Res.WasmModuleBytes.size(), stdout);
+    }
+    std::fflush(stdout);
+  }
+  return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  LogMan::Throw::InstallHandler([](const char* Msg) {
+    std::fprintf(stderr, "FEXCore THROW: %s\n", Msg ? Msg : "(null)");
+    std::fflush(stderr);
+    std::abort();
+  });
+  LogMan::Msg::InstallHandler([](LogMan::DebugLevels, const char* Msg) {
+    std::fprintf(stderr, "FEXCore MSG: %s\n", Msg ? Msg : "(null)");
+  });
+  if (argc != 3) {
+    std::fprintf(stderr, "Usage: %s <--load|--serve> <guest-elf>\n", argv[0]);
+    return 2;
+  }
+  const std::string Mode = argv[1];
+  LoadedELF Elf;
+  std::string Err;
+  if (!LoadELFFile(argv[2], Elf, Err)) {
+    std::fprintf(stderr, "LoadELFFile error: %s\n", Err.c_str());
+    return 1;
+  }
+  if (Mode == "--load") {
+    PrintManifest(Elf);
+    return 0;
+  }
+  if (Mode == "--serve") {
+    return ServeELF(Elf);
+  }
+  std::fprintf(stderr, "Unknown mode: %s\n", Mode.c_str());
+  return 2;
+}

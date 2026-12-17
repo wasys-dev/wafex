@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: MIT
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runGuestElf } from './run-guest-elf.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+const probePath = process.env.WAFEX_GUEST_ELF_PROBE || path.join(repoRoot, 'build-fex-ir', 'WafexGuestELFProbe');
+
+function hasTool(cmd) {
+  try {
+    execFileSync('which', [cmd], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const FREESTANDING_SRC = `#include <stdint.h>
+__attribute__((noinline)) static uint32_t fib(uint32_t n) {
+  if (n < 2) return n;
+  return fib(n - 1) + fib(n - 2);
+}
+__attribute__((noinline)) static uint32_t fnv1a_sum(uint32_t count) {
+  uint32_t h = 0x811c9dc5u;
+  uint8_t b = 13;
+  for (uint32_t i = 0; i < count; ++i) {
+    h ^= b;
+    h *= 0x01000193u;
+    b += 37;
+  }
+  return h;
+}
+static inline long sys_write(int fd, const void *buf, unsigned long len) {
+#if defined(__aarch64__)
+  register long x0 __asm__("x0") = fd;
+  register long x1 __asm__("x1") = (long)buf;
+  register long x2 __asm__("x2") = (long)len;
+  register long x8 __asm__("x8") = 64;
+  __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
+  return x0;
+#elif defined(__arm__)
+  register long r0 __asm__("r0") = fd;
+  register long r1 __asm__("r1") = (long)buf;
+  register long r2 __asm__("r2") = (long)len;
+  register long r7 __asm__("r7") = 4;
+  __asm__ volatile("svc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r7) : "memory");
+  return r0;
+#elif defined(__riscv)
+  register long a0 __asm__("a0") = fd;
+  register long a1 __asm__("a1") = (long)buf;
+  register long a2 __asm__("a2") = (long)len;
+  register long a7 __asm__("a7") = 64;
+  __asm__ volatile("ecall" : "+r"(a0) : "r"(a1), "r"(a2), "r"(a7) : "memory");
+  return a0;
+#endif
+}
+static inline void __attribute__((noreturn)) sys_exit(int code) {
+#if defined(__aarch64__)
+  register long x0 __asm__("x0") = code;
+  register long x8 __asm__("x8") = 93;
+  __asm__ volatile("svc #0" : : "r"(x0), "r"(x8));
+#elif defined(__arm__)
+  register long r0 __asm__("r0") = code;
+  register long r7 __asm__("r7") = 1;
+  __asm__ volatile("svc #0" : : "r"(r0), "r"(r7));
+#elif defined(__riscv)
+  register long a0 __asm__("a0") = code;
+  register long a7 __asm__("a7") = 93;
+  __asm__ volatile("ecall" : : "r"(a0), "r"(a7));
+#endif
+  __builtin_unreachable();
+}
+void _start(void) {
+  uint32_t ans = fib(15) + fnv1a_sum(1000);
+  char out[9];
+  for (int i = 7; i >= 0; --i) {
+    uint32_t d = ans & 0xfu;
+    out[i] = (char)(d < 10 ? ('0' + d) : ('a' + d - 10));
+    ans >>= 4;
+  }
+  out[8] = '\\n';
+  sys_write(1, out, 9);
+  sys_exit(0);
+}
+`;
+
+const GLIBC_SMOKE_SRC = `#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+int main(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  char *buf = (char *)malloc(64);
+  strcpy(buf, "sysmalloc-ok");
+  double acc = 0.0;
+  for (int i = 1; i <= 10; ++i) acc += (double)i * 0.5;
+  printf("len=%zu str=%s sum=%.1f t=%ld\\n", strlen(buf), buf, acc, (long)(ts.tv_sec >= 0));
+  free(buf);
+  return 0;
+}
+`;
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wafex-guest-elf-'));
+test.after(() => {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+const freestandingPath = path.join(tmpDir, 'freestanding.c');
+fs.writeFileSync(freestandingPath, FREESTANDING_SRC);
+
+const clangOk = hasTool('clang') && hasTool('ld.lld');
+const aarch64GccOk = hasTool('aarch64-linux-gnu-gcc');
+
+test('arm64 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const elf = path.join(tmpDir, 'test_arm64');
+  execFileSync('clang', ['--target=aarch64-linux-gnu', '-O2', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
+  const res = await runGuestElf(probePath, elf);
+  assert.equal(res.arch, 'arm64');
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout, '3d8ebd3f\n');
+});
+
+test('arm32 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const elf = path.join(tmpDir, 'test_arm32');
+  execFileSync('clang', ['--target=armv7a-linux-gnueabihf', '-marm', '-O2', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
+  const res = await runGuestElf(probePath, elf);
+  assert.equal(res.arch, 'arm32');
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout, '3d8ebd3f\n');
+});
+
+test('riscv64 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const elf = path.join(tmpDir, 'test_rv64');
+  execFileSync('clang', ['--target=riscv64-linux-gnu', '-O2', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
+  const res = await runGuestElf(probePath, elf);
+  assert.equal(res.arch, 'riscv64');
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout, '3d8ebd3f\n');
+});
+
+test('riscv32 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const elf = path.join(tmpDir, 'test_rv32');
+  execFileSync('clang', ['--target=riscv32-linux-gnu', '-O2', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
+  const res = await runGuestElf(probePath, elf);
+  assert.equal(res.arch, 'riscv32');
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout, '3d8ebd3f\n');
+});
+
+test('arm64 static glibc Linux ELF executes malloc/printf/clock_gettime/FP on unified FEXCore::IR -> Wasm64 JIT', { skip: !aarch64GccOk && 'aarch64-linux-gnu-gcc not installed' }, async () => {
+  const src = path.join(tmpDir, 'glibc_smoke.c');
+  const elf = path.join(tmpDir, 'glibc_smoke');
+  fs.writeFileSync(src, GLIBC_SMOKE_SRC);
+  execFileSync('aarch64-linux-gnu-gcc', ['-O2', '-static', src, '-o', elf]);
+  const res = await runGuestElf(probePath, elf);
+  assert.equal(res.arch, 'arm64');
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout, 'len=12 str=sysmalloc-ok sum=27.5 t=1\n');
+});

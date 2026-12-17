@@ -18,6 +18,13 @@ uint32_t ScalarSize(IR::OpSize Size) {
   }
 }
 
+uint32_t ContextAccessBytes(IR::OpSize Size) {
+  if (Size == IR::OpSize::i128Bit) {
+    return 16;
+  }
+  return ScalarSize(Size);
+}
+
 void EmitContextLoad(CodeEmitter::FunctionEmitter& Function, uint32_t Offset, IR::OpSize Size) {
   switch (Size) {
   case IR::OpSize::i8Bit: Require(Function.I64Load8U(Offset), "Wasm64 could not encode an i8 context load"); break;

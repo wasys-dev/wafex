@@ -147,7 +147,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     uint64_t EntryPC,
     uint32_t MaxInstructions,
     bool IsThumb,
-    uint64_t MemoryPages) {
+    uint64_t MemoryPages,
+    bool EnableTailChaining) {
   GuestIRCompileResult Result;
   Result.Arch = Arch;
   Result.EntryPC = EntryPC;
@@ -193,9 +194,32 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   }
 
   // Lower post-RA FEXCore::IR to Wasm64 via the EXACT SAME CompileWasm64IR backend!
+  CodeEmitter::ModuleConfig Cfg {CodeEmitter::TableIndexWidth::I64};
+  CodeEmitter::ModuleBuilder Builder {Cfg};
+  if (!Builder.ImportSharedMemory64("env", "memory", MemoryPages, MemoryPages)) {
+    Result.Error = "Failed to define shared memory64 import";
+    return Result;
+  }
+  const uint32_t BlockTypeIdx = Builder.GetOrAddType(CodeEmitter::BlockABIType());
+
   FEXCore::CPU::WasmSystemImports Imports {};
   Imports.DirectFlatGuestMemory = true;
   Imports.NativeFloatMath = true;
+  if (EnableTailChaining) {
+    if (!Builder.TryImportTable("env", "__indirect_function_table", 0)) {
+      Result.Error = "Failed to import shared table64";
+      return Result;
+    }
+    const auto ResolveIdx = Builder.TryImportFunction("env", "WafexResolveTailTarget", BlockTypeIdx);
+    if (!ResolveIdx) {
+      Result.Error = "Failed to import WafexResolveTailTarget";
+      return Result;
+    }
+    Imports.ResolveTailTarget = *ResolveIdx;
+    Imports.TailBlockType = BlockTypeIdx;
+    Imports.DirectFunctionBaseIndex = *ResolveIdx + 1;
+  }
+
   const FEXCore::IR::OpSize AddrSize =
       (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64)
           ? FEXCore::IR::OpSize::i64Bit
@@ -204,13 +228,6 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   const auto Compilation = FEXCore::CPU::CompileWasm64IR(
       PostIR, EntryPC, false, std::nullopt, Imports, AddrSize);
 
-  CodeEmitter::ModuleConfig Cfg {CodeEmitter::TableIndexWidth::I64};
-  CodeEmitter::ModuleBuilder Builder {Cfg};
-  if (!Builder.ImportSharedMemory64("env", "memory", MemoryPages, MemoryPages)) {
-    Result.Error = "Failed to define shared memory64 import";
-    return Result;
-  }
-  const uint32_t BlockTypeIdx = Builder.GetOrAddType(CodeEmitter::BlockABIType());
   const uint32_t FuncIdx = Builder.AddFunction(BlockTypeIdx);
   if (!Builder.ExportFunction(FuncIdx, CodeEmitter::WasmName {"run"})) {
     Result.Error = "Failed to export run function";
@@ -221,6 +238,15 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   if (!Builder.SetCodeBody(FuncIdx, Body)) {
     Result.Error = "Failed to set compiled Wasm64 body";
     return Result;
+  }
+  for (const auto& Helper : Compilation.InternalHelpers) {
+    const uint32_t HelperTypeIdx = Builder.GetOrAddType(Helper.Type);
+    const uint32_t HelperIdx = Builder.AddFunction(HelperTypeIdx);
+    const CodeEmitter::WasmFunctionBody HelperBody {Helper.Body.data(), Helper.Body.size()};
+    if (!Builder.SetCodeBody(HelperIdx, HelperBody)) {
+      Result.Error = "Failed to set compiled Wasm64 internal helper body";
+      return Result;
+    }
   }
 
   const auto ModuleVec = Builder.Finalize();

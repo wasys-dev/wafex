@@ -377,6 +377,20 @@ void EmitFloatIntegerConvert(LoweringContext& Context, IR::Ref CodeNode, const I
     Require(Op->SrcElementSize == IR::OpSize::i32Bit || Op->SrcElementSize == IR::OpSize::i64Bit, "Wasm64 Float_ToGPR_ZS supports only "
                                                                                                   "f32/f64 sources");
     auto& Function = Context.Function;
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        EmitSnapshotRawScalarBits(Context, Op->Scalar, Op->SrcElementSize);
+        EmitFloatInRange(Function, WasmScratchLocal0, Op->SrcElementSize, IROp->Size, true);
+        Function.If();
+        EmitConversionFromLocal(Function, WasmScratchLocal0, Op->SrcElementSize, IROp->Size);
+        Function.LocalSet(DestinationLocal);
+        Function.Else();
+        EmitSignedIndefinite(Function, IROp->Size);
+        Function.LocalSet(DestinationLocal);
+        Function.End();
+      }
+      return;
+    }
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
     if (!DeadResult) {

@@ -54,7 +54,8 @@ public:
       uint64_t EntryPC,
       uint32_t MaxInstructions = 256,
       bool IsThumb = false,
-      uint64_t MemoryPages = 4);
+      uint64_t MemoryPages = 4,
+      bool EnableTailChaining = false);
 
 private:
   struct Impl;

@@ -3,6 +3,8 @@
 
 #include "Interface/IR/IREmitter.h"
 
+#include <FEXCore/Core/CoreState.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
@@ -35,14 +37,24 @@ bool IsIntegerCompareCondition(IR::CondClass Cond) {
   }
 }
 
-bool IsFlagNeutralGap(IR::IROps Op) {
-  switch (Op) {
+bool IsFlagNeutralGap(const IR::IRListView& CurrentIR, IR::Ref Node) {
+  const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+  switch (Header->Op) {
   case IR::OP_STOREREGISTER:
   case IR::OP_STOREPF:
   case IR::OP_STOREAF:
   // GuestOpcode is a retained metadata marker and emits no guest operation.
   case IR::OP_GUESTOPCODE:
     return true;
+  case IR::OP_STORECONTEXT: {
+    const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
+    const uint32_t Off = Store->Offset;
+    const uint32_t FlagsStart = offsetof(FEXCore::Core::CPUState, flags[0]);
+    const uint32_t FlagsEnd = FlagsStart + sizeof(FEXCore::Core::CPUState::flags);
+    const uint32_t PfOff = offsetof(FEXCore::Core::CPUState, pf_raw);
+    const uint32_t AfOff = offsetof(FEXCore::Core::CPUState, af_raw);
+    return (Off >= FlagsEnd || Off + 16 <= FlagsStart) && Off != PfOff && Off != AfOff;
+  }
   default:
     return false;
   }
@@ -701,7 +713,7 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
   }
 
   const auto SkipFlagNeutral = [&](IR::Ref Node) {
-    while (Node != nullptr && IsFlagNeutralGap(CurrentIR.GetOp<IR::IROp_Header>(Node)->Op)) {
+    while (Node != nullptr && IsFlagNeutralGap(CurrentIR, Node)) {
       Node = PreviousNode(CurrentIR, Node);
     }
     return Node;
@@ -922,7 +934,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           }
           break;
         }
-        if (!IsFlagNeutralGap(H->Op) && H->Op != IR::OP_CONSTANT && H->Op != IR::OP_INLINECONSTANT &&
+        if (!IsFlagNeutralGap(CurrentIR, Nodes[J]) && H->Op != IR::OP_CONSTANT && H->Op != IR::OP_INLINECONSTANT &&
             H->Op != IR::OP_LOADREGISTER && H->Op != IR::OP_LOADCONTEXT &&
             H->Op != IR::OP_BFE && H->Op != IR::OP_SBFE) {
           break;

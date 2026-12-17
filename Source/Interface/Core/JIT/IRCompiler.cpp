@@ -168,6 +168,9 @@ void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR,
   }
 
   const IR::PhysicalRegister Register = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
+  if (!Value.IsImmediate() && Register.AsRegClass() == IR::RegClass::Invalid) {
+    Require(false, "Wasm64 EmitValue unallocated op {} id {}", IR::GetName(IR.GetOp<IR::IROp_Header>(Value)->Op), Value.ID());
+  }
   Function.LocalGet(LocalForRegister(Register));
 }
 
@@ -3249,7 +3252,7 @@ static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::I
       return std::nullopt;
     case IR::IROps::OP_LOADCONTEXT: {
       const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
-      if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size))) {
+      if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size))) {
         return std::nullopt;
       }
       break;
@@ -3460,7 +3463,7 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(const IR::IRListView& IR, const BlockV
         break;
       case IR::IROps::OP_LOADCONTEXT: {
         const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
-        if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size))) {
+        if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size))) {
           ReadMask = FlagBit_All;
         }
         break;
@@ -3994,7 +3997,7 @@ std::optional<DeferredReturnFlagsPlan> MatchDeferredReturnFlags(
       return std::nullopt;
     case IR::IROps::OP_LOADCONTEXT: {
       const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
-      if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size))) {
+      if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size))) {
         return std::nullopt;
       }
       break;
@@ -5500,11 +5503,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             IROp->Op == IR::IROps::OP_CONTEXTCLEAR) {
           BlockReadsIncomingR11[BlockIdx] = true;
         } else if (IROp->Op == IR::IROps::OP_LOADCONTEXT) {
-          if (ContextOverlapsR11(IR.GetOp<IR::IROp_LoadContext>(CodeNode)->Offset, ScalarSize(IROp->Size))) {
+          if (ContextOverlapsR11(IR.GetOp<IR::IROp_LoadContext>(CodeNode)->Offset, ContextAccessBytes(IROp->Size))) {
             BlockReadsIncomingR11[BlockIdx] = true;
           }
         } else if (IROp->Op == IR::IROps::OP_STORECONTEXT) {
-          if (ContextOverlapsR11(IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset, ScalarSize(IROp->Size))) {
+          if (ContextOverlapsR11(IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset, ContextAccessBytes(IROp->Size))) {
             BlockReadsIncomingR11[BlockIdx] = true;
           }
         } else if (IROp->Op == IR::IROps::OP_LOADCONTEXTPAIR) {
@@ -7290,7 +7293,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           break;
         case IR::IROps::OP_LOADCONTEXT: {
           const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
-          if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size))) {
+          if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size))) {
             Live = FlagBit_All;
           }
           break;
@@ -8453,7 +8456,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         case IR::IROps::OP_STORECONTEXT: {
           const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
-          const uint64_t Bytes = ScalarSize(IROp->Size);
+          const uint64_t Bytes = ContextAccessBytes(IROp->Size);
           for (uint32_t i = 0; i < 16; ++i) {
             const uint32_t RegOff = offsetof(FEXCore::Core::CPUState, gregs[0]) + i * sizeof(uint64_t);
             if (Store->Offset < RegOff + sizeof(uint64_t) && Store->Offset + Bytes > RegOff) {
