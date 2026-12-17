@@ -533,3 +533,21 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 31), 0x80Fn, 'rori(0x80F0, 4)');
   console.log('[V8 PASS] RISC-V 64 Zbb CLZ/CTZ/CPOP/SEXT/ZEXT/MIN/MAX/ANDN/ROL/REV8/RORI');
 }
+
+// 16. ARM32 A32 SDIV/UDIV, BFI/BFC, REV/REV16/REVSH
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm32_bitops_div.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, 0xFFFFFFE2n); // -30
+    setGpr(dv, base, 1, 5n);
+    setGpr(dv, base, 2, 0x1234560An);
+    setGpr(dv, base, 3, 0x8001n);
+  });
+  assert.equal(r.exitReason, 1n, 'ARM32 bitops/div exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 4) & 0xFFFFFFFFn, 0xFFFFFFFAn, 'sdiv(-30, 5) = -6');
+  assert.equal(getGpr(r.dv, r.statePtr, 5) & 0xFFFFFFFFn, 0x03A41135n, 'udiv(0x1234560A, 5)');
+  assert.equal(getGpr(r.dv, r.statePtr, 6) & 0xFFFFFFFFn, 0xE2FFFFFFn, 'rev(0xFFFFFFE2)');
+  assert.equal(getGpr(r.dv, r.statePtr, 8) & 0xFFFFFFFFn, 0xFFFFE2FFn, 'rev16(0xFFFFFFE2)');
+  assert.equal(getGpr(r.dv, r.statePtr, 9) & 0xFFFFFFFFn, 0x00000180n, 'revsh(0x8001)');
+  assert.equal(getGpr(r.dv, r.statePtr, 0) & 0xFFFFFFFFn, 0xFFFFFA02n, 'bfi+bfc on r0');
+  console.log('[V8 PASS] ARM32 A32 SDIV/UDIV/BFI/BFC/REV/REV16/REVSH');
+}

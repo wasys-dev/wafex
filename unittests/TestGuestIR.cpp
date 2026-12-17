@@ -545,6 +545,25 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_rv64_zbb.wasm", RRvZbb.WasmModuleBytes);
 
+  // 16. ARM32 A32 SDIV/UDIV, BFI/BFC, REV/REV16/RBIT/REVSH
+  std::vector<uint8_t> Arm32BitDivCode;
+  AppendU32(Arm32BitDivCode, 0xE714F110u); // sdiv r4, r0, r1
+  AppendU32(Arm32BitDivCode, 0xE735F112u); // udiv r5, r2, r1
+  AppendU32(Arm32BitDivCode, 0xE6BF6F30u); // rev r6, r0
+  AppendU32(Arm32BitDivCode, 0xE6BF8FB0u); // rev16 r8, r0
+  AppendU32(Arm32BitDivCode, 0xE6FF9FB3u); // revsh r9, r3
+  AppendU32(Arm32BitDivCode, 0xE7CB0412u); // bfi r0, r2, #8, #4 (msb=11, lsb=8)
+  AppendU32(Arm32BitDivCode, 0xE7C7021Fu); // bfc r0, #4, #4 (msb=7, lsb=4)
+  AppendU32(Arm32BitDivCode, 0xE3A07001u); // mov r7, #1
+  AppendU32(Arm32BitDivCode, 0xEF000000u); // svc #0
+  auto RArm32BitDiv = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm32, Arm32BitDivCode.data(), Arm32BitDivCode.size(), 0xA0000, 0xA0000);
+  if (!RArm32BitDiv.Success) {
+    std::fprintf(stderr, "ARM32 bitops/div compile failed: %s\n", RArm32BitDiv.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm32_bitops_div.wasm", RArm32BitDiv.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);
