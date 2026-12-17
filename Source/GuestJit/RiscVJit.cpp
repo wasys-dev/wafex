@@ -8,7 +8,7 @@
 #include <deque>
 #include <unordered_set>
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 namespace {
 
 constexpr uint32_t kLocalOp1 = GuestGPRCache::kFirstArchLocal;
@@ -30,7 +30,7 @@ inline bool Bit(uint32_t Insn, unsigned Pos) noexcept {
 }
 
 uint64_t VecFieldOffset(uint32_t Reg) noexcept {
-  return offsetof(MultiArchGuestState, Vec) + static_cast<uint64_t>(Reg & 31U) * 16ULL;
+  return offsetof(GuestJitState, Vec) + static_cast<uint64_t>(Reg & 31U) * 16ULL;
 }
 
 bool ReadGuestU16(const uint8_t* Mem, size_t MemSize, uint64_t BaseVAddr, uint64_t PC, uint16_t& Out) noexcept {
@@ -111,7 +111,7 @@ RVTerm ClassifyRV(uint32_t Insn, uint64_t PC, uint32_t Len) noexcept {
 struct RVEmitCtx {
   CodeEmitter::FunctionEmitter& FE;
   GuestGPRCache& Cache;
-  const MultiArchModuleImports& Imports;
+  const GuestModuleImports& Imports;
   const std::unordered_map<uint64_t, uint32_t>* PCToFunc;
   uint64_t GuestMemBaseVAddr;
   uint64_t BlockStartPC;
@@ -544,19 +544,19 @@ bool EmitRVInstruction(RVEmitCtx& Ctx, uint32_t Insn, uint64_t PC, uint32_t Len,
       FE.LocalGet(kLocalAddr);
       if (Funct3 == 2) FE.I64Load32S(0); else FE.I64Load(0);
       FE.LocalTee(kLocalOp1);
-      FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(kLocalAddr); FE.I64Store(offsetof(MultiArchGuestState, ExclusiveAddr));
-      FE.LocalGet(Ctx.StateLocal()); FE.I32Const(1); FE.I32Store(offsetof(MultiArchGuestState, ExclusiveValid));
+      FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(kLocalAddr); FE.I64Store(offsetof(GuestJitState, ExclusiveAddr));
+      FE.LocalGet(Ctx.StateLocal()); FE.I32Const(1); FE.I32Store(offsetof(GuestJitState, ExclusiveValid));
       FE.LocalGet(kLocalOp1);
       Ctx.StoreX(Rd);
       return true;
     }
     if (Funct5 == 3) { // SC
-      FE.LocalGet(Ctx.StateLocal()); FE.I32Load(offsetof(MultiArchGuestState, ExclusiveValid));
+      FE.LocalGet(Ctx.StateLocal()); FE.I32Load(offsetof(GuestJitState, ExclusiveValid));
       FE.If();
       FE.LocalGet(kLocalAddr); Ctx.LoadX(Rs2);
       if (Funct3 == 2) FE.I64Store32(0); else FE.I64Store(0);
       FE.I64Const(0); Ctx.StoreX(Rd);
-      FE.LocalGet(Ctx.StateLocal()); FE.I32Const(0); FE.I32Store(offsetof(MultiArchGuestState, ExclusiveValid));
+      FE.LocalGet(Ctx.StateLocal()); FE.I32Const(0); FE.I32Store(offsetof(GuestJitState, ExclusiveValid));
       FE.Else();
       FE.I64Const(1); Ctx.StoreX(Rd);
       FE.End();
@@ -589,15 +589,15 @@ bool EmitRVInstruction(RVEmitCtx& Ctx, uint32_t Insn, uint64_t PC, uint32_t Len,
     EmitWasmFastInlineSyscall(
         FE, Ctx.Cache, Ctx.Is64 ? GuestArch::RISCV64 : GuestArch::RISCV32, 17, 10, PC + Len,
         [&]() {
-          FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
+          FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Store(offsetof(GuestJitState, SyscallNr));
           for (uint32_t I = 0; I < 6; ++I) {
             FE.LocalGet(Ctx.StateLocal());
             Ctx.LoadX(10 + I);
-            FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
+            FE.I64Store(offsetof(GuestJitState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
           }
           EmitSyscallInvocation(FE, Ctx.Cache, PC + Len, Ctx.Imports);
           FE.LocalGet(Ctx.StateLocal());
-          FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
+          FE.I64Load(offsetof(GuestJitState, SyscallRet));
           Ctx.StoreX(10);
         });
     return true;
@@ -848,7 +848,7 @@ bool TryEmitRVRotate(RVEmitCtx& Ctx, const std::vector<RVScannedInsn>& Insns, si
 fextl::vector<uint8_t> EmitRVBlockBody(const RVScannedBlock& Block,
                                        uint64_t BaseVAddr,
                                        bool Is64,
-                                       const MultiArchModuleImports& Imports,
+                                       const GuestModuleImports& Imports,
                                        const std::unordered_map<uint64_t, uint32_t>* PCToFunc) {
   auto Locals = GuestGPRCache::MakeBaseLocals(kNumExtraI64, 0);
   CodeEmitter::FunctionEmitter FE({CodeEmitter::ValType::I64}, std::move(Locals),
@@ -886,10 +886,10 @@ fextl::vector<uint8_t> EmitRVBlockBody(const RVScannedBlock& Block,
     const auto Term = ClassifyRV(S.Insn, S.PC, S.Len);
     if (!EmitRVInstruction(Ctx, S.Insn, S.PC, S.Len, Block.HasIntraLoop)) {
       Cache.FlushAll();
-      FE.LocalGet(0); FE.I64Const(static_cast<int64_t>(S.PC)); FE.I64Store(offsetof(MultiArchGuestState, TrapPC));
-      FE.LocalGet(0); FE.I32Const(static_cast<int32_t>(S.Insn)); FE.I32Store(offsetof(MultiArchGuestState, TrapInsn));
-      FE.LocalGet(0); FE.I32Const(static_cast<int32_t>(MultiArchExitReason::Unimplemented)); FE.I32Store(offsetof(MultiArchGuestState, ExitReason));
-      FE.I64Const(static_cast<int64_t>(MultiArchExitReason::Unimplemented));
+      FE.LocalGet(0); FE.I64Const(static_cast<int64_t>(S.PC)); FE.I64Store(offsetof(GuestJitState, TrapPC));
+      FE.LocalGet(0); FE.I32Const(static_cast<int32_t>(S.Insn)); FE.I32Store(offsetof(GuestJitState, TrapInsn));
+      FE.LocalGet(0); FE.I32Const(static_cast<int32_t>(GuestExitReason::Unimplemented)); FE.I32Store(offsetof(GuestJitState, ExitReason));
+      FE.I64Const(static_cast<int64_t>(GuestExitReason::Unimplemented));
       FE.Return();
       Terminated = true;
       break;
@@ -1072,7 +1072,7 @@ bool CompileRiscVBlock(GuestArch Arch,
     return false;
   }
   CodeEmitter::ModuleBuilder Builder;
-  const auto Imports = InitMultiArchModule(Builder, Opts);
+  const auto Imports = InitGuestModule(Builder, Opts);
   const uint32_t FuncIdx = Builder.AddFunction(Imports.BlockTypeIdx);
   const auto Body = EmitRVBlockBody(Block, GuestMemBaseVAddr, Is64, Imports, nullptr);
   Builder.SetCodeBody(FuncIdx, CodeEmitter::WasmFunctionBody{Body.data(), Body.size()});
@@ -1143,7 +1143,7 @@ bool CompileRiscVRegion(GuestArch Arch,
   }
 
   CodeEmitter::ModuleBuilder Builder;
-  const auto Imports = InitMultiArchModule(Builder, Opts);
+  const auto Imports = InitGuestModule(Builder, Opts);
   std::unordered_map<uint64_t, uint32_t> PCToFunc;
   for (const auto& B : Blocks) PCToFunc.emplace(B.StartPC, Builder.AddFunction(Imports.BlockTypeIdx));
 
@@ -1172,4 +1172,4 @@ bool CompileRiscVRegion(GuestArch Arch,
   return true;
 }
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

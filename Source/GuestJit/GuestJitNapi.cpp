@@ -23,10 +23,10 @@
 namespace {
 
 struct CachedElfState {
-  Wafex::MultiArch::GuestArch Arch {Wafex::MultiArch::GuestArch::Unknown};
+  Wafex::GuestJit::GuestArch Arch {Wafex::GuestJit::GuestArch::Unknown};
   uint64_t BaseVAddr {0};
   std::vector<uint8_t> Memory;
-  std::vector<Wafex::MultiArch::ExecRange> ExecRanges;
+  std::vector<Wafex::GuestJit::ExecRange> ExecRanges;
   std::unordered_set<uint64_t> CompiledPCs;
 };
 
@@ -84,16 +84,16 @@ napi_value CompileElfNapi(napi_env env, napi_callback_info info) {
     return nullptr;
   }
 
-  Wafex::MultiArch::LoadedELFImage Image;
+  Wafex::GuestJit::LoadedELFImage Image;
   std::string Err;
-  if (!Wafex::MultiArch::LoadStaticELF(
+  if (!Wafex::GuestJit::LoadStaticELF(
         static_cast<const uint8_t*>(data), len, Image, {"guest"}, {}, 32ULL * 1024ULL * 1024ULL, &Err)) {
     napi_throw_error(env, nullptr, Err.c_str());
     return nullptr;
   }
 
-  Wafex::MultiArch::CompiledWasmProgram Program;
-  Wafex::MultiArch::WasmJitOptions Opts;
+  Wafex::GuestJit::CompiledWasmProgram Program;
+  Wafex::GuestJit::WasmJitOptions Opts;
   Opts.MaxRegionBlocks = 256;
   for (const auto& Seg : Image.Segments) {
     if ((Seg.Flags & 1U) != 0 && Seg.MemSize > 0) {
@@ -103,17 +103,17 @@ napi_value CompileElfNapi(napi_env env, napi_callback_info info) {
 
   bool Compiled = false;
   switch (Image.Arch) {
-    case Wafex::MultiArch::GuestArch::ARM64:
-      Compiled = Wafex::MultiArch::CompileAArch64Region(
+    case Wafex::GuestJit::GuestArch::ARM64:
+      Compiled = Wafex::GuestJit::CompileAArch64Region(
         Image.Memory.data(), Image.Memory.size(), Image.GuestMemBaseVAddr, Image.EntryPC, {}, Program, Opts, &Err);
       break;
-    case Wafex::MultiArch::GuestArch::RISCV64:
-    case Wafex::MultiArch::GuestArch::RISCV32:
-      Compiled = Wafex::MultiArch::CompileRiscVRegion(
+    case Wafex::GuestJit::GuestArch::RISCV64:
+    case Wafex::GuestJit::GuestArch::RISCV32:
+      Compiled = Wafex::GuestJit::CompileRiscVRegion(
         Image.Arch, Image.Memory.data(), Image.Memory.size(), Image.GuestMemBaseVAddr, Image.EntryPC, {}, Program, Opts, &Err);
       break;
-    case Wafex::MultiArch::GuestArch::ARM32:
-      Compiled = Wafex::MultiArch::CompileArm32Region(
+    case Wafex::GuestJit::GuestArch::ARM32:
+      Compiled = Wafex::GuestJit::CompileArm32Region(
         Image.Memory.data(), Image.Memory.size(), Image.GuestMemBaseVAddr, Image.EntryPC, {}, Program, Opts, &Err);
       break;
     default:
@@ -150,7 +150,7 @@ napi_value CompileElfNapi(napi_env env, napi_callback_info info) {
 
   napi_value metaObj = nullptr;
   napi_create_object(env, &metaObj);
-  SetStringProp(env, metaObj, "arch", Wafex::MultiArch::GuestArchName(Image.Arch));
+  SetStringProp(env, metaObj, "arch", Wafex::GuestJit::GuestArchName(Image.Arch));
   SetU64StringProp(env, metaObj, "entryPC", Image.EntryPC);
   SetU64StringProp(env, metaObj, "stackPointer", Image.StackPointer);
   SetU64StringProp(env, metaObj, "brkBase", Image.BrkBase);
@@ -209,32 +209,32 @@ napi_value CompileRegionNapi(napi_env env, napi_callback_info info) {
     std::lock_guard<std::mutex> Lock(g_Mutex);
     auto It = g_Handles.find(handleId);
     if (It == g_Handles.end()) {
-      napi_throw_error(env, nullptr, "Invalid MultiArch handleId");
+      napi_throw_error(env, nullptr, "Invalid Guest handleId");
       return nullptr;
     }
     State = It->second.get();
     SkipSnapshot = State->CompiledPCs;
   }
 
-  Wafex::MultiArch::CompiledWasmProgram Program;
-  Wafex::MultiArch::WasmJitOptions Opts;
+  Wafex::GuestJit::CompiledWasmProgram Program;
+  Wafex::GuestJit::WasmJitOptions Opts;
   Opts.MaxRegionBlocks = 64;
   Opts.ExecRanges = State->ExecRanges;
   Opts.SkipPCs = &SkipSnapshot;
   std::string Err;
   bool Ok = false;
   switch (State->Arch) {
-    case Wafex::MultiArch::GuestArch::ARM64:
-      Ok = Wafex::MultiArch::CompileAArch64Region(
+    case Wafex::GuestJit::GuestArch::ARM64:
+      Ok = Wafex::GuestJit::CompileAArch64Region(
         State->Memory.data(), State->Memory.size(), State->BaseVAddr, pc, {}, Program, Opts, &Err);
       break;
-    case Wafex::MultiArch::GuestArch::RISCV64:
-    case Wafex::MultiArch::GuestArch::RISCV32:
-      Ok = Wafex::MultiArch::CompileRiscVRegion(
+    case Wafex::GuestJit::GuestArch::RISCV64:
+    case Wafex::GuestJit::GuestArch::RISCV32:
+      Ok = Wafex::GuestJit::CompileRiscVRegion(
         State->Arch, State->Memory.data(), State->Memory.size(), State->BaseVAddr, pc, {}, Program, Opts, &Err);
       break;
-    case Wafex::MultiArch::GuestArch::ARM32:
-      Ok = Wafex::MultiArch::CompileArm32Region(
+    case Wafex::GuestJit::GuestArch::ARM32:
+      Ok = Wafex::GuestJit::CompileArm32Region(
         State->Memory.data(), State->Memory.size(), State->BaseVAddr, pc, {}, Program, Opts, &Err);
       break;
     default:

@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
-const MULTIARCH_BIN = path.join(REPO_ROOT, "build-host", "wafex-multiarch");
+const GUEST_JIT_BIN = path.join(REPO_ROOT, "build-host", "wafex-jit");
 
-// MultiArchGuestState offsets (must match Source/MultiArch/GuestArch.h)
+// GuestJitState offsets (must match Source/GuestJit/GuestArch.h)
 const OFF_GPR = 0;
 const OFF_PC = 256;
 const OFF_FLAGS = 264;
@@ -28,7 +28,7 @@ async function runArm64ElfInV8(elfPath, workDir) {
   const memPath = path.join(workDir, "prog.mem");
   const metaPath = path.join(workDir, "prog.meta.json");
 
-  execFileSync(MULTIARCH_BIN, ["--compile-elf", elfPath, wasmPath, memPath, metaPath], {
+  execFileSync(GUEST_JIT_BIN, ["--compile-elf", elfPath, wasmPath, memPath, metaPath], {
     stdio: "pipe",
   });
 
@@ -37,7 +37,7 @@ async function runArm64ElfInV8(elfPath, workDir) {
   const memBytes = fs.readFileSync(memPath);
 
   const guestPages = Math.ceil(memBytes.length / 65536);
-  // Extra 16 pages (1 MiB) above guestMem for MultiArchGuestState + dynamic mmap/brk
+  // Extra 16 pages (1 MiB) above guestMem for GuestJitState + dynamic mmap/brk
   const totalPages = BigInt(guestPages + 16);
   const memory = new WebAssembly.Memory({
     initial: totalPages,
@@ -56,7 +56,7 @@ async function runArm64ElfInV8(elfPath, workDir) {
   const entryPC = BigInt(meta.entryPC);
   const stackPtr = BigInt(meta.stackPointer);
 
-  // Initialize MultiArchGuestState
+  // Initialize GuestJitState
   dv.setBigUint64(statePtr + OFF_PC, entryPC, true);
   dv.setBigUint64(statePtr + OFF_GPR + 31 * 8, stackPtr, true);
 
@@ -202,7 +202,7 @@ async function runArm64ElfInV8(elfPath, workDir) {
 
         const blockWasmPath = path.join(workDir, `dyn_${pc.toString(16)}.wasm`);
         execFileSync(
-          MULTIARCH_BIN,
+          GUEST_JIT_BIN,
           ["--compile-block", "arm64", memPath, meta.guestMemBaseVAddr, "0x" + pc.toString(16), blockWasmPath],
           { stdio: "pipe" }
         );

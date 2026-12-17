@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 
 struct ELFCodeSegment {
   uint64_t GuestVAddr {0};
@@ -42,4 +42,4 @@ bool LoadStaticELF(const uint8_t* Data,
                    size_t GuestMemorySizeBytes = 32ULL * 1024ULL * 1024ULL,
                    std::string* ErrorOut = nullptr);
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

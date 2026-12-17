@@ -9,15 +9,9 @@
 #include <string>
 #include <vector>
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 
-// Expands a 16-bit compressed RISC-V (RVC) instruction into its 32-bit equivalent.
-// Returns 0 if the 16-bit encoding is invalid/unrecognized.
-uint32_t ExpandRVC16(uint16_t Insn, bool Is64Bit) noexcept;
-
-// Compile a single RISC-V (RV64GC or RV32GC) basic block into a standalone Wasm module.
-bool CompileRiscVBlock(GuestArch Arch,
-                       const uint8_t* GuestMem,
+bool CompileArm32Block(const uint8_t* GuestMem,
                        size_t GuestMemSize,
                        uint64_t GuestMemBaseVAddr,
                        uint64_t EntryPC,
@@ -25,9 +19,7 @@ bool CompileRiscVBlock(GuestArch Arch,
                        const WasmJitOptions& Opts = {},
                        std::string* ErrorOut = nullptr);
 
-// Discover reachable RISC-V basic blocks and compile into a single chained Wasm module.
-bool CompileRiscVRegion(GuestArch Arch,
-                        const uint8_t* GuestMem,
+bool CompileArm32Region(const uint8_t* GuestMem,
                         size_t GuestMemSize,
                         uint64_t GuestMemBaseVAddr,
                         uint64_t EntryPC,
@@ -36,4 +28,4 @@ bool CompileRiscVRegion(GuestArch Arch,
                         const WasmJitOptions& Opts = {},
                         std::string* ErrorOut = nullptr);
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "MultiArch/Arm32Jit.h"
-#include "MultiArch/GuestArch.h"
-#include "MultiArch/RiscVJit.h"
+#include "GuestJit/Arm32Jit.h"
+#include "GuestJit/GuestArch.h"
+#include "GuestJit/RiscVJit.h"
 
 #include <cassert>
 #include <cstdio>
@@ -12,11 +12,11 @@ namespace {
 
 void TestExpandRVC16() {
   // C.NOP = 0x0001 -> ADDI x0, x0, 0 = 0x00000013
-  assert(Wafex::MultiArch::ExpandRVC16(0x0001, true) == 0x00000013U);
+  assert(Wafex::GuestJit::ExpandRVC16(0x0001, true) == 0x00000013U);
   // C.LI a0, 5 = 0x4515 -> ADDI x10, x0, 5 = 0x00500513
-  assert(Wafex::MultiArch::ExpandRVC16(0x4515, true) == 0x00500513U);
+  assert(Wafex::GuestJit::ExpandRVC16(0x4515, true) == 0x00500513U);
   // C.JR ra = 0x8082 -> JALR x0, 0(x1) = 0x00008067
-  assert(Wafex::MultiArch::ExpandRVC16(0x8082, true) == 0x00008067U);
+  assert(Wafex::GuestJit::ExpandRVC16(0x8082, true) == 0x00008067U);
 }
 
 void TestCompileRiscV64And32() {
@@ -40,14 +40,14 @@ void TestCompileRiscV64And32() {
   std::vector<uint8_t> Mem(0x4000, 0);
   std::memcpy(Mem.data() + 0x1000, Insns, sizeof(Insns));
 
-  for (auto Arch : {Wafex::MultiArch::GuestArch::RISCV64, Wafex::MultiArch::GuestArch::RISCV32}) {
-    Wafex::MultiArch::CompiledWasmBlock Block;
+  for (auto Arch : {Wafex::GuestJit::GuestArch::RISCV64, Wafex::GuestJit::GuestArch::RISCV32}) {
+    Wafex::GuestJit::CompiledWasmBlock Block;
     std::string Err;
-    assert(Wafex::MultiArch::CompileRiscVBlock(Arch, Mem.data(), Mem.size(), 0, 0x1000, Block, {}, &Err));
+    assert(Wafex::GuestJit::CompileRiscVBlock(Arch, Mem.data(), Mem.size(), 0, 0x1000, Block, {}, &Err));
     assert(Block.WasmModuleBytes.size() > 8);
 
-    Wafex::MultiArch::CompiledWasmProgram Prog;
-    assert(Wafex::MultiArch::CompileRiscVRegion(Arch, Mem.data(), Mem.size(), 0, 0x1000, {}, Prog, {}, &Err));
+    Wafex::GuestJit::CompiledWasmProgram Prog;
+    assert(Wafex::GuestJit::CompileRiscVRegion(Arch, Mem.data(), Mem.size(), 0, 0x1000, {}, Prog, {}, &Err));
     assert(Prog.BlockPCs.size() >= 2);
     assert(Prog.WasmModuleBytes.size() > 8);
   }
@@ -74,13 +74,13 @@ void TestCompileArm32() {
   std::vector<uint8_t> Mem(0x4000, 0);
   std::memcpy(Mem.data() + 0x1000, Insns, sizeof(Insns));
 
-  Wafex::MultiArch::CompiledWasmBlock Block;
+  Wafex::GuestJit::CompiledWasmBlock Block;
   std::string Err;
-  assert(Wafex::MultiArch::CompileArm32Block(Mem.data(), Mem.size(), 0, 0x1000, Block, {}, &Err));
+  assert(Wafex::GuestJit::CompileArm32Block(Mem.data(), Mem.size(), 0, 0x1000, Block, {}, &Err));
   assert(Block.WasmModuleBytes.size() > 8);
 
-  Wafex::MultiArch::CompiledWasmProgram Prog;
-  assert(Wafex::MultiArch::CompileArm32Region(Mem.data(), Mem.size(), 0, 0x1000, {}, Prog, {}, &Err));
+  Wafex::GuestJit::CompiledWasmProgram Prog;
+  assert(Wafex::GuestJit::CompileArm32Region(Mem.data(), Mem.size(), 0, 0x1000, {}, Prog, {}, &Err));
   assert(Prog.BlockPCs.size() >= 2);
   assert(Prog.WasmModuleBytes.size() > 8);
 }
@@ -91,6 +91,6 @@ int main() {
   TestExpandRVC16();
   TestCompileRiscV64And32();
   TestCompileArm32();
-  std::printf("TestMultiArchRVAndARM32: all checks passed\n");
+  std::printf("TestGuestRiscVAndArm32: all checks passed\n");
   return 0;
 }

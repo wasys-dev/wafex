@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace Wafex::MultiArch::IRFrontend {
+namespace Wafex::GuestIR {
 
 struct IRPassTelemetry {
   uint32_t PreBlockCount {0};
@@ -27,7 +27,7 @@ struct IRPassTelemetry {
   bool PostRA {false};
 };
 
-struct MultiArchIRCompileResult {
+struct GuestIRCompileResult {
   bool Success {false};
   std::string Error;
   FEXCore::GuestArch Arch {FEXCore::GuestArch::Unknown};
@@ -37,16 +37,16 @@ struct MultiArchIRCompileResult {
   IRPassTelemetry Telemetry {};
 };
 
-// Unified MultiArch -> FEXCore::IR -> PassManager (ConfigureWasmPasses + RA) -> CompileWasm64IR compiler.
-class MultiArchIRCompiler {
+// Unified Guest -> FEXCore::IR -> PassManager (ConfigureWasmPasses + RA) -> CompileWasm64IR compiler.
+class GuestIRCompiler {
 public:
-  MultiArchIRCompiler();
-  ~MultiArchIRCompiler();
+  GuestIRCompiler();
+  ~GuestIRCompiler();
 
-  MultiArchIRCompiler(const MultiArchIRCompiler&) = delete;
-  MultiArchIRCompiler& operator=(const MultiArchIRCompiler&) = delete;
+  GuestIRCompiler(const GuestIRCompiler&) = delete;
+  GuestIRCompiler& operator=(const GuestIRCompiler&) = delete;
 
-  MultiArchIRCompileResult CompileRegion(
+  GuestIRCompileResult CompileRegion(
       FEXCore::GuestArch Arch,
       const uint8_t* Code,
       size_t CodeSize,
@@ -61,4 +61,4 @@ private:
   std::unique_ptr<Impl> Impl_;
 };
 
-} // namespace Wafex::MultiArch::IRFrontend
+} // namespace Wafex::GuestIR

@@ -10,7 +10,7 @@
 #include <deque>
 #include <unordered_set>
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 namespace {
 
 constexpr uint32_t kLocalNZCV = GuestGPRCache::kFirstArchLocal;     // i64
@@ -46,13 +46,13 @@ bool ReadGuestU32(const uint8_t* Mem, size_t MemSize, uint64_t BaseVAddr, uint64
 }
 
 uint64_t VecFieldOffset(uint32_t Reg) noexcept {
-  return offsetof(MultiArchGuestState, Vec) + static_cast<uint64_t>(Reg & 31U) * 16ULL;
+  return offsetof(GuestJitState, Vec) + static_cast<uint64_t>(Reg & 31U) * 16ULL;
 }
 
 struct A64EmitCtx {
   CodeEmitter::FunctionEmitter& FE;
   GuestGPRCache& Cache;
-  const MultiArchModuleImports& Imports;
+  const GuestModuleImports& Imports;
   const std::unordered_map<uint64_t, uint32_t>* PCToFunc;
   uint64_t GuestMemBaseVAddr;
   uint64_t BlockStartPC;
@@ -64,7 +64,7 @@ struct A64EmitCtx {
   void EnsureFlagsLoaded() {
     if (!FlagsLoaded) {
       FE.LocalGet(StateLocal());
-      FE.I64Load(offsetof(MultiArchGuestState, Flags));
+      FE.I64Load(offsetof(GuestJitState, Flags));
       FE.LocalSet(kLocalNZCV);
       FlagsLoaded = true;
     }
@@ -74,7 +74,7 @@ struct A64EmitCtx {
     if (FlagsDirty) {
       FE.LocalGet(StateLocal());
       FE.LocalGet(kLocalNZCV);
-      FE.I64Store(offsetof(MultiArchGuestState, Flags));
+      FE.I64Store(offsetof(GuestJitState, Flags));
     }
   }
 
@@ -836,7 +836,7 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       // Fast state-backed path for read-only identity syscalls when enabled by host:
       // 172=getpid, 173=getppid, 174=getuid, 175=geteuid, 176=getgid, 177=getegid, 178=gettid
       FE.LocalGet(Ctx.StateLocal());
-      FE.I32Load(offsetof(MultiArchGuestState, FastSyscallEnabled));
+      FE.I32Load(offsetof(GuestJitState, FastSyscallEnabled));
       FE.LocalGet(GuestGPRCache::kTemp0);
       FE.I64Const(172);
       FE.I64GeU();
@@ -857,15 +857,15 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
           Ctx.StoreGPR(0, false, true);
           FE.Else();
         };
-        EmitFastCase(172, offsetof(MultiArchGuestState, Pid));
-        EmitFastCase(173, offsetof(MultiArchGuestState, Ppid));
-        EmitFastCase(178, offsetof(MultiArchGuestState, Tid));
-        EmitFastCase(174, offsetof(MultiArchGuestState, Uid));
-        EmitFastCase(175, offsetof(MultiArchGuestState, Euid));
-        EmitFastCase(176, offsetof(MultiArchGuestState, Gid));
+        EmitFastCase(172, offsetof(GuestJitState, Pid));
+        EmitFastCase(173, offsetof(GuestJitState, Ppid));
+        EmitFastCase(178, offsetof(GuestJitState, Tid));
+        EmitFastCase(174, offsetof(GuestJitState, Uid));
+        EmitFastCase(175, offsetof(GuestJitState, Euid));
+        EmitFastCase(176, offsetof(GuestJitState, Gid));
         // 177 = getegid (guaranteed by range 172..178)
         FE.LocalGet(Ctx.StateLocal());
-        FE.I64Load(offsetof(MultiArchGuestState, Egid));
+        FE.I64Load(offsetof(GuestJitState, Egid));
         Ctx.StoreGPR(0, false, true);
         for (int K = 0; K < 6; ++K) FE.End();
       }
@@ -873,7 +873,7 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       {
         FE.LocalGet(Ctx.StateLocal());
         FE.LocalGet(GuestGPRCache::kTemp0);
-        FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
+        FE.I64Store(offsetof(GuestJitState, SyscallNr));
         for (uint32_t I = 0; I < 6; ++I) {
           if (I == 0 || Ctx.Cache.IsLoaded(I)) {
             FE.LocalGet(1 + I);
@@ -884,13 +884,13 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
           FE.LocalSet(GuestGPRCache::kTemp0);
           FE.LocalGet(Ctx.StateLocal());
           FE.LocalGet(GuestGPRCache::kTemp0);
-          FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
+          FE.I64Store(offsetof(GuestJitState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
         }
         Ctx.FlushFlags();
         EmitSyscallInvocation(FE, Ctx.Cache, PC + 4, Ctx.Imports);
         // Load SyscallRet -> X0
         FE.LocalGet(Ctx.StateLocal());
-        FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
+        FE.I64Load(offsetof(GuestJitState, SyscallRet));
         Ctx.StoreGPR(0, false, true);
       }
       FE.End();
@@ -921,14 +921,14 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       if (SysReg == kTpidrEl0) {
         if (IsRead) {
           FE.LocalGet(Ctx.StateLocal());
-          FE.I64Load(offsetof(MultiArchGuestState, TPIDR));
+          FE.I64Load(offsetof(GuestJitState, TPIDR));
           Ctx.StoreGPR(Rt, false, true);
         } else {
           Ctx.LoadGPR(Rt, false, true);
           FE.LocalSet(GuestGPRCache::kTemp0);
           FE.LocalGet(Ctx.StateLocal());
           FE.LocalGet(GuestGPRCache::kTemp0);
-          FE.I64Store(offsetof(MultiArchGuestState, TPIDR));
+          FE.I64Store(offsetof(GuestJitState, TPIDR));
         }
         return true;
       }
@@ -948,7 +948,7 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
         return true;
       }
       if (SysReg == kFpcr || SysReg == kFpsr) {
-        const uint64_t Off = SysReg == kFpcr ? offsetof(MultiArchGuestState, FPCR) : offsetof(MultiArchGuestState, FPSR);
+        const uint64_t Off = SysReg == kFpcr ? offsetof(GuestJitState, FPCR) : offsetof(GuestJitState, FPSR);
         if (IsRead) {
           FE.LocalGet(Ctx.StateLocal());
           FE.I64Load(Off);
@@ -974,7 +974,7 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
       }
       if (IsRead && SysReg == kCntvctEl0) {
         FE.LocalGet(Ctx.StateLocal());
-        FE.I64Load(offsetof(MultiArchGuestState, InsnCount));
+        FE.I64Load(offsetof(GuestJitState, InsnCount));
         Ctx.StoreGPR(Rt, false, true);
         return true;
       }
@@ -1497,13 +1497,13 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
           FE.LocalTee(kLocalRes);
           FE.LocalGet(Ctx.StateLocal());
           FE.LocalGet(kLocalAddr);
-          FE.I64Store(offsetof(MultiArchGuestState, ExclusiveAddr));
+          FE.I64Store(offsetof(GuestJitState, ExclusiveAddr));
           FE.LocalGet(Ctx.StateLocal());
           FE.LocalGet(kLocalRes);
-          FE.I64Store(offsetof(MultiArchGuestState, ExclusiveVal));
+          FE.I64Store(offsetof(GuestJitState, ExclusiveVal));
           FE.LocalGet(Ctx.StateLocal());
           FE.I32Const(1);
-          FE.I32Store(offsetof(MultiArchGuestState, ExclusiveValid));
+          FE.I32Store(offsetof(GuestJitState, ExclusiveValid));
           FE.LocalGet(kLocalRes);
         }
         Ctx.StoreGPR(Rt, false, Size == 3);
@@ -1517,11 +1517,11 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
           FE.LocalSet(kLocalOp1);
           // Compare-exchange using ExclusiveVal!
           FE.LocalGet(Ctx.StateLocal());
-          FE.I32Load(offsetof(MultiArchGuestState, ExclusiveValid));
+          FE.I32Load(offsetof(GuestJitState, ExclusiveValid));
           FE.If();
           FE.LocalGet(kLocalAddr);
           FE.LocalGet(Ctx.StateLocal());
-          FE.I64Load(offsetof(MultiArchGuestState, ExclusiveAddr));
+          FE.I64Load(offsetof(GuestJitState, ExclusiveAddr));
           FE.I64Eq();
           FE.If();
           FE.LocalGet(kLocalAddr);
@@ -1540,7 +1540,7 @@ bool EmitA64Instruction(A64EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
           FE.End();
           FE.LocalGet(Ctx.StateLocal());
           FE.I32Const(0);
-          FE.I32Store(offsetof(MultiArchGuestState, ExclusiveValid));
+          FE.I32Store(offsetof(GuestJitState, ExclusiveValid));
           FE.Else();
           FE.I64Const(1);
           Ctx.StoreGPR(Rs, false, false);
@@ -3461,7 +3461,7 @@ bool TryEmitFusedCmpCset(A64EmitCtx& Ctx,
 
 fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
                                         uint64_t BaseVAddr,
-                                        const MultiArchModuleImports& Imports,
+                                        const GuestModuleImports& Imports,
                                         const std::unordered_map<uint64_t, uint32_t>* PCToFunc) {
   auto Locals = GuestGPRCache::MakeBaseLocals(kNumExtraI64Locals, 0);
   CodeEmitter::FunctionEmitter FE({CodeEmitter::ValType::I64}, std::move(Locals),
@@ -3545,14 +3545,14 @@ fextl::vector<uint8_t> EmitA64BlockBody(const A64ScannedBlock& Block,
       Ctx.FlushStateForExit();
       FE.LocalGet(0);
       FE.I64Const(static_cast<int64_t>(PC));
-      FE.I64Store(offsetof(MultiArchGuestState, TrapPC));
+      FE.I64Store(offsetof(GuestJitState, TrapPC));
       FE.LocalGet(0);
       FE.I32Const(static_cast<int32_t>(Insn));
-      FE.I32Store(offsetof(MultiArchGuestState, TrapInsn));
+      FE.I32Store(offsetof(GuestJitState, TrapInsn));
       FE.LocalGet(0);
-      FE.I32Const(static_cast<int32_t>(MultiArchExitReason::Unimplemented));
-      FE.I32Store(offsetof(MultiArchGuestState, ExitReason));
-      FE.I64Const(static_cast<int64_t>(MultiArchExitReason::Unimplemented));
+      FE.I32Const(static_cast<int32_t>(GuestExitReason::Unimplemented));
+      FE.I32Store(offsetof(GuestJitState, ExitReason));
+      FE.I64Const(static_cast<int64_t>(GuestExitReason::Unimplemented));
       FE.Return();
       Terminated = true;
       break;
@@ -3668,7 +3668,7 @@ bool CompileAArch64Block(const uint8_t* GuestMem,
   }
 
   CodeEmitter::ModuleBuilder Builder;
-  const auto Imports = InitMultiArchModule(Builder, Opts);
+  const auto Imports = InitGuestModule(Builder, Opts);
   const uint32_t FuncIdx = Builder.AddFunction(Imports.BlockTypeIdx);
   const auto Body = EmitA64BlockBody(Block, GuestMemBaseVAddr, Imports, nullptr);
   if (!Builder.SetCodeBody(FuncIdx, CodeEmitter::WasmFunctionBody{Body.data(), Body.size()})) {
@@ -3759,7 +3759,7 @@ bool CompileAArch64Region(const uint8_t* GuestMem,
   }
 
   CodeEmitter::ModuleBuilder Builder;
-  const auto Imports = InitMultiArchModule(Builder, Opts);
+  const auto Imports = InitGuestModule(Builder, Opts);
 
   std::unordered_map<uint64_t, uint32_t> PCToFunc;
   PCToFunc.reserve(Blocks.size());
@@ -3799,4 +3799,4 @@ bool CompileAArch64Region(const uint8_t* GuestMem,
   return true;
 }
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

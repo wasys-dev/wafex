@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "Interface/Core/Frontends/MultiArchCPUState.h"
-#include "Interface/Core/MultiArchIRPipeline.h"
+#include "Interface/Core/Frontends/GuestState.h"
+#include "Interface/Core/GuestIRCompiler.h"
 #include "LinuxSyscalls/GuestSyscallTable.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -23,7 +23,7 @@
     }                                                                             \
   } while (0)
 
-using namespace Wafex::MultiArch::IRFrontend;
+using namespace Wafex::GuestIR;
 
 namespace {
 
@@ -50,7 +50,7 @@ void AppendU16(std::vector<uint8_t>& Buf, uint16_t V) {
 int main(int argc, char** argv) {
   const std::string OutDir = (argc > 1) ? argv[1] : "/tmp";
 
-  MultiArchIRCompiler Compiler;
+  GuestIRCompiler Compiler;
 
   // -------------------------------------------------------------------------
   // 1. ARM64 multi-block loop + CMP+CSEL + ADDS dead-flag + X19..X21 forwarding + SVC
@@ -233,7 +233,7 @@ int main(int argc, char** argv) {
               offsetof(FEXCore::Core::CpuStateFrame, State.rip),
               offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
               offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data[0]),
-              offsetof(FEXCore::Core::CpuStateFrame, State.MultiArch.ExtGPR[0]),
+              offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtGPR[0]),
               offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget));
   return 0;
 }

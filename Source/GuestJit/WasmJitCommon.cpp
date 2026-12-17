@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "WasmJitCommon.h"
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 
 void EmitLoadStateField64(CodeEmitter::FunctionEmitter& FE, uint32_t StateLocal, uint64_t Offset) {
   FE.LocalGet(StateLocal);
@@ -23,9 +23,9 @@ void EmitStoreStateField32(CodeEmitter::FunctionEmitter& FE, uint32_t StateLocal
   FE.I32Store(Offset);
 }
 
-MultiArchModuleImports InitMultiArchModule(CodeEmitter::ModuleBuilder& Builder,
+GuestModuleImports InitGuestModule(CodeEmitter::ModuleBuilder& Builder,
                                            const WasmJitOptions& Opts) {
-  MultiArchModuleImports Imports {};
+  GuestModuleImports Imports {};
   Imports.BlockTypeIdx = Builder.GetOrAddType(CodeEmitter::BlockABIType());
   const uint32_t SyscallType = Builder.GetOrAddType(
     CodeEmitter::FunctionType{{CodeEmitter::ValType::I64}, {CodeEmitter::ValType::I32}});
@@ -74,7 +74,7 @@ void EmitDirectBranchExit(CodeEmitter::FunctionEmitter& FE,
   // Fallback: store PC and ask host/table via resolve_block if available, else return Branch.
   FE.LocalGet(Cache.StateLocal());
   FE.I64Const(static_cast<int64_t>(TargetPC));
-  FE.I64Store(offsetof(MultiArchGuestState, PC));
+  FE.I64Store(offsetof(GuestJitState, PC));
 
   FE.LocalGet(Cache.StateLocal());
   FE.I64Const(static_cast<int64_t>(TargetPC));
@@ -89,9 +89,9 @@ void EmitDirectBranchExit(CodeEmitter::FunctionEmitter& FE,
   FE.End();
 
   FE.LocalGet(Cache.StateLocal());
-  FE.I32Const(static_cast<int32_t>(MultiArchExitReason::Branch));
-  FE.I32Store(offsetof(MultiArchGuestState, ExitReason));
-  FE.I64Const(static_cast<int64_t>(MultiArchExitReason::Branch));
+  FE.I32Const(static_cast<int32_t>(GuestExitReason::Branch));
+  FE.I32Store(offsetof(GuestJitState, ExitReason));
+  FE.I64Const(static_cast<int64_t>(GuestExitReason::Branch));
   FE.Return();
 }
 
@@ -99,7 +99,7 @@ void EmitIndirectBranchExit(CodeEmitter::FunctionEmitter& FE,
                             GuestGPRCache& Cache,
                             uint32_t PCLocal,
                             uint32_t TempI32Local,
-                            const MultiArchModuleImports& Imports) {
+                            const GuestModuleImports& Imports) {
   Cache.FlushAll();
 
   // Inline 4096-entry (64 KiB) direct-mapped indirect branch cache at statePtr + 1024:
@@ -137,7 +137,7 @@ void EmitIndirectBranchExit(CodeEmitter::FunctionEmitter& FE,
 
   FE.LocalGet(Cache.StateLocal());
   FE.LocalGet(PCLocal);
-  FE.I64Store(offsetof(MultiArchGuestState, PC));
+  FE.I64Store(offsetof(GuestJitState, PC));
 
   FE.LocalGet(Cache.StateLocal());
   FE.LocalGet(PCLocal);
@@ -152,30 +152,30 @@ void EmitIndirectBranchExit(CodeEmitter::FunctionEmitter& FE,
   FE.End();
 
   FE.LocalGet(Cache.StateLocal());
-  FE.I32Const(static_cast<int32_t>(MultiArchExitReason::IndirectBranch));
-  FE.I32Store(offsetof(MultiArchGuestState, ExitReason));
-  FE.I64Const(static_cast<int64_t>(MultiArchExitReason::IndirectBranch));
+  FE.I32Const(static_cast<int32_t>(GuestExitReason::IndirectBranch));
+  FE.I32Store(offsetof(GuestJitState, ExitReason));
+  FE.I64Const(static_cast<int64_t>(GuestExitReason::IndirectBranch));
   FE.Return();
 }
 
 void EmitSyscallInvocation(CodeEmitter::FunctionEmitter& FE,
                            GuestGPRCache& Cache,
                            uint64_t NextPC,
-                           const MultiArchModuleImports& Imports) {
+                           const GuestModuleImports& Imports) {
   FE.LocalGet(Cache.StateLocal());
   FE.I64Const(static_cast<int64_t>(NextPC));
-  FE.I64Store(offsetof(MultiArchGuestState, PC));
+  FE.I64Store(offsetof(GuestJitState, PC));
 
   FE.LocalGet(Cache.StateLocal());
   FE.Call(Imports.SyscallFunc);
   FE.If();
   Cache.FlushAll();
   FE.LocalGet(Cache.StateLocal());
-  FE.I32Const(static_cast<int32_t>(MultiArchExitReason::Halt));
-  FE.I32Store(offsetof(MultiArchGuestState, ExitReason));
-  FE.I64Const(static_cast<int64_t>(MultiArchExitReason::Halt));
+  FE.I32Const(static_cast<int32_t>(GuestExitReason::Halt));
+  FE.I32Store(offsetof(GuestJitState, ExitReason));
+  FE.I64Const(static_cast<int64_t>(GuestExitReason::Halt));
   FE.Return();
   FE.End();
 }
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

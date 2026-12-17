@@ -56,16 +56,16 @@ int main(int argc, char** argv) {
       return 1;
     }
 
-    Wafex::MultiArch::LoadedELFImage Image;
+    Wafex::GuestJit::LoadedELFImage Image;
     std::string Err;
-    if (!Wafex::MultiArch::LoadStaticELF(ElfBytes.data(), ElfBytes.size(), Image, {ElfPath}, {"PATH=/bin"},
+    if (!Wafex::GuestJit::LoadStaticELF(ElfBytes.data(), ElfBytes.size(), Image, {ElfPath}, {"PATH=/bin"},
                                          32ULL * 1024ULL * 1024ULL, &Err)) {
       std::fprintf(stderr, "LoadStaticELF failed: %s\n", Err.c_str());
       return 1;
     }
 
-    Wafex::MultiArch::CompiledWasmProgram Program;
-    Wafex::MultiArch::WasmJitOptions Opts;
+    Wafex::GuestJit::CompiledWasmProgram Program;
+    Wafex::GuestJit::WasmJitOptions Opts;
     for (const auto& Seg : Image.Segments) {
       if ((Seg.Flags & 1U) != 0 && Seg.MemSize > 0) {
         Opts.ExecRanges.push_back({Seg.GuestVAddr, Seg.GuestVAddr + Seg.MemSize});
@@ -73,26 +73,26 @@ int main(int argc, char** argv) {
     }
     bool Compiled = false;
     switch (Image.Arch) {
-      case Wafex::MultiArch::GuestArch::ARM64:
-        Compiled = Wafex::MultiArch::CompileAArch64Region(
+      case Wafex::GuestJit::GuestArch::ARM64:
+        Compiled = Wafex::GuestJit::CompileAArch64Region(
           Image.Memory.data(), Image.Memory.size(), Image.GuestMemBaseVAddr, Image.EntryPC, {}, Program, Opts, &Err);
         break;
-      case Wafex::MultiArch::GuestArch::RISCV64:
-      case Wafex::MultiArch::GuestArch::RISCV32:
-        Compiled = Wafex::MultiArch::CompileRiscVRegion(
+      case Wafex::GuestJit::GuestArch::RISCV64:
+      case Wafex::GuestJit::GuestArch::RISCV32:
+        Compiled = Wafex::GuestJit::CompileRiscVRegion(
           Image.Arch, Image.Memory.data(), Image.Memory.size(), Image.GuestMemBaseVAddr, Image.EntryPC, {}, Program, Opts, &Err);
         break;
-      case Wafex::MultiArch::GuestArch::ARM32:
-        Compiled = Wafex::MultiArch::CompileArm32Region(
+      case Wafex::GuestJit::GuestArch::ARM32:
+        Compiled = Wafex::GuestJit::CompileArm32Region(
           Image.Memory.data(), Image.Memory.size(), Image.GuestMemBaseVAddr, Image.EntryPC, {}, Program, Opts, &Err);
         break;
       default:
-        Err = std::string("Unsupported arch in --compile-elf: ") + Wafex::MultiArch::GuestArchName(Image.Arch);
+        Err = std::string("Unsupported arch in --compile-elf: ") + Wafex::GuestJit::GuestArchName(Image.Arch);
         break;
     }
     if (!Compiled) {
       std::fprintf(stderr, "CompileRegion (%s) failed: %s\n",
-                   Wafex::MultiArch::GuestArchName(Image.Arch), Err.c_str());
+                   Wafex::GuestJit::GuestArchName(Image.Arch), Err.c_str());
       return 1;
     }
 
@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
                    "  \"blockCount\": %zu,\n"
                    "  \"totalInsns\": %llu\n"
                    "}\n",
-                   Wafex::MultiArch::GuestArchName(Image.Arch),
+                   Wafex::GuestJit::GuestArchName(Image.Arch),
                    static_cast<unsigned long long>(Image.EntryPC),
                    static_cast<unsigned long long>(Image.StackPointer),
                    static_cast<unsigned long long>(Image.BrkBase),
@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
     }
 
     std::printf("Compiled %s: %zu blocks, %llu insns, wasm=%zu bytes\n",
-                Wafex::MultiArch::GuestArchName(Image.Arch),
+                Wafex::GuestJit::GuestArchName(Image.Arch),
                 Program.BlockPCs.size(),
                 static_cast<unsigned long long>(Program.TotalInsns),
                 Program.WasmModuleBytes.size());
@@ -151,19 +151,19 @@ int main(int argc, char** argv) {
     }
 
     std::string Err;
-    Wafex::MultiArch::CompiledWasmBlock Block;
-    Wafex::MultiArch::WasmJitOptions Opts;
+    Wafex::GuestJit::CompiledWasmBlock Block;
+    Wafex::GuestJit::WasmJitOptions Opts;
     bool Ok = false;
     if (std::strcmp(ArchStr, "arm64") == 0) {
-      Ok = Wafex::MultiArch::CompileAArch64Block(MemBytes.data(), MemBytes.size(), BaseVAddr, PC, Block, Opts, &Err);
+      Ok = Wafex::GuestJit::CompileAArch64Block(MemBytes.data(), MemBytes.size(), BaseVAddr, PC, Block, Opts, &Err);
     } else if (std::strcmp(ArchStr, "riscv64") == 0) {
-      Ok = Wafex::MultiArch::CompileRiscVBlock(
-        Wafex::MultiArch::GuestArch::RISCV64, MemBytes.data(), MemBytes.size(), BaseVAddr, PC, Block, Opts, &Err);
+      Ok = Wafex::GuestJit::CompileRiscVBlock(
+        Wafex::GuestJit::GuestArch::RISCV64, MemBytes.data(), MemBytes.size(), BaseVAddr, PC, Block, Opts, &Err);
     } else if (std::strcmp(ArchStr, "riscv32") == 0) {
-      Ok = Wafex::MultiArch::CompileRiscVBlock(
-        Wafex::MultiArch::GuestArch::RISCV32, MemBytes.data(), MemBytes.size(), BaseVAddr, PC, Block, Opts, &Err);
+      Ok = Wafex::GuestJit::CompileRiscVBlock(
+        Wafex::GuestJit::GuestArch::RISCV32, MemBytes.data(), MemBytes.size(), BaseVAddr, PC, Block, Opts, &Err);
     } else if (std::strcmp(ArchStr, "arm32") == 0) {
-      Ok = Wafex::MultiArch::CompileArm32Block(MemBytes.data(), MemBytes.size(), BaseVAddr, PC, Block, Opts, &Err);
+      Ok = Wafex::GuestJit::CompileArm32Block(MemBytes.data(), MemBytes.size(), BaseVAddr, PC, Block, Opts, &Err);
     } else {
       Err = std::string("Unsupported arch: ") + ArchStr;
     }
@@ -192,20 +192,20 @@ int main(int argc, char** argv) {
     }
 
     std::string Err;
-    Wafex::MultiArch::CompiledWasmProgram Program;
-    Wafex::MultiArch::WasmJitOptions Opts;
+    Wafex::GuestJit::CompiledWasmProgram Program;
+    Wafex::GuestJit::WasmJitOptions Opts;
     Opts.MaxRegionBlocks = 256;
     bool Ok = false;
     if (std::strcmp(ArchStr, "arm64") == 0) {
-      Ok = Wafex::MultiArch::CompileAArch64Region(MemBytes.data(), MemBytes.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
+      Ok = Wafex::GuestJit::CompileAArch64Region(MemBytes.data(), MemBytes.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
     } else if (std::strcmp(ArchStr, "riscv64") == 0) {
-      Ok = Wafex::MultiArch::CompileRiscVRegion(
-        Wafex::MultiArch::GuestArch::RISCV64, MemBytes.data(), MemBytes.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
+      Ok = Wafex::GuestJit::CompileRiscVRegion(
+        Wafex::GuestJit::GuestArch::RISCV64, MemBytes.data(), MemBytes.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
     } else if (std::strcmp(ArchStr, "riscv32") == 0) {
-      Ok = Wafex::MultiArch::CompileRiscVRegion(
-        Wafex::MultiArch::GuestArch::RISCV32, MemBytes.data(), MemBytes.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
+      Ok = Wafex::GuestJit::CompileRiscVRegion(
+        Wafex::GuestJit::GuestArch::RISCV32, MemBytes.data(), MemBytes.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
     } else if (std::strcmp(ArchStr, "arm32") == 0) {
-      Ok = Wafex::MultiArch::CompileArm32Region(MemBytes.data(), MemBytes.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
+      Ok = Wafex::GuestJit::CompileArm32Region(MemBytes.data(), MemBytes.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
     } else {
       Err = std::string("Unsupported arch: ") + ArchStr;
     }
@@ -222,10 +222,10 @@ int main(int argc, char** argv) {
 
   if (argc >= 2 && std::strcmp(argv[1], "--server") == 0) {
     struct CachedImage {
-      Wafex::MultiArch::GuestArch Arch {Wafex::MultiArch::GuestArch::Unknown};
+      Wafex::GuestJit::GuestArch Arch {Wafex::GuestJit::GuestArch::Unknown};
       uint64_t BaseVAddr {0};
       std::vector<uint8_t> Memory;
-      std::vector<Wafex::MultiArch::ExecRange> ExecRanges;
+      std::vector<Wafex::GuestJit::ExecRange> ExecRanges;
     };
     std::unordered_map<std::string, CachedImage> Cache;
     char LineBuf[4096];
@@ -248,15 +248,15 @@ int main(int argc, char** argv) {
           std::fflush(stdout);
           continue;
         }
-        Wafex::MultiArch::LoadedELFImage Image;
+        Wafex::GuestJit::LoadedELFImage Image;
         std::string Err;
-        if (!Wafex::MultiArch::LoadStaticELF(ElfBytes.data(), ElfBytes.size(), Image, {InElf}, {}, 32ULL * 1024ULL * 1024ULL, &Err)) {
+        if (!Wafex::GuestJit::LoadStaticELF(ElfBytes.data(), ElfBytes.size(), Image, {InElf}, {}, 32ULL * 1024ULL * 1024ULL, &Err)) {
           std::printf("ERR %s\n", Err.c_str());
           std::fflush(stdout);
           continue;
         }
-        Wafex::MultiArch::CompiledWasmProgram Program;
-        Wafex::MultiArch::WasmJitOptions Opts;
+        Wafex::GuestJit::CompiledWasmProgram Program;
+        Wafex::GuestJit::WasmJitOptions Opts;
         for (const auto& Seg : Image.Segments) {
           if ((Seg.Flags & 1U) != 0 && Seg.MemSize > 0) {
             Opts.ExecRanges.push_back({Seg.GuestVAddr, Seg.GuestVAddr + Seg.MemSize});
@@ -264,17 +264,17 @@ int main(int argc, char** argv) {
         }
         bool Compiled = false;
         switch (Image.Arch) {
-          case Wafex::MultiArch::GuestArch::ARM64:
-            Compiled = Wafex::MultiArch::CompileAArch64Region(
+          case Wafex::GuestJit::GuestArch::ARM64:
+            Compiled = Wafex::GuestJit::CompileAArch64Region(
               Image.Memory.data(), Image.Memory.size(), Image.GuestMemBaseVAddr, Image.EntryPC, {}, Program, Opts, &Err);
             break;
-          case Wafex::MultiArch::GuestArch::RISCV64:
-          case Wafex::MultiArch::GuestArch::RISCV32:
-            Compiled = Wafex::MultiArch::CompileRiscVRegion(
+          case Wafex::GuestJit::GuestArch::RISCV64:
+          case Wafex::GuestJit::GuestArch::RISCV32:
+            Compiled = Wafex::GuestJit::CompileRiscVRegion(
               Image.Arch, Image.Memory.data(), Image.Memory.size(), Image.GuestMemBaseVAddr, Image.EntryPC, {}, Program, Opts, &Err);
             break;
-          case Wafex::MultiArch::GuestArch::ARM32:
-            Compiled = Wafex::MultiArch::CompileArm32Region(
+          case Wafex::GuestJit::GuestArch::ARM32:
+            Compiled = Wafex::GuestJit::CompileArm32Region(
               Image.Memory.data(), Image.Memory.size(), Image.GuestMemBaseVAddr, Image.EntryPC, {}, Program, Opts, &Err);
             break;
           default:
@@ -322,7 +322,7 @@ int main(int argc, char** argv) {
         if (F) {
           std::fprintf(F,
                        "{\"arch\":\"%s\",\"entryPC\":\"%llu\",\"stackPointer\":\"%llu\",\"brkBase\":\"%llu\",\"guestMemBaseVAddr\":\"%llu\",\"guestMemSize\":%zu,\"blockCount\":%zu,\"totalInsns\":%llu}\n",
-                       Wafex::MultiArch::GuestArchName(Image.Arch),
+                       Wafex::GuestJit::GuestArchName(Image.Arch),
                        static_cast<unsigned long long>(Image.EntryPC),
                        static_cast<unsigned long long>(Image.StackPointer),
                        static_cast<unsigned long long>(Image.BrkBase),
@@ -359,20 +359,20 @@ int main(int argc, char** argv) {
           It = Cache.emplace(MemPath, std::move(Entry)).first;
         }
         const auto& Cached = It->second;
-        Wafex::MultiArch::CompiledWasmProgram Program;
-        Wafex::MultiArch::WasmJitOptions Opts;
+        Wafex::GuestJit::CompiledWasmProgram Program;
+        Wafex::GuestJit::WasmJitOptions Opts;
         Opts.MaxRegionBlocks = 256;
         Opts.ExecRanges = Cached.ExecRanges;
         std::string Err;
         bool Ok = false;
         if (ArchStr == "arm64") {
-          Ok = Wafex::MultiArch::CompileAArch64Region(Cached.Memory.data(), Cached.Memory.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
+          Ok = Wafex::GuestJit::CompileAArch64Region(Cached.Memory.data(), Cached.Memory.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
         } else if (ArchStr == "riscv64") {
-          Ok = Wafex::MultiArch::CompileRiscVRegion(Wafex::MultiArch::GuestArch::RISCV64, Cached.Memory.data(), Cached.Memory.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
+          Ok = Wafex::GuestJit::CompileRiscVRegion(Wafex::GuestJit::GuestArch::RISCV64, Cached.Memory.data(), Cached.Memory.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
         } else if (ArchStr == "riscv32") {
-          Ok = Wafex::MultiArch::CompileRiscVRegion(Wafex::MultiArch::GuestArch::RISCV32, Cached.Memory.data(), Cached.Memory.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
+          Ok = Wafex::GuestJit::CompileRiscVRegion(Wafex::GuestJit::GuestArch::RISCV32, Cached.Memory.data(), Cached.Memory.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
         } else if (ArchStr == "arm32") {
-          Ok = Wafex::MultiArch::CompileArm32Region(Cached.Memory.data(), Cached.Memory.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
+          Ok = Wafex::GuestJit::CompileArm32Region(Cached.Memory.data(), Cached.Memory.size(), BaseVAddr, PC, {}, Program, Opts, &Err);
         }
         if (!Ok || !WriteFileBytes(OutWasm.c_str(), Program.WasmModuleBytes)) {
           std::printf("ERR %s\n", Err.empty() ? "compile_region_failed" : Err.c_str());
@@ -391,9 +391,9 @@ int main(int argc, char** argv) {
 
   std::fprintf(stderr,
                "Usage:\n"
-               "  wafex-multiarch --compile-elf <in.elf> <out.wasm> <out.mem> [out.meta.json]\n"
-               "  wafex-multiarch --compile-block <arch> <mem.bin> <baseVaddr> <pc> <out.wasm>\n"
-               "  wafex-multiarch --compile-region <arch> <mem.bin> <baseVaddr> <pc> <out.wasm>\n"
-               "  wafex-multiarch --server\n");
+               "  wafex-jit --compile-elf <in.elf> <out.wasm> <out.mem> [out.meta.json]\n"
+               "  wafex-jit --compile-block <arch> <mem.bin> <baseVaddr> <pc> <out.wasm>\n"
+               "  wafex-jit --compile-region <arch> <mem.bin> <baseVaddr> <pc> <out.wasm>\n"
+               "  wafex-jit --server\n");
   return 2;
 }

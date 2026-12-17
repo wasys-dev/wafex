@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "MultiArchIRPipeline.h"
-#include "Interface/Core/Frontends/MultiArchCPUState.h"
+#include "GuestIRCompiler.h"
+#include "Interface/Core/Frontends/GuestState.h"
 
 #include "Common/HostFeatures.h"
 #include "Interface/Context/Context.h"
@@ -33,7 +33,7 @@ void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
 } // namespace FEX
 #endif
 
-#if defined(WAFEX_MULTIARCH_PROVIDE_STUBS)
+#if defined(WAFEX_GUEST_IR_PROVIDE_STUBS)
 namespace FEXCore::CPU {
 bool AccessWasmGuestIntegerStore(uint64_t, uint64_t, FEXCore::Core::CpuStateFrame*, uint32_t, bool) {
   return false;
@@ -41,7 +41,7 @@ bool AccessWasmGuestIntegerStore(uint64_t, uint64_t, FEXCore::Core::CpuStateFram
 } // namespace FEXCore::CPU
 #endif
 
-namespace Wafex::MultiArch::IRFrontend {
+namespace Wafex::GuestIR {
 
 namespace {
 class DummySignalDelegator final : public FEXCore::SignalDelegator {};
@@ -99,7 +99,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
 }
 } // namespace
 
-struct MultiArchIRCompiler::Impl {
+struct GuestIRCompiler::Impl {
   DummySignalDelegator SignalDelegator;
   DummySyscallHandler SyscallHandler;
   fextl::unique_ptr<FEXCore::Context::Context> Context;
@@ -136,10 +136,10 @@ struct MultiArchIRCompiler::Impl {
   }
 };
 
-MultiArchIRCompiler::MultiArchIRCompiler() : Impl_(std::make_unique<Impl>()) {}
-MultiArchIRCompiler::~MultiArchIRCompiler() = default;
+GuestIRCompiler::GuestIRCompiler() : Impl_(std::make_unique<Impl>()) {}
+GuestIRCompiler::~GuestIRCompiler() = default;
 
-MultiArchIRCompileResult MultiArchIRCompiler::CompileRegion(
+GuestIRCompileResult GuestIRCompiler::CompileRegion(
     FEXCore::GuestArch Arch,
     const uint8_t* Code,
     size_t CodeSize,
@@ -148,7 +148,7 @@ MultiArchIRCompileResult MultiArchIRCompiler::CompileRegion(
     uint32_t MaxInstructions,
     bool IsThumb,
     uint64_t MemoryPages) {
-  MultiArchIRCompileResult Result;
+  GuestIRCompileResult Result;
   Result.Arch = Arch;
   Result.EntryPC = EntryPC;
 
@@ -166,7 +166,7 @@ MultiArchIRCompileResult MultiArchIRCompiler::CompileRegion(
 
   uint32_t DecodedInsns = 0;
   if (Arch == FEXCore::GuestArch::Unknown) {
-    Result.Error = "Unsupported GuestArch for MultiArchIRCompiler";
+    Result.Error = "Unsupported GuestArch for GuestIRCompiler";
     return Result;
   }
   const bool Emitted = FEXCore::Frontend::DecodeGuestRegion(
@@ -228,4 +228,4 @@ MultiArchIRCompileResult MultiArchIRCompiler::CompileRegion(
   return Result;
 }
 
-} // namespace Wafex::MultiArch::IRFrontend
+} // namespace Wafex::GuestIR

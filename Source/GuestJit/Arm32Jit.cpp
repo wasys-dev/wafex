@@ -8,7 +8,7 @@
 #include <deque>
 #include <unordered_set>
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 namespace {
 
 constexpr uint32_t kLocalNZCV = GuestGPRCache::kFirstArchLocal;
@@ -57,7 +57,7 @@ bool ReadGuestU32(const uint8_t* Mem, size_t MemSize, uint64_t BaseVAddr, uint64
 struct A32EmitCtx {
   CodeEmitter::FunctionEmitter& FE;
   GuestGPRCache& Cache;
-  const MultiArchModuleImports& Imports;
+  const GuestModuleImports& Imports;
   const std::unordered_map<uint64_t, uint32_t>* PCToFunc;
   uint64_t GuestMemBaseVAddr;
   uint64_t BlockStartPC;
@@ -69,7 +69,7 @@ struct A32EmitCtx {
   void EnsureFlagsLoaded() {
     if (!FlagsLoaded) {
       FE.LocalGet(StateLocal());
-      FE.I64Load(offsetof(MultiArchGuestState, Flags));
+      FE.I64Load(offsetof(GuestJitState, Flags));
       FE.LocalSet(kLocalNZCV);
       FlagsLoaded = true;
     }
@@ -79,7 +79,7 @@ struct A32EmitCtx {
     if (FlagsDirty) {
       FE.LocalGet(StateLocal());
       FE.LocalGet(kLocalNZCV);
-      FE.I64Store(offsetof(MultiArchGuestState, Flags));
+      FE.I64Store(offsetof(GuestJitState, Flags));
     }
   }
 
@@ -274,15 +274,15 @@ bool EmitA32Instruction(A32EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
     EmitWasmFastInlineSyscall(
         FE, Ctx.Cache, GuestArch::ARM32, 7, 0, PC + 4,
         [&]() {
-          FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
+          FE.LocalGet(Ctx.StateLocal()); FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Store(offsetof(GuestJitState, SyscallNr));
           for (uint32_t I = 0; I < 6; ++I) {
             FE.LocalGet(Ctx.StateLocal());
             Ctx.LoadR(I, PC, false);
-            FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
+            FE.I64Store(offsetof(GuestJitState, SyscallArgs) + static_cast<uint64_t>(I) * 8);
           }
           EmitSyscallInvocation(FE, Ctx.Cache, PC + 4, Ctx.Imports);
           FE.LocalGet(Ctx.StateLocal());
-          FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
+          FE.I64Load(offsetof(GuestJitState, SyscallRet));
           Ctx.StoreR(0);
         });
     Ok = true;
@@ -291,7 +291,7 @@ bool EmitA32Instruction(A32EmitCtx& Ctx, uint32_t Insn, uint64_t PC, bool InLoop
   else if ((Insn & 0x0FFF0FFFU) == 0x0E1D0F70U) {
     const uint32_t Rt = Bits(Insn, 15, 12);
     FE.LocalGet(Ctx.StateLocal());
-    FE.I64Load(offsetof(MultiArchGuestState, TPIDR));
+    FE.I64Load(offsetof(GuestJitState, TPIDR));
     Ctx.StoreR(Rt);
     Ok = true;
   }
@@ -1109,15 +1109,15 @@ bool EmitThumbInstruction(A32EmitCtx& Ctx,
             [&]() {
               FE.LocalGet(Ctx.StateLocal());
               FE.LocalGet(GuestGPRCache::kTemp0);
-              FE.I64Store(offsetof(MultiArchGuestState, SyscallNr));
+              FE.I64Store(offsetof(GuestJitState, SyscallNr));
               for (uint32_t I = 0; I < 6; ++I) {
                 FE.LocalGet(Ctx.StateLocal());
                 Ctx.LoadR(I, PC, true);
-                FE.I64Store(offsetof(MultiArchGuestState, SyscallArgs) + static_cast<uint64_t>(I) * 8ULL);
+                FE.I64Store(offsetof(GuestJitState, SyscallArgs) + static_cast<uint64_t>(I) * 8ULL);
               }
               EmitSyscallInvocation(FE, Ctx.Cache, NextThumbPC, Ctx.Imports);
               FE.LocalGet(Ctx.StateLocal());
-              FE.I64Load(offsetof(MultiArchGuestState, SyscallRet));
+              FE.I64Load(offsetof(GuestJitState, SyscallRet));
               Ctx.StoreR(0);
             });
         Ok = true;
@@ -1706,7 +1706,7 @@ bool TryEmitA32FusedCmpSelect(A32EmitCtx& Ctx,
 
 fextl::vector<uint8_t> EmitA32BlockBody(const A32ScannedBlock& Block,
                                         uint64_t BaseVAddr,
-                                        const MultiArchModuleImports& Imports,
+                                        const GuestModuleImports& Imports,
                                         const std::unordered_map<uint64_t, uint32_t>* PCToFunc) {
   auto Locals = GuestGPRCache::MakeBaseLocals(kNumExtraI64, 0);
   CodeEmitter::FunctionEmitter FE({CodeEmitter::ValType::I64}, std::move(Locals),
@@ -1743,10 +1743,10 @@ fextl::vector<uint8_t> EmitA32BlockBody(const A32ScannedBlock& Block,
     if (!Emitted) {
       Ctx.FlushFlags();
       Cache.FlushAll();
-      FE.LocalGet(0); FE.I64Const(static_cast<int64_t>(PC)); FE.I64Store(offsetof(MultiArchGuestState, TrapPC));
-      FE.LocalGet(0); FE.I32Const(static_cast<int32_t>(Insn)); FE.I32Store(offsetof(MultiArchGuestState, TrapInsn));
-      FE.LocalGet(0); FE.I32Const(static_cast<int32_t>(MultiArchExitReason::Unimplemented)); FE.I32Store(offsetof(MultiArchGuestState, ExitReason));
-      FE.I64Const(static_cast<int64_t>(MultiArchExitReason::Unimplemented));
+      FE.LocalGet(0); FE.I64Const(static_cast<int64_t>(PC)); FE.I64Store(offsetof(GuestJitState, TrapPC));
+      FE.LocalGet(0); FE.I32Const(static_cast<int32_t>(Insn)); FE.I32Store(offsetof(GuestJitState, TrapInsn));
+      FE.LocalGet(0); FE.I32Const(static_cast<int32_t>(GuestExitReason::Unimplemented)); FE.I32Store(offsetof(GuestJitState, ExitReason));
+      FE.I64Const(static_cast<int64_t>(GuestExitReason::Unimplemented));
       FE.Return();
       Terminated = true;
       break;
@@ -1794,7 +1794,7 @@ bool CompileArm32Block(const uint8_t* GuestMem,
     return false;
   }
   CodeEmitter::ModuleBuilder Builder;
-  const auto Imports = InitMultiArchModule(Builder, Opts);
+  const auto Imports = InitGuestModule(Builder, Opts);
   const uint32_t FuncIdx = Builder.AddFunction(Imports.BlockTypeIdx);
   const auto Body = EmitA32BlockBody(Block, GuestMemBaseVAddr, Imports, nullptr);
   Builder.SetCodeBody(FuncIdx, CodeEmitter::WasmFunctionBody{Body.data(), Body.size()});
@@ -1863,7 +1863,7 @@ bool CompileArm32Region(const uint8_t* GuestMem,
   }
 
   CodeEmitter::ModuleBuilder Builder;
-  const auto Imports = InitMultiArchModule(Builder, Opts);
+  const auto Imports = InitGuestModule(Builder, Opts);
   std::unordered_map<uint64_t, uint32_t> PCToFunc;
   for (const auto& B : Blocks) PCToFunc.emplace(B.StartPC, Builder.AddFunction(Imports.BlockTypeIdx));
 
@@ -1892,4 +1892,4 @@ bool CompileArm32Region(const uint8_t* GuestMem,
   return true;
 }
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

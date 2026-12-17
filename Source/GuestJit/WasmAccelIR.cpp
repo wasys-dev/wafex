@@ -3,7 +3,7 @@
 
 #include <cstddef>
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 
 void EmitWasmCompare(CodeEmitter::FunctionEmitter& FE, WasmAccelCmpCond Cond, bool Is64) {
   (void)Is64;
@@ -180,7 +180,7 @@ void EmitWasmFastInlineSyscall(CodeEmitter::FunctionEmitter& FE,
   FE.LocalSet(GuestGPRCache::kTemp0);
 
   FE.LocalGet(Cache.StateLocal());
-  FE.I32Load(offsetof(MultiArchGuestState, FastSyscallEnabled));
+  FE.I32Load(offsetof(GuestJitState, FastSyscallEnabled));
   if (IsArm32) {
     FE.LocalGet(GuestGPRCache::kTemp0);
     FE.I64Const(NrGetPid);  FE.I64Eq();
@@ -219,29 +219,29 @@ void EmitWasmFastInlineSyscall(CodeEmitter::FunctionEmitter& FE,
       Cache.Set(RetReg);
     };
     FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Const(NrGetPid); FE.I64Eq();
-    FE.If(); EmitField(offsetof(MultiArchGuestState, Pid));
+    FE.If(); EmitField(offsetof(GuestJitState, Pid));
     FE.Else();
     FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Const(NrGetPpid); FE.I64Eq();
-    FE.If(); EmitField(offsetof(MultiArchGuestState, Ppid));
+    FE.If(); EmitField(offsetof(GuestJitState, Ppid));
     FE.Else();
     FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Const(NrGetTid); FE.I64Eq();
-    FE.If(); EmitField(offsetof(MultiArchGuestState, Tid));
+    FE.If(); EmitField(offsetof(GuestJitState, Tid));
     FE.Else();
     FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Const(NrGetUid); FE.I64Eq();
-    FE.If(); EmitField(offsetof(MultiArchGuestState, Uid));
+    FE.If(); EmitField(offsetof(GuestJitState, Uid));
     FE.Else();
     FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Const(NrGetEuid); FE.I64Eq();
-    FE.If(); EmitField(offsetof(MultiArchGuestState, Euid));
+    FE.If(); EmitField(offsetof(GuestJitState, Euid));
     FE.Else();
     FE.LocalGet(GuestGPRCache::kTemp0); FE.I64Const(NrGetGid); FE.I64Eq();
-    FE.If(); EmitField(offsetof(MultiArchGuestState, Gid));
+    FE.If(); EmitField(offsetof(GuestJitState, Gid));
     FE.Else();
-    EmitField(offsetof(MultiArchGuestState, Egid));
+    EmitField(offsetof(GuestJitState, Egid));
     FE.End(); FE.End(); FE.End(); FE.End(); FE.End(); FE.End();
 
     FE.LocalGet(Cache.StateLocal());
     FE.I64Const(static_cast<int64_t>(NextPC));
-    FE.I64Store(offsetof(MultiArchGuestState, PC));
+    FE.I64Store(offsetof(GuestJitState, PC));
   }
   FE.Else();
   {
@@ -250,4 +250,4 @@ void EmitWasmFastInlineSyscall(CodeEmitter::FunctionEmitter& FE,
   FE.End();
 }
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

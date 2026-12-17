@@ -417,7 +417,7 @@ target_sources(WafexIRCompiler INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/X87ControlNormalizationPass.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/Configuration.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/ContextAccessNormalizationPass.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/WasmMultiArchOptPass.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/WasmGuestOptPass.cpp"
 )
 target_compile_features(WafexIRCompiler INTERFACE cxx_std_20)
 target_include_directories(WafexIRCompiler INTERFACE
@@ -1307,18 +1307,18 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libasound)
   add_test(NAME AlsaThunkBridge COMMAND TestAlsaThunkBridge)
 
-  add_library(WafexMultiArch STATIC
-    Source/MultiArch/GuestELF.cpp
-    Source/MultiArch/WasmJitCommon.cpp
-    Source/MultiArch/WasmAccelIR.cpp
-    Source/MultiArch/AArch64Jit.cpp
-    Source/MultiArch/RiscVJit.cpp
-    Source/MultiArch/Arm32Jit.cpp)
-  set_target_properties(WafexMultiArch PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  target_include_directories(WafexMultiArch PUBLIC
+  add_library(WafexGuestJit STATIC
+    Source/GuestJit/GuestELF.cpp
+    Source/GuestJit/WasmJitCommon.cpp
+    Source/GuestJit/WasmAccelIR.cpp
+    Source/GuestJit/AArch64Jit.cpp
+    Source/GuestJit/RiscVJit.cpp
+    Source/GuestJit/Arm32Jit.cpp)
+  set_target_properties(WafexGuestJit PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_include_directories(WafexGuestJit PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(WafexMultiArch PUBLIC WafexCodeEmitter)
+  target_link_libraries(WafexGuestJit PUBLIC WafexCodeEmitter)
 
   find_path(NODE_NAPI_INCLUDE_DIR node_api.h
     HINTS "$ENV{NODE_INCLUDE_DIR}"
@@ -1326,29 +1326,29 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
           "/usr/include/node"
           "/usr/local/include/node")
   if(NODE_NAPI_INCLUDE_DIR)
-    add_library(WafexMultiArchNapi SHARED Source/MultiArch/MultiArchNapi.cpp)
-    target_include_directories(WafexMultiArchNapi PRIVATE ${NODE_NAPI_INCLUDE_DIR})
-    target_link_libraries(WafexMultiArchNapi PRIVATE WafexMultiArch)
-    set_target_properties(WafexMultiArchNapi PROPERTIES
+    add_library(WafexGuestJitNapi SHARED Source/GuestJit/GuestJitNapi.cpp)
+    target_include_directories(WafexGuestJitNapi PRIVATE ${NODE_NAPI_INCLUDE_DIR})
+    target_link_libraries(WafexGuestJitNapi PRIVATE WafexGuestJit)
+    set_target_properties(WafexGuestJitNapi PROPERTIES
       PREFIX ""
-      OUTPUT_NAME "wafex_multiarch"
+      OUTPUT_NAME "wafex_jit"
       SUFFIX ".node")
   endif()
 
-  add_executable(WafexMultiArchRunner Source/MultiArch/MultiArchRunner.cpp)
-  set_target_properties(WafexMultiArchRunner PROPERTIES OUTPUT_NAME "wafex-multiarch")
-  target_link_libraries(WafexMultiArchRunner PRIVATE WafexMultiArch)
+  add_executable(WafexGuestJitRunner Source/GuestJit/GuestJitRunner.cpp)
+  set_target_properties(WafexGuestJitRunner PROPERTIES OUTPUT_NAME "wafex-jit")
+  target_link_libraries(WafexGuestJitRunner PRIVATE WafexGuestJit)
 
-  add_executable(TestMultiArchARM64 unittests/TestMultiArchARM64.cpp)
-  target_link_libraries(TestMultiArchARM64 PRIVATE WafexMultiArch)
-  add_test(NAME MultiArchARM64 COMMAND TestMultiArchARM64)
+  add_executable(TestGuestArm64 unittests/TestGuestArm64.cpp)
+  target_link_libraries(TestGuestArm64 PRIVATE WafexGuestJit)
+  add_test(NAME GuestArm64 COMMAND TestGuestArm64)
 
-  add_executable(TestMultiArchRVAndARM32 unittests/TestMultiArchRVAndARM32.cpp)
-  target_link_libraries(TestMultiArchRVAndARM32 PRIVATE WafexMultiArch)
-  add_test(NAME MultiArchRVAndARM32 COMMAND TestMultiArchRVAndARM32)
+  add_executable(TestGuestRiscVAndArm32 unittests/TestGuestRiscVAndArm32.cpp)
+  target_link_libraries(TestGuestRiscVAndArm32 PRIVATE WafexGuestJit)
+  add_test(NAME GuestRiscVAndArm32 COMMAND TestGuestRiscVAndArm32)
 
   add_executable(TestWasmAccelIR unittests/TestWasmAccelIR.cpp)
-  target_link_libraries(TestWasmAccelIR PRIVATE WafexMultiArch)
+  target_link_libraries(TestWasmAccelIR PRIVATE WafexGuestJit)
   add_test(NAME WasmAccelIR COMMAND TestWasmAccelIR)
 
   add_executable(WafexNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
@@ -1398,8 +1398,8 @@ if(_wafex_top_fex)
 
     find_package(Threads REQUIRED)
 
-    add_library(WafexMultiArchIR STATIC
-      Source/Interface/Core/MultiArchIRPipeline.cpp
+    add_library(WafexGuestIR STATIC
+      Source/Interface/Core/GuestIRCompiler.cpp
       Source/Tools/LinuxEmulation/CPUFeatures.cpp
       Source/Tools/LinuxEmulation/ProcessorInfo.cpp
       Source/Tools/LinuxEmulation/Random.cpp
@@ -1411,7 +1411,7 @@ if(_wafex_top_fex)
       Source/Tools/LinuxEmulation/SSEFMA.cpp
       Source/Tools/LinuxEmulation/SSEHalf.cpp
     )
-    target_include_directories(WafexMultiArchIR BEFORE PUBLIC
+    target_include_directories(WafexGuestIR BEFORE PUBLIC
       "${_WAFEX_FEX_DIR}/Source"
       "${_WAFEX_FEX_DIR}/Source/Tools/CommonTools"
       "${_WAFEX_FEX_DIR}/FEXCore/Source"
@@ -1421,11 +1421,11 @@ if(_wafex_top_fex)
       "${CMAKE_CURRENT_SOURCE_DIR}/Source"
       "${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include"
     )
-    target_compile_definitions(WafexMultiArchIR PUBLIC
+    target_compile_definitions(WafexGuestIR PUBLIC
       ARCHITECTURE_x86_64=1 JIT_ARM64)
-    target_compile_definitions(WafexMultiArchIR PRIVATE
-      WAFEX_MULTIARCH_PROVIDE_STUBS=1)
-    target_link_libraries(WafexMultiArchIR PUBLIC
+    target_compile_definitions(WafexGuestIR PRIVATE
+      WAFEX_GUEST_IR_PROVIDE_STUBS=1)
+    target_link_libraries(WafexGuestIR PUBLIC
       WafexIRCompiler
       FEXCore
       FEXCore_Base
@@ -1435,10 +1435,10 @@ if(_wafex_top_fex)
       Threads::Threads
     )
 
-    add_executable(TestMultiArchFEXIR unittests/TestMultiArchFEXIR.cpp)
-    target_include_directories(TestMultiArchFEXIR PRIVATE
+    add_executable(TestGuestIR unittests/TestGuestIR.cpp)
+    target_include_directories(TestGuestIR PRIVATE
       "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
-    target_link_libraries(TestMultiArchFEXIR PRIVATE WafexMultiArchIR)
+    target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
   endif()
   if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
     target_compile_options(cephes_128bit PRIVATE -mno-tail-call)

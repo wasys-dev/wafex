@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <string>
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 
 // Exact ARMv8 DecodeBitMasks helper (exposed for unit tests).
 bool DecodeA64BitMasks(uint32_t RegSize,
@@ -40,4 +40,4 @@ bool CompileAArch64Region(const uint8_t* GuestMem,
                           const WasmJitOptions& Opts = {},
                           std::string* ErrorOut = nullptr);
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

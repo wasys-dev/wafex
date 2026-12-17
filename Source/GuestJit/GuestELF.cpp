@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 namespace {
 
 constexpr uint8_t kElfMagic0 = 0x7F;
@@ -328,4 +328,4 @@ bool LoadStaticELF(const uint8_t* Data,
   return true;
 }
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

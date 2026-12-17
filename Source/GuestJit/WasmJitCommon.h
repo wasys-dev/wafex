@@ -13,7 +13,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 
 struct ExecRange {
   uint64_t Start {0};
@@ -60,8 +60,8 @@ struct CompiledWasmProgram {
   std::vector<uint8_t> WasmModuleBytes;
 };
 
-// Standard Wasm import function indices in MultiArch JIT modules.
-struct MultiArchModuleImports {
+// Standard Wasm import function indices in Guest JIT modules.
+struct GuestModuleImports {
   uint32_t SyscallFunc {0};      // (i64 statePtr) -> i32
   uint32_t ResolveBlockFunc {1}; // (i64 statePtr, i64 pc) -> i32 (table slot or -1)
   uint32_t BlockTypeIdx {0};     // (i64) -> (i64)
@@ -178,7 +178,7 @@ private:
   std::array<bool, 32> Dirty_ {};
 };
 
-// Shared Wasm emitter helpers for MultiArchGuestState.
+// Shared Wasm emitter helpers for GuestJitState.
 void EmitLoadStateField64(CodeEmitter::FunctionEmitter& FE, uint32_t StateLocal, uint64_t Offset);
 void EmitStoreStateField64(CodeEmitter::FunctionEmitter& FE, uint32_t StateLocal, uint64_t Offset);
 void EmitLoadStateField32U(CodeEmitter::FunctionEmitter& FE, uint32_t StateLocal, uint64_t Offset);
@@ -195,15 +195,15 @@ void EmitIndirectBranchExit(CodeEmitter::FunctionEmitter& FE,
                             GuestGPRCache& Cache,
                             uint32_t PCLocal,
                             uint32_t TempI32Local,
-                            const MultiArchModuleImports& Imports);
+                            const GuestModuleImports& Imports);
 
 void EmitSyscallInvocation(CodeEmitter::FunctionEmitter& FE,
                            GuestGPRCache& Cache,
                            uint64_t NextPC,
-                           const MultiArchModuleImports& Imports);
+                           const GuestModuleImports& Imports);
 
 // Builds a standalone single-block or multi-block module with shared memory64 + imports.
-MultiArchModuleImports InitMultiArchModule(CodeEmitter::ModuleBuilder& Builder,
+GuestModuleImports InitGuestModule(CodeEmitter::ModuleBuilder& Builder,
                                            const WasmJitOptions& Opts);
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const rootDir = path.resolve(import.meta.dirname, '..');
-const binPath = path.join(rootDir, 'build-fex-ir', 'TestMultiArchFEXIR');
+const binPath = path.join(rootDir, 'build-fex-ir', 'TestGuestIR');
 const outDir = '/tmp/wafex-fexir-test';
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -13,7 +13,7 @@ const stdout = execFileSync(binPath, [outDir], { encoding: 'utf8' });
 process.stdout.write(stdout);
 
 const m = stdout.match(/OFFSETS frame=(\d+) rip=(\d+) gregs=(\d+) xmm=(\d+) extgpr=(\d+) budget=(\d+)/);
-assert.ok(m, 'TestMultiArchFEXIR must print OFFSETS');
+assert.ok(m, 'TestGuestIR must print OFFSETS');
 const OFFSETS = {
   frame: Number(m[1]),
   rip: Number(m[2]),

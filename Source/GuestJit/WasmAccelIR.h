@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <functional>
 
-namespace Wafex::MultiArch {
+namespace Wafex::GuestJit {
 
 enum class WasmAccelCmpCond : uint8_t {
   Eq,
@@ -82,4 +82,4 @@ void EmitWasmFastInlineSyscall(CodeEmitter::FunctionEmitter& FE,
                                uint64_t NextPC,
                                const std::function<void()>& EmitSlowPath);
 
-} // namespace Wafex::MultiArch
+} // namespace Wafex::GuestJit

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
-const MULTIARCH_BIN = path.join(REPO_ROOT, "build-host", "wafex-multiarch");
+const GUEST_JIT_BIN = path.join(REPO_ROOT, "build-host", "wafex-jit");
 
 const OFF_GPR = 0;
 const OFF_PC = 256;
@@ -24,7 +24,7 @@ async function runGuestElfInV8(elfPath, arch, workDir) {
   const memPath = path.join(workDir, `${arch}.mem`);
   const metaPath = path.join(workDir, `${arch}.meta.json`);
 
-  execFileSync(MULTIARCH_BIN, ["--compile-elf", elfPath, wasmPath, memPath, metaPath], { stdio: "pipe" });
+  execFileSync(GUEST_JIT_BIN, ["--compile-elf", elfPath, wasmPath, memPath, metaPath], { stdio: "pipe" });
   const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
   assert.equal(meta.arch, arch);
 
@@ -90,7 +90,7 @@ async function runGuestElfInV8(elfPath, arch, workDir) {
         if (existing !== undefined) return existing;
         const blockWasmPath = path.join(workDir, `dyn_${arch}_${pc.toString(16)}.wasm`);
         execFileSync(
-          MULTIARCH_BIN,
+          GUEST_JIT_BIN,
           ["--compile-block", arch, memPath, meta.guestMemBaseVAddr, "0x" + pc.toString(16), blockWasmPath],
           { stdio: "pipe" }
         );
@@ -232,7 +232,7 @@ static inline __attribute__((noreturn)) void sys_exit(int code) {
 
 for (const spec of ARCH_SPECS) {
   const label = spec.label || spec.arch;
-  test(`MultiArch ${label} -> Wasm JIT executes compute, fib(18), div/mod, and syscalls in V8`, async () => {
+  test(`Guest ${label} -> Wasm JIT executes compute, fib(18), div/mod, and syscalls in V8`, async () => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `wafex-${label}-`));
     const cPath = path.join(workDir, "prog.c");
     const elfPath = path.join(workDir, "prog.elf");
