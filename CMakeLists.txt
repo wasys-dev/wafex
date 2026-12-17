@@ -209,6 +209,7 @@ endif()
 if(WAFEX_STANDALONE)
   target_include_directories(WafexCodeEmitter INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims>
   )
   # Keep source compatibility for the private HostApp and emitter unit test.
   # Embedded builds already define FEX's real CodeEmitter target.
@@ -216,8 +217,7 @@ if(WAFEX_STANDALONE)
     add_library(CodeEmitter ALIAS WafexCodeEmitter)
   endif()
 elseif(WAFEX_FEXCORE_INCLUDE_DIRS)
-  # Real FEXCore headers must win over the prototype-only include/FEXCore
-  # subset when this directory is added as a subproject.
+  # Real FEXCore headers must win over standalone unit-test shims.
   target_include_directories(WafexCodeEmitter BEFORE INTERFACE
     ${WAFEX_FEXCORE_INCLUDE_DIRS}
   )
@@ -264,6 +264,7 @@ endif()
 if(WAFEX_STANDALONE)
   target_include_directories(WafexCodeRuntime BEFORE PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims>
   )
   target_sources(WafexCodeRuntime PRIVATE Source/Interface/Utils/LogSink.cpp)
 elseif(WAFEX_FEXCORE_INCLUDE_DIRS)
@@ -923,7 +924,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Tools/LinuxEmulation/GuestSocketIoctl.cpp)
   target_include_directories(TestGuestNumaIoctl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestNumaIoctl COMMAND TestGuestNumaIoctl)
 
   add_executable(TestTailCache unittests/TestTailCache.cpp)
@@ -939,7 +941,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Tools/LinuxEmulation/GuestKcmp.cpp)
   target_include_directories(TestGuestKcmp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestKcmp COMMAND TestGuestKcmp)
 
   add_executable(TestGuestMemoryLock
@@ -951,7 +954,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Interface/Core/Runtime/SharedFileBacking.cpp)
   target_include_directories(TestGuestMemoryLock PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestMemoryLock COMMAND TestGuestMemoryLock)
 
   add_executable(TestGuestSyscallUserDispatch
@@ -959,7 +963,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Tools/LinuxEmulation/GuestSyscallUserDispatch.cpp)
   target_include_directories(TestGuestSyscallUserDispatch PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestSyscallUserDispatch COMMAND TestGuestSyscallUserDispatch)
 
   add_executable(TestSharedFileIpcSync
@@ -971,7 +976,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Interface/Core/Runtime/SharedFileBacking.cpp)
   target_include_directories(TestSharedFileIpcSync PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME SharedFileIpcSync COMMAND TestSharedFileIpcSync)
 
   add_executable(TestBorrowedPrivateFork
@@ -983,7 +989,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Interface/Core/Runtime/SharedFileBacking.cpp)
   target_include_directories(TestBorrowedPrivateFork PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME BorrowedPrivateFork COMMAND TestBorrowedPrivateFork)
 
   add_executable(TestGuestAddressSpaceLazyReserve
@@ -995,7 +1002,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Interface/Core/Runtime/SharedFileBacking.cpp)
   target_include_directories(TestGuestAddressSpaceLazyReserve PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestAddressSpaceLazyReserve COMMAND TestGuestAddressSpaceLazyReserve)
 
   if(_WAFEX_FEX_DIR AND EXISTS "${_WAFEX_FEX_DIR}/FEXCore/include/FEXCore/Utils/TypeDefines.h")
@@ -1023,7 +1031,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Tools/LinuxEmulation/GuestMiscSyscalls.cpp)
   target_include_directories(TestGuestMiscSyscalls PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestMiscSyscalls COMMAND TestGuestMiscSyscalls)
 
   add_executable(TestGuestFD
@@ -1031,7 +1040,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Tools/LinuxEmulation/GuestFD.cpp)
   target_include_directories(TestGuestFD PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestFD COMMAND TestGuestFD)
 
   add_executable(TestGuestSelect
@@ -1039,7 +1049,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Tools/LinuxEmulation/GuestSelect.cpp)
   target_include_directories(TestGuestSelect PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestSelect COMMAND TestGuestSelect)
 
   add_executable(TestGuestMessage
@@ -1048,13 +1059,15 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Tools/LinuxEmulation/GuestRecvMMsg.cpp)
   target_include_directories(TestGuestMessage PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestMessage COMMAND TestGuestMessage)
 
   add_executable(TestGuestIOBounce unittests/TestGuestIOBounce.cpp)
   target_include_directories(TestGuestIOBounce PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestIOBounce COMMAND TestGuestIOBounce)
 
   add_executable(TestGuestSleep
@@ -1062,7 +1075,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     Source/Tools/LinuxEmulation/GuestSleep.cpp)
   target_include_directories(TestGuestSleep PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestSleep COMMAND TestGuestSleep)
 
   add_executable(TestDisplayBridgeABI unittests/TestDisplayBridgeABI.cpp)
@@ -1380,8 +1394,7 @@ if(_wafex_top_fex)
       "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
     target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
 
-    add_executable(WafexGuestELFProbe Source/Tools/WasmIRProbe/GuestELFProbe.cpp)
-    target_link_libraries(WafexGuestELFProbe PRIVATE WafexGuestIR)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/GuestELFProbe")
   endif()
   if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
     target_compile_options(cephes_128bit PRIVATE -mno-tail-call)

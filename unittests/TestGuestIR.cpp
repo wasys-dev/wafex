@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "Interface/Core/Frontends/GuestState.h"
+#include <FEXCore/Core/GuestState.h>
 #include "Interface/Core/GuestIRCompiler.h"
 #include "Linux/Utils/ELFContainer.h"
-#include "LinuxSyscalls/GuestSyscallTable.h"
+#include "LinuxSyscalls/Guest/GuestSyscallTable.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/GuestArch.h>

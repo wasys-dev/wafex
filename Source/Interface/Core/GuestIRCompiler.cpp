@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "GuestIRCompiler.h"
-#include "Interface/Core/Frontends/GuestState.h"
+#include <FEXCore/Core/GuestState.h>
 
 #include "Common/HostFeatures.h"
 #include "Interface/Context/Context.h"

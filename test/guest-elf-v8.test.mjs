@@ -10,7 +10,7 @@ import { runGuestElf } from './run-guest-elf.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
-const probePath = process.env.WAFEX_GUEST_ELF_PROBE || path.join(repoRoot, 'build-fex-ir', 'WafexGuestELFProbe');
+const probePath = process.env.WAFEX_GUEST_ELF_PROBE || path.join(repoRoot, 'build-fex-ir', 'Bin', 'WafexGuestELFProbe');
 
 function hasTool(cmd) {
   try {
