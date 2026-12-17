@@ -240,6 +240,10 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_AND:
       case IR::OP_OR:
       case IR::OP_XOR:
+      case IR::OP_LSHL:
+      case IR::OP_LSHR:
+      case IR::OP_ASHR:
+      case IR::OP_ROR:
       case IR::OP_ADDWITHFLAGS:
       case IR::OP_SUBWITHFLAGS:
       case IR::OP_ADDNZCV:
