@@ -5,9 +5,9 @@
 #include "Interface/Thunk/CallbackABI.h"
 #include "Interface/Thunk/CallbackPacket.h"
 #include "Interface/Core/FrameProfile.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Tools/LinuxEmulation/ThunkArguments.h"
 #include "Interface/Context/Context.h"
 

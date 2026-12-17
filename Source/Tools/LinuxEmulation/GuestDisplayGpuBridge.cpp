@@ -3,7 +3,7 @@
 
 #include "wafex/DisplayBridgeABI.h"
 #include "wafex/GpuBridgeABI.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "wafex/GuestGuiBridgeABI.h"
 
 #include <FEXCore/Core/CoreState.h>

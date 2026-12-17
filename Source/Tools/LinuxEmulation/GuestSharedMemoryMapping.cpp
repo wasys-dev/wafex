@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestSharedMemoryMapping.h"
 
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/HostSyscall.h"
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"

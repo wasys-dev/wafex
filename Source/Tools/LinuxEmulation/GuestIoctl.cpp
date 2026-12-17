@@ -4,7 +4,7 @@
 #endif
 #include "Tools/LinuxEmulation/GuestIoctl.h"
 
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/FileVerity.h"
 #include "Tools/LinuxEmulation/HostSyscall.h"

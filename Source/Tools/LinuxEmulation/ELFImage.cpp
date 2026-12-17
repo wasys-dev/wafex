@@ -7,7 +7,7 @@
 
 #if defined(ARCHITECTURE_wasm64) && WAFEX_SOFTWARE_MAPPINGS
 #include "Tools/LinuxEmulation/FixedELFLoader.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"

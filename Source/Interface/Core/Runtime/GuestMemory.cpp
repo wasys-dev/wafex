@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Interface/Core/Runtime/GuestMemory.h"
 #include "Interface/Core/Helpers/CodeInvalidation.h"
 #include "Interface/Core/FrameProfile.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 #if defined(ARCHITECTURE_wasm64)
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestAuxiliaryReadBacking.h"
 #include "Tools/LinuxEmulation/GuestBacking.h"
 #endif

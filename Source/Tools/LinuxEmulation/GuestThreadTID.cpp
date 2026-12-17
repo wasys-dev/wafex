@@ -3,7 +3,7 @@
 
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestFutex.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 #include "Tools/LinuxEmulation/WasmThreadPool.h"
 #include "LinuxSyscalls/Syscalls.h"

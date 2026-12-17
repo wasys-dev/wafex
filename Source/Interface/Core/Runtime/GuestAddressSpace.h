@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Interface/Core/Runtime/GuestMemory.h"
 
 #include <atomic>
 #include <cstdint>

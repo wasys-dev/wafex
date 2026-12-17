@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/SharedFileBacking.h"
-#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Interface/Core/Runtime/GuestMemory.h"
 
 #include <algorithm>
 #include <array>

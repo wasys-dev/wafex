@@ -4,7 +4,7 @@
 #include "Interface/Core/Dispatcher/ExitReason.h"
 #include "Interface/IR/IntrusiveIRList.h"
 #include "Interface/IR/RegisterAllocationData.h"
-#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Interface/Core/Runtime/GuestMemory.h"
 
 #include <CodeEmitter/Wasm/Emitter.h>
 #include <FEXCore/Core/CoreState.h>

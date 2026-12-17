@@ -284,7 +284,7 @@ int main() {
     assert(ThunkArgsSrc.find("Size64 > std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
     assert(ThunkArgsSrc.find("Offset64 > std::numeric_limits<uint64_t>::max() - GuestBase") != std::string::npos);
 
-    const std::string RuntimeImportsSrc = ReadSrc("Source/Tools/LinuxEmulation/RuntimeImports.cpp");
+    const std::string RuntimeImportsSrc = ReadSrc("Source/Interface/Core/Runtime/RuntimeImports.cpp");
     assert(RuntimeImportsSrc.find("Config.FunctionImports.reserve(Config.FunctionImports.size() + 30);") != std::string::npos);
 
     const std::string TelemetrySrc = ReadSrc("Source/Tools/LinuxEmulation/GuestTelemetry.cpp");

@@ -3,11 +3,11 @@
 #include "GuestMappingRefresh.h"
 
 #include "Tools/LinuxEmulation/AuxiliaryFileMappingScope.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestAuxiliaryReadBacking.h"
 #include "Tools/LinuxEmulation/GuestBacking.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Tools/LinuxEmulation/HostSyscall.h"
 #include "Tools/LinuxEmulation/SharedFileLeaseClient.h"
 #include "Tools/LinuxEmulation/SharedFileBacking.h"

@@ -5,9 +5,9 @@
 #include "Tools/LinuxEmulation/GuestVMSplice.h"
 
 #include "Interface/Core/Helpers/CodeInvalidation.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Tools/LinuxEmulation/SharedFileBacking.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"

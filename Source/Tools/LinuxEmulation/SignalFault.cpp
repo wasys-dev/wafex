@@ -16,8 +16,8 @@
 
 #if defined(ARCHITECTURE_wasm64)
 #include "LinuxSyscalls/Syscalls.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestMemory.h"
 #include "Tools/LinuxEmulation/GuestStackGrowth.h"
 #if WAFEX_SHARED_GUEST_VFORK
 #include "Tools/LinuxEmulation/GuestFork.h"

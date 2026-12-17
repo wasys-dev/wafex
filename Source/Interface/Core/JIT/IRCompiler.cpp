@@ -4,9 +4,9 @@
 #include "ScalarLoopOps.h"
 #include "SingleStepOps.h"
 #include "VectorState.h"
-#include "Tools/LinuxEmulation/FastSyscallContext.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/FastSyscallContext.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Interface/Core/TailCache.h"
 
 #include <algorithm>

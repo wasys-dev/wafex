@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestThreadArea.h"
-#include "Tools/LinuxEmulation/GuestThreadSegments.h"
+#include "Interface/Core/Runtime/GuestThreadSegments.h"
 #include "Tools/LinuxEmulation/SignalFrame64.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 

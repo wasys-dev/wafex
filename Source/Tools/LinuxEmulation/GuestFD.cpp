@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestFD.h"
 
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "wafex/GuestPollBuffer.h"
 #include "Tools/LinuxEmulation/UserMemory.h"

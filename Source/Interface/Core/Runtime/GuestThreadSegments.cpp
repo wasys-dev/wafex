@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/GuestThreadSegments.h"
+#include "Interface/Core/Runtime/GuestThreadSegments.h"
 
 #include "LinuxSyscalls/ThreadManager.h"
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/RuntimeImports.h"
+#include "Interface/Core/Runtime/RuntimeImports.h"
 
 namespace FEXCore::CPU {
 void AddWasmRuntimeImports(BatchModuleCodeManager::Config& Config) {

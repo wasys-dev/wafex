@@ -20,7 +20,7 @@ extern "C" long WafexRawLinuxSyscallV2(long Number, long Arg0, long Arg1, long A
   __attribute__((import_module("linux"), import_name("syscall_flags")));
 
 extern "C" FEX_DEFAULT_VISIBILITY std::int32_t WafexCloneFork(std::uint64_t Flags) {
-  // The flags-v2 import uses Linux's flags-first clone ABI. Keep all six
+  // The syscall_flags import uses Linux's flags-first clone ABI. Keep all six
   // syscall argument words explicit so the import never sees callback-v1's
   // callback/argument layout.
   const long Result = WafexRawLinuxSyscallV2(static_cast<long>(SYS_clone), static_cast<long>(Flags), 0L, 0L, 0L, 0L, 0L);

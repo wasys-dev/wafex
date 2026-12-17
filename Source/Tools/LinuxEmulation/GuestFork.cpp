@@ -4,7 +4,7 @@
 #include "Tools/LinuxEmulation/FlattenedSignal.h"
 #include "Interface/Core/GeneratedCodeFork.h"
 #include "Tools/LinuxEmulation/GuestAIO.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestForkSyscall.h"
 #include "Tools/LinuxEmulation/GuestThreadTID.h"
 #include "Tools/LinuxEmulation/UserMemory.h"

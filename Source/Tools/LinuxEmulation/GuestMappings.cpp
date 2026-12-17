@@ -4,7 +4,7 @@
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/SyscallsVMATracking.h"
 
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 
 #include <array>
 #include <cerrno>

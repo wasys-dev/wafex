@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-// Issues the existing raw flags-v2 clone syscall entry and converts its
+// Issues the existing raw syscall_flags clone syscall entry and converts its
 // Linux -errno result to the libc syscall convention expected by CloneFork.
 extern "C" FEX_DEFAULT_VISIBILITY std::int32_t WafexCloneFork(std::uint64_t Flags);
 

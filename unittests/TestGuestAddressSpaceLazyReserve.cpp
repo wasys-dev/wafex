@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/AnonymousMapping.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -482,7 +482,7 @@ int main() {
     CHECK(MapFileSrc.find("if (Offset < 0 || (static_cast<std::uint64_t>(Offset) & (GuestPageSize - 1)) != 0)") != std::string::npos);
     CHECK(MapFileSrc.find("if ((Fixed || NoReplace) && (Address & (GuestPageSize - 1)) != 0)") != std::string::npos);
 
-    const std::string GuestMemorySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMemory.cpp");
+    const std::string GuestMemorySrc = ReadFileStr(Root + "Source/Interface/Core/Runtime/GuestMemory.cpp");
     CHECK(GuestMemorySrc.find("std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
     CHECK(GuestMemorySrc.find("sysconf") == std::string::npos);
 
@@ -490,7 +490,7 @@ int main() {
     CHECK(CpuFeaturesSrc.find("errno = 0;") != std::string::npos);
     CHECK(CpuFeaturesSrc.find("sysconf") == std::string::npos);
 
-    const std::string AddrSpaceSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestAddressSpace.cpp");
+    const std::string AddrSpaceSrc = ReadFileStr(Root + "Source/Interface/Core/Runtime/GuestAddressSpace.cpp");
     CHECK(AddrSpaceSrc.find("*Region.BackingBase == 0 || *Region.BackingBase > MaxAddress || CopyLength > MaxAddress - *Region.BackingBase") !=
           std::string::npos);
     CHECK(AddrSpaceSrc.find("sysconf") == std::string::npos);

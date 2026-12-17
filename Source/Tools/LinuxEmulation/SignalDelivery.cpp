@@ -4,7 +4,7 @@
 #include "Tools/LinuxEmulation/SignalSyscall.h"
 #include "Tools/LinuxEmulation/SignalContext.h"
 #include "Interface/Core/Helpers/FPControl.h"
-#include "Tools/LinuxEmulation/GuestThreadSegments.h"
+#include "Interface/Core/Runtime/GuestThreadSegments.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 #include "Tools/LinuxEmulation/SignalXStateReturn.h"
 #include "Tools/LinuxEmulation/TemporarySignalMask.h"

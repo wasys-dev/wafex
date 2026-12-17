@@ -85,7 +85,7 @@ if not sdk_root:
     raise SystemExit("CMakeCache.txt has no WAFEX64_SDK_ROOT:PATH")
 
 database = json.loads((build / "compile_commands.json").read_text())
-entry = next((item for item in database if item["file"].endswith("/Source/Tools/LinuxEmulation/GuestMemory.cpp")), None)
+entry = next((item for item in database if item["file"].endswith("/Source/Interface/Core/Runtime/GuestMemory.cpp")), None)
 if entry is None:
     raise SystemExit("compile database has no GuestMemory.cpp entry")
 tokens = shlex.split(entry["command"])
@@ -102,8 +102,8 @@ flags.append("-Wno-mismatched-tags")
 compiler = str(pathlib.Path(sdk_root) / "bin/wasm-linux-dlopen-c++")
 sources = [
     prototype / "test/nonidentity-socket.cpp",
-    prototype / "Source/Tools/LinuxEmulation/GuestMemory.cpp",
-    prototype / "Source/Tools/LinuxEmulation/GuestAddressSpace.cpp",
+    prototype / "Source/Interface/Core/Runtime/GuestMemory.cpp",
+    prototype / "Source/Interface/Core/Runtime/GuestAddressSpace.cpp",
     prototype / "Source/Tools/LinuxEmulation/UserMemory.cpp",
     prototype / "Source/Interface/Core/Helpers/InstructionFetch.cpp",
     prototype / "Source/Tools/LinuxEmulation/GuestExecutionScope.cpp",

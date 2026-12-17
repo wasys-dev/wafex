@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "JITClass.h"
 #include "Interface/Core/Backend.h"
-#include "Tools/LinuxEmulation/GuestThreadSegments.h"
+#include "Interface/Core/Runtime/GuestThreadSegments.h"
 #include "Interface/Core/Helpers/InstructionFetch.h"
 #include "Interface/IR/WasmPasses.h"
 #include "Interface/Core/TailCache.h"
@@ -13,6 +13,7 @@
 
 #include <CodeEmitter/Wasm/Emitter.h>
 
+#include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Utils/LogManager.h>
 
 #include <algorithm>
@@ -84,9 +85,18 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
   }
   LastExtraCodePages.clear();
   const auto* GuestContext = static_cast<const Context::ContextImpl*>(ThreadState->CTX);
+  const auto GuestArch = static_cast<FEXCore::GuestArch>(ThreadState->CurrentFrame->State.GuestExt.GuestArchTag);
+  const bool IsNonX86Guest =
+    GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::Arm32 ||
+    GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32;
   const bool EffectiveIs64BitMode =
-    FEX::HLE::WafexIs64BitCodeSegment(ThreadState->CurrentFrame, GuestContext->Config.Is64BitMode);
+    IsNonX86Guest ? (GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::RiscV64)
+                  : FEX::HLE::WafexIs64BitCodeSegment(ThreadState->CurrentFrame, GuestContext->Config.Is64BitMode);
   const auto GuestAddressSize = EffectiveIs64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
+  WasmSystemImports EffectiveImports = CachedSystemImports;
+  if (IsNonX86Guest) {
+    EffectiveImports.NativeFloatMath = true;
+  }
   const WasmReadOnlyMemoryReader ReadOnlyReader {
     .Read = [](void* Ud, uint64_t Addr, void* Dst, size_t Len) noexcept {
       return Wasm64ReadGuestReadOnlyData(static_cast<FEXCore::Core::InternalThreadState*>(Ud), Addr, Dst, Len);
@@ -97,7 +107,7 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
     .UserData = ThreadState,
   };
   Wasm64IRCompileResult Compilation =
-    CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, CachedSystemImports, GuestAddressSize, ReadOnlyReader);
+    CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, EffectiveImports, GuestAddressSize, ReadOnlyReader);
   static const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
   const CodeEmitter::WasmFunctionBody Body {Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
   fextl::vector<WasmInternalHelper> InternalHelpers;

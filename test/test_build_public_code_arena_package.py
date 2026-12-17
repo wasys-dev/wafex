@@ -33,7 +33,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 "const stop_worker = () => {\n  try {\n"
                 "      worker_exit() {\n"
                 "  const poll_threads = new WeakMap<WebAssembly.Instance, ReturnType<typeof user_poll_thread>>();\n"
-                '          syscall_flags: syscall("flags-v2"),\n'
+                '          syscall_flags: syscall("flags"),\n'
                 "    created = new WebAssembly.Instance(context.module, {\n"
                 "    maintenanceReady = true;\n    return created;\n"
                 "    instance = create_instance(context);\n",

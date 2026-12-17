@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestThreadArea.h"
-#include "Tools/LinuxEmulation/GuestThreadSegments.h"
+#include "Interface/Core/Runtime/GuestThreadSegments.h"
 #include "Interface/Core/TailCache.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -326,7 +326,7 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(AreaSrc.find("GuestRangeFits(GuestUserDesc, sizeof(UserDesc32))") != std::string::npos);
     CHECK(AreaSrc.find("sysconf") == std::string::npos);
 
-    std::ifstream SegIn(RepoRoot + "Source/Tools/LinuxEmulation/GuestThreadSegments.cpp");
+    std::ifstream SegIn(RepoRoot + "Source/Interface/Core/Runtime/GuestThreadSegments.cpp");
     CHECK(SegIn.is_open());
     const std::string SegSrc((std::istreambuf_iterator<char>(SegIn)), std::istreambuf_iterator<char>());
     CHECK(SegSrc.find("Frame != nullptr && Thread != nullptr") != std::string::npos);

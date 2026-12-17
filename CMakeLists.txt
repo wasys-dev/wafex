@@ -452,7 +452,7 @@ function(wafex_configure_runtime_sources Target)
         WAFEX_CODE_ARENA=1 WAFEX_CODE_ARENA_SLOTS=32768)
   endif()
   set_source_files_properties(
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestAddressSpace.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Core/Runtime/GuestAddressSpace.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestProcMaps.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestMappings.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/ELFImage.cpp"
@@ -547,10 +547,10 @@ target_sources(WafexBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/CPUFeatures.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/ProcessorInfo.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/Random.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/RuntimeImports.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMemory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime/RuntimeImports.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime/GuestMemory.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLegacyMmap.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAddressSpace.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime/GuestAddressSpace.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestBacking.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedFileBacking.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp"
@@ -773,7 +773,7 @@ target_sources(WafexLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestThreadArea.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLDT.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSegmentDescriptor.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestThreadSegments.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime/GuestThreadSegments.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestTelemetry.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestRobustList.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestProcessMemory.cpp"
@@ -960,7 +960,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestMemoryLock
     unittests/TestGuestMemoryLock.cpp
-    Source/Tools/LinuxEmulation/GuestAddressSpace.cpp
+    Source/Interface/Core/Runtime/GuestAddressSpace.cpp
     Source/Tools/LinuxEmulation/GuestBacking.cpp
     Source/Tools/LinuxEmulation/GuestMemoryLock.cpp
     Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
@@ -981,7 +981,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   add_executable(TestSharedFileIpcSync
     unittests/TestSharedFileIpcSync.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
-    Source/Tools/LinuxEmulation/GuestAddressSpace.cpp
+    Source/Interface/Core/Runtime/GuestAddressSpace.cpp
     Source/Tools/LinuxEmulation/GuestBacking.cpp
     Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
     Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
@@ -993,7 +993,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   add_executable(TestBorrowedPrivateFork
     unittests/TestBorrowedPrivateFork.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
-    Source/Tools/LinuxEmulation/GuestAddressSpace.cpp
+    Source/Interface/Core/Runtime/GuestAddressSpace.cpp
     Source/Tools/LinuxEmulation/GuestBacking.cpp
     Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
     Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
@@ -1005,7 +1005,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   add_executable(TestGuestAddressSpaceLazyReserve
     unittests/TestGuestAddressSpaceLazyReserve.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
-    Source/Tools/LinuxEmulation/GuestAddressSpace.cpp
+    Source/Interface/Core/Runtime/GuestAddressSpace.cpp
     Source/Tools/LinuxEmulation/GuestBacking.cpp
     Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
     Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
@@ -1024,7 +1024,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     unittests/TestFixedELFImage.cpp
     Source/Tools/LinuxEmulation/FixedELFImage.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
-    Source/Tools/LinuxEmulation/GuestAddressSpace.cpp
+    Source/Interface/Core/Runtime/GuestAddressSpace.cpp
     Source/Tools/LinuxEmulation/GuestBacking.cpp
     Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
     Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
@@ -1197,7 +1197,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
       unittests/TestWineSehContext.cpp
       Source/Tools/LinuxEmulation/SignalFrame64.cpp
       Source/Tools/LinuxEmulation/GuestThreadArea.cpp
-      Source/Tools/LinuxEmulation/GuestThreadSegments.cpp)
+      Source/Interface/Core/Runtime/GuestThreadSegments.cpp)
     target_include_directories(TestWineSehContext PRIVATE
       ${_WAFEX_DIR}/Source/Tools/LinuxEmulation
       ${_WAFEX_DIR}/Source
@@ -1214,7 +1214,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
     add_executable(TestWafexWoW64
       unittests/TestWafexWoW64.cpp
-      Source/Tools/LinuxEmulation/GuestThreadSegments.cpp)
+      Source/Interface/Core/Runtime/GuestThreadSegments.cpp)
     target_include_directories(TestWafexWoW64 PRIVATE
       ${_WAFEX_DIR}/Source/Tools/LinuxEmulation
       ${_WAFEX_DIR}/Source

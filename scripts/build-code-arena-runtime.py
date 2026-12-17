@@ -407,8 +407,8 @@ const stop_worker = () => {
     anchor = "    created = new WebAssembly.Instance(context.module, {\n"
     replace_once(
         worker,
-        '          syscall_flags: syscall("flags-v2"),',
-        '          syscall_flags: ((globalThis as { __fexRawSyscallFlags?: unknown }).__fexRawSyscallFlags = syscall("flags-v2")),',
+        '          syscall_flags: syscall("flags"),',
+        '          syscall_flags: ((globalThis as { __fexRawSyscallFlags?: unknown }).__fexRawSyscallFlags = syscall("flags")),',
     )
     replace_once(
         worker,
@@ -2189,10 +2189,10 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
         )
     if "maxSlots: 16384," in patched:
         patched = patched.replace("maxSlots: 16384,", "maxSlots: 32768,", 1)
-    if 'syscall_flags: syscall("flags-v2"),' in patched:
+    if 'syscall_flags: syscall("flags"),' in patched:
         patched = patched.replace(
-            'syscall_flags: syscall("flags-v2"),',
-            'syscall_flags: (globalThis.__fexRawSyscallFlags = syscall("flags-v2")),',
+            'syscall_flags: syscall("flags"),',
+            'syscall_flags: (globalThis.__fexRawSyscallFlags = syscall("flags")),',
             1,
         )
     if "maxBytes: 128 * 1024 * 1024," in patched:
@@ -3188,7 +3188,7 @@ def sync_runtime_dir(args):
     if not isinstance(manifest, dict) or not re.fullmatch(r"[0-9a-f]{40}", str(manifest.get("distroRevision", ""))):
         raise ValueError(f"invalid distroRevision in {manifest_path}")
     manifest_helpers = sorted(set(manifest.get("helpers") or []))
-    cpp = PROJECT / "Source/Tools/LinuxEmulation/RuntimeImports.cpp"
+    cpp = PROJECT / "Source/Interface/Core/Runtime/RuntimeImports.cpp"
     expected_helpers = sorted(set(re.findall(r'"(Wafex\w+)"', cpp.read_text(encoding="utf-8"))))
     if manifest_helpers != expected_helpers:
         raise ValueError(
@@ -3637,7 +3637,7 @@ def build(args):
     ):
         if not asset.is_file() or not asset.stat().st_size:
             raise ValueError(f"required base kernel asset missing or empty: {asset}")
-    cpp = PROJECT / "Source/Tools/LinuxEmulation/RuntimeImports.cpp"
+    cpp = PROJECT / "Source/Interface/Core/Runtime/RuntimeImports.cpp"
     helpers = sorted(
         set(
             args.helper
@@ -3672,8 +3672,8 @@ def build(args):
         else:
             replace_once(
                 kernel / "src/worker.ts",
-                '          syscall_flags: syscall("flags-v2"),',
-                '          syscall_flags: ((globalThis as { __fexRawSyscallFlags?: unknown }).__fexRawSyscallFlags = syscall("flags-v2")),',
+                '          syscall_flags: syscall("flags"),',
+                '          syscall_flags: ((globalThis as { __fexRawSyscallFlags?: unknown }).__fexRawSyscallFlags = syscall("flags")),',
             )
         patch_termination_reason_compatibility(kernel / "src")
         arena_manifest = stage_arena(

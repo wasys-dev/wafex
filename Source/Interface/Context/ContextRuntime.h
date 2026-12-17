@@ -13,7 +13,7 @@
 #else
 #include "Interface/Utils/LinuxModuleTransport.h"
 #endif
-#include "Tools/LinuxEmulation/RuntimeImports.h"
+#include "Interface/Core/Runtime/RuntimeImports.h"
 
 namespace FEXCore::Context {
 #if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA

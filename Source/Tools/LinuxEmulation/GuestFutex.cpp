@@ -2,11 +2,11 @@
 #include "Tools/LinuxEmulation/GuestFutex.h"
 
 #include "Tools/LinuxEmulation/GuestBacking.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "wafex/GuestFutexValidation.h"
 #include "Tools/LinuxEmulation/GuestMappingSync.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 

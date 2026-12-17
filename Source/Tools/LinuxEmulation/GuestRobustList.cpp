@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestRobustList.h"
 
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestFutex.h"
-#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Interface/Core/Runtime/GuestMemory.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"

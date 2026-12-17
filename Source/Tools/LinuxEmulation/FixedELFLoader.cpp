@@ -2,7 +2,7 @@
 #include "Tools/LinuxEmulation/FixedELFLoader.h"
 
 #include "Tools/LinuxEmulation/FixedELFImage.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"

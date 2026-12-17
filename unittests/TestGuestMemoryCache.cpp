@@ -3,7 +3,7 @@
 #undef NDEBUG
 #endif
 
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Interface/Core/FrameProfile.h"
 
 #include <atomic>
@@ -458,12 +458,12 @@ int main() {
       return Out;
     };
 
-    const std::string GuestMemHdr = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMemory.h");
+    const std::string GuestMemHdr = ReadFileStr(Root + "Source/Interface/Core/Runtime/GuestMemory.h");
     assert(GuestMemHdr.find("WafexGetThreadGuestMemoryPageCache") != std::string::npos);
     assert(GuestMemHdr.find("WafexMemoryBulkSet") != std::string::npos);
     assert(GuestMemHdr.find("WafexMemoryBulkCopy") != std::string::npos);
 
-    const std::string GuestMemSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMemory.cpp");
+    const std::string GuestMemSrc = ReadFileStr(Root + "Source/Interface/Core/Runtime/GuestMemory.cpp");
     assert(GuestMemSrc.find("GlobalGuestMemorySeq.fetch_add") == std::string::npos);
     assert(GuestMemSrc.find("WafexMemoryBulkSet") != std::string::npos);
     assert(GuestMemSrc.find("WafexMemoryBulkCopy") != std::string::npos);
@@ -472,7 +472,7 @@ int main() {
     assert(GuestMemSrc.find("CurDst, ChunkBytes") != std::string::npos);
     assert(GuestMemSrc.find("OverlapForward") != std::string::npos);
 
-    const std::string AddressSpaceSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestAddressSpace.cpp");
+    const std::string AddressSpaceSrc = ReadFileStr(Root + "Source/Interface/Core/Runtime/GuestAddressSpace.cpp");
     assert(AddressSpaceSrc.find("WasmGuestMemorySeqWriteScope") != std::string::npos);
 
     const std::string DispatcherSrc = ReadFileStr(Root + "Source/Interface/Core/Dispatcher/Dispatcher.cpp");

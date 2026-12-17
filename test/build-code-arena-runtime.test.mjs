@@ -912,7 +912,7 @@ const active_generated_code_retires = new Set();
       'switch (message.type) {\n                        case "code_cache_stats": {\n                            break;\n                        }\n                    }\n',
     );
 
-    const cpp = fs.readFileSync(path.join(REPO_ROOT, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
+    const cpp = fs.readFileSync(path.join(REPO_ROOT, "Source/Interface/Core/Runtime/RuntimeImports.cpp"), "utf8");
     const helpers = [...new Set([...cpp.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
     fs.writeFileSync(
       path.join(runtimeDir, "code-arena-build.json"),
@@ -970,7 +970,7 @@ const active_generated_code_retires = new Set();
       path.join(kernelDist, "index.js"),
       'switch (message.type) {\n                        case "code_cache_stats": {\n                            break;\n                        }\n                    }\n',
     );
-    const cpp = fs.readFileSync(path.join(REPO_ROOT, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
+    const cpp = fs.readFileSync(path.join(REPO_ROOT, "Source/Interface/Core/Runtime/RuntimeImports.cpp"), "utf8");
     const helpers = [...new Set([...cpp.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
     fs.writeFileSync(
       path.join(runtimeDir, "code-arena-build.json"),

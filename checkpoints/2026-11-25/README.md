@@ -592,7 +592,7 @@ images matched native stdout and exit status in Node and Chrome,
 each with two browser boots and shutdowns.
 
 The initial dash command substitution and pipeline case failed at
-process creation. Its Wasm syscall trace selected flags-v2 clone
+process creation. Its Wasm syscall trace selected syscall_flags clone
 with SIGCHLD and had no C-stack continuation or callback entry. A
 separate real Wasm process using standard callback clone completed
 dynamic module replay, nested private copies, TLS and data isolation,

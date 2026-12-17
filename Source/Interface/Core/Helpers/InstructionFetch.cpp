@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/Helpers/InstructionFetch.h"
 
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestMemory.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestMemory.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>

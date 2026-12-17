@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestVDSO.h"
 
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
-#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestMemory.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>

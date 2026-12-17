@@ -13,6 +13,7 @@ $end_info$
 #include "Linux/Utils/ELFContainer.h"
 #include "Linux/Utils/ELFParser.h"
 
+#include "LinuxSyscalls/GuestSyscallTable.h"
 #include "LinuxSyscalls/LinuxAllocator.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
@@ -1176,6 +1177,39 @@ void SyscallHandler::HandleWasmSyscall(FEXCore::Core::CpuStateFrame* Frame, Wasm
       --Frame->WasmSyscallDepth;
     }
   } DepthGuard {Frame};
+
+#if ARCHITECTURE_wasm64
+  const auto GuestArch = static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag);
+  if (GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::Arm32 ||
+      GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32) {
+    const bool Arch64 = (GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::RiscV64);
+    const uint64_t GuestNr = Frame->State.GuestExt.SyscallNr;
+    const uint64_t MappedNr = Arch64 ? FEX::HLE::TranslateGuestSyscallToX64(GuestArch, GuestNr)
+                                     : FEX::HLE::TranslateGuestSyscallToX32(GuestArch, GuestNr);
+    uint64_t Result = static_cast<uint64_t>(-ENOSYS);
+    if (MappedNr != UINT64_MAX && MappedNr < Definitions.size()) {
+      const auto& Def = Definitions[MappedNr];
+      const auto* Args = Frame->State.GuestExt.SyscallArgs;
+      switch (Def.NumArgs) {
+      case 0: Result = std::invoke(Def.Ptr0, Frame); break;
+      case 1: Result = std::invoke(Def.Ptr1, Frame, Args[0]); break;
+      case 2: Result = std::invoke(Def.Ptr2, Frame, Args[0], Args[1]); break;
+      case 3: Result = std::invoke(Def.Ptr3, Frame, Args[0], Args[1], Args[2]); break;
+      case 4: Result = std::invoke(Def.Ptr4, Frame, Args[0], Args[1], Args[2], Args[3]); break;
+      case 5: Result = std::invoke(Def.Ptr5, Frame, Args[0], Args[1], Args[2], Args[3], Args[4]); break;
+      case 6: Result = std::invoke(Def.Ptr6, Frame, Args[0], Args[1], Args[2], Args[3], Args[4], Args[5]); break;
+      case 255: Result = std::invoke(Def.Ptr1, Frame, MappedNr); break;
+      default: Result = static_cast<uint64_t>(-ENOSYS); break;
+      }
+    }
+    const uint64_t Mask = Arch64 ? ~0ULL : ~0U;
+    Result &= Mask;
+    Frame->State.GuestExt.SyscallRet = Result;
+    const size_t RetReg = (GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32) ? 10 : 0;
+    Frame->State.gregs[RetReg] = Result;
+    return;
+  }
+#endif
 
   // The Wasm backend has no native JIT return PC to restore. Preserve the
   // current guest address of the syscall or int 0x80 instruction for seccomp.

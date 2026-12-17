@@ -6,18 +6,18 @@
 #include "Tools/LinuxEmulation/GuestDisplayGpuBridge.h"
 #endif
 #if defined(ARCHITECTURE_wasm64)
-#include "Tools/LinuxEmulation/FastSyscallContext.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/FastSyscallContext.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
 #include "Tools/LinuxEmulation/GuestFork.h"
 #endif
 #include "Tools/LinuxEmulation/HostSyscall.h"
 #endif
-#include "Tools/LinuxEmulation/GuestMemory.h"
-#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/GuestMemory.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestProcMaps.h"
-#include "Tools/LinuxEmulation/GuestThreadSegments.h"
+#include "Interface/Core/Runtime/GuestThreadSegments.h"
 #include "Interface/Core/Helpers/InstructionFetch.h"
 #include "Tools/LinuxEmulation/MemorySignalDeferral.h"
 #include "Interface/Core/TailCache.h"

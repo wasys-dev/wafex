@@ -8,7 +8,7 @@
 #include <ctime>
 #include <vector>
 
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 
 namespace FEXCore::Core {
 struct CpuStateFrame;

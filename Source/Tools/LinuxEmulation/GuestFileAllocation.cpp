@@ -2,7 +2,7 @@
 #include "Tools/LinuxEmulation/GuestFileAllocation.h"
 
 #include "Tools/LinuxEmulation/AuxiliaryFileMappingScope.h"
-#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestFileMutation.h"
 #include "Tools/LinuxEmulation/HostSyscall.h"
