@@ -11,7 +11,7 @@ extern "C" int32_t WafexUserPollNeeded()
   __attribute__((import_module("linux_user_poll"), import_name("poll_needed")));
 
 extern "C" __attribute__((export_name("__wasm_user_poll_abi"))) int32_t __wasm_user_poll_abi() {
-  return 1;
+  return 2;
 }
 
 namespace FEXCore::CPU {
