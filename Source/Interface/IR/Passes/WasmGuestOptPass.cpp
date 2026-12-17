@@ -3,8 +3,8 @@
 
 #include "Interface/IR/IREmitter.h"
 
+#include <array>
 #include <cstdint>
-#include <unordered_map>
 #include <vector>
 
 namespace FEXCore::CPU::Wasm64 {
@@ -90,6 +90,7 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
 void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
   std::vector<IR::Ref> Nodes;
+  Nodes.reserve(64);
   std::vector<IR::Ref> ToRemove;
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
@@ -295,28 +296,34 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
 void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
   struct CachedSlot {
+    uint32_t Offset;
+    uint32_t Bytes;
     IR::OpSize Size;
+    IR::RegClass Class;
     IR::Ref Value;
   };
-  std::unordered_map<uint32_t, CachedSlot> ActiveStores;
+  std::array<CachedSlot, 64> ActiveStores {};
+  size_t ActiveCount = 0;
   std::vector<IR::Ref> Nodes;
+  Nodes.reserve(64);
   std::vector<IR::Ref> ToRemove;
 
   auto InvalidateRange = [&](uint32_t Start, uint32_t Bytes) {
     const uint32_t End = Start + Bytes;
-    for (auto It = ActiveStores.begin(); It != ActiveStores.end();) {
-      const uint32_t SlotStart = It->first;
-      const uint32_t SlotEnd = SlotStart + SizeBytes(It->second.Size);
+    size_t Out = 0;
+    for (size_t I = 0; I < ActiveCount; ++I) {
+      const uint32_t SlotStart = ActiveStores[I].Offset;
+      const uint32_t SlotEnd = SlotStart + ActiveStores[I].Bytes;
       if (Start < SlotEnd && End > SlotStart) {
-        It = ActiveStores.erase(It);
-      } else {
-        ++It;
+        continue;
       }
+      ActiveStores[Out++] = ActiveStores[I];
     }
+    ActiveCount = Out;
   };
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    ActiveStores.clear();
+    ActiveCount = 0;
     Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
       Nodes.push_back(Node);
@@ -330,22 +337,30 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
         const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
         const uint32_t Bytes = SizeBytes(Header->Size);
         InvalidateRange(Store->Offset, Bytes);
-        if (Store->Class == IR::RegClass::GPR && Store->Value.IsPointer() &&
-            (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
+        const bool IsSupportedGPR =
+          Store->Class == IR::RegClass::GPR &&
+          (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit);
+        const bool IsSupportedFPR =
+          Store->Class == IR::RegClass::FPR &&
+          (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit || Header->Size == IR::OpSize::i128Bit);
+        if ((IsSupportedGPR || IsSupportedFPR) && Store->Value.IsPointer() && ActiveCount < ActiveStores.size()) {
           IR::Ref ValNode = CurrentIR.GetNode(Store->Value);
           if (CurrentIR.GetOp<IR::IROp_Header>(ValNode)->Size == Header->Size) {
-            ActiveStores[Store->Offset] = {Header->Size, ValNode};
+            ActiveStores[ActiveCount++] = {Store->Offset, Bytes, Header->Size, Store->Class, ValNode};
           }
         }
         break;
       }
       case IR::OP_LOADCONTEXT: {
         const auto* Load = CurrentIR.GetOp<IR::IROp_LoadContext>(Node);
-        if (Load->Class == IR::RegClass::GPR) {
-          auto It = ActiveStores.find(Load->Offset);
-          if (It != ActiveStores.end() && It->second.Size == Header->Size) {
-            IREmit->ReplaceUsesWithAfter(Node, It->second.Value, Node);
-            ToRemove.push_back(Node);
+        if (Load->Class == IR::RegClass::GPR || Load->Class == IR::RegClass::FPR) {
+          for (size_t I = 0; I < ActiveCount; ++I) {
+            const auto& Slot = ActiveStores[I];
+            if (Slot.Offset == Load->Offset && Slot.Class == Load->Class && Slot.Size == Header->Size) {
+              IREmit->ReplaceUsesWithAfter(Node, Slot.Value, Node);
+              ToRemove.push_back(Node);
+              break;
+            }
           }
         }
         break;
@@ -360,7 +375,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
       case IR::OP_JUMP:
       case IR::OP_CONDJUMP:
       case IR::OP_BREAK:
-        ActiveStores.clear();
+        ActiveCount = 0;
         break;
       default:
         break;

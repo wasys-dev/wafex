@@ -59,16 +59,14 @@ void EmitScalarIntegerToFloat(LoweringContext& Context, IR::Ref CodeNode, const 
       } else {
         Function.F32ConvertI64S();
       }
-      Function.I32ReinterpretF32();
-      Require(Function.I32x4ReplaceLane(0), "Wasm64 could not encode scalar native i-to-f32 lane-zero insertion");
+      Require(Function.F32x4ReplaceLane(0), "Wasm64 could not encode scalar native i-to-f32 lane-zero insertion");
     } else {
       if (Op->SrcElementSize == IR::OpSize::i32Bit) {
         Function.F64ConvertI32S();
       } else {
         Function.F64ConvertI64S();
       }
-      Function.I64ReinterpretF64();
-      Require(Function.I64x2ReplaceLane(0), "Wasm64 could not encode scalar native i-to-f64 lane-zero insertion");
+      Require(Function.F64x2ReplaceLane(0), "Wasm64 could not encode scalar native i-to-f64 lane-zero insertion");
     }
     Function.LocalSet(DestinationLocal);
     return;

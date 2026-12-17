@@ -847,6 +847,7 @@ bool IsUnconditionalNZCVWriterOp(IR::IROps Op) {
 void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
   std::vector<IR::Ref> Nodes;
+  Nodes.reserve(64);
   std::vector<IR::Ref> ToRemove;
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
@@ -907,6 +908,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   };
   std::vector<RewriteItem> Rewrites;
   std::vector<IR::Ref> Nodes;
+  Nodes.reserve(64);
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();

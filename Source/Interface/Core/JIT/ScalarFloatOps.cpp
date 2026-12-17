@@ -184,15 +184,33 @@ namespace {
 
     if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
       if (!DeadResult) {
-        EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
-        Function.LocalSet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSystemVectorLocal);
-        EmitScalarFloatLaneValue(Function, IsF32);
-        if (SameOperand) {
-          Function.LocalGet(WasmSystemVectorLocal);
+        const bool DirectFPR1 = [&]() {
+          if (!Vector1.IsPointer()) {
+            return false;
+          }
+          const IR::Ref Node1 = Context.IR.GetNode(Vector1);
+          if (Context.IR.GetOp<IR::IROp_Header>(Node1)->Size != IR::OpSize::i128Bit) {
+            return false;
+          }
+          const IR::PhysicalRegister Reg1(Node1);
+          return Reg1.AsRegClass() == IR::RegClass::FPR || Reg1.AsRegClass() == IR::RegClass::FPRFixed;
+        }();
+        if (DirectFPR1) {
+          EmitFPRValue(Function, Context.IR, Vector1);
+          EmitFPRValue(Function, Context.IR, Vector1);
+          EmitScalarFloatLaneValue(Function, IsF32);
+          EmitFPRValue(Function, Context.IR, SameOperand ? Vector1 : Vector2);
         } else {
-          EmitFPRValue(Function, Context.IR, Vector2);
+          EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+          Function.LocalSet(WasmSystemVectorLocal);
+          Function.LocalGet(WasmSystemVectorLocal);
+          Function.LocalGet(WasmSystemVectorLocal);
+          EmitScalarFloatLaneValue(Function, IsF32);
+          if (SameOperand) {
+            Function.LocalGet(WasmSystemVectorLocal);
+          } else {
+            EmitFPRValue(Function, Context.IR, Vector2);
+          }
         }
         EmitScalarFloatLaneValue(Function, IsF32);
         EmitNativeScalarFloatBinaryOp(Function, Opcode, IsF32);
