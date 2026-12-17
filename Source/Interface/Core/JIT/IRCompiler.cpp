@@ -8047,7 +8047,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_BREAK: {
         const auto* BreakOp = IR.GetOp<IR::IROp_Break>(CodeNode);
         Require(BreakOp != nullptr, "Wasm64 Break op missing payload");
-        EmitGuestFaultExit(Context, BreakOp->Reason, false);
+        EmitGuestFaultExit(Context, BreakOp->Reason, false, BreakOp->FaultAddress);
         Context.SawTerminator = true;
         break;
       }

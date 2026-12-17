@@ -12,14 +12,14 @@ fs.mkdirSync(outDir, { recursive: true });
 const stdout = execFileSync(binPath, [outDir], { encoding: 'utf8' });
 process.stdout.write(stdout);
 
-const m = stdout.match(/OFFSETS frame=(\d+) rip=(\d+) gregs=(\d+) xmm=(\d+) gdt=(\d+) budget=(\d+)/);
+const m = stdout.match(/OFFSETS frame=(\d+) rip=(\d+) gregs=(\d+) xmm=(\d+) extgpr=(\d+) budget=(\d+)/);
 assert.ok(m, 'TestMultiArchFEXIR must print OFFSETS');
 const OFFSETS = {
   frame: Number(m[1]),
   rip: Number(m[2]),
   gregs: Number(m[3]),
   xmm: Number(m[4]),
-  gdt: Number(m[5]),
+  extgpr: Number(m[5]),
   budget: Number(m[6]),
 };
 
@@ -41,10 +41,10 @@ function runWasm(wasmPath, setupFn) {
 const getGpr = (dv, base, idx) =>
   idx < 16
     ? dv.getBigUint64(base + OFFSETS.gregs + idx * 8, true)
-    : dv.getBigUint64(base + OFFSETS.gdt + (idx - 16) * 8, true);
+    : dv.getBigUint64(base + OFFSETS.extgpr + (idx - 16) * 8, true);
 
 const setGpr = (dv, base, idx, val) => {
-  const off = idx < 16 ? base + OFFSETS.gregs + idx * 8 : base + OFFSETS.gdt + (idx - 16) * 8;
+  const off = idx < 16 ? base + OFFSETS.gregs + idx * 8 : base + OFFSETS.extgpr + (idx - 16) * 8;
   dv.setBigUint64(off, BigInt(val), true);
 };
 

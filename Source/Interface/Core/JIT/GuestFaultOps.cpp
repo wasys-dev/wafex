@@ -9,7 +9,8 @@
 
 namespace FEXCore::CPU::Wasm64 {
 
-void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, bool SetInstructionRIP) {
+void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, bool SetInstructionRIP,
+                        IR::OrderedNodeWrapper FaultAddress) {
   auto& Function = Context.Function;
 
   const bool IsInstructionFetchFault =
@@ -36,6 +37,17 @@ void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, boo
   Function.I64Const(std::bit_cast<int64_t>(FaultRecord));
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData), 3), "Wasm64 could not store synchronous guest "
                                                                                               "fault metadata");
+
+  Function.LocalGet(WasmStateParameter);
+  if (!FaultAddress.IsInvalid()) {
+    EmitValue(Function, Context.IR, FaultAddress, Context.GuestEntry);
+  } else {
+    Function.I64Const(0);
+  }
+  Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData) +
+                              offsetof(FEXCore::Core::CpuStateFrame::SynchronousFaultDataStruct, FaultAddress),
+                            3),
+          "Wasm64 could not store synchronous guest fault address");
 
   // Only the fault payload depends on this side exit. The shared epilogue
   // spills dirty registers and publishes the current instruction's RIP.

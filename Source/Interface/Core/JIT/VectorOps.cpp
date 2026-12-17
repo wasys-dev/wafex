@@ -80,9 +80,20 @@ namespace {
     const uint32_t ElementBits = ElementBytes * 8;
     Require(Op->ShiftAmount < ElementBits, "Wasm64 VectorImm shift {} exceeds {}-bit element", Op->ShiftAmount, ElementBits);
 
-    uint64_t Element = static_cast<uint64_t>(Op->Immediate) << Op->ShiftAmount;
-    if (ElementBits < 64) {
-      Element &= (uint64_t {1} << ElementBits) - 1;
+    uint64_t Element = 0;
+    if (Op->Do64BitExpansion) {
+      Require(ElementBytes == 8, "Wasm64 VectorImm 64-bit expansion requires 64-bit element size");
+      for (uint32_t Bit = 0; Bit < 8; ++Bit) {
+        if ((Op->Immediate >> Bit) & 1u) {
+          Element |= (uint64_t {0xFF} << (Bit * 8));
+        }
+      }
+      Element <<= Op->ShiftAmount;
+    } else {
+      Element = static_cast<uint64_t>(Op->Immediate) << Op->ShiftAmount;
+      if (ElementBits < 64) {
+        Element &= (uint64_t {1} << ElementBits) - 1;
+      }
     }
 
     std::array<uint8_t, VectorWidthBytes> Bytes {};

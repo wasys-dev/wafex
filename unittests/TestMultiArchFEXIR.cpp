@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
               RRV32.Telemetry.PreBlockCount, RRV32.Telemetry.PostBlockCount, RRV32.WasmModuleBytes.size());
 
   // Print CpuStateFrame offsets for V8 verification script
-  std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu gdt=%zu budget=%zu\n",
+  std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),
               offsetof(FEXCore::Core::CpuStateFrame, State.rip),
               offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
