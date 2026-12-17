@@ -868,9 +868,9 @@ if(WAFEX_BORROWED_FORK_MUSL_SOURCE)
 endif()
 
 if(WAFEX_BUILD_LINUX_RUNTIME)
-  wafex_profile_memory_bytes(WAFEX64_MAX_MEMORY_PAGES _wafex_runtime_max_memory_bytes)
-  if(NOT WAFEX64_SDK_ROOT)
-    message(FATAL_ERROR "WAFEX64_SDK_ROOT must point at sdk-dynamic-loader-wasm64")
+  wafex_profile_memory_bytes(WAFEX_MAX_MEMORY_PAGES _wafex_runtime_max_memory_bytes)
+  if(NOT WAFEX_SDK_ROOT)
+    message(FATAL_ERROR "WAFEX_SDK_ROOT (or legacy WAFEX64_SDK_ROOT) must point at sdk-dynamic-loader-wasm64")
   endif()
 
   add_executable(WafexLinuxRuntime
@@ -884,7 +884,7 @@ if(WAFEX_BUILD_LINUX_RUNTIME)
   )
   target_compile_definitions(WafexLinuxRuntime PRIVATE
     WAFEX_LINUX_RUNTIME_MAIN=1
-    WAFEX64_MAX_MEMORY_PAGES=${WAFEX64_MAX_MEMORY_PAGES}
+    WAFEX64_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES}
   )
   target_compile_options(WafexLinuxRuntime PRIVATE -mtail-call -mreference-types)
   target_link_options(WafexLinuxRuntime PRIVATE
@@ -1353,16 +1353,16 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   target_compile_definitions(WafexNodeModuleDump PRIVATE WAFEX_NODE_MODULE_DUMP=1)
   target_link_libraries(WafexNodeModuleDump PRIVATE WafexCodeRuntime)
 
-  if(WAFEX64_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
+  if(WAFEX_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
     find_program(WAFEX_NODE_EXECUTABLE node REQUIRED)
     set(WAFEX_NODE_MODULE_DIR "${CMAKE_CURRENT_BINARY_DIR}/node-runtime-modules")
     add_custom_target(WafexRuntimeNodeTest
       COMMAND ${CMAKE_COMMAND} -E make_directory "${WAFEX_NODE_MODULE_DIR}"
       COMMAND $<TARGET_FILE:WafexNodeModuleDump>
-        "${WAFEX_NODE_MODULE_DIR}" "${WAFEX64_MAX_MEMORY_PAGES}"
+        "${WAFEX_NODE_MODULE_DIR}" "${WAFEX_MAX_MEMORY_PAGES}"
       COMMAND ${WAFEX_NODE_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/test/harness-runtime.mjs"
-        "${WAFEX_NODE_MODULE_DIR}" "${WAFEX64_MAX_MEMORY_PAGES}"
+        "${WAFEX_NODE_MODULE_DIR}" "${WAFEX_MAX_MEMORY_PAGES}"
       DEPENDS WafexNodeModuleDump
       USES_TERMINAL
       VERBATIM
