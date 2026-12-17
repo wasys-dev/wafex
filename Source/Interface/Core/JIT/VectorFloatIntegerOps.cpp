@@ -520,6 +520,19 @@ namespace {
     const bool DeadResult = IsDeadVectorFloatIntegerResult(CodeNode, Operation);
     auto& Function = Context.Function;
 
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        EmitFPRValue(Function, Context.IR, Op->Vector);
+        Function.I32x4TruncSatF32x4S();
+        if (ResultBytes == sizeof(uint64_t)) {
+          Function.I64Const(0);
+          Require(Function.I64x2ReplaceLane(1), "Wasm64 could not zero high lane for 64-bit Vector_FToZS");
+        }
+        Function.LocalSet(VectorFloatIntegerDestinationLocal(CodeNode));
+      }
+      return;
+    }
+
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
     EmitF32VectorToI32FastPath(Context, CodeNode, Op->Vector, ResultBytes, false);
@@ -555,6 +568,20 @@ namespace {
     const uint32_t LaneCount = ResultBytes / sizeof(uint32_t);
     const bool DeadResult = IsDeadVectorFloatIntegerResult(CodeNode, Operation);
     auto& Function = Context.Function;
+
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        EmitFPRValue(Function, Context.IR, Op->Vector);
+        Function.F32x4Nearest();
+        Function.I32x4TruncSatF32x4S();
+        if (ResultBytes == sizeof(uint64_t)) {
+          Function.I64Const(0);
+          Require(Function.I64x2ReplaceLane(1), "Wasm64 could not zero high lane for 64-bit Vector_FToS");
+        }
+        Function.LocalSet(VectorFloatIntegerDestinationLocal(CodeNode));
+      }
+      return;
+    }
 
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
