@@ -389,6 +389,7 @@ const setGpr = (dv, base, idx, val) => {
 // 10. RISC-V 64 F/D floating-point (FCVT/FADD/FMADD/FMIN/FMAX/FSGNJN/FLT/FEQ/FCVT.W.D)
 {
   const r = runWasm(path.join(outDir, 'fexir_rv64_fp.wasm'), (dv, base) => {
+    setGpr(dv, base, 2, 0x7000n);
     setGpr(dv, base, 10, 3n);
     setGpr(dv, base, 11, 5n);
   });
@@ -398,6 +399,7 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(r.dv.getFloat64(r.statePtr + OFFSETS.xmm + 5 * 16, true), 3.0, 'fmin.d f5 = 3');
   assert.equal(r.dv.getFloat64(r.statePtr + OFFSETS.xmm + 6 * 16, true), 5.0, 'fmax.d f6 = 5');
   assert.equal(r.dv.getFloat64(r.statePtr + OFFSETS.xmm + 7 * 16, true), -23.0, 'fsgnjn.d f7 = -23');
+  assert.equal(r.dv.getFloat64(r.statePtr + OFFSETS.xmm + 8 * 16, true), 23.0, 'c.fsdsp + c.fldsp f8 = 23');
   assert.equal(getGpr(r.dv, r.statePtr, 12), 1n, 'flt.d x12 = (3 < 5) = 1');
   assert.equal(getGpr(r.dv, r.statePtr, 13), 1n, 'feq.d x13 = (23 == 23) = 1');
   assert.equal(getGpr(r.dv, r.statePtr, 14), 0xFFFFFFFFFFFFFFE9n, 'fcvt.w.d x14 = sign_ext(-23)');

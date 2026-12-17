@@ -415,6 +415,10 @@ int main(int argc, char** argv) {
   AppendU32(RV64FPCode, 0xA2209653u); // flt.d x12, f1, f2
   AppendU32(RV64FPCode, 0xA24226D3u); // feq.d x13, f4, f4
   AppendU32(RV64FPCode, 0xC2039753u); // fcvt.w.d x14, f7, rtz
+  // Pack 2x16-bit RVC FP stack store/load: c.fsdsp f4, 8(sp); c.fldsp f8, 8(sp)
+  // c.fsdsp f4, 8(sp): 101 001 000 00100 10 = 0xA412
+  // c.fldsp f8, 8(sp): 001 0 01000 01 000 10 = 0x2422
+  AppendU32(RV64FPCode, (0x2422u << 16) | 0xA412u);
   AppendU32(RV64FPCode, 0x05D00893u); // addi x17, x0, 93
   AppendU32(RV64FPCode, 0x00000073u); // ecall
   auto RRV64FP = Compiler.CompileRegion(
