@@ -26,9 +26,9 @@
 #include <FEXCore/Core/X86Enums.h>
 
 #include "Interface/IR/WasmPasses.h"
-#include "Tools/LinuxEmulation/CPUFeatures.h"
-#include "Tools/LinuxEmulation/ProcessorInfo.h"
-#include "Tools/LinuxEmulation/Random.h"
+#include "Interface/Core/Helpers/CPUFeatures.h"
+#include "Interface/Core/Helpers/ProcessorInfo.h"
+#include "Interface/Core/Helpers/Random.h"
 #include "Tools/WasmIRProbe/SoftFloatIntegerProbe.h"
 #include "Tools/WasmIRProbe/GuestMemoryProbe.h"
 #include "Tools/WasmIRProbe/SoftFloatQuery.h"

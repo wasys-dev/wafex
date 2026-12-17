@@ -191,7 +191,7 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(TmIn.is_open());
     const std::string TmSrc((std::istreambuf_iterator<char>(TmIn)), std::istreambuf_iterator<char>());
     CHECK(TmSrc.find("FEXCore::CPU::Wasm64NotifyUntrackActiveThread();") != std::string::npos);
-    std::ifstream InvIn(RepoRoot + "Source/Tools/LinuxEmulation/CodeInvalidation.cpp");
+    std::ifstream InvIn(RepoRoot + "Source/Interface/Core/Helpers/CodeInvalidation.cpp");
     CHECK(InvIn.is_open());
     const std::string InvSrc((std::istreambuf_iterator<char>(InvIn)), std::istreambuf_iterator<char>());
     CHECK(InvSrc.find("WafexUntrackActiveThread();") != std::string::npos);
@@ -309,7 +309,7 @@ void TestWow64Compat32ModeAndIRCompile() {
   const bool HasStrictModeAssert =
     Content.find("LOGMAN_THROW_A_FMT(BlockInfo.Is64BitMode == CTX->Config.Is64BitMode") != std::string::npos;
   // Report clearly: Frontend.cpp:1889 rejects CS=0x23 (L=0 -> Is64BitMode=false) when CTX->Config.Is64BitMode==true.
-  std::printf("TestWasm64WoW64: Frontend.cpp:1889 strict mode assert present=%d\n", HasStrictModeAssert ? 1 : 0);
+  std::printf("TestWafexWoW64: Frontend.cpp:1889 strict mode assert present=%d\n", HasStrictModeAssert ? 1 : 0);
   CHECK(HasStrictModeAssert);
 
   // 6. Verify GuestThreadArea, GuestThreadSegments, and SignalTLS invariants.
@@ -351,6 +351,6 @@ void TestWow64Compat32ModeAndIRCompile() {
 
 int main() {
   TestWow64Compat32ModeAndIRCompile();
-  std::printf("TestWasm64WoW64: all checks passed\n");
+  std::printf("TestWafexWoW64: all checks passed\n");
   return 0;
 }

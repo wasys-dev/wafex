@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/X87UnaryEdgeState.h"
+#include "Interface/Core/Helpers/X87UnaryEdgeState.h"
 
 #include <cassert>
 #include <cstdint>
@@ -121,10 +121,10 @@ int main() {
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
 
-    const std::string SfSrc = ReadText("Source/Tools/LinuxEmulation/SoftFloat.cpp");
+    const std::string SfSrc = ReadText("Source/Interface/Core/Helpers/SoftFloat.cpp");
     assert(SfSrc.find("X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_PE_LOC, 0x0020)") != std::string::npos);
 
-    const std::string SfUnarySrc = ReadText("Source/Tools/LinuxEmulation/SoftFloatUnary.cpp");
+    const std::string SfUnarySrc = ReadText("Source/Interface/Core/Helpers/SoftFloatUnary.cpp");
     assert(SfUnarySrc.find("(Input.Significand >> 63) != 0 && Exp >= (0x3fff + 63) && Exp < 0x7fff") != std::string::npos);
   }
 

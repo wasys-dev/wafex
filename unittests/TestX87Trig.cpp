@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/X87TrigState.h"
+#include "Interface/Core/Helpers/X87TrigState.h"
 
 #include <cassert>
 #include <cstdint>

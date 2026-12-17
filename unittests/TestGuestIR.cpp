@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/Frontends/GuestState.h"
 #include "Interface/Core/GuestIRCompiler.h"
+#include "Linux/Utils/ELFContainer.h"
 #include "LinuxSyscalls/GuestSyscallTable.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -243,6 +244,29 @@ int main(int argc, char** argv) {
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::RiscV64, 259), "riscv_flush_icache") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::RiscV32, 403), "clock_gettime64") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::RiscV32, 222), "mmap2") == 0);
+
+  // Verify Guest -> x64 / x32 syscall number translation
+  CHECK(FEX::HLE::TranslateGuestSyscallToX64(FEXCore::GuestArch::Arm64, 172) == 39);    // getpid
+  CHECK(FEX::HLE::TranslateGuestSyscallToX64(FEXCore::GuestArch::Arm64, 93) == 60);     // exit
+  CHECK(FEX::HLE::TranslateGuestSyscallToX64(FEXCore::GuestArch::Arm64, 64) == 1);      // write
+  CHECK(FEX::HLE::TranslateGuestSyscallToX64(FEXCore::GuestArch::RiscV64, 172) == 39);  // getpid
+  CHECK(FEX::HLE::TranslateGuestSyscallToX64(FEXCore::GuestArch::RiscV64, 64) == 1);    // write
+  CHECK(FEX::HLE::TranslateGuestSyscallToX32(FEXCore::GuestArch::Arm32, 20) == 20);     // getpid
+  CHECK(FEX::HLE::TranslateGuestSyscallToX32(FEXCore::GuestArch::Arm32, 248) == 252);   // exit_group
+  CHECK(FEX::HLE::TranslateGuestSyscallToX32(FEXCore::GuestArch::RiscV32, 64) == 4);    // write
+
+  // Verify ELFContainer multi-architecture classification
+  using ELFT = ELFLoader::ELFContainer::ELFType;
+  static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_X86_64));
+  static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_AARCH64));
+  static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_ARM32));
+  static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_RISCV64));
+  static_assert(ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_RISCV32));
+  static_assert(!ELFLoader::ELFContainer::IsSupportedELFType(ELFT::TYPE_OTHER_ELF));
+  static_assert(ELFLoader::ELFContainer::Is64BitELFType(ELFT::TYPE_AARCH64));
+  static_assert(ELFLoader::ELFContainer::Is64BitELFType(ELFT::TYPE_RISCV64));
+  static_assert(ELFLoader::ELFContainer::Is32BitELFType(ELFT::TYPE_ARM32));
+  static_assert(ELFLoader::ELFContainer::Is32BitELFType(ELFT::TYPE_RISCV32));
 
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu\n",

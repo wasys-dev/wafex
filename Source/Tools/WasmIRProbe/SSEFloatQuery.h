@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "Tools/LinuxEmulation/SSEFloat.h"
+#include "Interface/Core/Helpers/SSEFloat.h"
 #include "Tools/WasmIRProbe/SoftFloatQuery.h"
 
 namespace FEXCore::CPU::Wasm64::Probe {

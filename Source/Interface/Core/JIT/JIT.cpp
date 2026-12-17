@@ -2,7 +2,7 @@
 #include "JITClass.h"
 #include "Interface/Core/Backend.h"
 #include "Tools/LinuxEmulation/GuestThreadSegments.h"
-#include "Tools/LinuxEmulation/InstructionFetch.h"
+#include "Interface/Core/Helpers/InstructionFetch.h"
 #include "Interface/IR/WasmPasses.h"
 #include "Interface/Core/TailCache.h"
 

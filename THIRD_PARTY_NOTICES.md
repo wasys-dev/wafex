@@ -12,7 +12,7 @@ This repository (`wafex`) includes adaptations of ideas and utilities from the f
 - **Adapted Patterns**:
   - `js/core/jit.ts`: V8 GC pressure nudging via `FinalizationRegistry` + `ArrayBuffer.transfer(0)` (`persistent-code-cache.js`, `generated-code-arena.js`).
   - `js/core/opfs-disk.ts`, `js/core/block.ts`: OPFS sparse-extent / capacity-truncate hygiene, `dirtySinceFlush` clean-handle flush skipping, and monotonic disk `writeGeneration` sealing (`opfs-block-device.js`, `opfs-block-worker.js`).
-  - `js/core/snapshot.ts`, `js/core/kwsparse.ts`: Sparse page-granularity memory snapshot encoding/decoding skipping all-zero pages (`SnapshotCodec.mjs`).
+  - `js/core/snapshot.ts`, `js/core/kwsparse.ts`: Sparse page-granularity memory snapshot encoding/decoding skipping all-zero pages (`snapshot-codec.mjs`).
   - `js/core/sound-ring.ts`: SPSC audio queued-frame delay tracking, underrun accounting, and clean stop-drain reset (`web-audio-player.js`).
   - `js/core/vk-formats.ts`: Extended `VkFormat` to WebGPU texture format & texel byte-size mappings (`vulkan-webgpu-executor.js`).
 - **Scope Note**: Only MIT-licensed `js/core/*` SDK patterns listed above are adapted. GPL-2.0-or-later portions of `pithings/unkernel` are **NOT** included or copied in this repository.

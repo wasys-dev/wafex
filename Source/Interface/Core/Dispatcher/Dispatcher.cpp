@@ -18,7 +18,7 @@
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestProcMaps.h"
 #include "Tools/LinuxEmulation/GuestThreadSegments.h"
-#include "Tools/LinuxEmulation/InstructionFetch.h"
+#include "Interface/Core/Helpers/InstructionFetch.h"
 #include "Tools/LinuxEmulation/MemorySignalDeferral.h"
 #include "Interface/Core/TailCache.h"
 #include "Tools/LinuxEmulation/UserPoll.h"

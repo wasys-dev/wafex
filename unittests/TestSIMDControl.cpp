@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/FPControl.h"
+#include "Interface/Core/Helpers/FPControl.h"
 
 #include <array>
 #include <bit>
@@ -117,19 +117,19 @@ void TestSSEFloatGuards() {
     return Out;
   };
 
-  const std::string F32Src = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SSEFloat32.cpp");
+  const std::string F32Src = ReadFileStr(Root + "Source/Interface/Core/Helpers/SSEFloat32.cpp");
   assert(F32Src.find("MakeResult(") != std::string::npos);
   assert(F32Src.find("ApplyUnmaskedExceptionPriority(MXCSR, NewFlags)") != std::string::npos);
 
-  const std::string F64Src = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SSEFloat64.cpp");
+  const std::string F64Src = ReadFileStr(Root + "Source/Interface/Core/Helpers/SSEFloat64.cpp");
   assert(F64Src.find("TinyBeforeRounding") != std::string::npos);
   assert(F64Src.find("ApplyUnmaskedExceptionPriority(MXCSR, NewFlags)") != std::string::npos);
 
-  const std::string FmaSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SSEFMA.cpp");
+  const std::string FmaSrc = ReadFileStr(Root + "Source/Interface/Core/Helpers/SSEFMA.cpp");
   assert(FmaSrc.find("struct FloatTraits") != std::string::npos);
   assert(FmaSrc.find("IsInvalidFMA(") != std::string::npos);
 
-  const std::string HalfSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SSEHalf.cpp");
+  const std::string HalfSrc = ReadFileStr(Root + "Source/Interface/Core/Helpers/SSEHalf.cpp");
   assert(HalfSrc.find("ShouldRoundIncrement(") != std::string::npos);
   assert(HalfSrc.find("ApplyUnmaskedExceptionPriority(Frame->State.mxcsr, NewFlags)") != std::string::npos);
 }

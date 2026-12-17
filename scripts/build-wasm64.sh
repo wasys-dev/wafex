@@ -5,7 +5,7 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source_dir="$(cd -- "$script_dir/.." && pwd)"
 sdk_root="${WAFEX64_SDK_ROOT:-}"
-maximum_memory_pages="${WAFEX64_MAX_MEMORY_PAGES:-}"
+maximum_memory_pages="${WAFEX_MAX_MEMORY_PAGES:-}"
 build_dir="${WAFEX64_BUILD_DIR:-/tmp/wafex-sdk-build}"
 
 usage() {
@@ -58,7 +58,7 @@ fi
 cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$script_dir/wasm64-toolchain.cmake" \
   -DWAFEX64_SDK_ROOT:PATH="$sdk_root" \
-  -DWAFEX64_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
+  -DWAFEX_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
   -DWAFEX_BUILD_LINUX_RUNTIME:BOOL=ON \
   -DWAFEX_STANDALONE:BOOL=ON \
   -DBUILD_TESTS:BOOL=OFF

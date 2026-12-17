@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/CodeValidation.h"
+#include "Interface/Core/Helpers/CodeValidation.h"
 
-#include "Tools/LinuxEmulation/InstructionFetch.h"
+#include "Interface/Core/Helpers/InstructionFetch.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>

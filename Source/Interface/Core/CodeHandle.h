@@ -7,8 +7,6 @@ $end_info$
 */
 
 #pragma once
-#ifndef WASM64_CODE_HANDLE_H_INCLUDED
-#define WASM64_CODE_HANDLE_H_INCLUDED
 
 #include <cstdint>
 
@@ -40,5 +38,3 @@ private:
 };
 
 } // namespace FEXCore::CPU
-
-#endif // WASM64_CODE_HANDLE_H_INCLUDED

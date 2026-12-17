@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
-#include "Tools/LinuxEmulation/SSEFloat.h"
+#include "Interface/Core/Helpers/SSEFloat.h"
 #include "SSEExceptionOps.h"
 
 #include <cstddef>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "Tools/LinuxEmulation/SoftFloat.h"
+#include "Interface/Core/Helpers/SoftFloat.h"
 
 #include <cstdint>
 

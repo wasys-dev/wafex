@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "Tools/LinuxEmulation/SSEHalf.h"
+#include "Interface/Core/Helpers/SSEHalf.h"
 #include "Interface/Core/JIT/IRCompiler.h"
 #include "Tools/WasmIRProbe/SoftFloatQuery.h"
 

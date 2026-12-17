@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/SoftFloat.h"
+#include "Interface/Core/Helpers/SoftFloat.h"
 #include "X87BinaryEdgeState.h"
 #include "X87IntegerEdgeState.h"
 #include "X87PremExtractState.h"

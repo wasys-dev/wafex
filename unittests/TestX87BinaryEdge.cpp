@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/X87BinaryEdgeState.h"
+#include "Interface/Core/Helpers/X87BinaryEdgeState.h"
 
 #include <cassert>
 #include <cstdint>

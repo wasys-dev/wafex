@@ -4,7 +4,7 @@
 #endif
 #include "Tools/LinuxEmulation/GuestVMSplice.h"
 
-#include "Tools/LinuxEmulation/CodeInvalidation.h"
+#include "Interface/Core/Helpers/CodeInvalidation.h"
 #include "Tools/LinuxEmulation/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestMemoryCache.h"

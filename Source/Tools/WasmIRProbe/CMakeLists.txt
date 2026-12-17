@@ -11,16 +11,16 @@ find_package(Threads REQUIRED)
 
 add_executable(WasmIRProbe main.cpp)
 target_sources(WasmIRProbe PRIVATE
-  "${_WAFEX_ROOT}/Source/Tools/LinuxEmulation/CPUFeatures.cpp"
-  "${_WAFEX_ROOT}/Source/Tools/LinuxEmulation/ProcessorInfo.cpp"
-  "${_WAFEX_ROOT}/Source/Tools/LinuxEmulation/Random.cpp"
-  "${_WAFEX_ROOT}/Source/Tools/LinuxEmulation/SoftFloat.cpp"
-  "${_WAFEX_ROOT}/Source/Tools/LinuxEmulation/SoftFloatUnary.cpp"
-  "${_WAFEX_ROOT}/Source/Tools/LinuxEmulation/SoftFloatInteger.cpp"
-  "${_WAFEX_ROOT}/Source/Tools/LinuxEmulation/SSEFloat32.cpp"
-  "${_WAFEX_ROOT}/Source/Tools/LinuxEmulation/SSEFloat64.cpp"
-  "${_WAFEX_ROOT}/Source/Tools/LinuxEmulation/SSEFMA.cpp"
-  "${_WAFEX_ROOT}/Source/Tools/LinuxEmulation/SSEHalf.cpp")
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/CPUFeatures.cpp"
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/ProcessorInfo.cpp"
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/Random.cpp"
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SoftFloat.cpp"
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SoftFloatUnary.cpp"
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SoftFloatInteger.cpp"
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SSEFloat32.cpp"
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SSEFloat64.cpp"
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SSEFMA.cpp"
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SSEHalf.cpp")
 
 target_include_directories(WasmIRProbe BEFORE PRIVATE
   "${_WAFEX_FEX_DIR}/Source"

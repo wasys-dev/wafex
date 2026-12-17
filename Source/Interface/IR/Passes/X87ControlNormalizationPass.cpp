@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/IR/WasmPasses.h"
 
-#include "Tools/LinuxEmulation/X87ControlWord.h"
+#include "Interface/Core/Helpers/X87ControlWord.h"
 #include "Interface/IR/IREmitter.h"
 
 #include <cstddef>

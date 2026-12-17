@@ -19,7 +19,7 @@ WebAssembly64 JIT backend and Linux-on-Wasm runtime layer for [FEX](https://gith
 ```bash
 cmake -S . -B build-host
 cmake --build build-host -j
-ctest --test-dir build-host -E Wasm64WoW64 --output-on-failure
+ctest --test-dir build-host -E WafexWoW64 --output-on-failure
 ```
 
 ## Wasm64 Build

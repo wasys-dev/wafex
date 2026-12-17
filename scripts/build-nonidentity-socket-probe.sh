@@ -105,7 +105,7 @@ sources = [
     prototype / "Source/Tools/LinuxEmulation/GuestMemory.cpp",
     prototype / "Source/Tools/LinuxEmulation/GuestAddressSpace.cpp",
     prototype / "Source/Tools/LinuxEmulation/UserMemory.cpp",
-    prototype / "Source/Tools/LinuxEmulation/InstructionFetch.cpp",
+    prototype / "Source/Interface/Core/Helpers/InstructionFetch.cpp",
     prototype / "Source/Tools/LinuxEmulation/GuestExecutionScope.cpp",
     prototype / "Source/Tools/LinuxEmulation/GuestIO.cpp",
     prototype / "Source/Tools/LinuxEmulation/GuestSocket.cpp",

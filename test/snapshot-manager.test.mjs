@@ -7,8 +7,8 @@ import {
   invalidateMemorySnapshot,
   restoreMemorySnapshot,
   saveMemorySnapshot,
-} from "../Source/Interface/Utils/SnapshotManager.mjs";
-import { createSnapshotStore, putSnapshot } from "../Source/Interface/Utils/SnapshotStore.mjs";
+} from "../runtime/snapshot/snapshot-manager.mjs";
+import { createSnapshotStore, putSnapshot } from "../runtime/snapshot/snapshot-store.mjs";
 
 test("SnapshotManager saveMemorySnapshot and restoreMemorySnapshot hit restores guest memory", async () => {
   const store = createSnapshotStore({ indexedDB: null });

@@ -23,7 +23,7 @@ set(CMAKE_LINKER "${_sdk_llvm_bin}/wasm-ld")
 
 # Configure and feature probes must not try to execute or link a host binary.
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
-foreach(_fex_try_compile_variable IN ITEMS WAFEX64_SDK_ROOT WAFEX64_MAX_MEMORY_PAGES)
+foreach(_fex_try_compile_variable IN ITEMS WAFEX64_SDK_ROOT WAFEX_MAX_MEMORY_PAGES)
   list(FIND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES "${_fex_try_compile_variable}" _fex_try_compile_index)
   if(_fex_try_compile_index EQUAL -1)
     list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES "${_fex_try_compile_variable}")

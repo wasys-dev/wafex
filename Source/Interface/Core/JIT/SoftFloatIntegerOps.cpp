@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
-#include "Tools/LinuxEmulation/SoftFloatInteger.h"
+#include "Interface/Core/Helpers/SoftFloatInteger.h"
 
 #include <FEXCore/Core/CoreState.h>
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/SSEFloat.h"
+#include "Interface/Core/Helpers/SSEFloat.h"
 
 #include "SSEFloatCommon.h"
 

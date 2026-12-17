@@ -6,8 +6,8 @@ import {
   decodeMemorySnapshotCompressed,
   encodeMemorySnapshot,
   encodeMemorySnapshotCompressed,
-} from "./SnapshotCodec.mjs";
-import { deleteSnapshot, getSnapshot, isSnapshotCompatible, putSnapshot } from "./SnapshotStore.mjs";
+} from "./snapshot-codec.mjs";
+import { deleteSnapshot, getSnapshot, isSnapshotCompatible, putSnapshot } from "./snapshot-store.mjs";
 
 function resolveDiskTotalBytes(blockDeviceState) {
   if (!blockDeviceState || typeof blockDeviceState !== "object") {

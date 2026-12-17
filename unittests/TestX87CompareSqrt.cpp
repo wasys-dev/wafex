@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/X87CompareSqrtState.h"
+#include "Interface/Core/Helpers/X87CompareSqrtState.h"
 
 #include <cassert>
 #include <cstdint>

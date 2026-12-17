@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/X87ExtractState.h"
-#include "Tools/LinuxEmulation/X87PremExtractState.h"
+#include "Interface/Core/Helpers/X87ExtractState.h"
+#include "Interface/Core/Helpers/X87PremExtractState.h"
 
 #include <cassert>
 #include <cstdint>

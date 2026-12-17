@@ -113,7 +113,7 @@ sources = [
     prototype / "Source/Tools/LinuxEmulation/GuestBacking.cpp",
     prototype / "Source/Tools/LinuxEmulation/SharedFileBacking.cpp",
     prototype / "Source/Tools/LinuxEmulation/UserMemory.cpp",
-    prototype / "Source/Tools/LinuxEmulation/InstructionFetch.cpp",
+    prototype / "Source/Interface/Core/Helpers/InstructionFetch.cpp",
     prototype / "Source/Tools/LinuxEmulation/GuestExecutionScope.cpp",
 ]
 for source in sources:

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/SoftFloatUnary.h"
+#include "Interface/Core/Helpers/SoftFloatUnary.h"
 #include "X87Examine.h"
 #include "X87CompareSqrtState.h"
 #include "X87ExtractState.h"

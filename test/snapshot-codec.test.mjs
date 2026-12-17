@@ -9,7 +9,7 @@ import {
   encodeMemorySnapshot,
   encodeMemorySnapshotCompressed,
   isZeroPage,
-} from "../Source/Interface/Utils/SnapshotCodec.mjs";
+} from "../runtime/snapshot/snapshot-codec.mjs";
 
 test("isZeroPage detects all-zero vs non-zero aligned/unaligned spans", () => {
   const buf = new Uint8Array(8192);

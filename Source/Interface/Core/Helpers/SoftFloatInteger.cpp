@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/SoftFloatInteger.h"
+#include "Interface/Core/Helpers/SoftFloatInteger.h"
 #include "X87IntegerEdgeState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/X87ScaleState.h"
+#include "Interface/Core/Helpers/X87ScaleState.h"
 
 #include <cassert>
 #include <cstdint>

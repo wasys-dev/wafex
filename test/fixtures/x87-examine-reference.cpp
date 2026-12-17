@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../../Source/Tools/LinuxEmulation/X87Examine.h"
+#include "../../Source/Interface/Core/Helpers/X87Examine.h"
 
 #include <array>
 #include <cinttypes>

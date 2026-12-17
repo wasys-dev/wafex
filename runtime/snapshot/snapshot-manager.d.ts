@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-import type { SnapshotEncodeMeta } from "./SnapshotCodec.js";
-import type { SnapshotStore } from "./SnapshotStore.js";
+import type { SnapshotEncodeMeta } from "./snapshot-codec.js";
+import type { SnapshotStore } from "./snapshot-store.js";
 
 export interface SnapshotBlockDeviceState {
   uid: string;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/SSEFloat.h"
+#include "Interface/Core/Helpers/SSEFloat.h"
 
-#include "Tools/LinuxEmulation/SSEFloatCommon.h"
+#include "Interface/Core/Helpers/SSEFloatCommon.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Utils/LogManager.h>

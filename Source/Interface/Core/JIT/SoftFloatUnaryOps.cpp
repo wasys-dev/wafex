@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
-#include "Tools/LinuxEmulation/SoftFloatUnary.h"
+#include "Interface/Core/Helpers/SoftFloatUnary.h"
 
 #include <FEXCore/Core/CoreState.h>
 

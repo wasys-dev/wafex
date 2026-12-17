@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/SoftFloatCompare.h"
+#include "Interface/Core/Helpers/SoftFloatCompare.h"
 #include "X87CompareSqrtState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"

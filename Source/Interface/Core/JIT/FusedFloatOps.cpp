@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
-#include "Tools/LinuxEmulation/SSEFMA.h"
+#include "Interface/Core/Helpers/SSEFMA.h"
 #include "SSEExceptionOps.h"
 
 #include <array>

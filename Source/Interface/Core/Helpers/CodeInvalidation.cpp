@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/CodeInvalidation.h"
+#include "Interface/Core/Helpers/CodeInvalidation.h"
 #include "Tools/LinuxEmulation/GuestMemoryCache.h"
 #include "Interface/Core/TailCache.h"
 

@@ -55,7 +55,7 @@ endif()
 set(WAFEX_SDK_ROOT "" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
 set(WAFEX_MAX_MEMORY_PAGES "" CACHE STRING "Profile maximum shared memory64 pages")
 set(WAFEX64_SDK_ROOT "" CACHE PATH "Legacy alias for WAFEX_SDK_ROOT")
-set(WAFEX64_MAX_MEMORY_PAGES "" CACHE STRING "Legacy alias for WAFEX_MAX_MEMORY_PAGES")
+set(WAFEX_MAX_MEMORY_PAGES "" CACHE STRING "Legacy alias for WAFEX_MAX_MEMORY_PAGES")
 set(WAFEX_BORROWED_FORK_MUSL_SOURCE "" CACHE PATH "Matching musl source tree for the private borrowed-fork TLS targets")
 if("${WAFEX_SDK_ROOT}" STREQUAL "")
   if(NOT "${WAFEX64_SDK_ROOT}" STREQUAL "")
@@ -71,14 +71,14 @@ if(NOT "${WAFEX_SDK_ROOT}" STREQUAL "")
   endif()
 endif()
 if("${WAFEX_MAX_MEMORY_PAGES}" STREQUAL "")
-  if(NOT "${WAFEX64_MAX_MEMORY_PAGES}" STREQUAL "")
-    set(WAFEX_MAX_MEMORY_PAGES "${WAFEX64_MAX_MEMORY_PAGES}" CACHE STRING "Profile maximum shared memory64 pages" FORCE)
+  if(NOT "${WAFEX_MAX_MEMORY_PAGES}" STREQUAL "")
+    set(WAFEX_MAX_MEMORY_PAGES "${WAFEX_MAX_MEMORY_PAGES}" CACHE STRING "Profile maximum shared memory64 pages" FORCE)
   elseif(DEFINED WASM64_MAX_MEMORY_PAGES AND NOT "${WASM64_MAX_MEMORY_PAGES}" STREQUAL "")
     set(WAFEX_MAX_MEMORY_PAGES "${WASM64_MAX_MEMORY_PAGES}" CACHE STRING "Profile maximum shared memory64 pages" FORCE)
   endif()
 endif()
 if(NOT "${WAFEX_MAX_MEMORY_PAGES}" STREQUAL "")
-  set(WAFEX64_MAX_MEMORY_PAGES "${WAFEX_MAX_MEMORY_PAGES}" CACHE STRING "Legacy alias for WAFEX_MAX_MEMORY_PAGES" FORCE)
+  set(WAFEX_MAX_MEMORY_PAGES "${WAFEX_MAX_MEMORY_PAGES}" CACHE STRING "Legacy alias for WAFEX_MAX_MEMORY_PAGES" FORCE)
   if(NOT DEFINED WASM64_MAX_MEMORY_PAGES)
     set(WASM64_MAX_MEMORY_PAGES "${WAFEX_MAX_MEMORY_PAGES}" CACHE STRING "Maximum shared memory64 pages")
   endif()
@@ -544,9 +544,9 @@ target_sources(WafexBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher/Wasm64Stack.s"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher/Wasm64ThreadExit.s"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/WasmThunks.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/CPUFeatures.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/ProcessorInfo.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/Random.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/CPUFeatures.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/ProcessorInfo.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/Random.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/RuntimeImports.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMemory.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLegacyMmap.cpp"
@@ -554,8 +554,8 @@ target_sources(WafexBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestBacking.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedFileBacking.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/InstructionFetch.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/CodeValidation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/InstructionFetch.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/CodeValidation.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAIO.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestNuma.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSocket.cpp"
@@ -569,19 +569,19 @@ target_sources(WafexBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestEpoll.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/ThunkArguments.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestRandom.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftFloat.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SSEFloat32.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SSEFloat64.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SSEFMA.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SSEHalf.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftFloatInteger.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftFloatUnary.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftFloatCompare.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/SoftFloat.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/SSEFloat32.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/SSEFloat64.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/SSEFMA.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/SSEHalf.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/SoftFloatInteger.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/SoftFloatUnary.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/SoftFloatCompare.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/UserMemory.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/UserMemoryPartial.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestExecutionScope.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/ClassicBPF.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/CodeInvalidation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Helpers/CodeInvalidation.cpp"
 )
 target_link_libraries(WafexBackendSources INTERFACE
   WafexIRCompiler
@@ -885,7 +885,7 @@ if(WAFEX_BUILD_LINUX_RUNTIME)
   )
   target_compile_definitions(WafexLinuxRuntime PRIVATE
     WAFEX_LINUX_RUNTIME_MAIN=1
-    WAFEX64_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES}
+    WAFEX_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES}
   )
   target_compile_options(WafexLinuxRuntime PRIVATE -mtail-call -mreference-types)
   target_link_options(WafexLinuxRuntime PRIVATE
@@ -1212,10 +1212,10 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
       -include x86intrin.h)
     add_test(NAME WineSehContext COMMAND TestWineSehContext)
 
-    add_executable(TestWasm64WoW64
-      unittests/TestWasm64WoW64.cpp
+    add_executable(TestWafexWoW64
+      unittests/TestWafexWoW64.cpp
       Source/Tools/LinuxEmulation/GuestThreadSegments.cpp)
-    target_include_directories(TestWasm64WoW64 PRIVATE
+    target_include_directories(TestWafexWoW64 PRIVATE
       ${_WAFEX_DIR}/Source/Tools/LinuxEmulation
       ${_WAFEX_DIR}/Source
       ${_WAFEX_DIR}/FEXCore/include
@@ -1224,12 +1224,12 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
       ${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_compile_definitions(TestWasm64WoW64 PRIVATE
+    target_compile_definitions(TestWafexWoW64 PRIVATE
       WAFEX_SOURCE_DIR="${_WAFEX_DIR}")
-    target_compile_options(TestWasm64WoW64 PRIVATE
+    target_compile_options(TestWafexWoW64 PRIVATE
       $<$<CXX_COMPILER_ID:GNU>:-Wno-changes-meaning>
       -include x86intrin.h)
-    add_test(NAME Wasm64WoW64 COMMAND TestWasm64WoW64)
+    add_test(NAME WafexWoW64 COMMAND TestWafexWoW64)
 
     add_executable(TestGuestStatEmptyPath
       unittests/TestGuestStatEmptyPath.cpp
@@ -1356,16 +1356,16 @@ if(_wafex_top_fex)
 
     add_library(WafexGuestIR STATIC
       Source/Interface/Core/GuestIRCompiler.cpp
-      Source/Tools/LinuxEmulation/CPUFeatures.cpp
-      Source/Tools/LinuxEmulation/ProcessorInfo.cpp
-      Source/Tools/LinuxEmulation/Random.cpp
-      Source/Tools/LinuxEmulation/SoftFloat.cpp
-      Source/Tools/LinuxEmulation/SoftFloatUnary.cpp
-      Source/Tools/LinuxEmulation/SoftFloatInteger.cpp
-      Source/Tools/LinuxEmulation/SSEFloat32.cpp
-      Source/Tools/LinuxEmulation/SSEFloat64.cpp
-      Source/Tools/LinuxEmulation/SSEFMA.cpp
-      Source/Tools/LinuxEmulation/SSEHalf.cpp
+      Source/Interface/Core/Helpers/CPUFeatures.cpp
+      Source/Interface/Core/Helpers/ProcessorInfo.cpp
+      Source/Interface/Core/Helpers/Random.cpp
+      Source/Interface/Core/Helpers/SoftFloat.cpp
+      Source/Interface/Core/Helpers/SoftFloatUnary.cpp
+      Source/Interface/Core/Helpers/SoftFloatInteger.cpp
+      Source/Interface/Core/Helpers/SSEFloat32.cpp
+      Source/Interface/Core/Helpers/SSEFloat64.cpp
+      Source/Interface/Core/Helpers/SSEFMA.cpp
+      Source/Interface/Core/Helpers/SSEHalf.cpp
     )
     target_include_directories(WafexGuestIR BEFORE PUBLIC
       "${_WAFEX_FEX_DIR}/Source"

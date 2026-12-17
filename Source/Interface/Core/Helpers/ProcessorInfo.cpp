@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "Tools/LinuxEmulation/ProcessorInfo.h"
+#include "Interface/Core/Helpers/ProcessorInfo.h"
 
 #include <FEXCore/Utils/LogManager.h>
 

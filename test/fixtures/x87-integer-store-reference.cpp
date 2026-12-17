@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../../Source/Tools/LinuxEmulation/X87IntegerStore.h"
+#include "../../Source/Interface/Core/Helpers/X87IntegerStore.h"
 
 #include <cinttypes>
 #include <cstdio>

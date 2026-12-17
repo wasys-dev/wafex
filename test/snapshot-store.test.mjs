@@ -5,7 +5,7 @@ import test from "node:test";
 import {
   decodeMemorySnapshot,
   encodeMemorySnapshot,
-} from "../Source/Interface/Utils/SnapshotCodec.mjs";
+} from "../runtime/snapshot/snapshot-codec.mjs";
 import {
   createSnapshotStore,
   deleteSnapshot,
@@ -13,7 +13,7 @@ import {
   isSnapshotCompatible,
   listSnapshots,
   putSnapshot,
-} from "../Source/Interface/Utils/SnapshotStore.mjs";
+} from "../runtime/snapshot/snapshot-store.mjs";
 
 test("SnapshotStore falls back to memory backend and supports put/get/list/delete + compatibility checks", async () => {
   let clock = 10_000;

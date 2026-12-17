@@ -343,8 +343,8 @@ extern "C" uint32_t RuntimeChainDestroy(uint64_t ContextAddress) {
 }
 
 #if defined(WAFEX_LINUX_RUNTIME_MAIN)
-#ifndef WAFEX64_MAX_MEMORY_PAGES
-#error "WAFEX64_MAX_MEMORY_PAGES must come from the selected SDK profile"
+#ifndef WAFEX_MAX_MEMORY_PAGES
+#error "WAFEX_MAX_MEMORY_PAGES must come from the selected SDK profile"
 #endif
 
 int main() {
@@ -354,7 +354,7 @@ int main() {
     return 1;
   }
 
-  constexpr uint64_t MaximumMemoryPages = WAFEX64_MAX_MEMORY_PAGES;
+  constexpr uint64_t MaximumMemoryPages = WAFEX_MAX_MEMORY_PAGES;
   uint64_t Context = RuntimeChainCreate(MaximumMemoryPages);
   if (Context == 0) {
     std::fprintf(stderr, "runtime chain initialization failed\n");

@@ -2,7 +2,7 @@
 #include "Tools/LinuxEmulation/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestMemory.h"
-#include "Tools/LinuxEmulation/InstructionFetch.h"
+#include "Interface/Core/Helpers/InstructionFetch.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include "Interface/Core/CPUBackend.h"

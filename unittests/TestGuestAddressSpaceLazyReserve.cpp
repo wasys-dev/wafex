@@ -486,7 +486,7 @@ int main() {
     CHECK(GuestMemorySrc.find("std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
     CHECK(GuestMemorySrc.find("sysconf") == std::string::npos);
 
-    const std::string CpuFeaturesSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/CPUFeatures.cpp");
+    const std::string CpuFeaturesSrc = ReadFileStr(Root + "Source/Interface/Core/Helpers/CPUFeatures.cpp");
     CHECK(CpuFeaturesSrc.find("errno = 0;") != std::string::npos);
     CHECK(CpuFeaturesSrc.find("sysconf") == std::string::npos);
 
@@ -499,11 +499,11 @@ int main() {
     CHECK(AnonMapSrc.find("sysconf") == std::string::npos);
 
     // Wave 331 checks: ProcessorInfo, InstructionFetch, ClassicBPF, Random, HostFeatures.
-    const std::string ProcInfoSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/ProcessorInfo.cpp");
+    const std::string ProcInfoSrc = ReadFileStr(Root + "Source/Interface/Core/Helpers/ProcessorInfo.cpp");
     CHECK(ProcInfoSrc.find("errno = 0;") != std::string::npos);
     CHECK(ProcInfoSrc.find("const int Error = errno != 0 ? errno : EIO;") != std::string::npos);
 
-    const std::string InstrFetchSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/InstructionFetch.cpp");
+    const std::string InstrFetchSrc = ReadFileStr(Root + "Source/Interface/Core/Helpers/InstructionFetch.cpp");
     CHECK(InstrFetchSrc.find("Translation.Length > Remaining") != std::string::npos);
     CHECK(InstrFetchSrc.find("if (GuestAddress == 0) {\n    *FaultAddress = 0;\n    return false;\n  }") != std::string::npos);
     CHECK(InstrFetchSrc.find("Length - 1 > std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
@@ -512,7 +512,7 @@ int main() {
     CHECK(BpfSrc.find("Filter.empty() || Filter.size() > MaxInstructions") != std::string::npos);
     CHECK(BpfSrc.find("Inst.k <= sizeof(seccomp_data) - sizeof(std::uint32_t)") != std::string::npos);
 
-    const std::string RandomSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/Random.cpp");
+    const std::string RandomSrc = ReadFileStr(Root + "Source/Interface/Core/Helpers/Random.cpp");
     CHECK(RandomSrc.find("Result == static_cast<long>(sizeof(Value))") != std::string::npos);
 
     const std::string HostFeatSrc = ReadFileStr(Root + "Source/Common/HostFeatures.cpp");

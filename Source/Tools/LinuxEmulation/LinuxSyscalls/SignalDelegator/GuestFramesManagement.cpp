@@ -17,7 +17,7 @@ $end_info$
 
 #if defined(ARCHITECTURE_wasm64)
 #include <algorithm>
-#include "wafex/Wasm64LinuxHooks.h"
+#include "wafex/WafexLinuxHooks.h"
 #endif
 
 #include <array>

@@ -326,13 +326,13 @@ int main() {
     assert(CodeMgrSrc.find("if (Body.Data == nullptr || Body.Size == 0)") != std::string::npos);
     assert(CodeMgrSrc.find("Previous->Last != UINT64_MAX && Previous->Last + 1 == HandleId") != std::string::npos);
 
-    const std::string CodeInvSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/CodeInvalidation.cpp");
+    const std::string CodeInvSrc = ReadFileStr(Root + "Source/Interface/Core/Helpers/CodeInvalidation.cpp");
     assert(CodeInvSrc.find("Frame == nullptr") != std::string::npos);
     assert(CodeInvSrc.find("Thread == nullptr") != std::string::npos);
     assert(CodeInvSrc.find("Thread->CTX == nullptr") != std::string::npos);
     assert(CodeInvSrc.find("WafexBumpTailCacheEpoch()") != std::string::npos);
 
-    const std::string CodeValSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/CodeValidation.cpp");
+    const std::string CodeValSrc = ReadFileStr(Root + "Source/Interface/Core/Helpers/CodeValidation.cpp");
     assert(CodeValSrc.find("Length == 0 || Length > MaximumCodeValidationLength") != std::string::npos);
     assert(CodeValSrc.find("std::numeric_limits<std::uint64_t>::max() - Address") != std::string::npos);
     assert(CodeValSrc.find("RecordInstructionFetchFault(Frame, FaultAddress)") != std::string::npos);
