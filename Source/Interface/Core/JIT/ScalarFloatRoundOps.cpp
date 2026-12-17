@@ -123,9 +123,10 @@ namespace {
       Function.LocalSet(WasmSystemVectorLocal);
     }
 
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    if (!DeadResult) {
+    auto EmitFastBody = [&]() {
+      if (DeadResult) {
+        return;
+      }
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalGet(WasmScratchLocal0);
       if (IROp->ElementSize == IR::OpSize::i32Bit) {
@@ -139,7 +140,17 @@ namespace {
         Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert fast rounded f64 scalar");
       }
       Function.LocalSet(DestinationLocal);
+    };
+
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      EmitFastBody();
+      (void)Op->ZeroUpperBits;
+      return;
     }
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.IfLikely();
+    EmitFastBody();
     Function.Else();
 
     EmitRoundScalar(Context, IROp->ElementSize, Op->Round, Op->SuppressPrecision);

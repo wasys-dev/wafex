@@ -283,31 +283,37 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
     EmitScalarBits(Context, Op->Vector2, IsF32, WasmScratchLocal1);
   }
 
-  EmitCheckDefaultMXCSR(Context);
-  Function.IfLikely();
-  Function.Else();
-  Function.LocalGet(WasmStateParameter);
-  Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for scalar compare DAZ");
-  Function.I64Const(MXCSRDAZBit);
-  Function.I64ShrU();
-  Function.I64Const(1);
-  Function.I64And();
-  Function.LocalSet(WasmForeignGenerationLocal);
-
-  EmitCompareExceptionFlags(Context, Op, IsF32, SameOperand);
-  EmitMergeCompareFlags(Function);
-  EmitSSEArithmeticExceptionIf(Context, WasmScratchLocal2);
-
-  if (!IsDeadScalarFloatCompareResult(CodeNode)) {
-    EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);
-    if (!SameOperand) {
-      EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
+  if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+    if (IsDeadScalarFloatCompareResult(CodeNode)) {
+      return;
     }
-  }
-  Function.End();
+  } else {
+    EmitCheckDefaultMXCSR(Context);
+    Function.IfLikely();
+    Function.Else();
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for scalar compare DAZ");
+    Function.I64Const(MXCSRDAZBit);
+    Function.I64ShrU();
+    Function.I64Const(1);
+    Function.I64And();
+    Function.LocalSet(WasmForeignGenerationLocal);
 
-  if (IsDeadScalarFloatCompareResult(CodeNode)) {
-    return;
+    EmitCompareExceptionFlags(Context, Op, IsF32, SameOperand);
+    EmitMergeCompareFlags(Function);
+    EmitSSEArithmeticExceptionIf(Context, WasmScratchLocal2);
+
+    if (!IsDeadScalarFloatCompareResult(CodeNode)) {
+      EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);
+      if (!SameOperand) {
+        EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
+      }
+    }
+    Function.End();
+
+    if (IsDeadScalarFloatCompareResult(CodeNode)) {
+      return;
+    }
   }
 
   EmitFPRValue(Function, Context.IR, Op->Vector1);
