@@ -382,16 +382,16 @@ guest_source="$script_dir/../test/fixtures/elf-linux-write-exit-pie.S"
 if [[ -z $guest_elf ]]; then
   [[ -s $guest_source ]] || fail "static PIE fixture source is missing: $guest_source"
 else
-  guest_header="$("$readelf_tool" -h "$guest_elf")" || fail "cannot read guest ELF header: $guest_elf"
+  guest_header="$(LC_ALL=C "$readelf_tool" -h "$guest_elf")" || fail "cannot read guest ELF header: $guest_elf"
   if grep -Eiq 'Class:[[:space:]]+ELF64' <<<"$guest_header"; then
-    grep -Eiq 'Machine:.*(X86-64|x86-64)' <<<"$guest_header" || fail 'ELF64 guest must target EM_X86_64'
+    grep -Eiq 'Machine:.*(X86-64|x86-64|AArch64|aarch64|RISC-V|riscv)' <<<"$guest_header" || fail 'ELF64 guest must target EM_X86_64, EM_AARCH64, or EM_RISCV'
   elif grep -Eiq 'Class:[[:space:]]+ELF32' <<<"$guest_header"; then
-    grep -Eiq 'Machine:.*(Intel 80386|80386)' <<<"$guest_header" || fail 'ELF32 guest must target EM_386'
+    grep -Eiq 'Machine:.*(Intel 80386|80386|ARM|arm|RISC-V|riscv)' <<<"$guest_header" || fail 'ELF32 guest must target EM_386, EM_ARM, or EM_RISCV'
   else
-    fail 'guest ELF must be ELF64/EM_X86_64 or ELF32/EM_386'
+    fail 'guest ELF must be ELF64 (x86_64/aarch64/riscv64) or ELF32 (i386/arm/riscv32)'
   fi
   grep -Eq 'Type:[[:space:]]+(DYN|EXEC)' <<<"$guest_header" || fail 'guest ELF must be ET_DYN or ET_EXEC'
-  guest_program_headers="$("$readelf_tool" -l "$guest_elf")" || fail "cannot read guest ELF program headers: $guest_elf"
+  guest_program_headers="$(LC_ALL=C "$readelf_tool" -l "$guest_elf")" || fail "cannot read guest ELF program headers: $guest_elf"
   guest_interpreter=""
   if grep -q 'INTERP' <<<"$guest_program_headers"; then
     guest_interpreter="$(sed -n -E 's/.*Requesting program interpreter: ([^]]+)\].*/\1/p' <<<"$guest_program_headers" | head -n 1)"
@@ -490,10 +490,10 @@ if [[ -n $guest_elf ]]; then
   install_rootfs_file "$guest_path" "$guest_elf" 0755
 else
   "$host_cc" -nostdlib -static-pie -Wl,-e,_start "$guest_source" -o "$work_dir/x86-write-exit.elf"
-  if ! "$readelf_tool" -h "$work_dir/x86-write-exit.elf" | grep -Eq 'Type:[[:space:]]+DYN'; then
+  if ! LC_ALL=C "$readelf_tool" -h "$work_dir/x86-write-exit.elf" | grep -Eq 'Type:[[:space:]]+DYN'; then
     fail 'x86 fixture is not an ET_DYN static PIE'
   fi
-  if "$readelf_tool" -l "$work_dir/x86-write-exit.elf" | grep -q 'INTERP'; then
+  if LC_ALL=C "$readelf_tool" -l "$work_dir/x86-write-exit.elf" | grep -q 'INTERP'; then
     fail 'x86 fixture unexpectedly has PT_INTERP'
   fi
   install_rootfs_file "$guest_path" "$work_dir/x86-write-exit.elf" 0755

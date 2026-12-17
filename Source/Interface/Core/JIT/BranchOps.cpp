@@ -619,7 +619,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   }
   const std::optional<uint64_t> LastConstantRAX = KnownFixedGPRConstants[FEXCore::X86State::REG_RAX];
   const std::optional<uint64_t> ConstNextRIP =
-    LastConstantRIP ? std::optional<uint64_t> {*LastConstantRIP + 2} : std::nullopt;
+    LastConstantRIP ? std::optional<uint64_t> {IsDecodedSyscall ? (*LastConstantRIP + 2) : *LastConstantRIP} : std::nullopt;
   auto IsFastInlineSyscall = [](uint64_t NR) noexcept {
     switch (NR) {
     case 0:
@@ -650,7 +650,13 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && SystemImports && SystemImports->FastSyscall &&
     SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
     (!LastConstantRAX.has_value() || IsFastInlineSyscall(*LastConstantRAX));
+  const bool CanArm64InlineFast =
+    !IsDecodedSyscall && HasRawSyscall && SystemImports && SystemImports->FastSyscall &&
+    SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
+    GuestAddressSize == IR::OpSize::i64Bit;
   const bool LazyMaterialize = CanInlineFast && HasRawSyscall && NextEntryBlockIndex.has_value();
+  const bool Arm64LazyMaterialize =
+    CanArm64InlineFast && !CheckTF && !WritesCsIdx && NextEntryBlockIndex.has_value();
 
   auto EmitFlushDeferredSyscallRip = [&]() {
     if (DeferredSyscallRipStore) {
@@ -664,7 +670,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   // SyscallOp emits the syscall RIP, RCX/R11 updates and all dirty guest
   // register stores before this terminator. Keep that RIP for the HLE
   // dispatcher; it advances it after handling the syscall.
-  if (!LazyMaterialize) {
+  if (!LazyMaterialize && !Arm64LazyMaterialize) {
     if (HasDeferredSyscallR11) {
       EmitFlushDeferredSyscallR11(Function, FastMem);
     }
@@ -1574,9 +1580,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     Function.End();
     Function.End();
   } else {
-    if (!IsDecodedSyscall && HasRawSyscall && SystemImports && SystemImports->FastSyscall &&
-        SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
-        GuestAddressSize == IR::OpSize::i64Bit) {
+    if (CanArm64InlineFast) {
       constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
       constexpr uint32_t RaxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
       constexpr uint32_t GuestArchOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.GuestArchTag);
@@ -1651,16 +1655,35 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       } else {
         Function.Call(ImportTracker->Map(*SystemImports->RawSyscall0));
       }
-      Function.LocalSet(WasmScratchLocal2);
-      Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmScratchLocal2);
-      Require(Function.I64Store(RaxOffset), "Wasm64 could not store Arm64 raw syscall return");
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(RipOffset), "Wasm64 could not load Arm64 RIP after raw syscall");
-      Function.LocalSet(WasmScratchLocal1);
-      EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
-                           std::nullopt, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
+      if (NextEntryBlockIndex.has_value()) {
+        Function.LocalSet(WasmScratchLocal2);
+        if ((UsedRegisters.GPRMask & (1u << 0)) != 0) {
+          Function.LocalGet(WasmScratchLocal2);
+          Function.LocalSet(WasmFixedRegisterLocalBase + 0);
+        }
+        Function.LocalGet(WasmStateParameter);
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Store(RaxOffset), "Wasm64 could not store Arm64 raw syscall return");
+        EmitNestedBlockJump(*this, *NextEntryBlockIndex);
+      } else {
+        Function.LocalSet(WasmScratchLocal2);
+        Function.LocalGet(WasmStateParameter);
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Store(RaxOffset), "Wasm64 could not store Arm64 raw syscall return");
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(RipOffset), "Wasm64 could not load Arm64 RIP after raw syscall");
+        Function.LocalSet(WasmScratchLocal1);
+        EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
+                             std::nullopt, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
+      }
       Function.End();
+    }
+    if (Arm64LazyMaterialize) {
+      if (HasDeferredSyscallR11) {
+        EmitFlushDeferredSyscallR11(Function, FastMem);
+      }
+      EmitFlushDeferredSyscallRip();
+      EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     }
     if (!IsDecodedSyscall && SystemImports && SystemImports->InlineArm64GetpidOffset &&
         SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
@@ -1680,14 +1703,25 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I64Eq();
       Function.I32And();
       Function.If();
-      Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmScratchLocal2);
-      Require(Function.I64Store(RaxOffset), "Wasm64 could not store inline Arm64 getpid return");
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(RipOffset), "Wasm64 could not load Arm64 RIP after inline getpid");
-      Function.LocalSet(WasmScratchLocal1);
-      EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
-                           std::nullopt, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
+      if (NextEntryBlockIndex.has_value()) {
+        if ((UsedRegisters.GPRMask & (1u << 0)) != 0) {
+          Function.LocalGet(WasmScratchLocal2);
+          Function.LocalSet(WasmFixedRegisterLocalBase + 0);
+        }
+        Function.LocalGet(WasmStateParameter);
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Store(RaxOffset), "Wasm64 could not store inline Arm64 getpid return");
+        EmitNestedBlockJump(*this, *NextEntryBlockIndex);
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Store(RaxOffset), "Wasm64 could not store inline Arm64 getpid return");
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(RipOffset), "Wasm64 could not load Arm64 RIP after inline getpid");
+        Function.LocalSet(WasmScratchLocal1);
+        EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
+                             std::nullopt, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
+      }
       Function.End();
     }
     if (HasLocalBudget) {

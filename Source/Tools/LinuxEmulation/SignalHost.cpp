@@ -41,9 +41,9 @@ void SignalDelegator::ImportWasmIgnoredHostSignalActions() {
   }
 }
 
-bool SignalDelegator::HandleSIGILL(FEXCore::Core::InternalThreadState* Thread, int Signal, void* Info, void* UContext) {
-  (void)Thread;
-  (void)Signal;
+bool SignalDelegator::HandleSIGILL(FEX::HLE::ThreadStateObject* ThreadObject, int* SignalPtr, void* Info, void* UContext) {
+  (void)ThreadObject;
+  (void)SignalPtr;
   (void)Info;
   (void)UContext;
 
@@ -53,9 +53,9 @@ bool SignalDelegator::HandleSIGILL(FEXCore::Core::InternalThreadState* Thread, i
   return false;
 }
 
-bool SignalDelegator::HandleFrontendSIGSEGV(FEXCore::Core::InternalThreadState* Thread, int Signal, void* Info, void* UContext) {
-  (void)Thread;
-  (void)Signal;
+bool SignalDelegator::HandleFrontendSIGSEGV(FEX::HLE::ThreadStateObject* ThreadObject, int* SignalPtr, void* Info, void* UContext) {
+  (void)ThreadObject;
+  (void)SignalPtr;
   (void)Info;
   (void)UContext;
 

@@ -301,8 +301,7 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
     const auto Disposition = GuestAction.sigaction_handler.handler;
     const bool DeliverUserHandler = Disposition != SIG_DFL && Disposition != SIG_IGN &&
       !(!Async && GuestMasked) &&
-      !(Async && (MustDefer || DeferInProgressSyscall || GuestMasked)) &&
-      Handler.GuestHandler;
+      !(Async && (MustDefer || DeferInProgressSyscall || GuestMasked));
     if (DeliverUserHandler && (GuestAction.sa_flags & SA_RESETHAND)) {
       Handler.GuestAction.sigaction_handler.handler = SIG_DFL;
       Handler.WasmResetToDefault = true;
@@ -377,8 +376,7 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   }
 
   if (GuestDisposition != SIG_DFL && !ForceDefaultForSynchronousFault) {
-    if (Handler.GuestHandler &&
-        Handler.GuestHandler(Thread->Thread, Signal, Info, Context, &GuestAction, &Thread->SignalInfo.GuestAltStack)) {
+    if (HandleDispatcherGuestSignal(Thread->Thread, Signal, Info, Context, &GuestAction, &Thread->SignalInfo.GuestAltStack)) {
       // The Wasm delivery callback updates the ucontext mask itself. Do not
       // overwrite it here with a mask derived from the pre-handler state.
       return;

@@ -5786,10 +5786,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           if (const int32_t Target = BlockIndexByNode.Find(Jump->FalseBlock.ID().Value); Target >= 0) {
             NonCallSuccs[BlockIdx].push_back(static_cast<uint32_t>(Target));
           }
-        } else if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
+        } else if (IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_SYSCALL) {
           std::optional<uint32_t> NextBlockIdx;
           if (ConstTracker.LastConstantRIP.has_value()) {
-            const uint64_t NextRIP = *ConstTracker.LastConstantRIP + 2;
+            const uint64_t NextRIP =
+              IROp->Op == IR::IROps::OP_WASMSYSCALL ? (*ConstTracker.LastConstantRIP + 2) : *ConstTracker.LastConstantRIP;
             for (const auto& Target : EntryPointTargets) {
               if (Target.GuestRIP == NextRIP) {
                 NextBlockIdx = Target.BlockIndex;
@@ -5925,6 +5926,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         break;
       }
+      case IR::IROps::OP_SYSCALL:
       case IR::IROps::OP_WASMSYSCALL: {
         if (B.TermSyscallNextBlock >= 0) {
           ForwardSuccs[BlockIdx].push_back(static_cast<uint32_t>(B.TermSyscallNextBlock));

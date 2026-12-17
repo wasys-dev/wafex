@@ -38,6 +38,7 @@ namespace FEX::HLE {
 void WafexFlushDeferredHostSignalMask();
 }
 #include "Tools/LinuxEmulation/UserCopyStackGrowth.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 #endif
 
 #include <FEXCore/Config/Config.h>
@@ -1184,22 +1185,104 @@ void SyscallHandler::HandleWasmSyscall(FEXCore::Core::CpuStateFrame* Frame, Wasm
       GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32) {
     const bool Arch64 = (GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::RiscV64);
     const uint64_t GuestNr = Frame->State.GuestExt.SyscallNr;
+    const auto* Args = Frame->State.GuestExt.SyscallArgs;
+    uint64_t Result = static_cast<uint64_t>(-ENOSYS);
+    bool HandledArchStat = false;
+    if ((GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::RiscV64) &&
+        (GuestNr == 80 || GuestNr == 79)) {
+      struct Arm64GuestStat {
+        uint64_t st_dev;
+        uint64_t st_ino;
+        uint32_t st_mode;
+        uint32_t st_nlink;
+        uint32_t st_uid;
+        uint32_t st_gid;
+        uint64_t st_rdev;
+        uint64_t __pad1;
+        int64_t st_size;
+        int32_t st_blksize;
+        int32_t __pad2;
+        int64_t st_blocks;
+        int64_t st_atime_sec;
+        int64_t st_atime_nsec;
+        int64_t st_mtime_sec;
+        int64_t st_mtime_nsec;
+        int64_t st_ctime_sec;
+        int64_t st_ctime_nsec;
+        int32_t __unused[2];
+      };
+      static_assert(sizeof(Arm64GuestStat) == 128);
+      auto PackArm64Stat = [](const struct stat& Src, Arm64GuestStat& Dst) noexcept {
+        Dst = {};
+        Dst.st_dev = static_cast<uint64_t>(Src.st_dev);
+        Dst.st_ino = static_cast<uint64_t>(Src.st_ino);
+        Dst.st_mode = static_cast<uint32_t>(Src.st_mode);
+        Dst.st_nlink = static_cast<uint32_t>(Src.st_nlink);
+        Dst.st_uid = static_cast<uint32_t>(Src.st_uid);
+        Dst.st_gid = static_cast<uint32_t>(Src.st_gid);
+        Dst.st_rdev = static_cast<uint64_t>(Src.st_rdev);
+        Dst.st_size = static_cast<int64_t>(Src.st_size);
+        Dst.st_blksize = static_cast<int32_t>(Src.st_blksize);
+        Dst.st_blocks = static_cast<int64_t>(Src.st_blocks);
+        Dst.st_atime_sec = static_cast<int64_t>(Src.st_atim.tv_sec);
+        Dst.st_atime_nsec = static_cast<int64_t>(Src.st_atim.tv_nsec);
+        Dst.st_mtime_sec = static_cast<int64_t>(Src.st_mtim.tv_sec);
+        Dst.st_mtime_nsec = static_cast<int64_t>(Src.st_mtim.tv_nsec);
+        Dst.st_ctime_sec = static_cast<int64_t>(Src.st_ctim.tv_sec);
+        Dst.st_ctime_nsec = static_cast<int64_t>(Src.st_ctim.tv_nsec);
+      };
+      struct stat HostStat {};
+      if (GuestNr == 80) { // fstat(fd, statbuf)
+        HandledArchStat = true;
+        if (::fstat(static_cast<int>(Args[0]), &HostStat) != 0) {
+          Result = static_cast<uint64_t>(-errno);
+        } else {
+          Arm64GuestStat Out {};
+          PackArm64Stat(HostStat, Out);
+          Result = (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Args[1])), &Out, sizeof(Out)) == 0)
+                     ? 0ULL
+                     : static_cast<uint64_t>(-EFAULT);
+        }
+      } else { // newfstatat(dirfd, pathname, statbuf, flags)
+        HandledArchStat = true;
+        char PathBuf[PATH_MAX] {};
+        bool PathOk = false;
+        for (size_t i = 0; i < sizeof(PathBuf); ++i) {
+          if (Wasm64CopyFromUser(&PathBuf[i], reinterpret_cast<const void*>(static_cast<uintptr_t>(Args[1] + i)), 1) != 0) {
+            break;
+          }
+          if (PathBuf[i] == '\0') {
+            PathOk = true;
+            break;
+          }
+        }
+        if (!PathOk) {
+          Result = static_cast<uint64_t>(-EFAULT);
+        } else if (::fstatat(static_cast<int>(Args[0]), PathBuf, &HostStat, static_cast<int>(Args[3])) != 0) {
+          Result = static_cast<uint64_t>(-errno);
+        } else {
+          Arm64GuestStat Out {};
+          PackArm64Stat(HostStat, Out);
+          Result = (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Args[2])), &Out, sizeof(Out)) == 0)
+                     ? 0ULL
+                     : static_cast<uint64_t>(-EFAULT);
+        }
+      }
+    }
     const uint64_t MappedNr = Arch64 ? FEX::HLE::TranslateGuestSyscallToX64(GuestArch, GuestNr)
                                      : FEX::HLE::TranslateGuestSyscallToX32(GuestArch, GuestNr);
-    uint64_t Result = static_cast<uint64_t>(-ENOSYS);
-    if (MappedNr != UINT64_MAX && MappedNr < Definitions.size()) {
+    if (!HandledArchStat && MappedNr != UINT64_MAX && MappedNr < Definitions.size()) {
       const auto& Def = Definitions[MappedNr];
-      const auto* Args = Frame->State.GuestExt.SyscallArgs;
-      switch (Def.NumArgs) {
-      case 0: Result = std::invoke(Def.Ptr0, Frame); break;
-      case 1: Result = std::invoke(Def.Ptr1, Frame, Args[0]); break;
-      case 2: Result = std::invoke(Def.Ptr2, Frame, Args[0], Args[1]); break;
-      case 3: Result = std::invoke(Def.Ptr3, Frame, Args[0], Args[1], Args[2]); break;
-      case 4: Result = std::invoke(Def.Ptr4, Frame, Args[0], Args[1], Args[2], Args[3]); break;
-      case 5: Result = std::invoke(Def.Ptr5, Frame, Args[0], Args[1], Args[2], Args[3], Args[4]); break;
-      case 6: Result = std::invoke(Def.Ptr6, Frame, Args[0], Args[1], Args[2], Args[3], Args[4], Args[5]); break;
-      case 255: Result = std::invoke(Def.Ptr1, Frame, MappedNr); break;
-      default: Result = static_cast<uint64_t>(-ENOSYS); break;
+      if (Def.NumArgs == 255) {
+        Result = UnimplementedSyscall(Frame, MappedNr);
+      } else if (Def.NumArgs == 0 && Def.Ptr == reinterpret_cast<void*>(&UnimplementedSyscall)) {
+        Result = static_cast<uint64_t>(-ENOSYS);
+      } else if (Def.WasmCallback) {
+        SyscallAdapter::RawArguments RawArgs {};
+        for (size_t Arg = 0; Arg < RawArgs.size(); ++Arg) {
+          RawArgs[Arg] = Args[Arg];
+        }
+        Result = Def.WasmCallback(Frame, RawArgs);
       }
     }
     const uint64_t Mask = Arch64 ? ~0ULL : ~0U;

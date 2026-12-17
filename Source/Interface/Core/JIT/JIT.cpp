@@ -34,7 +34,7 @@ Wasm64JITCore::~Wasm64JITCore() {
   }
 }
 
-CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
+CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
                                                     FEXCore::Core::DebugData* DebugData, bool CheckTF) {
   (void)Size;
   (void)SingleInst;

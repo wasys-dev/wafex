@@ -25,7 +25,7 @@ public:
   ~Wasm64JITCore() override;
 
   [[nodiscard]]
-  CompiledCode CompileCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
+  CompiledCode EmitJITCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
                            FEXCore::Core::DebugData* DebugData, bool CheckTF) override;
 
   [[nodiscard]]

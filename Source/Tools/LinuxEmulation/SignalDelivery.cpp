@@ -502,11 +502,11 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   }
 
   if (Is64Bit) {
-    NewGuestSP = SetupFrame_x64(Thread, &Backup, Frame, Signal, HostSigInfo, ucontext, GuestAction, &FrameGuestStack, NewGuestSP, EFlags);
+    NewGuestSP = SetupFrame_x64(Thread, &Backup, Frame, Signal, HostSigInfo, ucontext, GuestAction, &FrameGuestStack, NewGuestSP, EFlags, Backup.sa_mask);
   } else if (IsRealtime32) {
-    NewGuestSP = SetupRTFrame_ia32(Thread, &Backup, Frame, Signal, HostSigInfo, ucontext, GuestAction, &FrameGuestStack, NewGuestSP, EFlags);
+    NewGuestSP = SetupRTFrame_ia32(Thread, &Backup, Frame, Signal, HostSigInfo, ucontext, GuestAction, &FrameGuestStack, NewGuestSP, EFlags, Backup.sa_mask);
   } else {
-    NewGuestSP = SetupFrame_ia32(Thread, &Backup, Frame, Signal, HostSigInfo, ucontext, GuestAction, &FrameGuestStack, NewGuestSP, EFlags);
+    NewGuestSP = SetupFrame_ia32(Thread, &Backup, Frame, Signal, HostSigInfo, ucontext, GuestAction, &FrameGuestStack, NewGuestSP, EFlags, Backup.sa_mask);
   }
   Frame->SynchronousFaultData = {};
 
@@ -572,11 +572,11 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
       const uint64_t RestoredMask = RestoreSignalContextCommon(
         E.CTX, T, TO, RestoreFrame, E.Backup, E.WasmFPControl, E.Is64Bit, E.IsRealtime32, E.SupportsAVX, nullptr,
         [Del](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
-              FEXCore::Core::CpuStateFrame* Fr, void* UC) { Del->RestoreFrame_x64(Th, Ctx, Fr, UC); },
+              FEXCore::Core::CpuStateFrame* Fr, void* UC) { Del->RestoreFrame_x64(Th, Ctx, Fr, UC, nullptr); },
         [Del](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
-              FEXCore::Core::CpuStateFrame* Fr, void* UC) { Del->RestoreRTFrame_ia32(Th, Ctx, Fr, UC); },
+              FEXCore::Core::CpuStateFrame* Fr, void* UC) { Del->RestoreRTFrame_ia32(Th, Ctx, Fr, UC, nullptr); },
         [Del](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
-              FEXCore::Core::CpuStateFrame* Fr, void* UC) { Del->RestoreFrame_ia32(Th, Ctx, Fr, UC); },
+              FEXCore::Core::CpuStateFrame* Fr, void* UC) { Del->RestoreFrame_ia32(Th, Ctx, Fr, UC, nullptr); },
         [Del](ThreadStateObject* TObj, uint64_t Addr, bool RT32) {
           Del->RestoreWasmGuestSignalStack(TObj, Addr, RT32);
         });
@@ -640,11 +640,11 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   const uint64_t RestoredGuestMask = RestoreSignalContextCommon(
     CTX, Thread, ThreadObject, Frame, Backup, FrameScope->WasmFPControl, Is64Bit, IsRealtime32, SupportsAVX, ucontext,
     [this](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
-           FEXCore::Core::CpuStateFrame* Fr, void* UC) { RestoreFrame_x64(Th, Ctx, Fr, UC); },
+           FEXCore::Core::CpuStateFrame* Fr, void* UC) { RestoreFrame_x64(Th, Ctx, Fr, UC, nullptr); },
     [this](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
-           FEXCore::Core::CpuStateFrame* Fr, void* UC) { RestoreRTFrame_ia32(Th, Ctx, Fr, UC); },
+           FEXCore::Core::CpuStateFrame* Fr, void* UC) { RestoreRTFrame_ia32(Th, Ctx, Fr, UC, nullptr); },
     [this](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
-           FEXCore::Core::CpuStateFrame* Fr, void* UC) { RestoreFrame_ia32(Th, Ctx, Fr, UC); },
+           FEXCore::Core::CpuStateFrame* Fr, void* UC) { RestoreFrame_ia32(Th, Ctx, Fr, UC, nullptr); },
     [this](ThreadStateObject* TObj, uint64_t Addr, bool RT32) { RestoreWasmGuestSignalStack(TObj, Addr, RT32); });
   StoreHostSignalMask(HostContext, GetWasmHostSignalMask(RestoredGuestMask));
 

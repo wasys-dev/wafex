@@ -62,7 +62,8 @@ namespace {
   }
 } // namespace
 
-bool SignalDelegator::HandleSignalPause(FEXCore::Core::InternalThreadState* Thread, int Signal, void* Info, void* UContext) {
+bool SignalDelegator::HandleSignalPause(FEXCore::Core::InternalThreadState* Thread, int* SignalPtr, void* Info, void* UContext) {
+  const int Signal = SignalPtr ? *SignalPtr : 0;
   HostErrnoRestore RestoreErrno;
   (void)Info;
   (void)UContext;

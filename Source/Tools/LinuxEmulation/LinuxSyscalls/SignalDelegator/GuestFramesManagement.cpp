@@ -172,7 +172,7 @@ static void SetXStateInfo(T* xstate, bool is_avx_enabled) {
 }
 
 void SignalDelegator::RestoreFrame_x64(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
-                                       FEXCore::Core::CpuStateFrame* Frame, void* ucontext) {
+                                       FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask) {
 #if defined(ARCHITECTURE_wasm64)
   auto guest_uctx_storage = CopyGuestObject<FEXCore::x86_64::ucontext_t>(Context->UContextLocation);
   auto* guest_uctx = &guest_uctx_storage;
@@ -280,10 +280,14 @@ void SignalDelegator::RestoreFrame_x64(FEXCore::Core::InternalThreadState* Threa
       memcpy(&Frame->State.mm[modulo_i], &fpstate->_st[i], sizeof(Frame->State.mm[0]));
     }
   }
+
+  if (GuestSigMask) {
+    *GuestSigMask = guest_uctx->uc_sigmask.val[0];
+  }
 }
 
 void SignalDelegator::RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
-                                        FEXCore::Core::CpuStateFrame* Frame, void* ucontext) {
+                                        FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask) {
 #if defined(ARCHITECTURE_wasm64)
   auto guest_uctx_storage = CopyGuestObject<SigFrame_i32>(Context->UContextLocation);
   auto* guest_uctx = &guest_uctx_storage;
@@ -389,10 +393,14 @@ void SignalDelegator::RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thre
       memcpy(&Frame->State.mm[modulo_i], &fpstate->_st[i], 10);
     }
   }
+
+  if (GuestSigMask) {
+    *GuestSigMask = (static_cast<uint64_t>(guest_uctx->extramask[0]) << 32) | guest_uctx->sc.oldmask;
+  }
 }
 
 void SignalDelegator::RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
-                                          FEXCore::Core::CpuStateFrame* Frame, void* ucontext) {
+                                          FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask) {
 #if defined(ARCHITECTURE_wasm64)
   auto guest_uctx_storage = CopyGuestObject<RTSigFrame_i32>(Context->UContextLocation);
   auto* guest_uctx = &guest_uctx_storage;
@@ -496,11 +504,17 @@ void SignalDelegator::RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Th
       memcpy(&Frame->State.mm[modulo_i], &fpstate->_st[i], 10);
     }
   }
+
+  if (GuestSigMask) {
+    *GuestSigMask = guest_uctx->uc.uc_sigmask.val[0];
+  }
 }
 
 uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
                                          FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
-                                         GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags) {
+                                         GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags,
+                                         uint64_t GuestSigMask) {
+  (void)GuestSigMask;
 #if defined(ARCHITECTURE_wasm64)
   const uint64_t OriginalGuestSP = NewGuestSP;
 #endif
@@ -752,7 +766,9 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
 
 uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
                                           FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
-                                          GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags) {
+                                          GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags,
+                                          uint64_t GuestSigMask) {
+  (void)GuestSigMask;
 #if defined(ARCHITECTURE_wasm64)
   const uint64_t OriginalGuestSP = NewGuestSP;
 #endif
@@ -957,7 +973,9 @@ uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Th
 
 uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
                                             FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
-                                            GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags) {
+                                            GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags,
+                                            uint64_t GuestSigMask) {
+  (void)GuestSigMask;
 #if defined(ARCHITECTURE_wasm64)
   const uint64_t OriginalGuestSP = NewGuestSP;
 #endif

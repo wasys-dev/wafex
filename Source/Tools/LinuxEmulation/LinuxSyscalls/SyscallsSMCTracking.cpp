@@ -38,6 +38,7 @@ $end_info$
 #include <FEXCore/Utils/TypeDefines.h>
 #include <FEXHeaderUtils/Filesystem.h>
 #include <Linux/Utils/ELFParser.h>
+#include <xxhash.h>
 
 namespace FEX::HLE {
 #if !defined(ARCHITECTURE_wasm64)
@@ -57,19 +58,20 @@ static void HandleSegfaultForCodeCacheFinalization(FEXCore::Core::InternalThread
 // - call-ret shadow stack overflow
 // - guest-side self-modifying code (SMC)
 // - lazy loading of mapped code cache pages
-bool SyscallHandler::HandleSegfault(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext) {
+bool SyscallHandler::HandleSegfault(FEX::HLE::ThreadStateObject* ThreadObject, int* SignalPtr, void* info, void* ucontext) {
 #if defined(ARCHITECTURE_wasm64)
   // Wasm has no native guest PC or host shadow-stack guard to recover here.
   // Its SMC checks are performed by the generated Wasm code itself.
-  (void)Thread;
-  (void)Signal;
+  (void)ThreadObject;
+  (void)SignalPtr;
   (void)info;
   (void)ucontext;
   return false;
 #else
+  const auto Signal = *SignalPtr;
   const auto FaultAddress = (uintptr_t)((siginfo_t*)info)->si_addr;
 
-  auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread);
+  auto Thread = ThreadObject->Thread;
   auto CallRetStackInfo = ThreadObject->GetCallRetStackInfo();
   if (FaultAddress >= CallRetStackInfo.AllocationBase && FaultAddress < CallRetStackInfo.AllocationEnd) {
     // Reset REG_CALLRET_SP to the default location to allow for underflows/overflows
@@ -260,6 +262,7 @@ FEXCore::HLE::ExecutableRangeInfo SyscallHandler::QueryGuestExecutableRange(FEXC
 struct ReadELFHeadersResult {
   fextl::vector<Elf64_Phdr> ProgramHeaders;
   fextl::robin_map<uint32_t, FEXCore::GuestRelocationType> Relocations;
+  fextl::vector<uint8_t> BuildID;
   bool HasCodeRelocations;
 };
 
@@ -285,7 +288,27 @@ static ReadELFHeadersResult ReadELFHeaders(int FD, std::span<std::byte> HeaderDa
 
   auto Relocations = Parser.PopulateRelocations();
   auto HasCodeRelocations = Parser.HasCodeRelocations();
-  return ReadELFHeadersResult {std::move(Parser.phdrs), std::move(Relocations), HasCodeRelocations};
+  auto buildid = Parser.GetBuildID();
+  return ReadELFHeadersResult {std::move(Parser.phdrs), std::move(Relocations), std::move(buildid), HasCodeRelocations};
+}
+
+static uint64_t ComputeCodeMapId(std::string_view Filename, std::optional<fextl::vector<uint8_t>*> BuildID = std::nullopt) {
+  uint64_t Hash = ~0ULL;
+  if (!Filename.empty()) {
+    Hash = XXH3_64bits(Filename.data(), Filename.size());
+  }
+
+  if (BuildID && *BuildID) {
+    auto Data = (*BuildID)->data();
+    auto Size = (*BuildID)->size();
+    if (Size == 8) {
+      auto ID64Bit = reinterpret_cast<uint64_t*>(Data);
+      Hash ^= *ID64Bit;
+    } else if (Size > 0) {
+      Hash ^= XXH3_64bits(Data, Size);
+    }
+  }
+  return Hash;
 }
 
 static fextl::unique_ptr<FEXCore::MappedCodeCacheFile>
@@ -707,7 +730,6 @@ SyscallHandler::TrackMmap(FEXCore::Core::InternalThreadState* Thread, uint64_t a
       if ((prot & PROT_READ) && Inserted) {
         Resource->MappedFile = fextl::make_unique<VMATracking::ExecutableFileState>();
         Resource->MappedFile->Filename = fextl::string(Tmp, PathLength);
-        Resource->MappedFile->FileId = CTX->GetCodeCache().ComputeCodeMapId(Resource->MappedFile->Filename, fd);
 
         // Read ELF headers if applicable and needed for code caching.
         // For performance, skip ELF checks if we're not mapping the file header
@@ -720,6 +742,7 @@ SyscallHandler::TrackMmap(FEXCore::Core::InternalThreadState* Thread, uint64_t a
           Resource->ProgramHeaders = std::move(ELFResult.ProgramHeaders);
           Resource->MappedFile->Relocations = std::move(ELFResult.Relocations);
           Resource->RequiresDelayedCacheLoad = ELFResult.HasCodeRelocations;
+          Resource->MappedFile->FileId = ComputeCodeMapId(Resource->MappedFile->Filename, &ELFResult.BuildID);
 
           // GuestRelocationType::Skip indicates to FEXOfflineCompiler that
           // any blocks covered by the relocation may not be cached.
@@ -750,6 +773,8 @@ SyscallHandler::TrackMmap(FEXCore::Core::InternalThreadState* Thread, uint64_t a
 
           LOGMAN_THROW_A_FMT(Resource->ProgramHeaders.empty() || offset == 0, "Expected file offset 0 for the first mapping of an ELF "
                                                                               "file");
+        } else {
+          Resource->MappedFile->FileId = ComputeCodeMapId(Resource->MappedFile->Filename);
         }
       } else if (ResourceIt->second.ProgramHeaders.empty()) {
         // Not an ELF file, so we don't need to distinguish between different base addresses
