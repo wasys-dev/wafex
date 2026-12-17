@@ -403,6 +403,28 @@ int main(int argc, char** argv) {
   std::printf("[PASS] RISC-V 32 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u wasm=%zuB\n",
               RRV32.Telemetry.PreBlockCount, RRV32.Telemetry.PostBlockCount, RRV32.WasmModuleBytes.size());
 
+  // 4b. RISC-V 64 F/D floating-point (FCVT/FADD/FMADD/FMIN/FMAX/FSGNJN/FLT/FEQ/FCVT.W.D)
+  std::vector<uint8_t> RV64FPCode;
+  AppendU32(RV64FPCode, 0xD20500D3u); // fcvt.d.w f1, x10
+  AppendU32(RV64FPCode, 0xD2058153u); // fcvt.d.w f2, x11
+  AppendU32(RV64FPCode, 0x022081D3u); // fadd.d f3, f1, f2
+  AppendU32(RV64FPCode, 0x1A208243u); // fmadd.d f4, f1, f2, f3
+  AppendU32(RV64FPCode, 0x2A2082D3u); // fmin.d f5, f1, f2
+  AppendU32(RV64FPCode, 0x2A209353u); // fmax.d f6, f1, f2
+  AppendU32(RV64FPCode, 0x224213D3u); // fsgnjn.d f7, f4, f4 (fneg.d)
+  AppendU32(RV64FPCode, 0xA2209653u); // flt.d x12, f1, f2
+  AppendU32(RV64FPCode, 0xA24226D3u); // feq.d x13, f4, f4
+  AppendU32(RV64FPCode, 0xC2039753u); // fcvt.w.d x14, f7, rtz
+  AppendU32(RV64FPCode, 0x05D00893u); // addi x17, x0, 93
+  AppendU32(RV64FPCode, 0x00000073u); // ecall
+  auto RRV64FP = Compiler.CompileRegion(
+      FEXCore::GuestArch::RiscV64, RV64FPCode.data(), RV64FPCode.size(), 0x40000, 0x40000);
+  if (!RRV64FP.Success) {
+    std::fprintf(stderr, "RISC-V 64 FP compile failed: %s\n", RRV64FP.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_rv64_fp.wasm", RRV64FP.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);
