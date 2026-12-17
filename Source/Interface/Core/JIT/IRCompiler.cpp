@@ -19,7 +19,7 @@ using OpPair = std::pair<IR::Ref, const IR::IROp_Header*>;
   return Op == IR::IROps::OP_JUMP || Op == IR::IROps::OP_CONDJUMP ||
          Op == IR::IROps::OP_EXITFUNCTION || Op == IR::IROps::OP_BREAK ||
          Op == IR::IROps::OP_CALLBACKRETURN || Op == IR::IROps::OP_SYSCALL ||
-         Op == IR::IROps::OP_WASMSYSCALL;
+         Op == IR::IROps::OP_WASMSYSCALL || Op == IR::IROps::OP_CPUID;
 }
 
 struct CompileScratch {
@@ -3382,6 +3382,7 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(const IR::IRListView& IR, const BlockV
         SawTerminator = true;
         break;
       case IR::IROps::OP_BREAK:
+      case IR::IROps::OP_CPUID:
       case IR::IROps::OP_CALLBACKRETURN:
       case IR::IROps::OP_SYSCALL:
       case IR::IROps::OP_WASMSYSCALL:
@@ -3525,7 +3526,8 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
       break;
     }
     if (Op == IR::IROps::OP_JUMP || Op == IR::IROps::OP_EXITFUNCTION || Op == IR::IROps::OP_SYSCALL ||
-        Op == IR::IROps::OP_WASMSYSCALL || Op == IR::IROps::OP_BREAK || Op == IR::IROps::OP_CALLBACKRETURN) {
+        Op == IR::IROps::OP_WASMSYSCALL || Op == IR::IROps::OP_BREAK || Op == IR::IROps::OP_CPUID ||
+        Op == IR::IROps::OP_CALLBACKRETURN) {
       return std::nullopt;
     }
   }
@@ -3852,8 +3854,8 @@ std::optional<DeferredReturnFlagsPlan> MatchDeferredReturnFlags(
     Ops.emplace_back(CodeNode, Header);
     if (Header->Op == IR::IROps::OP_JUMP || Header->Op == IR::IROps::OP_CONDJUMP ||
         Header->Op == IR::IROps::OP_EXITFUNCTION || Header->Op == IR::IROps::OP_BREAK ||
-        Header->Op == IR::IROps::OP_CALLBACKRETURN || Header->Op == IR::IROps::OP_SYSCALL ||
-        Header->Op == IR::IROps::OP_WASMSYSCALL) {
+        Header->Op == IR::IROps::OP_CPUID || Header->Op == IR::IROps::OP_CALLBACKRETURN ||
+        Header->Op == IR::IROps::OP_SYSCALL || Header->Op == IR::IROps::OP_WASMSYSCALL) {
       break;
     }
   }
@@ -3985,6 +3987,7 @@ std::optional<DeferredReturnFlagsPlan> MatchDeferredReturnFlags(
     case IR::IROps::OP_WASMREPMEMCPY32:
     case IR::IROps::OP_RMWHANDLE:
     case IR::IROps::OP_BREAK:
+    case IR::IROps::OP_CPUID:
     case IR::IROps::OP_CALLBACKRETURN:
     case IR::IROps::OP_JUMP:
     case IR::IROps::OP_CONDJUMP:
@@ -4516,7 +4519,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           break;
         }
         if (IROp->Op == IR::IROps::OP_SYSCALL || IROp->Op == IR::IROps::OP_BREAK ||
-            IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+            IROp->Op == IR::IROps::OP_CPUID || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
           break;
         }
       }
@@ -4914,11 +4917,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
       case IR::IROps::OP_CPUID: {
-        const auto* Op = IR.GetOp<IR::IROp_CPUID>(CodeNode);
-        ClearWrapper(Op->OutEAX);
-        ClearWrapper(Op->OutEBX);
-        ClearWrapper(Op->OutECX);
-        ClearWrapper(Op->OutEDX);
+        Reset();
         break;
       }
       case IR::IROps::OP_XGETBV: {
@@ -5165,7 +5164,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_MEMCPY ||
           IROp->Op == IR::IROps::OP_MEMSET || IROp->Op == IR::IROps::OP_WASMREPMEMCPY32 ||
           IROp->Op == IR::IROps::OP_WASMREPMEMSET32 || IROp->Op == IR::IROps::OP_BREAK ||
-          IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+          IROp->Op == IR::IROps::OP_CPUID || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
         HasComplexExitOrString = true;
       }
       if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
@@ -5288,11 +5287,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       case IR::IROps::OP_CPUID: {
         HasUnexpectedMaterializeOp = true;
-        const auto* Op = IR.GetOp<IR::IROp_CPUID>(CodeNode);
-        MarkDirtyWrapper(Op->OutEAX);
-        MarkDirtyWrapper(Op->OutEBX);
-        MarkDirtyWrapper(Op->OutECX);
-        MarkDirtyWrapper(Op->OutEDX);
         break;
       }
       case IR::IROps::OP_XGETBV: {
@@ -5547,7 +5541,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (IROp->Op == IR::IROps::OP_JUMP || IROp->Op == IR::IROps::OP_CONDJUMP ||
           IROp->Op == IR::IROps::OP_EXITFUNCTION || IROp->Op == IR::IROps::OP_SYSCALL ||
           IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_BREAK ||
-          IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+          IROp->Op == IR::IROps::OP_CPUID || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
         break;
       }
 
@@ -7063,6 +7057,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     case IR::IROps::OP_WASMSYSCALL:
                     case IR::IROps::OP_THUNK:
                     case IR::IROps::OP_BREAK:
+                    case IR::IROps::OP_CPUID:
                     case IR::IROps::OP_CALLBACKRETURN:
                     case IR::IROps::OP_DIV:
                     case IR::IROps::OP_UDIV:
@@ -7275,6 +7270,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           break;
         case IR::IROps::OP_BREAK:
+        case IR::IROps::OP_CPUID:
         case IR::IROps::OP_CALLBACKRETURN:
         case IR::IROps::OP_SYSCALL:
         case IR::IROps::OP_WASMSYSCALL:
@@ -8383,8 +8379,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VSSHLL2: EmitVectorSignedWidenShift(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VSRSHR:
       case IR::IROps::OP_VSQSHL: EmitVectorSaturatingShift(Context, CodeNode, IROp); break;
-      case IR::IROps::OP_VUSDOT:
-      case IR::IROps::OP_VSDOT: EmitVectorDot(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VUSDOT4:
+      case IR::IROps::OP_VSDOT4: EmitVectorDot(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VFCVTL2: EmitVectorFloatWidenHigh(Context, CodeNode, IROp); break;
       default: EmitUnsupported(IROp);
       }

@@ -1171,6 +1171,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
       "OPT_BASE(uint64_t, General, SMCCHECKS, SMCChecks, 0)\n"
       "OPT_BASE(bool, General, NEEDSSECCOMP, NeedsSeccomp, false)\n"
       "OPT_BASE(bool, General, ENABLECODECACHINGWIP, EnableCodeCaching, false)\n"
+      "OPT_BASE(bool, General, DISKCACHE, EnableDiskCache, false)\n"
       "#undef OPT_BASE\n")
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat/FEXCore/Config/ConfigOptions.inl" "")
     add_executable(TestWineSehContext

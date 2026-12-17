@@ -220,8 +220,8 @@ int main(int argc, char** argv) {
               sizeof(FEXCore::Core::CpuStateFrame),
               offsetof(FEXCore::Core::CpuStateFrame, State.rip),
               offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
-              offsetof(FEXCore::Core::CpuStateFrame, State.xmm.avx.data[0]),
-              offsetof(FEXCore::Core::CpuStateFrame, State.private_gdt[0]),
+              offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data[0]),
+              offsetof(FEXCore::Core::CpuStateFrame, State.mm[0][0]),
               offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget));
   return 0;
 }

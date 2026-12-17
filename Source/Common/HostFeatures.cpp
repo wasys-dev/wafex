@@ -62,12 +62,12 @@ void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures) {
 #if defined(WAFEX_EXPERIMENTAL_AVX) && WAFEX_EXPERIMENTAL_AVX
   // This opt-in only makes the existing split AVX lowering reachable for
   // focused experiments. It does not imply complete AVX instruction support.
-  HostFeatures.SupportsAVX = true;
+  HostFeatures.SupportsAVXInst = true;
 #else
-  HostFeatures.SupportsAVX = false;
+  HostFeatures.SupportsAVXInst = false;
 #endif
-  HostFeatures.SupportsSVE128 = false;
-  HostFeatures.SupportsSVE256 = false;
+  HostFeatures.ProcessFeatures.SupportsSVE128 = false;
+  HostFeatures.ProcessFeatures.SupportsSVE256 = false;
   HostFeatures.SupportsSHA = true;
   // This capability selects x86 carryless multiplication. The Wasm backend
   // implements its complete 128-bit result with portable integer operations.

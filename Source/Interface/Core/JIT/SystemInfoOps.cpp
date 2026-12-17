@@ -44,20 +44,39 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
-    EmitU32Argument(Function, IR, CPUID->Function, GuestEntry);
-    EmitU32Argument(Function, IR, CPUID->Leaf, GuestEntry);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RAX])),
+            "Wasm64 could not load EAX for CPUID");
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RCX])),
+            "Wasm64 could not load ECX for CPUID");
     CallImport(*SystemImports->CPUID);
     Function.LocalSet(WasmSystemVectorLocal);
     EmitFinishPureForeignCall(Function);
 
-    const IR::OrderedNodeWrapper Outputs[] {CPUID->OutEAX, CPUID->OutEBX, CPUID->OutECX, CPUID->OutEDX};
-    constexpr const char* Names[] {"EAX", "EBX", "ECX", "EDX"};
+    constexpr uint32_t RegIndices[4] {
+      FEXCore::X86State::REG_RAX,
+      FEXCore::X86State::REG_RBX,
+      FEXCore::X86State::REG_RCX,
+      FEXCore::X86State::REG_RDX,
+    };
     for (uint8_t Lane = 0; Lane < 4; ++Lane) {
+      Function.LocalGet(WasmStateParameter);
       Function.LocalGet(WasmSystemVectorLocal);
       Require(Function.I32x4ExtractLane(Lane), "Wasm64 could not extract CPUID result lane {}", Lane);
       Function.I64ExtendI32U();
-      Function.LocalSet(GPROutputLocal(IR, Outputs[Lane], Names[Lane]));
+      Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]) + RegIndices[Lane] * sizeof(uint64_t)),
+              "Wasm64 could not store CPUID result lane {}", Lane);
     }
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load(offsetof(FEXCore::Core::CpuStateFrame, State.rip)), "Wasm64 could not load RIP for CPUID");
+    Function.I64Const(static_cast<int64_t>(CPUID->InstSize));
+    Function.I64Add();
+    Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip)), "Wasm64 could not advance RIP after CPUID");
+    Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+    Function.Return();
+    SawTerminator = true;
     return;
   }
   case IR::IROps::OP_XGETBV: {

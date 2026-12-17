@@ -94,8 +94,8 @@ namespace {
 
 void EmitVectorDot(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   switch (IROp->Op) {
-  case IR::IROps::OP_VUSDOT: EmitVectorDot<IR::IROp_VUSDot>(Context, CodeNode, IROp, true, "VUSDot"); return;
-  case IR::IROps::OP_VSDOT: EmitVectorDot<IR::IROp_VSDot>(Context, CodeNode, IROp, false, "VSDot"); return;
+  case IR::IROps::OP_VUSDOT4: EmitVectorDot<IR::IROp_VUSDot4>(Context, CodeNode, IROp, true, "VUSDot4"); return;
+  case IR::IROps::OP_VSDOT4: EmitVectorDot<IR::IROp_VSDot4>(Context, CodeNode, IROp, false, "VSDot4"); return;
   default: EmitUnsupported(IROp); return;
   }
 }
