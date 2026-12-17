@@ -1386,6 +1386,31 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
     return;
   }
+  if (static_cast<uint32_t>(Width) + LSB == BitWidth && LSB != 0) {
+    if (BitWidth == 64) {
+      EmitValue(Function, IR, Src, GuestEntry);
+      Function.I64Const(LSB);
+      if (IROp->Op == IR::IROps::OP_SBFE) {
+        Function.I64ShrS();
+      } else {
+        Function.I64ShrU();
+      }
+      Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+      return;
+    }
+    if (BitWidth == 32) {
+      EmitI32Value(Function, IR, Src, GuestEntry);
+      Function.I32Const(LSB);
+      if (IROp->Op == IR::IROps::OP_SBFE) {
+        Function.I32ShrS();
+      } else {
+        Function.I32ShrU();
+      }
+      Function.I64ExtendI32U();
+      Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+      return;
+    }
+  }
 
   EmitValue(Function, IR, Src, GuestEntry);
   if (LSB != 0) {
