@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "MultiArch/GuestArch.h"
+#include <FEXCore/Core/GuestArch.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -30,7 +30,7 @@ struct IRPassTelemetry {
 struct MultiArchIRCompileResult {
   bool Success {false};
   std::string Error;
-  GuestArch Arch {GuestArch::Unknown};
+  FEXCore::GuestArch Arch {FEXCore::GuestArch::Unknown};
   uint64_t EntryPC {0};
   uint32_t DecodedInstructions {0};
   std::vector<uint8_t> WasmModuleBytes;
@@ -47,7 +47,7 @@ public:
   MultiArchIRCompiler& operator=(const MultiArchIRCompiler&) = delete;
 
   MultiArchIRCompileResult CompileRegion(
-      GuestArch Arch,
+      FEXCore::GuestArch Arch,
       const uint8_t* Code,
       size_t CodeSize,
       uint64_t BasePC,

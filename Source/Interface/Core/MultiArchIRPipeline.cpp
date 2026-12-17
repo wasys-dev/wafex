@@ -44,17 +44,6 @@ bool AccessWasmGuestIntegerStore(uint64_t, uint64_t, FEXCore::Core::CpuStateFram
 namespace Wafex::MultiArch::IRFrontend {
 
 namespace {
-FEXCore::GuestArch ToFEXGuestArch(GuestArch Arch) noexcept {
-  switch (Arch) {
-  case GuestArch::ARM64: return FEXCore::GuestArch::Arm64;
-  case GuestArch::ARM32: return FEXCore::GuestArch::Arm32;
-  case GuestArch::RISCV64: return FEXCore::GuestArch::RiscV64;
-  case GuestArch::RISCV32: return FEXCore::GuestArch::RiscV32;
-  case GuestArch::X86_64: return FEXCore::GuestArch::X86_64;
-  case GuestArch::X86_32: return FEXCore::GuestArch::X86_32;
-  default: return FEXCore::GuestArch::Unknown;
-  }
-}
 class DummySignalDelegator final : public FEXCore::SignalDelegator {};
 
 class DummySyscallHandler final : public FEXCore::HLE::SyscallHandler {
@@ -151,7 +140,7 @@ MultiArchIRCompiler::MultiArchIRCompiler() : Impl_(std::make_unique<Impl>()) {}
 MultiArchIRCompiler::~MultiArchIRCompiler() = default;
 
 MultiArchIRCompileResult MultiArchIRCompiler::CompileRegion(
-    GuestArch Arch,
+    FEXCore::GuestArch Arch,
     const uint8_t* Code,
     size_t CodeSize,
     uint64_t BasePC,
@@ -176,13 +165,12 @@ MultiArchIRCompileResult MultiArchIRCompiler::CompileRegion(
   Emitter.ResetWorkingList();
 
   uint32_t DecodedInsns = 0;
-  const FEXCore::GuestArch FEXArch = ToFEXGuestArch(Arch);
-  if (FEXArch == FEXCore::GuestArch::Unknown) {
+  if (Arch == FEXCore::GuestArch::Unknown) {
     Result.Error = "Unsupported GuestArch for MultiArchIRCompiler";
     return Result;
   }
   const bool Emitted = FEXCore::Frontend::DecodeGuestRegion(
-      FEXArch, Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb, DecodedInsns);
+      Arch, Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb, DecodedInsns);
 
   if (!Emitted) {
     Result.Error = "Frontend IR emission failed";
@@ -208,7 +196,7 @@ MultiArchIRCompileResult MultiArchIRCompiler::CompileRegion(
   FEXCore::CPU::WasmSystemImports Imports {};
   Imports.DirectFlatGuestMemory = true;
   const FEXCore::IR::OpSize AddrSize =
-      (Arch == GuestArch::ARM64 || Arch == GuestArch::RISCV64)
+      (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64)
           ? FEXCore::IR::OpSize::i64Bit
           : FEXCore::IR::OpSize::i32Bit;
 

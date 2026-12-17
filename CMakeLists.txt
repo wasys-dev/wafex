@@ -14,9 +14,10 @@ if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 endif()
 
 option(WAFEX_BUILD_FEX "Build embedded External/FEX runtime from top-level wafex" OFF)
-option(FEX_BUILD_WASM_IR_PROBE "Build the native x86-to-Wasm IR probe tool" OFF)
+option(WAFEX_BUILD_IR_PROBE "Build the native x86-to-Wasm IR probe tool" OFF)
+option(FEX_BUILD_WASM_IR_PROBE "Legacy alias for WAFEX_BUILD_IR_PROBE" OFF)
 set(_wafex_top_fex OFF)
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND (WAFEX_BUILD_FEX OR FEX_BUILD_WASM_IR_PROBE OR CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64"))
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND (WAFEX_BUILD_FEX OR WAFEX_BUILD_IR_PROBE OR FEX_BUILD_WASM_IR_PROBE OR CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64"))
   set(_wafex_top_fex ON)
   if(CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
     set(ARCHITECTURE_wasm64 1)
@@ -410,13 +411,13 @@ target_sources(WafexIRCompiler INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/StringOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarLoopOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/BranchOps.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/BranchFolding.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/VectorNormalization.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/MemoryEffectsNormalization.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/X87ControlNormalization.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/BranchFoldingPass.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/VectorNormalizationPass.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/MemoryEffectsNormalizationPass.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/X87ControlNormalizationPass.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/Configuration.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/ContextAccessNormalization.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/WasmMultiArchOpt.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/ContextAccessNormalizationPass.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/WasmMultiArchOptPass.cpp"
 )
 target_compile_features(WafexIRCompiler INTERFACE cxx_std_20)
 target_include_directories(WafexIRCompiler INTERFACE
@@ -1325,17 +1326,18 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
           "/usr/include/node"
           "/usr/local/include/node")
   if(NODE_NAPI_INCLUDE_DIR)
-    add_library(wafex_multiarch_napi SHARED Source/MultiArch/MultiArchNapi.cpp)
-    target_include_directories(wafex_multiarch_napi PRIVATE ${NODE_NAPI_INCLUDE_DIR})
-    target_link_libraries(wafex_multiarch_napi PRIVATE WafexMultiArch)
-    set_target_properties(wafex_multiarch_napi PROPERTIES
+    add_library(WafexMultiArchNapi SHARED Source/MultiArch/MultiArchNapi.cpp)
+    target_include_directories(WafexMultiArchNapi PRIVATE ${NODE_NAPI_INCLUDE_DIR})
+    target_link_libraries(WafexMultiArchNapi PRIVATE WafexMultiArch)
+    set_target_properties(WafexMultiArchNapi PROPERTIES
       PREFIX ""
       OUTPUT_NAME "wafex_multiarch"
       SUFFIX ".node")
   endif()
 
-  add_executable(wafex-multiarch Source/MultiArch/MultiArchRunner.cpp)
-  target_link_libraries(wafex-multiarch PRIVATE WafexMultiArch)
+  add_executable(WafexMultiArchRunner Source/MultiArch/MultiArchRunner.cpp)
+  set_target_properties(WafexMultiArchRunner PROPERTIES OUTPUT_NAME "wafex-multiarch")
+  target_link_libraries(WafexMultiArchRunner PRIVATE WafexMultiArch)
 
   add_executable(TestMultiArchARM64 unittests/TestMultiArchARM64.cpp)
   target_link_libraries(TestMultiArchARM64 PRIVATE WafexMultiArch)
@@ -1388,9 +1390,9 @@ if(_wafex_top_fex)
       target_link_libraries(WafexCodeRuntime PUBLIC fmt::fmt)
     endif()
   endif()
-  if(FEX_BUILD_WASM_IR_PROBE)
+  if(WAFEX_BUILD_IR_PROBE OR FEX_BUILD_WASM_IR_PROBE)
     if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" OR ARCHITECTURE_wasm64)
-      message(FATAL_ERROR "FEX_BUILD_WASM_IR_PROBE requires a native x86_64 build")
+      message(FATAL_ERROR "WAFEX_BUILD_IR_PROBE requires a native x86_64 build")
     endif()
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/WasmIRProbe")
 
@@ -1434,6 +1436,8 @@ if(_wafex_top_fex)
     )
 
     add_executable(TestMultiArchFEXIR unittests/TestMultiArchFEXIR.cpp)
+    target_include_directories(TestMultiArchFEXIR PRIVATE
+      "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
     target_link_libraries(TestMultiArchFEXIR PRIVATE WafexMultiArchIR)
   endif()
   if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")

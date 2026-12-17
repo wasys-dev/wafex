@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/Frontends/MultiArchCPUState.h"
 #include "Interface/Core/MultiArchIRPipeline.h"
+#include "LinuxSyscalls/GuestSyscallTable.h"
 
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/GuestArch.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -20,7 +23,6 @@
     }                                                                             \
   } while (0)
 
-using namespace Wafex::MultiArch;
 using namespace Wafex::MultiArch::IRFrontend;
 
 namespace {
@@ -91,7 +93,7 @@ int main(int argc, char** argv) {
   AppendU32(Arm64Code, 0xD2800BA8u); // MOV X8, #93
   AppendU32(Arm64Code, 0xD4000001u); // SVC #0
 
-  auto R64 = Compiler.CompileRegion(GuestArch::ARM64, Arm64Code.data(), Arm64Code.size(), 0x10000, 0x10000);
+  auto R64 = Compiler.CompileRegion(FEXCore::GuestArch::Arm64, Arm64Code.data(), Arm64Code.size(), 0x10000, 0x10000);
   if (!R64.Success) {
     std::fprintf(stderr, "ARM64 compile failed: %s\n", R64.Error.c_str());
     return 1;
@@ -125,7 +127,7 @@ int main(int argc, char** argv) {
   AppendU32(Arm32Code, 0xE3A07001u); // MOV R7, #1
   AppendU32(Arm32Code, 0xEF000000u); // SVC #0
 
-  auto R32 = Compiler.CompileRegion(GuestArch::ARM32, Arm32Code.data(), Arm32Code.size(), 0x10000, 0x10000, 256, false);
+  auto R32 = Compiler.CompileRegion(FEXCore::GuestArch::Arm32, Arm32Code.data(), Arm32Code.size(), 0x10000, 0x10000, 256, false);
   if (!R32.Success) {
     std::fprintf(stderr, "ARM32 A32 compile failed: %s\n", R32.Error.c_str());
     return 1;
@@ -150,7 +152,7 @@ int main(int argc, char** argv) {
   AppendU16(ThumbCode, 0x2701u); // MOVS R7, #1
   AppendU16(ThumbCode, 0xDF00u); // SVC #0
 
-  auto RThumb = Compiler.CompileRegion(GuestArch::ARM32, ThumbCode.data(), ThumbCode.size(), 0x10000, 0x10000, 256, true);
+  auto RThumb = Compiler.CompileRegion(FEXCore::GuestArch::Arm32, ThumbCode.data(), ThumbCode.size(), 0x10000, 0x10000, 256, true);
   if (!RThumb.Success) {
     std::fprintf(stderr, "ARM32 Thumb-2 compile failed: %s\n", RThumb.Error.c_str());
     return 1;
@@ -187,7 +189,7 @@ int main(int argc, char** argv) {
   AppendU32(Rv64Code, 0x05D00893u); // ADDI x17, x0, 93
   AppendU32(Rv64Code, 0x00000073u); // ECALL
 
-  auto RRV64 = Compiler.CompileRegion(GuestArch::RISCV64, Rv64Code.data(), Rv64Code.size(), 0x10000, 0x10000);
+  auto RRV64 = Compiler.CompileRegion(FEXCore::GuestArch::RiscV64, Rv64Code.data(), Rv64Code.size(), 0x10000, 0x10000);
   if (!RRV64.Success) {
     std::fprintf(stderr, "RISC-V 64 compile failed: %s\n", RRV64.Error.c_str());
     return 1;
@@ -204,7 +206,7 @@ int main(int argc, char** argv) {
   // -------------------------------------------------------------------------
   // 5. RISC-V 32 (RV32GC) multi-block loop + ECALL
   // -------------------------------------------------------------------------
-  auto RRV32 = Compiler.CompileRegion(GuestArch::RISCV32, Rv64Code.data(), Rv64Code.size(), 0x10000, 0x10000);
+  auto RRV32 = Compiler.CompileRegion(FEXCore::GuestArch::RiscV32, Rv64Code.data(), Rv64Code.size(), 0x10000, 0x10000);
   if (!RRV32.Success) {
     std::fprintf(stderr, "RISC-V 32 compile failed: %s\n", RRV32.Error.c_str());
     return 1;
@@ -214,6 +216,16 @@ int main(int argc, char** argv) {
   WriteFile(OutDir + "/fexir_rv32.wasm", RRV32.WasmModuleBytes);
   std::printf("[PASS] RISC-V 32 FEXCore::IR -> PassManager -> CompileWasm64IR: blocks=%u->%u wasm=%zuB\n",
               RRV32.Telemetry.PreBlockCount, RRV32.Telemetry.PostBlockCount, RRV32.WasmModuleBytes.size());
+
+  // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
+  CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
+  CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);
+  CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm32, 20), "getpid") == 0);
+  CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm32, 248), "exit_group") == 0);
+  CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::RiscV64, 172), "getpid") == 0);
+  CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::RiscV64, 259), "riscv_flush_icache") == 0);
+  CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::RiscV32, 403), "clock_gettime64") == 0);
+  CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::RiscV32, 222), "mmap2") == 0);
 
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu\n",
