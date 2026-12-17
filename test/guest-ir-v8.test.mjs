@@ -224,3 +224,67 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(dv, statePtr, 17), 93n, 'RV32 x17 syscall nr');
   console.log('[V8 PASS] RISC-V 32 unified FEXCore::IR -> PassManager -> CompileWasm64IR');
 }
+
+// 6. ARM64 multi-function BatchModuleCodeManager (3 regions in 1 Wasm64 module: b0, b1, b2)
+{
+  const bytes = fs.readFileSync(path.join(outDir, 'fexir_arm64_batch.wasm'));
+  const mod = new WebAssembly.Module(bytes);
+  const memory = new WebAssembly.Memory({ initial: 4n, maximum: 4n, shared: true, address: 'i64' });
+  const table = new WebAssembly.Table({ initial: 8n, maximum: 16n, element: 'anyfunc', address: 'i64' });
+  const instance = new WebAssembly.Instance(mod, {
+    env: {
+      memory,
+      __indirect_function_table: table,
+    },
+  });
+  assert.equal(typeof instance.exports.b0, 'function', 'Batch module exports b0');
+  assert.equal(typeof instance.exports.b1, 'function', 'Batch module exports b1');
+  assert.equal(typeof instance.exports.b2, 'function', 'Batch module exports b2');
+
+  const dv = new DataView(memory.buffer);
+  const statePtr = 0x2000;
+  const resetState = (entryPc, setupFn) => {
+    new Uint8Array(memory.buffer, statePtr, OFFSETS.frame).fill(0);
+    dv.setBigUint64(statePtr + OFFSETS.rip, entryPc, true);
+    dv.setUint32(statePtr + OFFSETS.budget, 1000, true);
+    if (setupFn) setupFn(dv, statePtr);
+  };
+
+  // b0: recursive sum(1..5) = 15
+  resetState(0x20000n, (d, base) => {
+    setGpr(d, base, 0, 5n);
+    setGpr(d, base, 30, 0xdead0000n);
+    setGpr(d, base, 31, 0x38000n);
+  });
+  instance.exports.b0(BigInt(statePtr));
+  assert.equal(dv.getBigUint64(statePtr + OFFSETS.rip, true), 0xdead0000n, 'Batch b0 RIP');
+  assert.equal(getGpr(dv, statePtr, 0), 15n, 'Batch b0 recursive X0 = 15');
+  assert.equal(dv.getUint32(statePtr + OFFSETS.flags, true), 0x20000000, 'Batch b0 external NZCV');
+
+  // b1: loop + CSEL + TPIDR_EL0 + stack + NEON VADD.4S
+  resetState(0x10000n, (d, base) => {
+    setGpr(d, base, 31, 0x38000n);
+    for (let i = 0; i < 4; ++i) {
+      d.setUint32(base + OFFSETS.xmm + 1 * 16 + i * 4, i + 1, true);
+      d.setUint32(base + OFFSETS.xmm + 2 * 16 + i * 4, (i + 1) * 10, true);
+    }
+  });
+  const exitB1 = instance.exports.b1(BigInt(statePtr));
+  assert.equal(exitB1, 1n, 'Batch b1 exitReason = Syscall');
+  assert.equal(getGpr(dv, statePtr, 0), 15n, 'Batch b1 X0 = 15');
+  assert.equal(getGpr(dv, statePtr, 3), 22n, 'Batch b1 X3 = 22');
+  assert.equal(getGpr(dv, statePtr, 22), 10n, 'Batch b1 X22 = 10');
+  for (let i = 0; i < 4; ++i) {
+    assert.equal(dv.getUint32(statePtr + OFFSETS.xmm + i * 4, true), (i + 1) * 11, `Batch b1 NEON V0[${i}]`);
+  }
+
+  // b2: CMP + CCMP + B.cc
+  resetState(0x30000n, (d, base) => {
+    setGpr(d, base, 0, 5n);
+    setGpr(d, base, 1, 0n);
+  });
+  const exitB2 = instance.exports.b2(BigInt(statePtr));
+  assert.equal(exitB2, 1n, 'Batch b2 exitReason = Syscall');
+  assert.equal(getGpr(dv, statePtr, 2), 2n, 'Batch b2 X2 = 2');
+  console.log('[V8 PASS] ARM64 multi-function BatchModuleCodeManager (3 regions -> 1 Wasm64 module)');
+}

@@ -161,6 +161,23 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_arm64_sub_cond_sub.wasm", R64SubCondSub.WasmModuleBytes);
 
+  // 1f. Multi-function BatchModuleCodeManager batch compilation (3 Arm64 regions -> 1 Wasm64 module)
+  const GuestRegionSpec BatchRegions[3] = {
+    {Arm64ExtRetCode.data(), Arm64ExtRetCode.size(), 0x20000, 0x20000, 256, false},
+    {Arm64Code.data(), Arm64Code.size(), 0x10000, 0x10000, 256, false},
+    {Arm64SubCondSubCode.data(), Arm64SubCondSubCode.size(), 0x30000, 0x30000, 256, false},
+  };
+  auto R64Batch = Compiler.CompileBatchRegions(FEXCore::GuestArch::Arm64, BatchRegions, 4, false);
+  if (!R64Batch.Success) {
+    std::fprintf(stderr, "ARM64 Batch compile failed: %s\n", R64Batch.Error.c_str());
+    return 1;
+  }
+  CHECK(R64Batch.RegionCount == 3);
+  CHECK(R64Batch.DecodedInstructions.size() == 3);
+  WriteFile(OutDir + "/fexir_arm64_batch.wasm", R64Batch.WasmModuleBytes);
+  std::printf("[PASS] ARM64 BatchModule (3 regions -> 1 Wasm64 module): wasm=%zuB\n",
+              R64Batch.WasmModuleBytes.size());
+
   // 1d. ARM64 CMP + CSET + CSET + SUB (SubNZCV -> NZCVSELECT fusion, both dead-NZCV and live-NZCV)
   std::vector<uint8_t> Arm64CmpCsetDeadCode;
   AppendU32(Arm64CmpCsetDeadCode, 0x6B00005Fu); // cmp w2, w0

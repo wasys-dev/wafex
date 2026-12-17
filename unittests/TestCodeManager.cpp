@@ -879,10 +879,10 @@ void TestBatchedMultiFunctionWithInternalHelpers() {
   const auto HelperBody = HelperFn.Finish();
 
   // Block 0 (index 1 = 1 import) + 1 internal helper (index 2).
-  assert(Manager.NextDefinedFunctionIndex() == 1u);
+  assert(Manager.NextDefinedFunctionIndex() == std::optional<uint32_t>{1u});
   CodeEmitter::FunctionEmitter Fn0{{CodeEmitter::ValType::I64}, {}};
   Fn0.I64Const(10);
-  Fn0.Call(Manager.NextDefinedFunctionIndex() + 1u);
+  Fn0.Call(*Manager.NextDefinedFunctionIndex() + 1u);
   Fn0.Return();
   const auto Body0 = Fn0.Finish();
   WasmInternalHelper Helper0{BlockType, HelperBody};
@@ -891,11 +891,11 @@ void TestBatchedMultiFunctionWithInternalHelpers() {
   assert(H0.Valid());
 
   // Block 1 (index 3 = 1 import + 1 block + 1 helper) + 2 internal helpers (indices 4, 5).
-  assert(Manager.NextDefinedFunctionIndex() == 3u);
+  assert(Manager.NextDefinedFunctionIndex() == std::optional<uint32_t>{3u});
   CodeEmitter::FunctionEmitter Fn1{{CodeEmitter::ValType::I64}, {}};
   Fn1.I64Const(20);
-  Fn1.Call(Manager.NextDefinedFunctionIndex() + 1u);
-  Fn1.Call(Manager.NextDefinedFunctionIndex() + 2u);
+  Fn1.Call(*Manager.NextDefinedFunctionIndex() + 1u);
+  Fn1.Call(*Manager.NextDefinedFunctionIndex() + 2u);
   Fn1.Return();
   const auto Body1 = Fn1.Finish();
   WasmInternalHelper Helpers1[2] = {
@@ -910,7 +910,33 @@ void TestBatchedMultiFunctionWithInternalHelpers() {
   assert(FindFunctionExportIndex(Callbacks.ModuleBytes, "b0") == std::optional<uint32_t>{1});
   assert(FindFunctionExportIndex(Callbacks.ModuleBytes, "b1") == std::optional<uint32_t>{3});
   // Next generation resets back to index 1.
-  assert(Manager.NextDefinedFunctionIndex() == 1u);
+  assert(Manager.NextDefinedFunctionIndex() == std::optional<uint32_t>{1u});
+
+  // Abandoned partial generation also resets NextDefinedFunctionIndex() back to import count.
+  const CodeHandle H2 = Manager.CreateFunction(Body0, BlockType, nullptr, std::nullopt,
+                                               std::span<const WasmInternalHelper>{&Helper0, 1});
+  assert(H2.Valid());
+  assert(Manager.NextDefinedFunctionIndex() == std::optional<uint32_t>{3u});
+  Manager.DestroyFunction(H2);
+  assert(Manager.NextDefinedFunctionIndex() == std::optional<uint32_t>{1u});
+
+  // Zero-import batch mode returns index 0 (valid, distinct from single-block std::nullopt).
+  BatchModuleCodeManager::Config ZeroImportCfg;
+  ZeroImportCfg.BlocksPerGeneration = 2;
+  ZeroImportCfg.MaximumMemoryPages = 4;
+  ZeroImportCfg.UserData = &Callbacks;
+  ZeroImportCfg.Commit = ImportCommitState::Commit;
+  BatchModuleCodeManager ZeroImportManager{ZeroImportCfg};
+  assert(ZeroImportManager.NextDefinedFunctionIndex() == std::optional<uint32_t>{0u});
+
+  // Single-block mode returns std::nullopt (compact UsedImports indexing).
+  BatchModuleCodeManager::Config SingleCfg;
+  SingleCfg.BlocksPerGeneration = 1;
+  SingleCfg.MaximumMemoryPages = 4;
+  SingleCfg.UserData = &Callbacks;
+  SingleCfg.Commit = ImportCommitState::Commit;
+  BatchModuleCodeManager SingleManager{SingleCfg};
+  assert(!SingleManager.NextDefinedFunctionIndex().has_value());
 }
 
 } // namespace

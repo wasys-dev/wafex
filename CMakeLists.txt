@@ -1353,6 +1353,7 @@ if(_wafex_top_fex)
     find_package(Threads REQUIRED)
 
     add_library(WafexGuestIR STATIC
+      Source/Interface/Core/CodeManager.cpp
       Source/Interface/Core/GuestIRCompiler.cpp
       Source/Interface/Core/Helpers/CPUFeatures.cpp
       Source/Interface/Core/Helpers/ProcessorInfo.cpp

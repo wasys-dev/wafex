@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,24 @@ struct GuestIRCompileResult {
   IRPassTelemetry Telemetry {};
 };
 
+struct GuestRegionSpec {
+  const uint8_t* Code {nullptr};
+  size_t CodeSize {0};
+  uint64_t BasePC {0};
+  uint64_t EntryPC {0};
+  uint32_t MaxInstructions {256};
+  bool IsThumb {false};
+};
+
+struct GuestBatchCompileResult {
+  bool Success {false};
+  std::string Error;
+  FEXCore::GuestArch Arch {FEXCore::GuestArch::Unknown};
+  uint32_t RegionCount {0};
+  std::vector<uint32_t> DecodedInstructions;
+  std::vector<uint8_t> WasmModuleBytes;
+};
+
 // Unified Guest -> FEXCore::IR -> PassManager (ConfigureWasmPasses + RA) -> CompileWasm64IR compiler.
 class GuestIRCompiler {
 public:
@@ -54,6 +73,12 @@ public:
       uint64_t EntryPC,
       uint32_t MaxInstructions = 256,
       bool IsThumb = false,
+      uint64_t MemoryPages = 4,
+      bool EnableTailChaining = false);
+
+  GuestBatchCompileResult CompileBatchRegions(
+      FEXCore::GuestArch Arch,
+      std::span<const GuestRegionSpec> Regions,
       uint64_t MemoryPages = 4,
       bool EnableTailChaining = false);
 

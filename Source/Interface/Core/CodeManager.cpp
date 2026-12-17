@@ -142,12 +142,19 @@ void BatchModuleCodeManager::StartGeneration(std::optional<std::span<const uint3
   DefinedFunctionsInGeneration = 0;
 }
 
-uint32_t BatchModuleCodeManager::NextDefinedFunctionIndex() const {
+std::optional<uint32_t> BatchModuleCodeManager::NextDefinedFunctionIndex() const {
   if (Cfg.BlocksPerGeneration == 1) {
-    return 0;
+    return std::nullopt;
   }
+  const bool GenerationAbandoned =
+      !CurrentHandles.empty() &&
+      std::all_of(CurrentHandles.begin(), CurrentHandles.end(), [&](uint64_t Id) {
+        return Handles.at(Id).State == FunctionState::Destroyed;
+      });
   const uint32_t PendingOffset =
-      (BlocksInGeneration >= Cfg.BlocksPerGeneration) ? 0u : DefinedFunctionsInGeneration;
+      (BlocksInGeneration >= Cfg.BlocksPerGeneration || GenerationAbandoned)
+          ? 0u
+          : DefinedFunctionsInGeneration;
   return static_cast<uint32_t>(Cfg.FunctionImports.size()) + PendingOffset;
 }
 

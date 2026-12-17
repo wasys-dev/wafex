@@ -111,9 +111,10 @@ public:
 
   /**
    * @brief Absolute Wasm function index that the next CreateFunction() primary
-   * body will receive inside the active module generation.
+   * body will receive inside the active module generation, or std::nullopt when
+   * single-block compact UsedImports indexing is active.
    */
-  virtual uint32_t NextDefinedFunctionIndex() const { return 0; }
+  virtual std::optional<uint32_t> NextDefinedFunctionIndex() const { return std::nullopt; }
 
   /**
    * @brief Flushes batched compilation and retries deferred retirements.
@@ -185,7 +186,7 @@ public:
   std::optional<uint64_t> ResolveFunction(CodeHandle Handle) const override;
   std::optional<uint32_t> FindFunctionImport(const char *Module, const char *Field) const override;
   std::optional<uint32_t> TailBlockTypeIndex() const override { return BlockTypeIndex; }
-  uint32_t NextDefinedFunctionIndex() const override;
+  std::optional<uint32_t> NextDefinedFunctionIndex() const override;
   bool Flush() override;
 
   /**

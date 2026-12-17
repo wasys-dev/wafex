@@ -4,6 +4,7 @@
 
 #include "Common/HostFeatures.h"
 #include "Interface/Context/Context.h"
+#include "Interface/Core/CodeManager.h"
 #include "Interface/Core/Frontends/GuestFrontend.h"
 #include "Interface/Core/JIT/IRCompiler.h"
 #include "Interface/Core/OpcodeDispatcher.h"
@@ -24,6 +25,8 @@
 
 #include "Interface/IR/WasmPasses.h"
 
+#include <cstddef>
+#include <cstring>
 #include <optional>
 #include <utility>
 
@@ -139,6 +142,83 @@ struct GuestIRCompiler::Impl {
 GuestIRCompiler::GuestIRCompiler() : Impl_(std::make_unique<Impl>()) {}
 GuestIRCompiler::~GuestIRCompiler() = default;
 
+namespace {
+bool CompileSingleRegionIR(
+    FEXCore::Context::ContextImpl* CtxImpl,
+    FEXCore::Core::InternalThreadState* Thread,
+    FEXCore::GuestArch Arch,
+    const GuestRegionSpec& Region,
+    const FEXCore::CPU::WasmSystemImports& Imports,
+    uint32_t& OutDecodedInsns,
+    IRPassTelemetry* OutTelemetry,
+    FEXCore::CPU::Wasm64IRCompileResult& OutCompilation,
+    std::string& OutError) {
+  if (!Region.Code || Region.CodeSize == 0) {
+    OutError = "Empty guest code buffer";
+    return false;
+  }
+  if (Arch == FEXCore::GuestArch::Unknown || FEXCore::Frontend::GuestArchUsesNativeX86Frontend(Arch)) {
+    OutError = "GuestIRCompiler only compiles non-x86 guest frontends (x86/x86_64 uses native FEX Frontend)";
+    return false;
+  }
+
+  FEXCore::IR::OpDispatchBuilder Emitter {CtxImpl, Thread};
+  Emitter.ResetWorkingList();
+
+  OutDecodedInsns = 0;
+  if (!FEXCore::Frontend::DecodeGuestRegion(
+          Arch, Emitter, Region.Code, Region.CodeSize, Region.BasePC, Region.EntryPC,
+          Region.MaxInstructions, Region.IsThumb, OutDecodedInsns)) {
+    OutError = "Frontend IR emission failed";
+    return false;
+  }
+
+  if (OutTelemetry) {
+    CollectIRTelemetry(Emitter.ViewIR(), *OutTelemetry, false);
+  }
+
+  // Run the EXACT SAME FEXCore PassManager (ConfigureWasmPasses + RA) as x86/x86_64!
+  Thread->PassManager->Run(&Emitter);
+
+  const FEXCore::IR::IRListView PostIR = Emitter.ViewIR();
+  if (OutTelemetry) {
+    CollectIRTelemetry(PostIR, *OutTelemetry, true);
+  }
+  if (!PostIR.PostRA()) {
+    OutError = "PassManager did not produce PostRA IR";
+    return false;
+  }
+
+  const FEXCore::IR::OpSize AddrSize =
+      (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64)
+          ? FEXCore::IR::OpSize::i64Bit
+          : FEXCore::IR::OpSize::i32Bit;
+
+  OutCompilation = FEXCore::CPU::CompileWasm64IR(
+      PostIR, Region.EntryPC, false, std::nullopt, Imports, AddrSize);
+  return true;
+}
+
+struct BatchCaptureState {
+  std::vector<uint8_t> ModuleBytes;
+  uint64_t NextSlot {1};
+  size_t ExpectedCount {0};
+
+  static bool Commit(void* UserData, uint32_t, const uint8_t* ModuleBytes, size_t Size,
+                     uint64_t* TableSlots, size_t FunctionCount) {
+    auto* Self = static_cast<BatchCaptureState*>(UserData);
+    if (!Self || !ModuleBytes || Size == 0 || FunctionCount != Self->ExpectedCount) {
+      return false;
+    }
+    Self->ModuleBytes.assign(ModuleBytes, ModuleBytes + Size);
+    for (size_t i = 0; i < FunctionCount; ++i) {
+      TableSlots[i] = Self->NextSlot++;
+    }
+    return true;
+  }
+};
+} // namespace
+
 GuestIRCompileResult GuestIRCompiler::CompileRegion(
     FEXCore::GuestArch Arch,
     const uint8_t* Code,
@@ -157,43 +237,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     Result.Error = "FEXCore context initialization failed";
     return Result;
   }
-  if (!Code || CodeSize == 0) {
-    Result.Error = "Empty guest code buffer";
-    return Result;
-  }
 
-  FEXCore::IR::OpDispatchBuilder Emitter {Impl_->CtxImpl, Impl_->Thread};
-  Emitter.ResetWorkingList();
-
-  uint32_t DecodedInsns = 0;
-  if (Arch == FEXCore::GuestArch::Unknown || FEXCore::Frontend::GuestArchUsesNativeX86Frontend(Arch)) {
-    Result.Error = "GuestIRCompiler only compiles non-x86 guest frontends (x86/x86_64 uses native FEX Frontend)";
-    return Result;
-  }
-  const bool Emitted = FEXCore::Frontend::DecodeGuestRegion(
-      Arch, Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb, DecodedInsns);
-
-  if (!Emitted) {
-    Result.Error = "Frontend IR emission failed";
-    return Result;
-  }
-  Result.DecodedInstructions = DecodedInsns;
-
-  // Collect pre-pass telemetry
-  CollectIRTelemetry(Emitter.ViewIR(), Result.Telemetry, false);
-
-  // Run the EXACT SAME FEXCore PassManager (ConfigureWasmPasses + RA) as x86/x86_64!
-  Impl_->Thread->PassManager->Run(&Emitter);
-
-  const FEXCore::IR::IRListView PostIR = Emitter.ViewIR();
-  CollectIRTelemetry(PostIR, Result.Telemetry, true);
-
-  if (!PostIR.PostRA()) {
-    Result.Error = "PassManager did not produce PostRA IR";
-    return Result;
-  }
-
-  // Lower post-RA FEXCore::IR to Wasm64 via the EXACT SAME CompileWasm64IR backend!
   CodeEmitter::ModuleConfig Cfg {CodeEmitter::TableIndexWidth::I64};
   CodeEmitter::ModuleBuilder Builder {Cfg};
   if (!Builder.ImportSharedMemory64("env", "memory", MemoryPages, MemoryPages)) {
@@ -224,13 +268,13 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     }
   }
 
-  const FEXCore::IR::OpSize AddrSize =
-      (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64)
-          ? FEXCore::IR::OpSize::i64Bit
-          : FEXCore::IR::OpSize::i32Bit;
-
-  const auto Compilation = FEXCore::CPU::CompileWasm64IR(
-      PostIR, EntryPC, false, std::nullopt, Imports, AddrSize);
+  const GuestRegionSpec Spec {Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb};
+  FEXCore::CPU::Wasm64IRCompileResult Compilation;
+  if (!CompileSingleRegionIR(
+          Impl_->CtxImpl, Impl_->Thread, Arch, Spec, Imports,
+          Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error)) {
+    return Result;
+  }
 
   const uint32_t FuncIdx = Builder.AddFunction(BlockTypeIdx);
   if (!Builder.ExportFunction(FuncIdx, CodeEmitter::WasmName {"run"})) {
@@ -255,6 +299,101 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
 
   const auto ModuleVec = Builder.Finalize();
   Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+  Result.Success = true;
+  return Result;
+}
+
+GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
+    FEXCore::GuestArch Arch,
+    std::span<const GuestRegionSpec> Regions,
+    uint64_t MemoryPages,
+    bool EnableTailChaining) {
+  GuestBatchCompileResult Result;
+  Result.Arch = Arch;
+  Result.RegionCount = static_cast<uint32_t>(Regions.size());
+
+  if (!Impl_ || !Impl_->CtxImpl || !Impl_->Thread || !Impl_->Thread->PassManager) {
+    Result.Error = "FEXCore context initialization failed";
+    return Result;
+  }
+  if (Regions.empty()) {
+    Result.Error = "Empty batch region list";
+    return Result;
+  }
+
+  BatchCaptureState Capture;
+  Capture.ExpectedCount = Regions.size();
+
+  FEXCore::CPU::BatchModuleCodeManager::Config MgrCfg;
+  MgrCfg.BlocksPerGeneration = static_cast<uint32_t>(Regions.size());
+  MgrCfg.MaximumMemoryPages = MemoryPages;
+  MgrCfg.Commit = BatchCaptureState::Commit;
+  MgrCfg.UserData = &Capture;
+  if (EnableTailChaining) {
+    FEXCore::CPU::BatchModuleCodeManager::FunctionImport TailImport;
+    TailImport.Module = CodeEmitter::WasmName{"env"};
+    TailImport.Field = CodeEmitter::WasmName{"WafexResolveTailTarget"};
+    TailImport.Type = CodeEmitter::BlockABIType();
+    MgrCfg.FunctionImports.push_back(TailImport);
+  }
+
+  FEXCore::CPU::BatchModuleCodeManager Manager{MgrCfg};
+  const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
+
+  FEXCore::CPU::WasmSystemImports BaseImports {};
+  BaseImports.DirectFlatGuestMemory = true;
+  BaseImports.NativeFloatMath = true;
+  if (EnableTailChaining) {
+    BaseImports.ResolveTailTarget = Manager.FindFunctionImport("env", "WafexResolveTailTarget");
+    BaseImports.TailBlockType = Manager.TailBlockTypeIndex();
+    if (Arch == FEXCore::GuestArch::Arm64) {
+      BaseImports.InlineArm64GetpidOffset =
+          offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry);
+    }
+  }
+
+  Result.DecodedInstructions.reserve(Regions.size());
+  for (const auto& Region : Regions) {
+    FEXCore::CPU::WasmSystemImports RegionImports = BaseImports;
+    RegionImports.DirectFunctionBaseIndex = Manager.NextDefinedFunctionIndex();
+
+    uint32_t Decoded = 0;
+    FEXCore::CPU::Wasm64IRCompileResult Compilation;
+    if (!CompileSingleRegionIR(
+            Impl_->CtxImpl, Impl_->Thread, Arch, Region, RegionImports,
+            Decoded, nullptr, Compilation, Result.Error)) {
+      return Result;
+    }
+    Result.DecodedInstructions.push_back(Decoded);
+
+    std::vector<FEXCore::CPU::WasmInternalHelper> Helpers;
+    Helpers.reserve(Compilation.InternalHelpers.size());
+    for (const auto& Helper : Compilation.InternalHelpers) {
+      Helpers.push_back({
+          Helper.Type,
+          {Helper.Body.data(), Helper.Body.size()},
+          std::span<const CodeEmitter::BranchHint>{Helper.BranchHints},
+      });
+    }
+
+    const CodeEmitter::WasmFunctionBody Body {
+        Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
+    const auto Handle = Manager.CreateFunction(
+        Body, BlockType, nullptr, std::span<const uint32_t>{Compilation.UsedImports},
+        std::span<const FEXCore::CPU::WasmInternalHelper>{Helpers},
+        std::span<const CodeEmitter::BranchHint>{Compilation.BranchHints});
+    if (!Handle.Valid()) {
+      Result.Error = "BatchModuleCodeManager::CreateFunction failed";
+      return Result;
+    }
+  }
+
+  if (Capture.ModuleBytes.empty()) {
+    Result.Error = "BatchModuleCodeManager did not commit module bytes";
+    return Result;
+  }
+
+  Result.WasmModuleBytes = std::move(Capture.ModuleBytes);
   Result.Success = true;
   return Result;
 }
