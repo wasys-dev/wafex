@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/FixedELFImage.h"
+#include "Tools/LinuxEmulation/FixedELFImage.h"
 
 #include <cassert>
 #include <cerrno>

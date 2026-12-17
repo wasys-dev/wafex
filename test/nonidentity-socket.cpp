@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #define _GNU_SOURCE
 
-#include "wafex/GuestAddressSpace.h"
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/GuestSocket.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestSocket.h"
 
 #include "Common/JitSymbols.h"
 #include "Interface/Core/CPUBackend.h"

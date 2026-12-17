@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../../Source/Interface/HLE/X87Extract.h"
+#include "../../Source/Tools/LinuxEmulation/X87Extract.h"
 
 #include <cinttypes>
 #include <cstdio>

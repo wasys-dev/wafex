@@ -916,7 +916,7 @@ test("build-code-arena-runtime.py --sync-runtime-dir updates external runtime id
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w132-sync-runtime-"));
@@ -2225,7 +2225,7 @@ test("PersistentCodeCache onPersist forwards batches synchronously during sync W
   // 2. Verify build-code-arena-runtime.py patches worker.js (await_shared_code_cache_ready + code_cache_put) & index.js (case "code_cache_put")
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w146-sync-runtime-"));
@@ -2510,7 +2510,7 @@ test("patched index.js code_cache_put reuses single IDB connection across concur
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w149-host-idb-"));
@@ -3383,7 +3383,7 @@ test("build-code-arena-runtime.py worker onPersist transfers ArrayBuffers zero-c
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w158-transfer-"));
@@ -3594,7 +3594,7 @@ test("build-code-arena-runtime.py --sync-runtime-dir --update-runtime-only syncs
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w164-runtime-sync-"));
@@ -3840,7 +3840,7 @@ test("patched worker upgrades await_shared_code_cache_ready to 25000ms and index
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w170-hydrate-host-"));
@@ -3988,7 +3988,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w172-hydrate-ttl-"));
   try {
@@ -4139,7 +4139,7 @@ test("PersistentCodeCache hydrateFromHost evicts excess rows via onPersist and i
   const { fileURLToPath } = await import("node:url");
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w171-hydrate-err-"));
   try {
@@ -4254,7 +4254,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w172-hydrate-ttl-"));
   try {
@@ -4409,7 +4409,7 @@ test("index.js __fexCodeCacheHostHydrateStats tracks requests, idbReads, sharedH
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w173-hydrate-stats-"));
   try {
@@ -4550,7 +4550,7 @@ test("patch_compiled_worker_js upgrades Wave-170 worker.js (2000 -> 25000, 15000
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w174-upgrade-worker-"));
@@ -4719,7 +4719,7 @@ test("index.js __fexCodeCacheHostMirror shares newly put blocks within the same 
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w179-host-mirror-"));
   try {
@@ -4859,7 +4859,7 @@ test("non-code-arena workers skip code_cache_hydrate_req and supportsPacked shar
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w180-packed-sab-"));
   try {
@@ -5030,7 +5030,7 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w181-packed-coalesce-"));
   try {
@@ -5358,7 +5358,7 @@ test("patch_compiled_worker_js passes init?.user?.module ?? init?.module to awai
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w184-user-module-"));
   try {
@@ -5582,7 +5582,7 @@ test("patch_compiled_worker_js retires shared_code_cache in start_with_shared_ac
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w186-retire-"));
   try {
@@ -5755,7 +5755,7 @@ test("index.js keeps host hydrate promise and packed SAB alive for 1800000ms wit
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w188-ttl-"));
   try {
@@ -6212,7 +6212,7 @@ test("index.js code_cache_put skips duplicate mirror.rows updates and fast-path 
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w193-dedup-mirror-"));
   try {
@@ -7365,7 +7365,7 @@ test("host mirror caps delta retention at 64 MiB / 16384, compactSentinel avoids
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w217-retention-"));
   try {

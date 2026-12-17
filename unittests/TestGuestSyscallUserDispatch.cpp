@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestSyscallUserDispatch.h"
-#include "wafex/UserMemory.h"
+#include "Tools/LinuxEmulation/GuestSyscallUserDispatch.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <cerrno>
 #include <cstdint>

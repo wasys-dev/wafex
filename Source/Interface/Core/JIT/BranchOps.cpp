@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
-#include "wafex/FastSyscallContext.h"
-#include "wafex/GuestAddressSpace.h"
-#include "wafex/GuestMemoryCache.h"
+#include "Tools/LinuxEmulation/FastSyscallContext.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestMemoryCache.h"
 
 #include <bit>
 #include <cerrno>

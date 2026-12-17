@@ -16,7 +16,7 @@ $end_info$
 #include <math.h>
 
 #include "common/Host.h"
-#include "wafex/ThunkArguments.h"
+#include "Tools/LinuxEmulation/ThunkArguments.h"
 
 #include "thunkgen_host_libm.inl"
 

@@ -2,7 +2,7 @@
 #pragma once
 
 #include "IRCompiler.h"
-#include "wafex/FPControl.h"
+#include "Tools/LinuxEmulation/FPControl.h"
 
 #include <cstddef>
 #include <cstdint>

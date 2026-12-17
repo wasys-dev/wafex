@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/GuestMappingSync.h"
-#include "wafex/GuestSleep.h"
-#include "wafex/UserMemory.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestMappingSync.h"
+#include "Tools/LinuxEmulation/GuestSleep.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 
@@ -170,38 +170,38 @@ int main() {
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
 
-    const std::string TimeSrc = ReadText("Source/Interface/HLE/GuestTime.cpp");
+    const std::string TimeSrc = ReadText("Source/Tools/LinuxEmulation/GuestTime.cpp");
     assert(TimeSrc.find("ErrnoResult()") != std::string::npos);
     assert(TimeSrc.find("GuestPointerFits") != std::string::npos);
 
-    const std::string ItimerSrc = ReadText("Source/Interface/HLE/GuestIntervalTimer.cpp");
+    const std::string ItimerSrc = ReadText("Source/Tools/LinuxEmulation/GuestIntervalTimer.cpp");
     assert(ItimerSrc.find("GuestRangeFits64") != std::string::npos);
     assert(ItimerSrc.find("GuestRangeFits32") != std::string::npos);
     assert(ItimerSrc.find("IsValidItimerWhich") != std::string::npos);
     assert(ItimerSrc.find("ErrnoResult()") != std::string::npos);
 
-    const std::string PosixTimerSrc = ReadText("Source/Interface/HLE/GuestPosixTimer.cpp");
+    const std::string PosixTimerSrc = ReadText("Source/Tools/LinuxEmulation/GuestPosixTimer.cpp");
     assert(PosixTimerSrc.find("Address != 0") != std::string::npos);
     assert(PosixTimerSrc.find("if (TimerID < 0)") != std::string::npos);
     assert(PosixTimerSrc.find("ErrnoResult()") != std::string::npos);
 
     // Verify ThunkArguments.cpp, UserPoll.cpp, WasmThunks.cpp, GuestTimerFD.cpp, and GuestThreadTID.cpp guards.
-    const std::string ThunkArgsSrc = ReadText("Source/Interface/HLE/ThunkArguments.cpp");
+    const std::string ThunkArgsSrc = ReadText("Source/Tools/LinuxEmulation/ThunkArguments.cpp");
     assert(ThunkArgsSrc.find("Size64 > std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
     assert(ThunkArgsSrc.find("Offset > std::numeric_limits<uint64_t>::max() - GuestAddress") != std::string::npos);
 
-    const std::string UserPollSrc = ReadText("Source/Interface/HLE/UserPoll.cpp");
+    const std::string UserPollSrc = ReadText("Source/Tools/LinuxEmulation/UserPoll.cpp");
     assert(UserPollSrc.find("WafexUserPollCheckpoint") != std::string::npos);
 
-    const std::string WasmThunksSrc = ReadText("Source/Interface/HLE/WasmThunks.cpp");
+    const std::string WasmThunksSrc = ReadText("Source/Tools/LinuxEmulation/WasmThunks.cpp");
     assert(WasmThunksSrc.find("GuestPacket > std::numeric_limits<uint64_t>::max() - static_cast<uint64_t>(Size)") !=
            std::string::npos);
 
-    const std::string TimerFDSrc = ReadText("Source/Interface/HLE/GuestTimerFD.cpp");
+    const std::string TimerFDSrc = ReadText("Source/Tools/LinuxEmulation/GuestTimerFD.cpp");
     assert(TimerFDSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
     assert(TimerFDSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string ThreadTIDSrc = ReadText("Source/Interface/HLE/GuestThreadTID.cpp");
+    const std::string ThreadTIDSrc = ReadText("Source/Tools/LinuxEmulation/GuestThreadTID.cpp");
     assert(ThreadTIDSrc.find("ThreadObject->Thread != Frame->Thread") != std::string::npos);
     assert(ThreadTIDSrc.find("sizeof(TID) > MaxAddress - GuestAddress") != std::string::npos);
   }

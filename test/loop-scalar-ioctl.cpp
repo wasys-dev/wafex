@@ -2,12 +2,12 @@
 /* Run from the private JIT root on a Linux x86-64 host.
    c++ -std=c++20 -DARCHITECTURE_wasm64=1 -ISource \
      -isystem External/FEX/FEXCore/include -isystem External/FEX/External/fmt/include \
-     test/loop-scalar-ioctl.cpp Source/Interface/HLE/GuestBlockIoctl.cpp \
+     test/loop-scalar-ioctl.cpp Source/Tools/LinuxEmulation/GuestBlockIoctl.cpp \
      -Wl,--wrap=syscall -o /tmp/loop-scalar-ioctl && /tmp/loop-scalar-ioctl
 */
-#include "wafex/GuestBlockIoctl.h"
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/UserMemory.h"
+#include "Tools/LinuxEmulation/GuestBlockIoctl.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

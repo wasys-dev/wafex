@@ -2,8 +2,8 @@
 #include "InflateBackPackets.h"
 #include "StreamRegistry.h"
 
-#include <wafex/CallbackPacket.h>
-#include <wafex/ThunkArguments.h>
+#include "Interface/Thunk/CallbackPacket.h"
+#include "Tools/LinuxEmulation/ThunkArguments.h"
 
 #include <memory>
 

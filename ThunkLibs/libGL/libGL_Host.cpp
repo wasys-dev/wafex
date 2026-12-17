@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "GLBridgeRuntime.h"
 #include "common/Host.h"
-#include "wafex/ThunkArguments.h"
+#include "Tools/LinuxEmulation/ThunkArguments.h"
 
 #include <cstdlib>
 #include <cstring>

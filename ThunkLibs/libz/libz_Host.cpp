@@ -17,7 +17,7 @@ $end_info$
 
 #include "ChecksumCombine.h"
 #include "common/Host.h"
-#include "wafex/ThunkArguments.h"
+#include "Tools/LinuxEmulation/ThunkArguments.h"
 
 #define WAFEX_LIBZ_LOCAL_STREAM_ENGINE
 #include "InflateStream.cpp"

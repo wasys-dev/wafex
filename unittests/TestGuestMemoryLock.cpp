@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestAddressSpace.h"
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/GuestMemory.h"
-#include "wafex/GuestMemoryLock.h"
-#include "wafex/UserMemory.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Tools/LinuxEmulation/GuestMemoryLock.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 #include "../ThunkLibs/libz/GuestAllocatorPackets.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -215,19 +215,19 @@ int main() {
       return Out;
     };
 
-    const std::string ProcMemSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessMemory.cpp");
+    const std::string ProcMemSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestProcessMemory.cpp");
     assert(ProcMemSrc.find("constexpr std::size_t FastIovCount = 8;") != std::string::npos);
     assert(ProcMemSrc.find("LocalStack") != std::string::npos);
     assert(ProcMemSrc.find("RemoteStack") != std::string::npos);
     assert(ProcMemSrc.find("std::vector") == std::string::npos);
 
-    const std::string ProcNameSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessName.cpp");
+    const std::string ProcNameSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestProcessName.cpp");
     assert(ProcNameSrc.find("constexpr std::size_t LinuxTaskCommLen = 16;") != std::string::npos);
     assert(ProcNameSrc.find("std::array<char, LinuxTaskCommLen> HostName {};") != std::string::npos);
     assert(ProcNameSrc.find("std::malloc") == std::string::npos);
     assert(ProcNameSrc.find("std::vector") == std::string::npos);
 
-    const std::string ProcQuerySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessQuery.cpp");
+    const std::string ProcQuerySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestProcessQuery.cpp");
     assert(ProcQuerySrc.find("std::malloc") == std::string::npos);
     assert(ProcQuerySrc.find("std::vector") == std::string::npos);
   }
@@ -296,29 +296,29 @@ int main() {
       std::fclose(F);
       return Out;
     };
-    const std::string MappingsSrc = ReadText("Source/Interface/HLE/GuestMappings.cpp");
+    const std::string MappingsSrc = ReadText("Source/Tools/LinuxEmulation/GuestMappings.cpp");
     assert(MappingsSrc.find("VMA.Length > std::numeric_limits<uint64_t>::max() - Base") != std::string::npos);
-    const std::string SyncSrc = ReadText("Source/Interface/HLE/GuestMappingSync.cpp");
+    const std::string SyncSrc = ReadText("Source/Tools/LinuxEmulation/GuestMappingSync.cpp");
     assert(SyncSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);") != std::string::npos);
     assert(SyncSrc.find("NowPtr->tv_sec >= 0 && NowPtr->tv_nsec >= 0") != std::string::npos);
 
     // Verify Wave 325 hardening in UserMemory.cpp, UserMemoryPartial.cpp, and SoftwareMapLifecycle.cpp.
-    const std::string UserMemSrc = ReadText("Source/Interface/HLE/UserMemory.cpp");
+    const std::string UserMemSrc = ReadText("Source/Tools/LinuxEmulation/UserMemory.cpp");
     assert(UserMemSrc.find("if (TotalSize > UINT64_MAX - Address)") != std::string::npos);
     assert(UserMemSrc.find("if (Dest == nullptr || Src == nullptr) {\n    return EFAULT;") != std::string::npos);
-    const std::string UserMemPartialSrc = ReadText("Source/Interface/HLE/UserMemoryPartial.cpp");
+    const std::string UserMemPartialSrc = ReadText("Source/Tools/LinuxEmulation/UserMemoryPartial.cpp");
     assert(UserMemPartialSrc.find("if (Dest == nullptr || Src == nullptr) {\n    return Size;") != std::string::npos);
-    const std::string LifecycleSrc = ReadText("Source/Interface/HLE/SoftwareMapLifecycle.cpp");
+    const std::string LifecycleSrc = ReadText("Source/Tools/LinuxEmulation/SoftwareMapLifecycle.cpp");
     assert(LifecycleSrc.find("if (Context == nullptr || Handler == nullptr) {\n    return;\n  }") != std::string::npos);
 
     // Verify Wave 330 cleanup & hardening in GuestSharedMemoryMapping.cpp, GuestNuma.cpp, GuestResidency.cpp, and GuestAdvice.cpp.
-    const std::string ShmMapSrc = ReadText("Source/Interface/HLE/GuestSharedMemoryMapping.cpp");
+    const std::string ShmMapSrc = ReadText("Source/Tools/LinuxEmulation/GuestSharedMemoryMapping.cpp");
     assert(ShmMapSrc.find("GuestProtectionMask") == std::string::npos);
-    const std::string NumaSrc = ReadText("Source/Interface/HLE/GuestNuma.cpp");
+    const std::string NumaSrc = ReadText("Source/Tools/LinuxEmulation/GuestNuma.cpp");
     assert(NumaSrc.find("GuestAddress == 0 || GuestAddress > UINTPTR_MAX ||\n      Size > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestAddress)") != std::string::npos);
-    const std::string ResidencySrc = ReadText("Source/Interface/HLE/GuestResidency.cpp");
+    const std::string ResidencySrc = ReadText("Source/Tools/LinuxEmulation/GuestResidency.cpp");
     assert(ResidencySrc.find("Size <= GuestTaskAddressLimit - Address") != std::string::npos);
-    const std::string AdviceSrc = ReadText("Source/Interface/HLE/GuestAdvice.cpp");
+    const std::string AdviceSrc = ReadText("Source/Tools/LinuxEmulation/GuestAdvice.cpp");
     assert(AdviceSrc.find("Length > std::numeric_limits<std::uint64_t>::max() - GuestPageMask") != std::string::npos);
 
     // Pure behavioral check of libz GuestAllocatorPackets ABI layout and values.

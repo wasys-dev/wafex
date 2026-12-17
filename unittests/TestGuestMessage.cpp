@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/GuestMappingSync.h"
-#include "wafex/GuestMessage.h"
-#include "wafex/UserMemory.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestMappingSync.h"
+#include "Tools/LinuxEmulation/GuestMessage.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 #include "../ThunkLibs/libz/GzipStream.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -144,25 +144,25 @@ int main() {
       std::fclose(FP);
       return Out;
     };
-    const std::string ControlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMessageControl.cpp");
+    const std::string ControlSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMessageControl.cpp");
     assert(ControlSrc.find("std::malloc") == std::string::npos);
     assert(ControlSrc.find("std::vector") == std::string::npos);
 
-    const std::string RecvMMsgSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestRecvMMsg.cpp");
+    const std::string RecvMMsgSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestRecvMMsg.cpp");
     assert(RecvMMsgSrc.find("constexpr std::uint32_t kStackReceiveMessageCount = 8;") != std::string::npos);
     assert(RecvMMsgSrc.find("GuestMMsgHdr64 StackHostMessages[kStackReceiveMessageCount];") != std::string::npos);
 
-    const std::string SockSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocket.cpp");
+    const std::string SockSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSocket.cpp");
     assert(SockSrc.find("Size <= UINTPTR_MAX - Address") != std::string::npos);
     assert(SockSrc.find("Size > UINTPTR_MAX - GuestAddress") != std::string::npos);
     assert(SockSrc.find("ErrnoResult()") != std::string::npos);
     assert(SockSrc.find("if (FD < 0)") != std::string::npos);
 
-    const std::string SockCallSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocketCall.cpp");
+    const std::string SockCallSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSocketCall.cpp");
     assert(SockCallSrc.find("GuestArguments == 0") != std::string::npos);
     assert(SockCallSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string SockOptSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocketOptions.cpp");
+    const std::string SockOptSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSocketOptions.cpp");
     assert(SockOptSrc.find("GuestAddress == 0 || GuestAddress > UINTPTR_MAX - Size") != std::string::npos);
     assert(SockOptSrc.find("ErrorWithSocketCheck") != std::string::npos);
     const auto GetOptPos = SockOptSrc.find("GetSocketOption(");
@@ -354,19 +354,19 @@ int main() {
       std::fclose(FP);
       return Out;
     };
-    const std::string IoctlSrc = ReadText("Source/Interface/HLE/GuestIoctl.cpp");
+    const std::string IoctlSrc = ReadText("Source/Tools/LinuxEmulation/GuestIoctl.cpp");
     assert(IoctlSrc.find("Error != 0 ? Error : EIO") != std::string::npos);
     assert(IoctlSrc.find("GuestArgument == 0 || GuestArgument > UINTPTR_MAX || sizeof(Termio) > UINTPTR_MAX - GuestArgument") !=
            std::string::npos);
 
-    const std::string TermSrc = ReadText("Source/Interface/HLE/GuestTerminalControl.cpp");
+    const std::string TermSrc = ReadText("Source/Tools/LinuxEmulation/GuestTerminalControl.cpp");
     assert(TermSrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(TermSrc.find("!ValidateGuestBuffer(GuestArgument, sizeof(Value))") != std::string::npos);
 
-    const std::string MsgSrc = ReadText("Source/Interface/HLE/GuestMessage.cpp");
+    const std::string MsgSrc = ReadText("Source/Tools/LinuxEmulation/GuestMessage.cpp");
     assert(MsgSrc.find("GuestAddress == 0 || !IsNumericallyValidRange(GuestAddress, Size)") != std::string::npos);
 
-    const std::string MsgCtlSrc = ReadText("Source/Interface/HLE/GuestMessageControl.cpp");
+    const std::string MsgCtlSrc = ReadText("Source/Tools/LinuxEmulation/GuestMessageControl.cpp");
     assert(MsgCtlSrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(MsgCtlSrc.find("CopyFromGuest(") != std::string::npos);
     assert(MsgCtlSrc.find("CopyToGuest(") != std::string::npos);

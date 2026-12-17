@@ -7,7 +7,7 @@ $end_info$
 
 #include "WaylandBridgeRuntime.h"
 #include "common/Host.h"
-#include "wafex/ThunkArguments.h"
+#include "Tools/LinuxEmulation/ThunkArguments.h"
 
 #include <cstdlib>
 #include <cstring>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestMemoryCache.h"
+#include "Tools/LinuxEmulation/GuestMemoryCache.h"
 
 #include <atomic>
 #include <cerrno>

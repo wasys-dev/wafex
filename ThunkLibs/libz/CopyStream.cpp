@@ -8,7 +8,7 @@ $end_info$
 #include "InflateStream.h"
 #include "StreamRegistry.h"
 
-#include <wafex/ThunkArguments.h>
+#include "Tools/LinuxEmulation/ThunkArguments.h"
 
 #include <cstddef>
 #include <cstdint>

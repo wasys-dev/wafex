@@ -25,10 +25,10 @@
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Core/X86Enums.h>
 
-#include <wafex/Passes.h>
-#include <wafex/CPUFeatures.h>
-#include <wafex/ProcessorInfo.h>
-#include <wafex/Random.h>
+#include "Interface/IR/WasmPasses.h"
+#include "Tools/LinuxEmulation/CPUFeatures.h"
+#include "Tools/LinuxEmulation/ProcessorInfo.h"
+#include "Tools/LinuxEmulation/Random.h"
 #include "Tools/WasmIRProbe/SoftFloatIntegerProbe.h"
 #include "Tools/WasmIRProbe/GuestMemoryProbe.h"
 #include "Tools/WasmIRProbe/SoftFloatQuery.h"

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "wafex/SoftFloat.h"
-#include "wafex/SoftFloatInteger.h"
-#include "wafex/SoftFloatUnary.h"
+#include "Tools/LinuxEmulation/SoftFloat.h"
+#include "Tools/LinuxEmulation/SoftFloatInteger.h"
+#include "Tools/LinuxEmulation/SoftFloatUnary.h"
 #include "Interface/Context/Context.h"
 #include "Interface/Core/Frontend.h"
 #include "Interface/Core/LookupCache.h"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestFileReadSync.h"
+#include "Tools/LinuxEmulation/GuestFileReadSync.h"
 #include "wafex/GuestIOBounce.h"
-#include "Interface/HLE/ClassicBPF.cpp"
+#include "Tools/LinuxEmulation/ClassicBPF.cpp"
 
 #include <array>
 #include <cassert>
@@ -133,7 +133,7 @@ int main() {
       assert(In.is_open());
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
-    const std::string KeysSrc = ReadText("Source/Interface/HLE/GuestKeys.cpp");
+    const std::string KeysSrc = ReadText("Source/Tools/LinuxEmulation/GuestKeys.cpp");
     assert(KeysSrc.find("static constexpr std::size_t kStackBytes = 512;") != std::string::npos);
     assert(KeysSrc.find("if (Size <= sizeof(StackStorage))") != std::string::npos);
     assert(KeysSrc.find("std::free(Data);") != std::string::npos);
@@ -162,7 +162,7 @@ int main() {
       assert(In.is_open());
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
-    const std::string MountQuerySrc = ReadText("Source/Interface/HLE/GuestMountQuery.cpp");
+    const std::string MountQuerySrc = ReadText("Source/Tools/LinuxEmulation/GuestMountQuery.cpp");
     assert(MountQuerySrc.find("constexpr std::size_t kStackMountQueryBytes = 512;") != std::string::npos);
     assert(MountQuerySrc.find("std::array<std::uint64_t, 64> StackIDs {};") != std::string::npos);
     assert(MountQuerySrc.find("decltype(&std::free)>") != std::string::npos);
@@ -190,7 +190,7 @@ int main() {
       assert(In.is_open());
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
-    const std::string IOVecSrc = ReadText("Source/Interface/HLE/GuestIOVector.cpp");
+    const std::string IOVecSrc = ReadText("Source/Tools/LinuxEmulation/GuestIOVector.cpp");
     assert(IOVecSrc.find("FEX::HLE::kGuestIOVectorStackCount") != std::string::npos);
     assert(IOVecSrc.find("FEX::HLE::SelectGuestIOBuffer") != std::string::npos);
     assert(IOVecSrc.find("FEX::HLE::kGuestIOStackBounceSize") != std::string::npos);
@@ -213,7 +213,7 @@ int main() {
       assert(In.is_open());
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
-    const std::string BpfSrc = ReadText("Source/Interface/HLE/GuestBpf.cpp");
+    const std::string BpfSrc = ReadText("Source/Tools/LinuxEmulation/GuestBpf.cpp");
     assert(BpfSrc.find("static constexpr std::size_t kStackBytes = 256;") != std::string::npos);
     assert(BpfSrc.find("if (AllocSize <= sizeof(StackStorage))") != std::string::npos);
     assert(BpfSrc.find("std::free(Data);") != std::string::npos);
@@ -242,7 +242,7 @@ int main() {
       assert(In.is_open());
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
-    const std::string SockOptsSrc = ReadText("Source/Interface/HLE/GuestSocketOptions.cpp");
+    const std::string SockOptsSrc = ReadText("Source/Tools/LinuxEmulation/GuestSocketOptions.cpp");
     assert(SockOptsSrc.find("constexpr std::size_t kStackSocketOptionBytes = 256;") != std::string::npos);
     assert(SockOptsSrc.find("using HostOptionBuffer = std::unique_ptr<void, decltype(&std::free)>;") != std::string::npos);
     assert(SockOptsSrc.find("if (Size <= StackCapacity)") != std::string::npos);
@@ -270,7 +270,7 @@ int main() {
   // 14. GuestSocketCall.cpp uses stack std::array<std::uint32_t, 6> with zero heap allocations.
   {
     const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
-    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestSocketCall.cpp");
+    std::ifstream In(RepoRoot / "Source/Tools/LinuxEmulation/GuestSocketCall.cpp");
     assert(In.is_open());
     const std::string SockCallSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     assert(SockCallSrc.find("std::array<std::uint32_t, 6> Arguments {};") != std::string::npos);
@@ -308,7 +308,7 @@ int main() {
   // 17. GuestIOVector.cpp caches sysconf(_SC_PAGESIZE) in a static const long.
   {
     const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
-    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIOVector.cpp");
+    std::ifstream In(RepoRoot / "Source/Tools/LinuxEmulation/GuestIOVector.cpp");
     assert(In.is_open());
     const std::string IoVecSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     assert(IoVecSrc.find("static const long PageSize = ::sysconf(_SC_PAGESIZE);") != std::string::npos);
@@ -318,7 +318,7 @@ int main() {
   // a non-empty write may need IPC synchronization.
   {
     const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
-    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIO.cpp");
+    std::ifstream In(RepoRoot / "Source/Tools/LinuxEmulation/GuestIO.cpp");
     assert(In.is_open());
     const std::string GuestIOSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     const auto WritePos = GuestIOSrc.find("WafexGuestWrite(");
@@ -336,7 +336,7 @@ int main() {
   // 19. AllocateBounceBuffer uses alignas(4096) StackBuffer + Offset before IsDirectIOFile(FD) and memmove on overlap.
   {
     const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
-    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIO.cpp");
+    std::ifstream In(RepoRoot / "Source/Tools/LinuxEmulation/GuestIO.cpp");
     assert(In.is_open());
     const std::string GuestIOSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     assert(GuestIOSrc.find("alignas(4096) std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];") != std::string::npos);
@@ -364,7 +364,7 @@ int main() {
   // 20. GuestIOVector.cpp aligns StackPayload(4096) and bypasses PrepareDirectIOLayout fcntl/posix_memalign for single-segment stack transfers.
   {
     const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
-    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIOVector.cpp");
+    std::ifstream In(RepoRoot / "Source/Tools/LinuxEmulation/GuestIOVector.cpp");
     assert(In.is_open());
     const std::string IoVecSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     assert(IoVecSrc.find("alignas(4096) std::byte StackPayload[FEX::HLE::kGuestIOStackBounceSize];") != std::string::npos);
@@ -386,24 +386,24 @@ int main() {
       assert(In.is_open());
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
-    const std::string TransferSrc = ReadText("Source/Interface/HLE/GuestFileTransfer.cpp");
+    const std::string TransferSrc = ReadText("Source/Tools/LinuxEmulation/GuestFileTransfer.cpp");
     assert(TransferSrc.find("GuestAddress > UINTPTR_MAX - sizeof(*Offset)") != std::string::npos);
     assert(TransferSrc.find("ValidateDescriptorsOnFault") != std::string::npos);
     assert(TransferSrc.find("static_cast<std::uint64_t>(MaxNonLFS - Offset)") != std::string::npos);
 
-    const std::string AioSrc = ReadText("Source/Interface/HLE/GuestAIO.cpp");
+    const std::string AioSrc = ReadText("Source/Tools/LinuxEmulation/GuestAIO.cpp");
     assert(AioSrc.find("Size <= UINTPTR_MAX - Address") != std::string::npos);
     assert(AioSrc.find("Size > UINTPTR_MAX - GuestAddress") != std::string::npos);
     assert(AioSrc.find("std::numeric_limits<std::size_t>::max() / sizeof(GuestAioEvent)") != std::string::npos);
     assert(AioSrc.find("offsetof(GuestAioIocb, Key)") != std::string::npos);
 
     // 22. GuestIO.cpp and GuestIOVector.cpp fast-fail FD < 0 before fstat, guard null/UINTPTR_MAX wraparound, and clear errno.
-    const std::string GuestIOSrc = ReadText("Source/Interface/HLE/GuestIO.cpp");
+    const std::string GuestIOSrc = ReadText("Source/Tools/LinuxEmulation/GuestIO.cpp");
     assert(GuestIOSrc.find("FD < 0 || ::fstat(FD, &OriginalStatus) != 0") != std::string::npos);
     assert(GuestIOSrc.find("static_cast<std::size_t>(Result) > UINTPTR_MAX - Address") != std::string::npos);
     assert(GuestIOSrc.find("Amount > UINTPTR_MAX - Address") != std::string::npos);
 
-    const std::string IoVecSrc = ReadText("Source/Interface/HLE/GuestIOVector.cpp");
+    const std::string IoVecSrc = ReadText("Source/Tools/LinuxEmulation/GuestIOVector.cpp");
     assert(IoVecSrc.find("FD < 0 || ::fstat(FD, &OriginalStatus) != 0") != std::string::npos);
     assert(IoVecSrc.find("DescriptorAddress == 0 ||") != std::string::npos);
     assert(IoVecSrc.find("Entry.Base == 0 || Entry.Base > UINTPTR_MAX || CopyLength > UINTPTR_MAX - Entry.Base") != std::string::npos);

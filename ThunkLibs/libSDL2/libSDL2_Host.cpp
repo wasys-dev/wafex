@@ -7,7 +7,7 @@ $end_info$
 
 #include "SDL2BridgeRuntime.h"
 #include "common/Host.h"
-#include "wafex/ThunkArguments.h"
+#include "Tools/LinuxEmulation/ThunkArguments.h"
 
 #include <algorithm>
 #include <cstdlib>

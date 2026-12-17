@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "MultiArch/IRFrontend/MultiArchCPUState.h"
-#include "MultiArch/IRFrontend/MultiArchIRPipeline.h"
+#include "Interface/Core/Frontends/MultiArchCPUState.h"
+#include "Interface/Core/MultiArchIRPipeline.h"
 
 #include <FEXCore/Core/CoreState.h>
 

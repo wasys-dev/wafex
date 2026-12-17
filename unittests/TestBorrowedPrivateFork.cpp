@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/AnonymousMapping.h"
-#include "wafex/GuestAddressSpace.h"
-#include "wafex/GuestBacking.h"
-#include "wafex/GuestMemoryCache.h"
+#include "Tools/LinuxEmulation/AnonymousMapping.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestBacking.h"
+#include "Tools/LinuxEmulation/GuestMemoryCache.h"
 
 #include <sys/mman.h>
 #include <unistd.h>
@@ -353,16 +353,16 @@ int main() {
       return Out;
     };
 
-    const std::string BorrowedExecSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedExec.cpp");
+    const std::string BorrowedExecSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/BorrowedExec.cpp");
     CHECK(BorrowedExecSrc.find("HostError != 0 ? HostError : EIO") != std::string::npos);
     CHECK(BorrowedExecSrc.find("const int SavedErrno = errno;\n    (void)::close(Pending->InheritedChildFD);\n    errno = SavedErrno;") !=
           std::string::npos);
 
-    const std::string BorrowedExecSigSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedExecSignals.cpp");
+    const std::string BorrowedExecSigSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/BorrowedExecSignals.cpp");
     CHECK(BorrowedExecSigSrc.find("Error != 0 ? Error : EIO") != std::string::npos);
     CHECK(BorrowedExecSigSrc.find("HostError != 0 ? HostError : EIO") != std::string::npos);
 
-    const std::string BorrowedFaultExitSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedFaultExit.cpp");
+    const std::string BorrowedFaultExitSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/BorrowedFaultExit.cpp");
     CHECK(BorrowedFaultExitSrc.find("std::_Exit(125);") != std::string::npos);
   }
 

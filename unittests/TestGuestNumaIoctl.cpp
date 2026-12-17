@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/GuestNuma.h"
-#include "wafex/GuestSocketIoctl.h"
-#include "wafex/UserMemory.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestNuma.h"
+#include "Tools/LinuxEmulation/GuestSocketIoctl.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 
@@ -235,16 +235,16 @@ int main() {
       return Out;
     };
 
-    const std::string ReadlinkSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestReadlink.cpp");
+    const std::string ReadlinkSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestReadlink.cpp");
     assert(ReadlinkSrc.find("char StackBuffer[PATH_MAX];") != std::string::npos);
     assert(ReadlinkSrc.find("std::malloc") == std::string::npos);
 
-    const std::string WorkingDirSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestWorkingDirectory.cpp");
+    const std::string WorkingDirSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestWorkingDirectory.cpp");
     assert(WorkingDirSrc.find("std::array<char, PATH_MAX> HostPath {};") != std::string::npos);
     assert(WorkingDirSrc.find("std::malloc") == std::string::npos);
     assert(WorkingDirSrc.find("std::vector") == std::string::npos);
 
-    const std::string PathAtSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestPathAt.cpp");
+    const std::string PathAtSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestPathAt.cpp");
     assert(PathAtSrc.find("char HostPath[PATH_MAX];") != std::string::npos);
     assert(PathAtSrc.find("char FirstHostPath[PATH_MAX];") != std::string::npos);
     assert(PathAtSrc.find("std::malloc") == std::string::npos);
@@ -307,7 +307,7 @@ int main() {
   // 11. GuestIoctl CopyFromGuest/CopyToGuest guard address wraparound and FIONBIO/FIOASYNC skip redundant fcntl on valid copy.
   {
     const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
-    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIoctl.cpp");
+    std::ifstream In(RepoRoot / "Source/Tools/LinuxEmulation/GuestIoctl.cpp");
     assert(In.is_open());
     const std::string IoctlSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     assert(IoctlSrc.find("ValidateGuestRange(") == std::string::npos);

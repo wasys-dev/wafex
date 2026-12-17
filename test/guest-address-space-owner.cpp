@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Standalone host check:
 // c++ -std=c++20 -ISource -IExternal/FEX/FEXCore/include \
-//   test/guest-address-space-owner.cpp Source/Interface/HLE/GuestAddressSpace.cpp \
+//   test/guest-address-space-owner.cpp Source/Tools/LinuxEmulation/GuestAddressSpace.cpp \
 //   -o /tmp/guest-address-space-owner && /tmp/guest-address-space-owner
-#include "wafex/GuestAddressSpace.h"
-#include "wafex/GuestBacking.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestBacking.h"
 
 #include <array>
 #include <cerrno>

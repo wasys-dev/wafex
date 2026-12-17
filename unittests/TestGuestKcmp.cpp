@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/GuestKcmp.h"
-#include "wafex/UserMemory.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestKcmp.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 
@@ -110,7 +110,7 @@ int main() {
 
   {
     const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
-    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestFutex.cpp");
+    std::ifstream In(RepoRoot / "Source/Tools/LinuxEmulation/GuestFutex.cpp");
     assert(In.is_open());
     const std::string FutexSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     assert(FutexSrc.find("if (Timeout.Seconds == 0 && Timeout.Nanoseconds == 0) {\n    return 0;\n  }") != std::string::npos);

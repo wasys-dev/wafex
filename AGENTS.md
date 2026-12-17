@@ -17,7 +17,7 @@
   - `Source/Common/` ↔ `FEX/Source/Common/`
   - `Source/Interface/{Context,Core,IR,Thunk,Utils}/` ↔ `FEX/FEXCore/Source/Interface/...` (pure JIT/IR/runtime layer)
   - `Source/Tools/{LinuxEmulation,WasmIRProbe,HostApp,RuntimeChain}/` ↔ `FEX/Source/Tools/...` (new HLE/bridge modules belong under `Source/Tools/LinuxEmulation/`)
-  - `include/wafex/` for public `wafex` headers (the sole public `wafex` header root — do not add `include/wasm64/` prefixes; `include/FEXCore/` is strictly for `WAFEX_STANDALONE=ON` unit-test shims). New internal headers should live alongside their `.cpp` files under `Source/Interface/...` or `Source/Tools/...` rather than adding to `Source/wafex/`.
+  - `include/wafex/` for public `wafex` headers (the sole `wafex/` header root — `Source/wafex/` has been dissolved; do not add `include/wasm64/` prefixes; `include/FEXCore/` is strictly for `WAFEX_STANDALONE=ON` unit-test shims). Internal headers live alongside their `.cpp` files under `Source/Interface/...` or `Source/Tools/...`.
 - **3-Tier `wafex` Casing**:
   - `WAFEX` (ALL_CAPS): C/C++ preprocessor macros, canonical CMake cache options (`WAFEX_*`, preferred over legacy `WAFEX64_*`/`WASM64_*` aliases), and environment variables.
   - `Wafex` (PascalCase): C++ namespaces (`Wafex`), classes/structs, CMake targets (`WafexCodeEmitter`, `WafexIRCompiler`, `WafexCodeRuntime`), C/Wasm exported ABI symbols (`WafexThunk`, `WafexCPUID`), and C++ test/source filenames (`TestWafex*.cpp`).

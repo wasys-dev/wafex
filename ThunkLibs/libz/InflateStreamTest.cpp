@@ -2,7 +2,7 @@
 
 #include "InflateStream.h"
 
-#include <wafex/ThunkArguments.h>
+#include "Tools/LinuxEmulation/ThunkArguments.h"
 
 #include <algorithm>
 #include <array>

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestAddressSpace.h"
-#include "wafex/GuestBacking.h"
-#include "wafex/GuestMappingSync.h"
-#include "wafex/GuestMemoryCache.h"
-#include "wafex/SharedAnonymousBacking.h"
-#include "wafex/SharedFileBacking.h"
-#include "Interface/HLE/GuestMappingRefresh.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestBacking.h"
+#include "Tools/LinuxEmulation/GuestMappingSync.h"
+#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Tools/LinuxEmulation/SharedAnonymousBacking.h"
+#include "Tools/LinuxEmulation/SharedFileBacking.h"
+#include "Tools/LinuxEmulation/GuestMappingRefresh.h"
 
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -541,7 +541,7 @@ int main() {
       CHECK(In.is_open());
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
-    const std::string SyncSrc = ReadFile("Source/Interface/HLE/GuestMappingSync.cpp");
+    const std::string SyncSrc = ReadFile("Source/Tools/LinuxEmulation/GuestMappingSync.cpp");
     const auto SyncPos = SyncSrc.find("SyncMappedFile(");
     const auto SyncEnd = SyncSrc.find("WafexGuestSyncFile(", SyncPos);
     CHECK(SyncPos != std::string::npos && SyncEnd != std::string::npos && SyncEnd > SyncPos);
@@ -550,11 +550,11 @@ int main() {
     CHECK(SyncBody.find("CaptureSharedFileMappings(Mappings)") != std::string::npos);
     CHECK(SyncBody.find("CaptureMappings(") == std::string::npos);
 
-    const std::string BackingSrc = ReadFile("Source/Interface/HLE/GuestBacking.cpp");
+    const std::string BackingSrc = ReadFile("Source/Tools/LinuxEmulation/GuestBacking.cpp");
     CHECK(BackingSrc.find("static const long CachedPageSize =") != std::string::npos);
     CHECK(BackingSrc.find("static const long CachedHostPageSize =") != std::string::npos);
 
-    const std::string SharedSrc = ReadFile("Source/Interface/HLE/SharedFileBacking.cpp");
+    const std::string SharedSrc = ReadFile("Source/Tools/LinuxEmulation/SharedFileBacking.cpp");
     CHECK(SharedSrc.find("static const long CachedHostPageSize =") != std::string::npos);
 
     const auto RefreshPos = SyncSrc.find("WafexRefreshSmallSharedMappingsIfDueAt(");
@@ -662,51 +662,51 @@ int main() {
     CommitWatermarks(Watermarks, 2, 20, 12, true, true);
     CHECK(Watermarks.FullSeq == 9 && Watermarks.SmallSeq == 12);
 
-    const std::string TimeSrc = ReadFile("Source/Interface/HLE/GuestTime.cpp");
+    const std::string TimeSrc = ReadFile("Source/Tools/LinuxEmulation/GuestTime.cpp");
     CHECK(TimeSrc.find("WafexRefreshSmallSharedMappingsIfDueAt") == std::string::npos);
     const auto Gettime32Pos = TimeSrc.find("WafexGuestClockGettime32(");
     CHECK(Gettime32Pos != std::string::npos);
     const auto Gettime32Body = TimeSrc.substr(Gettime32Pos, 512);
     CHECK(Gettime32Body.find("RefreshSharedMappingsForClock") == std::string::npos);
 
-    const std::string MutSrc = ReadFile("Source/Interface/HLE/GuestFileMutation.cpp");
+    const std::string MutSrc = ReadFile("Source/Tools/LinuxEmulation/GuestFileMutation.cpp");
     CHECK(MutSrc.find("if (S_ISREG(InitialFileStatus.st_mode) && !IsPathDescriptor)") != std::string::npos);
     CHECK(MutSrc.find("if (Write.OffsetIsKnown && !Write.HasRWFAppend && !Write.HasRWFNoAppend)") != std::string::npos);
 
-    const std::string LeasesSrc = ReadFile("Source/Interface/HLE/SharedFileLeases.cpp");
+    const std::string LeasesSrc = ReadFile("Source/Tools/LinuxEmulation/SharedFileLeases.cpp");
     CHECK(LeasesSrc.find("if (FD < 0) {\n      return {};\n    }\n    const int Flags = ::fcntl(FD, F_GETFL);") != std::string::npos);
     CHECK(LeasesSrc.find("if (FD < 0) {\n    return -EBADF;\n  }") != std::string::npos);
     CHECK(LeasesSrc.find("ValidBytes > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) - FileOffset") != std::string::npos);
     CHECK(SharedSrc.find("errno = 0;\n    auto Backing = WasmGuestBacking::Allocate(CurrentHostPageSize);") != std::string::npos);
 
-    const std::string TransportSrc = ReadFile("Source/Interface/HLE/SharedFileLeaseTransport.cpp");
+    const std::string TransportSrc = ReadFile("Source/Tools/LinuxEmulation/SharedFileLeaseTransport.cpp");
     CHECK(TransportSrc.find("if (Socket < 0) {\n    return -EBADF;\n  }") != std::string::npos);
     CHECK(TransportSrc.find("if (Data == nullptr && DataSize != 0) {\n    return -EFAULT;\n  }") != std::string::npos);
     CHECK(TransportSrc.find("errno = 0;\n    const ssize_t Result = ::recvmsg(") != std::string::npos);
     CHECK(TransportSrc.find("errno = 0;\n    const ssize_t Result = ::sendmsg(") != std::string::npos);
 
-    const std::string CodeInvSrc = ReadFile("Source/Interface/HLE/SharedFileCodeInvalidation.cpp");
+    const std::string CodeInvSrc = ReadFile("Source/Tools/LinuxEmulation/SharedFileCodeInvalidation.cpp");
     CHECK(CodeInvSrc.find("Length > std::numeric_limits<std::uint64_t>::max() - FileOffset") != std::string::npos);
     CHECK(CodeInvSrc.find("const int SavedErrno = errno;") != std::string::npos);
 
-    const std::string ClientSrc = ReadFile("Source/Interface/HLE/SharedFileLeaseClient.cpp");
+    const std::string ClientSrc = ReadFile("Source/Tools/LinuxEmulation/SharedFileLeaseClient.cpp");
     CHECK(ClientSrc.find("if (FD < 0) {\n    return -EBADF;\n  }") != std::string::npos);
     CHECK(ClientSrc.find("if (Token == 0) {\n    return -EINVAL;\n  }") != std::string::npos);
 
-    const std::string ConnSrc = ReadFile("Source/Interface/HLE/SharedFileLeaseConnection.cpp");
+    const std::string ConnSrc = ReadFile("Source/Tools/LinuxEmulation/SharedFileLeaseConnection.cpp");
     CHECK(ConnSrc.find("if (!Registry || SocketFD < 0)") != std::string::npos);
     CHECK(ConnSrc.find("if (Received.Get() < 0)") != std::string::npos);
 
-    const std::string AuxScopeSrc = ReadFile("Source/Interface/HLE/AuxiliaryFileMappingScope.cpp");
+    const std::string AuxScopeSrc = ReadFile("Source/Tools/LinuxEmulation/AuxiliaryFileMappingScope.cpp");
     CHECK(AuxScopeSrc.find("FD >= 0 && Scope != nullptr") != std::string::npos);
 
-    const std::string AuxBackingSrc = ReadFile("Source/Interface/HLE/GuestAuxiliaryReadBacking.cpp");
+    const std::string AuxBackingSrc = ReadFile("Source/Tools/LinuxEmulation/GuestAuxiliaryReadBacking.cpp");
     CHECK(AuxBackingSrc.find("if (FD < 0) {\n    errno = EBADF;") != std::string::npos);
 
-    const std::string PrivMapSrc = ReadFile("Source/Interface/HLE/PrivateFileMapping.cpp");
+    const std::string PrivMapSrc = ReadFile("Source/Tools/LinuxEmulation/PrivateFileMapping.cpp");
     CHECK(PrivMapSrc.find("FileOffset > MaximumOffset || GuestLength > MaximumOffset - FileOffset") != std::string::npos);
 
-    const std::string ShmAccessSrc = ReadFile("Source/Interface/HLE/SharedMemoryAccess.cpp");
+    const std::string ShmAccessSrc = ReadFile("Source/Tools/LinuxEmulation/SharedMemoryAccess.cpp");
     CHECK(ShmAccessSrc.find("if (!Out.empty() && Out.data() == nullptr)") != std::string::npos);
     CHECK(ShmAccessSrc.find("if (!In.empty() && In.data() == nullptr)") != std::string::npos);
 

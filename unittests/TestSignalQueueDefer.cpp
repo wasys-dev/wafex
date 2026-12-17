@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/SignalMaskCache.h"
-#include "wafex/SignalSyscallDecision.h"
+#include "Tools/LinuxEmulation/SignalMaskCache.h"
+#include "Tools/LinuxEmulation/SignalSyscallDecision.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -117,7 +117,7 @@ int main() {
     const std::size_t Pos = TestFile.rfind("unittests/");
     Ok &= Expect(Pos != std::string::npos, "locate repo root from __FILE__");
     if (Pos != std::string::npos) {
-      const std::string Path = TestFile.substr(0, Pos) + "Source/Interface/HLE/SignalQueue.cpp";
+      const std::string Path = TestFile.substr(0, Pos) + "Source/Tools/LinuxEmulation/SignalQueue.cpp";
       FILE* FP = std::fopen(Path.c_str(), "rb");
       if (FP != nullptr) {
         std::string Src;
@@ -147,15 +147,15 @@ int main() {
       }
 
       const char* const FlushBoundaryFiles[] = {
-        "Source/Interface/HLE/GuestFork.cpp",
-        "Source/Interface/HLE/GuestSignalWait.cpp",
-        "Source/Interface/HLE/GuestPoll.cpp",
-        "Source/Interface/HLE/GuestPselect.cpp",
-        "Source/Interface/HLE/GuestSelect.cpp",
-        "Source/Interface/HLE/GuestEpollWait.cpp",
-        "Source/Interface/HLE/GuestWait.cpp",
-        "Source/Interface/HLE/GuestWaitID.cpp",
-        "Source/Interface/HLE/GuestFutex.cpp",
+        "Source/Tools/LinuxEmulation/GuestFork.cpp",
+        "Source/Tools/LinuxEmulation/GuestSignalWait.cpp",
+        "Source/Tools/LinuxEmulation/GuestPoll.cpp",
+        "Source/Tools/LinuxEmulation/GuestPselect.cpp",
+        "Source/Tools/LinuxEmulation/GuestSelect.cpp",
+        "Source/Tools/LinuxEmulation/GuestEpollWait.cpp",
+        "Source/Tools/LinuxEmulation/GuestWait.cpp",
+        "Source/Tools/LinuxEmulation/GuestWaitID.cpp",
+        "Source/Tools/LinuxEmulation/GuestFutex.cpp",
       };
       for (const char* RelPath : FlushBoundaryFiles) {
         const std::string FilePath = TestFile.substr(0, Pos) + RelPath;
@@ -177,7 +177,7 @@ int main() {
 
       // SignalDelivery.cpp HostSignalMaskScope invalidates on entry and notes EntryMask on exit.
       {
-        const std::string DeliveryPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/SignalDelivery.cpp";
+        const std::string DeliveryPath = TestFile.substr(0, Pos) + "Source/Tools/LinuxEmulation/SignalDelivery.cpp";
         FILE* DeliveryFP = std::fopen(DeliveryPath.c_str(), "rb");
         Ok &= Expect(DeliveryFP != nullptr, "open SignalDelivery.cpp");
         if (DeliveryFP != nullptr) {
@@ -198,7 +198,7 @@ int main() {
 
       // SignalTLS.cpp ScopedHostSignalMask invalidates on entry and notes OriginalMask on exit.
       {
-        const std::string TLSPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/SignalTLS.cpp";
+        const std::string TLSPath = TestFile.substr(0, Pos) + "Source/Tools/LinuxEmulation/SignalTLS.cpp";
         FILE* TLSFP = std::fopen(TLSPath.c_str(), "rb");
         Ok &= Expect(TLSFP != nullptr, "open SignalTLS.cpp");
         if (TLSFP != nullptr) {
@@ -217,7 +217,7 @@ int main() {
 
       // SignalFault.cpp invalidates on BlockHostSignalsAndGetMask and notes Mask on ApplyHostSignalMask.
       {
-        const std::string FaultPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/SignalFault.cpp";
+        const std::string FaultPath = TestFile.substr(0, Pos) + "Source/Tools/LinuxEmulation/SignalFault.cpp";
         FILE* FaultFP = std::fopen(FaultPath.c_str(), "rb");
         Ok &= Expect(FaultFP != nullptr, "open SignalFault.cpp");
         if (FaultFP != nullptr) {
@@ -236,7 +236,7 @@ int main() {
 
       // GuestFork.cpp SetSignalMask invalidates when capturing PreviousMask and notes Mask on restore.
       {
-        const std::string ForkPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/GuestFork.cpp";
+        const std::string ForkPath = TestFile.substr(0, Pos) + "Source/Tools/LinuxEmulation/GuestFork.cpp";
         FILE* ForkFP = std::fopen(ForkPath.c_str(), "rb");
         Ok &= Expect(ForkFP != nullptr, "open GuestFork.cpp");
         if (ForkFP != nullptr) {
@@ -477,20 +477,20 @@ int main() {
         return Out;
       };
 
-      const std::string SendSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSignalSend.cpp");
+      const std::string SendSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSignalSend.cpp");
       Ok &= Expect(SendSrc.find("!ValidateGuestBuffer(GuestInfo, sizeof(Info))") != std::string::npos &&
                      SendSrc.find("!ValidateGuestBuffer(GuestInfo, sizeof(GuestInfo32))") != std::string::npos &&
                      SendSrc.find("errno = 0;") != std::string::npos &&
                      SendSrc.find("sysconf") == std::string::npos,
                    "GuestSignalSend validates GuestInfo bounds, clears errno, and avoids sysconf");
 
-      const std::string PidfdSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestPidfdSignal.cpp");
+      const std::string PidfdSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestPidfdSignal.cpp");
       Ok &= Expect(PidfdSrc.find("ValidateGuestBuffer(GuestInfo, sizeof(Info))") != std::string::npos &&
                      PidfdSrc.find("ValidateGuestBuffer(GuestInfo, GuestInfo32.size())") != std::string::npos &&
                      PidfdSrc.find("sysconf") == std::string::npos,
                    "GuestPidfdSignal validates GuestInfo bounds and avoids sysconf");
 
-      const std::string Action32Src = ReadFileStr(Root + "Source/Interface/HLE/GuestSignalAction32.cpp");
+      const std::string Action32Src = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSignalAction32.cpp");
       Ok &= Expect(Action32Src.find("!ValidateGuestBuffer(GuestActionAddress, InputBytes.size())") != std::string::npos &&
                      Action32Src.find("!ValidateGuestBuffer(GuestOldActionAddress, OutputBytes.size())") != std::string::npos &&
                      Action32Src.find("_SyscallHandler->GetSignalDelegator() == nullptr") != std::string::npos &&
@@ -498,34 +498,34 @@ int main() {
                    "GuestSignalAction32 validates action buffers, SignalDelegator, and avoids sysconf");
 
       // 18. SignalDelivery, SignalQueue, and SignalStack enforce null/bounds guards.
-      const std::string DeliverySrc = ReadFileStr(Root + "Source/Interface/HLE/SignalDelivery.cpp");
+      const std::string DeliverySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SignalDelivery.cpp");
       Ok &= Expect(DeliverySrc.find("GuestUContextAddress == 0 || GuestUContextAddress > std::numeric_limits<uintptr_t>::max() - sizeof(FEXCore::x86_64::ucontext_t)") != std::string::npos &&
                      DeliverySrc.find("GuestFrameAddress == 0 || GuestFrameAddress > UINT32_MAX") != std::string::npos &&
                      DeliverySrc.find("if (ThreadObject == nullptr)") != std::string::npos,
                    "SignalDelivery validates ucontext/frame bounds and ThreadObject");
 
-      const std::string QueueSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalQueue.cpp");
+      const std::string QueueSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SignalQueue.cpp");
       Ok &= Expect(QueueSrc.find("if (Info == nullptr || Info->si_code <= SI_USER)") != std::string::npos &&
                      QueueSrc.find("if (FEX::HLE::_SyscallHandler != nullptr)") != std::string::npos,
                    "SignalQueue guards Info and _SyscallHandler pointers");
 
-      const std::string StackSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalStack.cpp");
+      const std::string StackSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SignalStack.cpp");
       Ok &= Expect(StackSrc.find("GuestContextAddress == 0 || GuestContextAddress > std::numeric_limits<uint64_t>::max() - Offset") != std::string::npos &&
                      StackSrc.find("if (Thread == nullptr)") != std::string::npos,
                    "SignalStack guards GuestContextAddress and Thread pointers");
 
       // 19. SignalFrame64, SignalFrame32, and SignalXStateReturn enforce null/bounds/overflow guards.
-      const std::string Frame64Src = ReadFileStr(Root + "Source/Interface/HLE/SignalFrame64.cpp");
+      const std::string Frame64Src = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SignalFrame64.cpp");
       Ok &= Expect(Frame64Src.find("Layout->FrameStart == 0") != std::string::npos &&
                      Frame64Src.find("Layout->HostStackLocation > UINT64_MAX - sizeof(uint64_t)") != std::string::npos,
                    "SignalFrame64 guards FrameStart == 0 and HostStackLocation overflow");
 
-      const std::string Frame32Src = ReadFileStr(Root + "Source/Interface/HLE/SignalFrame32.cpp");
+      const std::string Frame32Src = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SignalFrame32.cpp");
       Ok &= Expect(Frame32Src.find("Layout->FrameStart == 0") != std::string::npos &&
                      Frame32Src.find("FPStateSize > GuestAddressLimit - Layout->FPStateLocation") != std::string::npos,
                    "SignalFrame32 guards FrameStart == 0 and FPStateSize bounds");
 
-      const std::string XStateSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalXStateReturn.cpp");
+      const std::string XStateSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SignalXStateReturn.cpp");
       Ok &= Expect(XStateSrc.find("GuestFPStateAddress == 0 || GuestFPStateAddress > UINTPTR_MAX - LegacyFXStateSize") != std::string::npos &&
                      XStateSrc.find("MagicAddress > UINTPTR_MAX - sizeof(uint32_t)") != std::string::npos &&
                      XStateSrc.find("HeaderAddress > UINTPTR_MAX - sizeof(FEXCore::x86_64::xstate_header)") != std::string::npos &&
@@ -533,52 +533,52 @@ int main() {
                    "SignalXStateReturn guards 64-bit and 32-bit FPState/Magic/Header address bounds");
 
       // 20. SignalHost, BorrowedSignalAction, BorrowedSignalMask, and BorrowedTaskIdentity guards.
-      const std::string SignalHostSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalHost.cpp");
+      const std::string SignalHostSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SignalHost.cpp");
       Ok &= Expect(SignalHostSrc.find("errno = 0;") != std::string::npos,
                    "SignalHost clears errno before SYS_rt_sigaction");
 
-      const std::string BorrowedActionSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedSignalAction.cpp");
+      const std::string BorrowedActionSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/BorrowedSignalAction.cpp");
       Ok &= Expect(BorrowedActionSrc.find("GuestNew > std::numeric_limits<std::uintptr_t>::max() - sizeof(Next)") != std::string::npos &&
                      BorrowedActionSrc.find("GuestOld > std::numeric_limits<std::uintptr_t>::max() - sizeof(Old)") != std::string::npos,
                    "BorrowedSignalAction guards GuestNew and GuestOld against uintptr_t wraparound");
 
-      const std::string BorrowedMaskSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedSignalMask.cpp");
+      const std::string BorrowedMaskSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/BorrowedSignalMask.cpp");
       Ok &= Expect(BorrowedMaskSrc.find("GuestSet > std::numeric_limits<std::uintptr_t>::max() - sizeof(Set)") != std::string::npos &&
                      BorrowedMaskSrc.find("GuestOldSet > std::numeric_limits<std::uintptr_t>::max() - sizeof(OldMask)") != std::string::npos,
                    "BorrowedSignalMask guards GuestSet and GuestOldSet against uintptr_t wraparound");
 
-      const std::string BorrowedTaskSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedTaskIdentity.cpp");
+      const std::string BorrowedTaskSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/BorrowedTaskIdentity.cpp");
       Ok &= Expect(BorrowedTaskSrc.find("errno = 0;") != std::string::npos &&
                      BorrowedTaskSrc.find("static_cast<std::int32_t>(Arg0) < 0") != std::string::npos &&
                      BorrowedTaskSrc.find("Error != 0 ? Error : EIO") != std::string::npos,
                    "BorrowedTaskIdentity fast-fails negative FDs and enforces errno hygiene");
 
       // 21. SharedFile* and SignalControl/SignalTLS enforce errno hygiene and bounds guards.
-      const std::string SharedCodeInvSrc = ReadFileStr(Root + "Source/Interface/HLE/SharedFileCodeInvalidation.cpp");
+      const std::string SharedCodeInvSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SharedFileCodeInvalidation.cpp");
       Ok &= Expect(SharedCodeInvSrc.find("const int SavedErrno = errno;") != std::string::npos &&
                      SharedCodeInvSrc.find("Length == 0") != std::string::npos,
                    "SharedFileCodeInvalidation preserves errno and fast-paths zero length");
 
-      const std::string LeaseClientSrc = ReadFileStr(Root + "Source/Interface/HLE/SharedFileLeaseClient.cpp");
+      const std::string LeaseClientSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SharedFileLeaseClient.cpp");
       Ok &= Expect(LeaseClientSrc.find("const int SavedErrno = errno;") != std::string::npos &&
                      LeaseClientSrc.find("::getpid() != OwnerPID") != std::string::npos,
                    "SharedFileLeaseClient preserves errno on close and guards OwnerPID");
 
-      const std::string LeaseConnSrc = ReadFileStr(Root + "Source/Interface/HLE/SharedFileLeaseConnection.cpp");
+      const std::string LeaseConnSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SharedFileLeaseConnection.cpp");
       Ok &= Expect(LeaseConnSrc.find("const int SavedErrno = errno;") != std::string::npos,
                    "SharedFileLeaseConnection preserves errno on close");
 
-      const std::string SignalControlSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalControl.cpp");
+      const std::string SignalControlSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SignalControl.cpp");
       Ok &= Expect(SignalControlSrc.find("HostErrnoRestore RestoreErrno;") != std::string::npos,
                    "SignalControl restores host errno across dispatch");
 
-      const std::string SignalTLSSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalTLS.cpp");
+      const std::string SignalTLSSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SignalTLS.cpp");
       Ok &= Expect(SignalTLSSrc.find("errno = 0;\n  void* Mapping = FEXCore::Allocator::mmap") != std::string::npos &&
                      SignalTLSSrc.find("errno = 0;\n  if (::sigaltstack") != std::string::npos,
                    "SignalTLS clears errno before mmap and sigaltstack");
 
       // 22. GuestThreadTID / SignalTLS / GuestFork enforce single-owner TLS teardown invariants.
-      const std::string ThreadTidSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestThreadTID.cpp");
+      const std::string ThreadTidSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestThreadTID.cpp");
       Ok &= Expect(ThreadTidSrc.find("ThreadObject->WasmExiting.store(true, std::memory_order_release)") != std::string::npos &&
                      ThreadTidSrc.find("->UninstallTLSState(") == std::string::npos &&
                      ThreadTidSrc.find(".UninstallTLSState(") == std::string::npos,
@@ -588,7 +588,7 @@ int main() {
                      SignalTLSSrc.find("Thread->SignalInfo.AltStackPtr = nullptr;\n  Thread->SignalInfo.Delegator = nullptr;") != std::string::npos,
                    "SignalTLS::UninstallTLSState guards double-uninstall and clears AltStackPtr/Delegator");
 
-      const std::string GuestForkSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFork.cpp");
+      const std::string GuestForkSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestFork.cpp");
       const std::size_t RegPos = GuestForkSrc.find("Handler->RegisterTLSState(Child);");
       const std::size_t UninstPos = GuestForkSrc.find("Handler->UninstallTLSState(Child);");
       const std::size_t DestroyPos = GuestForkSrc.find("Handler->TM.DestroyThread(Child);");

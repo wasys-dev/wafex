@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestThreadArea.h"
-#include "wafex/GuestThreadSegments.h"
-#include "wafex/TailCache.h"
+#include "Tools/LinuxEmulation/GuestThreadArea.h"
+#include "Tools/LinuxEmulation/GuestThreadSegments.h"
+#include "Interface/Core/TailCache.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Utils/LogManager.h>
@@ -181,17 +181,17 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(DispSrc.find("Mode == DispatchMode::SignalHandler || Mode == DispatchMode::Callback") != std::string::npos);
     CHECK(DispSrc.find("if (Mode == DispatchMode::Normal && Frame->WasmSignalHandlerDepth == 0)") != std::string::npos);
 
-    std::ifstream TidIn(RepoRoot + "Source/Interface/HLE/GuestThreadTID.cpp");
+    std::ifstream TidIn(RepoRoot + "Source/Tools/LinuxEmulation/GuestThreadTID.cpp");
     CHECK(TidIn.is_open());
     const std::string TidSrc((std::istreambuf_iterator<char>(TidIn)), std::istreambuf_iterator<char>());
     CHECK(TidSrc.find("bool TryPrepareWasmThreadExit(") != std::string::npos);
     CHECK(TidSrc.find("WasmExiting.store(true, std::memory_order_release)") != std::string::npos);
     CHECK(TidSrc.find("_SyscallHandler->UninstallTLSState") == std::string::npos);
-    std::ifstream TmIn(RepoRoot + "Source/Interface/HLE/LinuxSyscalls/ThreadManager.cpp");
+    std::ifstream TmIn(RepoRoot + "Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.cpp");
     CHECK(TmIn.is_open());
     const std::string TmSrc((std::istreambuf_iterator<char>(TmIn)), std::istreambuf_iterator<char>());
     CHECK(TmSrc.find("FEXCore::CPU::Wasm64NotifyUntrackActiveThread();") != std::string::npos);
-    std::ifstream InvIn(RepoRoot + "Source/Interface/HLE/CodeInvalidation.cpp");
+    std::ifstream InvIn(RepoRoot + "Source/Tools/LinuxEmulation/CodeInvalidation.cpp");
     CHECK(InvIn.is_open());
     const std::string InvSrc((std::istreambuf_iterator<char>(InvIn)), std::istreambuf_iterator<char>());
     CHECK(InvSrc.find("WafexUntrackActiveThread();") != std::string::npos);
@@ -210,7 +210,7 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(CtxRtSrc.find("FEX::HLE::WafexCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);") != std::string::npos);
     CHECK(CtxRtSrc.find("AddBlockExecutableRange(Thread, CacheEntryPoints,") != std::string::npos);
 
-    std::ifstream SegIn(RepoRoot + "Source/Interface/HLE/GuestSegmentDescriptor.cpp");
+    std::ifstream SegIn(RepoRoot + "Source/Tools/LinuxEmulation/GuestSegmentDescriptor.cpp");
     CHECK(SegIn.is_open());
     const std::string SegSrc((std::istreambuf_iterator<char>(SegIn)), std::istreambuf_iterator<char>());
     CHECK(SegSrc.find("DescriptorIndex >= 32") != std::string::npos);
@@ -319,27 +319,27 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(Pos != std::string::npos);
     const std::string RepoRoot = TestFile.substr(0, Pos);
 
-    std::ifstream AreaIn(RepoRoot + "Source/Interface/HLE/GuestThreadArea.cpp");
+    std::ifstream AreaIn(RepoRoot + "Source/Tools/LinuxEmulation/GuestThreadArea.cpp");
     CHECK(AreaIn.is_open());
     const std::string AreaSrc((std::istreambuf_iterator<char>(AreaIn)), std::istreambuf_iterator<char>());
     CHECK(AreaSrc.find("GuestRangeFits(GuestUserDesc, sizeof(Desc))") != std::string::npos);
     CHECK(AreaSrc.find("GuestRangeFits(GuestUserDesc, sizeof(UserDesc32))") != std::string::npos);
     CHECK(AreaSrc.find("sysconf") == std::string::npos);
 
-    std::ifstream SegIn(RepoRoot + "Source/Interface/HLE/GuestThreadSegments.cpp");
+    std::ifstream SegIn(RepoRoot + "Source/Tools/LinuxEmulation/GuestThreadSegments.cpp");
     CHECK(SegIn.is_open());
     const std::string SegSrc((std::istreambuf_iterator<char>(SegIn)), std::istreambuf_iterator<char>());
     CHECK(SegSrc.find("Frame != nullptr && Thread != nullptr") != std::string::npos);
     CHECK(SegSrc.find("Segment != nullptr ? FEXCore::Core::CPUState::CalculateGDTBase(*Segment) : 0") != std::string::npos);
     CHECK(SegSrc.find("sysconf") == std::string::npos);
 
-    std::ifstream LdtIn(RepoRoot + "Source/Interface/HLE/GuestLDT.cpp");
+    std::ifstream LdtIn(RepoRoot + "Source/Tools/LinuxEmulation/GuestLDT.cpp");
     CHECK(LdtIn.is_open());
     const std::string LdtSrc((std::istreambuf_iterator<char>(LdtIn)), std::istreambuf_iterator<char>());
     CHECK(LdtSrc.find("GuestRangeFits32") != std::string::npos);
     CHECK(LdtSrc.find("Address != 0 && Address < GuestAddressSpaceSize") != std::string::npos);
 
-    std::ifstream TlsIn(RepoRoot + "Source/Interface/HLE/SignalTLS.cpp");
+    std::ifstream TlsIn(RepoRoot + "Source/Tools/LinuxEmulation/SignalTLS.cpp");
     CHECK(TlsIn.is_open());
     const std::string TlsSrc((std::istreambuf_iterator<char>(TlsIn)), std::istreambuf_iterator<char>());
     CHECK(TlsSrc.find("static const size_t CachedAltStackSize = ComputeAltStackSize();") != std::string::npos);

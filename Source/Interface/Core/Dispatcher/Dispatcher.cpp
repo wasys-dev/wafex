@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/Dispatcher.h"
-#include "wafex/FlattenedSignal.h"
-#include "wafex/FrameProfile.h"
+#include "Interface/Core/Dispatcher/WasmDispatcher.h"
+#include "Tools/LinuxEmulation/FlattenedSignal.h"
+#include "Interface/Core/FrameProfile.h"
 #if defined(WAFEX_GUI_BRIDGE)
-#include "wafex/GuestDisplayGpuBridge.h"
+#include "Tools/LinuxEmulation/GuestDisplayGpuBridge.h"
 #endif
 #if defined(ARCHITECTURE_wasm64)
-#include "wafex/FastSyscallContext.h"
-#include "wafex/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/FastSyscallContext.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
 #if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
-#include "wafex/GuestFork.h"
+#include "Tools/LinuxEmulation/GuestFork.h"
 #endif
-#include "wafex/HostSyscall.h"
+#include "Tools/LinuxEmulation/HostSyscall.h"
 #endif
-#include "wafex/GuestMemory.h"
-#include "wafex/GuestMemoryCache.h"
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/GuestProcMaps.h"
-#include "wafex/GuestThreadSegments.h"
-#include "wafex/InstructionFetch.h"
-#include "wafex/MemorySignalDeferral.h"
-#include "wafex/TailCache.h"
-#include "wafex/UserPoll.h"
+#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestProcMaps.h"
+#include "Tools/LinuxEmulation/GuestThreadSegments.h"
+#include "Tools/LinuxEmulation/InstructionFetch.h"
+#include "Tools/LinuxEmulation/MemorySignalDeferral.h"
+#include "Interface/Core/TailCache.h"
+#include "Tools/LinuxEmulation/UserPoll.h"
 #include "Interface/Context/Context.h"
 #if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
 #include "Interface/Context/ContextRuntime.h"

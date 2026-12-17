@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestEpollInternal.h"
-#include "wafex/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestEpollInternal.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
 #include "wafex/GuestFutexValidation.h"
 #include "wafex/GuestIOBounce.h"
 #include "wafex/GuestIOVectorValidation.h"
-#include "wafex/GuestMiscSyscalls.h"
+#include "Tools/LinuxEmulation/GuestMiscSyscalls.h"
 #include "wafex/GuestPollBuffer.h"
 #include "wafex/GuestSocketValidation.h"
 #include "wafex/GuestTimeValidation.h"
@@ -390,7 +390,7 @@ int main() {
     std::string TestFile(__FILE__);
     const std::size_t Pos = TestFile.rfind("unittests/");
     assert(Pos != std::string::npos);
-    const std::string MapsPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/GuestProcMaps.cpp";
+    const std::string MapsPath = TestFile.substr(0, Pos) + "Source/Tools/LinuxEmulation/GuestProcMaps.cpp";
     FILE* FP = std::fopen(MapsPath.c_str(), "rb");
     assert(FP != nullptr);
     std::string MapsSrc;
@@ -426,7 +426,7 @@ int main() {
     std::string TestFile(__FILE__);
     const std::size_t Pos = TestFile.rfind("unittests/");
     assert(Pos != std::string::npos);
-    const std::string SocketPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/GuestSocket.cpp";
+    const std::string SocketPath = TestFile.substr(0, Pos) + "Source/Tools/LinuxEmulation/GuestSocket.cpp";
     FILE* FP = std::fopen(SocketPath.c_str(), "rb");
     assert(FP != nullptr);
     std::string SocketSrc;
@@ -459,15 +459,15 @@ int main() {
       return Out;
     };
 
-    const std::string XAttrSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestXAttr.cpp");
+    const std::string XAttrSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestXAttr.cpp");
     assert(XAttrSrc.find("constexpr std::size_t kStackXAttrBounceBytes = 512;") != std::string::npos);
     assert(XAttrSrc.find("std::vector") == std::string::npos);
 
-    const std::string XAttrWriteSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestXAttrWrite.cpp");
+    const std::string XAttrWriteSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestXAttrWrite.cpp");
     assert(XAttrWriteSrc.find("constexpr std::size_t kStackXAttrWriteBytes = 512;") != std::string::npos);
     assert(XAttrWriteSrc.find("std::vector") == std::string::npos);
 
-    const std::string XAttrAtSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestXattrAt.cpp");
+    const std::string XAttrAtSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestXattrAt.cpp");
     assert(XAttrAtSrc.find("SelectGuestIOBounceBuffer") != std::string::npos);
     assert(XAttrAtSrc.find("kGuestIOStackBounceSize") != std::string::npos);
     assert(XAttrAtSrc.find("std::vector") == std::string::npos);
@@ -499,7 +499,7 @@ int main() {
       return Out;
     };
 
-    const std::string PosixTimerSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestPosixTimer.cpp");
+    const std::string PosixTimerSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestPosixTimer.cpp");
     assert(PosixTimerSrc.find("std::malloc") == std::string::npos);
     assert(PosixTimerSrc.find("std::vector") == std::string::npos);
     assert(PosixTimerSrc.find("Address <= UINT32_MAX") != std::string::npos);
@@ -508,7 +508,7 @@ int main() {
     assert(PosixTimerSrc.find("FitsGuestRange64") != std::string::npos);
     assert(PosixTimerSrc.find("FitsGuestRange32") != std::string::npos);
 
-    const std::string TimerFDSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestTimerFD.cpp");
+    const std::string TimerFDSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestTimerFD.cpp");
     assert(TimerFDSrc.find("std::malloc") == std::string::npos);
     assert(TimerFDSrc.find("std::vector") == std::string::npos);
     assert(TimerFDSrc.find("FitsGuestRange64") != std::string::npos);
@@ -517,14 +517,14 @@ int main() {
     assert(TimerFDSrc.find("sizeof(GuestItimerspec32) == 16") != std::string::npos);
 
     // 19. GuestFileAttributes and GuestFilePosition use stack/fixed-width paths and guard Frame/user copies without heap allocations.
-    const std::string AttrSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileAttributes.cpp");
+    const std::string AttrSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestFileAttributes.cpp");
     assert(AttrSrc.find("std::malloc") == std::string::npos);
     assert(AttrSrc.find("std::vector") == std::string::npos);
     assert(AttrSrc.find("char HostPath[PATH_MAX];") != std::string::npos);
     assert(AttrSrc.find("WafexCopyGuestPath") != std::string::npos);
     assert(AttrSrc.find("Frame == nullptr") != std::string::npos);
 
-    const std::string PosSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFilePosition.cpp");
+    const std::string PosSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestFilePosition.cpp");
     assert(PosSrc.find("std::malloc") == std::string::npos);
     assert(PosSrc.find("std::vector") == std::string::npos);
     assert(PosSrc.find("sizeof(off_t) == sizeof(std::int64_t)") != std::string::npos);
@@ -532,37 +532,37 @@ int main() {
     assert(PosSrc.find("Wasm64CopyToUser") != std::string::npos);
 
     // 21. Remaining HLE sysconf(_SC_PAGESIZE / _SC_ARG_MAX) sites cache valid results.
-    const std::string FsCtxSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFilesystemContext.cpp");
+    const std::string FsCtxSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestFilesystemContext.cpp");
     assert(FsCtxSrc.find("static const long CachedHostPageSize =") != std::string::npos);
 
-    const std::string BpfSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestBpf.cpp");
+    const std::string BpfSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestBpf.cpp");
     assert(BpfSrc.find("long CachedHostPageSize() noexcept") != std::string::npos);
     assert(BpfSrc.find("const long PageSize = CachedHostPageSize();") != std::string::npos);
 
-    const std::string LandlockSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestLandlock.cpp");
+    const std::string LandlockSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestLandlock.cpp");
     assert(LandlockSrc.find("static const long CachedPageSize =") != std::string::npos);
 
-    const std::string MountSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestLegacyMount.cpp");
+    const std::string MountSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestLegacyMount.cpp");
     assert(MountSrc.find("static const long CachedPageSize =") != std::string::npos);
 
-    const std::string ExecSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestExec.cpp");
+    const std::string ExecSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestExec.cpp");
     assert(ExecSrc.find("static const long CachedArgMax =") != std::string::npos);
 
     // 22. GuestProcessQuery, GuestProcessName, and GuestThreadTID enforce null/wraparound user-pointer guards without sysconf/std::vector.
-    const std::string ProcQuerySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessQuery.cpp");
+    const std::string ProcQuerySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestProcessQuery.cpp");
     assert(ProcQuerySrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(ProcQuerySrc.find("!ValidateGuestBuffer(GuestOutputAddress, sizeof(HostOutput))") != std::string::npos);
     assert(ProcQuerySrc.find("!ValidateGuestBuffer(GuestOutputAddress, sizeof(GuestTidAddress))") != std::string::npos);
     assert(ProcQuerySrc.find("sysconf") == std::string::npos);
     assert(ProcQuerySrc.find("std::vector") == std::string::npos);
 
-    const std::string ProcNameSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessName.cpp");
+    const std::string ProcNameSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestProcessName.cpp");
     assert(ProcNameSrc.find("GuestNameAddress == 0 || GuestNameAddress > MaxAddress || HostName.size() > MaxAddress - GuestNameAddress") !=
            std::string::npos);
     assert(ProcNameSrc.find("sysconf") == std::string::npos);
     assert(ProcNameSrc.find("std::vector") == std::string::npos);
 
-    const std::string ThreadTidSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestThreadTID.cpp");
+    const std::string ThreadTidSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestThreadTID.cpp");
     assert(ThreadTidSrc.find("Frame == nullptr || GuestAddress == 0 || GuestAddress > MaxAddress || sizeof(TID) > MaxAddress - GuestAddress") !=
            std::string::npos);
     assert(ThreadTidSrc.find("sysconf") == std::string::npos);
@@ -570,185 +570,185 @@ int main() {
 
     // 23. GuestAffinity caches host cpumask/possible-CPU sizes and enforces ValidateGuestBuffer;
     // GuestProcessAdvice guards GuestIOV == 0; GuestAdvice avoids sysconf.
-    const std::string AffinitySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAffinity.cpp");
+    const std::string AffinitySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestAffinity.cpp");
     assert(AffinitySrc.find("CachedHostCPUMaskSize") != std::string::npos);
     assert(AffinitySrc.find("CachedPossibleCPUNRIDs") != std::string::npos);
     assert(AffinitySrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(AffinitySrc.find("sysconf") == std::string::npos);
 
-    const std::string ProcAdviceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessAdvice.cpp");
+    const std::string ProcAdviceSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestProcessAdvice.cpp");
     assert(ProcAdviceSrc.find("GuestIOV == 0 || !IsNumericallyValidGuestRange(GuestIOV, DescriptorBytes, GuestAddressLimit)") !=
            std::string::npos);
     assert(ProcAdviceSrc.find("sysconf") == std::string::npos);
 
-    const std::string AdviceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAdvice.cpp");
+    const std::string AdviceSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestAdvice.cpp");
     assert(AdviceSrc.find("sysconf") == std::string::npos);
 
     // 24. GuestFork, GuestForkSyscall, and GuestExec enforce null/FD < 0 guards and clear errno.
-    const std::string ForkSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFork.cpp");
+    const std::string ForkSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestFork.cpp");
     assert(ForkSrc.find("if (Handler == nullptr) {\n    return ErrorResult(EIO);\n  }") != std::string::npos);
     assert(ForkSrc.find("Handler == nullptr || Parent == nullptr || Handler->GetSignalDelegator() == nullptr") != std::string::npos);
 
-    const std::string ForkSysSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestForkSyscall.cpp");
+    const std::string ForkSysSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestForkSyscall.cpp");
     assert(ForkSysSrc.find("errno = 0;") != std::string::npos);
 
     assert(ExecSrc.find("OriginalFD < 0") != std::string::npos);
     assert(ExecSrc.find("Handler == nullptr || Handler->GetCodeLoader() == nullptr") != std::string::npos);
 
     // 25. GuestCloneArguments, GuestCPUQuery, and GuestCapabilities enforce null/wraparound guards and errno hygiene.
-    const std::string CloneArgsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestCloneArguments.cpp");
+    const std::string CloneArgsSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestCloneArguments.cpp");
     assert(CloneArgsSrc.find("GuestAddress != 0 && GuestAddress <= TaskMaximum && Size <= TaskMaximum - GuestAddress") !=
            std::string::npos);
     assert(CloneArgsSrc.find("sysconf") == std::string::npos);
 
-    const std::string CpuQuerySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestCPUQuery.cpp");
+    const std::string CpuQuerySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestCPUQuery.cpp");
     assert(CpuQuerySrc.find("Address == 0 || Address > MaxAddress || sizeof(*Value) > MaxAddress - Address") != std::string::npos);
     assert(CpuQuerySrc.find("sysconf") == std::string::npos);
 
-    const std::string CapsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestCapabilities.cpp");
+    const std::string CapsSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestCapabilities.cpp");
     assert(CapsSrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(CapsSrc.find("errno = 0;") != std::string::npos);
     assert(CapsSrc.find("sysconf") == std::string::npos);
 
     // 26. GuestAltStack, GuestAuxv, and GuestFanotify enforce null/wraparound guards and avoid sysconf.
-    const std::string AltStackSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAltStack.cpp");
+    const std::string AltStackSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestAltStack.cpp");
     assert(AltStackSrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(AltStackSrc.find("GetSignalDelegator() == nullptr") != std::string::npos);
     assert(AltStackSrc.find("sysconf") == std::string::npos);
 
-    const std::string AuxvSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAuxv.cpp");
+    const std::string AuxvSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestAuxv.cpp");
     assert(AuxvSrc.find("Auxv.address == 0 || GuestTarget == 0") != std::string::npos);
     assert(AuxvSrc.find("sysconf") == std::string::npos);
 
-    const std::string FanotifySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFanotify.cpp");
+    const std::string FanotifySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestFanotify.cpp");
     assert(FanotifySrc.find("errno = 0;") != std::string::npos);
     assert(FanotifySrc.find("sysconf") == std::string::npos);
 
     // 27. GuestWait, GuestWaitID, GuestReadlink, and GuestWorkingDirectory enforce null/wraparound guards and errno hygiene.
-    const std::string WaitSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestWait.cpp");
+    const std::string WaitSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestWait.cpp");
     assert(WaitSrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(WaitSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string WaitIDSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestWaitID.cpp");
+    const std::string WaitIDSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestWaitID.cpp");
     assert(WaitIDSrc.find("!IsGuestRangeNumericallyValid(GuestRusage, sizeof(Usage), false)") != std::string::npos);
     assert(WaitIDSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string ReadlinkSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestReadlink.cpp");
+    const std::string ReadlinkSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestReadlink.cpp");
     assert(ReadlinkSrc.find("GuestBuffer == 0 || GuestBuffer > MaxAddress || Result.size() > MaxAddress - GuestBuffer") !=
            std::string::npos);
 
-    const std::string CwdSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestWorkingDirectory.cpp");
+    const std::string CwdSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestWorkingDirectory.cpp");
     assert(CwdSrc.find("GuestBuffer == 0 || GuestBuffer > MaxAddress || CopySize > MaxAddress - GuestBuffer") !=
            std::string::npos);
     assert(CwdSrc.find("errno = 0;") != std::string::npos);
 
     // 28. GuestMessageQueue, GuestMessageQueueAttributes, GuestMessageQueueNotify, and GuestSysVMessage guards.
-    const std::string MqSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMessageQueue.cpp");
+    const std::string MqSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMessageQueue.cpp");
     assert(MqSrc.find("if (GuestAddress == 0) {\n    return NameCopyResult::Fault;") != std::string::npos);
     assert(MqSrc.find("if (Result < 0 || static_cast<std::uint64_t>(Result) > MessageCapacity)") != std::string::npos);
     assert(MqSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
 
-    const std::string MqAttrSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMessageQueueAttributes.cpp");
+    const std::string MqAttrSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMessageQueueAttributes.cpp");
     assert(MqAttrSrc.find("if (FD < 0 && GuestNewAttr == 0) {\n    return ErrorResult(EBADF);") != std::string::npos);
     assert(MqAttrSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
 
-    const std::string MqNotifySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMessageQueueNotify.cpp");
+    const std::string MqNotifySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMessageQueueNotify.cpp");
     assert(MqNotifySrc.find("if (FD < 0 && GuestEvent == 0) {\n    return ErrorResult(EBADF);") != std::string::npos);
     assert(MqNotifySrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
 
-    const std::string SysVMsgSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSysVMessage.cpp");
+    const std::string SysVMsgSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSysVMessage.cpp");
     assert(SysVMsgSrc.find("if (Address == 0 || Size - 1 > std::numeric_limits<std::uint64_t>::max() - Address)") !=
            std::string::npos);
 
     // 29. GuestMessageControl removes unused GuestReadPointer/GuestWritePointer; GuestMountOperations,
     //     GuestMountQuery, GuestLegacyMount, and GuestFilesystemContext enforce null/wraparound guards.
-    const std::string MsgCtlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMessageControl.cpp");
+    const std::string MsgCtlSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMessageControl.cpp");
     assert(MsgCtlSrc.find("GuestReadPointer") == std::string::npos);
     assert(MsgCtlSrc.find("GuestWritePointer") == std::string::npos);
 
-    const std::string MountOpsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMountOperations.cpp");
+    const std::string MountOpsSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMountOperations.cpp");
     assert(MountOpsSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") !=
            std::string::npos);
 
-    const std::string MountQuerySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMountQuery.cpp");
+    const std::string MountQuerySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMountQuery.cpp");
     assert(MountQuerySrc.find("GuestBuffer == 0 ||") != std::string::npos);
     assert(MountQuerySrc.find("GuestMountIDs == 0 ||") != std::string::npos);
 
-    const std::string LegacyMountSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestLegacyMount.cpp");
+    const std::string LegacyMountSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestLegacyMount.cpp");
     assert(LegacyMountSrc.find("Frame == nullptr || GuestData == 0 || HostBuffer == nullptr") != std::string::npos);
 
-    const std::string FsCtxMountSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFilesystemContext.cpp");
+    const std::string FsCtxMountSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestFilesystemContext.cpp");
     assert(FsCtxMountSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") !=
            std::string::npos);
 
     // 30. GuestSemaphore, GuestSemaphoreControl, GuestSharedMemoryControl, and GuestSharedMemoryMapping guards.
-    const std::string SemSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSemaphore.cpp");
+    const std::string SemSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSemaphore.cpp");
     assert(SemSrc.find("GuestRangeFits") != std::string::npos);
 
-    const std::string SemCtlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSemaphoreControl.cpp");
+    const std::string SemCtlSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSemaphoreControl.cpp");
     assert(SemCtlSrc.find("GuestRangeFits") != std::string::npos);
     assert(SemCtlSrc.find("ArgumentCell") != std::string::npos);
 
-    const std::string ShmCtlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSharedMemoryControl.cpp");
+    const std::string ShmCtlSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSharedMemoryControl.cpp");
     assert(ShmCtlSrc.find("GuestRangeFits") != std::string::npos);
 
-    const std::string ShmMapSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSharedMemoryMapping.cpp");
+    const std::string ShmMapSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSharedMemoryMapping.cpp");
     assert(ShmMapSrc.find("(GuestAddress & GuestPageMask) != 0") != std::string::npos);
 
     // 31. GuestScheduler, GuestSchedulerAttributes, GuestResource, and GuestSystemInfo guards.
-    const std::string SchedSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestScheduler.cpp");
+    const std::string SchedSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestScheduler.cpp");
     assert(SchedSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Priority)") !=
            std::string::npos);
     assert(SchedSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string SchedAttrSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSchedulerAttributes.cpp");
+    const std::string SchedAttrSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSchedulerAttributes.cpp");
     assert(SchedAttrSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<uintptr_t>::max()") != std::string::npos);
     assert(SchedAttrSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string ResourceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestResource.cpp");
+    const std::string ResourceSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestResource.cpp");
     assert(ResourceSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Value)") !=
            std::string::npos);
     assert(ResourceSrc.find("CaptureSyscallError()") != std::string::npos);
 
-    const std::string SysInfoSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSystemInfo.cpp");
+    const std::string SysInfoSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSystemInfo.cpp");
     assert(SysInfoSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
     assert(SysInfoSrc.find("errno = 0;") != std::string::npos);
 
     // 32. GuestIdentity, GuestGroups, GuestSetgroups, and GuestNodeCreation enforce null/wraparound guards and errno hygiene.
-    const std::string IdentitySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestIdentity.cpp");
+    const std::string IdentitySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestIdentity.cpp");
     assert(IdentitySrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(IdentitySrc.find("!ValidateGuestBuffer(GuestIDs[Index], sizeof(HostIDs[Index]))") != std::string::npos);
     assert(IdentitySrc.find("!ValidateGuestBuffer(GuestIDs[Index], sizeof(GuestID))") != std::string::npos);
 
-    const std::string GroupsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestGroups.cpp");
+    const std::string GroupsSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestGroups.cpp");
     assert(GroupsSrc.find("!ValidateGuestBuffer(GuestGroups, Bytes)") != std::string::npos);
     assert(GroupsSrc.find("Offset > std::numeric_limits<std::uint32_t>::max() - GuestGroups") != std::string::npos);
 
-    const std::string SetgroupsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSetgroups.cpp");
+    const std::string SetgroupsSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestSetgroups.cpp");
     assert(SetgroupsSrc.find("!ValidateGuestBuffer(GuestGroups, Bytes)") != std::string::npos);
     assert(SetgroupsSrc.find("GuestGroups == 0 || Bytes > std::numeric_limits<std::uint32_t>::max() - GuestGroups") !=
            std::string::npos);
 
-    const std::string NodeSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestNodeCreation.cpp");
+    const std::string NodeSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestNodeCreation.cpp");
     assert(NodeSrc.find("errno = 0;") != std::string::npos);
     assert(NodeSrc.find("Error == 0 ? EIO : Error") != std::string::npos);
 
     // 33. GuestStack, GuestStackGrowth, GuestRobustList, and GuestVDSO enforce null/wraparound guards and errno hygiene.
-    const std::string StackSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestStack.cpp");
+    const std::string StackSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestStack.cpp");
     assert(StackSrc.find("GuestStackPointer == 0 || GuestStackPointer > MaxAddress || StackImage.size() > MaxAddress - GuestStackPointer") !=
            std::string::npos);
     assert(StackSrc.find("GuestAddress == 0 || (GuestAddress & PageMask) != 0") != std::string::npos);
 
-    const std::string StackGrowthSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestStackGrowth.cpp");
+    const std::string StackGrowthSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestStackGrowth.cpp");
     assert(StackGrowthSrc.find("RLIMIT_AS") != std::string::npos);
     assert(StackGrowthSrc.find("RLIMIT_STACK") != std::string::npos);
 
-    const std::string RobustSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestRobustList.cpp");
+    const std::string RobustSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestRobustList.cpp");
     assert(RobustSrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(RobustSrc.find("!ValidateGuestBuffer(LengthOut, sizeof(Length))") != std::string::npos);
     assert(RobustSrc.find("if (CurrentThread == nullptr)") != std::string::npos);
 
-    const std::string VdsoSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestVDSO.cpp");
+    const std::string VdsoSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestVDSO.cpp");
     assert(VdsoSrc.find("GuestAddress == 0 ||\n      Length > std::numeric_limits<std::uint64_t>::max() - GuestAddress") !=
            std::string::npos);
     assert(VdsoSrc.find("Translation.HostAddress == 0 ||") != std::string::npos);

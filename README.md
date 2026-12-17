@@ -5,7 +5,8 @@ WebAssembly64 JIT backend and Linux-on-Wasm runtime layer for [FEX](https://gith
 ## Repository Layout
 
 - `External/FEX`: `wasys-dev/FEX` (`wasm` branch) submodule containing the FEX frontend, IR, and Linux emulation integration.
-- `Source/wafex`, `include/wafex`: Wasm64 JIT backend, IR lowering, runtime imports, and guest/host bridge helpers.
+- `include/wafex`: Public `wafex` ABI and runtime bridge headers.
+- `Source/Tools/LinuxEmulation`: Linux-on-Wasm HLE runtime imports, memory/FD/signal/device bridges.
 - `Source/Interface`: Context runtime, code manager, code cache, and Wasm module transport.
 - `CodeEmitter`: WebAssembly bytecode emitter (`WafexCodeEmitter`).
 - `package.json`: Consumes `@wasys-dev/{code-arena,host-abi-spec,web-devices}` from `wasys-dev/distro` (currently via local `link:` during workspace development; will switch to published npm version ranges upon release).

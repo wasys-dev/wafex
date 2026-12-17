@@ -137,8 +137,8 @@ provider_stub="$fex_build/ThunkLibs/HostLibs/wasm-runtime-provider/runtime-provi
 provider_allow="$fex_build/ThunkLibs/HostLibs/wasm-runtime-provider/runtime-provider-data-imports.allow"
 for input in \
   "$wasm_cxx" "$startup_sysroot" "$fex_source/ThunkLibs/include/common/Host.h" \
-  "$fex_source/ThunkLibs/include/common/Guest.h" "$jit_source/Source/wafex/CallbackPacker.h" \
-  "$jit_source/Source/wafex/ThunkArguments.h" "$host_thunkgen" "$host_args_file" \
+  "$fex_source/ThunkLibs/include/common/Guest.h" "$jit_source/Source/Interface/Thunk/CallbackPacker.h" \
+  "$jit_source/Source/Tools/LinuxEmulation/ThunkArguments.h" "$host_thunkgen" "$host_args_file" \
   "$provider_stub" "$provider_allow" "$thunk_fixture/api.h" "$thunk_fixture/interface.cpp" \
   "$thunk_fixture/Guest.cpp" "$thunk_fixture/Host.cpp" "$thunk_fixture/implementation.cpp" \
   "$consumer_fixture" "$rootfs_paths_helper"; do
@@ -151,10 +151,10 @@ done
 for relative in \
   Source/Interface/Thunk/CallbackRegistry.cpp \
   Source/Interface/Thunk/CallbackTrampoline.cpp \
-  Source/wafex/CallbackRegistry.h \
-  Source/wafex/CallbackABI.h \
-  Source/wafex/CallbackPacker.h \
-  Source/wafex/CallbackTrampoline.h; do
+  Source/Interface/Thunk/CallbackRegistry.h \
+  Source/Interface/Thunk/CallbackABI.h \
+  Source/Interface/Thunk/CallbackPacker.h \
+  Source/Interface/Thunk/CallbackTrampoline.h; do
   [[ -f $jit_source/$relative ]] || fail "FEX build source is missing callback ABI input: $relative"
   canonical_hash="$(sha256sum -- "$script_dir/../$relative" | awk '{print $1}')"
   build_hash="$(sha256sum -- "$jit_source/$relative" | awk '{print $1}')"

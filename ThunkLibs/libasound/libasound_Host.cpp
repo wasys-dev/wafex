@@ -7,7 +7,7 @@ $end_info$
 
 #include "AlsaBridgeRuntime.h"
 #include "common/Host.h"
-#include "wafex/ThunkArguments.h"
+#include "Tools/LinuxEmulation/ThunkArguments.h"
 
 #include <algorithm>
 #include <atomic>

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
-#include "wafex/SoftFloatUnary.h"
+#include "Tools/LinuxEmulation/SoftFloatUnary.h"
 #include "ScalarLoopOps.h"
 #include "SingleStepOps.h"
 #include "VectorState.h"
-#include "wafex/FastSyscallContext.h"
-#include "wafex/GuestAddressSpace.h"
-#include "wafex/GuestMemoryCache.h"
-#include "wafex/TailCache.h"
+#include "Tools/LinuxEmulation/FastSyscallContext.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/TailCache.h"
 
 #include <algorithm>
 #include <span>

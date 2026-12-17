@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/HostSyscall.h"
+#include "Tools/LinuxEmulation/HostSyscall.h"
 
 #include <array>
 #include <cassert>

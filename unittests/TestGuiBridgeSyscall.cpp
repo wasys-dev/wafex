@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "wafex/DisplayBridgeABI.h"
 #include "wafex/GpuBridgeABI.h"
-#include "wafex/GuestDisplayGpuBridge.h"
+#include "Tools/LinuxEmulation/GuestDisplayGpuBridge.h"
 #include "wafex/GuestGuiBridgeABI.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -270,24 +270,24 @@ int main() {
       assert(In.is_open());
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
-    const std::string Src = ReadSrc("Source/Interface/HLE/GuestBlockIoctl.cpp");
+    const std::string Src = ReadSrc("Source/Tools/LinuxEmulation/GuestBlockIoctl.cpp");
     assert(Src.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
     assert(Src.find("IsValidGuestRange") != std::string::npos);
     assert(Src.find("Error == 0 ? EIO : Error") != std::string::npos);
 
-    const std::string ThunksSrc = ReadSrc("Source/Interface/HLE/WasmThunks.cpp");
+    const std::string ThunksSrc = ReadSrc("Source/Tools/LinuxEmulation/WasmThunks.cpp");
     assert(ThunksSrc.find("if (!std::has_single_bit(Alignment))") != std::string::npos);
     assert(ThunksSrc.find("OriginalRSP < RedZone || static_cast<uint64_t>(Size) > OriginalRSP - RedZone") != std::string::npos);
     assert(ThunksSrc.find("GuestPacket > std::numeric_limits<uint64_t>::max() - static_cast<uint64_t>(Size)") != std::string::npos);
 
-    const std::string ThunkArgsSrc = ReadSrc("Source/Interface/HLE/ThunkArguments.cpp");
+    const std::string ThunkArgsSrc = ReadSrc("Source/Tools/LinuxEmulation/ThunkArguments.cpp");
     assert(ThunkArgsSrc.find("Size64 > std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
     assert(ThunkArgsSrc.find("Offset64 > std::numeric_limits<uint64_t>::max() - GuestBase") != std::string::npos);
 
-    const std::string RuntimeImportsSrc = ReadSrc("Source/Interface/HLE/RuntimeImports.cpp");
+    const std::string RuntimeImportsSrc = ReadSrc("Source/Tools/LinuxEmulation/RuntimeImports.cpp");
     assert(RuntimeImportsSrc.find("Config.FunctionImports.reserve(Config.FunctionImports.size() + 30);") != std::string::npos);
 
-    const std::string TelemetrySrc = ReadSrc("Source/Interface/HLE/GuestTelemetry.cpp");
+    const std::string TelemetrySrc = ReadSrc("Source/Tools/LinuxEmulation/GuestTelemetry.cpp");
     assert(TelemetrySrc.find("if (Frame == nullptr)") != std::string::npos);
     assert(TelemetrySrc.find("Index >= static_cast<std::uint32_t>(FEXCore::Telemetry::TYPE_LAST)") != std::string::npos);
   }

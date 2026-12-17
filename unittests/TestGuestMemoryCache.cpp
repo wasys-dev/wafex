@@ -3,8 +3,8 @@
 #undef NDEBUG
 #endif
 
-#include "wafex/GuestMemoryCache.h"
-#include "wafex/FrameProfile.h"
+#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Interface/Core/FrameProfile.h"
 
 #include <atomic>
 #include <cassert>
@@ -316,7 +316,7 @@ int main() {
     assert(TrampolineSrc.find("MaxCallbackParameters = 256") != std::string::npos);
     assert(TrampolineSrc.find("MaxMemory64Pages = uint64_t{1} << 48") != std::string::npos);
 
-    const std::string MapAnonSrc = ReadFileStr(Root + "Source/Interface/HLE/SoftwareMapAnonymous.cpp");
+    const std::string MapAnonSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SoftwareMapAnonymous.cpp");
     assert(MapAnonSrc.find("const bool NeedsGuestPlacement = !Fixed && !NoReplace;") != std::string::npos);
     assert(MapAnonSrc.find("DefaultAnonymousPlacementLimit = (1ULL << 47) - GuestPageSize;") != std::string::npos);
     assert(MapAnonSrc.find("ErrorResult(errno != 0 ? errno : ENOMEM)") != std::string::npos);
@@ -326,27 +326,27 @@ int main() {
     assert(CodeMgrSrc.find("if (Body.Data == nullptr || Body.Size == 0)") != std::string::npos);
     assert(CodeMgrSrc.find("Previous->Last != UINT64_MAX && Previous->Last + 1 == HandleId") != std::string::npos);
 
-    const std::string CodeInvSrc = ReadFileStr(Root + "Source/Interface/HLE/CodeInvalidation.cpp");
+    const std::string CodeInvSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/CodeInvalidation.cpp");
     assert(CodeInvSrc.find("Frame == nullptr") != std::string::npos);
     assert(CodeInvSrc.find("Thread == nullptr") != std::string::npos);
     assert(CodeInvSrc.find("Thread->CTX == nullptr") != std::string::npos);
     assert(CodeInvSrc.find("WafexBumpTailCacheEpoch()") != std::string::npos);
 
-    const std::string CodeValSrc = ReadFileStr(Root + "Source/Interface/HLE/CodeValidation.cpp");
+    const std::string CodeValSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/CodeValidation.cpp");
     assert(CodeValSrc.find("Length == 0 || Length > MaximumCodeValidationLength") != std::string::npos);
     assert(CodeValSrc.find("std::numeric_limits<std::uint64_t>::max() - Address") != std::string::npos);
     assert(CodeValSrc.find("RecordInstructionFetchFault(Frame, FaultAddress)") != std::string::npos);
 
-    const std::string MapFileSrc = ReadFileStr(Root + "Source/Interface/HLE/SoftwareMapFile.cpp");
+    const std::string MapFileSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SoftwareMapFile.cpp");
     assert(MapFileSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
     assert(MapFileSrc.find("static_cast<std::uint64_t>(Offset) > std::numeric_limits<std::uint64_t>::max() - RoundedLength") !=
            std::string::npos);
 
-    const std::string MapRemapSrc = ReadFileStr(Root + "Source/Interface/HLE/SoftwareMapRemap.cpp");
+    const std::string MapRemapSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SoftwareMapRemap.cpp");
     assert(MapRemapSrc.find("RoundGuestLength") != std::string::npos);
     assert(MapRemapSrc.find("RangeEnd") != std::string::npos);
 
-    const std::string SharedAnonSrc = ReadFileStr(Root + "Source/Interface/HLE/SharedAnonymousBacking.cpp");
+    const std::string SharedAnonSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp");
     assert(SharedAnonSrc.find("ObjectSize > std::numeric_limits<std::uint64_t>::max() - ObjectHostBase") != std::string::npos);
   }
 
@@ -458,12 +458,12 @@ int main() {
       return Out;
     };
 
-    const std::string GuestMemHdr = ReadFileStr(Root + "Source/wafex/GuestMemory.h");
+    const std::string GuestMemHdr = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMemory.h");
     assert(GuestMemHdr.find("WafexGetThreadGuestMemoryPageCache") != std::string::npos);
     assert(GuestMemHdr.find("WafexMemoryBulkSet") != std::string::npos);
     assert(GuestMemHdr.find("WafexMemoryBulkCopy") != std::string::npos);
 
-    const std::string GuestMemSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMemory.cpp");
+    const std::string GuestMemSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMemory.cpp");
     assert(GuestMemSrc.find("GlobalGuestMemorySeq.fetch_add") == std::string::npos);
     assert(GuestMemSrc.find("WafexMemoryBulkSet") != std::string::npos);
     assert(GuestMemSrc.find("WafexMemoryBulkCopy") != std::string::npos);
@@ -472,7 +472,7 @@ int main() {
     assert(GuestMemSrc.find("CurDst, ChunkBytes") != std::string::npos);
     assert(GuestMemSrc.find("OverlapForward") != std::string::npos);
 
-    const std::string AddressSpaceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAddressSpace.cpp");
+    const std::string AddressSpaceSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestAddressSpace.cpp");
     assert(AddressSpaceSrc.find("WasmGuestMemorySeqWriteScope") != std::string::npos);
 
     const std::string DispatcherSrc = ReadFileStr(Root + "Source/Interface/Core/Dispatcher/Dispatcher.cpp");

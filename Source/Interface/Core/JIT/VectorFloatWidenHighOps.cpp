@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 #include "ExecutionFPControl.h"
-#include "wafex/SSEHalf.h"
+#include "Tools/LinuxEmulation/SSEHalf.h"
 #include "SSEExceptionOps.h"
 
 #include <array>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/WasmThreadPool.h"
+#include "Tools/LinuxEmulation/WasmThreadPool.h"
 
 #include <atomic>
 #include <chrono>

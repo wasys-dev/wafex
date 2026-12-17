@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "IRCompiler.h"
-#include "wafex/SoftFloat.h"
+#include "Tools/LinuxEmulation/SoftFloat.h"
 
 #include <cstdint>
 

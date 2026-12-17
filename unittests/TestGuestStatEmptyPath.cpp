@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/GuestPath.h"
-#include "wafex/GuestStat.h"
-#include "wafex/UserMemory.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestPath.h"
+#include "Tools/LinuxEmulation/GuestStat.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 #include "LinuxSyscalls/FileManagement.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/x64/Types.h"
@@ -128,57 +128,57 @@ int main() {
       assert(In.is_open());
       return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     };
-    const std::string StatxSrc = ReadText("Source/Interface/HLE/GuestStatx.cpp");
+    const std::string StatxSrc = ReadText("Source/Tools/LinuxEmulation/GuestStatx.cpp");
     assert(StatxSrc.find("GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(GuestStatx)") != std::string::npos);
-    const std::string OpenAt2Src = ReadText("Source/Interface/HLE/GuestOpenAt2.cpp");
+    const std::string OpenAt2Src = ReadText("Source/Tools/LinuxEmulation/GuestOpenAt2.cpp");
     assert(OpenAt2Src.find("GuestHow == 0 || GuestHow > std::numeric_limits<std::uint64_t>::max() - sizeof(HostHow)") !=
            std::string::npos);
     assert(OpenAt2Src.find("ValidateOpenHow") != std::string::npos);
 
     // 7. Verify GuestStatFS.cpp, GuestCacheStat.cpp, and GuestFileHandle.cpp guards & deferred F_GETFD.
-    const std::string StatFSSrc = ReadText("Source/Interface/HLE/GuestStatFS.cpp");
+    const std::string StatFSSrc = ReadText("Source/Tools/LinuxEmulation/GuestStatFS.cpp");
     assert(StatFSSrc.find("GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(Guest)") != std::string::npos);
     assert(StatFSSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
     assert(StatFSSrc.find("if (FEX::HLE::_SyscallHandler == nullptr)") != std::string::npos);
 
-    const std::string CacheStatSrc = ReadText("Source/Interface/HLE/GuestCacheStat.cpp");
+    const std::string CacheStatSrc = ReadText("Source/Tools/LinuxEmulation/GuestCacheStat.cpp");
     assert(CacheStatSrc.find("CheckDescriptorOnFault") != std::string::npos);
     assert(CacheStatSrc.find("Size <= UINTPTR_MAX - Address") != std::string::npos);
 
-    const std::string HandleSrc = ReadText("Source/Interface/HLE/GuestFileHandle.cpp");
+    const std::string HandleSrc = ReadText("Source/Tools/LinuxEmulation/GuestFileHandle.cpp");
     assert(HandleSrc.find("if (GuestAddress == 0) {\n    return false;\n  }") != std::string::npos);
     assert(HandleSrc.find("FEX::HLE::_SyscallHandler != nullptr") != std::string::npos);
 
     // 8. Verify GuestPathAt.cpp and GuestPathOps.cpp empty-path, invalid dirfd, and errno hygiene.
-    const std::string PathAtSrc = ReadText("Source/Interface/HLE/GuestPathAt.cpp");
+    const std::string PathAtSrc = ReadText("Source/Tools/LinuxEmulation/GuestPathAt.cpp");
     assert(PathAtSrc.find("IsInvalidRelativeDirFD") != std::string::npos);
     assert(PathAtSrc.find("AT_FDCWD") != std::string::npos);
     assert(PathAtSrc.find("AT_EMPTY_PATH") != std::string::npos);
     assert(PathAtSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string PathOpsSrc = ReadText("Source/Interface/HLE/GuestPathOps.cpp");
+    const std::string PathOpsSrc = ReadText("Source/Tools/LinuxEmulation/GuestPathOps.cpp");
     assert(PathOpsSrc.find("ResultFromHostCall") != std::string::npos);
     assert(PathOpsSrc.find("ErrorResult(ENOENT)") != std::string::npos);
     assert(PathOpsSrc.find("errno = 0;") != std::string::npos);
 
     // 9. XAttr, XattrAt, and Utimens wrappers guard null/overflow user ranges, fast-fail negative FDs, and clear errno.
-    const std::string XAttrSrc = ReadText("Source/Interface/HLE/GuestXAttr.cpp");
+    const std::string XAttrSrc = ReadText("Source/Tools/LinuxEmulation/GuestXAttr.cpp");
     assert(XAttrSrc.find("GuestOutput == 0 || GuestOutput > UINTPTR_MAX || Result - 1 > UINTPTR_MAX - static_cast<uintptr_t>(GuestOutput)") !=
            std::string::npos);
     assert(XAttrSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
     assert(XAttrSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string XAttrWriteSrc = ReadText("Source/Interface/HLE/GuestXAttrWrite.cpp");
+    const std::string XAttrWriteSrc = ReadText("Source/Tools/LinuxEmulation/GuestXAttrWrite.cpp");
     assert(XAttrWriteSrc.find("GuestValue == 0 || GuestValue > UINTPTR_MAX || Size - 1 > UINTPTR_MAX - static_cast<uintptr_t>(GuestValue)") !=
            std::string::npos);
     assert(XAttrWriteSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
     assert(XAttrWriteSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string XattrAtSrc = ReadText("Source/Interface/HLE/GuestXattrAt.cpp");
+    const std::string XattrAtSrc = ReadText("Source/Tools/LinuxEmulation/GuestXattrAt.cpp");
     assert(XattrAtSrc.find("if (Address == 0 || Address > UINTPTR_MAX)") != std::string::npos);
     assert(XattrAtSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string UtimensSrc = ReadText("Source/Interface/HLE/GuestUtimens.cpp");
+    const std::string UtimensSrc = ReadText("Source/Tools/LinuxEmulation/GuestUtimens.cpp");
     assert(UtimensSrc.find("GuestTimes > UINTPTR_MAX || sizeof(GuestTimesValue) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestTimes)") !=
            std::string::npos);
     assert(UtimensSrc.find("Address == 0 || Address > UINTPTR_MAX || sizeof(GuestTimes) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(Address)") !=
@@ -189,39 +189,39 @@ int main() {
     assert(FDGetPos != std::string::npos);
     assert(XAttrSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }", FDGetPos) != std::string::npos);
 
-    const std::string BpfSrc = ReadText("Source/Interface/HLE/GuestBpf.cpp");
+    const std::string BpfSrc = ReadText("Source/Tools/LinuxEmulation/GuestBpf.cpp");
     assert(BpfSrc.find("long DuplicateGuestFD(std::int32_t GuestFD)") != std::string::npos);
     assert(BpfSrc.find("if (GuestFD < 0) {\n    return -EBADF;\n  }") != std::string::npos);
     assert(BpfSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string LSMSrc = ReadText("Source/Interface/HLE/GuestLSM.cpp");
+    const std::string LSMSrc = ReadText("Source/Tools/LinuxEmulation/GuestLSM.cpp");
     assert(LSMSrc.find("ValidGuestRange(std::uint64_t Address, std::size_t Size)") != std::string::npos);
     assert(LSMSrc.find("if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max())") != std::string::npos);
     assert(LSMSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string QuotaSrc = ReadText("Source/Interface/HLE/GuestQuota.cpp");
+    const std::string QuotaSrc = ReadText("Source/Tools/LinuxEmulation/GuestQuota.cpp");
     assert(QuotaSrc.find("GuestRangeFits(std::uint64_t Address, std::size_t Size)") != std::string::npos);
     assert(QuotaSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string SyslogSrc = ReadText("Source/Interface/HLE/GuestSyslog.cpp");
+    const std::string SyslogSrc = ReadText("Source/Tools/LinuxEmulation/GuestSyslog.cpp");
     assert(SyslogSrc.find("IsGuestTaskRange(std::uint64_t Address, std::size_t Size, std::uint64_t Limit)") != std::string::npos);
     assert(SyslogSrc.find("errno = 0;") != std::string::npos);
 
     // 11. Verify GuestLegacyFileTime, GuestLegacyMmap, GuestLegacyUname, and GuestMiscSyscalls guards.
-    const std::string LegacyTimeSrc = ReadText("Source/Interface/HLE/GuestLegacyFileTime.cpp");
+    const std::string LegacyTimeSrc = ReadText("Source/Tools/LinuxEmulation/GuestLegacyFileTime.cpp");
     assert(LegacyTimeSrc.find("CopyGuestTimes(std::uint64_t GuestTimes, T& Out)") != std::string::npos);
     assert(LegacyTimeSrc.find("GuestTimes > UINTPTR_MAX || sizeof(T) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestTimes)") !=
            std::string::npos);
     assert(LegacyTimeSrc.find("errno = 0;") != std::string::npos);
 
-    const std::string LegacyMmapSrc = ReadText("Source/Interface/HLE/GuestLegacyMmap.cpp");
+    const std::string LegacyMmapSrc = ReadText("Source/Tools/LinuxEmulation/GuestLegacyMmap.cpp");
     assert(LegacyMmapSrc.find("GuestArguments == 0 || sizeof(Captured) - 1 > UINT32_MAX - GuestArguments") != std::string::npos);
 
-    const std::string LegacyUnameSrc = ReadText("Source/Interface/HLE/GuestLegacyUname.cpp");
+    const std::string LegacyUnameSrc = ReadText("Source/Tools/LinuxEmulation/GuestLegacyUname.cpp");
     assert(LegacyUnameSrc.find("GuestOutput == 0 || sizeof(GuestUtsname) - 1 > UINT32_MAX - GuestOutput") != std::string::npos);
     assert(LegacyUnameSrc.find("FEX::HLE::_SyscallHandler == nullptr") != std::string::npos);
 
-    const std::string MiscSrc = ReadText("Source/Interface/HLE/GuestMiscSyscalls.cpp");
+    const std::string MiscSrc = ReadText("Source/Tools/LinuxEmulation/GuestMiscSyscalls.cpp");
     assert(MiscSrc.find("errno = 0;") != std::string::npos);
   }
 

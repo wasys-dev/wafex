@@ -3,13 +3,13 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-source_file="$script_dir/../Source/Interface/HLE/SharedMemoryAccess.wat"
+source_file="$script_dir/../Source/Tools/LinuxEmulation/SharedMemoryAccess.wat"
 
 usage() {
   cat <<'EOF'
 Usage: build-shared-memory-access.sh OUTPUT.wasm
 
-Assemble Source/Interface/HLE/SharedMemoryAccess.wat with threads, memory64,
+Assemble Source/Tools/LinuxEmulation/SharedMemoryAccess.wat with threads, memory64,
 and multi-memory enabled. Add an empty dylink.0 meminfo subsection and publish
 the completed module atomically at OUTPUT.wasm.
 EOF

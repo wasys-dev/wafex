@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #define _GNU_SOURCE
-#include "wafex/BorrowedForkTLS.h"
+#include "Tools/LinuxEmulation/BorrowedForkTLS.h"
 
 #include <errno.h>
 #include <pthread.h>

@@ -3188,7 +3188,7 @@ def sync_runtime_dir(args):
     if not isinstance(manifest, dict) or not re.fullmatch(r"[0-9a-f]{40}", str(manifest.get("distroRevision", ""))):
         raise ValueError(f"invalid distroRevision in {manifest_path}")
     manifest_helpers = sorted(set(manifest.get("helpers") or []))
-    cpp = PROJECT / "Source/Interface/HLE/RuntimeImports.cpp"
+    cpp = PROJECT / "Source/Tools/LinuxEmulation/RuntimeImports.cpp"
     expected_helpers = sorted(set(re.findall(r'"(Wafex\w+)"', cpp.read_text(encoding="utf-8"))))
     if manifest_helpers != expected_helpers:
         raise ValueError(
@@ -3637,7 +3637,7 @@ def build(args):
     ):
         if not asset.is_file() or not asset.stat().st_size:
             raise ValueError(f"required base kernel asset missing or empty: {asset}")
-    cpp = PROJECT / "Source/Interface/HLE/RuntimeImports.cpp"
+    cpp = PROJECT / "Source/Tools/LinuxEmulation/RuntimeImports.cpp"
     helpers = sorted(
         set(
             args.helper

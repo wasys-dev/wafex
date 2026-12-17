@@ -796,7 +796,7 @@ test("worker.js onPcmChunk slices exact chunk bytes without detaching pcmScratch
   // 2. Verify patch_compiled_worker_js upgrades legacy onPcmChunk(chunk) { const buf = chunk.samples.buffer; }
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const builderScript = path.join(repoRoot, "scripts/build-code-arena-runtime.py");
-  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Tools/LinuxEmulation/RuntimeImports.cpp"), "utf8");
   const helpers = [...new Set([...cppText.matchAll(/"(Wafex\w+)"/g)].map((m) => m[1]))].sort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w178-audio-patch-"));
   try {

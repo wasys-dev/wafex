@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestEpollInternal.h"
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/GuestSelect.h"
-#include "wafex/UserMemory.h"
+#include "Tools/LinuxEmulation/GuestEpollInternal.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestSelect.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 

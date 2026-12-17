@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include <wafex/Passes.h>
+#include "Interface/IR/WasmPasses.h"
 
 #include "Interface/Core/JIT/IRCompiler.h"
 #include "Interface/IR/Passes/RegisterAllocationPass.h"

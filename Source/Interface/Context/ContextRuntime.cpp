@@ -4,14 +4,14 @@
 #if defined(ARCHITECTURE_wasm64)
 #include "Interface/Core/Frontend.h"
 #include "Interface/Core/JIT/DebugData.h"
-#include "wafex/Backend.h"
+#include "Interface/Core/Backend.h"
 #include "Interface/Core/LookupCache.h"
-#include "wafex/GuestAddressSpace.h"
-#include "wafex/GuestMemory.h"
-#include "wafex/GuestMemoryCache.h"
-#include "wafex/GuestThreadSegments.h"
-#include "wafex/GeneratedCodeFork.h"
-#include "wafex/TailCache.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Tools/LinuxEmulation/GuestMemoryCache.h"
+#include "Tools/LinuxEmulation/GuestThreadSegments.h"
+#include "Interface/Core/GeneratedCodeFork.h"
+#include "Interface/Core/TailCache.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>

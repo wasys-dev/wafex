@@ -2,9 +2,9 @@
 // Native bitmap regression for WasmGuestPrivateFileState. Build with:
 //   c++ -std=c++20 -fsanitize=address -g -O1 -ISource \
 //     -IExternal/FEX/FEXCore/include test/fixtures/guest-private-file-state.cpp \
-//     Source/Interface/HLE/GuestBacking.cpp -o /tmp/guest-private-file-state
+//     Source/Tools/LinuxEmulation/GuestBacking.cpp -o /tmp/guest-private-file-state
 //   /tmp/guest-private-file-state
-#include "wafex/GuestBacking.h"
+#include "Tools/LinuxEmulation/GuestBacking.h"
 
 #include <cerrno>
 #include <cstdint>

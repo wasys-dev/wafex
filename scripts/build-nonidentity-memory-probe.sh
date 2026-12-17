@@ -89,7 +89,7 @@ if not sdk_root:
     raise SystemExit("CMakeCache.txt has no WAFEX64_SDK_ROOT:PATH")
 
 database = json.loads((build / "compile_commands.json").read_text())
-entry = next((item for item in database if item["file"].endswith("/Source/Interface/HLE/GuestMemory.cpp")), None)
+entry = next((item for item in database if item["file"].endswith("/Source/Tools/LinuxEmulation/GuestMemory.cpp")), None)
 if entry is None:
     raise SystemExit("compile database has no GuestMemory.cpp entry")
 tokens = shlex.split(entry["command"])
@@ -108,13 +108,13 @@ flags.append("-Wno-mismatched-tags")
 compiler = str(pathlib.Path(sdk_root) / "bin/wasm-linux-dlopen-c++")
 sources = [
     prototype / "test/nonidentity-memory.cpp",
-    prototype / "Source/Interface/HLE/GuestMemory.cpp",
-    prototype / "Source/Interface/HLE/GuestAddressSpace.cpp",
-    prototype / "Source/Interface/HLE/GuestBacking.cpp",
-    prototype / "Source/Interface/HLE/SharedFileBacking.cpp",
-    prototype / "Source/Interface/HLE/UserMemory.cpp",
-    prototype / "Source/Interface/HLE/InstructionFetch.cpp",
-    prototype / "Source/Interface/HLE/GuestExecutionScope.cpp",
+    prototype / "Source/Tools/LinuxEmulation/GuestMemory.cpp",
+    prototype / "Source/Tools/LinuxEmulation/GuestAddressSpace.cpp",
+    prototype / "Source/Tools/LinuxEmulation/GuestBacking.cpp",
+    prototype / "Source/Tools/LinuxEmulation/SharedFileBacking.cpp",
+    prototype / "Source/Tools/LinuxEmulation/UserMemory.cpp",
+    prototype / "Source/Tools/LinuxEmulation/InstructionFetch.cpp",
+    prototype / "Source/Tools/LinuxEmulation/GuestExecutionScope.cpp",
 ]
 for source in sources:
     if not source.is_file():

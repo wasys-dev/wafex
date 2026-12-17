@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/AnonymousMapping.h"
-#include "wafex/GuestAddressSpace.h"
-#include "wafex/GuestMemoryCache.h"
+#include "Tools/LinuxEmulation/AnonymousMapping.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestMemoryCache.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -477,42 +477,42 @@ int main() {
       return Out;
     };
 
-    const std::string MapFileSrc = ReadFileStr(Root + "Source/Interface/HLE/SoftwareMapFile.cpp");
+    const std::string MapFileSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SoftwareMapFile.cpp");
     CHECK(MapFileSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
     CHECK(MapFileSrc.find("if (Offset < 0 || (static_cast<std::uint64_t>(Offset) & (GuestPageSize - 1)) != 0)") != std::string::npos);
     CHECK(MapFileSrc.find("if ((Fixed || NoReplace) && (Address & (GuestPageSize - 1)) != 0)") != std::string::npos);
 
-    const std::string GuestMemorySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMemory.cpp");
+    const std::string GuestMemorySrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestMemory.cpp");
     CHECK(GuestMemorySrc.find("std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
     CHECK(GuestMemorySrc.find("sysconf") == std::string::npos);
 
-    const std::string CpuFeaturesSrc = ReadFileStr(Root + "Source/Interface/HLE/CPUFeatures.cpp");
+    const std::string CpuFeaturesSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/CPUFeatures.cpp");
     CHECK(CpuFeaturesSrc.find("errno = 0;") != std::string::npos);
     CHECK(CpuFeaturesSrc.find("sysconf") == std::string::npos);
 
-    const std::string AddrSpaceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAddressSpace.cpp");
+    const std::string AddrSpaceSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestAddressSpace.cpp");
     CHECK(AddrSpaceSrc.find("*Region.BackingBase == 0 || *Region.BackingBase > MaxAddress || CopyLength > MaxAddress - *Region.BackingBase") !=
           std::string::npos);
     CHECK(AddrSpaceSrc.find("sysconf") == std::string::npos);
 
-    const std::string AnonMapSrc = ReadFileStr(Root + "Source/Interface/HLE/AnonymousMapping.cpp");
+    const std::string AnonMapSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/AnonymousMapping.cpp");
     CHECK(AnonMapSrc.find("sysconf") == std::string::npos);
 
     // Wave 331 checks: ProcessorInfo, InstructionFetch, ClassicBPF, Random, HostFeatures.
-    const std::string ProcInfoSrc = ReadFileStr(Root + "Source/Interface/HLE/ProcessorInfo.cpp");
+    const std::string ProcInfoSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/ProcessorInfo.cpp");
     CHECK(ProcInfoSrc.find("errno = 0;") != std::string::npos);
     CHECK(ProcInfoSrc.find("const int Error = errno != 0 ? errno : EIO;") != std::string::npos);
 
-    const std::string InstrFetchSrc = ReadFileStr(Root + "Source/Interface/HLE/InstructionFetch.cpp");
+    const std::string InstrFetchSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/InstructionFetch.cpp");
     CHECK(InstrFetchSrc.find("Translation.Length > Remaining") != std::string::npos);
     CHECK(InstrFetchSrc.find("if (GuestAddress == 0) {\n    *FaultAddress = 0;\n    return false;\n  }") != std::string::npos);
     CHECK(InstrFetchSrc.find("Length - 1 > std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
 
-    const std::string BpfSrc = ReadFileStr(Root + "Source/Interface/HLE/ClassicBPF.cpp");
+    const std::string BpfSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/ClassicBPF.cpp");
     CHECK(BpfSrc.find("Filter.empty() || Filter.size() > MaxInstructions") != std::string::npos);
     CHECK(BpfSrc.find("Inst.k <= sizeof(seccomp_data) - sizeof(std::uint32_t)") != std::string::npos);
 
-    const std::string RandomSrc = ReadFileStr(Root + "Source/Interface/HLE/Random.cpp");
+    const std::string RandomSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/Random.cpp");
     CHECK(RandomSrc.find("Result == static_cast<long>(sizeof(Value))") != std::string::npos);
 
     const std::string HostFeatSrc = ReadFileStr(Root + "Source/Common/HostFeatures.cpp");

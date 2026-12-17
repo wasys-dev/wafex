@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "wafex/GuestAddressSpace.h"
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/GuestMemory.h"
-#include "wafex/InstructionFetch.h"
-#include "wafex/UserMemory.h"
+#include "Tools/LinuxEmulation/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestExecutionScope.h"
+#include "Tools/LinuxEmulation/GuestMemory.h"
+#include "Tools/LinuxEmulation/InstructionFetch.h"
+#include "Tools/LinuxEmulation/UserMemory.h"
 
 #include "Interface/Core/CPUBackend.h"
 #include "Interface/Core/Frontend.h"

@@ -257,7 +257,7 @@ endif()
 target_link_libraries(WafexCodeRuntime PRIVATE ${CMAKE_DL_LIBS})
 
 if(ARCHITECTURE_wasm64 OR WAFEX_BUILD_LINUX_RUNTIME)
-  target_sources(WafexCodeRuntime PRIVATE Source/Interface/HLE/UserPoll.cpp)
+  target_sources(WafexCodeRuntime PRIVATE Source/Tools/LinuxEmulation/UserPoll.cpp)
   target_link_options(WafexCodeRuntime INTERFACE
     "-Wl,--undefined=__wasm_user_poll_abi"
     "-Wl,--export=__tls_base"
@@ -451,32 +451,32 @@ function(wafex_configure_runtime_sources Target)
         WAFEX_CODE_ARENA=1 WAFEX_CODE_ARENA_SLOTS=32768)
   endif()
   set_source_files_properties(
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAddressSpace.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestProcMaps.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestMappings.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/ELFImage.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestBacking.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SharedFileBacking.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SharedFileCodeInvalidation.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SharedAnonymousBacking.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/FixedELFImage.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/FixedELFLoader.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SoftwareMapAnonymous.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestStackGrowth.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SoftwareMapRemap.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAdvice.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestProcessAdvice.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SoftwareMapFile.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestExec.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestExecFilename.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestInProcessExec.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestFileAttributes.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestNodeCreation.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestLegacyMount.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestStack.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestAddressSpace.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestProcMaps.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestMappings.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/ELFImage.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestBacking.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/SharedFileBacking.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/SharedFileCodeInvalidation.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/FixedELFImage.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/FixedELFLoader.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/SoftwareMapAnonymous.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestStackGrowth.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/SoftwareMapRemap.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestAdvice.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestProcessAdvice.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/SoftwareMapFile.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestExec.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestExecFilename.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestInProcessExec.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestFileAttributes.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestNodeCreation.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestLegacyMount.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/GuestStack.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Context/ContextRuntime.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/WasmThunks.cpp"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/LinuxSyscalls/Seccomp/SeccompEmulator.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/WasmThunks.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp"
     TARGET_DIRECTORY ${Target}
     PROPERTIES COMPILE_OPTIONS "-fexceptions"
   )
@@ -542,45 +542,45 @@ target_sources(WafexBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher/Dispatcher.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher/Wasm64Stack.s"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher/Wasm64ThreadExit.s"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/WasmThunks.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/CPUFeatures.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/ProcessorInfo.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Random.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/RuntimeImports.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMemory.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLegacyMmap.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAddressSpace.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestBacking.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedFileBacking.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedAnonymousBacking.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/InstructionFetch.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/CodeValidation.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAIO.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestNuma.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocket.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocketCall.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPath.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPathOps.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestWorkingDirectory.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestTime.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSleep.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFD.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestEpoll.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/ThunkArguments.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestRandom.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftFloat.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SSEFloat32.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SSEFloat64.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SSEFMA.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SSEHalf.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftFloatInteger.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftFloatUnary.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftFloatCompare.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/UserMemory.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/UserMemoryPartial.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestExecutionScope.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/ClassicBPF.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/CodeInvalidation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/WasmThunks.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/CPUFeatures.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/ProcessorInfo.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/Random.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/RuntimeImports.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMemory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLegacyMmap.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAddressSpace.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestBacking.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedFileBacking.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/InstructionFetch.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/CodeValidation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAIO.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestNuma.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSocket.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSocketCall.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestPath.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestPathOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestWorkingDirectory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestTime.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSleep.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFD.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestEpoll.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/ThunkArguments.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestRandom.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftFloat.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SSEFloat32.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SSEFloat64.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SSEFMA.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SSEHalf.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftFloatInteger.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftFloatUnary.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftFloatCompare.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/UserMemory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/UserMemoryPartial.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestExecutionScope.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/ClassicBPF.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/CodeInvalidation.cpp"
 )
 target_link_libraries(WafexBackendSources INTERFACE
   WafexIRCompiler
@@ -613,7 +613,7 @@ add_library(WafexInterpreterSources INTERFACE)
 add_library(Wasm64InterpreterSources ALIAS WafexInterpreterSources)
 if(ARCHITECTURE_wasm64)
   target_sources(WafexInterpreterSources INTERFACE
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Wasm64InterpreterSupport.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/Wasm64InterpreterSupport.cpp"
   )
 endif()
 target_compile_definitions(WafexLinuxRuntimeSources INTERFACE
@@ -634,12 +634,12 @@ if(WAFEX_SHARED_GUEST_VFORK)
   target_link_libraries(WafexLinuxRuntimeSources INTERFACE WafexBorrowedForkTLS)
   target_compile_definitions(WafexLinuxRuntimeSources INTERFACE WAFEX_SHARED_GUEST_VFORK=1)
   target_sources(WafexLinuxRuntimeSources INTERFACE
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedExec.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedExecSignals.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedFaultExit.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedSignalAction.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedSignalMask.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedTaskIdentity.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/BorrowedExec.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/BorrowedExecSignals.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/BorrowedFaultExit.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/BorrowedSignalAction.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/BorrowedSignalMask.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/BorrowedTaskIdentity.cpp"
   )
 endif()
 if(ARCHITECTURE_wasm64)
@@ -649,195 +649,195 @@ if(ARCHITECTURE_wasm64)
     WAFEX_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES}
     WAFEX_HOST_FAULT_ADDRESS=${_wafex_max_memory_bytes}ULL)
   target_sources(WafexLinuxRuntimeSources INTERFACE
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Wasm64ELFStack.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Thunks.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/VDSO_Emulation.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Seccomp/SeccompEmulator.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/SignalDelegator.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/ThreadManager.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Utils/Threads.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/SyscallsSMCTracking.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/FD.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/FS.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Info.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Memory.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/NotImplemented.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Passthrough.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Signals.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/Syscalls/Thread.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/EPoll.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/FD.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/FS.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/IO.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Info.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/IoctlEmulation.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Memory.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Msg.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Sched.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Semaphore.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Signals.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Socket.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Stubs.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Thread.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Time.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x32/Timer.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/EPoll.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/FD.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/Semaphore.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/Signals.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/Thread.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/LinuxSyscalls/x64/Time.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/Wasm64ELFStack.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/Thunks.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/VDSO_Emulation.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Utils/Threads.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FD.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Info.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Memory.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/NotImplemented.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Signals.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/EPoll.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/FD.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/FS.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/IO.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Info.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/IoctlEmulation.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Memory.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Msg.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Sched.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Semaphore.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Signals.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Socket.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Stubs.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Thread.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Time.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Timer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x64/EPoll.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x64/FD.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x64/Semaphore.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x64/Signals.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x64/Thread.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/LinuxSyscalls/x64/Time.cpp")
 endif()
 target_sources(WafexLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/HostFeatures.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIO.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProtection.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAdvice.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcessAdvice.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalTLS.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalDelivery.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalQueue.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalFault.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMappings.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/ELFImage.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestStack.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestVDSO.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalControl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalHost.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalStack.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalFrame64.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalXStateReturn.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalFrame32.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestReadlink.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestStat.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestStatx.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestOpenAt2.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcMaps.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestStatFS.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestDirectory.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAccess.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSelect.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPoll.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPselect.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileAttributes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFcntl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIoctl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocketIoctl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocketTimestampIoctl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLSM.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestBlockIoctl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileExtents.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestResidency.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMappingSync.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedFileCodeInvalidation.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileReadSync.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileFlags.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileClone.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestTimerFD.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIntervalTimer.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPosixTimer.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestResource.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestWait.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSystemInfo.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLegacyUname.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLegacyMount.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestUtimens.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestScheduler.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAffinity.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSignalWait.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSignalAction32.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSignalSend.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestGroups.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSetgroups.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestCPUQuery.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIdentity.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestCapabilities.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSemaphore.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileTransfer.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFilePosition.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestVMSplice.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestRecvMMsg.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSysVMessage.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMessageControl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestQuota.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSemaphoreControl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSharedMemoryControl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSharedMemoryMapping.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFutex.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestThreadTID.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/WasmThreadPool.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestThreadArea.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLDT.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSegmentDescriptor.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestThreadSegments.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestTelemetry.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestRobustList.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcessMemory.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMessageQueue.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMessageQueueNotify.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMessageQueueAttributes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFilesystemContext.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSchedulerAttributes.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestInotify.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileHandle.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestKcmp.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLandlock.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMemoryLock.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSyscallUserDispatch.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMiscSyscalls.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFanotify.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMountQuery.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMountOperations.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestKeys.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestBpf.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestCacheStat.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPidfdSignal.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestWaitID.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestNetworkIoctl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestInterfaceList.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestTerminalControl.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcessName.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcessQuery.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAuxv.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestXattrAt.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestClockSetting.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestClockAdjustment.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSyslog.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMemfd.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestNodeCreation.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLegacyFileTime.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestEpollWait.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestExec.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestExecFilename.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestInProcessExec.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestForkSyscall.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFork.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestCloneArguments.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/FixedELFImage.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/AnonymousMapping.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftwareMapAnonymous.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestStackGrowth.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftwareMapLifecycle.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftwareMapRemap.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/PrivateFileMapping.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/AuxiliaryFileMappingScope.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAuxiliaryReadBacking.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedMemoryAccess.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedFileLeaseClient.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedFileLeaseTransport.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftwareMapFile.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/FixedELFLoader.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocketOptions.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMessage.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestXAttr.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestXAttrWrite.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPathAt.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileAllocation.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileMutation.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAltStack.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestIO.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestIOVector.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestProtection.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAdvice.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestProcessAdvice.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SignalTLS.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SignalDelivery.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SignalQueue.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SignalFault.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMappings.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/ELFImage.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestStack.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestVDSO.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SignalControl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SignalHost.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SignalStack.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SignalFrame64.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SignalXStateReturn.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SignalFrame32.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestReadlink.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestStat.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestStatx.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestOpenAt2.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestProcMaps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestStatFS.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestDirectory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAccess.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSelect.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestPoll.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestPselect.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFileAttributes.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFcntl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestIoctl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSocketIoctl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSocketTimestampIoctl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLSM.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestBlockIoctl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFileExtents.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestResidency.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMappingSync.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedFileCodeInvalidation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFileReadSync.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFileFlags.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFileClone.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestTimerFD.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestIntervalTimer.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestPosixTimer.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestResource.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestWait.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSystemInfo.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLegacyUname.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLegacyMount.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestUtimens.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestScheduler.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAffinity.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSignalWait.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSignalAction32.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSignalSend.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestGroups.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSetgroups.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestCPUQuery.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestIdentity.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestCapabilities.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSemaphore.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFileTransfer.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFilePosition.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestVMSplice.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestRecvMMsg.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSysVMessage.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMessageControl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestQuota.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSemaphoreControl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSharedMemoryControl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSharedMemoryMapping.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFutex.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestThreadTID.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/WasmThreadPool.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestThreadArea.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLDT.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSegmentDescriptor.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestThreadSegments.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestTelemetry.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestRobustList.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestProcessMemory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMessageQueue.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMessageQueueNotify.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMessageQueueAttributes.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFilesystemContext.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSchedulerAttributes.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestInotify.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFileHandle.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestKcmp.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLandlock.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMemoryLock.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSyscallUserDispatch.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMiscSyscalls.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFanotify.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMountQuery.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMountOperations.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestKeys.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestBpf.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestCacheStat.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestPidfdSignal.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestWaitID.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestNetworkIoctl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestInterfaceList.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestTerminalControl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestProcessName.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestProcessQuery.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAuxv.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestXattrAt.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestClockSetting.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestClockAdjustment.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSyslog.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMemfd.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestNodeCreation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestLegacyFileTime.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestEpollWait.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestExec.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestExecFilename.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestInProcessExec.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestForkSyscall.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFork.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestCloneArguments.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/FixedELFImage.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/AnonymousMapping.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftwareMapAnonymous.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestStackGrowth.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftwareMapLifecycle.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftwareMapRemap.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/PrivateFileMapping.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/AuxiliaryFileMappingScope.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAuxiliaryReadBacking.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedMemoryAccess.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedFileLeaseClient.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SharedFileLeaseTransport.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/SoftwareMapFile.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/FixedELFLoader.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestSocketOptions.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestMessage.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestXAttr.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestXAttrWrite.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestPathAt.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFileAllocation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFileMutation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestAltStack.cpp"
 )
 
 if(WAFEX_BORROWED_FORK_MUSL_SOURCE)
@@ -854,7 +854,7 @@ if(WAFEX_BORROWED_FORK_MUSL_SOURCE)
     list(APPEND _fex_borrowed_fork_musl_includes "${_fex_musl_include}")
   endforeach()
 
-  add_library(WafexBorrowedForkTLS STATIC EXCLUDE_FROM_ALL Source/Interface/HLE/BorrowedForkTLS.c)
+  add_library(WafexBorrowedForkTLS STATIC EXCLUDE_FROM_ALL Source/Tools/LinuxEmulation/BorrowedForkTLS.c)
   target_compile_features(WafexBorrowedForkTLS PRIVATE c_std_11)
   target_include_directories(WafexBorrowedForkTLS
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Source>
@@ -902,7 +902,7 @@ endif()
 option(WAFEX_GUI_BRIDGE "Enable the display / GPU / audio / Wayland syscall bridge" OFF)
 if(WAFEX_GUI_BRIDGE)
   target_sources(WafexCodeRuntime PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestDisplayGpuBridge.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestDisplayGpuBridge.cpp"
   )
   target_include_directories(WafexCodeRuntime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -934,8 +934,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestNumaIoctl
     unittests/TestGuestNumaIoctl.cpp
-    Source/Interface/HLE/GuestNuma.cpp
-    Source/Interface/HLE/GuestSocketIoctl.cpp)
+    Source/Tools/LinuxEmulation/GuestNuma.cpp
+    Source/Tools/LinuxEmulation/GuestSocketIoctl.cpp)
   target_include_directories(TestGuestNumaIoctl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -951,7 +951,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestKcmp
     unittests/TestGuestKcmp.cpp
-    Source/Interface/HLE/GuestKcmp.cpp)
+    Source/Tools/LinuxEmulation/GuestKcmp.cpp)
   target_include_directories(TestGuestKcmp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -959,11 +959,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestMemoryLock
     unittests/TestGuestMemoryLock.cpp
-    Source/Interface/HLE/GuestAddressSpace.cpp
-    Source/Interface/HLE/GuestBacking.cpp
-    Source/Interface/HLE/GuestMemoryLock.cpp
-    Source/Interface/HLE/SharedAnonymousBacking.cpp
-    Source/Interface/HLE/SharedFileBacking.cpp)
+    Source/Tools/LinuxEmulation/GuestAddressSpace.cpp
+    Source/Tools/LinuxEmulation/GuestBacking.cpp
+    Source/Tools/LinuxEmulation/GuestMemoryLock.cpp
+    Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
+    Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
   target_include_directories(TestGuestMemoryLock PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -971,7 +971,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestSyscallUserDispatch
     unittests/TestGuestSyscallUserDispatch.cpp
-    Source/Interface/HLE/GuestSyscallUserDispatch.cpp)
+    Source/Tools/LinuxEmulation/GuestSyscallUserDispatch.cpp)
   target_include_directories(TestGuestSyscallUserDispatch PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -979,11 +979,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestSharedFileIpcSync
     unittests/TestSharedFileIpcSync.cpp
-    Source/Interface/HLE/AnonymousMapping.cpp
-    Source/Interface/HLE/GuestAddressSpace.cpp
-    Source/Interface/HLE/GuestBacking.cpp
-    Source/Interface/HLE/SharedAnonymousBacking.cpp
-    Source/Interface/HLE/SharedFileBacking.cpp)
+    Source/Tools/LinuxEmulation/AnonymousMapping.cpp
+    Source/Tools/LinuxEmulation/GuestAddressSpace.cpp
+    Source/Tools/LinuxEmulation/GuestBacking.cpp
+    Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
+    Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
   target_include_directories(TestSharedFileIpcSync PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -991,11 +991,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestBorrowedPrivateFork
     unittests/TestBorrowedPrivateFork.cpp
-    Source/Interface/HLE/AnonymousMapping.cpp
-    Source/Interface/HLE/GuestAddressSpace.cpp
-    Source/Interface/HLE/GuestBacking.cpp
-    Source/Interface/HLE/SharedAnonymousBacking.cpp
-    Source/Interface/HLE/SharedFileBacking.cpp)
+    Source/Tools/LinuxEmulation/AnonymousMapping.cpp
+    Source/Tools/LinuxEmulation/GuestAddressSpace.cpp
+    Source/Tools/LinuxEmulation/GuestBacking.cpp
+    Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
+    Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
   target_include_directories(TestBorrowedPrivateFork PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1003,11 +1003,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestAddressSpaceLazyReserve
     unittests/TestGuestAddressSpaceLazyReserve.cpp
-    Source/Interface/HLE/AnonymousMapping.cpp
-    Source/Interface/HLE/GuestAddressSpace.cpp
-    Source/Interface/HLE/GuestBacking.cpp
-    Source/Interface/HLE/SharedAnonymousBacking.cpp
-    Source/Interface/HLE/SharedFileBacking.cpp)
+    Source/Tools/LinuxEmulation/AnonymousMapping.cpp
+    Source/Tools/LinuxEmulation/GuestAddressSpace.cpp
+    Source/Tools/LinuxEmulation/GuestBacking.cpp
+    Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
+    Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
   target_include_directories(TestGuestAddressSpaceLazyReserve PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1021,12 +1021,12 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestFixedELFImage
     unittests/TestFixedELFImage.cpp
-    Source/Interface/HLE/FixedELFImage.cpp
-    Source/Interface/HLE/AnonymousMapping.cpp
-    Source/Interface/HLE/GuestAddressSpace.cpp
-    Source/Interface/HLE/GuestBacking.cpp
-    Source/Interface/HLE/SharedAnonymousBacking.cpp
-    Source/Interface/HLE/SharedFileBacking.cpp)
+    Source/Tools/LinuxEmulation/FixedELFImage.cpp
+    Source/Tools/LinuxEmulation/AnonymousMapping.cpp
+    Source/Tools/LinuxEmulation/GuestAddressSpace.cpp
+    Source/Tools/LinuxEmulation/GuestBacking.cpp
+    Source/Tools/LinuxEmulation/SharedAnonymousBacking.cpp
+    Source/Tools/LinuxEmulation/SharedFileBacking.cpp)
   target_include_directories(TestFixedELFImage PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -1035,7 +1035,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestMiscSyscalls
     unittests/TestGuestMiscSyscalls.cpp
-    Source/Interface/HLE/GuestMiscSyscalls.cpp)
+    Source/Tools/LinuxEmulation/GuestMiscSyscalls.cpp)
   target_include_directories(TestGuestMiscSyscalls PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1043,7 +1043,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestFD
     unittests/TestGuestFD.cpp
-    Source/Interface/HLE/GuestFD.cpp)
+    Source/Tools/LinuxEmulation/GuestFD.cpp)
   target_include_directories(TestGuestFD PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1051,7 +1051,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestSelect
     unittests/TestGuestSelect.cpp
-    Source/Interface/HLE/GuestSelect.cpp)
+    Source/Tools/LinuxEmulation/GuestSelect.cpp)
   target_include_directories(TestGuestSelect PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1059,8 +1059,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestMessage
     unittests/TestGuestMessage.cpp
-    Source/Interface/HLE/GuestMessage.cpp
-    Source/Interface/HLE/GuestRecvMMsg.cpp)
+    Source/Tools/LinuxEmulation/GuestMessage.cpp
+    Source/Tools/LinuxEmulation/GuestRecvMMsg.cpp)
   target_include_directories(TestGuestMessage PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1074,7 +1074,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestGuestSleep
     unittests/TestGuestSleep.cpp
-    Source/Interface/HLE/GuestSleep.cpp)
+    Source/Tools/LinuxEmulation/GuestSleep.cpp)
   target_include_directories(TestGuestSleep PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1092,7 +1092,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestWasmThreadPool
     unittests/TestWasmThreadPool.cpp
-    Source/Interface/HLE/WasmThreadPool.cpp)
+    Source/Tools/LinuxEmulation/WasmThreadPool.cpp)
   target_include_directories(TestWasmThreadPool PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   target_link_libraries(TestWasmThreadPool PRIVATE pthread)
@@ -1167,7 +1167,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
     add_executable(TestGuiBridgeSyscall
       unittests/TestGuiBridgeSyscall.cpp
-      Source/Interface/HLE/GuestDisplayGpuBridge.cpp)
+      Source/Tools/LinuxEmulation/GuestDisplayGpuBridge.cpp)
     target_include_directories(TestGuiBridgeSyscall PRIVATE
       ${_WAFEX_DIR}/FEXCore/include
       ${_WAFEX_DIR}/External/fmt/include
@@ -1194,9 +1194,9 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat/FEXCore/Config/ConfigOptions.inl" "")
     add_executable(TestWineSehContext
       unittests/TestWineSehContext.cpp
-      Source/Interface/HLE/SignalFrame64.cpp
-      Source/Interface/HLE/GuestThreadArea.cpp
-      Source/Interface/HLE/GuestThreadSegments.cpp)
+      Source/Tools/LinuxEmulation/SignalFrame64.cpp
+      Source/Tools/LinuxEmulation/GuestThreadArea.cpp
+      Source/Tools/LinuxEmulation/GuestThreadSegments.cpp)
     target_include_directories(TestWineSehContext PRIVATE
       ${_WAFEX_DIR}/Source/Tools/LinuxEmulation
       ${_WAFEX_DIR}/Source
@@ -1213,7 +1213,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
     add_executable(TestWasm64WoW64
       unittests/TestWasm64WoW64.cpp
-      Source/Interface/HLE/GuestThreadSegments.cpp)
+      Source/Tools/LinuxEmulation/GuestThreadSegments.cpp)
     target_include_directories(TestWasm64WoW64 PRIVATE
       ${_WAFEX_DIR}/Source/Tools/LinuxEmulation
       ${_WAFEX_DIR}/Source
@@ -1232,7 +1232,7 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
     add_executable(TestGuestStatEmptyPath
       unittests/TestGuestStatEmptyPath.cpp
-      Source/Interface/HLE/GuestStat.cpp)
+      Source/Tools/LinuxEmulation/GuestStat.cpp)
     target_include_directories(TestGuestStatEmptyPath PRIVATE
       ${_WAFEX_DIR}/FEXCore/include
       ${_WAFEX_DIR}/Source/Tools/LinuxEmulation
@@ -1397,17 +1397,17 @@ if(_wafex_top_fex)
     find_package(Threads REQUIRED)
 
     add_library(WafexMultiArchIR STATIC
-      Source/MultiArch/IRFrontend/MultiArchIRPipeline.cpp
-      Source/Interface/HLE/CPUFeatures.cpp
-      Source/Interface/HLE/ProcessorInfo.cpp
-      Source/Interface/HLE/Random.cpp
-      Source/Interface/HLE/SoftFloat.cpp
-      Source/Interface/HLE/SoftFloatUnary.cpp
-      Source/Interface/HLE/SoftFloatInteger.cpp
-      Source/Interface/HLE/SSEFloat32.cpp
-      Source/Interface/HLE/SSEFloat64.cpp
-      Source/Interface/HLE/SSEFMA.cpp
-      Source/Interface/HLE/SSEHalf.cpp
+      Source/Interface/Core/MultiArchIRPipeline.cpp
+      Source/Tools/LinuxEmulation/CPUFeatures.cpp
+      Source/Tools/LinuxEmulation/ProcessorInfo.cpp
+      Source/Tools/LinuxEmulation/Random.cpp
+      Source/Tools/LinuxEmulation/SoftFloat.cpp
+      Source/Tools/LinuxEmulation/SoftFloatUnary.cpp
+      Source/Tools/LinuxEmulation/SoftFloatInteger.cpp
+      Source/Tools/LinuxEmulation/SSEFloat32.cpp
+      Source/Tools/LinuxEmulation/SSEFloat64.cpp
+      Source/Tools/LinuxEmulation/SSEFMA.cpp
+      Source/Tools/LinuxEmulation/SSEHalf.cpp
     )
     target_include_directories(WafexMultiArchIR BEFORE PUBLIC
       "${_WAFEX_FEX_DIR}/Source"
