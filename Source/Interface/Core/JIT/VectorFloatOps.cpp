@@ -310,8 +310,20 @@ namespace {
     const bool IsF32 = ElementBytes == sizeof(float);
     const bool DeadResult = IsDeadVectorFloatResult(CodeNode, Operation);
     const uint32_t LaneCount = static_cast<uint8_t>(IROp->Size) / ElementBytes;
-    const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
     auto& Function = Context.Function;
+
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        EmitNativeVectorFloatBinaryOp(Function, Kind, IsF32);
+        ClearUnusedFloatVectorLanes(Function, IROp->Size);
+        Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
+      }
+      return;
+    }
+
+    const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
 
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
@@ -348,8 +360,23 @@ namespace {
     const bool IsF32 = ElementBytes == sizeof(float);
     const bool DeadResult = IsDeadVectorFloatResult(CodeNode, "VFSqrt");
     const uint32_t LaneCount = static_cast<uint8_t>(IROp->Size) / ElementBytes;
-    const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
     auto& Function = Context.Function;
+
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        if (IsF32) {
+          Function.F32x4Sqrt();
+        } else {
+          Function.F64x2Sqrt();
+        }
+        ClearUnusedFloatVectorLanes(Function, IROp->Size);
+        Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
+      }
+      return;
+    }
+
+    const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
 
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();

@@ -66,11 +66,14 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(dv, statePtr, 3), 22n, 'ARM64 X3 CSEL');
   assert.equal(getGpr(dv, statePtr, 4), 23n, 'ARM64 X4 ADDS');
   assert.equal(getGpr(dv, statePtr, 5), 22n, 'ARM64 X5 LDR from [SP]');
+  assert.equal(getGpr(dv, statePtr, 6), 0x0A00000000000000n, 'ARM64 X6 REV X19');
+  assert.equal(getGpr(dv, statePtr, 7), 60n, 'ARM64 X7 CLZ X19');
   assert.equal(getGpr(dv, statePtr, 8), 93n, 'ARM64 X8 syscall nr');
   assert.equal(getGpr(dv, statePtr, 19), 10n, 'ARM64 X19');
   assert.equal(getGpr(dv, statePtr, 20), 12n, 'ARM64 X20');
   assert.equal(getGpr(dv, statePtr, 21), 22n, 'ARM64 X21');
   assert.equal(getGpr(dv, statePtr, 22), 10n, 'ARM64 X22 MRS TPIDR_EL0 forwarded');
+  assert.equal(dv.getFloat64(statePtr + OFFSETS.xmm + 3 * 16, true), 20.0, 'ARM64 D3 SCVTF+FADD');
   for (let i = 0; i < 4; ++i) {
     assert.equal(dv.getUint32(baseOffset(statePtr) + i * 4, true), (i + 1) * 11, `ARM64 NEON V0[${i}]`);
   }
@@ -84,6 +87,9 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(exitReason, 1n, 'ARM32 A32 exitReason should be Syscall (1)');
   assert.equal(getGpr(dv, statePtr, 0), 15n, 'ARM32 A32 R0 loop sum');
   assert.equal(getGpr(dv, statePtr, 1), 0n, 'ARM32 A32 R1 loop counter');
+  assert.equal(getGpr(dv, statePtr, 2), 28n, 'ARM32 A32 R2 CLZ R0');
+  assert.equal(getGpr(dv, statePtr, 3), 420n, 'ARM32 A32 R3 UMULL lo');
+  assert.equal(getGpr(dv, statePtr, 4), 0n, 'ARM32 A32 R4 UMULL hi');
   assert.equal(getGpr(dv, statePtr, 7), 1n, 'ARM32 A32 R7 syscall nr');
   console.log('[V8 PASS] ARM32 A32 unified FEXCore::IR -> PassManager -> CompileWasm64IR');
 }
@@ -108,6 +114,7 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(dv, statePtr, 17), 93n, 'RV64 x17 syscall nr');
   assert.equal(getGpr(dv, statePtr, 20), 7n, 'RV64 x20');
   assert.equal(getGpr(dv, statePtr, 21), 10n, 'RV64 x21');
+  assert.equal(dv.getBigUint64(statePtr + OFFSETS.xmm + 1 * 16, true), 14n, 'RV64 f1 FMV.D.X + FADD.D');
   console.log('[V8 PASS] RISC-V 64 unified FEXCore::IR -> PassManager -> CompileWasm64IR');
 }
 

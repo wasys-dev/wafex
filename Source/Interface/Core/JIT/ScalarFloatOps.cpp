@@ -178,11 +178,32 @@ namespace {
                              IR::OrderedNodeWrapper Vector2, bool ZeroUpperBits, IR::IROps Opcode) {
     (void)ZeroUpperBits; // A 128-bit Wasm value has no upper XMM/YMM half to clear.
     const bool IsF32 = ValidateScalarFloatSizes(IROp, "scalar float operations");
-    const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
-    const WasmSSEOperation Operation = ScalarFloatOperation(Opcode);
     const bool DeadResult = IsDeadScalarFloatResult(CodeNode, IR::GetName(IROp->Op));
     const bool SameOperand = IsSameOperand(Vector1, Vector2);
     auto& Function = Context.Function;
+
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+        Function.LocalSet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        EmitScalarFloatLaneValue(Function, IsF32);
+        if (SameOperand) {
+          Function.LocalGet(WasmSystemVectorLocal);
+        } else {
+          EmitFPRValue(Function, Context.IR, Vector2);
+        }
+        EmitScalarFloatLaneValue(Function, IsF32);
+        EmitNativeScalarFloatBinaryOp(Function, Opcode, IsF32);
+        EmitInsertScalarFloatResult(Function, IsF32);
+        Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+      }
+      return;
+    }
+
+    const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
+    const WasmSSEOperation Operation = ScalarFloatOperation(Opcode);
 
     // Hold the original Vector1 until exception delivery is checked when the
     // result is live. In VEX forms it may differ from destination on #XM.
@@ -234,10 +255,33 @@ namespace {
                            IR::OrderedNodeWrapper Vector2, bool ZeroUpperBits) {
     (void)ZeroUpperBits; // This flag clears the upper YMM half for 256-bit operations only.
     const bool IsF32 = ValidateScalarFloatSizes(IROp, "scalar sqrt");
-    const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
     const bool DeadResult = IsDeadScalarFloatResult(CodeNode, IR::GetName(IROp->Op));
     const bool SameOperand = IsSameOperand(Vector1, Vector2);
     auto& Function = Context.Function;
+
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+        Function.LocalSet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        if (SameOperand) {
+          Function.LocalGet(WasmSystemVectorLocal);
+        } else {
+          EmitFPRValue(Function, Context.IR, Vector2);
+        }
+        EmitScalarFloatLaneValue(Function, IsF32);
+        if (IsF32) {
+          Function.F32Sqrt();
+        } else {
+          Function.F64Sqrt();
+        }
+        EmitInsertScalarFloatResult(Function, IsF32);
+        Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+      }
+      return;
+    }
+
+    const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
 
     // Vector1 supplies the untouched scalar-result lanes when live. Vector2
     // supplies the sqrt operand; the runtime helper applies MXCSR rules.

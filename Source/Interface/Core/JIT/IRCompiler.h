@@ -163,6 +163,9 @@ struct WasmSystemImports {
   std::optional<uint32_t> RawSyscallV2;
   std::optional<uint32_t> TailBlockType;
   bool DirectFlatGuestMemory = false;
+  // Emit direct native Wasm IEEE-754 scalar/vector float ops without x86
+  // MXCSR checks or SSE runtime helper imports (for non-x86 guests).
+  bool NativeFloatMath = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and
   // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
   // at *DirectFunctionBaseIndex + 1 + i).

@@ -25,7 +25,9 @@ namespace {
 void EmitScalarIntegerToFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   Require(IROp->Op == IR::IROps::OP_FLOAT_FROMGPR_S, "Wasm64 scalar integer-to-float lowering received non-Float_FromGPR_S opcode {}",
           IR::GetName(IROp->Op));
-  Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 scalar integer-to-float currently supports only f64 destinations");
+  const bool NativeFloat = Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath;
+  Require(IROp->Size == IR::OpSize::i64Bit || (NativeFloat && IROp->Size == IR::OpSize::i32Bit),
+          "Wasm64 scalar integer-to-float currently supports only f64 destinations (or f32 under NativeFloatMath)");
 
   const auto* Op = Context.IR.GetOp<IR::IROp_Float_FromGPR_S>(CodeNode);
   Require(Op->SrcElementSize == IR::OpSize::i32Bit || Op->SrcElementSize == IR::OpSize::i64Bit, "Wasm64 scalar integer-to-float supports "
@@ -44,6 +46,33 @@ void EmitScalarIntegerToFloat(LoweringContext& Context, IR::Ref CodeNode, const 
                                                                                                                "fixed FPR local");
   const uint32_t DestinationLocal = LocalForRegister(Destination);
   auto& Function = Context.Function;
+
+  if (NativeFloat) {
+    Function.V128Const(ZeroVector);
+    EmitValue(Function, Context.IR, Op->Src, Context.GuestEntry);
+    if (Op->SrcElementSize == IR::OpSize::i32Bit) {
+      Function.I32WrapI64();
+    }
+    if (IROp->Size == IR::OpSize::i32Bit) {
+      if (Op->SrcElementSize == IR::OpSize::i32Bit) {
+        Function.F32ConvertI32S();
+      } else {
+        Function.F32ConvertI64S();
+      }
+      Function.I32ReinterpretF32();
+      Require(Function.I32x4ReplaceLane(0), "Wasm64 could not encode scalar native i-to-f32 lane-zero insertion");
+    } else {
+      if (Op->SrcElementSize == IR::OpSize::i32Bit) {
+        Function.F64ConvertI32S();
+      } else {
+        Function.F64ConvertI64S();
+      }
+      Function.I64ReinterpretF64();
+      Require(Function.I64x2ReplaceLane(0), "Wasm64 could not encode scalar native i-to-f64 lane-zero insertion");
+    }
+    Function.LocalSet(DestinationLocal);
+    return;
+  }
 
   // Every signed 32-bit integer is exact in f64 regardless of FCW.RC.
   if (Op->SrcElementSize == IR::OpSize::i32Bit) {

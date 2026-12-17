@@ -195,6 +195,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // Lower post-RA FEXCore::IR to Wasm64 via the EXACT SAME CompileWasm64IR backend!
   FEXCore::CPU::WasmSystemImports Imports {};
   Imports.DirectFlatGuestMemory = true;
+  Imports.NativeFloatMath = true;
   const FEXCore::IR::OpSize AddrSize =
       (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64)
           ? FEXCore::IR::OpSize::i64Bit

@@ -1307,50 +1307,6 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libasound)
   add_test(NAME AlsaThunkBridge COMMAND TestAlsaThunkBridge)
 
-  add_library(WafexGuestJit STATIC
-    Source/GuestJit/GuestELF.cpp
-    Source/GuestJit/WasmJitCommon.cpp
-    Source/GuestJit/WasmAccelIR.cpp
-    Source/GuestJit/AArch64Jit.cpp
-    Source/GuestJit/RiscVJit.cpp
-    Source/GuestJit/Arm32Jit.cpp)
-  set_target_properties(WafexGuestJit PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  target_include_directories(WafexGuestJit PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(WafexGuestJit PUBLIC WafexCodeEmitter)
-
-  find_path(NODE_NAPI_INCLUDE_DIR node_api.h
-    HINTS "$ENV{NODE_INCLUDE_DIR}"
-          "/home/whc/.nvm/versions/node/v25.9.0/include/node"
-          "/usr/include/node"
-          "/usr/local/include/node")
-  if(NODE_NAPI_INCLUDE_DIR)
-    add_library(WafexGuestJitNapi SHARED Source/GuestJit/GuestJitNapi.cpp)
-    target_include_directories(WafexGuestJitNapi PRIVATE ${NODE_NAPI_INCLUDE_DIR})
-    target_link_libraries(WafexGuestJitNapi PRIVATE WafexGuestJit)
-    set_target_properties(WafexGuestJitNapi PROPERTIES
-      PREFIX ""
-      OUTPUT_NAME "wafex_jit"
-      SUFFIX ".node")
-  endif()
-
-  add_executable(WafexGuestJitRunner Source/GuestJit/GuestJitRunner.cpp)
-  set_target_properties(WafexGuestJitRunner PROPERTIES OUTPUT_NAME "wafex-jit")
-  target_link_libraries(WafexGuestJitRunner PRIVATE WafexGuestJit)
-
-  add_executable(TestGuestArm64 unittests/TestGuestArm64.cpp)
-  target_link_libraries(TestGuestArm64 PRIVATE WafexGuestJit)
-  add_test(NAME GuestArm64 COMMAND TestGuestArm64)
-
-  add_executable(TestGuestRiscVAndArm32 unittests/TestGuestRiscVAndArm32.cpp)
-  target_link_libraries(TestGuestRiscVAndArm32 PRIVATE WafexGuestJit)
-  add_test(NAME GuestRiscVAndArm32 COMMAND TestGuestRiscVAndArm32)
-
-  add_executable(TestWasmAccelIR unittests/TestWasmAccelIR.cpp)
-  target_link_libraries(TestWasmAccelIR PRIVATE WafexGuestJit)
-  add_test(NAME WasmAccelIR COMMAND TestWasmAccelIR)
-
   add_executable(WafexNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
   target_compile_definitions(WafexNodeModuleDump PRIVATE WAFEX_NODE_MODULE_DUMP=1)
   target_link_libraries(WafexNodeModuleDump PRIVATE WafexCodeRuntime)

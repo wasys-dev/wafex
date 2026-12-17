@@ -5,6 +5,7 @@
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/GuestArch.h>
+#include <FEXCore/Utils/LogManager.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -48,6 +49,14 @@ void AppendU16(std::vector<uint8_t>& Buf, uint16_t V) {
 } // namespace
 
 int main(int argc, char** argv) {
+  LogMan::Throw::InstallHandler([](const char* Msg) {
+    std::fprintf(stderr, "FEXCore THROW: %s\n", Msg ? Msg : "(null)");
+    std::fflush(stderr);
+    std::abort();
+  });
+  LogMan::Msg::InstallHandler([](LogMan::DebugLevels, const char* Msg) {
+    std::fprintf(stderr, "FEXCore MSG: %s\n", Msg ? Msg : "(null)");
+  });
   const std::string OutDir = (argc > 1) ? argv[1] : "/tmp";
 
   GuestIRCompiler Compiler;
@@ -90,6 +99,10 @@ int main(int argc, char** argv) {
   AppendU32(Arm64Code, 0xF90003E3u); // STR X3, [SP]
   AppendU32(Arm64Code, 0xF94003E5u); // LDR X5, [SP]
   AppendU32(Arm64Code, 0x4EA28420u); // ADD V0.4S, V1.4S, V2.4S
+  AppendU32(Arm64Code, 0xDAC00E66u); // REV X6, X19
+  AppendU32(Arm64Code, 0xDAC01267u); // CLZ X7, X19
+  AppendU32(Arm64Code, 0x9E620263u); // SCVTF D3, X19
+  AppendU32(Arm64Code, 0x1E632863u); // FADD D3, D3, D3
   AppendU32(Arm64Code, 0xD2800BA8u); // MOV X8, #93
   AppendU32(Arm64Code, 0xD4000001u); // SVC #0
 
@@ -124,6 +137,8 @@ int main(int argc, char** argv) {
   AppendU32(Arm32Code, 0xE0800001u); // ADD R0, R0, R1
   AppendU32(Arm32Code, 0xE2511001u); // SUBS R1, R1, #1
   AppendU32(Arm32Code, 0x1AFFFFFCu); // BNE -16 (PC+8-16 = PC-8 -> loop)
+  AppendU32(Arm32Code, 0xE16F2F10u); // CLZ R2, R0
+  AppendU32(Arm32Code, 0xE0843092u); // UMULL R3, R4, R2, R0
   AppendU32(Arm32Code, 0xE3A07001u); // MOV R7, #1
   AppendU32(Arm32Code, 0xEF000000u); // SVC #0
 
@@ -186,6 +201,8 @@ int main(int argc, char** argv) {
   AppendU32(Rv64Code, 0xFFF58593u); // ADDI x11, x11, -1
   AppendU32(Rv64Code, 0xFE059CE3u); // BNE x11, x0, -8
   AppendU32(Rv64Code, 0x01550633u); // ADD x12, x10, x21
+  AppendU32(Rv64Code, 0xF20A00D3u); // FMV.D.X f1, x20
+  AppendU32(Rv64Code, 0x021080D3u); // FADD.D f1, f1, f1
   AppendU32(Rv64Code, 0x05D00893u); // ADDI x17, x0, 93
   AppendU32(Rv64Code, 0x00000073u); // ECALL
 
