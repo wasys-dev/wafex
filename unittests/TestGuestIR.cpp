@@ -644,6 +644,38 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_arm64_neon_permute.wasm", RArm64NeonPermute.WasmModuleBytes);
 
+  // 21. ARM64 AdvSIMD REV64/REV32
+  std::vector<uint8_t> Arm64NeonRevCode;
+  AppendU32(Arm64NeonRevCode, 0x4EA00822u); // rev64 v2.4s, v1.4s
+  AppendU32(Arm64NeonRevCode, 0x6E600823u); // rev32 v3.8h, v1.8h
+  AppendU32(Arm64NeonRevCode, 0x0E200824u); // rev64 v4.8b, v1.8b
+  AppendU32(Arm64NeonRevCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64NeonRevCode, 0xD4000001u); // svc #0
+  auto RArm64NeonRev = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, Arm64NeonRevCode.data(), Arm64NeonRevCode.size(), 0xF0000, 0xF0000);
+  if (!RArm64NeonRev.Success) {
+    std::fprintf(stderr, "ARM64 NEON rev compile failed: %s\n", RArm64NeonRev.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_neon_rev.wasm", RArm64NeonRev.WasmModuleBytes);
+
+  // 22. RISC-V 64 Zba (SH1ADD/SH2ADD/SH3ADD/ADD.UW/SH2ADD.UW/SLLI.UW)
+  std::vector<uint8_t> RvZbaCode;
+  AppendU32(RvZbaCode, 0x20B52633u); // sh1add x12, x10, x11
+  AppendU32(RvZbaCode, 0x20A5C6B3u); // sh2add x13, x11, x10
+  AppendU32(RvZbaCode, 0x20B5E733u); // sh3add x14, x11, x11
+  AppendU32(RvZbaCode, 0x08B507BBu); // add.uw x15, x10, x11
+  AppendU32(RvZbaCode, 0x20B5483Bu); // sh2add.uw x16, x10, x11
+  AppendU32(RvZbaCode, 0x0845189Bu); // slli.uw x17, x10, 4
+  AppendU32(RvZbaCode, 0x00000073u); // ecall
+  auto RRvZba = Compiler.CompileRegion(
+      FEXCore::GuestArch::RiscV64, RvZbaCode.data(), RvZbaCode.size(), 0xF4000, 0xF4000);
+  if (!RRvZba.Success) {
+    std::fprintf(stderr, "RISC-V Zba compile failed: %s\n", RRvZba.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_rv64_zba.wasm", RRvZba.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);

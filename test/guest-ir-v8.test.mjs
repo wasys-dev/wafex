@@ -639,3 +639,35 @@ const setGpr = (dv, base, idx, val) => {
   assert.deepEqual(read4s(8), [2, 20, 0, 0], 'uzp2.2s');
   console.log('[V8 PASS] ARM64 AdvSIMD ZIP1/ZIP2/TRN1/TRN2/UZP1.2s/UZP2.2s');
 }
+
+// 21. ARM64 AdvSIMD REV64/REV32
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm64_neon_rev.wasm'), (dv, base) => {
+    dv.setUint32(base + OFFSETS.xmm + 1 * 16 + 0, 0x01020304, true);
+    dv.setUint32(base + OFFSETS.xmm + 1 * 16 + 4, 0x05060708, true);
+    dv.setUint32(base + OFFSETS.xmm + 1 * 16 + 8, 0x11121314, true);
+    dv.setUint32(base + OFFSETS.xmm + 1 * 16 + 12, 0x15161718, true);
+  });
+  assert.equal(r.exitReason, 1n, 'ARM64 NEON rev exitReason');
+  const read4s = (reg) => [0, 1, 2, 3].map((i) => r.dv.getUint32(r.statePtr + OFFSETS.xmm + reg * 16 + i * 4, true));
+  assert.deepEqual(read4s(2), [0x05060708, 0x01020304, 0x15161718, 0x11121314], 'rev64.4s');
+  assert.deepEqual(read4s(3), [0x03040102, 0x07080506, 0x13141112, 0x17181516], 'rev32.8h');
+  assert.deepEqual(read4s(4), [0x08070605, 0x04030201, 0, 0], 'rev64.8b');
+  console.log('[V8 PASS] ARM64 AdvSIMD REV64.4S/REV32.8H/REV64.8B');
+}
+
+// 22. RISC-V 64 Zba (SH1ADD/SH2ADD/SH3ADD/ADD.UW/SH2ADD.UW/SLLI.UW)
+{
+  const r = runWasm(path.join(outDir, 'fexir_rv64_zba.wasm'), (dv, base) => {
+    setGpr(dv, base, 10, 0xFFFFFFFF00000005n);
+    setGpr(dv, base, 11, 100n);
+  });
+  assert.equal(r.exitReason, 1n, 'RISC-V Zba exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 12), 0xFFFFFFFE0000006En, 'sh1add x12');
+  assert.equal(getGpr(r.dv, r.statePtr, 13), 0xFFFFFFFF00000195n, 'sh2add x13');
+  assert.equal(getGpr(r.dv, r.statePtr, 14), 900n, 'sh3add x14');
+  assert.equal(getGpr(r.dv, r.statePtr, 15), 105n, 'add.uw x15');
+  assert.equal(getGpr(r.dv, r.statePtr, 16), 120n, 'sh2add.uw x16');
+  assert.equal(getGpr(r.dv, r.statePtr, 17), 80n, 'slli.uw x17');
+  console.log('[V8 PASS] RISC-V 64 Zba SH1ADD/SH2ADD/SH3ADD/ADD.UW/SH2ADD.UW/SLLI.UW');
+}
