@@ -78,6 +78,7 @@ jobs:
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DBUILD_FEXCONFIG=OFF \
+            -DBUILD_TESTING=OFF \
             -DENABLE_LTO=OFF \
             -DENABLE_X86_HOST_DEBUG=ON \
             -DFEX_BUILD_WASM_IR_PROBE=ON \
