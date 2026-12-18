@@ -43,6 +43,7 @@ jobs:
             External/range-v3 \
             External/unordered_dense \
             External/rpmalloc \
+            External/Catch2 \
             External/vixl \
             External/tracy \
             External/Vulkan-Headers \
@@ -113,6 +114,7 @@ jobs:
             External/range-v3 \
             External/unordered_dense \
             External/rpmalloc \
+            External/Catch2 \
             External/vixl \
             External/tracy \
             External/Vulkan-Headers \
