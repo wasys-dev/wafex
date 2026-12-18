@@ -133,8 +133,16 @@ class ProbeClient {
   }
 }
 
-export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureStdout = true, maxSteps = 5_000_000 } = {}) {
-  const manifestJson = execFileSync(probePath, ['--load', elfPath], { encoding: 'utf8' });
+export async function runGuestElf(probePath, elfPath, {
+  maxInsns = 512,
+  captureStdout = true,
+  maxSteps = 5_000_000,
+  aotWasmPath = null,
+  aotManifestPath = null,
+} = {}) {
+  const manifestJson = aotManifestPath
+    ? fs.readFileSync(aotManifestPath, 'utf8')
+    : execFileSync(probePath, ['--load', elfPath], { encoding: 'utf8' });
   const manifest = JSON.parse(manifestJson);
   const frame = manifest.frame;
   const frameBase = 4096;
@@ -270,11 +278,36 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
   let instantiateMs = 0;
   let totalWasmBytes = 0;
   let totalDecodedInsns = 0;
+  let aotRegionCount = 0;
+  let jitFallbackBlocks = 0;
   let blockTransitions = 0;
   let syscallCount = 0;
   const stdoutChunks = [];
   const stderrChunks = [];
   let exitCode;
+
+  if (aotWasmPath) {
+    const aotBytes = fs.readFileSync(aotWasmPath);
+    totalWasmBytes += aotBytes.byteLength;
+    const ti0 = performance.now();
+    const aotMod = await WebAssembly.compile(aotBytes);
+    const aotInst = await WebAssembly.instantiate(aotMod, wasmImports);
+    instantiateMs += performance.now() - ti0;
+    for (const r of manifest.aot_regions || []) {
+      const pc = BigInt(r.addr);
+      const fn = aotInst.exports[r.export];
+      assert.equal(typeof fn, 'function', `Missing AOT export ${r.export}`);
+      blocks.set(pc, fn);
+      if (nextSlot >= Number(table.length)) {
+        table.grow(4096n);
+      }
+      const slot = nextSlot++;
+      table.set(BigInt(slot), fn);
+      pcToSlot.set(pc, slot);
+      installTailCache(pc, slot);
+      ++aotRegionCount;
+    }
+  }
 
   const execStart = performance.now();
   try {
@@ -282,6 +315,7 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
       const pc = getRip();
       let fn = blocks.get(pc);
       if (!fn) {
+        ++jitFallbackBlocks;
         const tc0 = performance.now();
         const compiled = await probe.compile(pc, maxInsns);
         compileMs += performance.now() - tc0;
@@ -477,12 +511,18 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
     execOnlyMs,
     totalWallMs,
     blockCount: blocks.size,
+    aotRegionCount,
+    jitFallbackBlocks,
     blockTransitions,
     syscalls: syscallCount,
     syscallCount,
     totalWasmBytes,
     totalDecodedInsns,
   };
+}
+
+export async function runHybridAotElf(probePath, elfPath, aotWasmPath, aotManifestPath, opts = {}) {
+  return runGuestElf(probePath, elfPath, { ...opts, aotWasmPath, aotManifestPath });
 }
 
 export async function runOfflineAotElf(elfPath, aotWasmPath, aotManifestPath, {

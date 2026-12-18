@@ -5075,6 +5075,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_WASMBITFIELDANDSHIFT:
     case IR::IROps::OP_WASMROTXOR:
     case IR::IROps::OP_WASMSHIFTALU:
+    case IR::IROps::OP_WASMBITSELECT:
     case IR::IROps::OP_BFE:
     case IR::IROps::OP_SBFE:
     case IR::IROps::OP_BFI:
@@ -6404,6 +6405,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_WASMBITFIELDANDSHIFT:
     case IR::IROps::OP_WASMROTXOR:
     case IR::IROps::OP_WASMSHIFTALU:
+    case IR::IROps::OP_WASMBITSELECT:
     case IR::IROps::OP_BFE:
     case IR::IROps::OP_SBFE:
     case IR::IROps::OP_BFI:
@@ -9400,6 +9402,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_WASMBITFIELDANDSHIFT: Context.Op_WasmBitfieldAndShift(CodeNode, IROp); break;
       case IR::IROps::OP_WASMROTXOR: Context.Op_WasmRotXor(CodeNode, IROp); break;
       case IR::IROps::OP_WASMSHIFTALU: Context.Op_WasmShiftALU(CodeNode, IROp); break;
+      case IR::IROps::OP_WASMBITSELECT: Context.Op_WasmBitSelect(CodeNode, IROp); break;
       case IR::IROps::OP_NEG: Context.Op_Neg(CodeNode, IROp); break;
       case IR::IROps::OP_POPCOUNT:
       case IR::IROps::OP_FINDLSB:

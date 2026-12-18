@@ -827,6 +827,18 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::Arm64, reinterpret_cast<const uint8_t*>(Arm64VecFma),
         sizeof(Arm64VecFma), 0x400000ULL, 0x400000ULL, 16, false, 1024, true);
     CHECK(RArmVecFma.Success && !RArmVecFma.WasmModuleBytes.empty());
+
+    // Verify OP_WASMBITSELECT fusion on Arm64 (and x4, x1, x3; bic x5, x2, x3; orr x0, x4, x5; ret)
+    static const uint32_t Arm64BitSelect[] = {
+        0x8a030024U, // and x4, x1, x3
+        0x8a230045U, // bic x5, x2, x3
+        0xaa050080U, // orr x0, x4, x5
+        0xd65f03c0U, // ret
+    };
+    const auto RArmBitSel = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, reinterpret_cast<const uint8_t*>(Arm64BitSelect),
+        sizeof(Arm64BitSelect), 0x400000ULL, 0x400000ULL, 16, false, 1024, true);
+    CHECK(RArmBitSel.Success && !RArmBitSel.WasmModuleBytes.empty());
   }
 
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures

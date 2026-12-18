@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runGuestElf, runOfflineAotElf } from './run-guest-elf.mjs';
+import { runGuestElf, runHybridAotElf, runOfflineAotElf } from './run-guest-elf.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -182,6 +182,21 @@ test('arm64 static glibc Linux ELF executes malloc/printf/clock_gettime/FP on un
   assert.equal(res.arch, 'arm64');
   assert.equal(res.exitCode, 0);
   assert.equal(res.stdout, 'len=12 str=sysmalloc-ok sum=27.5 t=1\n');
+});
+
+test('arm64 static glibc Linux ELF executes via --emit-aot hybrid AOT + JIT fallback', { skip: !aarch64GccOk && 'aarch64-linux-gnu-gcc not installed' }, async () => {
+  const src = path.join(tmpDir, 'glibc_smoke_aot.c');
+  const elf = path.join(tmpDir, 'glibc_smoke_aot');
+  const aotWasm = `${elf}.aot.wasm`;
+  const aotJson = `${elf}.aot.json`;
+  fs.writeFileSync(src, GLIBC_SMOKE_SRC);
+  execFileSync('aarch64-linux-gnu-gcc', ['-O2', '-static', src, '-o', elf]);
+  execFileSync(probePath, ['--emit-hybrid-aot', elf, aotWasm, aotJson]);
+  const res = await runHybridAotElf(probePath, elf, aotWasm, aotJson);
+  assert.equal(res.arch, 'arm64');
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout, 'len=12 str=sysmalloc-ok sum=27.5 t=1\n');
+  assert.ok(res.aotRegionCount > 0, `expected AOT regions > 0, got ${res.aotRegionCount}`);
 });
 
 for (const [arch, target, textBase] of [

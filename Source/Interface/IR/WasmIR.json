@@ -271,6 +271,16 @@
           "ShiftKind <= 2 && ShiftAmt > 0 && ShiftAmt < 64 && AluOp <= 4"
         ]
       },
+      "GPR = WasmBitSelect OpSize:#Size, GPR:$Src1, GPR:$Src2, GPR:$Mask": {
+        "Desc": [
+          "Wasm-only fused scalar bitwise select ((Src1 & Mask) | (Src2 & ~Mask)) evaluated as ((Src1 ^ Src2) & Mask) ^ Src2."
+        ],
+        "DestSize": "Size",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit"
+        ]
+      },
       "GPR = WasmVExtractToGPR OpSize:$VectorSize, OpSize:#ElementSize, FPR:$Vector, u8:$Index": {
         "Desc": [
           "Wasm-only vector extraction retaining the source vector size across register allocation."

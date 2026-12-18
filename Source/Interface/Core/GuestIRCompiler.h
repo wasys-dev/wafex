@@ -54,6 +54,8 @@ struct GuestBatchCompileResult {
   std::string Error;
   FEXCore::GuestArch Arch {FEXCore::GuestArch::Unknown};
   uint32_t RegionCount {0};
+  uint32_t SkippedRegions {0};
+  std::vector<uint32_t> CompiledRegionIndices;
   std::vector<uint32_t> DecodedInstructions;
   std::vector<uint8_t> WasmModuleBytes;
 };
@@ -84,7 +86,8 @@ public:
       uint64_t MemoryPages = 4,
       bool EnableTailChaining = false,
       bool EnableDirectModuleCalls = false,
-      bool StaticAOT = false);
+      bool StaticAOT = false,
+      bool AllowSkipFailed = false);
 
 private:
   struct Impl;

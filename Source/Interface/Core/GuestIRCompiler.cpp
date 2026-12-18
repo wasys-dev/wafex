@@ -403,7 +403,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     uint64_t MemoryPages,
     bool EnableTailChaining,
     bool EnableDirectModuleCalls,
-    bool StaticAOT) {
+    bool StaticAOT,
+    bool AllowSkipFailed) {
   GuestBatchCompileResult Result;
   Result.Arch = Arch;
   Result.RegionCount = static_cast<uint32_t>(Regions.size());
@@ -418,7 +419,6 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
   }
 
   BatchCaptureState Capture;
-  Capture.ExpectedCount = Regions.size();
 
   FEXCore::CPU::BatchModuleCodeManager::Config MgrCfg;
   MgrCfg.BlocksPerGeneration = static_cast<uint32_t>(Regions.size());
@@ -433,63 +433,103 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     MgrCfg.FunctionImports.push_back(TailImport);
   }
 
-  FEXCore::CPU::BatchModuleCodeManager Manager{MgrCfg};
-  const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
-
   FEXCore::CPU::WasmSystemImports BaseImports {};
   BaseImports.DirectFlatGuestMemory = true;
   BaseImports.NativeFloatMath = true;
   BaseImports.OmitDirectModuleEpochCheck = EnableTailChaining && EnableDirectModuleCalls && StaticAOT;
-  if (EnableTailChaining) {
-    BaseImports.ResolveTailTarget = Manager.FindFunctionImport("env", "WafexResolveTailTarget");
-    BaseImports.TailBlockType = Manager.TailBlockTypeIndex();
-    if (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64 ||
-        Arch == FEXCore::GuestArch::X86_64) {
-      BaseImports.InlineArm64GetpidOffset =
-          offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry);
-      BaseImports.InlineGetpidResultReg = (Arch == FEXCore::GuestArch::RiscV64) ? 10u : 0u;
-      if (Arch == FEXCore::GuestArch::X86_64) {
-        BaseImports.InlineGetpidNrOffset =
-            offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RAX]);
-        BaseImports.InlineGetpidNr = 39;
-        BaseImports.InlineGetpidRipAdvance = 2;
+
+  uint32_t InitialDefinedIdx = 0;
+  {
+    FEXCore::CPU::BatchModuleCodeManager ProbeMgr{MgrCfg};
+    InitialDefinedIdx = ProbeMgr.NextDefinedFunctionIndex().value_or(0);
+    if (EnableTailChaining) {
+      BaseImports.ResolveTailTarget = ProbeMgr.FindFunctionImport("env", "WafexResolveTailTarget");
+      BaseImports.TailBlockType = ProbeMgr.TailBlockTypeIndex();
+      if (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64 ||
+          Arch == FEXCore::GuestArch::X86_64) {
+        BaseImports.InlineArm64GetpidOffset =
+            offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry);
+        BaseImports.InlineGetpidResultReg = (Arch == FEXCore::GuestArch::RiscV64) ? 10u : 0u;
+        if (Arch == FEXCore::GuestArch::X86_64) {
+          BaseImports.InlineGetpidNrOffset =
+              offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RAX]);
+          BaseImports.InlineGetpidNr = 39;
+          BaseImports.InlineGetpidRipAdvance = 2;
+        }
       }
     }
   }
 
+  std::vector<GuestRegionSpec> ActiveRegions;
+  std::vector<uint32_t> ActiveIndices;
   std::vector<FEXCore::CPU::WasmDirectModuleTarget> DirectTargets;
   std::vector<FEXCore::CPU::WasmDirectModuleTarget> DirectReturnTargets;
   std::vector<size_t> ExpectedHelperCounts;
-  if (EnableDirectModuleCalls && Regions.size() > 1) {
+  if (AllowSkipFailed || (EnableDirectModuleCalls && Regions.size() > 1)) {
+    ActiveRegions.reserve(Regions.size());
+    ActiveIndices.reserve(Regions.size());
     DirectTargets.reserve(Regions.size());
     ExpectedHelperCounts.reserve(Regions.size());
-    uint32_t NextIdx = Manager.NextDefinedFunctionIndex().value_or(0);
-    for (const auto& Region : Regions) {
+    uint32_t NextIdx = InitialDefinedIdx;
+    for (uint32_t idx = 0; idx < Regions.size(); ++idx) {
+      const auto& Region = Regions[idx];
       FEXCore::CPU::WasmSystemImports Pass1Imports = BaseImports;
       Pass1Imports.DirectFunctionBaseIndex = NextIdx;
       uint32_t Decoded = 0;
       FEXCore::CPU::Wasm64IRCompileResult Pass1Comp;
+      std::string RegionErr;
       if (!Impl_->CompileSingleRegionIR(
               Arch, Region, Pass1Imports,
-              Decoded, nullptr, Pass1Comp, Result.Error)) {
+              Decoded, nullptr, Pass1Comp, RegionErr) ||
+          Pass1Comp.FunctionBody.empty()) {
+        if (AllowSkipFailed) {
+          ++Result.SkippedRegions;
+          continue;
+        }
+        Result.Error = RegionErr.empty() ? "Batch region compilation failed" : std::move(RegionErr);
         return Result;
       }
-      DirectTargets.push_back({Region.EntryPC, NextIdx});
-      if (Region.IsReturnTarget) {
-        DirectReturnTargets.push_back({Region.EntryPC, NextIdx});
+      ActiveRegions.push_back(Region);
+      ActiveIndices.push_back(idx);
+      if (EnableDirectModuleCalls) {
+        DirectTargets.push_back({Region.EntryPC, NextIdx});
+        if (Region.IsReturnTarget) {
+          DirectReturnTargets.push_back({Region.EntryPC, NextIdx});
+        }
       }
       ExpectedHelperCounts.push_back(Pass1Comp.InternalHelpers.size());
       NextIdx += 1u + static_cast<uint32_t>(Pass1Comp.InternalHelpers.size());
     }
-    std::sort(DirectReturnTargets.begin(), DirectReturnTargets.end(),
-              [](const auto& A, const auto& B) { return A.GuestRIP < B.GuestRIP; });
-    BaseImports.DirectModuleTargets = DirectTargets;
-    BaseImports.DirectModuleReturnTargets = DirectReturnTargets;
+    if (ActiveRegions.empty()) {
+      Result.Error = "All regions failed compilation";
+      return Result;
+    }
+    if (EnableDirectModuleCalls && ActiveRegions.size() > 1) {
+      std::sort(DirectReturnTargets.begin(), DirectReturnTargets.end(),
+                [](const auto& A, const auto& B) { return A.GuestRIP < B.GuestRIP; });
+      BaseImports.DirectModuleTargets = DirectTargets;
+      BaseImports.DirectModuleReturnTargets = DirectReturnTargets;
+    } else {
+      DirectTargets.clear();
+      DirectReturnTargets.clear();
+    }
+  } else {
+    ActiveRegions.assign(Regions.begin(), Regions.end());
+    ActiveIndices.resize(Regions.size());
+    for (uint32_t idx = 0; idx < Regions.size(); ++idx) {
+      ActiveIndices[idx] = idx;
+    }
   }
 
-  Result.DecodedInstructions.reserve(Regions.size());
-  for (size_t i = 0; i < Regions.size(); ++i) {
-    const auto& Region = Regions[i];
+  Result.RegionCount = static_cast<uint32_t>(ActiveRegions.size());
+  Capture.ExpectedCount = ActiveRegions.size();
+  MgrCfg.BlocksPerGeneration = static_cast<uint32_t>(ActiveRegions.size());
+  FEXCore::CPU::BatchModuleCodeManager Manager{MgrCfg};
+  const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
+
+  Result.DecodedInstructions.reserve(ActiveRegions.size());
+  for (size_t i = 0; i < ActiveRegions.size(); ++i) {
+    const auto& Region = ActiveRegions[i];
     FEXCore::CPU::WasmSystemImports RegionImports = BaseImports;
     RegionImports.DirectFunctionBaseIndex = Manager.NextDefinedFunctionIndex();
     std::vector<FEXCore::CPU::WasmDirectModuleTarget> FilteredReturnTargets;
@@ -543,6 +583,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     return Result;
   }
 
+  Result.CompiledRegionIndices = std::move(ActiveIndices);
   Result.WasmModuleBytes = std::move(Capture.ModuleBytes);
   Result.Success = true;
   return Result;

@@ -626,8 +626,10 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     Reason = IsDecodedSyscall ? WasmExitReason::DecodedSyscall : WasmExitReason::DecodedInt80;
   }
   const std::optional<uint64_t> LastConstantRAX = KnownFixedGPRConstants[FEXCore::X86State::REG_RAX];
+  const uint64_t SyscallAdvance =
+    IsDecodedSyscall ? 2ULL : (SystemImports ? SystemImports->InlineGetpidRipAdvance : 0ULL);
   const std::optional<uint64_t> ConstNextRIP =
-    LastConstantRIP ? std::optional<uint64_t> {IsDecodedSyscall ? (*LastConstantRIP + 2) : *LastConstantRIP} : std::nullopt;
+    LastConstantRIP ? std::optional<uint64_t> {*LastConstantRIP + SyscallAdvance} : std::nullopt;
   auto IsFastInlineSyscall = [](uint64_t NR) noexcept {
     switch (NR) {
     case 0:

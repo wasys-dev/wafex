@@ -72,6 +72,7 @@ bool IsFlagNeutralGap(const IR::IRListView& CurrentIR, IR::Ref Node) {
   case IR::OP_WASMBITFIELDANDSHIFT:
   case IR::OP_WASMROTXOR:
   case IR::OP_WASMSHIFTALU:
+  case IR::OP_WASMBITSELECT:
   case IR::OP_WASMFLOATMULADD:
   case IR::OP_WASMVECTORFLOATMULADD:
   case IR::OP_LOADMEM:
@@ -999,7 +1000,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
             H->Op != IR::OP_NOT && H->Op != IR::OP_COPY && H->Op != IR::OP_MUL &&
             H->Op != IR::OP_WASMMADD && H->Op != IR::OP_WASMADDRSCALEADD &&
             H->Op != IR::OP_WASMBITFIELDANDSHIFT && H->Op != IR::OP_WASMROTXOR &&
-            H->Op != IR::OP_WASMSHIFTALU && H->Op != IR::OP_WASMFLOATMULADD &&
+            H->Op != IR::OP_WASMSHIFTALU && H->Op != IR::OP_WASMBITSELECT && H->Op != IR::OP_WASMFLOATMULADD &&
             H->Op != IR::OP_WASMVECTORFLOATMULADD) {
           break;
         }
