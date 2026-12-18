@@ -118,6 +118,21 @@ uint64_t bench_main(void) {
   }
   return (uint64_t)(saxpy_y[0] + saxpy_y[255] + saxpy_y[511]);
 }`,
+  int_qsort_leaf: `
+__attribute__((noinline)) uint64_t leaf_cmp(uint64_t x) {
+  return (x * 1315423911u) ^ (x >> 3);
+}
+__attribute__((noinline)) uint64_t apply_indirect(uint64_t (*volatile fp)(uint64_t), uint64_t n) {
+  uint64_t acc = 7u;
+  for (uint64_t i = 0; i < n; ++i) {
+    acc = fp(acc + i);
+  }
+  return acc;
+}
+uint64_t bench_main(void) {
+  uint64_t (*volatile fn)(uint64_t) = leaf_cmp;
+  return apply_indirect(fn, 100000u);
+}`,
 };
 
 function makeHarness(body) {

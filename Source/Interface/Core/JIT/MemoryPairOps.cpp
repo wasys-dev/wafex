@@ -74,27 +74,41 @@ void EmitPairEffectiveAddress(CodeEmitter::FunctionEmitter& Function, int64_t Of
 }
 
 void EmitPairLoad(LoweringContext& Context, IR::RegClass Class, IR::OpSize Size, int64_t ElementOffset) {
-  EmitPairEffectiveAddress(Context.Function, ElementOffset);
+  uint32_t FlatDisp = 0;
+  if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory &&
+      ElementOffset > 0 && ElementOffset <= 0x7fffffffLL) {
+    FlatDisp = static_cast<uint32_t>(ElementOffset);
+    Context.Function.LocalGet(WasmScratchLocal0);
+  } else {
+    EmitPairEffectiveAddress(Context.Function, ElementOffset);
+  }
   if (Class == IR::RegClass::GPR) {
-    EmitGuestMemoryLoad(Context, Size);
+    EmitGuestMemoryLoad(Context, Size, nullptr, FlatDisp);
     return;
   }
 
-  EmitGuestMemoryVectorLoad(Context, Size);
+  EmitGuestMemoryVectorLoad(Context, Size, FlatDisp);
 }
 
 void EmitPairStore(LoweringContext& Context, IR::RegClass Class, IR::OpSize Size, IR::OrderedNodeWrapper Value, int64_t ElementOffset) {
   auto& Function = Context.Function;
-  EmitPairEffectiveAddress(Function, ElementOffset);
+  uint32_t FlatDisp = 0;
+  if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory &&
+      ElementOffset > 0 && ElementOffset <= 0x7fffffffLL) {
+    FlatDisp = static_cast<uint32_t>(ElementOffset);
+    Function.LocalGet(WasmScratchLocal0);
+  } else {
+    EmitPairEffectiveAddress(Function, ElementOffset);
+  }
 
   if (Class == IR::RegClass::GPR) {
     EmitValue(Function, Context.IR, Value, Context.GuestEntry);
-    EmitGuestMemoryStore(Context, Size);
+    EmitGuestMemoryStore(Context, Size, nullptr, FlatDisp);
     return;
   }
 
   EmitPairFPRValue(Function, Context.IR, Value);
-  EmitGuestMemoryVectorStore(Context, Size);
+  EmitGuestMemoryVectorStore(Context, Size, FlatDisp);
 }
 } // namespace
 

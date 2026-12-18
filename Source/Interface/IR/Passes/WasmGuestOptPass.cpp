@@ -1196,9 +1196,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           return true;
         };
         if (Header->Op == IR::OP_SUB) {
-          TryFuseShiftALU(Header->Args[0], Header->Args[1]);
+          if (TryFuseShiftALU(Header->Args[0], Header->Args[1])) continue;
         } else {
-          TryFuseShiftALU(Header->Args[0], Header->Args[1]) || TryFuseShiftALU(Header->Args[1], Header->Args[0]);
+          if (TryFuseShiftALU(Header->Args[0], Header->Args[1]) || TryFuseShiftALU(Header->Args[1], Header->Args[0])) continue;
         }
       } else if (Header->Op == IR::OP_MUL) {
         auto TryFuseXorMul = [&](IR::OrderedNodeWrapper XorWrap, IR::OrderedNodeWrapper MulWrap) -> bool {

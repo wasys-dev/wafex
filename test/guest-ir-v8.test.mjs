@@ -994,3 +994,40 @@ const setGpr = (dv, base, idx, val) => {
   checkSubCmp(20, 10, 10, 1);
   console.log('[V8 PASS] ARM64 / RISC-V 64 / x86_64 OP_WASMMASKALU + FoldSubWithFlagsBranch');
 }
+
+// 36. DirectFlatGuestMemory memarg.offset folding across ARM64 / RISC-V 64 / x86_64
+{
+  const bufBase = 0x20000n;
+  const rArm = runWasm(path.join(outDir, 'fexir_arm64_memdisp.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, bufBase);
+    setGpr(dv, base, 1, 0x1122334455667788n);
+    setGpr(dv, base, 2, 0x99aabbccddeeff00n);
+    dv.setUint32(Number(bufBase) + 8, 0xdeadbeef, true);
+  });
+  assert.equal(rArm.exitReason, 1n);
+  assert.equal(getGpr(rArm.dv, rArm.statePtr, 3), 0x1122334455667788n);
+  assert.equal(getGpr(rArm.dv, rArm.statePtr, 4), 0x99aabbccddeeff00n);
+  assert.equal(getGpr(rArm.dv, rArm.statePtr, 5), 0xdeadbeefn);
+  assert.equal(rArm.dv.getUint32(Number(bufBase) + 12, true), 0xdeadbeef);
+
+  const rRv = runWasm(path.join(outDir, 'fexir_rv64_memdisp.wasm'), (dv, base) => {
+    setGpr(dv, base, 10, bufBase);
+    setGpr(dv, base, 11, 0x0102030405060708n);
+    dv.setInt32(Number(bufBase) + 8, -42, true);
+  });
+  assert.equal(rRv.exitReason, 1n);
+  assert.equal(getGpr(rRv.dv, rRv.statePtr, 12), 0x0102030405060708n);
+  assert.equal(getGpr(rRv.dv, rRv.statePtr, 13), BigInt.asUintN(64, -42n));
+  assert.equal(rRv.dv.getInt32(Number(bufBase) + 12, true), -42);
+
+  const rX64 = runWasm(path.join(outDir, 'fexir_x86_64_memdisp.wasm'), (dv, base) => {
+    setGpr(dv, base, 7, bufBase); // rdi
+    setGpr(dv, base, 6, 0xfedcba9876543210n); // rsi
+    dv.setUint32(Number(bufBase) + 8, 0x13572468, true);
+  });
+  assert.equal(rX64.exitReason, 1n);
+  assert.equal(getGpr(rX64.dv, rX64.statePtr, 0), 0xfedcba9876543210n);
+  assert.equal(getGpr(rX64.dv, rX64.statePtr, 1), 0x2250010n); // syscall saves return RIP into RCX
+  assert.equal(rX64.dv.getUint32(Number(bufBase) + 12, true), 0x13572468);
+  console.log('[V8 PASS] ARM64 / RISC-V 64 / x86_64 DirectFlatGuestMemory memarg.offset folding');
+}

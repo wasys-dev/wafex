@@ -1200,6 +1200,41 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::Arm64, A64SubCmp.data(), A64SubCmp.size(), 0x16B000, 0x16B000);
     CHECK(RA64SubCmp.Success && !RA64SubCmp.WasmModuleBytes.empty());
     WriteFile(OutDir + "/fexir_arm64_subflags_cmp.wasm", RA64SubCmp.WasmModuleBytes);
+
+    // 36. DirectFlatGuestMemory memarg.offset folding across ARM64 (LDP/STP + LDR/STR) / RISC-V 64 / x86_64
+    std::vector<uint8_t> A64MemDisp;
+    AppendU32(A64MemDisp, 0xA9010801u); // stp x1, x2, [x0, #16]
+    AppendU32(A64MemDisp, 0xA9411003u); // ldp x3, x4, [x0, #16]
+    AppendU32(A64MemDisp, 0xB9400805u); // ldr w5, [x0, #8]
+    AppendU32(A64MemDisp, 0xB9000C05u); // str w5, [x0, #12]
+    AppendU32(A64MemDisp, 0xD4000001u); // svc #0
+    auto RA64MemDisp = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64MemDisp.data(), A64MemDisp.size(), 0x16C000, 0x16C000);
+    CHECK(RA64MemDisp.Success && !RA64MemDisp.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_memdisp.wasm", RA64MemDisp.WasmModuleBytes);
+
+    std::vector<uint8_t> RvMemDisp;
+    AppendU32(RvMemDisp, 0x00B53823u); // sd a1, 16(a0)
+    AppendU32(RvMemDisp, 0x01053603u); // ld a2, 16(a0)
+    AppendU32(RvMemDisp, 0x00852683u); // lw a3, 8(a0)
+    AppendU32(RvMemDisp, 0x00D52623u); // sw a3, 12(a0)
+    AppendU32(RvMemDisp, 0x00000073u); // ecall
+    auto RRvMemDisp = Compiler.CompileRegion(
+        FEXCore::GuestArch::RiscV64, RvMemDisp.data(), RvMemDisp.size(), 0x16D000, 0x16D000);
+    CHECK(RRvMemDisp.Success && !RRvMemDisp.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_rv64_memdisp.wasm", RRvMemDisp.WasmModuleBytes);
+
+    const std::vector<uint8_t> X64MemDisp = {
+        0x48, 0x89, 0x77, 0x10, // mov [rdi+16], rsi
+        0x48, 0x8B, 0x47, 0x10, // mov rax, [rdi+16]
+        0x8B, 0x4F, 0x08,       // mov ecx, [rdi+8]
+        0x89, 0x4F, 0x0C,       // mov [rdi+12], ecx
+        0x0F, 0x05,             // syscall
+    };
+    auto RX64MemDisp = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X64MemDisp.data(), X64MemDisp.size(), 0x2250000, 0x2250000);
+    CHECK(RX64MemDisp.Success && !RX64MemDisp.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_64_memdisp.wasm", RX64MemDisp.WasmModuleBytes);
   }
 
   // Print CpuStateFrame offsets for V8 verification script

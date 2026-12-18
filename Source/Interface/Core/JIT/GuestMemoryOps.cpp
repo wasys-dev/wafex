@@ -70,18 +70,22 @@ void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestSt
   EmitMemoryFaultCheck(Context, MaterializeGuestState, EmitFaultState);
 }
 
-void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState) {
+void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState, uint32_t FlatOffset) {
   const uint32_t Width = ScalarSize(Size);
   if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
     // Direct flat Wasm64 linear memory load (address i64 is already on the stack).
     switch (Width) {
-    case 1: Require(Context.Function.I64Load8U(0, 0), "Wasm64 flat load8"); break;
-    case 2: Require(Context.Function.I64Load16U(0, 0), "Wasm64 flat load16"); break;
-    case 4: Require(Context.Function.I64Load32U(0, 0), "Wasm64 flat load32"); break;
-    case 8: Require(Context.Function.I64Load(0, 0), "Wasm64 flat load64"); break;
+    case 1: Require(Context.Function.I64Load8U(FlatOffset, 0), "Wasm64 flat load8"); break;
+    case 2: Require(Context.Function.I64Load16U(FlatOffset, 0), "Wasm64 flat load16"); break;
+    case 4: Require(Context.Function.I64Load32U(FlatOffset, 0), "Wasm64 flat load32"); break;
+    case 8: Require(Context.Function.I64Load(FlatOffset, 0), "Wasm64 flat load64"); break;
     default: Require(false, "Wasm64 unsupported scalar load width {}", Width); break;
     }
     return;
+  }
+  if (FlatOffset != 0) {
+    Context.Function.I64Const(static_cast<int64_t>(FlatOffset));
+    Context.Function.I64Add();
   }
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryLoad, "guest scalar load");
 
@@ -108,19 +112,20 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryF
   Context.Function.LocalGet(WasmMemoryResultLocal);
 }
 
-void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState) {
+void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState, uint32_t FlatOffset) {
   const uint32_t Width = ScalarSize(Size);
   if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
     // Direct flat Wasm64 linear memory store ([address: i64, value: i64] on stack).
     switch (Width) {
-    case 1: Require(Context.Function.I64Store8(0, 0), "Wasm64 flat store8"); break;
-    case 2: Require(Context.Function.I64Store16(0, 0), "Wasm64 flat store16"); break;
-    case 4: Require(Context.Function.I64Store32(0, 0), "Wasm64 flat store32"); break;
-    case 8: Require(Context.Function.I64Store(0, 0), "Wasm64 flat store64"); break;
+    case 1: Require(Context.Function.I64Store8(FlatOffset, 0), "Wasm64 flat store8"); break;
+    case 2: Require(Context.Function.I64Store16(FlatOffset, 0), "Wasm64 flat store16"); break;
+    case 4: Require(Context.Function.I64Store32(FlatOffset, 0), "Wasm64 flat store32"); break;
+    case 8: Require(Context.Function.I64Store(FlatOffset, 0), "Wasm64 flat store64"); break;
     default: Require(false, "Wasm64 unsupported scalar store width {}", Width); break;
     }
     return;
   }
+  Require(FlatOffset == 0, "Wasm64 non-flat guest store requires FlatOffset == 0");
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryStore, "guest scalar store");
 
   // The address and value are already on the stack.
@@ -142,23 +147,27 @@ void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemory
   EmitMemoryFaultCheck(Context, true, EmitFaultState);
 }
 
-void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
+void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size, uint32_t FlatOffset) {
   const uint32_t Width = VectorSizeBytes(Size);
   if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
     if (Width == 4) {
-      Require(Context.Function.V128Load32Zero(0, 0), "Wasm64 flat vector load32_zero");
+      Require(Context.Function.V128Load32Zero(FlatOffset, 0), "Wasm64 flat vector load32_zero");
     } else if (Width == 8) {
-      Require(Context.Function.V128Load64Zero(0, 0), "Wasm64 flat vector load64_zero");
+      Require(Context.Function.V128Load64Zero(FlatOffset, 0), "Wasm64 flat vector load64_zero");
     } else if (Width < 16) {
-      EmitGuestMemoryLoad(Context, Size, {});
+      EmitGuestMemoryLoad(Context, Size, {}, FlatOffset);
       Context.Function.LocalSet(WasmMemoryResultLocal);
       Context.Function.V128Const(std::array<uint8_t, 16> {});
       Context.Function.LocalGet(WasmMemoryResultLocal);
       Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not zero-extend flat narrow vector load");
     } else {
-      Require(Context.Function.V128Load(0, 0), "Wasm64 flat vector load128");
+      Require(Context.Function.V128Load(FlatOffset, 0), "Wasm64 flat vector load128");
     }
     return;
+  }
+  if (FlatOffset != 0) {
+    Context.Function.I64Const(static_cast<int64_t>(FlatOffset));
+    Context.Function.I64Add();
   }
   if (Width < 16 && Context.FastMem != nullptr && Context.SystemImports != nullptr &&
       Context.SystemImports->MemoryLoad.has_value()) {
@@ -184,19 +193,20 @@ void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
   Context.Function.LocalGet(WasmMemoryVectorLocal);
 }
 
-void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size) {
+void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size, uint32_t FlatOffset) {
   const uint32_t Width = VectorSizeBytes(Size);
   if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
     switch (Width) {
-    case 1: Require(Context.Function.V128Store8Lane(0, 0, 0), "Wasm64 flat vector store8_lane"); break;
-    case 2: Require(Context.Function.V128Store16Lane(0, 0, 0), "Wasm64 flat vector store16_lane"); break;
-    case 4: Require(Context.Function.V128Store32Lane(0, 0, 0), "Wasm64 flat vector store32_lane"); break;
-    case 8: Require(Context.Function.V128Store64Lane(0, 0, 0), "Wasm64 flat vector store64_lane"); break;
-    case 16: Require(Context.Function.V128Store(0, 0), "Wasm64 flat vector store128"); break;
+    case 1: Require(Context.Function.V128Store8Lane(FlatOffset, 0, 0), "Wasm64 flat vector store8_lane"); break;
+    case 2: Require(Context.Function.V128Store16Lane(FlatOffset, 0, 0), "Wasm64 flat vector store16_lane"); break;
+    case 4: Require(Context.Function.V128Store32Lane(FlatOffset, 0, 0), "Wasm64 flat vector store32_lane"); break;
+    case 8: Require(Context.Function.V128Store64Lane(FlatOffset, 0, 0), "Wasm64 flat vector store64_lane"); break;
+    case 16: Require(Context.Function.V128Store(FlatOffset, 0), "Wasm64 flat vector store128"); break;
     default: Require(false, "Wasm64 unsupported flat vector store width {}", Width); break;
     }
     return;
   }
+  Require(FlatOffset == 0, "Wasm64 non-flat guest vector store requires FlatOffset == 0");
   if (Width < 16 && Context.FastMem != nullptr && Context.SystemImports != nullptr &&
       Context.SystemImports->MemoryStore.has_value()) {
     Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract a narrow guest vector store value");

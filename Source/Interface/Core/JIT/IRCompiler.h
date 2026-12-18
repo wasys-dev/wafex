@@ -806,10 +806,10 @@ namespace Wasm64 {
   // Emits operation-specific frame updates after generic fault materialization.
   using GuestMemoryFaultEmitter = void (*)(LoweringContext&);
   // Address/value operands are already on the stack. These preserve all scratch locals.
-  void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr);
-  void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr);
-  void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size);
-  void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size);
+  void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr, uint32_t FlatOffset = 0);
+  void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr, uint32_t FlatOffset = 0);
+  void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size, uint32_t FlatOffset = 0);
+  void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size, uint32_t FlatOffset = 0);
   void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState = true, GuestMemoryFaultEmitter EmitFaultState = nullptr);
   void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
