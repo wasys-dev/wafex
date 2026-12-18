@@ -313,7 +313,13 @@ test('arm64/riscv64/x86_64 PGO speculative indirect-call devirtualization emits 
   const indSrc = path.join(tmpDir, 'indirect_call_pgo.c');
   fs.writeFileSync(indSrc, `
 #include <stdint.h>
-__attribute__((noinline)) uint64_t step_fn(uint64_t x) { return (x * 1315423911u) ^ (x >> 3); }
+__attribute__((noinline)) uint64_t step_fn(uint64_t x) {
+  if (x & 1u) {
+    __asm__ volatile("" : "+r"(x));
+    return (x * 1315423911u) ^ (x >> 3);
+  }
+  return (x * 2654435761u) ^ (x >> 5);
+}
 __attribute__((noinline)) uint64_t apply_loop(uint64_t (*volatile fp)(uint64_t), uint64_t n) {
   uint64_t acc = 7u;
   for (uint64_t i = 0; i < n; ++i) {
@@ -360,4 +366,36 @@ void _start(void) {
     assert.equal(pgoRes.exitCode, profRes.exitCode);
     assert.equal(pgoRes.jitFallbackBlocks, 0, `${arch} PGO indirect AOT expected 0 JIT fallbacks`);
   }
+});
+
+test('riscv64 direct multi-leaf JAL inlines in-block in pure JIT and offline AOT', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const rvSrc = path.join(tmpDir, 'rv64_leaf_inline.c');
+  fs.writeFileSync(rvSrc, `
+#include <stdint.h>
+__attribute__((noinline)) uint64_t mix1(uint64_t x) { return (x ^ 0x5au) * 17u + 3u; }
+__attribute__((noinline)) uint64_t mix2(uint64_t x) { return (x >> 2) + (x << 3) + 11u; }
+static inline void __attribute__((noreturn)) sys_exit(int code) {
+  register long a0 __asm__("a0") = code;
+  register long a7 __asm__("a7") = 93;
+  __asm__ volatile("ecall" : : "r"(a0), "r"(a7));
+  __builtin_unreachable();
+}
+void _start(void) {
+  uint64_t acc = 9u;
+  for (int i = 0; i < 16; ++i) {
+    acc = mix2(mix1(acc + (uint64_t)i));
+  }
+  sys_exit((int)(acc & 0xffu));
+}
+`);
+  const elf = path.join(tmpDir, 'rv64_leaf_inline');
+  execFileSync('clang', ['--target=riscv64-linux-gnu', '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', rvSrc, '-o', elf]);
+  const jitRes = await runGuestElf(probePath, elf);
+  assert.equal(jitRes.arch, 'riscv64');
+  assert.ok(jitRes.blockCount <= 2, `Expected in-block leaf JAL inlining (<=2 blocks), got ${jitRes.blockCount}`);
+  const outWasm = path.join(tmpDir, 'rv64_leaf_inline.wasm');
+  const outJson = path.join(tmpDir, 'rv64_leaf_inline.json');
+  execFileSync(probePath, ['--emit-aot', elf, outWasm, outJson, '2', '768']);
+  const aotRes = await runOfflineAotElf(elf, outWasm, outJson);
+  assert.equal(aotRes.exitCode, jitRes.exitCode);
 });

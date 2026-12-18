@@ -117,11 +117,12 @@ class ProbeClient {
     }
   }
 
-  compile(pc, maxInsns = 512) {
+  compile(pc, maxInsns = 512, liveSpecGprs = '') {
     if (this.closed) return Promise.reject(new Error('ProbeClient is closed'));
     return new Promise((resolve, reject) => {
       this.waiters.push({ resolve, reject });
-      this.proc.stdin.write(`C ${pc.toString(16)} ${maxInsns}\n`);
+      const suffix = liveSpecGprs ? ` ${liveSpecGprs}` : '';
+      this.proc.stdin.write(`C ${pc.toString(16)} ${maxInsns}${suffix}\n`);
     });
   }
 
@@ -232,6 +233,27 @@ export async function runGuestElf(probePath, elfPath, {
     const off = idx < 16 ? frameBase + frame.gregs + idx * 8 : frameBase + frame.extgpr + (idx - 16) * 8;
     view.setBigUint64(off, BigInt.asUintN(64, BigInt(val)), true);
   };
+  const getGpr = idx => {
+    const off = idx < 16 ? frameBase + frame.gregs + idx * 8 : frameBase + frame.extgpr + (idx - 16) * 8;
+    return view.getBigUint64(off, true);
+  };
+  const execSegRanges = manifest.arch === 'arm64'
+    ? (manifest.segments || [])
+        .filter(s => (s.flags & 1) !== 0)
+        .map(s => [BigInt(s.vaddr), BigInt(s.vaddr) + BigInt(s.filesz)])
+    : [];
+  const sampleArm64SpecGprs = () => {
+    if (execSegRanges.length === 0) return '';
+    const tokens = [];
+    for (let r = 0; r < 30; ++r) {
+      const val = getGpr(r);
+      if (val !== 0n && (val & 3n) === 0n && execSegRanges.some(([lo, hi]) => val >= lo && val + 4n <= hi)) {
+        tokens.push(`${r}:${val.toString(16)}`);
+        if (tokens.length >= 4) break;
+      }
+    }
+    return tokens.join(' ');
+  };
   const setRip = val => view.setBigUint64(ripOff, BigInt(val), true);
   const getRip = () => view.getBigUint64(ripOff, true);
   const setBudget = () => view.setUint32(budgetOff, 0x7fffffff, true);
@@ -332,7 +354,7 @@ export async function runGuestElf(probePath, elfPath, {
       if (!fn) {
         ++jitFallbackBlocks;
         const tc0 = performance.now();
-        const compiled = await probe.compile(pc, maxInsns);
+        const compiled = await probe.compile(pc, maxInsns, sampleArm64SpecGprs());
         compileMs += performance.now() - tc0;
         totalWasmBytes += compiled.wasmBytes.byteLength;
         totalDecodedInsns += compiled.decodedInsns;
@@ -602,6 +624,23 @@ export async function runOfflineAotElf(elfPath, aotWasmPath, aotManifestPath, {
   const getGpr = idx => {
     const off = idx < 16 ? frameBase + frame.gregs + idx * 8 : frameBase + frame.extgpr + (idx - 16) * 8;
     return view.getBigUint64(off, true);
+  };
+  const execSegRanges = manifest.arch === 'arm64'
+    ? (manifest.segments || [])
+        .filter(s => (s.flags & 1) !== 0)
+        .map(s => [BigInt(s.vaddr), BigInt(s.vaddr) + BigInt(s.filesz)])
+    : [];
+  const sampleArm64SpecGprs = () => {
+    if (execSegRanges.length === 0) return '';
+    const tokens = [];
+    for (let r = 0; r < 30; ++r) {
+      const val = getGpr(r);
+      if (val !== 0n && (val & 3n) === 0n && execSegRanges.some(([lo, hi]) => val >= lo && val + 4n <= hi)) {
+        tokens.push(`${r}:${val.toString(16)}`);
+        if (tokens.length >= 4) break;
+      }
+    }
+    return tokens.join(' ');
   };
   const sp = stackTop - 1024;
   if (manifest.arch === 'arm64') setGpr(31, sp);

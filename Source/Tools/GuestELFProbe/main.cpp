@@ -607,6 +607,18 @@ int ServeELF(const LoadedELF& Elf) {
     std::string PcHex;
     uint32_t MaxInsns = 512;
     Iss >> PcHex >> MaxInsns;
+    std::vector<std::pair<uint32_t, uint64_t>> LiveSpecGPRs;
+    std::string RegTok;
+    while (Iss >> RegTok) {
+      const size_t Colon = RegTok.find(':');
+      if (Colon != std::string::npos && Colon > 0 && Colon + 1 < RegTok.size()) {
+        const uint32_t RegIdx = static_cast<uint32_t>(std::strtoul(RegTok.substr(0, Colon).c_str(), nullptr, 10));
+        const uint64_t RegVal = std::strtoull(RegTok.substr(Colon + 1).c_str(), nullptr, 16);
+        if (RegIdx < 30 && RegVal != 0) {
+          LiveSpecGPRs.push_back({RegIdx, RegVal});
+        }
+      }
+    }
     const uint64_t RawPC = std::strtoull(PcHex.c_str(), nullptr, 16);
     const bool IsThumb = (Elf.Arch == FEXCore::GuestArch::Arm32) && ((RawPC & 1ULL) != 0);
     const uint64_t PC = (Elf.Arch == FEXCore::GuestArch::Arm32) ? (RawPC & ~1ULL) : RawPC;
@@ -642,7 +654,8 @@ int ServeELF(const LoadedELF& Elf) {
         MaxInsns,
         IsThumb,
         Elf.MemoryPages,
-        true);
+        true,
+        LiveSpecGPRs);
     const auto T1 = std::chrono::steady_clock::now();
     const uint32_t CompileUs = static_cast<uint32_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(T1 - T0).count());

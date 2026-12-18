@@ -271,7 +271,8 @@ struct GuestIRCompiler::Impl {
       size_t CodeSize {0};
       uint64_t BasePC {0};
       uint64_t SpecLeafTarget {0};
-    } SpecCtx {Region.Code, Region.CodeSize, Region.BasePC, 0};
+      const std::vector<std::pair<uint32_t, uint64_t>>* LiveSpecGPRs {nullptr};
+    } SpecCtx {Region.Code, Region.CodeSize, Region.BasePC, 0, &Region.LiveSpecGPRs};
 
     if (Arch == FEXCore::GuestArch::Arm64) {
       auto ReadU32 = [&](uint64_t Addr, uint32_t& Out) -> bool {
@@ -324,10 +325,16 @@ struct GuestIRCompiler::Impl {
         std::memcpy(Dst, Ctx->Code + (GuestAddr - Ctx->BasePC), Size);
         return true;
       };
-      if (SpecCtx.SpecLeafTarget != 0) {
+      if (SpecCtx.SpecLeafTarget != 0 || !Region.LiveSpecGPRs.empty()) {
         Arm64SpecHook.ReadGuestGPR = [](void* UserData, uint32_t RegIdx) -> uint64_t {
           const auto* Ctx = static_cast<const Arm64SpecHookCtx*>(UserData);
-          return (Ctx && RegIdx < 30) ? Ctx->SpecLeafTarget : 0ULL;
+          if (!Ctx || RegIdx >= 30) return 0ULL;
+          if (Ctx->LiveSpecGPRs) {
+            for (const auto& [Idx, Val] : *Ctx->LiveSpecGPRs) {
+              if (Idx == RegIdx) return Val;
+            }
+          }
+          return Ctx->SpecLeafTarget;
         };
       }
       Arm64SpecHookPtr = &Arm64SpecHook;
@@ -401,7 +408,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     uint32_t MaxInstructions,
     bool IsThumb,
     uint64_t MemoryPages,
-    bool EnableTailChaining) {
+    bool EnableTailChaining,
+    std::span<const std::pair<uint32_t, uint64_t>> LiveSpecGPRs) {
   GuestIRCompileResult Result;
   Result.Arch = Arch;
   Result.EntryPC = EntryPC;
@@ -453,7 +461,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     }
   }
 
-  const GuestRegionSpec Spec {Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb};
+  GuestRegionSpec Spec {Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb};
+  Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
   if (!Impl_->CompileSingleRegionIR(
           Arch, Spec, Imports,

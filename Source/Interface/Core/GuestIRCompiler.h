@@ -54,6 +54,7 @@ struct GuestRegionSpec {
   bool IsReturnTarget {false};
   std::vector<uint64_t> AllowedReturnTargets {};
   std::vector<uint64_t> AllowedIndirectTargets {};
+  std::vector<std::pair<uint32_t, uint64_t>> LiveSpecGPRs {};
 };
 
 struct GuestBatchCompileResult {
@@ -85,7 +86,8 @@ public:
       uint32_t MaxInstructions = 256,
       bool IsThumb = false,
       uint64_t MemoryPages = 4,
-      bool EnableTailChaining = false);
+      bool EnableTailChaining = false,
+      std::span<const std::pair<uint32_t, uint64_t>> LiveSpecGPRs = {});
 
   GuestBatchCompileResult CompileBatchRegions(
       FEXCore::GuestArch Arch,
