@@ -242,6 +242,21 @@ void LoweringContext::Op_StoreContext(IR::Ref CodeNode, const IR::IROp_Header* I
   ValidateContextAccess(Store->Offset, IROp->Size);
   if (CacheExtGPR) {
     if (const auto ExtIdx = TryGetExtGPRIndex(Store->Offset, IROp->Size)) {
+      if (CurrentStoreValueDeadAfterOp && !Store->Value.IsInvalid()) {
+        bool IsInline = false;
+        if (!Store->Value.IsImmediate()) {
+          const auto* VH = IR.GetOp<IR::IROp_Header>(Store->Value);
+          IsInline = VH->Op == IR::IROps::OP_INLINECONSTANT || VH->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET;
+        }
+        if (!IsInline) {
+          const IR::PhysicalRegister SrcReg =
+            Store->Value.IsImmediate() ? IR::PhysicalRegister(Store->Value) : IR::PhysicalRegister(IR.GetNode(Store->Value));
+          if (SrcReg.AsRegClass() == IR::RegClass::GPR &&
+              Function.TryRetargetLastLocalSet(LocalForRegister(SrcReg), WasmExtGPRLocalBase + *ExtIdx)) {
+            return;
+          }
+        }
+      }
       EmitValue(Function, IR, Store->Value, GuestEntry);
       Function.LocalSet(WasmExtGPRLocalBase + *ExtIdx);
       return;

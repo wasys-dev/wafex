@@ -1360,6 +1360,49 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::Arm64, ArmSubsLoop.data(), ArmSubsLoop.size(), 0x175000, 0x175000);
     CHECK(RArmSubsLoop.Success && !RArmSubsLoop.WasmModuleBytes.empty());
     WriteFile(OutDir + "/fexir_arm64_subs_loop.wasm", RArmSubsLoop.WasmModuleBytes);
+
+    // 42. Exact Temp-GPR Liveness & 3-Way Local-Copy Elimination (ExtGPR x19 = ExtGPR[3])
+    std::vector<uint8_t> ArmExtGprFnv;
+    AppendU32(ArmExtGprFnv, 0xCA000273u); // eor x19, x19, x0
+    AppendU32(ArmExtGprFnv, 0x9B017E73u); // mul x19, x19, x1
+    AppendU32(ArmExtGprFnv, 0xF1000442u); // subs x2, x2, #1
+    AppendU32(ArmExtGprFnv, 0x54FFFFA1u); // b.ne -12
+    AppendU32(ArmExtGprFnv, 0xD4000001u); // svc #0
+    auto RArmExtFnv = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, ArmExtGprFnv.data(), ArmExtGprFnv.size(), 0x176000, 0x176000);
+    CHECK(RArmExtFnv.Success && !RArmExtFnv.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_extgpr_fnv.wasm", RArmExtFnv.WasmModuleBytes);
+
+    std::vector<uint8_t> ArmExtGprSelfXor;
+    AppendU32(ArmExtGprSelfXor, 0xCA130273u); // eor x19, x19, x19
+    AppendU32(ArmExtGprSelfXor, 0x91001E73u); // add x19, x19, #7
+    AppendU32(ArmExtGprSelfXor, 0xD4000001u); // svc #0
+    auto RArmExtSelfXor = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, ArmExtGprSelfXor.data(), ArmExtGprSelfXor.size(), 0x177000, 0x177000);
+    CHECK(RArmExtSelfXor.Success && !RArmExtSelfXor.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_extgpr_selfxor.wasm", RArmExtSelfXor.WasmModuleBytes);
+
+    std::vector<uint8_t> ArmExtGprLdrSelf;
+    AppendU32(ArmExtGprLdrSelf, 0xF9400273u); // ldr x19, [x19]
+    AppendU32(ArmExtGprLdrSelf, 0x91000673u); // add x19, x19, #1
+    AppendU32(ArmExtGprLdrSelf, 0xD4000001u); // svc #0
+    auto RArmExtLdrSelf = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, ArmExtGprLdrSelf.data(), ArmExtGprLdrSelf.size(), 0x178000, 0x178000);
+    CHECK(RArmExtLdrSelf.Success && !RArmExtLdrSelf.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_extgpr_ldrself.wasm", RArmExtLdrSelf.WasmModuleBytes);
+
+    std::vector<uint8_t> ArmExtGprCrossBlk;
+    AppendU32(ArmExtGprCrossBlk, 0x91000E73u); // add x19, x19, #3
+    AppendU32(ArmExtGprCrossBlk, 0xF100005Fu); // cmp x2, #0
+    AppendU32(ArmExtGprCrossBlk, 0x54000060u); // b.eq +12
+    AppendU32(ArmExtGprCrossBlk, 0x91001673u); // add x19, x19, #5
+    AppendU32(ArmExtGprCrossBlk, 0xD4000001u); // svc #0
+    AppendU32(ArmExtGprCrossBlk, 0x91001E73u); // add x19, x19, #7
+    AppendU32(ArmExtGprCrossBlk, 0xD4000001u); // svc #0
+    auto RArmExtCrossBlk = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, ArmExtGprCrossBlk.data(), ArmExtGprCrossBlk.size(), 0x179000, 0x179000);
+    CHECK(RArmExtCrossBlk.Success && !RArmExtCrossBlk.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_extgpr_crossblk.wasm", RArmExtCrossBlk.WasmModuleBytes);
   }
 
   // Print CpuStateFrame offsets for V8 verification script

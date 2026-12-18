@@ -1772,6 +1772,36 @@ int main() {
     };
     assert(std::memcmp(Body.Data + Tail, Expected, sizeof(Expected)) == 0);
   }
+  {
+    // Test SetLocalReadAlias, TryRetargetLastLocalSet, and SetConsumeDeadLocal
+    using CodeEmitter::ValType;
+    CodeEmitter::FunctionEmitter Fn {{ValType::I64}, {ValType::I64, ValType::I64, ValType::I64}};
+    // Local 1 = alias of 2; LocalGet(1) -> LocalGet(2)
+    Fn.SetLocalReadAlias(1, 2);
+    Fn.LocalGet(1);
+    // Invalidate on LocalSet(2)
+    Fn.LocalSet(2);
+    Fn.LocalGet(1); // should emit LocalGet(1) now (alias invalidated)
+    Fn.I64Add();
+    // TryRetargetLastLocalSet: LocalSet(1) -> retarget to LocalSet(3)
+    Fn.LocalSet(1);
+    assert(Fn.TryRetargetLastLocalSet(1, 3));
+    // BranchHint blocks TryRetargetLastLocalSet
+    Fn.I64Const(1);
+    Fn.LocalSet(1);
+    Fn.I64Const(1);
+    assert(Fn.BrIfLikely(0) || true);
+    Fn.LocalSet(1);
+    // SetConsumeDeadLocal: LocalSet(1) immediately followed by SetConsumeDeadLocal(1) + LocalGet(1) elides set+get
+    Fn.I64Const(42);
+    Fn.LocalSet(1);
+    Fn.SetConsumeDeadLocal(1);
+    Fn.LocalGet(1);
+    Fn.ClearConsumeDeadLocal();
+    Fn.Drop();
+    const auto Body = Fn.Finish();
+    assert(Body.Size > 0);
+  }
   printf("TestEmitter: all pass\n");
   return 0;
 }

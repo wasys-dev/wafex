@@ -89,6 +89,21 @@ void LoweringContext::Op_StoreRegister(IR::Ref CodeNode, const IR::IROp_Header* 
   if (IROp->Size == IR::OpSize::i64Bit && IsSameGPRLocal(IR, Store->Value, DestLocal)) {
     return;
   }
+  if (CurrentStoreValueDeadAfterOp && IROp->Size == IR::OpSize::i64Bit && !Store->Value.IsInvalid()) {
+    bool IsInline = false;
+    if (!Store->Value.IsImmediate()) {
+      const auto* VH = IR.GetOp<IR::IROp_Header>(Store->Value);
+      IsInline = VH->Op == IR::IROps::OP_INLINECONSTANT || VH->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET;
+    }
+    if (!IsInline) {
+      const IR::PhysicalRegister SrcReg =
+        Store->Value.IsImmediate() ? IR::PhysicalRegister(Store->Value) : IR::PhysicalRegister(IR.GetNode(Store->Value));
+      if (SrcReg.AsRegClass() == IR::RegClass::GPR &&
+          Function.TryRetargetLastLocalSet(LocalForRegister(SrcReg), DestLocal)) {
+        return;
+      }
+    }
+  }
   EmitValue(Function, IR, Store->Value, GuestEntry);
   NormalizeIntegerTop(Function, IROp->Size);
   Function.LocalSet(DestLocal);

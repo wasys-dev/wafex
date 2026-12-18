@@ -493,6 +493,7 @@ namespace Wasm64 {
     bool HasHoistedDefaultMxcsr = false;
     bool CacheExtGPR = false;
     bool CacheExtVec = false;
+    bool CurrentStoreValueDeadAfterOp = false;
     uint32_t StackBaseLocal = WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP;
     std::array<uint32_t, 8> BlockStoreBaseLocals {};
     uint32_t BlockStoreBaseCount = 0;

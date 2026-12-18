@@ -1077,3 +1077,51 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(rSubs.dv, rSubs.statePtr, 4), 0n);
   console.log('[V8 PASS] ARM64 deferred OP_ADDNZCV (cmn; b.hi) + live-result OP_ADDWITHFLAGS loop');
 }
+
+// 42. Exact Temp-GPR Liveness & Local-Copy Elimination (ExtGPR x19 = ExtGPR[3])
+{
+  const getExtGpr = (dv, base, idx) => dv.getBigUint64(base + 1264 + idx * 8, true);
+  const setExtGpr = (dv, base, idx, v) => dv.setBigUint64(base + 1264 + idx * 8, BigInt.asUintN(64, v), true);
+
+  const rFnv = runWasm(path.join(outDir, 'fexir_arm64_extgpr_fnv.wasm'), (dv, base) => {
+    setExtGpr(dv, base, 3, 0xcbf29ce484222325n); // x19
+    setGpr(dv, base, 0, 0x41n);                 // x0
+    setGpr(dv, base, 1, 0x100000001b3n);        // x1
+    setGpr(dv, base, 2, 5n);                    // x2
+  });
+  assert.equal(rFnv.exitReason, 1n);
+  let exp = 0xcbf29ce484222325n;
+  for (let i = 0; i < 5; i++) {
+    exp = BigInt.asUintN(64, (exp ^ 0x41n) * 0x100000001b3n);
+  }
+  assert.equal(getExtGpr(rFnv.dv, rFnv.statePtr, 3), exp);
+
+  const rSelfXor = runWasm(path.join(outDir, 'fexir_arm64_extgpr_selfxor.wasm'), (dv, base) => {
+    setExtGpr(dv, base, 3, 0x12345678n);
+  });
+  assert.equal(rSelfXor.exitReason, 1n);
+  assert.equal(getExtGpr(rSelfXor.dv, rSelfXor.statePtr, 3), 7n);
+
+  const rLdrSelf = runWasm(path.join(outDir, 'fexir_arm64_extgpr_ldrself.wasm'), (dv, base) => {
+    const ptr = 0x22000n;
+    setExtGpr(dv, base, 3, ptr);
+    dv.setBigUint64(Number(ptr), 99n, true);
+  });
+  assert.equal(rLdrSelf.exitReason, 1n);
+  assert.equal(getExtGpr(rLdrSelf.dv, rLdrSelf.statePtr, 3), 100n);
+
+  const rCross0 = runWasm(path.join(outDir, 'fexir_arm64_extgpr_crossblk.wasm'), (dv, base) => {
+    setExtGpr(dv, base, 3, 10n);
+    setGpr(dv, base, 2, 0n);
+  });
+  assert.equal(rCross0.exitReason, 1n);
+  assert.equal(getExtGpr(rCross0.dv, rCross0.statePtr, 3), 20n);
+
+  const rCross1 = runWasm(path.join(outDir, 'fexir_arm64_extgpr_crossblk.wasm'), (dv, base) => {
+    setExtGpr(dv, base, 3, 10n);
+    setGpr(dv, base, 2, 1n);
+  });
+  assert.equal(rCross1.exitReason, 1n);
+  assert.equal(getExtGpr(rCross1.dv, rCross1.statePtr, 3), 18n);
+  console.log('[V8 PASS] ARM64 ExtGPR liveness & local-copy elimination');
+}

@@ -121,6 +121,7 @@ public:
 
   FunctionEmitter(fextl::vector<ValType> Params, fextl::vector<ValType> Locals = {},
                   LocalLayout Layout = LocalLayout::Declared) {
+    LocalReadAlias.fill(UINT32_MAX);
     NumParams = Params.size();
     Body.Reserve(Locals.size() * 2 + 2048);
     if (Layout == LocalLayout::FirstUse && !Locals.empty()) {
@@ -172,10 +173,74 @@ private:
   }
 
 public:
+  // -- Scoped local aliasing & copy-elision helpers -------------------------
+  void SetLocalReadAlias(uint32_t FromLocal, uint32_t ToLocal) {
+    if (FromLocal < MaxTrackedAliasLocal && FromLocal != ToLocal) {
+      LocalReadAlias[FromLocal] = ToLocal;
+      ActiveReadAliasMask |= (uint64_t {1} << FromLocal);
+    }
+  }
+  void ClearLocalReadAlias(uint32_t FromLocal) {
+    if (FromLocal < MaxTrackedAliasLocal) {
+      LocalReadAlias[FromLocal] = UINT32_MAX;
+      ActiveReadAliasMask &= ~(uint64_t {1} << FromLocal);
+    }
+  }
+  void ClearAllLocalReadAliases() {
+    while (ActiveReadAliasMask != 0) {
+      const uint32_t Bit = static_cast<uint32_t>(std::countr_zero(ActiveReadAliasMask));
+      LocalReadAlias[Bit] = UINT32_MAX;
+      ActiveReadAliasMask &= ActiveReadAliasMask - 1;
+    }
+  }
+  struct LocalReadAliasSnapshot {
+    std::array<uint32_t, 64> Aliases {};
+    uint64_t Mask = 0;
+  };
+  LocalReadAliasSnapshot SaveLocalReadAliases() const {
+    return {LocalReadAlias, ActiveReadAliasMask};
+  }
+  void RestoreLocalReadAliases(const LocalReadAliasSnapshot& Snapshot) {
+    LocalReadAlias = Snapshot.Aliases;
+    ActiveReadAliasMask = Snapshot.Mask;
+  }
+  void SetConsumeDeadLocal(uint32_t Local) {
+    ConsumeDeadLocal = Local;
+  }
+  void ClearConsumeDeadLocal() {
+    ConsumeDeadLocal = UINT32_MAX;
+  }
+  bool TryRetargetLastLocalSet(uint32_t ExpectedFromLocal, uint32_t NewTargetLocal) {
+    if (LastLocalSetOffset == SIZE_MAX || Body.Size() != LastLocalSetEnd ||
+        LastLocalSetIndex != ExpectedFromLocal) {
+      return false;
+    }
+    if (!BranchHints.empty() && BranchHints.back().Offset >= LastLocalSetOffset) {
+      return false;
+    }
+    Body.Truncate(LastLocalSetOffset);
+    ResetPeepholeTrackers();
+    LocalSet(NewTargetLocal);
+    return true;
+  }
+
   // -- Operand stack helpers ------------------------------------------------
   void LocalGet(uint32_t Index) {
+    if (ActiveReadAliasMask != 0 && Index < MaxTrackedAliasLocal &&
+        (ActiveReadAliasMask & (uint64_t {1} << Index)) != 0) {
+      Index = LocalReadAlias[Index];
+    }
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
+    if (ConsumeDeadLocal == Index && LastLocalSetOffset != SIZE_MAX &&
+        Body.Size() == LastLocalSetEnd && LastLocalSetIndex == Index &&
+        (BranchHints.empty() || BranchHints.back().Offset < LastLocalSetOffset)) {
+      Body.Truncate(LastLocalSetOffset);
+      LastLocalSetOffset = SIZE_MAX;
+      ConsumeDeadLocal = UINT32_MAX;
+      return;
+    }
+    ConsumeDeadLocal = UINT32_MAX;
     if (LastLocalSetOffset != SIZE_MAX && Body.Size() == LastLocalSetEnd &&
         LastLocalSetIndex == Index) {
       Body.PatchByte(LastLocalSetOffset, Wasm::LocalTee);
@@ -186,6 +251,8 @@ public:
     Body.EmitOpcodeAndULEB128(Wasm::LocalGet, LocalIndex(Index));
   }
   void LocalSet(uint32_t Index) {
+    InvalidateAliasesTouching(Index);
+    ConsumeDeadLocal = UINT32_MAX;
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
     LastLocalSetOffset = Body.Size();
@@ -194,6 +261,7 @@ public:
     LastLocalSetEnd = Body.Size();
   }
   void LocalTee(uint32_t Index) {
+    InvalidateAliasesTouching(Index);
     ResetPeepholeTrackers();
     Body.EmitOpcodeAndULEB128(Wasm::LocalTee, LocalIndex(Index));
   }
@@ -1612,8 +1680,26 @@ private:
 
   void ResetPeepholeTrackers() {
     LastLocalSetOffset = SIZE_MAX;
+    ConsumeDeadLocal = UINT32_MAX;
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
+  }
+
+  void InvalidateAliasesTouching(uint32_t WrittenLocal) {
+    if (ActiveReadAliasMask == 0) {
+      return;
+    }
+    if (WrittenLocal < MaxTrackedAliasLocal) {
+      ClearLocalReadAlias(WrittenLocal);
+    }
+    uint64_t Mask = ActiveReadAliasMask;
+    while (Mask != 0) {
+      const uint32_t Bit = static_cast<uint32_t>(std::countr_zero(Mask));
+      Mask &= Mask - 1;
+      if (LocalReadAlias[Bit] == WrittenLocal) {
+        ClearLocalReadAlias(Bit);
+      }
+    }
   }
 
   bool TryFoldZeroConst(ZeroConstKind ExpectedKind) {
@@ -1650,6 +1736,10 @@ private:
   ZeroConstKind LastZeroConstKind = ZeroConstKind::None;
   size_t LastZeroConstOffset = SIZE_MAX;
   size_t LastZeroConstEnd = 0;
+  static constexpr uint32_t MaxTrackedAliasLocal = 64;
+  std::array<uint32_t, MaxTrackedAliasLocal> LocalReadAlias {};
+  uint64_t ActiveReadAliasMask = 0;
+  uint32_t ConsumeDeadLocal = UINT32_MAX;
 };
 
 /**

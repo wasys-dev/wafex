@@ -3695,6 +3695,250 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(
   return LiveIn;
 }
 
+uint32_t TempGPRBit(IR::PhysicalRegister Reg) noexcept {
+  return (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount)
+           ? (uint32_t {1} << Reg.Reg)
+           : 0u;
+}
+
+uint32_t TempGPRMaskForWrapper(const IR::IRListView& IR, IR::OrderedNodeWrapper W) noexcept {
+  if (W.IsInvalid()) {
+    return 0u;
+  }
+  if (!W.IsImmediate()) {
+    const auto* H = IR.GetOp<IR::IROp_Header>(W);
+    if (H->Op == IR::IROps::OP_INLINECONSTANT || H->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+      return 0u;
+    }
+  }
+  const IR::PhysicalRegister Reg = W.IsImmediate() ? IR::PhysicalRegister(W) : IR::PhysicalRegister(IR.GetNode(W));
+  return TempGPRBit(Reg);
+}
+
+uint32_t ReadTempGPRMask(const IR::IRListView& IR, IR::Ref Node, const IR::IROp_Header* Header) noexcept {
+  uint32_t Mask = 0u;
+  const uint8_t NumArgs = IR::GetRAArgs(Header->Op);
+  for (uint8_t i = 0; i < NumArgs; ++i) {
+    Mask |= TempGPRMaskForWrapper(IR, Header->Args[i]);
+  }
+  switch (Header->Op) {
+  case IR::IROps::OP_PUSHTWO:
+    Mask |= TempGPRMaskForWrapper(IR, IR.GetOp<IR::IROp_PushTwo>(Node)->Addr);
+    break;
+  case IR::IROps::OP_POP:
+    Mask |= TempGPRMaskForWrapper(IR, IR.GetOp<IR::IROp_Pop>(Node)->InoutAddr);
+    break;
+  case IR::IROps::OP_POPTWO:
+    Mask |= TempGPRMaskForWrapper(IR, IR.GetOp<IR::IROp_PopTwo>(Node)->InoutAddr);
+    break;
+  case IR::IROps::OP_LOADMEMPAIR:
+    Mask |= TempGPRMaskForWrapper(IR, IR.GetOp<IR::IROp_LoadMemPair>(Node)->Addr);
+    break;
+  case IR::IROps::OP_STOREMEMPAIR: {
+    const auto* Op = IR.GetOp<IR::IROp_StoreMemPair>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->Addr);
+    Mask |= TempGPRMaskForWrapper(IR, Op->Value1);
+    Mask |= TempGPRMaskForWrapper(IR, Op->Value2);
+    break;
+  }
+  case IR::IROps::OP_STORECONTEXTPAIR: {
+    const auto* Op = IR.GetOp<IR::IROp_StoreContextPair>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->Value1);
+    Mask |= TempGPRMaskForWrapper(IR, Op->Value2);
+    break;
+  }
+  default:
+    break;
+  }
+  return Mask;
+}
+
+uint32_t DefTempGPRMask(const IR::IRListView& IR, IR::Ref Node, const IR::IROp_Header* Header) noexcept {
+  uint32_t Mask = 0u;
+  if (IR::GetHasDest(Header->Op)) {
+    Mask |= TempGPRBit(IR::PhysicalRegister(Node));
+  }
+  switch (Header->Op) {
+  case IR::IROps::OP_PUSHTWO:
+    Mask |= TempGPRMaskForWrapper(IR, IR.GetOp<IR::IROp_PushTwo>(Node)->Addr);
+    break;
+  case IR::IROps::OP_POP: {
+    const auto* Op = IR.GetOp<IR::IROp_Pop>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->InoutAddr) | TempGPRMaskForWrapper(IR, Op->OutValue);
+    break;
+  }
+  case IR::IROps::OP_POPTWO: {
+    const auto* Op = IR.GetOp<IR::IROp_PopTwo>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->InoutAddr) |
+            TempGPRMaskForWrapper(IR, Op->OutValue1) |
+            TempGPRMaskForWrapper(IR, Op->OutValue2);
+    break;
+  }
+  case IR::IROps::OP_CASPAIR: {
+    const auto* Op = IR.GetOp<IR::IROp_CASPair>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->OutLo) | TempGPRMaskForWrapper(IR, Op->OutHi);
+    break;
+  }
+  case IR::IROps::OP_LOADMEMPAIR: {
+    const auto* Op = IR.GetOp<IR::IROp_LoadMemPair>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->OutValue1) | TempGPRMaskForWrapper(IR, Op->OutValue2);
+    break;
+  }
+  case IR::IROps::OP_LOADCONTEXTPAIR: {
+    const auto* Op = IR.GetOp<IR::IROp_LoadContextPair>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->OutValue1) | TempGPRMaskForWrapper(IR, Op->OutValue2);
+    break;
+  }
+  case IR::IROps::OP_DIV: {
+    const auto* Op = IR.GetOp<IR::IROp_Div>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->OutQuotient) | TempGPRMaskForWrapper(IR, Op->OutRemainder);
+    break;
+  }
+  case IR::IROps::OP_UDIV: {
+    const auto* Op = IR.GetOp<IR::IROp_UDiv>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->OutQuotient) | TempGPRMaskForWrapper(IR, Op->OutRemainder);
+    break;
+  }
+  case IR::IROps::OP_XGETBV: {
+    const auto* Op = IR.GetOp<IR::IROp_XGetBV>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->OutEAX) | TempGPRMaskForWrapper(IR, Op->OutEDX);
+    break;
+  }
+  case IR::IROps::OP_F64SINCOS: {
+    const auto* Op = IR.GetOp<IR::IROp_F64SINCOS>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->OutSin) | TempGPRMaskForWrapper(IR, Op->OutCos);
+    break;
+  }
+  case IR::IROps::OP_F80SINCOS: {
+    const auto* Op = IR.GetOp<IR::IROp_F80SINCOS>(Node);
+    Mask |= TempGPRMaskForWrapper(IR, Op->OutSin) | TempGPRMaskForWrapper(IR, Op->OutCos);
+    break;
+  }
+  default:
+    break;
+  }
+  return Mask;
+}
+
+template<typename BlockVec, typename DirectJumpTableVec>
+fextl::vector<uint32_t> ComputeTempGPRLiveOut(
+  const IR::IRListView& IR,
+  const BlockVec& Blocks,
+  const FastBlockMap& BlockIndexByNode,
+  const fextl::vector<int32_t>& InternalExitTarget,
+  std::span<const OpPair> AllOps,
+  const fextl::vector<fextl::vector<LoweringContext::EntryPointTarget>>& ReturnTargetsByBlock,
+  const DirectJumpTableVec& DirectJumpTables) {
+  const size_t N = Blocks.size();
+  fextl::vector<uint32_t> Gen(N, 0);
+  fextl::vector<uint32_t> Kill(N, 0);
+  fextl::vector<uint32_t> FixedLiveOut(N, 0);
+  fextl::vector<std::pair<int32_t, int32_t>> Succs(N, {-1, -1});
+  fextl::vector<uint8_t> UseReturnSuccs(N, 0);
+
+  auto LookupBlock = [&](IR::OrderedNodeWrapper Target) -> int32_t {
+    if (Target.IsInvalid()) {
+      return -1;
+    }
+    return BlockIndexByNode.Find(Target.ID().Value);
+  };
+
+  for (size_t Bi = 0; Bi < N; ++Bi) {
+    const std::span<const OpPair> Ops = AllOps.subspan(Blocks[Bi].OpStart, Blocks[Bi].OpTermLen);
+    uint32_t BlockGen = 0;
+    uint32_t BlockKill = 0;
+    bool SawTerminator = false;
+    for (size_t Rev = Ops.size(); Rev-- > 0;) {
+      const auto [Node, Header] = Ops[Rev];
+      switch (Header->Op) {
+      case IR::IROps::OP_JUMP: {
+        const auto* Jump = IR.GetOp<IR::IROp_Jump>(Node);
+        const int32_t Target = LookupBlock(Jump->TargetBlock);
+        Succs[Bi] = {Target, -1};
+        if (Target < 0) {
+          FixedLiveOut[Bi] = ~0u;
+        }
+        SawTerminator = true;
+        break;
+      }
+      case IR::IROps::OP_CONDJUMP: {
+        const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Node);
+        const int32_t T = LookupBlock(Jump->TrueBlock);
+        const int32_t F = LookupBlock(Jump->FalseBlock);
+        Succs[Bi] = {T, F};
+        if (T < 0 || F < 0) {
+          FixedLiveOut[Bi] = ~0u;
+        }
+        SawTerminator = true;
+        break;
+      }
+      case IR::IROps::OP_EXITFUNCTION:
+        if (InternalExitTarget[Bi] >= 0) {
+          Succs[Bi] = {InternalExitTarget[Bi], -1};
+        } else if (!ReturnTargetsByBlock[Bi].empty() &&
+                   IR.GetOp<IR::IROp_ExitFunction>(Node)->Hint == IR::BranchHint::Return) {
+          UseReturnSuccs[Bi] = 1;
+        }
+        SawTerminator = true;
+        break;
+      case IR::IROps::OP_BREAK:
+      case IR::IROps::OP_CPUID:
+      case IR::IROps::OP_CALLBACKRETURN:
+      case IR::IROps::OP_SYSCALL:
+      case IR::IROps::OP_WASMSYSCALL:
+      case IR::IROps::OP_THUNK:
+        SawTerminator = true;
+        break;
+      default:
+        break;
+      }
+      const uint32_t DefMask = DefTempGPRMask(IR, Node, Header);
+      const uint32_t ReadMask = ReadTempGPRMask(IR, Node, Header);
+      if (DefMask) {
+        BlockGen &= ~DefMask;
+        BlockKill |= DefMask;
+      }
+      if (ReadMask) {
+        BlockGen |= ReadMask;
+        BlockKill &= ~ReadMask;
+      }
+    }
+    if (!SawTerminator || DirectJumpTables[Bi].has_value()) {
+      FixedLiveOut[Bi] = ~0u;
+    }
+    Gen[Bi] = BlockGen;
+    Kill[Bi] = BlockKill;
+  }
+
+  fextl::vector<uint32_t> LiveIn(N, 0);
+  fextl::vector<uint32_t> LiveOut(N, 0);
+  bool Changed = true;
+  while (Changed) {
+    Changed = false;
+    for (size_t Bi = N; Bi-- > 0;) {
+      uint32_t Out = FixedLiveOut[Bi];
+      if (Succs[Bi].first >= 0) {
+        Out |= LiveIn[Succs[Bi].first];
+      }
+      if (Succs[Bi].second >= 0) {
+        Out |= LiveIn[Succs[Bi].second];
+      }
+      if (UseReturnSuccs[Bi]) {
+        for (const auto& T : ReturnTargetsByBlock[Bi]) {
+          Out |= (T.BlockIndex < N ? LiveIn[T.BlockIndex] : ~0u);
+        }
+      }
+      LiveOut[Bi] = Out;
+      const uint32_t NewIn = Gen[Bi] | (Out & ~Kill[Bi]);
+      if (NewIn != LiveIn[Bi]) {
+        LiveIn[Bi] = NewIn;
+        Changed = true;
+      }
+    }
+  }
+  return LiveOut;
+}
+
 std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRListView& IR, std::span<const OpPair> Ops) {
   if (Ops.empty()) {
     return std::nullopt;
@@ -7911,6 +8155,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     DirtyRegisters.NZCV = true;
   }
 
+  fextl::vector<uint32_t> TempGPRLiveOut;
+  if (!CheckTF) {
+    TempGPRLiveOut = ComputeTempGPRLiveOut(IR, Blocks, BlockIndexByNode, InternalExitTarget,
+                                           Scratch.AllOps, BlockReturnTargets, BlockDirectJumpTables);
+  }
+
   fextl::vector<size_t> SelfReturnCallRelocs;
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const auto& Block = Blocks[BlockIndex];
@@ -8434,6 +8684,194 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
     const auto BlockOps = BlockFullOps(BlockIndex);
+    fextl::vector<uint32_t> LiveAfterGpr;
+    fextl::vector<int8_t> ElideExtLoad;
+    if (!CheckTF) {
+      uint32_t DeferredReadGprMask = 0;
+      if (DeferredTail) {
+        DeferredReadGprMask |= TempGPRMaskForWrapper(IR, DeferredTail->Cmp1) |
+                               TempGPRMaskForWrapper(IR, DeferredTail->Cmp2);
+        for (const auto& [RN, RO] : DeferredTail->ReplayNodes) {
+          DeferredReadGprMask |= ReadTempGPRMask(IR, RN, RO);
+        }
+      }
+      if (DeferredCondTail) {
+        for (size_t K = 0; K < BlockOps.size(); ++K) {
+          if (K == DeferredCondTail->TriggerIdx || DeferredCondTail->ShouldSkip(K)) {
+            DeferredReadGprMask |= ReadTempGPRMask(IR, BlockOps[K].first, BlockOps[K].second);
+          }
+        }
+      }
+      if (DeferredReturnFlags) {
+        DeferredReadGprMask |= TempGPRMaskForWrapper(IR, DeferredReturnFlags->Src1) |
+                               TempGPRMaskForWrapper(IR, DeferredReturnFlags->Src2);
+        for (size_t K = 0; K < BlockOps.size(); ++K) {
+          if (K == DeferredReturnFlags->AluIdx || DeferredReturnFlags->ShouldSkip(K)) {
+            DeferredReadGprMask |= ReadTempGPRMask(IR, BlockOps[K].first, BlockOps[K].second);
+          }
+        }
+      }
+      if (DirectJumpTable) {
+        DeferredReadGprMask |= TempGPRMaskForWrapper(IR, DirectJumpTable->IndexWrapper);
+      }
+
+      LiveAfterGpr.assign(BlockOps.size(), ~0u);
+      uint32_t Live = (BlockIndex < TempGPRLiveOut.size() ? TempGPRLiveOut[BlockIndex] : ~0u) | DeferredReadGprMask;
+      for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
+        LiveAfterGpr[Rev] = Live;
+        if (Rev < DeadFlagSkip.size() && DeadFlagSkip[Rev]) {
+          continue;
+        }
+        const auto [OpNode, OpHeader] = BlockOps[Rev];
+        const uint32_t DefMask = DefTempGPRMask(IR, OpNode, OpHeader);
+        const uint32_t ReadMask = ReadTempGPRMask(IR, OpNode, OpHeader);
+        Live = (Live & ~DefMask) | ReadMask;
+      }
+
+      if (CacheExtGPR) {
+        ElideExtLoad.assign(BlockOps.size(), -1);
+        auto IsSafeReadWriteAliasOp = [](IR::IROps Op) noexcept {
+          switch (Op) {
+          case IR::IROps::OP_ADD:
+          case IR::IROps::OP_SUB:
+          case IR::IROps::OP_MUL:
+          case IR::IROps::OP_XOR:
+          case IR::IROps::OP_AND:
+          case IR::IROps::OP_OR:
+          case IR::IROps::OP_LSHL:
+          case IR::IROps::OP_LSHR:
+          case IR::IROps::OP_ASHR:
+          case IR::IROps::OP_ROR:
+          case IR::IROps::OP_ADDSHIFT:
+          case IR::IROps::OP_SUBSHIFT:
+          case IR::IROps::OP_ANDSHIFT:
+          case IR::IROps::OP_ORLSHL:
+          case IR::IROps::OP_ORLSHR:
+          case IR::IROps::OP_XORSHIFT:
+          case IR::IROps::OP_WASMADDRSCALEADD:
+          case IR::IROps::OP_NOT:
+          case IR::IROps::OP_NEG:
+          case IR::IROps::OP_COPY:
+          case IR::IROps::OP_BFE:
+          case IR::IROps::OP_SBFE:
+          case IR::IROps::OP_BFI:
+          case IR::IROps::OP_EXTR:
+          case IR::IROps::OP_WASMMADD:
+          case IR::IROps::OP_WASMBITFIELDANDSHIFT:
+          case IR::IROps::OP_WASMROTXOR:
+          case IR::IROps::OP_WASMXORMUL:
+          case IR::IROps::OP_WASMMASKALU:
+          case IR::IROps::OP_WASMSHIFTALU:
+          case IR::IROps::OP_WASMBITSELECT:
+          case IR::IROps::OP_WASMEXTENDALU:
+          case IR::IROps::OP_WASMMINMAX:
+          case IR::IROps::OP_WASMABS:
+          case IR::IROps::OP_WASMTHREEWAYCMP:
+            return true;
+          default:
+            return false;
+          }
+        };
+        for (size_t i = 0; i < BlockOps.size(); ++i) {
+          const auto [Node, Header] = BlockOps[i];
+          if (Header->Op != IR::IROps::OP_LOADCONTEXT) {
+            continue;
+          }
+          if ((i < DeadFlagSkip.size() && DeadFlagSkip[i]) ||
+              (DeferredTail && DeferredTail->ShouldSkip(i)) ||
+              (DeferredCondTail && DeferredCondTail->ShouldSkip(i)) ||
+              (DeferredReturnFlags && DeferredReturnFlags->ShouldSkip(i))) {
+            continue;
+          }
+          const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
+          if (Load->Class != IR::RegClass::GPR) {
+            continue;
+          }
+          const auto ExtIdx = TryGetExtGPRIndex(Load->Offset, Header->Size);
+          if (!ExtIdx.has_value()) {
+            continue;
+          }
+          const IR::PhysicalRegister Dest(Node);
+          if (Dest.AsRegClass() != IR::RegClass::GPR || Dest.Reg >= Wasm64AllocatedGPRCount) {
+            continue;
+          }
+          const uint32_t d = Dest.Reg;
+          const uint32_t BitD = uint32_t {1} << d;
+          constexpr uint32_t ExtBase = offsetof(FEXCore::Core::CPUState, GuestExt.ExtGPR[0]);
+          const uint32_t TargetOff = ExtBase + (*ExtIdx) * 8u;
+          auto ClobbersExtIdx = [&](IR::Ref OpNode, const IR::IROp_Header* OpHeader) noexcept {
+            switch (OpHeader->Op) {
+            case IR::IROps::OP_STORECONTEXT: {
+              const auto* Store = IR.GetOp<IR::IROp_StoreContext>(OpNode);
+              const uint32_t Bytes = ContextAccessBytes(OpHeader->Size);
+              return Store->Offset < TargetOff + 8u && Store->Offset + Bytes > TargetOff;
+            }
+            case IR::IROps::OP_STORECONTEXTPAIR:
+            case IR::IROps::OP_STORECONTEXTINDEXED:
+            case IR::IROps::OP_CONTEXTCLEAR:
+            case IR::IROps::OP_SYSCALL:
+            case IR::IROps::OP_WASMSYSCALL:
+            case IR::IROps::OP_THUNK:
+            case IR::IROps::OP_BREAK:
+            case IR::IROps::OP_CPUID:
+            case IR::IROps::OP_XGETBV:
+            case IR::IROps::OP_CALLBACKRETURN:
+            case IR::IROps::OP_THREADREMOVECODEENTRY:
+            case IR::IROps::OP_EXITFUNCTION:
+              return true;
+            default:
+              return false;
+            }
+          };
+
+          bool ExtClobbered = false;
+          bool Killed = false;
+          bool Safe = true;
+          for (size_t j = i + 1; j < BlockOps.size(); ++j) {
+            if (j < DeadFlagSkip.size() && DeadFlagSkip[j]) {
+              continue;
+            }
+            const auto [OpNode, OpHeader] = BlockOps[j];
+            const bool ReadsD = (ReadTempGPRMask(IR, OpNode, OpHeader) & BitD) != 0;
+            const bool DefsD = (DefTempGPRMask(IR, OpNode, OpHeader) & BitD) != 0;
+            if (ReadsD && ExtClobbered) {
+              Safe = false;
+              break;
+            }
+            if (DefsD) {
+              if (ReadsD && !IsSafeReadWriteAliasOp(OpHeader->Op)) {
+                Safe = false;
+                break;
+              }
+              Killed = true;
+              break;
+            }
+            if (ClobbersExtIdx(OpNode, OpHeader)) {
+              if (ReadsD && OpHeader->Op != IR::IROps::OP_STORECONTEXT) {
+                Safe = false;
+                break;
+              }
+              ExtClobbered = true;
+            }
+          }
+          if (Safe) {
+            if ((DeferredReadGprMask & BitD) != 0) {
+              if (Killed || ExtClobbered) {
+                Safe = false;
+              }
+            } else if (!Killed) {
+              const uint32_t OutMask = BlockIndex < TempGPRLiveOut.size() ? TempGPRLiveOut[BlockIndex] : ~0u;
+              if ((OutMask & BitD) != 0) {
+                Safe = false;
+              }
+            }
+          }
+          if (Safe) {
+            ElideExtLoad[i] = static_cast<int8_t>(*ExtIdx);
+          }
+        }
+      }
+    }
     auto EmitBlockOp = [&](size_t CurOpIndex, IR::Ref CodeNode, const IR::IROp_Header* IROp) -> bool {
       if (Context.SawTerminator) {
         // FEX may append unreachable fallback operations after a terminator.
@@ -9158,7 +9596,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         if (IR::PhysicalRegister(CodeNode).AsRegClass() == IR::RegClass::FPRFixed) {
           Context.Op_Vector(CodeNode, IROp);
         } else {
+          const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(CodeNode);
+          const uint32_t SrcMask = TempGPRMaskForWrapper(IR, Store->Value);
+          Context.CurrentStoreValueDeadAfterOp =
+            !CheckTF && SrcMask != 0 && CurOpIndex < LiveAfterGpr.size() &&
+            (LiveAfterGpr[CurOpIndex] & SrcMask) == 0;
           Context.Op_StoreRegister(CodeNode, IROp);
+          Context.CurrentStoreValueDeadAfterOp = false;
         }
         break;
       case IR::IROps::OP_STOREPF:
@@ -9168,6 +9612,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_LOADCONTEXT:
         if (IR.GetOp<IR::IROp_LoadContext>(CodeNode)->Class == IR::RegClass::FPR) {
           Context.Op_Vector(CodeNode, IROp);
+        } else if (CurOpIndex < ElideExtLoad.size() && ElideExtLoad[CurOpIndex] >= 0) {
+          Function.SetLocalReadAlias(LocalForRegister(IR::PhysicalRegister(CodeNode)),
+                                     WasmExtGPRLocalBase + static_cast<uint32_t>(ElideExtLoad[CurOpIndex]));
         } else {
           Context.Op_LoadContext(CodeNode, IROp);
         }
@@ -9181,10 +9628,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Context.LastConstantRIP = RipVal;
             Context.DeferredSyscallRipStore = RipVal;
           } else {
+            const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
+            const uint32_t SrcMask = TempGPRMaskForWrapper(IR, Store->Value);
+            Context.CurrentStoreValueDeadAfterOp =
+              !CheckTF && SrcMask != 0 && CurOpIndex < LiveAfterGpr.size() &&
+              (LiveAfterGpr[CurOpIndex] & SrcMask) == 0;
             Context.Op_StoreContext(CodeNode, IROp);
+            Context.CurrentStoreValueDeadAfterOp = false;
           }
         } else {
+          const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
+          const uint32_t SrcMask = TempGPRMaskForWrapper(IR, Store->Value);
+          Context.CurrentStoreValueDeadAfterOp =
+            !CheckTF && SrcMask != 0 && CurOpIndex < LiveAfterGpr.size() &&
+            (LiveAfterGpr[CurOpIndex] & SrcMask) == 0;
           Context.Op_StoreContext(CodeNode, IROp);
+          Context.CurrentStoreValueDeadAfterOp = false;
         }
         break;
       case IR::IROps::OP_LOADMEM:
@@ -9592,8 +10051,42 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       case IR::IROps::OP_COPY: Context.Op_Copy(CodeNode, IROp); break;
       case IR::IROps::OP_RMWHANDLE: EmitRMWHandle(Context, CodeNode, IROp); break;
-      case IR::IROps::OP_ADD: Context.Op_Add(CodeNode, IROp); break;
-      case IR::IROps::OP_SUB: Context.Op_Sub(CodeNode, IROp); break;
+      case IR::IROps::OP_ADD: {
+        if (!CheckTF && (IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit) &&
+            CurOpIndex < LiveAfterGpr.size()) {
+          const auto* Op = IR.GetOp<IR::IROp_Add>(CodeNode);
+          const uint32_t M1 = TempGPRMaskForWrapper(IR, Op->Src1);
+          const uint32_t M2 = TempGPRMaskForWrapper(IR, Op->Src2);
+          if (M1 != 0 && (M2 & M1) == 0 &&
+              ((LiveAfterGpr[CurOpIndex] & M1) == 0 ||
+               TempGPRBit(IR::PhysicalRegister(CodeNode)) == M1)) {
+            const IR::PhysicalRegister R1 =
+              Op->Src1.IsImmediate() ? IR::PhysicalRegister(Op->Src1) : IR::PhysicalRegister(IR.GetNode(Op->Src1));
+            Function.SetConsumeDeadLocal(LocalForRegister(R1));
+          }
+        }
+        Context.Op_Add(CodeNode, IROp);
+        Function.ClearConsumeDeadLocal();
+        break;
+      }
+      case IR::IROps::OP_SUB: {
+        if (!CheckTF && (IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit) &&
+            CurOpIndex < LiveAfterGpr.size()) {
+          const auto* Op = IR.GetOp<IR::IROp_Sub>(CodeNode);
+          const uint32_t M1 = TempGPRMaskForWrapper(IR, Op->Src1);
+          const uint32_t M2 = TempGPRMaskForWrapper(IR, Op->Src2);
+          if (M1 != 0 && (M2 & M1) == 0 &&
+              ((LiveAfterGpr[CurOpIndex] & M1) == 0 ||
+               TempGPRBit(IR::PhysicalRegister(CodeNode)) == M1)) {
+            const IR::PhysicalRegister R1 =
+              Op->Src1.IsImmediate() ? IR::PhysicalRegister(Op->Src1) : IR::PhysicalRegister(IR.GetNode(Op->Src1));
+            Function.SetConsumeDeadLocal(LocalForRegister(R1));
+          }
+        }
+        Context.Op_Sub(CodeNode, IROp);
+        Function.ClearConsumeDeadLocal();
+        break;
+      }
       case IR::IROps::OP_WASMMADD: Context.Op_WasmMAdd(CodeNode, IROp); break;
       case IR::IROps::OP_WASMADDRSCALEADD: Context.Op_WasmAddrScaleAdd(CodeNode, IROp); break;
       case IR::IROps::OP_WASMBITFIELDANDSHIFT: Context.Op_WasmBitfieldAndShift(CodeNode, IROp); break;
@@ -9628,6 +10121,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_PUSHTWO:
       case IR::IROps::OP_POPTWO: Context.Op_Stack(CodeNode, IROp); break;
       case IR::IROps::OP_MUL:
+        if (!CheckTF && (IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit) &&
+            CurOpIndex < LiveAfterGpr.size()) {
+          const auto* Op = IR.GetOp<IR::IROp_Mul>(CodeNode);
+          const uint32_t M1 = TempGPRMaskForWrapper(IR, Op->Src1);
+          const uint32_t M2 = TempGPRMaskForWrapper(IR, Op->Src2);
+          if (M1 != 0 && (M2 & M1) == 0 &&
+              ((LiveAfterGpr[CurOpIndex] & M1) == 0 ||
+               TempGPRBit(IR::PhysicalRegister(CodeNode)) == M1)) {
+            const IR::PhysicalRegister R1 =
+              Op->Src1.IsImmediate() ? IR::PhysicalRegister(Op->Src1) : IR::PhysicalRegister(IR.GetNode(Op->Src1));
+            Function.SetConsumeDeadLocal(LocalForRegister(R1));
+          }
+        }
+        Context.Op_Multiply(CodeNode, IROp);
+        Function.ClearConsumeDeadLocal();
+        break;
       case IR::IROps::OP_UMUL:
       case IR::IROps::OP_UMULL:
       case IR::IROps::OP_SMULL:
@@ -9709,7 +10218,23 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_SUBSHIFT: EmitScalarCompound(Context, CodeNode, IROp); break;
       case IR::IROps::OP_AND:
       case IR::IROps::OP_OR:
-      case IR::IROps::OP_XOR: Context.Op_Bitwise(CodeNode, IROp); break;
+      case IR::IROps::OP_XOR:
+        if (!CheckTF && (IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit) &&
+            CurOpIndex < LiveAfterGpr.size()) {
+          const auto* Op = IR.GetOp<IR::IROp_And>(CodeNode);
+          const uint32_t M1 = TempGPRMaskForWrapper(IR, Op->Src1);
+          const uint32_t M2 = TempGPRMaskForWrapper(IR, Op->Src2);
+          if (M1 != 0 && (M2 & M1) == 0 &&
+              ((LiveAfterGpr[CurOpIndex] & M1) == 0 ||
+               TempGPRBit(IR::PhysicalRegister(CodeNode)) == M1)) {
+            const IR::PhysicalRegister R1 =
+              Op->Src1.IsImmediate() ? IR::PhysicalRegister(Op->Src1) : IR::PhysicalRegister(IR.GetNode(Op->Src1));
+            Function.SetConsumeDeadLocal(LocalForRegister(R1));
+          }
+        }
+        Context.Op_Bitwise(CodeNode, IROp);
+        Function.ClearConsumeDeadLocal();
+        break;
       case IR::IROps::OP_ORLSHL:
       case IR::IROps::OP_ORLSHR:
       case IR::IROps::OP_ORNROR: Context.Op_OrShift(CodeNode, IROp); break;
@@ -9995,6 +10520,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               const auto SavedKnownReadOnlyBasePage = Context.KnownReadOnlyBasePage;
               const auto SavedKnownFixedReadOnlyBasePage = Context.KnownFixedReadOnlyBasePage;
               const auto SavedRegBaseLocals = Context.RegBaseLocals;
+              const auto SavedReadAliases = Function.SaveLocalReadAliases();
 
               Function.Block();
               const uint32_t DoneDepth = Function.CurrentControlDepth();
@@ -10024,6 +10550,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Context.KnownReadOnlyBasePage = SavedKnownReadOnlyBasePage;
               Context.KnownFixedReadOnlyBasePage = SavedKnownFixedReadOnlyBasePage;
               Context.RegBaseLocals = SavedRegBaseLocals;
+              Function.RestoreLocalReadAliases(SavedReadAliases);
               Context.Span.Mode = EmitMode::Fast;
               Context.Span.Next = 0;
               for (size_t K = Idx; K <= *EndIdx; ++K) {
@@ -10047,6 +10574,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
     }
+    Function.ClearAllLocalReadAliases();
+    Function.ClearConsumeDeadLocal();
+    Context.CurrentStoreValueDeadAfterOp = false;
 
     Require(Context.SawTerminator, "Wasm64 IR block {} has no supported terminator", Block.Header->ID);
     if ((SelfLoopBranch && !DeferredTail) || (DeferredTail && !DeferredLoopClosed)) {
