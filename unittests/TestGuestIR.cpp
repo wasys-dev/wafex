@@ -676,6 +676,42 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_rv64_zba.wasm", RRvZba.WasmModuleBytes);
 
+  // 23. ARM64 AdvSIMD TBL (1/2/4-reg) & TBX (1/2-reg)
+  std::vector<uint8_t> Arm64NeonTblCode;
+  AppendU32(Arm64NeonTblCode, 0x4E040007u); // tbl v7.16b, {v0.16b}, v4.16b
+  AppendU32(Arm64NeonTblCode, 0x0E040008u); // tbl v8.8b, {v0.16b}, v4.8b
+  AppendU32(Arm64NeonTblCode, 0x4E042009u); // tbl v9.16b, {v0.16b, v1.16b}, v4.16b
+  AppendU32(Arm64NeonTblCode, 0x4E04600Au); // tbl v10.16b, {v0.16b..v3.16b}, v4.16b
+  AppendU32(Arm64NeonTblCode, 0x4E041005u); // tbx v5.16b, {v0.16b}, v4.16b
+  AppendU32(Arm64NeonTblCode, 0x4E043006u); // tbx v6.16b, {v0.16b, v1.16b}, v4.16b
+  AppendU32(Arm64NeonTblCode, 0xD4000001u); // svc #0
+  auto RArm64NeonTbl = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, Arm64NeonTblCode.data(), Arm64NeonTblCode.size(), 0xF5000, 0xF5000);
+  if (!RArm64NeonTbl.Success) {
+    std::fprintf(stderr, "ARM64 NEON TBL/TBX compile failed: %s\n", RArm64NeonTbl.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_neon_tbl.wasm", RArm64NeonTbl.WasmModuleBytes);
+
+  // 24. RISC-V 64 Zbs (BSETI/BCLRI/BINVI/BEXTI/BSET/BEXT/BCLR/BINV)
+  std::vector<uint8_t> RvZbsCode;
+  AppendU32(RvZbsCode, 0x2A851613u); // bseti x12, x10, 40
+  AppendU32(RvZbsCode, 0x48861693u); // bclri x13, x12, 8
+  AppendU32(RvZbsCode, 0x68069713u); // binvi x14, x13, 0
+  AppendU32(RvZbsCode, 0x4A875793u); // bexti x15, x14, 40
+  AppendU32(RvZbsCode, 0x28B71833u); // bset  x16, x14, x11
+  AppendU32(RvZbsCode, 0x48B858B3u); // bext  x17, x16, x11
+  AppendU32(RvZbsCode, 0x48B81933u); // bclr  x18, x16, x11
+  AppendU32(RvZbsCode, 0x68B919B3u); // binv  x19, x18, x11
+  AppendU32(RvZbsCode, 0x00000073u); // ecall
+  auto RRvZbs = Compiler.CompileRegion(
+      FEXCore::GuestArch::RiscV64, RvZbsCode.data(), RvZbsCode.size(), 0xF6000, 0xF6000);
+  if (!RRvZbs.Success) {
+    std::fprintf(stderr, "RISC-V Zbs compile failed: %s\n", RRvZbs.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_rv64_zbs.wasm", RRvZbs.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);

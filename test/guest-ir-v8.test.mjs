@@ -671,3 +671,47 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 17), 80n, 'slli.uw x17');
   console.log('[V8 PASS] RISC-V 64 Zba SH1ADD/SH2ADD/SH3ADD/ADD.UW/SH2ADD.UW/SLLI.UW');
 }
+
+// 23. ARM64 AdvSIMD TBL (1/2/4-reg) & TBX (1/2-reg)
+{
+  const idx = [0, 15, 16, 31, 32, 47, 48, 63, 64, 255, 5, 20, 35, 50, 1, 17];
+  const r = runWasm(path.join(outDir, 'fexir_arm64_neon_tbl.wasm'), (dv, base) => {
+    for (let t = 0; t < 4; ++t) {
+      for (let i = 0; i < 16; ++i) {
+        dv.setUint8(base + OFFSETS.xmm + t * 16 + i, ((t + 1) << 4) + i);
+      }
+    }
+    for (let i = 0; i < 16; ++i) {
+      dv.setUint8(base + OFFSETS.xmm + 4 * 16 + i, idx[i]);
+      dv.setUint8(base + OFFSETS.xmm + 5 * 16 + i, 0xAA);
+      dv.setUint8(base + OFFSETS.xmm + 6 * 16 + i, 0xBB);
+    }
+  });
+  assert.equal(r.exitReason, 1n, 'ARM64 NEON TBL/TBX exitReason');
+  const read16b = (reg) => Array.from({ length: 16 }, (_, i) => r.dv.getUint8(r.statePtr + OFFSETS.xmm + reg * 16 + i));
+  assert.deepEqual(read16b(7), [0x10, 0x1F, 0, 0, 0, 0, 0, 0, 0, 0, 0x15, 0, 0, 0, 0x11, 0], 'tbl.16b (1-reg)');
+  assert.deepEqual(read16b(8), [0x10, 0x1F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 'tbl.8b (1-reg)');
+  assert.deepEqual(read16b(9), [0x10, 0x1F, 0x20, 0x2F, 0, 0, 0, 0, 0, 0, 0x15, 0x24, 0, 0, 0x11, 0x21], 'tbl.16b (2-reg)');
+  assert.deepEqual(read16b(10), [0x10, 0x1F, 0x20, 0x2F, 0x30, 0x3F, 0x40, 0x4F, 0, 0, 0x15, 0x24, 0x33, 0x42, 0x11, 0x21], 'tbl.16b (4-reg)');
+  assert.deepEqual(read16b(5), [0x10, 0x1F, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0x15, 0xAA, 0xAA, 0xAA, 0x11, 0xAA], 'tbx.16b (1-reg)');
+  assert.deepEqual(read16b(6), [0x10, 0x1F, 0x20, 0x2F, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0x15, 0x24, 0xBB, 0xBB, 0x11, 0x21], 'tbx.16b (2-reg)');
+  console.log('[V8 PASS] ARM64 AdvSIMD TBL/TBX (1/2/4-reg + 8B)');
+}
+
+// 24. RISC-V 64 Zbs (BSETI/BCLRI/BINVI/BEXTI/BSET/BEXT/BCLR/BINV)
+{
+  const r = runWasm(path.join(outDir, 'fexir_rv64_zbs.wasm'), (dv, base) => {
+    setGpr(dv, base, 10, 0x100n);
+    setGpr(dv, base, 11, 68n); // shamt mod 64 = 4
+  });
+  assert.equal(r.exitReason, 1n, 'RISC-V Zbs exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 12), 0x10000000100n, 'bseti x12');
+  assert.equal(getGpr(r.dv, r.statePtr, 13), 0x10000000000n, 'bclri x13');
+  assert.equal(getGpr(r.dv, r.statePtr, 14), 0x10000000001n, 'binvi x14');
+  assert.equal(getGpr(r.dv, r.statePtr, 15), 1n, 'bexti x15');
+  assert.equal(getGpr(r.dv, r.statePtr, 16), 0x10000000011n, 'bset x16');
+  assert.equal(getGpr(r.dv, r.statePtr, 17), 1n, 'bext x17');
+  assert.equal(getGpr(r.dv, r.statePtr, 18), 0x10000000001n, 'bclr x18');
+  assert.equal(getGpr(r.dv, r.statePtr, 19), 0x10000000011n, 'binv x19');
+  console.log('[V8 PASS] RISC-V 64 Zbs BSETI/BCLRI/BINVI/BEXTI/BSET/BEXT/BCLR/BINV');
+}
