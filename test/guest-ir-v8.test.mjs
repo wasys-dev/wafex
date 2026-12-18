@@ -752,3 +752,32 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 13), expected, 'RISC-V 64 BitSelect (a3)');
   console.log('[V8 PASS] RISC-V 64 OP_WASMBITSELECT');
 }
+
+// 27. ARM64 OP_WASMEXTENDALU (SXTW #2, UXTW #3, UXTH #0)
+{
+  const x1 = 0x1000000000000000n;
+  const x2 = 0xdeadbeef80000004n; // low 32 = 0x80000004 (-2147483644 signed, 0x80000004 unsigned)
+  const r = runWasm(path.join(outDir, 'fexir_arm64_extend_alu.wasm'), (dv, base) => {
+    setGpr(dv, base, 1, x1);
+    setGpr(dv, base, 2, x2);
+  });
+  assert.equal(r.exitReason, 1n, 'ARM64 ExtendALU exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 0), BigInt.asUintN(64, x1 + (BigInt.asIntN(32, x2) << 2n)), 'add x0, x1, w2, sxtw #2');
+  assert.equal(getGpr(r.dv, r.statePtr, 3), BigInt.asUintN(64, x1 - ((x2 & 0xffffffffn) << 3n)), 'sub x3, x1, w2, uxtw #3');
+  assert.equal(getGpr(r.dv, r.statePtr, 4), BigInt.asUintN(64, x1 + (x2 & 0xffffn)), 'add x4, x1, w2, uxth #0');
+  console.log('[V8 PASS] ARM64 OP_WASMEXTENDALU (SXTW/UXTW/UXTH)');
+}
+
+// 28. RISC-V 64 Zba OP_WASMEXTENDALU (SH2ADD.UW / ADD.UW)
+{
+  const a0 = 0x2000000000000010n;
+  const a1 = 0xffffffff80000003n;
+  const r = runWasm(path.join(outDir, 'fexir_rv64_extend_alu.wasm'), (dv, base) => {
+    setGpr(dv, base, 10, a0);
+    setGpr(dv, base, 11, a1);
+  });
+  assert.equal(r.exitReason, 1n, 'RISC-V ExtendALU exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 12), BigInt.asUintN(64, a0 + ((a1 & 0xffffffffn) << 2n)), 'sh2add.uw a2');
+  assert.equal(getGpr(r.dv, r.statePtr, 13), BigInt.asUintN(64, a0 + (a1 & 0xffffffffn)), 'add.uw a3');
+  console.log('[V8 PASS] RISC-V 64 OP_WASMEXTENDALU (SH2ADD.UW/ADD.UW)');
+}

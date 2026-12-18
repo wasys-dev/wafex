@@ -139,6 +139,7 @@ export async function runGuestElf(probePath, elfPath, {
   maxSteps = 5_000_000,
   aotWasmPath = null,
   aotManifestPath = null,
+  profileOutPath = null,
 } = {}) {
   const manifestJson = aotManifestPath
     ? fs.readFileSync(aotManifestPath, 'utf8')
@@ -280,6 +281,7 @@ export async function runGuestElf(probePath, elfPath, {
   let totalDecodedInsns = 0;
   let aotRegionCount = 0;
   let jitFallbackBlocks = 0;
+  const executedPCs = new Map();
   let blockTransitions = 0;
   let syscallCount = 0;
   const stdoutChunks = [];
@@ -313,6 +315,7 @@ export async function runGuestElf(probePath, elfPath, {
   try {
     for (let step = 0; step < maxSteps; ++step) {
       const pc = getRip();
+      executedPCs.set(pc, (executedPCs.get(pc) ?? 0) + 1);
       let fn = blocks.get(pc);
       if (!fn) {
         ++jitFallbackBlocks;
@@ -501,6 +504,12 @@ export async function runGuestElf(probePath, elfPath, {
   const totalWallMs = performance.now() - execStart;
   const execOnlyMs = Math.max(0, totalWallMs - compileMs - instantiateMs);
   assert.notEqual(exitCode, undefined, 'Guest ELF did not exit within maxSteps');
+  if (profileOutPath) {
+    const lines = [...executedPCs.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([pc]) => `0x${pc.toString(16)}`);
+    fs.writeFileSync(profileOutPath, lines.join('\n') + '\n');
+  }
   return {
     arch: manifest.arch,
     exitCode,
@@ -511,6 +520,7 @@ export async function runGuestElf(probePath, elfPath, {
     execOnlyMs,
     totalWallMs,
     blockCount: blocks.size,
+    executedRegionCount: executedPCs.size,
     aotRegionCount,
     jitFallbackBlocks,
     blockTransitions,

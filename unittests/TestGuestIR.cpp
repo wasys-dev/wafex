@@ -750,6 +750,35 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_rv64_bitselect.wasm", RRvBitSelV8.WasmModuleBytes);
 
+  // 27. ARM64 OP_WASMEXTENDALU (add x0, x1, w2, sxtw #2; sub x3, x1, w2, uxtw #3; add x4, x1, w2, uxth; svc #0)
+  std::vector<uint8_t> ArmExtendAluCode;
+  AppendU32(ArmExtendAluCode, 0x8b22c820u); // add x0, x1, w2, sxtw #2
+  AppendU32(ArmExtendAluCode, 0xcb224c23u); // sub x3, x1, w2, uxtw #3
+  AppendU32(ArmExtendAluCode, 0x8b222024u); // add x4, x1, w2, uxth #0
+  AppendU32(ArmExtendAluCode, 0xd4000001u); // svc #0
+  auto RArmExtAlu = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, ArmExtendAluCode.data(), ArmExtendAluCode.size(), 0x130000, 0x130000);
+  if (!RArmExtAlu.Success || RArmExtAlu.Telemetry.PostWasmExtendALUCount < 3) {
+    std::fprintf(stderr, "ARM64 ExtendALU compile failed (PostWasmExtendALUCount=%u): %s\n",
+                 RArmExtAlu.Telemetry.PostWasmExtendALUCount, RArmExtAlu.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_extend_alu.wasm", RArmExtAlu.WasmModuleBytes);
+
+  // 28. RISC-V 64 Zba OP_WASMEXTENDALU (sh2add.uw a2, a1, a0; add.uw a3, a1, a0; ecall)
+  std::vector<uint8_t> RvExtendAluCode;
+  AppendU32(RvExtendAluCode, 0x20a5c63bu); // sh2add.uw a2(x12), a1(x11), a0(x10) -> x10 + (zext.w(x11) << 2)
+  AppendU32(RvExtendAluCode, 0x08a586bbu); // add.uw a3(x13), a1(x11), a0(x10) -> x10 + zext.w(x11)
+  AppendU32(RvExtendAluCode, 0x00000073u); // ecall
+  auto RRvExtAlu = Compiler.CompileRegion(
+      FEXCore::GuestArch::RiscV64, RvExtendAluCode.data(), RvExtendAluCode.size(), 0x140000, 0x140000);
+  if (!RRvExtAlu.Success || RRvExtAlu.Telemetry.PostWasmExtendALUCount < 2) {
+    std::fprintf(stderr, "RISC-V ExtendALU compile failed (PostWasmExtendALUCount=%u): %s\n",
+                 RRvExtAlu.Telemetry.PostWasmExtendALUCount, RRvExtAlu.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_rv64_extend_alu.wasm", RRvExtAlu.WasmModuleBytes);
+
   // Verify Arm64 MAdd, AddrScaleAdd, fixed-point SCVTF, AdvSIMD by-element FMLA, and StaticAOT batch compilation
   {
     std::vector<uint8_t> A64FusedCode;

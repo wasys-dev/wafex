@@ -601,6 +601,58 @@ void LoweringContext::Op_WasmBitSelect(IR::Ref CodeNode, const IR::IROp_Header* 
   Function.LocalSet(DestLocal);
 }
 
+void LoweringContext::Op_WasmExtendALU(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)IROp;
+  const auto* Op = IR.GetOp<IR::IROp_WasmExtendALU>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  EmitValue(Function, IR, Op->Src1, GuestEntry);
+  EmitValue(Function, IR, Op->Src2, GuestEntry);
+  switch (Op->ExtKind) {
+  case 0:
+    Function.I64Const(0xFFLL);
+    Function.I64And();
+    break;
+  case 1:
+    Function.I64Const(0xFFFFLL);
+    Function.I64And();
+    break;
+  case 2:
+    Function.I64Const(0xFFFFFFFFLL);
+    Function.I64And();
+    break;
+  case 3:
+    Function.I64Const(56);
+    Function.I64Shl();
+    Function.I64Const(56);
+    Function.I64ShrS();
+    break;
+  case 4:
+    Function.I64Const(48);
+    Function.I64Shl();
+    Function.I64Const(48);
+    Function.I64ShrS();
+    break;
+  case 5:
+    Function.I32WrapI64();
+    Function.I64ExtendI32S();
+    break;
+  default: Require(false, "Wasm64 unsupported ExtKind {} in WasmExtendALU", Op->ExtKind); break;
+  }
+  if (Op->ShiftAmt != 0) {
+    Function.I64Const(static_cast<int64_t>(Op->ShiftAmt));
+    Function.I64Shl();
+  }
+  switch (Op->AluOp) {
+  case 0: Function.I64Add(); break;
+  case 1: Function.I64Sub(); break;
+  case 2: Function.I64And(); break;
+  case 3: Function.I64Or(); break;
+  case 4: Function.I64Xor(); break;
+  default: Require(false, "Wasm64 unsupported AluOp {} in WasmExtendALU", Op->AluOp); break;
+  }
+  Function.LocalSet(DestLocal);
+}
+
 void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const uint64_t Mask = LowBitsMask(BitWidth);

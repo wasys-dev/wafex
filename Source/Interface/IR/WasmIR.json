@@ -281,6 +281,18 @@
           "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit"
         ]
       },
+      "GPR = WasmExtendALU OpSize:#Size, GPR:$Src1, GPR:$Src2, u8:$ExtKind, u8:$ShiftAmt, u8:$AluOp": {
+        "Desc": [
+          "Wasm-only fused extended-register ALU (Src1 <op> (ext(Src2) << ShiftAmt)) keeping intermediates on the Wasm stack.",
+          "ExtKind: 0=UXTB, 1=UXTH, 2=UXTW, 3=SXTB, 4=SXTH, 5=SXTW. AluOp: 0=ADD, 1=SUB, 2=AND, 3=OR, 4=XOR."
+        ],
+        "DestSize": "Size",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Size == FEXCore::IR::OpSize::i64Bit",
+          "ExtKind <= 5 && ShiftAmt < 64 && AluOp <= 4"
+        ]
+      },
       "GPR = WasmVExtractToGPR OpSize:$VectorSize, OpSize:#ElementSize, FPR:$Vector, u8:$Index": {
         "Desc": [
           "Wasm-only vector extraction retaining the source vector size across register allocation."

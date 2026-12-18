@@ -199,6 +199,36 @@ test('arm64 static glibc Linux ELF executes via --emit-aot hybrid AOT + JIT fall
   assert.ok(res.aotRegionCount > 0, `expected AOT regions > 0, got ${res.aotRegionCount}`);
 });
 
+test('arm64 static glibc Linux ELF executes via --emit-pgo-aot with zero JIT fallback', { skip: !aarch64GccOk && 'aarch64-linux-gnu-gcc not installed' }, async () => {
+  const src = path.join(tmpDir, 'glibc_smoke_pgo.c');
+  const elf = path.join(tmpDir, 'glibc_smoke_pgo');
+  const prof = path.join(tmpDir, 'glibc_smoke_pgo.prof');
+  const hybridWasm = `${elf}.hybrid.wasm`;
+  const hybridJson = `${elf}.hybrid.json`;
+  const pgoWasm = `${elf}.pgo.wasm`;
+  const pgoJson = `${elf}.pgo.json`;
+  fs.writeFileSync(src, GLIBC_SMOKE_SRC);
+  execFileSync('aarch64-linux-gnu-gcc', ['-O2', '-static', src, '-o', elf]);
+
+  const profRes = await runGuestElf(probePath, elf, { profileOutPath: prof });
+  assert.equal(profRes.exitCode, 0);
+  assert.ok(profRes.executedRegionCount > 0);
+
+  execFileSync(probePath, ['--emit-hybrid-aot', elf, hybridWasm, hybridJson]);
+  execFileSync(probePath, ['--emit-pgo-aot', elf, prof, pgoWasm, pgoJson]);
+
+  const pgoRes = await runHybridAotElf(probePath, elf, pgoWasm, pgoJson);
+  assert.equal(pgoRes.arch, 'arm64');
+  assert.equal(pgoRes.exitCode, 0);
+  assert.equal(pgoRes.stdout, 'len=12 str=sysmalloc-ok sum=27.5 t=1\n');
+  assert.ok(pgoRes.aotRegionCount > 0);
+  assert.equal(pgoRes.jitFallbackBlocks, 0, `expected 0 JIT fallbacks for PGO AOT, got ${pgoRes.jitFallbackBlocks}`);
+  assert.ok(
+    fs.statSync(pgoWasm).size < fs.statSync(hybridWasm).size,
+    `expected PGO AOT wasm (${fs.statSync(pgoWasm).size}B) < full hybrid AOT (${fs.statSync(hybridWasm).size}B)`,
+  );
+});
+
 for (const [arch, target, textBase] of [
   ['arm64', 'aarch64-linux-gnu', '0x400000'],
   ['riscv64', 'riscv64-linux-gnu', '0x400000'],

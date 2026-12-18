@@ -584,7 +584,8 @@ int ServeELF(const LoadedELF& Elf) {
 }
 
 int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* OutJsonPath,
-                   int Direct, uint32_t MaxInsns, bool AllowSkipFailed = false) {
+                   int Direct, uint32_t MaxInsns, bool AllowSkipFailed = false,
+                   const std::vector<uint64_t>* PgoAddrs = nullptr) {
   struct OrderedEntry {
     uint64_t Addr;
     bool IsRet;
@@ -593,15 +594,23 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
   std::unordered_map<uint64_t, bool> Seen;
   Ordered.push_back({Elf.Entry, false});
   Seen[Elf.Entry] = true;
-  for (const auto& F : Elf.Functions) {
-    if (F.Name == "_start") continue;
-    if (Seen.emplace(F.Addr, true).second) {
-      Ordered.push_back({F.Addr, Direct >= 1});
+  if (PgoAddrs != nullptr) {
+    for (uint64_t Addr : *PgoAddrs) {
+      if (Seen.emplace(Addr, true).second) {
+        Ordered.push_back({Addr, Direct >= 1});
+      }
     }
-  }
-  for (uint64_t RAddr : Elf.ReturnTargets) {
-    if (Seen.emplace(RAddr, true).second) {
-      Ordered.push_back({RAddr, true});
+  } else {
+    for (const auto& F : Elf.Functions) {
+      if (F.Name == "_start") continue;
+      if (Seen.emplace(F.Addr, true).second) {
+        Ordered.push_back({F.Addr, Direct >= 1});
+      }
+    }
+    for (uint64_t RAddr : Elf.ReturnTargets) {
+      if (Seen.emplace(RAddr, true).second) {
+        Ordered.push_back({RAddr, true});
+      }
     }
   }
 
@@ -670,8 +679,8 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
     return 1;
   }
   PrintManifestFields(JsonOut, Elf);
-  std::fprintf(JsonOut, ",\"aot_mode\":%d,\"fex_compile_us\":%u,\"aot_skipped_regions\":%u,\"aot_regions\":[",
-               Direct, CompileUs, Res.SkippedRegions);
+  std::fprintf(JsonOut, ",\"aot_mode\":%d,\"aot_pgo\":%s,\"fex_compile_us\":%u,\"aot_skipped_regions\":%u,\"aot_regions\":[",
+               Direct, PgoAddrs ? "true" : "false", CompileUs, Res.SkippedRegions);
   for (size_t i = 0; i < Res.CompiledRegionIndices.size(); ++i) {
     const uint32_t RegIdx = Res.CompiledRegionIndices[i];
     if (i) std::fprintf(JsonOut, ",");
@@ -720,6 +729,30 @@ int main(int argc, char** argv) {
     const int Direct = (argc >= 6) ? std::atoi(argv[5]) : 2;
     const uint32_t MaxInsns = (argc >= 7) ? static_cast<uint32_t>(std::strtoul(argv[6], nullptr, 10)) : 768u;
     return EmitOfflineAot(Elf, argv[3], argv[4], Direct, MaxInsns, Mode == "--emit-hybrid-aot");
+  }
+  if (Mode == "--emit-pgo-aot") {
+    if (argc < 6 || argc > 8) {
+      std::fprintf(stderr, "Usage: %s --emit-pgo-aot <guest-elf> <profile.txt> <out.wasm> <out.json> [mode [maxInsns]]\n", argv[0]);
+      return 2;
+    }
+    std::ifstream ProfIn(argv[3]);
+    if (!ProfIn) {
+      std::fprintf(stderr, "Failed to open profile file %s\n", argv[3]);
+      return 1;
+    }
+    std::vector<uint64_t> PgoAddrs;
+    std::string Line;
+    while (std::getline(ProfIn, Line)) {
+      if (Line.empty() || Line[0] == '#') continue;
+      char* EndPtr = nullptr;
+      const uint64_t Addr = std::strtoull(Line.c_str(), &EndPtr, 16);
+      if (EndPtr != Line.c_str() && Addr != 0) {
+        PgoAddrs.push_back(Addr);
+      }
+    }
+    const int Direct = (argc >= 7) ? std::atoi(argv[6]) : 2;
+    const uint32_t MaxInsns = (argc >= 8) ? static_cast<uint32_t>(std::strtoul(argv[7], nullptr, 10)) : 768u;
+    return EmitOfflineAot(Elf, argv[4], argv[5], Direct, MaxInsns, /*AllowSkipFailed=*/true, &PgoAddrs);
   }
   std::fprintf(stderr, "Unknown mode: %s\n", Mode.c_str());
   return 2;

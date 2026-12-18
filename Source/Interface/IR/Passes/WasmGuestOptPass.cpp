@@ -519,6 +519,147 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       if (Header->Size != IR::OpSize::i32Bit && Header->Size != IR::OpSize::i64Bit) {
         continue;
       }
+      if (Header->Size == IR::OpSize::i64Bit &&
+          (Header->Op == IR::OP_ADDSHIFT || Header->Op == IR::OP_SUBSHIFT) &&
+          Header->Args[0].IsPointer() && Header->Args[1].IsPointer()) {
+        const bool IsSub = (Header->Op == IR::OP_SUBSHIFT);
+        const auto* ShiftOp = IsSub
+            ? static_cast<const IR::IROp_AddShift*>(nullptr)
+            : CurrentIR.GetOp<IR::IROp_AddShift>(Node);
+        const IR::ShiftType ShiftKind = IsSub
+            ? CurrentIR.GetOp<IR::IROp_SubShift>(Node)->Shift
+            : ShiftOp->Shift;
+        const uint8_t ShiftAmt = IsSub
+            ? CurrentIR.GetOp<IR::IROp_SubShift>(Node)->ShiftAmount
+            : ShiftOp->ShiftAmount;
+        const IR::OrderedNodeWrapper Src1Wrap = IsSub
+            ? CurrentIR.GetOp<IR::IROp_SubShift>(Node)->Src1
+            : ShiftOp->Src1;
+        const IR::OrderedNodeWrapper Src2Wrap = IsSub
+            ? CurrentIR.GetOp<IR::IROp_SubShift>(Node)->Src2
+            : ShiftOp->Src2;
+        if (ShiftKind == IR::ShiftType::LSL && ShiftAmt < 64 && Src1Wrap.IsPointer() && Src2Wrap.IsPointer()) {
+          IR::Ref BfeRef = CurrentIR.GetNode(Src2Wrap);
+          const auto* BfeH = CurrentIR.GetOp<IR::IROp_Header>(BfeRef);
+          if (BfeRef->GetUses() == 1 &&
+              (BfeH->Op == IR::OP_BFE || BfeH->Op == IR::OP_SBFE) &&
+              BfeH->Size == IR::OpSize::i64Bit) {
+            uint8_t Width = 0;
+            uint8_t Lsb = 0;
+            IR::OrderedNodeWrapper ExtSrcWrap;
+            if (BfeH->Op == IR::OP_BFE) {
+              const auto* B = CurrentIR.GetOp<IR::IROp_Bfe>(BfeRef);
+              Width = B->Width;
+              Lsb = B->lsb;
+              ExtSrcWrap = B->Src;
+            } else {
+              const auto* S = CurrentIR.GetOp<IR::IROp_Sbfe>(BfeRef);
+              Width = S->Width;
+              Lsb = S->lsb;
+              ExtSrcWrap = S->Src;
+            }
+            uint8_t ExtKind = 255;
+            if (Lsb == 0 && ExtSrcWrap.IsPointer()) {
+              if (BfeH->Op == IR::OP_BFE) {
+                if (Width == 8) ExtKind = 0;
+                else if (Width == 16) ExtKind = 1;
+                else if (Width == 32) ExtKind = 2;
+              } else {
+                if (Width == 8) ExtKind = 3;
+                else if (Width == 16) ExtKind = 4;
+                else if (Width == 32) ExtKind = 5;
+              }
+            }
+            if (ExtKind <= 5) {
+              IREmit->SetWriteCursorBefore(Node);
+              auto Fused = IREmit->_WasmExtendALU(
+                  IR::OpSize::i64Bit, CurrentIR.GetNode(Src1Wrap), CurrentIR.GetNode(ExtSrcWrap),
+                  ExtKind, ShiftAmt, IsSub ? 1 : 0);
+              IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+              ToRemove.push_back(Node);
+              ToRemove.push_back(BfeRef);
+              continue;
+            }
+          }
+        }
+      }
+      if (Header->Size == IR::OpSize::i64Bit &&
+          (Header->Op == IR::OP_ADD || Header->Op == IR::OP_SUB || Header->Op == IR::OP_AND ||
+           Header->Op == IR::OP_OR || Header->Op == IR::OP_XOR) &&
+          Header->Args[0].IsPointer() && Header->Args[1].IsPointer()) {
+        const uint8_t ExtAluOp =
+            Header->Op == IR::OP_ADD ? 0 :
+            Header->Op == IR::OP_SUB ? 1 :
+            Header->Op == IR::OP_AND ? 2 :
+            Header->Op == IR::OP_OR ? 3 : 4;
+        auto TryFuseExtendALU = [&](IR::OrderedNodeWrapper BaseW, IR::OrderedNodeWrapper ExtW) -> bool {
+          if (!BaseW.IsPointer() || !ExtW.IsPointer()) return false;
+          IR::Ref ExtOrShRef = CurrentIR.GetNode(ExtW);
+          const auto* ExtOrShH = CurrentIR.GetOp<IR::IROp_Header>(ExtOrShRef);
+          if (ExtOrShRef->GetUses() != 1 || ExtOrShH->Size != IR::OpSize::i64Bit) return false;
+
+          IR::Ref ShRef = nullptr;
+          IR::Ref BfeRef = ExtOrShRef;
+          uint64_t ShiftAmt = 0;
+          if (ExtOrShH->Op == IR::OP_LSHL) {
+            const auto* Lshl = CurrentIR.GetOp<IR::IROp_Lshl>(ExtOrShRef);
+            if (!Lshl->Src1.IsPointer() || !TryGetConstValue(CurrentIR, Lshl->Src2, ShiftAmt) || ShiftAmt >= 64) {
+              return false;
+            }
+            ShRef = ExtOrShRef;
+            BfeRef = CurrentIR.GetNode(Lshl->Src1);
+            if (BfeRef->GetUses() != 1) return false;
+          }
+
+          const auto* BfeH = CurrentIR.GetOp<IR::IROp_Header>(BfeRef);
+          if ((BfeH->Op != IR::OP_BFE && BfeH->Op != IR::OP_SBFE) || BfeH->Size != IR::OpSize::i64Bit) {
+            return false;
+          }
+          uint8_t Width = 0;
+          uint8_t Lsb = 0;
+          IR::OrderedNodeWrapper SrcWrap;
+          if (BfeH->Op == IR::OP_BFE) {
+            const auto* B = CurrentIR.GetOp<IR::IROp_Bfe>(BfeRef);
+            Width = B->Width;
+            Lsb = B->lsb;
+            SrcWrap = B->Src;
+          } else {
+            const auto* S = CurrentIR.GetOp<IR::IROp_Sbfe>(BfeRef);
+            Width = S->Width;
+            Lsb = S->lsb;
+            SrcWrap = S->Src;
+          }
+          if (Lsb != 0 || !SrcWrap.IsPointer()) return false;
+          uint8_t ExtKind = 255;
+          if (BfeH->Op == IR::OP_BFE) {
+            if (Width == 8) ExtKind = 0;
+            else if (Width == 16) ExtKind = 1;
+            else if (Width == 32) ExtKind = 2;
+          } else {
+            if (Width == 8) ExtKind = 3;
+            else if (Width == 16) ExtKind = 4;
+            else if (Width == 32) ExtKind = 5;
+          }
+          if (ExtKind > 5) return false;
+
+          IREmit->SetWriteCursorBefore(Node);
+          auto Fused = IREmit->_WasmExtendALU(
+              IR::OpSize::i64Bit, CurrentIR.GetNode(BaseW), CurrentIR.GetNode(SrcWrap),
+              ExtKind, static_cast<uint8_t>(ShiftAmt), ExtAluOp);
+          IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+          ToRemove.push_back(Node);
+          if (ShRef != nullptr) ToRemove.push_back(ShRef);
+          ToRemove.push_back(BfeRef);
+          return true;
+        };
+        const bool FusedExt = (Header->Op == IR::OP_SUB)
+            ? TryFuseExtendALU(Header->Args[0], Header->Args[1])
+            : (TryFuseExtendALU(Header->Args[0], Header->Args[1]) ||
+               TryFuseExtendALU(Header->Args[1], Header->Args[0]));
+        if (FusedExt) {
+          continue;
+        }
+      }
       if (Header->Op == IR::OP_ADD) {
         const auto* AddOp = CurrentIR.GetOp<IR::IROp_Add>(Node);
         auto TryFuseMAdd = [&](IR::OrderedNodeWrapper MulWrap, IR::OrderedNodeWrapper AddendWrap) -> bool {
