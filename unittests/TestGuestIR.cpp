@@ -9,6 +9,7 @@
 #include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Utils/LogManager.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
