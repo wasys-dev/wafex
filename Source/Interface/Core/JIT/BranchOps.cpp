@@ -29,6 +29,27 @@ namespace {
     default: return Condition;
     }
   }
+  std::optional<IR::CondClass> TryInvertCondition(IR::CondClass Condition) {
+    switch (NormalizeCondition(Condition)) {
+    case IR::CondClass::EQ: return IR::CondClass::NEQ;
+    case IR::CondClass::NEQ: return IR::CondClass::EQ;
+    case IR::CondClass::SLT: return IR::CondClass::SGE;
+    case IR::CondClass::SGE: return IR::CondClass::SLT;
+    case IR::CondClass::SLE: return IR::CondClass::SGT;
+    case IR::CondClass::SGT: return IR::CondClass::SLE;
+    case IR::CondClass::ULT: return IR::CondClass::UGE;
+    case IR::CondClass::UGE: return IR::CondClass::ULT;
+    case IR::CondClass::ULE: return IR::CondClass::UGT;
+    case IR::CondClass::UGT: return IR::CondClass::ULE;
+    case IR::CondClass::TSTZ: return IR::CondClass::TSTNZ;
+    case IR::CondClass::TSTNZ: return IR::CondClass::TSTZ;
+    case IR::CondClass::MI: return IR::CondClass::PL;
+    case IR::CondClass::PL: return IR::CondClass::MI;
+    case IR::CondClass::VS: return IR::CondClass::VC;
+    case IR::CondClass::VC: return IR::CondClass::VS;
+    default: return std::nullopt;
+    }
+  }
 } // namespace
 
 void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Condition) {
@@ -224,16 +245,30 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
   }
 }
 
-void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump, uint64_t GuestEntry) {
+void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
+                           uint64_t GuestEntry, bool Invert) {
+  IR::CondClass EffectiveCond = CondJump->Cond;
+  bool NeedTrailingEqz = false;
+  if (Invert) {
+    if (const auto Inverted = TryInvertCondition(CondJump->Cond)) {
+      EffectiveCond = *Inverted;
+    } else {
+      NeedTrailingEqz = true;
+    }
+  }
+
   if (CondJump->FromNZCV) {
-    EmitNZCVCondition(Function, CondJump->Cond);
+    EmitNZCVCondition(Function, EffectiveCond);
+    if (NeedTrailingEqz) {
+      Function.I32Eqz();
+    }
     return;
   }
 
-  IR::CondClass Condition = NormalizeCondition(CondJump->Cond);
+  IR::CondClass Condition = NormalizeCondition(EffectiveCond);
 
   if (Condition == IR::CondClass::AL) {
-    Function.I32Const(1);
+    Function.I32Const(NeedTrailingEqz ? 0 : 1);
     return;
   }
   if (Condition == IR::CondClass::TSTZ || Condition == IR::CondClass::TSTNZ) {
@@ -571,10 +606,7 @@ void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     // Prefer to leave the adjacent body on the fallthrough path. A mixed
     // edge can still branch forward past an indexed backward transfer.
     const bool Invert = !TrueDepth || (FalseDepth && TrueTargetIndex == NextBlockIndex);
-    EmitCondJumpCondition(Function, IR, Jump, GuestEntry);
-    if (Invert) {
-      Function.I32Eqz();
-    }
+    EmitCondJumpCondition(Function, IR, Jump, GuestEntry, Invert);
     Require(Function.BrIf(Invert ? *FalseDepth : *TrueDepth), "Wasm64 could not encode a direct conditional jump");
     EmitBlockJump(*this, Invert ? TrueTargetIndex : FalseTargetIndex);
   } else {

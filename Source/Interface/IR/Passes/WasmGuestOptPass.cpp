@@ -1406,6 +1406,21 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       IREmit->Remove(Node);
     }
   }
+  std::vector<IR::Ref> DeadConsts;
+  CurrentIR = IREmit->ViewIR();
+  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    (void)BlockHeader;
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      if ((Header->Op == IR::OP_CONSTANT || Header->Op == IR::OP_ENTRYPOINTOFFSET) && Node->GetUses() == 0) {
+        DeadConsts.push_back(Node);
+      }
+    }
+  }
+  for (IR::Ref Node : DeadConsts) {
+    if (Node->GetUses() == 0) {
+      IREmit->Remove(Node);
+    }
+  }
 }
 
 void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {

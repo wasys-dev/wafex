@@ -46,8 +46,10 @@ void EmitVectorMemoryTransfer(LoweringContext& Context, IR::Ref CodeNode, const 
     // the runtime address before reading memory or changing the result local;
     // an unaligned address raises #GP(0), reported as SIGSEGV/SI_KERNEL.
     EmitValue(Context.Function, Context.IR, Op->Addr, Context.GuestEntry);
-    Context.Function.I64Const(static_cast<int64_t>(Op->Offset));
-    Context.Function.I64Add();
+    if (Op->Offset != 0) {
+      Context.Function.I64Const(static_cast<int64_t>(Op->Offset));
+      Context.Function.I64Add();
+    }
     Context.Function.LocalTee(WasmScratchLocal0);
     Context.Function.I64Const(15);
     Context.Function.I64And();

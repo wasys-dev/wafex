@@ -278,6 +278,42 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           Out.ReturnTargets.push_back(InsnPC + 4);
         }
       }
+      for (const auto& F : Out.Functions) {
+        if (F.Addr < S.VAddr || F.Addr + F.Size > S.VAddr + S.FileSz || F.Size < 8) continue;
+        const size_t FStart = static_cast<size_t>(F.Addr - S.VAddr);
+        const size_t FEnd = FStart + static_cast<size_t>(F.Size);
+        for (size_t Off = FStart; Off + 4 <= FEnd; Off += 4) {
+          uint32_t Insn = 0;
+          std::memcpy(&Insn, Code + Off, 4);
+          const uint64_t InsnPC = S.VAddr + Off;
+          int64_t Rel = 0;
+          bool IsBranch = false;
+          if ((Insn & 0xFC000000u) == 0x14000000u) {
+            Rel = static_cast<int64_t>(static_cast<int32_t>(Insn << 6) >> 6) * 4;
+            IsBranch = true;
+          } else if ((Insn & 0xFF000010u) == 0x54000000u || (Insn & 0x7E000000u) == 0x34000000u) {
+            Rel = static_cast<int64_t>(static_cast<int32_t>((Insn >> 5) << 13) >> 13) * 4;
+            IsBranch = true;
+          } else if ((Insn & 0x7E000000u) == 0x36000000u) {
+            Rel = static_cast<int64_t>(static_cast<int32_t>((Insn >> 5) << 18) >> 18) * 4;
+            IsBranch = true;
+          }
+          if (!IsBranch) continue;
+          const uint64_t TargetPC = static_cast<uint64_t>(static_cast<int64_t>(InsnPC) + Rel);
+          if (TargetPC >= F.Addr && TargetPC < InsnPC && !KnownFuncAddrs.count(TargetPC)) {
+            const size_t TStart = static_cast<size_t>(TargetPC - S.VAddr);
+            for (size_t K = TStart; K + 4 <= Off; K += 4) {
+              uint32_t W = 0;
+              std::memcpy(&W, Code + K, 4);
+              if ((W & 0xFC000000u) == 0x94000000u || (W & 0xFFFFFC1Fu) == 0xD63F0000u ||
+                  (W & 0xFFE0001Fu) == 0xD4000001u) {
+                Out.ReturnTargets.push_back(TargetPC);
+                break;
+              }
+            }
+          }
+        }
+      }
     } else if (Out.Arch == FEXCore::GuestArch::RiscV64 || Out.Arch == FEXCore::GuestArch::RiscV32) {
       size_t Off = 0;
       while (Off + 2 <= S.FileSz) {
@@ -344,6 +380,89 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
             Out.ReturnTargets.push_back(InsnPC + 4);
           }
           Off += 4;
+        }
+      }
+      for (const auto& F : Out.Functions) {
+        if (F.Addr < S.VAddr || F.Addr + F.Size > S.VAddr + S.FileSz || F.Size < 4) continue;
+        const size_t FStart = static_cast<size_t>(F.Addr - S.VAddr);
+        const size_t FEnd = FStart + static_cast<size_t>(F.Size);
+        auto HasRiscVCallInSpan = [&](size_t StartOff, size_t EndOff) -> bool {
+          size_t K = StartOff;
+          while (K + 2 <= EndOff) {
+            uint16_t H = 0;
+            std::memcpy(&H, Code + K, 2);
+            if ((H & 3u) != 3u) {
+              if (((H & 0xF07Fu) == 0x9002u && ((H >> 7) & 0x1Fu) != 0u) ||
+                  (!Out.Is64Bit && (H & 0xE003u) == 0x2001u)) {
+                return true;
+              }
+              K += 2;
+            } else {
+              if (K + 4 > EndOff) break;
+              uint32_t W = 0;
+              std::memcpy(&W, Code + K, 4);
+              if ((W & 0xFFFu) == 0x0EFu || (W & 0x70FFu) == 0x00E7u || W == 0x00000073u) {
+                return true;
+              }
+              K += 4;
+            }
+          }
+          return false;
+        };
+        size_t Off = FStart;
+        while (Off + 2 <= FEnd) {
+          const uint64_t InsnPC = S.VAddr + Off;
+          uint16_t Hw = 0;
+          std::memcpy(&Hw, Code + Off, 2);
+          int64_t Rel = 0;
+          bool IsBranch = false;
+          size_t Step = 2;
+          if ((Hw & 3u) != 3u) {
+            if ((Hw & 0xE003u) == 0xA001u) {
+              uint32_t CJ = (((Hw >> 12) & 1u) << 11) | (((Hw >> 11) & 1u) << 4) |
+                            (((Hw >> 9) & 3u) << 8) | (((Hw >> 8) & 1u) << 10) |
+                            (((Hw >> 7) & 1u) << 6) | (((Hw >> 6) & 1u) << 7) |
+                            (((Hw >> 3) & 7u) << 1) | (((Hw >> 2) & 1u) << 5);
+              if (CJ & 0x800u) CJ |= 0xFFFFF000u;
+              Rel = static_cast<int32_t>(CJ);
+              IsBranch = true;
+            } else if ((Hw & 0xC003u) == 0xC001u) {
+              uint32_t CB = (((Hw >> 12) & 1u) << 8) | (((Hw >> 5) & 3u) << 6) |
+                            (((Hw >> 2) & 1u) << 5) | (((Hw >> 10) & 3u) << 3) |
+                            (((Hw >> 3) & 3u) << 1);
+              if (CB & 0x100u) CB |= 0xFFFFFE00u;
+              Rel = static_cast<int32_t>(CB);
+              IsBranch = true;
+            }
+          } else {
+            if (Off + 4 > FEnd) break;
+            Step = 4;
+            uint32_t Insn = 0;
+            std::memcpy(&Insn, Code + Off, 4);
+            if ((Insn & 0x7Fu) == 0x63u) {
+              uint32_t BImm = ((Insn >> 31) ? 0xFFFFF000u : 0u) |
+                              (((Insn >> 7) & 1u) << 11) |
+                              (((Insn >> 25) & 0x3Fu) << 5) |
+                              (((Insn >> 8) & 0xFu) << 1);
+              Rel = static_cast<int32_t>(BImm);
+              IsBranch = true;
+            } else if ((Insn & 0xFFFu) == 0x06Fu) {
+              uint32_t JImm = ((Insn >> 31) ? 0xFFF00000u : 0u) | (Insn & 0xFF000u) |
+                              ((Insn >> 9) & 0x800u) | ((Insn >> 20) & 0x7FEu);
+              Rel = static_cast<int32_t>(JImm);
+              IsBranch = true;
+            }
+          }
+          if (IsBranch) {
+            const uint64_t TargetPC = static_cast<uint64_t>(static_cast<int64_t>(InsnPC) + Rel);
+            if (TargetPC >= F.Addr && TargetPC < InsnPC && !KnownFuncAddrs.count(TargetPC)) {
+              const size_t TStart = static_cast<size_t>(TargetPC - S.VAddr);
+              if (HasRiscVCallInSpan(TStart, Off)) {
+                Out.ReturnTargets.push_back(TargetPC);
+              }
+            }
+          }
+          Off += Step;
         }
       }
     } else if (Out.Arch == FEXCore::GuestArch::X86_64 && !Out.Functions.empty()) {

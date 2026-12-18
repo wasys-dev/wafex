@@ -35,8 +35,10 @@ namespace {
 
   void EmitEffectiveAddress(LoweringContext& Context, IR::OrderedNodeWrapper Address, int8_t Offset) {
     EmitValue(Context.Function, Context.IR, Address, Context.GuestEntry);
-    Context.Function.I64Const(static_cast<int64_t>(Offset));
-    Context.Function.I64Add();
+    if (Offset != 0) {
+      Context.Function.I64Const(static_cast<int64_t>(Offset));
+      Context.Function.I64Add();
+    }
     Context.Function.LocalSet(WasmScratchLocal0);
   }
 
@@ -89,10 +91,15 @@ namespace {
     EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
 
     Context.Function.LocalGet(WasmScratchLocal0);
-    Context.Function.I64Const(16);
-    Context.Function.I64Add();
-    Context.Function.LocalGet(WasmSystemVectorLocal);
-    EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+    if (Context.SystemImports && Context.SystemImports->DirectFlatGuestMemory) {
+      Context.Function.LocalGet(WasmSystemVectorLocal);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit, 16);
+    } else {
+      Context.Function.I64Const(16);
+      Context.Function.I64Add();
+      Context.Function.LocalGet(WasmSystemVectorLocal);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+    }
   }
 } // namespace
 

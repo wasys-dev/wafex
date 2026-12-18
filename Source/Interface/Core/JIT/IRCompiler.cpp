@@ -9312,10 +9312,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Synthetic.Cmp1 = DeferredTail->Cmp1;
           Synthetic.Cmp2 = DeferredTail->Cmp2;
           Synthetic.Cond = DeferredTail->EffectiveCond;
-          EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry);
-          if (Jump->FalseBlock.ID().Value == Block.NodeID.Value) {
-            Function.I32Eqz();
-          }
+          EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry, Jump->FalseBlock.ID().Value == Block.NodeID.Value);
           Function.If();
           constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
           constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);

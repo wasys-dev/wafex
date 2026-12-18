@@ -1257,6 +1257,19 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::X86_64, X64AddMemDisp.data(), X64AddMemDisp.size(), 0x2260000, 0x2260000);
     CHECK(RX64AddMemDisp.Success && !RX64AddMemDisp.WasmModuleBytes.empty());
     WriteFile(OutDir + "/fexir_x86_64_addmemdisp.wasm", RX64AddMemDisp.WasmModuleBytes);
+
+    // 38. Inverted CondJump opcode fusion + ScalarFloatOps DirectFPR1 scalar-width path
+    // ARM64: cbz w0, +8; add x0, x0, #1; svc #0; scvtf s0, x0; fmul s0, s0, s1; svc #0
+    std::vector<uint8_t> A64CondScalar;
+    AppendU32(A64CondScalar, 0x34000040u); // cbz w0, #8 -> 0x16F008
+    AppendU32(A64CondScalar, 0x91000400u); // add x0, x0, #1
+    AppendU32(A64CondScalar, 0x9E220000u); // scvtf s0, w0
+    AppendU32(A64CondScalar, 0x1E210800u); // fmul s0, s0, s1
+    AppendU32(A64CondScalar, 0xD4000001u); // svc #0
+    auto RA64CondScalar = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64CondScalar.data(), A64CondScalar.size(), 0x16F000, 0x16F000);
+    CHECK(RA64CondScalar.Success && !RA64CondScalar.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_cond_scalar.wasm", RA64CondScalar.WasmModuleBytes);
   }
 
   // Print CpuStateFrame offsets for V8 verification script

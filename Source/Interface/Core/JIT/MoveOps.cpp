@@ -40,19 +40,27 @@ namespace {
 
 void LoweringContext::Op_Constant(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+  const IR::PhysicalRegister DestReg(CodeNode);
+  if (CodeNode->GetUses() == 0 && DestReg.AsRegClass() == IR::RegClass::GPR) {
+    return;
+  }
   const auto* Constant = IR.GetOp<IR::IROp_Constant>(CodeNode);
   const uint64_t Normalized = Constant->Constant & LowBitsMask(BitWidth);
   Function.I64Const(std::bit_cast<int64_t>(Normalized));
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  Function.LocalSet(LocalForRegister(DestReg));
   return;
 }
 
 void LoweringContext::Op_EntrypointOffset(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+  const IR::PhysicalRegister DestReg(CodeNode);
+  if (CodeNode->GetUses() == 0 && DestReg.AsRegClass() == IR::RegClass::GPR) {
+    return;
+  }
   const auto* Offset = IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode);
   const uint64_t Normalized = (GuestEntry + static_cast<uint64_t>(Offset->Offset)) & LowBitsMask(BitWidth);
   Function.I64Const(std::bit_cast<int64_t>(Normalized));
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  Function.LocalSet(LocalForRegister(DestReg));
   return;
 }
 

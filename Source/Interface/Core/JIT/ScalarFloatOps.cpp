@@ -189,7 +189,8 @@ namespace {
             return false;
           }
           const IR::Ref Node1 = Context.IR.GetNode(Vector1);
-          if (Context.IR.GetOp<IR::IROp_Header>(Node1)->Size != IR::OpSize::i128Bit) {
+          const IR::OpSize Size1 = Context.IR.GetOp<IR::IROp_Header>(Node1)->Size;
+          if (Size1 != IR::OpSize::i32Bit && Size1 != IR::OpSize::i64Bit && Size1 != IR::OpSize::i128Bit) {
             return false;
           }
           const IR::PhysicalRegister Reg1(Node1);
