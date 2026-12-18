@@ -603,3 +603,20 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 8) & 0xFFFFFFFFn, 0xBEn, 'ldrb r8, [r1]');
   console.log('[V8 PASS] ARM32 A32 register-offset LDR/STR/LDRB/STRB');
 }
+
+// 19. ARM64 UBFM/SBFM (LSL/LSR/ASR/SBFIZ), EXTR (ROR), MNEG, CSETM, BIC, ADD/SUB shifted
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm64_bitfield_compound.wasm'));
+  assert.equal(r.exitReason, 1n, 'ARM64 bitfield/compound exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 1), 0x12340n, 'lsl x1, x0, #4');
+  assert.equal(getGpr(r.dv, r.statePtr, 2), 0x48D0n, 'lsr x2, x1, #2');
+  assert.equal(getGpr(r.dv, r.statePtr, 4), 0xFFFFFFFFFFFFFFF0n, 'asr x4, -256, #4 = -16');
+  assert.equal(getGpr(r.dv, r.statePtr, 5), 0xFFFFFFFFFFFFF850n, 'sbfiz x5, 0x85, #4, #8 = -1968');
+  assert.equal(getGpr(r.dv, r.statePtr, 7), 0x4000000000000123n, 'ror x7, 0x1234, #4');
+  assert.equal(getGpr(r.dv, r.statePtr, 9), 0xFFFFFFFFFFF68AFCn, 'mneg x9, 0x85, 0x1234');
+  assert.equal(getGpr(r.dv, r.statePtr, 10), 0xFFFFFFFFFFFFFFFFn, 'csetm x10, ne');
+  assert.equal(getGpr(r.dv, r.statePtr, 11), 0x1230n, 'bic x11, 0x1234, 0x85');
+  assert.equal(getGpr(r.dv, r.statePtr, 12), 0x165Cn, 'add x12, 0x1234, 0x85, lsl #3');
+  assert.equal(getGpr(r.dv, r.statePtr, 13), 0x1020n, 'sub w13, w0, w6, lsl #2');
+  console.log('[V8 PASS] ARM64 LSL/LSR/ASR/SBFIZ/ROR/MNEG/CSETM/BIC/ADD-shifted/SUB-shifted');
+}

@@ -600,6 +600,32 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_arm32_reg_ldrstr.wasm", RArm32RegLdrStr.WasmModuleBytes);
 
+  // 19. ARM64 UBFM/SBFM (LSL/LSR/ASR/SBFIZ), EXTR (ROR), MNEG, CSETM, BIC, ADD/SUB shifted
+  std::vector<uint8_t> Arm64BitfieldCompoundCode;
+  AppendU32(Arm64BitfieldCompoundCode, 0xD2824680u); // movz x0, #0x1234
+  AppendU32(Arm64BitfieldCompoundCode, 0xD37CEC01u); // lsl x1, x0, #4
+  AppendU32(Arm64BitfieldCompoundCode, 0xD342FC22u); // lsr x2, x1, #2
+  AppendU32(Arm64BitfieldCompoundCode, 0x92801FE3u); // movn x3, #0xFF (-256)
+  AppendU32(Arm64BitfieldCompoundCode, 0x9344FC64u); // asr x4, x3, #4 (-16)
+  AppendU32(Arm64BitfieldCompoundCode, 0xD28010A6u); // movz x6, #0x85
+  AppendU32(Arm64BitfieldCompoundCode, 0x937C1CC5u); // sbfiz x5, x6, #4, #8 (-1968)
+  AppendU32(Arm64BitfieldCompoundCode, 0x93C01007u); // ror x7, x0, #4
+  AppendU32(Arm64BitfieldCompoundCode, 0x9B00FCC9u); // mneg x9, x6, x0
+  AppendU32(Arm64BitfieldCompoundCode, 0xEB06001Fu); // cmp x0, x6
+  AppendU32(Arm64BitfieldCompoundCode, 0xDA9F03EAu); // csetm x10, ne
+  AppendU32(Arm64BitfieldCompoundCode, 0x8A26000Bu); // bic x11, x0, x6
+  AppendU32(Arm64BitfieldCompoundCode, 0x8B060C0Cu); // add x12, x0, x6, lsl #3
+  AppendU32(Arm64BitfieldCompoundCode, 0x4B06080Du); // sub w13, w0, w6, lsl #2
+  AppendU32(Arm64BitfieldCompoundCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64BitfieldCompoundCode, 0xD4000001u); // svc #0
+  auto RArm64BitfieldCompound = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, Arm64BitfieldCompoundCode.data(), Arm64BitfieldCompoundCode.size(), 0xD0000, 0xD0000);
+  if (!RArm64BitfieldCompound.Success) {
+    std::fprintf(stderr, "ARM64 bitfield/compound compile failed: %s\n", RArm64BitfieldCompound.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_bitfield_compound.wasm", RArm64BitfieldCompound.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);
