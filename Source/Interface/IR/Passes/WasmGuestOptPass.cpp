@@ -78,6 +78,12 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
   case IR::OP_ROR:
   case IR::OP_NEG:
   case IR::OP_NOT:
+  case IR::OP_ANDN:
+  case IR::OP_ADDSHIFT:
+  case IR::OP_SUBSHIFT:
+  case IR::OP_ORLSHL:
+  case IR::OP_ORLSHR:
+  case IR::OP_ORNROR:
   case IR::OP_ADDWITHFLAGS:
   case IR::OP_SUBWITHFLAGS:
   case IR::OP_ADC:
@@ -187,6 +193,13 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         uint64_t C1 = 0, C2 = 0;
         if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
           EmitFoldedConst(C1 | C2);
+        } else if (Op->Src1.IsPointer() && Op->Src2.IsPointer() &&
+                   CurrentIR.GetNode(Op->Src1) == CurrentIR.GetNode(Op->Src2)) {
+          IR::Ref S1 = CurrentIR.GetNode(Op->Src1);
+          if (CurrentIR.GetOp<IR::IROp_Header>(S1)->Size == Header->Size) {
+            IREmit->ReplaceUsesWithAfter(Node, S1, Node);
+            ToRemove.push_back(Node);
+          }
         } else {
           TryIdentity(Op->Src1, Op->Src2, true);
         }
@@ -224,6 +237,13 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           IR::Ref S2 = CurrentIR.GetNode(Op->Src2);
           if (CurrentIR.GetOp<IR::IROp_Header>(S2)->Size == Header->Size) {
             IREmit->ReplaceUsesWithAfter(Node, S2, Node);
+            ToRemove.push_back(Node);
+          }
+        } else if (Op->Src1.IsPointer() && Op->Src2.IsPointer() &&
+                   CurrentIR.GetNode(Op->Src1) == CurrentIR.GetNode(Op->Src2)) {
+          IR::Ref S1 = CurrentIR.GetNode(Op->Src1);
+          if (CurrentIR.GetOp<IR::IROp_Header>(S1)->Size == Header->Size) {
+            IREmit->ReplaceUsesWithAfter(Node, S1, Node);
             ToRemove.push_back(Node);
           }
         }
@@ -351,6 +371,22 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         }
         break;
       }
+      case IR::OP_NEG: {
+        const auto* Op = CurrentIR.GetOp<IR::IROp_Neg>(Node);
+        uint64_t C1 = 0;
+        if (Op->Cond == IR::CondClass::AL && TryGetConstValue(CurrentIR, Op->Src, C1)) {
+          EmitFoldedConst(0ULL - C1);
+        }
+        break;
+      }
+      case IR::OP_NOT: {
+        const auto* Op = CurrentIR.GetOp<IR::IROp_Not>(Node);
+        uint64_t C1 = 0;
+        if (TryGetConstValue(CurrentIR, Op->Src, C1)) {
+          EmitFoldedConst(~C1);
+        }
+        break;
+      }
       default:
         break;
       }
@@ -385,6 +421,12 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_LSHR:
       case IR::OP_ASHR:
       case IR::OP_ROR:
+      case IR::OP_ANDN:
+      case IR::OP_ADDSHIFT:
+      case IR::OP_SUBSHIFT:
+      case IR::OP_ORLSHL:
+      case IR::OP_ORLSHR:
+      case IR::OP_ORNROR:
       case IR::OP_ADDWITHFLAGS:
       case IR::OP_SUBWITHFLAGS:
       case IR::OP_ADDNZCV:
