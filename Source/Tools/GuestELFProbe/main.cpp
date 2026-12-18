@@ -19,6 +19,8 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -59,6 +61,7 @@ struct LoadedELF {
   std::vector<uint64_t> ReturnTargets;
   std::vector<uint64_t> IndirectReturnTargets;
   std::map<uint64_t, std::vector<uint64_t>> CallGraph;
+  size_t TailCallEdgeCount {0};
 };
 
 const char* ArchName(FEXCore::GuestArch Arch) {
@@ -221,6 +224,26 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
     }
     return false;
   };
+  std::unordered_set<uint64_t> KnownFuncAddrs;
+  KnownFuncAddrs.insert(Out.Entry);
+  std::vector<std::pair<uint64_t, uint64_t>> FuncRanges;
+  FuncRanges.reserve(Out.Functions.size());
+  for (const auto& F : Out.Functions) {
+    KnownFuncAddrs.insert(F.Addr);
+    if (F.Size > 0) {
+      FuncRanges.push_back({F.Addr, F.Addr + F.Size});
+    }
+  }
+  std::sort(FuncRanges.begin(), FuncRanges.end());
+  auto EnclosingFunc = [&](uint64_t PC) -> uint64_t {
+    auto It = std::upper_bound(
+        FuncRanges.begin(), FuncRanges.end(), PC,
+        [](uint64_t Value, const std::pair<uint64_t, uint64_t>& Range) { return Value < Range.first; });
+    if (It == FuncRanges.begin()) return 0;
+    --It;
+    return (PC >= It->first && PC < It->second) ? It->first : 0;
+  };
+  std::vector<std::pair<uint64_t, uint64_t>> TailCallEdges;
   for (const auto& S : Out.Segments) {
     if ((S.Flags & PF_X) == 0 || S.FileSz == 0 || S.FileOff + S.FileSz > Out.FileBytes.size()) continue;
     const uint8_t* Code = Out.FileBytes.data() + S.FileOff;
@@ -237,6 +260,15 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           const uint64_t Callee = static_cast<uint64_t>(static_cast<int64_t>(InsnPC) + Imm26);
           Out.ReturnTargets.push_back(RetPC);
           Out.CallGraph[Callee].push_back(RetPC);
+        } else if ((Insn & 0xFC000000u) == 0x14000000u) {
+          const int64_t Imm26 = static_cast<int64_t>(static_cast<int32_t>(Insn << 6) >> 6) * 4;
+          const uint64_t Callee = static_cast<uint64_t>(static_cast<int64_t>(InsnPC) + Imm26);
+          if (KnownFuncAddrs.count(Callee)) {
+            const uint64_t Caller = EnclosingFunc(InsnPC);
+            if (Caller != 0 && Caller != Callee) {
+              TailCallEdges.push_back({Caller, Callee});
+            }
+          }
         } else if ((Insn & 0xFFFFFC1Fu) == 0xD63F0000u) {
           const uint64_t RetPC = InsnPC + 4;
           if (!InExecRange(RetPC)) continue;
@@ -253,12 +285,32 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
         uint16_t Hw = 0;
         std::memcpy(&Hw, Code + Off, 2);
         if ((Hw & 3u) != 3u) {
-          if (InExecRange(InsnPC) && InExecRange(InsnPC + 2) &&
-              (((Hw & 0xF07Fu) == 0x9002u && ((Hw >> 7) & 0x1Fu) != 0u) ||
-               (!Out.Is64Bit && (Hw & 0xE003u) == 0x2001u))) {
-            const uint64_t RetPC = InsnPC + 2;
-            Out.ReturnTargets.push_back(RetPC);
-            Out.IndirectReturnTargets.push_back(RetPC);
+          if (InExecRange(InsnPC) && InExecRange(InsnPC + 2)) {
+            if (((Hw & 0xF07Fu) == 0x9002u && ((Hw >> 7) & 0x1Fu) != 0u) ||
+                (!Out.Is64Bit && (Hw & 0xE003u) == 0x2001u)) {
+              const uint64_t RetPC = InsnPC + 2;
+              Out.ReturnTargets.push_back(RetPC);
+              Out.IndirectReturnTargets.push_back(RetPC);
+            } else if ((Hw & 0xE003u) == 0xA001u) {
+              // C.J imm[11|4|9:8|10|6|7|3:1|5] (sign-extended from bit 11).
+              uint32_t CJ = (((Hw >> 12) & 1u) << 11) |
+                            (((Hw >> 11) & 1u) << 4) |
+                            (((Hw >> 9) & 3u) << 8) |
+                            (((Hw >> 8) & 1u) << 10) |
+                            (((Hw >> 7) & 1u) << 6) |
+                            (((Hw >> 6) & 1u) << 7) |
+                            (((Hw >> 3) & 7u) << 1) |
+                            (((Hw >> 2) & 1u) << 5);
+              if (CJ & 0x800u) CJ |= 0xFFFFF000u;
+              const uint64_t Callee = static_cast<uint64_t>(
+                  static_cast<int64_t>(InsnPC) + static_cast<int64_t>(static_cast<int32_t>(CJ)));
+              if (KnownFuncAddrs.count(Callee)) {
+                const uint64_t Caller = EnclosingFunc(InsnPC);
+                if (Caller != 0 && Caller != Callee) {
+                  TailCallEdges.push_back({Caller, Callee});
+                }
+              }
+            }
           }
           Off += 2;
         } else {
@@ -269,14 +321,21 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           }
           uint32_t Insn = 0;
           std::memcpy(&Insn, Code + Off, 4);
-          if ((Insn & 0xFFFu) == 0x0EFu) {
+          if ((Insn & 0xFFFu) == 0x0EFu || (Insn & 0xFFFu) == 0x06Fu) {
             const uint64_t RetPC = InsnPC + 4;
             const uint32_t JImm = ((Insn >> 31) ? 0xFFF00000u : 0u) | (Insn & 0xFF000u) |
                                   ((Insn >> 9) & 0x800u) | ((Insn >> 20) & 0x7FEu);
             const uint64_t Callee = static_cast<uint64_t>(
                 static_cast<int64_t>(InsnPC) + static_cast<int64_t>(static_cast<int32_t>(JImm)));
-            Out.ReturnTargets.push_back(RetPC);
-            Out.CallGraph[Callee].push_back(RetPC);
+            if ((Insn & 0xFFFu) == 0x0EFu) {
+              Out.ReturnTargets.push_back(RetPC);
+              Out.CallGraph[Callee].push_back(RetPC);
+            } else if (KnownFuncAddrs.count(Callee)) {
+              const uint64_t Caller = EnclosingFunc(InsnPC);
+              if (Caller != 0 && Caller != Callee) {
+                TailCallEdges.push_back({Caller, Callee});
+              }
+            }
           } else if ((Insn & 0x70FFu) == 0x00E7u) {
             const uint64_t RetPC = InsnPC + 4;
             Out.ReturnTargets.push_back(RetPC);
@@ -301,32 +360,34 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           std::memcpy(&Rel32, Code + Off + 1, 4);
           const uint64_t RetPC = S.VAddr + Off + 5;
           const uint64_t Callee = static_cast<uint64_t>(static_cast<int64_t>(RetPC) + Rel32);
-          bool KnownCallee = false;
-          for (const auto& Cand : Out.Functions) {
-            if (Cand.Addr == Callee) {
-              KnownCallee = true;
-              break;
-            }
-          }
-          if (KnownCallee) {
+          if (KnownFuncAddrs.count(Callee)) {
             if (Code[Off] == 0xE8u) {
               Out.ReturnTargets.push_back(RetPC);
               Out.CallGraph[Callee].push_back(RetPC);
-            } else {
-              // Tail-call jmp rel32 to another function: propagate caller's return sites.
-              auto CallerIt = Out.CallGraph.find(F.Addr);
-              if (CallerIt != Out.CallGraph.end()) {
-                auto& Dst = Out.CallGraph[Callee];
-                Dst.insert(Dst.end(), CallerIt->second.begin(), CallerIt->second.end());
-              } else {
-                Out.IndirectReturnTargets.insert(
-                    Out.IndirectReturnTargets.end(), Out.ReturnTargets.begin(), Out.ReturnTargets.end());
-              }
+            } else if (F.Addr != Callee) {
+              TailCallEdges.push_back({F.Addr, Callee});
             }
           }
         }
       }
     }
+  }
+  Out.TailCallEdgeCount = TailCallEdges.size();
+  for (int Pass = 0; Pass < 16 && !TailCallEdges.empty(); ++Pass) {
+    bool Changed = false;
+    for (const auto& [Caller, Callee] : TailCallEdges) {
+      auto CallerIt = Out.CallGraph.find(Caller);
+      if (CallerIt == Out.CallGraph.end() || CallerIt->second.empty()) continue;
+      auto& Dst = Out.CallGraph[Callee];
+      const size_t PrevSize = Dst.size();
+      Dst.insert(Dst.end(), CallerIt->second.begin(), CallerIt->second.end());
+      std::sort(Dst.begin(), Dst.end());
+      Dst.erase(std::unique(Dst.begin(), Dst.end()), Dst.end());
+      if (Dst.size() != PrevSize) {
+        Changed = true;
+      }
+    }
+    if (!Changed) break;
   }
   auto DedupeAndFilter = [&](std::vector<uint64_t>& Vec) {
     std::sort(Vec.begin(), Vec.end());
@@ -595,9 +656,16 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
   Ordered.push_back({Elf.Entry, false});
   Seen[Elf.Entry] = true;
   if (PgoAddrs != nullptr) {
+    std::unordered_set<uint64_t> ReturnTargetSet(Elf.ReturnTargets.begin(), Elf.ReturnTargets.end());
+    std::unordered_set<uint64_t> KnownFuncSet;
+    KnownFuncSet.insert(Elf.Entry);
+    for (const auto& F : Elf.Functions) {
+      KnownFuncSet.insert(F.Addr);
+    }
     for (uint64_t Addr : *PgoAddrs) {
       if (Seen.emplace(Addr, true).second) {
-        Ordered.push_back({Addr, Direct >= 1});
+        const bool IsRet = (Direct >= 1) && (ReturnTargetSet.count(Addr) > 0 || KnownFuncSet.count(Addr) == 0);
+        Ordered.push_back({Addr, IsRet});
       }
     }
   } else {
@@ -678,9 +746,16 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
     std::fprintf(stderr, "Failed to open %s for writing\n", OutJsonPath);
     return 1;
   }
+  size_t DirectRetCount = 0;
+  for (uint32_t RegIdx : Res.CompiledRegionIndices) {
+    if (Ordered[RegIdx].IsRet) ++DirectRetCount;
+  }
   PrintManifestFields(JsonOut, Elf);
-  std::fprintf(JsonOut, ",\"aot_mode\":%d,\"aot_pgo\":%s,\"fex_compile_us\":%u,\"aot_skipped_regions\":%u,\"aot_regions\":[",
-               Direct, PgoAddrs ? "true" : "false", CompileUs, Res.SkippedRegions);
+  std::fprintf(JsonOut,
+               ",\"aot_mode\":%d,\"aot_pgo\":%s,\"fex_compile_us\":%u,\"aot_skipped_regions\":%u,"
+               "\"aot_tail_call_edges\":%zu,\"aot_direct_return_targets\":%zu,\"aot_regions\":[",
+               Direct, PgoAddrs ? "true" : "false", CompileUs, Res.SkippedRegions,
+               Elf.TailCallEdgeCount, DirectRetCount);
   for (size_t i = 0; i < Res.CompiledRegionIndices.size(); ++i) {
     const uint32_t RegIdx = Res.CompiledRegionIndices[i];
     if (i) std::fprintf(JsonOut, ",");

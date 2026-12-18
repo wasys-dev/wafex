@@ -75,6 +75,7 @@ bool IsFlagNeutralGap(const IR::IRListView& CurrentIR, IR::Ref Node) {
   case IR::OP_WASMBITSELECT:
   case IR::OP_WASMEXTENDALU:
   case IR::OP_WASMMINMAX:
+  case IR::OP_WASMABS:
   case IR::OP_WASMFLOATMULADD:
   case IR::OP_WASMVECTORFLOATMULADD:
   case IR::OP_LOADMEM:
@@ -918,7 +919,8 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
           continue;
         }
         if ((Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_ADDNZCV ||
-             Header->Op == IR::OP_TESTNZ || Header->Op == IR::OP_TESTZ) &&
+             Header->Op == IR::OP_TESTNZ || Header->Op == IR::OP_TESTZ ||
+             Header->Op == IR::OP_CARRYINVERT) &&
             Node->GetUses() == 0) {
           ToRemove.push_back(Node);
           continue;
@@ -939,6 +941,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
   struct RewriteItem {
     IR::Ref SubNode;
+    IR::Ref CarryInvertNode {nullptr};
     std::vector<IR::Ref> SelNodes;
     bool RemoveSub;
   };
@@ -970,12 +973,35 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
         continue;
       }
       std::vector<IR::Ref> SelNodes;
+      IR::Ref CarryInvertNode = nullptr;
       bool DeadAfter = false;
       for (size_t J = I + 1; J < Nodes.size(); ++J) {
         const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Nodes[J]);
+        if (H->Op == IR::OP_CARRYINVERT) {
+          if (CarryInvertNode == nullptr && Nodes[J]->GetUses() == 0) {
+            CarryInvertNode = Nodes[J];
+            continue;
+          }
+          break;
+        }
+        if (H->Op == IR::OP_STOREPF || H->Op == IR::OP_STOREAF) {
+          continue;
+        }
+        if (H->Op == IR::OP_STORECONTEXT) {
+          const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Nodes[J]);
+          if (Store->Offset == offsetof(FEXCore::Core::CPUState, pf_raw) ||
+              Store->Offset == offsetof(FEXCore::Core::CPUState, af_raw)) {
+            continue;
+          }
+        }
         if (H->Op == IR::OP_NZCVSELECT) {
           const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Nodes[J]);
-          if (IsIntegerCompareCondition(Sel->Cond)) {
+          const bool CondOk = CarryInvertNode != nullptr
+              ? (Sel->Cond == IR::CondClass::EQ || Sel->Cond == IR::CondClass::NEQ ||
+                 Sel->Cond == IR::CondClass::SLT || Sel->Cond == IR::CondClass::SLE ||
+                 Sel->Cond == IR::CondClass::SGT || Sel->Cond == IR::CondClass::SGE)
+              : IsIntegerCompareCondition(Sel->Cond);
+          if (CondOk) {
             SelNodes.push_back(Nodes[J]);
             continue;
           }
@@ -1002,13 +1028,13 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
             H->Op != IR::OP_NOT && H->Op != IR::OP_COPY && H->Op != IR::OP_MUL &&
             H->Op != IR::OP_WASMMADD && H->Op != IR::OP_WASMADDRSCALEADD &&
             H->Op != IR::OP_WASMBITFIELDANDSHIFT && H->Op != IR::OP_WASMROTXOR &&
-            H->Op != IR::OP_WASMSHIFTALU && H->Op != IR::OP_WASMBITSELECT && H->Op != IR::OP_WASMEXTENDALU && H->Op != IR::OP_WASMMINMAX && H->Op != IR::OP_WASMFLOATMULADD &&
-            H->Op != IR::OP_WASMVECTORFLOATMULADD) {
+            H->Op != IR::OP_WASMSHIFTALU && H->Op != IR::OP_WASMBITSELECT && H->Op != IR::OP_WASMEXTENDALU && H->Op != IR::OP_WASMMINMAX && H->Op != IR::OP_WASMABS && H->Op != IR::OP_WASMFLOATMULADD &&
+            H->Op != IR::OP_WASMVECTORFLOATMULADD && H->Op != IR::OP_PARITY) {
           break;
         }
       }
       if (!SelNodes.empty()) {
-        Rewrites.push_back({SubNode, std::move(SelNodes), DeadAfter});
+        Rewrites.push_back({SubNode, CarryInvertNode, std::move(SelNodes), DeadAfter});
       }
     }
   }
@@ -1036,6 +1062,9 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       IREmit->Remove(SelNode);
     }
     if (Item.RemoveSub) {
+      if (Item.CarryInvertNode != nullptr) {
+        IREmit->Remove(Item.CarryInvertNode);
+      }
       if (IsSubNZCV) {
         IREmit->Remove(Item.SubNode);
       } else {
@@ -1052,7 +1081,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, OpHeader] : CurrentIR.GetCode(BlockNode)) {
-      if (OpHeader->Op == IR::OP_SELECT || OpHeader->Op == IR::OP_CONDJUMP) {
+      if (OpHeader->Op == IR::OP_SELECT || OpHeader->Op == IR::OP_CONDJUMP || OpHeader->Op == IR::OP_SUB) {
         FoldNodes.push_back(CodeNode);
       }
     }
@@ -1104,6 +1133,76 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
             IREmit->ReplaceUsesWithAfter(Node, MinMax.Node, Node);
             DeadFoldOps.push_back(Node);
           }
+        } else {
+          auto IsConstZero = [&](IR::Ref R) -> bool {
+            const auto* RH = CurrentIR.GetOp<IR::IROp_Header>(R);
+            if (RH->Op == IR::OP_CONSTANT) {
+              return CurrentIR.GetOp<IR::IROp_Constant>(R)->Constant == 0;
+            }
+            if (RH->Op == IR::OP_INLINECONSTANT) {
+              return CurrentIR.GetOp<IR::IROp_InlineConstant>(R)->Constant == 0;
+            }
+            return false;
+          };
+          auto MatchNegOf = [&](IR::Ref Cand, IR::Ref X) -> bool {
+            const auto* CH = CurrentIR.GetOp<IR::IROp_Header>(Cand);
+            if (CH->Size != H->Size) return false;
+            if (CH->Op == IR::OP_NEG) {
+              const auto* Neg = CurrentIR.GetOp<IR::IROp_Neg>(Cand);
+              return Neg->Src.IsPointer() && UnwrapLow32(CurrentIR.GetNode(Neg->Src)) == X;
+            }
+            if (CH->Op == IR::OP_SUB) {
+              const auto* Sub = CurrentIR.GetOp<IR::IROp_Sub>(Cand);
+              return Sub->Src1.IsPointer() && Sub->Src2.IsPointer() &&
+                     IsConstZero(CurrentIR.GetNode(Sub->Src1)) &&
+                     UnwrapLow32(CurrentIR.GetNode(Sub->Src2)) == X;
+            }
+            if (CH->Op == IR::OP_SUBWITHFLAGS) {
+              const auto* SubWF = CurrentIR.GetOp<IR::IROp_SubWithFlags>(Cand);
+              return SubWF->Src1.IsPointer() && SubWF->Src2.IsPointer() &&
+                     IsConstZero(CurrentIR.GetNode(SubWF->Src1)) &&
+                     UnwrapLow32(CurrentIR.GetNode(SubWF->Src2)) == X;
+            }
+            return false;
+          };
+          IR::Ref X = nullptr;
+          bool ZeroOnRight = false;
+          if (IsConstZero(C2)) {
+            X = C1;
+            ZeroOnRight = true;
+          } else if (IsConstZero(C1)) {
+            X = C2;
+            ZeroOnRight = false;
+          }
+          if (X != nullptr) {
+            const bool TrueIsX = (TV == X && MatchNegOf(FV, X));
+            const bool TrueIsNeg = (FV == X && MatchNegOf(TV, X));
+            bool ValidAbs = false;
+            if (TrueIsNeg) {
+              if (ZeroOnRight) {
+                ValidAbs = (Sel->Cond == IR::CondClass::SLT || Sel->Cond == IR::CondClass::SLE);
+              } else {
+                ValidAbs = (Sel->Cond == IR::CondClass::SGT || Sel->Cond == IR::CondClass::SGE);
+              }
+            } else if (TrueIsX) {
+              if (ZeroOnRight) {
+                ValidAbs = (Sel->Cond == IR::CondClass::SGT || Sel->Cond == IR::CondClass::SGE);
+              } else {
+                ValidAbs = (Sel->Cond == IR::CondClass::SLT || Sel->Cond == IR::CondClass::SLE);
+              }
+            }
+            if (ValidAbs) {
+              IR::Ref NegNode = TrueIsNeg ? CurrentIR.GetNode(Sel->TrueVal) : CurrentIR.GetNode(Sel->FalseVal);
+              IREmit->SetWriteCursorBefore(Node);
+              auto AbsOp = IREmit->_WasmAbs(H->Size, X);
+              IREmit->ReplaceUsesWithAfter(Node, AbsOp.Node, Node);
+              DeadFoldOps.push_back(Node);
+              if (CurrentIR.GetOp<IR::IROp_Header>(NegNode)->Op != IR::OP_SUBWITHFLAGS &&
+                  NegNode->GetUses() == 0) {
+                DeadFoldOps.push_back(NegNode);
+              }
+            }
+          }
         }
       }
     } else if (H->Op == IR::OP_CONDJUMP) {
@@ -1134,6 +1233,68 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           return true;
         };
         TryFoldAndZero(Jump->Cmp1, Jump->Cmp2) || TryFoldAndZero(Jump->Cmp2, Jump->Cmp1);
+      }
+    } else if (H->Op == IR::OP_SUB &&
+               (H->Size == IR::OpSize::i32Bit || H->Size == IR::OpSize::i64Bit)) {
+      const auto* SubOp = CurrentIR.GetOp<IR::IROp_Sub>(Node);
+      if (SubOp->Src1.IsPointer() && SubOp->Src2.IsPointer()) {
+        IR::Ref LeftRef = CurrentIR.GetNode(SubOp->Src1);
+        IR::Ref SignRef = CurrentIR.GetNode(SubOp->Src2);
+        const auto* LeftH = CurrentIR.GetOp<IR::IROp_Header>(LeftRef);
+        const auto* SignH = CurrentIR.GetOp<IR::IROp_Header>(SignRef);
+        if (LeftH->Op == IR::OP_XOR && LeftH->Size == H->Size && LeftRef->GetUses() == 1 &&
+            SignH->Size == H->Size && (SignH->Op == IR::OP_ASHR || SignH->Op == IR::OP_SBFE)) {
+          auto UnwrapBfe32 = [&](IR::Ref R) -> IR::Ref {
+            if (H->Size == IR::OpSize::i32Bit && CurrentIR.GetOp<IR::IROp_Header>(R)->Op == IR::OP_BFE) {
+              const auto* B = CurrentIR.GetOp<IR::IROp_Bfe>(R);
+              if (B->Width == 32 && B->lsb == 0 && B->Src.IsPointer()) {
+                return CurrentIR.GetNode(B->Src);
+              }
+            }
+            return R;
+          };
+          const uint64_t ExpectedShift = (H->Size == IR::OpSize::i32Bit) ? 31ULL : 63ULL;
+          IR::Ref XRef = nullptr;
+          if (SignH->Op == IR::OP_ASHR) {
+            const auto* AshrOp = CurrentIR.GetOp<IR::IROp_Ashr>(SignRef);
+            uint64_t ShiftAmt = 0;
+            bool HasShift = false;
+            if (AshrOp->Src2.IsPointer()) {
+              const IR::Ref ShC = CurrentIR.GetNode(AshrOp->Src2);
+              const auto* ShCH = CurrentIR.GetOp<IR::IROp_Header>(ShC);
+              if (ShCH->Op == IR::OP_CONSTANT) {
+                ShiftAmt = CurrentIR.GetOp<IR::IROp_Constant>(ShC)->Constant;
+                HasShift = true;
+              } else if (ShCH->Op == IR::OP_INLINECONSTANT) {
+                ShiftAmt = CurrentIR.GetOp<IR::IROp_InlineConstant>(ShC)->Constant;
+                HasShift = true;
+              }
+            }
+            if (HasShift && ShiftAmt == ExpectedShift && AshrOp->Src1.IsPointer()) {
+              XRef = UnwrapBfe32(CurrentIR.GetNode(AshrOp->Src1));
+            }
+          } else {
+            const auto* SbfeOp = CurrentIR.GetOp<IR::IROp_Sbfe>(SignRef);
+            if (SbfeOp->Width == 1 && SbfeOp->lsb == ExpectedShift && SbfeOp->Src.IsPointer()) {
+              XRef = UnwrapBfe32(CurrentIR.GetNode(SbfeOp->Src));
+            }
+          }
+          if (XRef != nullptr) {
+            const auto* XorOp = CurrentIR.GetOp<IR::IROp_Xor>(LeftRef);
+            if (XorOp->Src1.IsPointer() && XorOp->Src2.IsPointer()) {
+              IR::Ref X1 = UnwrapBfe32(CurrentIR.GetNode(XorOp->Src1));
+              IR::Ref X2 = UnwrapBfe32(CurrentIR.GetNode(XorOp->Src2));
+              if ((X1 == XRef && CurrentIR.GetNode(XorOp->Src2) == SignRef) ||
+                  (X2 == XRef && CurrentIR.GetNode(XorOp->Src1) == SignRef)) {
+                IREmit->SetWriteCursorBefore(Node);
+                auto AbsOp = IREmit->_WasmAbs(H->Size, XRef);
+                IREmit->ReplaceUsesWithAfter(Node, AbsOp.Node, Node);
+                DeadFoldOps.push_back(Node);
+                DeadFoldOps.push_back(LeftRef);
+              }
+            }
+          }
+        }
       }
     }
   }

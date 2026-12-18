@@ -304,6 +304,16 @@
           "Kind <= 3"
         ]
       },
+      "GPR = WasmAbs OpSize:#Size, GPR:$Src": {
+        "Desc": [
+          "Wasm-only fused signed integer absolute value (Src < 0 ? -Src : Src) lowering directly to branchless Wasm select."
+        ],
+        "DestSize": "Size",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit"
+        ]
+      },
       "GPR = WasmVExtractToGPR OpSize:$VectorSize, OpSize:#ElementSize, FPR:$Vector, u8:$Index": {
         "Desc": [
           "Wasm-only vector extraction retaining the source vector size across register allocation."

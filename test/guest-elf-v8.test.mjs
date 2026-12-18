@@ -263,3 +263,48 @@ for (const [arch, target, textBase] of [
     assert.equal(pgoRes.jitFallbackBlocks, 0, `${arch} PGO AOT expected 0 JIT fallbacks, got ${pgoRes.jitFallbackBlocks}`);
   });
 }
+
+test('arm64/riscv64/x86_64 tail-call CallGraph propagation emits non-zero tail-call edges and executes cleanly', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const tailSrc = path.join(tmpDir, 'tail_call_aot.c');
+  fs.writeFileSync(tailSrc, `
+#include <stdint.h>
+__attribute__((noinline)) uint64_t leaf(uint64_t x) { return (x ^ 0x55aau) + 17u; }
+__attribute__((noinline)) uint64_t hop2(uint64_t x) { return leaf(x + 3u); }
+__attribute__((noinline)) uint64_t hop1(uint64_t x) { return hop2(x * 2u); }
+static inline void __attribute__((noreturn)) sys_exit(int code) {
+#if defined(__aarch64__)
+  register long x0 __asm__("x0") = code;
+  register long x8 __asm__("x8") = 93;
+  __asm__ volatile("svc #0" : : "r"(x0), "r"(x8));
+#elif defined(__riscv)
+  register long a0 __asm__("a0") = code;
+  register long a7 __asm__("a7") = 93;
+  __asm__ volatile("ecall" : : "r"(a0), "r"(a7));
+#elif defined(__x86_64__)
+  __asm__ volatile("syscall" : : "a"(60), "D"((long)code) : "rcx", "r11", "memory");
+#endif
+  __builtin_unreachable();
+}
+void _start(void) {
+  volatile uint64_t seed = 10u;
+  uint64_t v = hop1(seed); // leaf(23) = (23 ^ 0x55aa) + 17 = 21966 -> low byte 206
+  sys_exit((int)(v & 0xffu));
+}
+`);
+  for (const [arch, target, textBase] of [
+    ['arm64', 'aarch64-linux-gnu', '0x400000'],
+    ['riscv64', 'riscv64-linux-gnu', '0x400000'],
+    ['x86_64', 'x86_64-linux-gnu', '0x2000000'],
+  ]) {
+    const elf = path.join(tmpDir, `tail_${arch}`);
+    const outWasm = path.join(tmpDir, `tail_${arch}.wasm`);
+    const outJson = path.join(tmpDir, `tail_${arch}.json`);
+    execFileSync('clang', [`--target=${target}`, '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', `-Wl,-Ttext=${textBase}`, tailSrc, '-o', elf]);
+    execFileSync(probePath, ['--emit-aot', elf, outWasm, outJson, '2', '768']);
+    const manifest = JSON.parse(fs.readFileSync(outJson, 'utf8'));
+    assert.ok(manifest.aot_tail_call_edges > 0, `${arch} expected aot_tail_call_edges > 0, got ${manifest.aot_tail_call_edges}`);
+    const res = await runOfflineAotElf(elf, outWasm, outJson);
+    assert.equal(res.arch, arch);
+    assert.equal(res.exitCode, 206);
+  }
+});

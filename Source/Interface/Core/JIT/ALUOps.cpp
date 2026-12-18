@@ -688,6 +688,33 @@ void LoweringContext::Op_WasmMinMax(IR::Ref CodeNode, const IR::IROp_Header* IRO
   Function.LocalSet(DestLocal);
 }
 
+void LoweringContext::Op_WasmAbs(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_WasmAbs>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Op->Src, GuestEntry);
+    Function.I32Const(0);
+    EmitI32Value(Function, IR, Op->Src, GuestEntry);
+    Function.I32Sub();
+    EmitI32Value(Function, IR, Op->Src, GuestEntry);
+    Function.I32Const(0);
+    Function.I32GeS();
+    Function.Select();
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  EmitValue(Function, IR, Op->Src, GuestEntry);
+  Function.I64Const(0);
+  EmitValue(Function, IR, Op->Src, GuestEntry);
+  Function.I64Sub();
+  EmitValue(Function, IR, Op->Src, GuestEntry);
+  Function.I64Const(0);
+  Function.I64GeS();
+  Function.Select();
+  Function.LocalSet(DestLocal);
+}
+
 void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const uint64_t Mask = LowBitsMask(BitWidth);

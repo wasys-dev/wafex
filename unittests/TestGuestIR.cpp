@@ -1000,6 +1000,52 @@ int main(int argc, char** argv) {
   static_assert(ELFLoader::ELFContainer::Is32BitELFType(ELFT::TYPE_ARM32));
   static_assert(ELFLoader::ELFContainer::Is32BitELFType(ELFT::TYPE_RISCV32));
 
+  // 31. OP_WASMABS across ARM64, RISC-V 64, and x86_64
+  {
+    std::vector<uint8_t> ArmAbsCode;
+    AppendU32(ArmAbsCode, 0xF100003Fu); // cmp x1, #0
+    AppendU32(ArmAbsCode, 0xDA81A420u); // cneg x0, x1, lt
+    AppendU32(ArmAbsCode, 0x7100005Fu); // cmp w2, #0
+    AppendU32(ArmAbsCode, 0x5A82A443u); // cneg w3, w2, lt
+    AppendU32(ArmAbsCode, 0xD4000001u); // svc #0
+    auto RArmAbs = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, ArmAbsCode.data(), ArmAbsCode.size(), 0x160000, 0x160000);
+    CHECK(RArmAbs.Success && !RArmAbs.WasmModuleBytes.empty());
+    CHECK(RArmAbs.Telemetry.PostWasmAbsCount >= 2);
+    WriteFile(OutDir + "/fexir_arm64_abs.wasm", RArmAbs.WasmModuleBytes);
+
+    std::vector<uint8_t> RvAbsCode;
+    AppendU32(RvAbsCode, 0x43F55593u); // srai x11, x10, 63
+    AppendU32(RvAbsCode, 0x00B54633u); // xor  x12, x10, x11
+    AppendU32(RvAbsCode, 0x40B60633u); // sub  x12, x12, x11
+    AppendU32(RvAbsCode, 0x41F6D71Bu); // sraiw x14, x13, 31
+    AppendU32(RvAbsCode, 0x00E6C7B3u); // xor  x15, x13, x14
+    AppendU32(RvAbsCode, 0x40E787BBu); // subw x15, x15, x14
+    AppendU32(RvAbsCode, 0x00000073u); // ecall
+    auto RRvAbs = Compiler.CompileRegion(
+        FEXCore::GuestArch::RiscV64, RvAbsCode.data(), RvAbsCode.size(), 0x161000, 0x161000);
+    CHECK(RRvAbs.Success && !RRvAbs.WasmModuleBytes.empty());
+    CHECK(RRvAbs.Telemetry.PostWasmAbsCount >= 1);
+    WriteFile(OutDir + "/fexir_rv64_abs.wasm", RRvAbs.WasmModuleBytes);
+
+    const uint8_t X86AbsCode[] = {
+      0x89, 0xF8,                   // mov eax, edi
+      0x99,                         // cdq
+      0x31, 0xD0,                   // xor eax, edx
+      0x29, 0xD0,                   // sub eax, edx
+      0x48, 0x89, 0xF1,             // mov rcx, rsi
+      0x48, 0xF7, 0xD9,             // neg rcx
+      0x48, 0x83, 0xFE, 0x00,       // cmp rsi, 0
+      0x48, 0x0F, 0x4D, 0xCE,       // cmovge rcx, rsi
+      0x48, 0x89, 0xCE,             // mov rsi, rcx
+      0x0F, 0x05,                   // syscall
+    };
+    auto RX86Abs = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86AbsCode, sizeof(X86AbsCode), 0x162000, 0x162000);
+    CHECK(RX86Abs.Success && !RX86Abs.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_64_abs.wasm", RX86Abs.WasmModuleBytes);
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),

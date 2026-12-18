@@ -808,3 +808,31 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 15), BigInt.asUintN(64, -5n), 'rv64 maxu (-5 unsigned)');
   console.log('[V8 PASS] RISC-V 64 OP_WASMMINMAX + ANDI/BEQZ->TSTZ');
 }
+
+// 31. OP_WASMABS across ARM64, RISC-V 64, and x86_64
+{
+  const rArm = runWasm(path.join(outDir, 'fexir_arm64_abs.wasm'), (dv, base) => {
+    setGpr(dv, base, 1, BigInt.asUintN(64, -1234567890123n));
+    setGpr(dv, base, 2, BigInt.asUintN(64, -42n));
+  });
+  assert.equal(rArm.exitReason, 1n, 'ARM64 Abs exitReason');
+  assert.equal(getGpr(rArm.dv, rArm.statePtr, 0), 1234567890123n, 'ARM64 abs64(-1234567890123)');
+  assert.equal(getGpr(rArm.dv, rArm.statePtr, 3), 42n, 'ARM64 abs32(-42)');
+
+  const rRv = runWasm(path.join(outDir, 'fexir_rv64_abs.wasm'), (dv, base) => {
+    setGpr(dv, base, 10, BigInt.asUintN(64, -9876543210n));
+    setGpr(dv, base, 13, BigInt.asUintN(64, -77n));
+  });
+  assert.equal(rRv.exitReason, 1n, 'RISC-V Abs exitReason');
+  assert.equal(getGpr(rRv.dv, rRv.statePtr, 12), 9876543210n, 'RV64 abs64(-9876543210)');
+  assert.equal(getGpr(rRv.dv, rRv.statePtr, 15), 77n, 'RV64 abs32(-77)');
+
+  const rX86 = runWasm(path.join(outDir, 'fexir_x86_64_abs.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.gregs + 7 * 8, BigInt.asUintN(64, -321n), true); // rdi
+    dv.setBigUint64(base + OFFSETS.gregs + 6 * 8, BigInt.asUintN(64, -999999999999n), true); // rsi
+  });
+  assert.equal(rX86.exitReason, 1n, 'x86_64 Abs exitReason');
+  assert.equal(rX86.dv.getBigUint64(rX86.statePtr + OFFSETS.gregs + 0 * 8, true), 321n, 'x86_64 abs32(-321)');
+  assert.equal(rX86.dv.getBigUint64(rX86.statePtr + OFFSETS.gregs + 6 * 8, true), 999999999999n, 'x86_64 abs64(-999999999999)');
+  console.log('[V8 PASS] ARM64 / RISC-V 64 / x86_64 OP_WASMABS');
+}

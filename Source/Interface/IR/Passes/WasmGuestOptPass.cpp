@@ -105,7 +105,9 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
   case IR::OP_WASMROTXOR:
   case IR::OP_WASMSHIFTALU:
   case IR::OP_WASMBITSELECT:
+  case IR::OP_WASMEXTENDALU:
   case IR::OP_WASMMINMAX:
+  case IR::OP_WASMABS:
     return H->Size == IR::OpSize::i32Bit;
   case IR::OP_WASMBITFIELDANDSHIFT:
     return H->Size == IR::OpSize::i32Bit ||
@@ -477,6 +479,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 2;
         break;
       case IR::OP_WASMBITFIELDANDSHIFT:
+      case IR::OP_WASMABS:
         if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 1;
         break;
       default:
@@ -834,6 +837,63 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         }
       } else if (Header->Op == IR::OP_XOR) {
         const auto* XorOp = CurrentIR.GetOp<IR::IROp_Xor>(Node);
+        auto TryFuseAddSignAbs = [&](IR::OrderedNodeWrapper AddWrap, IR::OrderedNodeWrapper SignWrap) -> bool {
+          if (AddWrap.IsInvalid() || !AddWrap.IsPointer() || SignWrap.IsInvalid() || !SignWrap.IsPointer()) {
+            return false;
+          }
+          IR::Ref AddRef = CurrentIR.GetNode(AddWrap);
+          IR::Ref SignRef = CurrentIR.GetNode(SignWrap);
+          const auto* AddH = CurrentIR.GetOp<IR::IROp_Header>(AddRef);
+          const auto* SignH = CurrentIR.GetOp<IR::IROp_Header>(SignRef);
+          if (AddH->Op != IR::OP_ADD || AddH->Size != Header->Size || AddRef->GetUses() != 1 ||
+              SignH->Size != Header->Size || (SignH->Op != IR::OP_ASHR && SignH->Op != IR::OP_SBFE)) {
+            return false;
+          }
+          auto UnwrapBfe32 = [&](IR::Ref R) -> IR::Ref {
+            if (Header->Size == IR::OpSize::i32Bit && CurrentIR.GetOp<IR::IROp_Header>(R)->Op == IR::OP_BFE) {
+              const auto* B = CurrentIR.GetOp<IR::IROp_Bfe>(R);
+              if (B->Width == 32 && B->lsb == 0 && B->Src.IsPointer()) {
+                return CurrentIR.GetNode(B->Src);
+              }
+            }
+            return R;
+          };
+          const uint64_t ExpectedShift = (Header->Size == IR::OpSize::i32Bit) ? 31ULL : 63ULL;
+          IR::Ref XRef = nullptr;
+          if (SignH->Op == IR::OP_ASHR) {
+            const auto* AshrOp = CurrentIR.GetOp<IR::IROp_Ashr>(SignRef);
+            uint64_t ShiftAmt = 0;
+            if (!AshrOp->Src1.IsPointer() || !TryGetConstValue(CurrentIR, AshrOp->Src2, ShiftAmt) ||
+                ShiftAmt != ExpectedShift) {
+              return false;
+            }
+            XRef = UnwrapBfe32(CurrentIR.GetNode(AshrOp->Src1));
+          } else {
+            const auto* SbfeOp = CurrentIR.GetOp<IR::IROp_Sbfe>(SignRef);
+            if (SbfeOp->Width != 1 || SbfeOp->lsb != ExpectedShift || !SbfeOp->Src.IsPointer()) {
+              return false;
+            }
+            XRef = UnwrapBfe32(CurrentIR.GetNode(SbfeOp->Src));
+          }
+          const auto* AddOp = CurrentIR.GetOp<IR::IROp_Add>(AddRef);
+          if (!AddOp->Src1.IsPointer() || !AddOp->Src2.IsPointer()) {
+            return false;
+          }
+          IR::Ref A1 = CurrentIR.GetNode(AddOp->Src1);
+          IR::Ref A2 = CurrentIR.GetNode(AddOp->Src2);
+          if (!((UnwrapBfe32(A1) == XRef && A2 == SignRef) || (UnwrapBfe32(A2) == XRef && A1 == SignRef))) {
+            return false;
+          }
+          IREmit->SetWriteCursorBefore(Node);
+          auto Fused = IREmit->_WasmAbs(Header->Size, XRef);
+          IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+          ToRemove.push_back(Node);
+          ToRemove.push_back(AddRef);
+          return true;
+        };
+        if (TryFuseAddSignAbs(XorOp->Src1, XorOp->Src2) || TryFuseAddSignAbs(XorOp->Src2, XorOp->Src1)) {
+          continue;
+        }
         auto TryFuseRotXor = [&](IR::OrderedNodeWrapper OtherWrap, IR::OrderedNodeWrapper RorWrap) -> bool {
           if (OtherWrap.IsInvalid() || !OtherWrap.IsPointer() || RorWrap.IsInvalid() || !RorWrap.IsPointer()) {
             return false;
@@ -867,7 +927,54 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       } else if (Header->Op == IR::OP_SUB) {
         const auto* SubOp = CurrentIR.GetOp<IR::IROp_Sub>(Node);
         if (SubOp->Src1.IsPointer() && SubOp->Src2.IsPointer()) {
-          IR::Ref MulRef = CurrentIR.GetNode(SubOp->Src2);
+          IR::Ref LeftRef = CurrentIR.GetNode(SubOp->Src1);
+          IR::Ref SignRef = CurrentIR.GetNode(SubOp->Src2);
+          const auto* LeftH = CurrentIR.GetOp<IR::IROp_Header>(LeftRef);
+          const auto* SignH = CurrentIR.GetOp<IR::IROp_Header>(SignRef);
+          if (LeftH->Op == IR::OP_XOR && LeftH->Size == Header->Size && LeftRef->GetUses() == 1 &&
+              SignH->Size == Header->Size && (SignH->Op == IR::OP_ASHR || SignH->Op == IR::OP_SBFE)) {
+            auto UnwrapBfe32 = [&](IR::Ref R) -> IR::Ref {
+              if (Header->Size == IR::OpSize::i32Bit && CurrentIR.GetOp<IR::IROp_Header>(R)->Op == IR::OP_BFE) {
+                const auto* B = CurrentIR.GetOp<IR::IROp_Bfe>(R);
+                if (B->Width == 32 && B->lsb == 0 && B->Src.IsPointer()) {
+                  return CurrentIR.GetNode(B->Src);
+                }
+              }
+              return R;
+            };
+            const uint64_t ExpectedShift = (Header->Size == IR::OpSize::i32Bit) ? 31ULL : 63ULL;
+            IR::Ref XRef = nullptr;
+            if (SignH->Op == IR::OP_ASHR) {
+              const auto* AshrOp = CurrentIR.GetOp<IR::IROp_Ashr>(SignRef);
+              uint64_t ShiftAmt = 0;
+              if (AshrOp->Src1.IsPointer() && TryGetConstValue(CurrentIR, AshrOp->Src2, ShiftAmt) &&
+                  ShiftAmt == ExpectedShift) {
+                XRef = UnwrapBfe32(CurrentIR.GetNode(AshrOp->Src1));
+              }
+            } else {
+              const auto* SbfeOp = CurrentIR.GetOp<IR::IROp_Sbfe>(SignRef);
+              if (SbfeOp->Width == 1 && SbfeOp->lsb == ExpectedShift && SbfeOp->Src.IsPointer()) {
+                XRef = UnwrapBfe32(CurrentIR.GetNode(SbfeOp->Src));
+              }
+            }
+            if (XRef != nullptr) {
+              const auto* XorOp = CurrentIR.GetOp<IR::IROp_Xor>(LeftRef);
+              if (XorOp->Src1.IsPointer() && XorOp->Src2.IsPointer()) {
+                IR::Ref X1 = CurrentIR.GetNode(XorOp->Src1);
+                IR::Ref X2 = CurrentIR.GetNode(XorOp->Src2);
+                if ((UnwrapBfe32(X1) == XRef && X2 == SignRef) || (UnwrapBfe32(X2) == XRef && X1 == SignRef)) {
+                  IREmit->SetWriteCursorBefore(Node);
+                  auto Fused = IREmit->_WasmAbs(Header->Size, XRef);
+                  IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+                  ToRemove.push_back(Node);
+                  ToRemove.push_back(LeftRef);
+                  continue;
+                }
+              }
+            }
+          }
+          IR::Ref MulRef = LeftRef;
+          MulRef = CurrentIR.GetNode(SubOp->Src2);
           const auto* MulH = CurrentIR.GetOp<IR::IROp_Header>(MulRef);
           if (MulH->Op == IR::OP_MUL && MulH->Size == Header->Size && MulRef->GetUses() == 1) {
             const auto* MulOp = CurrentIR.GetOp<IR::IROp_Mul>(MulRef);

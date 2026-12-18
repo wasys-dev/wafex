@@ -25,9 +25,9 @@ public:
       NormalizeWasmSMCBranches(IREmit);
     }
     NormalizeWasmLocalContextForwarding(IREmit);
+    NormalizeWasmDeadFlagALU(IREmit);
     NormalizeWasmAlgebraic(IREmit);
     NormalizeWasmFlagSelects(IREmit);
-    NormalizeWasmDeadFlagALU(IREmit);
     NormalizeWasmContextAccesses(IREmit);
   }
 };
