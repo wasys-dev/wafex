@@ -84,6 +84,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
   uint32_t WasmMinMax = 0;
   uint32_t WasmAbs = 0;
   uint32_t WasmThreeWayCmp = 0;
+  uint32_t WasmXorMul = 0;
   uint32_t TotalOps = 0;
 
   for (auto [BlockNode, BlockHeader] : IR.GetBlocks()) {
@@ -101,6 +102,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
       case FEXCore::IR::IROps::OP_WASMMINMAX: ++WasmMinMax; break;
       case FEXCore::IR::IROps::OP_WASMABS: ++WasmAbs; break;
       case FEXCore::IR::IROps::OP_WASMTHREEWAYCMP: ++WasmThreeWayCmp; break;
+      case FEXCore::IR::IROps::OP_WASMXORMUL: ++WasmXorMul; break;
       default: break;
       }
     }
@@ -125,6 +127,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
     Out.PostWasmMinMaxCount = WasmMinMax;
     Out.PostWasmAbsCount = WasmAbs;
     Out.PostWasmThreeWayCmpCount = WasmThreeWayCmp;
+    Out.PostWasmXorMulCount = WasmXorMul;
     Out.PostRA = IR.PostRA();
   }
 }
@@ -261,9 +264,71 @@ struct GuestIRCompiler::Impl {
     Emitter.ResetWorkingList();
 
     OutDecodedInsns = 0;
+    FEXCore::Frontend::Arm64SpeculativeCalleeHook Arm64SpecHook {};
+    const FEXCore::Frontend::Arm64SpeculativeCalleeHook* Arm64SpecHookPtr = nullptr;
+    struct Arm64SpecHookCtx {
+      const uint8_t* Code {nullptr};
+      size_t CodeSize {0};
+      uint64_t BasePC {0};
+      uint64_t SpecLeafTarget {0};
+    } SpecCtx {Region.Code, Region.CodeSize, Region.BasePC, 0};
+
+    if (Arch == FEXCore::GuestArch::Arm64) {
+      auto ReadU32 = [&](uint64_t Addr, uint32_t& Out) -> bool {
+        if (Addr < Region.BasePC || Addr + 4 > Region.BasePC + Region.CodeSize) {
+          return false;
+        }
+        std::memcpy(&Out, Region.Code + (Addr - Region.BasePC), 4);
+        return true;
+      };
+      for (uint64_t Cand : Region.AllowedIndirectTargets) {
+        if (Cand == 0 || Cand == Region.EntryPC || (Cand & 3ULL) != 0 ||
+            Cand < Region.BasePC || Cand + 4 > Region.BasePC + Region.CodeSize) {
+          continue;
+        }
+        bool HasBody = false;
+        bool IsPureLeaf = false;
+        for (uint32_t I = 0; I < 16; ++I) {
+          uint32_t Insn = 0;
+          if (!ReadU32(Cand + static_cast<uint64_t>(I) * 4ULL, Insn)) break;
+          if (Insn == 0xD65F03C0u) { // RET x30
+            IsPureLeaf = HasBody;
+            break;
+          }
+          // Reject branches/calls/svc inside pure leaf candidate
+          if ((Insn & 0xFC000000u) == 0x94000000u || (Insn & 0xFC000000u) == 0x14000000u ||
+              (Insn & 0xFFFFFC1Fu) == 0xD61F0000u || (Insn & 0xFFFFFC1Fu) == 0xD63F0000u ||
+              (Insn & 0xFFFFFC1Fu) == 0xD65F0000u || (Insn & 0xFFE0001Fu) == 0xD4000001u) {
+            break;
+          }
+          HasBody = true;
+        }
+        if (IsPureLeaf) {
+          SpecCtx.SpecLeafTarget = Cand;
+          break;
+        }
+      }
+      Arm64SpecHook.UserData = &SpecCtx;
+      Arm64SpecHook.ReadGuestCode = [](void* UserData, uint64_t GuestAddr, uint8_t* Dst, size_t Size) -> bool {
+        const auto* Ctx = static_cast<const Arm64SpecHookCtx*>(UserData);
+        if (!Ctx || !Ctx->Code || GuestAddr < Ctx->BasePC || GuestAddr + Size > Ctx->BasePC + Ctx->CodeSize) {
+          return false;
+        }
+        std::memcpy(Dst, Ctx->Code + (GuestAddr - Ctx->BasePC), Size);
+        return true;
+      };
+      if (SpecCtx.SpecLeafTarget != 0) {
+        Arm64SpecHook.ReadGuestGPR = [](void* UserData, uint32_t RegIdx) -> uint64_t {
+          const auto* Ctx = static_cast<const Arm64SpecHookCtx*>(UserData);
+          return (Ctx && RegIdx < 30) ? Ctx->SpecLeafTarget : 0ULL;
+        };
+      }
+      Arm64SpecHookPtr = &Arm64SpecHook;
+    }
+
     if (!FEXCore::Frontend::DecodeGuestRegion(
             Arch, Emitter, Region.Code, Region.CodeSize, Region.BasePC, Region.EntryPC,
-            Region.MaxInstructions, Region.IsThumb, OutDecodedInsns)) {
+            Region.MaxInstructions, Region.IsThumb, OutDecodedInsns, Arm64SpecHookPtr)) {
       OutError = "Frontend IR emission failed";
       return false;
     }

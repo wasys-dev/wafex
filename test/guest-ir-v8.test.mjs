@@ -897,3 +897,41 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rFma.dv.getFloat32(rFma.statePtr + OFFSETS.xmm + 9 * 16 + 12, true), 17.5);
   console.log('[V8 PASS] ARM64 OP_WASMTHREEWAYCMP + Relaxed SIMD FMA (FMLA + FMLS)');
 }
+
+// 33. OP_WASMXORMUL across ARM64 / RISC-V 64 / x86_64
+{
+  const fnvPrime = 0x100000001b3n;
+  const x1 = 0xcbf29ce484222325n;
+  const x2 = 0x5an;
+  const exp64 = BigInt.asUintN(64, (x1 ^ x2) * fnvPrime);
+  const exp32 = BigInt.asUintN(32, (0x12345678n ^ 0x0f0f0f0fn) * 0x9e3779b1n);
+
+  const rArm = runWasm(path.join(outDir, 'fexir_arm64_xormul.wasm'), (dv, base) => {
+    setGpr(dv, base, 1, x1);
+    setGpr(dv, base, 2, x2);
+    setGpr(dv, base, 3, fnvPrime);
+    setGpr(dv, base, 5, 0x12345678n);
+    setGpr(dv, base, 6, 0x0f0f0f0fn);
+    setGpr(dv, base, 7, 0x9e3779b1n);
+  });
+  assert.equal(rArm.exitReason, 1n, 'ARM64 XorMul exitReason');
+  assert.equal(getGpr(rArm.dv, rArm.statePtr, 0), exp64, 'ARM64 eor+mul 64-bit');
+  assert.equal(getGpr(rArm.dv, rArm.statePtr, 4), exp32, 'ARM64 eor+mul 32-bit');
+
+  const rRv = runWasm(path.join(outDir, 'fexir_rv64_xormul.wasm'), (dv, base) => {
+    setGpr(dv, base, 11, x1);
+    setGpr(dv, base, 12, x2);
+    setGpr(dv, base, 13, fnvPrime);
+  });
+  assert.equal(rRv.exitReason, 1n, 'RISC-V XorMul exitReason');
+  assert.equal(getGpr(rRv.dv, rRv.statePtr, 10), exp64, 'RV64 xor+mul 64-bit');
+
+  const rX64 = runWasm(path.join(outDir, 'fexir_x86_64_xormul.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, x1); // rax
+    setGpr(dv, base, 6, x2); // rsi
+    setGpr(dv, base, 2, fnvPrime); // rdx
+  });
+  assert.equal(rX64.exitReason, 1n, 'x86_64 XorMul exitReason');
+  assert.equal(getGpr(rX64.dv, rX64.statePtr, 0), exp64, 'x86_64 xor+imul 64-bit');
+  console.log('[V8 PASS] ARM64 / RISC-V 64 / x86_64 OP_WASMXORMUL');
+}

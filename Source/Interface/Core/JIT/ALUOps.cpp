@@ -531,6 +531,27 @@ void LoweringContext::Op_WasmRotXor(IR::Ref CodeNode, const IR::IROp_Header* IRO
   Function.LocalSet(DestLocal);
 }
 
+void LoweringContext::Op_WasmXorMul(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_WasmXorMul>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Op->Src1, GuestEntry);
+    EmitI32Value(Function, IR, Op->Src2, GuestEntry);
+    Function.I32Xor();
+    EmitI32Value(Function, IR, Op->Mul, GuestEntry);
+    Function.I32Mul();
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  EmitValue(Function, IR, Op->Src1, GuestEntry);
+  EmitValue(Function, IR, Op->Src2, GuestEntry);
+  Function.I64Xor();
+  EmitValue(Function, IR, Op->Mul, GuestEntry);
+  Function.I64Mul();
+  Function.LocalSet(DestLocal);
+}
+
 void LoweringContext::Op_WasmShiftALU(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const auto* Op = IR.GetOp<IR::IROp_WasmShiftALU>(CodeNode);
   const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));

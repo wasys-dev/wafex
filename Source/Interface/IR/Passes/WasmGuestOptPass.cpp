@@ -103,6 +103,7 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
   case IR::OP_WASMMADD:
   case IR::OP_WASMADDRSCALEADD:
   case IR::OP_WASMROTXOR:
+  case IR::OP_WASMXORMUL:
   case IR::OP_WASMSHIFTALU:
   case IR::OP_WASMBITSELECT:
   case IR::OP_WASMEXTENDALU:
@@ -471,6 +472,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         break;
       case IR::OP_WASMMADD:
       case IR::OP_WASMBITSELECT:
+      case IR::OP_WASMXORMUL:
         if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 3;
         break;
       case IR::OP_WASMADDRSCALEADD:
@@ -1195,6 +1197,29 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           TryFuseShiftALU(Header->Args[0], Header->Args[1]);
         } else {
           TryFuseShiftALU(Header->Args[0], Header->Args[1]) || TryFuseShiftALU(Header->Args[1], Header->Args[0]);
+        }
+      } else if (Header->Op == IR::OP_MUL) {
+        auto TryFuseXorMul = [&](IR::OrderedNodeWrapper XorWrap, IR::OrderedNodeWrapper MulWrap) -> bool {
+          if (XorWrap.IsInvalid() || !XorWrap.IsPointer() || MulWrap.IsInvalid() || !MulWrap.IsPointer()) {
+            return false;
+          }
+          IR::Ref XorRef = CurrentIR.GetNode(XorWrap);
+          const auto* XorH = CurrentIR.GetOp<IR::IROp_Header>(XorRef);
+          if (XorH->Op != IR::OP_XOR || XorH->Size != Header->Size || XorRef->GetUses() != 1 ||
+              !XorH->Args[0].IsPointer() || !XorH->Args[1].IsPointer()) {
+            return false;
+          }
+          IREmit->SetWriteCursorBefore(Node);
+          auto Fused = IREmit->_WasmXorMul(
+              Header->Size, CurrentIR.GetNode(XorH->Args[0]), CurrentIR.GetNode(XorH->Args[1]),
+              CurrentIR.GetNode(MulWrap));
+          IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+          ToRemove.push_back(Node);
+          ToRemove.push_back(XorRef);
+          return true;
+        };
+        if (!TryFuseXorMul(Header->Args[0], Header->Args[1])) {
+          TryFuseXorMul(Header->Args[1], Header->Args[0]);
         }
       }
       }

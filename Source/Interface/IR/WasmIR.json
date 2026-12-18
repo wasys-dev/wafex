@@ -259,6 +259,16 @@
           "Rot < 64"
         ]
       },
+      "GPR = WasmXorMul OpSize:#Size, GPR:$Src1, GPR:$Src2, GPR:$Mul": {
+        "Desc": [
+          "Wasm-only fused XOR-multiply ((Src1 ^ Src2) * Mul) keeping the XOR intermediate on the Wasm operand stack."
+        ],
+        "DestSize": "Size",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit"
+        ]
+      },
       "GPR = WasmShiftALU OpSize:#Size, GPR:$Src1, GPR:$Src2, u8:$ShiftKind, u8:$ShiftAmt, u8:$AluOp": {
         "Desc": [
           "Wasm-only fused shifted-register ALU (Src1 <op> shift(Src2, ShiftAmt)) keeping the shifted operand on the Wasm stack.",

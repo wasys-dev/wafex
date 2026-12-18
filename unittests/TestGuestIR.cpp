@@ -1081,6 +1081,42 @@ int main(int argc, char** argv) {
     CHECK(ContainsBytes(RFma.WasmModuleBytes, {0xFD, 0x85, 0x02})); // f32x4.relaxed_madd
     CHECK(ContainsBytes(RFma.WasmModuleBytes, {0xFD, 0x88, 0x02})); // f64x2.relaxed_nmadd
     CHECK(ContainsBytes(RFma.WasmModuleBytes, {0xFD, 0x86, 0x02})); // f32x4.relaxed_nmadd
+
+    // 33. OP_WASMXORMUL across ARM64 / RISC-V 64 / x86_64
+    // ARM64: eor x0, x1, x2; mul x0, x0, x3; eor w4, w5, w6; mul w4, w4, w7; svc #0
+    std::vector<uint8_t> A64XorMul;
+    AppendU32(A64XorMul, 0xCA020020u); // eor x0, x1, x2
+    AppendU32(A64XorMul, 0x9B037C00u); // mul x0, x0, x3
+    AppendU32(A64XorMul, 0x4A0600A4u); // eor w4, w5, w6
+    AppendU32(A64XorMul, 0x1B077C84u); // mul w4, w4, w7
+    AppendU32(A64XorMul, 0xD4000001u); // svc #0
+    auto RA64XorMul = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64XorMul.data(), A64XorMul.size(), 0x165000, 0x165000);
+    CHECK(RA64XorMul.Success && !RA64XorMul.WasmModuleBytes.empty());
+    CHECK(RA64XorMul.Telemetry.PostWasmXorMulCount >= 2);
+    WriteFile(OutDir + "/fexir_arm64_xormul.wasm", RA64XorMul.WasmModuleBytes);
+
+    // RISC-V 64: xor a0, a1, a2; mul a0, a0, a3; ecall
+    std::vector<uint8_t> RvXorMul;
+    AppendU32(RvXorMul, 0x00C5C533u); // xor a0, a1, a2
+    AppendU32(RvXorMul, 0x02D50533u); // mul a0, a0, a3
+    AppendU32(RvXorMul, 0x00000073u); // ecall
+    auto RRvXorMul = Compiler.CompileRegion(
+        FEXCore::GuestArch::RiscV64, RvXorMul.data(), RvXorMul.size(), 0x166000, 0x166000);
+    CHECK(RRvXorMul.Success && !RRvXorMul.WasmModuleBytes.empty());
+    CHECK(RRvXorMul.Telemetry.PostWasmXorMulCount >= 1);
+    WriteFile(OutDir + "/fexir_rv64_xormul.wasm", RRvXorMul.WasmModuleBytes);
+
+    // x86_64: xor rax, rsi; imul rax, rdx; syscall
+    const std::vector<uint8_t> X64XorMul = {
+        0x48, 0x31, 0xF0, // xor rax, rsi
+        0x48, 0x0F, 0xAF, 0xC2, // imul rax, rdx
+        0x0F, 0x05, // syscall
+    };
+    auto RX64XorMul = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X64XorMul.data(), X64XorMul.size(), 0x2230000, 0x2230000);
+    CHECK(RX64XorMul.Success && !RX64XorMul.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_64_xormul.wasm", RX64XorMul.WasmModuleBytes);
   }
 
   // Print CpuStateFrame offsets for V8 verification script
