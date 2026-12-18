@@ -780,6 +780,43 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "x86_64 StaticAOT batch compile failed: %s\n", RX64.Error.c_str());
       return 1;
     }
+
+    // x86_64 inline getpid (mov eax, 39; syscall; ret) in StaticAOT batch
+    static const uint8_t X64Getpid[] = {
+        0xb8, 0x27, 0x00, 0x00, 0x00, // mov eax, 39
+        0x0f, 0x05,                   // syscall
+        0xc3,                         // ret
+    };
+    const Wafex::GuestIR::GuestRegionSpec X64GetpidSpec{
+        X64Getpid, sizeof(X64Getpid), 0x2010000ULL, 0x2010000ULL, 32, false};
+    const auto RGetpid = Compiler.CompileBatchRegions(
+        FEXCore::GuestArch::X86_64, std::span<const Wafex::GuestIR::GuestRegionSpec>(&X64GetpidSpec, 1),
+        1024, true, false, true);
+    CHECK(RGetpid.Success && !RGetpid.WasmModuleBytes.empty());
+  }
+
+  // Verify OP_WASMSHIFTALU on Arm64 (eor x0, x1, x2, lsl #3; sub x0, x0, x3, lsr #2; ret)
+  // and RV64 (slli t0, a1, 3; xor a0, a0, t0; ret)
+  {
+    static const uint32_t Arm64ShiftAlu[] = {
+        0xca020c20U, // eor x0, x1, x2, lsl #3
+        0xcb430800U, // sub x0, x0, x3, lsr #2
+        0xd65f03c0U, // ret
+    };
+    const auto RArmShift = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, reinterpret_cast<const uint8_t*>(Arm64ShiftAlu),
+        sizeof(Arm64ShiftAlu), 0x400000ULL, 0x400000ULL, 16, false, 1024, true);
+    CHECK(RArmShift.Success && !RArmShift.WasmModuleBytes.empty());
+
+    static const uint32_t Rv64ShiftAlu[] = {
+        0x00359293U, // slli t0, a1, 3
+        0x00554533U, // xor a0, a0, t0
+        0x00008067U, // ret
+    };
+    const auto RRvShift = Compiler.CompileRegion(
+        FEXCore::GuestArch::RiscV64, reinterpret_cast<const uint8_t*>(Rv64ShiftAlu),
+        sizeof(Rv64ShiftAlu), 0x400000ULL, 0x400000ULL, 16, false, 1024, true);
+    CHECK(RRvShift.Success && !RRvShift.WasmModuleBytes.empty());
   }
 
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures

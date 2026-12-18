@@ -166,6 +166,9 @@ struct WasmSystemImports {
   std::optional<uint32_t> FastSyscall;
   std::optional<uint32_t> InlineArm64GetpidOffset;
   uint32_t InlineGetpidResultReg = 0;
+  uint32_t InlineGetpidNrOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.SyscallNr);
+  uint64_t InlineGetpidNr = 172;
+  uint64_t InlineGetpidRipAdvance = 0;
   std::optional<uint32_t> RawSyscall0;
   std::optional<uint32_t> RawSyscall3;
   std::optional<uint32_t> RawSyscallFlags;
@@ -682,6 +685,7 @@ namespace Wasm64 {
     void Op_WasmAddrScaleAdd(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmBitfieldAndShift(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmRotXor(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_WasmShiftALU(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AddSubNoFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNodeWrapper Right, uint32_t Width, bool Subtract,

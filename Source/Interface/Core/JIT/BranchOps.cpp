@@ -1725,23 +1725,23 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       EmitFlushDeferredSyscallRip();
       EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     }
-    if (!IsDecodedSyscall && SystemImports && SystemImports->InlineArm64GetpidOffset &&
+    if (SystemImports && SystemImports->InlineArm64GetpidOffset &&
         SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
         GuestAddressSize == IR::OpSize::i64Bit) {
       constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
       const uint32_t ResultReg = SystemImports->InlineGetpidResultReg;
       const uint32_t ResultRegOffset =
           offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]) + ResultReg * sizeof(uint64_t);
-      constexpr uint32_t SyscallNrOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.SyscallNr);
+      const uint32_t SyscallNrOffset = SystemImports->InlineGetpidNrOffset;
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load(*SystemImports->InlineArm64GetpidOffset),
-              "Wasm64 could not load inline Arm64/RV64 getpid value");
+              "Wasm64 could not load inline Arm64/RV64/x86_64 getpid value");
       Function.LocalTee(WasmScratchLocal2);
       Function.I64Eqz();
       Function.I32Eqz();
       Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(SyscallNrOffset), "Wasm64 could not load GuestExt.SyscallNr");
-      Function.I64Const(172); // Arm64 & RiscV64 asm-generic __NR_getpid
+      Require(Function.I64Load(SyscallNrOffset), "Wasm64 could not load inline getpid syscall nr");
+      Function.I64Const(static_cast<int64_t>(SystemImports->InlineGetpidNr));
       Function.I64Eq();
       Function.I32And();
       Function.If();
@@ -1760,7 +1760,16 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Require(Function.I64Store(ResultRegOffset), "Wasm64 could not store inline getpid return");
         Function.LocalGet(WasmStateParameter);
         Require(Function.I64Load(RipOffset), "Wasm64 could not load RIP after inline getpid");
-        Function.LocalSet(WasmScratchLocal1);
+        if (SystemImports->InlineGetpidRipAdvance != 0) {
+          Function.I64Const(static_cast<int64_t>(SystemImports->InlineGetpidRipAdvance));
+          Function.I64Add();
+          Function.LocalTee(WasmScratchLocal1);
+          Function.LocalGet(WasmStateParameter);
+          Function.LocalGet(WasmScratchLocal1);
+          Require(Function.I64Store(RipOffset), "Wasm64 could not store advanced RIP after inline getpid");
+        } else {
+          Function.LocalSet(WasmScratchLocal1);
+        }
         EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
                              std::nullopt, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
       }

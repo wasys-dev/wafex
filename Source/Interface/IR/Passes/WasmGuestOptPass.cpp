@@ -103,6 +103,7 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
   case IR::OP_WASMMADD:
   case IR::OP_WASMADDRSCALEADD:
   case IR::OP_WASMROTXOR:
+  case IR::OP_WASMSHIFTALU:
     return H->Size == IR::OpSize::i32Bit;
   case IR::OP_WASMBITFIELDANDSHIFT:
     return H->Size == IR::OpSize::i32Bit ||
@@ -468,6 +469,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         break;
       case IR::OP_WASMADDRSCALEADD:
       case IR::OP_WASMROTXOR:
+      case IR::OP_WASMSHIFTALU:
         if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 2;
         break;
       case IR::OP_WASMBITFIELDANDSHIFT:
@@ -630,6 +632,36 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
             TryFuseBaseLshlZeroDisp(AddOp->Src2, AddOp->Src1)) {
           continue;
         }
+        auto TryFuseAddShiftRight = [&](IR::OrderedNodeWrapper OtherWrap, IR::OrderedNodeWrapper ShWrap) -> bool {
+          if (OtherWrap.IsInvalid() || !OtherWrap.IsPointer() || ShWrap.IsInvalid() || !ShWrap.IsPointer()) {
+            return false;
+          }
+          IR::Ref ShRef = CurrentIR.GetNode(ShWrap);
+          const auto* ShH = CurrentIR.GetOp<IR::IROp_Header>(ShRef);
+          if ((ShH->Op != IR::OP_LSHR && ShH->Op != IR::OP_ASHR) || ShH->Size != Header->Size || ShRef->GetUses() != 1) {
+            return false;
+          }
+          const uint8_t ShiftKind = (ShH->Op == IR::OP_LSHR) ? 1 : 2;
+          IR::OrderedNodeWrapper ShSrc1 = ShH->Args[0];
+          IR::OrderedNodeWrapper ShSrc2 = ShH->Args[1];
+          uint64_t ShiftAmt = 0;
+          if (ShSrc1.IsInvalid() || !ShSrc1.IsPointer() || !TryGetConstValue(CurrentIR, ShSrc2, ShiftAmt)) {
+            return false;
+          }
+          const uint64_t MaxSh = (Header->Size == IR::OpSize::i32Bit ? 32 : 64);
+          if (ShiftAmt == 0 || ShiftAmt >= MaxSh) return false;
+          IREmit->SetWriteCursorBefore(Node);
+          auto Fused = IREmit->_WasmShiftALU(
+              Header->Size, CurrentIR.GetNode(OtherWrap), CurrentIR.GetNode(ShSrc1),
+              ShiftKind, static_cast<uint8_t>(ShiftAmt), 0);
+          IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+          ToRemove.push_back(Node);
+          ToRemove.push_back(ShRef);
+          return true;
+        };
+        if (TryFuseAddShiftRight(AddOp->Src1, AddOp->Src2) || TryFuseAddShiftRight(AddOp->Src2, AddOp->Src1)) {
+          continue;
+        }
       } else if (Header->Op == IR::OP_AND) {
         const auto* AndOp = CurrentIR.GetOp<IR::IROp_And>(Node);
         auto TryFuseBitfield = [&](IR::OrderedNodeWrapper ShiftWrap, IR::OrderedNodeWrapper MaskWrap) -> bool {
@@ -702,8 +734,49 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
               IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
               ToRemove.push_back(Node);
               ToRemove.push_back(MulRef);
+              continue;
             }
           }
+        }
+      }
+
+      if (Header->Op == IR::OP_SUB || Header->Op == IR::OP_AND ||
+          Header->Op == IR::OP_OR || Header->Op == IR::OP_XOR) {
+        const uint8_t AluOp = Header->Op == IR::OP_SUB ? 1 :
+                              Header->Op == IR::OP_AND ? 2 :
+                              Header->Op == IR::OP_OR  ? 3 : 4;
+        auto TryFuseShiftALU = [&](IR::OrderedNodeWrapper OtherWrap, IR::OrderedNodeWrapper ShWrap) -> bool {
+          if (OtherWrap.IsInvalid() || !OtherWrap.IsPointer() || ShWrap.IsInvalid() || !ShWrap.IsPointer()) {
+            return false;
+          }
+          IR::Ref ShRef = CurrentIR.GetNode(ShWrap);
+          const auto* ShH = CurrentIR.GetOp<IR::IROp_Header>(ShRef);
+          if ((ShH->Op != IR::OP_LSHL && ShH->Op != IR::OP_LSHR && ShH->Op != IR::OP_ASHR) ||
+              ShH->Size != Header->Size || ShRef->GetUses() != 1) {
+            return false;
+          }
+          const uint8_t ShiftKind = ShH->Op == IR::OP_LSHL ? 0 : (ShH->Op == IR::OP_LSHR ? 1 : 2);
+          IR::OrderedNodeWrapper ShSrc1 = ShH->Args[0];
+          IR::OrderedNodeWrapper ShSrc2 = ShH->Args[1];
+          uint64_t ShiftAmt = 0;
+          if (ShSrc1.IsInvalid() || !ShSrc1.IsPointer() || !TryGetConstValue(CurrentIR, ShSrc2, ShiftAmt)) {
+            return false;
+          }
+          const uint64_t MaxSh = (Header->Size == IR::OpSize::i32Bit ? 32 : 64);
+          if (ShiftAmt == 0 || ShiftAmt >= MaxSh) return false;
+          IREmit->SetWriteCursorBefore(Node);
+          auto Fused = IREmit->_WasmShiftALU(
+              Header->Size, CurrentIR.GetNode(OtherWrap), CurrentIR.GetNode(ShSrc1),
+              ShiftKind, static_cast<uint8_t>(ShiftAmt), AluOp);
+          IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+          ToRemove.push_back(Node);
+          ToRemove.push_back(ShRef);
+          return true;
+        };
+        if (Header->Op == IR::OP_SUB) {
+          TryFuseShiftALU(Header->Args[0], Header->Args[1]);
+        } else {
+          TryFuseShiftALU(Header->Args[0], Header->Args[1]) || TryFuseShiftALU(Header->Args[1], Header->Args[0]);
         }
       }
     }

@@ -5074,6 +5074,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_WASMADDRSCALEADD:
     case IR::IROps::OP_WASMBITFIELDANDSHIFT:
     case IR::IROps::OP_WASMROTXOR:
+    case IR::IROps::OP_WASMSHIFTALU:
     case IR::IROps::OP_BFE:
     case IR::IROps::OP_SBFE:
     case IR::IROps::OP_BFI:
@@ -6400,6 +6401,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_WASMADDRSCALEADD:
     case IR::IROps::OP_WASMBITFIELDANDSHIFT:
     case IR::IROps::OP_WASMROTXOR:
+    case IR::IROps::OP_WASMSHIFTALU:
     case IR::IROps::OP_BFE:
     case IR::IROps::OP_SBFE:
     case IR::IROps::OP_BFI:
@@ -6585,6 +6587,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.Return();
   };
   auto EmitPrologueWriterPoll = [&](uint32_t BudgetValLocal) {
+    if (SystemImports.OmitDirectModuleEpochCheck) {
+      Function.LocalGet(BudgetValLocal);
+      Function.I64Eqz();
+      Function.IfUnlikely();
+        EmitPrologueBudgetYield();
+      Function.End();
+      return;
+    }
     // Poll Budget == 0 and WriterStatePtr together once every 256 block entries.
     // Budget == 0 implies (Budget & 255) == 0, so the common 255/256 path skips both checks.
     Function.LocalGet(BudgetValLocal);
@@ -6615,6 +6625,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   };
 
   auto EmitPrologueWriterPollI32 = [&](uint32_t BudgetValLocal) {
+    if (SystemImports.OmitDirectModuleEpochCheck) {
+      Function.LocalGet(BudgetValLocal);
+      Function.I32Eqz();
+      Function.IfUnlikely();
+        EmitPrologueBudgetYield();
+      Function.End();
+      return;
+    }
     Function.LocalGet(BudgetValLocal);
     Function.I32Const(255);
     Function.I32And();
@@ -9375,6 +9393,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_WASMADDRSCALEADD: Context.Op_WasmAddrScaleAdd(CodeNode, IROp); break;
       case IR::IROps::OP_WASMBITFIELDANDSHIFT: Context.Op_WasmBitfieldAndShift(CodeNode, IROp); break;
       case IR::IROps::OP_WASMROTXOR: Context.Op_WasmRotXor(CodeNode, IROp); break;
+      case IR::IROps::OP_WASMSHIFTALU: Context.Op_WasmShiftALU(CodeNode, IROp); break;
       case IR::IROps::OP_NEG: Context.Op_Neg(CodeNode, IROp); break;
       case IR::IROps::OP_POPCOUNT:
       case IR::IROps::OP_FINDLSB:

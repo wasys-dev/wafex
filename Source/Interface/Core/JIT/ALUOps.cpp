@@ -531,6 +531,51 @@ void LoweringContext::Op_WasmRotXor(IR::Ref CodeNode, const IR::IROp_Header* IRO
   Function.LocalSet(DestLocal);
 }
 
+void LoweringContext::Op_WasmShiftALU(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_WasmShiftALU>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Op->Src1, GuestEntry);
+    EmitI32Value(Function, IR, Op->Src2, GuestEntry);
+    Function.I32Const(static_cast<int32_t>(Op->ShiftAmt));
+    switch (Op->ShiftKind) {
+    case 0: Function.I32Shl(); break;
+    case 1: Function.I32ShrU(); break;
+    case 2: Function.I32ShrS(); break;
+    default: Require(false, "Wasm64 unsupported ShiftKind {} in WasmShiftALU", Op->ShiftKind); break;
+    }
+    switch (Op->AluOp) {
+    case 0: Function.I32Add(); break;
+    case 1: Function.I32Sub(); break;
+    case 2: Function.I32And(); break;
+    case 3: Function.I32Or(); break;
+    case 4: Function.I32Xor(); break;
+    default: Require(false, "Wasm64 unsupported AluOp {} in WasmShiftALU", Op->AluOp); break;
+    }
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  EmitValue(Function, IR, Op->Src1, GuestEntry);
+  EmitValue(Function, IR, Op->Src2, GuestEntry);
+  Function.I64Const(static_cast<int64_t>(Op->ShiftAmt));
+  switch (Op->ShiftKind) {
+  case 0: Function.I64Shl(); break;
+  case 1: Function.I64ShrU(); break;
+  case 2: Function.I64ShrS(); break;
+  default: Require(false, "Wasm64 unsupported ShiftKind {} in WasmShiftALU", Op->ShiftKind); break;
+  }
+  switch (Op->AluOp) {
+  case 0: Function.I64Add(); break;
+  case 1: Function.I64Sub(); break;
+  case 2: Function.I64And(); break;
+  case 3: Function.I64Or(); break;
+  case 4: Function.I64Xor(); break;
+  default: Require(false, "Wasm64 unsupported AluOp {} in WasmShiftALU", Op->AluOp); break;
+  }
+  Function.LocalSet(DestLocal);
+}
+
 void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const uint64_t Mask = LowBitsMask(BitWidth);
