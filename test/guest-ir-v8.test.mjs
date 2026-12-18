@@ -1052,3 +1052,28 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(rAddMem.dv, rAddMem.statePtr, 0), 0x1111222233334444n);
   console.log('[V8 PASS] ARM64 VectorOps memarg.offset + x86_64 Add->LoadMem Offset folding');
 }
+
+// 41. Deferred OP_ADDNZCV (cmn x0, #0x1000; b.hi) and live-result OP_ADDWITHFLAGS (subs w4, w4, #1; b.ne)
+{
+  const cmnCases = [
+    [0n, 1n],
+    [BigInt.asUintN(64, -4096n), 1n], // -4096 + 4096 == 0 -> C=1, Z=1 -> HI is false!
+    [BigInt.asUintN(64, -4095n), 2n], // -4095 + 4096 == 1 -> C=1, Z=0 -> HI is true!
+    [BigInt.asUintN(64, -1n), 2n],    // -1 + 4096 == 4095 -> C=1, Z=0 -> HI is true!
+  ];
+  for (const [x0Val, expX1] of cmnCases) {
+    const rCmn = runWasm(path.join(outDir, 'fexir_arm64_cmn_bhi.wasm'), (dv, base) => {
+      setGpr(dv, base, 0, x0Val);
+    });
+    assert.equal(rCmn.exitReason, 1n);
+    assert.equal(getGpr(rCmn.dv, rCmn.statePtr, 1), expX1, `cmn x0=0x${x0Val.toString(16)} -> x1`);
+  }
+
+  const rSubs = runWasm(path.join(outDir, 'fexir_arm64_subs_loop.wasm'), (dv, base) => {
+    setGpr(dv, base, 4, 10n);
+  });
+  assert.equal(rSubs.exitReason, 1n);
+  assert.equal(getGpr(rSubs.dv, rSubs.statePtr, 0), 0n);
+  assert.equal(getGpr(rSubs.dv, rSubs.statePtr, 4), 0n);
+  console.log('[V8 PASS] ARM64 deferred OP_ADDNZCV (cmn; b.hi) + live-result OP_ADDWITHFLAGS loop');
+}

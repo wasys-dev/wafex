@@ -1337,6 +1337,29 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::X86_64, X64Cmov.data(), X64Cmov.size(), 0x2280000, 0x2280000);
     CHECK(RX64Cmov.Success && !RX64Cmov.WasmModuleBytes.empty());
     WriteFile(OutDir + "/fexir_x86_64_cmov.wasm", RX64Cmov.WasmModuleBytes);
+
+    // 41. Deferred OP_ADDNZCV (cmn; b.hi) and live-result OP_ADDWITHFLAGS (subs w4, w4, #1; b.ne)
+    std::vector<uint8_t> ArmCmnBhi;
+    AppendU32(ArmCmnBhi, 0xB140041Fu); // cmn x0, #0x1000
+    AppendU32(ArmCmnBhi, 0x54000068u); // b.hi +12 (to mov x1, #2)
+    AppendU32(ArmCmnBhi, 0xD2800021u); // mov x1, #1
+    AppendU32(ArmCmnBhi, 0xD4000001u); // svc #0
+    AppendU32(ArmCmnBhi, 0xD2800041u); // mov x1, #2
+    AppendU32(ArmCmnBhi, 0xD4000001u); // svc #0
+    auto RArmCmnBhi = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, ArmCmnBhi.data(), ArmCmnBhi.size(), 0x174000, 0x174000);
+    CHECK(RArmCmnBhi.Success && !RArmCmnBhi.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_cmn_bhi.wasm", RArmCmnBhi.WasmModuleBytes);
+
+    std::vector<uint8_t> ArmSubsLoop;
+    AppendU32(ArmSubsLoop, 0x71000484u); // subs w4, w4, #1
+    AppendU32(ArmSubsLoop, 0x54FFFFE1u); // b.ne -4
+    AppendU32(ArmSubsLoop, 0xAA0403E0u); // mov x0, x4
+    AppendU32(ArmSubsLoop, 0xD4000001u); // svc #0
+    auto RArmSubsLoop = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, ArmSubsLoop.data(), ArmSubsLoop.size(), 0x175000, 0x175000);
+    CHECK(RArmSubsLoop.Success && !RArmSubsLoop.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_subs_loop.wasm", RArmSubsLoop.WasmModuleBytes);
   }
 
   // Print CpuStateFrame offsets for V8 verification script

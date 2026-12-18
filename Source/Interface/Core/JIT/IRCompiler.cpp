@@ -3357,7 +3357,11 @@ static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::I
     }
     const auto SrcReg = PhysicalRegForValue(IR, SrcWrapper);
     if (SrcReg.has_value() && RegInList(DeferredWrittenRegs, *SrcReg)) {
-      return std::nullopt;
+      const bool AllowCompareDestReadAfterTrigger =
+          Idx > static_cast<size_t>(CompareIdx) && CompareDest.has_value() && *SrcReg == *CompareDest;
+      if (!AllowCompareDestReadAfterTrigger) {
+        return std::nullopt;
+      }
     }
     if (HasDstReg) {
       const IR::PhysicalRegister DstReg(Node);
@@ -3456,6 +3460,7 @@ enum FlagLiveBits : uint8_t {
 struct DeferredCondJumpTail {
   enum class CompareKind : uint8_t {
     Sub,
+    Add,
     Test,
     SubCondSub,
   };
@@ -3463,6 +3468,8 @@ struct DeferredCondJumpTail {
   size_t TriggerIdx {};
   size_t CondJumpIdx {};
   IR::Ref CondJumpNode {};
+  IR::Ref CompareNode {nullptr};
+  const IR::IROp_Header* CompareOp {nullptr};
   IR::OpSize CompareSize {};
   IR::OrderedNodeWrapper Cmp1 {};
   IR::OrderedNodeWrapper Cmp2 {};
@@ -3472,6 +3479,7 @@ struct DeferredCondJumpTail {
   IR::OrderedNodeWrapper FirstCmp2 {};
   IR::CondClass GateCond {};
   bool FallbackCondResult {false};
+  bool EmitCompareNoFlagsOnDeadNZCV {false};
   uint8_t ReplayMaskOnTrue {0};
   uint8_t ReplayMaskOnFalse {0};
   uint8_t DeferExtRetOnTrue {0};
@@ -3771,6 +3779,7 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
       continue;
     }
     if (Op == IR::IROps::OP_SUBWITHFLAGS || Op == IR::IROps::OP_SUBNZCV ||
+        Op == IR::IROps::OP_ADDWITHFLAGS || Op == IR::IROps::OP_ADDNZCV ||
         Op == IR::IROps::OP_ANDWITHFLAGS || Op == IR::IROps::OP_TESTNZ || Op == IR::IROps::OP_TESTZ) {
       CompareIdx = Idx;
       break;
@@ -3872,13 +3881,35 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
   const bool IsTestOp = CompareHeader->Op == IR::IROps::OP_ANDWITHFLAGS ||
                         CompareHeader->Op == IR::IROps::OP_TESTNZ ||
                         CompareHeader->Op == IR::IROps::OP_TESTZ;
-  if (CompareHeader->Size != IR::OpSize::i8Bit && CompareHeader->Size != IR::OpSize::i16Bit &&
-      CompareHeader->Size != IR::OpSize::i32Bit && CompareHeader->Size != IR::OpSize::i64Bit) {
+  const bool IsAddOp = CompareHeader->Op == IR::IROps::OP_ADDWITHFLAGS ||
+                       CompareHeader->Op == IR::IROps::OP_ADDNZCV;
+  if (IsAddOp) {
+    if (CarryInvertCount != 0 ||
+        (CompareHeader->Size != IR::OpSize::i32Bit && CompareHeader->Size != IR::OpSize::i64Bit)) {
+      return std::nullopt;
+    }
+  } else if (CompareHeader->Size != IR::OpSize::i8Bit && CompareHeader->Size != IR::OpSize::i16Bit &&
+             CompareHeader->Size != IR::OpSize::i32Bit && CompareHeader->Size != IR::OpSize::i64Bit) {
     return std::nullopt;
   }
 
   std::optional<IR::CondClass> EffectiveCond;
-  if (!IsTestOp) {
+  if (IsAddOp) {
+    switch (Jump->Cond) {
+    case IR::CondClass::EQ:
+    case IR::CondClass::NEQ:
+    case IR::CondClass::MI:
+    case IR::CondClass::PL:
+    case IR::CondClass::UGE:
+    case IR::CondClass::ULT:
+    case IR::CondClass::UGT:
+    case IR::CondClass::ULE:
+      EffectiveCond = Jump->Cond;
+      break;
+    default:
+      break;
+    }
+  } else if (!IsTestOp) {
     EffectiveCond = NormalizeDeferredSelfLoopCond(Jump->Cond, CarryInvertCount);
   } else {
     IR::CondClass TestCond = Jump->Cond;
@@ -3932,6 +3963,21 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
     const auto* Sub = IR.GetOp<IR::IROp_SubNZCV>(CompareNode);
     Cmp1 = Sub->Src1;
     Cmp2 = Sub->Src2;
+  } else if (CompareHeader->Op == IR::IROps::OP_ADDWITHFLAGS) {
+    const IR::PhysicalRegister Dest(CompareNode);
+    if (Dest.IsInvalid() ||
+        !(Dest.AsRegClass() == IR::RegClass::GPR ||
+          (Dest.AsRegClass() == IR::RegClass::GPRFixed && Dest.Reg == GuestPFRegister))) {
+      return std::nullopt;
+    }
+    CompareDest = Dest;
+    const auto* Add = IR.GetOp<IR::IROp_AddWithFlags>(CompareNode);
+    Cmp1 = Add->Src1;
+    Cmp2 = Add->Src2;
+  } else if (CompareHeader->Op == IR::IROps::OP_ADDNZCV) {
+    const auto* Add = IR.GetOp<IR::IROp_AddNZCV>(CompareNode);
+    Cmp1 = Add->Src1;
+    Cmp2 = Add->Src2;
   } else if (CompareHeader->Op == IR::IROps::OP_ANDWITHFLAGS) {
     const IR::PhysicalRegister Dest(CompareNode);
     if (Dest.IsInvalid() ||
@@ -4074,7 +4120,11 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
     }
     const auto SrcReg = PhysicalRegForValue(IR, SrcWrapper);
     if (SrcReg.has_value() && RegInList(DeferredWrittenRegs, *SrcReg)) {
-      return std::nullopt;
+      const bool AllowCompareDestReadAfterTrigger =
+          Idx > static_cast<size_t>(CompareIdx) && CompareDest.has_value() && *SrcReg == *CompareDest;
+      if (!AllowCompareDestReadAfterTrigger) {
+        return std::nullopt;
+      }
     }
     if (HasDstReg) {
       const IR::PhysicalRegister DstReg(Node);
@@ -4095,10 +4145,16 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
   }
 
   DeferredCondJumpTail Result;
-  Result.Kind = IsTestOp ? DeferredCondJumpTail::CompareKind::Test : DeferredCondJumpTail::CompareKind::Sub;
+  Result.Kind = IsTestOp
+                    ? DeferredCondJumpTail::CompareKind::Test
+                    : (IsAddOp ? DeferredCondJumpTail::CompareKind::Add : DeferredCondJumpTail::CompareKind::Sub);
   Result.TriggerIdx = static_cast<size_t>(CompareIdx);
   Result.CondJumpIdx = static_cast<size_t>(CondJumpIdx);
   Result.CondJumpNode = Ops[CondJumpIdx].first;
+  Result.CompareNode = CompareNode;
+  Result.CompareOp = CompareHeader;
+  Result.EmitCompareNoFlagsOnDeadNZCV =
+      CompareHeader->Op == IR::IROps::OP_SUBWITHFLAGS || CompareHeader->Op == IR::IROps::OP_ADDWITHFLAGS;
   Result.CompareSize = CompareHeader->Size;
   Result.Cmp1 = Cmp1;
   Result.Cmp2 = Cmp2;
@@ -8405,6 +8461,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             if ((Mask & FlagBit_AF) != 0) Context.Op_StoreFlag(ReplayNode, ReplayOp);
             break;
           case IR::IROps::OP_SUBWITHFLAGS:
+          case IR::IROps::OP_ADDWITHFLAGS:
             if ((Mask & FlagBit_NZCV) != 0) {
               Context.Op_AddSubFlags(ReplayNode, ReplayOp);
             } else if ((Mask & FlagBit_PF) != 0) {
@@ -8412,6 +8469,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             }
             break;
           case IR::IROps::OP_SUBNZCV:
+          case IR::IROps::OP_ADDNZCV:
             if ((Mask & FlagBit_NZCV) != 0) Context.Op_AddSubFlags(ReplayNode, ReplayOp);
             break;
           case IR::IROps::OP_TESTNZ:
@@ -8474,6 +8532,118 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Synthetic.Cond = DeferredCondTail->EffectiveCond;
 
           EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry);
+        } else if (DeferredCondTail->Kind == DeferredCondJumpTail::CompareKind::Add) {
+          const uint32_t Width = IR::OpSizeAsBits(DeferredCondTail->CompareSize);
+          const auto Cond = DeferredCondTail->EffectiveCond;
+          if (Width == 32) {
+            if (Cond == IR::CondClass::EQ || Cond == IR::CondClass::NEQ ||
+                Cond == IR::CondClass::MI || Cond == IR::CondClass::PL) {
+              EmitI32Value(Function, IR, DeferredCondTail->Cmp1, GuestEntry);
+              EmitI32Value(Function, IR, DeferredCondTail->Cmp2, GuestEntry);
+              Function.I32Add();
+              switch (Cond) {
+              case IR::CondClass::EQ: Function.I32Eqz(); break;
+              case IR::CondClass::NEQ:
+                Function.I32Const(0);
+                Function.I32Ne();
+                break;
+              case IR::CondClass::MI:
+                Function.I32Const(0);
+                Function.I32LtS();
+                break;
+              case IR::CondClass::PL:
+                Function.I32Const(0);
+                Function.I32GeS();
+                break;
+              default: break;
+              }
+            } else {
+              EmitI32Value(Function, IR, DeferredCondTail->Cmp1, GuestEntry);
+              Function.I64ExtendI32U();
+              Function.LocalSet(WasmScratchLocal0);
+              Function.LocalGet(WasmScratchLocal0);
+              Function.I32WrapI64();
+              EmitI32Value(Function, IR, DeferredCondTail->Cmp2, GuestEntry);
+              Function.I32Add();
+              Function.I64ExtendI32U();
+              Function.LocalTee(WasmScratchLocal1);
+              Function.I32WrapI64();
+              Function.LocalGet(WasmScratchLocal0);
+              Function.I32WrapI64();
+              switch (Cond) {
+              case IR::CondClass::UGE: Function.I32LtU(); break;
+              case IR::CondClass::ULT: Function.I32GeU(); break;
+              case IR::CondClass::UGT:
+                Function.I32LtU();
+                Function.LocalGet(WasmScratchLocal1);
+                Function.I32WrapI64();
+                Function.I32Const(0);
+                Function.I32Ne();
+                Function.I32And();
+                break;
+              case IR::CondClass::ULE:
+                Function.I32GeU();
+                Function.LocalGet(WasmScratchLocal1);
+                Function.I32WrapI64();
+                Function.I32Eqz();
+                Function.I32Or();
+                break;
+              default:
+                Require(false, "Wasm64 unexpected deferred add32 cond {}", static_cast<uint32_t>(Cond));
+                break;
+              }
+            }
+          } else {
+            if (Cond == IR::CondClass::EQ || Cond == IR::CondClass::NEQ ||
+                Cond == IR::CondClass::MI || Cond == IR::CondClass::PL) {
+              EmitValue(Function, IR, DeferredCondTail->Cmp1, GuestEntry);
+              EmitValue(Function, IR, DeferredCondTail->Cmp2, GuestEntry);
+              Function.I64Add();
+              switch (Cond) {
+              case IR::CondClass::EQ: Function.I64Eqz(); break;
+              case IR::CondClass::NEQ:
+                Function.I64Const(0);
+                Function.I64Ne();
+                break;
+              case IR::CondClass::MI:
+                Function.I64Const(0);
+                Function.I64LtS();
+                break;
+              case IR::CondClass::PL:
+                Function.I64Const(0);
+                Function.I64GeS();
+                break;
+              default: break;
+              }
+            } else {
+              EmitValue(Function, IR, DeferredCondTail->Cmp1, GuestEntry);
+              Function.LocalTee(WasmScratchLocal0);
+              EmitValue(Function, IR, DeferredCondTail->Cmp2, GuestEntry);
+              Function.I64Add();
+              Function.LocalTee(WasmScratchLocal1);
+              Function.LocalGet(WasmScratchLocal0);
+              switch (Cond) {
+              case IR::CondClass::UGE: Function.I64LtU(); break;
+              case IR::CondClass::ULT: Function.I64GeU(); break;
+              case IR::CondClass::UGT:
+                Function.I64LtU();
+                Function.LocalGet(WasmScratchLocal1);
+                Function.I64Const(0);
+                Function.I64Ne();
+                Function.I32And();
+                break;
+              case IR::CondClass::ULE:
+                Function.I64GeU();
+                Function.LocalGet(WasmScratchLocal1);
+                Function.I64Eqz();
+                Function.I32Or();
+                break;
+              default:
+                Require(false, "Wasm64 unexpected deferred add64 cond {}", static_cast<uint32_t>(Cond));
+                break;
+              }
+            }
+          }
         } else {
           const uint32_t Width = IR::OpSizeAsBits(DeferredCondTail->CompareSize);
           const auto Cond = DeferredCondTail->EffectiveCond;
@@ -8577,8 +8747,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Function.I64Const(static_cast<int64_t>(Kind));
           Function.LocalSet(WasmDeferredRetKindLocal);
         };
+        auto EmitNoFlagsIfNeeded = [&](uint8_t Mask) {
+          if (DeferredCondTail->EmitCompareNoFlagsOnDeadNZCV && (Mask & (FlagBit_NZCV | FlagBit_PF)) == 0) {
+            Context.Op_AddSubNoFlags(DeferredCondTail->CompareNode, DeferredCondTail->CompareOp);
+          }
+        };
         if (TMask == FMask && TDefer == FDefer) {
           EmitReplayMask(DeferredCondTail->ReplayNodes, TMask);
+          EmitNoFlagsIfNeeded(TMask);
           if (TDefer == 0 && (TMask & FlagBit_NZCV) != 0 && Context.RegionDeferredExtRetFlagKinds != 0) {
             Function.I64Const(0);
             Function.LocalSet(WasmDeferredRetKindLocal);
@@ -8589,11 +8765,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Function.I32WrapI64();
           Function.If();
           EmitReplayMask(DeferredCondTail->ReplayNodes, TMask);
+          EmitNoFlagsIfNeeded(TMask);
           if (TDefer == 0 && (TMask & FlagBit_NZCV) != 0 && Context.RegionDeferredExtRetFlagKinds != 0) {
             Function.I64Const(0);
             Function.LocalSet(WasmDeferredRetKindLocal);
           }
           EmitDeferExtRet(TDefer);
+          if (DeferredCondTail->EmitCompareNoFlagsOnDeadNZCV) {
+            Function.Else();
+            Context.Op_AddSubNoFlags(DeferredCondTail->CompareNode, DeferredCondTail->CompareOp);
+          }
           Function.End();
         } else if (TMask == 0 && TDefer == 0 && (FMask != 0 || FDefer != 0)) {
           Function.LocalGet(WasmMemoryResultLocal);
@@ -8601,17 +8782,23 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Function.I32Eqz();
           Function.If();
           EmitReplayMask(DeferredCondTail->ReplayNodes, FMask);
+          EmitNoFlagsIfNeeded(FMask);
           if (FDefer == 0 && (FMask & FlagBit_NZCV) != 0 && Context.RegionDeferredExtRetFlagKinds != 0) {
             Function.I64Const(0);
             Function.LocalSet(WasmDeferredRetKindLocal);
           }
           EmitDeferExtRet(FDefer);
+          if (DeferredCondTail->EmitCompareNoFlagsOnDeadNZCV) {
+            Function.Else();
+            Context.Op_AddSubNoFlags(DeferredCondTail->CompareNode, DeferredCondTail->CompareOp);
+          }
           Function.End();
         } else {
           Function.LocalGet(WasmMemoryResultLocal);
           Function.I32WrapI64();
           Function.If();
           EmitReplayMask(DeferredCondTail->ReplayNodes, TMask);
+          EmitNoFlagsIfNeeded(TMask);
           if (TDefer == 0 && (TMask & FlagBit_NZCV) != 0 && Context.RegionDeferredExtRetFlagKinds != 0) {
             Function.I64Const(0);
             Function.LocalSet(WasmDeferredRetKindLocal);
@@ -8619,6 +8806,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           EmitDeferExtRet(TDefer);
           Function.Else();
           EmitReplayMask(DeferredCondTail->ReplayNodes, FMask);
+          EmitNoFlagsIfNeeded(FMask);
           if (FDefer == 0 && (FMask & FlagBit_NZCV) != 0 && Context.RegionDeferredExtRetFlagKinds != 0) {
             Function.I64Const(0);
             Function.LocalSet(WasmDeferredRetKindLocal);
