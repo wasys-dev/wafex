@@ -1406,6 +1406,43 @@ int main(int argc, char** argv) {
     WriteFile(OutDir + "/fexir_arm64_extgpr_crossblk.wasm", RArmExtCrossBlk.WasmModuleBytes);
   }
 
+  // Section 43: Multi-exit x86_64 function with heavy dirty XMM state shares one tail-exit
+  // epilogue instead of duplicating all v128.stores across every ExitFunction.
+  {
+    // Touch xmm0..xmm5 (addpd xmmN, xmmN), then branch to 3 distinct external exits.
+    // 66 0f 58 c0+9*N: addpd xmmN, xmmN (N=0..5)
+    std::vector<uint8_t> X86HeavyXmm = {
+      0x66, 0x0f, 0x58, 0xc0, // addpd xmm0, xmm0
+      0x66, 0x0f, 0x58, 0xc9, // addpd xmm1, xmm1
+      0x66, 0x0f, 0x58, 0xd2, // addpd xmm2, xmm2
+      0x66, 0x0f, 0x58, 0xdb, // addpd xmm3, xmm3
+      0x66, 0x0f, 0x58, 0xe4, // addpd xmm4, xmm4
+      0x66, 0x0f, 0x58, 0xed, // addpd xmm5, xmm5
+      0x48, 0x83, 0xff, 0x01, // cmp rdi, 1
+      0x74, 0x0b,             // je +11 (to exit 2)
+      0x48, 0x83, 0xff, 0x02, // cmp rdi, 2
+      0x74, 0x0a,             // je +10 (to exit 3)
+      0xe9, 0x00, 0x10, 0x00, 0x00, // jmp +0x1000 (external exit 1)
+      0xe9, 0x00, 0x20, 0x00, 0x00, // jmp +0x2000 (external exit 2)
+      0xe9, 0x00, 0x30, 0x00, 0x00, // jmp +0x3000 (external exit 3)
+    };
+    auto RX86HeavyXmm = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86HeavyXmm.data(), X86HeavyXmm.size(), 0x180000, 0x180000);
+    CHECK(RX86HeavyXmm.Success && !RX86HeavyXmm.WasmModuleBytes.empty());
+    // Shared tail exit + shared cold exit store xmm0..xmm5 twice (12), rather than
+    // duplicating 6 v128.stores across all 3 constant-RIP exits (24).
+    const auto& Bytes = RX86HeavyXmm.WasmModuleBytes;
+    uint32_t V128StoreCount = 0;
+    for (size_t i = 0; i + 1 < Bytes.size(); ++i) {
+      if (Bytes[i] == 0xfdu && Bytes[i + 1] == 0x0bu) {
+        ++V128StoreCount;
+      }
+    }
+    CHECK(V128StoreCount <= 12u);
+    std::printf("[PASS] X86_64 heavy-XMM multi-exit shares tail epilogue: v128.store=%u wasm=%zuB\n",
+                V128StoreCount, Bytes.size());
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),

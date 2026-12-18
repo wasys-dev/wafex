@@ -2035,9 +2035,23 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     ExitDirtyRegisters.NZCV != DirtyRegisters.NZCV ||
     ExitDirtyRegisters.PF != DirtyRegisters.PF ||
     ExitDirtyRegisters.AF != DirtyRegisters.AF;
+  auto CountDirtyStores = [](const GuestRegisterMask& Mask) noexcept -> uint32_t {
+    return static_cast<uint32_t>(std::popcount(Mask.GPRMask)) +
+           static_cast<uint32_t>(std::popcount(Mask.ExtGPRMask)) +
+           2u * (static_cast<uint32_t>(std::popcount(Mask.XMMMask)) +
+                 static_cast<uint32_t>(std::popcount(Mask.ExtVecMask))) +
+           (Mask.NZCV ? 1u : 0u) + (Mask.PF ? 1u : 0u) + (Mask.AF ? 1u : 0u);
+  };
+  const uint32_t TotalDirtyWeight = CountDirtyStores(DirtyRegisters);
+  const uint32_t ExitDirtyWeight = CountDirtyStores(ExitDirtyRegisters);
+  const uint32_t SavedDirtyWeight = TotalDirtyWeight > ExitDirtyWeight ? (TotalDirtyWeight - ExitDirtyWeight) : 0u;
+  const bool InlineForSmallerDirty =
+    HasSmallerExitDirty && SavedDirtyWeight >= 3u && ExitDirtyWeight <= 12u && ExternalExitFunctionCount <= 8u;
+  const bool InlineForConstRip =
+    HasConstRIP && ExternalExitFunctionCount <= 4u && ExitDirtyWeight <= 8u;
   const bool PreferInlineTailExit =
     !IsSelfCall && GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
-    ExternalExitFunctionCount <= 8 && (HasConstRIP || HasSmallerExitDirty);
+    (InlineForSmallerDirty || InlineForConstRip);
   if (SharedTailExitDepth != 0 && !IsSelfCall && !IsDirectModuleTarget &&
       !HasDirectModuleReturns && !HasDirectModuleIndirects && !PreferInlineTailExit) {
     const auto Depth = Function.CurrentControlDepth();
