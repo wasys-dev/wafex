@@ -390,6 +390,76 @@ void LoweringContext::Op_Add(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   return;
 }
 
+void LoweringContext::Op_WasmMAdd(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_WasmMAdd>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    if (Op->Subtract) {
+      EmitI32Value(Function, IR, Op->Addend, GuestEntry);
+      EmitI32Value(Function, IR, Op->Mul1, GuestEntry);
+      EmitI32Value(Function, IR, Op->Mul2, GuestEntry);
+      Function.I32Mul();
+      Function.I32Sub();
+    } else {
+      EmitI32Value(Function, IR, Op->Mul1, GuestEntry);
+      EmitI32Value(Function, IR, Op->Mul2, GuestEntry);
+      Function.I32Mul();
+      EmitI32Value(Function, IR, Op->Addend, GuestEntry);
+      Function.I32Add();
+    }
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  if (Op->Subtract) {
+    EmitValue(Function, IR, Op->Addend, GuestEntry);
+    EmitValue(Function, IR, Op->Mul1, GuestEntry);
+    EmitValue(Function, IR, Op->Mul2, GuestEntry);
+    Function.I64Mul();
+    Function.I64Sub();
+  } else {
+    EmitValue(Function, IR, Op->Mul1, GuestEntry);
+    EmitValue(Function, IR, Op->Mul2, GuestEntry);
+    Function.I64Mul();
+    EmitValue(Function, IR, Op->Addend, GuestEntry);
+    Function.I64Add();
+  }
+  Function.LocalSet(DestLocal);
+}
+
+void LoweringContext::Op_WasmAddrScaleAdd(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_WasmAddrScaleAdd>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Op->Base, GuestEntry);
+    EmitI32Value(Function, IR, Op->Index, GuestEntry);
+    if (Op->Shift != 0) {
+      Function.I32Const(static_cast<int32_t>(Op->Shift));
+      Function.I32Shl();
+    }
+    Function.I32Add();
+    if (Op->Disp != 0) {
+      Function.I32Const(Op->Disp);
+      Function.I32Add();
+    }
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  EmitValue(Function, IR, Op->Base, GuestEntry);
+  EmitValue(Function, IR, Op->Index, GuestEntry);
+  if (Op->Shift != 0) {
+    Function.I64Const(static_cast<int64_t>(Op->Shift));
+    Function.I64Shl();
+  }
+  Function.I64Add();
+  if (Op->Disp != 0) {
+    Function.I64Const(static_cast<int64_t>(Op->Disp));
+    Function.I64Add();
+  }
+  Function.LocalSet(DestLocal);
+}
+
 void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const uint64_t Mask = LowBitsMask(BitWidth);

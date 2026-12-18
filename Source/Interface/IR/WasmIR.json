@@ -216,6 +216,27 @@
       }
     },
     "ALU": {
+      "GPR = WasmMAdd OpSize:#Size, GPR:$Mul1, GPR:$Mul2, GPR:$Addend, i1:$Subtract": {
+        "Desc": [
+          "Wasm-only fused integer multiply-add/sub (Addend +/- Mul1 * Mul2) keeping the product on the Wasm operand stack."
+        ],
+        "DestSize": "Size",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit"
+        ]
+      },
+      "GPR = WasmAddrScaleAdd OpSize:#Size, GPR:$Base, GPR:$Index, u8:$Shift, i32:$Disp": {
+        "Desc": [
+          "Wasm-only fused scaled-index address arithmetic ((Base + (Index << Shift)) + Disp) keeping intermediates on the Wasm operand stack."
+        ],
+        "DestSize": "Size",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit",
+          "Shift < 64"
+        ]
+      },
       "GPR = WasmVExtractToGPR OpSize:$VectorSize, OpSize:#ElementSize, FPR:$Vector, u8:$Index": {
         "Desc": [
           "Wasm-only vector extraction retaining the source vector size across register allocation."

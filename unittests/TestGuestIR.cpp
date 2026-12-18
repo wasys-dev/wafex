@@ -712,6 +712,44 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_rv64_zbs.wasm", RRvZbs.WasmModuleBytes);
 
+  // Verify Arm64 MAdd, AddrScaleAdd, fixed-point SCVTF, AdvSIMD by-element FMLA, and StaticAOT batch compilation
+  {
+    std::vector<uint8_t> A64FusedCode;
+    AppendU32(A64FusedCode, 0x9B010800u); // madd x0, x0, x1, x2
+    AppendU32(A64FusedCode, 0x9B018800u); // msub x0, x0, x1, x2
+    AppendU32(A64FusedCode, 0x8B010C00u); // add x0, x0, x1, lsl #3
+    AppendU32(A64FusedCode, 0x91004000u); // add x0, x0, #16
+    AppendU32(A64FusedCode, 0x1E42F9C0u); // scvtf d0, w14, #2
+    AppendU32(A64FusedCode, 0x4FC11002u); // fmla v2.2d, v0.2d, v1.d[0]
+    AppendU32(A64FusedCode, 0xD65F03C0u); // ret
+    auto RA64Fused = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64FusedCode.data(), A64FusedCode.size(), 0xF8000, 0xF8000);
+    if (!RA64Fused.Success) {
+      std::fprintf(stderr, "Arm64 fused/FP/SIMD compile failed: %s\n", RA64Fused.Error.c_str());
+      return 1;
+    }
+
+    std::vector<uint8_t> A64Callee;
+    AppendU32(A64Callee, 0x91000400u); // add x0, x0, #1
+    AppendU32(A64Callee, 0xD65F03C0u); // ret
+    std::vector<uint8_t> A64Caller;
+    AppendU32(A64Caller, 0x94000040u); // bl +0x100
+    AppendU32(A64Caller, 0xD65F03C0u); // ret
+
+    std::vector<Wafex::GuestIR::GuestRegionSpec> BatchRegions {
+        {A64Caller.data(), A64Caller.size(), 0x100000, 0x100000, 64, false, false},
+        {A64Caller.data(), A64Caller.size(), 0x100000, 0x100004, 64, false, true},
+        {A64Callee.data(), A64Callee.size(), 0x100100, 0x100100, 64, false, false},
+    };
+    auto RBatchStatic = Compiler.CompileBatchRegions(
+        FEXCore::GuestArch::Arm64, BatchRegions, 16, /*EnableTailChaining=*/true,
+        /*EnableDirectModuleCalls=*/true, /*StaticAOT=*/true);
+    if (!RBatchStatic.Success || RBatchStatic.WasmModuleBytes.empty()) {
+      std::fprintf(stderr, "StaticAOT batch compile failed: %s\n", RBatchStatic.Error.c_str());
+      return 1;
+    }
+  }
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);

@@ -156,7 +156,7 @@ class BatchProbe {
   }
 }
 
-async function runAotElf(elfPath, { directCalls = false, maxInsns = 768 } = {}) {
+async function runAotElf(elfPath, { mode = 1, maxInsns = 768 } = {}) {
   const manifest = JSON.parse(execFileSync(probePath, ['--load', elfPath], { encoding: 'utf8' }));
   const frame = manifest.frame;
   const frameBase = 4096;
@@ -220,10 +220,22 @@ async function runAotElf(elfPath, { directCalls = false, maxInsns = 768 } = {}) 
   };
 
   const funcs = (manifest.functions || []).filter(f => f.name !== '_start');
-  const ordered = [
-    { addr: manifest.entry, ret: false },
-    ...funcs.map(f => ({ addr: f.addr, ret: directCalls })),
-  ];
+  const seenAddr = new Set([BigInt(manifest.entry).toString(16)]);
+  const ordered = [{ addr: manifest.entry, ret: false }];
+  for (const f of funcs) {
+    const hex = BigInt(f.addr).toString(16);
+    if (!seenAddr.has(hex)) {
+      seenAddr.add(hex);
+      ordered.push({ addr: f.addr, ret: mode >= 1 });
+    }
+  }
+  for (const rAddr of (manifest.return_targets || [])) {
+    const hex = BigInt(rAddr).toString(16);
+    if (!seenAddr.has(hex)) {
+      seenAddr.add(hex);
+      ordered.push({ addr: rAddr, ret: true });
+    }
+  }
   const tokList = ordered.map(e => `${BigInt(e.addr).toString(16)}${e.ret ? ':ret' : ''}`).join(' ');
 
   const probe = new BatchProbe(elfPath);
@@ -236,7 +248,7 @@ async function runAotElf(elfPath, { directCalls = false, maxInsns = 768 } = {}) 
   let exitCode;
 
   try {
-    aotRes = await probe.cmd(`B ${directCalls ? 1 : 0} ${maxInsns} ${tokList}`);
+    aotRes = await probe.cmd(`B ${mode} ${maxInsns} ${tokList}`);
     const t0 = performance.now();
     const mod = await WebAssembly.compile(aotRes.wasmBytes);
     const t1 = performance.now();
@@ -323,43 +335,50 @@ try {
       const cPath = path.join(tmpDir, `${name}.c`);
       const elfPath = path.join(tmpDir, `${name}_${arch}`);
       fs.writeFileSync(cPath, makeHarness(src));
-      const extraFlags = name === 'fp_matmul' ? ['-fno-vectorize', '-fno-slp-vectorize'] : [];
+      const extraFlags = [];
       execFileSync('clang', [`--target=${target}`, '-O2', ...extraFlags, '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', cPath, '-o', elfPath]);
 
-      const jitExec = [], aotExec = [], aotDirectExec = [];
-      let jitMeta, aotMeta, aotDirectMeta;
+      const jitExec = [], aotExec = [], aotDirectExec = [], aotStaticExec = [];
+      let jitMeta, aotMeta, aotDirectMeta, aotStaticMeta;
       for (let r = 0; r < 3; ++r) {
         const j = await runGuestElf(probePath, elfPath, { maxInsns: 768 });
         jitExec.push(j.execOnlyMs);
         jitMeta = j;
 
-        const a = await runAotElf(elfPath, { directCalls: false });
+        const a = await runAotElf(elfPath, { mode: 0 });
         aotExec.push(a.execMs);
         aotMeta = a;
 
-        const d = await runAotElf(elfPath, { directCalls: true });
+        const d = await runAotElf(elfPath, { mode: 1 });
         aotDirectExec.push(d.execMs);
         aotDirectMeta = d;
+
+        const s = await runAotElf(elfPath, { mode: 2 });
+        aotStaticExec.push(s.execMs);
+        aotStaticMeta = s;
+        assert.equal(s.exitCode, j.exitCode, `Exit code mismatch on ${arch} ${name}: static=${s.exitCode} jit=${j.exitCode}`);
       }
 
       const jMed = median(jitExec);
       const aMed = median(aotExec);
       const dMed = median(aotDirectExec);
+      const sMed = median(aotStaticExec);
       rows.push({
         arch,
         workload: name,
         jitMs: jMed.toFixed(2),
         aotBatchMs: aMed.toFixed(2),
         aotDirectMs: dMed.toFixed(2),
-        speedupBatch: `${(jMed / Math.max(0.01, aMed)).toFixed(2)}x`,
+        aotStaticMs: sMed.toFixed(2),
         speedupDirect: `${(jMed / Math.max(0.01, dMed)).toFixed(2)}x`,
+        speedupStatic: `${(jMed / Math.max(0.01, sMed)).toFixed(2)}x`,
         jitMods: jitMeta.blockCount,
-        aotMods: aotDirectMeta.modules,
+        aotMods: aotStaticMeta.modules,
         jitTrans: jitMeta.blockTransitions,
-        aotTrans: aotDirectMeta.transitions,
-        aotFexMs: aotDirectMeta.fexCompileMs.toFixed(2),
-        aotV8Ms: aotDirectMeta.v8CompileMs.toFixed(2),
-        aotBytes: aotDirectMeta.wasmBytes,
+        aotTrans: aotStaticMeta.transitions,
+        aotFexMs: aotStaticMeta.fexCompileMs.toFixed(2),
+        aotV8Ms: aotStaticMeta.v8CompileMs.toFixed(2),
+        aotBytes: aotStaticMeta.wasmBytes,
       });
     }
   }

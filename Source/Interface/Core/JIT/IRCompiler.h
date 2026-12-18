@@ -175,6 +175,8 @@ struct WasmSystemImports {
   // MXCSR checks or SSE runtime helper imports (for non-x86 guests).
   bool NativeFloatMath = false;
   bool IsArm64Guest = false;
+  // Static AOT mode: skip SMC TailCache epoch checks on cross-region direct calls/returns.
+  bool OmitDirectModuleEpochCheck = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and
   // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
   // at *DirectFunctionBaseIndex + 1 + i).
@@ -676,6 +678,8 @@ namespace Wasm64 {
     void Op_Copy(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_Add(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_WasmMAdd(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_WasmAddrScaleAdd(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AddSubNoFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNodeWrapper Right, uint32_t Width, bool Subtract,

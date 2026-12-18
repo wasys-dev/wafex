@@ -82,7 +82,8 @@ public:
       std::span<const GuestRegionSpec> Regions,
       uint64_t MemoryPages = 4,
       bool EnableTailChaining = false,
-      bool EnableDirectModuleCalls = false);
+      bool EnableDirectModuleCalls = false,
+      bool StaticAOT = false);
 
 private:
   struct Impl;

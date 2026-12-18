@@ -54,6 +54,7 @@ struct LoadedELF {
   std::vector<Segment> Segments;
   std::vector<Relocation> Relocations;
   std::vector<FuncSymbol> Functions;
+  std::vector<uint64_t> ReturnTargets;
 };
 
 const char* ArchName(FEXCore::GuestArch Arch) {
@@ -200,6 +201,53 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
   // Reserve enough pages for ELF + 32 MiB brk/mmap/stack + 3 MiB TailCache headroom (capped at 4096 pages = 256 MiB).
   const uint64_t NeededBytes = MaxEnd + 35ULL * 1024 * 1024;
   Out.MemoryPages = std::min<uint64_t>(4096, std::max<uint64_t>(1024, (NeededBytes + 65535ULL) / 65536ULL));
+
+  // Statically discover call-return continuation PCs in executable segments so AOT batches
+  // can pack both function entries and return continuations into a single Wasm module.
+  for (const auto& S : Out.Segments) {
+    if ((S.Flags & PF_X) == 0 || S.FileSz == 0 || S.FileOff + S.FileSz > Out.FileBytes.size()) continue;
+    const uint8_t* Code = Out.FileBytes.data() + S.FileOff;
+    if (Out.Arch == FEXCore::GuestArch::Arm64) {
+      for (size_t Off = 0; Off + 4 <= S.FileSz; Off += 4) {
+        uint32_t Insn = 0;
+        std::memcpy(&Insn, Code + Off, 4);
+        if ((Insn & 0xFC000000u) == 0x94000000u || (Insn & 0xFFFFFC1Fu) == 0xD63F0000u) {
+          Out.ReturnTargets.push_back(S.VAddr + Off + 4);
+        }
+      }
+    } else if (Out.Arch == FEXCore::GuestArch::RiscV64 || Out.Arch == FEXCore::GuestArch::RiscV32) {
+      size_t Off = 0;
+      while (Off + 2 <= S.FileSz) {
+        uint16_t Hw = 0;
+        std::memcpy(&Hw, Code + Off, 2);
+        if ((Hw & 3u) != 3u) {
+          if (((Hw & 0xF07Fu) == 0x9002u && ((Hw >> 7) & 0x1Fu) != 0u) ||
+              (!Out.Is64Bit && (Hw & 0xE003u) == 0x2001u)) {
+            Out.ReturnTargets.push_back(S.VAddr + Off + 2);
+          }
+          Off += 2;
+        } else {
+          if (Off + 4 > S.FileSz) break;
+          uint32_t Insn = 0;
+          std::memcpy(&Insn, Code + Off, 4);
+          if ((Insn & 0xFFFu) == 0x0EFu || (Insn & 0x70FFu) == 0x00E7u) {
+            Out.ReturnTargets.push_back(S.VAddr + Off + 4);
+          }
+          Off += 4;
+        }
+      }
+    }
+  }
+  std::sort(Out.ReturnTargets.begin(), Out.ReturnTargets.end());
+  Out.ReturnTargets.erase(std::unique(Out.ReturnTargets.begin(), Out.ReturnTargets.end()), Out.ReturnTargets.end());
+  Out.ReturnTargets.erase(
+      std::remove_if(Out.ReturnTargets.begin(), Out.ReturnTargets.end(), [&](uint64_t PC) {
+        for (const auto& F : Out.Functions) {
+          if (F.Addr == PC) return true;
+        }
+        return PC == Out.Entry;
+      }),
+      Out.ReturnTargets.end());
   return true;
 }
 
@@ -269,6 +317,11 @@ void PrintManifest(const LoadedELF& Elf) {
                 static_cast<unsigned long long>(F.Addr),
                 static_cast<unsigned long long>(F.Size));
   }
+  std::printf("],\"return_targets\":[");
+  for (size_t i = 0; i < Elf.ReturnTargets.size(); ++i) {
+    if (i) std::printf(",");
+    std::printf("\"0x%llx\"", static_cast<unsigned long long>(Elf.ReturnTargets[i]));
+  }
   std::printf("]}\n");
 }
 
@@ -309,7 +362,8 @@ int ServeELF(const LoadedELF& Elf) {
       uint32_t Header[4] {1, 0, 0, 0};
       const auto T0 = std::chrono::steady_clock::now();
       const auto Res = Compiler.CompileBatchRegions(
-          Elf.Arch, Regions, Elf.MemoryPages, /*EnableTailChaining=*/true, /*EnableDirectModuleCalls=*/Direct != 0);
+          Elf.Arch, Regions, Elf.MemoryPages, /*EnableTailChaining=*/true,
+          /*EnableDirectModuleCalls=*/Direct >= 1, /*StaticAOT=*/Direct >= 2);
       const auto T1 = std::chrono::steady_clock::now();
       const uint32_t CompileUs = static_cast<uint32_t>(
           std::chrono::duration_cast<std::chrono::microseconds>(T1 - T0).count());

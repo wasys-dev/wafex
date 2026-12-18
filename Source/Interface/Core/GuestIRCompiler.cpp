@@ -309,7 +309,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     std::span<const GuestRegionSpec> Regions,
     uint64_t MemoryPages,
     bool EnableTailChaining,
-    bool EnableDirectModuleCalls) {
+    bool EnableDirectModuleCalls,
+    bool StaticAOT) {
   GuestBatchCompileResult Result;
   Result.Arch = Arch;
   Result.RegionCount = static_cast<uint32_t>(Regions.size());
@@ -345,6 +346,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
   FEXCore::CPU::WasmSystemImports BaseImports {};
   BaseImports.DirectFlatGuestMemory = true;
   BaseImports.NativeFloatMath = true;
+  BaseImports.OmitDirectModuleEpochCheck = EnableTailChaining && EnableDirectModuleCalls && StaticAOT;
   if (EnableTailChaining) {
     BaseImports.ResolveTailTarget = Manager.FindFunctionImport("env", "WafexResolveTailTarget");
     BaseImports.TailBlockType = Manager.TailBlockTypeIndex();
