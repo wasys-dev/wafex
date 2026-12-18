@@ -443,3 +443,32 @@ void _start(void) {
     assert.ok(jitRes.blockTransitions <= 8, `${arch} pure-JIT LiveSpecGPRs expected <=8 transitions, got ${jitRes.blockTransitions}`);
   }
 });
+
+test('x86_64 offline --emit-aot on indirect-call ELF executes with zero JIT fallback', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const x64IndSrc = path.join(tmpDir, 'x64_indirect_aot.c');
+  fs.writeFileSync(x64IndSrc, `
+#include <stdint.h>
+__attribute__((noinline)) uint64_t leaf_step(uint64_t x) { return (x * 1315423911u) ^ (x >> 3); }
+__attribute__((noinline)) uint64_t run_loop(uint64_t (*volatile fp)(uint64_t), uint64_t n) {
+  uint64_t acc = 7u;
+  for (uint64_t i = 0; i < n; ++i) acc = fp(acc + i);
+  return acc;
+}
+void _start(void) {
+  uint64_t (*volatile fn)(uint64_t) = leaf_step;
+  uint64_t v = run_loop(fn, 64u);
+  __asm__ volatile("syscall" : : "a"(60), "D"((long)(v & 0xffu)) : "rcx", "r11", "memory");
+  __builtin_unreachable();
+}
+`);
+  const elf = path.join(tmpDir, 'x64_indirect_aot');
+  const outWasm = path.join(tmpDir, 'x64_indirect_aot.wasm');
+  const outJson = path.join(tmpDir, 'x64_indirect_aot.json');
+  execFileSync('clang', ['--target=x86_64-linux-gnu', '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x2000000', x64IndSrc, '-o', elf]);
+  const jitRes = await runGuestElf(probePath, elf);
+  execFileSync(probePath, ['--emit-aot', elf, outWasm, outJson, '2', '768']);
+  const aotRes = await runHybridAotElf(probePath, elf, outWasm, outJson);
+  assert.equal(aotRes.arch, 'x86_64');
+  assert.equal(aotRes.exitCode, jitRes.exitCode);
+  assert.equal(aotRes.jitFallbackBlocks, 0, 'x86_64 indirect-call offline AOT expected 0 JIT fallbacks');
+});

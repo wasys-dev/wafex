@@ -1275,6 +1275,56 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         }
       }
       }
+      if ((Header->Op == IR::OP_LOADMEM || Header->Op == IR::OP_LOADMEMTSO ||
+           Header->Op == IR::OP_STOREMEM || Header->Op == IR::OP_STOREMEMTSO)) {
+        const bool IsStore = (Header->Op == IR::OP_STOREMEM || Header->Op == IR::OP_STOREMEMTSO);
+        const uint8_t AddrIdx = IsStore ? IR::IROp_StoreMem::Addr_Index : IR::IROp_LoadMem::Addr_Index;
+        const uint8_t OffsetIdx = IsStore ? IR::IROp_StoreMem::Offset_Index : IR::IROp_LoadMem::Offset_Index;
+        const IR::OrderedNodeWrapper AddrWrap = Header->Args[AddrIdx];
+        const IR::OrderedNodeWrapper OffsetWrap = Header->Args[OffsetIdx];
+        if (OffsetWrap.IsInvalid() && !AddrWrap.IsInvalid() && AddrWrap.IsPointer()) {
+          IR::Ref AddRef = CurrentIR.GetNode(AddrWrap);
+          const auto* AddH = CurrentIR.GetOp<IR::IROp_Header>(AddRef);
+          if (AddH->Op == IR::OP_ADD && AddH->Size == IR::OpSize::i64Bit) {
+            IR::Ref BaseRef = nullptr;
+            IR::Ref ConstRef = nullptr;
+            uint64_t Disp = 0;
+            if (AddH->Args[0].IsPointer() && AddH->Args[1].IsPointer() &&
+                TryGetConstValue(CurrentIR, AddH->Args[1], Disp) && Disp > 0 && Disp <= 0x7fffffffULL) {
+              BaseRef = CurrentIR.GetNode(AddH->Args[0]);
+              ConstRef = CurrentIR.GetNode(AddH->Args[1]);
+            } else if (AddH->Args[1].IsPointer() && AddH->Args[0].IsPointer() &&
+                       TryGetConstValue(CurrentIR, AddH->Args[0], Disp) && Disp > 0 && Disp <= 0x7fffffffULL) {
+              BaseRef = CurrentIR.GetNode(AddH->Args[1]);
+              ConstRef = CurrentIR.GetNode(AddH->Args[0]);
+            }
+            if (BaseRef && ConstRef) {
+              IREmit->ReplaceNodeArgument(Node, AddrIdx, BaseRef);
+              IREmit->ReplaceNodeArgument(Node, OffsetIdx, ConstRef);
+              if (Header->Op == IR::OP_LOADMEM) {
+                auto* M = CurrentIR.GetOp<IR::IROp_LoadMem>(Node);
+                M->OffsetType = IR::MemOffsetType::SXTX;
+                M->OffsetScale = 1;
+              } else if (Header->Op == IR::OP_LOADMEMTSO) {
+                auto* M = CurrentIR.GetOp<IR::IROp_LoadMemTSO>(Node);
+                M->OffsetType = IR::MemOffsetType::SXTX;
+                M->OffsetScale = 1;
+              } else if (Header->Op == IR::OP_STOREMEM) {
+                auto* M = CurrentIR.GetOp<IR::IROp_StoreMem>(Node);
+                M->OffsetType = IR::MemOffsetType::SXTX;
+                M->OffsetScale = 1;
+              } else {
+                auto* M = CurrentIR.GetOp<IR::IROp_StoreMemTSO>(Node);
+                M->OffsetType = IR::MemOffsetType::SXTX;
+                M->OffsetScale = 1;
+              }
+              if (AddRef->GetUses() == 0) {
+                ToRemove.push_back(AddRef);
+              }
+            }
+          }
+        }
+      }
       if ((Header->Op == IR::OP_VFADDSCALARINSERT || Header->Op == IR::OP_VFSUBSCALARINSERT) &&
                  Header->Size == IR::OpSize::i128Bit &&
                  (Header->ElementSize == IR::OpSize::i32Bit || Header->ElementSize == IR::OpSize::i64Bit)) {

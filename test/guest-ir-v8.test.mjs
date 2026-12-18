@@ -1031,3 +1031,24 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rX64.dv.getUint32(Number(bufBase) + 12, true), 0x13572468);
   console.log('[V8 PASS] ARM64 / RISC-V 64 / x86_64 DirectFlatGuestMemory memarg.offset folding');
 }
+
+// 37. VectorOps memarg.offset folding + IR Address-Add folding into LoadMem Offset
+{
+  const bufBase = 0x21000n;
+  const rVec = runWasm(path.join(outDir, 'fexir_arm64_vecmemdisp.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, bufBase);
+    dv.setBigUint64(Number(bufBase) + 16, 0x0123456789abcdefn, true);
+    dv.setBigUint64(Number(bufBase) + 24, 0xfedcba9876543210n, true);
+  });
+  assert.equal(rVec.exitReason, 1n);
+  assert.equal(rVec.dv.getBigUint64(Number(bufBase) + 32, true), 0x0123456789abcdefn);
+  assert.equal(rVec.dv.getBigUint64(Number(bufBase) + 40, true), 0xfedcba9876543210n);
+
+  const rAddMem = runWasm(path.join(outDir, 'fexir_x86_64_addmemdisp.wasm'), (dv, base) => {
+    setGpr(dv, base, 7, bufBase); // rdi
+    dv.setBigUint64(Number(bufBase) + 16, 0x1111222233334444n, true);
+  });
+  assert.equal(rAddMem.exitReason, 1n);
+  assert.equal(getGpr(rAddMem.dv, rAddMem.statePtr, 0), 0x1111222233334444n);
+  console.log('[V8 PASS] ARM64 VectorOps memarg.offset + x86_64 Add->LoadMem Offset folding');
+}

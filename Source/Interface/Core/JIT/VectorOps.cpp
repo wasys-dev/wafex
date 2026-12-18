@@ -641,6 +641,13 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       }
       return;
     }
+    uint32_t FlatDisp = 0;
+    if (!HasMruPageCache && TryExtractFlatConstOffset(*this, Op->Offset, Op->OffsetType, Op->OffsetScale, FlatDisp)) {
+      EmitValue(Function, IR, Op->Addr, GuestEntry);
+      EmitGuestMemoryVectorLoad(*this, IROp->Size, FlatDisp);
+      Function.LocalSet(VectorDestinationLocal(CodeNode));
+      return;
+    }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
     if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
       bool FallbackPreferWrite = false;
@@ -758,6 +765,13 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       }
       return;
     }
+    uint32_t FlatDisp = 0;
+    if (!HasMruPageCache && TryExtractFlatConstOffset(*this, Op->Offset, Op->OffsetType, Op->OffsetScale, FlatDisp)) {
+      EmitValue(Function, IR, Op->Addr, GuestEntry);
+      EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMem");
+      EmitGuestMemoryVectorStore(*this, IROp->Size, FlatDisp);
+      return;
+    }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
     if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
       auto EmitFPRHostStore = [&]() {
@@ -816,6 +830,13 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Require(Op->Class == IR::RegClass::FPR, "Wasm64 vector LoadMemTSO requires FPR class");
     const uint32_t AccessBytes = FPRAccessBytes(IROp->Size, "FPR LoadMemTSO");
     Require(AccessBytes <= sizeof(uint64_t), "Wasm64 FPR TSO loads support only scalar i8/i16/i32/i64");
+    uint32_t FlatDisp = 0;
+    if (TryExtractFlatConstOffset(*this, Op->Offset, Op->OffsetType, Op->OffsetScale, FlatDisp)) {
+      EmitValue(Function, IR, Op->Addr, GuestEntry);
+      EmitGuestMemoryVectorLoad(*this, IROp->Size, FlatDisp);
+      Function.LocalSet(VectorDestinationLocal(CodeNode));
+      return;
+    }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
     EmitGuestMemoryVectorLoad(*this, IROp->Size);
     Function.LocalSet(VectorDestinationLocal(CodeNode));
@@ -826,6 +847,13 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Require(Op->Class == IR::RegClass::FPR, "Wasm64 vector StoreMemTSO requires FPR class");
     const uint32_t AccessBytes = FPRAccessBytes(IROp->Size, "FPR StoreMemTSO");
     Require(AccessBytes <= sizeof(uint64_t), "Wasm64 FPR TSO stores support only scalar i8/i16/i32/i64");
+    uint32_t FlatDisp = 0;
+    if (TryExtractFlatConstOffset(*this, Op->Offset, Op->OffsetType, Op->OffsetScale, FlatDisp)) {
+      EmitValue(Function, IR, Op->Addr, GuestEntry);
+      EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMemTSO");
+      EmitGuestMemoryVectorStore(*this, IROp->Size, FlatDisp);
+      return;
+    }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
     EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMemTSO");
     EmitGuestMemoryVectorStore(*this, IROp->Size);

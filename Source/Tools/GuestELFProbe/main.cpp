@@ -347,8 +347,37 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
         }
       }
     } else if (Out.Arch == FEXCore::GuestArch::X86_64 && !Out.Functions.empty()) {
+      auto TryDecodeX64IndirectCallLen = [](const uint8_t* Buf, size_t Pos, size_t End, size_t& OutLen) -> bool {
+        size_t P = Pos;
+        if (P < End && Buf[P] >= 0x40u && Buf[P] <= 0x4Fu) {
+          ++P;
+        }
+        if (P + 2 > End || Buf[P] != 0xFFu) {
+          return false;
+        }
+        const uint8_t ModRM = Buf[P + 1];
+        if (((ModRM >> 3) & 7u) != 2u) {
+          return false;
+        }
+        const uint8_t Mod = (ModRM >> 6) & 3u;
+        const uint8_t RM = ModRM & 7u;
+        size_t Len = (P - Pos) + 2;
+        if (Mod != 3u && RM == 4u) {
+          if (Pos + Len >= End) return false;
+          const uint8_t SIB = Buf[Pos + Len];
+          ++Len;
+          if (Mod == 0u && (SIB & 7u) == 5u) Len += 4;
+        } else if (Mod == 0u && RM == 5u) {
+          Len += 4;
+        }
+        if (Mod == 1u) Len += 1;
+        else if (Mod == 2u) Len += 4;
+        if (Pos + Len > End) return false;
+        OutLen = Len;
+        return true;
+      };
       for (const auto& F : Out.Functions) {
-        if (F.Addr < S.VAddr || F.Addr + F.Size > S.VAddr + S.FileSz || F.Size < 5) continue;
+        if (F.Addr < S.VAddr || F.Addr + F.Size > S.VAddr + S.FileSz || F.Size < 2) continue;
         const size_t FStart = static_cast<size_t>(F.Addr - S.VAddr);
         const size_t FEnd = FStart + static_cast<size_t>(F.Size);
         for (size_t Off = FStart; Off < FEnd; ++Off) {
@@ -361,8 +390,9 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           auto RecordBackwardLoopHead = [&](uint64_t TargetPC) {
             if (TargetPC >= F.Addr && TargetPC < InsnPC && !KnownFuncAddrs.count(TargetPC)) {
               const size_t TStart = static_cast<size_t>(TargetPC - S.VAddr);
-              for (size_t K = TStart; K + 5 <= Off; ++K) {
-                if (Code[K] == 0xE8u) {
+              for (size_t K = TStart; K + 2 <= Off; ++K) {
+                size_t IndLen = 0;
+                if ((K + 5 <= Off && Code[K] == 0xE8u) || TryDecodeX64IndirectCallLen(Code, K, Off, IndLen)) {
                   Out.ReturnTargets.push_back(TargetPC);
                   break;
                 }
@@ -376,6 +406,12 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
             int32_t Rel32 = 0;
             std::memcpy(&Rel32, Code + Off + 2, 4);
             RecordBackwardLoopHead(static_cast<uint64_t>(static_cast<int64_t>(InsnPC + 6) + Rel32));
+          }
+          size_t IndCallLen = 0;
+          if (TryDecodeX64IndirectCallLen(Code, Off, FEnd, IndCallLen)) {
+            const uint64_t RetPC = S.VAddr + Off + IndCallLen;
+            Out.ReturnTargets.push_back(RetPC);
+            Out.IndirectReturnTargets.push_back(RetPC);
           }
           if (Off + 5 > FEnd || (Code[Off] != 0xE8u && Code[Off] != 0xE9u)) continue;
           int32_t Rel32 = 0;

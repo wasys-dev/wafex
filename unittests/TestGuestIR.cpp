@@ -1235,6 +1235,28 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::X86_64, X64MemDisp.data(), X64MemDisp.size(), 0x2250000, 0x2250000);
     CHECK(RX64MemDisp.Success && !RX64MemDisp.WasmModuleBytes.empty());
     WriteFile(OutDir + "/fexir_x86_64_memdisp.wasm", RX64MemDisp.WasmModuleBytes);
+
+    // 37. VectorOps memarg.offset folding + IR Address-Add folding into LoadMem Offset
+    // ARM64: ldr q0, [x0, #16]; str q0, [x0, #32]; svc #0
+    std::vector<uint8_t> A64VecMemDisp;
+    AppendU32(A64VecMemDisp, 0x3DC00400u); // ldr q0, [x0, #16]
+    AppendU32(A64VecMemDisp, 0x3D800800u); // str q0, [x0, #32]
+    AppendU32(A64VecMemDisp, 0xD4000001u); // svc #0
+    auto RA64VecMemDisp = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64VecMemDisp.data(), A64VecMemDisp.size(), 0x16E000, 0x16E000);
+    CHECK(RA64VecMemDisp.Success && !RA64VecMemDisp.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_vecmemdisp.wasm", RA64VecMemDisp.WasmModuleBytes);
+
+    // x86_64: lea rdx, [rdi+16]; mov rax, [rdx]; syscall (folds Add(rdi, 16) -> LoadMem Offset)
+    const std::vector<uint8_t> X64AddMemDisp = {
+        0x48, 0x8D, 0x57, 0x10, // lea rdx, [rdi+16]
+        0x48, 0x8B, 0x02,       // mov rax, [rdx]
+        0x0F, 0x05,             // syscall
+    };
+    auto RX64AddMemDisp = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X64AddMemDisp.data(), X64AddMemDisp.size(), 0x2260000, 0x2260000);
+    CHECK(RX64AddMemDisp.Success && !RX64AddMemDisp.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_64_addmemdisp.wasm", RX64AddMemDisp.WasmModuleBytes);
   }
 
   // Print CpuStateFrame offsets for V8 verification script

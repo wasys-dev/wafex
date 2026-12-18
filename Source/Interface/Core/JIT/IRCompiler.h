@@ -810,6 +810,8 @@ namespace Wasm64 {
   void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr, uint32_t FlatOffset = 0);
   void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size, uint32_t FlatOffset = 0);
   void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size, uint32_t FlatOffset = 0);
+  bool TryExtractFlatConstOffset(const LoweringContext& Ctx, IR::OrderedNodeWrapper Offset,
+                                 IR::MemOffsetType OffsetType, uint8_t OffsetScale, uint32_t& OutDisp);
   void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState = true, GuestMemoryFaultEmitter EmitFaultState = nullptr);
   void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);

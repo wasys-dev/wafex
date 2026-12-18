@@ -70,6 +70,31 @@ void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestSt
   EmitMemoryFaultCheck(Context, MaterializeGuestState, EmitFaultState);
 }
 
+bool TryExtractFlatConstOffset(const LoweringContext& Ctx, IR::OrderedNodeWrapper Offset,
+                               IR::MemOffsetType OffsetType, uint8_t OffsetScale, uint32_t& OutDisp) {
+  if (!Ctx.SystemImports || !Ctx.SystemImports->DirectFlatGuestMemory ||
+      Ctx.GuestAddressSize != IR::OpSize::i64Bit || Offset.IsInvalid()) {
+    return false;
+  }
+  uint64_t RawConst = 0;
+  if (!Ctx.TryResolveConstantValue(Offset, RawConst)) {
+    return false;
+  }
+  int64_t Extended = 0;
+  switch (OffsetType) {
+  case IR::MemOffsetType::SXTX: Extended = std::bit_cast<int64_t>(RawConst); break;
+  case IR::MemOffsetType::UXTW: Extended = static_cast<int64_t>(static_cast<uint32_t>(RawConst)); break;
+  case IR::MemOffsetType::SXTW: Extended = static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(RawConst))); break;
+  default: return false;
+  }
+  const __int128 Scaled = static_cast<__int128>(Extended) * static_cast<__int128>(OffsetScale);
+  if (Scaled <= 0 || Scaled > 0x7fffffffLL) {
+    return false;
+  }
+  OutDisp = static_cast<uint32_t>(Scaled);
+  return true;
+}
+
 void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState, uint32_t FlatOffset) {
   const uint32_t Width = ScalarSize(Size);
   if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
