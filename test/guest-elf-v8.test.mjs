@@ -121,7 +121,7 @@ const aarch64GccOk = hasTool('aarch64-linux-gnu-gcc');
 
 test('arm64 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
   const elf = path.join(tmpDir, 'test_arm64');
-  execFileSync('clang', ['--target=aarch64-linux-gnu', '-O2', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
+  execFileSync('clang', ['--target=aarch64-linux-gnu', '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
   const res = await runGuestElf(probePath, elf);
   assert.equal(res.arch, 'arm64');
   assert.equal(res.exitCode, 0);
@@ -130,7 +130,7 @@ test('arm64 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT
 
 test('arm32 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
   const elf = path.join(tmpDir, 'test_arm32');
-  execFileSync('clang', ['--target=armv7a-linux-gnueabihf', '-marm', '-O2', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
+  execFileSync('clang', ['--target=armv7a-linux-gnueabihf', '-marm', '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
   const res = await runGuestElf(probePath, elf);
   assert.equal(res.arch, 'arm32');
   assert.equal(res.exitCode, 0);
@@ -139,7 +139,7 @@ test('arm32 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT
 
 test('riscv64 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
   const elf = path.join(tmpDir, 'test_rv64');
-  execFileSync('clang', ['--target=riscv64-linux-gnu', '-O2', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
+  execFileSync('clang', ['--target=riscv64-linux-gnu', '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
   const res = await runGuestElf(probePath, elf);
   assert.equal(res.arch, 'riscv64');
   assert.equal(res.exitCode, 0);
@@ -148,7 +148,7 @@ test('riscv64 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 J
 
 test('riscv32 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
   const elf = path.join(tmpDir, 'test_rv32');
-  execFileSync('clang', ['--target=riscv32-linux-gnu', '-O2', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
+  execFileSync('clang', ['--target=riscv32-linux-gnu', '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
   const res = await runGuestElf(probePath, elf);
   assert.equal(res.arch, 'riscv32');
   assert.equal(res.exitCode, 0);
