@@ -171,6 +171,7 @@ jobs:
             scripts/build-fex-sdk-wasm64.sh \
             --sdk-root "$SDK_ROOT" \
             --build-thunks OFF \
+            --software-mappings ON \
             --code-arena ON \
             --source-dir "$PWD/External/FEX" \
             --build-dir /tmp/wafex-wasm64-build

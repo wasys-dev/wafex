@@ -704,8 +704,14 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   const bool HasRawSyscall =
     SystemImports && (SystemImports->RawSyscallFlags.has_value() ||
                       (SystemImports->RawSyscall0.has_value() && SystemImports->RawSyscall3.has_value()));
+  const bool HasInlineX86Getpid =
+    IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && !HasRawSyscall &&
+    SystemImports && SystemImports->InlineArm64GetpidOffset &&
+    SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
+    (!LastConstantRAX.has_value() || *LastConstantRAX == SystemImports->InlineGetpidNr);
   const bool CanInlineFast =
-    IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && SystemImports && SystemImports->FastSyscall &&
+    IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && !HasInlineX86Getpid &&
+    SystemImports && SystemImports->FastSyscall &&
     SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
     (!LastConstantRAX.has_value() || IsFastInlineSyscall(*LastConstantRAX));
   auto IsArm64LeafSyscall = [](uint64_t Nr) noexcept {
@@ -717,11 +723,6 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     !IsDecodedSyscall && !KnownArm64NonLeaf && HasRawSyscall && SystemImports && SystemImports->FastSyscall &&
     SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
     GuestAddressSize == IR::OpSize::i64Bit;
-  const bool HasInlineX86Getpid =
-    IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && !CanInlineFast &&
-    SystemImports && SystemImports->InlineArm64GetpidOffset &&
-    SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
-    (!LastConstantRAX.has_value() || *LastConstantRAX == SystemImports->InlineGetpidNr);
   const bool LazyMaterialize =
     ((CanInlineFast && HasRawSyscall) || HasInlineX86Getpid) && NextEntryBlockIndex.has_value();
   const bool Arm64LazyMaterialize =
@@ -1708,6 +1709,22 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     }
     if (HasLocalBudget) {
       EmitFlushLocalBudget(Function);
+    }
+    if (SystemImports && SystemImports->FastSyscall) {
+      constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I32Load(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at syscall fallback");
+      Function.If();
+      Function.LocalGet(WasmStateParameter);
+      CallImport(*SystemImports->FastSyscall);
+      Function.If();
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(RipOffset, 3), "Wasm64 could not load guest RIP after fast syscall");
+      Function.LocalSet(WasmScratchLocal1);
+      EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
+                           std::nullopt, GuestEntry, SelfReturnCallRelocs, false, false, FastMem);
+      Function.End();
+      Function.End();
     }
   } else {
     if (CanArm64InlineFast) {
