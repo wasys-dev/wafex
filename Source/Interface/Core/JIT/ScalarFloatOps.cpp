@@ -380,4 +380,92 @@ void EmitScalarFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_
   default: Require(false, "Wasm64 scalar float lowering received unsupported opcode {}", static_cast<uint32_t>(IROp->Op)); return;
   }
 }
+
+void EmitWasmFloatMulAdd(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = Context.IR.GetOp<IR::IROp_WasmFloatMulAdd>(CodeNode);
+  const bool IsF32 = ValidateScalarFloatSizes(IROp, "scalar float mul-add");
+  const bool DeadResult = IsDeadScalarFloatResult(CodeNode, IR::GetName(IROp->Op));
+  auto& Function = Context.Function;
+
+  auto EmitNativeMulAdd = [&](bool UseCachedAcc) {
+    if (DeadResult) return;
+    if (UseCachedAcc) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
+    } else {
+      EmitFPRValue(Function, Context.IR, Op->Acc);
+      EmitFPRValue(Function, Context.IR, Op->Acc);
+    }
+    EmitScalarFloatLaneValue(Function, IsF32);
+    EmitFPRValue(Function, Context.IR, Op->Mul1);
+    EmitScalarFloatLaneValue(Function, IsF32);
+    EmitFPRValue(Function, Context.IR, Op->Mul2);
+    EmitScalarFloatLaneValue(Function, IsF32);
+    if (IsF32) {
+      Function.F32Mul();
+      if (Op->Subtract) Function.F32Sub();
+      else Function.F32Add();
+    } else {
+      Function.F64Mul();
+      if (Op->Subtract) Function.F64Sub();
+      else Function.F64Add();
+    }
+    EmitInsertScalarFloatResult(Function, IsF32);
+    Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+  };
+
+  if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+    if (!DeadResult) {
+      const bool DirectFPR = [&]() {
+        if (!Op->Acc.IsPointer()) return false;
+        const IR::Ref AccNode = Context.IR.GetNode(Op->Acc);
+        if (Context.IR.GetOp<IR::IROp_Header>(AccNode)->Size != IR::OpSize::i128Bit) return false;
+        const IR::PhysicalRegister Reg(AccNode);
+        return Reg.AsRegClass() == IR::RegClass::FPR || Reg.AsRegClass() == IR::RegClass::FPRFixed;
+      }();
+      if (!DirectFPR) {
+        EmitVectorValue(Function, Context.IR, Op->Acc, Context.GuestEntry);
+        Function.LocalSet(WasmSystemVectorLocal);
+      }
+      EmitNativeMulAdd(!DirectFPR);
+    }
+    return;
+  }
+
+  const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
+  if (!DeadResult) {
+    EmitVectorValue(Function, Context.IR, Op->Acc, Context.GuestEntry);
+    Function.LocalSet(WasmSystemVectorLocal);
+  }
+  EmitCheckDefaultMXCSR(Context);
+  Function.IfLikely();
+  EmitNativeMulAdd(!DeadResult);
+  Function.Else();
+  // Non-default MXCSR fallback: Mul1 * Mul2 then Acc +- Prod, preserving exact SSE exception flags.
+  Function.LocalGet(WasmStateParameter);
+  Function.I32Const(static_cast<int32_t>(WasmSSEOperation::Multiply));
+  EmitScalarFloatBits(Context, Op->Mul1, IsF32);
+  EmitScalarFloatBits(Context, Op->Mul2, IsF32);
+  Context.CallImport(Import);
+  Function.LocalSet(WasmSecondaryVectorLocal);
+  Function.LocalGet(WasmSecondaryVectorLocal);
+  Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract mul product bits in WasmFloatMulAdd");
+  Function.LocalSet(WasmArithmeticResultLocal);
+  Function.LocalGet(WasmSecondaryVectorLocal);
+  Require(Function.I64x2ExtractLane(1), "Wasm64 could not extract mul flags in WasmFloatMulAdd");
+  Function.LocalSet(WasmForeignGenerationLocal);
+  EmitSSEArithmeticExceptionIf(Context, WasmForeignGenerationLocal);
+
+  const WasmSSEOperation AddSubOp = Op->Subtract ? WasmSSEOperation::Subtract : WasmSSEOperation::Add;
+  EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, AddSubOp, DeadResult, [&]() {
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      EmitScalarFloatLaneBits(Function, IsF32);
+    } else {
+      EmitScalarFloatBits(Context, Op->Acc, IsF32);
+    }
+    Function.LocalGet(WasmArithmeticResultLocal);
+  });
+  Function.End();
+}
 } // namespace FEXCore::CPU::Wasm64

@@ -783,6 +783,7 @@ namespace Wasm64 {
   void EmitVectorSaturating(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorScalarShift(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitScalarFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitWasmFloatMulAdd(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitScalarFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitFusedFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitCacheLineZero(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);

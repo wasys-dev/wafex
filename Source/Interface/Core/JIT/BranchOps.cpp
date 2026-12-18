@@ -1713,8 +1713,11 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.LocalGet(WasmStateParameter);
         Require(Function.I64Load(RipOffset), "Wasm64 could not load Arm64 RIP after raw syscall");
         Function.LocalSet(WasmScratchLocal1);
+        const std::optional<uint64_t> InlineNextRIP =
+            LastConstantRIP ? std::optional<uint64_t>{*LastConstantRIP + SystemImports->InlineGetpidRipAdvance}
+                            : std::nullopt;
         EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
-                             std::nullopt, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
+                             InlineNextRIP, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
       }
       Function.End();
     }
@@ -1770,8 +1773,11 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         } else {
           Function.LocalSet(WasmScratchLocal1);
         }
+        const std::optional<uint64_t> InlineNextRIP =
+            LastConstantRIP ? std::optional<uint64_t>{*LastConstantRIP + SystemImports->InlineGetpidRipAdvance}
+                            : std::nullopt;
         EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
-                             std::nullopt, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
+                             InlineNextRIP, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
       }
       Function.End();
     }

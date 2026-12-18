@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runGuestElf } from './run-guest-elf.mjs';
+import { runGuestElf, runOfflineAotElf } from './run-guest-elf.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -183,3 +183,21 @@ test('arm64 static glibc Linux ELF executes malloc/printf/clock_gettime/FP on un
   assert.equal(res.exitCode, 0);
   assert.equal(res.stdout, 'len=12 str=sysmalloc-ok sum=27.5 t=1\n');
 });
+
+for (const [arch, target, textBase] of [
+  ['arm64', 'aarch64-linux-gnu', '0x400000'],
+  ['riscv64', 'riscv64-linux-gnu', '0x400000'],
+  ['x86_64', 'x86_64-linux-gnu', '0x2000000'],
+]) {
+  test(`${arch} offline --emit-aot executes standalone Wasm module with zero JIT fallback`, { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+    const elf = path.join(tmpDir, `aot_${arch}`);
+    const outWasm = path.join(tmpDir, `aot_${arch}.wasm`);
+    const outJson = path.join(tmpDir, `aot_${arch}.json`);
+    execFileSync('clang', [`--target=${target}`, '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', `-Wl,-Ttext=${textBase}`, freestandingPath, '-o', elf]);
+    execFileSync(probePath, ['--emit-aot', elf, outWasm, outJson, '2', '768']);
+    const res = await runOfflineAotElf(elf, outWasm, outJson);
+    assert.equal(res.arch, arch);
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.stdout, '3d8ebd3f\n');
+  });
+}

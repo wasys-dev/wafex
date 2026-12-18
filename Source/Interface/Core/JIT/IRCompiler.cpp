@@ -5477,6 +5477,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         HasInlineableSyscall = true;
       }
       if (IROp->Op == IR::IROps::OP_VFADDSCALARINSERT || IROp->Op == IR::IROps::OP_VFSUBSCALARINSERT ||
+          IROp->Op == IR::IROps::OP_WASMFLOATMULADD ||
           IROp->Op == IR::IROps::OP_VFMULSCALARINSERT || IROp->Op == IR::IROps::OP_VFDIVSCALARINSERT ||
           IROp->Op == IR::IROps::OP_VFSQRTSCALARINSERT || IROp->Op == IR::IROps::OP_VFADD ||
           IROp->Op == IR::IROps::OP_VFSUB || IROp->Op == IR::IROps::OP_VFMUL ||
@@ -8890,6 +8891,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_VTBX1:
           case IR::IROps::OP_VFADDSCALARINSERT:
           case IR::IROps::OP_VFSUBSCALARINSERT:
+          case IR::IROps::OP_WASMFLOATMULADD:
           case IR::IROps::OP_VFMULSCALARINSERT:
           case IR::IROps::OP_VFDIVSCALARINSERT:
           case IR::IROps::OP_VFSQRTSCALARINSERT:
@@ -9105,6 +9107,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VFSQRTSCALARINSERT:
       case IR::IROps::OP_VFTOFSCALARINSERT:
       case IR::IROps::OP_VFDIVSCALARINSERT: EmitScalarFloat(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_WASMFLOATMULADD: EmitWasmFloatMulAdd(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VFADD:
       case IR::IROps::OP_VFSUB:
       case IR::IROps::OP_VFMUL:

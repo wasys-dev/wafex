@@ -778,6 +778,44 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         } else {
           TryFuseShiftALU(Header->Args[0], Header->Args[1]) || TryFuseShiftALU(Header->Args[1], Header->Args[0]);
         }
+      } else if ((Header->Op == IR::OP_VFADDSCALARINSERT || Header->Op == IR::OP_VFSUBSCALARINSERT) &&
+                 Header->Size == IR::OpSize::i128Bit &&
+                 (Header->ElementSize == IR::OpSize::i32Bit || Header->ElementSize == IR::OpSize::i64Bit)) {
+        const bool IsSub = (Header->Op == IR::OP_VFSUBSCALARINSERT);
+        IR::OrderedNodeWrapper Vec1Wrap = IsSub
+            ? CurrentIR.GetOp<IR::IROp_VFSubScalarInsert>(Node)->Vector1
+            : CurrentIR.GetOp<IR::IROp_VFAddScalarInsert>(Node)->Vector1;
+        IR::OrderedNodeWrapper Vec2Wrap = IsSub
+            ? CurrentIR.GetOp<IR::IROp_VFSubScalarInsert>(Node)->Vector2
+            : CurrentIR.GetOp<IR::IROp_VFAddScalarInsert>(Node)->Vector2;
+        const bool ZeroUpper = IsSub
+            ? CurrentIR.GetOp<IR::IROp_VFSubScalarInsert>(Node)->ZeroUpperBits
+            : CurrentIR.GetOp<IR::IROp_VFAddScalarInsert>(Node)->ZeroUpperBits;
+        auto TryFuseFloatMulAdd = [&](IR::OrderedNodeWrapper AccWrap, IR::OrderedNodeWrapper MulWrap) -> bool {
+          if (AccWrap.IsInvalid() || !AccWrap.IsPointer() || MulWrap.IsInvalid() || !MulWrap.IsPointer()) {
+            return false;
+          }
+          IR::Ref MulRef = CurrentIR.GetNode(MulWrap);
+          const auto* MulH = CurrentIR.GetOp<IR::IROp_Header>(MulRef);
+          if (MulH->Op != IR::OP_VFMULSCALARINSERT || MulH->Size != Header->Size ||
+              MulH->ElementSize != Header->ElementSize || MulRef->GetUses() != 1) {
+            return false;
+          }
+          const auto* MulOp = CurrentIR.GetOp<IR::IROp_VFMulScalarInsert>(MulRef);
+          if (!MulOp->Vector1.IsPointer() || !MulOp->Vector2.IsPointer()) return false;
+          IREmit->SetWriteCursorBefore(Node);
+          auto Fused = IREmit->_WasmFloatMulAdd(
+              Header->Size, Header->ElementSize,
+              CurrentIR.GetNode(AccWrap), CurrentIR.GetNode(MulOp->Vector1), CurrentIR.GetNode(MulOp->Vector2),
+              IsSub);
+          IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+          ToRemove.push_back(Node);
+          ToRemove.push_back(MulRef);
+          return true;
+        };
+        if (!TryFuseFloatMulAdd(Vec1Wrap, Vec2Wrap) && !IsSub && ZeroUpper) {
+          TryFuseFloatMulAdd(Vec2Wrap, Vec1Wrap);
+        }
       }
     }
   }

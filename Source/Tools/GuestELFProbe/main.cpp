@@ -227,6 +227,8 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           const uint64_t RetPC = S.VAddr + Off + 4;
           Out.ReturnTargets.push_back(RetPC);
           Out.IndirectReturnTargets.push_back(RetPC);
+        } else if ((Insn & 0xFFE0001Fu) == 0xD4000001u && Off + 4 < S.FileSz) {
+          Out.ReturnTargets.push_back(S.VAddr + Off + 4);
         }
       }
     } else if (Out.Arch == FEXCore::GuestArch::RiscV64 || Out.Arch == FEXCore::GuestArch::RiscV32) {
@@ -258,6 +260,8 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
             const uint64_t RetPC = S.VAddr + Off + 4;
             Out.ReturnTargets.push_back(RetPC);
             Out.IndirectReturnTargets.push_back(RetPC);
+          } else if (Insn == 0x00000073u && Off + 4 < S.FileSz) {
+            Out.ReturnTargets.push_back(S.VAddr + Off + 4);
           }
           Off += 4;
         }
@@ -267,8 +271,11 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
         if (F.Addr < S.VAddr || F.Addr + F.Size > S.VAddr + S.FileSz || F.Size < 5) continue;
         const size_t FStart = static_cast<size_t>(F.Addr - S.VAddr);
         const size_t FEnd = FStart + static_cast<size_t>(F.Size);
-        for (size_t Off = FStart; Off + 5 <= FEnd; ++Off) {
-          if (Code[Off] != 0xE8u) continue;
+        for (size_t Off = FStart; Off < FEnd; ++Off) {
+          if (Off + 2 < FEnd && Code[Off] == 0x0Fu && Code[Off + 1] == 0x05u) {
+            Out.ReturnTargets.push_back(S.VAddr + Off + 2);
+          }
+          if (Off + 5 > FEnd || Code[Off] != 0xE8u) continue;
           int32_t Rel32 = 0;
           std::memcpy(&Rel32, Code + Off + 1, 4);
           const uint64_t RetPC = S.VAddr + Off + 5;
@@ -308,7 +315,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
   return true;
 }
 
-void PrintManifest(const LoadedELF& Elf) {
+void PrintManifestFields(FILE* Out, const LoadedELF& Elf) {
   using FEXCore::Core::CpuStateFrame;
   const uint64_t ExtOffset = offsetof(CpuStateFrame, State.GuestExt.ExtGPR[0]);
   const uint64_t GregsOffset = offsetof(CpuStateFrame, State.gregs[0]);
@@ -319,7 +326,7 @@ void PrintManifest(const LoadedELF& Elf) {
   const uint64_t SyscallNrOffset = offsetof(CpuStateFrame, State.GuestExt.SyscallNr);
   const uint64_t SyscallArgsOffset = offsetof(CpuStateFrame, State.GuestExt.SyscallArgs[0]);
 
-  std::printf("{\"arch\":\"%s\",\"is64\":%s,\"entry\":\"0x%llx\",\"phdr\":\"0x%llx\",\"phent\":%u,\"phnum\":%u,\"memory_pages\":%llu,\"stack_top\":\"0x%llx\",",
+  std::fprintf(Out, "{\"arch\":\"%s\",\"is64\":%s,\"entry\":\"0x%llx\",\"phdr\":\"0x%llx\",\"phent\":%u,\"phnum\":%u,\"memory_pages\":%llu,\"stack_top\":\"0x%llx\",",
               ArchName(Elf.Arch), Elf.Is64Bit ? "true" : "false",
               static_cast<unsigned long long>(Elf.Entry),
               static_cast<unsigned long long>(Elf.PhdrAddr),
@@ -327,7 +334,7 @@ void PrintManifest(const LoadedELF& Elf) {
               static_cast<unsigned>(Elf.Phnum),
               static_cast<unsigned long long>(Elf.MemoryPages),
               static_cast<unsigned long long>(Elf.MemoryPages * 65536ULL));
-  std::printf("\"frame\":{\"size\":%zu,\"rip\":%llu,\"gregs\":%llu,\"extgpr\":%llu,\"xmm\":%llu,\"budget\":%llu,"
+  std::fprintf(Out, "\"frame\":{\"size\":%zu,\"rip\":%llu,\"gregs\":%llu,\"extgpr\":%llu,\"xmm\":%llu,\"budget\":%llu,"
               "\"tpidr\":%llu,\"syscall_nr\":%llu,\"syscall_args\":%llu,"
               "\"tail_cache_ptr\":%llu,\"global_epoch_ptr\":%llu,\"fast_pid_off\":%llu},"
               "\"tail_cache\":{\"size\":%zu,\"entries_off\":%zu,\"bytes\":%zu},",
@@ -346,58 +353,63 @@ void PrintManifest(const LoadedELF& Elf) {
               FEXCore::CPU::WasmTailCacheSize,
               offsetof(FEXCore::CPU::WasmTailCache, Entries),
               sizeof(FEXCore::CPU::WasmTailCache));
-  std::printf("\"segments\":[");
+  std::fprintf(Out, "\"segments\":[");
   for (size_t i = 0; i < Elf.Segments.size(); ++i) {
     const auto& S = Elf.Segments[i];
-    if (i) std::printf(",");
-    std::printf("{\"vaddr\":\"0x%llx\",\"memsz\":%llu,\"filesz\":%llu,\"offset\":%llu,\"flags\":%u}",
+    if (i) std::fprintf(Out, ",");
+    std::fprintf(Out, "{\"vaddr\":\"0x%llx\",\"memsz\":%llu,\"filesz\":%llu,\"offset\":%llu,\"flags\":%u}",
                 static_cast<unsigned long long>(S.VAddr),
                 static_cast<unsigned long long>(S.MemSz),
                 static_cast<unsigned long long>(S.FileSz),
                 static_cast<unsigned long long>(S.FileOff),
                 S.Flags);
   }
-  std::printf("],\"relocations\":[");
+  std::fprintf(Out, "],\"relocations\":[");
   for (size_t i = 0; i < Elf.Relocations.size(); ++i) {
     const auto& R = Elf.Relocations[i];
-    if (i) std::printf(",");
-    std::printf("{\"addr\":\"0x%llx\",\"val\":\"0x%llx\"}",
+    if (i) std::fprintf(Out, ",");
+    std::fprintf(Out, "{\"addr\":\"0x%llx\",\"val\":\"0x%llx\"}",
                 static_cast<unsigned long long>(R.Addr),
                 static_cast<unsigned long long>(R.Val));
   }
-  std::printf("],\"functions\":[");
+  std::fprintf(Out, "],\"functions\":[");
   for (size_t i = 0; i < Elf.Functions.size(); ++i) {
     const auto& F = Elf.Functions[i];
-    if (i) std::printf(",");
-    std::printf("{\"name\":\"%s\",\"addr\":\"0x%llx\",\"size\":%llu}",
+    if (i) std::fprintf(Out, ",");
+    std::fprintf(Out, "{\"name\":\"%s\",\"addr\":\"0x%llx\",\"size\":%llu}",
                 F.Name.c_str(),
                 static_cast<unsigned long long>(F.Addr),
                 static_cast<unsigned long long>(F.Size));
   }
-  std::printf("],\"return_targets\":[");
+  std::fprintf(Out, "],\"return_targets\":[");
   for (size_t i = 0; i < Elf.ReturnTargets.size(); ++i) {
-    if (i) std::printf(",");
-    std::printf("\"0x%llx\"", static_cast<unsigned long long>(Elf.ReturnTargets[i]));
+    if (i) std::fprintf(Out, ",");
+    std::fprintf(Out, "\"0x%llx\"", static_cast<unsigned long long>(Elf.ReturnTargets[i]));
   }
-  std::printf("],\"indirect_return_targets\":[");
+  std::fprintf(Out, "],\"indirect_return_targets\":[");
   for (size_t i = 0; i < Elf.IndirectReturnTargets.size(); ++i) {
-    if (i) std::printf(",");
-    std::printf("\"0x%llx\"", static_cast<unsigned long long>(Elf.IndirectReturnTargets[i]));
+    if (i) std::fprintf(Out, ",");
+    std::fprintf(Out, "\"0x%llx\"", static_cast<unsigned long long>(Elf.IndirectReturnTargets[i]));
   }
-  std::printf("],\"call_graph\":{");
+  std::fprintf(Out, "],\"call_graph\":{");
   bool FirstCg = true;
   for (const auto& [Callee, Rets] : Elf.CallGraph) {
     if (Rets.empty()) continue;
-    if (!FirstCg) std::printf(",");
+    if (!FirstCg) std::fprintf(Out, ",");
     FirstCg = false;
-    std::printf("\"0x%llx\":[", static_cast<unsigned long long>(Callee));
+    std::fprintf(Out, "\"0x%llx\":[", static_cast<unsigned long long>(Callee));
     for (size_t i = 0; i < Rets.size(); ++i) {
-      if (i) std::printf(",");
-      std::printf("\"0x%llx\"", static_cast<unsigned long long>(Rets[i]));
+      if (i) std::fprintf(Out, ",");
+      std::fprintf(Out, "\"0x%llx\"", static_cast<unsigned long long>(Rets[i]));
     }
-    std::printf("]");
+    std::fprintf(Out, "]");
   }
-  std::printf("}}\n");
+  std::fprintf(Out, "}");
+}
+
+void PrintManifest(const LoadedELF& Elf) {
+  PrintManifestFields(stdout, Elf);
+  std::printf("}\n");
 }
 
 int ServeELF(const LoadedELF& Elf) {
@@ -538,6 +550,100 @@ int ServeELF(const LoadedELF& Elf) {
   return 0;
 }
 
+int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* OutJsonPath,
+                   int Direct, uint32_t MaxInsns) {
+  struct OrderedEntry {
+    uint64_t Addr;
+    bool IsRet;
+  };
+  std::vector<OrderedEntry> Ordered;
+  std::unordered_map<uint64_t, bool> Seen;
+  Ordered.push_back({Elf.Entry, false});
+  Seen[Elf.Entry] = true;
+  for (const auto& F : Elf.Functions) {
+    if (F.Name == "_start") continue;
+    if (Seen.emplace(F.Addr, true).second) {
+      Ordered.push_back({F.Addr, Direct >= 1});
+    }
+  }
+  for (uint64_t RAddr : Elf.ReturnTargets) {
+    if (Seen.emplace(RAddr, true).second) {
+      Ordered.push_back({RAddr, true});
+    }
+  }
+
+  std::vector<Wafex::GuestIR::GuestRegionSpec> Regions;
+  Regions.reserve(Ordered.size());
+  for (const auto& E : Ordered) {
+    const bool IsThumb = (Elf.Arch == FEXCore::GuestArch::Arm32) && ((E.Addr & 1ULL) != 0);
+    const uint64_t PC = (Elf.Arch == FEXCore::GuestArch::Arm32) ? (E.Addr & ~1ULL) : E.Addr;
+    std::vector<uint64_t> AllowedRets;
+    if (Direct >= 1) {
+      auto CgIt = Elf.CallGraph.find(E.Addr);
+      if (CgIt != Elf.CallGraph.end()) {
+        AllowedRets.insert(AllowedRets.end(), CgIt->second.begin(), CgIt->second.end());
+      }
+      AllowedRets.insert(AllowedRets.end(), Elf.IndirectReturnTargets.begin(), Elf.IndirectReturnTargets.end());
+    }
+    for (const auto& S : Elf.Segments) {
+      if (PC >= S.VAddr && PC < S.VAddr + S.FileSz && S.FileOff + S.FileSz <= Elf.FileBytes.size()) {
+        Wafex::GuestIR::GuestRegionSpec Spec;
+        Spec.Code = Elf.FileBytes.data() + S.FileOff;
+        Spec.CodeSize = static_cast<size_t>(S.FileSz);
+        Spec.BasePC = S.VAddr;
+        Spec.EntryPC = PC;
+        Spec.MaxInstructions = MaxInsns;
+        Spec.IsThumb = IsThumb;
+        Spec.IsReturnTarget = E.IsRet;
+        Spec.AllowedReturnTargets = std::move(AllowedRets);
+        Regions.push_back(std::move(Spec));
+        break;
+      }
+    }
+  }
+
+  Wafex::GuestIR::GuestIRCompiler Compiler;
+  const auto T0 = std::chrono::steady_clock::now();
+  const auto Res = Compiler.CompileBatchRegions(
+      Elf.Arch, Regions, Elf.MemoryPages, /*EnableTailChaining=*/true,
+      /*EnableDirectModuleCalls=*/Direct >= 1, /*StaticAOT=*/Direct >= 2);
+  const auto T1 = std::chrono::steady_clock::now();
+  const uint32_t CompileUs = static_cast<uint32_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(T1 - T0).count());
+  if (!Res.Success) {
+    std::fprintf(stderr, "EmitOfflineAot error: %s\n", Res.Error.c_str());
+    return 1;
+  }
+
+  FILE* WasmOut = std::fopen(OutWasmPath, "wb");
+  if (!WasmOut) {
+    std::fprintf(stderr, "Failed to open %s for writing\n", OutWasmPath);
+    return 1;
+  }
+  const size_t Written = std::fwrite(Res.WasmModuleBytes.data(), 1, Res.WasmModuleBytes.size(), WasmOut);
+  std::fclose(WasmOut);
+  if (Written != Res.WasmModuleBytes.size()) {
+    std::fprintf(stderr, "Short write to %s\n", OutWasmPath);
+    return 1;
+  }
+
+  FILE* JsonOut = std::fopen(OutJsonPath, "wb");
+  if (!JsonOut) {
+    std::fprintf(stderr, "Failed to open %s for writing\n", OutJsonPath);
+    return 1;
+  }
+  PrintManifestFields(JsonOut, Elf);
+  std::fprintf(JsonOut, ",\"aot_mode\":%d,\"fex_compile_us\":%u,\"aot_regions\":[", Direct, CompileUs);
+  for (size_t i = 0; i < Ordered.size(); ++i) {
+    if (i) std::fprintf(JsonOut, ",");
+    std::fprintf(JsonOut, "{\"addr\":\"0x%llx\",\"export\":\"b%zu\"}",
+                 static_cast<unsigned long long>(Ordered[i].Addr), i);
+  }
+  std::fprintf(JsonOut, "]}\n");
+  std::fclose(JsonOut);
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -549,8 +655,8 @@ int main(int argc, char** argv) {
   LogMan::Msg::InstallHandler([](LogMan::DebugLevels, const char* Msg) {
     std::fprintf(stderr, "FEXCore MSG: %s\n", Msg ? Msg : "(null)");
   });
-  if (argc != 3) {
-    std::fprintf(stderr, "Usage: %s <--load|--serve> <guest-elf>\n", argv[0]);
+  if (argc < 3) {
+    std::fprintf(stderr, "Usage: %s <--load|--serve|--emit-aot> <guest-elf> [out.wasm out.json [mode [maxInsns]]]\n", argv[0]);
     return 2;
   }
   const std::string Mode = argv[1];
@@ -566,6 +672,15 @@ int main(int argc, char** argv) {
   }
   if (Mode == "--serve") {
     return ServeELF(Elf);
+  }
+  if (Mode == "--emit-aot") {
+    if (argc < 5 || argc > 7) {
+      std::fprintf(stderr, "Usage: %s --emit-aot <guest-elf> <out.wasm> <out.json> [mode [maxInsns]]\n", argv[0]);
+      return 2;
+    }
+    const int Direct = (argc >= 6) ? std::atoi(argv[5]) : 2;
+    const uint32_t MaxInsns = (argc >= 7) ? static_cast<uint32_t>(std::strtoul(argv[6], nullptr, 10)) : 768u;
+    return EmitOfflineAot(Elf, argv[3], argv[4], Direct, MaxInsns);
   }
   std::fprintf(stderr, "Unknown mode: %s\n", Mode.c_str());
   return 2;

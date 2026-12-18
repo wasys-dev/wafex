@@ -235,7 +235,7 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
 
   const retRegIdx = (manifest.arch === 'arm64' || manifest.arch === 'arm32' || manifest.arch === 'x86_64') ? 0 : 10;
   const retRegOff = frameBase + frame.gregs + retRegIdx * 8;
-  const isFastPidArch = manifest.arch === 'arm64' || manifest.arch === 'riscv64';
+  const isFastPidArch = manifest.arch === 'arm64' || manifest.arch === 'riscv64' || manifest.arch === 'x86_64';
   const syscallTable = makeSyscallTable(manifest.arch);
   const traceSyscalls = Boolean(process.env.TRACE_SYSCALLS);
   const enableFastPid = Boolean(process.env.WAFEX_FAST_PID);
@@ -316,7 +316,8 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
       const nr = isX64Syscall
         ? Number(view.getBigUint64(frameBase + frame.gregs, true))
         : Number(view.getBigUint64(syscallNrOff, true));
-      if (isFastPidArch && nr === 172 && !traceSyscalls) {
+      if (isFastPidArch && !traceSyscalls &&
+          ((manifest.arch === 'x86_64' && nr === 39) || (manifest.arch !== 'x86_64' && nr === 172))) {
         view.setBigUint64(retRegOff, 1000n, true);
         continue;
       }
@@ -481,6 +482,163 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
     syscallCount,
     totalWasmBytes,
     totalDecodedInsns,
+  };
+}
+
+export async function runOfflineAotElf(elfPath, aotWasmPath, aotManifestPath, {
+  maxSteps = 200000,
+  captureStdout = true,
+} = {}) {
+  const manifest = JSON.parse(fs.readFileSync(aotManifestPath, 'utf8'));
+  const wasmBytes = fs.readFileSync(aotWasmPath);
+  const frame = manifest.frame;
+  const frameBase = 4096;
+  const memory = new WebAssembly.Memory({
+    initial: BigInt(manifest.memory_pages),
+    maximum: BigInt(manifest.memory_pages),
+    shared: true,
+    address: 'i64',
+  });
+  const bytes = new Uint8Array(memory.buffer);
+  const view = new DataView(memory.buffer);
+  const elfBytes = fs.readFileSync(elfPath);
+
+  for (const seg of manifest.segments) {
+    const vaddr = Number(BigInt(seg.vaddr));
+    bytes.fill(0, vaddr, vaddr + seg.memsz);
+    bytes.set(elfBytes.subarray(seg.offset, seg.offset + seg.filesz), vaddr);
+  }
+  for (const rel of manifest.relocations || []) {
+    view.setBigUint64(Number(BigInt(rel.addr)), BigInt(rel.val), true);
+  }
+
+  const tailCacheBase = bytes.length - 2 * 1024 * 1024;
+  const globalEpochAddr = tailCacheBase - 64;
+  const stackTop = tailCacheBase - 4096;
+  const tc = manifest.tail_cache;
+  bytes.fill(0, frameBase, frameBase + frame.size);
+  view.setBigUint64(globalEpochAddr, 1n, true);
+  view.setBigUint64(tailCacheBase, 1n, true);
+  view.setBigUint64(frameBase + frame.tail_cache_ptr, BigInt(tailCacheBase), true);
+  view.setBigUint64(frameBase + frame.global_epoch_ptr, BigInt(globalEpochAddr), true);
+  if (frame.fast_pid_off) {
+    view.setBigUint64(frameBase + frame.fast_pid_off, 1000n, true);
+  }
+
+  const setGpr = (idx, val) => {
+    const off = idx < 16 ? frameBase + frame.gregs + idx * 8 : frameBase + frame.extgpr + (idx - 16) * 8;
+    view.setBigUint64(off, BigInt.asUintN(64, BigInt(val)), true);
+  };
+  const getGpr = idx => {
+    const off = idx < 16 ? frameBase + frame.gregs + idx * 8 : frameBase + frame.extgpr + (idx - 16) * 8;
+    return view.getBigUint64(off, true);
+  };
+  const sp = stackTop - 1024;
+  if (manifest.arch === 'arm64') setGpr(31, sp);
+  else if (manifest.arch === 'x86_64') setGpr(4, sp);
+  else setGpr(2, sp);
+  view.setBigUint64(frameBase + frame.rip, BigInt(manifest.entry), true);
+  const budgetOff = frameBase + frame.budget;
+  const frameBaseBig = BigInt(frameBase);
+
+  const table = new WebAssembly.Table({ element: 'anyfunc', initial: 4096n, address: 'i64' });
+  const pcToSlot = new Map();
+  const installTailCache = (pc, slot) => {
+    const idx = Number((pc ^ (pc >> 16n) ^ (pc >> 48n)) & BigInt(tc.size - 1));
+    const off = tailCacheBase + tc.entries_off + idx * 16;
+    view.setBigUint64(off, pc, true);
+    view.setUint32(off + 8, slot, true);
+    view.setUint32(off + 12, 1, true);
+  };
+  const WafexResolveTailTarget = () => {
+    const rip = view.getBigUint64(frameBase + frame.rip, true);
+    const slot = pcToSlot.get(rip);
+    if (slot !== undefined) {
+      installTailCache(rip, slot);
+      return BigInt(slot);
+    }
+    return 0n;
+  };
+
+  const t0 = performance.now();
+  const mod = await WebAssembly.compile(wasmBytes);
+  const inst = await WebAssembly.instantiate(mod, {
+    env: { memory, __indirect_function_table: table, WafexResolveTailTarget },
+  });
+  const instantiateMs = performance.now() - t0;
+
+  const blocks = new Map();
+  let nextSlot = 1;
+  for (const r of manifest.aot_regions || []) {
+    const pc = BigInt(r.addr);
+    const fn = inst.exports[r.export];
+    assert.equal(typeof fn, 'function', `Missing AOT export ${r.export}`);
+    const slot = nextSlot++;
+    table.set(BigInt(slot), fn);
+    pcToSlot.set(pc, slot);
+    installTailCache(pc, slot);
+    blocks.set(pc, fn);
+  }
+
+  const syscallTable = makeSyscallTable(manifest.arch);
+  const retRegIdx = manifest.arch === 'arm64' || manifest.arch === 'arm32' ? 0 : (manifest.arch === 'x86_64' ? 0 : 10);
+  const stdoutChunks = [];
+  let exitCode;
+  let blockTransitions = 0;
+
+  const execStart = performance.now();
+  for (let step = 0; step < maxSteps; ++step) {
+    const pc = view.getBigUint64(frameBase + frame.rip, true);
+    const fn = blocks.get(pc);
+    assert.ok(fn, `Offline AOT missing region for PC=0x${pc.toString(16)}`);
+    view.setUint32(budgetOff, 0x7fffffff, true);
+    ++blockTransitions;
+    const reason = fn(frameBaseBig);
+    if (reason === 0n) continue;
+    const isX64Syscall = manifest.arch === 'x86_64' && (reason === 1n || reason === 7n);
+    assert.ok(reason === 1n || isX64Syscall, `Unexpected offline AOT exitReason ${reason}`);
+    if (isX64Syscall && reason === 1n) {
+      const curRip = view.getBigUint64(frameBase + frame.rip, true);
+      view.setBigUint64(frameBase + frame.rip, curRip + 2n, true);
+    }
+    const nr = isX64Syscall
+      ? Number(view.getBigUint64(frameBase + frame.gregs, true))
+      : Number(view.getBigUint64(frameBase + frame.syscall_nr, true));
+    const x64ArgReg = [7, 6, 2, 10, 8, 9];
+    const arg = i => isX64Syscall
+      ? Number(view.getBigUint64(frameBase + frame.gregs + x64ArgReg[i] * 8, true))
+      : Number(view.getBigUint64(frameBase + frame.syscall_args + i * 8, true));
+    const name = syscallTable[nr] ?? `unknown_${nr}`;
+    if (name === 'exit' || name === 'exit_group') {
+      exitCode = arg(0) & 255;
+      break;
+    } else if (name === 'write') {
+      const fd = arg(0);
+      const ptr = arg(1);
+      const count = arg(2);
+      const slice = Buffer.from(bytes.subarray(ptr, ptr + count));
+      if (fd === 1) {
+        if (captureStdout) stdoutChunks.push(slice);
+        else process.stdout.write(slice);
+      }
+      setGpr(retRegIdx, count);
+    } else if (name === 'getpid') {
+      setGpr(retRegIdx, 1000n);
+    } else {
+      throw new Error(`Unhandled offline AOT ${manifest.arch} syscall ${nr} (${name})`);
+    }
+  }
+  const execOnlyMs = performance.now() - execStart;
+  assert.notEqual(exitCode, undefined, 'Offline AOT ELF did not exit within maxSteps');
+  return {
+    arch: manifest.arch,
+    exitCode,
+    stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+    instantiateMs,
+    execOnlyMs,
+    regionCount: blocks.size,
+    blockTransitions,
+    aotWasmBytes: wasmBytes.byteLength,
   };
 }
 
