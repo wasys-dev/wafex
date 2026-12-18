@@ -368,6 +368,16 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
             ? Shifted
             : static_cast<uint64_t>(static_cast<int64_t>(Shifted << (64 - Op->Width)) >> (64 - Op->Width));
           EmitFoldedConst(Val);
+        } else if (Op->lsb == 0 && Op->Src.IsPointer()) {
+          IR::Ref SrcNode = CurrentIR.GetNode(Op->Src);
+          const auto* SrcH = CurrentIR.GetOp<IR::IROp_Header>(SrcNode);
+          if (SrcH->Op == IR::OP_SBFE && SrcH->Size == Header->Size) {
+            const auto* Inner = CurrentIR.GetOp<IR::IROp_Sbfe>(SrcNode);
+            if (Inner->lsb == 0 && Inner->Width <= Op->Width) {
+              IREmit->ReplaceUsesWithAfter(Node, SrcNode, Node);
+              ToRemove.push_back(Node);
+            }
+          }
         }
         break;
       }

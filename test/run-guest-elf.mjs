@@ -214,12 +214,12 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
 
   const retRegIdx = (manifest.arch === 'arm64' || manifest.arch === 'arm32') ? 0 : 10;
   const retRegOff = frameBase + frame.gregs + retRegIdx * 8;
-  const isArm64 = manifest.arch === 'arm64';
+  const isFastPidArch = manifest.arch === 'arm64' || manifest.arch === 'riscv64';
   const syscallTable = makeSyscallTable(manifest.arch);
   const traceSyscalls = Boolean(process.env.TRACE_SYSCALLS);
   const enableFastPid = Boolean(process.env.WAFEX_FAST_PID);
   if (frame.fast_pid_off) {
-    view.setBigUint64(frameBase + frame.fast_pid_off, (isArm64 && !traceSyscalls && enableFastPid) ? 1000n : 0n, true);
+    view.setBigUint64(frameBase + frame.fast_pid_off, (isFastPidArch && !traceSyscalls && enableFastPid) ? 1000n : 0n, true);
   }
 
   const table = new WebAssembly.Table({ element: 'anyfunc', initial: 4096n, address: 'i64' });
@@ -289,7 +289,7 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
 
       ++syscallCount;
       const nr = Number(view.getBigUint64(syscallNrOff, true));
-      if (isArm64 && nr === 172 && !traceSyscalls) {
+      if (isFastPidArch && nr === 172 && !traceSyscalls) {
         view.setBigUint64(retRegOff, 1000n, true);
         continue;
       }

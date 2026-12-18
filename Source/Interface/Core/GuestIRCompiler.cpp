@@ -262,9 +262,10 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     Imports.ResolveTailTarget = *ResolveIdx;
     Imports.TailBlockType = BlockTypeIdx;
     Imports.DirectFunctionBaseIndex = *ResolveIdx + 1;
-    if (Arch == FEXCore::GuestArch::Arm64) {
+    if (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64) {
       Imports.InlineArm64GetpidOffset =
           offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry);
+      Imports.InlineGetpidResultReg = (Arch == FEXCore::GuestArch::RiscV64) ? 10u : 0u;
     }
   }
 
@@ -347,9 +348,10 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
   if (EnableTailChaining) {
     BaseImports.ResolveTailTarget = Manager.FindFunctionImport("env", "WafexResolveTailTarget");
     BaseImports.TailBlockType = Manager.TailBlockTypeIndex();
-    if (Arch == FEXCore::GuestArch::Arm64) {
+    if (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64) {
       BaseImports.InlineArm64GetpidOffset =
           offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry);
+      BaseImports.InlineGetpidResultReg = (Arch == FEXCore::GuestArch::RiscV64) ? 10u : 0u;
     }
   }
 

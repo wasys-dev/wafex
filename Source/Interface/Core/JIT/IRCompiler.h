@@ -165,6 +165,7 @@ struct WasmSystemImports {
   std::optional<uint32_t> ResolveTailTarget;
   std::optional<uint32_t> FastSyscall;
   std::optional<uint32_t> InlineArm64GetpidOffset;
+  uint32_t InlineGetpidResultReg = 0;
   std::optional<uint32_t> RawSyscall0;
   std::optional<uint32_t> RawSyscall3;
   std::optional<uint32_t> RawSyscallFlags;

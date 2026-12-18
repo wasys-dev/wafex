@@ -35,6 +35,12 @@ struct Relocation {
   uint64_t Val {0};
 };
 
+struct FuncSymbol {
+  std::string Name;
+  uint64_t Addr {0};
+  uint64_t Size {0};
+};
+
 struct LoadedELF {
   FEXCore::GuestArch Arch {FEXCore::GuestArch::Unknown};
   bool Is64Bit {false};
@@ -47,6 +53,7 @@ struct LoadedELF {
   std::vector<uint8_t> FileBytes;
   std::vector<Segment> Segments;
   std::vector<Relocation> Relocations;
+  std::vector<FuncSymbol> Functions;
 };
 
 const char* ArchName(FEXCore::GuestArch Arch) {
@@ -131,6 +138,28 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           if ((Out.Arch == FEXCore::GuestArch::Arm64 && Type == 1027 /* R_AARCH64_RELATIVE */) ||
               (Out.Arch == FEXCore::GuestArch::RiscV64 && Type == 3 /* R_RISCV_RELATIVE */)) {
             Out.Relocations.push_back({R.r_offset + Out.LoadBias, static_cast<uint64_t>(R.r_addend) + Out.LoadBias});
+          }
+        }
+      } else if (Sh.sh_type == SHT_SYMTAB && Sh.sh_entsize == sizeof(Elf64_Sym) && Sh.sh_link < Ehdr.e_shnum) {
+        const size_t StrOff = Ehdr.e_shoff + static_cast<size_t>(Sh.sh_link) * Ehdr.e_shentsize;
+        if (StrOff + sizeof(Elf64_Shdr) <= Out.FileBytes.size()) {
+          Elf64_Shdr StrSh {};
+          std::memcpy(&StrSh, Out.FileBytes.data() + StrOff, sizeof(StrSh));
+          if (StrSh.sh_offset + StrSh.sh_size <= Out.FileBytes.size()) {
+            const char* StrTab = reinterpret_cast<const char*>(Out.FileBytes.data() + StrSh.sh_offset);
+            for (size_t SOff = Sh.sh_offset;
+                 SOff + sizeof(Elf64_Sym) <= Sh.sh_offset + Sh.sh_size && SOff + sizeof(Elf64_Sym) <= Out.FileBytes.size();
+                 SOff += sizeof(Elf64_Sym)) {
+              Elf64_Sym Sym {};
+              std::memcpy(&Sym, Out.FileBytes.data() + SOff, sizeof(Sym));
+              if (ELF64_ST_TYPE(Sym.st_info) == STT_FUNC && Sym.st_value != 0 && Sym.st_size > 0 &&
+                  Sym.st_name < StrSh.sh_size) {
+                const char* Name = StrTab + Sym.st_name;
+                if (Name[0] != '\0') {
+                  Out.Functions.push_back({Name, Sym.st_value + Out.LoadBias, Sym.st_size});
+                }
+              }
+            }
           }
         }
       }
@@ -231,6 +260,15 @@ void PrintManifest(const LoadedELF& Elf) {
                 static_cast<unsigned long long>(R.Addr),
                 static_cast<unsigned long long>(R.Val));
   }
+  std::printf("],\"functions\":[");
+  for (size_t i = 0; i < Elf.Functions.size(); ++i) {
+    const auto& F = Elf.Functions[i];
+    if (i) std::printf(",");
+    std::printf("{\"name\":\"%s\",\"addr\":\"0x%llx\",\"size\":%llu}",
+                F.Name.c_str(),
+                static_cast<unsigned long long>(F.Addr),
+                static_cast<unsigned long long>(F.Size));
+  }
   std::printf("]}\n");
 }
 
@@ -240,6 +278,58 @@ int ServeELF(const LoadedELF& Elf) {
   while (std::getline(std::cin, Line)) {
     if (Line.empty()) continue;
     if (Line[0] == 'Q') break;
+    if (Line[0] == 'B') {
+      std::istringstream Iss(Line.substr(1));
+      int Direct = 0;
+      uint32_t MaxInsns = 768;
+      Iss >> Direct >> MaxInsns;
+      std::vector<Wafex::GuestIR::GuestRegionSpec> Regions;
+      std::string Tok;
+      while (Iss >> Tok) {
+        const size_t Colon = Tok.find(':');
+        const bool IsRet = (Colon != std::string::npos && Tok.substr(Colon + 1) == "ret");
+        const uint64_t RawPC = std::strtoull(Tok.substr(0, Colon).c_str(), nullptr, 16);
+        const bool IsThumb = (Elf.Arch == FEXCore::GuestArch::Arm32) && ((RawPC & 1ULL) != 0);
+        const uint64_t PC = (Elf.Arch == FEXCore::GuestArch::Arm32) ? (RawPC & ~1ULL) : RawPC;
+        for (const auto& S : Elf.Segments) {
+          if (PC >= S.VAddr && PC < S.VAddr + S.FileSz && S.FileOff + S.FileSz <= Elf.FileBytes.size()) {
+            Wafex::GuestIR::GuestRegionSpec Spec;
+            Spec.Code = Elf.FileBytes.data() + S.FileOff;
+            Spec.CodeSize = static_cast<size_t>(S.FileSz);
+            Spec.BasePC = S.VAddr;
+            Spec.EntryPC = PC;
+            Spec.MaxInstructions = MaxInsns;
+            Spec.IsThumb = IsThumb;
+            Spec.IsReturnTarget = IsRet;
+            Regions.push_back(Spec);
+            break;
+          }
+        }
+      }
+      uint32_t Header[4] {1, 0, 0, 0};
+      const auto T0 = std::chrono::steady_clock::now();
+      const auto Res = Compiler.CompileBatchRegions(
+          Elf.Arch, Regions, Elf.MemoryPages, /*EnableTailChaining=*/true, /*EnableDirectModuleCalls=*/Direct != 0);
+      const auto T1 = std::chrono::steady_clock::now();
+      const uint32_t CompileUs = static_cast<uint32_t>(
+          std::chrono::duration_cast<std::chrono::microseconds>(T1 - T0).count());
+      if (!Res.Success) {
+        Header[0] = 1;
+        Header[1] = static_cast<uint32_t>(Res.Error.size());
+        Header[3] = CompileUs;
+        std::fwrite(Header, sizeof(Header), 1, stdout);
+        std::fwrite(Res.Error.data(), 1, Res.Error.size(), stdout);
+      } else {
+        Header[0] = 0;
+        Header[1] = static_cast<uint32_t>(Res.WasmModuleBytes.size());
+        Header[2] = Res.RegionCount;
+        Header[3] = CompileUs;
+        std::fwrite(Header, sizeof(Header), 1, stdout);
+        std::fwrite(Res.WasmModuleBytes.data(), 1, Res.WasmModuleBytes.size(), stdout);
+      }
+      std::fflush(stdout);
+      continue;
+    }
     if (Line[0] != 'C') continue;
 
     std::istringstream Iss(Line.substr(1));
