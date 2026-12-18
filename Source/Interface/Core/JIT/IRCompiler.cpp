@@ -3357,11 +3357,7 @@ static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::I
     }
     const auto SrcReg = PhysicalRegForValue(IR, SrcWrapper);
     if (SrcReg.has_value() && RegInList(DeferredWrittenRegs, *SrcReg)) {
-      const bool AllowCompareDestReadAfterTrigger =
-          Idx > static_cast<size_t>(CompareIdx) && CompareDest.has_value() && *SrcReg == *CompareDest;
-      if (!AllowCompareDestReadAfterTrigger) {
-        return std::nullopt;
-      }
+      return std::nullopt;
     }
     if (HasDstReg) {
       const IR::PhysicalRegister DstReg(Node);
@@ -3952,7 +3948,8 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
     const IR::PhysicalRegister Dest(CompareNode);
     if (Dest.IsInvalid() ||
         !(Dest.AsRegClass() == IR::RegClass::GPR ||
-          (Dest.AsRegClass() == IR::RegClass::GPRFixed && Dest.Reg == GuestPFRegister))) {
+          (Dest.AsRegClass() == IR::RegClass::GPRFixed &&
+           (Dest.Reg < GuestGPRCount || Dest.Reg == GuestPFRegister)))) {
       return std::nullopt;
     }
     CompareDest = Dest;
@@ -3967,7 +3964,8 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
     const IR::PhysicalRegister Dest(CompareNode);
     if (Dest.IsInvalid() ||
         !(Dest.AsRegClass() == IR::RegClass::GPR ||
-          (Dest.AsRegClass() == IR::RegClass::GPRFixed && Dest.Reg == GuestPFRegister))) {
+          (Dest.AsRegClass() == IR::RegClass::GPRFixed &&
+           (Dest.Reg < GuestGPRCount || Dest.Reg == GuestPFRegister)))) {
       return std::nullopt;
     }
     CompareDest = Dest;
@@ -7853,7 +7851,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           if (!HasMissEntry) {
             return InternalLive;
           }
-          if (SingleForwardPred && *Cmp1Reg == *JTIdxReg &&
+          if (SingleForwardPred && !Cand->EmitCompareNoFlagsOnDeadNZCV && *Cmp1Reg == *JTIdxReg &&
               JTIdxReg->AsRegClass() == IR::RegClass::GPRFixed &&
               JTIdxReg->Reg != GuestPFRegister && JTIdxReg->Reg != GuestAFRegister) {
             const uint8_t HotLive = static_cast<uint8_t>(InternalLive | (CandWriteMask & FlagBit_AF));
