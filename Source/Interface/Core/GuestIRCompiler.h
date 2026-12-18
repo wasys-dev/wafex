@@ -46,6 +46,7 @@ struct GuestRegionSpec {
   uint32_t MaxInstructions {256};
   bool IsThumb {false};
   bool IsReturnTarget {false};
+  std::vector<uint64_t> AllowedReturnTargets {};
 };
 
 struct GuestBatchCompileResult {

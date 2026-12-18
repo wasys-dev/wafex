@@ -45,7 +45,34 @@ bool IsFlagNeutralGap(const IR::IRListView& CurrentIR, IR::Ref Node) {
   case IR::OP_STOREAF:
   // GuestOpcode is a retained metadata marker and emits no guest operation.
   case IR::OP_GUESTOPCODE:
+  case IR::OP_COPY:
+  case IR::OP_CONSTANT:
+  case IR::OP_INLINECONSTANT:
+  case IR::OP_LOADREGISTER:
+  case IR::OP_LOADCONTEXT:
+  case IR::OP_ADD:
+  case IR::OP_SUB:
+  case IR::OP_AND:
+  case IR::OP_OR:
+  case IR::OP_XOR:
+  case IR::OP_ANDN:
+  case IR::OP_LSHL:
+  case IR::OP_LSHR:
+  case IR::OP_ASHR:
+  case IR::OP_ROR:
+  case IR::OP_NOT:
+  case IR::OP_BFE:
+  case IR::OP_SBFE:
+  case IR::OP_BFI:
+  case IR::OP_ADDSHIFT:
+  case IR::OP_SUBSHIFT:
+  case IR::OP_MUL:
+  case IR::OP_WASMMADD:
+  case IR::OP_WASMADDRSCALEADD:
+  case IR::OP_WASMBITFIELDANDSHIFT:
     return true;
+  case IR::OP_NEG:
+    return CurrentIR.GetOp<IR::IROp_Neg>(Node)->Cond == IR::CondClass::AL;
   case IR::OP_STORECONTEXT: {
     const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
     const uint32_t Off = Store->Offset;
@@ -918,12 +945,19 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
     for (size_t I = 0; I < Nodes.size(); ++I) {
       IR::Ref SubNode = Nodes[I];
       const auto* SubHeader = CurrentIR.GetOp<IR::IROp_Header>(SubNode);
-      if (SubHeader->Op != IR::OP_SUBNZCV || SubNode->GetUses() != 0 ||
+      const bool IsSubNZCV = (SubHeader->Op == IR::OP_SUBNZCV && SubNode->GetUses() == 0);
+      const bool IsSubWithFlags = (SubHeader->Op == IR::OP_SUBWITHFLAGS);
+      if ((!IsSubNZCV && !IsSubWithFlags) ||
           (SubHeader->Size != IR::OpSize::i32Bit && SubHeader->Size != IR::OpSize::i64Bit)) {
         continue;
       }
-      const auto* SubOp = CurrentIR.GetOp<IR::IROp_SubNZCV>(SubNode);
-      if (SubOp->Src1.IsInvalid() || SubOp->Src2.IsInvalid() || !SubOp->Src1.IsPointer() || !SubOp->Src2.IsPointer()) {
+      const IR::OrderedNodeWrapper Src1W = IsSubNZCV
+          ? CurrentIR.GetOp<IR::IROp_SubNZCV>(SubNode)->Src1
+          : CurrentIR.GetOp<IR::IROp_SubWithFlags>(SubNode)->Src1;
+      const IR::OrderedNodeWrapper Src2W = IsSubNZCV
+          ? CurrentIR.GetOp<IR::IROp_SubNZCV>(SubNode)->Src2
+          : CurrentIR.GetOp<IR::IROp_SubWithFlags>(SubNode)->Src2;
+      if (Src1W.IsInvalid() || Src2W.IsInvalid() || !Src1W.IsPointer() || !Src2W.IsPointer()) {
         continue;
       }
       std::vector<IR::Ref> SelNodes;
@@ -953,7 +987,12 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
             H->Op != IR::OP_LOADREGISTER && H->Op != IR::OP_LOADCONTEXT &&
             H->Op != IR::OP_BFE && H->Op != IR::OP_SBFE &&
             H->Op != IR::OP_ADD && H->Op != IR::OP_SUB &&
-            H->Op != IR::OP_AND && H->Op != IR::OP_OR && H->Op != IR::OP_XOR) {
+            H->Op != IR::OP_AND && H->Op != IR::OP_OR && H->Op != IR::OP_XOR &&
+            H->Op != IR::OP_ADDSHIFT && H->Op != IR::OP_SUBSHIFT &&
+            H->Op != IR::OP_LSHL && H->Op != IR::OP_LSHR && H->Op != IR::OP_ASHR &&
+            H->Op != IR::OP_NOT && H->Op != IR::OP_COPY && H->Op != IR::OP_MUL &&
+            H->Op != IR::OP_WASMMADD && H->Op != IR::OP_WASMADDRSCALEADD &&
+            H->Op != IR::OP_WASMBITFIELDANDSHIFT) {
           break;
         }
       }
@@ -965,10 +1004,15 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
 
   for (const auto& Item : Rewrites) {
     CurrentIR = IREmit->ViewIR();
-    const auto* SubOp = CurrentIR.GetOp<IR::IROp_SubNZCV>(Item.SubNode);
-    const IR::OpSize CmpSize = SubOp->Header.Size;
-    const IR::Ref Src1 = CurrentIR.GetNode(SubOp->Src1);
-    const IR::Ref Src2 = CurrentIR.GetNode(SubOp->Src2);
+    const auto* SubHeader = CurrentIR.GetOp<IR::IROp_Header>(Item.SubNode);
+    const bool IsSubNZCV = (SubHeader->Op == IR::OP_SUBNZCV);
+    const IR::OpSize CmpSize = SubHeader->Size;
+    const IR::Ref Src1 = CurrentIR.GetNode(
+        IsSubNZCV ? CurrentIR.GetOp<IR::IROp_SubNZCV>(Item.SubNode)->Src1
+                  : CurrentIR.GetOp<IR::IROp_SubWithFlags>(Item.SubNode)->Src1);
+    const IR::Ref Src2 = CurrentIR.GetNode(
+        IsSubNZCV ? CurrentIR.GetOp<IR::IROp_SubNZCV>(Item.SubNode)->Src2
+                  : CurrentIR.GetOp<IR::IROp_SubWithFlags>(Item.SubNode)->Src2);
     for (IR::Ref SelNode : Item.SelNodes) {
       CurrentIR = IREmit->ViewIR();
       const auto* SelOp = CurrentIR.GetOp<IR::IROp_NZCVSelect>(SelNode);
@@ -981,7 +1025,12 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       IREmit->Remove(SelNode);
     }
     if (Item.RemoveSub) {
-      IREmit->Remove(Item.SubNode);
+      if (IsSubNZCV) {
+        IREmit->Remove(Item.SubNode);
+      } else {
+        CurrentIR = IREmit->ViewIR();
+        CurrentIR.GetOp<IR::IROp_Header>(Item.SubNode)->Op = IR::OP_SUB;
+      }
     }
   }
 }

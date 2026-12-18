@@ -737,15 +737,29 @@ int main(int argc, char** argv) {
     AppendU32(A64Caller, 0xD65F03C0u); // ret
 
     std::vector<Wafex::GuestIR::GuestRegionSpec> BatchRegions {
-        {A64Caller.data(), A64Caller.size(), 0x100000, 0x100000, 64, false, false},
-        {A64Caller.data(), A64Caller.size(), 0x100000, 0x100004, 64, false, true},
-        {A64Callee.data(), A64Callee.size(), 0x100100, 0x100100, 64, false, false},
+        {A64Caller.data(), A64Caller.size(), 0x100000, 0x100000, 64, false, false, {}},
+        {A64Caller.data(), A64Caller.size(), 0x100000, 0x100004, 64, false, true, {}},
+        {A64Callee.data(), A64Callee.size(), 0x100100, 0x100100, 64, false, false, {0x100004}},
     };
     auto RBatchStatic = Compiler.CompileBatchRegions(
         FEXCore::GuestArch::Arm64, BatchRegions, 16, /*EnableTailChaining=*/true,
         /*EnableDirectModuleCalls=*/true, /*StaticAOT=*/true);
     if (!RBatchStatic.Success || RBatchStatic.WasmModuleBytes.empty()) {
       std::fprintf(stderr, "StaticAOT batch compile failed: %s\n", RBatchStatic.Error.c_str());
+      return 1;
+    }
+
+    // Verify Arm64 UBFX (WasmBitfieldAndShift) + SUBS/CSEL + CSETM (-1/0)
+    std::vector<uint8_t> A64BitfieldCode;
+    AppendU32(A64BitfieldCode, 0xD3442C00u); // ubfx x0, x0, #4, #8 -> (x0 >> 4) & 0xff
+    AppendU32(A64BitfieldCode, 0xEB010002u); // subs x2, x0, x1
+    AppendU32(A64BitfieldCode, 0xDA9F03E3u); // csetm x3, eq (all-ones / 0)
+    AppendU32(A64BitfieldCode, 0x9A810040u); // csel x0, x2, x1, eq
+    AppendU32(A64BitfieldCode, 0xD65F03C0u); // ret
+    auto RA64Bitfield = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64BitfieldCode.data(), A64BitfieldCode.size(), 0xF9000, 0xF9000);
+    if (!RA64Bitfield.Success) {
+      std::fprintf(stderr, "Arm64 bitfield/subs-csel compile failed: %s\n", RA64Bitfield.Error.c_str());
       return 1;
     }
   }

@@ -237,6 +237,17 @@
           "Shift < 64"
         ]
       },
+      "GPR = WasmBitfieldAndShift OpSize:#Size, GPR:$Src, u8:$Shift, u64:$Mask": {
+        "Desc": [
+          "Wasm-only fused logical right-shift and bitmask ((Src >> Shift) & Mask) keeping the shifted value on the Wasm operand stack."
+        ],
+        "DestSize": "Size",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit",
+          "Shift < 64"
+        ]
+      },
       "GPR = WasmVExtractToGPR OpSize:$VectorSize, OpSize:#ElementSize, FPR:$Vector, u8:$Index": {
         "Desc": [
           "Wasm-only vector extraction retaining the source vector size across register allocation."

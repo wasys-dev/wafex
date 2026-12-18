@@ -381,6 +381,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
       ExpectedHelperCounts.push_back(Pass1Comp.InternalHelpers.size());
       NextIdx += 1u + static_cast<uint32_t>(Pass1Comp.InternalHelpers.size());
     }
+    std::sort(DirectReturnTargets.begin(), DirectReturnTargets.end(),
+              [](const auto& A, const auto& B) { return A.GuestRIP < B.GuestRIP; });
     BaseImports.DirectModuleTargets = DirectTargets;
     BaseImports.DirectModuleReturnTargets = DirectReturnTargets;
   }
@@ -390,6 +392,16 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     const auto& Region = Regions[i];
     FEXCore::CPU::WasmSystemImports RegionImports = BaseImports;
     RegionImports.DirectFunctionBaseIndex = Manager.NextDefinedFunctionIndex();
+    std::vector<FEXCore::CPU::WasmDirectModuleTarget> FilteredReturnTargets;
+    if (!Region.AllowedReturnTargets.empty() && !DirectReturnTargets.empty()) {
+      for (const auto& T : DirectReturnTargets) {
+        if (std::find(Region.AllowedReturnTargets.begin(), Region.AllowedReturnTargets.end(), T.GuestRIP) !=
+            Region.AllowedReturnTargets.end()) {
+          FilteredReturnTargets.push_back(T);
+        }
+      }
+      RegionImports.DirectModuleReturnTargets = FilteredReturnTargets;
+    }
 
     uint32_t Decoded = 0;
     FEXCore::CPU::Wasm64IRCompileResult Compilation;

@@ -16,6 +16,7 @@
 #include <elf.h>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -55,6 +56,8 @@ struct LoadedELF {
   std::vector<Relocation> Relocations;
   std::vector<FuncSymbol> Functions;
   std::vector<uint64_t> ReturnTargets;
+  std::vector<uint64_t> IndirectReturnTargets;
+  std::map<uint64_t, std::vector<uint64_t>> CallGraph;
 };
 
 const char* ArchName(FEXCore::GuestArch Arch) {
@@ -211,8 +214,16 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
       for (size_t Off = 0; Off + 4 <= S.FileSz; Off += 4) {
         uint32_t Insn = 0;
         std::memcpy(&Insn, Code + Off, 4);
-        if ((Insn & 0xFC000000u) == 0x94000000u || (Insn & 0xFFFFFC1Fu) == 0xD63F0000u) {
-          Out.ReturnTargets.push_back(S.VAddr + Off + 4);
+        if ((Insn & 0xFC000000u) == 0x94000000u) {
+          const uint64_t RetPC = S.VAddr + Off + 4;
+          const int64_t Imm26 = static_cast<int64_t>(static_cast<int32_t>(Insn << 6) >> 6) * 4;
+          const uint64_t Callee = static_cast<uint64_t>(static_cast<int64_t>(S.VAddr + Off) + Imm26);
+          Out.ReturnTargets.push_back(RetPC);
+          Out.CallGraph[Callee].push_back(RetPC);
+        } else if ((Insn & 0xFFFFFC1Fu) == 0xD63F0000u) {
+          const uint64_t RetPC = S.VAddr + Off + 4;
+          Out.ReturnTargets.push_back(RetPC);
+          Out.IndirectReturnTargets.push_back(RetPC);
         }
       }
     } else if (Out.Arch == FEXCore::GuestArch::RiscV64 || Out.Arch == FEXCore::GuestArch::RiscV32) {
@@ -223,31 +234,50 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
         if ((Hw & 3u) != 3u) {
           if (((Hw & 0xF07Fu) == 0x9002u && ((Hw >> 7) & 0x1Fu) != 0u) ||
               (!Out.Is64Bit && (Hw & 0xE003u) == 0x2001u)) {
-            Out.ReturnTargets.push_back(S.VAddr + Off + 2);
+            const uint64_t RetPC = S.VAddr + Off + 2;
+            Out.ReturnTargets.push_back(RetPC);
+            Out.IndirectReturnTargets.push_back(RetPC);
           }
           Off += 2;
         } else {
           if (Off + 4 > S.FileSz) break;
           uint32_t Insn = 0;
           std::memcpy(&Insn, Code + Off, 4);
-          if ((Insn & 0xFFFu) == 0x0EFu || (Insn & 0x70FFu) == 0x00E7u) {
-            Out.ReturnTargets.push_back(S.VAddr + Off + 4);
+          if ((Insn & 0xFFFu) == 0x0EFu) {
+            const uint64_t RetPC = S.VAddr + Off + 4;
+            const uint32_t JImm = ((Insn >> 31) ? 0xFFF00000u : 0u) | (Insn & 0xFF000u) |
+                                  ((Insn >> 9) & 0x800u) | ((Insn >> 20) & 0x7FEu);
+            const uint64_t Callee = static_cast<uint64_t>(
+                static_cast<int64_t>(S.VAddr + Off) + static_cast<int64_t>(static_cast<int32_t>(JImm)));
+            Out.ReturnTargets.push_back(RetPC);
+            Out.CallGraph[Callee].push_back(RetPC);
+          } else if ((Insn & 0x70FFu) == 0x00E7u) {
+            const uint64_t RetPC = S.VAddr + Off + 4;
+            Out.ReturnTargets.push_back(RetPC);
+            Out.IndirectReturnTargets.push_back(RetPC);
           }
           Off += 4;
         }
       }
     }
   }
-  std::sort(Out.ReturnTargets.begin(), Out.ReturnTargets.end());
-  Out.ReturnTargets.erase(std::unique(Out.ReturnTargets.begin(), Out.ReturnTargets.end()), Out.ReturnTargets.end());
-  Out.ReturnTargets.erase(
-      std::remove_if(Out.ReturnTargets.begin(), Out.ReturnTargets.end(), [&](uint64_t PC) {
-        for (const auto& F : Out.Functions) {
-          if (F.Addr == PC) return true;
-        }
-        return PC == Out.Entry;
-      }),
-      Out.ReturnTargets.end());
+  auto DedupeAndFilter = [&](std::vector<uint64_t>& Vec) {
+    std::sort(Vec.begin(), Vec.end());
+    Vec.erase(std::unique(Vec.begin(), Vec.end()), Vec.end());
+    Vec.erase(
+        std::remove_if(Vec.begin(), Vec.end(), [&](uint64_t PC) {
+          for (const auto& F : Out.Functions) {
+            if (F.Addr == PC) return true;
+          }
+          return PC == Out.Entry;
+        }),
+        Vec.end());
+  };
+  DedupeAndFilter(Out.ReturnTargets);
+  DedupeAndFilter(Out.IndirectReturnTargets);
+  for (auto& [Callee, Rets] : Out.CallGraph) {
+    DedupeAndFilter(Rets);
+  }
   return true;
 }
 
@@ -322,7 +352,25 @@ void PrintManifest(const LoadedELF& Elf) {
     if (i) std::printf(",");
     std::printf("\"0x%llx\"", static_cast<unsigned long long>(Elf.ReturnTargets[i]));
   }
-  std::printf("]}\n");
+  std::printf("],\"indirect_return_targets\":[");
+  for (size_t i = 0; i < Elf.IndirectReturnTargets.size(); ++i) {
+    if (i) std::printf(",");
+    std::printf("\"0x%llx\"", static_cast<unsigned long long>(Elf.IndirectReturnTargets[i]));
+  }
+  std::printf("],\"call_graph\":{");
+  bool FirstCg = true;
+  for (const auto& [Callee, Rets] : Elf.CallGraph) {
+    if (Rets.empty()) continue;
+    if (!FirstCg) std::printf(",");
+    FirstCg = false;
+    std::printf("\"0x%llx\":[", static_cast<unsigned long long>(Callee));
+    for (size_t i = 0; i < Rets.size(); ++i) {
+      if (i) std::printf(",");
+      std::printf("\"0x%llx\"", static_cast<unsigned long long>(Rets[i]));
+    }
+    std::printf("]");
+  }
+  std::printf("}}\n");
 }
 
 int ServeELF(const LoadedELF& Elf) {
@@ -339,11 +387,24 @@ int ServeELF(const LoadedELF& Elf) {
       std::vector<Wafex::GuestIR::GuestRegionSpec> Regions;
       std::string Tok;
       while (Iss >> Tok) {
-        const size_t Colon = Tok.find(':');
-        const bool IsRet = (Colon != std::string::npos && Tok.substr(Colon + 1) == "ret");
-        const uint64_t RawPC = std::strtoull(Tok.substr(0, Colon).c_str(), nullptr, 16);
+        const size_t At = Tok.find('@');
+        const std::string Head = (At == std::string::npos) ? Tok : Tok.substr(0, At);
+        const std::string RetCsv = (At == std::string::npos) ? std::string{} : Tok.substr(At + 1);
+        const size_t Colon = Head.find(':');
+        const bool IsRet = (Colon != std::string::npos && Head.substr(Colon + 1) == "ret");
+        const uint64_t RawPC = std::strtoull(Head.substr(0, Colon).c_str(), nullptr, 16);
         const bool IsThumb = (Elf.Arch == FEXCore::GuestArch::Arm32) && ((RawPC & 1ULL) != 0);
         const uint64_t PC = (Elf.Arch == FEXCore::GuestArch::Arm32) ? (RawPC & ~1ULL) : RawPC;
+        std::vector<uint64_t> AllowedRets;
+        if (!RetCsv.empty()) {
+          std::istringstream Rss(RetCsv);
+          std::string RTok;
+          while (std::getline(Rss, RTok, ',')) {
+            if (!RTok.empty()) {
+              AllowedRets.push_back(std::strtoull(RTok.c_str(), nullptr, 16));
+            }
+          }
+        }
         for (const auto& S : Elf.Segments) {
           if (PC >= S.VAddr && PC < S.VAddr + S.FileSz && S.FileOff + S.FileSz <= Elf.FileBytes.size()) {
             Wafex::GuestIR::GuestRegionSpec Spec;
@@ -354,7 +415,8 @@ int ServeELF(const LoadedELF& Elf) {
             Spec.MaxInstructions = MaxInsns;
             Spec.IsThumb = IsThumb;
             Spec.IsReturnTarget = IsRet;
-            Regions.push_back(Spec);
+            Spec.AllowedReturnTargets = std::move(AllowedRets);
+            Regions.push_back(std::move(Spec));
             break;
           }
         }

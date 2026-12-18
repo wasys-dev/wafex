@@ -2767,6 +2767,36 @@ void EmitFlushDeferredSyscallR11(CodeEmitter::FunctionEmitter& Function, WasmFas
   Function.End();
 }
 
+void EmitDirectReturnDispatch(CodeEmitter::FunctionEmitter& Function,
+                              std::span<const WasmDirectModuleTarget> Targets,
+                              uint32_t StateParam,
+                              uint32_t RipLocal) {
+  if (Targets.empty()) {
+    return;
+  }
+  if (Targets.size() <= 3) {
+    for (const auto& Target : Targets) {
+      Function.LocalGet(RipLocal);
+      Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+      Function.I64Eq();
+      Function.If();
+      Function.LocalGet(StateParam);
+      Function.ReturnCall(Target.WasmFuncIndex);
+      Function.End();
+    }
+    return;
+  }
+  const size_t Mid = Targets.size() / 2;
+  Function.LocalGet(RipLocal);
+  Function.I64Const(std::bit_cast<int64_t>(Targets[Mid].GuestRIP));
+  Function.I64LtU();
+  Function.If();
+  EmitDirectReturnDispatch(Function, Targets.subspan(0, Mid), StateParam, RipLocal);
+  Function.Else();
+  EmitDirectReturnDispatch(Function, Targets.subspan(Mid), StateParam, RipLocal);
+  Function.End();
+}
+
 void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
                           const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker,
                           bool CheckCsIdx, bool Is64BitGuest, std::optional<uint64_t> ConstNewRIP,
@@ -2797,15 +2827,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
           return;
         }
       } else if (IsReturnExit && !SystemImports->DirectModuleReturnTargets.empty()) {
-        for (const auto& Target : SystemImports->DirectModuleReturnTargets) {
-          Function.LocalGet(WasmScratchLocal1);
-          Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
-          Function.I64Eq();
-          Function.If();
-          Function.LocalGet(WasmStateParameter);
-          Function.ReturnCall(Target.WasmFuncIndex);
-          Function.End();
-        }
+        EmitDirectReturnDispatch(Function, SystemImports->DirectModuleReturnTargets, WasmStateParameter, WasmScratchLocal1);
       }
     }
 
@@ -2870,15 +2892,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Require(Function.I64Load(0), "Wasm64 could not load global TailCache epoch");
         Function.I64Eq();
         Function.IfLikely();
-        for (const auto& Target : SystemImports->DirectModuleReturnTargets) {
-          Function.LocalGet(WasmScratchLocal1);
-          Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
-          Function.I64Eq();
-          Function.If();
-          Function.LocalGet(WasmStateParameter);
-          Function.ReturnCall(Target.WasmFuncIndex);
-          Function.End();
-        }
+        EmitDirectReturnDispatch(Function, SystemImports->DirectModuleReturnTargets, WasmStateParameter, WasmScratchLocal1);
         Function.End();
       }
       // Load low-32 bits of global epoch directly into WasmForeignGenerationLocal (never 0).
@@ -5058,6 +5072,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_UMUL:
     case IR::IROps::OP_WASMMADD:
     case IR::IROps::OP_WASMADDRSCALEADD:
+    case IR::IROps::OP_WASMBITFIELDANDSHIFT:
     case IR::IROps::OP_BFE:
     case IR::IROps::OP_SBFE:
     case IR::IROps::OP_BFI:
@@ -6382,6 +6397,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_UMUL:
     case IR::IROps::OP_WASMMADD:
     case IR::IROps::OP_WASMADDRSCALEADD:
+    case IR::IROps::OP_WASMBITFIELDANDSHIFT:
     case IR::IROps::OP_BFE:
     case IR::IROps::OP_SBFE:
     case IR::IROps::OP_BFI:
@@ -9355,6 +9371,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_SUB: Context.Op_Sub(CodeNode, IROp); break;
       case IR::IROps::OP_WASMMADD: Context.Op_WasmMAdd(CodeNode, IROp); break;
       case IR::IROps::OP_WASMADDRSCALEADD: Context.Op_WasmAddrScaleAdd(CodeNode, IROp); break;
+      case IR::IROps::OP_WASMBITFIELDANDSHIFT: Context.Op_WasmBitfieldAndShift(CodeNode, IROp); break;
       case IR::IROps::OP_NEG: Context.Op_Neg(CodeNode, IROp); break;
       case IR::IROps::OP_POPCOUNT:
       case IR::IROps::OP_FINDLSB:

@@ -680,6 +680,7 @@ namespace Wasm64 {
     void Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmMAdd(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmAddrScaleAdd(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_WasmBitfieldAndShift(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AddSubNoFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNodeWrapper Right, uint32_t Width, bool Subtract,

@@ -236,7 +236,16 @@ async function runAotElf(elfPath, { mode = 1, maxInsns = 768 } = {}) {
       ordered.push({ addr: rAddr, ret: true });
     }
   }
-  const tokList = ordered.map(e => `${BigInt(e.addr).toString(16)}${e.ret ? ':ret' : ''}`).join(' ');
+  const cg = manifest.call_graph || {};
+  const indirectRets = manifest.indirect_return_targets || [];
+  const tokList = ordered.map(e => {
+    const hex = BigInt(e.addr).toString(16);
+    const key = `0x${hex}`;
+    const callers = [...new Set([...(cg[key] || []), ...indirectRets])].map(r => BigInt(r).toString(16));
+    const retSuffix = e.ret ? ':ret' : '';
+    const atSuffix = (mode >= 1 && callers.length > 0) ? `@${callers.join(',')}` : '';
+    return `${hex}${retSuffix}${atSuffix}`;
+  }).join(' ');
 
   const probe = new BatchProbe(elfPath);
   let aotRes;

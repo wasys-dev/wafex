@@ -243,15 +243,31 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
     uint64_t FalseConst = 0;
     if (IROp->Size <= IR::OpSize::i64Bit &&
         TryResolveConstantValue(Select->TrueVal, TrueConst) &&
-        TryResolveConstantValue(Select->FalseVal, FalseConst) &&
-        ((TrueConst == 1 && FalseConst == 0) || (TrueConst == 0 && FalseConst == 1))) {
-      EmitCondJumpCondition(Function, IR, &CondJump, GuestEntry);
-      if (TrueConst == 0) {
-        Function.I32Eqz();
+        TryResolveConstantValue(Select->FalseVal, FalseConst)) {
+      const uint64_t FullMask = LowBitsMask(RequireIntegerBitWidth(IROp->Size));
+      const uint64_t MaskedTrue = TrueConst & FullMask;
+      const uint64_t MaskedFalse = FalseConst & FullMask;
+      if ((MaskedTrue == 1 && MaskedFalse == 0) || (MaskedTrue == 0 && MaskedFalse == 1)) {
+        EmitCondJumpCondition(Function, IR, &CondJump, GuestEntry);
+        if (MaskedTrue == 0) {
+          Function.I32Eqz();
+        }
+        Function.I64ExtendI32U();
+        Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+        return;
       }
-      Function.I64ExtendI32U();
-      Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
-      return;
+      if ((MaskedTrue == FullMask && MaskedFalse == 0) || (MaskedTrue == 0 && MaskedFalse == FullMask)) {
+        Function.I64Const(0);
+        EmitCondJumpCondition(Function, IR, &CondJump, GuestEntry);
+        if (MaskedTrue == 0) {
+          Function.I32Eqz();
+        }
+        Function.I64ExtendI32U();
+        Function.I64Sub();
+        NormalizeIntegerTop(Function, IROp->Size);
+        Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+        return;
+      }
     }
 
     EmitValue(Function, IR, Select->TrueVal, GuestEntry);
@@ -456,6 +472,36 @@ void LoweringContext::Op_WasmAddrScaleAdd(IR::Ref CodeNode, const IR::IROp_Heade
   if (Op->Disp != 0) {
     Function.I64Const(static_cast<int64_t>(Op->Disp));
     Function.I64Add();
+  }
+  Function.LocalSet(DestLocal);
+}
+
+void LoweringContext::Op_WasmBitfieldAndShift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_WasmBitfieldAndShift>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Op->Src, GuestEntry);
+    if (Op->Shift != 0) {
+      Function.I32Const(static_cast<int32_t>(Op->Shift));
+      Function.I32ShrU();
+    }
+    const uint32_t Mask32 = static_cast<uint32_t>(Op->Mask);
+    if (Mask32 != 0xFFFFFFFFu) {
+      Function.I32Const(std::bit_cast<int32_t>(Mask32));
+      Function.I32And();
+    }
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  EmitValue(Function, IR, Op->Src, GuestEntry);
+  if (Op->Shift != 0) {
+    Function.I64Const(static_cast<int64_t>(Op->Shift));
+    Function.I64ShrU();
+  }
+  if (Op->Mask != ~0ULL) {
+    Function.I64Const(std::bit_cast<int64_t>(Op->Mask));
+    Function.I64And();
   }
   Function.LocalSet(DestLocal);
 }
