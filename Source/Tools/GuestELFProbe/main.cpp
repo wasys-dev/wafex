@@ -66,6 +66,7 @@ const char* ArchName(FEXCore::GuestArch Arch) {
   case FEXCore::GuestArch::Arm32: return "arm32";
   case FEXCore::GuestArch::RiscV64: return "riscv64";
   case FEXCore::GuestArch::RiscV32: return "riscv32";
+  case FEXCore::GuestArch::X86_64: return "x86_64";
   default: return "unknown";
   }
 }
@@ -101,6 +102,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
     std::memcpy(&Ehdr, Out.FileBytes.data(), sizeof(Ehdr));
     if (Ehdr.e_machine == EM_AARCH64) Out.Arch = FEXCore::GuestArch::Arm64;
     else if (Ehdr.e_machine == EM_RISCV) Out.Arch = FEXCore::GuestArch::RiscV64;
+    else if (Ehdr.e_machine == EM_X86_64) Out.Arch = FEXCore::GuestArch::X86_64;
     else {
       Err = "Unsupported ELF64 e_machine";
       return false;
@@ -140,7 +142,8 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           std::memcpy(&R, Out.FileBytes.data() + ROff, sizeof(R));
           const uint32_t Type = ELF64_R_TYPE(R.r_info);
           if ((Out.Arch == FEXCore::GuestArch::Arm64 && Type == 1027 /* R_AARCH64_RELATIVE */) ||
-              (Out.Arch == FEXCore::GuestArch::RiscV64 && Type == 3 /* R_RISCV_RELATIVE */)) {
+              (Out.Arch == FEXCore::GuestArch::RiscV64 && Type == 3 /* R_RISCV_RELATIVE */) ||
+              (Out.Arch == FEXCore::GuestArch::X86_64 && Type == 8 /* R_X86_64_RELATIVE */)) {
             Out.Relocations.push_back({R.r_offset + Out.LoadBias, static_cast<uint64_t>(R.r_addend) + Out.LoadBias});
           }
         }
@@ -257,6 +260,30 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
             Out.IndirectReturnTargets.push_back(RetPC);
           }
           Off += 4;
+        }
+      }
+    } else if (Out.Arch == FEXCore::GuestArch::X86_64 && !Out.Functions.empty()) {
+      for (const auto& F : Out.Functions) {
+        if (F.Addr < S.VAddr || F.Addr + F.Size > S.VAddr + S.FileSz || F.Size < 5) continue;
+        const size_t FStart = static_cast<size_t>(F.Addr - S.VAddr);
+        const size_t FEnd = FStart + static_cast<size_t>(F.Size);
+        for (size_t Off = FStart; Off + 5 <= FEnd; ++Off) {
+          if (Code[Off] != 0xE8u) continue;
+          int32_t Rel32 = 0;
+          std::memcpy(&Rel32, Code + Off + 1, 4);
+          const uint64_t RetPC = S.VAddr + Off + 5;
+          const uint64_t Callee = static_cast<uint64_t>(static_cast<int64_t>(RetPC) + Rel32);
+          bool KnownCallee = false;
+          for (const auto& Cand : Out.Functions) {
+            if (Cand.Addr == Callee) {
+              KnownCallee = true;
+              break;
+            }
+          }
+          if (KnownCallee) {
+            Out.ReturnTargets.push_back(RetPC);
+            Out.CallGraph[Callee].push_back(RetPC);
+          }
         }
       }
     }

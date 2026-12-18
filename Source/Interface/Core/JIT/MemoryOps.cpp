@@ -480,6 +480,24 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       }
       return std::nullopt;
     }
+    if (Op->Op == IR::OP_WASMADDRSCALEADD) {
+      const auto* Scale = IR.GetOp<IR::IROp_WasmAddrScaleAdd>(Node);
+      if (Scale->Shift > 3 || !Scale->Base.IsImmediate() || !Scale->Index.IsImmediate()) {
+        return std::nullopt;
+      }
+      const int S1 = SlotForReg(IR::PhysicalRegister {Scale->Base});
+      const int S2 = SlotForReg(IR::PhysicalRegister {Scale->Index});
+      if (S1 >= 0 && S2 >= 0 && State[S1].Valid() && State[S2].Valid() &&
+          State[S1].IndexLocal == UINT32_MAX && State[S2].IndexLocal == UINT32_MAX && State[S2].Offset == 0) {
+        const int64_t Sum = static_cast<int64_t>(State[S1].Offset) + Scale->Disp;
+        if (Sum >= -16384 && Sum <= 16384) {
+          AddrExpr R {State[S1].BaseLocal, State[S2].BaseLocal, Scale->Shift, static_cast<int32_t>(Sum)};
+          R.Canonicalize();
+          return R;
+        }
+      }
+      return std::nullopt;
+    }
     if (Op->Op == IR::OP_STOREREGISTER) {
       const auto* Move = IR.GetOp<IR::IROp_StoreRegister>(Node);
       if (Move->Value.IsImmediate()) {
@@ -543,6 +561,7 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     }
     if (POp->Size == IR::OpSize::i64Bit &&
         (POp->Op == IR::OP_ADD || POp->Op == IR::OP_SUB || POp->Op == IR::OP_ADDSHIFT ||
+         POp->Op == IR::OP_WASMADDRSCALEADD ||
          POp->Op == IR::OP_STOREREGISTER || POp->Op == IR::OP_COPY ||
          (POp->Op == IR::OP_LOADREGISTER && IR.GetOp<IR::IROp_LoadRegister>(PNode)->Class == IR::RegClass::GPR) ||
          (Context.CacheExtGPR && POp->Op == IR::OP_LOADCONTEXT &&
@@ -790,6 +809,7 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     }
 
     if (Op->Op == IR::OP_ADD || Op->Op == IR::OP_SUB || Op->Op == IR::OP_ADDSHIFT ||
+        Op->Op == IR::OP_WASMADDRSCALEADD ||
         Op->Op == IR::OP_STOREREGISTER || Op->Op == IR::OP_COPY || Op->Op == IR::OP_LOADREGISTER ||
         Op->Op == IR::OP_LOADCONTEXT) {
       if (Op->Op == IR::OP_LOADCONTEXT &&

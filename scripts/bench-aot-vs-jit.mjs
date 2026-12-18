@@ -81,6 +81,10 @@ static inline long raw_getpid(void) {
   register long a7 __asm__("a7") = 172;
   __asm__ volatile("ecall" : "=r"(a0) : "r"(a7) : "memory");
   return a0;
+#elif defined(__x86_64__)
+  long ret;
+  __asm__ volatile("syscall" : "=a"(ret) : "a"(39) : "rcx", "r11", "memory");
+  return ret;
 #endif
 }
 uint64_t bench_main(void) {
@@ -112,6 +116,8 @@ static inline void __attribute__((noreturn)) sys_exit(int code) {
   register long a0 __asm__("a0") = code;
   register long a7 __asm__("a7") = 93;
   __asm__ volatile("ecall" : : "r"(a0), "r"(a7));
+#elif defined(__x86_64__)
+  __asm__ volatile("syscall" : : "a"(60), "D"((long)code) : "rcx", "r11", "memory");
 #endif
   __builtin_unreachable();
 }
@@ -196,6 +202,7 @@ async function runAotElf(elfPath, { mode = 1, maxInsns = 768 } = {}) {
     view.setBigUint64(off, BigInt.asUintN(64, BigInt(val)), true);
   };
   if (manifest.arch === 'arm64') setGpr(31, sp);
+  else if (manifest.arch === 'x86_64') setGpr(4, sp);
   else setGpr(2, sp);
   view.setBigUint64(frameBase + frame.rip, BigInt(manifest.entry), true);
   view.setUint32(frameBase + frame.budget, 0x7fffffff, true);
@@ -302,11 +309,23 @@ async function runAotElf(elfPath, { mode = 1, maxInsns = 768 } = {}) {
       ++transitions;
       const reason = fn(BigInt(frameBase));
       if (reason === 0n) continue;
-      if (reason === 1n) {
-        const nr = Number(view.getBigUint64(frameBase + frame.syscall_nr, true));
-        if (nr === 93 || nr === 94) {
-          exitCode = Number(view.getBigUint64(frameBase + frame.gregs, true));
+      if (reason === 1n || (manifest.arch === 'x86_64' && reason === 7n)) {
+        const isX64 = manifest.arch === 'x86_64';
+        const nr = isX64
+          ? Number(view.getBigUint64(frameBase + frame.gregs, true))
+          : Number(view.getBigUint64(frameBase + frame.syscall_nr, true));
+        if ((!isX64 && (nr === 93 || nr === 94)) || (isX64 && (nr === 60 || nr === 231))) {
+          const arg0Idx = isX64 ? 7 : 0;
+          exitCode = Number(view.getBigUint64(frameBase + frame.gregs + arg0Idx * 8, true));
           break;
+        }
+        if (isX64 && nr === 39) {
+          view.setBigUint64(frameBase + frame.gregs, 1000n, true);
+          if (reason === 1n) {
+            const curRip = view.getBigUint64(frameBase + frame.rip, true);
+            view.setBigUint64(frameBase + frame.rip, curRip + 2n, true);
+          }
+          continue;
         }
         throw new Error(`Unexpected syscall ${nr} in AOT mode`);
       }
@@ -338,14 +357,19 @@ process.env.WAFEX_FAST_PID = '1';
 
 try {
   const rows = [];
-  for (const [arch, target] of [['arm64', 'aarch64-linux-gnu'], ['riscv64', 'riscv64-linux-gnu']]) {
+  for (const [arch, target] of [
+    ['arm64', 'aarch64-linux-gnu'],
+    ['riscv64', 'riscv64-linux-gnu'],
+    ['x86_64', 'x86_64-linux-gnu'],
+  ]) {
     for (const [name, src] of Object.entries(WORKLOADS)) {
       console.error(`[bench] running ${arch} ${name}...`);
       const cPath = path.join(tmpDir, `${name}.c`);
       const elfPath = path.join(tmpDir, `${name}_${arch}`);
       fs.writeFileSync(cPath, makeHarness(src));
       const extraFlags = [];
-      execFileSync('clang', [`--target=${target}`, '-O2', ...extraFlags, '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', cPath, '-o', elfPath]);
+      const textBase = arch === 'x86_64' ? '0x2000000' : '0x400000';
+      execFileSync('clang', [`--target=${target}`, '-O2', ...extraFlags, '-ffreestanding', '-nostdlib', '-fuse-ld=lld', `-Wl,-Ttext=${textBase}`, cPath, '-o', elfPath]);
 
       const jitExec = [], aotExec = [], aotDirectExec = [], aotStaticExec = [];
       let jitMeta, aotMeta, aotDirectMeta, aotStaticMeta;

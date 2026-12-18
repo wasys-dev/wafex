@@ -58,6 +58,13 @@ static inline long sys_write(int fd, const void *buf, unsigned long len) {
   register long a7 __asm__("a7") = 64;
   __asm__ volatile("ecall" : "+r"(a0) : "r"(a1), "r"(a2), "r"(a7) : "memory");
   return a0;
+#elif defined(__x86_64__)
+  long ret;
+  __asm__ volatile("syscall"
+                   : "=a"(ret)
+                   : "a"(1L), "D"((long)fd), "S"((long)buf), "d"((long)len)
+                   : "rcx", "r11", "memory");
+  return ret;
 #endif
 }
 static inline void __attribute__((noreturn)) sys_exit(int code) {
@@ -73,6 +80,8 @@ static inline void __attribute__((noreturn)) sys_exit(int code) {
   register long a0 __asm__("a0") = code;
   register long a7 __asm__("a7") = 93;
   __asm__ volatile("ecall" : : "r"(a0), "r"(a7));
+#elif defined(__x86_64__)
+  __asm__ volatile("syscall" : : "a"(60L), "D"((long)code) : "rcx", "r11");
 #endif
   __builtin_unreachable();
 }
@@ -151,6 +160,15 @@ test('riscv32 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 J
   execFileSync('clang', ['--target=riscv32-linux-gnu', '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', freestandingPath, '-o', elf]);
   const res = await runGuestElf(probePath, elf);
   assert.equal(res.arch, 'riscv32');
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout, '3d8ebd3f\n');
+});
+
+test('x86_64 freestanding Linux ELF executes on unified FEXCore::IR -> Wasm64 JIT', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const elf = path.join(tmpDir, 'test_x86_64');
+  execFileSync('clang', ['--target=x86_64-linux-gnu', '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x2000000', freestandingPath, '-o', elf]);
+  const res = await runGuestElf(probePath, elf);
+  assert.equal(res.arch, 'x86_64');
   assert.equal(res.exitCode, 0);
   assert.equal(res.stdout, '3d8ebd3f\n');
 });

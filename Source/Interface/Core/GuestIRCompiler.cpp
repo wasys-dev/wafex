@@ -28,7 +28,9 @@
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <sys/mman.h>
 #include <utility>
+#include <vector>
 
 #if !defined(ARCHITECTURE_wasm64)
 namespace FEX {
@@ -51,8 +53,19 @@ class DummySignalDelegator final : public FEXCore::SignalDelegator {};
 
 class DummySyscallHandler final : public FEXCore::HLE::SyscallHandler {
 public:
+  struct MappedRange {
+    uint64_t Base {0};
+    uint64_t Size {0};
+  };
+  std::vector<MappedRange> Ranges;
+
   void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
-  FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(FEXCore::Core::InternalThreadState*, uint64_t) override {
+  FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+    for (const auto& R : Ranges) {
+      if (Address >= R.Base && Address - R.Base < R.Size) {
+        return {R.Base, R.Size, false};
+      }
+    }
     return {0, 0, false};
   }
   std::optional<FEXCore::ExecutableFileSectionInfo>
@@ -103,20 +116,68 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
 } // namespace
 
 struct GuestIRCompiler::Impl {
+  struct HostMapping {
+    uint64_t BasePC {0};
+    size_t CodeSize {0};
+    void* MapAddr {nullptr};
+    size_t MapLen {0};
+  };
+
   DummySignalDelegator SignalDelegator;
   DummySyscallHandler SyscallHandler;
   fextl::unique_ptr<FEXCore::Context::Context> Context;
   FEXCore::Context::ContextImpl* CtxImpl {nullptr};
   FEXCore::Core::InternalThreadState* Thread {nullptr};
+  std::vector<HostMapping> HostMappings;
+  bool X86GdtInitialized {false};
+
+  bool EnsureMappedX86Region(uint64_t BasePC, const uint8_t* Code, size_t CodeSize, std::string& OutError) {
+    for (const auto& M : HostMappings) {
+      if (M.BasePC == BasePC && M.CodeSize >= CodeSize) {
+        return true;
+      }
+    }
+    const uint64_t PageBase = BasePC & ~4095ULL;
+    const uint64_t PageEnd = (BasePC + CodeSize + 4095ULL) & ~4095ULL;
+    const size_t MapLen = static_cast<size_t>(PageEnd - PageBase);
+    void* Mapped = mmap(reinterpret_cast<void*>(PageBase), MapLen, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (Mapped == MAP_FAILED) {
+      OutError = "mmap(MAP_FIXED_NOREPLACE) failed for x86_64 guest region";
+      return false;
+    }
+    std::memcpy(reinterpret_cast<void*>(BasePC), Code, CodeSize);
+    HostMappings.push_back({BasePC, CodeSize, Mapped, MapLen});
+    SyscallHandler.Ranges.push_back({BasePC, CodeSize});
+    return true;
+  }
+
+  void EnsureX86Gdt() {
+    if (X86GdtInitialized || !Thread || !Thread->CurrentFrame) return;
+    static FEXCore::Core::CPUState::gdt_segment GDT[32] {};
+    auto* Frame = Thread->CurrentFrame;
+    Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = GDT;
+    Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = GDT;
+    Frame->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+    auto* CodeSegment = FEXCore::Core::CPUState::GetSegmentFromIndex(Frame->State, Frame->State.cs_idx);
+    FEXCore::Core::CPUState::SetGDTBase(CodeSegment, 0);
+    FEXCore::Core::CPUState::SetGDTLimit(CodeSegment, 0xfffff);
+    Frame->State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*CodeSegment);
+    CodeSegment->L = 1;
+    CodeSegment->D = 0;
+    X86GdtInitialized = true;
+  }
 
   Impl() {
     FEXCore::Config::Initialize();
     FEXCore::Config::Load();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_SMCCHECKS, "0");
     FEXCore::HostFeatures HostFeatures = FEX::FetchHostFeatures();
 #if !defined(ARCHITECTURE_wasm64)
     FEX::ApplyWasmHostFeatures(HostFeatures);
 #endif
+    HostFeatures.SupportsCodeByteValidation = false;
     Context = FEXCore::Context::Context::CreateNewContext(HostFeatures);
     Context->SetSignalDelegator(&SignalDelegator);
     Context->SetSyscallHandler(&SyscallHandler);
@@ -130,6 +191,11 @@ struct GuestIRCompiler::Impl {
   }
 
   ~Impl() {
+    for (const auto& M : HostMappings) {
+      if (M.MapAddr && M.MapAddr != MAP_FAILED) {
+        munmap(M.MapAddr, M.MapLen);
+      }
+    }
     if (Context && Thread) {
       Context->DestroyThread(Thread);
       Thread = nullptr;
@@ -137,67 +203,87 @@ struct GuestIRCompiler::Impl {
     Context.reset();
     FEXCore::Config::Shutdown();
   }
+
+  bool CompileSingleRegionIR(
+      FEXCore::GuestArch Arch,
+      const GuestRegionSpec& Region,
+      const FEXCore::CPU::WasmSystemImports& Imports,
+      uint32_t& OutDecodedInsns,
+      IRPassTelemetry* OutTelemetry,
+      FEXCore::CPU::Wasm64IRCompileResult& OutCompilation,
+      std::string& OutError) {
+    if (!Region.Code || Region.CodeSize == 0) {
+      OutError = "Empty guest code buffer";
+      return false;
+    }
+    if (Arch == FEXCore::GuestArch::Unknown || Arch == FEXCore::GuestArch::X86_32) {
+      OutError = "Unsupported guest architecture in GuestIRCompiler";
+      return false;
+    }
+
+    if (Arch == FEXCore::GuestArch::X86_64) {
+      if (!EnsureMappedX86Region(Region.BasePC, Region.Code, Region.CodeSize, OutError)) {
+        return false;
+      }
+      EnsureX86Gdt();
+      Thread->CurrentFrame->State.rip = Region.EntryPC;
+      Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
+      auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
+      if (!Generated.IRView || !Generated.IRView->PostRA()) {
+        OutError = "X86_64 GenerateIR did not produce postRA IR view";
+        return false;
+      }
+      OutDecodedInsns = static_cast<uint32_t>(Generated.TotalInstructions);
+      if (OutTelemetry) {
+        CollectIRTelemetry(*Generated.IRView, *OutTelemetry, true);
+      }
+      OutCompilation = FEXCore::CPU::CompileWasm64IR(
+          *Generated.IRView, Region.EntryPC, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
+      return true;
+    }
+
+    FEXCore::IR::OpDispatchBuilder Emitter {CtxImpl, Thread};
+    Emitter.ResetWorkingList();
+
+    OutDecodedInsns = 0;
+    if (!FEXCore::Frontend::DecodeGuestRegion(
+            Arch, Emitter, Region.Code, Region.CodeSize, Region.BasePC, Region.EntryPC,
+            Region.MaxInstructions, Region.IsThumb, OutDecodedInsns)) {
+      OutError = "Frontend IR emission failed";
+      return false;
+    }
+
+    if (OutTelemetry) {
+      CollectIRTelemetry(Emitter.ViewIR(), *OutTelemetry, false);
+    }
+
+    // Run the EXACT SAME FEXCore PassManager (ConfigureWasmPasses + RA) as x86/x86_64!
+    Thread->PassManager->Run(&Emitter);
+
+    const FEXCore::IR::IRListView PostIR = Emitter.ViewIR();
+    if (OutTelemetry) {
+      CollectIRTelemetry(PostIR, *OutTelemetry, true);
+    }
+    if (!PostIR.PostRA()) {
+      OutError = "PassManager did not produce PostRA IR";
+      return false;
+    }
+
+    const FEXCore::IR::OpSize AddrSize =
+        (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64)
+            ? FEXCore::IR::OpSize::i64Bit
+            : FEXCore::IR::OpSize::i32Bit;
+
+    OutCompilation = FEXCore::CPU::CompileWasm64IR(
+        PostIR, Region.EntryPC, false, std::nullopt, Imports, AddrSize);
+    return true;
+  }
 };
 
 GuestIRCompiler::GuestIRCompiler() : Impl_(std::make_unique<Impl>()) {}
 GuestIRCompiler::~GuestIRCompiler() = default;
 
 namespace {
-bool CompileSingleRegionIR(
-    FEXCore::Context::ContextImpl* CtxImpl,
-    FEXCore::Core::InternalThreadState* Thread,
-    FEXCore::GuestArch Arch,
-    const GuestRegionSpec& Region,
-    const FEXCore::CPU::WasmSystemImports& Imports,
-    uint32_t& OutDecodedInsns,
-    IRPassTelemetry* OutTelemetry,
-    FEXCore::CPU::Wasm64IRCompileResult& OutCompilation,
-    std::string& OutError) {
-  if (!Region.Code || Region.CodeSize == 0) {
-    OutError = "Empty guest code buffer";
-    return false;
-  }
-  if (Arch == FEXCore::GuestArch::Unknown || FEXCore::Frontend::GuestArchUsesNativeX86Frontend(Arch)) {
-    OutError = "GuestIRCompiler only compiles non-x86 guest frontends (x86/x86_64 uses native FEX Frontend)";
-    return false;
-  }
-
-  FEXCore::IR::OpDispatchBuilder Emitter {CtxImpl, Thread};
-  Emitter.ResetWorkingList();
-
-  OutDecodedInsns = 0;
-  if (!FEXCore::Frontend::DecodeGuestRegion(
-          Arch, Emitter, Region.Code, Region.CodeSize, Region.BasePC, Region.EntryPC,
-          Region.MaxInstructions, Region.IsThumb, OutDecodedInsns)) {
-    OutError = "Frontend IR emission failed";
-    return false;
-  }
-
-  if (OutTelemetry) {
-    CollectIRTelemetry(Emitter.ViewIR(), *OutTelemetry, false);
-  }
-
-  // Run the EXACT SAME FEXCore PassManager (ConfigureWasmPasses + RA) as x86/x86_64!
-  Thread->PassManager->Run(&Emitter);
-
-  const FEXCore::IR::IRListView PostIR = Emitter.ViewIR();
-  if (OutTelemetry) {
-    CollectIRTelemetry(PostIR, *OutTelemetry, true);
-  }
-  if (!PostIR.PostRA()) {
-    OutError = "PassManager did not produce PostRA IR";
-    return false;
-  }
-
-  const FEXCore::IR::OpSize AddrSize =
-      (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64)
-          ? FEXCore::IR::OpSize::i64Bit
-          : FEXCore::IR::OpSize::i32Bit;
-
-  OutCompilation = FEXCore::CPU::CompileWasm64IR(
-      PostIR, Region.EntryPC, false, std::nullopt, Imports, AddrSize);
-  return true;
-}
 
 struct BatchCaptureState {
   std::vector<uint8_t> ModuleBytes;
@@ -271,8 +357,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
 
   const GuestRegionSpec Spec {Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb};
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
-  if (!CompileSingleRegionIR(
-          Impl_->CtxImpl, Impl_->Thread, Arch, Spec, Imports,
+  if (!Impl_->CompileSingleRegionIR(
+          Arch, Spec, Imports,
           Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error)) {
     return Result;
   }
@@ -369,8 +455,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
       Pass1Imports.DirectFunctionBaseIndex = NextIdx;
       uint32_t Decoded = 0;
       FEXCore::CPU::Wasm64IRCompileResult Pass1Comp;
-      if (!CompileSingleRegionIR(
-              Impl_->CtxImpl, Impl_->Thread, Arch, Region, Pass1Imports,
+      if (!Impl_->CompileSingleRegionIR(
+              Arch, Region, Pass1Imports,
               Decoded, nullptr, Pass1Comp, Result.Error)) {
         return Result;
       }
@@ -405,8 +491,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
 
     uint32_t Decoded = 0;
     FEXCore::CPU::Wasm64IRCompileResult Compilation;
-    if (!CompileSingleRegionIR(
-            Impl_->CtxImpl, Impl_->Thread, Arch, Region, RegionImports,
+    if (!Impl_->CompileSingleRegionIR(
+            Arch, Region, RegionImports,
             Decoded, nullptr, Compilation, Result.Error)) {
       return Result;
     }

@@ -506,6 +506,31 @@ void LoweringContext::Op_WasmBitfieldAndShift(IR::Ref CodeNode, const IR::IROp_H
   Function.LocalSet(DestLocal);
 }
 
+void LoweringContext::Op_WasmRotXor(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_WasmRotXor>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Op->Src1, GuestEntry);
+    EmitI32Value(Function, IR, Op->Src2, GuestEntry);
+    if (Op->Rot != 0) {
+      Function.I32Const(static_cast<int32_t>(Op->Rot));
+      Function.I32Rotr();
+    }
+    Function.I32Xor();
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  EmitValue(Function, IR, Op->Src1, GuestEntry);
+  EmitValue(Function, IR, Op->Src2, GuestEntry);
+  if (Op->Rot != 0) {
+    Function.I64Const(static_cast<int64_t>(Op->Rot));
+    Function.I64Rotr();
+  }
+  Function.I64Xor();
+  Function.LocalSet(DestLocal);
+}
+
 void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const uint64_t Mask = LowBitsMask(BitWidth);

@@ -749,9 +749,10 @@ int main(int argc, char** argv) {
       return 1;
     }
 
-    // Verify Arm64 UBFX (WasmBitfieldAndShift) + SUBS/CSEL + CSETM (-1/0)
+    // Verify Arm64 UBFX (WasmBitfieldAndShift) + ROR/EOR (WasmRotXor) + SUBS/CSEL + CSETM (-1/0)
     std::vector<uint8_t> A64BitfieldCode;
     AppendU32(A64BitfieldCode, 0xD3442C00u); // ubfx x0, x0, #4, #8 -> (x0 >> 4) & 0xff
+    AppendU32(A64BitfieldCode, 0xCA811C00u); // eor x0, x0, x1, ror #7 -> WasmRotXor
     AppendU32(A64BitfieldCode, 0xEB010002u); // subs x2, x0, x1
     AppendU32(A64BitfieldCode, 0xDA9F03E3u); // csetm x3, eq (all-ones / 0)
     AppendU32(A64BitfieldCode, 0x9A810040u); // csel x0, x2, x1, eq
@@ -759,7 +760,24 @@ int main(int argc, char** argv) {
     auto RA64Bitfield = Compiler.CompileRegion(
         FEXCore::GuestArch::Arm64, A64BitfieldCode.data(), A64BitfieldCode.size(), 0xF9000, 0xF9000);
     if (!RA64Bitfield.Success) {
-      std::fprintf(stderr, "Arm64 bitfield/subs-csel compile failed: %s\n", RA64Bitfield.Error.c_str());
+      std::fprintf(stderr, "Arm64 bitfield/rotxor/subs-csel compile failed: %s\n", RA64Bitfield.Error.c_str());
+      return 1;
+    }
+
+    // Verify x86_64 unified GuestIRCompiler StaticAOT batch compilation
+    const std::vector<uint8_t> X64Code {
+        0x48, 0x83, 0xC7, 0x05, // add rdi, 5
+        0x48, 0x89, 0xF8,       // mov rax, rdi
+        0xC3                    // ret
+    };
+    std::vector<Wafex::GuestIR::GuestRegionSpec> X64Regions {
+        {X64Code.data(), X64Code.size(), 0x2100000, 0x2100000, 64, false, false, {}},
+    };
+    auto RX64 = Compiler.CompileBatchRegions(
+        FEXCore::GuestArch::X86_64, X64Regions, 16, /*EnableTailChaining=*/true,
+        /*EnableDirectModuleCalls=*/true, /*StaticAOT=*/true);
+    if (!RX64.Success || RX64.WasmModuleBytes.empty()) {
+      std::fprintf(stderr, "x86_64 StaticAOT batch compile failed: %s\n", RX64.Error.c_str());
       return 1;
     }
   }

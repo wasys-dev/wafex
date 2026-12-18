@@ -23,6 +23,26 @@ function makeSyscallTable(arch) {
       384: 'getrandom',
     };
   }
+  if (arch === 'x86_64') {
+    return {
+      1: 'write',
+      9: 'mmap',
+      10: 'mprotect',
+      11: 'munmap',
+      12: 'brk',
+      16: 'ioctl',
+      20: 'writev',
+      39: 'getpid',
+      60: 'exit',
+      63: 'uname',
+      158: 'arch_prctl',
+      218: 'set_tid_address',
+      228: 'clock_gettime',
+      231: 'exit_group',
+      262: 'newfstatat',
+      318: 'getrandom',
+    };
+  }
   // asm-generic (arm64, riscv64, riscv32)
   return {
     29: 'ioctl',
@@ -209,10 +229,11 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
 
   if (manifest.arch === 'arm64') setGpr(31, sp);
   else if (manifest.arch === 'arm32') setGpr(13, sp);
+  else if (manifest.arch === 'x86_64') setGpr(4, sp); // rsp
   else setGpr(2, sp); // riscv64 / riscv32 x2 (sp)
   setRip(manifest.entry);
 
-  const retRegIdx = (manifest.arch === 'arm64' || manifest.arch === 'arm32') ? 0 : 10;
+  const retRegIdx = (manifest.arch === 'arm64' || manifest.arch === 'arm32' || manifest.arch === 'x86_64') ? 0 : 10;
   const retRegOff = frameBase + frame.gregs + retRegIdx * 8;
   const isFastPidArch = manifest.arch === 'arm64' || manifest.arch === 'riscv64';
   const syscallTable = makeSyscallTable(manifest.arch);
@@ -285,15 +306,24 @@ export async function runGuestElf(probePath, elfPath, { maxInsns = 512, captureS
       ++blockTransitions;
       const reason = fn(frameBaseBig);
       if (reason === 0n) continue;
-      assert.equal(reason, 1n, `Unexpected exitReason ${reason} at PC=0x${getRip().toString(16)}`);
+      const isX64Syscall = manifest.arch === 'x86_64' && (reason === 1n || reason === 7n);
+      assert.ok(reason === 1n || isX64Syscall, `Unexpected exitReason ${reason} at PC=0x${getRip().toString(16)}`);
+      if (isX64Syscall && reason === 1n) {
+        setRip(getRip() + 2n);
+      }
 
       ++syscallCount;
-      const nr = Number(view.getBigUint64(syscallNrOff, true));
+      const nr = isX64Syscall
+        ? Number(view.getBigUint64(frameBase + frame.gregs, true))
+        : Number(view.getBigUint64(syscallNrOff, true));
       if (isFastPidArch && nr === 172 && !traceSyscalls) {
         view.setBigUint64(retRegOff, 1000n, true);
         continue;
       }
-      const arg = i => Number(view.getBigUint64(frameBase + frame.syscall_args + i * 8, true));
+      const x64ArgReg = [7, 6, 2, 10, 8, 9];
+      const arg = i => isX64Syscall
+        ? Number(view.getBigUint64(frameBase + frame.gregs + x64ArgReg[i] * 8, true))
+        : Number(view.getBigUint64(frameBase + frame.syscall_args + i * 8, true));
       const name = syscallTable[nr] ?? `unknown_${nr}`;
       if (traceSyscalls) {
         console.error(`[syscall] ${name}(${nr}) args=[0x${arg(0).toString(16)}, 0x${arg(1).toString(16)}, 0x${arg(2).toString(16)}] pc=0x${getRip().toString(16)}`);

@@ -5073,6 +5073,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_WASMMADD:
     case IR::IROps::OP_WASMADDRSCALEADD:
     case IR::IROps::OP_WASMBITFIELDANDSHIFT:
+    case IR::IROps::OP_WASMROTXOR:
     case IR::IROps::OP_BFE:
     case IR::IROps::OP_SBFE:
     case IR::IROps::OP_BFI:
@@ -6398,6 +6399,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_WASMMADD:
     case IR::IROps::OP_WASMADDRSCALEADD:
     case IR::IROps::OP_WASMBITFIELDANDSHIFT:
+    case IR::IROps::OP_WASMROTXOR:
     case IR::IROps::OP_BFE:
     case IR::IROps::OP_SBFE:
     case IR::IROps::OP_BFI:
@@ -9372,6 +9374,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_WASMMADD: Context.Op_WasmMAdd(CodeNode, IROp); break;
       case IR::IROps::OP_WASMADDRSCALEADD: Context.Op_WasmAddrScaleAdd(CodeNode, IROp); break;
       case IR::IROps::OP_WASMBITFIELDANDSHIFT: Context.Op_WasmBitfieldAndShift(CodeNode, IROp); break;
+      case IR::IROps::OP_WASMROTXOR: Context.Op_WasmRotXor(CodeNode, IROp); break;
       case IR::IROps::OP_NEG: Context.Op_Neg(CodeNode, IROp); break;
       case IR::IROps::OP_POPCOUNT:
       case IR::IROps::OP_FINDLSB:

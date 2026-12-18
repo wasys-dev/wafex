@@ -248,6 +248,17 @@
           "Shift < 64"
         ]
       },
+      "GPR = WasmRotXor OpSize:#Size, GPR:$Src1, GPR:$Src2, u8:$Rot": {
+        "Desc": [
+          "Wasm-only fused rotate-right and XOR (Src1 ^ rotr(Src2, Rot)) keeping the rotated value on the Wasm operand stack."
+        ],
+        "DestSize": "Size",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit",
+          "Rot < 64"
+        ]
+      },
       "GPR = WasmVExtractToGPR OpSize:$VectorSize, OpSize:#ElementSize, FPR:$Vector, u8:$Index": {
         "Desc": [
           "Wasm-only vector extraction retaining the source vector size across register allocation."

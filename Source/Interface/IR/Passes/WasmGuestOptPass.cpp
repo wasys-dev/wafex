@@ -102,6 +102,7 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
   case IR::OP_FLOAT_TOGPR_S:
   case IR::OP_WASMMADD:
   case IR::OP_WASMADDRSCALEADD:
+  case IR::OP_WASMROTXOR:
     return H->Size == IR::OpSize::i32Bit;
   case IR::OP_WASMBITFIELDANDSHIFT:
     return H->Size == IR::OpSize::i32Bit ||
@@ -466,6 +467,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 3;
         break;
       case IR::OP_WASMADDRSCALEADD:
+      case IR::OP_WASMROTXOR:
         if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 2;
         break;
       case IR::OP_WASMBITFIELDANDSHIFT:
@@ -651,6 +653,38 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           return true;
         };
         if (TryFuseBitfield(AndOp->Src1, AndOp->Src2) || TryFuseBitfield(AndOp->Src2, AndOp->Src1)) {
+          continue;
+        }
+      } else if (Header->Op == IR::OP_XOR) {
+        const auto* XorOp = CurrentIR.GetOp<IR::IROp_Xor>(Node);
+        auto TryFuseRotXor = [&](IR::OrderedNodeWrapper OtherWrap, IR::OrderedNodeWrapper RorWrap) -> bool {
+          if (OtherWrap.IsInvalid() || !OtherWrap.IsPointer() || RorWrap.IsInvalid() || !RorWrap.IsPointer()) {
+            return false;
+          }
+          IR::Ref RorRef = CurrentIR.GetNode(RorWrap);
+          const auto* RorH = CurrentIR.GetOp<IR::IROp_Header>(RorRef);
+          if (RorH->Op != IR::OP_ROR || RorH->Size != Header->Size || RorRef->GetUses() != 1) {
+            return false;
+          }
+          const auto* RorOp = CurrentIR.GetOp<IR::IROp_Ror>(RorRef);
+          uint64_t RotAmt = 0;
+          if (!RorOp->Src1.IsPointer() || !TryGetConstValue(CurrentIR, RorOp->Src2, RotAmt)) {
+            return false;
+          }
+          const uint64_t MaxRot = (Header->Size == IR::OpSize::i32Bit ? 32 : 64);
+          if (RotAmt >= MaxRot) {
+            return false;
+          }
+          IREmit->SetWriteCursorBefore(Node);
+          auto Fused = IREmit->_WasmRotXor(
+              Header->Size, CurrentIR.GetNode(OtherWrap), CurrentIR.GetNode(RorOp->Src1),
+              static_cast<uint8_t>(RotAmt));
+          IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+          ToRemove.push_back(Node);
+          ToRemove.push_back(RorRef);
+          return true;
+        };
+        if (TryFuseRotXor(XorOp->Src1, XorOp->Src2) || TryFuseRotXor(XorOp->Src2, XorOp->Src1)) {
           continue;
         }
       } else if (Header->Op == IR::OP_SUB) {
