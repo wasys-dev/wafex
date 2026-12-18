@@ -293,6 +293,17 @@
           "ExtKind <= 5 && ShiftAmt < 64 && AluOp <= 4"
         ]
       },
+      "GPR = WasmMinMax OpSize:#Size, GPR:$Src1, GPR:$Src2, u8:$Kind": {
+        "Desc": [
+          "Wasm-only fused integer min/max (Kind: 0=SMIN, 1=SMAX, 2=UMIN, 3=UMAX) lowering directly to Wasm select."
+        ],
+        "DestSize": "Size",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit",
+          "Kind <= 3"
+        ]
+      },
       "GPR = WasmVExtractToGPR OpSize:$VectorSize, OpSize:#ElementSize, FPR:$Vector, u8:$Index": {
         "Desc": [
           "Wasm-only vector extraction retaining the source vector size across register allocation."

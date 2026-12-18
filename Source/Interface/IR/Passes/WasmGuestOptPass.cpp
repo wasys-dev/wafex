@@ -105,6 +105,7 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
   case IR::OP_WASMROTXOR:
   case IR::OP_WASMSHIFTALU:
   case IR::OP_WASMBITSELECT:
+  case IR::OP_WASMMINMAX:
     return H->Size == IR::OpSize::i32Bit;
   case IR::OP_WASMBITFIELDANDSHIFT:
     return H->Size == IR::OpSize::i32Bit ||
@@ -472,6 +473,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_WASMADDRSCALEADD:
       case IR::OP_WASMROTXOR:
       case IR::OP_WASMSHIFTALU:
+      case IR::OP_WASMMINMAX:
         if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 2;
         break;
       case IR::OP_WASMBITFIELDANDSHIFT:

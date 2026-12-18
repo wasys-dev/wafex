@@ -781,3 +781,30 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 13), BigInt.asUintN(64, a0 + (a1 & 0xffffffffn)), 'add.uw a3');
   console.log('[V8 PASS] RISC-V 64 OP_WASMEXTENDALU (SH2ADD.UW/ADD.UW)');
 }
+
+// 29. ARM64 OP_WASMMINMAX + AND/CBZ -> TSTZ
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm64_minmax_tst.wasm'), (dv, base) => {
+    setGpr(dv, base, 1, BigInt.asUintN(64, -5n));
+    setGpr(dv, base, 2, 3n);
+  });
+  assert.equal(r.exitReason, 1n, 'ARM64 MinMax/TSTZ exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 0), BigInt.asUintN(64, 95n), 'cmp+csel lt SMIN (-5) + 100 (tstnz)');
+  assert.equal(getGpr(r.dv, r.statePtr, 3), BigInt.asUintN(64, -5n), 'cmp+csel hi UMAX (-5 unsigned)');
+  assert.equal(getGpr(r.dv, r.statePtr, 4), 3n, 'cmp+csel gt 32-bit SMAX (3)');
+  console.log('[V8 PASS] ARM64 OP_WASMMINMAX + AND/CBZ->TSTZ');
+}
+
+// 30. RISC-V 64 Zbb OP_WASMMINMAX + ANDI/BEQZ -> TSTZ
+{
+  const r = runWasm(path.join(outDir, 'fexir_rv64_minmax_tst.wasm'), (dv, base) => {
+    setGpr(dv, base, 10, BigInt.asUintN(64, -5n));
+    setGpr(dv, base, 11, 3n);
+  });
+  assert.equal(r.exitReason, 1n, 'RISC-V MinMax/TSTZ exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 12), 95n, 'rv64 min (-5) + 100 (tstnz)');
+  assert.equal(getGpr(r.dv, r.statePtr, 13), 3n, 'rv64 max (3)');
+  assert.equal(getGpr(r.dv, r.statePtr, 14), 3n, 'rv64 minu (3)');
+  assert.equal(getGpr(r.dv, r.statePtr, 15), BigInt.asUintN(64, -5n), 'rv64 maxu (-5 unsigned)');
+  console.log('[V8 PASS] RISC-V 64 OP_WASMMINMAX + ANDI/BEQZ->TSTZ');
+}

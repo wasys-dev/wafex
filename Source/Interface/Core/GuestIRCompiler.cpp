@@ -81,6 +81,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
   uint32_t LoadContext = 0;
   uint32_t WasmBitSelect = 0;
   uint32_t WasmExtendALU = 0;
+  uint32_t WasmMinMax = 0;
   uint32_t TotalOps = 0;
 
   for (auto [BlockNode, BlockHeader] : IR.GetBlocks()) {
@@ -95,6 +96,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
       case FEXCore::IR::IROps::OP_LOADCONTEXT: ++LoadContext; break;
       case FEXCore::IR::IROps::OP_WASMBITSELECT: ++WasmBitSelect; break;
       case FEXCore::IR::IROps::OP_WASMEXTENDALU: ++WasmExtendALU; break;
+      case FEXCore::IR::IROps::OP_WASMMINMAX: ++WasmMinMax; break;
       default: break;
       }
     }
@@ -116,6 +118,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
     Out.PostTotalOps = TotalOps;
     Out.PostWasmBitSelectCount = WasmBitSelect;
     Out.PostWasmExtendALUCount = WasmExtendALU;
+    Out.PostWasmMinMaxCount = WasmMinMax;
     Out.PostRA = IR.PostRA();
   }
 }

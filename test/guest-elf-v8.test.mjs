@@ -245,4 +245,21 @@ for (const [arch, target, textBase] of [
     assert.equal(res.exitCode, 0);
     assert.equal(res.stdout, '3d8ebd3f\n');
   });
+
+  test(`${arch} freestanding Linux ELF executes via --emit-pgo-aot with zero JIT fallback`, { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+    const elf = path.join(tmpDir, `pgo_${arch}`);
+    const prof = path.join(tmpDir, `pgo_${arch}.prof`);
+    const pgoWasm = path.join(tmpDir, `pgo_${arch}.wasm`);
+    const pgoJson = path.join(tmpDir, `pgo_${arch}.json`);
+    execFileSync('clang', [`--target=${target}`, '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', `-Wl,-Ttext=${textBase}`, freestandingPath, '-o', elf]);
+    const profRes = await runGuestElf(probePath, elf, { profileOutPath: prof });
+    assert.equal(profRes.exitCode, 0);
+    execFileSync(probePath, ['--emit-pgo-aot', elf, prof, pgoWasm, pgoJson]);
+    const pgoRes = await runHybridAotElf(probePath, elf, pgoWasm, pgoJson);
+    assert.equal(pgoRes.arch, arch);
+    assert.equal(pgoRes.exitCode, 0);
+    assert.equal(pgoRes.stdout, '3d8ebd3f\n');
+    assert.ok(pgoRes.aotRegionCount > 0);
+    assert.equal(pgoRes.jitFallbackBlocks, 0, `${arch} PGO AOT expected 0 JIT fallbacks, got ${pgoRes.jitFallbackBlocks}`);
+  });
 }

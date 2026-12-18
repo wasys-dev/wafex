@@ -779,6 +779,48 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_rv64_extend_alu.wasm", RRvExtAlu.WasmModuleBytes);
 
+  // 29. ARM64 OP_WASMMINMAX (64-bit SMIN/UMAX + 32-bit SMAX) + AND+CBZ->TSTZ folding
+  std::vector<uint8_t> ArmMinMaxCode;
+  AppendU32(ArmMinMaxCode, 0xeb02003fu); // cmp x1, x2
+  AppendU32(ArmMinMaxCode, 0x9a82b020u); // csel x0, x1, x2, lt (SMIN)
+  AppendU32(ArmMinMaxCode, 0xeb02003fu); // cmp x1, x2
+  AppendU32(ArmMinMaxCode, 0x9a828023u); // csel x3, x1, x2, hi (UMAX)
+  AppendU32(ArmMinMaxCode, 0x6b02003fu); // cmp w1, w2
+  AppendU32(ArmMinMaxCode, 0x1a82c024u); // csel w4, w1, w2, gt (32-bit SMAX)
+  AppendU32(ArmMinMaxCode, 0x92400025u); // and x5, x1, #1
+  AppendU32(ArmMinMaxCode, 0xb4000045u); // cbz x5, +8
+  AppendU32(ArmMinMaxCode, 0x91019000u); // add x0, x0, #100
+  AppendU32(ArmMinMaxCode, 0xd2800005u); // mov x5, #0
+  AppendU32(ArmMinMaxCode, 0xd4000001u); // svc #0
+  auto RArmMinMax = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, ArmMinMaxCode.data(), ArmMinMaxCode.size(), 0x150000, 0x150000);
+  if (!RArmMinMax.Success || RArmMinMax.Telemetry.PostWasmMinMaxCount < 3) {
+    std::fprintf(stderr, "ARM64 MinMax compile failed (PostWasmMinMaxCount=%u): %s\n",
+                 RArmMinMax.Telemetry.PostWasmMinMaxCount, RArmMinMax.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_minmax_tst.wasm", RArmMinMax.WasmModuleBytes);
+
+  // 30. RISC-V 64 Zbb OP_WASMMINMAX (min/max/minu/maxu) + andi+beqz->TSTZ folding
+  std::vector<uint8_t> RvMinMaxCode;
+  AppendU32(RvMinMaxCode, 0x0ab54633u); // min a2, a0, a1
+  AppendU32(RvMinMaxCode, 0x0ab566b3u); // max a3, a0, a1
+  AppendU32(RvMinMaxCode, 0x0ab55733u); // minu a4, a0, a1
+  AppendU32(RvMinMaxCode, 0x0ab577b3u); // maxu a5, a0, a1
+  AppendU32(RvMinMaxCode, 0x00157293u); // andi t0, a0, 1
+  AppendU32(RvMinMaxCode, 0x00028463u); // beqz t0, +8
+  AppendU32(RvMinMaxCode, 0x06460613u); // addi a2, a2, 100
+  AppendU32(RvMinMaxCode, 0x00000293u); // li t0, 0
+  AppendU32(RvMinMaxCode, 0x00000073u); // ecall
+  auto RRvMinMax = Compiler.CompileRegion(
+      FEXCore::GuestArch::RiscV64, RvMinMaxCode.data(), RvMinMaxCode.size(), 0x160000, 0x160000);
+  if (!RRvMinMax.Success || RRvMinMax.Telemetry.PostWasmMinMaxCount < 4) {
+    std::fprintf(stderr, "RISC-V MinMax compile failed (PostWasmMinMaxCount=%u): %s\n",
+                 RRvMinMax.Telemetry.PostWasmMinMaxCount, RRvMinMax.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_rv64_minmax_tst.wasm", RRvMinMax.WasmModuleBytes);
+
   // Verify Arm64 MAdd, AddrScaleAdd, fixed-point SCVTF, AdvSIMD by-element FMLA, and StaticAOT batch compilation
   {
     std::vector<uint8_t> A64FusedCode;

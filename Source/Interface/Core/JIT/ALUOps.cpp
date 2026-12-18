@@ -653,6 +653,41 @@ void LoweringContext::Op_WasmExtendALU(IR::Ref CodeNode, const IR::IROp_Header* 
   Function.LocalSet(DestLocal);
 }
 
+void LoweringContext::Op_WasmMinMax(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_WasmMinMax>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Op->Src1, GuestEntry);
+    EmitI32Value(Function, IR, Op->Src2, GuestEntry);
+    EmitI32Value(Function, IR, Op->Src1, GuestEntry);
+    EmitI32Value(Function, IR, Op->Src2, GuestEntry);
+    switch (Op->Kind) {
+    case 0: Function.I32LtS(); break;
+    case 1: Function.I32GtS(); break;
+    case 2: Function.I32LtU(); break;
+    case 3: Function.I32GtU(); break;
+    default: Require(false, "Wasm64 unsupported Kind {} in WasmMinMax", Op->Kind); break;
+    }
+    Function.Select();
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  EmitValue(Function, IR, Op->Src1, GuestEntry);
+  EmitValue(Function, IR, Op->Src2, GuestEntry);
+  EmitValue(Function, IR, Op->Src1, GuestEntry);
+  EmitValue(Function, IR, Op->Src2, GuestEntry);
+  switch (Op->Kind) {
+  case 0: Function.I64LtS(); break;
+  case 1: Function.I64GtS(); break;
+  case 2: Function.I64LtU(); break;
+  case 3: Function.I64GtU(); break;
+  default: Require(false, "Wasm64 unsupported Kind {} in WasmMinMax", Op->Kind); break;
+  }
+  Function.Select();
+  Function.LocalSet(DestLocal);
+}
+
 void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const uint64_t Mask = LowBitsMask(BitWidth);
