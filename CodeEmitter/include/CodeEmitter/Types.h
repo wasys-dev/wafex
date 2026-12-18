@@ -207,7 +207,7 @@ namespace Wasm {
   namespace Atomic {
     inline constexpr uint8_t Prefix = 0xFE;
 
-    enum Opcode : uint8_t {
+    enum Opcode : uint32_t {
       AtomicFence = 0x03,
       I64AtomicLoad = 0x11,
       I64AtomicLoad8U = 0x14,
@@ -255,7 +255,7 @@ namespace Wasm {
   namespace SIMD {
     inline constexpr uint8_t Prefix = 0xFD;
 
-    enum Opcode : uint8_t {
+    enum Opcode : uint32_t {
       V128Load = 0x00,
       V128Store = 0x0B,
       V128Const = 0x0C,
@@ -415,6 +415,11 @@ namespace Wasm {
       I32x4TruncSatF32x4S = 0xF8,
       F32x4ConvertI32x4S = 0xFA,
       I32x4TruncSatF64x2SZero = 0xFC,
+      // Wasm Relaxed SIMD (0xFD prefix + ULEB128 opcode).
+      F32x4RelaxedMadd = 0x105,
+      F32x4RelaxedNmadd = 0x106,
+      F64x2RelaxedMadd = 0x107,
+      F64x2RelaxedNmadd = 0x108,
     };
   } // namespace SIMD
 

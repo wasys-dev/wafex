@@ -1755,8 +1755,22 @@ int main() {
     assert(!Fn.V128Store32Lane(0, 0, 4));
     assert(Fn.V128Store64Lane(0, 0, 1));
     assert(!Fn.V128Store64Lane(0, 0, 2));
+    Fn.F32x4RelaxedMadd();
+    Fn.F32x4RelaxedNmadd();
+    Fn.F64x2RelaxedMadd();
+    Fn.F64x2RelaxedNmadd();
     const auto Body = Fn.Finish();
-    assert(Body.Size > 0);
+    assert(Body.Size > 12);
+    // Verify trailing Relaxed SIMD FMA opcodes: 0xFD + ULEB128(0x105..0x108) + 0x0B (end)
+    const size_t Tail = Body.Size - 13;
+    const uint8_t Expected[13] = {
+      0xFD, 0x85, 0x02,
+      0xFD, 0x86, 0x02,
+      0xFD, 0x87, 0x02,
+      0xFD, 0x88, 0x02,
+      0x0B,
+    };
+    assert(std::memcmp(Body.Data + Tail, Expected, sizeof(Expected)) == 0);
   }
   printf("TestEmitter: all pass\n");
   return 0;

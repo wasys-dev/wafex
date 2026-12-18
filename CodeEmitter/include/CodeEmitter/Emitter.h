@@ -578,6 +578,18 @@ public:
   void F64x2Mul() {
     EmitSIMDOpcode(Wasm::SIMD::F64x2Mul);
   }
+  void F32x4RelaxedMadd() {
+    EmitSIMDOpcode(Wasm::SIMD::F32x4RelaxedMadd);
+  }
+  void F32x4RelaxedNmadd() {
+    EmitSIMDOpcode(Wasm::SIMD::F32x4RelaxedNmadd);
+  }
+  void F64x2RelaxedMadd() {
+    EmitSIMDOpcode(Wasm::SIMD::F64x2RelaxedMadd);
+  }
+  void F64x2RelaxedNmadd() {
+    EmitSIMDOpcode(Wasm::SIMD::F64x2RelaxedNmadd);
+  }
   void F64x2Div() {
     EmitSIMDOpcode(Wasm::SIMD::F64x2Div);
   }

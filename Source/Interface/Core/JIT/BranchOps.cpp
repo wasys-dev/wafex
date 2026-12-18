@@ -669,7 +669,13 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     !IsDecodedSyscall && !KnownArm64NonLeaf && HasRawSyscall && SystemImports && SystemImports->FastSyscall &&
     SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
     GuestAddressSize == IR::OpSize::i64Bit;
-  const bool LazyMaterialize = CanInlineFast && HasRawSyscall && NextEntryBlockIndex.has_value();
+  const bool HasInlineX86Getpid =
+    IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && !CanInlineFast &&
+    SystemImports && SystemImports->InlineArm64GetpidOffset &&
+    SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
+    (!LastConstantRAX.has_value() || *LastConstantRAX == SystemImports->InlineGetpidNr);
+  const bool LazyMaterialize =
+    ((CanInlineFast && HasRawSyscall) || HasInlineX86Getpid) && NextEntryBlockIndex.has_value();
   const bool Arm64LazyMaterialize =
     CanArm64InlineFast && !CheckTF && !WritesCsIdx && NextEntryBlockIndex.has_value();
 
@@ -1594,6 +1600,67 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
                          std::nullopt, GuestEntry, SelfReturnCallRelocs, false, false, FastMem);
     Function.End();
     Function.End();
+  } else if (HasInlineX86Getpid) {
+    constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
+    constexpr uint32_t RaxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RAX]);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load(*SystemImports->InlineArm64GetpidOffset),
+            "Wasm64 could not load inline x86_64 getpid value");
+    Function.LocalTee(WasmScratchLocal2);
+    Function.I64Eqz();
+    Function.I32Eqz();
+    if (!LastConstantRAX.has_value()) {
+      if ((UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RAX)) != 0) {
+        Function.LocalGet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RAX);
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(RaxOffset), "Wasm64 could not load RAX for inline x86_64 getpid");
+      }
+      Function.I64Const(static_cast<int64_t>(SystemImports->InlineGetpidNr));
+      Function.I64Eq();
+      Function.I32And();
+    }
+    Function.If();
+    if (NextEntryBlockIndex.has_value()) {
+      if ((UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RAX)) != 0) {
+        Function.LocalGet(WasmScratchLocal2);
+        Function.LocalSet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RAX);
+      }
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal2);
+      Require(Function.I64Store(RaxOffset), "Wasm64 could not store inline x86_64 getpid return");
+      EmitNestedBlockJump(*this, *NextEntryBlockIndex);
+    } else {
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal2);
+      Require(Function.I64Store(RaxOffset), "Wasm64 could not store inline x86_64 getpid return");
+      if (ConstNextRIP) {
+        Function.I64Const(std::bit_cast<int64_t>(*ConstNextRIP));
+        Function.LocalTee(WasmScratchLocal1);
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(RipOffset), "Wasm64 could not load RIP after inline x86_64 getpid");
+        Function.I64Const(2);
+        Function.I64Add();
+        Function.LocalTee(WasmScratchLocal1);
+      }
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal1);
+      Require(Function.I64Store(RipOffset), "Wasm64 could not store advanced RIP after inline x86_64 getpid");
+      EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
+                           ConstNextRIP, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
+    }
+    Function.End();
+    if (LazyMaterialize) {
+      if (HasDeferredSyscallR11) {
+        EmitFlushDeferredSyscallR11(Function, FastMem);
+      }
+      EmitFlushDeferredSyscallRip();
+      EmitMaterializeGuestRegisters(Function, DirtyRegisters);
+    }
+    if (HasLocalBudget) {
+      EmitFlushLocalBudget(Function);
+    }
   } else {
     if (CanArm64InlineFast) {
       constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);

@@ -5079,6 +5079,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_WASMEXTENDALU:
     case IR::IROps::OP_WASMMINMAX:
     case IR::IROps::OP_WASMABS:
+    case IR::IROps::OP_WASMTHREEWAYCMP:
     case IR::IROps::OP_BFE:
     case IR::IROps::OP_SBFE:
     case IR::IROps::OP_BFI:
@@ -6412,6 +6413,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_WASMEXTENDALU:
     case IR::IROps::OP_WASMMINMAX:
     case IR::IROps::OP_WASMABS:
+    case IR::IROps::OP_WASMTHREEWAYCMP:
     case IR::IROps::OP_BFE:
     case IR::IROps::OP_SBFE:
     case IR::IROps::OP_BFI:
@@ -9412,6 +9414,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_WASMEXTENDALU: Context.Op_WasmExtendALU(CodeNode, IROp); break;
       case IR::IROps::OP_WASMMINMAX: Context.Op_WasmMinMax(CodeNode, IROp); break;
       case IR::IROps::OP_WASMABS: Context.Op_WasmAbs(CodeNode, IROp); break;
+      case IR::IROps::OP_WASMTHREEWAYCMP: Context.Op_WasmThreeWayCmp(CodeNode, IROp); break;
       case IR::IROps::OP_NEG: Context.Op_Neg(CodeNode, IROp); break;
       case IR::IROps::OP_POPCOUNT:
       case IR::IROps::OP_FINDLSB:

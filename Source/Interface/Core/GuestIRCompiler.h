@@ -29,6 +29,7 @@ struct IRPassTelemetry {
   uint32_t PostWasmExtendALUCount {0};
   uint32_t PostWasmMinMaxCount {0};
   uint32_t PostWasmAbsCount {0};
+  uint32_t PostWasmThreeWayCmpCount {0};
   bool PostRA {false};
 };
 

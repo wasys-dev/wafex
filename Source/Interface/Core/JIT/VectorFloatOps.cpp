@@ -426,11 +426,24 @@ void EmitWasmVectorFloatMulAdd(LoweringContext& Context, IR::Ref CodeNode, const
 
   auto EmitNativeVecMulAdd = [&]() {
     if (DeadResult) return;
-    EmitFloatVectorOperand(Context, Op->Acc, IROp->Size, "WasmVectorFloatMulAdd");
-    EmitFloatVectorOperand(Context, Op->Mul1, IROp->Size, "WasmVectorFloatMulAdd");
-    EmitFloatVectorOperand(Context, Op->Mul2, IROp->Size, "WasmVectorFloatMulAdd");
-    EmitNativeVectorFloatBinaryOp(Function, FloatBinaryKind::Mul, IsF32);
-    EmitNativeVectorFloatBinaryOp(Function, Op->Subtract ? FloatBinaryKind::Sub : FloatBinaryKind::Add, IsF32);
+    if (Context.SystemImports != nullptr && Context.SystemImports->UseRelaxedFma) {
+      EmitFloatVectorOperand(Context, Op->Mul1, IROp->Size, "WasmVectorFloatMulAdd");
+      EmitFloatVectorOperand(Context, Op->Mul2, IROp->Size, "WasmVectorFloatMulAdd");
+      EmitFloatVectorOperand(Context, Op->Acc, IROp->Size, "WasmVectorFloatMulAdd");
+      if (IsF32) {
+        if (Op->Subtract) Function.F32x4RelaxedNmadd();
+        else Function.F32x4RelaxedMadd();
+      } else {
+        if (Op->Subtract) Function.F64x2RelaxedNmadd();
+        else Function.F64x2RelaxedMadd();
+      }
+    } else {
+      EmitFloatVectorOperand(Context, Op->Acc, IROp->Size, "WasmVectorFloatMulAdd");
+      EmitFloatVectorOperand(Context, Op->Mul1, IROp->Size, "WasmVectorFloatMulAdd");
+      EmitFloatVectorOperand(Context, Op->Mul2, IROp->Size, "WasmVectorFloatMulAdd");
+      EmitNativeVectorFloatBinaryOp(Function, FloatBinaryKind::Mul, IsF32);
+      EmitNativeVectorFloatBinaryOp(Function, Op->Subtract ? FloatBinaryKind::Sub : FloatBinaryKind::Add, IsF32);
+    }
     ClearUnusedFloatVectorLanes(Function, IROp->Size);
     Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
   };

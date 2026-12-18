@@ -1046,6 +1046,39 @@ int main(int argc, char** argv) {
     WriteFile(OutDir + "/fexir_x86_64_abs.wasm", RX86Abs.WasmModuleBytes);
   }
 
+  // 32. OP_WASMTHREEWAYCMP + Relaxed SIMD FMA
+  {
+    std::vector<uint8_t> ThreeWayCode;
+    AppendU32(ThreeWayCode, 0x6B02003Fu); // cmp w1, w2
+    AppendU32(ThreeWayCode, 0x1A9FD7E3u); // cset w3, gt
+    AppendU32(ThreeWayCode, 0x1A9FA7E0u); // cset w0, lt
+    AppendU32(ThreeWayCode, 0x4B000060u); // sub w0, w3, w0
+    AppendU32(ThreeWayCode, 0xEB05009Fu); // cmp x4, x5
+    AppendU32(ThreeWayCode, 0x9A9F97E6u); // cset x6, hi
+    AppendU32(ThreeWayCode, 0x9A9F27E7u); // cset x7, lo
+    AppendU32(ThreeWayCode, 0xCB0700C8u); // sub x8, x6, x7
+    AppendU32(ThreeWayCode, 0xD4000001u); // svc #0
+    auto RThreeWay = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, ThreeWayCode.data(), ThreeWayCode.size(), 0x163000, 0x163000);
+    CHECK(RThreeWay.Success && !RThreeWay.WasmModuleBytes.empty());
+    CHECK(RThreeWay.Telemetry.PostWasmThreeWayCmpCount >= 2);
+    WriteFile(OutDir + "/fexir_arm64_threeway.wasm", RThreeWay.WasmModuleBytes);
+
+    std::vector<uint8_t> FmaCode;
+    AppendU32(FmaCode, 0x4E62CC20u); // fmla v0.2d, v1.2d, v2.2d
+    AppendU32(FmaCode, 0x4E25CC83u); // fmla v3.4s, v4.4s, v5.4s
+    AppendU32(FmaCode, 0xD4000001u); // svc #0
+    auto RFma = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, FmaCode.data(), FmaCode.size(), 0x164000, 0x164000);
+    CHECK(RFma.Success && !RFma.WasmModuleBytes.empty());
+    auto ContainsBytes = [](const std::vector<uint8_t>& Hay, const std::array<uint8_t, 3>& Needle) {
+      return std::search(Hay.begin(), Hay.end(), Needle.begin(), Needle.end()) != Hay.end();
+    };
+    WriteFile(OutDir + "/fexir_arm64_relaxed_fma.wasm", RFma.WasmModuleBytes);
+    CHECK(ContainsBytes(RFma.WasmModuleBytes, {0xFD, 0x87, 0x02})); // f64x2.relaxed_madd
+    CHECK(ContainsBytes(RFma.WasmModuleBytes, {0xFD, 0x85, 0x02})); // f32x4.relaxed_madd
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),

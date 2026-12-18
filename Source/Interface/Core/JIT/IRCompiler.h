@@ -177,6 +177,7 @@ struct WasmSystemImports {
   // Emit direct native Wasm IEEE-754 scalar/vector float ops without x86
   // MXCSR checks or SSE runtime helper imports (for non-x86 guests).
   bool NativeFloatMath = false;
+  bool UseRelaxedFma = false;
   bool IsArm64Guest = false;
   // Static AOT mode: skip SMC TailCache epoch checks on cross-region direct calls/returns.
   bool OmitDirectModuleEpochCheck = false;
@@ -690,6 +691,7 @@ namespace Wasm64 {
     void Op_WasmExtendALU(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmMinMax(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmAbs(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_WasmThreeWayCmp(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AddSubNoFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNodeWrapper Right, uint32_t Width, bool Subtract,

@@ -715,6 +715,43 @@ void LoweringContext::Op_WasmAbs(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   Function.LocalSet(DestLocal);
 }
 
+void LoweringContext::Op_WasmThreeWayCmp(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_WasmThreeWayCmp>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  EmitValue(Function, IR, Op->Src1, GuestEntry);
+  Function.LocalSet(WasmScratchLocal0);
+  EmitValue(Function, IR, Op->Src2, GuestEntry);
+  Function.LocalSet(WasmScratchLocal1);
+  if (Op->CompareSize == IR::OpSize::i32Bit) {
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I32WrapI64();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I32WrapI64();
+    if (Op->Signed) Function.I32GtS(); else Function.I32GtU();
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I32WrapI64();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I32WrapI64();
+    if (Op->Signed) Function.I32LtS(); else Function.I32LtU();
+  } else {
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    if (Op->Signed) Function.I64GtS(); else Function.I64GtU();
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    if (Op->Signed) Function.I64LtS(); else Function.I64LtU();
+  }
+  Function.I32Sub();
+  if (IROp->Size == IR::OpSize::i64Bit) {
+    Function.I64ExtendI32S();
+  } else {
+    Function.I64ExtendI32U();
+  }
+  Function.LocalSet(DestLocal);
+}
+
 void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const uint64_t Mask = LowBitsMask(BitWidth);

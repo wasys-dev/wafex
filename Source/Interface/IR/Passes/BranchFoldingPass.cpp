@@ -76,6 +76,7 @@ bool IsFlagNeutralGap(const IR::IRListView& CurrentIR, IR::Ref Node) {
   case IR::OP_WASMEXTENDALU:
   case IR::OP_WASMMINMAX:
   case IR::OP_WASMABS:
+  case IR::OP_WASMTHREEWAYCMP:
   case IR::OP_WASMFLOATMULADD:
   case IR::OP_WASMVECTORFLOATMULADD:
   case IR::OP_LOADMEM:
@@ -1028,7 +1029,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
             H->Op != IR::OP_NOT && H->Op != IR::OP_COPY && H->Op != IR::OP_MUL &&
             H->Op != IR::OP_WASMMADD && H->Op != IR::OP_WASMADDRSCALEADD &&
             H->Op != IR::OP_WASMBITFIELDANDSHIFT && H->Op != IR::OP_WASMROTXOR &&
-            H->Op != IR::OP_WASMSHIFTALU && H->Op != IR::OP_WASMBITSELECT && H->Op != IR::OP_WASMEXTENDALU && H->Op != IR::OP_WASMMINMAX && H->Op != IR::OP_WASMABS && H->Op != IR::OP_WASMFLOATMULADD &&
+            H->Op != IR::OP_WASMSHIFTALU && H->Op != IR::OP_WASMBITSELECT && H->Op != IR::OP_WASMEXTENDALU && H->Op != IR::OP_WASMMINMAX && H->Op != IR::OP_WASMABS && H->Op != IR::OP_WASMTHREEWAYCMP && H->Op != IR::OP_WASMFLOATMULADD &&
             H->Op != IR::OP_WASMVECTORFLOATMULADD && H->Op != IR::OP_PARITY) {
           break;
         }
@@ -1094,26 +1095,30 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
         (H->Size == IR::OpSize::i32Bit || H->Size == IR::OpSize::i64Bit)) {
       const auto* Sel = CurrentIR.GetOp<IR::IROp_Select>(Node);
       if (Sel->CompareSize == H->Size &&
-          Sel->Cmp1.IsPointer() && Sel->Cmp2.IsPointer() &&
-          Sel->TrueVal.IsPointer() && Sel->FalseVal.IsPointer()) {
-        auto UnwrapLow32 = [&](IR::Ref R) -> IR::Ref {
-          if (H->Size == IR::OpSize::i32Bit) {
+          !Sel->Cmp1.IsInvalid() && !Sel->Cmp2.IsInvalid() &&
+          !Sel->TrueVal.IsInvalid() && !Sel->FalseVal.IsInvalid()) {
+        auto UnwrapLow32 = [&](IR::OrderedNodeWrapper W) -> IR::OrderedNodeWrapper {
+          if (H->Size == IR::OpSize::i32Bit && W.IsPointer()) {
+            const IR::Ref R = CurrentIR.GetNode(W);
             const auto* RH = CurrentIR.GetOp<IR::IROp_Header>(R);
             if (RH->Op == IR::OP_BFE) {
               const auto* B = CurrentIR.GetOp<IR::IROp_Bfe>(R);
-              if (B->Width == 32 && B->lsb == 0 && B->Src.IsPointer()) {
-                return CurrentIR.GetNode(B->Src);
+              if (B->Width == 32 && B->lsb == 0 && !B->Src.IsInvalid()) {
+                return B->Src;
               }
             }
           }
-          return R;
+          return W;
         };
-        const IR::Ref C1 = UnwrapLow32(CurrentIR.GetNode(Sel->Cmp1));
-        const IR::Ref C2 = UnwrapLow32(CurrentIR.GetNode(Sel->Cmp2));
-        const IR::Ref TV = UnwrapLow32(CurrentIR.GetNode(Sel->TrueVal));
-        const IR::Ref FV = UnwrapLow32(CurrentIR.GetNode(Sel->FalseVal));
-        const bool Normal = (TV == C1 && FV == C2);
-        const bool Swapped = (TV == C2 && FV == C1);
+        auto SameWrap = [](IR::OrderedNodeWrapper A, IR::OrderedNodeWrapper B) -> bool {
+          return A.NodeOffset == B.NodeOffset;
+        };
+        const IR::OrderedNodeWrapper C1 = UnwrapLow32(Sel->Cmp1);
+        const IR::OrderedNodeWrapper C2 = UnwrapLow32(Sel->Cmp2);
+        const IR::OrderedNodeWrapper TV = UnwrapLow32(Sel->TrueVal);
+        const IR::OrderedNodeWrapper FV = UnwrapLow32(Sel->FalseVal);
+        const bool Normal = (SameWrap(TV, C1) && SameWrap(FV, C2));
+        const bool Swapped = (SameWrap(TV, C2) && SameWrap(FV, C1));
         if (Normal || Swapped) {
           uint8_t Kind = 255;
           switch (Sel->Cond) {
@@ -1129,12 +1134,16 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           }
           if (Kind <= 3) {
             IREmit->SetWriteCursorBefore(Node);
+            if (C1.IsPointer()) CurrentIR.GetNode(C1)->AddUse();
+            if (C2.IsPointer()) CurrentIR.GetNode(C2)->AddUse();
             auto MinMax = IREmit->_WasmMinMax(H->Size, C1, C2, Kind);
             IREmit->ReplaceUsesWithAfter(Node, MinMax.Node, Node);
             DeadFoldOps.push_back(Node);
           }
         } else {
-          auto IsConstZero = [&](IR::Ref R) -> bool {
+          auto IsConstZero = [&](IR::OrderedNodeWrapper W) -> bool {
+            if (!W.IsPointer()) return false;
+            const IR::Ref R = CurrentIR.GetNode(W);
             const auto* RH = CurrentIR.GetOp<IR::IROp_Header>(R);
             if (RH->Op == IR::OP_CONSTANT) {
               return CurrentIR.GetOp<IR::IROp_Constant>(R)->Constant == 0;
@@ -1144,39 +1153,53 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
             }
             return false;
           };
-          auto MatchNegOf = [&](IR::Ref Cand, IR::Ref X) -> bool {
+          auto UnwrapCopy = [&](IR::OrderedNodeWrapper W) -> IR::OrderedNodeWrapper {
+            while (W.IsPointer() &&
+                   CurrentIR.GetOp<IR::IROp_Header>(CurrentIR.GetNode(W))->Op == IR::OP_COPY) {
+              const auto* Cp = CurrentIR.GetOp<IR::IROp_Copy>(CurrentIR.GetNode(W));
+              if (Cp->Source.IsInvalid()) break;
+              W = Cp->Source;
+            }
+            return W;
+          };
+          auto MatchNegOf = [&](IR::OrderedNodeWrapper CandW, IR::OrderedNodeWrapper XW) -> bool {
+            CandW = UnwrapCopy(CandW);
+            if (!CandW.IsPointer()) return false;
+            const IR::Ref Cand = CurrentIR.GetNode(CandW);
             const auto* CH = CurrentIR.GetOp<IR::IROp_Header>(Cand);
             if (CH->Size != H->Size) return false;
             if (CH->Op == IR::OP_NEG) {
               const auto* Neg = CurrentIR.GetOp<IR::IROp_Neg>(Cand);
-              return Neg->Src.IsPointer() && UnwrapLow32(CurrentIR.GetNode(Neg->Src)) == X;
+              return !Neg->Src.IsInvalid() && SameWrap(UnwrapCopy(UnwrapLow32(Neg->Src)), XW);
             }
             if (CH->Op == IR::OP_SUB) {
               const auto* Sub = CurrentIR.GetOp<IR::IROp_Sub>(Cand);
-              return Sub->Src1.IsPointer() && Sub->Src2.IsPointer() &&
-                     IsConstZero(CurrentIR.GetNode(Sub->Src1)) &&
-                     UnwrapLow32(CurrentIR.GetNode(Sub->Src2)) == X;
+              return !Sub->Src1.IsInvalid() && !Sub->Src2.IsInvalid() &&
+                     IsConstZero(Sub->Src1) &&
+                     SameWrap(UnwrapCopy(UnwrapLow32(Sub->Src2)), XW);
             }
             if (CH->Op == IR::OP_SUBWITHFLAGS) {
               const auto* SubWF = CurrentIR.GetOp<IR::IROp_SubWithFlags>(Cand);
-              return SubWF->Src1.IsPointer() && SubWF->Src2.IsPointer() &&
-                     IsConstZero(CurrentIR.GetNode(SubWF->Src1)) &&
-                     UnwrapLow32(CurrentIR.GetNode(SubWF->Src2)) == X;
+              return !SubWF->Src1.IsInvalid() && !SubWF->Src2.IsInvalid() &&
+                     IsConstZero(SubWF->Src1) &&
+                     SameWrap(UnwrapCopy(UnwrapLow32(SubWF->Src2)), XW);
             }
             return false;
           };
-          IR::Ref X = nullptr;
+          IR::OrderedNodeWrapper XW {};
           bool ZeroOnRight = false;
           if (IsConstZero(C2)) {
-            X = C1;
+            XW = UnwrapCopy(C1);
             ZeroOnRight = true;
           } else if (IsConstZero(C1)) {
-            X = C2;
+            XW = UnwrapCopy(C2);
             ZeroOnRight = false;
           }
-          if (X != nullptr) {
-            const bool TrueIsX = (TV == X && MatchNegOf(FV, X));
-            const bool TrueIsNeg = (FV == X && MatchNegOf(TV, X));
+          if (!XW.IsInvalid()) {
+            const IR::OrderedNodeWrapper TVBase = UnwrapCopy(TV);
+            const IR::OrderedNodeWrapper FVBase = UnwrapCopy(FV);
+            const bool TrueIsX = (SameWrap(TVBase, XW) && MatchNegOf(FVBase, XW));
+            const bool TrueIsNeg = (SameWrap(FVBase, XW) && MatchNegOf(TVBase, XW));
             bool ValidAbs = false;
             if (TrueIsNeg) {
               if (ZeroOnRight) {
@@ -1192,14 +1215,19 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
               }
             }
             if (ValidAbs) {
-              IR::Ref NegNode = TrueIsNeg ? CurrentIR.GetNode(Sel->TrueVal) : CurrentIR.GetNode(Sel->FalseVal);
+              const IR::OrderedNodeWrapper NegW = TrueIsNeg ? Sel->TrueVal : Sel->FalseVal;
               IREmit->SetWriteCursorBefore(Node);
-              auto AbsOp = IREmit->_WasmAbs(H->Size, X);
+              auto AbsOp = XW.IsPointer()
+                  ? IREmit->_WasmAbs(H->Size, CurrentIR.GetNode(XW))
+                  : IREmit->_WasmAbs(H->Size, XW);
               IREmit->ReplaceUsesWithAfter(Node, AbsOp.Node, Node);
               DeadFoldOps.push_back(Node);
-              if (CurrentIR.GetOp<IR::IROp_Header>(NegNode)->Op != IR::OP_SUBWITHFLAGS &&
-                  NegNode->GetUses() == 0) {
-                DeadFoldOps.push_back(NegNode);
+              if (NegW.IsPointer()) {
+                IR::Ref NegNode = CurrentIR.GetNode(NegW);
+                if (CurrentIR.GetOp<IR::IROp_Header>(NegNode)->Op != IR::OP_SUBWITHFLAGS &&
+                    NegNode->GetUses() == 0) {
+                  DeadFoldOps.push_back(NegNode);
+                }
               }
             }
           }
@@ -1242,19 +1270,113 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
         IR::Ref SignRef = CurrentIR.GetNode(SubOp->Src2);
         const auto* LeftH = CurrentIR.GetOp<IR::IROp_Header>(LeftRef);
         const auto* SignH = CurrentIR.GetOp<IR::IROp_Header>(SignRef);
-        if (LeftH->Op == IR::OP_XOR && LeftH->Size == H->Size && LeftRef->GetUses() == 1 &&
-            SignH->Size == H->Size && (SignH->Op == IR::OP_ASHR || SignH->Op == IR::OP_SBFE)) {
-          auto UnwrapBfe32 = [&](IR::Ref R) -> IR::Ref {
-            if (H->Size == IR::OpSize::i32Bit && CurrentIR.GetOp<IR::IROp_Header>(R)->Op == IR::OP_BFE) {
-              const auto* B = CurrentIR.GetOp<IR::IROp_Bfe>(R);
-              if (B->Width == 32 && B->lsb == 0 && B->Src.IsPointer()) {
-                return CurrentIR.GetNode(B->Src);
+        if (LeftH->Op == IR::OP_SELECT && SignH->Op == IR::OP_SELECT &&
+            LeftH->Size == H->Size && SignH->Size == H->Size) {
+          auto ClassifyOneZeroSelect = [&](IR::Ref SelRef, IR::OrderedNodeWrapper& OutA, IR::OrderedNodeWrapper& OutB,
+                                           bool& OutIsGT, bool& OutIsSigned, IR::OpSize& OutCmpSize) -> bool {
+            const auto* Sel = CurrentIR.GetOp<IR::IROp_Select>(SelRef);
+            if ((Sel->CompareSize != IR::OpSize::i32Bit && Sel->CompareSize != IR::OpSize::i64Bit) ||
+                !Sel->TrueVal.IsPointer() || !Sel->FalseVal.IsPointer() ||
+                Sel->Cmp1.IsInvalid() || Sel->Cmp2.IsInvalid()) {
+              return false;
+            }
+            uint64_t TrueC = 0, FalseC = 0;
+            auto ReadConst = [&](IR::Ref R, uint64_t& Out) -> bool {
+              const auto* RH = CurrentIR.GetOp<IR::IROp_Header>(R);
+              if (RH->Op == IR::OP_CONSTANT) {
+                Out = CurrentIR.GetOp<IR::IROp_Constant>(R)->Constant;
+                return true;
+              }
+              if (RH->Op == IR::OP_INLINECONSTANT) {
+                Out = CurrentIR.GetOp<IR::IROp_InlineConstant>(R)->Constant;
+                return true;
+              }
+              return false;
+            };
+            if (!ReadConst(CurrentIR.GetNode(Sel->TrueVal), TrueC) ||
+                !ReadConst(CurrentIR.GetNode(Sel->FalseVal), FalseC)) {
+              return false;
+            }
+            IR::CondClass Cond = Sel->Cond;
+            if (TrueC == 1 && FalseC == 0) {
+              // Keep Cond as-is.
+            } else if (TrueC == 0 && FalseC == 1) {
+              switch (Cond) {
+              case IR::CondClass::SLE: Cond = IR::CondClass::SGT; break;
+              case IR::CondClass::SGE: Cond = IR::CondClass::SLT; break;
+              case IR::CondClass::ULE: Cond = IR::CondClass::UGT; break;
+              case IR::CondClass::UGE: Cond = IR::CondClass::ULT; break;
+              case IR::CondClass::SGT: Cond = IR::CondClass::SLE; break;
+              case IR::CondClass::SLT: Cond = IR::CondClass::SGE; break;
+              case IR::CondClass::UGT: Cond = IR::CondClass::ULE; break;
+              case IR::CondClass::ULT: Cond = IR::CondClass::UGE; break;
+              default: return false;
+              }
+            } else {
+              return false;
+            }
+            switch (Cond) {
+            case IR::CondClass::SGT: OutIsGT = true; OutIsSigned = true; break;
+            case IR::CondClass::SLT: OutIsGT = false; OutIsSigned = true; break;
+            case IR::CondClass::UGT: OutIsGT = true; OutIsSigned = false; break;
+            case IR::CondClass::ULT: OutIsGT = false; OutIsSigned = false; break;
+            default: return false;
+            }
+            OutA = Sel->Cmp1;
+            OutB = Sel->Cmp2;
+            OutCmpSize = Sel->CompareSize;
+            return true;
+          };
+
+          IR::OrderedNodeWrapper A1 {}, B1 {}, A2 {}, B2 {};
+          bool Gt1 = false, Sig1 = false, Gt2 = false, Sig2 = false;
+          IR::OpSize Cmp1 = IR::OpSize::i32Bit, Cmp2 = IR::OpSize::i32Bit;
+          if (ClassifyOneZeroSelect(LeftRef, A1, B1, Gt1, Sig1, Cmp1) &&
+              ClassifyOneZeroSelect(SignRef, A2, B2, Gt2, Sig2, Cmp2) &&
+              Sig1 == Sig2 && Cmp1 == Cmp2) {
+            bool Match = false;
+            bool Gt2Eff = Gt2;
+            if (A2.NodeOffset == A1.NodeOffset && B2.NodeOffset == B1.NodeOffset) {
+              Match = true;
+            } else if (A2.NodeOffset == B1.NodeOffset && B2.NodeOffset == A1.NodeOffset) {
+              Match = true;
+              Gt2Eff = !Gt2;
+            }
+            if (Match && Gt1 != Gt2Eff) {
+              IREmit->SetWriteCursorBefore(Node);
+              if (A1.IsPointer()) CurrentIR.GetNode(A1)->AddUse();
+              if (B1.IsPointer()) CurrentIR.GetNode(B1)->AddUse();
+              auto ThreeWay = Gt1
+                  ? IREmit->_WasmThreeWayCmp(H->Size, A1, B1, Cmp1, Sig1)
+                  : IREmit->_WasmThreeWayCmp(H->Size, B1, A1, Cmp1, Sig1);
+              IREmit->ReplaceUsesWithAfter(Node, ThreeWay.Node, Node);
+              DeadFoldOps.push_back(Node);
+              DeadFoldOps.push_back(LeftRef);
+              DeadFoldOps.push_back(SignRef);
+              continue;
+            }
+          }
+        }
+        const bool SizeCompatLeft = (LeftH->Size == H->Size) ||
+            (H->Size == IR::OpSize::i32Bit && LeftH->Size == IR::OpSize::i64Bit);
+        const bool SizeCompatSign = (SignH->Size == H->Size) ||
+            (H->Size == IR::OpSize::i32Bit && SignH->Size == IR::OpSize::i64Bit);
+        if (LeftH->Op == IR::OP_XOR && SizeCompatLeft && LeftRef->GetUses() == 1 &&
+            SizeCompatSign && (SignH->Op == IR::OP_ASHR || SignH->Op == IR::OP_SBFE)) {
+          auto UnwrapBfe32W = [&](IR::OrderedNodeWrapper W) -> IR::OrderedNodeWrapper {
+            if (H->Size == IR::OpSize::i32Bit && W.IsPointer()) {
+              IR::Ref R = CurrentIR.GetNode(W);
+              if (CurrentIR.GetOp<IR::IROp_Header>(R)->Op == IR::OP_BFE) {
+                const auto* B = CurrentIR.GetOp<IR::IROp_Bfe>(R);
+                if (B->Width == 32 && B->lsb == 0 && !B->Src.IsInvalid()) {
+                  return B->Src;
+                }
               }
             }
-            return R;
+            return W;
           };
           const uint64_t ExpectedShift = (H->Size == IR::OpSize::i32Bit) ? 31ULL : 63ULL;
-          IR::Ref XRef = nullptr;
+          IR::OrderedNodeWrapper XW {};
           if (SignH->Op == IR::OP_ASHR) {
             const auto* AshrOp = CurrentIR.GetOp<IR::IROp_Ashr>(SignRef);
             uint64_t ShiftAmt = 0;
@@ -1270,24 +1392,29 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
                 HasShift = true;
               }
             }
-            if (HasShift && ShiftAmt == ExpectedShift && AshrOp->Src1.IsPointer()) {
-              XRef = UnwrapBfe32(CurrentIR.GetNode(AshrOp->Src1));
+            if (HasShift && ShiftAmt == ExpectedShift && !AshrOp->Src1.IsInvalid()) {
+              XW = UnwrapBfe32W(AshrOp->Src1);
             }
           } else {
             const auto* SbfeOp = CurrentIR.GetOp<IR::IROp_Sbfe>(SignRef);
-            if (SbfeOp->Width == 1 && SbfeOp->lsb == ExpectedShift && SbfeOp->Src.IsPointer()) {
-              XRef = UnwrapBfe32(CurrentIR.GetNode(SbfeOp->Src));
+            if (SbfeOp->Width == 1 && SbfeOp->lsb == ExpectedShift && !SbfeOp->Src.IsInvalid()) {
+              XW = UnwrapBfe32W(SbfeOp->Src);
             }
           }
-          if (XRef != nullptr) {
+          if (!XW.IsInvalid()) {
             const auto* XorOp = CurrentIR.GetOp<IR::IROp_Xor>(LeftRef);
-            if (XorOp->Src1.IsPointer() && XorOp->Src2.IsPointer()) {
-              IR::Ref X1 = UnwrapBfe32(CurrentIR.GetNode(XorOp->Src1));
-              IR::Ref X2 = UnwrapBfe32(CurrentIR.GetNode(XorOp->Src2));
-              if ((X1 == XRef && CurrentIR.GetNode(XorOp->Src2) == SignRef) ||
-                  (X2 == XRef && CurrentIR.GetNode(XorOp->Src1) == SignRef)) {
+            if (!XorOp->Src1.IsInvalid() && !XorOp->Src2.IsInvalid()) {
+              const IR::OrderedNodeWrapper X1 = UnwrapBfe32W(XorOp->Src1);
+              const IR::OrderedNodeWrapper X2 = UnwrapBfe32W(XorOp->Src2);
+              const bool MatchLeft =
+                  (X1.NodeOffset == XW.NodeOffset && XorOp->Src2.IsPointer() && CurrentIR.GetNode(XorOp->Src2) == SignRef);
+              const bool MatchRight =
+                  (X2.NodeOffset == XW.NodeOffset && XorOp->Src1.IsPointer() && CurrentIR.GetNode(XorOp->Src1) == SignRef);
+              if (MatchLeft || MatchRight) {
                 IREmit->SetWriteCursorBefore(Node);
-                auto AbsOp = IREmit->_WasmAbs(H->Size, XRef);
+                auto AbsOp = XW.IsPointer()
+                    ? IREmit->_WasmAbs(H->Size, CurrentIR.GetNode(XW))
+                    : IREmit->_WasmAbs(H->Size, XW);
                 IREmit->ReplaceUsesWithAfter(Node, AbsOp.Node, Node);
                 DeadFoldOps.push_back(Node);
                 DeadFoldOps.push_back(LeftRef);

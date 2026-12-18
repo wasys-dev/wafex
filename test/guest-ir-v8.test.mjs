@@ -836,3 +836,45 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rX86.dv.getBigUint64(rX86.statePtr + OFFSETS.gregs + 6 * 8, true), 999999999999n, 'x86_64 abs64(-999999999999)');
   console.log('[V8 PASS] ARM64 / RISC-V 64 / x86_64 OP_WASMABS');
 }
+
+// 32. OP_WASMTHREEWAYCMP + Relaxed SIMD FMA
+{
+  const check3 = (w1, w2, x4, x5, expW0, expX8) => {
+    const r = runWasm(path.join(outDir, 'fexir_arm64_threeway.wasm'), (dv, base) => {
+      setGpr(dv, base, 1, BigInt.asUintN(64, BigInt(w1)));
+      setGpr(dv, base, 2, BigInt.asUintN(64, BigInt(w2)));
+      setGpr(dv, base, 4, BigInt.asUintN(64, BigInt(x4)));
+      setGpr(dv, base, 5, BigInt.asUintN(64, BigInt(x5)));
+    });
+    assert.equal(r.exitReason, 1n, 'ARM64 ThreeWayCmp exitReason');
+    assert.equal(getGpr(r.dv, r.statePtr, 0), BigInt.asUintN(32, BigInt(expW0)));
+    assert.equal(getGpr(r.dv, r.statePtr, 8), BigInt.asUintN(64, BigInt(expX8)));
+  };
+  check3(-0x80000000, 0x7fffffff, 0n, 0xffffffffffffffffn, -1, -1n);
+  check3(42, 42, 123n, 123n, 0, 0n);
+  check3(100, -5, 0xffffffffffffffffn, 0n, 1, 1n);
+
+  const rFma = runWasm(path.join(outDir, 'fexir_arm64_relaxed_fma.wasm'), (dv, base) => {
+    // v0 = [1.5, 2.5], v1 = [3.0, 4.0], v2 = [5.0, 6.0] => v0 = [16.5, 26.5]
+    dv.setFloat64(base + OFFSETS.xmm + 0 * 16 + 0, 1.5, true);
+    dv.setFloat64(base + OFFSETS.xmm + 0 * 16 + 8, 2.5, true);
+    dv.setFloat64(base + OFFSETS.xmm + 1 * 16 + 0, 3.0, true);
+    dv.setFloat64(base + OFFSETS.xmm + 1 * 16 + 8, 4.0, true);
+    dv.setFloat64(base + OFFSETS.xmm + 2 * 16 + 0, 5.0, true);
+    dv.setFloat64(base + OFFSETS.xmm + 2 * 16 + 8, 6.0, true);
+    // v3 = [10, 20, 30, 40], v4 = [2, 3, 4, 5], v5 = [1.5, 2.5, 3.5, 4.5] => v3 = [13, 27.5, 44, 62.5]
+    for (let i = 0; i < 4; ++i) {
+      dv.setFloat32(base + OFFSETS.xmm + 3 * 16 + i * 4, (i + 1) * 10, true);
+      dv.setFloat32(base + OFFSETS.xmm + 4 * 16 + i * 4, i + 2, true);
+      dv.setFloat32(base + OFFSETS.xmm + 5 * 16 + i * 4, i + 1.5, true);
+    }
+  });
+  assert.equal(rFma.exitReason, 1n, 'ARM64 Relaxed FMA exitReason');
+  assert.equal(rFma.dv.getFloat64(rFma.statePtr + OFFSETS.xmm + 0 * 16 + 0, true), 16.5);
+  assert.equal(rFma.dv.getFloat64(rFma.statePtr + OFFSETS.xmm + 0 * 16 + 8, true), 26.5);
+  assert.equal(rFma.dv.getFloat32(rFma.statePtr + OFFSETS.xmm + 3 * 16 + 0, true), 13.0);
+  assert.equal(rFma.dv.getFloat32(rFma.statePtr + OFFSETS.xmm + 3 * 16 + 4, true), 27.5);
+  assert.equal(rFma.dv.getFloat32(rFma.statePtr + OFFSETS.xmm + 3 * 16 + 8, true), 44.0);
+  assert.equal(rFma.dv.getFloat32(rFma.statePtr + OFFSETS.xmm + 3 * 16 + 12, true), 62.5);
+  console.log('[V8 PASS] ARM64 OP_WASMTHREEWAYCMP + Relaxed SIMD FMA');
+}

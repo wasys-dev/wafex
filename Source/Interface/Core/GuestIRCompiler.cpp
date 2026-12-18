@@ -83,6 +83,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
   uint32_t WasmExtendALU = 0;
   uint32_t WasmMinMax = 0;
   uint32_t WasmAbs = 0;
+  uint32_t WasmThreeWayCmp = 0;
   uint32_t TotalOps = 0;
 
   for (auto [BlockNode, BlockHeader] : IR.GetBlocks()) {
@@ -99,6 +100,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
       case FEXCore::IR::IROps::OP_WASMEXTENDALU: ++WasmExtendALU; break;
       case FEXCore::IR::IROps::OP_WASMMINMAX: ++WasmMinMax; break;
       case FEXCore::IR::IROps::OP_WASMABS: ++WasmAbs; break;
+      case FEXCore::IR::IROps::OP_WASMTHREEWAYCMP: ++WasmThreeWayCmp; break;
       default: break;
       }
     }
@@ -122,6 +124,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
     Out.PostWasmExtendALUCount = WasmExtendALU;
     Out.PostWasmMinMaxCount = WasmMinMax;
     Out.PostWasmAbsCount = WasmAbs;
+    Out.PostWasmThreeWayCmpCount = WasmThreeWayCmp;
     Out.PostRA = IR.PostRA();
   }
 }
@@ -347,6 +350,10 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   FEXCore::CPU::WasmSystemImports Imports {};
   Imports.DirectFlatGuestMemory = true;
   Imports.NativeFloatMath = true;
+  {
+    const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
+    Imports.UseRelaxedFma = !(DisableFma && DisableFma[0] == '1');
+  }
   if (EnableTailChaining) {
     if (!Builder.TryImportTable("env", "__indirect_function_table", 0)) {
       Result.Error = "Failed to import shared table64";
@@ -448,6 +455,10 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
   FEXCore::CPU::WasmSystemImports BaseImports {};
   BaseImports.DirectFlatGuestMemory = true;
   BaseImports.NativeFloatMath = true;
+  {
+    const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
+    BaseImports.UseRelaxedFma = !(DisableFma && DisableFma[0] == '1');
+  }
   BaseImports.OmitDirectModuleEpochCheck = EnableTailChaining && EnableDirectModuleCalls && StaticAOT;
 
   uint32_t InitialDefinedIdx = 0;

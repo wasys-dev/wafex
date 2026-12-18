@@ -108,6 +108,7 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
   case IR::OP_WASMEXTENDALU:
   case IR::OP_WASMMINMAX:
   case IR::OP_WASMABS:
+  case IR::OP_WASMTHREEWAYCMP:
     return H->Size == IR::OpSize::i32Bit;
   case IR::OP_WASMBITFIELDANDSHIFT:
     return H->Size == IR::OpSize::i32Bit ||
@@ -478,6 +479,11 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_WASMMINMAX:
         if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 2;
         break;
+      case IR::OP_WASMTHREEWAYCMP:
+        if (CurrentIR.GetOp<IR::IROp_WasmThreeWayCmp>(Node)->CompareSize == IR::OpSize::i32Bit) {
+          CheckArgs = 2;
+        }
+        break;
       case IR::OP_WASMBITFIELDANDSHIFT:
       case IR::OP_WASMABS:
         if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 1;
@@ -521,7 +527,8 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     for (IR::Ref Node : Nodes) {
       CurrentIR = IREmit->ViewIR();
       const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
-      if (Header->Size != IR::OpSize::i32Bit && Header->Size != IR::OpSize::i64Bit) {
+      if (Header->Size != IR::OpSize::i32Bit && Header->Size != IR::OpSize::i64Bit &&
+          Header->Size != IR::OpSize::i128Bit) {
         continue;
       }
       if (Header->Size == IR::OpSize::i64Bit &&
@@ -1351,11 +1358,29 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
           bool Forwarded = false;
           for (size_t I = 0; I < ActiveCount; ++I) {
             const auto& Slot = ActiveStores[I];
-            if (Slot.Offset == Load->Offset && Slot.Class == Load->Class && Slot.Size == Header->Size) {
-              IREmit->ReplaceUsesWithAfter(Node, Slot.Value, Node);
-              ToRemove.push_back(Node);
-              Forwarded = true;
-              break;
+            if (Slot.Offset == Load->Offset && Slot.Class == Load->Class) {
+              if (Slot.Size == Header->Size) {
+                IREmit->ReplaceUsesWithAfter(Node, Slot.Value, Node);
+                ToRemove.push_back(Node);
+                Forwarded = true;
+                break;
+              } else if (Load->Class == IR::RegClass::GPR &&
+                         Slot.Size == IR::OpSize::i64Bit &&
+                         Header->Size == IR::OpSize::i32Bit) {
+                const auto* ValH = CurrentIR.GetOp<IR::IROp_Header>(Slot.Value);
+                if (ValH->Op == IR::OP_BFE) {
+                  const auto* Bfe = CurrentIR.GetOp<IR::IROp_Bfe>(Slot.Value);
+                  if (Bfe->Width == 32 && Bfe->lsb == 0 && Bfe->Src.IsPointer()) {
+                    IR::Ref Inner = CurrentIR.GetNode(Bfe->Src);
+                    if (CurrentIR.GetOp<IR::IROp_Header>(Inner)->Size == IR::OpSize::i32Bit) {
+                      IREmit->ReplaceUsesWithAfter(Node, Inner, Node);
+                      ToRemove.push_back(Node);
+                      Forwarded = true;
+                      break;
+                    }
+                  }
+                }
+              }
             }
           }
           if (!Forwarded) {

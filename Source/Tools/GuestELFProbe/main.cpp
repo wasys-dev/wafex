@@ -355,6 +355,28 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           if (Off + 2 < FEnd && Code[Off] == 0x0Fu && Code[Off + 1] == 0x05u) {
             Out.ReturnTargets.push_back(S.VAddr + Off + 2);
           }
+          // Backward branch loop-head wrapping an internal call (e.g. jcc/jmp rel8/rel32):
+          // when the call's return block branches back to the loop head, it must be an AOT entry.
+          const uint64_t InsnPC = S.VAddr + Off;
+          auto RecordBackwardLoopHead = [&](uint64_t TargetPC) {
+            if (TargetPC >= F.Addr && TargetPC < InsnPC && !KnownFuncAddrs.count(TargetPC)) {
+              const size_t TStart = static_cast<size_t>(TargetPC - S.VAddr);
+              for (size_t K = TStart; K + 5 <= Off; ++K) {
+                if (Code[K] == 0xE8u) {
+                  Out.ReturnTargets.push_back(TargetPC);
+                  break;
+                }
+              }
+            }
+          };
+          if (Off + 2 <= FEnd && ((Code[Off] >= 0x70u && Code[Off] <= 0x7Fu) || Code[Off] == 0xEBu)) {
+            const int8_t Rel8 = static_cast<int8_t>(Code[Off + 1]);
+            RecordBackwardLoopHead(static_cast<uint64_t>(static_cast<int64_t>(InsnPC + 2) + Rel8));
+          } else if (Off + 6 <= FEnd && Code[Off] == 0x0Fu && Code[Off + 1] >= 0x80u && Code[Off + 1] <= 0x8Fu) {
+            int32_t Rel32 = 0;
+            std::memcpy(&Rel32, Code + Off + 2, 4);
+            RecordBackwardLoopHead(static_cast<uint64_t>(static_cast<int64_t>(InsnPC + 6) + Rel32));
+          }
           if (Off + 5 > FEnd || (Code[Off] != 0xE8u && Code[Off] != 0xE9u)) continue;
           int32_t Rel32 = 0;
           std::memcpy(&Rel32, Code + Off + 1, 4);

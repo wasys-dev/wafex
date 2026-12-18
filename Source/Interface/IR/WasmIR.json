@@ -314,6 +314,17 @@
           "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit"
         ]
       },
+      "GPR = WasmThreeWayCmp OpSize:#Size, GPR:$Src1, GPR:$Src2, OpSize:$CompareSize, i1:$Signed": {
+        "Desc": [
+          "Wasm-only branchless three-way comparison: ((Src1 > Src2) ? 1 : 0) - ((Src1 < Src2) ? 1 : 0)."
+        ],
+        "DestSize": "Size",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit",
+          "CompareSize == FEXCore::IR::OpSize::i32Bit || CompareSize == FEXCore::IR::OpSize::i64Bit"
+        ]
+      },
       "GPR = WasmVExtractToGPR OpSize:$VectorSize, OpSize:#ElementSize, FPR:$Vector, u8:$Index": {
         "Desc": [
           "Wasm-only vector extraction retaining the source vector size across register allocation."
