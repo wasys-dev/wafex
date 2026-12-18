@@ -867,8 +867,11 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     case IR::OP_VFABS:
     case IR::OP_VFNEG:
     case IR::OP_VZIP:
+    case IR::OP_VZIP2:
     case IR::OP_VUNZIP:
     case IR::OP_VUNZIP2:
+    case IR::OP_VTRN:
+    case IR::OP_VTRN2:
     case IR::OP_VSMULL:
     case IR::OP_VUMULL:
     case IR::OP_VSMULL2:

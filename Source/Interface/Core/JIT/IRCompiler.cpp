@@ -8810,8 +8810,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_VECTOR_F64TOI32:
           case IR::IROps::OP_FLOAT_FTOF:
           case IR::IROps::OP_VZIP:
+          case IR::IROps::OP_VZIP2:
           case IR::IROps::OP_VUNZIP:
           case IR::IROps::OP_VUNZIP2:
+          case IR::IROps::OP_VTRN:
+          case IR::IROps::OP_VTRN2:
           case IR::IROps::OP_VFADDSCALARINSERT:
           case IR::IROps::OP_VFSUBSCALARINSERT:
           case IR::IROps::OP_VFMULSCALARINSERT:

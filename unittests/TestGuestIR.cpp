@@ -626,6 +626,24 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_arm64_bitfield_compound.wasm", RArm64BitfieldCompound.WasmModuleBytes);
 
+  // 20. ARM64 AdvSIMD ZIP1/ZIP2/TRN1/TRN2 (128-bit) and UZP1/UZP2 (64-bit)
+  std::vector<uint8_t> Arm64NeonPermuteCode;
+  AppendU32(Arm64NeonPermuteCode, 0x4E823823u); // zip1 v3.4s, v1.4s, v2.4s
+  AppendU32(Arm64NeonPermuteCode, 0x4E827824u); // zip2 v4.4s, v1.4s, v2.4s
+  AppendU32(Arm64NeonPermuteCode, 0x4E822825u); // trn1 v5.4s, v1.4s, v2.4s
+  AppendU32(Arm64NeonPermuteCode, 0x4E826826u); // trn2 v6.4s, v1.4s, v2.4s
+  AppendU32(Arm64NeonPermuteCode, 0x0E821827u); // uzp1 v7.2s, v1.2s, v2.2s
+  AppendU32(Arm64NeonPermuteCode, 0x0E825828u); // uzp2 v8.2s, v1.2s, v2.2s
+  AppendU32(Arm64NeonPermuteCode, 0xD2800BA8u); // mov x8, #93
+  AppendU32(Arm64NeonPermuteCode, 0xD4000001u); // svc #0
+  auto RArm64NeonPermute = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, Arm64NeonPermuteCode.data(), Arm64NeonPermuteCode.size(), 0xE0000, 0xE0000);
+  if (!RArm64NeonPermute.Success) {
+    std::fprintf(stderr, "ARM64 NEON permute compile failed: %s\n", RArm64NeonPermute.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_neon_permute.wasm", RArm64NeonPermute.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);

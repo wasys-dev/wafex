@@ -620,3 +620,22 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 13), 0x1020n, 'sub w13, w0, w6, lsl #2');
   console.log('[V8 PASS] ARM64 LSL/LSR/ASR/SBFIZ/ROR/MNEG/CSETM/BIC/ADD-shifted/SUB-shifted');
 }
+
+// 20. ARM64 AdvSIMD ZIP1/ZIP2/TRN1/TRN2 (128-bit) and UZP1/UZP2 (64-bit)
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm64_neon_permute.wasm'), (dv, base) => {
+    for (let i = 0; i < 4; ++i) {
+      dv.setUint32(base + OFFSETS.xmm + 1 * 16 + i * 4, i + 1, true);
+      dv.setUint32(base + OFFSETS.xmm + 2 * 16 + i * 4, (i + 1) * 10, true);
+    }
+  });
+  assert.equal(r.exitReason, 1n, 'ARM64 NEON permute exitReason');
+  const read4s = (reg) => [0, 1, 2, 3].map((i) => r.dv.getUint32(r.statePtr + OFFSETS.xmm + reg * 16 + i * 4, true));
+  assert.deepEqual(read4s(3), [1, 10, 2, 20], 'zip1.4s');
+  assert.deepEqual(read4s(4), [3, 30, 4, 40], 'zip2.4s');
+  assert.deepEqual(read4s(5), [1, 10, 3, 30], 'trn1.4s');
+  assert.deepEqual(read4s(6), [2, 20, 4, 40], 'trn2.4s');
+  assert.deepEqual(read4s(7), [1, 10, 0, 0], 'uzp1.2s');
+  assert.deepEqual(read4s(8), [2, 20, 0, 0], 'uzp2.2s');
+  console.log('[V8 PASS] ARM64 AdvSIMD ZIP1/ZIP2/TRN1/TRN2/UZP1.2s/UZP2.2s');
+}
