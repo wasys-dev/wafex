@@ -399,3 +399,47 @@ void _start(void) {
   const aotRes = await runOfflineAotElf(elf, outWasm, outJson);
   assert.equal(aotRes.exitCode, jitRes.exitCode);
 });
+
+test('arm64 and riscv64 pure-JIT LiveSpecGPRs indirect pure-leaf BLR/JALR inlines without per-call transitions', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const specSrc = path.join(tmpDir, 'live_spec_leaf.c');
+  fs.writeFileSync(specSrc, `
+#include <stdint.h>
+__attribute__((noinline)) uint64_t leaf_fn(uint64_t x) {
+  return (x * 1315423911u) ^ (x >> 3);
+}
+__attribute__((noinline)) uint64_t apply_loop(uint64_t (*volatile fp)(uint64_t), uint64_t n) {
+  uint64_t acc = 7u;
+  for (uint64_t i = 0; i < n; ++i) {
+    acc = fp(acc + i);
+  }
+  return acc;
+}
+static inline void __attribute__((noreturn)) sys_exit(int code) {
+#if defined(__aarch64__)
+  register long x0 __asm__("x0") = code;
+  register long x8 __asm__("x8") = 93;
+  __asm__ volatile("svc #0" : : "r"(x0), "r"(x8));
+#elif defined(__riscv)
+  register long a0 __asm__("a0") = code;
+  register long a7 __asm__("a7") = 93;
+  __asm__ volatile("ecall" : : "r"(a0), "r"(a7));
+#endif
+  __builtin_unreachable();
+}
+void _start(void) {
+  uint64_t (*volatile fn)(uint64_t) = leaf_fn;
+  uint64_t v = apply_loop(fn, 32u);
+  sys_exit((int)(v & 0xffu));
+}
+`);
+  for (const [arch, target] of [
+    ['arm64', 'aarch64-linux-gnu'],
+    ['riscv64', 'riscv64-linux-gnu'],
+  ]) {
+    const elf = path.join(tmpDir, `live_spec_${arch}`);
+    execFileSync('clang', [`--target=${target}`, '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-Wl,-Ttext=0x400000', specSrc, '-o', elf]);
+    const jitRes = await runGuestElf(probePath, elf);
+    assert.equal(jitRes.arch, arch);
+    assert.ok(jitRes.blockTransitions <= 8, `${arch} pure-JIT LiveSpecGPRs expected <=8 transitions, got ${jitRes.blockTransitions}`);
+  }
+});

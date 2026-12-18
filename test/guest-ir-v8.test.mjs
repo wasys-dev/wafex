@@ -957,3 +957,40 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(rRvLeaf.dv, rRvLeaf.statePtr, 10), 0n, 'RV64 self-recursive JAL reaches ecall with a0=0');
   console.log('[V8 PASS] ARM64 CondJump(ThreeWayCmp, 0) fold + RISC-V 64 self-recursive JAL/RET');
 }
+
+// 35. OP_WASMMASKALU across ARM64 / RISC-V 64 / x86_64 + FoldSubWithFlagsBranch (SUBS + B.LT)
+{
+  const rArm = runWasm(path.join(outDir, 'fexir_arm64_maskalu.wasm'), (dv, base) => {
+    setGpr(dv, base, 1, 0x12345678n);
+    setGpr(dv, base, 2, 0x100n);
+  });
+  assert.equal(rArm.exitReason, 1n);
+  assert.equal(getGpr(rArm.dv, rArm.statePtr, 0), 0x178n);
+
+  const rRv = runWasm(path.join(outDir, 'fexir_rv64_maskalu.wasm'), (dv, base) => {
+    setGpr(dv, base, 11, 0xdeadbeefn);
+    setGpr(dv, base, 12, 0x55n);
+  });
+  assert.equal(rRv.exitReason, 1n);
+  assert.equal(getGpr(rRv.dv, rRv.statePtr, 10), BigInt(0xef ^ 0x55));
+
+  const rX64 = runWasm(path.join(outDir, 'fexir_x86_64_maskalu.wasm'), (dv, base) => {
+    setGpr(dv, base, 0, 0xabcdef12n); // rax
+    setGpr(dv, base, 6, 0x200n);      // rsi
+  });
+  assert.equal(rX64.exitReason, 1n);
+  assert.equal(getGpr(rX64.dv, rX64.statePtr, 0), 0x212n);
+
+  const checkSubCmp = (w1, w2, expW0, expW3) => {
+    const r = runWasm(path.join(outDir, 'fexir_arm64_subflags_cmp.wasm'), (dv, base) => {
+      setGpr(dv, base, 1, BigInt.asUintN(64, BigInt(w1)));
+      setGpr(dv, base, 2, BigInt.asUintN(64, BigInt(w2)));
+    });
+    assert.equal(r.exitReason, 1n);
+    assert.equal(getGpr(r.dv, r.statePtr, 0), BigInt.asUintN(32, BigInt(expW0)));
+    assert.equal(getGpr(r.dv, r.statePtr, 3), BigInt(expW3));
+  };
+  checkSubCmp(5, 10, -5, 2);
+  checkSubCmp(20, 10, 10, 1);
+  console.log('[V8 PASS] ARM64 / RISC-V 64 / x86_64 OP_WASMMASKALU + FoldSubWithFlagsBranch');
+}

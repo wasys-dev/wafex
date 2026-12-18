@@ -552,6 +552,37 @@ void LoweringContext::Op_WasmXorMul(IR::Ref CodeNode, const IR::IROp_Header* IRO
   Function.LocalSet(DestLocal);
 }
 
+void LoweringContext::Op_WasmMaskALU(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_WasmMaskALU>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    EmitI32Value(Function, IR, Op->Src1, GuestEntry);
+    Function.I32Const(static_cast<int32_t>(static_cast<uint32_t>(Op->Mask)));
+    Function.I32And();
+    EmitI32Value(Function, IR, Op->Src2, GuestEntry);
+    switch (Op->ALUOp) {
+    case 0: Function.I32Add(); break;
+    case 1: Function.I32Sub(); break;
+    case 2: Function.I32Xor(); break;
+    default: Function.I32Or(); break;
+    }
+    Function.I64ExtendI32U();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  EmitValue(Function, IR, Op->Src1, GuestEntry);
+  Function.I64Const(std::bit_cast<int64_t>(Op->Mask));
+  Function.I64And();
+  EmitValue(Function, IR, Op->Src2, GuestEntry);
+  switch (Op->ALUOp) {
+  case 0: Function.I64Add(); break;
+  case 1: Function.I64Sub(); break;
+  case 2: Function.I64Xor(); break;
+  default: Function.I64Or(); break;
+  }
+  Function.LocalSet(DestLocal);
+}
+
 void LoweringContext::Op_WasmShiftALU(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const auto* Op = IR.GetOp<IR::IROp_WasmShiftALU>(CodeNode);
   const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));

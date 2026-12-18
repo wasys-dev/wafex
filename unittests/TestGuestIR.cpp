@@ -1153,6 +1153,53 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::RiscV64, RvLeafCall.data(), RvLeafCall.size(), 0x168000, 0x168000);
     CHECK(RRvLeaf.Success && !RRvLeaf.WasmModuleBytes.empty());
     WriteFile(OutDir + "/fexir_rv64_leaf_jal.wasm", RRvLeaf.WasmModuleBytes);
+
+    // 35. OP_WASMMASKALU across ARM64 / RISC-V 64 / x86_64 + FoldSubWithFlagsBranch (SUBS + B.LT)
+    // ARM64: and w0, w1, #0xff; add w0, w0, w2; svc #0
+    std::vector<uint8_t> A64MaskAlu;
+    AppendU32(A64MaskAlu, 0x12001C20u); // and w0, w1, #0xff
+    AppendU32(A64MaskAlu, 0x0B020000u); // add w0, w0, w2
+    AppendU32(A64MaskAlu, 0xD4000001u); // svc #0
+    auto RA64MaskAlu = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64MaskAlu.data(), A64MaskAlu.size(), 0x169000, 0x169000);
+    CHECK(RA64MaskAlu.Success && !RA64MaskAlu.WasmModuleBytes.empty());
+    CHECK(RA64MaskAlu.Telemetry.PostWasmMaskALUCount >= 1);
+    WriteFile(OutDir + "/fexir_arm64_maskalu.wasm", RA64MaskAlu.WasmModuleBytes);
+
+    // RISC-V 64: andi a0, a1, 0xff; xor a0, a0, a2; ecall
+    std::vector<uint8_t> RvMaskAlu;
+    AppendU32(RvMaskAlu, 0x0FF5F513u); // andi a0, a1, 0xff
+    AppendU32(RvMaskAlu, 0x00C54533u); // xor a0, a0, a2
+    AppendU32(RvMaskAlu, 0x00000073u); // ecall
+    auto RRvMaskAlu = Compiler.CompileRegion(
+        FEXCore::GuestArch::RiscV64, RvMaskAlu.data(), RvMaskAlu.size(), 0x16A000, 0x16A000);
+    CHECK(RRvMaskAlu.Success && !RRvMaskAlu.WasmModuleBytes.empty());
+    CHECK(RRvMaskAlu.Telemetry.PostWasmMaskALUCount >= 1);
+    WriteFile(OutDir + "/fexir_rv64_maskalu.wasm", RRvMaskAlu.WasmModuleBytes);
+
+    // x86_64: and eax, 0xff; add eax, esi; syscall
+    const std::vector<uint8_t> X64MaskAlu = {
+        0x25, 0xFF, 0x00, 0x00, 0x00, // and eax, 0xff
+        0x01, 0xF0,                   // add eax, esi
+        0x0F, 0x05,                   // syscall
+    };
+    auto RX64MaskAlu = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X64MaskAlu.data(), X64MaskAlu.size(), 0x2240000, 0x2240000);
+    CHECK(RX64MaskAlu.Success && !RX64MaskAlu.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_64_maskalu.wasm", RX64MaskAlu.WasmModuleBytes);
+
+    // ARM64: subs w0, w1, w2; b.lt +8; mov w3, #1; svc #0; mov w3, #2; svc #0
+    std::vector<uint8_t> A64SubCmp;
+    AppendU32(A64SubCmp, 0x6B020020u); // subs w0, w1, w2
+    AppendU32(A64SubCmp, 0x5400006Bu); // b.lt +12 (PC+12 -> mov w3, #2)
+    AppendU32(A64SubCmp, 0x52800023u); // mov w3, #1
+    AppendU32(A64SubCmp, 0xD4000001u); // svc #0
+    AppendU32(A64SubCmp, 0x52800043u); // mov w3, #2
+    AppendU32(A64SubCmp, 0xD4000001u); // svc #0
+    auto RA64SubCmp = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64SubCmp.data(), A64SubCmp.size(), 0x16B000, 0x16B000);
+    CHECK(RA64SubCmp.Success && !RA64SubCmp.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_subflags_cmp.wasm", RA64SubCmp.WasmModuleBytes);
   }
 
   // Print CpuStateFrame offsets for V8 verification script

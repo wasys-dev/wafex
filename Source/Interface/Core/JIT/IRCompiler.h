@@ -688,6 +688,7 @@ namespace Wasm64 {
     void Op_WasmBitfieldAndShift(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmRotXor(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmXorMul(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_WasmMaskALU(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmShiftALU(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmBitSelect(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_WasmExtendALU(IR::Ref CodeNode, const IR::IROp_Header* IROp);

@@ -72,6 +72,7 @@ bool IsFlagNeutralGap(const IR::IRListView& CurrentIR, IR::Ref Node) {
   case IR::OP_WASMBITFIELDANDSHIFT:
   case IR::OP_WASMROTXOR:
   case IR::OP_WASMXORMUL:
+  case IR::OP_WASMMASKALU:
   case IR::OP_WASMSHIFTALU:
   case IR::OP_WASMBITSELECT:
   case IR::OP_WASMEXTENDALU:
@@ -279,13 +280,28 @@ bool FoldAddWithFlagsZeroBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR
 bool FoldSubWithFlagsBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::IROp_CondJump* Op,
                             IR::Ref CodeNode, IR::Ref SubNode) {
   const bool SignTest = IsSignTestBranchCondition(Op->Cond);
-  if (!SignTest && !IsZeroTestBranchCondition(Op->Cond)) {
+  const bool ZeroTest = IsZeroTestBranchCondition(Op->Cond);
+  const bool IntCmp = IsIntegerCompareCondition(Op->Cond);
+  if (!SignTest && !ZeroTest && !IntCmp) {
     return false;
   }
 
   auto* SubHeader = CurrentIR.GetOp<IR::IROp_Header>(SubNode);
   if (SubHeader->Size != IR::OpSize::i32Bit && SubHeader->Size != IR::OpSize::i64Bit) {
     return false;
+  }
+
+  if (!SignTest && !ZeroTest) {
+    const auto* Sub = CurrentIR.GetOp<IR::IROp_SubWithFlags>(SubNode);
+    if (Sub->Src1.IsInvalid() || Sub->Src2.IsInvalid() || !Sub->Src1.IsPointer() || !Sub->Src2.IsPointer()) {
+      return false;
+    }
+    IREmit->ReplaceNodeArgument(CodeNode, 0, CurrentIR.GetNode(Sub->Src1));
+    IREmit->ReplaceNodeArgument(CodeNode, 1, CurrentIR.GetNode(Sub->Src2));
+    Op->FromNZCV = false;
+    Op->CompareSize = SubHeader->Size;
+    SubHeader->Op = IR::OP_SUB;
+    return true;
   }
 
   // Keep every use of the exact truncated subtraction result.
@@ -1031,6 +1047,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
             H->Op != IR::OP_WASMMADD && H->Op != IR::OP_WASMADDRSCALEADD &&
             H->Op != IR::OP_WASMBITFIELDANDSHIFT && H->Op != IR::OP_WASMROTXOR &&
             H->Op != IR::OP_WASMXORMUL &&
+            H->Op != IR::OP_WASMMASKALU &&
             H->Op != IR::OP_WASMSHIFTALU && H->Op != IR::OP_WASMBITSELECT && H->Op != IR::OP_WASMEXTENDALU && H->Op != IR::OP_WASMMINMAX && H->Op != IR::OP_WASMABS && H->Op != IR::OP_WASMTHREEWAYCMP && H->Op != IR::OP_WASMFLOATMULADD &&
             H->Op != IR::OP_WASMVECTORFLOATMULADD && H->Op != IR::OP_PARITY) {
           break;

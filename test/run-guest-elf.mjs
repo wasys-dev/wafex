@@ -237,17 +237,21 @@ export async function runGuestElf(probePath, elfPath, {
     const off = idx < 16 ? frameBase + frame.gregs + idx * 8 : frameBase + frame.extgpr + (idx - 16) * 8;
     return view.getBigUint64(off, true);
   };
-  const execSegRanges = manifest.arch === 'arm64'
+  const execSegRanges = (manifest.arch === 'arm64' || manifest.arch === 'riscv64')
     ? (manifest.segments || [])
         .filter(s => (s.flags & 1) !== 0)
         .map(s => [BigInt(s.vaddr), BigInt(s.vaddr) + BigInt(s.filesz)])
     : [];
-  const sampleArm64SpecGprs = () => {
+  const sampleLiveSpecGprs = () => {
     if (execSegRanges.length === 0) return '';
+    const minReg = manifest.arch === 'riscv64' ? 5 : 0;
+    const maxReg = manifest.arch === 'riscv64' ? 32 : 30;
+    const alignMask = manifest.arch === 'riscv64' ? 1n : 3n;
+    const minBytes = manifest.arch === 'riscv64' ? 2n : 4n;
     const tokens = [];
-    for (let r = 0; r < 30; ++r) {
+    for (let r = minReg; r < maxReg; ++r) {
       const val = getGpr(r);
-      if (val !== 0n && (val & 3n) === 0n && execSegRanges.some(([lo, hi]) => val >= lo && val + 4n <= hi)) {
+      if (val !== 0n && (val & alignMask) === 0n && execSegRanges.some(([lo, hi]) => val >= lo && val + minBytes <= hi)) {
         tokens.push(`${r}:${val.toString(16)}`);
         if (tokens.length >= 4) break;
       }
@@ -354,7 +358,7 @@ export async function runGuestElf(probePath, elfPath, {
       if (!fn) {
         ++jitFallbackBlocks;
         const tc0 = performance.now();
-        const compiled = await probe.compile(pc, maxInsns, sampleArm64SpecGprs());
+        const compiled = await probe.compile(pc, maxInsns, sampleLiveSpecGprs());
         compileMs += performance.now() - tc0;
         totalWasmBytes += compiled.wasmBytes.byteLength;
         totalDecodedInsns += compiled.decodedInsns;
@@ -625,17 +629,21 @@ export async function runOfflineAotElf(elfPath, aotWasmPath, aotManifestPath, {
     const off = idx < 16 ? frameBase + frame.gregs + idx * 8 : frameBase + frame.extgpr + (idx - 16) * 8;
     return view.getBigUint64(off, true);
   };
-  const execSegRanges = manifest.arch === 'arm64'
+  const execSegRanges = (manifest.arch === 'arm64' || manifest.arch === 'riscv64')
     ? (manifest.segments || [])
         .filter(s => (s.flags & 1) !== 0)
         .map(s => [BigInt(s.vaddr), BigInt(s.vaddr) + BigInt(s.filesz)])
     : [];
-  const sampleArm64SpecGprs = () => {
+  const sampleLiveSpecGprs = () => {
     if (execSegRanges.length === 0) return '';
+    const minReg = manifest.arch === 'riscv64' ? 5 : 0;
+    const maxReg = manifest.arch === 'riscv64' ? 32 : 30;
+    const alignMask = manifest.arch === 'riscv64' ? 1n : 3n;
+    const minBytes = manifest.arch === 'riscv64' ? 2n : 4n;
     const tokens = [];
-    for (let r = 0; r < 30; ++r) {
+    for (let r = minReg; r < maxReg; ++r) {
       const val = getGpr(r);
-      if (val !== 0n && (val & 3n) === 0n && execSegRanges.some(([lo, hi]) => val >= lo && val + 4n <= hi)) {
+      if (val !== 0n && (val & alignMask) === 0n && execSegRanges.some(([lo, hi]) => val >= lo && val + minBytes <= hi)) {
         tokens.push(`${r}:${val.toString(16)}`);
         if (tokens.length >= 4) break;
       }

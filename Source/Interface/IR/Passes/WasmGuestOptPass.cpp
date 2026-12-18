@@ -104,6 +104,7 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
   case IR::OP_WASMADDRSCALEADD:
   case IR::OP_WASMROTXOR:
   case IR::OP_WASMXORMUL:
+  case IR::OP_WASMMASKALU:
   case IR::OP_WASMSHIFTALU:
   case IR::OP_WASMBITSELECT:
   case IR::OP_WASMEXTENDALU:
@@ -477,6 +478,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         break;
       case IR::OP_WASMADDRSCALEADD:
       case IR::OP_WASMROTXOR:
+      case IR::OP_WASMMASKALU:
       case IR::OP_WASMSHIFTALU:
       case IR::OP_WASMMINMAX:
         if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 2;
@@ -1220,6 +1222,56 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         };
         if (!TryFuseXorMul(Header->Args[0], Header->Args[1])) {
           TryFuseXorMul(Header->Args[1], Header->Args[0]);
+        }
+      }
+      if (Header->Op == IR::OP_ADD || Header->Op == IR::OP_SUB ||
+          Header->Op == IR::OP_XOR || Header->Op == IR::OP_OR) {
+        bool UsedByMul = false;
+        if (Header->Op == IR::OP_XOR && Node->GetUses() == 1) {
+          for (size_t K = 0; K < Nodes.size(); ++K) {
+            IR::Ref Cand = Nodes[K];
+            const auto* CandH = CurrentIR.GetOp<IR::IROp_Header>(Cand);
+            if (CandH->Op == IR::OP_MUL &&
+                ((CandH->Args[0].IsPointer() && CurrentIR.GetNode(CandH->Args[0]) == Node) ||
+                 (CandH->Args[1].IsPointer() && CurrentIR.GetNode(CandH->Args[1]) == Node))) {
+              UsedByMul = true;
+              break;
+            }
+          }
+        }
+        if (!UsedByMul) {
+          auto TryFuseMaskALU = [&](IR::OrderedNodeWrapper AndWrap, IR::OrderedNodeWrapper OtherWrap) -> bool {
+            if (AndWrap.IsInvalid() || !AndWrap.IsPointer() || OtherWrap.IsInvalid() || !OtherWrap.IsPointer()) {
+              return false;
+            }
+            IR::Ref AndRef = CurrentIR.GetNode(AndWrap);
+            const auto* AndH = CurrentIR.GetOp<IR::IROp_Header>(AndRef);
+            if (AndH->Op != IR::OP_AND || AndH->Size != Header->Size || AndRef->GetUses() != 1) {
+              return false;
+            }
+            uint64_t Mask = 0;
+            IR::Ref BaseRef = nullptr;
+            if (AndH->Args[0].IsPointer() && TryGetConstValue(CurrentIR, AndH->Args[1], Mask)) {
+              BaseRef = CurrentIR.GetNode(AndH->Args[0]);
+            } else if (AndH->Args[1].IsPointer() && TryGetConstValue(CurrentIR, AndH->Args[0], Mask)) {
+              BaseRef = CurrentIR.GetNode(AndH->Args[1]);
+            } else {
+              return false;
+            }
+            const uint8_t ALUOp =
+                (Header->Op == IR::OP_ADD) ? 0u : (Header->Op == IR::OP_SUB) ? 1u : (Header->Op == IR::OP_XOR) ? 2u : 3u;
+            IREmit->SetWriteCursorBefore(Node);
+            auto Fused = IREmit->_WasmMaskALU(Header->Size, BaseRef, CurrentIR.GetNode(OtherWrap), Mask, ALUOp);
+            IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+            ToRemove.push_back(Node);
+            ToRemove.push_back(AndRef);
+            return true;
+          };
+          if (Header->Op == IR::OP_SUB) {
+            TryFuseMaskALU(Header->Args[0], Header->Args[1]);
+          } else if (!TryFuseMaskALU(Header->Args[0], Header->Args[1])) {
+            TryFuseMaskALU(Header->Args[1], Header->Args[0]);
+          }
         }
       }
       }

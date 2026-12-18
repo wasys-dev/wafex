@@ -85,6 +85,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
   uint32_t WasmAbs = 0;
   uint32_t WasmThreeWayCmp = 0;
   uint32_t WasmXorMul = 0;
+  uint32_t WasmMaskALU = 0;
   uint32_t TotalOps = 0;
 
   for (auto [BlockNode, BlockHeader] : IR.GetBlocks()) {
@@ -103,6 +104,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
       case FEXCore::IR::IROps::OP_WASMABS: ++WasmAbs; break;
       case FEXCore::IR::IROps::OP_WASMTHREEWAYCMP: ++WasmThreeWayCmp; break;
       case FEXCore::IR::IROps::OP_WASMXORMUL: ++WasmXorMul; break;
+      case FEXCore::IR::IROps::OP_WASMMASKALU: ++WasmMaskALU; break;
       default: break;
       }
     }
@@ -128,6 +130,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
     Out.PostWasmAbsCount = WasmAbs;
     Out.PostWasmThreeWayCmpCount = WasmThreeWayCmp;
     Out.PostWasmXorMulCount = WasmXorMul;
+    Out.PostWasmMaskALUCount = WasmMaskALU;
     Out.PostRA = IR.PostRA();
   }
 }
@@ -338,6 +341,88 @@ struct GuestIRCompiler::Impl {
         };
       }
       Arm64SpecHookPtr = &Arm64SpecHook;
+    } else if (Arch == FEXCore::GuestArch::RiscV64 || Arch == FEXCore::GuestArch::RiscV32) {
+      auto ReadU16RV = [&](uint64_t Addr, uint16_t& Out) -> bool {
+        if (Addr < Region.BasePC || Addr + 2 > Region.BasePC + Region.CodeSize) {
+          return false;
+        }
+        std::memcpy(&Out, Region.Code + (Addr - Region.BasePC), 2);
+        return true;
+      };
+      auto ReadU32RV = [&](uint64_t Addr, uint32_t& Out) -> bool {
+        if (Addr < Region.BasePC || Addr + 4 > Region.BasePC + Region.CodeSize) {
+          return false;
+        }
+        std::memcpy(&Out, Region.Code + (Addr - Region.BasePC), 4);
+        return true;
+      };
+      for (uint64_t Cand : Region.AllowedIndirectTargets) {
+        if (Cand == 0 || Cand == Region.EntryPC || (Cand & 1ULL) != 0 ||
+            Cand < Region.BasePC || Cand + 2 > Region.BasePC + Region.CodeSize) {
+          continue;
+        }
+        bool HasBody = false;
+        bool IsPureLeaf = false;
+        uint64_t ScanPC = Cand;
+        for (uint32_t I = 0; I < 16; ++I) {
+          uint16_t Low = 0;
+          if (!ReadU16RV(ScanPC, Low)) break;
+          if ((Low & 3u) != 3u) {
+            const uint32_t Q = Low & 3u;
+            const uint32_t Funct3 = (Low >> 13) & 7u;
+            if (Q == 2u && Funct3 == 4u && ((Low >> 2) & 0x1Fu) == 0u) {
+              IsPureLeaf = HasBody && (Low == 0x8082u);
+              break;
+            }
+            if ((Q == 1u && (Funct3 == 1u || Funct3 == 5u || Funct3 == 6u || Funct3 == 7u)) ||
+                ((Q == 1u || Q == 2u) && ((Low >> 7) & 0x1Fu) == 1u)) {
+              break;
+            }
+            HasBody = true;
+            ScanPC += 2;
+          } else {
+            uint32_t W = 0;
+            if (!ReadU32RV(ScanPC, W)) break;
+            const uint32_t Op = W & 0x7Fu;
+            if (Op == 0x67u || Op == 0x73u) {
+              IsPureLeaf = HasBody && (W == 0x00008067u);
+              break;
+            }
+            if (Op == 0x6Fu || Op == 0x63u ||
+                (Op != 0x23u && Op != 0x27u && Op != 0x0Fu && ((W >> 7) & 0x1Fu) == 1u)) {
+              break;
+            }
+            HasBody = true;
+            ScanPC += 4;
+          }
+        }
+        if (IsPureLeaf) {
+          SpecCtx.SpecLeafTarget = Cand;
+          break;
+        }
+      }
+      Arm64SpecHook.UserData = &SpecCtx;
+      Arm64SpecHook.ReadGuestCode = [](void* UserData, uint64_t GuestAddr, uint8_t* Dst, size_t Size) -> bool {
+        const auto* Ctx = static_cast<const Arm64SpecHookCtx*>(UserData);
+        if (!Ctx || !Ctx->Code || GuestAddr < Ctx->BasePC || GuestAddr + Size > Ctx->BasePC + Ctx->CodeSize) {
+          return false;
+        }
+        std::memcpy(Dst, Ctx->Code + (GuestAddr - Ctx->BasePC), Size);
+        return true;
+      };
+      if (SpecCtx.SpecLeafTarget != 0 || !Region.LiveSpecGPRs.empty()) {
+        Arm64SpecHook.ReadGuestGPR = [](void* UserData, uint32_t RegIdx) -> uint64_t {
+          const auto* Ctx = static_cast<const Arm64SpecHookCtx*>(UserData);
+          if (!Ctx || RegIdx == 0 || RegIdx >= 32) return 0ULL;
+          if (Ctx->LiveSpecGPRs) {
+            for (const auto& [Idx, Val] : *Ctx->LiveSpecGPRs) {
+              if (Idx == RegIdx) return Val;
+            }
+          }
+          return Ctx->SpecLeafTarget;
+        };
+      }
+      Arm64SpecHookPtr = &Arm64SpecHook;
     }
 
     if (!FEXCore::Frontend::DecodeGuestRegion(
@@ -351,8 +436,8 @@ struct GuestIRCompiler::Impl {
       CollectIRTelemetry(Emitter.ViewIR(), *OutTelemetry, false);
     }
 
-    // Run the EXACT SAME FEXCore PassManager (ConfigureWasmPasses + RA) as x86/x86_64!
-    Thread->PassManager->Run(&Emitter);
+    // Run FEXCore PassManager (ConfigureWasmPasses + RA) with non-x86 pruning.
+    Thread->PassManager->Run(&Emitter, /*IsX86Guest=*/false);
 
     const FEXCore::IR::IRListView PostIR = Emitter.ViewIR();
     if (OutTelemetry) {
