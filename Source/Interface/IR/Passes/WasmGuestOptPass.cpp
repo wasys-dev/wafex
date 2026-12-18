@@ -1712,6 +1712,9 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
       case IR::OP_EXITFUNCTION:
       case IR::OP_CALLBACKRETURN:
       case IR::OP_JUMP:
+      case IR::OP_BREAK:
+        ActiveCount = 0;
+        break;
       case IR::OP_CONDJUMP: {
         const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
         if (!CJ->FromNZCV && (CJ->CompareSize == IR::OpSize::i32Bit || CJ->CompareSize == IR::OpSize::i64Bit)) {
@@ -1748,7 +1751,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
               auto PredIt = UniquePred.find(BlockNode);
               if (PredIt != UniquePred.end()) {
                 const auto* Load = CurrentIR.GetOp<IR::IROp_LoadContext>(R);
-                if (Load->Class == IR::RegClass::GPR && Header->Size != IR::OpSize::i128Bit) {
+                if (Load->Class == IR::RegClass::GPR && H->Size != IR::OpSize::i128Bit) {
                   IR::Ref PredBlk = PredIt->second;
                   IR::Ref FoundTW = nullptr;
                   for (auto [PN, PH] : CurrentIR.GetCode(PredBlk)) {
@@ -1813,9 +1816,6 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
         ActiveCount = 0;
         break;
       }
-      case IR::OP_BREAK:
-        ActiveCount = 0;
-        break;
       default:
         break;
       }
