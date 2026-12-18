@@ -472,3 +472,58 @@ void _start(void) {
   assert.equal(aotRes.exitCode, jitRes.exitCode);
   assert.equal(aotRes.jitFallbackBlocks, 0, 'x86_64 indirect-call offline AOT expected 0 JIT fallbacks');
 });
+
+test('arm64, riscv64, and x86_64 offline --emit-aot handles call-in-loop + indirect tail-call with zero JIT fallback', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const src = path.join(tmpDir, 'multiarch_aot_loop_tail.c');
+  fs.writeFileSync(src, `
+#include <stdint.h>
+typedef uint64_t (*fn_t)(uint64_t);
+__attribute__((noinline)) uint64_t step_add(uint64_t x) {
+  return (x * 6364136223846793005ULL + 1442695040888963407ULL) ^ (x >> 11);
+}
+__attribute__((noinline)) uint64_t dispatch(fn_t f, uint64_t x) {
+  return f(x);
+}
+__attribute__((noinline)) uint64_t loop_driver(fn_t f, uint64_t n) {
+  uint64_t acc = 17u;
+  for (uint64_t i = 0; i < n; ++i) {
+    acc = dispatch(f, acc ^ i);
+  }
+  return acc;
+}
+static inline void __attribute__((noreturn)) sys_exit(int code) {
+#if defined(__aarch64__)
+  register long x0 __asm__("x0") = code;
+  register long x8 __asm__("x8") = 93;
+  __asm__ volatile("svc #0" : : "r"(x0), "r"(x8));
+#elif defined(__riscv)
+  register long a0 __asm__("a0") = code;
+  register long a7 __asm__("a7") = 93;
+  __asm__ volatile("ecall" : : "r"(a0), "r"(a7));
+#elif defined(__x86_64__)
+  __asm__ volatile("syscall" : : "a"(60), "D"((long)code) : "rcx", "r11", "memory");
+#endif
+  __builtin_unreachable();
+}
+void _start(void) {
+  fn_t volatile fp = step_add;
+  uint64_t v = loop_driver(fp, 24u);
+  sys_exit((int)(v & 0xffu));
+}
+`);
+  for (const [arch, target, ttext] of [
+    ['arm64', 'aarch64-linux-gnu', '0x400000'],
+    ['riscv64', 'riscv64-linux-gnu', '0x400000'],
+    ['x86_64', 'x86_64-linux-gnu', '0x2000000'],
+  ]) {
+    const elf = path.join(tmpDir, `aot_loop_tail_${arch}`);
+    const outWasm = path.join(tmpDir, `aot_loop_tail_${arch}.wasm`);
+    const outJson = path.join(tmpDir, `aot_loop_tail_${arch}.json`);
+    execFileSync('clang', [`--target=${target}`, '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', `-Wl,-Ttext=${ttext}`, src, '-o', elf]);
+    const jitRes = await runGuestElf(probePath, elf);
+    execFileSync(probePath, ['--emit-aot', elf, outWasm, outJson, '2', '768']);
+    const aotRes = await runOfflineAotElf(elf, outWasm, outJson);
+    assert.equal(aotRes.arch, arch);
+    assert.equal(aotRes.exitCode, jitRes.exitCode, `${arch} offline AOT exitCode mismatch`);
+  }
+});

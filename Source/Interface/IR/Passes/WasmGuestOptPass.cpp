@@ -1434,20 +1434,51 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_OR:
       case IR::OP_XOR:
       case IR::OP_MUL:
+      case IR::OP_SUBNZCV:
+      case IR::OP_ADDNZCV:
+        TryInlineConstArg(Node, 0, Header->Args[0]);
+        TryInlineConstArg(Node, 1, Header->Args[1]);
+        break;
       case IR::OP_LSHL:
       case IR::OP_LSHR:
       case IR::OP_ASHR:
       case IR::OP_ROR:
-      case IR::OP_SUBNZCV:
-      case IR::OP_ADDNZCV:
       case IR::OP_SUBWITHFLAGS:
       case IR::OP_ADDWITHFLAGS:
       case IR::OP_TESTNZ:
         TryInlineConstArg(Node, 1, Header->Args[1]);
         break;
-      case IR::OP_CONDJUMP:
-        TryInlineConstArg(Node, 1, CurrentIR.GetOp<IR::IROp_CondJump>(Node)->Cmp2);
+      case IR::OP_CONDJUMP: {
+        const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
+        TryInlineConstArg(Node, 0, CJ->Cmp1);
+        TryInlineConstArg(Node, 1, CJ->Cmp2);
         break;
+      }
+      case IR::OP_NZCVSELECT: {
+        const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Node);
+        TryInlineConstArg(Node, 0, Sel->TrueVal);
+        TryInlineConstArg(Node, 1, Sel->FalseVal);
+        break;
+      }
+      case IR::OP_NZCVSELECTINCREMENT: {
+        const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelectIncrement>(Node);
+        TryInlineConstArg(Node, 0, Sel->TrueVal);
+        TryInlineConstArg(Node, 1, Sel->FalseVal);
+        break;
+      }
+      case IR::OP_SELECT: {
+        const auto* Sel = CurrentIR.GetOp<IR::IROp_Select>(Node);
+        TryInlineConstArg(Node, 1, Sel->Cmp2);
+        TryInlineConstArg(Node, 2, Sel->TrueVal);
+        TryInlineConstArg(Node, 3, Sel->FalseVal);
+        break;
+      }
+      case IR::OP_COPY:
+        TryInlineConstArg(Node, 0, CurrentIR.GetOp<IR::IROp_Copy>(Node)->Source);
+        break;
+      // Note: OP_STOREREGISTER is intentionally excluded because RegisterAllocationPass
+      // (DecodeSRANode/IsTrivial/TryPostRAMerge) expects its Value operand to be an
+      // RA-allocated register and coalesces constants into GPRFixed directly.
       case IR::OP_STORECONTEXT: {
         const auto* SC = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
         if (SC->Class == IR::RegClass::GPR) {
@@ -1482,7 +1513,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      if ((Header->Op == IR::OP_CONSTANT || Header->Op == IR::OP_ENTRYPOINTOFFSET) && Node->GetUses() == 0) {
+      if ((Header->Op == IR::OP_CONSTANT || Header->Op == IR::OP_ENTRYPOINTOFFSET ||
+           Header->Op == IR::OP_LOADNZCV) &&
+          Node->GetUses() == 0) {
         DeadConsts.push_back(Node);
       }
     }

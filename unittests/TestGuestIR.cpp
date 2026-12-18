@@ -1303,6 +1303,40 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::X86_64, X64InlineConst.data(), X64InlineConst.size(), 0x2270000, 0x2270000);
     CHECK(RX64InlineConst.Success && !RX64InlineConst.WasmModuleBytes.empty());
     WriteFile(OutDir + "/fexir_x86_64_inlineconst.wasm", RX64InlineConst.WasmModuleBytes);
+
+    // 40. OP_NZCVSELECT constant inlining + dead OP_LOADNZCV elimination
+    std::vector<uint8_t> A64CmpCset;
+    AppendU32(A64CmpCset, 0x6B00005Fu); // cmp w2, w0
+    AppendU32(A64CmpCset, 0x1A9FD7E1u); // cset w1, gt
+    AppendU32(A64CmpCset, 0x1A9FA7E0u); // cset w0, lt
+    AppendU32(A64CmpCset, 0x4B000020u); // sub w0, w1, w0
+    AppendU32(A64CmpCset, 0xD4000001u); // svc #0
+    auto RA64CmpCset = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64CmpCset.data(), A64CmpCset.size(), 0x172000, 0x172000);
+    CHECK(RA64CmpCset.Success && !RA64CmpCset.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_cmp_cset.wasm", RA64CmpCset.WasmModuleBytes);
+
+    std::vector<uint8_t> RvSltSub;
+    AppendU32(RvSltSub, 0x00B52633u); // slt a2, a0, a1
+    AppendU32(RvSltSub, 0x00A5A533u); // slt a0, a1, a0
+    AppendU32(RvSltSub, 0x40C50533u); // sub a0, a0, a2
+    AppendU32(RvSltSub, 0x00000073u); // ecall
+    auto RRvSltSub = Compiler.CompileRegion(
+        FEXCore::GuestArch::RiscV64, RvSltSub.data(), RvSltSub.size(), 0x173000, 0x173000);
+    CHECK(RRvSltSub.Success && !RRvSltSub.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_rv64_sltsub.wasm", RRvSltSub.WasmModuleBytes);
+
+    const std::vector<uint8_t> X64Cmov = {
+        0x39, 0xF7,             // cmp edi, esi
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0xBA, 0x00, 0x00, 0x00, 0x00, // mov edx, 0
+        0x0F, 0x4F, 0xC2,       // cmovg eax, edx
+        0x0F, 0x05,             // syscall
+    };
+    auto RX64Cmov = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X64Cmov.data(), X64Cmov.size(), 0x2280000, 0x2280000);
+    CHECK(RX64Cmov.Success && !RX64Cmov.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_64_cmov.wasm", RX64Cmov.WasmModuleBytes);
   }
 
   // Print CpuStateFrame offsets for V8 verification script

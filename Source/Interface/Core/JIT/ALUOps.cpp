@@ -337,11 +337,15 @@ void LoweringContext::Op_StoreFlag(IR::Ref CodeNode, const IR::IROp_Header* IROp
 void LoweringContext::Op_LoadConditionFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   (void)RequireIntegerBitWidth(IROp->Size);
   Require(IROp->Size == IR::OpSize::i32Bit, "Wasm64 LoadNZCV must produce an i32 value");
+  const IR::PhysicalRegister DestReg(CodeNode);
+  if (CodeNode->GetUses() == 0 && (DestReg.IsInvalid() || DestReg.AsRegClass() == IR::RegClass::GPR)) {
+    return;
+  }
   Function.LocalGet(WasmNZCVLocal);
   Function.I64ExtendI32U();
   Function.I64Const(0xf000'0000);
   Function.I64And();
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  Function.LocalSet(LocalForRegister(DestReg));
   return;
 }
 
