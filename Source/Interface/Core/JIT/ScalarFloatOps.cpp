@@ -185,6 +185,10 @@ namespace {
     if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
       if (!DeadResult) {
         const bool DirectFPR1 = [&]() {
+          if (Vector1.IsImmediate()) {
+            const IR::PhysicalRegister Reg1(Vector1);
+            return Reg1.AsRegClass() == IR::RegClass::FPR || Reg1.AsRegClass() == IR::RegClass::FPRFixed;
+          }
           if (!Vector1.IsPointer()) {
             return false;
           }

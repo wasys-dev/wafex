@@ -60,6 +60,7 @@ struct LoadedELF {
   std::vector<std::pair<uint64_t, uint64_t>> ExecRanges;
   std::vector<uint64_t> ReturnTargets;
   std::vector<uint64_t> IndirectReturnTargets;
+  std::unordered_set<uint64_t> IndirectJumpFuncs;
   std::map<uint64_t, std::vector<uint64_t>> CallGraph;
   size_t TailCallEdgeCount {0};
 };
@@ -274,6 +275,13 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           if (!InExecRange(RetPC)) continue;
           Out.ReturnTargets.push_back(RetPC);
           Out.IndirectReturnTargets.push_back(RetPC);
+          if (const uint64_t Caller = EnclosingFunc(InsnPC)) {
+            Out.IndirectJumpFuncs.insert(Caller);
+          }
+        } else if ((Insn & 0xFFFFFC1Fu) == 0xD61F0000u) {
+          if (const uint64_t Caller = EnclosingFunc(InsnPC)) {
+            Out.IndirectJumpFuncs.insert(Caller);
+          }
         } else if ((Insn & 0xFFE0001Fu) == 0xD4000001u && Off + 4 < S.FileSz && InExecRange(InsnPC + 4)) {
           Out.ReturnTargets.push_back(InsnPC + 4);
         }
@@ -327,6 +335,15 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
               const uint64_t RetPC = InsnPC + 2;
               Out.ReturnTargets.push_back(RetPC);
               Out.IndirectReturnTargets.push_back(RetPC);
+              if ((Hw & 0xF07Fu) == 0x9002u) {
+                if (const uint64_t Caller = EnclosingFunc(InsnPC)) {
+                  Out.IndirectJumpFuncs.insert(Caller);
+                }
+              }
+            } else if ((Hw & 0xF07Fu) == 0x8002u && ((Hw >> 7) & 0x1Fu) > 1u) {
+              if (const uint64_t Caller = EnclosingFunc(InsnPC)) {
+                Out.IndirectJumpFuncs.insert(Caller);
+              }
             } else if ((Hw & 0xE003u) == 0xA001u) {
               // C.J imm[11|4|9:8|10|6|7|3:1|5] (sign-extended from bit 11).
               uint32_t CJ = (((Hw >> 12) & 1u) << 11) |
@@ -376,6 +393,13 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
             const uint64_t RetPC = InsnPC + 4;
             Out.ReturnTargets.push_back(RetPC);
             Out.IndirectReturnTargets.push_back(RetPC);
+            if (const uint64_t Caller = EnclosingFunc(InsnPC)) {
+              Out.IndirectJumpFuncs.insert(Caller);
+            }
+          } else if ((Insn & 0x70FFu) == 0x0067u && ((Insn >> 15) & 0x1Fu) != 1u) {
+            if (const uint64_t Caller = EnclosingFunc(InsnPC)) {
+              Out.IndirectJumpFuncs.insert(Caller);
+            }
           } else if (Insn == 0x00000073u && Off + 4 < S.FileSz) {
             Out.ReturnTargets.push_back(InsnPC + 4);
           }
@@ -466,7 +490,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
         }
       }
     } else if (Out.Arch == FEXCore::GuestArch::X86_64 && !Out.Functions.empty()) {
-      auto TryDecodeX64IndirectCallLen = [](const uint8_t* Buf, size_t Pos, size_t End, size_t& OutLen) -> bool {
+      auto TryDecodeX64IndirectLen = [](const uint8_t* Buf, size_t Pos, size_t End, uint8_t& OutRegOp, size_t& OutLen) -> bool {
         size_t P = Pos;
         if (P < End && Buf[P] >= 0x40u && Buf[P] <= 0x4Fu) {
           ++P;
@@ -475,7 +499,8 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           return false;
         }
         const uint8_t ModRM = Buf[P + 1];
-        if (((ModRM >> 3) & 7u) != 2u) {
+        const uint8_t RegOp = (ModRM >> 3) & 7u;
+        if (RegOp != 2u && RegOp != 4u) {
           return false;
         }
         const uint8_t Mod = (ModRM >> 6) & 3u;
@@ -492,8 +517,13 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
         if (Mod == 1u) Len += 1;
         else if (Mod == 2u) Len += 4;
         if (Pos + Len > End) return false;
+        OutRegOp = RegOp;
         OutLen = Len;
         return true;
+      };
+      auto TryDecodeX64IndirectCallLen = [&](const uint8_t* Buf, size_t Pos, size_t End, size_t& OutLen) -> bool {
+        uint8_t RegOp = 0;
+        return TryDecodeX64IndirectLen(Buf, Pos, End, RegOp, OutLen) && RegOp == 2u;
       };
       for (const auto& F : Out.Functions) {
         if (F.Addr < S.VAddr || F.Addr + F.Size > S.VAddr + S.FileSz || F.Size < 2) continue;
@@ -526,11 +556,15 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
             std::memcpy(&Rel32, Code + Off + 2, 4);
             RecordBackwardLoopHead(static_cast<uint64_t>(static_cast<int64_t>(InsnPC + 6) + Rel32));
           }
-          size_t IndCallLen = 0;
-          if (TryDecodeX64IndirectCallLen(Code, Off, FEnd, IndCallLen)) {
-            const uint64_t RetPC = S.VAddr + Off + IndCallLen;
-            Out.ReturnTargets.push_back(RetPC);
-            Out.IndirectReturnTargets.push_back(RetPC);
+          size_t IndLen = 0;
+          uint8_t IndRegOp = 0;
+          if (TryDecodeX64IndirectLen(Code, Off, FEnd, IndRegOp, IndLen)) {
+            if (IndRegOp == 2u) {
+              const uint64_t RetPC = S.VAddr + Off + IndLen;
+              Out.ReturnTargets.push_back(RetPC);
+              Out.IndirectReturnTargets.push_back(RetPC);
+            }
+            Out.IndirectJumpFuncs.insert(F.Addr);
           }
           if (Off + 5 > FEnd || (Code[Off] != 0xE8u && Code[Off] != 0xE9u)) continue;
           int32_t Rel32 = 0;
@@ -924,6 +958,14 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
         Agg[Dst] += Cnt;
       }
     }
+  } else if (Direct >= 1 && !Elf.IndirectJumpFuncs.empty()) {
+    for (const auto& F : Elf.Functions) {
+      if (F.Name == "_start" || F.Addr == Elf.Entry || ReturnTargetSet.count(F.Addr) > 0) continue;
+      if (Elf.CallGraph.count(F.Addr) == 0) {
+        GlobalIndirectCandidates.push_back(F.Addr);
+        if (GlobalIndirectCandidates.size() >= 4) break;
+      }
+    }
   }
 
   std::vector<Wafex::GuestIR::GuestRegionSpec> Regions;
@@ -959,6 +1001,14 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
             if (AllowedIndirects.size() >= 4) break;
           }
         }
+        for (uint64_t Cand : GlobalIndirectCandidates) {
+          if (AllowedIndirects.size() >= 4) break;
+          if (Cand != E.Addr &&
+              std::find(AllowedIndirects.begin(), AllowedIndirects.end(), Cand) == AllowedIndirects.end()) {
+            AllowedIndirects.push_back(Cand);
+          }
+        }
+      } else if (Elf.IndirectJumpFuncs.count(EnclosingFuncAddr(E.Addr)) > 0) {
         for (uint64_t Cand : GlobalIndirectCandidates) {
           if (AllowedIndirects.size() >= 4) break;
           if (Cand != E.Addr &&

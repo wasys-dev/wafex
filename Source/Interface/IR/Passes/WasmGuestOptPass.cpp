@@ -1406,6 +1406,77 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       IREmit->Remove(Node);
     }
   }
+  CurrentIR = IREmit->ViewIR();
+  auto TryInlineConstArg = [&](IR::Ref TargetNode, uint8_t ArgIdx, IR::OrderedNodeWrapper Arg) {
+    if (Arg.IsInvalid() || !Arg.IsPointer()) {
+      return;
+    }
+    IR::Ref ConstRef = CurrentIR.GetNode(Arg);
+    const auto* CH = CurrentIR.GetOp<IR::IROp_Header>(ConstRef);
+    if (CH->Op != IR::OP_CONSTANT) {
+      return;
+    }
+    uint64_t Val = CurrentIR.GetOp<IR::IROp_Constant>(ConstRef)->Constant;
+    if (CH->Size == IR::OpSize::i32Bit) Val &= 0xFFFFFFFFULL;
+    else if (CH->Size == IR::OpSize::i16Bit) Val &= 0xFFFFULL;
+    else if (CH->Size == IR::OpSize::i8Bit) Val &= 0xFFULL;
+    IREmit->SetWriteCursorBefore(TargetNode);
+    auto Inline = IREmit->_InlineConstant(Val);
+    IREmit->ReplaceNodeArgument(TargetNode, ArgIdx, Inline.Node);
+  };
+  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    (void)BlockHeader;
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      switch (Header->Op) {
+      case IR::OP_ADD:
+      case IR::OP_SUB:
+      case IR::OP_AND:
+      case IR::OP_OR:
+      case IR::OP_XOR:
+      case IR::OP_MUL:
+      case IR::OP_LSHL:
+      case IR::OP_LSHR:
+      case IR::OP_ASHR:
+      case IR::OP_ROR:
+      case IR::OP_SUBNZCV:
+      case IR::OP_ADDNZCV:
+      case IR::OP_SUBWITHFLAGS:
+      case IR::OP_ADDWITHFLAGS:
+      case IR::OP_TESTNZ:
+        TryInlineConstArg(Node, 1, Header->Args[1]);
+        break;
+      case IR::OP_CONDJUMP:
+        TryInlineConstArg(Node, 1, CurrentIR.GetOp<IR::IROp_CondJump>(Node)->Cmp2);
+        break;
+      case IR::OP_STORECONTEXT: {
+        const auto* SC = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
+        if (SC->Class == IR::RegClass::GPR) {
+          TryInlineConstArg(Node, 0, SC->Value);
+        }
+        break;
+      }
+      case IR::OP_STOREMEM: {
+        const auto* SM = CurrentIR.GetOp<IR::IROp_StoreMem>(Node);
+        if (SM->Class == IR::RegClass::GPR) {
+          TryInlineConstArg(Node, 0, SM->Value);
+        }
+        break;
+      }
+      case IR::OP_STOREMEMTSO: {
+        const auto* SM = CurrentIR.GetOp<IR::IROp_StoreMemTSO>(Node);
+        if (SM->Class == IR::RegClass::GPR) {
+          TryInlineConstArg(Node, 0, SM->Value);
+        }
+        break;
+      }
+      case IR::OP_EXITFUNCTION:
+        TryInlineConstArg(Node, 0, CurrentIR.GetOp<IR::IROp_ExitFunction>(Node)->NewRIP);
+        break;
+      default:
+        break;
+      }
+    }
+  }
   std::vector<IR::Ref> DeadConsts;
   CurrentIR = IREmit->ViewIR();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {

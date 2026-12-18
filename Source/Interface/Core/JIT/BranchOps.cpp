@@ -159,10 +159,26 @@ bool IsZeroConstantForWidth(const IR::IRListView& IR, IR::OrderedNodeWrapper Val
 
 void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t Width,
                         uint64_t GuestEntry, bool Signed) {
-  EmitValue(Function, IR, Value, GuestEntry);
   if (Width == 32) {
-    Function.I32WrapI64();
-  } else if (Width < 32) {
+    EmitI32Value(Function, IR, Value, GuestEntry);
+    return;
+  }
+  if (Width < 32) {
+    uint64_t ConstVal = 0;
+    if (TryGetIntegerConstant(IR, Value, ConstVal)) {
+      const uint64_t Masked = ConstVal & ((uint64_t {1} << Width) - 1);
+      if (Signed) {
+        const uint32_t Shift = 64 - Width;
+        const int64_t SignedVal = static_cast<int64_t>(Masked << Shift) >> Shift;
+        Function.I64Const(SignedVal);
+      } else {
+        Function.I64Const(static_cast<int64_t>(Masked));
+      }
+      return;
+    }
+  }
+  EmitValue(Function, IR, Value, GuestEntry);
+  if (Width < 32) {
     if (Signed) {
       const uint32_t Shift = 64 - Width;
       Function.I64Const(Shift);

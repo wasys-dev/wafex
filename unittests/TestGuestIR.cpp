@@ -1270,6 +1270,39 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::Arm64, A64CondScalar.data(), A64CondScalar.size(), 0x16F000, 0x16F000);
     CHECK(RA64CondScalar.Success && !RA64CondScalar.WasmModuleBytes.empty());
     WriteFile(OutDir + "/fexir_arm64_cond_scalar.wasm", RA64CondScalar.WasmModuleBytes);
+
+    // 39. Pre-RA OP_CONSTANT->OP_INLINECONSTANT, EmitCompareOperand i32, & PostRA DirectFPR1
+    std::vector<uint8_t> A64InlineConst;
+    AppendU32(A64InlineConst, 0x7100041Fu); // cmp w0, #1
+    AppendU32(A64InlineConst, 0x54000080u); // b.eq +16
+    AppendU32(A64InlineConst, 0x51000400u); // sub w0, w0, #1
+    AppendU32(A64InlineConst, 0x9E220000u); // scvtf s0, w0
+    AppendU32(A64InlineConst, 0x1E210800u); // fmul s0, s0, s1
+    AppendU32(A64InlineConst, 0xD4000001u); // svc #0
+    auto RA64InlineConst = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64InlineConst.data(), A64InlineConst.size(), 0x170000, 0x170000);
+    CHECK(RA64InlineConst.Success && !RA64InlineConst.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_inlineconst.wasm", RA64InlineConst.WasmModuleBytes);
+
+    std::vector<uint8_t> RvInlineConst;
+    AppendU32(RvInlineConst, 0xFF050513u); // addi a0, a0, -16
+    AppendU32(RvInlineConst, 0x0FF57513u); // andi a0, a0, 255
+    AppendU32(RvInlineConst, 0x00000073u); // ecall
+    auto RRvInlineConst = Compiler.CompileRegion(
+        FEXCore::GuestArch::RiscV64, RvInlineConst.data(), RvInlineConst.size(), 0x171000, 0x171000);
+    CHECK(RRvInlineConst.Success && !RRvInlineConst.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_rv64_inlineconst.wasm", RRvInlineConst.WasmModuleBytes);
+
+    const std::vector<uint8_t> X64InlineConst = {
+        0x48, 0x83, 0xC7, 0x10, // add rdi, 16
+        0x48, 0x83, 0xEF, 0x08, // sub rdi, 8
+        0x83, 0xFF, 0x01,       // cmp edi, 1
+        0x0F, 0x05,             // syscall
+    };
+    auto RX64InlineConst = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X64InlineConst.data(), X64InlineConst.size(), 0x2270000, 0x2270000);
+    CHECK(RX64InlineConst.Success && !RX64InlineConst.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_64_inlineconst.wasm", RX64InlineConst.WasmModuleBytes);
   }
 
   // Print CpuStateFrame offsets for V8 verification script
