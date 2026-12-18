@@ -1342,6 +1342,34 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
     }
   };
 
+  std::unordered_map<IR::Ref, IR::Ref> UniquePred;
+  std::unordered_map<IR::Ref, uint32_t> PredCount;
+  for (auto [BNode, BHeader] : CurrentIR.GetBlocks()) {
+    (void)BHeader;
+    for (auto [N, H] : CurrentIR.GetCode(BNode)) {
+      if (H->Op == IR::OP_JUMP) {
+        const auto* J = CurrentIR.GetOp<IR::IROp_Jump>(N);
+        if (J->TargetBlock.IsPointer()) {
+          IR::Ref T = CurrentIR.GetNode(J->TargetBlock);
+          if (++PredCount[T] == 1) UniquePred[T] = BNode;
+          else UniquePred.erase(T);
+        }
+      } else if (H->Op == IR::OP_CONDJUMP) {
+        const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(N);
+        if (CJ->TrueBlock.IsPointer()) {
+          IR::Ref T = CurrentIR.GetNode(CJ->TrueBlock);
+          if (++PredCount[T] == 1) UniquePred[T] = BNode;
+          else UniquePred.erase(T);
+        }
+        if (CJ->FalseBlock.IsPointer()) {
+          IR::Ref F = CurrentIR.GetNode(CJ->FalseBlock);
+          if (++PredCount[F] == 1) UniquePred[F] = BNode;
+          else UniquePred.erase(F);
+        }
+      }
+    }
+  }
+
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     ActiveCount = 0;
     Nodes.clear();
@@ -1463,7 +1491,107 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
       case IR::OP_EXITFUNCTION:
       case IR::OP_CALLBACKRETURN:
       case IR::OP_JUMP:
-      case IR::OP_CONDJUMP:
+      case IR::OP_CONDJUMP: {
+        const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
+        if (!CJ->FromNZCV && (CJ->CompareSize == IR::OpSize::i32Bit || CJ->CompareSize == IR::OpSize::i64Bit)) {
+          auto UnwrapVal = [&](IR::OrderedNodeWrapper W) -> IR::Ref {
+            IR::Ref R = W.IsPointer() ? CurrentIR.GetNode(W) : nullptr;
+            for (int Depth = 0; R != nullptr && Depth < 3; ++Depth) {
+              const auto* H = CurrentIR.GetOp<IR::IROp_Header>(R);
+              if (H->Op == IR::OP_COPY) {
+                const auto* Cp = CurrentIR.GetOp<IR::IROp_Copy>(R);
+                R = Cp->Source.IsPointer() ? CurrentIR.GetNode(Cp->Source) : nullptr;
+              } else if (H->Op == IR::OP_BFE) {
+                const auto* Bfe = CurrentIR.GetOp<IR::IROp_Bfe>(R);
+                if (Bfe->Width == 32 && Bfe->lsb == 0 && Bfe->Src.IsPointer()) {
+                  R = CurrentIR.GetNode(Bfe->Src);
+                } else {
+                  break;
+                }
+              } else {
+                break;
+              }
+            }
+            return R;
+          };
+          auto IsConstZero = [&](IR::OrderedNodeWrapper W) -> bool {
+            uint64_t Val = 0;
+            return TryGetConstValue(CurrentIR, W, Val) && Val == 0;
+          };
+          auto MatchThreeWay = [&](IR::OrderedNodeWrapper W) -> IR::Ref {
+            IR::Ref R = UnwrapVal(W);
+            if (!R) return nullptr;
+            const auto* H = CurrentIR.GetOp<IR::IROp_Header>(R);
+            if (H->Op == IR::OP_WASMTHREEWAYCMP) return R;
+            if (H->Op == IR::OP_LOADCONTEXT) {
+              auto PredIt = UniquePred.find(BlockNode);
+              if (PredIt != UniquePred.end()) {
+                const auto* Load = CurrentIR.GetOp<IR::IROp_LoadContext>(R);
+                if (Load->Class == IR::RegClass::GPR && Header->Size != IR::OpSize::i128Bit) {
+                  IR::Ref PredBlk = PredIt->second;
+                  IR::Ref FoundTW = nullptr;
+                  for (auto [PN, PH] : CurrentIR.GetCode(PredBlk)) {
+                    if (PH->Op == IR::OP_STORECONTEXT) {
+                      const auto* St = CurrentIR.GetOp<IR::IROp_StoreContext>(PN);
+                      if (St->Class == IR::RegClass::GPR && St->Offset == Load->Offset) {
+                        IR::Ref Inner = UnwrapVal(St->Value);
+                        if (Inner && CurrentIR.GetOp<IR::IROp_Header>(Inner)->Op == IR::OP_WASMTHREEWAYCMP) {
+                          FoundTW = Inner;
+                        } else {
+                          FoundTW = nullptr;
+                        }
+                      }
+                    }
+                  }
+                  return FoundTW;
+                }
+              }
+            }
+            return nullptr;
+          };
+          IR::Ref ThreeWayRef = nullptr;
+          IR::CondClass Cond = CJ->Cond;
+          if (IsConstZero(CJ->Cmp2)) {
+            ThreeWayRef = MatchThreeWay(CJ->Cmp1);
+          } else if (IsConstZero(CJ->Cmp1)) {
+            ThreeWayRef = MatchThreeWay(CJ->Cmp2);
+            switch (Cond) {
+            case IR::CondClass::SGT: Cond = IR::CondClass::SLT; break;
+            case IR::CondClass::SGE: Cond = IR::CondClass::SLE; break;
+            case IR::CondClass::SLT: Cond = IR::CondClass::SGT; break;
+            case IR::CondClass::SLE: Cond = IR::CondClass::SGE; break;
+            default: break;
+            }
+          }
+          if (ThreeWayRef) {
+            const auto* TW = CurrentIR.GetOp<IR::IROp_WasmThreeWayCmp>(ThreeWayRef);
+            const bool Signed = TW->Signed != 0;
+            std::optional<IR::CondClass> Mapped;
+            switch (Cond) {
+            case IR::CondClass::EQ: Mapped = IR::CondClass::EQ; break;
+            case IR::CondClass::NEQ: Mapped = IR::CondClass::NEQ; break;
+            case IR::CondClass::SGT: Mapped = Signed ? IR::CondClass::SGT : IR::CondClass::UGT; break;
+            case IR::CondClass::SGE: Mapped = Signed ? IR::CondClass::SGE : IR::CondClass::UGE; break;
+            case IR::CondClass::SLT: Mapped = Signed ? IR::CondClass::SLT : IR::CondClass::ULT; break;
+            case IR::CondClass::SLE: Mapped = Signed ? IR::CondClass::SLE : IR::CondClass::ULE; break;
+            default: break;
+            }
+            if (Mapped && TW->Src1.IsPointer() && TW->Src2.IsPointer()) {
+              IREmit->SetWriteCursorBefore(Node);
+              IREmit->_CondJump(
+                  CurrentIR.GetNode(TW->Src1), CurrentIR.GetNode(TW->Src2),
+                  CurrentIR.GetNode(CJ->TrueBlock), CurrentIR.GetNode(CJ->FalseBlock),
+                  *Mapped, TW->CompareSize, false);
+              ToRemove.push_back(Node);
+              if (ThreeWayRef->GetUses() == 0) {
+                ToRemove.push_back(ThreeWayRef);
+              }
+            }
+          }
+        }
+        ActiveCount = 0;
+        break;
+      }
       case IR::OP_BREAK:
         ActiveCount = 0;
         break;

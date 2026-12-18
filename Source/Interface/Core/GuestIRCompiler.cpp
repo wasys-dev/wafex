@@ -295,10 +295,17 @@ struct GuestIRCompiler::Impl {
             IsPureLeaf = HasBody;
             break;
           }
-          // Reject branches/calls/svc inside pure leaf candidate
-          if ((Insn & 0xFC000000u) == 0x94000000u || (Insn & 0xFC000000u) == 0x14000000u ||
-              (Insn & 0xFFFFFC1Fu) == 0xD61F0000u || (Insn & 0xFFFFFC1Fu) == 0xD63F0000u ||
-              (Insn & 0xFFFFFC1Fu) == 0xD65F0000u || (Insn & 0xFFE0001Fu) == 0xD4000001u) {
+          // Reject branches/calls/svc and X30-clobbering insns inside pure leaf candidate
+          const bool IsBranchOrSys =
+              (Insn & 0xFC000000u) == 0x94000000u || (Insn & 0xFC000000u) == 0x14000000u ||
+              (Insn & 0xFF000010u) == 0x54000000u || (Insn & 0x7E000000u) == 0x34000000u ||
+              (Insn & 0x7E000000u) == 0x36000000u || (Insn & 0xFFFFFC1Fu) == 0xD61F0000u ||
+              (Insn & 0xFFFFFC1Fu) == 0xD63F0000u || (Insn & 0xFFFFFC1Fu) == 0xD65F0000u ||
+              (Insn & 0xFFE0001Fu) == 0xD4000001u;
+          const bool ClobbersX30 =
+              (Insn & 31u) == 30u ||
+              (((Insn >> 27) & 7u) == 5u && ((Insn >> 22) & 1u) == 1u && ((Insn >> 10) & 31u) == 30u);
+          if (IsBranchOrSys || ClobbersX30) {
             break;
           }
           HasBody = true;

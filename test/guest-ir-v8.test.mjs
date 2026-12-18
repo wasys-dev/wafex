@@ -935,3 +935,25 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(rX64.dv, rX64.statePtr, 0), exp64, 'x86_64 xor+imul 64-bit');
   console.log('[V8 PASS] ARM64 / RISC-V 64 / x86_64 OP_WASMXORMUL');
 }
+
+// 34. CondJump(OP_WASMTHREEWAYCMP, 0) folding + RISC-V 64 in-region leaf JAL/RET
+{
+  const checkFold = (w1, w2, expW0) => {
+    const r = runWasm(path.join(outDir, 'fexir_arm64_fold_threeway.wasm'), (dv, base) => {
+      setGpr(dv, base, 1, BigInt.asUintN(64, BigInt(w1)));
+      setGpr(dv, base, 2, BigInt.asUintN(64, BigInt(w2)));
+    });
+    assert.equal(r.exitReason, 1n, 'ARM64 FoldThreeWay exitReason');
+    assert.equal(getGpr(r.dv, r.statePtr, 0), BigInt(expW0));
+  };
+  checkFold(50, 10, 20);
+  checkFold(-1, 5, 10);
+  checkFold(42, 42, 10);
+
+  const rRvLeaf = runWasm(path.join(outDir, 'fexir_rv64_leaf_jal.wasm'), (dv, base) => {
+    setGpr(dv, base, 10, 2n);
+  });
+  assert.equal(rRvLeaf.exitReason, 1n, 'RV64 self-recursive JAL exitReason');
+  assert.equal(getGpr(rRvLeaf.dv, rRvLeaf.statePtr, 10), 0n, 'RV64 self-recursive JAL reaches ecall with a0=0');
+  console.log('[V8 PASS] ARM64 CondJump(ThreeWayCmp, 0) fold + RISC-V 64 self-recursive JAL/RET');
+}

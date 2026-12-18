@@ -1117,6 +1117,42 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::X86_64, X64XorMul.data(), X64XorMul.size(), 0x2230000, 0x2230000);
     CHECK(RX64XorMul.Success && !RX64XorMul.WasmModuleBytes.empty());
     WriteFile(OutDir + "/fexir_x86_64_xormul.wasm", RX64XorMul.WasmModuleBytes);
+
+    // 34. CondJump(OP_WASMTHREEWAYCMP, 0) folding + RISC-V 64 in-region leaf JAL/RET
+    // ARM64: cmp w1, w2; cset w3, gt; cset w0, lt; sub w0, w3, w0; cmp w0, #0; b.gt +8; mov w0, #10; svc #0; mov w0, #20; svc #0
+    std::vector<uint8_t> A64FoldTW;
+    AppendU32(A64FoldTW, 0x6B02003Fu); // cmp w1, w2
+    AppendU32(A64FoldTW, 0x1A9FD7E3u); // cset w3, gt
+    AppendU32(A64FoldTW, 0x1A9FA7E0u); // cset w0, lt
+    AppendU32(A64FoldTW, 0x4B000060u); // sub w0, w3, w0
+    AppendU32(A64FoldTW, 0x7100001Fu); // cmp w0, #0
+    AppendU32(A64FoldTW, 0x5400006Cu); // b.gt +12 (PC+12 -> mov w0, #20)
+    AppendU32(A64FoldTW, 0x52800140u); // mov w0, #10
+    AppendU32(A64FoldTW, 0xD4000001u); // svc #0
+    AppendU32(A64FoldTW, 0x52800280u); // mov w0, #20
+    AppendU32(A64FoldTW, 0xD4000001u); // svc #0
+    auto RFoldTW = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, A64FoldTW.data(), A64FoldTW.size(), 0x167000, 0x167000);
+    CHECK(RFoldTW.Success && !RFoldTW.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_fold_threeway.wasm", RFoldTW.WasmModuleBytes);
+
+    // RISC-V 64 self-recursive JAL ra, EntryPC + RET (wrapped by driver: jal ra, +8; ecall; rec: beqz a0, +16; addi sp,-16; sd ra,0(sp); addi a0,a0,-1; jal ra, rec; ld ra,0(sp); addi sp,16; addi a0,a0,1; ret)
+    // Simpler: test direct leaf JAL in-region where EntryPC is rec:
+    // 0x168000: beqz a0, +24 (base); addi sp, sp, -16; sd ra, 0(sp); addi a0, a0, -1; jal ra, -16 (0x168000); ld ra, 0(sp); addi sp, sp, 16; addi a0, a0, 1; ret; base: li a0, 10; ret
+    // Wait: top-level caller at 0x168000: bnez a1, +12 (skip); jal ra, +12 (rec); ecall; rec(a1=0): ...
+    // Simplest: 0x168000: addi a0, a0, -1; blt zero, a0, +8; ecall; jal ra, -12 (0x168000); addi a0, a0, 10; ret
+    // When a0=2: 0x168000 -> a0=1 (>0) -> +8 (0x16800c: jal ra, 0x168000) -> a0=0 (<=0) -> ecall (exitReason=1, a0=0)!
+    std::vector<uint8_t> RvLeafCall;
+    AppendU32(RvLeafCall, 0xFFF50513u); // addi a0, a0, -1
+    AppendU32(RvLeafCall, 0x00A04463u); // blt zero, a0, +8 (0x16800c)
+    AppendU32(RvLeafCall, 0x00000073u); // ecall
+    AppendU32(RvLeafCall, 0xFF5FF0EFu); // jal ra, -12 (0x168000)
+    AppendU32(RvLeafCall, 0x00A50513u); // addi a0, a0, 10
+    AppendU32(RvLeafCall, 0x00008067u); // ret
+    auto RRvLeaf = Compiler.CompileRegion(
+        FEXCore::GuestArch::RiscV64, RvLeafCall.data(), RvLeafCall.size(), 0x168000, 0x168000);
+    CHECK(RRvLeaf.Success && !RRvLeaf.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_rv64_leaf_jal.wasm", RRvLeaf.WasmModuleBytes);
   }
 
   // Print CpuStateFrame offsets for V8 verification script
