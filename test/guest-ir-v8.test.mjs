@@ -587,3 +587,19 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(r.dv.getUint32(r.statePtr + OFFSETS.xmm + 8 * 16 + 12, true), 0xFFFFFFF0, 'not.16b');
   console.log('[V8 PASS] ARM64 AdvSIMD SMAX/UMIN/CNT/ABS/NEG/NOT');
 }
+
+// 18. ARM32 A32 register-offset LDR/STR/LDRB/STRB
+{
+  const r = runWasm(path.join(outDir, 'fexir_arm32_reg_ldrstr.wasm'), (dv, base) => {
+    setGpr(dv, base, 1, 0x38000n);
+    setGpr(dv, base, 2, 3n);
+    setGpr(dv, base, 3, 0xCAFEBABEn);
+    setGpr(dv, base, 5, 0x12345678n);
+  });
+  assert.equal(r.exitReason, 1n, 'ARM32 reg-offset LDR/STR exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 4) & 0xFFFFFFFFn, 0xCAFEBABEn, 'ldr r4, [r1, r2, lsl #2]');
+  assert.equal(getGpr(r.dv, r.statePtr, 6) & 0xFFFFFFFFn, 0x12345678n, 'ldr r6, [r1, -r2, lsl #2]');
+  assert.equal(getGpr(r.dv, r.statePtr, 1) & 0xFFFFFFFFn, 0x38003n, 'strb pre-index writeback r1 += r2');
+  assert.equal(getGpr(r.dv, r.statePtr, 8) & 0xFFFFFFFFn, 0xBEn, 'ldrb r8, [r1]');
+  console.log('[V8 PASS] ARM32 A32 register-offset LDR/STR/LDRB/STRB');
+}

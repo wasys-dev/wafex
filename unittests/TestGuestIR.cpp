@@ -582,6 +582,24 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_arm64_neon_ops.wasm", RArm64NeonOps.WasmModuleBytes);
 
+  // 18. ARM32 A32 register-offset LDR/STR/LDRB/STRB (LSL #2, negative offset, pre-index writeback)
+  std::vector<uint8_t> Arm32RegLdrStrCode;
+  AppendU32(Arm32RegLdrStrCode, 0xE7813102u); // str  r3, [r1, r2, lsl #2]
+  AppendU32(Arm32RegLdrStrCode, 0xE7914102u); // ldr  r4, [r1, r2, lsl #2]
+  AppendU32(Arm32RegLdrStrCode, 0xE7015102u); // str  r5, [r1, -r2, lsl #2]
+  AppendU32(Arm32RegLdrStrCode, 0xE7116102u); // ldr  r6, [r1, -r2, lsl #2]
+  AppendU32(Arm32RegLdrStrCode, 0xE7E13002u); // strb r3, [r1, r2]!
+  AppendU32(Arm32RegLdrStrCode, 0xE5D18000u); // ldrb r8, [r1]
+  AppendU32(Arm32RegLdrStrCode, 0xE3A07001u); // mov r7, #1
+  AppendU32(Arm32RegLdrStrCode, 0xEF000000u); // svc #0
+  auto RArm32RegLdrStr = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm32, Arm32RegLdrStrCode.data(), Arm32RegLdrStrCode.size(), 0xC0000, 0xC0000);
+  if (!RArm32RegLdrStr.Success) {
+    std::fprintf(stderr, "ARM32 reg-offset LDR/STR compile failed: %s\n", RArm32RegLdrStr.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm32_reg_ldrstr.wasm", RArm32RegLdrStr.WasmModuleBytes);
+
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 172), "getpid") == 0);
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::Arm64, 93), "exit") == 0);
