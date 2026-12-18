@@ -2826,8 +2826,12 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
           Function.ReturnCall(*DirectModuleTarget);
           return;
         }
-      } else if (IsReturnExit && !SystemImports->DirectModuleReturnTargets.empty()) {
-        EmitDirectReturnDispatch(Function, SystemImports->DirectModuleReturnTargets, WasmStateParameter, WasmScratchLocal1);
+      } else {
+        const auto DirectDynamicTargets =
+          IsReturnExit ? SystemImports->DirectModuleReturnTargets : SystemImports->DirectModuleIndirectTargets;
+        if (!DirectDynamicTargets.empty()) {
+          EmitDirectReturnDispatch(Function, DirectDynamicTargets, WasmStateParameter, WasmScratchLocal1);
+        }
       }
     }
 
@@ -2883,7 +2887,9 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       Function.LocalGet(WasmStateParameter);
       Function.ReturnCall(*DirectModuleTarget);
     } else {
-      if (Pure64Bit && !ConstNewRIP && IsReturnExit && !SystemImports->DirectModuleReturnTargets.empty() &&
+      const auto DirectDynamicTargets =
+        IsReturnExit ? SystemImports->DirectModuleReturnTargets : SystemImports->DirectModuleIndirectTargets;
+      if (Pure64Bit && !ConstNewRIP && !DirectDynamicTargets.empty() &&
           !SystemImports->OmitDirectModuleEpochCheck) {
         Function.LocalGet(WasmScratchLocal0);
         Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load TailCache LocalEpoch");
@@ -2892,7 +2898,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Require(Function.I64Load(0), "Wasm64 could not load global TailCache epoch");
         Function.I64Eq();
         Function.IfLikely();
-        EmitDirectReturnDispatch(Function, SystemImports->DirectModuleReturnTargets, WasmStateParameter, WasmScratchLocal1);
+        EmitDirectReturnDispatch(Function, DirectDynamicTargets, WasmStateParameter, WasmScratchLocal1);
         Function.End();
       }
       // Load low-32 bits of global epoch directly into WasmForeignGenerationLocal (never 0).
@@ -3011,15 +3017,11 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Function.LocalGet(WasmStateParameter);
         Function.ReturnCall(*DirectTarget);
       }
-    } else if (IsReturnExit && !SystemImports->DirectModuleReturnTargets.empty()) {
-      for (const auto& Target : SystemImports->DirectModuleReturnTargets) {
-        Function.LocalGet(WasmScratchLocal1);
-        Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
-        Function.I64Eq();
-        Function.If();
-        Function.LocalGet(WasmStateParameter);
-        Function.ReturnCall(Target.WasmFuncIndex);
-        Function.End();
+    } else {
+      const auto DirectDynamicTargets =
+        IsReturnExit ? SystemImports->DirectModuleReturnTargets : SystemImports->DirectModuleIndirectTargets;
+      if (!DirectDynamicTargets.empty()) {
+        EmitDirectReturnDispatch(Function, DirectDynamicTargets, WasmStateParameter, WasmScratchLocal1);
       }
     }
   }

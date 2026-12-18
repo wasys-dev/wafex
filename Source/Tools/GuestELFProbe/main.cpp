@@ -666,9 +666,15 @@ int ServeELF(const LoadedELF& Elf) {
   return 0;
 }
 
+struct PgoProfileData {
+  std::vector<uint64_t> Addrs;
+  std::unordered_map<uint64_t, std::unordered_map<uint64_t, uint64_t>> Edges;
+  std::unordered_map<uint64_t, uint64_t> ResolvedTargets;
+};
+
 int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* OutJsonPath,
                    int Direct, uint32_t MaxInsns, bool AllowSkipFailed = false,
-                   const std::vector<uint64_t>* PgoAddrs = nullptr) {
+                   const PgoProfileData* Pgo = nullptr) {
   struct OrderedEntry {
     uint64_t Addr;
     bool IsRet;
@@ -677,14 +683,14 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
   std::unordered_map<uint64_t, bool> Seen;
   Ordered.push_back({Elf.Entry, false});
   Seen[Elf.Entry] = true;
-  if (PgoAddrs != nullptr) {
+  if (Pgo != nullptr) {
     std::unordered_set<uint64_t> ReturnTargetSet(Elf.ReturnTargets.begin(), Elf.ReturnTargets.end());
     std::unordered_set<uint64_t> KnownFuncSet;
     KnownFuncSet.insert(Elf.Entry);
     for (const auto& F : Elf.Functions) {
       KnownFuncSet.insert(F.Addr);
     }
-    for (uint64_t Addr : *PgoAddrs) {
+    for (uint64_t Addr : Pgo->Addrs) {
       if (Seen.emplace(Addr, true).second) {
         const bool IsRet = (Direct >= 1) && (ReturnTargetSet.count(Addr) > 0 || KnownFuncSet.count(Addr) == 0);
         Ordered.push_back({Addr, IsRet});
@@ -704,6 +710,54 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
     }
   }
 
+  std::unordered_set<uint64_t> ReturnTargetSet(Elf.ReturnTargets.begin(), Elf.ReturnTargets.end());
+  ReturnTargetSet.insert(Elf.IndirectReturnTargets.begin(), Elf.IndirectReturnTargets.end());
+  std::unordered_set<uint64_t> KnownFuncSet;
+  for (const auto& F : Elf.Functions) {
+    if (F.Name != "_start") {
+      KnownFuncSet.insert(F.Addr);
+    }
+  }
+  std::vector<uint64_t> GlobalIndirectCandidates;
+  std::unordered_map<uint64_t, std::unordered_map<uint64_t, uint64_t>> FuncEdges;
+  auto EnclosingFuncAddr = [&](uint64_t Addr) -> uint64_t {
+    for (const auto& F : Elf.Functions) {
+      if (F.Size > 0 && Addr >= F.Addr && Addr < F.Addr + F.Size) {
+        return F.Addr;
+      }
+    }
+    return Addr;
+  };
+  if (Direct >= 1 && Pgo != nullptr) {
+    // Tier 1: address-taken functions executed in PGO without static direct callers.
+    for (uint64_t Addr : Pgo->Addrs) {
+      if (Addr == Elf.Entry || ReturnTargetSet.count(Addr) > 0) continue;
+      if (KnownFuncSet.count(Addr) > 0 && Elf.CallGraph.count(Addr) == 0) {
+        GlobalIndirectCandidates.push_back(Addr);
+        if (GlobalIndirectCandidates.size() >= 4) break;
+      }
+    }
+    // Tier 2: fallback for stripped ELFs where KnownFuncSet is empty.
+    if (KnownFuncSet.empty() && GlobalIndirectCandidates.size() < 4) {
+      for (uint64_t Addr : Pgo->Addrs) {
+        if (Addr == Elf.Entry || ReturnTargetSet.count(Addr) > 0) continue;
+        if (Elf.CallGraph.count(Addr) == 0 && Pgo->ResolvedTargets.count(Addr) > 0 &&
+            std::find(GlobalIndirectCandidates.begin(), GlobalIndirectCandidates.end(), Addr) ==
+                GlobalIndirectCandidates.end()) {
+          GlobalIndirectCandidates.push_back(Addr);
+          if (GlobalIndirectCandidates.size() >= 4) break;
+        }
+      }
+    }
+    for (const auto& [Src, DstMap] : Pgo->Edges) {
+      const uint64_t EncSrc = EnclosingFuncAddr(Src);
+      auto& Agg = FuncEdges[EncSrc];
+      for (const auto& [Dst, Cnt] : DstMap) {
+        Agg[Dst] += Cnt;
+      }
+    }
+  }
+
   std::vector<Wafex::GuestIR::GuestRegionSpec> Regions;
   std::vector<uint64_t> RegionAddrs;
   Regions.reserve(Ordered.size());
@@ -712,12 +766,39 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
     const bool IsThumb = (Elf.Arch == FEXCore::GuestArch::Arm32) && ((E.Addr & 1ULL) != 0);
     const uint64_t PC = (Elf.Arch == FEXCore::GuestArch::Arm32) ? (E.Addr & ~1ULL) : E.Addr;
     std::vector<uint64_t> AllowedRets;
+    std::vector<uint64_t> AllowedIndirects;
     if (Direct >= 1) {
       auto CgIt = Elf.CallGraph.find(E.Addr);
       if (CgIt != Elf.CallGraph.end()) {
         AllowedRets.insert(AllowedRets.end(), CgIt->second.begin(), CgIt->second.end());
       }
       AllowedRets.insert(AllowedRets.end(), Elf.IndirectReturnTargets.begin(), Elf.IndirectReturnTargets.end());
+      if (Pgo != nullptr) {
+        auto EdgeIt = FuncEdges.find(EnclosingFuncAddr(E.Addr));
+        if (EdgeIt != FuncEdges.end()) {
+          std::vector<std::pair<uint64_t, uint64_t>> DstCounts;
+          for (const auto& [Dst, Cnt] : EdgeIt->second) {
+            if (ReturnTargetSet.count(Dst) == 0 && Elf.CallGraph.count(Dst) == 0 &&
+                Seen.count(Dst) > 0 && (KnownFuncSet.empty() || KnownFuncSet.count(Dst) > 0)) {
+              DstCounts.push_back({Cnt, Dst});
+            }
+          }
+          std::sort(DstCounts.begin(), DstCounts.end(),
+                    [](const auto& A, const auto& B) { return A.first > B.first; });
+          for (const auto& [Cnt, Dst] : DstCounts) {
+            (void)Cnt;
+            AllowedIndirects.push_back(Dst);
+            if (AllowedIndirects.size() >= 4) break;
+          }
+        }
+        for (uint64_t Cand : GlobalIndirectCandidates) {
+          if (AllowedIndirects.size() >= 4) break;
+          if (Cand != E.Addr &&
+              std::find(AllowedIndirects.begin(), AllowedIndirects.end(), Cand) == AllowedIndirects.end()) {
+            AllowedIndirects.push_back(Cand);
+          }
+        }
+      }
     }
     for (const auto& S : Elf.Segments) {
       if (PC >= S.VAddr && PC < S.VAddr + S.FileSz && S.FileOff + S.FileSz <= Elf.FileBytes.size()) {
@@ -730,6 +811,7 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
         Spec.IsThumb = IsThumb;
         Spec.IsReturnTarget = E.IsRet;
         Spec.AllowedReturnTargets = std::move(AllowedRets);
+        Spec.AllowedIndirectTargets = std::move(AllowedIndirects);
         Regions.push_back(std::move(Spec));
         RegionAddrs.push_back(E.Addr);
         break;
@@ -769,15 +851,18 @@ int EmitOfflineAot(const LoadedELF& Elf, const char* OutWasmPath, const char* Ou
     return 1;
   }
   size_t DirectRetCount = 0;
+  size_t DirectIndirectCount = 0;
   for (uint32_t RegIdx : Res.CompiledRegionIndices) {
     if (Ordered[RegIdx].IsRet) ++DirectRetCount;
+    if (!Regions[RegIdx].AllowedIndirectTargets.empty()) ++DirectIndirectCount;
   }
   PrintManifestFields(JsonOut, Elf);
   std::fprintf(JsonOut,
                ",\"aot_mode\":%d,\"aot_pgo\":%s,\"fex_compile_us\":%u,\"aot_skipped_regions\":%u,"
-               "\"aot_tail_call_edges\":%zu,\"aot_direct_return_targets\":%zu,\"aot_regions\":[",
-               Direct, PgoAddrs ? "true" : "false", CompileUs, Res.SkippedRegions,
-               Elf.TailCallEdgeCount, DirectRetCount);
+               "\"aot_tail_call_edges\":%zu,\"aot_direct_return_targets\":%zu,"
+               "\"aot_direct_indirect_targets\":%zu,\"aot_regions\":[",
+               Direct, Pgo ? "true" : "false", CompileUs, Res.SkippedRegions,
+               Elf.TailCallEdgeCount, DirectRetCount, DirectIndirectCount);
   for (size_t i = 0; i < Res.CompiledRegionIndices.size(); ++i) {
     const uint32_t RegIdx = Res.CompiledRegionIndices[i];
     if (i) std::fprintf(JsonOut, ",");
@@ -837,19 +922,33 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "Failed to open profile file %s\n", argv[3]);
       return 1;
     }
-    std::vector<uint64_t> PgoAddrs;
+    PgoProfileData Pgo;
     std::string Line;
     while (std::getline(ProfIn, Line)) {
       if (Line.empty() || Line[0] == '#') continue;
+      if (Line[0] == 'E' && (Line.size() > 1 && Line[1] == ' ')) {
+        unsigned long long Src = 0, Dst = 0, Cnt = 1;
+        if (std::sscanf(Line.c_str() + 2, "%llx %llx %llu", &Src, &Dst, &Cnt) >= 2 && Src && Dst) {
+          Pgo.Edges[Src][Dst] += Cnt;
+        }
+        continue;
+      }
+      if (Line[0] == 'R' && (Line.size() > 1 && Line[1] == ' ')) {
+        unsigned long long Dst = 0, Cnt = 1;
+        if (std::sscanf(Line.c_str() + 2, "%llx %llu", &Dst, &Cnt) >= 1 && Dst) {
+          Pgo.ResolvedTargets[Dst] += Cnt;
+        }
+        continue;
+      }
       char* EndPtr = nullptr;
       const uint64_t Addr = std::strtoull(Line.c_str(), &EndPtr, 16);
       if (EndPtr != Line.c_str() && Addr != 0) {
-        PgoAddrs.push_back(Addr);
+        Pgo.Addrs.push_back(Addr);
       }
     }
     const int Direct = (argc >= 7) ? std::atoi(argv[6]) : 2;
     const uint32_t MaxInsns = (argc >= 8) ? static_cast<uint32_t>(std::strtoul(argv[7], nullptr, 10)) : 768u;
-    return EmitOfflineAot(Elf, argv[4], argv[5], Direct, MaxInsns, /*AllowSkipFailed=*/true, &PgoAddrs);
+    return EmitOfflineAot(Elf, argv[4], argv[5], Direct, MaxInsns, /*AllowSkipFailed=*/true, &Pgo);
   }
   std::fprintf(stderr, "Unknown mode: %s\n", Mode.c_str());
   return 2;

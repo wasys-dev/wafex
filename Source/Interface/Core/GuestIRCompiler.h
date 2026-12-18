@@ -52,6 +52,7 @@ struct GuestRegionSpec {
   bool IsThumb {false};
   bool IsReturnTarget {false};
   std::vector<uint64_t> AllowedReturnTargets {};
+  std::vector<uint64_t> AllowedIndirectTargets {};
 };
 
 struct GuestBatchCompileResult {

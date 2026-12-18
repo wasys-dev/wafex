@@ -308,3 +308,56 @@ void _start(void) {
     assert.equal(res.exitCode, 206);
   }
 });
+
+test('arm64/riscv64/x86_64 PGO speculative indirect-call devirtualization emits DirectModuleIndirectTargets', { skip: !clangOk && 'clang/ld.lld not installed' }, async () => {
+  const indSrc = path.join(tmpDir, 'indirect_call_pgo.c');
+  fs.writeFileSync(indSrc, `
+#include <stdint.h>
+__attribute__((noinline)) uint64_t step_fn(uint64_t x) { return (x * 1315423911u) ^ (x >> 3); }
+__attribute__((noinline)) uint64_t apply_loop(uint64_t (*volatile fp)(uint64_t), uint64_t n) {
+  uint64_t acc = 7u;
+  for (uint64_t i = 0; i < n; ++i) {
+    acc = fp(acc + i);
+  }
+  return acc;
+}
+static inline void __attribute__((noreturn)) sys_exit(int code) {
+#if defined(__aarch64__)
+  register long x0 __asm__("x0") = code;
+  register long x8 __asm__("x8") = 93;
+  __asm__ volatile("svc #0" : : "r"(x0), "r"(x8));
+#elif defined(__riscv)
+  register long a0 __asm__("a0") = code;
+  register long a7 __asm__("a7") = 93;
+  __asm__ volatile("ecall" : : "r"(a0), "r"(a7));
+#elif defined(__x86_64__)
+  __asm__ volatile("syscall" : : "a"(60), "D"((long)code) : "rcx", "r11", "memory");
+#endif
+  __builtin_unreachable();
+}
+void _start(void) {
+  uint64_t (*volatile fn)(uint64_t) = step_fn;
+  uint64_t v = apply_loop(fn, 64u);
+  sys_exit((int)(v & 0xffu));
+}
+`);
+  for (const [arch, target, textBase] of [
+    ['arm64', 'aarch64-linux-gnu', '0x400000'],
+    ['riscv64', 'riscv64-linux-gnu', '0x400000'],
+    ['x86_64', 'x86_64-linux-gnu', '0x2000000'],
+  ]) {
+    const elf = path.join(tmpDir, `ind_${arch}`);
+    const prof = path.join(tmpDir, `ind_${arch}.prof`);
+    const pgoWasm = path.join(tmpDir, `ind_${arch}.wasm`);
+    const pgoJson = path.join(tmpDir, `ind_${arch}.json`);
+    execFileSync('clang', [`--target=${target}`, '-O2', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', `-Wl,-Ttext=${textBase}`, indSrc, '-o', elf]);
+    const profRes = await runGuestElf(probePath, elf, { profileOutPath: prof });
+    execFileSync(probePath, ['--emit-pgo-aot', elf, prof, pgoWasm, pgoJson]);
+    const manifest = JSON.parse(fs.readFileSync(pgoJson, 'utf8'));
+    assert.ok(manifest.aot_direct_indirect_targets >= 1, `${arch} expected aot_direct_indirect_targets >= 1, got ${manifest.aot_direct_indirect_targets}`);
+    const pgoRes = await runHybridAotElf(probePath, elf, pgoWasm, pgoJson);
+    assert.equal(pgoRes.arch, arch);
+    assert.equal(pgoRes.exitCode, profRes.exitCode);
+    assert.equal(pgoRes.jitFallbackBlocks, 0, `${arch} PGO indirect AOT expected 0 JIT fallbacks`);
+  }
+});

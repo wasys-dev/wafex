@@ -1067,6 +1067,8 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> FmaCode;
     AppendU32(FmaCode, 0x4E62CC20u); // fmla v0.2d, v1.2d, v2.2d
     AppendU32(FmaCode, 0x4E25CC83u); // fmla v3.4s, v4.4s, v5.4s
+    AppendU32(FmaCode, 0x4EE8CCE6u); // fmls v6.2d, v7.2d, v8.2d
+    AppendU32(FmaCode, 0x4EABCD49u); // fmls v9.4s, v10.4s, v11.4s
     AppendU32(FmaCode, 0xD4000001u); // svc #0
     auto RFma = Compiler.CompileRegion(
         FEXCore::GuestArch::Arm64, FmaCode.data(), FmaCode.size(), 0x164000, 0x164000);
@@ -1077,6 +1079,8 @@ int main(int argc, char** argv) {
     WriteFile(OutDir + "/fexir_arm64_relaxed_fma.wasm", RFma.WasmModuleBytes);
     CHECK(ContainsBytes(RFma.WasmModuleBytes, {0xFD, 0x87, 0x02})); // f64x2.relaxed_madd
     CHECK(ContainsBytes(RFma.WasmModuleBytes, {0xFD, 0x85, 0x02})); // f32x4.relaxed_madd
+    CHECK(ContainsBytes(RFma.WasmModuleBytes, {0xFD, 0x88, 0x02})); // f64x2.relaxed_nmadd
+    CHECK(ContainsBytes(RFma.WasmModuleBytes, {0xFD, 0x86, 0x02})); // f32x4.relaxed_nmadd
   }
 
   // Print CpuStateFrame offsets for V8 verification script

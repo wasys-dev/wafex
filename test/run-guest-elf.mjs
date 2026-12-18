@@ -262,8 +262,13 @@ export async function runGuestElf(probePath, elfPath, {
     view.setUint32(off + 8, slot, true);
     view.setUint32(off + 12, 1, true);
   };
+  const executedEdges = new Map();
+  const resolvedTargets = new Map();
   const WafexResolveTailTarget = () => {
     const rip = view.getBigUint64(frameBase + frame.rip, true);
+    if (profileOutPath) {
+      resolvedTargets.set(rip, (resolvedTargets.get(rip) ?? 0) + 1);
+    }
     const slot = pcToSlot.get(rip);
     if (slot !== undefined) {
       installTailCache(rip, slot);
@@ -312,10 +317,17 @@ export async function runGuestElf(probePath, elfPath, {
   }
 
   const execStart = performance.now();
+  let prevRegionPC = null;
+  let prevReason = 1n;
   try {
     for (let step = 0; step < maxSteps; ++step) {
       const pc = getRip();
       executedPCs.set(pc, (executedPCs.get(pc) ?? 0) + 1);
+      if (profileOutPath && prevRegionPC !== null && prevReason === 0n) {
+        const edgeKey = `${prevRegionPC.toString(16)}:${pc.toString(16)}`;
+        executedEdges.set(edgeKey, (executedEdges.get(edgeKey) ?? 0) + 1);
+      }
+      prevRegionPC = pc;
       let fn = blocks.get(pc);
       if (!fn) {
         ++jitFallbackBlocks;
@@ -342,6 +354,7 @@ export async function runGuestElf(probePath, elfPath, {
       view.setUint32(budgetOff, 0x7fffffff, true);
       ++blockTransitions;
       const reason = fn(frameBaseBig);
+      prevReason = reason;
       if (reason === 0n) continue;
       const isX64Syscall = manifest.arch === 'x86_64' && (reason === 1n || reason === 7n);
       assert.ok(reason === 1n || isX64Syscall, `Unexpected exitReason ${reason} at PC=0x${getRip().toString(16)}`);
@@ -508,6 +521,13 @@ export async function runGuestElf(probePath, elfPath, {
     const lines = [...executedPCs.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([pc]) => `0x${pc.toString(16)}`);
+    for (const [edgeKey, count] of [...executedEdges.entries()].sort((a, b) => b[1] - a[1])) {
+      const [srcHex, dstHex] = edgeKey.split(':');
+      lines.push(`E 0x${srcHex} 0x${dstHex} ${count}`);
+    }
+    for (const [dst, count] of [...resolvedTargets.entries()].sort((a, b) => b[1] - a[1])) {
+      lines.push(`R 0x${dst.toString(16)} ${count}`);
+    }
     fs.writeFileSync(profileOutPath, lines.join('\n') + '\n');
   }
   return {
@@ -600,8 +620,13 @@ export async function runOfflineAotElf(elfPath, aotWasmPath, aotManifestPath, {
     view.setUint32(off + 8, slot, true);
     view.setUint32(off + 12, 1, true);
   };
+  const executedEdges = new Map();
+  const resolvedTargets = new Map();
   const WafexResolveTailTarget = () => {
     const rip = view.getBigUint64(frameBase + frame.rip, true);
+    if (profileOutPath) {
+      resolvedTargets.set(rip, (resolvedTargets.get(rip) ?? 0) + 1);
+    }
     const slot = pcToSlot.get(rip);
     if (slot !== undefined) {
       installTailCache(rip, slot);

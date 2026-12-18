@@ -531,6 +531,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           Header->Size != IR::OpSize::i128Bit) {
         continue;
       }
+      if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
       if (Header->Size == IR::OpSize::i64Bit &&
           (Header->Op == IR::OP_ADDSHIFT || Header->Op == IR::OP_SUBSHIFT) &&
           Header->Args[0].IsPointer() && Header->Args[1].IsPointer()) {
@@ -1195,7 +1196,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         } else {
           TryFuseShiftALU(Header->Args[0], Header->Args[1]) || TryFuseShiftALU(Header->Args[1], Header->Args[0]);
         }
-      } else if ((Header->Op == IR::OP_VFADDSCALARINSERT || Header->Op == IR::OP_VFSUBSCALARINSERT) &&
+      }
+      }
+      if ((Header->Op == IR::OP_VFADDSCALARINSERT || Header->Op == IR::OP_VFSUBSCALARINSERT) &&
                  Header->Size == IR::OpSize::i128Bit &&
                  (Header->ElementSize == IR::OpSize::i32Bit || Header->ElementSize == IR::OpSize::i64Bit)) {
         const bool IsSub = (Header->Op == IR::OP_VFSUBSCALARINSERT);

@@ -187,6 +187,7 @@ struct WasmSystemImports {
   std::optional<uint32_t> DirectFunctionBaseIndex;
   std::span<const WasmDirectModuleTarget> DirectModuleTargets {};
   std::span<const WasmDirectModuleTarget> DirectModuleReturnTargets {};
+  std::span<const WasmDirectModuleTarget> DirectModuleIndirectTargets {};
 
   std::optional<uint32_t> FindDirectModuleTarget(uint64_t GuestRIP) const {
     for (const auto& Target : DirectModuleTargets) {

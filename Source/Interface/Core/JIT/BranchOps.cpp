@@ -1958,6 +1958,10 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     !HasConstRIP && Exit->Hint == IR::BranchHint::Return &&
     GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
     SystemImports && !SystemImports->DirectModuleReturnTargets.empty();
+  const bool HasDirectModuleIndirects =
+    !HasConstRIP && Exit->Hint != IR::BranchHint::Return &&
+    GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
+    SystemImports && !SystemImports->DirectModuleIndirectTargets.empty();
   const bool HasSmallerExitDirty =
     ExitDirtyRegisters.GPRMask != DirtyRegisters.GPRMask ||
     ExitDirtyRegisters.ExtGPRMask != DirtyRegisters.ExtGPRMask ||
@@ -1969,7 +1973,8 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   const bool PreferInlineTailExit =
     !IsSelfCall && GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
     ExternalExitFunctionCount <= 8 && (HasConstRIP || HasSmallerExitDirty);
-  if (SharedTailExitDepth != 0 && !IsSelfCall && !IsDirectModuleTarget && !HasDirectModuleReturns && !PreferInlineTailExit) {
+  if (SharedTailExitDepth != 0 && !IsSelfCall && !IsDirectModuleTarget &&
+      !HasDirectModuleReturns && !HasDirectModuleIndirects && !PreferInlineTailExit) {
     const auto Depth = Function.CurrentControlDepth();
     Require(Depth >= SharedTailExitDepth, "Wasm64 shared tail exit block is not open");
     Require(Function.Br(Depth - SharedTailExitDepth), "Wasm64 could not branch to shared tail exit");
