@@ -102,6 +102,22 @@ uint64_t bench_main(void) {
   for (uint32_t i = 0; i < 200000u; ++i) acc = step1(acc + i);
   return acc;
 }`,
+  simd_saxpy: `
+static float saxpy_x[512];
+static float saxpy_y[512];
+uint64_t bench_main(void) {
+  for (int i = 0; i < 512; ++i) {
+    saxpy_x[i] = (float)(i & 31) * 0.25f;
+    saxpy_y[i] = (float)((i + 3) & 31) * 0.5f;
+  }
+  const float a = 1.75f;
+  for (int rep = 0; rep < 80; ++rep) {
+    for (int i = 0; i < 512; ++i) {
+      saxpy_y[i] += a * saxpy_x[i];
+    }
+  }
+  return (uint64_t)(saxpy_y[0] + saxpy_y[255] + saxpy_y[511]);
+}`,
 };
 
 function makeHarness(body) {
@@ -396,6 +412,8 @@ try {
       const aMed = median(aotExec);
       const dMed = median(aotDirectExec);
       const sMed = median(aotStaticExec);
+      const jitColdMs = jitMeta.compileMs + jitMeta.instantiateMs + jMed;
+      const aotOfflineStartMs = aotStaticMeta.v8CompileMs + aotStaticMeta.instMs + sMed;
       rows.push({
         arch,
         workload: name,
@@ -405,6 +423,9 @@ try {
         aotStaticMs: sMed.toFixed(2),
         speedupDirect: `${(jMed / Math.max(0.01, dMed)).toFixed(2)}x`,
         speedupStatic: `${(jMed / Math.max(0.01, sMed)).toFixed(2)}x`,
+        jitColdMs: jitColdMs.toFixed(2),
+        aotStartMs: aotOfflineStartMs.toFixed(2),
+        coldSpeedup: `${(jitColdMs / Math.max(0.01, aotOfflineStartMs)).toFixed(2)}x`,
         jitMods: jitMeta.blockCount,
         aotMods: aotStaticMeta.modules,
         jitTrans: jitMeta.blockTransitions,

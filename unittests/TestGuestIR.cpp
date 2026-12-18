@@ -817,6 +817,16 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::RiscV64, reinterpret_cast<const uint8_t*>(Rv64ShiftAlu),
         sizeof(Rv64ShiftAlu), 0x400000ULL, 0x400000ULL, 16, false, 1024, true);
     CHECK(RRvShift.Success && !RRvShift.WasmModuleBytes.empty());
+
+    static const uint32_t Arm64VecFma[] = {
+        0x4e22cc20U, // fmla v0.4s, v1.4s, v2.4s
+        0x4ee2cc20U, // fmls v0.2d, v1.2d, v2.2d
+        0xd65f03c0U, // ret
+    };
+    const auto RArmVecFma = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64, reinterpret_cast<const uint8_t*>(Arm64VecFma),
+        sizeof(Arm64VecFma), 0x400000ULL, 0x400000ULL, 16, false, 1024, true);
+    CHECK(RArmVecFma.Success && !RArmVecFma.WasmModuleBytes.empty());
   }
 
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures

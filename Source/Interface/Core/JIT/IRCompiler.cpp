@@ -5481,6 +5481,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           IROp->Op == IR::IROps::OP_VFMULSCALARINSERT || IROp->Op == IR::IROps::OP_VFDIVSCALARINSERT ||
           IROp->Op == IR::IROps::OP_VFSQRTSCALARINSERT || IROp->Op == IR::IROps::OP_VFADD ||
           IROp->Op == IR::IROps::OP_VFSUB || IROp->Op == IR::IROps::OP_VFMUL ||
+          IROp->Op == IR::IROps::OP_WASMVECTORFLOATMULADD ||
           IROp->Op == IR::IROps::OP_VFDIV || IROp->Op == IR::IROps::OP_VFSQRT ||
           IROp->Op == IR::IROps::OP_VFMIN || IROp->Op == IR::IROps::OP_VFMAX ||
           IROp->Op == IR::IROps::OP_VFCMPEQ || IROp->Op == IR::IROps::OP_VFCMPNEQ ||
@@ -8831,6 +8832,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_VFSUB:
           case IR::IROps::OP_VFMUL:
           case IR::IROps::OP_VFDIV:
+          case IR::IROps::OP_WASMVECTORFLOATMULADD:
           case IR::IROps::OP_VFSQRT:
           case IR::IROps::OP_VFABS:
           case IR::IROps::OP_VFNEG:
@@ -9113,6 +9115,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VFMUL:
       case IR::IROps::OP_VFSQRT:
       case IR::IROps::OP_VFDIV: EmitVectorFloat(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_WASMVECTORFLOATMULADD: EmitWasmVectorFloatMulAdd(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VFABS:
       case IR::IROps::OP_VFNEG:
       case IR::IROps::OP_VFCOPYSIGN: EmitVectorFloatSign(Context, CodeNode, IROp); break;

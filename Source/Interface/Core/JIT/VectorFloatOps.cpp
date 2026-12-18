@@ -411,4 +411,57 @@ void EmitVectorFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_
   default: EmitUnsupported(IROp); return;
   }
 }
+
+void EmitWasmVectorFloatMulAdd(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const uint32_t ElementBytes = static_cast<uint8_t>(IROp->ElementSize);
+  Require(ElementBytes == sizeof(float) || ElementBytes == sizeof(double),
+          "Wasm64 WasmVectorFloatMulAdd supports only f32 and f64 elements (got {} bytes)", ElementBytes);
+  RequireSupportedVectorWidth(IROp->Size, ElementBytes, "WasmVectorFloatMulAdd");
+
+  const auto* Op = Context.IR.GetOp<IR::IROp_WasmVectorFloatMulAdd>(CodeNode);
+  const bool IsF32 = ElementBytes == sizeof(float);
+  const bool DeadResult = IsDeadVectorFloatResult(CodeNode, "WasmVectorFloatMulAdd");
+  const uint32_t LaneCount = static_cast<uint8_t>(IROp->Size) / ElementBytes;
+  auto& Function = Context.Function;
+
+  auto EmitNativeVecMulAdd = [&]() {
+    if (DeadResult) return;
+    EmitFloatVectorOperand(Context, Op->Acc, IROp->Size, "WasmVectorFloatMulAdd");
+    EmitFloatVectorOperand(Context, Op->Mul1, IROp->Size, "WasmVectorFloatMulAdd");
+    EmitFloatVectorOperand(Context, Op->Mul2, IROp->Size, "WasmVectorFloatMulAdd");
+    EmitNativeVectorFloatBinaryOp(Function, FloatBinaryKind::Mul, IsF32);
+    EmitNativeVectorFloatBinaryOp(Function, Op->Subtract ? FloatBinaryKind::Sub : FloatBinaryKind::Add, IsF32);
+    ClearUnusedFloatVectorLanes(Function, IROp->Size);
+    Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
+  };
+
+  if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+    EmitNativeVecMulAdd();
+    return;
+  }
+
+  const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
+  EmitCheckDefaultMXCSR(Context);
+  Function.IfLikely();
+  EmitNativeVecMulAdd();
+  Function.Else();
+  EmitFloatVectorOperand(Context, Op->Mul1, IROp->Size, "WasmVectorFloatMulAdd");
+  Function.LocalSet(WasmSystemVectorLocal);
+  EmitFloatVectorOperand(Context, Op->Mul2, IROp->Size, "WasmVectorFloatMulAdd");
+  Function.LocalSet(WasmSecondaryVectorLocal);
+  EmitVectorFloatBinaryLanes(Context, ElementBytes, LaneCount, WasmSSEOperation::Multiply, Import, "WasmVectorFloatMulAdd");
+  Function.LocalGet(WasmSystemVectorLocal);
+  Function.LocalSet(WasmSecondaryVectorLocal);
+  EmitFloatVectorOperand(Context, Op->Acc, IROp->Size, "WasmVectorFloatMulAdd");
+  Function.LocalSet(WasmSystemVectorLocal);
+  EmitVectorFloatBinaryLanes(Context, ElementBytes, LaneCount,
+                             Op->Subtract ? WasmSSEOperation::Subtract : WasmSSEOperation::Add,
+                             Import, "WasmVectorFloatMulAdd");
+  if (!DeadResult) {
+    Function.LocalGet(WasmSystemVectorLocal);
+    ClearUnusedFloatVectorLanes(Function, IROp->Size);
+    Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
+  }
+  Function.End();
+}
 } // namespace FEXCore::CPU::Wasm64

@@ -816,6 +816,41 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         if (!TryFuseFloatMulAdd(Vec1Wrap, Vec2Wrap) && !IsSub && ZeroUpper) {
           TryFuseFloatMulAdd(Vec2Wrap, Vec1Wrap);
         }
+      } else if ((Header->Op == IR::OP_VFADD || Header->Op == IR::OP_VFSUB) &&
+                 (Header->Size == IR::OpSize::i64Bit || Header->Size == IR::OpSize::i128Bit) &&
+                 (Header->ElementSize == IR::OpSize::i32Bit || Header->ElementSize == IR::OpSize::i64Bit)) {
+        const bool IsSub = (Header->Op == IR::OP_VFSUB);
+        IR::OrderedNodeWrapper Vec1Wrap = IsSub
+            ? CurrentIR.GetOp<IR::IROp_VFSub>(Node)->Vector1
+            : CurrentIR.GetOp<IR::IROp_VFAdd>(Node)->Vector1;
+        IR::OrderedNodeWrapper Vec2Wrap = IsSub
+            ? CurrentIR.GetOp<IR::IROp_VFSub>(Node)->Vector2
+            : CurrentIR.GetOp<IR::IROp_VFAdd>(Node)->Vector2;
+        auto TryFuseVecFloatMulAdd = [&](IR::OrderedNodeWrapper AccWrap, IR::OrderedNodeWrapper MulWrap) -> bool {
+          if (AccWrap.IsInvalid() || !AccWrap.IsPointer() || MulWrap.IsInvalid() || !MulWrap.IsPointer()) {
+            return false;
+          }
+          IR::Ref MulRef = CurrentIR.GetNode(MulWrap);
+          const auto* MulH = CurrentIR.GetOp<IR::IROp_Header>(MulRef);
+          if (MulH->Op != IR::OP_VFMUL || MulH->Size != Header->Size ||
+              MulH->ElementSize != Header->ElementSize || MulRef->GetUses() != 1) {
+            return false;
+          }
+          const auto* MulOp = CurrentIR.GetOp<IR::IROp_VFMul>(MulRef);
+          if (!MulOp->Vector1.IsPointer() || !MulOp->Vector2.IsPointer()) return false;
+          IREmit->SetWriteCursorBefore(Node);
+          auto Fused = IREmit->_WasmVectorFloatMulAdd(
+              Header->Size, Header->ElementSize,
+              CurrentIR.GetNode(AccWrap), CurrentIR.GetNode(MulOp->Vector1), CurrentIR.GetNode(MulOp->Vector2),
+              IsSub);
+          IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+          ToRemove.push_back(Node);
+          ToRemove.push_back(MulRef);
+          return true;
+        };
+        if (!TryFuseVecFloatMulAdd(Vec1Wrap, Vec2Wrap) && !IsSub) {
+          TryFuseVecFloatMulAdd(Vec2Wrap, Vec1Wrap);
+        }
       }
     }
   }

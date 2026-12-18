@@ -329,6 +329,17 @@
           "RegisterSize == FEXCore::IR::OpSize::i128Bit && (ElementSize == FEXCore::IR::OpSize::i32Bit || ElementSize == FEXCore::IR::OpSize::i64Bit)"
         ],
         "JITDispatch": false
+      },
+      "FPR = WasmVectorFloatMulAdd OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Acc, FPR:$Mul1, FPR:$Mul2, i1:$Subtract": {
+        "Desc": [
+          "Wasm-only fused packed vector float multiply-add/sub (Acc +- (Mul1 * Mul2)) keeping the product on the Wasm operand stack."
+        ],
+        "DestSize": "RegisterSize",
+        "ElementSize": "ElementSize",
+        "EmitValidation": [
+          "(RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit) && (ElementSize == FEXCore::IR::OpSize::i32Bit || ElementSize == FEXCore::IR::OpSize::i64Bit)"
+        ],
+        "JITDispatch": false
       }
     },
     "Conv": {

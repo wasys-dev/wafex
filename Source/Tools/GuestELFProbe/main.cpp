@@ -275,7 +275,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
           if (Off + 2 < FEnd && Code[Off] == 0x0Fu && Code[Off + 1] == 0x05u) {
             Out.ReturnTargets.push_back(S.VAddr + Off + 2);
           }
-          if (Off + 5 > FEnd || Code[Off] != 0xE8u) continue;
+          if (Off + 5 > FEnd || (Code[Off] != 0xE8u && Code[Off] != 0xE9u)) continue;
           int32_t Rel32 = 0;
           std::memcpy(&Rel32, Code + Off + 1, 4);
           const uint64_t RetPC = S.VAddr + Off + 5;
@@ -288,8 +288,20 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
             }
           }
           if (KnownCallee) {
-            Out.ReturnTargets.push_back(RetPC);
-            Out.CallGraph[Callee].push_back(RetPC);
+            if (Code[Off] == 0xE8u) {
+              Out.ReturnTargets.push_back(RetPC);
+              Out.CallGraph[Callee].push_back(RetPC);
+            } else {
+              // Tail-call jmp rel32 to another function: propagate caller's return sites.
+              auto CallerIt = Out.CallGraph.find(F.Addr);
+              if (CallerIt != Out.CallGraph.end()) {
+                auto& Dst = Out.CallGraph[Callee];
+                Dst.insert(Dst.end(), CallerIt->second.begin(), CallerIt->second.end());
+              } else {
+                Out.IndirectReturnTargets.insert(
+                    Out.IndirectReturnTargets.end(), Out.ReturnTargets.begin(), Out.ReturnTargets.end());
+              }
+            }
           }
         }
       }
