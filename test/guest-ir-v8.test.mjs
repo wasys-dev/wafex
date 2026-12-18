@@ -715,3 +715,40 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(getGpr(r.dv, r.statePtr, 19), 0x10000000011n, 'binv x19');
   console.log('[V8 PASS] RISC-V 64 Zbs BSETI/BCLRI/BINVI/BEXTI/BSET/BEXT/BCLR/BINV');
 }
+
+// 25. ARM64 OP_WASMBITSELECT (64-bit Pattern A/C, 32-bit Pattern A) + REV32
+{
+  const x1 = 0x1122334455667788n;
+  const x2 = 0xaabbccddeeff0011n;
+  const x3 = 0x0f0f0f0ff0f0f0f0n;
+  const expected64 = (x1 & x3) | (x2 & ~x3);
+  const expected32 = expected64 & 0xffffffffn;
+  const expectedRev32 = 0x4433221188776655n;
+  const r = runWasm(path.join(outDir, 'fexir_arm64_bitselect_rev32.wasm'), (dv, base) => {
+    setGpr(dv, base, 1, x1);
+    setGpr(dv, base, 2, x2);
+    setGpr(dv, base, 3, x3);
+  });
+  assert.equal(r.exitReason, 1n, 'ARM64 BitSelect/REV32 exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 0), expected64, 'ARM64 64-bit BitSelect Pattern A (x0)');
+  assert.equal(getGpr(r.dv, r.statePtr, 8), expected32, 'ARM64 32-bit BitSelect Pattern A (w8)');
+  assert.equal(getGpr(r.dv, r.statePtr, 11), expected64, 'ARM64 64-bit BitSelect Pattern C (x11)');
+  assert.equal(getGpr(r.dv, r.statePtr, 12), expectedRev32, 'ARM64 REV32 (x12)');
+  console.log('[V8 PASS] ARM64 OP_WASMBITSELECT (64-bit/32-bit) + REV32');
+}
+
+// 26. RISC-V 64 OP_WASMBITSELECT (Pattern C)
+{
+  const a0 = 0x0123456789abcdefn;
+  const a1 = 0xfedcba9876543210n;
+  const a2 = 0x00ff00ff00ff00ffn;
+  const expected = (a0 & a2) | (a1 & ~a2);
+  const r = runWasm(path.join(outDir, 'fexir_rv64_bitselect.wasm'), (dv, base) => {
+    setGpr(dv, base, 10, a0);
+    setGpr(dv, base, 11, a1);
+    setGpr(dv, base, 12, a2);
+  });
+  assert.equal(r.exitReason, 1n, 'RISC-V BitSelect exitReason');
+  assert.equal(getGpr(r.dv, r.statePtr, 13), expected, 'RISC-V 64 BitSelect (a3)');
+  console.log('[V8 PASS] RISC-V 64 OP_WASMBITSELECT');
+}

@@ -816,6 +816,34 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
                 MatchConstMask(AndOp->Src2, AndOp->Src1, RightAndOp->Src2, RightAndOp->Src1)) {
               return true;
             }
+            auto MatchNotMask = [&](IR::OrderedNodeWrapper A1, IR::OrderedNodeWrapper A2,
+                                    IR::OrderedNodeWrapper B1, IR::OrderedNodeWrapper B2) -> bool {
+              IR::Ref MaskRef = CurrentIR.GetNode(A2);
+              IR::Ref NotRef = CurrentIR.GetNode(B2);
+              const auto* NotH = CurrentIR.GetOp<IR::IROp_Header>(NotRef);
+              if (NotH->Op != IR::OP_NOT || NotH->Size != Header->Size || NotRef->GetUses() != 1) {
+                return false;
+              }
+              const auto* NotOp = CurrentIR.GetOp<IR::IROp_Not>(NotRef);
+              if (!NotOp->Src.IsPointer() || CurrentIR.GetNode(NotOp->Src) != MaskRef) {
+                return false;
+              }
+              IREmit->SetWriteCursorBefore(Node);
+              auto Fused = IREmit->_WasmBitSelect(
+                  Header->Size, CurrentIR.GetNode(A1), CurrentIR.GetNode(B1), MaskRef);
+              IREmit->ReplaceUsesWithAfter(Node, Fused.Node, Node);
+              ToRemove.push_back(Node);
+              ToRemove.push_back(LeftRef);
+              ToRemove.push_back(RightRef);
+              ToRemove.push_back(NotRef);
+              return true;
+            };
+            if (MatchNotMask(AndOp->Src1, AndOp->Src2, RightAndOp->Src1, RightAndOp->Src2) ||
+                MatchNotMask(AndOp->Src1, AndOp->Src2, RightAndOp->Src2, RightAndOp->Src1) ||
+                MatchNotMask(AndOp->Src2, AndOp->Src1, RightAndOp->Src1, RightAndOp->Src2) ||
+                MatchNotMask(AndOp->Src2, AndOp->Src1, RightAndOp->Src2, RightAndOp->Src1)) {
+              return true;
+            }
           }
           return false;
         };

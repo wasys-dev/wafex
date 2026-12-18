@@ -79,6 +79,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
   uint32_t AddWithFlags = 0;
   uint32_t NZCVSelect = 0;
   uint32_t LoadContext = 0;
+  uint32_t WasmBitSelect = 0;
   uint32_t TotalOps = 0;
 
   for (auto [BlockNode, BlockHeader] : IR.GetBlocks()) {
@@ -91,6 +92,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
       case FEXCore::IR::IROps::OP_ADDWITHFLAGS: ++AddWithFlags; break;
       case FEXCore::IR::IROps::OP_NZCVSELECT: ++NZCVSelect; break;
       case FEXCore::IR::IROps::OP_LOADCONTEXT: ++LoadContext; break;
+      case FEXCore::IR::IROps::OP_WASMBITSELECT: ++WasmBitSelect; break;
       default: break;
       }
     }
@@ -110,6 +112,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
     Out.PostNZCVSelectCount = NZCVSelect;
     Out.PostLoadContextCount = LoadContext;
     Out.PostTotalOps = TotalOps;
+    Out.PostWasmBitSelectCount = WasmBitSelect;
     Out.PostRA = IR.PostRA();
   }
 }

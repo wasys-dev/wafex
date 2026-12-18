@@ -712,6 +712,44 @@ int main(int argc, char** argv) {
   }
   WriteFile(OutDir + "/fexir_rv64_zbs.wasm", RRvZbs.WasmModuleBytes);
 
+  // 25. ARM64 OP_WASMBITSELECT (64-bit Pattern A, 32-bit Pattern A, 64-bit Pattern C) + REV32
+  std::vector<uint8_t> ArmBitSelCode;
+  AppendU32(ArmBitSelCode, 0x8a030020u); // and x0, x1, x3
+  AppendU32(ArmBitSelCode, 0x8a230044u); // bic x4, x2, x3
+  AppendU32(ArmBitSelCode, 0xaa040000u); // orr x0, x0, x4
+  AppendU32(ArmBitSelCode, 0x0a030028u); // and w8, w1, w3
+  AppendU32(ArmBitSelCode, 0x0a230044u); // bic w4, w2, w3
+  AppendU32(ArmBitSelCode, 0x2a040108u); // orr w8, w8, w4
+  AppendU32(ArmBitSelCode, 0xd2800004u); // mov x4, #0 (kills dead temp x4)
+  AppendU32(ArmBitSelCode, 0xca02002bu); // eor x11, x1, x2
+  AppendU32(ArmBitSelCode, 0x8a03016bu); // and x11, x11, x3
+  AppendU32(ArmBitSelCode, 0xca02016bu); // eor x11, x11, x2
+  AppendU32(ArmBitSelCode, 0xdac0082cu); // rev32 x12, x1
+  AppendU32(ArmBitSelCode, 0xd4000001u); // svc #0
+  auto RArmBitSelV8 = Compiler.CompileRegion(
+      FEXCore::GuestArch::Arm64, ArmBitSelCode.data(), ArmBitSelCode.size(), 0x110000, 0x110000);
+  if (!RArmBitSelV8.Success || RArmBitSelV8.Telemetry.PostWasmBitSelectCount < 3) {
+    std::fprintf(stderr, "ARM64 BitSelect/REV32 compile failed (PostWasmBitSelectCount=%u): %s\n",
+                 RArmBitSelV8.Telemetry.PostWasmBitSelectCount, RArmBitSelV8.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_arm64_bitselect_rev32.wasm", RArmBitSelV8.WasmModuleBytes);
+
+  // 26. RISC-V 64 OP_WASMBITSELECT (xor a3, a0, a1; and a3, a3, a2; xor a3, a3, a1; ecall)
+  std::vector<uint8_t> RvBitSelCode;
+  AppendU32(RvBitSelCode, 0x00b546b3u); // xor a3(x13), a0(x10), a1(x11)
+  AppendU32(RvBitSelCode, 0x00c6f6b3u); // and a3(x13), a3(x13), a2(x12)
+  AppendU32(RvBitSelCode, 0x00b6c6b3u); // xor a3(x13), a3(x13), a1(x11)
+  AppendU32(RvBitSelCode, 0x00000073u); // ecall
+  auto RRvBitSelV8 = Compiler.CompileRegion(
+      FEXCore::GuestArch::RiscV64, RvBitSelCode.data(), RvBitSelCode.size(), 0x120000, 0x120000);
+  if (!RRvBitSelV8.Success || RRvBitSelV8.Telemetry.PostWasmBitSelectCount < 1) {
+    std::fprintf(stderr, "RISC-V BitSelect compile failed (PostWasmBitSelectCount=%u): %s\n",
+                 RRvBitSelV8.Telemetry.PostWasmBitSelectCount, RRvBitSelV8.Error.c_str());
+    return 1;
+  }
+  WriteFile(OutDir + "/fexir_rv64_bitselect.wasm", RRvBitSelV8.WasmModuleBytes);
+
   // Verify Arm64 MAdd, AddrScaleAdd, fixed-point SCVTF, AdvSIMD by-element FMLA, and StaticAOT batch compilation
   {
     std::vector<uint8_t> A64FusedCode;
@@ -828,17 +866,19 @@ int main(int argc, char** argv) {
         sizeof(Arm64VecFma), 0x400000ULL, 0x400000ULL, 16, false, 1024, true);
     CHECK(RArmVecFma.Success && !RArmVecFma.WasmModuleBytes.empty());
 
-    // Verify OP_WASMBITSELECT fusion on Arm64 (and x4, x1, x3; bic x5, x2, x3; orr x0, x4, x5; ret)
+    // Verify OP_WASMBITSELECT fusion on Arm64 (and x0, x1, x3; bic x4, x2, x3; orr x0, x0, x4; mov x4, #0; ret)
     static const uint32_t Arm64BitSelect[] = {
-        0x8a030024U, // and x4, x1, x3
-        0x8a230045U, // bic x5, x2, x3
-        0xaa050080U, // orr x0, x4, x5
+        0x8a030020U, // and x0, x1, x3
+        0x8a230044U, // bic x4, x2, x3
+        0xaa040000U, // orr x0, x0, x4
+        0xd2800004U, // mov x4, #0
         0xd65f03c0U, // ret
     };
     const auto RArmBitSel = Compiler.CompileRegion(
         FEXCore::GuestArch::Arm64, reinterpret_cast<const uint8_t*>(Arm64BitSelect),
         sizeof(Arm64BitSelect), 0x400000ULL, 0x400000ULL, 16, false, 1024, true);
     CHECK(RArmBitSel.Success && !RArmBitSel.WasmModuleBytes.empty());
+    CHECK(RArmBitSel.Telemetry.PostWasmBitSelectCount >= 1);
   }
 
   // Verify FEX-wasm Guest Linux syscall tables across all 4 architectures
