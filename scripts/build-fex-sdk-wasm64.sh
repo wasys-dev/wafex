@@ -433,10 +433,16 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DBUILD_FEXCONFIG:BOOL=OFF \
   -DBUILD_THUNKS:BOOL="$build_thunks"
 
+target_args=()
+if [[ -n ${WAFEX_BUILD_TARGETS:-} ]]; then
+  read -r -a _wafex_targets <<<"$WAFEX_BUILD_TARGETS"
+  target_args=(--target "${_wafex_targets[@]}")
+fi
+
 if [[ -n ${CMAKE_BUILD_PARALLEL_LEVEL:-} ]]; then
-  cmake --build "$build_dir" --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
+  cmake --build "$build_dir" "${target_args[@]}" --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
 else
-  cmake --build "$build_dir" --parallel 2
+  cmake --build "$build_dir" "${target_args[@]}" --parallel 2
 fi
 
 printf 'built Wafex/Linux tree (BUILD_THUNKS=%s) in %s\n' "$build_thunks" "$build_dir"
