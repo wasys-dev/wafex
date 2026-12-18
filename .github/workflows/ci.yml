@@ -77,6 +77,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
+            -DBUILD_FEXCONFIG=OFF \
+            -DENABLE_LTO=OFF \
             -DENABLE_X86_HOST_DEBUG=ON \
             -DFEX_BUILD_WASM_IR_PROBE=ON \
             -DWAFEX_STANDALONE=OFF
