@@ -7,6 +7,10 @@ $end_info$
 
 #include "CodeLoader.h"
 
+#if defined(ARCHITECTURE_wasm64)
+extern "C" void WafexDumpJitStageProfileOnce() noexcept;
+#endif
+
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/Syscalls/Thread.h"
@@ -748,7 +752,6 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(exit_group, [](FEXCore::Core::CpuStateFrame* Frame, int status) -> uint64_t {
     Frame->Thread->CTX->FlushAndCloseCodeMap();
 #if defined(ARCHITECTURE_wasm64)
-    extern "C" void WafexDumpJitStageProfileOnce() noexcept;
     WafexDumpJitStageProfileOnce();
 #endif
 
