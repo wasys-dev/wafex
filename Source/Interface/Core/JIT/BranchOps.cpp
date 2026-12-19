@@ -1923,6 +1923,25 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     if (HasLocalBudget) {
       EmitFlushLocalBudget(Function);
     }
+    if (SystemImports && SystemImports->FastSyscall && SystemImports->IsArm64Guest &&
+        SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
+        GuestAddressSize == IR::OpSize::i64Bit) {
+      constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
+      constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I32Load(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at Arm64 syscall fallback");
+      Function.If();
+      Function.LocalGet(WasmStateParameter);
+      CallImport(*SystemImports->FastSyscall);
+      Function.If();
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(RipOffset, 3), "Wasm64 could not load guest RIP after Arm64 fast syscall");
+      Function.LocalSet(WasmScratchLocal1);
+      EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
+                           std::nullopt, GuestEntry, SelfReturnCallRelocs, false, false, FastMem);
+      Function.End();
+      Function.End();
+    }
   }
   Function.I64Const(static_cast<int64_t>(Reason));
   Function.Return();

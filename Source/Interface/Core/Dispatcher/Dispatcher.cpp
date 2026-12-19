@@ -1372,7 +1372,17 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t WafexFastSyscall(Core::CpuStateFrame* 
     return 0;
   }
 
-  const uint64_t SyscallNum = Frame->State.gregs[FEXCore::X86State::REG_RAX];
+  const auto GuestArch = static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag);
+  const bool IsArm64Guest = (GuestArch == FEXCore::GuestArch::Arm64);
+  if (__builtin_expect(GuestArch == FEXCore::GuestArch::Arm32 ||
+                       GuestArch == FEXCore::GuestArch::RiscV64 ||
+                       GuestArch == FEXCore::GuestArch::RiscV32 ||
+                       GuestArch == FEXCore::GuestArch::X86_32, 0)) {
+    return 0;
+  }
+
+  const uint64_t SyscallNum =
+    IsArm64Guest ? Frame->State.GuestExt.SyscallNr : Frame->State.gregs[FEXCore::X86State::REG_RAX];
   const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
   uint64_t Result = 0;
 
@@ -1426,6 +1436,102 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t WafexFastSyscall(Core::CpuStateFrame* 
     return reinterpret_cast<void*>(static_cast<uintptr_t>(Info->HostPage + PageOffset));
   };
 
+  auto HandleFastClockGettime = [&](uint64_t RawClock, uint64_t GuestOut) noexcept -> bool {
+    const clockid_t Clock = static_cast<clockid_t>(static_cast<int32_t>(RawClock));
+    if (Clock != CLOCK_MONOTONIC && Clock != CLOCK_REALTIME && Clock != CLOCK_BOOTTIME &&
+        Clock != CLOCK_MONOTONIC_COARSE && Clock != CLOCK_REALTIME_COARSE) {
+      return false;
+    }
+    void* HostOut = TranslateFastGuest(GuestOut, 16, WasmGuestAddressSpace::Write);
+    if (!HostOut) {
+      return false;
+    }
+    Result = InvokeHost(SYS_clock_gettime, static_cast<long>(Clock), reinterpret_cast<long>(HostOut));
+    return true;
+  };
+
+  auto HandleFastReadWrite = [&](bool IsRead, uint64_t RawFD, uint64_t GuestBuf, uint64_t Count) noexcept -> bool {
+    if (GlobalWasmActiveThreadCount.load(std::memory_order_relaxed) > 1) {
+      return false;
+    }
+    const int FD = static_cast<int>(static_cast<int32_t>(RawFD));
+    if (FD < 0) {
+      return false;
+    }
+    const uint32_t Mode = WafexGetFastNonRegularFdMode ? WafexGetFastNonRegularFdMode(Frame, FD) : 0;
+    if (!S_ISCHR(Mode) && !S_ISFIFO(Mode)) {
+      return false;
+    }
+    if (Count == 0 || Count > WasmMemoryPageSize) {
+      return false;
+    }
+    const uint32_t Perm = IsRead ? WasmGuestAddressSpace::Write : WasmGuestAddressSpace::Read;
+    void* HostBuf = TranslateFastGuest(GuestBuf, static_cast<uint32_t>(Count), Perm);
+    if (!HostBuf) {
+      return false;
+    }
+    Result = InvokeHost(IsRead ? SYS_read : SYS_write, static_cast<long>(FD),
+                        reinterpret_cast<long>(HostBuf), static_cast<long>(Count));
+    if (__builtin_expect(Result == static_cast<uint64_t>(-EBADF), 0)) {
+      if (WafexInvalidateFdModeCache) {
+        WafexInvalidateFdModeCache(FD);
+      }
+    }
+    return true;
+  };
+
+  if (IsArm64Guest) {
+    switch (SyscallNum) {
+    case 124: // sched_yield
+      Result = InvokeHost(SYS_sched_yield);
+      break;
+    case 172: // getpid
+      Result = InvokeHost(SYS_getpid);
+      break;
+    case 173: // getppid
+      Result = InvokeHost(SYS_getppid);
+      break;
+    case 174: // getuid
+      Result = InvokeHost(SYS_getuid);
+      break;
+    case 175: // geteuid
+      Result = InvokeHost(SYS_geteuid);
+      break;
+    case 176: // getgid
+      Result = InvokeHost(SYS_getgid);
+      break;
+    case 177: // getegid
+      Result = InvokeHost(SYS_getegid);
+      break;
+    case 178: // gettid
+      Result = InvokeHost(SYS_gettid);
+      break;
+    case 113: // clock_gettime
+      if (!HandleFastClockGettime(Frame->State.GuestExt.SyscallArgs[0],
+                                  Frame->State.GuestExt.SyscallArgs[1])) {
+        return 0;
+      }
+      break;
+    case 63: // read
+    case 64: // write
+      if (!HandleFastReadWrite(SyscallNum == 63,
+                               Frame->State.GuestExt.SyscallArgs[0],
+                               Frame->State.GuestExt.SyscallArgs[1],
+                               Frame->State.GuestExt.SyscallArgs[2])) {
+        return 0;
+      }
+      break;
+    default:
+      return 0;
+    }
+
+    if (__builtin_expect(Frame->WasmSignalRestoreGeneration == SignalRestoreGeneration, 1)) {
+      // Arm64 frontend already advances State.rip past SVC #0 before OP_SYSCALL.
+      Frame->State.gregs[0] = Result;
+    }
+    return 1;
+  }
+
   switch (SyscallNum) {
   case 110: // getppid
     Result = InvokeHost(SYS_getppid);
@@ -1451,52 +1557,21 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t WafexFastSyscall(Core::CpuStateFrame* 
   case 24: // sched_yield
     Result = InvokeHost(SYS_sched_yield);
     break;
-  case 228: { // clock_gettime
-    const clockid_t Clock = static_cast<clockid_t>(static_cast<int32_t>(Frame->State.gregs[FEXCore::X86State::REG_RDI]));
-    if (Clock != CLOCK_MONOTONIC && Clock != CLOCK_REALTIME && Clock != CLOCK_BOOTTIME &&
-        Clock != CLOCK_MONOTONIC_COARSE && Clock != CLOCK_REALTIME_COARSE) {
+  case 228: // clock_gettime
+    if (!HandleFastClockGettime(Frame->State.gregs[FEXCore::X86State::REG_RDI],
+                                Frame->State.gregs[FEXCore::X86State::REG_RSI])) {
       return 0;
     }
-    const uint64_t GuestOut = Frame->State.gregs[FEXCore::X86State::REG_RSI];
-    void* HostOut = TranslateFastGuest(GuestOut, 16, WasmGuestAddressSpace::Write);
-    if (!HostOut) {
-      return 0;
-    }
-    Result = InvokeHost(SYS_clock_gettime, static_cast<long>(Clock), reinterpret_cast<long>(HostOut));
     break;
-  }
   case 0: // read
-  case 1: { // write
-    if (GlobalWasmActiveThreadCount.load(std::memory_order_relaxed) > 1) {
+  case 1: // write
+    if (!HandleFastReadWrite(SyscallNum == 0,
+                             Frame->State.gregs[FEXCore::X86State::REG_RDI],
+                             Frame->State.gregs[FEXCore::X86State::REG_RSI],
+                             Frame->State.gregs[FEXCore::X86State::REG_RDX])) {
       return 0;
-    }
-    const int FD = static_cast<int>(static_cast<int32_t>(Frame->State.gregs[FEXCore::X86State::REG_RDI]));
-    if (FD < 0) {
-      return 0;
-    }
-    const uint32_t Mode = WafexGetFastNonRegularFdMode ? WafexGetFastNonRegularFdMode(Frame, FD) : 0;
-    if (!S_ISCHR(Mode) && !S_ISFIFO(Mode)) {
-      return 0;
-    }
-    const uint64_t Count = Frame->State.gregs[FEXCore::X86State::REG_RDX];
-    if (Count == 0 || Count > WasmMemoryPageSize) {
-      return 0;
-    }
-    const uint64_t GuestBuf = Frame->State.gregs[FEXCore::X86State::REG_RSI];
-    const uint32_t Perm = (SyscallNum == 0) ? WasmGuestAddressSpace::Write : WasmGuestAddressSpace::Read;
-    void* HostBuf = TranslateFastGuest(GuestBuf, static_cast<uint32_t>(Count), Perm);
-    if (!HostBuf) {
-      return 0;
-    }
-    Result = InvokeHost(SyscallNum == 0 ? SYS_read : SYS_write, static_cast<long>(FD),
-                        reinterpret_cast<long>(HostBuf), static_cast<long>(Count));
-    if (__builtin_expect(Result == static_cast<uint64_t>(-EBADF), 0)) {
-      if (WafexInvalidateFdModeCache) {
-        WafexInvalidateFdModeCache(FD);
-      }
     }
     break;
-  }
   default:
     return 0;
   }
