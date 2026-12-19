@@ -384,10 +384,40 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
     Require(Function.V128Store(I * 16u, 0), "Wasm64 coalesced MRU non-temporal vector store128");
   }
   Function.Else();
-  // Exact per-16B fallback handles page crossings and faults without over-constraining alignment.
+  // Refill MRU once for the full span; on genuine page-crossing/fault, store each 16B
+  // chunk directly from WasmScratchLocal0 + I*16 without touching any intermediate ADD/COPY local.
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - SpanBytes));
+  Function.LocalGet(WasmPageCacheLocal);
+  Function.LocalGet(WasmMemorySeqReadTagLocal);
+  Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+  Function.LocalTee(WasmMemFastPtrLocal);
+  Function.I64Eqz();
+  Function.IfUnlikely();
   for (uint32_t I = 0; I < Count; ++I) {
-    EmitSingleStore(Context, Run[I].Header, Run[I].Op);
+    Function.LocalGet(WasmScratchLocal0);
+    if (I > 0) {
+      Function.I64Const(static_cast<int64_t>(I * 16u));
+      Function.I64Add();
+    }
+    EmitFPRValue(Function, IR, Run[I].Op->Value);
+    EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
   }
+  Function.Else();
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+  Function.I64And();
+  Function.LocalSet(WritePageLocal);
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Sub();
+  Function.LocalSet(WriteDeltaLocal);
+  for (uint32_t I = 0; I < Count; ++I) {
+    Function.LocalGet(WasmMemFastPtrLocal);
+    EmitFPRValue(Function, IR, Run[I].Op->Value);
+    Require(Function.V128Store(I * 16u, 0), "Wasm64 coalesced MRU refill non-temporal vector store128");
+  }
+  Function.End();
   Function.End();
   return Count;
 }
