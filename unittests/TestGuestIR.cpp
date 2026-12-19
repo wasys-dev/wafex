@@ -1535,6 +1535,21 @@ int main(int argc, char** argv) {
                 RSignJs.WasmModuleBytes.size(), RSignJns.WasmModuleBytes.size());
   }
 
+  // Section 48: i128Bit/i256Bit ContextPair ops (fxsave/fxrstor) must use ContextAccessBytes
+  // instead of ScalarSize in IRCompiler pre-scans and liveness checks.
+  {
+    std::vector<uint8_t> X86Fxsave = {
+      0x0f, 0xae, 0x04, 0x24,       // fxsave [rsp]
+      0x0f, 0xae, 0x0c, 0x24,       // fxrstor [rsp]
+      0x0f, 0x05,                   // syscall
+    };
+    auto RFxsave = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86Fxsave.data(), X86Fxsave.size(), 0x186000, 0x186000);
+    CHECK(RFxsave.Success && !RFxsave.WasmModuleBytes.empty());
+    std::printf("[PASS] X86_64 fxsave/fxrstor ContextPair compilation: wasm=%zuB\n",
+                RFxsave.WasmModuleBytes.size());
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),

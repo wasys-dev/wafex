@@ -22,6 +22,9 @@ uint32_t ContextAccessBytes(IR::OpSize Size) {
   if (Size == IR::OpSize::i128Bit) {
     return 16;
   }
+  if (Size == IR::OpSize::i256Bit) {
+    return 32;
+  }
   return ScalarSize(Size);
 }
 

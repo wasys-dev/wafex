@@ -3417,7 +3417,7 @@ static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::I
     }
     case IR::IROps::OP_LOADCONTEXTPAIR: {
       const auto* Load = IR.GetOp<IR::IROp_LoadContextPair>(Node);
-      if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size) * 2)) {
+      if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size) * 2)) {
         return std::nullopt;
       }
       break;
@@ -3651,7 +3651,7 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(
       }
       case IR::IROps::OP_LOADCONTEXTPAIR: {
         const auto* Load = IR.GetOp<IR::IROp_LoadContextPair>(Node);
-        if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size) * 2)) {
+        if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size) * 2)) {
           ReadMask = FlagBit_All;
         }
         break;
@@ -4601,7 +4601,7 @@ std::optional<DeferredReturnFlagsPlan> MatchDeferredReturnFlags(
     }
     case IR::IROps::OP_LOADCONTEXTPAIR: {
       const auto* Load = IR.GetOp<IR::IROp_LoadContextPair>(Node);
-      if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size) * 2)) {
+      if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size) * 2)) {
         return std::nullopt;
       }
       break;
@@ -6227,11 +6227,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             BlockReadsIncomingR11[BlockIdx] = true;
           }
         } else if (IROp->Op == IR::IROps::OP_LOADCONTEXTPAIR) {
-          if (ContextOverlapsR11(IR.GetOp<IR::IROp_LoadContextPair>(CodeNode)->Offset, ScalarSize(IROp->Size) * 2)) {
+          if (ContextOverlapsR11(IR.GetOp<IR::IROp_LoadContextPair>(CodeNode)->Offset, ContextAccessBytes(IROp->Size) * 2)) {
             BlockReadsIncomingR11[BlockIdx] = true;
           }
         } else if (IROp->Op == IR::IROps::OP_STORECONTEXTPAIR) {
-          if (ContextOverlapsR11(IR.GetOp<IR::IROp_StoreContextPair>(CodeNode)->Offset, ScalarSize(IROp->Size) * 2)) {
+          if (ContextOverlapsR11(IR.GetOp<IR::IROp_StoreContextPair>(CodeNode)->Offset, ContextAccessBytes(IROp->Size) * 2)) {
             BlockReadsIncomingR11[BlockIdx] = true;
           }
         }
@@ -8578,7 +8578,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         case IR::IROps::OP_LOADCONTEXTPAIR: {
           const auto* Load = IR.GetOp<IR::IROp_LoadContextPair>(Node);
-          if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size) * 2)) {
+          if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size) * 2)) {
             Live = FlagBit_All;
           }
           break;
@@ -10345,7 +10345,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           case IR::IROps::OP_STORECONTEXTPAIR: {
             const auto* Store = IR.GetOp<IR::IROp_StoreContextPair>(CodeNode);
-            WroteNZCV = ContextAccessOverlapsRawFlags(Store->Offset, ScalarSize(IROp->Size) * 2);
+            WroteNZCV = ContextAccessOverlapsRawFlags(Store->Offset, ContextAccessBytes(IROp->Size) * 2);
             break;
           }
           default:
