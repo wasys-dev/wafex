@@ -257,12 +257,17 @@ void PersistentBlockCache::AppendIndexLocked(uint64_t KeyHi, uint64_t KeyLo, uin
                                              uint32_t PayloadSize) noexcept {
   if (IndexFd < 0) {
     const std::string IdxPath = IndexPath();
-    IndexFd = ::open(IdxPath.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (IndexFd < 0) {
+    const int Fd = ::open(IdxPath.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (Fd < 0) {
       return;
     }
     struct stat IdxSt {};
-    if (::fstat(IndexFd, &IdxSt) == 0 && IdxSt.st_size == 0) {
+    if (::fstat(Fd, &IdxSt) != 0 || !S_ISREG(IdxSt.st_mode)) {
+      ::close(Fd);
+      return;
+    }
+    IndexFd = Fd;
+    if (IdxSt.st_size == 0) {
       const IndexHeader IdxHdr {
         .Magic = {'W', 'F', 'X', 'I', 'X', '0', '0', '1'},
         .Version = IndexFormatVersion,
@@ -405,17 +410,18 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
     return false;
   }
   const off_t AfterEnd = ::lseek(PackFd, 0, SEEK_END);
-  uint64_t PayloadOffset = static_cast<uint64_t>(PackFileBytes) + sizeof(RecordHeader);
-  if (AfterEnd >= static_cast<off_t>(Record.size())) {
-    PayloadOffset = static_cast<uint64_t>(AfterEnd) - static_cast<uint64_t>(Bytes.size());
+  if (BeforeEnd >= 0 && AfterEnd == BeforeEnd + static_cast<off_t>(Record.size())) {
+    const uint64_t PayloadOffset = static_cast<uint64_t>(BeforeEnd) + sizeof(RecordHeader);
     PackFileBytes = static_cast<size_t>(AfterEnd);
-  } else {
-    PackFileBytes += Record.size();
+    if (Cfg.MaxEntries > 0 && (DiskIndex.size() < Cfg.MaxEntries || DiskIndex.find(Key) != DiskIndex.end())) {
+      DiskIndex.insert_or_assign(Key, DiskEntry {PayloadOffset, static_cast<uint32_t>(Bytes.size()), PayloadHash});
+    }
+    AppendIndexLocked(KeyHi, KeyLo, GuestArch, PayloadOffset, PayloadHash, static_cast<uint32_t>(Bytes.size()));
+  } else if (AfterEnd >= 0) {
+    // Another process interleaved between BeforeEnd and AfterEnd: omit appending to .wfxidx
+    // so the next EnsurePackLoaded() catch-up scan indexes the exact record offset cleanly.
+    PackFileBytes = static_cast<size_t>(AfterEnd);
   }
-  if (Cfg.MaxEntries > 0 && (DiskIndex.size() < Cfg.MaxEntries || DiskIndex.find(Key) != DiskIndex.end())) {
-    DiskIndex.insert_or_assign(Key, DiskEntry {PayloadOffset, static_cast<uint32_t>(Bytes.size()), PayloadHash});
-  }
-  AppendIndexLocked(KeyHi, KeyLo, GuestArch, PayloadOffset, PayloadHash, static_cast<uint32_t>(Bytes.size()));
   return true;
 }
 

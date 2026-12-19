@@ -1299,7 +1299,11 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
   if (Class == IR::RegClass::GPR) {
     if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit) {
-      const bool IsStackBase = (ResolveBaseLocal(Addr) == StackBaseLocal);
+      const uint32_t BaseLocal = ResolveBaseLocal(Addr);
+      const bool IsX86Stack = (StackBaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP));
+      const bool IsStackBase =
+        (BaseLocal == StackBaseLocal) ||
+        (IsX86Stack && BaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RBP));
       if (IsStackBase) {
         const uint32_t AccessBytes = ScalarSize(IROp->Size);
         Function.LocalTee(WasmMemFastAddrLocal);
@@ -1542,7 +1546,11 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   }
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
   if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit) {
-    const bool IsStackBase = (ResolveBaseLocal(Addr) == StackBaseLocal);
+    const uint32_t BaseLocal = ResolveBaseLocal(Addr);
+    const bool IsX86Stack = (StackBaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP));
+    const bool IsStackBase =
+      (BaseLocal == StackBaseLocal) ||
+      (IsX86Stack && BaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RBP));
     if (IsStackBase) {
       const uint32_t AccessBytes = ScalarSize(IROp->Size);
       Function.LocalTee(WasmMemFastAddrLocal);
