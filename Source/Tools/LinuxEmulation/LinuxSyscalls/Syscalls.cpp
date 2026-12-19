@@ -253,6 +253,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   fextl::string FDSeccompEnv;
 
   fextl::string ShebangInterpreter {};
+  bool IsSelfExe = false;
 
 #if defined(ARCHITECTURE_wasm64)
   if (RelativeDirFD) {
@@ -312,6 +313,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
       // This is because this path is a symlink to the executing application, which is always `FEX`.
       // ex: JRE and shapez.io do this self-execution.
       Filename = SyscallHandler->Filename();
+      IsSelfExe = true;
     }
 
     Type = ELFLoader::ELFContainer::GetELFType(Filename);
@@ -321,12 +323,13 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
 
 #if defined(ARCHITECTURE_wasm64)
   const bool RelativeExecDirect = RelativeDirFD && !IsFDExec;
+  const char* GuestExecPathname = IsSelfExe ? Filename.c_str() : pathname;
 #endif
   const bool IsShebang = !ShebangInterpreter.empty();
 #if defined(ARCHITECTURE_wasm64)
   if (!IsFDExec && !RelativeExecDirect && !IsShebang && !SyscallHandler->IsInterpreterInstalled() &&
       (Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_32 || Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_64)) {
-    return WafexExecNamedELF(Frame, Filename.c_str(), pathname, argv, envp, Args.flags);
+    return WafexExecNamedELF(Frame, Filename.c_str(), GuestExecPathname, argv, envp, Args.flags);
   }
 #endif
   if (IsShebang) {
@@ -413,7 +416,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   std::string GuestExecFilename;
   std::string GuestExecFilenameEnv;
   if (NeedsGuestExecFilename) {
-    const int Error = FEX::HLE::BuildWasmGuestExecFilename(OriginalDirFD, pathname, GuestExecFilename);
+    const int Error = FEX::HLE::BuildWasmGuestExecFilename(OriginalDirFD, GuestExecPathname, GuestExecFilename);
     if (Error != 0) {
       CloseSeccompFD();
       return -Error;

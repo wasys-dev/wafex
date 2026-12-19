@@ -462,11 +462,26 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   return Result < 0 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
 }
 
+bool IsGuestProcSelfExePath(const char* Path) noexcept {
+  if (!Path) {
+    return false;
+  }
+  if (std::strcmp(Path, "/proc/self/exe") == 0 || std::strcmp(Path, "/proc/thread-self/exe") == 0) {
+    return true;
+  }
+  char PidSelfPath[64];
+  std::snprintf(PidSelfPath, sizeof(PidSelfPath), "/proc/%d/exe", getpid());
+  return std::strcmp(Path, PidSelfPath) == 0;
+}
+
 std::optional<std::uint64_t> TryExecNativeWasmBinary(FEXCore::Core::CpuStateFrame* Frame, int DirFD,
                                                      const char* HostPath, int Flags, char* const* Argv,
                                                      char* const* Envp) {
   using namespace FEX::HLE;
   if (!HostPath || (Flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) != 0) {
+    return std::nullopt;
+  }
+  if (IsGuestProcSelfExePath(HostPath)) {
     return std::nullopt;
   }
   ScopedExecFD File {-1};

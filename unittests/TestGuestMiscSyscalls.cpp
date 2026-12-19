@@ -768,6 +768,10 @@ int main() {
     assert(SigDelivSrc.find("Arm64RTSigFrame") != std::string::npos);
     assert(SigDelivSrc.find("GetOrCreateArm64SigreturnTrampoline") != std::string::npos);
     assert(DispatcherSrc.find("SyscallNumber == 139ULL") != std::string::npos);
+
+    // 34. GuestExec excludes /proc/self/exe from native Wasm detection and Syscalls forwards resolved GuestExecPathname.
+    assert(ExecSrc.find("IsGuestProcSelfExePath") != std::string::npos);
+    assert(SyscallsSrc.find("GuestExecPathname") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.
