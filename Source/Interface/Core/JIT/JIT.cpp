@@ -38,6 +38,8 @@ namespace {
     std::atomic<uint64_t> CacheStores {0};
     std::atomic<uint64_t> SkipHelpers {0};
     std::atomic<uint64_t> SkipCap {0};
+    static constexpr size_t MaxTrackedSkipOps = 512;
+    std::atomic<uint64_t> SkipOpCounts[MaxTrackedSkipOps] {};
     std::atomic<bool> Dumped {false};
   };
 
@@ -69,11 +71,11 @@ extern "C" void WafexDumpJitStageProfileOnce() noexcept {
   if (P.Dumped.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
-  char Buf[320];
-  const int Len = std::snprintf(
+  char Buf[512];
+  int Len = std::snprintf(
     Buf, sizeof(Buf),
     "[wafex-jit-profile] blocks=%llu lookup=%.2fms lower=%.2fms flush=%.2fms "
-    "hits=%llu misses=%llu stores=%llu skip_helpers=%llu skip_cap=%llu\n",
+    "hits=%llu misses=%llu stores=%llu skip_helpers=%llu skip_cap=%llu",
     static_cast<unsigned long long>(P.TotalBlocks.load(std::memory_order_relaxed)),
     double(P.CacheLookupNs.load(std::memory_order_relaxed)) / 1e6,
     double(P.WasmLowerNs.load(std::memory_order_relaxed)) / 1e6,
@@ -83,7 +85,44 @@ extern "C" void WafexDumpJitStageProfileOnce() noexcept {
     static_cast<unsigned long long>(P.CacheStores.load(std::memory_order_relaxed)),
     static_cast<unsigned long long>(P.SkipHelpers.load(std::memory_order_relaxed)),
     static_cast<unsigned long long>(P.SkipCap.load(std::memory_order_relaxed)));
-  if (Len > 0) {
+  if (Len > 0 && static_cast<size_t>(Len) < sizeof(Buf) - 1) {
+    struct SkipEntry { uint32_t Op; uint64_t Count; };
+    SkipEntry Top[5] {};
+    size_t TopCount = 0;
+    for (uint32_t Op = 0; Op < WafexJitStageProfile::MaxTrackedSkipOps; ++Op) {
+      const uint64_t C = P.SkipOpCounts[Op].load(std::memory_order_relaxed);
+      if (C == 0) {
+        continue;
+      }
+      if (TopCount < 5 || C > Top[TopCount - 1].Count) {
+        size_t Pos = TopCount < 5 ? TopCount++ : 4;
+        while (Pos > 0 && C > Top[Pos - 1].Count) {
+          Top[Pos] = Top[Pos - 1];
+          --Pos;
+        }
+        Top[Pos] = {Op, C};
+      }
+    }
+    if (TopCount > 0) {
+      int Added = std::snprintf(Buf + Len, sizeof(Buf) - static_cast<size_t>(Len), " top_skip_ops=");
+      if (Added > 0) {
+        Len += Added;
+      }
+      for (size_t I = 0; I < TopCount && static_cast<size_t>(Len) < sizeof(Buf) - 2; ++I) {
+        const auto Name = IR::GetName(static_cast<IR::IROps>(Top[I].Op));
+        Added = std::snprintf(Buf + Len, sizeof(Buf) - static_cast<size_t>(Len),
+                              "%s%.*s:%llu",
+                              I == 0 ? "" : ",",
+                              static_cast<int>(Name.size()), Name.data(),
+                              static_cast<unsigned long long>(Top[I].Count));
+        if (Added > 0) {
+          Len += Added;
+        }
+      }
+    }
+    if (static_cast<size_t>(Len) < sizeof(Buf) - 1) {
+      Buf[Len++] = '\n';
+    }
     const size_t N = static_cast<size_t>(Len) < sizeof(Buf) ? static_cast<size_t>(Len) : sizeof(Buf) - 1;
     (void)::write(STDERR_FILENO, Buf, N);
   }
@@ -852,6 +891,12 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
             break;
           default:
             // Op carries trailing payload fields we do not explicitly canonicalize — skip caching.
+            if (ProfileJitStagesEnabled()) {
+              const size_t OpId = static_cast<size_t>(Header->Op);
+              if (OpId < WafexJitStageProfile::MaxTrackedSkipOps) {
+                GetJitStageProfile().SkipOpCounts[OpId].fetch_add(1, std::memory_order_relaxed);
+              }
+            }
             UseBlockCache = false;
             break;
           }
