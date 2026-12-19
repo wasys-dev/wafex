@@ -941,6 +941,14 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
           Header->Op = IR::OP_SUB;
           continue;
         }
+        if (Header->Op == IR::OP_ANDWITHFLAGS &&
+            (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
+          static_assert(sizeof(IR::IROp_AndWithFlags) == sizeof(IR::IROp_And));
+          static_assert(offsetof(IR::IROp_AndWithFlags, Src1) == offsetof(IR::IROp_And, Src1));
+          static_assert(offsetof(IR::IROp_AndWithFlags, Src2) == offsetof(IR::IROp_And, Src2));
+          Header->Op = IR::OP_AND;
+          continue;
+        }
         if ((Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_ADDNZCV ||
              Header->Op == IR::OP_TESTNZ || Header->Op == IR::OP_TESTZ ||
              Header->Op == IR::OP_CARRYINVERT) &&
