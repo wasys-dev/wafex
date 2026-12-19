@@ -1648,6 +1648,21 @@ int main(int argc, char** argv) {
                 RCvtDq.WasmModuleBytes.size());
   }
 
+  // Section 54: X86_64 MXCSR=0x9FC0 roundps (ceil)
+  {
+    const std::vector<uint8_t> X86Roundps = {
+      0x66, 0x0F, 0x3A, 0x08, 0xC1, 0x02, // roundps $2 (ceil), %xmm1, %xmm0
+      0xC3,                               // ret
+    };
+    auto RRound = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86Roundps.data(), X86Roundps.size(), 0x18E100, 0x18E100);
+    CHECK(RRound.Success && !RRound.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_ftz_roundps.wasm", RRound.WasmModuleBytes);
+
+    std::printf("[PASS] X86_64 MXCSR=0x9FC0 roundps: %zuB\n",
+                RRound.WasmModuleBytes.size());
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu mxcsr=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),

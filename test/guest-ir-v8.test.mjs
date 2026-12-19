@@ -1337,4 +1337,20 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rCvtDq.dv.getInt32(rCvtDq.statePtr + OFFSETS.xmm + 2 * 16 + 8, true), 1234);
   assert.equal(rCvtDq.dv.getInt32(rCvtDq.statePtr + OFFSETS.xmm + 2 * 16 + 12, true), 7);
   console.log('[V8 PASS] X86_64 MXCSR=0x9FC0 cvtdq2ps/cvttps2dq');
+
+  // Section 54: X86_64 MXCSR=0x9FC0 roundps (ceil).
+  const rRound = runWasm(path.join(outDir, 'fexir_x86_ftz_roundps.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x18E100n, true);
+    dv.setUint32(base + mxcsrOff, 0x9FC0, true);
+    dv.setFloat32(base + OFFSETS.xmm + 1 * 16 + 0, 1.25, true);
+    dv.setFloat32(base + OFFSETS.xmm + 1 * 16 + 4, -1.25, true);
+    dv.setFloat32(base + OFFSETS.xmm + 1 * 16 + 8, 3.0, true);
+    dv.setFloat32(base + OFFSETS.xmm + 1 * 16 + 12, -0.5, true);
+  });
+  assert.equal(rRound.exitReason, 0n);
+  assert.equal(rRound.dv.getFloat32(rRound.statePtr + OFFSETS.xmm + 0 * 16 + 0, true), 2.0);
+  assert.equal(rRound.dv.getFloat32(rRound.statePtr + OFFSETS.xmm + 0 * 16 + 4, true), -1.0);
+  assert.equal(rRound.dv.getFloat32(rRound.statePtr + OFFSETS.xmm + 0 * 16 + 8, true), 3.0);
+  assert.equal(Object.is(rRound.dv.getFloat32(rRound.statePtr + OFFSETS.xmm + 0 * 16 + 12, true), -0.0), true);
+  console.log('[V8 PASS] X86_64 MXCSR=0x9FC0 roundps');
 }
