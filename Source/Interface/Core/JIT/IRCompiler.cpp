@@ -9997,7 +9997,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Synthetic.Cmp2 = DeferredTail->Cmp2;
           Synthetic.Cond = DeferredTail->EffectiveCond;
           EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry, Jump->FalseBlock.ID().Value == Block.NodeID.Value, true);
-          Function.If();
+          Function.IfLikely();
           constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
           constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
           if (HasLocalBudget) {
@@ -10009,7 +10009,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Function.LocalTee(WasmScratchLocal0);
             Function.I64Eqz();
           }
-          Function.If();
+          Function.IfUnlikely();
           Function.I64Const(1);
           Function.LocalSet(WasmMemoryResultLocal);
           Function.Else();
