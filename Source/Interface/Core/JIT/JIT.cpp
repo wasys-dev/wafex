@@ -116,7 +116,12 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     .UserData = ThreadState,
   };
   auto& BlockCache = PersistentBlockCache::Default();
-  const bool UseBlockCache = BlockCache.Enabled();
+  const bool IsRelocatableSingleBlock =
+    EffectiveImports.DirectModuleTargets.empty() &&
+    EffectiveImports.DirectModuleReturnTargets.empty() &&
+    EffectiveImports.DirectModuleIndirectTargets.empty() &&
+    !EffectiveImports.DirectFunctionBaseIndex.has_value();
+  bool UseBlockCache = BlockCache.Enabled() && IsRelocatableSingleBlock;
   uint64_t CacheKeyHi = 0;
   uint64_t CacheKeyLo = 0;
   Wasm64IRCompileResult Compilation {};
@@ -137,7 +142,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 1ULL;
+    constexpr uint64_t JitAbiVersion = 2ULL;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =
@@ -153,14 +158,68 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       (void)BlockHeader;
       CacheKeyHi = MixU64(CacheKeyHi, 0xB10C0001ULL);
       for (auto [Node, Header] : IR->GetCode(BlockNode)) {
-        const size_t OpBytes = IR::GetSize(Header->Op);
-        const std::span<const uint8_t> Raw {reinterpret_cast<const uint8_t*>(Header), OpBytes};
-        CacheKeyHi = PersistentBlockCache::HashBytes64(Raw, CacheKeyHi);
+        // Hash strictly canonical fields (never raw struct padding or host pointers).
+        const uint8_t NumArgs = IR::GetArgs(Header->Op);
+        CacheKeyHi = MixU64(CacheKeyHi,
+                            (static_cast<uint64_t>(Header->Op) << 32) |
+                            (static_cast<uint64_t>(Header->Size) << 16) |
+                            (static_cast<uint64_t>(Header->ElementSize) << 8) |
+                            static_cast<uint64_t>(NumArgs));
         CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(Node->Reg));
+        for (uint8_t A = 0; A < NumArgs; ++A) {
+          CacheKeyHi = MixU64(CacheKeyHi, static_cast<uint64_t>(Header->Args[A].ID().Value));
+        }
+        const size_t BaseBytes = sizeof(IR::IROp_Header) + size_t{NumArgs} * sizeof(IR::OrderedNodeWrapper);
+        const size_t TotalBytes = IR::GetSize(Header->Op);
+        if (TotalBytes > BaseBytes) {
+          switch (Header->Op) {
+          case IR::OP_CONSTANT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_Constant>(Node)->Constant);
+            break;
+          case IR::OP_INLINECONSTANT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_InlineConstant>(Node)->Constant);
+            break;
+          case IR::OP_LOADCONTEXT: {
+            const auto* Op = IR->GetOp<IR::IROp_LoadContext>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Offset} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_STORECONTEXT: {
+            const auto* Op = IR->GetOp<IR::IROp_StoreContext>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Offset} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_CONDJUMP: {
+            const auto* Op = IR->GetOp<IR::IROp_CondJump>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Cond) << 16) |
+                                (static_cast<uint64_t>(Op->CompareSize) << 8) |
+                                (Op->FromNZCV ? 1ULL : 0ULL));
+            CacheKeyHi = MixU64(CacheKeyHi, (uint64_t{Op->TrueBlock.ID().Value} << 32) | uint64_t{Op->FalseBlock.ID().Value});
+            break;
+          }
+          case IR::OP_EXITFUNCTION: {
+            const auto* Op = IR->GetOp<IR::IROp_ExitFunction>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(Op->Hint));
+            break;
+          }
+          default:
+            // Op carries trailing payload fields we do not explicitly canonicalize — skip caching.
+            UseBlockCache = false;
+            break;
+          }
+          if (!UseBlockCache) {
+            break;
+          }
+        }
+      }
+      if (!UseBlockCache) {
+        break;
       }
     }
     std::vector<uint8_t> CachedBlob;
-    if (BlockCache.Lookup(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), CachedBlob) &&
+    if (UseBlockCache &&
+        BlockCache.Lookup(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), CachedBlob) &&
         CachedBlob.size() >= 12) {
       uint32_t NumImports = 0;
       uint32_t NumHints = 0;
