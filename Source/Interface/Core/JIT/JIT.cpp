@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <span>
+#include <unistd.h>
 
 namespace FEXCore::CPU {
 namespace {
@@ -31,9 +32,13 @@ namespace {
     std::atomic<uint64_t> CacheLookupNs {0};
     std::atomic<uint64_t> WasmLowerNs {0};
     std::atomic<uint64_t> ArenaFlushNs {0};
+    std::atomic<uint64_t> TotalBlocks {0};
     std::atomic<uint64_t> CacheHits {0};
     std::atomic<uint64_t> CacheMisses {0};
     std::atomic<uint64_t> CacheStores {0};
+    std::atomic<uint64_t> SkipHelpers {0};
+    std::atomic<uint64_t> SkipCap {0};
+    std::atomic<bool> Dumped {false};
   };
 
   bool ProfileJitStagesEnabled() noexcept {
@@ -46,23 +51,6 @@ namespace {
 
   WafexJitStageProfile& GetJitStageProfile() noexcept {
     static WafexJitStageProfile Profile;
-    static const bool Registered = []() {
-      if (ProfileJitStagesEnabled()) {
-        std::atexit([]() {
-          const auto& P = GetJitStageProfile();
-          std::fprintf(stderr,
-                       "[wafex-jit-profile] lookup=%.2fms lower=%.2fms flush=%.2fms hits=%llu misses=%llu stores=%llu\n",
-                       double(P.CacheLookupNs.load(std::memory_order_relaxed)) / 1e6,
-                       double(P.WasmLowerNs.load(std::memory_order_relaxed)) / 1e6,
-                       double(P.ArenaFlushNs.load(std::memory_order_relaxed)) / 1e6,
-                       static_cast<unsigned long long>(P.CacheHits.load(std::memory_order_relaxed)),
-                       static_cast<unsigned long long>(P.CacheMisses.load(std::memory_order_relaxed)),
-                       static_cast<unsigned long long>(P.CacheStores.load(std::memory_order_relaxed)));
-        });
-      }
-      return true;
-    }();
-    (void)Registered;
     return Profile;
   }
 
@@ -72,6 +60,34 @@ namespace {
         std::chrono::steady_clock::now().time_since_epoch()).count());
   }
 } // namespace
+
+extern "C" void WafexDumpJitStageProfileOnce() noexcept {
+  if (!ProfileJitStagesEnabled()) {
+    return;
+  }
+  auto& P = GetJitStageProfile();
+  if (P.Dumped.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  char Buf[320];
+  const int Len = std::snprintf(
+    Buf, sizeof(Buf),
+    "[wafex-jit-profile] blocks=%llu lookup=%.2fms lower=%.2fms flush=%.2fms "
+    "hits=%llu misses=%llu stores=%llu skip_helpers=%llu skip_cap=%llu\n",
+    static_cast<unsigned long long>(P.TotalBlocks.load(std::memory_order_relaxed)),
+    double(P.CacheLookupNs.load(std::memory_order_relaxed)) / 1e6,
+    double(P.WasmLowerNs.load(std::memory_order_relaxed)) / 1e6,
+    double(P.ArenaFlushNs.load(std::memory_order_relaxed)) / 1e6,
+    static_cast<unsigned long long>(P.CacheHits.load(std::memory_order_relaxed)),
+    static_cast<unsigned long long>(P.CacheMisses.load(std::memory_order_relaxed)),
+    static_cast<unsigned long long>(P.CacheStores.load(std::memory_order_relaxed)),
+    static_cast<unsigned long long>(P.SkipHelpers.load(std::memory_order_relaxed)),
+    static_cast<unsigned long long>(P.SkipCap.load(std::memory_order_relaxed)));
+  if (Len > 0) {
+    const size_t N = static_cast<size_t>(Len) < sizeof(Buf) ? static_cast<size_t>(Len) : sizeof(Buf) - 1;
+    (void)::write(STDERR_FILENO, Buf, N);
+  }
+}
 Wasm64JITCore::Wasm64JITCore(FEXCore::Context::ContextImpl* Context, FEXCore::Core::InternalThreadState* Thread, CodeManager& CodeManager)
   : CPUBackend(*Context, Thread)
   , Manager(&CodeManager) {
@@ -81,6 +97,7 @@ Wasm64JITCore::Wasm64JITCore(FEXCore::Context::ContextImpl* Context, FEXCore::Co
 }
 
 Wasm64JITCore::~Wasm64JITCore() {
+  WafexDumpJitStageProfileOnce();
   if (!SlotToHandle.empty()) {
     ClearCache();
   }
@@ -567,6 +584,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     }
     if (Prof) {
       auto& P = GetJitStageProfile();
+      P.TotalBlocks.fetch_add(1, std::memory_order_relaxed);
       P.CacheLookupNs.fetch_add(JitStageNowNs() - LookupStartNs, std::memory_order_relaxed);
       if (CacheHit) {
         P.CacheHits.fetch_add(1, std::memory_order_relaxed);
@@ -587,11 +605,14 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       GetJitStageProfile().WasmLowerNs.fetch_add(JitStageNowNs() - LowerStartNs, std::memory_order_relaxed);
     }
     // Support both single-block and multiblock regions (serialize GuestEntries + ExtraCodePages).
+    if (UseBlockCache && !Compilation.InternalHelpers.empty() && Prof) {
+      GetJitStageProfile().SkipHelpers.fetch_add(1, std::memory_order_relaxed);
+    }
     if (UseBlockCache && Compilation.InternalHelpers.empty() && !Compilation.FunctionBody.empty()) {
       constexpr uint32_t BlobMagic = 0x42584657U; // "WFXB"
       constexpr size_t HeaderBytes = 24u;
       constexpr size_t BranchHintWireBytes = 5u; // uint32_t Offset + uint8_t Value (no padding)
-    static_assert(sizeof(CodeEmitter::BranchHint::Offset) == 4 && sizeof(CodeEmitter::BranchHint::Value) == 1);
+      static_assert(sizeof(CodeEmitter::BranchHint::Offset) == 4 && sizeof(CodeEmitter::BranchHint::Value) == 1);
       const uint32_t NumImports = static_cast<uint32_t>(Compilation.UsedImports.size());
       const uint32_t NumHints = static_cast<uint32_t>(Compilation.BranchHints.size());
       const uint32_t NumGuestEntries = static_cast<uint32_t>(Compilation.GuestEntries.size());
@@ -604,6 +625,9 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
         uint64_t{NumGuestEntries} * 8ULL +
         uint64_t{NumExtraCodePages} * 8ULL +
         uint64_t{BodySize};
+      if (TotalBytes > BlockCache.MaxEntryBytes() && Prof) {
+        GetJitStageProfile().SkipCap.fetch_add(1, std::memory_order_relaxed);
+      }
       if (TotalBytes <= BlockCache.MaxEntryBytes()) {
         std::vector<uint8_t> Blob(static_cast<size_t>(TotalBytes));
         std::memcpy(Blob.data() + 0, &BlobMagic, 4);

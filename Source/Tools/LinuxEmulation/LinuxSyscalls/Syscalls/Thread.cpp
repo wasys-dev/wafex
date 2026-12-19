@@ -747,6 +747,10 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(exit_group, [](FEXCore::Core::CpuStateFrame* Frame, int status) -> uint64_t {
     Frame->Thread->CTX->FlushAndCloseCodeMap();
+#if defined(ARCHITECTURE_wasm64)
+    extern "C" void WafexDumpJitStageProfileOnce() noexcept;
+    WafexDumpJitStageProfileOnce();
+#endif
 
     // Save telemetry if we're exiting.
     FEX::HLE::_SyscallHandler->GetSignalDelegator()->SaveTelemetry();

@@ -85,16 +85,16 @@ private:
   };
 
   std::string PackPath() const;
-  void LoadPackLocked() noexcept;
+  void EnsurePackLoaded() noexcept;
   void InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes, bool FromDisk) noexcept;
 
   Config Cfg;
   mutable std::mutex Mutex;
+  std::once_flag PackLoadOnce;
   std::unordered_map<CacheKey, MemEntry, CacheKeyHash> MemoryEntries;
   size_t CurrentMemoryBytes = 0;
   size_t PackFileBytes = 0;
   int PackFd = -1;
-  bool PackLoadAttempted = false;
   Stats Counters {};
 };
 
