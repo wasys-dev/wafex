@@ -251,7 +251,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 9ULL;
+    constexpr uint64_t JitAbiVersion = 10ULL;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =
@@ -889,6 +889,43 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           case IR::OP_PCLMUL:
             CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_PCLMUL>(Node)->Selector);
             break;
+          // Universal x86_64/SSE ops with OpSize:$ payload fields (Push/Pop alone unlock ~90% of blocks!).
+          case IR::OP_PUSH:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_Push>(Node)->ValueSize));
+            break;
+          case IR::OP_PUSHTWO:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_PushTwo>(Node)->ValueSize));
+            break;
+          case IR::OP_POP:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_Pop>(Node)->Size));
+            break;
+          case IR::OP_POPTWO:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_PopTwo>(Node)->Size));
+            break;
+          case IR::OP_VSIGNBITMASK: {
+            const auto* Op = IR->GetOp<IR::IROp_VSignBitMask>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->VectorSize) << 8) | static_cast<uint64_t>(Op->LaneSize));
+            break;
+          }
+          case IR::OP_FLOAT_FROMGPR_S:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_Float_FromGPR_S>(Node)->SrcElementSize));
+            break;
+          case IR::OP_VECTOR_FTOF:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_Vector_FToF>(Node)->SrcElementSize));
+            break;
+          case IR::OP_MONOBACKPATCHERWRITE:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_MonoBackpatcherWrite>(Node)->Size));
+            break;
+          case IR::OP_WASMGATHERBEGIN: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmGatherBegin>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->RegisterSize) << 32) |
+                                (static_cast<uint64_t>(Op->ElementSize) << 24) |
+                                (static_cast<uint64_t>(Op->VectorIndexElementSize) << 16) |
+                                (uint64_t{Op->DestRegister} << 8) |
+                                uint64_t{Op->MaskRegister});
+            break;
+          }
           default:
             // Op carries trailing payload fields we do not explicitly canonicalize — skip caching.
             if (ProfileJitStagesEnabled()) {
