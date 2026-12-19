@@ -47,24 +47,25 @@ int CountTempFiles(const std::string& Dir) {
 }
 
 void FlipFirstPayloadByte(const std::string& Dir) {
-  DIR* D = ::opendir(Dir.c_str());
-  assert(D != nullptr);
-  while (dirent* Ent = ::readdir(D)) {
-    const std::string Name = Ent->d_name;
-    if (Name.size() > 6 && Name.substr(Name.size() - 6) == ".wfxbc") {
-      const std::string Path = Dir + "/" + Name;
-      const int Fd = ::open(Path.c_str(), O_RDWR);
-      assert(Fd >= 0);
-      uint8_t Byte = 0;
-      const ssize_t R = ::pread(Fd, &Byte, 1, 48); // header is 48 bytes
-      assert(R == 1);
-      Byte ^= 0xFF;
-      const ssize_t W = ::pwrite(Fd, &Byte, 1, 48);
-      assert(W == 1);
-      ::close(Fd);
-    }
-  }
-  ::closedir(D);
+  const std::string Path = Dir + "/cache-v1.wfxpack";
+  const int Fd = ::open(Path.c_str(), O_RDWR);
+  assert(Fd >= 0);
+  uint8_t Byte = 0;
+  const ssize_t R = ::pread(Fd, &Byte, 1, 48); // header is 48 bytes
+  assert(R == 1);
+  Byte ^= 0xFF;
+  const ssize_t W = ::pwrite(Fd, &Byte, 1, 48);
+  assert(W == 1);
+  ::close(Fd);
+}
+
+void AppendGarbageTail(const std::string& Dir) {
+  const std::string Path = Dir + "/cache-v1.wfxpack";
+  const int Fd = ::open(Path.c_str(), O_WRONLY | O_APPEND);
+  assert(Fd >= 0);
+  const uint8_t Garbage[11] = {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
+  assert(::write(Fd, Garbage, sizeof(Garbage)) == sizeof(Garbage));
+  ::close(Fd);
 }
 
 } // namespace
@@ -119,7 +120,28 @@ int main() {
     assert(!Tiny.Store(1, 2, ArchX86, SampleModule));
   }
 
-  // 5. Corruption detection rejects tampered payload cleanly.
+  // 5. Duplicate-key overwrite: later append wins on reload.
+  const std::vector<uint8_t> UpdatedModule = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0xCA, 0xFE, 0xBA, 0xBE};
+  {
+    PersistentBlockCache Writer({.CacheDir = Dir, .MaxEntryBytes = 1024});
+    assert(Writer.Store(KeyHi, KeyLo, ArchX86, UpdatedModule));
+    PersistentBlockCache Reloaded({.CacheDir = Dir, .MaxEntryBytes = 1024});
+    std::vector<uint8_t> Out;
+    assert(Reloaded.Lookup(KeyHi, KeyLo, ArchX86, Out));
+    assert(Out == UpdatedModule);
+  }
+
+  // 6. Truncated tail crash recovery: valid prefix survives, partial tail rejected cleanly.
+  AppendGarbageTail(Dir);
+  {
+    PersistentBlockCache Recovered({.CacheDir = Dir, .MaxEntryBytes = 1024});
+    std::vector<uint8_t> Out;
+    assert(Recovered.Lookup(KeyHi, KeyLo, ArchX86, Out));
+    assert(Out == UpdatedModule);
+    assert(Recovered.GetStats().CorruptRejections == 1);
+  }
+
+  // 7. Corruption detection rejects tampered payload cleanly.
   FlipFirstPayloadByte(Dir);
   {
     PersistentBlockCache Verify({.CacheDir = Dir, .MaxEntryBytes = 1024});

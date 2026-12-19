@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/Runtime/PersistentBlockCache.h"
 
-#include <atomic>
 #include <cerrno>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
-#include <random>
 #include <sys/stat.h>
 #include <unistd.h>
 
 namespace FEXCore::CPU {
 namespace {
 
-constexpr uint8_t CacheMagic[8] = {'W', 'F', 'X', 'B', 'C', '0', '0', '1'};
-constexpr uint32_t CacheFormatVersion = 1;
+constexpr uint8_t CacheMagic[8] = {'W', 'F', 'X', 'P', 'K', '0', '0', '1'};
+constexpr uint32_t CacheFormatVersion = 2;
 
 struct RecordHeader final {
   uint8_t Magic[8];
@@ -29,12 +26,13 @@ struct RecordHeader final {
 };
 static_assert(sizeof(RecordHeader) == 48);
 
-std::atomic<uint64_t> TempSeq {1};
-
 bool WriteAll(int Fd, const uint8_t* Data, size_t Size) noexcept {
   size_t Written = 0;
   while (Written < Size) {
     const ssize_t N = ::write(Fd, Data + Written, Size - Written);
+    if (N < 0 && errno == EINTR) {
+      continue;
+    }
     if (N <= 0) {
       return false;
     }
@@ -43,16 +41,20 @@ bool WriteAll(int Fd, const uint8_t* Data, size_t Size) noexcept {
   return true;
 }
 
-bool ReadAll(int Fd, uint8_t* Data, size_t Size) noexcept {
-  size_t Read = 0;
-  while (Read < Size) {
-    const ssize_t N = ::read(Fd, Data + Read, Size - Read);
-    if (N <= 0) {
-      return false;
+// Returns number of bytes read (< Size only on EOF or hard error).
+size_t ReadExactOrPartial(int Fd, uint8_t* Data, size_t Size) noexcept {
+  size_t Total = 0;
+  while (Total < Size) {
+    const ssize_t N = ::read(Fd, Data + Total, Size - Total);
+    if (N < 0 && errno == EINTR) {
+      continue;
     }
-    Read += static_cast<size_t>(N);
+    if (N <= 0) {
+      break;
+    }
+    Total += static_cast<size_t>(N);
   }
-  return true;
+  return Total;
 }
 
 } // namespace
@@ -60,6 +62,14 @@ bool ReadAll(int Fd, uint8_t* Data, size_t Size) noexcept {
 PersistentBlockCache::PersistentBlockCache(Config Cfg_) : Cfg(std::move(Cfg_)) {
   if (!Cfg.CacheDir.empty()) {
     (void)::mkdir(Cfg.CacheDir.c_str(), 0700);
+  }
+}
+
+PersistentBlockCache::~PersistentBlockCache() {
+  std::lock_guard Lock(Mutex);
+  if (PackFd >= 0) {
+    ::close(PackFd);
+    PackFd = -1;
   }
 }
 
@@ -83,64 +93,62 @@ uint64_t PersistentBlockCache::HashBytes64(std::span<const uint8_t> Data, uint64
   return Hash;
 }
 
-std::string PersistentBlockCache::EntryPath(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestArch) const {
-  char Buf[96];
-  std::snprintf(Buf, sizeof(Buf), "/%u_%016llx%016llx.wfxbc",
-                GuestArch,
-                static_cast<unsigned long long>(KeyHi),
-                static_cast<unsigned long long>(KeyLo));
-  return Cfg.CacheDir + Buf;
+std::string PersistentBlockCache::PackPath() const {
+  return Cfg.CacheDir + "/cache-v1.wfxpack";
 }
 
-bool PersistentBlockCache::ReadDiskEntry(const std::string& Path, uint64_t KeyHi, uint64_t KeyLo,
-                                         uint32_t GuestArch, std::vector<uint8_t>& OutBytes) noexcept {
+void PersistentBlockCache::LoadPackLocked() noexcept {
+  if (PackLoadAttempted || Cfg.CacheDir.empty()) {
+    return;
+  }
+  PackLoadAttempted = true;
+  const std::string Path = PackPath();
   const int Fd = ::open(Path.c_str(), O_RDONLY | O_CLOEXEC);
   if (Fd < 0) {
-    return false;
+    return;
   }
-  RecordHeader Hdr {};
-  if (!ReadAll(Fd, reinterpret_cast<uint8_t*>(&Hdr), sizeof(Hdr))) {
-    ::close(Fd);
-    return false;
-  }
-  if (std::memcmp(Hdr.Magic, CacheMagic, sizeof(CacheMagic)) != 0 ||
-      Hdr.Version != CacheFormatVersion ||
-      Hdr.GuestArch != GuestArch ||
-      Hdr.KeyHi != KeyHi ||
-      Hdr.KeyLo != KeyLo ||
-      Hdr.PayloadSize == 0 ||
-      Hdr.PayloadSize > Cfg.MaxEntryBytes) {
-    ::close(Fd);
-    std::lock_guard Lock(Mutex);
-    ++Counters.CorruptRejections;
-    return false;
+  struct stat St {};
+  if (::fstat(Fd, &St) == 0 && St.st_size > 0) {
+    PackFileBytes = static_cast<size_t>(St.st_size);
   }
 
-  std::vector<uint8_t> Payload(Hdr.PayloadSize);
-  const bool Ok = ReadAll(Fd, Payload.data(), Payload.size());
+  // Sequentially scan append-only records; stop cleanly on any corrupt/truncated tail.
+  std::vector<uint8_t> Payload;
+  for (;;) {
+    RecordHeader Hdr {};
+    const size_t GotHdr = ReadExactOrPartial(Fd, reinterpret_cast<uint8_t*>(&Hdr), sizeof(Hdr));
+    if (GotHdr == 0) {
+      break; // clean EOF
+    }
+    if (GotHdr < sizeof(Hdr) ||
+        std::memcmp(Hdr.Magic, CacheMagic, sizeof(CacheMagic)) != 0 ||
+        Hdr.Version != CacheFormatVersion ||
+        Hdr.PayloadSize == 0 ||
+        Hdr.PayloadSize > Cfg.MaxEntryBytes) {
+      ++Counters.CorruptRejections;
+      break;
+    }
+    Payload.resize(Hdr.PayloadSize);
+    const size_t GotPayload = ReadExactOrPartial(Fd, Payload.data(), Payload.size());
+    if (GotPayload != Payload.size() || HashBytes64(Payload) != Hdr.PayloadHash) {
+      ++Counters.CorruptRejections;
+      break;
+    }
+    const CacheKey Key {Hdr.KeyHi, Hdr.KeyLo, Hdr.GuestArch};
+    InsertMemoryLocked(Key, std::vector<uint8_t>(Payload.begin(), Payload.end()), /*FromDisk=*/true);
+  }
   ::close(Fd);
-  if (!Ok) {
-    std::lock_guard Lock(Mutex);
-    ++Counters.CorruptRejections;
-    return false;
-  }
-  if (HashBytes64(Payload) != Hdr.PayloadHash) {
-    std::lock_guard Lock(Mutex);
-    ++Counters.CorruptRejections;
-    return false;
-  }
-  OutBytes = std::move(Payload);
-  return true;
 }
 
-void PersistentBlockCache::InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes) noexcept {
+void PersistentBlockCache::InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes, bool FromDisk) noexcept {
   if (Bytes.size() > Cfg.MaxMemoryBytes || Cfg.MaxEntries == 0) {
     return;
   }
   if (auto It = MemoryEntries.find(Key); It != MemoryEntries.end()) {
-    CurrentMemoryBytes -= It->second.size();
+    CurrentMemoryBytes -= It->second.Bytes.size();
     CurrentMemoryBytes += Bytes.size();
-    It->second = std::move(Bytes);
+    It->second.Bytes = std::move(Bytes);
+    It->second.UnseenDiskEntry = FromDisk;
     return;
   }
   if (MemoryEntries.size() >= Cfg.MaxEntries || CurrentMemoryBytes + Bytes.size() > Cfg.MaxMemoryBytes) {
@@ -148,39 +156,28 @@ void PersistentBlockCache::InsertMemoryLocked(const CacheKey& Key, std::vector<u
     CurrentMemoryBytes = 0;
   }
   CurrentMemoryBytes += Bytes.size();
-  MemoryEntries.emplace(Key, std::move(Bytes));
+  MemoryEntries.emplace(Key, MemEntry {std::move(Bytes), FromDisk});
 }
 
 bool PersistentBlockCache::Lookup(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestArch,
                                   std::vector<uint8_t>& OutBytes) noexcept {
   const CacheKey Key {KeyHi, KeyLo, GuestArch};
-  {
-    std::lock_guard Lock(Mutex);
-    if (auto It = MemoryEntries.find(Key); It != MemoryEntries.end()) {
-      OutBytes = It->second;
+  std::lock_guard Lock(Mutex);
+  if (Enabled() && !PackLoadAttempted) {
+    LoadPackLocked();
+  }
+  if (auto It = MemoryEntries.find(Key); It != MemoryEntries.end()) {
+    OutBytes = It->second.Bytes;
+    if (It->second.UnseenDiskEntry) {
+      It->second.UnseenDiskEntry = false;
+      ++Counters.DiskHits;
+    } else {
       ++Counters.MemoryHits;
-      return true;
     }
+    return true;
   }
-  if (!Enabled()) {
-    std::lock_guard Lock(Mutex);
-    ++Counters.Misses;
-    return false;
-  }
-  const std::string Path = EntryPath(KeyHi, KeyLo, GuestArch);
-  std::vector<uint8_t> Loaded;
-  if (!ReadDiskEntry(Path, KeyHi, KeyLo, GuestArch, Loaded)) {
-    std::lock_guard Lock(Mutex);
-    ++Counters.Misses;
-    return false;
-  }
-  OutBytes = Loaded;
-  {
-    std::lock_guard Lock(Mutex);
-    ++Counters.DiskHits;
-    InsertMemoryLocked(Key, std::move(Loaded));
-  }
-  return true;
+  ++Counters.Misses;
+  return false;
 }
 
 bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestArch,
@@ -189,39 +186,33 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
     return false;
   }
   const CacheKey Key {KeyHi, KeyLo, GuestArch};
-  {
-    std::lock_guard Lock(Mutex);
-    InsertMemoryLocked(Key, std::vector<uint8_t>(Bytes.begin(), Bytes.end()));
-    ++Counters.Stores;
+  std::lock_guard Lock(Mutex);
+  if (Enabled() && !PackLoadAttempted) {
+    LoadPackLocked();
   }
+  InsertMemoryLocked(Key, std::vector<uint8_t>(Bytes.begin(), Bytes.end()), /*FromDisk=*/false);
+  ++Counters.Stores;
   if (!Enabled()) {
     return true;
   }
 
-  const std::string FinalPath = EntryPath(KeyHi, KeyLo, GuestArch);
-  thread_local std::mt19937_64 Rng {
-      static_cast<uint64_t>(::getpid()) ^
-      (reinterpret_cast<uintptr_t>(&FinalPath) * 0x9E3779B97F4A7C15ULL) ^
-      (TempSeq.fetch_add(1, std::memory_order_relaxed) * 0xBF58476D1CE4E5B9ULL)};
-  std::string TmpPath;
-  int Fd = -1;
-  for (int Attempt = 0; Attempt < 8; ++Attempt) {
-    char RandBuf[20];
-    std::snprintf(RandBuf, sizeof(RandBuf), "%016llx", static_cast<unsigned long long>(Rng()));
-    TmpPath = FinalPath + ".tmp." + RandBuf;
-    Fd = ::open(TmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (Fd >= 0) {
-      break;
-    }
-    if (errno != EEXIST) {
-      return false;
-    }
-  }
-  if (Fd < 0) {
+  const size_t RecordSize = sizeof(RecordHeader) + Bytes.size();
+  if (PackFileBytes + RecordSize > Cfg.MaxPackBytes) {
     return false;
   }
+  if (PackFd < 0) {
+    const std::string Path = PackPath();
+    PackFd = ::open(Path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (PackFd < 0) {
+      return false;
+    }
+    struct stat St {};
+    if (::fstat(PackFd, &St) == 0 && St.st_size > 0) {
+      PackFileBytes = static_cast<size_t>(St.st_size);
+    }
+  }
   const RecordHeader Hdr {
-    .Magic = {'W', 'F', 'X', 'B', 'C', '0', '0', '1'},
+    .Magic = {'W', 'F', 'X', 'P', 'K', '0', '0', '1'},
     .Version = CacheFormatVersion,
     .GuestArch = GuestArch,
     .KeyHi = KeyHi,
@@ -230,13 +221,14 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
     .PayloadSize = static_cast<uint32_t>(Bytes.size()),
     .Reserved = 0,
   };
-  const bool Ok = WriteAll(Fd, reinterpret_cast<const uint8_t*>(&Hdr), sizeof(Hdr)) &&
-                  WriteAll(Fd, Bytes.data(), Bytes.size());
-  ::close(Fd);
-  if (!Ok || ::rename(TmpPath.c_str(), FinalPath.c_str()) != 0) {
-    (void)::unlink(TmpPath.c_str());
+  // Single contiguous write() per record minimizes guest syscall & dentry overhead.
+  std::vector<uint8_t> Record(RecordSize);
+  std::memcpy(Record.data(), &Hdr, sizeof(Hdr));
+  std::memcpy(Record.data() + sizeof(Hdr), Bytes.data(), Bytes.size());
+  if (!WriteAll(PackFd, Record.data(), Record.size())) {
     return false;
   }
+  PackFileBytes += Record.size();
   return true;
 }
 

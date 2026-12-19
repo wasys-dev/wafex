@@ -26,6 +26,7 @@ public:
     std::string CacheDir;
     size_t MaxEntryBytes = 4u * 1024u * 1024u;
     size_t MaxMemoryBytes = 64u * 1024u * 1024u;
+    size_t MaxPackBytes = 128u * 1024u * 1024u;
     size_t MaxEntries = 4096u;
   };
 
@@ -39,6 +40,9 @@ public:
 
   PersistentBlockCache() = default;
   explicit PersistentBlockCache(Config Cfg);
+  ~PersistentBlockCache();
+  PersistentBlockCache(const PersistentBlockCache&) = delete;
+  PersistentBlockCache& operator=(const PersistentBlockCache&) = delete;
 
   /**
    * @brief Lazily initialized process-wide cache configured from
@@ -75,15 +79,22 @@ private:
     }
   };
 
-  std::string EntryPath(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestArch) const;
-  bool ReadDiskEntry(const std::string& Path, uint64_t KeyHi, uint64_t KeyLo,
-                     uint32_t GuestArch, std::vector<uint8_t>& OutBytes) noexcept;
-  void InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes) noexcept;
+  struct MemEntry final {
+    std::vector<uint8_t> Bytes;
+    bool UnseenDiskEntry = false;
+  };
+
+  std::string PackPath() const;
+  void LoadPackLocked() noexcept;
+  void InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes, bool FromDisk) noexcept;
 
   Config Cfg;
   mutable std::mutex Mutex;
-  std::unordered_map<CacheKey, std::vector<uint8_t>, CacheKeyHash> MemoryEntries;
+  std::unordered_map<CacheKey, MemEntry, CacheKeyHash> MemoryEntries;
   size_t CurrentMemoryBytes = 0;
+  size_t PackFileBytes = 0;
+  int PackFd = -1;
+  bool PackLoadAttempted = false;
   Stats Counters {};
 };
 
