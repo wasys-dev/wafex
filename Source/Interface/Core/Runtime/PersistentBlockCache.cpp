@@ -226,6 +226,7 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
   std::memcpy(Record.data(), &Hdr, sizeof(Hdr));
   std::memcpy(Record.data() + sizeof(Hdr), Bytes.data(), Bytes.size());
   if (!WriteAll(PackFd, Record.data(), Record.size())) {
+    (void)::ftruncate(PackFd, static_cast<off_t>(PackFileBytes));
     return false;
   }
   PackFileBytes += Record.size();

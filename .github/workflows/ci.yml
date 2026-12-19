@@ -384,25 +384,28 @@ jobs:
               "-D__linux__=1" \
               "--target=wasm64-unknown-unknown" \
               "--sysroot=${STARTUP_SYSROOT}"
-            CFG_SITE="$(find "$SDK_ROOT" -name __config_site 2>/dev/null | head -n 1 || true)"
-            if [[ -n "$CFG_SITE" ]]; then
-              CFG_SITE_DIR="$(dirname "$CFG_SITE")"
-              echo "Using __config_site dir: $CFG_SITE_DIR" >&2
-              printf '%s\n' "-nostdinc++" "-isystem" "$CFG_SITE_DIR"
+            CFG_SITE="$(find -L "$STARTUP_SYSROOT" -name __config_site 2>/dev/null | head -n 1 || true)"
+            if [[ -z "$CFG_SITE" ]]; then
+              CFG_SITE="$(find -L "$SDK_ROOT/share/linux-wasm-dynamic-sdk/build-materials" -name __config_site 2>/dev/null | head -n 1 || true)"
             fi
+            test -n "$CFG_SITE" || { echo "ERROR: __config_site not found under $SDK_ROOT" >&2; exit 1; }
+            CFG_SITE_DIR="$(dirname "$CFG_SITE")"
+            echo "Using __config_site dir: $CFG_SITE_DIR" >&2
+            printf '%s\n' "-nostdinc++" "-isystem" "$CFG_SITE_DIR"
             if [[ -d "${STARTUP_SYSROOT}/include/wasm64-unknown-linux-musl/c++/v1" ]]; then
-              [[ -n "$CFG_SITE" ]] || printf '%s\n' "-nostdinc++"
               printf '%s\n' "-isystem" "${STARTUP_SYSROOT}/include/wasm64-unknown-linux-musl/c++/v1"
             fi
             if [[ -d "${STARTUP_SYSROOT}/include/c++/v1" ]]; then
               printf '%s\n' "-isystem" "${STARTUP_SYSROOT}/include/c++/v1"
             fi
-            CLANG_INC="$(find "$SDK_ROOT" -type d -path '*/lib/clang/*/include' 2>/dev/null | head -n 1 || true)"
+            CLANG_INC="$(find -L "$SDK_ROOT/share/linux-wasm-dynamic-sdk/build-materials" -type d -path '*/lib/clang/*/include' 2>/dev/null | head -n 1 || true)"
             if [[ -n "$CLANG_INC" ]]; then
               printf '%s\n' "-isystem" "$CLANG_INC"
             fi
             printf '%s\n' "-isystem" "${STARTUP_SYSROOT}/include"
           } > "$HOST_ARGS"
+          echo "=== thunkgen-wasm-host-clang-args.txt ==="
+          cat "$HOST_ARGS"
 
           CONFIG_INC="$(dirname "$(find /tmp/wafex-wasm64-gui-build -path '*/FEXCore/Config/ConfigOptions.inl' -o -path '*/include/FEXCore/Utils/ConfigValues.inl' 2>/dev/null | head -n 1)")"
           if [[ -z "$CONFIG_INC" || "$CONFIG_INC" == "." ]]; then
