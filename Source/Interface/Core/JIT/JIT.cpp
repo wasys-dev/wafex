@@ -145,7 +145,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 4ULL;
+    constexpr uint64_t JitAbiVersion = 5ULL;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =
@@ -458,19 +458,33 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
         break;
       }
     }
+    constexpr uint32_t BlobMagic = 0x42584657U; // "WFXB"
+    constexpr size_t HeaderBytes = 24u;
     std::vector<uint8_t> CachedBlob;
     if (UseBlockCache &&
         BlockCache.Lookup(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), CachedBlob) &&
-        CachedBlob.size() >= 12) {
+        CachedBlob.size() >= HeaderBytes) {
+      uint32_t Magic = 0;
       uint32_t NumImports = 0;
       uint32_t NumHints = 0;
+      uint32_t NumGuestEntries = 0;
+      uint32_t NumExtraCodePages = 0;
       uint32_t BodySize = 0;
-      std::memcpy(&NumImports, CachedBlob.data() + 0, 4);
-      std::memcpy(&NumHints, CachedBlob.data() + 4, 4);
-      std::memcpy(&BodySize, CachedBlob.data() + 8, 4);
-      const size_t ExpectedSize = 12u + size_t{NumImports} * 4u + size_t{NumHints} * sizeof(CodeEmitter::BranchHint) + BodySize;
-      if (ExpectedSize == CachedBlob.size() && BodySize > 0) {
-        size_t Off = 12;
+      std::memcpy(&Magic, CachedBlob.data() + 0, 4);
+      std::memcpy(&NumImports, CachedBlob.data() + 4, 4);
+      std::memcpy(&NumHints, CachedBlob.data() + 8, 4);
+      std::memcpy(&NumGuestEntries, CachedBlob.data() + 12, 4);
+      std::memcpy(&NumExtraCodePages, CachedBlob.data() + 16, 4);
+      std::memcpy(&BodySize, CachedBlob.data() + 20, 4);
+      const uint64_t ExpectedSize =
+        uint64_t{HeaderBytes} +
+        uint64_t{NumImports} * 4ULL +
+        uint64_t{NumHints} * uint64_t{sizeof(CodeEmitter::BranchHint)} +
+        uint64_t{NumGuestEntries} * 8ULL +
+        uint64_t{NumExtraCodePages} * 8ULL +
+        uint64_t{BodySize};
+      if (Magic == BlobMagic && ExpectedSize == CachedBlob.size() && BodySize > 0) {
+        size_t Off = HeaderBytes;
         Compilation.UsedImports.resize(NumImports);
         if (NumImports > 0) {
           std::memcpy(Compilation.UsedImports.data(), CachedBlob.data() + Off, size_t{NumImports} * 4u);
@@ -481,6 +495,16 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           std::memcpy(Compilation.BranchHints.data(), CachedBlob.data() + Off,
                       size_t{NumHints} * sizeof(CodeEmitter::BranchHint));
           Off += size_t{NumHints} * sizeof(CodeEmitter::BranchHint);
+        }
+        Compilation.GuestEntries.resize(NumGuestEntries);
+        if (NumGuestEntries > 0) {
+          std::memcpy(Compilation.GuestEntries.data(), CachedBlob.data() + Off, size_t{NumGuestEntries} * 8u);
+          Off += size_t{NumGuestEntries} * 8u;
+        }
+        Compilation.ExtraCodePages.resize(NumExtraCodePages);
+        if (NumExtraCodePages > 0) {
+          std::memcpy(Compilation.ExtraCodePages.data(), CachedBlob.data() + Off, size_t{NumExtraCodePages} * 8u);
+          Off += size_t{NumExtraCodePages} * 8u;
         }
         Compilation.FunctionBody.assign(CachedBlob.data() + Off, CachedBlob.data() + Off + BodySize);
         Compilation.GuestEntry = Entry;
@@ -494,28 +518,51 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     }
     Compilation =
       CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, EffectiveImports, GuestAddressSize, ReadOnlyReader);
-    if (UseBlockCache && Compilation.InternalHelpers.empty() && Compilation.ExtraCodePages.empty() &&
-        Compilation.GuestEntries.empty() && !Compilation.FunctionBody.empty()) {
+    // Support both single-block and multiblock regions (serialize GuestEntries + ExtraCodePages).
+    if (UseBlockCache && Compilation.InternalHelpers.empty() && !Compilation.FunctionBody.empty()) {
+      constexpr uint32_t BlobMagic = 0x42584657U; // "WFXB"
+      constexpr size_t HeaderBytes = 24u;
       const uint32_t NumImports = static_cast<uint32_t>(Compilation.UsedImports.size());
       const uint32_t NumHints = static_cast<uint32_t>(Compilation.BranchHints.size());
+      const uint32_t NumGuestEntries = static_cast<uint32_t>(Compilation.GuestEntries.size());
+      const uint32_t NumExtraCodePages = static_cast<uint32_t>(Compilation.ExtraCodePages.size());
       const uint32_t BodySize = static_cast<uint32_t>(Compilation.FunctionBody.size());
-      std::vector<uint8_t> Blob(12u + size_t{NumImports} * 4u +
-                                size_t{NumHints} * sizeof(CodeEmitter::BranchHint) + BodySize);
-      std::memcpy(Blob.data() + 0, &NumImports, 4);
-      std::memcpy(Blob.data() + 4, &NumHints, 4);
-      std::memcpy(Blob.data() + 8, &BodySize, 4);
-      size_t Off = 12;
-      if (NumImports > 0) {
-        std::memcpy(Blob.data() + Off, Compilation.UsedImports.data(), size_t{NumImports} * 4u);
-        Off += size_t{NumImports} * 4u;
+      const uint64_t TotalBytes =
+        uint64_t{HeaderBytes} +
+        uint64_t{NumImports} * 4ULL +
+        uint64_t{NumHints} * uint64_t{sizeof(CodeEmitter::BranchHint)} +
+        uint64_t{NumGuestEntries} * 8ULL +
+        uint64_t{NumExtraCodePages} * 8ULL +
+        uint64_t{BodySize};
+      if (TotalBytes <= BlockCache.MaxEntryBytes()) {
+        std::vector<uint8_t> Blob(static_cast<size_t>(TotalBytes));
+        std::memcpy(Blob.data() + 0, &BlobMagic, 4);
+        std::memcpy(Blob.data() + 4, &NumImports, 4);
+        std::memcpy(Blob.data() + 8, &NumHints, 4);
+        std::memcpy(Blob.data() + 12, &NumGuestEntries, 4);
+        std::memcpy(Blob.data() + 16, &NumExtraCodePages, 4);
+        std::memcpy(Blob.data() + 20, &BodySize, 4);
+        size_t Off = HeaderBytes;
+        if (NumImports > 0) {
+          std::memcpy(Blob.data() + Off, Compilation.UsedImports.data(), size_t{NumImports} * 4u);
+          Off += size_t{NumImports} * 4u;
+        }
+        if (NumHints > 0) {
+          std::memcpy(Blob.data() + Off, Compilation.BranchHints.data(),
+                      size_t{NumHints} * sizeof(CodeEmitter::BranchHint));
+          Off += size_t{NumHints} * sizeof(CodeEmitter::BranchHint);
+        }
+        if (NumGuestEntries > 0) {
+          std::memcpy(Blob.data() + Off, Compilation.GuestEntries.data(), size_t{NumGuestEntries} * 8u);
+          Off += size_t{NumGuestEntries} * 8u;
+        }
+        if (NumExtraCodePages > 0) {
+          std::memcpy(Blob.data() + Off, Compilation.ExtraCodePages.data(), size_t{NumExtraCodePages} * 8u);
+          Off += size_t{NumExtraCodePages} * 8u;
+        }
+        std::memcpy(Blob.data() + Off, Compilation.FunctionBody.data(), BodySize);
+        (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), Blob);
       }
-      if (NumHints > 0) {
-        std::memcpy(Blob.data() + Off, Compilation.BranchHints.data(),
-                    size_t{NumHints} * sizeof(CodeEmitter::BranchHint));
-        Off += size_t{NumHints} * sizeof(CodeEmitter::BranchHint);
-      }
-      std::memcpy(Blob.data() + Off, Compilation.FunctionBody.data(), BodySize);
-      (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), Blob);
     }
   }
   static const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();

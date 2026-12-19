@@ -49,6 +49,7 @@ public:
   static uint64_t HashBytes64(std::span<const uint8_t> Data, uint64_t Seed = 0xCBF29CE484222325ULL) noexcept;
 
   bool Enabled() const noexcept { return !Cfg.CacheDir.empty(); }
+  size_t MaxEntryBytes() const noexcept { return Cfg.MaxEntryBytes; }
 
   bool Lookup(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestArch,
               std::vector<uint8_t>& OutBytes) noexcept;
