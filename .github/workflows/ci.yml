@@ -375,11 +375,14 @@ jobs:
           echo "Using MAX_MEMORY_PAGES=$MAX_MEMORY_PAGES"
           HOST_ARGS="$THUNKS_ROOT/thunkgen-wasm-host-clang-args.txt"
           {
+            # Stock Ubuntu libclang-18 lacks the custom wasm64-unknown-linux-musl triple
+            # and -mabi=linux64 flag, so parse with wasm64-unknown-unknown (identical LP64
+            # layout: __LP64__=1, sizeof(void*)=sizeof(long)=8) + __wasm_linux64__/__linux__.
+            # Actual compilation & linking still use $SDK_ROOT/bin/wasm-linux-dlopen-c++.
             printf '%s\n' \
-              "-mabi=linux64" \
-              "-Xclang" "-target-abi" "-Xclang" "linux64" \
               "-D__wasm_linux64__=1" \
-              "--target=wasm64-unknown-linux-musl" \
+              "-D__linux__=1" \
+              "--target=wasm64-unknown-unknown" \
               "--sysroot=${STARTUP_SYSROOT}"
             if [[ -d "${STARTUP_SYSROOT}/include/wasm64-unknown-linux-musl/c++/v1" ]]; then
               printf '%s\n' "-nostdinc++" "-isystem" "${STARTUP_SYSROOT}/include/wasm64-unknown-linux-musl/c++/v1"
