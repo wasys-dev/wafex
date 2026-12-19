@@ -2901,14 +2901,9 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         EmitDirectReturnDispatch(Function, DirectDynamicTargets, WasmStateParameter, WasmScratchLocal1);
         Function.End();
       }
-      // Load low-32 bits of global epoch directly into WasmForeignGenerationLocal (never 0).
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
-      Require(Function.I64Load32U(0), "Wasm64 could not load global TailCache epoch");
-      Function.LocalSet(WasmForeignGenerationLocal);
-
       if (Pure64Bit && ConstNewRIP) {
         // Constant-RIP TailCache probe: skip Compat32Tag and runtime hash math.
+        // Check GuestRIP first so misses skip the dependent GlobalTailEpochPtr load.
         const uint32_t EntryByteOff = static_cast<uint32_t>(
           Entries + WasmTailCache::Index(*ConstNewRIP) * sizeof(WasmTailCacheEntry));
         Function.LocalGet(WasmScratchLocal0);
@@ -2924,7 +2919,9 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Function.LocalTee(WasmScratchLocal1);
         Function.I64Const(32);
         Function.I64ShrU();
-        Function.LocalGet(WasmForeignGenerationLocal);
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
+        Require(Function.I64Load32U(0), "Wasm64 could not load global TailCache epoch");
         Function.I64Ne();
         Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on constant-RIP TailCache entry epoch miss");
 
@@ -2971,6 +2968,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Function.I64Add();
         Function.LocalTee(WasmScratchLocal2);
 
+        // Check GuestRIP first so misses skip the dependent GlobalTailEpochPtr load.
         Require(Function.I64Load(Entries + offsetof(WasmTailCacheEntry, GuestRIP)),
                 "Wasm64 could not load TailCache entry GuestRIP");
         Function.LocalGet(WasmScratchLocal1);
@@ -2983,7 +2981,9 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Function.LocalTee(WasmScratchLocal1);
         Function.I64Const(32);
         Function.I64ShrU();
-        Function.LocalGet(WasmForeignGenerationLocal);
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
+        Require(Function.I64Load32U(0), "Wasm64 could not load global TailCache epoch");
         Function.I64Ne();
         Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on TailCache entry epoch miss");
 

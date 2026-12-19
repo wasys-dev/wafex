@@ -593,7 +593,7 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
     Function.I64Ne();
     const uint32_t CurDepth = Function.CurrentControlDepth();
     Require(CurDepth >= MissDepth, "Wasm64 indirect table dispatch depth underflow");
-    Require(Function.BrIf(CurDepth - MissDepth), "Wasm64 could not branch to indirect table miss");
+    Require(Function.BrIfUnlikely(CurDepth - MissDepth), "Wasm64 could not branch to indirect table miss");
     EmitNestedBlockJump(Context, Targets[t].BlockIndex);
   }
 
@@ -1803,11 +1803,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Require(Function.I64Load(SyscallNrOffset), "Wasm64 could not load GuestExt.SyscallNr");
         Function.LocalTee(WasmScratchLocal2);
         Function.I64Const(172);
-        Function.I64Eq();
-        Function.LocalGet(WasmScratchLocal2);
-        Function.I64Const(173);
-        Function.I64Eq();
-        Function.I32Or();
+        Function.I64Sub();
+        Function.I64Const(1);
+        Function.I64LeU();
         Function.LocalGet(WasmScratchLocal2);
         Function.I64Const(178);
         Function.I64Eq();
@@ -1965,24 +1963,29 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
         EmitConditionalBlockJump(*this, Target.BlockIndex, true);
       }
     } else if (EntryPointTargets != nullptr && !EntryPointTargets->empty()) {
-      const size_t Limit = Exit->Hint == IR::BranchHint::Return ? 8u : (Exit->Hint == IR::BranchHint::None ? 64u : 4u);
+      const size_t Limit =
+        (Exit->Hint == IR::BranchHint::Return || Exit->Hint == IR::BranchHint::None) ? 64u : 4u;
       if (EntryPointTargets->size() <= Limit) {
         if (Exit->Hint == IR::BranchHint::Return) {
-          for (const auto& Target : *EntryPointTargets) {
-            if (Target.GuestRIP != GuestEntry) {
-              Function.LocalGet(WasmScratchLocal1);
-              Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
-              Function.I64Eq();
-              EmitConditionalBlockJump(*this, Target.BlockIndex);
-            }
-          }
-          if (EntryPointTargets->size() <= 4u) {
+          if (EntryPointTargets->size() >= 5u && EmitIndirectEntryTableDispatch(*this, *EntryPointTargets)) {
+            // Dispatched via O(1) perfect-hash br_table.
+          } else if (EntryPointTargets->size() <= 8u) {
             for (const auto& Target : *EntryPointTargets) {
-              if (Target.GuestRIP == GuestEntry) {
+              if (Target.GuestRIP != GuestEntry) {
                 Function.LocalGet(WasmScratchLocal1);
                 Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
                 Function.I64Eq();
                 EmitConditionalBlockJump(*this, Target.BlockIndex);
+              }
+            }
+            if (EntryPointTargets->size() <= 4u) {
+              for (const auto& Target : *EntryPointTargets) {
+                if (Target.GuestRIP == GuestEntry) {
+                  Function.LocalGet(WasmScratchLocal1);
+                  Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+                  Function.I64Eq();
+                  EmitConditionalBlockJump(*this, Target.BlockIndex);
+                }
               }
             }
           }
