@@ -152,6 +152,33 @@ namespace {
     Function.IfLikely();
     EmitFastBody();
     Function.Else();
+    // x86 roundss/roundsd under MXCSR=0x9FC0 flush subnormal inputs before rounding (exact for all 4 rounding modes).
+    EmitCheckFtzDazMXCSR(Context);
+    Function.IfLikely();
+    if (!DeadResult) {
+      const bool IsF32 = (IROp->ElementSize == IR::OpSize::i32Bit);
+      Function.LocalGet(WasmScratchLocal0);
+      if (IsF32) {
+        Function.I32WrapI64();
+        Function.I32x4Splat();
+      } else {
+        Function.I64x2Splat();
+      }
+      Function.LocalSet(WasmSecondaryVectorLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
+      EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, IsF32);
+      if (IsF32) {
+        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ scalar f32 round input");
+        EmitNativeScalarRound(Function, IROp->ElementSize, Op->Round);
+        Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert DAZ rounded f32 scalar");
+      } else {
+        Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ scalar f64 round input");
+        EmitNativeScalarRound(Function, IROp->ElementSize, Op->Round);
+        Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert DAZ rounded f64 scalar");
+      }
+      Function.LocalSet(DestinationLocal);
+    }
+    Function.Else();
 
     EmitRoundScalar(Context, IROp->ElementSize, Op->Round, Op->SuppressPrecision);
 
@@ -166,6 +193,7 @@ namespace {
       }
       Function.LocalSet(DestinationLocal);
     }
+    Function.End();
     Function.End();
 
     // ZeroUpperBits concerns the non-returned upper half of a 256-bit AVX value.

@@ -707,6 +707,17 @@ namespace {
       Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
     Function.Else();
+    // x86 cvtpd2ps under MXCSR=0x9FC0 applies DAZ to f64 inputs and FTZ to f32 outputs.
+    EmitCheckFtzDazMXCSR(Context);
+    Function.IfLikely();
+    if (!DeadResult) {
+      EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, false);
+      Function.F32x4DemoteF64x2Zero();
+      Function.LocalSet(WasmSecondaryVectorLocal);
+      EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, true);
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    }
+    Function.Else();
 
     EmitLoadPackedMXCSRControl(Function);
     Function.I64Const(0);
@@ -736,6 +747,7 @@ namespace {
       Function.LocalGet(ResultLocal);
       Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
+    Function.End();
     Function.End();
   }
 
@@ -869,6 +881,15 @@ namespace {
       Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
     Function.Else();
+    // x86 cvtps2pd under MXCSR=0x9FC0 applies DAZ to f32 inputs (promoted f64 outputs are never subnormal).
+    EmitCheckFtzDazMXCSR(Context);
+    Function.IfLikely();
+    if (!DeadResult) {
+      EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, true);
+      Function.F64x2PromoteLowF32x4();
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    }
+    Function.Else();
 
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for packed f32-to-f64 conversion");
@@ -899,6 +920,7 @@ namespace {
       Function.LocalGet(ResultLocal);
       Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
+    Function.End();
     Function.End();
   }
 

@@ -208,6 +208,15 @@ namespace {
         Function.LocalSet(VectorFloatRoundDestinationLocal(CodeNode));
       }
       Function.Else();
+      // x86 roundps/roundpd under MXCSR=0x9FC0 flush subnormal inputs before rounding (exact for all 4 rounding modes).
+      EmitCheckFtzDazMXCSR(Context);
+      Function.IfLikely();
+      if (!DeadResult) {
+        EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, IsF32);
+        EmitSIMD128Round(Function, IROp->ElementSize, Op->Round);
+        Function.LocalSet(VectorFloatRoundDestinationLocal(CodeNode));
+      }
+      Function.Else();
     }
 
     if (!DeadResult) {
@@ -252,6 +261,7 @@ namespace {
     }
 
     if (IROp->Size == IR::OpSize::i128Bit) {
+      Function.End();
       Function.End();
     }
   }

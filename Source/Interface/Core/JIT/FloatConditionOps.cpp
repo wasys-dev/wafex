@@ -233,6 +233,16 @@ namespace {
       EmitCheckDefaultMXCSR(Context);
       Function.IfLikely();
       Function.Else();
+      // x86 comiss/ucomiss/comisd/ucomisd under MXCSR=0x9FC0 mask all exceptions and apply DAZ to inputs only.
+      EmitCheckFtzDazMXCSR(Context);
+      Function.IfLikely();
+      Function.I64Const(1);
+      Function.LocalSet(WasmForeignGenerationLocal);
+      EmitApplyDAZ(Function, WasmScratchLocal0, WasmForeignGenerationLocal, ElementBytes);
+      if (!SameOperand) {
+        EmitApplyDAZ(Function, WasmScratchLocal1, WasmForeignGenerationLocal, ElementBytes);
+      }
+      Function.Else();
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for FCmp DAZ");
       Function.I64Const(MXCSRDAZBit);
@@ -246,6 +256,7 @@ namespace {
       if (!SameOperand) {
         EmitApplyDAZ(Function, WasmScratchLocal1, WasmForeignGenerationLocal, ElementBytes);
       }
+      Function.End();
       Function.End();
     }
 
