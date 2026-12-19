@@ -752,6 +752,16 @@ int main() {
     assert(VdsoSrc.find("GuestAddress == 0 ||\n      Length > std::numeric_limits<std::uint64_t>::max() - GuestAddress") !=
            std::string::npos);
     assert(VdsoSrc.find("Translation.HostAddress == 0 ||") != std::string::npos);
+
+    // 28. Multi-arch clone arg swap, GuestFork non-x86 RIP/SP guards, and Dispatcher IsNonX86Guest dispatch.
+    const std::string SyscallsSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp");
+    assert(SyscallsSrc.find("std::swap(RawArgs[3], RawArgs[4]);") != std::string::npos);
+    assert(ForkSrc.find("IsNonX86GuestArch") != std::string::npos);
+    assert(ForkSrc.find("State.GuestExt.ExtGPR[31u - 16u] = StackPointer;") != std::string::npos);
+    const std::string DispatcherSrc = ReadFileStr(Root + "Source/Interface/Core/Dispatcher/Dispatcher.cpp");
+    assert(DispatcherSrc.find("IsNonX86Guest") != std::string::npos);
+    assert(DispatcherSrc.find("GuestArch == FEXCore::GuestArch::Arm32 ? 1ULL : 93ULL") != std::string::npos ||
+           DispatcherSrc.find("(GuestArch == FEXCore::GuestArch::Arm32) ? 1ULL : 93ULL") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

@@ -1282,6 +1282,11 @@ void SyscallHandler::HandleWasmSyscall(FEXCore::Core::CpuStateFrame* Frame, Wasm
         for (size_t Arg = 0; Arg < RawArgs.size(); ++Arg) {
           RawArgs[Arg] = Args[Arg];
         }
+        // Linux Arm64/Arm32/RiscV clone(flags, stack, parent_tid, tls, child_tid) swaps
+        // tls and child_tid relative to x86 clone(flags, stack, parent_tid, child_tid, tls).
+        if ((Arch64 && MappedNr == 56) || (!Arch64 && MappedNr == 120)) {
+          std::swap(RawArgs[3], RawArgs[4]);
+        }
         Result = Def.WasmCallback(Frame, RawArgs);
       }
     }

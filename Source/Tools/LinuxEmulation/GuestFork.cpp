@@ -23,6 +23,7 @@
 #endif
 
 #include <FEXCore/Core/Context.h>
+#include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/Utils/AllocatorHooks.h>
@@ -50,6 +51,50 @@ void WafexNoteAppliedHostSignalMask(std::uint64_t Mask) noexcept;
 void WafexInvalidateHostSignalMaskCache() noexcept;
 #endif
 namespace {
+
+bool IsNonX86GuestArch(FEXCore::GuestArch Arch) noexcept {
+  return Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::Arm32 ||
+         Arch == FEXCore::GuestArch::RiscV64 || Arch == FEXCore::GuestArch::RiscV32;
+}
+
+void SetGuestChildSyscallReturn(FEXCore::Core::CPUState& State, std::uint64_t Value, bool Is64Bit) noexcept {
+  const auto Arch = static_cast<FEXCore::GuestArch>(State.GuestExt.GuestArchTag);
+  if (Arch == FEXCore::GuestArch::RiscV64 || Arch == FEXCore::GuestArch::RiscV32) {
+    const std::uint64_t Masked = (Arch == FEXCore::GuestArch::RiscV64) ? Value : static_cast<std::uint32_t>(Value);
+    State.gregs[10] = Masked;
+    State.GuestExt.SyscallRet = Masked;
+  } else if (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::Arm32) {
+    const std::uint64_t Masked = (Arch == FEXCore::GuestArch::Arm64) ? Value : static_cast<std::uint32_t>(Value);
+    State.gregs[0] = Masked;
+    State.GuestExt.SyscallRet = Masked;
+  } else {
+    State.gregs[FEXCore::X86State::REG_RAX] = Is64Bit ? Value : static_cast<std::uint32_t>(Value);
+  }
+}
+
+void SetGuestChildStackPointer(FEXCore::Core::CPUState& State, std::uint64_t StackPointer, bool Is64Bit) noexcept {
+  if (StackPointer == 0) {
+    return;
+  }
+  const auto Arch = static_cast<FEXCore::GuestArch>(State.GuestExt.GuestArchTag);
+  switch (Arch) {
+  case FEXCore::GuestArch::Arm64:
+    State.GuestExt.ExtGPR[31u - 16u] = StackPointer;
+    break;
+  case FEXCore::GuestArch::Arm32:
+    State.gregs[13] = static_cast<std::uint32_t>(StackPointer);
+    break;
+  case FEXCore::GuestArch::RiscV64:
+    State.gregs[2] = StackPointer;
+    break;
+  case FEXCore::GuestArch::RiscV32:
+    State.gregs[2] = static_cast<std::uint32_t>(StackPointer);
+    break;
+  default:
+    State.gregs[FEXCore::X86State::REG_RSP] = Is64Bit ? StackPointer : static_cast<std::uint32_t>(StackPointer);
+    break;
+  }
+}
 
 using ForkWipeRange = FEXCore::CPU::WasmGuestAddressSpace::ForkWipeRange;
 
@@ -166,11 +211,11 @@ int RunBorrowedChild(void* Opaque) {
   auto* ParentFrame = Launch.ParentFrame ? Launch.ParentFrame : Launch.Parent->Thread->CurrentFrame;
   FEXCore::Core::CPUState State;
   std::memcpy(&State, &ParentFrame->State, sizeof(State));
-  State.gregs[FEXCore::X86State::REG_RAX] = 0;
-  if (Launch.StackPointer != 0) {
-    State.gregs[FEXCore::X86State::REG_RSP] = Launch.StackPointer;
+  SetGuestChildSyscallReturn(State, 0, true);
+  SetGuestChildStackPointer(State, Launch.StackPointer, true);
+  if (!IsNonX86GuestArch(static_cast<FEXCore::GuestArch>(State.GuestExt.GuestArchTag))) {
+    State.rip += 2;
   }
-  State.rip += 2;
 
   std::unique_ptr<FEXCore::CPU::WasmGuestAddressSpace> ChildAddressSpace;
   for (;;) {
@@ -235,7 +280,7 @@ int RunBorrowedChild(void* Opaque) {
       std::fprintf(stderr, "[fex-fork] RunBorrowedChild: ExecuteBorrowedChildExec failed (%ld)\n", Result);
     }
     Launch.Exec.ResetAfterFailedExec();
-    State.gregs[FEXCore::X86State::REG_RAX] = static_cast<std::uint64_t>(Result);
+    SetGuestChildSyscallReturn(State, static_cast<std::uint64_t>(Result), true);
   }
 }
 
@@ -421,14 +466,13 @@ int RunForkChild(void* Opaque) {
     ClearGuestSignalHandlers(*Handler->GetSignalDelegator());
   }
   Frame->WasmSyscallDepth = 0;
-  Frame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
-  if (Launch.GuestStackPointer != 0) {
-    Frame->State.gregs[FEXCore::X86State::REG_RSP] =
-      Is64Bit ? Launch.GuestStackPointer : static_cast<std::uint32_t>(Launch.GuestStackPointer);
+  SetGuestChildSyscallReturn(Frame->State, 0, Is64Bit);
+  SetGuestChildStackPointer(Frame->State, Launch.GuestStackPointer, Is64Bit);
+  if (!IsNonX86GuestArch(static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag))) {
+    // Both syscall and int 0x80 are two bytes. Compat EIP wraps at 32 bits.
+    auto& RIP = Frame->State.rip;
+    RIP = Is64Bit ? RIP + 2 : static_cast<std::uint32_t>(RIP + 2);
   }
-  // Both syscall and int 0x80 are two bytes. Compat EIP wraps at 32 bits.
-  auto& RIP = Frame->State.rip;
-  RIP = Is64Bit ? RIP + 2 : static_cast<std::uint32_t>(RIP + 2);
 
   if (SetSignalMask(Launch.SignalMask) != 0) {
     std::_Exit(EXIT_FAILURE);

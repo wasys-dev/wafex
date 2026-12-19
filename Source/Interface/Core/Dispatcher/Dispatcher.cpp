@@ -25,6 +25,7 @@
 #include "Interface/Core/LookupCache.h"
 
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Core/SignalDelegator.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/HLE/SyscallHandler.h>
@@ -931,12 +932,18 @@ namespace {
 
       if (IsSyscallExit) {
         BlocksSinceSyscall = 0;
+        const auto GuestArch = static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag);
+        const bool IsNonX86Guest =
+          (GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::Arm32 ||
+           GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32);
         // INT 80h numbers from a long-mode process belong to the i386
         // table. Never interpret them as native exit, signal or bridge IDs.
-        const bool CompatInt80 = CTX->Config.Is64BitMode && Entry == EntryKind::Int80;
+        const bool CompatInt80 = !IsNonX86Guest && CTX->Config.Is64BitMode && Entry == EntryKind::Int80;
         const bool Is64BitMode =
-          FEX::HLE::WafexIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
-        const uint64_t RawSyscallNumber = Frame->State.gregs[FEXCore::X86State::REG_RAX];
+          IsNonX86Guest ? (GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::RiscV64)
+                        : FEX::HLE::WafexIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
+        const uint64_t RawSyscallNumber =
+          IsNonX86Guest ? Frame->State.GuestExt.SyscallNr : Frame->State.gregs[FEXCore::X86State::REG_RAX];
         const uint64_t SyscallNumber =
           Is64BitMode ? RawSyscallNumber : static_cast<uint32_t>(RawSyscallNumber);
         if (TraceSpin) {
@@ -956,7 +963,7 @@ namespace {
           }
         }
         const bool IsSignalReturnSyscall =
-          Is64BitMode ? (SyscallNumber == 15) : (SyscallNumber == 173 || SyscallNumber == 119);
+          IsNonX86Guest ? false : (Is64BitMode ? (SyscallNumber == 15) : (SyscallNumber == 173 || SyscallNumber == 119));
         if (!CompatInt80 && IsSignalReturnSyscall) {
           if (Mode == DispatchMode::SignalHandler && Frame->WasmSignalHandlerDepth == SignalHandlerDepth &&
               Frame->WasmSyscallDepth == SyscallDepth) {
@@ -972,10 +979,13 @@ namespace {
           }
         }
 
-        const uint64_t ExitSyscallNumber = Is64BitMode ? 60 : 1;
+        const uint64_t ExitSyscallNumber =
+          IsNonX86Guest ? ((GuestArch == FEXCore::GuestArch::Arm32) ? 1ULL : 93ULL) : (Is64BitMode ? 60ULL : 1ULL);
         if (!CompatInt80 && SyscallNumber == ExitSyscallNumber) {
-          const uint64_t Status = Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI
-                                                                 : FEXCore::X86State::REG_RBX];
+          const uint64_t Status = IsNonX86Guest
+                                    ? Frame->State.GuestExt.SyscallArgs[0]
+                                    : Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI
+                                                                     : FEXCore::X86State::REG_RBX];
           if (Mode == DispatchMode::SignalHandler || Mode == DispatchMode::Callback) {
             // Defer SYS_exit from a nested signal/callback until the outer Normal
             // dispatcher unwinds cleanly past noexcept scopes and Wasm trampolines.
@@ -989,7 +999,7 @@ namespace {
         }
 
 #if defined(ARCHITECTURE_wasm64)
-        if (!CompatInt80 && WafexIsIdlePooledHostTID != nullptr) {
+        if (!IsNonX86Guest && !CompatInt80 && WafexIsIdlePooledHostTID != nullptr) {
           const uint64_t TkillNum = Is64BitMode ? 200ull : 238ull;
           const uint64_t TgkillNum = Is64BitMode ? 234ull : 270ull;
           bool RejectIdlePooledTid = false;
@@ -1052,7 +1062,7 @@ namespace {
           const uint64_t SysStartMs = (TraceSpin && SlowSysReports < 20u) ? GetSpinTraceMonotonicMs() : 0;
 #if defined(ARCHITECTURE_wasm64)
           auto InvalidateFdCacheForSyscall = [&]() noexcept {
-            if (CompatInt80) {
+            if (IsNonX86Guest || CompatInt80) {
               return;
             }
             const uint64_t A0 = Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI : FEXCore::X86State::REG_RBX];
@@ -1195,7 +1205,7 @@ namespace {
 
 #if defined(WAFEX_GUI_BRIDGE)
         const uint64_t SysStartNs = ProfEnabled ? WafexMonotonicNs() : 0;
-        if (!CompatInt80 && FEX::HLE::TryHandleGuiBridgeSyscall(Frame)) {
+        if (!IsNonX86Guest && !CompatInt80 && FEX::HLE::TryHandleGuiBridgeSyscall(Frame)) {
           if (ProfEnabled) {
             auto& Prof = WafexGetThreadFrameProfile();
             Prof.SysGuiNs += WafexMonotonicNs() - SysStartNs;

@@ -30,6 +30,7 @@ $end_info$
 #endif
 
 #include <FEXCore/Core/Context.h>
+#include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/IR/IR.h>
@@ -109,35 +110,67 @@ FEX::HLE::ThreadStateObject* CreateNewThread(FEXCore::Context::Context* CTX, FEX
   NewThread->Thread->CurrentFrame->WasmFPControl = Frame->WasmFPControl;
 #endif
 
-  NewThread->Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
-  if (args->Type == TYPE_CLONE3) {
-    // stack pointer points to the lowest address to the stack
-    // set RSP to stack + size
-    NewThread->Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RSP] = args->args.stack + args->args.stack_size;
+  auto& ChildState = NewThread->Thread->CurrentFrame->State;
+  const uint64_t ChildStack = (args->Type == TYPE_CLONE3) ? (args->args.stack + args->args.stack_size) : args->args.stack;
+  const auto GuestArch = static_cast<FEXCore::GuestArch>(ChildState.GuestExt.GuestArchTag);
+  if (GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::Arm32 ||
+      GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32) {
+    const size_t RetReg = (GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32) ? 10 : 0;
+    ChildState.gregs[RetReg] = 0;
+    ChildState.GuestExt.SyscallRet = 0;
+    if (ChildStack != 0) {
+      switch (GuestArch) {
+      case FEXCore::GuestArch::Arm64:
+        ChildState.GuestExt.ExtGPR[31u - 16u] = ChildStack;
+        break;
+      case FEXCore::GuestArch::Arm32:
+        ChildState.gregs[13] = static_cast<uint32_t>(ChildStack);
+        break;
+      case FEXCore::GuestArch::RiscV64:
+        ChildState.gregs[2] = ChildStack;
+        break;
+      case FEXCore::GuestArch::RiscV32:
+        ChildState.gregs[2] = static_cast<uint32_t>(ChildStack);
+        break;
+      default: break;
+      }
+    }
+    if (flags & CLONE_SETTLS) {
+      if (GuestArch == FEXCore::GuestArch::Arm64) {
+        ChildState.GuestExt.TPIDR = args->args.tls;
+      } else if (GuestArch == FEXCore::GuestArch::Arm32) {
+        ChildState.GuestExt.TPIDR = static_cast<uint32_t>(args->args.tls);
+      } else if (GuestArch == FEXCore::GuestArch::RiscV64) {
+        ChildState.gregs[4] = args->args.tls;
+      } else if (GuestArch == FEXCore::GuestArch::RiscV32) {
+        ChildState.gregs[4] = static_cast<uint32_t>(args->args.tls);
+      }
+    }
   } else {
-    NewThread->Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RSP] = args->args.stack;
-  }
+    ChildState.gregs[FEXCore::X86State::REG_RAX] = 0;
+    ChildState.gregs[FEXCore::X86State::REG_RSP] = ChildStack;
 
-  if (FEX::HLE::_SyscallHandler->Is64BitMode()) {
-    if (flags & CLONE_SETTLS) {
-      x64::SetThreadArea(NewThread->Thread->CurrentFrame, reinterpret_cast<void*>(args->args.tls));
-    }
-    // Set us to start just after the syscall instruction
-    x64::AdjustRipForNewThread(NewThread->Thread->CurrentFrame);
-  } else {
-    if (flags & CLONE_SETTLS) {
+    if (FEX::HLE::_SyscallHandler->Is64BitMode()) {
+      if (flags & CLONE_SETTLS) {
+        x64::SetThreadArea(NewThread->Thread->CurrentFrame, reinterpret_cast<void*>(args->args.tls));
+      }
+      // Set us to start just after the syscall instruction
+      x64::AdjustRipForNewThread(NewThread->Thread->CurrentFrame);
+    } else {
+      if (flags & CLONE_SETTLS) {
 #if ARCHITECTURE_wasm64
-      // CloneHandler already copied and validated the guest descriptor. Apply
-      // the owned snapshot so a guest write cannot change TLS after preflight.
-      LOGMAN_THROW_A_FMT(args->WasmTLSDesc32SnapshotValid, "Missing validated i386 CLONE_SETTLS snapshot");
-      const auto TLSResult = WafexGuestInstallThreadArea32(NewThread->Thread->CurrentFrame, args->WasmTLSDesc32Snapshot);
-      LOGMAN_THROW_A_FMT(TLSResult == 0, "Validated i386 CLONE_SETTLS installation failed: {}",
-                         static_cast<int64_t>(TLSResult));
+        // CloneHandler already copied and validated the guest descriptor. Apply
+        // the owned snapshot so a guest write cannot change TLS after preflight.
+        LOGMAN_THROW_A_FMT(args->WasmTLSDesc32SnapshotValid, "Missing validated i386 CLONE_SETTLS snapshot");
+        const auto TLSResult = WafexGuestInstallThreadArea32(NewThread->Thread->CurrentFrame, args->WasmTLSDesc32Snapshot);
+        LOGMAN_THROW_A_FMT(TLSResult == 0, "Validated i386 CLONE_SETTLS installation failed: {}",
+                           static_cast<int64_t>(TLSResult));
 #else
-      x32::SetThreadArea(NewThread->Thread->CurrentFrame, reinterpret_cast<void*>(args->args.tls));
+        x32::SetThreadArea(NewThread->Thread->CurrentFrame, reinterpret_cast<void*>(args->args.tls));
 #endif
+      }
+      x32::AdjustRipForNewThread(NewThread->Thread->CurrentFrame);
     }
-    x32::AdjustRipForNewThread(NewThread->Thread->CurrentFrame);
   }
 
   // Initialize a new thread for execution.
@@ -389,22 +422,57 @@ uint64_t ForkGuest(FEXCore::Core::InternalThreadState* Thread, FEXCore::Core::Cp
     // only a  single thread running so no need to remove anything from the thread array
 
     // Handle child setup now
-    if (stack != nullptr) {
-      // use specified stack
-      Frame->State.gregs[FEXCore::X86State::REG_RSP] = reinterpret_cast<uint64_t>(stack) + stack_size;
-    } else {
-      // In the case of fork and nullptr stack then the child uses the same stack space as the parent
-      // Same virtual address, different addressspace
-    }
-
-    if (FEX::HLE::_SyscallHandler->Is64BitMode()) {
+    const auto GuestArch = static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag);
+    if (GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::Arm32 ||
+        GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32) {
+      if (stack != nullptr) {
+        const uint64_t ChildStack = reinterpret_cast<uint64_t>(stack) + stack_size;
+        switch (GuestArch) {
+        case FEXCore::GuestArch::Arm64:
+          Frame->State.GuestExt.ExtGPR[31u - 16u] = ChildStack;
+          break;
+        case FEXCore::GuestArch::Arm32:
+          Frame->State.gregs[13] = static_cast<uint32_t>(ChildStack);
+          break;
+        case FEXCore::GuestArch::RiscV64:
+          Frame->State.gregs[2] = ChildStack;
+          break;
+        case FEXCore::GuestArch::RiscV32:
+          Frame->State.gregs[2] = static_cast<uint32_t>(ChildStack);
+          break;
+        default: break;
+        }
+      }
       if (flags & CLONE_SETTLS) {
-        x64::SetThreadArea(Frame, tls);
+        const uint64_t TlsVal = reinterpret_cast<uint64_t>(tls);
+        if (GuestArch == FEXCore::GuestArch::Arm64) {
+          Frame->State.GuestExt.TPIDR = TlsVal;
+        } else if (GuestArch == FEXCore::GuestArch::Arm32) {
+          Frame->State.GuestExt.TPIDR = static_cast<uint32_t>(TlsVal);
+        } else if (GuestArch == FEXCore::GuestArch::RiscV64) {
+          Frame->State.gregs[4] = TlsVal;
+        } else if (GuestArch == FEXCore::GuestArch::RiscV32) {
+          Frame->State.gregs[4] = static_cast<uint32_t>(TlsVal);
+        }
       }
     } else {
-      // 32bit TLS doesn't just set the fs register
-      if (flags & CLONE_SETTLS) {
-        x32::SetThreadArea(Frame, tls);
+      if (stack != nullptr) {
+        // use specified stack
+        Frame->State.gregs[FEXCore::X86State::REG_RSP] = reinterpret_cast<uint64_t>(stack) + stack_size;
+      } else {
+        // In the case of fork and nullptr stack then the child uses the same stack space as the parent
+        // Same virtual address, different addressspace
+      }
+
+      if (FEX::HLE::_SyscallHandler->Is64BitMode()) {
+        if (flags & CLONE_SETTLS) {
+          x64::SetThreadArea(Frame, tls);
+        }
+      } else {
+        // 32bit TLS doesn't just set the fs register
+        if (flags & CLONE_SETTLS) {
+          x32::SetThreadArea(Frame, tls);
+        }
       }
     }
 
