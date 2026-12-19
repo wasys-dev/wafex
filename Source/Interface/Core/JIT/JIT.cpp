@@ -142,7 +142,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 3ULL;
+    constexpr uint64_t JitAbiVersion = 4ULL;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =
@@ -210,6 +210,10 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           }
           case IR::OP_INVALIDATEFLAGS: {
             CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_InvalidateFlags>(Node)->Flags);
+            break;
+          }
+          case IR::OP_ENTRYPOINTOFFSET: {
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_EntrypointOffset>(Node)->Offset));
             break;
           }
           case IR::OP_INLINEENTRYPOINTOFFSET: {

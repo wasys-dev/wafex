@@ -587,14 +587,33 @@ namespace Wasm64 {
       int64_t ConstOff = 0;
       if (TryConst(Offset, ConstOff)) {
         Total += ConstOff;
-      } else if (!Addr.IsInvalid() && !Addr.IsImmediate()) {
-        const auto* H = IRView.GetOp<IR::IROp_Header>(Addr);
-        if (H->Op == IR::IROps::OP_ADD) {
-          const auto* Add = IRView.GetOp<IR::IROp_Add>(Addr);
-          if (TryConst(Add->Src2, ConstOff) || TryConst(Add->Src1, ConstOff)) {
-            Total += ConstOff;
-          }
+      }
+      IR::OrderedNodeWrapper Cur = Addr;
+      for (int Depth = 0; Depth < 4 && !Cur.IsInvalid() && !Cur.IsImmediate(); ++Depth) {
+        const auto* H = IRView.GetOp<IR::IROp_Header>(Cur);
+        if (H->Op == IR::IROps::OP_COPY) {
+          Cur = IRView.GetOp<IR::IROp_Copy>(Cur)->Source;
+          continue;
         }
+        if (H->Op == IR::IROps::OP_ADD) {
+          const auto* Add = IRView.GetOp<IR::IROp_Add>(Cur);
+          if (TryConst(Add->Src2, ConstOff)) {
+            Total += ConstOff;
+            Cur = Add->Src1;
+            continue;
+          }
+          if (TryConst(Add->Src1, ConstOff)) {
+            Total += ConstOff;
+            Cur = Add->Src2;
+            continue;
+          }
+          break;
+        }
+        if (H->Op == IR::IROps::OP_WASMADDRSCALEADD) {
+          Total += static_cast<int64_t>(IRView.GetOp<IR::IROp_WasmAddrScaleAdd>(Cur)->Disp);
+          break;
+        }
+        break;
       }
       return static_cast<uint32_t>((static_cast<uint64_t>(Total) >> 12) & 3u);
     }
