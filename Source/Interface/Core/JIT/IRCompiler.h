@@ -913,10 +913,15 @@ namespace Wasm64 {
       Function.LocalGet(WasmDefaultMxcsrLocal);
       Function.I32WrapI64();
       Function.IfLikely();
-      Function.I32Const(1);
+      Function.I64Const(1);
+      Function.LocalSet(WasmScratchLocal2);
       Function.Else();
       EmitCheckFtzDazMXCSR(Context);
+      Function.I64ExtendI32U();
+      Function.LocalSet(WasmScratchLocal2);
       Function.End();
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I32WrapI64();
       return;
     }
     constexpr uint32_t Offset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
