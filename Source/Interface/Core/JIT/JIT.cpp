@@ -142,7 +142,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 2ULL;
+    constexpr uint64_t JitAbiVersion = 3ULL;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =
@@ -201,6 +201,240 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           case IR::OP_EXITFUNCTION: {
             const auto* Op = IR->GetOp<IR::IROp_ExitFunction>(Node);
             CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(Op->Hint));
+            break;
+          }
+          case IR::OP_GUESTOPCODE: {
+            const auto* Op = IR->GetOp<IR::IROp_GuestOpcode>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, Op->GuestEntryOffset);
+            break;
+          }
+          case IR::OP_INVALIDATEFLAGS: {
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_InvalidateFlags>(Node)->Flags);
+            break;
+          }
+          case IR::OP_INLINEENTRYPOINTOFFSET: {
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_InlineEntrypointOffset>(Node)->Offset));
+            break;
+          }
+          case IR::OP_VALIDATECODEBYTES: {
+            const auto* Op = IR->GetOp<IR::IROp_ValidateCodeBytes>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, Op->ExpectedLow);
+            CacheKeyHi = MixU64(CacheKeyHi, Op->ExpectedHigh);
+            CacheKeyLo = MixU64(CacheKeyLo, Op->CodeLength);
+            break;
+          }
+          case IR::OP_WASMSYSCALL: {
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_WasmSyscall>(Node)->IsSyscallInst ? 1ULL : 0ULL);
+            break;
+          }
+          case IR::OP_BREAK: {
+            const auto& R = IR->GetOp<IR::IROp_Break>(Node)->Reason;
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (uint64_t{R.ErrorRegister} << 24) |
+                                (uint64_t{R.Signal} << 16) |
+                                (uint64_t{R.TrapNumber} << 8) |
+                                uint64_t{R.si_code});
+            break;
+          }
+          case IR::OP_LOADREGISTER: {
+            const auto* Op = IR->GetOp<IR::IROp_LoadRegister>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Reg} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_SPILLREGISTER: {
+            const auto* Op = IR->GetOp<IR::IROp_SpillRegister>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Slot} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_FILLREGISTER: {
+            const auto* Op = IR->GetOp<IR::IROp_FillRegister>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Slot} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_LOADCONTEXTPAIR: {
+            const auto* Op = IR->GetOp<IR::IROp_LoadContextPair>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Offset} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_STORECONTEXTPAIR: {
+            const auto* Op = IR->GetOp<IR::IROp_StoreContextPair>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Offset} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_LOADCONTEXTINDEXED: {
+            const auto* Op = IR->GetOp<IR::IROp_LoadContextIndexed>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->BaseOffset} << 32) | uint64_t{Op->Stride});
+            CacheKeyHi = MixU64(CacheKeyHi, static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_STORECONTEXTINDEXED: {
+            const auto* Op = IR->GetOp<IR::IROp_StoreContextIndexed>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->BaseOffset} << 32) | uint64_t{Op->Stride});
+            CacheKeyHi = MixU64(CacheKeyHi, static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_FORMCONTEXTADDRESS: {
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_FormContextAddress>(Node)->Stride);
+            break;
+          }
+          case IR::OP_LOADMEM: {
+            const auto* Op = IR->GetOp<IR::IROp_LoadMem>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Class) << 24) |
+                                (static_cast<uint64_t>(Op->Align) << 16) |
+                                (static_cast<uint64_t>(Op->OffsetType) << 8) |
+                                uint64_t{Op->OffsetScale});
+            break;
+          }
+          case IR::OP_STOREMEM: {
+            const auto* Op = IR->GetOp<IR::IROp_StoreMem>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Class) << 24) |
+                                (static_cast<uint64_t>(Op->Align) << 16) |
+                                (static_cast<uint64_t>(Op->OffsetType) << 8) |
+                                uint64_t{Op->OffsetScale});
+            break;
+          }
+          case IR::OP_LOADMEMTSO: {
+            const auto* Op = IR->GetOp<IR::IROp_LoadMemTSO>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Class) << 24) |
+                                (static_cast<uint64_t>(Op->Align) << 16) |
+                                (static_cast<uint64_t>(Op->OffsetType) << 8) |
+                                uint64_t{Op->OffsetScale});
+            break;
+          }
+          case IR::OP_STOREMEMTSO: {
+            const auto* Op = IR->GetOp<IR::IROp_StoreMemTSO>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Class) << 24) |
+                                (static_cast<uint64_t>(Op->Align) << 16) |
+                                (static_cast<uint64_t>(Op->OffsetType) << 8) |
+                                uint64_t{Op->OffsetScale});
+            break;
+          }
+          case IR::OP_WASMLOADMEMTSO: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmLoadMemTSO>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Class) << 24) |
+                                (static_cast<uint64_t>(Op->Align) << 16) |
+                                (static_cast<uint64_t>(Op->OffsetType) << 8) |
+                                uint64_t{Op->OffsetScale});
+            break;
+          }
+          case IR::OP_LOADMEMPAIR: {
+            const auto* Op = IR->GetOp<IR::IROp_LoadMemPair>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Offset} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_STOREMEMPAIR: {
+            const auto* Op = IR->GetOp<IR::IROp_StoreMemPair>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Offset} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_NZCVSELECT: {
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_NZCVSelect>(Node)->Cond));
+            break;
+          }
+          case IR::OP_SELECT: {
+            const auto* Op = IR->GetOp<IR::IROp_Select>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->CompareSize) << 8) | static_cast<uint64_t>(Op->Cond));
+            break;
+          }
+          case IR::OP_NEG: {
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_Neg>(Node)->Cond));
+            break;
+          }
+          case IR::OP_BFE: {
+            const auto* Op = IR->GetOp<IR::IROp_Bfe>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Width} << 8) | uint64_t{Op->lsb});
+            break;
+          }
+          case IR::OP_BFI: {
+            const auto* Op = IR->GetOp<IR::IROp_Bfi>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Width} << 8) | uint64_t{Op->lsb});
+            break;
+          }
+          case IR::OP_ADDSHIFT: {
+            const auto* Op = IR->GetOp<IR::IROp_AddShift>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Shift) << 8) | uint64_t{Op->ShiftAmount});
+            break;
+          }
+          case IR::OP_SUBSHIFT: {
+            const auto* Op = IR->GetOp<IR::IROp_SubShift>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Shift) << 8) | uint64_t{Op->ShiftAmount});
+            break;
+          }
+          case IR::OP_ANDSHIFT: {
+            const auto* Op = IR->GetOp<IR::IROp_AndShift>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Shift) << 8) | uint64_t{Op->ShiftAmount});
+            break;
+          }
+          case IR::OP_XORSHIFT: {
+            const auto* Op = IR->GetOp<IR::IROp_XorShift>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Shift) << 8) | uint64_t{Op->ShiftAmount});
+            break;
+          }
+          case IR::OP_MEMSET: {
+            const auto* Op = IR->GetOp<IR::IROp_MemSet>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Size) << 1) | (Op->IsAtomic ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_MEMCPY: {
+            const auto* Op = IR->GetOp<IR::IROp_MemCpy>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Size) << 1) | (Op->IsAtomic ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VLOADNONTEMPORAL: {
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(static_cast<int64_t>(IR->GetOp<IR::IROp_VLoadNonTemporal>(Node)->Offset)));
+            break;
+          }
+          case IR::OP_VSTORENONTEMPORAL: {
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(static_cast<int64_t>(IR->GetOp<IR::IROp_VStoreNonTemporal>(Node)->Offset)));
+            break;
+          }
+          case IR::OP_VSTORENONTEMPORALPAIR: {
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(static_cast<int64_t>(IR->GetOp<IR::IROp_VStoreNonTemporalPair>(Node)->Offset)));
+            break;
+          }
+          case IR::OP_WASMADDRSCALEADD: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmAddrScaleAdd>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{static_cast<uint32_t>(Op->Disp)} << 8) | uint64_t{Op->Shift});
+            break;
+          }
+          case IR::OP_WASMBITFIELDANDSHIFT: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmBitfieldAndShift>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, Op->Mask);
+            CacheKeyHi = MixU64(CacheKeyHi, Op->Shift);
+            break;
+          }
+          case IR::OP_WASMROTXOR: {
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_WasmRotXor>(Node)->Rot);
+            break;
+          }
+          case IR::OP_WASMMASKALU: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmMaskALU>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, Op->Mask);
+            CacheKeyHi = MixU64(CacheKeyHi, Op->ALUOp);
+            break;
+          }
+          case IR::OP_WASMSHIFTALU: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmShiftALU>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->ShiftKind} << 16) | (uint64_t{Op->ShiftAmt} << 8) | uint64_t{Op->AluOp});
+            break;
+          }
+          case IR::OP_WASMEXTENDALU: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmExtendALU>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->ExtKind} << 16) | (uint64_t{Op->ShiftAmt} << 8) | uint64_t{Op->AluOp});
+            break;
+          }
+          case IR::OP_WASMMINMAX: {
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_WasmMinMax>(Node)->Kind);
+            break;
+          }
+          case IR::OP_WASMTHREEWAYCMP: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmThreeWayCmp>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->CompareSize) << 1) | (Op->Signed ? 1ULL : 0ULL));
             break;
           }
           default:
