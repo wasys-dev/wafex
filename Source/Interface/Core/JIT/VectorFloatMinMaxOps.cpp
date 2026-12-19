@@ -221,6 +221,25 @@ namespace {
     Function.IfLikely();
     EmitFastBody();
     Function.Else();
+    // x86 minps/maxps/minpd/maxpd under MXCSR=0x9FC0 apply DAZ to comparison inputs ONLY
+    // (do NOT flush outputs) and return original unflushed src1/src2 (src2 on NaN or equal).
+    EmitCheckFtzDazMXCSR(Context);
+    Function.IfLikely();
+    if (!IsDeadVectorFloatMinMaxResult(CodeNode, Operation)) {
+      const bool IsF32 = (ElementBytes == sizeof(float));
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, IsF32);
+      EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, IsF32);
+      if (IsF32) {
+        if (Kind == FloatMinMaxKind::Min) Function.F32x4Lt(); else Function.F32x4Gt();
+      } else {
+        if (Kind == FloatMinMaxKind::Min) Function.F64x2Lt(); else Function.F64x2Gt();
+      }
+      Function.V128Bitselect();
+      Function.LocalSet(VectorFloatMinMaxDestinationLocal(CodeNode));
+    }
+    Function.Else();
 
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset), "Wasm64 {} could not load MXCSR", Operation);
@@ -295,6 +314,7 @@ namespace {
 
       Function.LocalSet(VectorFloatMinMaxDestinationLocal(CodeNode));
     }
+    Function.End();
     Function.End();
   }
 } // namespace

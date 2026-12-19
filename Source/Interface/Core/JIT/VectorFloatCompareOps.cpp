@@ -379,6 +379,59 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
       Function.LocalSet(VectorFloatCompareDestinationLocal(CodeNode));
     }
     Function.Else();
+    // x86 cmpps/cmppd under MXCSR=0x9FC0 apply DAZ to inputs ONLY (output is an integer mask).
+    EmitCheckFtzDazMXCSR(Context);
+    Function.IfLikely();
+    if (!IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
+      EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+      EmitVectorValue(Function, Context.IR, Vector2, Context.GuestEntry);
+      Function.LocalSet(WasmSecondaryVectorLocal);
+      EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, IsF32);
+      Function.LocalSet(WasmSystemVectorLocal);
+      EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, IsF32);
+      Function.LocalSet(WasmSecondaryVectorLocal);
+      if (Kind == FloatCompareKind::Ordered || Kind == FloatCompareKind::Unordered) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        if (IsF32) {
+          if (Kind == FloatCompareKind::Ordered) Function.F32x4Eq(); else Function.F32x4Ne();
+        } else {
+          if (Kind == FloatCompareKind::Ordered) Function.F64x2Eq(); else Function.F64x2Ne();
+        }
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        if (IsF32) {
+          if (Kind == FloatCompareKind::Ordered) Function.F32x4Eq(); else Function.F32x4Ne();
+        } else {
+          if (Kind == FloatCompareKind::Ordered) Function.F64x2Eq(); else Function.F64x2Ne();
+        }
+        if (Kind == FloatCompareKind::Ordered) Function.V128And(); else Function.V128Or();
+      } else {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        switch (Kind) {
+        case FloatCompareKind::Equal:
+          if (IsF32) Function.F32x4Eq(); else Function.F64x2Eq();
+          break;
+        case FloatCompareKind::NotEqual:
+          if (IsF32) Function.F32x4Ne(); else Function.F64x2Ne();
+          break;
+        case FloatCompareKind::LessThan:
+          if (IsF32) Function.F32x4Lt(); else Function.F64x2Lt();
+          break;
+        case FloatCompareKind::GreaterThan:
+          if (IsF32) Function.F32x4Gt(); else Function.F64x2Gt();
+          break;
+        case FloatCompareKind::LessThanOrEqual:
+          if (IsF32) Function.F32x4Le(); else Function.F64x2Le();
+          break;
+        default: break;
+        }
+      }
+      Function.LocalSet(VectorFloatCompareDestinationLocal(CodeNode));
+    }
+    Function.Else();
   }
 
   Function.LocalGet(WasmStateParameter);
@@ -415,6 +468,7 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
                           LaneCount, IsF32, true, Operation);
   }
   if (RegisterSize == IR::OpSize::i128Bit) {
+    Function.End();
     Function.End();
   }
 }

@@ -859,6 +859,48 @@ namespace Wasm64 {
   void EmitVectorNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode, const IR::IROp_Header* FirstOp,
                                        std::array<IR::Ref, 4>& ConsumedOut);
+
+  // Bit-exact IEEE-754 subnormal flush (DAZ/FTZ): preserves normals, +/-0, +/-Inf, NaN;
+  // flushes subnormals to signed zero. Stack effect: [] -> [v128].
+  inline void EmitFlushSubnormalsToZero(CodeEmitter::FunctionEmitter& Function, uint32_t SrcLocal, bool IsF32) {
+    static constexpr std::array<uint8_t, 16> F32SignMask = {
+      0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80};
+    static constexpr std::array<uint8_t, 16> F32AbsMask = {
+      0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F};
+    static constexpr std::array<uint8_t, 16> F32MinNormal = {
+      0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00};
+    static constexpr std::array<uint8_t, 16> F64SignMask = {
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80};
+    static constexpr std::array<uint8_t, 16> F64AbsMask = {
+      0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F};
+    static constexpr std::array<uint8_t, 16> F64MinNormal = {
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00};
+    Function.LocalGet(SrcLocal);
+    Function.V128Const(IsF32 ? F32SignMask : F64SignMask);
+    Function.V128And();
+    Function.LocalGet(SrcLocal);
+    Function.LocalGet(SrcLocal);
+    Function.V128Const(IsF32 ? F32AbsMask : F64AbsMask);
+    Function.V128And();
+    Function.V128Const(IsF32 ? F32MinNormal : F64MinNormal);
+    if (IsF32) {
+      Function.F32x4Lt();
+    } else {
+      Function.F64x2Lt();
+    }
+    Function.V128Bitselect();
+  }
+
+  // Push i32 == 1 iff guest (MXCSR & 0xFFC0) == 0x9FC0 (FTZ+DAZ+RNE+all exceptions masked).
+  inline void EmitCheckFtzDazMXCSR(LoweringContext& Context) {
+    constexpr uint32_t Offset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
+    Context.Function.LocalGet(WasmStateParameter);
+    Require(Context.Function.I64Load32U(Offset, 2), "Wasm64 could not load MXCSR for FTZ/DAZ fast-path");
+    Context.Function.I64Const(0xFFC0);
+    Context.Function.I64And();
+    Context.Function.I64Const(0x9FC0);
+    Context.Function.I64Eq();
+  }
   void EmitRandom(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitContextPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);

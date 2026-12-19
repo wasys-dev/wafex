@@ -291,6 +291,17 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
     Function.Else();
+    EmitCheckFtzDazMXCSR(Context);
+    Function.IfLikely();
+    if (!IsDeadScalarFloatCompareResult(CodeNode)) {
+      Function.I64Const(1);
+      Function.LocalSet(WasmForeignGenerationLocal);
+      EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);
+      if (!SameOperand) {
+        EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
+      }
+    }
+    Function.Else();
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for scalar compare DAZ");
     Function.I64Const(MXCSRDAZBit);
@@ -309,6 +320,7 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
         EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
       }
     }
+    Function.End();
     Function.End();
 
     if (IsDeadScalarFloatCompareResult(CodeNode)) {
