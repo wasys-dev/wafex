@@ -384,11 +384,22 @@ jobs:
               "-D__linux__=1" \
               "--target=wasm64-unknown-unknown" \
               "--sysroot=${STARTUP_SYSROOT}"
+            CFG_SITE="$(find "$SDK_ROOT" -name __config_site 2>/dev/null | head -n 1 || true)"
+            if [[ -n "$CFG_SITE" ]]; then
+              CFG_SITE_DIR="$(dirname "$CFG_SITE")"
+              echo "Using __config_site dir: $CFG_SITE_DIR" >&2
+              printf '%s\n' "-nostdinc++" "-isystem" "$CFG_SITE_DIR"
+            fi
             if [[ -d "${STARTUP_SYSROOT}/include/wasm64-unknown-linux-musl/c++/v1" ]]; then
-              printf '%s\n' "-nostdinc++" "-isystem" "${STARTUP_SYSROOT}/include/wasm64-unknown-linux-musl/c++/v1"
+              [[ -n "$CFG_SITE" ]] || printf '%s\n' "-nostdinc++"
+              printf '%s\n' "-isystem" "${STARTUP_SYSROOT}/include/wasm64-unknown-linux-musl/c++/v1"
             fi
             if [[ -d "${STARTUP_SYSROOT}/include/c++/v1" ]]; then
               printf '%s\n' "-isystem" "${STARTUP_SYSROOT}/include/c++/v1"
+            fi
+            CLANG_INC="$(find "$SDK_ROOT" -type d -path '*/lib/clang/*/include' 2>/dev/null | head -n 1 || true)"
+            if [[ -n "$CLANG_INC" ]]; then
+              printf '%s\n' "-isystem" "$CLANG_INC"
             fi
             printf '%s\n' "-isystem" "${STARTUP_SYSROOT}/include"
           } > "$HOST_ARGS"
