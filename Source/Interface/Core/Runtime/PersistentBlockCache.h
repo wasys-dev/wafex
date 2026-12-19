@@ -26,7 +26,7 @@ public:
     std::string CacheDir;
     size_t MaxEntryBytes = 4u * 1024u * 1024u;
     size_t MaxMemoryBytes = 64u * 1024u * 1024u;
-    size_t MaxPackBytes = 128u * 1024u * 1024u;
+    size_t MaxPackBytes = 256u * 1024u * 1024u;
     size_t MaxEntries = 65536u;
   };
 

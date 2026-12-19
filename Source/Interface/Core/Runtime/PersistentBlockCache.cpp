@@ -104,13 +104,17 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
   std::call_once(PackLoadOnce, [this]() noexcept {
     // Parse cache-v1.wfxpack outside Mutex so SMP threads never stall on startup disk I/O.
     const std::string Path = PackPath();
-    const int Fd = ::open(Path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int Fd = ::open(Path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (Fd < 0) {
       return;
     }
     size_t LocalFileBytes = 0;
     struct stat St {};
-    if (::fstat(Fd, &St) == 0 && St.st_size > 0) {
+    if (::fstat(Fd, &St) != 0 || !S_ISREG(St.st_mode)) {
+      ::close(Fd);
+      return;
+    }
+    if (St.st_size > 0) {
       LocalFileBytes = static_cast<size_t>(St.st_size);
     }
     const size_t ReadCap = (LocalFileBytes > 0 && LocalFileBytes < Cfg.MaxPackBytes) ? LocalFileBytes : Cfg.MaxPackBytes;
