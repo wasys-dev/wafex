@@ -1610,6 +1610,29 @@ int main(int argc, char** argv) {
                 RFtzV.WasmModuleBytes.size(), RFtzS.WasmModuleBytes.size());
   }
 
+  // Section 52: X86_64 MXCSR=0x9FC0 (FTZ+DAZ) sqrtps/sqrtss
+  {
+    const std::vector<uint8_t> X86SqrtVec = {
+      0x0F, 0x51, 0xC1, // sqrtps %xmm1, %xmm0
+      0xC3,             // ret
+    };
+    auto RSqrtV = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86SqrtVec.data(), X86SqrtVec.size(), 0x18B000, 0x18B000);
+    CHECK(RSqrtV.Success && !RSqrtV.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_ftz_sqrtps.wasm", RSqrtV.WasmModuleBytes);
+
+    const std::vector<uint8_t> X86SqrtScalar = {
+      0xF3, 0x0F, 0x51, 0xC1, // sqrtss %xmm1, %xmm0
+      0xC3,                   // ret
+    };
+    auto RSqrtS = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86SqrtScalar.data(), X86SqrtScalar.size(), 0x18C000, 0x18C000);
+    CHECK(RSqrtS.Success && !RSqrtS.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_ftz_sqrtss.wasm", RSqrtS.WasmModuleBytes);
+    std::printf("[PASS] X86_64 MXCSR=0x9FC0 FTZ/DAZ sqrtps/sqrtss: sqrtps=%zuB sqrtss=%zuB\n",
+                RSqrtV.WasmModuleBytes.size(), RSqrtS.WasmModuleBytes.size());
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu mxcsr=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),
