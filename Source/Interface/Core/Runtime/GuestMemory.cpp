@@ -1657,6 +1657,16 @@ WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t El
         }
         const auto Elems = std::min(Remaining, MaxElemsOnPage);
         const auto Length = static_cast<uint32_t>(Elems * ElemWidth);
+        if (Elems > 1 && UniformBytes) {
+          const auto Span = Frame->WasmAddressSpace->TranslateWriteLocked(CurDst, Length, ReadGuard);
+          if (!Span.RequiresWriteTracking && CanUseBulkSpan(Span, Length)) {
+            std::memset(GuestBytes(Span.HostAddress), FirstByte, static_cast<size_t>(Length));
+            MarkFrameDirtyRange(Frame, CurDst, Length);
+            CurDst += Length;
+            Remaining -= Elems;
+            continue;
+          }
+        }
         if (Elems > 1 && TryBulkFileStore(*Frame->WasmAddressSpace, ReadGuard, CurDst, Length,
                                          {reinterpret_cast<const uint8_t*>(&Value), UniformBytes ? 1u : ElemWidth})) {
           CurDst += Length;
@@ -1742,9 +1752,15 @@ WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t
             FastSrcHost = Span.HostAddress;
           }
         }
-        const uint64_t FastDstHost = (FastSrcHost && (Seq & 1ULL) == 0)
+        uint64_t FastDstHost = (FastSrcHost && (Seq & 1ULL) == 0)
           ? ThreadGuestMemoryPageCache.Lookup(CurDst, ElemWidth, WasmGuestAddressSpace::Write, Identity, Seq)
           : 0;
+        if (!FastDstHost && FastSrcHost && ChunkElems > 1) {
+          const auto Span = Frame->WasmAddressSpace->TranslateWriteLocked(CurDst, ChunkBytes, ReadGuard);
+          if (!Span.RequiresWriteTracking && CanUseBulkSpan(Span, ChunkBytes)) {
+            FastDstHost = Span.HostAddress;
+          }
+        }
         bool Copied = false;
         if (FastDstHost && (FastDstHost <= FastSrcHost || FastDstHost - FastSrcHost >= ChunkBytes)) {
           std::memmove(GuestBytes(FastDstHost), GuestBytes(FastSrcHost), ChunkBytes);
