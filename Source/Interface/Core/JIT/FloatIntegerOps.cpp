@@ -263,18 +263,8 @@ namespace {
   }
 
   void EmitCheckDefaultMXCSR(LoweringContext& Context) {
-    auto& Function = Context.Function;
-    if (Context.HasHoistedDefaultMxcsr) {
-      Function.LocalGet(WasmDefaultMxcsrLocal);
-      Function.I32WrapI64();
-      return;
-    }
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for float-to-integer fast-path");
-    Function.I64Const(0xFFC0);
-    Function.I64And();
-    Function.I64Const(0x1F80);
-    Function.I64Eq();
+    // Every subnormal has |x| << 0.5, so under RNE/RTZ with masked exceptions MXCSR 0x9FC0 is bit-exact identical to 0x1F80.
+    EmitCheckDefaultOrFtzDazMXCSR(Context);
   }
 
   void EmitSnapshotRawScalarBits(LoweringContext& Context, IR::OrderedNodeWrapper Scalar, IR::OpSize SourceSize) {

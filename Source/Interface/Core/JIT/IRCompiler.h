@@ -229,6 +229,8 @@ namespace Wasm64 {
   constexpr uint32_t WasmBlockIndexLocal = WasmScratchLocalBase + 2;
   constexpr uint32_t WasmArithmeticResultLocal = WasmScratchLocalBase + 3;
   constexpr uint32_t WasmScratchLocal2 = WasmScratchLocalBase + 4;
+  // Per-op scratch local (must not overlap with live foreign-generation tracking across calls).
+  // Reused inside individual float/compare ops as a temporary DAZ flag or scalar bit scratch.
   constexpr uint32_t WasmForeignGenerationLocal = WasmScratchLocalBase + 5;
   constexpr uint32_t WasmActiveGuestRIPLocal = WasmScratchLocalBase + 6;
   constexpr uint32_t WasmMemoryResultLocal = WasmScratchLocalBase + 7;
@@ -900,6 +902,34 @@ namespace Wasm64 {
     Context.Function.I64And();
     Context.Function.I64Const(0x9FC0);
     Context.Function.I64Eq();
+  }
+
+  // Push i32 == 1 iff guest MXCSR is 0x1F80 (default) or 0x9FC0 (FTZ+DAZ+RNE+masked exceptions).
+  // Safe ONLY for ops where subnormals behave identically (int<->float conversions, cmp/minmax inputs).
+  inline void EmitCheckDefaultOrFtzDazMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      Function.IfLikely();
+      Function.I32Const(1);
+      Function.Else();
+      EmitCheckFtzDazMXCSR(Context);
+      Function.End();
+      return;
+    }
+    constexpr uint32_t Offset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(Offset, 2), "Wasm64 could not load MXCSR for default/FTZ/DAZ fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.LocalTee(WasmScratchLocal2);
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Const(0x9FC0);
+    Function.I64Eq();
+    Function.I32Or();
   }
   void EmitRandom(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitContextPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);

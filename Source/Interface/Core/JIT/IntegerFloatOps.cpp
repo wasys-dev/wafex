@@ -31,18 +31,8 @@ namespace {
   }
 
   void EmitCheckDefaultMXCSR(LoweringContext& Context) {
-    auto& Function = Context.Function;
-    if (Context.HasHoistedDefaultMxcsr) {
-      Function.LocalGet(WasmDefaultMxcsrLocal);
-      Function.I32WrapI64();
-      return;
-    }
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for integer-to-float fast-path");
-    Function.I64Const(0xFFC0);
-    Function.I64And();
-    Function.I64Const(0x1F80);
-    Function.I64Eq();
+    // int -> float is never subnormal, so MXCSR 0x9FC0 (FTZ+DAZ+RNE+masked) is bit-exact identical to 0x1F80.
+    EmitCheckDefaultOrFtzDazMXCSR(Context);
   }
 } // namespace
 
@@ -167,17 +157,7 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
   // The result becomes visible after the unmasked precision check succeeds.
 }
   void EmitCheckDefaultMXCSR(LoweringContext& Context) {
-    auto& Function = Context.Function;
-    if (Context.HasHoistedDefaultMxcsr) {
-      Function.LocalGet(WasmDefaultMxcsrLocal);
-      Function.I32WrapI64();
-      return;
-    }
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for integer-to-float fast-path");
-    Function.I64Const(0xFFC0);
-    Function.I64And();
-    Function.I64Const(0x1F80);
-    Function.I64Eq();
+    // int -> float is never subnormal, so MXCSR 0x9FC0 (FTZ+DAZ+RNE+masked) is bit-exact identical to 0x1F80.
+    EmitCheckDefaultOrFtzDazMXCSR(Context);
   }
 } // namespace FEXCore::CPU::Wasm64

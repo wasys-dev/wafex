@@ -1317,4 +1317,24 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rSqrtS.dv.getFloat32(rSqrtS.statePtr + OFFSETS.xmm + 0, true), 7.0);
   assert.equal(rSqrtS.dv.getUint32(rSqrtS.statePtr + OFFSETS.xmm + 4, true), 0x00000007); // lane 1 preserved!
   console.log('[V8 PASS] X86_64 MXCSR=0x9FC0 FTZ/DAZ sqrtps/sqrtss');
+
+  // Section 53: X86_64 MXCSR=0x9FC0 cvtdq2ps/cvttps2dq round-trip check.
+  const rCvtDq = runWasm(path.join(outDir, 'fexir_x86_ftz_cvtdq.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x18D000n, true);
+    dv.setUint32(base + mxcsrOff, 0x9FC0, true);
+    dv.setInt32(base + OFFSETS.xmm + 1 * 16 + 0, -42, true);
+    dv.setInt32(base + OFFSETS.xmm + 1 * 16 + 4, 0, true);
+    dv.setInt32(base + OFFSETS.xmm + 1 * 16 + 8, 1234, true);
+    dv.setInt32(base + OFFSETS.xmm + 1 * 16 + 12, 7, true);
+  });
+  assert.equal(rCvtDq.exitReason, 0n);
+  assert.equal(rCvtDq.dv.getFloat32(rCvtDq.statePtr + OFFSETS.xmm + 0 * 16 + 0, true), -42.0);
+  assert.equal(rCvtDq.dv.getFloat32(rCvtDq.statePtr + OFFSETS.xmm + 0 * 16 + 4, true), 0.0);
+  assert.equal(rCvtDq.dv.getFloat32(rCvtDq.statePtr + OFFSETS.xmm + 0 * 16 + 8, true), 1234.0);
+  assert.equal(rCvtDq.dv.getFloat32(rCvtDq.statePtr + OFFSETS.xmm + 0 * 16 + 12, true), 7.0);
+  assert.equal(rCvtDq.dv.getInt32(rCvtDq.statePtr + OFFSETS.xmm + 2 * 16 + 0, true), -42);
+  assert.equal(rCvtDq.dv.getInt32(rCvtDq.statePtr + OFFSETS.xmm + 2 * 16 + 4, true), 0);
+  assert.equal(rCvtDq.dv.getInt32(rCvtDq.statePtr + OFFSETS.xmm + 2 * 16 + 8, true), 1234);
+  assert.equal(rCvtDq.dv.getInt32(rCvtDq.statePtr + OFFSETS.xmm + 2 * 16 + 12, true), 7);
+  console.log('[V8 PASS] X86_64 MXCSR=0x9FC0 cvtdq2ps/cvttps2dq');
 }

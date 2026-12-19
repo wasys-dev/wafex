@@ -192,17 +192,8 @@ namespace {
     Function.LocalSet(WasmForeignGenerationLocal);
 
     if (IROp->ElementSize == IR::OpSize::i32Bit) {
-      if (Context.HasHoistedDefaultMxcsr) {
-        Function.LocalGet(WasmDefaultMxcsrLocal);
-        Function.I32WrapI64();
-      } else {
-        Function.LocalGet(WasmStateParameter);
-        Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for fast-path");
-        Function.I64Const(0xFFC0);
-        Function.I64And();
-        Function.I64Const(0x1F80);
-        Function.I64Eq();
-      }
+      // int32 -> float32 is never subnormal, so MXCSR 0x9FC0 (FTZ+DAZ+RNE+masked) is bit-exact identical to 0x1F80.
+      EmitCheckDefaultOrFtzDazMXCSR(Context);
       Function.IfLikely();
       Function.LocalGet(WasmSystemVectorLocal);
       Function.F32x4ConvertI32x4S();

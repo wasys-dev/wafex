@@ -1633,6 +1633,21 @@ int main(int argc, char** argv) {
                 RSqrtV.WasmModuleBytes.size(), RSqrtS.WasmModuleBytes.size());
   }
 
+  // Section 53: X86_64 MXCSR=0x9FC0 cvtdq2ps/cvttps2dq
+  {
+    const std::vector<uint8_t> X86CvtDq = {
+      0x0F, 0x5B, 0xC1,       // cvtdq2ps %xmm1, %xmm0
+      0xF3, 0x0F, 0x5B, 0xD0, // cvttps2dq %xmm0, %xmm2
+      0xC3,                   // ret
+    };
+    auto RCvtDq = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86CvtDq.data(), X86CvtDq.size(), 0x18D000, 0x18D000);
+    CHECK(RCvtDq.Success && !RCvtDq.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_ftz_cvtdq.wasm", RCvtDq.WasmModuleBytes);
+    std::printf("[PASS] X86_64 MXCSR=0x9FC0 cvtdq2ps/cvttps2dq: wasm=%zuB\n",
+                RCvtDq.WasmModuleBytes.size());
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu mxcsr=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),
