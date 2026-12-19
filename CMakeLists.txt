@@ -932,6 +932,12 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   target_include_directories(TestTailCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME TailCache COMMAND TestTailCache)
 
+  add_executable(TestPersistentBlockCache
+    unittests/TestPersistentBlockCache.cpp
+    Source/Interface/Core/Runtime/PersistentBlockCache.cpp)
+  target_include_directories(TestPersistentBlockCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME PersistentBlockCache COMMAND TestPersistentBlockCache)
+
   add_executable(TestGuestMemoryCache unittests/TestGuestMemoryCache.cpp)
   target_include_directories(TestGuestMemoryCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME GuestMemoryCache COMMAND TestGuestMemoryCache)
@@ -1361,6 +1367,7 @@ if(_wafex_top_fex)
     add_library(WafexGuestIR STATIC
       Source/Interface/Core/CodeManager.cpp
       Source/Interface/Core/GuestIRCompiler.cpp
+      Source/Interface/Core/Runtime/PersistentBlockCache.cpp
       Source/Interface/Core/Helpers/CPUFeatures.cpp
       Source/Interface/Core/Helpers/ProcessorInfo.cpp
       Source/Interface/Core/Helpers/Random.cpp
