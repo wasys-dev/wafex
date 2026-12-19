@@ -1464,6 +1464,77 @@ int main(int argc, char** argv) {
                 RX86AndDeadNzcv.WasmModuleBytes.size());
   }
 
+  // Section 45: Canonical 0/1 and mask/0 results from OP_SELECT and fused OP_NZCVSELECT
+  // when Cmp1/Cmp2 != 0/1 (regression for EmitCondJumpCondition non-canonical truthy shortcut).
+  {
+    std::vector<uint8_t> X86SelectCanon = {
+      0x85, 0xff,                   // test edi, edi
+      0x0f, 0x95, 0xc0,             // setne al
+      0x0f, 0xb6, 0xc0,             // movzx eax, al
+      0xb9, 0xff, 0xff, 0xff, 0xff, // mov ecx, 0xffffffff
+      0x31, 0xd2,                   // xor edx, edx
+      0x85, 0xf6,                   // test esi, esi
+      0x0f, 0x45, 0xd1,             // cmovne edx, ecx
+      0x83, 0xff, 0x00,             // cmp edi, 0
+      0x0f, 0x95, 0xc3,             // setne bl
+      0x0f, 0xb6, 0xdb,             // movzx ebx, bl
+      0x0f, 0x05,                   // syscall
+    };
+    auto RSelectCanon = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86SelectCanon.data(), X86SelectCanon.size(), 0x182000, 0x182000);
+    CHECK(RSelectCanon.Success && !RSelectCanon.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_select_canon.wasm", RSelectCanon.WasmModuleBytes);
+    std::printf("[PASS] X86_64 canonical select/nzcvselect 0/1 & mask/0: wasm=%zuB\n",
+                RSelectCanon.WasmModuleBytes.size());
+  }
+
+  // Section 46: FusedNZCVSelects clobber across OP_POP and LiveAfterGpr liveness.
+  {
+    std::vector<uint8_t> X86FusedPop = {
+      0x39, 0xf1,                   // cmp ecx, esi
+      0x59,                         // pop rcx (clobbers rcx without GetHasDest)
+      0x0f, 0x9f, 0xc0,             // setg al
+      0x0f, 0xb6, 0xc0,             // movzx eax, al
+      0x41, 0x89, 0xc0,             // mov r8d, eax
+      0x39, 0xf7,                   // cmp edi, esi
+      0x89, 0xf8,                   // mov eax, edi
+      0xbf, 0x00, 0x00, 0x00, 0x00, // mov edi, 0 (clobbers edi without touching flags)
+      0x0f, 0x9f, 0xc2,             // setg dl
+      0x0f, 0xb6, 0xd2,             // movzx edx, dl
+      0x0f, 0x05,                   // syscall
+    };
+    auto RFusedPop = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86FusedPop.data(), X86FusedPop.size(), 0x183000, 0x183000);
+    CHECK(RFusedPop.Success && !RFusedPop.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_fused_pop.wasm", RFusedPop.WasmModuleBytes);
+    std::printf("[PASS] X86_64 FusedNZCVSelects OP_POP clobber & LiveAfterGpr: wasm=%zuB\n",
+                RFusedPop.WasmModuleBytes.size());
+  }
+
+  // Section 47: Folded OP_SUBNZCV + MI/PL OP_CONDJUMP with inverted branch layout.
+  {
+    std::vector<uint8_t> X86SignBranch = {
+      0x39, 0xf7,                   // cmp edi, esi
+      0x78, 0x07,                   // js +7 (taken if SF==1)
+      0xb8, 0x16, 0x00, 0x00, 0x00, // mov eax, 22
+      0x0f, 0x05,                   // syscall
+      0xb8, 0x0b, 0x00, 0x00, 0x00, // mov eax, 11
+      0x0f, 0x05,                   // syscall
+    };
+    auto RSignJs = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86SignBranch.data(), X86SignBranch.size(), 0x184000, 0x184000);
+    CHECK(RSignJs.Success && !RSignJs.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_sign_js.wasm", RSignJs.WasmModuleBytes);
+
+    X86SignBranch[2] = 0x79; // jns +7 (taken if SF==0)
+    auto RSignJns = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86SignBranch.data(), X86SignBranch.size(), 0x185000, 0x185000);
+    CHECK(RSignJns.Success && !RSignJns.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_sign_jns.wasm", RSignJns.WasmModuleBytes);
+    std::printf("[PASS] X86_64 folded OP_SUBNZCV MI/PL branch: js=%zuB jns=%zuB\n",
+                RSignJs.WasmModuleBytes.size(), RSignJns.WasmModuleBytes.size());
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),

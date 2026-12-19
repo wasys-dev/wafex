@@ -193,9 +193,9 @@ void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, const IR::IRList
 }
 
 void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
-                                  uint32_t Width, bool SignedOverflow, uint64_t GuestEntry) {
-  const bool SignSet = SignedOverflow ? CondJump->Cond == IR::CondClass::VS || CondJump->Cond == IR::CondClass::FU
-                                      : CondJump->Cond == IR::CondClass::MI;
+                                  IR::CondClass Condition, uint32_t Width, bool SignedOverflow, uint64_t GuestEntry) {
+  const bool SignSet = SignedOverflow ? Condition == IR::CondClass::VS
+                                      : Condition == IR::CondClass::MI;
   if (Width == 32) {
     const auto Operand = [&](IR::OrderedNodeWrapper Value) { EmitCompareOperand(Function, IR, Value, Width, GuestEntry); };
     if (SignedOverflow) {
@@ -262,7 +262,7 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
 }
 
 void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
-                           uint64_t GuestEntry, bool Invert) {
+                           uint64_t GuestEntry, bool Invert, bool AllowNonCanonicalTruthy) {
   IR::CondClass EffectiveCond = CondJump->Cond;
   bool NeedTrailingEqz = false;
   if (Invert) {
@@ -332,11 +332,11 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
   default: Require(false, "Wasm64 CondJump requires an 8, 16, 32, or 64-bit comparison size"); break;
   }
   if (Condition == IR::CondClass::MI || Condition == IR::CondClass::PL) {
-    EmitSubtractionSignCondition(Function, IR, CondJump, Width, false, GuestEntry);
+    EmitSubtractionSignCondition(Function, IR, CondJump, Condition, Width, false, GuestEntry);
     return;
   }
   if (Condition == IR::CondClass::VS || Condition == IR::CondClass::VC) {
-    EmitSubtractionSignCondition(Function, IR, CondJump, Width, true, GuestEntry);
+    EmitSubtractionSignCondition(Function, IR, CondJump, Condition, Width, true, GuestEntry);
     return;
   }
 
@@ -344,7 +344,7 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
                       Condition == IR::CondClass::SGT || Condition == IR::CondClass::SLE;
   const bool Cmp2IsZero = IsZeroConstantForWidth(IR, CondJump->Cmp2, Width);
   const bool Cmp1IsZero = !Cmp2IsZero && IsZeroConstantForWidth(IR, CondJump->Cmp1, Width);
-  if (Width <= 32 && Condition == IR::CondClass::NEQ && (Cmp2IsZero || Cmp1IsZero)) {
+  if (AllowNonCanonicalTruthy && Width <= 32 && Condition == IR::CondClass::NEQ && (Cmp2IsZero || Cmp1IsZero)) {
     EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
     if (Width < 32) {
       Function.I32WrapI64();
@@ -622,13 +622,13 @@ void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     // Prefer to leave the adjacent body on the fallthrough path. A mixed
     // edge can still branch forward past an indexed backward transfer.
     const bool Invert = !TrueDepth || (FalseDepth && TrueTargetIndex == NextBlockIndex);
-    EmitCondJumpCondition(Function, IR, Jump, GuestEntry, Invert);
+    EmitCondJumpCondition(Function, IR, Jump, GuestEntry, Invert, true);
     Require(Function.BrIf(Invert ? *FalseDepth : *TrueDepth), "Wasm64 could not encode a direct conditional jump");
     EmitBlockJump(*this, Invert ? TrueTargetIndex : FalseTargetIndex);
   } else {
     Function.I64Const(TrueTargetIndex);
     Function.I64Const(FalseTargetIndex);
-    EmitCondJumpCondition(Function, IR, Jump, GuestEntry);
+    EmitCondJumpCondition(Function, IR, Jump, GuestEntry, false, true);
     Function.Select();
     Function.LocalSet(WasmBlockIndexLocal);
     Require(Function.Br(DepthToDispatchLoop(*this)), "Wasm64 could not branch from an IR conditional back to its dispatch loop");

@@ -5867,8 +5867,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         } else {
           ExitConstRIPs.push_back(std::nullopt);
-          if (Exit->Hint == IR::BranchHint::None &&
-              EntryPointTargets.size() >= 2 && EntryPointTargets.size() <= 64) {
+          if ((Exit->Hint == IR::BranchHint::None &&
+               EntryPointTargets.size() >= 2 && EntryPointTargets.size() <= 64) ||
+              (Exit->Hint == IR::BranchHint::Return && EntryPointTargets.size() <= 8) ||
+              (Exit->Hint != IR::BranchHint::Return && EntryPointTargets.size() <= 4)) {
             for (const auto& Target : EntryPointTargets) {
               if (Target.BlockIndex <= BlockIdx) {
                 NeedsLoopBudgetCheck[Target.BlockIndex] = true;
@@ -6534,7 +6536,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           for (const auto& Site : BlockReturnTargets[BlockIdx]) {
             ForwardSuccs[BlockIdx].push_back(Site.BlockIndex);
           }
-          if (!B.TermExitHasConstRIP && BlockReturnTargets[BlockIdx].empty() && EntryPointTargets.size() <= 4) {
+          if (!B.TermExitHasConstRIP && BlockReturnTargets[BlockIdx].empty() && EntryPointTargets.size() <= 8) {
             for (const auto& Target : EntryPointTargets) {
               ForwardSuccs[BlockIdx].push_back(Target.BlockIndex);
             }
@@ -8356,7 +8358,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           if (H->Op == IR::IROps::OP_LOADREGISTER) {
             const auto* LR = IR.GetOp<IR::IROp_LoadRegister>(N);
-            if (LR->Class == IR::RegClass::GPR && R.AsRegClass() == IR::RegClass::GPRFixed && R.Reg == LR->Reg) {
+            if (H->Size == IR::OpSize::i64Bit && LR->Class == IR::RegClass::GPR &&
+                R.AsRegClass() == IR::RegClass::GPRFixed && R.Reg == LR->Reg) {
               return false;
             }
           }
@@ -8484,6 +8487,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_STORECONTEXTPAIR:
           case IR::IROps::OP_STORECONTEXTINDEXED:
           case IR::IROps::OP_CONTEXTCLEAR:
+          case IR::IROps::OP_FCMP:
+          case IR::IROps::OP_CMPPAIRZ:
+          case IR::IROps::OP_RDRAND:
+          case IR::IROps::OP_POP:
+          case IR::IROps::OP_POPTWO:
+          case IR::IROps::OP_PUSHTWO:
+          case IR::IROps::OP_LOADMEMPAIR:
+          case IR::IROps::OP_XGETBV:
+          case IR::IROps::OP_F64SINCOS:
+          case IR::IROps::OP_F80SINCOS:
             ActiveCmp.reset();
             break;
           default:
@@ -8739,7 +8752,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         const auto [OpNode, OpHeader] = BlockOps[Rev];
         const uint32_t DefMask = DefTempGPRMask(IR, OpNode, OpHeader);
-        const uint32_t ReadMask = ReadTempGPRMask(IR, OpNode, OpHeader);
+        uint32_t ReadMask = ReadTempGPRMask(IR, OpNode, OpHeader);
+        if (Rev < FusedNZCVSelects.size() && FusedNZCVSelects[Rev].has_value()) {
+          ReadMask |= TempGPRMaskForWrapper(IR, FusedNZCVSelects[Rev]->Cmp1) |
+                      TempGPRMaskForWrapper(IR, FusedNZCVSelects[Rev]->Cmp2);
+        }
         Live = (Live & ~DefMask) | ReadMask;
       }
 
@@ -8982,7 +8999,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Synthetic.Cmp2 = DeferredCondTail->Cmp2;
           Synthetic.Cond = DeferredCondTail->EffectiveCond;
 
-          EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry);
+          EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry, false, true);
         } else if (DeferredCondTail->Kind == DeferredCondJumpTail::CompareKind::Add) {
           const uint32_t Width = IR::OpSizeAsBits(DeferredCondTail->CompareSize);
           const auto Cond = DeferredCondTail->EffectiveCond;
@@ -9979,7 +9996,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Synthetic.Cmp1 = DeferredTail->Cmp1;
           Synthetic.Cmp2 = DeferredTail->Cmp2;
           Synthetic.Cond = DeferredTail->EffectiveCond;
-          EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry, Jump->FalseBlock.ID().Value == Block.NodeID.Value);
+          EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry, Jump->FalseBlock.ID().Value == Block.NodeID.Value, true);
           Function.If();
           constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
           constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
@@ -10046,7 +10063,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.SawTerminator = true;
         } else if (IROp == SelfLoopBranch) {
           const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
-          EmitCondJumpCondition(Function, IR, Jump, GuestEntry);
+          EmitCondJumpCondition(Function, IR, Jump, GuestEntry, false, true);
           if (Jump->FalseBlock.ID().Value == Block.NodeID.Value) {
             Function.I32Eqz();
           }

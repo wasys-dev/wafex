@@ -272,7 +272,7 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
 
     EmitValue(Function, IR, Select->TrueVal, GuestEntry);
     EmitValue(Function, IR, Select->FalseVal, GuestEntry);
-    EmitCondJumpCondition(Function, IR, &CondJump, GuestEntry);
+    EmitCondJumpCondition(Function, IR, &CondJump, GuestEntry, false, true);
     Function.Select();
   }
   NormalizeIntegerTop(Function, IROp->Size);

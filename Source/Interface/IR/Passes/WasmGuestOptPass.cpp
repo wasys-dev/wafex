@@ -1747,24 +1747,52 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
             if (!R) return nullptr;
             const auto* H = CurrentIR.GetOp<IR::IROp_Header>(R);
             if (H->Op == IR::OP_WASMTHREEWAYCMP) return R;
-            if (H->Op == IR::OP_LOADCONTEXT) {
+            if (H->Op == IR::OP_LOADCONTEXT && !CurrentIR.GetOp<IR::IROp_CodeBlock>(BlockNode)->EntryPoint) {
               auto PredIt = UniquePred.find(BlockNode);
               if (PredIt != UniquePred.end()) {
                 const auto* Load = CurrentIR.GetOp<IR::IROp_LoadContext>(R);
-                if (Load->Class == IR::RegClass::GPR && H->Size != IR::OpSize::i128Bit) {
+                const uint32_t LoadBytes = SizeBytes(H->Size);
+                bool ClobberedInCurBlock = false;
+                for (IR::Ref CN : Nodes) {
+                  if (CN == R) {
+                    break;
+                  }
+                  const auto* CH = CurrentIR.GetOp<IR::IROp_Header>(CN);
+                  if (CH->Op == IR::OP_STORECONTEXT) {
+                    const auto* CSt = CurrentIR.GetOp<IR::IROp_StoreContext>(CN);
+                    const uint32_t CBytes = SizeBytes(CH->Size);
+                    if (Load->Offset < CSt->Offset + CBytes && Load->Offset + LoadBytes > CSt->Offset) {
+                      ClobberedInCurBlock = true;
+                      break;
+                    }
+                  } else if (CH->Op == IR::OP_STORECONTEXTINDEXED || CH->Op == IR::OP_STORECONTEXTPAIR ||
+                             CH->Op == IR::OP_CONTEXTCLEAR || CH->Op == IR::OP_SYSCALL ||
+                             CH->Op == IR::OP_WASMSYSCALL || CH->Op == IR::OP_THUNK) {
+                    ClobberedInCurBlock = true;
+                    break;
+                  }
+                }
+                if (!ClobberedInCurBlock && Load->Class == IR::RegClass::GPR && H->Size != IR::OpSize::i128Bit) {
                   IR::Ref PredBlk = PredIt->second;
                   IR::Ref FoundTW = nullptr;
                   for (auto [PN, PH] : CurrentIR.GetCode(PredBlk)) {
                     if (PH->Op == IR::OP_STORECONTEXT) {
                       const auto* St = CurrentIR.GetOp<IR::IROp_StoreContext>(PN);
-                      if (St->Class == IR::RegClass::GPR && St->Offset == Load->Offset) {
+                      const uint32_t StBytes = SizeBytes(PH->Size);
+                      if (St->Class == IR::RegClass::GPR && St->Offset == Load->Offset && StBytes == LoadBytes) {
                         IR::Ref Inner = UnwrapVal(St->Value);
                         if (Inner && CurrentIR.GetOp<IR::IROp_Header>(Inner)->Op == IR::OP_WASMTHREEWAYCMP) {
                           FoundTW = Inner;
                         } else {
                           FoundTW = nullptr;
                         }
+                      } else if (Load->Offset < St->Offset + StBytes && Load->Offset + LoadBytes > St->Offset) {
+                        FoundTW = nullptr;
                       }
+                    } else if (PH->Op == IR::OP_STORECONTEXTINDEXED || PH->Op == IR::OP_STORECONTEXTPAIR ||
+                               PH->Op == IR::OP_CONTEXTCLEAR || PH->Op == IR::OP_SYSCALL ||
+                               PH->Op == IR::OP_WASMSYSCALL || PH->Op == IR::OP_THUNK) {
+                      FoundTW = nullptr;
                     }
                   }
                   return FoundTW;

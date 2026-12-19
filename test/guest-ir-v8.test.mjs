@@ -1142,4 +1142,76 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rAndFall.exitReason, 1n);
   assert.equal(getGpr(rAndFall.dv, rAndFall.statePtr, 0), 0x10n);
   console.log('[V8 PASS] X86_64 OP_ANDWITHFLAGS deferred with dead NZCV');
+
+  // Section 45: Canonical 0/1 and mask/0 from OP_SELECT / OP_NZCVSELECT
+  const rSelNonZero = runWasm(path.join(outDir, 'fexir_x86_select_canon.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x182000n, true);
+    setGpr(dv, base, 7, 0x55n); // RDI
+    setGpr(dv, base, 6, 0x55n); // RSI
+  });
+  assert.equal(rSelNonZero.exitReason, 1n);
+  assert.equal(getGpr(rSelNonZero.dv, rSelNonZero.statePtr, 0), 1n);          // RAX
+  assert.equal(getGpr(rSelNonZero.dv, rSelNonZero.statePtr, 2), 0xffffffffn); // RDX
+  assert.equal(getGpr(rSelNonZero.dv, rSelNonZero.statePtr, 3), 1n);          // RBX
+
+  const rSelZero = runWasm(path.join(outDir, 'fexir_x86_select_canon.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x182000n, true);
+    setGpr(dv, base, 7, 0n); // RDI
+    setGpr(dv, base, 6, 0n); // RSI
+  });
+  assert.equal(rSelZero.exitReason, 1n);
+  assert.equal(getGpr(rSelZero.dv, rSelZero.statePtr, 0), 0n);
+  assert.equal(getGpr(rSelZero.dv, rSelZero.statePtr, 2), 0n);
+  assert.equal(getGpr(rSelZero.dv, rSelZero.statePtr, 3), 0n);
+  console.log('[V8 PASS] X86_64 canonical select/nzcvselect 0/1 & mask/0');
+
+  // Section 46: FusedNZCVSelects OP_POP clobber & LiveAfterGpr
+  const rFusedPop = runWasm(path.join(outDir, 'fexir_x86_fused_pop.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x183000n, true);
+    const rsp = 0x20000n;
+    dv.setBigUint64(Number(rsp), 1n, true); // popped into RCX (1 <= 5)
+    setGpr(dv, base, 4, rsp); // RSP
+    setGpr(dv, base, 1, 10n); // RCX (10 > 5)
+    setGpr(dv, base, 6, 5n);  // RSI
+    setGpr(dv, base, 7, 10n); // RDI (10 > 5)
+  });
+  assert.equal(rFusedPop.exitReason, 1n);
+  assert.equal(getGpr(rFusedPop.dv, rFusedPop.statePtr, 8), 1n);  // R8 (from pop-interrupted setg)
+  assert.equal(getGpr(rFusedPop.dv, rFusedPop.statePtr, 0), 10n); // RAX
+  assert.equal(getGpr(rFusedPop.dv, rFusedPop.statePtr, 2), 1n);  // RDX (LiveAfterGpr)
+  console.log('[V8 PASS] X86_64 FusedNZCVSelects OP_POP clobber & LiveAfterGpr');
+
+  // Section 47: Folded OP_SUBNZCV MI/PL branch with inverted layout
+  const rJsNeg = runWasm(path.join(outDir, 'fexir_x86_sign_js.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x184000n, true);
+    setGpr(dv, base, 7, 0n); // RDI
+    setGpr(dv, base, 6, 1n); // RSI (0 - 1 = -1 -> SF=1 -> js taken -> 11)
+  });
+  assert.equal(rJsNeg.exitReason, 1n);
+  assert.equal(getGpr(rJsNeg.dv, rJsNeg.statePtr, 0), 11n);
+
+  const rJsPos = runWasm(path.join(outDir, 'fexir_x86_sign_js.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x184000n, true);
+    setGpr(dv, base, 7, 2n); // RDI
+    setGpr(dv, base, 6, 1n); // RSI (2 - 1 = 1 -> SF=0 -> js not taken -> 22)
+  });
+  assert.equal(rJsPos.exitReason, 1n);
+  assert.equal(getGpr(rJsPos.dv, rJsPos.statePtr, 0), 22n);
+
+  const rJnsNeg = runWasm(path.join(outDir, 'fexir_x86_sign_jns.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x185000n, true);
+    setGpr(dv, base, 7, 0n);
+    setGpr(dv, base, 6, 1n); // SF=1 -> jns not taken -> 22
+  });
+  assert.equal(rJnsNeg.exitReason, 1n);
+  assert.equal(getGpr(rJnsNeg.dv, rJnsNeg.statePtr, 0), 22n);
+
+  const rJnsPos = runWasm(path.join(outDir, 'fexir_x86_sign_jns.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x185000n, true);
+    setGpr(dv, base, 7, 2n);
+    setGpr(dv, base, 6, 1n); // SF=0 -> jns taken -> 11
+  });
+  assert.equal(rJnsPos.exitReason, 1n);
+  assert.equal(getGpr(rJnsPos.dv, rJnsPos.statePtr, 0), 11n);
+  console.log('[V8 PASS] X86_64 folded OP_SUBNZCV MI/PL branch');
 }

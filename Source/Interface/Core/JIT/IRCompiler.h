@@ -345,7 +345,7 @@ namespace Wasm64 {
   void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
                                     uint32_t Width, bool SignedOverflow, uint64_t GuestEntry);
   void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
-                             uint64_t GuestEntry, bool Invert = false);
+                             uint64_t GuestEntry, bool Invert = false, bool AllowNonCanonicalTruthy = false);
   struct GuestRegisterMask {
     uint32_t GPRMask = 0;
     bool PF = false;
