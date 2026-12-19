@@ -234,4 +234,161 @@ void EmitVectorNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const IR:
   default: EmitUnsupported(IROp); return;
   }
 }
+
+uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode, const IR::IROp_Header* FirstOp,
+                                     std::array<IR::Ref, 4>& ConsumedOut) {
+  if (!FirstOp || FirstOp->Op != IR::IROps::OP_VSTORENONTEMPORAL || FirstOp->Size != IR::OpSize::i128Bit ||
+      !Context.HasMruPageCache || !Context.FastMem || Context.GuestAddressSize != IR::OpSize::i64Bit) {
+    return 0;
+  }
+  auto& IR = Context.IR;
+  auto TryConst = [&](IR::OrderedNodeWrapper W, int64_t& Out) noexcept -> bool {
+    if (W.IsInvalid() || W.IsImmediate()) {
+      return false;
+    }
+    const auto* H = IR.GetOp<IR::IROp_Header>(W);
+    if (H->Op == IR::IROps::OP_CONSTANT) {
+      Out = static_cast<int64_t>(IR.GetOp<IR::IROp_Constant>(W)->Constant);
+      return true;
+    }
+    if (H->Op == IR::IROps::OP_INLINECONSTANT) {
+      Out = static_cast<int64_t>(IR.GetOp<IR::IROp_InlineConstant>(W)->Constant);
+      return true;
+    }
+    return false;
+  };
+  auto ResolveBaseAndDisp = [&](IR::OrderedNodeWrapper Addr, int8_t ExtraOff,
+                                uint32_t& BaseKeyOut, int64_t& DispOut) noexcept -> bool {
+    int64_t Total = static_cast<int64_t>(ExtraOff);
+    IR::OrderedNodeWrapper Cur = Addr;
+    for (int Depth = 0; Depth < 4; ++Depth) {
+      if (Cur.IsInvalid()) {
+        return false;
+      }
+      if (Cur.IsImmediate()) {
+        BaseKeyOut = IR::PhysicalRegister(Cur).Raw;
+        DispOut = Total;
+        return true;
+      }
+      const auto* H = IR.GetOp<IR::IROp_Header>(Cur);
+      if (H->Op == IR::IROps::OP_COPY) {
+        Cur = IR.GetOp<IR::IROp_Copy>(Cur)->Source;
+        continue;
+      }
+      if (H->Op == IR::IROps::OP_ADD) {
+        const auto* Add = IR.GetOp<IR::IROp_Add>(Cur);
+        int64_t C = 0;
+        if (TryConst(Add->Src2, C)) {
+          Total += C;
+          Cur = Add->Src1;
+          continue;
+        }
+        if (TryConst(Add->Src1, C)) {
+          Total += C;
+          Cur = Add->Src2;
+          continue;
+        }
+        return false;
+      }
+      BaseKeyOut = IR::PhysicalRegister(IR.GetNode(Cur)).Raw;
+      DispOut = Total;
+      return BaseKeyOut != 0;
+    }
+    return false;
+  };
+
+  struct RunEntry {
+    IR::Ref Node;
+    const IR::IROp_Header* Header;
+    const IR::IROp_VStoreNonTemporal* Op;
+  };
+  const auto* FirstNT = IR.GetOp<IR::IROp_VStoreNonTemporal>(FirstNode);
+  if (!FirstNT) {
+    return 0;
+  }
+  uint32_t BaseKey = 0;
+  int64_t BaseDisp = 0;
+  if (!ResolveBaseAndDisp(FirstNT->Addr, FirstNT->Offset, BaseKey, BaseDisp)) {
+    return 0;
+  }
+
+  std::array<RunEntry, 4> Run {};
+  Run[0] = {FirstNode, FirstOp, FirstNT};
+  uint32_t Count = 1;
+
+  auto It = IR.at(FirstNode);
+  ++It;
+  for (unsigned Steps = 0; Steps < 24 && It != IR.end() && Count < 4; ++Steps, ++It) {
+    const auto [Node, Op] = *It;
+    if (Op->Op == IR::IROps::OP_GUESTOPCODE || Op->Op == IR::IROps::OP_INLINECONSTANT ||
+        Op->Op == IR::IROps::OP_CONSTANT || Op->Op == IR::IROps::OP_PREFETCH) {
+      continue;
+    }
+    if (Op->Op == IR::IROps::OP_ADD || Op->Op == IR::IROps::OP_COPY) {
+      // Allow address-computation intermediates as long as they do not overwrite BaseKey.
+      if (IR::PhysicalRegister(Node).Raw == BaseKey) {
+        break;
+      }
+      continue;
+    }
+    if (Op->Op != IR::IROps::OP_VSTORENONTEMPORAL || Op->Size != IR::OpSize::i128Bit) {
+      break;
+    }
+    const auto* NT = IR.GetOp<IR::IROp_VStoreNonTemporal>(Node);
+    if (!NT) {
+      break;
+    }
+    uint32_t NextBaseKey = 0;
+    int64_t NextDisp = 0;
+    if (!ResolveBaseAndDisp(NT->Addr, NT->Offset, NextBaseKey, NextDisp) ||
+        NextBaseKey != BaseKey || NextDisp != BaseDisp + static_cast<int64_t>(Count) * 16) {
+      break;
+    }
+    Run[Count++] = {Node, Op, NT};
+  }
+  if (Count < 2) {
+    return 0;
+  }
+
+  for (uint32_t I = 0; I < Count; ++I) {
+    RequireGPRAddress(IR, Run[I].Op->Addr, Operation);
+    RequireVector128(IR, Run[I].Op->Value, Operation);
+    ConsumedOut[I] = Run[I].Node;
+  }
+
+  // Exact 16-byte alignment check ONCE for the base store (all +16*k share alignment mod 16).
+  EmitEffectiveAddress(Context, FirstNT->Addr, FirstNT->Offset);
+  EmitAlignmentCheck(Context, 16);
+
+  auto& Function = Context.Function;
+  const uint32_t SpanBytes = Count * 16u;
+  const auto [WritePageLocal, WriteDeltaLocal] = Context.HasMultiPageBucketMru
+    ? LoweringContext::GetBucketWriteMruLocals(
+        LoweringContext::ExtractStaticPageBucket(IR, FirstNT->Addr, IR::OrderedNodeWrapper {}, FirstNT->Offset))
+    : Context.GetWriteMruLocals(Context.ResolveBaseLocal(FirstNT->Addr));
+
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalTee(WasmMemFastAddrLocal);
+  Function.LocalGet(WritePageLocal);
+  Function.I64Sub();
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - SpanBytes));
+  Function.I64LeU();
+  Function.IfLikely();
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.LocalGet(WriteDeltaLocal);
+  Function.I64Add();
+  Function.LocalSet(WasmMemFastPtrLocal);
+  for (uint32_t I = 0; I < Count; ++I) {
+    Function.LocalGet(WasmMemFastPtrLocal);
+    EmitFPRValue(Function, IR, Run[I].Op->Value);
+    Require(Function.V128Store(I * 16u, 0), "Wasm64 coalesced MRU non-temporal vector store128");
+  }
+  Function.Else();
+  // Exact per-16B fallback handles page crossings and faults without over-constraining alignment.
+  for (uint32_t I = 0; I < Count; ++I) {
+    EmitSingleStore(Context, Run[I].Header, Run[I].Op);
+  }
+  Function.End();
+  return Count;
+}
 } // namespace FEXCore::CPU::Wasm64

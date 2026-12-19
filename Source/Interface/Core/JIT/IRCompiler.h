@@ -857,6 +857,8 @@ namespace Wasm64 {
   void EmitSSEConvertF32ToF64Lane(CodeEmitter::FunctionEmitter& Function, uint8_t Lane);
   void EmitVectorFloatWidenHigh(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode, const IR::IROp_Header* FirstOp,
+                                       std::array<IR::Ref, 4>& ConsumedOut);
   void EmitRandom(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitContextPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);

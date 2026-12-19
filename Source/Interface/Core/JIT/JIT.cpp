@@ -105,7 +105,6 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     EffectiveImports.UseRelaxedFma = UseRelaxedFma;
   }
   EffectiveImports.IsArm64Guest = (GuestArch == FEXCore::GuestArch::Arm64);
-  EffectiveImports.DirectFunctionBaseIndex = Manager->NextDefinedFunctionIndex();
   const WasmReadOnlyMemoryReader ReadOnlyReader {
     .Read = [](void* Ud, uint64_t Addr, void* Dst, size_t Len) noexcept {
       return Wasm64ReadGuestReadOnlyData(static_cast<FEXCore::Core::InternalThreadState*>(Ud), Addr, Dst, Len);
@@ -119,9 +118,11 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
   const bool IsRelocatableSingleBlock =
     EffectiveImports.DirectModuleTargets.empty() &&
     EffectiveImports.DirectModuleReturnTargets.empty() &&
-    EffectiveImports.DirectModuleIndirectTargets.empty() &&
-    !EffectiveImports.DirectFunctionBaseIndex.has_value();
+    EffectiveImports.DirectModuleIndirectTargets.empty();
   bool UseBlockCache = BlockCache.Enabled() && IsRelocatableSingleBlock;
+  if (!UseBlockCache) {
+    EffectiveImports.DirectFunctionBaseIndex = Manager->NextDefinedFunctionIndex();
+  }
   uint64_t CacheKeyHi = 0;
   uint64_t CacheKeyLo = 0;
   Wasm64IRCompileResult Compilation {};
@@ -486,6 +487,9 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     }
   }
   if (!CacheHit) {
+    if (!UseBlockCache && !EffectiveImports.DirectFunctionBaseIndex.has_value()) {
+      EffectiveImports.DirectFunctionBaseIndex = Manager->NextDefinedFunctionIndex();
+    }
     Compilation =
       CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, EffectiveImports, GuestAddressSize, ReadOnlyReader);
     if (UseBlockCache && Compilation.InternalHelpers.empty() && Compilation.ExtraCodePages.empty() &&

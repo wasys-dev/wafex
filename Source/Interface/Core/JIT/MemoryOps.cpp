@@ -741,7 +741,7 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     const auto [Node, Op] = *It;
     if (Op->Op == IR::OP_GUESTOPCODE || Op->Op == IR::OP_INLINECONSTANT || Op->Op == IR::OP_INVALIDATEFLAGS ||
         Op->Op == IR::OP_STOREPF || Op->Op == IR::OP_STOREAF || Op->Op == IR::OP_STORENZCV ||
-        Op->Op == IR::OP_CARRYINVERT) {
+        Op->Op == IR::OP_CARRYINVERT || Op->Op == IR::OP_PREFETCH) {
       continue;
     }
 

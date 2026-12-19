@@ -8927,7 +8927,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     }
+    std::array<IR::Ref, 4> CoalescedNTConsumed {};
+    uint32_t CoalescedNTCount = 0;
     auto EmitBlockOp = [&](size_t CurOpIndex, IR::Ref CodeNode, const IR::IROp_Header* IROp) -> bool {
+      for (uint32_t I = 1; I < CoalescedNTCount; ++I) {
+        if (CoalescedNTConsumed[I] == CodeNode) {
+          return true;
+        }
+      }
       if (Context.SawTerminator) {
         // FEX may append unreachable fallback operations after a terminator.
         // Ignore only the tail of this block; later blocks still compile.
@@ -9778,7 +9785,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VSXTL2:
       case IR::IROps::OP_VUXTL:
       case IR::IROps::OP_VUXTL2: EmitVectorWiden(Context, CodeNode, IROp); break;
-      case IR::IROps::OP_VSTORENONTEMPORAL:
+      case IR::IROps::OP_VSTORENONTEMPORAL: {
+        std::array<IR::Ref, 4> RunConsumed {};
+        if (const uint32_t RunCount = TryEmitVectorNonTemporalRun(Context, CodeNode, IROp, RunConsumed); RunCount >= 2) {
+          CoalescedNTConsumed = RunConsumed;
+          CoalescedNTCount = RunCount;
+        } else {
+          EmitVectorNonTemporal(Context, CodeNode, IROp);
+        }
+        break;
+      }
       case IR::IROps::OP_VSTORENONTEMPORALPAIR: EmitVectorNonTemporal(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VCMPEQ:
       case IR::IROps::OP_VCMPEQZ:
