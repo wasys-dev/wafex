@@ -452,17 +452,17 @@ jobs:
           # (prevents SHA256 hash mismatches such as Wasm64WaylandUploadSurfacePixels vs WafexWaylandUploadSurfacePixels).
           mkdir -p "$THUNKS_ROOT/guest-out"
           for spec in \
-            "libGL:FEX_LIBGL_THUNK_SIDE:GL-guest" \
-            "libGL:FEX_LIBGL_THUNK_SIDE:GLESv2-guest" \
-            "libEGL:FEX_LIBEGL_THUNK_SIDE:EGL-guest" \
-            "libwayland-client:FEX_LIBWAYLAND_CLIENT_THUNK_SIDE:wayland-client-guest" \
-            "libwayland-client:FEX_LIBWAYLAND_CLIENT_THUNK_SIDE:wayland-egl-guest" \
-            "libwayland-client:FEX_LIBWAYLAND_CLIENT_THUNK_SIDE:decor-0-guest" \
-            "libX11:FEX_LIBX11_THUNK_SIDE:X11-guest" \
-            "libSDL2:FEX_LIBSDL2_THUNK_SIDE:SDL2-guest" \
-            "libvulkan:FEX_LIBVULKAN_THUNK_SIDE:vulkan-guest" \
-            "libasound:FEX_LIBASOUND_THUNK_SIDE:asound-guest"; do
-            IFS=: read -r dir side_var target <<< "$spec"
+            "libGL:FEX_LIBGL_THUNK_SIDE:GL-guest:libGL-guest.so" \
+            "libGL:FEX_LIBGL_THUNK_SIDE:GLESv2-guest:libGLESv2-guest.so" \
+            "libEGL:FEX_LIBEGL_THUNK_SIDE:EGL-guest:libEGL-guest.so" \
+            "libwayland-client:FEX_LIBWAYLAND_CLIENT_THUNK_SIDE:wayland-client-guest:libwayland-client.so" \
+            "libwayland-client:FEX_LIBWAYLAND_CLIENT_THUNK_SIDE:wayland-egl-guest:libwayland-egl.so" \
+            "libwayland-client:FEX_LIBWAYLAND_CLIENT_THUNK_SIDE:libdecor-0-guest:libdecor-0.so" \
+            "libX11:FEX_LIBX11_THUNK_SIDE:X11-guest:libX11.so" \
+            "libSDL2:FEX_LIBSDL2_THUNK_SIDE:SDL2-guest:libSDL2-guest.so" \
+            "libvulkan:FEX_LIBVULKAN_THUNK_SIDE:vulkan-guest:libvulkan-guest.so" \
+            "libasound:FEX_LIBASOUND_THUNK_SIDE:asound-guest:libasound.so"; do
+            IFS=: read -r dir side_var target out_file <<< "$spec"
             gdir="$THUNKS_ROOT/build-guest-$dir"
             if [[ ! -f "$gdir/build.ninja" ]]; then
               cmake -S "$PWD/ThunkLibs/$dir" -B "$gdir" -G Ninja \
@@ -476,10 +476,10 @@ jobs:
                 -DCMAKE_BUILD_TYPE:STRING=Release
             fi
             cmake --build "$gdir" --target "$target" -j"$(nproc)"
-            GSO="$(find "$gdir" -maxdepth 2 -name '*.so' -type f | grep -E "lib(${target%-guest})(-guest)?\.so$" | head -n 1 || true)"
+            GSO="$(find "$gdir" -maxdepth 2 -name "$out_file" -type f | head -n 1 || true)"
             test -n "$GSO" && test -f "$GSO"
             test "$(od -An -t x1 -N4 "$GSO" | tr -d ' \n')" = "7f454c46"
-            cp "$GSO" "$THUNKS_ROOT/guest-out/$(basename "$GSO")"
+            cp "$GSO" "$THUNKS_ROOT/guest-out/$out_file"
           done
           ls -lh "$THUNKS_ROOT/guest-out"
 
