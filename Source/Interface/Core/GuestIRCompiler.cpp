@@ -516,8 +516,11 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Imports.DirectFlatGuestMemory = true;
   Imports.NativeFloatMath = true;
   {
-    const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
-    Imports.UseRelaxedFma = !(DisableFma && DisableFma[0] == '1');
+    static const bool UseRelaxedFma = []() {
+      const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
+      return !(DisableFma && DisableFma[0] == '1');
+    }();
+    Imports.UseRelaxedFma = UseRelaxedFma;
   }
   if (EnableTailChaining) {
     if (!Builder.TryImportTable("env", "__indirect_function_table", 0)) {
@@ -622,8 +625,11 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
   BaseImports.DirectFlatGuestMemory = true;
   BaseImports.NativeFloatMath = true;
   {
-    const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
-    BaseImports.UseRelaxedFma = !(DisableFma && DisableFma[0] == '1');
+    static const bool UseRelaxedFma = []() {
+      const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
+      return !(DisableFma && DisableFma[0] == '1');
+    }();
+    BaseImports.UseRelaxedFma = UseRelaxedFma;
   }
   BaseImports.OmitDirectModuleEpochCheck = EnableTailChaining && EnableDirectModuleCalls && StaticAOT;
 
