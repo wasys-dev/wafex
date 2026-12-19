@@ -1367,6 +1367,7 @@ if(_wafex_top_fex)
     add_library(WafexGuestIR STATIC
       Source/Interface/Core/CodeManager.cpp
       Source/Interface/Core/GuestIRCompiler.cpp
+      Source/Interface/Core/Runtime/PersistentBlockCache.cpp
       Source/Interface/Core/Helpers/CPUFeatures.cpp
       Source/Interface/Core/Helpers/ProcessorInfo.cpp
       Source/Interface/Core/Helpers/Random.cpp

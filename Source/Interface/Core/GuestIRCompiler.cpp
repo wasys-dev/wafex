@@ -5,6 +5,7 @@
 #include "Common/HostFeatures.h"
 #include "Interface/Context/Context.h"
 #include "Interface/Core/CodeManager.h"
+#include "Interface/Core/Runtime/PersistentBlockCache.h"
 #include "Interface/Core/Frontends/GuestFrontend.h"
 #include "Interface/Core/JIT/IRCompiler.h"
 #include "Interface/Core/OpcodeDispatcher.h"
@@ -504,6 +505,46 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     return Result;
   }
 
+  static const bool UseRelaxedFma = []() {
+    const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
+    return !(DisableFma && DisableFma[0] == '1');
+  }();
+
+  // Optional cross-execve persistent block cache (enabled via WAFEX_PERSISTENT_BLOCK_CACHE_DIR).
+  // Key covers every input determining the emitted self-contained Wasm64 bytes.
+  auto& BlockCache = FEXCore::CPU::PersistentBlockCache::Default();
+  const bool CacheActive = BlockCache.Enabled() && Code != nullptr && CodeSize > 0;
+  uint64_t CacheKeyHi = 0;
+  uint64_t CacheKeyLo = 0;
+  if (CacheActive) {
+    auto MixU64 = [](uint64_t H, uint64_t V) noexcept {
+      for (int I = 0; I < 8; ++I) {
+        H ^= (V >> (I * 8)) & 0xFFULL;
+        H *= 0x100000001B3ULL;
+      }
+      return H;
+    };
+    const uint64_t CodeSpanHashHi = FEXCore::CPU::PersistentBlockCache::HashBytes64(
+        std::span<const uint8_t>{Code, CodeSize}, 0xCBF29CE484222325ULL);
+    const uint64_t CodeSpanHashLo = FEXCore::CPU::PersistentBlockCache::HashBytes64(
+        std::span<const uint8_t>{Code, CodeSize}, 0x84222325CBF29CE4ULL);
+    const uint64_t OptionFlags =
+        (IsThumb ? 1ULL : 0ULL) |
+        (EnableTailChaining ? 2ULL : 0ULL) |
+        (UseRelaxedFma ? 4ULL : 0ULL) |
+        (1ULL << 3); // DirectFlatGuestMemory | NativeFloatMath fingerprint (compiler format v1)
+    CacheKeyHi = MixU64(MixU64(MixU64(CodeSpanHashHi, BasePC), EntryPC), static_cast<uint64_t>(CodeSize));
+    CacheKeyLo = MixU64(MixU64(MixU64(CodeSpanHashLo, MemoryPages), MaxInstructions), OptionFlags);
+    for (const auto& [Reg, Val] : LiveSpecGPRs) {
+      CacheKeyHi = MixU64(CacheKeyHi, Reg);
+      CacheKeyLo = MixU64(CacheKeyLo, Val);
+    }
+    if (BlockCache.Lookup(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes)) {
+      Result.Success = true;
+      return Result;
+    }
+  }
+
   CodeEmitter::ModuleConfig Cfg {CodeEmitter::TableIndexWidth::I64};
   CodeEmitter::ModuleBuilder Builder {Cfg};
   if (!Builder.ImportSharedMemory64("env", "memory", MemoryPages, MemoryPages)) {
@@ -515,13 +556,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   FEXCore::CPU::WasmSystemImports Imports {};
   Imports.DirectFlatGuestMemory = true;
   Imports.NativeFloatMath = true;
-  {
-    static const bool UseRelaxedFma = []() {
-      const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
-      return !(DisableFma && DisableFma[0] == '1');
-    }();
-    Imports.UseRelaxedFma = UseRelaxedFma;
-  }
+  Imports.UseRelaxedFma = UseRelaxedFma;
   if (EnableTailChaining) {
     if (!Builder.TryImportTable("env", "__indirect_function_table", 0)) {
       Result.Error = "Failed to import shared table64";
@@ -581,6 +616,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
 
   const auto ModuleVec = Builder.Finalize();
   Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+  if (CacheActive) {
+    (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
+  }
   Result.Success = true;
   return Result;
 }
