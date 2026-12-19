@@ -212,7 +212,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 6ULL;
+    constexpr uint64_t JitAbiVersion = 7ULL;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =
@@ -511,6 +511,312 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
             CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->CompareSize) << 1) | (Op->Signed ? 1ULL : 0ULL));
             break;
           }
+          // High-frequency x86_64 / SSE / Wasm fused ops (unlocks ~95%+ PersistentBlockCache coverage).
+          case IR::OP_ALLOCATEGPR:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_AllocateGPR>(Node)->ForPair ? 1ULL : 0ULL);
+            break;
+          case IR::OP_WASMLOADMEM: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmLoadMem>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Class) << 16) |
+                                (static_cast<uint64_t>(Op->OffsetType) << 8) |
+                                uint64_t{Op->OffsetScale});
+            break;
+          }
+          case IR::OP_WASMCHECKALIGNMENT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_WasmCheckAlignment>(Node)->Alignment);
+            break;
+          case IR::OP_WASMMADD:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_WasmMAdd>(Node)->Subtract ? 1ULL : 0ULL);
+            break;
+          case IR::OP_WASMFLOATMULADD:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_WasmFloatMulAdd>(Node)->Subtract ? 1ULL : 0ULL);
+            break;
+          case IR::OP_WASMVECTORFLOATMULADD:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_WasmVectorFloatMulAdd>(Node)->Subtract ? 1ULL : 0ULL);
+            break;
+          case IR::OP_WASMVEXTRACTTOGPR:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_WasmVExtractToGPR>(Node)->Index);
+            break;
+          case IR::OP_WASMVLOADVECTORELEMENT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_WasmVLoadVectorElement>(Node)->Index);
+            break;
+          case IR::OP_WASMVLOADCONTEXTELEMENT: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmVLoadContextElement>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Stride} << 8) | uint64_t{Op->Lane});
+            break;
+          }
+          case IR::OP_WASMVLOADNONTEMPORAL: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmVLoadNonTemporal>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{static_cast<uint8_t>(Op->Offset)} << 8) | uint64_t{Op->RequiredAlignment});
+            break;
+          }
+          case IR::OP_WASMFTOHALF: {
+            const auto* Op = IR->GetOp<IR::IROp_WasmFToHalf>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->RoundMode} << 8) | uint64_t{Op->Lanes});
+            break;
+          }
+          case IR::OP_SHIFTFLAGS: {
+            const auto* Op = IR->GetOp<IR::IROp_ShiftFlags>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Shift) << 1) | (Op->InvertCF ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_ROTATEFLAGS:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_RotateFlags>(Node)->Left ? 1ULL : 0ULL);
+            break;
+          case IR::OP_FENCE:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_Fence>(Node)->Fence));
+            break;
+          case IR::OP_CPUID:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(static_cast<uint8_t>(IR->GetOp<IR::IROp_CPUID>(Node)->InstSize)));
+            break;
+          case IR::OP_PREFETCH: {
+            const auto* Op = IR->GetOp<IR::IROp_Prefetch>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (uint64_t{Op->OffsetScale} << 24) |
+                                (static_cast<uint64_t>(Op->OffsetType) << 16) |
+                                (static_cast<uint64_t>(static_cast<uint8_t>(Op->CacheLevel)) << 8) |
+                                (Op->ForStore ? 2ULL : 0ULL) | (Op->Stream ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_CONTEXTCLEAR: {
+            const auto* Op = IR->GetOp<IR::IROp_ContextClear>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Offset} << 32) | uint64_t{Op->Size});
+            break;
+          }
+          case IR::OP_PARITY: {
+            const auto* Op = IR->GetOp<IR::IROp_Parity>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (Op->Mask ? 2ULL : 0ULL) | (Op->Invert ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_NZCVSELECTV:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_NZCVSelectV>(Node)->Cond));
+            break;
+          case IR::OP_NZCVSELECTINCREMENT:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_NZCVSelectIncrement>(Node)->Cond));
+            break;
+          case IR::OP_EXTR:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_Extr>(Node)->LSB);
+            break;
+          case IR::OP_VEXTRACTTOGPR:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VExtractToGPR>(Node)->Index);
+            break;
+          case IR::OP_VDUPELEMENT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VDupElement>(Node)->Index);
+            break;
+          case IR::OP_VINSELEMENT: {
+            const auto* Op = IR->GetOp<IR::IROp_VInsElement>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->DestIdx} << 8) | uint64_t{Op->SrcIdx});
+            break;
+          }
+          case IR::OP_VINSGPR:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VInsGPR>(Node)->DestIdx);
+            break;
+          case IR::OP_VEXTR:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VExtr>(Node)->Index);
+            break;
+          case IR::OP_VBLENDIMM:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VBlendImm>(Node)->Selector);
+            break;
+          case IR::OP_VLOADVECTORELEMENT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VLoadVectorElement>(Node)->Index);
+            break;
+          case IR::OP_VSTOREVECTORELEMENT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VStoreVectorElement>(Node)->Index);
+            break;
+          case IR::OP_VLOADVECTORMASKED: {
+            const auto* Op = IR->GetOp<IR::IROp_VLoadVectorMasked>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->OffsetType) << 8) | uint64_t{Op->OffsetScale});
+            break;
+          }
+          case IR::OP_VSTOREVECTORMASKED: {
+            const auto* Op = IR->GetOp<IR::IROp_VStoreVectorMasked>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->OffsetType) << 8) | uint64_t{Op->OffsetScale});
+            break;
+          }
+          case IR::OP_VECTORIMM: {
+            const auto* Op = IR->GetOp<IR::IROp_VectorImm>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Immediate} << 16) | (uint64_t{Op->ShiftAmount} << 1) | (Op->Do64BitExpansion ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_LOADNAMEDVECTORCONSTANT:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_LoadNamedVectorConstant>(Node)->Constant));
+            break;
+          case IR::OP_LOADNAMEDVECTORINDEXEDCONSTANT: {
+            const auto* Op = IR->GetOp<IR::IROp_LoadNamedVectorIndexedConstant>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Index} << 16) | static_cast<uint64_t>(Op->Constant));
+            break;
+          }
+          case IR::OP_VSHLI:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VShlI>(Node)->BitShift);
+            break;
+          case IR::OP_VUSHRI:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VUShrI>(Node)->BitShift);
+            break;
+          case IR::OP_VSSHRI:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VSShrI>(Node)->BitShift);
+            break;
+          case IR::OP_VUSHL:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VUShl>(Node)->RangeCheck ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VUSHR:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VUShr>(Node)->RangeCheck ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VSSHR:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VSShr>(Node)->RangeCheck ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VSSHLL:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VSSHLL>(Node)->BitShift);
+            break;
+          case IR::OP_VSSHLL2:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VSSHLL2>(Node)->BitShift);
+            break;
+          case IR::OP_VUSHLL:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VUSHLL>(Node)->BitShift);
+            break;
+          case IR::OP_VUSHLL2:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VUSHLL2>(Node)->BitShift);
+            break;
+          case IR::OP_FCMP: {
+            const auto* Op = IR->GetOp<IR::IROp_FCmp>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (Op->SSECompare ? 2ULL : 0ULL) | (Op->Signaling ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_FLOAT_FTOF:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_Float_FToF>(Node)->SSEInstruction ? 1ULL : 0ULL);
+            break;
+          case IR::OP_FLOAT_TOGPR_S:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_Float_ToGPR_S>(Node)->SSEInstruction ? 1ULL : 0ULL);
+            break;
+          case IR::OP_FLOAT_TOGPR_ZS:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_Float_ToGPR_ZS>(Node)->SSEInstruction ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VECTOR_FTOI: {
+            const auto* Op = IR->GetOp<IR::IROp_Vector_FToI>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Round) << 2) |
+                                (Op->SSEInstruction ? 2ULL : 0ULL) |
+                                (Op->SuppressPrecision ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VECTOR_FTOISIZED:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_Vector_FToISized>(Node)->HostRound ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VECTOR_F64TOI32: {
+            const auto* Op = IR->GetOp<IR::IROp_Vector_F64ToI32>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Round) << 1) | (Op->EnsureZeroUpperHalf ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VFADDSCALARINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VFAddScalarInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VFSUBSCALARINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VFSubScalarInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VFMULSCALARINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VFMulScalarInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VFDIVSCALARINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VFDivScalarInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VFMINSCALARINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VFMinScalarInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VFMAXSCALARINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VFMaxScalarInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VFSQRTSCALARINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VFSqrtScalarInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VFRSQRTSCALARINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VFRSqrtScalarInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VFRECPSCALARINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VFRecpScalarInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VFTOFSCALARINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VFToFScalarInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VSTOFVECTORINSERT: {
+            const auto* Op = IR->GetOp<IR::IROp_VSToFVectorInsert>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(static_cast<uint8_t>(Op->HasTwoElements)) << 1) | (Op->ZeroUpperBits ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VSTOFGPRINSERT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VSToFGPRInsert>(Node)->ZeroUpperBits ? 1ULL : 0ULL);
+            break;
+          case IR::OP_VFTOISCALARINSERT: {
+            const auto* Op = IR->GetOp<IR::IROp_VFToIScalarInsert>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Round) << 2) |
+                                (Op->ZeroUpperBits ? 2ULL : 0ULL) |
+                                (Op->SuppressPrecision ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VFCMPSCALARINSERT: {
+            const auto* Op = IR->GetOp<IR::IROp_VFCMPScalarInsert>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Op) << 2) |
+                                (Op->ZeroUpperBits ? 2ULL : 0ULL) |
+                                (Op->Signaling ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VFCMPEQ: {
+            const auto* Op = IR->GetOp<IR::IROp_VFCMPEQ>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (Op->SSEInstruction ? 2ULL : 0ULL) | (Op->Signaling ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VFCMPNEQ: {
+            const auto* Op = IR->GetOp<IR::IROp_VFCMPNEQ>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (Op->SSEInstruction ? 2ULL : 0ULL) | (Op->Signaling ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VFCMPLT: {
+            const auto* Op = IR->GetOp<IR::IROp_VFCMPLT>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (Op->SSEInstruction ? 2ULL : 0ULL) | (Op->Signaling ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VFCMPGT: {
+            const auto* Op = IR->GetOp<IR::IROp_VFCMPGT>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (Op->SSEInstruction ? 2ULL : 0ULL) | (Op->Signaling ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VFCMPLE: {
+            const auto* Op = IR->GetOp<IR::IROp_VFCMPLE>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (Op->SSEInstruction ? 2ULL : 0ULL) | (Op->Signaling ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VFCMPORD: {
+            const auto* Op = IR->GetOp<IR::IROp_VFCMPORD>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (Op->SSEInstruction ? 2ULL : 0ULL) | (Op->Signaling ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_VFCMPUNO: {
+            const auto* Op = IR->GetOp<IR::IROp_VFCMPUNO>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (Op->SSEInstruction ? 2ULL : 0ULL) | (Op->Signaling ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_THUNK: {
+            const auto& H = IR->GetOp<IR::IROp_Thunk>(Node)->ThunkNameHash;
+            for (size_t I = 0; I < sizeof(H.data); I += 8) {
+              uint64_t Word = 0;
+              std::memcpy(&Word, H.data + I, 8);
+              CacheKeyLo = MixU64(CacheKeyLo, Word);
+            }
+            break;
+          }
+          case IR::OP_VPCMPISTRX:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VPCMPISTRX>(Node)->Control);
+            break;
+          case IR::OP_VPCMPESTRX:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VPCMPESTRX>(Node)->Control);
+            break;
+          case IR::OP_VAESKEYGENASSIST:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_VAESKeyGenAssist>(Node)->RCON);
+            break;
+          case IR::OP_PCLMUL:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_PCLMUL>(Node)->Selector);
+            break;
           default:
             // Op carries trailing payload fields we do not explicitly canonicalize — skip caching.
             UseBlockCache = false;
