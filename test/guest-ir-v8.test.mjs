@@ -1214,4 +1214,24 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rJnsPos.exitReason, 1n);
   assert.equal(getGpr(rJnsPos.dv, rJnsPos.statePtr, 0), 11n);
   console.log('[V8 PASS] X86_64 folded OP_SUBNZCV MI/PL branch');
+
+  // Section 49: Arm64 scalar-SIMD SCVTF/UCVTF and vector UCVTF
+  const rArm64Cvt = runWasm(path.join(outDir, 'fexir_arm64_scvtf_ucvtf.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x187000n, true);
+    // V0 = 0xFFFFFFFF_FFFFFFF6 (-10 as i32, 18446744073709551606 as u64)
+    dv.setBigUint64(base + OFFSETS.xmm + 0 * 16, 0xFFFFFFFFFFFFFFF6n, true);
+    // V3 = [0, 1, 0x7FFFFFFF, 0xFFFFFFFF]
+    dv.setUint32(base + OFFSETS.xmm + 3 * 16 + 0, 0, true);
+    dv.setUint32(base + OFFSETS.xmm + 3 * 16 + 4, 1, true);
+    dv.setUint32(base + OFFSETS.xmm + 3 * 16 + 8, 0x7FFFFFFF, true);
+    dv.setUint32(base + OFFSETS.xmm + 3 * 16 + 12, 0xFFFFFFFF, true);
+  });
+  assert.equal(rArm64Cvt.exitReason, 0n);
+  assert.equal(rArm64Cvt.dv.getFloat32(rArm64Cvt.statePtr + OFFSETS.xmm + 1 * 16, true), -10.0);
+  assert.equal(rArm64Cvt.dv.getFloat64(rArm64Cvt.statePtr + OFFSETS.xmm + 2 * 16, true), 18446744073709551616.0);
+  assert.equal(rArm64Cvt.dv.getFloat32(rArm64Cvt.statePtr + OFFSETS.xmm + 3 * 16 + 0, true), 0.0);
+  assert.equal(rArm64Cvt.dv.getFloat32(rArm64Cvt.statePtr + OFFSETS.xmm + 3 * 16 + 4, true), 1.0);
+  assert.equal(rArm64Cvt.dv.getFloat32(rArm64Cvt.statePtr + OFFSETS.xmm + 3 * 16 + 8, true), 2147483648.0);
+  assert.equal(rArm64Cvt.dv.getFloat32(rArm64Cvt.statePtr + OFFSETS.xmm + 3 * 16 + 12, true), 4294967296.0);
+  console.log('[V8 PASS] ARM64 scalar-SIMD SCVTF/UCVTF + vector UCVTF');
 }

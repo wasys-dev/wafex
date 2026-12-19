@@ -1550,6 +1550,24 @@ int main(int argc, char** argv) {
                 RFxsave.WasmModuleBytes.size());
   }
 
+  // Section 49: Arm64 scalar-SIMD SCVTF/UCVTF and vector UCVTF
+  {
+    const uint32_t Arm64CvtInsns[] = {
+      0x5E21D801u, // scvtf s1, s0
+      0x7E61D802u, // ucvtf d2, d0
+      0x6E21D863u, // ucvtf v3.4s, v3.4s
+      0xD65F03C0u, // ret
+    };
+    auto RCvt = Compiler.CompileRegion(
+        FEXCore::GuestArch::Arm64,
+        reinterpret_cast<const uint8_t*>(Arm64CvtInsns), sizeof(Arm64CvtInsns),
+        0x187000, 0x187000);
+    CHECK(RCvt.Success && !RCvt.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_arm64_scvtf_ucvtf.wasm", RCvt.WasmModuleBytes);
+    std::printf("[PASS] ARM64 scalar-SIMD SCVTF/UCVTF + vector UCVTF: wasm=%zuB\n",
+                RCvt.WasmModuleBytes.size());
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),
