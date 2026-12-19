@@ -113,34 +113,45 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
     if (::fstat(Fd, &St) == 0 && St.st_size > 0) {
       LocalFileBytes = static_cast<size_t>(St.st_size);
     }
+    const size_t ReadCap = (LocalFileBytes > 0 && LocalFileBytes < Cfg.MaxPackBytes) ? LocalFileBytes : Cfg.MaxPackBytes;
+    // Read the pack file in a single contiguous buffer (1 syscall instead of 2 per record).
+    std::vector<uint8_t> FileBuf;
+    if (ReadCap > 0) {
+      FileBuf.resize(ReadCap);
+      const size_t GotBytes = ReadExactOrPartial(Fd, FileBuf.data(), ReadCap);
+      FileBuf.resize(GotBytes);
+    }
+    ::close(Fd);
 
     std::vector<std::pair<CacheKey, std::vector<uint8_t>>> Parsed;
     uint64_t LocalCorrupt = 0;
-    std::vector<uint8_t> Payload;
-    for (;;) {
-      RecordHeader Hdr {};
-      const size_t GotHdr = ReadExactOrPartial(Fd, reinterpret_cast<uint8_t*>(&Hdr), sizeof(Hdr));
-      if (GotHdr == 0) {
-        break; // clean EOF
-      }
-      if (GotHdr < sizeof(Hdr) ||
-          std::memcmp(Hdr.Magic, CacheMagic, sizeof(CacheMagic)) != 0 ||
-          Hdr.Version != CacheFormatVersion ||
-          Hdr.PayloadSize == 0 ||
-          Hdr.PayloadSize > Cfg.MaxEntryBytes) {
+    size_t Pos = 0;
+    while (Pos < FileBuf.size()) {
+      const size_t Remaining = FileBuf.size() - Pos;
+      if (Remaining < sizeof(RecordHeader)) {
         ++LocalCorrupt;
         break;
       }
-      Payload.resize(Hdr.PayloadSize);
-      const size_t GotPayload = ReadExactOrPartial(Fd, Payload.data(), Payload.size());
-      if (GotPayload != Payload.size() || HashBytes64(Payload) != Hdr.PayloadHash) {
+      RecordHeader Hdr {};
+      std::memcpy(&Hdr, FileBuf.data() + Pos, sizeof(Hdr));
+      Pos += sizeof(Hdr);
+      if (std::memcmp(Hdr.Magic, CacheMagic, sizeof(CacheMagic)) != 0 ||
+          Hdr.Version != CacheFormatVersion ||
+          Hdr.PayloadSize == 0 ||
+          Hdr.PayloadSize > Cfg.MaxEntryBytes ||
+          Hdr.PayloadSize > FileBuf.size() - Pos) {
+        ++LocalCorrupt;
+        break;
+      }
+      const std::span<const uint8_t> Payload(FileBuf.data() + Pos, Hdr.PayloadSize);
+      Pos += Hdr.PayloadSize;
+      if (HashBytes64(Payload) != Hdr.PayloadHash) {
         ++LocalCorrupt;
         break;
       }
       Parsed.emplace_back(CacheKey {Hdr.KeyHi, Hdr.KeyLo, Hdr.GuestArch},
                           std::vector<uint8_t>(Payload.begin(), Payload.end()));
     }
-    ::close(Fd);
 
     std::lock_guard Lock(Mutex);
     PackFileBytes = LocalFileBytes;

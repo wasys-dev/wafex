@@ -251,7 +251,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 10ULL;
+    constexpr uint64_t JitAbiVersion = 11ULL;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =
@@ -926,6 +926,28 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
                                 uint64_t{Op->MaskRegister});
             break;
           }
+          // Final 5 top_skip_ops reported by live Blender/Wine WAFEX_PROFILE_JIT_STAGES.
+          case IR::OP_SBFE: {
+            const auto* Op = IR->GetOp<IR::IROp_Sbfe>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Width} << 8) | uint64_t{Op->lsb});
+            break;
+          }
+          case IR::OP_RMIFNZCV: {
+            const auto* Op = IR->GetOp<IR::IROp_RmifNZCV>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Rotate} << 8) | uint64_t{Op->Mask});
+            break;
+          }
+          case IR::OP_ORLSHL:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_Orlshl>(Node)->BitShift);
+            break;
+          case IR::OP_CONDSUBNZCV: {
+            const auto* Op = IR->GetOp<IR::IROp_CondSubNZCV>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Cond) << 8) | uint64_t{Op->FalseNZCV});
+            break;
+          }
+          case IR::OP_SETROUNDINGMODE:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_SetRoundingMode>(Node)->SetDAZ ? 1ULL : 0ULL);
+            break;
           default:
             // Op carries trailing payload fields we do not explicitly canonicalize — skip caching.
             if (ProfileJitStagesEnabled()) {
