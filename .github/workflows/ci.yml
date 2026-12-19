@@ -330,8 +330,13 @@ jobs:
           find_package(OpenSSL REQUIRED COMPONENTS Crypto)
           add_subdirectory("${FEX_SOURCE_ROOT}/ThunkLibs/Generator" generator)
           EOF
+          LLVM_ROOT="$(dirname "$(dirname "$(ls /usr/lib/llvm-*/lib/libclangBasic.a | sort -V | tail -n 1)")")"
+          test -d "$LLVM_ROOT/lib/cmake/llvm" && test -d "$LLVM_ROOT/lib/cmake/clang"
+          echo "Using LLVM_ROOT=$LLVM_ROOT for native thunkgen"
           cmake -S "$THUNKS_ROOT/thunkgen-src" -B "$THUNKS_ROOT/thunkgen-build" -G Ninja \
             -DFEX_SOURCE_ROOT="$PWD/External/FEX" \
+            -DLLVM_DIR="$LLVM_ROOT/lib/cmake/llvm" \
+            -DClang_DIR="$LLVM_ROOT/lib/cmake/clang" \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=Release
