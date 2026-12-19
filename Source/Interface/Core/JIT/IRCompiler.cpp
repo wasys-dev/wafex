@@ -7217,6 +7217,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   };
   bool HasDualWriteMru = false;
+  bool HasMultiPageBucketMru = false;
   if (HasMruPageCache) {
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmMruReadPageLocal);
@@ -7224,23 +7225,44 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalSet(WasmMruRead2PageLocal);
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmMruWritePageLocal);
-    std::array<uint32_t, 8> TmpStoreBase {};
-    std::array<uint32_t, 8> TmpSlot1 {};
-    uint32_t TmpStoreCount = 0;
-    uint32_t TmpSlot1Count = 0;
-    for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+    // Enable 4-bucket static-page MRU for loops with non-temporal vector stores
+    // (e.g. glibc __memcpy_sse2_unaligned_erms 4-stream +0x0/+0x1000/+0x2000/+0x3000 loop).
+    for (uint32_t Bi = 0; Bi < Blocks.size() && !HasMultiPageBucketMru; ++Bi) {
       if (!BlockInLoop[Bi]) {
         continue;
       }
-      AnalyzeBlockMruHints(Bi, TmpStoreBase, TmpStoreCount, TmpSlot1, TmpSlot1Count);
-      if (TmpStoreCount >= 2) {
-        HasDualWriteMru = true;
-        break;
+      for (auto [Node, Op] : IR.GetCode(Blocks[Bi].Node)) {
+        if (Op->Op == IR::IROps::OP_VSTORENONTEMPORAL || Op->Op == IR::IROps::OP_VSTORENONTEMPORALPAIR) {
+          HasMultiPageBucketMru = true;
+          break;
+        }
       }
     }
-    if (HasDualWriteMru) {
-      Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
-      Function.LocalSet(WasmMruWrite2PageLocal);
+    if (HasMultiPageBucketMru) {
+      for (uint32_t Local : {WasmMruWrite2PageLocal, WasmMruWrite3PageLocal, WasmMruWrite4PageLocal,
+                             WasmMruRead3PageLocal, WasmMruRead4PageLocal}) {
+        Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+        Function.LocalSet(Local);
+      }
+    } else {
+      std::array<uint32_t, 8> TmpStoreBase {};
+      std::array<uint32_t, 8> TmpSlot1 {};
+      uint32_t TmpStoreCount = 0;
+      uint32_t TmpSlot1Count = 0;
+      for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+        if (!BlockInLoop[Bi]) {
+          continue;
+        }
+        AnalyzeBlockMruHints(Bi, TmpStoreBase, TmpStoreCount, TmpSlot1, TmpSlot1Count);
+        if (TmpStoreCount >= 2) {
+          HasDualWriteMru = true;
+          break;
+        }
+      }
+      if (HasDualWriteMru) {
+        Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+        Function.LocalSet(WasmMruWrite2PageLocal);
+      }
     }
   }
   const bool HasHoistedDefaultMxcsr = !SystemImports.NativeFloatMath && HasSSEFloatFastPathOp && !WritesMXCSR;
@@ -8238,6 +8260,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.StackBaseLocal = StackBaseLocal;
     Context.HasMruPageCache = HasMruPageCache && BlockInLoop[BlockIndex];
     Context.HasDualWriteMru = HasDualWriteMru && Context.HasMruPageCache;
+    Context.HasMultiPageBucketMru = HasMultiPageBucketMru && Context.HasMruPageCache;
     if (Context.HasMruPageCache || Context.HasHoistedStackPage) {
       AnalyzeBlockMruHints(BlockIndex,
                            Context.BlockStoreBaseLocals, Context.BlockStoreBaseCount,

@@ -73,7 +73,10 @@ namespace {
 
     auto& Function = Context.Function;
     if (Context.HasMruPageCache && Context.FastMem && Context.GuestAddressSize == IR::OpSize::i64Bit) {
-      const auto [WritePageLocal, WriteDeltaLocal] = Context.GetWriteMruLocals(Context.ResolveBaseLocal(Op->Addr));
+      const auto [WritePageLocal, WriteDeltaLocal] = Context.HasMultiPageBucketMru
+        ? LoweringContext::GetBucketWriteMruLocals(
+            LoweringContext::ExtractStaticPageBucket(Context.IR, Op->Addr, IR::OrderedNodeWrapper {}, Op->Offset))
+        : Context.GetWriteMruLocals(Context.ResolveBaseLocal(Op->Addr));
       Function.LocalGet(WasmScratchLocal0);
       Function.LocalTee(WasmMemFastAddrLocal);
       Function.LocalGet(WritePageLocal);
@@ -134,7 +137,10 @@ namespace {
 
     auto& Function = Context.Function;
     if (Context.HasMruPageCache && Context.FastMem && Context.GuestAddressSize == IR::OpSize::i64Bit) {
-      const auto [WritePageLocal, WriteDeltaLocal] = Context.GetWriteMruLocals(Context.ResolveBaseLocal(Op->Addr));
+      const auto [WritePageLocal, WriteDeltaLocal] = Context.HasMultiPageBucketMru
+        ? LoweringContext::GetBucketWriteMruLocals(
+            LoweringContext::ExtractStaticPageBucket(Context.IR, Op->Addr, IR::OrderedNodeWrapper {}, Op->Offset))
+        : Context.GetWriteMruLocals(Context.ResolveBaseLocal(Op->Addr));
       EmitFPRValue(Function, Context.IR, Op->ValueHigh);
       Function.LocalSet(WasmSystemVectorLocal);
       Function.LocalGet(WasmScratchLocal0);

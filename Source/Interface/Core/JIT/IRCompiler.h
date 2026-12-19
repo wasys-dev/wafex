@@ -273,7 +273,15 @@ namespace Wasm64 {
   constexpr uint32_t WasmMruWrite2DeltaLocal = WasmMruWrite2PageLocal + 1;
   constexpr uint32_t WasmMruRead2PageLocal = WasmMruWrite2DeltaLocal + 1;
   constexpr uint32_t WasmMruRead2DeltaLocal = WasmMruRead2PageLocal + 1;
-  constexpr uint32_t WasmDeferredRetKindLocal = WasmMruRead2DeltaLocal + 1;
+  constexpr uint32_t WasmMruWrite3PageLocal = WasmMruRead2DeltaLocal + 1;
+  constexpr uint32_t WasmMruWrite3DeltaLocal = WasmMruWrite3PageLocal + 1;
+  constexpr uint32_t WasmMruWrite4PageLocal = WasmMruWrite3DeltaLocal + 1;
+  constexpr uint32_t WasmMruWrite4DeltaLocal = WasmMruWrite4PageLocal + 1;
+  constexpr uint32_t WasmMruRead3PageLocal = WasmMruWrite4DeltaLocal + 1;
+  constexpr uint32_t WasmMruRead3DeltaLocal = WasmMruRead3PageLocal + 1;
+  constexpr uint32_t WasmMruRead4PageLocal = WasmMruRead3DeltaLocal + 1;
+  constexpr uint32_t WasmMruRead4DeltaLocal = WasmMruRead4PageLocal + 1;
+  constexpr uint32_t WasmDeferredRetKindLocal = WasmMruRead4DeltaLocal + 1;
   constexpr uint64_t WasmInvalidStackPageSentinel = UINT64_C(0x5A5A5A5A5A5A5001);
 
   inline uint64_t ResolveSignedGuestOffset(uint64_t Base, uint32_t Offset) noexcept {
@@ -487,6 +495,7 @@ namespace Wasm64 {
     bool HasHoistedStackPage = false;
     bool HasMruPageCache = false;
     bool HasDualWriteMru = false;
+    bool HasMultiPageBucketMru = false;
     bool HasLocalBudget = false;
     bool HasHoistedFastSyscall = false;
     bool HasDeferredSyscallR11 = false;
@@ -536,6 +545,58 @@ namespace Wasm64 {
         return {WasmMruWrite2PageLocal, WasmMruWrite2DeltaLocal};
       }
       return {WasmMruWritePageLocal, WasmMruWriteDeltaLocal};
+    }
+
+    static std::pair<uint32_t, uint32_t> GetBucketWriteMruLocals(uint32_t Bucket) noexcept {
+      switch (Bucket & 3u) {
+      case 1: return {WasmMruWrite2PageLocal, WasmMruWrite2DeltaLocal};
+      case 2: return {WasmMruWrite3PageLocal, WasmMruWrite3DeltaLocal};
+      case 3: return {WasmMruWrite4PageLocal, WasmMruWrite4DeltaLocal};
+      default: return {WasmMruWritePageLocal, WasmMruWriteDeltaLocal};
+      }
+    }
+
+    static std::pair<uint32_t, uint32_t> GetBucketReadMruLocals(uint32_t Bucket) noexcept {
+      switch (Bucket & 3u) {
+      case 1: return {WasmMruRead2PageLocal, WasmMruRead2DeltaLocal};
+      case 2: return {WasmMruRead3PageLocal, WasmMruRead3DeltaLocal};
+      case 3: return {WasmMruRead4PageLocal, WasmMruRead4DeltaLocal};
+      default: return {WasmMruReadPageLocal, WasmMruReadDeltaLocal};
+      }
+    }
+
+    static uint32_t ExtractStaticPageBucket(const IR::IRListView& IRView, IR::OrderedNodeWrapper Addr,
+                                            IR::OrderedNodeWrapper Offset = IR::OrderedNodeWrapper {},
+                                            int64_t ExtraOffset = 0) noexcept {
+      int64_t Total = ExtraOffset;
+      auto TryConst = [&](IR::OrderedNodeWrapper W, int64_t& Out) noexcept -> bool {
+        if (W.IsInvalid() || W.IsImmediate()) {
+          return false;
+        }
+        const auto* H = IRView.GetOp<IR::IROp_Header>(W);
+        if (H->Op == IR::IROps::OP_CONSTANT) {
+          Out = static_cast<int64_t>(IRView.GetOp<IR::IROp_Constant>(W)->Constant);
+          return true;
+        }
+        if (H->Op == IR::IROps::OP_INLINECONSTANT) {
+          Out = static_cast<int64_t>(IRView.GetOp<IR::IROp_InlineConstant>(W)->Constant);
+          return true;
+        }
+        return false;
+      };
+      int64_t ConstOff = 0;
+      if (TryConst(Offset, ConstOff)) {
+        Total += ConstOff;
+      } else if (!Addr.IsInvalid() && !Addr.IsImmediate()) {
+        const auto* H = IRView.GetOp<IR::IROp_Header>(Addr);
+        if (H->Op == IR::IROps::OP_ADD) {
+          const auto* Add = IRView.GetOp<IR::IROp_Add>(Addr);
+          if (TryConst(Add->Src2, ConstOff) || TryConst(Add->Src1, ConstOff)) {
+            Total += ConstOff;
+          }
+        }
+      }
+      return static_cast<uint32_t>((static_cast<uint64_t>(Total) >> 12) & 3u);
     }
 
     void GetReadMruLocals(uint32_t BaseLocal, bool FallbackPreferWrite,

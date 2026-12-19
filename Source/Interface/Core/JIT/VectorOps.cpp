@@ -650,16 +650,6 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
     if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
-      bool FallbackPreferWrite = false;
-      if (!Op->Addr.IsInvalid()) {
-        const IR::PhysicalRegister Reg =
-          Op->Addr.IsImmediate() ? IR::PhysicalRegister(Op->Addr) : IR::PhysicalRegister(IR.GetNode(Op->Addr));
-        FallbackPreferWrite = Reg.AsRegClass() == IR::RegClass::GPRFixed &&
-                              (Reg.Reg == FEXCore::X86State::REG_RBP || Reg.Reg == FEXCore::X86State::REG_RSP);
-      }
-      uint32_t FirstPageLocal = 0, FirstDeltaLocal = 0, SecondPageLocal = 0, SecondDeltaLocal = 0;
-      GetReadMruLocals(ResolveBaseLocal(Op->Addr), FallbackPreferWrite,
-                       FirstPageLocal, FirstDeltaLocal, SecondPageLocal, SecondDeltaLocal);
       const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
       auto EmitFPRHostLoad = [&]() {
         if (IROp->Size == IR::OpSize::i128Bit) {
@@ -672,6 +662,58 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         }
         Function.LocalSet(DestLocal);
       };
+
+      if (HasMultiPageBucketMru) {
+        const uint32_t Bucket = LoweringContext::ExtractStaticPageBucket(IR, Op->Addr, Op->Offset);
+        const auto [BucketPageLocal, BucketDeltaLocal] = LoweringContext::GetBucketReadMruLocals(Bucket);
+        Function.LocalTee(WasmMemFastAddrLocal);
+        Function.LocalGet(BucketPageLocal);
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+        Function.I64LeU();
+        Function.IfLikely();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(BucketDeltaLocal);
+        Function.I64Add();
+        Function.LocalSet(WasmMemFastPtrLocal);
+        EmitFPRHostLoad();
+        Function.Else();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+        Function.LocalGet(WasmPageCacheLocal);
+        Function.LocalGet(WasmMemorySeqReadTagLocal);
+        FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+        Function.LocalTee(WasmMemFastPtrLocal);
+        Function.I64Eqz();
+        Function.IfUnlikely();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        EmitGuestMemoryVectorLoad(*this, IROp->Size);
+        Function.LocalSet(DestLocal);
+        Function.Else();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+        Function.I64And();
+        Function.LocalSet(BucketPageLocal);
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Sub();
+        Function.LocalSet(BucketDeltaLocal);
+        EmitFPRHostLoad();
+        Function.End();
+        Function.End();
+        return;
+      }
+
+      bool FallbackPreferWrite = false;
+      if (!Op->Addr.IsInvalid()) {
+        const IR::PhysicalRegister Reg =
+          Op->Addr.IsImmediate() ? IR::PhysicalRegister(Op->Addr) : IR::PhysicalRegister(IR.GetNode(Op->Addr));
+        FallbackPreferWrite = Reg.AsRegClass() == IR::RegClass::GPRFixed &&
+                              (Reg.Reg == FEXCore::X86State::REG_RBP || Reg.Reg == FEXCore::X86State::REG_RSP);
+      }
+      uint32_t FirstPageLocal = 0, FirstDeltaLocal = 0, SecondPageLocal = 0, SecondDeltaLocal = 0;
+      GetReadMruLocals(ResolveBaseLocal(Op->Addr), FallbackPreferWrite,
+                       FirstPageLocal, FirstDeltaLocal, SecondPageLocal, SecondDeltaLocal);
 
       Function.LocalTee(WasmMemFastAddrLocal);
       Function.LocalGet(FirstPageLocal);
