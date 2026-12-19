@@ -225,6 +225,7 @@ endif()
 
 add_library(WafexCodeRuntime STATIC
   Source/Interface/Core/CodeManager.cpp
+  Source/Interface/Core/Runtime/PersistentBlockCache.cpp
   Source/Interface/Utils/LinuxModuleTransport.cpp
   Source/Interface/Thunk/CallbackTrampoline.cpp
   Source/Interface/Thunk/CallbackRegistry.cpp
