@@ -62,9 +62,10 @@ def _parse_op_fields() -> dict[str, set[str]]:
 def _parse_jit_case_blocks(jit_cpp: pathlib.Path) -> dict[str, str]:
     """Extract body text for every `case IR::OP_*:` in JIT.cpp's cache key switch."""
     text = jit_cpp.read_text(encoding="utf-8")
+    switch_count = text.count("switch (Header->Op)")
+    if switch_count != 1:
+        raise AssertionError(f"Expected exactly 1 `switch (Header->Op)` in JIT.cpp, found {switch_count}")
     start = text.find("switch (Header->Op)")
-    if start < 0:
-        raise AssertionError("Could not find `switch (Header->Op)` in JIT.cpp")
     # Extract until the matching `default:` block's `break;`
     end = text.find("default:", start)
     if end < 0:

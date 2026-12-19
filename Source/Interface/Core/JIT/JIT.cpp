@@ -212,7 +212,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 8ULL;
+    constexpr uint64_t JitAbiVersion = 9ULL;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =
@@ -246,6 +246,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           case IR::OP_CONSTANT: {
             const auto* Op = IR->GetOp<IR::IROp_Constant>(Node);
             CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(Op->Constant));
+            // Pad is semantic enum IR::ConstPad (NoPad/etc.), not struct padding.
             CacheKeyHi = MixU64(CacheKeyHi, (uint64_t{static_cast<uint32_t>(Op->MaxBytes)} << 8) | static_cast<uint64_t>(Op->Pad));
             break;
           }
@@ -274,6 +275,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           case IR::OP_EXITFUNCTION: {
             const auto* Op = IR->GetOp<IR::IROp_ExitFunction>(Node);
             CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(Op->Hint));
+            // PatchSiteAddress is a guest address (never a host pointer).
             CacheKeyHi = MixU64(CacheKeyHi, static_cast<uint64_t>(Op->PatchSiteAddress));
             CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(Op->PatchSiteSize));
             break;
@@ -863,7 +865,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
     }
     constexpr uint32_t BlobMagic = 0x42584657U; // "WFXB"
-    constexpr size_t HeaderBytes = 24u;
+    constexpr size_t HeaderBytes = 28u;
     constexpr size_t BranchHintWireBytes = 5u; // uint32_t Offset + uint8_t Value (no padding)
     static_assert(sizeof(CodeEmitter::BranchHint::Offset) == 4 && sizeof(CodeEmitter::BranchHint::Value) == 1);
     const bool Prof = ProfileJitStagesEnabled();
@@ -877,21 +879,23 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       uint32_t NumHints = 0;
       uint32_t NumGuestEntries = 0;
       uint32_t NumExtraCodePages = 0;
+      uint32_t NumHelpers = 0;
       uint32_t BodySize = 0;
       std::memcpy(&Magic, CachedBlob.data() + 0, 4);
       std::memcpy(&NumImports, CachedBlob.data() + 4, 4);
       std::memcpy(&NumHints, CachedBlob.data() + 8, 4);
       std::memcpy(&NumGuestEntries, CachedBlob.data() + 12, 4);
       std::memcpy(&NumExtraCodePages, CachedBlob.data() + 16, 4);
-      std::memcpy(&BodySize, CachedBlob.data() + 20, 4);
-      const uint64_t ExpectedSize =
+      std::memcpy(&NumHelpers, CachedBlob.data() + 20, 4);
+      std::memcpy(&BodySize, CachedBlob.data() + 24, 4);
+      const uint64_t FixedPrefix =
         uint64_t{HeaderBytes} +
         uint64_t{NumImports} * 4ULL +
         uint64_t{NumHints} * uint64_t{BranchHintWireBytes} +
         uint64_t{NumGuestEntries} * 8ULL +
         uint64_t{NumExtraCodePages} * 8ULL +
         uint64_t{BodySize};
-      if (Magic == BlobMagic && ExpectedSize == CachedBlob.size() && BodySize > 0) {
+      if (Magic == BlobMagic && BodySize > 0 && FixedPrefix <= CachedBlob.size()) {
         size_t Off = HeaderBytes;
         Compilation.UsedImports.resize(NumImports);
         if (NumImports > 0) {
@@ -915,8 +919,62 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           Off += size_t{NumExtraCodePages} * 8u;
         }
         Compilation.FunctionBody.assign(CachedBlob.data() + Off, CachedBlob.data() + Off + BodySize);
-        Compilation.GuestEntry = Entry;
-        CacheHit = true;
+        Off += BodySize;
+        // Deserialize InternalHelpers (each self-contained inside the single-block module).
+        bool HelpersOk = true;
+        Compilation.InternalHelpers.clear();
+        Compilation.InternalHelpers.reserve(NumHelpers);
+        for (uint32_t H = 0; H < NumHelpers; ++H) {
+          auto ReadU32 = [&](uint32_t& Out) -> bool {
+            if (CachedBlob.size() - Off < 4u) {
+              return false;
+            }
+            std::memcpy(&Out, CachedBlob.data() + Off, 4u);
+            Off += 4u;
+            return true;
+          };
+          uint32_t NumParams = 0, NumResults = 0, HHints = 0, HBodySize = 0;
+          if (!ReadU32(NumParams) || CachedBlob.size() - Off < NumParams) {
+            HelpersOk = false;
+            break;
+          }
+          WasmCompiledInternalHelper Helper {};
+          Helper.Type.Params.resize(NumParams);
+          for (uint32_t I = 0; I < NumParams; ++I) {
+            Helper.Type.Params[I] = static_cast<CodeEmitter::ValType>(CachedBlob[Off++]);
+          }
+          if (!ReadU32(NumResults) || CachedBlob.size() - Off < NumResults) {
+            HelpersOk = false;
+            break;
+          }
+          Helper.Type.Results.resize(NumResults);
+          for (uint32_t I = 0; I < NumResults; ++I) {
+            Helper.Type.Results[I] = static_cast<CodeEmitter::ValType>(CachedBlob[Off++]);
+          }
+          if (!ReadU32(HHints) || uint64_t{HHints} * uint64_t{BranchHintWireBytes} > CachedBlob.size() - Off) {
+            HelpersOk = false;
+            break;
+          }
+          Helper.BranchHints.resize(HHints);
+          for (uint32_t I = 0; I < HHints; ++I) {
+            std::memcpy(&Helper.BranchHints[I].Offset, CachedBlob.data() + Off, 4u);
+            Helper.BranchHints[I].Value = CachedBlob[Off + 4u];
+            Off += BranchHintWireBytes;
+          }
+          if (!ReadU32(HBodySize) || HBodySize > CachedBlob.size() - Off) {
+            HelpersOk = false;
+            break;
+          }
+          Helper.Body.assign(CachedBlob.data() + Off, CachedBlob.data() + Off + HBodySize);
+          Off += HBodySize;
+          Compilation.InternalHelpers.push_back(std::move(Helper));
+        }
+        if (HelpersOk && Off == CachedBlob.size()) {
+          Compilation.GuestEntry = Entry;
+          CacheHit = true;
+        } else {
+          Compilation = {};
+        }
       }
     }
     if (Prof) {
@@ -941,27 +999,34 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     if (Prof) {
       GetJitStageProfile().WasmLowerNs.fetch_add(JitStageNowNs() - LowerStartNs, std::memory_order_relaxed);
     }
-    // Support both single-block and multiblock regions (serialize GuestEntries + ExtraCodePages).
-    if (UseBlockCache && !Compilation.InternalHelpers.empty() && Prof) {
-      GetJitStageProfile().SkipHelpers.fetch_add(1, std::memory_order_relaxed);
-    }
-    if (UseBlockCache && Compilation.InternalHelpers.empty() && !Compilation.FunctionBody.empty()) {
+    // Support single-block, multiblock (GuestEntries + ExtraCodePages), AND FastMem InternalHelpers.
+    // When UseBlockCache is true, DirectFunctionBaseIndex is unset so helper indices are strictly
+    // UsedImports.size() + 1 + HelperSlot (100% self-contained inside the created module).
+    if (UseBlockCache && !Compilation.FunctionBody.empty()) {
       constexpr uint32_t BlobMagic = 0x42584657U; // "WFXB"
-      constexpr size_t HeaderBytes = 24u;
+      constexpr size_t HeaderBytes = 28u;
       constexpr size_t BranchHintWireBytes = 5u; // uint32_t Offset + uint8_t Value (no padding)
       static_assert(sizeof(CodeEmitter::BranchHint::Offset) == 4 && sizeof(CodeEmitter::BranchHint::Value) == 1);
       const uint32_t NumImports = static_cast<uint32_t>(Compilation.UsedImports.size());
       const uint32_t NumHints = static_cast<uint32_t>(Compilation.BranchHints.size());
       const uint32_t NumGuestEntries = static_cast<uint32_t>(Compilation.GuestEntries.size());
       const uint32_t NumExtraCodePages = static_cast<uint32_t>(Compilation.ExtraCodePages.size());
+      const uint32_t NumHelpers = static_cast<uint32_t>(Compilation.InternalHelpers.size());
       const uint32_t BodySize = static_cast<uint32_t>(Compilation.FunctionBody.size());
-      const uint64_t TotalBytes =
+      uint64_t TotalBytes =
         uint64_t{HeaderBytes} +
         uint64_t{NumImports} * 4ULL +
         uint64_t{NumHints} * uint64_t{BranchHintWireBytes} +
         uint64_t{NumGuestEntries} * 8ULL +
         uint64_t{NumExtraCodePages} * 8ULL +
         uint64_t{BodySize};
+      for (const auto& Helper : Compilation.InternalHelpers) {
+        TotalBytes += 16ULL +
+          uint64_t{Helper.Type.Params.size()} +
+          uint64_t{Helper.Type.Results.size()} +
+          uint64_t{Helper.BranchHints.size()} * uint64_t{BranchHintWireBytes} +
+          uint64_t{Helper.Body.size()};
+      }
       if (TotalBytes > BlockCache.MaxEntryBytes() && Prof) {
         GetJitStageProfile().SkipCap.fetch_add(1, std::memory_order_relaxed);
       }
@@ -972,7 +1037,8 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
         std::memcpy(Blob.data() + 8, &NumHints, 4);
         std::memcpy(Blob.data() + 12, &NumGuestEntries, 4);
         std::memcpy(Blob.data() + 16, &NumExtraCodePages, 4);
-        std::memcpy(Blob.data() + 20, &BodySize, 4);
+        std::memcpy(Blob.data() + 20, &NumHelpers, 4);
+        std::memcpy(Blob.data() + 24, &BodySize, 4);
         size_t Off = HeaderBytes;
         if (NumImports > 0) {
           std::memcpy(Blob.data() + Off, Compilation.UsedImports.data(), size_t{NumImports} * 4u);
@@ -992,6 +1058,36 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           Off += size_t{NumExtraCodePages} * 8u;
         }
         std::memcpy(Blob.data() + Off, Compilation.FunctionBody.data(), BodySize);
+        Off += BodySize;
+        for (const auto& Helper : Compilation.InternalHelpers) {
+          const uint32_t NumParams = static_cast<uint32_t>(Helper.Type.Params.size());
+          std::memcpy(Blob.data() + Off, &NumParams, 4u);
+          Off += 4u;
+          for (uint32_t I = 0; I < NumParams; ++I) {
+            Blob[Off++] = static_cast<uint8_t>(Helper.Type.Params[I]);
+          }
+          const uint32_t NumResults = static_cast<uint32_t>(Helper.Type.Results.size());
+          std::memcpy(Blob.data() + Off, &NumResults, 4u);
+          Off += 4u;
+          for (uint32_t I = 0; I < NumResults; ++I) {
+            Blob[Off++] = static_cast<uint8_t>(Helper.Type.Results[I]);
+          }
+          const uint32_t HHints = static_cast<uint32_t>(Helper.BranchHints.size());
+          std::memcpy(Blob.data() + Off, &HHints, 4u);
+          Off += 4u;
+          for (uint32_t I = 0; I < HHints; ++I) {
+            std::memcpy(Blob.data() + Off, &Helper.BranchHints[I].Offset, 4u);
+            Blob[Off + 4u] = Helper.BranchHints[I].Value;
+            Off += BranchHintWireBytes;
+          }
+          const uint32_t HBodySize = static_cast<uint32_t>(Helper.Body.size());
+          std::memcpy(Blob.data() + Off, &HBodySize, 4u);
+          Off += 4u;
+          if (HBodySize > 0) {
+            std::memcpy(Blob.data() + Off, Helper.Body.data(), HBodySize);
+            Off += HBodySize;
+          }
+        }
         if (BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), Blob) && Prof) {
           GetJitStageProfile().CacheStores.fetch_add(1, std::memory_order_relaxed);
         }
