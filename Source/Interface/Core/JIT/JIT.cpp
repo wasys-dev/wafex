@@ -231,6 +231,13 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
   if (!UseBlockCache) {
     EffectiveImports.DirectFunctionBaseIndex = Manager->NextDefinedFunctionIndex();
   }
+  // TranslatePage bakes a process-local host mmap address into Wasm64 memarg.offset
+  // (MemoryOps.cpp), which segfaults on cross-process cache replay even with ASLR disabled.
+  // Keep it enabled only for non-cached compilations.
+  WasmReadOnlyMemoryReader EffectiveReadOnlyReader = ReadOnlyReader;
+  if (UseBlockCache) {
+    EffectiveReadOnlyReader.TranslatePage = nullptr;
+  }
   uint64_t CacheKeyHi = 0;
   uint64_t CacheKeyLo = 0;
   Wasm64IRCompileResult Compilation {};
@@ -251,7 +258,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 11ULL;
+    constexpr uint64_t JitAbiVersion = 12ULL;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =
@@ -1092,6 +1099,73 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
     }
   }
+  static const bool ValidateBlockCache = []() {
+    const char* Env = std::getenv("WAFEX_PERSISTENT_BLOCK_CACHE_VALIDATE");
+    return Env != nullptr && Env[0] == '1';
+  }();
+  if (CacheHit && ValidateBlockCache) {
+    const Wasm64IRCompileResult Fresh =
+      CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, EffectiveImports, GuestAddressSize, EffectiveReadOnlyReader);
+    auto LogMismatch = [&](const char* Field, size_t Offset, size_t CachedSz, size_t FreshSz) {
+      char Buf[256];
+      const int Len = std::snprintf(
+        Buf, sizeof(Buf),
+        "[wafex-block-cache-validate] MISMATCH entry=0x%llx field=%s off=%zu cached_sz=%zu fresh_sz=%zu\n",
+        static_cast<unsigned long long>(Entry), Field, Offset, CachedSz, FreshSz);
+      if (Len > 0) {
+        (void)::write(STDERR_FILENO, Buf, static_cast<size_t>(std::min(Len, static_cast<int>(sizeof(Buf) - 1))));
+      }
+    };
+    if (Compilation.FunctionBody != Fresh.FunctionBody) {
+      const size_t MinSz = std::min(Compilation.FunctionBody.size(), Fresh.FunctionBody.size());
+      size_t DiffOff = MinSz;
+      for (size_t I = 0; I < MinSz; ++I) {
+        if (Compilation.FunctionBody[I] != Fresh.FunctionBody[I]) {
+          DiffOff = I;
+          break;
+        }
+      }
+      LogMismatch("FunctionBody", DiffOff, Compilation.FunctionBody.size(), Fresh.FunctionBody.size());
+    }
+    if (Compilation.UsedImports != Fresh.UsedImports) {
+      LogMismatch("UsedImports", 0, Compilation.UsedImports.size(), Fresh.UsedImports.size());
+    }
+    bool HintsMatch = (Compilation.BranchHints.size() == Fresh.BranchHints.size());
+    for (size_t I = 0; HintsMatch && I < Compilation.BranchHints.size(); ++I) {
+      if (Compilation.BranchHints[I].Offset != Fresh.BranchHints[I].Offset ||
+          Compilation.BranchHints[I].Value != Fresh.BranchHints[I].Value) {
+        HintsMatch = false;
+      }
+    }
+    if (!HintsMatch) {
+      LogMismatch("BranchHints", 0, Compilation.BranchHints.size(), Fresh.BranchHints.size());
+    }
+    if (Compilation.GuestEntries != Fresh.GuestEntries) {
+      LogMismatch("GuestEntries", 0, Compilation.GuestEntries.size(), Fresh.GuestEntries.size());
+    }
+    if (Compilation.ExtraCodePages != Fresh.ExtraCodePages) {
+      LogMismatch("ExtraCodePages", 0, Compilation.ExtraCodePages.size(), Fresh.ExtraCodePages.size());
+    }
+    bool HelpersMatch = (Compilation.InternalHelpers.size() == Fresh.InternalHelpers.size());
+    size_t HelperDiff = 0;
+    for (size_t I = 0; HelpersMatch && I < Compilation.InternalHelpers.size(); ++I) {
+      const auto& C = Compilation.InternalHelpers[I];
+      const auto& F = Fresh.InternalHelpers[I];
+      bool HHintsOk = (C.BranchHints.size() == F.BranchHints.size());
+      for (size_t J = 0; HHintsOk && J < C.BranchHints.size(); ++J) {
+        if (C.BranchHints[J].Offset != F.BranchHints[J].Offset || C.BranchHints[J].Value != F.BranchHints[J].Value) {
+          HHintsOk = false;
+        }
+      }
+      if (C.Type.Params != F.Type.Params || C.Type.Results != F.Type.Results || !HHintsOk || C.Body != F.Body) {
+        HelpersMatch = false;
+        HelperDiff = I;
+      }
+    }
+    if (!HelpersMatch) {
+      LogMismatch("InternalHelpers", HelperDiff, Compilation.InternalHelpers.size(), Fresh.InternalHelpers.size());
+    }
+  }
   if (!CacheHit) {
     if (!UseBlockCache && !EffectiveImports.DirectFunctionBaseIndex.has_value()) {
       EffectiveImports.DirectFunctionBaseIndex = Manager->NextDefinedFunctionIndex();
@@ -1099,7 +1173,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     const bool Prof = ProfileJitStagesEnabled();
     const uint64_t LowerStartNs = Prof ? JitStageNowNs() : 0;
     Compilation =
-      CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, EffectiveImports, GuestAddressSize, ReadOnlyReader);
+      CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, EffectiveImports, GuestAddressSize, EffectiveReadOnlyReader);
     if (Prof) {
       GetJitStageProfile().WasmLowerNs.fetch_add(JitStageNowNs() - LowerStartNs, std::memory_order_relaxed);
     }
