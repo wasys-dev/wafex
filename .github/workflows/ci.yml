@@ -395,6 +395,7 @@ jobs:
             CONFIG_INC="/tmp/wafex-wasm64-gui-build/include"
           fi
           TOOLCHAIN="$PWD/External/FEX/Data/CMake/toolchain_wasm64.cmake"
+          export WASM64_SDK_ROOT="$SDK_ROOT"
 
           for spec in \
             "libGL:FEX_LIBGL_THUNK_SIDE:GL-host-64:libGL-host.so" \
@@ -414,6 +415,7 @@ jobs:
               -DFEX_HOST_THUNKGEN:FILEPATH="$THUNKGEN" \
               -DFEX_X86_DEV_ROOTFS:PATH="/" \
               -DWAFEX_SDK_ROOT:PATH="$SDK_ROOT" \
+              -DWASM64_SDK_ROOT:PATH="$SDK_ROOT" \
               -DWAFEX_MAX_MEMORY_PAGES:STRING="$MAX_MEMORY_PAGES" \
               -DWASM64_MAX_MEMORY_PAGES:STRING="$MAX_MEMORY_PAGES" \
               -DCMAKE_MAKE_PROGRAM:FILEPATH="$(command -v ninja)" \
