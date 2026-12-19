@@ -223,3 +223,136 @@ jobs:
           path: ${{ runner.temp }}/wafex-wasm64/
           if-no-files-found: error
           retention-days: 14
+
+  build-wasm64-gui:
+    name: Build Wasm64 GUI Bridge (wafex + wafex-server)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Initialize External/FEX & required build submodules
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 External/FEX
+          git -C External/FEX submodule update --init --depth 1 \
+            Source/Common/cpp-optparse \
+            External/fmt \
+            External/xxhash \
+            External/drm-headers \
+            External/jemalloc_glibc \
+            External/range-v3 \
+            External/unordered_dense \
+            External/rpmalloc \
+            External/Catch2 \
+            External/vixl \
+            External/tracy \
+            External/Vulkan-Headers \
+            External/zydis
+
+      - uses: nixbuild/nix-quick-install-action@v35
+
+      - name: Install Wasm64 build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build zstd ccache python3 jq curl
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-wasm64-gui-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            ccache-wasm64-gui-${{ runner.os }}-
+            ccache-wasm64-${{ runner.os }}-
+
+      - name: Download & import Linux64-ABI Wasm64 SDK closure into /nix/store
+        id: sdk
+        env:
+          SDK_TAG: ${{ inputs.sdk_release_tag || 'sdk-736384fad' }}
+        run: |
+          set -euo pipefail
+          BASE_URL="https://github.com/wasys-dev/distro/releases/download/${SDK_TAG}"
+          MANIFEST="/tmp/sdk-manifest.json"
+          ARCHIVE="/tmp/sdk-closure.nar.zst"
+          curl -fL --retry 3 -o "$MANIFEST" "${BASE_URL}/sdk-manifest.json"
+          curl -fL --retry 3 -o "$ARCHIVE" "${BASE_URL}/sdk-closure.nar.zst"
+          EXPECTED_SHA="$(jq -r '.closureSha256' "$MANIFEST")"
+          ACTUAL_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          test "$EXPECTED_SHA" = "$ACTUAL_SHA"
+          zstd -dc "$ARCHIVE" | nix-store --import >/dev/null
+          rm -f "$ARCHIVE"
+          SDK_ROOT="$(jq -r '.sdkPath' "$MANIFEST")"
+          test -d "$SDK_ROOT"
+          echo "sdk_tag=$SDK_TAG" >> "$GITHUB_OUTPUT"
+          echo "sdk_root=$SDK_ROOT" >> "$GITHUB_OUTPUT"
+
+      - name: Configure & build Wasm64 wafex + wafex-server (GUI bridge ON)
+        env:
+          SDK_ROOT: ${{ steps.sdk.outputs.sdk_root }}
+          WAFEX_BUILD_TARGETS: "FEX FEXServer"
+          CMAKE_BUILD_PARALLEL_LEVEL: ${{ runner.arch == 'X64' && '4' || '4' }}
+        run: |
+          set -euo pipefail
+          CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)" \
+            scripts/build-fex-sdk-wasm64.sh \
+            --sdk-root "$SDK_ROOT" \
+            --build-thunks OFF \
+            --software-mappings ON \
+            --code-arena ON \
+            --gui-bridge ON \
+            --source-dir "$PWD/External/FEX" \
+            --build-dir /tmp/wafex-wasm64-gui-build
+
+      - name: Stage Wasm64 GUI bridge artifacts & metadata
+        env:
+          SDK_TAG: ${{ steps.sdk.outputs.sdk_tag }}
+          SDK_ROOT: ${{ steps.sdk.outputs.sdk_root }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/wafex-wasm64-gui"
+          mkdir -p "$OUT"
+          cp /tmp/wafex-wasm64-gui-build/Bin/wafex "$OUT/wafex"
+          if [[ -f /tmp/wafex-wasm64-gui-build/Bin/wafex-server ]]; then
+            cp /tmp/wafex-wasm64-gui-build/Bin/wafex-server "$OUT/wafex-server"
+          elif [[ -f /tmp/wafex-wasm64-gui-build/External/FEX/Bin/FEXServer ]]; then
+            cp /tmp/wafex-wasm64-gui-build/External/FEX/Bin/FEXServer "$OUT/wafex-server"
+          fi
+          if [[ -f /tmp/wafex-wasm64-gui-build/wafex-runtime-artifacts.json ]]; then
+            cp /tmp/wafex-wasm64-gui-build/wafex-runtime-artifacts.json "$OUT/"
+          fi
+          WAFEX_SHA256="$(sha256sum "$OUT/wafex" | awk '{print $1}')"
+          SERVER_SHA256=""
+          if [[ -f "$OUT/wafex-server" ]]; then
+            SERVER_SHA256="$(sha256sum "$OUT/wafex-server" | awk '{print $1}')"
+          fi
+          FEX_COMMIT="$(git -C External/FEX rev-parse HEAD)"
+          jq -n \
+            --arg wafex_commit "${GITHUB_SHA}" \
+            --arg fex_commit "$FEX_COMMIT" \
+            --arg sdk_release_tag "$SDK_TAG" \
+            --arg sdk_root "$SDK_ROOT" \
+            --arg wafex_sha256 "$WAFEX_SHA256" \
+            --arg wafex_server_sha256 "$SERVER_SHA256" \
+            --argjson gui_bridge true \
+            '{
+              wafex_commit: $wafex_commit,
+              fex_commit: $fex_commit,
+              sdk_release_tag: $sdk_release_tag,
+              sdk_root: $sdk_root,
+              wafex_sha256: $wafex_sha256,
+              wafex_server_sha256: $wafex_server_sha256,
+              gui_bridge: $gui_bridge
+            }' > "$OUT/build-metadata.json"
+          ls -lh "$OUT"
+          cat "$OUT/build-metadata.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wafex-wasm64-gui
+          path: ${{ runner.temp }}/wafex-wasm64-gui/
+          if-no-files-found: error
+          retention-days: 14
