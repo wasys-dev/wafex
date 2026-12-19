@@ -26,7 +26,7 @@ public:
     std::string CacheDir;
     size_t MaxEntryBytes = 4u * 1024u * 1024u;
     size_t MaxMemoryBytes = 64u * 1024u * 1024u;
-    size_t MaxPackBytes = 256u * 1024u * 1024u;
+    size_t MaxPackBytes = 512u * 1024u * 1024u;
     size_t MaxEntries = 65536u;
   };
 
@@ -79,21 +79,24 @@ private:
     }
   };
 
-  struct MemEntry final {
-    std::vector<uint8_t> Bytes;
-    bool UnseenDiskEntry = false;
+  struct DiskEntry final {
+    uint64_t PayloadOffset = 0;
+    uint32_t PayloadSize = 0;
+    uint64_t PayloadHash = 0;
   };
 
   std::string PackPath() const;
   void EnsurePackLoaded() noexcept;
-  void InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes, bool FromDisk) noexcept;
+  void InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes) noexcept;
 
   Config Cfg;
   mutable std::mutex Mutex;
   std::once_flag PackLoadOnce;
-  std::unordered_map<CacheKey, MemEntry, CacheKeyHash> MemoryEntries;
+  std::unordered_map<CacheKey, std::vector<uint8_t>, CacheKeyHash> MemoryEntries;
+  std::unordered_map<CacheKey, DiskEntry, CacheKeyHash> DiskIndex;
   size_t CurrentMemoryBytes = 0;
   size_t PackFileBytes = 0;
+  int PackReadFd = -1;
   int PackFd = -1;
   Stats Counters {};
 };

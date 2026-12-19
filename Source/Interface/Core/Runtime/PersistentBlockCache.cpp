@@ -42,10 +42,10 @@ bool WriteAll(int Fd, const uint8_t* Data, size_t Size) noexcept {
 }
 
 // Returns number of bytes read (< Size only on EOF or hard error).
-size_t ReadExactOrPartial(int Fd, uint8_t* Data, size_t Size) noexcept {
+size_t PreadExactOrPartial(int Fd, uint8_t* Data, size_t Size, uint64_t Offset) noexcept {
   size_t Total = 0;
   while (Total < Size) {
-    const ssize_t N = ::read(Fd, Data + Total, Size - Total);
+    const ssize_t N = ::pread(Fd, Data + Total, Size - Total, static_cast<off_t>(Offset + Total));
     if (N < 0 && errno == EINTR) {
       continue;
     }
@@ -67,6 +67,10 @@ PersistentBlockCache::PersistentBlockCache(Config Cfg_) : Cfg(std::move(Cfg_)) {
 
 PersistentBlockCache::~PersistentBlockCache() {
   std::lock_guard Lock(Mutex);
+  if (PackReadFd >= 0) {
+    ::close(PackReadFd);
+    PackReadFd = -1;
+  }
   if (PackFd >= 0) {
     ::close(PackFd);
     PackFd = -1;
@@ -117,64 +121,54 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
     if (St.st_size > 0) {
       LocalFileBytes = static_cast<size_t>(St.st_size);
     }
-    const size_t ReadCap = (LocalFileBytes > 0 && LocalFileBytes < Cfg.MaxPackBytes) ? LocalFileBytes : Cfg.MaxPackBytes;
-    // Read the pack file in a single contiguous buffer (1 syscall instead of 2 per record).
-    std::vector<uint8_t> FileBuf;
-    if (ReadCap > 0) {
-      FileBuf.resize(ReadCap);
-      const size_t GotBytes = ReadExactOrPartial(Fd, FileBuf.data(), ReadCap);
-      FileBuf.resize(GotBytes);
-    }
-    ::close(Fd);
-
-    std::vector<std::pair<CacheKey, std::vector<uint8_t>>> Parsed;
+    const size_t ScanLimit = (LocalFileBytes < Cfg.MaxPackBytes) ? LocalFileBytes : Cfg.MaxPackBytes;
+    // Lazy DiskIndex: scan only 48-byte RecordHeaders via pread(); verify PayloadHash on Lookup().
+    std::unordered_map<CacheKey, DiskEntry, CacheKeyHash> LocalIndex;
     uint64_t LocalCorrupt = 0;
-    size_t Pos = 0;
-    while (Pos < FileBuf.size()) {
-      const size_t Remaining = FileBuf.size() - Pos;
-      if (Remaining < sizeof(RecordHeader)) {
+    uint64_t Pos = 0;
+    while (Pos < ScanLimit) {
+      if (ScanLimit - Pos < sizeof(RecordHeader)) {
         ++LocalCorrupt;
         break;
       }
       RecordHeader Hdr {};
-      std::memcpy(&Hdr, FileBuf.data() + Pos, sizeof(Hdr));
-      Pos += sizeof(Hdr);
+      const size_t GotHdr = PreadExactOrPartial(Fd, reinterpret_cast<uint8_t*>(&Hdr), sizeof(Hdr), Pos);
+      if (GotHdr != sizeof(Hdr)) {
+        ++LocalCorrupt;
+        break;
+      }
+      const uint64_t PayloadOffset = Pos + sizeof(Hdr);
       if (std::memcmp(Hdr.Magic, CacheMagic, sizeof(CacheMagic)) != 0 ||
           Hdr.Version != CacheFormatVersion ||
           Hdr.PayloadSize == 0 ||
           Hdr.PayloadSize > Cfg.MaxEntryBytes ||
-          Hdr.PayloadSize > FileBuf.size() - Pos) {
+          Hdr.PayloadSize > ScanLimit - PayloadOffset) {
         ++LocalCorrupt;
         break;
       }
-      const std::span<const uint8_t> Payload(FileBuf.data() + Pos, Hdr.PayloadSize);
-      Pos += Hdr.PayloadSize;
-      if (HashBytes64(Payload) != Hdr.PayloadHash) {
-        ++LocalCorrupt;
-        break;
+      const CacheKey Key {Hdr.KeyHi, Hdr.KeyLo, Hdr.GuestArch};
+      if (Cfg.MaxEntries > 0 && (LocalIndex.size() < Cfg.MaxEntries || LocalIndex.find(Key) != LocalIndex.end())) {
+        LocalIndex.insert_or_assign(Key, DiskEntry {PayloadOffset, Hdr.PayloadSize, Hdr.PayloadHash});
       }
-      Parsed.emplace_back(CacheKey {Hdr.KeyHi, Hdr.KeyLo, Hdr.GuestArch},
-                          std::vector<uint8_t>(Payload.begin(), Payload.end()));
+      Pos = PayloadOffset + Hdr.PayloadSize;
     }
 
     std::lock_guard Lock(Mutex);
+    PackReadFd = Fd;
     PackFileBytes = LocalFileBytes;
     Counters.CorruptRejections += LocalCorrupt;
-    for (auto& [Key, Bytes] : Parsed) {
-      InsertMemoryLocked(Key, std::move(Bytes), /*FromDisk=*/true);
-    }
+    DiskIndex = std::move(LocalIndex);
   });
 }
 
-void PersistentBlockCache::InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes, bool FromDisk) noexcept {
+void PersistentBlockCache::InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes) noexcept {
   if (Bytes.size() > Cfg.MaxMemoryBytes || Cfg.MaxEntries == 0) {
     return;
   }
   if (auto It = MemoryEntries.find(Key); It != MemoryEntries.end()) {
-    CurrentMemoryBytes -= It->second.Bytes.size();
+    CurrentMemoryBytes -= It->second.size();
     CurrentMemoryBytes += Bytes.size();
-    It->second.Bytes = std::move(Bytes);
-    It->second.UnseenDiskEntry = FromDisk;
+    It->second = std::move(Bytes);
     return;
   }
   if (MemoryEntries.size() >= Cfg.MaxEntries || CurrentMemoryBytes + Bytes.size() > Cfg.MaxMemoryBytes) {
@@ -182,7 +176,7 @@ void PersistentBlockCache::InsertMemoryLocked(const CacheKey& Key, std::vector<u
     CurrentMemoryBytes = 0;
   }
   CurrentMemoryBytes += Bytes.size();
-  MemoryEntries.emplace(Key, MemEntry {std::move(Bytes), FromDisk});
+  MemoryEntries.emplace(Key, std::move(Bytes));
 }
 
 bool PersistentBlockCache::Lookup(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestArch,
@@ -193,14 +187,26 @@ bool PersistentBlockCache::Lookup(uint64_t KeyHi, uint64_t KeyLo, uint32_t Guest
   const CacheKey Key {KeyHi, KeyLo, GuestArch};
   std::lock_guard Lock(Mutex);
   if (auto It = MemoryEntries.find(Key); It != MemoryEntries.end()) {
-    OutBytes = It->second.Bytes;
-    if (It->second.UnseenDiskEntry) {
-      It->second.UnseenDiskEntry = false;
-      ++Counters.DiskHits;
-    } else {
-      ++Counters.MemoryHits;
-    }
+    OutBytes = It->second;
+    ++Counters.MemoryHits;
     return true;
+  }
+  if (PackReadFd >= 0) {
+    if (auto DiskIt = DiskIndex.find(Key); DiskIt != DiskIndex.end()) {
+      const DiskEntry Entry = DiskIt->second;
+      std::vector<uint8_t> Buf(Entry.PayloadSize);
+      const size_t Got = PreadExactOrPartial(PackReadFd, Buf.data(), Entry.PayloadSize, Entry.PayloadOffset);
+      if (Got != Entry.PayloadSize || HashBytes64(Buf) != Entry.PayloadHash) {
+        DiskIndex.erase(DiskIt);
+        ++Counters.CorruptRejections;
+        ++Counters.Misses;
+        return false;
+      }
+      OutBytes = Buf;
+      InsertMemoryLocked(Key, std::move(Buf));
+      ++Counters.DiskHits;
+      return true;
+    }
   }
   ++Counters.Misses;
   return false;
@@ -216,7 +222,7 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
   }
   const CacheKey Key {KeyHi, KeyLo, GuestArch};
   std::lock_guard Lock(Mutex);
-  InsertMemoryLocked(Key, std::vector<uint8_t>(Bytes.begin(), Bytes.end()), /*FromDisk=*/false);
+  InsertMemoryLocked(Key, std::vector<uint8_t>(Bytes.begin(), Bytes.end()));
   ++Counters.Stores;
   if (!Enabled()) {
     return true;
@@ -236,14 +242,26 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
     if (::fstat(PackFd, &St) == 0 && St.st_size > 0) {
       PackFileBytes = static_cast<size_t>(St.st_size);
     }
+    if (PackReadFd < 0) {
+      const int RdFd = ::open(Path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+      if (RdFd >= 0) {
+        struct stat RdSt {};
+        if (::fstat(RdFd, &RdSt) == 0 && S_ISREG(RdSt.st_mode)) {
+          PackReadFd = RdFd;
+        } else {
+          ::close(RdFd);
+        }
+      }
+    }
   }
+  const uint64_t PayloadHash = HashBytes64(Bytes);
   const RecordHeader Hdr {
     .Magic = {'W', 'F', 'X', 'P', 'K', '0', '0', '1'},
     .Version = CacheFormatVersion,
     .GuestArch = GuestArch,
     .KeyHi = KeyHi,
     .KeyLo = KeyLo,
-    .PayloadHash = HashBytes64(Bytes),
+    .PayloadHash = PayloadHash,
     .PayloadSize = static_cast<uint32_t>(Bytes.size()),
     .Reserved = 0,
   };
@@ -254,6 +272,10 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
   if (!WriteAll(PackFd, Record.data(), Record.size())) {
     (void)::ftruncate(PackFd, static_cast<off_t>(PackFileBytes));
     return false;
+  }
+  const uint64_t PayloadOffset = static_cast<uint64_t>(PackFileBytes) + sizeof(RecordHeader);
+  if (Cfg.MaxEntries > 0 && (DiskIndex.size() < Cfg.MaxEntries || DiskIndex.find(Key) != DiskIndex.end())) {
+    DiskIndex.insert_or_assign(Key, DiskEntry {PayloadOffset, static_cast<uint32_t>(Bytes.size()), PayloadHash});
   }
   PackFileBytes += Record.size();
   return true;

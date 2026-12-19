@@ -141,7 +141,12 @@ int main() {
     assert(Recovered.GetStats().CorruptRejections == 1);
   }
 
-  // 7. Corruption detection rejects tampered payload cleanly.
+  // 7. Corruption detection rejects tampered payload cleanly (lazy hash verify on Lookup).
+  RemoveDirContents(Dir);
+  {
+    PersistentBlockCache Seed({.CacheDir = Dir, .MaxEntryBytes = 1024});
+    assert(Seed.Store(KeyHi, KeyLo, ArchX86, SampleModule));
+  }
   FlipFirstPayloadByte(Dir);
   {
     PersistentBlockCache Verify({.CacheDir = Dir, .MaxEntryBytes = 1024});
