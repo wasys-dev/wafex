@@ -1014,6 +1014,31 @@ namespace {
     Function.IfLikely();
     EmitFastScalarBody();
     Function.Else();
+    // x86 cvtsd2ss under MXCSR=0x9FC0 applies DAZ to f64 input + FTZ to f32 output;
+    // cvtss2sd applies DAZ to f32 input (promoted f64 output is never subnormal).
+    EmitCheckFtzDazMXCSR(Context);
+    Function.IfLikely();
+    if (!DeadResult) {
+      if (SourceElementSize == IR::OpSize::i64Bit) {
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, false);
+        Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ scalar f64->f32 source");
+        Function.F32DemoteF64();
+        Function.F32x4Splat();
+        Function.LocalSet(WasmSystemVectorLocal);
+        EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, true);
+        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract FTZ scalar f64->f32 result");
+        Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert FTZ/DAZ scalar f64->f32 result");
+      } else {
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, true);
+        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ scalar f32->f64 source");
+        Function.F64PromoteF32();
+        Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert DAZ scalar f32->f64 result");
+      }
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    }
+    Function.Else();
 
     Function.I64Const(0);
     Function.LocalSet(WasmArithmeticResultLocal);
@@ -1051,6 +1076,7 @@ namespace {
       }
       Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
+    Function.End();
     Function.End();
   }
 

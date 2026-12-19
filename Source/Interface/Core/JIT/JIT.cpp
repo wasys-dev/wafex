@@ -18,10 +18,60 @@
 #include <FEXCore/Utils/LogManager.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <span>
 
 namespace FEXCore::CPU {
+namespace {
+  struct WafexJitStageProfile {
+    std::atomic<uint64_t> CacheLookupNs {0};
+    std::atomic<uint64_t> WasmLowerNs {0};
+    std::atomic<uint64_t> ArenaFlushNs {0};
+    std::atomic<uint64_t> CacheHits {0};
+    std::atomic<uint64_t> CacheMisses {0};
+    std::atomic<uint64_t> CacheStores {0};
+  };
+
+  bool ProfileJitStagesEnabled() noexcept {
+    static const bool Enabled = []() {
+      const char* V = std::getenv("WAFEX_PROFILE_JIT_STAGES");
+      return V && V[0] == '1' && V[1] == '\0';
+    }();
+    return Enabled;
+  }
+
+  WafexJitStageProfile& GetJitStageProfile() noexcept {
+    static WafexJitStageProfile Profile;
+    static const bool Registered = []() {
+      if (ProfileJitStagesEnabled()) {
+        std::atexit([]() {
+          const auto& P = GetJitStageProfile();
+          std::fprintf(stderr,
+                       "[wafex-jit-profile] lookup=%.2fms lower=%.2fms flush=%.2fms hits=%llu misses=%llu stores=%llu\n",
+                       double(P.CacheLookupNs.load(std::memory_order_relaxed)) / 1e6,
+                       double(P.WasmLowerNs.load(std::memory_order_relaxed)) / 1e6,
+                       double(P.ArenaFlushNs.load(std::memory_order_relaxed)) / 1e6,
+                       static_cast<unsigned long long>(P.CacheHits.load(std::memory_order_relaxed)),
+                       static_cast<unsigned long long>(P.CacheMisses.load(std::memory_order_relaxed)),
+                       static_cast<unsigned long long>(P.CacheStores.load(std::memory_order_relaxed)));
+        });
+      }
+      return true;
+    }();
+    (void)Registered;
+    return Profile;
+  }
+
+  inline uint64_t JitStageNowNs() noexcept {
+    return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+  }
+} // namespace
 Wasm64JITCore::Wasm64JITCore(FEXCore::Context::ContextImpl* Context, FEXCore::Core::InternalThreadState* Thread, CodeManager& CodeManager)
   : CPUBackend(*Context, Thread)
   , Manager(&CodeManager) {
@@ -145,7 +195,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 5ULL;
+    constexpr uint64_t JitAbiVersion = 6ULL;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =
@@ -460,6 +510,9 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     }
     constexpr uint32_t BlobMagic = 0x42584657U; // "WFXB"
     constexpr size_t HeaderBytes = 24u;
+    constexpr size_t BranchHintWireBytes = 5u; // uint32_t Offset + uint8_t Value (no padding)
+    const bool Prof = ProfileJitStagesEnabled();
+    const uint64_t LookupStartNs = Prof ? JitStageNowNs() : 0;
     std::vector<uint8_t> CachedBlob;
     if (UseBlockCache &&
         BlockCache.Lookup(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), CachedBlob) &&
@@ -479,7 +532,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       const uint64_t ExpectedSize =
         uint64_t{HeaderBytes} +
         uint64_t{NumImports} * 4ULL +
-        uint64_t{NumHints} * uint64_t{sizeof(CodeEmitter::BranchHint)} +
+        uint64_t{NumHints} * uint64_t{BranchHintWireBytes} +
         uint64_t{NumGuestEntries} * 8ULL +
         uint64_t{NumExtraCodePages} * 8ULL +
         uint64_t{BodySize};
@@ -491,10 +544,10 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           Off += size_t{NumImports} * 4u;
         }
         Compilation.BranchHints.resize(NumHints);
-        if (NumHints > 0) {
-          std::memcpy(Compilation.BranchHints.data(), CachedBlob.data() + Off,
-                      size_t{NumHints} * sizeof(CodeEmitter::BranchHint));
-          Off += size_t{NumHints} * sizeof(CodeEmitter::BranchHint);
+        for (uint32_t I = 0; I < NumHints; ++I) {
+          std::memcpy(&Compilation.BranchHints[I].Offset, CachedBlob.data() + Off, 4u);
+          Compilation.BranchHints[I].Value = CachedBlob[Off + 4u];
+          Off += BranchHintWireBytes;
         }
         Compilation.GuestEntries.resize(NumGuestEntries);
         if (NumGuestEntries > 0) {
@@ -511,17 +564,32 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
         CacheHit = true;
       }
     }
+    if (Prof) {
+      auto& P = GetJitStageProfile();
+      P.CacheLookupNs.fetch_add(JitStageNowNs() - LookupStartNs, std::memory_order_relaxed);
+      if (CacheHit) {
+        P.CacheHits.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        P.CacheMisses.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
   }
   if (!CacheHit) {
     if (!UseBlockCache && !EffectiveImports.DirectFunctionBaseIndex.has_value()) {
       EffectiveImports.DirectFunctionBaseIndex = Manager->NextDefinedFunctionIndex();
     }
+    const bool Prof = ProfileJitStagesEnabled();
+    const uint64_t LowerStartNs = Prof ? JitStageNowNs() : 0;
     Compilation =
       CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, EffectiveImports, GuestAddressSize, ReadOnlyReader);
+    if (Prof) {
+      GetJitStageProfile().WasmLowerNs.fetch_add(JitStageNowNs() - LowerStartNs, std::memory_order_relaxed);
+    }
     // Support both single-block and multiblock regions (serialize GuestEntries + ExtraCodePages).
     if (UseBlockCache && Compilation.InternalHelpers.empty() && !Compilation.FunctionBody.empty()) {
       constexpr uint32_t BlobMagic = 0x42584657U; // "WFXB"
       constexpr size_t HeaderBytes = 24u;
+      constexpr size_t BranchHintWireBytes = 5u; // uint32_t Offset + uint8_t Value (no padding)
       const uint32_t NumImports = static_cast<uint32_t>(Compilation.UsedImports.size());
       const uint32_t NumHints = static_cast<uint32_t>(Compilation.BranchHints.size());
       const uint32_t NumGuestEntries = static_cast<uint32_t>(Compilation.GuestEntries.size());
@@ -530,7 +598,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       const uint64_t TotalBytes =
         uint64_t{HeaderBytes} +
         uint64_t{NumImports} * 4ULL +
-        uint64_t{NumHints} * uint64_t{sizeof(CodeEmitter::BranchHint)} +
+        uint64_t{NumHints} * uint64_t{BranchHintWireBytes} +
         uint64_t{NumGuestEntries} * 8ULL +
         uint64_t{NumExtraCodePages} * 8ULL +
         uint64_t{BodySize};
@@ -547,10 +615,10 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           std::memcpy(Blob.data() + Off, Compilation.UsedImports.data(), size_t{NumImports} * 4u);
           Off += size_t{NumImports} * 4u;
         }
-        if (NumHints > 0) {
-          std::memcpy(Blob.data() + Off, Compilation.BranchHints.data(),
-                      size_t{NumHints} * sizeof(CodeEmitter::BranchHint));
-          Off += size_t{NumHints} * sizeof(CodeEmitter::BranchHint);
+        for (uint32_t I = 0; I < NumHints; ++I) {
+          std::memcpy(Blob.data() + Off, &Compilation.BranchHints[I].Offset, 4u);
+          Blob[Off + 4u] = Compilation.BranchHints[I].Value;
+          Off += BranchHintWireBytes;
         }
         if (NumGuestEntries > 0) {
           std::memcpy(Blob.data() + Off, Compilation.GuestEntries.data(), size_t{NumGuestEntries} * 8u);
@@ -561,7 +629,9 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           Off += size_t{NumExtraCodePages} * 8u;
         }
         std::memcpy(Blob.data() + Off, Compilation.FunctionBody.data(), BodySize);
-        (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), Blob);
+        if (BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), Blob) && Prof) {
+          GetJitStageProfile().CacheStores.fetch_add(1, std::memory_order_relaxed);
+        }
       }
     }
   }
@@ -577,7 +647,12 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     Body, BlockType, nullptr, std::span<const uint32_t>{Compilation.UsedImports},
     std::span<const WasmInternalHelper>{InternalHelpers},
     std::span<const CodeEmitter::BranchHint>{Compilation.BranchHints});
+  const bool ProfFlush = ProfileJitStagesEnabled();
+  const uint64_t FlushStartNs = ProfFlush ? JitStageNowNs() : 0;
   const bool Flushed = Handle.Valid() && Manager->Flush();
+  if (ProfFlush) {
+    GetJitStageProfile().ArenaFlushNs.fetch_add(JitStageNowNs() - FlushStartNs, std::memory_order_relaxed);
+  }
   const auto Slot = Flushed ? Manager->ResolveFunction(Handle) : std::nullopt;
   if (!Slot.has_value()) {
     if (Handle.Valid()) {
