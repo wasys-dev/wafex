@@ -963,7 +963,8 @@ namespace {
           }
         }
         const bool IsSignalReturnSyscall =
-          IsNonX86Guest ? false : (Is64BitMode ? (SyscallNumber == 15) : (SyscallNumber == 173 || SyscallNumber == 119));
+          IsNonX86Guest ? (GuestArch == FEXCore::GuestArch::Arm64 && SyscallNumber == 139ULL)
+                        : (Is64BitMode ? (SyscallNumber == 15) : (SyscallNumber == 173 || SyscallNumber == 119));
         if (!CompatInt80 && IsSignalReturnSyscall) {
           if (Mode == DispatchMode::SignalHandler && Frame->WasmSignalHandlerDepth == SignalHandlerDepth &&
               Frame->WasmSyscallDepth == SyscallDepth) {

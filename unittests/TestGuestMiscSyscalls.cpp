@@ -762,6 +762,12 @@ int main() {
     assert(DispatcherSrc.find("IsNonX86Guest") != std::string::npos);
     assert(DispatcherSrc.find("GuestArch == FEXCore::GuestArch::Arm32 ? 1ULL : 93ULL") != std::string::npos ||
            DispatcherSrc.find("(GuestArch == FEXCore::GuestArch::Arm32) ? 1ULL : 93ULL") != std::string::npos);
+
+    // 29. Arm64 rt_sigaction / rt_sigreturn guest signal frame delivery and trampoline.
+    const std::string SigDelivSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SignalDelivery.cpp");
+    assert(SigDelivSrc.find("Arm64RTSigFrame") != std::string::npos);
+    assert(SigDelivSrc.find("GetOrCreateArm64SigreturnTrampoline") != std::string::npos);
+    assert(DispatcherSrc.find("SyscallNumber == 139ULL") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

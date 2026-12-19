@@ -16,6 +16,7 @@
 #include <ArchHelpers/UContext.h>
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include "Interface/Core/Dispatcher/ExitReason.h"
 #include <FEXCore/Utils/LogManager.h>
@@ -27,6 +28,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -258,11 +260,94 @@ namespace {
     uint64_t ExpectedHandlerRestoreRSP {};
     uint32_t WasmFPControl {};
     bool Is64Bit {};
+    bool IsArm64 {};
     bool IsRealtime32 {};
     bool SupportsAVX {};
     bool FrameUsesAltStack {};
     uint64_t (*RestoreFn)(FlattenedSignalEntry&, FEXCore::Core::CpuStateFrame*) {};
   };
+
+  struct Arm64FpsimdContext {
+    uint32_t magic;
+    uint32_t size;
+    uint32_t fpsr;
+    uint32_t fpcr;
+    uint64_t vregs[32][2];
+  };
+  static_assert(sizeof(Arm64FpsimdContext) == 528);
+
+  struct Arm64MContext {
+    uint64_t fault_address;
+    uint64_t regs[31];
+    uint64_t sp;
+    uint64_t pc;
+    uint64_t pstate;
+    alignas(16) uint8_t reserved[4096];
+  };
+  static_assert(offsetof(Arm64MContext, regs) == 8);
+  static_assert(offsetof(Arm64MContext, sp) == 256);
+  static_assert(offsetof(Arm64MContext, pc) == 264);
+  static_assert(offsetof(Arm64MContext, pstate) == 272);
+  static_assert(offsetof(Arm64MContext, reserved) == 288);
+
+  struct Arm64StackT {
+    uint64_t ss_sp;
+    int32_t ss_flags;
+    uint32_t pad;
+    uint64_t ss_size;
+  };
+  static_assert(sizeof(Arm64StackT) == 24);
+
+  struct Arm64UContext {
+    uint64_t uc_flags;
+    uint64_t uc_link;
+    Arm64StackT uc_stack;
+    uint64_t uc_sigmask[16];
+    uint64_t pad_mcontext;
+    Arm64MContext uc_mcontext;
+  };
+  static_assert(offsetof(Arm64UContext, uc_stack) == 16);
+  static_assert(offsetof(Arm64UContext, uc_sigmask) == 40);
+  static_assert(offsetof(Arm64UContext, uc_mcontext) == 176);
+  static_assert(sizeof(Arm64UContext) == 4560);
+
+  struct Arm64RTSigFrame {
+    uint8_t info[128];
+    Arm64UContext uc;
+  };
+  static_assert(sizeof(Arm64RTSigFrame) == 4688);
+  static_assert(sizeof(Arm64RTSigFrame) % 16 == 0);
+
+  constexpr uint32_t Arm64FpsimdMagic = 0x46508001U;
+
+  uint64_t GetOrCreateArm64SigreturnTrampoline(FEXCore::Core::CpuStateFrame* Frame) {
+    static thread_local const void* CachedAS = nullptr;
+    static thread_local uint64_t CachedTrampoline = 0;
+    if (Frame->WasmAddressSpace != nullptr && CachedAS == Frame->WasmAddressSpace && CachedTrampoline != 0) {
+      return CachedTrampoline;
+    }
+    auto* Handler = _SyscallHandler;
+    if (!Handler) {
+      ERROR_AND_DIE_FMT("Arm64 signal trampoline requires an active SyscallHandler");
+    }
+    void* Mapping = Handler->GuestMmap(Frame->Thread, nullptr, 4096, PROT_READ | PROT_WRITE,
+                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const uint64_t Addr = reinterpret_cast<uintptr_t>(Mapping);
+    if (!Mapping || static_cast<int64_t>(Addr) < 0) {
+      ERROR_AND_DIE_FMT("Failed to allocate Arm64 rt_sigreturn trampoline page");
+    }
+    const uint32_t Code[2] = {
+      0xd2801168U, // mov x8, #139 (__NR_rt_sigreturn)
+      0xd4000001U, // svc #0
+    };
+    if (Wasm64CopyToUser(Mapping, Code, sizeof(Code)) != 0) {
+      ERROR_AND_DIE_FMT("Failed to write Arm64 rt_sigreturn trampoline");
+    }
+    (void)Handler->GuestMprotect(Frame->Thread, Mapping, 4096, PROT_READ | PROT_EXEC);
+    CachedAS = Frame->WasmAddressSpace;
+    CachedTrampoline = Addr;
+    return Addr;
+  }
 
   thread_local std::vector<std::unique_ptr<FlattenedSignalEntry>> FlattenedSignalStack;
 
@@ -361,7 +446,9 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     FrameScope.emplace(Frame);
   }
 
-  const bool Is64Bit = Is64BitMode;
+  const bool IsArm64Guest =
+    (static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag) == FEXCore::GuestArch::Arm64);
+  const bool Is64Bit = IsArm64Guest ? true : Is64BitMode;
   const bool IsRealtime32 = !Is64Bit && (GuestAction->sa_flags & SA_SIGINFO) == SA_SIGINFO;
   auto* HostSigInfo = static_cast<siginfo_t*>(info);
   auto* HostContext = static_cast<ucontext_t*>(ucontext);
@@ -376,8 +463,9 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     Backup.sa_mask = CurrentGuestMask;
   }
   const uint64_t GuestOriginalRIP = Is64Bit ? Frame->State.rip : static_cast<uint32_t>(Frame->State.rip);
-  const uint64_t GuestOriginalRAX = Is64Bit ? Frame->State.gregs[FEXCore::X86State::REG_RAX]
-                                             : static_cast<uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RAX]);
+  const uint64_t GuestOriginalRAX = IsArm64Guest ? Frame->State.gregs[0]
+                                    : (Is64Bit ? Frame->State.gregs[FEXCore::X86State::REG_RAX]
+                                               : static_cast<uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RAX]));
   Backup.InSyscallInfo = Frame->InSyscallInfo;
   Backup.Signal = Signal;
   Backup.Flags = 0;
@@ -411,19 +499,20 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   uint64_t ExpectedReturnRAX = Is64Bit ? OriginalRAX : static_cast<uint32_t>(OriginalRAX);
   if (HasInterruptedSyscall) {
     if (RestartInterruptedSyscall) {
-      ExpectedReturnRIP = OriginalRIP;
+      ExpectedReturnRIP = IsArm64Guest ? (OriginalRIP - 4) : OriginalRIP;
       ExpectedReturnRAX = OriginalRAX;
     } else {
-      ExpectedReturnRIP = IncrementGuestRIP(OriginalRIP, Is64Bit);
+      ExpectedReturnRIP = IsArm64Guest ? OriginalRIP : IncrementGuestRIP(OriginalRIP, Is64Bit);
       ExpectedReturnRAX = Is64Bit ? static_cast<uint64_t>(SyscallSnapshot.Result)
                                   : static_cast<uint32_t>(SyscallSnapshot.Result);
     }
   }
   Backup.OriginalRIP = ExpectedReturnRIP;
 
-  const uint32_t EFlags = CTX->ReconstructCompactedEFLAGS(Thread, false, nullptr, 0);
-  const uint64_t OldGuestSP = Is64Bit ? Frame->State.gregs[FEXCore::X86State::REG_RSP]
-                                      : static_cast<uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RSP]);
+  const uint32_t EFlags = IsArm64Guest ? 0U : CTX->ReconstructCompactedEFLAGS(Thread, false, nullptr, 0);
+  const uint64_t OldGuestSP = IsArm64Guest ? Frame->State.GuestExt.ExtGPR[31u - 16u]
+                                           : (Is64Bit ? Frame->State.gregs[FEXCore::X86State::REG_RSP]
+                                                      : static_cast<uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RSP]));
   uint64_t NewGuestSP = OldGuestSP;
 
   const stack_t OriginalGuestAltStack = *GuestStack;
@@ -467,6 +556,164 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   const uint64_t HandlerMask = FilterGuestSignalMask(
     CurrentGuestMask | GuestAction->sa_mask.Val | ((GuestAction->sa_flags & SA_NODEFER) ? 0 : (uint64_t {1} << (Signal - 1))));
   const uint64_t HostMaskForHandler = GetWasmHostSignalMask(HandlerMask);
+
+  if (IsArm64Guest) {
+    if (NewGuestSP < sizeof(Arm64RTSigFrame)) {
+      ERROR_AND_DIE_FMT("Arm64 guest signal frame address underflowed before assembly");
+    }
+    const uint64_t FrameAddr = (NewGuestSP - sizeof(Arm64RTSigFrame)) & ~15ULL;
+    if (FrameUsesAltStack && FrameAddr < AltStackBase) {
+      ERROR_AND_DIE_FMT("Arm64 guest signal frame would overflow the configured alternate signal stack");
+    }
+
+    Arm64RTSigFrame SigFrame {};
+    std::memcpy(SigFrame.info, HostSigInfo, std::min(sizeof(SigFrame.info), sizeof(*HostSigInfo)));
+    SigFrame.uc.uc_stack.ss_sp = reinterpret_cast<uintptr_t>(FrameGuestStack.ss_sp);
+    SigFrame.uc.uc_stack.ss_flags = FrameGuestStack.ss_flags;
+    SigFrame.uc.uc_stack.ss_size = FrameGuestStack.ss_size;
+    SigFrame.uc.uc_sigmask[0] = Backup.sa_mask;
+    SigFrame.uc.uc_mcontext.fault_address = Frame->WasmMemoryFaultAddress;
+    for (size_t i = 0; i < 16; ++i) {
+      SigFrame.uc.uc_mcontext.regs[i] = Backup.GuestState.gregs[i];
+    }
+    SigFrame.uc.uc_mcontext.regs[0] = ExpectedReturnRAX;
+    for (size_t i = 16; i < 31; ++i) {
+      SigFrame.uc.uc_mcontext.regs[i] = Backup.GuestState.GuestExt.ExtGPR[i - 16];
+    }
+    SigFrame.uc.uc_mcontext.sp = OldGuestSP;
+    SigFrame.uc.uc_mcontext.pc = ExpectedReturnRIP;
+    uint32_t NZCV = 0;
+    std::memcpy(&NZCV, &Backup.GuestState.flags[FEXCore::X86State::RFLAG_NZCV_LOC], sizeof(NZCV));
+    SigFrame.uc.uc_mcontext.pstate = NZCV;
+
+    Arm64FpsimdContext FpCtx {};
+    FpCtx.magic = Arm64FpsimdMagic;
+    FpCtx.size = sizeof(FpCtx);
+    FpCtx.fpsr = static_cast<uint32_t>(Backup.GuestState.GuestExt.FPSR);
+    FpCtx.fpcr = static_cast<uint32_t>(Backup.GuestState.GuestExt.FPCR);
+    for (size_t i = 0; i < 16; ++i) {
+      FpCtx.vregs[i][0] = Backup.GuestState.xmm.sse.data[i][0];
+      FpCtx.vregs[i][1] = Backup.GuestState.xmm.sse.data[i][1];
+      FpCtx.vregs[16 + i][0] = Backup.GuestState.GuestExt.ExtVec[i][0];
+      FpCtx.vregs[16 + i][1] = Backup.GuestState.GuestExt.ExtVec[i][1];
+    }
+    std::memcpy(SigFrame.uc.uc_mcontext.reserved, &FpCtx, sizeof(FpCtx));
+
+    if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(FrameAddr)), &SigFrame, sizeof(SigFrame)) != 0) {
+      ERROR_AND_DIE_FMT("Could not write Arm64 guest rt_sigframe");
+    }
+
+    const uint64_t RestorerAddr =
+      ((GuestAction->sa_flags & SA_RESTORER) && GuestAction->restorer)
+        ? reinterpret_cast<uintptr_t>(GuestAction->restorer)
+        : GetOrCreateArm64SigreturnTrampoline(Frame);
+
+    std::memcpy(&Frame->State, &Backup.GuestState, sizeof(Frame->State));
+    Frame->InSyscallInfo = 0;
+    Frame->SynchronousFaultData = {};
+    Frame->State.rip = HandlerRIP;
+    Frame->State.gregs[0] = static_cast<uint64_t>(Signal);
+    Frame->State.gregs[1] = FrameAddr;
+    Frame->State.gregs[2] = FrameAddr + offsetof(Arm64RTSigFrame, uc);
+    Frame->State.GuestExt.ExtGPR[29u - 16u] = 0;
+    Frame->State.GuestExt.ExtGPR[30u - 16u] = RestorerAddr;
+    Frame->State.GuestExt.ExtGPR[31u - 16u] = FrameAddr;
+
+    if (OriginalGuestAltStack.ss_flags & SS_AUTODISARM) {
+      ThreadObject->SignalInfo.GuestAltStack = stack_t {
+        .ss_sp = nullptr,
+        .ss_flags = SS_DISABLE,
+        .ss_size = 0,
+      };
+    }
+    ThreadObject->SignalInfo.CurrentSignalMask.Val = HandlerMask;
+
+    if (!FrameUsesAltStack) {
+      std::erase_if(FlattenedSignalStack, [&](const std::unique_ptr<FlattenedSignalEntry>& Entry) {
+        return Entry->Thread == Thread && !Entry->FrameUsesAltStack && OldGuestSP > Entry->ExpectedHandlerRestoreRSP;
+      });
+    }
+    if (FlattenedSignalStack.size() >= 256) {
+      FlattenedSignalStack.erase(FlattenedSignalStack.begin());
+    }
+    auto Entry = std::make_unique<FlattenedSignalEntry>();
+    Entry->Thread = Thread;
+    Entry->Delegator = this;
+    Entry->CTX = CTX;
+    std::memcpy(&Entry->Backup, &Backup, sizeof(Backup));
+    Entry->ExpectedHandlerRestoreRSP = FrameAddr;
+    Entry->WasmFPControl = Frame->WasmFPControl;
+    Entry->Is64Bit = true;
+    Entry->IsArm64 = true;
+    Entry->FrameUsesAltStack = FrameUsesAltStack;
+    Entry->RestoreFn = [](FlattenedSignalEntry& E, FEXCore::Core::CpuStateFrame* RestoreFrame) -> uint64_t {
+      auto* T = RestoreFrame->Thread;
+      auto* TO = ThreadManager::GetStateObjectFromFEXCoreThread(T);
+      if (!TO || TO->Thread != T || !E.Delegator || !E.CTX) {
+        ERROR_AND_DIE_FMT("Wasm Arm64 flattened signal return has an invalid thread or delegator");
+      }
+      const uint64_t RestoreFrameAddr = RestoreFrame->State.GuestExt.ExtGPR[31u - 16u];
+      Arm64RTSigFrame SigFrameOut {};
+      if (Wasm64CopyFromUser(&SigFrameOut, reinterpret_cast<const void*>(static_cast<uintptr_t>(RestoreFrameAddr)),
+                             sizeof(SigFrameOut)) != 0) {
+        ERROR_AND_DIE_FMT("Could not read Arm64 guest rt_sigframe during rt_sigreturn");
+      }
+      std::memcpy(&RestoreFrame->State, &E.Backup.GuestState, sizeof(RestoreFrame->State));
+      RestoreFrame->InSyscallInfo = E.Backup.InSyscallInfo;
+      for (size_t i = 0; i < 16; ++i) {
+        RestoreFrame->State.gregs[i] = SigFrameOut.uc.uc_mcontext.regs[i];
+      }
+      for (size_t i = 16; i < 31; ++i) {
+        RestoreFrame->State.GuestExt.ExtGPR[i - 16] = SigFrameOut.uc.uc_mcontext.regs[i];
+      }
+      RestoreFrame->State.GuestExt.ExtGPR[31u - 16u] = SigFrameOut.uc.uc_mcontext.sp;
+      RestoreFrame->State.rip = SigFrameOut.uc.uc_mcontext.pc;
+      const uint32_t RestoredNZCV = static_cast<uint32_t>(SigFrameOut.uc.uc_mcontext.pstate & 0xF0000000ULL);
+      std::memcpy(&RestoreFrame->State.flags[FEXCore::X86State::RFLAG_NZCV_LOC], &RestoredNZCV, sizeof(RestoredNZCV));
+
+      Arm64FpsimdContext FpOut {};
+      std::memcpy(&FpOut, SigFrameOut.uc.uc_mcontext.reserved, sizeof(FpOut));
+      if (FpOut.magic == Arm64FpsimdMagic && FpOut.size >= sizeof(FpOut)) {
+        RestoreFrame->State.GuestExt.FPSR = FpOut.fpsr;
+        RestoreFrame->State.GuestExt.FPCR = FpOut.fpcr;
+        for (size_t i = 0; i < 16; ++i) {
+          RestoreFrame->State.xmm.sse.data[i][0] = FpOut.vregs[i][0];
+          RestoreFrame->State.xmm.sse.data[i][1] = FpOut.vregs[i][1];
+          RestoreFrame->State.GuestExt.ExtVec[i][0] = FpOut.vregs[16 + i][0];
+          RestoreFrame->State.GuestExt.ExtVec[i][1] = FpOut.vregs[16 + i][1];
+        }
+      }
+
+      if (!(SigFrameOut.uc.uc_stack.ss_flags & SS_ONSTACK)) {
+        TO->SignalInfo.GuestAltStack = stack_t {
+          .ss_sp = reinterpret_cast<void*>(static_cast<uintptr_t>(SigFrameOut.uc.uc_stack.ss_sp)),
+          .ss_flags = SigFrameOut.uc.uc_stack.ss_flags,
+          .ss_size = SigFrameOut.uc.uc_stack.ss_size,
+        };
+      }
+      const uint64_t RestoredGuestMask = FilterGuestSignalMask(SigFrameOut.uc.uc_sigmask[0]);
+      TO->SignalInfo.CurrentSignalMask.Val = RestoredGuestMask;
+      return E.Delegator->GetWasmHostSignalMask(RestoredGuestMask);
+    };
+    RegisterWasmFlattenedSignalReturnHandler(&TryHandleWasmFlattenedSignalReturn);
+    FlattenedSignalStack.push_back(std::move(Entry));
+    StoreHostSignalMask(HostContext, HostMaskForHandler);
+    HostMaskScope.KeepMaskOnExit(HostMaskForHandler);
+    if (HasInterruptedSyscall) {
+      const WasmSignals::SignalSyscallState FinishState {
+        .Result = -EINTR,
+        .Flags = WasmSignals::ValidSyscall,
+      };
+      if (WasmSignals::WafexSignalSyscallFinish(&FinishState) != 0) {
+        ERROR_AND_DIE_FMT("Failed to cancel the interrupted Wasm Arm64 guest syscall on signal delivery");
+      }
+    }
+    if (Frame->WasmSignalRestoreGeneration == std::numeric_limits<uint64_t>::max()) {
+      ERROR_AND_DIE_FMT("Wasm signal-restore generation overflow");
+    }
+    ++Frame->WasmSignalRestoreGeneration;
+    return true;
+  }
 
   std::memcpy(&Frame->State, &Backup.GuestState, sizeof(Frame->State));
   Frame->State.gregs[FEXCore::X86State::REG_RAX] = ExpectedReturnRAX;
@@ -698,16 +945,19 @@ bool TryHandleWasmFlattenedSignalReturn(FEXCore::Core::CpuStateFrame* Frame, boo
   }
 
   auto* Thread = Frame->Thread;
+  const bool IsArm64Guest =
+    (static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag) == FEXCore::GuestArch::Arm64);
   const uint64_t HandlerRestoreRSP =
-    Is64BitMode ? Frame->State.gregs[FEXCore::X86State::REG_RSP]
-                : static_cast<uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RSP]);
-  const bool IsRealtime32 = !Is64BitMode && SyscallNumber == 173;
+    IsArm64Guest ? Frame->State.GuestExt.ExtGPR[31u - 16u]
+                 : (Is64BitMode ? Frame->State.gregs[FEXCore::X86State::REG_RSP]
+                                : static_cast<uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RSP]));
+  const bool IsRealtime32 = !IsArm64Guest && !Is64BitMode && SyscallNumber == 173;
 
   auto Match = FlattenedSignalStack.end();
   for (auto It = FlattenedSignalStack.end(); It != FlattenedSignalStack.begin();) {
     --It;
-    if ((*It)->Thread == Thread && (*It)->Is64Bit == Is64BitMode &&
-        (Is64BitMode || (*It)->IsRealtime32 == IsRealtime32) &&
+    if ((*It)->Thread == Thread && (*It)->IsArm64 == IsArm64Guest && (*It)->Is64Bit == Is64BitMode &&
+        (IsArm64Guest || Is64BitMode || (*It)->IsRealtime32 == IsRealtime32) &&
         (*It)->ExpectedHandlerRestoreRSP == HandlerRestoreRSP) {
       Match = It;
       break;
