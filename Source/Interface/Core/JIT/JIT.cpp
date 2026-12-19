@@ -96,8 +96,11 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
   WasmSystemImports EffectiveImports = CachedSystemImports;
   if (IsNonX86Guest) {
     EffectiveImports.NativeFloatMath = true;
-    const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
-    EffectiveImports.UseRelaxedFma = !(DisableFma && DisableFma[0] == '1');
+    static const bool UseRelaxedFma = []() {
+      const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
+      return !(DisableFma && DisableFma[0] == '1');
+    }();
+    EffectiveImports.UseRelaxedFma = UseRelaxedFma;
   }
   EffectiveImports.IsArm64Guest = (GuestArch == FEXCore::GuestArch::Arm64);
   EffectiveImports.DirectFunctionBaseIndex = Manager->NextDefinedFunctionIndex();

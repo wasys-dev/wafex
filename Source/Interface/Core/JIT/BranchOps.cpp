@@ -507,7 +507,7 @@ void EmitNestedBlockJump(LoweringContext& Context, uint32_t Target) {
 bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
                                     const fextl::vector<LoweringContext::EntryPointTarget>& Targets) {
   const size_t K = Targets.size();
-  if (K < 5 || K > 64) {
+  if (K < 5 || K > 128) {
     return false;
   }
 
@@ -524,10 +524,10 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
   size_t ChosenTableSize = 0;
   uint64_t ChosenMult = 0;
   uint32_t ChosenShift = 0;
-  std::array<int16_t, 128> BucketToTarget {};
+  std::array<int16_t, 256> BucketToTarget {};
 
   auto FindPerfectHash = [&]() {
-    for (size_t TableSize = MinPow2; TableSize <= 128 && TableSize <= MinPow2 * 4; TableSize <<= 1) {
+    for (size_t TableSize = MinPow2; TableSize <= 256 && TableSize <= MinPow2 * 4; TableSize <<= 1) {
       const uint64_t Mask = static_cast<uint64_t>(TableSize - 1);
       for (uint64_t Mult : Multipliers) {
         for (uint32_t Shift : Shifts) {
@@ -1964,7 +1964,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
       }
     } else if (EntryPointTargets != nullptr && !EntryPointTargets->empty()) {
       const size_t Limit =
-        (Exit->Hint == IR::BranchHint::Return || Exit->Hint == IR::BranchHint::None) ? 64u : 4u;
+        (Exit->Hint == IR::BranchHint::Return || Exit->Hint == IR::BranchHint::None) ? 128u : 4u;
       if (EntryPointTargets->size() <= Limit) {
         if (Exit->Hint == IR::BranchHint::Return) {
           if (EntryPointTargets->size() >= 5u && EmitIndirectEntryTableDispatch(*this, *EntryPointTargets)) {
@@ -1997,7 +1997,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
               Function.I64Eq();
               EmitConditionalBlockJump(*this, Target.BlockIndex);
             }
-          } else if (Exit->Hint == IR::BranchHint::None && EntryPointTargets->size() <= 64u) {
+          } else if (Exit->Hint == IR::BranchHint::None && EntryPointTargets->size() <= 128u) {
             (void)EmitIndirectEntryTableDispatch(*this, *EntryPointTargets);
           }
         }

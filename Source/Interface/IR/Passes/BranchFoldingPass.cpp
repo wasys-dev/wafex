@@ -874,6 +874,7 @@ bool IsNZCVReaderOp(const IR::IRListView& CurrentIR, const IR::IROp_Header* Head
   case IR::OP_SBBNZCV:
   case IR::OP_RMIFNZCV:
   case IR::OP_AXFLAG:
+  case IR::OP_CARRYINVERT:
     return true;
   case IR::OP_NEG:
     return reinterpret_cast<const IR::IROp_Neg*>(Header)->Cond != IR::CondClass::AL;
@@ -919,6 +920,10 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
         if (CJ->FromNZCV) {
           NZCVDeadAfter = false;
         }
+        continue;
+      }
+      if (NZCVDeadAfter && Header->Op == IR::OP_CARRYINVERT && Node->GetUses() == 0) {
+        ToRemove.push_back(Node);
         continue;
       }
       if (IsNZCVReaderOp(CurrentIR, Header)) {
