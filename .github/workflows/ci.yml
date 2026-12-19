@@ -356,7 +356,12 @@ jobs:
           # Derive max memory pages & host clang args from SDK
           STARTUP_SYSROOT="$SDK_ROOT/share/linux-wasm-dynamic-sdk/build-materials/startup-sysroot"
           LINKER_RSP="$STARTUP_SYSROOT/lib/wasm-linux-executable.rsp"
-          MAX_MEMORY_PAGES="$(python3 - "$LINKER_RSP" <<'PY'
+          MAX_MEMORY_PAGES="$(sed -n 's/^WASM64_MAX_MEMORY_PAGES:[^=]*=//p' /tmp/wafex-wasm64-gui-build/CMakeCache.txt | tail -n 1)"
+          if [[ -z "$MAX_MEMORY_PAGES" ]]; then
+            MAX_MEMORY_PAGES="$(sed -n 's/^WAFEX_MAX_MEMORY_PAGES:[^=]*=//p' /tmp/wafex-wasm64-gui-build/CMakeCache.txt | tail -n 1)"
+          fi
+          if [[ -z "$MAX_MEMORY_PAGES" ]]; then
+            MAX_MEMORY_PAGES="$(python3 - "$LINKER_RSP" <<'PY'
           import re, sys
           from pathlib import Path
           tokens = [t.strip().strip("'\"") for t in Path(sys.argv[1]).read_text().splitlines()]
@@ -365,6 +370,9 @@ jobs:
           print(vals[0] // 65536)
           PY
           )"
+          fi
+          test -n "$MAX_MEMORY_PAGES"
+          echo "Using MAX_MEMORY_PAGES=$MAX_MEMORY_PAGES"
           HOST_ARGS="$THUNKS_ROOT/thunkgen-wasm-host-clang-args.txt"
           {
             printf '%s\n' \
@@ -407,6 +415,8 @@ jobs:
               -DFEX_X86_DEV_ROOTFS:PATH="/" \
               -DWAFEX_SDK_ROOT:PATH="$SDK_ROOT" \
               -DWAFEX_MAX_MEMORY_PAGES:STRING="$MAX_MEMORY_PAGES" \
+              -DWASM64_MAX_MEMORY_PAGES:STRING="$MAX_MEMORY_PAGES" \
+              -DCMAKE_MAKE_PROGRAM:FILEPATH="$(command -v ninja)" \
               -DFEX_GENERATED_CONFIG_INCLUDE:PATH="$CONFIG_INC" \
               -DFEX_THUNKGEN_HOST_ARGS_FILE:FILEPATH="$HOST_ARGS" \
               -DWAFEX_HOST_THUNK_STUB:FILEPATH="$THUNKS_ROOT/provider/runtime-provider.stub" \
