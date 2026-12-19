@@ -448,6 +448,41 @@ jobs:
           done
           ls -lh "$THUNKS_ROOT/out"
 
+          # Build matching x86_64 GuestThunks/*.so against the exact same thunkgen & interface headers
+          # (prevents SHA256 hash mismatches such as Wasm64WaylandUploadSurfacePixels vs WafexWaylandUploadSurfacePixels).
+          mkdir -p "$THUNKS_ROOT/guest-out"
+          for spec in \
+            "libGL:FEX_LIBGL_THUNK_SIDE:GL-guest" \
+            "libGL:FEX_LIBGL_THUNK_SIDE:GLESv2-guest" \
+            "libEGL:FEX_LIBEGL_THUNK_SIDE:EGL-guest" \
+            "libwayland-client:FEX_LIBWAYLAND_CLIENT_THUNK_SIDE:wayland-client-guest" \
+            "libwayland-client:FEX_LIBWAYLAND_CLIENT_THUNK_SIDE:wayland-egl-guest" \
+            "libwayland-client:FEX_LIBWAYLAND_CLIENT_THUNK_SIDE:decor-0-guest" \
+            "libX11:FEX_LIBX11_THUNK_SIDE:X11-guest" \
+            "libSDL2:FEX_LIBSDL2_THUNK_SIDE:SDL2-guest" \
+            "libvulkan:FEX_LIBVULKAN_THUNK_SIDE:vulkan-guest" \
+            "libasound:FEX_LIBASOUND_THUNK_SIDE:asound-guest"; do
+            IFS=: read -r dir side_var target <<< "$spec"
+            gdir="$THUNKS_ROOT/build-guest-$dir"
+            if [[ ! -f "$gdir/build.ninja" ]]; then
+              cmake -S "$PWD/ThunkLibs/$dir" -B "$gdir" -G Ninja \
+                -D"${side_var}:STRING=guest" \
+                -DFEX_SOURCE_ROOT:PATH="$PWD/External/FEX" \
+                -DWAFEX_JIT_SOURCE_ROOT:PATH="$PWD" \
+                -DFEX_HOST_THUNKGEN:FILEPATH="$THUNKGEN" \
+                -DFEX_X86_DEV_ROOTFS:PATH="/" \
+                -DCMAKE_C_COMPILER=clang \
+                -DCMAKE_CXX_COMPILER=clang++ \
+                -DCMAKE_BUILD_TYPE:STRING=Release
+            fi
+            cmake --build "$gdir" --target "$target" -j"$(nproc)"
+            GSO="$(find "$gdir" -maxdepth 2 -name '*.so' -type f | grep -E "lib(${target%-guest})(-guest)?\.so$" | head -n 1 || true)"
+            test -n "$GSO" && test -f "$GSO"
+            test "$(od -An -t x1 -N4 "$GSO" | tr -d ' \n')" = "7f454c46"
+            cp "$GSO" "$THUNKS_ROOT/guest-out/$(basename "$GSO")"
+          done
+          ls -lh "$THUNKS_ROOT/guest-out"
+
       - name: Stage Wasm64 GUI bridge artifacts & metadata
         env:
           SDK_TAG: ${{ steps.sdk.outputs.sdk_tag }}
@@ -455,10 +490,13 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/wafex-wasm64-gui"
-          mkdir -p "$OUT/HostThunks"
+          mkdir -p "$OUT/HostThunks" "$OUT/GuestThunks"
           cp /tmp/wafex-wasm64-gui-build/Bin/wafex "$OUT/wafex"
           if [[ -d /tmp/wafex-gui-thunks-build/out ]]; then
             cp /tmp/wafex-gui-thunks-build/out/*.so "$OUT/HostThunks/"
+          fi
+          if [[ -d /tmp/wafex-gui-thunks-build/guest-out ]]; then
+            cp /tmp/wafex-gui-thunks-build/guest-out/*.so "$OUT/GuestThunks/"
           fi
           if [[ -f /tmp/wafex-wasm64-gui-build/Bin/wafex-server ]]; then
             cp /tmp/wafex-wasm64-gui-build/Bin/wafex-server "$OUT/wafex-server"
