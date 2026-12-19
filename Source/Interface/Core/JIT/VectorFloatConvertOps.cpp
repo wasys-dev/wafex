@@ -1024,7 +1024,8 @@ namespace {
         EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, false);
         Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ scalar f64->f32 source");
         Function.F32DemoteF64();
-        Function.F32x4Splat();
+        Function.I32ReinterpretF32();
+        Function.I32x4Splat();
         Function.LocalSet(WasmSystemVectorLocal);
         EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, true);
         Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract FTZ scalar f64->f32 result");

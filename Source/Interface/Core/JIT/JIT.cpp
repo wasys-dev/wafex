@@ -511,6 +511,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     constexpr uint32_t BlobMagic = 0x42584657U; // "WFXB"
     constexpr size_t HeaderBytes = 24u;
     constexpr size_t BranchHintWireBytes = 5u; // uint32_t Offset + uint8_t Value (no padding)
+    static_assert(sizeof(CodeEmitter::BranchHint::Offset) == 4 && sizeof(CodeEmitter::BranchHint::Value) == 1);
     const bool Prof = ProfileJitStagesEnabled();
     const uint64_t LookupStartNs = Prof ? JitStageNowNs() : 0;
     std::vector<uint8_t> CachedBlob;
@@ -590,6 +591,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       constexpr uint32_t BlobMagic = 0x42584657U; // "WFXB"
       constexpr size_t HeaderBytes = 24u;
       constexpr size_t BranchHintWireBytes = 5u; // uint32_t Offset + uint8_t Value (no padding)
+    static_assert(sizeof(CodeEmitter::BranchHint::Offset) == 4 && sizeof(CodeEmitter::BranchHint::Value) == 1);
       const uint32_t NumImports = static_cast<uint32_t>(Compilation.UsedImports.size());
       const uint32_t NumHints = static_cast<uint32_t>(Compilation.BranchHints.size());
       const uint32_t NumGuestEntries = static_cast<uint32_t>(Compilation.GuestEntries.size());
