@@ -510,6 +510,15 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
   if (K < 5 || K > 128) {
     return false;
   }
+  // When LoopStartsAtEntry is true, the dispatcher switch is omitted and only
+  // block 0 is a legal backedge target; avoid asserting on interior backedges.
+  if (Context.LoopStartsAtEntry) {
+    for (const auto& T : Targets) {
+      if (T.BlockIndex != 0 && (!Context.NextBlockIndex || T.BlockIndex < *Context.NextBlockIndex)) {
+        return false;
+      }
+    }
+  }
 
   size_t MinPow2 = 1;
   while (MinPow2 < K) {
@@ -1971,6 +1980,10 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
             // Dispatched via O(1) perfect-hash br_table.
           } else if (EntryPointTargets->size() <= 8u) {
             for (const auto& Target : *EntryPointTargets) {
+              if (LoopStartsAtEntry && Target.BlockIndex != 0 &&
+                  (!NextBlockIndex || Target.BlockIndex < *NextBlockIndex)) {
+                continue;
+              }
               if (Target.GuestRIP != GuestEntry) {
                 Function.LocalGet(WasmScratchLocal1);
                 Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));

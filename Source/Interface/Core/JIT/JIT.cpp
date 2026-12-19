@@ -7,6 +7,7 @@
 #include "Interface/Core/TailCache.h"
 
 #include "Interface/Core/CodeManager.h"
+#include "Interface/Core/Runtime/PersistentBlockCache.h"
 #include "Interface/Core/JIT/Relocations.h"
 #include "Interface/Core/JIT/IRCompiler.h"
 #include "Interface/Context/Context.h"
@@ -17,6 +18,7 @@
 #include <FEXCore/Utils/LogManager.h>
 
 #include <algorithm>
+#include <cstring>
 #include <span>
 
 namespace FEXCore::CPU {
@@ -113,8 +115,165 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     },
     .UserData = ThreadState,
   };
-  Wasm64IRCompileResult Compilation =
-    CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, EffectiveImports, GuestAddressSize, ReadOnlyReader);
+  auto& BlockCache = PersistentBlockCache::Default();
+  const bool IsRelocatableSingleBlock =
+    EffectiveImports.DirectModuleTargets.empty() &&
+    EffectiveImports.DirectModuleReturnTargets.empty() &&
+    EffectiveImports.DirectModuleIndirectTargets.empty() &&
+    !EffectiveImports.DirectFunctionBaseIndex.has_value();
+  bool UseBlockCache = BlockCache.Enabled() && IsRelocatableSingleBlock;
+  uint64_t CacheKeyHi = 0;
+  uint64_t CacheKeyLo = 0;
+  Wasm64IRCompileResult Compilation {};
+  bool CacheHit = false;
+  if (UseBlockCache) {
+    auto MixU64 = [](uint64_t H, uint64_t V) noexcept {
+      for (int I = 0; I < 8; ++I) {
+        H ^= (V >> (I * 8)) & 0xFFULL;
+        H *= 0x100000001B3ULL;
+      }
+      return H;
+    };
+    constexpr auto HashCString = [](const char* S, uint64_t Seed) noexcept -> uint64_t {
+      uint64_t H = Seed;
+      for (; *S != '\0'; ++S) {
+        H ^= static_cast<uint8_t>(*S);
+        H *= 0x100000001B3ULL;
+      }
+      return H;
+    };
+    constexpr uint64_t JitAbiVersion = 2ULL;
+    constexpr uint64_t JitFingerprint =
+      HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
+    const uint64_t OptionFlags =
+      (CheckTF ? 1ULL : 0ULL) |
+      (EffectiveImports.DirectFlatGuestMemory ? 2ULL : 0ULL) |
+      (EffectiveImports.NativeFloatMath ? 4ULL : 0ULL) |
+      (EffectiveImports.UseRelaxedFma ? 8ULL : 0ULL) |
+      (EffectiveImports.IsArm64Guest ? 16ULL : 0ULL) |
+      (static_cast<uint64_t>(GuestAddressSize) << 8);
+    CacheKeyHi = MixU64(MixU64(JitFingerprint, Entry), OptionFlags);
+    CacheKeyLo = MixU64(0x84222325CBF29CE4ULL ^ JitAbiVersion, static_cast<uint64_t>(GuestArch));
+    for (auto [BlockNode, BlockHeader] : IR->GetBlocks()) {
+      (void)BlockHeader;
+      CacheKeyHi = MixU64(CacheKeyHi, 0xB10C0001ULL);
+      for (auto [Node, Header] : IR->GetCode(BlockNode)) {
+        // Hash strictly canonical fields (never raw struct padding or host pointers).
+        const uint8_t NumArgs = IR::GetArgs(Header->Op);
+        CacheKeyHi = MixU64(CacheKeyHi,
+                            (static_cast<uint64_t>(Header->Op) << 32) |
+                            (static_cast<uint64_t>(Header->Size) << 16) |
+                            (static_cast<uint64_t>(Header->ElementSize) << 8) |
+                            static_cast<uint64_t>(NumArgs));
+        CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(Node->Reg));
+        for (uint8_t A = 0; A < NumArgs; ++A) {
+          CacheKeyHi = MixU64(CacheKeyHi, static_cast<uint64_t>(Header->Args[A].ID().Value));
+        }
+        const size_t BaseBytes = sizeof(IR::IROp_Header) + size_t{NumArgs} * sizeof(IR::OrderedNodeWrapper);
+        const size_t TotalBytes = IR::GetSize(Header->Op);
+        if (TotalBytes > BaseBytes) {
+          switch (Header->Op) {
+          case IR::OP_CONSTANT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_Constant>(Node)->Constant);
+            break;
+          case IR::OP_INLINECONSTANT:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_InlineConstant>(Node)->Constant);
+            break;
+          case IR::OP_LOADCONTEXT: {
+            const auto* Op = IR->GetOp<IR::IROp_LoadContext>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Offset} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_STORECONTEXT: {
+            const auto* Op = IR->GetOp<IR::IROp_StoreContext>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->Offset} << 8) | static_cast<uint64_t>(Op->Class));
+            break;
+          }
+          case IR::OP_CONDJUMP: {
+            const auto* Op = IR->GetOp<IR::IROp_CondJump>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo,
+                                (static_cast<uint64_t>(Op->Cond) << 16) |
+                                (static_cast<uint64_t>(Op->CompareSize) << 8) |
+                                (Op->FromNZCV ? 1ULL : 0ULL));
+            CacheKeyHi = MixU64(CacheKeyHi, (uint64_t{Op->TrueBlock.ID().Value} << 32) | uint64_t{Op->FalseBlock.ID().Value});
+            break;
+          }
+          case IR::OP_EXITFUNCTION: {
+            const auto* Op = IR->GetOp<IR::IROp_ExitFunction>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(Op->Hint));
+            break;
+          }
+          default:
+            // Op carries trailing payload fields we do not explicitly canonicalize — skip caching.
+            UseBlockCache = false;
+            break;
+          }
+          if (!UseBlockCache) {
+            break;
+          }
+        }
+      }
+      if (!UseBlockCache) {
+        break;
+      }
+    }
+    std::vector<uint8_t> CachedBlob;
+    if (UseBlockCache &&
+        BlockCache.Lookup(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), CachedBlob) &&
+        CachedBlob.size() >= 12) {
+      uint32_t NumImports = 0;
+      uint32_t NumHints = 0;
+      uint32_t BodySize = 0;
+      std::memcpy(&NumImports, CachedBlob.data() + 0, 4);
+      std::memcpy(&NumHints, CachedBlob.data() + 4, 4);
+      std::memcpy(&BodySize, CachedBlob.data() + 8, 4);
+      const size_t ExpectedSize = 12u + size_t{NumImports} * 4u + size_t{NumHints} * sizeof(CodeEmitter::BranchHint) + BodySize;
+      if (ExpectedSize == CachedBlob.size() && BodySize > 0) {
+        size_t Off = 12;
+        Compilation.UsedImports.resize(NumImports);
+        if (NumImports > 0) {
+          std::memcpy(Compilation.UsedImports.data(), CachedBlob.data() + Off, size_t{NumImports} * 4u);
+          Off += size_t{NumImports} * 4u;
+        }
+        Compilation.BranchHints.resize(NumHints);
+        if (NumHints > 0) {
+          std::memcpy(Compilation.BranchHints.data(), CachedBlob.data() + Off,
+                      size_t{NumHints} * sizeof(CodeEmitter::BranchHint));
+          Off += size_t{NumHints} * sizeof(CodeEmitter::BranchHint);
+        }
+        Compilation.FunctionBody.assign(CachedBlob.data() + Off, CachedBlob.data() + Off + BodySize);
+        Compilation.GuestEntry = Entry;
+        CacheHit = true;
+      }
+    }
+  }
+  if (!CacheHit) {
+    Compilation =
+      CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, EffectiveImports, GuestAddressSize, ReadOnlyReader);
+    if (UseBlockCache && Compilation.InternalHelpers.empty() && Compilation.ExtraCodePages.empty() &&
+        Compilation.GuestEntries.empty() && !Compilation.FunctionBody.empty()) {
+      const uint32_t NumImports = static_cast<uint32_t>(Compilation.UsedImports.size());
+      const uint32_t NumHints = static_cast<uint32_t>(Compilation.BranchHints.size());
+      const uint32_t BodySize = static_cast<uint32_t>(Compilation.FunctionBody.size());
+      std::vector<uint8_t> Blob(12u + size_t{NumImports} * 4u +
+                                size_t{NumHints} * sizeof(CodeEmitter::BranchHint) + BodySize);
+      std::memcpy(Blob.data() + 0, &NumImports, 4);
+      std::memcpy(Blob.data() + 4, &NumHints, 4);
+      std::memcpy(Blob.data() + 8, &BodySize, 4);
+      size_t Off = 12;
+      if (NumImports > 0) {
+        std::memcpy(Blob.data() + Off, Compilation.UsedImports.data(), size_t{NumImports} * 4u);
+        Off += size_t{NumImports} * 4u;
+      }
+      if (NumHints > 0) {
+        std::memcpy(Blob.data() + Off, Compilation.BranchHints.data(),
+                    size_t{NumHints} * sizeof(CodeEmitter::BranchHint));
+        Off += size_t{NumHints} * sizeof(CodeEmitter::BranchHint);
+      }
+      std::memcpy(Blob.data() + Off, Compilation.FunctionBody.data(), BodySize);
+      (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(GuestArch), Blob);
+    }
+  }
   static const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
   const CodeEmitter::WasmFunctionBody Body {Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
   fextl::vector<WasmInternalHelper> InternalHelpers;
