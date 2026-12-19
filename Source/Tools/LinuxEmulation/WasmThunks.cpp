@@ -20,6 +20,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 
 static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm thunk ABI requires 64-bit pointers");
@@ -183,6 +184,12 @@ extern "C" FEX_DEFAULT_VISIBILITY void WafexThunk(FEXCore::Core::CpuStateFrame* 
   const uint64_t ThunkStartNs = ProfEnabled ? FEXCore::CPU::WafexMonotonicNs() : 0;
   try {
     if (!FEXCore::CPU::WasmThunkDetail::LookupAndInvoke(*Handler, Args, Hash0, Hash1, Hash2, Hash3)) {
+      std::fprintf(stderr, "[wafex-thunk] lookup failed hash=%016llx%016llx%016llx%016llx\n",
+                   static_cast<unsigned long long>(Hash0),
+                   static_cast<unsigned long long>(Hash1),
+                   static_cast<unsigned long long>(Hash2),
+                   static_cast<unsigned long long>(Hash3));
+      std::fflush(stderr);
       ERROR_AND_DIE_FMT("Wasm thunk lookup failed");
     }
   } catch (const Wasm64CallbackPacketFault&) {
