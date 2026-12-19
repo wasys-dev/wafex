@@ -14,6 +14,9 @@ namespace {
 constexpr uint8_t CacheMagic[8] = {'W', 'F', 'X', 'P', 'K', '0', '0', '1'};
 constexpr uint32_t CacheFormatVersion = 2;
 
+constexpr uint8_t IndexMagic[8] = {'W', 'F', 'X', 'I', 'X', '0', '0', '1'};
+constexpr uint32_t IndexFormatVersion = 1;
+
 struct RecordHeader final {
   uint8_t Magic[8];
   uint32_t Version;
@@ -26,7 +29,24 @@ struct RecordHeader final {
 };
 static_assert(sizeof(RecordHeader) == 48);
 
-bool WriteAll(int Fd, const uint8_t* Data, size_t Size) noexcept {
+struct IndexHeader final {
+  uint8_t Magic[8];
+  uint32_t Version;
+  uint32_t Reserved;
+};
+static_assert(sizeof(IndexHeader) == 16);
+
+struct IndexRecord final {
+  uint64_t KeyHi;
+  uint64_t KeyLo;
+  uint64_t PayloadOffset;
+  uint64_t PayloadHash;
+  uint32_t PayloadSize;
+  uint32_t GuestArch;
+};
+static_assert(sizeof(IndexRecord) == 40);
+
+bool WriteAll(int Fd, const uint8_t* Data, size_t Size, size_t* OutWritten = nullptr) noexcept {
   size_t Written = 0;
   while (Written < Size) {
     const ssize_t N = ::write(Fd, Data + Written, Size - Written);
@@ -34,9 +54,15 @@ bool WriteAll(int Fd, const uint8_t* Data, size_t Size) noexcept {
       continue;
     }
     if (N <= 0) {
+      if (OutWritten != nullptr) {
+        *OutWritten = Written;
+      }
       return false;
     }
     Written += static_cast<size_t>(N);
+  }
+  if (OutWritten != nullptr) {
+    *OutWritten = Written;
   }
   return true;
 }
@@ -75,6 +101,10 @@ PersistentBlockCache::~PersistentBlockCache() {
     ::close(PackFd);
     PackFd = -1;
   }
+  if (IndexFd >= 0) {
+    ::close(IndexFd);
+    IndexFd = -1;
+  }
 }
 
 PersistentBlockCache& PersistentBlockCache::Default() {
@@ -101,12 +131,16 @@ std::string PersistentBlockCache::PackPath() const {
   return Cfg.CacheDir + "/cache-v1.wfxpack";
 }
 
+std::string PersistentBlockCache::IndexPath() const {
+  return Cfg.CacheDir + "/cache-v1.wfxidx";
+}
+
 void PersistentBlockCache::EnsurePackLoaded() noexcept {
   if (Cfg.CacheDir.empty()) {
     return;
   }
   std::call_once(PackLoadOnce, [this]() noexcept {
-    // Parse cache-v1.wfxpack outside Mutex so SMP threads never stall on startup disk I/O.
+    // Parse cache-v1.wfxidx / cache-v1.wfxpack outside Mutex so SMP threads never stall on startup disk I/O.
     const std::string Path = PackPath();
     const int Fd = ::open(Path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (Fd < 0) {
@@ -121,11 +155,68 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
     if (St.st_size > 0) {
       LocalFileBytes = static_cast<size_t>(St.st_size);
     }
-    const size_t ScanLimit = (LocalFileBytes < Cfg.MaxPackBytes) ? LocalFileBytes : Cfg.MaxPackBytes;
-    // Lazy DiskIndex: scan only 48-byte RecordHeaders via pread(); verify PayloadHash on Lookup().
+    const uint64_t ScanLimit = (LocalFileBytes < Cfg.MaxPackBytes) ? LocalFileBytes : Cfg.MaxPackBytes;
     std::unordered_map<CacheKey, DiskEntry, CacheKeyHash> LocalIndex;
     uint64_t LocalCorrupt = 0;
-    uint64_t Pos = 0;
+    uint64_t ScanStart = 0;
+    bool LoadedFromIndex = false;
+
+    // Fast path: single-shot sequential read of companion cache-v1.wfxidx (40 B/entry).
+    const std::string IdxPath = IndexPath();
+    const int IdxFd = ::open(IdxPath.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (IdxFd >= 0) {
+      struct stat IdxSt {};
+      const uint64_t MaxIdxBytes =
+        sizeof(IndexHeader) + static_cast<uint64_t>(Cfg.MaxEntries) * sizeof(IndexRecord);
+      if (::fstat(IdxFd, &IdxSt) == 0 && S_ISREG(IdxSt.st_mode) &&
+          IdxSt.st_size >= static_cast<off_t>(sizeof(IndexHeader))) {
+        const size_t ReadBytes = static_cast<size_t>(
+          static_cast<uint64_t>(IdxSt.st_size) < MaxIdxBytes ? static_cast<uint64_t>(IdxSt.st_size) : MaxIdxBytes);
+        std::vector<uint8_t> IdxBuf(ReadBytes);
+        const size_t GotIdx = PreadExactOrPartial(IdxFd, IdxBuf.data(), ReadBytes, 0);
+        if (GotIdx == ReadBytes && ((GotIdx - sizeof(IndexHeader)) % sizeof(IndexRecord)) == 0) {
+          IndexHeader IdxHdr {};
+          std::memcpy(&IdxHdr, IdxBuf.data(), sizeof(IdxHdr));
+          if (std::memcmp(IdxHdr.Magic, IndexMagic, sizeof(IndexMagic)) == 0 &&
+              IdxHdr.Version == IndexFormatVersion) {
+            bool IdxOk = true;
+            uint64_t MaxIndexedEnd = 0;
+            for (size_t Off = sizeof(IndexHeader); Off + sizeof(IndexRecord) <= IdxBuf.size(); Off += sizeof(IndexRecord)) {
+              IndexRecord Rec {};
+              std::memcpy(&Rec, IdxBuf.data() + Off, sizeof(Rec));
+              if (Rec.PayloadSize == 0 ||
+                  Rec.PayloadSize > Cfg.MaxEntryBytes ||
+                  Rec.PayloadOffset < sizeof(RecordHeader) ||
+                  Rec.PayloadOffset > ScanLimit ||
+                  Rec.PayloadSize > ScanLimit - Rec.PayloadOffset) {
+                IdxOk = false;
+                break;
+              }
+              const CacheKey Key {Rec.KeyHi, Rec.KeyLo, Rec.GuestArch};
+              if (Cfg.MaxEntries > 0 && (LocalIndex.size() < Cfg.MaxEntries || LocalIndex.find(Key) != LocalIndex.end())) {
+                LocalIndex.insert_or_assign(Key, DiskEntry {Rec.PayloadOffset, Rec.PayloadSize, Rec.PayloadHash});
+              }
+              const uint64_t RecEnd = Rec.PayloadOffset + Rec.PayloadSize;
+              if (RecEnd > MaxIndexedEnd) {
+                MaxIndexedEnd = RecEnd;
+              }
+            }
+            if (IdxOk) {
+              ScanStart = MaxIndexedEnd;
+              LoadedFromIndex = true;
+            }
+          }
+        }
+      }
+      ::close(IdxFd);
+    }
+    if (!LoadedFromIndex) {
+      LocalIndex.clear();
+      ScanStart = 0;
+    }
+
+    // Scan either the full pack (index missing/corrupt) or ONLY trailing unindexed records.
+    uint64_t Pos = ScanStart;
     while (Pos < ScanLimit) {
       if (ScanLimit - Pos < sizeof(RecordHeader)) {
         ++LocalCorrupt;
@@ -159,6 +250,38 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
     Counters.CorruptRejections += LocalCorrupt;
     DiskIndex = std::move(LocalIndex);
   });
+}
+
+void PersistentBlockCache::AppendIndexLocked(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestArch,
+                                             uint64_t PayloadOffset, uint64_t PayloadHash,
+                                             uint32_t PayloadSize) noexcept {
+  if (IndexFd < 0) {
+    const std::string IdxPath = IndexPath();
+    IndexFd = ::open(IdxPath.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (IndexFd < 0) {
+      return;
+    }
+    struct stat IdxSt {};
+    if (::fstat(IndexFd, &IdxSt) == 0 && IdxSt.st_size == 0) {
+      const IndexHeader IdxHdr {
+        .Magic = {'W', 'F', 'X', 'I', 'X', '0', '0', '1'},
+        .Version = IndexFormatVersion,
+        .Reserved = 0,
+      };
+      if (!WriteAll(IndexFd, reinterpret_cast<const uint8_t*>(&IdxHdr), sizeof(IdxHdr))) {
+        return;
+      }
+    }
+  }
+  const IndexRecord Rec {
+    .KeyHi = KeyHi,
+    .KeyLo = KeyLo,
+    .PayloadOffset = PayloadOffset,
+    .PayloadHash = PayloadHash,
+    .PayloadSize = PayloadSize,
+    .GuestArch = GuestArch,
+  };
+  (void)WriteAll(IndexFd, reinterpret_cast<const uint8_t*>(&Rec), sizeof(Rec));
 }
 
 void PersistentBlockCache::InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes) noexcept {
@@ -269,15 +392,30 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
   std::vector<uint8_t> Record(RecordSize);
   std::memcpy(Record.data(), &Hdr, sizeof(Hdr));
   std::memcpy(Record.data() + sizeof(Hdr), Bytes.data(), Bytes.size());
-  if (!WriteAll(PackFd, Record.data(), Record.size())) {
-    (void)::ftruncate(PackFd, static_cast<off_t>(PackFileBytes));
+  const off_t BeforeEnd = ::lseek(PackFd, 0, SEEK_END);
+  size_t BytesWritten = 0;
+  if (!WriteAll(PackFd, Record.data(), Record.size(), &BytesWritten)) {
+    // Only truncate our own partial write; never clobber bytes appended by another process.
+    if (BeforeEnd >= 0) {
+      const off_t NowEnd = ::lseek(PackFd, 0, SEEK_END);
+      if (NowEnd == BeforeEnd + static_cast<off_t>(BytesWritten)) {
+        (void)::ftruncate(PackFd, BeforeEnd);
+      }
+    }
     return false;
   }
-  const uint64_t PayloadOffset = static_cast<uint64_t>(PackFileBytes) + sizeof(RecordHeader);
+  const off_t AfterEnd = ::lseek(PackFd, 0, SEEK_END);
+  uint64_t PayloadOffset = static_cast<uint64_t>(PackFileBytes) + sizeof(RecordHeader);
+  if (AfterEnd >= static_cast<off_t>(Record.size())) {
+    PayloadOffset = static_cast<uint64_t>(AfterEnd) - static_cast<uint64_t>(Bytes.size());
+    PackFileBytes = static_cast<size_t>(AfterEnd);
+  } else {
+    PackFileBytes += Record.size();
+  }
   if (Cfg.MaxEntries > 0 && (DiskIndex.size() < Cfg.MaxEntries || DiskIndex.find(Key) != DiskIndex.end())) {
     DiskIndex.insert_or_assign(Key, DiskEntry {PayloadOffset, static_cast<uint32_t>(Bytes.size()), PayloadHash});
   }
-  PackFileBytes += Record.size();
+  AppendIndexLocked(KeyHi, KeyLo, GuestArch, PayloadOffset, PayloadHash, static_cast<uint32_t>(Bytes.size()));
   return true;
 }
 

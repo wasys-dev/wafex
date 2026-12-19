@@ -156,6 +156,67 @@ int main() {
     assert(S.CorruptRejections == 1 && S.Misses == 1);
   }
 
+  // 8. Companion cache-v1.wfxidx fast-load + (b) trailing unindexed pack record catch-up + (c) corrupt index fallback.
+  RemoveDirContents(Dir);
+  const std::string IdxPath = Dir + "/cache-v1.wfxidx";
+  const std::vector<uint8_t> ModuleA = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0xAA, 0x11};
+  const std::vector<uint8_t> ModuleB = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0xBB, 0x22, 0x33};
+  const std::vector<uint8_t> ModuleC = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0xCC, 0x44, 0x55, 0x66};
+  {
+    // Multi-instance concurrent-style append offset correctness (d).
+    PersistentBlockCache Writer1({.CacheDir = Dir, .MaxEntryBytes = 1024});
+    PersistentBlockCache Writer2({.CacheDir = Dir, .MaxEntryBytes = 1024});
+    assert(Writer1.Store(0x101ULL, 0x201ULL, ArchX86, ModuleA));
+    assert(Writer2.Store(0x102ULL, 0x202ULL, ArchX86, ModuleB));
+    assert(Writer1.Store(0x103ULL, 0x203ULL, ArchX86, ModuleC));
+  }
+  {
+    // (a) Verify cache-v1.wfxidx exists with 16B header + 3 * 40B records.
+    const int StatFd = ::open(IdxPath.c_str(), O_RDONLY);
+    assert(StatFd >= 0);
+    assert(::lseek(StatFd, 0, SEEK_END) == static_cast<off_t>(16 + 3 * 40));
+    ::close(StatFd);
+    PersistentBlockCache FastLoad({.CacheDir = Dir, .MaxEntryBytes = 1024});
+    std::vector<uint8_t> Out;
+    assert(FastLoad.Lookup(0x101ULL, 0x201ULL, ArchX86, Out) && Out == ModuleA);
+    assert(FastLoad.Lookup(0x102ULL, 0x202ULL, ArchX86, Out) && Out == ModuleB);
+    assert(FastLoad.Lookup(0x103ULL, 0x203ULL, ArchX86, Out) && Out == ModuleC);
+  }
+  {
+    // (b) Drop last 40B record from .wfxidx -> trailing unindexed pack record catch-up finds ModuleC.
+    assert(::truncate(IdxPath.c_str(), static_cast<off_t>(16 + 2 * 40)) == 0);
+    PersistentBlockCache CatchUp({.CacheDir = Dir, .MaxEntryBytes = 1024});
+    std::vector<uint8_t> Out;
+    assert(CatchUp.Lookup(0x101ULL, 0x201ULL, ArchX86, Out) && Out == ModuleA);
+    assert(CatchUp.Lookup(0x102ULL, 0x202ULL, ArchX86, Out) && Out == ModuleB);
+    assert(CatchUp.Lookup(0x103ULL, 0x203ULL, ArchX86, Out) && Out == ModuleC);
+    assert(CatchUp.GetStats().CorruptRejections == 0);
+  }
+  {
+    // (c) Truncate .wfxidx to partial record -> fallback cleanly to full .wfxpack scan.
+    assert(::truncate(IdxPath.c_str(), static_cast<off_t>(16 + 17)) == 0);
+    PersistentBlockCache Fallback({.CacheDir = Dir, .MaxEntryBytes = 1024});
+    std::vector<uint8_t> Out;
+    assert(Fallback.Lookup(0x101ULL, 0x201ULL, ArchX86, Out) && Out == ModuleA);
+    assert(Fallback.Lookup(0x102ULL, 0x202ULL, ArchX86, Out) && Out == ModuleB);
+    assert(Fallback.Lookup(0x103ULL, 0x203ULL, ArchX86, Out) && Out == ModuleC);
+    assert(Fallback.GetStats().CorruptRejections == 0);
+  }
+  {
+    // (c2) Corrupt .wfxidx magic -> fallback cleanly to full .wfxpack scan.
+    const int IdxFd = ::open(IdxPath.c_str(), O_RDWR);
+    assert(IdxFd >= 0);
+    const uint8_t BadMagic[4] = {'X', 'X', 'X', 'X'};
+    assert(::pwrite(IdxFd, BadMagic, sizeof(BadMagic), 0) == static_cast<ssize_t>(sizeof(BadMagic)));
+    ::close(IdxFd);
+    PersistentBlockCache BadIdxFallback({.CacheDir = Dir, .MaxEntryBytes = 1024});
+    std::vector<uint8_t> Out;
+    assert(BadIdxFallback.Lookup(0x101ULL, 0x201ULL, ArchX86, Out) && Out == ModuleA);
+    assert(BadIdxFallback.Lookup(0x102ULL, 0x202ULL, ArchX86, Out) && Out == ModuleB);
+    assert(BadIdxFallback.Lookup(0x103ULL, 0x203ULL, ArchX86, Out) && Out == ModuleC);
+    assert(BadIdxFallback.GetStats().CorruptRejections == 0);
+  }
+
   RemoveDirContents(Dir);
   std::printf("[PASS] PersistentBlockCache\n");
   return 0;

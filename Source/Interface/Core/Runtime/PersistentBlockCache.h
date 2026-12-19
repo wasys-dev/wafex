@@ -86,8 +86,11 @@ private:
   };
 
   std::string PackPath() const;
+  std::string IndexPath() const;
   void EnsurePackLoaded() noexcept;
   void InsertMemoryLocked(const CacheKey& Key, std::vector<uint8_t> Bytes) noexcept;
+  void AppendIndexLocked(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestArch,
+                         uint64_t PayloadOffset, uint64_t PayloadHash, uint32_t PayloadSize) noexcept;
 
   Config Cfg;
   mutable std::mutex Mutex;
@@ -98,6 +101,7 @@ private:
   size_t PackFileBytes = 0;
   int PackReadFd = -1;
   int PackFd = -1;
+  int IndexFd = -1;
   Stats Counters {};
 };
 
