@@ -904,6 +904,7 @@ namespace Wasm64 {
     Context.Function.I64Eq();
   }
 
+  // Pure int<->float only; never use for float<->float width conversions (which must apply DAZ/FTZ).
   // Push i32 == 1 iff guest MXCSR is 0x1F80 (default) or 0x9FC0 (FTZ+DAZ+RNE+masked exceptions).
   // Safe ONLY for ops where subnormals behave identically (int<->float conversions, cmp/minmax inputs).
   inline void EmitCheckDefaultOrFtzDazMXCSR(LoweringContext& Context) {
