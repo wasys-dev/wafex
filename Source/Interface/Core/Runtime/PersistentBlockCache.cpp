@@ -2,10 +2,12 @@
 #include "Interface/Core/Runtime/PersistentBlockCache.h"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <random>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -197,10 +199,24 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
   }
 
   const std::string FinalPath = EntryPath(KeyHi, KeyLo, GuestArch);
-  const uint64_t Seq = TempSeq.fetch_add(1, std::memory_order_relaxed);
-  const std::string TmpPath = FinalPath + ".tmp." + std::to_string(static_cast<unsigned long long>(::getpid())) +
-                              "." + std::to_string(static_cast<unsigned long long>(Seq));
-  const int Fd = ::open(TmpPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  thread_local std::mt19937_64 Rng {
+      static_cast<uint64_t>(::getpid()) ^
+      (reinterpret_cast<uintptr_t>(&FinalPath) * 0x9E3779B97F4A7C15ULL) ^
+      (TempSeq.fetch_add(1, std::memory_order_relaxed) * 0xBF58476D1CE4E5B9ULL)};
+  std::string TmpPath;
+  int Fd = -1;
+  for (int Attempt = 0; Attempt < 8; ++Attempt) {
+    char RandBuf[20];
+    std::snprintf(RandBuf, sizeof(RandBuf), "%016llx", static_cast<unsigned long long>(Rng()));
+    TmpPath = FinalPath + ".tmp." + RandBuf;
+    Fd = ::open(TmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (Fd >= 0) {
+      break;
+    }
+    if (errno != EEXIST) {
+      return false;
+    }
+  }
   if (Fd < 0) {
     return false;
   }

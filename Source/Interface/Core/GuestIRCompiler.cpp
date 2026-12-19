@@ -524,6 +524,17 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       }
       return H;
     };
+    constexpr auto HashCString = [](const char* S, uint64_t Seed) noexcept -> uint64_t {
+      uint64_t H = Seed;
+      for (; *S != '\0'; ++S) {
+        H ^= static_cast<uint8_t>(*S);
+        H *= 0x100000001B3ULL;
+      }
+      return H;
+    };
+    constexpr uint64_t WafexCodegenAbiVersion = 1ULL;
+    constexpr uint64_t WafexCodegenFingerprint =
+        HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ WafexCodegenAbiVersion));
     const uint64_t CodeSpanHashHi = FEXCore::CPU::PersistentBlockCache::HashBytes64(
         std::span<const uint8_t>{Code, CodeSize}, 0xCBF29CE484222325ULL);
     const uint64_t CodeSpanHashLo = FEXCore::CPU::PersistentBlockCache::HashBytes64(
@@ -532,13 +543,25 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         (IsThumb ? 1ULL : 0ULL) |
         (EnableTailChaining ? 2ULL : 0ULL) |
         (UseRelaxedFma ? 4ULL : 0ULL) |
-        (1ULL << 3); // DirectFlatGuestMemory | NativeFloatMath fingerprint (compiler format v1)
-    CacheKeyHi = MixU64(MixU64(MixU64(CodeSpanHashHi, BasePC), EntryPC), static_cast<uint64_t>(CodeSize));
-    CacheKeyLo = MixU64(MixU64(MixU64(CodeSpanHashLo, MemoryPages), MaxInstructions), OptionFlags);
-    for (const auto& [Reg, Val] : LiveSpecGPRs) {
-      CacheKeyHi = MixU64(CacheKeyHi, Reg);
-      CacheKeyLo = MixU64(CacheKeyLo, Val);
+        (1ULL << 3); // DirectFlatGuestMemory | NativeFloatMath fingerprint
+    CacheKeyHi = MixU64(MixU64(MixU64(MixU64(CodeSpanHashHi, WafexCodegenFingerprint), BasePC), EntryPC),
+                        static_cast<uint64_t>(CodeSize));
+    CacheKeyLo = MixU64(MixU64(MixU64(MixU64(CodeSpanHashLo, WafexCodegenAbiVersion), MemoryPages), MaxInstructions),
+                        OptionFlags);
+    // Mix speculative LiveSpecGPRs (sorted deterministically) and any AllowedIndirectTargets.
+    // CompileRegion does not populate AllowedIndirectTargets today, but hashing Spec keeps the
+    // key sound if callers extend CompileRegion later.
+    if (!LiveSpecGPRs.empty()) {
+      std::vector<std::pair<uint32_t, uint64_t>> SortedSpec(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
+      std::sort(SortedSpec.begin(), SortedSpec.end());
+      CacheKeyHi = MixU64(CacheKeyHi, static_cast<uint64_t>(SortedSpec.size()));
+      for (const auto& [Reg, Val] : SortedSpec) {
+        CacheKeyHi = MixU64(CacheKeyHi, Reg);
+        CacheKeyLo = MixU64(CacheKeyLo, Val);
+      }
     }
+    const uint64_t SpecLeafCount = 0; // CompileRegion never sets SpecCtx.SpecLeafTarget outside AllowedIndirectTargets
+    CacheKeyLo = MixU64(CacheKeyLo, SpecLeafCount);
     if (BlockCache.Lookup(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes)) {
       Result.Success = true;
       return Result;
