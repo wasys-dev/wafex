@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 
+#include <bit>
 #include <cstdint>
 #include <signal.h>
 
@@ -49,7 +51,7 @@ namespace {
     Function.I64And();
     Function.I64Eqz();
     Function.I32Eqz();
-    Function.If();
+    Function.IfUnlikely();
     EmitGuestFaultExit(Context,
                        IR::BreakDefinition {
                          .ErrorRegister = 0,
@@ -68,8 +70,53 @@ namespace {
 
     EmitEffectiveAddress(Context, Op->Addr, Op->Offset);
     EmitAlignmentCheck(Context, 16);
-    Context.Function.LocalGet(WasmScratchLocal0);
-    EmitFPRValue(Context.Function, Context.IR, Op->Value);
+
+    auto& Function = Context.Function;
+    if (Context.HasMruPageCache && Context.FastMem && Context.GuestAddressSize == IR::OpSize::i64Bit) {
+      const auto [WritePageLocal, WriteDeltaLocal] = Context.GetWriteMruLocals(Context.ResolveBaseLocal(Op->Addr));
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalTee(WasmMemFastAddrLocal);
+      Function.LocalGet(WritePageLocal);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 16));
+      Function.I64LeU();
+      Function.IfLikely();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(WriteDeltaLocal);
+      Function.I64Add();
+      EmitFPRValue(Function, Context.IR, Op->Value);
+      Require(Function.V128Store(0, 0), "Wasm64 MRU non-temporal vector store128");
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 16));
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.LocalGet(WasmMemorySeqReadTagLocal);
+      Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+      Function.LocalTee(WasmMemFastPtrLocal);
+      Function.I64Eqz();
+      Function.IfUnlikely();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      EmitFPRValue(Function, Context.IR, Op->Value);
+      EmitGuestMemoryVectorStore(Context, IROp->Size);
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+      Function.I64And();
+      Function.LocalSet(WritePageLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Sub();
+      Function.LocalSet(WriteDeltaLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
+      EmitFPRValue(Function, Context.IR, Op->Value);
+      Require(Function.V128Store(0, 0), "Wasm64 MRU refill non-temporal vector store128");
+      Function.End();
+      Function.End();
+      return;
+    }
+
+    Function.LocalGet(WasmScratchLocal0);
+    EmitFPRValue(Function, Context.IR, Op->Value);
     EmitGuestMemoryVectorStore(Context, IROp->Size);
   }
 
@@ -84,20 +131,79 @@ namespace {
     // requires 32-byte alignment before either half is written.
     EmitEffectiveAddress(Context, Op->Addr, Op->Offset);
     EmitAlignmentCheck(Context, 32);
-    Context.Function.LocalGet(WasmScratchLocal0);
-    EmitFPRValue(Context.Function, Context.IR, Op->ValueLow);
-    EmitFPRValue(Context.Function, Context.IR, Op->ValueHigh);
-    Context.Function.LocalSet(WasmSystemVectorLocal);
+
+    auto& Function = Context.Function;
+    if (Context.HasMruPageCache && Context.FastMem && Context.GuestAddressSize == IR::OpSize::i64Bit) {
+      const auto [WritePageLocal, WriteDeltaLocal] = Context.GetWriteMruLocals(Context.ResolveBaseLocal(Op->Addr));
+      EmitFPRValue(Function, Context.IR, Op->ValueHigh);
+      Function.LocalSet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalTee(WasmMemFastAddrLocal);
+      Function.LocalGet(WritePageLocal);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 32));
+      Function.I64LeU();
+      Function.IfLikely();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(WriteDeltaLocal);
+      Function.I64Add();
+      Function.LocalTee(WasmMemFastPtrLocal);
+      EmitFPRValue(Function, Context.IR, Op->ValueLow);
+      Require(Function.V128Store(0, 0), "Wasm64 MRU non-temporal vector pair store low");
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Require(Function.V128Store(16, 0), "Wasm64 MRU non-temporal vector pair store high");
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 32));
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.LocalGet(WasmMemorySeqReadTagLocal);
+      Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+      Function.LocalTee(WasmMemFastPtrLocal);
+      Function.I64Eqz();
+      Function.IfUnlikely();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      EmitFPRValue(Function, Context.IR, Op->ValueLow);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(16);
+      Function.I64Add();
+      Function.LocalGet(WasmSystemVectorLocal);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+      Function.I64And();
+      Function.LocalSet(WritePageLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Sub();
+      Function.LocalSet(WriteDeltaLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
+      EmitFPRValue(Function, Context.IR, Op->ValueLow);
+      Require(Function.V128Store(0, 0), "Wasm64 MRU refill non-temporal vector pair store low");
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Require(Function.V128Store(16, 0), "Wasm64 MRU refill non-temporal vector pair store high");
+      Function.End();
+      Function.End();
+      return;
+    }
+
+    Function.LocalGet(WasmScratchLocal0);
+    EmitFPRValue(Function, Context.IR, Op->ValueLow);
+    EmitFPRValue(Function, Context.IR, Op->ValueHigh);
+    Function.LocalSet(WasmSystemVectorLocal);
     EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
 
-    Context.Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal0);
     if (Context.SystemImports && Context.SystemImports->DirectFlatGuestMemory) {
-      Context.Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
       EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit, 16);
     } else {
-      Context.Function.I64Const(16);
-      Context.Function.I64Add();
-      Context.Function.LocalGet(WasmSystemVectorLocal);
+      Function.I64Const(16);
+      Function.I64Add();
+      Function.LocalGet(WasmSystemVectorLocal);
       EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
     }
   }
