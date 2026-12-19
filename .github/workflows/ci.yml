@@ -259,7 +259,10 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build zstd ccache python3 jq curl
+            cmake ninja-build zstd ccache python3 jq curl \
+            clang libclang-dev llvm-dev libssl-dev \
+            libgl-dev libegl-dev libvulkan-dev libwayland-dev \
+            libasound2-dev libx11-dev libsdl2-dev
 
       - uses: actions/cache@v4
         with:
@@ -307,6 +310,110 @@ jobs:
             --source-dir "$PWD/External/FEX" \
             --build-dir /tmp/wafex-wasm64-gui-build
 
+      - name: Build native thunkgen & 7 GUI host-thunk DSOs (wasm64)
+        env:
+          SDK_ROOT: ${{ steps.sdk.outputs.sdk_root }}
+        run: |
+          set -euo pipefail
+          THUNKS_ROOT=/tmp/wafex-gui-thunks-build
+          mkdir -p "$THUNKS_ROOT/thunkgen-src" "$THUNKS_ROOT/provider" "$THUNKS_ROOT/out"
+
+          # Build native x86_64 thunkgen from External/FEX/ThunkLibs/Generator
+          cat > "$THUNKS_ROOT/thunkgen-src/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.14)
+          project(WafexNativeThunkgen LANGUAGES C CXX)
+          set(CMAKE_CXX_STANDARD 20)
+          set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+          set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Bin")
+          set(FMT_INSTALL OFF)
+          add_subdirectory("${FEX_SOURCE_ROOT}/External/fmt" fex-fmt)
+          find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+          add_subdirectory("${FEX_SOURCE_ROOT}/ThunkLibs/Generator" generator)
+          EOF
+          cmake -S "$THUNKS_ROOT/thunkgen-src" -B "$THUNKS_ROOT/thunkgen-build" -G Ninja \
+            -DFEX_SOURCE_ROOT="$PWD/External/FEX" \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$THUNKS_ROOT/thunkgen-build" --target thunkgen -j"$(nproc)"
+          THUNKGEN="$THUNKS_ROOT/thunkgen-build/Bin/thunkgen"
+          test -x "$THUNKGEN"
+
+          # Prepare runtime provider stub from the freshly built GUI wafex binary
+          PROVIDER="/tmp/wafex-wasm64-gui-build/Bin/wafex"
+          STUB_TOOL="$SDK_ROOT/bin/wasm-linux-write-import-stub"
+          python3 scripts/prepare-thunk-provider.py \
+            --import-stub-tool "$STUB_TOOL" \
+            --provider "$PROVIDER" \
+            --stub-output "$THUNKS_ROOT/provider/runtime-provider.stub" \
+            --allow-output "$THUNKS_ROOT/provider/runtime-provider-data-imports.allow"
+
+          # Derive max memory pages & host clang args from SDK
+          STARTUP_SYSROOT="$SDK_ROOT/share/linux-wasm-dynamic-sdk/build-materials/startup-sysroot"
+          LINKER_RSP="$STARTUP_SYSROOT/lib/wasm-linux-executable.rsp"
+          MAX_MEMORY_PAGES="$(python3 - "$LINKER_RSP" <<'PY'
+          import re, sys
+          from pathlib import Path
+          tokens = [t.strip().strip("'\"") for t in Path(sys.argv[1]).read_text().splitlines()]
+          vals = [int(t.split("=", 1)[1]) for t in tokens if re.fullmatch(r"--max-memory=[1-9][0-9]*", t)]
+          assert len(vals) == 1 and vals[0] % 65536 == 0, f"bad --max-memory: {vals}"
+          print(vals[0] // 65536)
+          PY
+          )"
+          HOST_ARGS="$THUNKS_ROOT/thunkgen-wasm-host-clang-args.txt"
+          {
+            printf '%s\n' \
+              "-mabi=linux64" \
+              "-Xclang" "-target-abi" "-Xclang" "linux64" \
+              "-D__wasm_linux64__=1" \
+              "--target=wasm64-unknown-linux-musl" \
+              "--sysroot=${STARTUP_SYSROOT}"
+            if [[ -d "${STARTUP_SYSROOT}/include/wasm64-unknown-linux-musl/c++/v1" ]]; then
+              printf '%s\n' "-nostdinc++" "-isystem" "${STARTUP_SYSROOT}/include/wasm64-unknown-linux-musl/c++/v1"
+            fi
+            if [[ -d "${STARTUP_SYSROOT}/include/c++/v1" ]]; then
+              printf '%s\n' "-isystem" "${STARTUP_SYSROOT}/include/c++/v1"
+            fi
+            printf '%s\n' "-isystem" "${STARTUP_SYSROOT}/include"
+          } > "$HOST_ARGS"
+
+          CONFIG_INC="$(dirname "$(find /tmp/wafex-wasm64-gui-build -path '*/FEXCore/Config/ConfigOptions.inl' -o -path '*/include/FEXCore/Utils/ConfigValues.inl' 2>/dev/null | head -n 1)")"
+          if [[ -z "$CONFIG_INC" || "$CONFIG_INC" == "." ]]; then
+            CONFIG_INC="/tmp/wafex-wasm64-gui-build/include"
+          fi
+          TOOLCHAIN="$PWD/External/FEX/Data/CMake/toolchain_wasm64.cmake"
+
+          for spec in \
+            "libGL:FEX_LIBGL_THUNK_SIDE:GL-host-64:libGL-host.so" \
+            "libEGL:FEX_LIBEGL_THUNK_SIDE:EGL-host-64:libEGL-host.so" \
+            "libwayland-client:FEX_LIBWAYLAND_CLIENT_THUNK_SIDE:Wayland-client-host-64:libwayland-client-host.so" \
+            "libX11:FEX_LIBX11_THUNK_SIDE:X11-host-64:libX11-host.so" \
+            "libSDL2:FEX_LIBSDL2_THUNK_SIDE:SDL2-host-64:libSDL2-host.so" \
+            "libvulkan:FEX_LIBVULKAN_THUNK_SIDE:vulkan-host-64:libvulkan-host.so" \
+            "libasound:FEX_LIBASOUND_THUNK_SIDE:asound-host-64:libasound-host.so"; do
+            IFS=: read -r dir side_var target out_name <<< "$spec"
+            bdir="$THUNKS_ROOT/build-$dir"
+            cmake -S "$PWD/ThunkLibs/$dir" -B "$bdir" -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$TOOLCHAIN" \
+              -D"${side_var}:STRING=host" \
+              -DFEX_SOURCE_ROOT:PATH="$PWD/External/FEX" \
+              -DWAFEX_JIT_SOURCE_ROOT:PATH="$PWD" \
+              -DFEX_HOST_THUNKGEN:FILEPATH="$THUNKGEN" \
+              -DFEX_X86_DEV_ROOTFS:PATH="/" \
+              -DWAFEX_SDK_ROOT:PATH="$SDK_ROOT" \
+              -DWAFEX_MAX_MEMORY_PAGES:STRING="$MAX_MEMORY_PAGES" \
+              -DFEX_GENERATED_CONFIG_INCLUDE:PATH="$CONFIG_INC" \
+              -DFEX_THUNKGEN_HOST_ARGS_FILE:FILEPATH="$HOST_ARGS" \
+              -DWAFEX_HOST_THUNK_STUB:FILEPATH="$THUNKS_ROOT/provider/runtime-provider.stub" \
+              -DCMAKE_BUILD_TYPE:STRING=Release
+            cmake --build "$bdir" --target "$target" -j"$(nproc)"
+            SO_PATH="$bdir/HostLibs_64/$out_name"
+            test -f "$SO_PATH"
+            test "$(od -An -t x1 -N4 "$SO_PATH" | tr -d ' \n')" = "0061736d"
+            cp "$SO_PATH" "$THUNKS_ROOT/out/$out_name"
+          done
+          ls -lh "$THUNKS_ROOT/out"
+
       - name: Stage Wasm64 GUI bridge artifacts & metadata
         env:
           SDK_TAG: ${{ steps.sdk.outputs.sdk_tag }}
@@ -314,8 +421,11 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/wafex-wasm64-gui"
-          mkdir -p "$OUT"
+          mkdir -p "$OUT/HostThunks"
           cp /tmp/wafex-wasm64-gui-build/Bin/wafex "$OUT/wafex"
+          if [[ -d /tmp/wafex-gui-thunks-build/out ]]; then
+            cp /tmp/wafex-gui-thunks-build/out/*.so "$OUT/HostThunks/"
+          fi
           if [[ -f /tmp/wafex-wasm64-gui-build/Bin/wafex-server ]]; then
             cp /tmp/wafex-wasm64-gui-build/Bin/wafex-server "$OUT/wafex-server"
           elif [[ -f /tmp/wafex-wasm64-gui-build/External/FEX/Bin/FEXServer ]]; then
