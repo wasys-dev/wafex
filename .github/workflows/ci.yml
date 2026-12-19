@@ -476,10 +476,10 @@ jobs:
                 -DCMAKE_BUILD_TYPE:STRING=Release
             fi
             cmake --build "$gdir" --target "$target" -j"$(nproc)"
-            GSO="$(find "$gdir" -maxdepth 2 -name "$out_file" -type f | head -n 1 || true)"
-            test -n "$GSO" && test -f "$GSO"
+            GSO="$(find "$gdir" -maxdepth 2 \( -type f -o -type l \) -name "$out_file" | head -n 1 || true)"
+            test -n "$GSO" && test -e "$GSO"
             test "$(od -An -t x1 -N4 "$GSO" | tr -d ' \n')" = "7f454c46"
-            cp "$GSO" "$THUNKS_ROOT/guest-out/$out_file"
+            cp -L "$GSO" "$THUNKS_ROOT/guest-out/$out_file"
           done
           ls -lh "$THUNKS_ROOT/guest-out"
 
