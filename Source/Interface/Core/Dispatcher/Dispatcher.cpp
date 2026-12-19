@@ -1433,6 +1433,18 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t WafexFastSyscall(Core::CpuStateFrame* 
   case 39: // getpid
     Result = InvokeHost(SYS_getpid);
     break;
+  case 102: // getuid
+    Result = InvokeHost(SYS_getuid);
+    break;
+  case 104: // getgid
+    Result = InvokeHost(SYS_getgid);
+    break;
+  case 107: // geteuid
+    Result = InvokeHost(SYS_geteuid);
+    break;
+  case 108: // getegid
+    Result = InvokeHost(SYS_getegid);
+    break;
   case 186: // gettid
     Result = InvokeHost(SYS_gettid);
     break;

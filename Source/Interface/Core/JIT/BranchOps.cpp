@@ -724,7 +724,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
     (!LastConstantRAX.has_value() || IsFastInlineSyscall(*LastConstantRAX));
   auto IsArm64LeafSyscall = [](uint64_t Nr) noexcept {
-    return Nr == 124 || Nr == 172 || Nr == 173 || Nr == 178;
+    // sched_yield=124, getpid=172, getppid=173, getuid=174, geteuid=175,
+    // getgid=176, getegid=177, gettid=178 (all match generic/wasm64 ABI).
+    return Nr == 124 || (Nr >= 172 && Nr <= 178);
   };
   const bool KnownArm64Leaf = LastConstantArm64SyscallNr.has_value() && IsArm64LeafSyscall(*LastConstantArm64SyscallNr);
   const bool KnownArm64NonLeaf = LastConstantArm64SyscallNr.has_value() && !KnownArm64Leaf;
@@ -1804,7 +1806,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         BranchArm64FastMiss("Wasm64 could not branch on active SUD");
       }
 
-      // Arm64 __NR_{sched_yield=124, getpid=172, getppid=173, gettid=178} match wasm64 linux.syscall_flags.
+      // Arm64 __NR_{sched_yield=124, getpid=172..gettid=178} match wasm64 linux.syscall_flags.
       if (KnownArm64Leaf) {
         Function.I64Const(static_cast<int64_t>(*LastConstantArm64SyscallNr));
       } else {
@@ -1813,12 +1815,8 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.LocalTee(WasmScratchLocal2);
         Function.I64Const(172);
         Function.I64Sub();
-        Function.I64Const(1);
+        Function.I64Const(6);
         Function.I64LeU();
-        Function.LocalGet(WasmScratchLocal2);
-        Function.I64Const(178);
-        Function.I64Eq();
-        Function.I32Or();
         Function.LocalGet(WasmScratchLocal2);
         Function.I64Const(124);
         Function.I64Eq();
