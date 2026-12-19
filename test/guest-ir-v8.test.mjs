@@ -1234,4 +1234,24 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rArm64Cvt.dv.getFloat32(rArm64Cvt.statePtr + OFFSETS.xmm + 3 * 16 + 8, true), 2147483648.0);
   assert.equal(rArm64Cvt.dv.getFloat32(rArm64Cvt.statePtr + OFFSETS.xmm + 3 * 16 + 12, true), 4294967296.0);
   console.log('[V8 PASS] ARM64 scalar-SIMD SCVTF/UCVTF + vector UCVTF');
+
+  // Section 50: X86_64 coalesced movntdq run with intermediate LEA across 4 KiB page boundary
+  const ntBase = 0x10000;
+  const ntAddr = ntBase + 0xFF0; // 16B-aligned (NOT 32B-aligned), crosses 4 KiB boundary at +0x10
+  const rNt = runWasm(path.join(outDir, 'fexir_x86_movntdq_pagecross.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x188000n, true);
+    setGpr(dv, base, 7, BigInt(ntAddr)); // RDI
+    setGpr(dv, base, 1, 1n);             // RCX = 1 iteration
+    dv.setBigUint64(base + OFFSETS.xmm + 0 * 16 + 0, 0x0123456789ABCDEFn, true);
+    dv.setBigUint64(base + OFFSETS.xmm + 0 * 16 + 8, 0xFEDCBA9876543210n, true);
+    dv.setBigUint64(base + OFFSETS.xmm + 1 * 16 + 0, 0x1122334455667788n, true);
+    dv.setBigUint64(base + OFFSETS.xmm + 1 * 16 + 8, 0x99AABBCCDDEEFF00n, true);
+  });
+  assert.equal(rNt.exitReason, 0n);
+  assert.equal(rNt.dv.getBigUint64(ntAddr + 0, true), 0x0123456789ABCDEFn);
+  assert.equal(rNt.dv.getBigUint64(ntAddr + 8, true), 0xFEDCBA9876543210n);
+  assert.equal(rNt.dv.getBigUint64(ntAddr + 16, true), 0x1122334455667788n);
+  assert.equal(rNt.dv.getBigUint64(ntAddr + 24, true), 0x99AABBCCDDEEFF00n);
+  assert.equal(getGpr(rNt.dv, rNt.statePtr, 0), BigInt(ntAddr + 16)); // RAX from intermediate LEA
+  console.log('[V8 PASS] X86_64 movntdq coalesced run + intermediate LEA page-cross');
 }

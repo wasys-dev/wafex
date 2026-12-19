@@ -1568,6 +1568,25 @@ int main(int argc, char** argv) {
                 RCvt.WasmModuleBytes.size());
   }
 
+  // Section 50: X86_64 coalesced movntdq run with intermediate LEA across 4 KiB page boundary
+  {
+    const std::vector<uint8_t> X86NtPageCross = {
+      0x66, 0x0F, 0xE7, 0x07,             // movntdq %xmm0, (%rdi)
+      0x48, 0x8D, 0x47, 0x10,             // lea 0x10(%rdi), %rax (intermediate ADD)
+      0x66, 0x0F, 0xE7, 0x4F, 0x10,       // movntdq %xmm1, 0x10(%rdi)
+      0x48, 0x83, 0xC7, 0x20,             // add $0x20, %rdi
+      0x48, 0xFF, 0xC9,                   // dec %rcx
+      0x75, 0xEC,                         // jne -20 (loop)
+      0xC3,                               // ret
+    };
+    auto RNt = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86NtPageCross.data(), X86NtPageCross.size(), 0x188000, 0x188000);
+    CHECK(RNt.Success && !RNt.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_movntdq_pagecross.wasm", RNt.WasmModuleBytes);
+    std::printf("[PASS] X86_64 movntdq coalesced run + intermediate LEA page-cross: wasm=%zuB\n",
+                RNt.WasmModuleBytes.size());
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),
