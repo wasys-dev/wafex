@@ -1443,6 +1443,27 @@ int main(int argc, char** argv) {
                 V128StoreCount, Bytes.size());
   }
 
+  // Section 44: OP_ANDWITHFLAGS deferred across CondJump with dead NZCV/PF on both
+  // successors must still materialize its GPR destination via Op_AndNoFlags.
+  {
+    std::vector<uint8_t> X86AndDeadNzcv = {
+      0x48, 0x21, 0xf8,             // and rax, rdi
+      0x74, 0x09,                   // jz +9 (to taken)
+      0x48, 0x83, 0xc0, 0x01,       // add rax, 1
+      0x48, 0x39, 0xc9,             // cmp rcx, rcx (kills NZCV/PF)
+      0x0f, 0x05,                   // syscall
+      // taken:
+      0x48, 0x39, 0xc9,             // cmp rcx, rcx (kills NZCV/PF)
+      0x0f, 0x05,                   // syscall
+    };
+    auto RX86AndDeadNzcv = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86AndDeadNzcv.data(), X86AndDeadNzcv.size(), 0x181000, 0x181000);
+    CHECK(RX86AndDeadNzcv.Success && !RX86AndDeadNzcv.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_andwithflags_deadnzcv.wasm", RX86AndDeadNzcv.WasmModuleBytes);
+    std::printf("[PASS] X86_64 OP_ANDWITHFLAGS deferred with dead NZCV: wasm=%zuB\n",
+                RX86AndDeadNzcv.WasmModuleBytes.size());
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
   std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),

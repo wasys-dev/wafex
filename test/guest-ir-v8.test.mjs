@@ -1124,4 +1124,22 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rCross1.exitReason, 1n);
   assert.equal(getExtGpr(rCross1.dv, rCross1.statePtr, 3), 18n);
   console.log('[V8 PASS] ARM64 ExtGPR liveness & local-copy elimination');
+
+  // Section 44: OP_ANDWITHFLAGS deferred across CondJump with dead NZCV/PF
+  const rAndTaken = runWasm(path.join(outDir, 'fexir_x86_andwithflags_deadnzcv.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x181000n, true);
+    setGpr(dv, base, 0, 0xf0n); // RAX
+    setGpr(dv, base, 7, 0x0fn); // RDI
+  });
+  assert.equal(rAndTaken.exitReason, 1n);
+  assert.equal(getGpr(rAndTaken.dv, rAndTaken.statePtr, 0), 0n);
+
+  const rAndFall = runWasm(path.join(outDir, 'fexir_x86_andwithflags_deadnzcv.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x181000n, true);
+    setGpr(dv, base, 0, 0x3fn); // RAX
+    setGpr(dv, base, 7, 0x0fn); // RDI
+  });
+  assert.equal(rAndFall.exitReason, 1n);
+  assert.equal(getGpr(rAndFall.dv, rAndFall.statePtr, 0), 0x10n);
+  console.log('[V8 PASS] X86_64 OP_ANDWITHFLAGS deferred with dead NZCV');
 }

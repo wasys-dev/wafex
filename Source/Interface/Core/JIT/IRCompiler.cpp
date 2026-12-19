@@ -3568,6 +3568,11 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(
         ReadMask = FlagBit_All;
         SawTerminator = true;
         break;
+      case IR::IROps::OP_MEMSET:
+      case IR::IROps::OP_MEMCPY:
+      case IR::IROps::OP_WASMREPMEMSET32:
+      case IR::IROps::OP_WASMREPMEMCPY32:
+      case IR::IROps::OP_RMWHANDLE:
       case IR::IROps::OP_ATOMICSWAP:
       case IR::IROps::OP_ATOMICFETCHADD:
       case IR::IROps::OP_ATOMICFETCHSUB:
@@ -3588,7 +3593,7 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(
       case IR::IROps::OP_SUBWITHFLAGS:
       case IR::IROps::OP_ADDWITHFLAGS:
       case IR::IROps::OP_STORENZCV:
-      case IR::IROps::OP_AXFLAG:
+      case IR::IROps::OP_FCMP:
         DefMask = FlagBit_NZCV;
         break;
       case IR::IROps::OP_STOREPF:
@@ -3606,6 +3611,8 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(
       case IR::IROps::OP_CONDADDNZCV:
       case IR::IROps::OP_RMIFNZCV:
       case IR::IROps::OP_SETSMALLNZV:
+      case IR::IROps::OP_AXFLAG:
+      case IR::IROps::OP_CMPPAIRZ:
         ReadMask = FlagBit_NZCV;
         DefMask = FlagBit_NZCV;
         break;
@@ -4030,7 +4037,7 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
     return std::nullopt;
   }
 
-  if (CondSubIdx >= 0) {
+  if (false && CondSubIdx >= 0) {
     const auto [FirstNode, FirstHeader] = Ops[CompareIdx];
     const auto [CondSubNode, CondSubHeader] = Ops[CondSubIdx];
     if (FirstHeader->Op != IR::IROps::OP_SUBNZCV ||
@@ -4396,7 +4403,9 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
   Result.CompareNode = CompareNode;
   Result.CompareOp = CompareHeader;
   Result.EmitCompareNoFlagsOnDeadNZCV =
-      CompareHeader->Op == IR::IROps::OP_SUBWITHFLAGS || CompareHeader->Op == IR::IROps::OP_ADDWITHFLAGS;
+      CompareHeader->Op == IR::IROps::OP_SUBWITHFLAGS ||
+      CompareHeader->Op == IR::IROps::OP_ADDWITHFLAGS ||
+      CompareHeader->Op == IR::IROps::OP_ANDWITHFLAGS;
   Result.CompareSize = CompareHeader->Size;
   Result.Cmp1 = Cmp1;
   Result.Cmp2 = Cmp2;
@@ -8606,10 +8615,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_TESTNZ:
         case IR::IROps::OP_TESTZ:
         case IR::IROps::OP_STORENZCV:
-        case IR::IROps::OP_AXFLAG:
           if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
             DeadFlagSkip[Rev] = 1;
           }
+          Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
+          break;
+        case IR::IROps::OP_FCMP:
           Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
           break;
         case IR::IROps::OP_ADDWITHFLAGS:
@@ -8630,11 +8641,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_SETSMALLNZV:
         case IR::IROps::OP_CONDSUBNZCV:
         case IR::IROps::OP_CONDADDNZCV:
+        case IR::IROps::OP_AXFLAG:
           if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
             DeadFlagSkip[Rev] = 1;
           } else {
             Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
           }
+          break;
+        case IR::IROps::OP_CMPPAIRZ:
+          Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
           break;
         case IR::IROps::OP_ADCNZCV:
         case IR::IROps::OP_SBBNZCV:
@@ -9183,9 +9198,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Function.I64Const(static_cast<int64_t>(Kind));
           Function.LocalSet(WasmDeferredRetKindLocal);
         };
+        auto EmitCompareNoFlags = [&]() {
+          if (DeferredCondTail->CompareOp->Op == IR::IROps::OP_ANDWITHFLAGS) {
+            Context.Op_AndNoFlags(DeferredCondTail->CompareNode, DeferredCondTail->CompareOp);
+          } else {
+            Context.Op_AddSubNoFlags(DeferredCondTail->CompareNode, DeferredCondTail->CompareOp);
+          }
+        };
         auto EmitNoFlagsIfNeeded = [&](uint8_t Mask) {
           if (DeferredCondTail->EmitCompareNoFlagsOnDeadNZCV && (Mask & (FlagBit_NZCV | FlagBit_PF)) == 0) {
-            Context.Op_AddSubNoFlags(DeferredCondTail->CompareNode, DeferredCondTail->CompareOp);
+            EmitCompareNoFlags();
           }
         };
         if (TMask == FMask && TDefer == FDefer) {
@@ -9209,7 +9231,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           EmitDeferExtRet(TDefer);
           if (DeferredCondTail->EmitCompareNoFlagsOnDeadNZCV) {
             Function.Else();
-            Context.Op_AddSubNoFlags(DeferredCondTail->CompareNode, DeferredCondTail->CompareOp);
+            EmitCompareNoFlags();
           }
           Function.End();
         } else if (TMask == 0 && TDefer == 0 && (FMask != 0 || FDefer != 0)) {
@@ -9226,7 +9248,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           EmitDeferExtRet(FDefer);
           if (DeferredCondTail->EmitCompareNoFlagsOnDeadNZCV) {
             Function.Else();
-            Context.Op_AddSubNoFlags(DeferredCondTail->CompareNode, DeferredCondTail->CompareOp);
+            EmitCompareNoFlags();
           }
           Function.End();
         } else {
