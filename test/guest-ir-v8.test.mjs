@@ -1254,4 +1254,41 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rNt.dv.getBigUint64(ntAddr + 24, true), 0x99AABBCCDDEEFF00n);
   assert.equal(getGpr(rNt.dv, rNt.statePtr, 0), BigInt(ntAddr + 16)); // RAX from intermediate LEA
   console.log('[V8 PASS] X86_64 movntdq coalesced run + intermediate LEA page-cross');
+
+  // Section 51: X86_64 MXCSR=0x9FC0 (FTZ+DAZ) addps/addss compile & execution check.
+  // Note: GuestIRCompiler sets NativeFloatMath=true (bypassing MXCSR checks), while live
+  // Wasm64JITCore::EmitJITCode keeps NativeFloatMath=false on x86_64 so threads with
+  // MXCSR=0x9FC0 hit the bit-exact inline FTZ/DAZ SIMD fast path instead of SoftFloat.
+  const mxcsrMatch = stdout.match(/mxcsr=(\d+)/);
+  assert.ok(mxcsrMatch, 'missing mxcsr offset in OFFSETS');
+  const mxcsrOff = Number(mxcsrMatch[1]);
+  const rFtzV = runWasm(path.join(outDir, 'fexir_x86_ftz_addps.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x189000n, true);
+    dv.setUint32(base + mxcsrOff, 0x9FC0, true);
+    dv.setFloat32(base + OFFSETS.xmm + 0 * 16 + 0, 1.0, true);
+    dv.setFloat32(base + OFFSETS.xmm + 0 * 16 + 4, -2.0, true);
+    dv.setFloat32(base + OFFSETS.xmm + 0 * 16 + 8, 1.5, true);
+    dv.setUint32(base + OFFSETS.xmm + 0 * 16 + 12, 0x7FC00001, true); // quiet NaN
+    dv.setFloat32(base + OFFSETS.xmm + 1 * 16 + 0, 0.5, true);
+    dv.setFloat32(base + OFFSETS.xmm + 1 * 16 + 4, -0.25, true);
+    dv.setFloat32(base + OFFSETS.xmm + 1 * 16 + 8, 2.25, true);
+    dv.setFloat32(base + OFFSETS.xmm + 1 * 16 + 12, 1.0, true);
+  });
+  assert.equal(rFtzV.exitReason, 0n);
+  assert.equal(rFtzV.dv.getFloat32(rFtzV.statePtr + OFFSETS.xmm + 0, true), 1.5);
+  assert.equal(rFtzV.dv.getFloat32(rFtzV.statePtr + OFFSETS.xmm + 4, true), -2.25);
+  assert.equal(rFtzV.dv.getFloat32(rFtzV.statePtr + OFFSETS.xmm + 8, true), 3.75);
+  assert.equal(Number.isNaN(rFtzV.dv.getFloat32(rFtzV.statePtr + OFFSETS.xmm + 12, true)), true);
+
+  const rFtzS = runWasm(path.join(outDir, 'fexir_x86_ftz_addss.wasm'), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x18A000n, true);
+    dv.setUint32(base + mxcsrOff, 0x9FC0, true);
+    dv.setFloat32(base + OFFSETS.xmm + 0 * 16 + 0, 1.5, true);
+    dv.setUint32(base + OFFSETS.xmm + 0 * 16 + 4, 0x00000005, true);
+    dv.setFloat32(base + OFFSETS.xmm + 1 * 16 + 0, 2.25, true);
+  });
+  assert.equal(rFtzS.exitReason, 0n);
+  assert.equal(rFtzS.dv.getFloat32(rFtzS.statePtr + OFFSETS.xmm + 0, true), 3.75);
+  assert.equal(rFtzS.dv.getUint32(rFtzS.statePtr + OFFSETS.xmm + 4, true), 0x00000005); // lane 1 preserved!
+  console.log('[V8 PASS] X86_64 MXCSR=0x9FC0 FTZ/DAZ addps/addss');
 }

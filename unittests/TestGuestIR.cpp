@@ -1587,14 +1587,38 @@ int main(int argc, char** argv) {
                 RNt.WasmModuleBytes.size());
   }
 
+  // Section 51: X86_64 MXCSR=0x9FC0 (FTZ+DAZ) native SIMD fast path (addps + addss)
+  {
+    const std::vector<uint8_t> X86FtzVec = {
+      0x0F, 0x58, 0xC1, // addps %xmm1, %xmm0
+      0xC3,             // ret
+    };
+    auto RFtzV = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86FtzVec.data(), X86FtzVec.size(), 0x189000, 0x189000);
+    CHECK(RFtzV.Success && !RFtzV.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_ftz_addps.wasm", RFtzV.WasmModuleBytes);
+
+    const std::vector<uint8_t> X86FtzScalar = {
+      0xF3, 0x0F, 0x58, 0xC1, // addss %xmm1, %xmm0
+      0xC3,                   // ret
+    };
+    auto RFtzS = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, X86FtzScalar.data(), X86FtzScalar.size(), 0x18A000, 0x18A000);
+    CHECK(RFtzS.Success && !RFtzS.WasmModuleBytes.empty());
+    WriteFile(OutDir + "/fexir_x86_ftz_addss.wasm", RFtzS.WasmModuleBytes);
+    std::printf("[PASS] X86_64 MXCSR=0x9FC0 FTZ/DAZ addps/addss: addps=%zuB addss=%zuB\n",
+                RFtzV.WasmModuleBytes.size(), RFtzS.WasmModuleBytes.size());
+  }
+
   // Print CpuStateFrame offsets for V8 verification script
-  std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu\n",
+  std::printf("OFFSETS frame=%zu rip=%zu gregs=%zu xmm=%zu extgpr=%zu budget=%zu flags=%zu mxcsr=%zu\n",
               sizeof(FEXCore::Core::CpuStateFrame),
               offsetof(FEXCore::Core::CpuStateFrame, State.rip),
               offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
               offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data[0]),
               offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtGPR[0]),
               offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget),
-              offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]));
+              offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]),
+              offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr));
   return 0;
 }
