@@ -21,6 +21,8 @@ namespace {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
   };
 
+  uint32_t FusedFloatDestinationLocal(IR::Ref CodeNode);
+
   void EmitNativeFusedPacked(LoweringContext& Context, IR::Ref CodeNode, WasmSSEFMAOperation Operation, bool IsF32,
                              IR::OrderedNodeWrapper Vector1, IR::OrderedNodeWrapper Vector2, IR::OrderedNodeWrapper Addend,
                              bool DeadResult) {
