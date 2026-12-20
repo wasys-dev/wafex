@@ -115,6 +115,17 @@ namespace {
   void EmitF32ToF64High(LoweringContext& Context, const IR::IROp_VFCVTL2* Op) {
     auto& Function = Context.Function;
 
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      EmitFPRValue(Function, Context.IR, Op->Vector);
+      EmitFPRValue(Function, Context.IR, Op->Vector);
+      Require(Function.I8x16Shuffle(std::array<uint8_t, 16> {
+                8, 9, 10, 11, 12, 13, 14, 15,
+                0, 1, 2, 3, 4, 5, 6, 7}),
+              "Wasm64 could not shuffle high f32 lanes for VFCVTL2");
+      Function.F64x2PromoteLowF32x4();
+      return;
+    }
+
     EmitFPRValue(Function, Context.IR, Op->Vector);
     Function.LocalSet(WasmSystemVectorLocal);
 
