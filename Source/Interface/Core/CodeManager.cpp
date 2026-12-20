@@ -437,7 +437,7 @@ CodeHandle BatchModuleCodeManager::AdoptExternalSlot(uint32_t GenerationNumber, 
       StartGeneration();
     }
   }
-  return CodeHandle{HandleId};
+  return CodeHandle::FromId(HandleId);
 }
 
 bool BatchModuleCodeManager::RetryRetirements() {

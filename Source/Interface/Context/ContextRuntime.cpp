@@ -477,7 +477,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
                     uint64_t BoundSlot = 0;
                     if (Runtime->Transport.BindGuestPreIR(*NextGen, Token, Peek.CodeHashLo, BoundSlot)) {
                       const CPU::CodeHandle Adopted = Manager.AdoptExternalSlot(*NextGen, BoundSlot);
-                      if (Adopted.IsValid()) {
+                      if (Adopted.Valid()) {
                         const uint64_t EntryKey = FEX::HLE::WafexCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);
                         const fextl::vector<uint64_t> CacheEntryPoints {EntryKey};
                         for (uint64_t CodePage : SpanPages) {
