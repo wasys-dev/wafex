@@ -10330,7 +10330,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           while (NextIdx < BlockOps.size()) {
             const auto NOp = BlockOps[NextIdx].second->Op;
             if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT ||
+                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
                 (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
               ++NextIdx;
               continue;
@@ -10389,7 +10389,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           while (NextIdx < BlockOps.size()) {
             const auto NOp = BlockOps[NextIdx].second->Op;
             if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT ||
+                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
                 (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
               ++NextIdx;
               continue;
@@ -10482,7 +10482,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               const size_t Idx = Back - 1;
               const auto* BH = BlockOps[Idx].second;
               if (BH->Op == IR::IROps::OP_GUESTOPCODE || BH->Op == IR::IROps::OP_INLINECONSTANT ||
-                  BH->Op == IR::IROps::OP_CONSTANT ||
+                  BH->Op == IR::IROps::OP_CONSTANT || BH->Op == IR::IROps::OP_INVALIDATEFLAGS ||
                   (Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx])) {
                 continue;
               }
@@ -10511,7 +10511,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             for (; NextIdx < BlockOps.size() && NextIdx <= CurOpIndex + 8; ++NextIdx) {
               const auto NOp = BlockOps[NextIdx].second->Op;
               if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT ||
+                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
                 (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
                 continue;
               }
@@ -10713,7 +10713,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           while (NextIdx < BlockOps.size()) {
             const auto NOp = BlockOps[NextIdx].second->Op;
             if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT ||
+                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
                 (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
               ++NextIdx;
               continue;
@@ -10805,7 +10805,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             while (NextIdx < BlockOps.size()) {
               const auto NOp = BlockOps[NextIdx].second->Op;
               if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                  NOp == IR::IROps::OP_CONSTANT ||
+                  NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
                   (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
                 ++NextIdx;
                 continue;
@@ -10855,7 +10855,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     const auto* H = BlockOps[K].second;
                     const auto Op = H->Op;
                     if (Op == IR::IROps::OP_GUESTOPCODE || Op == IR::IROps::OP_INLINECONSTANT ||
-                        Op == IR::IROps::OP_CONSTANT || (K < DeadFlagSkip.size() && DeadFlagSkip[K])) {
+                        Op == IR::IROps::OP_CONSTANT || Op == IR::IROps::OP_INVALIDATEFLAGS ||
+                        (K < DeadFlagSkip.size() && DeadFlagSkip[K])) {
                       continue;
                     }
                     const uint8_t NumArgs = IR::GetRAArgs(Op);
@@ -10971,7 +10972,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             for (; NextIdx < BlockOps.size() && NextIdx <= CurOpIndex + 8; ++NextIdx) {
               const auto NOp = BlockOps[NextIdx].second->Op;
               if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT ||
+                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
                 (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
                 continue;
               }
