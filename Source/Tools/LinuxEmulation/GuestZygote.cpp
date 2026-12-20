@@ -381,7 +381,7 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
   };
 
 #if defined(ARCHITECTURE_wasm64)
-  constexpr size_t kZygoteStackSize = 128 * 1024;
+  constexpr size_t kZygoteStackSize = 1024 * 1024;
   void* const StackBase = ::mmap(nullptr, kZygoteStackSize, PROT_READ | PROT_WRITE,
                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (StackBase == MAP_FAILED || !StackBase) {
