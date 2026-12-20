@@ -259,8 +259,7 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
     // Stack holds [address, value, expected].
     Function.LocalSet(WasmScratchLocal2);
     Function.LocalSet(WasmScratchLocal1);
-    Function.LocalSet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalTee(WasmScratchLocal0);
     if (Operation == WasmGuestAtomicOperation::CompareExchange) {
       Function.LocalGet(WasmScratchLocal2);
       Function.LocalGet(WasmScratchLocal1);

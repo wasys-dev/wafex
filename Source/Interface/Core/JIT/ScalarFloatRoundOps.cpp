@@ -105,8 +105,7 @@ namespace {
     // Snapshot both inputs before writing the destination, which may alias either one.
     if (SameOperand) {
       EmitVectorValue(Function, Context.IR, Op->Vector1, Context.GuestEntry);
-      Function.LocalSet(WasmSystemVectorLocal);
-      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalTee(WasmSystemVectorLocal);
     } else {
       EmitFPRValue(Function, Context.IR, Op->Vector2);
     }

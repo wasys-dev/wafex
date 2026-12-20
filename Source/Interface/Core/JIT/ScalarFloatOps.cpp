@@ -207,8 +207,7 @@ namespace {
           EmitFPRValue(Function, Context.IR, SameOperand ? Vector1 : Vector2);
         } else {
           EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
-          Function.LocalSet(WasmSystemVectorLocal);
-          Function.LocalGet(WasmSystemVectorLocal);
+          Function.LocalTee(WasmSystemVectorLocal);
           Function.LocalGet(WasmSystemVectorLocal);
           EmitScalarFloatLaneValue(Function, IsF32);
           if (SameOperand) {
@@ -513,8 +512,7 @@ void EmitWasmFloatMulAdd(LoweringContext& Context, IR::Ref CodeNode, const IR::I
   EmitScalarFloatBits(Context, Op->Mul1, IsF32);
   EmitScalarFloatBits(Context, Op->Mul2, IsF32);
   Context.CallImport(Import);
-  Function.LocalSet(WasmSecondaryVectorLocal);
-  Function.LocalGet(WasmSecondaryVectorLocal);
+  Function.LocalTee(WasmSecondaryVectorLocal);
   Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract mul product bits in WasmFloatMulAdd");
   Function.LocalSet(WasmArithmeticResultLocal);
   Function.LocalGet(WasmSecondaryVectorLocal);

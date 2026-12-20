@@ -21,9 +21,7 @@ void EmitSingleStepEntryCheck(LoweringContext& Context) {
   // still owes its single-step exception.
   Function.LocalGet(WasmStateParameter);
   Require(Function.I64Load8U(TrapFlagOffset), "Wasm64 could not load the packed TF state");
-  Function.LocalSet(WasmScratchLocal0);
-
-  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalTee(WasmScratchLocal0);
   Function.I64Eqz();
   Function.If();
   // TF is clear and no delayed exception is pending.

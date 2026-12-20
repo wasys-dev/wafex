@@ -91,9 +91,7 @@ void EmitX87PendingInvalidCheck(LoweringContext& Context, IR::Ref CodeNode) {
   Function.I64And();
   Function.I64Const(0x3f);
   Function.I64And();
-  Function.LocalSet(WasmScratchLocal0);
-
-  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalTee(WasmScratchLocal0);
   Function.I64Const(0);
   Function.I64Ne();
   Function.If();

@@ -61,8 +61,7 @@ namespace {
     // aliases the destination with either source.
     if (IsSameOperand(Vector1, Vector2)) {
       EmitFPRValue(Function, Context.IR, Vector1);
-      Function.LocalSet(WasmSystemVectorLocal);
-      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalTee(WasmSystemVectorLocal);
       Function.LocalGet(WasmSystemVectorLocal);
     } else {
       EmitFPRValue(Function, Context.IR, Vector1);

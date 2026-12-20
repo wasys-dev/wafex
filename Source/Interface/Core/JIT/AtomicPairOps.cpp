@@ -71,9 +71,7 @@ void EmitAtomicPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_H
   EmitPairVectorValue(Function, Context.IR, Pair->ExpectedLo, Pair->ExpectedHi, Context.GuestEntry);
   EmitPairVectorValue(Function, Context.IR, Pair->DesiredLo, Pair->DesiredHi, Context.GuestEntry);
   EmitGuestMemoryCAS128(Context);
-  Function.LocalSet(WasmMemoryVectorLocal);
-
-  Function.LocalGet(WasmMemoryVectorLocal);
+  Function.LocalTee(WasmMemoryVectorLocal);
   Require(Function.I64x2ExtractLane(1), "Wasm64 could not extract high CASPair i64 result");
   Function.LocalGet(WasmMemoryVectorLocal);
   Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract low CASPair i64 result");

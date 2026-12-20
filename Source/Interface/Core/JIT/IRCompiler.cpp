@@ -9222,8 +9222,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             } else {
               EmitI32Value(Function, IR, DeferredCondTail->Cmp1, GuestEntry);
               Function.I64ExtendI32U();
-              Function.LocalSet(WasmScratchLocal0);
-              Function.LocalGet(WasmScratchLocal0);
+              Function.LocalTee(WasmScratchLocal0);
               Function.I32WrapI64();
               EmitI32Value(Function, IR, DeferredCondTail->Cmp2, GuestEntry);
               Function.I32Add();
