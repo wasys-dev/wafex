@@ -7020,11 +7020,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     GuestAddressSize == IR::OpSize::i64Bit && HasPotentialGuestMem &&
     (SystemImports.MemoryLoad.has_value() || SystemImports.MemoryStore.has_value() ||
      SystemImports.MemoryAtomic.has_value());
+  const bool HasX86Rsp = (UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RSP)) != 0;
+  const bool HasX86Rbp = (UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RBP)) != 0;
   const bool HasX86StackPage =
     HasHoistedPageCache &&
-    (UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RSP)) != 0 &&
+    (HasX86Rsp || HasX86Rbp) &&
     EntryBlockHasStackPageOp &&
     StackPageOpCount >= 2;
+  const bool HasX86RbpOnlyStackPage = HasX86StackPage && !HasX86Rsp;
   const bool HasArm64StackPage =
     !HasX86StackPage && HasHoistedPageCache && CacheExtGPR &&
     (UsedRegisters.ExtGPRMask & (1u << 15)) != 0 &&
@@ -7032,9 +7035,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Arm64StackPageOpCount >= 2;
   const bool HasHoistedStackPage = HasX86StackPage || HasArm64StackPage;
   const uint32_t StackBaseLocal =
-    HasArm64StackPage ? (WasmExtGPRLocalBase + 15u) : (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP);
+    HasArm64StackPage ? (WasmExtGPRLocalBase + 15u)
+    : HasX86RbpOnlyStackPage ? (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RBP)
+                             : (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP);
   if (HasX86StackPage) {
-    RestoreRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RSP);
+    RestoreRegisters.GPRMask |= (1u << (HasX86RbpOnlyStackPage ? FEXCore::X86State::REG_RBP : FEXCore::X86State::REG_RSP));
   } else if (HasArm64StackPage) {
     RestoreRegisters.ExtGPRMask |= (1u << 15);
   }
