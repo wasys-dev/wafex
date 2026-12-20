@@ -181,6 +181,8 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
               IdxHdr.Version == IndexFormatVersion) {
             bool IdxOk = true;
             uint64_t MaxIndexedEnd = 0;
+            const size_t EstEntries = (IdxBuf.size() - sizeof(IndexHeader)) / sizeof(IndexRecord);
+            LocalIndex.reserve(EstEntries < Cfg.MaxEntries ? EstEntries : Cfg.MaxEntries);
             for (size_t Off = sizeof(IndexHeader); Off + sizeof(IndexRecord) <= IdxBuf.size(); Off += sizeof(IndexRecord)) {
               IndexRecord Rec {};
               std::memcpy(&Rec, IdxBuf.data() + Off, sizeof(Rec));
@@ -193,8 +195,13 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
                 break;
               }
               const CacheKey Key {Rec.KeyHi, Rec.KeyLo, Rec.GuestArch};
-              if (Cfg.MaxEntries > 0 && (LocalIndex.size() < Cfg.MaxEntries || LocalIndex.find(Key) != LocalIndex.end())) {
-                LocalIndex.insert_or_assign(Key, DiskEntry {Rec.PayloadOffset, Rec.PayloadSize, Rec.PayloadHash});
+              if (Cfg.MaxEntries > 0) {
+                const DiskEntry NewEntry {Rec.PayloadOffset, Rec.PayloadSize, Rec.PayloadHash};
+                if (LocalIndex.size() < Cfg.MaxEntries) {
+                  LocalIndex.insert_or_assign(Key, NewEntry);
+                } else if (auto It = LocalIndex.find(Key); It != LocalIndex.end()) {
+                  It->second = NewEntry;
+                }
               }
               const uint64_t RecEnd = Rec.PayloadOffset + Rec.PayloadSize;
               if (RecEnd > MaxIndexedEnd) {
