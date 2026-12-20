@@ -221,6 +221,8 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     case IR::OP_GUESTOPCODE:
     case IR::OP_INLINECONSTANT:
     case IR::OP_CONSTANT:
+    case IR::OP_LOADREGISTER:
+    case IR::OP_STOREREGISTER:
       continue;
     default:
       if (Count == Ops.size()) {
@@ -607,7 +609,6 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     case IR::OP_GUESTOPCODE:
     case IR::OP_INLINECONSTANT:
     case IR::OP_CONSTANT:
-      continue;
     case IR::OP_LOADREGISTER:
     case IR::OP_STOREREGISTER:
       continue;
@@ -950,6 +951,8 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     case IR::OP_GUESTOPCODE:
     case IR::OP_INLINECONSTANT:
     case IR::OP_CONSTANT:
+    case IR::OP_LOADREGISTER:
+    case IR::OP_STOREREGISTER:
       continue;
     default:
       if (Count == Ops.size()) {
@@ -968,6 +971,28 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   Register FillVec = Register::Invalid();
   uint64_t DstOff = 0;
   unsigned StoreStart = 0;
+
+  auto CheckStoreMem128 = [&](IR::Ref Node, Register& OutAddr, Register& OutVal, uint64_t& OutOff) noexcept -> bool {
+    const auto* H = IR.GetOp<IR::IROp_Header>(Node);
+    if (H->Size != IR::OpSize::i128Bit) {
+      return false;
+    }
+    auto CheckTyped = [&](const auto* St) noexcept -> bool {
+      if (!St || St->Class != IR::RegClass::FPR || St->OffsetScale != 1) {
+        return false;
+      }
+      OutAddr = Operand(St->Addr);
+      OutVal = Operand(St->Value);
+      return TryConst64(St->Offset, OutOff);
+    };
+    if (H->Op == IR::OP_STOREMEM) {
+      return CheckTyped(IR.GetOp<IR::IROp_StoreMem>(Node));
+    }
+    if (H->Op == IR::OP_WASMSTOREMEM) {
+      return CheckTyped(IR.GetOp<IR::IROp_WasmStoreMem>(Node));
+    }
+    return false;
+  };
 
   if (IsZeroLoop) {
     const auto* AndH = IR.GetOp<IR::IROp_Header>(Ops[0]);
@@ -994,30 +1019,19 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     }
     StoreStart = 2;
   } else {
-    const auto* FirstH = IR.GetOp<IR::IROp_Header>(Ops[0]);
-    if (FirstH->Op != IR::OP_STOREMEM || FirstH->Size != IR::OpSize::i128Bit) {
+    if (!CheckStoreMem128(Ops[0], Dst, FillVec, DstOff) || !IsGPR(Dst) || !IsFPR(FillVec) || DstOff > 4032) {
       return;
     }
-    const auto* FirstSt = IR.GetOp<IR::IROp_StoreMem>(Ops[0]);
-    Dst = Operand(FirstSt->Addr);
     Base = Dst;
-    FillVec = Operand(FirstSt->Value);
-    if (!IsGPR(Dst) || !IsFPR(FillVec) || !TryConst64(FirstSt->Offset, DstOff) || DstOff > 4032) {
-      return;
-    }
     StoreStart = 0;
   }
 
   for (unsigned I = 0; I < 4; ++I) {
-    const auto* StH = IR.GetOp<IR::IROp_Header>(Ops[StoreStart + I]);
-    if (StH->Op != IR::OP_STOREMEM || StH->Size != IR::OpSize::i128Bit) {
-      return;
-    }
-    const auto* St = IR.GetOp<IR::IROp_StoreMem>(Ops[StoreStart + I]);
+    Register StAddr = Register::Invalid();
+    Register StVal = Register::Invalid();
     uint64_t Off = 0;
-    if (St->Class != IR::RegClass::FPR || St->OffsetScale != 1 ||
-        Operand(St->Addr) != Base || Operand(St->Value) != FillVec ||
-        !TryConst64(St->Offset, Off) || Off != DstOff + I * 16ULL) {
+    if (!CheckStoreMem128(Ops[StoreStart + I], StAddr, StVal, Off) ||
+        StAddr != Base || StVal != FillVec || Off != DstOff + I * 16ULL) {
       return;
     }
   }

@@ -109,6 +109,30 @@ namespace {
       return;
     }
 
+    // When no ROR scratch is needed, keep Src1 on the Wasm operand stack to avoid
+    // an extra WasmScratchLocal0 set/get round-trip (e.g., xorshift64 hot loops).
+    if (Op->Shift != IR::ShiftType::ROR || Op->ShiftAmount == 0) {
+      EmitValue(Function, Context.IR, Op->Src1, Context.GuestEntry);
+      NormalizeIntegerTop(Function, IROp->Size);
+      EmitValue(Function, Context.IR, Op->Src2, Context.GuestEntry);
+      if (Op->ShiftAmount == 0 || Op->Shift == IR::ShiftType::LSR) {
+        NormalizeIntegerTop(Function, IROp->Size);
+      }
+      EmitShiftedOperand(Function, IROp->Size, Op->Shift, Op->ShiftAmount, Width);
+      if (Operation == LogicalShiftOperation::XorNot) {
+        Function.I64Const(-1);
+        Function.I64Xor();
+      }
+      switch (Operation) {
+      case LogicalShiftOperation::And: Function.I64And(); break;
+      case LogicalShiftOperation::Xor:
+      case LogicalShiftOperation::XorNot: Function.I64Xor(); break;
+      }
+      NormalizeIntegerTop(Function, IROp->Size);
+      Function.LocalSet(DestinationLocal);
+      return;
+    }
+
     // Save Src1 before writing the destination because allocation can
     // alias the result with either input.
     EmitValue(Function, Context.IR, Op->Src1, Context.GuestEntry);
