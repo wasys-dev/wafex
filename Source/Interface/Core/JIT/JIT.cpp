@@ -987,6 +987,12 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
             CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Cond) << 8) | uint64_t{Op->FalseNZCV});
             break;
           }
+          case IR::OP_WASMX87REMAINDER:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_WasmX87Remainder>(Node)->Nearest));
+            break;
+          case IR::OP_WASMX87EXAMINE:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_WasmX87Examine>(Node)->Reduced));
+            break;
           default:
             // Op carries trailing payload fields we do not explicitly canonicalize — skip caching.
             if (ProfileJitStagesEnabled()) {
