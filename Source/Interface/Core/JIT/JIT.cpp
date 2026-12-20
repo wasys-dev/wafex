@@ -971,6 +971,22 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           case IR::OP_F80CMP:
             CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_F80Cmp>(Node)->Quiet ? 1ULL : 0ULL);
             break;
+          case IR::OP_F80CMPSTACK: {
+            const auto* Op = IR->GetOp<IR::IROp_F80CmpStack>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (uint64_t{Op->SrcStack} << 1) | (Op->Quiet ? 1ULL : 0ULL));
+            break;
+          }
+          case IR::OP_ORLSHR:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_Orlshr>(Node)->BitShift);
+            break;
+          case IR::OP_ORNROR:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_Ornror>(Node)->BitShift);
+            break;
+          case IR::OP_CONDADDNZCV: {
+            const auto* Op = IR->GetOp<IR::IROp_CondAddNZCV>(Node);
+            CacheKeyLo = MixU64(CacheKeyLo, (static_cast<uint64_t>(Op->Cond) << 8) | uint64_t{Op->FalseNZCV});
+            break;
+          }
           default:
             // Op carries trailing payload fields we do not explicitly canonicalize — skip caching.
             if (ProfileJitStagesEnabled()) {
