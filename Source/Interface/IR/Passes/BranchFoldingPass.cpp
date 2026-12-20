@@ -902,9 +902,10 @@ bool IsUnconditionalNZCVWriterOp(IR::IROps Op) {
 
 void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
-  std::vector<IR::Ref> Nodes;
-  Nodes.reserve(64);
-  std::vector<IR::Ref> ToRemove;
+  thread_local std::vector<IR::Ref> Nodes;
+  Nodes.clear();
+  thread_local std::vector<IR::Ref> ToRemove;
+  ToRemove.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
@@ -977,8 +978,8 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
     bool RemoveSub;
   };
   std::vector<RewriteItem> Rewrites;
-  std::vector<IR::Ref> Nodes;
-  Nodes.reserve(64);
+  thread_local std::vector<IR::Ref> Nodes;
+  Nodes.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
@@ -1110,7 +1111,8 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   // Fold OP_SELECT comparing two operands and selecting between those same two operands into OP_WASMMINMAX,
   // and fold OP_AND + OP_CONDJUMP(EQ/NEQ, 0) into TSTZ/TSTNZ.
   CurrentIR = IREmit->ViewIR();
-  std::vector<IR::Ref> FoldNodes;
+  thread_local std::vector<IR::Ref> FoldNodes;
+  FoldNodes.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, OpHeader] : CurrentIR.GetCode(BlockNode)) {
@@ -1119,7 +1121,8 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       }
     }
   }
-  std::vector<IR::Ref> DeadFoldOps;
+  thread_local std::vector<IR::Ref> DeadFoldOps;
+  DeadFoldOps.clear();
   for (IR::Ref Node : FoldNodes) {
     CurrentIR = IREmit->ViewIR();
     const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Node);
