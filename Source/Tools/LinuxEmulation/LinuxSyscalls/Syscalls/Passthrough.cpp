@@ -8,6 +8,8 @@ $end_info$
 
 #include "LinuxSyscalls/Syscalls.h"
 #if ARCHITECTURE_wasm64
+#include "Interface/Core/Dispatcher/ZygoteInProcExit.h"
+#include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/WasmSyscallNumbers.h"
 #include "Tools/LinuxEmulation/GuestAIO.h"
 #include "Tools/LinuxEmulation/GuestIO.h"
@@ -100,6 +102,8 @@ $end_info$
 #include <sys/epoll.h>
 #if ARCHITECTURE_wasm64
 #include <cerrno>
+#include <csignal>
+#include <ctime>
 #include <sys/ioctl.h>
 #include <linux/sockios.h>
 #endif
@@ -302,6 +306,48 @@ uint64_t SyscallPassthrough7(FEXCore::Core::CpuStateFrame* Frame, uint64_t arg1,
 #endif
 #endif
 
+#if ARCHITECTURE_wasm64
+static bool WouldZygoteInProcessFatalSelfSignal(FEXCore::Core::CpuStateFrame* Frame, int Signal) noexcept {
+  if (__builtin_expect(!Wafex::IsZygoteInProcessActive(), 1) || Signal <= 0 || Signal > 64 ||
+      Signal > static_cast<int>(FEX::HLE::SignalDelegator::MAX_SIGNALS)) {
+    return false;
+  }
+  auto* Handler = FEX::HLE::_SyscallHandler;
+  if (Handler != nullptr && Handler->TM.GetThreads()->size() > 1) {
+    return false;
+  }
+  if (Signal == SIGKILL) {
+    return true;
+  }
+  // Ignore / stop / continue signals do not terminate under SIG_DFL.
+  if (Signal == SIGCHLD || Signal == SIGURG || Signal == SIGWINCH || Signal == SIGCONT ||
+      Signal == SIGSTOP || Signal == SIGTSTP || Signal == SIGTTIN || Signal == SIGTTOU) {
+    return false;
+  }
+  auto* ThreadObject = Frame ? FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame) : nullptr;
+  auto* Delegator = Handler ? Handler->GetSignalDelegator() : nullptr;
+  if (!ThreadObject || !Delegator) {
+    return false;
+  }
+  const uint64_t Bit = uint64_t {1} << (Signal - 1);
+  if ((ThreadObject->SignalInfo.CurrentSignalMask.Val & Bit) != 0) {
+    return false;
+  }
+  FEX::HLE::GuestSigAction Act {};
+  if (Delegator->RegisterGuestSignalHandler(Signal, nullptr, &Act) != 0) {
+    return false;
+  }
+  return Act.sigaction_handler.handler == SIG_DFL;
+}
+
+static bool TryHandleZygoteInProcessFatalSelfSignal(FEXCore::Core::CpuStateFrame* Frame, int Signal) noexcept {
+  if (!WouldZygoteInProcessFatalSelfSignal(Frame, Signal)) {
+    return false;
+  }
+  return Wafex::TryExitZygoteInProcess(128 + Signal);
+}
+#endif
+
 static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL(read, WafexGuestRead);
@@ -369,7 +415,39 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(getpeername, SyscallPassthrough3<SYSCALL_DEF(getpeername)>);
   REGISTER_SYSCALL_IMPL(socketpair, SyscallPassthrough4<SYSCALL_DEF(socketpair)>);
 #endif
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL(kill, [](FEXCore::Core::CpuStateFrame* Frame, pid_t Pid, int Sig) -> uint64_t {
+    if (Wafex::IsZygoteInProcessActive() && Pid == ::getpid() && TryHandleZygoteInProcessFatalSelfSignal(Frame, Sig)) {
+      return 0;
+    }
+    // For caller's own process group (Pid == 0 or Pid == -getpgrp()), still
+    // deliver the signal through the kernel to all other group members while
+    // converting self's fatal SIG_DFL into a cooperative in-process exit so
+    // the zygote server survives.
+    if (Wafex::IsZygoteInProcessActive() && Sig != SIGKILL &&
+        (Pid == 0 || (Pid < -1 && Pid == -::getpgrp())) &&
+        WouldZygoteInProcessFatalSelfSignal(Frame, Sig)) {
+      sigset_t Mask {};
+      sigset_t OldMask {};
+      ::sigemptyset(&Mask);
+      ::sigaddset(&Mask, Sig);
+      if (::sigprocmask(SIG_BLOCK, &Mask, &OldMask) == 0) {
+        const uint64_t Res = SyscallPassthrough2<SYSCALL_DEF(kill)>(Frame, static_cast<uint64_t>(Pid), static_cast<uint64_t>(Sig));
+        struct timespec ZeroTs {};
+        while (::sigtimedwait(&Mask, nullptr, &ZeroTs) < 0 && errno == EINTR) {
+        }
+        (void)::sigprocmask(SIG_SETMASK, &OldMask, nullptr);
+        if (Res == 0) {
+          (void)Wafex::TryExitZygoteInProcess(128 + Sig);
+        }
+        return Res;
+      }
+    }
+    return SyscallPassthrough2<SYSCALL_DEF(kill)>(Frame, static_cast<uint64_t>(Pid), static_cast<uint64_t>(Sig));
+  });
+#else
   REGISTER_SYSCALL_IMPL(kill, SyscallPassthrough2<SYSCALL_DEF(kill)>);
+#endif
   REGISTER_SYSCALL_IMPL(semget, SyscallPassthrough3<SYSCALL_DEF(semget)>);
   REGISTER_SYSCALL_IMPL(msgget, SyscallPassthrough2<SYSCALL_DEF(msgget)>);
 #if ARCHITECTURE_wasm64
@@ -585,7 +663,17 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(flistxattr, SyscallPassthrough3<SYSCALL_DEF(flistxattr)>);
   REGISTER_SYSCALL_IMPL(fremovexattr, SyscallPassthrough2<SYSCALL_DEF(fremovexattr)>);
 #endif
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL(tkill, [](FEXCore::Core::CpuStateFrame* Frame, pid_t Tid, int Sig) -> uint64_t {
+    if (Wafex::IsZygoteInProcessActive() && Tid == static_cast<pid_t>(::syscall(SYS_gettid)) &&
+        TryHandleZygoteInProcessFatalSelfSignal(Frame, Sig)) {
+      return 0;
+    }
+    return SyscallPassthrough2<SYSCALL_DEF(tkill)>(Frame, static_cast<uint64_t>(Tid), static_cast<uint64_t>(Sig));
+  });
+#else
   REGISTER_SYSCALL_IMPL(tkill, SyscallPassthrough2<SYSCALL_DEF(tkill)>);
+#endif
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL_X64(sched_setaffinity, WafexGuestSchedSetaffinity);
   REGISTER_SYSCALL_IMPL_X32(sched_setaffinity, WafexGuestSchedSetaffinity32);
@@ -639,7 +727,18 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(timer_getoverrun, SyscallPassthrough1<SYSCALL_DEF(timer_getoverrun)>);
   REGISTER_SYSCALL_IMPL(timer_delete, SyscallPassthrough1<SYSCALL_DEF(timer_delete)>);
 #endif
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL(tgkill, [](FEXCore::Core::CpuStateFrame* Frame, pid_t Tgid, pid_t Tid, int Sig) -> uint64_t {
+    if (Wafex::IsZygoteInProcessActive() && Tgid == ::getpid() && Tid == static_cast<pid_t>(::syscall(SYS_gettid)) &&
+        TryHandleZygoteInProcessFatalSelfSignal(Frame, Sig)) {
+      return 0;
+    }
+    return SyscallPassthrough3<SYSCALL_DEF(tgkill)>(
+      Frame, static_cast<uint64_t>(Tgid), static_cast<uint64_t>(Tid), static_cast<uint64_t>(Sig));
+  });
+#else
   REGISTER_SYSCALL_IMPL(tgkill, SyscallPassthrough3<SYSCALL_DEF(tgkill)>);
+#endif
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL_X64(mbind, [](FEXCore::Core::CpuStateFrame* Frame, uint64_t Addr, uint64_t Len, int32_t Mode,
                                       uint64_t Nodemask, uint64_t Maxnode, uint32_t Flags) -> uint64_t {

@@ -172,7 +172,9 @@ std::uint64_t WasmMapGuestAnonymous(FEXCore::Context::Context* Context, SyscallH
     }
   }
 
-  if (!Wafex::ShouldZygoteSuppressMapInvalidate()) {
+  const bool SuppressInvalidate =
+    Wafex::ShouldZygoteSuppressMapInvalidate() && (Protection & PROT_WRITE) == 0;
+  if (!SuppressInvalidate) {
     Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
   } else if (PendingResourceDeletion) {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);

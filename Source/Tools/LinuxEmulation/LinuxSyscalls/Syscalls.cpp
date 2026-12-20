@@ -977,6 +977,7 @@ uint64_t SyscallHandler::HandleBRK(FEXCore::Core::CpuStateFrame* Frame, void* Ad
 }
 
 void SyscallHandler::DefaultProgramBreak(uint64_t Base, uint64_t Size) {
+  std::lock_guard<std::mutex> lk(MMapMutex);
   DataSpace = Base;
 
   // The frontend passes this a full 8MB of SBRK space that is mapped PROT_READ | PROT_WRITE.
@@ -984,6 +985,7 @@ void SyscallHandler::DefaultProgramBreak(uint64_t Base, uint64_t Size) {
   // Unmap it now to ensure other allocations can be put in the intersecting range.
   [[maybe_unused]] auto ok = GuestMunmap(nullptr, reinterpret_cast<void*>(DataSpace), Size);
   LOGMAN_THROW_A_FMT(ok != -1, "Munmap failed");
+  DataSpaceSize = 0;
   DataSpaceMappedSize = 0;
 }
 

@@ -840,6 +840,11 @@ namespace {
         if (!CTX->SignalDelegation || !CTX->SignalDelegation->HandleWasmGuestFault(Thread)) {
           ERROR_AND_DIE_FMT("Wasm synchronous guest fault has no signal delivery controller");
         }
+#if defined(ARCHITECTURE_wasm64)
+        if (Wafex::IsZygoteInProcessExitRequested()) {
+          return static_cast<uint64_t>(WasmExitReason::Stop);
+        }
+#endif
         continue;
       }
 
@@ -853,6 +858,11 @@ namespace {
       if (PollResult != 0) {
         ERROR_AND_DIE_FMT("Wasm user execution poll failed with status {}", PollResult);
       }
+#if defined(ARCHITECTURE_wasm64)
+      if (Wafex::IsZygoteInProcessExitRequested()) {
+        return static_cast<uint64_t>(WasmExitReason::Stop);
+      }
+#endif
       if (Frame->WasmSignalRestoreGeneration != SignalRestoreGeneration) {
         // The poll delivered a signal and its controller restored the frame.
         // The block's exit reason belongs to the interrupted state; dispatch

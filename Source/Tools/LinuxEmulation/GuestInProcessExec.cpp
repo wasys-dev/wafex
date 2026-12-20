@@ -177,7 +177,7 @@ void ResetWasmGuestStateForExecWithCacheMode(SyscallHandler* Handler, ThreadStat
   }
 
   if (Frame->WasmAddressSpace) {
-    (void)Frame->WasmAddressSpace->ResetForExec();
+    (void)Frame->WasmAddressSpace->ResetForExec(PreserveCodeCache);
   }
   if (!FEXCore::CPU::ResetWasmGeneratedCodeForExec(Frame->Thread, PreserveCodeCache)) {
     std::_Exit(EXIT_FAILURE);

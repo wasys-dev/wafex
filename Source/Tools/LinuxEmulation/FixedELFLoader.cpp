@@ -155,7 +155,10 @@ std::optional<uintptr_t> InstallWasmFixedELFImage(FEXCore::Context::Context* Con
   for (size_t Index = 0; Index < Image->Mappings.size(); ++Index) {
     const auto& Mapping = Image->Mappings[Index];
     const bool FlushPendingResources = PendingResourceDeletion && Index + 1 == Image->Mappings.size();
-    if (!Wafex::ShouldZygoteSuppressMapInvalidate()) {
+    const bool SuppressInvalidate =
+      Wafex::ShouldZygoteSuppressMapInvalidate() &&
+      (Mapping.Protection & FEXCore::CPU::WasmGuestAddressSpace::Write) == 0;
+    if (!SuppressInvalidate) {
       Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping.Base, Mapping.Length, FlushPendingResources);
     } else if (FlushPendingResources) {
       auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);

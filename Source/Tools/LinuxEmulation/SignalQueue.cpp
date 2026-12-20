@@ -5,6 +5,7 @@
 #include "Interface/Core/Runtime/MemorySignalDeferral.h"
 #include "Tools/LinuxEmulation/SignalActionLock.h"
 #include "Tools/LinuxEmulation/SignalMaskCache.h"
+#include "Interface/Core/Dispatcher/ZygoteInProcExit.h"
 #include "Tools/LinuxEmulation/SignalSyscall.h"
 #include "Tools/LinuxEmulation/SignalSyscallDecision.h"
 
@@ -405,6 +406,17 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
       WriteGuestFaultTraceLine(Buf, Len);
     }
     const bool DefaultStop = Signal == SIGTSTP || Signal == SIGTTIN || Signal == SIGTTOU;
+    if (!DefaultStop && Wafex::IsZygoteInProcessActive()) {
+      const bool IsSingleThread =
+        FEX::HLE::_SyscallHandler == nullptr || FEX::HLE::_SyscallHandler->TM.GetThreads()->size() <= 1;
+      if (IsSingleThread && Wafex::TryExitZygoteInProcess(128 + Signal)) {
+        Thread->Thread->CurrentFrame->CooperativeDispatchBudget = 0;
+        if (!HasKernelFrame) {
+          SetContextSignalMask(Context, GetWasmHostSignalMask(Thread->SignalInfo.CurrentSignalMask.Val));
+        }
+        return;
+      }
+    }
     if (!DefaultStop) {
       if (CTX != nullptr) {
         CTX->FlushAndCloseCodeMap();
@@ -533,6 +545,9 @@ void SignalDelegator::DrainWasmDeferredSignals(ThreadStateObject* Thread) {
     // the synthetic context. Apply its host-filtered form because no kernel
     // sigreturn exists for this deferred delivery.
     ApplyHostSignalMask(GetWasmHostSignalMask(GetContextSignalMask(&SyntheticContext)));
+    if (Wafex::IsZygoteInProcessExitRequested()) {
+      break;
+    }
   }
 }
 } // namespace FEX::HLE

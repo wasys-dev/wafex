@@ -38,6 +38,12 @@ namespace {
     };
 
     thread_local std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+    struct ClearMappingsGuard {
+      std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Vec;
+      ~ClearMappingsGuard() noexcept {
+        Vec.clear();
+      }
+    } MappingsGuard {Mappings};
     Mappings.clear();
     if (const int Result = AddressSpace.CaptureMappings(Mappings); Result != 0) {
       errno = Result < 0 ? -Result : EIO;

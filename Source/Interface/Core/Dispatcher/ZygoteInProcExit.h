@@ -12,6 +12,8 @@ struct ZygoteExecCodeIdentity final {
   int64_t Size = 0;
   int64_t MTimeSec = 0;
   int64_t MTimeNSec = 0;
+  int64_t CTimeSec = 0;
+  int64_t CTimeNSec = 0;
   uint64_t EntryRIP = 0;
   uint64_t CodeWriteGen = 0;
   bool Is64Bit = false;
@@ -27,6 +29,8 @@ inline bool ShouldPreserveZygoteCodeCache(bool AllowRetention,
          Prev.Size == Next.Size &&
          Prev.MTimeSec == Next.MTimeSec &&
          Prev.MTimeNSec == Next.MTimeNSec &&
+         Prev.CTimeSec == Next.CTimeSec &&
+         Prev.CTimeNSec == Next.CTimeNSec &&
          Prev.EntryRIP == Next.EntryRIP &&
          Prev.Is64Bit == Next.Is64Bit &&
          Prev.CodeWriteGen == CurrentCodeWriteGen;
@@ -97,6 +101,10 @@ inline bool TryExitZygoteInProcess(int ExitCode) noexcept {
   State.ExitCode = ExitCode & 0xFF;
   State.Requested = true;
   return true;
+}
+
+inline bool IsZygoteInProcessActive() noexcept {
+  return GetZygoteInProcExitState().Active;
 }
 
 inline bool IsZygoteInProcessExitRequested() noexcept {

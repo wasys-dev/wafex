@@ -441,6 +441,8 @@ int main() {
     Mutate([](auto& Id) { Id.Size = 65537; });
     Mutate([](auto& Id) { Id.MTimeSec = 1700000001; });
     Mutate([](auto& Id) { Id.MTimeNSec = 501; });
+    Mutate([](auto& Id) { Id.CTimeSec = 1; });
+    Mutate([](auto& Id) { Id.CTimeNSec = 1; });
     Mutate([](auto& Id) { Id.EntryRIP = 0x402000; });
     Mutate([](auto& Id) { Id.Is64Bit = false; });
   }

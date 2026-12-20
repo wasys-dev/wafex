@@ -19,6 +19,7 @@
 #include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Utils/FileLoading.h>
 #include <FEXCore/Utils/PrctlUtils.h>
+#include <FEXCore/Utils/SignalScopeGuards.h>
 #include <FEXCore/fextl/string.h>
 #include <FEXCore/fextl/unordered_set.h>
 #include <FEXCore/fextl/vector.h>
@@ -27,7 +28,9 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <elf.h>
 #include <fcntl.h>
 #include <memory>
 #include <optional>
@@ -170,21 +173,75 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
       ZygoteFDs[3],
       ZygoteFDs[4],
     };
-    FEX::HLE::CloseWasmCloexecGuestFDs(ProtectedFDs);
-    const uint64_t TCloseFd = ZygoteProf ? NowNs() : 0;
+
+    auto InspectStaticFixedELF = [](int FD, uint64_t& OutEntryRIP) noexcept -> bool {
+      unsigned char Ident[EI_NIDENT] {};
+      if (::pread(FD, Ident, sizeof(Ident), 0) != static_cast<ssize_t>(sizeof(Ident))) {
+        return false;
+      }
+      if (std::memcmp(Ident, ELFMAG, SELFMAG) != 0) {
+        return false;
+      }
+      if (Ident[EI_CLASS] == ELFCLASS64) {
+        Elf64_Ehdr Ehdr {};
+        if (::pread(FD, &Ehdr, sizeof(Ehdr), 0) != static_cast<ssize_t>(sizeof(Ehdr)) ||
+            Ehdr.e_type != ET_EXEC || Ehdr.e_phentsize != sizeof(Elf64_Phdr) || Ehdr.e_phnum > 64 ||
+            Ehdr.e_phoff > (1ULL << 30)) {
+          return false;
+        }
+        for (uint16_t i = 0; i < Ehdr.e_phnum; ++i) {
+          Elf64_Phdr Phdr {};
+          const off_t Off = static_cast<off_t>(Ehdr.e_phoff) + static_cast<off_t>(i) * static_cast<off_t>(sizeof(Phdr));
+          if (::pread(FD, &Phdr, sizeof(Phdr), Off) != static_cast<ssize_t>(sizeof(Phdr))) {
+            return false;
+          }
+          if (Phdr.p_type == PT_INTERP) {
+            return false;
+          }
+        }
+        OutEntryRIP = Ehdr.e_entry;
+        return true;
+      }
+      if (Ident[EI_CLASS] == ELFCLASS32) {
+        Elf32_Ehdr Ehdr {};
+        if (::pread(FD, &Ehdr, sizeof(Ehdr), 0) != static_cast<ssize_t>(sizeof(Ehdr)) ||
+            Ehdr.e_type != ET_EXEC || Ehdr.e_phentsize != sizeof(Elf32_Phdr) || Ehdr.e_phnum > 64 ||
+            Ehdr.e_phoff > (1U << 30)) {
+          return false;
+        }
+        for (uint16_t i = 0; i < Ehdr.e_phnum; ++i) {
+          Elf32_Phdr Phdr {};
+          const off_t Off = static_cast<off_t>(Ehdr.e_phoff) + static_cast<off_t>(i) * static_cast<off_t>(sizeof(Phdr));
+          if (::pread(FD, &Phdr, sizeof(Phdr), Off) != static_cast<ssize_t>(sizeof(Phdr))) {
+            return false;
+          }
+          if (Phdr.p_type == PT_INTERP) {
+            return false;
+          }
+        }
+        OutEntryRIP = Ehdr.e_entry;
+        return true;
+      }
+      return false;
+    };
 
     auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
     const bool Is64Bit = State->Handler->Is64BitMode();
     Wafex::ZygoteExecCodeIdentity NextIdentity {};
     struct stat ExecStat {};
-    if (State->AllowCodeCacheRetention && ::fstat(LoaderFD, &ExecStat) == 0 && S_ISREG(ExecStat.st_mode)) {
+    uint64_t StaticEntryRIP = 0;
+    if (State->AllowCodeCacheRetention && ::fstat(LoaderFD, &ExecStat) == 0 && S_ISREG(ExecStat.st_mode) &&
+        InspectStaticFixedELF(LoaderFD, StaticEntryRIP)) {
       NextIdentity.Valid = true;
       NextIdentity.Dev = static_cast<uint64_t>(ExecStat.st_dev);
       NextIdentity.Ino = static_cast<uint64_t>(ExecStat.st_ino);
       NextIdentity.Size = static_cast<int64_t>(ExecStat.st_size);
       NextIdentity.MTimeSec = static_cast<int64_t>(ExecStat.st_mtim.tv_sec);
       NextIdentity.MTimeNSec = static_cast<int64_t>(ExecStat.st_mtim.tv_nsec);
-      NextIdentity.EntryRIP = NewLoader->DefaultRIP();
+      // Account for rewrites that restore the file's original mtime.
+      NextIdentity.CTimeSec = static_cast<int64_t>(ExecStat.st_ctim.tv_sec);
+      NextIdentity.CTimeNSec = static_cast<int64_t>(ExecStat.st_ctim.tv_nsec);
+      NextIdentity.EntryRIP = StaticEntryRIP;
       NextIdentity.Is64Bit = Is64Bit;
     }
     const uint64_t CurCodeWriteGen =
@@ -199,6 +256,11 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
 
     FEX::HLE::ResetWasmGuestStateForExecWithCacheMode(State->Handler, ThreadObject, Frame, PreserveCodeCache);
     const uint64_t TReset = ZygoteProf ? NowNs() : 0;
+    // Close guest FD_CLOEXEC descriptors after tearing down the prior guest
+    // address space so WasmGuestFileSource destructors close their own dup'd
+    // descriptors cleanly without racing or double-closing recycled FDs.
+    FEX::HLE::CloseWasmCloexecGuestFDs(ProtectedFDs);
+    const uint64_t TCloseFd = ZygoteProf ? NowNs() : 0;
 
     FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, ProcessPathStr);
     FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, ProgramName);
@@ -228,10 +290,10 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     }
     const uint64_t TMap = ZygoteProf ? NowNs() : 0;
     if (ZygoteProf) {
-      std::fprintf(stderr, "[zygote-prof] retain=%u load=%.2f closefd=%.2f reset=%.2f vdso=%.2f map=%.2f\n",
+      std::fprintf(stderr, "[zygote-prof] retain=%u load=%.2f reset=%.2f closefd=%.2f vdso=%.2f map=%.2f\n",
                    PreserveCodeCache ? 1u : 0u,
-                   (TLoader - T0) / 1e6, (TCloseFd - TLoader) / 1e6,
-                   (TReset - TCloseFd) / 1e6, (TVdso - TReset) / 1e6,
+                   (TLoader - T0) / 1e6, (TReset - TLoader) / 1e6,
+                   (TCloseFd - TReset) / 1e6, (TVdso - TCloseFd) / 1e6,
                    (TMap - TVdso) / 1e6);
     }
 
@@ -277,6 +339,31 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
         auto* Frame = ParentThread->CurrentFrame;
         if (!UseInProcess && !FEXCore::CPU::ResetWasmGeneratedCodeAfterFork(Frame->Thread)) {
           return 127;
+        }
+        if (UseInProcess) {
+          // Each in-process zygote request models a fresh process, so reset
+          // SIG_IGN dispositions and blocked/pending signals left by the prior
+          // request (while GuestInProcessExec preserves POSIX execve semantics).
+          if (auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame)) {
+            ThreadObject->SignalInfo.PendingSignals = 0;
+            ThreadObject->SignalInfo.DeferredSignalFrames.clear();
+            const uint64_t ZeroMask = 0;
+            (void)SignalDelegation->GuestSigProcMask(
+              ThreadObject, SIG_SETMASK, &ZeroMask, nullptr,
+              FEX::HLE::SignalDelegator::SignalSetStorage::HostOwned64);
+          }
+          for (int Sig = 1; Sig <= static_cast<int>(FEX::HLE::SignalDelegator::MAX_SIGNALS); ++Sig) {
+            if (Sig == SIGKILL || Sig == SIGSTOP) {
+              continue;
+            }
+            FEX::HLE::GuestSigAction OldAct {};
+            if (SignalDelegation->RegisterGuestSignalHandler(Sig, nullptr, &OldAct) == 0 &&
+                OldAct.sigaction_handler.handler == SIG_IGN) {
+              FEX::HLE::GuestSigAction DflAct {};
+              DflAct.sigaction_handler.handler = SIG_DFL;
+              (void)SignalDelegation->RegisterGuestSignalHandler(Sig, &DflAct, nullptr);
+            }
+          }
         }
         const int ExecFD = ::open(ZReq.Argv[0].c_str(), O_RDONLY | O_CLOEXEC);
         if (ExecFD < 0) {
@@ -325,6 +412,32 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
           ProfBefore = FEXCore::CPU::WafexGetThreadFrameProfile();
         }
         CTX->ExecuteThread(ParentThread);
+        if (UseInProcess) {
+          // Tear down the exited guest's address space and VMA tracking BEFORE
+          // returning to AcceptAndHandleOneInProcess(), so WasmGuestFileSource
+          // destructors close their own duplicated file-mapping FDs cleanly
+          // instead of having CloseNonProtectedGuestFds() close them first and
+          // cause a later double-close onto a newly opened loader FD (e.g. ld.so).
+          const bool HadCodeWrite =
+            Frame->WasmAddressSpace != nullptr && ExecState.LastExecIdentity.Valid &&
+            Frame->WasmAddressSpace->GetCodeWriteGeneration() != ExecState.LastExecIdentity.CodeWriteGen;
+          if (HadCodeWrite) {
+            ExecState.LastExecIdentity = {};
+          }
+          {
+            auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(
+              SyscallHandler->VMATracking.Mutex, Frame->Thread);
+            SyscallHandler->VMATracking.DeleteVMARange(
+              Frame->Thread->CTX, 0, FEX::HLE::SyscallHandler::TASK_MAX_64BIT);
+            SyscallHandler->VMATracking.FlushPendingResourceDeletions();
+          }
+          if (Frame->WasmAddressSpace != nullptr) {
+            (void)Frame->WasmAddressSpace->ResetForExec(ExecState.LastExecIdentity.Valid);
+            if (ExecState.LastExecIdentity.Valid) {
+              ExecState.LastExecIdentity.CodeWriteGen = Frame->WasmAddressSpace->GetCodeWriteGeneration();
+            }
+          }
+        }
         if (ZygoteProfExec) {
           struct timespec Ts {};
           ::clock_gettime(CLOCK_MONOTONIC, &Ts);
