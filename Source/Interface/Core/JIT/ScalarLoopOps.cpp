@@ -648,9 +648,6 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     if (H->Op == IR::OP_STOREMEM) {
       return CheckTyped(IR.GetOp<IR::IROp_StoreMem>(Ops[I]));
     }
-    if (H->Op == IR::OP_WASMSTOREMEM) {
-      return CheckTyped(IR.GetOp<IR::IROp_WasmStoreMem>(Ops[I]));
-    }
     return false;
   };
   auto CheckLoad = [&](unsigned I, Register& OutBase, Register& OutVal, uint64_t& OutOff) noexcept -> bool {
@@ -987,9 +984,6 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     };
     if (H->Op == IR::OP_STOREMEM) {
       return CheckTyped(IR.GetOp<IR::IROp_StoreMem>(Node));
-    }
-    if (H->Op == IR::OP_WASMSTOREMEM) {
-      return CheckTyped(IR.GetOp<IR::IROp_WasmStoreMem>(Node));
     }
     return false;
   };
