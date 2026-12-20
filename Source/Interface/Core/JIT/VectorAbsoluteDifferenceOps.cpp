@@ -31,47 +31,23 @@ namespace {
     return Bytes;
   }
 
-  void EmitSourceLane(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Vector, uint64_t GuestEntry,
-                      uint32_t SourceBytes, uint8_t Lane) {
-    EmitVectorValue(Function, IR, Vector, GuestEntry);
+  void EmitExtendUnsignedHalf(CodeEmitter::FunctionEmitter& Function, uint32_t SourceBytes, bool Upper) {
     switch (SourceBytes) {
-    case 1: Require(Function.I8x16ExtractLaneU(Lane), "Wasm64 could not extract byte absolute-difference lane {}", Lane); break;
-    case 2: Require(Function.I16x8ExtractLaneU(Lane), "Wasm64 could not extract 16-bit absolute-difference lane {}", Lane); break;
-    case 4: Require(Function.I32x4ExtractLane(Lane), "Wasm64 could not extract 32-bit absolute-difference lane {}", Lane); break;
-    default: Require(false, "Wasm64 absolute difference has unsupported source lane width {} bytes", SourceBytes); return;
-    }
-    // The scalar lane extracts are i32 bit patterns. Widen unsigned so the
-    // 32-bit case retains the full 0..UINT32_MAX range before subtraction.
-    Function.I64ExtendI32U();
-  }
-
-  void EmitAbsoluteDifference(CodeEmitter::FunctionEmitter& Function, uint32_t SourceBytes) {
-    // Compute |A-B| in signed i64. The source values are at most 32 bits, so
-    // the signed difference cannot overflow. (D ^ (D >> 63)) - (D >> 63)
-    // implements a branch-free absolute value for that range.
-    Function.I64Sub();
-    Function.LocalSet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(63);
-    Function.I64ShrS();
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Xor();
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(63);
-    Function.I64ShrS();
-    Function.I64Sub();
-    if (SourceBytes < 4) {
-      // Keep the result in the scalar type accepted by i16/i32 replace-lane.
-      Function.I32WrapI64();
-    }
-  }
-
-  void EmitResultLane(CodeEmitter::FunctionEmitter& Function, uint32_t ResultBytes, uint8_t Lane) {
-    switch (ResultBytes) {
-    case 2: Require(Function.I16x8ReplaceLane(Lane), "Wasm64 could not replace 16-bit absolute-difference lane {}", Lane); return;
-    case 4: Require(Function.I32x4ReplaceLane(Lane), "Wasm64 could not replace 32-bit absolute-difference lane {}", Lane); return;
-    case 8: Require(Function.I64x2ReplaceLane(Lane), "Wasm64 could not replace 64-bit absolute-difference lane {}", Lane); return;
-    default: Require(false, "Wasm64 absolute difference has unsupported result lane width {} bytes", ResultBytes); return;
+    case 1:
+      if (Upper) Function.I16x8ExtendHighI8x16U();
+      else Function.I16x8ExtendLowI8x16U();
+      return;
+    case 2:
+      if (Upper) Function.I32x4ExtendHighI16x8U();
+      else Function.I32x4ExtendLowI16x8U();
+      return;
+    case 4:
+      if (Upper) Function.I64x2ExtendHighI32x4U();
+      else Function.I64x2ExtendLowI32x4U();
+      return;
+    default:
+      Require(false, "Wasm64 absolute difference has unsupported source lane width {} bytes", SourceBytes);
+      return;
     }
   }
 
@@ -85,22 +61,38 @@ namespace {
     Require(!Upper || IROp->Size == IR::OpSize::i128Bit, "Wasm64 {} requires a 128-bit result", Operation);
     Require(ResultVectorBytes >= ResultBytes, "Wasm64 {} result lanes exceed its result width", Operation);
     const uint32_t SourceBytes = ResultBytes / 2;
-    const uint32_t LaneCount = ResultVectorBytes / ResultBytes;
-    const uint32_t SourceLaneBase = Upper ? LaneCount : 0;
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
+    auto& Function = Context.Function;
 
-    // Seed all unused high result bits with zero. Sources are consumed before
-    // the destination write, so either input may alias the result local.
-    Context.Function.V128Const(std::array<uint8_t, 16> {});
-    for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
-      const uint8_t SourceLane = static_cast<uint8_t>(SourceLaneBase + Lane);
-      EmitSourceLane(Context.Function, Context.IR, Op->Vector1, Context.GuestEntry, SourceBytes, SourceLane);
-      EmitSourceLane(Context.Function, Context.IR, Op->Vector2, Context.GuestEntry, SourceBytes, SourceLane);
-      EmitAbsoluteDifference(Context.Function, SourceBytes);
-      EmitResultLane(Context.Function, ResultBytes, Lane);
+    // Unsigned differences of 8/16/32-bit lanes fit without overflow in signed
+    // 16/32/64-bit lanes, so extend+sub+abs computes |a - b| in 4 native SIMD ops.
+    EmitVectorValue(Function, Context.IR, Op->Vector1, Context.GuestEntry);
+    EmitExtendUnsignedHalf(Function, SourceBytes, Upper);
+    EmitVectorValue(Function, Context.IR, Op->Vector2, Context.GuestEntry);
+    EmitExtendUnsignedHalf(Function, SourceBytes, Upper);
+    switch (ResultBytes) {
+    case 2:
+      Function.I16x8Sub();
+      Function.I16x8Abs();
+      break;
+    case 4:
+      Function.I32x4Sub();
+      Function.I32x4Abs();
+      break;
+    case 8:
+      Function.I64x2Sub();
+      Function.I64x2Abs();
+      break;
+    default:
+      Require(false, "Wasm64 absolute difference has unsupported result lane width {} bytes", ResultBytes);
+      return;
+    }
+    if (ResultVectorBytes == 8) {
+      Function.I64Const(0);
+      Require(Function.I64x2ReplaceLane(1), "Wasm64 {} could not clear the upper 64 bits", Operation);
     }
 
-    Context.Function.LocalSet(AbsoluteDifferenceDestinationLocal(CodeNode));
+    Function.LocalSet(AbsoluteDifferenceDestinationLocal(CodeNode));
   }
 } // namespace
 

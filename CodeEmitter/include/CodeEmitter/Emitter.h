@@ -631,6 +631,15 @@ public:
   void F32x4PMax() {
     EmitSIMDOpcode(Wasm::SIMD::F32x4PMax);
   }
+  void I16x8Abs() {
+    EmitSIMDOpcode(Wasm::SIMD::I16x8Abs);
+  }
+  void I32x4Abs() {
+    EmitSIMDOpcode(Wasm::SIMD::I32x4Abs);
+  }
+  void I64x2Abs() {
+    EmitSIMDOpcode(Wasm::SIMD::I64x2Abs);
+  }
   void F32x4Sqrt() {
     EmitSIMDOpcode(Wasm::SIMD::F32x4Sqrt);
   }
