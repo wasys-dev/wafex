@@ -361,6 +361,10 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
 
   constexpr uint32_t MaxMTrackCompileAttempts = 64;
   for (uint32_t Attempt = 0; Attempt < MaxMTrackCompileAttempts; ++Attempt) {
+    if (Attempt >= 4) {
+      // Yield before re-acquiring CodeInvalidationMutex so concurrent SMC writers make progress.
+      std::this_thread::yield();
+    }
     fextl::vector<uint64_t> RetryInvalidatePages;
     {
       auto Lock = GuardSignalDeferringSection<std::shared_lock>(CodeInvalidationMutex, Thread);
@@ -594,9 +598,6 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
           }
 #endif
           if (Attempt + 1 < MaxMTrackCompileAttempts) {
-            if (Attempt >= 4) {
-              std::this_thread::yield();
-            }
             continue;
           }
           {
@@ -714,9 +715,6 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     if (!RetryInvalidatePages.empty() && SyscallHandler != nullptr) {
       for (const uint64_t CodePage : RetryInvalidatePages) {
         SyscallHandler->InvalidateGuestCodeRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
-      }
-      if (Attempt >= 4 && Attempt + 1 < MaxMTrackCompileAttempts) {
-        std::this_thread::yield();
       }
     }
   }
