@@ -1844,6 +1844,79 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
         ActiveCount = 0;
         break;
       }
+      case IR::OP_XOR:
+      case IR::OP_AND: {
+        // Fuse single-use constant shift feeding Xor/And into XorShift/AndShift
+        // so x86_64 xorshift/hash loops avoid intermediate local.set/local.get pairs.
+        if (Header->Size != IR::OpSize::i32Bit && Header->Size != IR::OpSize::i64Bit) {
+          break;
+        }
+        const uint32_t Width = Header->Size == IR::OpSize::i32Bit ? 32u : 64u;
+        const bool IsXor = Header->Op == IR::OP_XOR;
+        IR::OrderedNodeWrapper Src1 = IsXor ? CurrentIR.GetOp<IR::IROp_Xor>(Node)->Src1 : CurrentIR.GetOp<IR::IROp_And>(Node)->Src1;
+        IR::OrderedNodeWrapper Src2 = IsXor ? CurrentIR.GetOp<IR::IROp_Xor>(Node)->Src2 : CurrentIR.GetOp<IR::IROp_And>(Node)->Src2;
+        auto TryMatchShift = [&](IR::OrderedNodeWrapper ShiftWrap, IR::Ref& ShiftRef, IR::Ref& ShiftBase,
+                                 IR::ShiftType& ShiftKind, uint8_t& ShiftAmt) -> bool {
+          if (ShiftWrap.IsInvalid() || ShiftWrap.IsImmediate() || !ShiftWrap.IsPointer()) {
+            return false;
+          }
+          IR::Ref SNode = CurrentIR.GetNode(ShiftWrap);
+          if (!SNode || SNode->GetUses() != 1) {
+            return false;
+          }
+          const auto* SH = CurrentIR.GetOp<IR::IROp_Header>(SNode);
+          if (SH->Size != Header->Size) {
+            return false;
+          }
+          IR::OrderedNodeWrapper B, AmtW;
+          if (SH->Op == IR::IROps::OP_LSHL) {
+            const auto* S = CurrentIR.GetOp<IR::IROp_Lshl>(SNode);
+            ShiftKind = IR::ShiftType::LSL;
+            B = S->Src1;
+            AmtW = S->Src2;
+          } else if (SH->Op == IR::IROps::OP_LSHR) {
+            const auto* S = CurrentIR.GetOp<IR::IROp_Lshr>(SNode);
+            ShiftKind = IR::ShiftType::LSR;
+            B = S->Src1;
+            AmtW = S->Src2;
+          } else if (SH->Op == IR::IROps::OP_ASHR) {
+            const auto* S = CurrentIR.GetOp<IR::IROp_Ashr>(SNode);
+            ShiftKind = IR::ShiftType::ASR;
+            B = S->Src1;
+            AmtW = S->Src2;
+          } else {
+            return false;
+          }
+          uint64_t C = 0;
+          if (!TryGetConstValue(CurrentIR, AmtW, C) || C == 0 || C >= Width || !B.IsPointer()) {
+            return false;
+          }
+          ShiftRef = SNode;
+          ShiftBase = CurrentIR.GetNode(B);
+          ShiftAmt = static_cast<uint8_t>(C);
+          return ShiftBase != nullptr;
+        };
+        IR::Ref ShiftRef = nullptr;
+        IR::Ref ShiftBase = nullptr;
+        IR::Ref OtherRef = nullptr;
+        IR::ShiftType ShiftKind = IR::ShiftType::LSL;
+        uint8_t ShiftAmt = 0;
+        if (Src1.IsPointer() && TryMatchShift(Src2, ShiftRef, ShiftBase, ShiftKind, ShiftAmt)) {
+          OtherRef = CurrentIR.GetNode(Src1);
+        } else if (Src2.IsPointer() && TryMatchShift(Src1, ShiftRef, ShiftBase, ShiftKind, ShiftAmt)) {
+          OtherRef = CurrentIR.GetNode(Src2);
+        }
+        if (ShiftRef && OtherRef) {
+          IREmit->SetWriteCursorBefore(Node);
+          IR::Ref Fused = IsXor
+            ? IREmit->_XorShift(Header->Size, OtherRef, ShiftBase, ShiftKind, ShiftAmt).Node
+            : IREmit->_AndShift(Header->Size, OtherRef, ShiftBase, ShiftKind, ShiftAmt).Node;
+          IREmit->ReplaceUsesWithAfter(Node, Fused, Node);
+          ToRemove.push_back(Node);
+          ToRemove.push_back(ShiftRef);
+        }
+        break;
+      }
       default:
         break;
       }
