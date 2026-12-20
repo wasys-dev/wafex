@@ -123,9 +123,10 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
 
 void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
-  std::vector<IR::Ref> Nodes;
-  Nodes.reserve(64);
-  std::vector<IR::Ref> ToRemove;
+  thread_local std::vector<IR::Ref> Nodes;
+  Nodes.clear();
+  thread_local std::vector<IR::Ref> ToRemove;
+  ToRemove.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
@@ -432,7 +433,8 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
 
   // Strip redundant OP_BFE(32, 0, Src) from 32-bit operand consumers.
   CurrentIR = IREmit->ViewIR();
-  std::vector<IR::Ref> CandidateBFEs;
+  thread_local std::vector<IR::Ref> CandidateBFEs;
+  CandidateBFEs.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
@@ -1516,7 +1518,8 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
     }
   }
-  std::vector<IR::Ref> DeadConsts;
+  thread_local std::vector<IR::Ref> DeadConsts;
+  DeadConsts.clear();
   CurrentIR = IREmit->ViewIR();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
@@ -1547,9 +1550,10 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
   };
   std::array<CachedSlot, 64> ActiveStores {};
   size_t ActiveCount = 0;
-  std::vector<IR::Ref> Nodes;
-  Nodes.reserve(64);
-  std::vector<IR::Ref> ToRemove;
+  thread_local std::vector<IR::Ref> Nodes;
+  Nodes.clear();
+  thread_local std::vector<IR::Ref> ToRemove;
+  ToRemove.clear();
 
   auto InvalidateRange = [&](uint32_t Start, uint32_t Bytes) {
     const uint32_t End = Start + Bytes;
