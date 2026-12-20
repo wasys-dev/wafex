@@ -344,9 +344,9 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
     Function.LocalSet(WasmScratchLocal0);
 
     constexpr uint64_t GuestPageSize = FEXCore::Utils::FEX_PAGE_SIZE;
-    Function.I64Const(0);
-    Function.LocalSet(WasmArithmeticResultLocal);
     if (Width > 1) {
+      Function.I64Const(0);
+      Function.LocalSet(WasmArithmeticResultLocal);
       Function.LocalGet(WasmScratchLocal0);
       Function.I64Const(static_cast<int64_t>(Width - 1));
       Function.I64And();
@@ -359,16 +359,16 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
       Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
       Function.LocalSet(WasmArithmeticResultLocal);
       Function.End();
+      Function.LocalGet(WasmArithmeticResultLocal);
     } else {
       Function.LocalGet(WasmScratchLocal0);
       Function.I64Const(static_cast<int64_t>(GuestPageSize - 1));
       Function.LocalGet(WasmPageCacheLocal);
       Function.LocalGet(WasmMemorySeqReadTagLocal);
       Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
-      Function.LocalSet(WasmArithmeticResultLocal);
+      Function.LocalTee(WasmArithmeticResultLocal);
     }
 
-    Function.LocalGet(WasmArithmeticResultLocal);
     Function.I64Eqz();
     Function.I32Eqz();
     Function.IfLikely();
