@@ -78,11 +78,26 @@ public:
   // and do not tear down the resident zygote server.
   void Run(const ZygoteExecHandler& Handler) noexcept;
 
+  // Zero-fork serial in-process reuse mode (WAFEX_ZYGOTE_INPROC=1):
+  // saves/restores server stdio (0..2) and cwd, executes Handler inside a
+  // sigsetjmp exit guard (so single-threaded SYS_exit_group unwinds cleanly
+  // via TryExitZygoteInProcess), closes leaked non-protected FDs >= 3, and
+  // replies with ChildPid = getpid(). Eliminates host fork()/clone() overhead.
+  bool AcceptAndHandleOneInProcess(const ZygoteExecHandler& Handler,
+                                   const std::vector<int>& ExtraProtectedFDs = {}) noexcept;
+  void RunInProcess(const ZygoteExecHandler& Handler,
+                    const std::vector<int>& ExtraProtectedFDs = {}) noexcept;
+
 private:
   int SocketFd = -1;
   std::atomic<bool> StopRequested {false};
   std::string BoundPath;
 };
+
+// In-process zygote exit guard (thread-local). Only active while
+// GuestZygoteServer::AcceptAndHandleOneInProcess() executes Handler.
+bool TryExitZygoteInProcess(int ExitCode) noexcept;
+int RunWithZygoteInProcessExitGuard(const std::function<int()>& Fn) noexcept;
 
 // Sends an exec request over an AF_UNIX zygote socket. Returns false if the zygote is
 // unavailable or the RPC fails so the caller can fall back to standard cold execve.

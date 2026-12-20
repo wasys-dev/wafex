@@ -4,15 +4,16 @@
 #endif
 #include "Tools/LinuxEmulation/GuestZygote.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <csetjmp>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
-#if defined(ARCHITECTURE_wasm64)
 #include <sched.h>
 #include <signal.h>
 #include <sys/mman.h>
-#endif
 #include <string_view>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -480,6 +481,234 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
     Resp.Status = -WaitErr;
   }
   ::close(ExitPipe[0]);
+  const bool Sent = WriteAll(ClientFd, reinterpret_cast<const uint8_t*>(&Resp), sizeof(Resp));
+  ::close(ClientFd);
+  return Sent;
+}
+
+namespace {
+
+thread_local bool InProcExitGuardActive = false;
+thread_local int InProcExitCode = 0;
+thread_local sigjmp_buf InProcExitJmpBuf;
+
+bool IsProtectedFd(int Fd, int SocketFd, int ClientFd, const int SavedStdio[3],
+                   const std::vector<int>& ExtraProtected) noexcept {
+  if (Fd == SocketFd || Fd == ClientFd) {
+    return true;
+  }
+  for (int i = 0; i < 3; ++i) {
+    if (Fd == SavedStdio[i]) {
+      return true;
+    }
+  }
+  for (int P : ExtraProtected) {
+    if (Fd == P) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<int> SnapshotOpenFds() noexcept {
+  std::vector<int> Open;
+  DIR* Dir = ::opendir("/proc/self/fd");
+  if (!Dir) {
+    return Open;
+  }
+  const int DirFd = ::dirfd(Dir);
+  while (struct dirent* Ent = ::readdir(Dir)) {
+    if (Ent->d_name[0] == '.') {
+      continue;
+    }
+    char* End = nullptr;
+    const long Val = std::strtol(Ent->d_name, &End, 10);
+    if (!End || *End != '\0' || Val < 3 || Val == DirFd) {
+      continue;
+    }
+    Open.push_back(static_cast<int>(Val));
+  }
+  ::closedir(Dir);
+  std::sort(Open.begin(), Open.end());
+  return Open;
+}
+
+void CloseNonProtectedGuestFds(int SocketFd, int ClientFd, const int SavedStdio[3],
+                                const std::vector<int>& ExtraProtected,
+                                const std::vector<int>& PreOpenFds) noexcept {
+  DIR* Dir = ::opendir("/proc/self/fd");
+  if (!Dir) {
+    return;
+  }
+  const int DirFd = ::dirfd(Dir);
+  std::vector<int> ToClose;
+  while (struct dirent* Ent = ::readdir(Dir)) {
+    if (Ent->d_name[0] == '.') {
+      continue;
+    }
+    char* End = nullptr;
+    const long Val = std::strtol(Ent->d_name, &End, 10);
+    if (!End || *End != '\0' || Val < 3 || Val == DirFd) {
+      continue;
+    }
+    const int Fd = static_cast<int>(Val);
+    if (!IsProtectedFd(Fd, SocketFd, ClientFd, SavedStdio, ExtraProtected) &&
+        !std::binary_search(PreOpenFds.begin(), PreOpenFds.end(), Fd)) {
+      ToClose.push_back(Fd);
+    }
+  }
+  ::closedir(Dir);
+  for (int Fd : ToClose) {
+    ::close(Fd);
+  }
+}
+
+} // namespace
+
+bool TryExitZygoteInProcess(int ExitCode) noexcept {
+  if (!InProcExitGuardActive) {
+    return false;
+  }
+  InProcExitCode = ExitCode & 0xFF;
+  siglongjmp(InProcExitJmpBuf, 1);
+  return true;
+}
+
+int RunWithZygoteInProcessExitGuard(const std::function<int()>& Fn) noexcept {
+  if (!Fn) {
+    return 1;
+  }
+  const bool PrevActive = InProcExitGuardActive;
+  const int PrevCode = InProcExitCode;
+  sigjmp_buf PrevBuf;
+  if (PrevActive) {
+    std::memcpy(&PrevBuf, &InProcExitJmpBuf, sizeof(sigjmp_buf));
+  }
+
+  InProcExitCode = 0;
+  InProcExitGuardActive = true;
+  int Result = 0;
+  if (sigsetjmp(InProcExitJmpBuf, 1) == 0) {
+    Result = Fn() & 0xFF;
+  } else {
+    Result = InProcExitCode & 0xFF;
+  }
+
+  if (PrevActive) {
+    std::memcpy(&InProcExitJmpBuf, &PrevBuf, sizeof(sigjmp_buf));
+  }
+  InProcExitGuardActive = PrevActive;
+  InProcExitCode = PrevCode;
+  return Result;
+}
+
+void GuestZygoteServer::RunInProcess(const ZygoteExecHandler& Handler,
+                                     const std::vector<int>& ExtraProtectedFDs) noexcept {
+  if (!Handler) {
+    return;
+  }
+  while (!StopRequested.load(std::memory_order_acquire) && SocketFd >= 0) {
+    (void)AcceptAndHandleOneInProcess(Handler, ExtraProtectedFDs);
+  }
+}
+
+bool GuestZygoteServer::AcceptAndHandleOneInProcess(const ZygoteExecHandler& Handler,
+                                                    const std::vector<int>& ExtraProtectedFDs) noexcept {
+  if (SocketFd < 0 || !Handler) {
+    return false;
+  }
+  int ClientFd = -1;
+  for (;;) {
+    ClientFd = ::accept4(SocketFd, nullptr, nullptr, SOCK_CLOEXEC);
+    if (ClientFd < 0 && errno == EINTR) {
+      continue;
+    }
+    break;
+  }
+  if (ClientFd < 0) {
+    return false;
+  }
+
+  auto SendError = [&](int32_t Err) {
+    ZygoteResponse Resp {};
+    Resp.Status = -Err;
+    (void)WriteAll(ClientFd, reinterpret_cast<const uint8_t*>(&Resp), sizeof(Resp));
+    ::close(ClientFd);
+  };
+
+  ZygoteRequestHeader Header {};
+  std::vector<int> ReceivedFds;
+  if (!RecvHeaderWithFds(ClientFd, Header, ReceivedFds) ||
+      !ValidateZygoteRequestHeader(Header) ||
+      ReceivedFds.size() != Header.FdCount) {
+    CloseFds(ReceivedFds);
+    SendError(EINVAL);
+    return false;
+  }
+
+  std::vector<uint8_t> Payload(Header.PayloadBytes);
+  if (Header.PayloadBytes > 0 && !ReadAll(ClientFd, Payload.data(), Payload.size())) {
+    CloseFds(ReceivedFds);
+    SendError(EIO);
+    return false;
+  }
+
+  ZygoteExecRequest Request;
+  if (!ParsePayload(Header, Payload, Request)) {
+    CloseFds(ReceivedFds);
+    SendError(EINVAL);
+    return false;
+  }
+  Request.Fds = ReceivedFds;
+
+  // Save server stdio (0..2) and cwd before binding request FDs and cwd.
+  int SavedStdio[3] {-1, -1, -1};
+  for (int i = 0; i < 3; ++i) {
+    SavedStdio[i] = ::fcntl(i, F_DUPFD_CLOEXEC, 3);
+  }
+  char SavedCwdBuf[4096];
+  const bool HasSavedCwd = (::getcwd(SavedCwdBuf, sizeof(SavedCwdBuf)) != nullptr);
+
+  // Bind passed stdin/stdout/stderr fds for the duration of this request.
+  for (size_t i = 0; i < Request.Fds.size() && i < 3; ++i) {
+    const int TargetFd = static_cast<int>(i);
+    if (Request.Fds[i] != TargetFd) {
+      (void)::dup2(Request.Fds[i], TargetFd);
+    }
+  }
+  CloseFds(ReceivedFds);
+  Request.Fds.clear();
+
+  const std::vector<int> PreOpenFds = SnapshotOpenFds();
+
+  int ExitCode = 0;
+  if (!Request.Cwd.empty() && ::chdir(Request.Cwd.c_str()) != 0) {
+    ExitCode = 126;
+  } else {
+    ExitCode = RunWithZygoteInProcessExitGuard([&]() -> int {
+      return Handler(Request);
+    });
+  }
+
+  // Reclaim any non-protected FDs opened by the guest command.
+  CloseNonProtectedGuestFds(SocketFd, ClientFd, SavedStdio, ExtraProtectedFDs, PreOpenFds);
+
+  // Restore server stdio (0..2) and cwd.
+  for (int i = 0; i < 3; ++i) {
+    if (SavedStdio[i] >= 0) {
+      (void)::dup2(SavedStdio[i], i);
+      ::close(SavedStdio[i]);
+      SavedStdio[i] = -1;
+    }
+  }
+  if (HasSavedCwd) {
+    (void)::chdir(SavedCwdBuf);
+  }
+
+  ZygoteResponse Resp {};
+  Resp.Status = 0;
+  Resp.ExitCode = ExitCode & 0xFF;
+  Resp.ChildPid = static_cast<int32_t>(::getpid());
   const bool Sent = WriteAll(ClientFd, reinterpret_cast<const uint8_t*>(&Resp), sizeof(Resp));
   ::close(ClientFd);
   return Sent;

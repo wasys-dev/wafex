@@ -30,6 +30,7 @@ extern "C" void WafexDumpJitStageProfileOnce() noexcept;
 #include "Tools/LinuxEmulation/GuestRobustList.h"
 #include "Tools/LinuxEmulation/GuestSyscallUserDispatch.h"
 #include "Tools/LinuxEmulation/GuestAuxv.h"
+#include "Tools/LinuxEmulation/GuestZygote.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 #endif
 
@@ -750,6 +751,18 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
   });
 
   REGISTER_SYSCALL_IMPL(exit_group, [](FEXCore::Core::CpuStateFrame* Frame, int status) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    {
+      bool IsSingleThread = false;
+      {
+        auto Threads = FEX::HLE::_SyscallHandler->TM.GetThreads();
+        IsSingleThread = Threads && Threads->size() <= 1;
+      }
+      if (IsSingleThread && Wafex::TryExitZygoteInProcess(status)) {
+        std::terminate();
+      }
+    }
+#endif
     Frame->Thread->CTX->FlushAndCloseCodeMap();
 #if defined(ARCHITECTURE_wasm64)
     WafexDumpJitStageProfileOnce();

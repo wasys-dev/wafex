@@ -177,12 +177,14 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
   if (ZygoteSock && ZygoteSock[0] != '\0' && ZygoteRole && std::string_view(ZygoteRole) == "server") {
     Wafex::GuestZygoteServer Server;
     if (Server.Start(ZygoteSock)) {
-      Server.Run([&](const Wafex::ZygoteExecRequest& ZReq) -> int {
+      const char* ZygoteInProc = std::getenv("WAFEX_ZYGOTE_INPROC");
+      const bool UseInProcess = (ZygoteInProc && std::string_view(ZygoteInProc) == "1");
+      auto HandleZygoteRequest = [&](const Wafex::ZygoteExecRequest& ZReq) -> int {
         if (ZReq.Argv.empty()) {
           return 127;
         }
         auto* Frame = ParentThread->CurrentFrame;
-        if (!FEXCore::CPU::ResetWasmGeneratedCodeAfterFork(Frame->Thread)) {
+        if (!UseInProcess && !FEXCore::CPU::ResetWasmGeneratedCodeAfterFork(Frame->Thread)) {
           return 127;
         }
         const int ExecFD = ::open(ZReq.Argv[0].c_str(), O_RDONLY | O_CLOEXEC);
@@ -216,7 +218,19 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
         }
         CTX->ExecuteThread(ParentThread);
         return 0;
-      });
+      };
+      if (UseInProcess) {
+        std::vector<int> ProtectedFDs {
+          FEXServerClient::GetServerFD(),
+          LoggingOutputFD,
+          FEXServerLogFD,
+          SyscallHandler->FM.GetWasmRootFSFD(),
+          SyscallHandler->FM.GetWasmProcFD(),
+        };
+        Server.RunInProcess(HandleZygoteRequest, ProtectedFDs);
+      } else {
+        Server.Run(HandleZygoteRequest);
+      }
       Server.Stop();
       FEX::HLE::SetWasmInProcessExecHandler(nullptr);
       CurrentExecState = nullptr;

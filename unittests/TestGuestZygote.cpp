@@ -3,10 +3,12 @@
 
 #include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <string>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -303,6 +305,101 @@ int main() {
     ::close(StaleFd);
     assert(GuardServer.Start(SockPath));
     GuardServer.Stop();
+  }
+
+  // 8. Verify zero-fork RunInProcess(): stdout capture, TryExitZygoteInProcess unwind,
+  //    leaked FD reclamation, cwd restoration, and identical ChildPid == getpid().
+  {
+    char OrigCwd[4096] {};
+    assert(::getcwd(OrigCwd, sizeof(OrigCwd)) != nullptr);
+
+    assert(Server.Start(SockPath));
+    std::atomic<int> LeakedFd {-1};
+    std::vector<int> ExtraProtected;
+
+    // 8a. Warm echo 5x via InProcess (pass client pipe FDs as protected since test shares PID).
+    double InProcTotalMs = 0.0;
+    for (int i = 0; i < 5; ++i) {
+      int InPipe[2] {-1, -1};
+      int OutPipe[2] {-1, -1};
+      int ErrPipe[2] {-1, -1};
+      assert(::pipe(InPipe) == 0 && ::pipe(OutPipe) == 0 && ::pipe(ErrPipe) == 0);
+      ExtraProtected = {InPipe[0], InPipe[1], OutPipe[0], OutPipe[1], ErrPipe[0], ErrPipe[1]};
+
+      std::thread OneShot([&]() {
+        const bool Ok = Server.AcceptAndHandleOneInProcess(
+          [&](const ZygoteExecRequest& Req) -> int {
+            if (!Req.Argv.empty() && Req.Argv[0] == "/bin/echo" && Req.Argv.size() >= 2) {
+              const std::string Line = Req.Argv[1] + "\n";
+              (void)::write(STDOUT_FILENO, Line.data(), Line.size());
+              if (i == 0) {
+                LeakedFd.store(::open("/dev/null", O_RDONLY), std::memory_order_relaxed);
+              }
+              return 0;
+            }
+            return 1;
+          },
+          ExtraProtected);
+        assert(Ok);
+      });
+
+      ZygoteExecRequest Req;
+      Req.Cwd = "/tmp";
+      Req.Argv = {"/bin/echo", "inproc"};
+      Req.Fds = {InPipe[0], OutPipe[1], ErrPipe[1]};
+
+      ZygoteResponse Resp {};
+      const auto I0 = std::chrono::steady_clock::now();
+      assert(RequestZygoteExec(SockPath, Req, Resp));
+      const auto I1 = std::chrono::steady_clock::now();
+      InProcTotalMs += std::chrono::duration<double, std::milli>(I1 - I0).count();
+
+      OneShot.join();
+      assert(Resp.Status == 0);
+      assert(Resp.ExitCode == 0);
+      assert(Resp.ChildPid == static_cast<int32_t>(::getpid()));
+
+      ::close(InPipe[0]);
+      ::close(InPipe[1]);
+      ::close(OutPipe[1]);
+      ::close(ErrPipe[0]);
+      ::close(ErrPipe[1]);
+      const std::string Out = ReadFdToString(OutPipe[0]);
+      ::close(OutPipe[0]);
+      assert(Out == "inproc\n");
+
+      // Leaked FD opened inside handler must have been closed by cleanup.
+      if (i == 0 && LeakedFd.load() >= 0) {
+        errno = 0;
+        assert(::fcntl(LeakedFd.load(), F_GETFD) == -1 && errno == EBADF);
+      }
+
+      // Server cwd must be restored after request changed it to /tmp.
+      char AfterCwd[4096] {};
+      assert(::getcwd(AfterCwd, sizeof(AfterCwd)) != nullptr);
+      assert(std::strcmp(AfterCwd, OrigCwd) == 0);
+    }
+
+    // 8b. Verify TryExitZygoteInProcess unwinds cleanly with ExitCode == 42.
+    std::thread ExitThread([&]() {
+      const bool Ok = Server.AcceptAndHandleOneInProcess(
+        [](const ZygoteExecRequest&) -> int {
+          (void)TryExitZygoteInProcess(42);
+          return 99; // unreachable
+        },
+        {});
+      assert(Ok);
+    });
+    ZygoteExecRequest ExitReq2;
+    ExitReq2.Argv = {"/bin/exit_group42"};
+    ZygoteResponse ExitResp2 {};
+    assert(RequestZygoteExec(SockPath, ExitReq2, ExitResp2));
+    ExitThread.join();
+    assert(ExitResp2.Status == 0 && ExitResp2.ExitCode == 42);
+    assert(ExitResp2.ChildPid == static_cast<int32_t>(::getpid()));
+
+    Server.Stop();
+    std::printf("  InProcess 5x warm echo avg=%.3f ms\n", InProcTotalMs / 5.0);
   }
 
   const double AvgMs =
