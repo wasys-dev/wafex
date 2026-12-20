@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: MIT
+#include "Tools/LinuxEmulation/GuestZygote.h"
+
+#include <cerrno>
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace Wafex {
+namespace {
+
+bool WriteAll(int Fd, const uint8_t* Data, size_t Size) noexcept {
+  size_t Written = 0;
+  while (Written < Size) {
+    const ssize_t N = ::send(Fd, Data + Written, Size - Written, MSG_NOSIGNAL);
+    if (N < 0 && errno == EINTR) {
+      continue;
+    }
+    if (N <= 0) {
+      return false;
+    }
+    Written += static_cast<size_t>(N);
+  }
+  return true;
+}
+
+bool ReadAll(int Fd, uint8_t* Data, size_t Size) noexcept {
+  size_t Read = 0;
+  while (Read < Size) {
+    const ssize_t N = ::recv(Fd, Data + Read, Size - Read, 0);
+    if (N < 0 && errno == EINTR) {
+      continue;
+    }
+    if (N <= 0) {
+      return false;
+    }
+    Read += static_cast<size_t>(N);
+  }
+  return true;
+}
+
+bool SendHeaderWithFds(int Fd, const ZygoteRequestHeader& Header, const std::vector<int>& Fds) noexcept {
+  struct iovec Iov {};
+  Iov.iov_base = const_cast<ZygoteRequestHeader*>(&Header);
+  Iov.iov_len = sizeof(Header);
+
+  struct msghdr Msg {};
+  Msg.msg_iov = &Iov;
+  Msg.msg_iovlen = 1;
+
+  alignas(struct cmsghdr) uint8_t CmsgBuf[CMSG_SPACE(sizeof(int) * kWafexZygoteMaxFds)] {};
+  if (!Fds.empty()) {
+    const size_t FdBytes = Fds.size() * sizeof(int);
+    Msg.msg_control = CmsgBuf;
+    Msg.msg_controllen = CMSG_SPACE(FdBytes);
+    struct cmsghdr* Cmsg = CMSG_FIRSTHDR(&Msg);
+    Cmsg->cmsg_level = SOL_SOCKET;
+    Cmsg->cmsg_type = SCM_RIGHTS;
+    Cmsg->cmsg_len = CMSG_LEN(FdBytes);
+    std::memcpy(CMSG_DATA(Cmsg), Fds.data(), FdBytes);
+  }
+
+  for (;;) {
+    const ssize_t N = ::sendmsg(Fd, &Msg, MSG_NOSIGNAL);
+    if (N < 0 && errno == EINTR) {
+      continue;
+    }
+    return N == static_cast<ssize_t>(sizeof(Header));
+  }
+}
+
+bool RecvHeaderWithFds(int Fd, ZygoteRequestHeader& Header, std::vector<int>& OutFds) noexcept {
+  OutFds.clear();
+  struct iovec Iov {};
+  Iov.iov_base = &Header;
+  Iov.iov_len = sizeof(Header);
+
+  alignas(struct cmsghdr) uint8_t CmsgBuf[CMSG_SPACE(sizeof(int) * kWafexZygoteMaxFds)] {};
+  struct msghdr Msg {};
+  Msg.msg_iov = &Iov;
+  Msg.msg_iovlen = 1;
+  Msg.msg_control = CmsgBuf;
+  Msg.msg_controllen = sizeof(CmsgBuf);
+
+  ssize_t N = 0;
+  for (;;) {
+    N = ::recvmsg(Fd, &Msg, 0);
+    if (N < 0 && errno == EINTR) {
+      continue;
+    }
+    break;
+  }
+  if (N != static_cast<ssize_t>(sizeof(Header))) {
+    // Handle any partially received header bytes gracefully by failing fast.
+    if (struct cmsghdr* Cmsg = CMSG_FIRSTHDR(&Msg); Cmsg != nullptr && Cmsg->cmsg_level == SOL_SOCKET && Cmsg->cmsg_type == SCM_RIGHTS) {
+      const size_t Count = (Cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+      const int* RawFds = reinterpret_cast<const int*>(CMSG_DATA(Cmsg));
+      for (size_t i = 0; i < Count; ++i) {
+        if (RawFds[i] >= 0) {
+          ::close(RawFds[i]);
+        }
+      }
+    }
+    return false;
+  }
+
+  for (struct cmsghdr* Cmsg = CMSG_FIRSTHDR(&Msg); Cmsg != nullptr; Cmsg = CMSG_NXTHDR(&Msg, Cmsg)) {
+    if (Cmsg->cmsg_level == SOL_SOCKET && Cmsg->cmsg_type == SCM_RIGHTS) {
+      const size_t PayloadLen = Cmsg->cmsg_len >= CMSG_LEN(0) ? Cmsg->cmsg_len - CMSG_LEN(0) : 0;
+      const size_t Count = PayloadLen / sizeof(int);
+      const int* RawFds = reinterpret_cast<const int*>(CMSG_DATA(Cmsg));
+      for (size_t i = 0; i < Count; ++i) {
+        if (OutFds.size() < kWafexZygoteMaxFds) {
+          OutFds.push_back(RawFds[i]);
+        } else if (RawFds[i] >= 0) {
+          ::close(RawFds[i]);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool ParsePayload(const ZygoteRequestHeader& Header, const std::vector<uint8_t>& Payload, ZygoteExecRequest& Out) noexcept {
+  if (Payload.size() != Header.PayloadBytes || Header.CwdLen > Payload.size()) {
+    return false;
+  }
+  Out.Cwd.assign(reinterpret_cast<const char*>(Payload.data()), Header.CwdLen);
+  size_t Pos = Header.CwdLen;
+
+  Out.Argv.clear();
+  Out.Argv.reserve(Header.Argc);
+  for (uint32_t i = 0; i < Header.Argc; ++i) {
+    const void* Nul = std::memchr(Payload.data() + Pos, '\0', Payload.size() - Pos);
+    if (!Nul) {
+      return false;
+    }
+    const size_t End = static_cast<size_t>(static_cast<const uint8_t*>(Nul) - Payload.data());
+    Out.Argv.emplace_back(reinterpret_cast<const char*>(Payload.data() + Pos), End - Pos);
+    Pos = End + 1;
+  }
+
+  Out.Envp.clear();
+  Out.Envp.reserve(Header.EnvpCount);
+  for (uint32_t i = 0; i < Header.EnvpCount; ++i) {
+    const void* Nul = std::memchr(Payload.data() + Pos, '\0', Payload.size() - Pos);
+    if (!Nul) {
+      return false;
+    }
+    const size_t End = static_cast<size_t>(static_cast<const uint8_t*>(Nul) - Payload.data());
+    Out.Envp.emplace_back(reinterpret_cast<const char*>(Payload.data() + Pos), End - Pos);
+    Pos = End + 1;
+  }
+  return Pos == Payload.size();
+}
+
+void CloseFds(std::vector<int>& Fds) noexcept {
+  for (int Fd : Fds) {
+    if (Fd >= 0) {
+      ::close(Fd);
+    }
+  }
+  Fds.clear();
+}
+
+bool FillSockAddr(const std::string& Path, struct sockaddr_un& Addr) noexcept {
+  std::memset(&Addr, 0, sizeof(Addr));
+  if (Path.empty() || Path.size() >= sizeof(Addr.sun_path)) {
+    return false;
+  }
+  Addr.sun_family = AF_UNIX;
+  std::memcpy(Addr.sun_path, Path.c_str(), Path.size() + 1);
+  return true;
+}
+
+} // namespace
+
+bool ValidateZygoteRequestHeader(const ZygoteRequestHeader& Header) noexcept {
+  if (Header.Magic != kWafexZygoteMagic || Header.Version != kWafexZygoteVersion) {
+    return false;
+  }
+  if (Header.PayloadBytes > kWafexZygoteMaxPayloadBytes ||
+      Header.CwdLen > Header.PayloadBytes ||
+      Header.FdCount > kWafexZygoteMaxFds ||
+      Header.Argc > kWafexZygoteMaxArgs ||
+      Header.EnvpCount > kWafexZygoteMaxArgs ||
+      Header.Reserved != 0) {
+    return false;
+  }
+  return true;
+}
+
+GuestZygoteServer::~GuestZygoteServer() {
+  Stop();
+}
+
+bool GuestZygoteServer::Start(const std::string& SocketPath) noexcept {
+  Stop();
+  struct sockaddr_un Addr {};
+  if (!FillSockAddr(SocketPath, Addr)) {
+    return false;
+  }
+  const int Fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (Fd < 0) {
+    return false;
+  }
+  ::unlink(SocketPath.c_str());
+  if (::bind(Fd, reinterpret_cast<const struct sockaddr*>(&Addr), sizeof(Addr)) != 0) {
+    ::close(Fd);
+    return false;
+  }
+  (void)::chmod(SocketPath.c_str(), 0600);
+  if (::listen(Fd, 16) != 0) {
+    ::close(Fd);
+    ::unlink(SocketPath.c_str());
+    return false;
+  }
+  SocketFd = Fd;
+  BoundPath = SocketPath;
+  return true;
+}
+
+void GuestZygoteServer::Stop() noexcept {
+  if (SocketFd >= 0) {
+    ::close(SocketFd);
+    SocketFd = -1;
+  }
+  if (!BoundPath.empty()) {
+    ::unlink(BoundPath.c_str());
+    BoundPath.clear();
+  }
+}
+
+bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noexcept {
+  if (SocketFd < 0 || !Handler) {
+    return false;
+  }
+  int ClientFd = -1;
+  for (;;) {
+    ClientFd = ::accept4(SocketFd, nullptr, nullptr, SOCK_CLOEXEC);
+    if (ClientFd < 0 && errno == EINTR) {
+      continue;
+    }
+    break;
+  }
+  if (ClientFd < 0) {
+    return false;
+  }
+
+  auto SendError = [&](int32_t Err) {
+    ZygoteResponse Resp {};
+    Resp.Status = -Err;
+    (void)WriteAll(ClientFd, reinterpret_cast<const uint8_t*>(&Resp), sizeof(Resp));
+    ::close(ClientFd);
+  };
+
+  ZygoteRequestHeader Header {};
+  std::vector<int> ReceivedFds;
+  if (!RecvHeaderWithFds(ClientFd, Header, ReceivedFds) ||
+      !ValidateZygoteRequestHeader(Header) ||
+      ReceivedFds.size() != Header.FdCount) {
+    CloseFds(ReceivedFds);
+    SendError(EINVAL);
+    return false;
+  }
+
+  std::vector<uint8_t> Payload(Header.PayloadBytes);
+  if (Header.PayloadBytes > 0 && !ReadAll(ClientFd, Payload.data(), Payload.size())) {
+    CloseFds(ReceivedFds);
+    SendError(EIO);
+    return false;
+  }
+
+  ZygoteExecRequest Request;
+  if (!ParsePayload(Header, Payload, Request)) {
+    CloseFds(ReceivedFds);
+    SendError(EINVAL);
+    return false;
+  }
+  Request.Fds = ReceivedFds;
+
+  const pid_t Pid = ::fork();
+  if (Pid < 0) {
+    const int Err = errno ? errno : EAGAIN;
+    CloseFds(ReceivedFds);
+    SendError(Err);
+    return false;
+  }
+  if (Pid == 0) {
+    // Child process: bind passed stdin/stdout/stderr fds, chdir, run handler, exit.
+    ::close(ClientFd);
+    ::close(SocketFd);
+    for (size_t i = 0; i < Request.Fds.size() && i < 3; ++i) {
+      const int TargetFd = static_cast<int>(i);
+      if (Request.Fds[i] != TargetFd) {
+        (void)::dup2(Request.Fds[i], TargetFd);
+      }
+    }
+    for (int Fd : Request.Fds) {
+      if (Fd >= 3) {
+        ::close(Fd);
+      }
+    }
+    if (!Request.Cwd.empty() && ::chdir(Request.Cwd.c_str()) != 0) {
+      ::_exit(126);
+    }
+    const int ExitCode = Handler(Request);
+    ::_exit(ExitCode & 0xFF);
+  }
+
+  CloseFds(ReceivedFds);
+  int WStatus = 0;
+  for (;;) {
+    const pid_t W = ::waitpid(Pid, &WStatus, 0);
+    if (W < 0 && errno == EINTR) {
+      continue;
+    }
+    break;
+  }
+
+  ZygoteResponse Resp {};
+  Resp.Status = 0;
+  Resp.ChildPid = static_cast<int32_t>(Pid);
+  if (WIFEXITED(WStatus)) {
+    Resp.ExitCode = WEXITSTATUS(WStatus);
+  } else if (WIFSIGNALED(WStatus)) {
+    Resp.ExitCode = 128 + WTERMSIG(WStatus);
+  } else {
+    Resp.ExitCode = 1;
+  }
+  const bool Sent = WriteAll(ClientFd, reinterpret_cast<const uint8_t*>(&Resp), sizeof(Resp));
+  ::close(ClientFd);
+  return Sent;
+}
+
+bool RequestZygoteExec(const std::string& SocketPath,
+                       const ZygoteExecRequest& Request,
+                       ZygoteResponse& OutResponse) noexcept {
+  OutResponse = {};
+  if (Request.Fds.size() > kWafexZygoteMaxFds ||
+      Request.Argv.size() > kWafexZygoteMaxArgs ||
+      Request.Envp.size() > kWafexZygoteMaxArgs) {
+    return false;
+  }
+  size_t PayloadSize = Request.Cwd.size();
+  for (const auto& A : Request.Argv) {
+    PayloadSize += A.size() + 1;
+  }
+  for (const auto& E : Request.Envp) {
+    PayloadSize += E.size() + 1;
+  }
+  if (PayloadSize > kWafexZygoteMaxPayloadBytes) {
+    return false;
+  }
+
+  struct sockaddr_un Addr {};
+  if (!FillSockAddr(SocketPath, Addr)) {
+    return false;
+  }
+  const int Fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (Fd < 0) {
+    return false;
+  }
+  if (::connect(Fd, reinterpret_cast<const struct sockaddr*>(&Addr), sizeof(Addr)) != 0) {
+    ::close(Fd);
+    return false;
+  }
+
+  ZygoteRequestHeader Header {};
+  Header.Argc = static_cast<uint32_t>(Request.Argv.size());
+  Header.EnvpCount = static_cast<uint32_t>(Request.Envp.size());
+  Header.CwdLen = static_cast<uint32_t>(Request.Cwd.size());
+  Header.FdCount = static_cast<uint32_t>(Request.Fds.size());
+  Header.PayloadBytes = static_cast<uint32_t>(PayloadSize);
+
+  std::vector<uint8_t> Payload;
+  Payload.reserve(PayloadSize);
+  Payload.insert(Payload.end(), Request.Cwd.begin(), Request.Cwd.end());
+  for (const auto& A : Request.Argv) {
+    Payload.insert(Payload.end(), A.begin(), A.end());
+    Payload.push_back(0);
+  }
+  for (const auto& E : Request.Envp) {
+    Payload.insert(Payload.end(), E.begin(), E.end());
+    Payload.push_back(0);
+  }
+
+  const bool Sent = SendHeaderWithFds(Fd, Header, Request.Fds) &&
+                    (Payload.empty() || WriteAll(Fd, Payload.data(), Payload.size()));
+  const bool Got = Sent && ReadAll(Fd, reinterpret_cast<uint8_t*>(&OutResponse), sizeof(OutResponse));
+  ::close(Fd);
+  return Got && OutResponse.Status == 0;
+}
+
+} // namespace Wafex

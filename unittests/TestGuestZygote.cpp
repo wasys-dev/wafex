@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MIT
+#include "Tools/LinuxEmulation/GuestZygote.h"
+
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+using namespace Wafex;
+
+namespace {
+
+std::string MakeTempSocketPath() {
+  return "/tmp/wafex-test-zygote-" + std::to_string(::getpid()) + ".sock";
+}
+
+std::string ReadFdToString(int Fd) {
+  std::string Out;
+  char Buf[256];
+  for (;;) {
+    const ssize_t N = ::read(Fd, Buf, sizeof(Buf));
+    if (N <= 0) {
+      break;
+    }
+    Out.append(Buf, static_cast<size_t>(N));
+  }
+  return Out;
+}
+
+} // namespace
+
+int main() {
+  // 1. Header validation checks.
+  ZygoteRequestHeader Valid {};
+  Valid.Argc = 1;
+  Valid.PayloadBytes = 8;
+  assert(ValidateZygoteRequestHeader(Valid));
+
+  ZygoteRequestHeader BadMagic = Valid;
+  BadMagic.Magic ^= 1;
+  assert(!ValidateZygoteRequestHeader(BadMagic));
+
+  ZygoteRequestHeader TooBig = Valid;
+  TooBig.PayloadBytes = kWafexZygoteMaxPayloadBytes + 1;
+  assert(!ValidateZygoteRequestHeader(TooBig));
+
+  ZygoteRequestHeader TooManyFds = Valid;
+  TooManyFds.FdCount = kWafexZygoteMaxFds + 1;
+  assert(!ValidateZygoteRequestHeader(TooManyFds));
+
+  // 2. Missing socket returns false cleanly (cold-execve fallback contract).
+  const std::string SockPath = MakeTempSocketPath();
+  ::unlink(SockPath.c_str());
+  ZygoteExecRequest MissingReq;
+  MissingReq.Argv = {"/bin/echo", "hi"};
+  ZygoteResponse MissingResp {};
+  assert(!RequestZygoteExec(SockPath, MissingReq, MissingResp));
+
+  // 3. Start resident zygote server and exercise SCM_RIGHTS stdout + exit codes + reuse.
+  GuestZygoteServer Server;
+  assert(Server.Start(SockPath));
+
+  std::atomic<int> Handled {0};
+  constexpr int kRequests = 10;
+  std::thread ServerThread([&]() {
+    for (int i = 0; i < kRequests; ++i) {
+      const bool Ok = Server.AcceptAndHandleOne([](const ZygoteExecRequest& Req) -> int {
+        if (Req.Argv.size() >= 2 && Req.Argv[0] == "/bin/echo") {
+          const std::string Line = Req.Argv[1] + "\n";
+          (void)::write(STDOUT_FILENO, Line.data(), Line.size());
+          return 0;
+        }
+        if (!Req.Argv.empty() && Req.Argv[0] == "/bin/exit42") {
+          return 42;
+        }
+        return 1;
+      });
+      assert(Ok);
+      Handled.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+
+  // Verify 9x warm echo requests via SCM_RIGHTS stdout capture.
+  const auto T0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kRequests - 1; ++i) {
+    int InPipe[2] {-1, -1};
+    int OutPipe[2] {-1, -1};
+    int ErrPipe[2] {-1, -1};
+    assert(::pipe(InPipe) == 0 && ::pipe(OutPipe) == 0 && ::pipe(ErrPipe) == 0);
+
+    ZygoteExecRequest Req;
+    Req.Cwd = "/tmp";
+    Req.Argv = {"/bin/echo", "hi"};
+    Req.Envp = {"FOO=bar"};
+    Req.Fds = {InPipe[0], OutPipe[1], ErrPipe[1]};
+
+    ZygoteResponse Resp {};
+    assert(RequestZygoteExec(SockPath, Req, Resp));
+    assert(Resp.Status == 0);
+    assert(Resp.ExitCode == 0);
+    assert(Resp.ChildPid > 0);
+
+    ::close(InPipe[0]);
+    ::close(InPipe[1]);
+    ::close(OutPipe[1]);
+    ::close(ErrPipe[0]);
+    ::close(ErrPipe[1]);
+
+    const std::string Output = ReadFdToString(OutPipe[0]);
+    ::close(OutPipe[0]);
+    assert(Output == "hi\n");
+  }
+  const auto T1 = std::chrono::steady_clock::now();
+
+  // Verify non-zero exit code propagation.
+  ZygoteExecRequest ExitReq;
+  ExitReq.Argv = {"/bin/exit42"};
+  ZygoteResponse ExitResp {};
+  assert(RequestZygoteExec(SockPath, ExitReq, ExitResp));
+  assert(ExitResp.Status == 0);
+  assert(ExitResp.ExitCode == 42);
+
+  ServerThread.join();
+  Server.Stop();
+  assert(Handled.load() == kRequests);
+
+  const double AvgMs =
+    std::chrono::duration<double, std::milli>(T1 - T0).count() / static_cast<double>(kRequests - 1);
+  std::printf("TestGuestZygote PASS (9x warm echo avg=%.3f ms)\n", AvgMs);
+  return 0;
+}
