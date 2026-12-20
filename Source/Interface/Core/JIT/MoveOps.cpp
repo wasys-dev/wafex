@@ -193,30 +193,57 @@ void LoweringContext::Op_ByteSwap(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     EmitSwapStage(Function, DestLocal, 0x3333'3333'3333'3333ULL, 2);
     EmitSwapStage(Function, DestLocal, 0x0f0f'0f0f'0f0f'0f0fULL, 4);
     EmitSwapStage(Function, DestLocal, 0x00ff'00ff'00ff'00ffULL, 8);
-    EmitSwapStage(Function, DestLocal, 0x0000'ffff'0000'ffffULL, 16);
     if (IROp->Size == IR::OpSize::i64Bit) {
-      EmitSwapStage(Function, DestLocal, 0x0000'0000'ffff'ffffULL, 32);
-    }
-  } else {
-    switch (IROp->Size) {
-    case IR::OpSize::i16Bit: EmitSwapStage(Function, DestLocal, 0x00ff, 8); break;
-    case IR::OpSize::i32Bit:
-      EmitSwapStage(Function, DestLocal, 0x00ff'00ff, 8);
-      EmitSwapStage(Function, DestLocal, 0x0000'ffff, 16);
-      break;
-    case IR::OpSize::i64Bit:
-      EmitSwapStage(Function, DestLocal, 0x00ff'00ff'00ff'00ffULL, 8);
       EmitSwapStage(Function, DestLocal, 0x0000'ffff'0000'ffffULL, 16);
-      EmitSwapStage(Function, DestLocal, 0x0000'0000'ffff'ffffULL, 32);
-      break;
-    default: Require(false, "Wasm64 Rev supports only 16/32/64-bit values"); break;
+      Function.LocalGet(DestLocal);
+      Function.I64Const(32);
+      Function.I64Rotr();
+      Function.LocalSet(DestLocal);
+    } else {
+      // i32Bit: finish 16-bit half-swap + zero-extension via native i32.rotr 16.
+      Function.LocalGet(DestLocal);
+      Function.I32WrapI64();
+      Function.I32Const(16);
+      Function.I32Rotr();
+      Function.I64ExtendI32U();
+      Function.LocalSet(DestLocal);
     }
+    return;
   }
 
-  if (IROp->Size == IR::OpSize::i32Bit) {
+  switch (IROp->Size) {
+  case IR::OpSize::i16Bit: EmitSwapStage(Function, DestLocal, 0x00ff, 8); break;
+  case IR::OpSize::i32Bit:
+    // Native i32 byte-swap: ((x << 8) & 0xFF00FF00) | ((x >> 8) & 0x00FF00FF) then rotr 16.
+    // Replaces two 64-bit swap stages + NormalizeIntegerTop (27 -> 17 ops).
     Function.LocalGet(DestLocal);
-    NormalizeIntegerTop(Function, IROp->Size);
+    Function.I32WrapI64();
+    Function.I32Const(8);
+    Function.I32Shl();
+    Function.I32Const(static_cast<int32_t>(0xFF00FF00U));
+    Function.I32And();
+    Function.LocalGet(DestLocal);
+    Function.I32WrapI64();
+    Function.I32Const(8);
+    Function.I32ShrU();
+    Function.I32Const(0x00FF00FF);
+    Function.I32And();
+    Function.I32Or();
+    Function.I32Const(16);
+    Function.I32Rotr();
+    Function.I64ExtendI32U();
     Function.LocalSet(DestLocal);
+    break;
+  case IR::OpSize::i64Bit:
+    EmitSwapStage(Function, DestLocal, 0x00ff'00ff'00ff'00ffULL, 8);
+    EmitSwapStage(Function, DestLocal, 0x0000'ffff'0000'ffffULL, 16);
+    // Final 32-bit half-swap via native i64.rotr 32 (12 -> 4 ops).
+    Function.LocalGet(DestLocal);
+    Function.I64Const(32);
+    Function.I64Rotr();
+    Function.LocalSet(DestLocal);
+    break;
+  default: Require(false, "Wasm64 Rev supports only 16/32/64-bit values"); break;
   }
   return;
 }
