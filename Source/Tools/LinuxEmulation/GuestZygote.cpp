@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: MIT
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "Tools/LinuxEmulation/GuestZygote.h"
 
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#if defined(ARCHITECTURE_wasm64)
+#include <sched.h>
+#include <signal.h>
+#include <sys/mman.h>
+#endif
 #include <string_view>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -309,56 +317,109 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
     return false;
   }
 
-  const pid_t Pid = ::fork();
-  if (Pid < 0) {
-    const int Err = errno ? errno : EAGAIN;
-    ::close(ExitPipe[0]);
-    ::close(ExitPipe[1]);
-    CloseFds(ReceivedFds);
-    SendError(Err);
-    return false;
-  }
-  if (Pid == 0) {
+  struct ZygoteChildContext {
+    int ClientFd;
+    int SocketFd;
+    int ExitPipeReadFd;
+    int ExitPipeWriteFd;
+    const ZygoteExecRequest* Request;
+    const ZygoteExecHandler* Handler;
+  };
+
+  auto RunChildImpl = [](ZygoteChildContext& Ctx) -> int {
     // Child process: bind passed stdin/stdout/stderr fds, chdir, run handler, exit.
-    ::close(ClientFd);
-    ::close(SocketFd);
-    ::close(ExitPipe[0]);
-    for (size_t i = 0; i < Request.Fds.size() && i < 3; ++i) {
+    ::close(Ctx.ClientFd);
+    ::close(Ctx.SocketFd);
+    ::close(Ctx.ExitPipeReadFd);
+    int ExitWriteFd = Ctx.ExitPipeWriteFd;
+    const auto& Req = *Ctx.Request;
+    for (size_t i = 0; i < Req.Fds.size() && i < 3; ++i) {
       const int TargetFd = static_cast<int>(i);
-      if (Request.Fds[i] != TargetFd) {
-        if (ExitPipe[1] == TargetFd) {
-          const int Moved = ::fcntl(ExitPipe[1], F_DUPFD_CLOEXEC, 3);
+      if (Req.Fds[i] != TargetFd) {
+        if (ExitWriteFd == TargetFd) {
+          const int Moved = ::fcntl(ExitWriteFd, F_DUPFD_CLOEXEC, 3);
           if (Moved >= 0) {
-            ::close(ExitPipe[1]);
-            ExitPipe[1] = Moved;
+            ::close(ExitWriteFd);
+            ExitWriteFd = Moved;
           }
         }
-        (void)::dup2(Request.Fds[i], TargetFd);
+        (void)::dup2(Req.Fds[i], TargetFd);
       }
     }
-    for (int Fd : Request.Fds) {
-      if (Fd >= 3 && Fd != ExitPipe[1]) {
+    for (int Fd : Req.Fds) {
+      if (Fd >= 3 && Fd != ExitWriteFd) {
         ::close(Fd);
       }
     }
     auto NotifyAndExit = [&](int Code) -> void {
       const uint8_t CodeByte = static_cast<uint8_t>(Code & 0xFF);
       for (;;) {
-        const ssize_t N = ::write(ExitPipe[1], &CodeByte, 1);
+        const ssize_t N = ::write(ExitWriteFd, &CodeByte, 1);
         if (N < 0 && errno == EINTR) {
           continue;
         }
         break;
       }
-      ::close(ExitPipe[1]);
+      ::close(ExitWriteFd);
       ::_exit(static_cast<int>(CodeByte));
     };
-    if (!Request.Cwd.empty() && ::chdir(Request.Cwd.c_str()) != 0) {
+    if (!Req.Cwd.empty() && ::chdir(Req.Cwd.c_str()) != 0) {
       NotifyAndExit(126);
     }
-    const int ExitCode = Handler(Request);
+    const int ExitCode = (*Ctx.Handler)(Req);
     NotifyAndExit(ExitCode);
+    return 0;
+  };
+
+  struct ZygoteChildRunner {
+    ZygoteChildContext Ctx;
+    decltype(RunChildImpl)* Fn;
+  };
+  ZygoteChildRunner Runner {
+    {ClientFd, SocketFd, ExitPipe[0], ExitPipe[1], &Request, &Handler},
+    &RunChildImpl,
+  };
+
+#if defined(ARCHITECTURE_wasm64)
+  constexpr size_t kZygoteStackSize = 128 * 1024;
+  void* const StackBase = ::mmap(nullptr, kZygoteStackSize, PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (StackBase == MAP_FAILED || !StackBase) {
+    const int Err = (StackBase == MAP_FAILED && errno) ? errno : ENOMEM;
+    if (StackBase && StackBase != MAP_FAILED) {
+      ::munmap(StackBase, kZygoteStackSize);
+    }
+    ::close(ExitPipe[0]);
+    ::close(ExitPipe[1]);
+    CloseFds(ReceivedFds);
+    SendError(Err);
+    return false;
   }
+  auto* const StackTop = static_cast<char*>(StackBase) + kZygoteStackSize;
+  auto ChildEntry = +[](void* Arg) -> int {
+    auto* R = static_cast<ZygoteChildRunner*>(Arg);
+    return (*R->Fn)(R->Ctx);
+  };
+  errno = 0;
+  const pid_t Pid = static_cast<pid_t>(::clone(ChildEntry, StackTop, SIGCHLD, &Runner));
+  const int ForkErr = errno ? errno : EAGAIN;
+  ::munmap(StackBase, kZygoteStackSize);
+#else
+  const pid_t Pid = ::fork();
+  const int ForkErr = errno ? errno : EAGAIN;
+#endif
+  if (Pid < 0) {
+    ::close(ExitPipe[0]);
+    ::close(ExitPipe[1]);
+    CloseFds(ReceivedFds);
+    SendError(ForkErr);
+    return false;
+  }
+#if !defined(ARCHITECTURE_wasm64)
+  if (Pid == 0) {
+    RunChildImpl(Runner.Ctx);
+  }
+#endif
 
   ::close(ExitPipe[1]);
   CloseFds(ReceivedFds);
