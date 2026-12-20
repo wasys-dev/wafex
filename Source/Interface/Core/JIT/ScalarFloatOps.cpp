@@ -320,13 +320,7 @@ namespace {
     if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
       if (!DeadResult) {
         EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
-        Function.LocalSet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSystemVectorLocal);
-        if (SameOperand) {
-          Function.LocalGet(WasmSystemVectorLocal);
-        } else {
-          EmitFPRValue(Function, Context.IR, Vector2);
-        }
+        EmitFPRValue(Function, Context.IR, SameOperand ? Vector1 : Vector2);
         EmitScalarFloatLaneValue(Function, IsF32);
         if (IsF32) {
           Function.F32Sqrt();
