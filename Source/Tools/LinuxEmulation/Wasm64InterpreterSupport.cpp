@@ -177,7 +177,7 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
   if (ZygoteSock && ZygoteSock[0] != '\0' && ZygoteRole && std::string_view(ZygoteRole) == "server") {
     Wafex::GuestZygoteServer Server;
     if (Server.Start(ZygoteSock)) {
-      while (Server.AcceptAndHandleOne([&](const Wafex::ZygoteExecRequest& ZReq) -> int {
+      Server.Run([&](const Wafex::ZygoteExecRequest& ZReq) -> int {
         if (ZReq.Argv.empty()) {
           return 127;
         }
@@ -216,8 +216,7 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
         }
         CTX->ExecuteThread(ParentThread);
         return 0;
-      })) {
-      }
+      });
       Server.Stop();
       FEX::HLE::SetWasmInProcessExecHandler(nullptr);
       CurrentExecState = nullptr;

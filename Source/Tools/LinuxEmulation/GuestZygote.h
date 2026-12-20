@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -63,6 +64,7 @@ public:
   GuestZygoteServer& operator=(const GuestZygoteServer&) = delete;
 
   bool Start(const std::string& SocketPath) noexcept;
+  void RequestStop() noexcept { StopRequested.store(true, std::memory_order_release); }
   void Stop() noexcept;
   int ListenFd() const noexcept { return SocketFd; }
   const std::string& Path() const noexcept { return BoundPath; }
@@ -71,8 +73,14 @@ public:
   // Returns false on accept/protocol error or if stopped.
   bool AcceptAndHandleOne(const ZygoteExecHandler& Handler) noexcept;
 
+  // Serves requests continuously until RequestStop()/Stop() is called.
+  // Transient client/protocol errors are logged via negative ZygoteResponse::Status
+  // and do not tear down the resident zygote server.
+  void Run(const ZygoteExecHandler& Handler) noexcept;
+
 private:
   int SocketFd = -1;
+  std::atomic<bool> StopRequested {false};
   std::string BoundPath;
 };
 

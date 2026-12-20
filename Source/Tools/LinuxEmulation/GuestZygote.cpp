@@ -220,19 +220,31 @@ bool GuestZygoteServer::Start(const std::string& SocketPath) noexcept {
     ::unlink(SocketPath.c_str());
     return false;
   }
+  StopRequested.store(false, std::memory_order_release);
   SocketFd = Fd;
   BoundPath = SocketPath;
   return true;
 }
 
 void GuestZygoteServer::Stop() noexcept {
+  StopRequested.store(true, std::memory_order_release);
   if (SocketFd >= 0) {
+    ::shutdown(SocketFd, SHUT_RDWR);
     ::close(SocketFd);
     SocketFd = -1;
   }
   if (!BoundPath.empty()) {
     ::unlink(BoundPath.c_str());
     BoundPath.clear();
+  }
+}
+
+void GuestZygoteServer::Run(const ZygoteExecHandler& Handler) noexcept {
+  if (!Handler) {
+    return;
+  }
+  while (!StopRequested.load(std::memory_order_acquire) && SocketFd >= 0) {
+    (void)AcceptAndHandleOne(Handler);
   }
 }
 
@@ -315,8 +327,9 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
 
   CloseFds(ReceivedFds);
   int WStatus = 0;
+  pid_t W = -1;
   for (;;) {
-    const pid_t W = ::waitpid(Pid, &WStatus, 0);
+    W = ::waitpid(Pid, &WStatus, 0);
     if (W < 0 && errno == EINTR) {
       continue;
     }
@@ -324,14 +337,16 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
   }
 
   ZygoteResponse Resp {};
-  Resp.Status = 0;
+  Resp.Status = (W == Pid) ? 0 : -(errno ? errno : ECHILD);
   Resp.ChildPid = static_cast<int32_t>(Pid);
-  if (WIFEXITED(WStatus)) {
-    Resp.ExitCode = WEXITSTATUS(WStatus);
-  } else if (WIFSIGNALED(WStatus)) {
-    Resp.ExitCode = 128 + WTERMSIG(WStatus);
-  } else {
-    Resp.ExitCode = 1;
+  if (W == Pid) {
+    if (WIFEXITED(WStatus)) {
+      Resp.ExitCode = WEXITSTATUS(WStatus);
+    } else if (WIFSIGNALED(WStatus)) {
+      Resp.ExitCode = 128 + WTERMSIG(WStatus);
+    } else {
+      Resp.ExitCode = 1;
+    }
   }
   const bool Sent = WriteAll(ClientFd, reinterpret_cast<const uint8_t*>(&Resp), sizeof(Resp));
   ::close(ClientFd);

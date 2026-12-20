@@ -5,7 +5,10 @@
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -160,6 +163,43 @@ int main() {
     HookServer.join();
     Server.Stop();
     ::unsetenv("WAFEX_ZYGOTE_SOCKET");
+  }
+
+  // 5. Verify Server.Run() survives malformed client packets and stops cleanly.
+  {
+    assert(Server.Start(SockPath));
+    std::atomic<int> GoodCalls {0};
+    std::thread RunThread([&]() {
+      Server.Run([&](const ZygoteExecRequest& Req) -> int {
+        GoodCalls.fetch_add(1, std::memory_order_relaxed);
+        return (!Req.Argv.empty() && Req.Argv[0] == "/bin/ok") ? 7 : 1;
+      });
+    });
+
+    // Send bad-magic header directly over AF_UNIX.
+    const int BadFd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    assert(BadFd >= 0);
+    struct sockaddr_un Addr {};
+    Addr.sun_family = AF_UNIX;
+    std::memcpy(Addr.sun_path, SockPath.c_str(), SockPath.size() + 1);
+    assert(::connect(BadFd, reinterpret_cast<const struct sockaddr*>(&Addr), sizeof(Addr)) == 0);
+    ZygoteRequestHeader BadHdr {};
+    BadHdr.Magic = 0xDEADBEEFu;
+    assert(::send(BadFd, &BadHdr, sizeof(BadHdr), MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof(BadHdr)));
+    ZygoteResponse ErrResp {};
+    assert(::recv(BadFd, &ErrResp, sizeof(ErrResp), MSG_WAITALL) == static_cast<ssize_t>(sizeof(ErrResp)));
+    ::close(BadFd);
+    assert(ErrResp.Status < 0);
+
+    // Server must still be alive and handle the next valid request.
+    ZygoteExecRequest OkReq;
+    OkReq.Argv = {"/bin/ok"};
+    ZygoteResponse OkResp {};
+    assert(RequestZygoteExec(SockPath, OkReq, OkResp));
+    assert(OkResp.Status == 0 && OkResp.ExitCode == 7);
+
+    Server.Stop();
+    RunThread.join();
   }
 
   const double AvgMs =
