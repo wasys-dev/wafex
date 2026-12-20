@@ -595,6 +595,22 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
           if (Attempt + 1 < MaxMTrackCompileAttempts) {
             continue;
           }
+          {
+            char Buf[192];
+            const int Len = std::snprintf(
+              Buf, sizeof(Buf),
+              "[fex-compile-fail] stage=CompileWasmBlock rip=0x%llx cs_idx=0x%x is64=%u reason=mtrack_mark_failed attempts=%u pages=%zu\n",
+              static_cast<unsigned long long>(GuestRIP),
+              static_cast<unsigned>(Frame->State.cs_idx),
+              Is64BitCode ? 1u : 0u,
+              static_cast<unsigned>(Attempt + 1),
+              CodePages.size());
+            if (Len > 0) {
+              const size_t Clamped = static_cast<size_t>(Len > 191 ? 191 : Len);
+              const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
+              (void)Ignored;
+            }
+          }
           return std::nullopt;
         }
       }
@@ -695,6 +711,21 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
       for (const uint64_t CodePage : RetryInvalidatePages) {
         SyscallHandler->InvalidateGuestCodeRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
       }
+    }
+  }
+  {
+    char Buf[192];
+    const int Len = std::snprintf(
+      Buf, sizeof(Buf),
+      "[fex-compile-fail] stage=CompileWasmBlock rip=0x%llx cs_idx=0x%x is64=%u reason=mtrack_gen_retry_exhausted attempts=%u\n",
+      static_cast<unsigned long long>(GuestRIP),
+      static_cast<unsigned>(Frame->State.cs_idx),
+      Is64BitCode ? 1u : 0u,
+      static_cast<unsigned>(MaxMTrackCompileAttempts));
+    if (Len > 0) {
+      const size_t Clamped = static_cast<size_t>(Len > 191 ? 191 : Len);
+      const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
+      (void)Ignored;
     }
   }
   return std::nullopt;
