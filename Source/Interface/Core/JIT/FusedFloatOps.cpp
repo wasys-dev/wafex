@@ -351,7 +351,10 @@ namespace {
     const bool IsF32 = IsF32Element(IROp->ElementSize);
     const WasmSSEFMAOperation Operation = FusedOperation(IROp->Op);
     const bool DeadResult = IsDeadFusedFloatResult(CodeNode, IR::GetName(IROp->Op));
-    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+    // Arm scalar FMA must round once. Separate Wasm multiply and add
+    // instructions lose the residual used by libm for range reduction.
+    const bool Arm64 = Context.SystemImports != nullptr && Context.SystemImports->IsArm64Guest;
+    if (!Arm64 && Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
       EmitNativeFusedScalarInsert(Context, CodeNode, Operation, IsF32, Upper, Vector1, Vector2, Addend, DeadResult);
       return;
     }
@@ -374,7 +377,11 @@ namespace {
       Function.LocalSet(WasmSystemVectorLocal);
     }
 
-    EmitFusedStatusAndException(Context);
+    // EmitRuntimeFMA restores the host-side MXCSR snapshot. Arm guests
+    // must not deliver x86 SSE exceptions or commit their sticky flags.
+    if (!Arm64) {
+      EmitFusedStatusAndException(Context);
+    }
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalSet(FusedFloatDestinationLocal(CodeNode));
