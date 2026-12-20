@@ -9735,6 +9735,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
 
+      if (Context.VerifiedAlign16BaseKey != 0) {
+        const auto Op = IROp->Op;
+        const bool PreserveAlign =
+          Op == IR::IROps::OP_VSTORENONTEMPORAL || Op == IR::IROps::OP_GUESTOPCODE ||
+          Op == IR::IROps::OP_CONSTANT || Op == IR::IROps::OP_INLINECONSTANT ||
+          Op == IR::IROps::OP_PREFETCH ||
+          ((Op == IR::IROps::OP_ADD || Op == IR::IROps::OP_COPY) &&
+           IR::PhysicalRegister(CodeNode).Raw != Context.VerifiedAlign16BaseKey);
+        if (!PreserveAlign) {
+          Context.VerifiedAlign16BaseKey = 0;
+        }
+      }
+
       switch (IROp->Op) {
       case IR::IROps::OP_BEGINBLOCK:
       case IR::IROps::OP_ENDBLOCK:

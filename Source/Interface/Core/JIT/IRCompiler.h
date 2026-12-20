@@ -506,6 +506,8 @@ namespace Wasm64 {
     bool CacheExtVec = false;
     bool CurrentStoreValueDeadAfterOp = false;
     uint32_t StackBaseLocal = WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP;
+    uint32_t VerifiedAlign16BaseKey = 0;
+    uint32_t VerifiedAlign16DispMod16 = 0;
     std::array<uint32_t, 8> BlockStoreBaseLocals {};
     uint32_t BlockStoreBaseCount = 0;
     std::array<uint32_t, 8> BlockWriteSlot1Locals {};
@@ -513,6 +515,8 @@ namespace Wasm64 {
     std::array<uint32_t, 64> RegBaseLocals {};
 
     void ResetBlockMruHints() noexcept {
+      VerifiedAlign16BaseKey = 0;
+      VerifiedAlign16DispMod16 = 0;
       BlockStoreBaseCount = 0;
       BlockWriteSlot1Count = 0;
       RegBaseLocals.fill(UINT32_MAX);

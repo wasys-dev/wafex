@@ -356,9 +356,15 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
     ConsumedOut[I] = Run[I].Node;
   }
 
-  // Exact 16-byte alignment check ONCE for the base store (all +16*k share alignment mod 16).
+  // Exact 16-byte alignment check ONCE per (BaseKey, BaseDisp mod 16) run sequence
+  // (e.g. glibc __memcpy_sse2_unaligned_erms 4-stream +0x0/+0x1000/+0x2000/+0x3000 movntdq).
   EmitEffectiveAddress(Context, FirstNT->Addr, FirstNT->Offset);
-  EmitAlignmentCheck(Context, 16);
+  const uint32_t DispMod16 = static_cast<uint32_t>(BaseDisp) & 15u;
+  if (BaseKey == 0 || Context.VerifiedAlign16BaseKey != BaseKey || Context.VerifiedAlign16DispMod16 != DispMod16) {
+    EmitAlignmentCheck(Context, 16);
+    Context.VerifiedAlign16BaseKey = BaseKey;
+    Context.VerifiedAlign16DispMod16 = DispMod16;
+  }
 
   auto& Function = Context.Function;
   const uint32_t SpanBytes = Count * 16u;
