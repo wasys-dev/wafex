@@ -251,7 +251,11 @@ bool GeneratedCodeTransport::ShouldEvictBeforeCompilation() const {
 }
 
 uint64_t GeneratedCodeTransport::PeekGuestPreIR(GuestPreIRRecord& Record) {
-  if (!IsOwnedByCurrentThread() || ID == 0 || Poisoned || ForkChildResetting) {
+  if (!ClaimOwnerForCommit() || Poisoned || ForkChildResetting) {
+    return 0;
+  }
+  if (ID == 0 && !CreateOwnedArena()) {
+    OwnerToken.store(0, std::memory_order_release);
     return 0;
   }
   return fex_jit_publish(
