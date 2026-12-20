@@ -9,6 +9,7 @@
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
+#include "Tools/LinuxEmulation/GuestOpenFlags.h"
 #include "LinuxSyscalls/x32/Types.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -180,7 +181,7 @@ std::uint64_t FcntlScalar(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comma
   }
   long HostArgument = Command == F_DUPFD_QUERY_COMMAND ? std::bit_cast<long>(Argument) : static_cast<long>(Argument);
   if (Command == F_SETFL) {
-    HostArgument = static_cast<long>(FEX::HLE::RemapFromX86Flags(static_cast<int>(Argument)));
+    HostArgument = static_cast<long>(FEX::HLE::RemapFromX86Flags(FEX::HLE::GuestOpenFlagsAsX86(Frame, static_cast<int>(Argument))));
   }
 
   // F_CREATED_QUERY is defined without an argument. F_DUPFD_QUERY takes a
@@ -215,7 +216,7 @@ std::uint64_t FcntlScalar(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comma
   }
 
   if (Command == F_GETFL) {
-    return static_cast<std::uint64_t>(FEX::HLE::RemapToX86Flags(Result));
+    return static_cast<std::uint64_t>(FEX::HLE::GuestOpenFlagsAsX86(Frame, FEX::HLE::RemapToX86Flags(Result)));
   }
   return static_cast<std::uint64_t>(static_cast<std::int64_t>(Result));
 }

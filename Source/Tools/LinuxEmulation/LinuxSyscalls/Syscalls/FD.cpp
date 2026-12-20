@@ -6,6 +6,7 @@ $end_info$
 */
 
 #include "LinuxSyscalls/Syscalls.h"
+#include "Tools/LinuxEmulation/GuestOpenFlags.h"
 #include "LinuxSyscalls/x64/Syscalls.h"
 #include "LinuxSyscalls/x32/Syscalls.h"
 
@@ -63,7 +64,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     }
     pathname = HostPath;
 #endif
-    flags = FEX::HLE::RemapFromX86Flags(flags);
+    flags = FEX::HLE::RemapFromX86Flags(FEX::HLE::GuestOpenFlagsAsX86(Frame, flags));
 #if defined(ARCHITECTURE_wasm64)
     uint64_t ProcMapsResult;
     if (WafexTryOpenGuestProcMaps(Frame, pathname, flags, ProcMapsResult)) {
@@ -117,7 +118,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   });
 
   REGISTER_SYSCALL_IMPL(dup3, [](FEXCore::Core::CpuStateFrame* Frame, int oldfd, int newfd, int flags) -> uint64_t {
-    flags = FEX::HLE::RemapFromX86Flags(flags);
+    flags = FEX::HLE::RemapFromX86Flags(FEX::HLE::GuestOpenFlagsAsX86(Frame, flags));
     uint64_t Result = ::dup3(oldfd, newfd, flags);
     if (Result != static_cast<uint64_t>(-1)) {
       FEX::HLE::WafexInvalidateGuestFDKind(newfd);
@@ -139,7 +140,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     }
     pathname = HostPath;
 #endif
-    flags = FEX::HLE::RemapFromX86Flags(flags);
+    flags = FEX::HLE::RemapFromX86Flags(FEX::HLE::GuestOpenFlagsAsX86(Frame, flags));
 #if defined(ARCHITECTURE_wasm64)
     uint64_t ProcMapsResult;
     if (WafexTryOpenGuestProcMapsAt(Frame, dirfs, pathname, flags, ProcMapsResult)) {
@@ -203,7 +204,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   });
 
   REGISTER_SYSCALL_IMPL(pipe2, [](FEXCore::Core::CpuStateFrame* Frame, int pipefd[2], int flags) -> uint64_t {
-    flags = FEX::HLE::RemapFromX86Flags(flags);
+    flags = FEX::HLE::RemapFromX86Flags(FEX::HLE::GuestOpenFlagsAsX86(Frame, flags));
 #if defined(ARCHITECTURE_wasm64)
     return WafexGuestPipe2(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pipefd)), flags);
 #else

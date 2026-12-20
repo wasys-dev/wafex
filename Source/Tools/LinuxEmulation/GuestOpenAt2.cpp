@@ -8,6 +8,7 @@
 
 #include "LinuxSyscalls/FileManagement.h"
 #include "LinuxSyscalls/Syscalls.h"
+#include "Tools/LinuxEmulation/GuestOpenFlags.h"
 
 #include <algorithm>
 #include <array>
@@ -131,7 +132,7 @@ std::uint64_t WafexGuestOpenAt2(FEXCore::Core::CpuStateFrame* Frame, FileManager
   constexpr std::uint64_t OpenFlagsLowWord = 0xFFFF'FFFFULL;
   const std::uint64_t GuestFlags = HostHow.flags;
   HostHow.flags = (GuestFlags & ~OpenFlagsLowWord) |
-                  static_cast<std::uint32_t>(FEX::HLE::RemapFromX86Flags(static_cast<int>(GuestFlags & OpenFlagsLowWord)));
+                  static_cast<std::uint32_t>(FEX::HLE::RemapFromX86Flags(FEX::HLE::GuestOpenFlagsAsX86(Frame, static_cast<int>(GuestFlags & OpenFlagsLowWord))));
 
   const auto ValidateOpenHow = [&]() noexcept -> int {
     errno = 0;
