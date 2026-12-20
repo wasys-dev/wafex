@@ -273,7 +273,8 @@ void NormalizeWasmContextAccesses(IR::IREmitter* IREmit) {
     return;
   }
 
-  fextl::vector<IR::Ref> MemoryNodes;
+  thread_local fextl::vector<IR::Ref> MemoryNodes;
+  MemoryNodes.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {

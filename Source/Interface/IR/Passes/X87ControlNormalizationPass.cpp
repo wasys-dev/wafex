@@ -19,7 +19,8 @@ void NormalizeWasmX87ControlWords(IR::IREmitter* IREmit) {
 
   // Collect stable refs before inserting IR. Inserting operations can grow
   // the arena and invalidate typed pointers into existing nodes.
-  fextl::vector<IR::Ref> FCWStores;
+  thread_local fextl::vector<IR::Ref> FCWStores;
+  FCWStores.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
