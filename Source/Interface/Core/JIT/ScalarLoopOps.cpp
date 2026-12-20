@@ -206,13 +206,13 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     return false;
   };
 
-  // Match post-RA byte-sum self-loops (both x86_64 register-acc and arm64 context-acc):
+  // Match post-RA byte-sum self-loops (x86_64 register-acc, x86_64 flag-preserving tail, and arm64 context-acc):
   //   Val = (Wasm)LoadMem(TSO)(i8, Ptr)        [Offset.IsInvalid()]
   //   Ptr = Add(i64, Ptr, 1)                   [any order with Acc += Val]
   //   Acc = Add(i64, Acc, Val)                 OR  Tmp = LoadContext(i64, Off); Tmp += Val; StoreContext(i64, Tmp, Off)
-  //   [optional: SubNZCV(i64, Ptr, Limit)]
+  //   [optional: [Xor;] SubNZCV/SubWithFlags(i64, Ptr, Limit) [; StoreAF; StorePF]]
   //   CondJump(NEQ, compare_size=i64, Ptr != Limit, true_node=Block)
-  std::array<IR::Ref, 7> Ops {};
+  std::array<IR::Ref, 10> Ops {};
   unsigned Count = 0;
   for (auto [Node, Op] : IR.GetCode(Block)) {
     switch (Op->Op) {
@@ -271,20 +271,52 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   unsigned BodyEnd = BranchIdx;
   Register Limit = Register::Invalid();
   if (Branch->FromNZCV) {
+    // Allow optional trailing StorePF/StoreAF produced by x86_64 SubWithFlags.
+    while (BodyEnd > 1) {
+      const auto TailOp = IR.GetOp<IR::IROp_Header>(Ops[BodyEnd - 1])->Op;
+      if (TailOp == IR::OP_STOREPF || TailOp == IR::OP_STOREAF) {
+        BodyEnd -= 1;
+        continue;
+      }
+      break;
+    }
     if (BodyEnd < 2) {
       return;
     }
     const auto* CmpH = IR.GetOp<IR::IROp_Header>(Ops[BodyEnd - 1]);
-    if (CmpH->Op != IR::OP_SUBNZCV || CmpH->Size != IR::OpSize::i64Bit) {
+    if (CmpH->Size != IR::OpSize::i64Bit) {
       return;
     }
-    const auto* Cmp = IR.GetOp<IR::IROp_SubNZCV>(Ops[BodyEnd - 1]);
-    if (Operand(Cmp->Src1) == Ptr) {
-      Limit = Operand(Cmp->Src2);
-    } else if (Operand(Cmp->Src2) == Ptr) {
-      Limit = Operand(Cmp->Src1);
+    if (CmpH->Op == IR::OP_SUBNZCV) {
+      const auto* Cmp = IR.GetOp<IR::IROp_SubNZCV>(Ops[BodyEnd - 1]);
+      if (Operand(Cmp->Src1) == Ptr) {
+        Limit = Operand(Cmp->Src2);
+      } else if (Operand(Cmp->Src2) == Ptr) {
+        Limit = Operand(Cmp->Src1);
+      }
+      BodyEnd -= 1;
+    } else if (CmpH->Op == IR::OP_SUBWITHFLAGS) {
+      const auto* Cmp = IR.GetOp<IR::IROp_SubWithFlags>(Ops[BodyEnd - 1]);
+      if (Operand(Cmp->Src1) == Ptr) {
+        Limit = Operand(Cmp->Src2);
+      } else if (Operand(Cmp->Src2) == Ptr) {
+        Limit = Operand(Cmp->Src1);
+      }
+      BodyEnd -= 1;
+      // Optional x86_64 AF helper: Xor(i64, Ptr, Limit) immediately before SubWithFlags.
+      if (BodyEnd > 1) {
+        const auto* PrevH = IR.GetOp<IR::IROp_Header>(Ops[BodyEnd - 1]);
+        if (PrevH->Op == IR::OP_XOR && PrevH->Size == IR::OpSize::i64Bit) {
+          const auto* XorOp = IR.GetOp<IR::IROp_Xor>(Ops[BodyEnd - 1]);
+          if ((Operand(XorOp->Src1) == Ptr && Operand(XorOp->Src2) == Limit) ||
+              (Operand(XorOp->Src2) == Ptr && Operand(XorOp->Src1) == Limit)) {
+            BodyEnd -= 1;
+          }
+        }
+      }
+    } else {
+      return;
     }
-    BodyEnd -= 1;
   } else {
     if (Branch->CompareSize != IR::OpSize::i64Bit) {
       return;
