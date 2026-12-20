@@ -470,14 +470,21 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
             CPU::GuestPreIRRecord Peek = PreIRLookupRec;
             const uint64_t Token = Runtime->Transport.PeekGuestPreIR(Peek);
             if (Token != 0 && CPU::ValidateGuestPreIRSpan(GuestRIP, Peek.SpanLen)) {
-              fextl::vector<uint8_t> SpanBytes(Peek.SpanLen);
+              uint8_t StackSpanBuf[4096];
+              fextl::vector<uint8_t> HeapSpanBuf;
+              uint8_t* SpanPtr = StackSpanBuf;
+              if (Peek.SpanLen > sizeof(StackSpanBuf)) {
+                HeapSpanBuf.resize(Peek.SpanLen);
+                SpanPtr = HeapSpanBuf.data();
+              }
               uint64_t SpanFault = 0;
-              if (CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestRIP, SpanBytes.data(), SpanBytes.size(), &SpanFault)) {
-                const auto SpanHash = CPU::ComputeGuestSpanHash128(SpanBytes);
+              if (CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestRIP, SpanPtr, Peek.SpanLen, &SpanFault)) {
+                const auto SpanHash = CPU::ComputeGuestSpanHash128({SpanPtr, Peek.SpanLen});
                 if (SpanHash.Hi == Peek.CodeHashHi && SpanHash.Lo == Peek.CodeHashLo) {
                   fextl::vector<uint64_t> SpanPages;
                   const uint64_t FirstPage = GuestRIP & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
                   const uint64_t LastPage = (GuestRIP + Peek.SpanLen - 1) & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
+                  SpanPages.reserve(static_cast<size_t>((LastPage - FirstPage) / FEXCore::Utils::FEX_PAGE_SIZE) + 1);
                   for (uint64_t P = FirstPage; P <= LastPage; P += FEXCore::Utils::FEX_PAGE_SIZE) {
                     SpanPages.push_back(P);
                   }
@@ -651,10 +658,17 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
           }
           if (ExtraPagesCovered && RawSpanLen <= CPU::kGuestPreIRMaxSpan &&
               CPU::ValidateGuestPreIRSpan(GuestRIP, static_cast<uint32_t>(RawSpanLen))) {
-            fextl::vector<uint8_t> SpanBytes(static_cast<size_t>(RawSpanLen));
+            uint8_t StackSpanBuf[4096];
+            fextl::vector<uint8_t> HeapSpanBuf;
+            uint8_t* SpanPtr = StackSpanBuf;
+            const size_t SpanLen = static_cast<size_t>(RawSpanLen);
+            if (SpanLen > sizeof(StackSpanBuf)) {
+              HeapSpanBuf.resize(SpanLen);
+              SpanPtr = HeapSpanBuf.data();
+            }
             uint64_t SpanFault = 0;
-            if (CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestRIP, SpanBytes.data(), SpanBytes.size(), &SpanFault)) {
-              const auto SpanHash = CPU::ComputeGuestSpanHash128(SpanBytes);
+            if (CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestRIP, SpanPtr, SpanLen, &SpanFault)) {
+              const auto SpanHash = CPU::ComputeGuestSpanHash128({SpanPtr, SpanLen});
               CPU::GuestPreIRRecord Rec = PreIRLookupRec;
               Rec.SpanLen = static_cast<uint32_t>(RawSpanLen);
               Rec.Flags = 0;
