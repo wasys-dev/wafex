@@ -11,6 +11,7 @@
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "Interface/Core/Runtime/GuestThreadSegments.h"
 #include "Interface/Core/GeneratedCodeFork.h"
+#include "Interface/Core/GuestPreIRCache.h"
 #include "Interface/Core/TailCache.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -435,6 +436,71 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
 
       const uint64_t GenBefore = UseSoftwareMTrack ? Frame->WasmAddressSpace->GetCodeWriteGeneration() : 0;
 
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
+      constexpr uint64_t PreIRJitAbiVersion = 24ULL;
+      const uint32_t PreIRGuestArch = Config.Is64BitMode ? 1u : 0u;
+      const uint64_t PreIRModeFlags = (static_cast<uint64_t>(Config.Is64BitMode) << 0) |
+                                      (static_cast<uint64_t>(UseSoftwareMTrack) << 1) |
+                                      (static_cast<uint64_t>(Config.TSOEnabled) << 2) |
+                                      (static_cast<uint64_t>(Config.VectorTSOEnabled) << 3) |
+                                      (static_cast<uint64_t>(Config.MemcpySetTSOEnabled) << 4);
+      CPU::GuestPreIRRecord PreIRLookupRec {};
+      bool HasPreIRKey = false;
+      if (!SingleStep && Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] == 0) {
+        uint8_t PrefixBytes[16] {};
+        uint64_t PrefixFault = 0;
+        if (CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestRIP, PrefixBytes, sizeof(PrefixBytes), &PrefixFault)) {
+          const auto Key = CPU::ComputeGuestPreIRKey(
+            PreIRGuestArch, PreIRJitAbiVersion, Is64BitCode, PreIRModeFlags, GuestRIP, PrefixBytes);
+          PreIRLookupRec.KeyHi = Key.Hi;
+          PreIRLookupRec.KeyLo = Key.Lo;
+          PreIRLookupRec.GuestRIP = GuestRIP;
+          HasPreIRKey = true;
+          if (const auto NextGen = Manager.NextGenerationNumber(); NextGen.has_value()) {
+            CPU::GuestPreIRRecord Peek = PreIRLookupRec;
+            const uint64_t Token = Runtime->Transport.PeekGuestPreIR(Peek);
+            if (Token != 0 && CPU::ValidateGuestPreIRSpan(GuestRIP, Peek.SpanLen)) {
+              fextl::vector<uint8_t> SpanBytes(Peek.SpanLen);
+              uint64_t SpanFault = 0;
+              if (CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestRIP, SpanBytes.data(), SpanBytes.size(), &SpanFault)) {
+                const auto SpanHash = CPU::ComputeGuestSpanHash128(SpanBytes);
+                if (SpanHash.Hi == Peek.CodeHashHi && SpanHash.Lo == Peek.CodeHashLo) {
+                  fextl::vector<uint64_t> SpanPages;
+                  const uint64_t FirstPage = GuestRIP & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
+                  const uint64_t LastPage = (GuestRIP + Peek.SpanLen - 1) & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
+                  for (uint64_t P = FirstPage; P <= LastPage; P += FEXCore::Utils::FEX_PAGE_SIZE) {
+                    SpanPages.push_back(P);
+                  }
+                  const bool PagesOk = !UseSoftwareMTrack ||
+                    Frame->WasmAddressSpace->MarkCodePagesAndCheckGeneration(SpanPages, GenBefore);
+                  if (PagesOk) {
+                    uint64_t BoundSlot = 0;
+                    if (Runtime->Transport.BindGuestPreIR(*NextGen, Token, Peek.CodeHashLo, BoundSlot)) {
+                      const CPU::CodeHandle Adopted = Manager.AdoptExternalSlot(*NextGen, BoundSlot);
+                      if (Adopted.IsValid()) {
+                        const uint64_t EntryKey = FEX::HLE::WafexCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);
+                        const fextl::vector<uint64_t> CacheEntryPoints {EntryKey};
+                        for (uint64_t CodePage : SpanPages) {
+                          (void)Thread->LookupCache->AddBlockExecutableRange(
+                            Thread, CacheEntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
+                        }
+                        Thread->LookupCache->AddWasmBlockMapping(Thread, EntryKey, SpanPages, Adopted);
+                        auto& SlotInfo = Runtime->SlotReverseIndex[BoundSlot];
+                        SlotInfo.CodePages.assign(SpanPages.begin(), SpanPages.end());
+                        SlotInfo.Addresses.push_back(EntryKey);
+                        Runtime->SingleStepBlocks.erase(EntryKey);
+                        return Adopted;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+#endif
+
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
       auto Result = CompileCode(Thread, GuestRIP, MaxInst);
       if (Result.CompiledCode.WasmStatus != CPU::WasmArtifactStatus::Ready) {
@@ -545,6 +611,40 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
           Runtime->SingleStepBlocks.erase(EntryKey);
         }
       }
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
+      if (HasPreIRKey && !SingleStep && BlockInfo != nullptr && !BlockInfo->Blocks.empty() &&
+          ExtraCodePages.empty() && Result.CompiledCode.WasmEntrypoints.size() == 1 &&
+          Runtime->Transport.HasGeneration()) {
+        uint64_t BlockStart = UINT64_MAX;
+        uint64_t BlockEnd = 0;
+        bool RangeOk = true;
+        for (const auto& B : BlockInfo->Blocks) {
+          if (B.Size == 0 || B.Entry > UINT64_MAX - B.Size) {
+            RangeOk = false;
+            break;
+          }
+          BlockStart = std::min(BlockStart, B.Entry);
+          BlockEnd = std::max(BlockEnd, B.Entry + B.Size);
+        }
+        if (RangeOk && BlockStart == GuestRIP && BlockEnd > BlockStart) {
+          const uint64_t RawSpanLen = BlockEnd - BlockStart;
+          if (RawSpanLen <= CPU::kGuestPreIRMaxSpan &&
+              CPU::ValidateGuestPreIRSpan(GuestRIP, static_cast<uint32_t>(RawSpanLen))) {
+            fextl::vector<uint8_t> SpanBytes(static_cast<size_t>(RawSpanLen));
+            uint64_t SpanFault = 0;
+            if (CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestRIP, SpanBytes.data(), SpanBytes.size(), &SpanFault)) {
+              const auto SpanHash = CPU::ComputeGuestSpanHash128(SpanBytes);
+              CPU::GuestPreIRRecord Rec = PreIRLookupRec;
+              Rec.SpanLen = static_cast<uint32_t>(RawSpanLen);
+              Rec.Flags = 0;
+              Rec.CodeHashHi = SpanHash.Hi;
+              Rec.CodeHashLo = SpanHash.Lo;
+              (void)Runtime->Transport.RecordGuestPreIR(Runtime->Transport.LastGeneration(), Rec);
+            }
+          }
+        }
+      }
+#endif
 
       if (UseSoftwareMTrack && !CodePages.empty() &&
           Frame->WasmAddressSpace->GetCodeWriteGeneration() != GenBefore) {

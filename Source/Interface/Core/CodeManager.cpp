@@ -378,6 +378,68 @@ bool BatchModuleCodeManager::Flush() {
   return CommitCurrentGeneration();
 }
 
+std::optional<uint32_t> BatchModuleCodeManager::NextGenerationNumber() const {
+  if (GenerationExhausted || BlocksInGeneration != 0 || NextHandleId == InvalidTableSlot) {
+    return std::nullopt;
+  }
+  return Generation;
+}
+
+CodeHandle BatchModuleCodeManager::AdoptExternalSlot(uint32_t GenerationNumber, uint64_t TableSlot) {
+  if (GenerationExhausted || BlocksInGeneration != 0 || GenerationNumber != Generation ||
+      TableSlot == InvalidTableSlot || NextHandleId == InvalidTableSlot) {
+    return {};
+  }
+  if (Cfg.MaximumTableSlot != 0) {
+    if (TableSlot > Cfg.MaximumTableSlot || OccupiedTableSlots[static_cast<size_t>(TableSlot)]) {
+      return {};
+    }
+  } else {
+    for (GenerationRecord const &Existing : CommittedGenerations) {
+      if (Existing.RetirementStatus == CodeRetirementStatus::Released) {
+        continue;
+      }
+      for (uint64_t ExistingSlot : Existing.TableSlots) {
+        if (ExistingSlot == TableSlot) {
+          return {};
+        }
+      }
+    }
+  }
+
+  const size_t Capacity = CommittedGenerations.capacity();
+  if (CommittedGenerations.size() == Capacity) {
+    const size_t Limit = CommittedGenerations.max_size();
+    if (Capacity == Limit) {
+      return {};
+    }
+    const size_t Growth = std::min(std::max(Capacity, size_t{1}), Limit - Capacity);
+    CommittedGenerations.reserve(Capacity + Growth);
+  }
+
+  const uint64_t HandleId = NextHandleId++;
+  Handles.emplace(HandleId, HandleRecord{Generation, TableSlot, FunctionState::Ready});
+  if (Cfg.MaximumTableSlot != 0) {
+    OccupiedTableSlots[static_cast<size_t>(TableSlot)] = 1;
+  }
+
+  GenerationRecord Record;
+  Record.Number = Generation;
+  Record.HandleIds.push_back(HandleId);
+  Record.TableSlots.push_back(TableSlot);
+  CommittedGenerations.push_back(std::move(Record));
+
+  if (Generation == UINT32_MAX) {
+    GenerationExhausted = true;
+  } else {
+    ++Generation;
+    if (Cfg.BlocksPerGeneration != 1) {
+      StartGeneration();
+    }
+  }
+  return CodeHandle{HandleId};
+}
+
 bool BatchModuleCodeManager::RetryRetirements() {
   bool MetadataAvailable = true;
   // Clear the flag before walking the records. A callback can destroy the

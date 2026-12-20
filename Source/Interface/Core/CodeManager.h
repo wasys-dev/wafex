@@ -124,6 +124,22 @@ public:
    * callers still own at least one of its handles.
    */
   virtual bool Flush() { return true; }
+
+  /**
+   * @brief Returns the next generation number when no uncommitted functions are
+   * pending, or std::nullopt if external slot adoption is unavailable.
+   */
+  virtual std::optional<uint32_t> NextGenerationNumber() const { return std::nullopt; }
+
+  /**
+   * @brief Adopts a single host-bound table slot (e.g. Pre-IR guest-bytes cache hit)
+   * into a Ready CodeHandle owned by GenerationNumber.
+   */
+  virtual CodeHandle AdoptExternalSlot(uint32_t GenerationNumber, uint64_t TableSlot) {
+    (void)GenerationNumber;
+    (void)TableSlot;
+    return {};
+  }
 };
 
 /**
@@ -188,6 +204,8 @@ public:
   std::optional<uint32_t> TailBlockTypeIndex() const override { return BlockTypeIndex; }
   std::optional<uint32_t> NextDefinedFunctionIndex() const override;
   bool Flush() override;
+  std::optional<uint32_t> NextGenerationNumber() const override;
+  CodeHandle AdoptExternalSlot(uint32_t GenerationNumber, uint64_t TableSlot) override;
 
   /**
    * @brief Last retirement result for a handle's generation.
