@@ -12,6 +12,146 @@ namespace FEXCore::CPU::Wasm64 {
 namespace {
   constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
   constexpr std::array<uint8_t, 16> ZeroVector {};
+  constexpr std::array<uint8_t, 16> F32x4SignMaskVector {
+    0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80,
+    0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80,
+  };
+  constexpr std::array<uint8_t, 16> F64x2SignMaskVector {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+  };
+
+  void EmitNativeFusedPacked(LoweringContext& Context, IR::Ref CodeNode, WasmSSEFMAOperation Operation, bool IsF32,
+                             IR::OrderedNodeWrapper Vector1, IR::OrderedNodeWrapper Vector2, IR::OrderedNodeWrapper Addend,
+                             bool DeadResult) {
+    if (DeadResult) {
+      return;
+    }
+    auto& Function = Context.Function;
+    auto EmitMul = [&]() {
+      EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+      EmitVectorValue(Function, Context.IR, Vector2, Context.GuestEntry);
+      if (IsF32) {
+        Function.F32x4Mul();
+      } else {
+        Function.F64x2Mul();
+      }
+    };
+    auto EmitAdd = [&]() {
+      if (IsF32) {
+        Function.F32x4Add();
+      } else {
+        Function.F64x2Add();
+      }
+    };
+    auto EmitSub = [&]() {
+      if (IsF32) {
+        Function.F32x4Sub();
+      } else {
+        Function.F64x2Sub();
+      }
+    };
+    switch (Operation) {
+    case WasmSSEFMAOperation::MultiplyAdd:
+      EmitMul();
+      EmitVectorValue(Function, Context.IR, Addend, Context.GuestEntry);
+      EmitAdd();
+      break;
+    case WasmSSEFMAOperation::MultiplySubtract:
+      EmitMul();
+      EmitVectorValue(Function, Context.IR, Addend, Context.GuestEntry);
+      EmitSub();
+      break;
+    case WasmSSEFMAOperation::NegatedMultiplyAdd:
+      EmitVectorValue(Function, Context.IR, Addend, Context.GuestEntry);
+      EmitMul();
+      EmitSub();
+      break;
+    case WasmSSEFMAOperation::NegatedMultiplySubtract:
+      EmitMul();
+      EmitVectorValue(Function, Context.IR, Addend, Context.GuestEntry);
+      EmitAdd();
+      Function.V128Const(IsF32 ? F32x4SignMaskVector : F64x2SignMaskVector);
+      Function.V128Xor();
+      break;
+    }
+    Function.LocalSet(FusedFloatDestinationLocal(CodeNode));
+  }
+
+  void EmitNativeFusedScalarInsert(LoweringContext& Context, IR::Ref CodeNode, WasmSSEFMAOperation Operation, bool IsF32,
+                                   IR::OrderedNodeWrapper Upper, IR::OrderedNodeWrapper Vector1, IR::OrderedNodeWrapper Vector2,
+                                   IR::OrderedNodeWrapper Addend, bool DeadResult) {
+    if (DeadResult) {
+      return;
+    }
+    auto& Function = Context.Function;
+    auto EmitLane = [&](IR::OrderedNodeWrapper Value) {
+      EmitFPRValue(Function, Context.IR, Value);
+      if (IsF32) {
+        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract native scalar f32 FMA operand");
+      } else {
+        Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract native scalar f64 FMA operand");
+      }
+    };
+    auto EmitMul = [&]() {
+      EmitLane(Vector1);
+      EmitLane(Vector2);
+      if (IsF32) {
+        Function.F32Mul();
+      } else {
+        Function.F64Mul();
+      }
+    };
+    auto EmitAdd = [&]() {
+      if (IsF32) {
+        Function.F32Add();
+      } else {
+        Function.F64Add();
+      }
+    };
+    auto EmitSub = [&]() {
+      if (IsF32) {
+        Function.F32Sub();
+      } else {
+        Function.F64Sub();
+      }
+    };
+    EmitVectorValue(Function, Context.IR, Upper, Context.GuestEntry);
+    switch (Operation) {
+    case WasmSSEFMAOperation::MultiplyAdd:
+      EmitMul();
+      EmitLane(Addend);
+      EmitAdd();
+      break;
+    case WasmSSEFMAOperation::MultiplySubtract:
+      EmitMul();
+      EmitLane(Addend);
+      EmitSub();
+      break;
+    case WasmSSEFMAOperation::NegatedMultiplyAdd:
+      EmitLane(Addend);
+      EmitMul();
+      EmitSub();
+      break;
+    case WasmSSEFMAOperation::NegatedMultiplySubtract:
+      if (IsF32) {
+        Function.F32Const(-0.0f);
+      } else {
+        Function.F64Const(-0.0);
+      }
+      EmitLane(Addend);
+      EmitSub();
+      EmitMul();
+      EmitSub();
+      break;
+    }
+    if (IsF32) {
+      Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert native scalar f32 FMA result");
+    } else {
+      Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert native scalar f64 FMA result");
+    }
+    Function.LocalSet(FusedFloatDestinationLocal(CodeNode));
+  }
 
   bool IsDeadFusedFloatResult(IR::Ref CodeNode, std::string_view Operation) {
     const IR::PhysicalRegister Destination {CodeNode};
@@ -167,9 +307,13 @@ namespace {
     Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 fused float operations support only 128-bit vectors (got {} bits)",
             static_cast<uint8_t>(IROp->Size) * 8);
     const bool IsF32 = IsF32Element(IROp->ElementSize);
-    const uint32_t Import = RequireSSEFMAImport(Context, IsF32);
     const WasmSSEFMAOperation Operation = FusedOperation(IROp->Op);
     const bool DeadResult = IsDeadFusedFloatResult(CodeNode, IR::GetName(IROp->Op));
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      EmitNativeFusedPacked(Context, CodeNode, Operation, IsF32, Vector1, Vector2, Addend, DeadResult);
+      return;
+    }
+    const uint32_t Import = RequireSSEFMAImport(Context, IsF32);
     auto& Function = Context.Function;
 
     // Build the result directly on the Wasm operand stack, then hold it in
@@ -203,9 +347,13 @@ namespace {
     Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 fused scalar-insert operations support only 128-bit vectors (got {} bits)",
             static_cast<uint8_t>(IROp->Size) * 8);
     const bool IsF32 = IsF32Element(IROp->ElementSize);
-    const uint32_t Import = RequireSSEFMAImport(Context, IsF32);
     const WasmSSEFMAOperation Operation = FusedOperation(IROp->Op);
     const bool DeadResult = IsDeadFusedFloatResult(CodeNode, IR::GetName(IROp->Op));
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      EmitNativeFusedScalarInsert(Context, CodeNode, Operation, IsF32, Upper, Vector1, Vector2, Addend, DeadResult);
+      return;
+    }
+    const uint32_t Import = RequireSSEFMAImport(Context, IsF32);
     auto& Function = Context.Function;
 
     // Snapshot Upper on the stack for the preserved lanes. The helper is a pure

@@ -18,7 +18,7 @@ inline constexpr int32_t kGuestPreIRBind = -3;
 inline constexpr uint32_t kGuestPreIRMaxSpan = 4096u;
 inline constexpr uint32_t kGuestPreIRRecordBytes = 48u;
 inline constexpr uint32_t kGuestPreIRBindBytes = 16u;
-inline constexpr uint64_t kWafexJitAbiVersion = 27ULL;
+inline constexpr uint64_t kWafexJitAbiVersion = 28ULL;
 
 struct alignas(8) GuestPreIRRecord final {
   uint64_t KeyHi = 0;
