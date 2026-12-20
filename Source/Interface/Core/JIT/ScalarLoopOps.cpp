@@ -440,7 +440,7 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   Function.LocalGet(WasmScratchLocal0);
   Function.I64LtU();
   Function.Select();
-  Function.LocalTee(WasmScratchLocal1);
+  Function.LocalSet(WasmScratchLocal1);
 
   // ProbeReadSpan(Ptr, WasmMemoryPageSize - Chunk, PageCache, SeqReadTag)
   Function.LocalGet(PtrLocal);
