@@ -533,4 +533,306 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   }
   Function.End(); // End outer If(guard)
 }
+
+void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
+  if (!Context.SystemImports || !Context.SystemImports->MemoryBulkCopy || !Context.FastMem ||
+      !Context.HasHoistedPageCache || Context.GuestAddressSize != IR::OpSize::i64Bit) {
+    return;
+  }
+  auto& IR = Context.IR;
+  auto IsGPR = [](Register Reg) noexcept {
+    return (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < 16) ||
+           (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount);
+  };
+  auto IsFPR = [](Register Reg) noexcept {
+    return Reg.AsRegClass() == IR::RegClass::FPR || Reg.AsRegClass() == IR::RegClass::FPRFixed;
+  };
+  auto TryConst64 = [&](IR::OrderedNodeWrapper W, uint64_t& Out) noexcept -> bool {
+    if (W.IsInvalid()) {
+      Out = 0;
+      return true;
+    }
+    if (W.IsImmediate()) {
+      return false;
+    }
+    const auto* H = IR.GetOp<IR::IROp_Header>(W);
+    if (H->Op == IR::OP_INLINECONSTANT) {
+      Out = IR.GetOp<IR::IROp_InlineConstant>(W)->Constant;
+      return true;
+    }
+    if (H->Op == IR::OP_CONSTANT) {
+      Out = IR.GetOp<IR::IROp_Constant>(W)->Constant;
+      return true;
+    }
+    return false;
+  };
+
+  // Match glibc arm64 __memcpy_generic 64-byte software-pipelined ldp/stp loop:
+  //   stp q0, q1, [dst, dstOff + 0]
+  //   ldp q0, q1, [src, srcOff + 0]
+  //   stp q2, q3, [dst, dstOff + 32]
+  //   ldp q2, q3, [src, srcOff + 32]
+  //   add src, src, 64
+  //   add dst, dst, 64
+  //   subs len, len, 64
+  //   b.hi self
+  std::array<IR::Ref, 12> Ops {};
+  unsigned Count = 0;
+  for (auto [Node, Op] : IR.GetCode(Block)) {
+    switch (Op->Op) {
+    case IR::OP_BEGINBLOCK:
+    case IR::OP_ENDBLOCK:
+    case IR::OP_GUESTOPCODE:
+    case IR::OP_INLINECONSTANT:
+    case IR::OP_CONSTANT:
+      continue;
+    default:
+      if (Count == Ops.size()) {
+        return;
+      }
+      Ops[Count++] = Node;
+    }
+  }
+  if (Count != 12) {
+    return;
+  }
+
+  auto CheckStore = [&](unsigned I, Register& OutBase, Register& OutVal, uint64_t& OutOff) noexcept -> bool {
+    const auto* H = IR.GetOp<IR::IROp_Header>(Ops[I]);
+    if (H->Op != IR::OP_STOREMEM || H->Size != IR::OpSize::i128Bit) {
+      return false;
+    }
+    const auto* St = IR.GetOp<IR::IROp_StoreMem>(Ops[I]);
+    if (St->Class != IR::RegClass::FPR || St->OffsetScale != 1) {
+      return false;
+    }
+    OutBase = Operand(St->Addr);
+    OutVal = Operand(St->Value);
+    return IsGPR(OutBase) && IsFPR(OutVal) && TryConst64(St->Offset, OutOff);
+  };
+  auto CheckLoad = [&](unsigned I, Register& OutBase, Register& OutVal, uint64_t& OutOff) noexcept -> bool {
+    const auto* H = IR.GetOp<IR::IROp_Header>(Ops[I]);
+    if (H->Op != IR::OP_LOADMEM || H->Size != IR::OpSize::i128Bit) {
+      return false;
+    }
+    const auto* Ld = IR.GetOp<IR::IROp_LoadMem>(Ops[I]);
+    if (Ld->Class != IR::RegClass::FPR || Ld->OffsetScale != 1) {
+      return false;
+    }
+    OutBase = Operand(Ld->Addr);
+    OutVal = Register(Ops[I]);
+    return IsGPR(OutBase) && IsFPR(OutVal) && TryConst64(Ld->Offset, OutOff);
+  };
+
+  std::array<Register, 4> StBase {}, LdBase {}, Q {};
+  std::array<Register, 4> LdQ {};
+  std::array<uint64_t, 4> StOff {}, LdOff {};
+  if (!CheckStore(0, StBase[0], Q[0], StOff[0]) ||
+      !CheckStore(1, StBase[1], Q[1], StOff[1]) ||
+      !CheckLoad(2, LdBase[0], LdQ[0], LdOff[0]) ||
+      !CheckLoad(3, LdBase[1], LdQ[1], LdOff[1]) ||
+      !CheckStore(4, StBase[2], Q[2], StOff[2]) ||
+      !CheckStore(5, StBase[3], Q[3], StOff[3]) ||
+      !CheckLoad(6, LdBase[2], LdQ[2], LdOff[2]) ||
+      !CheckLoad(7, LdBase[3], LdQ[3], LdOff[3])) {
+    return;
+  }
+
+  const Register Dst = StBase[0];
+  const Register Src = LdBase[0];
+  const uint64_t DstOff = StOff[0];
+  const uint64_t SrcOff = LdOff[0];
+  if (Dst == Src || DstOff > 4032 || SrcOff < 64 || SrcOff > 4032 || ((DstOff | SrcOff) & 7ULL) != 0) {
+    return;
+  }
+  for (unsigned I = 0; I < 4; ++I) {
+    if (StBase[I] != Dst || LdBase[I] != Src || StOff[I] != DstOff + I * 16ULL ||
+        LdOff[I] != SrcOff + I * 16ULL || LdQ[I] != Q[I]) {
+      return;
+    }
+    for (unsigned J = I + 1; J < 4; ++J) {
+      if (Q[I] == Q[J]) {
+        return;
+      }
+    }
+  }
+
+  // Match add src, 64; add dst, 64 (either order).
+  bool SawSrcAdd = false;
+  bool SawDstAdd = false;
+  for (unsigned I = 8; I <= 9; ++I) {
+    const auto* H = IR.GetOp<IR::IROp_Header>(Ops[I]);
+    if (H->Op != IR::OP_ADD || H->Size != IR::OpSize::i64Bit) {
+      return;
+    }
+    const auto* Add = IR.GetOp<IR::IROp_Add>(Ops[I]);
+    const Register Out {Ops[I]};
+    uint64_t C = 0;
+    if (!SawSrcAdd && Out == Src &&
+        ((Operand(Add->Src1) == Src && TryConst64(Add->Src2, C) && C == 64) ||
+         (Operand(Add->Src2) == Src && TryConst64(Add->Src1, C) && C == 64))) {
+      SawSrcAdd = true;
+      continue;
+    }
+    if (!SawDstAdd && Out == Dst &&
+        ((Operand(Add->Src1) == Dst && TryConst64(Add->Src2, C) && C == 64) ||
+         (Operand(Add->Src2) == Dst && TryConst64(Add->Src1, C) && C == 64))) {
+      SawDstAdd = true;
+      continue;
+    }
+    return;
+  }
+  if (!SawSrcAdd || !SawDstAdd) {
+    return;
+  }
+
+  // Match subs len, len, 64; b.hi self.
+  const auto* SubH = IR.GetOp<IR::IROp_Header>(Ops[10]);
+  const auto* BranchH = IR.GetOp<IR::IROp_Header>(Ops[11]);
+  if (SubH->Op != IR::OP_SUBWITHFLAGS || SubH->Size != IR::OpSize::i64Bit ||
+      BranchH->Op != IR::OP_CONDJUMP) {
+    return;
+  }
+  const auto* Sub = IR.GetOp<IR::IROp_SubWithFlags>(Ops[10]);
+  const Register Len {Ops[10]};
+  uint64_t SubC = 0;
+  if (!IsGPR(Len) || Len == Src || Len == Dst || Operand(Sub->Src1) != Len ||
+      !TryConst64(Sub->Src2, SubC) || SubC != 64) {
+    return;
+  }
+  const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Ops[11]);
+  if (!Branch->FromNZCV || Branch->Cond != IR::CondClass::UGT ||
+      Branch->TrueBlock.ID().Value != IR.WrapNode(Block).ID().Value) {
+    return;
+  }
+
+  auto& Function = Context.Function;
+  const uint32_t SrcLocal = LocalForRegister(Src);
+  const uint32_t DstLocal = LocalForRegister(Dst);
+  const uint32_t LenLocal = LocalForRegister(Len);
+
+  // Guard: Len > 128 && Len < 256 MiB, and [Dst+DstOff, +SkipBytes+64) does not overlap [Src+SrcOff, +SkipBytes+64).
+  Function.LocalGet(LenLocal);
+  Function.I64Const(128);
+  Function.I64GtU();
+  Function.LocalGet(LenLocal);
+  Function.I64Const(0x10000000ULL);
+  Function.I64LtU();
+  Function.I32And();
+  Function.If();
+
+  // SkipBytes = ((Len - 1) & ~63) - 64   (multiple of 64, >= 64, leaves 65..128 bytes for final iteration).
+  Function.LocalGet(LenLocal);
+  Function.I64Const(1);
+  Function.I64Sub();
+  Function.I64Const(static_cast<int64_t>(~63ULL));
+  Function.I64And();
+  Function.I64Const(64);
+  Function.I64Sub();
+  Function.LocalSet(WasmScratchLocal0);
+
+  // Non-overlap check: (Dst+DstOff + Span <= Src+SrcOff) || (Src+SrcOff + Span <= Dst+DstOff), Span = SkipBytes + 64.
+  Function.LocalGet(DstLocal);
+  Function.I64Const(static_cast<int64_t>(DstOff + 64));
+  Function.I64Add();
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Add();
+  Function.LocalGet(SrcLocal);
+  Function.I64Const(static_cast<int64_t>(SrcOff));
+  Function.I64Add();
+  Function.I64LeU();
+  Function.LocalGet(SrcLocal);
+  Function.I64Const(static_cast<int64_t>(SrcOff + 64));
+  Function.I64Add();
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Add();
+  Function.LocalGet(DstLocal);
+  Function.I64Const(static_cast<int64_t>(DstOff));
+  Function.I64Add();
+  Function.I64LeU();
+  Function.I32Or();
+  Function.If();
+
+  // Probe write span for initial 64-byte flush of (q0..q3) at [Dst + DstOff .. +64).
+  Function.LocalGet(DstLocal);
+  Function.I64Const(static_cast<int64_t>(DstOff));
+  Function.I64Add();
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 64));
+  Function.LocalGet(WasmPageCacheLocal);
+  Function.LocalGet(WasmMemorySeqReadTagLocal);
+  Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+  Function.LocalTee(WasmMemFastPtrLocal);
+  Function.I64Eqz();
+  Function.I32Eqz();
+  Function.If();
+
+  // Flush initial (q0..q3) to [Dst + DstOff .. +64).
+  for (unsigned I = 0; I < 4; ++I) {
+    Function.LocalGet(WasmMemFastPtrLocal);
+    Function.LocalGet(LocalForRegister(Q[I]));
+    Require(Function.I64Store(I * 16, 3), "Wasm64 arm64-copy flush q lo");
+    Function.LocalGet(WasmMemFastPtrLocal);
+    Function.LocalGet(HighLocalForRegister(Q[I]));
+    Require(Function.I64Store(I * 16 + 8, 3), "Wasm64 arm64-copy flush q hi");
+  }
+
+  // Probe read span for final (q0..q3) reload at [Src + SkipBytes + SrcOff - 64 .. +64).
+  Function.LocalGet(SrcLocal);
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Add();
+  Function.I64Const(static_cast<int64_t>(SrcOff - 64));
+  Function.I64Add();
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 64));
+  Function.LocalGet(WasmPageCacheLocal);
+  Function.LocalGet(WasmMemorySeqReadTagLocal);
+  Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+  Function.LocalTee(WasmMemFastPtrLocal);
+  Function.I64Eqz();
+  Function.I32Eqz();
+  Function.If();
+
+  // Bulk copy SkipBytes from (Src + SrcOff) to (Dst + DstOff + 64) via WafexMemoryBulkCopy (memory.copy).
+  Function.LocalGet(DstLocal);
+  Function.I64Const(static_cast<int64_t>(DstOff + 64));
+  Function.I64Add();
+  Function.LocalGet(SrcLocal);
+  Function.I64Const(static_cast<int64_t>(SrcOff));
+  Function.I64Add();
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I32Const(1);
+  Function.LocalGet(WasmStateParameter);
+  Context.CallImport(*Context.SystemImports->MemoryBulkCopy);
+  Function.I64Eqz();
+  Function.If();
+
+  // Reload final (q0..q3) from [Src + SkipBytes + SrcOff - 64 .. +64).
+  for (unsigned I = 0; I < 4; ++I) {
+    Function.LocalGet(WasmMemFastPtrLocal);
+    Require(Function.I64Load(I * 16, 3), "Wasm64 arm64-copy reload q lo");
+    Function.LocalSet(LocalForRegister(Q[I]));
+    Function.LocalGet(WasmMemFastPtrLocal);
+    Require(Function.I64Load(I * 16 + 8, 3), "Wasm64 arm64-copy reload q hi");
+    Function.LocalSet(HighLocalForRegister(Q[I]));
+  }
+
+  // Advance Src, Dst, Len by SkipBytes; normal loop finishes final iteration + flags.
+  Function.LocalGet(SrcLocal);
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Add();
+  Function.LocalSet(SrcLocal);
+  Function.LocalGet(DstLocal);
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Add();
+  Function.LocalSet(DstLocal);
+  Function.LocalGet(LenLocal);
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Sub();
+  Function.LocalSet(LenLocal);
+
+  Function.End(); // End If(Uncopied == 0)
+  Function.End(); // End If(ReadSpan != 0)
+  Function.End(); // End If(WriteSpan != 0)
+  Function.End(); // End If(non-overlapping)
+  Function.End(); // End If(Len guard)
+}
 } // namespace FEXCore::CPU::Wasm64
