@@ -3127,8 +3127,53 @@ static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::I
   }
   const size_t CondJumpIdx = *CondJumpIdxOpt;
   const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Ops[CondJumpIdx].first);
-  if (!Jump || !Jump->FromNZCV) {
+  if (!Jump) {
     return std::nullopt;
+  }
+  if (!Jump->FromNZCV) {
+    // Direct compare-and-branch self-loops (e.g. riscv64 bne/blt/bge or folded x86_64 CondJump)
+    // already carry their compare operands and condition directly on CondJump.
+    if (Jump->CompareSize != IR::OpSize::i32Bit && Jump->CompareSize != IR::OpSize::i64Bit) {
+      return std::nullopt;
+    }
+    if (Jump->Cmp1.IsInvalid() || Jump->Cmp2.IsInvalid()) {
+      return std::nullopt;
+    }
+    const auto EffectiveCond = NormalizeDeferredSelfLoopCond(Jump->Cond, 0);
+    if (!EffectiveCond.has_value()) {
+      return std::nullopt;
+    }
+    for (size_t Idx = 0; Idx < CondJumpIdx; ++Idx) {
+      switch (Ops[Idx].second->Op) {
+      case IR::IROps::OP_SYSCALL:
+      case IR::IROps::OP_WASMSYSCALL:
+      case IR::IROps::OP_THUNK:
+      case IR::IROps::OP_BREAK:
+      case IR::IROps::OP_EXITFUNCTION:
+      case IR::IROps::OP_CALLBACKRETURN:
+      case IR::IROps::OP_JUMP:
+      case IR::IROps::OP_CONDJUMP:
+      case IR::IROps::OP_LOADCONTEXTINDEXED:
+      case IR::IROps::OP_STORECONTEXTINDEXED:
+      case IR::IROps::OP_CONTEXTCLEAR:
+        return std::nullopt;
+      default:
+        break;
+      }
+    }
+    DeferredSelfLoopTail Result;
+    Result.CondJumpIdx = CondJumpIdx;
+    Result.CompareSize = Jump->CompareSize;
+    Result.Cmp1 = Jump->Cmp1;
+    Result.Cmp2 = Jump->Cmp2;
+    Result.EffectiveCond = *EffectiveCond;
+    for (size_t Idx = 0; Idx < Ops.size(); ++Idx) {
+      if (Ops[Idx].second->Op != IR::IROps::OP_BEGINBLOCK) {
+        Result.FirstOpIsGuestOpcode = (Ops[Idx].second->Op == IR::IROps::OP_GUESTOPCODE);
+        break;
+      }
+    }
+    return Result;
   }
 
   auto IsIgnorableMeta = [](IR::IROps Op) {
