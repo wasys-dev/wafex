@@ -1830,6 +1830,27 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
     }
   }
 
+  if (IROp->Op == IR::IROps::OP_SBFE && Width == 1 && LSB == 0 && Width != BitWidth) {
+    if (IROp->Size == IR::OpSize::i32Bit) {
+      Function.I32Const(-1);
+      Function.I32Const(0);
+      EmitI32Value(Function, IR, Src, GuestEntry);
+      Function.I32Const(1);
+      Function.I32And();
+      Function.Select();
+      Function.I64ExtendI32U();
+    } else {
+      Function.I64Const(-1);
+      Function.I64Const(0);
+      EmitI32Value(Function, IR, Src, GuestEntry);
+      Function.I32Const(1);
+      Function.I32And();
+      Function.Select();
+    }
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
   EmitValue(Function, IR, Src, GuestEntry);
   if (LSB != 0) {
     Function.I64Const(LSB);

@@ -10387,7 +10387,138 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_WASMMINMAX: Context.Op_WasmMinMax(CodeNode, IROp); break;
       case IR::IROps::OP_WASMABS: Context.Op_WasmAbs(CodeNode, IROp); break;
       case IR::IROps::OP_WASMTHREEWAYCMP: Context.Op_WasmThreeWayCmp(CodeNode, IROp); break;
-      case IR::IROps::OP_NEG: Context.Op_Neg(CodeNode, IROp); break;
+      case IR::IROps::OP_NEG: {
+        // General bit-mask fusion: (x & 1); neg; (...disjoint ops...); and mask
+        // -> select(mask, 0, x & 1). Saves 6 Wasm ops per iteration in bitwise CRC/hash loops.
+        if (!CheckTF && IROp->Size == IR::OpSize::i32Bit && CurOpIndex + 1 < BlockOps.size()) {
+          const auto* Neg = IR.GetOp<IR::IROp_Neg>(CodeNode);
+          const IR::PhysicalRegister NegDest(CodeNode);
+          const auto NegSrc = PhysicalRegForValue(IR, Neg->Src);
+          auto TryConst64Local = [&](IR::OrderedNodeWrapper W, uint64_t& Out) noexcept -> bool {
+            if (W.IsInvalid() || W.IsImmediate()) {
+              return false;
+            }
+            const auto* H = IR.GetOp<IR::IROp_Header>(W);
+            if (H->Op == IR::IROps::OP_INLINECONSTANT) {
+              Out = IR.GetOp<IR::IROp_InlineConstant>(W)->Constant;
+              return true;
+            }
+            if (H->Op == IR::IROps::OP_CONSTANT) {
+              Out = IR.GetOp<IR::IROp_Constant>(W)->Constant;
+              return true;
+            }
+            return false;
+          };
+          auto IsBool01FromPrev = [&]() -> bool {
+            if (!NegSrc.has_value()) {
+              return false;
+            }
+            for (size_t Back = CurOpIndex; Back > 0; --Back) {
+              const size_t Idx = Back - 1;
+              const auto* BH = BlockOps[Idx].second;
+              if (BH->Op == IR::IROps::OP_GUESTOPCODE || BH->Op == IR::IROps::OP_INLINECONSTANT ||
+                  BH->Op == IR::IROps::OP_CONSTANT) {
+                continue;
+              }
+              if (BH->Op == IR::IROps::OP_AND || BH->Op == IR::IROps::OP_ANDWITHFLAGS) {
+                const IR::PhysicalRegister BDest(BlockOps[Idx].first);
+                if (BDest == *NegSrc && BH->Size == IR::OpSize::i32Bit) {
+                  uint64_t C = 0;
+                  if (BH->Op == IR::IROps::OP_AND) {
+                    const auto* A = IR.GetOp<IR::IROp_And>(BlockOps[Idx].first);
+                    return (TryConst64Local(A->Src2, C) && C == 1) || (TryConst64Local(A->Src1, C) && C == 1);
+                  } else {
+                    const auto* A = IR.GetOp<IR::IROp_AndWithFlags>(BlockOps[Idx].first);
+                    return (TryConst64Local(A->Src2, C) && C == 1) || (TryConst64Local(A->Src1, C) && C == 1);
+                  }
+                }
+              }
+              return false;
+            }
+            return false;
+          };
+          if (Neg->Cond == IR::CondClass::AL && NegSrc.has_value() &&
+              (NegDest.AsRegClass() == IR::RegClass::GPR || NegDest.AsRegClass() == IR::RegClass::GPRFixed) &&
+              IsBool01FromPrev()) {
+            size_t NextIdx = CurOpIndex + 1;
+            bool SafeSkip = true;
+            for (; NextIdx < BlockOps.size() && NextIdx <= CurOpIndex + 4; ++NextIdx) {
+              const auto NOp = BlockOps[NextIdx].second->Op;
+              if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT || NOp == IR::IROps::OP_CONSTANT) {
+                continue;
+              }
+              if (NOp == IR::IROps::OP_AND) {
+                break;
+              }
+              // Allow skipping a single disjoint shift/add/sub (e.g., x86_64 `shr $1, %edx`).
+              if (NOp == IR::IROps::OP_LSHR || NOp == IR::IROps::OP_LSHL || NOp == IR::IROps::OP_ASHR) {
+                const IR::PhysicalRegister SDest(BlockOps[NextIdx].first);
+                const auto* S = IR.GetOp<IR::IROp_Lshr>(BlockOps[NextIdx].first);
+                const auto SS1 = PhysicalRegForValue(IR, S->Src1);
+                const auto SS2 = PhysicalRegForValue(IR, S->Src2);
+                if (SDest == NegDest || SDest == *NegSrc || (SS1 && *SS1 == NegDest) || (SS2 && *SS2 == NegDest)) {
+                  SafeSkip = false;
+                  break;
+                }
+                continue;
+              }
+              SafeSkip = false;
+              break;
+            }
+            if (SafeSkip && NextIdx < BlockOps.size() && BlockOps[NextIdx].second->Op == IR::IROps::OP_AND &&
+                BlockOps[NextIdx].second->Size == IR::OpSize::i32Bit) {
+              const IR::Ref AndNode = BlockOps[NextIdx].first;
+              const auto* AndOp = IR.GetOp<IR::IROp_And>(AndNode);
+              const IR::PhysicalRegister AndDest(AndNode);
+              const auto A1 = PhysicalRegForValue(IR, AndOp->Src1);
+              const auto A2 = PhysicalRegForValue(IR, AndOp->Src2);
+              IR::OrderedNodeWrapper OtherWrap {};
+              if (A1.has_value() && *A1 == NegDest && (!A2.has_value() || *A2 != NegDest)) {
+                OtherWrap = AndOp->Src2;
+              } else if (A2.has_value() && *A2 == NegDest && (!A1.has_value() || *A1 != NegDest)) {
+                OtherWrap = AndOp->Src1;
+              }
+              const auto OtherReg = PhysicalRegForValue(IR, OtherWrap);
+              const uint32_t DestBit = TempGPRBit(NegDest);
+              const bool DestDeadAfter =
+                NegDest == AndDest ||
+                (DestBit != 0 && NextIdx < LiveAfterGpr.size() && (LiveAfterGpr[NextIdx] & DestBit) == 0);
+              bool SkippedClobbersOtherOrSrc = false;
+              for (size_t K = CurOpIndex + 1; K < NextIdx; ++K) {
+                const auto KOp = BlockOps[K].second->Op;
+                if (KOp == IR::IROps::OP_LSHR || KOp == IR::IROps::OP_LSHL || KOp == IR::IROps::OP_ASHR) {
+                  const IR::PhysicalRegister KDest(BlockOps[K].first);
+                  const auto* KS = IR.GetOp<IR::IROp_Lshr>(BlockOps[K].first);
+                  const auto KS1 = PhysicalRegForValue(IR, KS->Src1);
+                  const auto KS2 = PhysicalRegForValue(IR, KS->Src2);
+                  if ((OtherReg && KDest == *OtherReg) || KDest == AndDest ||
+                      (KS1 && *KS1 == AndDest) || (KS2 && *KS2 == AndDest)) {
+                    SkippedClobbersOtherOrSrc = true;
+                    break;
+                  }
+                }
+              }
+              if (!OtherWrap.IsInvalid() && DestDeadAfter && !SkippedClobbersOtherOrSrc &&
+                  (AndDest.AsRegClass() == IR::RegClass::GPR || AndDest.AsRegClass() == IR::RegClass::GPRFixed)) {
+                EmitI32Value(Function, IR, OtherWrap, GuestEntry);
+                Function.I32Const(0);
+                EmitI32Value(Function, IR, Neg->Src, GuestEntry);
+                Function.Select();
+                Function.I64ExtendI32U();
+                Function.LocalSet(LocalForRegister(AndDest));
+                if (DeadFlagSkip.size() <= NextIdx) {
+                  DeadFlagSkip.resize(NextIdx + 1, 0);
+                }
+                DeadFlagSkip[NextIdx] = 1;
+                Context.ClearKnownGPRConstants();
+                break;
+              }
+            }
+          }
+        }
+        Context.Op_Neg(CodeNode, IROp);
+        break;
+      }
       case IR::IROps::OP_POPCOUNT:
       case IR::IROps::OP_FINDLSB:
       case IR::IROps::OP_FINDMSB:
@@ -10580,7 +10711,97 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_BFXIL:
       case IR::IROps::OP_BFI: Context.Op_InsertBits(CodeNode, IROp); break;
       case IR::IROps::OP_BFE:
-      case IR::IROps::OP_SBFE: Context.Op_ExtractBits(CodeNode, IROp); break;
+      case IR::IROps::OP_SBFE: {
+        // General bit-mask fusion: sbfx(x, 0, 1); (...disjoint ops...); and mask
+        // -> select(mask, 0, x & 1). Saves 5 Wasm ops per iteration in arm64 bitwise CRC/hash loops.
+        if (!CheckTF && (IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit) &&
+            CurOpIndex + 1 < BlockOps.size()) {
+          const auto* Sbfe = IR.GetOp<IR::IROp_Sbfe>(CodeNode);
+          const IR::PhysicalRegister SbfeDest(CodeNode);
+          const auto SbfeSrc = PhysicalRegForValue(IR, Sbfe->Src);
+          if (Sbfe->Width == 1 && Sbfe->lsb == 0 && !Sbfe->Src.IsInvalid() &&
+              (SbfeDest.AsRegClass() == IR::RegClass::GPR || SbfeDest.AsRegClass() == IR::RegClass::GPRFixed)) {
+            size_t NextIdx = CurOpIndex + 1;
+            bool SafeSkip = true;
+            for (; NextIdx < BlockOps.size() && NextIdx <= CurOpIndex + 4; ++NextIdx) {
+              const auto NOp = BlockOps[NextIdx].second->Op;
+              if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT || NOp == IR::IROps::OP_CONSTANT) {
+                continue;
+              }
+              if (NOp == IR::IROps::OP_AND) {
+                break;
+              }
+              // Allow skipping disjoint arm64 `subs w3, w3, #1` between `sbfx` and `and`.
+              if (NOp == IR::IROps::OP_SUBWITHFLAGS) {
+                const IR::PhysicalRegister SDest(BlockOps[NextIdx].first);
+                const auto* Sub = IR.GetOp<IR::IROp_SubWithFlags>(BlockOps[NextIdx].first);
+                const auto SS1 = PhysicalRegForValue(IR, Sub->Src1);
+                const auto SS2 = PhysicalRegForValue(IR, Sub->Src2);
+                if (SDest == SbfeDest || (SbfeSrc && SDest == *SbfeSrc) ||
+                    (SS1 && *SS1 == SbfeDest) || (SS2 && *SS2 == SbfeDest)) {
+                  SafeSkip = false;
+                  break;
+                }
+                continue;
+              }
+              SafeSkip = false;
+              break;
+            }
+            if (SafeSkip && NextIdx < BlockOps.size() && BlockOps[NextIdx].second->Op == IR::IROps::OP_AND &&
+                BlockOps[NextIdx].second->Size == IR::OpSize::i32Bit) {
+              const IR::Ref AndNode = BlockOps[NextIdx].first;
+              const auto* AndOp = IR.GetOp<IR::IROp_And>(AndNode);
+              const IR::PhysicalRegister AndDest(AndNode);
+              const auto A1 = PhysicalRegForValue(IR, AndOp->Src1);
+              const auto A2 = PhysicalRegForValue(IR, AndOp->Src2);
+              IR::OrderedNodeWrapper OtherWrap {};
+              if (A1.has_value() && *A1 == SbfeDest && (!A2.has_value() || *A2 != SbfeDest)) {
+                OtherWrap = AndOp->Src2;
+              } else if (A2.has_value() && *A2 == SbfeDest && (!A1.has_value() || *A1 != SbfeDest)) {
+                OtherWrap = AndOp->Src1;
+              }
+              const auto OtherReg = PhysicalRegForValue(IR, OtherWrap);
+              const uint32_t DestBit = TempGPRBit(SbfeDest);
+              const bool DestDeadAfter =
+                SbfeDest == AndDest ||
+                (DestBit != 0 && NextIdx < LiveAfterGpr.size() && (LiveAfterGpr[NextIdx] & DestBit) == 0);
+              bool SkippedClobbersOtherOrDest = false;
+              for (size_t K = CurOpIndex + 1; K < NextIdx; ++K) {
+                if (BlockOps[K].second->Op == IR::IROps::OP_SUBWITHFLAGS) {
+                  const IR::PhysicalRegister KDest(BlockOps[K].first);
+                  const auto* KSub = IR.GetOp<IR::IROp_SubWithFlags>(BlockOps[K].first);
+                  const auto KS1 = PhysicalRegForValue(IR, KSub->Src1);
+                  const auto KS2 = PhysicalRegForValue(IR, KSub->Src2);
+                  if ((OtherReg && KDest == *OtherReg) || KDest == AndDest ||
+                      (KS1 && *KS1 == AndDest) || (KS2 && *KS2 == AndDest)) {
+                    SkippedClobbersOtherOrDest = true;
+                    break;
+                  }
+                }
+              }
+              if (!OtherWrap.IsInvalid() && DestDeadAfter && !SkippedClobbersOtherOrDest &&
+                  (AndDest.AsRegClass() == IR::RegClass::GPR || AndDest.AsRegClass() == IR::RegClass::GPRFixed)) {
+                EmitI32Value(Function, IR, OtherWrap, GuestEntry);
+                Function.I32Const(0);
+                EmitI32Value(Function, IR, Sbfe->Src, GuestEntry);
+                Function.I32Const(1);
+                Function.I32And();
+                Function.Select();
+                Function.I64ExtendI32U();
+                Function.LocalSet(LocalForRegister(AndDest));
+                if (DeadFlagSkip.size() <= NextIdx) {
+                  DeadFlagSkip.resize(NextIdx + 1, 0);
+                }
+                DeadFlagSkip[NextIdx] = 1;
+                Context.ClearKnownGPRConstants();
+                break;
+              }
+            }
+          }
+        }
+        Context.Op_ExtractBits(CodeNode, IROp);
+        break;
+      }
       case IR::IROps::OP_EXTR:
       case IR::IROps::OP_PDEP:
       case IR::IROps::OP_PEXT:
