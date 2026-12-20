@@ -5656,12 +5656,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (!IsNonMemoryOp(IROp->Op)) {
         HasPotentialGuestMem = true;
       }
-      auto IsRSPBase = [&](IR::OrderedNodeWrapper Addr) {
+      auto IsX86StackBase = [&](IR::OrderedNodeWrapper Addr) {
         if (Addr.IsInvalid()) {
           return false;
         }
         const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
-        return Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg == FEXCore::X86State::REG_RSP;
+        return Reg.AsRegClass() == IR::RegClass::GPRFixed &&
+               (Reg.Reg == FEXCore::X86State::REG_RSP || Reg.Reg == FEXCore::X86State::REG_RBP);
       };
       auto IsArm64SpBase = [&](IR::OrderedNodeWrapper Addr) {
         if (Addr.IsInvalid()) {
@@ -5686,8 +5687,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
         const auto* Load = IR.GetOp<IR::IROp_LoadMem>(CodeNode);
-        if (Load->Class == IR::RegClass::GPR) {
-          if (IsRSPBase(Load->Addr)) {
+        if (Load->Class == IR::RegClass::GPR || Load->Class == IR::RegClass::FPR) {
+          if (IsX86StackBase(Load->Addr)) {
             IsStackPageOp = true;
           } else if (IsArm64SpBase(Load->Addr)) {
             IsArm64StackPageOp = true;
@@ -5699,7 +5700,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
         const auto* Load = IR.GetOp<IR::IROp_WasmLoadMem>(CodeNode);
-        if (Load->Class == IR::RegClass::GPR && IsRSPBase(Load->Addr)) {
+        if ((Load->Class == IR::RegClass::GPR || Load->Class == IR::RegClass::FPR) && IsX86StackBase(Load->Addr)) {
           IsStackPageOp = true;
         }
         break;
@@ -5708,8 +5709,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
         const auto* Store = IR.GetOp<IR::IROp_StoreMem>(CodeNode);
-        if (Store->Class == IR::RegClass::GPR) {
-          if (IsRSPBase(Store->Addr)) {
+        if (Store->Class == IR::RegClass::GPR || Store->Class == IR::RegClass::FPR) {
+          if (IsX86StackBase(Store->Addr)) {
             IsStackPageOp = true;
           } else if (IsArm64SpBase(Store->Addr)) {
             IsArm64StackPageOp = true;
