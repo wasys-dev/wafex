@@ -298,6 +298,21 @@ namespace {
     RequireSupportedVectorWidth(IROp->Size, ElementBytes, Operation);
 
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
+    const bool IsF32 = ElementBytes == sizeof(float);
+    const bool DeadResult = IsDeadVectorFloatResult(CodeNode, Operation);
+    const uint32_t LaneCount = static_cast<uint8_t>(IROp->Size) / ElementBytes;
+    auto& Function = Context.Function;
+
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      if (!DeadResult) {
+        EmitFloatVectorOperand(Context, Op->Vector1, IROp->Size, Operation);
+        EmitFloatVectorOperand(Context, Op->Vector2, IROp->Size, Operation);
+        EmitNativeVectorFloatBinaryOp(Function, Kind, IsF32);
+        ClearUnusedFloatVectorLanes(Function, IROp->Size);
+        Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
+      }
+      return;
+    }
 
     // Snapshot both vectors before executing any lane so source/destination
     // aliases remain safe. The runtime helper applies guest MXCSR behavior and
@@ -306,22 +321,6 @@ namespace {
     Context.Function.LocalSet(WasmSystemVectorLocal);
     EmitFloatVectorOperand(Context, Op->Vector2, IROp->Size, Operation);
     Context.Function.LocalSet(WasmSecondaryVectorLocal);
-
-    const bool IsF32 = ElementBytes == sizeof(float);
-    const bool DeadResult = IsDeadVectorFloatResult(CodeNode, Operation);
-    const uint32_t LaneCount = static_cast<uint8_t>(IROp->Size) / ElementBytes;
-    auto& Function = Context.Function;
-
-    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
-      if (!DeadResult) {
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
-        EmitNativeVectorFloatBinaryOp(Function, Kind, IsF32);
-        ClearUnusedFloatVectorLanes(Function, IROp->Size);
-        Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
-      }
-      return;
-    }
 
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
 
@@ -370,12 +369,6 @@ namespace {
     RequireSupportedVectorWidth(IROp->Size, ElementBytes, "VFSqrt");
 
     const auto* Op = Context.IR.GetOp<IR::IROp_VFSqrt>(CodeNode);
-
-    // The source helper clears inactive lanes. Keep the original vector in the
-    // system local and replace active lanes only after each runtime result.
-    EmitFloatVectorOperand(Context, Op->Vector, IROp->Size, "VFSqrt");
-    Context.Function.LocalSet(WasmSystemVectorLocal);
-
     const bool IsF32 = ElementBytes == sizeof(float);
     const bool DeadResult = IsDeadVectorFloatResult(CodeNode, "VFSqrt");
     const uint32_t LaneCount = static_cast<uint8_t>(IROp->Size) / ElementBytes;
@@ -383,7 +376,7 @@ namespace {
 
     if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
       if (!DeadResult) {
-        Function.LocalGet(WasmSystemVectorLocal);
+        EmitFloatVectorOperand(Context, Op->Vector, IROp->Size, "VFSqrt");
         if (IsF32) {
           Function.F32x4Sqrt();
         } else {
@@ -394,6 +387,11 @@ namespace {
       }
       return;
     }
+
+    // The source helper clears inactive lanes. Keep the original vector in the
+    // system local and replace active lanes only after each runtime result.
+    EmitFloatVectorOperand(Context, Op->Vector, IROp->Size, "VFSqrt");
+    Context.Function.LocalSet(WasmSystemVectorLocal);
 
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
 
