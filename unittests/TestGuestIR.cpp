@@ -964,6 +964,10 @@ int main(int argc, char** argv) {
   CHECK(std::strcmp(FEX::HLE::LookupGuestSyscallName(FEXCore::GuestArch::RiscV32, 222), "mmap2") == 0);
 
   // Verify Guest -> x64 / x32 syscall number translation
+  for (auto Arch : {FEXCore::GuestArch::Arm64, FEXCore::GuestArch::RiscV64}) {
+    CHECK(FEX::HLE::TranslateGuestSyscallToX64(Arch, 51) == 161); // chroot
+    CHECK(FEX::HLE::TranslateGuestSyscallToX64(Arch, 97) == 272); // unshare
+  }
   CHECK(FEX::HLE::TranslateGuestSyscallToX64(FEXCore::GuestArch::Arm64, 172) == 39);    // getpid
   CHECK(FEX::HLE::TranslateGuestSyscallToX64(FEXCore::GuestArch::Arm64, 93) == 60);     // exit
   CHECK(FEX::HLE::TranslateGuestSyscallToX64(FEXCore::GuestArch::Arm64, 64) == 1);      // write
