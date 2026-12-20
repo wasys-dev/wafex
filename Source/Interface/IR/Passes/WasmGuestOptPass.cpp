@@ -1572,28 +1572,27 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
   };
 
   std::unordered_map<IR::Ref, IR::Ref> UniquePred;
-  std::unordered_map<IR::Ref, uint32_t> PredCount;
+  auto RecordPred = [&](IR::Ref Target, IR::Ref Pred) {
+    auto [It, Inserted] = UniquePred.try_emplace(Target, Pred);
+    if (!Inserted) {
+      It->second = nullptr; // Multiple predecessors: not unique.
+    }
+  };
   for (auto [BNode, BHeader] : CurrentIR.GetBlocks()) {
     (void)BHeader;
     for (auto [N, H] : CurrentIR.GetCode(BNode)) {
       if (H->Op == IR::OP_JUMP) {
         const auto* J = CurrentIR.GetOp<IR::IROp_Jump>(N);
         if (J->TargetBlock.IsPointer()) {
-          IR::Ref T = CurrentIR.GetNode(J->TargetBlock);
-          if (++PredCount[T] == 1) UniquePred[T] = BNode;
-          else UniquePred.erase(T);
+          RecordPred(CurrentIR.GetNode(J->TargetBlock), BNode);
         }
       } else if (H->Op == IR::OP_CONDJUMP) {
         const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(N);
         if (CJ->TrueBlock.IsPointer()) {
-          IR::Ref T = CurrentIR.GetNode(CJ->TrueBlock);
-          if (++PredCount[T] == 1) UniquePred[T] = BNode;
-          else UniquePred.erase(T);
+          RecordPred(CurrentIR.GetNode(CJ->TrueBlock), BNode);
         }
         if (CJ->FalseBlock.IsPointer()) {
-          IR::Ref F = CurrentIR.GetNode(CJ->FalseBlock);
-          if (++PredCount[F] == 1) UniquePred[F] = BNode;
-          else UniquePred.erase(F);
+          RecordPred(CurrentIR.GetNode(CJ->FalseBlock), BNode);
         }
       }
     }
@@ -1757,7 +1756,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
             if (H->Op == IR::OP_WASMTHREEWAYCMP) return R;
             if (H->Op == IR::OP_LOADCONTEXT && !CurrentIR.GetOp<IR::IROp_CodeBlock>(BlockNode)->EntryPoint) {
               auto PredIt = UniquePred.find(BlockNode);
-              if (PredIt != UniquePred.end()) {
+              if (PredIt != UniquePred.end() && PredIt->second != nullptr) {
                 const auto* Load = CurrentIR.GetOp<IR::IROp_LoadContext>(R);
                 const uint32_t LoadBytes = SizeBytes(H->Size);
                 bool ClobberedInCurBlock = false;
