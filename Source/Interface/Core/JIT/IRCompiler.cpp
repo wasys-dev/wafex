@@ -3178,7 +3178,7 @@ static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::I
 
   auto IsIgnorableMeta = [](IR::IROps Op) {
     return Op == IR::IROps::OP_GUESTOPCODE || Op == IR::IROps::OP_INVALIDATEFLAGS ||
-           Op == IR::IROps::OP_INLINECONSTANT;
+           Op == IR::IROps::OP_INLINECONSTANT || Op == IR::IROps::OP_CONSTANT;
   };
 
   uint32_t CarryInvertCount = 0;
@@ -4019,7 +4019,7 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTailOps(const IR::IRLis
 
   auto IsIgnorableMeta = [](IR::IROps Op) {
     return Op == IR::IROps::OP_GUESTOPCODE || Op == IR::IROps::OP_INVALIDATEFLAGS || Op == IR::IROps::OP_BEGINBLOCK ||
-           Op == IR::IROps::OP_ENDBLOCK || Op == IR::IROps::OP_INLINECONSTANT ||
+           Op == IR::IROps::OP_ENDBLOCK || Op == IR::IROps::OP_INLINECONSTANT || Op == IR::IROps::OP_CONSTANT ||
            Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET;
   };
 
@@ -4516,7 +4516,7 @@ std::optional<DeferredReturnFlagsPlan> MatchDeferredReturnFlags(
 
   auto IsIgnorableMeta = [](IR::IROps Op) noexcept {
     return Op == IR::IROps::OP_GUESTOPCODE || Op == IR::IROps::OP_INVALIDATEFLAGS || Op == IR::IROps::OP_BEGINBLOCK ||
-           Op == IR::IROps::OP_ENDBLOCK || Op == IR::IROps::OP_INLINECONSTANT ||
+           Op == IR::IROps::OP_ENDBLOCK || Op == IR::IROps::OP_INLINECONSTANT || Op == IR::IROps::OP_CONSTANT ||
            Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET;
   };
 
