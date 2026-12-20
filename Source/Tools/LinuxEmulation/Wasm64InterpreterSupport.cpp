@@ -16,6 +16,7 @@
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Utils/FileLoading.h>
 #include <FEXCore/Utils/PrctlUtils.h>
 #include <FEXCore/fextl/string.h>
@@ -234,8 +235,22 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     auto BRKInfo = NewLoader->GetBRKInfo();
     State->Handler->DefaultProgramBreak(BRKInfo.Base, BRKInfo.Size);
 
+    const auto GuestArch = static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag);
     Frame->State.rip = NewLoader->DefaultRIP();
     Frame->State.gregs[FEXCore::X86State::REG_RSP] = NewLoader->GetStackPointer();
+    if (GuestArch == FEXCore::GuestArch::Arm64) {
+      Frame->State.GuestExt.ExtGPR[15] = NewLoader->GetStackPointer();
+    } else if (GuestArch == FEXCore::GuestArch::Arm32) {
+      Frame->State.gregs[13] = NewLoader->GetStackPointer();
+      if ((NewLoader->DefaultRIP() & 1ULL) != 0) {
+        Frame->State.GuestExt.ModeFlags |= 1U;
+        Frame->State.rip &= ~1ULL;
+      } else {
+        Frame->State.GuestExt.ModeFlags &= ~1U;
+      }
+    } else if (GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32) {
+      Frame->State.gregs[2] = NewLoader->GetStackPointer();
+    }
     NewLoader->CloseFDs();
 
     State->ActiveLoader = std::move(NewLoader);
