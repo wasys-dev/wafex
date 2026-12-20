@@ -47,10 +47,9 @@ namespace {
   void EmitAlignmentCheck(LoweringContext& Context, uint32_t Alignment) {
     auto& Function = Context.Function;
     Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(Alignment - 1);
-    Function.I64And();
-    Function.I64Eqz();
-    Function.I32Eqz();
+    Function.I32WrapI64();
+    Function.I32Const(static_cast<int32_t>(Alignment - 1));
+    Function.I32And();
     Function.IfUnlikely();
     EmitGuestFaultExit(Context,
                        IR::BreakDefinition {

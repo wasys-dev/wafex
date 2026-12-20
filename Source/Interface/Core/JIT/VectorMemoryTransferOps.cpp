@@ -51,10 +51,9 @@ void EmitVectorMemoryTransfer(LoweringContext& Context, IR::Ref CodeNode, const 
       Context.Function.I64Add();
     }
     Context.Function.LocalTee(WasmScratchLocal0);
-    Context.Function.I64Const(15);
-    Context.Function.I64And();
-    Context.Function.I64Eqz();
-    Context.Function.I32Eqz();
+    Context.Function.I32WrapI64();
+    Context.Function.I32Const(15);
+    Context.Function.I32And();
     Context.Function.If();
     EmitGuestFaultExit(Context,
                        IR::BreakDefinition {

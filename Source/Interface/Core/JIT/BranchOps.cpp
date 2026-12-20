@@ -1315,10 +1315,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           Require(Function.I64Load(offsetof(WasmFastSyscallContext, MemorySeqPtr)), "Wasm64 could not load MemorySeqPtr");
           Require(Function.I64Load(0), "Wasm64 could not load MemorySeq");
           Function.LocalTee(WasmScratchLocal2);
-          Function.I64Const(1);
-          Function.I64And();
-          Function.I64Eqz();
-          Function.I32Eqz();
+          Function.I32WrapI64();
+          Function.I32Const(1);
+          Function.I32And();
           BranchMiss("Wasm64 could not branch on odd MemorySeq");
 
           Function.LocalGet(WasmMemFastPtrLocal);
