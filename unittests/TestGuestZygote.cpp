@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -200,6 +201,77 @@ int main() {
 
     Server.Stop();
     RunThread.join();
+  }
+
+  // 6. Verify SIGCHLD=SIG_IGN / SA_NOCLDWAIT (ECHILD) waits for child exit via pipe
+  //    and propagates exit code without triggering double execution.
+  {
+    struct sigaction OldAct {};
+    assert(::sigaction(SIGCHLD, nullptr, &OldAct) == 0);
+
+    struct sigaction IgnAct {};
+    IgnAct.sa_handler = SIG_IGN;
+    sigemptyset(&IgnAct.sa_mask);
+    assert(::sigaction(SIGCHLD, &IgnAct, nullptr) == 0);
+
+    assert(Server.Start(SockPath));
+    std::thread IgnThread([&]() {
+      Server.Run([](const ZygoteExecRequest& Req) -> int {
+        ::usleep(25000);
+        if (!Req.Argv.empty() && Req.Argv[0] == "/bin/slow23") {
+          const char Msg[] = "once\n";
+          (void)::write(STDOUT_FILENO, Msg, sizeof(Msg) - 1);
+          return 23;
+        }
+        return 19;
+      });
+    });
+
+    int InPipe[2] {-1, -1};
+    int OutPipe[2] {-1, -1};
+    int ErrPipe[2] {-1, -1};
+    assert(::pipe(InPipe) == 0 && ::pipe(OutPipe) == 0 && ::pipe(ErrPipe) == 0);
+
+    ZygoteExecRequest SlowReq;
+    SlowReq.Argv = {"/bin/slow23"};
+    SlowReq.Fds = {InPipe[0], OutPipe[1], ErrPipe[1]};
+
+    ZygoteResponse SlowResp {};
+    const auto S0 = std::chrono::steady_clock::now();
+    assert(RequestZygoteExec(SockPath, SlowReq, SlowResp));
+    const auto S1 = std::chrono::steady_clock::now();
+    const double ElapsedMs = std::chrono::duration<double, std::milli>(S1 - S0).count();
+
+    ::close(InPipe[0]);
+    ::close(InPipe[1]);
+    ::close(OutPipe[1]);
+    ::close(ErrPipe[0]);
+    ::close(ErrPipe[1]);
+    const std::string SlowOut = ReadFdToString(OutPipe[0]);
+    ::close(OutPipe[0]);
+
+    assert(SlowResp.Status == 0);
+    assert(SlowResp.ExitCode == 23);
+    assert(SlowOut == "once\n");
+    assert(ElapsedMs >= 20.0);
+
+    // Also test SA_NOCLDWAIT with a dummy handler.
+    struct sigaction NoWaitAct {};
+    NoWaitAct.sa_handler = [](int) {};
+    sigemptyset(&NoWaitAct.sa_mask);
+    NoWaitAct.sa_flags = SA_NOCLDWAIT;
+    assert(::sigaction(SIGCHLD, &NoWaitAct, nullptr) == 0);
+
+    ZygoteExecRequest NwReq;
+    NwReq.Argv = {"/bin/nw19"};
+    ZygoteResponse NwResp {};
+    assert(RequestZygoteExec(SockPath, NwReq, NwResp));
+    assert(NwResp.Status == 0);
+    assert(NwResp.ExitCode == 19);
+
+    Server.Stop();
+    IgnThread.join();
+    assert(::sigaction(SIGCHLD, &OldAct, nullptr) == 0);
   }
 
   const double AvgMs =

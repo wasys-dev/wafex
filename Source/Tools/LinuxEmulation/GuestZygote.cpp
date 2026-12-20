@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <string_view>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -296,9 +297,23 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
   }
   Request.Fds = ReceivedFds;
 
+  // Create an O_CLOEXEC exit-notification pipe so that even when SIGCHLD is
+  // SIG_IGN / SA_NOCLDWAIT (causing waitpid() to return ECHILD), the parent
+  // still waits for child completion and receives the exit code without
+  // falsely failing and triggering a concurrent cold-execve double run.
+  int ExitPipe[2] {-1, -1};
+  if (::pipe2(ExitPipe, O_CLOEXEC) != 0) {
+    const int Err = errno ? errno : EMFILE;
+    CloseFds(ReceivedFds);
+    SendError(Err);
+    return false;
+  }
+
   const pid_t Pid = ::fork();
   if (Pid < 0) {
     const int Err = errno ? errno : EAGAIN;
+    ::close(ExitPipe[0]);
+    ::close(ExitPipe[1]);
     CloseFds(ReceivedFds);
     SendError(Err);
     return false;
@@ -307,39 +322,64 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
     // Child process: bind passed stdin/stdout/stderr fds, chdir, run handler, exit.
     ::close(ClientFd);
     ::close(SocketFd);
+    ::close(ExitPipe[0]);
     for (size_t i = 0; i < Request.Fds.size() && i < 3; ++i) {
       const int TargetFd = static_cast<int>(i);
       if (Request.Fds[i] != TargetFd) {
+        if (ExitPipe[1] == TargetFd) {
+          const int Moved = ::fcntl(ExitPipe[1], F_DUPFD_CLOEXEC, 3);
+          if (Moved >= 0) {
+            ::close(ExitPipe[1]);
+            ExitPipe[1] = Moved;
+          }
+        }
         (void)::dup2(Request.Fds[i], TargetFd);
       }
     }
     for (int Fd : Request.Fds) {
-      if (Fd >= 3) {
+      if (Fd >= 3 && Fd != ExitPipe[1]) {
         ::close(Fd);
       }
     }
+    auto NotifyAndExit = [&](int Code) -> void {
+      const uint8_t CodeByte = static_cast<uint8_t>(Code & 0xFF);
+      for (;;) {
+        const ssize_t N = ::write(ExitPipe[1], &CodeByte, 1);
+        if (N < 0 && errno == EINTR) {
+          continue;
+        }
+        break;
+      }
+      ::close(ExitPipe[1]);
+      ::_exit(static_cast<int>(CodeByte));
+    };
     if (!Request.Cwd.empty() && ::chdir(Request.Cwd.c_str()) != 0) {
-      ::_exit(126);
+      NotifyAndExit(126);
     }
     const int ExitCode = Handler(Request);
-    ::_exit(ExitCode & 0xFF);
+    NotifyAndExit(ExitCode);
   }
 
+  ::close(ExitPipe[1]);
   CloseFds(ReceivedFds);
   int WStatus = 0;
   pid_t W = -1;
+  int WaitErr = 0;
   for (;;) {
     W = ::waitpid(Pid, &WStatus, 0);
     if (W < 0 && errno == EINTR) {
       continue;
     }
+    if (W < 0) {
+      WaitErr = errno ? errno : ECHILD;
+    }
     break;
   }
 
   ZygoteResponse Resp {};
-  Resp.Status = (W == Pid) ? 0 : -(errno ? errno : ECHILD);
   Resp.ChildPid = static_cast<int32_t>(Pid);
   if (W == Pid) {
+    Resp.Status = 0;
     if (WIFEXITED(WStatus)) {
       Resp.ExitCode = WEXITSTATUS(WStatus);
     } else if (WIFSIGNALED(WStatus)) {
@@ -347,7 +387,25 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
     } else {
       Resp.ExitCode = 1;
     }
+  } else if (WaitErr == ECHILD) {
+    // Child was auto-reaped (SIGCHLD=SIG_IGN or SA_NOCLDWAIT). Block until
+    // the child writes its exit byte or closes the O_CLOEXEC pipe on exit so
+    // the caller never falls back to cold execve while the child still runs.
+    uint8_t CodeByte = 1;
+    ssize_t N = 0;
+    for (;;) {
+      N = ::read(ExitPipe[0], &CodeByte, 1);
+      if (N < 0 && errno == EINTR) {
+        continue;
+      }
+      break;
+    }
+    Resp.Status = 0;
+    Resp.ExitCode = (N == 1) ? static_cast<int32_t>(CodeByte) : 1;
+  } else {
+    Resp.Status = -WaitErr;
   }
+  ::close(ExitPipe[0]);
   const bool Sent = WriteAll(ClientFd, reinterpret_cast<const uint8_t*>(&Resp), sizeof(Resp));
   ::close(ClientFd);
   return Sent;
