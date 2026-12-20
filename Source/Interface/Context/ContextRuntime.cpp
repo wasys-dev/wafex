@@ -614,7 +614,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
       }
 #if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
       if (HasPreIRKey && !SingleStep && BlockInfo != nullptr && !BlockInfo->Blocks.empty() &&
-          ExtraCodePages.empty() && Result.CompiledCode.WasmEntrypoints.size() == 1 &&
+          Result.CompiledCode.WasmEntrypoints.size() == 1 &&
           Runtime->Transport.HasGeneration()) {
         uint64_t BlockStart = UINT64_MAX;
         uint64_t BlockEnd = 0;
@@ -629,7 +629,17 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
         }
         if (RangeOk && BlockStart == GuestRIP && BlockEnd > BlockStart) {
           const uint64_t RawSpanLen = BlockEnd - BlockStart;
-          if (RawSpanLen <= CPU::kGuestPreIRMaxSpan &&
+          const uint64_t FirstPage = GuestRIP & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
+          const uint64_t LastPage = (BlockEnd - 1) & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
+          bool ExtraPagesCovered = true;
+          for (uint64_t ExtraPage : ExtraCodePages) {
+            const uint64_t AlignedExtra = ExtraPage & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
+            if (AlignedExtra < FirstPage || AlignedExtra > LastPage) {
+              ExtraPagesCovered = false;
+              break;
+            }
+          }
+          if (ExtraPagesCovered && RawSpanLen <= CPU::kGuestPreIRMaxSpan &&
               CPU::ValidateGuestPreIRSpan(GuestRIP, static_cast<uint32_t>(RawSpanLen))) {
             fextl::vector<uint8_t> SpanBytes(static_cast<size_t>(RawSpanLen));
             uint64_t SpanFault = 0;

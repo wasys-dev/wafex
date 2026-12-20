@@ -15,7 +15,7 @@ namespace FEXCore::CPU {
 inline constexpr int32_t kGuestPreIRPeek = -1;
 inline constexpr int32_t kGuestPreIRRecord = -2;
 inline constexpr int32_t kGuestPreIRBind = -3;
-inline constexpr uint32_t kGuestPreIRMaxSpan = 4096u;
+inline constexpr uint32_t kGuestPreIRMaxSpan = 65536u;
 inline constexpr uint32_t kGuestPreIRRecordBytes = 48u;
 inline constexpr uint32_t kGuestPreIRBindBytes = 16u;
 inline constexpr uint64_t kWafexJitAbiVersion = 28ULL;

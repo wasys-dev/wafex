@@ -87,8 +87,10 @@ int main() {
   assert(Key != ComputeGuestPreIRKey(Arch, Abi, true, 0x7ULL, Rip, GuestCode));
   assert(Key != ComputeGuestPreIRKey(Arch, Abi, true, 0x3ULL, Rip + 16, GuestCode));
 
-  // Span validation checks.
+  // Span validation checks (including multi-page superblocks > 4 KiB).
   assert(!ValidateGuestPreIRSpan(Rip, 0));
+  assert(kGuestPreIRMaxSpan >= 65536u);
+  assert(ValidateGuestPreIRSpan(Rip, 8192u));
   assert(!ValidateGuestPreIRSpan(Rip, kGuestPreIRMaxSpan + 1));
   assert(!ValidateGuestPreIRSpan(UINT64_MAX - 4, 16));
   assert(ValidateGuestPreIRSpan(Rip, kGuestPreIRMaxSpan));
@@ -114,6 +116,20 @@ int main() {
   assert(Host.Publish(reinterpret_cast<uint8_t*>(&GoodBind), sizeof(GoodBind), kGuestPreIRBind) == 100);
   GuestPreIRBindRequest BadBind {Token, SpanHash.Lo ^ 1ULL};
   assert(Host.Publish(reinterpret_cast<uint8_t*>(&BadBind), sizeof(BadBind), kGuestPreIRBind) == 0);
+
+  // Multi-page (> 4 KiB) RECORD/PEEK/BIND round-trip.
+  std::vector<uint8_t> MultiPage(8192u, 0x90);
+  MultiPage[0] = 0x55;
+  MultiPage[4096] = 0xC3;
+  const auto MultiKey = ComputeGuestPreIRKey(Arch, Abi, true, 0x3ULL, Rip, MultiPage);
+  const auto MultiHash = ComputeGuestSpanHash128(MultiPage);
+  GuestPreIRRecord MultiRec {MultiKey.Hi, MultiKey.Lo, Rip, static_cast<uint32_t>(MultiPage.size()), 0, MultiHash.Hi, MultiHash.Lo};
+  assert(Host.Publish(reinterpret_cast<uint8_t*>(&MultiRec), sizeof(MultiRec), kGuestPreIRRecord) == 1);
+  GuestPreIRRecord MultiPeek {MultiKey.Hi, MultiKey.Lo, Rip, 0, 0, 0, 0};
+  const uint64_t MultiToken = Host.Publish(reinterpret_cast<uint8_t*>(&MultiPeek), sizeof(MultiPeek), kGuestPreIRPeek);
+  assert(MultiToken != 0 && MultiPeek.SpanLen == 8192u && MultiPeek.CodeHashLo == MultiHash.Lo);
+  GuestPreIRBindRequest MultiBind {MultiToken, MultiHash.Lo};
+  assert(Host.Publish(reinterpret_cast<uint8_t*>(&MultiBind), sizeof(MultiBind), kGuestPreIRBind) == 101);
 
   std::puts("TestGuestPreIRCache PASS");
   return 0;
