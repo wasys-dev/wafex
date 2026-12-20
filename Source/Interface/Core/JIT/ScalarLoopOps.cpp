@@ -186,8 +186,9 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     return;
   }
   auto& IR = Context.IR;
-  auto IsFixedGPR = [](Register Reg) noexcept {
-    return Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < 16;
+  auto IsGPR = [](Register Reg) noexcept {
+    return (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < 16) ||
+           (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount);
   };
   auto TryConst64 = [&](IR::OrderedNodeWrapper W, uint64_t& Out) noexcept -> bool {
     if (W.IsInvalid() || W.IsImmediate()) {
@@ -205,12 +206,13 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     return false;
   };
 
-  // Match the exact 4-op post-RA byte-sum self-loop:
-  //   Val = Load8U(Ptr)
-  //   Ptr = Add(i64, Ptr, 1)
-  //   Acc = Add(i64, Acc, Val)
-  //   CondJump(NEQ, compare_size=i64, !FromNZCV, Ptr != Limit, true_node=Block)
-  std::array<IR::Ref, 4> Ops {};
+  // Match post-RA byte-sum self-loops (both x86_64 register-acc and arm64 context-acc):
+  //   Val = (Wasm)LoadMem(TSO)(i8, Ptr)        [Offset.IsInvalid()]
+  //   Ptr = Add(i64, Ptr, 1)                   [any order with Acc += Val]
+  //   Acc = Add(i64, Acc, Val)                 OR  Tmp = LoadContext(i64, Off); Tmp += Val; StoreContext(i64, Tmp, Off)
+  //   [optional: SubNZCV(i64, Ptr, Limit)]
+  //   CondJump(NEQ, compare_size=i64, Ptr != Limit, true_node=Block)
+  std::array<IR::Ref, 7> Ops {};
   unsigned Count = 0;
   for (auto [Node, Op] : IR.GetCode(Block)) {
     switch (Op->Op) {
@@ -227,7 +229,7 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
       Ops[Count++] = Node;
     }
   }
-  if (Count != 4) {
+  if (Count < 4) {
     return;
   }
 
@@ -237,11 +239,11 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   }
   Register Ptr = Register::Invalid();
   auto CheckPlainByteLoad = [&](const auto* Load) noexcept -> bool {
-    if (!Load || Load->Class != IR::RegClass::GPR || !Load->Offset.IsInvalid() || Load->OffsetScale != 1) {
+    if (!Load || Load->Class != IR::RegClass::GPR || !Load->Offset.IsInvalid()) {
       return false;
     }
     Ptr = Operand(Load->Addr);
-    return IsFixedGPR(Ptr);
+    return IsGPR(Ptr);
   };
   bool OkLoad = false;
   if (LoadH->Op == IR::OP_WASMLOADMEMTSO) {
@@ -252,37 +254,105 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     OkLoad = CheckPlainByteLoad(IR.GetOp<IR::IROp_LoadMem>(Ops[0]));
   }
   const Register Val {Ops[0]};
-  if (!OkLoad || !IsFixedGPR(Val) || Val == Ptr) {
+  if (!OkLoad || !IsGPR(Val) || Val == Ptr) {
     return;
   }
 
-  // Allow either order for Ptr++ and Acc += Val.
+  const unsigned BranchIdx = Count - 1;
+  const auto* BranchH = IR.GetOp<IR::IROp_Header>(Ops[BranchIdx]);
+  if (BranchH->Op != IR::OP_CONDJUMP) {
+    return;
+  }
+  const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Ops[BranchIdx]);
+  if (Branch->Cond != IR::CondClass::NEQ || Branch->TrueBlock.ID().Value != IR.WrapNode(Block).ID().Value) {
+    return;
+  }
+
+  unsigned BodyEnd = BranchIdx;
+  Register Limit = Register::Invalid();
+  if (Branch->FromNZCV) {
+    if (BodyEnd < 2) {
+      return;
+    }
+    const auto* CmpH = IR.GetOp<IR::IROp_Header>(Ops[BodyEnd - 1]);
+    if (CmpH->Op != IR::OP_SUBNZCV || CmpH->Size != IR::OpSize::i64Bit) {
+      return;
+    }
+    const auto* Cmp = IR.GetOp<IR::IROp_SubNZCV>(Ops[BodyEnd - 1]);
+    if (Operand(Cmp->Src1) == Ptr) {
+      Limit = Operand(Cmp->Src2);
+    } else if (Operand(Cmp->Src2) == Ptr) {
+      Limit = Operand(Cmp->Src1);
+    }
+    BodyEnd -= 1;
+  } else {
+    if (Branch->CompareSize != IR::OpSize::i64Bit) {
+      return;
+    }
+    if (Operand(Branch->Cmp1) == Ptr) {
+      Limit = Operand(Branch->Cmp2);
+    } else if (Operand(Branch->Cmp2) == Ptr) {
+      Limit = Operand(Branch->Cmp1);
+    }
+  }
+  if (!IsGPR(Limit) || Limit == Ptr || Limit == Val) {
+    return;
+  }
+
   Register Acc = Register::Invalid();
+  bool AccIsContext = false;
+  uint32_t AccContextOffset = 0;
   bool MatchedPtrInc = false;
   bool MatchedAccAdd = false;
-  for (unsigned I = 1; I <= 2; ++I) {
-    const auto* H = IR.GetOp<IR::IROp_Header>(Ops[I]);
-    if (H->Op != IR::OP_ADD || H->Size != IR::OpSize::i64Bit) {
-      return;
+  unsigned Idx = 1;
+  while (Idx < BodyEnd) {
+    const auto* H = IR.GetOp<IR::IROp_Header>(Ops[Idx]);
+    if (!MatchedPtrInc && H->Op == IR::OP_ADD && H->Size == IR::OpSize::i64Bit) {
+      const auto* Add = IR.GetOp<IR::IROp_Add>(Ops[Idx]);
+      const Register Dest {Ops[Idx]};
+      uint64_t C = 0;
+      if (Dest == Ptr &&
+          ((Operand(Add->Src1) == Ptr && TryConst64(Add->Src2, C) && C == 1) ||
+           (Operand(Add->Src2) == Ptr && TryConst64(Add->Src1, C) && C == 1))) {
+        MatchedPtrInc = true;
+        Idx += 1;
+        continue;
+      }
     }
-    const auto* Add = IR.GetOp<IR::IROp_Add>(Ops[I]);
-    const Register Dest {Ops[I]};
-    if (!IsFixedGPR(Dest)) {
-      return;
+    if (!MatchedAccAdd && H->Op == IR::OP_ADD && H->Size == IR::OpSize::i64Bit) {
+      const auto* Add = IR.GetOp<IR::IROp_Add>(Ops[Idx]);
+      const Register Dest {Ops[Idx]};
+      if (IsGPR(Dest) && Dest != Ptr && Dest != Val && Dest != Limit &&
+          ((Operand(Add->Src1) == Dest && Operand(Add->Src2) == Val) ||
+           (Operand(Add->Src2) == Dest && Operand(Add->Src1) == Val))) {
+        Acc = Dest;
+        MatchedAccAdd = true;
+        Idx += 1;
+        continue;
+      }
     }
-    uint64_t C = 0;
-    if (!MatchedPtrInc && Dest == Ptr &&
-        ((Operand(Add->Src1) == Ptr && TryConst64(Add->Src2, C) && C == 1) ||
-         (Operand(Add->Src2) == Ptr && TryConst64(Add->Src1, C) && C == 1))) {
-      MatchedPtrInc = true;
-      continue;
-    }
-    if (!MatchedAccAdd && Dest != Ptr && Dest != Val &&
-        ((Operand(Add->Src1) == Dest && Operand(Add->Src2) == Val) ||
-         (Operand(Add->Src2) == Dest && Operand(Add->Src1) == Val))) {
-      Acc = Dest;
-      MatchedAccAdd = true;
-      continue;
+    if (!MatchedAccAdd && Idx + 2 < BodyEnd && H->Op == IR::OP_LOADCONTEXT && H->Size == IR::OpSize::i64Bit) {
+      const auto* LoadCtx = IR.GetOp<IR::IROp_LoadContext>(Ops[Idx]);
+      const auto* AddH = IR.GetOp<IR::IROp_Header>(Ops[Idx + 1]);
+      const auto* StoreH = IR.GetOp<IR::IROp_Header>(Ops[Idx + 2]);
+      if (LoadCtx->Class == IR::RegClass::GPR && AddH->Op == IR::OP_ADD && AddH->Size == IR::OpSize::i64Bit &&
+          StoreH->Op == IR::OP_STORECONTEXT && StoreH->Size == IR::OpSize::i64Bit) {
+        const auto* Add = IR.GetOp<IR::IROp_Add>(Ops[Idx + 1]);
+        const auto* StoreCtx = IR.GetOp<IR::IROp_StoreContext>(Ops[Idx + 2]);
+        const Register LoadReg {Ops[Idx]};
+        const Register AddReg {Ops[Idx + 1]};
+        if (StoreCtx->Class == IR::RegClass::GPR && StoreCtx->Offset == LoadCtx->Offset &&
+            IsGPR(LoadReg) && IsGPR(AddReg) && LoadReg != Ptr && LoadReg != Limit && AddReg != Ptr && AddReg != Limit &&
+            Operand(StoreCtx->Value) == AddReg &&
+            ((Operand(Add->Src1) == LoadReg && Operand(Add->Src2) == Val) ||
+             (Operand(Add->Src2) == LoadReg && Operand(Add->Src1) == Val))) {
+          AccIsContext = true;
+          AccContextOffset = LoadCtx->Offset;
+          MatchedAccAdd = true;
+          Idx += 3;
+          continue;
+        }
+      }
     }
     return;
   }
@@ -290,28 +360,9 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     return;
   }
 
-  const auto* BranchH = IR.GetOp<IR::IROp_Header>(Ops[3]);
-  if (BranchH->Op != IR::OP_CONDJUMP) {
-    return;
-  }
-  const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Ops[3]);
-  if (Branch->FromNZCV || Branch->Cond != IR::CondClass::NEQ || Branch->CompareSize != IR::OpSize::i64Bit ||
-      Branch->TrueBlock.ID().Value != IR.WrapNode(Block).ID().Value) {
-    return;
-  }
-  Register Limit = Register::Invalid();
-  if (Operand(Branch->Cmp1) == Ptr) {
-    Limit = Operand(Branch->Cmp2);
-  } else if (Operand(Branch->Cmp2) == Ptr) {
-    Limit = Operand(Branch->Cmp1);
-  }
-  if (!IsFixedGPR(Limit) || Limit == Ptr || Limit == Val || Limit == Acc) {
-    return;
-  }
-
   auto& Function = Context.Function;
   const uint32_t PtrLocal = LocalForRegister(Ptr);
-  const uint32_t AccLocal = LocalForRegister(Acc);
+  const uint32_t AccLocal = AccIsContext ? WasmMemFastAddrLocal : LocalForRegister(Acc);
   const uint32_t LimitLocal = LocalForRegister(Limit);
 
   // Only accelerate non-wrapping spans of >= 17 bytes; leave the final byte
@@ -331,6 +382,11 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   Function.I64LtU();
   Function.I32And();
   Function.If();
+  if (AccIsContext) {
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load(AccContextOffset, 3), "Wasm64 byte-sum load context accumulator");
+    Function.LocalSet(AccLocal);
+  }
   // Remaining = (Limit - Ptr) - 1
   Function.LocalGet(WasmScratchLocal0);
   Function.I64Const(1);
@@ -438,6 +494,11 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   Require(Function.BrIfLikely(1), "Wasm64 byte-sum outer page loop");
   Function.End(); // End IfLikely(HostPtr != 0)
   Function.End(); // End outer Loop
+  if (AccIsContext) {
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(AccLocal);
+    Require(Function.I64Store(AccContextOffset, 3), "Wasm64 byte-sum store context accumulator");
+  }
   Function.End(); // End outer If(guard)
 }
 } // namespace FEXCore::CPU::Wasm64
