@@ -20,6 +20,7 @@ $end_info$
 #include <sys/personality.h>
 #include <sys/shm.h>
 
+#include "Interface/Core/Dispatcher/ZygoteInProcExit.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 
@@ -425,7 +426,9 @@ void* SyscallHandler::GuestMmap(bool Is64Bit, FEXCore::Core::InternalThreadState
     PendingResourceDeletion = VMATracking.HasPendingResourceDeletions();
   }
 
-  InvalidateCodeRangeIfNecessary(Thread, Result, Size, PendingResourceDeletion);
+  if (!Wafex::ShouldZygoteSuppressMapInvalidate() || PendingResourceDeletion) {
+    InvalidateCodeRangeIfNecessary(Thread, Result, Size, PendingResourceDeletion);
+  }
 
   if (LateMetadata) {
     auto CodeInvalidationlk = FEXCore::GuardSignalDeferringSectionWithFallback(CTX->GetCodeInvalidationMutex(), Thread);

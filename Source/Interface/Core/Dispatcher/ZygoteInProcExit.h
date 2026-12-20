@@ -35,6 +35,7 @@ inline bool ShouldPreserveZygoteCodeCache(bool AllowRetention,
 struct ZygoteInProcExitState final {
   bool Active = false;
   bool Requested = false;
+  bool SuppressMapInvalidate = false;
   int ExitCode = 0;
   int ProtectedFds[5] {-1, -1, -1, -1, -1};
 };
@@ -58,10 +59,20 @@ inline void EndZygoteInProcessExitScope() noexcept {
   auto& State = GetZygoteInProcExitState();
   State.Active = false;
   State.Requested = false;
+  State.SuppressMapInvalidate = false;
   State.ExitCode = 0;
   for (int& Fd : State.ProtectedFds) {
     Fd = -1;
   }
+}
+
+inline void SetZygoteSuppressMapInvalidate(bool Suppress) noexcept {
+  GetZygoteInProcExitState().SuppressMapInvalidate = Suppress;
+}
+
+inline bool ShouldZygoteSuppressMapInvalidate() noexcept {
+  const auto& State = GetZygoteInProcExitState();
+  return State.Active && State.SuppressMapInvalidate;
 }
 
 inline void SetZygoteInProcessProtectedFds(int SocketFd, int ClientFd,

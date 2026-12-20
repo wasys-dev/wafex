@@ -208,7 +208,12 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     NewLoader->CalculateHWCaps(State->CTX);
     const uint64_t TVdso = ZygoteProf ? NowNs() : 0;
 
-    if (!NewLoader->MapMemory(State->Handler, Frame->Thread)) {
+    if (PreserveCodeCache) {
+      Wafex::SetZygoteSuppressMapInvalidate(true);
+    }
+    const bool Mapped = NewLoader->MapMemory(State->Handler, Frame->Thread);
+    Wafex::SetZygoteSuppressMapInvalidate(false);
+    if (!Mapped) {
       std::_Exit(127);
     }
     if (State->AllowCodeCacheRetention && NextIdentity.Valid && Frame->WasmAddressSpace) {
