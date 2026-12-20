@@ -28,6 +28,7 @@ struct CompileScratch {
 
   fextl::vector<OpPair> AllOps;
   fextl::vector<uint8_t> DeadFlagSkip;
+  fextl::vector<uint8_t> SpanSkipSnapshot;
   fextl::vector<uint8_t> DeadFlagDowngrade;
   fextl::vector<std::pair<uint32_t, uint64_t>> NodeConstVec;
   fextl::vector<uint32_t> DenseBlockMap;
@@ -11325,6 +11326,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               const auto SavedRegBaseLocals = Context.RegBaseLocals;
               const auto SavedReadAliases = Function.SaveLocalReadAliases();
 
+              // The slow and fast arms lower the same IR independently. A fused
+              // producer marks its consumer skipped in DeadFlagSkip. Reusing those
+              // marks in the fast arm can drop the consumer's register write.
+              Scratch.SpanSkipSnapshot = DeadFlagSkip;
+              const auto SavedNTConsumed = CoalescedNTConsumed;
+              const auto SavedNTCount = CoalescedNTCount;
+
               Function.Block();
               const uint32_t DoneDepth = Function.CurrentControlDepth();
               Function.Block();
@@ -11354,6 +11362,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Context.KnownFixedReadOnlyBasePage = SavedKnownFixedReadOnlyBasePage;
               Context.RegBaseLocals = SavedRegBaseLocals;
               Function.RestoreLocalReadAliases(SavedReadAliases);
+              DeadFlagSkip.swap(Scratch.SpanSkipSnapshot);
+              CoalescedNTConsumed = SavedNTConsumed;
+              CoalescedNTCount = SavedNTCount;
               Context.Span.Mode = EmitMode::Fast;
               Context.Span.Next = 0;
               for (size_t K = Idx; K <= *EndIdx; ++K) {
