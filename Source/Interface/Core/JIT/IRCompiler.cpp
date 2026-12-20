@@ -8652,8 +8652,49 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           Live = static_cast<uint8_t>(Live & ~FlagBit_PF);
           break;
-        case IR::IROps::OP_ADDNZCV:
         case IR::IROps::OP_SUBNZCV:
+          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+            DeadFlagSkip[Rev] = 1;
+            const auto* Sub = IR.GetOp<IR::IROp_SubNZCV>(Node);
+            auto TrySkipFlagArg = [&](IR::OrderedNodeWrapper Arg) {
+              if (Arg.IsInvalid() || Arg.IsImmediate()) {
+                return;
+              }
+              const IR::Ref ValNode = IR.GetNode(Arg);
+              if (ValNode->GetUses() != 1) {
+                return;
+              }
+              const size_t Limit = Rev > 16 ? Rev - 16 : 0;
+              for (size_t Scan = Rev; Scan-- > Limit;) {
+                if (BlockOps[Scan].first == ValNode) {
+                  const auto ScanOp = BlockOps[Scan].second->Op;
+                  const bool ScanIsDeferred =
+                    (DeferredTail && DeferredTail->ShouldSkip(Scan)) ||
+                    (DeferredCondTail &&
+                     (Scan == DeferredCondTail->TriggerIdx || DeferredCondTail->ShouldSkip(Scan))) ||
+                    (DeferredReturnFlags &&
+                     (Scan == DeferredReturnFlags->AluIdx || DeferredReturnFlags->ShouldSkip(Scan)));
+                  if (!ScanIsDeferred &&
+                      (ScanOp == IR::IROps::OP_MULH || ScanOp == IR::IROps::OP_UMULH ||
+                       ScanOp == IR::IROps::OP_SBFE || ScanOp == IR::IROps::OP_BFE ||
+                       ScanOp == IR::IROps::OP_XOR || ScanOp == IR::IROps::OP_NOT ||
+                       ScanOp == IR::IROps::OP_LSHR) &&
+                      BlockOps[Scan].second->Size <= IR::OpSize::i64Bit) {
+                    const IR::PhysicalRegister HelperDest(ValNode);
+                    if (!HelperDest.IsInvalid() && HelperDest.AsRegClass() == IR::RegClass::GPR) {
+                      DeadFlagSkip[Scan] = 1;
+                    }
+                  }
+                  break;
+                }
+              }
+            };
+            TrySkipFlagArg(Sub->Src1);
+            TrySkipFlagArg(Sub->Src2);
+          }
+          Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
+          break;
+        case IR::IROps::OP_ADDNZCV:
         case IR::IROps::OP_TESTNZ:
         case IR::IROps::OP_TESTZ:
         case IR::IROps::OP_STORENZCV:
