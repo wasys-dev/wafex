@@ -457,39 +457,54 @@ void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   // Save Chunk as inner-loop counter (WasmScratchLocal2).
   Function.LocalGet(WasmScratchLocal1);
   Function.LocalSet(WasmScratchLocal2);
-  // 4x unrolled byte-sum inner loop with zero MRU/budget checks.
+  // 8x unrolled balanced-tree byte-sum inner loop with zero MRU/budget checks.
+  // Cuts loop-backedge overhead by 2x and critical-path add latency from 8 -> 3.
   Function.Loop();
   Function.LocalGet(WasmScratchLocal2);
-  Function.I64Const(4);
+  Function.I64Const(8);
   Function.I64GeU();
   Function.IfLikely();
   Function.LocalGet(AccLocal);
+  // ((b0 + b1) + (b2 + b3))
   Function.LocalGet(WasmMemFastPtrLocal);
   Require(Function.I64Load8U(0, 0), "Wasm64 byte-sum fast load8[0]");
-  Function.I64Add();
   Function.LocalGet(WasmMemFastPtrLocal);
   Require(Function.I64Load8U(1, 0), "Wasm64 byte-sum fast load8[1]");
   Function.I64Add();
   Function.LocalGet(WasmMemFastPtrLocal);
   Require(Function.I64Load8U(2, 0), "Wasm64 byte-sum fast load8[2]");
-  Function.I64Add();
   Function.LocalGet(WasmMemFastPtrLocal);
   Require(Function.I64Load8U(3, 0), "Wasm64 byte-sum fast load8[3]");
   Function.I64Add();
+  Function.I64Add();
+  // ((b4 + b5) + (b6 + b7))
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Require(Function.I64Load8U(4, 0), "Wasm64 byte-sum fast load8[4]");
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Require(Function.I64Load8U(5, 0), "Wasm64 byte-sum fast load8[5]");
+  Function.I64Add();
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Require(Function.I64Load8U(6, 0), "Wasm64 byte-sum fast load8[6]");
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Require(Function.I64Load8U(7, 0), "Wasm64 byte-sum fast load8[7]");
+  Function.I64Add();
+  Function.I64Add();
+  Function.I64Add();
+  Function.I64Add();
   Function.LocalSet(AccLocal);
   Function.LocalGet(WasmMemFastPtrLocal);
-  Function.I64Const(4);
+  Function.I64Const(8);
   Function.I64Add();
   Function.LocalSet(WasmMemFastPtrLocal);
   Function.LocalGet(WasmScratchLocal2);
-  Function.I64Const(4);
+  Function.I64Const(8);
   Function.I64Sub();
   Function.LocalSet(WasmScratchLocal2);
-  Require(Function.Br(1), "Wasm64 byte-sum inner 4x backedge");
+  Require(Function.Br(1), "Wasm64 byte-sum inner 8x backedge");
   Function.End();
   Function.End();
 
-  // Scalar tail (0..3 bytes).
+  // Scalar tail (0..7 bytes).
   Function.Loop();
   Function.LocalGet(WasmScratchLocal2);
   Function.I64Eqz();
@@ -577,6 +592,13 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   //   subs len, len, 64
   //   b.hi self
   std::array<IR::Ref, 12> Ops {};
+  std::array<std::pair<Register, Register>, 8> Copies {{
+    {Register::Invalid(), Register::Invalid()}, {Register::Invalid(), Register::Invalid()},
+    {Register::Invalid(), Register::Invalid()}, {Register::Invalid(), Register::Invalid()},
+    {Register::Invalid(), Register::Invalid()}, {Register::Invalid(), Register::Invalid()},
+    {Register::Invalid(), Register::Invalid()}, {Register::Invalid(), Register::Invalid()},
+  }};
+  unsigned CopyCount = 0;
   unsigned Count = 0;
   for (auto [Node, Op] : IR.GetCode(Block)) {
     switch (Op->Op) {
@@ -586,6 +608,18 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     case IR::OP_INLINECONSTANT:
     case IR::OP_CONSTANT:
       continue;
+    case IR::OP_LOADREGISTER:
+    case IR::OP_STOREREGISTER:
+      continue;
+    case IR::OP_COPY: {
+      const Register CpDest(Node);
+      if (!IsFPR(CpDest) || CopyCount == Copies.size()) {
+        return;
+      }
+      const auto* Cp = IR.GetOp<IR::IROp_Copy>(Node);
+      Copies[CopyCount++] = {CpDest, Operand(Cp->Source)};
+      continue;
+    }
     default:
       if (Count == Ops.size()) {
         return;
@@ -599,29 +633,57 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
 
   auto CheckStore = [&](unsigned I, Register& OutBase, Register& OutVal, uint64_t& OutOff) noexcept -> bool {
     const auto* H = IR.GetOp<IR::IROp_Header>(Ops[I]);
-    if (H->Op != IR::OP_STOREMEM || H->Size != IR::OpSize::i128Bit) {
+    if (H->Size != IR::OpSize::i128Bit) {
       return false;
     }
-    const auto* St = IR.GetOp<IR::IROp_StoreMem>(Ops[I]);
-    if (St->Class != IR::RegClass::FPR || St->OffsetScale != 1) {
-      return false;
+    auto CheckTyped = [&](const auto* St) noexcept -> bool {
+      if (!St || St->Class != IR::RegClass::FPR || St->OffsetScale != 1) {
+        return false;
+      }
+      OutBase = Operand(St->Addr);
+      OutVal = Operand(St->Value);
+      return IsGPR(OutBase) && IsFPR(OutVal) && TryConst64(St->Offset, OutOff);
+    };
+    if (H->Op == IR::OP_STOREMEM) {
+      return CheckTyped(IR.GetOp<IR::IROp_StoreMem>(Ops[I]));
     }
-    OutBase = Operand(St->Addr);
-    OutVal = Operand(St->Value);
-    return IsGPR(OutBase) && IsFPR(OutVal) && TryConst64(St->Offset, OutOff);
+    if (H->Op == IR::OP_WASMSTOREMEM) {
+      return CheckTyped(IR.GetOp<IR::IROp_WasmStoreMem>(Ops[I]));
+    }
+    return false;
   };
   auto CheckLoad = [&](unsigned I, Register& OutBase, Register& OutVal, uint64_t& OutOff) noexcept -> bool {
     const auto* H = IR.GetOp<IR::IROp_Header>(Ops[I]);
-    if (H->Op != IR::OP_LOADMEM || H->Size != IR::OpSize::i128Bit) {
+    if (H->Size != IR::OpSize::i128Bit) {
       return false;
     }
-    const auto* Ld = IR.GetOp<IR::IROp_LoadMem>(Ops[I]);
-    if (Ld->Class != IR::RegClass::FPR || Ld->OffsetScale != 1) {
-      return false;
+    auto CheckTyped = [&](const auto* Ld) noexcept -> bool {
+      if (!Ld || Ld->Class != IR::RegClass::FPR || Ld->OffsetScale != 1) {
+        return false;
+      }
+      OutBase = Operand(Ld->Addr);
+      OutVal = Register(Ops[I]);
+      return IsGPR(OutBase) && IsFPR(OutVal) && TryConst64(Ld->Offset, OutOff);
+    };
+    if (H->Op == IR::OP_LOADMEM) {
+      return CheckTyped(IR.GetOp<IR::IROp_LoadMem>(Ops[I]));
     }
-    OutBase = Operand(Ld->Addr);
-    OutVal = Register(Ops[I]);
-    return IsGPR(OutBase) && IsFPR(OutVal) && TryConst64(Ld->Offset, OutOff);
+    if (H->Op == IR::OP_WASMLOADMEM) {
+      return CheckTyped(IR.GetOp<IR::IROp_WasmLoadMem>(Ops[I]));
+    }
+    return false;
+  };
+
+  auto ResolvesCopyTo = [&](Register SrcReg, Register DstReg) noexcept -> bool {
+    if (SrcReg == DstReg) {
+      return true;
+    }
+    for (unsigned C = 0; C < CopyCount; ++C) {
+      if (Copies[C].first == DstReg && Copies[C].second == SrcReg) {
+        return true;
+      }
+    }
+    return false;
   };
 
   std::array<Register, 4> StBase {Register::Invalid(), Register::Invalid(), Register::Invalid(), Register::Invalid()};
@@ -649,7 +711,7 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   }
   for (unsigned I = 0; I < 4; ++I) {
     if (StBase[I] != Dst || LdBase[I] != Src || StOff[I] != DstOff + I * 16ULL ||
-        LdOff[I] != SrcOff + I * 16ULL || LdQ[I] != Q[I]) {
+        LdOff[I] != SrcOff + I * 16ULL || !ResolvesCopyTo(LdQ[I], Q[I])) {
       return;
     }
     for (unsigned J = I + 1; J < 4; ++J) {
