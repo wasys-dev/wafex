@@ -8732,7 +8732,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                        ScanOp == IR::IROps::OP_LSHR) &&
                       BlockOps[Scan].second->Size <= IR::OpSize::i64Bit) {
                     const IR::PhysicalRegister HelperDest(ValNode);
-                    if (!HelperDest.IsInvalid() && HelperDest.AsRegClass() == IR::RegClass::GPR) {
+                    if (!HelperDest.IsInvalid() &&
+                        (HelperDest.AsRegClass() == IR::RegClass::GPR ||
+                         HelperDest.AsRegClass() == IR::RegClass::GPRFixed)) {
                       DeadFlagSkip[Scan] = 1;
                     }
                   }
