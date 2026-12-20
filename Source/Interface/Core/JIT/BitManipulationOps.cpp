@@ -123,13 +123,30 @@ void EmitBitManipulation(LoweringContext& Context, IR::Ref CodeNode, const IR::I
       return;
     }
 
-    // Load both halves before writing the result so either operand may alias
-    // the destination physical register.
-    EmitLoadNormalizedOperands(Context, IROp->Size, Op->Upper, Op->Lower);
-    Function.LocalGet(WasmScratchLocal1);
+    // Same-operand 32/64-bit EXTR is a native rotate-right (0 scratch locals).
+    if (IsSameOperand(Op->Upper, Op->Lower) && (Width == 32 || Width == 64)) {
+      if (Width == 32) {
+        EmitI32Value(Function, Context.IR, Op->Lower, Context.GuestEntry);
+        Function.I32Const(static_cast<int32_t>(Op->LSB));
+        Function.I32Rotr();
+        Function.I64ExtendI32U();
+      } else {
+        EmitValue(Function, Context.IR, Op->Lower, Context.GuestEntry);
+        Function.I64Const(static_cast<int64_t>(Op->LSB));
+        Function.I64Rotr();
+      }
+      Function.LocalSet(DestinationLocal);
+      return;
+    }
+
+    // Consume both halves directly on the Wasm operand stack so either operand
+    // may alias the destination register with zero scratch round-trips.
+    EmitValue(Function, Context.IR, Op->Lower, Context.GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
     Function.I64Const(Op->LSB);
     Function.I64ShrU();
-    Function.LocalGet(WasmScratchLocal0);
+    EmitValue(Function, Context.IR, Op->Upper, Context.GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
     Function.I64Const(Width - Op->LSB);
     Function.I64Shl();
     Function.I64Or();
