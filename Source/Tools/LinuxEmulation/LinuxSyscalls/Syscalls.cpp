@@ -1296,6 +1296,11 @@ void SyscallHandler::HandleWasmSyscall(FEXCore::Core::CpuStateFrame* Frame, Wasm
         Result = Def.WasmCallback(Frame, RawArgs);
       }
     }
+    // A signal delivered during the syscall has installed the handler's
+    // register frame. In particular x0 now holds the signal number, not errno.
+    if (Frame->WasmSignalRestoreGeneration != SignalRestoreGeneration) {
+      return;
+    }
     const uint64_t Mask = Arch64 ? ~0ULL : ~0U;
     Result &= Mask;
     Frame->State.GuestExt.SyscallRet = Result;

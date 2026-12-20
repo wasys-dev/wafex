@@ -1548,8 +1548,21 @@ static uint64_t GuestSigSuspendMask(FEX::HLE::ThreadStateObject* Thread, uint64_
   // replacement for signals arriving during the wait.
   Wafex::TemporarySyscallSignalMaskScope MaskScope {Thread->Thread->CurrentFrame, true, Set};
   if (Thread->SignalInfo.PendingSignals & ~Thread->SignalInfo.CurrentSignalMask.Val) {
-    CheckForPendingSignals(Thread);
-    return -EINTR;
+    // Wasm retains masked signals in its deferred queue. Drain it while the
+    // temporary mask is active; re-sending alone can race mask restoration.
+    auto* Frame = Thread->Thread->CurrentFrame;
+    const auto Generation = Frame->WasmSignalRestoreGeneration;
+    Thread->SignalInfo.Delegator->CheckWasmPendingSignals(Thread->Thread);
+    if (Frame->WasmSignalRestoreGeneration != Generation) {
+      return -EINTR;
+    }
+    // Some pending signals originate outside the retained queue.
+    if (Thread->SignalInfo.PendingSignals & ~Thread->SignalInfo.CurrentSignalMask.Val) {
+      CheckForPendingSignals(Thread);
+      if (Frame->WasmSignalRestoreGeneration != Generation) {
+        return -EINTR;
+      }
+    }
   }
   const uint64_t HostMask = MaskScope.HostMask();
   const long Result = Wafex::HostSyscall(SYS_ppoll, 0, 0, 0, reinterpret_cast<long>(&HostMask), sizeof(HostMask));

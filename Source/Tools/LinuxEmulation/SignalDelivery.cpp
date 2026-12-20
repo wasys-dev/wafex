@@ -456,6 +456,7 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   ArchHelpers::Context::ContextBackup Backup {};
   std::memcpy(&Backup.GuestState, &Frame->State, sizeof(Frame->State));
   const uint64_t CurrentGuestMask = FilterGuestSignalMask(ThreadObject->SignalInfo.CurrentSignalMask.Val);
+  const bool TemporarySyscallMask = SavedSyscallSignalMask.has_value();
   if (SavedSyscallSignalMask.has_value()) {
     Backup.sa_mask = FilterGuestSignalMask(*SavedSyscallSignalMask);
     SavedSyscallSignalMask.reset();
@@ -493,7 +494,11 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   }
 
   const bool HasKernelSyscall = HasKernelSignalFrame && (SyscallSnapshot.Flags & WasmSignals::ValidSyscall) != 0;
-  const bool HasInterruptedSyscall = HasKernelSyscall && OriginalSyscallDepth != 0;
+  // A retained signal can be dispatched synthetically while sigsuspend is
+  // still executing. It has no kernel signal frame to snapshot or finish, but
+  // its guest frame must resume after the syscall with EINTR.
+  const bool SyntheticSuspend = !HasKernelSignalFrame && TemporarySyscallMask && OriginalSyscallDepth != 0;
+  const bool HasInterruptedSyscall = (HasKernelSyscall && OriginalSyscallDepth != 0) || SyntheticSuspend;
   const bool RestartInterruptedSyscall = HasKernelSyscall && (SyscallSnapshot.Flags & WasmSignals::RestartSyscall) != 0;
   uint64_t ExpectedReturnRIP = OriginalRIP;
   uint64_t ExpectedReturnRAX = Is64Bit ? OriginalRAX : static_cast<uint32_t>(OriginalRAX);
@@ -503,8 +508,8 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
       ExpectedReturnRAX = OriginalRAX;
     } else {
       ExpectedReturnRIP = IsArm64Guest ? OriginalRIP : IncrementGuestRIP(OriginalRIP, Is64Bit);
-      ExpectedReturnRAX = Is64Bit ? static_cast<uint64_t>(SyscallSnapshot.Result)
-                                  : static_cast<uint32_t>(SyscallSnapshot.Result);
+      const auto Result = SyntheticSuspend ? -EINTR : SyscallSnapshot.Result;
+      ExpectedReturnRAX = Is64Bit ? static_cast<uint64_t>(Result) : static_cast<uint32_t>(Result);
     }
   }
   Backup.OriginalRIP = ExpectedReturnRIP;
@@ -699,7 +704,7 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     FlattenedSignalStack.push_back(std::move(Entry));
     StoreHostSignalMask(HostContext, HostMaskForHandler);
     HostMaskScope.KeepMaskOnExit(HostMaskForHandler);
-    if (HasInterruptedSyscall) {
+    if (HasInterruptedSyscall && HasKernelSignalFrame) {
       const WasmSignals::SignalSyscallState FinishState {
         .Result = -EINTR,
         .Flags = WasmSignals::ValidSyscall,
@@ -833,7 +838,7 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     FlattenedSignalStack.push_back(std::move(Entry));
     StoreHostSignalMask(HostContext, HostMaskForHandler);
     HostMaskScope.KeepMaskOnExit(HostMaskForHandler);
-    if (HasInterruptedSyscall) {
+    if (HasInterruptedSyscall && HasKernelSignalFrame) {
       const WasmSignals::SignalSyscallState FinishState {
         .Result = -EINTR,
         .Flags = WasmSignals::ValidSyscall,
