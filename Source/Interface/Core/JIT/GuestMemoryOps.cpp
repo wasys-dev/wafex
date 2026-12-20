@@ -257,10 +257,10 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
       Operation != WasmGuestAtomicOperation::Negate) {
     auto& Function = Context.Function;
     // Stack holds [address, value, expected].
-    Function.LocalSet(WasmScratchLocal2);
-    Function.LocalSet(WasmScratchLocal1);
-    Function.LocalTee(WasmScratchLocal0);
     if (Operation == WasmGuestAtomicOperation::CompareExchange) {
+      // Wasm atomic cmpxchg expects [address, expected, value].
+      Function.LocalSet(WasmScratchLocal2);
+      Function.LocalSet(WasmScratchLocal1);
       Function.LocalGet(WasmScratchLocal2);
       Function.LocalGet(WasmScratchLocal1);
       switch (Width) {
@@ -270,7 +270,8 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
       case 8: Require(Function.I64AtomicRmwCmpxchg(0), "Wasm64 flat atomic cmpxchg64"); break;
       }
     } else {
-      Function.LocalGet(WasmScratchLocal1);
+      // Non-cmpxchg Wasm atomic RMW consumes [address, value] directly; drop unused expected.
+      Function.Drop();
       if (Operation == WasmGuestAtomicOperation::Clear) {
         Function.I64Const(-1);
         Function.I64Xor();
