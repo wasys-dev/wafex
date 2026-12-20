@@ -573,12 +573,13 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     if (POp->Op == IR::OP_BEGINBLOCK) {
       break;
     }
-    if (POp->Op == IR::OP_GUESTOPCODE || POp->Op == IR::OP_INLINECONSTANT ||
-        POp->Op == IR::OP_CONSTANT || POp->Op == IR::OP_INVALIDATEFLAGS) {
+    // A materialized constant can reuse a register that previously held a
+    // base address. Replay that write to invalidate the stale expression.
+    if (POp->Op == IR::OP_GUESTOPCODE || POp->Op == IR::OP_INLINECONSTANT || POp->Op == IR::OP_INVALIDATEFLAGS) {
       continue;
     }
     if (POp->Size == IR::OpSize::i64Bit &&
-        (POp->Op == IR::OP_ADD || POp->Op == IR::OP_SUB || POp->Op == IR::OP_ADDSHIFT ||
+        (POp->Op == IR::OP_CONSTANT || POp->Op == IR::OP_ADD || POp->Op == IR::OP_SUB || POp->Op == IR::OP_ADDSHIFT ||
          POp->Op == IR::OP_WASMADDRSCALEADD ||
          POp->Op == IR::OP_STOREREGISTER || POp->Op == IR::OP_COPY ||
          (POp->Op == IR::OP_LOADREGISTER && IR.GetOp<IR::IROp_LoadRegister>(PNode)->Class == IR::RegClass::GPR) ||
