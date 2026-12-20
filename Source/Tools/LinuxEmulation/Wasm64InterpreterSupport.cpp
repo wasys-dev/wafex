@@ -6,6 +6,8 @@
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "Interface/Core/GeneratedCodeFork.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
+#include "Tools/LinuxEmulation/GuestInProcessExec.h"
 #include "Tools/LinuxEmulation/GuestZygote.h"
 #include "VDSO_Emulation.h"
 #include "Wasm64InterpreterHooks.h"
@@ -190,7 +192,7 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
       Wafex::ShouldPreserveZygoteCodeCache(
         State->AllowCodeCacheRetention, State->LastExecIdentity, NextIdentity, CurCodeWriteGen);
 
-    FEX::HLE::ResetWasmGuestStateForExec(State->Handler, ThreadObject, Frame, PreserveCodeCache);
+    FEX::HLE::ResetWasmGuestStateForExecWithCacheMode(State->Handler, ThreadObject, Frame, PreserveCodeCache);
     const uint64_t TReset = ZygoteProf ? NowNs() : 0;
 
     FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, ProcessPathStr);

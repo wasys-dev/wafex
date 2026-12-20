@@ -37,7 +37,9 @@ void SetWasmInProcessExecHandler(WasmInProcessExecHandlerFn Handler) noexcept;
 
 void CloseWasmCloexecGuestFDs(std::span<const int> ProtectedFDs) noexcept;
 void ResetWasmGuestStateForExec(SyscallHandler* Handler, ThreadStateObject* ThreadObject,
-                                FEXCore::Core::CpuStateFrame* Frame,
-                                bool PreserveCodeCache = false) noexcept;
+                                FEXCore::Core::CpuStateFrame* Frame) noexcept;
+void ResetWasmGuestStateForExecWithCacheMode(SyscallHandler* Handler, ThreadStateObject* ThreadObject,
+                                             FEXCore::Core::CpuStateFrame* Frame,
+                                             bool PreserveCodeCache) noexcept;
 
 } // namespace FEX::HLE

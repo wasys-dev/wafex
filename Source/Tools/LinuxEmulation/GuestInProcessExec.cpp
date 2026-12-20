@@ -130,8 +130,13 @@ void CloseWasmCloexecGuestFDs(std::span<const int> ProtectedFDs) noexcept {
 }
 
 void ResetWasmGuestStateForExec(SyscallHandler* Handler, ThreadStateObject* ThreadObject,
-                                FEXCore::Core::CpuStateFrame* Frame,
-                                bool PreserveCodeCache) noexcept {
+                                FEXCore::Core::CpuStateFrame* Frame) noexcept {
+  ResetWasmGuestStateForExecWithCacheMode(Handler, ThreadObject, Frame, false);
+}
+
+void ResetWasmGuestStateForExecWithCacheMode(SyscallHandler* Handler, ThreadStateObject* ThreadObject,
+                                             FEXCore::Core::CpuStateFrame* Frame,
+                                             bool PreserveCodeCache) noexcept {
   if (!Handler || !ThreadObject || !Frame || !Frame->Thread) {
     std::_Exit(EXIT_FAILURE);
   }
