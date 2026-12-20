@@ -490,11 +490,15 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
                 const auto SpanHash = CPU::ComputeGuestSpanHash128({SpanPtr, Peek.SpanLen});
                 if (SpanHash.Hi == Peek.CodeHashHi && SpanHash.Lo == Peek.CodeHashLo) {
                   fextl::vector<uint64_t> SpanPages;
-                  const uint64_t FirstPage = GuestRIP & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
-                  const uint64_t LastPage = (GuestRIP + Peek.SpanLen - 1) & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
+                  const uint64_t PageMask = static_cast<uint64_t>(FEXCore::Utils::FEX_PAGE_MASK);
+                  const uint64_t FirstPage = GuestRIP & PageMask;
+                  const uint64_t LastPage = (GuestRIP + Peek.SpanLen - 1) & PageMask;
                   SpanPages.reserve(static_cast<size_t>((LastPage - FirstPage) / FEXCore::Utils::FEX_PAGE_SIZE) + 1);
-                  for (uint64_t P = FirstPage; P <= LastPage; P += FEXCore::Utils::FEX_PAGE_SIZE) {
+                  for (uint64_t P = FirstPage;; P += FEXCore::Utils::FEX_PAGE_SIZE) {
                     SpanPages.push_back(P);
+                    if (P == LastPage) {
+                      break;
+                    }
                   }
                   const bool PagesOk = !UseSoftwareMTrack ||
                     Frame->WasmAddressSpace->MarkCodePagesAndCheckGeneration(SpanPages, GenBefore);
@@ -670,11 +674,12 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
         }
         if (RangeOk && BlockStart == GuestRIP && BlockEnd > BlockStart) {
           const uint64_t RawSpanLen = BlockEnd - BlockStart;
-          const uint64_t FirstPage = GuestRIP & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
-          const uint64_t LastPage = (BlockEnd - 1) & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
+          const uint64_t PageMask = static_cast<uint64_t>(FEXCore::Utils::FEX_PAGE_MASK);
+          const uint64_t FirstPage = GuestRIP & PageMask;
+          const uint64_t LastPage = (BlockEnd - 1) & PageMask;
           bool ExtraPagesCovered = true;
           for (uint64_t ExtraPage : ExtraCodePages) {
-            const uint64_t AlignedExtra = ExtraPage & ~uint64_t{FEXCore::Utils::FEX_PAGE_MASK};
+            const uint64_t AlignedExtra = ExtraPage & PageMask;
             if (AlignedExtra < FirstPage || AlignedExtra > LastPage) {
               ExtraPagesCovered = false;
               break;
