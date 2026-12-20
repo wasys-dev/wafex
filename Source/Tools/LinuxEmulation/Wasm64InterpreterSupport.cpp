@@ -5,6 +5,7 @@
 #include "ELFCodeLoader.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
+#include "Interface/Core/FrameProfile.h"
 #include "Interface/Core/GeneratedCodeFork.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Tools/LinuxEmulation/GuestInProcessExec.h"
@@ -294,17 +295,32 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
           return V && V[0] == '1';
         }();
         uint64_t ExecT0 = 0;
+        FEXCore::CPU::WasmThreadFrameProfile ProfBefore {};
         if (ZygoteProfExec) {
           struct timespec Ts {};
           ::clock_gettime(CLOCK_MONOTONIC, &Ts);
           ExecT0 = static_cast<uint64_t>(Ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(Ts.tv_nsec);
+          ProfBefore = FEXCore::CPU::WafexGetThreadFrameProfile();
         }
         CTX->ExecuteThread(ParentThread);
         if (ZygoteProfExec) {
           struct timespec Ts {};
           ::clock_gettime(CLOCK_MONOTONIC, &Ts);
           const uint64_t ExecT1 = static_cast<uint64_t>(Ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(Ts.tv_nsec);
-          std::fprintf(stderr, "[zygote-prof] exec=%.2f\n", (ExecT1 - ExecT0) / 1e6);
+          const auto& ProfAfter = FEXCore::CPU::WafexGetThreadFrameProfile();
+          std::fprintf(stderr,
+                       "[zygote-prof] exec=%.2f disp=%llu comp=%llu comp_ms=%.2f jit_ms=%.2f sys=%llu sys_ms=%.2f tail_slow=%llu ld_slow=%llu st_slow=%llu faults=%llu\n",
+                       (ExecT1 - ExecT0) / 1e6,
+                       static_cast<unsigned long long>(ProfAfter.DispIters - ProfBefore.DispIters),
+                       static_cast<unsigned long long>(ProfAfter.CompileCount - ProfBefore.CompileCount),
+                       (ProfAfter.CompileNs - ProfBefore.CompileNs) / 1e6,
+                       (ProfAfter.JitNs - ProfBefore.JitNs) / 1e6,
+                       static_cast<unsigned long long>(ProfAfter.SysOtherCount - ProfBefore.SysOtherCount),
+                       (ProfAfter.SysOtherNs - ProfBefore.SysOtherNs) / 1e6,
+                       static_cast<unsigned long long>(ProfAfter.TailSlowCount - ProfBefore.TailSlowCount),
+                       static_cast<unsigned long long>(ProfAfter.MemSlowLoadCount - ProfBefore.MemSlowLoadCount),
+                       static_cast<unsigned long long>(ProfAfter.MemSlowStoreCount - ProfBefore.MemSlowStoreCount),
+                       static_cast<unsigned long long>(ProfAfter.FaultCount - ProfBefore.FaultCount));
         }
         return 0;
       };
