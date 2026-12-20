@@ -4,6 +4,7 @@
 // This optional bridge has no native import stubs or default dispatcher role.
 #if defined(__wasm64__)
 #include "Interface/Core/CodeManager.h"
+#include "Interface/Core/GuestPreIRCache.h"
 
 #include <atomic>
 #include <cstddef>
@@ -44,6 +45,11 @@ public:
   bool BeginForkChildReset();
   bool FinishForkChildReset();
   bool ShouldEvictBeforeCompilation() const;
+  uint64_t PeekGuestPreIR(GuestPreIRRecord& Record);
+  bool BindGuestPreIR(uint32_t Generation, uint64_t CandidateToken, uint64_t ExpectedCodeHashLo, uint64_t& OutSlot);
+  bool RecordGuestPreIR(uint32_t Generation, const GuestPreIRRecord& Record);
+  uint32_t LastGeneration() const noexcept { return LastSuccessfulGeneration; }
+  bool HasGeneration() const noexcept { return HasSuccessfulGeneration; }
 
 private:
   struct SlotRecord {

@@ -250,6 +250,61 @@ bool GeneratedCodeTransport::ShouldEvictBeforeCompilation() const {
          (OccupiedSlots >= SlotWatermark || LiveModuleBytes >= ByteWatermark);
 }
 
+uint64_t GeneratedCodeTransport::PeekGuestPreIR(GuestPreIRRecord& Record) {
+  if (!IsOwnedByCurrentThread() || ID == 0 || Poisoned || ForkChildResetting) {
+    return 0;
+  }
+  return fex_jit_publish(
+    ID, 0, reinterpret_cast<uint8_t const*>(&Record), sizeof(Record),
+    static_cast<uint32_t>(kGuestPreIRPeek));
+}
+
+bool GeneratedCodeTransport::BindGuestPreIR(uint32_t Generation, uint64_t CandidateToken,
+                                            uint64_t ExpectedCodeHashLo, uint64_t& OutSlot) {
+  OutSlot = 0;
+  if (CandidateToken == 0 || !ClaimOwnerForCommit() || Poisoned || ForkChildResetting) {
+    return false;
+  }
+  if ((HasSuccessfulGeneration && Generation <= LastSuccessfulGeneration) ||
+      OccupiedSlots >= Cfg.MaximumSlots) {
+    return false;
+  }
+  if (ID == 0 && !CreateOwnedArena()) {
+    OwnerToken.store(0, std::memory_order_release);
+    return false;
+  }
+  GuestPreIRBindRequest Req {CandidateToken, ExpectedCodeHashLo};
+  const uint64_t Slot = fex_jit_publish(
+    ID, Generation, reinterpret_cast<uint8_t const*>(&Req), sizeof(Req),
+    static_cast<uint32_t>(kGuestPreIRBind));
+  if (Slot == 0) {
+    return false;
+  }
+  if (Slot > Cfg.MaximumSlots || Slots[Slot].Occupied) {
+    Poisoned = true;
+    if (fex_jit_release(ID, Generation) != 1 || (Slot <= Cfg.MaximumSlots && Slots[Slot].Occupied)) {
+      std::terminate();
+    }
+    return false;
+  }
+  Slots[Slot] = {Generation, 0, 1, true, 0};
+  OccupiedSlots += 1;
+  LastSuccessfulGeneration = Generation;
+  HasSuccessfulGeneration = true;
+  OutSlot = Slot;
+  return true;
+}
+
+bool GeneratedCodeTransport::RecordGuestPreIR(uint32_t Generation, const GuestPreIRRecord& Record) {
+  if (!IsOwnedByCurrentThread() || ID == 0 || Poisoned || ForkChildResetting ||
+      !ValidateGuestPreIRSpan(Record.GuestRIP, Record.SpanLen)) {
+    return false;
+  }
+  return fex_jit_publish(
+    ID, Generation, reinterpret_cast<uint8_t const*>(&Record), sizeof(Record),
+    static_cast<uint32_t>(kGuestPreIRRecord)) != 0;
+}
+
 std::vector<uint64_t> GeneratedCodeTransport::SelectEvictionSlots() {
   if (!ShouldEvictBeforeCompilation()) {
     return {};

@@ -939,6 +939,10 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   target_include_directories(TestPersistentBlockCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME PersistentBlockCache COMMAND TestPersistentBlockCache)
 
+  add_executable(TestGuestPreIRCache unittests/TestGuestPreIRCache.cpp)
+  target_include_directories(TestGuestPreIRCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME GuestPreIRCache COMMAND TestGuestPreIRCache)
+
   add_executable(TestGuestMemoryCache unittests/TestGuestMemoryCache.cpp)
   target_include_directories(TestGuestMemoryCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME GuestMemoryCache COMMAND TestGuestMemoryCache)
