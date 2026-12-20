@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 
@@ -358,7 +359,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     Frame->WasmAddressSpace != nullptr &&
     Frame->WasmAddressSpace->PermissionsEnabledFast();
 
-  constexpr uint32_t MaxMTrackCompileAttempts = 32;
+  constexpr uint32_t MaxMTrackCompileAttempts = 64;
   for (uint32_t Attempt = 0; Attempt < MaxMTrackCompileAttempts; ++Attempt) {
     fextl::vector<uint64_t> RetryInvalidatePages;
     {
@@ -593,6 +594,9 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
           }
 #endif
           if (Attempt + 1 < MaxMTrackCompileAttempts) {
+            if (Attempt >= 4) {
+              std::this_thread::yield();
+            }
             continue;
           }
           {
@@ -710,6 +714,9 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     if (!RetryInvalidatePages.empty() && SyscallHandler != nullptr) {
       for (const uint64_t CodePage : RetryInvalidatePages) {
         SyscallHandler->InvalidateGuestCodeRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
+      }
+      if (Attempt >= 4 && Attempt + 1 < MaxMTrackCompileAttempts) {
+        std::this_thread::yield();
       }
     }
   }

@@ -476,6 +476,9 @@ bool WasmGuestAddressSpace::MarkCodePagesAndCheckGeneration(std::span<const uint
       try {
         SpareHigh.reserve(NeededHighCapacity);
       } catch (...) {
+        static constexpr char OomMsg[] = "[fex-compile-fail] reason=mtrack_spare_high_oom\n";
+        const auto Ignored = ::write(STDERR_FILENO, OomMsg, sizeof(OomMsg) - 1);
+        (void)Ignored;
         return false;
       }
     }
