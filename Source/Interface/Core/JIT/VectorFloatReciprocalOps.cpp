@@ -196,6 +196,21 @@ namespace {
     const uint32_t DestinationLocal = VectorFloatReciprocalDestinationLocal(CodeNode);
     auto& Function = Context.Function;
 
+    if (IsSSEApproximation && Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      constexpr std::array<uint8_t, 16> F32x4OneVector {
+        0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x80, 0x3f,
+        0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x80, 0x3f,
+      };
+      Function.V128Const(F32x4OneVector);
+      EmitFPRValue(Function, Context.IR, Op->Vector);
+      if (ReciprocalSquareRoot) {
+        Function.F32x4Sqrt();
+      }
+      Function.F32x4Div();
+      Function.LocalSet(DestinationLocal);
+      return;
+    }
+
     // Build the result directly on the Wasm operand stack from a zero vector
     // so source/destination aliasing is safe and unused upper lanes are zero.
     Function.V128Const(std::array<uint8_t, 16> {});

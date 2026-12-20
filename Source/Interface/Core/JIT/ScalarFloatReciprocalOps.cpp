@@ -42,6 +42,20 @@ namespace {
 
     auto& Function = Context.Function;
 
+    if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+      EmitFPRValue(Function, Context.IR, Vector1);
+      Function.F32Const(1.0f);
+      EmitFPRValue(Function, Context.IR, Vector2);
+      Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract native scalar reciprocal input");
+      if (ReciprocalSquareRoot) {
+        Function.F32Sqrt();
+      }
+      Function.F32Div();
+      Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert native scalar reciprocal result");
+      Function.LocalSet(ScalarFloatReciprocalDestinationLocal(CodeNode));
+      return;
+    }
+
     // Keep Vector1 on the Wasm stack while the scalar helper reads Vector2.
     // This reads both inputs before the final write, including when post-RA
     // aliases the destination with either source.
