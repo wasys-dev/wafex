@@ -979,7 +979,10 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
       EmitSpanAddr();
       Fn.LocalTee(WasmMemFastAddrLocal);
       if (S.HasWrite) {
-        const auto [WritePageLocal, WriteDeltaLocal] = Context.GetWriteMruLocals(BaseLocal);
+        const auto [WritePageLocal, WriteDeltaLocal] = Context.HasMultiPageBucketMru
+          ? LoweringContext::GetBucketWriteMruLocals(
+              static_cast<uint32_t>((static_cast<uint64_t>(static_cast<int64_t>(S.Low)) >> WasmMemoryPageShift) & 3u))
+          : Context.GetWriteMruLocals(BaseLocal);
         Fn.LocalGet(WritePageLocal);
         Fn.I64Sub();
         Fn.I64Const(static_cast<int64_t>(MaxOffset));
@@ -1019,6 +1022,52 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
               Fn.LocalGet(WasmMemFastAddrLocal);
               Fn.I64Sub();
               Fn.LocalSet(WriteDeltaLocal);
+            Fn.End();
+          }
+        Fn.End();
+      } else if (Context.HasMultiPageBucketMru) {
+        const uint32_t Bucket =
+          static_cast<uint32_t>((static_cast<uint64_t>(static_cast<int64_t>(S.Low)) >> WasmMemoryPageShift) & 3u);
+        const auto [BucketPageLocal, BucketDeltaLocal] = LoweringContext::GetBucketReadMruLocals(Bucket);
+        Fn.LocalGet(BucketPageLocal);
+        Fn.I64Sub();
+        Fn.I64Const(static_cast<int64_t>(MaxOffset));
+        Fn.I64LeU();
+        Fn.IfLikely();
+          Fn.LocalGet(WasmMemFastAddrLocal);
+          Fn.LocalGet(BucketDeltaLocal);
+          Fn.I64Add();
+          Fn.LocalSet(DestLocal);
+        Fn.Else();
+          Fn.LocalGet(WasmMemFastAddrLocal);
+          Fn.I64Const(static_cast<int64_t>(MaxOffset));
+          Fn.LocalGet(WasmPageCacheLocal);
+          Fn.LocalGet(WasmMemorySeqReadTagLocal);
+          Context.FastMem->EmitCall(Fn, WasmFastMemKind::ProbeReadSpan, 0);
+          Fn.LocalTee(DestLocal);
+          Fn.I64Eqz();
+          if (SlowBranchDepth.has_value()) {
+            Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                    "Wasm64 span bucket read probe could not branch to slow arm");
+            Fn.LocalGet(WasmMemFastAddrLocal);
+            Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+            Fn.I64And();
+            Fn.LocalSet(BucketPageLocal);
+            Fn.LocalGet(DestLocal);
+            Fn.LocalGet(WasmMemFastAddrLocal);
+            Fn.I64Sub();
+            Fn.LocalSet(BucketDeltaLocal);
+          } else {
+            Fn.I32Eqz();
+            Fn.IfLikely();
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+              Fn.I64And();
+              Fn.LocalSet(BucketPageLocal);
+              Fn.LocalGet(DestLocal);
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.I64Sub();
+              Fn.LocalSet(BucketDeltaLocal);
             Fn.End();
           }
         Fn.End();
