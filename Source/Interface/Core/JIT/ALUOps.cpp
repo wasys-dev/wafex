@@ -774,29 +774,41 @@ void LoweringContext::Op_WasmAbs(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
 void LoweringContext::Op_WasmThreeWayCmp(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const auto* Op = IR.GetOp<IR::IROp_WasmThreeWayCmp>(CodeNode);
   const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
-  EmitValue(Function, IR, Op->Src1, GuestEntry);
-  Function.LocalSet(WasmScratchLocal0);
-  EmitValue(Function, IR, Op->Src2, GuestEntry);
-  Function.LocalSet(WasmScratchLocal1);
+  auto ResolveLocal = [&](IR::OrderedNodeWrapper Value, uint32_t Scratch) -> uint32_t {
+    if (!Value.IsInvalid() && !Value.IsImmediate()) {
+      const auto* H = IR.GetOp<IR::IROp_Header>(Value);
+      if (H->Op != IR::IROps::OP_INLINECONSTANT && H->Op != IR::IROps::OP_CONSTANT) {
+        const IR::PhysicalRegister Reg(IR.GetNode(Value));
+        if (Reg.AsRegClass() == IR::RegClass::GPR || Reg.AsRegClass() == IR::RegClass::GPRFixed) {
+          return LocalForRegister(Reg);
+        }
+      }
+    }
+    EmitValue(Function, IR, Value, GuestEntry);
+    Function.LocalSet(Scratch);
+    return Scratch;
+  };
+  const uint32_t Src1Local = ResolveLocal(Op->Src1, WasmScratchLocal0);
+  const uint32_t Src2Local = ResolveLocal(Op->Src2, WasmScratchLocal1);
   if (Op->CompareSize == IR::OpSize::i32Bit) {
-    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(Src1Local);
     Function.I32WrapI64();
-    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalGet(Src2Local);
     Function.I32WrapI64();
     if (Op->Signed) Function.I32GtS(); else Function.I32GtU();
 
-    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(Src1Local);
     Function.I32WrapI64();
-    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalGet(Src2Local);
     Function.I32WrapI64();
     if (Op->Signed) Function.I32LtS(); else Function.I32LtU();
   } else {
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalGet(Src1Local);
+    Function.LocalGet(Src2Local);
     if (Op->Signed) Function.I64GtS(); else Function.I64GtU();
 
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalGet(Src1Local);
+    Function.LocalGet(Src2Local);
     if (Op->Signed) Function.I64LtS(); else Function.I64LtU();
   }
   Function.I32Sub();
@@ -1082,11 +1094,23 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     return;
   }
 
-  EmitValue(Function, IR, Src1, GuestEntry);
-  Function.LocalSet(WasmScratchLocal0);
-  EmitValue(Function, IR, Src2, GuestEntry);
-  Function.LocalSet(WasmScratchLocal1);
-  EmitMultiplyHigh64(Function, WasmScratchLocal0, WasmScratchLocal1, IsSigned);
+  auto ResolveLocal = [&](IR::OrderedNodeWrapper Value, uint32_t Scratch) -> uint32_t {
+    if (!Value.IsInvalid() && !Value.IsImmediate()) {
+      const auto* H = IR.GetOp<IR::IROp_Header>(Value);
+      if (H->Op != IR::IROps::OP_INLINECONSTANT && H->Op != IR::IROps::OP_CONSTANT) {
+        const IR::PhysicalRegister Reg(IR.GetNode(Value));
+        if (Reg.AsRegClass() == IR::RegClass::GPR || Reg.AsRegClass() == IR::RegClass::GPRFixed) {
+          return LocalForRegister(Reg);
+        }
+      }
+    }
+    EmitValue(Function, IR, Value, GuestEntry);
+    Function.LocalSet(Scratch);
+    return Scratch;
+  };
+  const uint32_t Src1Local = ResolveLocal(Src1, WasmScratchLocal0);
+  const uint32_t Src2Local = ResolveLocal(Src2, WasmScratchLocal1);
+  EmitMultiplyHigh64(Function, Src1Local, Src2Local, IsSigned);
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
