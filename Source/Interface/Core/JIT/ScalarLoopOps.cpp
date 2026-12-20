@@ -28,6 +28,7 @@ namespace {
         case IR::OP_BEGINBLOCK:
         case IR::OP_ENDBLOCK:
         case IR::OP_GUESTOPCODE:
+        case IR::OP_INVALIDATEFLAGS:
         case IR::OP_INLINECONSTANT: continue;
         default:
           if (Count == Nodes.size() || (!Count && Op->Op != IR::OP_WASMLOADMEMTSO && Op->Op != IR::OP_STOREMEMTSO)) {

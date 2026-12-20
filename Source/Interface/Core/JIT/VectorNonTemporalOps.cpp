@@ -326,7 +326,8 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
   for (unsigned Steps = 0; Steps < 24 && It != IR.end() && Count < 4; ++Steps, ++It) {
     const auto [Node, Op] = *It;
     if (Op->Op == IR::IROps::OP_GUESTOPCODE || Op->Op == IR::IROps::OP_INLINECONSTANT ||
-        Op->Op == IR::IROps::OP_CONSTANT || Op->Op == IR::IROps::OP_PREFETCH) {
+        Op->Op == IR::IROps::OP_CONSTANT || Op->Op == IR::IROps::OP_INVALIDATEFLAGS ||
+        Op->Op == IR::IROps::OP_PREFETCH) {
       continue;
     }
     if (Op->Op == IR::IROps::OP_ADD || Op->Op == IR::IROps::OP_COPY) {
