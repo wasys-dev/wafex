@@ -22,6 +22,8 @@ class CodeManager;
 // Only the Wasm dispatch owner's backend reaches this quiescent operation.
 void RetireWasm64Slots(CPUBackend& Backend, std::span<const uint64_t> SortedSlots);
 
+void RegisterWasm64AdoptedSlot(CPUBackend& Backend, uint64_t Slot, CodeHandle Handle);
+
 void AttachWasm64PersistentRuntime(CPUBackend& Backend, CodeManager& PersistentManager,
                                  fextl::unordered_map<uint64_t, CodeHandle>& PersistentSlots);
 

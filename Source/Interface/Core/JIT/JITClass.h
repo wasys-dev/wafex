@@ -36,6 +36,8 @@ public:
   // Caller has removed every RIP alias and excluded active generated frames.
   void RetireSlots(std::span<const uint64_t> SortedSlots);
 
+  void RegisterAdoptedSlot(uint64_t Slot, CodeHandle Handle);
+
   void AttachPersistentRuntime(CodeManager& PersistentManager,
                                fextl::unordered_map<uint64_t, CodeHandle>& PersistentSlots);
 

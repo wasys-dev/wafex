@@ -16,6 +16,7 @@
 #include "Interface/Core/TailCache.h"
 
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/HLE/SyscallHandler.h>
 #include <FEXCore/Utils/TypeDefines.h>
@@ -439,12 +440,20 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
 
 #if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
       constexpr uint64_t PreIRJitAbiVersion = CPU::kWafexJitAbiVersion;
-      const uint32_t PreIRGuestArch = Config.Is64BitMode ? 1u : 0u;
+      const auto GuestArch = static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag);
+      const bool IsNonX86Guest =
+        GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::Arm32 ||
+        GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32;
+      const uint32_t PreIRGuestArch =
+        (static_cast<uint32_t>(GuestArch) << 1) | (Config.Is64BitMode ? 1u : 0u);
       const uint64_t PreIRModeFlags = (static_cast<uint64_t>(Config.Is64BitMode) << 0) |
                                       (static_cast<uint64_t>(UseSoftwareMTrack) << 1) |
                                       (static_cast<uint64_t>(Config.TSOEnabled) << 2) |
                                       (static_cast<uint64_t>(Config.VectorTSOEnabled) << 3) |
-                                      (static_cast<uint64_t>(Config.MemcpySetTSOEnabled) << 4);
+                                      (static_cast<uint64_t>(Config.MemcpySetTSOEnabled) << 4) |
+                                      (static_cast<uint64_t>(Is64BitCode) << 5) |
+                                      (static_cast<uint64_t>(IsNonX86Guest) << 6) |
+                                      (static_cast<uint64_t>(GuestArch == FEXCore::GuestArch::Arm64) << 7);
       CPU::GuestPreIRRecord PreIRLookupRec {};
       bool HasPreIRKey = false;
       if (!SingleStep && Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] == 0) {
@@ -479,6 +488,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
                     if (Runtime->Transport.BindGuestPreIR(*NextGen, Token, Peek.CodeHashLo, BoundSlot)) {
                       const CPU::CodeHandle Adopted = Manager.AdoptExternalSlot(*NextGen, BoundSlot);
                       if (Adopted.Valid()) {
+                        CPU::RegisterWasm64AdoptedSlot(*Thread->CPUBackend, BoundSlot, Adopted);
                         const uint64_t EntryKey = FEX::HLE::WafexCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);
                         const fextl::vector<uint64_t> CacheEntryPoints {EntryKey};
                         for (uint64_t CodePage : SpanPages) {

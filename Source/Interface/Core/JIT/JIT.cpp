@@ -233,10 +233,15 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
     EffectiveImports.DirectFunctionBaseIndex = Manager->NextDefinedFunctionIndex();
   }
   // TranslatePage bakes a process-local host mmap address into Wasm64 memarg.offset
-  // (MemoryOps.cpp), which segfaults on cross-process cache replay even with ASLR disabled.
-  // Keep it enabled only for non-cached compilations.
+  // (MemoryOps.cpp), which segfaults or reads wrong data on cross-process cache replay
+  // (PersistentBlockCache AND WAFEX_CODE_ARENA GuestPreIRCache) even with ASLR disabled.
   WasmReadOnlyMemoryReader EffectiveReadOnlyReader = ReadOnlyReader;
-  if (UseBlockCache) {
+#if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
+  constexpr bool CrossProcessPreIRCache = true;
+#else
+  constexpr bool CrossProcessPreIRCache = false;
+#endif
+  if (UseBlockCache || CrossProcessPreIRCache) {
     EffectiveReadOnlyReader.TranslatePage = nullptr;
   }
   uint64_t CacheKeyHi = 0;
@@ -1345,6 +1350,12 @@ void Wasm64JITCore::RetireSlots(std::span<const uint64_t> SortedSlots) {
   (void)Manager->Flush();
 }
 
+void Wasm64JITCore::RegisterAdoptedSlot(uint64_t Slot, CodeHandle Handle) {
+  if (Handle.Valid()) {
+    SlotToHandle.insert_or_assign(Slot, Handle);
+  }
+}
+
 void Wasm64JITCore::AttachPersistentRuntime(CodeManager& PersistentManager,
                                             fextl::unordered_map<uint64_t, CodeHandle>& PersistentSlots) {
   Manager = &PersistentManager;
@@ -1364,6 +1375,10 @@ void Wasm64JITCore::DetachPersistentRuntime(fextl::unordered_map<uint64_t, CodeH
 
 void RetireWasm64Slots(CPUBackend& Backend, std::span<const uint64_t> SortedSlots) {
   static_cast<Wasm64JITCore&>(Backend).RetireSlots(SortedSlots);
+}
+
+void RegisterWasm64AdoptedSlot(CPUBackend& Backend, uint64_t Slot, CodeHandle Handle) {
+  static_cast<Wasm64JITCore&>(Backend).RegisterAdoptedSlot(Slot, Handle);
 }
 
 void AttachWasm64PersistentRuntime(CPUBackend& Backend, CodeManager& PersistentManager,
