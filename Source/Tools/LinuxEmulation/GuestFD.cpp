@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestFD.h"
+#include "Tools/LinuxEmulation/GuestFDKindCache.h"
 
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Interface/Core/Runtime/GuestExecutionScope.h"
@@ -62,10 +63,14 @@ std::uint64_t GuestPipe(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, Crea
   if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestFds)), HostFds, sizeof(HostFds)) != 0) {
     // A successful pipe syscall transfers ownership of both descriptors to
     // the guest. If publishing their numbers fails, revoke that ownership.
+    FEX::HLE::WafexInvalidateGuestFDKind(HostFds[0]);
+    FEX::HLE::WafexInvalidateGuestFDKind(HostFds[1]);
     (void)::close(HostFds[0]);
     (void)::close(HostFds[1]);
     return ErrorResult(EFAULT);
   }
+  FEX::HLE::WafexSetCachedGuestFDKind(HostFds[0], FEX::HLE::GuestFDKind::NonRegular);
+  FEX::HLE::WafexSetCachedGuestFDKind(HostFds[1], FEX::HLE::GuestFDKind::NonRegular);
   return 0;
 }
 } // namespace

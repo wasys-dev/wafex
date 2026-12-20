@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestFileReadSync.h"
+#include "Tools/LinuxEmulation/GuestFDKindCache.h"
 
 #include "Tools/LinuxEmulation/AuxiliaryFileMappingScope.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
@@ -159,13 +160,25 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
     // Fast-path: pipes, sockets, character devices, FIFOs, and regular files
     // whose (st_dev, st_ino) do not match any shared file mapping or writable
     // managed session never need F_DUPFD_CLOEXEC / F_GETFL / CaptureMappings.
+    if (WholeFile && PreStatus == nullptr &&
+        FEX::HLE::WafexGetCachedGuestFDKind(FD) == FEX::HLE::GuestFDKind::NonRegular) {
+      if (Classification != nullptr) {
+        Classification->HasDirectIO = true;
+        Classification->IsDirectIO = false;
+      }
+      return 0;
+    }
     struct stat LocalStatus {};
     const struct stat* StatusPtr = PreStatus;
     if (StatusPtr == nullptr && ::fstat(FD, &LocalStatus) == 0) {
       StatusPtr = &LocalStatus;
     }
     if (StatusPtr != nullptr) {
-      bool SkipSync = !S_ISREG(StatusPtr->st_mode);
+      const bool IsReg = S_ISREG(StatusPtr->st_mode);
+      if (PreStatus == nullptr) {
+        FEX::HLE::WafexSetCachedGuestFDKind(FD, IsReg ? FEX::HLE::GuestFDKind::Regular : FEX::HLE::GuestFDKind::NonRegular);
+      }
+      bool SkipSync = !IsReg;
       if (!SkipSync) {
         bool HasMatchingInode {};
         {

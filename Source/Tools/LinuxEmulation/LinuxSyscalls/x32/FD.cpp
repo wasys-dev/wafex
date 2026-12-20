@@ -5,6 +5,7 @@ tags: LinuxSyscalls|syscalls-x86-32
 $end_info$
 */
 
+#include "Tools/LinuxEmulation/GuestFDKindCache.h"
 #include "LinuxSyscalls/Syscalls.h"
 #if ARCHITECTURE_wasm64
 #include "Tools/LinuxEmulation/GuestFcntl.h"
@@ -643,6 +644,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(dup2, [](FEXCore::Core::CpuStateFrame* Frame, int oldfd, int newfd) -> uint64_t {
     uint64_t Result = ::dup2(oldfd, newfd);
     if (Result != -1) {
+      FEX::HLE::WafexInvalidateGuestFDKind(newfd);
       CheckAndAddFDDuplication(Frame, oldfd, newfd);
     }
     SYSCALL_ERRNO();

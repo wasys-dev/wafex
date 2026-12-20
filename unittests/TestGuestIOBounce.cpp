@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestFileReadSync.h"
+#include "Tools/LinuxEmulation/GuestFDKindCache.h"
 #include "wafex/GuestIOBounce.h"
 #include "Tools/LinuxEmulation/ClassicBPF.cpp"
 
@@ -15,6 +16,8 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include <unistd.h>
+#include <fcntl.h>
 
 int main() {
   // 1. GuestReadFileClassification defaults to unknown mode and DirectIO.
@@ -433,6 +436,68 @@ int main() {
     const std::string MemPairSrc = ReadText("Source/Interface/Core/JIT/MemoryPairOps.cpp");
     assert(MemPairSrc.find("RequirePairOutputLocal(") != std::string::npos);
     assert(MemPairSrc.find("PairElementBytes(") != std::string::npos);
+
+    // 24. GuestFDKindCache skips fstat/sync on cached non-regular FDs and invalidates on FD reuse.
+    FEX::HLE::WafexResetGuestFDKindCache();
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(-1) == FEX::HLE::GuestFDKind::Unknown);
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(FEX::HLE::kGuestFDKindCacheSize) == FEX::HLE::GuestFDKind::Unknown);
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(10) == FEX::HLE::GuestFDKind::Unknown);
+
+    int PipeFds[2] {-1, -1};
+    assert(::pipe(PipeFds) == 0);
+    const int ReusedFD = PipeFds[0];
+    FEX::HLE::WafexSetCachedGuestFDKind(PipeFds[0], FEX::HLE::GuestFDKind::NonRegular);
+    FEX::HLE::WafexSetCachedGuestFDKind(PipeFds[1], FEX::HLE::GuestFDKind::NonRegular);
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(ReusedFD) == FEX::HLE::GuestFDKind::NonRegular);
+
+    // Close the pipe and invalidate: a regular file opened at the same FD must not see NonRegular.
+    FEX::HLE::WafexInvalidateGuestFDKind(PipeFds[0]);
+    ::close(PipeFds[0]);
+    FEX::HLE::WafexInvalidateGuestFDKind(PipeFds[1]);
+    ::close(PipeFds[1]);
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(ReusedFD) == FEX::HLE::GuestFDKind::Unknown);
+
+    const std::string TempPath = (std::filesystem::temp_directory_path() / "wafex_fdkind_test.tmp").string();
+    {
+      std::ofstream Out(TempPath);
+      Out << "hello";
+    }
+    const int RegFD = ::open(TempPath.c_str(), O_RDONLY);
+    assert(RegFD >= 0);
+    struct stat RegStat {};
+    assert(::fstat(RegFD, &RegStat) == 0 && S_ISREG(RegStat.st_mode));
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(RegFD) == FEX::HLE::GuestFDKind::Unknown);
+    FEX::HLE::WafexSetCachedGuestFDKind(RegFD, FEX::HLE::GuestFDKind::Regular);
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(RegFD) == FEX::HLE::GuestFDKind::Regular);
+    FEX::HLE::WafexInvalidateGuestFDKind(RegFD);
+    ::close(RegFD);
+    std::filesystem::remove(TempPath);
+
+    FEX::HLE::WafexSetCachedGuestFDKind(10, FEX::HLE::GuestFDKind::NonRegular);
+    FEX::HLE::WafexSetCachedGuestFDKind(12, FEX::HLE::GuestFDKind::NonRegular);
+    FEX::HLE::WafexSetCachedGuestFDKind(15, FEX::HLE::GuestFDKind::Regular);
+    FEX::HLE::WafexInvalidateGuestFDKindRange(10, 12);
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(10) == FEX::HLE::GuestFDKind::Unknown);
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(12) == FEX::HLE::GuestFDKind::Unknown);
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(15) == FEX::HLE::GuestFDKind::Regular);
+    FEX::HLE::WafexResetGuestFDKindCache();
+    assert(FEX::HLE::WafexGetCachedGuestFDKind(15) == FEX::HLE::GuestFDKind::Unknown);
+
+    const std::string ReadSyncSrc = ReadText("Source/Tools/LinuxEmulation/GuestFileReadSync.cpp");
+    assert(ReadSyncSrc.find("WafexGetCachedGuestFDKind(FD) == FEX::HLE::GuestFDKind::NonRegular") != std::string::npos);
+    assert(ReadSyncSrc.find("WafexSetCachedGuestFDKind(FD,") != std::string::npos);
+    const std::string GuestFDSrc = ReadText("Source/Tools/LinuxEmulation/GuestFD.cpp");
+    assert(GuestFDSrc.find("WafexSetCachedGuestFDKind(HostFds[0], FEX::HLE::GuestFDKind::NonRegular)") != std::string::npos);
+    const std::string SysFDSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FD.cpp");
+    assert(SysFDSrc.find("WafexInvalidateGuestFDKind(fd)") != std::string::npos);
+    assert(SysFDSrc.find("WafexInvalidateGuestFDKind(newfd)") != std::string::npos);
+    assert(SysFDSrc.find("WafexInvalidateGuestFDKindRange(first, last)") != std::string::npos);
+    const std::string X64FDSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x64/FD.cpp");
+    assert(X64FDSrc.find("WafexInvalidateGuestFDKind(newfd)") != std::string::npos);
+    const std::string X32FDSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x32/FD.cpp");
+    assert(X32FDSrc.find("WafexInvalidateGuestFDKind(newfd)") != std::string::npos);
+    const std::string ZygoteSrc = ReadText("Source/Tools/LinuxEmulation/GuestZygote.cpp");
+    assert(ZygoteSrc.find("WafexResetGuestFDKindCache()") != std::string::npos);
   }
 
   return 0;

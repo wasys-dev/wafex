@@ -6,6 +6,7 @@ $end_info$
 */
 
 #include "LinuxSyscalls/FileManagement.h"
+#include "Tools/LinuxEmulation/GuestFDKindCache.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/x64/Syscalls.h"
 #include "LinuxSyscalls/x64/Types.h"
@@ -179,6 +180,9 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL_X64(dup2, [](FEXCore::Core::CpuStateFrame* Frame, int oldfd, int newfd) -> uint64_t {
     uint64_t Result = ::dup2(oldfd, newfd);
+    if (Result != static_cast<uint64_t>(-1)) {
+      FEX::HLE::WafexInvalidateGuestFDKind(newfd);
+    }
     SYSCALL_ERRNO();
   });
 

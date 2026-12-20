@@ -12,6 +12,7 @@ $end_info$
 #if defined(ARCHITECTURE_wasm64)
 #include "Tools/LinuxEmulation/GuestPath.h"
 #include "Tools/LinuxEmulation/GuestFD.h"
+#include "Tools/LinuxEmulation/GuestFDKindCache.h"
 #include "Tools/LinuxEmulation/GuestReadlink.h"
 #include "Tools/LinuxEmulation/GuestAccess.h"
 #include "Tools/LinuxEmulation/GuestFileMutation.h"
@@ -74,6 +75,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   });
 
   REGISTER_SYSCALL_IMPL(close, [](FEXCore::Core::CpuStateFrame* Frame, int fd) -> uint64_t {
+    FEX::HLE::WafexInvalidateGuestFDKind(fd);
     uint64_t Result = FEX::HLE::_SyscallHandler->FM.Close(fd);
     SYSCALL_ERRNO();
   });
@@ -117,6 +119,9 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(dup3, [](FEXCore::Core::CpuStateFrame* Frame, int oldfd, int newfd, int flags) -> uint64_t {
     flags = FEX::HLE::RemapFromX86Flags(flags);
     uint64_t Result = ::dup3(oldfd, newfd, flags);
+    if (Result != static_cast<uint64_t>(-1)) {
+      FEX::HLE::WafexInvalidateGuestFDKind(newfd);
+    }
     SYSCALL_ERRNO();
   });
 
@@ -220,6 +225,7 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     });
 
   REGISTER_SYSCALL_IMPL(close_range, [](FEXCore::Core::CpuStateFrame* Frame, unsigned int first, unsigned int last, unsigned int flags) -> uint64_t {
+    FEX::HLE::WafexInvalidateGuestFDKindRange(first, last);
     uint64_t Result = FEX::HLE::_SyscallHandler->FM.CloseRange(first, last, flags);
     SYSCALL_ERRNO();
   });

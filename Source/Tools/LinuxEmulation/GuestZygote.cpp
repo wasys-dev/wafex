@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "Tools/LinuxEmulation/GuestZygote.h"
+#include "Tools/LinuxEmulation/GuestFDKindCache.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -632,6 +633,7 @@ bool GuestZygoteServer::AcceptAndHandleOneInProcess(const ZygoteExecHandler& Han
   const bool HasSavedCwd = (::getcwd(SavedCwdBuf, sizeof(SavedCwdBuf)) != nullptr);
 
   // Bind passed stdin/stdout/stderr fds for the duration of this request.
+  FEX::HLE::WafexResetGuestFDKindCache();
   for (size_t i = 0; i < Request.Fds.size() && i < 3; ++i) {
     const int TargetFd = static_cast<int>(i);
     if (Request.Fds[i] != TargetFd) {
