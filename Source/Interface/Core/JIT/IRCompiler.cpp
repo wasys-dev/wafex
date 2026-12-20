@@ -10780,7 +10780,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             size_t NextIdx = CurOpIndex + 1;
             while (NextIdx < BlockOps.size()) {
               const auto NOp = BlockOps[NextIdx].second->Op;
-              if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT || NOp == IR::IROps::OP_CONSTANT) {
+              if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
+                  NOp == IR::IROps::OP_CONSTANT ||
+                  (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
                 ++NextIdx;
                 continue;
               }
