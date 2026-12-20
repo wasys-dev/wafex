@@ -614,7 +614,7 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
       continue;
     case IR::OP_COPY: {
       const Register CpDest(Node);
-      if (!IsFPR(CpDest) || CopyCount == Copies.size()) {
+      if (!IsFPR(CpDest) || Count < 8 || CopyCount == Copies.size()) {
         return;
       }
       const auto* Cp = IR.GetOp<IR::IROp_Copy>(Node);
