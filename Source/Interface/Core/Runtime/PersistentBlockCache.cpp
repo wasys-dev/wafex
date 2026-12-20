@@ -363,12 +363,12 @@ bool PersistentBlockCache::Lookup(uint64_t KeyHi, uint64_t KeyLo, uint32_t Guest
           return false;
         }
         OutBytes.assign(View.begin(), View.end());
-        InsertMemoryLocked(Key, OutBytes);
+        if (Cfg.MaxEntries != 0 && OutBytes.size() <= Cfg.MaxMemoryBytes) {
+          InsertMemoryLocked(Key, OutBytes);
+        }
         ++Counters.DiskHits;
         return true;
       }
-      std::vector<uint8_t> Buf(Entry.PayloadSize);
-      size_t Got = 0;
       if (Entry.PayloadSize <= ReadAheadCapacity) {
         if (ReadAheadBuf.empty()) {
           ReadAheadBuf.resize(ReadAheadCapacity);
@@ -377,30 +377,48 @@ bool PersistentBlockCache::Lookup(uint64_t KeyHi, uint64_t KeyLo, uint32_t Guest
           Entry.PayloadOffset >= ReadAheadOffset &&
           Entry.PayloadOffset - ReadAheadOffset <= ReadAheadLen &&
           Entry.PayloadSize <= ReadAheadLen - static_cast<size_t>(Entry.PayloadOffset - ReadAheadOffset);
+        size_t ViewOffset = 0;
+        bool HaveBytes = false;
         if (InWindow) {
-          std::memcpy(Buf.data(), ReadAheadBuf.data() + (Entry.PayloadOffset - ReadAheadOffset), Entry.PayloadSize);
-          Got = Entry.PayloadSize;
+          ViewOffset = static_cast<size_t>(Entry.PayloadOffset - ReadAheadOffset);
+          HaveBytes = true;
         } else {
           ReadAheadOffset = Entry.PayloadOffset;
           ReadAheadLen = PreadExactOrPartial(PackReadFd, ReadAheadBuf.data(), ReadAheadBuf.size(), ReadAheadOffset);
-          if (ReadAheadLen >= Entry.PayloadSize) {
-            std::memcpy(Buf.data(), ReadAheadBuf.data(), Entry.PayloadSize);
-            Got = Entry.PayloadSize;
-          } else {
-            Got = ReadAheadLen;
-          }
+          HaveBytes = ReadAheadLen >= Entry.PayloadSize;
         }
-      } else {
-        Got = PreadExactOrPartial(PackReadFd, Buf.data(), Entry.PayloadSize, Entry.PayloadOffset);
+        if (!HaveBytes) {
+          DiskIndex.erase(DiskIt);
+          ++Counters.CorruptRejections;
+          ++Counters.Misses;
+          return false;
+        }
+        const std::span<const uint8_t> View {ReadAheadBuf.data() + ViewOffset, Entry.PayloadSize};
+        if (HashBytes64(View) != Entry.PayloadHash) {
+          DiskIndex.erase(DiskIt);
+          ++Counters.CorruptRejections;
+          ++Counters.Misses;
+          return false;
+        }
+        OutBytes.assign(View.begin(), View.end());
+        if (Cfg.MaxEntries != 0 && OutBytes.size() <= Cfg.MaxMemoryBytes) {
+          InsertMemoryLocked(Key, OutBytes);
+        }
+        ++Counters.DiskHits;
+        return true;
       }
-      if (Got != Entry.PayloadSize || HashBytes64(Buf) != Entry.PayloadHash) {
+      OutBytes.resize(Entry.PayloadSize);
+      const size_t Got = PreadExactOrPartial(PackReadFd, OutBytes.data(), Entry.PayloadSize, Entry.PayloadOffset);
+      if (Got != Entry.PayloadSize || HashBytes64(OutBytes) != Entry.PayloadHash) {
+        OutBytes.clear();
         DiskIndex.erase(DiskIt);
         ++Counters.CorruptRejections;
         ++Counters.Misses;
         return false;
       }
-      OutBytes = Buf;
-      InsertMemoryLocked(Key, std::move(Buf));
+      if (Cfg.MaxEntries != 0 && OutBytes.size() <= Cfg.MaxMemoryBytes) {
+        InsertMemoryLocked(Key, OutBytes);
+      }
       ++Counters.DiskHits;
       return true;
     }
