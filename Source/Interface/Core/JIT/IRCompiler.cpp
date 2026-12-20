@@ -8678,8 +8678,42 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
           break;
-        case IR::IROps::OP_CARRYINVERT:
         case IR::IROps::OP_RMIFNZCV:
+          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+            DeadFlagSkip[Rev] = 1;
+            const auto* Rmif = IR.GetOp<IR::IROp_RmifNZCV>(Node);
+            if (!Rmif->Src.IsInvalid() && !Rmif->Src.IsImmediate()) {
+              const IR::Ref ValNode = IR.GetNode(Rmif->Src);
+              if (ValNode->GetUses() == 1) {
+                const size_t Limit = Rev > 16 ? Rev - 16 : 0;
+                for (size_t Scan = Rev; Scan-- > Limit;) {
+                  if (BlockOps[Scan].first == ValNode) {
+                    const auto ScanOp = BlockOps[Scan].second->Op;
+                    const bool ScanIsDeferred =
+                      (DeferredTail && DeferredTail->ShouldSkip(Scan)) ||
+                      (DeferredCondTail &&
+                       (Scan == DeferredCondTail->TriggerIdx || DeferredCondTail->ShouldSkip(Scan))) ||
+                      (DeferredReturnFlags &&
+                       (Scan == DeferredReturnFlags->AluIdx || DeferredReturnFlags->ShouldSkip(Scan)));
+                    if (!ScanIsDeferred &&
+                        (ScanOp == IR::IROps::OP_XOR || ScanOp == IR::IROps::OP_NOT ||
+                         ScanOp == IR::IROps::OP_LSHR || ScanOp == IR::IROps::OP_BFE) &&
+                        BlockOps[Scan].second->Size <= IR::OpSize::i64Bit) {
+                      const IR::PhysicalRegister HelperDest(ValNode);
+                      if (!HelperDest.IsInvalid() && HelperDest.AsRegClass() == IR::RegClass::GPR) {
+                        DeadFlagSkip[Scan] = 1;
+                      }
+                    }
+                    break;
+                  }
+                }
+              }
+            }
+          } else {
+            Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
+          }
+          break;
+        case IR::IROps::OP_CARRYINVERT:
         case IR::IROps::OP_SETSMALLNZV:
         case IR::IROps::OP_CONDSUBNZCV:
         case IR::IROps::OP_CONDADDNZCV:
