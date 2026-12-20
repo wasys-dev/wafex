@@ -68,6 +68,33 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
 
   const uint32_t DestinationLocal = DeadResult ? 0 : VectorDestinationLocal(CodeNode);
 
+  if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+    if (DeadResult) {
+      return;
+    }
+    EmitVectorValue(Context.Function, Context.IR, Op->Vector, Context.GuestEntry);
+    EmitValue(Context.Function, Context.IR, Op->Src, Context.GuestEntry);
+    if (DestinationElementBytes == sizeof(float)) {
+      if (SourceElementBytes == sizeof(int32_t)) {
+        Context.Function.I32WrapI64();
+        Context.Function.F32ConvertI32S();
+      } else {
+        Context.Function.F32ConvertI64S();
+      }
+      Require(Context.Function.F32x4ReplaceLane(0), "Wasm64 could not encode fast f32 integer-to-float conversion");
+    } else {
+      if (SourceElementBytes == sizeof(int32_t)) {
+        Context.Function.I32WrapI64();
+        Context.Function.F64ConvertI32S();
+      } else {
+        Context.Function.F64ConvertI64S();
+      }
+      Require(Context.Function.F64x2ReplaceLane(0), "Wasm64 could not encode fast f64 integer-to-float conversion");
+    }
+    Context.Function.LocalSet(DestinationLocal);
+    return;
+  }
+
   // Keep the original vector in a dedicated local until the exception check
   // passes when the result is live. The destination may differ from Vector for
   // VEX encodings, and an unmasked precision fault must not modify either.
@@ -105,11 +132,6 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
     }
     Context.Function.LocalSet(DestinationLocal);
   };
-
-  if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
-    EmitFastBody();
-    return;
-  }
 
   EmitCheckDefaultMXCSR(Context);
   Context.Function.IfLikely();

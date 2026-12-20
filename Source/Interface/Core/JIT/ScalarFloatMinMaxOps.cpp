@@ -169,6 +169,38 @@ namespace {
     Require(IsF32 || IROp->ElementSize == IR::OpSize::i64Bit, "Wasm64 scalar float min/max supports only f32/f64 elements (got {} bits)",
             static_cast<uint8_t>(IROp->ElementSize) * 8);
 
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      if (DeadResult) {
+        return;
+      }
+      if (SameOperand) {
+        EmitFPRValue(Function, Context.IR, Vector1);
+      } else {
+        EmitFPRValue(Function, Context.IR, Vector1);
+        EmitFPRValue(Function, Context.IR, Vector2);
+        EmitFPRValue(Function, Context.IR, Vector1);
+        if (IsF32) {
+          if (IsMin) {
+            Function.F32x4PMin();
+          } else {
+            Function.F32x4PMax();
+          }
+          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
+          Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert fast scalar f32 min/max result lane");
+        } else {
+          if (IsMin) {
+            Function.F64x2PMin();
+          } else {
+            Function.F64x2PMax();
+          }
+          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
+          Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert fast scalar f64 min/max result lane");
+        }
+      }
+      Function.LocalSet(DestinationLocal);
+      return;
+    }
+
     EmitFPRValue(Function, Context.IR, Vector1);
     Function.LocalSet(WasmSystemVectorLocal);
     if (!SameOperand) {
@@ -206,11 +238,6 @@ namespace {
       }
       Function.LocalSet(DestinationLocal);
     };
-
-    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
-      EmitFastBody();
-      return;
-    }
 
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
