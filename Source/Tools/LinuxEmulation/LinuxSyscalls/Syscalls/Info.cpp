@@ -11,6 +11,7 @@ $end_info$
 
 #if defined(ARCHITECTURE_wasm64)
 #include "Tools/LinuxEmulation/UserMemory.h"
+#include <FEXCore/Core/GuestArch.h>
 #endif
 
 #include <FEXCore/Utils/LogManager.h>
@@ -78,6 +79,14 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
       strcpy(Output->machine, "x86_64");
     }
 #if defined(ARCHITECTURE_wasm64)
+    // The same syscall table serves several guest ISAs on Wasm64.
+    switch (static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag)) {
+    case FEXCore::GuestArch::Arm64: strcpy(Output->machine, "aarch64"); break;
+    case FEXCore::GuestArch::Arm32: strcpy(Output->machine, "armv7l"); break;
+    case FEXCore::GuestArch::RiscV64: strcpy(Output->machine, "riscv64"); break;
+    case FEXCore::GuestArch::RiscV32: strcpy(Output->machine, "riscv32"); break;
+    default: break; // Preserve the x86 personality handling above.
+    }
     if (Wasm64CopyToUser(buf, Output, sizeof(*Output)) != 0) {
       return -EFAULT;
     }
