@@ -21,7 +21,9 @@
 #include <FEXHeaderUtils/Filesystem.h>
 
 #include <array>
+#include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <fcntl.h>
 #include <memory>
 #include <optional>
@@ -126,6 +128,17 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     }
     FilteredEnvp.push_back(nullptr);
 
+    static const bool ZygoteProf = []() noexcept {
+      const char* V = std::getenv("WAFEX_ZYGOTE_PROF");
+      return V && V[0] == '1';
+    }();
+    auto NowNs = []() noexcept -> uint64_t {
+      struct timespec Ts {};
+      ::clock_gettime(CLOCK_MONOTONIC, &Ts);
+      return static_cast<uint64_t>(Ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(Ts.tv_nsec);
+    };
+    const uint64_t T0 = ZygoteProf ? NowNs() : 0;
+
     auto NewLoader = std::make_unique<ELFCodeLoader>(
       ProcessPathStr, LoaderFD, *State->LDPath, NewArgs, *State->ParsedArgs,
       Req.Envp ? FilteredEnvp.data() : nullptr, State->Environment, false, Req.GuestName);
@@ -133,6 +146,7 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
       NewLoader->CloseFDs();
       return static_cast<std::uint64_t>(-ENOEXEC);
     }
+    const uint64_t TLoader = ZygoteProf ? NowNs() : 0;
 
     const int* ZygoteFDs = Wafex::GetZygoteInProcessProtectedFds();
     const std::array<int, 12> ProtectedFDs {
@@ -150,9 +164,11 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
       ZygoteFDs[4],
     };
     FEX::HLE::CloseWasmCloexecGuestFDs(ProtectedFDs);
+    const uint64_t TCloseFd = ZygoteProf ? NowNs() : 0;
 
     auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
     FEX::HLE::ResetWasmGuestStateForExec(State->Handler, ThreadObject, Frame);
+    const uint64_t TReset = ZygoteProf ? NowNs() : 0;
 
     FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, ProcessPathStr);
     FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, ProgramName);
@@ -165,9 +181,17 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     State->SignalDelegation->SetVDSOSymbols();
     NewLoader->SetVDSOBase(NewVDSO.VDSOBase);
     NewLoader->CalculateHWCaps(State->CTX);
+    const uint64_t TVdso = ZygoteProf ? NowNs() : 0;
 
     if (!NewLoader->MapMemory(State->Handler, Frame->Thread)) {
       std::_Exit(127);
+    }
+    const uint64_t TMap = ZygoteProf ? NowNs() : 0;
+    if (ZygoteProf) {
+      std::fprintf(stderr, "[zygote-prof] load=%.2f closefd=%.2f reset=%.2f vdso=%.2f map=%.2f\n",
+                   (TLoader - T0) / 1e6, (TCloseFd - TLoader) / 1e6,
+                   (TReset - TCloseFd) / 1e6, (TVdso - TReset) / 1e6,
+                   (TMap - TVdso) / 1e6);
     }
 
     auto BRKInfo = NewLoader->GetBRKInfo();
@@ -232,7 +256,23 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
         if (!LoadRes.has_value() || *LoadRes != 0) {
           return 126;
         }
+        static const bool ZygoteProfExec = []() noexcept {
+          const char* V = std::getenv("WAFEX_ZYGOTE_PROF");
+          return V && V[0] == '1';
+        }();
+        uint64_t ExecT0 = 0;
+        if (ZygoteProfExec) {
+          struct timespec Ts {};
+          ::clock_gettime(CLOCK_MONOTONIC, &Ts);
+          ExecT0 = static_cast<uint64_t>(Ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(Ts.tv_nsec);
+        }
         CTX->ExecuteThread(ParentThread);
+        if (ZygoteProfExec) {
+          struct timespec Ts {};
+          ::clock_gettime(CLOCK_MONOTONIC, &Ts);
+          const uint64_t ExecT1 = static_cast<uint64_t>(Ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(Ts.tv_nsec);
+          std::fprintf(stderr, "[zygote-prof] exec=%.2f\n", (ExecT1 - ExecT0) / 1e6);
+        }
         return 0;
       };
       if (UseInProcess) {
