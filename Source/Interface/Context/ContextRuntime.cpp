@@ -12,6 +12,7 @@
 #include "Interface/Core/Runtime/GuestThreadSegments.h"
 #include "Interface/Core/GeneratedCodeFork.h"
 #include "Interface/Core/GuestPreIRCache.h"
+#include "Interface/Core/Helpers/InstructionFetch.h"
 #include "Interface/Core/TailCache.h"
 
 #include <FEXCore/Core/CoreState.h>
