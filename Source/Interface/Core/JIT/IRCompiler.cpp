@@ -9314,11 +9314,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           const auto Cond = DeferredCondTail->EffectiveCond;
           const bool Same = IsSameOperand(DeferredCondTail->Cmp1, DeferredCondTail->Cmp2);
           if (Width == 32) {
-            EmitValue(Function, IR, DeferredCondTail->Cmp1, GuestEntry);
-            Function.I32WrapI64();
+            EmitI32Value(Function, IR, DeferredCondTail->Cmp1, GuestEntry);
             if (!Same) {
-              EmitValue(Function, IR, DeferredCondTail->Cmp2, GuestEntry);
-              Function.I32WrapI64();
+              EmitI32Value(Function, IR, DeferredCondTail->Cmp2, GuestEntry);
               Function.I32And();
             }
             switch (Cond) {

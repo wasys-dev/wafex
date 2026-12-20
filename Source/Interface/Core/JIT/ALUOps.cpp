@@ -116,11 +116,9 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
     const uint32_t Width = IR::OpSizeAsBits(ActiveFusedNZCVSelect->CompareSize);
     const bool Same = IsSameOperand(ActiveFusedNZCVSelect->Cmp1, ActiveFusedNZCVSelect->Cmp2);
     if (Width == 32) {
-      EmitValue(Function, IR, ActiveFusedNZCVSelect->Cmp1, GuestEntry);
-      Function.I32WrapI64();
+      EmitI32Value(Function, IR, ActiveFusedNZCVSelect->Cmp1, GuestEntry);
       if (!Same) {
-        EmitValue(Function, IR, ActiveFusedNZCVSelect->Cmp2, GuestEntry);
-        Function.I32WrapI64();
+        EmitI32Value(Function, IR, ActiveFusedNZCVSelect->Cmp2, GuestEntry);
         Function.I32And();
       }
       switch (Cond) {
