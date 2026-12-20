@@ -8312,8 +8312,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (CheckTF && Block.Header->EntryPoint) {
         EmitSingleStepEntryCheck(Context);
       }
-      if (Block.SelfLoopBranch && GuestAddressSize == IR::OpSize::i32Bit) {
-        EmitScalarLoopPrefix(Context, Block.Node);
+      if (Block.SelfLoopBranch && !CheckTF) {
+        if (GuestAddressSize == IR::OpSize::i32Bit) {
+          EmitScalarLoopPrefix(Context, Block.Node);
+        } else if (GuestAddressSize == IR::OpSize::i64Bit && Context.FastMem && Context.HasHoistedPageCache) {
+          EmitByteSumLoopPrefix(Context, Block.Node);
+        }
       }
     }
     Context.BlockBodyDepth = Function.CurrentControlDepth();

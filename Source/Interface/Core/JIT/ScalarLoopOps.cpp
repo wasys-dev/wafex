@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 #include "ScalarLoopOps.h"
+#include "Interface/Core/Runtime/GuestMemoryCache.h"
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
@@ -178,5 +179,265 @@ void EmitScalarLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     Advance(Input);
   }
   Function.End();
+}
+
+void EmitByteSumLoopPrefix(LoweringContext& Context, IR::Ref Block) {
+  if (!Context.FastMem || !Context.HasHoistedPageCache || Context.GuestAddressSize != IR::OpSize::i64Bit) {
+    return;
+  }
+  auto& IR = Context.IR;
+  auto IsFixedGPR = [](Register Reg) noexcept {
+    return Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < 16;
+  };
+  auto TryConst64 = [&](IR::OrderedNodeWrapper W, uint64_t& Out) noexcept -> bool {
+    if (W.IsInvalid() || W.IsImmediate()) {
+      return false;
+    }
+    const auto* H = IR.GetOp<IR::IROp_Header>(W);
+    if (H->Op == IR::OP_INLINECONSTANT) {
+      Out = IR.GetOp<IR::IROp_InlineConstant>(W)->Constant;
+      return true;
+    }
+    if (H->Op == IR::OP_CONSTANT) {
+      Out = IR.GetOp<IR::IROp_Constant>(W)->Constant;
+      return true;
+    }
+    return false;
+  };
+
+  // Match the exact 4-op post-RA byte-sum self-loop:
+  //   Val = Load8U(Ptr)
+  //   Ptr = Add(i64, Ptr, 1)
+  //   Acc = Add(i64, Acc, Val)
+  //   CondJump(NEQ, compare_size=i64, !FromNZCV, Ptr != Limit, true_node=Block)
+  std::array<IR::Ref, 4> Ops {};
+  unsigned Count = 0;
+  for (auto [Node, Op] : IR.GetCode(Block)) {
+    switch (Op->Op) {
+    case IR::OP_BEGINBLOCK:
+    case IR::OP_ENDBLOCK:
+    case IR::OP_GUESTOPCODE:
+    case IR::OP_INLINECONSTANT:
+    case IR::OP_CONSTANT:
+      continue;
+    default:
+      if (Count == Ops.size()) {
+        return;
+      }
+      Ops[Count++] = Node;
+    }
+  }
+  if (Count != 4) {
+    return;
+  }
+
+  const auto* LoadH = IR.GetOp<IR::IROp_Header>(Ops[0]);
+  if (LoadH->Size != IR::OpSize::i8Bit) {
+    return;
+  }
+  Register Ptr = Register::Invalid();
+  auto CheckPlainByteLoad = [&](const auto* Load) noexcept -> bool {
+    if (!Load || Load->Class != IR::RegClass::GPR || !Load->Offset.IsInvalid() || Load->OffsetScale != 1) {
+      return false;
+    }
+    Ptr = Operand(Load->Addr);
+    return IsFixedGPR(Ptr);
+  };
+  bool OkLoad = false;
+  if (LoadH->Op == IR::OP_WASMLOADMEMTSO) {
+    OkLoad = CheckPlainByteLoad(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Ops[0]));
+  } else if (LoadH->Op == IR::OP_WASMLOADMEM) {
+    OkLoad = CheckPlainByteLoad(IR.GetOp<IR::IROp_WasmLoadMem>(Ops[0]));
+  } else if (LoadH->Op == IR::OP_LOADMEM) {
+    OkLoad = CheckPlainByteLoad(IR.GetOp<IR::IROp_LoadMem>(Ops[0]));
+  }
+  const Register Val {Ops[0]};
+  if (!OkLoad || !IsFixedGPR(Val) || Val == Ptr) {
+    return;
+  }
+
+  // Allow either order for Ptr++ and Acc += Val.
+  Register Acc = Register::Invalid();
+  bool MatchedPtrInc = false;
+  bool MatchedAccAdd = false;
+  for (unsigned I = 1; I <= 2; ++I) {
+    const auto* H = IR.GetOp<IR::IROp_Header>(Ops[I]);
+    if (H->Op != IR::OP_ADD || H->Size != IR::OpSize::i64Bit) {
+      return;
+    }
+    const auto* Add = IR.GetOp<IR::IROp_Add>(Ops[I]);
+    const Register Dest {Ops[I]};
+    if (!IsFixedGPR(Dest)) {
+      return;
+    }
+    uint64_t C = 0;
+    if (!MatchedPtrInc && Dest == Ptr &&
+        ((Operand(Add->Src1) == Ptr && TryConst64(Add->Src2, C) && C == 1) ||
+         (Operand(Add->Src2) == Ptr && TryConst64(Add->Src1, C) && C == 1))) {
+      MatchedPtrInc = true;
+      continue;
+    }
+    if (!MatchedAccAdd && Dest != Ptr && Dest != Val &&
+        ((Operand(Add->Src1) == Dest && Operand(Add->Src2) == Val) ||
+         (Operand(Add->Src2) == Dest && Operand(Add->Src1) == Val))) {
+      Acc = Dest;
+      MatchedAccAdd = true;
+      continue;
+    }
+    return;
+  }
+  if (!MatchedPtrInc || !MatchedAccAdd) {
+    return;
+  }
+
+  const auto* BranchH = IR.GetOp<IR::IROp_Header>(Ops[3]);
+  if (BranchH->Op != IR::OP_CONDJUMP) {
+    return;
+  }
+  const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Ops[3]);
+  if (Branch->FromNZCV || Branch->Cond != IR::CondClass::NEQ || Branch->CompareSize != IR::OpSize::i64Bit ||
+      Branch->TrueBlock.ID().Value != IR.WrapNode(Block).ID().Value) {
+    return;
+  }
+  Register Limit = Register::Invalid();
+  if (Operand(Branch->Cmp1) == Ptr) {
+    Limit = Operand(Branch->Cmp2);
+  } else if (Operand(Branch->Cmp2) == Ptr) {
+    Limit = Operand(Branch->Cmp1);
+  }
+  if (!IsFixedGPR(Limit) || Limit == Ptr || Limit == Val || Limit == Acc) {
+    return;
+  }
+
+  auto& Function = Context.Function;
+  const uint32_t PtrLocal = LocalForRegister(Ptr);
+  const uint32_t AccLocal = LocalForRegister(Acc);
+  const uint32_t LimitLocal = LocalForRegister(Limit);
+
+  // Only accelerate non-wrapping spans of >= 17 bytes; leave the final byte
+  // (Ptr == Limit - 1) to run in the normal loop so Val and all exit state stay exact.
+  Function.LocalGet(PtrLocal);
+  Function.LocalGet(LimitLocal);
+  Function.I64LtU();
+  Function.LocalGet(LimitLocal);
+  Function.LocalGet(PtrLocal);
+  Function.I64Sub();
+  Function.LocalTee(WasmScratchLocal0);
+  Function.I64Const(17);
+  Function.I64GeU();
+  Function.I32And();
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Const(0x10000000ULL);
+  Function.I64LtU();
+  Function.I32And();
+  Function.If();
+  // Remaining = (Limit - Ptr) - 1
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Const(1);
+  Function.I64Sub();
+  Function.LocalSet(WasmScratchLocal0);
+
+  // Outer page loop: at most 1 ProbeReadSpan per 4 KiB page (4,096x fewer checks).
+  Function.Loop();
+  // BytesToPageEnd = WasmMemoryPageSize - (Ptr & WasmMemoryPageMask)
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+  Function.LocalGet(PtrLocal);
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
+  Function.I64And();
+  Function.I64Sub();
+  Function.LocalTee(WasmScratchLocal1);
+  // Chunk = min(Remaining, BytesToPageEnd)
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64LtU();
+  Function.Select();
+  Function.LocalTee(WasmScratchLocal1);
+
+  // ProbeReadSpan(Ptr, WasmMemoryPageSize - Chunk, PageCache, SeqReadTag)
+  Function.LocalGet(PtrLocal);
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64Sub();
+  Function.LocalGet(WasmPageCacheLocal);
+  Function.LocalGet(WasmMemorySeqReadTagLocal);
+  Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+  Function.LocalTee(WasmMemFastPtrLocal);
+  Function.I64Eqz();
+  Function.I32Eqz();
+  Function.IfLikely();
+  // Save Chunk as inner-loop counter (WasmScratchLocal2).
+  Function.LocalGet(WasmScratchLocal1);
+  Function.LocalSet(WasmScratchLocal2);
+  // 4x unrolled byte-sum inner loop with zero MRU/budget checks.
+  Function.Loop();
+  Function.LocalGet(WasmScratchLocal2);
+  Function.I64Const(4);
+  Function.I64GeU();
+  Function.IfLikely();
+  Function.LocalGet(AccLocal);
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Require(Function.I64Load8U(0, 0), "Wasm64 byte-sum fast load8[0]");
+  Function.I64Add();
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Require(Function.I64Load8U(1, 0), "Wasm64 byte-sum fast load8[1]");
+  Function.I64Add();
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Require(Function.I64Load8U(2, 0), "Wasm64 byte-sum fast load8[2]");
+  Function.I64Add();
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Require(Function.I64Load8U(3, 0), "Wasm64 byte-sum fast load8[3]");
+  Function.I64Add();
+  Function.LocalSet(AccLocal);
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Function.I64Const(4);
+  Function.I64Add();
+  Function.LocalSet(WasmMemFastPtrLocal);
+  Function.LocalGet(WasmScratchLocal2);
+  Function.I64Const(4);
+  Function.I64Sub();
+  Function.LocalSet(WasmScratchLocal2);
+  Require(Function.Br(1), "Wasm64 byte-sum inner 4x backedge");
+  Function.End();
+  Function.End();
+
+  // Scalar tail (0..3 bytes).
+  Function.Loop();
+  Function.LocalGet(WasmScratchLocal2);
+  Function.I64Eqz();
+  Function.I32Eqz();
+  Function.If();
+  Function.LocalGet(AccLocal);
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Require(Function.I64Load8U(0, 0), "Wasm64 byte-sum fast tail load8");
+  Function.I64Add();
+  Function.LocalSet(AccLocal);
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Function.I64Const(1);
+  Function.I64Add();
+  Function.LocalSet(WasmMemFastPtrLocal);
+  Function.LocalGet(WasmScratchLocal2);
+  Function.I64Const(1);
+  Function.I64Sub();
+  Function.LocalSet(WasmScratchLocal2);
+  Require(Function.Br(1), "Wasm64 byte-sum tail backedge");
+  Function.End();
+  Function.End();
+
+  // Advance Ptr and Remaining; continue outer page loop if Remaining > 0.
+  Function.LocalGet(PtrLocal);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64Add();
+  Function.LocalSet(PtrLocal);
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64Sub();
+  Function.LocalTee(WasmScratchLocal0);
+  Function.I64Eqz();
+  Function.I32Eqz();
+  Require(Function.BrIfLikely(1), "Wasm64 byte-sum outer page loop");
+  Function.End(); // End IfLikely(HostPtr != 0)
+  Function.End(); // End outer Loop
+  Function.End(); // End outer If(guard)
 }
 } // namespace FEXCore::CPU::Wasm64
