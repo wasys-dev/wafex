@@ -860,11 +860,22 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     case IR::OP_SUBWITHFLAGS:
     case IR::OP_ADDNZCV:
     case IR::OP_SUBNZCV:
+    case IR::OP_ADDSHIFT:
     case IR::OP_SUBSHIFT:
     case IR::OP_AND:
     case IR::OP_OR:
     case IR::OP_XOR:
     case IR::OP_ANDN:
+    case IR::OP_ANDSHIFT:
+    case IR::OP_XORSHIFT:
+    case IR::OP_XORNSHIFT:
+    case IR::OP_WASMMADD:
+    case IR::OP_WASMMASKALU:
+    case IR::OP_WASMSHIFTALU:
+    case IR::OP_WASMBITSELECT:
+    case IR::OP_WASMEXTENDALU:
+    case IR::OP_WASMMINMAX:
+    case IR::OP_WASMABS:
     case IR::OP_ORLSHL:
     case IR::OP_ORLSHR:
     case IR::OP_ORNROR:
@@ -927,6 +938,15 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
         Exprs[DestSlot] = {};
       }
       continue;
+    }
+    case IR::OP_VFMLA:
+    case IR::OP_VFMLS:
+    case IR::OP_VFNMLA:
+    case IR::OP_VFNMLS: {
+      if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
+        continue;
+      }
+      break;
     }
     default:
       break;
