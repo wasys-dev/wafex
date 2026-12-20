@@ -219,7 +219,8 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
     // so Lookup() never issues per-block pread() syscalls under Mutex.
     std::vector<uint8_t> LocalPackBytes;
     bool LocalPackInMemory = false;
-    if (LocalFileBytes > 0 && LocalFileBytes <= Cfg.MaxPackBytes && ScanLimit == LocalFileBytes) {
+    if (LocalFileBytes > 0 && LocalFileBytes <= Cfg.MaxPackBytes &&
+        LocalFileBytes <= Cfg.MaxPreloadPackBytes && ScanLimit == LocalFileBytes) {
       LocalPackBytes.resize(LocalFileBytes);
       if (PreadExactOrPartial(Fd, LocalPackBytes.data(), LocalFileBytes, 0) == LocalFileBytes) {
         LocalPackInMemory = true;
@@ -267,6 +268,8 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
     }
     std::lock_guard Lock(Mutex);
     PackReadFd = LocalPackInMemory ? -1 : Fd;
+    ReadAheadOffset = 0;
+    ReadAheadLen = 0;
     PackBytes = std::move(LocalPackBytes);
     PackLoadedInMemory = LocalPackInMemory;
     PackFileBytes = LocalFileBytes;
@@ -365,7 +368,31 @@ bool PersistentBlockCache::Lookup(uint64_t KeyHi, uint64_t KeyLo, uint32_t Guest
         return true;
       }
       std::vector<uint8_t> Buf(Entry.PayloadSize);
-      const size_t Got = PreadExactOrPartial(PackReadFd, Buf.data(), Entry.PayloadSize, Entry.PayloadOffset);
+      size_t Got = 0;
+      if (Entry.PayloadSize <= ReadAheadCapacity) {
+        if (ReadAheadBuf.empty()) {
+          ReadAheadBuf.resize(ReadAheadCapacity);
+        }
+        const bool InWindow =
+          Entry.PayloadOffset >= ReadAheadOffset &&
+          Entry.PayloadOffset - ReadAheadOffset <= ReadAheadLen &&
+          Entry.PayloadSize <= ReadAheadLen - static_cast<size_t>(Entry.PayloadOffset - ReadAheadOffset);
+        if (InWindow) {
+          std::memcpy(Buf.data(), ReadAheadBuf.data() + (Entry.PayloadOffset - ReadAheadOffset), Entry.PayloadSize);
+          Got = Entry.PayloadSize;
+        } else {
+          ReadAheadOffset = Entry.PayloadOffset;
+          ReadAheadLen = PreadExactOrPartial(PackReadFd, ReadAheadBuf.data(), ReadAheadBuf.size(), ReadAheadOffset);
+          if (ReadAheadLen >= Entry.PayloadSize) {
+            std::memcpy(Buf.data(), ReadAheadBuf.data(), Entry.PayloadSize);
+            Got = Entry.PayloadSize;
+          } else {
+            Got = ReadAheadLen;
+          }
+        }
+      } else {
+        Got = PreadExactOrPartial(PackReadFd, Buf.data(), Entry.PayloadSize, Entry.PayloadOffset);
+      }
       if (Got != Entry.PayloadSize || HashBytes64(Buf) != Entry.PayloadHash) {
         DiskIndex.erase(DiskIt);
         ++Counters.CorruptRejections;
@@ -452,6 +479,8 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
     return false;
   }
   const off_t AfterEnd = ::lseek(PackFd, 0, SEEK_END);
+  ReadAheadOffset = 0;
+  ReadAheadLen = 0;
   if (BeforeEnd >= 0 && AfterEnd == BeforeEnd + static_cast<off_t>(Record.size())) {
     const uint64_t PayloadOffset = static_cast<uint64_t>(BeforeEnd) + sizeof(RecordHeader);
     PackFileBytes = static_cast<size_t>(AfterEnd);
@@ -471,6 +500,8 @@ void PersistentBlockCache::ClearMemory() noexcept {
   std::lock_guard Lock(Mutex);
   MemoryEntries.clear();
   CurrentMemoryBytes = 0;
+  ReadAheadOffset = 0;
+  ReadAheadLen = 0;
 }
 
 PersistentBlockCache::Stats PersistentBlockCache::GetStats() const noexcept {

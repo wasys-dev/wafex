@@ -217,6 +217,52 @@ int main() {
     assert(BadIdxFallback.GetStats().CorruptRejections == 0);
   }
 
+  // 9. 256 KiB sliding read-ahead buffer: sequential hits, backward/jump refill,
+  //    >256 KiB direct pread fallback, and invalidation after Store() overwrite / ClearMemory().
+  RemoveDirContents(Dir);
+  {
+    const std::vector<uint8_t> BigModule(300u * 1024u, 0x5A);
+    std::vector<std::vector<uint8_t>> SmallModules;
+    SmallModules.reserve(6);
+    for (size_t I = 0; I < 6; ++I) {
+      std::vector<uint8_t> M(1024u, static_cast<uint8_t>(0x10 + I));
+      M[0] = static_cast<uint8_t>(I);
+      SmallModules.push_back(std::move(M));
+    }
+    PersistentBlockCache Seed({.CacheDir = Dir, .MaxEntryBytes = 4u * 1024u * 1024u});
+    for (size_t I = 0; I < 6; ++I) {
+      assert(Seed.Store(0x900ULL + I, 0xA00ULL + I, ArchX86, SmallModules[I]));
+    }
+    assert(Seed.Store(0x999ULL, 0xAAAULL, ArchX86, BigModule));
+
+    // Disable full-pack preload & memory cache so every Lookup exercises PackReadFd + ReadAheadBuf.
+    PersistentBlockCache Stream({
+      .CacheDir = Dir,
+      .MaxEntryBytes = 4u * 1024u * 1024u,
+      .MaxMemoryBytes = 0,
+      .MaxPreloadPackBytes = 0,
+    });
+    std::vector<uint8_t> Out;
+    // Sequential reads share the 256 KiB window.
+    for (size_t I = 0; I < 6; ++I) {
+      assert(Stream.Lookup(0x900ULL + I, 0xA00ULL + I, ArchX86, Out));
+      assert(Out == SmallModules[I]);
+    }
+    // Backward jump refills read-ahead cleanly.
+    assert(Stream.Lookup(0x900ULL, 0xA00ULL, ArchX86, Out) && Out == SmallModules[0]);
+    assert(Stream.Lookup(0x905ULL, 0xA05ULL, ArchX86, Out) && Out == SmallModules[5]);
+    // >256 KiB entry falls back to direct pread.
+    assert(Stream.Lookup(0x999ULL, 0xAAAULL, ArchX86, Out) && Out == BigModule);
+    // Invalidation after Store() overwrite and ClearMemory().
+    const std::vector<uint8_t> Replaced(1024u, 0xE7);
+    assert(Stream.Store(0x900ULL, 0xA00ULL, ArchX86, Replaced));
+    assert(Stream.Lookup(0x900ULL, 0xA00ULL, ArchX86, Out) && Out == Replaced);
+    Stream.ClearMemory();
+    assert(Stream.Lookup(0x900ULL, 0xA00ULL, ArchX86, Out) && Out == Replaced);
+    assert(Stream.Lookup(0x903ULL, 0xA03ULL, ArchX86, Out) && Out == SmallModules[3]);
+    assert(Stream.GetStats().DiskHits == 12 && Stream.GetStats().CorruptRejections == 0);
+  }
+
   RemoveDirContents(Dir);
   std::printf("[PASS] PersistentBlockCache\n");
   return 0;

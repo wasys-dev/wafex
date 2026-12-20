@@ -27,6 +27,7 @@ public:
     size_t MaxEntryBytes = 4u * 1024u * 1024u;
     size_t MaxMemoryBytes = 64u * 1024u * 1024u;
     size_t MaxPackBytes = 512u * 1024u * 1024u;
+    size_t MaxPreloadPackBytes = 512u * 1024u * 1024u;
     size_t MaxEntries = 65536u;
   };
 
@@ -97,7 +98,11 @@ private:
   std::once_flag PackLoadOnce;
   std::unordered_map<CacheKey, std::vector<uint8_t>, CacheKeyHash> MemoryEntries;
   std::unordered_map<CacheKey, DiskEntry, CacheKeyHash> DiskIndex;
+  static constexpr size_t ReadAheadCapacity = 256u * 1024u;
   std::vector<uint8_t> PackBytes;
+  std::vector<uint8_t> ReadAheadBuf;
+  uint64_t ReadAheadOffset = 0;
+  size_t ReadAheadLen = 0;
   bool PackLoadedInMemory = false;
   size_t CurrentMemoryBytes = 0;
   size_t PackFileBytes = 0;
