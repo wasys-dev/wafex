@@ -1888,6 +1888,22 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
 void LoweringContext::Op_Parity(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   Require(IROp->Size == IR::OpSize::i32Bit, "Wasm64 Parity must produce an i32 value");
   const auto* Parity = IR.GetOp<IR::IROp_Parity>(CodeNode);
+  if (Parity->Mask) {
+    // Low-byte parity bit matches (popcnt(raw & 0xff) ^ Invert) & 1 without scratch locals.
+    EmitI32Value(Function, IR, Parity->Raw, GuestEntry);
+    Function.I32Const(0xFF);
+    Function.I32And();
+    Function.I32Popcnt();
+    if (Parity->Invert) {
+      Function.I32Const(1);
+      Function.I32Xor();
+    }
+    Function.I32Const(1);
+    Function.I32And();
+    Function.I64ExtendI32U();
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
   EmitValue(Function, IR, Parity->Raw, GuestEntry);
   NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
   Function.LocalSet(WasmScratchLocal0);
