@@ -172,8 +172,11 @@ std::uint64_t WasmMapGuestAnonymous(FEXCore::Context::Context* Context, SyscallH
     }
   }
 
-  if (!Wafex::ShouldZygoteSuppressMapInvalidate() || PendingResourceDeletion) {
+  if (!Wafex::ShouldZygoteSuppressMapInvalidate()) {
     Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
+  } else if (PendingResourceDeletion) {
+    auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);
+    Handler->VMATracking.FlushPendingResourceDeletions();
   }
   // Anonymous mappings currently have no file-backed volatile metadata.
   if (LateMetadata) {

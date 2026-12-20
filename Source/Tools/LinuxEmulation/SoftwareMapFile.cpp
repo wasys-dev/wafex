@@ -320,8 +320,11 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
   if (Shared) {
     WafexRefreshSharedMappingsAfterIpcRecv(Thread ? Thread->CurrentFrame : nullptr);
   }
-  if (!Wafex::ShouldZygoteSuppressMapInvalidate() || PendingResourceDeletion) {
+  if (!Wafex::ShouldZygoteSuppressMapInvalidate()) {
     Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
+  } else if (PendingResourceDeletion) {
+    auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);
+    Handler->VMATracking.FlushPendingResourceDeletions();
   }
   if (LateMetadata) {
     auto InvalidationLock = FEXCore::GuardSignalDeferringSectionWithFallback(ContextImpl->GetCodeInvalidationMutex(), Thread);
