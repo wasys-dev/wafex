@@ -957,7 +957,9 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     case IR::OP_VFCMPGT:
     case IR::OP_VFCMPLE:
     case IR::OP_VFCMPORD:
-    case IR::OP_VFCMPUNO: {
+    case IR::OP_VFCMPUNO:
+    case IR::OP_VFMIN:
+    case IR::OP_VFMAX: {
       if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
         continue;
       }

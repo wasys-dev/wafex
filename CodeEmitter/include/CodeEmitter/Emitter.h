@@ -625,6 +625,12 @@ public:
   void F32x4Div() {
     EmitSIMDOpcode(Wasm::SIMD::F32x4Div);
   }
+  void F32x4PMin() {
+    EmitSIMDOpcode(Wasm::SIMD::F32x4PMin);
+  }
+  void F32x4PMax() {
+    EmitSIMDOpcode(Wasm::SIMD::F32x4PMax);
+  }
   void F32x4Sqrt() {
     EmitSIMDOpcode(Wasm::SIMD::F32x4Sqrt);
   }
@@ -660,6 +666,12 @@ public:
   }
   void F64x2Div() {
     EmitSIMDOpcode(Wasm::SIMD::F64x2Div);
+  }
+  void F64x2PMin() {
+    EmitSIMDOpcode(Wasm::SIMD::F64x2PMin);
+  }
+  void F64x2PMax() {
+    EmitSIMDOpcode(Wasm::SIMD::F64x2PMax);
   }
   void F64x2Sqrt() {
     EmitSIMDOpcode(Wasm::SIMD::F64x2Sqrt);

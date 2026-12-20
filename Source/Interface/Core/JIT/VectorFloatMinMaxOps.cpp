@@ -179,6 +179,32 @@ namespace {
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
     auto& Function = Context.Function;
 
+    // NativeFloatMath: emit 1-insn Wasm128 pmin(v2, v1) / pmax(v2, v1), matching
+    // x86 SSE minps/maxps/minpd/maxpd bit-for-bit (including NaN & signed zero)
+    // without touching WasmSystemVectorLocal/WasmSecondaryVectorLocal.
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      if (IsDeadVectorFloatMinMaxResult(CodeNode, Operation)) {
+        return;
+      }
+      EmitVectorValue(Function, Context.IR, Op->Vector2, Context.GuestEntry);
+      EmitVectorValue(Function, Context.IR, Op->Vector1, Context.GuestEntry);
+      if (ElementBytes == sizeof(float)) {
+        if (Kind == FloatMinMaxKind::Min) {
+          Function.F32x4PMin();
+        } else {
+          Function.F32x4PMax();
+        }
+      } else {
+        if (Kind == FloatMinMaxKind::Min) {
+          Function.F64x2PMin();
+        } else {
+          Function.F64x2PMax();
+        }
+      }
+      Function.LocalSet(VectorFloatMinMaxDestinationLocal(CodeNode));
+      return;
+    }
+
     // Snapshot both vectors before writing the destination; post-RA allocation
     // can alias either input. Per-lane bits are used for DAZ and exception
     // accounting so a NaN in one lane doesn't erase a denormal in another.
@@ -191,31 +217,23 @@ namespace {
       if (IsDeadVectorFloatMinMaxResult(CodeNode, Operation)) {
         return;
       }
-      Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalGet(WasmSecondaryVectorLocal);
       Function.LocalGet(WasmSystemVectorLocal);
-      Function.LocalGet(WasmSecondaryVectorLocal);
       if (ElementBytes == sizeof(float)) {
         if (Kind == FloatMinMaxKind::Min) {
-          Function.F32x4Lt();
+          Function.F32x4PMin();
         } else {
-          Function.F32x4Gt();
+          Function.F32x4PMax();
         }
       } else {
         if (Kind == FloatMinMaxKind::Min) {
-          Function.F64x2Lt();
+          Function.F64x2PMin();
         } else {
-          Function.F64x2Gt();
+          Function.F64x2PMax();
         }
       }
-      Function.V128Bitselect();
       Function.LocalSet(VectorFloatMinMaxDestinationLocal(CodeNode));
     };
-
-    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
-      EmitFastBody();
-      return;
-    }
 
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
