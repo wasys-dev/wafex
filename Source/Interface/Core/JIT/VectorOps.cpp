@@ -890,7 +890,10 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         }
       };
 
-      const auto [WritePageLocal, WriteDeltaLocal] = GetWriteMruLocals(ResolveBaseLocal(Op->Addr));
+      const auto [WritePageLocal, WriteDeltaLocal] = HasMultiPageBucketMru
+        ? LoweringContext::GetBucketWriteMruLocals(
+            LoweringContext::ExtractStaticPageBucket(IR, Op->Addr, Op->Offset))
+        : GetWriteMruLocals(ResolveBaseLocal(Op->Addr));
       Function.LocalTee(WasmMemFastAddrLocal);
       Function.LocalGet(WritePageLocal);
       Function.I64Sub();
