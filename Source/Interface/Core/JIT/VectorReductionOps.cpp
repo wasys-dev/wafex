@@ -101,6 +101,25 @@ namespace {
     const uint32_t DestinationLocal = VectorDestinationLocal(CodeNode, Operation);
     const uint32_t LaneCount = 128 / Width;
 
+    if (Kind == ReductionKind::Add) {
+      // Accumulate directly on the Wasm operand stack with a single trailing
+      // mask (modular addition commutes with low-bit masking).
+      Context.Function.V128Const(ZeroVector);
+      EmitLaneAsI64(Context, Op->Vector, Width, 0);
+      for (uint32_t Lane = 1; Lane < LaneCount; ++Lane) {
+        EmitLaneAsI64(Context, Op->Vector, Width, static_cast<uint8_t>(Lane));
+        Context.Function.I64Add();
+      }
+      if (Width < 64) {
+        Context.Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
+        Context.Function.I64And();
+        Context.Function.I32WrapI64();
+      }
+      EmitReplaceLane(Context.Function, Width, 0);
+      Context.Function.LocalSet(DestinationLocal);
+      return;
+    }
+
     // Seed from lane zero. The source stays in its original local until every
     // lane has been consumed, so an output/input local alias is safe.
     EmitLaneAsI64(Context, Op->Vector, Width, 0);
@@ -110,29 +129,19 @@ namespace {
       EmitLaneAsI64(Context, Op->Vector, Width, static_cast<uint8_t>(Lane));
       Context.Function.LocalSet(WasmScratchLocal1);
 
-      if (Kind == ReductionKind::Add) {
-        Context.Function.LocalGet(WasmScratchLocal0);
+      // select(value, accumulator, condition), where condition chooses
+      // value precisely when it is the smaller/larger unsigned candidate.
+      Context.Function.LocalGet(WasmScratchLocal1);
+      Context.Function.LocalGet(WasmScratchLocal0);
+      if (Kind == ReductionKind::UnsignedMin) {
         Context.Function.LocalGet(WasmScratchLocal1);
-        Context.Function.I64Add();
-        if (Width < 64) {
-          Context.Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
-          Context.Function.I64And();
-        }
+        Context.Function.LocalGet(WasmScratchLocal0);
       } else {
-        // select(value, accumulator, condition), where condition chooses
-        // value precisely when it is the smaller/larger unsigned candidate.
-        Context.Function.LocalGet(WasmScratchLocal1);
         Context.Function.LocalGet(WasmScratchLocal0);
-        if (Kind == ReductionKind::UnsignedMin) {
-          Context.Function.LocalGet(WasmScratchLocal1);
-          Context.Function.LocalGet(WasmScratchLocal0);
-        } else {
-          Context.Function.LocalGet(WasmScratchLocal0);
-          Context.Function.LocalGet(WasmScratchLocal1);
-        }
-        Context.Function.I64LtU();
-        Context.Function.Select();
+        Context.Function.LocalGet(WasmScratchLocal1);
       }
+      Context.Function.I64LtU();
+      Context.Function.Select();
       Context.Function.LocalSet(WasmScratchLocal0);
     }
 
