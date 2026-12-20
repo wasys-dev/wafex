@@ -444,7 +444,9 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
   }
   const CacheKey Key {KeyHi, KeyLo, GuestArch};
   std::lock_guard Lock(Mutex);
-  InsertMemoryLocked(Key, std::vector<uint8_t>(Bytes.begin(), Bytes.end()));
+  if (Cfg.MaxEntries != 0 && Bytes.size() <= Cfg.MaxMemoryBytes) {
+    InsertMemoryLocked(Key, std::vector<uint8_t>(Bytes.begin(), Bytes.end()));
+  }
   ++Counters.Stores;
   if (!Enabled()) {
     return true;
@@ -488,12 +490,19 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
     .Reserved = 0,
   };
   // Single contiguous write() per record minimizes guest syscall & dentry overhead.
-  std::vector<uint8_t> Record(RecordSize);
-  std::memcpy(Record.data(), &Hdr, sizeof(Hdr));
-  std::memcpy(Record.data() + sizeof(Hdr), Bytes.data(), Bytes.size());
+  // Use a 4 KiB stack buffer for typical Wasm64 blocks to avoid per-Store heap allocation.
+  uint8_t StackRecord[4096];
+  std::vector<uint8_t> HeapRecord;
+  uint8_t* RecordData = StackRecord;
+  if (RecordSize > sizeof(StackRecord)) {
+    HeapRecord.resize(RecordSize);
+    RecordData = HeapRecord.data();
+  }
+  std::memcpy(RecordData, &Hdr, sizeof(Hdr));
+  std::memcpy(RecordData + sizeof(Hdr), Bytes.data(), Bytes.size());
   const off_t BeforeEnd = ::lseek(PackFd, 0, SEEK_END);
   size_t BytesWritten = 0;
-  if (!WriteAll(PackFd, Record.data(), Record.size(), &BytesWritten)) {
+  if (!WriteAll(PackFd, RecordData, RecordSize, &BytesWritten)) {
     // Only truncate our own partial write; never clobber bytes appended by another process.
     if (BeforeEnd >= 0) {
       const off_t NowEnd = ::lseek(PackFd, 0, SEEK_END);
@@ -506,11 +515,16 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
   const off_t AfterEnd = ::lseek(PackFd, 0, SEEK_END);
   ReadAheadOffset = 0;
   ReadAheadLen = 0;
-  if (BeforeEnd >= 0 && AfterEnd == BeforeEnd + static_cast<off_t>(Record.size())) {
+  if (BeforeEnd >= 0 && AfterEnd == BeforeEnd + static_cast<off_t>(RecordSize)) {
     const uint64_t PayloadOffset = static_cast<uint64_t>(BeforeEnd) + sizeof(RecordHeader);
     PackFileBytes = static_cast<size_t>(AfterEnd);
-    if (Cfg.MaxEntries > 0 && (DiskIndex.size() < Cfg.MaxEntries || DiskIndex.find(Key) != DiskIndex.end())) {
-      DiskIndex.insert_or_assign(Key, DiskEntry {PayloadOffset, static_cast<uint32_t>(Bytes.size()), PayloadHash});
+    if (Cfg.MaxEntries > 0) {
+      const DiskEntry NewEntry {PayloadOffset, static_cast<uint32_t>(Bytes.size()), PayloadHash};
+      if (DiskIndex.size() < Cfg.MaxEntries) {
+        DiskIndex.insert_or_assign(Key, NewEntry);
+      } else if (auto It = DiskIndex.find(Key); It != DiskIndex.end()) {
+        It->second = NewEntry;
+      }
     }
     AppendIndexLocked(KeyHi, KeyLo, GuestArch, PayloadOffset, PayloadHash, static_cast<uint32_t>(Bytes.size()));
   } else if (AfterEnd >= 0) {
