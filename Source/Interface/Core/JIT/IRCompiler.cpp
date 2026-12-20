@@ -10851,6 +10851,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                       if (KDest.AsRegClass() == IR::RegClass::GPRFixed && KDest.Reg == ShiftDest.Reg) {
                         return true;
                       }
+                      continue;
                     }
                     return false;
                   }
