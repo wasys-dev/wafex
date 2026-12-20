@@ -8670,7 +8670,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             if (!StoreAF->Value.IsInvalid() && !StoreAF->Value.IsImmediate()) {
               const IR::Ref ValNode = IR.GetNode(StoreAF->Value);
               if (ValNode->GetUses() == 1) {
-                const size_t Limit = Rev > 16 ? Rev - 16 : 0;
+                const size_t Limit = Rev > 32 ? Rev - 32 : 0;
                 for (size_t Scan = Rev; Scan-- > Limit;) {
                   if (BlockOps[Scan].first == ValNode) {
                     const auto ScanOp = BlockOps[Scan].second->Op;
@@ -8715,7 +8715,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               if (ValNode->GetUses() != 1) {
                 return;
               }
-              const size_t Limit = Rev > 16 ? Rev - 16 : 0;
+              const size_t Limit = Rev > 32 ? Rev - 32 : 0;
               for (size_t Scan = Rev; Scan-- > Limit;) {
                 if (BlockOps[Scan].first == ValNode) {
                   const auto ScanOp = BlockOps[Scan].second->Op;
@@ -8790,6 +8790,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                       CanSkip = true;
                       break;
                     }
+                  } else if (ScanH->Op == IR::IROps::OP_SUBNZCV || ScanH->Op == IR::IROps::OP_ADDNZCV ||
+                             ScanH->Op == IR::IROps::OP_TESTNZ || ScanH->Op == IR::IROps::OP_TESTZ) {
+                    const uint8_t NumArgs = IR::GetRAArgs(ScanH->Op);
+                    for (uint8_t A = 0; A < NumArgs; ++A) {
+                      if (!ScanH->Args[A].IsInvalid() && !ScanH->Args[A].IsImmediate() &&
+                          IR.GetNode(ScanH->Args[A]) == Node) {
+                        CanSkip = true;
+                        break;
+                      }
+                    }
+                    if (CanSkip) {
+                      break;
+                    }
                   }
                 }
               }
@@ -8809,7 +8822,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             if (!Rmif->Src.IsInvalid() && !Rmif->Src.IsImmediate()) {
               const IR::Ref ValNode = IR.GetNode(Rmif->Src);
               if (ValNode->GetUses() == 1) {
-                const size_t Limit = Rev > 16 ? Rev - 16 : 0;
+                const size_t Limit = Rev > 32 ? Rev - 32 : 0;
                 for (size_t Scan = Rev; Scan-- > Limit;) {
                   if (BlockOps[Scan].first == ValNode) {
                     const auto ScanOp = BlockOps[Scan].second->Op;
