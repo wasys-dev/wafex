@@ -796,7 +796,13 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
     return LaunchBorrowedChild(Frame, Args.stack);
   }
 #endif
-  if ((UseVForkPipe && (!Is64Bit || Args.stack || Args.stack_size)) || Args.exit_signal != SIGCHLD ||
+  // AArch64 glibc implements vfork with legacy clone and passes the
+  // caller's current SP explicitly. Treat this as the inherited stack,
+  // keeping the normal vfork parent wait and single-thread checks.
+  const bool InheritedStack = Frame && Clone.Type == TYPE_CLONE2 && Flags == (CLONE_VM | CLONE_VFORK) &&
+    static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag) == FEXCore::GuestArch::Arm64 &&
+    Args.stack == Frame->State.GuestExt.ExtGPR[31u - 16u];
+  if ((UseVForkPipe && (!Is64Bit || (Args.stack && !InheritedStack) || Args.stack_size)) || Args.exit_signal != SIGCHLD ||
       Args.set_tid || Args.set_tid_size || (Flags & ~AllowedFlags) || (SharesMemory && !IsVFork) ||
       (ClearSighand && (Clone.Type != TYPE_CLONE3 || SharesMemory)) || (CreatePIDFD && SharesMemory)) {
     if (CreatePIDFD) {
