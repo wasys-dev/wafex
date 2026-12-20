@@ -1759,15 +1759,23 @@ int main() {
     Fn.F32x4RelaxedNmadd();
     Fn.F64x2RelaxedMadd();
     Fn.F64x2RelaxedNmadd();
+    Fn.F32x4PMin();
+    Fn.F32x4PMax();
+    Fn.F64x2PMin();
+    Fn.F64x2PMax();
     const auto Body = Fn.Finish();
-    assert(Body.Size > 12);
-    // Verify trailing Relaxed SIMD FMA opcodes: 0xFD + ULEB128(0x105..0x108) + 0x0B (end)
-    const size_t Tail = Body.Size - 13;
-    const uint8_t Expected[13] = {
+    assert(Body.Size > 24);
+    // Verify trailing Relaxed SIMD FMA + PMin/PMax opcodes: 0xFD + ULEB128 + 0x0B (end)
+    const size_t Tail = Body.Size - 25;
+    const uint8_t Expected[25] = {
       0xFD, 0x85, 0x02,
       0xFD, 0x86, 0x02,
       0xFD, 0x87, 0x02,
       0xFD, 0x88, 0x02,
+      0xFD, 0xEA, 0x01,
+      0xFD, 0xEB, 0x01,
+      0xFD, 0xF6, 0x01,
+      0xFD, 0xF7, 0x01,
       0x0B,
     };
     assert(std::memcmp(Body.Data + Tail, Expected, sizeof(Expected)) == 0);

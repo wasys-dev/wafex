@@ -184,36 +184,23 @@ namespace {
         Function.LocalGet(WasmSystemVectorLocal);
       } else {
         Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSecondaryVectorLocal);
         Function.LocalGet(WasmSystemVectorLocal);
         if (IsF32) {
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
-          Function.LocalGet(WasmSecondaryVectorLocal);
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
-          Function.LocalGet(WasmSystemVectorLocal);
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
-          Function.LocalGet(WasmSecondaryVectorLocal);
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
           if (IsMin) {
-            Function.F32Lt();
+            Function.F32x4PMin();
           } else {
-            Function.F32Gt();
+            Function.F32x4PMax();
           }
-          Function.Select();
+          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
           Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert fast scalar f32 min/max result lane");
         } else {
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
-          Function.LocalGet(WasmSecondaryVectorLocal);
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
-          Function.LocalGet(WasmSystemVectorLocal);
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
-          Function.LocalGet(WasmSecondaryVectorLocal);
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
           if (IsMin) {
-            Function.F64Lt();
+            Function.F64x2PMin();
           } else {
-            Function.F64Gt();
+            Function.F64x2PMax();
           }
-          Function.Select();
+          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
           Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert fast scalar f64 min/max result lane");
         }
       }
