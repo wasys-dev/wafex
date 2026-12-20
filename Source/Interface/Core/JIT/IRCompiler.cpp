@@ -7954,9 +7954,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   fextl::vector<std::optional<DeferredSelfLoopTail>> BlockDeferredSelfLoopTails(Blocks.size());
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const auto& Block = Blocks[BlockIndex];
-    if (Block.SelfLoopBranch && (UseDispatchTable || (LoopStartsAtEntry && BlockIndex == 0)) &&
+    if (Block.SelfLoopBranch &&
+        (UseDispatchTable || ((LoopStartsAtEntry || SingleLoopHeaderMultiEntry) && BlockIndex == 0)) &&
         NeedsLoopBudgetCheck[BlockIndex] && !CheckTF && GuestAddressSize == IR::OpSize::i64Bit &&
-        EntryPointTargets.size() <= 4) {
+        EntryPointTargets.size() <= 64) {
       BlockDeferredSelfLoopTails[BlockIndex] = MatchDeferredSelfLoopTail(IR, Block.Node, Block.SelfLoopBranch);
     }
   }
