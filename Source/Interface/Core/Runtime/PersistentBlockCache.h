@@ -27,7 +27,9 @@ public:
     size_t MaxEntryBytes = 4u * 1024u * 1024u;
     size_t MaxMemoryBytes = 64u * 1024u * 1024u;
     size_t MaxPackBytes = 512u * 1024u * 1024u;
-    size_t MaxPreloadPackBytes = 512u * 1024u * 1024u;
+    // Cap eager full-pack preload at 32 MiB; larger packs stream via the 256 KiB read-ahead buffer
+    // to avoid duplicating hundreds of MiB per FEX process in multi-process Wine/Blender runs.
+    size_t MaxPreloadPackBytes = 32u * 1024u * 1024u;
     size_t MaxEntries = 65536u;
   };
 
