@@ -19,6 +19,15 @@ namespace {
     Require(Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 128-bit vectors", Operation);
   }
 
+  bool IsDeadReductionResult(IR::Ref CodeNode, const char* Operation) {
+    const IR::PhysicalRegister Destination(CodeNode);
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
+
   uint32_t VectorDestinationLocal(IR::Ref CodeNode, const char* Operation) {
     const IR::PhysicalRegister Destination(CodeNode);
     Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed,
@@ -59,6 +68,9 @@ namespace {
   void EmitVectorPopcount(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Require128BitVector(IROp->Size, "VPopcount");
     const uint32_t Width = RequireElementWidth(IROp->ElementSize, "VPopcount");
+    if (IsDeadReductionResult(CodeNode, "VPopcount")) {
+      return;
+    }
     const auto* Op = Context.IR.GetOp<IR::IROp_VPopcount>(CodeNode);
     const uint32_t DestinationLocal = VectorDestinationLocal(CodeNode, "VPopcount");
 
@@ -97,6 +109,9 @@ namespace {
     const char* const Operation = Kind == ReductionKind::Add ? "VAddV" : (Kind == ReductionKind::UnsignedMin ? "VUMinV" : "VUMaxV");
     Require128BitVector(IROp->Size, Operation);
     const uint32_t Width = RequireElementWidth(IROp->ElementSize, Operation);
+    if (IsDeadReductionResult(CodeNode, Operation)) {
+      return;
+    }
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
     const uint32_t DestinationLocal = VectorDestinationLocal(CodeNode, Operation);
     const uint32_t LaneCount = 128 / Width;
