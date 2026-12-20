@@ -545,7 +545,7 @@ void EmitVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
           Operation, RegisterBytes, ElementBytes);
   const auto *Op = Context.IR.GetOp<OpType>(CodeNode);
 
-  if (Op->SSEInstruction) {
+  if (Op->SSEInstruction && !(Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath)) {
     EmitSSEVectorFloatComparison(Context, CodeNode, Op->Vector1, Op->Vector2,
                                  IROp->Size, Kind, ElementBytes, Op->Signaling,
                                  Operation);

@@ -942,7 +942,22 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     case IR::OP_VFMLA:
     case IR::OP_VFMLS:
     case IR::OP_VFNMLA:
-    case IR::OP_VFNMLS: {
+    case IR::OP_VFNMLS:
+    case IR::OP_VFMLASCALARINSERT:
+    case IR::OP_VFMLSSCALARINSERT:
+    case IR::OP_VFNMLASCALARINSERT:
+    case IR::OP_VFNMLSSCALARINSERT:
+    case IR::OP_VFRECP:
+    case IR::OP_VFRSQRT:
+    case IR::OP_VFRECPSCALARINSERT:
+    case IR::OP_VFRSQRTSCALARINSERT:
+    case IR::OP_VFCMPEQ:
+    case IR::OP_VFCMPNEQ:
+    case IR::OP_VFCMPLT:
+    case IR::OP_VFCMPGT:
+    case IR::OP_VFCMPLE:
+    case IR::OP_VFCMPORD:
+    case IR::OP_VFCMPUNO: {
       if (Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
         continue;
       }
