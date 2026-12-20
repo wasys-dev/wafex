@@ -962,6 +962,15 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           case IR::OP_SETROUNDINGMODE:
             CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_SetRoundingMode>(Node)->SetDAZ ? 1ULL : 0ULL);
             break;
+          case IR::OP_CYCLECOUNTER:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_CycleCounter>(Node)->SelfSynchronizingLoads ? 1ULL : 0ULL);
+            break;
+          case IR::OP_WASMX87LOADNARROW:
+            CacheKeyLo = MixU64(CacheKeyLo, static_cast<uint64_t>(IR->GetOp<IR::IROp_WasmX87LoadNarrow>(Node)->SrcSize));
+            break;
+          case IR::OP_F80CMP:
+            CacheKeyLo = MixU64(CacheKeyLo, IR->GetOp<IR::IROp_F80Cmp>(Node)->Quiet ? 1ULL : 0ULL);
+            break;
           default:
             // Op carries trailing payload fields we do not explicitly canonicalize — skip caching.
             if (ProfileJitStagesEnabled()) {
