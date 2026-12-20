@@ -334,11 +334,11 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
     }
     Function.IfLikely();
     if (!IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
-      EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
-      Function.LocalSet(WasmSystemVectorLocal);
-      EmitVectorValue(Function, Context.IR, Vector2, Context.GuestEntry);
-      Function.LocalSet(WasmSecondaryVectorLocal);
       if (Kind == FloatCompareKind::Ordered || Kind == FloatCompareKind::Unordered) {
+        EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+        Function.LocalSet(WasmSystemVectorLocal);
+        EmitVectorValue(Function, Context.IR, Vector2, Context.GuestEntry);
+        Function.LocalSet(WasmSecondaryVectorLocal);
         Function.LocalGet(WasmSystemVectorLocal);
         Function.LocalGet(WasmSystemVectorLocal);
         if (IsF32) {
@@ -355,8 +355,8 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
         }
         if (Kind == FloatCompareKind::Ordered) Function.V128And(); else Function.V128Or();
       } else {
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
+        EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+        EmitVectorValue(Function, Context.IR, Vector2, Context.GuestEntry);
         switch (Kind) {
         case FloatCompareKind::Equal:
           if (IsF32) Function.F32x4Eq(); else Function.F64x2Eq();
