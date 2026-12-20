@@ -195,6 +195,17 @@ namespace {
       return;
     }
 
+    if (Context.SystemImports && Context.SystemImports->DirectFlatGuestMemory) {
+      Function.LocalGet(WasmScratchLocal0);
+      EmitFPRValue(Function, Context.IR, Op->ValueLow);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+
+      Function.LocalGet(WasmScratchLocal0);
+      EmitFPRValue(Function, Context.IR, Op->ValueHigh);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit, 16);
+      return;
+    }
+
     Function.LocalGet(WasmScratchLocal0);
     EmitFPRValue(Function, Context.IR, Op->ValueLow);
     EmitFPRValue(Function, Context.IR, Op->ValueHigh);
@@ -202,15 +213,10 @@ namespace {
     EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
 
     Function.LocalGet(WasmScratchLocal0);
-    if (Context.SystemImports && Context.SystemImports->DirectFlatGuestMemory) {
-      Function.LocalGet(WasmSystemVectorLocal);
-      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit, 16);
-    } else {
-      Function.I64Const(16);
-      Function.I64Add();
-      Function.LocalGet(WasmSystemVectorLocal);
-      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
-    }
+    Function.I64Const(16);
+    Function.I64Add();
+    Function.LocalGet(WasmSystemVectorLocal);
+    EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
   }
 } // namespace
 
