@@ -9226,9 +9226,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Function.I32WrapI64();
               EmitI32Value(Function, IR, DeferredCondTail->Cmp2, GuestEntry);
               Function.I32Add();
-              Function.I64ExtendI32U();
-              Function.LocalTee(WasmScratchLocal1);
-              Function.I32WrapI64();
+              if (Cond == IR::CondClass::UGT || Cond == IR::CondClass::ULE) {
+                Function.I64ExtendI32U();
+                Function.LocalTee(WasmScratchLocal1);
+                Function.I32WrapI64();
+              }
               Function.LocalGet(WasmScratchLocal0);
               Function.I32WrapI64();
               switch (Cond) {
@@ -9281,7 +9283,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Function.LocalTee(WasmScratchLocal0);
               EmitValue(Function, IR, DeferredCondTail->Cmp2, GuestEntry);
               Function.I64Add();
-              Function.LocalTee(WasmScratchLocal1);
+              if (Cond == IR::CondClass::UGT || Cond == IR::CondClass::ULE) {
+                Function.LocalTee(WasmScratchLocal1);
+              }
               Function.LocalGet(WasmScratchLocal0);
               switch (Cond) {
               case IR::CondClass::UGE: Function.I64LtU(); break;
