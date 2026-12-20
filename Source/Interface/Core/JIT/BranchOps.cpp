@@ -1176,9 +1176,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Require(Function.I64Load32U(offsetof(WasmFastSyscallContext, FastFlags)),
                 "Wasm64 could not load FastFlags at inline syscall");
       }
-      Function.LocalSet(WasmArithmeticResultLocal);
-
-      Function.LocalGet(WasmArithmeticResultLocal);
+      Function.LocalTee(WasmArithmeticResultLocal);
       Function.I64Const(static_cast<int64_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
       Function.I64And();
       Function.I64Eqz();

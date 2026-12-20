@@ -447,9 +447,7 @@ void LoweringContext::Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp
   // TestZ leaves N architecturally undefined; clear it for stable NZCV output.
   // Both operations set C=V=0 and update only the packed NZCV compatibility word.
   if (TestNZ) {
-    Function.LocalSet(WasmArithmeticResultLocal);
-
-    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalTee(WasmArithmeticResultLocal);
     Function.I64Const(Width - 1);
     Function.I64ShrU();
     Function.I64Const(1);

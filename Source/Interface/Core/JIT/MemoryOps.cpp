@@ -2069,9 +2069,6 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     EmitValue(Function, IR, Push->Value, GuestEntry);
     Function.LocalSet(WasmScratchLocal0);
     EmitValue(Function, IR, Push->Addr, GuestEntry);
-    Function.LocalSet(WasmScratchLocal1);
-
-    Function.LocalGet(WasmScratchLocal1);
     Function.I64Const(ValueBytes);
     Function.I64Sub();
     NormalizeIntegerTop(Function, IROp->Size);
@@ -2122,9 +2119,6 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     EmitValue(Function, IR, Push->Value2, GuestEntry);
     Function.LocalSet(WasmScratchLocal1);
     EmitValue(Function, IR, Push->Addr, GuestEntry);
-    Function.LocalSet(WasmScratchLocal2);
-
-    Function.LocalGet(WasmScratchLocal2);
     Function.I64Const(2 * ValueBytes);
     Function.I64Sub();
     NormalizeIntegerTop(Function, AddrSize);
