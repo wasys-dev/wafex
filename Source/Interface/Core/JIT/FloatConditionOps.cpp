@@ -223,6 +223,28 @@ namespace {
     const bool SameOperand = IsSameOperand(Op->Scalar1, Op->Scalar2);
     auto& Function = Context.Function;
 
+    // Fast path for same-operand NativeFloatMath FCmp (NaN check: x != x):
+    // 0b0011 << 28 (unordered) vs 0b0110 << 28 (equal), zero scratch locals.
+    if (SameOperand && Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      Function.I32Const(INT32_C(0x30000000));
+      Function.I32Const(INT32_C(0x60000000));
+      EmitFPRValue(Function, Context.IR, Op->Scalar1);
+      if (ElementBytes == sizeof(float)) {
+        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract f32 lane for same-operand FCmp");
+        EmitFPRValue(Function, Context.IR, Op->Scalar1);
+        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract f32 lane for same-operand FCmp");
+        Function.F32Ne();
+      } else {
+        Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract f64 lane for same-operand FCmp");
+        EmitFPRValue(Function, Context.IR, Op->Scalar1);
+        Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract f64 lane for same-operand FCmp");
+        Function.F64Ne();
+      }
+      Function.Select();
+      Function.LocalSet(WasmNZCVLocal);
+      return;
+    }
+
     // Capture inputs before using scratch locals. Only COMI/UCOMI uses
     // MXCSR; reduced-precision x87 comparisons keep their raw operands.
     EmitScalarBits(Context, Op->Scalar1, ElementBytes, WasmScratchLocal0);
