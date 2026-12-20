@@ -8318,6 +8318,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         } else if (GuestAddressSize == IR::OpSize::i64Bit && Context.FastMem && Context.HasHoistedPageCache) {
           EmitByteSumLoopPrefix(Context, Block.Node);
           EmitArm64CopyLoopPrefix(Context, Block.Node);
+          EmitArm64FillLoopPrefix(Context, Block.Node);
         }
       }
     }
