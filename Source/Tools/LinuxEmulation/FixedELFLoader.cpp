@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "Interface/Core/Dispatcher/ZygoteInProcExit.h"
 #include "Tools/LinuxEmulation/FixedELFLoader.h"
 
 #include "Tools/LinuxEmulation/FixedELFImage.h"
@@ -154,7 +155,9 @@ std::optional<uintptr_t> InstallWasmFixedELFImage(FEXCore::Context::Context* Con
   for (size_t Index = 0; Index < Image->Mappings.size(); ++Index) {
     const auto& Mapping = Image->Mappings[Index];
     const bool FlushPendingResources = PendingResourceDeletion && Index + 1 == Image->Mappings.size();
-    Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping.Base, Mapping.Length, FlushPendingResources);
+    if (!Wafex::ShouldZygoteSuppressMapInvalidate() || FlushPendingResources) {
+      Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping.Base, Mapping.Length, FlushPendingResources);
+    }
   }
 
   return Image->BrkBase;

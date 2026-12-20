@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "Interface/Core/Dispatcher/ZygoteInProcExit.h"
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -319,7 +320,9 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
   if (Shared) {
     WafexRefreshSharedMappingsAfterIpcRecv(Thread ? Thread->CurrentFrame : nullptr);
   }
-  Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
+  if (!Wafex::ShouldZygoteSuppressMapInvalidate() || PendingResourceDeletion) {
+    Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
+  }
   if (LateMetadata) {
     auto InvalidationLock = FEXCore::GuardSignalDeferringSectionWithFallback(ContextImpl->GetCodeInvalidationMutex(), Thread);
     ContextImpl->AddForceTSOInformation(LateMetadata->VolatileValidRanges, std::move(LateMetadata->VolatileInstructions));

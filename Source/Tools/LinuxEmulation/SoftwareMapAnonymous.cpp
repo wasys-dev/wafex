@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "Interface/Core/Dispatcher/ZygoteInProcExit.h"
 #include "Tools/LinuxEmulation/AnonymousMapping.h"
 #include "Tools/LinuxEmulation/SoftwareMappings.h"
 
@@ -171,7 +172,9 @@ std::uint64_t WasmMapGuestAnonymous(FEXCore::Context::Context* Context, SyscallH
     }
   }
 
-  Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
+  if (!Wafex::ShouldZygoteSuppressMapInvalidate() || PendingResourceDeletion) {
+    Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
+  }
   // Anonymous mappings currently have no file-backed volatile metadata.
   if (LateMetadata) {
     auto InvalidationLock = FEXCore::GuardSignalDeferringSectionWithFallback(ContextImpl->GetCodeInvalidationMutex(), Thread);
