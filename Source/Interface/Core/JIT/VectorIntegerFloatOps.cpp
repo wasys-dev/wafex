@@ -128,15 +128,13 @@ namespace {
         return;
       }
 
-      EmitFPRValue(Function, Context.IR, Op->Vector);
-      Function.LocalSet(WasmSystemVectorLocal);
       Function.V128Const(std::array<uint8_t, 16> {});
-      Function.LocalGet(WasmSystemVectorLocal);
+      EmitFPRValue(Function, Context.IR, Op->Vector);
       Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract i64 lane 0 for NativeFloatMath Vector_SToF");
       Function.F64ConvertI64S();
       Require(Function.F64x2ReplaceLane(0), "Wasm64 could not replace f64 lane 0 for NativeFloatMath Vector_SToF");
       if (IROp->Size == IR::OpSize::i128Bit) {
-        Function.LocalGet(WasmSystemVectorLocal);
+        EmitFPRValue(Function, Context.IR, Op->Vector);
         Require(Function.I64x2ExtractLane(1), "Wasm64 could not extract i64 lane 1 for NativeFloatMath Vector_SToF");
         Function.F64ConvertI64S();
         Require(Function.F64x2ReplaceLane(1), "Wasm64 could not replace f64 lane 1 for NativeFloatMath Vector_SToF");
