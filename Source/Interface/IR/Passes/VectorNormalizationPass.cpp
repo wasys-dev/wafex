@@ -93,7 +93,8 @@ namespace {
   }
 
   void NormalizeVectorExtracts(IR::IREmitter* IREmit, IR::IRListView& CurrentIR) {
-    fextl::vector<IR::Ref> ExtractNodes;
+    thread_local fextl::vector<IR::Ref> ExtractNodes;
+    ExtractNodes.clear();
     for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
       (void)BlockHeader;
       for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
@@ -169,7 +170,8 @@ void NormalizeWasmVectors(IR::IREmitter* IREmit) {
   NormalizeVectorExtracts(IREmit, CurrentIR);
 
   // Keep a stable work list since matching nodes are removed while rewriting.
-  fextl::vector<IR::Ref> ShiftRightNodes;
+  thread_local fextl::vector<IR::Ref> ShiftRightNodes;
+  ShiftRightNodes.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
