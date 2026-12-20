@@ -437,7 +437,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
       const uint64_t GenBefore = UseSoftwareMTrack ? Frame->WasmAddressSpace->GetCodeWriteGeneration() : 0;
 
 #if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
-      constexpr uint64_t PreIRJitAbiVersion = 24ULL;
+      constexpr uint64_t PreIRJitAbiVersion = CPU::kWafexJitAbiVersion;
       const uint32_t PreIRGuestArch = Config.Is64BitMode ? 1u : 0u;
       const uint64_t PreIRModeFlags = (static_cast<uint64_t>(Config.Is64BitMode) << 0) |
                                       (static_cast<uint64_t>(UseSoftwareMTrack) << 1) |

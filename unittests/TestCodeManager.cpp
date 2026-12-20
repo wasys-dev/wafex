@@ -939,6 +939,65 @@ void TestBatchedMultiFunctionWithInternalHelpers() {
   assert(!SingleManager.NextDefinedFunctionIndex().has_value());
 }
 
+void TestAdoptExternalSlotLifecycle() {
+  struct State {
+    uint32_t Releases = 0;
+    uint32_t LastReleasedGen = 0;
+    uint64_t LastReleasedSlot = 0;
+    CodeReleaseResult NextResult = CodeReleaseResult::Released;
+  } S;
+
+  BatchModuleCodeManager::Config Config;
+  Config.BlocksPerGeneration = 1;
+  Config.MaximumMemoryPages = 262144;
+  Config.MaximumTableSlot = 8;
+  Config.UserData = &S;
+  Config.Commit = [](void *, uint32_t, uint8_t const *, size_t, uint64_t *, size_t) -> bool {
+    return false;
+  };
+  Config.Release = [](void *Opaque, uint32_t Gen, uint64_t const *Slots, size_t Count) -> CodeReleaseResult {
+    auto &St = *static_cast<State *>(Opaque);
+    ++St.Releases;
+    St.LastReleasedGen = Gen;
+    St.LastReleasedSlot = Count > 0 ? Slots[0] : 0;
+    return St.NextResult;
+  };
+
+  BatchModuleCodeManager Manager{Config};
+  const auto Gen0 = Manager.NextGenerationNumber();
+  assert(Gen0.has_value());
+  assert(!Manager.AdoptExternalSlot(*Gen0 + 1, 3).Valid());
+  assert(!Manager.AdoptExternalSlot(*Gen0, 99).Valid());
+
+  const CodeHandle H0 = Manager.AdoptExternalSlot(*Gen0, 3);
+  assert(H0.Valid());
+  assert(Manager.ResolveFunction(H0) == std::optional<uint64_t>{3});
+  assert(Manager.GetRetirementStatus(H0) == CodeRetirementStatus::NotRetired);
+
+  // Duplicate occupied slot must be rejected.
+  const auto Gen1 = Manager.NextGenerationNumber();
+  assert(Gen1.has_value() && *Gen1 == *Gen0 + 1);
+  assert(!Manager.AdoptExternalSlot(*Gen1, 3).Valid());
+
+  // Deferred release retains slot until Flush() retries.
+  S.NextResult = CodeReleaseResult::Deferred;
+  Manager.DestroyFunction(H0);
+  assert(!Manager.ResolveFunction(H0).has_value());
+  assert(Manager.GetRetirementStatus(H0) == CodeRetirementStatus::Deferred);
+  assert(S.Releases == 1 && S.LastReleasedGen == *Gen0 && S.LastReleasedSlot == 3);
+  assert(!Manager.AdoptExternalSlot(*Gen1, 3).Valid());
+
+  // Once release succeeds, slot 3 becomes reusable.
+  S.NextResult = CodeReleaseResult::Released;
+  assert(Manager.Flush());
+  assert(Manager.GetRetirementStatus(H0) == CodeRetirementStatus::Released);
+  const CodeHandle H1 = Manager.AdoptExternalSlot(*Gen1, 3);
+  assert(H1.Valid());
+  assert(Manager.ResolveFunction(H1) == std::optional<uint64_t>{3});
+  Manager.DestroyFunction(H1);
+  assert(Manager.GetRetirementStatus(H1) == CodeRetirementStatus::Released);
+}
+
 } // namespace
 
 int main(int Argc, char **Argv) {
@@ -958,6 +1017,7 @@ int main(int Argc, char **Argv) {
   TestAbandonedFlushAndDeferredSlotReuseInvariants();
   TestInternalHelpersAndCallPatching();
   TestBatchedMultiFunctionWithInternalHelpers();
+  TestAdoptExternalSlotLifecycle();
 
   // Optional binary output lets the private Node probe execute the actual
   // CodeManager module without making ordinary unit-test runs write files.

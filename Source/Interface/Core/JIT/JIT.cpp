@@ -7,6 +7,7 @@
 #include "Interface/Core/TailCache.h"
 
 #include "Interface/Core/CodeManager.h"
+#include "Interface/Core/GuestPreIRCache.h"
 #include "Interface/Core/Runtime/PersistentBlockCache.h"
 #include "Interface/Core/JIT/Relocations.h"
 #include "Interface/Core/JIT/IRCompiler.h"
@@ -259,7 +260,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
       }
       return H;
     };
-    constexpr uint64_t JitAbiVersion = 24ULL;
+    constexpr uint64_t JitAbiVersion = kWafexJitAbiVersion;
     constexpr uint64_t JitFingerprint =
       HashCString(__TIME__, HashCString(__DATE__, 0xCBF29CE484222325ULL ^ JitAbiVersion));
     const uint64_t OptionFlags =

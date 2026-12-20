@@ -391,6 +391,14 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
               IREmit->ReplaceUsesWithAfter(Node, SrcNode, Node);
               ToRemove.push_back(Node);
             }
+          } else if (SrcH->Op == IR::OP_BFE && Op->Width <= 32) {
+            const auto* Inner = CurrentIR.GetOp<IR::IROp_Bfe>(SrcNode);
+            if (Inner->lsb == 0 && Inner->Width >= Op->Width && Inner->Src.IsPointer()) {
+              IREmit->ReplaceNodeArgument(Node, 0, CurrentIR.GetNode(Inner->Src));
+              if (SrcNode->GetUses() == 0) {
+                ToRemove.push_back(SrcNode);
+              }
+            }
           }
         }
         break;
