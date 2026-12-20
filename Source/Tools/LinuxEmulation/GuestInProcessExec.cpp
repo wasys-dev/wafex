@@ -188,6 +188,8 @@ void ResetWasmGuestStateForExecWithCacheMode(SyscallHandler* Handler, ThreadStat
   const std::uint64_t SavedCallRetSP = Frame->State.callret_sp;
   auto* const SavedGDT = Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT];
   auto* const SavedLDT = &ThreadObject->gdt[0];
+  const std::uint32_t SavedGuestArchTag = Frame->State.GuestExt.GuestArchTag;
+  const std::uint32_t SavedModeFlags = Frame->State.GuestExt.ModeFlags;
   const FEXCore::Core::CPUState FreshState {};
   std::memcpy(&Frame->State, &FreshState, sizeof(FreshState));
   Frame->State.L1Pointer = SavedL1Pointer;
@@ -195,6 +197,8 @@ void ResetWasmGuestStateForExecWithCacheMode(SyscallHandler* Handler, ThreadStat
   Frame->State.callret_sp = SavedCallRetSP;
   Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = SavedGDT;
   Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = SavedLDT;
+  Frame->State.GuestExt.GuestArchTag = SavedGuestArchTag;
+  Frame->State.GuestExt.ModeFlags = SavedModeFlags;
   Frame->State.DeferredSignalRefCount.Store(0);
   WafexInitializeThreadSegments(Frame, ThreadObject, false, Handler->Is64BitMode());
 
