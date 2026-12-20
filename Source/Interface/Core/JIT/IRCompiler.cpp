@@ -8708,14 +8708,46 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           break;
         case IR::IROps::OP_ADDWITHFLAGS:
         case IR::IROps::OP_SUBWITHFLAGS:
-          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
-            DeadFlagDowngrade[Rev] = 1;
-          }
-          Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
-          break;
         case IR::IROps::OP_ANDWITHFLAGS:
           if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
-            DeadFlagDowngrade[Rev] = 1;
+            bool CanSkip = false;
+            const IR::PhysicalRegister ResDest(Node);
+            const bool SafeDest =
+              !ResDest.IsInvalid() &&
+              (ResDest.AsRegClass() == IR::RegClass::GPR ||
+               (ResDest.AsRegClass() == IR::RegClass::GPRFixed && ResDest.Reg == GuestPFRegister));
+            if (SafeDest) {
+              const uint32_t Uses = Node->GetUses();
+              if (Uses == 0) {
+                CanSkip = true;
+              } else if (Uses == 1) {
+                const size_t ScanEnd = std::min(BlockOps.size(), Rev + 16);
+                for (size_t Scan = Rev + 1; Scan < ScanEnd; ++Scan) {
+                  if (!DeadFlagSkip[Scan]) {
+                    continue;
+                  }
+                  const auto* ScanH = BlockOps[Scan].second;
+                  if (ScanH->Op == IR::IROps::OP_STOREPF) {
+                    const auto* PF = IR.GetOp<IR::IROp_StorePF>(BlockOps[Scan].first);
+                    if (!PF->Value.IsInvalid() && !PF->Value.IsImmediate() && IR.GetNode(PF->Value) == Node) {
+                      CanSkip = true;
+                      break;
+                    }
+                  } else if (ScanH->Op == IR::IROps::OP_STOREAF) {
+                    const auto* AF = IR.GetOp<IR::IROp_StoreAF>(BlockOps[Scan].first);
+                    if (!AF->Value.IsInvalid() && !AF->Value.IsImmediate() && IR.GetNode(AF->Value) == Node) {
+                      CanSkip = true;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+            if (CanSkip) {
+              DeadFlagSkip[Rev] = 1;
+            } else {
+              DeadFlagDowngrade[Rev] = 1;
+            }
           }
           Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
           break;
