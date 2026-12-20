@@ -10788,18 +10788,35 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             if (NextIdx < BlockOps.size()) {
               const auto* NextHdr = BlockOps[NextIdx].second;
               const auto NOp = NextHdr->Op;
-              if ((NOp == IR::IROps::OP_XOR || NOp == IR::IROps::OP_AND || NOp == IR::IROps::OP_OR) &&
+              if ((NOp == IR::IROps::OP_XOR || NOp == IR::IROps::OP_AND || NOp == IR::IROps::OP_OR ||
+                   NOp == IR::IROps::OP_ADD || NOp == IR::IROps::OP_SUB) &&
                   NextHdr->Size == IROp->Size) {
                 const IR::Ref BinNode = BlockOps[NextIdx].first;
-                const auto* BinOp = IR.GetOp<IR::IROp_And>(BinNode);
+                IR::OrderedNodeWrapper BinSrc1 {};
+                IR::OrderedNodeWrapper BinSrc2 {};
+                if (NOp == IR::IROps::OP_ADD) {
+                  const auto* Op = IR.GetOp<IR::IROp_Add>(BinNode);
+                  BinSrc1 = Op->Src1;
+                  BinSrc2 = Op->Src2;
+                } else if (NOp == IR::IROps::OP_SUB) {
+                  const auto* Op = IR.GetOp<IR::IROp_Sub>(BinNode);
+                  BinSrc1 = Op->Src1;
+                  BinSrc2 = Op->Src2;
+                } else {
+                  const auto* Op = IR.GetOp<IR::IROp_And>(BinNode);
+                  BinSrc1 = Op->Src1;
+                  BinSrc2 = Op->Src2;
+                }
                 const IR::PhysicalRegister BinDest(BinNode);
-                const auto B1 = PhysicalRegForValue(IR, BinOp->Src1);
-                const auto B2 = PhysicalRegForValue(IR, BinOp->Src2);
+                const auto B1 = PhysicalRegForValue(IR, BinSrc1);
+                const auto B2 = PhysicalRegForValue(IR, BinSrc2);
+                const bool ShiftIsLeft = (B1.has_value() && *B1 == ShiftDest && (!B2.has_value() || *B2 != ShiftDest));
+                const bool ShiftIsRight = (B2.has_value() && *B2 == ShiftDest && (!B1.has_value() || *B1 != ShiftDest));
                 IR::OrderedNodeWrapper OtherWrap {};
-                if (B1.has_value() && *B1 == ShiftDest && (!B2.has_value() || *B2 != ShiftDest)) {
-                  OtherWrap = BinOp->Src2;
-                } else if (B2.has_value() && *B2 == ShiftDest && (!B1.has_value() || *B1 != ShiftDest)) {
-                  OtherWrap = BinOp->Src1;
+                if (ShiftIsLeft) {
+                  OtherWrap = BinSrc2;
+                } else if (ShiftIsRight) {
+                  OtherWrap = BinSrc1;
                 }
                 const uint32_t DestBit = TempGPRBit(ShiftDest);
                 const bool DestDeadAfter =
@@ -10807,31 +10824,53 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                   (DestBit != 0 && NextIdx < LiveAfterGpr.size() && (LiveAfterGpr[NextIdx] & DestBit) == 0);
                 if (!OtherWrap.IsInvalid() && DestDeadAfter &&
                     (BinDest.AsRegClass() == IR::RegClass::GPR || BinDest.AsRegClass() == IR::RegClass::GPRFixed)) {
+                  const bool EmitShiftFirst = (NOp == IR::IROps::OP_SUB && ShiftIsLeft);
+                  auto EmitShifted = [&]() {
+                    if (BitWidth == 32) {
+                      EmitI32Value(Function, IR, ShiftSrc1, GuestEntry);
+                      if (MaskedShift != 0) {
+                        Function.I32Const(static_cast<int32_t>(MaskedShift));
+                        if (IROp->Op == IR::IROps::OP_LSHL) Function.I32Shl();
+                        else if (IROp->Op == IR::IROps::OP_LSHR) Function.I32ShrU();
+                        else Function.I32ShrS();
+                      }
+                    } else {
+                      EmitValue(Function, IR, ShiftSrc1, GuestEntry);
+                      if (MaskedShift != 0) {
+                        Function.I64Const(static_cast<int64_t>(MaskedShift));
+                        if (IROp->Op == IR::IROps::OP_LSHL) Function.I64Shl();
+                        else if (IROp->Op == IR::IROps::OP_LSHR) Function.I64ShrU();
+                        else Function.I64ShrS();
+                      }
+                    }
+                  };
                   if (BitWidth == 32) {
-                    EmitI32Value(Function, IR, OtherWrap, GuestEntry);
-                    EmitI32Value(Function, IR, ShiftSrc1, GuestEntry);
-                    if (MaskedShift != 0) {
-                      Function.I32Const(static_cast<int32_t>(MaskedShift));
-                      if (IROp->Op == IR::IROps::OP_LSHL) Function.I32Shl();
-                      else if (IROp->Op == IR::IROps::OP_LSHR) Function.I32ShrU();
-                      else Function.I32ShrS();
+                    if (EmitShiftFirst) {
+                      EmitShifted();
+                      EmitI32Value(Function, IR, OtherWrap, GuestEntry);
+                    } else {
+                      EmitI32Value(Function, IR, OtherWrap, GuestEntry);
+                      EmitShifted();
                     }
                     if (NOp == IR::IROps::OP_XOR) Function.I32Xor();
                     else if (NOp == IR::IROps::OP_AND) Function.I32And();
-                    else Function.I32Or();
+                    else if (NOp == IR::IROps::OP_OR) Function.I32Or();
+                    else if (NOp == IR::IROps::OP_ADD) Function.I32Add();
+                    else Function.I32Sub();
                     Function.I64ExtendI32U();
                   } else {
-                    EmitValue(Function, IR, OtherWrap, GuestEntry);
-                    EmitValue(Function, IR, ShiftSrc1, GuestEntry);
-                    if (MaskedShift != 0) {
-                      Function.I64Const(static_cast<int64_t>(MaskedShift));
-                      if (IROp->Op == IR::IROps::OP_LSHL) Function.I64Shl();
-                      else if (IROp->Op == IR::IROps::OP_LSHR) Function.I64ShrU();
-                      else Function.I64ShrS();
+                    if (EmitShiftFirst) {
+                      EmitShifted();
+                      EmitValue(Function, IR, OtherWrap, GuestEntry);
+                    } else {
+                      EmitValue(Function, IR, OtherWrap, GuestEntry);
+                      EmitShifted();
                     }
                     if (NOp == IR::IROps::OP_XOR) Function.I64Xor();
                     else if (NOp == IR::IROps::OP_AND) Function.I64And();
-                    else Function.I64Or();
+                    else if (NOp == IR::IROps::OP_OR) Function.I64Or();
+                    else if (NOp == IR::IROps::OP_ADD) Function.I64Add();
+                    else Function.I64Sub();
                   }
                   Function.LocalSet(LocalForRegister(BinDest));
                   if (DeadFlagSkip.size() <= NextIdx) {
