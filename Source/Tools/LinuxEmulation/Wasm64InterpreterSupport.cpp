@@ -172,7 +172,9 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
   };
 
   FEX::HLE::SetWasmInProcessExecHandler(+InProcessExecHandler);
-  if (const char* ZygoteSock = std::getenv("WAFEX_ZYGOTE_SOCKET"); ZygoteSock && ZygoteSock[0] != '\0') {
+  const char* ZygoteSock = std::getenv("WAFEX_ZYGOTE_SOCKET");
+  const char* ZygoteRole = std::getenv("WAFEX_ZYGOTE_ROLE");
+  if (ZygoteSock && ZygoteSock[0] != '\0' && ZygoteRole && std::string_view(ZygoteRole) == "server") {
     Wafex::GuestZygoteServer Server;
     if (Server.Start(ZygoteSock)) {
       while (Server.AcceptAndHandleOne([&](const Wafex::ZygoteExecRequest& ZReq) -> int {

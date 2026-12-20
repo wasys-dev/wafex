@@ -128,6 +128,40 @@ int main() {
   Server.Stop();
   assert(Handled.load() == kRequests);
 
+  // 4. Verify TryRunViaZygoteFromEnv early main() client hook.
+  {
+    char Arg0[] = "/FEX";
+    char Arg1[] = "/bin/exit42";
+    char* Argv[] = {Arg0, Arg1, nullptr};
+    char Env0[] = "FOO=bar";
+    char Env1[] = "WAFEX_ZYGOTE_SOCKET=/ignored";
+    char* Envp[] = {Env0, Env1, nullptr};
+
+    ::unsetenv("WAFEX_ZYGOTE_SOCKET");
+    ::unsetenv("WAFEX_ZYGOTE_ROLE");
+    assert(!TryRunViaZygoteFromEnv(2, Argv, Envp).has_value());
+
+    ::setenv("WAFEX_ZYGOTE_SOCKET", SockPath.c_str(), 1);
+    ::setenv("WAFEX_ZYGOTE_ROLE", "server", 1);
+    assert(!TryRunViaZygoteFromEnv(2, Argv, Envp).has_value());
+
+    ::unsetenv("WAFEX_ZYGOTE_ROLE");
+    assert(Server.Start(SockPath));
+    std::thread HookServer([&]() {
+      const bool Ok = Server.AcceptAndHandleOne([](const ZygoteExecRequest& Req) -> int {
+        assert(Req.Argv.size() == 1 && Req.Argv[0] == "/bin/exit42");
+        assert(Req.Envp.size() == 1 && Req.Envp[0] == "FOO=bar");
+        return 42;
+      });
+      assert(Ok);
+    });
+    const auto HookCode = TryRunViaZygoteFromEnv(2, Argv, Envp);
+    assert(HookCode.has_value() && *HookCode == 42);
+    HookServer.join();
+    Server.Stop();
+    ::unsetenv("WAFEX_ZYGOTE_SOCKET");
+  }
+
   const double AvgMs =
     std::chrono::duration<double, std::milli>(T1 - T0).count() / static_cast<double>(kRequests - 1);
   std::printf("TestGuestZygote PASS (9x warm echo avg=%.3f ms)\n", AvgMs);

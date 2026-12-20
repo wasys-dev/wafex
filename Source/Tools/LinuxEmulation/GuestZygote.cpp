@@ -2,7 +2,9 @@
 #include "Tools/LinuxEmulation/GuestZygote.h"
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <string_view>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -393,6 +395,44 @@ bool RequestZygoteExec(const std::string& SocketPath,
   const bool Got = Sent && ReadAll(Fd, reinterpret_cast<uint8_t*>(&OutResponse), sizeof(OutResponse));
   ::close(Fd);
   return Got && OutResponse.Status == 0;
+}
+
+std::optional<int> TryRunViaZygoteFromEnv(int Argc, char* const* Argv, char* const* Envp) noexcept {
+  const char* SockPath = std::getenv("WAFEX_ZYGOTE_SOCKET");
+  if (!SockPath || SockPath[0] == '\0' || Argc < 2 || !Argv) {
+    return std::nullopt;
+  }
+  if (const char* Role = std::getenv("WAFEX_ZYGOTE_ROLE"); Role && std::string_view(Role) == "server") {
+    return std::nullopt;
+  }
+
+  ZygoteExecRequest Req;
+  char CwdBuf[4096];
+  if (::getcwd(CwdBuf, sizeof(CwdBuf)) != nullptr) {
+    Req.Cwd = CwdBuf;
+  }
+  Req.Argv.reserve(static_cast<size_t>(Argc - 1));
+  for (int i = 1; i < Argc; ++i) {
+    if (!Argv[i]) {
+      return std::nullopt;
+    }
+    Req.Argv.emplace_back(Argv[i]);
+  }
+  if (Envp) {
+    for (char* const* E = Envp; *E; ++E) {
+      const std::string_view Entry(*E);
+      if (!Entry.starts_with("WAFEX_ZYGOTE_SOCKET=") && !Entry.starts_with("WAFEX_ZYGOTE_ROLE=")) {
+        Req.Envp.emplace_back(Entry);
+      }
+    }
+  }
+  Req.Fds = {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO};
+
+  ZygoteResponse Resp {};
+  if (!RequestZygoteExec(SockPath, Req, Resp)) {
+    return std::nullopt;
+  }
+  return Resp.ExitCode;
 }
 
 } // namespace Wafex

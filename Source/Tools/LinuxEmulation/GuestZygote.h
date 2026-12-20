@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -80,5 +81,12 @@ private:
 bool RequestZygoteExec(const std::string& SocketPath,
                        const ZygoteExecRequest& Request,
                        ZygoteResponse& OutResponse) noexcept;
+
+// Early main() hook for FEX clients: when WAFEX_ZYGOTE_SOCKET is set and
+// WAFEX_ZYGOTE_ROLE is not "server", forwards argv[1..argc-1] (plus envp, cwd,
+// and fds 0/1/2) to the resident zygote and returns its exit code. Returns
+// std::nullopt on unset env, server role, or RPC failure so main() falls back
+// transparently to standard cold startup.
+std::optional<int> TryRunViaZygoteFromEnv(int Argc, char* const* Argv, char* const* Envp) noexcept;
 
 } // namespace Wafex
