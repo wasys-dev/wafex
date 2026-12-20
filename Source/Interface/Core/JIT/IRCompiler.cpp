@@ -10467,7 +10467,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               const size_t Idx = Back - 1;
               const auto* BH = BlockOps[Idx].second;
               if (BH->Op == IR::IROps::OP_GUESTOPCODE || BH->Op == IR::IROps::OP_INLINECONSTANT ||
-                  BH->Op == IR::IROps::OP_CONSTANT) {
+                  BH->Op == IR::IROps::OP_CONSTANT ||
+                  (Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx])) {
                 continue;
               }
               if (BH->Op == IR::IROps::OP_AND || BH->Op == IR::IROps::OP_ANDWITHFLAGS) {
@@ -10492,7 +10493,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               IsBool01FromPrev()) {
             size_t NextIdx = CurOpIndex + 1;
             bool SafeSkip = true;
-            for (; NextIdx < BlockOps.size() && NextIdx <= CurOpIndex + 4; ++NextIdx) {
+            for (; NextIdx < BlockOps.size() && NextIdx <= CurOpIndex + 8; ++NextIdx) {
               const auto NOp = BlockOps[NextIdx].second->Op;
               if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
                 NOp == IR::IROps::OP_CONSTANT ||
@@ -10952,7 +10953,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               (SbfeDest.AsRegClass() == IR::RegClass::GPR || SbfeDest.AsRegClass() == IR::RegClass::GPRFixed)) {
             size_t NextIdx = CurOpIndex + 1;
             bool SafeSkip = true;
-            for (; NextIdx < BlockOps.size() && NextIdx <= CurOpIndex + 4; ++NextIdx) {
+            for (; NextIdx < BlockOps.size() && NextIdx <= CurOpIndex + 8; ++NextIdx) {
               const auto NOp = BlockOps[NextIdx].second->Op;
               if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
                 NOp == IR::IROps::OP_CONSTANT ||
