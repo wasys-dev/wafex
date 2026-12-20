@@ -624,8 +624,10 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     return IsGPR(OutBase) && IsFPR(OutVal) && TryConst64(Ld->Offset, OutOff);
   };
 
-  std::array<Register, 4> StBase {}, LdBase {}, Q {};
-  std::array<Register, 4> LdQ {};
+  std::array<Register, 4> StBase {Register::Invalid(), Register::Invalid(), Register::Invalid(), Register::Invalid()};
+  std::array<Register, 4> LdBase {Register::Invalid(), Register::Invalid(), Register::Invalid(), Register::Invalid()};
+  std::array<Register, 4> Q {Register::Invalid(), Register::Invalid(), Register::Invalid(), Register::Invalid()};
+  std::array<Register, 4> LdQ {Register::Invalid(), Register::Invalid(), Register::Invalid(), Register::Invalid()};
   std::array<uint64_t, 4> StOff {}, LdOff {};
   if (!CheckStore(0, StBase[0], Q[0], StOff[0]) ||
       !CheckStore(1, StBase[1], Q[1], StOff[1]) ||
@@ -869,13 +871,14 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     return false;
   };
 
-  // Match glibc arm64 __memset_generic 64-byte dc zva zero loop (0x40ae50..0x40ae5c):
-  //   Base = And(i64, Dst, ~63)
-  //   Zero = VectorImm(i128, i8, 0)
-  //   StoreMem(FPR, i128, Zero, Base, {0, 16, 32, 48})
-  //   Dst  = Add(i64, Dst, 64)
-  //   Len  = SubWithFlags(i64, Len, 64)
-  //   CondJump(UGT, FromNZCV=true, TrueBlock=Block)
+  // Match glibc arm64 __memset_generic 64-byte loops:
+  //   (A) dc zva zero loop (0x40ae50..0x40ae5c, 9 ops):
+  //       Base = And(i64, Dst, ~63); Zero = VectorImm(i128, 0);
+  //       4x StoreMem(FPR, i128, Zero, Base, {0,16,32,48});
+  //       Dst += 64; Len = SubWithFlags(i64, Len, 64); CondJump(UGT, FromNZCV=true)
+  //   (B) non-zero stp q0, q0 loop (0x40adf8..0x40ae04, 7 ops):
+  //       4x StoreMem(FPR, i128, Q0, Dst, {DstOff + 0,16,32,48});
+  //       Dst += 64; Len = SubWithFlags(i64, Len, 64); CondJump(UGT, FromNZCV=true)
   std::array<IR::Ref, 9> Ops {};
   unsigned Count = 0;
   for (auto [Node, Op] : IR.GetCode(Block)) {
@@ -893,71 +896,94 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
       Ops[Count++] = Node;
     }
   }
-  if (Count != 9) {
+  if (Count != 9 && Count != 7) {
     return;
   }
 
-  const auto* AndH = IR.GetOp<IR::IROp_Header>(Ops[0]);
-  const auto* VecH = IR.GetOp<IR::IROp_Header>(Ops[1]);
-  if (AndH->Op != IR::OP_AND || AndH->Size != IR::OpSize::i64Bit ||
-      VecH->Op != IR::OP_VECTORIMM || VecH->Size != IR::OpSize::i128Bit) {
-    return;
-  }
-  const auto* AndOp = IR.GetOp<IR::IROp_And>(Ops[0]);
-  const Register Base {Ops[0]};
+  const bool IsZeroLoop = (Count == 9);
   Register Dst = Register::Invalid();
-  uint64_t Mask = 0;
-  if (TryConst64(AndOp->Src2, Mask) && Mask == ~63ULL) {
-    Dst = Operand(AndOp->Src1);
-  } else if (TryConst64(AndOp->Src1, Mask) && Mask == ~63ULL) {
-    Dst = Operand(AndOp->Src2);
-  }
-  if (!IsGPR(Base) || !IsGPR(Dst) || Base == Dst) {
-    return;
-  }
-  const auto* VecOp = IR.GetOp<IR::IROp_VectorImm>(Ops[1]);
-  const Register ZeroVec {Ops[1]};
-  if (!IsFPR(ZeroVec) || VecOp->Immediate != 0) {
-    return;
+  Register Base = Register::Invalid();
+  Register FillVec = Register::Invalid();
+  uint64_t DstOff = 0;
+  unsigned StoreStart = 0;
+
+  if (IsZeroLoop) {
+    const auto* AndH = IR.GetOp<IR::IROp_Header>(Ops[0]);
+    const auto* VecH = IR.GetOp<IR::IROp_Header>(Ops[1]);
+    if (AndH->Op != IR::OP_AND || AndH->Size != IR::OpSize::i64Bit ||
+        VecH->Op != IR::OP_VECTORIMM || VecH->Size != IR::OpSize::i128Bit) {
+      return;
+    }
+    const auto* AndOp = IR.GetOp<IR::IROp_And>(Ops[0]);
+    Base = Register(Ops[0]);
+    uint64_t Mask = 0;
+    if (TryConst64(AndOp->Src2, Mask) && Mask == ~63ULL) {
+      Dst = Operand(AndOp->Src1);
+    } else if (TryConst64(AndOp->Src1, Mask) && Mask == ~63ULL) {
+      Dst = Operand(AndOp->Src2);
+    }
+    if (!IsGPR(Base) || !IsGPR(Dst) || Base == Dst) {
+      return;
+    }
+    const auto* VecOp = IR.GetOp<IR::IROp_VectorImm>(Ops[1]);
+    FillVec = Register(Ops[1]);
+    if (!IsFPR(FillVec) || VecOp->Immediate != 0) {
+      return;
+    }
+    StoreStart = 2;
+  } else {
+    const auto* FirstH = IR.GetOp<IR::IROp_Header>(Ops[0]);
+    if (FirstH->Op != IR::OP_STOREMEM || FirstH->Size != IR::OpSize::i128Bit) {
+      return;
+    }
+    const auto* FirstSt = IR.GetOp<IR::IROp_StoreMem>(Ops[0]);
+    Dst = Operand(FirstSt->Addr);
+    Base = Dst;
+    FillVec = Operand(FirstSt->Value);
+    if (!IsGPR(Dst) || !IsFPR(FillVec) || !TryConst64(FirstSt->Offset, DstOff) || DstOff > 4032) {
+      return;
+    }
+    StoreStart = 0;
   }
 
   for (unsigned I = 0; I < 4; ++I) {
-    const auto* StH = IR.GetOp<IR::IROp_Header>(Ops[2 + I]);
+    const auto* StH = IR.GetOp<IR::IROp_Header>(Ops[StoreStart + I]);
     if (StH->Op != IR::OP_STOREMEM || StH->Size != IR::OpSize::i128Bit) {
       return;
     }
-    const auto* St = IR.GetOp<IR::IROp_StoreMem>(Ops[2 + I]);
+    const auto* St = IR.GetOp<IR::IROp_StoreMem>(Ops[StoreStart + I]);
     uint64_t Off = 0;
     if (St->Class != IR::RegClass::FPR || St->OffsetScale != 1 ||
-        Operand(St->Addr) != Base || Operand(St->Value) != ZeroVec ||
-        !TryConst64(St->Offset, Off) || Off != I * 16ULL) {
+        Operand(St->Addr) != Base || Operand(St->Value) != FillVec ||
+        !TryConst64(St->Offset, Off) || Off != DstOff + I * 16ULL) {
       return;
     }
   }
 
-  const auto* AddH = IR.GetOp<IR::IROp_Header>(Ops[6]);
-  const auto* SubH = IR.GetOp<IR::IROp_Header>(Ops[7]);
-  const auto* BranchH = IR.GetOp<IR::IROp_Header>(Ops[8]);
+  const unsigned TailBase = StoreStart + 4;
+  const auto* AddH = IR.GetOp<IR::IROp_Header>(Ops[TailBase]);
+  const auto* SubH = IR.GetOp<IR::IROp_Header>(Ops[TailBase + 1]);
+  const auto* BranchH = IR.GetOp<IR::IROp_Header>(Ops[TailBase + 2]);
   if (AddH->Op != IR::OP_ADD || AddH->Size != IR::OpSize::i64Bit ||
       SubH->Op != IR::OP_SUBWITHFLAGS || SubH->Size != IR::OpSize::i64Bit ||
       BranchH->Op != IR::OP_CONDJUMP) {
     return;
   }
-  const auto* AddOp = IR.GetOp<IR::IROp_Add>(Ops[6]);
+  const auto* AddOp = IR.GetOp<IR::IROp_Add>(Ops[TailBase]);
   uint64_t AddC = 0;
-  if (Register(Ops[6]) != Dst ||
+  if (Register(Ops[TailBase]) != Dst ||
       !((Operand(AddOp->Src1) == Dst && TryConst64(AddOp->Src2, AddC) && AddC == 64) ||
         (Operand(AddOp->Src2) == Dst && TryConst64(AddOp->Src1, AddC) && AddC == 64))) {
     return;
   }
-  const auto* SubOp = IR.GetOp<IR::IROp_SubWithFlags>(Ops[7]);
-  const Register Len {Ops[7]};
+  const auto* SubOp = IR.GetOp<IR::IROp_SubWithFlags>(Ops[TailBase + 1]);
+  const Register Len {Ops[TailBase + 1]};
   uint64_t SubC = 0;
   if (!IsGPR(Len) || Len == Dst || Len == Base || Operand(SubOp->Src1) != Len ||
       !TryConst64(SubOp->Src2, SubC) || SubC != 64) {
     return;
   }
-  const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Ops[8]);
+  const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Ops[TailBase + 2]);
   if (!Branch->FromNZCV || Branch->Cond != IR::CondClass::UGT ||
       Branch->TrueBlock.ID().Value != IR.WrapNode(Block).ID().Value) {
     return;
@@ -975,6 +1001,23 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   Function.I64Const(0x10000000ULL);
   Function.I64LtU();
   Function.I32And();
+  if (!IsZeroLoop) {
+    // Verify FillVec holds 16 identical bytes: Lo == Hi && Lo == (Lo & 0xff) * 0x0101010101010101.
+    const uint32_t Lo = LocalForRegister(FillVec);
+    const uint32_t Hi = HighLocalForRegister(FillVec);
+    Function.LocalGet(Lo);
+    Function.LocalGet(Hi);
+    Function.I64Eq();
+    Function.I32And();
+    Function.LocalGet(Lo);
+    Function.LocalGet(Lo);
+    Function.I64Const(0xFF);
+    Function.I64And();
+    Function.I64Const(0x0101010101010101LL);
+    Function.I64Mul();
+    Function.I64Eq();
+    Function.I32And();
+  }
   Function.If();
 
   // SkipBytes = ((Len - 1) & ~63) - 64
@@ -987,11 +1030,21 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   Function.I64Sub();
   Function.LocalSet(WasmScratchLocal0);
 
-  // MemoryBulkSet(Dst & ~63, 0, SkipBytes, ElemWidth=1, State) -> returns Unfilled bytes.
+  // MemoryBulkSet(DstAddr, ByteVal, SkipBytes, ElemWidth=1, State) -> returns Unfilled bytes.
   Function.LocalGet(DstLocal);
-  Function.I64Const(static_cast<int64_t>(~63ULL));
-  Function.I64And();
-  Function.I64Const(0);
+  if (IsZeroLoop) {
+    Function.I64Const(static_cast<int64_t>(~63ULL));
+    Function.I64And();
+    Function.I64Const(0);
+  } else {
+    if (DstOff != 0) {
+      Function.I64Const(static_cast<int64_t>(DstOff));
+      Function.I64Add();
+    }
+    Function.LocalGet(LocalForRegister(FillVec));
+    Function.I64Const(0xFF);
+    Function.I64And();
+  }
   Function.LocalGet(WasmScratchLocal0);
   Function.I32Const(1);
   Function.LocalGet(WasmStateParameter);

@@ -10262,6 +10262,45 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_COPY: Context.Op_Copy(CodeNode, IROp); break;
       case IR::IROps::OP_RMWHANDLE: EmitRMWHandle(Context, CodeNode, IROp); break;
       case IR::IROps::OP_ADD: {
+        if (!CheckTF && IROp->Size == IR::OpSize::i32Bit && CurOpIndex + 1 < BlockOps.size()) {
+          const auto* Op = IR.GetOp<IR::IROp_Add>(CodeNode);
+          const IR::PhysicalRegister DestReg(CodeNode);
+          size_t NextIdx = CurOpIndex + 1;
+          while (NextIdx < BlockOps.size()) {
+            const auto NOp = BlockOps[NextIdx].second->Op;
+            if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT || NOp == IR::IROps::OP_CONSTANT) {
+              ++NextIdx;
+              continue;
+            }
+            break;
+          }
+          if (NextIdx < BlockOps.size() && BlockOps[NextIdx].second->Op == IR::IROps::OP_SBFE &&
+              BlockOps[NextIdx].second->Size == IR::OpSize::i64Bit) {
+            const IR::Ref NextNode = BlockOps[NextIdx].first;
+            const auto* Sbfe = IR.GetOp<IR::IROp_Sbfe>(NextNode);
+            const IR::PhysicalRegister SbfeDest(NextNode);
+            const auto SbfeSrc = PhysicalRegForValue(IR, Sbfe->Src);
+            const uint32_t DestBit = TempGPRBit(DestReg);
+            const bool DestDeadAfter =
+              DestReg == SbfeDest ||
+              (DestBit != 0 && NextIdx < LiveAfterGpr.size() && (LiveAfterGpr[NextIdx] & DestBit) == 0);
+            if (Sbfe->Width == 32 && Sbfe->lsb == 0 && SbfeSrc.has_value() && *SbfeSrc == DestReg &&
+                DestDeadAfter && (SbfeDest.AsRegClass() == IR::RegClass::GPR || SbfeDest.AsRegClass() == IR::RegClass::GPRFixed) &&
+                !Op->Src1.IsInvalid() && !Op->Src2.IsInvalid()) {
+              EmitI32Value(Function, IR, Op->Src1, GuestEntry);
+              EmitI32Value(Function, IR, Op->Src2, GuestEntry);
+              Function.I32Add();
+              Function.I64ExtendI32S();
+              Function.LocalSet(LocalForRegister(SbfeDest));
+              if (DeadFlagSkip.size() <= NextIdx) {
+                DeadFlagSkip.resize(NextIdx + 1, 0);
+              }
+              DeadFlagSkip[NextIdx] = 1;
+              Context.ClearKnownGPRConstants();
+              break;
+            }
+          }
+        }
         if (!CheckTF && (IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit) &&
             CurOpIndex < LiveAfterGpr.size()) {
           const auto* Op = IR.GetOp<IR::IROp_Add>(CodeNode);
@@ -10280,6 +10319,45 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
       case IR::IROps::OP_SUB: {
+        if (!CheckTF && IROp->Size == IR::OpSize::i32Bit && CurOpIndex + 1 < BlockOps.size()) {
+          const auto* Op = IR.GetOp<IR::IROp_Sub>(CodeNode);
+          const IR::PhysicalRegister DestReg(CodeNode);
+          size_t NextIdx = CurOpIndex + 1;
+          while (NextIdx < BlockOps.size()) {
+            const auto NOp = BlockOps[NextIdx].second->Op;
+            if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT || NOp == IR::IROps::OP_CONSTANT) {
+              ++NextIdx;
+              continue;
+            }
+            break;
+          }
+          if (NextIdx < BlockOps.size() && BlockOps[NextIdx].second->Op == IR::IROps::OP_SBFE &&
+              BlockOps[NextIdx].second->Size == IR::OpSize::i64Bit) {
+            const IR::Ref NextNode = BlockOps[NextIdx].first;
+            const auto* Sbfe = IR.GetOp<IR::IROp_Sbfe>(NextNode);
+            const IR::PhysicalRegister SbfeDest(NextNode);
+            const auto SbfeSrc = PhysicalRegForValue(IR, Sbfe->Src);
+            const uint32_t DestBit = TempGPRBit(DestReg);
+            const bool DestDeadAfter =
+              DestReg == SbfeDest ||
+              (DestBit != 0 && NextIdx < LiveAfterGpr.size() && (LiveAfterGpr[NextIdx] & DestBit) == 0);
+            if (Sbfe->Width == 32 && Sbfe->lsb == 0 && SbfeSrc.has_value() && *SbfeSrc == DestReg &&
+                DestDeadAfter && (SbfeDest.AsRegClass() == IR::RegClass::GPR || SbfeDest.AsRegClass() == IR::RegClass::GPRFixed) &&
+                !Op->Src1.IsInvalid() && !Op->Src2.IsInvalid()) {
+              EmitI32Value(Function, IR, Op->Src1, GuestEntry);
+              EmitI32Value(Function, IR, Op->Src2, GuestEntry);
+              Function.I32Sub();
+              Function.I64ExtendI32S();
+              Function.LocalSet(LocalForRegister(SbfeDest));
+              if (DeadFlagSkip.size() <= NextIdx) {
+                DeadFlagSkip.resize(NextIdx + 1, 0);
+              }
+              DeadFlagSkip[NextIdx] = 1;
+              Context.ClearKnownGPRConstants();
+              break;
+            }
+          }
+        }
         if (!CheckTF && (IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit) &&
             CurOpIndex < LiveAfterGpr.size()) {
           const auto* Op = IR.GetOp<IR::IROp_Sub>(CodeNode);
