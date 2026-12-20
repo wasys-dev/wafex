@@ -864,7 +864,12 @@ void SyscallHandler::AddVirtualPage(FEXCore::Core::InternalThreadState* Thread, 
   return;
 #endif
   auto lk = FEXCore::GuardSignalDeferringSectionWithFallback(VMATracking.Mutex, Thread);
-  VMATracking.TrackVMARange(CTX, nullptr, addr, 0, length, VMATracking::VMAFlags::fromFlags(MAP_ANONYMOUS | MAP_PRIVATE),
+  auto Flags = VMATracking::VMAFlags::fromFlags(MAP_ANONYMOUS | MAP_PRIVATE);
+  if (const auto Existing = VMATracking.VMAs.find(addr);
+      Existing != VMATracking.VMAs.end() && Existing->second.Length == length && Existing->second.Flags.GrowDown) {
+    Flags.GrowDown = true;
+  }
+  VMATracking.TrackVMARange(CTX, nullptr, addr, 0, length, Flags,
                             VMATracking::VMAProt::fromProt(prot));
 }
 

@@ -135,8 +135,12 @@ void WasmTrackGuestVirtualPage(FEXCore::Context::Context* Context, SyscallHandle
       ERROR_AND_DIE_FMT("Wasm loader could not track its guest mapping permissions");
     }
   }
-  Handler->VMATracking.TrackVMARange(Context, nullptr, Address, 0, Length,
-                                    VMATracking::VMAFlags::fromFlags(MAP_ANONYMOUS | MAP_PRIVATE),
+  auto Flags = VMATracking::VMAFlags::fromFlags(MAP_ANONYMOUS | MAP_PRIVATE);
+  if (const auto Existing = Handler->VMATracking.VMAs.find(Address);
+      Existing != Handler->VMATracking.VMAs.end() && Existing->second.Length == Length && Existing->second.Flags.GrowDown) {
+    Flags.GrowDown = true;
+  }
+  Handler->VMATracking.TrackVMARange(Context, nullptr, Address, 0, Length, Flags,
                                     VMATracking::VMAProt::fromProt(Protection));
 }
 

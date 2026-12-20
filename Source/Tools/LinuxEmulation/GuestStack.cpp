@@ -75,7 +75,8 @@ AllocateWasmGuestStack(FEXCore::Core::InternalThreadState* Thread, SyscallMmapIn
   }
 
   const size_t RoundedSize = (Size + PageMask) & ~PageMask;
-  void* const Mapping = Handler->GuestMmap(Thread, nullptr, RoundedSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+  void* const Mapping = Handler->GuestMmap(Thread, nullptr, RoundedSize, PROT_READ | PROT_WRITE,
+                                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK | MAP_GROWSDOWN, -1, 0);
   if (HasSyscallError(Mapping)) {
     errno = ErrorFromMmapPointer(Mapping);
     return {};
