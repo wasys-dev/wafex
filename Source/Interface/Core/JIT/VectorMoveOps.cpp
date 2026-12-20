@@ -147,6 +147,34 @@ namespace {
     }
   }
 
+  std::array<uint8_t, 16> MakeInsertShuffle(uint32_t ElementBytes, uint8_t DestIdx, uint8_t SrcIdx) {
+    std::array<uint8_t, 16> Lanes {};
+    for (uint32_t i = 0; i < 16; ++i) {
+      Lanes[i] = static_cast<uint8_t>(i);
+    }
+    const uint32_t DestByte = static_cast<uint32_t>(DestIdx) * ElementBytes;
+    const uint32_t SrcByte = 16u + static_cast<uint32_t>(SrcIdx) * ElementBytes;
+    for (uint32_t b = 0; b < ElementBytes; ++b) {
+      Lanes[DestByte + b] = static_cast<uint8_t>(SrcByte + b);
+    }
+    return Lanes;
+  }
+
+  std::array<uint8_t, 16> MakeDupShuffle(uint32_t ElementBytes, uint8_t SrcIdx, bool ZeroUpper64 = false) {
+    std::array<uint8_t, 16> Lanes {};
+    const uint32_t SrcByte = static_cast<uint32_t>(SrcIdx) * ElementBytes;
+    const uint32_t OutputBytes = ZeroUpper64 ? 8u : 16u;
+    for (uint32_t i = 0; i < OutputBytes; ++i) {
+      Lanes[i] = static_cast<uint8_t>(SrcByte + (i % ElementBytes));
+    }
+    if (ZeroUpper64) {
+      for (uint32_t i = 8; i < 16; ++i) {
+        Lanes[i] = 16u;
+      }
+    }
+    return Lanes;
+  }
+
   void EmitVectorExtractToGPR(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::Ref CodeNode,
                               const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector, uint32_t SourceWidth,
                               uint8_t Index) {
@@ -306,8 +334,8 @@ void LoweringContext::Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header*
 
       Function.LocalGet(TargetSrc);
       Function.LocalGet(SourceLocal);
-      EmitExtractLane(Function, Width, SourceLane);
-      EmitReplaceLane(Function, Width, DestLane);
+      Require(Function.I8x16Shuffle(MakeInsertShuffle(Width / 8, DestLane, SourceLane)),
+              "Wasm64 VInsElement could not emit i8x16.shuffle");
       Function.LocalSet(TargetDest);
       if (UnmodifiedSrc != UnmodifiedDest) {
         Function.LocalGet(UnmodifiedSrc);
@@ -328,16 +356,16 @@ void LoweringContext::Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header*
         EmitMaskLow32(Function);
       }
       EmitFPRValue(Function, IR, Op->SrcVector);
+      EmitExtractLane(Function, Width, Op->SrcIdx);
+      EmitReplaceLane(Function, Width, Op->DestIdx);
+      EmitClearVectorUpper64(Function);
     } else {
       // Keep the existing 128-bit contract: both vector operands must provide
       // a full vector, and all non-inserted destination bits are preserved.
       EmitVectorValue(Function, IR, Op->DestVector, GuestEntry);
       EmitVectorValue(Function, IR, Op->SrcVector, GuestEntry);
-    }
-    EmitExtractLane(Function, Width, Op->SrcIdx);
-    EmitReplaceLane(Function, Width, Op->DestIdx);
-    if (IROp->Size == IR::OpSize::i64Bit) {
-      EmitClearVectorUpper64(Function);
+      Require(Function.I8x16Shuffle(MakeInsertShuffle(Width / 8, Op->DestIdx, Op->SrcIdx)),
+              "Wasm64 VInsElement could not emit i8x16.shuffle");
     }
     Function.LocalSet(VectorDestinationLocal(CodeNode));
     return;
@@ -355,20 +383,25 @@ void LoweringContext::Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header*
       const uint32_t Half = Op->Index / LanesPerHalf;
       const uint8_t Lane = static_cast<uint8_t>(Op->Index % LanesPerHalf);
       EmitVectorHalf(Function, IR, Op->Vector, SourceWidth, Half, "VDupElement");
-      EmitExtractLane(Function, Width, Lane);
-      EmitSplat(Function, Width);
+      EmitVectorHalf(Function, IR, Op->Vector, SourceWidth, Half, "VDupElement");
+      Require(Function.I8x16Shuffle(MakeDupShuffle(Width / 8, Lane)),
+              "Wasm64 VDupElement could not emit i8x16.shuffle");
       Function.LocalTee(VectorDestinationLocal(CodeNode));
       Function.LocalSet(VectorDestinationHighLocal(CodeNode));
       return;
     }
 
     // Narrow scalar FPR values occupy only their declared low bits. EmitFPRValue
-    // preserves that typed value; validate above before extracting its lane.
+    // preserves that typed value; validate above before shuffling its lane.
     EmitFPRValue(Function, IR, Op->Vector);
-    EmitExtractLane(Function, Width, Op->Index);
-    EmitSplat(Function, Width);
     if (IROp->Size == IR::OpSize::i64Bit) {
-      EmitClearVectorUpper64(Function);
+      Function.V128Const(std::array<uint8_t, 16> {});
+      Require(Function.I8x16Shuffle(MakeDupShuffle(Width / 8, Op->Index, true)),
+              "Wasm64 VDupElement could not emit i8x16.shuffle");
+    } else {
+      EmitFPRValue(Function, IR, Op->Vector);
+      Require(Function.I8x16Shuffle(MakeDupShuffle(Width / 8, Op->Index)),
+              "Wasm64 VDupElement could not emit i8x16.shuffle");
     }
     Function.LocalSet(VectorDestinationLocal(CodeNode));
     return;

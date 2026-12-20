@@ -277,17 +277,17 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
           static_cast<uint8_t>(IROp->ElementSize) * 8);
 
   auto& Function = Context.Function;
+  if (Context.SystemImports && Context.SystemImports->NativeFloatMath && IsDeadScalarFloatCompareResult(CodeNode)) {
+    return;
+  }
+
   const bool SameOperand = IsSameOperand(Op->Vector1, Op->Vector2);
   EmitScalarBits(Context, Op->Vector1, IsF32, WasmScratchLocal0);
   if (!SameOperand) {
     EmitScalarBits(Context, Op->Vector2, IsF32, WasmScratchLocal1);
   }
 
-  if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
-    if (IsDeadScalarFloatCompareResult(CodeNode)) {
-      return;
-    }
-  } else {
+  if (!(Context.SystemImports && Context.SystemImports->NativeFloatMath)) {
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
     Function.Else();
