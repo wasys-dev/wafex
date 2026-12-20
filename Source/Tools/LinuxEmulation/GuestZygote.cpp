@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 #endif
 #include <string_view>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -218,7 +219,14 @@ bool GuestZygoteServer::Start(const std::string& SocketPath) noexcept {
   if (Fd < 0) {
     return false;
   }
-  ::unlink(SocketPath.c_str());
+  struct stat St {};
+  if (::lstat(SocketPath.c_str(), &St) == 0) {
+    if (!S_ISSOCK(St.st_mode)) {
+      ::close(Fd);
+      return false;
+    }
+    ::unlink(SocketPath.c_str());
+  }
   if (::bind(Fd, reinterpret_cast<const struct sockaddr*>(&Addr), sizeof(Addr)) != 0) {
     ::close(Fd);
     return false;
@@ -318,6 +326,7 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
   }
 
   struct ZygoteChildContext {
+    pid_t ParentPid;
     int ClientFd;
     int SocketFd;
     int ExitPipeReadFd;
@@ -363,6 +372,10 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
       ::close(ExitWriteFd);
       ::_exit(static_cast<int>(CodeByte));
     };
+    (void)::prctl(PR_SET_PDEATHSIG, SIGTERM);
+    if (::getppid() != Ctx.ParentPid) {
+      NotifyAndExit(128 + SIGTERM);
+    }
     if (!Req.Cwd.empty() && ::chdir(Req.Cwd.c_str()) != 0) {
       NotifyAndExit(126);
     }
@@ -376,7 +389,7 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
     decltype(RunChildImpl)* Fn;
   };
   ZygoteChildRunner Runner {
-    {ClientFd, SocketFd, ExitPipe[0], ExitPipe[1], &Request, &Handler},
+    {::getpid(), ClientFd, SocketFd, ExitPipe[0], ExitPipe[1], &Request, &Handler},
     &RunChildImpl,
   };
 

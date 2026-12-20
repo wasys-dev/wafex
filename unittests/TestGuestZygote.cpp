@@ -274,6 +274,37 @@ int main() {
     assert(::sigaction(SIGCHLD, &OldAct, nullptr) == 0);
   }
 
+  // 7. Verify Start() never unlinks non-socket files, but replaces stale sockets.
+  {
+    const std::string RegPath = SockPath + ".reg";
+    FILE* F = std::fopen(RegPath.c_str(), "w");
+    assert(F != nullptr);
+    assert(std::fputs("keep", F) >= 0);
+    std::fclose(F);
+
+    GuestZygoteServer GuardServer;
+    assert(!GuardServer.Start(RegPath));
+    FILE* Check = std::fopen(RegPath.c_str(), "r");
+    assert(Check != nullptr);
+    char Buf[16] {};
+    assert(std::fgets(Buf, sizeof(Buf), Check) != nullptr);
+    std::fclose(Check);
+    assert(std::strcmp(Buf, "keep") == 0);
+    ::unlink(RegPath.c_str());
+
+    // Create a stale AF_UNIX socket on disk and verify Start() reclaims it.
+    const int StaleFd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    assert(StaleFd >= 0);
+    struct sockaddr_un Addr {};
+    Addr.sun_family = AF_UNIX;
+    std::memcpy(Addr.sun_path, SockPath.c_str(), SockPath.size() + 1);
+    ::unlink(SockPath.c_str());
+    assert(::bind(StaleFd, reinterpret_cast<const struct sockaddr*>(&Addr), sizeof(Addr)) == 0);
+    ::close(StaleFd);
+    assert(GuardServer.Start(SockPath));
+    GuardServer.Stop();
+  }
+
   const double AvgMs =
     std::chrono::duration<double, std::milli>(T1 - T0).count() / static_cast<double>(kRequests - 1);
   std::printf("TestGuestZygote PASS (9x warm echo avg=%.3f ms)\n", AvgMs);
