@@ -1735,6 +1735,32 @@ WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t
 #if defined(ARCHITECTURE_wasm64)
     if (std::endian::native == std::endian::little && Frame->WasmAddressSpace != nullptr) {
       WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
+      if (Remaining > (WasmMemoryPageSize / ElemWidth)) {
+        constexpr uint64_t kMaxBulkSpanBytes = 16ULL * 1024ULL * 1024ULL;
+        const uint64_t MaxElems = std::min(Remaining, kMaxBulkSpanBytes / ElemWidth);
+        const uint64_t TryBytes = MaxElems * ElemWidth;
+        const auto SrcSpan = Frame->WasmAddressSpace->TranslateReadLocked(CurSrc, TryBytes, ReadGuard);
+        if (SrcSpan.Kind == WasmGuestAddressSpace::CheckKind::None && !SrcSpan.AuxiliaryReadBacking &&
+            SrcSpan.Length >= WasmMemoryPageSize) {
+          const auto DstSpan = Frame->WasmAddressSpace->TranslateWriteLocked(CurDst, SrcSpan.Length, ReadGuard);
+          if (DstSpan.Kind == WasmGuestAddressSpace::CheckKind::None && !DstSpan.RequiresWriteTracking &&
+              DstSpan.Length >= WasmMemoryPageSize) {
+            const uint64_t ContigElems = std::min(SrcSpan.Length, DstSpan.Length) / ElemWidth;
+            const auto CopyBytes = static_cast<uint32_t>(ContigElems * ElemWidth);
+            uint64_t Fault {};
+            if (ContigElems > 0 && IsValidRange(SrcSpan.HostAddress, CopyBytes, Fault) &&
+                IsValidRange(DstSpan.HostAddress, CopyBytes, Fault) &&
+                (DstSpan.HostAddress <= SrcSpan.HostAddress || DstSpan.HostAddress - SrcSpan.HostAddress >= CopyBytes)) {
+              std::memmove(GuestBytes(DstSpan.HostAddress), GuestBytes(SrcSpan.HostAddress), CopyBytes);
+              MarkFrameDirtyRange(Frame, CurDst, CopyBytes);
+              CurSrc += CopyBytes;
+              CurDst += CopyBytes;
+              Remaining -= ContigElems;
+              continue;
+            }
+          }
+        }
+      }
       const uint64_t SrcOff = CurSrc & WasmMemoryPageMask;
       const uint64_t DstOff = CurDst & WasmMemoryPageMask;
       const uint64_t MaxPageBytes = std::min(WasmMemoryPageSize - SrcOff, WasmMemoryPageSize - DstOff);
