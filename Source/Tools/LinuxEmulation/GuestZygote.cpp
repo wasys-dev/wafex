@@ -648,6 +648,7 @@ bool GuestZygoteServer::AcceptAndHandleOneInProcess(const ZygoteExecHandler& Han
     ExitCode = 126;
   } else {
     BeginZygoteInProcessExitScope();
+    SetZygoteInProcessProtectedFds(SocketFd, ClientFd, SavedStdio[0], SavedStdio[1], SavedStdio[2]);
     ExitCode = Handler(Request) & 0xFF;
     (void)ConsumeZygoteInProcessExit(ExitCode);
     EndZygoteInProcessExitScope();

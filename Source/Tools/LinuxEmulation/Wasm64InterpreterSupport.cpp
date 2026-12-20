@@ -127,7 +127,8 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
       return static_cast<std::uint64_t>(-ENOEXEC);
     }
 
-    const std::array<int, 7> ProtectedFDs {
+    const int* ZygoteFDs = Wafex::GetZygoteInProcessProtectedFds();
+    const std::array<int, 12> ProtectedFDs {
       Req.ExecFD,
       LoaderFD,
       FEXServerClient::GetServerFD(),
@@ -135,6 +136,11 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
       State->FEXServerLogFD,
       State->Handler->FM.GetWasmRootFSFD(),
       State->Handler->FM.GetWasmProcFD(),
+      ZygoteFDs[0],
+      ZygoteFDs[1],
+      ZygoteFDs[2],
+      ZygoteFDs[3],
+      ZygoteFDs[4],
     };
     FEX::HLE::CloseWasmCloexecGuestFDs(ProtectedFDs);
 

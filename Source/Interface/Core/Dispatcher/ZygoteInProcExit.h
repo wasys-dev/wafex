@@ -7,6 +7,7 @@ struct ZygoteInProcExitState final {
   bool Active = false;
   bool Requested = false;
   int ExitCode = 0;
+  int ProtectedFds[5] {-1, -1, -1, -1, -1};
 };
 
 inline ZygoteInProcExitState& GetZygoteInProcExitState() noexcept {
@@ -29,6 +30,23 @@ inline void EndZygoteInProcessExitScope() noexcept {
   State.Active = false;
   State.Requested = false;
   State.ExitCode = 0;
+  for (int& Fd : State.ProtectedFds) {
+    Fd = -1;
+  }
+}
+
+inline void SetZygoteInProcessProtectedFds(int SocketFd, int ClientFd,
+                                           int Saved0, int Saved1, int Saved2) noexcept {
+  auto& State = GetZygoteInProcExitState();
+  State.ProtectedFds[0] = SocketFd;
+  State.ProtectedFds[1] = ClientFd;
+  State.ProtectedFds[2] = Saved0;
+  State.ProtectedFds[3] = Saved1;
+  State.ProtectedFds[4] = Saved2;
+}
+
+inline const int* GetZygoteInProcessProtectedFds() noexcept {
+  return GetZygoteInProcExitState().ProtectedFds;
 }
 
 inline bool TryExitZygoteInProcess(int ExitCode) noexcept {

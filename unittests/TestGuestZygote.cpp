@@ -391,6 +391,8 @@ int main() {
             ~ScopeGuard() { Flag = true; }
           } Guard {DtorRan};
           assert(!IsZygoteInProcessExitRequested());
+          const int* PFds = GetZygoteInProcessProtectedFds();
+          assert(PFds[0] == Server.ListenFd() && PFds[1] >= 0);
           assert(TryExitZygoteInProcess(42));
           assert(IsZygoteInProcessExitRequested());
           return 0;
