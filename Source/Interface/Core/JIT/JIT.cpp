@@ -244,11 +244,12 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
   bool CacheHit = false;
   if (UseBlockCache) {
     auto MixU64 = [](uint64_t H, uint64_t V) noexcept {
-      for (int I = 0; I < 8; ++I) {
-        H ^= (V >> (I * 8)) & 0xFFULL;
-        H *= 0x100000001B3ULL;
-      }
-      return H;
+      H ^= V + 0x9E3779B97F4A7C15ULL + (H << 6) + (H >> 2);
+      H ^= H >> 30;
+      H *= 0xBF58476D1CE4E5B9ULL;
+      H ^= H >> 27;
+      H *= 0x94D049BB133111EBULL;
+      return H ^ (H >> 31);
     };
     constexpr auto HashCString = [](const char* S, uint64_t Seed) noexcept -> uint64_t {
       uint64_t H = Seed;

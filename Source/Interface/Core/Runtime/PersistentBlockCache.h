@@ -97,6 +97,8 @@ private:
   std::once_flag PackLoadOnce;
   std::unordered_map<CacheKey, std::vector<uint8_t>, CacheKeyHash> MemoryEntries;
   std::unordered_map<CacheKey, DiskEntry, CacheKeyHash> DiskIndex;
+  std::vector<uint8_t> PackBytes;
+  bool PackLoadedInMemory = false;
   size_t CurrentMemoryBytes = 0;
   size_t PackFileBytes = 0;
   int PackReadFd = -1;

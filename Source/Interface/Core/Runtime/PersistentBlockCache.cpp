@@ -215,6 +215,20 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
       ScanStart = 0;
     }
 
+    // Fast path: single-shot sequential read of cache-v1.wfxpack when within MaxPackBytes
+    // so Lookup() never issues per-block pread() syscalls under Mutex.
+    std::vector<uint8_t> LocalPackBytes;
+    bool LocalPackInMemory = false;
+    if (LocalFileBytes > 0 && LocalFileBytes <= Cfg.MaxPackBytes && ScanLimit == LocalFileBytes) {
+      LocalPackBytes.resize(LocalFileBytes);
+      if (PreadExactOrPartial(Fd, LocalPackBytes.data(), LocalFileBytes, 0) == LocalFileBytes) {
+        LocalPackInMemory = true;
+      } else {
+        LocalPackBytes.clear();
+        LocalPackBytes.shrink_to_fit();
+      }
+    }
+
     // Scan either the full pack (index missing/corrupt) or ONLY trailing unindexed records.
     uint64_t Pos = ScanStart;
     while (Pos < ScanLimit) {
@@ -223,10 +237,14 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
         break;
       }
       RecordHeader Hdr {};
-      const size_t GotHdr = PreadExactOrPartial(Fd, reinterpret_cast<uint8_t*>(&Hdr), sizeof(Hdr), Pos);
-      if (GotHdr != sizeof(Hdr)) {
-        ++LocalCorrupt;
-        break;
+      if (LocalPackInMemory) {
+        std::memcpy(&Hdr, LocalPackBytes.data() + Pos, sizeof(Hdr));
+      } else {
+        const size_t GotHdr = PreadExactOrPartial(Fd, reinterpret_cast<uint8_t*>(&Hdr), sizeof(Hdr), Pos);
+        if (GotHdr != sizeof(Hdr)) {
+          ++LocalCorrupt;
+          break;
+        }
       }
       const uint64_t PayloadOffset = Pos + sizeof(Hdr);
       if (std::memcmp(Hdr.Magic, CacheMagic, sizeof(CacheMagic)) != 0 ||
@@ -244,8 +262,13 @@ void PersistentBlockCache::EnsurePackLoaded() noexcept {
       Pos = PayloadOffset + Hdr.PayloadSize;
     }
 
+    if (LocalPackInMemory) {
+      ::close(Fd);
+    }
     std::lock_guard Lock(Mutex);
-    PackReadFd = Fd;
+    PackReadFd = LocalPackInMemory ? -1 : Fd;
+    PackBytes = std::move(LocalPackBytes);
+    PackLoadedInMemory = LocalPackInMemory;
     PackFileBytes = LocalFileBytes;
     Counters.CorruptRejections += LocalCorrupt;
     DiskIndex = std::move(LocalIndex);
@@ -319,9 +342,28 @@ bool PersistentBlockCache::Lookup(uint64_t KeyHi, uint64_t KeyLo, uint32_t Guest
     ++Counters.MemoryHits;
     return true;
   }
-  if (PackReadFd >= 0) {
+  if (PackLoadedInMemory || PackReadFd >= 0) {
     if (auto DiskIt = DiskIndex.find(Key); DiskIt != DiskIndex.end()) {
       const DiskEntry Entry = DiskIt->second;
+      if (PackLoadedInMemory) {
+        if (Entry.PayloadOffset > PackBytes.size() || Entry.PayloadSize > PackBytes.size() - Entry.PayloadOffset) {
+          DiskIndex.erase(DiskIt);
+          ++Counters.CorruptRejections;
+          ++Counters.Misses;
+          return false;
+        }
+        const std::span<const uint8_t> View {PackBytes.data() + Entry.PayloadOffset, Entry.PayloadSize};
+        if (HashBytes64(View) != Entry.PayloadHash) {
+          DiskIndex.erase(DiskIt);
+          ++Counters.CorruptRejections;
+          ++Counters.Misses;
+          return false;
+        }
+        OutBytes.assign(View.begin(), View.end());
+        InsertMemoryLocked(Key, OutBytes);
+        ++Counters.DiskHits;
+        return true;
+      }
       std::vector<uint8_t> Buf(Entry.PayloadSize);
       const size_t Got = PreadExactOrPartial(PackReadFd, Buf.data(), Entry.PayloadSize, Entry.PayloadOffset);
       if (Got != Entry.PayloadSize || HashBytes64(Buf) != Entry.PayloadHash) {
