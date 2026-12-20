@@ -10749,7 +10749,105 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_ORNROR: Context.Op_OrShift(CodeNode, IROp); break;
       case IR::IROps::OP_LSHL:
       case IR::IROps::OP_LSHR:
-      case IR::IROps::OP_ASHR: Context.Op_Shift(CodeNode, IROp); break;
+      case IR::IROps::OP_ASHR: {
+        // Fuse shift + bitwise (e.g., x86_64 xorshift64 `x ^= x << k` / `x ^= x >> k`)
+        // directly on the Wasm operand stack, eliminating the temp local round-trip.
+        if (!CheckTF && (IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit) &&
+            CurOpIndex + 1 < BlockOps.size()) {
+          IR::OrderedNodeWrapper ShiftSrc1 {};
+          IR::OrderedNodeWrapper ShiftSrc2 {};
+          if (IROp->Op == IR::IROps::OP_LSHL) {
+            const auto* S = IR.GetOp<IR::IROp_Lshl>(CodeNode);
+            ShiftSrc1 = S->Src1;
+            ShiftSrc2 = S->Src2;
+          } else if (IROp->Op == IR::IROps::OP_LSHR) {
+            const auto* S = IR.GetOp<IR::IROp_Lshr>(CodeNode);
+            ShiftSrc1 = S->Src1;
+            ShiftSrc2 = S->Src2;
+          } else {
+            const auto* S = IR.GetOp<IR::IROp_Ashr>(CodeNode);
+            ShiftSrc1 = S->Src1;
+            ShiftSrc2 = S->Src2;
+          }
+          const IR::PhysicalRegister ShiftDest(CodeNode);
+          uint64_t ConstShift = 0;
+          if (!ShiftSrc1.IsInvalid() &&
+              (ShiftDest.AsRegClass() == IR::RegClass::GPR || ShiftDest.AsRegClass() == IR::RegClass::GPRFixed) &&
+              TryGetIntegerConstant(IR, ShiftSrc2, ConstShift)) {
+            const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+            const uint32_t MaskedShift = static_cast<uint32_t>(ConstShift & (BitWidth - 1));
+            size_t NextIdx = CurOpIndex + 1;
+            while (NextIdx < BlockOps.size()) {
+              const auto NOp = BlockOps[NextIdx].second->Op;
+              if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT || NOp == IR::IROps::OP_CONSTANT) {
+                ++NextIdx;
+                continue;
+              }
+              break;
+            }
+            if (NextIdx < BlockOps.size()) {
+              const auto* NextHdr = BlockOps[NextIdx].second;
+              const auto NOp = NextHdr->Op;
+              if ((NOp == IR::IROps::OP_XOR || NOp == IR::IROps::OP_AND || NOp == IR::IROps::OP_OR) &&
+                  NextHdr->Size == IROp->Size) {
+                const IR::Ref BinNode = BlockOps[NextIdx].first;
+                const auto* BinOp = IR.GetOp<IR::IROp_And>(BinNode);
+                const IR::PhysicalRegister BinDest(BinNode);
+                const auto B1 = PhysicalRegForValue(IR, BinOp->Src1);
+                const auto B2 = PhysicalRegForValue(IR, BinOp->Src2);
+                IR::OrderedNodeWrapper OtherWrap {};
+                if (B1.has_value() && *B1 == ShiftDest && (!B2.has_value() || *B2 != ShiftDest)) {
+                  OtherWrap = BinOp->Src2;
+                } else if (B2.has_value() && *B2 == ShiftDest && (!B1.has_value() || *B1 != ShiftDest)) {
+                  OtherWrap = BinOp->Src1;
+                }
+                const uint32_t DestBit = TempGPRBit(ShiftDest);
+                const bool DestDeadAfter =
+                  ShiftDest == BinDest ||
+                  (DestBit != 0 && NextIdx < LiveAfterGpr.size() && (LiveAfterGpr[NextIdx] & DestBit) == 0);
+                if (!OtherWrap.IsInvalid() && DestDeadAfter &&
+                    (BinDest.AsRegClass() == IR::RegClass::GPR || BinDest.AsRegClass() == IR::RegClass::GPRFixed)) {
+                  if (BitWidth == 32) {
+                    EmitI32Value(Function, IR, OtherWrap, GuestEntry);
+                    EmitI32Value(Function, IR, ShiftSrc1, GuestEntry);
+                    if (MaskedShift != 0) {
+                      Function.I32Const(static_cast<int32_t>(MaskedShift));
+                      if (IROp->Op == IR::IROps::OP_LSHL) Function.I32Shl();
+                      else if (IROp->Op == IR::IROps::OP_LSHR) Function.I32ShrU();
+                      else Function.I32ShrS();
+                    }
+                    if (NOp == IR::IROps::OP_XOR) Function.I32Xor();
+                    else if (NOp == IR::IROps::OP_AND) Function.I32And();
+                    else Function.I32Or();
+                    Function.I64ExtendI32U();
+                  } else {
+                    EmitValue(Function, IR, OtherWrap, GuestEntry);
+                    EmitValue(Function, IR, ShiftSrc1, GuestEntry);
+                    if (MaskedShift != 0) {
+                      Function.I64Const(static_cast<int64_t>(MaskedShift));
+                      if (IROp->Op == IR::IROps::OP_LSHL) Function.I64Shl();
+                      else if (IROp->Op == IR::IROps::OP_LSHR) Function.I64ShrU();
+                      else Function.I64ShrS();
+                    }
+                    if (NOp == IR::IROps::OP_XOR) Function.I64Xor();
+                    else if (NOp == IR::IROps::OP_AND) Function.I64And();
+                    else Function.I64Or();
+                  }
+                  Function.LocalSet(LocalForRegister(BinDest));
+                  if (DeadFlagSkip.size() <= NextIdx) {
+                    DeadFlagSkip.resize(NextIdx + 1, 0);
+                  }
+                  DeadFlagSkip[NextIdx] = 1;
+                  Context.ClearKnownGPRConstants();
+                  break;
+                }
+              }
+            }
+          }
+        }
+        Context.Op_Shift(CodeNode, IROp);
+        break;
+      }
       case IR::IROps::OP_ROR: Context.Op_Rotate(CodeNode, IROp); break;
       case IR::IROps::OP_SHIFTFLAGS:
       case IR::IROps::OP_ROTATEFLAGS: EmitShiftFlags(Context, CodeNode, IROp); break;
