@@ -1330,8 +1330,7 @@ void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNo
     const bool IsDec1 = (!Subtract && C32 == 0xFFFFFFFFu) || (Subtract && C32 == 1u);
     const bool IsInc1 = (!Subtract && C32 == 1u) || (Subtract && C32 == 0xFFFFFFFFu);
     if (IsDec1 || IsInc1) {
-      EmitValue(Function, IR, Left, GuestEntry);
-      Function.I32WrapI64();
+      EmitI32Value(Function, IR, Left, GuestEntry);
       Function.I32Const(IsDec1 ? -1 : 1);
       Function.I32Add();
       Function.LocalTee(WasmNZCVLocal);
@@ -1380,8 +1379,7 @@ void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNo
     // result in the dead incoming flags slot while forming the new flags.
     // Delay the destination write until all source reads, even for x += x.
     const auto Read = [&](IR::OrderedNodeWrapper Operand) {
-      EmitValue(Function, IR, Operand, GuestEntry);
-      Function.I32WrapI64();
+      EmitI32Value(Function, IR, Operand, GuestEntry);
     };
     EmitI32AddSubFlags(Function, Subtract, WasmNZCVLocal, [&] { Read(Left); }, [&] { Read(Right); });
     if (Destination) {
@@ -1675,8 +1673,7 @@ void LoweringContext::Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     return;
   }
   if (BitWidth == 32) {
-    EmitValue(Function, IR, Src1, GuestEntry);
-    Function.I32WrapI64();
+    EmitI32Value(Function, IR, Src1, GuestEntry);
     if (TryGetIntegerConstant(IR, Src2, ConstShift)) {
       Function.I32Const(static_cast<int32_t>(ConstShift & 31));
     } else {
@@ -1722,8 +1719,7 @@ void LoweringContext::Op_Rotate(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     EmitValue(Function, IR, Rotate->Src2, GuestEntry);
     Function.I64Rotr();
   } else {
-    EmitValue(Function, IR, Rotate->Src1, GuestEntry);
-    Function.I32WrapI64();
+    EmitI32Value(Function, IR, Rotate->Src1, GuestEntry);
     if (TryGetIntegerConstant(IR, Rotate->Src2, ConstRot)) {
       Function.I32Const(static_cast<int32_t>(ConstRot & 31));
     } else {

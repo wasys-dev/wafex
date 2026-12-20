@@ -75,8 +75,7 @@ void EmitScalarIntegerToFloat(LoweringContext& Context, IR::Ref CodeNode, const 
   // Every signed 32-bit integer is exact in f64 regardless of FCW.RC.
   if (Op->SrcElementSize == IR::OpSize::i32Bit) {
     Function.V128Const(ZeroVector);
-    EmitValue(Function, Context.IR, Op->Src, Context.GuestEntry);
-    Function.I32WrapI64();
+    EmitI32Value(Function, Context.IR, Op->Src, Context.GuestEntry);
     Function.F64ConvertI32S();
     Require(Function.F64x2ReplaceLane(0), "Wasm64 could not encode scalar i32-to-f64 lane-zero insertion");
     Function.LocalSet(DestinationLocal);
