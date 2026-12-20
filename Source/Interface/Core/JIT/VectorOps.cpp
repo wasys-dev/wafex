@@ -649,6 +649,41 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       return;
     }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
+    if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit) {
+      const uint32_t BaseLocal = ResolveBaseLocal(Op->Addr);
+      const bool IsX86Stack = (StackBaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP));
+      const bool IsStackBase =
+        (BaseLocal == StackBaseLocal) ||
+        (IsX86Stack && BaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RBP));
+      if (IsStackBase) {
+        const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
+        Function.LocalTee(WasmMemFastAddrLocal);
+        Function.LocalGet(WasmStackGuestPageLocal);
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+        Function.I64LeU();
+        Function.IfLikely();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(WasmStackHostDeltaLocal);
+        Function.I64Add();
+        Function.LocalSet(WasmMemFastPtrLocal);
+        if (IROp->Size == IR::OpSize::i128Bit) {
+          Function.LocalGet(WasmMemFastPtrLocal);
+          Require(Function.V128Load(0, 0), "Wasm64 stack vector load128");
+        } else {
+          EmitZeroVector(Function);
+          Function.LocalGet(WasmMemFastPtrLocal);
+          EmitFPRScalarLoadOp(Function, IROp->Size, 0, 0, false);
+        }
+        Function.LocalSet(DestLocal);
+        Function.Else();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        EmitGuestMemoryVectorLoad(*this, IROp->Size);
+        Function.LocalSet(DestLocal);
+        Function.End();
+        return;
+      }
+    }
     if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
       const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
       auto EmitFPRHostLoad = [&]() {
@@ -815,6 +850,36 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       return;
     }
     EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
+    if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit) {
+      const uint32_t BaseLocal = ResolveBaseLocal(Op->Addr);
+      const bool IsX86Stack = (StackBaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP));
+      const bool IsStackBase =
+        (BaseLocal == StackBaseLocal) ||
+        (IsX86Stack && BaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RBP));
+      if (IsStackBase) {
+        Function.LocalTee(WasmMemFastAddrLocal);
+        Function.LocalGet(WasmStackGuestPageLocal);
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+        Function.I64LeU();
+        Function.IfLikely();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(WasmStackHostDeltaLocal);
+        Function.I64Add();
+        if (IROp->Size == IR::OpSize::i128Bit) {
+          EmitFPR128StoreValue(Function, IR, Op->Value, "FPR stack StoreMem");
+          Require(Function.V128Store(0, 0), "Wasm64 stack vector store128");
+        } else {
+          EmitFPRScalarStoreOp(Function, IR, Op->Value, IROp->Size, 0, 0, false, "FPR stack StoreMem");
+        }
+        Function.Else();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMem");
+        EmitGuestMemoryVectorStore(*this, IROp->Size);
+        Function.End();
+        return;
+      }
+    }
     if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
       auto EmitFPRHostStore = [&]() {
         if (IROp->Size == IR::OpSize::i128Bit) {
