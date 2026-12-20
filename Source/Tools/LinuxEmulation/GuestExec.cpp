@@ -290,7 +290,7 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
     return std::nullopt;
   }
   // Check execution against the pinned mount and effective credentials.
-  // Apply the result after identifying an x86 ELF, leaving other formats to
+  // Apply the result after identifying a guest ELF, leaving other formats to
   // their existing route.
   const long Access = Wafex::HostSyscall(SYS_faccessat2, Path.FD, reinterpret_cast<long>(""), X_OK, AT_EMPTY_PATH | AT_EACCESS);
   const int AccessError = Access < 0 ? errno : 0;
@@ -313,7 +313,7 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   Path.Close();
 
   const auto Type = ELFLoader::ELFContainer::GetELFType(Readable.FD);
-  if (Type != ELFLoader::ELFContainer::TYPE_X86_32 && Type != ELFLoader::ELFContainer::TYPE_X86_64) {
+  if (!ELFLoader::ELFContainer::IsSupportedELFType(Type)) {
     return std::nullopt;
   }
   if (AccessError != 0) {
@@ -371,7 +371,7 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
       false;
 #endif
     auto* ThreadObject = ThreadManager::GetStateObjectFromCPUState(Frame);
-    const bool TargetIs64Bit = (Type == ELFLoader::ELFContainer::TYPE_X86_64);
+    const bool TargetIs64Bit = ELFLoader::ELFContainer::Is64BitELFType(Type);
     if (!InProcessExecDisabled && !Borrowed && Frame->WasmSyscallDepth == 1 && Frame->WasmSignalHandlerDepth == 0 &&
         ThreadObject != nullptr && !ThreadObject->ExecutionThread && Handler->TM.IsOnlyWasmThread(ThreadObject) &&
         TargetIs64Bit == Handler->Is64BitMode() && !Handler->SeccompEmulator.HasFilter(Frame)) {
@@ -634,7 +634,7 @@ static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::u
 #if defined(ARCHITECTURE_wasm64)
 #if defined(WAFEX_SHARED_GUEST_VFORK) && WAFEX_SHARED_GUEST_VFORK
     if (FEX::HLE::IsWasmBorrowedForkFrame(Frame) && (DirFD != AT_FDCWD || Flags != 0)) {
-      // Borrowed execution can hand off a verified x86 ELF descriptor.
+      // Borrowed execution can hand off a verified guest ELF descriptor.
       // Keep other execveat forms outside the generic host exec fallback.
       if (HostPath[0] != '\0' || Flags != AT_EMPTY_PATH) {
         return ErrorResult(EOPNOTSUPP);

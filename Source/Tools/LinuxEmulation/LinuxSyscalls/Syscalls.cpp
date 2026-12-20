@@ -264,7 +264,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
       Type = ELFLoader::ELFContainer::GetELFType(RelativeELF.FD);
     }
 
-    if (Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_32 || Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_64) {
+    if (ELFLoader::ELFContainer::IsSupportedELFType(Type)) {
       IsFDExec = true;
       Args.dirfd = RelativeELF.FD;
       Args.flags = AT_EMPTY_PATH;
@@ -327,8 +327,11 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
 #endif
   const bool IsShebang = !ShebangInterpreter.empty();
 #if defined(ARCHITECTURE_wasm64)
-  if (!IsFDExec && !RelativeExecDirect && !IsShebang && !SyscallHandler->IsInterpreterInstalled() &&
-      (Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_32 || Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_64)) {
+  // Use the pinned descriptor for non-x86 guests too. Re-entering the
+  // original loader with its old argument prefix can run the parent applet.
+  const bool InstalledX86 = SyscallHandler->IsInterpreterInstalled() &&
+                            (Type == ELFLoader::ELFContainer::TYPE_X86_32 || Type == ELFLoader::ELFContainer::TYPE_X86_64);
+  if (!IsFDExec && !RelativeExecDirect && !IsShebang && !InstalledX86 && ELFLoader::ELFContainer::IsSupportedELFType(Type)) {
     return WafexExecNamedELF(Frame, Filename.c_str(), GuestExecPathname, argv, envp, Args.flags);
   }
 #endif
