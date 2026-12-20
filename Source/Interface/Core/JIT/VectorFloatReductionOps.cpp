@@ -229,29 +229,24 @@ namespace {
       if (DeadResult) {
         return;
       }
-      EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
-      Function.LocalSet(WasmSystemVectorLocal);
-      EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
-      Function.LocalSet(WasmSecondaryVectorLocal);
-
       if (IsF32) {
         static constexpr std::array<uint8_t, 16> EvenF32 {0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27};
         static constexpr std::array<uint8_t, 16> OddF32 {4, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31};
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
+        EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
+        EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
         Function.I8x16Shuffle(EvenF32);
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
+        EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
+        EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
         Function.I8x16Shuffle(OddF32);
         Function.F32x4Add();
       } else {
         static constexpr std::array<uint8_t, 16> EvenF64 {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23};
         static constexpr std::array<uint8_t, 16> OddF64 {8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31};
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
+        EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
+        EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
         Function.I8x16Shuffle(EvenF64);
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
+        EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
+        EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
         Function.I8x16Shuffle(OddF64);
         Function.F64x2Add();
       }
