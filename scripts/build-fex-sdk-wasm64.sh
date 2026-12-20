@@ -431,7 +431,8 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_INSTALL_PREFIX:PATH="$install_prefix" \
   -DBUILD_TESTING:BOOL=OFF \
   -DBUILD_FEXCONFIG:BOOL=OFF \
-  -DBUILD_THUNKS:BOOL="$build_thunks"
+  -DBUILD_THUNKS:BOOL="$build_thunks" \
+  -DENABLE_FEX_ALLOCATOR:BOOL=OFF
 
 target_args=()
 if [[ -n ${WAFEX_BUILD_TARGETS:-} ]]; then
