@@ -5,6 +5,8 @@
 #include "ELFCodeLoader.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
+#include "Interface/Core/GeneratedCodeFork.h"
+#include "Tools/LinuxEmulation/GuestZygote.h"
 #include "VDSO_Emulation.h"
 #include "Wasm64InterpreterHooks.h"
 
@@ -24,6 +26,7 @@
 #include <optional>
 #include <string_view>
 #include <sys/prctl.h>
+#include <unistd.h>
 
 namespace FEX::HLE {
 
@@ -169,6 +172,57 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
   };
 
   FEX::HLE::SetWasmInProcessExecHandler(+InProcessExecHandler);
+  if (const char* ZygoteSock = std::getenv("WAFEX_ZYGOTE_SOCKET"); ZygoteSock && ZygoteSock[0] != '\0') {
+    Wafex::GuestZygoteServer Server;
+    if (Server.Start(ZygoteSock)) {
+      while (Server.AcceptAndHandleOne([&](const Wafex::ZygoteExecRequest& ZReq) -> int {
+        if (ZReq.Argv.empty()) {
+          return 127;
+        }
+        auto* Frame = ParentThread->CurrentFrame;
+        if (!FEXCore::CPU::ResetWasmGeneratedCodeAfterFork(Frame->Thread)) {
+          return 127;
+        }
+        const int ExecFD = ::open(ZReq.Argv[0].c_str(), O_RDONLY | O_CLOEXEC);
+        if (ExecFD < 0) {
+          return 127;
+        }
+        fextl::vector<char*> ArgvPtrs;
+        ArgvPtrs.reserve(ZReq.Argv.size() + 1);
+        for (const auto& A : ZReq.Argv) {
+          ArgvPtrs.push_back(const_cast<char*>(A.c_str()));
+        }
+        ArgvPtrs.push_back(nullptr);
+        fextl::vector<char*> EnvpPtrs;
+        EnvpPtrs.reserve(ZReq.Envp.size() + 1);
+        for (const auto& E : ZReq.Envp) {
+          EnvpPtrs.push_back(const_cast<char*>(E.c_str()));
+        }
+        EnvpPtrs.push_back(nullptr);
+        const FEX::HLE::WasmInProcessExecRequest ExecReq {
+          .ExecFD = ExecFD,
+          .ProcessPath = ZReq.Argv[0],
+          .GuestName = ZReq.Argv[0],
+          .Argv = ArgvPtrs.data(),
+          .Envp = ZReq.Envp.empty() ? nullptr : EnvpPtrs.data(),
+          .TargetIs64Bit = SyscallHandler->Is64BitMode(),
+        };
+        const auto LoadRes = InProcessExecHandler(Frame, ExecReq);
+        ::close(ExecFD);
+        if (!LoadRes.has_value() || *LoadRes != 0) {
+          return 126;
+        }
+        CTX->ExecuteThread(ParentThread);
+        return 0;
+      })) {
+      }
+      Server.Stop();
+      FEX::HLE::SetWasmInProcessExecHandler(nullptr);
+      CurrentExecState = nullptr;
+      VDSOMapping = ExecState.ActiveVDSO;
+      return;
+    }
+  }
   CTX->ExecuteThread(ParentThread);
   FEX::HLE::SetWasmInProcessExecHandler(nullptr);
   CurrentExecState = nullptr;

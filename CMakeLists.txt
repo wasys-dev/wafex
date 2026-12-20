@@ -802,6 +802,7 @@ target_sources(WafexLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestInProcessExec.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestForkSyscall.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestFork.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestZygote.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/GuestCloneArguments.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/FixedELFImage.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/LinuxEmulation/AnonymousMapping.cpp"
