@@ -53,40 +53,41 @@ namespace {
     const uint32_t Width = RequireIntegerBitWidth(IROp->Size);
 
     EmitLoadNormalizedOperands(Context, IROp->Size, Input, Mask);
-    Function.I64Const(0);
-    Function.LocalSet(DestinationLocal);
     if (!IsDeposit) {
       Function.I64Const(1);
       Function.LocalSet(WasmScratchLocal2);
     }
+
+    // Accumulate the result directly on the Wasm operand stack so each bit
+    // avoids a DestinationLocal read-modify-write round-trip.
+    Function.I64Const(0);
 
     // A fixed-width pass over the operand avoids needing a backend loop exit
     // instruction. Empty mask bits yield a zero low-set-bit and do no work.
     for (uint32_t Bit = 0; Bit < Width; ++Bit) {
       EmitLowestSetMaskBit(Function, WasmScratchLocal1, WasmArithmeticResultLocal);
 
-      Function.I64Const(0);
-      Function.LocalGet(WasmScratchLocal0);
       if (IsDeposit) {
         // The low input bit selects whether the mask's low set bit is deposited.
+        Function.I64Const(0);
+        Function.LocalGet(WasmScratchLocal0);
         Function.I64Const(1);
         Function.I64And();
         Function.I64Sub();
         Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64And();
       } else {
         // Pack each selected input bit into successively higher output positions.
+        // Swap select arms so i64.eqz directly chooses outBit (nonzero) vs 0.
+        Function.I64Const(0);
+        Function.LocalGet(WasmScratchLocal2);
+        Function.LocalGet(WasmScratchLocal0);
         Function.LocalGet(WasmArithmeticResultLocal);
         Function.I64And();
         Function.I64Eqz();
-        Function.I32Eqz();
-        Function.I64ExtendI32U();
-        Function.I64Sub();
-        Function.LocalGet(WasmScratchLocal2);
+        Function.Select();
       }
-      Function.I64And();
-      Function.LocalGet(DestinationLocal);
       Function.I64Or();
-      Function.LocalSet(DestinationLocal);
 
       if (Bit + 1 < Width) {
         if (IsDeposit) {
@@ -103,6 +104,7 @@ namespace {
         EmitRemoveLowestSetMaskBit(Function, WasmScratchLocal1);
       }
     }
+    Function.LocalSet(DestinationLocal);
   }
 } // namespace
 
