@@ -1119,6 +1119,12 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   set(_WAFEX_DIR "${_WAFEX_FEX_DIR}")
 
   if(_WAFEX_DIR)
+    add_executable(TestGuestSigSuspendMapping unittests/TestGuestSigSuspendMapping.cpp)
+    target_include_directories(TestGuestSigSuspendMapping PRIVATE
+      ${_WAFEX_DIR}/Source/Tools/LinuxEmulation
+      ${_WAFEX_DIR}/FEXCore/include)
+    add_test(NAME GuestSigSuspendMapping COMMAND TestGuestSigSuspendMapping)
+
     add_executable(TestX87Scale unittests/TestX87Scale.cpp)
     target_include_directories(TestX87Scale PRIVATE
       ${_WAFEX_DIR}/FEXCore/include

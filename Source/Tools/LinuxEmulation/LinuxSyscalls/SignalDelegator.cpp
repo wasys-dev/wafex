@@ -11,6 +11,8 @@ $end_info$
 
 #if defined(ARCHITECTURE_wasm64)
 #include "wafex/WafexLinuxHooks.h"
+#include "Interface/Core/Runtime/HostSyscall.h"
+#include "Tools/LinuxEmulation/TemporarySignalMask.h"
 
 namespace FEX::HLE {
 void WafexApplyHostSignalMaskIfChanged(uint64_t Mask);
@@ -1540,6 +1542,19 @@ uint64_t SignalDelegator::GuestSigPending(FEX::HLE::ThreadStateObject* Thread, u
 }
 
 static uint64_t GuestSigSuspendMask(FEX::HLE::ThreadStateObject* Thread, uint64_t Set) {
+#if defined(ARCHITECTURE_wasm64)
+  // The guest can have signals pending only in FEX's virtual mask. Make them
+  // deliverable before entering a host wait, and use ppoll's atomic mask
+  // replacement for signals arriving during the wait.
+  Wafex::TemporarySyscallSignalMaskScope MaskScope {Thread->Thread->CurrentFrame, true, Set};
+  if (Thread->SignalInfo.PendingSignals & ~Thread->SignalInfo.CurrentSignalMask.Val) {
+    CheckForPendingSignals(Thread);
+    return -EINTR;
+  }
+  const uint64_t HostMask = MaskScope.HostMask();
+  const long Result = Wafex::HostSyscall(SYS_ppoll, 0, 0, 0, reinterpret_cast<long>(&HostMask), sizeof(HostMask));
+  return Result == -1 ? static_cast<uint64_t>(-errno) : static_cast<uint64_t>(Result);
+#else
   uint64_t IgnoredSignalsMask = ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)));
 
   // Backup the mask
@@ -1577,6 +1592,7 @@ static uint64_t GuestSigSuspendMask(FEX::HLE::ThreadStateObject* Thread, uint64_
   CheckForPendingSignals(Thread);
 
   return Result == -1 ? -errno : Result;
+#endif
 }
 
 uint64_t SignalDelegator::GuestSigSuspend(FEX::HLE::ThreadStateObject* Thread, uint64_t* set, size_t sigsetsize) {
