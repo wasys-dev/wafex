@@ -1751,7 +1751,8 @@ void LoweringContext::Op_InsertBits(IR::Ref CodeNode, const IR::IROp_Header* IRO
     const uint64_t FieldMask = LowBitsMask(Width);
     const uint64_t InsertMask = FieldMask << DestinationLSB;
     EmitValue(Function, IR, Dest, GuestEntry);
-    Function.LocalSet(WasmScratchLocal0);
+    Function.I64Const(std::bit_cast<int64_t>(~InsertMask));
+    Function.I64And();
     EmitValue(Function, IR, Src, GuestEntry);
     if (SourceLSB != 0) {
       Function.I64Const(SourceLSB);
@@ -1763,11 +1764,6 @@ void LoweringContext::Op_InsertBits(IR::Ref CodeNode, const IR::IROp_Header* IRO
       Function.I64Const(DestinationLSB);
       Function.I64Shl();
     }
-    Function.LocalSet(WasmScratchLocal1);
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(std::bit_cast<int64_t>(~InsertMask));
-    Function.I64And();
-    Function.LocalGet(WasmScratchLocal1);
     Function.I64Or();
     NormalizeIntegerTop(Function, IROp->Size);
   }
