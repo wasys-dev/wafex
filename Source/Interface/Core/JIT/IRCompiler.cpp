@@ -10822,9 +10822,44 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                   OtherWrap = BinSrc1;
                 }
                 const uint32_t DestBit = TempGPRBit(ShiftDest);
+                const bool FixedDeadAfter = [&]() noexcept {
+                  if (ShiftDest.AsRegClass() != IR::RegClass::GPRFixed || ShiftDest.Reg >= Wasm64FixedGPRCount) {
+                    return false;
+                  }
+                  const size_t Limit = std::min(BlockOps.size(), NextIdx + 8);
+                  for (size_t K = NextIdx + 1; K < Limit; ++K) {
+                    const auto* H = BlockOps[K].second;
+                    const auto Op = H->Op;
+                    if (Op == IR::IROps::OP_GUESTOPCODE || Op == IR::IROps::OP_INLINECONSTANT ||
+                        Op == IR::IROps::OP_CONSTANT || (K < DeadFlagSkip.size() && DeadFlagSkip[K])) {
+                      continue;
+                    }
+                    const uint8_t NumArgs = IR::GetRAArgs(Op);
+                    for (uint8_t A = 0; A < NumArgs; ++A) {
+                      const auto R = PhysicalRegForValue(IR, H->Args[A]);
+                      if (R.has_value() && *R == ShiftDest) {
+                        return false;
+                      }
+                    }
+                    const bool IsPureOverwrite =
+                      Op == IR::IROps::OP_LSHL || Op == IR::IROps::OP_LSHR || Op == IR::IROps::OP_ASHR ||
+                      Op == IR::IROps::OP_OR || Op == IR::IROps::OP_XOR || Op == IR::IROps::OP_AND ||
+                      Op == IR::IROps::OP_ADD || Op == IR::IROps::OP_SUB || Op == IR::IROps::OP_MUL ||
+                      Op == IR::IROps::OP_BFE || Op == IR::IROps::OP_SBFE;
+                    if (IsPureOverwrite && (H->Size == IR::OpSize::i64Bit || H->Size == IR::OpSize::i32Bit)) {
+                      const IR::PhysicalRegister KDest(BlockOps[K].first);
+                      if (KDest.AsRegClass() == IR::RegClass::GPRFixed && KDest.Reg == ShiftDest.Reg) {
+                        return true;
+                      }
+                    }
+                    return false;
+                  }
+                  return false;
+                }();
                 const bool DestDeadAfter =
                   ShiftDest == BinDest ||
-                  (DestBit != 0 && NextIdx < LiveAfterGpr.size() && (LiveAfterGpr[NextIdx] & DestBit) == 0);
+                  (DestBit != 0 && NextIdx < LiveAfterGpr.size() && (LiveAfterGpr[NextIdx] & DestBit) == 0) ||
+                  FixedDeadAfter;
                 if (!OtherWrap.IsInvalid() && DestDeadAfter &&
                     (BinDest.AsRegClass() == IR::RegClass::GPR || BinDest.AsRegClass() == IR::RegClass::GPRFixed)) {
                   const bool EmitShiftFirst = (NOp == IR::IROps::OP_SUB && ShiftIsLeft);
