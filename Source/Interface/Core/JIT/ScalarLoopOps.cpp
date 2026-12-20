@@ -832,10 +832,7 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   for (unsigned I = 0; I < 4; ++I) {
     Function.LocalGet(WasmMemFastPtrLocal);
     Function.LocalGet(LocalForRegister(Q[I]));
-    Require(Function.I64Store(I * 16, 3), "Wasm64 arm64-copy flush q lo");
-    Function.LocalGet(WasmMemFastPtrLocal);
-    Function.LocalGet(HighLocalForRegister(Q[I]));
-    Require(Function.I64Store(I * 16 + 8, 3), "Wasm64 arm64-copy flush q hi");
+    Require(Function.V128Store(I * 16, 3), "Wasm64 arm64-copy flush q");
   }
 
   // Probe read span for final (q0..q3) reload at [Src + SkipBytes + SrcOff - 64 .. +64).
@@ -870,11 +867,8 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   // Reload final (q0..q3) from [Src + SkipBytes + SrcOff - 64 .. +64).
   for (unsigned I = 0; I < 4; ++I) {
     Function.LocalGet(WasmMemFastPtrLocal);
-    Require(Function.I64Load(I * 16, 3), "Wasm64 arm64-copy reload q lo");
+    Require(Function.V128Load(I * 16, 3), "Wasm64 arm64-copy reload q");
     Function.LocalSet(LocalForRegister(Q[I]));
-    Function.LocalGet(WasmMemFastPtrLocal);
-    Require(Function.I64Load(I * 16 + 8, 3), "Wasm64 arm64-copy reload q hi");
-    Function.LocalSet(HighLocalForRegister(Q[I]));
   }
 
   // Advance Src, Dst, Len by SkipBytes; normal loop finishes final iteration + flags.
@@ -1073,14 +1067,16 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   Function.I32And();
   if (!IsZeroLoop) {
     // Verify FillVec holds 16 identical bytes: Lo == Hi && Lo == (Lo & 0xff) * 0x0101010101010101.
-    const uint32_t Lo = LocalForRegister(FillVec);
-    const uint32_t Hi = HighLocalForRegister(FillVec);
-    Function.LocalGet(Lo);
-    Function.LocalGet(Hi);
+    const uint32_t VecLocal = LocalForRegister(FillVec);
+    Function.LocalGet(VecLocal);
+    Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract fill vector low lane");
+    Function.LocalTee(WasmScratchLocal0);
+    Function.LocalGet(VecLocal);
+    Require(Function.I64x2ExtractLane(1), "Wasm64 could not extract fill vector high lane");
     Function.I64Eq();
     Function.I32And();
-    Function.LocalGet(Lo);
-    Function.LocalGet(Lo);
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal0);
     Function.I64Const(0xFF);
     Function.I64And();
     Function.I64Const(0x0101010101010101LL);
@@ -1112,6 +1108,7 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
       Function.I64Add();
     }
     Function.LocalGet(LocalForRegister(FillVec));
+    Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract fill byte lane");
     Function.I64Const(0xFF);
     Function.I64And();
   }
