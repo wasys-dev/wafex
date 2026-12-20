@@ -16,6 +16,7 @@
 #include <FEXCore/Utils/FileLoading.h>
 #include <FEXCore/Utils/PrctlUtils.h>
 #include <FEXCore/fextl/string.h>
+#include <FEXCore/fextl/unordered_set.h>
 #include <FEXCore/fextl/vector.h>
 #include <FEXHeaderUtils/Filesystem.h>
 
@@ -58,6 +59,7 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     int FEXServerLogFD {-1};
     std::unique_ptr<ELFCodeLoader> ActiveLoader {};
     FEX::VDSO::VDSOMapping ActiveVDSO {};
+    fextl::unordered_set<fextl::string> MissingAppConfigNames {};
   };
   static InProcessExecState* CurrentExecState = nullptr;
 
@@ -87,9 +89,14 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     const fextl::string ProgramName =
       SlashPos == fextl::string::npos ? ProcessPathStr : ProcessPathStr.substr(SlashPos + 1);
 
-    if (FHU::Filesystem::Exists(FEXCore::Config::GetApplicationConfig(ProgramName, false)) ||
-        FHU::Filesystem::Exists(FEXCore::Config::GetApplicationConfig(ProgramName, true))) {
-      return std::nullopt;
+    if (!State->MissingAppConfigNames.contains(ProgramName)) {
+      if (FHU::Filesystem::Exists(FEXCore::Config::GetApplicationConfig(ProgramName, false)) ||
+          FHU::Filesystem::Exists(FEXCore::Config::GetApplicationConfig(ProgramName, true))) {
+        return std::nullopt;
+      }
+      if (State->MissingAppConfigNames.size() < 64) {
+        State->MissingAppConfigNames.insert(ProgramName);
+      }
     }
 
     const int LoaderFD = ::fcntl(Req.ExecFD, F_DUPFD_CLOEXEC, 3);
