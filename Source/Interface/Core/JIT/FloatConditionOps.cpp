@@ -223,24 +223,58 @@ namespace {
     const bool SameOperand = IsSameOperand(Op->Scalar1, Op->Scalar2);
     auto& Function = Context.Function;
 
-    // Fast path for same-operand NativeFloatMath FCmp (NaN check: x != x):
-    // 0b0011 << 28 (unordered) vs 0b0110 << 28 (equal), zero scratch locals.
-    if (SameOperand && Context.SystemImports && Context.SystemImports->NativeFloatMath) {
-      Function.I32Const(INT32_C(0x30000000));
-      Function.I32Const(INT32_C(0x60000000));
-      EmitFPRValue(Function, Context.IR, Op->Scalar1);
-      if (ElementBytes == sizeof(float)) {
-        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract f32 lane for same-operand FCmp");
-        EmitFPRValue(Function, Context.IR, Op->Scalar1);
-        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract f32 lane for same-operand FCmp");
-        Function.F32Ne();
+    // Fast path for NativeFloatMath FCmp (0 scratch locals, 0 i64<->float reinterprets):
+    // ARM FCMP packed word: < = 0x80000000, == = 0x60000000, > = 0x20000000, unordered = 0x30000000.
+    if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
+      auto EmitLane0 = [&](IR::OrderedNodeWrapper Scalar) {
+        EmitFPRValue(Function, Context.IR, Scalar);
+        if (ElementBytes == sizeof(float)) {
+          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract f32 lane for FCmp");
+        } else {
+          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract f64 lane for FCmp");
+        }
+      };
+      if (SameOperand) {
+        Function.I32Const(INT32_C(0x30000000));
+        Function.I32Const(INT32_C(0x60000000));
+        EmitLane0(Op->Scalar1);
+        EmitLane0(Op->Scalar1);
+        if (ElementBytes == sizeof(float)) {
+          Function.F32Ne();
+        } else {
+          Function.F64Ne();
+        }
+        Function.Select();
       } else {
-        Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract f64 lane for same-operand FCmp");
-        EmitFPRValue(Function, Context.IR, Op->Scalar1);
-        Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract f64 lane for same-operand FCmp");
-        Function.F64Ne();
+        Function.I32Const(static_cast<int32_t>(UINT32_C(0x80000000)));
+        Function.I32Const(INT32_C(0x60000000));
+        Function.I32Const(INT32_C(0x20000000));
+        Function.I32Const(INT32_C(0x30000000));
+        EmitLane0(Op->Scalar1);
+        EmitLane0(Op->Scalar2);
+        if (ElementBytes == sizeof(float)) {
+          Function.F32Gt();
+        } else {
+          Function.F64Gt();
+        }
+        Function.Select();
+        EmitLane0(Op->Scalar1);
+        EmitLane0(Op->Scalar2);
+        if (ElementBytes == sizeof(float)) {
+          Function.F32Eq();
+        } else {
+          Function.F64Eq();
+        }
+        Function.Select();
+        EmitLane0(Op->Scalar1);
+        EmitLane0(Op->Scalar2);
+        if (ElementBytes == sizeof(float)) {
+          Function.F32Lt();
+        } else {
+          Function.F64Lt();
+        }
+        Function.Select();
       }
-      Function.Select();
       Function.LocalSet(WasmNZCVLocal);
       return;
     }
