@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "Interface/Core/Dispatcher/ZygoteInProcExit.h"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -93,15 +95,6 @@ private:
   std::atomic<bool> StopRequested {false};
   std::string BoundPath;
 };
-
-// Cooperative in-process zygote exit state (thread-local). Only active while
-// GuestZygoteServer::AcceptAndHandleOneInProcess() executes Handler.
-// Avoids sigsetjmp/siglongjmp so all C++ destructors and RAII guards run normally.
-void BeginZygoteInProcessExitScope() noexcept;
-void EndZygoteInProcessExitScope() noexcept;
-bool TryExitZygoteInProcess(int ExitCode) noexcept;
-bool IsZygoteInProcessExitRequested() noexcept;
-bool ConsumeZygoteInProcessExit(int& OutExitCode) noexcept;
 
 // Sends an exec request over an AF_UNIX zygote socket. Returns false if the zygote is
 // unavailable or the RPC fails so the caller can fall back to standard cold execve.

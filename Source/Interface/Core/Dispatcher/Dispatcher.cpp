@@ -6,7 +6,7 @@
 #include "Interface/Core/Runtime/FastSyscallContext.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Interface/Core/Runtime/HostSyscall.h"
-#include "Tools/LinuxEmulation/GuestZygote.h"
+#include "Interface/Core/Dispatcher/ZygoteInProcExit.h"
 #endif
 #include "Interface/Core/Runtime/GuestMemory.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"

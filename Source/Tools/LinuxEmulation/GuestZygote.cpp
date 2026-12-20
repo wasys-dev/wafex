@@ -489,10 +489,6 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
 
 namespace {
 
-thread_local bool InProcExitScopeActive = false;
-thread_local bool InProcExitRequested = false;
-thread_local int InProcExitCode = 0;
-
 bool IsProtectedFd(int Fd, int SocketFd, int ClientFd, const int SavedStdio[3],
                    const std::vector<int>& ExtraProtected) noexcept {
   if (Fd == SocketFd || Fd == ClientFd) {
@@ -565,40 +561,6 @@ void CloseNonProtectedGuestFds(int SocketFd, int ClientFd, const int SavedStdio[
 }
 
 } // namespace
-
-void BeginZygoteInProcessExitScope() noexcept {
-  InProcExitScopeActive = true;
-  InProcExitRequested = false;
-  InProcExitCode = 0;
-}
-
-void EndZygoteInProcessExitScope() noexcept {
-  InProcExitScopeActive = false;
-  InProcExitRequested = false;
-  InProcExitCode = 0;
-}
-
-bool TryExitZygoteInProcess(int ExitCode) noexcept {
-  if (!InProcExitScopeActive) {
-    return false;
-  }
-  InProcExitCode = ExitCode & 0xFF;
-  InProcExitRequested = true;
-  return true;
-}
-
-bool IsZygoteInProcessExitRequested() noexcept {
-  return InProcExitScopeActive && InProcExitRequested;
-}
-
-bool ConsumeZygoteInProcessExit(int& OutExitCode) noexcept {
-  if (!InProcExitRequested) {
-    return false;
-  }
-  OutExitCode = InProcExitCode & 0xFF;
-  InProcExitRequested = false;
-  return true;
-}
 
 void GuestZygoteServer::RunInProcess(const ZygoteExecHandler& Handler,
                                      const std::vector<int>& ExtraProtectedFDs) noexcept {
