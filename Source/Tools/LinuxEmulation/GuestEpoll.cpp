@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestEpoll.h"
-#include "Tools/LinuxEmulation/GuestEpollInternal.h"
+#include "Tools/LinuxEmulation/GuestEpollABI.h"
 
 #include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
@@ -15,10 +15,10 @@
 #include <limits>
 #include <sys/epoll.h>
 
-static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm x86-64 epoll ABI requires 64-bit pointers");
+static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm64 epoll ABI requires 64-bit pointers");
 
 namespace {
-using FEX::HLE::EpollInternal::LinuxX64EpollEvent;
+using FEX::HLE::EpollInternal::EventLayout;
 
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
@@ -45,15 +45,16 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestEpollCtl(FEXCore::Core
   struct epoll_event HostEvent {};
   struct epoll_event* HostEventPointer = nullptr;
   if (Operation != EPOLL_CTL_DEL) {
-    LinuxX64EpollEvent Guest {};
-    if (!ValidateGuestBuffer(GuestEvent, sizeof(Guest))) {
+    const auto Layout = FEX::HLE::EpollInternal::LayoutFor(Frame);
+    EventLayout::Record Guest {};
+    if (!ValidateGuestBuffer(GuestEvent, Layout.Size())) {
       return ErrorResult(EFAULT);
     }
-    const int CopyError = Wasm64CopyFromUser(&Guest, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEvent)), sizeof(Guest));
+    const int CopyError = Wasm64CopyFromUser(Guest.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEvent)), Layout.Size());
     if (CopyError != 0) {
       return CopyErrorResult(CopyError);
     }
-    HostEvent = FEX::HLE::EpollInternal::ToHostEvent(Guest);
+    HostEvent = Layout.ToHostEvent(Guest);
     HostEventPointer = &HostEvent;
   }
 
@@ -74,7 +75,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestEpollWait(
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  if (MaxEvents <= 0 || MaxEvents > FEX::HLE::EpollInternal::MaxLinuxEpollEvents) {
+  const auto Layout = FEX::HLE::EpollInternal::LayoutFor(Frame);
+  if (MaxEvents <= 0 || MaxEvents > Layout.MaxEvents()) {
     return ErrorResult(EINVAL);
   }
 
@@ -106,25 +108,16 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestEpollWait(
   }
 
   const std::size_t ReturnedCount = static_cast<std::size_t>(Result);
-  if (ReturnedCount > std::numeric_limits<std::size_t>::max() / sizeof(LinuxX64EpollEvent)) {
-    return ErrorResult(EOVERFLOW);
-  }
-  const std::size_t GuestBufferSize = ReturnedCount * sizeof(LinuxX64EpollEvent);
-  if (!ValidateGuestBuffer(GuestEvents, GuestBufferSize)) {
+  if (!ValidateGuestBuffer(GuestEvents, ReturnedCount * Layout.Size())) {
     return ErrorResult(EFAULT);
   }
-
-  // Convert forward in place. Each host event is copied to a local before its
-  // smaller packed guest record is written, so the write cannot clobber a later
-  // host event that has not yet been consumed.
-  auto* HostBytes = reinterpret_cast<std::uint8_t*>(HostEvents);
   for (std::size_t Index = 0; Index < ReturnedCount; ++Index) {
-    struct epoll_event HostEvent {};
-    std::memcpy(&HostEvent, HostBytes + Index * sizeof(struct epoll_event), sizeof(HostEvent));
-    const LinuxX64EpollEvent GuestEvent = FEX::HLE::EpollInternal::ToGuestEvent(HostEvent);
-    std::memcpy(HostBytes + Index * sizeof(LinuxX64EpollEvent), &GuestEvent, sizeof(GuestEvent));
+    const auto Guest = Layout.ToGuestEvent(HostEvents[Index]);
+    const auto Address = GuestEvents + Index * Layout.Size();
+    const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Guest.data(), Layout.Size());
+    if (CopyError != 0) {
+      return Index == 0 ? CopyErrorResult(CopyError) : Index;
+    }
   }
-
-  const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestEvents)), HostEvents, GuestBufferSize);
-  return CopyError == 0 ? static_cast<std::uint64_t>(Result) : ErrorResult(CopyError);
+  return ReturnedCount;
 }

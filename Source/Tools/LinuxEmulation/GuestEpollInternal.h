@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <array>
+#include <cstring>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -35,6 +37,33 @@ inline struct epoll_event ToHostEvent(const LinuxX64EpollEvent& Guest) noexcept 
 inline LinuxX64EpollEvent ToGuestEvent(const struct epoll_event& Host) noexcept {
   return {Host.events, Host.data.u64};
 }
+
+// x86-64 packs data immediately after events. Arm64 and RISC-V64
+// align the 64-bit payload to offset 8. Neither depends on the host ABI.
+struct EventLayout {
+  std::size_t DataOffset;
+  using Record = std::array<std::byte, 16>;
+
+  enum class ABI { Packed, Aligned };
+  explicit constexpr EventLayout(ABI Format) noexcept : DataOffset {Format == ABI::Aligned ? 8u : 4u} {}
+
+  std::size_t Size() const noexcept { return DataOffset + sizeof(std::uint64_t); }
+  int MaxEvents() const noexcept { return static_cast<int>(INT_MAX / Size()); }
+
+  struct epoll_event ToHostEvent(const Record& Guest) const noexcept {
+    struct epoll_event Host {};
+    std::memcpy(&Host.events, Guest.data(), sizeof(Host.events));
+    std::memcpy(&Host.data.u64, Guest.data() + DataOffset, sizeof(Host.data.u64));
+    return Host;
+  }
+
+  Record ToGuestEvent(const struct epoll_event& Host) const noexcept {
+    Record Guest {};
+    std::memcpy(Guest.data(), &Host.events, sizeof(Host.events));
+    std::memcpy(Guest.data() + DataOffset, &Host.data.u64, sizeof(Host.data.u64));
+    return Guest;
+  }
+};
 
 inline constexpr std::size_t kGuestEpollStackEventCount = 64;
 using GuestEpollHeapAlloc = std::unique_ptr<struct epoll_event, decltype(&std::free)>;

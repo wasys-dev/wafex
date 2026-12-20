@@ -128,6 +128,23 @@ int main() {
     const struct epoll_event Host = FEX::HLE::EpollInternal::ToHostEvent(GuestIn);
     const FEX::HLE::EpollInternal::LinuxX64EpollEvent GuestOut = FEX::HLE::EpollInternal::ToGuestEvent(Host);
     TEST_REQUIRE(GuestOut.Events == GuestIn.Events && GuestOut.Data == GuestIn.Data);
+
+    using FEX::HLE::EpollInternal::EventLayout;
+    for (auto Format : {EventLayout::ABI::Packed, EventLayout::ABI::Aligned}) {
+      const EventLayout Layout {Format};
+      const std::size_t Offset = Format == EventLayout::ABI::Packed ? 4 : 8;
+      TEST_REQUIRE(Layout.Size() == Offset + 8);
+      TEST_REQUIRE(Layout.MaxEvents() == INT_MAX / static_cast<int>(Offset + 8));
+      const auto Bytes = Layout.ToGuestEvent(Host);
+      std::uint64_t Payload {};
+      std::memcpy(&Payload, Bytes.data() + Offset, sizeof(Payload));
+      TEST_REQUIRE(Payload == GuestIn.Data);
+      for (std::size_t I = 4; I < Offset; ++I) {
+        TEST_REQUIRE(Bytes[I] == std::byte {});
+      }
+      const auto Restored = Layout.ToHostEvent(Bytes);
+      TEST_REQUIRE(Restored.events == GuestIn.Events && Restored.data.u64 == GuestIn.Data);
+    }
   }
 
   // 6. Timeout bounds/overflow, normalized usec, and 32-bit select args validation.

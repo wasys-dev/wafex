@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestEpoll.h"
-#include "Tools/LinuxEmulation/GuestEpollInternal.h"
+#include "Tools/LinuxEmulation/GuestEpollABI.h"
 
 #include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestMappingSync.h"
@@ -94,13 +94,14 @@ struct HostEventBuffer {
   }
 };
 
-int AllocateHostEvents(std::int32_t MaxEvents, std::uint64_t GuestEvents, HostEventBuffer& Buffer) noexcept {
-  if (MaxEvents <= 0 || MaxEvents > FEX::HLE::EpollInternal::MaxLinuxEpollEvents) {
+int AllocateHostEvents(FEXCore::Core::CpuStateFrame* Frame, std::int32_t MaxEvents, std::uint64_t GuestEvents, HostEventBuffer& Buffer) noexcept {
+  const auto Layout = FEX::HLE::EpollInternal::LayoutFor(Frame);
+  if (MaxEvents <= 0 || MaxEvents > Layout.MaxEvents()) {
     // Let the single raw syscall preserve fd-before-maxevents validation order.
     return 0;
   }
 
-  const std::uint64_t GuestBytes = static_cast<std::uint64_t>(MaxEvents) * FEX::HLE::EpollInternal::LinuxKernelEpollEventSize;
+  const std::uint64_t GuestBytes = static_cast<std::uint64_t>(MaxEvents) * Layout.Size();
   Buffer.ForceKernelRangeFault = !IsGuestUserRange(GuestEvents, GuestBytes);
   if (Buffer.ForceKernelRangeFault) {
     // ep_check_params() performs access_ok before checking the descriptor's type.
@@ -124,23 +125,21 @@ int AllocateHostEvents(std::int32_t MaxEvents, std::uint64_t GuestEvents, HostEv
 int CopyHostEventsToGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestEvents, const struct epoll_event* HostEvents,
                           std::int32_t Result) noexcept {
   if (Result < 0) {
-    return EIO;
+    return -EIO;
   }
   if (HostEvents == nullptr) {
     return -EFAULT;
   }
-  if (static_cast<std::uint32_t>(Result) > static_cast<std::uint32_t>(FEX::HLE::EpollInternal::MaxLinuxEpollEvents)) {
-    return EIO;
+  const auto Layout = FEX::HLE::EpollInternal::LayoutFor(Frame);
+  if (Result > Layout.MaxEvents()) {
+    return -EIO;
   }
 
   const std::size_t ReturnedCount = static_cast<std::size_t>(Result);
   for (std::size_t Index = 0; Index < ReturnedCount; ++Index) {
-    struct epoll_event HostEvent {};
-    const auto* HostBytes = reinterpret_cast<const std::byte*>(HostEvents);
-    std::memcpy(&HostEvent, HostBytes + Index * sizeof(struct epoll_event), sizeof(HostEvent));
-    const FEX::HLE::EpollInternal::LinuxX64EpollEvent GuestEvent = FEX::HLE::EpollInternal::ToGuestEvent(HostEvent);
-    const std::uint64_t GuestAddress = GuestEvents + Index * FEX::HLE::EpollInternal::LinuxKernelEpollEventSize;
-    const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &GuestEvent, sizeof(GuestEvent));
+    const auto GuestEvent = Layout.ToGuestEvent(HostEvents[Index]);
+    const std::uint64_t GuestAddress = GuestEvents + Index * Layout.Size();
+    const int CopyError = Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), GuestEvent.data(), Layout.Size());
     if (CopyError != 0) {
       // Linux ep_send_events_proc returns the number of events already copied
       // when a later event faults; only a fault on the first event is -EFAULT.
@@ -178,7 +177,7 @@ std::uint64_t FinishWait(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   if (RawResult == -1) {
     return ErrorResult(errno != 0 ? errno : EIO);
   }
-  if (RawResult < 0 || RawResult > FEX::HLE::EpollInternal::MaxLinuxEpollEvents) {
+  if (RawResult < 0 || RawResult > FEX::HLE::EpollInternal::LayoutFor(Frame).MaxEvents()) {
     return ErrorResult(EIO);
   }
   WafexRefreshSmallSharedMappingsIfDue(Frame, 1'000'000ULL);
@@ -206,7 +205,7 @@ WafexGuestEpollPwait64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollFD
   }
 
   HostEventBuffer Buffer;
-  const int AllocationError = AllocateHostEvents(MaxEvents, GuestEvents, Buffer);
+  const int AllocationError = AllocateHostEvents(Frame, MaxEvents, GuestEvents, Buffer);
   if (AllocationError != 0) {
     return ErrorResult(AllocationError);
   }
@@ -252,7 +251,7 @@ WafexGuestEpollPwait2(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollFD,
   }
 
   HostEventBuffer Buffer;
-  const int AllocationError = AllocateHostEvents(MaxEvents, GuestEvents, Buffer);
+  const int AllocationError = AllocateHostEvents(Frame, MaxEvents, GuestEvents, Buffer);
   if (AllocationError != 0) {
     return ErrorResult(AllocationError);
   }
