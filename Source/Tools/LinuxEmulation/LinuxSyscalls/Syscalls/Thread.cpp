@@ -759,7 +759,9 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
         IsSingleThread = Threads && Threads->size() <= 1;
       }
       if (IsSingleThread && Wafex::TryExitZygoteInProcess(status)) {
-        std::terminate();
+        // Return cleanly so Dispatcher exits with WasmExitReason::Stop and all
+        // C++ destructors/RAII guards run normally (no siglongjmp).
+        return 0;
       }
     }
 #endif

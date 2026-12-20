@@ -6,6 +6,7 @@
 #include "Interface/Core/Runtime/FastSyscallContext.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Interface/Core/Runtime/HostSyscall.h"
+#include "Tools/LinuxEmulation/GuestZygote.h"
 #endif
 #include "Interface/Core/Runtime/GuestMemory.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
@@ -427,6 +428,11 @@ namespace {
           Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI
                                          : FEXCore::X86State::REG_RBX] = Status;
           CTX->SyscallHandler->HandleSyscall(Frame);
+#if defined(ARCHITECTURE_wasm64)
+          if (Wafex::IsZygoteInProcessExitRequested()) {
+            return static_cast<uint64_t>(WasmExitReason::Stop);
+          }
+#endif
         }
       }
       if (CTX->SignalDelegation && !CTX->SignalDelegation->CheckWasmPendingSignals(Thread)) {
@@ -1221,6 +1227,11 @@ namespace {
           }
         } else {
           InvokeSyscallWithTrace();
+#if defined(ARCHITECTURE_wasm64)
+        if (Wafex::IsZygoteInProcessExitRequested()) {
+          return static_cast<uint64_t>(WasmExitReason::Stop);
+        }
+#endif
           if (ProfEnabled) {
             auto& Prof = WafexGetThreadFrameProfile();
             const uint64_t NowNs = WafexMonotonicNs();
@@ -1231,6 +1242,11 @@ namespace {
 #else
         const uint64_t SysStartNs = ProfEnabled ? WafexMonotonicNs() : 0;
         InvokeSyscallWithTrace();
+#if defined(ARCHITECTURE_wasm64)
+        if (Wafex::IsZygoteInProcessExitRequested()) {
+          return static_cast<uint64_t>(WasmExitReason::Stop);
+        }
+#endif
         if (ProfEnabled) {
           auto& Prof = WafexGetThreadFrameProfile();
           const uint64_t NowNs = WafexMonotonicNs();
@@ -1251,6 +1267,11 @@ namespace {
           Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI
                                          : FEXCore::X86State::REG_RBX] = Status;
           CTX->SyscallHandler->HandleSyscall(Frame);
+#if defined(ARCHITECTURE_wasm64)
+          if (Wafex::IsZygoteInProcessExitRequested()) {
+            return static_cast<uint64_t>(WasmExitReason::Stop);
+          }
+#endif
         }
       } else if (Reason == static_cast<uint64_t>(WasmExitReason::Continue)) {
         if (ProfEnabled) {

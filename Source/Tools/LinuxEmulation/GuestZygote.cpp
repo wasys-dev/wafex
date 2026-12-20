@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <csetjmp>
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
@@ -312,6 +311,8 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
     SendError(EINVAL);
     return false;
   }
+  Payload.clear();
+  Payload.shrink_to_fit();
   Request.Fds = ReceivedFds;
 
   // Create an O_CLOEXEC exit-notification pipe so that even when SIGCHLD is
@@ -488,9 +489,9 @@ bool GuestZygoteServer::AcceptAndHandleOne(const ZygoteExecHandler& Handler) noe
 
 namespace {
 
-thread_local bool InProcExitGuardActive = false;
+thread_local bool InProcExitScopeActive = false;
+thread_local bool InProcExitRequested = false;
 thread_local int InProcExitCode = 0;
-thread_local sigjmp_buf InProcExitJmpBuf;
 
 bool IsProtectedFd(int Fd, int SocketFd, int ClientFd, const int SavedStdio[3],
                    const std::vector<int>& ExtraProtected) noexcept {
@@ -565,41 +566,38 @@ void CloseNonProtectedGuestFds(int SocketFd, int ClientFd, const int SavedStdio[
 
 } // namespace
 
+void BeginZygoteInProcessExitScope() noexcept {
+  InProcExitScopeActive = true;
+  InProcExitRequested = false;
+  InProcExitCode = 0;
+}
+
+void EndZygoteInProcessExitScope() noexcept {
+  InProcExitScopeActive = false;
+  InProcExitRequested = false;
+  InProcExitCode = 0;
+}
+
 bool TryExitZygoteInProcess(int ExitCode) noexcept {
-  if (!InProcExitGuardActive) {
+  if (!InProcExitScopeActive) {
     return false;
   }
   InProcExitCode = ExitCode & 0xFF;
-  siglongjmp(InProcExitJmpBuf, 1);
+  InProcExitRequested = true;
   return true;
 }
 
-int RunWithZygoteInProcessExitGuard(const std::function<int()>& Fn) noexcept {
-  if (!Fn) {
-    return 1;
-  }
-  const bool PrevActive = InProcExitGuardActive;
-  const int PrevCode = InProcExitCode;
-  sigjmp_buf PrevBuf;
-  if (PrevActive) {
-    std::memcpy(&PrevBuf, &InProcExitJmpBuf, sizeof(sigjmp_buf));
-  }
+bool IsZygoteInProcessExitRequested() noexcept {
+  return InProcExitScopeActive && InProcExitRequested;
+}
 
-  InProcExitCode = 0;
-  InProcExitGuardActive = true;
-  int Result = 0;
-  if (sigsetjmp(InProcExitJmpBuf, 1) == 0) {
-    Result = Fn() & 0xFF;
-  } else {
-    Result = InProcExitCode & 0xFF;
+bool ConsumeZygoteInProcessExit(int& OutExitCode) noexcept {
+  if (!InProcExitRequested) {
+    return false;
   }
-
-  if (PrevActive) {
-    std::memcpy(&InProcExitJmpBuf, &PrevBuf, sizeof(sigjmp_buf));
-  }
-  InProcExitGuardActive = PrevActive;
-  InProcExitCode = PrevCode;
-  return Result;
+  OutExitCode = InProcExitCode & 0xFF;
+  InProcExitRequested = false;
+  return true;
 }
 
 void GuestZygoteServer::RunInProcess(const ZygoteExecHandler& Handler,
@@ -659,6 +657,8 @@ bool GuestZygoteServer::AcceptAndHandleOneInProcess(const ZygoteExecHandler& Han
     SendError(EINVAL);
     return false;
   }
+  Payload.clear();
+  Payload.shrink_to_fit();
   Request.Fds = ReceivedFds;
 
   // Save server stdio (0..2) and cwd before binding request FDs and cwd.
@@ -685,9 +685,10 @@ bool GuestZygoteServer::AcceptAndHandleOneInProcess(const ZygoteExecHandler& Han
   if (!Request.Cwd.empty() && ::chdir(Request.Cwd.c_str()) != 0) {
     ExitCode = 126;
   } else {
-    ExitCode = RunWithZygoteInProcessExitGuard([&]() -> int {
-      return Handler(Request);
-    });
+    BeginZygoteInProcessExitScope();
+    ExitCode = Handler(Request) & 0xFF;
+    (void)ConsumeZygoteInProcessExit(ExitCode);
+    EndZygoteInProcessExitScope();
   }
 
   // Reclaim any non-protected FDs opened by the guest command.

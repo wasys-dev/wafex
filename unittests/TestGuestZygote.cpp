@@ -380,12 +380,20 @@ int main() {
       assert(std::strcmp(AfterCwd, OrigCwd) == 0);
     }
 
-    // 8b. Verify TryExitZygoteInProcess unwinds cleanly with ExitCode == 42.
+    // 8b. Verify cooperative TryExitZygoteInProcess(42) propagates ExitCode == 42
+    //     and runs C++ destructors normally (no siglongjmp).
+    bool DtorRan = false;
     std::thread ExitThread([&]() {
       const bool Ok = Server.AcceptAndHandleOneInProcess(
-        [](const ZygoteExecRequest&) -> int {
-          (void)TryExitZygoteInProcess(42);
-          return 99; // unreachable
+        [&](const ZygoteExecRequest&) -> int {
+          struct ScopeGuard {
+            bool& Flag;
+            ~ScopeGuard() { Flag = true; }
+          } Guard {DtorRan};
+          assert(!IsZygoteInProcessExitRequested());
+          assert(TryExitZygoteInProcess(42));
+          assert(IsZygoteInProcessExitRequested());
+          return 0;
         },
         {});
       assert(Ok);
@@ -395,6 +403,7 @@ int main() {
     ZygoteResponse ExitResp2 {};
     assert(RequestZygoteExec(SockPath, ExitReq2, ExitResp2));
     ExitThread.join();
+    assert(DtorRan);
     assert(ExitResp2.Status == 0 && ExitResp2.ExitCode == 42);
     assert(ExitResp2.ChildPid == static_cast<int32_t>(::getpid()));
 
