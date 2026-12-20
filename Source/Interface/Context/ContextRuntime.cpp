@@ -224,27 +224,30 @@ bool ContextImpl::WasmThreadRuntime::ResetAfterFork(ContextImpl& Context, Core::
   return Runtime->Transport.FinishForkChildReset();
 }
 
-bool ContextImpl::WasmThreadRuntime::ResetForExec(ContextImpl& Context, Core::InternalThreadState* Thread) {
+bool ContextImpl::WasmThreadRuntime::ResetForExec(ContextImpl& Context, Core::InternalThreadState* Thread,
+                                                  bool PreserveCodeCache) {
   if (!Thread || !Thread->LookupCache || !Thread->CPUBackend) {
     return false;
   }
-  std::shared_ptr<WasmThreadRuntime> Runtime;
-  {
-    std::scoped_lock Lock {Context.CodeBufferListLock};
-    const auto It = Context.WasmRuntimes.find(Thread);
-    if (It == Context.WasmRuntimes.end() || !It->second) {
-      return false;
+  if (!PreserveCodeCache) {
+    std::shared_ptr<WasmThreadRuntime> Runtime;
+    {
+      std::scoped_lock Lock {Context.CodeBufferListLock};
+      const auto It = Context.WasmRuntimes.find(Thread);
+      if (It == Context.WasmRuntimes.end() || !It->second) {
+        return false;
+      }
+      Runtime = It->second;
     }
-    Runtime = It->second;
+    {
+      auto LookupLock = Thread->LookupCache->AcquireWriteLock();
+      Thread->LookupCache->ClearCache(LookupLock);
+    }
+    Runtime->SingleStepBlocks.clear();
+    Runtime->SlotReverseIndex.clear();
+    Thread->CPUBackend->ClearCache();
+    CPU::WafexBumpTailCacheEpoch();
   }
-  {
-    auto LookupLock = Thread->LookupCache->AcquireWriteLock();
-    Thread->LookupCache->ClearCache(LookupLock);
-  }
-  Runtime->SingleStepBlocks.clear();
-  Runtime->SlotReverseIndex.clear();
-  Thread->CPUBackend->ClearCache();
-  CPU::WafexBumpTailCacheEpoch();
   CPU::WafexBumpGuestMemoryEpoch();
   CPU::WafexClearGuestMemoryPageCache();
   return true;
@@ -755,15 +758,16 @@ bool ResetWasmGeneratedCodeAfterFork(Core::InternalThreadState* Thread) {
 #endif
 }
 
-bool ResetWasmGeneratedCodeForExec(Core::InternalThreadState* Thread) {
+bool ResetWasmGeneratedCodeForExec(Core::InternalThreadState* Thread, bool PreserveCodeCache) {
 #if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
   if (!Thread || !Thread->CTX) {
     return false;
   }
   auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Thread->CTX);
-  return FEXCore::Context::ResetWasmGeneratedCodeForExec(*Context, Thread);
+  return FEXCore::Context::ResetWasmGeneratedCodeForExec(*Context, Thread, PreserveCodeCache);
 #else
   (void)Thread;
+  (void)PreserveCodeCache;
   return true;
 #endif
 }

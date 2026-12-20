@@ -1,7 +1,36 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <cstdint>
+
 namespace Wafex {
+
+struct ZygoteExecCodeIdentity final {
+  bool Valid = false;
+  uint64_t Dev = 0;
+  uint64_t Ino = 0;
+  int64_t Size = 0;
+  int64_t MTimeSec = 0;
+  int64_t MTimeNSec = 0;
+  uint64_t EntryRIP = 0;
+  uint64_t CodeWriteGen = 0;
+  bool Is64Bit = false;
+};
+
+inline bool ShouldPreserveZygoteCodeCache(bool AllowRetention,
+                                          const ZygoteExecCodeIdentity& Prev,
+                                          const ZygoteExecCodeIdentity& Next,
+                                          uint64_t CurrentCodeWriteGen) noexcept {
+  return AllowRetention && Prev.Valid && Next.Valid &&
+         Prev.Dev == Next.Dev &&
+         Prev.Ino == Next.Ino &&
+         Prev.Size == Next.Size &&
+         Prev.MTimeSec == Next.MTimeSec &&
+         Prev.MTimeNSec == Next.MTimeNSec &&
+         Prev.EntryRIP == Next.EntryRIP &&
+         Prev.Is64Bit == Next.Is64Bit &&
+         Prev.CodeWriteGen == CurrentCodeWriteGen;
+}
 
 struct ZygoteInProcExitState final {
   bool Active = false;

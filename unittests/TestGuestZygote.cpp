@@ -413,6 +413,38 @@ int main() {
     std::printf("  InProcess 5x warm echo avg=%.3f ms\n", InProcTotalMs / 5.0);
   }
 
+  // 9. Verify same-ELF code-cache retention guard (ShouldPreserveZygoteCodeCache).
+  {
+    ZygoteExecCodeIdentity Base {};
+    Base.Valid = true;
+    Base.Dev = 1;
+    Base.Ino = 12345;
+    Base.Size = 65536;
+    Base.MTimeSec = 1700000000;
+    Base.MTimeNSec = 500;
+    Base.EntryRIP = 0x401000;
+    Base.CodeWriteGen = 7;
+    Base.Is64Bit = true;
+
+    assert(ShouldPreserveZygoteCodeCache(true, Base, Base, 7));
+    assert(!ShouldPreserveZygoteCodeCache(false, Base, Base, 7));
+    assert(!ShouldPreserveZygoteCodeCache(true, Base, Base, 8));
+
+    auto Mutate = [&](auto Fn) {
+      ZygoteExecCodeIdentity Diff = Base;
+      Fn(Diff);
+      assert(!ShouldPreserveZygoteCodeCache(true, Base, Diff, 7));
+    };
+    Mutate([](auto& Id) { Id.Valid = false; });
+    Mutate([](auto& Id) { Id.Dev = 2; });
+    Mutate([](auto& Id) { Id.Ino = 99999; });
+    Mutate([](auto& Id) { Id.Size = 65537; });
+    Mutate([](auto& Id) { Id.MTimeSec = 1700000001; });
+    Mutate([](auto& Id) { Id.MTimeNSec = 501; });
+    Mutate([](auto& Id) { Id.EntryRIP = 0x402000; });
+    Mutate([](auto& Id) { Id.Is64Bit = false; });
+  }
+
   const double AvgMs =
     std::chrono::duration<double, std::milli>(T1 - T0).count() / static_cast<double>(kRequests - 1);
   std::printf("TestGuestZygote PASS (9x warm echo avg=%.3f ms)\n", AvgMs);

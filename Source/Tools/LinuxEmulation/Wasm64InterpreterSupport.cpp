@@ -29,6 +29,7 @@
 #include <optional>
 #include <string_view>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace FEX::HLE {
@@ -62,6 +63,8 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     std::unique_ptr<ELFCodeLoader> ActiveLoader {};
     FEX::VDSO::VDSOMapping ActiveVDSO {};
     fextl::unordered_set<fextl::string> MissingAppConfigNames {};
+    bool AllowCodeCacheRetention = false;
+    Wafex::ZygoteExecCodeIdentity LastExecIdentity {};
   };
   static InProcessExecState* CurrentExecState = nullptr;
 
@@ -167,7 +170,27 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     const uint64_t TCloseFd = ZygoteProf ? NowNs() : 0;
 
     auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
-    FEX::HLE::ResetWasmGuestStateForExec(State->Handler, ThreadObject, Frame);
+    const bool Is64Bit = State->Handler->Is64BitMode();
+    Wafex::ZygoteExecCodeIdentity NextIdentity {};
+    struct stat ExecStat {};
+    if (State->AllowCodeCacheRetention && ::fstat(LoaderFD, &ExecStat) == 0 && S_ISREG(ExecStat.st_mode)) {
+      NextIdentity.Valid = true;
+      NextIdentity.Dev = static_cast<uint64_t>(ExecStat.st_dev);
+      NextIdentity.Ino = static_cast<uint64_t>(ExecStat.st_ino);
+      NextIdentity.Size = static_cast<int64_t>(ExecStat.st_size);
+      NextIdentity.MTimeSec = static_cast<int64_t>(ExecStat.st_mtim.tv_sec);
+      NextIdentity.MTimeNSec = static_cast<int64_t>(ExecStat.st_mtim.tv_nsec);
+      NextIdentity.EntryRIP = NewLoader->DefaultRIP();
+      NextIdentity.Is64Bit = Is64Bit;
+    }
+    const uint64_t CurCodeWriteGen =
+      Frame->WasmAddressSpace ? Frame->WasmAddressSpace->GetCodeWriteGeneration() : 0;
+    const bool PreserveCodeCache =
+      Frame->WasmAddressSpace != nullptr &&
+      Wafex::ShouldPreserveZygoteCodeCache(
+        State->AllowCodeCacheRetention, State->LastExecIdentity, NextIdentity, CurCodeWriteGen);
+
+    FEX::HLE::ResetWasmGuestStateForExec(State->Handler, ThreadObject, Frame, PreserveCodeCache);
     const uint64_t TReset = ZygoteProf ? NowNs() : 0;
 
     FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, ProcessPathStr);
@@ -176,7 +199,6 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     FEX::HLE::SetWasmGuestProcExePath(ProcessPathStr);
     ::prctl(PR_SET_NAME, ProgramName.c_str(), 0, 0, 0);
 
-    const bool Is64Bit = State->Handler->Is64BitMode();
     auto NewVDSO = FEX::VDSO::LoadVDSOThunks(Frame->Thread, Is64Bit, State->Handler);
     State->SignalDelegation->SetVDSOSymbols();
     NewLoader->SetVDSOBase(NewVDSO.VDSOBase);
@@ -186,9 +208,16 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
     if (!NewLoader->MapMemory(State->Handler, Frame->Thread)) {
       std::_Exit(127);
     }
+    if (State->AllowCodeCacheRetention && NextIdentity.Valid && Frame->WasmAddressSpace) {
+      NextIdentity.CodeWriteGen = Frame->WasmAddressSpace->GetCodeWriteGeneration();
+      State->LastExecIdentity = NextIdentity;
+    } else {
+      State->LastExecIdentity = {};
+    }
     const uint64_t TMap = ZygoteProf ? NowNs() : 0;
     if (ZygoteProf) {
-      std::fprintf(stderr, "[zygote-prof] load=%.2f closefd=%.2f reset=%.2f vdso=%.2f map=%.2f\n",
+      std::fprintf(stderr, "[zygote-prof] retain=%u load=%.2f closefd=%.2f reset=%.2f vdso=%.2f map=%.2f\n",
+                   PreserveCodeCache ? 1u : 0u,
                    (TLoader - T0) / 1e6, (TCloseFd - TLoader) / 1e6,
                    (TReset - TCloseFd) / 1e6, (TVdso - TReset) / 1e6,
                    (TMap - TVdso) / 1e6);
@@ -250,7 +279,9 @@ void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, FEX::HLE::Sy
             .Envp = ZReq.Envp.empty() ? nullptr : EnvpPtrs.data(),
             .TargetIs64Bit = SyscallHandler->Is64BitMode(),
           };
-          LoadRes = InProcessExecHandler(Frame, ExecReq);
+          ExecState.AllowCodeCacheRetention = UseInProcess;
+        LoadRes = InProcessExecHandler(Frame, ExecReq);
+        ExecState.AllowCodeCacheRetention = false;
         }
         ::close(ExecFD);
         if (!LoadRes.has_value() || *LoadRes != 0) {
