@@ -5,6 +5,7 @@
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 
 #include "Interface/Core/OpcodeDispatcher.h"
@@ -28,9 +29,23 @@ uint64_t ErrorResult(int Error) noexcept {
   return static_cast<uint64_t>(-Error);
 }
 
-bool IsGuest64Bit(FEXCore::Core::CpuStateFrame* Frame) noexcept {
-  return Frame->Thread != nullptr && Frame->Thread->OpDispatcher &&
-    Frame->Thread->OpDispatcher->GetGPROpSize() == FEXCore::IR::OpSize::i64Bit;
+// Non-x86 guests use an architecture frontend instead of the x86 opcode dispatcher.
+bool GuestPointerWidth(FEXCore::Core::CpuStateFrame* Frame, bool& Is64Bit) noexcept {
+  if (!Frame->Thread) return false;
+  switch (static_cast<FEXCore::GuestArch>(Frame->State.GuestExt.GuestArchTag)) {
+  case FEXCore::GuestArch::Arm64:
+  case FEXCore::GuestArch::RiscV64:
+    Is64Bit = true;
+    return true;
+  case FEXCore::GuestArch::Arm32:
+  case FEXCore::GuestArch::RiscV32:
+    Is64Bit = false;
+    return true;
+  default:
+    if (!Frame->Thread->OpDispatcher) return false;
+    Is64Bit = Frame->Thread->OpDispatcher->GetGPROpSize() == FEXCore::IR::OpSize::i64Bit;
+    return true;
+  }
 }
 
 bool IsNumericallyValidGuestRange(std::uint64_t Address, std::uint64_t Length) noexcept {
@@ -64,14 +79,14 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexGuestGetrandom(FEXCore::Core::Cp
   }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-  if (Frame->Thread == nullptr || !Frame->Thread->OpDispatcher) {
+  bool Guest64Bit {};
+  if (!GuestPointerWidth(Frame, Guest64Bit)) {
     if (Length == 0) {
       return GetrandomZeroLength(Flags);
     }
     return ErrorResult(EFAULT);
   }
 
-  const bool Guest64Bit = IsGuest64Bit(Frame);
   if (!Guest64Bit) {
     // x32 syscall arguments use the guest's 32-bit size_t and pointer ABI.
     Address = static_cast<std::uint32_t>(Address);
