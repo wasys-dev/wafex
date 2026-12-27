@@ -212,6 +212,7 @@ jobs:
             WAFEX_GUEST_IR_BIN=build-fex-ir/TestGuestIR \
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
           scripts/check-elf-reference.sh build-fex-ir/Bin/WasmIRProbe
+          node test/vector-shift-vpmulhrsw.mjs build-fex-ir/Bin/WasmIRProbe "$RUNNER_TEMP/vpmulhrsw"
 
       - uses: actions/cache/save@v4
         if: always() && !cancelled() && steps.host-cache.outputs.cache-hit != 'true' && steps.host-cache.outputs.cache-primary-key != ''
