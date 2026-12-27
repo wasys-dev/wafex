@@ -147,8 +147,9 @@ namespace {
   }
 
   void EmitFilterHalfConversionFlags(CodeEmitter::FunctionEmitter& Function) {
-    // MXCSR priority is IE, DE, ZE, OE, UE, PE. For the highest-priority new
-    // unmasked class, lower-priority flags from every packed lane are discarded.
+    // Only unmasked operand exceptions (IE, DE) discard lower-priority flags
+    // from every packed lane, matching EmitSSEConversionStatusAndExceptionIf
+    // and SSEHalf.cpp. Unmasked OE/UE preserve PE and cross-lane result flags.
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.LocalGet(WasmScratchLocal2);
     Function.I64Const(0x3fU << 7);
@@ -160,7 +161,7 @@ namespace {
     Function.I64And();
     Function.LocalSet(WasmScratchLocal0);
 
-    for (uint32_t Priority = 0; Priority < 5; ++Priority) {
+    for (uint32_t Priority = 0; Priority < 2; ++Priority) {
       const uint64_t HigherOrEqualFlags = (uint64_t {1} << (Priority + 1)) - 1;
       Function.LocalGet(WasmScratchLocal0);
       Function.I64Const(static_cast<int64_t>(HigherOrEqualFlags));
@@ -648,6 +649,9 @@ namespace {
     EmitF64FiniteOrInfiniteResult(Function, L);
     Function.End();
 
+    // On unmasked OE/UE, x86-64 rounds the normalized significand to 24-bit
+    // f32 precision with unbounded exponent. Clear PE only when the unscaled
+    // significand s fits in 24 significant bits (exact iff (s >> 24) < (s & -s)).
     Function.LocalGet(L.State);
     Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load result exception masks for float narrowing");
     Function.I64Const(7);
@@ -661,10 +665,39 @@ namespace {
     Function.I64Eqz();
     Function.I32Eqz();
     Function.If();
+    Function.LocalGet(L.S0);
+    Function.I64Const(INT64_C(0x7ff0000000000000));
+    Function.I64And();
+    Function.I64Eqz();
+    Function.If();
+    Function.LocalGet(L.S0);
+    Function.I64Const(INT64_C(0x000fffffffffffff));
+    Function.I64And();
+    Function.LocalSet(L.S0);
+    Function.Else();
+    Function.LocalGet(L.S0);
+    Function.I64Const(INT64_C(0x000fffffffffffff));
+    Function.I64And();
+    Function.I64Const(INT64_C(0x0010000000000000));
+    Function.I64Or();
+    Function.LocalSet(L.S0);
+    Function.End();
+
+    Function.LocalGet(L.S0);
+    Function.I64Const(24);
+    Function.I64ShrU();
+    Function.LocalGet(L.S0);
+    Function.I64Const(0);
+    Function.LocalGet(L.S0);
+    Function.I64Sub();
+    Function.I64And();
+    Function.I64LtU();
+    Function.If();
     Function.LocalGet(L.Flags);
     Function.I64Const(~static_cast<int64_t>(MXCSRPrecisionFlag));
     Function.I64And();
     Function.LocalSet(L.Flags);
+    Function.End();
     Function.End();
 
     Function.LocalGet(L.Flags);
