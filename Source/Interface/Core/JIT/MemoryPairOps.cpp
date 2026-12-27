@@ -7,8 +7,10 @@
 #include <cstdint>
 
 namespace FEXCore::CPU::Wasm64 {
-// H2-w384/w387: Coalesced same-page span check + single-use address hint.
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+// Coalesced same-page span checks use the snapshot compiler’s MRU locals.
 bool EmitSamePageSpanPreCheck(LoweringContext& Context, bool IsLoad, uint32_t BaseLocal, uint32_t SpanEnd);
+#endif
 
 namespace {
 uint32_t PairElementBytes(IR::RegClass Class, IR::OpSize Size) {
@@ -117,6 +119,7 @@ void EmitPairStore(LoweringContext& Context, IR::RegClass Class, IR::OpSize Size
 
 // H2-w389: Compute a non-speculative [0, SpanEnd) single-page bound for a
 // same-base memory pair (strictly IsLoad-separated; returns 0 if negative or >4096).
+#if defined(WAFEX_SNAPSHOT_COMPILER)
 uint32_t ComputeSamePagePairSpanEnd(int64_t FirstOff, int64_t SecondOff, uint32_t Width) noexcept {
   if (Width == 0 || FirstOff < 0 || SecondOff < 0 || FirstOff > 4096 || SecondOff > 4096) {
     return 0;
@@ -135,6 +138,12 @@ bool TryBeginCoalescedPairSpan(LoweringContext& Context, bool IsLoad, uint32_t B
   }
   return EmitSamePageSpanPreCheck(Context, IsLoad, BaseLocal, SpanEnd);
 }
+#else
+// The regular backend emits the two checked accesses independently.
+constexpr bool TryBeginCoalescedPairSpan(LoweringContext&, bool, uint32_t, int64_t, int64_t, uint32_t) noexcept {
+  return false;
+}
+#endif
 
 void ArmCoalescedPairAccess(LoweringContext& Context, bool IsLoad, uint32_t BaseLocal, int64_t Off) noexcept {
   // H2-w398: Reject BaseLocal==UINT32_MAX and Off>=4096 (any access with Width>=1 at Off==4096 crosses page).
