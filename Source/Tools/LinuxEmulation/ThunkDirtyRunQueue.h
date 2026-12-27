@@ -43,11 +43,15 @@ public:
     if (Active_ && !Runs_.empty() && Runs_.back().first <= Pos && Pos - Runs_.back().first == Runs_.back().second) {
       Runs_.back().second += Len;
     } else {
+#if defined(__cpp_exceptions)
       try {
         Runs_.emplace_back(Pos, Len);
       } catch (...) {
         return false;
       }
+#else
+      Runs_.emplace_back(Pos, Len);
+#endif
       Active_ = true;
     }
     std::memcpy(HostBytes + Pos, Src, Len);
