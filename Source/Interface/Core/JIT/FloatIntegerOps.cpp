@@ -167,15 +167,19 @@ namespace {
     }
   }
 
-  void EmitSetStickyMXCSRFlag(CodeEmitter::FunctionEmitter& Function, uint32_t Flag) {
-    Function.I64Const(Flag);
-    Function.LocalSet(WasmForeignGenerationLocal);
+  void EmitOrStickyMXCSRFlag(CodeEmitter::FunctionEmitter& Function, uint32_t Flag) {
     Function.LocalGet(WasmStateParameter);
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not read MXCSR while setting float-to-integer exception");
     Function.I64Const(Flag);
     Function.I64Or();
     Require(Function.I64Store32(MXCSROffset), "Wasm64 could not set MXCSR float-to-integer exception");
+  }
+
+  void EmitSetStickyMXCSRFlag(CodeEmitter::FunctionEmitter& Function, uint32_t Flag) {
+    Function.I64Const(Flag);
+    Function.LocalSet(WasmForeignGenerationLocal);
+    EmitOrStickyMXCSRFlag(Function, Flag);
   }
 
   void EmitHasFractionalBits(CodeEmitter::FunctionEmitter& Function, IR::OpSize SourceSize) {
@@ -299,18 +303,29 @@ namespace {
     }
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
+    // Exceptions are masked under 0x1F80/0x9FC0, so skip #XM delivery while still
+    // applying DAZ (for 0x9FC0) and updating sticky MXCSR.PE/IE.
+    EmitSnapshotScalarBits(Context, Scalar, SourceSize);
+    EmitRoundToBits(Function, SourceSize, IR::RoundMode::Nearest);
+    EmitFloatInRange(Function, WasmScratchLocal2, SourceSize, DestinationSize, false);
+    Function.If();
     if (!DeadResult) {
-      EmitSnapshotRawScalarBits(Context, Scalar, SourceSize);
-      EmitRoundToBits(Function, SourceSize, IR::RoundMode::Nearest);
-      EmitFloatInRange(Function, WasmScratchLocal2, SourceSize, DestinationSize, false);
-      Function.If();
       EmitConversionFromLocal(Function, WasmScratchLocal2, SourceSize, DestinationSize);
       Function.LocalSet(DestinationLocal);
-      Function.Else();
+    }
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Ne();
+    Function.If();
+    EmitOrStickyMXCSRFlag(Function, 1 << 5); // MXCSR.PE
+    Function.End();
+    Function.Else();
+    if (!DeadResult) {
       EmitSignedIndefinite(Function, DestinationSize);
       Function.LocalSet(DestinationLocal);
-      Function.End();
     }
+    EmitOrStickyMXCSRFlag(Function, 1); // MXCSR.IE; invalid does not add PE.
+    Function.End();
     Function.Else();
 
     EmitHostRoundedScalar(Context, Scalar, SourceSize);
@@ -398,17 +413,26 @@ void EmitFloatIntegerConvert(LoweringContext& Context, IR::Ref CodeNode, const I
     }
     EmitCheckDefaultMXCSR(Context);
     Function.IfLikely();
+    // Exceptions are masked under 0x1F80/0x9FC0, so skip #XM delivery while still
+    // applying DAZ (for 0x9FC0) and updating sticky MXCSR.PE/IE.
+    EmitSnapshotScalarBits(Context, Op->Scalar, Op->SrcElementSize);
+    EmitFloatInRange(Function, WasmScratchLocal0, Op->SrcElementSize, IROp->Size, true);
+    Function.If();
     if (!DeadResult) {
-      EmitSnapshotRawScalarBits(Context, Op->Scalar, Op->SrcElementSize);
-      EmitFloatInRange(Function, WasmScratchLocal0, Op->SrcElementSize, IROp->Size, true);
-      Function.If();
       EmitConversionFromLocal(Function, WasmScratchLocal0, Op->SrcElementSize, IROp->Size);
       Function.LocalSet(DestinationLocal);
-      Function.Else();
+    }
+    EmitHasFractionalBits(Function, Op->SrcElementSize);
+    Function.If();
+    EmitOrStickyMXCSRFlag(Function, 1 << 5); // MXCSR.PE
+    Function.End();
+    Function.Else();
+    if (!DeadResult) {
       EmitSignedIndefinite(Function, IROp->Size);
       Function.LocalSet(DestinationLocal);
-      Function.End();
     }
+    EmitOrStickyMXCSRFlag(Function, 1); // MXCSR.IE; invalid does not add PE.
+    Function.End();
     Function.Else();
 
     EmitSnapshotScalarBits(Context, Op->Scalar, Op->SrcElementSize);

@@ -695,6 +695,96 @@ namespace {
     Function.V128Bitselect();
   }
 
+  // Pushes i32 == 1 iff all lanes selected by LaneMask produce zero MXCSR flags
+  // (and bit-exact results) under F32x4DemoteF64x2Zero / F32DemoteF64.
+  void EmitF64ToF32ZeroFlagsGuard(CodeEmitter::FunctionEmitter& Function, uint32_t SrcLocal,
+                                  uint32_t LaneMask, bool AllowF64Subnormal) {
+    Function.LocalGet(SrcLocal);
+    Function.I64Const(INT64_C(0x7fffffffffffffff));
+    Function.I64x2Splat();
+    Function.V128And();
+    Function.LocalTee(WasmMemoryVectorLocal);
+    Function.I64Const(0);
+    Function.I64x2Splat();
+    Function.I64x2Eq();
+
+    Function.LocalGet(WasmMemoryVectorLocal);
+    Function.I64Const(INT64_C(0x7ff0000000000000));
+    Function.I64x2Splat();
+    Function.I64x2Eq();
+    Function.V128Or();
+
+    if (AllowF64Subnormal) {
+      // Under DAZ (0x9FC0), f64 subnormals flush to signed zero with zero flags.
+      Function.I64Const(INT64_C(0x0010000000000000));
+      Function.I64x2Splat();
+      Function.LocalGet(WasmMemoryVectorLocal);
+      Function.I64x2GtS();
+      Function.V128Or();
+    }
+
+    // Normal f32 range (0x3810000000000000..0x47efffffe0000000) with low 29 bits == 0.
+    Function.LocalGet(WasmMemoryVectorLocal);
+    Function.I64Const(INT64_C(0x380fffffffffffff));
+    Function.I64x2Splat();
+    Function.I64x2GtS();
+    Function.I64Const(INT64_C(0x47efffffe0000001));
+    Function.I64x2Splat();
+    Function.LocalGet(WasmMemoryVectorLocal);
+    Function.I64x2GtS();
+    Function.V128And();
+    Function.LocalGet(WasmMemoryVectorLocal);
+    Function.I64Const(INT64_C(0x1fffffff));
+    Function.I64x2Splat();
+    Function.V128And();
+    Function.I64Const(0);
+    Function.I64x2Splat();
+    Function.I64x2Eq();
+    Function.V128And();
+    Function.V128Or();
+
+    Function.V128Not();
+    Function.I64x2Bitmask();
+    Function.I32Const(static_cast<int32_t>(LaneMask));
+    Function.I32And();
+    Function.I32Eqz();
+  }
+
+  // Pushes i32 == 1 iff all lanes selected by LaneMask produce zero MXCSR flags
+  // (no sNaN, and when !AllowF32Subnormal no f32 subnormal) under F64PromoteF32.
+  void EmitF32ToF64ZeroFlagsGuard(CodeEmitter::FunctionEmitter& Function, uint32_t SrcLocal,
+                                  uint32_t LaneMask, bool AllowF32Subnormal) {
+    Function.LocalGet(SrcLocal);
+    Function.I32Const(INT32_C(0x7fffffff));
+    Function.I32x4Splat();
+    Function.V128And();
+    Function.LocalTee(WasmMemoryVectorLocal);
+    Function.I32Const(INT32_C(0x7f800000));
+    Function.I32x4Splat();
+    Function.I32x4GtS();
+    Function.I32Const(INT32_C(0x7fc00000));
+    Function.I32x4Splat();
+    Function.LocalGet(WasmMemoryVectorLocal);
+    Function.I32x4GtS();
+    Function.V128And();
+    if (!AllowF32Subnormal) {
+      Function.LocalGet(WasmMemoryVectorLocal);
+      Function.I32Const(0);
+      Function.I32x4Splat();
+      Function.I32x4GtS();
+      Function.I32Const(INT32_C(0x00800000));
+      Function.I32x4Splat();
+      Function.LocalGet(WasmMemoryVectorLocal);
+      Function.I32x4GtS();
+      Function.V128And();
+      Function.V128Or();
+    }
+    Function.I32x4Bitmask();
+    Function.I32Const(static_cast<int32_t>(LaneMask));
+    Function.I32And();
+    Function.I32Eqz();
+  }
+
   void EmitCheckDefaultMXCSR(LoweringContext& Context) {
     auto& Function = Context.Function;
     if (Context.HasHoistedDefaultMxcsr) {
@@ -732,6 +822,8 @@ namespace {
     Function.LocalSet(WasmSystemVectorLocal);
 
     EmitCheckDefaultMXCSR(Context);
+    EmitF64ToF32ZeroFlagsGuard(Function, WasmSystemVectorLocal, 0x3, false);
+    Function.I32And();
     Function.IfLikely();
     if (!DeadResult) {
       Function.LocalGet(WasmSystemVectorLocal);
@@ -741,6 +833,8 @@ namespace {
     Function.Else();
     // x86 cvtpd2ps under MXCSR=0x9FC0 applies DAZ to f64 inputs and FTZ to f32 outputs.
     EmitCheckFtzDazMXCSR(Context);
+    EmitF64ToF32ZeroFlagsGuard(Function, WasmSystemVectorLocal, 0x3, true);
+    Function.I32And();
     Function.IfLikely();
     if (!DeadResult) {
       EmitFlushF64TinyToZeroForF32(Function, WasmSystemVectorLocal);
@@ -956,8 +1050,11 @@ namespace {
       Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
     Function.Else();
-    // x86 cvtps2pd under MXCSR=0x9FC0 applies DAZ to f32 inputs (promoted f64 outputs are never subnormal).
+    // x86 cvtps2pd under MXCSR=0x9FC0 applies DAZ to f32 inputs (promoted f64 outputs are never subnormal),
+    // but signaling NaNs still raise MXCSR.IE and must take the slow path.
     EmitCheckFtzDazMXCSR(Context);
+    EmitF32ToF64ZeroFlagsGuard(Function, WasmSystemVectorLocal, 0x3, true);
+    Function.I32And();
     Function.IfLikely();
     if (!DeadResult) {
       EmitFlushSubnormals(Context, WasmSystemVectorLocal, true);
@@ -1102,12 +1199,25 @@ namespace {
     }
 
     EmitCheckDefaultMXCSR(Context);
+    if (SourceElementSize == IR::OpSize::i64Bit) {
+      EmitF64ToF32ZeroFlagsGuard(Function, WasmSystemVectorLocal, 0x1, false);
+    } else {
+      EmitF32ToF64ZeroFlagsGuard(Function, WasmSystemVectorLocal, 0x1, false);
+    }
+    Function.I32And();
     Function.IfLikely();
     EmitFastScalarBody();
     Function.Else();
     // x86 cvtsd2ss under MXCSR=0x9FC0 applies DAZ to f64 input + FTZ to f32 output;
     // cvtss2sd applies DAZ to f32 input (promoted f64 output is never subnormal).
+    // Guard against any input that raises sticky MXCSR flags (IE/OE/UE/PE).
     EmitCheckFtzDazMXCSR(Context);
+    if (SourceElementSize == IR::OpSize::i64Bit) {
+      EmitF64ToF32ZeroFlagsGuard(Function, WasmSystemVectorLocal, 0x1, true);
+    } else {
+      EmitF32ToF64ZeroFlagsGuard(Function, WasmSystemVectorLocal, 0x1, true);
+    }
+    Function.I32And();
     Function.IfLikely();
     if (!DeadResult) {
       if (SourceElementSize == IR::OpSize::i64Bit) {

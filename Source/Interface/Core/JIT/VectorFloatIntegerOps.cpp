@@ -460,38 +460,38 @@ namespace {
     EmitCheckDefaultOrFtzDazMXCSR(Context);
   }
 
-  void EmitF32VectorToI32FastPath(LoweringContext& Context, IR::Ref CodeNode, IR::OrderedNodeWrapper Vector, uint32_t ResultBytes,
-                                  bool RoundNearest) {
-    if (IsDeadVectorFloatIntegerResult(CodeNode, RoundNearest ? "Vector_FToS" : "Vector_FToZS")) {
-      return;
-    }
-    auto& Function = Context.Function;
-    constexpr std::array<uint8_t, 16> IndefiniteI32x4 {
-      0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80,
+  void EmitF32ExactInRangeMask(CodeEmitter::FunctionEmitter& Function, uint32_t SrcLocal, uint32_t RoundedLocal,
+                               uint32_t LaneCount, bool RoundNearest) {
+    // True iff all active lanes are exact integers in [-2^31, 2^31) (zero PE, IE, DE).
+    // NaN/Inf fail the ordered range checks; fractional and subnormal inputs fail F32x4Eq.
+    constexpr std::array<uint8_t, 16> MinF32x4 {
+      0x00, 0x00, 0x00, 0xcf, 0x00, 0x00, 0x00, 0xcf, 0x00, 0x00, 0x00, 0xcf, 0x00, 0x00, 0x00, 0xcf,
     };
     constexpr std::array<uint8_t, 16> LimitF32x4 {
       0x00, 0x00, 0x00, 0x4f, 0x00, 0x00, 0x00, 0x4f, 0x00, 0x00, 0x00, 0x4f, 0x00, 0x00, 0x00, 0x4f,
     };
-    constexpr std::array<uint8_t, 16> Low64Mask {
-      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    };
-
-    EmitFPRValue(Function, Context.IR, Vector);
+    Function.LocalGet(SrcLocal);
     if (RoundNearest) {
       Function.F32x4Nearest();
+    } else {
+      Function.F32x4Trunc();
     }
-    Function.LocalTee(WasmSystemVectorLocal);
-    Function.I32x4TruncSatF32x4S();
-    Function.V128Const(IndefiniteI32x4);
-    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalTee(RoundedLocal);
+    Function.V128Const(MinF32x4);
+    Function.F32x4Ge();
+    Function.LocalGet(RoundedLocal);
     Function.V128Const(LimitF32x4);
     Function.F32x4Lt();
-    Function.V128Bitselect();
-    if (ResultBytes == 8) {
-      Function.V128Const(Low64Mask);
-      Function.V128And();
-    }
-    Function.LocalSet(VectorFloatIntegerDestinationLocal(CodeNode));
+    Function.V128And();
+    Function.LocalGet(SrcLocal);
+    Function.LocalGet(RoundedLocal);
+    Function.F32x4Eq();
+    Function.V128And();
+    Function.V128Not();
+    Function.I32x4Bitmask();
+    Function.I32Const(static_cast<int32_t>((1u << LaneCount) - 1u));
+    Function.I32And();
+    Function.I32Eqz();
   }
 
   void EmitVectorFToZS(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -519,13 +519,27 @@ namespace {
       return;
     }
 
+    EmitFPRValue(Function, Context.IR, Op->Vector);
+    Function.LocalSet(WasmSystemVectorLocal);
+
     EmitCheckDefaultMXCSR(Context);
+    EmitF32ExactInRangeMask(Function, WasmSystemVectorLocal, WasmSecondaryVectorLocal, LaneCount, false);
+    Function.I32And();
     Function.IfLikely();
-    EmitF32VectorToI32FastPath(Context, CodeNode, Op->Vector, ResultBytes, false);
+    if (!DeadResult) {
+      constexpr std::array<uint8_t, 16> Low64Mask {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      };
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Function.I32x4TruncSatF32x4S();
+      if (ResultBytes == 8) {
+        Function.V128Const(Low64Mask);
+        Function.V128And();
+      }
+      Function.LocalSet(VectorFloatIntegerDestinationLocal(CodeNode));
+    }
     Function.Else();
     if (ResultBytes == 16 && Context.FastMem != nullptr) {
-      EmitFPRValue(Function, Context.IR, Op->Vector);
-      Function.LocalSet(WasmSystemVectorLocal);
       Function.LocalGet(WasmStateParameter);
       Function.LocalGet(WasmSystemVectorLocal);
       Function.I32Const(0);
@@ -545,10 +559,6 @@ namespace {
     Function.LocalSet(WasmForeignGenerationLocal);
     EmitLoadMXCSRDAZ(Function, WasmScratchLocal2);
 
-    // Snapshot before building the result on the Wasm operand stack so
-    // post-RA source/destination aliasing cannot destroy unconverted lanes.
-    EmitFPRValue(Function, Context.IR, Op->Vector);
-    Function.LocalSet(WasmSystemVectorLocal);
     if (!DeadResult) {
       Function.V128Const(std::array<uint8_t, 16> {});
     }
@@ -586,13 +596,27 @@ namespace {
       return;
     }
 
+    EmitFPRValue(Function, Context.IR, Op->Vector);
+    Function.LocalSet(WasmSystemVectorLocal);
+
     EmitCheckDefaultMXCSR(Context);
+    EmitF32ExactInRangeMask(Function, WasmSystemVectorLocal, WasmSecondaryVectorLocal, LaneCount, true);
+    Function.I32And();
     Function.IfLikely();
-    EmitF32VectorToI32FastPath(Context, CodeNode, Op->Vector, ResultBytes, true);
+    if (!DeadResult) {
+      constexpr std::array<uint8_t, 16> Low64Mask {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      };
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Function.I32x4TruncSatF32x4S();
+      if (ResultBytes == 8) {
+        Function.V128Const(Low64Mask);
+        Function.V128And();
+      }
+      Function.LocalSet(VectorFloatIntegerDestinationLocal(CodeNode));
+    }
     Function.Else();
     if (ResultBytes == 16 && Context.FastMem != nullptr) {
-      EmitFPRValue(Function, Context.IR, Op->Vector);
-      Function.LocalSet(WasmSystemVectorLocal);
       Function.LocalGet(WasmStateParameter);
       Function.LocalGet(WasmSystemVectorLocal);
       Function.I32Const(1);
@@ -614,8 +638,6 @@ namespace {
     // snapshot and per-lane input/rounded values.
     EmitLoadMXCSRRoundAndDAZ(Function);
 
-    EmitFPRValue(Function, Context.IR, Op->Vector);
-    Function.LocalSet(WasmSystemVectorLocal);
     if (!DeadResult) {
       Function.V128Const(std::array<uint8_t, 16> {});
     }
@@ -644,38 +666,50 @@ namespace {
               "Wasm64 Vector_F64ToI32 has unsupported rounding mode {}", static_cast<uint32_t>(Op->Round));
     }
 
+    constexpr std::array<uint8_t, 16> MinF64x2 {
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0xc1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0xc1,
+    };
+    constexpr std::array<uint8_t, 16> LimitF64x2 {
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x41,
+    };
+    constexpr std::array<uint8_t, 16> Low32Mask {
+      0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+
+    EmitFPRValue(Function, Context.IR, Op->Vector);
+    Function.LocalTee(WasmSystemVectorLocal);
+    switch (Op->Round) {
+    case IR::RoundMode::Host:
+    case IR::RoundMode::Nearest: Function.F64x2Nearest(); break;
+    case IR::RoundMode::NegInfinity: Function.F64x2Floor(); break;
+    case IR::RoundMode::PosInfinity: Function.F64x2Ceil(); break;
+    case IR::RoundMode::TowardsZero: Function.F64x2Trunc(); break;
+    }
+    Function.LocalSet(WasmSecondaryVectorLocal);
+
+    // Take the fast path only when all active lanes are exact integers in [-2^31, 2^31).
     EmitCheckDefaultMXCSR(Context);
+    Function.LocalGet(WasmSecondaryVectorLocal);
+    Function.V128Const(MinF64x2);
+    Function.F64x2Ge();
+    Function.LocalGet(WasmSecondaryVectorLocal);
+    Function.V128Const(LimitF64x2);
+    Function.F64x2Lt();
+    Function.V128And();
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalGet(WasmSecondaryVectorLocal);
+    Function.F64x2Eq();
+    Function.V128And();
+    Function.V128Not();
+    Function.I64x2Bitmask();
+    Function.I32Const(static_cast<int32_t>((1u << LaneCount) - 1u));
+    Function.I32And();
+    Function.I32Eqz();
+    Function.I32And();
     Function.IfLikely();
     if (!DeadResult) {
-      constexpr std::array<uint8_t, 16> IndefiniteI32x2Zero {
-        0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      };
-      constexpr std::array<uint8_t, 16> LimitF64x2 {
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x41,
-      };
-      constexpr std::array<uint8_t, 16> Low32Mask {
-        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      };
-
-      EmitFPRValue(Function, Context.IR, Op->Vector);
-      switch (Op->Round) {
-      case IR::RoundMode::Host:
-      case IR::RoundMode::Nearest: Function.F64x2Nearest(); break;
-      case IR::RoundMode::NegInfinity: Function.F64x2Floor(); break;
-      case IR::RoundMode::PosInfinity: Function.F64x2Ceil(); break;
-      case IR::RoundMode::TowardsZero: Function.F64x2Trunc(); break;
-      }
-      Function.LocalTee(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSecondaryVectorLocal);
       Function.I32x4TruncSatF64x2SZero();
-      Function.V128Const(IndefiniteI32x2Zero);
-      Function.LocalGet(WasmSystemVectorLocal);
-      Function.V128Const(LimitF64x2);
-      Function.F64x2Lt();
-      Function.LocalTee(WasmSystemVectorLocal);
-      Function.LocalGet(WasmSystemVectorLocal);
-      Require(Function.I8x16Shuffle({0, 1, 2, 3, 8, 9, 10, 11, 0, 0, 0, 0, 0, 0, 0, 0}),
-              "Wasm64 could not narrow f64x2 conversion mask");
-      Function.V128Bitselect();
       if (LaneCount == 1) {
         Function.V128Const(Low32Mask);
         Function.V128And();
@@ -690,9 +724,6 @@ namespace {
     // the conversion uses locals so every lane's input is preserved even if
     // register allocation aliases source and destination.
     EmitLoadMXCSRRoundAndDAZ(Function);
-
-    EmitFPRValue(Function, Context.IR, Op->Vector);
-    Function.LocalSet(WasmSystemVectorLocal);
     // EnsureZeroUpperHalf guarantees a zero high half when set. When clear,
     // the split AVX producer still consumes only the low 64 bits from each
     // result before zipping lanes, so zero-initializing the unobserved high
