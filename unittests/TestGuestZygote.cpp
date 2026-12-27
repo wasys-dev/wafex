@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestZygote.h"
+#include "Tools/LinuxEmulation/GuestZygoteControl.h"
 
 #include <atomic>
 #include <cassert>
@@ -445,6 +446,147 @@ int main() {
     Mutate([](auto& Id) { Id.CTimeNSec = 1; });
     Mutate([](auto& Id) { Id.EntryRIP = 0x402000; });
     Mutate([](auto& Id) { Id.Is64Bit = false; });
+  }
+
+  // Zygote control-message cleanup, truncation, malformed cmsg_len, and overflow-safe payload sizing.
+  {
+    auto IsFdOpen = [](int Fd) -> bool {
+      errno = 0;
+      return ::fcntl(Fd, F_GETFD) != -1;
+    };
+    auto IsFdClosed = [](int Fd) -> bool {
+      errno = 0;
+      return ::fcntl(Fd, F_GETFD) == -1 && errno == EBADF;
+    };
+    auto MakePipeReads = [](std::size_t Count, std::vector<int>& Reads) {
+      Reads.clear();
+      for (std::size_t i = 0; i < Count; ++i) {
+        int P[2] {-1, -1};
+        assert(::pipe2(P, O_CLOEXEC) == 0);
+        ::close(P[1]);
+        Reads.push_back(P[0]);
+      }
+    };
+
+    // Malformed cmsg_len < CMSG_LEN(0) must NOT underflow or touch unrelated FDs.
+    {
+      int Sentinel[2] {-1, -1};
+      assert(::pipe2(Sentinel, O_CLOEXEC) == 0);
+      alignas(struct cmsghdr) std::uint8_t Buf[64] {};
+      struct msghdr Msg {};
+      Msg.msg_control = Buf;
+      Msg.msg_controllen = sizeof(Buf);
+      struct cmsghdr* C = CMSG_FIRSTHDR(&Msg);
+      assert(C != nullptr);
+      C->cmsg_level = SOL_SOCKET;
+      C->cmsg_type = SCM_RIGHTS;
+      C->cmsg_len = 0;
+      errno = EPROTO;
+      CloseAllZygoteControlFds(Msg);
+      assert(errno == EPROTO);
+      assert(IsFdOpen(Sentinel[0]) && IsFdOpen(Sentinel[1]));
+      ::close(Sentinel[0]);
+      ::close(Sentinel[1]);
+    }
+
+    // Multi-CMSG CloseAllZygoteControlFds: non-FD CMSG + two SCM_RIGHTS CMSGs (4 live FDs).
+    {
+      std::vector<int> FdsA, FdsB;
+      MakePipeReads(2, FdsA);
+      MakePipeReads(2, FdsB);
+      const std::size_t S0 = CMSG_SPACE(8);
+      const std::size_t S1 = CMSG_SPACE(2 * sizeof(int));
+      const std::size_t S2 = CMSG_SPACE(2 * sizeof(int));
+      alignas(struct cmsghdr) std::uint8_t Buf[256] {};
+      assert(S0 + S1 + S2 <= sizeof(Buf));
+      struct msghdr Msg {};
+      Msg.msg_control = Buf;
+      Msg.msg_controllen = S0 + S1 + S2;
+
+      struct cmsghdr* C0 = CMSG_FIRSTHDR(&Msg);
+      C0->cmsg_level = SOL_SOCKET;
+      C0->cmsg_type = 0x7fff;
+      C0->cmsg_len = CMSG_LEN(8);
+      struct cmsghdr* C1 = CMSG_NXTHDR(&Msg, C0);
+      C1->cmsg_level = SOL_SOCKET;
+      C1->cmsg_type = SCM_RIGHTS;
+      C1->cmsg_len = CMSG_LEN(2 * sizeof(int));
+      std::memcpy(CMSG_DATA(C1), FdsA.data(), 2 * sizeof(int));
+      struct cmsghdr* C2 = CMSG_NXTHDR(&Msg, C1);
+      C2->cmsg_level = SOL_SOCKET;
+      C2->cmsg_type = SCM_RIGHTS;
+      C2->cmsg_len = CMSG_LEN(2 * sizeof(int));
+      std::memcpy(CMSG_DATA(C2), FdsB.data(), 2 * sizeof(int));
+
+      errno = EILSEQ;
+      CloseAllZygoteControlFds(Msg);
+      assert(errno == EILSEQ);
+      assert(IsFdClosed(FdsA[0]) && IsFdClosed(FdsA[1]));
+      assert(IsFdClosed(FdsB[0]) && IsFdClosed(FdsB[1]));
+    }
+
+    // ExtractAndCloseZygoteControlFds: MaxFds=2 across 2 CMSGs keeps prefix open, closes overflow.
+    {
+      std::vector<int> FdsA, FdsB, Extracted;
+      MakePipeReads(2, FdsA);
+      MakePipeReads(2, FdsB);
+      const std::size_t S1 = CMSG_SPACE(2 * sizeof(int));
+      const std::size_t S2 = CMSG_SPACE(2 * sizeof(int));
+      alignas(struct cmsghdr) std::uint8_t Buf[256] {};
+      struct msghdr Msg {};
+      Msg.msg_control = Buf;
+      Msg.msg_controllen = S1 + S2;
+      struct cmsghdr* C1 = CMSG_FIRSTHDR(&Msg);
+      C1->cmsg_level = SOL_SOCKET;
+      C1->cmsg_type = SCM_RIGHTS;
+      C1->cmsg_len = CMSG_LEN(2 * sizeof(int));
+      std::memcpy(CMSG_DATA(C1), FdsA.data(), 2 * sizeof(int));
+      struct cmsghdr* C2 = CMSG_NXTHDR(&Msg, C1);
+      C2->cmsg_level = SOL_SOCKET;
+      C2->cmsg_type = SCM_RIGHTS;
+      C2->cmsg_len = CMSG_LEN(2 * sizeof(int));
+      std::memcpy(CMSG_DATA(C2), FdsB.data(), 2 * sizeof(int));
+
+      bool Truncated = false;
+      ExtractAndCloseZygoteControlFds(Msg, 2, Extracted, Truncated);
+      assert(Truncated && Extracted.size() == 2);
+      assert(Extracted[0] == FdsA[0] && IsFdOpen(Extracted[0]));
+      assert(Extracted[1] == FdsA[1] && IsFdOpen(Extracted[1]));
+      assert(IsFdClosed(FdsB[0]) && IsFdClosed(FdsB[1]));
+      ::close(Extracted[0]);
+      ::close(Extracted[1]);
+    }
+
+    // ExtractAndCloseZygoteControlFds with MSG_CTRUNC closes all live FDs and leaves OutFds empty.
+    {
+      std::vector<int> Fds, Extracted;
+      MakePipeReads(2, Fds);
+      alignas(struct cmsghdr) std::uint8_t Buf[128] {};
+      struct msghdr Msg {};
+      Msg.msg_flags = MSG_CTRUNC;
+      Msg.msg_control = Buf;
+      Msg.msg_controllen = CMSG_SPACE(2 * sizeof(int));
+      struct cmsghdr* C1 = CMSG_FIRSTHDR(&Msg);
+      C1->cmsg_level = SOL_SOCKET;
+      C1->cmsg_type = SCM_RIGHTS;
+      C1->cmsg_len = CMSG_LEN(2 * sizeof(int));
+      std::memcpy(CMSG_DATA(C1), Fds.data(), 2 * sizeof(int));
+
+      bool Truncated = false;
+      ExtractAndCloseZygoteControlFds(Msg, 4, Extracted, Truncated);
+      assert(Truncated && Extracted.empty());
+      assert(IsFdClosed(Fds[0]) && IsFdClosed(Fds[1]));
+    }
+
+    // ComputeZygotePayloadSize boundary & overflow rejection.
+    {
+      std::size_t Total = 0;
+      std::vector<std::string> Argv {"ab", "cde"};
+      std::vector<std::string> Envp {"K=V"};
+      assert(ComputeZygotePayloadSize(4, Argv, Envp, 15, Total) && Total == 15);
+      assert(!ComputeZygotePayloadSize(4, Argv, Envp, 14, Total));
+      assert(!ComputeZygotePayloadSize(16, {}, {}, 15, Total));
+    }
   }
 
   const double AvgMs =
