@@ -723,8 +723,7 @@ static uint64_t GetSockOpt(int sockfd, int level, int optname, auto_compat_ptr<v
       const int HostOptName = optname == SO_RCVTIMEO_OLD ? SO_RCVTIMEO_NEW : SO_SNDTIMEO_NEW;
       Result = ::syscall(SYSCALL_DEF(getsockopt), sockfd, level, HostOptName, &tv64, &tv64size);
       if (Result != static_cast<uint64_t>(-1)) {
-        timeval32 tv32 {};
-        tv32 = tv64;
+        const timeval32 tv32 {tv64};
         const size_t CopyLen = std::min(static_cast<size_t>(GuestOptLen), sizeof(tv32));
         if (CopyLen != 0) {
           if (OptValuePointer == nullptr) {
