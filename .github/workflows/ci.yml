@@ -481,6 +481,7 @@ jobs:
           WAFEX_FREESTANDING_CC: clang
           WAFEX_SNAPSHOT_JOBS: '3'
           WAFEX_SNAPSHOT_CCACHE: '1'
+          WAFEX_CIR_TRIAL_OUTPUT: ${{ runner.temp }}/cir-compiler.wasm
         run: |
           set -euo pipefail
           cmake --build /tmp/wafex-wasm64-build --parallel 3 --target FEXOfflineCompiler
@@ -488,6 +489,16 @@ jobs:
             --repo-root "$PWD" --sdk-build-dir /tmp/wafex-wasm64-build \
             --output-dir "$RUNNER_TEMP/snapshot"
           ccache -s
+      - name: Execute real post-RA cold IR in a separate Wasm interpreter
+        if: needs.plan.outputs.snapshot == 'true'
+        run: |
+          set -euo pipefail
+          core=Source/Interface/Core
+          clang --target=wasm32 -O2 -ffreestanding -fno-builtin -nostdlib -I"$core" \
+            -Wl,--no-entry,--export-memory,--initial-memory=131072 \
+            "$core/Interpreter/ColdIR2BExecute.c" test/cir-wasm/execute.c -o "$RUNNER_TEMP/cir-execute.wasm"
+          node test/cir-wasm/run.mjs "$RUNNER_TEMP/snapshot/compiler.wasm" \
+            "$RUNNER_TEMP/cir-compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm"
       - name: Check both memory widths and translation permissions
         if: needs.plan.outputs.snapshot == 'true'
         run: |

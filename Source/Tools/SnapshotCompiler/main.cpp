@@ -297,6 +297,11 @@ extern "C" void send_result(const void*, size_t, uint32_t, uint32_t, uint32_t, u
 // One compiler per Wasm instance. Requests cannot change the scheduling
 // policy or retain a pointer into another request's bounded code snapshot.
 static std::unique_ptr<Wafex::GuestIR::GuestIRCompiler> compiler;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+static std::vector<uint8_t>* cold_destination;
+std::vector<uint8_t>* snapshot_cold_destination() { return cold_destination; }
+#endif
+
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
@@ -354,6 +359,10 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   report_markers = true;
   report_operations = (r.dispatch & WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS) == 0;
   const unsigned mode = WafexSnapshotUnpackDispatchMode(r.dispatch);
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (cold_destination && (mode != 2 || isa != WafexGuestIsaX86_64 || compat32 ||
+      multiblock || tail_chaining || want_branch_page || page2_staged)) return 2;
+#endif
   if ((isa != WafexGuestIsaX86_64 && isa != WafexGuestIsaArm64) ||
       mode > 2 || (compiler && dispatch != mode)) return 2;
   // Allow tail chaining on Mode 0 (direct flat) and Mode 2 (ExternalMM snapshot);
@@ -424,6 +433,17 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const auto& t = out.Telemetry;
   const bool need_x86_markers = isa == WafexGuestIsaX86_64 && memory_snapshot() && !multiblock;
   const bool missing_reads = isa == WafexGuestIsaX86_64 && !reads;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (cold_destination && !cold_destination->empty()) {
+    if (!out.Success || !out.WasmModuleBytes.empty() || !t.PostRA || !t.PostTotalOps ||
+        !out.DecodedInstructions || markers != out.DecodedInstructions ||
+        out.DecodedInstructions > r.count || out.DecodedBytes != r.length || missing_reads) return 3;
+    last_decoded_bytes = out.DecodedBytes;
+    send_result(cold_destination->data(), cold_destination->size(), out.DecodedInstructions,
+                t.PostBlockCount, t.PostTotalOps, reads);
+    return 6;
+  }
+#endif
   if (!out.Success || !t.PostRA || !t.PostTotalOps || !out.DecodedInstructions ||
       (need_x86_markers && markers != out.DecodedInstructions) ||
       (dispatch ? out.DecodedInstructions > r.count : out.DecodedInstructions != r.count) ||
@@ -456,6 +476,19 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
               t.PostBlockCount, t.PostTotalOps, reads);
   return 0;
 }
+
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+// Trial only: the caller supplies immutable single-page fixtures with no TF.
+// This is not an authorization interface for executing arbitrary Linux pages.
+extern "C" __attribute__((export_name("WafexTryColdSnapshot"))) int try_cold_snapshot() {
+  if (cold_destination) return 2;
+  std::vector<uint8_t> bytes;
+  cold_destination = &bytes;
+  const int status = compile_request(0u);
+  cold_destination = nullptr;
+  return status;
+}
+#endif
 
 extern "C" __attribute__((export_name("WafexGetLastDecodedBytes")))
 uint32_t get_last_decoded_bytes() {

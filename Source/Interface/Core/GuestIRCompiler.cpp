@@ -2,6 +2,11 @@
 #include "GuestIRCompiler.h"
 #if defined(WAFEX_SNAPSHOT_COMPILER)
 #include "Snapshot.h"
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+#include "Interpreter/ColdIR2BExport.h"
+// A non-null destination exists only for the separate CIR trial entry.
+std::vector<uint8_t>* snapshot_cold_destination();
+#endif
 #include "Runtime/RuntimeImports.h"
 #if defined(WAFEX_SOFTWARE_PROBE)
 #include <FEXCore/Core/CoreState.h>
@@ -747,6 +752,27 @@ struct GuestIRCompiler::Impl {
         CollectIRTelemetry(*Generated.IRView, *OutTelemetry, true, OutDecodedInsns,
                            Arch == FEXCore::GuestArch::X86_64);
       }
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+      // Export while the post-allocation IR is alive. On rejection the very
+      // same IR continues to the Wasm emitter, without a second decode.
+      if (auto* Dest = snapshot_cold_destination();
+          Dest && OutDecodedBytes && *OutDecodedBytes && *OutDecodedBytes == Region.CodeSize &&
+          !Compat32 && !EnableMultiblock && Region.EntryPC == Region.BasePC &&
+          Region.CodeSize <= 4096 - (Region.EntryPC & 4095)) {
+        Wafex::ColdIR::ColdIR2BExportInput Input {};
+        Input.EntryRIP = Region.EntryPC;
+        Input.GuestCodeBytes = *OutDecodedBytes;
+        Input.ExpectedGuestInsns = OutDecodedInsns;
+        Input.SkipCyclic = true;
+        auto Cold = Wafex::ColdIR::ExportPostRAToCIR2B(*Generated.IRView, Input);
+        if (Cold.Success && Cold.GuestInsns == OutDecodedInsns &&
+            Cold.Cir3Bytes.size() >= Wafex::ColdIR::kCir3HeaderBytes &&
+            !std::memcmp(Cold.Cir3Bytes.data(), Wafex::ColdIR::kCir3Magic, 4)) {
+          *Dest = std::move(Cold.Cir3Bytes);
+          return true;
+        }
+      }
+#endif
       auto BlockImports = Imports;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (memory_snapshot() && Thread && Thread->CurrentFrame) {
@@ -1270,6 +1296,12 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           EnableTailChaining ? &CallSite : nullptr)) {
     return Result;
   }
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (const auto* Dest = snapshot_cold_destination(); Dest && !Dest->empty()) {
+    Result.Success = true;
+    return Result;
+  }
+#endif
 
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   // H1-w306 (v1.9.40): Direct `call rel32` leaf inlining (same-page or 2-page via H1-w303).
