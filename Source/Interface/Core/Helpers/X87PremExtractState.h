@@ -30,6 +30,7 @@ inline bool RecordX87PremExtractFlags(FEXCore::Core::CPUState& State, uint16_t F
 // edge-case handling (denormals, +/-0, +/-Inf, NaN, unsupported, unmasked ES/B).
 inline X87ExtractValue EvalX87ExtractValue(FEXCore::Core::CPUState& State, uint16_t FCW, X87ExtractValue Input,
                                            bool ReturnExponent) noexcept {
+  State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
   const X87ExtractResult Result = EvaluateX87Extract(Input);
   RecordX87PremExtractFlags(State, FCW, Result.Raised);
   return ReturnExponent ? Result.Exponent : Result.Significand;
