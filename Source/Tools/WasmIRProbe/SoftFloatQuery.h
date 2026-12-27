@@ -95,7 +95,7 @@ namespace Detail {
     return Cond;
   }
 
-  inline uint32_t SoftFloatConditionMask(bool Binary, bool Unary, uint32_t Operation,
+  inline uint32_t SoftFloatConditionMask(bool Binary, bool Convert, bool Unary, uint32_t Operation,
                                          const FEXCore::Core::CpuStateFrame& Frame, uint16_t FCW) noexcept {
     using namespace FEXCore::X86State;
     if (Binary && (Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::Fprem) ||
@@ -103,6 +103,12 @@ namespace Detail {
       const bool UnmaskedIE = Frame.State.flags[X87FLAG_IE_LOC] != 0 && (FCW & 0x0001u) == 0;
       const bool UnmaskedDE = Frame.State.flags[X87FLAG_DE_LOC] != 0 && (FCW & 0x0002u) == 0;
       return (UnmaskedIE || UnmaskedDE) ? 0x0600u : 0x4700u;
+    }
+    if (Convert && (Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatConversion::ToFloat32) ||
+                    Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatConversion::ToFloat64) ||
+                    Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatConversion::FLDFromFloat32) ||
+                    Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatConversion::FLDFromFloat64))) {
+      return 0x0200u;
     }
     if (Unary) {
       if (Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::Sin) ||
@@ -166,7 +172,7 @@ inline int RunSoftFloatQuery(int argc, char** argv) {
   }
 
   if ((Binary && Operation > static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::ReducedFyl2xp1)) ||
-      (Convert && Operation > static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatConversion::ToFloat64)) ||
+      (Convert && Operation > static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatConversion::FLDFromFloat64)) ||
       (Unary && Operation > static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::ReducedSinCos)) ||
       (Integer && Operation != 16 && Operation != 32 && Operation != 64)) {
     Detail::PrintSoftFloatQueryUsage(argv[0]);
@@ -198,7 +204,8 @@ inline int RunSoftFloatQuery(int argc, char** argv) {
     return 0;
   }
 
-  Detail::PrintSoftFloatResult(Frame, Result, Detail::SoftFloatConditionMask(Binary, Unary, Operation, Frame, static_cast<uint16_t>(FCW)));
+  Detail::PrintSoftFloatResult(
+    Frame, Result, Detail::SoftFloatConditionMask(Binary, Convert, Unary, Operation, Frame, static_cast<uint16_t>(FCW)));
   return 0;
 }
 

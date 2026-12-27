@@ -6,7 +6,7 @@
 #      - C1=1 iff rounded away from zero (|Result| > |Input|) and not unmasked OE/UE.
 #      - Unmasked UM=0 exact subnormal raises UE=1, ES=1, B=1, C1=0.
 #      - Unnormal store clears C1=0 and raises IE=1.
-# Uses strictly write(1) and exit(60) syscalls; auto-discovered via
+# Uses strictly write(1/2) and exit(60) syscalls; auto-discovered via
 # elf-native-*.S naming.
 .text
 .global _start
@@ -29,6 +29,8 @@ check_fsw:
   fninit
   movzwl x87_env+4(%rip), %eax
   andl %r8d, %eax
+  movq %rax, %r14
+  movl %r9d, %r15d
   cmpl %r9d, %eax
   jne .Lfail
   ret
@@ -37,7 +39,9 @@ check_fsw:
 .balign 16
 check_f64_and_fsw:
   call check_fsw
-  cmpq %rdx, out64(%rip)
+  movq out64(%rip), %r14
+  movq %rdx, %r15
+  cmpq %rdx, %r14
   jne .Lfail
   ret
 
@@ -45,7 +49,9 @@ check_f64_and_fsw:
 .balign 16
 check_f32_and_fsw:
   call check_fsw
-  cmpl %edx, out32(%rip)
+  movl out32(%rip), %r14d
+  movl %edx, %r15d
+  cmpl %edx, %r14d
   jne .Lfail
   ret
 
@@ -236,8 +242,50 @@ _start:
   xorl %edi, %edi
   syscall
 
+# Format %rax as 16 lowercase hex digits into (%rdi..%rdi+15). Clobbers %rcx,%rdx.
+write_hex64:
+  movl $16, %ecx
+.Lhex_loop:
+  rolq $4, %rax
+  movl %eax, %edx
+  andl $0xf, %edx
+  addb $'0', %dl
+  cmpb $'9', %dl
+  jbe .Lhex_store
+  addb $('a' - '0' - 10), %dl
+.Lhex_store:
+  movb %dl, (%rdi)
+  incq %rdi
+  decl %ecx
+  jnz .Lhex_loop
+  ret
+
 .Lfail:
   fninit
+  # Format "FAIL case=XXXXXXXXXXXXXXXX got=XXXXXXXXXXXXXXXX exp=XXXXXXXXXXXXXXXX\n" (69 bytes)
+  cld
+  leaq fail_buf(%rip), %rdi
+  leaq fail_prefix(%rip), %rsi
+  movl $10, %ecx
+  rep movsb
+  movl %r12d, %eax
+  call write_hex64
+  leaq fail_got(%rip), %rsi
+  movl $5, %ecx
+  rep movsb
+  movq %r14, %rax
+  call write_hex64
+  leaq fail_exp(%rip), %rsi
+  movl $5, %ecx
+  rep movsb
+  movq %r15, %rax
+  call write_hex64
+  movb $'\n', (%rdi)
+  movl $1, %eax
+  movl $2, %edi
+  leaq fail_buf(%rip), %rsi
+  movl $69, %edx
+  syscall
   movl $60, %eax
   movl %r12d, %edi
   syscall
@@ -245,6 +293,12 @@ _start:
 .section .rodata
 pass_msg:
   .ascii "PASS\n"
+fail_prefix:
+  .ascii "FAIL case="
+fail_got:
+  .ascii " got="
+fail_exp:
+  .ascii " exp="
 
 .balign 16
 val_f64_one:
@@ -296,3 +350,5 @@ out64:
   .space 8
 out32:
   .space 4
+fail_buf:
+  .space 80

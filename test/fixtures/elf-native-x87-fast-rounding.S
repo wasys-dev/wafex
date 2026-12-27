@@ -6,7 +6,7 @@
 #   2) F80ToF64 unmasked PM=0 (FCW=0x035F): sets PE=1, C1=0, ES=1, B=1.
 #   3) F80Add/Sub PC=64 exponent diff == 65 cancellation rounding:
 #      preserves SigB bit 63 onto the RNE rounding bit (no 1-ULP round-up bug).
-# Uses strictly write(1) and exit(60) syscalls; auto-discovered via
+# Uses strictly write(1/2) and exit(60) syscalls; auto-discovered via
 # elf-native-*.S naming.
 .text
 .global _start
@@ -26,12 +26,16 @@ load_x87_env:
 .balign 16
 check_fstp64:
   fnstenv x87_env(%rip)
-  cmpq %rdx, out64(%rip)
+  movq out64(%rip), %r14
+  movq %rdx, %r15
+  cmpq %rdx, %r14
   jne .Lfail
   movzwl x87_env+4(%rip), %eax
   shrl $9, %eax
   andl $1, %eax
   movzbl %cl, %ecx
+  movq %rax, %r14
+  movq %rcx, %r15
   cmpl %ecx, %eax
   jne .Lfail
   ret
@@ -40,12 +44,16 @@ check_fstp64:
 .balign 16
 check_fstp32:
   fnstenv x87_env(%rip)
-  cmpl %edx, out32(%rip)
+  movl out32(%rip), %r14d
+  movl %edx, %r15d
+  cmpl %edx, %r14d
   jne .Lfail
   movzwl x87_env+4(%rip), %eax
   shrl $9, %eax
   andl $1, %eax
   movzbl %cl, %ecx
+  movq %rax, %r14
+  movq %rcx, %r15
   cmpl %ecx, %eax
   jne .Lfail
   ret
@@ -53,9 +61,13 @@ check_fstp32:
 # Helper: check fsubrp/faddp PC=64 result at out80 against (%rdx = sig, %cx = se), exit %r12 on mismatch.
 .balign 16
 check_ext80:
-  cmpq %rdx, out80(%rip)
+  movq out80(%rip), %r14
+  movq %rdx, %r15
+  cmpq %rdx, %r14
   jne .Lfail
-  cmpw %cx, out80+8(%rip)
+  movzwl out80+8(%rip), %r14d
+  movzwl %cx, %r15d
+  cmpw %cx, %r14w
   jne .Lfail
   ret
 
@@ -203,10 +215,14 @@ _start:
   fnstenv x87_env(%rip)
   fninit
   movabsq $0x3ff0000000000000, %rdx
-  cmpq %rdx, out64(%rip)
+  movq out64(%rip), %r14
+  movq %rdx, %r15
+  cmpq %rdx, %r14
   jne .Lfail
   movzwl x87_env+4(%rip), %eax
   andl $0x82a0, %eax   # B(15) | C1(9) | ES(7) | PE(5)
+  movq %rax, %r14
+  movl $0x80a0, %r15d
   cmpl $0x80a0, %eax   # B=1, C1=0, ES=1, PE=1
   jne .Lfail
 
@@ -298,8 +314,50 @@ _start:
   xorl %edi, %edi
   syscall
 
+# Format %rax as 16 lowercase hex digits into (%rdi..%rdi+15). Clobbers %rcx,%rdx.
+write_hex64:
+  movl $16, %ecx
+.Lhex_loop:
+  rolq $4, %rax
+  movl %eax, %edx
+  andl $0xf, %edx
+  addb $'0', %dl
+  cmpb $'9', %dl
+  jbe .Lhex_store
+  addb $('a' - '0' - 10), %dl
+.Lhex_store:
+  movb %dl, (%rdi)
+  incq %rdi
+  decl %ecx
+  jnz .Lhex_loop
+  ret
+
 .Lfail:
   fninit
+  # Format "FAIL case=XXXXXXXXXXXXXXXX got=XXXXXXXXXXXXXXXX exp=XXXXXXXXXXXXXXXX\n" (69 bytes)
+  cld
+  leaq fail_buf(%rip), %rdi
+  leaq fail_prefix(%rip), %rsi
+  movl $10, %ecx
+  rep movsb
+  movl %r12d, %eax
+  call write_hex64
+  leaq fail_got(%rip), %rsi
+  movl $5, %ecx
+  rep movsb
+  movq %r14, %rax
+  call write_hex64
+  leaq fail_exp(%rip), %rsi
+  movl $5, %ecx
+  rep movsb
+  movq %r15, %rax
+  call write_hex64
+  movb $'\n', (%rdi)
+  movl $1, %eax
+  movl $2, %edi
+  leaq fail_buf(%rip), %rsi
+  movl $69, %edx
+  syscall
   movl $60, %eax
   movl %r12d, %edi
   syscall
@@ -307,6 +365,12 @@ _start:
 .section .rodata
 pass_msg:
   .ascii "PASS\n"
+fail_prefix:
+  .ascii "FAIL case="
+fail_got:
+  .ascii " got="
+fail_exp:
+  .ascii " exp="
 
 .balign 16
 val_zero_pos:
@@ -369,3 +433,5 @@ out32:
 .balign 16
 out80:
   .space 16
+fail_buf:
+  .space 80

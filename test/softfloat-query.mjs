@@ -118,7 +118,7 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
 
   function parseOperation(kind, operation) {
     assert.equal(typeof operation, 'number', 'operation must be a Wasm i32 JS number');
-    const maxOperation = kind === 'binary' ? 15 : kind === 'convert' ? 3 : kind === 'unary' ? 14 : -1;
+    const maxOperation = kind === 'binary' ? 15 : kind === 'convert' ? 5 : kind === 'unary' ? 14 : -1;
     assert.ok(Number.isInteger(operation) && operation >= 0 && operation <= maxOperation,
       `${kind} operation must be in the range 0..${maxOperation}`);
     return operation;
