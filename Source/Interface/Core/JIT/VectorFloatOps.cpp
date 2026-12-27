@@ -275,6 +275,81 @@ namespace {
     Require(false, "Wasm64 vector float operation is invalid");
   }
 
+  void EmitMaskedRNWithStickyPrecision(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not read MXCSR for packed float fast guard");
+    Function.I64Const(0x7fa0); // rounding mode, all exception masks, and PE
+    Function.I64And();
+    Function.I64Const(0x1fa0); // round-to-nearest, all masked, PE already sticky
+    Function.I64Eq();
+  }
+
+  // True only when every lane is a strictly positive, finite normal value.
+  // Positive normal values are in the unsigned bit interval [MIN_NORMAL,
+  // +Infinity); the signed comparisons also reject sign-bit-set inputs.
+  void EmitSqrtPositiveNormalGuard(CodeEmitter::FunctionEmitter& Function, uint32_t VectorLocal, bool IsF32) {
+    if (IsF32) {
+      Function.LocalGet(VectorLocal);
+      Function.I32Const(0x007fffff);
+      Function.I32x4Splat();
+      Function.I32x4GtS();
+      Function.I32Const(0x7f800000);
+      Function.I32x4Splat();
+      Function.LocalGet(VectorLocal);
+      Function.I32x4GtS();
+      Function.V128And();
+      Function.I32x4Bitmask();
+      Function.I32Const(0xf);
+      Function.I32Eq();
+      return;
+    }
+
+    Function.LocalGet(VectorLocal);
+    Function.I64Const(0x000fffffffffffff);
+    Function.I64x2Splat();
+    Function.I64x2GtS();
+    Function.I64Const(0x7ff0000000000000);
+    Function.I64x2Splat();
+    Function.LocalGet(VectorLocal);
+    Function.I64x2GtS();
+    Function.V128And();
+    Function.I64x2Bitmask();
+    Function.I32Const(3);
+    Function.I32Eq();
+  }
+
+  void EmitFastVectorFloatSqrt(LoweringContext& Context, uint32_t Import, bool IsF32, bool DeadResult) {
+    auto& Function = Context.Function;
+
+    // Re-read architectural MXCSR for each sqrt. With RN, all exceptions
+    // masked, and PE already sticky, positive finite normal inputs can only
+    // leave the already-set PE flag; sqrt's result is necessarily normal.
+    EmitMaskedRNWithStickyPrecision(Function);
+    EmitSqrtPositiveNormalGuard(Function, WasmSystemVectorLocal, IsF32);
+    Function.I32And();
+
+    Function.IfLikely();
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      if (IsF32) Function.F32x4Sqrt();
+      else Function.F64x2Sqrt();
+      Function.LocalSet(WasmSystemVectorLocal);
+    }
+    Function.Else();
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmSystemVectorLocal);
+    Require(Context.EmitFastMemCall(IsF32 ? WasmFastMemKind::VectorFloatSqrtF32Slow : WasmFastMemKind::VectorFloatSqrtF64Slow,
+                                    Import),
+            "Wasm64 could not emit guarded VF sqrt helper call");
+    if (DeadResult) {
+      Function.Drop();
+    } else {
+      Function.LocalSet(WasmSystemVectorLocal);
+    }
+    EmitSSEStoredFaultExitIf(Context);
+    Function.End();
+  }
+
   bool IsFastF32PackedBinary(FloatBinaryKind Kind) {
     return Kind == FloatBinaryKind::Add || Kind == FloatBinaryKind::Sub || Kind == FloatBinaryKind::Mul;
   }
@@ -287,12 +362,7 @@ namespace {
     // means an inexact result cannot change visible status or trap. Inputs
     // must be finite normal values, and the computed result is committed only
     // when it remains strictly above MIN_NORMAL and finite.
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not read MXCSR for packed f32 fast guard");
-    Function.I64Const(0x7fa0); // rounding mode, exception masks, and PE
-    Function.I64And();
-    Function.I64Const(0x1fa0); // round-to-nearest, all masked, PE already sticky
-    Function.I64Eq();
+    EmitMaskedRNWithStickyPrecision(Function);
 
     // Wasm arithmetic has no observable FP exception state. Speculatively
     // compute the result but keep both inputs untouched for the slow call.
@@ -444,24 +514,15 @@ namespace {
     }
 
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
-    // Z3-w339: Under !NativeFloatMath, route all packed sqrt directly through
-    // the exact runtime helper so sticky MXCSR IE/DE/PE flags and exact NaN
-    // payloads match x86 SSE (leaving explicit NativeFloatMath untouched above).
+    // Materialize before the guard so in-place operands remain safe. The
+    // packed shortcut below accepts only positive normal lanes under the
+    // exact MXCSR state where sqrt can add no visible exception; all other
+    // cases keep the exact helper path (NativeFloatMath remains above).
     EmitFloatVectorOperand(Context, Op->Vector, IROp->Size, "VFSqrt");
     Function.LocalSet(WasmSystemVectorLocal);
 
     if (((IsF32 && LaneCount == 4) || (!IsF32 && LaneCount == 2)) && Context.FastMem != nullptr) {
-      Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmSystemVectorLocal);
-      Require(Context.EmitFastMemCall(
-                IsF32 ? WasmFastMemKind::VectorFloatSqrtF32Slow : WasmFastMemKind::VectorFloatSqrtF64Slow, Import),
-              "Wasm64 could not emit VF sqrt slow helper call");
-      if (DeadResult) {
-        Function.Drop();
-      } else {
-        Function.LocalSet(WasmSystemVectorLocal);
-      }
-      EmitSSEStoredFaultExitIf(Context);
+      EmitFastVectorFloatSqrt(Context, Import, IsF32, DeadResult);
     } else {
       EmitVectorFloatSqrtLanes(Context, ElementBytes, LaneCount, Import);
     }
