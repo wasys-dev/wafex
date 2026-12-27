@@ -126,7 +126,7 @@ struct WasmGuestMemoryRWSpinLock {
       GuestMemoryYieldAfterPolls(Polls);
     }
     for (size_t i = 0; i < NumReaderStripes; ++i) {
-      while (ReaderStripes[i].Readers.load(std::memory_order_acquire) != 0) {
+      while (ReaderStripes[i].Readers.load(std::memory_order_seq_cst) != 0) {
         GuestMemoryYieldAfterPolls(Polls);
       }
     }
@@ -357,7 +357,7 @@ inline bool IsGuestPageTrackedLocked(uint64_t AddressSpaceIdentity, uint64_t Gue
     if (Slot.DirtyPages != nullptr && IdentityMatches && GuestPage >= Slot.GuestStart && GuestPage < Slot.GuestEnd) {
       Found = true;
       const uint64_t PageIdx = (GuestPage - Slot.GuestStart) >> WasmMemoryPageShift;
-      if (Slot.DirtyPages[PageIdx].load(std::memory_order_relaxed) != 0) {
+      if (Slot.DirtyPages[PageIdx].load(std::memory_order_acquire) != 0) {
         AllClean = false;
       } else {
         AnyClean = true;
@@ -603,7 +603,7 @@ inline std::atomic<uint8_t>* MarkGuestDirtyRangeUnderReadLock(
     const uint64_t LastPage = ((OverlapEnd - 1 - Slot.GuestStart) >> WasmMemoryPageShift) + 1;
     for (uint64_t p = FirstPage; p < LastPage; ++p) {
       if (Slot.DirtyPages[p].load(std::memory_order_relaxed) == 0) {
-        Slot.DirtyPages[p].store(1, std::memory_order_relaxed);
+        Slot.DirtyPages[p].store(1, std::memory_order_release);
       }
     }
     if (SinglePage && MatchingSlots == 1 &&
@@ -613,6 +613,10 @@ inline std::atomic<uint8_t>* MarkGuestDirtyRangeUnderReadLock(
     } else {
       SingleDirtyByte = nullptr;
     }
+  }
+  if (OutWasTracked) {
+    // Publish dirty marks before the caller performs the guest memory write.
+    std::atomic_thread_fence(std::memory_order_release);
   }
   return MatchingSlots == 1 ? SingleDirtyByte : nullptr;
 }
@@ -625,6 +629,7 @@ inline void MarkGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t Addr
   const uint64_t RangeEnd = (Size > std::numeric_limits<uint64_t>::max() - GuestBase)
                               ? std::numeric_limits<uint64_t>::max()
                               : (GuestBase + Size);
+  bool MatchedAny = false;
   TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
   for (auto& Slot : GlobalTrackedDirtyRanges) {
     const bool IdentityMatches = AddressSpaceIdentity == 0 || Slot.AddressSpaceIdentity == 0 ||
@@ -632,13 +637,18 @@ inline void MarkGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t Addr
     if (Slot.DirtyPages == nullptr || !IdentityMatches || RangeStart >= Slot.GuestByteEnd || RangeEnd <= Slot.GuestByteStart) {
       continue;
     }
+    MatchedAny = true;
     const uint64_t OverlapStart = std::max(RangeStart, Slot.GuestByteStart);
     const uint64_t OverlapEnd = std::min(RangeEnd, Slot.GuestByteEnd);
     const uint64_t FirstPage = (OverlapStart - Slot.GuestStart) >> WasmMemoryPageShift;
     const uint64_t LastPage = ((OverlapEnd - 1 - Slot.GuestStart) >> WasmMemoryPageShift) + 1;
     for (uint64_t p = FirstPage; p < LastPage; ++p) {
-      Slot.DirtyPages[p].store(1, std::memory_order_relaxed);
+      Slot.DirtyPages[p].store(1, std::memory_order_release);
     }
+  }
+  if (MatchedAny) {
+    // Publish dirty marks before any subsequent guest memory write.
+    std::atomic_thread_fence(std::memory_order_release);
   }
 }
 
