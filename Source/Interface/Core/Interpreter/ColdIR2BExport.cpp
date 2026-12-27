@@ -223,7 +223,7 @@ ColdIR2BExportResult Reject(uint64_t EntryRIP, std::string Reason, std::string O
 struct AfHelperInfo { bool IsNot = false; uint8_t Slot = 0; uint8_t Src1 = 0; uint8_t Src2 = 0; };
 struct BlockEntry { FEXCore::IR::Ref Node; uint32_t ID; uint32_t GuestEntryOffset; bool GuestBlockBoundary; };
 struct PendingPushInfo { uint8_t ValSlot = 0; bool IsCallRetAddr = false; uint64_t RetAddr = 0; size_t RecIdx = 0; size_t SubRecIdx = 0; };
-struct PendingPopInfo { uint8_t OutSlot = 0; size_t LoadRecIdx = 0; size_t AddRecIdx = 0; };
+struct PendingPopInfo { uint8_t OutSlot = 0; size_t LoadRecIdx = 0; size_t AddRecIdx = 0; bool IsPopTwo = false; uint8_t PopTwoOut1 = 0; };
 
 struct LoweredBlock {
   std::vector<Cir3Record> Records;
@@ -1445,16 +1445,22 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       // Match MemoryOps.cpp:1621 DEF_OP(PopTwo) ldp post Out1, Out2, [rsp, +2*PW].
       // Emit both loads even when Out1 == Out2 so a fault on [old_rsp] still fires.
+      const size_t LoadIdx = Records.size();
       if (auto E = Emit(Cir3Op::Load, PW, *Out1, *Addr, 0u, 0u, 0u); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "PopTwo");
       }
       if (auto E = Emit(Cir3Op::Load, PW, *Out2, *Addr, 0u, kCir3FlagImmMode, static_cast<uint64_t>(PW)); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "PopTwo");
       }
+      const size_t AddIdx = Records.size();
       if (auto E = Emit(Cir3Op::Add, 8u, kGuestRspSlot, *Addr, 0u, kCir3FlagImmMode, static_cast<uint64_t>(PW) * 2u); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "PopTwo");
       }
-      LastPop.reset();
+      if (PW == 8u && *Out1 != *Out2) {
+        LastPop = PendingPopInfo{*Out2, LoadIdx, AddIdx, true, *Out1};
+      } else {
+        LastPop.reset();
+      }
       break;
     }
 
@@ -1492,7 +1498,8 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       // H1 W380: FEX CQOOp/CDQOp (OpcodeDispatcher.cpp:1280-1285) emits
       // OP_SBFE(Width=1, lsb=wbits-1, Src=rax) for both 32-bit cdq and 64-bit cqo.
-      if (Sb->Width == 1u && Sb->lsb == static_cast<uint32_t>(*W) * 8u - 1u && *Dst < 64u) {
+      if (Sb->Width == 1u && Sb->lsb == static_cast<uint32_t>(*W) * 8u - 1u &&
+          *Dst < 64u && *Src != *Dst) {
         SlotHasSignExt[*Dst] = true;
         SlotSignExtSrc[*Dst] = {*Src, *W};
       }
@@ -2384,7 +2391,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (ShOp == Cir3Op::Sar && IsImm && ((*ImmAmt) == (static_cast<uint64_t>(*W) * 8u - 1u))) {
         const auto SarSrc = TryResolveRegSlot(IR, S1);
         const auto SarDst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
-        if (SarSrc && SarDst && *SarDst < 64u) {
+        if (SarSrc && SarDst && *SarDst < 64u && *SarSrc != *SarDst) {
           SlotHasSignExt[*SarDst] = true;
           SlotSignExtSrc[*SarDst] = {*SarSrc, *W};
         }
@@ -3044,7 +3051,24 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         if (!TailOk) {
           return Reject(Input.EntryRIP, "unsupported_ret_exit", "ExitFunction");
         }
-        Records.resize(LastPop->LoadRecIdx);
+        if (!LastPop->IsPopTwo) {
+          Records.resize(LastPop->LoadRecIdx);
+        } else {
+          if (Records.size() < 3u || LastPop->LoadRecIdx >= Records.size()) {
+            return Reject(Input.EntryRIP, "unsupported_ret_exit", "ExitFunction");
+          }
+          const Cir3Record FirstPop = Records[LastPop->LoadRecIdx];
+          if (FirstPop.Op != static_cast<uint8_t>(Cir3Op::Load) ||
+              FirstPop.Width != 8u || FirstPop.Dst != LastPop->PopTwoOut1 ||
+              FirstPop.Src != kGuestRspSlot || FirstPop.Src2 != 0u ||
+              FirstPop.FlagsMode != 0u || FirstPop.Imm != 0u) {
+            return Reject(Input.EntryRIP, "unsupported_ret_exit", "ExitFunction");
+          }
+          Records.resize(LastPop->LoadRecIdx);
+          Records.push_back(FirstPop);
+          Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Add), 8u, kGuestRspSlot,
+                                       kGuestRspSlot, 0u, kCir3FlagImmMode, 0u, 8ULL});
+        }
         for (const auto& R : SavedTail) Records.push_back(R);
         if (PendingStoreRip) {
           if (!PendingStoreRip->RegSlot || *PendingStoreRip->RegSlot != *RipSlot) {

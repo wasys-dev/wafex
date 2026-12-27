@@ -16,6 +16,7 @@
 
 #include "SnapshotDispatch.h"
 #include "SnapshotFrame.h"
+#include "ColdIR2BExecute.h"
 #include "WafexCirSidecar.h"
 
 struct W378AuthCtx {

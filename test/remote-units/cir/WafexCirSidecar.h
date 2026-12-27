@@ -17,6 +17,7 @@
 
 #include "SnapshotDispatch.h"
 #include "SnapshotFrame.h"
+#include "ColdIR2BExecute.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,20 +47,10 @@ enum WafexCirStepResult {
     WAFEX_CIR_STEP_FATAL = 2,
 };
 
-struct WafexCirMemOpsMirror {
-    void *ctx;
-    int (*read)(void *ctx, uint64_t addr, uint8_t width, uint64_t *out_val);
-    int (*probe_write)(void *ctx, uint64_t addr, uint8_t width);
-    int (*write)(void *ctx, uint64_t addr, uint8_t width, uint64_t val);
-};
-
-struct WafexCirExecResultMirror {
-    uint32_t status;
-    uint32_t completed_insns;
-    uint64_t next_rip;
-    uint32_t taken;
-    uint32_t committed_store;
-};
+/* Authoritative ABI types live in ColdIR2BExecute.h; aliases keep legacy
+ * `struct WafexCir*Mirror` spellings identical in both C11 and C++20. */
+#define WafexCirMemOpsMirror WafexColdIRMemOps
+#define WafexCirExecResultMirror WafexColdIR2BResult
 
 typedef int (*WafexCirExecFn)(uint8_t *frame, size_t frame_size,
                               const uint8_t *buf, size_t buf_len,
@@ -105,10 +96,9 @@ struct WafexCirPageAuthOps {
 #define WAFEX_CIR4_HDR_BYTES       24u
 #define WAFEX_CIR4_BLK_BYTES       24u
 #define WAFEX_CIR4_REC_BYTES       16u
-#define WAFEX_CIR4_MAX_BLOCKS      16u
-#define WAFEX_CIR4_MAX_STEPS       32u
 #define WAFEX_CIR4_MAX_RECS        128u
-#define WAFEX_CIR4_HDR_FLAG_SAFE_PRED 0x01u
+/* WAFEX_CIR4_MAX_BLOCKS, WAFEX_CIR4_MAX_STEPS, WAFEX_CIR4_HDR_FLAG_SAFE_PRED
+ * come solely from ColdIR2BExecute.h enums. */
 
 struct WafexCirSidecarRecord {
     uint8_t valid;
@@ -774,9 +764,9 @@ static inline int wafex_cir_validate_cir4_header(
     const uint8_t reserved = b[19];
     const uint32_t nrecs = wafex_cir_rd32(b + 20u);
     if (total != len || entry != pc) return 0;
-    if (nb == 0u || nb > WAFEX_CIR4_MAX_BLOCKS) return 0;
-    if (max_steps == 0u || max_steps > WAFEX_CIR4_MAX_STEPS) return 0;
-    if (hdr_flags != WAFEX_CIR4_HDR_FLAG_SAFE_PRED) return 0; /* Strict parity with ColdIR2BExecute. */
+    if (nb == 0u || nb > (uint32_t)WAFEX_CIR4_MAX_BLOCKS) return 0;
+    if (max_steps == 0u || max_steps > (uint32_t)WAFEX_CIR4_MAX_STEPS) return 0;
+    if (hdr_flags != (uint8_t)WAFEX_CIR4_HDR_FLAG_SAFE_PRED) return 0; /* Strict parity with ColdIR2BExecute. */
     if (reserved != 0u || nrecs > WAFEX_CIR4_MAX_RECS) return 0;
     const uint64_t expected = (uint64_t)WAFEX_CIR4_HDR_BYTES +
                               (uint64_t)nb * (uint64_t)WAFEX_CIR4_BLK_BYTES +
@@ -1074,11 +1064,7 @@ static inline void wafex_cir_sync_run_from_frame(const uint8_t *frame,
 }
 
 #if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-extern int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
-                                const uint8_t *buf, size_t buf_len,
-                                uint32_t budget,
-                                const struct WafexCirMemOpsMirror *mem_ops,
-                                struct WafexCirExecResultMirror *out_result);
+/* WafexColdIR2BExecute declared solely in ColdIR2BExecute.h. */
 #endif
 
 /* Called directly by SnapshotDispatch.c on every real block entry after a
