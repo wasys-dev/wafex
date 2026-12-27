@@ -1389,9 +1389,12 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
 
     for (const Mapping& Mapping : BaseMappings) {
       uint64_t End {};
-      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      const uint64_t HostBase = Mapping.LazyUnbacked ? 0 : Mapping.BackingBase.value_or(Mapping.Base);
       if (!IsValidPageRange(Mapping.Base, Mapping.Length, End) || !IsValidBackingRange(HostBase, Mapping.Length) ||
           !IsValidProtection(Mapping.Protection) || !IsValidProtection(Mapping.MaximumProtection) ||
+          (Mapping.LazyUnbacked &&
+           (Mapping.Shared || Mapping.BusError || Mapping.FileSource || Mapping.BackingOwner ||
+            Mapping.AuxiliaryReadBacking || Mapping.BackingBase.value_or(0) != 0)) ||
           !IsValidFileRange(Mapping.FileSource, Mapping.FileOffset, Mapping.Length) ||
           !IsValidPrivateFileImage(Mapping.FileSource, Mapping.Shared, Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.Length) ||
           !IsValidSharedFileChunk(Mapping.SharedFileChunk, Mapping.BackingOwner, Mapping.Shared, Mapping.BusError, Mapping.FileSource) ||
@@ -1463,11 +1466,13 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
           Previous->second.WipeOnFork == Mapping.WipeOnFork &&
           Previous->second.DontFork == Mapping.DontFork &&
           Previous->second.Shared == Mapping.Shared && Previous->second.GrowDown == Mapping.GrowDown &&
+          Previous->second.LazyUnbacked == Mapping.LazyUnbacked &&
           CanMergeSharedAnonymousRanges(Previous->second, Updated->Regions.rbegin()->first, Mapping) &&
           CanMergeFileRanges(Previous->second, Updated->Regions.rbegin()->first, Mapping) &&
           CanMergePrivateFileState(Previous->second, Previous->second.End - Updated->Regions.rbegin()->first, Mapping) &&
           SameAuxiliaryReadBacking(Previous->second.AuxiliaryReadBacking, Mapping.AuxiliaryReadBacking) &&
-          SameSharedFileChunk(Previous->second.SharedFileChunk, Mapping.SharedFileChunk) && PreviousHostEnd == HostBase &&
+          SameSharedFileChunk(Previous->second.SharedFileChunk, Mapping.SharedFileChunk) &&
+          (Previous->second.LazyUnbacked || PreviousHostEnd == HostBase) &&
           SameOwner(Previous->second.BackingOwner, Mapping.BackingOwner)) {
         Updated->Regions.rbegin()->second.End = End;
       } else {
