@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Native x86-64 BSR oracle for the FindMSB lowering.
 # Build/run: cc -nostdlib -no-pie -Wl,--build-id=none -Wl,-e,_start \
-#   test/fixtures/elf-findmsb-stable.S -o /tmp/elf-findmsb-stable && /tmp/elf-findmsb-stable
+#   test/fixtures/elf-native-findmsb-stable.S -o /tmp/elf-findmsb-stable && /tmp/elf-findmsb-stable
 .global _start
 .text
 _start:
