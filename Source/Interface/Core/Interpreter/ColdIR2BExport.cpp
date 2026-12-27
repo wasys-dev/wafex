@@ -2631,6 +2631,60 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       LastFlagWasNarrowTestNZ = false;
       break;
     }
+    case FEXCore::IR::IROps::OP_CONDSUBNZCV: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_CondSubNZCV>(CN);
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Jcc = MapCondClassToX86Jcc(P->Cond);
+      if (!W || !Jcc || *Jcc == 10u || *Jcc == 11u) {
+        return Reject(Input.EntryRIP, "unsupported_condsubnzcv", "CondSubNZCV");
+      }
+      const uint8_t ConstW = (*W < 4u) ? uint8_t{4u} : *W;
+      std::optional<uint8_t> Src1 = TryResolveRegSlot(IR, P->Src1);
+      if (!Src1) {
+        const auto C1 = TryResolveInlineConst(IR, P->Src1, Input.EntryRIP);
+        if (!C1 || !Emit(Cir3Op::Const, ConstW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C1) & WidthMask(*W)).empty()) {
+          return Reject(Input.EntryRIP, "unsupported_condsubnzcv_src1", "CondSubNZCV");
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      if (!UseTemp(*Src1)) {
+        return Reject(Input.EntryRIP, "undef_temp_condsubnzcv", "CondSubNZCV");
+      }
+      uint8_t Fm = static_cast<uint8_t>((*Jcc) << 4);
+      uint8_t Src2Slot = 0u;
+      uint64_t ImmVal = 0u;
+      if (const auto C2 = TryResolveInlineConst(IR, P->Src2, Input.EntryRIP)) {
+        Fm |= kCir3FlagImmMode;
+        ImmVal = (*C2) & WidthMask(*W);
+      } else {
+        const auto S2 = TryResolveRegSlot(IR, P->Src2);
+        if (!S2 || !UseTemp(*S2)) {
+          return Reject(Input.EntryRIP, "unsupported_condsubnzcv_src2", "CondSubNZCV");
+        }
+        Src2Slot = *S2;
+      }
+      if (Records.size() >= kCir3MaxRecords) {
+        return Reject(Input.EntryRIP, "record_count_overflow", "CondSubNZCV");
+      }
+      Cir3Record Rec;
+      Rec.Op = static_cast<uint8_t>(Cir3Op::CondSubNZCV);
+      Rec.Width = *W;
+      Rec.Dst = 0u;
+      Rec.Src = *Src1;
+      Rec.Src2 = Src2Slot;
+      Rec.FlagsMode = Fm;
+      Rec.Reserved = static_cast<uint16_t>(P->FalseNZCV & 0x0fu);
+      Rec.Imm = ImmVal;
+      Records.push_back(Rec);
+      LastLoadRecIdx.reset();
+      LastLoadDstSlot.reset();
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      LastFlagWasAddOrAnd = false;
+      LastFlagWasNarrowSubNZCV = false;
+      LastFlagWasNarrowTestNZ = false;
+      break;
+    }
     case FEXCore::IR::IROps::OP_LOADDF: {
       // H1 W376 / C1 W216: C1 OP_LOAD_CTX_FIELD(fm=0) returns DF in {0,1};
       // FEX OP_LOADDF (ALUOps.cpp:398) returns sign-extended flags[10] in {+1,-1}.
@@ -3010,33 +3064,36 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         // evaluates it strictly locally without mutating live guest NZCV/PF/AF.
         const auto CmpReg = TryResolveRegSlot(IR, CJ->Cmp1);
         const auto CmpConst = TryResolveInlineConst(IR, CJ->Cmp2, Input.EntryRIP);
+        const auto CmpReg2 = CmpConst ? std::optional<uint8_t>{} : TryResolveRegSlot(IR, CJ->Cmp2);
         const auto CW = AluSizeToWidth(CJ->CompareSize);
-        if (!CmpReg || !CmpConst || !CW) {
+        if (!CmpReg || (!CmpConst && !CmpReg2) || !CW) {
           return Reject(Input.EntryRIP, "condjump_non_nzcv", "CondJump");
         }
         const uint8_t BaseFlags = static_cast<uint8_t>(kCir3FlagWriteNZCV | kCir3FlagDiscardDst);
-        if ((CJ->Cond == FEXCore::IR::CondClass::EQ || CJ->Cond == FEXCore::IR::CondClass::NEQ) && *CmpConst == 0u) {
+        if (CmpConst && (CJ->Cond == FEXCore::IR::CondClass::EQ || CJ->Cond == FEXCore::IR::CondClass::NEQ) && *CmpConst == 0u) {
           if (auto E = Emit(Cir3Op::And, *CW, 0u, *CmpReg, *CmpReg, BaseFlags, 0u); !E.empty()) {
             return Reject(Input.EntryRIP, std::move(E), "CondJump");
           }
           Jcc = (CJ->Cond == FEXCore::IR::CondClass::EQ) ? uint8_t{4u} : uint8_t{5u};
           IsTempPred = true;
-        } else if ((CJ->Cond == FEXCore::IR::CondClass::TSTZ || CJ->Cond == FEXCore::IR::CondClass::TSTNZ) && *CmpConst < 64u) {
+        } else if (CmpConst && (CJ->Cond == FEXCore::IR::CondClass::TSTZ || CJ->Cond == FEXCore::IR::CondClass::TSTNZ) && *CmpConst < 64u) {
           if (auto E = Emit(Cir3Op::And, 8u, 0u, *CmpReg, 0u, static_cast<uint8_t>(BaseFlags | kCir3FlagImmMode), 1ULL << *CmpConst); !E.empty()) {
             return Reject(Input.EntryRIP, std::move(E), "CondJump");
           }
           Jcc = (CJ->Cond == FEXCore::IR::CondClass::TSTZ) ? uint8_t{4u} : uint8_t{5u};
           IsTempPred = true;
         } else if (const auto MappedJcc = static_cast<uint8_t>(CJ->Cond) < 16u ? MapCondClassToX86Jcc(CJ->Cond) : std::optional<uint8_t>{};
-                   MappedJcc && (*MappedJcc == 2u || *MappedJcc == 3u || *MappedJcc == 4u ||
-                                 *MappedJcc == 5u || *MappedJcc == 6u || *MappedJcc == 7u ||
-                                 *MappedJcc == 12u || *MappedJcc == 13u || *MappedJcc == 14u ||
-                                 *MappedJcc == 15u)) {
-          // H1 W392 / C1 W240@2fa1c15c: re-enabled OP_SUB CIR4 temp_pred (exact sf/zf/cf/of/pf,
-          // non-clobbering of outer guest flags) for all integer relational/equality CondClass ops.
-          if (auto E = Emit(Cir3Op::Sub, *CW, 0u, *CmpReg, 0u,
-                            static_cast<uint8_t>(BaseFlags | kCir3FlagImmMode), (*CmpConst) & WidthMask(*CW)); !E.empty()) {
-            return Reject(Input.EntryRIP, std::move(E), "CondJump");
+                   MappedJcc && *MappedJcc != 10u && *MappedJcc != 11u) {
+          // Non-mutating CIR4 temp_pred (0x04) for both reg-imm and reg-reg OP_SUB comparisons.
+          if (CmpConst) {
+            if (auto E = Emit(Cir3Op::Sub, *CW, 0u, *CmpReg, 0u,
+                              static_cast<uint8_t>(BaseFlags | kCir3FlagImmMode), (*CmpConst) & WidthMask(*CW)); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), "CondJump");
+            }
+          } else {
+            if (auto E = Emit(Cir3Op::Sub, *CW, 0u, *CmpReg, *CmpReg2, BaseFlags, 0u); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), "CondJump");
+            }
           }
           Jcc = *MappedJcc;
           IsTempPred = true;
@@ -3541,6 +3598,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Op == Cir3Op::LoadPf) { LivePf = true; continue; }
       if (Op == Cir3Op::LoadAf) { LiveAf = true; continue; }
       if (Op == Cir3Op::ShiftFlags) { LiveNzcv = true; LivePf = true; continue; }
+      if (Op == Cir3Op::CondSubNZCV) { LiveNzcv = true; continue; }
       if (Op == Cir3Op::Select || Op == Cir3Op::SelectCc) { LiveNzcv = true; LivePf = true; continue; }
       if (Op == Cir3Op::AdcSbb) { LiveNzcv = true; } // reads CF before writing
       if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest) {

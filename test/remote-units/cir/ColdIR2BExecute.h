@@ -141,6 +141,7 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_LOAD_PF = 62u,          // Load shadow pf_raw & 0xff into dst (w=1|4|8, fm=0, src=src2=imm=0)
   WAFEX_CIR3_OP_LOAD_AF = 63u,          // Load shadow af_raw & 0x10 into dst (w=1|4|8, fm=0, src=src2=imm=0)
   WAFEX_CIR3_OP_SHIFT_FLAGS = 64u,      // FEX OP_SHIFTFLAGS: w=1|2|4|8, dst=raw PF, src=orig src1, src2/imm=count, rsv=(res_slot<<8)|pf_slot, fm=(kind<<5)|INVERT_CF(0x02)|IMM(0x01)
+  WAFEX_CIR3_OP_COND_SUB_NZCV = 65u,    // FEX OP_CONDSUBNZCV: w=1|2|4|8, dst=0, src=src1, src2/imm=src2, rsv=false_nzcv(0..15), fm=(cond<<4)|IMM(0x01)
 };
 
 enum WafexColdIR2BStatus {
