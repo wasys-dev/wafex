@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createSnapshotCompiler} from '../runtime/snapshot-compiler.mjs';
+
+const module = new WebAssembly.Module(readFileSync(process.argv[2]));
+const compiler = createSnapshotCompiler(module, {
+  dispatch:true, memoryProvider:'external', externalProfile:'general',
+  mem32Table32:true, multiblock:true, branchPage:true,
+});
+function compile(hex, limit, compat32=false) {
+  return compiler.compile(0x400000n, Buffer.from(hex, 'hex'), limit, 8192,
+    {tailChaining:true, compat32});
+}
+try {
+  // 48 is a REX.W prefix in long mode and DEC EAX in compatibility mode.
+  for (const compat of [false, true, false]) {
+    const result = compile('4801c8eb00', 4, compat);
+    assert.deepEqual(result.telemetry?.markers, compat ? [0, 1, 3] : [0, 3]);
+    assert(WebAssembly.validate(result.block));
+  }
+  console.log('SINGLE_BLOCK_MODE_SWITCH_OK');
+} finally {
+  compiler.close();
+}

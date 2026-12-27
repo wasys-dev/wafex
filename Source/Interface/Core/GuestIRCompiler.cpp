@@ -609,7 +609,7 @@ struct GuestIRCompiler::Impl {
           if (Count > 1 && Count <= Region.MaxInstructions) {
             auto Prefix = Region;
             Prefix.MaxInstructions = Count - 1;
-            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes);
+            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32);
           }
           if (Count == 1 && Region.CodeSize < 15 && Region.CodeSize == 4096 - (Region.EntryPC & 4095)) {
             request_snapshot_page();
@@ -697,7 +697,7 @@ struct GuestIRCompiler::Impl {
         if (Limit < OutDecodedInsns) {
           auto Prefix = Region;
           Prefix.MaxInstructions = Limit;
-          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes);
+          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32);
         }
       }
 #endif
@@ -1213,7 +1213,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   if (!Impl_->CompileSingleRegionIR(
           Arch, Spec, Imports,
           Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
-          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes)) {
+          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32)) {
     return Result;
   }
 
@@ -1222,7 +1222,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // Reuses CompileBatchRegionsExternalMM([Caller, Leaf, Cont]) with direct intra-module
   // return_call $Leaf and return_call $Cont while preserving literal `push fallthroughPC`
   // so any #PF inside the leaf sees exact RSP = RSP0 - 8 and [RSP] == fallthroughPC.
-  if (memory_snapshot() && EnableMultiblock && EnableTailChaining &&
+  if (memory_snapshot() && !Compat32 && EnableMultiblock && EnableTailChaining &&
       Arch == FEXCore::GuestArch::X86_64 && snapshot_branch_page_allowed() &&
       !snapshot_has_branch_page_request() &&
       Impl_->Thread && Impl_->Thread->FrontendDecoder) {
