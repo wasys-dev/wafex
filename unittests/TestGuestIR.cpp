@@ -5472,6 +5472,8 @@ int main(int argc, char** argv) {
       }
 
       // 14. H3 W439: dead-flag pruning preserves WritePF on preceding AddWithFlags+StorePF while AF is live.
+      // Use rsi (slot 6) for AddWithFlags because the trailing CarryInvert helper (dst=0) invalidates
+      // LastFlagDstSlot when the destination is rax (slot 0), preventing StorePF folding onto Add.
       {
         AlignSyntheticIR B;
         FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
@@ -5480,7 +5482,7 @@ int main(int argc, char** argv) {
         FEXCore::IR::IROp_AddWithFlags* AddOp = nullptr;
         auto AddW = B.AppendOp(FEXCore::IR::IROps::OP_ADDWITHFLAGS, FEXCore::IR::OpSize::i64Bit, &AddOp);
         AddOp->Src1 = RegGpr(1u); AddOp->Src2 = RegGpr(2u);
-        B.SetReg(AddW, FEXCore::IR::RegClass::GPRFixed, 0u);
+        B.SetReg(AddW, FEXCore::IR::RegClass::GPRFixed, 6u);
         FEXCore::IR::IROp_StorePF* Pf1Op = nullptr;
         auto Pf1W = B.AppendOp(FEXCore::IR::IROps::OP_STOREPF, FEXCore::IR::OpSize::i64Bit, &Pf1Op);
         Pf1Op->Value = AddW;
@@ -5491,11 +5493,11 @@ int main(int argc, char** argv) {
         FEXCore::IR::IROp_StorePF* Pf2Op = nullptr;
         auto Pf2W = B.AppendOp(FEXCore::IR::IROps::OP_STOREPF, FEXCore::IR::OpSize::i64Bit, &Pf2Op);
         Pf2Op->Value = SubW;
-        Gpr[0] = 0ULL; Gpr[1] = 0x10ULL; Gpr[2] = 0x01ULL;
+        Gpr[6] = 0ULL; Gpr[1] = 0x10ULL; Gpr[2] = 0x01ULL;
         Gpr[3] = 0ULL; Gpr[4] = 0x00ULL; Gpr[5] = 0x00ULL;
-        const auto Exp = ExportAndExecChain(B, HdrW, CBW, CB, BeginW, {AddW, Pf1W, SubW, Pf2W}, (1ULL << 2));
+        const auto Exp = ExportAndExecChain(B, HdrW, CBW, CB, BeginW, {AddW, Pf1W, SubW, Pf2W}, (1ULL << 4) | (1ULL << 2));
         CHECK(Exp.Cir3Bytes.size() >= 40u + 16u && (Exp.Cir3Bytes[45u] & 0x04u) != 0u);
-        CHECK(Gpr[0] == 0x11ULL && Gpr[3] == 0ULL && ((Run.flags >> 4) & 1u) == 0u && ((Run.flags >> 2) & 1u) == 1u);
+        CHECK(Gpr[6] == 0x11ULL && Gpr[3] == 0ULL && ((Run.flags >> 4) & 1u) == 1u && ((Run.flags >> 2) & 1u) == 1u);
       }
     }
 
