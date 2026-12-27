@@ -741,5 +741,31 @@ int main() {
     }
   }
 
+  // Regression: TranslateLockedInternal(UINT64_MAX, 1) must not wrap End=Addr+1
+  // to 0 and falsely hit a cached lower region in g_LastMappingCache.
+  {
+    WasmGuestAddressSpace WrapAS;
+    auto Backing = FEXCore::CPU::WasmGuestBacking::Allocate(4096);
+    CHECK(static_cast<bool>(Backing));
+    WasmGuestAddressSpace::Mapping M {};
+    M.Base = 0x10000;
+    M.Length = 4096;
+    M.Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+    M.MaximumProtection = M.Protection;
+    M.BackingBase = Backing->HostBase();
+    M.BackingOwner = Backing;
+    CHECK(WrapAS.ReplaceMappings({&M, 1}) == 0);
+    FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
+    const auto Warm = WrapAS.TranslateReadLocked(0x10010, 4, ReadGuard);
+    CHECK(Warm.Kind == WasmGuestAddressSpace::CheckKind::None);
+    const uint64_t MaxAddr = std::numeric_limits<uint64_t>::max();
+    const auto WrapRead = WrapAS.TranslateReadLocked(MaxAddr, 1, ReadGuard);
+    CHECK(WrapRead.Kind == WasmGuestAddressSpace::CheckKind::Unmapped);
+    CHECK(WrapRead.HostAddress == 0);
+    const auto WrapWrite = WrapAS.TranslateWriteLocked(MaxAddr, 1, ReadGuard);
+    CHECK(WrapWrite.Kind == WasmGuestAddressSpace::CheckKind::Unmapped);
+    CHECK(WrapWrite.HostAddress == 0);
+  }
+
   return 0;
 }

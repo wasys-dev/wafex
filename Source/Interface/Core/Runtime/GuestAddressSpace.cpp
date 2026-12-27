@@ -2297,6 +2297,9 @@ inline thread_local uint64_t g_LastMappingCacheHits {0};
 
 const LastMappingCacheEntry* FindCachedMapping(uint64_t Identity, uint64_t Seq, uint64_t Addr, uint64_t End,
                                                bool RequireNoAux = false) noexcept {
+  if (__builtin_expect(Addr >= End, 0)) {
+    return nullptr;
+  }
   auto& C0 = g_LastMappingCache[0];
   if (__builtin_expect(C0.OwnerIdentity == Identity && C0.Seq == Seq &&
                        (!RequireNoAux || !C0.HasAuxiliary) &&

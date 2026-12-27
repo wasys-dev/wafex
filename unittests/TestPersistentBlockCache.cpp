@@ -295,6 +295,29 @@ int main() {
     }
   }
 
+  // Regression: missing .wfxidx + Store() onto an existing .wfxpack must not
+  // create a partial index that orphans earlier records on reload.
+  RemoveDirContents(Dir);
+  {
+    const std::vector<uint8_t> FirstBytes(96u, 0xA5);
+    const std::vector<uint8_t> SecondBytes(112u, 0x5A);
+    {
+      PersistentBlockCache Seed({.CacheDir = Dir});
+      assert(Seed.Store(0xD01ULL, 0xE01ULL, ArchX86, FirstBytes));
+    }
+    const std::string IdxFile = Dir + "/cache-v1.wfxidx";
+    assert(::unlink(IdxFile.c_str()) == 0);
+    {
+      PersistentBlockCache AfterIdxLoss({.CacheDir = Dir});
+      assert(AfterIdxLoss.Store(0xD02ULL, 0xE02ULL, ArchX86, SecondBytes));
+    }
+    PersistentBlockCache Reloaded({.CacheDir = Dir});
+    std::vector<uint8_t> Out;
+    assert(Reloaded.Lookup(0xD01ULL, 0xE01ULL, ArchX86, Out) && Out == FirstBytes);
+    assert(Reloaded.Lookup(0xD02ULL, 0xE02ULL, ArchX86, Out) && Out == SecondBytes);
+    assert(Reloaded.GetStats().CorruptRejections == 0);
+  }
+
   RemoveDirContents(Dir);
   std::printf("[PASS] PersistentBlockCache\n");
   return 0;
