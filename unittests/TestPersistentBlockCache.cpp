@@ -263,6 +263,38 @@ int main() {
     assert(Stream.GetStats().DiskHits == 12 && Stream.GetStats().CorruptRejections == 0);
   }
 
+  // Regression: Store() appended after eager preload must remain readable via
+  // PackReadFd after ClearMemory() without triggering false CorruptRejections,
+  // and MaxPackBytes must be enforced against existing on-disk pack size on open.
+  RemoveDirContents(Dir);
+  {
+    const std::vector<uint8_t> SeedBytes(128u, 0x3C);
+    const std::vector<uint8_t> PostLoadBytes(256u, 0x5A);
+    {
+      PersistentBlockCache Seed({.CacheDir = Dir});
+      assert(Seed.Store(0xB01ULL, 0xC01ULL, ArchX86, SeedBytes));
+    }
+    {
+      PersistentBlockCache Preloaded({.CacheDir = Dir});
+      std::vector<uint8_t> Out;
+      assert(Preloaded.Lookup(0xB01ULL, 0xC01ULL, ArchX86, Out) && Out == SeedBytes);
+      assert(Preloaded.Store(0xB02ULL, 0xC02ULL, ArchX86, PostLoadBytes));
+      Preloaded.ClearMemory();
+      assert(Preloaded.Lookup(0xB02ULL, 0xC02ULL, ArchX86, Out) && Out == PostLoadBytes);
+      assert(Preloaded.Lookup(0xB01ULL, 0xC01ULL, ArchX86, Out) && Out == SeedBytes);
+      const auto S = Preloaded.GetStats();
+      assert(S.CorruptRejections == 0 && S.DiskHits == 3);
+    }
+    {
+      PersistentBlockCache Capped({
+        .CacheDir = Dir,
+        .MaxPackBytes = 48u + SeedBytes.size() + 48u + PostLoadBytes.size() + 16u,
+      });
+      const std::vector<uint8_t> ExtraBytes(64u, 0x77);
+      assert(!Capped.Store(0xB03ULL, 0xC03ULL, ArchX86, ExtraBytes));
+    }
+  }
+
   RemoveDirContents(Dir);
   std::printf("[PASS] PersistentBlockCache\n");
   return 0;
