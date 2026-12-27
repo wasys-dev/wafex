@@ -40,9 +40,9 @@ const EXPECTED_RAX = item => item.name === 'add' ? 42n
   : item.name === 'lea' ? 0x1088n
   : (0x55n << BigInt(item.cl & 63)) & MASK64;
 const CASES = [
-  {name:'add', offset:0x00n, hex:'4889d84801c8c3', count:3, rbx:40n, rcx:2n, rdi:0n, rsi:0n},
-  {name:'lea', offset:0x40n, hex:'488d44b708c3', count:2, rbx:0n, rcx:0n, rdi:0x1000n, rsi:0x20n},
-  {name:'shl', offset:0x80n, hex:'4889d848d3e0c3', count:3, rbx:0x55n, rcx:0n, rdi:0n, rsi:0n, cl:[0,1,64]},
+  {name:'add', offset:0x00n, hex:'4889d84801c8c3', count:3, inputMask:3, rbx:40n, rcx:2n, rdi:0n, rsi:0n},
+  {name:'lea', offset:0x40n, hex:'488d44b708c3', count:2, inputMask:12, rbx:0n, rcx:0n, rdi:0x1000n, rsi:0x20n},
+  {name:'shl', offset:0x80n, hex:'4889d848d3e0c3', count:3, inputMask:3, rbx:0x55n, rcx:0n, rdi:0n, rsi:0n, cl:[0,1,64]},
 ];
 
 const FRAME = 0x1000;
@@ -135,6 +135,22 @@ function interpreterCall(item) {
     item.rbx, item.rcx, item.rdi, item.rsi, item.returnPc));
   assertCirResult(item, result.value, budget, `CIR ${item.name} PC=${item.pc.toString(16)}`);
   return {prepareNs:prepare.ns, runNs:result.ns};
+}
+
+function interpreterSteadyLean(item) {
+  assert(item.blob.byteLength <= blobCapacity, `${item.name}: CIR blob exceeds runner capacity`);
+  const blobCopy = timed(() => new Uint8Array(cir.memory.buffer, blobPtr, item.blob.byteLength).set(item.blob));
+  const prepare = timed(() => cir.cir_lean_prepare(item.pc, item.rbx, item.rcx, item.rdi, item.rsi,
+    item.returnPc, item.inputMask));
+  assert.equal(prepare.value, 0, `CIR lean prepare ${item.name} PC=${item.pc.toString(16)}`);
+  const batch = timed(() => cir.cir_lean_repeat(steady, item.blob.byteLength, item.count,
+    EXPECTED_RAX(item), item.count));
+  assert.equal(batch.value, 0, `CIR lean batch ${item.name} PC=${item.pc.toString(16)}`);
+  assert.equal(cir.cir_lean_batch_checked(), steady, `CIR lean checked count ${item.name}`);
+  assert.equal(cir.cir_lean_batch_failures(), 0, `CIR lean failures ${item.name}`);
+  assertCirResult(item, batch.value, item.count, `CIR lean ${item.name} PC=${item.pc.toString(16)}`);
+  return {blobCopyNs:blobCopy.ns, prepareNs:prepare.ns, batchNs:batch.ns,
+    nsPerExecution:batch.ns / steady, checked:cir.cir_lean_batch_checked()};
 }
 
 function interpreterSteady(item) {
@@ -280,6 +296,12 @@ try {
       };
       samples.push(row);
       console.log('CIR_JIT_COLD_SAMPLE ' + JSON.stringify(row));
+      const lean = interpreterSteadyLean({...item, blob:built.cir.blob});
+      const leanRow = {round, name:item.name, pc:`0x${item.pc.toString(16)}`, cl:item.cl ?? null,
+        iterations:steady, batchJsCalls:1, batchNs:lean.batchNs,
+        interpreterNsPerExecution:lean.nsPerExecution, validatedExecutions:lean.checked,
+        setupNs:lean.prepareNs, cirBlobCopyNs:lean.blobCopyNs};
+      console.log('CIR_WASM_LEAN_STEADY ' + JSON.stringify(leanRow));
     }
   }
   console.log('CIR_JIT_STARTUP ' + JSON.stringify({
