@@ -8,6 +8,11 @@
 uint32_t WafexExtCacheTestAllocProbeCount;
 #endif
 
+#if defined(WAFEX_EXT_CACHE_TEST_LOOKUP_PROBES)
+uint32_t WafexExtCacheTestL1ProbeCount;
+uint32_t WafexExtCacheTestHashProbeCount;
+#endif
+
 static void zero_bytes(void *ptr, size_t n) {
   unsigned char *p = (unsigned char *)ptr;
   size_t i = 0;
@@ -578,6 +583,9 @@ static void hash_rebuild(struct WafexExtCache *cache) {
 static int hash_find_pos(const struct WafexExtCache *cache, uint64_t as_id,
                          uint64_t mode, uint64_t guest_pc,
                          uint32_t *out_entry_idx, uint32_t *out_hash_pos) {
+#if defined(WAFEX_EXT_CACHE_TEST_LOOKUP_PROBES)
+  WafexExtCacheTestHashProbeCount += 1u;
+#endif
   const uint32_t mask = (uint32_t)(WAFEX_EXT_CACHE_HASH_CAP - 1u);
   uint32_t pos = (uint32_t)(mix_key(as_id, mode, guest_pc) & mask);
   uint32_t step = 0u;
@@ -809,6 +817,9 @@ static inline uint32_t l1_line_index(uint32_t set, uint32_t way) {
 static inline uint64_t l1_find_packed(const struct WafexExtCache *cache,
                                       uint64_t as_id, uint64_t mode,
                                       uint64_t guest_pc) {
+#if defined(WAFEX_EXT_CACHE_TEST_LOOKUP_PROBES)
+  WafexExtCacheTestL1ProbeCount += 1u;
+#endif
   const uint32_t set = l1_index(as_id, mode, guest_pc);
   uint32_t way = 0u;
   for (; way < WAFEX_EXT_CACHE_L1_WAYS; ++way) {
@@ -1812,6 +1823,25 @@ static int snapshot_matches_entry_hash(const struct WafexExtCacheEntry *entry,
   }
   return entry->source_hash_lo == *cached_lo &&
          entry->source_hash_hi == *cached_hi;
+}
+
+static void remember_snapshot_source(struct WafexExtCache *cache,
+                                     const unsigned char *snapshot,
+                                     unsigned snapshot_length,
+                                     uint32_t cached_len, uint64_t cached_lo,
+                                     uint64_t cached_hi) {
+  struct WafexExtCachePrepared *prepared = &cache->prepared;
+  if (cached_len != snapshot_length) {
+    clear_prepared_source(prepared);
+    return;
+  }
+  prepared->proven_hash_len = 0u;
+  prepared->source_hash_lo = cached_lo;
+  prepared->source_hash_hi = cached_hi;
+  prepared->source_hash_valid = 1u;
+  prepared->source_ptr = snapshot;
+  prepared->source_invalidation_serial = cache->invalidation_serial;
+  prepared->source_hash_from_lookup = 1u;
 }
 
 static int rebind_matched_entry(struct WafexExtCache *cache, uint32_t idx) {
@@ -3490,6 +3520,8 @@ int WafexExtCacheLookupBlockWithSnapshot(
     unsigned *out_count, unsigned *out_writable) {
   struct WafexExtCache *cache = (struct WafexExtCache *)opaque;
   uint32_t idx = 0u;
+  uint32_t hash_pos = 0u;
+  int has_hash_pos = 0;
   if (out_handle != 0) *out_handle = 0u;
   if (out_table_slot != 0) *out_table_slot = 0u;
   if (out_fn != 0) *out_fn = 0;
@@ -3510,22 +3542,52 @@ int WafexExtCacheLookupBlockWithSnapshot(
   uint64_t l1_packed =
       l1_find_packed(cache, cache->prepared.as_id, cache->prepared.mode, guest_pc);
   int va_found = 0;
+  int resolve_lookup_missed = 0;
   if (l1_packed != 0ull) {
     idx = (uint32_t)(l1_packed - 1ull);
     va_found = 1;
   } else {
     va_found = hash_find_pos(cache, cache->prepared.as_id, cache->prepared.mode,
-                             guest_pc, &idx, 0);
+                             guest_pc, &idx, &hash_pos);
+    has_hash_pos = va_found;
   }
   if (va_found) {
     const struct WafexExtCacheEntry *entry = &cache->entries[idx];
     int snap_ok = snapshot_matches_entry_hash(entry, snapshot, snapshot_length,
                                               &cached_len, &cached_lo, &cached_hi);
     if (!snap_ok) {
-      retire_entry(cache, idx, 0u, 0);
+      retire_entry(cache, idx, hash_pos, has_hash_pos);
       flush_pending_releases(cache);
       cache->stats.stale_replaces += 1u;
       maybe_rebuild_hash(cache);
+    } else if (cache->enabled != 0u && cache->force_single_step == 0u &&
+               cache->prepared.effective_writable == 0u &&
+               cache->prepared.need_data_cache_flush == 0u &&
+               cache->glue.resolve_slot != 0 && entry->writable == 0u &&
+               entry->count <= limit &&
+               entry->code_gen == cache->prepared.code_gen &&
+               prepared_pages_match_entry(entry, &cache->prepared) &&
+               out_handle != 0 && out_table_slot != 0 && out_fn != 0 &&
+               out_count != 0 && out_writable != 0) {
+      if (l1_packed != 0ull) {
+        cache->stats.l1_hits += 1u;
+#if WAFEX_EXT_CACHE_L1_WAYS == 2u
+        cache->l1_mru[l1_index(cache->prepared.as_id, cache->prepared.mode,
+                               guest_pc)] = (uint8_t)(l1_packed >> 32);
+#endif
+      } else {
+        cache->stats.l1_misses += 1u;
+      }
+      const int result = lookup_finish_with_resolve(
+          cache, idx, hash_pos, has_hash_pos, 1, out_handle, out_table_slot,
+          out_fn, out_count, out_writable);
+      if (result != WafexPersistentBlockMiss) {
+        remember_snapshot_source(cache, snapshot, snapshot_length, cached_len,
+                                 cached_lo, cached_hi);
+        return result;
+      }
+      clear_prepared_source(&cache->prepared);
+      resolve_lookup_missed = 1;
     } else if (cache->enabled != 0u && cache->force_single_step == 0u &&
                cache->prepared.effective_writable == 0u &&
                cache->prepared.need_data_cache_flush == 0u &&
@@ -3540,8 +3602,8 @@ int WafexExtCacheLookupBlockWithSnapshot(
       if (l1_packed != 0ull) {
         cache->stats.l1_hits += 1u;
 #if WAFEX_EXT_CACHE_L1_WAYS == 2u
-        cache->l1_mru[l1_index(cache->prepared.as_id, cache->prepared.mode, guest_pc)] =
-            (uint8_t)(l1_packed >> 32);
+        cache->l1_mru[l1_index(cache->prepared.as_id, cache->prepared.mode,
+                               guest_pc)] = (uint8_t)(l1_packed >> 32);
 #endif
       } else {
         cache->stats.l1_misses += 1u;
@@ -3556,37 +3618,21 @@ int WafexExtCacheLookupBlockWithSnapshot(
       *out_count = mut->count;
       *out_writable = 0u;
       cache->stats.hits += 1u;
-      if (cached_len == snapshot_length) {
-        cache->prepared.proven_hash_len = 0u;
-        cache->prepared.source_hash_lo = cached_lo;
-        cache->prepared.source_hash_hi = cached_hi;
-        cache->prepared.source_hash_valid = 1u;
-        cache->prepared.source_ptr = snapshot;
-        cache->prepared.source_invalidation_serial = cache->invalidation_serial;
-        cache->prepared.source_hash_from_lookup = 1u;
-      } else {
-        clear_prepared_source(&cache->prepared);
-      }
+      remember_snapshot_source(cache, snapshot, snapshot_length, cached_len,
+                               cached_lo, cached_hi);
       return WafexPersistentBlockReady;
     }
-    int result = WafexExtCacheLookupBlock(
-        opaque, guest_pc, limit, out_handle, out_table_slot, out_fn, out_count,
-        out_writable);
-    if (result != WafexPersistentBlockMiss) {
-      if (cached_len == snapshot_length) {
-        cache->prepared.proven_hash_len = 0u;
-        cache->prepared.source_hash_lo = cached_lo;
-        cache->prepared.source_hash_hi = cached_hi;
-        cache->prepared.source_hash_valid = 1u;
-        cache->prepared.source_ptr = snapshot;
-        cache->prepared.source_invalidation_serial = cache->invalidation_serial;
-        cache->prepared.source_hash_from_lookup = 1u;
-      } else {
-        clear_prepared_source(&cache->prepared);
+    if (!resolve_lookup_missed) {
+      int result = WafexExtCacheLookupBlock(
+          opaque, guest_pc, limit, out_handle, out_table_slot, out_fn,
+          out_count, out_writable);
+      if (result != WafexPersistentBlockMiss) {
+        remember_snapshot_source(cache, snapshot, snapshot_length, cached_len,
+                                 cached_lo, cached_hi);
+        return result;
       }
-      return result;
+      clear_prepared_source(&cache->prepared);
     }
-    clear_prepared_source(&cache->prepared);
   } else if (out_handle == 0 || out_table_slot == 0 || out_fn == 0 ||
              out_count == 0 || out_writable == 0) {
     clear_prepared_source(&cache->prepared);
