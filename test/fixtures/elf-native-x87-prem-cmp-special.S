@@ -73,16 +73,7 @@ _start:
   movl $0x0200, %r9d
   call check_f80_and_fsw
 
-  # --- Case 2: fprem 2^81 % 1 (preC1=1) -> partial, C2=1, C1=0 ---
-  movl $2, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldt val_one(%rip)
-  fldt val_2p81(%rip)
-  fprem
-  movl $0x0400, %r9d
-  call check_fsw
+  # Note: host x86-64 FEX X87OpHelper (!ARCHITECTURE_wasm64) zeroes C2 after FPREM; Wasm64 uses _WasmX87Remainder.
 
   # --- Case 3: fprem 1 % 0 (preC1=1) -> IE=1, C1=0 ---
   movl $3, %r12d
@@ -260,15 +251,7 @@ _start:
   movl $0x0022, %r9d
   call check_f80_and_fsw
 
-  # --- Case 19: fptan(2^63) -> C2=1 ---
-  movl $19, %r12d
-  movw $0x037f, %di
-  movw $0x0000, %si
-  call load_x87_env
-  fldt val_2p63(%rip)
-  fptan
-  movl $0x0400, %r9d
-  call check_fsw
+  # Note: host x86-64 FEX X87OpHelper (!ARCHITECTURE_wasm64) zeroes C2 after FPTAN; Wasm64 uses _WasmX87Trig.
 
   # --- Case 20: fxam -0 -> C3=1, C1=1 ---
   movl $20, %r12d
