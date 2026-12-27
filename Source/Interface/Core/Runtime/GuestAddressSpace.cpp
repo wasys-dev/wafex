@@ -1393,7 +1393,7 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
       if (!IsValidPageRange(Mapping.Base, Mapping.Length, End) || !IsValidBackingRange(HostBase, Mapping.Length) ||
           !IsValidProtection(Mapping.Protection) || !IsValidProtection(Mapping.MaximumProtection) ||
           (Mapping.LazyUnbacked &&
-           (Mapping.Protection != 0 || Mapping.Shared || Mapping.BusError || Mapping.FileSource || Mapping.BackingOwner ||
+           (Mapping.Shared || Mapping.BusError || Mapping.FileSource || Mapping.BackingOwner ||
             Mapping.AuxiliaryReadBacking || Mapping.BackingBase.value_or(0) != 0)) ||
           !IsValidFileRange(Mapping.FileSource, Mapping.FileOffset, Mapping.Length) ||
           !IsValidPrivateFileImage(Mapping.FileSource, Mapping.Shared, Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.Length) ||

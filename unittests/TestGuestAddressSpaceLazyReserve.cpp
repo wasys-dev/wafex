@@ -807,14 +807,20 @@ int main() {
     CHECK(MergeAS.CaptureMappings(Out) == 0);
     CHECK(Out.size() == 1 && Out[0].Base == 0x10000 && Out[0].Length == 0x2000 && Out[0].LazyUnbacked);
 
-    WasmGuestAddressSpace::Mapping BadProt = Lazy;
-    BadProt.Protection = WasmGuestAddressSpace::Read;
+    WasmGuestAddressSpace::Mapping SharedLazy = Lazy;
+    SharedLazy.Shared = true;
     WasmGuestAddressSpace::PreparedMappings PrepBad;
-    CHECK(MergeAS.PrepareOverlayMappings({&BadProt, 1}, {}, PrepBad) == -EINVAL);
+    CHECK(MergeAS.PrepareOverlayMappings({&SharedLazy, 1}, {}, PrepBad) == -EINVAL);
 
     WasmGuestAddressSpace::Mapping BadBase = Lazy;
     BadBase.BackingBase = 0x1000;
     CHECK(MergeAS.PrepareOverlayMappings({&BadBase, 1}, {}, PrepBad) == -EINVAL);
+
+    // Pre-existing PrepareMappings contract (e.g. borrowed fork snapshots) allows
+    // unbacked LazyUnbacked base entries carrying recorded protection bits.
+    WasmGuestAddressSpace::Mapping ProtLazy = Lazy;
+    ProtLazy.Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+    CHECK(MergeAS.PrepareOverlayMappings({&ProtLazy, 1}, {}, PrepBad) == 0);
   }
 
   return 0;
