@@ -86,7 +86,7 @@ namespace {
     return false;
   }
 
-  void NormalizeContextMemoryAccess(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::Ref Node,
+  bool NormalizeContextMemoryAccess(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::Ref Node,
                                     IR::Ref& RestoredWriteCursor) {
     const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
     const IR::IROps MemOp = Header->Op;
@@ -94,7 +94,7 @@ namespace {
     if (MemOp == IR::OP_WASMVLOADVECTORELEMENT) {
       const auto* Load = CurrentIR.GetOp<IR::IROp_WasmVLoadVectorElement>(Node);
       if (!IsDirectFormContextAddress(CurrentIR, Load->Addr)) {
-        return;
+        return false;
       }
 
       // Preserve the host CpuState provenance explicitly. Register allocation
@@ -127,13 +127,13 @@ namespace {
         RestoredWriteCursor = Replacement;
       }
       IREmit->Remove(Node);
-      return;
+      return true;
     }
 
     const bool IsLoad = MemOp == IR::OP_LOADMEM || MemOp == IR::OP_LOADMEMTSO || MemOp == IR::OP_WASMLOADMEM || MemOp == IR::OP_WASMLOADMEMTSO;
     const bool IsStore = MemOp == IR::OP_STOREMEM;
     if (!IsLoad && !IsStore) {
-      return;
+      return false;
     }
 
     IR::OrderedNodeWrapper Addr;
@@ -196,11 +196,11 @@ namespace {
     // is derived directly from the host CPUState context, malformed or
     // unsupported forms must fail instead of falling through to guest memory.
     if (Addr.IsInvalid() || !Addr.IsPointer()) {
-      return;
+      return false;
     }
     const IR::Ref AddrNode = CurrentIR.GetNode(Addr);
     if (CurrentIR.GetOp<IR::IROp_Header>(AddrNode)->Op != IR::OP_FORMCONTEXTADDRESS) {
-      return;
+      return false;
     }
 
     const uint32_t BaseOffset = GetContextBaseOffset(CurrentIR, Offset, MemOp);
@@ -235,7 +235,7 @@ namespace {
         RestoredWriteCursor = IREmit->GetWriteCursor();
       }
       IREmit->Remove(Node);
-      return;
+      return true;
     }
 
     IREmit->SetWriteCursorBefore(Node);
@@ -260,6 +260,7 @@ namespace {
       RestoredWriteCursor = Replacement;
     }
     IREmit->Remove(Node);
+    return true;
   }
 } // namespace
 
@@ -287,7 +288,9 @@ void NormalizeWasmContextAccesses(IR::IREmitter* IREmit) {
 
   IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
   for (const IR::Ref Node : MemoryNodes) {
-    NormalizeContextMemoryAccess(IREmit, CurrentIR, Node, RestoredWriteCursor);
+    if (NormalizeContextMemoryAccess(IREmit, CurrentIR, Node, RestoredWriteCursor)) {
+      CurrentIR = IREmit->ViewIR();
+    }
   }
   IREmit->SetWriteCursor(RestoredWriteCursor);
 }
