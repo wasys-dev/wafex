@@ -240,7 +240,8 @@ SyscallHandler::LookupExecutableFileSection(FEXCore::Core::InternalThreadState* 
   auto lk = FEXCore::GuardSignalDeferringSection<std::shared_lock>(VMATracking.Mutex, Thread);
 
   auto EntryIt = VMATracking.FindVMAEntry(GuestAddr);
-  if (EntryIt == VMATracking.VMAs.end() || !EntryIt->second.Resource || !EntryIt->second.Resource->MappedFile) {
+  if (EntryIt == VMATracking.VMAs.end() || !EntryIt->second.Resource || !EntryIt->second.Resource->MappedFile ||
+      !EntryIt->second.Resource->FirstVMA) {
     return std::nullopt;
   }
 
@@ -523,6 +524,10 @@ void SyscallHandler::TriggerGuestLibWrapperCodeCacheLoad(FEXCore::Core::Internal
 
   auto lk = FEXCore::GuardSignalDeferringSection<std::shared_lock>(VMATracking.Mutex, &Thread);
   auto VMAEntry = VMATracking.FindVMAEntry(reinterpret_cast<uint64_t>(AnyAddr));
+  if (VMAEntry == VMATracking.VMAs.end() || !VMAEntry->second.Resource || !VMAEntry->second.Resource->MappedFile ||
+      !VMAEntry->second.Resource->FirstVMA) {
+    return;
+  }
 
   for (auto* VMA = VMAEntry->second.Resource->FirstVMA; VMA; VMA = VMA->ResourceNextVMA) {
     if (!VMA->Prot.Executable) {
@@ -708,8 +713,13 @@ SyscallHandler::TrackMmap(FEXCore::Core::InternalThreadState* Thread, uint64_t a
   std::optional<SyscallHandler::LateApplyExtendedVolatileMetadata> VolatileMetadata = std::nullopt;
 
   if (!(flags & MAP_ANONYMOUS)) {
-    struct stat64 buf;
-    fstat64(fd, &buf);
+    struct stat64 buf {};
+    if (fstat64(fd, &buf) != 0) {
+      // File metadata is unavailable; record the mapping without keying
+      // MappedResources on uninitialized stack bytes.
+      VMATracking.TrackVMARange(CTX, nullptr, addr, offset, Size, VMATracking::VMAFlags::fromFlags(flags), VMATracking::VMAProt::fromProt(prot));
+      return std::nullopt;
+    }
 
     const VMATracking::MRID mrid {buf.st_dev, buf.st_ino};
 
@@ -760,14 +770,21 @@ SyscallHandler::TrackMmap(FEXCore::Core::InternalThreadState* Thread, uint64_t a
 
           uint64_t MinAddress = 0;
           uint64_t MaxAddress = 0;
+          bool HasLoad = false;
           for (auto& ProgramHeader : Resource->ProgramHeaders) {
             if (ProgramHeader.p_type == PT_LOAD) {
-              if (!MinAddress && !MaxAddress) {
-                MinAddress = ProgramHeader.p_vaddr;
-                MaxAddress = ProgramHeader.p_vaddr + ProgramHeader.p_memsz;
+              const uint64_t SegStart = ProgramHeader.p_vaddr;
+              const uint64_t SegEnd = ProgramHeader.p_memsz > std::numeric_limits<uint64_t>::max() - SegStart
+                                        ? std::numeric_limits<uint64_t>::max()
+                                        : SegStart + ProgramHeader.p_memsz;
+              if (!HasLoad) {
+                MinAddress = SegStart;
+                MaxAddress = SegEnd;
+                HasLoad = true;
+              } else {
+                MinAddress = std::min(MinAddress, SegStart);
+                MaxAddress = std::max(MaxAddress, SegEnd);
               }
-              MinAddress = std::min(MinAddress, ProgramHeader.p_vaddr);
-              MaxAddress = std::max(MaxAddress, ProgramHeader.p_vaddr + ProgramHeader.p_memsz);
             }
           }
           if (MaxAddress > MinAddress) {
@@ -893,13 +910,15 @@ void SyscallHandler::TrackMremap(FEXCore::Core::InternalThreadState* Thread, uin
   NewSize = FEXCore::AlignUp(NewSize, FEXCore::Utils::FEX_PAGE_SIZE);
 
   const auto OldVMA = VMATracking.FindVMAEntry(OldAddress);
+  LOGMAN_THROW_A_FMT(OldVMA != VMATracking.VMAs.end(), "VMA Tracking corruption");
+  if (OldVMA == VMATracking.VMAs.end()) {
+    return;
+  }
 
   const auto OldResource = OldVMA->second.Resource;
-  const auto OldOffset = OldVMA->second.Offset + OldAddress - OldVMA->first;
+  const auto OldOffset = OldVMA->second.Offset + (OldAddress - OldVMA->first);
   const auto OldFlags = OldVMA->second.Flags;
   const auto OldProt = OldVMA->second.Prot;
-
-  LOGMAN_THROW_A_FMT(OldVMA != VMATracking.VMAs.end(), "VMA Tracking corruption");
 
   if (OldSize == 0) {
     // Mirror existing mapping

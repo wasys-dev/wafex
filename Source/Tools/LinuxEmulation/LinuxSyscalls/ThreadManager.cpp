@@ -398,8 +398,11 @@ void ThreadManager::Run() {
 }
 
 void ThreadManager::WaitForIdleWithTimeout() {
-  std::unique_lock<std::mutex> lk(IdleWaitMutex);
-  bool WaitResult = IdleWaitCV.wait_for(lk, std::chrono::milliseconds(1500), [this] { return IdleWaitRefCount.load() == 0; });
+  bool WaitResult = false;
+  {
+    std::unique_lock<std::mutex> lk(IdleWaitMutex);
+    WaitResult = IdleWaitCV.wait_for(lk, std::chrono::milliseconds(1500), [this] { return IdleWaitRefCount.load() == 0; });
+  }
 
   if (!WaitResult) {
     // The wait failed, this will occur if we stepped in to a syscall

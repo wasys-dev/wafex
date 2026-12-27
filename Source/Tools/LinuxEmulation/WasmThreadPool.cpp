@@ -387,8 +387,14 @@ void WasmThreadPoolCore::Drain(bool Permanent, bool WaitForAllLive) noexcept {
       delete Worker;
     }
 
-    if (!WaitForAllLive || LiveWorkers.load(std::memory_order_acquire) == 0 || Iter >= kMaxWaitIterations) {
+    if (!WaitForAllLive || Iter >= kMaxWaitIterations) {
       break;
+    }
+    if (LiveWorkers.load(std::memory_order_acquire) == 0) {
+      std::lock_guard<std::mutex> Lock(PoolMutex);
+      if (IdleWorkers.empty() && RetiringWorkers.empty()) {
+        break;
+      }
     }
     ::sched_yield();
     struct timespec Pause {0, 100000L};
