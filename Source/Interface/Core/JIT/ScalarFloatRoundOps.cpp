@@ -44,23 +44,6 @@ namespace {
     EmitSSEArithmeticExceptionIf(Context, WasmArithmeticResultLocal);
   }
 
-  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
-    auto& Function = Context.Function;
-    if (Context.HasHoistedDefaultMxcsr) {
-      Function.LocalGet(WasmDefaultMxcsrLocal);
-      Function.I32WrapI64();
-      Function.I32Const(1);
-      Function.I32Eq();
-      return;
-    }
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(FloatRoundOps::MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar float round fast-path");
-    Function.I64Const(0xFFC0);
-    Function.I64And();
-    Function.I64Const(0x1F80);
-    Function.I64Eq();
-  }
-
   void EmitNativeScalarRound(CodeEmitter::FunctionEmitter& Function, IR::OpSize ElementSize, IR::RoundMode Round) {
     const bool IsF32 = ElementSize == IR::OpSize::i32Bit;
     switch (Round) {
@@ -149,38 +132,8 @@ namespace {
       return;
     }
 
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    EmitFastBody();
-    Function.Else();
-    // x86 roundss/roundsd under MXCSR=0x9FC0 flush subnormal inputs before rounding (exact for all 4 rounding modes).
-    EmitCheckFtzDazMXCSR(Context);
-    Function.IfLikely();
-    if (!DeadResult) {
-      const bool IsF32 = (IROp->ElementSize == IR::OpSize::i32Bit);
-      Function.LocalGet(WasmScratchLocal0);
-      if (IsF32) {
-        Function.I32WrapI64();
-        Function.I32x4Splat();
-      } else {
-        Function.I64x2Splat();
-      }
-      Function.LocalSet(WasmSecondaryVectorLocal);
-      Function.LocalGet(WasmSystemVectorLocal);
-      EmitFlushSubnormals(Context, WasmSecondaryVectorLocal, IsF32);
-      if (IsF32) {
-        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ scalar f32 round input");
-        EmitNativeScalarRound(Function, IROp->ElementSize, Op->Round);
-        Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert DAZ rounded f32 scalar");
-      } else {
-        Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ scalar f64 round input");
-        EmitNativeScalarRound(Function, IROp->ElementSize, Op->Round);
-        Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert DAZ rounded f64 scalar");
-      }
-      Function.LocalSet(DestinationLocal);
-    }
-    Function.Else();
-
+    // Z3-w330: Do not bypass sticky MXCSR IE/PE updates or NaN payload
+    // preservation on 0x1F80/0x9FC0; roundss/roundsd still update IE/PE with traps masked.
     EmitRoundScalar(Context, IROp->ElementSize, Op->Round, Op->SuppressPrecision);
 
     if (!DeadResult) {
@@ -194,8 +147,6 @@ namespace {
       }
       Function.LocalSet(DestinationLocal);
     }
-    Function.End();
-    Function.End();
 
     // ZeroUpperBits concerns the non-returned upper half of a 256-bit AVX value.
     // This lowering accepts only the 128-bit SSE/AVX form, whose remaining lanes

@@ -1446,6 +1446,12 @@ if(_wafex_top_fex)
       WAFEX_EXPERIMENTAL_CIR_SIDECAR=1)
     target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
 
+    option(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST "Build opt-in TestScalarFpHelpersProd against production SSE/x87 helpers" OFF)
+    if(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST)
+      add_executable(TestScalarFpHelpersProd unittests/TestScalarFpHelpersProd.cpp)
+      target_link_libraries(TestScalarFpHelpersProd PRIVATE WafexGuestIR)
+    endif()
+
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/GuestELFProbe")
   endif()
   if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")

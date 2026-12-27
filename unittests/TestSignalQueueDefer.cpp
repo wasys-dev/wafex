@@ -595,6 +595,19 @@ int main() {
       Ok &= Expect(RegPos != std::string::npos && UninstPos != std::string::npos && DestroyPos != std::string::npos &&
                      RegPos < UninstPos && UninstPos < DestroyPos,
                    "GuestFork pairs RegisterTLSState -> UninstallTLSState -> DestroyThread");
+
+      // 23. SignalDelivery resets MXCSR to 0x1F80 and invalidates cached WasmFPControl
+      //     on x86 signal-handler entry while saving the interrupted WasmFPControl.
+      const std::size_t SaveFPCtlPos =
+        DeliverySrc.find("const uint32_t SavedEntryWasmFPControl = Frame->WasmFPControl;");
+      const std::size_t ResetMXCSRPos =
+        DeliverySrc.find("Frame->State.mxcsr = 0x1F80;\n  Frame->WasmFPControl = 0;\n  Frame->State.FCW = 0x37F;");
+      const std::size_t RestoreEntryFPCtlPos =
+        DeliverySrc.find("Entry->WasmFPControl = SavedEntryWasmFPControl;");
+      Ok &= Expect(SaveFPCtlPos != std::string::npos && ResetMXCSRPos != std::string::npos &&
+                     RestoreEntryFPCtlPos != std::string::npos &&
+                     SaveFPCtlPos < ResetMXCSRPos && ResetMXCSRPos < RestoreEntryFPCtlPos,
+                   "SignalDelivery resets MXCSR/WasmFPControl on entry and preserves SavedEntryWasmFPControl");
     }
   }
 
