@@ -455,6 +455,7 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
 
   ArchHelpers::Context::ContextBackup Backup {};
   std::memcpy(&Backup.GuestState, &Frame->State, sizeof(Frame->State));
+  const uint32_t SavedEntryWasmFPControl = Frame->WasmFPControl;
   const uint64_t CurrentGuestMask = FilterGuestSignalMask(ThreadObject->SignalInfo.CurrentSignalMask.Val);
   const bool TemporarySyscallMask = SavedSyscallSignalMask.has_value();
   if (SavedSyscallSignalMask.has_value()) {
@@ -775,6 +776,8 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   WafexSetSignalEntrySegments(Frame, ThreadObject, Is64Bit);
   std::memset(Frame->State.xmm.avx.data, 0, sizeof(Frame->State.xmm));
   std::memset(Frame->State.mm, 0, sizeof(Frame->State.mm));
+  Frame->State.mxcsr = 0x1F80;
+  Frame->WasmFPControl = 0;
   Frame->State.FCW = 0x37F;
   Frame->State.AbridgedFTW = 0;
   for (unsigned Flag = FEXCore::X86State::X87FLAG_BASE; Flag <= FEXCore::X86State::X87FLAG_B_LOC; ++Flag) {
@@ -809,7 +812,7 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     Entry->CTX = CTX;
     std::memcpy(&Entry->Backup, &Backup, sizeof(Backup));
     Entry->ExpectedHandlerRestoreRSP = ExpectedRestoreRSP;
-    Entry->WasmFPControl = Frame->WasmFPControl;
+    Entry->WasmFPControl = SavedEntryWasmFPControl;
     Entry->Is64Bit = Is64Bit;
     Entry->IsRealtime32 = IsRealtime32;
     Entry->SupportsAVX = SupportsAVX;
