@@ -252,6 +252,7 @@ bool snapshot_is_rep_cmps_scas_at(uint64_t rip) {
 static bool report_operations = true;
 extern "C" __attribute__((import_module("pilot"), import_name("operation")))
 void record_operation(const char*, size_t);
+bool report_snapshot_operations() { return report_operations; }
 void record_snapshot_op(const char* name, size_t length) { if (report_operations) record_operation(name, length); }
 
 bool bind_snapshot(uint64_t pc, const uint8_t* bytes, size_t length) {
