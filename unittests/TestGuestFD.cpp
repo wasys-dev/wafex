@@ -383,7 +383,7 @@ int main() {
     assert(X32SockSrc.find("cmsg->cmsg_len < HostHeaderLen") != std::string::npos);
     assert(X32SockSrc.find("Host_iovec.reserve(total_iov);") != std::string::npos);
     assert(X32SockSrc.find("if (GuestOptLen < 0) {\n        return -EINVAL;\n      }") != std::string::npos);
-    assert(X32SockSrc.find("if (Result != static_cast<uint64_t>(-1)) {\n        timeval32 tv32 {};") !=
+    assert(X32SockSrc.find("if (Result != static_cast<uint64_t>(-1)) {\n        const timeval32 tv32 {tv64};") !=
            std::string::npos);
   }
 
