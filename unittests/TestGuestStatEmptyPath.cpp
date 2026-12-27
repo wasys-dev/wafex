@@ -223,6 +223,23 @@ int main() {
 
     const std::string MiscSrc = ReadText("Source/Tools/LinuxEmulation/GuestMiscSyscalls.cpp");
     assert(MiscSrc.find("errno = 0;") != std::string::npos);
+
+    // 12. Verify GuestFileMutation and GuestFileTransfer clear errno before host/transfer calls.
+    const std::string FileMutationSrc = ReadText("Source/Tools/LinuxEmulation/GuestFileMutation.cpp");
+    assert(FileMutationSrc.find("errno = 0;\n    if (::ftruncate(FD, static_cast<off_t>(Length)) != 0)") != std::string::npos);
+    assert(FileMutationSrc.find("errno = 0;\n    const int Result = HostOperation(HostPath);") != std::string::npos);
+    assert(FileMutationSrc.find("errno = 0;\n    const ssize_t Result = ::pread(FD, Bytes.data(), Bytes.size(), static_cast<off_t>(Offset));") !=
+           std::string::npos);
+    assert(FileMutationSrc.find("errno = 0;\n    if (::fstat(Context.SourceFD, &SourceStatus) != 0)") != std::string::npos);
+    assert(FileMutationSrc.find("errno = 0;\n  const ScopedFileDescriptor Source {::fcntl(InFD, F_DUPFD_CLOEXEC, 0)};") !=
+           std::string::npos);
+    assert(FileMutationSrc.find("errno = PinError != 0 ? PinError : EIO;") != std::string::npos);
+
+    const std::string FileTransferSrc = ReadText("Source/Tools/LinuxEmulation/GuestFileTransfer.cpp");
+    assert(FileTransferSrc.find("errno = 0;\n  const long Result = FEX::HLE::WafexSendfileStable(") != std::string::npos);
+    assert(FileTransferSrc.find("errno = 0;\n      Result = FEX::HLE::WafexSendfileStable(") != std::string::npos);
+    assert(FileTransferSrc.find("errno = 0;\n    Result = FEX::HLE::WafexSendfileStable(") != std::string::npos);
+    assert(FileTransferSrc.find("errno = 0;\n      PipeToFileResult = FEX::HLE::WafexSplicePipeToFileStable(") != std::string::npos);
   }
 
   ::close(FD);
