@@ -17870,7 +17870,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VFRECPSCALARINSERT:
       case IR::IROps::OP_VFRSQRTSCALARINSERT: EmitScalarFloatReciprocal(Context, CodeNode, IROp); break;
       case IR::IROps::OP_FCMP:
-      case IR::IROps::OP_AXFLAG: EmitFloatCondition(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_AXFLAG:
+        EmitFloatCondition(Context, CodeNode, IROp);
+        Context.PendingCarryInvert = false;
+        break;
       case IR::IROps::OP_FORMCONTEXTADDRESS: Context.Op_FormContextAddress(CodeNode, IROp); break;
       case IR::IROps::OP_LOADCONTEXTINDEXED:
       case IR::IROps::OP_STORECONTEXTINDEXED: EmitContextIndexed(Context, CodeNode, IROp); break;
@@ -18085,7 +18088,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_TELEMETRYSETVALUE: EmitTelemetrySetValue(Context, CodeNode, IROp); break;
       case IR::IROps::OP_RDRAND: EmitRandom(Context, CodeNode, IROp); break;
       case IR::IROps::OP_LOADNZCV: Context.Op_LoadConditionFlags(CodeNode, IROp); break;
-      case IR::IROps::OP_STORENZCV: Context.Op_StoreConditionFlags(CodeNode, IROp); break;
+      case IR::IROps::OP_STORENZCV:
+        Context.Op_StoreConditionFlags(CodeNode, IROp);
+        Context.PendingCarryInvert = false;
+        break;
       case IR::IROps::OP_LOADDF: Context.Op_LoadDirectionFlag(CodeNode, IROp); break;
       case IR::IROps::OP_THUNK: Context.Op_Thunk(CodeNode, IROp); break;
       case IR::IROps::OP_JUMP: Context.Op_Jump(CodeNode, IROp); break;
@@ -18775,11 +18781,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_ADC:
       case IR::IROps::OP_SBB:
       case IR::IROps::OP_ADCZERO:
+        Context.Op_CarryArithmetic(CodeNode, IROp);
+        break;
       case IR::IROps::OP_ADCWITHFLAGS:
-      case IR::IROps::OP_SBBWITHFLAGS:
       case IR::IROps::OP_ADCZEROWITHFLAGS:
       case IR::IROps::OP_ADCNZCV:
+        Context.Op_CarryArithmetic(CodeNode, IROp);
+        Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
+        break;
+      case IR::IROps::OP_SBBWITHFLAGS:
       case IR::IROps::OP_SBBNZCV:
+        Context.Op_CarryArithmetic(CodeNode, IROp);
+        Context.PendingCarryInvert = false;
+        break;
       case IR::IROps::OP_CARRYINVERT:
         Context.Op_CarryArithmetic(CodeNode, IROp);
         Context.PendingCarryInvert = !Context.PendingCarryInvert;
@@ -18793,7 +18807,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_SETSMALLNZV: Context.Op_SetSmallNZV(CodeNode, IROp); break;
       case IR::IROps::OP_TESTNZ:
         Context.Op_TestFlags(CodeNode, IROp);
-        Context.PendingCarryInvert = true;
+        Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         break;
       case IR::IROps::OP_TESTZ: Context.Op_TestFlags(CodeNode, IROp); break;
       case IR::IROps::OP_CMPPAIRZ: EmitCmpPairZ(Context, CodeNode, IROp); break;
@@ -18802,7 +18816,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.Op_AndNoFlags(CodeNode, IROp);
         } else {
           Context.Op_AndWithFlags(CodeNode, IROp);
-          Context.PendingCarryInvert = true;
+          Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         }
         break;
       case IR::IROps::OP_ADDWITHFLAGS:
@@ -18810,7 +18824,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.Op_AddSubNoFlags(CodeNode, IROp);
         } else {
           Context.Op_AddSubFlags(CodeNode, IROp);
-          Context.PendingCarryInvert = true;
+          Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         }
         break;
       case IR::IROps::OP_SUBWITHFLAGS:
@@ -18823,7 +18837,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       case IR::IROps::OP_ADDNZCV:
         Context.Op_AddSubFlags(CodeNode, IROp);
-        Context.PendingCarryInvert = true;
+        Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         break;
       case IR::IROps::OP_SUBNZCV: {
         // H1-w279: When a 32/64-bit SubNZCV feeds directly into a carry
