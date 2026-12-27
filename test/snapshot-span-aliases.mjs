@@ -14,10 +14,17 @@ import { pathToFileURL } from 'node:url';
 
 
 const FRAME = 0x40000n;
+const OFF_PARITY = 16;
+const OFF_AUX = 20;
 const OFF_RIP = 24;
 const OFF_GPR = 32;
 const OFF_XMM = 448;
+const OFF_FLAGS = 1008;
 const OFF_FAULT = 1808;
+const OFF_FAULT_SIGNAL = 1809;
+const OFF_FAULT_TRAPNO = 1810;
+const OFF_FAULT_CODE = 1811;
+const OFF_FAULT_ERROR = 1812;
 const OFF_PCACHE = 3256;
 const OFF_EPOCH = 3264;
 const OFF_BUDGET = 4112;
@@ -29,7 +36,19 @@ const ENTRY_PERMS = 144;
 const ENTRY_HOST_DELTA = 152;
 const HOST_P1 = Number(FRAME) + 0x2000;
 const HOST_P2 = Number(FRAME) + 0x3000;
+const HOST_STACK = Number(FRAME) + 0x4000;
+const HOST_RIPREL = Number(FRAME) + 0x5000;
+const STACK_VA = 0x00800000n;
+const RIPREL_VA = 0x00402000n;
+const RET_RIP = 0x403000n;
 const EPOCH = 1n;
+const SIGSEGV = 11;
+const X86_TRAPNO_GP = 13;
+const SI_KERNEL = 128;
+const RFLAGS_ARITH_MASK = 0x8d5;
+const XMM0_HI_SENTINEL = 0x0123456789ABCDEFn;
+const VEC_PAT_LO = 0x0011223344556677n;
+const VEC_PAT_HI = 0x8899AABBCCDDEEFFn;
 
 const P1_SENTINEL = 0x1122334455667788n;
 const P2_POISON = 0xBAD0BAD0BAD0BAD0n;
@@ -170,6 +189,208 @@ const CASES = [
     mode: 'p1_no_alias', p2Perm: 2, checkReg: 'xmm2',
   },
 ];
+
+// Z3 W346 (wafex#56): Real snapshot-compiler execution tests for misaligned
+// MOVNTDQA/MOVDQA/MOVAPS #GP(0) alignment-fault exits after flag-producing SUB.
+// Verifies exact faulting RIP, SIGSEGV/X86_TRAPNO_GP/SI_KERNEL/err=0 metadata,
+// all 6 arithmetic flags (CF/PF/AF/ZF/SF/OF) vs opposite initial state,
+// preserved destination XMM0, and zero memory loads, paired with aligned controls.
+function popcount8(x) {
+  let v = x & 0xff;
+  v -= (v >>> 1) & 0x55;
+  v = (v & 0x33) + ((v >>> 2) & 0x33);
+  return ((v + (v >>> 4)) & 0x0f);
+}
+
+// Mirrors SnapshotDispatch.c:145-163 (DF=0, arith bits from f).
+function writeRflags(dv, frameBase, f) {
+  dv.setBigUint64(frameBase + OFF_FLAGS, 0n, true);
+  dv.setBigUint64(frameBase + OFF_FLAGS + 8, 1n << 16n, true); // DF byte 10 = 1 (DF=0)
+  dv.setBigUint64(frameBase + OFF_FLAGS + 16, 0n, true);
+  dv.setUint32(frameBase + OFF_PARITY, (f & 4) ? 0 : 1, true);
+  dv.setUint32(frameBase + OFF_AUX, f & 16, true);
+  const nzcv = (((f & 128) << 24) | ((f & 64) << 24) |
+                (((f ^ 1) & 1) << 29) | ((f & 2048) << 17)) >>> 0;
+  dv.setUint32(frameBase + OFF_FLAGS + 24, nzcv, true);
+}
+
+// Mirrors SnapshotDispatch.c:165-170 (returns CF|PF|AF|ZF|SF|OF mask 0x8d5).
+function readRflags(dv, frameBase) {
+  const nzcv = dv.getUint32(frameBase + OFF_FLAGS + 24, true);
+  const pf = dv.getUint32(frameBase + OFF_PARITY, true) & 0xff;
+  const afRaw = dv.getUint32(frameBase + OFF_AUX, true);
+  const pBit = (popcount8(pf ^ 1) & 1) ? 4 : 0;
+  return (((nzcv >>> 24) & 0xc0) | (((nzcv >>> 29) ^ 1) & 1) |
+          ((nzcv >>> 17) & 0x800) | ((pf ^ afRaw) & 0x10) | pBit) & RFLAGS_ARITH_MASK;
+}
+
+const SEQ_SUB_JNE_MOVNTDQA = '4883e9017501c3660f382a07c3';          // 401000: sub rcx,1; jne +1; ret; 401007: movntdqa xmm0,[rdi]; ret
+const SEQ_SUB_JE_MOVNTDQA  = '4883e9017401c3660f382a07c3';          // 401000: sub rcx,1; je  +1; ret; 401007: movntdqa xmm0,[rdi]; ret
+const SEQ_SUB_MOVNTDQA     = '4829d8660f382a07c3';                  // 401000: sub rax,rbx; 401003: movntdqa xmm0,[rdi]; ret
+const SEQ_SUB_MOVDQA       = '4829d8660f6f07c3';                    // 401000: sub rax,rbx; 401003: movdqa   xmm0,[rdi]; ret
+const SEQ_SUB_MOVAPS       = '4829d80f2807c3';                      // 401000: sub rax,rbx; 401003: movaps   xmm0,[rdi]; ret
+const SEQ_SUB_JNE_MOVDQA   = '4883e9017501c3660f6f07c3';            // 401000: sub rcx,1; jne +1; ret; 401007: movdqa   xmm0,[rdi]; ret
+const SEQ_SUB_JNE_MOVAPS   = '4883e9017501c30f2807c3';              // 401000: sub rcx,1; jne +1; ret; 401007: movaps   xmm0,[rdi]; ret
+const SEQ_SUB_JNE_NT_RIP_M = '4883e9017501c3660f382a05f80f0000c3';  // 401007: movntdqa xmm0,[rip+0xff8] (0x402008)
+const SEQ_SUB_JNE_NT_RIP_A = '4883e9017501c3660f382a05f00f0000c3';  // 401007: movntdqa xmm0,[rip+0xff0] (0x402000)
+
+const MOVNT_GP_CASES = [
+  // Multi-block sub -> jne/je -> movntdqa (BlockColdEdgeFlagReplays + OP_VLOADNONTEMPORAL)
+  { name: 'gp_sub_jne_movntdqa_underflow_mis', hex: SEQ_SUB_JNE_MOVNTDQA, fault: true,  faultRip: 0x401007n, addrOff: 8n,  rcx: 0n,                  expReg: 'rcx', expVal: 0xffffffffffffffffn, initFlags: 0x840, expFlags: 0x095 },
+  { name: 'gp_sub_jne_movntdqa_underflow_aln', hex: SEQ_SUB_JNE_MOVNTDQA, fault: false, faultRip: 0n,        addrOff: 0n,  rcx: 0n,                  expReg: 'rcx', expVal: 0xffffffffffffffffn, initFlags: 0x840, expFlags: 0x095 },
+  { name: 'gp_sub_jne_movntdqa_of_mis',        hex: SEQ_SUB_JNE_MOVNTDQA, fault: true,  faultRip: 0x401007n, addrOff: 1n,  rcx: 0x8000000000000000n, expReg: 'rcx', expVal: 0x7fffffffffffffffn, initFlags: 0x0c1, expFlags: 0x814 },
+  { name: 'gp_sub_jne_movntdqa_of_aln',        hex: SEQ_SUB_JNE_MOVNTDQA, fault: false, faultRip: 0n,        addrOff: 0n,  rcx: 0x8000000000000000n, expReg: 'rcx', expVal: 0x7fffffffffffffffn, initFlags: 0x0c1, expFlags: 0x814 },
+  { name: 'gp_sub_jne_movntdqa_pos_mis',       hex: SEQ_SUB_JNE_MOVNTDQA, fault: true,  faultRip: 0x401007n, addrOff: 15n, rcx: 2n,                  expReg: 'rcx', expVal: 1n,                  initFlags: 0x8d5, expFlags: 0x000 },
+  { name: 'gp_sub_je_movntdqa_zero_mis',       hex: SEQ_SUB_JE_MOVNTDQA,  fault: true,  faultRip: 0x401007n, addrOff: 4n,  rcx: 1n,                  expReg: 'rcx', expVal: 0n,                  initFlags: 0x891, expFlags: 0x044 },
+  { name: 'gp_sub_je_movntdqa_zero_aln',       hex: SEQ_SUB_JE_MOVNTDQA,  fault: false, faultRip: 0n,        addrOff: 0n,  rcx: 1n,                  expReg: 'rcx', expVal: 0n,                  initFlags: 0x891, expFlags: 0x044 },
+  // Same-block sub rax, rbx -> movntdqa / movdqa / movaps
+  { name: 'gp_sub_rax_rbx_movntdqa_mis',       hex: SEQ_SUB_MOVNTDQA,     fault: true,  faultRip: 0x401003n, addrOff: 8n,  rax: 5n, rbx: 10n,        expReg: 'rax', expVal: 0xfffffffffffffffbn, initFlags: 0x844, expFlags: 0x091 },
+  { name: 'gp_sub_rax_rbx_movntdqa_aln',       hex: SEQ_SUB_MOVNTDQA,     fault: false, faultRip: 0n,        addrOff: 0n,  rax: 5n, rbx: 10n,        expReg: 'rax', expVal: 0xfffffffffffffffbn, initFlags: 0x844, expFlags: 0x091 },
+  { name: 'gp_sub_rax_rbx_movntdqa_of_mis',    hex: SEQ_SUB_MOVNTDQA,     fault: true,  faultRip: 0x401003n, addrOff: 1n,  rax: 0x8000000000000000n, rbx: 5n, expReg: 'rax', expVal: 0x7ffffffffffffffbn, initFlags: 0x0c5, expFlags: 0x810 },
+  { name: 'gp_sub_rax_rbx_movdqa_mis',         hex: SEQ_SUB_MOVDQA,       fault: true,  faultRip: 0x401003n, addrOff: 8n,  rax: 5n, rbx: 10n,        expReg: 'rax', expVal: 0xfffffffffffffffbn, initFlags: 0x844, expFlags: 0x091 },
+  { name: 'gp_sub_rax_rbx_movdqa_aln',         hex: SEQ_SUB_MOVDQA,       fault: false, faultRip: 0n,        addrOff: 0n,  rax: 5n, rbx: 10n,        expReg: 'rax', expVal: 0xfffffffffffffffbn, initFlags: 0x844, expFlags: 0x091 },
+  { name: 'gp_sub_rax_rbx_movaps_mis',         hex: SEQ_SUB_MOVAPS,       fault: true,  faultRip: 0x401003n, addrOff: 8n,  rax: 5n, rbx: 10n,        expReg: 'rax', expVal: 0xfffffffffffffffbn, initFlags: 0x844, expFlags: 0x091 },
+  { name: 'gp_sub_rax_rbx_movaps_aln',         hex: SEQ_SUB_MOVAPS,       fault: false, faultRip: 0n,        addrOff: 0n,  rax: 5n, rbx: 10n,        expReg: 'rax', expVal: 0xfffffffffffffffbn, initFlags: 0x844, expFlags: 0x091 },
+  // Multi-block sub -> jne -> movdqa / movaps (OP_WASMCHECKALIGNMENT cold-edge replay)
+  { name: 'gp_sub_jne_movdqa_mis',             hex: SEQ_SUB_JNE_MOVDQA,   fault: true,  faultRip: 0x401007n, addrOff: 8n,  rcx: 0n,                  expReg: 'rcx', expVal: 0xffffffffffffffffn, initFlags: 0x840, expFlags: 0x095 },
+  { name: 'gp_sub_jne_movaps_mis',             hex: SEQ_SUB_JNE_MOVAPS,   fault: true,  faultRip: 0x401007n, addrOff: 8n,  rcx: 0n,                  expReg: 'rcx', expVal: 0xffffffffffffffffn, initFlags: 0x840, expFlags: 0x095 },
+  // Constant / RIP-relative misaligned vs aligned movntdqa after sub -> jne
+  { name: 'gp_sub_jne_movntdqa_rip_mis',       hex: SEQ_SUB_JNE_NT_RIP_M, fault: true,  faultRip: 0x401007n, ripRel: true, rcx: 0n,                 expReg: 'rcx', expVal: 0xffffffffffffffffn, initFlags: 0x840, expFlags: 0x095 },
+  { name: 'gp_sub_jne_movntdqa_rip_aln',       hex: SEQ_SUB_JNE_NT_RIP_A, fault: false, faultRip: 0n,        ripRel: true, rcx: 0n,                 expReg: 'rcx', expVal: 0xffffffffffffffffn, initFlags: 0x840, expFlags: 0x095 },
+];
+
+async function runMovntGpFlagReplayChecks(arch, w32, sc, pages, P1, P2, report) {
+  if (new Set([hashSlot(P1), hashSlot(P2), hashSlot(STACK_VA), hashSlot(RIPREL_VA)]).size !== 4) {
+    throw new Error(`MOVNT #GP check page cache collision on ${arch}`);
+  }
+  const seenHex = new Set();
+  for (const c of MOVNT_GP_CASES) {
+    if (!seenHex.has(c.hex)) {
+      seenHex.add(c.hex);
+      const r0 = sc.compile(0x401000n, Buffer.from(c.hex, 'hex'), 64, pages, { hoistFastMem: true, multiblock: true, inlineTlb: false });
+      const raw0 = w32 ? patchMem32ImportShared(r0.block) : r0.block;
+      report.total++;
+      if (WebAssembly.validate(raw0)) report.passed++;
+      else {
+        report.failed++;
+        report.invalid_wasm++;
+        report.failures.push(`${arch}_itlb0_${c.name}: INVALID_WASM`);
+      }
+    }
+
+    const res = sc.compile(0x401000n, Buffer.from(c.hex, 'hex'), 64, pages, { hoistFastMem: true, multiblock: true, inlineTlb: true });
+    const raw = w32 ? patchMem32ImportShared(res.block) : res.block;
+    report.total++;
+    if (!WebAssembly.validate(raw)) {
+      report.failed++;
+      report.invalid_wasm++;
+      report.failures.push(`${arch}_itlb1_${c.name}: INVALID_WASM`);
+      continue;
+    }
+    const bm = await WebAssembly.compile(raw);
+    const mem = w32
+      ? new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true })
+      : new WebAssembly.Memory({ initial: 128n, maximum: 128n, address: 'i64' });
+    const dv = new DataView(mem.buffer);
+    const frameBase = Number(FRAME);
+    setPageEntry(dv, P1, HOST_P1, 3, EPOCH);
+    setPageEntry(dv, STACK_VA, HOST_STACK, 3, EPOCH);
+    setPageEntry(dv, RIPREL_VA, HOST_RIPREL, 3, EPOCH);
+    dv.setBigUint64(HOST_P1, VEC_PAT_LO, true);
+    dv.setBigUint64(HOST_P1 + 8, VEC_PAT_HI, true);
+    dv.setBigUint64(HOST_RIPREL, VEC_PAT_LO, true);
+    dv.setBigUint64(HOST_RIPREL + 8, VEC_PAT_HI, true);
+    dv.setBigUint64(HOST_STACK, RET_RIP, true);
+
+    const targetVa = c.ripRel ? (c.fault ? RIPREL_VA + 8n : RIPREL_VA) : (P1 + c.addrOff);
+    dv.setBigUint64(frameBase + OFF_RIP, 0x401000n, true);
+    dv.setBigUint64(frameBase + OFF_GPR + 0 * 8, c.rax ?? RAX_SENTINEL, true);
+    dv.setBigUint64(frameBase + OFF_GPR + 1 * 8, c.rcx ?? 1n, true);
+    dv.setBigUint64(frameBase + OFF_GPR + 3 * 8, c.rbx ?? RBX_SENTINEL, true);
+    dv.setBigUint64(frameBase + OFF_GPR + 4 * 8, STACK_VA, true);
+    dv.setBigUint64(frameBase + OFF_GPR + 7 * 8, c.ripRel ? 0n : targetVa, true);
+    dv.setBigUint64(frameBase + OFF_XMM + 0, XMM0_SENTINEL, true);
+    dv.setBigUint64(frameBase + OFF_XMM + 8, XMM0_HI_SENTINEL, true);
+    writeRflags(dv, frameBase, c.initFlags);
+    dv.setBigUint64(frameBase + OFF_PCACHE, BigInt(PAGE_CACHE_BASE), true);
+    dv.setBigUint64(frameBase + OFF_EPOCH, (EPOCH << 32n) | 1n, true);
+    dv.setUint32(frameBase + OFF_BUDGET, 50000, true);
+
+    const calls = [];
+    const bridge = buildVecBridge(
+      mem,
+      (addr) => {
+        calls.push(`VLD(0x${addr.toString(16)})`);
+        if (!c.fault && addr === targetVa) {
+          const out = new Uint8Array(16);
+          const d2 = new DataView(out.buffer);
+          d2.setBigUint64(0, VEC_PAT_LO, true);
+          d2.setBigUint64(8, VEC_PAT_HI, true);
+          return out;
+        }
+        dv.setUint8(frameBase + OFF_FAULT, 1);
+        return null;
+      },
+      (addr) => { calls.push(`VST(0x${addr.toString(16)})`); },
+      w32
+    );
+    const env = {
+      memory: mem,
+      WafexMemoryLoad: (addr) => { calls.push(`LD(0x${addr.toString(16)})`); dv.setUint8(frameBase + OFF_FAULT, 1); return 0n; },
+      WafexMemoryStore: (addr) => { calls.push(`ST(0x${addr.toString(16)})`); dv.setUint8(frameBase + OFF_FAULT, 1); return 0; },
+      WafexMemoryAtomic: (addr) => { calls.push(`AT(0x${addr.toString(16)})`); dv.setUint8(frameBase + OFF_FAULT, 1); return 0n; },
+      WafexMemoryLoadVector: bridge.load_vec,
+      WafexMemoryStoreVector: bridge.store_vec,
+      WafexFastMemProbeReadSpan: () => { calls.push('PR_R'); return 0n; },
+      WafexFastMemProbeWriteSpan: () => { calls.push('PR_W'); return 0n; },
+    };
+    const impObj = {};
+    for (const imp of WebAssembly.Module.imports(bm)) {
+      impObj[imp.module] ??= {};
+      impObj[imp.module][imp.name] = env[imp.name] ?? (() => 0);
+    }
+    const inst = await WebAssembly.instantiate(bm, impObj);
+    inst.exports.run(FRAME);
+
+    const fault = dv.getUint8(frameBase + OFF_FAULT);
+    const signal = dv.getUint8(frameBase + OFF_FAULT_SIGNAL);
+    const trap = dv.getUint8(frameBase + OFF_FAULT_TRAPNO);
+    const code = dv.getUint8(frameBase + OFF_FAULT_CODE);
+    const err = dv.getUint16(frameBase + OFF_FAULT_ERROR, true);
+    const rip = dv.getBigUint64(frameBase + OFF_RIP, true);
+    const rflags = readRflags(dv, frameBase);
+    const regIdx = c.expReg === 'rcx' ? 1 : 0;
+    const regGot = dv.getBigUint64(frameBase + OFF_GPR + regIdx * 8, true);
+    const xmm0Lo = dv.getBigUint64(frameBase + OFF_XMM + 0, true);
+    const xmm0Hi = dv.getBigUint64(frameBase + OFF_XMM + 8, true);
+
+    const errs = [];
+    if (c.fault) {
+      if (fault !== 1 || signal !== SIGSEGV || trap !== X86_TRAPNO_GP || code !== SI_KERNEL || err !== 0) {
+        errs.push(`faultMeta(${fault},${signal},${trap},${code},${err})`);
+      }
+      if (rip !== c.faultRip) errs.push(`rip=0x${rip.toString(16)}!=0x${c.faultRip.toString(16)}`);
+      if (xmm0Lo !== XMM0_SENTINEL || xmm0Hi !== XMM0_HI_SENTINEL) errs.push('xmm0_mutated_on_gp');
+      if (calls.length !== 0) errs.push(`unexpected_calls(${calls.join(',')})`);
+    } else {
+      if (fault !== 0) errs.push(`unexpected_fault(${fault},${signal},${trap})`);
+      if (rip !== RET_RIP) errs.push(`rip=0x${rip.toString(16)}!=0x${RET_RIP.toString(16)}`);
+      if (xmm0Lo !== VEC_PAT_LO || xmm0Hi !== VEC_PAT_HI) errs.push(`xmm0_mismatch(0x${xmm0Lo.toString(16)}:0x${xmm0Hi.toString(16)})`);
+      if (calls.some((k) => !k.startsWith('VLD('))) errs.push(`unexpected_calls(${calls.join(',')})`);
+    }
+    if (rflags !== c.expFlags) errs.push(`rflags=0x${rflags.toString(16)}!=0x${c.expFlags.toString(16)}`);
+    if (regGot !== c.expVal) errs.push(`${c.expReg}=0x${regGot.toString(16)}!=0x${c.expVal.toString(16)}`);
+
+    const ok = errs.length === 0;
+    const reason = ok ? 'OK' : errs.join('; ');
+    if (ok) report.passed++;
+    else {
+      report.failed++;
+      report.failures.push(`${arch}_itlb1_${c.name}: ${reason}`);
+    }
+    report.cases.push({ arch, name: c.name, mode: c.fault ? 'gp_align_fault' : 'aligned_control', ok, fault, signal, trap, rip: `0x${rip.toString(16)}`, rflags: `0x${rflags.toString(16)}`, reason, calls });
+  }
+}
 
 async function runGate(pkgDir) {
   const compBytes = fs.readFileSync(path.join(pkgDir, 'compiler.wasm'));
@@ -328,6 +549,9 @@ async function runGate(pkgDir) {
       }
       report.cases.push({ arch, name: c.name, mode: c.mode, ok, fault, dataFault, got: `0x${got.toString(16)}`, reason, calls });
     }
+
+    // 3) Misaligned MOVNTDQA/MOVDQA/MOVAPS #GP flag-replay & RIP checks vs aligned controls.
+    await runMovntGpFlagReplayChecks(arch, w32, sc, pages, P1, P2, report);
   }
   return report;
 }

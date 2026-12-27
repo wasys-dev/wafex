@@ -55,6 +55,11 @@ void EmitVectorMemoryTransfer(LoweringContext& Context, IR::Ref CodeNode, const 
     Context.Function.I32Const(15);
     Context.Function.I32And();
     Context.Function.If();
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    if (Context.EmitColdEdgeFlagReplay) {
+      Context.EmitColdEdgeFlagReplay();
+    }
+#endif
     EmitGuestFaultExit(Context,
                        IR::BreakDefinition {
                          .ErrorRegister = 0,

@@ -15059,6 +15059,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_VLOADVECTORELEMENT:
           case IR::IROps::OP_VSTOREVECTORELEMENT:
           case IR::IROps::OP_VLOADNONTEMPORAL:
+          case IR::IROps::OP_WASMVLOADNONTEMPORAL:
           case IR::IROps::OP_VSTORENONTEMPORAL:
           case IR::IROps::OP_VSTORENONTEMPORALPAIR:
           case IR::IROps::OP_WASMCHECKALIGNMENT:
@@ -17133,7 +17134,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         // Z2 W234: When SharedSubAssignReplay is active, ALL #PF exits share the
         // single replay block in SharedColdExit (0 bytes per load/store edge!).
         // Only #GP alignment checks (direct EmitGuestFaultExit) replay inline.
-        if (!SharedSubAssignReplay.Active || IROp->Op == IR::IROps::OP_WASMCHECKALIGNMENT) {
+        if (!SharedSubAssignReplay.Active || IROp->Op == IR::IROps::OP_WASMCHECKALIGNMENT ||
+            IROp->Op == IR::IROps::OP_VLOADNONTEMPORAL || IROp->Op == IR::IROps::OP_WASMVLOADNONTEMPORAL) {
           Context.EmitColdEdgeFlagReplay = [&]() {
             Function.LocalGet(WasmDeferredRetKindLocal);
             Function.I64Eqz();
