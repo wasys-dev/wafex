@@ -289,6 +289,8 @@ namespace {
     const bool YInf = IsInfExt80(Left);
     const bool XInf = IsInfExt80(Right);
     auto RecordPE = [&]() {
+      // Every special-value FPATAN result (pi, pi/2, pi/4, 3*pi/4) rounds up in ext80 RNE.
+      Frame->State.flags[X87FLAG_C1_LOC] = 1;
       X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_PE_LOC, 0x0020);
     };
     if (YZero) {

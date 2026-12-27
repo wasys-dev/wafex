@@ -493,6 +493,90 @@ void TestX87Pc24FaddFsubTwoSum() {
   RunPc24(0U, OneSig, 0x3FFFU, OneSig, 0x3FFEU, UINT64_C(0xC000000000000000), 0x3FFFU, 0U, 0U);
 }
 
+void TestX87SpecialValueFlagsAndPrecedence() {
+  using namespace FEXCore::X86State;
+  using FEXCore::CPU::WasmSoftFloatBinary;
+  using FEXCore::CPU::WasmSoftFloatUnaryOperation;
+
+  const auto Zero = MakeExt80(0U, 0x0000U);
+  const auto NegZero = MakeExt80(0U, 0x8000U);
+  const auto One = MakeExt80(UINT64_C(0x8000000000000000), 0x3FFFU);
+  const auto NegOne = MakeExt80(UINT64_C(0x8000000000000000), 0xBFFFU);
+  const auto Denorm = MakeExt80(1U, 0x0000U);
+  const auto PseudoDenorm = MakeExt80(UINT64_C(0x8000000000000000), 0x0000U);
+  const auto PInf = MakeExt80(UINT64_C(0x8000000000000000), 0x7FFFU);
+  const auto NInf = MakeExt80(UINT64_C(0x8000000000000000), 0xFFFFU);
+
+  // F2XM1(+/-1.0) raises PE (and ES/B when PM=0) on Intel x87 hardware.
+  for (const auto Input : {One, NegOne}) {
+    for (uint16_t FCW : {uint16_t {0x037FU}, uint16_t {0x035FU}}) {
+      FEXCore::Core::CpuStateFrame Frame {};
+      Frame.State.FCW = FCW;
+      const auto Out = WafexSoftFloatUnary(&Frame, static_cast<uint32_t>(WasmSoftFloatUnaryOperation::F2XM1), Input);
+      const uint16_t ExpSignExp = (Input[2] & 0x8000U) ? 0xBFFEU : 0x3FFFU;
+      CHECK((uint64_t {Out[0]} | (uint64_t {Out[1]} << 32)) == UINT64_C(0x8000000000000000));
+      CHECK(static_cast<uint16_t>(Out[2]) == ExpSignExp);
+      CHECK(Frame.State.flags[X87FLAG_PE_LOC] == 1);
+      CHECK(Frame.State.flags[X87FLAG_C1_LOC] == 0);
+      const int ExpectTrap = (FCW & 0x0020U) == 0 ? 1 : 0;
+      CHECK(Frame.State.flags[X87FLAG_ES_LOC] == ExpectTrap);
+      CHECK(Frame.State.flags[X87FLAG_B_LOC] == ExpectTrap);
+    }
+  }
+
+  // FSIN/FTAN of +denormal raise DE|UE|PE (masked) and trap ES/B on UM=0;
+  // pseudo-denormal normalizes to 2^-16382 (no UE).
+  for (const auto Op : {WasmSoftFloatUnaryOperation::Sin, WasmSoftFloatUnaryOperation::Tan}) {
+    for (uint16_t FCW : {uint16_t {0x037FU}, uint16_t {0x036FU}}) {
+      FEXCore::Core::CpuStateFrame Frame {};
+      Frame.State.FCW = FCW;
+      const auto Out = WafexSoftFloatUnary(&Frame, static_cast<uint32_t>(Op), Denorm);
+      CHECK((uint64_t {Out[0]} | (uint64_t {Out[1]} << 32)) == 1U);
+      CHECK(static_cast<uint16_t>(Out[2]) == 0x0000U);
+      CHECK(Frame.State.flags[X87FLAG_DE_LOC] == 1);
+      CHECK(Frame.State.flags[X87FLAG_UE_LOC] == 1);
+      CHECK(Frame.State.flags[X87FLAG_PE_LOC] == 1);
+      const int ExpectTrap = (FCW & 0x0010U) == 0 ? 1 : 0;
+      CHECK(Frame.State.flags[X87FLAG_ES_LOC] == ExpectTrap);
+      CHECK(Frame.State.flags[X87FLAG_B_LOC] == ExpectTrap);
+    }
+    FEXCore::Core::CpuStateFrame PFrame {};
+    PFrame.State.FCW = 0x036FU;
+    const auto POut = WafexSoftFloatUnary(&PFrame, static_cast<uint32_t>(Op), PseudoDenorm);
+    CHECK((uint64_t {POut[0]} | (uint64_t {POut[1]} << 32)) == UINT64_C(0x8000000000000000));
+    CHECK(static_cast<uint16_t>(POut[2]) == 0x0001U);
+    CHECK(PFrame.State.flags[X87FLAG_DE_LOC] == 1);
+    CHECK(PFrame.State.flags[X87FLAG_UE_LOC] == 0);
+    CHECK(PFrame.State.flags[X87FLAG_PE_LOC] == 1);
+    CHECK(PFrame.State.flags[X87FLAG_ES_LOC] == 0);
+  }
+
+  // Special-value FPATAN results (pi, pi/2, pi/4, 3*pi/4) raise PE with C1=1.
+  struct AtanCase {
+    FEXCore::CPU::WasmSoftFloatVector Y;
+    FEXCore::CPU::WasmSoftFloatVector X;
+    uint64_t ExpSig;
+    uint16_t ExpSignExp;
+  };
+  const AtanCase AtanCases[] = {
+    {Zero, NegZero, UINT64_C(0xC90FDAA22168C235), 0x4000U},
+    {NegZero, NegZero, UINT64_C(0xC90FDAA22168C235), 0xC000U},
+    {Zero, NInf, UINT64_C(0xC90FDAA22168C235), 0x4000U},
+    {PInf, PInf, UINT64_C(0xC90FDAA22168C235), 0x3FFEU},
+    {PInf, NInf, UINT64_C(0x96CBE3F9990E91A8), 0x4000U},
+    {One, Zero, UINT64_C(0xC90FDAA22168C235), 0x3FFFU},
+  };
+  for (const auto& C : AtanCases) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = 0x037FU;
+    const auto Out = WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(WasmSoftFloatBinary::Atan), C.Y, C.X);
+    CHECK((uint64_t {Out[0]} | (uint64_t {Out[1]} << 32)) == C.ExpSig);
+    CHECK(static_cast<uint16_t>(Out[2]) == C.ExpSignExp);
+    CHECK(Frame.State.flags[X87FLAG_PE_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_C1_LOC] == 1);
+  }
+}
+
 int main() {
   TestSSEFloat32BeforeRoundingFTZ();
   TestSSEFMA32BeforeRoundingFTZ();
@@ -501,6 +585,7 @@ int main() {
   TestX87BinaryUnmaskedExceptions();
   TestX87Fyl2xp1SmallInputs();
   TestX87Pc24FaddFsubTwoSum();
+  TestX87SpecialValueFlagsAndPrecedence();
   std::printf("PASS [Z3_W321_SCALAR_FP_HELPERS_PROD] checks=%u\n", g_checks);
   return 0;
 }

@@ -169,7 +169,9 @@ namespace {
 
     if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
     if (Exponent == 0x3fff && Input.Significand == 0x8000000000000000ULL) {
-      // Exact +/- 1.0 -> +1.0 or -0.5
+      // Exact +/- 1.0 -> +1.0 or -0.5; Intel x87 hardware raises PE (and traps when PM=0).
+      Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, softfloat_flag_inexact);
       return Sign ? X80SoftFloat(1, 0x3ffe, 0x8000000000000000ULL) : X80SoftFloat(0, 0x3fff, 0x8000000000000000ULL);
     }
 
@@ -228,8 +230,11 @@ namespace {
     }
 
     Output.State.exceptionFlags |= Working.exceptionFlags;
-    const GuestVector OutResult = X80SoftFloat(f128_to_extF80(&Output.State, Result));
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Output.State.exceptionFlags);
+    const X80SoftFloat OutX80(f128_to_extF80(&Output.State, Result));
+    const GuestVector OutResult = OutX80;
+    X87UnaryEdge::SignalSoftFloatUnmasked(
+      Frame, FCW, X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+                    FCW, Output.State.exceptionFlags, OutX80.Top.Exponent, OutX80.Significand));
     return OutResult;
   }
 
@@ -789,6 +794,11 @@ namespace {
       OutSecondary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_cosl(Extended)));
     }
     SoftState.State.exceptionFlags |= softfloat_flag_inexact;
+    if (Kind != 1 && OutPrimary.Top.Exponent == 0 && OutPrimary.Significand != 0) {
+      // For tiny nonzero x, sin(x)/tan(x) are strictly tiny and inexact even when
+      // cephes_f128_sinl/tanl underflow the cubic term in binary128.
+      SoftState.State.exceptionFlags |= softfloat_flag_underflow;
+    }
     if (CheckExceptions) {
       X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, SoftState.State.exceptionFlags);
     }
