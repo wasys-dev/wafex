@@ -55,6 +55,8 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
   const X87FlagsBaseOffset = requireNonNegativeOffset(x87FlagsBaseOffset, 'x87FlagsBaseOffset');
   const X87AdditionalStatusBits = [1, 2, 3, 4, 5, 6, 7, 15];
   const X87AdditionalStatusMask = 0x80fe;
+  const X87ConditionBits = [8, 9, 10, 14];
+  const X87ConditionMask = 0x4700;
   let pending = null;
 
   function checkFrame(frame) {
@@ -78,7 +80,7 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
     return view.getUint16(byteOffset, true);
   }
 
-  function applyStatus(frame, invalid, status) {
+  function applyStatus(frame, invalid, status, cond, condMask) {
     assert.ok(Number.isInteger(invalid) && (invalid === 0 || invalid === 1),
       'soft-float invalid result must be 0 or 1');
     assert.ok(Number.isInteger(status) && status >= 0 && status <= 0xffff && (status & ~X87AdditionalStatusMask) === 0,
@@ -94,6 +96,21 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
         if ((status & (1 << bit)) !== 0) {
           const { view, byteOffset } = frameView(X87FlagsBaseOffset + BigInt(bit), 1, `x87 status bit ${bit}`);
           view.setUint8(byteOffset, 1);
+        }
+      }
+    }
+    if (cond !== undefined || condMask !== undefined) {
+      assert.ok(Number.isInteger(condMask) && condMask >= 0 && condMask <= 0xffff && (condMask & ~X87ConditionMask) === 0,
+        'soft-float x87_cond_mask result must be a valid condition bitmask');
+      assert.ok(Number.isInteger(cond) && cond >= 0 && cond <= 0xffff && (cond & ~condMask) === 0,
+        'soft-float x87_cond result must be masked by x87_cond_mask');
+      if (condMask !== 0) {
+        checkFrame(frame);
+        for (const bit of X87ConditionBits) {
+          if ((condMask & (1 << bit)) !== 0) {
+            const { view, byteOffset } = frameView(X87FlagsBaseOffset + BigInt(bit), 1, `x87 condition bit ${bit}`);
+            view.setUint8(byteOffset, (cond & (1 << bit)) !== 0 ? 1 : 0);
+          }
         }
       }
     }
@@ -128,7 +145,7 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
     assert.ok(result && typeof result === 'object' && !Array.isArray(result), 'soft-float query must return a JSON object');
     const low = resultU64(result.lo, 'soft-float result lo');
     const high = resultU64(result.hi, 'soft-float result hi');
-    applyStatus(frame, result.invalid, result.x87_status);
+    applyStatus(frame, result.invalid, result.x87_status, result.x87_cond, result.x87_cond_mask);
     return { low, high };
   }
 

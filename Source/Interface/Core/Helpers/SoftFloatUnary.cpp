@@ -851,7 +851,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatUnary(GuestF
                              Kind == WasmSoftFloatUnaryOperation::Cos ? 1 : 2;
     X80SoftFloat Primary;
     X80SoftFloat Unused;
-    EvalX87TrigValue(FCW, Input, TrigKind, Frame, false, Primary, Unused);
+    EvalX87TrigValue(FCW, Input, TrigKind, Frame, true, Primary, Unused);
     Result = Primary;
     break;
   }
