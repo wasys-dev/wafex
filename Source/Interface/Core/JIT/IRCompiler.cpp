@@ -4756,7 +4756,8 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
                           uint64_t GuestEntry, fextl::vector<size_t>* SelfReturnCallRelocs,
                           bool HasLocalBudget, bool HasDeferredSyscallR11, WasmFastMemTracker* FastMem,
                           bool IsReturnExit, fextl::vector<size_t>* TailProbeRelocs,
-                          WasmPrivateGlobalMICTracker* PrivateGlobalMIC) {
+                          WasmPrivateGlobalMICTracker* PrivateGlobalMIC,
+                          bool IsIndirectCallExit) {
   if (HasDeferredSyscallR11) {
     EmitFlushDeferredSyscallR11(Function, FastMem);
   }
@@ -5247,7 +5248,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       const std::optional<uint32_t> MicBase =
         PrivateGlobalMIC != nullptr ? PrivateGlobalMIC->Allocate(3u) : std::nullopt;
       const std::optional<uint32_t> MicWay1Base =
-        (IsReturnExit && MicBase.has_value() && PrivateGlobalMIC != nullptr)
+        ((IsReturnExit || IsIndirectCallExit) && MicBase.has_value() && PrivateGlobalMIC != nullptr)
           ? PrivateGlobalMIC->Allocate(3u)
           : std::nullopt;
       const bool Want4WayA =
@@ -5544,7 +5545,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         }
         MicBase = PrivateGlobalMIC != nullptr ? PrivateGlobalMIC->Allocate(3u) : std::nullopt;
         MicWay1Base =
-          (IsReturnExit && MicBase.has_value() && PrivateGlobalMIC != nullptr)
+          ((IsReturnExit || IsIndirectCallExit) && MicBase.has_value() && PrivateGlobalMIC != nullptr)
             ? PrivateGlobalMIC->Allocate(3u)
             : std::nullopt;
         if (ActiveSingleReturnExitModule && IsReturnExit && MicWay1Base.has_value() &&
