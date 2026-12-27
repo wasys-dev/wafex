@@ -41,6 +41,59 @@ namespace {
     return Bits;
   }
 
+  uint32_t RoundedNarrowPairSourceBits(const IR::IRListView& IR, IR::OrderedNodeWrapper Vector, uint32_t RequiredBits,
+                                       const char* Operation) {
+    Require(!Vector.IsInvalid(), "Wasm64 {} received an invalid source vector", Operation);
+    if (Vector.IsImmediate()) {
+      if (RequiredBits == 256) {
+        // An i256 allocated physical FPR is encoded as an immediate register
+        // reference after allocation. Fixed FPRs are architectural XMM values,
+        // so they cannot stand in for an i256 pair here.
+        const IR::PhysicalRegister Register(Vector);
+        Require(Register.AsRegClass() == IR::RegClass::FPR,
+                "Wasm64 {} i256 source must use an allocated FPR pair", Operation);
+        Require(Register.Reg < WasmFPRLocalCount, "Wasm64 {} i256 source FPR {} is out of range", Operation, Register.Reg);
+        return 256;
+      }
+      return 128;
+    }
+
+    const uint32_t Bits = IR::OpSizeAsBits(IR.GetOp<IR::IROp_Header>(Vector)->Size);
+    Require(Bits == 64 || Bits == 128 || Bits == 256,
+            "Wasm64 {} source must be a 64/128/256-bit vector (got {} bits)", Operation, Bits);
+    return Bits;
+  }
+
+  IR::PhysicalRegister RoundedNarrowI256OperandRegister(const IR::IRListView& IR, IR::OrderedNodeWrapper Vector, const char* Operation) {
+    Require(!Vector.IsInvalid(), "Wasm64 {} received an invalid i256 source", Operation);
+    if (!Vector.IsImmediate()) {
+      const IR::OpSize SourceSize = IR.GetOp<IR::IROp_Header>(Vector)->Size;
+      Require(SourceSize == IR::OpSize::i256Bit, "Wasm64 {} i256 source must be 256 bits (got {} bits)", Operation,
+              IR::OpSizeAsBits(SourceSize));
+    }
+
+    const IR::PhysicalRegister Register =
+      Vector.IsImmediate() ? IR::PhysicalRegister(Vector) : IR::PhysicalRegister(IR.GetNode(Vector));
+    Require(Register.AsRegClass() == IR::RegClass::FPR,
+            "Wasm64 {} i256 source must use an allocated FPR pair", Operation);
+    Require(Register.Reg < WasmFPRLocalCount, "Wasm64 {} i256 source FPR {} is out of range", Operation, Register.Reg);
+    return Register;
+  }
+
+  uint32_t RoundedNarrowDestinationHighLocal(IR::Ref CodeNode, const char* Operation) {
+    const IR::PhysicalRegister Destination {CodeNode};
+    Require(Destination.AsRegClass() == IR::RegClass::FPR,
+            "Wasm64 {} i256 result must use an allocated FPR pair", Operation);
+    Require(Destination.Reg < WasmFPRLocalCount, "Wasm64 {} i256 destination FPR {} is out of range", Operation, Destination.Reg);
+    return HighLocalForRegister(Destination);
+  }
+
+  void EmitRoundedNarrowOperandHalf(LoweringContext& Context, IR::OrderedNodeWrapper Vector, uint32_t Half, const char* Operation) {
+    Require(Half < 2, "Wasm64 {} requested invalid i256 source half {}", Operation, Half);
+    const IR::PhysicalRegister Register = RoundedNarrowI256OperandRegister(Context.IR, Vector, Operation);
+    Context.Function.LocalGet(Half == 0 ? LocalForRegister(Register) : HighLocalForRegister(Register));
+  }
+
   void EmitUnsignedShift(CodeEmitter::FunctionEmitter& Function, uint32_t LaneBytes, uint8_t Shift, const char* Operation) {
     Function.I32Const(Shift);
     switch (LaneBytes) {
@@ -162,15 +215,42 @@ namespace {
 
   void EmitVectorRoundedNarrowPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     constexpr const char* Operation = "VRSHRNPair";
-    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 {} 256-bit lowering through paired v128 values is not implemented", Operation);
+    Require(IROp->Size == IR::OpSize::i128Bit || IROp->Size == IR::OpSize::i256Bit,
+            "Wasm64 {} supports only 128-bit or 256-bit results", Operation);
 
     const uint32_t LaneBytes = SourceLaneBytes(IROp->ElementSize, Operation);
     const uint32_t LaneBits = LaneBytes * 8;
     const auto* Op = Context.IR.GetOp<IR::IROp_VRSHRNPair>(CodeNode);
     const uint8_t Shift = Op->BitShift;
     Require(Shift > 0 && Shift <= LaneBits, "Wasm64 {} shift {} is outside 1..{}", Operation, Shift, LaneBits);
-    Require(SourceVectorBits(Context.IR, Op->VectorLower, Operation) >= 128, "Wasm64 {} lower source is narrower than 128 bits", Operation);
-    Require(SourceVectorBits(Context.IR, Op->VectorUpper, Operation) >= 128, "Wasm64 {} upper source is narrower than 128 bits", Operation);
+    const uint32_t ResultBits = IR::OpSizeAsBits(IROp->Size);
+    Require(RoundedNarrowPairSourceBits(Context.IR, Op->VectorLower, ResultBits, Operation) >= ResultBits,
+            "Wasm64 {} lower source is narrower than its {}-bit result", Operation, ResultBits);
+    Require(RoundedNarrowPairSourceBits(Context.IR, Op->VectorUpper, ResultBits, Operation) >= ResultBits,
+            "Wasm64 {} upper source is narrower than its {}-bit result", Operation, ResultBits);
+
+    if (IROp->Size == IR::OpSize::i256Bit) {
+      const uint32_t DestinationLowLocal = RoundedNarrowDestinationLocal(CodeNode);
+      const uint32_t DestinationHighLocal = RoundedNarrowDestinationHighLocal(CodeNode, Operation);
+
+      // Each 128-bit half contributes its narrowed lanes from both inputs.
+      // Keep both output halves on the stack until every source half is read,
+      // so a tied destination cannot overwrite either i256 input early.
+      for (uint32_t Half = 0; Half < 2; ++Half) {
+        EmitRoundedNarrowOperandHalf(Context, Op->VectorLower, Half, Operation);
+        Context.Function.LocalSet(WasmSystemVectorLocal);
+        EmitRoundedNarrowOperandHalf(Context, Op->VectorUpper, Half, Operation);
+        Context.Function.LocalSet(WasmSecondaryVectorLocal);
+
+        EmitRoundedShift(Context.Function, WasmSystemVectorLocal, LaneBytes, Shift, Operation);
+        EmitRoundedShift(Context.Function, WasmSecondaryVectorLocal, LaneBytes, Shift, Operation);
+        Require(Context.Function.I8x16Shuffle(MakePairNarrowShuffle(LaneBytes)),
+                "Wasm64 {} generated an invalid i256 narrowing shuffle", Operation);
+      }
+      Context.Function.LocalSet(DestinationHighLocal);
+      Context.Function.LocalSet(DestinationLowLocal);
+      return;
+    }
 
     const uint32_t DestinationLocal = RoundedNarrowDestinationLocal(CodeNode);
 

@@ -26,14 +26,39 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.plan.outputs.required }}
+      suites: ${{ steps.plan.outputs.suites }}
+      snapshot: ${{ steps.plan.outputs.snapshot }}
+      base: ${{ steps.plan.outputs.base }}
+      fallback: ${{ steps.plan.outputs.fallback }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          LANE: ${{ inputs.lane || (github.event_name == 'push' && 'all') || '' }}
+        run: python3 scripts/ci-plan.py
+      - name: Verify merge planning with shallow checkouts
+        run: python3 test/test_ci_plan.py
+
   units:
-    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["units","spans","scalar","cir","all"]'), inputs.lane)
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'units')
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ (inputs.lane == 'all' || inputs.lane == 'units') && fromJSON('["spans","scalar","cir"]') || fromJSON(format('["{0}"]', inputs.lane)) }}
+        suite: ${{ fromJSON(needs.plan.outputs.suites) }}
         tool: [gcc, clang]
     env:
       CC: ${{ matrix.tool }}
@@ -78,7 +103,8 @@ jobs:
           if-no-files-found: error
 
   memory:
-    if: github.event_name != 'workflow_dispatch' || inputs.lane == 'all' || inputs.lane == 'memory'
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'memory')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -103,7 +129,8 @@ jobs:
           if-no-files-found: error
 
   host-and-v8:
-    if: github.event_name != 'workflow_dispatch' || inputs.lane == 'all' || inputs.lane == 'host'
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'host-and-v8')
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache-host
       CCACHE_MAXSIZE: 450M
@@ -117,6 +144,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: false
+          persist-credentials: false
 
       - name: Initialize External/FEX & required build submodules
         run: |
@@ -185,11 +213,63 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/wafex-guest-ir-test
-          build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test
+          ulimit -c 0
+          test_log="$RUNNER_TEMP/TestGuestIR.log"
+          set +e
+          stdbuf -oL -eL build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test 2>&1 | tee "$test_log"
+          test_status=${PIPESTATUS[0]}
+          set -e
+          if ((test_status == 132)); then
+            echo "TestGuestIR exited on SIGILL (status 132); collecting minimal diagnostics."
+            selected_flags=$(awk -F: '/^flags[[:space:]]*:/ { print $2; exit }' /proc/cpuinfo)
+            printf 'Selected CPU features:'
+            for feature in sse2 ssse3 sse4_1 sse4_2 avx avx2 avx512f avx512bw avx512vl fma bmi1 bmi2 xsave; do
+              case " $selected_flags " in *" $feature "*) printf ' %s' "$feature" ;; esac
+            done
+            printf '\n'
+            last_phase=$(grep -E '^\[PASS\]' "$test_log" | tail -n 1 || true)
+            if test -n "$last_phase"; then
+              printf 'Last completed TestGuestIR phase: %s\n' "$last_phase"
+            else
+              echo 'Last completed TestGuestIR phase: no PASS marker was emitted.'
+            fi
+
+            if ! command -v gdb >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends gdb >/dev/null || true
+            fi
+            if command -v gdb >/dev/null 2>&1; then
+              gdb_log="$RUNNER_TEMP/TestGuestIR-gdb.log"
+              gdb --batch --quiet --return-child-result \
+                -ex 'set pagination off' \
+                -ex 'set confirm off' \
+                -ex 'set print frame-arguments none' \
+                -ex 'handle SIGILL stop print nopass' \
+                -ex 'run' \
+                -ex 'info registers pc' \
+                -ex 'info symbol $pc' \
+                -ex 'x/8i $pc' \
+                -ex 'bt 32' \
+                --args build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test \
+                >"$gdb_log" 2>&1 || true
+              if grep -q 'Program received signal SIGILL' "$gdb_log"; then
+                echo 'Symbolized SIGILL location and stack:'
+                grep -E 'Program received signal SIGILL|^rip[[:space:]]|^#([0-9]+)|^=>|^   0x| in section |No stack' "$gdb_log" | head -n 80 || true
+              else
+                echo 'Batch debugger rerun did not reproduce SIGILL.'
+              fi
+            else
+              echo 'gdb was unavailable; no debugger stack was collected.'
+            fi
+            exit "$test_status"
+          fi
+          if ((test_status != 0)); then
+            exit "$test_status"
+          fi
           WAFEX_GUEST_IR_TEST_DIR=/tmp/wafex-guest-ir-test \
             WAFEX_GUEST_IR_BIN=build-fex-ir/TestGuestIR \
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
           scripts/check-elf-reference.sh build-fex-ir/Bin/WasmIRProbe
+          node test/vector-shift-vpmulhrsw.mjs build-fex-ir/Bin/WasmIRProbe "$RUNNER_TEMP/vpmulhrsw"
 
       - uses: actions/cache/save@v4
         if: always() && !cancelled() && steps.host-cache.outputs.cache-hit != 'true' && steps.host-cache.outputs.cache-primary-key != ''
@@ -217,7 +297,8 @@ jobs:
           if-no-files-found: error
 
   build-wasm64:
-    if: (github.event_name == 'workflow_dispatch' && contains(fromJSON('["all","wasm64","snapshot"]'), inputs.lane)) || github.event_name != 'workflow_dispatch'
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'build-wasm64')
     env:
       CCACHE_MAXSIZE: 600M
       CCACHE_DIR: ${{ github.workspace }}/.ccache-wasm
@@ -232,6 +313,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: false
+          persist-credentials: false
 
       - name: Initialize External/FEX & required build submodules
         run: |
@@ -376,7 +458,7 @@ jobs:
         with:
           node-version: '25.9.0'
       - name: Build the snapshot compiler and both execution profiles
-        if: inputs.lane == 'snapshot' || inputs.lane == 'all'
+        if: needs.plan.outputs.snapshot == 'true'
         env:
           WAFEX_FREESTANDING_CC: clang
           WAFEX_SNAPSHOT_JOBS: '3'
@@ -389,7 +471,7 @@ jobs:
             --output-dir "$RUNNER_TEMP/snapshot"
           ccache -s
       - name: Check both memory widths and translation permissions
-        if: inputs.lane == 'snapshot' || inputs.lane == 'all'
+        if: needs.plan.outputs.snapshot == 'true'
         run: |
           set -euo pipefail
           pkg="$RUNNER_TEMP/snapshot"
@@ -402,7 +484,7 @@ jobs:
           python3 scripts/snapshot-ci/package-inputs.py /tmp/wafex-wasm64-build "$pkg"
           (cd "$pkg" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
-        if: inputs.lane == 'snapshot' || inputs.lane == 'all'
+        if: needs.plan.outputs.snapshot == 'true'
         with:
           name: snapshot-${{ github.sha }}
           path: ${{ runner.temp }}/snapshot/
@@ -423,7 +505,8 @@ jobs:
           key: ${{ steps.wasm-cache.outputs.cache-primary-key }}
 
   build-wasm64-gui:
-    if: (github.event_name == 'workflow_dispatch' && (inputs.lane == 'all' || inputs.lane == 'gui')) || (github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/codex/ci-offload-'))
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'build-wasm64-gui')
     name: Build Wasm64 GUI Bridge (wafex + wafex-server)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -431,6 +514,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: false
+          persist-credentials: false
 
       - name: Initialize External/FEX & required build submodules
         run: |
@@ -736,3 +820,34 @@ jobs:
           path: ${{ runner.temp }}/wafex-wasm64-gui/
           if-no-files-found: error
           retention-days: 14
+
+  pr-gate:
+    if: always()
+    needs: [plan, units, memory, host-and-v8, build-wasm64, build-wasm64-gui]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify the exact set of required jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PLAN_BASE: ${{ needs.plan.outputs.base }}
+          PLAN_FALLBACK: ${{ needs.plan.outputs.fallback }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          enabled = set(json.loads(results['plan']['outputs'].get('required') or '[]')) | {'plan'}
+          failed = enabled - set(results)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              for key in ('SOURCE', 'EVENT_BASE', 'PLAN_BASE', 'PLAN_FALLBACK', 'GITHUB_SHA'):
+                  print(f"- {key} `{os.getenv(key)}`", file=out)
+              for name, job in results.items():
+                  expected = 'success' if name in enabled else 'skipped'
+                  print(f"- {name} {job['result']} (expected {expected})", file=out)
+                  if job['result'] != expected:
+                      failed.add(name)
+          if failed:
+              raise SystemExit(f"Unexpected job results: {sorted(failed)}")
+          PY
