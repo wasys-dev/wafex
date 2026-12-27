@@ -10,6 +10,7 @@
 #include "Interface/Core/Helpers/X87UnaryEdgeState.h"
 
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/Core/X86Enums.h>
 #include "Interface/IR/IR.h"
 
@@ -1099,7 +1100,9 @@ void TestX87SoftFloatCompareC1AndQuiet() {
 
   auto RunCmp = [&](uint16_t FCW, uint32_t Quiet, WasmSoftFloatVector Lhs, WasmSoftFloatVector Rhs,
                     uint64_t ExpRes, uint8_t ExpIE, uint8_t ExpES) {
+    FEXCore::Core::InternalThreadState Thread {};
     FEXCore::Core::CpuStateFrame Frame {};
+    Frame.Thread = &Thread;
     Frame.State.FCW = FCW;
     Frame.State.flags[X87FLAG_C1_LOC] = 1; // stale C1=1 must be cleared on every compare
     const uint64_t Res = WafexSoftFloatCompare(&Frame, Quiet, Lhs, Rhs);
