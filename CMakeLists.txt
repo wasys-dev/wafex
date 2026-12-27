@@ -1122,6 +1122,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME DisplayBridgeABI COMMAND TestDisplayBridgeABI)
 
+  add_executable(TestVDSOParserHelpers unittests/TestVDSOParserHelpers.cpp)
+  target_include_directories(TestVDSOParserHelpers PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME VDSOParserHelpers COMMAND TestVDSOParserHelpers)
+
   add_executable(TestSignalQueueDefer unittests/TestSignalQueueDefer.cpp)
   target_include_directories(TestSignalQueueDefer PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source)
