@@ -59,6 +59,18 @@ inline bool CheckUnaryOperandPreconditions(FEXCore::Core::CpuStateFrame* Frame, 
 // infinite=8, invalid=16) to sticky x87 FSW flags and ES/B if any raised bit
 // is unmasked in FCW. Idempotent with ScopedSoftFloatState on wasm64 and
 // ensures host builds (e.g. WasmIRProbe) also record ZE/OE/UE/PE.
+// Intel SDM Vol. 1 §4.9.1.5: unmasked underflow (UM=0) raises UE (+ ES/B)
+// whenever a finite result is a nonzero subnormal, even when exact (PE=0).
+// Masked UM=1 requires tininess AND inexactness (already set by SoftFloat-3e).
+inline uint8_t WithUnmaskedSubnormalUnderflow(uint16_t FCW, uint8_t SoftFloatFlags, uint16_t SignExp,
+                                               uint64_t Significand) noexcept {
+  if ((FCW & 0x0010u) == 0 && (SignExp & MaxExponent) == 0 && Significand != 0 &&
+      (SoftFloatFlags & (16u | 8u | 4u)) == 0) {
+    return static_cast<uint8_t>(SoftFloatFlags | 2u);
+  }
+  return SoftFloatFlags;
+}
+
 inline bool SignalSoftFloatUnmasked(FEXCore::Core::CpuStateFrame* Frame, uint16_t FCW, uint8_t SoftFloatFlags) noexcept {
   using namespace FEXCore::X86State;
   uint16_t X87MaskBits = 0;

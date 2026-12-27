@@ -76,8 +76,15 @@ namespace {
       return Source;
     }
     ScopedSoftFloatState State {FCW, Frame, true};
-    // FRNDINT records #P when it changes a finite operand.
-    const GuestVector Result = X80SoftFloat(extF80_roundToInt(&State.State, Input, State.State.roundingMode, true));
+    // FRNDINT records #P when it changes a finite operand and C1=1 when |result| > |input|.
+    const X80SoftFloat Rounded(extF80_roundToInt(&State.State, Input, State.State.roundingMode, true));
+    const GuestVector Result = Rounded;
+    const bool Inexact = (State.State.exceptionFlags & softfloat_flag_inexact) != 0;
+    const uint16_t InExp = Input.Top.Exponent & 0x7fffu;
+    const uint16_t ResExp = Rounded.Top.Exponent & 0x7fffu;
+    const bool RoundedUp = Inexact && ResExp < 0x7fffu && InExp < 0x7fffu &&
+      (ResExp > InExp || (ResExp == InExp && Rounded.Significand > Input.Significand));
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
     if (X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags) &&
         (State.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) {
       return Source;
@@ -675,7 +682,8 @@ namespace {
 
     ScopedSoftFloatState SoftState {FCW, Frame};
     const X80SoftFloat Result = EvalSoftFloatBinary(SoftState.State, OpKind, Left, Right);
-    const auto Flags = SoftState.State.exceptionFlags;
+    const auto Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+      FCW, SoftState.State.exceptionFlags, Result.Top.Exponent, Result.Significand);
     X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
     if (((Flags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) ||
         ((Flags & softfloat_flag_infinite) != 0 && (FCW & 0x0004) == 0)) {

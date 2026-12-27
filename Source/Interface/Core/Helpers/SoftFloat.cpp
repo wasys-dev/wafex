@@ -156,8 +156,11 @@ namespace {
     const float128_t Src1_d = X80Left.ToFMax(&State.State);
     const float128_t Src2_d = X80Right.ToFMax(&State.State);
     const float128_t Tmp = f128_mul(&State.State, Src2_d, cephes_f128_log2l(Src1_d));
-    const GuestVector Result = X80SoftFloat(&State.State, Tmp);
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+    const X80SoftFloat ResultX80(&State.State, Tmp);
+    const GuestVector Result = ResultX80;
+    X87UnaryEdge::SignalSoftFloatUnmasked(
+      Frame, FCW, X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+                    FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand));
     return Result;
   }
 
@@ -227,8 +230,11 @@ namespace {
     const float128_t Src1_d = Shifted.ToFMax(&State.State);
     const float128_t Src2_d = X80Right.ToFMax(&State.State);
     const float128_t Tmp = f128_mul(&State.State, Src2_d, cephes_f128_log2l(Src1_d));
-    const GuestVector Result = X80SoftFloat(&State.State, Tmp);
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+    const X80SoftFloat ResultX80(&State.State, Tmp);
+    const GuestVector Result = ResultX80;
+    X87UnaryEdge::SignalSoftFloatUnmasked(
+      Frame, FCW, X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+                    FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand));
     return Result;
   }
 
@@ -290,8 +296,11 @@ namespace {
     const float128_t Src1_d = X80Left.ToFMax(&State.State);
     const float128_t Src2_d = X80Right.ToFMax(&State.State);
     const float128_t Tmp = cephes_f128_atan2l(Src1_d, Src2_d);
-    const GuestVector Result = X80SoftFloat(&State.State, Tmp);
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+    const X80SoftFloat ResultX80(&State.State, Tmp);
+    const GuestVector Result = ResultX80;
+    X87UnaryEdge::SignalSoftFloatUnmasked(
+      Frame, FCW, X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+                    FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand));
     return Result;
   }
 
@@ -310,7 +319,9 @@ namespace {
       ScopedSoftFloatState State {ControlWord, Frame, true};
       const X80SoftFloat Res(extF80_mul(&State.State, X80SoftFloat(L.Sign, L.Exponent, L.Significand),
                                         X80SoftFloat(R.Sign, R.Exponent, R.Significand)));
-      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, ControlWord, State.State.exceptionFlags);
+      X87UnaryEdge::SignalSoftFloatUnmasked(
+        Frame, ControlWord, X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+                              ControlWord, State.State.exceptionFlags, Res.Top.Exponent, Res.Significand));
       return X87Scale::Ext80Value {Res.Top.Sign, Res.Top.Exponent, Res.Significand};
     };
     const X87Scale::Ext80Value Out = X87Scale::ScaleExt80(Frame, FCW, Value, Scale, Mul);
@@ -380,7 +391,10 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatBinary(FEXCo
     case WasmSoftFloatBinary::Divide: Result = X80SoftFloat::FDIV(&State.State, X80Left, X80Right); break;
     default: break;
     }
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+    const X80SoftFloat ResultX80 {Result};
+    const auto Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+      FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand);
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
     if (((State.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) ||
         ((State.State.exceptionFlags & softfloat_flag_infinite) != 0 && (FCW & 0x0004) == 0)) {
       return Left;

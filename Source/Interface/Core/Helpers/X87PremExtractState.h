@@ -13,7 +13,7 @@ namespace FEXCore::CPU {
 // raised exception is unmasked in FCW. Returns true if unmasked.
 inline bool RecordX87PremExtractFlags(FEXCore::Core::CPUState& State, uint16_t FCW, uint16_t Raised) noexcept {
   using namespace FEXCore::X86State;
-  for (unsigned Bit = 0; Bit < 3; ++Bit) {
+  for (unsigned Bit = 0; Bit < 5; ++Bit) {
     if ((Raised & (1u << Bit)) != 0) {
       State.flags[X87FLAG_IE_LOC + Bit] = 1;
     }
@@ -79,11 +79,19 @@ inline X87ExtractValue EvalX87RemainderValue(FEXCore::Core::CPUState& State, uin
       if (Result.OperandDenormal) {
         Raised |= Denormal;
       }
+      constexpr uint16_t Underflow = 0x10;
+      if (!Partial && (Value.SignExponent & MaxExponent) == 0 && Value.Significand != 0 &&
+          (FCW & Underflow) == 0) {
+        Raised |= Underflow;
+      }
     }
     CompletedFinite = true;
   }
 
-  if (!RecordX87PremExtractFlags(State, FCW, Raised) && CompletedFinite) {
+  constexpr uint16_t Underflow = 0x10;
+  const uint16_t Unmasked = static_cast<uint16_t>(Raised & ~FCW);
+  const bool Signaled = RecordX87PremExtractFlags(State, FCW, Raised);
+  if (CompletedFinite && (!Signaled || Unmasked == Underflow)) {
     State.flags[X87FLAG_C2_LOC] = Partial;
     State.flags[X87FLAG_C0_LOC] = Partial ? 0 : (Quotient >> 2) & 1u;
     State.flags[X87FLAG_C3_LOC] = Partial ? 0 : (Quotient >> 1) & 1u;
