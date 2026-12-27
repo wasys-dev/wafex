@@ -1088,22 +1088,36 @@ void TestX87FldFromFloat32And64() {
   auto UnpackSe = [](WasmSoftFloatVector V) -> uint16_t {
     return static_cast<uint16_t>(V[2]);
   };
-  auto RunFld32 = [&](uint16_t FCW, uint32_t Bits, WasmSoftFloatConversion Op) {
+  struct FldFlags {
+    uint8_t flags[FEXCore::X86State::NUM_EFLAG_BITS] {};
+  };
+  struct FldResult {
+    WasmSoftFloatVector Out;
+    FldFlags State;
+  };
+  auto CaptureFlags = [](const FEXCore::Core::CpuStateFrame& Frame) -> FldFlags {
+    FldFlags Res {};
+    for (size_t i = 0; i < FEXCore::X86State::NUM_EFLAG_BITS; ++i) {
+      Res.flags[i] = Frame.State.flags[i];
+    }
+    return Res;
+  };
+  auto RunFld32 = [&](uint16_t FCW, uint32_t Bits, WasmSoftFloatConversion Op) -> FldResult {
     FEXCore::Core::CpuStateFrame Frame {};
     Frame.State.FCW = FCW;
     Frame.State.flags[X87FLAG_C1_LOC] = 1; // stale C1=1
     const auto Input = std::bit_cast<WasmSoftFloatVector>(std::array<uint32_t, 4> {Bits, 0U, 0U, 0U});
     const WasmSoftFloatVector Out = WafexSoftFloatConvert(&Frame, static_cast<uint32_t>(Op), Input);
-    return std::pair {Out, Frame};
+    return {Out, CaptureFlags(Frame)};
   };
-  auto RunFld64 = [&](uint16_t FCW, uint64_t Bits, WasmSoftFloatConversion Op) {
+  auto RunFld64 = [&](uint16_t FCW, uint64_t Bits, WasmSoftFloatConversion Op) -> FldResult {
     FEXCore::Core::CpuStateFrame Frame {};
     Frame.State.FCW = FCW;
     Frame.State.flags[X87FLAG_C1_LOC] = 1; // stale C1=1
     const auto Input = std::bit_cast<WasmSoftFloatVector>(
       std::array<uint32_t, 4> {static_cast<uint32_t>(Bits), static_cast<uint32_t>(Bits >> 32), 0U, 0U});
     const WasmSoftFloatVector Out = WafexSoftFloatConvert(&Frame, static_cast<uint32_t>(Op), Input);
-    return std::pair {Out, Frame};
+    return {Out, CaptureFlags(Frame)};
   };
 
   constexpr uint64_t IntBit = UINT64_C(0x8000000000000000);
