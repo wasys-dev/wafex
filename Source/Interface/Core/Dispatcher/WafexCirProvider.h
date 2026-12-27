@@ -119,7 +119,7 @@ static inline uint32_t WafexCirProviderEmitBlock(uint64_t guest_pc,
             insns += 1u;
             term = 1u; /* WAFEX_CIR3_TERM_DIRECT_JMP */
             ft_target = guest_pc + off;
-            tk_target = (uint64_t)((int64_t)(guest_pc + off) + rel);
+            tk_target = (guest_pc + off) + (uint64_t)rel;
             ended = 1;
             break;
         }
@@ -131,7 +131,7 @@ static inline uint32_t WafexCirProviderEmitBlock(uint64_t guest_pc,
             insns += 1u;
             term = 1u; /* WAFEX_CIR3_TERM_DIRECT_JMP */
             ft_target = guest_pc + off;
-            tk_target = (uint64_t)((int64_t)(guest_pc + off) + rel);
+            tk_target = (guest_pc + off) + (uint64_t)rel;
             ended = 1;
             break;
         }

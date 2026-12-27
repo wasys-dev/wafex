@@ -3288,8 +3288,10 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
             return Reject(Input.EntryRIP, std::move(E), "Ror");
           }
         }
-        LastFlagRecIdx = Records.size() - 1u;
-        LastFlagDstSlot = *Dst;
+        // H3 W442: RotateNzcv rejects kCir3FlagWritePF (0x04 -> ERR_BAD_FLAGS_MODE);
+        // clear LastFlag* so a subsequent OP_STOREPF emits standalone StorePf instead.
+        LastFlagRecIdx.reset();
+        LastFlagDstSlot.reset();
         LastFlagWasAddOrAnd = false;
         LastFlagWasNarrowSubNZCV = false;
         LastFlagWasNarrowTestNZ = false;
@@ -4243,19 +4245,21 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         const size_t TargetIdx = (LastFlagWasNarrowSubNZCV && LastPlainSubRecIdx.has_value())
                                      ? *LastPlainSubRecIdx
                                      : *LastFlagRecIdx;
-        auto& Rec = Records[TargetIdx];
-        if (Rec.Op == static_cast<uint8_t>(Cir3Op::Add) ||
-            Rec.Op == static_cast<uint8_t>(Cir3Op::Sub) ||
-            Rec.Op == static_cast<uint8_t>(Cir3Op::AdcSbb)) {
-          if (PendingAfHelper && ValSlot && *ValSlot == PendingAfHelper->Slot) {
-            PendingAfHelper.reset();
-            Rec.FlagsMode |= kCir3FlagWriteAF;
-            break;
-          }
-          if (!PendingAfHelper && ValSlot && *ValSlot == Rec.Src &&
-              (Rec.FlagsMode & kCir3FlagImmMode) != 0u && (Rec.Imm & 0x10u) == 0u) {
-            Rec.FlagsMode |= kCir3FlagWriteAF;
-            break;
+        if (TargetIdx < Records.size()) {
+          auto& Rec = Records[TargetIdx];
+          if (Rec.Op == static_cast<uint8_t>(Cir3Op::Add) ||
+              Rec.Op == static_cast<uint8_t>(Cir3Op::Sub) ||
+              Rec.Op == static_cast<uint8_t>(Cir3Op::AdcSbb)) {
+            if (PendingAfHelper && ValSlot && *ValSlot == PendingAfHelper->Slot) {
+              PendingAfHelper.reset();
+              Rec.FlagsMode |= kCir3FlagWriteAF;
+              break;
+            }
+            if (!PendingAfHelper && ValSlot && *ValSlot == Rec.Src &&
+                (Rec.FlagsMode & kCir3FlagImmMode) != 0u && (Rec.Imm & 0x10u) == 0u) {
+              Rec.FlagsMode |= kCir3FlagWriteAF;
+              break;
+            }
           }
         }
       }
@@ -4291,8 +4295,14 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     case FEXCore::IR::IROps::OP_STOREPF: {
       const auto PfNode = IR.GetOp<FEXCore::IR::IROp_StorePF>(CN)->Value;
       const auto ValSlot = TryResolveRegSlot(IR, PfNode);
-      if (LastFlagRecIdx && ValSlot) {
-        if (LastFlagDstSlot && *ValSlot == *LastFlagDstSlot) {
+      if (LastFlagRecIdx && *LastFlagRecIdx < Records.size() && ValSlot) {
+        const Cir3Op LastOp = static_cast<Cir3Op>(Records[*LastFlagRecIdx].Op);
+        const bool SupportsWritePF =
+            (LastOp == Cir3Op::Add || LastOp == Cir3Op::Sub ||
+             LastOp == Cir3Op::And || LastOp == Cir3Op::Or || LastOp == Cir3Op::Xor ||
+             LastOp == Cir3Op::Shl || LastOp == Cir3Op::Shr || LastOp == Cir3Op::Sar ||
+             LastOp == Cir3Op::AdcSbb || LastOp == Cir3Op::ShiftNzcv);
+        if (SupportsWritePF && LastFlagDstSlot && *ValSlot == *LastFlagDstSlot) {
           Records[*LastFlagRecIdx].FlagsMode |= kCir3FlagWritePF;
           break;
         }
@@ -4370,6 +4380,8 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
             PendingAdcExitCarryInvert = false;
             LastFlagRecIdx.reset();
             LastFlagDstSlot.reset();
+            LastPlainSubRecIdx.reset();
+            LastPlainSubDstSlot.reset();
             break;
           }
         }
@@ -4388,6 +4400,8 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
             PendingAdcExitCarryInvert = false;
             LastFlagRecIdx.reset();
             LastFlagDstSlot.reset();
+            LastPlainSubRecIdx.reset();
+            LastPlainSubDstSlot.reset();
             break;
           }
         }
