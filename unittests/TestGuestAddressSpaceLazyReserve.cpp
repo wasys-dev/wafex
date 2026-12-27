@@ -595,7 +595,7 @@ int main() {
     CHECK(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqAfterFirstMark);
 
     {
-      WasmGuestMemoryReadGuard ReadGuard;
+      FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
       const auto Info = AddressSpace.TryGetFastPathPageLocked(RwxLowPage, ReadGuard);
       CHECK(Info.has_value());
       CHECK((Info->Perms & WasmGuestAddressSpace::Read) != 0);
@@ -643,7 +643,7 @@ int main() {
     CHECK(AddressSpace.MarkCodePagesAndCheckGeneration(RwxHighPages, Gen1));
     CHECK(AddressSpace.GetTrackedCodePageCountFast() == 1);
     {
-      WasmGuestMemoryReadGuard ReadGuard;
+      FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
       const auto Info = AddressSpace.TryGetFastPathPageLocked(RwxHighPage, ReadGuard);
       CHECK(Info.has_value());
       CHECK((Info->Perms & WasmGuestAddressSpace::Write) == 0);
@@ -667,7 +667,7 @@ int main() {
     CHECK(AddressSpace.MarkCodePagesAndCheckGeneration(SharedExecPages, Gen2));
     CHECK(AddressSpace.GetTrackedCodePageCountFast() == 1);
     {
-      WasmGuestMemoryReadGuard ReadGuard;
+      FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
       CHECK(AddressSpace.IsTrackedCodePageLocked(SharedWriteAlias));
       CHECK(!AddressSpace.IsTrackedCodePageLocked(SharedExecAlias));
       const auto Info = AddressSpace.TryGetFastPathPageLocked(SharedWriteAlias, ReadGuard);
@@ -719,7 +719,7 @@ int main() {
     auto* FlatWP = TrackingAS.GetOrCreateFlatWritePages();
     CHECK(FlatWP != nullptr);
     FlatWP[TrackedPage >> 12].store(0x2002'0000ULL, std::memory_order_release);
-    const uint64_t EpochBefore = GlobalGuestMemoryEpoch.load(std::memory_order_acquire);
+    const uint64_t EpochBefore = FEXCore::CPU::GlobalGuestMemoryEpoch.load(std::memory_order_acquire);
 
     WasmGuestAddressSpace::Mapping Tracked = Untracked;
     Tracked.FileSource = FileMap->FileSource;
@@ -732,9 +732,9 @@ int main() {
     CHECK(TrackingAS.PublishMappings(std::move(Prepared)) == 0);
 
     CHECK(FlatWP[TrackedPage >> 12].load(std::memory_order_acquire) == 0);
-    CHECK(GlobalGuestMemoryEpoch.load(std::memory_order_acquire) > EpochBefore);
+    CHECK(FEXCore::CPU::GlobalGuestMemoryEpoch.load(std::memory_order_acquire) > EpochBefore);
     {
-      WasmGuestMemoryReadGuard ReadGuard;
+      FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
       const auto TrWrite = TrackingAS.TranslateWriteLocked(TrackedPage + 16, 4, ReadGuard);
       CHECK(TrWrite.Kind == WasmGuestAddressSpace::CheckKind::None);
       CHECK(TrWrite.RequiresWriteTracking);
