@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/Helpers/SoftFloat.h"
 #include "X87BinaryEdgeState.h"
+#include "X87BinaryUnmaskedScale.h"
 #include "X87IntegerEdgeState.h"
 #include "X87PremExtractState.h"
 #include "X87ScaleState.h"
@@ -482,6 +483,8 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatBinary(FEXCo
                                BinaryOperation == WasmSoftFloatBinary::Multiply ||
                                BinaryOperation == WasmSoftFloatBinary::Divide;
   if (BasicArithmetic) {
+    using namespace FEXCore::X86State;
+    Frame->State.flags[X87FLAG_C1_LOC] = 0;
     const bool DivideByZeroPrecedence =
       BinaryOperation == WasmSoftFloatBinary::Divide && IsDenormalExt80(Left) && IsZeroExt80(Right);
     bool ReturnIndefinite = false;
@@ -495,25 +498,89 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatBinary(FEXCo
     if (Frame->Thread) {
       FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
     }
+    const auto EvalBasic = [&](softfloat_state& EvalState, const X80SoftFloat& L, const X80SoftFloat& R) -> X80SoftFloat {
+      switch (BinaryOperation) {
+      case WasmSoftFloatBinary::Add: return X80SoftFloat(X80SoftFloat::FADD(&EvalState, L, R));
+      case WasmSoftFloatBinary::Subtract: return X80SoftFloat(X80SoftFloat::FSUB(&EvalState, L, R));
+      case WasmSoftFloatBinary::Multiply: return X80SoftFloat(X80SoftFloat::FMUL(&EvalState, L, R));
+      case WasmSoftFloatBinary::Divide: return X80SoftFloat(X80SoftFloat::FDIV(&EvalState, L, R));
+      default: UnknownOperation("x87 binary", Operation);
+      }
+    };
+    const uint8_t OpKind = BinaryOperation == WasmSoftFloatBinary::Add ? 0u
+                         : BinaryOperation == WasmSoftFloatBinary::Subtract ? 1u
+                         : BinaryOperation == WasmSoftFloatBinary::Multiply ? 2u : 3u;
+
     ScopedSoftFloatState State {FCW, Frame};
     const X80SoftFloat X80Left {LHS};
     const X80SoftFloat X80Right {RHS};
-    switch (BinaryOperation) {
-    case WasmSoftFloatBinary::Add: Result = X80SoftFloat::FADD(&State.State, X80Left, X80Right); break;
-    case WasmSoftFloatBinary::Subtract: Result = X80SoftFloat::FSUB(&State.State, X80Left, X80Right); break;
-    case WasmSoftFloatBinary::Multiply: Result = X80SoftFloat::FMUL(&State.State, X80Left, X80Right); break;
-    case WasmSoftFloatBinary::Divide: Result = X80SoftFloat::FDIV(&State.State, X80Left, X80Right); break;
-    default: break;
-    }
-    const X80SoftFloat ResultX80 {Result};
+    const X80SoftFloat ResultX80 = EvalBasic(State.State, X80Left, X80Right);
     const auto Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
       FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand);
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
-    if (((State.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) ||
-        ((State.State.exceptionFlags & softfloat_flag_infinite) != 0 && (FCW & 0x0004) == 0)) {
+    if (((Flags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) ||
+        ((Flags & softfloat_flag_infinite) != 0 && (FCW & 0x0004) == 0)) {
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
       return Left;
     }
-    return ToWasmVector(Result);
+
+    const bool UnmaskedOe = (Flags & softfloat_flag_overflow) != 0 && (FCW & 0x0008u) == 0;
+    const bool UnmaskedUe = (Flags & softfloat_flag_underflow) != 0 && (FCW & 0x0010u) == 0;
+    if (UnmaskedOe || UnmaskedUe) {
+      softfloat_state BaseState = State.State;
+      // Clear pre-rescale flags before ScopedSoftFloatState exits so an exact
+      // exponent-adjusted overflow/underflow does not spuriously set sticky PE.
+      State.State.exceptionFlags = 0;
+      const auto Plan = X87BinaryUnmasked::BuildRescalePlan(
+        OpKind,
+        {X80Left.Top.Sign, X80Left.Top.Exponent, X80Left.Significand},
+        {X80Right.Top.Sign, X80Right.Top.Exponent, X80Right.Significand},
+        {ResultX80.Top.Sign, ResultX80.Top.Exponent, ResultX80.Significand},
+        UnmaskedOe);
+      if (Plan.Mode == X87BinaryUnmasked::RescaleMode::ReevaluateOperands) {
+        const X80SoftFloat ScaledLeft(Plan.Left.Sign, Plan.Left.Exponent, Plan.Left.Significand);
+        const X80SoftFloat ScaledRight(Plan.Right.Sign, Plan.Right.Exponent, Plan.Right.Significand);
+        softfloat_state RescaleState = BaseState;
+        RescaleState.exceptionFlags = 0;
+        const X80SoftFloat ScaledResult = EvalBasic(RescaleState, ScaledLeft, ScaledRight);
+        const uint8_t ScaledInexact = RescaleState.exceptionFlags & softfloat_flag_inexact;
+        const uint8_t EffectiveFlags = static_cast<uint8_t>((Flags & ~softfloat_flag_inexact) | ScaledInexact);
+        X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, EffectiveFlags);
+        if (ScaledInexact != 0 && ScaledResult.Top.Exponent < 0x7fffu) {
+          softfloat_state TruncState = BaseState;
+          TruncState.roundingMode = softfloat_round_minMag;
+          TruncState.exceptionFlags = 0;
+          const X80SoftFloat TruncResult = EvalBasic(TruncState, ScaledLeft, ScaledRight);
+          const bool RoundedUp = ScaledResult.Top.Exponent > TruncResult.Top.Exponent ||
+                                 (ScaledResult.Top.Exponent == TruncResult.Top.Exponent && ScaledResult.Significand > TruncResult.Significand);
+          Frame->State.flags[X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
+        }
+        return ToWasmVector(ScaledResult);
+      }
+      if (Plan.Mode == X87BinaryUnmasked::RescaleMode::ExactResultShift) {
+        const X80SoftFloat Shifted(Plan.ExactResult.Sign, Plan.ExactResult.Exponent, Plan.ExactResult.Significand);
+        const uint8_t EffectiveFlags = static_cast<uint8_t>(Flags & ~softfloat_flag_inexact);
+        X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, EffectiveFlags);
+        return ToWasmVector(Shifted);
+      }
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
+      return ToWasmVector(ResultX80);
+    }
+
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
+    if ((Flags & softfloat_flag_inexact) != 0) {
+      if (ResultX80.Top.Exponent == 0x7fffu && (Flags & softfloat_flag_overflow) != 0) {
+        Frame->State.flags[X87FLAG_C1_LOC] = 1;
+      } else if (ResultX80.Top.Exponent < 0x7fffu) {
+        softfloat_state TruncState = State.State;
+        TruncState.roundingMode = softfloat_round_minMag;
+        TruncState.exceptionFlags = 0;
+        const X80SoftFloat TruncResult = EvalBasic(TruncState, X80Left, X80Right);
+        const bool RoundedUp = ResultX80.Top.Exponent > TruncResult.Top.Exponent ||
+                               (ResultX80.Top.Exponent == TruncResult.Top.Exponent && ResultX80.Significand > TruncResult.Significand);
+        Frame->State.flags[X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
+      }
+    }
+    return ToWasmVector(ResultX80);
   }
 
   switch (BinaryOperation) {

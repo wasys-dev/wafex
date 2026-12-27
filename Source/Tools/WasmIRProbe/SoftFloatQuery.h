@@ -98,6 +98,12 @@ namespace Detail {
   inline uint32_t SoftFloatConditionMask(bool Binary, bool Unary, uint32_t Operation,
                                          const FEXCore::Core::CpuStateFrame& Frame, uint16_t FCW) noexcept {
     using namespace FEXCore::X86State;
+    if (Binary && (Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::Add) ||
+                   Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::Subtract) ||
+                   Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::Multiply) ||
+                   Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::Divide))) {
+      return 0x0200u;
+    }
     if (Binary && (Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::Fprem) ||
                    Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::Fprem1))) {
       const bool UnmaskedIE = Frame.State.flags[X87FLAG_IE_LOC] != 0 && (FCW & 0x0001u) == 0;
@@ -105,6 +111,9 @@ namespace Detail {
       return (UnmaskedIE || UnmaskedDE) ? 0x0600u : 0x4700u;
     }
     if (Unary) {
+      if (Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::BCDLoad)) {
+        return 0x0200u;
+      }
       if (Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::Sin) ||
           Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::Cos) ||
           Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::Tan)) {

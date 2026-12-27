@@ -980,7 +980,10 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatUnary(GuestF
     Result = Primary;
     break;
   }
-  case WasmSoftFloatUnaryOperation::BCDLoad: Result = OpHandlers<IR::OP_F80BCDLOAD>::handle(FCW, Source, Frame); break;
+  case WasmSoftFloatUnaryOperation::BCDLoad:
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
+    Result = OpHandlers<IR::OP_F80BCDLOAD>::handle(FCW, Source, Frame);
+    break;
   case WasmSoftFloatUnaryOperation::BCDStore: {
     const auto Words = ToWords(Value);
     const uint64_t Significand = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
