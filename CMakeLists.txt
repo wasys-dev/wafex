@@ -1127,6 +1127,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME SignalQueueDefer COMMAND TestSignalQueueDefer)
 
+  add_executable(TestThunkHelpers unittests/TestThunkHelpers.cpp)
+  target_include_directories(TestThunkHelpers PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME ThunkHelpers COMMAND TestThunkHelpers)
+
   add_executable(TestWasmThreadPool
     unittests/TestWasmThreadPool.cpp
     Source/Tools/LinuxEmulation/WasmThreadPool.cpp)
