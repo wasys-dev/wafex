@@ -1088,17 +1088,19 @@ void TestX87FldFromFloat32And64() {
   auto UnpackSe = [](WasmSoftFloatVector V) -> uint16_t {
     return static_cast<uint16_t>(V[2]);
   };
-  struct FldFlags {
-    uint8_t flags[FEXCore::X86State::NUM_EFLAG_BITS] {};
+  struct FldFrameSnapshot {
+    struct {
+      uint8_t flags[FEXCore::X86State::NUM_EFLAG_BITS] {};
+    } State;
   };
   struct FldResult {
     WasmSoftFloatVector Out;
-    FldFlags State;
+    FldFrameSnapshot Frame;
   };
-  auto CaptureFlags = [](const FEXCore::Core::CpuStateFrame& Frame) -> FldFlags {
-    FldFlags Res {};
+  auto CaptureFlags = [](const FEXCore::Core::CpuStateFrame& Frame) -> FldFrameSnapshot {
+    FldFrameSnapshot Res {};
     for (size_t i = 0; i < FEXCore::X86State::NUM_EFLAG_BITS; ++i) {
-      Res.flags[i] = Frame.State.flags[i];
+      Res.State.flags[i] = Frame.State.flags[i];
     }
     return Res;
   };
