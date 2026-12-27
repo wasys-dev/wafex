@@ -132,6 +132,18 @@ void TestSSEFloatGuards() {
   const std::string HalfSrc = ReadFileStr(Root + "Source/Interface/Core/Helpers/SSEHalf.cpp");
   assert(HalfSrc.find("ShouldRoundIncrement(") != std::string::npos);
   assert(HalfSrc.find("ApplyUnmaskedExceptionPriority(Frame->State.mxcsr, NewFlags)") != std::string::npos);
+
+  const std::string NtSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/NonTemporalMemoryOps.cpp");
+  const size_t NtFirst = NtSrc.find("Context.EmitColdEdgeFlagReplay()");
+  assert(NtFirst != std::string::npos);
+  assert(NtSrc.find("Context.EmitColdEdgeFlagReplay()", NtFirst + 1) != std::string::npos);
+
+  const std::string VtSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/VectorMemoryTransferOps.cpp");
+  assert(VtSrc.find("Context.EmitColdEdgeFlagReplay()") != std::string::npos);
+
+  const std::string IrcSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/IRCompiler.cpp");
+  assert(IrcSrc.find("IROp->Op == IR::IROps::OP_VLOADNONTEMPORAL || IROp->Op == IR::IROps::OP_WASMVLOADNONTEMPORAL") != std::string::npos);
+  assert(IrcSrc.find("case IR::IROps::OP_WASMVLOADNONTEMPORAL:") != std::string::npos);
 }
 } // namespace
 
