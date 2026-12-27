@@ -306,6 +306,61 @@ void EmitLaneCompareResult(LoweringContext &Context, IR::Ref CodeNode,
   Function.LocalSet(VectorFloatCompareDestinationLocal(CodeNode));
 }
 
+  // Z3-w332: Push v128 lane mask where lane != 0 iff lane is subnormal or NaN
+  // (IE/DE or DAZ-affected). Uses WasmMemoryVectorLocal only.
+  void EmitSpecialLaneMask(CodeEmitter::FunctionEmitter& Function, uint32_t VecLocal, bool IsF32) {
+    Function.LocalGet(VecLocal);
+    if (IsF32) {
+      Function.I32Const(INT32_C(0x7fffffff));
+      Function.I32x4Splat();
+      Function.V128And();
+      Function.LocalTee(WasmMemoryVectorLocal);
+      Function.I32Const(0);
+      Function.I32x4Splat();
+      Function.I32x4GtS();
+      Function.I32Const(INT32_C(0x00800000));
+      Function.I32x4Splat();
+      Function.LocalGet(WasmMemoryVectorLocal);
+      Function.I32x4GtS();
+      Function.V128And();
+      Function.LocalGet(WasmMemoryVectorLocal);
+      Function.I32Const(INT32_C(0x7f800000));
+      Function.I32x4Splat();
+      Function.I32x4GtS();
+      Function.V128Or();
+    } else {
+      Function.I64Const(INT64_C(0x7fffffffffffffff));
+      Function.I64x2Splat();
+      Function.V128And();
+      Function.LocalTee(WasmMemoryVectorLocal);
+      Function.I64Const(0);
+      Function.I64x2Splat();
+      Function.I64x2GtS();
+      Function.I64Const(INT64_C(0x0010000000000000));
+      Function.I64x2Splat();
+      Function.LocalGet(WasmMemoryVectorLocal);
+      Function.I64x2GtS();
+      Function.V128And();
+      Function.LocalGet(WasmMemoryVectorLocal);
+      Function.I64Const(INT64_C(0x7ff0000000000000));
+      Function.I64x2Splat();
+      Function.I64x2GtS();
+      Function.V128Or();
+    }
+  }
+
+  void EmitNoSpecialLanesInPair(CodeEmitter::FunctionEmitter& Function, uint32_t Vec1Local, uint32_t Vec2Local, bool IsF32) {
+    EmitSpecialLaneMask(Function, Vec1Local, IsF32);
+    EmitSpecialLaneMask(Function, Vec2Local, IsF32);
+    Function.V128Or();
+    Function.LocalTee(WasmMemoryVectorLocal);
+    Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract low special-lane mask");
+    Function.LocalGet(WasmMemoryVectorLocal);
+    Require(Function.I64x2ExtractLane(1), "Wasm64 could not extract high special-lane mask");
+    Function.I64Or();
+    Function.I64Eqz();
+  }
+
 void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
                                   IR::OrderedNodeWrapper Vector1,
                                   IR::OrderedNodeWrapper Vector2,
@@ -325,6 +380,13 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
   const uint32_t LaneCount = RegisterBytes / ElementBytes;
 
   if (RegisterSize == IR::OpSize::i128Bit) {
+    // Z3-w332: Snapshot inputs and guard 0x1F80/0x9FC0 fast paths against
+    // subnormal/NaN lanes so sticky MXCSR IE/DE match hardware.
+    EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+    Function.LocalSet(WasmSystemVectorLocal);
+    EmitVectorValue(Function, Context.IR, Vector2, Context.GuestEntry);
+    Function.LocalSet(WasmSecondaryVectorLocal);
+
     if (Context.HasHoistedDefaultMxcsr) {
       Function.LocalGet(WasmDefaultMxcsrLocal);
       Function.I32WrapI64();
@@ -338,6 +400,8 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
       Function.I64Const(0x1F80);
       Function.I64Eq();
     }
+    EmitNoSpecialLanesInPair(Function, WasmSystemVectorLocal, WasmSecondaryVectorLocal, IsF32);
+    Function.I32And();
     Function.IfLikely();
     if (!IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
       if (Kind == FloatCompareKind::Ordered || Kind == FloatCompareKind::Unordered) {
@@ -387,6 +451,8 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
     Function.Else();
     // x86 cmpps/cmppd under MXCSR=0x9FC0 apply DAZ to inputs ONLY (output is an integer mask).
     EmitCheckFtzDazMXCSR(Context);
+    EmitNoSpecialLanesInPair(Function, WasmSystemVectorLocal, WasmSecondaryVectorLocal, IsF32);
+    Function.I32And();
     Function.IfLikely();
     if (!IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
       EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
