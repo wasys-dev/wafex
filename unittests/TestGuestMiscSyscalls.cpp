@@ -780,7 +780,6 @@ int main() {
     const std::size_t KillGuardPos = SigDelSrc.find("if (Action && (Signal == SIGKILL || Signal == SIGSTOP))");
     const std::size_t OldActPos = SigDelSrc.find("*OldAction = HostHandlers[Signal].GuestAction;");
     assert(KillGuardPos != std::string::npos && OldActPos != std::string::npos && KillGuardPos < OldActPos);
-    const std::string VdsoSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/VDSO_Emulation.cpp");
     assert(VdsoSrc.find("if (DynamicSymbolHeader->sh_entsize == 0)") != std::string::npos);
     assert(VdsoSrc.find("Location >= PageSizeU; Location -= PageSizeU") != std::string::npos);
     assert(VdsoSrc.find("VDSOHint < PageSizeU") != std::string::npos);
