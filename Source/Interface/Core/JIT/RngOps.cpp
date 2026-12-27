@@ -23,6 +23,19 @@ void EmitRandom(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Heade
   const auto* RDRAND = Context.IR.GetOp<IR::IROp_RDRAND>(CodeNode);
   Require(RDRAND != nullptr, "Wasm64 RDRAND lowering missing RDRAND payload");
 
+  // Normalize deferred CF and flush local budget before the foreign call so an
+  // early Continue on signal-restore mismatch sees exact state, and avoid
+  // leaving a stale PendingCarryInvert after RDRAND overwrites WasmNZCVLocal.
+  if (Context.PendingCarryInvert) {
+    Context.Function.LocalGet(WasmNZCVLocal);
+    Context.Function.I32Const(1 << 29);
+    Context.Function.I32Xor();
+    Context.Function.LocalSet(WasmNZCVLocal);
+    Context.PendingCarryInvert = false;
+  }
+  if (Context.HasLocalBudget) {
+    EmitFlushLocalBudget(Context.Function);
+  }
   // The host call may clobber anything not materialized in CpuStateFrame.
   EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
   EmitPublishGuestRIP(Context.Function);

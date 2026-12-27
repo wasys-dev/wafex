@@ -40,6 +40,17 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     const auto* CPUID = IR.GetOp<IR::IROp_CPUID>(CodeNode);
     Require(CPUID != nullptr, "Wasm64 CPUID lowering missing CPUID payload");
 
+    if (PendingCarryInvert) {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(1 << 29);
+      Function.I32Xor();
+      Function.LocalSet(WasmNZCVLocal);
+      PendingCarryInvert = false;
+    }
+    EmitChargeCurrentBlockBudget(*this);
+    if (HasLocalBudget) {
+      EmitFlushLocalBudget(Function);
+    }
     EmitMaterializeGuestRegisters(Function, UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
@@ -85,6 +96,16 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     const auto* XGetBV = IR.GetOp<IR::IROp_XGetBV>(CodeNode);
     Require(XGetBV != nullptr, "Wasm64 XGetBV lowering missing XGetBV payload");
 
+    if (PendingCarryInvert) {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(1 << 29);
+      Function.I32Xor();
+      Function.LocalSet(WasmNZCVLocal);
+      PendingCarryInvert = false;
+    }
+    if (HasLocalBudget) {
+      EmitFlushLocalBudget(Function);
+    }
     EmitMaterializeGuestRegisters(Function, UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
@@ -114,6 +135,16 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     const auto* CycleCounter = IR.GetOp<IR::IROp_CycleCounter>(CodeNode);
     Require(CycleCounter != nullptr, "Wasm64 cycle-counter lowering missing CycleCounter payload");
 
+    if (PendingCarryInvert) {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(1 << 29);
+      Function.I32Xor();
+      Function.LocalSet(WasmNZCVLocal);
+      PendingCarryInvert = false;
+    }
+    if (HasLocalBudget) {
+      EmitFlushLocalBudget(Function);
+    }
     EmitMaterializeGuestRegisters(Function, UsedRegisters);
     EmitPublishGuestRIP(Function);
     if (CycleCounter->SelfSynchronizingLoads) {
