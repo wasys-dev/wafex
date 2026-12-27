@@ -62,8 +62,12 @@ struct WafexRun {
 // (12 bytes for wasm32 pointers, 16 bytes for wasm64 pointers). The optional
 // rebind counter is separately size-gated by the second size macro below.
 #ifdef __cplusplus
+#define WAFEX_DISPATCH_ASSERT static_assert
+#define WAFEX_DISPATCH_ALIGNAS alignas
 #define WAFEX_SNAPSHOT_DISPATCH_NOEXCEPT noexcept
 #else
+#define WAFEX_DISPATCH_ASSERT _Static_assert
+#define WAFEX_DISPATCH_ALIGNAS _Alignas
 #define WAFEX_SNAPSHOT_DISPATCH_NOEXCEPT
 #endif
 typedef int (*WafexSnapshotLookupBlockWithSnapshotFn)(
@@ -78,7 +82,7 @@ typedef int (*WafexSnapshotLookupBlockWithSnapshotFn)(
 #ifndef WAFEX_RESOLVED_TAIL_CACHE_SIZE
 #define WAFEX_RESOLVED_TAIL_CACHE_SIZE 1024u
 #endif
-_Static_assert(WAFEX_RESOLVED_TAIL_CACHE_SIZE >= 64u &&
+WAFEX_DISPATCH_ASSERT(WAFEX_RESOLVED_TAIL_CACHE_SIZE >= 64u &&
                    (WAFEX_RESOLVED_TAIL_CACHE_SIZE &
                     (WAFEX_RESOLVED_TAIL_CACHE_SIZE - 1u)) == 0u,
                "WAFEX_RESOLVED_TAIL_CACHE_SIZE must be a power of two >= 64");
@@ -121,7 +125,7 @@ struct WafexResolvedTailCache {
 #ifndef WAFEX_INLINE_WASM_TAIL_CACHE_SIZE
 #define WAFEX_INLINE_WASM_TAIL_CACHE_SIZE 65536u
 #endif
-_Static_assert(WAFEX_INLINE_WASM_TAIL_CACHE_SIZE >= 65536u &&
+WAFEX_DISPATCH_ASSERT(WAFEX_INLINE_WASM_TAIL_CACHE_SIZE >= 65536u &&
                    (WAFEX_INLINE_WASM_TAIL_CACHE_SIZE &
                     (WAFEX_INLINE_WASM_TAIL_CACHE_SIZE - 1u)) == 0u,
                "WAFEX_INLINE_WASM_TAIL_CACHE_SIZE must be a power of two >= 65536");
@@ -136,12 +140,12 @@ struct WafexInlineWasmTailCacheEntry {
     uint32_t slot;
     uint32_t epoch;
 };
-_Static_assert(sizeof(struct WafexInlineWasmTailCacheEntry) == 16u,
+WAFEX_DISPATCH_ASSERT(sizeof(struct WafexInlineWasmTailCacheEntry) == 16u,
                "WafexInlineWasmTailCacheEntry must be 16 bytes");
-_Static_assert(WAFEX_INLINE_WASM_TAIL_CACHE_SIZE == 65536u,
+WAFEX_DISPATCH_ASSERT(WAFEX_INLINE_WASM_TAIL_CACHE_SIZE == 65536u,
                "2-way inline WasmTailCache requires 65536 entries (32768x2, 1 MiB)");
 struct WafexInlineWasmTailCache {
-    _Alignas(64) uint64_t local_epoch;
+    WAFEX_DISPATCH_ALIGNAS(64) uint64_t local_epoch;
     uint64_t fast_hits;
     struct WafexInlineWasmTailCacheEntry last_entry0;
     struct WafexInlineWasmTailCacheEntry last_entry1;
@@ -149,12 +153,12 @@ struct WafexInlineWasmTailCache {
     uint64_t byte_mask;
     // 2-way set-associative layout: set s occupies entries[2*s] (MRU) and
     // entries[2*s + 1] (LRU) inside one 32-byte half cache line (total 1 MiB).
-    _Alignas(64) struct WafexInlineWasmTailCacheEntry
+    WAFEX_DISPATCH_ALIGNAS(64) struct WafexInlineWasmTailCacheEntry
         entries[WAFEX_INLINE_WASM_TAIL_CACHE_SIZE];
 };
-_Static_assert(offsetof(struct WafexInlineWasmTailCache, byte_mask) == 48u,
+WAFEX_DISPATCH_ASSERT(offsetof(struct WafexInlineWasmTailCache, byte_mask) == 48u,
                "WafexInlineWasmTailCache::byte_mask must sit at byte offset 48");
-_Static_assert(offsetof(struct WafexInlineWasmTailCache, entries) == 64u,
+WAFEX_DISPATCH_ASSERT(offsetof(struct WafexInlineWasmTailCache, entries) == 64u,
                "WafexInlineWasmTailCache::entries must sit at byte offset 64");
 
 struct WafexSnapshotDispatchHooks {
@@ -240,9 +244,9 @@ struct WafexSnapshotDispatchInstance {
     // MUST remain at offset 0 so WafexResolveExternalTailTarget(frame_address)
     // recovers the per-vCPU instance in one cast with zero TLS and zero Wasm
     // block ABI changes.
-    _Alignas(64) unsigned char state[WAFEX_SNAPSHOT_DISPATCH_EXTENDED_SIZE];
-    _Alignas(16) unsigned char snapshot[WAFEX_SNAPSHOT_DISPATCH_MAX_GUEST_BYTES + 15u];
-    _Alignas(16) unsigned char previous[WAFEX_SNAPSHOT_DISPATCH_MAX_GUEST_BYTES + 15u];
+    WAFEX_DISPATCH_ALIGNAS(64) unsigned char state[WAFEX_SNAPSHOT_DISPATCH_EXTENDED_SIZE];
+    WAFEX_DISPATCH_ALIGNAS(16) unsigned char snapshot[WAFEX_SNAPSHOT_DISPATCH_MAX_GUEST_BYTES + 15u];
+    WAFEX_DISPATCH_ALIGNAS(16) unsigned char previous[WAFEX_SNAPSHOT_DISPATCH_MAX_GUEST_BYTES + 15u];
     unsigned char compiled_wasm[WAFEX_SNAPSHOT_DISPATCH_WASM_BUFFER_SIZE];
     const struct WafexPersistentDispatchHooks *active_hooks;
     struct WafexRun *active_run;
@@ -299,3 +303,6 @@ enum WafexStop WafexDispatchPersistentWithSnapshotHooks(
 #endif
 
 #undef WAFEX_SNAPSHOT_DISPATCH_NOEXCEPT
+
+#undef WAFEX_DISPATCH_ASSERT
+#undef WAFEX_DISPATCH_ALIGNAS
