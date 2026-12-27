@@ -68,3 +68,12 @@ if grep -qw bmi2 /proc/cpuinfo; then
 fi
 "$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/bmi2"
 echo 'ELF BMI2 mask and alias checks passed through Wasm blocks'
+
+# VEX dot products are not available on every x86 host. Check the embedded
+# expected results in Wasm, without executing these opcodes on the runner.
+for name in vector-dot vector-dot-word; do
+  "$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
+    "$prototype_dir/test/fixtures/elf-$name.S" -o "$temporary/$name"
+  "$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/$name"
+  printf 'ELF %s expected values agree in Wasm blocks\n' "$name"
+done
