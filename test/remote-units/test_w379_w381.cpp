@@ -64,7 +64,7 @@ static Outcome RunBranch(MockCtx& Ctx, const MockStream& S, uint32_t AddrL, uint
   (void)DestL; (void)SlowDepth;
   if (OnStack) Ctx.Fn.Push();
 #if defined(WAFEX_ENABLE_READ_SPAN_COALESCE) && WAFEX_ENABLE_READ_SPAN_COALESCE
-  if (!S.HasWrite && S.HasRead && S.High > S.Low && static_cast<uint32_t>(S.High - S.Low) <= WasmMemoryPageSize) {
+  if (!S.HasWrite && S.HasRead && S.High > S.Low && static_cast<uint32_t>(S.High - S.Low) <= FEXCore::CPU::WasmMemoryPageSize) {
     if (OnStack) Ctx.Fn.LocalSet(AddrL);
     Ctx.InvalidateVerifiedSpansForDelta(DestL);
     EmitInlineSeqReadSpanProbe(Ctx.Fn, AddrL, static_cast<uint32_t>(S.High - S.Low), DestL, 21, 22);
