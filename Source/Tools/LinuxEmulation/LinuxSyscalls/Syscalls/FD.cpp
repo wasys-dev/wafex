@@ -24,8 +24,11 @@ $end_info$
 #endif
 
 #include <FEXHeaderUtils/Syscalls.h>
+#include "Tools/LinuxEmulation/SyscallSoundnessValidation.h"
 
+#include <errno.h>
 #include <fcntl.h>
+#include <limits>
 #include <stdint.h>
 #include <sys/file.h>
 #include <sys/eventfd.h>
@@ -44,9 +47,15 @@ namespace FEX::HLE {
 void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(poll, [](FEXCore::Core::CpuStateFrame* Frame, struct pollfd* fds, nfds_t nfds, int timeout) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
+    if (!FEX::HLE::IsValidPollCount64(static_cast<uint64_t>(nfds))) {
+      return static_cast<uint64_t>(-EINVAL);
+    }
     return WafexGuestPoll(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fds)), static_cast<uint32_t>(nfds), timeout);
 #else
     if (nfds) {
+      if (static_cast<size_t>(nfds) > std::numeric_limits<size_t>::max() / sizeof(struct pollfd)) {
+        return static_cast<uint64_t>(-EINVAL);
+      }
       // fds is allowed to be garbage if nfds is zero.
       FaultSafeUserMemAccess::VerifyIsWritable(fds, sizeof(struct pollfd) * nfds);
     }
@@ -153,9 +162,13 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(readlinkat, [](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, char* buf, size_t bufsiz) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
+    uint32_t BufferSizeBits = static_cast<uint32_t>(bufsiz);
+    if (FEX::HLE::_SyscallHandler->Is64BitMode() && !FEX::HLE::SanitizeReadlinkSize64(bufsiz, BufferSizeBits)) {
+      return static_cast<uint64_t>(-EINVAL);
+    }
     return WafexReadlink(Frame, &FEX::HLE::_SyscallHandler->FM, dirfd,
                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
-                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)), static_cast<uint32_t>(bufsiz), true);
+                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)), BufferSizeBits, true);
 #else
     uint64_t Result = FEX::HLE::_SyscallHandler->FM.Readlinkat(dirfd, pathname, buf, bufsiz);
     SYSCALL_ERRNO();

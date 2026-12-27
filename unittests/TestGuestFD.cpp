@@ -2,6 +2,7 @@
 #include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestFD.h"
 #include "wafex/GuestPollBuffer.h"
+#include "Tools/LinuxEmulation/SyscallSoundnessValidation.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -358,5 +359,102 @@ int main() {
 
   (void)::close(PipeFds[0]);
   (void)::close(PipeFds[1]);
+
+  // 6. Executable host validation for consolidated syscall stack (#26/#34/#39/#42/#46/#50/#54/W421).
+  {
+    using namespace FEX::HLE;
+    // Errno normalization (#34/#42/#46/#54)
+    assert(NormalizeHostErrno(0) == EIO);
+    assert(NormalizeHostErrno(EPERM) == EPERM);
+    assert(NormalizeHostErrnoOr(0, ENOMEM) == ENOMEM);
+    assert(NormalizeHostErrnoOr(0, EAGAIN) == EAGAIN);
+    assert(NormalizeHostErrnoOr(EINVAL, EIO) == EINVAL);
+
+    // Guest pointer/range checks (#34)
+    assert(IsValidGuestRange(0, 0));
+    assert(!IsValidGuestRange(0, 1));
+    assert(!IsValidGuestRange(UINTPTR_MAX - 3, 4));
+    assert(IsValidGuestRange(0x1000ULL, 8));
+
+    // #26 poll/readlink/epoll/iov/select/dirent bounds
+    assert(IsValidPollCount64(0));
+    assert(IsValidPollCount64(UINT32_MAX));
+    assert(!IsValidPollCount64(static_cast<std::uint64_t>(UINT32_MAX) + 1));
+    std::uint32_t RlSize = 0;
+    assert(!SanitizeReadlinkSize64(0, RlSize));
+    assert(!SanitizeReadlinkSize64(static_cast<std::uint64_t>(-1), RlSize));
+    assert(SanitizeReadlinkSize64(64, RlSize) && RlSize == 64);
+    assert(SanitizeReadlinkSize64(static_cast<std::uint64_t>(INT32_MAX) + 50, RlSize) &&
+           RlSize == static_cast<std::uint32_t>(INT32_MAX));
+    assert(SanitizeEpollMaxEvents(-1, 16) == 0);
+    assert(SanitizeEpollMaxEvents(0, 16) == 0);
+    assert(SanitizeEpollMaxEvents(32, 16) == 32);
+    assert(SanitizeEpollMaxEvents(INT32_MAX, 16) == 0);
+    assert(SanitizeIOCount(-5) == 0);
+    assert(SanitizeIOCount(0) == 0);
+    assert(SanitizeIOCount(1024) == 1024);
+    assert(SanitizeIOCount(1025) == 0);
+    assert(SanitizeIOCount(static_cast<std::uint64_t>(UINT32_MAX)) == 0);
+    assert(SelectFDSetBytes(0) == 0);
+    assert(SelectFDSetBytes(1) == 8);
+    assert(SelectFDSetBytes(64) == 8);
+    assert(SelectFDSetBytes(65) == 16);
+    assert(!IsValidDirent64RecLen(0, 64, 19));
+    assert(!IsValidDirent64RecLen(18, 64, 19));
+    assert(IsValidDirent64RecLen(24, 24, 19));
+    assert(!IsValidDirent64RecLen(25, 24, 19));
+
+    // #34 socket control buffer capacity
+    std::size_t CtlCap = 0;
+    assert(IsValidHostControlCapacity(64, CtlCap) && CtlCap == 128);
+    assert(!IsValidHostControlCapacity(SIZE_MAX / 2 + 1, CtlCap));
+
+    // #39 seccomp/sysinfo/ldt/nanosleep
+    assert(!IsValidSeccompCodeSize(0));
+    assert(IsValidSeccompCodeSize(4096));
+    assert(SeccompKillThreadSigMask(31) == (std::uint64_t {1} << 30));
+    assert(SeccompKillThreadSigMask(64) == (std::uint64_t {1} << 63));
+    assert(SeccompKillThreadSigMask(0) == 0);
+    std::uint32_t Unit = 0;
+    const std::uint32_t Shift = ComputeSysinfoShift(std::uint64_t {1} << 34, 0, Unit, 4096);
+    assert(Unit == 4096 && Shift == 12);
+    assert(IsValidLdtEntryIndex(8191, 8192));
+    assert(!IsValidLdtEntryIndex(8192, 8192));
+    assert(ShouldWriteNanosleepRemain(-1, EINTR));
+    assert(!ShouldWriteNanosleepRemain(-1, EINVAL));
+    assert(!ShouldWriteNanosleepRemain(0, EINTR));
+
+    // #42 getdents read bounds
+    assert(!IsValidGetdentsReadResult(-1, 4096));
+    assert(!IsValidGetdentsReadResult(0, 4096));
+    assert(IsValidGetdentsReadResult(128, 4096));
+    assert(!IsValidGetdentsReadResult(4097, 4096));
+
+    // #50 AIO result bounds & BPF zero-divisor/overflow guards
+    assert(IsValidHostResultCount(0, 8));
+    assert(IsValidHostResultCount(8, 8));
+    assert(!IsValidHostResultCount(9, 8));
+    assert(!IsValidHostResultCount(-1, 8));
+    assert(!CanMultiplyBatchSize(4, 0));
+    assert(!CanMultiplyBatchSize(SIZE_MAX, 2));
+    assert(CanMultiplyBatchSize(16, 8));
+
+    // #54 FIEMAP allocated extents bound
+    constexpr std::uint32_t MaxFiemap = UINT32_MAX / 56U;
+    assert(IsValidFiemapMappedCount(0, 42, MaxFiemap));
+    assert(IsValidFiemapMappedCount(4, 3, MaxFiemap));
+    assert(!IsValidFiemapMappedCount(4, 5, MaxFiemap));
+    assert(IsValidFiemapMappedCount(MaxFiemap + 1, 0, MaxFiemap));
+    assert(!IsValidFiemapMappedCount(MaxFiemap + 1, 1, MaxFiemap));
+    assert(!IsValidFiemapMappedCount(MaxFiemap + 1, 18, MaxFiemap));
+
+    // W421 process_madvise 64->32 vlen truncation check
+    assert(IsValidProcessMadviseVLen(0, 1024));
+    assert(IsValidProcessMadviseVLen(1024, 1024));
+    assert(!IsValidProcessMadviseVLen(1025, 1024));
+    assert(!IsValidProcessMadviseVLen(0x1'0000'0000ULL, 1024));
+    assert(!IsValidProcessMadviseVLen(0x1'0000'0001ULL, 1024));
+  }
+
   return 0;
 }

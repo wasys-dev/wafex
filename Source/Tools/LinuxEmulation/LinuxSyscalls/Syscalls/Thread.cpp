@@ -386,16 +386,25 @@ uint64_t ForkGuest(FEXCore::Core::InternalThreadState* Thread, FEXCore::Core::Cp
 
   const bool IsVFork = flags & CLONE_VFORK;
   pid_t Result {};
-  int VForkFDs[2];
+  int ForkErrno = 0;
+  int VForkFDs[2] {-1, -1};
   if (IsVFork) {
     // Use pipes as a mechanism for knowing when the child process is exiting.
     // FEX can't use `waitpid` for this since the child process may want to use it.
     // If we use `waitpid` then the kernel won't return the same data if asked again.
-    pipe2(VForkFDs, O_CLOEXEC);
+    if (pipe2(VForkFDs, O_CLOEXEC) != 0) {
+      const int PipeErrno = errno != 0 ? errno : EIO;
+      FEX::HLE::_SyscallHandler->UnlockAfterFork(Frame->Thread, false);
+      ::syscall(SYS_rt_sigprocmask, SIG_SETMASK, &Mask, nullptr, sizeof(Mask));
+      return static_cast<uint64_t>(-PipeErrno);
+    }
 
     // XXX: We don't currently support a real `vfork` as it causes problems.
     // Currently behaves like a fork (with wait after the fact), which isn't correct. Need to find where the problem is
     Result = CloneFork(flags, exit_signal);
+    if (Result == -1) {
+      ForkErrno = errno != 0 ? errno : EIO;
+    }
 
     if (Result == 0) {
       // Close the read end of the pipe.
@@ -407,6 +416,9 @@ uint64_t ForkGuest(FEXCore::Core::InternalThreadState* Thread, FEXCore::Core::Cp
     }
   } else {
     Result = CloneFork(flags, exit_signal);
+    if (Result == -1) {
+      ForkErrno = errno != 0 ? errno : EIO;
+    }
   }
   const bool IsChild = Result == 0;
 
@@ -510,23 +522,28 @@ uint64_t ForkGuest(FEXCore::Core::InternalThreadState* Thread, FEXCore::Core::Cp
 
     // VFork needs the parent to wait for the child to exit.
     if (IsVFork) {
-      // Wait for the read end of the pipe to close.
-      pollfd PollFD {};
-      PollFD.fd = VForkFDs[0];
-      PollFD.events = POLLIN | POLLOUT | POLLRDHUP | POLLERR | POLLHUP | POLLNVAL;
+      if (Result != -1) {
+        // Wait for the read end of the pipe to close.
+        pollfd PollFD {};
+        PollFD.fd = VForkFDs[0];
+        PollFD.events = POLLIN | POLLOUT | POLLRDHUP | POLLERR | POLLHUP | POLLNVAL;
 
-      // Mask all signals until the child process returns.
-      sigset_t SignalMask {};
-      sigfillset(&SignalMask);
-      while (ppoll(&PollFD, 1, nullptr, &SignalMask) == -1 && errno == EINTR)
-        ;
+        // Mask all signals until the child process returns.
+        sigset_t SignalMask {};
+        sigfillset(&SignalMask);
+        while (ppoll(&PollFD, 1, nullptr, &SignalMask) == -1 && errno == EINTR)
+          ;
+      }
 
       // Close the read end now.
       close(VForkFDs[0]);
     }
 
     // Parent
-    SYSCALL_ERRNO();
+    if (Result == -1) {
+      return static_cast<uint64_t>(-ForkErrno);
+    }
+    return static_cast<uint64_t>(Result);
   }
 }
 

@@ -14,6 +14,7 @@
 #include <array>
 #include <bit>
 #include <cerrno>
+#include "Tools/LinuxEmulation/SyscallSoundnessValidation.h"
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -142,12 +143,13 @@ std::uint64_t AdviseGuestProcess(FEXCore::Core::CpuStateFrame* Frame, std::int32
     return ErrorResult(EINVAL);
   }
 
-  const std::uint32_t Count = static_cast<std::uint32_t>(GuestVLen);
-  const std::uint64_t GuestAddressLimit = IsCompat32 ? LinuxGuest32AddressLimit : FEX::HLE::SyscallHandler::TASK_MAX_64BIT;
-  if (Count > LinuxMaxIOVec) {
+  if (!FEX::HLE::IsValidProcessMadviseVLen(GuestVLen, LinuxMaxIOVec)) {
     // import_iovec checks UIO_MAXIOV before dereferencing the vector pointer.
     return ErrorResult(EINVAL);
   }
+
+  const std::uint32_t Count = static_cast<std::uint32_t>(GuestVLen);
+  const std::uint64_t GuestAddressLimit = IsCompat32 ? LinuxGuest32AddressLimit : FEX::HLE::SyscallHandler::TASK_MAX_64BIT;
 
   std::array<GuestIOVectorEntry, LinuxMaxIOVec> GuestEntries {};
   if (Count != 0) {

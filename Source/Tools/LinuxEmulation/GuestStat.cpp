@@ -361,6 +361,7 @@ std::uint64_t RunStat64(FEXCore::Core::CpuStateFrame* Frame, Stat64Operation Ope
     }
     if (EmptyPath) {
       struct stat HostStat {};
+      errno = 0;
       if (::fstatat(FD, "", &HostStat, Flags) == -1) {
         const int Error = errno;
         return ErrorResult(Error == 0 ? EIO : Error);
@@ -516,6 +517,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestNewFstatat(
     }
     if (EmptyPath) {
       struct stat HostStat {};
+      errno = 0;
       if (::fstatat(DirFD, "", &HostStat, Flags) == -1) {
         const int Error = errno;
         return ErrorResult(Error == 0 ? EIO : Error);

@@ -67,24 +67,29 @@ uint64_t SetThreadArea(FEXCore::Core::CpuStateFrame* Frame, void* tls) {
   struct x32::user_desc* u_info = reinterpret_cast<struct x32::user_desc*>(tls);
   FaultSafeUserMemAccess::VerifyIsReadable(u_info, sizeof(*u_info));
 
-  if (u_info->entry_number == -1) {
+  int32_t Entry = u_info->entry_number;
+  if (Entry == -1) {
     for (uint32_t i = TLS_NextEntry; i < TLS_MaxEntry; ++i) {
       auto GDT = &Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT][i];
       if (Frame->State.CalculateGDTLimit(*GDT) == 0) {
         // If the limit is zero then it isn't present with our setup
-        u_info->entry_number = i;
+        Entry = static_cast<int32_t>(i);
         break;
       }
     }
 
-    if (u_info->entry_number == -1) {
+    if (Entry == -1) {
       // Couldn't find a slot. Return empty handed
       return -ESRCH;
     }
+    FaultSafeUserMemAccess::VerifyIsWritable(u_info, sizeof(*u_info));
+    u_info->entry_number = Entry;
+  } else if (Entry < static_cast<int32_t>(TLS_NextEntry) || Entry >= static_cast<int32_t>(TLS_MaxEntry)) {
+    return -EINVAL;
   }
 
   // Now we need to update the thread's GDT to handle this change
-  auto GDT = &Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT][u_info->entry_number];
+  auto GDT = &Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT][Entry];
   Frame->State.SetGDTBase(GDT, u_info->base_addr);
   Frame->State.SetGDTLimit(GDT, 0xF'FFFFU);
 
@@ -188,6 +193,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
     return WafexGuestGetThreadArea32(Frame, reinterpret_cast<std::uintptr_t>(u_info));
 #else
     // Index to fetch comes from the user_desc
+    FaultSafeUserMemAccess::VerifyIsReadable(u_info, sizeof(*u_info));
     uint32_t Entry = u_info->entry_number;
     if (Entry < TLS_NextEntry || Entry >= TLS_MaxEntry) {
       return -EINVAL;
@@ -394,12 +400,10 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
     struct rusage* usage64_p {};
 
     if (rusage) {
-      FaultSafeUserMemAccess::VerifyIsReadable(rusage, sizeof(*rusage));
-      usage64 = *rusage;
       usage64_p = &usage64;
     }
     uint64_t Result = ::wait4(pid, wstatus, options, usage64_p);
-    if (rusage) {
+    if (Result != -1 && Result != 0 && rusage) {
       FaultSafeUserMemAccess::VerifyIsWritable(rusage, sizeof(*rusage));
       *rusage = usage64;
     }
@@ -423,8 +427,6 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
                               siginfo_t* info64_p {};
 
                               if (rusage) {
-                                FaultSafeUserMemAccess::VerifyIsReadable(rusage, sizeof(*rusage));
-                                usage64 = *rusage;
                                 usage64_p = &usage64;
                               }
 

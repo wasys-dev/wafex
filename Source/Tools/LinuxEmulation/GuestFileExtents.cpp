@@ -8,6 +8,7 @@
 #include <array>
 #include <bit>
 #include <cerrno>
+#include "Tools/LinuxEmulation/SyscallSoundnessValidation.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -144,7 +145,7 @@ std::uint64_t GuestFiemap(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
   bool CopyFailed {};
   bool InvalidMappedCount {};
   if (InputHeader.ExtentCount != 0) {
-    if (OutputHeader.MappedExtents > InputHeader.ExtentCount) {
+    if (!FEX::HLE::IsValidFiemapMappedCount(InputHeader.ExtentCount, OutputHeader.MappedExtents, MaxFiemapExtents)) {
       InvalidMappedCount = true;
     } else if (OutputHeader.MappedExtents != 0) {
       const std::size_t ExtentBytes = static_cast<std::size_t>(OutputHeader.MappedExtents) * FiemapExtentSize;

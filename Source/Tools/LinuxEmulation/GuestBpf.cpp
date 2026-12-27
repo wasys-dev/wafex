@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <bit>
 #include <cerrno>
+#include "Tools/LinuxEmulation/SyscallSoundnessValidation.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -2164,9 +2165,8 @@ long HandleLookupBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   // Arrays have a fixed index space and cannot return more than max_entries.
   const std::uint64_t AllocationCount64 = IsArrayMapType(Info.type) ?
     std::min<std::uint64_t>(RequestedCount, Info.max_entries) : RequestedCount;
-  if (AllocationCount64 == 0 || AllocationCount64 > std::numeric_limits<std::size_t>::max() ||
-      AllocationCount64 > std::numeric_limits<std::size_t>::max() / KeySize ||
-      AllocationCount64 > std::numeric_limits<std::size_t>::max() / ValueSize) {
+  if (AllocationCount64 == 0 || !FEX::HLE::CanMultiplyBatchSize(AllocationCount64, KeySize) ||
+      !FEX::HLE::CanMultiplyBatchSize(AllocationCount64, ValueSize)) {
     return -ENOMEM;
   }
   const auto AllocationCount = static_cast<std::size_t>(AllocationCount64);
@@ -2321,14 +2321,14 @@ long HandleUpdateBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
 
   std::size_t KeySize {};
   std::size_t ValueSize {};
-  if (!ToSize(Info.key_size, KeySize) || RequestedCount > std::numeric_limits<std::size_t>::max() / KeySize) {
+  if (!ToSize(Info.key_size, KeySize) || !FEX::HLE::CanMultiplyBatchSize(RequestedCount, KeySize)) {
     return -ENOMEM;
   }
   const long ValueSizeResult = GetMapValueStorageSize(Info, OriginalAttribute.batch.elem_flags, ValueSize);
   if (ValueSizeResult < 0) {
     return ValueSizeResult;
   }
-  if (RequestedCount > std::numeric_limits<std::size_t>::max() / ValueSize) {
+  if (!FEX::HLE::CanMultiplyBatchSize(RequestedCount, ValueSize)) {
     return -ENOMEM;
   }
   const auto Count = static_cast<std::size_t>(RequestedCount);
@@ -2474,8 +2474,7 @@ long HandleDeleteBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   }
 
   std::size_t KeySize {};
-  if (!ToSize(Info.key_size, KeySize) ||
-      RequestedCount > std::numeric_limits<std::size_t>::max() / KeySize) {
+  if (!ToSize(Info.key_size, KeySize) || !FEX::HLE::CanMultiplyBatchSize(RequestedCount, KeySize)) {
     return -ENOMEM;
   }
   const std::size_t KeyStorageSize = static_cast<std::size_t>(RequestedCount) * KeySize;
