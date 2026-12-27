@@ -67,6 +67,7 @@ namespace {
 
   GuestVector RoundX87ToInteger(uint16_t FCW, GuestVector Source, GuestFrame* Frame) {
     if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
     const X80SoftFloat Input {Source};
     bool Unsupported = false;
     if (X87UnaryEdge::CheckUnaryOperandPreconditions(Frame, FCW, Input.Top.Exponent, Input.Significand, Unsupported)) {
@@ -75,15 +76,19 @@ namespace {
       }
       return Source;
     }
+    X80SoftFloat NormInput = Input;
+    if (NormInput.Top.Exponent == 0 && (NormInput.Significand >> 63) != 0) {
+      NormInput.Top.Exponent = 1;
+    }
     ScopedSoftFloatState State {FCW, Frame, true};
     // FRNDINT records #P when it changes a finite operand and C1=1 when |result| > |input|.
-    const X80SoftFloat Rounded(extF80_roundToInt(&State.State, Input, State.State.roundingMode, true));
+    const X80SoftFloat Rounded(extF80_roundToInt(&State.State, NormInput, State.State.roundingMode, true));
     const GuestVector Result = Rounded;
     const bool Inexact = (State.State.exceptionFlags & softfloat_flag_inexact) != 0;
-    const uint16_t InExp = Input.Top.Exponent & 0x7fffu;
+    const uint16_t InExp = NormInput.Top.Exponent & 0x7fffu;
     const uint16_t ResExp = Rounded.Top.Exponent & 0x7fffu;
     const bool RoundedUp = Inexact && ResExp < 0x7fffu && InExp < 0x7fffu &&
-      (ResExp > InExp || (ResExp == InExp && Rounded.Significand > Input.Significand));
+      (ResExp > InExp || (ResExp == InExp && Rounded.Significand > NormInput.Significand));
     Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
     if (X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags) &&
         (State.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) {
@@ -100,6 +105,7 @@ namespace {
 
   GuestVector SqrtX87(uint16_t FCW, WasmSoftFloatVector Value, GuestVector Source, GuestFrame* Frame) {
     if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
     const auto Words = ToWords(Value);
     const uint64_t Significand = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
     const uint16_t SignExponent = static_cast<uint16_t>(Words[2]);
@@ -109,12 +115,25 @@ namespace {
       return ReturnIndefinite ? GuestVector(X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000))) : Source;
     }
 
+    X80SoftFloat NormInput {Source};
+    if (NormInput.Top.Exponent == 0 && (NormInput.Significand >> 63) != 0) {
+      NormInput.Top.Exponent = 1;
+    }
     ScopedSoftFloatState State {FCW, Frame};
-    const GuestVector Result = X80SoftFloat::FSQRT(&State.State, X80SoftFloat {Source});
+    const X80SoftFloat Res(X80SoftFloat::FSQRT(&State.State, NormInput));
     if (X87CompareSqrt::HandleSqrtPostExceptions(Frame, FCW, State.State.exceptionFlags)) {
       return Source;
     }
-    return Result;
+    if ((State.State.exceptionFlags & softfloat_flag_inexact) != 0 && Res.Top.Exponent < 0x7fffu) {
+      softfloat_state TruncState = State.State;
+      TruncState.roundingMode = softfloat_round_minMag;
+      TruncState.exceptionFlags = 0;
+      const X80SoftFloat TruncRes(X80SoftFloat::FSQRT(&TruncState, NormInput));
+      const bool RoundedUp = Res.Top.Exponent > TruncRes.Top.Exponent ||
+                             (Res.Top.Exponent == TruncRes.Top.Exponent && Res.Significand > TruncRes.Significand);
+      Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
+    }
+    return Res;
   }
 
   constexpr int SmallF2XM1Exponent = -24;

@@ -289,6 +289,75 @@ void TestX87TrigUnmaskedExceptions() {
     CHECK(Frame.State.flags[X87FLAG_ES_LOC] == 0);
     CHECK(Frame.State.flags[X87FLAG_B_LOC] == 0);
   }
+
+  // 5. FSQRT C1 rounding direction across PC=24/53/64 x RC=0..3, pseudo-denormal,
+  //    and stale C1 clearing on exact/#IE/#DE paths (and FRNDINT stale C1 clearing).
+  {
+    using FEXCore::CPU::WasmSoftFloatUnaryOperation;
+    auto MakeVal = [](uint64_t Sig, uint16_t SignExp) -> FEXCore::CPU::WasmSoftFloatVector {
+      return {static_cast<uint32_t>(Sig), static_cast<uint32_t>(Sig >> 32), SignExp, 0U};
+    };
+    auto CheckSqrt = [&](uint16_t FCW, uint64_t InSig, uint16_t InExp, uint64_t ExpSig, uint16_t ExpSignExp,
+                         uint8_t ExpDE, uint8_t ExpPE, uint8_t ExpC1, uint8_t ExpIE) {
+      FEXCore::Core::CpuStateFrame Frame {};
+      Frame.State.FCW = FCW;
+      Frame.State.flags[X87FLAG_C1_LOC] = 1; // stale C1=1 must be cleared when not rounded up
+      const auto Out = WafexSoftFloatUnary(&Frame, static_cast<uint32_t>(WasmSoftFloatUnaryOperation::Sqrt),
+                                           MakeVal(InSig, InExp));
+      CHECK((uint64_t {Out[0]} | (uint64_t {Out[1]} << 32)) == ExpSig);
+      CHECK(static_cast<uint16_t>(Out[2]) == ExpSignExp);
+      CHECK(Frame.State.flags[X87FLAG_DE_LOC] == ExpDE);
+      CHECK(Frame.State.flags[X87FLAG_PE_LOC] == ExpPE);
+      CHECK(Frame.State.flags[X87FLAG_C1_LOC] == ExpC1);
+      CHECK(Frame.State.flags[X87FLAG_IE_LOC] == ExpIE);
+    };
+    constexpr uint64_t OneSig = UINT64_C(0x8000000000000000);
+    // FSQRT(2.0) PC=24/53/64 x RC=0..3
+    CheckSqrt(0x007FU, OneSig, 0x4000U, UINT64_C(0xB504F30000000000), 0x3FFFU, 0, 1, 0, 0);
+    CheckSqrt(0x047FU, OneSig, 0x4000U, UINT64_C(0xB504F30000000000), 0x3FFFU, 0, 1, 0, 0);
+    CheckSqrt(0x087FU, OneSig, 0x4000U, UINT64_C(0xB504F40000000000), 0x3FFFU, 0, 1, 1, 0);
+    CheckSqrt(0x0C7FU, OneSig, 0x4000U, UINT64_C(0xB504F30000000000), 0x3FFFU, 0, 1, 0, 0);
+    CheckSqrt(0x027FU, OneSig, 0x4000U, UINT64_C(0xB504F333F9DE6800), 0x3FFFU, 0, 1, 1, 0);
+    CheckSqrt(0x067FU, OneSig, 0x4000U, UINT64_C(0xB504F333F9DE6000), 0x3FFFU, 0, 1, 0, 0);
+    CheckSqrt(0x0A7FU, OneSig, 0x4000U, UINT64_C(0xB504F333F9DE6800), 0x3FFFU, 0, 1, 1, 0);
+    CheckSqrt(0x0E7FU, OneSig, 0x4000U, UINT64_C(0xB504F333F9DE6000), 0x3FFFU, 0, 1, 0, 0);
+    CheckSqrt(0x037FU, OneSig, 0x4000U, UINT64_C(0xB504F333F9DE6484), 0x3FFFU, 0, 1, 0, 0);
+    CheckSqrt(0x0B7FU, OneSig, 0x4000U, UINT64_C(0xB504F333F9DE6485), 0x3FFFU, 0, 1, 1, 0);
+    // FSQRT(+den1) PC=64 RC=0/2, exact +pden8, inexact +pdenc RC=2, stale C1 on exact/#IE/#DE
+    CheckSqrt(0x037FU, 1U, 0x0000U, UINT64_C(0xB504F333F9DE6484), 0x1FE0U, 1, 1, 0, 0);
+    CheckSqrt(0x0B7FU, 1U, 0x0000U, UINT64_C(0xB504F333F9DE6485), 0x1FE0U, 1, 1, 1, 0);
+    CheckSqrt(0x037FU, OneSig, 0x0000U, OneSig, 0x2000U, 1, 0, 0, 0);
+    CheckSqrt(0x0B7FU, UINT64_C(0xC000000000000000), 0x0000U, UINT64_C(0x9CC470A0490973E9), 0x2000U, 1, 1, 1, 0);
+    CheckSqrt(0x037FU, OneSig, 0x4001U, OneSig, 0x4000U, 0, 0, 0, 0);
+    CheckSqrt(0x037FU, OneSig, 0xBFFFU, UINT64_C(0xC000000000000000), 0xFFFFU, 0, 0, 0, 1);
+    CheckSqrt(0x037DU, 1U, 0x0000U, 1U, 0x0000U, 1, 0, 0, 0);
+
+    // FRNDINT clears stale C1 on #IE (unnormal) and #DE (DM=0), and sets C1=1 on +pden8 RU.
+    FEXCore::Core::CpuStateFrame R1 {};
+    R1.State.FCW = 0x037FU;
+    R1.State.flags[X87FLAG_C1_LOC] = 1;
+    (void)WafexSoftFloatUnary(&R1, static_cast<uint32_t>(WasmSoftFloatUnaryOperation::Round),
+                              MakeVal(UINT64_C(0x4000000000000000), 0x3FFFU));
+    CHECK(R1.State.flags[X87FLAG_IE_LOC] == 1);
+    CHECK(R1.State.flags[X87FLAG_C1_LOC] == 0);
+
+    FEXCore::Core::CpuStateFrame R2 {};
+    R2.State.FCW = 0x037DU;
+    R2.State.flags[X87FLAG_C1_LOC] = 1;
+    (void)WafexSoftFloatUnary(&R2, static_cast<uint32_t>(WasmSoftFloatUnaryOperation::Round), MakeVal(1U, 0x0000U));
+    CHECK(R2.State.flags[X87FLAG_DE_LOC] == 1);
+    CHECK(R2.State.flags[X87FLAG_C1_LOC] == 0);
+
+    FEXCore::Core::CpuStateFrame R3 {};
+    R3.State.FCW = 0x0B7FU; // RU
+    const auto R3Out = WafexSoftFloatUnary(&R3, static_cast<uint32_t>(WasmSoftFloatUnaryOperation::Round),
+                                           MakeVal(OneSig, 0x0000U));
+    CHECK((uint64_t {R3Out[0]} | (uint64_t {R3Out[1]} << 32)) == OneSig);
+    CHECK(static_cast<uint16_t>(R3Out[2]) == 0x3FFFU);
+    CHECK(R3.State.flags[X87FLAG_DE_LOC] == 1);
+    CHECK(R3.State.flags[X87FLAG_PE_LOC] == 1);
+    CHECK(R3.State.flags[X87FLAG_C1_LOC] == 1);
+  }
 }
 
 FEXCore::CPU::WasmSoftFloatVector MakeExt80(uint64_t Sig, uint16_t SignExp) {
