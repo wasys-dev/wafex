@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Native x86 reference for the nontrivial PBLENDW selector that lowers through VTBX1.
 # clang --target=x86_64-unknown-linux-gnu -msse4.1 -nostdlib -static \
-#   -Wl,--build-id=none test/fixtures/elf-vector-vtbx1-pblendw.S \
+#   -Wl,--build-id=none test/fixtures/elf-native-vector-vtbx1-pblendw.S \
 #   -o /tmp/elf-vector-vtbx1-pblendw && /tmp/elf-vector-vtbx1-pblendw
 .text
 .global _start
