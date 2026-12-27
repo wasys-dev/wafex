@@ -36,7 +36,7 @@ case "$lane" in
   spans)
     build dual "$tests/dual-stream.cpp" -I"$core/JIT" -ISource
     check dual
-    build fill "$tests/test_w372.cpp" -I"$tests/include"
+    build fill "$tests/test_w372.cpp" -I"$core/JIT" -ISource
     check fill
     build registers "$tests/test_w374_w380.cpp"
     check registers
