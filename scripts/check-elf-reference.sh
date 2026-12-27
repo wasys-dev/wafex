@@ -21,7 +21,7 @@ trap 'rm -rf -- "$temporary"' EXIT
   "$prototype_dir/test/division-narrow-regression.S" -o "$temporary/narrow-div"
 timeout 5 "$temporary/narrow-div"
 
-for name in call multiply division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter ir-passes df1-rep-mem scalarfp-edge; do
+for name in call multiply division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter ir-passes df1-rep-mem scalarfp-edge x87-softfloat-edge; do
   if [[ $name == multiply ]]; then
     # This fixture tests instruction lowering directly, independently of
     # whether the probe advertises AVX2 in its conservative CPUID profile.
