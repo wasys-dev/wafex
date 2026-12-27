@@ -345,6 +345,29 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
   std::optional<size_t> LastLoadRecIdx;
   std::optional<uint8_t> LastLoadDstSlot;
 
+  auto InvalidateWrittenSlot = [&](uint8_t WrittenDst) noexcept {
+    if (WrittenDst < 64u) {
+      SlotIsZero[WrittenDst] = false;
+      SlotHasSignExt[WrittenDst] = false;
+      // Invalidate any derived sign-extension (e.g. cqo; mov rax, rbx; idiv rcx)
+      // whose source slot was just overwritten.
+      for (size_t s = 0; s < 64u; ++s) {
+        if (SlotHasSignExt[s] && SlotSignExtSrc[s].first == WrittenDst) {
+          SlotHasSignExt[s] = false;
+        }
+      }
+    }
+    if (LastEpOffsetDef && LastEpOffsetDef->first == WrittenDst) {
+      LastEpOffsetDef.reset();
+    }
+    if (LastFlagDstSlot && *LastFlagDstSlot == WrittenDst) {
+      LastFlagDstSlot.reset();
+    }
+    if (LastPlainSubDstSlot && *LastPlainSubDstSlot == WrittenDst) {
+      LastPlainSubDstSlot.reset();
+    }
+  };
+
   auto Emit = [&](Cir3Op Op, uint8_t Width, uint8_t Dst, uint8_t Src, uint8_t Src2,
                   uint8_t FlagsMode, uint64_t Imm) -> std::string {
     if (Op == Cir3Op::Load || Op == Cir3Op::Store || Op == Cir3Op::Ctz ||
@@ -769,7 +792,13 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     }
     if (Records.size() >= kCir3MaxRecords) return "record_count_overflow";
     Records.push_back(Cir3Record{static_cast<uint8_t>(Op), Width, Dst, Src, Src2, FlagsMode, 0u, Imm});
-    if (Dst < 64u) { SlotIsZero[Dst] = false; SlotHasSignExt[Dst] = false; }
+    const bool IsPureSideEffect =
+        Op == Cir3Op::Store || Op == Cir3Op::StoreScaled || Op == Cir3Op::VecStore ||
+        Op == Cir3Op::StoreNzcv || Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf ||
+        Op == Cir3Op::StoreDf || (FlagsMode & kCir3FlagDiscardDst) != 0u;
+    if (!IsPureSideEffect) {
+      InvalidateWrittenSlot(Dst);
+    }
     return {};
   };
 
@@ -1047,6 +1076,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         Rec.Imm = EffDisp;
         Records.push_back(Rec);
         if (IsTempSlot(*Dst)) DefinedTempMask |= TempBit(*Dst);
+        InvalidateWrittenSlot(*Dst);
         return true;
       };
       if (!LoadOffset.IsInvalid()) {
@@ -1081,6 +1111,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           Rec.Imm = 0u;
           Records.push_back(Rec);
           if (IsTempSlot(*Dst)) DefinedTempMask |= TempBit(*Dst);
+          InvalidateWrittenSlot(*Dst);
         }
       } else {
         if (!TryEmitTlsLoad(*Base, 0u)) {
@@ -1734,7 +1765,8 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       const auto Src = TryResolveRegSlot(IR, IR.GetOp<FEXCore::IR::IROp_Copy>(CN)->Source);
       if (!Src) return Reject(Input.EntryRIP, "unsupported_copy_src", "Copy");
       const bool SrcZero = (*Src < 64u) && SlotIsZero[*Src];
-      const bool SrcSext = (*Src < 64u) && SlotHasSignExt[*Src];
+      const bool SrcSext = (*Src < 64u) && SlotHasSignExt[*Src] &&
+                           SlotSignExtSrc[*Src].second == *W;
       const auto SrcSextInfo = SrcSext ? SlotSignExtSrc[*Src] : std::pair<uint8_t, uint8_t>{};
       if (!(*W == 8u && *Dst == *Src)) {
         if (auto E = Emit(Cir3Op::Copy, *W, *Dst, *Src, 0u, 0u, 0u); !E.empty()) return Reject(Input.EntryRIP, std::move(E), "Copy");

@@ -56,6 +56,8 @@ constexpr uint64_t kEntryVec = kCodeBase + 0x60u;        // movdqu xmm0,[rsi]; p
 constexpr uint64_t kEntryTls = kCodeBase + 0x80u;        // mov rax, fs:[0x28]; ret
 constexpr uint64_t kEntryCmov = kCodeBase + 0xa0u;       // cmp rbx, rcx; cmovne rax, rdx; ret
 constexpr uint64_t kEntrySbfeAdj = kCodeBase + 0xc0u;    // movsx rax,[rsi]; add rax,1; movsx rax,al; ret
+constexpr uint64_t kEntryCqoClobber = kCodeBase + 0xe0u; // cqo; mov rax, rbx; idiv rcx; ret
+constexpr uint64_t kEntryCqoClean = kCodeBase + 0x120u;  // cqo; idiv rcx; ret
 constexpr uint64_t kRetTarget = kCodeBase + 0x100u;
 constexpr uint64_t kStackBase = 0x30000000ULL;
 constexpr uint64_t kStackTop = kStackBase + 0x1000ULL;
@@ -99,6 +101,19 @@ constexpr uint8_t kSbfeAdjCode[] = {
     0x48u, 0x0fu, 0xbeu, 0x06u,
     0x48u, 0x83u, 0xc0u, 0x01u,
     0x48u, 0x0fu, 0xbeu, 0xc0u,
+    0xc3u,
+};
+// Block H: cqo; mov rax, rbx; idiv rcx; ret (9 bytes, 4 insns)
+constexpr uint8_t kCqoClobberCode[] = {
+    0x48u, 0x99u,
+    0x48u, 0x89u, 0xd8u,
+    0x48u, 0xf7u, 0xf9u,
+    0xc3u,
+};
+// Block I: cqo; idiv rcx; ret (6 bytes, 3 insns)
+constexpr uint8_t kCqoCleanCode[] = {
+    0x48u, 0x99u,
+    0x48u, 0xf7u, 0xf9u,
     0xc3u,
 };
 
@@ -372,6 +387,8 @@ int main() {
   std::memcpy(g_code_page + (kEntryTls - kCodeBase), kTlsCode, sizeof(kTlsCode));
   std::memcpy(g_code_page + (kEntryCmov - kCodeBase), kCmovCode, sizeof(kCmovCode));
   std::memcpy(g_code_page + (kEntrySbfeAdj - kCodeBase), kSbfeAdjCode, sizeof(kSbfeAdjCode));
+  std::memcpy(g_code_page + (kEntryCqoClobber - kCodeBase), kCqoClobberCode, sizeof(kCqoClobberCode));
+  std::memcpy(g_code_page + (kEntryCqoClean - kCodeBase), kCqoCleanCode, sizeof(kCqoCleanCode));
 
   // 1. Export real x86-64 blocks via FEXCore GenerateIR -> production ColdIR2BExport.cpp.
   FexIRSession Session;
@@ -636,6 +653,36 @@ int main() {
   assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
   assert(g_gpr[0] == 0xffffffffffffff80ULL && run.pc == kRetTarget && g_gpr[4] == kStackTop);
   assert(g_jit_calls == jit_before_sbfe);
+
+  // 9a. Regression for stale SlotHasSignExt across overwritten CQO source:
+  //     cqo; mov rax, rbx; idiv rcx; ret MUST reject (NOT silently miscompile).
+  const auto CqoClobberExport = Session.ExportBlock(kEntryCqoClobber, sizeof(kCqoClobberCode), 8u);
+  if (CqoClobberExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(cqo; mov rax,rbx; idiv rcx) unexpectedly succeeded\n");
+    return 1;
+  }
+
+  // 9b. Clean cqo; idiv rcx; ret (-10 / 3 == -3 rem -1) MUST still export and execute.
+  const auto CqoCleanExport = Session.ExportBlock(kEntryCqoClean, sizeof(kCqoCleanCode), 8u);
+  if (!CqoCleanExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(cqo; idiv rcx) rejected: %s (%s)\n",
+                 CqoCleanExport.RejectReason.c_str(), CqoCleanExport.RejectOpName.c_str());
+    return 1;
+  }
+  g_gpr[0] = static_cast<uint64_t>(-10LL); // rax
+  g_gpr[1] = 3ULL;                         // rcx
+  g_gpr[2] = 0ULL;                         // rdx
+  g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  g_active_pc = kEntryCqoClean;
+  g_active_len = static_cast<uint32_t>(sizeof(kCqoCleanCode));
+  g_staged_blob = CqoCleanExport.Cir3Bytes;
+  const uint64_t jit_before_cqo = g_jit_calls;
+  run.pc = kEntryCqoClean; run.budget = CqoCleanExport.GuestInsns; run.retired = 1200u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_gpr[0] == static_cast<uint64_t>(-3LL) && g_gpr[2] == static_cast<uint64_t>(-1LL));
+  assert(run.pc == kRetTarget && g_gpr[4] == kStackTop);
+  assert(g_jit_calls == jit_before_cqo);
 
   munmap(mapped, 4096u);
   std::printf("PASS [H3_W373_OPTIN_PROD_CIR_E2E] add_bytes=%zu store_bytes=%zu cir_exec=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
