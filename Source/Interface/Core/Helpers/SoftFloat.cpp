@@ -166,6 +166,11 @@ namespace {
     const float128_t Src1_d = X80Left.ToFMax(&State.State);
     const float128_t Src2_d = X80Right.ToFMax(&State.State);
     const float128_t Tmp = f128_mul(&State.State, Src2_d, cephes_f128_log2l(Src1_d));
+    if (!XIsOne && !IsZeroExt80(Right)) {
+      // Intel x87 hardware raises PE on every finite FYL2X with x != 1.0 and y != 0.0,
+      // including exact power-of-two results such as log2(2^-16382) = -16382.
+      State.State.exceptionFlags |= softfloat_flag_inexact;
+    }
     const X80SoftFloat ResultX80(&State.State, Tmp);
     const GuestVector Result = ResultX80;
     X87UnaryEdge::SignalSoftFloatUnmasked(
@@ -337,6 +342,9 @@ namespace {
     const float128_t Src1_d = X80Left.ToFMax(&State.State);
     const float128_t Src2_d = X80Right.ToFMax(&State.State);
     const float128_t Tmp = cephes_f128_atan2l(Src1_d, Src2_d);
+    // Intel x87 hardware raises PE on every finite nonzero FPATAN evaluation,
+    // even when atan(y/x) rounds to y itself for tiny y (e.g. y = 2^-16382, x = 1).
+    State.State.exceptionFlags |= softfloat_flag_inexact;
     const X80SoftFloat ResultX80(&State.State, Tmp);
     const GuestVector Result = ResultX80;
     X87UnaryEdge::SignalSoftFloatUnmasked(

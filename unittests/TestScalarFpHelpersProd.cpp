@@ -675,6 +675,39 @@ void TestX87SpecialValueFlagsAndPrecedence() {
     CHECK(Frame.State.flags[X87FLAG_UE_LOC] == 0);
   }
   {
+    // Intel x87 FYL2X raises PE on PseudoDenormHalf (inexact) and exact 2.0,
+    // traps ES/B when PM=0, and keeps PE=0 when x == 1.0 or y == 0.0.
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = 0x035FU; // PM=0
+    const auto LogOut = WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(WasmSoftFloatBinary::Fyl2x), PseudoDenormHalf, One);
+    CHECK((uint64_t {LogOut[0]} | (uint64_t {LogOut[1]} << 32)) == UINT64_C(0xFFF5A8FF971810A6));
+    CHECK(static_cast<uint16_t>(LogOut[2]) == 0xC00CU);
+    CHECK(Frame.State.flags[X87FLAG_DE_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_PE_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_UE_LOC] == 0);
+    CHECK(Frame.State.flags[X87FLAG_ES_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+    FEXCore::Core::CpuStateFrame TwoFrame {};
+    TwoFrame.State.FCW = 0x037FU;
+    const auto Two = MakeExt80(UINT64_C(0x8000000000000000), 0x4000U);
+    const auto TwoOut = WafexSoftFloatBinary(&TwoFrame, static_cast<uint32_t>(WasmSoftFloatBinary::Fyl2x), Two, One);
+    CHECK((uint64_t {TwoOut[0]} | (uint64_t {TwoOut[1]} << 32)) == UINT64_C(0x8000000000000000));
+    CHECK(static_cast<uint16_t>(TwoOut[2]) == 0x3FFFU);
+    CHECK(TwoFrame.State.flags[X87FLAG_PE_LOC] == 1);
+    CHECK(TwoFrame.State.flags[X87FLAG_DE_LOC] == 0);
+
+    FEXCore::Core::CpuStateFrame OneFrame {};
+    OneFrame.State.FCW = 0x035FU;
+    const auto Zero = MakeExt80(0U, 0x0000U);
+    (void)WafexSoftFloatBinary(&OneFrame, static_cast<uint32_t>(WasmSoftFloatBinary::Fyl2x), One, One);
+    CHECK(OneFrame.State.flags[X87FLAG_PE_LOC] == 0);
+    CHECK(OneFrame.State.flags[X87FLAG_ES_LOC] == 0);
+    (void)WafexSoftFloatBinary(&OneFrame, static_cast<uint32_t>(WasmSoftFloatBinary::Fyl2x), Two, Zero);
+    CHECK(OneFrame.State.flags[X87FLAG_PE_LOC] == 0);
+    CHECK(OneFrame.State.flags[X87FLAG_ES_LOC] == 0);
+  }
+  {
     FEXCore::Core::CpuStateFrame Frame {};
     Frame.State.FCW = 0x037FU;
     const auto Log1Out = WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(WasmSoftFloatBinary::Fyl2xp1), PseudoDenorm, One);
