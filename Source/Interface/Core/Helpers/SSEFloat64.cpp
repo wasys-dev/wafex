@@ -25,6 +25,7 @@ namespace {
   constexpr uint32_t MXCSRUnderflow = 1u << 4;
   constexpr uint32_t MXCSRPrecision = 1u << 5;
   constexpr uint32_t MXCSRDAZ = 1u << 6;
+  constexpr uint32_t MXCSROverflowMask = 1u << 10;
   constexpr uint32_t MXCSRUnderflowMask = 1u << 11;
   constexpr uint32_t MXCSRFTZ = 1u << 15;
 
@@ -54,14 +55,22 @@ namespace {
   }
 
   uint32_t ApplyUnmaskedExceptionPriority(uint32_t MXCSR, uint32_t Flags) {
-    constexpr uint32_t StatusFlags[] = {MXCSRInvalid, MXCSRDenormal, MXCSRDivideByZero, MXCSROverflow, MXCSRUnderflow, MXCSRPrecision};
-    for (uint32_t Index = 0; Index < 6; ++Index) {
+    // Only unmasked IE/DE/ZE discard lower-priority flags.
+    // Unmasked OE/UE preserve exact/inexact PE (matching Intel x86-64 SSE2).
+    constexpr uint32_t StatusFlags[] = {MXCSRInvalid, MXCSRDenormal, MXCSRDivideByZero};
+    for (uint32_t Index = 0; Index < 3; ++Index) {
       if ((Flags & StatusFlags[Index]) != 0 && (MXCSR & (1u << (Index + 7))) == 0) {
         const uint32_t LowerPriorityFlags = 0x3fu & ~((1u << (Index + 1)) - 1);
         return Flags & ~LowerPriorityFlags;
       }
     }
     return Flags;
+  }
+
+  bool IsExactF64Significand(float128_t Value) {
+    // All finite f64 overflow/underflow intermediates are normal in f128.
+    // f64 keeps all 48 fraction bits of v[1] plus the top 4 bits of v[0].
+    return (Value.v[0] & UINT64_C(0x0fffffffffffffff)) == 0;
   }
 
   float128_t ToF128(softfloat_state& State, uint64_t Bits) {
@@ -126,15 +135,14 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFloat64(FEXCore::Core::C
   }
 
   LeftBits = ApplyDAZ(LeftBits, MXCSR);
-  if (IsSubnormal(LeftBits)) {
-    ExtraFlags |= MXCSRDenormal;
-  }
-
   if (UsesRightOperand) {
     RightBits = ApplyDAZ(RightBits, MXCSR);
-    if (IsSubnormal(RightBits)) {
-      ExtraFlags |= MXCSRDenormal;
-    }
+  }
+  const bool SkipDenormalOperand =
+    (SSEOperation == WasmSSEOperation::Divide && (RightBits & ~SignMask) == 0) ||
+    (SSEOperation == WasmSSEOperation::SquareRoot && (LeftBits & SignMask) != 0 && (LeftBits & ~SignMask) != 0);
+  if (!SkipDenormalOperand && (IsSubnormal(LeftBits) || (UsesRightOperand && IsSubnormal(RightBits)))) {
+    ExtraFlags |= MXCSRDenormal;
   }
 
   auto State = SSEFloatDetail::FinalRoundingState(MXCSR);
@@ -169,6 +177,19 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFloat64(FEXCore::Core::C
     // can round up to min-normal normally but still flush to signed zero.
     Result.v &= SignMask;
     NewFlags |= MXCSRUnderflow | MXCSRPrecision;
+  }
+
+  // On unmasked OE/UE, x86-64 rounds the intermediate to 53-bit precision with
+  // unbounded exponent; clear PE on exact overflow/underflow and keep it on
+  // inexact overflow/underflow.
+  const bool UnmaskedOverflow = (NewFlags & MXCSROverflow) != 0 && (MXCSR & MXCSROverflowMask) == 0;
+  const bool UnmaskedUnderflow = (NewFlags & MXCSRUnderflow) != 0 && (MXCSR & MXCSRUnderflowMask) == 0;
+  if (UnmaskedOverflow || UnmaskedUnderflow) {
+    if (IsExactF64Significand(Intermediate)) {
+      NewFlags &= ~MXCSRPrecision;
+    } else {
+      NewFlags |= MXCSRPrecision;
+    }
   }
   NewFlags = ApplyUnmaskedExceptionPriority(MXCSR, NewFlags);
   Frame->State.mxcsr |= NewFlags;
