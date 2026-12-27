@@ -343,6 +343,24 @@ void TestX87BinaryUnmaskedExceptions() {
     CHECK(F.State.flags[X87FLAG_ES_LOC] == 1);
     CHECK(F.State.flags[X87FLAG_B_LOC] == 1);
   }
+  // FYL2X(+/-0, +/-Inf) and FYL2XP1(-1, +/-Inf) return -/+Inf without raising ZE.
+  {
+    const auto PosInf = MakeExt80(UINT64_C(0x8000000000000000), 0x7FFFU);
+    const auto NegInf = MakeExt80(UINT64_C(0x8000000000000000), 0xFFFFU);
+    const auto NegOne = MakeExt80(UINT64_C(0x8000000000000000), 0xBFFFU);
+    auto ZI = Run(0x037BU, WasmSoftFloatBinary::Fyl2x, Zero, PosInf);
+    CHECK(ZI.State.flags[X87FLAG_ZE_LOC] == 0);
+    CHECK(ZI.State.flags[X87FLAG_ES_LOC] == 0);
+    auto ZN = Run(0x037BU, WasmSoftFloatBinary::Fyl2x, Zero, NegInf);
+    CHECK(ZN.State.flags[X87FLAG_ZE_LOC] == 0);
+    CHECK(ZN.State.flags[X87FLAG_ES_LOC] == 0);
+    auto P1I = Run(0x037BU, WasmSoftFloatBinary::Fyl2xp1, NegOne, PosInf);
+    CHECK(P1I.State.flags[X87FLAG_ZE_LOC] == 0);
+    CHECK(P1I.State.flags[X87FLAG_ES_LOC] == 0);
+    auto ZF = Run(0x037BU, WasmSoftFloatBinary::Fyl2x, Zero, One);
+    CHECK(ZF.State.flags[X87FLAG_ZE_LOC] == 1);
+    CHECK(ZF.State.flags[X87FLAG_ES_LOC] == 1);
+  }
   // FYL2XP1: SNaN unmasked IM sets IE/ES/B; inexact finite with unmasked PM sets PE/ES/B.
   {
     auto F = Run(0x037EU, WasmSoftFloatBinary::Fyl2xp1, SNaN, One);

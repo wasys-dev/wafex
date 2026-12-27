@@ -122,7 +122,9 @@ namespace {
       if (IsDenormalExt80(Right)) {
         X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
       }
-      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_ZE_LOC, 0x0004);
+      if (!IsInfExt80(Right)) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_ZE_LOC, 0x0004);
+      }
       return X80SoftFloat(YSign ^ 1u, 0x7fff, UINT64_C(0x8000000000000000));
     }
     if (XSign != 0) {
@@ -210,7 +212,9 @@ namespace {
       if (IsDenormalExt80(Right)) {
         X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
       }
-      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_ZE_LOC, 0x0004);
+      if (!IsInfExt80(Right)) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_ZE_LOC, 0x0004);
+      }
       return X80SoftFloat(SignExt80(Right) ^ 1u, 0x7fff, UINT64_C(0x8000000000000000));
     }
     // Check x < -1.0 (Sign=1 and |x| > 1.0) so log2(1 + x) raises IE + ES/B.
