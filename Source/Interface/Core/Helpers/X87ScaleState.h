@@ -53,6 +53,12 @@ inline Ext80Value ScaleFiniteExt80(FEXCore::Core::CpuStateFrame* Frame, uint16_t
   if (Value.Significand == 0) {
     return Value;
   }
+  if (Scale.Exponent == 0 && Scale.Significand == 0) {
+    // Scaling by +/-0 leaves Value unchanged (normalizing pseudo-denormals to min normal) without raising UE.
+    return (Value.Exponent == 0 && (Value.Significand & IntegerBit) != 0)
+             ? Ext80Value {Value.Sign, 1, Value.Significand}
+             : Value;
+  }
 
   int Exponent = Value.Exponent;
   if (Exponent == 0) {

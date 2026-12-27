@@ -1076,6 +1076,97 @@ void TestX87RoundingModesAndC1() {
   CHECK(Failures == 0);
 }
 
+void TestX87IntSpecialAndQueryC1() {
+  using namespace FEXCore::X86State;
+  using FEXCore::CPU::WasmSoftFloatBinary;
+  using FEXCore::CPU::WasmSoftFloatUnaryOperation;
+
+  auto MakeExt80 = [](uint64_t Sig, uint16_t SE) -> FEXCore::CPU::WasmSoftFloatVector {
+    return FEXCore::CPU::WasmSoftFloatVector {
+      static_cast<uint32_t>(Sig),
+      static_cast<uint32_t>(Sig >> 32),
+      SE,
+      0U,
+    };
+  };
+
+  int Failures = 0;
+  auto CheckBin = [&](const char* Name, WasmSoftFloatBinary Op,
+                      FEXCore::CPU::WasmSoftFloatVector A, FEXCore::CPU::WasmSoftFloatVector B,
+                      uint16_t FCW, uint16_t ExpSE, uint64_t ExpSig, bool CheckVal,
+                      uint8_t ExpDE, uint8_t ExpOE, uint8_t ExpUE, uint8_t ExpPE,
+                      uint8_t ExpC1, uint8_t ExpES, uint8_t ExpB) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = FCW;
+    Frame.State.flags[X87FLAG_C1_LOC] = ExpC1 ? 0 : 1; // Opposite pre-C1 to catch stale retention.
+    const auto Out = WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(Op), A, B);
+    const uint64_t GotSig = uint64_t {Out[0]} | (uint64_t {Out[1]} << 32);
+    const uint16_t GotSE = static_cast<uint16_t>(Out[2]);
+    const uint8_t GotDE = Frame.State.flags[X87FLAG_DE_LOC];
+    const uint8_t GotOE = Frame.State.flags[X87FLAG_OE_LOC];
+    const uint8_t GotUE = Frame.State.flags[X87FLAG_UE_LOC];
+    const uint8_t GotPE = Frame.State.flags[X87FLAG_PE_LOC];
+    const uint8_t GotC1 = Frame.State.flags[X87FLAG_C1_LOC];
+    const uint8_t GotES = Frame.State.flags[X87FLAG_ES_LOC];
+    const uint8_t GotB = Frame.State.flags[X87FLAG_B_LOC];
+    ++g_checks;
+    if ((CheckVal && (GotSE != ExpSE || GotSig != ExpSig)) ||
+        GotDE != ExpDE || GotOE != ExpOE || GotUE != ExpUE || GotPE != ExpPE ||
+        GotC1 != ExpC1 || GotES != ExpES || GotB != ExpB) {
+      ++Failures;
+      std::fprintf(stderr,
+                   "FAIL %s fcw=%04x got=(%04x:%016llx DE=%u OE=%u UE=%u PE=%u C1=%u ES=%u B=%u) "
+                   "exp=(%04x:%016llx DE=%u OE=%u UE=%u PE=%u C1=%u ES=%u B=%u)\n",
+                   Name, FCW, GotSE, static_cast<unsigned long long>(GotSig), GotDE, GotOE, GotUE, GotPE, GotC1, GotES, GotB,
+                   ExpSE, static_cast<unsigned long long>(ExpSig), ExpDE, ExpOE, ExpUE, ExpPE, ExpC1, ExpES, ExpB);
+    }
+  };
+
+  const auto Zero = MakeExt80(0U, 0x0000U);
+  const auto One = MakeExt80(UINT64_C(0x8000000000000000), 0x3FFFU);
+  const auto NegOne = MakeExt80(UINT64_C(0x8000000000000000), 0xBFFFU);
+  const auto Two = MakeExt80(UINT64_C(0x8000000000000000), 0x4000U);
+  const auto Half = MakeExt80(UINT64_C(0x8000000000000000), 0x3FFEU);
+  const auto MaxPos = MakeExt80(UINT64_C(0xFFFFFFFFFFFFFFFF), 0x7FFEU);
+  const auto MinNorm = MakeExt80(UINT64_C(0x8000000000000000), 0x0001U);
+  const auto Den1 = MakeExt80(1U, 0x0000U);
+  const auto PDen = MakeExt80(UINT64_C(0x8000000000000000), 0x0000U);
+  const auto ScaleNeg100 = MakeExt80(UINT64_C(0xC800000000000000), 0xC005U);
+  const auto Huge2p63 = MakeExt80(UINT64_C(0x8000000000000000), 0x403EU);
+
+  // FPATAN: stale C1 clearing on exact 0, plus C1 round-up across RC=0..3.
+  CheckBin("FPATAN(+0,+1)", WasmSoftFloatBinary::Atan, Zero, One, 0x037FU, 0x0000U, 0U, true, 0, 0, 0, 0, 0, 0, 0);
+  CheckBin("FPATAN(+1,+1,RC0)", WasmSoftFloatBinary::Atan, One, One, 0x037FU, 0x3FFEU, UINT64_C(0xC90FDAA22168C235), true, 0, 0, 0, 1, 1, 0, 0);
+  CheckBin("FPATAN(+1,+1,RC1)", WasmSoftFloatBinary::Atan, One, One, 0x077FU, 0x3FFEU, UINT64_C(0xC90FDAA22168C234), true, 0, 0, 0, 1, 0, 0, 0);
+  CheckBin("FPATAN(+1,+2,RC0)", WasmSoftFloatBinary::Atan, One, Two, 0x037FU, 0x3FFDU, UINT64_C(0xED63382B0DDA7B45), true, 0, 0, 0, 1, 0, 0, 0);
+  CheckBin("FPATAN(+1,+2,RC2)", WasmSoftFloatBinary::Atan, One, Two, 0x0B7FU, 0x3FFDU, UINT64_C(0xED63382B0DDA7B46), true, 0, 0, 0, 1, 1, 0, 0);
+  CheckBin("FPATAN(-1,+1,RC1)", WasmSoftFloatBinary::Atan, NegOne, One, 0x077FU, 0xBFFEU, UINT64_C(0xC90FDAA22168C235), true, 0, 0, 0, 1, 1, 0, 0);
+  CheckBin("FPATAN(-1,+1,RC2)", WasmSoftFloatBinary::Atan, NegOne, One, 0x0B7FU, 0xBFFEU, UINT64_C(0xC90FDAA22168C234), true, 0, 0, 0, 1, 0, 0, 0);
+  CheckBin("FPATAN(den1,+1)", WasmSoftFloatBinary::Atan, Den1, One, 0x037FU, 0x0000U, 1U, true, 1, 0, 1, 1, 0, 0, 0);
+
+  // FSCALE: unmasked OE clears C1=0; scale=+/-0 leaves den1/pden without spurious UE; scale=0.5 still raises UE.
+  CheckBin("FSCALE(max,1,RC0)", WasmSoftFloatBinary::Scale, MaxPos, One, 0x037FU, 0x7FFFU, UINT64_C(0x8000000000000000), true, 0, 1, 0, 1, 1, 0, 0);
+  CheckBin("FSCALE(max,1,RC1)", WasmSoftFloatBinary::Scale, MaxPos, One, 0x077FU, 0x7FFEU, UINT64_C(0xFFFFFFFFFFFFFFFF), true, 0, 1, 0, 1, 0, 0, 0);
+  CheckBin("FSCALE(max,1,OM0)", WasmSoftFloatBinary::Scale, MaxPos, One, 0x0377U, 0x7FFFU, UINT64_C(0x8000000000000000), false, 0, 1, 0, 1, 0, 1, 1);
+  CheckBin("FSCALE(min,-100,RC2)", WasmSoftFloatBinary::Scale, MinNorm, ScaleNeg100, 0x0B7FU, 0x0000U, 1U, true, 0, 0, 1, 1, 1, 0, 0);
+  CheckBin("FSCALE(den1,0,UM0)", WasmSoftFloatBinary::Scale, Den1, Zero, 0x036FU, 0x0000U, 1U, true, 1, 0, 0, 0, 0, 0, 0);
+  CheckBin("FSCALE(pden,0,UM0)", WasmSoftFloatBinary::Scale, PDen, Zero, 0x036FU, 0x0001U, UINT64_C(0x8000000000000000), true, 1, 0, 0, 0, 0, 0, 0);
+  CheckBin("FSCALE(den1,0.5,UM0)", WasmSoftFloatBinary::Scale, Den1, Half, 0x036FU, 0x0000U, 1U, false, 1, 0, 1, 0, 0, 1, 1);
+
+  // FSIN(2^63): out-of-range clears stale C1=1 -> 0 and sets C2=1.
+  FEXCore::Core::CpuStateFrame SinFrame {};
+  SinFrame.State.FCW = 0x037FU;
+  SinFrame.State.flags[X87FLAG_C1_LOC] = 1;
+  (void)WafexSoftFloatUnary(&SinFrame, static_cast<uint32_t>(WasmSoftFloatUnaryOperation::Sin), Huge2p63);
+  ++g_checks;
+  if (SinFrame.State.flags[X87FLAG_C1_LOC] != 0 || SinFrame.State.flags[X87FLAG_C2_LOC] != 1) {
+    ++Failures;
+    std::fprintf(stderr, "FAIL FSIN(2^63) got=(C2=%u C1=%u) exp=(C2=1 C1=0)\n",
+                 SinFrame.State.flags[X87FLAG_C2_LOC], SinFrame.State.flags[X87FLAG_C1_LOC]);
+  }
+  CHECK(Failures == 0);
+}
+
 int main() {
   TestSSEFloat32BeforeRoundingFTZ();
   TestSSEFMA32BeforeRoundingFTZ();
@@ -1087,6 +1178,7 @@ int main() {
   TestX87Pc24FaddFsubTwoSum();
   TestX87SpecialValueFlagsAndPrecedence();
   TestX87RoundingModesAndC1();
+  TestX87IntSpecialAndQueryC1();
   std::printf("PASS [Z3_W321_SCALAR_FP_HELPERS_PROD] checks=%u\n", g_checks);
   return 0;
 }

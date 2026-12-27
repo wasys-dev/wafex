@@ -918,6 +918,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatUnary(GuestF
     const X80SoftFloat Input {Source};
     const uint16_t Exp = Input.Top.Exponent;
     if ((Input.Significand >> 63) != 0 && Exp >= (0x3fff + 63) && Exp < 0x7fff) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
       Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] = 1;
       return ToWasmVector(Source);
     }
@@ -932,13 +933,13 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatUnary(GuestF
   }
   case WasmSoftFloatUnaryOperation::BCDLoad: Result = OpHandlers<IR::OP_F80BCDLOAD>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::BCDStore: {
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
     const auto Words = ToWords(Value);
     const uint64_t Significand = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
     if (X87IntegerEdge::CheckUnsupportedExt80Store(Frame, FCW, Significand, static_cast<uint16_t>(Words[2]))) {
       return FromWords({0, 0xc000'0000u, 0xffff, 0});
     }
     if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
-    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
     X80SoftFloat Src1 = Source;
     const X80SoftFloat Original = Src1;
     ScopedSoftFloatState State {FCW, Frame};

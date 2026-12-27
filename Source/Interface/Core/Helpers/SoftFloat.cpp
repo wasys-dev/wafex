@@ -331,6 +331,7 @@ namespace {
 
   GuestVector EvalAtan(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
     using namespace FEXCore::X86State;
+    Frame->State.flags[X87FLAG_C1_LOC] = 0;
     if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right)) {
       X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
       return IndefiniteExt80();
@@ -395,10 +396,18 @@ namespace {
     // even when atan(y/x) rounds to y itself for tiny y (e.g. y = 2^-16382, x = 1).
     State.State.exceptionFlags |= softfloat_flag_inexact;
     const X80SoftFloat ResultX80(&State.State, Tmp);
+    if (ResultX80.Top.Exponent == 0 && ResultX80.Significand != 0) {
+      // For tiny nonzero y/x, atan(y/x) is strictly tiny and inexact even when
+      // cephes_f128_atan2l underflows the cubic term in binary128.
+      State.State.exceptionFlags |= softfloat_flag_underflow;
+    }
+    bool ExactMatch = false;
+    const bool RoundedUp = CompareF128RoundAway(Tmp, ResultX80, State.State, ExactMatch);
     const GuestVector Result = ResultX80;
-    X87UnaryEdge::SignalSoftFloatUnmasked(
-      Frame, FCW, X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
-                    FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand));
+    const uint8_t Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+      FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand);
+    const bool Trapped = X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
+    Frame->State.flags[X87FLAG_C1_LOC] = (!IsUnmaskedOeUeTrap(FCW, Flags, Trapped) && RoundedUp) ? 1 : 0;
     return Result;
   }
 
@@ -422,8 +431,9 @@ namespace {
       const X80SoftFloat Res(extF80_mul(&State.State, LeftX80, RightX80));
       const uint8_t Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
         ControlWord, State.State.exceptionFlags, Res.Top.Exponent, Res.Significand);
-      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, ControlWord, Flags);
-      if ((Flags & softfloat_flag_inexact) != 0) {
+      const bool Trapped = X87UnaryEdge::SignalSoftFloatUnmasked(Frame, ControlWord, Flags);
+      const bool UnmaskedOeUe = IsUnmaskedOeUeTrap(ControlWord, Flags, Trapped);
+      if (!UnmaskedOeUe && (Flags & softfloat_flag_inexact) != 0) {
         if (Res.Top.Exponent == 0x7fffu && (Flags & softfloat_flag_overflow) != 0) {
           Frame->State.flags[X87FLAG_C1_LOC] = 1;
         } else if (Res.Top.Exponent < 0x7fffu) {

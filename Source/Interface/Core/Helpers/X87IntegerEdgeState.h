@@ -15,6 +15,7 @@ inline uint64_t CommitScalarIntegerConversion(FEXCore::Core::CpuStateFrame* Fram
   constexpr uint16_t Invalid = X87ExtractDetail::Invalid;
   constexpr uint16_t Precision = 0x20;
 
+  Frame->State.flags[X87FLAG_C1_LOC] = Result.C1 ? 1 : 0;
   if ((Result.Raised & Invalid) != 0) {
     Frame->State.flags[X87FLAG_IE_LOC] = 1;
   }
