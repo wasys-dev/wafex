@@ -5,9 +5,27 @@
 #include "Linux/Utils/ELFContainer.h"
 #include "LinuxSyscalls/Guest/GuestSyscallTable.h"
 
+#include <FEXCore/Config/Config.h>
+#include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/GuestArch.h>
+#include <FEXCore/Core/HostFeatures.h>
+#include <FEXCore/Core/SignalDelegator.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/HLE/SyscallHandler.h>
+#include <FEXCore/IR/IR.h>
 #include <FEXCore/Utils/LogManager.h>
+#include <Common/HostFeatures.h>
+#include <Interface/Context/Context.h>
+#include <Interface/IR/IntrusiveIRList.h>
+#include "Interface/Core/Interpreter/ColdIR2BExport.h"
+#include "Interface/IR/WasmPasses.h"
+
+extern "C" {
+#include "Interface/Core/Dispatcher/WafexCirSidecar.h"
+#include "Interface/Core/Interpreter/ColdIR2BExecute.h"
+#include "Interface/Core/Runtime/SnapshotFrame.h"
+}
 
 #include <algorithm>
 #include <cstddef>
@@ -16,8 +34,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <memory>
+#include <optional>
 #include <string>
+#include <sys/mman.h>
 #include <vector>
+
+namespace FEX {
+void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
+} // namespace FEX
 
 #define CHECK(cond)                                                               \
   do {                                                                            \
@@ -1665,6 +1690,307 @@ int main(int argc, char** argv) {
 
     std::printf("[PASS] X86_64 MXCSR=0x9FC0 roundps: %zuB\n",
                 RRound.WasmModuleBytes.size());
+  }
+
+  // Section 55: Production CIR3 Real-FEX Cold Path (WAFEX_EXPERIMENTAL_CIR_SIDECAR=1 on TestGuestIR only; global default remains OFF)
+  {
+    struct CirTestState {
+      uint8_t* CodePage {nullptr};
+      uint8_t* StackPage {nullptr};
+      uint8_t* DataPage {nullptr};
+      uint64_t CodeBase {0};
+      uint64_t StackBase {0};
+      uint64_t DataBase {0};
+      uint64_t CodePfn {0x333ULL};
+      uint64_t CodeGen {5ULL};
+      uint64_t LinkEpoch {2ULL};
+      uint64_t StoreWrites {0};
+    };
+
+    static CirTestState S {};
+    static WafexCirSidecar Sc {};
+    static uint8_t Frame[SnapshotFrameSize] {};
+    static uint64_t Gpr[16] {};
+    static uint64_t Xmm[16][2] {};
+    static uint64_t St[8][2] {};
+    static volatile uint32_t Irq = 0u;
+
+    auto MapPage = []() -> uint8_t* {
+      void* P = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      CHECK(P != MAP_FAILED);
+      return static_cast<uint8_t*>(P);
+    };
+    S.CodePage = MapPage();
+    S.StackPage = MapPage();
+    S.DataPage = MapPage();
+    S.CodeBase = reinterpret_cast<uint64_t>(S.CodePage);
+    S.StackBase = reinterpret_cast<uint64_t>(S.StackPage);
+    S.DataBase = reinterpret_cast<uint64_t>(S.DataPage);
+    const uint64_t StackTop = S.StackBase + 4096ULL;
+    const uint64_t DataTop = S.DataBase + 4096ULL;
+    const uint64_t RetTarget = S.CodeBase + 0x200ULL;
+    const uint64_t UnmappedAddr = 0x700000000000ULL;
+
+    const uint8_t AddRetCode[] = {0x48u, 0x89u, 0xd8u, 0x48u, 0x01u, 0xc8u, 0xc3u};           // mov rax,rbx; add rax,rcx; ret
+    const uint8_t CondCode[] = {0x48u, 0x39u, 0xcbu, 0x75u, 0x09u};                          // cmp rbx,rcx; jne +9
+    const uint8_t StoreRetCode[] = {0x48u, 0x89u, 0x07u, 0xc3u};                             // mov [rdi],rax; ret
+    const uint8_t CqoClobberCode[] = {0x48u, 0x99u, 0x48u, 0x89u, 0xd8u, 0x48u, 0xf7u, 0xf9u, 0xc3u}; // cqo; mov rax,rbx; idiv rcx; ret
+    const uint8_t CqoCleanCode[] = {0x48u, 0x99u, 0x48u, 0xf7u, 0xf9u, 0xc3u};               // cqo; idiv rcx; ret
+
+    const uint64_t EntryAdd = S.CodeBase + 0x00u;
+    const uint64_t EntryCond = S.CodeBase + 0x40u;
+    const uint64_t EntryStore = S.CodeBase + 0x80u;
+    const uint64_t EntryCqoClobber = S.CodeBase + 0xc0u;
+    const uint64_t EntryCqoClean = S.CodeBase + 0x100u;
+    std::memcpy(S.CodePage + 0x00u, AddRetCode, sizeof(AddRetCode));
+    std::memcpy(S.CodePage + 0x40u, CondCode, sizeof(CondCode));
+    std::memcpy(S.CodePage + 0x80u, StoreRetCode, sizeof(StoreRetCode));
+    std::memcpy(S.CodePage + 0xc0u, CqoClobberCode, sizeof(CqoClobberCode));
+    std::memcpy(S.CodePage + 0x100u, CqoCleanCode, sizeof(CqoCleanCode));
+
+    struct LocalSigDelegator final : public FEXCore::SignalDelegator {};
+    struct LocalSysHandler final : public FEXCore::HLE::SyscallHandler {
+      uint64_t Base {0};
+      void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+      FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+          FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+        if (Address >= Base && Address - Base < 4096ULL) {
+          return {Base, 4096ULL, false};
+        }
+        return {0, 0, false};
+      }
+      std::optional<FEXCore::ExecutableFileSectionInfo>
+      LookupExecutableFileSection(FEXCore::Core::InternalThreadState*, uint64_t) override {
+        return std::nullopt;
+      }
+    };
+
+    LocalSigDelegator SigDel;
+    LocalSysHandler SysH;
+    SysH.Base = S.CodeBase;
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    FEXCore::HostFeatures HF = FEX::FetchHostFeatures();
+    FEX::ApplyWasmHostFeatures(HF);
+    HF.SupportsCodeByteValidation = false;
+    auto CirCtx = FEXCore::Context::Context::CreateNewContext(HF);
+    CirCtx->SetSignalDelegator(&SigDel);
+    CirCtx->SetSyscallHandler(&SysH);
+    CHECK(CirCtx->InitCore());
+    auto* CirCtxImpl = static_cast<FEXCore::Context::ContextImpl*>(CirCtx.get());
+    auto* CirThread = CirCtx->CreateThread();
+    CHECK(CirThread && CirThread->PassManager && CirThread->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*CirThread->PassManager);
+    static FEXCore::Core::CPUState::gdt_segment CirGdt[32] {};
+    {
+      auto* TF = CirThread->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = CirGdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = CirGdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      auto* CS = FEXCore::Core::CPUState::GetSegmentFromIndex(TF->State, TF->State.cs_idx);
+      FEXCore::Core::CPUState::SetGDTBase(CS, 0);
+      FEXCore::Core::CPUState::SetGDTLimit(CS, 0xfffffu);
+      TF->State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*CS);
+      CS->L = 1;
+      CS->D = 0;
+    }
+
+    auto ExportFn = [&](uint64_t EntryPC, uint32_t CodeLen) -> Wafex::ColdIR::ColdIR2BExportResult {
+      CirThread->CurrentFrame->State.rip = EntryPC;
+      CirThread->FrontendDecoder->SetupDecodeInstructionsAtEntry(CirThread, EntryPC, 8u);
+      auto Gen = CirCtxImpl->GenerateIR(CirThread, EntryPC, false, 8u);
+      CHECK(Gen.IRView && Gen.IRView->PostRA());
+      Wafex::ColdIR::ColdIR2BExportInput In;
+      In.EntryRIP = EntryPC;
+      In.GuestCodeBytes = CodeLen;
+      In.ExpectedGuestInsns = static_cast<uint32_t>(Gen.TotalInstructions);
+      In.CodePageWritable = false;
+      In.HasTrapFlag = false;
+      return Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, In);
+    };
+
+    const auto AddExp = ExportFn(EntryAdd, sizeof(AddRetCode));
+    CHECK(AddExp.Success && AddExp.Cir3Bytes.size() >= WAFEX_CIR_SIDECAR_MIN_BLOB);
+    const auto CondExp = ExportFn(EntryCond, sizeof(CondCode));
+    CHECK(CondExp.Success && CondExp.Cir3Bytes.size() >= WAFEX_CIR_SIDECAR_MIN_BLOB);
+    const auto StoreExp = ExportFn(EntryStore, sizeof(StoreRetCode));
+    CHECK(StoreExp.Success && StoreExp.Cir3Bytes.size() >= WAFEX_CIR_SIDECAR_MIN_BLOB);
+    const auto CqoClobberExp = ExportFn(EntryCqoClobber, sizeof(CqoClobberCode));
+    CHECK(!CqoClobberExp.Success);
+    const auto CqoCleanExp = ExportFn(EntryCqoClean, sizeof(CqoCleanCode));
+    CHECK(CqoCleanExp.Success && CqoCleanExp.Cir3Bytes.size() >= WAFEX_CIR_SIDECAR_MIN_BLOB);
+
+    WafexCirPageAuthOps Auth {};
+    Auth.ctx = &S;
+    Auth.sync_and_get_epoch = [](void* Ctx, uint64_t* OA, uint64_t* OG, uint64_t* OE) -> int {
+      auto* StPtr = static_cast<CirTestState*>(Ctx);
+      *OA = 1ULL;
+      *OG = StPtr->CodeGen;
+      *OE = StPtr->LinkEpoch;
+      return 1;
+    };
+    Auth.authorize_exec_block = [](void* Ctx, uint64_t PC, uint32_t GLen, const uint8_t* EB,
+                                   uint64_t EP0, uint64_t, uint64_t* OP0, uint64_t* OP1) -> int {
+      auto* StPtr = static_cast<CirTestState*>(Ctx);
+      if (!EB || GLen == 0u) return 0;
+      if ((PC & ~0xfffULL) != StPtr->CodeBase) return 0;
+      if (((PC + GLen - 1u) & ~0xfffULL) != StPtr->CodeBase) return 0;
+      if (EP0 != 0ULL && EP0 != StPtr->CodePfn) return 0;
+      if (std::memcmp(StPtr->CodePage + (PC & 0xfffULL), EB, GLen) != 0) return 0;
+      *OP0 = StPtr->CodePfn;
+      *OP1 = 0xffffffffffffffffULL;
+      return 1;
+    };
+    Auth.mem_ops.ctx = &S;
+    Auth.mem_ops.read = [](void* Ctx, uint64_t Addr, uint8_t W, uint64_t* OutVal) -> int {
+      auto* StPtr = static_cast<CirTestState*>(Ctx);
+      if (!OutVal || (W != 1u && W != 2u && W != 4u && W != 8u)) return -1;
+      uint64_t V = 0ULL;
+      if (Addr >= StPtr->StackBase && Addr <= StPtr->StackBase + 4096ULL - W) {
+        std::memcpy(&V, StPtr->StackPage + (Addr - StPtr->StackBase), W);
+        *OutVal = V;
+        return 0;
+      }
+      if (Addr >= StPtr->DataBase && Addr <= StPtr->DataBase + 4096ULL - W) {
+        std::memcpy(&V, StPtr->DataPage + (Addr - StPtr->DataBase), W);
+        *OutVal = V;
+        return 0;
+      }
+      return -1;
+    };
+    Auth.mem_ops.probe_write = [](void* Ctx, uint64_t Addr, uint8_t W) -> int {
+      auto* StPtr = static_cast<CirTestState*>(Ctx);
+      if (W != 1u && W != 2u && W != 4u && W != 8u) return -1;
+      if (Addr >= StPtr->StackBase && Addr <= StPtr->StackBase + 4096ULL - W) return 0;
+      if (Addr >= StPtr->DataBase && Addr <= StPtr->DataBase + 4096ULL - W) return 0;
+      return -1;
+    };
+    Auth.mem_ops.write = [](void* Ctx, uint64_t Addr, uint8_t W, uint64_t Val) -> int {
+      auto* StPtr = static_cast<CirTestState*>(Ctx);
+      if (W != 1u && W != 2u && W != 4u && W != 8u) return -1;
+      if (Addr >= StPtr->StackBase && Addr <= StPtr->StackBase + 4096ULL - W) {
+        std::memcpy(StPtr->StackPage + (Addr - StPtr->StackBase), &Val, W);
+      } else if (Addr >= StPtr->DataBase && Addr <= StPtr->DataBase + 4096ULL - W) {
+        std::memcpy(StPtr->DataPage + (Addr - StPtr->DataBase), &Val, W);
+      } else {
+        return -1;
+      }
+      ++StPtr->StoreWrites;
+      return 0;
+    };
+    Auth.exec_fn = nullptr; // Calls production WafexColdIR2BExecute directly.
+    WafexCirSidecarInit(&Sc, &Auth, /*enabled=*/1u, /*promote_threshold=*/2u);
+
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryAdd, AddRetCode, sizeof(AddRetCode),
+                                          AddExp.Cir3Bytes.data(), static_cast<uint32_t>(AddExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryCond, CondCode, sizeof(CondCode),
+                                          CondExp.Cir3Bytes.data(), static_cast<uint32_t>(CondExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryStore, StoreRetCode, sizeof(StoreRetCode),
+                                          StoreExp.Cir3Bytes.data(), static_cast<uint32_t>(StoreExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryCqoClean, CqoCleanCode, sizeof(CqoCleanCode),
+                                          CqoCleanExp.Cir3Bytes.data(), static_cast<uint32_t>(CqoCleanExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+
+    auto SeedFrame = [&](const WafexRun& R) {
+      std::memset(Frame, 0, sizeof(Frame));
+      wafex_cir_wr64(Frame + SnapshotRip, R.pc);
+      for (size_t I = 0; I < 16u; ++I) {
+        wafex_cir_wr64(Frame + SnapshotGpr + I * 8u, R.gpr[I]);
+      }
+      const uint8_t Sf = static_cast<uint8_t>((R.flags >> 7) & 1u);
+      const uint8_t Zf = static_cast<uint8_t>((R.flags >> 6) & 1u);
+      const uint8_t Cf = static_cast<uint8_t>(R.flags & 1u);
+      const uint8_t Of = static_cast<uint8_t>((R.flags >> 11) & 1u);
+      Frame[SnapshotFlags + 27u] = static_cast<uint8_t>((Sf << 7) | (Zf << 6) | ((Cf ^ 1u) << 5) | (Of << 4));
+      wafex_cir_wr32(Frame + SnapshotParity, (R.flags & 4u) ? 0u : 1u);
+      wafex_cir_wr32(Frame + SnapshotAux, static_cast<uint32_t>(R.flags & 16u));
+    };
+
+    WafexRun Run {};
+    Run.gpr = Gpr;
+    Run.xmm = Xmm;
+    Run.x87.st = St;
+    Run.irq = &Irq;
+    WafexStop Stop = WafexSlice;
+    const uint64_t Rsp0 = StackTop - 8ULL;
+
+    // (i) ALU + flags + ret (40 + 2 = 42, then 0 + 0 = 0 w/ ZF=1)
+    Gpr[3] = 40ULL; Gpr[1] = 2ULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryAdd; Run.budget = 16u; Run.retired = 0u; Run.flags = 0u;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, AddRetCode, sizeof(AddRetCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == 42ULL && Run.pc == RetTarget && Gpr[4] == StackTop && ((Run.flags >> 6) & 1u) == 0u && Run.retired == AddExp.GuestInsns);
+
+    Gpr[3] = 0ULL; Gpr[1] = 0ULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryAdd; Run.budget = 16u;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, AddRetCode, sizeof(AddRetCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == 0ULL && Run.pc == RetTarget && Gpr[4] == StackTop && ((Run.flags >> 6) & 1u) == 1u);
+
+    // (v) Promotion-to-JIT handoff at threshold=2
+    Run.pc = EntryAdd; Run.budget = 16u;
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, AddRetCode, sizeof(AddRetCode), &Stop) == WAFEX_CIR_STEP_FALLBACK_JIT);
+    CHECK(WafexCirSidecarShouldBypassCold(&Sc, EntryAdd) == 1);
+    CHECK(WafexCirSidecarNoteJitInstalled(&Sc, EntryAdd) == 1);
+    CHECK(Sc.stats.promoted_entries == 1u && WafexCirSidecarShouldBypassCold(&Sc, EntryAdd) == 0);
+
+    // (ii) Conditional branch (taken & not-taken)
+    Gpr[3] = 10ULL; Gpr[1] = 20ULL;
+    Run.pc = EntryCond; Run.budget = 16u;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, CondCode, sizeof(CondCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Run.pc == EntryCond + 5ULL + 9ULL && ((Run.flags >> 6) & 1u) == 0u);
+
+    Gpr[3] = 20ULL; Gpr[1] = 20ULL;
+    Run.pc = EntryCond; Run.budget = 16u;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, CondCode, sizeof(CondCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Run.pc == EntryCond + 5ULL && ((Run.flags >> 6) & 1u) == 1u);
+
+    // (iii) Memory store + unmapped rollback fallback (zero partial side effect)
+    const uint64_t StoreVal = 0xdeadbeefcafebabeULL;
+    Gpr[7] = S.DataBase; Gpr[0] = StoreVal; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryStore; Run.budget = 16u;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, StoreRetCode, sizeof(StoreRetCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    uint64_t GotMem = 0ULL;
+    std::memcpy(&GotMem, S.DataPage, sizeof(GotMem));
+    CHECK(GotMem == StoreVal && S.StoreWrites == 1u && Run.pc == RetTarget && Gpr[4] == StackTop);
+
+    Gpr[7] = UnmappedAddr; Gpr[0] = 0x1122334455667788ULL; Gpr[4] = Rsp0;
+    Run.pc = EntryStore; Run.budget = 16u;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, StoreRetCode, sizeof(StoreRetCode), &Stop) == WAFEX_CIR_STEP_FALLBACK_JIT);
+    CHECK(S.StoreWrites == 1u);
+
+    // (iv) CQO; IDIV clean (-10 / 3 == -3 rem -1); stale-slot clobber already rejected above
+    Gpr[0] = static_cast<uint64_t>(-10LL); Gpr[1] = 3ULL; Gpr[2] = 0ULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryCqoClean; Run.budget = 16u;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, CqoCleanCode, sizeof(CqoCleanCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == static_cast<uint64_t>(-3LL) && Gpr[2] == static_cast<uint64_t>(-1LL));
+    CHECK(Run.pc == RetTarget && Gpr[4] == StackTop && Run.retired > 0u && Sc.stats.blocks_executed >= 6u);
+
+    std::printf("[PASS] TestGuestIR Production CIR Real-FEX Cold Path: add_b=%zu cond_b=%zu store_b=%zu cqo_b=%zu cqo_clobber_rejected=1 cir_exec=%llu insns=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
+                AddExp.Cir3Bytes.size(), CondExp.Cir3Bytes.size(), StoreExp.Cir3Bytes.size(), CqoCleanExp.Cir3Bytes.size(),
+                static_cast<unsigned long long>(Sc.stats.blocks_executed),
+                static_cast<unsigned long long>(Sc.stats.insns_executed),
+                static_cast<unsigned long long>(Sc.stats.promoted_entries),
+                static_cast<unsigned long long>(Sc.stats.fallback_jit),
+                static_cast<unsigned long long>(S.StoreWrites));
+
+    CirCtx->DestroyThread(CirThread);
+    CirCtx.reset();
+    (void)DataTop;
+    munmap(S.CodePage, 4096u);
+    munmap(S.StackPage, 4096u);
+    munmap(S.DataPage, 4096u);
   }
 
   // Print CpuStateFrame offsets for V8 verification script

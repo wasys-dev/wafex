@@ -246,41 +246,41 @@ int t_auth(void* ctx, uint64_t pc, uint32_t glen, const uint8_t* eb,
 
 int t_mem_read(void* ctx, uint64_t addr, uint8_t width, uint64_t* out_val) {
   (void)ctx;
-  if (!out_val) return 0;
-  if (width != 1u && width != 2u && width != 4u && width != 8u) return 0;
+  if (!out_val) return -1;
+  if (width != 1u && width != 2u && width != 4u && width != 8u) return -1;
   uint64_t v = 0ULL;
   if (addr >= kStackBase && addr <= kStackTop - width) {
     std::memcpy(&v, g_stack_page + (addr - kStackBase), width);
     *out_val = v;
-    return 1;
+    return 0;
   }
   if (addr >= kDataBase && addr <= kDataTop - width) {
     std::memcpy(&v, g_data_page + (addr - kDataBase), width);
     *out_val = v;
-    return 1;
+    return 0;
   }
-  return 0;
+  return -1;
 }
 
 int t_mem_probe_write(void* ctx, uint64_t addr, uint8_t width) {
   (void)ctx;
-  if (width != 1u && width != 2u && width != 4u && width != 8u) return 0;
+  if (width != 1u && width != 2u && width != 4u && width != 8u) return -1;
   // Unmapped address kUnmappedAddr fails write probe -> #PF rollback!
-  if (addr >= kStackBase && addr <= kStackTop - width) return 1;
-  if (addr >= kDataBase && addr <= kDataTop - width) return 1;
-  return 0;
+  if (addr >= kStackBase && addr <= kStackTop - width) return 0;
+  if (addr >= kDataBase && addr <= kDataTop - width) return 0;
+  return -1;
 }
 
 int t_mem_write(void* ctx, uint64_t addr, uint8_t width, uint64_t val) {
   (void)ctx;
-  if (!t_mem_probe_write(nullptr, addr, width)) return 0;
+  if (t_mem_probe_write(nullptr, addr, width) != 0) return -1;
   if (addr >= kStackBase && addr <= kStackTop - width) {
     std::memcpy(g_stack_page + (addr - kStackBase), &val, width);
   } else {
     std::memcpy(g_data_page + (addr - kDataBase), &val, width);
   }
   ++g_store_writes;
-  return 1;
+  return 0;
 }
 
 struct WafexPage t_resolve(void* op, uint64_t va, enum WafexAccess acc, uint64_t rip, unsigned comp) {
