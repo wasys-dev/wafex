@@ -380,6 +380,7 @@ jobs:
         env:
           WAFEX_FREESTANDING_CC: clang
           WAFEX_SNAPSHOT_JOBS: '3'
+          WAFEX_SNAPSHOT_CCACHE: '1'
         run: |
           set -euo pipefail
           cmake --build /tmp/wafex-wasm64-build --parallel 3 --target FEXOfflineCompiler
@@ -398,7 +399,8 @@ jobs:
           node test/mem32-snapshot-smoke.mjs --pkg "$pkg"
           git rev-parse HEAD > "$pkg/revisions.txt"
           git -C External/FEX rev-parse HEAD >> "$pkg/revisions.txt"
-          (cd "$pkg" && sha256sum ./* > SHA256SUMS)
+          python3 scripts/snapshot-ci/package-inputs.py /tmp/wafex-wasm64-build "$pkg"
+          (cd "$pkg" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: inputs.lane == 'snapshot' || inputs.lane == 'all'
         with:

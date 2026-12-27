@@ -157,6 +157,7 @@ done < <(find "$sdk" -mindepth 1 -maxdepth 1 -print0)
 
 python3 - "$sdk/compile_commands.json" "$shadow/compile_commands.json" "$tmp/compiler-wrappers" <<'PY'
 import json
+import os
 from pathlib import Path
 import shutil
 import shlex
@@ -181,6 +182,10 @@ for row in rows:
         raise SystemExit("snapshot-ci: compile database contains an empty command")
     if Path(argv[0]).name == "env":
         raise SystemExit("snapshot-ci: env-wrapped compiler launchers are unsupported")
+    # CMake often omits the Ninja compiler launcher from compile_commands.
+    # The stand-alone snapshot build replays these commands outside Ninja.
+    if os.environ.get("WAFEX_SNAPSHOT_CCACHE") == "1" and Path(argv[0]).name not in {"ccache", "sccache"}:
+        argv.insert(0, "ccache")
     if Path(argv[0]).name in {"ccache", "sccache"}:
         launcher = shutil.which(argv[0])
         if launcher is None:
