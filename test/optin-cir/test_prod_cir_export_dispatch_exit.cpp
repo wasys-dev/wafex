@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: MIT
+// Isolated opt-in production CIR3 end-to-end test for WAFEX_EXPERIMENTAL_CIR_SIDECAR=1.
+// Links directly against the REAL production files:
+//   - Source/Interface/Core/Interpreter/ColdIR2BExport.cpp (WAFEX_ENABLE_COLD_IR3=1)
+//   - Source/Interface/Core/Interpreter/ColdIR2BExecute.c
+//   - Source/Interface/Core/Dispatcher/SnapshotDispatch.c (+ WafexCirSidecar.h)
+// Requires External/FEX and a build-fex-ir CMake build (see scripts/test-optin-cir-prod.sh).
+
+#include <FEXCore/Config/Config.h>
+#include <FEXCore/Core/Context.h>
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/HostFeatures.h>
+#include <FEXCore/Core/SignalDelegator.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/HLE/SyscallHandler.h>
+#include <FEXCore/IR/IR.h>
+
+#include <Common/HostFeatures.h>
+#include <Interface/Context/Context.h>
+#include <Interface/Core/Frontends/GuestFrontend.h>
+#include <Interface/IR/IntrusiveIRList.h>
+
+#include "Interface/Core/Interpreter/ColdIR2BExport.h"
+#include "Interface/IR/WasmPasses.h"
+
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <sys/mman.h>
+#include <vector>
+
+extern "C" {
+#include "Interface/Core/Dispatcher/ExternalDispatchBridge.h"
+#include "Interface/Core/Dispatcher/SnapshotDispatch.h"
+#include "Interface/Core/Dispatcher/WafexCirSidecar.h"
+#include "Interface/Core/Interpreter/ColdIR2BExecute.h"
+#include "Interface/Core/Runtime/SnapshotFrame.h"
+}
+
+namespace FEX {
+void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
+} // namespace FEX
+
+namespace {
+
+constexpr uint64_t kCodeBase = 0x20000000ULL;
+constexpr uint64_t kEntryAdd = kCodeBase + 0x00u;        // mov rax, rbx; add rax, rcx; ret
+constexpr uint64_t kEntryFaultStore = kCodeBase + 0x20u; // mov [rdi], rax; ret
+constexpr uint64_t kRetTarget = kCodeBase + 0x100u;
+constexpr uint64_t kStackBase = 0x30000000ULL;
+constexpr uint64_t kStackTop = kStackBase + 0x1000ULL;
+constexpr uint64_t kUnmappedAddr = 0x40000000ULL;
+constexpr uint64_t kCodePfn = 0x333ULL;
+
+// Real x86-64 machine code sequences.
+// Block A: mov rax, rbx; add rax, rcx; ret (7 bytes, 3 insns)
+constexpr uint8_t kAddRetCode[] = {0x48u, 0x89u, 0xd8u, 0x48u, 0x01u, 0xc8u, 0xc3u};
+// Block B: mov [rdi], rax; ret (4 bytes, 2 insns)
+constexpr uint8_t kStoreRetCode[] = {0x48u, 0x89u, 0x07u, 0xc3u};
+
+alignas(4096) uint8_t g_stack_page[4096];
+uint8_t* g_code_page = nullptr;
+struct WafexCirSidecar g_sc;
+alignas(64) struct WafexSnapshotDispatchInstance g_inst;
+uint64_t g_gpr[16];
+uint64_t g_xmm[16][2];
+uint64_t g_st[8][2];
+volatile uint32_t g_irq = 0u;
+uint64_t g_code_gen = 5ULL;
+uint64_t g_link_epoch = 2ULL;
+uint32_t g_active_len = 0u;
+uint64_t g_active_pc = 0ULL;
+std::vector<uint8_t> g_staged_blob;
+uint64_t g_store_writes = 0u;
+uint64_t g_installs = 0u;
+uint64_t g_jit_calls = 0u;
+bool g_enable_stage_on_compile = false;
+
+class TestSignalDelegator final : public FEXCore::SignalDelegator {};
+
+class TestSyscallHandler final : public FEXCore::HLE::SyscallHandler {
+public:
+  void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+  FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+      FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+    if (Address >= kCodeBase && Address - kCodeBase < 4096ULL) {
+      return {kCodeBase, 4096ULL, false};
+    }
+    return {0, 0, false};
+  }
+  std::optional<FEXCore::ExecutableFileSectionInfo>
+  LookupExecutableFileSection(FEXCore::Core::InternalThreadState*, uint64_t) override {
+    return std::nullopt;
+  }
+};
+
+struct FexIRSession {
+  TestSignalDelegator SigDelegator;
+  TestSyscallHandler SysHandler;
+  std::unique_ptr<FEXCore::Context::Context> Ctx;
+  FEXCore::Context::ContextImpl* CtxImpl {nullptr};
+  FEXCore::Core::InternalThreadState* Thread {nullptr};
+  bool Ready {false};
+
+  FexIRSession() {
+    FEXCore::Config::Initialize();
+    FEXCore::Config::Load();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_SMCCHECKS, "0");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    FEXCore::HostFeatures HostFeatures = FEX::FetchHostFeatures();
+    FEX::ApplyWasmHostFeatures(HostFeatures);
+    HostFeatures.SupportsCodeByteValidation = false;
+    Ctx = FEXCore::Context::Context::CreateNewContext(HostFeatures);
+    Ctx->SetSignalDelegator(&SigDelegator);
+    Ctx->SetSyscallHandler(&SysHandler);
+    if (Ctx->InitCore()) {
+      CtxImpl = static_cast<FEXCore::Context::ContextImpl*>(Ctx.get());
+      Thread = Ctx->CreateThread();
+      if (Thread && Thread->PassManager) {
+        FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thread->PassManager);
+      }
+      static FEXCore::Core::CPUState::gdt_segment GDT[32] {};
+      if (Thread && Thread->CurrentFrame) {
+        auto* Frame = Thread->CurrentFrame;
+        Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = GDT;
+        Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = GDT;
+        Frame->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+        auto* CS = FEXCore::Core::CPUState::GetSegmentFromIndex(Frame->State, Frame->State.cs_idx);
+        FEXCore::Core::CPUState::SetGDTBase(CS, 0);
+        FEXCore::Core::CPUState::SetGDTLimit(CS, 0xfffffu);
+        Frame->State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*CS);
+        CS->L = 1;
+        CS->D = 0;
+        Ready = true;
+      }
+    }
+  }
+
+  ~FexIRSession() {
+    if (Ctx && Thread) {
+      Ctx->DestroyThread(Thread);
+      Thread = nullptr;
+    }
+    Ctx.reset();
+    FEXCore::Config::Shutdown();
+  }
+
+  Wafex::ColdIR::ColdIR2BExportResult ExportBlock(uint64_t EntryPC, uint32_t CodeLen, uint32_t MaxInsns) {
+    assert(Ready);
+    Thread->CurrentFrame->State.rip = EntryPC;
+    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryPC, MaxInsns);
+    auto Generated = CtxImpl->GenerateIR(Thread, EntryPC, false, MaxInsns);
+    assert(Generated.IRView && Generated.IRView->PostRA());
+    Wafex::ColdIR::ColdIR2BExportInput In;
+    In.EntryRIP = EntryPC;
+    In.GuestCodeBytes = CodeLen;
+    In.ExpectedGuestInsns = static_cast<uint32_t>(Generated.TotalInstructions);
+    In.CodePageWritable = false;
+    In.HasTrapFlag = false;
+    return Wafex::ColdIR::ExportPostRAToCIR2B(*Generated.IRView, In);
+  }
+};
+
+int t_sync(void* ctx, uint64_t* oa, uint64_t* og, uint64_t* oe) {
+  (void)ctx;
+  *oa = 1ULL;
+  *og = g_code_gen;
+  *oe = g_link_epoch;
+  return 1;
+}
+
+int t_auth(void* ctx, uint64_t pc, uint32_t glen, const uint8_t* eb,
+           uint64_t ep0, uint64_t ep1, uint64_t* op0, uint64_t* op1) {
+  (void)ctx;
+  (void)ep1;
+  if (!g_code_page || !eb || glen == 0u) return 0;
+  if ((pc & ~0xfffULL) != kCodeBase) return 0;
+  if (((pc + glen - 1u) & ~0xfffULL) != kCodeBase) return 0;
+  if (ep0 != 0ULL && ep0 != kCodePfn) return 0;
+  if (std::memcmp(g_code_page + (pc & 0xfffULL), eb, glen) != 0) return 0;
+  *op0 = kCodePfn;
+  *op1 = 0xffffffffffffffffULL;
+  return 1;
+}
+
+int t_mem_read(void* ctx, uint64_t addr, uint8_t width, uint64_t* out_val) {
+  (void)ctx;
+  if (!out_val) return 0;
+  if (width != 1u && width != 2u && width != 4u && width != 8u) return 0;
+  if (addr < kStackBase || addr > kStackTop - width) return 0;
+  uint64_t v = 0ULL;
+  std::memcpy(&v, g_stack_page + (addr - kStackBase), width);
+  *out_val = v;
+  return 1;
+}
+
+int t_mem_probe_write(void* ctx, uint64_t addr, uint8_t width) {
+  (void)ctx;
+  if (width != 1u && width != 2u && width != 4u && width != 8u) return 0;
+  // Unmapped address kUnmappedAddr fails write probe -> #PF rollback!
+  return (addr >= kStackBase && addr <= kStackTop - width) ? 1 : 0;
+}
+
+int t_mem_write(void* ctx, uint64_t addr, uint8_t width, uint64_t val) {
+  (void)ctx;
+  if (!t_mem_probe_write(nullptr, addr, width)) return 0;
+  std::memcpy(g_stack_page + (addr - kStackBase), &val, width);
+  ++g_store_writes;
+  return 1;
+}
+
+struct WafexPage t_resolve(void* op, uint64_t va, enum WafexAccess acc, uint64_t rip, unsigned comp) {
+  (void)op;
+  (void)rip;
+  (void)comp;
+  struct WafexPage p {};
+  if (acc == WafexExecute && (va & ~0xfffULL) == kCodeBase) {
+    p.base = g_code_page;
+    p.present = 1u;
+    p.writable = 0u;
+  } else if ((acc == WafexRead || acc == WafexWrite || acc == WafexReadWrite) &&
+             (va & ~0xfffULL) == kStackBase) {
+    p.base = g_stack_page;
+    p.present = 1u;
+    p.writable = 1u;
+  }
+  return p;
+}
+
+int t_prepare(void* op, uint64_t pc, unsigned sl, uint32_t dc, uint32_t wh) {
+  (void)op; (void)pc; (void)sl; (void)dc; (void)wh;
+  return 1;
+}
+
+int t_lookup(void* op, uint64_t pc, unsigned lim, uint64_t* h, uint64_t* ts,
+             WafexSnapshotBlock* fn, unsigned* cnt, unsigned* wr) {
+  (void)op; (void)pc; (void)lim; (void)h; (void)ts; (void)fn; (void)cnt; (void)wr;
+  return WafexPersistentBlockMiss;
+}
+
+int t_compile(void* op, uint64_t pc, const unsigned char* gb, unsigned gl,
+              unsigned* out_dec, unsigned char* wb, unsigned cap, unsigned lim) {
+  (void)op; (void)gb; (void)gl; (void)cap; (void)lim;
+  if (g_enable_stage_on_compile && pc == g_active_pc &&
+      !WafexCirSidecarShouldBypassCold(&g_sc, pc) && !g_staged_blob.empty()) {
+    const int staged = WafexCirSidecarStageDraft(
+        &g_sc, pc, g_active_len, g_staged_blob.data(),
+        static_cast<uint32_t>(g_staged_blob.size()));
+    assert(staged == 1);
+    *out_dec = 0u;
+    return WafexSnapshotCompileCirDraft;
+  }
+  static const uint8_t kWasm[8] = {0x00u, 0x61u, 0x73u, 0x6du, 0x01u, 0x00u, 0x00u, 0x00u};
+  std::memcpy(wb, kWasm, sizeof(kWasm));
+  *out_dec = 1u;
+  return static_cast<int>(sizeof(kWasm));
+}
+
+uint64_t t_fake_jit_block(uint64_t frame) {
+  auto* f = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(frame));
+  ++g_jit_calls;
+  wafex_cir_wr64(f + SnapshotRip, wafex_cir_rd64(f + SnapshotRip) + 1u);
+  wafex_cir_wr32(f + SnapshotBudget, wafex_cir_rd32(f + SnapshotBudget) - 1u);
+  return 0ULL;
+}
+
+int t_install(void* op, uint64_t pc, const unsigned char* b, unsigned len,
+              unsigned lim, unsigned wr, uint64_t* h, uint64_t* ts,
+              WafexSnapshotBlock* fn, unsigned* cnt, unsigned* pers) {
+  (void)op; (void)pc; (void)b; (void)len; (void)lim; (void)wr;
+  ++g_installs;
+  *h = g_installs;
+  *ts = g_installs;
+  *cnt = 1u;
+  *fn = t_fake_jit_block;
+  *pers = 0u;
+  return WafexPersistentBlockReady;
+}
+
+void t_release(void* op, uint64_t h, uint64_t ts) { (void)op; (void)h; (void)ts; }
+int t_release_all(void* op) { (void)op; return 0; }
+void t_flush(void* op) { (void)op; }
+int t_sync_inv(void* op, uint64_t* oe, uint32_t* of) {
+  (void)op;
+  *oe = g_code_gen;
+  *of = 0u;
+  return 1;
+}
+
+} // namespace
+
+int main() {
+  static_assert(WAFEX_EXPERIMENTAL_CIR_SIDECAR == 1,
+                "must compile with -DWAFEX_EXPERIMENTAL_CIR_SIDECAR=1");
+
+  void* mapped = mmap(reinterpret_cast<void*>(kCodeBase), 4096u,
+                      PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (mapped == MAP_FAILED) {
+    std::fprintf(stderr, "FAIL: mmap(0x20000000) failed\n");
+    return 2;
+  }
+  g_code_page = static_cast<uint8_t*>(mapped);
+  std::memcpy(g_code_page + (kEntryAdd - kCodeBase), kAddRetCode, sizeof(kAddRetCode));
+  std::memcpy(g_code_page + (kEntryFaultStore - kCodeBase), kStoreRetCode, sizeof(kStoreRetCode));
+
+  // 1. Export real x86-64 blocks via FEXCore GenerateIR -> production ColdIR2BExport.cpp.
+  FexIRSession Session;
+  const auto AddExport = Session.ExportBlock(kEntryAdd, sizeof(kAddRetCode), 8u);
+  if (!AddExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(add+ret) rejected: %s (%s)\n",
+                 AddExport.RejectReason.c_str(), AddExport.RejectOpName.c_str());
+    return 1;
+  }
+  assert(AddExport.Cir3Bytes.size() >= WAFEX_CIR_SIDECAR_MIN_BLOB);
+  assert(std::memcmp(AddExport.Cir3Bytes.data(), "CIR3", 4u) == 0);
+
+  const auto StoreExport = Session.ExportBlock(kEntryFaultStore, sizeof(kStoreRetCode), 8u);
+  if (!StoreExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(store+ret) rejected: %s (%s)\n",
+                 StoreExport.RejectReason.c_str(), StoreExport.RejectOpName.c_str());
+    return 1;
+  }
+
+  // 2. Wire real SnapshotDispatch -> WafexCirSidecar -> REAL WafexColdIR2BExecute (exec_fn == nullptr!).
+  struct WafexCirPageAuthOps auth {};
+  auth.sync_and_get_epoch = t_sync;
+  auth.authorize_exec_block = t_auth;
+  auth.mem_ops.read = t_mem_read;
+  auth.mem_ops.probe_write = t_mem_probe_write;
+  auth.mem_ops.write = t_mem_write;
+  auth.exec_fn = nullptr; // Calls production WafexColdIR2BExecute directly.
+  WafexCirSidecarInit(&g_sc, &auth, /*enabled=*/1u, /*promote_threshold=*/1u);
+
+  struct WafexPersistentDispatchHooks hooks {};
+  hooks.version = WAFEX_PERSISTENT_DISPATCH_HOOKS_VERSION;
+  hooks.struct_size = sizeof(hooks);
+  hooks.prepare_block = t_prepare;
+  hooks.compile_snapshot = t_compile;
+  hooks.lookup_block = t_lookup;
+  hooks.install_block = t_install;
+  hooks.release_block = t_release;
+  hooks.release_all = t_release_all;
+  hooks.sync_invalidation = t_sync_inv;
+  hooks.on_data_cache_flush = t_flush;
+  struct WafexSnapshotDispatchHooks shooks {};
+  shooks.hooks_size = WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE;
+  shooks.cir_sidecar = &g_sc;
+
+  // Prepare stack frame: [rsp] = kRetTarget.
+  std::memset(g_stack_page, 0, sizeof(g_stack_page));
+  const uint64_t rsp0 = kStackTop - 8u;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  std::memset(g_gpr, 0, sizeof(g_gpr));
+  g_gpr[3] = 19ULL; // rbx
+  g_gpr[1] = 23ULL; // rcx
+  g_gpr[4] = rsp0;  // rsp
+
+  g_active_pc = kEntryAdd;
+  g_active_len = static_cast<uint32_t>(sizeof(kAddRetCode));
+  g_staged_blob = AddExport.Cir3Bytes;
+  g_enable_stage_on_compile = true;
+
+  struct WafexRun run {};
+  run.gpr = g_gpr;
+  run.xmm = g_xmm;
+  run.x87.st = g_st;
+  run.pc = kEntryAdd;
+  run.budget = AddExport.GuestInsns;
+  run.retired = 100u;
+  run.irq = &g_irq;
+  run.resolve = t_resolve;
+
+  const enum WafexStop st1 = WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks);
+  assert(st1 == WafexSlice);
+  assert(g_gpr[0] == 42ULL); // rax == 19 + 23
+  assert(g_gpr[4] == kStackTop);
+  assert(run.pc == kRetTarget);
+  assert(run.budget == 0u);
+  assert(run.retired == 100u + AddExport.GuestInsns);
+  assert(g_sc.stats.blocks_executed == 1u);
+  assert(g_sc.stats.draft_published == 1u);
+  assert(g_jit_calls == 0u);
+  assert(g_sc.trace_count == 2u);
+  assert(g_sc.trace[0].kind == WAFEX_CIR_TRACE_DRAFT_REDISPATCH);
+  assert(g_sc.trace[1].kind == WAFEX_CIR_TRACE_CIR_EXEC);
+
+  // 3. Promotion / fallback-to-JIT exit (threshold == 1 reached).
+  assert(WafexCirSidecarShouldBypassCold(&g_sc, kEntryAdd) == 1);
+  run.pc = kEntryAdd;
+  run.budget = 1u;
+  run.retired = 200u;
+  const enum WafexStop st2 = WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks);
+  assert(st2 == WafexSlice);
+  assert(g_installs == 1u && g_jit_calls == 1u);
+  assert(g_sc.stats.promoted_entries == 1u);
+  assert(g_sc.trace_count == 3u);
+  assert(g_sc.trace[2].kind == WAFEX_CIR_TRACE_PROMOTE_HANDOFF);
+
+  // 4a. Real invalidation exit: bump code_gen so cached record becomes stale.
+  ++g_code_gen;
+  g_enable_stage_on_compile = false;
+  assert(WafexCirSidecarShouldBypassCold(&g_sc, kEntryAdd) == 0);
+  const uint64_t prev_jit_calls = g_jit_calls;
+  run.pc = kEntryAdd;
+  run.budget = 1u;
+  run.retired = 300u;
+  const enum WafexStop st3 = WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks);
+  assert(st3 == WafexSlice);
+  assert(g_jit_calls == prev_jit_calls + 1u);
+
+  // 4b. Real #PF fault exit with zero partial writes via production WafexColdIR2BExecute.
+  g_active_pc = kEntryFaultStore;
+  g_active_len = static_cast<uint32_t>(sizeof(kStoreRetCode));
+  g_staged_blob = StoreExport.Cir3Bytes;
+  g_enable_stage_on_compile = true;
+  g_store_writes = 0u;
+  g_gpr[0] = 0xdeadbeefcafebabeULL; // rax
+  g_gpr[7] = kUnmappedAddr;         // rdi (unmapped -> probe_write fails!)
+  g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryFaultStore;
+  run.budget = StoreExport.GuestInsns;
+  run.retired = 400u;
+  const uint64_t jit_before_fault = g_jit_calls;
+  const enum WafexStop st4 = WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks);
+  assert(st4 == WafexSlice);
+  assert(g_store_writes == 0u);
+  assert(g_jit_calls == jit_before_fault + 1u); // fell back to JIT on #PF!
+  assert(g_gpr[0] == 0xdeadbeefcafebabeULL);
+  assert(g_gpr[7] == kUnmappedAddr);
+  assert(g_gpr[4] == rsp0);
+  assert(g_sc.stats.fallback_jit >= 1u);
+
+  munmap(mapped, 4096u);
+  std::printf("PASS [H3_W373_OPTIN_PROD_CIR_E2E] add_bytes=%zu store_bytes=%zu cir_exec=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
+              AddExport.Cir3Bytes.size(),
+              StoreExport.Cir3Bytes.size(),
+              static_cast<unsigned long long>(g_sc.stats.blocks_executed),
+              static_cast<unsigned long long>(g_sc.stats.promoted_entries),
+              static_cast<unsigned long long>(g_sc.stats.fallback_jit),
+              static_cast<unsigned long long>(g_store_writes));
+  return 0;
+}
