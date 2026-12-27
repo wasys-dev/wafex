@@ -819,10 +819,12 @@ int WafexExternalCodeCacheAdapterSyncInvalidation(
   if (out_flags != 0) *out_flags = flags;
   publish_inline_epoch_flags(adapter);
   if (adapter->cache->invalidation_serial == invalidation_before &&
-      flags == 0u) return 1;
+      flags == 0u && adapter->transient_drain_pending == 0u) return 1;
   // A transient writable/Order-B slot is scoped to the execution interval
   // before an invalidation. Drain it synchronously even though it is outside
-  // the persistent cache's entry table.
+  // the persistent cache's entry table. Keep the pending bit set across
+  // retries if release_batch fails after invalidation_serial has advanced.
+  adapter->transient_drain_pending = 1u;
   for (i = 0u; i < WAFEX_EXT_CACHE_ADAPTER_TRANSIENT_CAP; ++i) {
     struct WafexExternalCodeCacheTransient *entry = &adapter->transient[i];
     if (entry->valid != 0u) {
@@ -840,6 +842,7 @@ int WafexExternalCodeCacheAdapterSyncInvalidation(
       ++adapter->transient_releases;
     }
   }
+  adapter->transient_drain_pending = 0u;
   return 1;
 }
 
@@ -1289,6 +1292,7 @@ int WafexExternalCodeCacheAdapterReleaseAll(void *opaque)
     adapter_zero(adapter->transient, sizeof(adapter->transient));
     adapter->active_transient = 0u;
     adapter->force_transient_once = 0u;
+    adapter->transient_drain_pending = 0u;
   }
   adapter->last_release_batch_succeeded = released != 0;
   publish_inline_epoch_flags(adapter);

@@ -123,6 +123,10 @@ struct WafexExternalCodeCacheAdapter {
   // not double-hash. Defaults to 0 (legacy full-window fallback in
   // CompileSnapshot).
   uint32_t defer_compile_source_hash;
+  // Set when SyncInvalidation consumed an invalidation event but failed to
+  // release one or more transient slots, ensuring subsequent retries finish
+  // draining them even when invalidation_serial does not advance again.
+  uint32_t transient_drain_pending;
 };
 
 int WafexExternalCodeCacheAdapterInit(
