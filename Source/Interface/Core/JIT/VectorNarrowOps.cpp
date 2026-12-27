@@ -138,28 +138,29 @@ namespace {
     const uint32_t DestinationLocal = VectorNarrowDestinationLocal(CodeNode);
     auto& Function = Context.Function;
 
-    // Evaluate both sources before updating the destination local so aliasing
-    // between Dest and VectorLower/VectorUpper remains safe.
-    EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
-    Function.LocalSet(WasmSystemVectorLocal);
-    EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
-    Function.LocalSet(WasmSecondaryVectorLocal);
+    // Gather each i64's low and high dwords in output lane order. A nonzero
+    // high dword means unsigned i64-to-u32 saturation must produce UINT32_MAX.
+    constexpr std::array<uint8_t, 16> LowDwordShuffle {
+      0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27,
+    };
+    constexpr std::array<uint8_t, 16> HighDwordShuffle {
+      4, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31,
+    };
 
+    EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
+    EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
+    Require(Function.I8x16Shuffle(LowDwordShuffle), "Wasm64 {} could not gather low dwords", Operation);
+
+    EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
+    EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
+    Require(Function.I8x16Shuffle(HighDwordShuffle), "Wasm64 {} could not gather high dwords", Operation);
     Function.V128Const(std::array<uint8_t, 16> {});
-    for (uint32_t Lane = 0; Lane < 4; ++Lane) {
-      const uint32_t SrcLocal = Lane < 2 ? WasmSystemVectorLocal : WasmSecondaryVectorLocal;
-      Function.LocalGet(SrcLocal);
-      Require(Function.I64x2ExtractLane(static_cast<uint8_t>(Lane & 1)), "Wasm64 {} could not extract i64 source lane", Operation);
-      Function.LocalSet(WasmScratchLocal2);
-      Function.I64Const(static_cast<int64_t>(UINT64_C(0xFFFFFFFF)));
-      Function.LocalGet(WasmScratchLocal2);
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Const(static_cast<int64_t>(UINT64_C(0xFFFFFFFF)));
-      Function.I64GtU();
-      Function.Select();
-      Function.I32WrapI64();
-      Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 {} could not insert i32 result lane", Operation);
-    }
+    Function.I32x4Eq();
+    Function.V128Not();
+    Function.V128Or();
+
+    // Do not write the result until both sources have been read: either input
+    // may alias the destination after register allocation.
     Function.LocalSet(DestinationLocal);
   }
 } // namespace
