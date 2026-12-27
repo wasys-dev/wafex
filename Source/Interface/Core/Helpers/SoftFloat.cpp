@@ -224,12 +224,37 @@ namespace {
       X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
     }
     ScopedSoftFloatState State {FCW, Frame, true};
-    const X80SoftFloat One {&State.State, 1.0};
-    const X80SoftFloat Shifted = X80SoftFloat::FADD(&State.State, ToGuestVector(Left), One);
+    softfloat_state Working = State.State;
+    Working.roundingMode = softfloat_round_near_even;
+    const X80SoftFloat X80Left {ToGuestVector(Left)};
     const X80SoftFloat X80Right {ToGuestVector(Right)};
-    const float128_t Src1_d = Shifted.ToFMax(&State.State);
-    const float128_t Src2_d = X80Right.ToFMax(&State.State);
-    const float128_t Tmp = f128_mul(&State.State, Src2_d, cephes_f128_log2l(Src1_d));
+    const float128_t Src1_d = X80Left.ToFMax(&Working);
+    const float128_t Src2_d = X80Right.ToFMax(&Working);
+    float128_t Tmp {};
+    constexpr uint16_t SmallFyl2xp1Exponent = 0x3fffu - 24u;
+    if (LeftExp < SmallFyl2xp1Exponent) {
+      constexpr float128_t Log2e {{0xe1777d0ffda0d23aULL, 0x3fff71547652b82fULL}};
+      constexpr float128_t One {{0x0ULL, 0x3fff000000000000ULL}};
+      constexpr float128_t NegHalf {{0x0ULL, 0xbffe000000000000ULL}};
+      constexpr float128_t Third {{0x5555555555555555ULL, 0x3ffd555555555555ULL}};
+      constexpr float128_t NegQuarter {{0x0ULL, 0xbffd000000000000ULL}};
+      constexpr float128_t Fifth {{0x999999999999999aULL, 0x3ffc999999999999ULL}};
+      float128_t Poly = Fifth;
+      Poly = f128_add(&Working, f128_mul(&Working, Src1_d, Poly), NegQuarter);
+      Poly = f128_add(&Working, f128_mul(&Working, Src1_d, Poly), Third);
+      Poly = f128_add(&Working, f128_mul(&Working, Src1_d, Poly), NegHalf);
+      Poly = f128_add(&Working, f128_mul(&Working, Src1_d, Poly), One);
+      const float128_t Scaled = f128_mul(&Working, Src2_d, Src1_d);
+      Tmp = f128_mul(&Working, f128_mul(&Working, Scaled, Poly), Log2e);
+      if (!IsZeroExt80(Right)) {
+        State.State.exceptionFlags |= softfloat_flag_inexact;
+      }
+    } else {
+      constexpr float128_t One {{0x0ULL, 0x3fff000000000000ULL}};
+      const float128_t Shifted = f128_add(&Working, One, Src1_d);
+      Tmp = f128_mul(&Working, Src2_d, cephes_f128_log2l(Shifted));
+      State.State.exceptionFlags |= Working.exceptionFlags;
+    }
     const X80SoftFloat ResultX80(&State.State, Tmp);
     const GuestVector Result = ResultX80;
     X87UnaryEdge::SignalSoftFloatUnmasked(

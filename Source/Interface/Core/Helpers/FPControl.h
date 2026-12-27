@@ -19,9 +19,11 @@ inline uint32_t RestoreExecutionFPControl(uint32_t SavedControl, const Core::CPU
   if ((RestoredState.mxcsr & 0xe040U) != (SavedState.mxcsr & 0xe040U)) {
     return FPControlFromMXCSR(RestoredState.mxcsr);
   }
-  if ((RestoredState.FCW & 0x1c00U) != (SavedState.FCW & 0x1c00U)) {
+  constexpr uint16_t FCWRoundingMask = 0x0c00U;
+  constexpr uint32_t FPControlRCMask = 0x3U;
+  if ((RestoredState.FCW & FCWRoundingMask) != (SavedState.FCW & FCWRoundingMask)) {
     const uint32_t Control = (SavedControl & FPControlValid) ? SavedControl : FPControlFromMXCSR(SavedState.mxcsr);
-    return (Control & ~FPControlRoundingMask) | ((RestoredState.FCW >> 10) & FPControlRoundingMask);
+    return (Control & ~FPControlRCMask) | ((RestoredState.FCW >> 10) & FPControlRCMask);
   }
   return SavedControl;
 }
