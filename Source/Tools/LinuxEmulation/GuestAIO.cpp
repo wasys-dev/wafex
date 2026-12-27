@@ -527,6 +527,9 @@ std::uint64_t RunGetEvents(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
   if (Result < 0) {
     return ErrorResult(SyscallErrno());
   }
+  if (static_cast<std::uint64_t>(Result) > MaxReap) {
+    return ErrorResult(EIO);
+  }
 
   const std::size_t Count = static_cast<std::size_t>(Result);
   for (std::size_t i = 0; i < Count; ++i) {
@@ -727,6 +730,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestIoSubmit(
     SYS_io_submit, static_cast<long>(Ctx->HostCtx), static_cast<long>(SubmitCount),
     static_cast<long>(reinterpret_cast<std::uintptr_t>(HostPtrs.data())));
   const int SubmitErrno = Result < 0 ? SyscallErrno() : 0;
+  if (Result > 0 && static_cast<std::uint64_t>(Result) > SubmitCount) {
+    return ErrorResult(EIO);
+  }
   const std::size_t Accepted = Result > 0 ? static_cast<std::size_t>(Result) : 0;
 
   if (Accepted < SubmitCount) {

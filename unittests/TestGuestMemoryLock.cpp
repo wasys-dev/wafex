@@ -321,6 +321,16 @@ int main() {
     const std::string AdviceSrc = ReadText("Source/Tools/LinuxEmulation/GuestAdvice.cpp");
     assert(AdviceSrc.find("Length > std::numeric_limits<std::uint64_t>::max() - GuestPageMask") != std::string::npos);
 
+    // Verify GuestBpf zero-divisor guards and GuestAIO result upper-bound checks.
+    const std::string BpfBatchSrc = ReadText("Source/Tools/LinuxEmulation/GuestBpf.cpp");
+    assert(BpfBatchSrc.find("if (AllocationCount64 == 0 || KeySize == 0 || ValueSize == 0 ||") != std::string::npos);
+    assert(BpfBatchSrc.find("if (!ToSize(Info.key_size, KeySize) || KeySize == 0 ||") != std::string::npos);
+    assert(BpfBatchSrc.find("if (ValueSize == 0 || RequestedCount > std::numeric_limits<std::size_t>::max() / ValueSize)") !=
+           std::string::npos);
+    const std::string AioBoundSrc = ReadText("Source/Tools/LinuxEmulation/GuestAIO.cpp");
+    assert(AioBoundSrc.find("if (static_cast<std::uint64_t>(Result) > MaxReap)") != std::string::npos);
+    assert(AioBoundSrc.find("if (Result > 0 && static_cast<std::uint64_t>(Result) > SubmitCount)") != std::string::npos);
+
     // Pure behavioral check of libz GuestAllocatorPackets ABI layout and values.
     {
       using Wafex::LibZInternal::GuestAllocatePacket;

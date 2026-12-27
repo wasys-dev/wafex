@@ -2164,7 +2164,8 @@ long HandleLookupBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   // Arrays have a fixed index space and cannot return more than max_entries.
   const std::uint64_t AllocationCount64 = IsArrayMapType(Info.type) ?
     std::min<std::uint64_t>(RequestedCount, Info.max_entries) : RequestedCount;
-  if (AllocationCount64 == 0 || AllocationCount64 > std::numeric_limits<std::size_t>::max() ||
+  if (AllocationCount64 == 0 || KeySize == 0 || ValueSize == 0 ||
+      AllocationCount64 > std::numeric_limits<std::size_t>::max() ||
       AllocationCount64 > std::numeric_limits<std::size_t>::max() / KeySize ||
       AllocationCount64 > std::numeric_limits<std::size_t>::max() / ValueSize) {
     return -ENOMEM;
@@ -2321,14 +2322,15 @@ long HandleUpdateBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
 
   std::size_t KeySize {};
   std::size_t ValueSize {};
-  if (!ToSize(Info.key_size, KeySize) || RequestedCount > std::numeric_limits<std::size_t>::max() / KeySize) {
+  if (!ToSize(Info.key_size, KeySize) || KeySize == 0 ||
+      RequestedCount > std::numeric_limits<std::size_t>::max() / KeySize) {
     return -ENOMEM;
   }
   const long ValueSizeResult = GetMapValueStorageSize(Info, OriginalAttribute.batch.elem_flags, ValueSize);
   if (ValueSizeResult < 0) {
     return ValueSizeResult;
   }
-  if (RequestedCount > std::numeric_limits<std::size_t>::max() / ValueSize) {
+  if (ValueSize == 0 || RequestedCount > std::numeric_limits<std::size_t>::max() / ValueSize) {
     return -ENOMEM;
   }
   const auto Count = static_cast<std::size_t>(RequestedCount);
@@ -2474,7 +2476,7 @@ long HandleDeleteBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   }
 
   std::size_t KeySize {};
-  if (!ToSize(Info.key_size, KeySize) ||
+  if (!ToSize(Info.key_size, KeySize) || KeySize == 0 ||
       RequestedCount > std::numeric_limits<std::size_t>::max() / KeySize) {
     return -ENOMEM;
   }
