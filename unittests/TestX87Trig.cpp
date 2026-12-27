@@ -151,8 +151,50 @@ int main() {
   assert(Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] == 1 &&
          Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] == 1 &&
          Frame.State.flags[FEXCore::X86State::X87FLAG_C1_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] == 6);
+  assert(Frame.State.mm[7][0] == UINT64_C(0xc000000000000000) && Frame.State.mm[7][1] == 0xffff);
+  assert(Frame.State.mm[6][0] == UINT64_C(0xc000000000000000) && Frame.State.mm[6][1] == 0xffff);
+
+  // 9. Stack overflow on FPTAN/FSINCOS with |x| >= 2^63 still triggers SF/IE/C1=1, C2=0, TOP--.
+  Frame.State.FCW = 0x037F;
+  Frame.State.AbridgedFTW = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_C2_LOC] = 1;
+  WriteSlotExt80(Frame.State, 0, {0, 0x3fff + 64, UINT64_C(0x8000000000000000)});
+  WriteSlotExt80(Frame.State, 7, OneExt80());
+  FEXCore::CPU::X87Trig::CommitX87TrigStack(&Frame, 2, Eval, Fault);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] == 1 &&
+         Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] == 1 &&
+         Frame.State.flags[FEXCore::X86State::X87FLAG_C1_LOC] == 1 &&
+         Frame.State.flags[FEXCore::X86State::X87FLAG_C2_LOC] == 0);
   assert(Frame.State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] == 7);
   assert(Frame.State.mm[7][0] == UINT64_C(0xc000000000000000) && Frame.State.mm[7][1] == 0xffff);
+  assert(Frame.State.mm[0][0] == UINT64_C(0xc000000000000000) && Frame.State.mm[0][1] == 0xffff);
+
+  // 10. Masked stack underflow on pushing ops (FPTAN/FSINCOS) decrements TOP and writes
+  //     Indefinite to both ST(0) and ST(1), matching x86-64 hardware silicon.
+  const uint8_t PushKinds[] = {2, 3};
+  for (uint8_t Kind : PushKinds) {
+    Frame.State.FCW = 0x037F;
+    Frame.State.AbridgedFTW = 0;
+    Frame.State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] = 0;
+    Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] = 0;
+    Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 0;
+    Frame.State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 1;
+    Frame.State.mm[0][0] = 0; Frame.State.mm[0][1] = 0;
+    Frame.State.mm[7][0] = 0; Frame.State.mm[7][1] = 0;
+    FaultRecorded = false;
+    FEXCore::CPU::X87Trig::CommitX87TrigStack(&Frame, Kind, Eval, Fault);
+    assert(!FaultRecorded && Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] == 1 &&
+           Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] == 1 &&
+           Frame.State.flags[FEXCore::X86State::X87FLAG_C1_LOC] == 0);
+    assert(Frame.State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] == 7);
+    assert(Frame.State.mm[7][0] == UINT64_C(0xc000000000000000) && Frame.State.mm[7][1] == 0xffff);
+    assert(Frame.State.mm[0][0] == UINT64_C(0xc000000000000000) && Frame.State.mm[0][1] == 0xffff);
+  }
 
   return 0;
 }
