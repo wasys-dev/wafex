@@ -38,11 +38,12 @@ int main() {
   static_assert(WasmTailCacheSize == 65536);
   Cache.Insert(0x401000, 88, E2, E2);
   assert(Cache.Lookup(0x401000, E2) == 88);
-  const uint64_t CollidingRIP = 0x401000 ^ (1ULL << 40);
-  static_assert(WasmTailCache::Index(0x401000) == WasmTailCache::Index(0x401000 ^ (1ULL << 40)));
+  constexpr uint64_t CollidingRIP = 0x40c520;
+  constexpr uint64_t CollidingRIP2 = 0x413511;
+  static_assert(WasmTailCache::Index(0x401000) == WasmTailCache::Index(CollidingRIP));
+  static_assert(WasmTailCache::Index(0x401000) == WasmTailCache::Index(CollidingRIP2));
   Cache.Insert(CollidingRIP, 99, E2, E2);
   assert(Cache.Lookup(CollidingRIP, E2) == 99);
-  const uint64_t CollidingRIP2 = 0x401000 ^ (2ULL << 40);
   Cache.Insert(CollidingRIP2, 100, E2, E2);
   assert(Cache.Lookup(CollidingRIP2, E2) == 100);
   assert(Cache.Lookup(0x401000, E2) == 0);
