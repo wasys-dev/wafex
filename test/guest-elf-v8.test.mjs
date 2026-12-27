@@ -623,9 +623,9 @@ test('WafexGuestELFProbe rejects malformed/overflowing ELF headers cleanly witho
   // 1. e_phentsize < sizeof(Elf64_Phdr)
   assert.equal(runLoad('bad_phentsize', makeElf64Header({ ePhentsize: 16, ePhnum: 1 })).status, 1);
 
-  // 2. Wrapped e_phoff near UINT64_MAX must not OOB memcpy
+  // 2. Wrapped e_phoff near UINT64_MAX must not OOB memcpy (cleanly rejected: 0 PT_LOAD segments)
   const wrapPh = makeElf64Header({ ePhoff: 0xfffffffffffffff8n, ePhnum: 2 });
-  assert.equal(runLoad('wrap_phoff', wrapPh).status, 0);
+  assert.equal(runLoad('wrap_phoff', wrapPh).status, 1);
 
   // 3. PT_LOAD with p_filesz > p_memsz
   const badLoad = makeElf64Header({ ePhnum: 1 });
@@ -647,8 +647,14 @@ test('WafexGuestELFProbe rejects malformed/overflowing ELF headers cleanly witho
   wrapLoad.writeBigUInt64LE(0x2000n, 104);
   assert.equal(runLoad('wrap_pt_load', wrapLoad).status, 1);
 
-  // 5. Unterminated STRTAB string referenced by STT_FUNC symbol
-  const unterm = makeElf64Header({ size: 512, eShoff: 128n, eShnum: 2 });
+  // 5. Unterminated STRTAB string referenced by STT_FUNC symbol (with 1 valid PT_LOAD so LoadELFFile succeeds cleanly)
+  const unterm = makeElf64Header({ size: 512, ePhoff: 64n, ePhnum: 1, eShoff: 128n, eShnum: 2 });
+  unterm.writeUInt32LE(1, 64); // PT_LOAD
+  unterm.writeUInt32LE(5, 68); // PF_R|PF_X
+  unterm.writeBigUInt64LE(0n, 72);
+  unterm.writeBigUInt64LE(0x400000n, 80);
+  unterm.writeBigUInt64LE(64n, 96);
+  unterm.writeBigUInt64LE(64n, 104);
   // Section 0: SHT_SYMTAB (offset=256, size=24, link=1, entsize=24)
   unterm.writeUInt32LE(2, 128 + 4); // SHT_SYMTAB
   unterm.writeBigUInt64LE(256n, 128 + 24);
