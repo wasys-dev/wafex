@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 namespace {
 
@@ -646,6 +647,135 @@ void TestSSEFloatUnmaskedExactInexactPEAndDEPrecedence() {
   }
 }
 
+void TestX87FldFromFloat32And64() {
+  using FEXCore::CPU::WasmSoftFloatConversion;
+  using FEXCore::CPU::WasmSoftFloatVector;
+  using namespace FEXCore::X86State;
+
+  auto UnpackSig = [](WasmSoftFloatVector V) -> uint64_t {
+    return uint64_t {V[0]} | (uint64_t {V[1]} << 32);
+  };
+  auto UnpackSe = [](WasmSoftFloatVector V) -> uint16_t {
+    return static_cast<uint16_t>(V[2]);
+  };
+  auto RunFld32 = [&](uint16_t FCW, uint32_t Bits, WasmSoftFloatConversion Op) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = FCW;
+    Frame.State.flags[X87FLAG_C1_LOC] = 1; // stale C1=1
+    const auto Input = std::bit_cast<WasmSoftFloatVector>(std::array<uint32_t, 4> {Bits, 0U, 0U, 0U});
+    const WasmSoftFloatVector Out = WafexSoftFloatConvert(&Frame, static_cast<uint32_t>(Op), Input);
+    return std::pair {Out, Frame};
+  };
+  auto RunFld64 = [&](uint16_t FCW, uint64_t Bits, WasmSoftFloatConversion Op) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = FCW;
+    Frame.State.flags[X87FLAG_C1_LOC] = 1; // stale C1=1
+    const auto Input = std::bit_cast<WasmSoftFloatVector>(
+      std::array<uint32_t, 4> {static_cast<uint32_t>(Bits), static_cast<uint32_t>(Bits >> 32), 0U, 0U});
+    const WasmSoftFloatVector Out = WafexSoftFloatConvert(&Frame, static_cast<uint32_t>(Op), Input);
+    return std::pair {Out, Frame};
+  };
+
+  constexpr uint64_t IntBit = UINT64_C(0x8000000000000000);
+  constexpr uint64_t QNaNBit = UINT64_C(0x4000000000000000);
+
+  // FLDFromFloat32: normal, negative, +-0, +-Inf, qNaN.
+  {
+    auto [Out, F] = RunFld32(0x037FU, 0x3F800000U, WasmSoftFloatConversion::FLDFromFloat32);
+    CHECK(UnpackSig(Out) == IntBit && UnpackSe(Out) == 0x3FFFU);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 0 &&
+          F.State.flags[X87FLAG_IE_LOC] == 0 && F.State.flags[X87FLAG_ES_LOC] == 0 && F.State.flags[X87FLAG_B_LOC] == 0);
+  }
+  {
+    auto [Out, F] = RunFld32(0x037FU, 0xC0200000U, WasmSoftFloatConversion::FLDFromFloat32); // -2.5f
+    CHECK(UnpackSig(Out) == UINT64_C(0xA000000000000000) && UnpackSe(Out) == 0xC000U);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 0 && F.State.flags[X87FLAG_IE_LOC] == 0);
+  }
+  for (auto [Bits, ExpSe] : std::array<std::pair<uint32_t, uint16_t>, 2> {{{0x00000000U, 0x0000U}, {0x80000000U, 0x8000U}}}) {
+    auto [Out, F] = RunFld32(0x037FU, Bits, WasmSoftFloatConversion::FLDFromFloat32);
+    CHECK(UnpackSig(Out) == 0U && UnpackSe(Out) == ExpSe);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 0 && F.State.flags[X87FLAG_IE_LOC] == 0);
+  }
+  for (auto [Bits, ExpSe] : std::array<std::pair<uint32_t, uint16_t>, 2> {{{0x7F800000U, 0x7FFFU}, {0xFF800000U, 0xFFFFU}}}) {
+    auto [Out, F] = RunFld32(0x037FU, Bits, WasmSoftFloatConversion::FLDFromFloat32);
+    CHECK(UnpackSig(Out) == IntBit && UnpackSe(Out) == ExpSe);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 0 && F.State.flags[X87FLAG_IE_LOC] == 0);
+  }
+  {
+    auto [Out, F] = RunFld32(0x037FU, 0x7FC00001U, WasmSoftFloatConversion::FLDFromFloat32);
+    CHECK(UnpackSe(Out) == 0x7FFFU && (UnpackSig(Out) & QNaNBit) != 0);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 0 && F.State.flags[X87FLAG_IE_LOC] == 0);
+  }
+  // FLDFromFloat32: denormal (masked DM=1 & unmasked DM=0) and sNaN (masked IM=1 & unmasked IM=0).
+  for (auto [FCW, ExpES] : std::array<std::pair<uint16_t, uint8_t>, 2> {{{0x037FU, 0U}, {0x037DU, 1U}}}) {
+    auto [Out, F] = RunFld32(FCW, 0x00400000U, WasmSoftFloatConversion::FLDFromFloat32);
+    CHECK(UnpackSig(Out) == IntBit && UnpackSe(Out) == 0x3F80U);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 1 && F.State.flags[X87FLAG_IE_LOC] == 0 &&
+          F.State.flags[X87FLAG_ES_LOC] == ExpES && F.State.flags[X87FLAG_B_LOC] == ExpES);
+  }
+  for (auto [FCW, ExpES] : std::array<std::pair<uint16_t, uint8_t>, 2> {{{0x037FU, 0U}, {0x037EU, 1U}}}) {
+    auto [Out, F] = RunFld32(FCW, 0x7F800001U, WasmSoftFloatConversion::FLDFromFloat32);
+    CHECK(UnpackSe(Out) == 0x7FFFU && (UnpackSig(Out) & QNaNBit) != 0);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_IE_LOC] == 1 && F.State.flags[X87FLAG_DE_LOC] == 0 &&
+          F.State.flags[X87FLAG_ES_LOC] == ExpES && F.State.flags[X87FLAG_B_LOC] == ExpES);
+  }
+  // Generic FromFloat32 must preserve stale C1=1.
+  {
+    auto [Out, F] = RunFld32(0x037FU, 0x3F800000U, WasmSoftFloatConversion::FromFloat32);
+    CHECK(UnpackSig(Out) == IntBit && UnpackSe(Out) == 0x3FFFU);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 1);
+  }
+
+  // FLDFromFloat64: normal, negative, +-0, +-Inf, qNaN.
+  {
+    auto [Out, F] = RunFld64(0x037FU, UINT64_C(0x3FF0000000000000), WasmSoftFloatConversion::FLDFromFloat64);
+    CHECK(UnpackSig(Out) == IntBit && UnpackSe(Out) == 0x3FFFU);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 0 &&
+          F.State.flags[X87FLAG_IE_LOC] == 0 && F.State.flags[X87FLAG_ES_LOC] == 0 && F.State.flags[X87FLAG_B_LOC] == 0);
+  }
+  {
+    auto [Out, F] = RunFld64(0x037FU, UINT64_C(0xC004000000000000), WasmSoftFloatConversion::FLDFromFloat64); // -2.5
+    CHECK(UnpackSig(Out) == UINT64_C(0xA000000000000000) && UnpackSe(Out) == 0xC000U);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 0 && F.State.flags[X87FLAG_IE_LOC] == 0);
+  }
+  for (auto [Bits, ExpSe] : std::array<std::pair<uint64_t, uint16_t>, 2> {
+         {{UINT64_C(0x0000000000000000), 0x0000U}, {UINT64_C(0x8000000000000000), 0x8000U}}}) {
+    auto [Out, F] = RunFld64(0x037FU, Bits, WasmSoftFloatConversion::FLDFromFloat64);
+    CHECK(UnpackSig(Out) == 0U && UnpackSe(Out) == ExpSe);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 0 && F.State.flags[X87FLAG_IE_LOC] == 0);
+  }
+  for (auto [Bits, ExpSe] : std::array<std::pair<uint64_t, uint16_t>, 2> {
+         {{UINT64_C(0x7FF0000000000000), 0x7FFFU}, {UINT64_C(0xFFF0000000000000), 0xFFFFU}}}) {
+    auto [Out, F] = RunFld64(0x037FU, Bits, WasmSoftFloatConversion::FLDFromFloat64);
+    CHECK(UnpackSig(Out) == IntBit && UnpackSe(Out) == ExpSe);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 0 && F.State.flags[X87FLAG_IE_LOC] == 0);
+  }
+  {
+    auto [Out, F] = RunFld64(0x037FU, UINT64_C(0x7FF8000000000001), WasmSoftFloatConversion::FLDFromFloat64);
+    CHECK(UnpackSe(Out) == 0x7FFFU && (UnpackSig(Out) & QNaNBit) != 0);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 0 && F.State.flags[X87FLAG_IE_LOC] == 0);
+  }
+  // FLDFromFloat64: denormal (masked DM=1 & unmasked DM=0) and sNaN (masked IM=1 & unmasked IM=0).
+  for (auto [FCW, ExpES] : std::array<std::pair<uint16_t, uint8_t>, 2> {{{0x037FU, 0U}, {0x037DU, 1U}}}) {
+    auto [Out, F] = RunFld64(FCW, UINT64_C(0x0008000000000000), WasmSoftFloatConversion::FLDFromFloat64);
+    CHECK(UnpackSig(Out) == IntBit && UnpackSe(Out) == 0x3C00U);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_DE_LOC] == 1 && F.State.flags[X87FLAG_IE_LOC] == 0 &&
+          F.State.flags[X87FLAG_ES_LOC] == ExpES && F.State.flags[X87FLAG_B_LOC] == ExpES);
+  }
+  for (auto [FCW, ExpES] : std::array<std::pair<uint16_t, uint8_t>, 2> {{{0x037FU, 0U}, {0x037EU, 1U}}}) {
+    auto [Out, F] = RunFld64(FCW, UINT64_C(0x7FF0000000000001), WasmSoftFloatConversion::FLDFromFloat64);
+    CHECK(UnpackSe(Out) == 0x7FFFU && (UnpackSig(Out) & QNaNBit) != 0);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 0 && F.State.flags[X87FLAG_IE_LOC] == 1 && F.State.flags[X87FLAG_DE_LOC] == 0 &&
+          F.State.flags[X87FLAG_ES_LOC] == ExpES && F.State.flags[X87FLAG_B_LOC] == ExpES);
+  }
+  // Generic FromFloat64 must preserve stale C1=1.
+  {
+    auto [Out, F] = RunFld64(0x037FU, UINT64_C(0x3FF0000000000000), WasmSoftFloatConversion::FromFloat64);
+    CHECK(UnpackSig(Out) == IntBit && UnpackSe(Out) == 0x3FFFU);
+    CHECK(F.State.flags[X87FLAG_C1_LOC] == 1);
+  }
+}
+
 int main() {
   TestSSEFloat32BeforeRoundingFTZ();
   TestSSEFMA32BeforeRoundingFTZ();
@@ -655,6 +785,7 @@ int main() {
   TestX87BinaryUnmaskedExceptions();
   TestX87Fyl2xp1SmallInputs();
   TestX87Pc24FaddFsubTwoSum();
+  TestX87FldFromFloat32And64();
   std::printf("PASS [Z3_W321_SCALAR_FP_HELPERS_PROD] checks=%u\n", g_checks);
   return 0;
 }
