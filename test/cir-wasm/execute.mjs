@@ -98,7 +98,7 @@ function readBudgetFailure(exports, returnedStatus, label, pc, budget) {
 }
 
 /** Execute fixed FEX-produced CIR blobs in the production ColdIR2BExecute C. */
-export function runCirCases(wasmBytes, cases) {
+export function runCirCases(wasmBytes, cases, edgeCases = []) {
   assert(wasmBytes instanceof Uint8Array || wasmBytes instanceof ArrayBuffer, 'wasmBytes must be Uint8Array or ArrayBuffer');
   const byName = validateCases(cases);
   const module = new WebAssembly.Module(wasmBytes);
@@ -109,6 +109,15 @@ export function runCirCases(wasmBytes, cases) {
     'Wasm module is missing CIR input exports');
   const blobPtr = cir_blob_ptr();
   const blobCapacity = cir_blob_capacity();
+  for (const {name, blob, pc, bits} of edgeCases) {
+    assert(blob.byteLength > 0 && blob.byteLength <= blobCapacity, name + ' CIR size');
+    new Uint8Array(memory.buffer, blobPtr, blob.byteLength).set(blob);
+    const status = bits
+      ? instance.exports.cir_verify_divwide(pc, blob.byteLength, bits)
+      : instance.exports.cir_verify_alignment(pc, blob.byteLength);
+    assert.equal(status, 0, name + ' retirement/rollback step ' + status);
+    console.log('CIR_EDGE_EXECUTED', name, blob.byteLength);
+  }
   const outputs = [];
 
   const execute = (item, inputs, expectedRax, expectedInsns, budget, label) => {

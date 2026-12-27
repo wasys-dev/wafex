@@ -99,7 +99,23 @@ try {
     {coldTrial:true,coldProbe:true});
   assert.deepEqual(pageBoundary, {needPage:0x401000n}, 'NeedPage must win over cold-probe decline');
 
-  const report = runCirCases(readFileSync(interpreterPath), cases);
+  // Only the Wasm-target FEX dispatcher emits the aligned-vector guard.
+  // Check both the exported stream and its execution on a real Wasm engine.
+  const edges = [
+    ['movaps', '0f2807c3'],
+    ['movdqa', '660f6f07c3'],
+    ['div64', '48f7f1c3', 64],
+    ['div32', 'f7f1c3', 32],
+  ].map(([name,hex,bits], index) => {
+    const pc = 0x408000n + BigInt(index * 64);
+    const r = compiler.compile(pc, Buffer.from(hex, 'hex'), 8, 8192,
+      {coldTrial:true, coldProbe:true, coldReadOnly:true});
+    assert(r.coldIR && !r.block, name + ' declined: ' + r.rejectReason + '/' + r.rejectOpName);
+    assert.equal(r.telemetry.decoded, 2);
+    assert.equal(r.telemetry.postRA, true);
+    return {name, pc, bits, blob:r.coldIR};
+  });
+  const report = runCirCases(readFileSync(interpreterPath), cases, edges);
   console.log('CIR_WASM_EXECUTED', JSON.stringify(report, (_,v) => typeof v==='bigint'?String(v):v));
 } finally {
   compiler.close();
