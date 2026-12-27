@@ -119,9 +119,6 @@ namespace {
         X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
         return IndefiniteExt80();
       }
-      if (IsDenormalExt80(Right)) {
-        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
-      }
       if (!IsInfExt80(Right)) {
         X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_ZE_LOC, 0x0004);
       }

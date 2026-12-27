@@ -493,10 +493,95 @@ void TestX87Pc24FaddFsubTwoSum() {
   RunPc24(0U, OneSig, 0x3FFFU, OneSig, 0x3FFEU, UINT64_C(0xC000000000000000), 0x3FFFU, 0U, 0U);
 }
 
+void TestSSEFloatUnmaskedExactInexactPEAndDEPrecedence() {
+  using FEXCore::CPU::WasmSSEOperation;
+  using FEXCore::CPU::WasmSoftFloatBinary;
+  using namespace FEXCore::X86State;
+  constexpr uint32_t kMXCSRIE = 1U << 0;
+  constexpr uint32_t kMXCSRDE = 1U << 1;
+  constexpr uint32_t kMXCSRZE = 1U << 2;
+  constexpr uint32_t kMXCSROE = 1U << 3;
+  constexpr uint32_t kMXCSRUnmaskedOE = 0x1B80U; // FTZ=0, OM=0, PM=1, RNE
+  constexpr uint32_t kMXCSRUnmaskedDE = 0x1E80U; // FTZ=0, DM=0, ZM=1, IM=1, RNE
+
+  auto Run32 = [&](uint32_t MXCSR, WasmSSEOperation Op, uint32_t A, uint32_t B) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = MXCSR;
+    auto Res = Unpack(WafexSSEFloat32(&Frame, static_cast<uint32_t>(Op), A, B));
+    CHECK((Frame.State.mxcsr & 0x3FU) == Res.Flags);
+    return Res.Flags;
+  };
+  auto Run64 = [&](uint32_t MXCSR, WasmSSEOperation Op, uint64_t A, uint64_t B) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = MXCSR;
+    auto Res = Unpack(WafexSSEFloat64(&Frame, static_cast<uint32_t>(Op), A, B));
+    CHECK((Frame.State.mxcsr & 0x3FU) == Res.Flags);
+    return Res.Flags;
+  };
+
+  // Unmasked OE/UE preserve exact/inexact PE on SSE f32 (verified on x86-64 hardware).
+  CHECK(Run32(kMXCSRUnmaskedOE, WasmSSEOperation::Multiply, 0x7F7FFFFFU, 0x40000000U) == kMXCSROE);
+  CHECK(Run32(kMXCSRUnmaskedOE, WasmSSEOperation::Multiply, 0x7F7FFFFFU, 0x3FC00001U) == (kMXCSROE | kMXCSRPE));
+  CHECK(Run32(kMXCSRUnmaskedOE, WasmSSEOperation::Add, 0x7F7FFFFFU, 0x7F7FFFFFU) == kMXCSROE);
+  CHECK(Run32(kMXCSRUnmaskedOE, WasmSSEOperation::Add, 0x7F7FFFFFU, 0x7F7FFFFEU) == (kMXCSROE | kMXCSRPE));
+  CHECK(Run32(kMXCSRUnmaskedOE, WasmSSEOperation::Divide, 0x7F7FFFFFU, 0x3F000000U) == kMXCSROE);
+  CHECK(Run32(kMXCSRUnmaskedOE, WasmSSEOperation::Divide, 0x7F7FFFFFU, 0x3F000001U) == (kMXCSROE | kMXCSRPE));
+  CHECK(Run32(kMXCSRUnmaskedUE, WasmSSEOperation::Multiply, 0x00800000U, 0x3F000000U) == kMXCSRUE);
+  CHECK(Run32(kMXCSRUnmaskedUE, WasmSSEOperation::Multiply, 0x00800001U, 0x3F400001U) == (kMXCSRUE | kMXCSRPE));
+  CHECK(Run32(kMXCSRUnmaskedUE, WasmSSEOperation::Divide, 0x00800000U, 0x40000000U) == kMXCSRUE);
+  CHECK(Run32(kMXCSRUnmaskedUE, WasmSSEOperation::Divide, 0x00800001U, 0x40A00000U) == (kMXCSRUE | kMXCSRPE));
+
+  // Unmasked OE/UE preserve exact/inexact PE on SSE2 f64 (verified on x86-64 hardware).
+  CHECK(Run64(kMXCSRUnmaskedOE, WasmSSEOperation::Multiply, UINT64_C(0x7FEFFFFFFFFFFFFF), UINT64_C(0x4000000000000000)) == kMXCSROE);
+  CHECK(Run64(kMXCSRUnmaskedOE, WasmSSEOperation::Multiply, UINT64_C(0x7FEFFFFFFFFFFFFF), UINT64_C(0x3FF8000000000001)) == (kMXCSROE | kMXCSRPE));
+  CHECK(Run64(kMXCSRUnmaskedOE, WasmSSEOperation::Add, UINT64_C(0x7FEFFFFFFFFFFFFF), UINT64_C(0x7FEFFFFFFFFFFFFF)) == kMXCSROE);
+  CHECK(Run64(kMXCSRUnmaskedOE, WasmSSEOperation::Add, UINT64_C(0x7FEFFFFFFFFFFFFF), UINT64_C(0x7FEFFFFFFFFFFFFE)) == (kMXCSROE | kMXCSRPE));
+  CHECK(Run64(kMXCSRUnmaskedUE, WasmSSEOperation::Multiply, UINT64_C(0x0010000000000000), UINT64_C(0x3FE0000000000000)) == kMXCSRUE);
+  CHECK(Run64(kMXCSRUnmaskedUE, WasmSSEOperation::Multiply, UINT64_C(0x0010000000000001), UINT64_C(0x3FE8000000000001)) == (kMXCSRUE | kMXCSRPE));
+  CHECK(Run64(kMXCSRUnmaskedUE, WasmSSEOperation::Divide, UINT64_C(0x0010000000000001), UINT64_C(0x4014000000000000)) == (kMXCSRUE | kMXCSRPE));
+
+  // DIV(subnormal, 0.0) and SQRT(-subnormal) report ZE/IE without DE on SSE/SSE2.
+  CHECK(Run32(kMXCSRDefault, WasmSSEOperation::Divide, 0x00000001U, 0x00000000U) == kMXCSRZE);
+  CHECK(Run32(kMXCSRUnmaskedDE, WasmSSEOperation::Divide, 0x00000001U, 0x00000000U) == kMXCSRZE);
+  CHECK(Run32(kMXCSRDefault, WasmSSEOperation::SquareRoot, 0x80000001U, 0x00000000U) == kMXCSRIE);
+  CHECK(Run32(kMXCSRUnmaskedDE, WasmSSEOperation::SquareRoot, 0x80000001U, 0x00000000U) == kMXCSRIE);
+  CHECK(Run32(kMXCSRDefault, WasmSSEOperation::Multiply, 0x00000001U, 0x7F800000U) == kMXCSRDE);
+  CHECK(Run64(kMXCSRDefault, WasmSSEOperation::Divide, 1ULL, 0ULL) == kMXCSRZE);
+  CHECK(Run64(kMXCSRUnmaskedDE, WasmSSEOperation::Divide, 1ULL, 0ULL) == kMXCSRZE);
+  CHECK(Run64(kMXCSRDefault, WasmSSEOperation::SquareRoot, UINT64_C(0x8000000000000001), 0ULL) == kMXCSRIE);
+  CHECK(Run64(kMXCSRUnmaskedDE, WasmSSEOperation::SquareRoot, UINT64_C(0x8000000000000001), 0ULL) == kMXCSRIE);
+  CHECK(Run64(kMXCSRDefault, WasmSSEOperation::Multiply, 1ULL, UINT64_C(0x7FF0000000000000)) == kMXCSRDE);
+
+  // FYL2X(x=0, y=denormal) raises ZE only (no DE, no ES/B when DM=0, ZM=1).
+  const auto Zero = MakeExt80(0U, 0x0000U);
+  const auto Denorm = MakeExt80(1U, 0x0000U);
+  for (uint16_t FCW : {uint16_t {0x037FU}, uint16_t {0x037DU}}) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = FCW;
+    const auto Out = WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(WasmSoftFloatBinary::Fyl2x), Zero, Denorm);
+    CHECK((uint64_t {Out[0]} | (uint64_t {Out[1]} << 32)) == UINT64_C(0x8000000000000000));
+    CHECK(static_cast<uint16_t>(Out[2]) == 0xFFFFU);
+    CHECK(Frame.State.flags[X87FLAG_ZE_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_DE_LOC] == 0);
+    CHECK(Frame.State.flags[X87FLAG_ES_LOC] == 0);
+    CHECK(Frame.State.flags[X87FLAG_B_LOC] == 0);
+  }
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = 0x037FU;
+    const auto Out = WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(WasmSoftFloatBinary::Fyl2x), Denorm, Zero);
+    CHECK((uint64_t {Out[0]} | (uint64_t {Out[1]} << 32)) == 0U);
+    CHECK(static_cast<uint16_t>(Out[2]) == 0x8000U);
+    CHECK(Frame.State.flags[X87FLAG_DE_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_ZE_LOC] == 0);
+  }
+}
+
 int main() {
   TestSSEFloat32BeforeRoundingFTZ();
   TestSSEFMA32BeforeRoundingFTZ();
   TestSSEFMAUnmaskedExactInexactPE();
+  TestSSEFloatUnmaskedExactInexactPEAndDEPrecedence();
   TestX87TrigUnmaskedExceptions();
   TestX87BinaryUnmaskedExceptions();
   TestX87Fyl2xp1SmallInputs();
