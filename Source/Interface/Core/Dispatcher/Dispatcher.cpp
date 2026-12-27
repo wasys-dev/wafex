@@ -1399,7 +1399,8 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t WafexFastSyscall(Core::CpuStateFrame* 
   if (__builtin_expect(!Frame || Frame != ActiveTailDispatch.Frame || !ActiveTailDispatch.AllowFastSyscall ||
                        (FastCtx ? FastCtx->SudEnabledPtr->load(std::memory_order_acquire) != 0
                                 : (WafexHasSyscallUserDispatchEnabled && WafexHasSyscallUserDispatchEnabled() != 0)) ||
-                       static_cast<uint64_t>(Frame->State.cs_idx) != Frame->Pointers.DispatcherLoopTopFillSRA, 0)) {
+                       static_cast<uint64_t>(Frame->State.cs_idx) != Frame->Pointers.DispatcherLoopTopFillSRA ||
+                       (FastCtx != nullptr && static_cast<uint64_t>(Frame->State.cs_idx) != FastCtx->ExpectedCsIdx), 0)) {
     return 0;
   }
 
@@ -1408,7 +1409,8 @@ extern "C" FEX_DEFAULT_VISIBILITY int32_t WafexFastSyscall(Core::CpuStateFrame* 
   if (__builtin_expect(GuestArch == FEXCore::GuestArch::Arm32 ||
                        GuestArch == FEXCore::GuestArch::RiscV64 ||
                        GuestArch == FEXCore::GuestArch::RiscV32 ||
-                       GuestArch == FEXCore::GuestArch::X86_32, 0)) {
+                       GuestArch == FEXCore::GuestArch::X86_32 ||
+                       (!IsArm64Guest && !FEX::HLE::WafexIs64BitCodeSegment(Frame, ActiveTailDispatch.ProcessIs64Bit)), 0)) {
     return 0;
   }
 
@@ -1645,6 +1647,12 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexResolveTailTarget(Core::CpuState
     Frame->Pointers.DispatcherLoopTopFillSRA = static_cast<uint64_t>(Frame->State.cs_idx);
     Frame->Pointers.ThreadPauseHandlerSpillSRA =
       (ProcessIs64Bit && !TargetIs64BitCS) ? FEX::HLE::WafexCompat32CacheTag : 0ULL;
+#if defined(ARCHITECTURE_wasm64)
+    if (ProcessIs64Bit && !TargetIs64BitCS) {
+      ActiveTailDispatch.AllowFastSyscall = false;
+      Frame->Pointers.ThreadDispatchRemoveCodeEntry = 0;
+    }
+#endif
   }
   const uint64_t RIP = FEX::HLE::WafexNormalizeCodeSegmentRIP(Frame, ProcessIs64Bit, Frame->State.rip);
   // Tag WoW64 compat32 (CS=0x23) keys with bit 63 so blocks can use the tail
