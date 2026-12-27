@@ -1341,6 +1341,36 @@ void TestVectorFloatCompareShuffleSequences() {
   }
 }
 
+void TestUnsignedSIMDCompareOpcodeEncoding() {
+  using namespace CodeEmitter;
+  FunctionEmitter FE{{ValType::V128, ValType::V128}};
+
+  FE.LocalGet(0);
+  FE.LocalGet(1);
+  FE.I8x16GtU();
+  FE.Drop();
+  FE.LocalGet(0);
+  FE.LocalGet(1);
+  FE.I16x8GtU();
+  FE.Drop();
+  FE.LocalGet(0);
+  FE.LocalGet(1);
+  FE.I32x4GtU();
+  FE.Drop();
+  FE.Return();
+
+  const auto Body = FE.Finish();
+  const uint8_t Expected[] = {
+    0x00,
+    0x20, 0x00, 0x20, 0x01, 0xFD, 0x28, 0x1A,
+    0x20, 0x00, 0x20, 0x01, 0xFD, 0x32, 0x1A,
+    0x20, 0x00, 0x20, 0x01, 0xFD, 0x3C, 0x1A,
+    0x0F, 0x0B,
+  };
+  assert(Body.Size == sizeof(Expected));
+  assert(std::memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+}
+
 void TestCompat32CpuidXgetbvZeroExtendSequences() {
   using namespace CodeEmitter;
 
@@ -1570,6 +1600,7 @@ int main() {
   TestCompat32CmovSetccSextZextI32ToF32Sequences();
   TestFloatCompareAndFmaWasmSequences();
   TestVectorFloatCompareShuffleSequences();
+  TestUnsignedSIMDCompareOpcodeEncoding();
   TestCompat32CpuidXgetbvZeroExtendSequences();
   TestCompat32ScalarFloatAndIntConvertSequences();
   TestCompat32VectorShiftAndBitmaskSequences();
