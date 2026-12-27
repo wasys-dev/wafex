@@ -122,6 +122,7 @@ enum class Cir3Op : uint8_t {
   VecElem = 74u,
   Crc32 = 75u,
   CasPair = 76u,
+  CheckAlign = 77u,
 };
 
 inline constexpr uint8_t kCir3FlagImmMode = 0x01u;

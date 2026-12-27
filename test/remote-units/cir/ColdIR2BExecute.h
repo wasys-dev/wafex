@@ -108,7 +108,7 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_MULH = 30u,       // UMULH/SMULH: w=4|8, fm=SIGNED(0x20)|IMM(0x01), zero flags
   WAFEX_CIR3_OP_BITCOUNT = 31u,   // POPCNT(0x00)/CTZ(0x20)/BSWAP(0x40): w=2|4|8, fm|0x04=POPCNT ZF
   WAFEX_CIR3_OP_LOAD_CTX_FIELD = 32u, // Read frame field: w=8, fm=0(DF 0|1)|1(FSBase)|2(GSBase), zero flags
-  WAFEX_CIR3_OP_DIV_REM = 33u,    // UDIV/SDIV/UREM/SREM: w=4|8, fm=REM(0x40)|SIGNED(0x20)|IMM(0x01), fail-closed on div0/INT_MIN/-1
+  WAFEX_CIR3_OP_DIV_REM = 33u,    // UDIV/SDIV/UREM/SREM: w=4|8 (1|2|4|8 w/ HAS_UPPER=0x80,!SIGNED,rsv=up), fm=HAS_UPPER(0x80)|REM(0x40)|SIGNED(0x20)|IMM(0x01)
   WAFEX_CIR3_OP_STORE_DF = 34u,   // Set/clear DF (cld/std): w=1, fm=0x01 (IMM), imm=0|1, writes SnapshotFlags+10 (0x01|0xff)
   WAFEX_CIR3_OP_ROTATE_NZCV = 35u, // x86 ROL/ROR w/ CF+OF: w=1|2|4|8, fm=ROR(0x20)|DISCARD(0x10)|IMM(0x01)
   WAFEX_CIR3_OP_STACK_PUSH_POP = 36u, // PUSH/POP w/ Phase-2 rollback: w=2|4|8, fm=POP(0x20)|IMM(0x01, PUSH only), zero flags
@@ -153,6 +153,7 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_VEC_ELEM = 74u,         // fm=0: VDUP_ELEM(src2=0,rsv=0,imm=src_idx); fm=1: VINS_ELEM(src=dst_vec,src2=src_vec,rsv=src_idx,imm=dst_idx); zero flags
   WAFEX_CIR3_OP_CRC32 = 75u,            // fm=0: CRC32C(w=1|2|4|8,dst,src,src2); fm=1: OP_RBIT(w=4|8,dst,src,src2=0); zero flags
   WAFEX_CIR3_OP_CAS_PAIR = 76u,         // FEX OP_CASPAIR: 2-rec protocol; fm=0 stage(dst=0,src=desLo,src2=desHi,rsv=0), fm=1 exec(dst=outLo,src=addr,src2=outHi,rsv=(expLo<<8)|expHi); zero flags
+  WAFEX_CIR3_OP_CHECK_ALIGN = 77u,      // Read-only alignment check: w=4|8, fm=0, dst=src2=rsv=0, imm=align(pow2>=2); misaligned -> ERR_MEM_PROBE_FAULT
 };
 
 enum WafexColdIR2BStatus {

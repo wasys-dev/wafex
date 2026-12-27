@@ -452,6 +452,12 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Width != 8u) return "invalid_rmif_width";
     } else if (Op == Cir3Op::StoreDf) {
       if (Width != 1u) return "invalid_store_df_width";
+    } else if (Op == Cir3Op::DivRem) {
+      if ((FlagsMode & 0x80u) != 0u) {
+        if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_div_rem_width";
+      } else if (Width != 4u && Width != 8u) {
+        return "invalid_width";
+      }
     } else if (Width != 4u && Width != 8u) {
       return "invalid_width";
     }
@@ -502,13 +508,29 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (!UseTemp(Src2)) return "undef_temp_src2";
       if (IsTempSlot(Dst)) DefinedTempMask |= TempBit(Dst);
     } else if (Op == Cir3Op::DivRem) {
-      // Exact C1 W217 spec: width=4|8, fm=REM(0x40)|SIGNED(0x20)|IMM(0x01), fail-closed #DE.
-      if ((FlagsMode & 0x9eu) != 0u) return "invalid_div_rem";
+      // C1 W217 / H3 W427 spec: width=4|8 (or 1|2|4|8 w/ HAS_UPPER=0x80, !SIGNED),
+      // fm=HAS_UPPER(0x80)|REM(0x40)|SIGNED(0x20)|IMM(0x01), rsv=upper_slot (0..63) iff HAS_UPPER.
+      const bool HasUpper = (FlagsMode & 0x80u) != 0u;
+      if ((FlagsMode & 0x1eu) != 0u) return "invalid_div_rem";
+      if (HasUpper) {
+        if ((FlagsMode & 0x20u) != 0u) return "invalid_div_rem_upper_signed";
+        if (Reserved > kCir3MaxTempSlot) return "invalid_div_rem_upper_slot";
+        if (!UseTemp(static_cast<uint8_t>(Reserved))) return "undef_temp_upper";
+      } else if (Reserved != 0u) {
+        return "invalid_div_rem_reserved";
+      }
       const bool ImmMode = (FlagsMode & kCir3FlagImmMode) != 0u;
       if (ImmMode && Src2 != 0u) return "invalid_div_rem_imm";
       if (!UseTemp(Src)) return "undef_temp_src";
       if (!ImmMode && !UseTemp(Src2)) return "undef_temp_src2";
       if (IsTempSlot(Dst)) DefinedTempMask |= TempBit(Dst);
+    } else if (Op == Cir3Op::CheckAlign) {
+      // H3 W427 spec: width=4|8, fm=0, dst=src2=rsv=0, imm=align (power-of-two >= 2).
+      if (FlagsMode != 0u || Dst != 0u || Src2 != 0u || Reserved != 0u ||
+          Imm < 2ULL || (Imm & (Imm - 1ULL)) != 0ULL) {
+        return "invalid_check_align";
+      }
+      if (!UseTemp(Src)) return "undef_temp_src";
     } else if (Op == Cir3Op::StoreDf) {
       // Exact C1 W218 spec: width=1, fm=0x01 (IMM), dst=src=src2=0, imm in {0,1}.
       if (FlagsMode != kCir3FlagImmMode || Dst != 0u || Src != 0u || Src2 != 0u || Imm > 1u) {
@@ -912,6 +934,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     // overwritten by Dst (e.g., sbb8/sbb16 BFI into rax before OP_STOREAF), flush
     // the helper Xor/Not BEFORE this record clobbers its input.
     if (PendingAfHelper &&
+        Op != Cir3Op::CheckAlign &&
         Op != Cir3Op::Store && Op != Cir3Op::StoreNzcv &&
         Op != Cir3Op::StorePf && Op != Cir3Op::StoreAf &&
         (FlagsMode & kCir3FlagDiscardDst) == 0u &&
@@ -932,7 +955,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     const bool IsPureSideEffect =
         Op == Cir3Op::Store || Op == Cir3Op::StoreScaled || Op == Cir3Op::VecStore ||
         Op == Cir3Op::StoreNzcv || Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf ||
-        Op == Cir3Op::StoreDf || (FlagsMode & kCir3FlagDiscardDst) != 0u;
+        Op == Cir3Op::StoreDf || Op == Cir3Op::CheckAlign || (FlagsMode & kCir3FlagDiscardDst) != 0u;
     if (!IsPureSideEffect) {
       InvalidateWrittenSlot(Dst);
     }
@@ -3706,11 +3729,11 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     }
     case FEXCore::IR::IROps::OP_DIV:
     case FEXCore::IR::IROps::OP_UDIV: {
-      // H1 W377 / C1 W217: wire Cir3Op::DivRem=33u (width=4|8, fail-closed #DE -> ERR_DIV_FAULT=30).
-      // Soundness guard: only lower when Upper is absent, proven 0 (UDIV), or Ashr(Lower, wbits-1) (DIV).
+      // H1 W377 / C1 W217 / H3 W427: wire Cir3Op::DivRem=33u (fail-closed #DE -> ERR_DIV_FAULT=30).
+      // Unsigned UDIV supports live Upper (reg or inline const via ScratchB) with fm|=0x80 and Reserved=UpSlot.
       const bool IsSigned = (IROp->Op == FEXCore::IR::IROps::OP_DIV);
       const char* OpName = IsSigned ? "Div" : "UDiv";
-      const auto W = AluSizeToWidth(IROp->Size);
+      const auto W = IsSigned ? AluSizeToWidth(IROp->Size) : MemSizeToWidth(IROp->Size);
       if (!W) return Reject(Input.EntryRIP, "unsupported_div_width", OpName);
       const auto LowerW = IsSigned ? IR.GetOp<FEXCore::IR::IROp_Div>(CN)->Lower : IR.GetOp<FEXCore::IR::IROp_UDiv>(CN)->Lower;
       const auto UpperW = IsSigned ? IR.GetOp<FEXCore::IR::IROp_Div>(CN)->Upper : IR.GetOp<FEXCore::IR::IROp_UDiv>(CN)->Upper;
@@ -3719,13 +3742,30 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       const auto OutRW = IsSigned ? IR.GetOp<FEXCore::IR::IROp_Div>(CN)->OutRemainder : IR.GetOp<FEXCore::IR::IROp_UDiv>(CN)->OutRemainder;
       const auto LowerSlot = TryResolveRegSlot(IR, LowerW);
       if (!LowerSlot) return Reject(Input.EntryRIP, "unsupported_div_lower", OpName);
+      bool HasUpper = false;
+      uint16_t UpRsv = 0u;
       if (!UpperW.IsInvalid()) {
         const auto UpC = TryResolveInlineConst(IR, UpperW, Input.EntryRIP);
         const auto UpS = TryResolveRegSlot(IR, UpperW);
         bool UpperOk = false;
         if (!IsSigned) {
-          if (UpC && ((*UpC) & WidthMask(*W)) == 0u) UpperOk = true;
-          else if (UpS && *UpS < 64u && SlotIsZero[*UpS]) UpperOk = true;
+          if (UpC && ((*UpC) & WidthMask(*W)) == 0u) {
+            UpperOk = true;
+          } else if (UpS && *UpS < 64u && SlotIsZero[*UpS]) {
+            UpperOk = true;
+          } else if (UpS && *UpS <= kCir3MaxTempSlot) {
+            HasUpper = true;
+            UpRsv = static_cast<uint16_t>(*UpS);
+            UpperOk = true;
+          } else if (UpC) {
+            const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+            if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, (*UpC) & WidthMask(*W)); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), OpName);
+            }
+            HasUpper = true;
+            UpRsv = static_cast<uint16_t>(kCir3ScratchSlotB);
+            UpperOk = true;
+          }
         } else {
           if (UpS && *UpS < 64u && SlotHasSignExt[*UpS] &&
               SlotSignExtSrc[*UpS].first == *LowerSlot && SlotSignExtSrc[*UpS].second == *W) {
@@ -3734,11 +3774,18 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         }
         if (!UpperOk) return Reject(Input.EntryRIP, "unsupported_div_upper", OpName);
       }
+      if (!IsSigned && *W < 4u && !HasUpper) {
+        if (auto E = Emit(Cir3Op::Const, 4u, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        HasUpper = true;
+        UpRsv = static_cast<uint16_t>(kCir3ScratchSlotB);
+      }
       const auto QSlot = OutQW.IsInvalid() ? std::optional<uint8_t>{} : TryResolveRegSlot(IR, OutQW);
       const auto RSlot = OutRW.IsInvalid() ? std::optional<uint8_t>{} : TryResolveRegSlot(IR, OutRW);
       if (!QSlot && !RSlot) return Reject(Input.EntryRIP, "unsupported_div_dst", OpName);
       if (QSlot && RSlot && *QSlot == *RSlot) return Reject(Input.EntryRIP, "unsupported_div_alias", OpName);
-      const uint8_t BaseFm = IsSigned ? 0x20u : 0x00u;
+      const uint8_t BaseFm = static_cast<uint8_t>((IsSigned ? 0x20u : 0x00u) | (HasUpper ? 0x80u : 0x00u));
       const auto DivC = TryResolveInlineConst(IR, DivW, Input.EntryRIP);
       const auto DivSlot = DivC ? std::optional<uint8_t>{} : TryResolveRegSlot(IR, DivW);
       if (!DivC && !DivSlot) return Reject(Input.EntryRIP, "unsupported_div_divisor", OpName);
@@ -3746,25 +3793,57 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       const uint8_t FmR = static_cast<uint8_t>(BaseFm | 0x40u | (DivC ? kCir3FlagImmMode : 0u));
       const uint8_t S2 = DivC ? 0u : *DivSlot;
       const uint64_t Imm = DivC ? ((*DivC) & WidthMask(*W)) : 0u;
-      // Preserve Lower & Divisor across Q/R computation via ScratchA.
+      const uint8_t CopyW = (*W < 4u) ? uint8_t{4u} : *W;
+      // Preserve Lower, Upper & Divisor across Q/R computation via ScratchA.
       if (QSlot && RSlot) {
-        if (auto E = Emit(Cir3Op::DivRem, *W, kCir3ScratchSlotA, *LowerSlot, S2, FmQ, Imm); !E.empty()) {
+        if (auto E = Emit(Cir3Op::DivRem, *W, kCir3ScratchSlotA, *LowerSlot, S2, FmQ, Imm, UpRsv); !E.empty()) {
           return Reject(Input.EntryRIP, std::move(E), OpName);
         }
-        if (auto E = Emit(Cir3Op::DivRem, *W, *RSlot, *LowerSlot, S2, FmR, Imm); !E.empty()) {
+        if (auto E = Emit(Cir3Op::DivRem, *W, *RSlot, *LowerSlot, S2, FmR, Imm, UpRsv); !E.empty()) {
           return Reject(Input.EntryRIP, std::move(E), OpName);
         }
-        if (auto E = Emit(Cir3Op::Copy, *W, *QSlot, kCir3ScratchSlotA, 0u, 0u, 0u); !E.empty()) {
+        if (auto E = Emit(Cir3Op::Copy, CopyW, *QSlot, kCir3ScratchSlotA, 0u, 0u, 0u); !E.empty()) {
           return Reject(Input.EntryRIP, std::move(E), OpName);
         }
       } else if (QSlot) {
-        if (auto E = Emit(Cir3Op::DivRem, *W, *QSlot, *LowerSlot, S2, FmQ, Imm); !E.empty()) {
+        if (auto E = Emit(Cir3Op::DivRem, *W, *QSlot, *LowerSlot, S2, FmQ, Imm, UpRsv); !E.empty()) {
           return Reject(Input.EntryRIP, std::move(E), OpName);
         }
       } else {
-        if (auto E = Emit(Cir3Op::DivRem, *W, *RSlot, *LowerSlot, S2, FmR, Imm); !E.empty()) {
+        if (auto E = Emit(Cir3Op::DivRem, *W, *RSlot, *LowerSlot, S2, FmR, Imm, UpRsv); !E.empty()) {
           return Reject(Input.EntryRIP, std::move(E), OpName);
         }
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMCHECKALIGNMENT: {
+      // H3 W427 / AlignedMemoryOps.cpp -> Cir3Op::CheckAlign=77u (read-only trap/fallback before mutation).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmCheckAlignment>(CN);
+      if (P->Addr.IsInvalid()) {
+        return Reject(Input.EntryRIP, "invalid_align_addr", "WasmCheckAlignment");
+      }
+      if (P->Alignment == 0u || (P->Alignment & (P->Alignment - 1u)) != 0u) {
+        return Reject(Input.EntryRIP, "invalid_align_check", "WasmCheckAlignment");
+      }
+      if (P->Alignment == 1u) {
+        break;
+      }
+      const uint64_t Mask = static_cast<uint64_t>(P->Alignment) - 1ULL;
+      if (const auto C = TryResolveInlineConst(IR, P->Addr, Input.EntryRIP)) {
+        if (((*C) & Mask) == 0ULL) {
+          break;
+        }
+        return Reject(Input.EntryRIP, "misaligned_const_addr", "WasmCheckAlignment");
+      }
+      const auto AddrSlot = TryResolveRegSlot(IR, P->Addr);
+      if (!AddrSlot) {
+        return Reject(Input.EntryRIP, "unsupported_align_addr", "WasmCheckAlignment");
+      }
+      const uint8_t W = (!P->Addr.IsImmediate() &&
+                         IR.GetOp<FEXCore::IR::IROp_Header>(P->Addr)->Size == FEXCore::IR::OpSize::i32Bit)
+                        ? uint8_t{4u} : uint8_t{8u};
+      if (auto E = Emit(Cir3Op::CheckAlign, W, 0u, *AddrSlot, 0u, 0u, static_cast<uint64_t>(P->Alignment)); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmCheckAlignment");
       }
       break;
     }
