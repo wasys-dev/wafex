@@ -355,11 +355,55 @@ void TestX87BinaryUnmaskedExceptions() {
 
 } // namespace
 
+void TestX87Fyl2xp1SmallInputs() {
+  using namespace FEXCore::X86State;
+  using FEXCore::CPU::WasmSoftFloatBinary;
+
+  struct Case {
+    FEXCore::CPU::WasmSoftFloatVector X;
+    FEXCore::CPU::WasmSoftFloatVector Y;
+    uint64_t ExpectedSig;
+    uint16_t ExpectedSignExp;
+    bool ExpectUE;
+    bool ExpectDE;
+  };
+  const auto One = MakeExt80(UINT64_C(0x8000000000000000), 0x3FFFU);
+  const auto Hundred = MakeExt80(UINT64_C(0xC800000000000000), 0x4005U);
+  const Case Cases[] = {
+    // Verified bit-for-bit on x86-64 hardware (FYL2XP1).
+    {MakeExt80(UINT64_C(0x8000000000000000), 0x3FFFU - 64U), One,
+     UINT64_C(0xB8AA3B295C17F0BB), 0x3FBFU, false, false},
+    {MakeExt80(UINT64_C(0x8000000000000000), 0xBFFFU - 64U), One,
+     UINT64_C(0xB8AA3B295C17F0BC), 0xBFBFU, false, false},
+    {MakeExt80(UINT64_C(0x8000000000000000), 0x3FFFU - 25U), One,
+     UINT64_C(0xB8AA3AFB318935C8), 0x3FE6U, false, false},
+    {MakeExt80(UINT64_C(0x8000000000000000), 0xBFFFU - 25U), One,
+     UINT64_C(0xB8AA3B5786A6CA76), 0xBFE6U, false, false},
+    {MakeExt80(1U, 0x0000U), One, 1U, 0x0000U, true, true},
+    {MakeExt80(1U, 0x0000U), Hundred, 0x90U, 0x0000U, true, true},
+    {MakeExt80(1U, 0x0000U), MakeExt80(UINT64_C(0x8000000000000000), 0x3FFFU + 100U),
+     UINT64_C(0xB8AA3B295C17F0BC), 0x0026U, false, true},
+  };
+  for (const auto& C : Cases) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = 0x037FU;
+    const auto Out = WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(WasmSoftFloatBinary::Fyl2xp1), C.X, C.Y);
+    const uint64_t Sig = uint64_t {Out[0]} | (uint64_t {Out[1]} << 32);
+    const uint16_t SignExp = static_cast<uint16_t>(Out[2]);
+    CHECK(Sig == C.ExpectedSig);
+    CHECK(SignExp == C.ExpectedSignExp);
+    CHECK(Frame.State.flags[X87FLAG_PE_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_UE_LOC] == (C.ExpectUE ? 1 : 0));
+    CHECK(Frame.State.flags[X87FLAG_DE_LOC] == (C.ExpectDE ? 1 : 0));
+  }
+}
+
 int main() {
   TestSSEFloat32BeforeRoundingFTZ();
   TestSSEFMA32BeforeRoundingFTZ();
   TestX87TrigUnmaskedExceptions();
   TestX87BinaryUnmaskedExceptions();
+  TestX87Fyl2xp1SmallInputs();
   std::printf("PASS [Z3_W321_SCALAR_FP_HELPERS_PROD] checks=%u\n", g_checks);
   return 0;
 }
