@@ -320,6 +320,7 @@ std::vector<uint64_t> GeneratedCodeTransport::SelectEvictionSlots() {
   size_t RemainingBytes = LiveModuleBytes;
   std::vector<uint64_t> Selected;
   Selected.reserve(OccupiedSlots);
+  std::vector<uint8_t> AlreadySelected(Slots.size(), 0);
   const auto Scan = [&] {
     for (size_t Scanned = 0; Scanned < Cfg.MaximumSlots; ++Scanned) {
       const size_t First = EvictionCursor;
@@ -327,18 +328,19 @@ std::vector<uint64_t> GeneratedCodeTransport::SelectEvictionSlots() {
         EvictionCursor = 1;
       }
       auto& Record = Slots[First];
-      if (!Record.Occupied || Record.Ordinal != 0) {
+      if (!Record.Occupied || Record.Ordinal != 0 || AlreadySelected[First]) {
         continue;
       }
       if (Record.UseScore > 0) {
         Record.UseScore >>= 1;
         continue;
       }
+      AlreadySelected[First] = 1;
       for (size_t Offset = 0; Offset < Record.Count; ++Offset) {
         Selected.push_back(First + Offset);
       }
-      RemainingSlots -= Record.Count;
-      RemainingBytes -= Record.Bytes;
+      RemainingSlots = Record.Count <= RemainingSlots ? RemainingSlots - Record.Count : 0;
+      RemainingBytes = Record.Bytes <= RemainingBytes ? RemainingBytes - Record.Bytes : 0;
       if (RemainingSlots <= TargetSlots && RemainingBytes <= TargetBytes) {
         return true;
       }
