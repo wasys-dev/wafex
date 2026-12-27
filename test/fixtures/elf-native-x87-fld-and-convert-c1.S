@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Baseline x86-64 reference probe for Z3 W386:
-#   1) FLD f32/f64 (normal, denormal, sNaN) clears stale C1=1 -> 0 and records DE/IE.
-#   2) FST/FSTP f32/f64 slow paths (RC=0..3, overflow, underflow, exact/inexact subnormal,
+#   1) FST/FSTP f32/f64 slow paths (RC=0..3, overflow, underflow, exact/inexact subnormal,
 #      pseudo-denormal, denormal, unnormal, sNaN, qNaN, inf, unmasked OM=0/UM=0/PM=0):
 #      - C1=1 iff rounded away from zero (|Result| > |Input|) and not unmasked OE/UE.
 #      - Unmasked UM=0 exact subnormal raises UE=1, ES=1, B=1, C1=0.
@@ -60,59 +59,10 @@ _start:
   # Mask for IE(0)|DE(1)|OE(3)|UE(4)|PE(5)|ES(7)|C1(9)|B(15) = 0x82bb
   movl $0x82bb, %r8d
 
-  # --- Case 1: fld64 1.0 clears stale C1=1 ---
-  movl $1, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldl val_f64_one(%rip)
-  xorl %r9d, %r9d
-  call check_fsw
-
-  # --- Case 2: fld64 denorm clears C1=1, sets DE=1 ---
-  movl $2, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldl val_f64_den(%rip)
-  movl $0x0002, %r9d
-  call check_fsw
-
-  # --- Case 3: fld64 sNaN clears C1=1, sets IE=1 ---
-  movl $3, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldl val_f64_snan(%rip)
-  movl $0x0001, %r9d
-  call check_fsw
-
-  # --- Case 4: fld32 1.0 clears stale C1=1 ---
-  movl $4, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  flds val_f32_one(%rip)
-  xorl %r9d, %r9d
-  call check_fsw
-
-  # --- Case 5: fld32 denorm clears C1=1, sets DE=1 ---
-  movl $5, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  flds val_f32_den(%rip)
-  movl $0x0002, %r9d
-  call check_fsw
-
-  # --- Case 6: fld32 sNaN clears C1=1, sets IE=1 ---
-  movl $6, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  flds val_f32_snan(%rip)
-  movl $0x0001, %r9d
-  call check_fsw
+  # Note: FEX OpDispatchBuilder::FLD emits _WasmX87LoadNarrow (FLDFromFloat32/64)
+  # only under #if defined(ARCHITECTURE_wasm64); host x86-64 WasmIRProbe emits
+  # _F80CVTTo (FromFloat32/64). FLDFromFloat32/64 C1/DE/IE coverage lives in
+  # TestScalarFpHelpersProd.cpp. This host+Wasm E2E fixture covers FST/FSTP f32/f64.
 
   # --- Case 7: fstp64 rdn_neg RC=1 (down) -> -(1+ulp), PE=1, C1=1 ---
   movl $7, %r12d
