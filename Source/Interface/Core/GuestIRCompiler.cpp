@@ -412,6 +412,7 @@ struct GuestIRCompiler::Impl {
   FEXCore::Context::ContextImpl* CtxImpl {nullptr};
   FEXCore::Core::InternalThreadState* Thread {nullptr};
   std::vector<HostMapping> HostMappings;
+  FEXCore::Core::CPUState::gdt_segment GDT[32] {};
   bool X86GdtInitialized {false};
 
   bool EnsureMappedX86Region(uint64_t BasePC, const uint8_t* Code, size_t CodeSize, std::string& OutError) {
@@ -453,7 +454,6 @@ struct GuestIRCompiler::Impl {
 
   void EnsureX86Gdt() {
     if (X86GdtInitialized || !Thread || !Thread->CurrentFrame) return;
-    static FEXCore::Core::CPUState::gdt_segment GDT[32] {};
     auto* Frame = Thread->CurrentFrame;
     Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = GDT;
     Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = GDT;
@@ -604,30 +604,32 @@ struct GuestIRCompiler::Impl {
 #endif
         }
       } MBGuard(CtxImpl, EnableMultiblock);
-      struct Compat32Guard {
-        FEXCore::Context::ContextImpl* Ctx {nullptr};
-        bool Prev {true};
-        Compat32Guard(FEXCore::Context::ContextImpl* C, bool Enable) : Ctx(C) {
+      // FEX decodes from CS.L, then checks the decoded mode against the
+      // context in BeginFunction. Keep both in sync, including prefix retries.
+      struct DecodeModeGuard {
+        FEXCore::Context::ContextImpl* Ctx;
+        FEXCore::Core::CPUState::gdt_segment& Code;
+        bool PreviousMode;
+        FEXCore::Core::CPUState::gdt_segment PreviousCode;
+
+        DecodeModeGuard(FEXCore::Context::ContextImpl* C, FEXCore::Core::CPUState::gdt_segment& Segment, bool Compat)
+          : Ctx(C), Code(Segment), PreviousMode(C->Config.Is64BitMode()), PreviousCode(Segment) {
 #if defined(ARCHITECTURE_wasm64)
-          if (Ctx && Enable) {
-            Prev = Ctx->Config.Is64BitMode();
-            Ctx->Config.Is64BitMode.Set(false);
-          } else {
-            Ctx = nullptr;
-          }
+          Ctx->Config.Is64BitMode.Set(!Compat);
+          Code.L = !Compat;
+          Code.D = Compat;
 #else
-          (void)Enable;
-          Ctx = nullptr;
+          (void)Compat;
 #endif
         }
-        ~Compat32Guard() {
+
+        ~DecodeModeGuard() {
 #if defined(ARCHITECTURE_wasm64)
-          if (Ctx) {
-            Ctx->Config.Is64BitMode.Set(Prev);
-          }
+          Code = PreviousCode;
+          Ctx->Config.Is64BitMode.Set(PreviousMode);
 #endif
         }
-      } C32Guard(CtxImpl, Compat32);
+      } ModeGuard(CtxImpl, GDT[FEXCore::Core::CPUState::DEFAULT_USER_CS], Compat32);
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
