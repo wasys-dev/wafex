@@ -1431,9 +1431,19 @@ if(_wafex_top_fex)
       Threads::Threads
     )
 
-    add_executable(TestGuestIR unittests/TestGuestIR.cpp)
+    add_executable(TestGuestIR
+      unittests/TestGuestIR.cpp
+      Source/Interface/Core/Interpreter/ColdIR2BExport.cpp
+      Source/Interface/Core/Interpreter/ColdIR2BExecute.c
+    )
     target_include_directories(TestGuestIR PRIVATE
-      "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
+      "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Interpreter"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime")
+    target_compile_definitions(TestGuestIR PRIVATE
+      WAFEX_ENABLE_COLD_IR3=1
+      WAFEX_EXPERIMENTAL_CIR_SIDECAR=1)
     target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
 
     option(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST "Build opt-in TestScalarFpHelpersProd against production SSE/x87 helpers" OFF)

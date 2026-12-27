@@ -51,9 +51,9 @@ case "$lane" in
     build read-on "$tests/test_w379_w381.cpp" -I"$tests/include" -DWAFEX_ENABLE_READ_SPAN_COALESCE
     check read-on ;;
   cir)
-    inc=(-I"$tests/cir" -I"$core/Runtime" -DWAFEX_EXPERIMENTAL_CIR_SIDECAR=1 -Wno-unused-function)
-    build execute "$tests/cir/ColdIR2BExecute.c" "${inc[@]}"
-    build dispatch "$tests/cir/SnapshotDispatch.c" "${inc[@]}"
+    inc=(-I"$core/Dispatcher" -I"$core/Interpreter" -I"$core/Runtime" -I"$tests/cir" -DWAFEX_EXPERIMENTAL_CIR_SIDECAR=1 -Wno-unused-function)
+    build execute "$core/Interpreter/ColdIR2BExecute.c" "${inc[@]}"
+    build dispatch "$core/Dispatcher/SnapshotDispatch.c" "${inc[@]}"
     for src in "$tests"/abi10_cir_*.c "$tests"/H3-*.c "$tests"/H3-*.cpp "$tests/w357_w358_check.cpp"; do
       name=$(basename "${src%.*}")
       extra=("$obj/execute.o")

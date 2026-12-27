@@ -45,6 +45,12 @@ enum WafexSnapshotCompileResult {
   // Additive v1.9.38 status: direct branch targets a 2nd non-contiguous page.
   // Leaves NeedPage (-1) untouched and never collides with Wasm modules (>=8 B).
   WafexSnapshotCompileNeedBranchPage = 5,
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+  // Additive H3 W351 status: distinct out-of-band CIR3 draft sentinel (NOT a Wasm
+  // module, NEVER 0, NEVER guestLen in out_decoded). Consumed strictly AFTER
+  // compile_window_close + flush_all check + live ASID/leaf_pte/full-byte recheck.
+  WafexSnapshotCompileCirDraft = -5,
+#endif
 };
 
 // source_length == 1 prepares the PC's current page before lookup. After a

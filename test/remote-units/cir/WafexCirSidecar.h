@@ -17,6 +17,7 @@
 
 #include "SnapshotDispatch.h"
 #include "SnapshotFrame.h"
+#include "ColdIR2BExecute.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,20 +47,10 @@ enum WafexCirStepResult {
     WAFEX_CIR_STEP_FATAL = 2,
 };
 
-struct WafexCirMemOpsMirror {
-    void *ctx;
-    int (*read)(void *ctx, uint64_t addr, uint8_t width, uint64_t *out_val);
-    int (*probe_write)(void *ctx, uint64_t addr, uint8_t width);
-    int (*write)(void *ctx, uint64_t addr, uint8_t width, uint64_t val);
-};
-
-struct WafexCirExecResultMirror {
-    uint32_t status;
-    uint32_t completed_insns;
-    uint64_t next_rip;
-    uint32_t taken;
-    uint32_t committed_store;
-};
+/* Authoritative ABI types live in ColdIR2BExecute.h; aliases keep legacy
+ * `struct WafexCir*Mirror` spellings identical in both C11 and C++20. */
+#define WafexCirMemOpsMirror WafexColdIRMemOps
+#define WafexCirExecResultMirror WafexColdIR2BResult
 
 typedef int (*WafexCirExecFn)(uint8_t *frame, size_t frame_size,
                               const uint8_t *buf, size_t buf_len,
@@ -105,10 +96,9 @@ struct WafexCirPageAuthOps {
 #define WAFEX_CIR4_HDR_BYTES       24u
 #define WAFEX_CIR4_BLK_BYTES       24u
 #define WAFEX_CIR4_REC_BYTES       16u
-#define WAFEX_CIR4_MAX_BLOCKS      16u
-#define WAFEX_CIR4_MAX_STEPS       32u
 #define WAFEX_CIR4_MAX_RECS        128u
-#define WAFEX_CIR4_HDR_FLAG_SAFE_PRED 0x01u
+/* WAFEX_CIR4_MAX_BLOCKS, WAFEX_CIR4_MAX_STEPS, WAFEX_CIR4_HDR_FLAG_SAFE_PRED
+ * come solely from ColdIR2BExecute.h enums. */
 
 struct WafexCirSidecarRecord {
     uint8_t valid;
@@ -197,6 +187,7 @@ struct WafexCirSidecar {
     uint32_t pad0;
     uint64_t force_jit_retry_asid;
     uint64_t force_jit_retry_pc;
+    uint64_t last_live_asid;
     uint32_t compile_window_open;
     uint32_t jit_busy;
     uint32_t cir_draft_valid;
@@ -250,6 +241,9 @@ static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
     if (sc->trace_count < WAFEX_CIR_TRACE_CAP) ++sc->trace_count;
 }
 
+static inline uint16_t wafex_cir_rd16(const uint8_t *p) {
+    return (uint16_t)(((uint16_t)p[0]) | ((uint16_t)p[1] << 8));
+}
 static inline uint32_t wafex_cir_rd32(const uint8_t *p) {
     return ((uint32_t)p[0]) | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -511,6 +505,7 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
     sc->force_jit_retry_valid = 0u;
     sc->force_jit_retry_asid = 0ULL;
     sc->force_jit_retry_pc = 0ULL;
+    sc->last_live_asid = 0ULL;
     sc->cir_draft_valid = 0u;
     sc->cir_draft_guest_len = 0u;
     sc->cir_draft_len = 0u;
@@ -638,7 +633,7 @@ static inline int wafex_cir_register_cir3_internal(
         ++sc->stats.auth_rejects;
         return 0;
     }
-    const uint32_t guest_insns = (uint32_t)cir3_bytes[34];
+    const uint32_t guest_insns = (uint32_t)wafex_cir_rd16(cir3_bytes + 34u);
     if (guest_insns == 0u || guest_insns > 64u) {
         ++sc->stats.auth_rejects;
         return 0;
@@ -649,6 +644,7 @@ static inline int wafex_cir_register_cir3_internal(
         ++sc->stats.auth_rejects;
         return 0;
     }
+    sc->last_live_asid = asid;
     if ((uint64_t)(guest_len - 1u) > UINT64_MAX - pc) {
         ++sc->stats.auth_rejects;
         return 0;
@@ -771,9 +767,9 @@ static inline int wafex_cir_validate_cir4_header(
     const uint8_t reserved = b[19];
     const uint32_t nrecs = wafex_cir_rd32(b + 20u);
     if (total != len || entry != pc) return 0;
-    if (nb == 0u || nb > WAFEX_CIR4_MAX_BLOCKS) return 0;
-    if (max_steps == 0u || max_steps > WAFEX_CIR4_MAX_STEPS) return 0;
-    if ((hdr_flags & WAFEX_CIR4_HDR_FLAG_SAFE_PRED) == 0u) return 0; /* Reject legacy CIR4! */
+    if (nb == 0u || nb > (uint32_t)WAFEX_CIR4_MAX_BLOCKS) return 0;
+    if (max_steps == 0u || max_steps > (uint32_t)WAFEX_CIR4_MAX_STEPS) return 0;
+    if (hdr_flags != (uint8_t)WAFEX_CIR4_HDR_FLAG_SAFE_PRED) return 0; /* Strict parity with ColdIR2BExecute. */
     if (reserved != 0u || nrecs > WAFEX_CIR4_MAX_RECS) return 0;
     const uint64_t expected = (uint64_t)WAFEX_CIR4_HDR_BYTES +
                               (uint64_t)nb * (uint64_t)WAFEX_CIR4_BLK_BYTES +
@@ -816,6 +812,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
         ++sc->stats.auth_rejects;
         return 0;
     }
+    sc->last_live_asid = asid;
     if ((uint64_t)(guest_len - 1u) > UINT64_MAX - pc) {
         ++sc->stats.auth_rejects;
         return 0;
@@ -890,8 +887,12 @@ static inline int WafexCirSidecarShouldBypassCold(const struct WafexCirSidecar *
                                                   uint64_t pc) {
     if (!sc || !sc->enabled) return 0;
     if (sc->compile_bypass_cold) return 1;
-    if (sc->pending_promote_valid && sc->pending_promote_pc == pc) return 1;
-    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc) return 1;
+    if (sc->pending_promote_valid && sc->pending_promote_pc == pc &&
+        (sc->pending_promote_asid == 0ULL || sc->last_live_asid == 0ULL ||
+         sc->pending_promote_asid == sc->last_live_asid)) return 1;
+    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc &&
+        (sc->force_jit_retry_asid == 0ULL || sc->last_live_asid == 0ULL ||
+         sc->force_jit_retry_asid == sc->last_live_asid)) return 1;
     return 0;
 }
 
@@ -937,7 +938,7 @@ static inline int WafexCirSidecarStageDraft(struct WafexCirSidecar *sc,
         ++sc->stats.draft_rejected_auth;
         return 0;
     }
-    const uint32_t guest_insns = (uint32_t)cir3_bytes[34];
+    const uint32_t guest_insns = (uint32_t)wafex_cir_rd16(cir3_bytes + 34u);
     if (guest_insns == 0u || guest_insns > 64u) {
         ++sc->stats.draft_rejected_auth;
         return 0;
@@ -1071,11 +1072,7 @@ static inline void wafex_cir_sync_run_from_frame(const uint8_t *frame,
 }
 
 #if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-extern int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
-                                const uint8_t *buf, size_t buf_len,
-                                uint32_t budget,
-                                const struct WafexCirMemOpsMirror *mem_ops,
-                                struct WafexCirExecResultMirror *out_result);
+/* WafexColdIR2BExecute declared solely in ColdIR2BExecute.h. */
 #endif
 
 /* Called directly by SnapshotDispatch.c on every real block entry after a
@@ -1097,7 +1094,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
         *out_stop = WafexInterrupted;
         return WAFEX_CIR_STEP_EXECUTED;
     }
-    if ((run->flags & 0x100ULL) != 0ULL) {
+    if ((run->flags & 0x100ULL) != 0ULL || frame[SnapshotFlags + 8u] != 0u) {
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
     uint64_t live_asid = 0ULL, live_gen = 0ULL, live_epoch = 0ULL;
@@ -1106,6 +1103,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
         live_asid == 0ULL) {
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
+    sc->last_live_asid = live_asid;
 
     const uint32_t slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
     if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) return WAFEX_CIR_STEP_FALLBACK_JIT;
@@ -1241,12 +1239,23 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
 static inline int WafexCirSidecarNoteJitInstalled(struct WafexCirSidecar *sc,
                                                   uint64_t pc) {
     if (!sc || !sc->enabled) return 0;
-    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc) {
+    uint64_t live_asid = 0ULL, live_gen = 0ULL, live_epoch = 0ULL;
+    if (!sc->auth.sync_and_get_epoch ||
+        !sc->auth.sync_and_get_epoch(sc->auth.ctx, &live_asid, &live_gen, &live_epoch) ||
+        live_asid == 0ULL) {
+        return 0;
+    }
+    sc->last_live_asid = live_asid;
+    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc &&
+        (sc->force_jit_retry_asid == 0ULL || sc->force_jit_retry_asid == live_asid)) {
         sc->force_jit_retry_valid = 0u;
         sc->force_jit_retry_asid = 0ULL;
         sc->force_jit_retry_pc = 0ULL;
     }
-    if (!sc->pending_promote_valid || sc->pending_promote_pc != pc) return 0;
+    if (!sc->pending_promote_valid || sc->pending_promote_pc != pc ||
+        sc->pending_promote_asid != live_asid) {
+        return 0;
+    }
     const uint64_t p_asid = sc->pending_promote_asid;
     sc->pending_promote_valid = 0u;
     sc->pending_promote_asid = 0ULL;
