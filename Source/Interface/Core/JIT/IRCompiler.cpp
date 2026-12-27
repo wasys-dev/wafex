@@ -651,6 +651,8 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
   constexpr uint32_t FCWOffset = offsetof(FEXCore::Core::CpuStateFrame, State.FCW);
   constexpr uint32_t PEFlagOffset =
     offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_PE_LOC;
+  constexpr uint32_t C1Offset =
+    offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_C1_LOC;
 
   auto BranchIfMiss = [](CodeEmitter::FunctionEmitter& Fn, uint32_t Depth, const char* Msg) {
     Require(Fn.BrIfUnlikely(Depth), Msg);
@@ -697,8 +699,6 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
 
     constexpr uint32_t TopOffset =
       offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_TOP_LOC;
-    constexpr uint32_t C1Offset =
-      offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_C1_LOC;
     constexpr uint32_t FtwOffset = offsetof(FEXCore::Core::CpuStateFrame, State.AbridgedFTW);
     constexpr uint32_t MmOffset = offsetof(FEXCore::Core::CpuStateFrame, State.mm);
 
@@ -1369,10 +1369,11 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
       {CodeEmitter::ValType::V128}};
     CodeEmitter::FunctionEmitter Fn {
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
-      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+       CodeEmitter::ValType::I32}};
     ApplyAddressMode(Fn);
     constexpr uint32_t Frame = 0, Op = 1, Val = 2;
-    constexpr uint32_t Sig = 3, Se = 4, Exp = 5, Bits = 6;
+    constexpr uint32_t Sig = 3, Se = 4, Exp = 5, Bits = 6, RoundUp = 7;
 
     Require(Fn.Block(), "Wasm64 F80ToF64 miss block");
     Fn.LocalGet(Val);
@@ -1398,6 +1399,9 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
       Fn.I64Const(63);
       Fn.I64Shl();
       Fn.LocalSet(Bits);
+      Fn.LocalGet(Frame);
+      Fn.I32Const(0);
+      Require(Fn.I32Store8(C1Offset), "Wasm64 F80ToF64 clear C1");
       EmitPackScalar64Return(Fn, Bits);
     Fn.End();
 
@@ -1433,10 +1437,13 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
       Fn.I64And();
       Fn.I64Or();
       Fn.LocalSet(Bits);
+      Fn.LocalGet(Frame);
+      Fn.I32Const(0);
+      Require(Fn.I32Store8(C1Offset), "Wasm64 F80ToF64 clear C1");
       EmitPackScalar64Return(Fn, Bits);
     Fn.End();
 
-    // Inexact 64->53 RNE rounding when PE is already sticky and FCW.RC == 0.
+    // Inexact 64->53 RNE rounding when PE is already sticky, RN rounding, and all 6 x87 exceptions masked.
     // Require Exp in [15361, 17405] so rounding carry cannot overflow f64 max.
     Fn.LocalGet(Sig);
     Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
@@ -1457,9 +1464,9 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
 
     Fn.LocalGet(Frame);
     Require(Fn.I32Load16U(FCWOffset), "Wasm64 F80ToF64 load FCW");
-    Fn.I32Const(0x0C00);
+    Fn.I32Const(0x0C3F);
     Fn.I32And();
-    Fn.I32Const(0);
+    Fn.I32Const(0x003F);
     Fn.I32Ne();
     Fn.I32Or();
     BranchIfMiss(Fn, 0, "Wasm64 F80ToF64 slow fallback");
@@ -1488,6 +1495,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I32And();
     Fn.I32And();
     Fn.I32Or();
+    Fn.LocalTee(RoundUp);
     Fn.I64ExtendI32U();
     Fn.I64Add();
     Fn.LocalTee(Sig);
@@ -1524,6 +1532,9 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64And();
     Fn.I64Or();
     Fn.LocalSet(Bits);
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(RoundUp);
+    Require(Fn.I32Store8(C1Offset), "Wasm64 F80ToF64 store C1");
     EmitPackScalar64Return(Fn, Bits);
 
     Fn.End(); // miss
@@ -1572,6 +1583,9 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
       Fn.I64Const(31);
       Fn.I64Shl();
       Fn.LocalSet(Bits);
+      Fn.LocalGet(Frame);
+      Fn.I32Const(0);
+      Require(Fn.I32Store8(C1Offset), "Wasm64 F80ToF32 clear C1");
       EmitPackScalar64Return(Fn, Bits);
     Fn.End();
 
@@ -1606,6 +1620,9 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
       Fn.I64And();
       Fn.I64Or();
       Fn.LocalSet(Bits);
+      Fn.LocalGet(Frame);
+      Fn.I32Const(0);
+      Require(Fn.I32Store8(C1Offset), "Wasm64 F80ToF32 clear C1");
       EmitPackScalar64Return(Fn, Bits);
     Fn.End();
 
@@ -1656,6 +1673,28 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I32ReinterpretF32();
     Fn.I64ExtendI32U();
     Fn.LocalSet(Bits);
+    // C1 = RoundUp (RNE 64->24): Rem40 = Sig & 0xFFFFFFFFFF; halfway = 0x8000000000; odd = (Sig >> 40) & 1.
+    // Reuse Se to hold Rem40 without adding a local.
+    Fn.LocalGet(Sig);
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x000000FFFFFFFFFF)));
+    Fn.I64And();
+    Fn.LocalSet(Se);
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(Se);
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x0000008000000000)));
+    Fn.I64GtU();
+    Fn.LocalGet(Se);
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x0000008000000000)));
+    Fn.I64Eq();
+    Fn.LocalGet(Sig);
+    Fn.I64Const(40);
+    Fn.I64ShrU();
+    Fn.I32WrapI64();
+    Fn.I32Const(1);
+    Fn.I32And();
+    Fn.I32And();
+    Fn.I32Or();
+    Require(Fn.I32Store8(C1Offset), "Wasm64 F80ToF32 store C1");
     EmitPackScalar64Return(Fn, Bits);
 
     Fn.End(); // miss
@@ -2348,7 +2387,19 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
             Fn.If();
               Fn.LocalGet(SigB); Fn.LocalSet(T2);
             Fn.Else();
-              Fn.I64Const(1); Fn.LocalSet(T2);
+              Fn.LocalGet(T0);
+              Fn.I64Const(65);
+              Fn.I64Eq();
+              Fn.If();
+                // Diff == 65: preserve SigB bit 63 at bit 62 so a 1-bit cancellation shift
+                // aligns it onto the RNE rounding bit (bit 63), keeping bit 0 sticky.
+                Fn.LocalGet(SigB); Fn.I64Const(1); Fn.I64ShrU();
+                Fn.LocalGet(SigB); Fn.I64Const(1); Fn.I64And();
+                Fn.I64Or();
+                Fn.LocalSet(T2);
+              Fn.Else();
+                Fn.I64Const(1); Fn.LocalSet(T2);
+              Fn.End();
             Fn.End();
           Fn.End();
         Fn.End();
