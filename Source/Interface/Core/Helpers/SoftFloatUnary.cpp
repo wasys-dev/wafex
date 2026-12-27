@@ -7,6 +7,7 @@
 #include "X87IntegerStoreState.h"
 #include "X87PremExtractState.h"
 #include "X87RemainderState.h"
+#include "X87BinaryUnmaskedScale.h"
 #include "X87TrigState.h"
 #include "X87UnaryEdgeState.h"
 
@@ -736,15 +737,64 @@ namespace {
     }
 
     ScopedSoftFloatState SoftState {FCW, Frame};
-    const X80SoftFloat Result = EvalSoftFloatBinary(SoftState.State, OpKind, Left, Right);
+    X80SoftFloat Result = EvalSoftFloatBinary(SoftState.State, OpKind, Left, Right);
     const auto Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
       FCW, SoftState.State.exceptionFlags, Result.Top.Exponent, Result.Significand);
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
     if (((Flags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) ||
         ((Flags & softfloat_flag_infinite) != 0 && (FCW & 0x0004) == 0)) {
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
       return;
     }
 
+    const bool UnmaskedOe = (Flags & softfloat_flag_overflow) != 0 && (FCW & 0x0008u) == 0;
+    const bool UnmaskedUe = (Flags & softfloat_flag_underflow) != 0 && (FCW & 0x0010u) == 0;
+    if (UnmaskedOe || UnmaskedUe) {
+      // Clear pre-rescale flags before ScopedSoftFloatState exits so an exact
+      // exponent-adjusted overflow/underflow does not spuriously set sticky PE.
+      SoftState.State.exceptionFlags = 0;
+      const auto Plan = X87BinaryUnmasked::BuildRescalePlan(
+        OpKind,
+        {Left.Top.Sign, Left.Top.Exponent, Left.Significand},
+        {Right.Top.Sign, Right.Top.Exponent, Right.Significand},
+        {Result.Top.Sign, Result.Top.Exponent, Result.Significand},
+        UnmaskedOe);
+      if (Plan.Mode == X87BinaryUnmasked::RescaleMode::ReevaluateOperands) {
+        const X80SoftFloat ScaledLeft(Plan.Left.Sign, Plan.Left.Exponent, Plan.Left.Significand);
+        const X80SoftFloat ScaledRight(Plan.Right.Sign, Plan.Right.Exponent, Plan.Right.Significand);
+        softfloat_state RescaleState = SoftFloatStateFromFCW(FCW);
+        RescaleState.exceptionFlags = 0;
+        const X80SoftFloat ScaledResult = EvalSoftFloatBinary(RescaleState, OpKind, ScaledLeft, ScaledRight);
+        const uint8_t ScaledInexact = RescaleState.exceptionFlags & softfloat_flag_inexact;
+        const uint8_t EffectiveFlags = static_cast<uint8_t>((Flags & ~softfloat_flag_inexact) | ScaledInexact);
+        X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, EffectiveFlags);
+        if (ScaledInexact != 0 && ScaledResult.Top.Exponent < 0x7fff) {
+          softfloat_state TruncState = SoftFloatStateFromFCW(FCW);
+          TruncState.roundingMode = softfloat_round_minMag;
+          TruncState.exceptionFlags = 0;
+          const X80SoftFloat TruncResult = EvalSoftFloatBinary(TruncState, OpKind, ScaledLeft, ScaledRight);
+          const bool RoundedUp = ScaledResult.Top.Exponent > TruncResult.Top.Exponent ||
+                                 (ScaledResult.Top.Exponent == TruncResult.Top.Exponent && ScaledResult.Significand > TruncResult.Significand);
+          State.flags[X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
+        }
+        WriteSlotExt80(State, DstSlot, ScaledResult);
+        PopIfRequested();
+        return;
+      }
+      if (Plan.Mode == X87BinaryUnmasked::RescaleMode::ExactResultShift) {
+        const X80SoftFloat Shifted(Plan.ExactResult.Sign, Plan.ExactResult.Exponent, Plan.ExactResult.Significand);
+        const uint8_t EffectiveFlags = static_cast<uint8_t>(Flags & ~softfloat_flag_inexact);
+        X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, EffectiveFlags);
+        WriteSlotExt80(State, DstSlot, Shifted);
+        PopIfRequested();
+        return;
+      }
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
+      WriteSlotExt80(State, DstSlot, Result);
+      PopIfRequested();
+      return;
+    }
+
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
     if ((Flags & softfloat_flag_inexact) != 0) {
       if (Result.Top.Exponent == 0x7fff && (Flags & softfloat_flag_overflow) != 0) {
         State.flags[X87FLAG_C1_LOC] = 1;
