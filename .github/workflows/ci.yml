@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - codex/ci-offload-*
   pull_request:
   workflow_dispatch:
     inputs:
@@ -99,7 +98,8 @@ jobs:
         with:
           node-version: '24'
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: host-cache
         with:
           path: .ccache-host
           key: host-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
@@ -139,6 +139,12 @@ jobs:
             WAFEX_GUEST_IR_BIN=build-fex-ir/TestGuestIR \
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
           scripts/check-elf-reference.sh build-fex-ir/Bin/WasmIRProbe
+
+      - uses: actions/cache/save@v4
+        if: always() && !cancelled() && steps.host-cache.outputs.cache-hit != 'true' && steps.host-cache.outputs.cache-primary-key != ''
+        with:
+          path: .ccache-host
+          key: ${{ steps.host-cache.outputs.cache-primary-key }}
 
       - name: Collect host build results
         if: always()
@@ -204,7 +210,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build zstd ccache python3 jq curl clang wabt
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: wasm-cache
         with:
           path: .ccache-wasm
           key: wasm64-v2-${{ runner.arch }}-${{ inputs.sdk_release_tag || 'sdk-736384fad' }}-${{ github.sha }}
@@ -318,6 +325,7 @@ jobs:
         with:
           node-version: '25.9.0'
       - name: Build the snapshot compiler and both execution profiles
+        if: inputs.lane == 'snapshot' || inputs.lane == 'all'
         env:
           WAFEX_FREESTANDING_CC: clang
           WAFEX_SNAPSHOT_JOBS: '3'
@@ -329,6 +337,7 @@ jobs:
             --output-dir "$RUNNER_TEMP/snapshot"
           ccache -s
       - name: Check both memory widths and translation permissions
+        if: inputs.lane == 'snapshot' || inputs.lane == 'all'
         run: |
           set -euo pipefail
           pkg="$RUNNER_TEMP/snapshot"
@@ -340,6 +349,7 @@ jobs:
           git -C External/FEX rev-parse HEAD >> "$pkg/revisions.txt"
           (cd "$pkg" && sha256sum ./* > SHA256SUMS)
       - uses: actions/upload-artifact@v4
+        if: inputs.lane == 'snapshot' || inputs.lane == 'all'
         with:
           name: snapshot-${{ github.sha }}
           path: ${{ runner.temp }}/snapshot/
@@ -352,6 +362,12 @@ jobs:
           path: ${{ runner.temp }}/checks/
           if-no-files-found: ignore
           retention-days: 5
+
+      - uses: actions/cache/save@v4
+        if: always() && !cancelled() && steps.wasm-cache.outputs.cache-hit != 'true' && steps.wasm-cache.outputs.cache-primary-key != ''
+        with:
+          path: .ccache-wasm
+          key: ${{ steps.wasm-cache.outputs.cache-primary-key }}
 
   build-wasm64-gui:
     if: (github.event_name == 'workflow_dispatch' && (inputs.lane == 'all' || inputs.lane == 'gui')) || (github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/codex/ci-offload-'))
