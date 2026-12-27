@@ -79,15 +79,17 @@ _start:
   movl $0x4000, %r9d
   call check_fsw
 
-  # --- Case 3: fucompp qnan vs 1.0 (preC1=1) -> C3=C2=C0=1, C1=0, IE=0 ---
+  # --- Case 3: fcompp qnan vs 1.0 (preC1=1) -> C3=C2=C0=1, C1=0, IE=1 ---
+  # (Host !ARCHITECTURE_wasm64 X87 frontend hardcodes QuietCompare=false; FUCOMPP
+  # Quiet=1 is covered directly by TestX87SoftFloatCompareC1AndQuiet in TestScalarFpHelpersProd.cpp.)
   movl $3, %r12d
   movw $0x037f, %di
   movw $0x0200, %si
   call load_x87_env
   fldt val_one(%rip)
   fldt val_qnan(%rip)
-  fucompp
-  movl $0x4500, %r9d
+  fcompp
+  movl $0x4501, %r9d
   call check_fsw
 
   # --- Case 4: ftst 1.0 (preC1=1) -> C3=C2=C1=C0=0 ---

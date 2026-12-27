@@ -5,11 +5,13 @@
 #include "Interface/Core/Helpers/SSEFMA.h"
 #include "Interface/Core/Helpers/SSEFloat.h"
 #include "Interface/Core/Helpers/SoftFloat.h"
+#include "Interface/Core/Helpers/SoftFloatCompare.h"
 #include "Interface/Core/Helpers/SoftFloatUnary.h"
 #include "Interface/Core/Helpers/X87UnaryEdgeState.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
+#include <FEXCore/IR/IR.h>
 
 #include <array>
 #include <bit>
@@ -1076,6 +1078,58 @@ void TestX87RoundingModesAndC1() {
   CHECK(Failures == 0);
 }
 
+void TestX87SoftFloatCompareC1AndQuiet() {
+  using FEXCore::CPU::WasmSoftFloatVector;
+  using namespace FEXCore::X86State;
+
+  auto MakeExt80Local = [](uint64_t Sig, uint16_t Se) -> WasmSoftFloatVector {
+    return std::bit_cast<WasmSoftFloatVector>(
+      std::array<uint32_t, 4> {static_cast<uint32_t>(Sig), static_cast<uint32_t>(Sig >> 32), Se, 0U});
+  };
+  constexpr uint64_t FlagLt = uint64_t {1} << FEXCore::IR::FCMP_FLAG_LT;
+  constexpr uint64_t FlagEq = uint64_t {1} << FEXCore::IR::FCMP_FLAG_EQ;
+  constexpr uint64_t FlagUnordered = uint64_t {1} << FEXCore::IR::FCMP_FLAG_UNORDERED;
+
+  const auto One = MakeExt80Local(UINT64_C(0x8000000000000000), 0x3FFFU);
+  const auto Two = MakeExt80Local(UINT64_C(0x8000000000000000), 0x4000U);
+  const auto PosZero = MakeExt80Local(0U, 0x0000U);
+  const auto NegZero = MakeExt80Local(0U, 0x8000U);
+  const auto QNaN = MakeExt80Local(UINT64_C(0xC000000000000000), 0x7FFFU);
+  const auto SNaN = MakeExt80Local(UINT64_C(0x8000000000000001), 0x7FFFU);
+
+  auto RunCmp = [&](uint16_t FCW, uint32_t Quiet, WasmSoftFloatVector Lhs, WasmSoftFloatVector Rhs,
+                    uint64_t ExpRes, uint8_t ExpIE, uint8_t ExpES) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = FCW;
+    Frame.State.flags[X87FLAG_C1_LOC] = 1; // stale C1=1 must be cleared on every compare
+    const uint64_t Res = WafexSoftFloatCompare(&Frame, Quiet, Lhs, Rhs);
+    CHECK(Res == ExpRes);
+    CHECK(Frame.State.flags[X87FLAG_C1_LOC] == 0);
+    CHECK(Frame.State.flags[X87FLAG_IE_LOC] == ExpIE);
+    CHECK(Frame.State.flags[X87FLAG_DE_LOC] == 0);
+    CHECK(Frame.State.flags[X87FLAG_ES_LOC] == ExpES);
+    CHECK(Frame.State.flags[X87FLAG_B_LOC] == ExpES);
+  };
+
+  // Ordered comparisons (both Quiet=0 and Quiet=1) clear stale C1=1.
+  RunCmp(0x037FU, 0U, One, Two, FlagLt, 0U, 0U);
+  RunCmp(0x037FU, 1U, One, Two, FlagLt, 0U, 0U);
+  RunCmp(0x037FU, 0U, Two, One, 0U, 0U, 0U);
+  RunCmp(0x037FU, 0U, PosZero, NegZero, FlagEq, 0U, 0U);
+
+  // Quiet=1 (FUCOMPP) qNaN must stay silent (IE=0, ES=B=0) and clear stale C1=1.
+  RunCmp(0x037FU, 1U, QNaN, One, FlagUnordered, 0U, 0U);
+  RunCmp(0x037EU, 1U, QNaN, One, FlagUnordered, 0U, 0U);
+
+  // Quiet=0 (FCOMPP) qNaN must raise IE=1 (and ES=B=1 when IM=0) and clear stale C1=1.
+  RunCmp(0x037FU, 0U, QNaN, One, FlagUnordered, 1U, 0U);
+  RunCmp(0x037EU, 0U, QNaN, One, FlagUnordered, 1U, 1U);
+
+  // sNaN raises IE=1 (and ES=B=1 when IM=0) even for Quiet=1 and clears stale C1=1.
+  RunCmp(0x037FU, 1U, SNaN, One, FlagUnordered, 1U, 0U);
+  RunCmp(0x037EU, 1U, SNaN, One, FlagUnordered, 1U, 1U);
+}
+
 int main() {
   TestSSEFloat32BeforeRoundingFTZ();
   TestSSEFMA32BeforeRoundingFTZ();
@@ -1087,6 +1141,7 @@ int main() {
   TestX87Pc24FaddFsubTwoSum();
   TestX87SpecialValueFlagsAndPrecedence();
   TestX87RoundingModesAndC1();
+  TestX87SoftFloatCompareC1AndQuiet();
   std::printf("PASS [Z3_W321_SCALAR_FP_HELPERS_PROD] checks=%u\n", g_checks);
   return 0;
 }
