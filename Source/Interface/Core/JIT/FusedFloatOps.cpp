@@ -365,6 +365,35 @@ namespace {
     // Arm scalar FMA must round once. Separate Wasm multiply and add
     // instructions lose the residual used by libm for range reduction.
     const bool Arm64 = Context.SystemImports != nullptr && Context.SystemImports->IsArm64Guest;
+    // The standalone direct-flat ELF probe has no numerical helper imports.
+    // Only its explicitly relaxed profile can use Wasm relaxed SIMD. Preserve
+    // the exact runtime path when the helper is present, including ExternalMM.
+    if (Arm64 && Context.SystemImports->DirectFlatGuestMemory && Context.SystemImports->NativeFloatMath &&
+        Context.SystemImports->UseRelaxedFma && !(IsF32 ? Context.SystemImports->SSEFMA32 : Context.SystemImports->SSEFMA64)) {
+      if (DeadResult) return;
+      auto& Fn = Context.Function;
+      EmitVectorValue(Fn, Context.IR, Upper, Context.GuestEntry);
+      EmitFPRValue(Fn, Context.IR, Vector1);
+      EmitFPRValue(Fn, Context.IR, Vector2);
+      EmitFPRValue(Fn, Context.IR, Addend);
+      if (Operation == WasmSSEFMAOperation::MultiplySubtract || Operation == WasmSSEFMAOperation::NegatedMultiplySubtract) {
+        Fn.V128Const(IsF32 ? F32x4SignMaskVector : F64x2SignMaskVector);
+        Fn.V128Xor();
+      }
+      const bool NegateProduct = Operation == WasmSSEFMAOperation::NegatedMultiplyAdd ||
+                                 Operation == WasmSSEFMAOperation::NegatedMultiplySubtract;
+      if (IsF32) {
+        if (NegateProduct) Fn.F32x4RelaxedNmadd();
+        else Fn.F32x4RelaxedMadd();
+        Require(Fn.F32x4ExtractLane(0) && Fn.F32x4ReplaceLane(0), "Wasm could not insert relaxed scalar f32 result");
+      } else {
+        if (NegateProduct) Fn.F64x2RelaxedNmadd();
+        else Fn.F64x2RelaxedMadd();
+        Require(Fn.F64x2ExtractLane(0) && Fn.F64x2ReplaceLane(0), "Wasm could not insert relaxed scalar f64 result");
+      }
+      Fn.LocalSet(FusedFloatDestinationLocal(CodeNode));
+      return;
+    }
     if (!Arm64 && Context.SystemImports != nullptr && Context.SystemImports->NativeFloatMath) {
       EmitNativeFusedScalarInsert(Context, CodeNode, Operation, IsF32, Upper, Vector1, Vector2, Addend, DeadResult);
       return;
