@@ -343,6 +343,24 @@ void TestX87BinaryUnmaskedExceptions() {
     CHECK(F[X87FLAG_ES_LOC] == 1);
     CHECK(F[X87FLAG_B_LOC] == 1);
   }
+  // FYL2X(+/-0, +/-Inf) and FYL2XP1(-1, +/-Inf) return -/+Inf without raising ZE.
+  {
+    const auto PosInf = MakeExt80(UINT64_C(0x8000000000000000), 0x7FFFU);
+    const auto NegInf = MakeExt80(UINT64_C(0x8000000000000000), 0xFFFFU);
+    const auto NegOne = MakeExt80(UINT64_C(0x8000000000000000), 0xBFFFU);
+    auto ZI = Run(0x037BU, WasmSoftFloatBinary::Fyl2x, Zero, PosInf);
+    CHECK(ZI[X87FLAG_ZE_LOC] == 0);
+    CHECK(ZI[X87FLAG_ES_LOC] == 0);
+    auto ZN = Run(0x037BU, WasmSoftFloatBinary::Fyl2x, Zero, NegInf);
+    CHECK(ZN[X87FLAG_ZE_LOC] == 0);
+    CHECK(ZN[X87FLAG_ES_LOC] == 0);
+    auto P1I = Run(0x037BU, WasmSoftFloatBinary::Fyl2xp1, NegOne, PosInf);
+    CHECK(P1I[X87FLAG_ZE_LOC] == 0);
+    CHECK(P1I[X87FLAG_ES_LOC] == 0);
+    auto ZF = Run(0x037BU, WasmSoftFloatBinary::Fyl2x, Zero, One);
+    CHECK(ZF[X87FLAG_ZE_LOC] == 1);
+    CHECK(ZF[X87FLAG_ES_LOC] == 1);
+  }
   // FYL2XP1: SNaN unmasked IM sets IE/ES/B; inexact finite with unmasked PM sets PE/ES/B.
   {
     auto F = Run(0x037EU, WasmSoftFloatBinary::Fyl2xp1, SNaN, One);
@@ -437,6 +455,44 @@ void TestX87Fyl2xp1SmallInputs() {
   }
 }
 
+void TestX87Pc24FaddFsubTwoSum() {
+  using namespace FEXCore::X86State;
+  using FEXCore::CPU::WasmSoftFloatUnaryOperation;
+
+  auto RunPc24 = [](uint8_t OpKind, uint64_t SigA, uint16_t SignExpA, uint64_t SigB, uint16_t SignExpB,
+                    uint64_t ExpSig, uint16_t ExpSignExp, uint8_t ExpPE, uint8_t ExpC1) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = 0x003FU; // PC=24 (00), RNE (00), all 6 exceptions masked
+    Frame.State.AbridgedFTW = 0x03U;
+    Frame.State.flags[X87FLAG_TOP_LOC] = 0U;
+    Frame.State.mm[0][0] = SigA;
+    Frame.State.mm[0][1] = SignExpA;
+    Frame.State.mm[1][0] = SigB;
+    Frame.State.mm[1][1] = SignExpB;
+    const uint64_t Packed = static_cast<uint64_t>(OpKind) | (uint64_t {0} << 8) |
+                            (uint64_t {0} << 16) | (uint64_t {1} << 24);
+    const std::array<uint64_t, 2> Words {Packed, 0U};
+    (void)WafexSoftFloatUnary(&Frame, static_cast<uint32_t>(WasmSoftFloatUnaryOperation::BinaryStack),
+                              std::bit_cast<FEXCore::CPU::WasmSoftFloatVector>(Words));
+    CHECK(Frame.State.mm[0][0] == ExpSig);
+    CHECK(static_cast<uint16_t>(Frame.State.mm[0][1]) == ExpSignExp);
+    CHECK(Frame.State.flags[X87FLAG_PE_LOC] == ExpPE);
+    CHECK(Frame.State.flags[X87FLAG_C1_LOC] == ExpC1);
+  };
+
+  constexpr uint64_t OneSig = UINT64_C(0x8000000000000000);
+  constexpr uint16_t TinyExp = static_cast<uint16_t>(0x3FFFU - 55U); // 2^-55 (in [2^-60, 2^60], lost in binary64 add to 1.0)
+  constexpr uint16_t NegTinyExp = static_cast<uint16_t>(0x8000U | TinyExp);
+
+  // Tiny-operand PC=24 FADD/FSUB cases exercising the TwoSum residual path (da +- db == da in binary64):
+  RunPc24(0U, OneSig, 0x3FFFU, OneSig, TinyExp, OneSig, 0x3FFFU, 1U, 0U);      // +1.0 + 2^-55 -> +1.0, PE=1, C1=0
+  RunPc24(1U, OneSig, 0x3FFFU, OneSig, TinyExp, OneSig, 0x3FFFU, 1U, 1U);      // +1.0 - 2^-55 -> +1.0, PE=1, C1=1
+  RunPc24(0U, OneSig, 0xBFFFU, OneSig, NegTinyExp, OneSig, 0xBFFFU, 1U, 0U);   // -1.0 + (-2^-55) -> -1.0, PE=1, C1=0
+  RunPc24(1U, OneSig, 0xBFFFU, OneSig, NegTinyExp, OneSig, 0xBFFFU, 1U, 1U);   // -1.0 - (-2^-55) -> -1.0, PE=1, C1=1
+  // Exact control: +1.0 + 0.5 -> +1.5, PE=0, C1=0
+  RunPc24(0U, OneSig, 0x3FFFU, OneSig, 0x3FFEU, UINT64_C(0xC000000000000000), 0x3FFFU, 0U, 0U);
+}
+
 int main() {
   TestSSEFloat32BeforeRoundingFTZ();
   TestSSEFMA32BeforeRoundingFTZ();
@@ -444,6 +500,7 @@ int main() {
   TestX87TrigUnmaskedExceptions();
   TestX87BinaryUnmaskedExceptions();
   TestX87Fyl2xp1SmallInputs();
+  TestX87Pc24FaddFsubTwoSum();
   std::printf("PASS [Z3_W321_SCALAR_FP_HELPERS_PROD] checks=%u\n", g_checks);
   return 0;
 }

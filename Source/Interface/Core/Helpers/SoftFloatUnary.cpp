@@ -470,20 +470,18 @@ namespace {
       bool Inexact = false;
       bool RoundedUp = false;
       switch (OpKind) {
-      case 0: {
-        const double ex = da + db;
-        rf = static_cast<float>(ex);
-        const double rd = static_cast<double>(rf);
-        Inexact = (rd != ex);
-        if (Inexact) RoundedUp = (rd > 0.0) ? (rd > ex) : (rd < ex);
-        break;
-      }
+      case 0:
       case 1: {
-        const double ex = da - db;
+        const double rhs = (OpKind == 0) ? db : -db;
+        const double ex = da + rhs;
+        const double v = ex - da;
+        const double err = (da - (ex - v)) + (rhs - v);
         rf = static_cast<float>(ex);
         const double rd = static_cast<double>(rf);
-        Inexact = (rd != ex);
-        if (Inexact) RoundedUp = (rd > 0.0) ? (rd > ex) : (rd < ex);
+        // Exact sum is ex + err (non-overlapping in binary64).
+        const double delta = (ex - rd) + err;
+        Inexact = (delta != 0.0);
+        if (Inexact) RoundedUp = (rd > 0.0) ? (delta < 0.0) : (delta > 0.0);
         break;
       }
       case 2: {
