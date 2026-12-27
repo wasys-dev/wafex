@@ -136,6 +136,16 @@ namespace {
     return Res;
   }
 
+  X80SoftFloat NormalizePseudoDenormExt80(X80SoftFloat Input) {
+    // Intel x87 pseudo-denormals (exp == 0, integer bit == 1) evaluate as
+    // normal exp == 1 after recording #DE; SoftFloat-3e extF80_to_f128 expects
+    // exp == 0 inputs to have bit 63 == 0.
+    if (Input.Top.Exponent == 0 && (Input.Significand >> 63) != 0) {
+      Input.Top.Exponent = 1;
+    }
+    return Input;
+  }
+
   constexpr int SmallF2XM1Exponent = -24;
   float128_t SmallF2XM1(softfloat_state& State, float128_t Input) {
     // Binary128 words are stored low first. For t = x * ln(2) and |x| < 2^-24,
@@ -188,14 +198,16 @@ namespace {
 
     if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
     if (Exponent == 0x3fff && Input.Significand == 0x8000000000000000ULL) {
-      // Exact +/- 1.0 -> +1.0 or -0.5
+      // Exact +/- 1.0 -> +1.0 or -0.5; Intel x87 hardware raises PE (and traps when PM=0).
+      Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, softfloat_flag_inexact);
       return Sign ? X80SoftFloat(1, 0x3ffe, 0x8000000000000000ULL) : X80SoftFloat(0, 0x3fff, 0x8000000000000000ULL);
     }
 
     ScopedSoftFloatState Output {FCW, Frame, true};
     softfloat_state Working = Output.State;
     Working.roundingMode = softfloat_round_near_even;
-    const float128_t Extended = extF80_to_f128(&Working, Input);
+    const float128_t Extended = extF80_to_f128(&Working, NormalizePseudoDenormExt80(Input));
 
     if (Exponent > 0x3fff || (Exponent == 0x3fff && Input.Significand != 0x8000000000000000ULL)) {
       constexpr float128_t One {{0x0ULL, 0x3fff000000000000ULL}};
@@ -212,6 +224,9 @@ namespace {
     float128_t Result {};
     if (Exponent < SmallExponentLimit) {
       Result = SmallF2XM1(Working, Extended);
+      // Avoid leaking intermediate series-term underflow (e.g. T * 1/120);
+      // final f128_to_extF80 + WithUnmaskedSubnormalUnderflow determine UE.
+      Working.exceptionFlags = softfloat_flag_inexact;
     } else {
       constexpr float128_t Ln2 {{0xf35793c7673007e6ULL, 0x3ffe62e42fefa39eULL}};
       constexpr float128_t One {{0x0ULL, 0x3fff000000000000ULL}};
@@ -247,8 +262,11 @@ namespace {
     }
 
     Output.State.exceptionFlags |= Working.exceptionFlags;
-    const GuestVector OutResult = X80SoftFloat(f128_to_extF80(&Output.State, Result));
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Output.State.exceptionFlags);
+    const X80SoftFloat OutX80(f128_to_extF80(&Output.State, Result));
+    const GuestVector OutResult = OutX80;
+    X87UnaryEdge::SignalSoftFloatUnmasked(
+      Frame, FCW, X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+                    FCW, Output.State.exceptionFlags, OutX80.Top.Exponent, OutX80.Significand));
     return OutResult;
   }
 
@@ -795,7 +813,7 @@ namespace {
     ScopedSoftFloatState SoftState {FCW, Frame, true};
     softfloat_state Working = SoftState.State;
     Working.roundingMode = softfloat_round_near_even;
-    const float128_t Extended = extF80_to_f128(&Working, Input);
+    const float128_t Extended = extF80_to_f128(&Working, NormalizePseudoDenormExt80(Input));
     if (Kind == 0) {
       OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_sinl(Extended)));
     } else if (Kind == 1) {
@@ -808,6 +826,11 @@ namespace {
       OutSecondary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_cosl(Extended)));
     }
     SoftState.State.exceptionFlags |= softfloat_flag_inexact;
+    if (Kind != 1 && OutPrimary.Top.Exponent == 0 && OutPrimary.Significand != 0) {
+      // For tiny nonzero x, sin(x)/tan(x) are strictly tiny and inexact even when
+      // cephes_f128_sinl/tanl underflow the cubic term in binary128.
+      SoftState.State.exceptionFlags |= softfloat_flag_underflow;
+    }
     if (CheckExceptions) {
       X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, SoftState.State.exceptionFlags);
     }
@@ -884,19 +907,29 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatUnary(GuestF
       return FromWords({0, 0xc000'0000u, 0xffff, 0});
     }
     if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
     X80SoftFloat Src1 = Source;
+    const X80SoftFloat Original = Src1;
     ScopedSoftFloatState State {FCW, Frame};
     const bool Negative = Src1.Top.Sign;
-    Src1 = X80SoftFloat::FRNDINT(&State.State, Src1);
+    // Call extF80_roundToInt with exact=true so PE and C1 reflect rounding
+    // (X80SoftFloat::FRNDINT passes exact=false and suppresses softfloat_flag_inexact).
+    Src1 = X80SoftFloat(extF80_roundToInt(&State.State, Src1, State.State.roundingMode, true));
+    const bool Inexact = (State.State.exceptionFlags & softfloat_flag_inexact) != 0;
+    const uint16_t InExp = Original.Top.Exponent & 0x7fffu;
+    const uint16_t ResExp = Src1.Top.Exponent & 0x7fffu;
+    const bool RoundedUp = Inexact && ResExp < 0x7fffu && InExp < 0x7fffu &&
+      (ResExp > InExp || (ResExp == InExp && Src1.Significand > Original.Significand));
     Src1.Top.Sign = 0;
     uint64_t Tmp = Src1.ToI64(&State.State);
     constexpr uint64_t MaxPackedBCD = 999'999'999'999'999'999ULL;
     if (Tmp > MaxPackedBCD || (State.State.exceptionFlags & softfloat_flag_invalid) != 0) {
-      // Out-of-range / NaN / Inf raises #IA and suppresses #PE.
+      // Out-of-range / NaN / Inf raises #IA and suppresses #PE (C1 stays 0).
       State.State.exceptionFlags = softfloat_flag_invalid;
       X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
       return FromWords({0, 0xc000'0000u, 0xffff, 0});
     }
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
     X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
     std::array<uint8_t, 16> BCD {};
     for (size_t i = 0; i < 9 && Tmp != 0; ++i) {
