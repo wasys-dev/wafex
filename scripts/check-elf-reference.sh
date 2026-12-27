@@ -10,6 +10,11 @@ node_binary="${FEX_NODE:-node}"
 temporary="$(mktemp -d /tmp/fex-elf-reference.XXXXXX)"
 trap 'rm -rf -- "$temporary"' EXIT
 
+# Native signal handling also covers the exact #DE threshold and saved RIP.
+"$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
+  "$prototype_dir/test/division-narrow-regression.S" -o "$temporary/narrow-div"
+timeout 5 "$temporary/narrow-div"
+
 for name in call multiply division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter; do
   link_mode=-static
   if [[ $name == pie ]]; then
@@ -27,3 +32,11 @@ for name in call multiply division division64 atomic atomicpair bitops strings s
   cat "$temporary/$name.wasm.stderr"
   printf 'ELF %s native and Wasm-block execution agree\n' "$name"
 done
+
+"$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
+  "$prototype_dir/test/fixtures/elf-bmi2-bitops.S" -o "$temporary/bmi2"
+if grep -qw bmi2 /proc/cpuinfo; then
+  "$temporary/bmi2"
+fi
+"$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/bmi2"
+echo 'ELF BMI2 mask and alias checks passed through Wasm blocks'
