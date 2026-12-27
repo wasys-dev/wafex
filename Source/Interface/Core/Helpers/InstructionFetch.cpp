@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/Helpers/InstructionFetch.h"
+#include "Interface/Core/Helpers/ReadOnlyRangeCheck.h"
 
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Interface/Core/Runtime/GuestMemory.h"
@@ -205,16 +206,15 @@ bool Wasm64ReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uin
     if (ReadAccess.Kind != WasmGuestAddressSpace::CheckKind::None) {
       return false;
     }
-    const auto WriteAccess = AddressSpace->CheckLocked(GuestAddress, RequestedLength, WasmGuestAddressSpace::Write, Guard);
-    if (WriteAccess.Kind != WasmGuestAddressSpace::CheckKind::Protection) {
-      return false;
-    }
 
     const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
     auto* Destination = static_cast<uint8_t*>(HostDestination);
-    const auto ValidateTranslation = [&](const auto& Translation, uint64_t Remaining) noexcept {
+    const auto ValidateTranslation = [&](const auto& Translation, uint64_t SpanAddress, uint64_t Remaining) noexcept {
       if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
           Translation.Length > Remaining) {
+        return false;
+      }
+      if (!IsGuestSpanReadOnly(*AddressSpace, SpanAddress, Translation.Length, Guard)) {
         return false;
       }
       uint64_t InvalidOffset {};
@@ -224,7 +224,7 @@ bool Wasm64ReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uin
     uint64_t CurrentGuestAddress = GuestAddress;
     uint64_t Remaining = RequestedLength;
     auto Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Read, Guard);
-    if (!ValidateTranslation(Translation, Remaining)) {
+    if (!ValidateTranslation(Translation, CurrentGuestAddress, Remaining)) {
       return false;
     }
     const bool WithinGuestPage =
@@ -238,7 +238,7 @@ bool Wasm64ReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uin
     Remaining -= Translation.Length;
     while (Remaining != 0) {
       Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Read, Guard);
-      if (!ValidateTranslation(Translation, Remaining)) {
+      if (!ValidateTranslation(Translation, CurrentGuestAddress, Remaining)) {
         return false;
       }
       CurrentGuestAddress += Translation.Length;
