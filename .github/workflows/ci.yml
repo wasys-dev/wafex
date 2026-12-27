@@ -506,6 +506,7 @@ jobs:
         run: |
           set -euo pipefail
           core=Source/Interface/Core
+          bash scripts/snapshot-ci/cir-runtime.sh "$RUNNER_TEMP/cir-linux"
           clang --target=wasm32 -O2 -ffreestanding -fno-builtin -nostdlib -I"$core" \
             -Wl,--no-entry,--export-memory,--initial-memory=131072 \
             "$core/Interpreter/ColdIR2BExecute.c" test/cir-wasm/execute.c -o "$RUNNER_TEMP/cir-execute.wasm"
@@ -525,6 +526,7 @@ jobs:
           path: |
             ${{ runner.temp }}/cir-compiler.wasm
             ${{ runner.temp }}/cir-execute.wasm
+            ${{ runner.temp }}/cir-linux/
           retention-days: 3
           if-no-files-found: warn
       - name: Check both memory widths and translation permissions

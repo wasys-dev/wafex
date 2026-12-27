@@ -437,7 +437,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   if (cold_destination && !cold_destination->empty()) {
     if (!out.Success || !out.WasmModuleBytes.empty() || !t.PostRA || !t.PostTotalOps ||
         !out.DecodedInstructions || markers != out.DecodedInstructions ||
-        out.DecodedInstructions > r.count || out.DecodedBytes != r.length || missing_reads) return 3;
+        out.DecodedInstructions > r.count || !out.DecodedBytes || out.DecodedBytes > r.length || missing_reads) return 3;
     last_decoded_bytes = out.DecodedBytes;
     send_result(cold_destination->data(), cold_destination->size(), out.DecodedInstructions,
                 t.PostBlockCount, t.PostTotalOps, reads);

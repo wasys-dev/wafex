@@ -667,6 +667,12 @@ int WafexExternalCodeCacheAdapterCompileSnapshot(
   wasm_length = adapter->compile_snapshot(
       adapter->compile_user_data, guest_pc, x86_bytes, x86_length, &decoded,
       wasm_bytes, wasm_capacity, instruction_limit);
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+  // The dispatcher owns draft authorization after closing the compile window.
+  // No slot, decoded instruction claim or cache entry belongs to this result.
+  if (wasm_length == WafexSnapshotCompileCirDraft && decoded == 0u)
+    return WafexSnapshotCompileCirDraft;
+#endif
   if (wasm_length == WAFEX_EXT_CACHE_ADAPTER_COMPILE_NEED_PAGE) {
     ++adapter->need_page_returns;
     return WAFEX_EXT_CACHE_ADAPTER_COMPILE_NEED_PAGE;

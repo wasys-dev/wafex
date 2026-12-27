@@ -756,9 +756,9 @@ struct GuestIRCompiler::Impl {
       // Export while the post-allocation IR is alive. On rejection the very
       // same IR continues to the Wasm emitter, without a second decode.
       if (auto* Dest = snapshot_cold_destination();
-          Dest && OutDecodedBytes && *OutDecodedBytes && *OutDecodedBytes == Region.CodeSize &&
+          Dest && OutDecodedBytes && *OutDecodedBytes && *OutDecodedBytes <= Region.CodeSize &&
           !Compat32 && !EnableMultiblock && Region.EntryPC == Region.BasePC &&
-          Region.CodeSize <= 4096 - (Region.EntryPC & 4095)) {
+          *OutDecodedBytes <= 256 && Region.CodeSize <= 4096 - (Region.EntryPC & 4095)) {
         Wafex::ColdIR::ColdIR2BExportInput Input {};
         Input.EntryRIP = Region.EntryPC;
         Input.GuestCodeBytes = *OutDecodedBytes;

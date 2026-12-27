@@ -24,12 +24,14 @@ try {
     assert.equal(result.telemetry.decoded, count);
     assert.equal(result.telemetry.postRA, true);
     console.log('CIR_POST_RA', name, JSON.stringify(result.telemetry));
-    // Trailing bytes invalidate the exact single-block proof. This must
-    // return an ordinary executable module and never a previous cold result.
-    for (const other of [encode(pc, hex+'90', true), encode(pc, hex, false)]) {
-      assert(!other.coldIR && WebAssembly.validate(other.block));
-      assert.equal(other.telemetry.decoded, count);
-    }
+    // Real executable snapshots include more bytes than the decoded block.
+    // Page authorization must use exactly the prefix the decoder consumed.
+    const longer = encode(pc, hex+'90'.repeat(64), true);
+    assert.deepEqual(longer.coldIR, result.coldIR);
+    assert.equal(compiler.getLastDecodedBytes(), hex.length / 2);
+    const other = encode(pc, hex, false);
+    assert(!other.coldIR && WebAssembly.validate(other.block));
+    assert.equal(other.telemetry.decoded, count);
     return {name, pc, blob:result.coldIR};
   });
   const report = runCirCases(readFileSync(interpreterPath), cases);
