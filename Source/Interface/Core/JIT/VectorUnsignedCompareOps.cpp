@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 
-#include <array>
 #include <cstdint>
 
 namespace FEXCore::CPU::Wasm64 {
@@ -25,21 +24,12 @@ namespace {
     return LocalForRegister(Destination);
   }
 
-  std::array<uint8_t, 16> UnsignedOrderBias(uint32_t ElementWidth) {
-    std::array<uint8_t, 16> Bias {};
-    const uint32_t ElementBytes = ElementWidth / 8;
-    for (uint32_t Lane = 0; Lane < 16 / ElementBytes; ++Lane) {
-      Bias[(Lane * ElementBytes) + ElementBytes - 1] = 0x80;
-    }
-    return Bias;
-  }
-
-  void EmitSignedGreaterThan(CodeEmitter::FunctionEmitter& Function, uint32_t ElementWidth) {
+  void EmitUnsignedGreaterThan(CodeEmitter::FunctionEmitter& Function, uint32_t ElementWidth) {
     switch (ElementWidth) {
-    case 8: Function.I8x16GtS(); return;
-    case 16: Function.I16x8GtS(); return;
-    case 32: Function.I32x4GtS(); return;
-    default: Require(false, "Wasm64 VUCMPGT scalar greater-than cannot use {}-bit lanes", ElementWidth); return;
+    case 8: Function.I8x16GtU(); return;
+    case 16: Function.I16x8GtU(); return;
+    case 32: Function.I32x4GtU(); return;
+    default: Require(false, "Wasm64 VUCMPGT unsigned comparison cannot use {}-bit lanes", ElementWidth); return;
     }
   }
 
@@ -71,16 +61,9 @@ void EmitVectorUnsignedCompare(LoweringContext& Context, IR::Ref CodeNode, const
     Emit64BitLaneMask(Context.Function, Context.IR, Op->Vector1, Op->Vector2, 0);
     Emit64BitLaneMask(Context.Function, Context.IR, Op->Vector1, Op->Vector2, 1);
   } else {
-    // Rebias unsigned lanes into signed order before using the available SIMD
-    // signed-greater-than instruction: (a ^ signbit) >s (b ^ signbit).
-    const auto Bias = UnsignedOrderBias(ElementWidth);
     EmitVectorValue(Context.Function, Context.IR, Op->Vector1, Context.GuestEntry);
-    Context.Function.V128Const(Bias);
-    Context.Function.V128Xor();
     EmitVectorValue(Context.Function, Context.IR, Op->Vector2, Context.GuestEntry);
-    Context.Function.V128Const(Bias);
-    Context.Function.V128Xor();
-    EmitSignedGreaterThan(Context.Function, ElementWidth);
+    EmitUnsignedGreaterThan(Context.Function, ElementWidth);
   }
 
   Context.Function.LocalSet(DestinationLocal);
