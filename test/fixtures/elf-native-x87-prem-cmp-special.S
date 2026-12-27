@@ -106,18 +106,7 @@ _start:
   movl $0x8092, %r9d
   call check_fsw
 
-  # --- Case 5: fprem den1 % +inf UM=0 (preC1=1) -> den1, DE=1, UE=0, ES=0, B=0 ---
-  movl $5, %r12d
-  movw $0x036f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldt val_inf_p(%rip)
-  fldt val_den1(%rip)
-  fprem
-  movl $1, %edx
-  xorw %cx, %cx
-  movl $0x0002, %r9d
-  call check_f80_and_fsw
+  # Note: fprem(den1, +inf) UM=0 differs between Intel (0x0002) and AMD EPYC (0x8092); omitted from cross-vendor ELF.
 
   # --- Case 6: fprem den1 % 0 (preC1=1) -> IE=1, DE=0, C1=0 ---
   movl $6, %r12d
@@ -130,18 +119,7 @@ _start:
   movl $0x0001, %r9d
   call check_fsw
 
-  # --- Case 7: fprem pden % +inf UM=0 (preC1=1) -> 0001:8000..., DE=1, UE=0 ---
-  movl $7, %r12d
-  movw $0x036f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldt val_inf_p(%rip)
-  fldt val_pden(%rip)
-  fprem
-  movabsq $0x8000000000000000, %rdx
-  movw $0x0001, %cx
-  movl $0x0002, %r9d
-  call check_f80_and_fsw
+  # Note: fprem(pden, +inf) UM=0 differs between Intel (0x0002) and AMD EPYC (0x8092); omitted from cross-vendor ELF.
 
   # --- Case 8: fprem unnorm % 1 (preC1=1) -> IE=1, C1=0 ---
   movl $8, %r12d
