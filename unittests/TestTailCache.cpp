@@ -133,16 +133,16 @@ int main() {
     const uint64_t HighWrapOne = 0x100000001ULL;
     WrapCache.Insert(0x701000, 501, LowEpoch1, LowEpoch1);
     assert(WrapCache.Lookup(0x701000, LowEpoch1) == 501);
-    assert(WrapCache.Entries[WasmTailCache::Index(0x701000)].Epoch == 1u);
+    assert(WrapCache.Entries[WasmTailCache::Index(0x701000) * WasmTailCacheWays].Epoch == 1u);
 
     // Normal epoch bump invalidates in O(1) without clearing untouched slots.
     assert(WrapCache.Lookup(0x701000, 2ULL) == 0);
-    assert(WrapCache.Entries[WasmTailCache::Index(0x701000)].Epoch == 1u);
+    assert(WrapCache.Entries[WasmTailCache::Index(0x701000) * WasmTailCacheWays].Epoch == 1u);
 
     // Crossing 32-bit epoch boundary clears the table so Epoch==1 cannot alias.
     WrapCache.Insert(0x701000, 502, 2ULL, 2ULL);
     assert(WrapCache.Lookup(0x701000, HighWrapZero) == 0);
-    assert(WrapCache.Entries[WasmTailCache::Index(0x701000)].Slot == 0);
+    assert(WrapCache.Entries[WasmTailCache::Index(0x701000) * WasmTailCacheWays].Slot == 0);
     assert(WrapCache.Lookup(0x701000, HighWrapOne) == 0);
     WrapCache.Insert(0x701000, 503, HighWrapOne, HighWrapOne);
     assert(WrapCache.Lookup(0x701000, HighWrapOne) == 503);

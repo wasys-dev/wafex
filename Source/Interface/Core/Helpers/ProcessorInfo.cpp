@@ -22,6 +22,10 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexProcessorID(FEXCore::Core::
   errno = 0;
   const long Result = syscall(SYS_getcpu, static_cast<long>(reinterpret_cast<std::uintptr_t>(&CPU)),
                               static_cast<long>(reinterpret_cast<std::uintptr_t>(&Node)), 0L, 0L, 0L, 0L);
+  if (Result == -1) {
+    const int Error = errno != 0 ? errno : EIO;
+    ERROR_AND_DIE_FMT("syscall(SYS_getcpu) failed: errno={} ({})", Error, std::strerror(Error));
+  }
   if (Result == 0) {
     // Match the native ProcessorID lowering: both syscall results are zero-extended
     // before the node value is shifted into bits 12 and above.

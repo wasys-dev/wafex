@@ -12358,6 +12358,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   }
 
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const bool SnapshotLoopMemory = memory_snapshot();
+#else
+  constexpr bool SnapshotLoopMemory = false;
+#endif
   thread_local fextl::vector<std::optional<DeferredSelfLoopTail>> BlockDeferredSelfLoopTails;
   if (BlockDeferredSelfLoopTails.capacity() > CompileScratch::kVecCapLimit) {
     fextl::vector<std::optional<DeferredSelfLoopTail>>().swap(BlockDeferredSelfLoopTails);
@@ -12379,7 +12384,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         FastMem.HoistTracker == nullptr && !HasDecodedSyscall &&
         EntryPointTargets.size() <= 64;
       BlockDeferredSelfLoopTails[BlockIndex] = MatchDeferredSelfLoopTail(
-        IR, Block.Node, Block.SelfLoopBranch, memory_snapshot(), AllowMruSingleLoadSubAssign);
+        IR, Block.Node, Block.SelfLoopBranch, SnapshotLoopMemory, AllowMruSingleLoadSubAssign);
     }
   }
   thread_local fextl::vector<std::optional<DeferredCondJumpTail>> BlockDeferredCondTails;
@@ -12422,7 +12427,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (!FlagsLiveIn.empty() && EntryPointTargets.size() <= 96) {
     for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
       const auto& Block = Blocks[BlockIndex];
-      const auto* SelfLoopBranch = (UseDispatchTable || memory_snapshot()) ? Block.SelfLoopBranch : nullptr;
+      const auto* SelfLoopBranch = (UseDispatchTable || SnapshotLoopMemory) ? Block.SelfLoopBranch : nullptr;
       if (BlockDeferredSelfLoopTails[BlockIndex].has_value() || SelfLoopBranch ||
           Block.TermOp != IR::IROps::OP_CONDJUMP) {
         continue;
@@ -14740,9 +14745,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     }
-    std::optional<uint32_t> PendingMaskedLoadDstLocal;
     IR::Ref PendingMaskedLoadHighNode {};
 #endif
+    std::optional<uint32_t> PendingMaskedLoadDstLocal;
     auto& FusedNZCVSelects = Scratch.FusedNZCVSelects;
     FusedNZCVSelects.clear();
     if (!CheckTF) {
@@ -19826,11 +19831,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               auto BuildSpanAlignSkipMask = [&](bool IsFastArm) -> fextl::vector<uint8_t> {
                 fextl::vector<uint8_t> SkipMask(BlockOps.size(), 0);
                 auto IsXSaveTrigger = [&](IR::Ref Node) noexcept {
+#if defined(WAFEX_SNAPSHOT_COMPILER)
                   for (const auto& XProbe : XSaveEntryProbes) {
                     if (XProbe.AfterNode && XProbe.TriggerNode == Node) {
                       return true;
                     }
                   }
+#else
+                  (void)Node;
+#endif
                   return false;
                 };
                 auto IsPlainGPR = [](IR::PhysicalRegister R) noexcept {

@@ -284,14 +284,15 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(MoveIn.is_open());
     const std::string MoveSrc((std::istreambuf_iterator<char>(MoveIn)), std::istreambuf_iterator<char>());
     CHECK(MoveSrc.find("if (IROp->Size == IR::OpSize::i64Bit && SrcLocal == DestLocal)") != std::string::npos);
-    CHECK(MoveSrc.find("if (IROp->Size == IR::OpSize::i64Bit && IsSameGPRLocal(IR, Store->Value, DestLocal))") != std::string::npos);
+    CHECK(MoveSrc.find("const bool ZExt32Elide = (IROp->Size == IR::OpSize::i32Bit && IsKnownZeroExt32Wrapper(Store->Value));") != std::string::npos);
+    CHECK(MoveSrc.find("if ((IROp->Size == IR::OpSize::i64Bit || ZExt32Elide) && IsSameGPRLocal(IR, Store->Value, DestLocal))") != std::string::npos);
 
     // Verify MemoryOps / AtomicOps Compat32 32-bit wraparound & masking invariants.
     std::ifstream MemIn(RepoRoot + "Source/Interface/Core/JIT/MemoryOps.cpp");
     CHECK(MemIn.is_open());
     const std::string MemSrc((std::istreambuf_iterator<char>(MemIn)), std::istreambuf_iterator<char>());
     CHECK(MemSrc.find("Is32BitBase = AddressHeader->Size == IR::OpSize::i32Bit;") != std::string::npos);
-    CHECK(MemSrc.find("EmitGuestMemoryLoad(*this, Pop->Size);") != std::string::npos);
+    CHECK(MemSrc.find("EmitGuestMemoryLoad(*this, Pop->Size, nullptr, 0, !HasMruPageCache);") != std::string::npos);
 
     std::ifstream AtomIn(RepoRoot + "Source/Interface/Core/JIT/AtomicOps.cpp");
     CHECK(AtomIn.is_open());
