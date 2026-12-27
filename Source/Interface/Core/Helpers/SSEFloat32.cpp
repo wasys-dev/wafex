@@ -22,6 +22,8 @@ namespace {
   constexpr uint32_t F32Exponent = 0x7f800000U;
   constexpr uint32_t F32Fraction = 0x007fffffU;
   constexpr uint32_t F32QuietNaN = 0x00400000U;
+  constexpr uint64_t F128SignMask = UINT64_C(0x8000000000000000);
+  constexpr uint64_t F128F32MinimumNormalHigh = UINT64_C(0x3f81000000000000);
 
   bool IsSubnormal(uint32_t Bits) {
     return (Bits & F32Exponent) == 0 && (Bits & F32Fraction) != 0;
@@ -55,7 +57,13 @@ namespace {
   }
 
   bool IsZero(float128_t Value) {
-    return (Value.v[1] & ~(uint64_t {1} << 63)) == 0 && Value.v[0] == 0;
+    return (Value.v[1] & ~F128SignMask) == 0 && Value.v[0] == 0;
+  }
+
+  bool IsNonzeroTinyF32Value(float128_t Value) {
+    const uint64_t MagnitudeHigh = Value.v[1] & ~F128SignMask;
+    const bool Nonzero = MagnitudeHigh != 0 || Value.v[0] != 0;
+    return Nonzero && MagnitudeHigh < F128F32MinimumNormalHigh;
   }
 
   void FixExactZeroSign(float128_t& Value, uint32_t Operation, uint32_t LeftBits, uint32_t RightBits, uint8_t RoundingMode) {
@@ -142,19 +150,21 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFloat32(FEXCore::Core::C
   FixExactZeroSign(Intermediate, Operation, Left, Right, FinalState.roundingMode);
   State.roundingMode = FinalState.roundingMode;
   const uint32_t ResultBits = static_cast<uint32_t>(f128_to_f32(&State, Intermediate).v);
+  const bool TinyBeforeRounding = IsNonzeroTinyF32Value(Intermediate);
   NewFlags |= SSEFloatDetail::MXCSRFlags(State.exceptionFlags);
 
   uint32_t FinalBits = ResultBits;
-  const bool UnderflowDetected = (NewFlags & MXCSRUE) != 0 || IsSubnormal(ResultBits);
+  const bool UnderflowDetected = (NewFlags & MXCSRUE) != 0 || TinyBeforeRounding;
   if ((MXCSR & MXCSRUnderflowMask) == 0 && UnderflowDetected) {
     // With UE unmasked, x86 raises the underflow fault before committing the
     // result. Its fault state records UE without PE, even for an exact tiny
     // result. Leave the candidate unflushed; the caller checks these flags
     // before committing it to guest state.
     NewFlags |= MXCSRUE;
-  } else if ((MXCSR & MXCSRFTZ) != 0 && IsSubnormal(ResultBits)) {
-    // FTZ applies when underflow is masked. It flushes even exact subnormals
-    // and reports UE|PE.
+  } else if ((MXCSR & MXCSRFTZ) != 0 && TinyBeforeRounding) {
+    // FTZ tests tininess before f32 rounding (matching SSEFloat64.cpp). A value
+    // just below FLT_MIN can round up to FLT_MIN normally yet still flush to
+    // signed zero with UE|PE.
     FinalBits &= F32Sign;
     NewFlags |= MXCSRUE | MXCSRPE;
   }

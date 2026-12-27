@@ -788,8 +788,8 @@ namespace {
       OutSecondary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_cosl(Extended)));
     }
     SoftState.State.exceptionFlags |= softfloat_flag_inexact;
-    if (CheckExceptions && (FCW & 0x0020) == 0) {
-      RecordPendingX87Exception(Frame);
+    if (CheckExceptions) {
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, SoftState.State.exceptionFlags);
     }
     return true;
   }
