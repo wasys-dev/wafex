@@ -1044,6 +1044,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestAddressSpaceLazyReserve COMMAND TestGuestAddressSpaceLazyReserve)
 
+  add_executable(TestGuestELFProbeBounds unittests/TestGuestELFProbeBounds.cpp)
+  target_include_directories(TestGuestELFProbeBounds PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME GuestELFProbeBounds COMMAND TestGuestELFProbeBounds)
+
   if(_WAFEX_FEX_DIR AND EXISTS "${_WAFEX_FEX_DIR}/FEXCore/include/FEXCore/Utils/TypeDefines.h")
     set(_FEX_ELF_TEST_CORE_INC "${_WAFEX_FEX_DIR}/FEXCore/include")
   else()
