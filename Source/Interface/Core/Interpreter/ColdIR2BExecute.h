@@ -146,7 +146,7 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_ROTATE_FLAGS = 67u,     // FEX OP_ROTATEFLAGS: w=1|2|4|8, dst=0, src=result, src2/imm=count, fm=DIR_RIGHT(0x20)|IMM(0x01)
   WAFEX_CIR3_OP_ATOMIC_RMW = 68u,       // FEX OP_ATOMICSWAP/OP_ATOMICFETCH*: w=1|2|4|8, dst=old(zext), src=addr, src2/imm=val, fm=(kind<<4)|IMM(0x01), zero flags
   WAFEX_CIR3_OP_CAS = 69u,              // FEX OP_CAS: w=1|2|4|8, dst=old(zext), src=addr, src2/imm=desired, rsv=expected_slot(0..63), fm=IMM(0x01), zero flags
-  WAFEX_CIR3_OP_VEC_ALU_EXT = 70u,      // fm: 0..89 prev, 90=VecImmLo(w=8,dst=imm:0), 91=VecImmHi(w=8,hi=imm); zero flags
+  WAFEX_CIR3_OP_VEC_ALU_EXT = 70u,      // fm: 0..91 prev, 92=PMULHRSW, 93=PHADDSW, 94=PHSUBSW (w=16); zero flags
   WAFEX_CIR3_OP_VEC_SHIFT_I = 71u,      // fm: 0..10 prev, 11=VAESKEYGENASSIST(w=16, src2=0, imm=RCON 0..255); zero flags
   WAFEX_CIR3_OP_VEC_EXTR = 72u,         // VExtr/PALIGNR: w=1|2|4|8, dst/src(upper)/src2(lower)<24, fm=0, imm=idx(<32 w=1, <16/w w>1); zero flags
   WAFEX_CIR3_OP_VEC_BSL = 73u,          // fm: 0=VBSL, 1..3=VSHA1C/P/M, 4..5=VSHA256H/H2, 6=WASMSHA256RNDS2, 7=VTBL2, 8=VTBX1, 9..10=VSDOT4/VUSDOT4; w=16, rsv=src3; zero flags

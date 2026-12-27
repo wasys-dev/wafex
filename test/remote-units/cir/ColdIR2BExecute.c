@@ -1381,8 +1381,8 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
   }
 
   if (op == (uint8_t)WAFEX_CIR3_OP_VEC_ALU_EXT) {
-    if (fm > 91u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
-    if (fm >= 90u) {
+    if (fm > 94u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (fm == 90u || fm == 91u) {
       if (width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
       if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src != 0u || src2 != 0u) {
         return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
@@ -2482,6 +2482,47 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
       if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
       rlo = st->vec_lo[dst];
       rhi = imm;
+    } else if (fm >= 92u) {
+      // Exact mirror of VectorMultiplyOps.cpp (PMULHRSW) & VectorSaturatingOps.cpp (PHADDSW/PHSUBSW).
+      uint32_t lerr = vec_ensure_loaded(st, src);
+      if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+      lerr = vec_ensure_loaded(st, src2);
+      if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+      uint16_t a[8], b[8], o[8];
+      for (uint32_t k = 0u; k < 4u; ++k) {
+        a[k] = (uint16_t)((st->vec_lo[src] >> (k * 16u)) & 0xffffULL);
+        a[k + 4u] = (uint16_t)((st->vec_hi[src] >> (k * 16u)) & 0xffffULL);
+        b[k] = (uint16_t)((st->vec_lo[src2] >> (k * 16u)) & 0xffffULL);
+        b[k + 4u] = (uint16_t)((st->vec_hi[src2] >> (k * 16u)) & 0xffffULL);
+      }
+      if (fm == 92u) {
+        for (uint32_t k = 0u; k < 8u; ++k) {
+          const int32_t sa = (int32_t)(int16_t)a[k];
+          const int32_t sb = (int32_t)(int16_t)b[k];
+          const int32_t p = sa * sb; // fits in int32_t: max 32768^2 = 2^30
+          const int32_t q14 = (p >= 0) ? (p / 16384) : -(((-p) + 16383) / 16384);
+          const int32_t t = q14 + 1;
+          const int32_t q1 = (t >= 0) ? (t / 2) : -(((-t) + 1) / 2);
+          o[k] = (uint16_t)(q1 & 0xffff);
+        }
+      } else {
+        const int is_sub = (fm == 94u);
+        for (uint32_t k = 0u; k < 8u; ++k) {
+          const uint16_t *p = (k < 4u) ? a : b;
+          const uint32_t idx = (k < 4u) ? (k * 2u) : ((k - 4u) * 2u);
+          const int32_t lhs = (int32_t)(int16_t)p[idx];
+          const int32_t rhs = (int32_t)(int16_t)p[idx + 1u];
+          int32_t s = is_sub ? (lhs - rhs) : (lhs + rhs);
+          if (s > 32767) s = 32767;
+          if (s < -32768) s = -32768;
+          o[k] = (uint16_t)(s & 0xffff);
+        }
+      }
+      rlo = 0ULL; rhi = 0ULL;
+      for (uint32_t k = 0u; k < 4u; ++k) {
+        rlo |= ((uint64_t)o[k]) << (k * 16u);
+        rhi |= ((uint64_t)o[k + 4u]) << (k * 16u);
+      }
     } else if (fm >= 86u) {
       uint32_t lerr = vec_ensure_loaded(st, src);
       if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;

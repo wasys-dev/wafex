@@ -421,7 +421,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     } else if (Op == Cir3Op::VecAluExt) {
       if (FlagsMode == 90u || FlagsMode == 91u) {
         if (Width != 8u) return "invalid_vec_arith_width";
-      } else if (FlagsMode == 0u || FlagsMode == 11u || FlagsMode == 12u || FlagsMode == 27u || FlagsMode == 28u || (FlagsMode >= 60u && FlagsMode <= 69u) || (FlagsMode >= 87u && FlagsMode <= 89u)) {
+      } else if (FlagsMode == 0u || FlagsMode == 11u || FlagsMode == 12u || FlagsMode == 27u || FlagsMode == 28u || (FlagsMode >= 60u && FlagsMode <= 69u) || (FlagsMode >= 87u && FlagsMode <= 89u) || (FlagsMode >= 92u && FlagsMode <= 94u)) {
         if (Width != 16u) return "invalid_vec_width";
       } else if (FlagsMode == 86u) {
         if (Width != 4u) return "invalid_vec_arith_width";
@@ -694,7 +694,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (!UseVecTemp(Src) || !UseVecTemp(Src2)) return "undef_temp_vec";
       DefVecTemp(Dst);
     } else if (Op == Cir3Op::VecAluExt) {
-      if (Dst >= kCir3VecSlots || FlagsMode > 91u) return "invalid_vec_alu_ext";
+      if (Dst >= kCir3VecSlots || FlagsMode > 94u) return "invalid_vec_alu_ext";
       if (FlagsMode == 90u || FlagsMode == 91u) {
         if (Src != 0u || Src2 != 0u) return "invalid_vec_alu_ext";
         if (FlagsMode == 91u && !UseVecTemp(Dst)) return "undef_temp_vec";
@@ -2732,6 +2732,84 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       LastPlainSubRecIdx.reset();
       LastPlainSubDstSlot.reset();
+      break;
+    }
+    case FEXCore::IR::IROps::OP_CMPPAIRZ: {
+      // H3 W423 / FlagOps.cpp:122-167 (EmitCmpPairZ): ZF = (Src1Lo==Src2Lo) & (Src1Hi==Src2Hi);
+      // updates ONLY ZF (bit 30 of NZCV), preserving N/C/V and PF/AF. Zero new wire opcodes via
+      // Xor/Or + Clz + RmifNzcv(mask4=0x4, rot=3 for w=4 / 4 for w=8).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_CmpPairZ>(CN);
+      const uint8_t W = (IROp->Size == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                      : (IROp->Size == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (W == 0u) return Reject(Input.EntryRIP, "unsupported_cmppairz_width", "CmpPairZ");
+      const uint64_t WMask = WidthMask(W);
+      auto EmitPairDiff = [&](FEXCore::IR::OrderedNodeWrapper S1,
+                              FEXCore::IR::OrderedNodeWrapper S2,
+                              uint8_t OutSlot,
+                              std::optional<uint64_t>& OutConst) -> std::string {
+        const auto R1 = TryResolveRegSlot(IR, S1);
+        const auto R2 = TryResolveRegSlot(IR, S2);
+        const auto C1 = R1 ? std::optional<uint64_t>{} : TryResolveInlineConst(IR, S1, Input.EntryRIP);
+        const auto C2 = R2 ? std::optional<uint64_t>{} : TryResolveInlineConst(IR, S2, Input.EntryRIP);
+        if ((!R1 && !C1) || (!R2 && !C2)) return "unsupported_cmppairz_operand";
+        if (C1 && C2) {
+          OutConst = ((*C1) ^ (*C2)) & WMask;
+          return {};
+        }
+        OutConst.reset();
+        if (R1 && R2) {
+          return Emit(Cir3Op::Xor, W, OutSlot, *R1, *R2, 0u, 0u);
+        }
+        const uint8_t Reg = R1 ? *R1 : *R2;
+        const uint64_t Imm = (C1 ? *C1 : *C2) & WMask;
+        if (Imm == 0u) {
+          return Emit(Cir3Op::Copy, W, OutSlot, Reg, 0u, 0u, 0u);
+        }
+        return Emit(Cir3Op::Xor, W, OutSlot, Reg, 0u, kCir3FlagImmMode, Imm);
+      };
+      std::optional<uint64_t> LoConst, HiConst;
+      if (auto E = EmitPairDiff(P->Src1Lo, P->Src2Lo, kCir3ScratchSlotA, LoConst); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "CmpPairZ");
+      }
+      if (auto E = EmitPairDiff(P->Src1Hi, P->Src2Hi, kCir3ScratchSlotB, HiConst); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "CmpPairZ");
+      }
+      if (LoConst && HiConst) {
+        const uint64_t ZfImm = (((*LoConst) | (*HiConst)) == 0u) ? 4ULL : 0ULL;
+        if (auto E = Emit(Cir3Op::RmifNzcv, 8u, 0u, 0u, 0u, 0x41u, ZfImm); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "CmpPairZ");
+        }
+      } else {
+        uint8_t DiffSlot = kCir3ScratchSlotA;
+        if (LoConst) {
+          DiffSlot = kCir3ScratchSlotB;
+          if (*LoConst != 0u) {
+            if (auto E = Emit(Cir3Op::Or, W, DiffSlot, DiffSlot, 0u, kCir3FlagImmMode, *LoConst); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), "CmpPairZ");
+            }
+          }
+        } else if (HiConst) {
+          DiffSlot = kCir3ScratchSlotA;
+          if (*HiConst != 0u) {
+            if (auto E = Emit(Cir3Op::Or, W, DiffSlot, DiffSlot, 0u, kCir3FlagImmMode, *HiConst); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), "CmpPairZ");
+            }
+          }
+        } else {
+          if (auto E = Emit(Cir3Op::Or, W, kCir3ScratchSlotA, kCir3ScratchSlotA, kCir3ScratchSlotB, 0u, 0u); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), "CmpPairZ");
+          }
+        }
+        if (auto E = Emit(Cir3Op::Clz, W, DiffSlot, DiffSlot, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "CmpPairZ");
+        }
+        const uint8_t Rot = (W == 4u) ? 3u : 4u;
+        if (auto E = Emit(Cir3Op::RmifNzcv, 8u, 0u, DiffSlot, Rot, 0x40u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "CmpPairZ");
+        }
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
       break;
     }
     case FEXCore::IR::IROps::OP_TESTZ: {
@@ -4880,6 +4958,37 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       break;
     }
+    case FEXCore::IR::IROps::OP_WASMVPMULHRSW: {
+      // H3 W422 / VectorMultiplyOps.cpp -> VecAluExt(70u, fm=92), w=16, zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_pmulhrsw", "WasmVPMulHRSW");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_WasmVPMulHRSW>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V->Vector1);
+      const auto Src2 = FprSlotForReg(IR, V->Vector2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "WasmVPMulHRSW");
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, 92u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmVPMulHRSW");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMVHORIZONTALSATWORD: {
+      // H3 W422 / VectorSaturatingOps.cpp -> VecAluExt(70u, fm=93 PHADDSW / fm=94 PHSUBSW), w=16, zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_hsatword", "WasmVHorizontalSatWord");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_WasmVHorizontalSatWord>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V->Vector1);
+      const auto Src2 = FprSlotForReg(IR, V->Vector2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "WasmVHorizontalSatWord");
+      const uint8_t Fm = V->Subtract ? uint8_t{94u} : uint8_t{93u};
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmVHorizontalSatWord");
+      }
+      break;
+    }
     case FEXCore::IR::IROps::OP_VSMULH:
     case FEXCore::IR::IROps::OP_VUMULH: {
       // H3 W414 / VectorMultiplyHighOps.cpp:115-158: high mul -> VecAluExt(70u, fm=35/36).
@@ -5863,6 +5972,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Op == Cir3Op::LoadAf) { LiveAf = true; continue; }
       if (Op == Cir3Op::ShiftFlags) { LiveNzcv = true; LivePf = true; continue; }
       if (Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV) { LiveNzcv = true; continue; }
+      if (Op == Cir3Op::RmifNzcv) { LiveNzcv = true; continue; }
       if (Op == Cir3Op::Select || Op == Cir3Op::SelectCc) { LiveNzcv = true; LivePf = true; continue; }
       if (Op == Cir3Op::AdcSbb) { LiveNzcv = true; } // reads CF before writing
       if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest || Op == Cir3Op::RotateFlags) {
