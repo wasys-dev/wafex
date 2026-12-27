@@ -2,6 +2,14 @@
 #include "GuestIRCompiler.h"
 #if defined(WAFEX_SNAPSHOT_COMPILER)
 #include "Snapshot.h"
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+#include "Interpreter/ColdIR2BExport.h"
+// A non-null destination exists only for the separate CIR trial entry.
+std::vector<uint8_t>* snapshot_cold_destination();
+bool snapshot_cold_probe_active();
+bool snapshot_cold_read_only();
+void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
+#endif
 #include "Runtime/RuntimeImports.h"
 #if defined(WAFEX_SOFTWARE_PROBE)
 #include <FEXCore/Core/CoreState.h>
@@ -767,6 +775,47 @@ struct GuestIRCompiler::Impl {
         CollectIRTelemetry(*Generated.IRView, *OutTelemetry, true, OutDecodedInsns,
                            Arch == FEXCore::GuestArch::X86_64);
       }
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+      // Export while the post-allocation IR is alive. On rejection the very
+      // same IR continues to the Wasm emitter, without a second decode.
+      if (auto* Dest = snapshot_cold_destination();
+          Dest && OutDecodedBytes && *OutDecodedBytes && *OutDecodedBytes <= Region.CodeSize &&
+          !Compat32 && !EnableMultiblock && Region.EntryPC == Region.BasePC &&
+          *OutDecodedBytes <= 256 && Region.CodeSize <= 4096 - (Region.EntryPC & 4095)) {
+        Wafex::ColdIR::ColdIR2BExportInput Input {};
+        Input.EntryRIP = Region.EntryPC;
+        Input.GuestCodeBytes = *OutDecodedBytes;
+        Input.ExpectedGuestInsns = OutDecodedInsns;
+        Input.SkipCyclic = true;
+        Input.ReadOnlyMemory = snapshot_cold_read_only();
+        // Match the JIT path below. The exporter embeds the constant values,
+        // never a compiler-frame address, into the immutable CIR payload.
+        if (memory_snapshot() && Thread && Thread->CurrentFrame) {
+          Input.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
+        }
+        auto Cold = Wafex::ColdIR::ExportPostRAToCIR2B(*Generated.IRView, Input);
+        if (Cold.Success && Cold.GuestInsns == OutDecodedInsns &&
+            Cold.Cir3Bytes.size() >= Wafex::ColdIR::kCir3HeaderBytes &&
+            !std::memcmp(Cold.Cir3Bytes.data(), Wafex::ColdIR::kCir3Magic, 4)) {
+          *Dest = std::move(Cold.Cir3Bytes);
+          return true;
+        }
+        if (snapshot_cold_probe_active()) {
+          snapshot_mark_cold_declined(
+              Cold.Success ? "cir_result_mismatch" : Cold.RejectReason.c_str(),
+              Cold.Success ? "" : Cold.RejectOpName.c_str());
+          return false;
+        }
+      }
+      // Probe callers only need to learn whether this PostRA block is
+      // exportable. Do not build a non-linked one-block Wasm module that they
+      // must immediately discard. Ordinary cold trials still fall through to
+      // the same IR and emit Wasm as before.
+      if (snapshot_cold_probe_active()) {
+        snapshot_mark_cold_declined("probe_precondition", "");
+        return false;
+      }
+#endif
       auto BlockImports = Imports;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (memory_snapshot() && Thread && Thread->CurrentFrame) {
@@ -1290,6 +1339,12 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           EnableTailChaining ? &CallSite : nullptr)) {
     return Result;
   }
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (const auto* Dest = snapshot_cold_destination(); Dest && !Dest->empty()) {
+    Result.Success = true;
+    return Result;
+  }
+#endif
 
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   // H1-w306 (v1.9.40): Direct `call rel32` leaf inlining (same-page or 2-page via H1-w303).

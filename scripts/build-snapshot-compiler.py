@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 
 
 def _sha256_file(path):
@@ -267,12 +268,32 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
     _export_flags = [f"-Wl,--export-if-defined={sym}" for sym in _explicit_exports]
     # Replace --export-dynamic (3,171 dead funcs = 944.8 KiB Code + 779 KiB Export)
     # with explicit exports + --gc-sections + --strip-all (H1 W216: ~-3.22 MiB / -30.4%).
-    subprocess.run([*flags[:3], "-mreference-types", "-mtail-call", "-msimd128",
-                    "-flto=thin", "-fuse-ld=lld",
-                    "-Wl,--no-export-dynamic,--gc-sections,--strip-all,--thinlto-jobs=2",
-                    *_export_flags,
-                    "-Wl,--wrap=" + fetch, *objects, *libs, "-o", str(output / "compiler.wasm")],
+    link = [*flags[:3], "-mreference-types", "-mtail-call", "-msimd128",
+            "-flto=thin", "-fuse-ld=lld",
+            "-Wl,--no-export-dynamic,--gc-sections,--strip-all,--thinlto-jobs=2",
+            *_export_flags, "-Wl,--wrap=" + fetch]
+    subprocess.run([*link, *objects, *libs, "-o", str(output / "compiler.wasm")],
                    cwd=root, check=True)
+    # The experiment is a separate link. Do not modify the SDK compiler,
+    # its manifest, or any object included in the published snapshot.
+    trial = os.environ.get("WAFEX_CIR_TRIAL_OUTPUT")
+    if trial:
+        dest = Path(trial).resolve()
+        if dest.is_relative_to(output.resolve()):
+            raise ValueError("CIR trial output must be outside the snapshot package")
+        with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
+            trial_objects = list(objects)
+            for src in (core / "GuestIRCompiler.cpp", tool / "main.cpp",
+                        core / "Interpreter/ColdIR2BExport.cpp"):
+                obj = str(Path(scratch) / src.with_suffix(".o").name)
+                subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_ENABLE_COLD_IR3=1",
+                                "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1", "-c", str(src), "-o", obj],
+                               cwd=root, check=True)
+                if src.name == "ColdIR2BExport.cpp":
+                    trial_objects.append(obj)
+                else:
+                    trial_objects[trial_objects.index(str(output / Path(obj).name))] = obj
+            subprocess.run([*link, *trial_objects, *libs, "-o", str(dest)], cwd=root, check=True)
     # Pure-Python post-link strip of unused exports and name section (H1 W214/W235).
     # Needed because Nix clang wrapper can re-inject --export-dynamic after
     # -Wl,--no-export-dynamic, leaving 11,327 exports & 1.47 MiB name section.

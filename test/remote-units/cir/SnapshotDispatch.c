@@ -1067,6 +1067,7 @@ static enum WafexStop dispatch(
                         !budget_tail_single_steps &&
                         !(run->irq && *run->irq) &&
                         (run->flags & 0x100ULL) == 0ULL &&
+                        inst->state[SnapshotFlags + 8u] == 0u &&
                         run->budget > 0u) {
                         enum WafexStop cir_stop = WafexSlice;
                         const enum WafexCirStepResult cir_rc = WafexCirSidecarTryExec(

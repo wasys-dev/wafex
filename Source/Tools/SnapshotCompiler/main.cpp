@@ -293,10 +293,67 @@ __attribute__((import_module("pilot"), import_name("request")))
 extern "C" void receive(Request*);
 __attribute__((import_module("pilot"), import_name("result")))
 extern "C" void send_result(const void*, size_t, uint32_t, uint32_t, uint32_t, uint32_t);
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+__attribute__((import_module("pilot"), import_name("decline")))
+extern "C" void send_decline(const char*, uint32_t, const char*, uint32_t);
+#endif
 
 // One compiler per Wasm instance. Requests cannot change the scheduling
 // policy or retain a pointer into another request's bounded code snapshot.
 static std::unique_ptr<Wafex::GuestIR::GuestIRCompiler> compiler;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+static std::vector<uint8_t>* cold_destination;
+static bool cold_probe_active;
+static bool cold_read_only;
+static bool cold_probe_declined;
+static char cold_decline_reason[48];
+static char cold_decline_op_name[48];
+static uint32_t cold_decline_reason_len;
+static uint32_t cold_decline_op_name_len;
+std::vector<uint8_t>* snapshot_cold_destination() { return cold_destination; }
+bool snapshot_cold_probe_active() { return cold_probe_active; }
+bool snapshot_cold_read_only() { return cold_read_only; }
+static uint32_t copy_cold_identifier(char* dst, uint32_t capacity,
+                                     const char* src, bool required) {
+  if (!capacity) return 0u;
+  if (!src || !*src) {
+    if (!required) {
+      dst[0] = '\0';
+      return 0u;
+    }
+    src = "unknown";
+  }
+  uint32_t len = 0u;
+  bool valid = true;
+  while (src[len] && len + 1u < capacity) {
+    const unsigned char c = static_cast<unsigned char>(src[len]);
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_')) {
+      valid = false;
+      break;
+    }
+    ++len;
+  }
+  if (!valid) {
+    src = "other";
+    len = 5u;
+    if (len + 1u > capacity) len = capacity - 1u;
+  }
+  for (uint32_t i = 0u; i < len; ++i) dst[i] = src[i];
+  dst[len] = '\0';
+  return len;
+}
+void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName) {
+  cold_decline_reason_len = copy_cold_identifier(
+      cold_decline_reason, static_cast<uint32_t>(sizeof(cold_decline_reason)),
+      RejectReason, true);
+  cold_decline_op_name_len = copy_cold_identifier(
+      cold_decline_op_name, static_cast<uint32_t>(sizeof(cold_decline_op_name)),
+      RejectOpName, false);
+  cold_probe_declined = true;
+}
+#endif
+
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
@@ -354,6 +411,10 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   report_markers = true;
   report_operations = (r.dispatch & WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS) == 0;
   const unsigned mode = WafexSnapshotUnpackDispatchMode(r.dispatch);
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (cold_destination && (mode != 2 || isa != WafexGuestIsaX86_64 || compat32 ||
+      multiblock || tail_chaining || want_branch_page || page2_staged)) return 2;
+#endif
   if ((isa != WafexGuestIsaX86_64 && isa != WafexGuestIsaArm64) ||
       mode > 2 || (compiler && dispatch != mode)) return 2;
   // Allow tail chaining on Mode 0 (direct flat) and Mode 2 (ExternalMM snapshot);
@@ -421,9 +482,31 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     marker_batch_active = false;
     return 5;
   }
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  // Preserve NeedPage and branch-page retries above. Status 7 is reserved for
+  // a probe that reached PostRA but could not export CIR3; it has no Wasm
+  // result payload and must not be confused with a compilation error.
+  if (cold_probe_active && cold_probe_declined) {
+    marker_batch_active = false;
+    send_decline(cold_decline_reason, cold_decline_reason_len,
+                 cold_decline_op_name, cold_decline_op_name_len);
+    return 7;
+  }
+#endif
   const auto& t = out.Telemetry;
   const bool need_x86_markers = isa == WafexGuestIsaX86_64 && memory_snapshot() && !multiblock;
   const bool missing_reads = isa == WafexGuestIsaX86_64 && !reads;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (cold_destination && !cold_destination->empty()) {
+    if (!out.Success || !out.WasmModuleBytes.empty() || !t.PostRA || !t.PostTotalOps ||
+        !out.DecodedInstructions || markers != out.DecodedInstructions ||
+        out.DecodedInstructions > r.count || !out.DecodedBytes || out.DecodedBytes > r.length || missing_reads) return 3;
+    last_decoded_bytes = out.DecodedBytes;
+    send_result(cold_destination->data(), cold_destination->size(), out.DecodedInstructions,
+                t.PostBlockCount, t.PostTotalOps, reads);
+    return 6;
+  }
+#endif
   if (!out.Success || !t.PostRA || !t.PostTotalOps || !out.DecodedInstructions ||
       (need_x86_markers && markers != out.DecodedInstructions) ||
       (dispatch ? out.DecodedInstructions > r.count : out.DecodedInstructions != r.count) ||
@@ -456,6 +539,47 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
               t.PostBlockCount, t.PostTotalOps, reads);
   return 0;
 }
+
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+// Trial only: the caller supplies immutable single-page fixtures with no TF.
+// This is not an authorization interface for executing arbitrary Linux pages.
+static int run_cold_snapshot(bool ProbeOnly, bool ReadOnly) {
+  if (cold_destination) return 2;
+  std::vector<uint8_t> bytes;
+  cold_destination = &bytes;
+  cold_probe_active = ProbeOnly;
+  cold_read_only = ReadOnly;
+  cold_probe_declined = false;
+  cold_decline_reason[0] = '\0';
+  cold_decline_op_name[0] = '\0';
+  cold_decline_reason_len = 0u;
+  cold_decline_op_name_len = 0u;
+  struct ResetColdSnapshotState {
+    ~ResetColdSnapshotState() {
+      cold_probe_active = false;
+      cold_read_only = false;
+      cold_probe_declined = false;
+      cold_destination = nullptr;
+      cold_decline_reason[0] = '\0';
+      cold_decline_op_name[0] = '\0';
+      cold_decline_reason_len = 0u;
+      cold_decline_op_name_len = 0u;
+    }
+  };
+  [[maybe_unused]] ResetColdSnapshotState Reset;
+  const int status = compile_request(0u);
+  return status;
+}
+extern "C" __attribute__((export_name("WafexTryColdSnapshot"))) int try_cold_snapshot() {
+  return run_cold_snapshot(false, false);
+}
+extern "C" __attribute__((export_name("WafexProbeColdSnapshot"))) int probe_cold_snapshot() {
+  return run_cold_snapshot(true, false);
+}
+extern "C" __attribute__((export_name("WafexProbeReadOnlyColdSnapshot"))) int probe_read_only_cold_snapshot() {
+  return run_cold_snapshot(true, true);
+}
+#endif
 
 extern "C" __attribute__((export_name("WafexGetLastDecodedBytes")))
 uint32_t get_last_decoded_bytes() {
