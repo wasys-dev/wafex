@@ -1538,6 +1538,175 @@ void TestJitForeignCallbackInvalidationValidationAndSegmentSequences() {
   assert(SegSrc.find("Require(Context.SystemImports != nullptr") != std::string::npos);
 }
 
+void TestPeepholeRetractAndMemory32Validation() {
+  using namespace CodeEmitter;
+
+  // 1a. TryRetargetLastLocalSet must invalidate ConstI64Cache and LastConstI64Local for the retracted local.
+  {
+    FunctionEmitter Fn {{ValType::I64}, {ValType::I64, ValType::I64, ValType::I64}};
+    constexpr int64_t BigConst = 0x123456789ABCDEF0LL;
+    Fn.I64Const(BigConst);
+    Fn.LocalSet(1);
+    const bool Retargeted = Fn.TryRetargetLastLocalSet(1, 3);
+    assert(Retargeted);
+    (void)Retargeted;
+    Fn.I64Const(BigConst);
+    Fn.LocalSet(1);
+    Fn.LocalGet(1);
+    Fn.Return();
+    const auto Body = Fn.Finish();
+    CodeBuffer ExpectedConst;
+    ExpectedConst.Emit8(Wasm::I64Const);
+    ExpectedConst.EmitSLEB128(BigConst);
+    CodeBuffer Expected;
+    Expected.Emit8(0x01);
+    Expected.Emit8(0x03);
+    Expected.Emit8(0x7E);
+    Expected.Append(ExpectedConst.Ptr(), ExpectedConst.Size());
+    Expected.Emit8(Wasm::LocalSet);
+    Expected.Emit8(0x03);
+    Expected.Append(ExpectedConst.Ptr(), ExpectedConst.Size());
+    Expected.Emit8(Wasm::LocalTee);
+    Expected.Emit8(0x01);
+    Expected.Emit8(Wasm::Return);
+    Expected.Emit8(Wasm::End);
+    assert(Body.Size == Expected.Size());
+    assert(std::memcmp(Body.Data, Expected.Ptr(), Expected.Size()) == 0);
+  }
+
+  // 1b. TryRetargetLastLocalSet must clear ZExt32Locals for the retracted local.
+  {
+    FunctionEmitter Fn {{ValType::I64}, {ValType::I64, ValType::I64, ValType::I64}};
+    Fn.I64Const(42);
+    Fn.LocalSet(1);
+    const bool Retargeted = Fn.TryRetargetLastLocalSet(1, 3);
+    assert(Retargeted);
+    (void)Retargeted;
+    Fn.LocalGet(1);
+    Fn.I32WrapI64();
+    Fn.I64ExtendI32U();
+    Fn.Return();
+    const auto Body = Fn.Finish();
+    static const uint8_t Expected[] = {
+        0x01, 0x03, 0x7E,
+        0x42, 0x2A,
+        0x21, 0x03,
+        0x20, 0x01,
+        0xA7,
+        0xAD,
+        0x0F, 0x0B,
+    };
+    assert(Body.Size == sizeof(Expected));
+    assert(std::memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+  }
+
+  // 2. ConsumeDeadLocal must invalidate ConstI64Cache and LastConstI64Local for the retracted local.
+  {
+    FunctionEmitter Fn {{ValType::I64}, {ValType::I64, ValType::I64}};
+    constexpr int64_t BigConst = 0x123456789ABCDEF0LL;
+    Fn.I64Const(BigConst);
+    Fn.LocalSet(1);
+    Fn.SetConsumeDeadLocal(1);
+    Fn.LocalGet(1);
+    Fn.ClearConsumeDeadLocal();
+    Fn.Drop();
+    Fn.I64Const(BigConst);
+    Fn.LocalSet(1);
+    Fn.LocalGet(1);
+    Fn.Return();
+    const auto Body = Fn.Finish();
+    CodeBuffer ExpectedConst;
+    ExpectedConst.Emit8(Wasm::I64Const);
+    ExpectedConst.EmitSLEB128(BigConst);
+    CodeBuffer Expected;
+    Expected.Emit8(0x01);
+    Expected.Emit8(0x02);
+    Expected.Emit8(0x7E);
+    Expected.Append(ExpectedConst.Ptr(), ExpectedConst.Size());
+    Expected.Emit8(Wasm::Drop);
+    Expected.Append(ExpectedConst.Ptr(), ExpectedConst.Size());
+    Expected.Emit8(Wasm::LocalTee);
+    Expected.Emit8(0x01);
+    Expected.Emit8(Wasm::Return);
+    Expected.Emit8(Wasm::End);
+    assert(Body.Size == Expected.Size());
+    assert(std::memcmp(Body.Data, Expected.Ptr(), Expected.Size()) == 0);
+  }
+
+  // 3. Memory32 defined memory emits limits flags 0x00/0x01, enforces 65536-page bound,
+  //    and ImportSecondSharedMemory64 rejects a memory32 primary import.
+  {
+    ModuleBuilder Mem32Mix {ModuleConfig {TableIndexWidth::I32, MemoryAddressWidth::I32}};
+    const bool Imp32 = Mem32Mix.ImportSharedMemory32("env", "mem0", 1, 16);
+    const bool ImpSecBad = Mem32Mix.ImportSecondSharedMemory64("env", "mem1", 1, 16);
+    assert(Imp32 && !ImpSecBad);
+    (void)Imp32;
+    (void)ImpSecBad;
+
+    ModuleBuilder Mem64Mix;
+    const bool Imp64 = Mem64Mix.ImportSharedMemory64("env", "mem0", 1, 16);
+    const bool ImpSecOk = Mem64Mix.ImportSecondSharedMemory64("env", "mem1", 1, 16);
+    assert(Imp64 && ImpSecOk);
+    (void)Imp64;
+    (void)ImpSecOk;
+
+    ModuleBuilder Mem32Def {ModuleConfig {TableIndexWidth::I32, MemoryAddressWidth::I32}};
+    const bool DefBadMin = Mem32Def.TryDefineMemory(65537);
+    const bool DefBadMax = Mem32Def.TryDefineMemory(1, 65537);
+    const bool DefOk = Mem32Def.TryDefineMemory(2, 16);
+    assert(!DefBadMin && !DefBadMax && DefOk);
+    (void)DefBadMin;
+    (void)DefBadMax;
+    (void)DefOk;
+    const auto ModBytes = Mem32Def.Finalize();
+    static const uint8_t Expected[] = {
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x05, 0x04, 0x01, 0x01, 0x02, 0x10,
+    };
+    assert(ModBytes.size() == sizeof(Expected));
+    assert(std::memcmp(ModBytes.data(), Expected, sizeof(Expected)) == 0);
+
+    ModuleBuilder Mem32DefNoMax {ModuleConfig {TableIndexWidth::I32, MemoryAddressWidth::I32}};
+    const bool DefNoMaxOk = Mem32DefNoMax.TryDefineMemory(4);
+    assert(DefNoMaxOk);
+    (void)DefNoMaxOk;
+    const auto ModNoMaxBytes = Mem32DefNoMax.Finalize();
+    static const uint8_t ExpectedNoMax[] = {
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x05, 0x03, 0x01, 0x00, 0x04,
+    };
+    assert(ModNoMaxBytes.size() == sizeof(ExpectedNoMax));
+    assert(std::memcmp(ModNoMaxBytes.data(), ExpectedNoMax, sizeof(ExpectedNoMax)) == 0);
+  }
+
+  // 4. Memory32 rejects memarg offsets > UINT32_MAX without emitting bytes; memory64 accepts them.
+  {
+    constexpr uint64_t OverU32 = static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) + 1;
+    FunctionEmitter M32 {{ValType::I64}, {}, FunctionEmitter::LocalLayout::FirstUse};
+    M32.SetAddressMode(ModuleConfig {TableIndexWidth::I32, MemoryAddressWidth::I32});
+    const bool LoadOk = M32.I64Load(OverU32);
+    const bool SimdOk = M32.V128Load(OverU32);
+    const bool LaneOk = M32.V128Store8Lane(OverU32, 0, 0);
+    const bool AtomOk = M32.I64AtomicLoad(OverU32);
+    assert(!LoadOk && !SimdOk && !LaneOk && !AtomOk);
+    (void)LoadOk;
+    (void)SimdOk;
+    (void)LaneOk;
+    (void)AtomOk;
+    const auto M32Body = M32.Finish();
+    static const uint8_t EmptyBody[] = {0x00, 0x0B};
+    assert(M32Body.Size == sizeof(EmptyBody));
+    assert(std::memcmp(M32Body.Data, EmptyBody, sizeof(EmptyBody)) == 0);
+
+    FunctionEmitter M64 {{ValType::I64}};
+    const bool Load64Ok = M64.I64Load(OverU32);
+    assert(Load64Ok);
+    (void)Load64Ok;
+    const auto M64Body = M64.Finish();
+    assert(M64Body.Size > sizeof(EmptyBody));
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1574,6 +1743,7 @@ int main() {
   TestCompat32ScalarFloatAndIntConvertSequences();
   TestCompat32VectorShiftAndBitmaskSequences();
   TestJitForeignCallbackInvalidationValidationAndSegmentSequences();
+  TestPeepholeRetractAndMemory32Validation();
   // Pure behavioral emitter check for ALU Select + i32 normalization and 16-bit bswap stage.
   {
     using namespace CodeEmitter;
