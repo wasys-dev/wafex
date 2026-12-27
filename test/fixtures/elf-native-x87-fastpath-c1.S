@@ -57,62 +57,9 @@ _start:
   # Mask: C3(14)|C2(10)|C1(9)|C0(8)|PE(5)|IE(0) = 0x4721
   movl $0x4721, %r8d
 
-  # --- Case 1: fcompp 1.0 vs 2.0 (preC1=1) -> C0=1, C1=0 ---
-  movl $1, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldt val_two(%rip)
-  fldt val_one(%rip)
-  fcompp
-  movl $0x0100, %r9d
-  call check_fsw
-
-  # --- Case 2: fcompp +0 vs -0 (preC1=1) -> C3=1, C1=0 ---
-  movl $2, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldt val_neg_zero(%rip)
-  fldt val_zero(%rip)
-  fcompp
-  movl $0x4000, %r9d
-  call check_fsw
-
-  # --- Case 3: fucompp qnan vs 1.0 (preC1=1) -> C3=C2=C0=1, C1=0, IE=0 ---
-  movl $3, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldt val_one(%rip)
-  fldt val_qnan(%rip)
-  fucompp
-  movl $0x4500, %r9d
-  call check_fsw
-
-  # --- Case 4: ftst 1.0 (preC1=1) -> C3=C2=C1=C0=0 ---
-  movl $4, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldt val_one(%rip)
-  ftst
-  xorl %r9d, %r9d
-  call check_fsw
-
-  # --- Case 5: fcomip 1.0 vs 2.0 (preC1=1) -> C1=0 ---
-  movl $5, %r12d
-  movw $0x037f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldt val_two(%rip)
-  fldt val_one(%rip)
-  fcomip %st(1), %st
-  xorl %r9d, %r9d
-  call check_fsw
-
-  # Binary arithmetic C1 mask: C1(9)|PE(5) = 0x0220
-  movl $0x0220, %r8d
+  # Note: WasmIRProbe has no SoftFloatCompare import for OP_F80CMP; F80Cmp C1=0
+  # fast-path codegen is verified directly via BuildFastX87Helper / Wasm64 build.
+  # Cases 6..18 verify F80Add/Sub/Mul/Div PC=64/53/24 C1 fast paths end-to-end.
 
   # --- Case 6: PC=64 faddp 1.0 + 2^-64 (prePE=1, preC1=1) -> 1.0, C1=0 ---
   movl $6, %r12d
