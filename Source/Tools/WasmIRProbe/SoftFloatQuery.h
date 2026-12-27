@@ -4,6 +4,7 @@
 #include "Interface/Core/Helpers/SoftFloat.h"
 #include "Interface/Core/Helpers/SoftFloatInteger.h"
 #include "Interface/Core/Helpers/SoftFloatUnary.h"
+#include "Interface/Core/Helpers/X87Status.h"
 #include "Interface/Context/Context.h"
 #include "Interface/Core/Frontend.h"
 #include "Interface/Core/LookupCache.h"
@@ -71,15 +72,28 @@ namespace Detail {
                  Program, Program, Program, Program);
   }
 
+  static_assert(FEXCore::X86State::X87FLAG_DE_LOC - FEXCore::X86State::X87FLAG_BASE == 1);
+  static_assert(FEXCore::X86State::X87FLAG_ZE_LOC - FEXCore::X86State::X87FLAG_BASE == 2);
+  static_assert(FEXCore::X86State::X87FLAG_OE_LOC - FEXCore::X86State::X87FLAG_BASE == 3);
+  static_assert(FEXCore::X86State::X87FLAG_UE_LOC - FEXCore::X86State::X87FLAG_BASE == 4);
+  static_assert(FEXCore::X86State::X87FLAG_PE_LOC - FEXCore::X86State::X87FLAG_BASE == 5);
+  static_assert(FEXCore::X86State::X87FLAG_SF_LOC - FEXCore::X86State::X87FLAG_BASE == 6);
+  static_assert(FEXCore::X86State::X87FLAG_ES_LOC - FEXCore::X86State::X87FLAG_BASE == 7);
+  static_assert(FEXCore::X86State::X87FLAG_B_LOC - FEXCore::X86State::X87FLAG_BASE == 15);
+
   inline void PrintSoftFloatResult(const FEXCore::Core::CpuStateFrame& Frame, FEXCore::CPU::WasmSoftFloatVector Result) {
     const auto Words = std::bit_cast<std::array<uint64_t, 2>>(Result);
     const uint32_t Invalid = Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] != 0;
-    std::printf("{\"lo\":\"0x%016" PRIx64 "\",\"hi\":\"0x%016" PRIx64 "\",\"invalid\":%u}\n", Words[0], Words[1], Invalid);
+    const uint32_t Status = FEXCore::CPU::SaveWasmX87AdditionalStatus(Frame.State.flags);
+    std::printf("{\"lo\":\"0x%016" PRIx64 "\",\"hi\":\"0x%016" PRIx64 "\",\"invalid\":%u,\"x87_status\":%u}\n",
+                Words[0], Words[1], Invalid, Status);
   }
 
   inline void PrintSoftFloatIntegerResult(const FEXCore::Core::CpuStateFrame& Frame, uint64_t Result) {
     const uint32_t Invalid = Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] != 0;
-    std::printf("{\"value\":\"0x%016" PRIx64 "\",\"invalid\":%u}\n", Result, Invalid);
+    const uint32_t Status = FEXCore::CPU::SaveWasmX87AdditionalStatus(Frame.State.flags);
+    std::printf("{\"value\":\"0x%016" PRIx64 "\",\"invalid\":%u,\"x87_status\":%u}\n",
+                Result, Invalid, Status);
   }
 } // namespace Detail
 
