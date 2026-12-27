@@ -37,7 +37,7 @@ std::uint64_t ErrorResult(int Error) noexcept {
 }
 
 bool ValidateGuestRange(Core::CpuStateFrame* Frame, std::uint64_t Address, std::size_t Size, std::uint32_t Protection) noexcept {
-  if (Address > UINTPTR_MAX || Size > UINTPTR_MAX - Address) {
+  if ((Size != 0 && Address == 0) || Address > UINTPTR_MAX || Size > UINTPTR_MAX - Address) {
     return false;
   }
   return WafexValidateGuestRange(Frame, Address, Size, Protection) == 0;
@@ -55,9 +55,10 @@ std::uint64_t GuestPipe(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, Crea
   }
 
   int HostFds[2] {-1, -1};
+  errno = 0;
   if (Create(HostFds) == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
 
   if (Wasm64CopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestFds)), HostFds, sizeof(HostFds)) != 0) {
@@ -85,19 +86,21 @@ WafexGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32_t
   if (Nfds == 0) {
     // Linux ignores fds entirely for nfds==0, including a non-null garbage
     // value. Keep the real host behavior for timeout and signal interruption.
+    errno = 0;
     const int Result = ::poll(nullptr, 0, Timeout);
     if (Result == -1) {
       const int Error = errno;
-      return ErrorResult(Error);
+      return ErrorResult(Error == 0 ? EIO : Error);
     }
     return static_cast<std::uint64_t>(Result);
   }
 
   if (Nfds > FEX::HLE::kGuestPollStackFDCount) {
     struct rlimit Limit {};
+    errno = 0;
     if (::getrlimit(RLIMIT_NOFILE, &Limit) == -1) {
       const int Error = errno;
-      return ErrorResult(Error);
+      return ErrorResult(Error == 0 ? EIO : Error);
     }
     if (static_cast<std::uint64_t>(Nfds) > static_cast<std::uint64_t>(Limit.rlim_cur)) {
       return ErrorResult(EINVAL);
@@ -123,8 +126,10 @@ WafexGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32_t
   }
 
   // poll may block. Never hold the guest-memory guard across this host call.
+  errno = 0;
   const int Result = ::poll(Descriptors, static_cast<nfds_t>(Nfds), Timeout);
-  const int PollError = Result == -1 ? errno : 0;
+  const int RawError = Result == -1 ? errno : 0;
+  const int PollError = Result == -1 ? (RawError == 0 ? EIO : RawError) : 0;
 
   // Linux copies revents when poll succeeds or is interrupted by a signal.
   // Write only that field so guest fd/events values remain intact.
