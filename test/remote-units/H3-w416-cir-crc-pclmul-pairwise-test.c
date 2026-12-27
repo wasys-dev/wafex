@@ -323,7 +323,7 @@ int main(void) {
 
   // 8. Strict validator rejections (16 cases)
   const struct { uint8_t op, w, dst, src, src2, fm; uint64_t imm; uint32_t err; } neg[] = {
-    {WAFEX_CIR3_OP_VEC_ALU_EXT, 4u,  0u, 1u, 2u, 92u, 0ULL,  WAFEX_CIR3_ERR_BAD_FLAGS_MODE},
+    {WAFEX_CIR3_OP_VEC_ALU_EXT, 4u,  0u, 1u, 2u, 95u, 0ULL,  WAFEX_CIR3_ERR_BAD_FLAGS_MODE},
     {WAFEX_CIR3_OP_VEC_ALU_EXT, 16u, 0u, 1u, 2u, 58u, 0ULL,  WAFEX_CIR3_ERR_BAD_WIDTH},
     {WAFEX_CIR3_OP_VEC_ALU_EXT, 4u,  0u, 1u, 0u, 59u, 0ULL,  WAFEX_CIR3_ERR_BAD_WIDTH},
     {WAFEX_CIR3_OP_VEC_ALU_EXT, 1u,  0u, 1u, 2u, 59u, 0ULL,  WAFEX_CIR3_ERR_BAD_OPERAND},
@@ -338,7 +338,7 @@ int main(void) {
     {WAFEX_CIR3_OP_VEC_SHIFT_I, 1u,  0u, 1u, 0u, 9u,  1ULL,  WAFEX_CIR3_ERR_BAD_WIDTH},
     {WAFEX_CIR3_OP_VEC_SHIFT_I, 2u,  0u, 1u, 0u, 10u, 8ULL,  WAFEX_CIR3_ERR_BAD_OPERAND},
     {WAFEX_CIR3_OP_CRC32,       16u, 0u, 1u, 2u, 0u,  0ULL,  WAFEX_CIR3_ERR_BAD_WIDTH},
-    {WAFEX_CIR3_OP_CRC32,       4u,  0u, 1u, 2u, 1u,  0ULL,  WAFEX_CIR3_ERR_BAD_FLAGS_MODE},
+    {WAFEX_CIR3_OP_CRC32,       4u,  0u, 1u, 2u, 2u,  0ULL,  WAFEX_CIR3_ERR_BAD_FLAGS_MODE},
   };
   for (size_t i = 0u; i < sizeof(neg) / sizeof(neg[0]); ++i) {
     const size_t len = init_hdr(rec, entry, ft, 1u);
