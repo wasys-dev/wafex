@@ -442,17 +442,37 @@ struct GuestIRCompiler::Impl {
     Thread->FrontendDecoder->ResetExecutableRangeCache();
     return true;
 #else
-    for (const auto& M : HostMappings) {
-      if (M.BasePC == BasePC && M.CodeSize >= CodeSize) {
-        return true;
+    // Reuse the allocation, not the preceding region's instruction bytes.
+    // HostMappings and the decoder's executable ranges are appended together.
+    for (size_t I = 0; I < HostMappings.size(); ++I) {
+      auto& M = HostMappings[I];
+      if (M.BasePC != BasePC) continue;
+      const size_t Offset = static_cast<size_t>(BasePC & 4095ULL);
+      if (Offset > M.MapLen || CodeSize > M.MapLen - Offset) {
+        OutError = "Replacement x86 region exceeds its host mapping";
+        return false;
       }
+      auto* Dest = static_cast<uint8_t*>(M.MapAddr) + Offset;
+      std::memmove(Dest, Code, CodeSize);
+      if (CodeSize < M.CodeSize) {
+        std::memset(Dest + CodeSize, 0, M.CodeSize - CodeSize);
+      }
+      M.CodeSize = CodeSize;
+      SyscallHandler.Ranges[I].Size = CodeSize;
+      Thread->FrontendDecoder->ResetExecutableRangeCache();
+      return true;
+    }
+    if (CodeSize > UINT64_MAX - BasePC || BasePC + CodeSize > UINT64_MAX - 4095ULL) {
+      OutError = "Invalid x86 region extent";
+      return false;
     }
     const uint64_t PageBase = BasePC & ~4095ULL;
     const uint64_t PageEnd = (BasePC + CodeSize + 4095ULL) & ~4095ULL;
     const size_t MapLen = static_cast<size_t>(PageEnd - PageBase);
     void* Mapped = mmap(reinterpret_cast<void*>(PageBase), MapLen, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-    if (Mapped == MAP_FAILED) {
+    if (Mapped == MAP_FAILED || reinterpret_cast<uintptr_t>(Mapped) != PageBase) {
+      if (Mapped != MAP_FAILED) munmap(Mapped, MapLen);
       OutError = "mmap(MAP_FIXED_NOREPLACE) failed for x86_64 guest region";
       return false;
     }

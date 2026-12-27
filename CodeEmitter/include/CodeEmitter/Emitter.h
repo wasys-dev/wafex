@@ -353,6 +353,7 @@ public:
     }
     TryElideDeadLocalTeeBeforeSet(Index);
     InvalidateAliasesTouching(Index);
+    InvalidateCachedI32Touching(Index);
     if (ZExt32Reachable && Index < MaxTrackedAliasLocal) {
       if (IsZExt) {
         ZExt32Locals |= (uint64_t {1} << Index);
@@ -423,6 +424,7 @@ public:
     LastI64ConstOff = SIZE_MAX;
     LastI64ConstEnd = SIZE_MAX;
     InvalidateAliasesTouching(Index);
+    InvalidateCachedI32Touching(Index);
     if (FromI64Const) {
       LastConstI64Local = Index;
       LastConstI64LocalVal = ConstVal;
@@ -1648,7 +1650,7 @@ public:
    * `local.get 0; i32.wrap_i64`. Zero impact when WrapMem32Addresses is false.
    */
   void EnableCachedI32Param(uint32_t ParamLogicalIndex) {
-    if (!WrapMem32Addresses || CachedI32Local != UINT32_MAX) {
+    if (!WrapMem32Addresses || CachedI32Local != UINT32_MAX || ControlDepth != 0) {
       return;
     }
     const uint32_t Slot = GetOrAddScratchLocal(ValType::I32, CachedI32Local);
@@ -2076,6 +2078,8 @@ public:
       if (Depth > ControlDepth) {
         return false;
       }
+    }
+    for (uint32_t Depth : Depths) {
       RecordZExtBranchExit(Depth);
     }
     RecordZExtBranchExit(DefaultDepth);
@@ -2616,6 +2620,14 @@ private:
     }
     return UINT32_MAX;
   }
+  void InvalidateCachedI32Touching(uint32_t Local) noexcept {
+    if (CachedI32Param != UINT32_MAX && (Local == CachedI32Param || Local == CachedI32Local)) {
+      CachedI32Param = UINT32_MAX;
+      CachedI32Local = UINT32_MAX;
+      CachedI32InitSetOff = SIZE_MAX;
+      CachedI32InitSetEnd = SIZE_MAX;
+    }
+  }
   void InvalidateLocalStateOnRetract(uint32_t Local) noexcept {
     if (Local < MaxTrackedAliasLocal) {
       ZExt32Locals &= ~(uint64_t {1} << Local);
@@ -2627,6 +2639,7 @@ private:
     }
     InvalidateConstI64CacheLocal(Local);
     InvalidateWrap32AliasesTouching(Local);
+    InvalidateCachedI32Touching(Local);
   }
   void ResetConstI64Local() noexcept {
     LastConstI64Local = UINT32_MAX;

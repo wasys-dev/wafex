@@ -43,6 +43,8 @@ inline void CommitX87TrigStack(FEXCore::Core::CpuStateFrame* Frame, uint8_t Kind
   auto& State = Frame->State;
   const uint16_t FCW = State.FCW;
   const unsigned Top = State.flags[X87FLAG_TOP_LOC] & 7u;
+  const bool Pushes = (Kind == 2 || Kind == 3);
+  const unsigned PushSlot = (Top - 1u) & 7u;
   State.flags[X87FLAG_C1_LOC] = 0;
 
   if ((State.AbridgedFTW & (1u << Top)) == 0) {
@@ -53,6 +55,26 @@ inline void CommitX87TrigStack(FEXCore::Core::CpuStateFrame* Frame, uint8_t Kind
       return;
     }
     WriteSlotExt80(State, Top, IndefiniteExt80());
+    if (Pushes) {
+      WriteSlotExt80(State, PushSlot, IndefiniteExt80());
+      State.flags[X87FLAG_TOP_LOC] = static_cast<uint8_t>(PushSlot);
+    }
+    return;
+  }
+
+  // Stack overflow takes precedence over the |x| >= 2^63 out-of-range check.
+  if (Pushes && (State.AbridgedFTW & (1u << PushSlot)) != 0) {
+    State.flags[X87FLAG_SF_LOC] = 1;
+    State.flags[X87FLAG_IE_LOC] = 1;
+    State.flags[X87FLAG_C1_LOC] = 1;
+    State.flags[X87FLAG_C2_LOC] = 0;
+    if ((FCW & 0x0001) == 0) {
+      RecordFault(Frame);
+      return;
+    }
+    WriteSlotExt80(State, Top, IndefiniteExt80());
+    WriteSlotExt80(State, PushSlot, IndefiniteExt80());
+    State.flags[X87FLAG_TOP_LOC] = static_cast<uint8_t>(PushSlot);
     return;
   }
 
@@ -63,20 +85,6 @@ inline void CommitX87TrigStack(FEXCore::Core::CpuStateFrame* Frame, uint8_t Kind
     return;
   }
   State.flags[X87FLAG_C2_LOC] = 0;
-
-  const bool Pushes = (Kind == 2 || Kind == 3);
-  const unsigned PushSlot = (Top - 1u) & 7u;
-  if (Pushes && (State.AbridgedFTW & (1u << PushSlot)) != 0) {
-    State.flags[X87FLAG_SF_LOC] = 1;
-    State.flags[X87FLAG_IE_LOC] = 1;
-    State.flags[X87FLAG_C1_LOC] = 1;
-    if ((FCW & 0x0001) == 0) {
-      RecordFault(Frame);
-      return;
-    }
-    WriteSlotExt80(State, Top, IndefiniteExt80());
-    return;
-  }
 
   Ext80Value Primary;
   Ext80Value Secondary;

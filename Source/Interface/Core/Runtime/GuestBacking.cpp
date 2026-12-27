@@ -100,7 +100,8 @@ namespace {
       return false;
     }
     auto& Bucket = Pool.Buckets[PageCount - 1];
-    if (Bucket.size() >= kMaxEntriesPerBucket || Pool.TotalBytes > kMaxTotalPoolBytes - MappingLength) {
+    if (Bucket.size() >= kMaxEntriesPerBucket || MappingLength > kMaxTotalPoolBytes ||
+        Pool.TotalBytes > kMaxTotalPoolBytes - MappingLength) {
       return false;
     }
     try {

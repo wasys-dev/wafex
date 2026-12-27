@@ -75,7 +75,7 @@ struct DualStreamBurstResult {
   if (P.SrcBaseLocal == UINT32_MAX || P.DstBaseLocal == UINT32_MAX || P.CountLocal == UINT32_MAX) {
     return false;
   }
-  if (P.SrcBaseLocal == P.CountLocal || P.DstBaseLocal == P.CountLocal) {
+  if (P.SrcBaseLocal == P.CountLocal || P.DstBaseLocal == P.CountLocal || P.SrcBaseLocal == P.DstBaseLocal) {
     return false;
   }
   // Verify contiguous relative offsets [0, 16, ..., 16*(N-1)], distinct load target XMMs,

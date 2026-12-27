@@ -207,7 +207,10 @@ void EmitVariableShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR
   Context.Function.I64Or();
   Context.Function.I32WrapI64();
   Context.Function.LocalSet(WasmNZCVLocal);
-  if (!ConstCount) {
+  if (ConstCount) {
+    Context.PendingCarryInvert =
+      !Op->InvertCF && !(Context.SystemImports && Context.SystemImports->IsArm64Guest);
+  } else {
     Context.Function.End();
   }
 }
@@ -264,7 +267,9 @@ void EmitRotateFlags(LoweringContext& Context, IR::Ref CodeNode) {
   Context.Function.I64Or();
   Context.Function.I32WrapI64();
   Context.Function.LocalSet(WasmNZCVLocal);
-  if (!ConstCount) {
+  if (ConstCount) {
+    Context.PendingCarryInvert = false;
+  } else {
     Context.Function.End();
   }
 }

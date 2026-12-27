@@ -299,6 +299,12 @@ void PersistentBlockCache::AppendIndexLocked(uint64_t KeyHi, uint64_t KeyLo, uin
       ::close(Fd);
       return;
     }
+    if (IdxSt.st_size == 0 && PayloadOffset != sizeof(RecordHeader)) {
+      // .wfxpack already has earlier unindexed records; creating a partial
+      // .wfxidx starting here would cause EnsurePackLoaded() to skip them.
+      ::close(Fd);
+      return;
+    }
     IndexFd = Fd;
     if (IdxSt.st_size == 0) {
       const IndexHeader IdxHdr {

@@ -211,6 +211,7 @@ jobs:
             -DENABLE_LTO=OFF \
             -DENABLE_X86_HOST_DEBUG=ON \
             -DFEX_BUILD_WASM_IR_PROBE=ON \
+            -DWAFEX_BUILD_OPTIN_SCALAR_FP_TEST=ON \
             -DWAFEX_STANDALONE=OFF
           python3 - <<'PY'
           import json, shlex, pathlib
@@ -225,7 +226,14 @@ jobs:
                   raise SystemExit(f'Unexpected FEX host target: {arches}')
           print('FEX host CPUID uses the fixed x86-64-v3 baseline')
           PY
-          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe
+          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe TestScalarFpHelpersProd
+
+      - name: Run production scalar FP helper test
+        run: |
+          set -euo pipefail
+          test_log="$RUNNER_TEMP/TestScalarFpHelpersProd.log"
+          build-fex-ir/TestScalarFpHelpersProd | tee "$test_log"
+          grep -Eq '^PASS \[Z3_W321_SCALAR_FP_HELPERS_PROD\] checks=[1-9][0-9]*$' "$test_log"
 
       - name: Run TestGuestIR, V8 multi-arch IR/ELF E2E & ELF reference check
         run: |

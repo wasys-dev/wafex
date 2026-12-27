@@ -65,6 +65,21 @@ void TestFPControlAndMXCSR() {
   Saved.mxcsr = 0x0040u; // DAZ=1
   FcwRestored.mxcsr = 0x0040u;
   assert(RestoreExecutionFPControl(0u, Saved, FcwRestored) == (FPControlValid | 2u | FPControlDAZ));
+
+  // Changing FCW.X (bit 12, infinity control) must not leak into FTZ (bit 2),
+  // and changing FCW.RC must preserve MXCSR.FTZ.
+  FEXCore::Core::CPUState FcwXSaved {};
+  FEXCore::Core::CPUState FcwXRestored {};
+  FcwXSaved.mxcsr = 0x1f80u;
+  FcwXRestored.mxcsr = 0x1f80u;
+  FcwXSaved.FCW = 0x037fu;
+  FcwXRestored.FCW = 0x1b7fu; // RC=2, X=1
+  assert(RestoreExecutionFPControl(FPControlValid, FcwXSaved, FcwXRestored) == (FPControlValid | 2u));
+  FcwXRestored.FCW = 0x137fu; // RC=0, X=1 only
+  assert(RestoreExecutionFPControl(FPControlValid, FcwXSaved, FcwXRestored) == FPControlValid);
+  const uint32_t WithFtzAndDaz = FPControlValid | 4u | FPControlDAZ;
+  FcwXRestored.FCW = 0x0b7fu; // RC=2, X=0 while FTZ=1 in SavedControl
+  assert(RestoreExecutionFPControl(WithFtzAndDaz, FcwXSaved, FcwXRestored) == (FPControlValid | 6u | FPControlDAZ));
 }
 
 void TestBitCountAndCRC32() {

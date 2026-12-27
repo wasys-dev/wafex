@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/IR/WasmPasses.h"
 
+#include "BranchFoldHelpers.h"
 #include "Interface/IR/IREmitter.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -82,9 +83,12 @@ bool IsFlagNeutralGap(const IR::IRListView& CurrentIR, IR::Ref Node) {
   case IR::OP_WASMTHREEWAYCMP:
   case IR::OP_WASMFLOATMULADD:
   case IR::OP_WASMVECTORFLOATMULADD:
+    return true;
   case IR::OP_LOADMEM:
   case IR::OP_STOREMEM:
-    return true;
+    // Faulting guest memory accesses must keep preceding NZCV live for
+    // exact pre-fault signal-frame EFLAGS.
+    return false;
   case IR::OP_NEG:
     return CurrentIR.GetOp<IR::IROp_Neg>(Node)->Cond == IR::CondClass::AL;
   case IR::OP_STORECONTEXT: {
@@ -968,9 +972,15 @@ bool IsNZCVReaderOp(const IR::IRListView& CurrentIR, const IR::IROp_Header* Head
   case IR::OP_WASMX87TRIG:
   case IR::OP_LOADCONTEXTINDEXED:
   case IR::OP_STORECONTEXTINDEXED:
+  case IR::OP_LOADCONTEXTPAIR:
+  case IR::OP_STORECONTEXTPAIR:
   case IR::OP_CONTEXTCLEAR:
   // Z3-w362: Mirror faulting segment load & foreign-call early-exit barriers.
   case IR::OP_WASMLOADSEGMENTDESCRIPTOR:
+  case IR::OP_WASMGATHERBEGIN:
+  case IR::OP_WASMGATHEREND:
+  case IR::OP_WASMVLOADCONTEXTELEMENT:
+  case IR::OP_RDRAND:
   case IR::OP_XGETBV:
   case IR::OP_CYCLECOUNTER:
   case IR::OP_PROCESSORID:
@@ -1141,8 +1151,11 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
         }
         if (H->Op == IR::OP_STORECONTEXT) {
           const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Nodes[J]);
-          if (Store->Offset == offsetof(FEXCore::Core::CPUState, pf_raw) ||
-              Store->Offset == offsetof(FEXCore::Core::CPUState, af_raw)) {
+          const uint64_t StoreBytes = std::max<uint64_t>(1u, IR::OpSizeAsBits(H->Size) / 8u);
+          if ((Store->Offset == offsetof(FEXCore::Core::CPUState, pf_raw) &&
+               StoreBytes <= sizeof(FEXCore::Core::CPUState::pf_raw)) ||
+              (Store->Offset == offsetof(FEXCore::Core::CPUState, af_raw) &&
+               StoreBytes <= sizeof(FEXCore::Core::CPUState::af_raw))) {
             continue;
           }
         }
@@ -1394,10 +1407,21 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           (Jump->Cond == IR::CondClass::EQ || Jump->Cond == IR::CondClass::NEQ) &&
           (Jump->CompareSize == IR::OpSize::i32Bit || Jump->CompareSize == IR::OpSize::i64Bit) &&
           Jump->Cmp1.IsPointer() && Jump->Cmp2.IsPointer()) {
+        auto ReadFoldConst = [&](IR::Ref R, uint64_t& Out) -> bool {
+          const auto* RH = CurrentIR.GetOp<IR::IROp_Header>(R);
+          if (RH->Op == IR::OP_CONSTANT) {
+            Out = CurrentIR.GetOp<IR::IROp_Constant>(R)->Constant;
+            return true;
+          }
+          if (RH->Op == IR::OP_INLINECONSTANT) {
+            Out = CurrentIR.GetOp<IR::IROp_InlineConstant>(R)->Constant;
+            return true;
+          }
+          return false;
+        };
         auto TryFoldAndZero = [&](IR::OrderedNodeWrapper AndWrap, IR::OrderedNodeWrapper ZeroWrap) -> bool {
-          IR::Ref ZeroRef = CurrentIR.GetNode(ZeroWrap);
-          const auto* ZeroH = CurrentIR.GetOp<IR::IROp_Header>(ZeroRef);
-          if (ZeroH->Op != IR::OP_CONSTANT || CurrentIR.GetOp<IR::IROp_Constant>(ZeroRef)->Constant != 0) {
+          uint64_t ZeroVal = 0;
+          if (!ReadFoldConst(CurrentIR.GetNode(ZeroWrap), ZeroVal) || ZeroVal != 0) {
             return false;
           }
           IR::Ref AndRef = CurrentIR.GetNode(AndWrap);
@@ -1409,11 +1433,33 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           if (!AndOp->Src1.IsPointer() || !AndOp->Src2.IsPointer()) {
             return false;
           }
-          Jump->Cond = (Jump->Cond == IR::CondClass::EQ) ? IR::CondClass::TSTZ : IR::CondClass::TSTNZ;
-          Jump->Cmp1 = AndOp->Src1;
-          Jump->Cmp2 = AndOp->Src2;
-          DeadFoldOps.push_back(AndRef);
-          return true;
+          const IR::Ref Src1Ref = CurrentIR.GetNode(AndOp->Src1);
+          const IR::Ref Src2Ref = CurrentIR.GetNode(AndOp->Src2);
+          uint64_t Src1Val = 0, Src2Val = 0;
+          const bool Src1IsConst = ReadFoldConst(Src1Ref, Src1Val);
+          const bool Src2IsConst = ReadFoldConst(Src2Ref, Src2Val);
+          const bool IsEq = (Jump->Cond == IR::CondClass::EQ);
+          const bool Is32Bit = (Jump->CompareSize == IR::OpSize::i32Bit);
+          return TryFoldAndZeroBitTest(
+              IsEq, Is32Bit,
+              Src1IsConst, Src1Val,
+              Src2IsConst, Src2Val,
+              [&](bool ValueIsSrc2) {
+                IREmit->ReplaceNodeArgument(Node, 0, ValueIsSrc2 ? Src2Ref : Src1Ref);
+              },
+              [&](uint64_t BitIndex) {
+                IREmit->SetWriteCursorBefore(Node);
+                auto BitNode = IREmit->_InlineConstant(BitIndex);
+                IREmit->ReplaceNodeArgument(Node, 1, BitNode.Node);
+              },
+              [&](bool UseTstZ) {
+                CurrentIR = IREmit->ViewIR();
+                CurrentIR.GetOp<IR::IROp_CondJump>(Node)->Cond =
+                    UseTstZ ? IR::CondClass::TSTZ : IR::CondClass::TSTNZ;
+              },
+              [&]() {
+                DeadFoldOps.push_back(AndRef);
+              });
         };
         TryFoldAndZero(Jump->Cmp1, Jump->Cmp2) || TryFoldAndZero(Jump->Cmp2, Jump->Cmp1);
       }

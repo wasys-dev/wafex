@@ -70,11 +70,13 @@ namespace {
       EmitSub();
       break;
     case WasmSSEFMAOperation::NegatedMultiplySubtract:
-      EmitMul();
-      EmitVectorValue(Function, Context.IR, Addend, Context.GuestEntry);
-      EmitAdd();
+      // Compute (-0.0 - Addend) - (Vector1 * Vector2) to match scalar
+      // EmitNativeFusedScalarInsert and IEEE-754 fma(-a, b, -c) signed zeros.
       Function.V128Const(IsF32 ? F32x4SignMaskVector : F64x2SignMaskVector);
-      Function.V128Xor();
+      EmitVectorValue(Function, Context.IR, Addend, Context.GuestEntry);
+      EmitSub();
+      EmitMul();
+      EmitSub();
       break;
     }
     Function.LocalSet(FusedFloatDestinationLocal(CodeNode));
@@ -264,10 +266,10 @@ namespace {
                                                  uint32_t InitialMxcsrLocal = WasmScratchLocal2,
                                                  uint32_t FlagsLocal = WasmArithmeticResultLocal,
                                                  uint32_t TmpLocal = WasmScratchLocal0) {
-    // MXCSR exception priority is IE, DE, ZE, OE, UE, PE. For the highest
-    // newly raised unmasked class, discard lower-priority new flags across all
-    // lanes. Existing sticky status is preserved when the filtered flags are
-    // committed below.
+    // Only unmasked operand exceptions (IE, DE) discard lower-priority new
+    // flags across all lanes. Unmasked OE/UE preserve PE and cross-lane result
+    // flags (matching Intel x86-64 FMA3). Existing sticky status is preserved
+    // when the filtered flags are committed below.
     Function.LocalGet(FlagsLocal);
     Function.LocalGet(InitialMxcsrLocal);
     Function.I64Const(0x3fU << 7);
@@ -279,7 +281,7 @@ namespace {
     Function.I64And();
     Function.LocalSet(TmpLocal);
 
-    for (uint32_t Priority = 0; Priority < 5; ++Priority) {
+    for (uint32_t Priority = 0; Priority < 2; ++Priority) {
       const uint64_t HigherOrEqualFlags = (uint64_t {1} << (Priority + 1)) - 1;
       Function.LocalGet(TmpLocal);
       Function.I64Const(static_cast<int64_t>(HigherOrEqualFlags));

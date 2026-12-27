@@ -710,6 +710,7 @@ namespace Wasm64 {
     uint64_t LastSnapshotCompleted = 0;
     uint32_t StackBaseLocal = WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP;
     uint32_t VerifiedAlign16BaseKey = 0;
+    uint64_t VerifiedAlign16BaseID = 0;
     uint32_t VerifiedAlign16DispMod16 = 0;
     // H3-w276: BB-local verified single-page span proof for constant-offset
     // same-base Emit64BitSpanProbe hoisting (strictly perm-ordered: Write
@@ -738,6 +739,7 @@ namespace Wasm64 {
 
     void ResetBlockMruHints() noexcept {
       VerifiedAlign16BaseKey = 0;
+      VerifiedAlign16BaseID = 0;
       VerifiedAlign16DispMod16 = 0;
       CachedPageBaseRaw = 0;
       CachedPageBaseValid = false;

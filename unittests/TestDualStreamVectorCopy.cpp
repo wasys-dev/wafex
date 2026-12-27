@@ -1172,6 +1172,17 @@ int main() {
     std::printf("  PASS T19_w352_pure_store_audit_and_adversarial_edges (pure=10 bwd_ovlp=3 nt_bounds=3)\n");
   }
 
+  // T20 (Z2 W452): Reject SrcBaseLocal == DstBaseLocal aliasing in ValidateDualStreamVectorCopyPlan.
+  // Otherwise a loop with two `add rdi, Stride` updates (advancing rdi by 2*Stride/iter) would be
+  // matched as SawSrcAdd + SawDstAdd, run EmitDualStreamBurstLoop at 1*Stride, and add BurstBytes
+  // twice in the epilogue (silent data corruption).
+  {
+    DualStreamVectorCopyPlan SameBase = Plan;
+    SameBase.DstBaseLocal = SameBase.SrcBaseLocal;
+    assert(!ValidateDualStreamVectorCopyPlan(SameBase));
+    std::printf("  PASS T20_w452_reject_src_eq_dst_aliasing\n");
+  }
+
   // T12: Verify emitted Wasm burst op sequence has ZERO TLB/align/RIP/flag ops
   RecordingWasmBuilder W {};
   EmitDualStreamBurstLoop(W, Plan, 23, 25, 29, {9, 10, 11, 12, 0, 0, 0, 0});

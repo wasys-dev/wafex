@@ -14827,6 +14827,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         };
 
         std::optional<LoweringContext::FusedNZCVSelectInfo> ActiveCmp;
+        bool ActiveIsTestZ = false;
         std::optional<IR::PhysicalRegister> Cmp1Reg;
         std::optional<IR::PhysicalRegister> Cmp2Reg;
         for (size_t OpIdx = 0; OpIdx < BlockOps.size(); ++OpIdx) {
@@ -14834,6 +14835,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           switch (Header->Op) {
           case IR::IROps::OP_SUBNZCV: {
             ActiveCmp.reset();
+            ActiveIsTestZ = false;
             if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
               const auto* Op = IR.GetOp<IR::IROp_SubNZCV>(Node);
               ActiveCmp = LoweringContext::FusedNZCVSelectInfo {Op->Src1, Op->Src2, Header->Size, false};
@@ -14844,6 +14846,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           case IR::IROps::OP_SUBWITHFLAGS: {
             ActiveCmp.reset();
+            ActiveIsTestZ = false;
             if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
               const auto* Op = IR.GetOp<IR::IROp_SubWithFlags>(Node);
               const auto R1 = PhysicalRegForValue(IR, Op->Src1);
@@ -14859,6 +14862,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_TESTNZ:
           case IR::IROps::OP_TESTZ: {
             ActiveCmp.reset();
+            ActiveIsTestZ = false;
             if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
               IR::OrderedNodeWrapper S1 {};
               IR::OrderedNodeWrapper S2 {};
@@ -14870,6 +14874,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 const auto* Op = IR.GetOp<IR::IROp_TestZ>(Node);
                 S1 = Op->Src1;
                 S2 = Op->Src2;
+                ActiveIsTestZ = true;
               }
               ActiveCmp = LoweringContext::FusedNZCVSelectInfo {S1, S2, Header->Size, true};
               Cmp1Reg = PhysicalRegForValue(IR, S1);
@@ -14883,7 +14888,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                                          ? IR.GetOp<IR::IROp_NZCVSelect>(Node)->Cond
                                          : IR.GetOp<IR::IROp_NZCVSelectIncrement>(Node)->Cond;
             if (ActiveCmp.has_value()) {
-              const bool Fusable = ActiveCmp->IsTest ? IsFusableTestSelectCond(Cond) : IsFusableSubSelectCond(Cond);
+              // OP_TESTZ clears N=V=0 (FlagOps.cpp), so it must only fuse for EQ/NEQ/AL
+              // (matching DeferredCondJumpTail); MI/PL/SLT/SGE would inspect (S1 & S2) <s 0.
+              const bool Fusable = ActiveCmp->IsTest
+                                     ? (ActiveIsTestZ
+                                          ? (Cond == IR::CondClass::EQ || Cond == IR::CondClass::NEQ || Cond == IR::CondClass::AL)
+                                          : IsFusableTestSelectCond(Cond))
+                                     : IsFusableSubSelectCond(Cond);
               if (Fusable) {
                 FusedNZCVSelects[OpIdx] = *ActiveCmp;
               }
@@ -15487,6 +15498,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         return 0;
       };
       uint8_t Live = FlagBit_All;
+      auto IsFusedSelectOperand = [&](size_t FromIdx, IR::Ref Target) noexcept -> bool {
+        if (!BlockHasNZCVSelect[BlockIndex]) {
+          return false;
+        }
+        for (size_t K = FromIdx + 1; K < FusedNZCVSelects.size(); ++K) {
+          if (!FusedNZCVSelects[K].has_value()) {
+            continue;
+          }
+          const auto& F = *FusedNZCVSelects[K];
+          if ((!F.Cmp1.IsInvalid() && !F.Cmp1.IsImmediate() && IR.GetNode(F.Cmp1) == Target) ||
+              (!F.Cmp2.IsInvalid() && !F.Cmp2.IsImmediate() && IR.GetNode(F.Cmp2) == Target)) {
+            return true;
+          }
+        }
+        return false;
+      };
       for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
         const auto [Node, Header] = BlockOps[Rev];
         const bool IsDeferred = (DeferredTail && DeferredTail->ShouldSkip(Rev)) ||
@@ -15671,7 +15698,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 return;
               }
               const IR::Ref ValNode = IR.GetNode(Arg);
-              if (ValNode->GetUses() != 1) {
+              if (ValNode->GetUses() != 1 || IsFusedSelectOperand(Rev, ValNode)) {
                 return;
               }
               const size_t Limit = Rev > 32 ? Rev - 32 : 0;
@@ -15757,7 +15784,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     for (uint8_t A = 0; A < NumArgs; ++A) {
                       if (!ScanH->Args[A].IsInvalid() && !ScanH->Args[A].IsImmediate() &&
                           IR.GetNode(ScanH->Args[A]) == Node) {
-                        CanSkip = true;
+                        // A fused OP_NZCVSELECT* still emits the skipped compare's operand node.
+                        if (!IsFusedSelectOperand(Rev, Node)) {
+                          CanSkip = true;
+                        }
                         break;
                       }
                     }
@@ -17051,6 +17081,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
            IR::PhysicalRegister(CodeNode).Raw != Context.VerifiedAlign16BaseKey);
         if (!PreserveAlign) {
           Context.VerifiedAlign16BaseKey = 0;
+          Context.VerifiedAlign16BaseID = 0;
         }
       }
 
@@ -17128,7 +17159,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.FlushedF32XmmMask = 0;
           break;
         default:
-          if (IR::GetHasDest(Op)) {
+          if (IR::GetHasDest(Op) || Op == IR::IROps::OP_STOREREGISTER) {
             if (const auto Bit = LoweringContext::FlushedF32XmmBit(IR::PhysicalRegister {CodeNode})) {
               Context.FlushedF32XmmMask &= ~(UINT64_C(1) << *Bit);
             }
@@ -17869,7 +17900,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VFRECPSCALARINSERT:
       case IR::IROps::OP_VFRSQRTSCALARINSERT: EmitScalarFloatReciprocal(Context, CodeNode, IROp); break;
       case IR::IROps::OP_FCMP:
-      case IR::IROps::OP_AXFLAG: EmitFloatCondition(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_AXFLAG:
+        EmitFloatCondition(Context, CodeNode, IROp);
+        Context.PendingCarryInvert = false;
+        break;
       case IR::IROps::OP_FORMCONTEXTADDRESS: Context.Op_FormContextAddress(CodeNode, IROp); break;
       case IR::IROps::OP_LOADCONTEXTINDEXED:
       case IR::IROps::OP_STORECONTEXTINDEXED: EmitContextIndexed(Context, CodeNode, IROp); break;
@@ -18084,7 +18118,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_TELEMETRYSETVALUE: EmitTelemetrySetValue(Context, CodeNode, IROp); break;
       case IR::IROps::OP_RDRAND: EmitRandom(Context, CodeNode, IROp); break;
       case IR::IROps::OP_LOADNZCV: Context.Op_LoadConditionFlags(CodeNode, IROp); break;
-      case IR::IROps::OP_STORENZCV: Context.Op_StoreConditionFlags(CodeNode, IROp); break;
+      case IR::IROps::OP_STORENZCV:
+        Context.Op_StoreConditionFlags(CodeNode, IROp);
+        Context.PendingCarryInvert = false;
+        break;
       case IR::IROps::OP_LOADDF: Context.Op_LoadDirectionFlag(CodeNode, IROp); break;
       case IR::IROps::OP_THUNK: Context.Op_Thunk(CodeNode, IROp); break;
       case IR::IROps::OP_JUMP: Context.Op_Jump(CodeNode, IROp); break;
@@ -18774,11 +18811,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_ADC:
       case IR::IROps::OP_SBB:
       case IR::IROps::OP_ADCZERO:
+        Context.Op_CarryArithmetic(CodeNode, IROp);
+        break;
       case IR::IROps::OP_ADCWITHFLAGS:
-      case IR::IROps::OP_SBBWITHFLAGS:
       case IR::IROps::OP_ADCZEROWITHFLAGS:
       case IR::IROps::OP_ADCNZCV:
+        Context.Op_CarryArithmetic(CodeNode, IROp);
+        Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
+        break;
+      case IR::IROps::OP_SBBWITHFLAGS:
       case IR::IROps::OP_SBBNZCV:
+        Context.Op_CarryArithmetic(CodeNode, IROp);
+        Context.PendingCarryInvert = false;
+        break;
       case IR::IROps::OP_CARRYINVERT:
         Context.Op_CarryArithmetic(CodeNode, IROp);
         Context.PendingCarryInvert = !Context.PendingCarryInvert;
@@ -18792,7 +18837,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_SETSMALLNZV: Context.Op_SetSmallNZV(CodeNode, IROp); break;
       case IR::IROps::OP_TESTNZ:
         Context.Op_TestFlags(CodeNode, IROp);
-        Context.PendingCarryInvert = true;
+        Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         break;
       case IR::IROps::OP_TESTZ: Context.Op_TestFlags(CodeNode, IROp); break;
       case IR::IROps::OP_CMPPAIRZ: EmitCmpPairZ(Context, CodeNode, IROp); break;
@@ -18801,7 +18846,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.Op_AndNoFlags(CodeNode, IROp);
         } else {
           Context.Op_AndWithFlags(CodeNode, IROp);
-          Context.PendingCarryInvert = true;
+          Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         }
         break;
       case IR::IROps::OP_ADDWITHFLAGS:
@@ -18809,7 +18854,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.Op_AddSubNoFlags(CodeNode, IROp);
         } else {
           Context.Op_AddSubFlags(CodeNode, IROp);
-          Context.PendingCarryInvert = true;
+          Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         }
         break;
       case IR::IROps::OP_SUBWITHFLAGS:
@@ -18822,7 +18867,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       case IR::IROps::OP_ADDNZCV:
         Context.Op_AddSubFlags(CodeNode, IROp);
-        Context.PendingCarryInvert = true;
+        Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         break;
       case IR::IROps::OP_SUBNZCV: {
         // H1-w279: When a 32/64-bit SubNZCV feeds directly into a carry
@@ -19394,6 +19439,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_ROTATEFLAGS:
           case IR::IROps::OP_NEG:
           case IR::IROps::OP_FCMP:
+          case IR::IROps::OP_CMPPAIRZ:
           case IR::IROps::OP_RDRAND:
             WroteNZCV = true;
             break;
@@ -19848,6 +19894,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               const auto SavedKnownFixedGPRConstants = Context.KnownFixedGPRConstants;
               const auto SavedKnownReadOnlyBasePage = Context.KnownReadOnlyBasePage;
               const auto SavedKnownFixedReadOnlyBasePage = Context.KnownFixedReadOnlyBasePage;
+              const uint32_t SavedKnownZeroExt32GPRMask = Context.KnownZeroExt32GPRMask;
+              const uint32_t SavedKnownFixedZeroExt32GPRMask = Context.KnownFixedZeroExt32GPRMask;
+              const uint64_t SavedFlushedF32XmmMask = Context.FlushedF32XmmMask;
+              const bool SavedPendingCarryInvert = Context.PendingCarryInvert;
               const auto SavedRegBaseLocals = Context.RegBaseLocals;
               const auto SavedReadAliases = Function.SaveLocalReadAliases();
 
@@ -20167,6 +20217,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Context.KnownFixedGPRConstants = SavedKnownFixedGPRConstants;
               Context.KnownReadOnlyBasePage = SavedKnownReadOnlyBasePage;
               Context.KnownFixedReadOnlyBasePage = SavedKnownFixedReadOnlyBasePage;
+              Context.KnownZeroExt32GPRMask = SavedKnownZeroExt32GPRMask;
+              Context.KnownFixedZeroExt32GPRMask = SavedKnownFixedZeroExt32GPRMask;
+              Context.FlushedF32XmmMask = SavedFlushedF32XmmMask;
+              Context.PendingCarryInvert = SavedPendingCarryInvert;
               Context.RegBaseLocals = SavedRegBaseLocals;
               Function.RestoreLocalReadAliases(SavedReadAliases);
               DeadFlagSkip.swap(Scratch.SpanSkipSnapshot);
@@ -20315,7 +20369,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             const bool SavedPendingRIP = Context.PendingGuestRIP;
             const uint32_t SavedCompleted = Context.CurrentBlockCompletedInsns;
             const bool SavedSeenMarker = Context.CurrentBlockSeenMarker;
+            uint64_t PostMode1Mask = EntryFlushedMask;
             uint64_t Post9FC0Mask = EntryFlushedMask;
+            uint64_t PostMode3Mask = EntryFlushedMask;
             auto RestoreRunMeta = [&]() {
               Context.FlushedF32XmmMask = EntryFlushedMask;
               Context.CurrentGuestRIP = SavedRIP;
@@ -20339,6 +20395,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Function.IfLikely();
             RestoreRunMeta();
             EmitRunBody(1);
+            PostMode1Mask = Context.FlushedF32XmmMask;
             Function.Else();
             Wasm64::EmitCheckFtzDazMXCSR(Context);
             Function.IfLikely();
@@ -20348,9 +20405,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Function.Else();
             RestoreRunMeta();
             EmitRunBody(3);
+            PostMode3Mask = Context.FlushedF32XmmMask;
             Function.End();
             Function.End();
-            Context.FlushedF32XmmMask = Post9FC0Mask;
+            Context.FlushedF32XmmMask = PostMode1Mask & Post9FC0Mask & PostMode3Mask;
             Idx = EndIdx;
             continue;
           }
@@ -20557,6 +20615,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Function.ClearConsumeDeadLocal();
           Context.CurrentStoreValueDeadAfterOp = false;
           Context.ClearKnownGPRConstants();
+          Context.FlushedF32XmmMask = 0;
           Context.CachedPageBaseRaw = 0;
           Context.CachedPageBaseValid = false;
           Context.VerifiedSpanValid = false;
