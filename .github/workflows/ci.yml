@@ -213,7 +213,58 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/wafex-guest-ir-test
-          build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test
+          ulimit -c 0
+          test_log="$RUNNER_TEMP/TestGuestIR.log"
+          set +e
+          stdbuf -oL -eL build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test 2>&1 | tee "$test_log"
+          test_status=${PIPESTATUS[0]}
+          set -e
+          if ((test_status == 132)); then
+            echo "TestGuestIR exited on SIGILL (status 132); collecting minimal diagnostics."
+            selected_flags=$(awk -F: '/^flags[[:space:]]*:/ { print $2; exit }' /proc/cpuinfo)
+            printf 'Selected CPU features:'
+            for feature in sse2 ssse3 sse4_1 sse4_2 avx avx2 avx512f avx512bw avx512vl fma bmi1 bmi2 xsave; do
+              case " $selected_flags " in *" $feature "*) printf ' %s' "$feature" ;; esac
+            done
+            printf '\n'
+            last_phase=$(grep -E '^\[PASS\]' "$test_log" | tail -n 1 || true)
+            if test -n "$last_phase"; then
+              printf 'Last completed TestGuestIR phase: %s\n' "$last_phase"
+            else
+              echo 'Last completed TestGuestIR phase: no PASS marker was emitted.'
+            fi
+
+            if ! command -v gdb >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends gdb >/dev/null || true
+            fi
+            if command -v gdb >/dev/null 2>&1; then
+              gdb_log="$RUNNER_TEMP/TestGuestIR-gdb.log"
+              gdb --batch --quiet --return-child-result \
+                -ex 'set pagination off' \
+                -ex 'set confirm off' \
+                -ex 'set print frame-arguments none' \
+                -ex 'handle SIGILL stop print nopass' \
+                -ex 'run' \
+                -ex 'info registers pc' \
+                -ex 'info symbol $pc' \
+                -ex 'x/8i $pc' \
+                -ex 'bt 32' \
+                --args build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test \
+                >"$gdb_log" 2>&1 || true
+              if grep -q 'Program received signal SIGILL' "$gdb_log"; then
+                echo 'Symbolized SIGILL location and stack:'
+                grep -E 'Program received signal SIGILL|^rip[[:space:]]|^#([0-9]+)|^=>|^   0x| in section |No stack' "$gdb_log" | head -n 80 || true
+              else
+                echo 'Batch debugger rerun did not reproduce SIGILL.'
+              fi
+            else
+              echo 'gdb was unavailable; no debugger stack was collected.'
+            fi
+            exit "$test_status"
+          fi
+          if ((test_status != 0)); then
+            exit "$test_status"
+          fi
           WAFEX_GUEST_IR_TEST_DIR=/tmp/wafex-guest-ir-test \
             WAFEX_GUEST_IR_BIN=build-fex-ir/TestGuestIR \
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
