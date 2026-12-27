@@ -34,6 +34,12 @@ case "$lane" in
       check "$name"
     done ;;
   spans)
+    cache_flags=(-I"$core/Runtime" -I"$core/Dispatcher" -DWAFEX_EXT_CACHE_CAP=16384u -DWAFEX_EXT_CACHE_TEST_ALLOC_PROBES=1 -DWAFEX_EXT_CACHE_TEST_LOOKUP_PROBES=1)
+    build cache-impl "$core/Runtime/ExternalCodeCacheFreestanding.c" "${cache_flags[@]}"
+    build cache unittests/TestExternalCodeCacheFreestanding.c "${cache_flags[@]}"
+    check cache "$obj/cache-impl.o"
+    build cache-hot test/cache-hot-lookup.c "${cache_flags[@]}"
+    check cache-hot "$obj/cache-impl.o"
     build dual "$tests/dual-stream.cpp" -I"$core/JIT" -ISource
     check dual
     build fill "$tests/test_w372.cpp" -I"$tests/include"
