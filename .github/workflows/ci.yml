@@ -500,9 +500,21 @@ jobs:
           node test/cir-wasm/run.mjs "$RUNNER_TEMP/snapshot/compiler.wasm" \
             "$RUNNER_TEMP/cir-compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm"
           mkdir -p "$RUNNER_TEMP/checks"
+          node test/cir-wasm/run-flags.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
+            "$RUNNER_TEMP/cir-execute.wasm" | tee "$RUNNER_TEMP/checks/cold-flags.log"
           node test/cir-wasm/bench.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
             "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm" \
             --rounds 12 --steady 128 | tee "$RUNNER_TEMP/checks/cold-pairs.log"
+      - name: Save experimental compiler separately from runtime snapshots
+        if: always() && needs.plan.outputs.snapshot == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-cir-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/cir-compiler.wasm
+            ${{ runner.temp }}/cir-execute.wasm
+          retention-days: 3
+          if-no-files-found: warn
       - name: Check both memory widths and translation permissions
         if: needs.plan.outputs.snapshot == 'true'
         run: |

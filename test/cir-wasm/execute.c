@@ -15,6 +15,13 @@ enum {
   GPR_RDI = 7,
   STACK_BYTES = 4096,
   MAX_BLOB_BYTES = WAFEX_CIR3_HEADER_BYTES + WAFEX_CIR3_MAX_RECORDS * WAFEX_CIR3_RECORD_BYTES,
+  FLAG_CF = 1u << 0,
+  FLAG_PF = 1u << 2,
+  FLAG_AF = 1u << 4,
+  FLAG_ZF = 1u << 6,
+  FLAG_SF = 1u << 7,
+  FLAG_OF = 1u << 11,
+  TEST_FLAG_MASK = FLAG_CF | FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF | FLAG_OF,
 };
 
 #define INITIAL_RAX UINT64_C(0x123456789abcdef0)
@@ -43,6 +50,30 @@ static uint64_t read_u64(const uint8_t *src) {
   uint64_t value = 0;
   for (uint32_t i = 0; i < 8u; ++i) value |= (uint64_t)src[i] << (i * 8u);
   return value;
+}
+
+static void write_u32(uint8_t *dst, uint32_t value) {
+  for (uint32_t i = 0; i < 4u; ++i) dst[i] = (uint8_t)(value >> (i * 8u));
+}
+
+static uint32_t read_u32(const uint8_t *src) {
+  uint32_t value = 0;
+  for (uint32_t i = 0; i < 4u; ++i) value |= (uint32_t)src[i] << (i * 8u);
+  return value;
+}
+
+static void seed_rflags(uint8_t *frame, uint64_t rflags) {
+  const uint8_t sf = (uint8_t)((rflags >> 7) & 1u);
+  const uint8_t zf = (uint8_t)((rflags >> 6) & 1u);
+  const uint8_t cf = (uint8_t)(rflags & 1u);
+  const uint8_t of = (uint8_t)((rflags >> 11) & 1u);
+
+  // Match SnapshotDispatch: the FEX NZCV byte is N,Z,!C,V.
+  frame[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET] =
+    (uint8_t)((sf << 7) | (zf << 6) | ((cf ^ 1u) << 5) | (of << 4));
+  // FEX stores parity inverted; AF is reconstructed as (pf_raw ^ af_raw)&0x10.
+  write_u32(frame + SnapshotParity, (rflags & FLAG_PF) ? 0u : 1u);
+  write_u32(frame + SnapshotAux, (uint32_t)(rflags & FLAG_AF));
 }
 
 static int stack_range(const TestMemory *memory, uint64_t address, uint8_t width) {
@@ -95,10 +126,9 @@ uint32_t cir_blob_capacity(void) {
   return (uint32_t)sizeof(Blob);
 }
 
-__attribute__((export_name("cir_run")))
-uint32_t cir_run(uint32_t blob_length, uint64_t pc, uint32_t budget,
-                 uint64_t rbx, uint64_t rcx, uint64_t rdi, uint64_t rsi,
-                 uint64_t return_pc) {
+static uint32_t cir_run_impl(uint32_t blob_length, uint64_t pc, uint32_t budget,
+                             uint64_t rbx, uint64_t rcx, uint64_t rdi, uint64_t rsi,
+                             uint64_t return_pc, const uint64_t *initial_rflags) {
   if (blob_length > (uint32_t)sizeof(Blob)) return WAFEX_CIR3_ERR_BAD_LENGTH;
 
   for (size_t i = 0; i < (size_t)SnapshotFrameSize; ++i) GuestFrame[i] = 0;
@@ -117,6 +147,8 @@ uint32_t cir_run(uint32_t blob_length, uint64_t pc, uint32_t budget,
   write_u64(GuestFrame + SnapshotGpr + GPR_RSP * 8u, rsp);
   write_u64(GuestFrame + SnapshotGpr + GPR_RSI * 8u, rsi);
   write_u64(GuestFrame + SnapshotGpr + GPR_RDI * 8u, rdi);
+  // NULL preserves the original cir_run() byte-for-byte zero-initialized flags.
+  if (initial_rflags) seed_rflags(GuestFrame, *initial_rflags);
   for (size_t i = 0; i < (size_t)SnapshotFrameSize; ++i) GuestFrameBefore[i] = GuestFrame[i];
 
   const WafexColdIRMemOps mem_ops = {&Stack, memory_read, memory_probe_write, memory_write};
@@ -124,6 +156,20 @@ uint32_t cir_run(uint32_t blob_length, uint64_t pc, uint32_t budget,
                              budget, &mem_ops, &Result);
   FrameUnchanged = (uint32_t)frames_equal(GuestFrame, GuestFrameBefore);
   return Result.status;
+}
+
+__attribute__((export_name("cir_run")))
+uint32_t cir_run(uint32_t blob_length, uint64_t pc, uint32_t budget,
+                 uint64_t rbx, uint64_t rcx, uint64_t rdi, uint64_t rsi,
+                 uint64_t return_pc) {
+  return cir_run_impl(blob_length, pc, budget, rbx, rcx, rdi, rsi, return_pc, NULL);
+}
+
+__attribute__((export_name("cir_run_flags")))
+uint32_t cir_run_flags(uint32_t blob_length, uint64_t pc, uint32_t budget,
+                       uint64_t rbx, uint64_t rcx, uint64_t rdi, uint64_t rsi,
+                       uint64_t return_pc, uint64_t initial_rflags) {
+  return cir_run_impl(blob_length, pc, budget, rbx, rcx, rdi, rsi, return_pc, &initial_rflags);
 }
 
 __attribute__((export_name("cir_status")))
@@ -144,6 +190,26 @@ __attribute__((export_name("cir_rsp")))
 uint64_t cir_rsp(void) { return read_u64(GuestFrame + SnapshotGpr + GPR_RSP * 8u); }
 __attribute__((export_name("cir_rip")))
 uint64_t cir_rip(void) { return read_u64(GuestFrame + SnapshotRip); }
+__attribute__((export_name("cir_rflags_arch")))
+uint32_t cir_rflags_arch(void) {
+  const uint8_t nzcv = GuestFrame[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET];
+  const uint32_t pf_raw = read_u32(GuestFrame + SnapshotParity);
+  const uint32_t af_raw = read_u32(GuestFrame + SnapshotAux);
+  uint32_t flags = 0;
+  flags |= (uint32_t)((nzcv >> 7) & 1u) << 7;
+  flags |= (uint32_t)((nzcv >> 6) & 1u) << 6;
+  flags |= (uint32_t)(((nzcv >> 5) & 1u) ^ 1u);
+  flags |= (uint32_t)(__builtin_parity((pf_raw & 0xffu) ^ 1u) & 1) << 2;
+  flags |= (uint32_t)((pf_raw ^ af_raw) & 0x10u);
+  flags |= (uint32_t)((nzcv >> 4) & 1u) << 11;
+  return flags & TEST_FLAG_MASK;
+}
+__attribute__((export_name("cir_raw_nzcv")))
+uint32_t cir_raw_nzcv(void) { return GuestFrame[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET]; }
+__attribute__((export_name("cir_raw_pf")))
+uint32_t cir_raw_pf(void) { return read_u32(GuestFrame + SnapshotParity); }
+__attribute__((export_name("cir_raw_af")))
+uint32_t cir_raw_af(void) { return read_u32(GuestFrame + SnapshotAux); }
 __attribute__((export_name("cir_mem_reads")))
 uint32_t cir_mem_reads(void) { return Stack.reads; }
 __attribute__((export_name("cir_mem_probes")))
