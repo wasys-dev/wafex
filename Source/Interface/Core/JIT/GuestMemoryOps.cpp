@@ -564,6 +564,15 @@ void EmitMemoryFaultIfOnStack(LoweringContext& Context, bool MaterializeGuestSta
   if (MaterializeGuestState && Context.PendingGuestRIP) {
     Context.EmitPendingGuestRIP();
   }
+  if (MaterializeGuestState && Context.PendingCarryInvert) {
+    // Normalize lazy CF on every returning non-snapshot memory-fault edge
+    // (SharedColdExit landing pad does not XOR PendingCarryInvert) without
+    // mutating the continuing hot path.
+    Context.Function.LocalGet(WasmNZCVLocal);
+    Context.Function.I32Const(1 << 29);
+    Context.Function.I32Xor();
+    Context.Function.LocalSet(WasmNZCVLocal);
+  }
 
   // The helper has already recorded the precise signal, trap, and faulting
   // address. Materialize guest state and return that record without replacing it.

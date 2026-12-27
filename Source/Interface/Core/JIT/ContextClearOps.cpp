@@ -40,6 +40,13 @@ void EmitContextClear(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp
   // which are disjoint from all cached guest locals.
   const bool OverlapsCached = ContextClearOverlapsCachedRegs(Op->Offset, Op->Size);
   if (OverlapsCached) {
+    if (Context.PendingCarryInvert) {
+      Context.Function.LocalGet(WasmNZCVLocal);
+      Context.Function.I32Const(1 << 29);
+      Context.Function.I32Xor();
+      Context.Function.LocalSet(WasmNZCVLocal);
+      Context.PendingCarryInvert = false;
+    }
     EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
   }
 

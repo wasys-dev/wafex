@@ -480,6 +480,13 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   if (HasLocalBudget) {
     EmitFlushLocalBudget(Function);
   }
+  if (PendingCarryInvert) {
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(1 << 29);
+    Function.I32Xor();
+    Function.LocalSet(WasmNZCVLocal);
+    PendingCarryInvert = false;
+  }
   EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   EmitPublishGuestRIP(Function);
   constexpr uint32_t SignalRestoreGenerationOffset = offsetof(FEXCore::Core::CpuStateFrame, WasmSignalRestoreGeneration);
@@ -881,6 +888,14 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
               "Wasm64 could not store deferred syscall RIP");
     }
   };
+
+  if (PendingCarryInvert) {
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(1 << 29);
+    Function.I32Xor();
+    Function.LocalSet(WasmNZCVLocal);
+    PendingCarryInvert = false;
+  }
 
   // SyscallOp emits the syscall RIP, RCX/R11 updates and all dirty guest
   // register stores before this terminator. Keep that RIP for the HLE

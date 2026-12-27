@@ -1374,6 +1374,13 @@ namespace {
     EmitFPRValue(Function, Context.IR, Op->Scalar);
     Function.LocalSet(WasmSystemVectorLocal);
 
+    if (Context.PendingCarryInvert) {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(1 << 29);
+      Function.I32Xor();
+      Function.LocalSet(WasmNZCVLocal);
+      Context.PendingCarryInvert = false;
+    }
     EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);

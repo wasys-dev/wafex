@@ -121,6 +121,16 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
     if (Store) {
       Operation = WasmSoftFloatUnaryOperation::IntegerStore;
     }
+    if (Context.PendingCarryInvert) {
+      // Normalize lazy CF before the optional Wasm If() in Wait so both ES==0
+      // and ES!=0 paths agree on PendingCarryInvert==false and any fault or
+      // signal-restore Continue exit sees exact CF.
+      Context.Function.LocalGet(WasmNZCVLocal);
+      Context.Function.I32Const(1 << 29);
+      Context.Function.I32Xor();
+      Context.Function.LocalSet(WasmNZCVLocal);
+      Context.PendingCarryInvert = false;
+    }
     if (Wait) {
       Operation = WasmSoftFloatUnaryOperation::WaitStack;
       Context.Function.LocalGet(WasmStateParameter);
