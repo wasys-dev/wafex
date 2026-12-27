@@ -590,10 +590,10 @@ void TestFirstUseLocals() {
   Fn.Drop();
   Fn.LocalGet(160);
   Fn.Drop();
-  const auto Patch = Fn.CallPlaceholder1Byte();
+  const auto Patch = Fn.CallPlaceholder();
   Fn.LocalGet(2);
   Fn.Return();
-  assert(Fn.PatchCall1Byte(Patch, 37));
+  assert(Fn.PatchCall(Patch, 37));
   const auto Body = Fn.FinishAndTake();
   const uint8_t Expected[] = {
     2, 2, 0x7e, 1, 0x7b, // Two i64 and one v128. All other slots are unused.
@@ -602,6 +602,18 @@ void TestFirstUseLocals() {
   };
   assert(Body.size() == sizeof(Expected));
   assert(memcmp(Body.data(), Expected, sizeof(Expected)) == 0);
+
+  FunctionEmitter Region{{}, {}, Layout::FirstUse, 129};
+  const auto Small = Region.CallPlaceholder();
+  const auto Large = Region.CallPlaceholder(/*Tail=*/true);
+  assert(Region.PatchCall(Large, 129));
+  assert(Region.PatchCall(Small, 37));
+  assert(!Region.PatchCall(Small, 16384));
+  assert(!Region.PatchCall(Large + 1, 1));
+  const auto RegionBody = Region.FinishAndTake();
+  const uint8_t RegionExpected[] = {0, 0x10, 0xa5, 0, 0x12, 0x81, 1, 0x0b};
+  assert(RegionBody.size() == sizeof(RegionExpected));
+  assert(memcmp(RegionBody.data(), RegionExpected, sizeof(RegionExpected)) == 0);
 
   FunctionEmitter NoUse{{ValType::I64}, {ValType::V128}, Layout::FirstUse};
   NoUse.LocalGet(0);

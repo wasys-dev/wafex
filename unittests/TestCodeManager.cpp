@@ -825,8 +825,8 @@ void TestInternalHelpersAndCallPatching() {
   // Emit main block function calling internal helper index 1 (0 imports, 1 exported func, 1 helper).
   CodeEmitter::FunctionEmitter MainFn{{CodeEmitter::ValType::I64}, {}};
   MainFn.LocalGet(0);
-  const size_t PatchOff = MainFn.CallPlaceholder1Byte();
-  assert(MainFn.PatchCall1Byte(PatchOff, 1));
+  const size_t PatchOff = MainFn.CallPlaceholder();
+  assert(MainFn.PatchCall(PatchOff, 1));
   MainFn.Return();
   const auto MainBody = MainFn.Finish();
 

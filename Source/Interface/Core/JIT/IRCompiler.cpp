@@ -4772,7 +4772,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       if (ConstNewRIP) {
         if (*ConstNewRIP == GuestEntry && SelfReturnCallRelocs != nullptr) {
           Function.LocalGet(WasmStateParameter);
-          SelfReturnCallRelocs->push_back(Function.ReturnCallPlaceholder1Byte());
+          SelfReturnCallRelocs->push_back(Function.CallPlaceholder(/*Tail=*/true));
           return;
         }
         if (DirectModuleTarget.has_value()) {
@@ -5096,7 +5096,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         const bool TailProbeI32 = SystemImports->UseMem32Table32;
         Function.LocalGet(WasmStateParameter);
         Function.LocalGet(WasmScratchLocal1);
-        TailProbeRelocs->push_back(Function.CallPlaceholder1Byte());
+        TailProbeRelocs->push_back(Function.CallPlaceholder());
         if (TailProbeI32) {
           Function.LocalTee(WasmNZCVLocal);
         } else {
@@ -5326,7 +5326,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       const bool TailProbeI32 = SystemImports->UseMem32Table32;
       Function.LocalGet(WasmStateParameter);
       Function.LocalGet(WasmScratchLocal1);
-      TailProbeRelocs->push_back(Function.CallPlaceholder1Byte());
+      TailProbeRelocs->push_back(Function.CallPlaceholder());
       if (TailProbeI32) {
         Function.LocalTee(WasmNZCVLocal);
       } else {
@@ -5402,7 +5402,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on TailCache epoch mismatch");
 
       Function.LocalGet(WasmStateParameter);
-      SelfReturnCallRelocs->push_back(Function.ReturnCallPlaceholder1Byte());
+      SelfReturnCallRelocs->push_back(Function.CallPlaceholder(/*Tail=*/true));
     } else if (DirectModuleTarget.has_value()) {
       // Cross-region direct call/jump within the same Wasm module (epoch-checked for SMC safety).
       Function.LocalGet(WasmScratchLocal0);
@@ -10649,8 +10649,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   }
   ScopedSelectiveLocalFastMemMask SelectiveFastMemScope(SelectiveLocalFastMemMask);
+  // A region can follow a large import table or earlier regions. Each
+  // FastMem kind occurs at most once, plus two shared probes, tail and cold RET.
+  constexpr uint32_t MaxHelpers = static_cast<uint32_t>(WasmFastMemKind::Count) + 4u;
+  const uint32_t DirectBase = SystemImports.DirectFunctionBaseIndex.value_or(0);
+  Require(DirectBase <= UINT32_MAX - MaxHelpers, "Wasm function index overflow");
   CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals),
-                                         CodeEmitter::FunctionEmitter::LocalLayout::FirstUse};
+                                         CodeEmitter::FunctionEmitter::LocalLayout::FirstUse,
+                                         DirectBase + MaxHelpers};
   if (SystemImports.UseMem32Table32) {
     Function.SetAddressMode(CodeEmitter::ModuleConfig {
         CodeEmitter::TableIndexWidth::I32,
@@ -16691,7 +16697,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         Function.LocalGet(WasmStateParameter);
         Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
         Function.I64Const(std::bit_cast<int64_t>(FlagsAndBudget));
-        ColdRetRelocs.push_back(Function.ReturnCallPlaceholder1Byte());
+        ColdRetRelocs.push_back(Function.CallPlaceholder(/*Tail=*/true));
         Context.SawTerminator = true;
         return true;
       }
@@ -20774,19 +20780,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     static_cast<uint32_t>(ImportTracker.UsedImports.size()));
   if (!SelfReturnCallRelocs.empty()) {
     const uint32_t SelfFuncIdx = BlockFuncIdx;
-    Require(SelfFuncIdx < 128, "Wasm64 self function index {} exceeds 1-byte ULEB128", SelfFuncIdx);
     for (size_t PatchOffset : SelfReturnCallRelocs) {
-      Require(Function.PatchCall1Byte(PatchOffset, static_cast<uint8_t>(SelfFuncIdx)),
+      Require(Function.PatchCall(PatchOffset, SelfFuncIdx),
               "Wasm64 could not patch self return_call at offset {}", PatchOffset);
     }
   }
   fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
   if (!FastMem.Specs.empty()) {
     const uint32_t BaseHelperIdx = BlockFuncIdx + 1u;
-    Require(BaseHelperIdx + FastMem.Specs.size() < 128,
-            "Wasm64 FastMem helper index {} exceeds 1-byte ULEB128", BaseHelperIdx + FastMem.Specs.size());
     for (const auto& Reloc : FastMem.Relocs) {
-      Require(Function.PatchCall1Byte(Reloc.PatchOffset, static_cast<uint8_t>(BaseHelperIdx + Reloc.HelperSlot)),
+      Require(Function.PatchCall(Reloc.PatchOffset, BaseHelperIdx + Reloc.HelperSlot),
               "Wasm64 could not patch FastMem call at offset {}", Reloc.PatchOffset);
     }
     InternalHelpers.reserve(FastMem.Specs.size());
@@ -20836,10 +20839,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           AppendSharedProbeEntry = true;
         }
       }
-      const uint32_t AppendedProbes = (AppendSharedProbeAddr32 ? 1u : 0u) + (AppendSharedProbeEntry ? 1u : 0u);
-      Require(BaseHelperIdx + FastMem.Specs.size() + AppendedProbes < 128,
-              "Wasm64 shared TLB helper index {} exceeds 1-byte ULEB128",
-              BaseHelperIdx + FastMem.Specs.size() + AppendedProbes);
     }
 #endif
     for (const auto& Spec : FastMem.Specs) {
@@ -20875,10 +20874,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   if (NeedTailProbeHelper) {
     const uint32_t TailProbeFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size());
-    Require(TailProbeFuncIdx < 128,
-            "Wasm64 TailProbeHelper index {} exceeds 1-byte ULEB128", TailProbeFuncIdx);
     for (size_t PatchOffset : TailProbeRelocs) {
-      Require(Function.PatchCall1Byte(PatchOffset, static_cast<uint8_t>(TailProbeFuncIdx)),
+      Require(Function.PatchCall(PatchOffset, TailProbeFuncIdx),
               "Wasm64 could not patch TailProbeHelper call at offset {}", PatchOffset);
     }
     const uint32_t ResolveImport = TailResolveImport;
@@ -20898,9 +20895,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
     const uint32_t ColdRetFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size());
-    Require(ColdRetFuncIdx < 128, "Wasm64 ColdRetHelper index {} exceeds 1-byte ULEB128", ColdRetFuncIdx);
     for (size_t PatchOffset : ColdRetRelocs) {
-      Require(Function.PatchCall1Byte(PatchOffset, static_cast<uint8_t>(ColdRetFuncIdx)),
+      Require(Function.PatchCall(PatchOffset, ColdRetFuncIdx),
               "Wasm64 could not patch ColdRet return_call at offset {}", PatchOffset);
     }
     const uint32_t Load64FuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(Load64Slot);

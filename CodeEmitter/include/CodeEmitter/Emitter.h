@@ -120,7 +120,11 @@ public:
   enum class LocalLayout { Declared, FirstUse };
 
   FunctionEmitter(fextl::vector<ValType> Params, fextl::vector<ValType> Locals = {},
-                  LocalLayout Layout = LocalLayout::Declared) {
+                  LocalLayout Layout = LocalLayout::Declared, uint32_t MaxRelocatedCallIndex = 127) {
+    while (MaxRelocatedCallIndex >= 128) {
+      ++CallIndexBytes;
+      MaxRelocatedCallIndex >>= 7;
+    }
     LocalReadAlias.fill(UINT32_MAX);
     NumParams = Params.size();
     Body.Reserve(Locals.size() * 2 + 2048);
@@ -2196,27 +2200,29 @@ public:
     Body.Emit8(Wasm::Call);
     Body.EmitULEB128(FuncIndex);
   }
-  size_t CallPlaceholder1Byte() {
+  // Reserve a fixed-width u32 LEB so patching preserves all later call and
+  // branch-hint offsets. Wasm permits zero padding up to five bytes.
+  size_t CallPlaceholder(bool Tail = false) {
     ResetConstI64Local();
     ResetPeepholeTrackers();
-    Body.Emit8(Wasm::Call);
+    Body.Emit8(Tail ? Wasm::ReturnCall : Wasm::Call);
     const size_t Offset = Body.Size();
+    for (unsigned I = 1; I < CallIndexBytes; ++I) {
+      Body.Emit8(0x80);
+    }
     Body.Emit8(0);
     return Offset;
   }
-  size_t ReturnCallPlaceholder1Byte() {
-    ResetConstI64Local();
-    ResetPeepholeTrackers();
-    Body.Emit8(Wasm::ReturnCall);
-    const size_t Offset = Body.Size();
-    Body.Emit8(0);
-    return Offset;
-  }
-  bool PatchCall1Byte(size_t Offset, uint8_t FuncIndex) {
-    if (FuncIndex >= 128 || Offset >= Body.Size()) {
+  bool PatchCall(size_t Offset, uint32_t FuncIndex) {
+    if (Offset > Body.Size() || Body.Size() - Offset < CallIndexBytes ||
+        (CallIndexBytes < 5 && FuncIndex >= (1u << (7 * CallIndexBytes)))) {
       return false;
     }
-    Body.PatchByte(Offset, FuncIndex);
+    for (unsigned I = 1; I < CallIndexBytes; ++I) {
+      Body.PatchByte(Offset++, static_cast<uint8_t>((FuncIndex & 0x7f) | 0x80));
+      FuncIndex >>= 7;
+    }
+    Body.PatchByte(Offset, static_cast<uint8_t>(FuncIndex));
     return true;
   }
 
@@ -2846,6 +2852,7 @@ private:
   size_t LastDeadTeeEnd = 0;
   uint32_t LastDeadTeeLocal = UINT32_MAX;
   bool WrapMem32Addresses = false;
+  uint8_t CallIndexBytes = 1;
   bool WrapTable32Indices = false;
   uint32_t ScratchI32A = UINT32_MAX;
   uint32_t ScratchI32B = UINT32_MAX;

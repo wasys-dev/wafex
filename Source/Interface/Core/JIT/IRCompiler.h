@@ -523,7 +523,7 @@ namespace Wasm64 {
         return;
       }
       const uint8_t Slot = Register(Kind, FallbackLocalImport);
-      Relocs.push_back({Function.CallPlaceholder1Byte(), Slot});
+      Relocs.push_back({Function.CallPlaceholder(), Slot});
     }
   };
 
