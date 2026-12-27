@@ -498,7 +498,6 @@ int main() {
     assert(X32FDSrc.find("WafexInvalidateGuestFDKind(newfd)") != std::string::npos);
     const std::string ZygoteSrc = ReadText("Source/Tools/LinuxEmulation/GuestZygote.cpp");
     assert(ZygoteSrc.find("WafexResetGuestFDKindCache()") != std::string::npos);
-    const std::string GuestIOSrc = ReadText("Source/Tools/LinuxEmulation/GuestIO.cpp");
     assert(GuestIOSrc.find("ErrorResult(errno)") == std::string::npos);
     assert(GuestIOSrc.find("if (GuestAddress == 0 || GuestAddress > UINTPTR_MAX)") != std::string::npos);
     const std::string GuestIOVecSrc = ReadText("Source/Tools/LinuxEmulation/GuestIOVector.cpp");
