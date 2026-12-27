@@ -76,9 +76,10 @@ int main() {
          Frame.State.flags[X87FLAG_B_LOC] == 1);
 
   ResetFlags(Frame);
+  Frame.State.flags[X87FLAG_C1_LOC] = 1;
   assert(CheckUnsupportedExt80Store(&Frame, 0x037E, 1, Bias));
   assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 1 &&
-         Frame.State.flags[X87FLAG_B_LOC] == 1);
+         Frame.State.flags[X87FLAG_B_LOC] == 1 && Frame.State.flags[X87FLAG_C1_LOC] == 0);
 
   // 7. Exact boundaries (INT16_MIN, INT16_MAX, INT32_MIN, INT64_MIN): IE=0, PE=0.
   ResetFlags(Frame);
@@ -153,6 +154,73 @@ int main() {
   RecordFloatLoadSNaN(&Frame, 0x037E, IsFloat32SNaN(0x7fc00001u));
   assert(!CheckUnsupportedExt80Store(&Frame, 0x037E, IntegerBit, Bias));
   assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  // 11. CommitFloatStoreStatus: exact/zero/inf/NaN/unmasked OE/UE clear C1,
+  //     inexact/masked OE/masked UE set C1 iff |Result| > |Input|,
+  //     and UM=0 exact subnormal raises UE + ES + B with C1=0.
+  auto CheckF64Store = [&](uint16_t FCW, uint64_t InSig, uint16_t InSE, uint64_t ResBits, uint8_t SFFlags,
+                           uint8_t ExpUE, uint8_t ExpOE, uint8_t ExpPE, uint8_t ExpC1, uint8_t ExpES) {
+    ResetFlags(Frame);
+    Frame.State.flags[X87FLAG_C1_LOC] = static_cast<uint8_t>(ExpC1 ^ 1u);
+    const bool Sub = (ResBits & UINT64_C(0x7ff0000000000000)) == 0 &&
+                     (ResBits & UINT64_C(0x000fffffffffffff)) != 0;
+    uint64_t AbsSig = 0;
+    int32_t AbsExp = 0;
+    Float64AbsToExt80(ResBits & UINT64_C(0x7fffffffffffffff), AbsSig, AbsExp);
+    CommitFloatStoreStatus(&Frame, FCW, InSig, InSE, SFFlags, Sub, AbsSig, AbsExp);
+    assert(Frame.State.flags[X87FLAG_UE_LOC] == ExpUE);
+    assert(Frame.State.flags[X87FLAG_OE_LOC] == ExpOE);
+    assert(Frame.State.flags[X87FLAG_PE_LOC] == ExpPE);
+    assert(Frame.State.flags[X87FLAG_C1_LOC] == ExpC1);
+    assert(Frame.State.flags[X87FLAG_ES_LOC] == ExpES);
+  };
+  // Exact and zero clear stale C1=1.
+  CheckF64Store(0x037F, IntegerBit, Bias, UINT64_C(0x3ff0000000000000), 0, 0, 0, 0, 0, 0);
+  CheckF64Store(0x037F, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  // Inexact normal RC=0..3: rdn_pos (1+eps) and rdn_neg (-(1+eps)).
+  CheckF64Store(0x037F, IntegerBit | 1, Bias, UINT64_C(0x3ff0000000000000), 1, 0, 0, 1, 0, 0);
+  CheckF64Store(0x037F, IntegerBit | 1, SignBit | Bias, UINT64_C(0xbff0000000000000), 1, 0, 0, 1, 0, 0);
+  CheckF64Store(0x077F, IntegerBit | 1, SignBit | Bias, UINT64_C(0xbff0000000000001), 1, 0, 0, 1, 1, 0);
+  CheckF64Store(0x0B7F, IntegerBit | 1, Bias, UINT64_C(0x3ff0000000000001), 1, 0, 0, 1, 1, 0);
+  // Masked overflow RC=0..3: +-inf -> C1=1, +-MAX -> C1=0.
+  CheckF64Store(0x037F, IntegerBit, 0x4500, UINT64_C(0x7ff0000000000000), 5, 0, 1, 1, 1, 0);
+  CheckF64Store(0x077F, IntegerBit, 0x4500, UINT64_C(0x7fefffffffffffff), 5, 0, 1, 1, 0, 0);
+  CheckF64Store(0x0B7F, IntegerBit, 0xC500, UINT64_C(0xffefffffffffffff), 5, 0, 1, 1, 0, 0);
+  CheckF64Store(0x077F, IntegerBit, 0xC500, UINT64_C(0xfff0000000000000), 5, 0, 1, 1, 1, 0);
+  // Masked underflow RC=0..2: +-0 -> C1=0, +-minSub -> C1=1.
+  CheckF64Store(0x037F, IntegerBit, 0x3B00, 0, 3, 1, 0, 1, 0, 0);
+  CheckF64Store(0x0B7F, IntegerBit, 0x3B00, 1, 3, 1, 0, 1, 1, 0);
+  CheckF64Store(0x077F, IntegerBit, 0xBB00, UINT64_C(0x8000000000000001), 3, 1, 0, 1, 1, 0);
+  // Exact subnormal (2^-1023): UM=1 -> UE=0, C1=0; UM=0 -> UE=1, ES=1, C1=0.
+  CheckF64Store(0x037F, IntegerBit, Bias - 1023, UINT64_C(0x0008000000000000), 0, 0, 0, 0, 0, 0);
+  CheckF64Store(0x036F, IntegerBit, Bias - 1023, UINT64_C(0x0008000000000000), 0, 1, 0, 0, 0, 1);
+  // Inexact subnormal RC=2: UM=1 -> C1=1; UM=0 -> C1=0, ES=1.
+  CheckF64Store(0x0B7F, IntegerBit | 1, Bias - 1023, UINT64_C(0x0008000000000001), 3, 1, 0, 1, 1, 0);
+  CheckF64Store(0x0B6F, IntegerBit | 1, Bias - 1023, UINT64_C(0x0008000000000001), 3, 1, 0, 1, 0, 1);
+  // Pseudo-denormal RC=2 -> minSub -> C1=1; true denormal RC=0 -> 0 -> C1=0.
+  CheckF64Store(0x0B7F, IntegerBit, 0, 1, 3, 1, 0, 1, 1, 0);
+  CheckF64Store(0x037F, 1, 0, 0, 3, 1, 0, 1, 0, 0);
+  // Unmasked OM=0 -> C1=0, ES=1; unmasked PM=0 round-up -> C1=1, ES=1.
+  CheckF64Store(0x0B77, IntegerBit, 0x4500, UINT64_C(0x7ff0000000000000), 5, 0, 1, 1, 0, 1);
+  CheckF64Store(0x035F, IntegerBit | 0x401, Bias, UINT64_C(0x3ff0000000000001), 1, 0, 0, 1, 1, 1);
+  // Inf / QNaN -> C1=0.
+  CheckF64Store(0x037F, IntegerBit, MaxExponent, UINT64_C(0x7ff0000000000000), 0, 0, 0, 0, 0, 0);
+  CheckF64Store(0x037F, IntegerBit | (uint64_t {1} << 62), MaxExponent, UINT64_C(0x7ff8000000000000), 0, 0, 0, 0, 0, 0);
+
+  // f32 subnormal exact (UM=0 -> UE=1, ES=1, C1=0) and masked RC=2 minSub (C1=1).
+  ResetFlags(Frame);
+  Frame.State.flags[X87FLAG_C1_LOC] = 1;
+  uint64_t F32Sig = 0;
+  int32_t F32Exp = 0;
+  Float32AbsToExt80(0x00400000u, F32Sig, F32Exp);
+  CommitFloatStoreStatus(&Frame, 0x036F, IntegerBit, Bias - 127, 0, true, F32Sig, F32Exp);
+  assert(Frame.State.flags[X87FLAG_UE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_C1_LOC] == 0);
+  ResetFlags(Frame);
+  Float32AbsToExt80(0x00000001u, F32Sig, F32Exp);
+  CommitFloatStoreStatus(&Frame, 0x0B7F, IntegerBit, Bias - 149 - 10, 3, true, F32Sig, F32Exp);
+  assert(Frame.State.flags[X87FLAG_UE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_C1_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
 
   return 0;
 }
