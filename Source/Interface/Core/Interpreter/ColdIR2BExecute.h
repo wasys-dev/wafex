@@ -151,7 +151,8 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_VEC_EXTR = 72u,         // VExtr/PALIGNR: w=1|2|4|8, dst/src(upper)/src2(lower)<24, fm=0, imm=idx(<32 w=1, <16/w w>1); zero flags
   WAFEX_CIR3_OP_VEC_BSL = 73u,          // fm: 0=VBSL, 1..3=VSHA1C/P/M, 4..5=VSHA256H/H2, 6=WASMSHA256RNDS2, 7=VTBL2, 8=VTBX1, 9..10=VSDOT4/VUSDOT4; w=16, rsv=src3; zero flags
   WAFEX_CIR3_OP_VEC_ELEM = 74u,         // fm=0: VDUP_ELEM(src2=0,rsv=0,imm=src_idx); fm=1: VINS_ELEM(src=dst_vec,src2=src_vec,rsv=src_idx,imm=dst_idx); zero flags
-  WAFEX_CIR3_OP_CRC32 = 75u,            // FEX OP_CRC32: w=1|2|4|8, dst=GPR(zext32), src=crc32, src2=data, fm=0, imm=0, rsv=0; zero flags
+  WAFEX_CIR3_OP_CRC32 = 75u,            // fm=0: CRC32C(w=1|2|4|8,dst,src,src2); fm=1: OP_RBIT(w=4|8,dst,src,src2=0); zero flags
+  WAFEX_CIR3_OP_CAS_PAIR = 76u,         // FEX OP_CASPAIR: 2-rec protocol; fm=0 stage(dst=0,src=desLo,src2=desHi,rsv=0), fm=1 exec(dst=outLo,src=addr,src2=outHi,rsv=(expLo<<8)|expHi); zero flags
 };
 
 enum WafexColdIR2BStatus {
