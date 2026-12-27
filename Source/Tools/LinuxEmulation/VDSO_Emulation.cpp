@@ -478,6 +478,10 @@ VDSOParser::VDSOParser(const uint8_t* HeaderBase) {
     return;
   }
 
+  if (DynamicSymbolHeader->sh_entsize == 0) {
+    LogMan::Msg::DFmt("Couldn't parse host VDSO symbols (zero sh_entsize). Falling back to glibc implementations.");
+    return;
+  }
   auto NumberOfDynamicSymbols = DynamicSymbolHeader->sh_size / DynamicSymbolHeader->sh_entsize;
   const char* DynamicStringTable = reinterpret_cast<const char*>(&HeaderBase[DynamicStringHeader->sh_offset]);
 
@@ -749,7 +753,8 @@ static void LoadFEXGeneratedCode(FEXCore::Core::InternalThreadState* Thread, boo
   } else {
     // We need to have the sigret handler in the lower 32bits of memory space
     // Scan top down and try to allocate a location
-    for (size_t Location = 0xFFFF'E000; Location != 0x0; Location -= PageSize) {
+    const size_t PageSizeU = static_cast<size_t>(PageSize);
+    for (size_t Location = FEXCore::AlignDown(size_t {0xFFFF'E000}, PageSizeU); Location >= PageSizeU; Location -= PageSizeU) {
       auto Ptr = Handler->GuestMmap(Is64Bit, Thread, reinterpret_cast<void*>(Location), PageSize, PROT_READ | PROT_WRITE,
                                     MAP_FIXED_NOREPLACE | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
@@ -930,12 +935,16 @@ VDSOMapping LoadVDSOThunks(FEXCore::Core::InternalThreadState* Thread, bool Is64
 
       // Scan top down and try to allocate a location
       void* VDSOPointerBase {};
+      const uint64_t PageSizeU = static_cast<uint64_t>(PageSize);
       do {
         VDSOPointerBase = Handler->GuestMmap(Is64Bit, Thread, reinterpret_cast<void*>(VDSOHint), Mapping.VDSOSize, PROT_READ | PROT_EXEC,
                                              MAP_FIXED_NOREPLACE | MAP_SHARED, VDSOFD, 0);
+        if (!FEX::HLE::HasSyscallError(VDSOPointerBase) || VDSOHint < PageSizeU) {
+          break;
+        }
         // Scan-downward until we fit.
-        VDSOHint -= PageSize;
-      } while (FEX::HLE::HasSyscallError(VDSOPointerBase) && static_cast<int64_t>(VDSOHint) > 0);
+        VDSOHint -= PageSizeU;
+      } while (static_cast<int64_t>(VDSOHint) > 0);
 
       if (FEX::HLE::HasSyscallError(VDSOPointerBase)) {
         LogMan::Msg::EFmt("Couldn't Map VDSO");
