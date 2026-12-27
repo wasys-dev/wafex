@@ -379,7 +379,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_mem_width";
     } else if (Op == Cir3Op::LoadNzcv || Op == Cir3Op::StoreNzcv || Op == Cir3Op::CarryInvert) {
       if (Width != 4u) return "invalid_nzcv_width";
-    } else if (Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf) {
+    } else if (Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf || Op == Cir3Op::LoadPf || Op == Cir3Op::LoadAf) {
       if (Width != 1u && Width != 4u && Width != 8u) return "invalid_store_pf_af_width";
     } else if (Op == Cir3Op::Rev || Op == Cir3Op::Bswap || Op == Cir3Op::BitTest || Op == Cir3Op::BitCount) {
       if (Width != 2u && Width != 4u && Width != 8u) return "invalid_rev_bt_bc_width";
@@ -475,6 +475,10 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     } else if (Op == Cir3Op::LoadNzcv) {
       // Exact C1 W190 spec: width=4, fm=0, src=0, src2=0, imm=0; writes FEX RFLAG_NZCV_LOC u32.
       if (FlagsMode != 0u || Src != 0u || Src2 != 0u || Imm != 0u) return "invalid_load_nzcv";
+      if (IsTempSlot(Dst)) DefinedTempMask |= TempBit(Dst);
+    } else if (Op == Cir3Op::LoadPf || Op == Cir3Op::LoadAf) {
+      // Load shadow pf_raw & 0xff or af_raw & 0x10 (w=1|4|8, fm=0, src=src2=imm=0).
+      if (FlagsMode != 0u || Src != 0u || Src2 != 0u || Imm != 0u) return "invalid_load_pf_af";
       if (IsTempSlot(Dst)) DefinedTempMask |= TempBit(Dst);
     } else if (Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf) {
       // Exact C1 W190 (StorePf=20u) / C1 W201 (StoreAf=25u) spec: width=1|4|8, dst=0, src2=0, fm=0x00 (reg src) | 0x01 (imm).
@@ -1607,6 +1611,11 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           return Reject(Input.EntryRIP, std::move(E), "NZCVSelect");
         }
       }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      LastFlagWasAddOrAnd = false;
+      LastFlagWasNarrowSubNZCV = false;
+      LastFlagWasNarrowTestNZ = false;
       break;
     }
 
@@ -1647,15 +1656,17 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     case FEXCore::IR::IROps::OP_SELECT: {
       // Exact IR.json spec: Dest = Cmp1 <Cond> Cmp2 ? TrueVal : FalseVal (ImplicitFlagClobber=true).
       const auto* Sel = IR.GetOp<FEXCore::IR::IROp_Select>(CN);
-      const auto W = AluSizeToWidth(IROp->Size);
-      const auto CW = AluSizeToWidth(Sel->CompareSize);
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto CW = MemSizeToWidth(Sel->CompareSize);
       const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
       const auto Jcc = MapCondClassToX86Jcc(Sel->Cond);
       if (!W || !CW || !Dst || !Jcc) return Reject(Input.EntryRIP, "unsupported_select", "Select");
+      const uint8_t ConstCW = (*CW < 4u) ? uint8_t{4u} : *CW;
+      const uint8_t ConstW = (*W < 4u) ? uint8_t{4u} : *W;
       std::optional<uint8_t> Cmp1 = TryResolveRegSlot(IR, Sel->Cmp1);
       if (!Cmp1) {
         const auto C = TryResolveInlineConst(IR, Sel->Cmp1, Input.EntryRIP);
-        if (!C || !Emit(Cir3Op::Const, *CW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C) & WidthMask(*CW)).empty()) {
+        if (!C || !Emit(Cir3Op::Const, ConstCW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C) & WidthMask(*CW)).empty()) {
           return Reject(Input.EntryRIP, "unsupported_select_cmp", "Select");
         }
         Cmp1 = kCir3ScratchSlotA;
@@ -1672,25 +1683,50 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           return Reject(Input.EntryRIP, std::move(E), "Select");
         }
       }
-      std::optional<uint8_t> TrueSlot = TryResolveRegSlot(IR, Sel->TrueVal);
-      if (!TrueSlot) {
-        const auto C = TryResolveInlineConst(IR, Sel->TrueVal, Input.EntryRIP);
-        if (!C || !Emit(Cir3Op::Const, *W, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, (*C) & WidthMask(*W)).empty()) {
-          return Reject(Input.EntryRIP, "unsupported_select_operand", "Select");
+      if (*W < 4u) {
+        // Narrow SelectCc=27u uses src=false_val, src2/imm=true_val, fm=(cc<<4)|imm_mode.
+        std::optional<uint8_t> FalseSlot = TryResolveRegSlot(IR, Sel->FalseVal);
+        if (!FalseSlot) {
+          const auto C = TryResolveInlineConst(IR, Sel->FalseVal, Input.EntryRIP);
+          if (!C || !Emit(Cir3Op::Const, ConstW, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, (*C) & WidthMask(*W)).empty()) {
+            return Reject(Input.EntryRIP, "unsupported_select_operand", "Select");
+          }
+          FalseSlot = kCir3ScratchSlotB;
         }
-        TrueSlot = kCir3ScratchSlotB;
-      }
-      if (const auto FalseImm = TryResolveInlineConst(IR, Sel->FalseVal, Input.EntryRIP)) {
-        const uint8_t Fm = static_cast<uint8_t>(((*Jcc) << 1) | kCir3FlagImmMode);
-        if (auto E = Emit(Cir3Op::Select, *W, *Dst, *TrueSlot, 0u, Fm, (*FalseImm) & WidthMask(*W)); !E.empty()) {
-          return Reject(Input.EntryRIP, std::move(E), "Select");
+        if (const auto TrueImm = TryResolveInlineConst(IR, Sel->TrueVal, Input.EntryRIP)) {
+          const uint8_t Fm = static_cast<uint8_t>(((*Jcc) << 4) | kCir3FlagImmMode);
+          if (auto E = Emit(Cir3Op::SelectCc, *W, *Dst, *FalseSlot, 0u, Fm, (*TrueImm) & WidthMask(*W)); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), "Select");
+          }
+        } else {
+          const auto TrueSlot = TryResolveRegSlot(IR, Sel->TrueVal);
+          if (!TrueSlot) return Reject(Input.EntryRIP, "unsupported_select_operand", "Select");
+          const uint8_t Fm = static_cast<uint8_t>((*Jcc) << 4);
+          if (auto E = Emit(Cir3Op::SelectCc, *W, *Dst, *FalseSlot, *TrueSlot, Fm, 0u); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), "Select");
+          }
         }
       } else {
-        const auto FalseSlot = TryResolveRegSlot(IR, Sel->FalseVal);
-        if (!FalseSlot) return Reject(Input.EntryRIP, "unsupported_select_operand", "Select");
-        const uint8_t Fm = static_cast<uint8_t>((*Jcc) << 1);
-        if (auto E = Emit(Cir3Op::Select, *W, *Dst, *TrueSlot, *FalseSlot, Fm, 0u); !E.empty()) {
-          return Reject(Input.EntryRIP, std::move(E), "Select");
+        std::optional<uint8_t> TrueSlot = TryResolveRegSlot(IR, Sel->TrueVal);
+        if (!TrueSlot) {
+          const auto C = TryResolveInlineConst(IR, Sel->TrueVal, Input.EntryRIP);
+          if (!C || !Emit(Cir3Op::Const, ConstW, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, (*C) & WidthMask(*W)).empty()) {
+            return Reject(Input.EntryRIP, "unsupported_select_operand", "Select");
+          }
+          TrueSlot = kCir3ScratchSlotB;
+        }
+        if (const auto FalseImm = TryResolveInlineConst(IR, Sel->FalseVal, Input.EntryRIP)) {
+          const uint8_t Fm = static_cast<uint8_t>(((*Jcc) << 1) | kCir3FlagImmMode);
+          if (auto E = Emit(Cir3Op::Select, *W, *Dst, *TrueSlot, 0u, Fm, (*FalseImm) & WidthMask(*W)); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), "Select");
+          }
+        } else {
+          const auto FalseSlot = TryResolveRegSlot(IR, Sel->FalseVal);
+          if (!FalseSlot) return Reject(Input.EntryRIP, "unsupported_select_operand", "Select");
+          const uint8_t Fm = static_cast<uint8_t>((*Jcc) << 1);
+          if (auto E = Emit(Cir3Op::Select, *W, *Dst, *TrueSlot, *FalseSlot, Fm, 0u); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), "Select");
+          }
         }
       }
       LastFlagRecIdx.reset();
@@ -2503,6 +2539,23 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       break;
     }
+    case FEXCore::IR::IROps::OP_LOADPF:
+    case FEXCore::IR::IROps::OP_LOADAF: {
+      const bool IsPf = (IROp->Op == FEXCore::IR::IROps::OP_LOADPF);
+      const char* OpName = IsPf ? "LoadPF" : "LoadAF";
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!W || *W == 2u || !Dst) return Reject(Input.EntryRIP, "unsupported_load_pf_af", OpName);
+      if (auto E = Emit(IsPf ? Cir3Op::LoadPf : Cir3Op::LoadAf, *W, *Dst, 0u, 0u, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      LastFlagWasAddOrAnd = false;
+      LastFlagWasNarrowSubNZCV = false;
+      LastFlagWasNarrowTestNZ = false;
+      break;
+    }
     case FEXCore::IR::IROps::OP_LOADDF: {
       // H1 W376 / C1 W216: C1 OP_LOAD_CTX_FIELD(fm=0) returns DF in {0,1};
       // FEX OP_LOADDF (ALUOps.cpp:398) returns sign-extended flags[10] in {+1,-1}.
@@ -2982,14 +3035,15 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         bool TailOk = true;
         for (size_t k = LastPush->SubRecIdx + 1u; k < Records.size(); ++k) {
           const auto OpK = static_cast<Cir3Op>(Records[k].Op);
-          const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::Xor);
+          const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf ||
+                                  OpK == Cir3Op::LoadAf || OpK == Cir3Op::Xor);
           if (WritesGpr && Records[k].Dst == kGuestRspSlot) {
             TailOk = false;
             break;
           }
           if (OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert ||
-              OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::StoreNzcv ||
-              OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf ||
+              OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf || OpK == Cir3Op::LoadAf ||
+              OpK == Cir3Op::StoreNzcv || OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf ||
               (OpK == Cir3Op::Xor && (Records[k].FlagsMode & kCir3FlagImmMode) != 0u &&
                Records[k].Imm == kCarryInvertMask)) {
             SavedTail.push_back(Records[k]);
@@ -3032,14 +3086,15 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         bool TailOk = true;
         for (size_t k = LastPop->AddRecIdx + 1u; k < Records.size(); ++k) {
           const auto OpK = static_cast<Cir3Op>(Records[k].Op);
-          const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::Xor);
+          const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf ||
+                                  OpK == Cir3Op::LoadAf || OpK == Cir3Op::Xor);
           if (WritesGpr && (Records[k].Dst == kGuestRspSlot || Records[k].Dst == *RipSlot)) {
             TailOk = false;
             break;
           }
           if (OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert ||
-              OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::StoreNzcv ||
-              OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf ||
+              OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf || OpK == Cir3Op::LoadAf ||
+              OpK == Cir3Op::StoreNzcv || OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf ||
               (OpK == Cir3Op::Xor && (Records[k].FlagsMode & kCir3FlagImmMode) != 0u &&
                Records[k].Imm == kCarryInvertMask)) {
             SavedTail.push_back(Records[k]);
@@ -3408,6 +3463,8 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         continue;
       }
       if (Op == Cir3Op::LoadNzcv) { LiveNzcv = true; continue; }
+      if (Op == Cir3Op::LoadPf) { LivePf = true; continue; }
+      if (Op == Cir3Op::LoadAf) { LiveAf = true; continue; }
       if (Op == Cir3Op::Select || Op == Cir3Op::SelectCc) { LiveNzcv = true; LivePf = true; continue; }
       if (Op == Cir3Op::AdcSbb) { LiveNzcv = true; } // reads CF before writing
       if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest) {

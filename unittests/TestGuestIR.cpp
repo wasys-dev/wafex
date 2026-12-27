@@ -1826,12 +1826,13 @@ int main(int argc, char** argv) {
       return Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, In);
     };
 
+    bool AllExportsOk = true;
     auto CheckExp = [&](const char* Name, const Wafex::ColdIR::ColdIR2BExportResult& Exp) {
-      if (!Exp.Success) {
-        std::fprintf(stderr, "[FAIL] CIR export %s rejected: reason=%s op=%s\n",
-                     Name, Exp.RejectReason.c_str(), Exp.RejectOpName.c_str());
+      if (!Exp.Success || Exp.Cir3Bytes.size() < WAFEX_CIR_SIDECAR_MIN_BLOB) {
+        std::fprintf(stderr, "[FAIL] CIR export %s rejected: reason=%s op=%s bytes=%zu\n",
+                     Name, Exp.RejectReason.c_str(), Exp.RejectOpName.c_str(), Exp.Cir3Bytes.size());
+        AllExportsOk = false;
       }
-      CHECK(Exp.Success && Exp.Cir3Bytes.size() >= WAFEX_CIR_SIDECAR_MIN_BLOB);
     };
     const auto AddExp = ExportFn(EntryAdd, sizeof(AddRetCode));
     CheckExp("Add", AddExp);
@@ -1840,7 +1841,10 @@ int main(int argc, char** argv) {
     const auto StoreExp = ExportFn(EntryStore, sizeof(StoreRetCode));
     CheckExp("Store", StoreExp);
     const auto CqoClobberExp = ExportFn(EntryCqoClobber, sizeof(CqoClobberCode));
-    CHECK(!CqoClobberExp.Success);
+    if (CqoClobberExp.Success) {
+      std::fprintf(stderr, "[FAIL] CIR export CqoClobber unexpectedly succeeded\n");
+      AllExportsOk = false;
+    }
     const auto CqoCleanExp = ExportFn(EntryCqoClean, sizeof(CqoCleanCode));
     CheckExp("CqoClean", CqoCleanExp);
     const auto InvalExp = ExportFn(EntryInval, sizeof(AddRetCode));
@@ -1855,6 +1859,7 @@ int main(int argc, char** argv) {
     CheckExp("MultiStore", MultiStoreExp);
     const auto CmovExp = ExportFn(EntryCmov, sizeof(CmovCode));
     CheckExp("Cmov", CmovExp);
+    CHECK(AllExportsOk);
 
     WafexCirPageAuthOps Auth {};
     Auth.ctx = &S;
@@ -2080,23 +2085,39 @@ int main(int argc, char** argv) {
     CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, LeaCode, sizeof(LeaCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
     CHECK(Gpr[0] == 0x1088ULL && Run.pc == RetTarget && Gpr[4] == StackTop);
 
-    // (ix) Variable shift by CL: cl==0 preserves flags; cl==1 shifts and updates flags
+    // (ix) Variable shift by CL: cl==0 and cl==64 (masked 0) preserve SF/ZF/AF/PF/CF; cl==1 updates flags
+    Sc.promote_threshold = 4u; // Case (v) already verified promotion at threshold=2u
     CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryShlCl, ShlClCode, sizeof(ShlClCode),
                                           ShlClExp.Cir3Bytes.data(), static_cast<uint32_t>(ShlClExp.Cir3Bytes.size()),
                                           WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    // cl == 0: SF=1, ZF=1, AF=1, PF=1, CF=1 preserved bit-for-bit
     Gpr[3] = 0x55ULL; Gpr[1] = 0ULL; Gpr[0] = 0ULL; Gpr[4] = Rsp0;
     std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
-    Run.pc = EntryShlCl; Run.budget = 16u; Run.flags = (1ULL << 6) | 1ULL; // ZF=1, CF=1
+    Run.pc = EntryShlCl; Run.budget = 16u;
+    Run.flags = (1ULL << 7) | (1ULL << 6) | (1ULL << 4) | (1ULL << 2) | 1ULL;
     SeedFrame(Run);
     CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, ShlClCode, sizeof(ShlClCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
-    CHECK(Gpr[0] == 0x55ULL && ((Run.flags >> 6) & 1u) == 1u && (Run.flags & 1u) == 1u && Run.pc == RetTarget);
+    CHECK(Gpr[0] == 0x55ULL && ((Run.flags >> 7) & 1u) == 1u && ((Run.flags >> 6) & 1u) == 1u &&
+          ((Run.flags >> 4) & 1u) == 1u && ((Run.flags >> 2) & 1u) == 1u && (Run.flags & 1u) == 1u && Run.pc == RetTarget);
 
+    // cl == 64 (masked count 0): SF=0, ZF=1, AF=1, PF=0, CF=1 preserved bit-for-bit
+    Gpr[3] = 0x55ULL; Gpr[1] = 64ULL; Gpr[0] = 0ULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryShlCl; Run.budget = 16u;
+    Run.flags = (1ULL << 6) | (1ULL << 4) | 1ULL;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, ShlClCode, sizeof(ShlClCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == 0x55ULL && ((Run.flags >> 7) & 1u) == 0u && ((Run.flags >> 6) & 1u) == 1u &&
+          ((Run.flags >> 4) & 1u) == 1u && ((Run.flags >> 2) & 1u) == 0u && (Run.flags & 1u) == 1u && Run.pc == RetTarget);
+
+    // cl == 1: 0x55 << 1 == 0xaa (even parity -> PF=1, SF=0, ZF=0, CF=0)
     Gpr[3] = 0x55ULL; Gpr[1] = 1ULL; Gpr[0] = 0ULL; Gpr[4] = Rsp0;
     std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
-    Run.pc = EntryShlCl; Run.budget = 16u; Run.flags = (1ULL << 6) | 1ULL; // ZF=1, CF=1
+    Run.pc = EntryShlCl; Run.budget = 16u; Run.flags = (1ULL << 6) | (1ULL << 4) | 1ULL; // PF=0 initially
     SeedFrame(Run);
     CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, ShlClCode, sizeof(ShlClCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
-    CHECK(Gpr[0] == 0xaaULL && ((Run.flags >> 6) & 1u) == 0u && (Run.flags & 1u) == 0u && Run.pc == RetTarget);
+    CHECK(Gpr[0] == 0xaaULL && ((Run.flags >> 7) & 1u) == 0u && ((Run.flags >> 6) & 1u) == 0u &&
+          ((Run.flags >> 2) & 1u) == 1u && (Run.flags & 1u) == 0u && Run.pc == RetTarget);
 
     // (x) Multi-store: mapped commits both; fault on 2nd store leaves 1st address untouched
     CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryMultiStore, MultiStoreCode, sizeof(MultiStoreCode),

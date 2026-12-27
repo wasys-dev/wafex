@@ -563,6 +563,16 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
     return (uint32_t)WAFEX_CIR3_OK;
   }
 
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_PF || op == (uint8_t)WAFEX_CIR3_OP_LOAD_AF) {
+    if (width != 1u && width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (src != 0u || src2 != 0u || imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
   if (op == (uint8_t)WAFEX_CIR3_OP_STORE_PF) {
     if (width != 1u && width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
     if (fm != 0u && fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) {
@@ -1303,6 +1313,16 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
         ((uint64_t)(st->zf & 1u) << 30) |
         ((uint64_t)((st->cf ^ 1u) & 1u) << 29) |
         ((uint64_t)(st->of & 1u) << 28);
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_PF) {
+    st->slots[dst] = (uint64_t)(st->pf_raw & 0xffu);
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_AF) {
+    st->slots[dst] = (uint64_t)(st->af_raw & 0x10u);
     return (uint32_t)WAFEX_CIR3_OK;
   }
 

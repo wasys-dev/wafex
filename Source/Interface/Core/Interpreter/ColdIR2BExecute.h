@@ -138,6 +138,8 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_LOAD_SCALED = 59u,      // Scaled/dynamic load: w=1|2|4|8, dst=target, src=base, src2=idx, rsv=(w32<<2)|log2(scale), imm=disp
   WAFEX_CIR3_OP_STORE_SCALED = 60u,     // Scaled/dynamic store: w=1|2|4|8, dst=val, src=base, src2=idx, rsv=(w32<<2)|log2(scale), imm=disp
   WAFEX_CIR3_OP_LOAD_TLS = 61u,         // Read-only FS/GS TLS load: w=1|2|4|8, dst=target, src=src2=0, rsv=0(FS)|1(GS), imm=disp
+  WAFEX_CIR3_OP_LOAD_PF = 62u,          // Load shadow pf_raw & 0xff into dst (w=1|4|8, fm=0, src=src2=imm=0)
+  WAFEX_CIR3_OP_LOAD_AF = 63u,          // Load shadow af_raw & 0x10 into dst (w=1|4|8, fm=0, src=src2=imm=0)
 };
 
 enum WafexColdIR2BStatus {
