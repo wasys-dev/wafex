@@ -113,6 +113,8 @@ enum class Cir3Op : uint8_t {
   CondSubNZCV = 65u,
   CondAddNZCV = 66u,
   RotateFlags = 67u,
+  AtomicRmw = 68u,
+  Cas = 69u,
 };
 
 inline constexpr uint8_t kCir3FlagImmMode = 0x01u;

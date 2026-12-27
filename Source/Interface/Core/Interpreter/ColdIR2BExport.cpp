@@ -541,6 +541,16 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (!UseTemp(Src)) return "undef_temp_src";
       if (!ImmMode && !UseTemp(Src2)) return "undef_temp_src2";
       if (!Discard && IsTempSlot(Dst)) DefinedTempMask |= TempBit(Dst);
+    } else if (Op == Cir3Op::RotateFlags) {
+      // Exact H3 W409 spec: width=1|2|4|8, dst=0, fm=ROR(0x20)|IMM(0x01), src=result, src2/imm=shift.
+      if (Dst != 0u || (FlagsMode & ~static_cast<uint8_t>(0x20u | kCir3FlagImmMode)) != 0u) {
+        return "invalid_rotate_flags";
+      }
+      const bool ImmMode = (FlagsMode & kCir3FlagImmMode) != 0u;
+      if (ImmMode && Src2 != 0u) return "invalid_rotate_flags_imm";
+      if (!ImmMode && Imm != 0u) return "invalid_rotate_flags_reg_imm";
+      if (!UseTemp(Src)) return "undef_temp_src";
+      if (!ImmMode && !UseTemp(Src2)) return "undef_temp_src2";
     } else if (Op == Cir3Op::RmifNzcv) {
       // Exact C1 W225 spec: w=8, dst=0, src=val(or imm w/ fm&1), src2=rot(0..63), fm=(mask4<<4)|IMM.
       if (Dst != 0u || (FlagsMode & 0x0eu) != 0u || Src2 > 63u) {
@@ -3085,6 +3095,187 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       LastFlagWasNarrowTestNZ = false;
       LastPlainSubRecIdx.reset();
       LastPlainSubDstSlot.reset();
+      break;
+    }
+    case FEXCore::IR::IROps::OP_FENCE: {
+      // H3 W410: single-threaded ColdIR executes Phase 2/3 atomically; valid fences are no-ops.
+      const auto* F = IR.GetOp<FEXCore::IR::IROp_Fence>(CN);
+      switch (F->Fence) {
+      case FEXCore::IR::FenceType::Load:
+      case FEXCore::IR::FenceType::Store:
+      case FEXCore::IR::FenceType::LoadStore:
+      case FEXCore::IR::FenceType::Inst:
+        break;
+      default:
+        return Reject(Input.EntryRIP, "unsupported_fence_type", "Fence");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_ATOMICSWAP:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHADD:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHSUB:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHAND:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHOR:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHXOR:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHCLR:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHNEG: {
+      // H3 W410: exact match to AtomicOps.cpp + GuestMemoryOps.cpp:1210-1400.
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!W || !Dst) return Reject(Input.EntryRIP, "unsupported_atomic_operand", "AtomicRmw");
+      uint8_t Kind = 0u;
+      FEXCore::IR::OrderedNodeWrapper Addr {}, Val {};
+      bool HasVal = true;
+      const char* OpName = "AtomicRmw";
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_ATOMICSWAP: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicSwap>(CN);
+        Kind = 0u; Addr = A->Addr; Val = A->Value; OpName = "AtomicSwap"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHADD: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchAdd>(CN);
+        Kind = 1u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchAdd"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHSUB: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchSub>(CN);
+        Kind = 2u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchSub"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHAND: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchAnd>(CN);
+        Kind = 3u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchAnd"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHOR: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchOr>(CN);
+        Kind = 4u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchOr"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHXOR: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchXor>(CN);
+        Kind = 5u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchXor"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHCLR: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchCLR>(CN);
+        Kind = 6u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchCLR"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHNEG: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchNeg>(CN);
+        Kind = 7u; Addr = A->Addr; HasVal = false; OpName = "AtomicFetchNeg"; break;
+      }
+      default:
+        return Reject(Input.EntryRIP, "unsupported_atomic_op", OpName);
+      }
+      const auto Base = TryResolveRegSlot(IR, Addr);
+      if (!Base || !UseTemp(*Base)) return Reject(Input.EntryRIP, "unsupported_atomic_addr", OpName);
+      uint8_t Fm = static_cast<uint8_t>(Kind << 4);
+      uint8_t Src2Slot = 0u;
+      uint64_t ImmVal = 0u;
+      if (HasVal) {
+        if (const auto ValSlot = TryResolveRegSlot(IR, Val)) {
+          if (!UseTemp(*ValSlot)) return Reject(Input.EntryRIP, "undef_temp_src2", OpName);
+          Src2Slot = *ValSlot;
+        } else if (const auto ValC = TryResolveInlineConst(IR, Val, Input.EntryRIP)) {
+          Fm |= kCir3FlagImmMode;
+          ImmVal = (*ValC) & WidthMask(*W);
+        } else {
+          return Reject(Input.EntryRIP, "unsupported_atomic_value", OpName);
+        }
+      }
+      if (TotalStores >= kCir3MaxStores) return Reject(Input.EntryRIP, "multiple_stores_unsupported", OpName);
+      if (PendingAfHelper &&
+          (*Dst == PendingAfHelper->Src1 || (!PendingAfHelper->IsNot && *Dst == PendingAfHelper->Src2))) {
+        if (Records.size() + 1u >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", OpName);
+        const auto H = *PendingAfHelper;
+        PendingAfHelper.reset();
+        if (H.IsNot) {
+          Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Not), 4u, H.Slot, H.Src1, 0u, 0u, 0u, 0u});
+        } else {
+          Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Xor), 4u, H.Slot, H.Src1, H.Src2, 0u, 0u, 0u});
+        }
+        if (IsTempSlot(H.Slot)) DefinedTempMask |= TempBit(H.Slot);
+      }
+      if (Records.size() >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", OpName);
+      Cir3Record Rec;
+      Rec.Op = static_cast<uint8_t>(Cir3Op::AtomicRmw);
+      Rec.Width = *W;
+      Rec.Dst = *Dst;
+      Rec.Src = *Base;
+      Rec.Src2 = Src2Slot;
+      Rec.FlagsMode = Fm;
+      Rec.Reserved = 0u;
+      Rec.Imm = ImmVal;
+      Records.push_back(Rec);
+      if (AllowMultiBlock) B.HasLoadOrRet = true;
+      SawStore = true;
+      ++TotalStores;
+      if (IsTempSlot(*Dst)) DefinedTempMask |= TempBit(*Dst);
+      InvalidateWrittenSlot(*Dst);
+      LastLoadRecIdx.reset();
+      LastLoadDstSlot.reset();
+      break;
+    }
+    case FEXCore::IR::IROps::OP_CAS: {
+      // H3 W410: exact match to AtomicOps.cpp + GuestMemoryOps.cpp:1210-1400.
+      const auto* C = IR.GetOp<FEXCore::IR::IROp_CAS>(CN);
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Base = TryResolveRegSlot(IR, C->Addr);
+      if (!W || !Dst || !Base || !UseTemp(*Base)) {
+        return Reject(Input.EntryRIP, "unsupported_cas_operand", "CAS");
+      }
+      auto ExpSlot = TryResolveRegSlot(IR, C->Expected);
+      if (ExpSlot) {
+        if (!UseTemp(*ExpSlot)) return Reject(Input.EntryRIP, "undef_temp_expected", "CAS");
+      } else {
+        const auto ExpC = TryResolveInlineConst(IR, C->Expected, Input.EntryRIP);
+        if (!ExpC) return Reject(Input.EntryRIP, "unsupported_cas_expected", "CAS");
+        const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*ExpC) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "CAS");
+        }
+        ExpSlot = kCir3ScratchSlotA;
+      }
+      uint8_t Fm = 0u;
+      uint8_t DesSlot = 0u;
+      uint64_t ImmVal = 0u;
+      if (const auto DS = TryResolveRegSlot(IR, C->Desired)) {
+        if (!UseTemp(*DS)) return Reject(Input.EntryRIP, "undef_temp_desired", "CAS");
+        DesSlot = *DS;
+      } else if (const auto DC = TryResolveInlineConst(IR, C->Desired, Input.EntryRIP)) {
+        Fm = kCir3FlagImmMode;
+        ImmVal = (*DC) & WidthMask(*W);
+      } else {
+        return Reject(Input.EntryRIP, "unsupported_cas_desired", "CAS");
+      }
+      if (TotalStores >= kCir3MaxStores) return Reject(Input.EntryRIP, "multiple_stores_unsupported", "CAS");
+      if (PendingAfHelper &&
+          (*Dst == PendingAfHelper->Src1 || (!PendingAfHelper->IsNot && *Dst == PendingAfHelper->Src2))) {
+        if (Records.size() + 1u >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", "CAS");
+        const auto H = *PendingAfHelper;
+        PendingAfHelper.reset();
+        if (H.IsNot) {
+          Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Not), 4u, H.Slot, H.Src1, 0u, 0u, 0u, 0u});
+        } else {
+          Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Xor), 4u, H.Slot, H.Src1, H.Src2, 0u, 0u, 0u});
+        }
+        if (IsTempSlot(H.Slot)) DefinedTempMask |= TempBit(H.Slot);
+      }
+      if (Records.size() >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", "CAS");
+      Cir3Record Rec;
+      Rec.Op = static_cast<uint8_t>(Cir3Op::Cas);
+      Rec.Width = *W;
+      Rec.Dst = *Dst;
+      Rec.Src = *Base;
+      Rec.Src2 = DesSlot;
+      Rec.FlagsMode = Fm;
+      Rec.Reserved = static_cast<uint16_t>(*ExpSlot);
+      Rec.Imm = ImmVal;
+      Records.push_back(Rec);
+      if (AllowMultiBlock) B.HasLoadOrRet = true;
+      SawStore = true;
+      ++TotalStores;
+      if (IsTempSlot(*Dst)) DefinedTempMask |= TempBit(*Dst);
+      InvalidateWrittenSlot(*Dst);
+      LastLoadRecIdx.reset();
+      LastLoadDstSlot.reset();
       break;
     }
     case FEXCore::IR::IROps::OP_MASKGENERATEFROMBITWIDTH: {
