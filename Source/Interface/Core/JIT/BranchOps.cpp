@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#include "FastSyscallGate.h"
 #include "Interface/Core/Runtime/FastSyscallContext.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
@@ -1114,6 +1115,15 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       static_assert(SYS_gettid == Wasm64SysGettid);
 #endif
 
+      auto EmitBranchOnSudActive = [&](uint32_t FastCtxLocal, auto&& BranchMissFn) {
+        EmitFastSyscallSudGate(
+            Function,
+            FastCtxLocal,
+            WasmScratchLocal0,
+            [](bool Ok, const char* Msg) { Require(Ok, "{}", Msg); },
+            BranchMissFn);
+      };
+
       bool SkipDuplicateInlineBlock = false;
       if (HasHoistedFastSyscall && !WritesCsIdx && LazyMaterialize && SystemImports->RawSyscallFlags) {
         if (LastConstantRAX.has_value() &&
@@ -1124,11 +1134,23 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
             *LastConstantRAX == 39  ? Wasm64SysGetpid :
             *LastConstantRAX == 186 ? Wasm64SysGettid :
                                       Wasm64SysSchedYield;
+          Function.Block();
+          const uint32_t FastLeafMissDepth = Function.CurrentControlDepth();
+          auto BranchLeafMiss = [&](const char* Msg) {
+            const uint32_t CurDepth = Function.CurrentControlDepth();
+            Require(CurDepth >= FastLeafMissDepth, "Wasm64 fast leaf syscall miss depth underflow");
+            Require(Function.BrIfUnlikely(CurDepth - FastLeafMissDepth), Msg);
+          };
+          Function.LocalGet(WasmMruReadPageLocal);
+          Function.I64Eqz();
+          BranchLeafMiss("Wasm64 could not branch on null FastSyscallContext at fast leaf syscall");
           Function.LocalGet(WasmMruReadDeltaLocal);
           Function.I32WrapI64();
           Function.I32Const(static_cast<int32_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
           Function.I32And();
-          Function.IfLikely();
+          Function.I32Eqz();
+          BranchLeafMiss("Wasm64 could not branch on fast leaf syscall flags");
+          EmitBranchOnSudActive(WasmMruReadPageLocal, BranchLeafMiss);
           Function.I64Const(FastHostNR);
           for (int i = 0; i < 6; ++i) {
             Function.I64Const(0);
@@ -1145,11 +1167,15 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
             Require(CurDepth >= FastClkMissDepth, "Wasm64 fast clock_gettime miss depth underflow");
             Require(Function.BrIfUnlikely(CurDepth - FastClkMissDepth), Msg);
           };
+          Function.LocalGet(WasmMruReadPageLocal);
+          Function.I64Eqz();
+          BranchClkMiss("Wasm64 could not branch on null FastSyscallContext at fast clock_gettime");
           Function.LocalGet(WasmMruReadDeltaLocal);
           Function.I64Const(static_cast<int64_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
           Function.I64And();
           Function.I64Eqz();
           BranchClkMiss("Wasm64 could not branch on fast clock_gettime flags");
+          EmitBranchOnSudActive(WasmMruReadPageLocal, BranchClkMiss);
           EmitReadGuestGPR32(FEXCore::X86State::REG_RDI, RdiOffset,
                              "Wasm64 could not load clockid at fast clock_gettime");
           Function.I32Const(1);
@@ -1187,12 +1213,20 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           constexpr int64_t FastRWFlags = static_cast<int64_t>(
             WasmFastSyscallContext::FlagSingleThreadedNoCustomSig |
             WasmFastSyscallContext::FlagSingleThreadedNoSharedMap);
+          Function.LocalGet(WasmMruReadPageLocal);
+          Function.I64Eqz();
+          BranchRWMiss("Wasm64 could not branch on null FastSyscallContext at fast read/write");
           Function.LocalGet(WasmMruReadDeltaLocal);
           Function.I64Const(FastRWFlags);
           Function.I64And();
           Function.I64Const(FastRWFlags);
           Function.I64Ne();
           BranchRWMiss("Wasm64 could not branch on fast read/write flags");
+          EmitBranchOnSudActive(WasmMruReadPageLocal, BranchRWMiss);
+
+          Function.LocalGet(WasmMruWritePageLocal);
+          Function.I64Eqz();
+          BranchRWMiss("Wasm64 could not branch on null FdModeTable at fast read/write");
 
           EmitReadGuestGPR64(FEXCore::X86State::REG_RAX, RaxOffset,
                              "Wasm64 could not load RAX at fast read/write");
@@ -1291,6 +1325,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       }
       Function.I64Eqz();
       BranchMiss("Wasm64 could not branch on null FastSyscallContext");
+      EmitBranchOnSudActive(WasmMemFastPtrLocal, BranchMiss);
 
       if (WritesCsIdx) {
         Function.LocalGet(WasmStateParameter);
@@ -1609,6 +1644,10 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           Function.LocalGet(WasmMemFastPtrLocal);
           Require(Function.I64Load(offsetof(WasmFastSyscallContext, FdModeTable)), "Wasm64 could not load FdModeTable");
         }
+        Function.LocalTee(WasmScratchLocal2);
+        Function.I64Eqz();
+        BranchMiss("Wasm64 could not branch on null FdModeTable at inline read/write");
+        Function.LocalGet(WasmScratchLocal2);
         Function.LocalGet(WasmScratchLocal1);
         Function.I64Const(2);
         Function.I64Shl();

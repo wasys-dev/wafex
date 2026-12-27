@@ -995,6 +995,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestSyscallUserDispatch COMMAND TestGuestSyscallUserDispatch)
 
+  add_executable(TestBranchOpsSudGate unittests/TestBranchOpsSudGate.cpp)
+  target_include_directories(TestBranchOpsSudGate PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME BranchOpsSudGate COMMAND TestBranchOpsSudGate)
+
   add_executable(TestSharedFileIpcSync
     unittests/TestSharedFileIpcSync.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
