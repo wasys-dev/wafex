@@ -154,6 +154,36 @@ namespace {
       return;
     }
 
+    if (Kind == ReductionKind::UnsignedMin && Width == 32) {
+      constexpr std::array<uint8_t, 16> SwapAdjacentDwords {
+        4, 5, 6, 7, 0, 1, 2, 3, 12, 13, 14, 15, 8, 9, 10, 11,
+      };
+      constexpr std::array<uint8_t, 16> SwapDwordPairs {
+        8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7,
+      };
+      constexpr std::array<uint8_t, 16> KeepLowDword {
+        0, 1, 2, 3, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+      };
+
+      // Reduce four unsigned dwords as two min pairs, then one final pair.
+      // Saving only after the input read keeps in-place VUMinV valid.
+      EmitVectorValue(Context.Function, Context.IR, Op->Vector, Context.GuestEntry);
+      Context.Function.LocalTee(DestinationLocal);
+      Context.Function.LocalGet(DestinationLocal);
+      Context.Function.LocalGet(DestinationLocal);
+      Require(Context.Function.I8x16Shuffle(SwapAdjacentDwords), "Wasm64 {} could not swap adjacent dwords", Operation);
+      Context.Function.I32x4MinU();
+      Context.Function.LocalTee(DestinationLocal);
+      Context.Function.LocalGet(DestinationLocal);
+      Context.Function.LocalGet(DestinationLocal);
+      Require(Context.Function.I8x16Shuffle(SwapDwordPairs), "Wasm64 {} could not swap dword pairs", Operation);
+      Context.Function.I32x4MinU();
+      Context.Function.V128Const(ZeroVector);
+      Require(Context.Function.I8x16Shuffle(KeepLowDword), "Wasm64 {} could not clear upper result lanes", Operation);
+      Context.Function.LocalSet(DestinationLocal);
+      return;
+    }
+
     // Seed from lane zero. The source stays in its original local until every
     // lane has been consumed, so an output/input local alias is safe.
     EmitLaneAsI64(Context, Op->Vector, Width, 0);
