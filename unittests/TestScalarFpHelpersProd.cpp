@@ -10,6 +10,12 @@
 #include "Interface/Core/Helpers/X87UnaryEdgeState.h"
 
 #include <FEXCore/Core/CoreState.h>
+#include "Interface/Context/Context.h"
+#include "Interface/Core/CPUBackend.h"
+#include "Interface/Core/Frontend.h"
+#include "Interface/Core/LookupCache.h"
+#include "Interface/Core/OpcodeDispatcher.h"
+#include "Interface/IR/PassManager.h"
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/Core/X86Enums.h>
 #include "Interface/IR/IR.h"
