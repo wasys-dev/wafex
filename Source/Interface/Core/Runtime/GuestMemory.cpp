@@ -1549,8 +1549,24 @@ WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t El
     return 0;
   }
 
+  const bool IsCompat32 = (Frame->State.cs_idx & 0xfffcU) == 0x20U;
+  const uint32_t Shift = (ElemWidth == 1) ? 0u : (ElemWidth == 2) ? 1u : (ElemWidth == 4) ? 2u : 3u;
+  const bool WrapDst32 = IsCompat32 && DstAddr <= 0xffffffffULL;
+  const bool DstWraps32 = WrapDst32 && Count > 1 &&
+                          (Count - 1) > ((Backward ? DstAddr : (0xffffffffULL - DstAddr)) >> Shift);
   uint64_t Remaining = Count;
   uint64_t CurDst = DstAddr;
+  if (__builtin_expect(DstWraps32, 0)) {
+    while (Remaining > 0) {
+      AccessWasmGuestIntegerStore(CurDst, Value, Frame, ElemWidth, true);
+      if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+        return Remaining;
+      }
+      CurDst = static_cast<uint32_t>(Backward ? (CurDst - ElemWidth) : (CurDst + ElemWidth));
+      --Remaining;
+    }
+    return 0;
+  }
   if (Backward) {
     while (Remaining > 0) {
       AccessWasmGuestIntegerStore(CurDst, Value, Frame, ElemWidth, true);
@@ -1660,9 +1676,39 @@ WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t
     return 0;
   }
 
+  const bool IsCompat32 = (Frame->State.cs_idx & 0xfffcU) == 0x20U;
+  const uint32_t Shift = (ElemWidth == 1) ? 0u : (ElemWidth == 2) ? 1u : (ElemWidth == 4) ? 2u : 3u;
+  const bool WrapDst32 = IsCompat32 && DstAddr <= 0xffffffffULL;
+  const bool WrapSrc32 = IsCompat32 && SrcAddr <= 0xffffffffULL;
+  const bool DstWraps32 = WrapDst32 && Count > 1 &&
+                          (Count - 1) > ((Backward ? DstAddr : (0xffffffffULL - DstAddr)) >> Shift);
+  const bool SrcWraps32 = WrapSrc32 && Count > 1 &&
+                          (Count - 1) > ((Backward ? SrcAddr : (0xffffffffULL - SrcAddr)) >> Shift);
   uint64_t Remaining = Count;
   uint64_t CurDst = DstAddr;
   uint64_t CurSrc = SrcAddr;
+
+  if (__builtin_expect(DstWraps32 || SrcWraps32, 0)) {
+    while (Remaining > 0) {
+      const uint64_t Val = WafexMemoryLoad(CurSrc, Frame, ElemWidth);
+      if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+        return Remaining;
+      }
+      AccessWasmGuestIntegerStore(CurDst, Val, Frame, ElemWidth, true);
+      if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+        return Remaining;
+      }
+      if (Backward) {
+        CurSrc = WrapSrc32 ? static_cast<uint32_t>(CurSrc - ElemWidth) : (CurSrc - ElemWidth);
+        CurDst = WrapDst32 ? static_cast<uint32_t>(CurDst - ElemWidth) : (CurDst - ElemWidth);
+      } else {
+        CurSrc = WrapSrc32 ? static_cast<uint32_t>(CurSrc + ElemWidth) : (CurSrc + ElemWidth);
+        CurDst = WrapDst32 ? static_cast<uint32_t>(CurDst + ElemWidth) : (CurDst + ElemWidth);
+      }
+      --Remaining;
+    }
+    return 0;
+  }
 
   if (Backward) {
     while (Remaining > 0) {

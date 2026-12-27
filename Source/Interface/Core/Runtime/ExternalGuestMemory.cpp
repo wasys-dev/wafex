@@ -535,8 +535,22 @@ uint64_t WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count,
 
   // Z2-w308: Power-of-two Shift replaces 64-bit div/mul per page chunk.
   const uint32_t Shift = (ElemWidth == 1) ? 0u : (ElemWidth == 2) ? 1u : (ElemWidth == 4) ? 2u : 3u;
+  const bool IsCompat32 = (F->State.cs_idx & 0xfffcU) == 0x20U;
+  const bool WrapDst32 = IsCompat32 && DstAddr <= 0xffffffffULL;
+  const bool DstWraps32 = WrapDst32 && Count > 1 &&
+                          (Count - 1) > ((Backward ? DstAddr : (0xffffffffULL - DstAddr)) >> Shift);
   uint64_t Remaining = Count;
   uint64_t CurDst = DstAddr;
+  if (__builtin_expect(DstWraps32, 0)) {
+    while (Remaining > 0) {
+      auto Bytes = Translate<true>(F, CurDst, ElemWidth);
+      if (!Bytes.First) return Remaining;
+      for (uint32_t b = 0; b < ElemWidth; ++b) Bytes[b] = static_cast<uint8_t>(Value >> (8 * b));
+      CurDst = static_cast<uint32_t>(Backward ? (CurDst - ElemWidth) : (CurDst + ElemWidth));
+      --Remaining;
+    }
+    return 0;
+  }
   if (Backward) {
     const uint64_t MaxU64 = ~uint64_t{0};
     while (Remaining > 0) {
@@ -855,9 +869,37 @@ uint64_t WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count,
     __builtin_memcpy(Dst, Src, ChunkBytes);
   };
 
+  const bool IsCompat32 = (F->State.cs_idx & 0xfffcU) == 0x20U;
+  const bool WrapDst32 = IsCompat32 && DstAddr <= 0xffffffffULL;
+  const bool WrapSrc32 = IsCompat32 && SrcAddr <= 0xffffffffULL;
+  const bool DstWraps32 = WrapDst32 && Count > 1 &&
+                          (Count - 1) > ((Backward ? DstAddr : (0xffffffffULL - DstAddr)) >> Shift);
+  const bool SrcWraps32 = WrapSrc32 && Count > 1 &&
+                          (Count - 1) > ((Backward ? SrcAddr : (0xffffffffULL - SrcAddr)) >> Shift);
   uint64_t Remaining = Count;
   uint64_t CurDst = DstAddr;
   uint64_t CurSrc = SrcAddr;
+
+  if (__builtin_expect(DstWraps32 || SrcWraps32, 0)) {
+    while (Remaining > 0) {
+      auto Src = Translate<false>(F, CurSrc, ElemWidth);
+      if (!Src.First) return Remaining;
+      uint64_t Val = 0;
+      for (uint32_t b = 0; b < ElemWidth; ++b) Val |= uint64_t{Src[b]} << (8 * b);
+      auto Dst = Translate<true>(F, CurDst, ElemWidth);
+      if (!Dst.First) return Remaining;
+      for (uint32_t b = 0; b < ElemWidth; ++b) Dst[b] = static_cast<uint8_t>(Val >> (8 * b));
+      if (Backward) {
+        CurSrc = WrapSrc32 ? static_cast<uint32_t>(CurSrc - ElemWidth) : (CurSrc - ElemWidth);
+        CurDst = WrapDst32 ? static_cast<uint32_t>(CurDst - ElemWidth) : (CurDst - ElemWidth);
+      } else {
+        CurSrc = WrapSrc32 ? static_cast<uint32_t>(CurSrc + ElemWidth) : (CurSrc + ElemWidth);
+        CurDst = WrapDst32 ? static_cast<uint32_t>(CurDst + ElemWidth) : (CurDst + ElemWidth);
+      }
+      --Remaining;
+    }
+    return 0;
+  }
 
   if (Backward) {
     // For DF=1 (high-to-low), Src > Dst overlapping overwrites unread source bytes
