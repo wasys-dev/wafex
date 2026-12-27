@@ -1210,9 +1210,13 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
             ++sc->stats.blocks_executed;
             sc->stats.insns_executed += cres.completed_insns;
         }
-        /* Drain post-retire invalidations and re-poll IRQ immediately. */
+        /* Drain post-retire invalidations, eagerly detach stale entry, and re-poll IRQ. */
         uint64_t a2 = 0ULL, g2 = 0ULL, e2 = 0ULL;
-        (void)sc->auth.sync_and_get_epoch(sc->auth.ctx, &a2, &g2, &e2);
+        if (!sc->auth.sync_and_get_epoch(sc->auth.ctx, &a2, &g2, &e2) ||
+            a2 != live_asid || g2 != live_gen || e2 != live_epoch) {
+            wafex_cir_detach_slot(sc, slot, 1);
+            ++sc->stats.invalidated_before_exec;
+        }
         if (run->irq && *run->irq) {
             *out_stop = WafexInterrupted;
         } else {

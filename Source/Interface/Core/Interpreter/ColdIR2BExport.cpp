@@ -2631,49 +2631,61 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       LastFlagWasNarrowTestNZ = false;
       break;
     }
-    case FEXCore::IR::IROps::OP_CONDSUBNZCV: {
-      const auto* P = IR.GetOp<FEXCore::IR::IROp_CondSubNZCV>(CN);
+    case FEXCore::IR::IROps::OP_CONDSUBNZCV:
+    case FEXCore::IR::IROps::OP_CONDADDNZCV: {
+      const bool IsSub = (IROp->Op == FEXCore::IR::IROps::OP_CONDSUBNZCV);
+      const char* OpName = IsSub ? "CondSubNZCV" : "CondAddNZCV";
+      FEXCore::IR::OrderedNodeWrapper Src1W, Src2W;
+      FEXCore::IR::CondClass CondC;
+      uint8_t FalseN = 0u;
+      if (IsSub) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_CondSubNZCV>(CN);
+        Src1W = P->Src1; Src2W = P->Src2; CondC = P->Cond; FalseN = P->FalseNZCV;
+      } else {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_CondAddNZCV>(CN);
+        Src1W = P->Src1; Src2W = P->Src2; CondC = P->Cond; FalseN = P->FalseNZCV;
+      }
       const auto W = MemSizeToWidth(IROp->Size);
-      const auto Jcc = MapCondClassToX86Jcc(P->Cond);
+      const auto Jcc = MapCondClassToX86Jcc(CondC);
       if (!W || !Jcc || *Jcc == 10u || *Jcc == 11u) {
-        return Reject(Input.EntryRIP, "unsupported_condsubnzcv", "CondSubNZCV");
+        return Reject(Input.EntryRIP, "unsupported_cond_addsub_nzcv", OpName);
       }
       const uint8_t ConstW = (*W < 4u) ? uint8_t{4u} : *W;
-      std::optional<uint8_t> Src1 = TryResolveRegSlot(IR, P->Src1);
+      std::optional<uint8_t> Src1 = TryResolveRegSlot(IR, Src1W);
       if (!Src1) {
-        const auto C1 = TryResolveInlineConst(IR, P->Src1, Input.EntryRIP);
+        const auto C1 = TryResolveInlineConst(IR, Src1W, Input.EntryRIP);
         if (!C1 || !Emit(Cir3Op::Const, ConstW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C1) & WidthMask(*W)).empty()) {
-          return Reject(Input.EntryRIP, "unsupported_condsubnzcv_src1", "CondSubNZCV");
+          return Reject(Input.EntryRIP, "unsupported_cond_addsub_src1", OpName);
         }
         Src1 = kCir3ScratchSlotA;
       }
       if (!UseTemp(*Src1)) {
-        return Reject(Input.EntryRIP, "undef_temp_condsubnzcv", "CondSubNZCV");
+        return Reject(Input.EntryRIP, "undef_temp_cond_addsub", OpName);
       }
       uint8_t Fm = static_cast<uint8_t>((*Jcc) << 4);
       uint8_t Src2Slot = 0u;
       uint64_t ImmVal = 0u;
-      if (const auto C2 = TryResolveInlineConst(IR, P->Src2, Input.EntryRIP)) {
+      if (const auto C2 = TryResolveInlineConst(IR, Src2W, Input.EntryRIP)) {
         Fm |= kCir3FlagImmMode;
         ImmVal = (*C2) & WidthMask(*W);
       } else {
-        const auto S2 = TryResolveRegSlot(IR, P->Src2);
+        const auto S2 = TryResolveRegSlot(IR, Src2W);
         if (!S2 || !UseTemp(*S2)) {
-          return Reject(Input.EntryRIP, "unsupported_condsubnzcv_src2", "CondSubNZCV");
+          return Reject(Input.EntryRIP, "unsupported_cond_addsub_src2", OpName);
         }
         Src2Slot = *S2;
       }
       if (Records.size() >= kCir3MaxRecords) {
-        return Reject(Input.EntryRIP, "record_count_overflow", "CondSubNZCV");
+        return Reject(Input.EntryRIP, "record_count_overflow", OpName);
       }
       Cir3Record Rec;
-      Rec.Op = static_cast<uint8_t>(Cir3Op::CondSubNZCV);
+      Rec.Op = static_cast<uint8_t>(IsSub ? Cir3Op::CondSubNZCV : Cir3Op::CondAddNZCV);
       Rec.Width = *W;
       Rec.Dst = 0u;
       Rec.Src = *Src1;
       Rec.Src2 = Src2Slot;
       Rec.FlagsMode = Fm;
-      Rec.Reserved = static_cast<uint16_t>(P->FalseNZCV & 0x0fu);
+      Rec.Reserved = static_cast<uint16_t>(FalseN & 0x0fu);
       Rec.Imm = ImmVal;
       Records.push_back(Rec);
       LastLoadRecIdx.reset();
@@ -3598,7 +3610,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Op == Cir3Op::LoadPf) { LivePf = true; continue; }
       if (Op == Cir3Op::LoadAf) { LiveAf = true; continue; }
       if (Op == Cir3Op::ShiftFlags) { LiveNzcv = true; LivePf = true; continue; }
-      if (Op == Cir3Op::CondSubNZCV) { LiveNzcv = true; continue; }
+      if (Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV) { LiveNzcv = true; continue; }
       if (Op == Cir3Op::Select || Op == Cir3Op::SelectCc) { LiveNzcv = true; LivePf = true; continue; }
       if (Op == Cir3Op::AdcSbb) { LiveNzcv = true; } // reads CF before writing
       if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest) {

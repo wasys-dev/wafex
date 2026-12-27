@@ -288,7 +288,8 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
     if ((reserved & ~0x0001u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
   } else if (op == (uint8_t)WAFEX_CIR3_OP_SHIFT_FLAGS) {
     if ((reserved & 0xc0c0u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
-  } else if (op == (uint8_t)WAFEX_CIR3_OP_COND_SUB_NZCV) {
+  } else if (op == (uint8_t)WAFEX_CIR3_OP_COND_SUB_NZCV ||
+             op == (uint8_t)WAFEX_CIR3_OP_COND_ADD_NZCV) {
     if ((reserved & ~0x000fu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
   } else if (reserved != 0u) {
     return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
@@ -617,7 +618,8 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
     return (uint32_t)WAFEX_CIR3_OK;
   }
 
-  if (op == (uint8_t)WAFEX_CIR3_OP_COND_SUB_NZCV) {
+  if (op == (uint8_t)WAFEX_CIR3_OP_COND_SUB_NZCV ||
+      op == (uint8_t)WAFEX_CIR3_OP_COND_ADD_NZCV) {
     const uint8_t cond = (uint8_t)((fm >> 4) & 0x0fu);
     const uint16_t rsv = read_u16_le(rec + 6u);
     if (width != 1u && width != 2u && width != 4u && width != 8u) {
@@ -1151,7 +1153,7 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
     if (width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
     // fm bits: 7..4=mask4 (N,Z,!C,V), 0=IMM_MODE (src2 holds rotate 0..63), 3..1=0.
     if ((fm & 0x0eu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
-    if (dst != 0u || (imm_mode && src != 0u)) {
+    if (dst != 0u || src2 > 63u || (imm_mode && src != 0u)) {
       return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
     }
     if (!imm_mode && src >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
@@ -1444,8 +1446,10 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
     return (uint32_t)WAFEX_CIR3_OK;
   }
 
-  if (op == (uint8_t)WAFEX_CIR3_OP_COND_SUB_NZCV) {
-    // Exact mirror of Source/Interface/Core/JIT/ConditionalFlagOps.cpp:EmitConditionalFlags (Subtract=true).
+  if (op == (uint8_t)WAFEX_CIR3_OP_COND_SUB_NZCV ||
+      op == (uint8_t)WAFEX_CIR3_OP_COND_ADD_NZCV) {
+    // Exact mirror of ConditionalFlagOps.cpp:EmitConditionalFlags + ArithmeticFlags.h:255-265.
+    const int is_sub = (op == (uint8_t)WAFEX_CIR3_OP_COND_SUB_NZCV);
     const uint8_t cond = (uint8_t)((fm >> 4) & 0x0fu);
     const uint8_t false_nzcv = (uint8_t)(read_u16_le(rec + 6u) & 0x0fu);
     if (eval_jcc(cond, st->sf, st->zf, st->cf, st->of, 0u)) {
@@ -1453,11 +1457,16 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
       const uint64_t mask = width_mask(width);
       const uint64_t a = st->slots[src] & mask;
       const uint64_t b = (imm_mode ? imm : st->slots[src2]) & mask;
-      const uint64_t res = (a - b) & mask;
+      const uint64_t res = (is_sub ? (a - b) : (a + b)) & mask;
       st->sf = (uint32_t)((res >> sbit) & 1u);
       st->zf = (res == 0u) ? 1u : 0u;
-      st->cf = (a < b) ? 1u : 0u;
-      st->of = (uint32_t)((((a ^ b) & (a ^ res)) >> sbit) & 1u);
+      if (is_sub) {
+        st->cf = (a < b) ? 1u : 0u; // NZCV.C=(a>=b) -> !C=(a<b)
+        st->of = (uint32_t)((((a ^ b) & (a ^ res)) >> sbit) & 1u);
+      } else {
+        st->cf = (res < a) ? 0u : 1u; // NZCV.C=(res<a) -> !C=(res>=a)
+        st->of = (uint32_t)((((~(a ^ b)) & (a ^ res)) >> sbit) & 1u);
+      }
     } else {
       // FalseNZCV packs (N=8, Z=4, !C=2, V=1) directly into NZCV bits 31..28.
       st->sf = (uint32_t)((false_nzcv >> 3) & 1u);
