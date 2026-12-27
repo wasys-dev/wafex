@@ -183,7 +183,10 @@ export function adaptMemoryBlock(bytes, pages, shared, {general = false, tailCha
   const start = end - desc.length;
   if (start < pos || !desc.every((b, i) => bytes[start + i] === b)) throw Error('incorrect snapshot memory limits');
   if (shared) return bytes;
-  const result = bytes.slice();
+  // Buffer.slice() aliases its backing storage, so Uint8Array#slice() is not
+  // safe here for Buffer inputs from snapshot-compiler.mjs. Copy the bytes
+  // before clearing the shared-memory flag to preserve the caller's block.
+  const result = Uint8Array.from(bytes);
   result[start + 12] = mem32Table32 ? 1 : 5;
   return result;
 }
