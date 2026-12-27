@@ -140,23 +140,6 @@ namespace {
     Require(Function.I64Store32(MXCSROffset), "Wasm64 could not store scalar min/max MXCSR exception flags");
   }
 
-  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
-    auto& Function = Context.Function;
-    if (Context.HasHoistedDefaultMxcsr) {
-      Function.LocalGet(WasmDefaultMxcsrLocal);
-      Function.I32WrapI64();
-      Function.I32Const(1);
-      Function.I32Eq();
-      return;
-    }
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar float min/max fast-path");
-    Function.I64Const(0xFFC0);
-    Function.I64And();
-    Function.I64Const(0x1F80);
-    Function.I64Eq();
-  }
-
   void EmitScalarFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector1,
                              IR::OrderedNodeWrapper Vector2, bool IsMin, bool ZeroUpperBits) {
     Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 scalar float min/max currently supports only 128-bit vectors (got {} bits)",
@@ -210,109 +193,8 @@ namespace {
       Function.LocalSet(WasmSecondaryVectorLocal);
     }
 
-    auto EmitFastBody = [&]() {
-      if (DeadResult) {
-        return;
-      }
-      if (SameOperand) {
-        Function.LocalGet(WasmSystemVectorLocal);
-      } else {
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
-        Function.LocalGet(WasmSystemVectorLocal);
-        if (IsF32) {
-          if (IsMin) {
-            Function.F32x4PMin();
-          } else {
-            Function.F32x4PMax();
-          }
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
-          Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert fast scalar f32 min/max result lane");
-        } else {
-          if (IsMin) {
-            Function.F64x2PMin();
-          } else {
-            Function.F64x2PMax();
-          }
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
-          Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert fast scalar f64 min/max result lane");
-        }
-      }
-      Function.LocalSet(DestinationLocal);
-    };
-
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    EmitFastBody();
-    Function.Else();
-    // x86 minss/maxss/minsd/maxsd under MXCSR=0x9FC0 (DAZ=1) flush lane-0 subnormals
-    // to signed zero before compare and return the DAZ-flushed selected lane (upper lanes untouched).
-    EmitCheckFtzDazMXCSR(Context);
-    Function.IfLikely();
-    if (!DeadResult) {
-      if (SameOperand) {
-        Function.LocalGet(WasmSystemVectorLocal);
-        EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
-        if (IsF32) {
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f32 min/max lane");
-          Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert DAZ flushed scalar f32 min/max result lane");
-        } else {
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f64 min/max lane");
-          Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert DAZ flushed scalar f64 min/max result lane");
-        }
-      } else {
-        // H3-w287: Read-only input-flush elision using H3-w274 FlushedF32XmmMask.
-        auto IsFlushedF32Op = [&](IR::OrderedNodeWrapper W) noexcept -> bool {
-          if (!IsF32 || W.IsInvalid()) return false;
-          const IR::PhysicalRegister Reg = W.IsImmediate() ? IR::PhysicalRegister {W} : IR::PhysicalRegister {Context.IR.GetNode(W)};
-          const auto Bit = LoweringContext::FlushedF32XmmBit(Reg);
-          return Bit.has_value() && (Context.FlushedF32XmmMask & (UINT64_C(1) << *Bit)) != 0;
-        };
-        // H3-w307: Deduplicate FTZ input flush when Vector1 == Vector2 (minss/maxss x, x).
-        const bool SameVec = IsSameOperand(Vector1, Vector2);
-        if (IsFlushedF32Op(Vector1)) {
-          Function.LocalGet(WasmSystemVectorLocal);
-        } else {
-          EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
-        }
-        Function.LocalSet(WasmMemFastVecLocal);
-        if (SameVec) {
-          Function.LocalGet(WasmMemFastVecLocal);
-          Function.LocalSet(WasmSecondaryVectorLocal);
-        } else if (!IsFlushedF32Op(Vector2)) {
-          EmitFlushSubnormals(Context, WasmSecondaryVectorLocal, IsF32);
-          Function.LocalSet(WasmSecondaryVectorLocal);
-        }
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmMemFastVecLocal);
-        if (IsF32) {
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f32 min/max lane");
-          Function.LocalGet(WasmSecondaryVectorLocal);
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f32 min/max lane");
-          Function.LocalGet(WasmMemFastVecLocal);
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ flushed f32 min/max lane");
-          Function.LocalGet(WasmSecondaryVectorLocal);
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ flushed f32 min/max lane");
-          if (IsMin) Function.F32Lt(); else Function.F32Gt();
-          Function.Select();
-          Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert DAZ scalar f32 min/max result lane");
-        } else {
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f64 min/max lane");
-          Function.LocalGet(WasmSecondaryVectorLocal);
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f64 min/max lane");
-          Function.LocalGet(WasmMemFastVecLocal);
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ flushed f64 min/max lane");
-          Function.LocalGet(WasmSecondaryVectorLocal);
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ flushed f64 min/max lane");
-          if (IsMin) Function.F64Lt(); else Function.F64Gt();
-          Function.Select();
-          Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert DAZ scalar f64 min/max result lane");
-        }
-      }
-      Function.LocalSet(DestinationLocal);
-    }
-    Function.Else();
-
+    // Z3-w330: Do not bypass sticky MXCSR IE/DE updates on 0x1F80/0x9FC0;
+    // minss/maxss/minsd/maxsd still record IE (and DE when DAZ=0) with traps masked.
     // Keep Vector1 on the operand stack as the upper-lane snapshot when live
     // until scalar inputs are captured. Safe when destination aliases inputs.
     if (!DeadResult) {
@@ -390,8 +272,6 @@ namespace {
 
       Function.LocalSet(DestinationLocal);
     }
-    Function.End();
-    Function.End();
   }
 } // namespace
 
