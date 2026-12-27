@@ -368,7 +368,7 @@ function decodeBody(bodySrc, bodyOffset, bodyEnd, meta, opts) {
     const payloadStart = bodySrc.byteOffset + payloadOffset;
     const payloadEnd = bodySrc.byteOffset + bodyEnd;
     if (memory.buffer === bodySrc.buffer && targetStart < payloadEnd && payloadStart < targetEnd) {
-      payloadSrc = bodySrc.slice(payloadOffset, bodyEnd);
+      payloadSrc = new Uint8Array(bodySrc.subarray(payloadOffset, bodyEnd));
       cursor = 0;
     }
     memory.fill(0, 0, meta.memoryBytes);

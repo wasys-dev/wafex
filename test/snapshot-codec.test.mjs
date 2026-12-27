@@ -335,3 +335,31 @@ test("decodeMemorySnapshot preserves payload when opts.target aliases encoded bu
   assert.equal(decodedTail.memory[4096], 0xbb);
   assert.equal(decodedTail.memory[8191], 0xcc);
 });
+
+test('decodeMemorySnapshot preserves payload when opts.target aliases Node Buffer backing', () => {
+  const src = new Uint8Array(64 * 1024);
+  for (let i = 0; i < 4096; i++) {
+    src[i] = (i * 37 + 11) & 0xff;
+    src[4096 * 7 + i] = (i * 19 + 5) & 0xff;
+  }
+  const encoded = encodeMemorySnapshot(src, { pageSize: 4096 });
+
+  // Case A: Node Buffer starting at byteOffset 0 of target ArrayBuffer.
+  const exactBuf = Buffer.alloc(src.byteLength);
+  exactBuf.set(encoded, 0);
+  const exactSlice = exactBuf.subarray(0, encoded.byteLength);
+  const exactTarget = new Uint8Array(exactBuf.buffer, exactBuf.byteOffset, src.byteLength);
+  const exactDecoded = decodeMemorySnapshot(exactSlice, { target: exactTarget });
+  assert.strictEqual(exactDecoded.memory, exactTarget);
+  assert.deepStrictEqual(exactDecoded.memory, src);
+
+  // Case B: Node Buffer shifted inside target ArrayBuffer.
+  const shiftedBuf = Buffer.alloc(src.byteLength);
+  const shift = 4096;
+  shiftedBuf.set(encoded, shift);
+  const shiftedSlice = shiftedBuf.subarray(shift, shift + encoded.byteLength);
+  const shiftedTarget = new Uint8Array(shiftedBuf.buffer, shiftedBuf.byteOffset, src.byteLength);
+  const shiftedDecoded = decodeMemorySnapshot(shiftedSlice, { target: shiftedTarget });
+  assert.strictEqual(shiftedDecoded.memory, shiftedTarget);
+  assert.deepStrictEqual(shiftedDecoded.memory, src);
+});
