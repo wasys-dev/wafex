@@ -1053,6 +1053,7 @@ int main(int argc, char** argv) {
     // A full region may fold CQO into IDIV. The quotient is still 64 bits.
     const uint8_t Wide[] = {0x48, 0x99, 0x48, 0xf7, 0xf9, 0x0f, 0x05}; // cqo; idiv rcx; syscall
     const uint8_t Byte[] = {0xf6, 0xf9, 0x0f, 0x05};                   // idiv cl; syscall
+    // Compile at the same address to exercise replacement of a longer input.
     for (bool IsByte : {false, true}) {
       auto Div = Compiler.CompileRegion(FEXCore::GuestArch::X86_64, IsByte ? Byte : Wide,
                                         IsByte ? sizeof(Byte) : sizeof(Wide), 0x163000, 0x163000);
