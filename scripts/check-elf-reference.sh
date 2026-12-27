@@ -10,6 +10,12 @@ node_binary="${FEX_NODE:-node}"
 temporary="$(mktemp -d /tmp/fex-elf-reference.XXXXXX)"
 trap 'rm -rf -- "$temporary"' EXIT
 
+# The expected vector results are embedded in the fixture; the host need not implement AVX2.
+"$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
+  "$prototype_dir/test/fixtures/elf-avx2-variable-shift.S" -o "$temporary/avx2-variable-shift"
+"$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/avx2-variable-shift" \
+  | grep -Fx 'X86_AVX2_VARIABLE_SHIFT_OK'
+
 # Native signal handling also covers the exact #DE threshold and saved RIP.
 "$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
   "$prototype_dir/test/division-narrow-regression.S" -o "$temporary/narrow-div"
