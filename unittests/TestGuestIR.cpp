@@ -1756,6 +1756,13 @@ int main(int argc, char** argv) {
     const uint8_t OrLshlCode[] = {0x48u, 0xc1u, 0xe6u, 0x04u, 0x48u, 0x09u, 0xf0u, 0xc3u};   // shl rsi,4; or rax,rsi; ret
     const uint8_t OrLshrCode[] = {0x48u, 0xc1u, 0xeeu, 0x04u, 0x48u, 0x09u, 0xf0u, 0xc3u};   // shr rsi,4; or rax,rsi; ret
     const uint8_t BfxilCode[] = {0x48u, 0xc1u, 0xeeu, 0x08u, 0x81u, 0xe6u, 0xffu, 0x00u, 0x00u, 0x00u, 0x25u, 0x00u, 0xffu, 0xffu, 0xffu, 0x09u, 0xf0u, 0xc3u}; // shr rsi,8; and esi,0xff; and eax,0xffffff00; or eax,esi; ret
+    // H3 W408 missing integer op batch 2 real-FEX sequences (objdump-verified)
+    const uint8_t AdcZeroCode[] = {0x48u, 0x83u, 0xd0u, 0x00u, 0xc3u};                       // adc rax,0; ret
+    const uint8_t AndShiftCode[] = {0x48u, 0xc1u, 0xe6u, 0x04u, 0x48u, 0x21u, 0xf0u, 0xc3u}; // shl rsi,4; and rax,rsi; ret
+    const uint8_t XorShiftCode[] = {0x48u, 0xc1u, 0xeeu, 0x04u, 0x48u, 0x31u, 0xf0u, 0xc3u}; // shr rsi,4; xor rax,rsi; ret
+    const uint8_t XornShiftCode[] = {0x48u, 0xc1u, 0xe6u, 0x04u, 0x48u, 0xf7u, 0xd6u, 0x48u, 0x31u, 0xf0u, 0xc3u}; // shl rsi,4; not rsi; xor rax,rsi; ret
+    const uint8_t UMullCode[] = {0x89u, 0xc0u, 0x89u, 0xc9u, 0x48u, 0x0fu, 0xafu, 0xc1u, 0xc3u}; // mov eax,eax; mov ecx,ecx; imul rax,rcx; ret
+    const uint8_t SMullCode[] = {0x48u, 0x63u, 0xc0u, 0x48u, 0x63u, 0xc9u, 0x48u, 0x0fu, 0xafu, 0xc1u, 0xc3u}; // movsxd rax,eax; movsxd rcx,ecx; imul rax,rcx; ret
     // H3 W392 multi-block CIR4 regions (acyclic diamond + 4-iter bounded countdown loop)
     const uint8_t DiamondCode[] = {
         0x48u, 0x39u, 0xf7u,                                                                 // cmp rdi,rsi
@@ -1837,6 +1844,12 @@ int main(int argc, char** argv) {
     const uint64_t EntryOrLshl = S.CodeBase + 0x880u;
     const uint64_t EntryOrLshr = S.CodeBase + 0x8c0u;
     const uint64_t EntryBfxil = S.CodeBase + 0x900u;
+    const uint64_t EntryAdcZero = S.CodeBase + 0x940u;
+    const uint64_t EntryAndShift = S.CodeBase + 0x980u;
+    const uint64_t EntryXorShift = S.CodeBase + 0x9c0u;
+    const uint64_t EntryXornShift = S.CodeBase + 0xa00u;
+    const uint64_t EntryUMull = S.CodeBase + 0xa40u;
+    const uint64_t EntrySMull = S.CodeBase + 0xa80u;
     std::memcpy(S.CodePage + 0x00u, AddRetCode, sizeof(AddRetCode));
     std::memcpy(S.CodePage + 0x40u, CondCode, sizeof(CondCode));
     std::memcpy(S.CodePage + 0x80u, StoreRetCode, sizeof(StoreRetCode));
@@ -1870,6 +1883,12 @@ int main(int argc, char** argv) {
     std::memcpy(S.CodePage + 0x880u, OrLshlCode, sizeof(OrLshlCode));
     std::memcpy(S.CodePage + 0x8c0u, OrLshrCode, sizeof(OrLshrCode));
     std::memcpy(S.CodePage + 0x900u, BfxilCode, sizeof(BfxilCode));
+    std::memcpy(S.CodePage + 0x940u, AdcZeroCode, sizeof(AdcZeroCode));
+    std::memcpy(S.CodePage + 0x980u, AndShiftCode, sizeof(AndShiftCode));
+    std::memcpy(S.CodePage + 0x9c0u, XorShiftCode, sizeof(XorShiftCode));
+    std::memcpy(S.CodePage + 0xa00u, XornShiftCode, sizeof(XornShiftCode));
+    std::memcpy(S.CodePage + 0xa40u, UMullCode, sizeof(UMullCode));
+    std::memcpy(S.CodePage + 0xa80u, SMullCode, sizeof(SMullCode));
 
     struct LocalSigDelegator final : public FEXCore::SignalDelegator {};
     struct LocalSysHandler final : public FEXCore::HLE::SyscallHandler {
@@ -1998,6 +2017,18 @@ int main(int argc, char** argv) {
     CheckExp("OrLshr", OrLshrExp);
     const auto BfxilExp = ExportFn(EntryBfxil, sizeof(BfxilCode));
     CheckExp("Bfxil", BfxilExp);
+    const auto AdcZeroExp = ExportFn(EntryAdcZero, sizeof(AdcZeroCode));
+    CheckExp("AdcZero", AdcZeroExp);
+    const auto AndShiftExp = ExportFn(EntryAndShift, sizeof(AndShiftCode));
+    CheckExp("AndShift", AndShiftExp);
+    const auto XorShiftExp = ExportFn(EntryXorShift, sizeof(XorShiftCode));
+    CheckExp("XorShift", XorShiftExp);
+    const auto XornShiftExp = ExportFn(EntryXornShift, sizeof(XornShiftCode));
+    CheckExp("XornShift", XornShiftExp);
+    const auto UMullExp = ExportFn(EntryUMull, sizeof(UMullCode));
+    CheckExp("UMull", UMullExp);
+    const auto SMullExp = ExportFn(EntrySMull, sizeof(SMullCode));
+    CheckExp("SMull", SMullExp);
 
     // Multi-block CIR4 export context (CONFIG_MULTIBLOCK="1", restored to "0" immediately after).
     Wafex::ColdIR::ColdIR2BExportResult DiamondExp {};
@@ -2680,6 +2711,76 @@ int main(int argc, char** argv) {
     SeedFrame(Run);
     CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, BfxilCode, sizeof(BfxilCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
     CHECK(Gpr[0] == 0x00000000123456a5ULL && Run.pc == RetTarget && Gpr[4] == StackTop);
+
+    // (xxiv-c) H3 W408 real-FEX AdcZero/AndShift/XorShift/XornShift/UMull/SMull execution & flags checks
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryAdcZero, AdcZeroCode, sizeof(AdcZeroCode),
+                                          AdcZeroExp.Cir3Bytes.data(), static_cast<uint32_t>(AdcZeroExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    Gpr[0] = 0xffffffffffffffffULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryAdcZero; Run.budget = 16u; Run.flags = 1ULL; // CF=1 -> 0, ZF=1, CF=1, AF=1, PF=1, OF=0, SF=0
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, AdcZeroCode, sizeof(AdcZeroCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == 0ULL && (Run.flags & 1u) == 1u && ((Run.flags >> 6) & 1u) == 1u &&
+          ((Run.flags >> 7) & 1u) == 0u && ((Run.flags >> 11) & 1u) == 0u && Run.pc == RetTarget && Gpr[4] == StackTop);
+
+    Gpr[0] = 0x7fffffffffffffffULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryAdcZero; Run.budget = 16u; Run.flags = 1ULL; // signed overflow -> OF=1, SF=1, CF=0, ZF=0
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, AdcZeroCode, sizeof(AdcZeroCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == 0x8000000000000000ULL && (Run.flags & 1u) == 0u && ((Run.flags >> 6) & 1u) == 0u &&
+          ((Run.flags >> 7) & 1u) == 1u && ((Run.flags >> 11) & 1u) == 1u && Run.pc == RetTarget && Gpr[4] == StackTop);
+
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryAndShift, AndShiftCode, sizeof(AndShiftCode),
+                                          AndShiftExp.Cir3Bytes.data(), static_cast<uint32_t>(AndShiftExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    Gpr[0] = 0x0ff0ULL; Gpr[6] = 0x00abULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryAndShift; Run.budget = 16u; Run.flags = 0ULL;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, AndShiftCode, sizeof(AndShiftCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == (0x0ff0ULL & (0x00abULL << 4)) && Run.pc == RetTarget && Gpr[4] == StackTop);
+
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryXorShift, XorShiftCode, sizeof(XorShiftCode),
+                                          XorShiftExp.Cir3Bytes.data(), static_cast<uint32_t>(XorShiftExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    Gpr[0] = 0x00ffULL; Gpr[6] = 0x0ab0ULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryXorShift; Run.budget = 16u; Run.flags = 0ULL;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, XorShiftCode, sizeof(XorShiftCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == (0x00ffULL ^ (0x0ab0ULL >> 4)) && Run.pc == RetTarget && Gpr[4] == StackTop);
+
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryXornShift, XornShiftCode, sizeof(XornShiftCode),
+                                          XornShiftExp.Cir3Bytes.data(), static_cast<uint32_t>(XornShiftExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    Gpr[0] = 0x1234ULL; Gpr[6] = 0x00f0ULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryXornShift; Run.budget = 16u; Run.flags = 0ULL;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, XornShiftCode, sizeof(XornShiftCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == (0x1234ULL ^ ~(0x00f0ULL << 4)) && Run.pc == RetTarget && Gpr[4] == StackTop);
+
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryUMull, UMullCode, sizeof(UMullCode),
+                                          UMullExp.Cir3Bytes.data(), static_cast<uint32_t>(UMullExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    Gpr[0] = 0xdeadbeef80000000ULL; Gpr[1] = 0xcafebabe00000004ULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryUMull; Run.budget = 16u; Run.flags = 0ULL;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, UMullCode, sizeof(UMullCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == 0x0000000200000000ULL && Run.pc == RetTarget && Gpr[4] == StackTop);
+
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntrySMull, SMullCode, sizeof(SMullCode),
+                                          SMullExp.Cir3Bytes.data(), static_cast<uint32_t>(SMullExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    Gpr[0] = 0x00000000fffffffcULL; Gpr[1] = 0x0000000000000005ULL; Gpr[4] = Rsp0; // -4 * 5 = -20
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntrySMull; Run.budget = 16u; Run.flags = 0ULL;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, SMullCode, sizeof(SMullCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == static_cast<uint64_t>(-20LL) && Run.pc == RetTarget && Gpr[4] == StackTop);
 
     // (xxv) Real-FEX multi-block CIR4 immediate cmp (cmp rax, 0x10; je .Lhit; add rbx, 1; ret; .Lhit: add rbx, 7; ret)
     CHECK(Cir4ImmCmpExp.Cir3Bytes.size() >= 4u && std::memcmp(Cir4ImmCmpExp.Cir3Bytes.data(), "CIR4", 4u) == 0);
