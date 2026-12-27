@@ -1087,18 +1087,24 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (!CarryInvertFlipped && IROp->Op == FEXCore::IR::IROps::OP_XOR) {
         const auto* X = IR.GetOp<FEXCore::IR::IROp_Xor>(CN);
         const auto C2 = TryResolveInlineConst(IR, X->Src2, Input.EntryRIP);
-        if (C2 && *C2 == kCarryInvertMask) {
+        const auto XSrc1 = TryResolveRegSlot(IR, X->Src1);
+        const auto XDst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+        if (C2 && *C2 == kCarryInvertMask &&
+            XSrc1 && CarryInvertSlot && *XSrc1 == *CarryInvertSlot && XDst) {
           CarryInvertFlipped = true;
-          CarryInvertXorSlot = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+          CarryInvertXorSlot = *XDst;
           continue;
         }
       }
       if (CarryInvertFlipped && IROp->Op == FEXCore::IR::IROps::OP_STORENZCV) {
-        CarryInvertReg.reset();
-        CarryInvertSlot.reset();
-        CarryInvertXorSlot.reset();
-        CarryInvertFlipped = false;
-        continue;
+        const auto ValSlot = TryResolveRegSlot(IR, IR.GetOp<FEXCore::IR::IROp_StoreNZCV>(CN)->Value);
+        if (ValSlot && CarryInvertXorSlot && *ValSlot == *CarryInvertXorSlot) {
+          CarryInvertReg.reset();
+          CarryInvertSlot.reset();
+          CarryInvertXorSlot.reset();
+          CarryInvertFlipped = false;
+          continue;
+        }
       }
       // Peephole did not complete: materialize exact LoadNZCV (and optional carry-invert XOR)
       // per C1 W190 instead of rejecting incomplete_carry_invert, then fall through.
@@ -6390,6 +6396,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
 
   if (PendingAfHelper) return Reject(Input.EntryRIP, "dangling_af_helper");
   if (PendingStoreRip) return Reject(Input.EntryRIP, "dangling_store_rip");
+  if (CarryInvertReg.has_value()) return Reject(Input.EntryRIP, "dangling_carry_invert");
   if (!SawTerm) return Reject(Input.EntryRIP, "missing_terminator");
   // H1 W366: conservative intra-block dead-flag & no-op copy pruning.
   // All flags are live at block exit so terminator/cross-block semantics are preserved.
