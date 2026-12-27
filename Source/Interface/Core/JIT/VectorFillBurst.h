@@ -39,6 +39,7 @@ struct VectorFillBurstPlan {
   uint32_t InsnsPerIter {0}; // exact guest insn count per iteration
   uint32_t DstBaseLocal {UINT32_MAX};
   uint32_t CtrlLocal {UINT32_MAX};
+  int32_t DstBaseOffset {0}; // Signed offset from DstBaseLocal to first 16B store (e.g. +8 for py_xmm_fill_0x1a98d8)
   bool RequireDstAlign16 {false};
   bool HasLoadOrCallOrBranch {false};
   bool MutatesSourceXmm {false};
@@ -56,6 +57,9 @@ struct VectorFillBurstPlan {
     return false;
   }
   if (P.DstBaseLocal == UINT32_MAX || P.CtrlLocal == UINT32_MAX) {
+    return false;
+  }
+  if (P.DstBaseOffset < -128 || P.DstBaseOffset > 128) {
     return false;
   }
   for (uint32_t I = 0; I < P.NumOps; ++I) {
@@ -79,7 +83,8 @@ struct VectorFillBurstPlan {
   uint64_t EntryPermsEpoch,
   uint64_t SeqReadTag,
   bool RequireDstAlign16,
-  bool NeedExactMultiple) noexcept {
+  bool NeedExactMultiple,
+  int32_t DstBaseOffset = 0) noexcept {
   if (StrideBytes != 32U && StrideBytes != 48U && StrideBytes != 64U) {
     return 0ULL;
   }
@@ -90,8 +95,19 @@ struct VectorFillBurstPlan {
   if (NeedExactMultiple && (RemBytes % StrideBytes) != 0ULL) {
     return 0ULL;
   }
+  // Z2 W372: Shift DstVA by signed DstBaseOffset with strict overflow/underflow guards.
+  if (DstBaseOffset < -128 || DstBaseOffset > 128) {
+    return 0ULL;
+  }
+  const uint64_t EffDstVA = (DstBaseOffset >= 0)
+    ? (DstVA + static_cast<uint64_t>(DstBaseOffset))
+    : (DstVA - static_cast<uint64_t>(-static_cast<int64_t>(DstBaseOffset)));
+  if ((DstBaseOffset > 0 && EffDstVA < DstVA) || (DstBaseOffset < 0 && EffDstVA > DstVA) ||
+      EffDstVA < kVecFillPageSize) {
+    return 0ULL;
+  }
   // Invariant 2: 16B alignment check BEFORE any probe/access (#GP before #PF).
-  if (RequireDstAlign16 && (DstVA & 15ULL) != 0ULL) {
+  if (RequireDstAlign16 && (EffDstVA & 15ULL) != 0ULL) {
     return 0ULL;
   }
   // Invariant 1: pure-store write-perm + live epoch check (Perms & 2 == 2).
@@ -103,10 +119,10 @@ struct VectorFillBurstPlan {
     return 0ULL;
   }
   const uint64_t MaxStartOff = kVecFillPageSize - static_cast<uint64_t>(StrideBytes);
-  if ((DstVA - EntryGuestPage) > MaxStartOff) {
+  if ((EffDstVA - EntryGuestPage) > MaxStartOff) {
     return 0ULL;
   }
-  const uint64_t DstItersInPage = (kVecFillPageSize - (DstVA & kVecFillPageMask)) / StrideBytes;
+  const uint64_t DstItersInPage = (kVecFillPageSize - (EffDstVA & kVecFillPageMask)) / StrideBytes;
   const uint64_t RemIters = RemBytes / StrideBytes;
   const uint64_t BudgetIters = BudgetInsns / InsnsPerIter;
   const uint64_t MaxIters = std::min<uint64_t>({DstItersInPage, RemIters, BudgetIters});

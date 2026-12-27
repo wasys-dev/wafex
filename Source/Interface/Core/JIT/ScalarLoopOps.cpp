@@ -2825,10 +2825,17 @@ void EmitVectorFillBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   const Register DstReg = Stores[0].Base;
   const Register DstIdx = Stores[0].Index;
   if (!IsGPR(DstReg)) return;
-  if (DstAlignChecked && (AlignBase != DstReg || AlignIdx != DstIdx)) return;
+  // Z2 W372: Allow general signed DstBaseOffset in [-128, 128] while enforcing
+  // strictly ascending contiguous 16B stores (preserving exact #PF ordering).
+  const int64_t BaseOffSigned = static_cast<int64_t>(Stores[0].Off);
+  if (BaseOffSigned < -128 || BaseOffSigned > 128) return;
+  if (DstAlignChecked && (AlignBase != DstReg || AlignIdx != DstIdx ||
+      ((static_cast<uint64_t>(BaseOffSigned) & AlignMask) != 0ULL))) return;
 
   for (uint32_t I = 0; I < NumStores; ++I) {
-    if (Stores[I].Base != DstReg || Stores[I].Index != DstIdx || Stores[I].Off != I * kVecFillWidth) {
+    const int64_t ExpectedOff = BaseOffSigned + static_cast<int64_t>(I * kVecFillWidth);
+    if (Stores[I].Base != DstReg || Stores[I].Index != DstIdx ||
+        static_cast<int64_t>(Stores[I].Off) != ExpectedOff) {
       return;
     }
   }
@@ -2898,9 +2905,10 @@ void EmitVectorFillBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   Plan.InsnsPerIter = InsnsPerIter;
   Plan.DstBaseLocal = LocalForRegister(DstReg);
   Plan.CtrlLocal = (Shape == FillShape::PtrCmpReg) ? LocalForRegister(EndReg) : LocalForRegister(CtrlReg);
+  Plan.DstBaseOffset = static_cast<int32_t>(BaseOffSigned);
   Plan.RequireDstAlign16 = DstAlignChecked && (AlignMask != 0U);
   for (uint32_t I = 0; I < NumStores; ++I) {
-    Plan.Stores[I] = {static_cast<uint32_t>(Stores[I].Off), LocalForRegister(Stores[I].Xmm)};
+    Plan.Stores[I] = {I * kVecFillWidth, LocalForRegister(Stores[I].Xmm)};
   }
   if (!ValidateVectorFillBurstPlan(Plan) || Plan.DstBaseLocal == Plan.CtrlLocal) return;
 
@@ -2914,6 +2922,10 @@ void EmitVectorFillBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     Function.LocalGet(DstLocal);
     if (Shape == FillShape::IndexedCmpImm) {
       Function.LocalGet(CtrlLocal);
+      Function.I64Add();
+    }
+    if (Plan.DstBaseOffset != 0) {
+      Function.I64Const(static_cast<int64_t>(Plan.DstBaseOffset));
       Function.I64Add();
     }
   };
@@ -2971,6 +2983,20 @@ void EmitVectorFillBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     Require(Function.BrIf(0), "Wasm64 vec fill modulo guard");
   }
 
+  if (Plan.DstBaseOffset != 0) {
+    // Reject signed DstBaseOffset wrap/underflow before alignment or page probe.
+    EmitPushEffDst();
+    Function.I64Const(static_cast<int64_t>(kVecFillPageSize));
+    Function.I64LtU();
+    Require(Function.BrIf(0), "Wasm64 vec fill eff dst < page guard");
+    if (Plan.DstBaseOffset > 0) {
+      Function.LocalGet(DstLocal);
+      if (Shape == FillShape::IndexedCmpImm) { Function.LocalGet(CtrlLocal); Function.I64Add(); }
+      Function.I64Const(static_cast<int64_t>(UINT64_MAX - static_cast<uint64_t>(Plan.DstBaseOffset)));
+      Function.I64GtU();
+      Require(Function.BrIf(0), "Wasm64 vec fill eff dst wrap guard");
+    }
+  }
   if (Plan.RequireDstAlign16) {
     EmitPushEffDst();
     Function.I64Const(static_cast<int64_t>(AlignMask));

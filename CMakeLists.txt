@@ -1436,6 +1436,14 @@ if(_wafex_top_fex)
       "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
     target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
 
+    option(WAFEX_BUILD_OPTIN_VECFILL_TEST "Build opt-in TestVectorFillBurstProd against production ScalarLoopOps.cpp" OFF)
+    if(WAFEX_BUILD_OPTIN_VECFILL_TEST)
+      add_executable(TestVectorFillBurstProd unittests/TestVectorFillBurstProd.cpp)
+      target_include_directories(TestVectorFillBurstProd PRIVATE
+        "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
+      target_link_libraries(TestVectorFillBurstProd PRIVATE WafexGuestIR)
+    endif()
+
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/GuestELFProbe")
   endif()
   if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
