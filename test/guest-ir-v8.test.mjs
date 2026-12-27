@@ -838,6 +838,31 @@ const setGpr = (dv, base, idx, val) => {
   console.log('[V8 PASS] ARM64 / RISC-V 64 / x86_64 OP_WASMABS');
 }
 
+{
+  const divide = (name, dividend, divisor) => runWasm(path.join(outDir, name), (dv, base) => {
+    dv.setBigUint64(base + OFFSETS.rip, 0x163000n, true);
+    setGpr(dv, base, 0, dividend);
+    setGpr(dv, base, 1, divisor);
+    setGpr(dv, base, 2, 0x12345678n);
+  });
+  for (const dividend of [1000003n, -1000003n]) {
+    const r = divide('idiv-wide.wasm', dividend, 7n);
+    assert.equal(r.exitReason, 1n, 'CQO + IDIV RCX must not narrow the quotient to AL');
+    assert.equal(getGpr(r.dv, r.statePtr, 0), BigInt.asUintN(64, dividend / 7n));
+    assert.equal(getGpr(r.dv, r.statePtr, 2), BigInt.asUintN(64, dividend % 7n));
+  }
+  const b = divide('idiv-byte.wasm', 0x123400ffn, 2n);
+  assert.equal(b.exitReason, 1n);
+  assert.equal(getGpr(b.dv, b.statePtr, 0), 0x1234017fn);
+  for (const dividend of [256n, -258n]) {
+    const r = divide('idiv-byte.wasm', dividend, 2n);
+    assert.equal(r.exitReason, 6n, 'IDIV CL must still fault for an oversized signed quotient');
+    assert.equal(getGpr(r.dv, r.statePtr, 0), BigInt.asUintN(64, dividend));
+    assert.equal(getGpr(r.dv, r.statePtr, 2), 0x12345678n);
+  }
+  console.log('[V8 PASS] CQO + IDIV RCX and byte quotient fault boundaries');
+}
+
 // 32. OP_WASMTHREEWAYCMP + Relaxed SIMD FMA
 {
   const check3 = (w1, w2, x4, x5, expW0, expX8) => {
