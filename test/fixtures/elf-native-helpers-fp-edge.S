@@ -71,8 +71,8 @@ _start:
   X87_BIN_CASE 36, fprem1, fcw_unmask_um, ext80_minnorm, ext80_minnorm_plus1, 0xc69f
   # Case 20: FPREM(subnorm, 1.0), FCW=0x036F (UM=0, DM=1) -> UE|DE|ES|B (0x8092)
   X87_BIN_CASE 38, fprem, fcw_unmask_um, ext80_one, ext80_denorm, 0xc69f
-  # Case 21: FPREM(subnorm, +Inf), FCW=0x036F (UM=0, DM=1) -> DE only, UE=0 (0x0002)
-  X87_BIN_CASE 40, fprem, fcw_unmask_um, ext80_pinf, ext80_denorm, 0xc69f
+  # Case 21: FPREM(subnorm, +Inf), FCW=0x037F (UM=1, DM=1) -> DE only, UE=0 (0x0002)
+  X87_BIN_CASE 40, fprem, fcw_masked, ext80_pinf, ext80_denorm, 0xc69f
   # Case 22: FPREM(minnorm, minnorm), FCW=0x036F (UM=0) -> exact 0, C1=1, UE=0 (0x0200)
   X87_BIN_CASE 42, fprem, fcw_unmask_um, ext80_minnorm, ext80_minnorm, 0xc69f
   # Case 23: FRNDINT(-1.5, RN=00) -> PE|C1 (0x0220)
