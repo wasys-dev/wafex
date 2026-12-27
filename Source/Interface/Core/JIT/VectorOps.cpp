@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#include "PureStoreSpanProbe.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 #include "VectorState.h"
 
@@ -773,6 +774,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.LocalGet(WasmMemFastAddrLocal);
         Function.I64Sub();
         Function.LocalSet(BucketDeltaLocal);
+        InvalidateVerifiedSpansForDelta(BucketDeltaLocal);
         EmitFPRHostLoad();
         Function.End();
         Function.End();
@@ -866,6 +868,10 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Sub();
       Function.LocalSet(DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal);
+      InvalidateVerifiedSpansForDelta(DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal);
+      if (!DirectQuadSlot) {
+        InvalidateVerifiedSpansForDelta(WasmMruRead2DeltaLocal);
+      }
       EmitFPRHostLoad();
       Function.End();
       if (!DirectQuadSlot) {
@@ -1011,12 +1017,9 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.End();
         return;
       }
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
-      Function.LocalGet(WasmPageCacheLocal);
-      Function.LocalGet(WasmMemorySeqReadTagLocal);
-      FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
-      Function.LocalTee(WasmMemFastPtrLocal);
+      EmitInlinePureStoreSpanProbe(Function, WasmMemFastAddrLocal, WasmMemoryPageSize - AccessBytes,
+                                   WasmMemFastPtrLocal, WasmPageCacheLocal, WasmMemorySeqReadTagLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
       Function.I64Eqz();
       Function.IfUnlikely();
       Function.LocalGet(WasmMemFastAddrLocal);
@@ -1028,6 +1031,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Sub();
       Function.LocalSet(WriteDeltaLocal);
+      InvalidateVerifiedSpansForDelta(WriteDeltaLocal);
       Function.LocalGet(WasmMemFastPtrLocal);
       EmitFPRHostStore();
       Function.End();

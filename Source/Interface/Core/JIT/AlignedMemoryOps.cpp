@@ -29,6 +29,11 @@ void EmitWasmAlignmentCheck(LoweringContext& Context, IR::Ref CodeNode, const IR
     if ((Constant & Mask) == 0) {
       return;
     }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    if (Context.EmitColdEdgeFlagReplay) {
+      Context.EmitColdEdgeFlagReplay();
+    }
+#endif
     EmitGuestFaultExit(Context, FaultDef, true);
     return;
   }

@@ -5,6 +5,7 @@
 #include "Interface/IR/IntrusiveIRList.h"
 #include "Interface/IR/RegisterAllocationData.h"
 #include "Interface/Core/Runtime/GuestMemory.h"
+#include "DualStreamVectorCopy.h"
 
 #include <CodeEmitter/Wasm/Emitter.h>
 #include <FEXCore/Core/CoreState.h>
@@ -539,9 +540,18 @@ namespace Wasm64 {
     const WasmSystemImports* SystemImports = nullptr;
     uint64_t CurrentGuestRIP = 0;
     bool PendingGuestRIP = false;
+    bool DeferredFastSpanGuestRIP = false;
     void EmitPendingGuestRIP() {
+      // Z2 W336-W342: Inside proven-fault-free EmitMode::Fast spans (no CheckTF),
+      // per-op LocalSet(WasmActiveGuestRIPLocal) stores are dead; defer and
+      // flush once on EmitMode::Fast exit.
+      if (CanElideDeadGuestRIPInFastSpan(Span.Mode == MemorySpan::EmitMode::Fast, CheckTF, false)) {
+        DeferredFastSpanGuestRIP = true;
+        return;
+      }
       Function.I64Const(std::bit_cast<int64_t>(CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
+      DeferredFastSpanGuestRIP = false;
     }
     uint32_t SharedColdExitDepth = 0;
     uint32_t EntryColdReloadGPRMask = 0;
@@ -553,6 +563,7 @@ namespace Wasm64 {
     // H2-w293/w295: Zero-call inner MRU loop (break out to cold miss tail).
     std::optional<uint32_t> MruMissBreakDepth {};
     bool* MruMissBreakEmitted = nullptr;
+    bool MruMissSkipL0Check = false;
     uint32_t MruMissExtraDepth = 0;
     uint32_t MruInnerLoopLastBlock = 0;
     std::optional<uint32_t> MruInnerLoopHeaderBlock {};
@@ -748,6 +759,22 @@ namespace Wasm64 {
       RegBaseLocals.fill(UINT32_MAX);
     }
 
+    // Z3-w296: Invalidate any VerifiedSpan/VerifiedSpan2 entry backed by DeltaLocal
+    // so mutating an MRU delta (Read/Read2/Write/Bucket/Quad) can never alias a
+    // prior RW proof onto a different guest page (incl. W-only Perms=2 pages).
+    void InvalidateVerifiedSpansForDelta(uint32_t DeltaLocal) noexcept {
+      if (VerifiedSpanValid && VerifiedSpanDeltaLocal == DeltaLocal) {
+        VerifiedSpanValid = false;
+        VerifiedSpanBaseRaw = 0;
+        VerifiedSpanDeltaLocal = UINT32_MAX;
+      }
+      if (VerifiedSpan2Valid && VerifiedSpan2DeltaLocal == DeltaLocal) {
+        VerifiedSpan2Valid = false;
+        VerifiedSpan2BaseRaw = 0;
+        VerifiedSpan2DeltaLocal = UINT32_MAX;
+      }
+    }
+
     // H2-w355: Store `(WasmMemFastAddrLocal & ~WasmMemoryPageMask)` into TargetPageLocal,
     // reusing CachedPageMaskScratch when Base+0 was unconditionally hoisted in this BB.
     void EmitSetMaskedPageFromAddr(IR::OrderedNodeWrapper Addr, IR::OrderedNodeWrapper Offset, uint32_t TargetPageLocal) {
@@ -883,21 +910,10 @@ namespace Wasm64 {
     void GetReadMruLocals(uint32_t BaseLocal, bool FallbackPreferWrite,
                           uint32_t& FirstPageLocal, uint32_t& FirstDeltaLocal,
                           uint32_t& SecondPageLocal, uint32_t& SecondDeltaLocal) const noexcept {
-      if (IsStoreBaseLocal(BaseLocal)) {
-        const auto [WritePage, WriteDelta] = GetWriteMruLocals(BaseLocal);
-        FirstPageLocal = WritePage;
-        FirstDeltaLocal = WriteDelta;
-        SecondPageLocal = WasmMruReadPageLocal;
-        SecondDeltaLocal = WasmMruReadDeltaLocal;
-        return;
-      }
-      if (FallbackPreferWrite) {
-        FirstPageLocal = WasmMruWritePageLocal;
-        FirstDeltaLocal = WasmMruWriteDeltaLocal;
-        SecondPageLocal = WasmMruReadPageLocal;
-        SecondDeltaLocal = WasmMruReadDeltaLocal;
-        return;
-      }
+      // Z2 W374: Pure-store inline probes may cache W-only (Perms=2, Read bit clear) pages in
+      // WasmMruWrite* locals. Never reuse WasmMruWrite* to authorize guest reads; consult only
+      // WasmMruRead* slots populated by Read/RW (Perms&1) probes.
+      (void)FallbackPreferWrite;
       if (HasQuadReadMru && BaseLocal != UINT32_MAX) {
         for (uint32_t I = 0; I < QuadReadMruBases.size(); ++I) {
           if (QuadReadMruBases[I] == BaseLocal) {
@@ -1148,6 +1164,7 @@ namespace Wasm64 {
     int32_t High {0};
     uint32_t Count {0};
     uint32_t RequiredAlign {0};
+    bool HasRead {false};
     bool HasWrite {false};
   };
   struct Planned64BitSpan {

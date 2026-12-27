@@ -283,6 +283,10 @@ bool EmitInlineTLBCheckToMiss(LoweringContext& Context, uint32_t Width, bool IsL
     F.LocalGet(WasmMemFastPtr32Local);
     Require(F.I64Load(EntryHostDelta, 3), "inline TLB load HostDelta");
     F.LocalTee(MruDeltaLocal);
+    Context.InvalidateVerifiedSpansForDelta(MruDeltaLocal);
+    if (UseL0Mru2) {
+      Context.InvalidateVerifiedSpansForDelta(MruDelta2Local);
+    }
     F.SetAddressMode(CodeEmitter::ModuleConfig {
         CodeEmitter::TableIndexWidth::I32,
         CodeEmitter::MemoryAddressWidth::I32});
@@ -313,6 +317,10 @@ bool EmitInlineTLBCheckToMiss(LoweringContext& Context, uint32_t Width, bool IsL
     F.LocalGet(WasmMemFastPtrLocal);
     Require(F.I64Load(EntryHostDelta, 3), "inline TLB load HostDelta");
     F.LocalTee(MruDeltaLocal);
+    Context.InvalidateVerifiedSpansForDelta(MruDeltaLocal);
+    if (UseL0Mru2) {
+      Context.InvalidateVerifiedSpansForDelta(MruDelta2Local);
+    }
     F.End(); // $tlb_ready
     F.LocalGet(WasmMemFastAddrLocal);
     F.I64Add();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "IRCompiler.h"
+#include "PureStoreSpanProbe.h"
 
 #include <bit>
 #include <cstdint>
@@ -229,6 +230,10 @@ void EmitMemoryPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_H
     Function.LocalGet(WasmMemFastAddrLocal);
     Function.I64Sub();
     Function.LocalSet(DeltaLocal);
+    Context.InvalidateVerifiedSpansForDelta(DeltaLocal);
+    if (ShiftMru2) {
+      Context.InvalidateVerifiedSpansForDelta(WasmMruRead2DeltaLocal);
+    }
   };
 
   if (IsLoad) {
@@ -381,12 +386,9 @@ void EmitMemoryPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_H
       } else {
         const auto [WritePageLocal, WriteDeltaLocal] = Context.GetWriteMruLocals(BaseLocal);
         EmitPairPageCheck(WritePageLocal, WriteDeltaLocal, HitDepth);
-        Function.LocalGet(WasmMemFastAddrLocal);
-        Function.I64Const(static_cast<int64_t>(kFprPairMaxOffset));
-        Function.LocalGet(WasmPageCacheLocal);
-        Function.LocalGet(WasmMemorySeqReadTagLocal);
-        Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
-        Function.LocalTee(WasmMemFastPtrLocal);
+        EmitInlinePureStoreSpanProbe(Function, WasmMemFastAddrLocal, kFprPairMaxOffset,
+                                     WasmMemFastPtrLocal, WasmPageCacheLocal, WasmMemorySeqReadTagLocal);
+        Function.LocalGet(WasmMemFastPtrLocal);
         Function.I64Eqz();
         Function.IfUnlikely();
         if (Context.SystemImports->MemoryStore.has_value()) {

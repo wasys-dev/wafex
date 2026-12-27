@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#include "DualStreamVectorCopy.h"
+#include "PureStoreSpanProbe.h"
+#include "VectorFillBurst.h"
+#ifdef WAFEX_ENABLE_VEC_ARITH_BURST
+#include "VectorArithBurst.h"
+#endif
 #include "ScalarLoopOps.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 
@@ -816,15 +822,14 @@ void EmitArm64CopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   Function.I32Or();
   Function.If();
 
-  // Probe write span for initial 64-byte flush of (q0..q3) at [Dst + DstOff .. +64).
+  // Pure-store write span probe for initial 64-byte flush of (q0..q3) at [Dst + DstOff .. +64).
   Function.LocalGet(DstLocal);
   Function.I64Const(static_cast<int64_t>(DstOff));
   Function.I64Add();
-  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 64));
-  Function.LocalGet(WasmPageCacheLocal);
-  Function.LocalGet(WasmMemorySeqReadTagLocal);
-  Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
-  Function.LocalTee(WasmMemFastPtrLocal);
+  Function.LocalSet(WasmMemFastAddrLocal);
+  EmitInlinePureStoreSpanProbe(Function, WasmMemFastAddrLocal, WasmMemoryPageSize - 64,
+                               WasmMemFastPtrLocal, WasmPageCacheLocal, WasmMemorySeqReadTagLocal);
+  Function.LocalGet(WasmMemFastPtrLocal);
   Function.I64Eqz();
   Function.I32Eqz();
   Function.If();
@@ -1131,5 +1136,2512 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block) {
 
   Function.End(); // End If(Unfilled == 0)
   Function.End(); // End If(Len guard)
+}
+
+// Z2 W337/W338: Match contiguous 2..4-load + 2..4-store 16B vector-copy self-loops
+// across ALL 3 real x86-64 loop shapes:
+//   Shape A (countdown): add src, Stride; add dst, Stride; sub/subwithflags cnt, Stride; jnz self
+//   Shape B (indexed, oversight/20261227-isa/fixed.S::ssecopy):
+//     movdqa [src+idx+{0..}], xmm; movdqa xmm, [dst+idx+{0..}];
+//     add idx32/idx64, Stride; cmp idx32/idx64, Limit; jne self
+//   Shape C (pointer-compare, canonical glibc SSE2 movdqa):
+//     add src, Stride; add dst, Stride; cmp src/dst, EndReg; jne/jb self
+// Emits a multi-page, zero-per-iter-check burst prefix using independent
+// ProbeReadSpan (src read) and ProbeWriteSpan (dst RW, rejects RO & SMC/code pages).
+// Always leaves >= 1 iteration for the normal self-loop body so exit RFLAGS,
+// exact RIP, cross-page tails, #GP-before-#PF, and partial store commits remain
+// 100% semantically identical to sequential MOVDQA execution.
+namespace {
+inline bool IsBurstGPR(Register Reg) noexcept {
+  return (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < 16) ||
+         (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount);
+}
+inline bool IsBurstFPR(Register Reg) noexcept {
+  return Reg.AsRegClass() == IR::RegClass::FPR || Reg.AsRegClass() == IR::RegClass::FPRFixed;
+}
+inline bool TryBurstConst64(const IR::IRListView& IR, IR::OrderedNodeWrapper W, uint64_t& Out) noexcept {
+  if (W.IsInvalid()) { Out = 0; return true; }
+  if (W.IsImmediate()) { return false; }
+  const auto* H = IR.GetOp<IR::IROp_Header>(W);
+  if (H->Op == IR::OP_INLINECONSTANT) { Out = IR.GetOp<IR::IROp_InlineConstant>(W)->Constant; return true; }
+  if (H->Op == IR::OP_CONSTANT) { Out = IR.GetOp<IR::IROp_Constant>(W)->Constant; return true; }
+  return false;
+}
+template <size_t Cap>
+struct BurstAddrTracker {
+  struct AddrExpr {
+    bool Valid {false};
+    Register Dst {Register::Invalid()};
+    Register Base {Register::Invalid()};
+    Register Index {Register::Invalid()};
+    uint64_t Off {0};
+  };
+  std::array<AddrExpr, Cap> Exprs {};
+  uint32_t ExprCount {0};
+
+  const AddrExpr* Lookup(Register Reg) const noexcept {
+    for (uint32_t I = 0; I < ExprCount; ++I) {
+      if (Exprs[I].Valid && Exprs[I].Dst == Reg) { return &Exprs[I]; }
+    }
+    return nullptr;
+  }
+  void Invalidate(Register Clobbered) noexcept {
+    for (uint32_t I = 0; I < ExprCount; ++I) {
+      if (Exprs[I].Valid && (Exprs[I].Dst == Clobbered || Exprs[I].Base == Clobbered || Exprs[I].Index == Clobbered)) {
+        Exprs[I].Valid = false;
+      }
+    }
+  }
+  bool Set(Register Dst, Register Base, Register Idx, uint64_t Off) noexcept {
+    Invalidate(Dst);
+    for (uint32_t I = 0; I < ExprCount; ++I) {
+      if (!Exprs[I].Valid) { Exprs[I] = {true, Dst, Base, Idx, Off}; return true; }
+    }
+    if (ExprCount < Cap) { Exprs[ExprCount++] = {true, Dst, Base, Idx, Off}; return true; }
+    return false;
+  }
+  bool Resolve(Register Reg, Register ExtraIdx, uint64_t ExtraOff,
+               Register& OutBase, Register& OutIdx, uint64_t& OutOff) const noexcept {
+    if (const AddrExpr* E = Lookup(Reg)) {
+      if (ExtraIdx.AsRegClass() != IR::RegClass::Invalid && E->Index.AsRegClass() != IR::RegClass::Invalid) {
+        return false;
+      }
+      OutBase = E->Base;
+      OutIdx = (E->Index.AsRegClass() != IR::RegClass::Invalid) ? E->Index : ExtraIdx;
+      OutOff = E->Off + ExtraOff;
+      return true;
+    }
+    OutBase = Reg;
+    OutIdx = ExtraIdx;
+    OutOff = ExtraOff;
+    return true;
+  }
+};
+template <typename WasmBuilder>
+inline void EmitBurstDivStride(WasmBuilder& Fn, uint32_t StrideBytes, uint32_t StrideShift) {
+  if (StrideShift != 0U) { Fn.I64Const(static_cast<int64_t>(StrideShift)); Fn.I64ShrU(); }
+  else { Fn.I64Const(static_cast<int64_t>(StrideBytes)); Fn.I64DivU(); }
+}
+template <typename WasmBuilder>
+inline void EmitBurstMulStride(WasmBuilder& Fn, uint32_t StrideBytes, uint32_t StrideShift) {
+  if (StrideShift != 0U) { Fn.I64Const(static_cast<int64_t>(StrideShift)); Fn.I64Shl(); }
+  else { Fn.I64Const(static_cast<int64_t>(StrideBytes)); Fn.I64Mul(); }
+}
+template <typename WasmBuilder>
+inline void EmitBurstMinInto(WasmBuilder& Fn, uint32_t DstL, uint32_t OtherL) {
+  Fn.LocalGet(DstL); Fn.LocalGet(OtherL);
+  Fn.LocalGet(DstL); Fn.LocalGet(OtherL);
+  Fn.I64LtU(); Fn.Select(); Fn.LocalSet(DstL);
+}
+} // namespace
+
+void EmitDualStreamVectorCopyLoopPrefix(LoweringContext& Context, IR::Ref Block) {
+  if (!Context.SystemImports || !Context.FastMem || !Context.HasHoistedPageCache ||
+      !Context.HasLocalBudget || Context.GuestAddressSize != IR::OpSize::i64Bit) {
+    return;
+  }
+  const uint32_t InsnsPerIter = Context.CurrentBlockGuestInsns;
+  if (InsnsPerIter == 0U) {
+    return;
+  }
+
+  auto& IR = Context.IR;
+  auto IsGPR = IsBurstGPR;
+  auto IsFPR = IsBurstFPR;
+  auto TryConst64 = [&](IR::OrderedNodeWrapper W, uint64_t& Out) noexcept { return TryBurstConst64(IR, W, Out); };
+  BurstAddrTracker<24> Tracker;
+  auto LookupExpr = [&](Register Reg) noexcept { return Tracker.Lookup(Reg); };
+  auto InvalidateExpr = [&](Register Clobbered) noexcept { Tracker.Invalidate(Clobbered); };
+  auto SetExpr = [&](Register Dst, Register Base, Register Idx, uint64_t Off) noexcept { return Tracker.Set(Dst, Base, Idx, Off); };
+  auto ResolveAddr = [&](Register Reg, Register ExtraIdx, uint64_t ExtraOff,
+                         Register& OutBase, Register& OutIdx, uint64_t& OutOff) noexcept { return Tracker.Resolve(Reg, ExtraIdx, ExtraOff, OutBase, OutIdx, OutOff); };
+
+  struct MemItem {
+    Register Base {Register::Invalid()};
+    Register Index {Register::Invalid()};
+    Register Xmm {Register::Invalid()};
+    int64_t Off {0};
+  };
+  std::array<MemItem, kDualStreamMaxOps> Loads {};
+  std::array<MemItem, kDualStreamMaxOps> Stores {};
+  uint32_t NumLoads = 0;
+  uint32_t NumStores = 0;
+
+  struct RegisterCopy {
+    Register Dst {Register::Invalid()};
+    Register Src {Register::Invalid()};
+  };
+  std::array<RegisterCopy, 16> Copies {};
+  uint32_t CopyCount = 0;
+
+  struct AlignEntry {
+    Register Base {Register::Invalid()};
+    Register Index {Register::Invalid()};
+    int64_t Off {0};
+    uint32_t Mask {0};
+  };
+  std::array<AlignEntry, 8> AlignEntries {};
+  uint32_t AlignCount = 0;
+
+  struct AddUpdate {
+    Register Out {Register::Invalid()};
+    Register Src {Register::Invalid()};
+    Register StrideReg {Register::Invalid()};
+    int64_t SignedStep {0};   // +Stride or -Stride when !HasStrideReg; sign (+1/-1) when HasStrideReg
+    bool HasStrideReg {false};
+    IR::OpSize Size {IR::OpSize::i64Bit};
+    uint32_t LoadCountAt {0};
+    uint32_t StoreCountAt {0};
+  };
+  std::array<AddUpdate, 4> AddUpdates {};
+  uint32_t AddUpdateCount = 0;
+
+  struct PendingSubUpdate {
+    bool Active {false};
+    Register Base {Register::Invalid()};
+    Register Out {Register::Invalid()};
+    int64_t SignedStep {0};
+    uint32_t LoadCountAt {0};
+    uint32_t StoreCountAt {0};
+  };
+  PendingSubUpdate PendingPtrSub {};
+
+  Register SubOut {Register::Invalid()};
+  Register SubSrc1 {Register::Invalid()};
+  Register SubSrc2Reg {Register::Invalid()};
+  Register SubAssignedReg {Register::Invalid()};
+  uint64_t SubImm {0};
+  bool SubHasImm {false};
+  bool SubIsCmpOnly {false};
+  IR::OpSize SubSize {IR::OpSize::i64Bit};
+  bool SawSub = false;
+  IR::CondClass JumpCond {};
+  bool SawCondJump = false;
+  Register AfXorDst {Register::Invalid()};
+  Register AfXorSrc1 {Register::Invalid()};
+  Register AfXorSrc2 {Register::Invalid()};
+  uint64_t AfXorImm {0};
+  bool AfXorHasImm {false};
+  bool AfXorSeen {false};
+  bool AfXorConsumedByStoreAF {false};
+  IR::OpSize AfXorSize {IR::OpSize::i64Bit};
+  uint32_t CarryInvertCount = 0;
+
+  for (auto [Node, Op] : IR.GetCode(Block)) {
+    // Z2 W341: OP_ENDBLOCK (and trailing metadata) ALWAYS follows OP_CONDJUMP.
+    // Check `SawCondJump` only on non-metadata ops below so a matched block
+    // never aborts on its own OP_ENDBLOCK!
+    switch (Op->Op) {
+    case IR::OP_BEGINBLOCK:
+    case IR::OP_ENDBLOCK:
+    case IR::OP_GUESTOPCODE:
+    case IR::OP_INVALIDATEFLAGS:
+    case IR::OP_INLINECONSTANT:
+    case IR::OP_CONSTANT:
+    case IR::OP_LOADREGISTER:
+    case IR::OP_STOREPF:
+    case IR::OP_PREFETCH:
+      continue;
+    case IR::OP_STOREAF: {
+      if (SawCondJump) {
+        return;
+      }
+      if (AfXorSeen && !AfXorConsumedByStoreAF) {
+        const auto* SAF = IR.GetOp<IR::IROp_StoreAF>(Node);
+        if (SAF && Operand(SAF->Value) == AfXorDst) {
+          AfXorConsumedByStoreAF = true;
+        }
+      }
+      continue;
+    }
+    case IR::OP_CARRYINVERT: {
+      if (SawCondJump) {
+        return;
+      }
+      if (SawSub) {
+        ++CarryInvertCount;
+      }
+      continue;
+    }
+    case IR::OP_STOREREGISTER: {
+      // Z2 W341: Capture `OP_SUBWITHFLAGS -> GuestPFRegister` followed by
+      // `OP_STOREREGISTER(rcx, GuestPFRegister)` (exact countdown lowering,
+      // cf. IRCompiler.cpp:5966 & W340 countdown 00037d).
+      const auto* SR = IR.GetOp<IR::IROp_StoreRegister>(Node);
+      const Register Dst(Node);
+      const Register Src = SR ? Operand(SR->Value) : Register::Invalid();
+      if (PendingPtrSub.Active && !SawCondJump) {
+        const bool SrcIsSubOut =
+          (Src == PendingPtrSub.Out) ||
+          (Src.AsRegClass() == IR::RegClass::GPRFixed && Src.Reg == GuestPFRegister &&
+           PendingPtrSub.Out.AsRegClass() == IR::RegClass::GPRFixed && PendingPtrSub.Out.Reg == GuestPFRegister);
+        if (Dst == PendingPtrSub.Base && SrcIsSubOut && AddUpdateCount < AddUpdates.size()) {
+          InvalidateExpr(Dst);
+          AddUpdates[AddUpdateCount++] = {Dst, Dst, Register::Invalid(), PendingPtrSub.SignedStep,
+                                          false, IR::OpSize::i64Bit, PendingPtrSub.LoadCountAt,
+                                          PendingPtrSub.StoreCountAt};
+          PendingPtrSub.Active = false;
+        }
+        continue;
+      }
+      if (SawSub && !SawCondJump && !SubIsCmpOnly && SubHasImm) {
+        const bool SrcIsSubOut =
+          (Src == SubOut) ||
+          (Src.AsRegClass() == IR::RegClass::GPRFixed && Src.Reg == GuestPFRegister &&
+           SubOut.AsRegClass() == IR::RegClass::GPRFixed && SubOut.Reg == GuestPFRegister);
+        if (Dst == SubSrc1 && SrcIsSubOut) {
+          SubAssignedReg = Dst;
+        }
+      }
+      continue;
+    }
+    case IR::OP_WASMCHECKALIGNMENT: {
+      if (SawCondJump) {
+        return;
+      }
+      const auto* Al = IR.GetOp<IR::IROp_WasmCheckAlignment>(Node);
+      if (!Al || Al->Alignment == 0 || Al->Alignment > 16 || (Al->Alignment & (Al->Alignment - 1U)) != 0) {
+        return;
+      }
+      const Register AR = Operand(Al->Addr);
+      if (!IsGPR(AR)) {
+        return;
+      }
+      Register Base = Register::Invalid();
+      Register Idx = Register::Invalid();
+      uint64_t Off = 0;
+      if (!ResolveAddr(AR, Register::Invalid(), 0, Base, Idx, Off)) {
+        return;
+      }
+      bool Seen = false;
+      const uint32_t Mask = Al->Alignment - 1U;
+      const int64_t SOff = static_cast<int64_t>(Off);
+      for (uint32_t I = 0; I < AlignCount; ++I) {
+        if (AlignEntries[I].Base == Base && AlignEntries[I].Index == Idx &&
+            ((static_cast<uint64_t>(AlignEntries[I].Off - SOff)) & Mask) == 0ULL) {
+          AlignEntries[I].Mask = std::max(AlignEntries[I].Mask, Mask);
+          Seen = true;
+          break;
+        }
+      }
+      if (!Seen) {
+        if (AlignCount == AlignEntries.size()) {
+          return;
+        }
+        AlignEntries[AlignCount++] = {Base, Idx, SOff, Mask};
+      }
+      continue;
+    }
+    case IR::OP_COPY: {
+      if (SawCondJump) {
+        return;
+      }
+      const Register Dst(Node);
+      const auto* Cp = IR.GetOp<IR::IROp_Copy>(Node);
+      if (!Cp) {
+        return;
+      }
+      const Register Src = Operand(Cp->Source);
+      // Z2 W351: Flush `OP_SUBWITHFLAGS -> PF` pointer update (`sub rsi, -0x40` / `sub rdi, 0x30`)
+      // and allow the adjacent `OP_COPY(GuestAFRegister, Base)` AF operand snapshot.
+      if (PendingPtrSub.Active) {
+        if (Dst.AsRegClass() == IR::RegClass::GPRFixed && Dst.Reg == GuestAFRegister &&
+            Src == PendingPtrSub.Base) {
+          continue;
+        }
+        const bool SrcIsSubOut =
+          (Src == PendingPtrSub.Out) ||
+          (Src.AsRegClass() == IR::RegClass::GPRFixed && Src.Reg == GuestPFRegister &&
+           PendingPtrSub.Out.AsRegClass() == IR::RegClass::GPRFixed && PendingPtrSub.Out.Reg == GuestPFRegister);
+        if (Dst == PendingPtrSub.Base && SrcIsSubOut && AddUpdateCount < AddUpdates.size()) {
+          InvalidateExpr(Dst);
+          AddUpdates[AddUpdateCount++] = {Dst, Dst, Register::Invalid(), PendingPtrSub.SignedStep,
+                                          false, IR::OpSize::i64Bit, PendingPtrSub.LoadCountAt,
+                                          PendingPtrSub.StoreCountAt};
+          PendingPtrSub.Active = false;
+          continue;
+        }
+      }
+      // Z2 W341: Allow GPR `OP_COPY(rcx, SubOut/PF)` after `OP_SUBWITHFLAGS`.
+      if (SawSub && !SubIsCmpOnly && SubHasImm && IsGPR(Dst) && Dst == SubSrc1 &&
+          ((Src == SubOut) ||
+           (Src.AsRegClass() == IR::RegClass::GPRFixed && Src.Reg == GuestPFRegister &&
+            SubOut.AsRegClass() == IR::RegClass::GPRFixed && SubOut.Reg == GuestPFRegister))) {
+        SubAssignedReg = Dst;
+        continue;
+      }
+      if (!IsFPR(Dst) || CopyCount == Copies.size()) {
+        return;
+      }
+      Copies[CopyCount++] = {Dst, Src};
+      continue;
+    }
+    case IR::OP_BFE: {
+      if (SawCondJump) {
+        return;
+      }
+      const auto* Bfe = IR.GetOp<IR::IROp_Bfe>(Node);
+      const Register Out(Node);
+      if (Bfe && IsGPR(Out) && Operand(Bfe->Src) == Out && Bfe->lsb == 0 && Bfe->Width == 32) {
+        continue;
+      }
+      return;
+    }
+    case IR::OP_LOADMEM:
+    case IR::OP_WASMLOADMEM: {
+      if (SawCondJump || Op->Size != IR::OpSize::i128Bit || NumLoads >= kDualStreamMaxOps || NumStores > 0) {
+        return;
+      }
+      const auto* Ld = (Op->Op == IR::OP_LOADMEM) ? IR.GetOp<IR::IROp_LoadMem>(Node) : nullptr;
+      const auto* WLd = (Op->Op == IR::OP_WASMLOADMEM) ? IR.GetOp<IR::IROp_WasmLoadMem>(Node) : nullptr;
+      const IR::RegClass Cls = Ld ? Ld->Class : WLd->Class;
+      const uint8_t Scale = Ld ? Ld->OffsetScale : WLd->OffsetScale;
+      const IR::OrderedNodeWrapper AddrW = Ld ? Ld->Addr : WLd->Addr;
+      const IR::OrderedNodeWrapper OffW = Ld ? Ld->Offset : WLd->Offset;
+      if (Cls != IR::RegClass::FPR || (!OffW.IsInvalid() && Scale != 1)) {
+        return;
+      }
+      uint64_t Off = 0;
+      Register ExtraIdx = Register::Invalid();
+      if (!TryConst64(OffW, Off)) {
+        ExtraIdx = Operand(OffW);
+        if (!IsGPR(ExtraIdx)) {
+          return;
+        }
+      }
+      const Register AddrR = Operand(AddrW);
+      const Register DstXmm(Node);
+      if (!IsGPR(AddrR) || !IsFPR(DstXmm)) {
+        return;
+      }
+      Register Base = Register::Invalid();
+      Register Idx = Register::Invalid();
+      uint64_t ResolvedOff = 0;
+      if (!ResolveAddr(AddrR, ExtraIdx, Off, Base, Idx, ResolvedOff)) {
+        return;
+      }
+      Loads[NumLoads++] = {Base, Idx, DstXmm, static_cast<int64_t>(ResolvedOff)};
+      continue;
+    }
+    case IR::OP_VSTORENONTEMPORAL: {
+      // Z2 W351: Real glibc SSSE3/SSE2 large memcpy uses `movntps`/`movntdq`
+      // (`OP_VSTORENONTEMPORAL`, always i128Bit, signed int8_t Offset, ALWAYS
+      // requires strict 16B alignment #GP-before-#PF per VectorNonTemporalOps.cpp:71).
+      if (SawCondJump || Op->Size != IR::OpSize::i128Bit || NumLoads < 2 || NumStores >= NumLoads || SawSub) {
+        return;
+      }
+      const auto* NT = IR.GetOp<IR::IROp_VStoreNonTemporal>(Node);
+      if (!NT) {
+        return;
+      }
+      const Register AddrR = Operand(NT->Addr);
+      const Register ValXmm = Operand(NT->Value);
+      if (!IsGPR(AddrR) || !IsFPR(ValXmm)) {
+        return;
+      }
+      Register Base = Register::Invalid();
+      Register Idx = Register::Invalid();
+      uint64_t ResolvedOff = 0;
+      if (!ResolveAddr(AddrR, Register::Invalid(), static_cast<uint64_t>(static_cast<int64_t>(NT->Offset)),
+                       Base, Idx, ResolvedOff)) {
+        return;
+      }
+      const int64_t SOff = static_cast<int64_t>(ResolvedOff);
+      // Record implicit strict 16B alignment check (#GP before #PF).
+      bool Seen = false;
+      for (uint32_t I = 0; I < AlignCount; ++I) {
+        if (AlignEntries[I].Base == Base && AlignEntries[I].Index == Idx &&
+            ((static_cast<uint64_t>(AlignEntries[I].Off - SOff)) & 15ULL) == 0ULL) {
+          AlignEntries[I].Mask = 15U;
+          Seen = true;
+          break;
+        }
+      }
+      if (!Seen) {
+        if (AlignCount == AlignEntries.size()) {
+          return;
+        }
+        AlignEntries[AlignCount++] = {Base, Idx, SOff, 15U};
+      }
+      Stores[NumStores++] = {Base, Idx, ValXmm, SOff};
+      continue;
+    }
+    case IR::OP_STOREMEM: {
+      if (SawCondJump || Op->Size != IR::OpSize::i128Bit || NumLoads < 2 || NumStores >= NumLoads || SawSub) {
+        return;
+      }
+      const auto* St = IR.GetOp<IR::IROp_StoreMem>(Node);
+      if (!St || St->Class != IR::RegClass::FPR || (!St->Offset.IsInvalid() && St->OffsetScale != 1)) {
+        return;
+      }
+      uint64_t Off = 0;
+      Register ExtraIdx = Register::Invalid();
+      if (!TryConst64(St->Offset, Off)) {
+        ExtraIdx = Operand(St->Offset);
+        if (!IsGPR(ExtraIdx)) {
+          return;
+        }
+      }
+      const Register AddrR = Operand(St->Addr);
+      const Register ValXmm = Operand(St->Value);
+      if (!IsGPR(AddrR) || !IsFPR(ValXmm)) {
+        return;
+      }
+      Register Base = Register::Invalid();
+      Register Idx = Register::Invalid();
+      uint64_t ResolvedOff = 0;
+      if (!ResolveAddr(AddrR, ExtraIdx, Off, Base, Idx, ResolvedOff)) {
+        return;
+      }
+      Stores[NumStores++] = {Base, Idx, ValXmm, static_cast<int64_t>(ResolvedOff)};
+      continue;
+    }
+    case IR::OP_ADD: {
+      if (SawCondJump || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit)) {
+        return;
+      }
+      const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
+      const Register Out(Node);
+      if (!IsGPR(Out)) {
+        return;
+      }
+      uint64_t Imm = 0;
+      Register R1 = Operand(Add->Src1);
+      Register R2 = Operand(Add->Src2);
+      auto HandleRegPlusImm = [&](Register BaseR, uint64_t C) noexcept -> bool {
+        if (Out == BaseR && LookupExpr(Out) == nullptr) {
+          if (NumLoads < 2 || AddUpdateCount == AddUpdates.size()) {
+            return false;
+          }
+          InvalidateExpr(Out);
+          AddUpdates[AddUpdateCount++] = {Out, BaseR, Register::Invalid(), static_cast<int64_t>(C),
+                                          false, Op->Size, NumLoads, NumStores};
+          return true;
+        }
+        if (Op->Size != IR::OpSize::i64Bit) {
+          return false;
+        }
+        Register Base = Register::Invalid();
+        Register Idx = Register::Invalid();
+        uint64_t ResolvedOff = 0;
+        if (!ResolveAddr(BaseR, Register::Invalid(), C, Base, Idx, ResolvedOff)) {
+          return false;
+        }
+        return SetExpr(Out, Base, Idx, ResolvedOff);
+      };
+      if (TryConst64(Add->Src2, Imm) && IsGPR(R1)) {
+        if (!HandleRegPlusImm(R1, Imm)) {
+          return;
+        }
+      } else if (TryConst64(Add->Src1, Imm) && IsGPR(R2)) {
+        if (!HandleRegPlusImm(R2, Imm)) {
+          return;
+        }
+      } else if (Op->Size == IR::OpSize::i64Bit && IsGPR(R1) && IsGPR(R2)) {
+        // Z2 W351: Loop-invariant GPR stride pointer update (`add rdi, rdx; add rsi, rdx`).
+        // Guarded at burst entry by `if (StrideReg != StrideBytes) br $done`.
+        const bool IsSelfUpdateR1 = (Out == R1 && LookupExpr(Out) == nullptr && NumLoads >= 2 && NumStores == NumLoads);
+        const bool IsSelfUpdateR2 = (Out == R2 && LookupExpr(Out) == nullptr && NumLoads >= 2 && NumStores == NumLoads);
+        if ((IsSelfUpdateR1 || IsSelfUpdateR2) && R1 != R2 && AddUpdateCount < AddUpdates.size()) {
+          const Register StrideR = IsSelfUpdateR1 ? R2 : R1;
+          InvalidateExpr(Out);
+          AddUpdates[AddUpdateCount++] = {Out, Out, StrideR, 1, true, Op->Size, NumLoads, NumStores};
+          continue;
+        }
+        // Indexed address temp: supports both `rsi + rcx` AND `(rsi + 16) + rcx`.
+        const auto* E1 = LookupExpr(R1);
+        const auto* E2 = LookupExpr(R2);
+        if (E1 && !E2 && E1->Index.AsRegClass() == IR::RegClass::Invalid) {
+          if (!SetExpr(Out, E1->Base, R2, E1->Off)) {
+            return;
+          }
+        } else if (E2 && !E1 && E2->Index.AsRegClass() == IR::RegClass::Invalid) {
+          if (!SetExpr(Out, E2->Base, R1, E2->Off)) {
+            return;
+          }
+        } else if (!E1 && !E2) {
+          if (!SetExpr(Out, R1, R2, 0)) {
+            return;
+          }
+        } else {
+          return;
+        }
+      } else {
+        return;
+      }
+      continue;
+    }
+    case IR::OP_XOR: {
+      // Z2 W345: Allow x86_64 AF helper `OP_XOR(src, end)` emitted by
+      // `cmp rsi, rdx` in glibc SSE2 Shape C loops (cf. EmitPtrSumLoopPrefix
+      // & IRCompiler.cpp:6355). Strictly bound to one AF helper immediately
+      // before OP_SUBNZCV/OP_SUBWITHFLAGS/OP_SUB, writing GuestAFRegister or
+      // a temp GPR consumed by OP_STOREAF, with matching operands verified below.
+      if (SawCondJump || SawSub || AfXorSeen || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit) ||
+          NumLoads < 2 || NumStores != NumLoads) {
+        return;
+      }
+      const auto* XorOp = IR.GetOp<IR::IROp_Xor>(Node);
+      const Register Out(Node);
+      const bool DstIsAF = (Out.AsRegClass() == IR::RegClass::GPRFixed && Out.Reg == GuestAFRegister);
+      if (!XorOp || (!DstIsAF && !IsGPR(Out))) {
+        return;
+      }
+      const Register S1 = Operand(XorOp->Src1);
+      if (!IsGPR(S1)) {
+        return;
+      }
+      uint64_t Imm = 0;
+      if (TryConst64(XorOp->Src2, Imm)) {
+        AfXorImm = Imm;
+        AfXorHasImm = true;
+      } else {
+        const Register S2 = Operand(XorOp->Src2);
+        if (!IsGPR(S2)) {
+          return;
+        }
+        AfXorSrc2 = S2;
+        AfXorHasImm = false;
+      }
+      InvalidateExpr(Out);
+      AfXorDst = Out;
+      AfXorSrc1 = S1;
+      AfXorSize = Op->Size;
+      AfXorSeen = true;
+      AfXorConsumedByStoreAF = DstIsAF;
+      continue;
+    }
+    case IR::OP_SUBNZCV:
+    case IR::OP_SUBWITHFLAGS:
+    case IR::OP_SUB: {
+      if (SawCondJump || SawSub || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit) ||
+          NumLoads < 2) {
+        return;
+      }
+      const Register Out(Node);
+      const IR::OrderedNodeWrapper S1W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src1
+        : ((Op->Op == IR::OP_SUBWITHFLAGS)
+             ? IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src1
+             : IR.GetOp<IR::IROp_Sub>(Node)->Src1);
+      const IR::OrderedNodeWrapper S2W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src2
+        : ((Op->Op == IR::OP_SUBWITHFLAGS)
+             ? IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src2
+             : IR.GetOp<IR::IROp_Sub>(Node)->Src2);
+      const Register S1 = Operand(S1W);
+      if (!IsGPR(S1)) {
+        return;
+      }
+      uint64_t Imm = 0;
+      const bool HasImm = TryConst64(S2W, Imm);
+      const Register S2Reg = HasImm ? Register::Invalid() : Operand(S2W);
+      if (!HasImm && !IsGPR(S2Reg)) {
+        return;
+      }
+      // Z2 W351: Handle real glibc pointer updates encoded as `sub reg, -Stride`
+      // (forward +Stride, e.g. SSE2 memcpy 0xba850) or `sub reg, +Stride`
+      // (backward -Stride, e.g. SSSE3 memmove 0x1a4f40), including both direct
+      // `Out == S1` AND `OP_SUBWITHFLAGS -> PF` followed by `StoreRegister/Copy`
+      // AND interleaved SrcReg updates emitted between loads and stores!
+      if (PendingPtrSub.Active) {
+        return;
+      }
+      const bool IsKnownMemBase =
+        (S1 == Loads[0].Base) || (NumStores > 0 && S1 == Stores[0].Base);
+      if (Op->Op != IR::OP_SUBNZCV && Op->Size == IR::OpSize::i64Bit &&
+          IsKnownMemBase && LookupExpr(S1) == nullptr && AddUpdateCount < AddUpdates.size()) {
+        if (Out == S1) {
+          if (HasImm) {
+            InvalidateExpr(Out);
+            AddUpdates[AddUpdateCount++] = {Out, S1, Register::Invalid(), -static_cast<int64_t>(Imm),
+                                            false, Op->Size, NumLoads, NumStores};
+            CarryInvertCount = 0;
+            continue;
+          }
+          if (S2Reg != S1 && NumStores == NumLoads) {
+            InvalidateExpr(Out);
+            AddUpdates[AddUpdateCount++] = {Out, S1, S2Reg, -1, true, Op->Size, NumLoads, NumStores};
+            CarryInvertCount = 0;
+            continue;
+          }
+        } else if (Op->Op == IR::OP_SUBWITHFLAGS && HasImm) {
+          PendingPtrSub = {true, S1, Out, -static_cast<int64_t>(Imm), NumLoads, NumStores};
+          CarryInvertCount = 0;
+          continue;
+        }
+      }
+      if (NumStores != NumLoads) {
+        return;
+      }
+      if (HasImm) {
+        SubImm = Imm;
+        SubHasImm = true;
+      } else {
+        SubSrc2Reg = S2Reg;
+        SubHasImm = false;
+      }
+      SubOut = Out;
+      SubSrc1 = S1;
+      SubSize = Op->Size;
+      SubIsCmpOnly = (Op->Op == IR::OP_SUBNZCV);
+      if (!SubIsCmpOnly && Out == S1) {
+        SubAssignedReg = S1;
+      }
+      SawSub = true;
+      CarryInvertCount = 0;
+      continue;
+    }
+    case IR::OP_CONDJUMP: {
+      if (SawCondJump || !SawSub || NumLoads < 2 || NumStores != NumLoads) {
+        return;
+      }
+      const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Node);
+      if (!Branch || !Branch->FromNZCV) {
+        return;
+      }
+      IR::CondClass EffCond = Branch->Cond;
+      if ((CarryInvertCount & 1U) != 0U) {
+        if (EffCond == IR::CondClass::ULT) {
+          EffCond = IR::CondClass::UGE;
+        } else if (EffCond == IR::CondClass::UGE) {
+          EffCond = IR::CondClass::ULT;
+        }
+      }
+      const auto SelfID = IR.WrapNode(Block).ID().Value;
+      if (Branch->TrueBlock.ID().Value == SelfID &&
+          (EffCond == IR::CondClass::NEQ || EffCond == IR::CondClass::ULT || EffCond == IR::CondClass::UGT)) {
+        JumpCond = EffCond;
+        SawCondJump = true;
+        continue;
+      }
+      if (Branch->FalseBlock.ID().Value == SelfID &&
+          (EffCond == IR::CondClass::EQ || EffCond == IR::CondClass::UGE || EffCond == IR::CondClass::ULE)) {
+        JumpCond = (EffCond == IR::CondClass::EQ)
+          ? IR::CondClass::NEQ
+          : ((EffCond == IR::CondClass::UGE) ? IR::CondClass::ULT : IR::CondClass::UGT);
+        SawCondJump = true;
+        continue;
+      }
+      return;
+    }
+    default:
+      return;
+    }
+  }
+
+  if (!SawCondJump || PendingPtrSub.Active || NumLoads < 2 || NumLoads > kDualStreamMaxOps || NumStores != NumLoads) {
+    return;
+  }
+  const uint32_t StrideBytes = NumLoads * kDualStreamVecWidth;
+  const Register SrcReg = Loads[0].Base;
+  const Register DstReg = Stores[0].Base;
+  const Register SrcIdx = Loads[0].Index;
+  const Register DstIdx = Stores[0].Index;
+  if (!IsGPR(SrcReg) || !IsGPR(DstReg)) {
+    return;
+  }
+  if (AfXorSeen) {
+    const bool DstIsAF = (AfXorDst.AsRegClass() == IR::RegClass::GPRFixed && AfXorDst.Reg == GuestAFRegister);
+    if (!AfXorConsumedByStoreAF || AfXorSize != SubSize || AfXorHasImm != SubHasImm) {
+      return;
+    }
+    if (!DstIsAF &&
+        (AfXorDst == SrcReg || AfXorDst == DstReg || AfXorDst == SrcIdx || AfXorDst == DstIdx ||
+         AfXorDst == SubSrc1 || (!SubHasImm && AfXorDst == SubSrc2Reg))) {
+      return;
+    }
+    if (AfXorHasImm) {
+      if (AfXorSrc1 != SubSrc1 || AfXorImm != SubImm) {
+        return;
+      }
+    } else {
+      const bool SameOrder = (AfXorSrc1 == SubSrc1 && AfXorSrc2 == SubSrc2Reg);
+      const bool SwapOrder = (AfXorSrc1 == SubSrc2Reg && AfXorSrc2 == SubSrc1);
+      if (!SameOrder && !SwapOrder) {
+        return;
+      }
+    }
+  }
+
+  enum class LoopShape : uint8_t { None = 0, Countdown, IndexedCmpImm, PtrCmpReg };
+  LoopShape Shape = LoopShape::None;
+  Register CntOrIdxOrCmpReg = Register::Invalid();
+  Register EndReg = Register::Invalid();
+  Register StrideReg = Register::Invalid();
+  bool HasStrideReg = false;
+  int64_t StepSign = 1;
+  uint64_t CmpLimit = 0;
+  bool NeedModCheck = true;
+
+  const bool IsIndexed =
+    SrcIdx.AsRegClass() != IR::RegClass::Invalid || DstIdx.AsRegClass() != IR::RegClass::Invalid;
+  if (IsIndexed) {
+    // Shape B (oversight/20261227-isa/fixed.S::ssecopy):
+    //   movdqa xmm0..N-1, [src+idx+{base..}]; movdqa [dst+idx+{base..}], xmm0..N-1;
+    //   add idx32/idx64, Stride; cmp idx32/idx64, Limit; jne/jb self
+    if (SrcIdx.AsRegClass() == IR::RegClass::Invalid || DstIdx != SrcIdx ||
+        SrcIdx == SrcReg || SrcIdx == DstReg) {
+      return;
+    }
+    if (AddUpdateCount != 1U || AddUpdates[0].HasStrideReg || AddUpdates[0].Out != SrcIdx ||
+        AddUpdates[0].Src != SrcIdx || AddUpdates[0].SignedStep != static_cast<int64_t>(StrideBytes) ||
+        AddUpdates[0].StoreCountAt != NumLoads) {
+      return;
+    }
+    if (!SubHasImm || SubSrc1 != SrcIdx || SubOut == SrcIdx) {
+      return;
+    }
+    if (SubImm == 0ULL || SubImm > 0x10000000ULL || (JumpCond != IR::CondClass::NEQ && JumpCond != IR::CondClass::ULT)) {
+      return;
+    }
+    Shape = LoopShape::IndexedCmpImm;
+    CntOrIdxOrCmpReg = SrcIdx;
+    CmpLimit = SubImm;
+    StepSign = 1;
+    NeedModCheck = (JumpCond == IR::CondClass::NEQ);
+  } else {
+    // Non-indexed Shape A or Shape C (forward +Stride or backward -Stride,
+    // immediate OR loop-invariant GPR stride, incl. interleaved Src update
+    // emitted between loads and stores when SrcReg != DstReg).
+    if (AddUpdateCount != 2U) {
+      return;
+    }
+    bool SawSrcAdd = false;
+    bool SawDstAdd = false;
+    const bool FirstHasReg = AddUpdates[0].HasStrideReg;
+    const Register FirstReg = AddUpdates[0].StrideReg;
+    const int64_t FirstStep = AddUpdates[0].SignedStep;
+    const int64_t FirstSign = (FirstStep > 0) ? 1 : ((FirstStep < 0) ? -1 : 0);
+    if (FirstSign == 0) {
+      return;
+    }
+    if (FirstHasReg) {
+      if (FirstStep != 1 && FirstStep != -1) {
+        return;
+      }
+      if (!IsGPR(FirstReg) || FirstReg == SrcReg || FirstReg == DstReg ||
+          FirstReg == SubAssignedReg || (AfXorSeen && FirstReg == AfXorDst)) {
+        return;
+      }
+      StrideReg = FirstReg;
+      HasStrideReg = true;
+    } else if (FirstStep != static_cast<int64_t>(StrideBytes) &&
+               FirstStep != -static_cast<int64_t>(StrideBytes)) {
+      return;
+    }
+    StepSign = FirstSign;
+
+    for (uint32_t I = 0; I < AddUpdateCount; ++I) {
+      const auto& U = AddUpdates[I];
+      if (U.Size != IR::OpSize::i64Bit || U.HasStrideReg != FirstHasReg ||
+          U.SignedStep != FirstStep || (FirstHasReg && U.StrideReg != FirstReg)) {
+        return;
+      }
+      if (U.LoadCountAt != NumLoads) {
+        return;
+      }
+      if (!SawSrcAdd && U.Out == SrcReg && U.Src == SrcReg) {
+        if (SrcReg == DstReg && U.StoreCountAt != NumLoads) {
+          return;
+        }
+        if (U.StoreCountAt != 0U && U.StoreCountAt != NumLoads) {
+          return;
+        }
+        SawSrcAdd = true;
+      } else if (!SawDstAdd && U.Out == DstReg && U.Src == DstReg) {
+        if (U.StoreCountAt != NumLoads) {
+          return;
+        }
+        SawDstAdd = true;
+      } else {
+        return;
+      }
+    }
+    if (!SawSrcAdd || !SawDstAdd) {
+      return;
+    }
+    if (SubHasImm && SubAssignedReg == SubSrc1 && SubImm == StrideBytes && SubSize == IR::OpSize::i64Bit &&
+        JumpCond == IR::CondClass::NEQ && StepSign == 1 && !HasStrideReg &&
+        SubSrc1 != SrcReg && SubSrc1 != DstReg && IsGPR(SubSrc1)) {
+      // Shape A: sub cnt, Stride; jnz self
+      Shape = LoopShape::Countdown;
+      CntOrIdxOrCmpReg = SubSrc1;
+      NeedModCheck = true;
+    } else if (!SubHasImm && SubAssignedReg != SubSrc1 && SubSize == IR::OpSize::i64Bit) {
+      // Shape C (canonical glibc SSE2/SSSE3 forward & backward):
+      //   Forward:  cmp ptr, end; jne/jb  OR  cmp end, ptr; jne/ja
+      //   Backward: cmp ptr, end; jne/ja  OR  cmp end, ptr; jne/jb
+      const bool S1IsPtr = (SubSrc1 == SrcReg || SubSrc1 == DstReg);
+      const bool S2IsPtr = (SubSrc2Reg == SrcReg || SubSrc2Reg == DstReg);
+      if (S1IsPtr && !S2IsPtr && IsGPR(SubSrc2Reg) &&
+          ((StepSign == 1 && (JumpCond == IR::CondClass::NEQ || JumpCond == IR::CondClass::ULT)) ||
+           (StepSign == -1 && (JumpCond == IR::CondClass::NEQ || JumpCond == IR::CondClass::UGT)))) {
+        Shape = LoopShape::PtrCmpReg;
+        CntOrIdxOrCmpReg = SubSrc1;
+        EndReg = SubSrc2Reg;
+        NeedModCheck = (JumpCond == IR::CondClass::NEQ);
+      } else if (!S1IsPtr && S2IsPtr && IsGPR(SubSrc1) &&
+                 ((StepSign == 1 && (JumpCond == IR::CondClass::NEQ || JumpCond == IR::CondClass::UGT)) ||
+                  (StepSign == -1 && (JumpCond == IR::CondClass::NEQ || JumpCond == IR::CondClass::ULT)))) {
+        Shape = LoopShape::PtrCmpReg;
+        CntOrIdxOrCmpReg = SubSrc2Reg;
+        EndReg = SubSrc1;
+        NeedModCheck = (JumpCond == IR::CondClass::NEQ);
+      } else {
+        return;
+      }
+      if (HasStrideReg && StrideReg == EndReg) {
+        return;
+      }
+    } else {
+      return;
+    }
+  }
+
+  // Compute BaseOffsets & canonical ascending pairing for arbitrary constant
+  // base displacements (e.g. +16) and load/store orders (e.g. backward +0x20,+0x10,+0).
+  int64_t SrcBaseOff = Loads[0].Off;
+  int64_t DstBaseOff = Stores[0].Off;
+  for (uint32_t I = 1; I < NumLoads; ++I) {
+    SrcBaseOff = std::min(SrcBaseOff, Loads[I].Off);
+    DstBaseOff = std::min(DstBaseOff, Stores[I].Off);
+  }
+  std::array<uint32_t, kDualStreamMaxOps> LoadOrder {};
+  std::array<uint32_t, kDualStreamMaxOps> StoreOrder {};
+  uint32_t SeenLoadMask = 0U;
+  uint32_t SeenStoreMask = 0U;
+  for (uint32_t I = 0; I < NumLoads; ++I) {
+    const int64_t LRel = Loads[I].Off - SrcBaseOff;
+    const int64_t SRel = Stores[I].Off - DstBaseOff;
+    if (LRel < 0 || (LRel % kDualStreamVecWidth) != 0 ||
+        SRel < 0 || (SRel % kDualStreamVecWidth) != 0) {
+      return;
+    }
+    const uint32_t LSlot = static_cast<uint32_t>(LRel / kDualStreamVecWidth);
+    const uint32_t SSlot = static_cast<uint32_t>(SRel / kDualStreamVecWidth);
+    if (LSlot >= NumLoads || SSlot >= NumLoads) {
+      return;
+    }
+    if (((SeenLoadMask >> LSlot) & 1U) != 0U || ((SeenStoreMask >> SSlot) & 1U) != 0U) {
+      return;
+    }
+    SeenLoadMask |= (1U << LSlot);
+    SeenStoreMask |= (1U << SSlot);
+    LoadOrder[LSlot] = I;
+    StoreOrder[SSlot] = I;
+  }
+  const uint32_t ExpectedMask = (1U << NumLoads) - 1U;
+  if (SeenLoadMask != ExpectedMask || SeenStoreMask != ExpectedMask) {
+    return;
+  }
+
+  auto ResolvesCopyTo = [&](Register From, Register To) noexcept -> bool {
+    if (From == To) {
+      return true;
+    }
+    for (uint32_t C = 0; C < CopyCount; ++C) {
+      if (Copies[C].Dst == To && Copies[C].Src == From) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  bool SrcAlignChecked = false;
+  bool DstAlignChecked = false;
+  uint32_t SrcAlignMask = 0;
+  uint32_t DstAlignMask = 0;
+  for (uint32_t I = 0; I < AlignCount; ++I) {
+    if (AlignEntries[I].Base == SrcReg && AlignEntries[I].Index == SrcIdx) {
+      if ((static_cast<uint64_t>(AlignEntries[I].Off - SrcBaseOff) & AlignEntries[I].Mask) != 0ULL) {
+        return;
+      }
+      SrcAlignChecked = true;
+      SrcAlignMask = std::max(SrcAlignMask, AlignEntries[I].Mask);
+    } else if (AlignEntries[I].Base == DstReg && AlignEntries[I].Index == DstIdx) {
+      if ((static_cast<uint64_t>(AlignEntries[I].Off - DstBaseOff) & AlignEntries[I].Mask) != 0ULL) {
+        return;
+      }
+      DstAlignChecked = true;
+      DstAlignMask = std::max(DstAlignMask, AlignEntries[I].Mask);
+    } else {
+      return;
+    }
+  }
+
+  DualStreamVectorCopyPlan Plan {};
+  Plan.NumOps = NumLoads;
+  Plan.StrideBytes = StrideBytes;
+  Plan.InsnsPerIter = InsnsPerIter;
+  Plan.SrcBaseLocal = LocalForRegister(SrcReg);
+  Plan.DstBaseLocal = LocalForRegister(DstReg);
+  Plan.CountLocal = LocalForRegister(CntOrIdxOrCmpReg);
+  Plan.SrcBaseOffset = SrcBaseOff;
+  Plan.DstBaseOffset = DstBaseOff;
+  Plan.StepSign = StepSign;
+  Plan.RequireSrcAlign16 = SrcAlignChecked;
+  Plan.RequireDstAlign16 = DstAlignChecked;
+  std::array<uint32_t, kDualStreamMaxOps> VecLocals {};
+  for (uint32_t K = 0; K < NumLoads; ++K) {
+    const auto& Ld = Loads[LoadOrder[K]];
+    const auto& St = Stores[StoreOrder[K]];
+    if (Ld.Base != SrcReg || St.Base != DstReg || Ld.Index != SrcIdx || St.Index != DstIdx) {
+      return;
+    }
+    if (!ResolvesCopyTo(Ld.Xmm, St.Xmm)) {
+      return;
+    }
+    VecLocals[K] = LocalForRegister(Ld.Xmm);
+    for (uint32_t J = 0; J < K; ++J) {
+      if (VecLocals[K] == VecLocals[J]) {
+        return;
+      }
+    }
+    Plan.Loads[K] = {K * kDualStreamVecWidth, K, SrcAlignChecked};
+    Plan.Stores[K] = {K * kDualStreamVecWidth, K, DstAlignChecked};
+  }
+  // Note: for Shape C, CntOrIdxOrCmpReg == SrcReg or DstReg, so validate with a synthetic distinct slot.
+  DualStreamVectorCopyPlan ValPlan = Plan;
+  if (Shape == LoopShape::PtrCmpReg) {
+    ValPlan.CountLocal = LocalForRegister(EndReg);
+  }
+  if (!ValidateDualStreamVectorCopyPlan(ValPlan)) {
+    return;
+  }
+
+  auto& Function = Context.Function;
+  const uint32_t SrcLocal = Plan.SrcBaseLocal;
+  const uint32_t DstLocal = Plan.DstBaseLocal;
+  const uint32_t CtrlLocal = Plan.CountLocal;
+  const uint32_t EndLocal = (Shape == LoopShape::PtrCmpReg) ? LocalForRegister(EndReg) : UINT32_MAX;
+  const uint32_t StrideRegLocal = HasStrideReg ? LocalForRegister(StrideReg) : UINT32_MAX;
+  const uint32_t StrideShift =
+    (StrideBytes == 128U) ? 7U : ((StrideBytes == 64U) ? 6U : ((StrideBytes == 32U) ? 5U : 0U));
+
+  auto EmitPushEffSrc = [&]() {
+    Function.LocalGet(SrcLocal);
+    if (Shape == LoopShape::IndexedCmpImm) {
+      Function.LocalGet(CtrlLocal);
+      Function.I64Add();
+    }
+    if (SrcBaseOff != 0) {
+      Function.I64Const(SrcBaseOff);
+      Function.I64Add();
+    }
+  };
+  auto EmitPushEffDst = [&]() {
+    Function.LocalGet(DstLocal);
+    if (Shape == LoopShape::IndexedCmpImm) {
+      Function.LocalGet(CtrlLocal);
+      Function.I64Add();
+    }
+    if (DstBaseOff != 0) {
+      Function.I64Const(DstBaseOff);
+      Function.I64Add();
+    }
+  };
+  auto EmitPushRemBytes = [&]() {
+    if (Shape == LoopShape::Countdown) {
+      Function.LocalGet(CtrlLocal);
+    } else if (Shape == LoopShape::IndexedCmpImm) {
+      Function.I64Const(static_cast<int64_t>(CmpLimit));
+      Function.LocalGet(CtrlLocal);
+      Function.I64Sub();
+    } else if (StepSign == -1) {
+      Function.LocalGet(CtrlLocal);
+      Function.LocalGet(EndLocal);
+      Function.I64Sub();
+    } else {
+      Function.LocalGet(EndLocal);
+      Function.LocalGet(CtrlLocal);
+      Function.I64Sub();
+    }
+  };
+  auto EmitDivStride = [&]() { EmitBurstDivStride(Function, StrideBytes, StrideShift); };
+  auto EmitMulStride = [&]() { EmitBurstMulStride(Function, StrideBytes, StrideShift); };
+  auto EmitMinInto = [&](uint32_t DstL, uint32_t OtherL) { EmitBurstMinInto(Function, DstL, OtherL); };
+
+  // Enclosing exit block ($done): any guard miss, RO/SMC page, cross-page tail,
+  // or budget cap branches cleanly to the exact normal self-loop body.
+  (void)Function.Block();
+
+  // Guard 0: If stride comes from a loop-invariant GPR, prove StrideReg == StrideBytes.
+  if (HasStrideReg) {
+    Function.LocalGet(StrideRegLocal);
+    Function.I64Const(static_cast<int64_t>(StrideBytes));
+    Function.I64Ne();
+    Require(Function.BrIf(0), "Wasm64 dual-stream vec copy GPR stride guard");
+  }
+
+  // Guard 1: Monotonic progress so subtraction never wraps.
+  if (Shape == LoopShape::IndexedCmpImm) {
+    Function.LocalGet(CtrlLocal);
+    Function.I64Const(static_cast<int64_t>(CmpLimit));
+    Function.I64GeU();
+    Require(Function.BrIf(0), "Wasm64 dual-stream vec copy idx >= Limit guard");
+  } else if (Shape == LoopShape::PtrCmpReg) {
+    if (StepSign == -1) {
+      Function.LocalGet(CtrlLocal);
+      Function.LocalGet(EndLocal);
+      Function.I64LeU();
+      Require(Function.BrIf(0), "Wasm64 dual-stream vec copy bwd ptr <= EndReg guard");
+    } else {
+      Function.LocalGet(CtrlLocal);
+      Function.LocalGet(EndLocal);
+      Function.I64GeU();
+      Require(Function.BrIf(0), "Wasm64 dual-stream vec copy ptr >= EndReg guard");
+    }
+  }
+
+  // Guard 2: RemBytes >= 2*Stride && RemBytes < 256 MiB (handles wraparound).
+  EmitPushRemBytes();
+  Function.I64Const(static_cast<int64_t>(StrideBytes) * 2LL);
+  Function.I64LtU();
+  EmitPushRemBytes();
+  Function.I64Const(0x10000000ULL);
+  Function.I64GeU();
+  Function.I32Or();
+  Require(Function.BrIf(0), "Wasm64 dual-stream vec copy RemBytes guard");
+
+  // Guard 3: For NEQ loops, RemBytes must be an exact multiple of Stride.
+  if (NeedModCheck) {
+    EmitPushRemBytes();
+    if (StrideShift != 0U) {
+      Function.I64Const(static_cast<int64_t>(StrideBytes - 1U));
+      Function.I64And();
+    } else {
+      Function.I64Const(static_cast<int64_t>(StrideBytes));
+      Function.I64RemU();
+    }
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Require(Function.BrIf(0), "Wasm64 dual-stream vec copy modulo guard");
+  }
+
+  // Guard 4 (Invariant 2): exact per-direction alignment check BEFORE any probe/access
+  // (#GP before #PF for MOVDQA/MOVAPS/MOVAPD; zero spurious #GP for MOVDQU/MOVUPS!).
+  if (Plan.RequireSrcAlign16 && SrcAlignMask != 0U) {
+    EmitPushEffSrc();
+    Function.I64Const(static_cast<int64_t>(SrcAlignMask));
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Require(Function.BrIf(0), "Wasm64 dual-stream vec copy src align guard");
+  }
+  if (Plan.RequireDstAlign16 && DstAlignMask != 0U) {
+    EmitPushEffDst();
+    Function.I64Const(static_cast<int64_t>(DstAlignMask));
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Require(Function.BrIf(0), "Wasm64 dual-stream vec copy dst align guard");
+  }
+
+  // Guard 5 (Invariant 4): Budget must hold >= 2 iterations so >= 1 exact tail remains.
+  Function.LocalGet(WasmBudgetLocal);
+  Function.I64Const(static_cast<int64_t>(InsnsPerIter) * 2LL);
+  Function.I64LtU();
+  Require(Function.BrIf(0), "Wasm64 dual-stream vec copy budget guard");
+
+  // Outer page-chunk loop ($page_loop, depth 0; $done is depth 1).
+  Function.Loop();
+
+  if (StepSign == -1) {
+    // Backward: first iteration [Eff, Eff+Stride) must stay inside Eff's 4 KiB page.
+    EmitPushEffSrc();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 1U));
+    Function.I64And();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - StrideBytes));
+    Function.I64GtU();
+    EmitPushEffDst();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 1U));
+    Function.I64And();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - StrideBytes));
+    Function.I64GtU();
+    Function.I32Or();
+    Require(Function.BrIf(1), "Wasm64 dual-stream vec copy bwd initial span crosses page");
+
+    // SrcItersInPage = ((EffSrc & 4095) / Stride) + 1
+    EmitPushEffSrc();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 1U));
+    Function.I64And();
+    EmitDivStride();
+    Function.I64Const(1);
+    Function.I64Add();
+    Function.LocalSet(WasmMemFastAddrLocal);
+
+    // DstItersInPage = ((EffDst & 4095) / Stride) + 1
+    EmitPushEffDst();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 1U));
+    Function.I64And();
+    EmitDivStride();
+    Function.I64Const(1);
+    Function.I64Add();
+    Function.LocalSet(WasmScratchLocal2);
+    EmitMinInto(WasmMemFastAddrLocal, WasmScratchLocal2);
+  } else {
+    // Forward: SrcItersInPage = (4096 - (EffSrc & 4095)) / Stride
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+    EmitPushEffSrc();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 1U));
+    Function.I64And();
+    Function.I64Sub();
+    EmitDivStride();
+    Function.LocalSet(WasmMemFastAddrLocal);
+
+    // Forward: DstItersInPage = (4096 - (EffDst & 4095)) / Stride
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+    EmitPushEffDst();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 1U));
+    Function.I64And();
+    Function.I64Sub();
+    EmitDivStride();
+    Function.LocalSet(WasmScratchLocal2);
+    EmitMinInto(WasmMemFastAddrLocal, WasmScratchLocal2);
+  }
+
+  // CountIters = RemBytes / Stride
+  EmitPushRemBytes();
+  EmitDivStride();
+  Function.LocalSet(WasmScratchLocal2);
+  EmitMinInto(WasmMemFastAddrLocal, WasmScratchLocal2);
+
+  // BudgetIters = WasmBudgetLocal / InsnsPerIter
+  Function.LocalGet(WasmBudgetLocal);
+  Function.I64Const(static_cast<int64_t>(InsnsPerIter));
+  Function.I64DivU();
+  Function.LocalSet(WasmScratchLocal2);
+  EmitMinInto(WasmMemFastAddrLocal, WasmScratchLocal2);
+
+  // Require MaxIters >= 2 so BurstIters = MaxIters - 1 >= 1 and leaves >= 1 exact tail iter.
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(2);
+  Function.I64LtU();
+  Require(Function.BrIf(1), "Wasm64 dual-stream vec copy page chunk < 2 iters");
+
+  // BurstIters = MaxIters - 1 -> WasmMemFastAddrLocal (preserved) and WasmScratchLocal0 (counter).
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(1);
+  Function.I64Sub();
+  Function.LocalTee(WasmMemFastAddrLocal);
+  Function.LocalSet(WasmScratchLocal0);
+
+  // BurstBytes = BurstIters * Stride -> WasmScratchLocal1.
+  Function.LocalGet(WasmMemFastAddrLocal);
+  EmitMulStride();
+  Function.LocalSet(WasmScratchLocal1);
+
+  // Invariant 1 (independent read perm): ProbeReadSpan(LowSrc, PageSize - BurstBytes, Cache, SeqTag)
+  EmitPushEffSrc();
+  if (StepSign == -1) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(static_cast<int64_t>(StrideBytes));
+    Function.I64Sub();
+    Function.I64Sub();
+  }
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64Sub();
+  Function.LocalGet(WasmPageCacheLocal);
+  Function.LocalGet(WasmMemorySeqReadTagLocal);
+  Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+  Function.LocalTee(WasmMemFastPtrLocal);
+  Function.I64Eqz();
+  Require(Function.BrIf(1), "Wasm64 dual-stream vec copy src ProbeReadSpan miss");
+  if (StepSign == -1) {
+    // Advance returned low host pointer back up to iteration 0's EffSrc0.
+    Function.LocalGet(WasmMemFastPtrLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(static_cast<int64_t>(StrideBytes));
+    Function.I64Sub();
+    Function.I64Add();
+    Function.LocalSet(WasmMemFastPtrLocal);
+  }
+
+  // Z2 W346 ROOT-CAUSE FIX (real Linux oversight/20261227-isa/z2/burst.log):
+  // ExternalGuestMemory.cpp:66 caches pure stores (`WafexWrite`) with Perms = 2
+  // (Write only, Read bit 0 clear). Calling ProbeWriteSpan (which requires
+  // Read|Write == 3 for atomic RMW) failed 100.00% of the time on real Linux
+  // (`stat401200_burstIters=0`, `stat401202_burstIters=0`), paying all prefix
+  // guards + ProbeReadSpan + ProbeWriteSpan and falling back 100% to C54
+  // (+2.21 ms w32 / +2.24 ms w64).
+  //
+  // Inline a write-only span probe matching WafexMemoryStoreVector's exact
+  // permission/epoch check (IRCompiler.cpp:3315-3328): `(Perms & 2) == 2` and
+  // `EntryEpoch == CurrentEpoch`. Accepts Perms=2 (W-only) and Perms=3 (RW);
+  // rejects Perms=0 (evicted/SMC), Perms=1 (RO/RX/SMC), dirty-tracked pages
+  // (`Perms &= ~2`), stale epochs, EffDst < 4096, and cross-page spans.
+  // Zero ABI/import/IRCompiler/kwfex changes; ProbeWriteSpan stays strict RW.
+  {
+    constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+    constexpr uint32_t Scale = 5;
+    constexpr uint32_t Unit = 1u << Scale;
+    constexpr uint64_t EpochMask = UINT64_C(0xffffffff00000000);
+    // Matches IRCompiler.cpp:3310 static_assert(WasmGuestAddressSpace::Read == 1 && Write == 2).
+    constexpr uint32_t PermRead = 1u;
+    constexpr uint32_t PermWrite = 2u;
+    static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
+    static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
+                  offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+
+    Function.LocalGet(WasmPageCacheLocal);
+    Function.I64Eqz();
+    Require(Function.BrIf(1), "Wasm64 dual-stream vec copy dst null cache");
+
+    EmitPushEffDst();
+    if (StepSign == -1) {
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(static_cast<int64_t>(StrideBytes));
+      Function.I64Sub();
+      Function.I64Sub();
+    }
+    Function.LocalTee(WasmScratchLocal2);
+    Function.I64Const(WasmMemoryPageShift - Scale);
+    Function.I64ShrU();
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+    Function.I64ShrU();
+    Function.I64Xor();
+    Function.I64Const(static_cast<int64_t>((WasmMemoryPageCacheSize - 1) * Unit));
+    Function.I64And();
+    Function.LocalGet(WasmPageCacheLocal);
+    Function.I64Add();
+    Function.LocalTee(WasmMemFastValLocal);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, Perms)),
+            "Wasm64 dual-stream vec copy dst cache load perms");
+    Function.I64Const(std::bit_cast<int64_t>(EpochMask | PermWrite));
+    Function.I64And();
+    Function.LocalGet(WasmMemorySeqReadTagLocal);
+    Function.I64Const(static_cast<int64_t>(PermRead ^ PermWrite));
+    Function.I64Xor();
+    Function.I64Ne();
+    Require(Function.BrIf(1), "Wasm64 dual-stream vec copy dst write-perm/epoch miss");
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmMemFastValLocal);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage)),
+            "Wasm64 dual-stream vec copy dst cache load GuestPage");
+    Function.I64Sub();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Sub();
+    Function.I64GtU();
+    Require(Function.BrIf(1), "Wasm64 dual-stream vec copy dst page/span miss");
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmMemFastValLocal);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta)),
+            "Wasm64 dual-stream vec copy dst cache load HostDelta");
+    Function.I64Add();
+    if (StepSign == -1) {
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(static_cast<int64_t>(StrideBytes));
+      Function.I64Sub();
+      Function.I64Add();
+    }
+    Function.LocalSet(WasmMemFastValLocal);
+  }
+
+  // Zero-check inner burst loop (all N loads strictly before all N stores each iter;
+  // preserves exact overlap/aliasing semantics incl. dst = src + 16 and exact XMM state).
+  EmitDualStreamBurstLoop(Function, Plan, WasmMemFastPtrLocal, WasmMemFastValLocal, WasmScratchLocal0, VecLocals);
+
+  // Advance induction variable(s) by (+/-)BurstBytes; deduct BurstIters * InsnsPerIter from WasmBudgetLocal.
+  if (Shape == LoopShape::IndexedCmpImm) {
+    Function.LocalGet(CtrlLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Add();
+    Function.LocalSet(CtrlLocal);
+  } else {
+    Function.LocalGet(SrcLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    if (StepSign == -1) {
+      Function.I64Sub();
+    } else {
+      Function.I64Add();
+    }
+    Function.LocalSet(SrcLocal);
+
+    Function.LocalGet(DstLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    if (StepSign == -1) {
+      Function.I64Sub();
+    } else {
+      Function.I64Add();
+    }
+    Function.LocalSet(DstLocal);
+
+    if (Shape == LoopShape::Countdown) {
+      Function.LocalGet(CtrlLocal);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Sub();
+      Function.LocalSet(CtrlLocal);
+    }
+  }
+
+  Function.LocalGet(WasmBudgetLocal);
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(static_cast<int64_t>(InsnsPerIter));
+  Function.I64Mul();
+  Function.I64Sub();
+  Function.LocalSet(WasmBudgetLocal);
+
+  // Continue to next page chunk while RemBytes >= 2*Stride && WasmBudgetLocal >= 2*InsnsPerIter.
+  EmitPushRemBytes();
+  Function.I64Const(static_cast<int64_t>(StrideBytes) * 2LL);
+  Function.I64GeU();
+  Function.LocalGet(WasmBudgetLocal);
+  Function.I64Const(static_cast<int64_t>(InsnsPerIter) * 2LL);
+  Function.I64GeU();
+  Function.I32And();
+  Require(Function.BrIfLikely(0), "Wasm64 dual-stream vec copy outer page loop");
+
+  Function.End(); // End Loop($page_loop)
+  Function.End(); // End Block($done)
+}
+
+// Z2 W349: Single-stream contiguous 16B SIMD vector-fill burst loop prefix.
+// Matches 2..4 contiguous 16B FPR stores (aligned MOVDQA/MOVAPS/MOVAPD or
+// unaligned MOVDQU/MOVUPS/MOVUPD) from loop-invariant XMM source(s), with
+// Shape A (countdown), Shape B (indexed cmp imm), or Shape C (ptr cmp end_reg),
+// including x86_64 OP_XOR AF helper + OP_STOREAF + CarryInvert parity.
+// Uses an inline pure-store `(Perms & 2) == 2 && EntryEpoch == CurrentEpoch`
+// page probe (never touches strict RW ProbeWriteSpan) and preserves exact
+// alignment (#GP-before-#PF only when OP_WASMCHECKALIGNMENT is present),
+// budget/IRQ accounting, >= 1 exact tail iteration, and exact final RFLAGS.
+void EmitVectorFillBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
+  if (!Context.FastMem || !Context.HasHoistedPageCache ||
+      !Context.HasLocalBudget || Context.GuestAddressSize != IR::OpSize::i64Bit) {
+    return;
+  }
+  const uint32_t InsnsPerIter = Context.CurrentBlockGuestInsns;
+  if (InsnsPerIter == 0U) {
+    return;
+  }
+  auto& IR = Context.IR;
+  auto IsGPR = IsBurstGPR;
+  auto IsFPR = IsBurstFPR;
+  auto TryConst64 = [&](IR::OrderedNodeWrapper W, uint64_t& Out) noexcept { return TryBurstConst64(IR, W, Out); };
+  BurstAddrTracker<16> Tracker;
+  auto LookupExpr = [&](Register Reg) noexcept { return Tracker.Lookup(Reg); };
+  auto InvalidateExpr = [&](Register Clobbered) noexcept { Tracker.Invalidate(Clobbered); };
+  auto SetExpr = [&](Register Dst, Register Base, Register Idx, uint64_t Off) noexcept { return Tracker.Set(Dst, Base, Idx, Off); };
+  auto ResolveAddr = [&](Register Reg, Register ExtraIdx, uint64_t ExtraOff,
+                         Register& OutBase, Register& OutIdx, uint64_t& OutOff) noexcept { return Tracker.Resolve(Reg, ExtraIdx, ExtraOff, OutBase, OutIdx, OutOff); };
+
+  struct StoreItem {
+    Register Base {Register::Invalid()};
+    Register Index {Register::Invalid()};
+    Register Xmm {Register::Invalid()};
+    uint64_t Off {0};
+  };
+  std::array<StoreItem, kVecFillMaxOps> Stores {};
+  uint32_t NumStores = 0;
+  bool DstAlignChecked = false;
+  Register AlignBase {Register::Invalid()};
+  Register AlignIdx {Register::Invalid()};
+  uint32_t AlignMask = 0;
+
+  Register AddOut {Register::Invalid()};
+  Register AddSrc {Register::Invalid()};
+  uint64_t AddImm = 0;
+  IR::OpSize AddSize {IR::OpSize::i64Bit};
+  bool SawAddUpdate = false;
+
+  Register SubOut {Register::Invalid()};
+  Register SubSrc1 {Register::Invalid()};
+  Register SubSrc2Reg {Register::Invalid()};
+  Register SubAssignedReg {Register::Invalid()};
+  uint64_t SubImm = 0;
+  bool SubHasImm = false;
+  bool SubIsCmpOnly = false;
+  IR::OpSize SubSize {IR::OpSize::i64Bit};
+  bool SawSub = false;
+  IR::CondClass JumpCond {};
+  bool SawCondJump = false;
+
+  Register AfXorDst {Register::Invalid()};
+  Register AfXorSrc1 {Register::Invalid()};
+  Register AfXorSrc2 {Register::Invalid()};
+  uint64_t AfXorImm = 0;
+  bool AfXorHasImm = false;
+  bool AfXorSeen = false;
+  bool AfXorConsumedByStoreAF = false;
+  IR::OpSize AfXorSize {IR::OpSize::i64Bit};
+  uint32_t CarryInvertCount = 0;
+
+  for (auto [Node, Op] : IR.GetCode(Block)) {
+    switch (Op->Op) {
+    case IR::OP_BEGINBLOCK:
+    case IR::OP_ENDBLOCK:
+    case IR::OP_GUESTOPCODE:
+    case IR::OP_INVALIDATEFLAGS:
+    case IR::OP_INLINECONSTANT:
+    case IR::OP_CONSTANT:
+    case IR::OP_LOADREGISTER:
+    case IR::OP_STOREPF:
+    case IR::OP_PREFETCH:
+      continue;
+    case IR::OP_STOREAF: {
+      if (SawCondJump) return;
+      if (AfXorSeen && !AfXorConsumedByStoreAF) {
+        const auto* SAF = IR.GetOp<IR::IROp_StoreAF>(Node);
+        if (SAF && Operand(SAF->Value) == AfXorDst) AfXorConsumedByStoreAF = true;
+      }
+      continue;
+    }
+    case IR::OP_CARRYINVERT: {
+      if (SawCondJump) return;
+      if (SawSub) ++CarryInvertCount;
+      continue;
+    }
+    case IR::OP_STOREREGISTER: {
+      if (SawSub && !SawCondJump && !SubIsCmpOnly && SubHasImm) {
+        const auto* SR = IR.GetOp<IR::IROp_StoreRegister>(Node);
+        const Register Dst(Node);
+        const Register Src = SR ? Operand(SR->Value) : Register::Invalid();
+        const bool SrcIsSubOut =
+          (Src == SubOut) ||
+          (Src.AsRegClass() == IR::RegClass::GPRFixed && Src.Reg == GuestPFRegister &&
+           SubOut.AsRegClass() == IR::RegClass::GPRFixed && SubOut.Reg == GuestPFRegister);
+        if (Dst == SubSrc1 && SrcIsSubOut) SubAssignedReg = Dst;
+      }
+      continue;
+    }
+    case IR::OP_COPY: {
+      if (SawCondJump) return;
+      const Register Dst(Node);
+      const auto* Cp = IR.GetOp<IR::IROp_Copy>(Node);
+      if (!Cp) return;
+      const Register Src = Operand(Cp->Source);
+      if (SawSub && !SubIsCmpOnly && SubHasImm && IsGPR(Dst) && Dst == SubSrc1 &&
+          ((Src == SubOut) ||
+           (Src.AsRegClass() == IR::RegClass::GPRFixed && Src.Reg == GuestPFRegister &&
+            SubOut.AsRegClass() == IR::RegClass::GPRFixed && SubOut.Reg == GuestPFRegister))) {
+        SubAssignedReg = Dst;
+        continue;
+      }
+      return; // Reject FPR/GPR mutations that could alter fill source XMM
+    }
+    case IR::OP_BFE: {
+      if (SawCondJump) return;
+      const auto* Bfe = IR.GetOp<IR::IROp_Bfe>(Node);
+      const Register Out(Node);
+      if (Bfe && IsGPR(Out) && Operand(Bfe->Src) == Out && Bfe->lsb == 0 && Bfe->Width == 32) {
+        continue;
+      }
+      return;
+    }
+    case IR::OP_WASMCHECKALIGNMENT: {
+      if (SawCondJump) return;
+      const auto* Al = IR.GetOp<IR::IROp_WasmCheckAlignment>(Node);
+      if (!Al || Al->Alignment == 0 || Al->Alignment > 16 || (Al->Alignment & (Al->Alignment - 1U)) != 0) {
+        return;
+      }
+      const Register AR = Operand(Al->Addr);
+      if (!IsGPR(AR)) return;
+      Register Base = Register::Invalid(), Idx = Register::Invalid();
+      uint64_t Off = 0;
+      if (!ResolveAddr(AR, Register::Invalid(), 0, Base, Idx, Off)) return;
+      if ((Off & (static_cast<uint64_t>(Al->Alignment) - 1ULL)) != 0ULL) return;
+      if (!DstAlignChecked) {
+        DstAlignChecked = true;
+        AlignBase = Base;
+        AlignIdx = Idx;
+        AlignMask = Al->Alignment - 1U;
+      } else if (AlignBase != Base || AlignIdx != Idx) {
+        return;
+      } else {
+        AlignMask = std::max(AlignMask, Al->Alignment - 1U);
+      }
+      continue;
+    }
+    case IR::OP_STOREMEM: {
+      if (SawCondJump || SawSub || Op->Size != IR::OpSize::i128Bit || NumStores >= kVecFillMaxOps) {
+        return;
+      }
+      const auto* St = IR.GetOp<IR::IROp_StoreMem>(Node);
+      if (!St || St->Class != IR::RegClass::FPR || (!St->Offset.IsInvalid() && St->OffsetScale != 1)) {
+        return;
+      }
+      uint64_t Off = 0;
+      Register ExtraIdx = Register::Invalid();
+      if (!TryConst64(St->Offset, Off)) {
+        ExtraIdx = Operand(St->Offset);
+        if (!IsGPR(ExtraIdx)) return;
+      }
+      const Register AddrR = Operand(St->Addr);
+      const Register ValXmm = Operand(St->Value);
+      if (!IsGPR(AddrR) || !IsFPR(ValXmm)) return;
+      Register Base = Register::Invalid(), Idx = Register::Invalid();
+      uint64_t ResolvedOff = 0;
+      if (!ResolveAddr(AddrR, ExtraIdx, Off, Base, Idx, ResolvedOff)) return;
+      Stores[NumStores++] = {Base, Idx, ValXmm, ResolvedOff};
+      continue;
+    }
+    case IR::OP_ADD: {
+      if (SawCondJump || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit)) {
+        return;
+      }
+      const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
+      const Register Out(Node);
+      if (!IsGPR(Out)) return;
+      uint64_t Imm = 0;
+      Register R1 = Operand(Add->Src1);
+      Register R2 = Operand(Add->Src2);
+      auto HandleRegPlusImm = [&](Register BaseR, uint64_t C) noexcept -> bool {
+        if (Out == BaseR && LookupExpr(Out) == nullptr) {
+          if (NumStores < 2U || SawAddUpdate) return false;
+          InvalidateExpr(Out);
+          AddOut = Out; AddSrc = BaseR; AddImm = C; AddSize = Op->Size;
+          SawAddUpdate = true;
+          return true;
+        }
+        if (Op->Size != IR::OpSize::i64Bit) return false;
+        Register Base = Register::Invalid(), Idx = Register::Invalid();
+        uint64_t ResolvedOff = 0;
+        if (!ResolveAddr(BaseR, Register::Invalid(), C, Base, Idx, ResolvedOff)) return false;
+        return SetExpr(Out, Base, Idx, ResolvedOff);
+      };
+      if (TryConst64(Add->Src2, Imm) && IsGPR(R1)) {
+        if (!HandleRegPlusImm(R1, Imm)) return;
+      } else if (TryConst64(Add->Src1, Imm) && IsGPR(R2)) {
+        if (!HandleRegPlusImm(R2, Imm)) return;
+      } else if (Op->Size == IR::OpSize::i64Bit && IsGPR(R1) && IsGPR(R2)) {
+        const auto* E1 = LookupExpr(R1);
+        const auto* E2 = LookupExpr(R2);
+        if (E1 && !E2 && E1->Index.AsRegClass() == IR::RegClass::Invalid) {
+          if (!SetExpr(Out, E1->Base, R2, E1->Off)) return;
+        } else if (E2 && !E1 && E2->Index.AsRegClass() == IR::RegClass::Invalid) {
+          if (!SetExpr(Out, E2->Base, R1, E2->Off)) return;
+        } else if (!E1 && !E2) {
+          if (!SetExpr(Out, R1, R2, 0)) return;
+        } else {
+          return;
+        }
+      } else {
+        return;
+      }
+      continue;
+    }
+    case IR::OP_XOR: {
+      if (SawCondJump || SawSub || AfXorSeen || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit) ||
+          NumStores < 2U) {
+        return;
+      }
+      const auto* XorOp = IR.GetOp<IR::IROp_Xor>(Node);
+      const Register Out(Node);
+      const bool DstIsAF = (Out.AsRegClass() == IR::RegClass::GPRFixed && Out.Reg == GuestAFRegister);
+      if (!XorOp || (!DstIsAF && !IsGPR(Out))) return;
+      const Register S1 = Operand(XorOp->Src1);
+      if (!IsGPR(S1)) return;
+      uint64_t Imm = 0;
+      if (TryConst64(XorOp->Src2, Imm)) {
+        AfXorImm = Imm; AfXorHasImm = true;
+      } else {
+        const Register S2 = Operand(XorOp->Src2);
+        if (!IsGPR(S2)) return;
+        AfXorSrc2 = S2; AfXorHasImm = false;
+      }
+      InvalidateExpr(Out);
+      AfXorDst = Out; AfXorSrc1 = S1; AfXorSize = Op->Size;
+      AfXorSeen = true; AfXorConsumedByStoreAF = DstIsAF;
+      continue;
+    }
+    case IR::OP_SUBNZCV:
+    case IR::OP_SUBWITHFLAGS:
+    case IR::OP_SUB: {
+      if (SawCondJump || SawSub || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit) ||
+          NumStores < 2U) {
+        return;
+      }
+      const Register Out(Node);
+      const IR::OrderedNodeWrapper S1W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src1
+        : ((Op->Op == IR::OP_SUBWITHFLAGS) ? IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src1
+                                           : IR.GetOp<IR::IROp_Sub>(Node)->Src1);
+      const IR::OrderedNodeWrapper S2W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src2
+        : ((Op->Op == IR::OP_SUBWITHFLAGS) ? IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src2
+                                           : IR.GetOp<IR::IROp_Sub>(Node)->Src2);
+      const Register S1 = Operand(S1W);
+      if (!IsGPR(S1)) return;
+      uint64_t Imm = 0;
+      const bool HasImm = TryConst64(S2W, Imm);
+      // Z2 W351: Real glibc SSE2 memset (0xbb040) encodes `add rdx, 0x40` as `sub rdx, -0x40`.
+      if (Op->Op != IR::OP_SUBNZCV && HasImm && Out == S1 && S1 == Stores[0].Base &&
+          !SawAddUpdate && LookupExpr(Out) == nullptr && Op->Size == IR::OpSize::i64Bit) {
+        InvalidateExpr(Out);
+        AddOut = Out; AddSrc = S1; AddImm = static_cast<uint64_t>(-static_cast<int64_t>(Imm));
+        AddSize = Op->Size; SawAddUpdate = true; CarryInvertCount = 0;
+        continue;
+      }
+      if (HasImm) {
+        SubImm = Imm; SubHasImm = true;
+      } else {
+        const Register S2 = Operand(S2W);
+        if (!IsGPR(S2)) return;
+        SubSrc2Reg = S2; SubHasImm = false;
+      }
+      SubOut = Out; SubSrc1 = S1; SubSize = Op->Size;
+      SubIsCmpOnly = (Op->Op == IR::OP_SUBNZCV);
+      if (!SubIsCmpOnly && Out == S1) SubAssignedReg = S1;
+      SawSub = true;
+      CarryInvertCount = 0;
+      continue;
+    }
+    case IR::OP_CONDJUMP: {
+      if (SawCondJump || !SawSub || NumStores < 2U) return;
+      const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Node);
+      if (!Branch || !Branch->FromNZCV) return;
+      IR::CondClass EffCond = Branch->Cond;
+      if ((CarryInvertCount & 1U) != 0U) {
+        if (EffCond == IR::CondClass::ULT) EffCond = IR::CondClass::UGE;
+        else if (EffCond == IR::CondClass::UGE) EffCond = IR::CondClass::ULT;
+      }
+      const auto SelfID = IR.WrapNode(Block).ID().Value;
+      if (Branch->TrueBlock.ID().Value == SelfID &&
+          (EffCond == IR::CondClass::NEQ || EffCond == IR::CondClass::ULT || EffCond == IR::CondClass::UGT)) {
+        JumpCond = EffCond; SawCondJump = true; continue;
+      }
+      if (Branch->FalseBlock.ID().Value == SelfID &&
+          (EffCond == IR::CondClass::EQ || EffCond == IR::CondClass::UGE || EffCond == IR::CondClass::ULE)) {
+        JumpCond = (EffCond == IR::CondClass::EQ)
+          ? IR::CondClass::NEQ
+          : ((EffCond == IR::CondClass::UGE) ? IR::CondClass::ULT : IR::CondClass::UGT);
+        SawCondJump = true; continue;
+      }
+      return;
+    }
+    default:
+      return;
+    }
+  }
+
+  if (!SawCondJump || !SawAddUpdate || NumStores < 2U || NumStores > kVecFillMaxOps) return;
+  const uint32_t StrideBytes = NumStores * kVecFillWidth;
+  if (AddImm != StrideBytes) return;
+  const Register DstReg = Stores[0].Base;
+  const Register DstIdx = Stores[0].Index;
+  if (!IsGPR(DstReg)) return;
+  if (DstAlignChecked && (AlignBase != DstReg || AlignIdx != DstIdx)) return;
+
+  for (uint32_t I = 0; I < NumStores; ++I) {
+    if (Stores[I].Base != DstReg || Stores[I].Index != DstIdx || Stores[I].Off != I * kVecFillWidth) {
+      return;
+    }
+  }
+  if (AfXorSeen) {
+    const bool DstIsAF = (AfXorDst.AsRegClass() == IR::RegClass::GPRFixed && AfXorDst.Reg == GuestAFRegister);
+    if (!AfXorConsumedByStoreAF || AfXorSize != SubSize || AfXorHasImm != SubHasImm) return;
+    if (!DstIsAF && (AfXorDst == DstReg || AfXorDst == DstIdx || AfXorDst == SubSrc1 ||
+                     (!SubHasImm && AfXorDst == SubSrc2Reg))) {
+      return;
+    }
+    if (AfXorHasImm) {
+      if (AfXorSrc1 != SubSrc1 || AfXorImm != SubImm) return;
+    } else if (!((AfXorSrc1 == SubSrc1 && AfXorSrc2 == SubSrc2Reg) ||
+                 (AfXorSrc1 == SubSrc2Reg && AfXorSrc2 == SubSrc1))) {
+      return;
+    }
+  }
+
+  enum class FillShape : uint8_t { Countdown, IndexedCmpImm, PtrCmpReg };
+  FillShape Shape = FillShape::Countdown;
+  Register CtrlReg = Register::Invalid();
+  Register EndReg = Register::Invalid();
+  uint64_t CmpLimit = 0;
+  bool NeedModCheck = true;
+
+  if (DstIdx.AsRegClass() != IR::RegClass::Invalid) {
+    if (DstIdx == DstReg || AddOut != DstIdx || AddSrc != DstIdx ||
+        !SubHasImm || SubSrc1 != DstIdx || SubOut == DstIdx ||
+        SubImm == 0ULL || SubImm > 0x10000000ULL ||
+        (JumpCond != IR::CondClass::NEQ && JumpCond != IR::CondClass::ULT)) {
+      return;
+    }
+    Shape = FillShape::IndexedCmpImm;
+    CtrlReg = DstIdx;
+    CmpLimit = SubImm;
+    NeedModCheck = (JumpCond == IR::CondClass::NEQ);
+  } else {
+    if (AddSize != IR::OpSize::i64Bit || AddOut != DstReg || AddSrc != DstReg) return;
+    if (SubHasImm && SubAssignedReg == SubSrc1 && SubImm == StrideBytes && SubSize == IR::OpSize::i64Bit &&
+        JumpCond == IR::CondClass::NEQ && SubSrc1 != DstReg && IsGPR(SubSrc1)) {
+      Shape = FillShape::Countdown;
+      CtrlReg = SubSrc1;
+      NeedModCheck = true;
+    } else if (!SubHasImm && SubAssignedReg != SubSrc1 && SubSize == IR::OpSize::i64Bit &&
+               SubSrc1 == DstReg && SubSrc2Reg != DstReg && IsGPR(SubSrc2Reg) &&
+               (JumpCond == IR::CondClass::NEQ || JumpCond == IR::CondClass::ULT)) {
+      Shape = FillShape::PtrCmpReg;
+      CtrlReg = DstReg;
+      EndReg = SubSrc2Reg;
+      NeedModCheck = (JumpCond == IR::CondClass::NEQ);
+    } else if (!SubHasImm && SubAssignedReg != SubSrc1 && SubSize == IR::OpSize::i64Bit &&
+               SubSrc2Reg == DstReg && SubSrc1 != DstReg && IsGPR(SubSrc1) &&
+               (JumpCond == IR::CondClass::NEQ || JumpCond == IR::CondClass::UGT)) {
+      // Reversed `cmp end, dst; jne/ja` idiom.
+      Shape = FillShape::PtrCmpReg;
+      CtrlReg = DstReg;
+      EndReg = SubSrc1;
+      NeedModCheck = (JumpCond == IR::CondClass::NEQ);
+    } else {
+      return;
+    }
+  }
+
+  VectorFillBurstPlan Plan {};
+  Plan.NumOps = NumStores;
+  Plan.StrideBytes = StrideBytes;
+  Plan.InsnsPerIter = InsnsPerIter;
+  Plan.DstBaseLocal = LocalForRegister(DstReg);
+  Plan.CtrlLocal = (Shape == FillShape::PtrCmpReg) ? LocalForRegister(EndReg) : LocalForRegister(CtrlReg);
+  Plan.RequireDstAlign16 = DstAlignChecked && (AlignMask != 0U);
+  for (uint32_t I = 0; I < NumStores; ++I) {
+    Plan.Stores[I] = {static_cast<uint32_t>(Stores[I].Off), LocalForRegister(Stores[I].Xmm)};
+  }
+  if (!ValidateVectorFillBurstPlan(Plan) || Plan.DstBaseLocal == Plan.CtrlLocal) return;
+
+  auto& Function = Context.Function;
+  const uint32_t DstLocal = Plan.DstBaseLocal;
+  const uint32_t CtrlLocal = LocalForRegister(CtrlReg);
+  const uint32_t EndLocal = (Shape == FillShape::PtrCmpReg) ? LocalForRegister(EndReg) : UINT32_MAX;
+  const uint32_t StrideShift = (StrideBytes == 64U) ? 6U : ((StrideBytes == 32U) ? 5U : 0U);
+
+  auto EmitPushEffDst = [&]() {
+    Function.LocalGet(DstLocal);
+    if (Shape == FillShape::IndexedCmpImm) {
+      Function.LocalGet(CtrlLocal);
+      Function.I64Add();
+    }
+  };
+  auto EmitPushRemBytes = [&]() {
+    if (Shape == FillShape::Countdown) {
+      Function.LocalGet(CtrlLocal);
+    } else if (Shape == FillShape::IndexedCmpImm) {
+      Function.I64Const(static_cast<int64_t>(CmpLimit));
+      Function.LocalGet(CtrlLocal);
+      Function.I64Sub();
+    } else {
+      Function.LocalGet(EndLocal);
+      Function.LocalGet(CtrlLocal);
+      Function.I64Sub();
+    }
+  };
+  auto EmitDivStride = [&]() { EmitBurstDivStride(Function, StrideBytes, StrideShift); };
+  auto EmitMulStride = [&]() { EmitBurstMulStride(Function, StrideBytes, StrideShift); };
+  auto EmitMinInto = [&](uint32_t DstL, uint32_t OtherL) { EmitBurstMinInto(Function, DstL, OtherL); };
+
+  (void)Function.Block(); // $done
+
+  if (Shape == FillShape::IndexedCmpImm) {
+    Function.LocalGet(CtrlLocal);
+    Function.I64Const(static_cast<int64_t>(CmpLimit));
+    Function.I64GeU();
+    Require(Function.BrIf(0), "Wasm64 vec fill idx >= Limit guard");
+  } else if (Shape == FillShape::PtrCmpReg) {
+    Function.LocalGet(CtrlLocal);
+    Function.LocalGet(EndLocal);
+    Function.I64GeU();
+    Require(Function.BrIf(0), "Wasm64 vec fill ptr >= EndReg guard");
+  }
+
+  EmitPushRemBytes();
+  Function.I64Const(static_cast<int64_t>(StrideBytes) * 2LL);
+  Function.I64LtU();
+  EmitPushRemBytes();
+  Function.I64Const(0x10000000ULL);
+  Function.I64GeU();
+  Function.I32Or();
+  Require(Function.BrIf(0), "Wasm64 vec fill RemBytes guard");
+
+  if (NeedModCheck) {
+    EmitPushRemBytes();
+    if (StrideShift != 0U) {
+      Function.I64Const(static_cast<int64_t>(StrideBytes - 1U));
+      Function.I64And();
+    } else {
+      Function.I64Const(static_cast<int64_t>(StrideBytes));
+      Function.I64RemU();
+    }
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Require(Function.BrIf(0), "Wasm64 vec fill modulo guard");
+  }
+
+  if (Plan.RequireDstAlign16) {
+    EmitPushEffDst();
+    Function.I64Const(static_cast<int64_t>(AlignMask));
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Require(Function.BrIf(0), "Wasm64 vec fill dst align guard");
+  }
+
+  Function.LocalGet(WasmBudgetLocal);
+  Function.I64Const(static_cast<int64_t>(InsnsPerIter) * 2LL);
+  Function.I64LtU();
+  Require(Function.BrIf(0), "Wasm64 vec fill budget guard");
+
+  Function.Loop(); // $page_loop (depth 0; $done is depth 1)
+
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+  EmitPushEffDst();
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 1U));
+  Function.I64And();
+  Function.I64Sub();
+  EmitDivStride();
+  Function.LocalSet(WasmMemFastAddrLocal);
+
+  EmitPushRemBytes();
+  EmitDivStride();
+  Function.LocalSet(WasmScratchLocal2);
+  EmitMinInto(WasmMemFastAddrLocal, WasmScratchLocal2);
+
+  Function.LocalGet(WasmBudgetLocal);
+  Function.I64Const(static_cast<int64_t>(InsnsPerIter));
+  Function.I64DivU();
+  Function.LocalSet(WasmScratchLocal2);
+  EmitMinInto(WasmMemFastAddrLocal, WasmScratchLocal2);
+
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(2);
+  Function.I64LtU();
+  Require(Function.BrIf(1), "Wasm64 vec fill page chunk < 2 iters");
+
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(1);
+  Function.I64Sub();
+  Function.LocalTee(WasmMemFastAddrLocal);
+  Function.LocalSet(WasmScratchLocal0);
+
+  Function.LocalGet(WasmMemFastAddrLocal);
+  EmitMulStride();
+  Function.LocalSet(WasmScratchLocal1);
+
+  // Inline pure-store `(Perms & 2) == 2 && EntryEpoch == CurrentEpoch` probe.
+  {
+    constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+    constexpr uint32_t Scale = 5;
+    constexpr uint32_t Unit = 1u << Scale;
+    constexpr uint64_t EpochMask = UINT64_C(0xffffffff00000000);
+    constexpr uint32_t PermRead = 1u;
+    constexpr uint32_t PermWrite = 2u;
+    static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
+    static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
+                  offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+
+    Function.LocalGet(WasmPageCacheLocal);
+    Function.I64Eqz();
+    Require(Function.BrIf(1), "Wasm64 vec fill null cache");
+
+    EmitPushEffDst();
+    Function.LocalTee(WasmScratchLocal2);
+    Function.I64Const(WasmMemoryPageShift - Scale);
+    Function.I64ShrU();
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+    Function.I64ShrU();
+    Function.I64Xor();
+    Function.I64Const(static_cast<int64_t>((WasmMemoryPageCacheSize - 1) * Unit));
+    Function.I64And();
+    Function.LocalGet(WasmPageCacheLocal);
+    Function.I64Add();
+    Function.LocalTee(WasmMemFastValLocal);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, Perms)),
+            "Wasm64 vec fill dst load perms");
+    Function.I64Const(static_cast<int64_t>(EpochMask | PermWrite));
+    Function.I64And();
+    Function.LocalGet(WasmMemorySeqReadTagLocal);
+    Function.I64Const(static_cast<int64_t>(PermRead ^ PermWrite));
+    Function.I64Xor();
+    Function.I64Ne();
+    Require(Function.BrIf(1), "Wasm64 vec fill dst write-perm/epoch miss");
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmMemFastValLocal);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage)),
+            "Wasm64 vec fill dst load GuestPage");
+    Function.I64Sub();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Sub();
+    Function.I64GtU();
+    Require(Function.BrIf(1), "Wasm64 vec fill dst page/span miss");
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmMemFastValLocal);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta)),
+            "Wasm64 vec fill dst load HostDelta");
+    Function.I64Add();
+    Function.LocalSet(WasmMemFastValLocal);
+  }
+
+  EmitVectorFillBurstLoop(Function, Plan, WasmMemFastValLocal, WasmScratchLocal0);
+
+  if (Shape == FillShape::IndexedCmpImm) {
+    Function.LocalGet(CtrlLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Add();
+    Function.LocalSet(CtrlLocal);
+  } else {
+    Function.LocalGet(DstLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Add();
+    Function.LocalSet(DstLocal);
+    if (Shape == FillShape::Countdown) {
+      Function.LocalGet(CtrlLocal);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Sub();
+      Function.LocalSet(CtrlLocal);
+    }
+  }
+
+  Function.LocalGet(WasmBudgetLocal);
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(static_cast<int64_t>(InsnsPerIter));
+  Function.I64Mul();
+  Function.I64Sub();
+  Function.LocalSet(WasmBudgetLocal);
+
+  EmitPushRemBytes();
+  Function.I64Const(static_cast<int64_t>(StrideBytes) * 2LL);
+  Function.I64GeU();
+  Function.LocalGet(WasmBudgetLocal);
+  Function.I64Const(static_cast<int64_t>(InsnsPerIter) * 2LL);
+  Function.I64GeU();
+  Function.I32And();
+  Require(Function.BrIfLikely(0), "Wasm64 vec fill outer page loop");
+
+  Function.End(); // End Loop($page_loop)
+  Function.End(); // End Block($done)
+}
+
+// Z2 W350: 2-stream RMW contiguous 16B integer/bitwise SIMD vector arithmetic
+// burst prefix (`dst[i] = dst[i] op src[i]`, N in [2, 4], Shape A/B/C).
+//
+// CRITICAL PERM RULE: Because `dst` is BOTH read and written (true RMW),
+// `dst` MUST call strict `WasmFastMemKind::ProbeWriteSpan` (`(Perms & 3) == 3`,
+// rejecting W-only Perms=2, RO Perms=1, evicted/SMC Perms=0, stale epoch!).
+// `src` calls `WasmFastMemKind::ProbeReadSpan` (`(Perms & 1) == 1`).
+// Uses exact Phase 1 (loads) -> Phase 2 (ALU) -> Phase 3 (stores) per iteration,
+// exact per-stream alignment (#GP-before-#PF only when OP_WASMCHECKALIGNMENT
+// is present), >= 1 exact tail iteration, exact budget/IRQ, and zero-mutation
+// fallback. (FP ops intentionally excluded for MXCSR/NaN safety.)
+void EmitVectorArithBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
+#ifdef WAFEX_ENABLE_VEC_ARITH_BURST
+  if (!Context.FastMem || !Context.HasHoistedPageCache ||
+      !Context.HasLocalBudget || Context.GuestAddressSize != IR::OpSize::i64Bit) {
+    return;
+  }
+  const uint32_t InsnsPerIter = Context.CurrentBlockGuestInsns;
+  if (InsnsPerIter == 0U) {
+    return;
+  }
+  auto& IR = Context.IR;
+  auto IsGPR = IsBurstGPR;
+  auto IsFPR = IsBurstFPR;
+  auto TryConst64 = [&](IR::OrderedNodeWrapper W, uint64_t& Out) noexcept { return TryBurstConst64(IR, W, Out); };
+  BurstAddrTracker<16> Tracker;
+  auto LookupExpr = [&](Register Reg) noexcept { return Tracker.Lookup(Reg); };
+  auto InvalidateExpr = [&](Register Clobbered) noexcept { Tracker.Invalidate(Clobbered); };
+  auto SetExpr = [&](Register Dst, Register Base, Register Idx, uint64_t Off) noexcept { return Tracker.Set(Dst, Base, Idx, Off); };
+  auto ResolveAddr = [&](Register Reg, Register ExtraIdx, uint64_t ExtraOff,
+                         Register& OutBase, Register& OutIdx, uint64_t& OutOff) noexcept { return Tracker.Resolve(Reg, ExtraIdx, ExtraOff, OutBase, OutIdx, OutOff); };
+
+  struct MemItem {
+    Register Base {Register::Invalid()};
+    Register Index {Register::Invalid()};
+    Register Xmm {Register::Invalid()};
+    uint64_t Off {0};
+  };
+  struct AluItem {
+    Register Out {Register::Invalid()};
+    Register V1 {Register::Invalid()};
+    Register V2 {Register::Invalid()};
+    VectorArithOpKind Kind {VectorArithOpKind::VAdd};
+    uint8_t ElemBytes {4};
+  };
+  struct AlignEntry {
+    Register Base {Register::Invalid()};
+    Register Index {Register::Invalid()};
+    uint32_t Mask {0};
+  };
+  struct AddUpdate {
+    Register Out {Register::Invalid()};
+    Register Src {Register::Invalid()};
+    uint64_t Imm {0};
+    IR::OpSize Size {IR::OpSize::i64Bit};
+  };
+
+  std::array<MemItem, kVecArithMaxOps * 2> Loads {};
+  std::array<AluItem, kVecArithMaxOps> Alus {};
+  std::array<MemItem, kVecArithMaxOps> Stores {};
+  std::array<AlignEntry, 4> Aligns {};
+  std::array<AddUpdate, 4> AddUpdates {};
+  uint32_t NumLoads = 0, NumAlus = 0, NumStores = 0, AlignCount = 0, AddCount = 0;
+
+  Register SubOut {Register::Invalid()}, SubSrc1 {Register::Invalid()}, SubSrc2Reg {Register::Invalid()}, SubAssignedReg {Register::Invalid()};
+  uint64_t SubImm = 0;
+  bool SubHasImm = false, SubIsCmpOnly = false, SawSub = false, SawCondJump = false;
+  IR::OpSize SubSize {IR::OpSize::i64Bit};
+  IR::CondClass JumpCond {};
+
+  Register AfXorDst {Register::Invalid()}, AfXorSrc1 {Register::Invalid()}, AfXorSrc2 {Register::Invalid()};
+  uint64_t AfXorImm = 0;
+  bool AfXorHasImm = false, AfXorSeen = false, AfXorConsumed = false;
+  IR::OpSize AfXorSize {IR::OpSize::i64Bit};
+  uint32_t CarryInvertCount = 0;
+
+  for (auto [Node, Op] : IR.GetCode(Block)) {
+    switch (Op->Op) {
+    case IR::OP_BEGINBLOCK:
+    case IR::OP_ENDBLOCK:
+    case IR::OP_GUESTOPCODE:
+    case IR::OP_INVALIDATEFLAGS:
+    case IR::OP_INLINECONSTANT:
+    case IR::OP_CONSTANT:
+    case IR::OP_LOADREGISTER:
+    case IR::OP_STOREPF:
+    case IR::OP_PREFETCH:
+      continue;
+    case IR::OP_STOREAF: {
+      if (SawCondJump) return;
+      if (AfXorSeen && !AfXorConsumed) {
+        const auto* SAF = IR.GetOp<IR::IROp_StoreAF>(Node);
+        if (SAF && Operand(SAF->Value) == AfXorDst) AfXorConsumed = true;
+      }
+      continue;
+    }
+    case IR::OP_CARRYINVERT: {
+      if (SawCondJump) return;
+      if (SawSub) ++CarryInvertCount;
+      continue;
+    }
+    case IR::OP_STOREREGISTER: {
+      if (SawSub && !SawCondJump && !SubIsCmpOnly && SubHasImm) {
+        const auto* SR = IR.GetOp<IR::IROp_StoreRegister>(Node);
+        const Register Dst(Node);
+        const Register Src = SR ? Operand(SR->Value) : Register::Invalid();
+        if (Dst == SubSrc1 &&
+            ((Src == SubOut) ||
+             (Src.AsRegClass() == IR::RegClass::GPRFixed && Src.Reg == GuestPFRegister &&
+              SubOut.AsRegClass() == IR::RegClass::GPRFixed && SubOut.Reg == GuestPFRegister))) {
+          SubAssignedReg = Dst;
+        }
+      }
+      continue;
+    }
+    case IR::OP_BFE: {
+      if (SawCondJump) return;
+      const auto* Bfe = IR.GetOp<IR::IROp_Bfe>(Node);
+      const Register Out(Node);
+      if (Bfe && IsGPR(Out) && Operand(Bfe->Src) == Out && Bfe->lsb == 0 && Bfe->Width == 32) continue;
+      return;
+    }
+    case IR::OP_WASMCHECKALIGNMENT: {
+      if (SawCondJump) return;
+      const auto* Al = IR.GetOp<IR::IROp_WasmCheckAlignment>(Node);
+      if (!Al || Al->Alignment == 0 || Al->Alignment > 16 || (Al->Alignment & (Al->Alignment - 1U)) != 0) return;
+      const Register AR = Operand(Al->Addr);
+      if (!IsGPR(AR)) return;
+      Register Base = Register::Invalid(), Idx = Register::Invalid();
+      uint64_t Off = 0;
+      if (!ResolveAddr(AR, Register::Invalid(), 0, Base, Idx, Off)) return;
+      if ((Off & (static_cast<uint64_t>(Al->Alignment) - 1ULL)) != 0ULL) return;
+      bool Seen = false;
+      for (uint32_t I = 0; I < AlignCount; ++I) {
+        if (Aligns[I].Base == Base && Aligns[I].Index == Idx) {
+          Aligns[I].Mask = std::max(Aligns[I].Mask, Al->Alignment - 1U);
+          Seen = true; break;
+        }
+      }
+      if (!Seen) {
+        if (AlignCount == Aligns.size()) return;
+        Aligns[AlignCount++] = {Base, Idx, Al->Alignment - 1U};
+      }
+      continue;
+    }
+    case IR::OP_LOADMEM:
+    case IR::OP_WASMLOADMEM: {
+      if (SawCondJump || Op->Size != IR::OpSize::i128Bit || NumLoads >= Loads.size() || NumStores > 0) return;
+      const auto* Ld = (Op->Op == IR::OP_LOADMEM) ? IR.GetOp<IR::IROp_LoadMem>(Node) : nullptr;
+      const auto* WLd = (Op->Op == IR::OP_WASMLOADMEM) ? IR.GetOp<IR::IROp_WasmLoadMem>(Node) : nullptr;
+      const IR::RegClass Cls = Ld ? Ld->Class : WLd->Class;
+      const uint8_t Scale = Ld ? Ld->OffsetScale : WLd->OffsetScale;
+      const IR::OrderedNodeWrapper AddrW = Ld ? Ld->Addr : WLd->Addr;
+      const IR::OrderedNodeWrapper OffW = Ld ? Ld->Offset : WLd->Offset;
+      if (Cls != IR::RegClass::FPR || (!OffW.IsInvalid() && Scale != 1)) return;
+      uint64_t Off = 0;
+      Register ExtraIdx = Register::Invalid();
+      if (!TryConst64(OffW, Off)) { ExtraIdx = Operand(OffW); if (!IsGPR(ExtraIdx)) return; }
+      const Register AddrR = Operand(AddrW), DstXmm(Node);
+      if (!IsGPR(AddrR) || !IsFPR(DstXmm)) return;
+      Register Base = Register::Invalid(), Idx = Register::Invalid();
+      uint64_t ResolvedOff = 0;
+      if (!ResolveAddr(AddrR, ExtraIdx, Off, Base, Idx, ResolvedOff)) return;
+      Loads[NumLoads++] = {Base, Idx, DstXmm, ResolvedOff};
+      continue;
+    }
+    case IR::OP_VADD:
+    case IR::OP_VSUB:
+    case IR::OP_VAND:
+    case IR::OP_VOR:
+    case IR::OP_VXOR:
+    case IR::OP_VANDN:
+    case IR::OP_VORN: {
+      if (SawCondJump || SawSub || Op->Size != IR::OpSize::i128Bit || NumAlus >= kVecArithMaxOps || NumStores > 0) return;
+      const Register Out(Node);
+      if (!IsFPR(Out)) return;
+      VectorArithOpKind Kind = VectorArithOpKind::VAdd;
+      Register V1 = Register::Invalid(), V2 = Register::Invalid();
+      uint8_t ElemB = 4;
+      switch (Op->Op) {
+      case IR::OP_VADD: {
+        const auto* A = IR.GetOp<IR::IROp_VAdd>(Node);
+        V1 = Operand(A->Vector1); V2 = Operand(A->Vector2);
+        Kind = VectorArithOpKind::VAdd;
+        ElemB = static_cast<uint8_t>(IR::OpSizeToSize(Op->ElementSize));
+        break;
+      }
+      case IR::OP_VSUB: {
+        const auto* A = IR.GetOp<IR::IROp_VSub>(Node);
+        V1 = Operand(A->Vector1); V2 = Operand(A->Vector2);
+        Kind = VectorArithOpKind::VSub;
+        ElemB = static_cast<uint8_t>(IR::OpSizeToSize(Op->ElementSize));
+        break;
+      }
+      case IR::OP_VAND: {
+        const auto* A = IR.GetOp<IR::IROp_VAnd>(Node);
+        V1 = Operand(A->Vector1); V2 = Operand(A->Vector2);
+        Kind = VectorArithOpKind::VAnd;
+        break;
+      }
+      case IR::OP_VOR: {
+        const auto* A = IR.GetOp<IR::IROp_VOr>(Node);
+        V1 = Operand(A->Vector1); V2 = Operand(A->Vector2);
+        Kind = VectorArithOpKind::VOr;
+        break;
+      }
+      case IR::OP_VXOR: {
+        const auto* A = IR.GetOp<IR::IROp_VXor>(Node);
+        V1 = Operand(A->Vector1); V2 = Operand(A->Vector2);
+        Kind = VectorArithOpKind::VXor;
+        break;
+      }
+      case IR::OP_VANDN: {
+        const auto* A = IR.GetOp<IR::IROp_VAndn>(Node);
+        V1 = Operand(A->Vector1); V2 = Operand(A->Vector2);
+        Kind = VectorArithOpKind::VAndN;
+        break;
+      }
+      case IR::OP_VORN: {
+        const auto* A = IR.GetOp<IR::IROp_VOrn>(Node);
+        V1 = Operand(A->Vector1); V2 = Operand(A->Vector2);
+        Kind = VectorArithOpKind::VOrN;
+        break;
+      }
+      default: return;
+      }
+      if (!IsFPR(V1) || !IsFPR(V2) || !IsValidVectorArithElemBytes(Kind, ElemB)) return;
+      Alus[NumAlus++] = {Out, V1, V2, Kind, ElemB};
+      continue;
+    }
+    case IR::OP_STOREMEM: {
+      if (SawCondJump || SawSub || Op->Size != IR::OpSize::i128Bit || NumAlus < 2U || NumStores >= NumAlus) return;
+      const auto* St = IR.GetOp<IR::IROp_StoreMem>(Node);
+      if (!St || St->Class != IR::RegClass::FPR || (!St->Offset.IsInvalid() && St->OffsetScale != 1)) return;
+      uint64_t Off = 0;
+      Register ExtraIdx = Register::Invalid();
+      if (!TryConst64(St->Offset, Off)) { ExtraIdx = Operand(St->Offset); if (!IsGPR(ExtraIdx)) return; }
+      const Register AddrR = Operand(St->Addr), ValXmm = Operand(St->Value);
+      if (!IsGPR(AddrR) || !IsFPR(ValXmm)) return;
+      Register Base = Register::Invalid(), Idx = Register::Invalid();
+      uint64_t ResolvedOff = 0;
+      if (!ResolveAddr(AddrR, ExtraIdx, Off, Base, Idx, ResolvedOff)) return;
+      Stores[NumStores++] = {Base, Idx, ValXmm, ResolvedOff};
+      continue;
+    }
+    case IR::OP_ADD: {
+      if (SawCondJump || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit)) return;
+      const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
+      const Register Out(Node);
+      if (!IsGPR(Out)) return;
+      uint64_t Imm = 0;
+      Register R1 = Operand(Add->Src1), R2 = Operand(Add->Src2);
+      auto HandleRegPlusImm = [&](Register BaseR, uint64_t C) noexcept -> bool {
+        if (Out == BaseR && LookupExpr(Out) == nullptr) {
+          if (NumStores != NumAlus || NumAlus < 2U || AddCount == AddUpdates.size()) return false;
+          InvalidateExpr(Out);
+          AddUpdates[AddCount++] = {Out, BaseR, C, Op->Size};
+          return true;
+        }
+        if (Op->Size != IR::OpSize::i64Bit) return false;
+        Register Base = Register::Invalid(), Idx = Register::Invalid();
+        uint64_t ResolvedOff = 0;
+        if (!ResolveAddr(BaseR, Register::Invalid(), C, Base, Idx, ResolvedOff)) return false;
+        return SetExpr(Out, Base, Idx, ResolvedOff);
+      };
+      if (TryConst64(Add->Src2, Imm) && IsGPR(R1)) { if (!HandleRegPlusImm(R1, Imm)) return; }
+      else if (TryConst64(Add->Src1, Imm) && IsGPR(R2)) { if (!HandleRegPlusImm(R2, Imm)) return; }
+      else if (Op->Size == IR::OpSize::i64Bit && IsGPR(R1) && IsGPR(R2)) {
+        const auto* E1 = LookupExpr(R1);
+        const auto* E2 = LookupExpr(R2);
+        if (E1 && !E2 && E1->Index.AsRegClass() == IR::RegClass::Invalid) { if (!SetExpr(Out, E1->Base, R2, E1->Off)) return; }
+        else if (E2 && !E1 && E2->Index.AsRegClass() == IR::RegClass::Invalid) { if (!SetExpr(Out, E2->Base, R1, E2->Off)) return; }
+        else if (!E1 && !E2) { if (!SetExpr(Out, R1, R2, 0)) return; }
+        else return;
+      } else return;
+      continue;
+    }
+    case IR::OP_XOR: {
+      if (SawCondJump || SawSub || AfXorSeen || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit) ||
+          NumAlus < 2U || NumStores != NumAlus) return;
+      const auto* XorOp = IR.GetOp<IR::IROp_Xor>(Node);
+      const Register Out(Node);
+      const bool DstIsAF = (Out.AsRegClass() == IR::RegClass::GPRFixed && Out.Reg == GuestAFRegister);
+      if (!XorOp || (!DstIsAF && !IsGPR(Out))) return;
+      const Register S1 = Operand(XorOp->Src1);
+      if (!IsGPR(S1)) return;
+      uint64_t Imm = 0;
+      if (TryConst64(XorOp->Src2, Imm)) { AfXorImm = Imm; AfXorHasImm = true; }
+      else { const Register S2 = Operand(XorOp->Src2); if (!IsGPR(S2)) return; AfXorSrc2 = S2; AfXorHasImm = false; }
+      InvalidateExpr(Out);
+      AfXorDst = Out; AfXorSrc1 = S1; AfXorSize = Op->Size; AfXorSeen = true; AfXorConsumed = DstIsAF;
+      continue;
+    }
+    case IR::OP_SUBNZCV:
+    case IR::OP_SUBWITHFLAGS:
+    case IR::OP_SUB: {
+      if (SawCondJump || SawSub || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit) ||
+          NumAlus < 2U || NumStores != NumAlus) return;
+      const Register Out(Node);
+      const IR::OrderedNodeWrapper S1W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src1
+        : ((Op->Op == IR::OP_SUBWITHFLAGS) ? IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src1 : IR.GetOp<IR::IROp_Sub>(Node)->Src1);
+      const IR::OrderedNodeWrapper S2W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src2
+        : ((Op->Op == IR::OP_SUBWITHFLAGS) ? IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src2 : IR.GetOp<IR::IROp_Sub>(Node)->Src2);
+      const Register S1 = Operand(S1W);
+      if (!IsGPR(S1)) return;
+      uint64_t Imm = 0;
+      if (TryConst64(S2W, Imm)) { SubImm = Imm; SubHasImm = true; }
+      else { const Register S2 = Operand(S2W); if (!IsGPR(S2)) return; SubSrc2Reg = S2; SubHasImm = false; }
+      SubOut = Out; SubSrc1 = S1; SubSize = Op->Size; SubIsCmpOnly = (Op->Op == IR::OP_SUBNZCV);
+      if (!SubIsCmpOnly && Out == S1) SubAssignedReg = S1;
+      SawSub = true; CarryInvertCount = 0;
+      continue;
+    }
+    case IR::OP_CONDJUMP: {
+      if (SawCondJump || !SawSub || NumAlus < 2U || NumStores != NumAlus) return;
+      const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Node);
+      if (!Branch || !Branch->FromNZCV) return;
+      IR::CondClass EffCond = Branch->Cond;
+      if ((CarryInvertCount & 1U) != 0U) {
+        if (EffCond == IR::CondClass::ULT) EffCond = IR::CondClass::UGE;
+        else if (EffCond == IR::CondClass::UGE) EffCond = IR::CondClass::ULT;
+      }
+      const auto SelfID = IR.WrapNode(Block).ID().Value;
+      if (Branch->TrueBlock.ID().Value == SelfID &&
+          (EffCond == IR::CondClass::NEQ || EffCond == IR::CondClass::ULT)) {
+        JumpCond = EffCond; SawCondJump = true; continue;
+      }
+      if (Branch->FalseBlock.ID().Value == SelfID &&
+          (EffCond == IR::CondClass::EQ || EffCond == IR::CondClass::UGE)) {
+        JumpCond = (EffCond == IR::CondClass::EQ) ? IR::CondClass::NEQ : IR::CondClass::ULT;
+        SawCondJump = true; continue;
+      }
+      return;
+    }
+    default:
+      return;
+    }
+  }
+
+  // Strictly match 2-stream RMW: NumAlus in [2,4], NumStores == NumAlus, NumLoads == 2 * NumAlus.
+  if (!SawCondJump || NumAlus < 2U || NumAlus > kVecArithMaxOps ||
+      NumStores != NumAlus || NumLoads != NumAlus * 2U) {
+    return;
+  }
+  const uint32_t StrideBytes = NumAlus * kVecArithWidth;
+  const Register DstReg = Stores[0].Base, DstIdx = Stores[0].Index;
+  Register SrcReg = Register::Invalid(), SrcIdx = Register::Invalid();
+  for (uint32_t I = 0; I < NumLoads; ++I) {
+    if (Loads[I].Base != DstReg || Loads[I].Index != DstIdx) {
+      if (SrcReg.AsRegClass() == IR::RegClass::Invalid) {
+        SrcReg = Loads[I].Base; SrcIdx = Loads[I].Index;
+      } else if (Loads[I].Base != SrcReg || Loads[I].Index != SrcIdx) {
+        return;
+      }
+    }
+  }
+  if (!IsGPR(DstReg) || !IsGPR(SrcReg) || SrcReg == DstReg) return;
+  if (AfXorSeen) {
+    const bool DstIsAF = (AfXorDst.AsRegClass() == IR::RegClass::GPRFixed && AfXorDst.Reg == GuestAFRegister);
+    if (!AfXorConsumed || AfXorSize != SubSize || AfXorHasImm != SubHasImm) return;
+    if (!DstIsAF && (AfXorDst == SrcReg || AfXorDst == DstReg || AfXorDst == SrcIdx || AfXorDst == DstIdx ||
+                     AfXorDst == SubSrc1 || (!SubHasImm && AfXorDst == SubSrc2Reg))) return;
+    if (AfXorHasImm) { if (AfXorSrc1 != SubSrc1 || AfXorImm != SubImm) return; }
+    else if (!((AfXorSrc1 == SubSrc1 && AfXorSrc2 == SubSrc2Reg) ||
+               (AfXorSrc1 == SubSrc2Reg && AfXorSrc2 == SubSrc1))) return;
+  }
+
+  // Match each lane I: Store[I] at Dst+I*16 writes Alu[I].Out combining DstLoad[I] & SrcLoad[I].
+  auto FindLoad = [&](Register Base, Register Idx, uint64_t Off) -> const MemItem* {
+    for (uint32_t K = 0; K < NumLoads; ++K) {
+      if (Loads[K].Base == Base && Loads[K].Index == Idx && Loads[K].Off == Off) return &Loads[K];
+    }
+    return nullptr;
+  };
+  VectorArithBurstPlan Plan {};
+  Plan.Mode = VectorArithMode::Rmw2Stream;
+  Plan.NumOps = NumAlus;
+  Plan.StrideBytes = StrideBytes;
+  Plan.InsnsPerIter = InsnsPerIter;
+  for (uint32_t I = 0; I < NumAlus; ++I) {
+    const uint64_t Off = static_cast<uint64_t>(I) * kVecArithWidth;
+    if (Stores[I].Base != DstReg || Stores[I].Index != DstIdx || Stores[I].Off != Off ||
+        Stores[I].Xmm != Alus[I].Out) return;
+    const MemItem* DstLd = FindLoad(DstReg, DstIdx, Off);
+    const MemItem* SrcLd = FindLoad(SrcReg, SrcIdx, Off);
+    if (!DstLd || !SrcLd) return;
+    const bool MatchOrder = (Alus[I].V1 == DstLd->Xmm && Alus[I].V2 == SrcLd->Xmm);
+    if (!MatchOrder) return; // exact operand order (preserves non-commutative sub/andn/orn!)
+    Plan.Lanes[I] = {
+      static_cast<uint32_t>(Off),
+      LocalForRegister(DstLd->Xmm),
+      LocalForRegister(SrcLd->Xmm),
+      LocalForRegister(Alus[I].Out),
+      Alus[I].Kind,
+      Alus[I].ElemBytes,
+    };
+  }
+  for (uint32_t I = 0; I < AlignCount; ++I) {
+    if (Aligns[I].Base == SrcReg && Aligns[I].Index == SrcIdx) Plan.SrcAAlignMask = std::max(Plan.SrcAAlignMask, Aligns[I].Mask);
+    else if (Aligns[I].Base == DstReg && Aligns[I].Index == DstIdx) Plan.DstAlignMask = std::max(Plan.DstAlignMask, Aligns[I].Mask);
+    else return;
+  }
+  if (!ValidateVectorArithBurstPlan(Plan)) return;
+
+  enum class ArithShape : uint8_t { Countdown, IndexedCmpImm, PtrCmpReg };
+  ArithShape Shape = ArithShape::Countdown;
+  Register CtrlReg = Register::Invalid(), EndReg = Register::Invalid();
+  uint64_t CmpLimit = 0;
+  bool NeedModCheck = true;
+
+  const bool IsIndexed = SrcIdx.AsRegClass() != IR::RegClass::Invalid || DstIdx.AsRegClass() != IR::RegClass::Invalid;
+  if (IsIndexed) {
+    if (SrcIdx.AsRegClass() == IR::RegClass::Invalid || DstIdx != SrcIdx || SrcIdx == SrcReg || SrcIdx == DstReg) return;
+    if (AddCount != 1U || AddUpdates[0].Out != SrcIdx || AddUpdates[0].Src != SrcIdx || AddUpdates[0].Imm != StrideBytes) return;
+    if (!SubHasImm || SubSrc1 != SrcIdx || SubOut == SrcIdx || SubImm == 0ULL || SubImm > 0x10000000ULL ||
+        (JumpCond != IR::CondClass::NEQ && JumpCond != IR::CondClass::ULT)) return;
+    Shape = ArithShape::IndexedCmpImm; CtrlReg = SrcIdx; CmpLimit = SubImm; NeedModCheck = (JumpCond == IR::CondClass::NEQ);
+  } else {
+    if (AddCount != 2U) return;
+    bool SawSrcAdd = false, SawDstAdd = false;
+    for (uint32_t I = 0; I < AddCount; ++I) {
+      if (AddUpdates[I].Imm != StrideBytes || AddUpdates[I].Size != IR::OpSize::i64Bit) return;
+      if (!SawSrcAdd && AddUpdates[I].Out == SrcReg && AddUpdates[I].Src == SrcReg) SawSrcAdd = true;
+      else if (!SawDstAdd && AddUpdates[I].Out == DstReg && AddUpdates[I].Src == DstReg) SawDstAdd = true;
+      else return;
+    }
+    if (!SawSrcAdd || !SawDstAdd) return;
+    if (SubHasImm && SubAssignedReg == SubSrc1 && SubImm == StrideBytes && SubSize == IR::OpSize::i64Bit &&
+        JumpCond == IR::CondClass::NEQ && SubSrc1 != SrcReg && SubSrc1 != DstReg && IsGPR(SubSrc1)) {
+      Shape = ArithShape::Countdown; CtrlReg = SubSrc1; NeedModCheck = true;
+    } else if (!SubHasImm && SubAssignedReg != SubSrc1 && SubSize == IR::OpSize::i64Bit &&
+               (SubSrc1 == SrcReg || SubSrc1 == DstReg) && SubSrc2Reg != SrcReg && SubSrc2Reg != DstReg && IsGPR(SubSrc2Reg) &&
+               (JumpCond == IR::CondClass::NEQ || JumpCond == IR::CondClass::ULT)) {
+      Shape = ArithShape::PtrCmpReg; CtrlReg = SubSrc1; EndReg = SubSrc2Reg; NeedModCheck = (JumpCond == IR::CondClass::NEQ);
+    } else return;
+  }
+
+  auto& Function = Context.Function;
+  const uint32_t SrcLocal = LocalForRegister(SrcReg), DstLocal = LocalForRegister(DstReg);
+  const uint32_t CtrlLocal = LocalForRegister(CtrlReg);
+  const uint32_t EndLocal = (Shape == ArithShape::PtrCmpReg) ? LocalForRegister(EndReg) : UINT32_MAX;
+  const uint32_t StrideShift = (StrideBytes == 64U) ? 6U : ((StrideBytes == 32U) ? 5U : 0U);
+  auto EmitPushEffSrc = [&]() { Function.LocalGet(SrcLocal); if (Shape == ArithShape::IndexedCmpImm) { Function.LocalGet(CtrlLocal); Function.I64Add(); } };
+  auto EmitPushEffDst = [&]() { Function.LocalGet(DstLocal); if (Shape == ArithShape::IndexedCmpImm) { Function.LocalGet(CtrlLocal); Function.I64Add(); } };
+  auto EmitPushRemBytes = [&]() {
+    if (Shape == ArithShape::Countdown) Function.LocalGet(CtrlLocal);
+    else if (Shape == ArithShape::IndexedCmpImm) { Function.I64Const(static_cast<int64_t>(CmpLimit)); Function.LocalGet(CtrlLocal); Function.I64Sub(); }
+    else { Function.LocalGet(EndLocal); Function.LocalGet(CtrlLocal); Function.I64Sub(); }
+  };
+  auto EmitDivStride = [&]() { EmitBurstDivStride(Function, StrideBytes, StrideShift); };
+  auto EmitMulStride = [&]() { EmitBurstMulStride(Function, StrideBytes, StrideShift); };
+  auto EmitMinInto = [&](uint32_t DstL, uint32_t OtherL) { EmitBurstMinInto(Function, DstL, OtherL); };
+
+  (void)Function.Block(); // $done
+  if (Shape == ArithShape::IndexedCmpImm) {
+    Function.LocalGet(CtrlLocal); Function.I64Const(static_cast<int64_t>(CmpLimit)); Function.I64GeU();
+    Require(Function.BrIf(0), "Wasm64 vec arith idx >= Limit guard");
+  } else if (Shape == ArithShape::PtrCmpReg) {
+    Function.LocalGet(CtrlLocal); Function.LocalGet(EndLocal); Function.I64GeU();
+    Require(Function.BrIf(0), "Wasm64 vec arith ptr >= EndReg guard");
+  }
+  EmitPushRemBytes(); Function.I64Const(static_cast<int64_t>(StrideBytes) * 2LL); Function.I64LtU();
+  EmitPushRemBytes(); Function.I64Const(0x10000000ULL); Function.I64GeU();
+  Function.I32Or(); Require(Function.BrIf(0), "Wasm64 vec arith RemBytes guard");
+  if (NeedModCheck) {
+    EmitPushRemBytes();
+    if (StrideShift != 0U) { Function.I64Const(static_cast<int64_t>(StrideBytes - 1U)); Function.I64And(); }
+    else { Function.I64Const(static_cast<int64_t>(StrideBytes)); Function.I64RemU(); }
+    Function.I64Eqz(); Function.I32Eqz(); Require(Function.BrIf(0), "Wasm64 vec arith modulo guard");
+  }
+  if (Plan.SrcAAlignMask != 0U) {
+    EmitPushEffSrc(); Function.I64Const(static_cast<int64_t>(Plan.SrcAAlignMask)); Function.I64And();
+    Function.I64Eqz(); Function.I32Eqz(); Require(Function.BrIf(0), "Wasm64 vec arith src align guard");
+  }
+  if (Plan.DstAlignMask != 0U) {
+    EmitPushEffDst(); Function.I64Const(static_cast<int64_t>(Plan.DstAlignMask)); Function.I64And();
+    Function.I64Eqz(); Function.I32Eqz(); Require(Function.BrIf(0), "Wasm64 vec arith dst align guard");
+  }
+  Function.LocalGet(WasmBudgetLocal); Function.I64Const(static_cast<int64_t>(InsnsPerIter) * 2LL); Function.I64LtU();
+  Require(Function.BrIf(0), "Wasm64 vec arith budget guard");
+
+  Function.Loop(); // $page_loop
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize)); EmitPushEffSrc(); Function.I64Const(4095); Function.I64And(); Function.I64Sub(); EmitDivStride(); Function.LocalSet(WasmMemFastAddrLocal);
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize)); EmitPushEffDst(); Function.I64Const(4095); Function.I64And(); Function.I64Sub(); EmitDivStride(); Function.LocalSet(WasmScratchLocal2); EmitMinInto(WasmMemFastAddrLocal, WasmScratchLocal2);
+  EmitPushRemBytes(); EmitDivStride(); Function.LocalSet(WasmScratchLocal2); EmitMinInto(WasmMemFastAddrLocal, WasmScratchLocal2);
+  Function.LocalGet(WasmBudgetLocal); Function.I64Const(static_cast<int64_t>(InsnsPerIter)); Function.I64DivU(); Function.LocalSet(WasmScratchLocal2); EmitMinInto(WasmMemFastAddrLocal, WasmScratchLocal2);
+  Function.LocalGet(WasmMemFastAddrLocal); Function.I64Const(2); Function.I64LtU(); Require(Function.BrIf(1), "Wasm64 vec arith chunk < 2");
+  Function.LocalGet(WasmMemFastAddrLocal); Function.I64Const(1); Function.I64Sub(); Function.LocalTee(WasmMemFastAddrLocal); Function.LocalSet(WasmScratchLocal0);
+  Function.LocalGet(WasmMemFastAddrLocal); EmitMulStride(); Function.LocalSet(WasmScratchLocal1);
+
+  // Independent Read probe on src
+  EmitPushEffSrc(); Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize)); Function.LocalGet(WasmScratchLocal1); Function.I64Sub();
+  Function.LocalGet(WasmPageCacheLocal); Function.LocalGet(WasmMemorySeqReadTagLocal);
+  Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+  Function.LocalTee(WasmMemFastPtrLocal); Function.I64Eqz(); Require(Function.BrIf(1), "Wasm64 vec arith src read miss");
+
+  // CRITICAL: STRICT RW (Perms & 3 == 3) ProbeWriteSpan on RMW dst (rejects W-only perm=2!)
+  EmitPushEffDst(); Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize)); Function.LocalGet(WasmScratchLocal1); Function.I64Sub();
+  Function.LocalGet(WasmPageCacheLocal); Function.LocalGet(WasmMemorySeqReadTagLocal);
+  Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+  Function.LocalTee(WasmMemFastValLocal); Function.I64Eqz(); Require(Function.BrIf(1), "Wasm64 vec arith dst strict RW miss");
+
+  EmitVectorArithBurstLoop(Function, Plan, WasmMemFastPtrLocal, UINT32_MAX, WasmMemFastValLocal, WasmScratchLocal0);
+
+  if (Shape == ArithShape::IndexedCmpImm) {
+    Function.LocalGet(CtrlLocal); Function.LocalGet(WasmScratchLocal1); Function.I64Add(); Function.LocalSet(CtrlLocal);
+  } else {
+    Function.LocalGet(SrcLocal); Function.LocalGet(WasmScratchLocal1); Function.I64Add(); Function.LocalSet(SrcLocal);
+    Function.LocalGet(DstLocal); Function.LocalGet(WasmScratchLocal1); Function.I64Add(); Function.LocalSet(DstLocal);
+    if (Shape == ArithShape::Countdown) { Function.LocalGet(CtrlLocal); Function.LocalGet(WasmScratchLocal1); Function.I64Sub(); Function.LocalSet(CtrlLocal); }
+  }
+  Function.LocalGet(WasmBudgetLocal); Function.LocalGet(WasmMemFastAddrLocal); Function.I64Const(static_cast<int64_t>(InsnsPerIter)); Function.I64Mul(); Function.I64Sub(); Function.LocalSet(WasmBudgetLocal);
+  EmitPushRemBytes(); Function.I64Const(static_cast<int64_t>(StrideBytes) * 2LL); Function.I64GeU();
+  Function.LocalGet(WasmBudgetLocal); Function.I64Const(static_cast<int64_t>(InsnsPerIter) * 2LL); Function.I64GeU();
+  Function.I32And(); Require(Function.BrIfLikely(0), "Wasm64 vec arith outer page loop");
+  Function.End(); // End Loop($page_loop)
+  Function.End(); // End Block($done)
+}
+#else
+  (void)Context;
+  (void)Block;
+#endif
 }
 } // namespace FEXCore::CPU::Wasm64
