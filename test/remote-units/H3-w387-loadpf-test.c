@@ -62,6 +62,7 @@ int main(void) {
     assert(rd64(frame + SnapshotGpr + 9u * 8u) == 0x10ULL);
 
     // 2. Reject invalid width (2) & non-zero fm/src on LOAD_PF/LOAD_AF.
+    wr64(frame + SnapshotRip, kEntry);
     len = init_hdr(blob, kEntry, kEntry + 3u, 1u);
     emit_rec(blob, 0, (uint8_t)WAFEX_CIR3_OP_LOAD_PF, 2u, 8u, 0u, 0u, 0u, 0u);
     memset(&res, 0, sizeof(res));
