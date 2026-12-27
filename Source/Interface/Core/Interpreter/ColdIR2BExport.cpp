@@ -2245,6 +2245,107 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       break;
     }
+    case FEXCore::IR::IROps::OP_WASMMADD: {
+      // H3 W436: exact match to ALUOps.cpp:447-482 (zero new wire opcodes, zero flags).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmMAdd>(CN);
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Mul1 = TryResolveRegSlot(IR, P->Mul1);
+      const auto Mul2 = TryResolveRegSlot(IR, P->Mul2);
+      const auto Addend = TryResolveRegSlot(IR, P->Addend);
+      if (!W || (*W != 4u && *W != 8u) || !Dst || !Mul1 || !Mul2 || !Addend) {
+        return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmMAdd");
+      }
+      if (auto E = Emit(Cir3Op::Mul, *W, kCir3ScratchSlotA, *Mul1, *Mul2, 0x00u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmMAdd");
+      }
+      const Cir3Op FinalOp = P->Subtract ? Cir3Op::Sub : Cir3Op::Add;
+      const uint8_t Lhs = P->Subtract ? *Addend : kCir3ScratchSlotA;
+      const uint8_t Rhs = P->Subtract ? kCir3ScratchSlotA : *Addend;
+      if (auto E = Emit(FinalOp, *W, *Dst, Lhs, Rhs, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmMAdd");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMADDRSCALEADD: {
+      // H3 W436: exact match to ALUOps.cpp:484-515 (zero new wire opcodes, zero flags).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmAddrScaleAdd>(CN);
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Base = TryResolveRegSlot(IR, P->Base);
+      const auto Index = TryResolveRegSlot(IR, P->Index);
+      if (!W || (*W != 4u && *W != 8u) || !Dst || !Base || !Index) {
+        return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmAddrScaleAdd");
+      }
+      const uint8_t MaxBits = static_cast<uint8_t>((*W) * 8u);
+      if (P->Shift >= MaxBits) {
+        return Reject(Input.EntryRIP, "unsupported_shift_amount", "WasmAddrScaleAdd");
+      }
+      uint8_t IdxSlot = *Index;
+      if (P->Shift != 0u) {
+        if (auto E = Emit(Cir3Op::Shl, *W, kCir3ScratchSlotA, *Index, 0u, kCir3FlagImmMode, P->Shift); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmAddrScaleAdd");
+        }
+        IdxSlot = kCir3ScratchSlotA;
+      }
+      if (auto E = Emit(Cir3Op::Add, *W, *Dst, *Base, IdxSlot, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmAddrScaleAdd");
+      }
+      if (P->Disp != 0) {
+        const uint64_t DispImm = static_cast<uint64_t>(static_cast<int64_t>(P->Disp)) & WidthMask(*W);
+        if (auto E = Emit(Cir3Op::Add, *W, *Dst, *Dst, 0u, kCir3FlagImmMode, DispImm); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmAddrScaleAdd");
+        }
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMROTXOR: {
+      // H3 W436: exact match to ALUOps.cpp:547-570 (zero new wire opcodes, zero flags).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmRotXor>(CN);
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = TryResolveRegSlot(IR, P->Src1);
+      const auto Src2 = TryResolveRegSlot(IR, P->Src2);
+      if (!W || (*W != 4u && *W != 8u) || !Dst || !Src1 || !Src2) {
+        return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmRotXor");
+      }
+      const uint8_t MaxBits = static_cast<uint8_t>((*W) * 8u);
+      if (P->Rot >= MaxBits) {
+        return Reject(Input.EntryRIP, "unsupported_shift_amount", "WasmRotXor");
+      }
+      uint8_t Rhs = *Src2;
+      if (P->Rot != 0u) {
+        if (auto E = Emit(Cir3Op::Ror, *W, kCir3ScratchSlotA, *Src2, 0u, kCir3FlagImmMode, P->Rot); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmRotXor");
+        }
+        Rhs = kCir3ScratchSlotA;
+      }
+      if (auto E = Emit(Cir3Op::Xor, *W, *Dst, *Src1, Rhs, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmRotXor");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMABS: {
+      // H3 W436: exact match to ALUOps.cpp:781-806 (wrapping INT_MIN, zero flags, zero mem).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmAbs>(CN);
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = TryResolveRegSlot(IR, P->Src);
+      if (!W || (*W != 4u && *W != 8u) || !Dst || !Src) {
+        return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmAbs");
+      }
+      const uint64_t SignShift = (*W == 4u) ? 31u : 63u;
+      if (auto E = Emit(Cir3Op::Sar, *W, kCir3ScratchSlotA, *Src, 0u, kCir3FlagImmMode, SignShift); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmAbs");
+      }
+      if (auto E = Emit(Cir3Op::Xor, *W, kCir3ScratchSlotB, *Src, kCir3ScratchSlotA, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmAbs");
+      }
+      if (auto E = Emit(Cir3Op::Sub, *W, *Dst, kCir3ScratchSlotB, kCir3ScratchSlotA, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmAbs");
+      }
+      break;
+    }
     case FEXCore::IR::IROps::OP_SUB:
       if (auto E = EmitBinaryAlu(IR, CN, IROp, Cir3Op::Sub, IR.GetOp<FEXCore::IR::IROp_Sub>(CN)->Src1, IR.GetOp<FEXCore::IR::IROp_Sub>(CN)->Src2, 0u, false); !E.empty()) return Reject(Input.EntryRIP, std::move(E), "Sub");
       LastPlainSubRecIdx = Records.size() - 1u;

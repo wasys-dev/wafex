@@ -5096,6 +5096,168 @@ int main(int argc, char** argv) {
           S.StoreWrites == AbWrites0 + 2u && Run.pc == EntryCir4AlignBranch && Gpr[4] == Rsp0 && (Run.flags & KeepFlags) == KeepFlags);
 #endif
 
+    // H3 W436: Real-IR export + execution tests for fused read-only scalar ops
+    // (OP_WASMMADD, OP_WASMADDRSCALEADD, OP_WASMROTXOR, OP_WASMABS) on ALL hosts.
+    {
+      const uint64_t FusedEntry = S.CodeBase + 0x000u;
+      const uint32_t FusedLen = 4u;
+      const uint8_t* FusedBytes = S.CodePage + 0x000u;
+      const uint64_t FusedEnd = FusedEntry + FusedLen;
+      const auto RegGpr = [](uint8_t Idx) {
+        return FEXCore::IR::OrderedNodeWrapper::FromImmediate(
+            FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, Idx).Raw);
+      };
+      auto InitFusedIR = [&](AlignSyntheticIR& B,
+                             FEXCore::IR::OrderedNodeWrapper* OutHdrW,
+                             FEXCore::IR::OrderedNodeWrapper* OutCBW,
+                             FEXCore::IR::IROp_CodeBlock** OutCB,
+                             FEXCore::IR::OrderedNodeWrapper* OutBeginW) {
+        B.Data.reserve(4096u);
+        B.List.reserve(4096u);
+        B.List.resize(sizeof(FEXCore::IR::OrderedNode), 0u);
+        FEXCore::IR::IROp_IRHeader* Hdr = nullptr;
+        *OutHdrW = B.AppendOp(FEXCore::IR::IROps::OP_IRHEADER, FEXCore::IR::OpSize::iInvalid, &Hdr);
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        *OutCBW = B.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, &CB);
+        CB->EntryPoint = true;
+        CB->GuestBlockBoundary = true;
+        CB->GuestEntryOffset = 0u;
+        FEXCore::IR::IROp_BeginBlock* Begin = nullptr;
+        *OutBeginW = B.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, &Begin);
+        CB->Begin = *OutBeginW;
+        *OutCB = CB;
+      };
+      auto FinalizeAndExec = [&](AlignSyntheticIR& B,
+                                 FEXCore::IR::OrderedNodeWrapper HdrW,
+                                 FEXCore::IR::OrderedNodeWrapper CBW,
+                                 FEXCore::IR::IROp_CodeBlock* CB,
+                                 FEXCore::IR::OrderedNodeWrapper BeginW,
+                                 FEXCore::IR::OrderedNodeWrapper OpW) {
+        B.SetReg(OpW, FEXCore::IR::RegClass::GPRFixed, 0u);
+        FEXCore::IR::IROp_InlineConstant* NextC = nullptr;
+        auto NextCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &NextC);
+        NextC->Constant = FusedEnd;
+        FEXCore::IR::IROp_ExitFunction* Ex = nullptr;
+        auto ExW = B.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, &Ex);
+        Ex->NewRIP = NextCW;
+        Ex->Hint = FEXCore::IR::BranchHint::None;
+        FEXCore::IR::IROp_EndBlock* End = nullptr;
+        auto EndW = B.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, &End);
+        End->BlockHeader = CBW;
+        B.LinkNext(BeginW, OpW);
+        B.LinkNext(OpW, NextCW);
+        B.LinkNext(NextCW, ExW);
+        B.LinkNext(ExW, EndW);
+        CB->Last = EndW;
+        auto* HdrLive = reinterpret_cast<FEXCore::IR::IROp_IRHeader*>(
+            B.Data.data() + reinterpret_cast<FEXCore::IR::OrderedNode*>(B.List.data() + HdrW.NodeOffset)->Header.Value.NodeOffset);
+        HdrLive->BlockCount = 1u;
+        HdrLive->PostRA = true;
+        HdrLive->Blocks = CBW;
+        FEXCore::IR::IRListView View(B.Data.data(), B.List.data(), B.Data.size(), B.List.size());
+        Wafex::ColdIR::ColdIR2BExportInput In;
+        In.EntryRIP = FusedEntry;
+        In.GuestCodeBytes = FusedLen;
+        In.ExpectedGuestInsns = 1u;
+        In.CodePageWritable = false;
+        In.HasTrapFlag = false;
+        auto Exp = Wafex::ColdIR::ExportPostRAToCIR2B(View, In);
+        CHECK(Exp.Success);
+        auto FusedSc = std::make_unique<WafexCirSidecar>();
+        WafexCirSidecarInit(FusedSc.get(), &Auth, /*enabled=*/1u, /*promote_threshold=*/16u);
+        CHECK(WafexCirSidecarRegisterRecordEx(FusedSc.get(), FusedEntry, FusedBytes, FusedLen,
+                                              Exp.Cir3Bytes.data(),
+                                              static_cast<uint32_t>(Exp.Cir3Bytes.size()),
+                                              WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+        Run.pc = FusedEntry; Run.budget = 8u; Run.flags = KeepFlags; SeedFrame(Run);
+        CHECK(WafexCirSidecarTryExec(FusedSc.get(), Frame, sizeof(Frame), &Run, FusedBytes, FusedLen, &Stop) == WAFEX_CIR_STEP_EXECUTED);
+        CHECK(Run.pc == FusedEnd && (Run.flags & KeepFlags) == KeepFlags);
+      };
+
+      // 1. WasmMAdd i64 (Subtract=0): r0 = r1 * r2 + r0 (aliasing dst == addend)
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmMAdd* M = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMMADD, FEXCore::IR::OpSize::i64Bit, &M);
+        M->Mul1 = RegGpr(1u); M->Mul2 = RegGpr(2u); M->Addend = RegGpr(0u); M->Subtract = false;
+        Gpr[0] = 100ULL; Gpr[1] = 7ULL; Gpr[2] = 9ULL;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 163ULL);
+      }
+      // 2. WasmMAdd i32 (Subtract=1): r0 = zext32(r0 - r1 * r2)
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmMAdd* M = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMMADD, FEXCore::IR::OpSize::i32Bit, &M);
+        M->Mul1 = RegGpr(1u); M->Mul2 = RegGpr(2u); M->Addend = RegGpr(0u); M->Subtract = true;
+        Gpr[0] = 0xffff'ffff'0000'0010ULL; Gpr[1] = 5ULL; Gpr[2] = 4ULL;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 0xffff'fffcULL);
+      }
+      // 3. WasmAddrScaleAdd i64 (Shift=3, Disp=-16): r0 = r0 + (r0 << 3) - 16
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmAddrScaleAdd* A = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMADDRSCALEADD, FEXCore::IR::OpSize::i64Bit, &A);
+        A->Base = RegGpr(0u); A->Index = RegGpr(0u); A->Shift = 3u; A->Disp = -16;
+        Gpr[0] = 10ULL;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 74ULL);
+      }
+      // 4. WasmRotXor i32 (Rot=13): r0 = zext32(r1 ^ rotr32(r2, 13))
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmRotXor* R = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMROTXOR, FEXCore::IR::OpSize::i32Bit, &R);
+        R->Src1 = RegGpr(1u); R->Src2 = RegGpr(2u); R->Rot = 13u;
+        const uint32_t V1 = 0x1234'5678u, V2 = 0x9abc'def0u;
+        const uint32_t Want = V1 ^ ((V2 >> 13u) | (V2 << 19u));
+        Gpr[1] = 0xdead'0000'0000'0000ULL | V1; Gpr[2] = 0xbeef'0000'0000'0000ULL | V2;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == static_cast<uint64_t>(Want));
+      }
+      // 5. WasmAbs i64 (-42, INT64_MIN) & i32 (INT32_MIN)
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmAbs* Ab = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMABS, FEXCore::IR::OpSize::i64Bit, &Ab);
+        Ab->Src = RegGpr(0u);
+        Gpr[0] = static_cast<uint64_t>(-42LL);
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 42ULL);
+        Gpr[0] = 0x8000'0000'0000'0000ULL;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 0x8000'0000'0000'0000ULL);
+      }
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmAbs* Ab = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMABS, FEXCore::IR::OpSize::i32Bit, &Ab);
+        Ab->Src = RegGpr(0u);
+        Gpr[0] = 0xffff'ffff'8000'0000ULL;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 0x8000'0000ULL);
+      }
+    }
+
     std::printf("[PASS] TestGuestIR Production CIR Real-FEX Cold Path: add_b=%zu cond_b=%zu store_b=%zu cqo_b=%zu pushpop_b=%zu lea_b=%zu shlcl_b=%zu mstore_b=%zu cmov_b=%zu adc_b=%zu imul_b=%zu movsxd_b=%zu negnot_b=%zu shrcl_b=%zu setne_b=%zu diamond_cir4_b=%zu loop_cir4_b=%zu sbb_b=%zu incdeccf_b=%zu bswap_b=%zu btimm_b=%zu div64_b=%zu cir4_immcmp_b=%zu cir4_memdiamond_b=%zu cir4_jrcxz_b=%zu cqo_clobber_rejected=1 inval_pfn=1 inval_gen=1 inval_asid=1 byte_tamper=1 mstore_zero_partial=1 div_zero_trap=1 md_fault_rollback=1 cir_exec=%llu insns=%llu cir4_exec=%llu cir4_insns=%llu cir4_exports=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
                 AddExp.Cir3Bytes.size(), CondExp.Cir3Bytes.size(), StoreExp.Cir3Bytes.size(),
                 CqoCleanExp.Cir3Bytes.size(), PushPopExp.Cir3Bytes.size(),
