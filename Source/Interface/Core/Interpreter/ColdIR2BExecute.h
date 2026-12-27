@@ -119,8 +119,8 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_BFE_W = 41u,      // Alias for OP_BFE=17u (w=4|8, fm=0x01 u | 0x21 s, imm=bf_width|(lsb<<8)); keeps OP_BFE=17u intact
   WAFEX_CIR3_OP_SET_SMALL_NZV = 42u, // FEX OP_SETSMALLNZV: w=1|2, fm=0, dst=src2=imm=0; preserves CF/PF/AF, sets N/Z/V from src
   WAFEX_CIR3_VEC_SLOTS = 24u,        // 0..15 architectural XMM, 16..23 internal temp scratch (never committed)
-  WAFEX_CIR3_OP_VEC_LOAD = 43u,      // Load XMM/vec[dst 0..23]: w=8|16, fm=0|1 (IMM offset), src=base, src2=0; 16..23 temp scratch
-  WAFEX_CIR3_OP_VEC_STORE = 44u,     // Store XMM/vec[src2 0..23]: w=8|16, fm=0|1 (IMM offset), dst=0, src=base; 2x8B w/ Phase-2 rollback
+  WAFEX_CIR3_OP_VEC_LOAD = 43u,      // Load XMM/vec[dst 0..23]: w=1|2|4|8|16 (zext upper, cross-page OK), fm=0|1 (IMM offset), src=base, src2=0
+  WAFEX_CIR3_OP_VEC_STORE = 44u,     // Store XMM/vec[src2 0..23]: w=1|2|4|8|16 (cross-page chunked, full Phase-2/3 rollback), fm=0|1, dst=0, src=base
   WAFEX_CIR3_OP_VEC_MOV = 45u,       // Copy vec[dst 0..23] = vec[src 0..23]: w=16, fm=0, src2=0, imm=0; zero flags, lazy load/dirty
   WAFEX_CIR3_OP_VEC_XOR = 46u,       // vec[dst 0..23] = vec[src] ^ vec[src2]: w=16, fm=0, imm=0; zero flags (src==src2 zeroes w/o load)
   WAFEX_CIR3_OP_VEC_AND = 47u,       // vec[dst 0..23] = vec[src] & vec[src2]: w=16, fm=0, imm=0; zero flags, lazy load/dirty

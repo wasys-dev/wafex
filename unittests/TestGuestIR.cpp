@@ -1836,6 +1836,13 @@ int main(int argc, char** argv) {
     const uint8_t Sha1Msg2Code[] = {0x0fu, 0x38u, 0xcau, 0xc1u, 0xc3u}; // sha1msg2 xmm0,xmm1; ret
     const uint8_t Sha256Msg1Code[] = {0x0fu, 0x38u, 0xccu, 0xc1u, 0xc3u}; // sha256msg1 xmm0,xmm1; ret
     const uint8_t Sha256Msg2Code[] = {0x0fu, 0x38u, 0xcdu, 0xc1u, 0xc3u}; // sha256msg2 xmm0,xmm1; ret
+    // H3 W419 real-FEX SIMD memory load/store sequences (objdump-verified; -> 106 real-FEX exports!)
+    const uint8_t VecDquAddStoreCode[] = {0xf3u, 0x0fu, 0x6fu, 0x07u, 0x66u, 0x0fu, 0xfeu, 0xc1u, 0xf3u, 0x0fu, 0x7fu, 0x06u, 0xc3u}; // movdqu (%rdi),%xmm0; paddd %xmm1,%xmm0; movdqu %xmm0,(%rsi); ret
+    const uint8_t VecQXorStoreCode[] = {0xf3u, 0x0fu, 0x7eu, 0x07u, 0x66u, 0x0fu, 0xefu, 0xc1u, 0x66u, 0x0fu, 0xd6u, 0x06u, 0xc3u}; // movq (%rdi),%xmm0; pxor %xmm1,%xmm0; movq %xmm0,(%rsi); ret
+    const uint8_t VecDLoadStoreCode[] = {0x66u, 0x0fu, 0x6eu, 0x07u, 0x66u, 0x0fu, 0x7eu, 0x06u, 0xc3u}; // movd (%rdi),%xmm0; movd %xmm0,(%rsi); ret
+    const uint8_t VecDquScaledCode[] = {0xf3u, 0x0fu, 0x6fu, 0x44u, 0x87u, 0x10u, 0xc3u}; // movdqu 16(%rdi,%rax,4),%xmm0; ret
+    const uint8_t VecUpsCopyCode[] = {0x0fu, 0x10u, 0x07u, 0x0fu, 0x11u, 0x06u, 0xc3u}; // movups (%rdi),%xmm0; movups %xmm0,(%rsi); ret
+    const uint8_t VecDquRoundTripCode[] = {0xf3u, 0x0fu, 0x7fu, 0x07u, 0xf3u, 0x0fu, 0x6fu, 0x0fu, 0xc3u}; // movdqu %xmm0,(%rdi); movdqu (%rdi),%xmm1; ret
     // H3 W392 multi-block CIR4 regions (acyclic diamond + 4-iter bounded countdown loop)
     const uint8_t DiamondCode[] = {
         0x48u, 0x39u, 0xf7u,                                                                 // cmp rdi,rsi
@@ -1985,6 +1992,12 @@ int main(int argc, char** argv) {
     const uint64_t EntrySha1Msg2 = S.CodeBase + 0x6d0u;
     const uint64_t EntrySha256Msg1 = S.CodeBase + 0x6e0u;
     const uint64_t EntrySha256Msg2 = S.CodeBase + 0x6f0u;
+    const uint64_t EntryVecDquAddStore = S.CodeBase + 0x7d0u;
+    const uint64_t EntryVecQXorStore = S.CodeBase + 0x810u;
+    const uint64_t EntryVecDLoadStore = S.CodeBase + 0x850u;
+    const uint64_t EntryVecDquScaled = S.CodeBase + 0x890u;
+    const uint64_t EntryVecUpsCopy = S.CodeBase + 0x8d0u;
+    const uint64_t EntryVecDquRoundTrip = S.CodeBase + 0x920u;
     std::memcpy(S.CodePage + 0x00u, AddRetCode, sizeof(AddRetCode));
     std::memcpy(S.CodePage + 0x40u, CondCode, sizeof(CondCode));
     std::memcpy(S.CodePage + 0x80u, StoreRetCode, sizeof(StoreRetCode));
@@ -2086,6 +2099,12 @@ int main(int argc, char** argv) {
     std::memcpy(S.CodePage + 0x6d0u, Sha1Msg2Code, sizeof(Sha1Msg2Code));
     std::memcpy(S.CodePage + 0x6e0u, Sha256Msg1Code, sizeof(Sha256Msg1Code));
     std::memcpy(S.CodePage + 0x6f0u, Sha256Msg2Code, sizeof(Sha256Msg2Code));
+    std::memcpy(S.CodePage + 0x7d0u, VecDquAddStoreCode, sizeof(VecDquAddStoreCode));
+    std::memcpy(S.CodePage + 0x810u, VecQXorStoreCode, sizeof(VecQXorStoreCode));
+    std::memcpy(S.CodePage + 0x850u, VecDLoadStoreCode, sizeof(VecDLoadStoreCode));
+    std::memcpy(S.CodePage + 0x890u, VecDquScaledCode, sizeof(VecDquScaledCode));
+    std::memcpy(S.CodePage + 0x8d0u, VecUpsCopyCode, sizeof(VecUpsCopyCode));
+    std::memcpy(S.CodePage + 0x920u, VecDquRoundTripCode, sizeof(VecDquRoundTripCode));
 
     struct LocalSigDelegator final : public FEXCore::SignalDelegator {};
     struct LocalSysHandler final : public FEXCore::HLE::SyscallHandler {
@@ -2351,6 +2370,18 @@ int main(int argc, char** argv) {
     CheckExp("Sha256Msg1", Sha256Msg1Exp);
     const auto Sha256Msg2Exp = ExportFn(EntrySha256Msg2, sizeof(Sha256Msg2Code));
     CheckExp("Sha256Msg2", Sha256Msg2Exp);
+    const auto VecDquAddStoreExp = ExportFn(EntryVecDquAddStore, sizeof(VecDquAddStoreCode));
+    CheckExp("VecDquAddStore", VecDquAddStoreExp);
+    const auto VecQXorStoreExp = ExportFn(EntryVecQXorStore, sizeof(VecQXorStoreCode));
+    CheckExp("VecQXorStore", VecQXorStoreExp);
+    const auto VecDLoadStoreExp = ExportFn(EntryVecDLoadStore, sizeof(VecDLoadStoreCode));
+    CheckExp("VecDLoadStore", VecDLoadStoreExp);
+    const auto VecDquScaledExp = ExportFn(EntryVecDquScaled, sizeof(VecDquScaledCode));
+    CheckExp("VecDquScaled", VecDquScaledExp);
+    const auto VecUpsCopyExp = ExportFn(EntryVecUpsCopy, sizeof(VecUpsCopyCode));
+    CheckExp("VecUpsCopy", VecUpsCopyExp);
+    const auto VecDquRoundTripExp = ExportFn(EntryVecDquRoundTrip, sizeof(VecDquRoundTripCode));
+    CheckExp("VecDquRoundTrip", VecDquRoundTripExp);
 
     // Multi-block CIR4 export context (CONFIG_MULTIBLOCK="1", restored to "0" immediately after).
     Wafex::ColdIR::ColdIR2BExportResult DiamondExp {};
@@ -3739,6 +3770,83 @@ int main(int argc, char** argv) {
       Run.pc = EntrySha256Msg2; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
       CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Sha256Msg2Code, sizeof(Sha256Msg2Code), &Stop) == WAFEX_CIR_STEP_EXECUTED);
       CHECK(Xmm[0][0] == 0x06ad8214586b6b75ULL && Xmm[0][1] == 0x0a0405e1e8f47258ULL && (Run.flags & KeepFlags) == KeepFlags);
+    }
+
+    // (xxiv-n) H3 W419 real-FEX SIMD memory load/store checks (movdqu/movups/movq/movd/scaled/roundtrip)
+    {
+      uint64_t InQ[2] = {0x0000000200000001ULL, 0x0000000400000003ULL};
+      uint64_t OutQ[2] = {0ULL, 0ULL};
+      std::memset(S.DataPage, 0, 256u);
+      std::memcpy(S.DataPage + 0x00u, InQ, 16u);
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryVecDquAddStore, VecDquAddStoreCode, sizeof(VecDquAddStoreCode),
+                                            VecDquAddStoreExp.Cir3Bytes.data(), static_cast<uint32_t>(VecDquAddStoreExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      Gpr[7] = S.DataBase; Gpr[6] = S.DataBase + 0x40u;
+      Xmm[1][0] = 0x0000002000000010ULL; Xmm[1][1] = 0x0000004000000030ULL;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntryVecDquAddStore; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, VecDquAddStoreCode, sizeof(VecDquAddStoreCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      std::memcpy(OutQ, S.DataPage + 0x40u, 16u);
+      CHECK(OutQ[0] == 0x0000002200000011ULL && OutQ[1] == 0x0000004400000033ULL && (Run.flags & KeepFlags) == KeepFlags);
+
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryVecQXorStore, VecQXorStoreCode, sizeof(VecQXorStoreCode),
+                                            VecQXorStoreExp.Cir3Bytes.data(), static_cast<uint32_t>(VecQXorStoreExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      InQ[0] = 0x0123456789abcdefULL; InQ[1] = 0xaaaaaaaaaaaaaaaaULL;
+      std::memcpy(S.DataPage + 0x00u, InQ, 16u);
+      Gpr[7] = S.DataBase; Gpr[6] = S.DataBase + 0x50u;
+      Xmm[0][0] = ~0ULL; Xmm[0][1] = ~0ULL;
+      Xmm[1][0] = 0xff00ff00ff00ff00ULL; Xmm[1][1] = 0x1111111111111111ULL;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntryVecQXorStore; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, VecQXorStoreCode, sizeof(VecQXorStoreCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      std::memcpy(OutQ, S.DataPage + 0x50u, 16u);
+      CHECK(OutQ[0] == (0x0123456789abcdefULL ^ 0xff00ff00ff00ff00ULL) && Xmm[0][1] == 0ULL && (Run.flags & KeepFlags) == KeepFlags);
+
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryVecDLoadStore, VecDLoadStoreCode, sizeof(VecDLoadStoreCode),
+                                            VecDLoadStoreExp.Cir3Bytes.data(), static_cast<uint32_t>(VecDLoadStoreExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      uint32_t DIn = 0xdeadbeefu, DOut = 0u;
+      std::memcpy(S.DataPage + 0x10u, &DIn, 4u);
+      Gpr[7] = S.DataBase + 0x10u; Gpr[6] = S.DataBase + 0x60u;
+      Xmm[0][0] = ~0ULL; Xmm[0][1] = ~0ULL;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntryVecDLoadStore; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, VecDLoadStoreCode, sizeof(VecDLoadStoreCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      std::memcpy(&DOut, S.DataPage + 0x60u, 4u);
+      CHECK(DOut == 0xdeadbeefu && Xmm[0][0] == 0x00000000deadbeefULL && Xmm[0][1] == 0ULL && (Run.flags & KeepFlags) == KeepFlags);
+
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryVecDquScaled, VecDquScaledCode, sizeof(VecDquScaledCode),
+                                            VecDquScaledExp.Cir3Bytes.data(), static_cast<uint32_t>(VecDquScaledExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      InQ[0] = 0x1122334455667788ULL; InQ[1] = 0x99aabbccddeeff00ULL;
+      std::memcpy(S.DataPage + 0x20u, InQ, 16u);
+      Gpr[7] = S.DataBase; Gpr[0] = 4u; // 16 + 4*4 = 0x20
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntryVecDquScaled; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, VecDquScaledCode, sizeof(VecDquScaledCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Xmm[0][0] == 0x1122334455667788ULL && Xmm[0][1] == 0x99aabbccddeeff00ULL && (Run.flags & KeepFlags) == KeepFlags);
+
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryVecUpsCopy, VecUpsCopyCode, sizeof(VecUpsCopyCode),
+                                            VecUpsCopyExp.Cir3Bytes.data(), static_cast<uint32_t>(VecUpsCopyExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      Gpr[7] = S.DataBase + 0x20u; Gpr[6] = S.DataBase + 0x70u;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntryVecUpsCopy; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, VecUpsCopyCode, sizeof(VecUpsCopyCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      std::memcpy(OutQ, S.DataPage + 0x70u, 16u);
+      CHECK(OutQ[0] == 0x1122334455667788ULL && OutQ[1] == 0x99aabbccddeeff00ULL && (Run.flags & KeepFlags) == KeepFlags);
+
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryVecDquRoundTrip, VecDquRoundTripCode, sizeof(VecDquRoundTripCode),
+                                            VecDquRoundTripExp.Cir3Bytes.data(), static_cast<uint32_t>(VecDquRoundTripExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      Gpr[7] = S.DataBase + 0x80u;
+      Xmm[0][0] = 0xcafebabe01234567ULL; Xmm[0][1] = 0xfeedface89abcdefULL;
+      Xmm[1][0] = 0ULL; Xmm[1][1] = 0ULL;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntryVecDquRoundTrip; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, VecDquRoundTripCode, sizeof(VecDquRoundTripCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Xmm[1][0] == 0xcafebabe01234567ULL && Xmm[1][1] == 0xfeedface89abcdefULL && (Run.flags & KeepFlags) == KeepFlags);
     }
 
     // (xxv) Real-FEX multi-block CIR4 immediate cmp (cmp rax, 0x10; je .Lhit; add rbx, 1; ret; .Lhit: add rbx, 7; ret)

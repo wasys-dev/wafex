@@ -4,6 +4,7 @@
 #include <cstddef>
 #include "ColdIR2BExport.h"
 
+#include "Interface/Core/CPUBackend.h"
 #include "Interface/IR/IR.h"
 #include "Interface/IR/IntrusiveIRList.h"
 #include "Interface/IR/RegisterAllocationData.h"
@@ -387,7 +388,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     } else if (Op == Cir3Op::Extr) {
       if (Width != 4u && Width != 8u) return "invalid_extr_width";
     } else if (Op == Cir3Op::VecLoad || Op == Cir3Op::VecStore) {
-      if (Width != 8u && Width != 16u) return "invalid_vec_width";
+      if (Width != 1u && Width != 2u && Width != 4u && Width != 8u && Width != 16u) return "invalid_vec_width";
     } else if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor ||
                Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr) {
       if (Width != 16u) return "invalid_vec_width";
@@ -1161,18 +1162,43 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         return Reject(Input.EntryRIP, "unsupported_mem_offset_type", OpName);
       }
       if (LoadClass == FEXCore::IR::RegClass::FPR) {
-        // H1 W399 / C1 W245@b68f1782: lower 8/16B FPRFixed loads via Cir3Op::VecLoad=43u.
+        // H1 W399 + H3 W419: lower 1/2/4/8/16B FPR loads (incl. scaled/dynamic offsets) via VecLoad(43u).
         const uint8_t VW = (IROp->Size == FEXCore::IR::OpSize::i128Bit) ? uint8_t{16u}
-                         : (IROp->Size == FEXCore::IR::OpSize::i64Bit)  ? uint8_t{8u} : uint8_t{0u};
+                         : (IROp->Size == FEXCore::IR::OpSize::i64Bit)  ? uint8_t{8u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i32Bit)  ? uint8_t{4u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i16Bit)  ? uint8_t{2u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i8Bit)   ? uint8_t{1u} : uint8_t{0u};
         const auto XmmDst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
         const auto Base = TryResolveRegSlot(IR, LoadAddr);
         if (VW == 0u || !XmmDst || !Base) return Reject(Input.EntryRIP, "non_gpr_mem_load", OpName);
         if (!LoadOffset.IsInvalid()) {
-          if (LoadOffsetScale != 1u) return Reject(Input.EntryRIP, "scaled_mem_offset_unsupported", OpName);
+          uint64_t ScaleLog2 = 0u;
+          if (LoadOffsetScale == 1u) ScaleLog2 = 0u;
+          else if (LoadOffsetScale == 2u) ScaleLog2 = 1u;
+          else if (LoadOffsetScale == 4u) ScaleLog2 = 2u;
+          else if (LoadOffsetScale == 8u) ScaleLog2 = 3u;
+          else return Reject(Input.EntryRIP, "scaled_mem_offset_unsupported", OpName);
           const auto OffC = TryResolveInlineConst(IR, LoadOffset, Input.EntryRIP);
-          if (!OffC) return Reject(Input.EntryRIP, "dynamic_mem_offset_unsupported", OpName);
-          if (auto E = Emit(Cir3Op::VecLoad, VW, *XmmDst, *Base, 0u, kCir3FlagImmMode, *OffC); !E.empty()) {
-            return Reject(Input.EntryRIP, std::move(E), OpName);
+          if (OffC) {
+            if (auto E = Emit(Cir3Op::VecLoad, VW, *XmmDst, *Base, 0u, kCir3FlagImmMode, (*OffC) << ScaleLog2); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), OpName);
+            }
+          } else {
+            const auto Idx = TryResolveRegSlot(IR, LoadOffset);
+            if (!Idx) return Reject(Input.EntryRIP, "dynamic_mem_offset_unsupported", OpName);
+            uint8_t OffSlot = *Idx;
+            if (ScaleLog2 != 0u) {
+              if (auto E = Emit(Cir3Op::Shl, 8u, kCir3ScratchSlotB, *Idx, 0u, kCir3FlagImmMode, ScaleLog2); !E.empty()) {
+                return Reject(Input.EntryRIP, std::move(E), OpName);
+              }
+              OffSlot = kCir3ScratchSlotB;
+            }
+            if (auto E = Emit(Cir3Op::Add, 8u, kCir3ScratchSlotA, *Base, OffSlot, 0u, 0u); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), OpName);
+            }
+            if (auto E = Emit(Cir3Op::VecLoad, VW, *XmmDst, kCir3ScratchSlotA, 0u, 0u, 0u); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), OpName);
+            }
           }
         } else {
           if (auto E = Emit(Cir3Op::VecLoad, VW, *XmmDst, *Base, 0u, 0u, 0u); !E.empty()) {
@@ -1286,18 +1312,43 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         SClass = S->Class; SAddr = S->Addr; SValue = S->Value; SOffset = S->Offset; SOffsetScale = S->OffsetScale;
       }
       if (SClass == FEXCore::IR::RegClass::FPR) {
-        // H1 W399 / C1 W245@b68f1782: lower 8/16B FPRFixed stores via Cir3Op::VecStore=44u.
+        // H1 W399 + H3 W419: lower 1/2/4/8/16B FPR stores (incl. scaled/dynamic offsets) via VecStore(44u).
         const uint8_t VW = (IROp->Size == FEXCore::IR::OpSize::i128Bit) ? uint8_t{16u}
-                         : (IROp->Size == FEXCore::IR::OpSize::i64Bit)  ? uint8_t{8u} : uint8_t{0u};
+                         : (IROp->Size == FEXCore::IR::OpSize::i64Bit)  ? uint8_t{8u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i32Bit)  ? uint8_t{4u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i16Bit)  ? uint8_t{2u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i8Bit)   ? uint8_t{1u} : uint8_t{0u};
         const auto XmmSrc = FprSlotForReg(IR, SValue);
         const auto Base = TryResolveRegSlot(IR, SAddr);
         if (VW == 0u || !XmmSrc || !Base) return Reject(Input.EntryRIP, "non_gpr_mem_store", SName);
         if (!SOffset.IsInvalid()) {
-          if (SOffsetScale != 1u) return Reject(Input.EntryRIP, "scaled_mem_offset_unsupported", SName);
+          uint64_t ScaleLog2 = 0u;
+          if (SOffsetScale == 1u) ScaleLog2 = 0u;
+          else if (SOffsetScale == 2u) ScaleLog2 = 1u;
+          else if (SOffsetScale == 4u) ScaleLog2 = 2u;
+          else if (SOffsetScale == 8u) ScaleLog2 = 3u;
+          else return Reject(Input.EntryRIP, "scaled_mem_offset_unsupported", SName);
           const auto OffC = TryResolveInlineConst(IR, SOffset, Input.EntryRIP);
-          if (!OffC) return Reject(Input.EntryRIP, "dynamic_mem_offset_unsupported", SName);
-          if (auto E = Emit(Cir3Op::VecStore, VW, 0u, *Base, *XmmSrc, kCir3FlagImmMode, *OffC); !E.empty()) {
-            return Reject(Input.EntryRIP, std::move(E), SName);
+          if (OffC) {
+            if (auto E = Emit(Cir3Op::VecStore, VW, 0u, *Base, *XmmSrc, kCir3FlagImmMode, (*OffC) << ScaleLog2); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), SName);
+            }
+          } else {
+            const auto Idx = TryResolveRegSlot(IR, SOffset);
+            if (!Idx) return Reject(Input.EntryRIP, "dynamic_mem_offset_unsupported", SName);
+            uint8_t OffSlot = *Idx;
+            if (ScaleLog2 != 0u) {
+              if (auto E = Emit(Cir3Op::Shl, 8u, kCir3ScratchSlotB, *Idx, 0u, kCir3FlagImmMode, ScaleLog2); !E.empty()) {
+                return Reject(Input.EntryRIP, std::move(E), SName);
+              }
+              OffSlot = kCir3ScratchSlotB;
+            }
+            if (auto E = Emit(Cir3Op::Add, 8u, kCir3ScratchSlotA, *Base, OffSlot, 0u, 0u); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), SName);
+            }
+            if (auto E = Emit(Cir3Op::VecStore, VW, 0u, kCir3ScratchSlotA, *XmmSrc, 0u, 0u); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), SName);
+            }
           }
         } else {
           if (auto E = Emit(Cir3Op::VecStore, VW, 0u, *Base, *XmmSrc, 0u, 0u); !E.empty()) {
@@ -5398,6 +5449,38 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Hi != 0ULL) {
         if (auto E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 91u, Hi); !E.empty()) {
           return Reject(Input.EntryRIP, std::move(E), "LoadNamedVectorConstant");
+        }
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_LOADNAMEDVECTORINDEXEDCONSTANT: {
+      const auto* L = IR.GetOp<FEXCore::IR::IROp_LoadNamedVectorIndexedConstant>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!Dst || (IROp->Size != FEXCore::IR::OpSize::i64Bit && IROp->Size != FEXCore::IR::OpSize::i128Bit)) {
+        return Reject(Input.EntryRIP, "unsupported_indexed_vec_const", "LoadNamedVectorIndexedConstant");
+      }
+      const auto Table = FEXCore::CPU::CPUBackend::GetIndexedVectorConstantData(L->Constant);
+      const std::size_t RegBytes = static_cast<std::uint8_t>(IROp->Size);
+      if (L->Index % RegBytes != 0 || L->Index > Table.size() || RegBytes > Table.size() - L->Index) {
+        return Reject(Input.EntryRIP, "oob_indexed_vec_const", "LoadNamedVectorIndexedConstant");
+      }
+      uint64_t Lo = 0u, Hi = 0u;
+      std::memcpy(&Lo, Table.data() + L->Index, 8u);
+      if (RegBytes == 16u) {
+        std::memcpy(&Hi, Table.data() + L->Index + 8u, 8u);
+      }
+      if (Lo == 0u && Hi == 0u) {
+        if (auto E = Emit(Cir3Op::VecXor, 16u, *Dst, *Dst, *Dst, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "LoadNamedVectorIndexedConstant");
+        }
+      } else {
+        if (auto E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 90u, Lo); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "LoadNamedVectorIndexedConstant");
+        }
+        if (Hi != 0u) {
+          if (auto E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 91u, Hi); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), "LoadNamedVectorIndexedConstant");
+          }
         }
       }
       break;
