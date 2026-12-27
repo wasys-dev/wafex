@@ -498,6 +498,7 @@ jobs:
           node test/snapshot-span-aliases.mjs --pkg "$pkg" --out "$RUNNER_TEMP/checks/aliases.json"
           node test/mem32-snapshot-smoke.mjs --pkg "$pkg"
           node test/snapshot-call-boundaries.mjs "$pkg/compiler.wasm"
+          node test/snapshot-addr32-rep-wrap.mjs "$pkg/compiler.wasm" | tee "$RUNNER_TEMP/checks/addr32-rep.json"
           node test/snapshot-indirect-call.mjs "$pkg/compiler.wasm" --require-two-way
           node test/snapshot-compiler-marker-count.mjs "$pkg/compiler.wasm" --require-compact
           node test/benchmark-snapshot-markers.mjs "$pkg/compiler.wasm" | tee "$RUNNER_TEMP/checks/markers.json"
