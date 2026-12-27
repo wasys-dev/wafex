@@ -1677,8 +1677,11 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128},
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
        CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+    ApplyAddressMode(Fn);
     constexpr uint32_t Frame = 0, Quiet = 1, Lhs = 2, Rhs = 3;
     constexpr uint32_t SigA = 4, SeA = 5, ExpA = 6, SigB = 7, SeB = 8, ExpB = 9;
+    constexpr uint32_t CmpC1Offset =
+      offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_C1_LOC;
     constexpr int64_t FlagEq = int64_t {1} << IR::FCMP_FLAG_EQ;
     constexpr int64_t FlagLt = int64_t {1} << IR::FCMP_FLAG_LT;
 
@@ -1730,6 +1733,11 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     };
     CheckNormalOrZero(ExpA, SigA);
     CheckNormalOrZero(ExpB, SigB);
+
+    // Intel & AMD SDM: FCOM/FUCOM/FTST/FCOMI/FUCOMI always clear C1 to 0.
+    Fn.LocalGet(Frame);
+    Fn.I32Const(0);
+    Require(Fn.I32Store8(CmpC1Offset), "Wasm64 F80Cmp clear C1");
 
     // Both zero -> EQ (+0.0 == -0.0)
     Fn.LocalGet(ExpA);
@@ -1841,7 +1849,12 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
      CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
      CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
      CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
-     CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+     CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::F64, CodeEmitter::ValType::F64, CodeEmitter::ValType::F64,
+     CodeEmitter::ValType::F64, CodeEmitter::ValType::F64, CodeEmitter::ValType::F64,
+     CodeEmitter::ValType::F64, CodeEmitter::ValType::F64, CodeEmitter::ValType::F64,
+     CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::F32, CodeEmitter::ValType::F32, CodeEmitter::ValType::F32, CodeEmitter::ValType::F32}};
   constexpr uint32_t Frame = 0, Op = 1, Lhs = 2, Rhs = 3;
   constexpr uint32_t FCW = 4;
   constexpr uint32_t SigA = 5, SeA = 6, ExpA = 7;
@@ -1850,6 +1863,11 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
   constexpr uint32_t BitsA = 11, BitsB = 12, ResBits = 13;
   constexpr uint32_t Bits32A = 14, Bits32B = 15, ResBits32 = 16;
   constexpr uint32_t T0 = 17, T1 = 18, T2 = 19, T3 = 20, T4 = 21, T5 = 22;
+  constexpr uint32_t Fa = 23, Fb = 24, Fr = 25, Fv = 26, Ferr = 27, Fah = 28, Fal = 29, Fbh = 30, Fbl = 31;
+  constexpr uint32_t RoundUp = 32;
+  constexpr uint32_t Fa32 = 33, Fb32 = 34, Fr32 = 35, Fv32 = 36;
+  constexpr uint32_t BinC1Offset =
+    offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_C1_LOC;
 
   Require(Fn.Block(), "Wasm64 F80Bin miss block");
 
@@ -2019,6 +2037,120 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64Add();
     Fn.I64Or();
     Fn.LocalSet(SeA);
+    // Compute exact C1 (rounded away from zero) via TwoSum/Dekker for PC=53 RN.
+    {
+      auto EmitDekkerSplit = [&](uint32_t X, uint32_t Hi, uint32_t Lo) {
+        Fn.LocalGet(X);
+        Fn.F64Const(134217729.0);
+        Fn.F64Mul();
+        Fn.LocalTee(Hi);
+        Fn.LocalGet(Hi);
+        Fn.LocalGet(X);
+        Fn.F64Sub();
+        Fn.F64Sub();
+        Fn.LocalSet(Hi);
+        Fn.LocalGet(X);
+        Fn.LocalGet(Hi);
+        Fn.F64Sub();
+        Fn.LocalSet(Lo);
+      };
+      Fn.LocalGet(BitsA);
+      Fn.F64ReinterpretI64();
+      Fn.LocalSet(Fa);
+      Fn.LocalGet(BitsB);
+      if (Kind == WasmFastMemKind::F80Sub) {
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+        Fn.I64Xor();
+      }
+      Fn.F64ReinterpretI64();
+      Fn.LocalSet(Fb);
+      Fn.LocalGet(ResBits);
+      Fn.F64ReinterpretI64();
+      Fn.LocalSet(Fr);
+      if (Kind == WasmFastMemKind::F80Add || Kind == WasmFastMemKind::F80Sub) {
+        Fn.LocalGet(Fr);
+        Fn.LocalGet(Fa);
+        Fn.F64Sub();
+        Fn.LocalSet(Fv);
+        Fn.LocalGet(Fa);
+        Fn.LocalGet(Fr);
+        Fn.LocalGet(Fv);
+        Fn.F64Sub();
+        Fn.F64Sub();
+        Fn.LocalGet(Fb);
+        Fn.LocalGet(Fv);
+        Fn.F64Sub();
+        Fn.F64Add();
+        Fn.LocalSet(Ferr);
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Ne();
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Lt();
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Gt();
+        Fn.LocalGet(Fr);
+        Fn.F64Const(0.0);
+        Fn.F64Gt();
+        Fn.Select();
+        Fn.I32And();
+        Fn.LocalSet(RoundUp);
+      } else if (Kind == WasmFastMemKind::F80Mul) {
+        EmitDekkerSplit(Fa, Fah, Fal);
+        EmitDekkerSplit(Fb, Fbh, Fbl);
+        Fn.LocalGet(Fah); Fn.LocalGet(Fbh); Fn.F64Mul(); Fn.LocalGet(Fr); Fn.F64Sub();
+        Fn.LocalGet(Fah); Fn.LocalGet(Fbl); Fn.F64Mul(); Fn.F64Add();
+        Fn.LocalGet(Fal); Fn.LocalGet(Fbh); Fn.F64Mul(); Fn.F64Add();
+        Fn.LocalGet(Fal); Fn.LocalGet(Fbl); Fn.F64Mul(); Fn.F64Add();
+        Fn.LocalSet(Ferr);
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Ne();
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Lt();
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Gt();
+        Fn.LocalGet(Fr);
+        Fn.F64Const(0.0);
+        Fn.F64Gt();
+        Fn.Select();
+        Fn.I32And();
+        Fn.LocalSet(RoundUp);
+      } else {
+        EmitDekkerSplit(Fr, Fah, Fal);
+        EmitDekkerSplit(Fb, Fbh, Fbl);
+        Fn.LocalGet(Fr); Fn.LocalGet(Fb); Fn.F64Mul(); Fn.LocalSet(Fv);
+        Fn.LocalGet(Fah); Fn.LocalGet(Fbh); Fn.F64Mul(); Fn.LocalGet(Fv); Fn.F64Sub();
+        Fn.LocalGet(Fah); Fn.LocalGet(Fbl); Fn.F64Mul(); Fn.F64Add();
+        Fn.LocalGet(Fal); Fn.LocalGet(Fbh); Fn.F64Mul(); Fn.F64Add();
+        Fn.LocalGet(Fal); Fn.LocalGet(Fbl); Fn.F64Mul(); Fn.F64Add();
+        Fn.LocalSet(Ferr);
+        Fn.LocalGet(Fa); Fn.LocalGet(Fv); Fn.F64Sub(); Fn.LocalGet(Ferr); Fn.F64Sub();
+        Fn.LocalSet(Ferr);
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Ne();
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Lt();
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Gt();
+        Fn.LocalGet(Fa);
+        Fn.F64Const(0.0);
+        Fn.F64Gt();
+        Fn.Select();
+        Fn.I32And();
+        Fn.LocalSet(RoundUp);
+      }
+      Fn.LocalGet(Frame);
+      Fn.LocalGet(RoundUp);
+      Require(Fn.I32Store8(BinC1Offset), "Wasm64 F80Bin PC=53 store C1");
+    }
     EmitPackExt80Return(Fn, SigA, SeA);
   Fn.End();
 
@@ -2140,6 +2272,64 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64Add();
     Fn.I64Or();
     Fn.LocalSet(SeA);
+    // Compute exact C1 (rounded away from zero) for PC=24 RN.
+    Fn.LocalGet(Bits32A);
+    Fn.F32ReinterpretI32();
+    Fn.LocalSet(Fa32);
+    Fn.LocalGet(Bits32B);
+    if (Kind == WasmFastMemKind::F80Sub) {
+      Fn.I32Const(static_cast<int32_t>(0x80000000u));
+      Fn.I32Xor();
+    }
+    Fn.F32ReinterpretI32();
+    Fn.LocalSet(Fb32);
+    Fn.LocalGet(ResBits32);
+    Fn.F32ReinterpretI32();
+    Fn.LocalSet(Fr32);
+    if (Kind == WasmFastMemKind::F80Add || Kind == WasmFastMemKind::F80Sub) {
+      // Exact Knuth TwoSum in f32 (operands in [2^-50, 2^50] avoid overflow/underflow).
+      Fn.LocalGet(Fr32); Fn.LocalGet(Fa32); Fn.F32Sub(); Fn.LocalSet(Fv32);
+      Fn.LocalGet(Fa32);
+      Fn.LocalGet(Fr32); Fn.LocalGet(Fv32); Fn.F32Sub(); Fn.F32Sub();
+      Fn.LocalGet(Fb32); Fn.LocalGet(Fv32); Fn.F32Sub(); Fn.F32Add();
+      Fn.LocalSet(Fv32);
+      Fn.LocalGet(Fv32); Fn.F32Const(0.0f); Fn.F32Ne();
+      Fn.LocalGet(Fv32); Fn.F32Const(0.0f); Fn.F32Lt();
+      Fn.LocalGet(Fv32); Fn.F32Const(0.0f); Fn.F32Gt();
+      Fn.LocalGet(Fr32); Fn.F32Const(0.0f); Fn.F32Gt();
+      Fn.Select();
+      Fn.I32And();
+      Fn.LocalSet(RoundUp);
+    } else if (Kind == WasmFastMemKind::F80Mul) {
+      // f32 * f32 (<= 48 bits) is exact in f64 (53 bits).
+      Fn.LocalGet(Fa32); Fn.F64PromoteF32(); Fn.LocalSet(Fa);
+      Fn.LocalGet(Fb32); Fn.F64PromoteF32(); Fn.LocalSet(Fb);
+      Fn.LocalGet(Fr32); Fn.F64PromoteF32(); Fn.LocalSet(Fr);
+      Fn.LocalGet(Fa); Fn.LocalGet(Fb); Fn.F64Mul(); Fn.LocalGet(Fr); Fn.F64Sub(); Fn.LocalSet(Ferr);
+      Fn.LocalGet(Ferr); Fn.F64Const(0.0); Fn.F64Ne();
+      Fn.LocalGet(Ferr); Fn.F64Const(0.0); Fn.F64Lt();
+      Fn.LocalGet(Ferr); Fn.F64Const(0.0); Fn.F64Gt();
+      Fn.LocalGet(Fr); Fn.F64Const(0.0); Fn.F64Gt();
+      Fn.Select();
+      Fn.I32And();
+      Fn.LocalSet(RoundUp);
+    } else {
+      // f32_quotient * f32_divisor (<= 48 bits) is exact in f64 (53 bits).
+      Fn.LocalGet(Fa32); Fn.F64PromoteF32(); Fn.LocalSet(Fa);
+      Fn.LocalGet(Fb32); Fn.F64PromoteF32(); Fn.LocalSet(Fb);
+      Fn.LocalGet(Fr32); Fn.F64PromoteF32(); Fn.LocalSet(Fr);
+      Fn.LocalGet(Fa); Fn.LocalGet(Fr); Fn.LocalGet(Fb); Fn.F64Mul(); Fn.F64Sub(); Fn.LocalSet(Ferr);
+      Fn.LocalGet(Ferr); Fn.F64Const(0.0); Fn.F64Ne();
+      Fn.LocalGet(Ferr); Fn.F64Const(0.0); Fn.F64Lt();
+      Fn.LocalGet(Ferr); Fn.F64Const(0.0); Fn.F64Gt();
+      Fn.LocalGet(Fa); Fn.F64Const(0.0); Fn.F64Gt();
+      Fn.Select();
+      Fn.I32And();
+      Fn.LocalSet(RoundUp);
+    }
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(RoundUp);
+    Require(Fn.I32Store8(BinC1Offset), "Wasm64 F80Bin PC=24 store C1");
     EmitPackExt80Return(Fn, SigA, SeA);
   Fn.End();
 
@@ -2187,6 +2377,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
         Fn.I32And();
         Fn.I32And();
         Fn.I32Or();
+        Fn.LocalTee(RoundUp);
         Fn.If();
           Fn.LocalGet(SigL);
           Fn.I64Const(1);
@@ -2294,6 +2485,9 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
         Fn.LocalGet(ExpA);
         Fn.I64Or();
         Fn.LocalSet(SeA);
+        Fn.LocalGet(Frame);
+        Fn.LocalGet(RoundUp);
+        Require(Fn.I32Store8(BinC1Offset), "Wasm64 F80Mul PC=64 store C1");
         EmitPackExt80Return(Fn, SigA, SeA);
       } else {
         if (Kind == WasmFastMemKind::F80Sub) {
@@ -2452,6 +2646,9 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
         Fn.LocalGet(ExpA);
         Fn.I64Or();
         Fn.LocalSet(SeA);
+        Fn.LocalGet(Frame);
+        Fn.LocalGet(RoundUp);
+        Require(Fn.I32Store8(BinC1Offset), "Wasm64 F80Add/Sub PC=64 store C1");
         EmitPackExt80Return(Fn, SigA, SeA);
       }
     Fn.End();

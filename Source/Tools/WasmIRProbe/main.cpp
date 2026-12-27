@@ -139,6 +139,7 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
   bool NeedsSoftFloatBinary = false;
   bool NeedsSoftFloatConvert = false;
   bool NeedsSoftFloatToInteger = false;
+  bool NeedsSoftFloatCompare = false;
   bool NeedsSSEFloat32 = false;
   bool NeedsSSEFloat64 = false;
   for (auto [BlockNode, BlockHeader] : IR.GetBlocks()) {
@@ -182,6 +183,7 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
       NeedsSoftFloatConvert |= Op->Op == FEXCore::IR::IROps::OP_FLOAT_FTOF &&
                                !IR.GetOp<FEXCore::IR::IROp_Float_FToF>(CodeNode)->SSEInstruction;
       NeedsSoftFloatToInteger |= Op->Op == FEXCore::IR::IROps::OP_F80CVTINT;
+      NeedsSoftFloatCompare |= Op->Op == FEXCore::IR::IROps::OP_F80CMP;
 
       const bool X87FloatToInteger =
         (Op->Op == FEXCore::IR::IROps::OP_FLOAT_TOGPR_S && !IR.GetOp<FEXCore::IR::IROp_Float_ToGPR_S>(CodeNode)->SSEInstruction) ||
@@ -226,6 +228,10 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
   if (!SoftFloatImports) return std::nullopt;
   const auto SoftFloatIntegerImports = FEXCore::CPU::Wasm64::Probe::ImportSoftFloatIntegerProbeScalars(Builder, NeedsSoftFloatToInteger);
   if (!SoftFloatIntegerImports) {
+    return std::nullopt;
+  }
+  const auto SoftFloatCompareImports = FEXCore::CPU::Wasm64::Probe::ImportSoftFloatCompareProbeScalars(Builder, NeedsSoftFloatCompare);
+  if (!SoftFloatCompareImports) {
     return std::nullopt;
   }
   if (NeedsInvalidateCode) {
@@ -389,6 +395,9 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
   if (!FEXCore::CPU::Wasm64::Probe::DefineSSEFMAProbeAdapters(Builder, *FMAImports, Imports)) return std::nullopt;
   if (!FEXCore::CPU::Wasm64::Probe::DefineSSEHalfAdapter(Builder, *HalfImports, Imports)) return std::nullopt;
   if (!FEXCore::CPU::Wasm64::Probe::DefineSoftFloatIntegerProbeAdapters(Builder, *SoftFloatIntegerImports, Imports)) {
+    return std::nullopt;
+  }
+  if (!FEXCore::CPU::Wasm64::Probe::DefineSoftFloatCompareProbeAdapters(Builder, *SoftFloatCompareImports, Imports)) {
     return std::nullopt;
   }
   Imports.DirectFunctionBaseIndex = Builder.NumFunctions();

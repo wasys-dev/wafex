@@ -1456,6 +1456,7 @@ if(_wafex_top_fex)
       Source/Interface/Core/Helpers/ProcessorInfo.cpp
       Source/Interface/Core/Helpers/Random.cpp
       Source/Interface/Core/Helpers/SoftFloat.cpp
+      Source/Interface/Core/Helpers/SoftFloatCompare.cpp
       Source/Interface/Core/Helpers/SoftFloatUnary.cpp
       Source/Interface/Core/Helpers/SoftFloatInteger.cpp
       Source/Interface/Core/Helpers/SSEFloat32.cpp
