@@ -132,7 +132,16 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
     Context.Function.LocalSet(DestinationLocal);
   };
 
+  // Guard the 0x1F80/0x9FC0 fast path against inexact conversions that must
+  // raise sticky MXCSR.PE: |x| <= 2^24 is always exact in f32, |x| <= 2^53 in f64.
   EmitCheckDefaultMXCSR(Context);
+  const int64_t ExactLimit = DestinationElementBytes == sizeof(float) ? INT64_C(0x01000000) : INT64_C(0x0020000000000000);
+  Context.Function.LocalGet(WasmScratchLocal0);
+  Context.Function.I64Const(ExactLimit);
+  Context.Function.I64Add();
+  Context.Function.I64Const(ExactLimit * 2);
+  Context.Function.I64LeU();
+  Context.Function.I32And();
   Context.Function.IfLikely();
   EmitFastBody();
   Context.Function.Else();

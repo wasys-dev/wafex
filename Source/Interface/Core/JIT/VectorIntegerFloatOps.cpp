@@ -195,7 +195,18 @@ namespace {
 
     if (IROp->ElementSize == IR::OpSize::i32Bit) {
       // int32 -> float32 is never subnormal, so MXCSR 0x9FC0 (FTZ+DAZ+RNE+masked) is bit-exact identical to 0x1F80.
+      // Guard the fast path so any lane with |x| > 2^24 enters the slow path and updates sticky MXCSR.PE.
       EmitCheckDefaultOrFtzDazMXCSR(Context);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.I32Const(0x01000000);
+      Function.I32x4Splat();
+      Function.I32x4Add();
+      Function.I32Const(0x02000000);
+      Function.I32x4Splat();
+      Function.I32x4GtU();
+      Function.I32x4Bitmask();
+      Function.I32Eqz();
+      Function.I32And();
       Function.IfLikely();
       Function.LocalGet(WasmSystemVectorLocal);
       Function.F32x4ConvertI32x4S();
