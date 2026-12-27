@@ -969,6 +969,12 @@ bool IsNZCVReaderOp(const IR::IRListView& CurrentIR, const IR::IROp_Header* Head
   case IR::OP_LOADCONTEXTINDEXED:
   case IR::OP_STORECONTEXTINDEXED:
   case IR::OP_CONTEXTCLEAR:
+  // Z3-w362: Mirror faulting segment load & foreign-call early-exit barriers.
+  case IR::OP_WASMLOADSEGMENTDESCRIPTOR:
+  case IR::OP_XGETBV:
+  case IR::OP_CYCLECOUNTER:
+  case IR::OP_PROCESSORID:
+  case IR::OP_TELEMETRYSETVALUE:
     return true;
   case IR::OP_NEG:
     return reinterpret_cast<const IR::IROp_Neg*>(Header)->Cond != IR::CondClass::AL;

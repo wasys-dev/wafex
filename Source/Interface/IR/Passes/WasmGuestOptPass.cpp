@@ -1860,15 +1860,15 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
       case IR::OP_WASMGATHEREND:
       case IR::OP_WASMVLOADCONTEXTELEMENT:
       case IR::OP_WASMLOADSEGMENTDESCRIPTOR:
-      // H2-w401: RMW fault boundary & x87 soft-float helpers touching CpuStateFrame flags/state.
+      case IR::OP_XGETBV:
+      case IR::OP_CYCLECOUNTER:
+      case IR::OP_PROCESSORID:
+      case IR::OP_RDRAND:
+      case IR::OP_TELEMETRYSETVALUE:
+      // H2-w401: RMW fault boundary & non-mm[]-mutating x87 helpers touching CpuStateFrame flags/state.
       case IR::OP_RMWHANDLE:
-      case IR::OP_WASMX87BINARYSTACK:
       case IR::OP_WASMX87EXAMINE:
-      case IR::OP_WASMX87EXTRACT:
       case IR::OP_WASMX87LOADNARROW:
-      case IR::OP_WASMX87REMAINDER:
-      case IR::OP_WASMX87SQRT:
-      case IR::OP_WASMX87TRIG:
         ClearPendingStores();
         break;
       case IR::OP_CONTEXTCLEAR: {
@@ -1885,6 +1885,13 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
       case IR::OP_THUNK:
       case IR::OP_STORECONTEXTINDEXED:
       case IR::OP_STORECONTEXTPAIR:
+      // Z3-w362: These 5 x87 stack helpers mutate CpuState::mm[0..7] directly in C++;
+      // ClearPendingStores() alone leaves ActiveStores[].Value live for stale FPR forwarding.
+      case IR::OP_WASMX87BINARYSTACK:
+      case IR::OP_WASMX87EXTRACT:
+      case IR::OP_WASMX87REMAINDER:
+      case IR::OP_WASMX87SQRT:
+      case IR::OP_WASMX87TRIG:
       case IR::OP_EXITFUNCTION:
       case IR::OP_CALLBACKRETURN:
       case IR::OP_JUMP:

@@ -735,6 +735,13 @@ namespace {
           if (!Write) {
             return true;
           }
+#if defined(ARCHITECTURE_wasm64)
+          bool WasTracked = false;
+          const uint64_t Identity = Frame->WasmAddressSpace != nullptr ? Frame->WasmAddressSpace->GetIdentity() : 0;
+          std::atomic<uint8_t>* DirtyByte = MarkGuestDirtyRangeUnderReadLock(Address, Width, Identity, WasTracked);
+#else
+          MarkFrameDirtyRange(Frame, Address, Width);
+#endif
           if (Contiguous) {
             WriteContiguousScalar(Contiguous, Value, Width);
           } else {
@@ -743,9 +750,6 @@ namespace {
             }
           }
 #if defined(ARCHITECTURE_wasm64)
-          bool WasTracked = false;
-          const uint64_t Identity = Frame->WasmAddressSpace != nullptr ? Frame->WasmAddressSpace->GetIdentity() : 0;
-          std::atomic<uint8_t>* DirtyByte = MarkGuestDirtyRangeUnderReadLock(Address, Width, Identity, WasTracked);
           if (Contiguous) {
             if (WasTracked && DirtyByte != nullptr &&
                 ((Address & WasmMemoryPageMask) + Width) <= WasmMemoryPageSize) {
@@ -754,8 +758,6 @@ namespace {
             }
             PopulateFastPathPageLocked(Frame, Address, ReadGuard, WasmGuestAddressSpace::Write);
           }
-#else
-          MarkFrameDirtyRange(Frame, Address, Width);
 #endif
           return true;
         }
@@ -880,25 +882,27 @@ namespace {
         if (!RequiresWriteTracking) {
           const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
           if (Contiguous != nullptr) {
-            std::memcpy(Contiguous, Bytes.data(), Width);
 #if defined(ARCHITECTURE_wasm64)
             bool WasTracked = false;
             const uint64_t Identity = Frame->WasmAddressSpace != nullptr ? Frame->WasmAddressSpace->GetIdentity() : 0;
             std::atomic<uint8_t>* DirtyByte = MarkGuestDirtyRangeUnderReadLock(Address, Width, Identity, WasTracked);
+#else
+            MarkFrameDirtyRange(Frame, Address, Width);
+#endif
+            std::memcpy(Contiguous, Bytes.data(), Width);
+#if defined(ARCHITECTURE_wasm64)
             if (WasTracked && DirtyByte != nullptr &&
                 ((Address & WasmMemoryPageMask) + Width) <= WasmMemoryPageSize) {
               RecordTrackedWriteSlot(Frame, Address & ~WasmMemoryPageMask,
                                      reinterpret_cast<uintptr_t>(Contiguous) & ~WasmMemoryPageMask, DirtyByte);
             }
             PopulateFastPathPageLocked(Frame, Address, ReadGuard, WasmGuestAddressSpace::Write);
-#else
-            MarkFrameDirtyRange(Frame, Address, Width);
 #endif
           } else {
+            MarkFrameDirtyRange(Frame, Address, Width);
             for (uint32_t Index = 0; Index < Width; ++Index) {
               *BytePointers[Index] = Bytes[Index];
             }
-            MarkFrameDirtyRange(Frame, Address, Width);
           }
           return;
         }
@@ -1043,10 +1047,11 @@ namespace {
         if ((Seq & 1ULL) == 0) {
           if (const uint64_t TrackedHostAddr = TryTrackedFastWrite(Frame, Address, Width, Seq, TrackedDirtyByte);
               __builtin_expect(TrackedHostAddr != 0, 0)) {
-            WriteContiguousScalar(GuestBytes(TrackedHostAddr), Value, Width);
             if (__builtin_expect(TrackedDirtyByte->load(std::memory_order_relaxed) == 0, 0)) {
-              TrackedDirtyByte->store(1, std::memory_order_relaxed);
+              TrackedDirtyByte->store(1, std::memory_order_release);
+              std::atomic_thread_fence(std::memory_order_release);
             }
+            WriteContiguousScalar(GuestBytes(TrackedHostAddr), Value, Width);
             if constexpr (Profiled) {
               FastReturn = true;
             } else {
@@ -1169,10 +1174,11 @@ namespace {
           if (const uint64_t TrackedHostAddr = TryTrackedFastWrite(Frame, Address, Width, Seq, TrackedDirtyByte);
               __builtin_expect(TrackedHostAddr != 0, 0)) {
             const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
-            std::memcpy(GuestBytes(TrackedHostAddr), Bytes.data(), Width);
             if (__builtin_expect(TrackedDirtyByte->load(std::memory_order_relaxed) == 0, 0)) {
-              TrackedDirtyByte->store(1, std::memory_order_relaxed);
+              TrackedDirtyByte->store(1, std::memory_order_release);
+              std::atomic_thread_fence(std::memory_order_release);
             }
+            std::memcpy(GuestBytes(TrackedHostAddr), Bytes.data(), Width);
             if constexpr (Profiled) {
               FastReturn = true;
             } else {
@@ -1359,6 +1365,8 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexMemoryAtomic(uint64_t Address, u
           (reinterpret_cast<uintptr_t>(Contiguous) & (Width - 1)) == 0) {
         const uint64_t Identity = Frame->WasmAddressSpace != nullptr ? Frame->WasmAddressSpace->GetIdentity() : 0;
         const uint64_t HostAddr = reinterpret_cast<uintptr_t>(Contiguous);
+        bool WasTracked = false;
+        (void)MarkGuestDirtyRangeUnderReadLock(Address, Width, Identity, WasTracked);
         uint64_t Result = 0;
         switch (Width) {
         case 1: Result = ExecuteFastPathAtomic<uint8_t>(HostAddr, Value, Expected, Operation); break;
@@ -1366,8 +1374,6 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexMemoryAtomic(uint64_t Address, u
         case 4: Result = ExecuteFastPathAtomic<uint32_t>(HostAddr, Value, Expected, Operation); break;
         case 8: Result = ExecuteFastPathAtomic<uint64_t>(HostAddr, Value, Expected, Operation); break;
         }
-        bool WasTracked = false;
-        (void)MarkGuestDirtyRangeUnderReadLock(Address, Width, Identity, WasTracked);
         PopulateFastPathPageLocked(Frame, Address, ReadGuard, WasmGuestAddressSpace::Write);
         return Result;
       }
@@ -1589,6 +1595,7 @@ WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t El
           const uint64_t ChunkElems = std::min(Remaining, MaxElemsOnPage);
           const uint64_t ChunkBytes = ChunkElems * ElemWidth;
           uint8_t* DstBytes = GuestBytes(FastHostAddr);
+          MarkFrameDirtyRange(Frame, CurDst, ChunkBytes);
           if (UniformBytes) {
             std::memset(DstBytes, FirstByte, static_cast<size_t>(ChunkBytes));
           } else {
@@ -1603,7 +1610,6 @@ WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t El
               WriteContiguousScalar(DstBytes + i * ElemWidth, Value, ElemWidth);
             }
           }
-          MarkFrameDirtyRange(Frame, CurDst, ChunkBytes);
           CurDst += ChunkBytes;
           Remaining -= ChunkElems;
           continue;
@@ -1613,8 +1619,8 @@ WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t El
         if (Elems > 1 && UniformBytes) {
           const auto Span = Frame->WasmAddressSpace->TranslateWriteLocked(CurDst, Length, ReadGuard);
           if (!Span.RequiresWriteTracking && CanUseBulkSpan(Span, Length)) {
-            std::memset(GuestBytes(Span.HostAddress), FirstByte, static_cast<size_t>(Length));
             MarkFrameDirtyRange(Frame, CurDst, Length);
+            std::memset(GuestBytes(Span.HostAddress), FirstByte, static_cast<size_t>(Length));
             CurDst += Length;
             Remaining -= Elems;
             continue;
@@ -1724,8 +1730,8 @@ WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t
             if (ContigElems > 0 && IsValidRange(SrcSpan.HostAddress, CopyBytes, Fault) &&
                 IsValidRange(DstSpan.HostAddress, CopyBytes, Fault) &&
                 (DstSpan.HostAddress <= SrcSpan.HostAddress || DstSpan.HostAddress - SrcSpan.HostAddress >= CopyBytes)) {
-              std::memmove(GuestBytes(DstSpan.HostAddress), GuestBytes(SrcSpan.HostAddress), CopyBytes);
               MarkFrameDirtyRange(Frame, CurDst, CopyBytes);
+              std::memmove(GuestBytes(DstSpan.HostAddress), GuestBytes(SrcSpan.HostAddress), CopyBytes);
               CurSrc += CopyBytes;
               CurDst += CopyBytes;
               Remaining -= ContigElems;
@@ -1762,8 +1768,8 @@ WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t
         }
         bool Copied = false;
         if (FastDstHost && (FastDstHost <= FastSrcHost || FastDstHost - FastSrcHost >= ChunkBytes)) {
-          std::memmove(GuestBytes(FastDstHost), GuestBytes(FastSrcHost), ChunkBytes);
           MarkFrameDirtyRange(Frame, CurDst, ChunkBytes);
+          std::memmove(GuestBytes(FastDstHost), GuestBytes(FastSrcHost), ChunkBytes);
           Copied = true;
         } else if (!FastDstHost && FastSrcHost && ChunkElems > 1) {
           Copied = TryBulkFileStore(*Frame->WasmAddressSpace, ReadGuard, CurDst, ChunkBytes, {GuestBytes(FastSrcHost), ChunkBytes});
