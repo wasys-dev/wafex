@@ -30,7 +30,9 @@
 #include <FEXCore/fextl/map.h>
 #include <FEXCore/fextl/vector.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -786,14 +788,16 @@ namespace DRM {
     SYSCALL_ERRNO();
   }
 
-  static void AssignDeviceTypeToFD(FEXCore::Core::CpuStateFrame* Frame, int fd, const drm_version& Version) {
-    if (Version.name) {
+  static void AssignDeviceTypeToFD(FEXCore::Core::CpuStateFrame* Frame, int fd, const drm_version& Version, size_t MaxNameLen) {
+    if (Version.name && MaxNameLen != 0) {
       auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
       if (!Thread->DRMLRUCache) {
         Thread->DRMLRUCache = fextl::make_unique<DRMLRUCacheFDCache>();
       }
 
-      const std::string_view Name(Version.name, Version.name_len);
+      const size_t ClampedLen = std::min<size_t>(Version.name_len, MaxNameLen);
+      const size_t SafeLen = strnlen(Version.name, ClampedLen);
+      const std::string_view Name(Version.name, SafeLen);
       if (Name == "amdgpu") {
         Thread->DRMLRUCache->SetFDHandler(fd, AMDGPU_Handler);
       } else if (Name == "radeon") {
@@ -817,7 +821,7 @@ namespace DRM {
       } else {
         // Known safe drm drivers.
         if (!(Name == "asahi" || Name == "panthor" || Name == "xe")) {
-          LogMan::Msg::IFmt("Unknown DRM device: '{}'. Using default passthrough", Version.name);
+          LogMan::Msg::IFmt("Unknown DRM device: '{}'. Using default passthrough", Name);
         }
         Thread->DRMLRUCache->SetFDHandler(fd, Default_Handler);
       }
@@ -841,10 +845,14 @@ namespace DRM {
     case _IOC_NR(FEX_DRM_IOCTL_VERSION): {
       fex_drm_version* version = reinterpret_cast<fex_drm_version*>(args);
       drm_version Host_Version = *version;
+      const size_t GuestNameCap = std::min<size_t>(Host_Version.name_len, 128);
       uint64_t Result = ::ioctl(fd, DRM_IOCTL_VERSION, &Host_Version);
       if (Result != -1) {
         *version = Host_Version;
-        AssignDeviceTypeToFD(Frame, fd, Host_Version);
+        if (Host_Version.name && GuestNameCap != 0) {
+          FaultSafeUserMemAccess::VerifyIsReadable(Host_Version.name, GuestNameCap);
+          AssignDeviceTypeToFD(Frame, fd, Host_Version, GuestNameCap);
+        }
       }
       SYSCALL_ERRNO();
       break;
@@ -981,14 +989,15 @@ uint32_t DRMLRUCacheFDCache::AddAndRunMapHandler(FEXCore::Core::CpuStateFrame* F
 
   // Wasn't found in map, query it
   drm_version Host_Version {};
-  Host_Version.name = reinterpret_cast<char*>(alloca(128));
-  Host_Version.name_len = 128;
+  char NameBuf[128] {};
+  Host_Version.name = NameBuf;
+  Host_Version.name_len = sizeof(NameBuf) - 1;
   uint64_t Result = ioctl(fd, DRM_IOCTL_VERSION, &Host_Version);
 
   // Add it to the map and double check that it was added
   // Next time around when the ioctl is used then it will be added to cache
   if (Result != -1) {
-    DRM::AssignDeviceTypeToFD(Frame, fd, Host_Version);
+    DRM::AssignDeviceTypeToFD(Frame, fd, Host_Version, sizeof(NameBuf) - 1);
   }
 
   auto it = FDToHandler.find(fd);

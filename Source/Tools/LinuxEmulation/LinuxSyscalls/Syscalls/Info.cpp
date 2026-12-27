@@ -46,6 +46,7 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
     struct utsname GuestBuffer {};
     struct utsname* Output = &GuestBuffer;
 #else
+    FaultSafeUserMemAccess::VerifyIsWritable(buf, sizeof(*buf));
     struct utsname* Output = buf;
 #endif
 

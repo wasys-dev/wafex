@@ -27,6 +27,7 @@ $end_info$
 #include <linux/bpf_common.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 
 #if defined(ARCHITECTURE_wasm64)
@@ -379,8 +380,8 @@ std::optional<int> SeccompEmulator::SerializeFilters(FEXCore::Core::CpuStateFram
     .SeccompMode = Thread->SeccompMode,
   };
 
-  int Res = write(FD, &Header, sizeof(Header));
-  if (Res == -1) {
+  ssize_t Res = write(FD, &Header, sizeof(Header));
+  if (Res != static_cast<ssize_t>(sizeof(Header))) {
     LogMan::Msg::EFmt("Couldn't write header!");
     close(FD);
     return -1;
@@ -394,14 +395,14 @@ std::optional<int> SeccompEmulator::SerializeFilters(FEXCore::Core::CpuStateFram
     };
 
     Res = write(FD, &SFilter, sizeof(SFilter));
-    if (Res == -1) {
+    if (Res != static_cast<ssize_t>(sizeof(SFilter))) {
       LogMan::Msg::EFmt("Couldn't write filter header!");
       close(FD);
       return -1;
     }
 
     Res = write(FD, (const void*)Filter->Func, Filter->MappedSize);
-    if (Res == -1) {
+    if (Res != static_cast<ssize_t>(Filter->MappedSize)) {
       LogMan::Msg::EFmt("Couldn't write filter!");
       close(FD);
       return -1;
@@ -534,8 +535,13 @@ void SeccompEmulator::DeserializeFilters(FEXCore::Core::CpuStateFrame* Frame, in
       close(FD);
       return;
     }
+    if (SFilter.CodeSize == 0) {
+      LogMan::Msg::EFmt("Invalid empty Seccomp Filter code size!");
+      close(FD);
+      return;
+    }
     auto Ptr = FEXCore::Allocator::mmap(nullptr, SFilter.CodeSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (Ptr == (void*)~0ULL) {
+    if (Ptr == MAP_FAILED) {
       LogMan::Msg::EFmt("Couldn't allocate ptr for filter!");
       close(FD);
       return;
@@ -544,11 +550,17 @@ void SeccompEmulator::DeserializeFilters(FEXCore::Core::CpuStateFrame* Frame, in
     Res = read(FD, Ptr, SFilter.CodeSize);
     if (Res == -1 || Res != SFilter.CodeSize) {
       LogMan::Msg::EFmt("Couldn't read Seccomp Filter code!");
+      FEXCore::Allocator::munmap(Ptr, SFilter.CodeSize);
       close(FD);
       return;
     }
 
-    ::mprotect(Ptr, SFilter.CodeSize, PROT_READ | PROT_EXEC);
+    if (::mprotect(Ptr, SFilter.CodeSize, PROT_READ | PROT_EXEC) != 0) {
+      LogMan::Msg::EFmt("Couldn't mark Seccomp Filter executable!");
+      FEXCore::Allocator::munmap(Ptr, SFilter.CodeSize);
+      close(FD);
+      return;
+    }
 
     FEXCore::Allocator::VirtualName("FEXMem_Misc", reinterpret_cast<void*>(Ptr), SFilter.CodeSize);
 
@@ -702,7 +714,7 @@ SeccompEmulator::ExecuteFilter(FEXCore::Core::CpuStateFrame* Frame, uint64_t JIT
   }
   case SECCOMP_RET_KILL_THREAD: {
     // Ignores signal handler and sigmask
-    uint64_t Mask = 1 << (SIGSYS - 1);
+    uint64_t Mask = 1ULL << (SIGSYS - 1);
     SignalDelegation->GuestSigProcMask(Thread, SIG_UNBLOCK, &Mask, nullptr);
     SignalDelegation->UninstallHostHandler(SIGSYS);
     FHU::Syscalls::tgkill(::getpid(), ::gettid(), SIGSYS);
@@ -866,12 +878,14 @@ void SeccompEmulator::TSyncFilters(FEXCore::Core::CpuStateFrame* Frame) {
       continue;
     }
 
-    Thread->Filters.clear();
-    Thread->Filters = ParentThread->Filters;
     for (auto& Filter : ParentThread->Filters) {
-      // Need to increment all the refcounters
+      // Increment new references before dropping the old list so RefCount never hits zero.
       std::atomic_ref<uint64_t>(Filter->RefCount)++;
     }
+    for (auto& OldFilter : Thread->Filters) {
+      std::atomic_ref<uint64_t>(OldFilter->RefCount).fetch_sub(1);
+    }
+    Thread->Filters = ParentThread->Filters;
     Thread->SeccompMode = ParentThread->SeccompMode;
   }
 }
@@ -919,6 +933,7 @@ uint64_t SeccompEmulator::SetModeFilter(FEXCore::Core::CpuStateFrame* Frame, uin
   }
   const uint16_t ProgramLength = UserProgram.len;
 #else
+  FaultSafeUserMemAccess::VerifyIsReadable(prog, sizeof(*prog));
   const uint16_t ProgramLength = prog->len;
 #endif
 
@@ -1049,7 +1064,11 @@ uint64_t SeccompEmulator::GetActionAvail(uint32_t flags, const uint32_t* action)
     // Invalid action
     return -EFAULT;
   }
-  switch (*action) {
+  uint32_t Action {};
+  if (FaultSafeUserMemAccess::CopyFromUser(&Action, action, sizeof(Action)) != 0) {
+    return -EFAULT;
+  }
+  switch (Action) {
   case SECCOMP_RET_KILL_PROCESS:
   case SECCOMP_RET_KILL_THREAD:
   case SECCOMP_RET_TRAP:
@@ -1070,9 +1089,17 @@ uint64_t SeccompEmulator::GetNotifSizes(uint32_t flags, struct seccomp_notif_siz
     // Unknown flags passed in
     return -EINVAL;
   }
-  sizes->seccomp_notif = sizeof(struct seccomp_notif);
-  sizes->seccomp_notif_resp = sizeof(struct seccomp_notif_resp);
-  sizes->seccomp_data = sizeof(struct seccomp_data);
+  if (!sizes) {
+    return -EFAULT;
+  }
+  const struct seccomp_notif_sizes Sizes {
+    .seccomp_notif = sizeof(struct seccomp_notif),
+    .seccomp_notif_resp = sizeof(struct seccomp_notif_resp),
+    .seccomp_data = sizeof(struct seccomp_data),
+  };
+  if (FaultSafeUserMemAccess::CopyToUser(sizes, &Sizes, sizeof(Sizes)) != 0) {
+    return -EFAULT;
+  }
 
   return 0;
 }
