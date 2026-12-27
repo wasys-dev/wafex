@@ -63,7 +63,7 @@ static Outcome RunBranch(MockCtx& Ctx, const MockStream& S, uint32_t AddrL, uint
                          std::optional<uint32_t> SlowDepth, bool OnStack) {
   (void)DestL; (void)SlowDepth;
   if (OnStack) Ctx.Fn.Push();
-#ifdef WAFEX_ENABLE_READ_SPAN_COALESCE
+#if defined(WAFEX_ENABLE_READ_SPAN_COALESCE) && WAFEX_ENABLE_READ_SPAN_COALESCE
   if (!S.HasWrite && S.HasRead && S.High > S.Low && static_cast<uint32_t>(S.High - S.Low) <= WasmMemoryPageSize) {
     if (OnStack) Ctx.Fn.LocalSet(AddrL);
     Ctx.InvalidateVerifiedSpansForDelta(DestL);
@@ -84,7 +84,7 @@ static Outcome RunBranch(MockCtx& Ctx, const MockStream& S, uint32_t AddrL, uint
 int main() {
   int checks = 0;
   constexpr uint32_t RDX = 2, RSP = 4, R13 = 13, ADDR_L = 10, DEST_L = 99;
-#ifdef WAFEX_ENABLE_READ_SPAN_COALESCE
+#if defined(WAFEX_ENABLE_READ_SPAN_COALESCE) && WAFEX_ENABLE_READ_SPAN_COALESCE
   const uint64_t Tag = (1ULL << 32) | 1ULL;
   const SeqReadOp adler[] = {
     {SeqReadOpKind::BaseRead, RDX, 0, 1, 0}, {SeqReadOpKind::BaseRead, RDX, 1, 1, 0},
