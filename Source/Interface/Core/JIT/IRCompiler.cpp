@@ -20557,6 +20557,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Function.ClearConsumeDeadLocal();
           Context.CurrentStoreValueDeadAfterOp = false;
           Context.ClearKnownGPRConstants();
+          Context.FlushedF32XmmMask = 0;
           Context.CachedPageBaseRaw = 0;
           Context.CachedPageBaseValid = false;
           Context.VerifiedSpanValid = false;
