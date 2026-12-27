@@ -10,6 +10,12 @@ node_binary="${FEX_NODE:-node}"
 temporary="$(mktemp -d /tmp/fex-elf-reference.XXXXXX)"
 trap 'rm -rf -- "$temporary"' EXIT
 
+# The expected vector results are embedded in the fixture; the host need not implement AVX2.
+"$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
+  "$prototype_dir/test/fixtures/elf-avx2-variable-shift.S" -o "$temporary/avx2-variable-shift"
+"$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/avx2-variable-shift" \
+  | grep -Fx 'X86_AVX2_VARIABLE_SHIFT_OK'
+
 for name in call multiply division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter; do
   link_mode=-static
   if [[ $name == pie ]]; then
