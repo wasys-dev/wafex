@@ -18,6 +18,7 @@
 #include <Common/HostFeatures.h>
 #include <Interface/Context/Context.h>
 #include <Interface/IR/IntrusiveIRList.h>
+#include <Interface/IR/RegisterAllocationData.h>
 #include "Interface/Core/Interpreter/ColdIR2BExport.h"
 #include "Interface/IR/WasmPasses.h"
 
@@ -4450,11 +4451,39 @@ int main(int argc, char** argv) {
       const uint64_t SentHi = 0xcafebabe05060708ULL;
       std::memcpy(S.DataPage + 0x1b0u, &VecLo, 8u);
       std::memcpy(S.DataPage + 0x1b8u, &VecHi, 8u);
+      // H3 W432: Inspect actual exported CIR3 wire records for CheckAlign (op 77u).
+      auto Cir3HasOp = [](const std::vector<uint8_t>& Bytes, uint8_t WantOp) -> bool {
+        if (Bytes.size() < WAFEX_CIR3_HEADER_BYTES || std::memcmp(Bytes.data(), "CIR3", 4u) != 0) {
+          return false;
+        }
+        uint32_t TotalLen = 0u, RecCount = 0u;
+        std::memcpy(&TotalLen, Bytes.data() + 4u, 4u);
+        std::memcpy(&RecCount, Bytes.data() + 36u, 4u);
+        if (TotalLen != Bytes.size() ||
+            static_cast<size_t>(WAFEX_CIR3_HEADER_BYTES) + static_cast<size_t>(RecCount) * WAFEX_CIR3_RECORD_BYTES != Bytes.size()) {
+          return false;
+        }
+        for (uint32_t i = 0u; i < RecCount; ++i) {
+          if (Bytes[static_cast<size_t>(WAFEX_CIR3_HEADER_BYTES) + static_cast<size_t>(i) * WAFEX_CIR3_RECORD_BYTES] == WantOp) {
+            return true;
+          }
+        }
+        return false;
+      };
+
       auto CheckAlignedVecLoad = [&](uint64_t Entry, const uint8_t* Code, size_t CodeSz,
                                      const Wafex::ColdIR::ColdIR2BExportResult& Exp, uint64_t BadOff) {
         CHECK(WafexCirSidecarRegisterRecordEx(&Sc, Entry, Code, static_cast<uint32_t>(CodeSz),
                                               Exp.Cir3Bytes.data(), static_cast<uint32_t>(Exp.Cir3Bytes.size()),
                                               WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+#if defined(ARCHITECTURE_wasm64)
+        CHECK(Cir3HasOp(Exp.Cir3Bytes, static_cast<uint8_t>(WAFEX_CIR3_OP_CHECK_ALIGN)));
+#else
+        // FEX External/FEX Vector.cpp:33 emits _WasmCheckAlignment only under #if defined(ARCHITECTURE_wasm64).
+        // On x86-64 host builds the frontend does NOT emit OP_WASMCHECKALIGNMENT for MOVAPS/MOVDQA;
+        // real OP_WASMCHECKALIGNMENT export + execution is tested explicitly below via synthetic FEX IR.
+        CHECK(!Cir3HasOp(Exp.Cir3Bytes, static_cast<uint8_t>(WAFEX_CIR3_OP_CHECK_ALIGN)));
+#endif
         Gpr[7] = S.DataBase + 0x1b0u;
         Gpr[4] = Rsp0;
         std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
@@ -4463,15 +4492,146 @@ int main(int argc, char** argv) {
         CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Code, static_cast<uint32_t>(CodeSz), &Stop) == WAFEX_CIR_STEP_EXECUTED);
         CHECK(Xmm[0][0] == VecLo && Xmm[0][1] == VecHi && Run.pc == RetTarget && (Run.flags & KeepFlags) == KeepFlags);
 
+#if defined(ARCHITECTURE_wasm64)
         Gpr[7] = S.DataBase + BadOff;
         Gpr[4] = Rsp0;
         Xmm[0][0] = SentLo; Xmm[0][1] = SentHi;
         Run.pc = Entry; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
         CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Code, static_cast<uint32_t>(CodeSz), &Stop) == WAFEX_CIR_STEP_FALLBACK_JIT);
         CHECK(Xmm[0][0] == SentLo && Xmm[0][1] == SentHi && Run.pc == Entry && Gpr[4] == Rsp0 && (Run.flags & KeepFlags) == KeepFlags);
+#else
+        (void)BadOff;
+#endif
       };
       CheckAlignedVecLoad(EntryMovapsLoad, MovapsLoadCode, sizeof(MovapsLoadCode), MovapsLoadExp, 0x1b8u);
       CheckAlignedVecLoad(EntryMovdqaLoad, MovdqaLoadCode, sizeof(MovdqaLoadCode), MovdqaLoadExp, 0x1b4u);
+
+      // H3 W432: Direct real-IR OP_WASMCHECKALIGNMENT (16B & 64B) export + execution on ALL hosts.
+      {
+        struct AlignSyntheticIR {
+          std::vector<uint8_t> Data;
+          std::vector<uint8_t> List;
+          static size_t Align8(size_t V) { return (V + 7u) & ~size_t{7u}; }
+          template<typename T>
+          FEXCore::IR::OrderedNodeWrapper AppendOp(FEXCore::IR::IROps Op, FEXCore::IR::OpSize Size, T** OutOp) {
+            const size_t Offset = Data.size();
+            Data.resize(Offset + Align8(sizeof(T)), 0u);
+            auto* H = reinterpret_cast<FEXCore::IR::IROp_Header*>(Data.data() + Offset);
+            H->Op = Op;
+            H->Size = Size;
+            H->ElementSize = Size;
+            const size_t NodeOff = List.size();
+            List.resize(NodeOff + sizeof(FEXCore::IR::OrderedNode), 0u);
+            auto* N = reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + NodeOff);
+            N->Header.Value.SetOffset(0u, static_cast<uint32_t>(Offset));
+            *OutOp = reinterpret_cast<T*>(Data.data() + Offset);
+            FEXCore::IR::OrderedNodeWrapper W;
+            W.SetOffset(0u, static_cast<uint32_t>(NodeOff));
+            return W;
+          }
+          void LinkNext(FEXCore::IR::OrderedNodeWrapper Prev, FEXCore::IR::OrderedNodeWrapper Next) {
+            reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + Prev.NodeOffset)->Header.Next = Next;
+          }
+          void SetReg(FEXCore::IR::OrderedNodeWrapper W, FEXCore::IR::RegClass Cls, uint8_t Reg) {
+            reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + W.NodeOffset)->Reg =
+                FEXCore::IR::PhysicalRegister(Cls, Reg).Raw;
+          }
+        };
+        auto ExportCheckAlignIR = [&](uint64_t Entry, uint32_t CodeLen, uint8_t Alignment) {
+          AlignSyntheticIR B;
+          B.Data.reserve(4096u);
+          B.List.reserve(4096u);
+          B.List.resize(sizeof(FEXCore::IR::OrderedNode), 0u); // node 0 sentinel
+          FEXCore::IR::IROp_IRHeader* Hdr = nullptr;
+          auto HdrW = B.AppendOp(FEXCore::IR::IROps::OP_IRHEADER, FEXCore::IR::OpSize::iInvalid, &Hdr);
+          FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+          auto CBW = B.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, &CB);
+          CB->EntryPoint = true;
+          CB->GuestBlockBoundary = true;
+          CB->GuestEntryOffset = 0u;
+          FEXCore::IR::IROp_BeginBlock* Begin = nullptr;
+          auto BeginW = B.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, &Begin);
+          CB->Begin = BeginW;
+          const auto RdiRef = FEXCore::IR::OrderedNodeWrapper::FromImmediate(
+              FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RDI).Raw);
+          FEXCore::IR::IROp_WasmCheckAlignment* Al = nullptr;
+          auto AlW = B.AppendOp(FEXCore::IR::IROps::OP_WASMCHECKALIGNMENT, FEXCore::IR::OpSize::iInvalid, &Al);
+          Al->Addr = RdiRef;
+          Al->Alignment = Alignment;
+          FEXCore::IR::IROp_LoadMem* Ld = nullptr;
+          auto LdW = B.AppendOp(FEXCore::IR::IROps::OP_LOADMEM, FEXCore::IR::OpSize::i128Bit, &Ld);
+          Ld->Class = FEXCore::IR::RegClass::FPR;
+          Ld->Addr = RdiRef;
+          B.SetReg(LdW, FEXCore::IR::RegClass::FPRFixed, 0u);
+          FEXCore::IR::IROp_InlineConstant* NextC = nullptr;
+          auto NextCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &NextC);
+          NextC->Constant = Entry + CodeLen;
+          FEXCore::IR::IROp_ExitFunction* Ex = nullptr;
+          auto ExW = B.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, &Ex);
+          Ex->NewRIP = NextCW;
+          Ex->Hint = FEXCore::IR::BranchHint::None;
+          FEXCore::IR::IROp_EndBlock* End = nullptr;
+          auto EndW = B.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, &End);
+          End->BlockHeader = CBW;
+          B.LinkNext(BeginW, AlW);
+          B.LinkNext(AlW, LdW);
+          B.LinkNext(LdW, NextCW);
+          B.LinkNext(NextCW, ExW);
+          B.LinkNext(ExW, EndW);
+          CB->Last = EndW;
+          auto* HdrLive = reinterpret_cast<FEXCore::IR::IROp_IRHeader*>(
+              B.Data.data() + reinterpret_cast<FEXCore::IR::OrderedNode*>(B.List.data() + HdrW.NodeOffset)->Header.Value.NodeOffset);
+          HdrLive->BlockCount = 1u;
+          HdrLive->PostRA = true;
+          HdrLive->Blocks = CBW;
+          FEXCore::IR::IRListView View(B.Data.data(), B.List.data(), B.Data.size(), B.List.size());
+          Wafex::ColdIR::ColdIR2BExportInput In;
+          In.EntryRIP = Entry;
+          In.GuestCodeBytes = CodeLen;
+          In.ExpectedGuestInsns = 1u;
+          In.CodePageWritable = false;
+          In.HasTrapFlag = false;
+          return Wafex::ColdIR::ExportPostRAToCIR2B(View, In);
+        };
+
+        auto AlignSc = std::make_unique<WafexCirSidecar>();
+        WafexCirSidecarInit(AlignSc.get(), &Auth, /*enabled=*/1u, /*promote_threshold=*/16u);
+        std::memcpy(S.DataPage + 0x1c0u, &VecLo, 8u);
+        std::memcpy(S.DataPage + 0x1c8u, &VecHi, 8u);
+
+        auto VerifyDirectCheckAlign = [&](uint64_t Entry, const uint8_t* Code, size_t CodeSz,
+                                          uint8_t AlignVal, const uint64_t* BadOffs, size_t NumBad) {
+          const auto AExp = ExportCheckAlignIR(Entry, static_cast<uint32_t>(CodeSz), AlignVal);
+          CHECK(AExp.Success);
+          CHECK(Cir3HasOp(AExp.Cir3Bytes, static_cast<uint8_t>(WAFEX_CIR3_OP_CHECK_ALIGN)));
+          CHECK(WafexCirSidecarRegisterRecordEx(AlignSc.get(), Entry, Code, static_cast<uint32_t>(CodeSz),
+                                                AExp.Cir3Bytes.data(), static_cast<uint32_t>(AExp.Cir3Bytes.size()),
+                                                WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+          // Aligned (0x1c0 is 64B-aligned and 16B-aligned since DataBase is page-aligned).
+          Gpr[7] = S.DataBase + 0x1c0u; Gpr[4] = Rsp0;
+          Xmm[0][0] = 0ULL; Xmm[0][1] = 0ULL;
+          Run.pc = Entry; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+          CHECK(WafexCirSidecarTryExec(AlignSc.get(), Frame, sizeof(Frame), &Run, Code, static_cast<uint32_t>(CodeSz), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+          CHECK(Xmm[0][0] == VecLo && Xmm[0][1] == VecHi && Run.pc == Entry + CodeSz &&
+                Gpr[4] == Rsp0 && (Run.flags & KeepFlags) == KeepFlags);
+          // Misaligned (+16 / +8 / +4 / +1) MUST fall back with ZERO mutation.
+          for (size_t i = 0u; i < NumBad; ++i) {
+            const uint64_t BadAddr = S.DataBase + BadOffs[i];
+            Gpr[7] = BadAddr; Gpr[4] = Rsp0;
+            Xmm[0][0] = SentLo; Xmm[0][1] = SentHi;
+            Run.pc = Entry; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+            CHECK(WafexCirSidecarTryExec(AlignSc.get(), Frame, sizeof(Frame), &Run, Code, static_cast<uint32_t>(CodeSz), &Stop) == WAFEX_CIR_STEP_FALLBACK_JIT);
+            CHECK(Gpr[7] == BadAddr && Xmm[0][0] == SentLo && Xmm[0][1] == SentHi &&
+                  Run.pc == Entry && Gpr[4] == Rsp0 && (Run.flags & KeepFlags) == KeepFlags);
+          }
+        };
+        const uint64_t Bad16[] = {0x1c8u, 0x1c4u, 0x1c1u};
+        const uint64_t Bad64[] = {0x1d0u, 0x1c8u, 0x1c4u, 0x1c1u};
+        VerifyDirectCheckAlign(EntryMovapsLoad, MovapsLoadCode, sizeof(MovapsLoadCode), 16u, Bad16, 3u);
+        VerifyDirectCheckAlign(EntryMovdqaLoad, MovdqaLoadCode, sizeof(MovdqaLoadCode), 64u, Bad64, 4u);
+        const auto BadAlignExp = ExportCheckAlignIR(EntryMovapsLoad, static_cast<uint32_t>(sizeof(MovapsLoadCode)), 3u);
+        CHECK(!BadAlignExp.Success && BadAlignExp.RejectReason == "invalid_align_check");
+      }
 
       CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryUdiv64Wide, Udiv64WideCode, sizeof(Udiv64WideCode),
                                             Udiv64WideExp.Cir3Bytes.data(), static_cast<uint32_t>(Udiv64WideExp.Cir3Bytes.size()),
