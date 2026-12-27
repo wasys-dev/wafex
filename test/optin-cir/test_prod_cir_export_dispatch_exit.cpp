@@ -49,9 +49,21 @@ namespace {
 constexpr uint64_t kCodeBase = 0x20000000ULL;
 constexpr uint64_t kEntryAdd = kCodeBase + 0x00u;        // mov rax, rbx; add rax, rcx; ret
 constexpr uint64_t kEntryFaultStore = kCodeBase + 0x20u; // mov [rdi], rax; ret
+constexpr uint64_t kEntryCond = kCodeBase + 0x40u;       // cmp rbx, rcx; jne +9
+constexpr uint64_t kEntryCondTaken = kEntryCond + 5u + 9u;
+constexpr uint64_t kEntryCondFall = kEntryCond + 5u;
+constexpr uint64_t kEntryVec = kCodeBase + 0x60u;        // movdqu xmm0,[rsi]; pxor xmm0,xmm1; movdqu [rdi],xmm0; ret
+constexpr uint64_t kEntryTls = kCodeBase + 0x80u;        // mov rax, fs:[0x28]; ret
 constexpr uint64_t kRetTarget = kCodeBase + 0x100u;
 constexpr uint64_t kStackBase = 0x30000000ULL;
 constexpr uint64_t kStackTop = kStackBase + 0x1000ULL;
+constexpr uint64_t kDataBase = 0x30001000ULL;
+constexpr uint64_t kDataTop = kDataBase + 0x1000ULL;
+constexpr uint64_t kVecSrcAddr = kDataBase + 0x00u;
+constexpr uint64_t kVecDstAddr = kDataBase + 0x20u;
+constexpr uint64_t kTlsBase = kDataBase + 0x100u;
+constexpr uint64_t kTlsCanaryOff = 0x28u;
+constexpr uint64_t kTlsCanaryVal = 0x55aa112233445566ULL;
 constexpr uint64_t kUnmappedAddr = 0x40000000ULL;
 constexpr uint64_t kCodePfn = 0x333ULL;
 
@@ -60,8 +72,23 @@ constexpr uint64_t kCodePfn = 0x333ULL;
 constexpr uint8_t kAddRetCode[] = {0x48u, 0x89u, 0xd8u, 0x48u, 0x01u, 0xc8u, 0xc3u};
 // Block B: mov [rdi], rax; ret (4 bytes, 2 insns)
 constexpr uint8_t kStoreRetCode[] = {0x48u, 0x89u, 0x07u, 0xc3u};
+// Block C: cmp rbx, rcx; jne +9 (5 bytes, 2 insns)
+constexpr uint8_t kCondCode[] = {0x48u, 0x39u, 0xcbu, 0x75u, 0x09u};
+// Block D: movdqu xmm0, [rsi]; pxor xmm0, xmm1; movdqu [rdi], xmm0; ret (13 bytes, 4 insns)
+constexpr uint8_t kVecCode[] = {
+    0xf3u, 0x0fu, 0x6fu, 0x06u,
+    0x66u, 0x0fu, 0xefu, 0xc1u,
+    0xf3u, 0x0fu, 0x7fu, 0x07u,
+    0xc3u,
+};
+// Block E: mov rax, fs:[0x28]; ret (10 bytes, 2 insns)
+constexpr uint8_t kTlsCode[] = {
+    0x64u, 0x48u, 0x8bu, 0x04u, 0x25u, 0x28u, 0x00u, 0x00u, 0x00u,
+    0xc3u,
+};
 
 alignas(4096) uint8_t g_stack_page[4096];
+alignas(4096) uint8_t g_data_page[4096];
 uint8_t* g_code_page = nullptr;
 struct WafexCirSidecar g_sc;
 alignas(64) struct WafexSnapshotDispatchInstance g_inst;
@@ -191,24 +218,37 @@ int t_mem_read(void* ctx, uint64_t addr, uint8_t width, uint64_t* out_val) {
   (void)ctx;
   if (!out_val) return 0;
   if (width != 1u && width != 2u && width != 4u && width != 8u) return 0;
-  if (addr < kStackBase || addr > kStackTop - width) return 0;
   uint64_t v = 0ULL;
-  std::memcpy(&v, g_stack_page + (addr - kStackBase), width);
-  *out_val = v;
-  return 1;
+  if (addr >= kStackBase && addr <= kStackTop - width) {
+    std::memcpy(&v, g_stack_page + (addr - kStackBase), width);
+    *out_val = v;
+    return 1;
+  }
+  if (addr >= kDataBase && addr <= kDataTop - width) {
+    std::memcpy(&v, g_data_page + (addr - kDataBase), width);
+    *out_val = v;
+    return 1;
+  }
+  return 0;
 }
 
 int t_mem_probe_write(void* ctx, uint64_t addr, uint8_t width) {
   (void)ctx;
   if (width != 1u && width != 2u && width != 4u && width != 8u) return 0;
   // Unmapped address kUnmappedAddr fails write probe -> #PF rollback!
-  return (addr >= kStackBase && addr <= kStackTop - width) ? 1 : 0;
+  if (addr >= kStackBase && addr <= kStackTop - width) return 1;
+  if (addr >= kDataBase && addr <= kDataTop - width) return 1;
+  return 0;
 }
 
 int t_mem_write(void* ctx, uint64_t addr, uint8_t width, uint64_t val) {
   (void)ctx;
   if (!t_mem_probe_write(nullptr, addr, width)) return 0;
-  std::memcpy(g_stack_page + (addr - kStackBase), &val, width);
+  if (addr >= kStackBase && addr <= kStackTop - width) {
+    std::memcpy(g_stack_page + (addr - kStackBase), &val, width);
+  } else {
+    std::memcpy(g_data_page + (addr - kDataBase), &val, width);
+  }
   ++g_store_writes;
   return 1;
 }
@@ -225,6 +265,11 @@ struct WafexPage t_resolve(void* op, uint64_t va, enum WafexAccess acc, uint64_t
   } else if ((acc == WafexRead || acc == WafexWrite || acc == WafexReadWrite) &&
              (va & ~0xfffULL) == kStackBase) {
     p.base = g_stack_page;
+    p.present = 1u;
+    p.writable = 1u;
+  } else if ((acc == WafexRead || acc == WafexWrite || acc == WafexReadWrite) &&
+             (va & ~0xfffULL) == kDataBase) {
+    p.base = g_data_page;
     p.present = 1u;
     p.writable = 1u;
   }
@@ -307,6 +352,9 @@ int main() {
   g_code_page = static_cast<uint8_t*>(mapped);
   std::memcpy(g_code_page + (kEntryAdd - kCodeBase), kAddRetCode, sizeof(kAddRetCode));
   std::memcpy(g_code_page + (kEntryFaultStore - kCodeBase), kStoreRetCode, sizeof(kStoreRetCode));
+  std::memcpy(g_code_page + (kEntryCond - kCodeBase), kCondCode, sizeof(kCondCode));
+  std::memcpy(g_code_page + (kEntryVec - kCodeBase), kVecCode, sizeof(kVecCode));
+  std::memcpy(g_code_page + (kEntryTls - kCodeBase), kTlsCode, sizeof(kTlsCode));
 
   // 1. Export real x86-64 blocks via FEXCore GenerateIR -> production ColdIR2BExport.cpp.
   FexIRSession Session;
@@ -435,6 +483,96 @@ int main() {
   assert(g_gpr[7] == kUnmappedAddr);
   assert(g_gpr[4] == rsp0);
   assert(g_sc.stats.fallback_jit >= 1u);
+
+  // 5. Conditional branch (cmp rbx, rcx; jne +9): taken AND fallthrough via real CIR3.
+  const auto CondExport = Session.ExportBlock(kEntryCond, sizeof(kCondCode), 8u);
+  if (!CondExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(cmp+jne) rejected: %s (%s)\n",
+                 CondExport.RejectReason.c_str(), CondExport.RejectOpName.c_str());
+    return 1;
+  }
+  g_sc.promote_threshold = 4u;
+  g_active_pc = kEntryCond;
+  g_active_len = static_cast<uint32_t>(sizeof(kCondCode));
+  g_staged_blob = CondExport.Cir3Bytes;
+  g_enable_stage_on_compile = true;
+  const uint64_t jit_before_cond = g_jit_calls;
+  g_gpr[3] = 10ULL; // rbx
+  g_gpr[1] = 20ULL; // rcx -> != -> taken
+  run.pc = kEntryCond;
+  run.budget = CondExport.GuestInsns;
+  run.retired = 500u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(run.pc == kEntryCondTaken && run.budget == 0u);
+  assert(g_jit_calls == jit_before_cond);
+
+  g_gpr[3] = 20ULL; // rbx == rcx -> fallthrough
+  g_gpr[1] = 20ULL;
+  run.pc = kEntryCond;
+  run.budget = CondExport.GuestInsns;
+  run.retired = 600u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(run.pc == kEntryCondFall && run.budget == 0u);
+  assert(g_jit_calls == jit_before_cond);
+
+  // 6. Vector load + XOR + store (movdqu xmm0,[rsi]; pxor xmm0,xmm1; movdqu [rdi],xmm0; ret).
+  const auto VecExport = Session.ExportBlock(kEntryVec, sizeof(kVecCode), 8u);
+  if (!VecExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(vec xor) rejected: %s (%s)\n",
+                 VecExport.RejectReason.c_str(), VecExport.RejectOpName.c_str());
+    return 1;
+  }
+  std::memset(g_data_page, 0, sizeof(g_data_page));
+  const uint64_t src_lo = 0x0123456789abcdefULL;
+  const uint64_t src_hi = 0xfedcba9876543210ULL;
+  const uint64_t xor_lo = 0x0f0f0f0f0f0f0f0fULL;
+  const uint64_t xor_hi = 0xf0f0f0f0f0f0f0f0ULL;
+  std::memcpy(g_data_page + (kVecSrcAddr - kDataBase), &src_lo, 8u);
+  std::memcpy(g_data_page + (kVecSrcAddr - kDataBase) + 8u, &src_hi, 8u);
+  g_xmm[1][0] = xor_lo;
+  g_xmm[1][1] = xor_hi;
+  g_gpr[6] = kVecSrcAddr; // rsi
+  g_gpr[7] = kVecDstAddr; // rdi
+  g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  g_active_pc = kEntryVec;
+  g_active_len = static_cast<uint32_t>(sizeof(kVecCode));
+  g_staged_blob = VecExport.Cir3Bytes;
+  const uint64_t jit_before_vec = g_jit_calls;
+  run.pc = kEntryVec;
+  run.budget = VecExport.GuestInsns;
+  run.retired = 700u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(run.pc == kRetTarget && g_gpr[4] == kStackTop && run.budget == 0u);
+  assert(g_jit_calls == jit_before_vec);
+  uint64_t dst_lo = 0ULL, dst_hi = 0ULL;
+  std::memcpy(&dst_lo, g_data_page + (kVecDstAddr - kDataBase), 8u);
+  std::memcpy(&dst_hi, g_data_page + (kVecDstAddr - kDataBase) + 8u, 8u);
+  assert(dst_lo == (src_lo ^ xor_lo) && dst_hi == (src_hi ^ xor_hi));
+
+  // 7. TLS canary load (mov rax, fs:[0x28]; ret).
+  const auto TlsExport = Session.ExportBlock(kEntryTls, sizeof(kTlsCode), 8u);
+  if (!TlsExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(fs:[0x28]) rejected: %s (%s)\n",
+                 TlsExport.RejectReason.c_str(), TlsExport.RejectOpName.c_str());
+    return 1;
+  }
+  std::memcpy(g_data_page + (kTlsBase - kDataBase) + kTlsCanaryOff, &kTlsCanaryVal, 8u);
+  run.fs_base = kTlsBase;
+  g_gpr[0] = 0ULL;
+  g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  g_active_pc = kEntryTls;
+  g_active_len = static_cast<uint32_t>(sizeof(kTlsCode));
+  g_staged_blob = TlsExport.Cir3Bytes;
+  const uint64_t jit_before_tls = g_jit_calls;
+  run.pc = kEntryTls;
+  run.budget = TlsExport.GuestInsns;
+  run.retired = 800u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(run.pc == kRetTarget && g_gpr[4] == kStackTop && run.budget == 0u);
+  assert(g_gpr[0] == kTlsCanaryVal);
+  assert(g_jit_calls == jit_before_tls);
 
   munmap(mapped, 4096u);
   std::printf("PASS [H3_W373_OPTIN_PROD_CIR_E2E] add_bytes=%zu store_bytes=%zu cir_exec=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
