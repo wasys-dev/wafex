@@ -1135,6 +1135,12 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   target_link_libraries(TestWasmThreadPool PRIVATE pthread)
   add_test(NAME WasmThreadPool COMMAND TestWasmThreadPool)
 
+  add_executable(TestGuestAtomicAndZygoteExit unittests/TestGuestAtomicAndZygoteExit.cpp)
+  target_include_directories(TestGuestAtomicAndZygoteExit PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
+  add_test(NAME GuestAtomicAndZygoteExit COMMAND TestGuestAtomicAndZygoteExit)
+
   if(NOT ARCHITECTURE_wasm64 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     add_executable(TestGeneratedCodeEviction
       unittests/TestGeneratedCodeEviction.cpp
