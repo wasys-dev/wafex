@@ -16237,7 +16237,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         Context.Op_StoreFlag(FlagNode, FlagOp);
       };
-      auto EmitReplayMask = [&](const fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>>& Nodes, uint8_t Mask) {
+      auto EmitReplayMask = [&](const fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>>& Nodes, uint8_t Mask,
+                                bool* TrackCarryInvert = nullptr) {
         if (Mask == 0) {
           return;
         }
@@ -16256,21 +16257,37 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_ADDWITHFLAGS:
             if ((Mask & FlagBit_NZCV) != 0) {
               Context.Op_AddSubFlags(ReplayNode, ReplayOp);
+              if (TrackCarryInvert != nullptr) {
+                *TrackCarryInvert = (ReplayOp->Op == IR::IROps::OP_ADDWITHFLAGS);
+              }
             } else if ((Mask & FlagBit_PF) != 0) {
               Context.Op_AddSubNoFlags(ReplayNode, ReplayOp);
             }
             break;
           case IR::IROps::OP_SUBNZCV:
           case IR::IROps::OP_ADDNZCV:
-            if ((Mask & FlagBit_NZCV) != 0) Context.Op_AddSubFlags(ReplayNode, ReplayOp);
+            if ((Mask & FlagBit_NZCV) != 0) {
+              Context.Op_AddSubFlags(ReplayNode, ReplayOp);
+              if (TrackCarryInvert != nullptr) {
+                *TrackCarryInvert = (ReplayOp->Op == IR::IROps::OP_ADDNZCV);
+              }
+            }
             break;
           case IR::IROps::OP_TESTNZ:
           case IR::IROps::OP_TESTZ:
-            if ((Mask & FlagBit_NZCV) != 0) Context.Op_TestFlags(ReplayNode, ReplayOp);
+            if ((Mask & FlagBit_NZCV) != 0) {
+              Context.Op_TestFlags(ReplayNode, ReplayOp);
+              if (TrackCarryInvert != nullptr && ReplayOp->Op == IR::IROps::OP_TESTNZ) {
+                *TrackCarryInvert = true;
+              }
+            }
             break;
           case IR::IROps::OP_ANDWITHFLAGS:
             if ((Mask & FlagBit_NZCV) != 0) {
               Context.Op_AndWithFlags(ReplayNode, ReplayOp);
+              if (TrackCarryInvert != nullptr) {
+                *TrackCarryInvert = true;
+              }
             } else if ((Mask & FlagBit_PF) != 0) {
               Context.Op_AndNoFlags(ReplayNode, ReplayOp);
             }
@@ -16282,7 +16299,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             if ((Mask & FlagBit_PF) != 0) Context.Op_Sub(ReplayNode, ReplayOp);
             break;
           case IR::IROps::OP_CARRYINVERT:
-            if ((Mask & FlagBit_NZCV) != 0) Context.Op_CarryArithmetic(ReplayNode, ReplayOp);
+            if ((Mask & FlagBit_NZCV) != 0) {
+              Context.Op_CarryArithmetic(ReplayNode, ReplayOp);
+              if (TrackCarryInvert != nullptr) {
+                *TrackCarryInvert = !*TrackCarryInvert;
+              }
+            }
             break;
           case IR::IROps::OP_CONDSUBNZCV:
             if ((Mask & FlagBit_NZCV) != 0) EmitConditionalFlags(Context, ReplayNode, ReplayOp);
@@ -17159,7 +17181,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           const bool SavedCarry = Context.PendingCarryInvert;
           Context.PendingCarryInvert = false;
-          EmitReplayMask(Plan.ReplayNodes, EdgeReplayMask);
+          EmitReplayMask(Plan.ReplayNodes, EdgeReplayMask, &Context.PendingCarryInvert);
           if (Context.PendingCarryInvert) {
             Function.LocalGet(WasmNZCVLocal);
             Function.I32Const(1 << 29);

@@ -16,6 +16,16 @@ void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR:
   Require(!Op->Value.IsInvalid(), "Wasm64 telemetry lowering received invalid value operand");
   auto& Function = Context.Function;
 
+  if (Context.PendingCarryInvert) {
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(1 << 29);
+    Function.I32Xor();
+    Function.LocalSet(WasmNZCVLocal);
+    Context.PendingCarryInvert = false;
+  }
+  if (Context.HasLocalBudget) {
+    EmitFlushLocalBudget(Function);
+  }
   EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
   EmitPublishGuestRIP(Function);
 
