@@ -250,6 +250,9 @@ static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
     if (sc->trace_count < WAFEX_CIR_TRACE_CAP) ++sc->trace_count;
 }
 
+static inline uint16_t wafex_cir_rd16(const uint8_t *p) {
+    return (uint16_t)(((uint16_t)p[0]) | ((uint16_t)p[1] << 8));
+}
 static inline uint32_t wafex_cir_rd32(const uint8_t *p) {
     return ((uint32_t)p[0]) | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -638,7 +641,7 @@ static inline int wafex_cir_register_cir3_internal(
         ++sc->stats.auth_rejects;
         return 0;
     }
-    const uint32_t guest_insns = (uint32_t)cir3_bytes[34];
+    const uint32_t guest_insns = (uint32_t)wafex_cir_rd16(cir3_bytes + 34u);
     if (guest_insns == 0u || guest_insns > 64u) {
         ++sc->stats.auth_rejects;
         return 0;
@@ -773,7 +776,7 @@ static inline int wafex_cir_validate_cir4_header(
     if (total != len || entry != pc) return 0;
     if (nb == 0u || nb > WAFEX_CIR4_MAX_BLOCKS) return 0;
     if (max_steps == 0u || max_steps > WAFEX_CIR4_MAX_STEPS) return 0;
-    if ((hdr_flags & WAFEX_CIR4_HDR_FLAG_SAFE_PRED) == 0u) return 0; /* Reject legacy CIR4! */
+    if (hdr_flags != WAFEX_CIR4_HDR_FLAG_SAFE_PRED) return 0; /* Strict parity with ColdIR2BExecute. */
     if (reserved != 0u || nrecs > WAFEX_CIR4_MAX_RECS) return 0;
     const uint64_t expected = (uint64_t)WAFEX_CIR4_HDR_BYTES +
                               (uint64_t)nb * (uint64_t)WAFEX_CIR4_BLK_BYTES +
@@ -937,7 +940,7 @@ static inline int WafexCirSidecarStageDraft(struct WafexCirSidecar *sc,
         ++sc->stats.draft_rejected_auth;
         return 0;
     }
-    const uint32_t guest_insns = (uint32_t)cir3_bytes[34];
+    const uint32_t guest_insns = (uint32_t)wafex_cir_rd16(cir3_bytes + 34u);
     if (guest_insns == 0u || guest_insns > 64u) {
         ++sc->stats.draft_rejected_auth;
         return 0;
@@ -1241,12 +1244,22 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
 static inline int WafexCirSidecarNoteJitInstalled(struct WafexCirSidecar *sc,
                                                   uint64_t pc) {
     if (!sc || !sc->enabled) return 0;
-    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc) {
+    uint64_t live_asid = 0ULL, live_gen = 0ULL, live_epoch = 0ULL;
+    if (!sc->auth.sync_and_get_epoch ||
+        !sc->auth.sync_and_get_epoch(sc->auth.ctx, &live_asid, &live_gen, &live_epoch) ||
+        live_asid == 0ULL) {
+        return 0;
+    }
+    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc &&
+        (sc->force_jit_retry_asid == 0ULL || sc->force_jit_retry_asid == live_asid)) {
         sc->force_jit_retry_valid = 0u;
         sc->force_jit_retry_asid = 0ULL;
         sc->force_jit_retry_pc = 0ULL;
     }
-    if (!sc->pending_promote_valid || sc->pending_promote_pc != pc) return 0;
+    if (!sc->pending_promote_valid || sc->pending_promote_pc != pc ||
+        sc->pending_promote_asid != live_asid) {
+        return 0;
+    }
     const uint64_t p_asid = sc->pending_promote_asid;
     sc->pending_promote_valid = 0u;
     sc->pending_promote_asid = 0ULL;
