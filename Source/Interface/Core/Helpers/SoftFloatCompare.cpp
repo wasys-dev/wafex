@@ -42,6 +42,8 @@ WafexSoftFloatCompare(GuestFrame* Frame, uint32_t Quiet, WasmVector Left, WasmVe
   RequireValidFrame(Frame);
 
   const uint16_t FCW = Frame->State.FCW;
+  // Intel & AMD SDM: FCOM/FUCOM/FTST/FCOMI/FUCOMI always clear C1 to 0.
+  Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
   constexpr uint64_t Unordered = uint64_t{1} << FEXCore::IR::FCMP_FLAG_UNORDERED;
   const uint64_t LeftSig = uint64_t {Left[0]} | (uint64_t {Left[1]} << 32);
   const uint64_t RightSig = uint64_t {Right[0]} | (uint64_t {Right[1]} << 32);

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Interface/Core/Helpers/SoftFloat.h"
+#include "Interface/Core/Helpers/SoftFloatCompare.h"
 #include "Interface/Core/Helpers/SoftFloatInteger.h"
 #include "Interface/Core/Helpers/SoftFloatUnary.h"
 #include "Interface/Core/Helpers/X87Status.h"
@@ -68,8 +69,9 @@ namespace Detail {
                  "usage: %s --softfloat-query binary <op-u32> <fcw-u16> <left-lo-u64> <left-hi-u64> <right-lo-u64> <right-hi-u64>\n"
                  "       %s --softfloat-query convert <op-u32> <fcw-u16> <value-lo-u64> <value-hi-u64>\n"
                  "       %s --softfloat-query unary <op-u32> <fcw-u16> <value-lo-u64> <value-hi-u64>\n"
+                 "       %s --softfloat-query compare <quiet-0-or-1> <fcw-u16> <left-lo-u64> <left-hi-u64> <right-lo-u64> <right-hi-u64>\n"
                  "       %s --softfloat-query integer <width-u32> <fcw-u16> <value-lo-u64> <value-hi-u64> <truncate-0-or-1>\n",
-                 Program, Program, Program, Program);
+                 Program, Program, Program, Program, Program);
   }
 
   static_assert(FEXCore::X86State::X87FLAG_DE_LOC - FEXCore::X86State::X87FLAG_BASE == 1);
@@ -135,6 +137,15 @@ namespace Detail {
     std::printf("{\"value\":\"0x%016" PRIx64 "\",\"invalid\":%u,\"x87_status\":%u}\n",
                 Result, Invalid, Status);
   }
+
+  inline void PrintSoftFloatCompareResult(const FEXCore::Core::CpuStateFrame& Frame, uint64_t Result) {
+    constexpr uint32_t CompareCondMask = 0x0200u; // C1 is always cleared by F80Cmp.
+    const uint32_t Invalid = Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] != 0;
+    const uint32_t Status = FEXCore::CPU::SaveWasmX87AdditionalStatus(Frame.State.flags);
+    const uint32_t Cond = SaveSoftFloatCondition(Frame, CompareCondMask);
+    std::printf("{\"value\":\"0x%016" PRIx64 "\",\"invalid\":%u,\"x87_status\":%u,\"x87_cond\":%u,\"x87_cond_mask\":%u}\n",
+                Result, Invalid, Status, Cond, CompareCondMask);
+  }
 } // namespace Detail
 
 inline int RunSoftFloatQuery(int argc, char** argv) {
@@ -147,8 +158,9 @@ inline int RunSoftFloatQuery(int argc, char** argv) {
   const bool Binary = Kind == "binary";
   const bool Convert = Kind == "convert";
   const bool Unary = Kind == "unary";
+  const bool Compare = Kind == "compare";
   const bool Integer = Kind == "integer";
-  const int ExpectedArgc = Binary ? 9 : Integer ? 8 : 7;
+  const int ExpectedArgc = (Binary || Compare) ? 9 : Integer ? 8 : 7;
   uint32_t Operation {};
   uint32_t Truncate {};
   uint64_t FCW {};
@@ -156,10 +168,10 @@ inline int RunSoftFloatQuery(int argc, char** argv) {
   uint64_t LeftHigh {};
   uint64_t RightLow {};
   uint64_t RightHigh {};
-  if ((!Binary && !Convert && !Unary && !Integer) || argc != ExpectedArgc || !Detail::ParseU32(argv[3], Operation) ||
+  if ((!Binary && !Convert && !Unary && !Compare && !Integer) || argc != ExpectedArgc || !Detail::ParseU32(argv[3], Operation) ||
       !Detail::ParseUnsigned(argv[4], FCW) || FCW > std::numeric_limits<uint16_t>::max() || !Detail::ParseUnsigned(argv[5], LeftLow) ||
       !Detail::ParseUnsigned(argv[6], LeftHigh) ||
-      (Binary && (!Detail::ParseUnsigned(argv[7], RightLow) || !Detail::ParseUnsigned(argv[8], RightHigh))) ||
+      ((Binary || Compare) && (!Detail::ParseUnsigned(argv[7], RightLow) || !Detail::ParseUnsigned(argv[8], RightHigh))) ||
       (Integer && (!Detail::ParseU32(argv[7], Truncate) || Truncate > 1))) {
     Detail::PrintSoftFloatQueryUsage(argv[0]);
     return 2;
@@ -168,6 +180,7 @@ inline int RunSoftFloatQuery(int argc, char** argv) {
   if ((Binary && Operation > static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::ReducedFyl2xp1)) ||
       (Convert && Operation > static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatConversion::ToFloat64)) ||
       (Unary && Operation > static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::ReducedSinCos)) ||
+      (Compare && Operation > 1) ||
       (Integer && Operation != 16 && Operation != 32 && Operation != 64)) {
     Detail::PrintSoftFloatQueryUsage(argv[0]);
     return 2;
@@ -187,6 +200,12 @@ inline int RunSoftFloatQuery(int argc, char** argv) {
     const std::array<uint64_t, 2> RightWords {RightLow, RightHigh};
     const auto Right = std::bit_cast<FEXCore::CPU::WasmSoftFloatVector>(RightWords);
     Result = WafexSoftFloatBinary(&Frame, Operation, Left, Right);
+  } else if (Compare) {
+    const std::array<uint64_t, 2> RightWords {RightLow, RightHigh};
+    const auto Right = std::bit_cast<FEXCore::CPU::WasmSoftFloatVector>(RightWords);
+    const uint64_t CompareResult = WafexSoftFloatCompare(&Frame, Operation, Left, Right);
+    Detail::PrintSoftFloatCompareResult(Frame, CompareResult);
+    return 0;
   } else if (Convert) {
     Result = WafexSoftFloatConvert(&Frame, Operation, Left);
   } else if (Unary) {
@@ -396,6 +415,91 @@ inline bool DefineSoftFloatProbeAdapters(CodeEmitter::ModuleBuilder& Builder, co
     Imports.SoftFloatUnary = Adapter;
   }
 
+  return true;
+}
+
+struct SoftFloatCompareProbeImports {
+  bool Compare {};
+  std::optional<uint32_t> CompareScalar;
+};
+
+inline std::optional<SoftFloatCompareProbeImports> ImportSoftFloatCompareProbeScalars(CodeEmitter::ModuleBuilder& Builder, bool Compare) {
+  using CodeEmitter::FunctionType;
+  using CodeEmitter::ValType;
+
+  SoftFloatCompareProbeImports Imports {.Compare = Compare};
+  if (!Compare) {
+    return Imports;
+  }
+  if (Builder.NumFunctions() != Builder.FunctionImportCount()) {
+    std::fprintf(stderr, "soft-float compare imports must be added before Wasm adapters\n");
+    return std::nullopt;
+  }
+
+  const FunctionType ScalarCompareType {
+    {ValType::I64, ValType::I32, ValType::I64, ValType::I64, ValType::I64, ValType::I64},
+    {ValType::I64},
+  };
+  const uint32_t TypeIndex = Builder.GetOrAddType(ScalarCompareType);
+  Imports.CompareScalar = Builder.TryImportFunction("env", "WafexSoftFloatCompareScalar", TypeIndex);
+  if (!Imports.CompareScalar) {
+    std::fprintf(stderr, "failed to import scalar WafexSoftFloatCompareScalar\n");
+    return std::nullopt;
+  }
+  return Imports;
+}
+
+inline bool DefineSoftFloatCompareProbeAdapters(CodeEmitter::ModuleBuilder& Builder, const SoftFloatCompareProbeImports& ScalarImports,
+                                                FEXCore::CPU::WasmSystemImports& Imports) {
+  using CodeEmitter::FunctionEmitter;
+  using CodeEmitter::FunctionType;
+  using CodeEmitter::ValType;
+
+  if (!ScalarImports.Compare) {
+    return true;
+  }
+  if (!ScalarImports.CompareScalar) {
+    std::fprintf(stderr, "soft-float compare scalar import set is incomplete\n");
+    return false;
+  }
+
+  const FunctionType AdapterType {
+    {ValType::I64, ValType::I32, ValType::V128, ValType::V128},
+    {ValType::I64},
+  };
+  const uint32_t AdapterTypeIndex = Builder.GetOrAddType(AdapterType);
+  const uint32_t Adapter = Builder.AddFunction(AdapterTypeIndex);
+  FunctionEmitter Emitter {{ValType::I64, ValType::I32, ValType::V128, ValType::V128}};
+
+  Emitter.LocalGet(0);
+  Emitter.LocalGet(1);
+  Emitter.LocalGet(2);
+  if (!Emitter.I64x2ExtractLane(0)) {
+    std::fprintf(stderr, "failed to emit soft-float compare left low lane extract\n");
+    return false;
+  }
+  Emitter.LocalGet(2);
+  if (!Emitter.I64x2ExtractLane(1)) {
+    std::fprintf(stderr, "failed to emit soft-float compare left high lane extract\n");
+    return false;
+  }
+  Emitter.LocalGet(3);
+  if (!Emitter.I64x2ExtractLane(0)) {
+    std::fprintf(stderr, "failed to emit soft-float compare right low lane extract\n");
+    return false;
+  }
+  Emitter.LocalGet(3);
+  if (!Emitter.I64x2ExtractLane(1)) {
+    std::fprintf(stderr, "failed to emit soft-float compare right high lane extract\n");
+    return false;
+  }
+  Emitter.Call(*ScalarImports.CompareScalar);
+  Emitter.Return();
+  if (!Builder.SetCodeBody(Adapter, Emitter.Finish())) {
+    std::fprintf(stderr, "failed to install soft-float compare adapter body\n");
+    return false;
+  }
+  Imports.SoftFloatCompare = Adapter;
   return true;
 }
 } // namespace FEXCore::CPU::Wasm64::Probe

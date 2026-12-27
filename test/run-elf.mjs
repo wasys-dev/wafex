@@ -414,6 +414,7 @@ try {
       'WafexSoftFloatUnaryLow',
       'WafexSoftFloatUnaryHigh',
       'WafexSoftFloatToIntegerScalar',
+      'WafexSoftFloatCompareScalar',
       'WafexSSEFloat32Low',
       'WafexSSEFloat32High',
       'WafexSSEFloat64Low',

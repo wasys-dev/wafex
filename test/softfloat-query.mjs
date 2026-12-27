@@ -165,6 +165,40 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
     return BigInt.asIntN(64, value);
   }
 
+  function callCompareNative(frame, quiet, fcw, values) {
+    const args = [
+      '--softfloat-query',
+      'compare',
+      String(quiet),
+      String(fcw),
+      ...values.map(hexU64),
+    ];
+    const result = query(args, 'x87 soft-float compare');
+    assert.ok(result && typeof result === 'object' && !Array.isArray(result), 'soft-float compare query must return a JSON object');
+    const value = resultU64(result.value, 'soft-float compare result');
+    applyStatus(frame, result.invalid, result.x87_status, result.x87_cond, result.x87_cond_mask);
+    return BigInt.asIntN(64, value);
+  }
+
+  function parseQuiet(quiet) {
+    assert.equal(typeof quiet, 'number', 'quiet flag must be a Wasm i32 JS number');
+    assert.ok(quiet === 0 || quiet === 1, 'quiet flag must be 0 or 1');
+    return quiet;
+  }
+
+  function compareScalar(frame, quiet, leftLow, leftHigh, rightLow, rightHigh) {
+    checkFrame(frame);
+    const parsedQuiet = parseQuiet(quiet);
+    const values = [
+      wasmI64Bits(leftLow, 'soft-float compare left low lane'),
+      wasmI64Bits(leftHigh, 'soft-float compare left high lane'),
+      wasmI64Bits(rightLow, 'soft-float compare right low lane'),
+      wasmI64Bits(rightHigh, 'soft-float compare right high lane'),
+    ];
+    const fcw = readFCW(frame);
+    return callCompareNative(frame, parsedQuiet, fcw, values);
+  }
+
   function parseIntegerWidth(width) {
     assert.equal(typeof width, 'number', 'integer width must be a Wasm i32 JS number');
     assert.ok(width === 16 || width === 32 || width === 64, 'integer width must be 16, 32, or 64');
@@ -224,5 +258,6 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
     WafexSoftFloatUnaryLow: (...args) => beginPair('unary', args, 4),
     WafexSoftFloatUnaryHigh: (...args) => endPair('unary', args, 4),
     WafexSoftFloatToIntegerScalar: toInteger,
+    WafexSoftFloatCompareScalar: compareScalar,
   };
 }

@@ -15,6 +15,7 @@ target_sources(WasmIRProbe PRIVATE
   "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/ProcessorInfo.cpp"
   "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/Random.cpp"
   "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SoftFloat.cpp"
+  "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SoftFloatCompare.cpp"
   "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SoftFloatUnary.cpp"
   "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SoftFloatInteger.cpp"
   "${_WAFEX_ROOT}/Source/Interface/Core/Helpers/SSEFloat32.cpp"
