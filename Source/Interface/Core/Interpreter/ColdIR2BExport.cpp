@@ -2556,6 +2556,81 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       LastFlagWasNarrowTestNZ = false;
       break;
     }
+    case FEXCore::IR::IROps::OP_SHIFTFLAGS: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_ShiftFlags>(CN);
+      const auto W = MemSizeToWidth(P->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!W || !Dst || IROp->Size != FEXCore::IR::OpSize::i64Bit) {
+        return Reject(Input.EntryRIP, "unsupported_shiftflags", "ShiftFlags");
+      }
+      uint8_t KindFm = 0x00u;
+      switch (P->Shift) {
+      case FEXCore::IR::ShiftType::LSL: KindFm = 0x00u; break;
+      case FEXCore::IR::ShiftType::LSR: KindFm = 0x20u; break;
+      case FEXCore::IR::ShiftType::ASR: KindFm = 0x40u; break;
+      default: return Reject(Input.EntryRIP, "unsupported_shiftflags_type", "ShiftFlags");
+      }
+      const uint8_t ConstW = (*W < 4u) ? uint8_t{4u} : *W;
+      std::optional<uint8_t> Src1 = TryResolveRegSlot(IR, P->Src1);
+      if (!Src1) {
+        const auto C1 = TryResolveInlineConst(IR, P->Src1, Input.EntryRIP);
+        if (!C1 || !Emit(Cir3Op::Const, ConstW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C1) & WidthMask(*W)).empty()) {
+          return Reject(Input.EntryRIP, "unsupported_shiftflags_src1", "ShiftFlags");
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      std::optional<uint8_t> PfSlot = TryResolveRegSlot(IR, P->PFInput);
+      if (!PfSlot) {
+        const auto CPf = TryResolveInlineConst(IR, P->PFInput, Input.EntryRIP);
+        if (!CPf || !Emit(Cir3Op::Const, 8u, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, *CPf).empty()) {
+          return Reject(Input.EntryRIP, "unsupported_shiftflags_pf", "ShiftFlags");
+        }
+        PfSlot = kCir3ScratchSlotB;
+      }
+      const auto ResSlot = TryResolveRegSlot(IR, P->Result);
+      if (!ResSlot) {
+        return Reject(Input.EntryRIP, "unsupported_shiftflags_result", "ShiftFlags");
+      }
+      if (!UseTemp(*Src1) || !UseTemp(*PfSlot) || !UseTemp(*ResSlot)) {
+        return Reject(Input.EntryRIP, "undef_temp_shiftflags", "ShiftFlags");
+      }
+      uint8_t Fm = static_cast<uint8_t>(KindFm | (P->InvertCF ? 0x02u : 0x00u));
+      uint8_t Src2Slot = 0u;
+      uint64_t ImmVal = 0u;
+      if (const auto ImmCnt = TryResolveInlineConst(IR, P->Src2, Input.EntryRIP)) {
+        Fm |= kCir3FlagImmMode;
+        ImmVal = (*ImmCnt) & ((*W == 8u) ? 63ULL : 31ULL);
+      } else {
+        const auto CntSlot = TryResolveRegSlot(IR, P->Src2);
+        if (!CntSlot || !UseTemp(*CntSlot)) {
+          return Reject(Input.EntryRIP, "unsupported_shiftflags_count", "ShiftFlags");
+        }
+        Src2Slot = *CntSlot;
+      }
+      if (Records.size() >= kCir3MaxRecords) {
+        return Reject(Input.EntryRIP, "record_count_overflow", "ShiftFlags");
+      }
+      Cir3Record Rec;
+      Rec.Op = static_cast<uint8_t>(Cir3Op::ShiftFlags);
+      Rec.Width = *W;
+      Rec.Dst = *Dst;
+      Rec.Src = *Src1;
+      Rec.Src2 = Src2Slot;
+      Rec.FlagsMode = Fm;
+      Rec.Reserved = static_cast<uint16_t>((static_cast<uint16_t>(*ResSlot) << 8) | static_cast<uint16_t>(*PfSlot));
+      Rec.Imm = ImmVal;
+      Records.push_back(Rec);
+      if (IsTempSlot(*Dst)) DefinedTempMask |= TempBit(*Dst);
+      InvalidateWrittenSlot(*Dst);
+      LastLoadRecIdx.reset();
+      LastLoadDstSlot.reset();
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      LastFlagWasAddOrAnd = false;
+      LastFlagWasNarrowSubNZCV = false;
+      LastFlagWasNarrowTestNZ = false;
+      break;
+    }
     case FEXCore::IR::IROps::OP_LOADDF: {
       // H1 W376 / C1 W216: C1 OP_LOAD_CTX_FIELD(fm=0) returns DF in {0,1};
       // FEX OP_LOADDF (ALUOps.cpp:398) returns sign-extended flags[10] in {+1,-1}.
@@ -3465,6 +3540,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Op == Cir3Op::LoadNzcv) { LiveNzcv = true; continue; }
       if (Op == Cir3Op::LoadPf) { LivePf = true; continue; }
       if (Op == Cir3Op::LoadAf) { LiveAf = true; continue; }
+      if (Op == Cir3Op::ShiftFlags) { LiveNzcv = true; LivePf = true; continue; }
       if (Op == Cir3Op::Select || Op == Cir3Op::SelectCc) { LiveNzcv = true; LivePf = true; continue; }
       if (Op == Cir3Op::AdcSbb) { LiveNzcv = true; } // reads CF before writing
       if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest) {

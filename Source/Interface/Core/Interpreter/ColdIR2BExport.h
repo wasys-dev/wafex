@@ -109,6 +109,7 @@ enum class Cir3Op : uint8_t {
   LoadTls = 61u,
   LoadPf = 62u,
   LoadAf = 63u,
+  ShiftFlags = 64u,
 };
 
 inline constexpr uint8_t kCir3FlagImmMode = 0x01u;

@@ -286,6 +286,8 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
     if ((reserved & ~0x0007u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
   } else if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_TLS) {
     if ((reserved & ~0x0001u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+  } else if (op == (uint8_t)WAFEX_CIR3_OP_SHIFT_FLAGS) {
+    if ((reserved & 0xc0c0u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
   } else if (reserved != 0u) {
     return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
   }
@@ -567,6 +569,46 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
     if (width != 1u && width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
     if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
     if (src != 0u || src2 != 0u || imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_SHIFT_FLAGS) {
+    const uint16_t rsv = read_u16_le(rec + 6u);
+    const uint8_t pf_slot = (uint8_t)(rsv & 0xffu);
+    const uint8_t res_slot = (uint8_t)((rsv >> 8) & 0xffu);
+    if (width != 1u && width != 2u && width != 4u && width != 8u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    }
+    if ((fm & 0x9cu) != 0u || (fm & 0x60u) == 0x60u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if ((rsv & 0xc0c0u) != 0u || pf_slot >= (uint8_t)WAFEX_CIR3_SLOT_COUNT ||
+        res_slot >= (uint8_t)WAFEX_CIR3_SLOT_COUNT) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+    }
+    if ((imm_mode && src2 != 0u) || (!imm_mode && imm != 0u)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (pf_slot >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << pf_slot)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << pf_slot);
+    }
+    if (res_slot >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << res_slot)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << res_slot);
+    }
     if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
       *io_local_def |= (1ULL << dst);
     }
@@ -1326,6 +1368,50 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
     return (uint32_t)WAFEX_CIR3_OK;
   }
 
+  if (op == (uint8_t)WAFEX_CIR3_OP_SHIFT_FLAGS) {
+    // Exact mirror of Source/Interface/Core/JIT/ShiftFlagOps.cpp:EmitVariableShiftFlags.
+    const uint16_t rsv = read_u16_le(rec + 6u);
+    const uint8_t pf_slot = (uint8_t)(rsv & 0xffu);
+    const uint8_t res_slot = (uint8_t)((rsv >> 8) & 0xffu);
+    const uint64_t res_val = st->slots[res_slot];
+    const uint64_t src1_val = st->slots[src];
+    const uint64_t cnt_raw = imm_mode ? imm : st->slots[src2];
+    const uint64_t pf_val = st->slots[pf_slot];
+    const uint32_t wbits = (uint32_t)width * 8u;
+    const uint64_t wmask = width_mask(width);
+    const uint32_t cnt = (uint32_t)(cnt_raw & ((width == 8u) ? 63u : 31u));
+    if (cnt == 0u) {
+      st->slots[dst] = pf_val;
+      return (uint32_t)WAFEX_CIR3_OK;
+    }
+    const uint32_t kind = (fm >> 5) & 0x03u;
+    const uint32_t invert_cf = (fm & 0x02u) ? 1u : 0u;
+    uint32_t raw_cf = 0u;
+    if (kind == 0u) { // LSL
+      if (wbits < 32u) {
+        raw_cf = (uint32_t)((res_val >> wbits) & 1u);
+      } else {
+        raw_cf = (uint32_t)(((src1_val & wmask) >> (wbits - cnt)) & 1u);
+      }
+    } else if (kind == 1u) { // LSR
+      const uint32_t sh = cnt - 1u;
+      raw_cf = (sh < wbits) ? (uint32_t)(((src1_val & wmask) >> sh) & 1u) : 0u;
+    } else { // ASR: sign-extended source so counts > width yield sign bit without shift UB.
+      const uint32_t sh = cnt - 1u;
+      raw_cf = (sh < wbits)
+                   ? (uint32_t)(((src1_val & wmask) >> sh) & 1u)
+                   : (uint32_t)((src1_val >> (wbits - 1u)) & 1u);
+    }
+    st->slots[dst] = res_val & wmask;
+    st->sf = (uint32_t)((res_val >> (wbits - 1u)) & 1u);
+    st->zf = ((res_val & wmask) == 0u) ? 1u : 0u;
+    // NZCV bit 29 stores !CF; invert_cf==1 stores raw_cf^1 -> architectural st->cf = raw_cf.
+    st->cf = invert_cf ? raw_cf : (raw_cf ^ 1u);
+    st->of = (uint32_t)(((src1_val ^ res_val) >> (wbits - 1u)) & 1u);
+    st->wrote_nzcv = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
   if (op == (uint8_t)WAFEX_CIR3_OP_STORE_PF) {
     st->pf_raw = (uint32_t)((imm_mode ? imm : st->slots[src]) & 0xffu);
     st->wrote_pf = 1u;
@@ -1443,7 +1529,15 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
       st->of = of;
       st->wrote_nzcv = 1u;
     }
-    if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+    if (write_pf) {
+      const uint32_t old_pf = st->pf_raw;
+      st->pf_raw = (uint32_t)(res & 0xffu);
+      st->wrote_pf = 1u;
+      if (!write_af && ((old_pf ^ st->pf_raw) & 0x10u) != 0u) {
+        st->af_raw = (st->af_raw ^ 0x10u) & 0x10u;
+        st->wrote_af = 1u;
+      }
+    }
     // SnapshotDispatch unpacks architectural AF as (af_raw ^ pf_raw) & 0x10.
     // When both PF and AF are written (pf_raw = res & 0xff), store (a ^ b) & 0x10
     // to avoid double-XORing res. When AF is written alone, compensate against the
@@ -2009,7 +2103,15 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
         st->of = (uint32_t)((((~(a ^ b)) & (a ^ res)) >> sbit) & 1u);
         st->wrote_nzcv = 1u;
       }
-      if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+      if (write_pf) {
+        const uint32_t old_pf = st->pf_raw;
+        st->pf_raw = (uint32_t)(res & 0xffu);
+        st->wrote_pf = 1u;
+        if (!write_af && ((old_pf ^ st->pf_raw) & 0x10u) != 0u) {
+          st->af_raw = (st->af_raw ^ 0x10u) & 0x10u;
+          st->wrote_af = 1u;
+        }
+      }
       if (write_af) {
         st->af_raw = write_pf ? (uint32_t)((a ^ b) & 0x10u)
                               : (uint32_t)(((a ^ b ^ res) ^ st->pf_raw) & 0x10u);
@@ -2025,7 +2127,15 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
         st->of = (uint32_t)((((a ^ b) & (a ^ res)) >> sbit) & 1u);
         st->wrote_nzcv = 1u;
       }
-      if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+      if (write_pf) {
+        const uint32_t old_pf = st->pf_raw;
+        st->pf_raw = (uint32_t)(res & 0xffu);
+        st->wrote_pf = 1u;
+        if (!write_af && ((old_pf ^ st->pf_raw) & 0x10u) != 0u) {
+          st->af_raw = (st->af_raw ^ 0x10u) & 0x10u;
+          st->wrote_af = 1u;
+        }
+      }
       if (write_af) {
         st->af_raw = write_pf ? (uint32_t)((a ^ b) & 0x10u)
                               : (uint32_t)(((a ^ b ^ res) ^ st->pf_raw) & 0x10u);
