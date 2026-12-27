@@ -399,10 +399,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25.9.0'
+      - name: Install the matching wasm64 compiler and linker for freestanding runtime objects
+        if: needs.plan.outputs.snapshot == 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+          gpg --show-keys --with-colons "$RUNNER_TEMP/llvm.asc" | grep '^fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:'
+          sudo install -m644 "$RUNNER_TEMP/llvm.asc" /etc/apt/keyrings/llvm.asc
+          echo 'deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' |
+            sudo tee /etc/apt/sources.list.d/llvm22.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-22 lld-22
+          clang-22 --version
       - name: Build the snapshot compiler and both execution profiles
         if: needs.plan.outputs.snapshot == 'true'
         env:
-          WAFEX_FREESTANDING_CC: clang
+          WAFEX_FREESTANDING_CC: /usr/bin/clang-22
           WAFEX_SNAPSHOT_JOBS: '3'
           WAFEX_SNAPSHOT_CCACHE: '1'
         run: |
@@ -417,6 +429,11 @@ jobs:
         run: |
           set -euo pipefail
           pkg="$RUNNER_TEMP/snapshot"
+          # Check actual indirect calls before any memory32/table32 lowering.
+          # Old wasm64 objects can contain i32 selectors even in a table64 link.
+          /usr/lib/llvm-22/bin/wasm-ld -mwasm64 --no-entry --no-gc-sections --allow-undefined \
+            "$pkg"/{dispatch,executor,codecache,codecache_adapter}.o -o "$RUNNER_TEMP/indirect.wasm"
+          node -e 'new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]))' "$RUNNER_TEMP/indirect.wasm"
           mkdir -p "$RUNNER_TEMP/checks"
           node test/snapshot-span-permissions.mjs --pkg "$pkg" --out "$RUNNER_TEMP/checks/permissions.json"
           node test/snapshot-span-aliases.mjs --pkg "$pkg" --out "$RUNNER_TEMP/checks/aliases.json"
