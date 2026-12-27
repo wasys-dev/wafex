@@ -17051,6 +17051,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
            IR::PhysicalRegister(CodeNode).Raw != Context.VerifiedAlign16BaseKey);
         if (!PreserveAlign) {
           Context.VerifiedAlign16BaseKey = 0;
+          Context.VerifiedAlign16BaseID = 0;
         }
       }
 
