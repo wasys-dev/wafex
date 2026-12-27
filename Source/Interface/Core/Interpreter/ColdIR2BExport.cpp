@@ -6462,17 +6462,34 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       if (Op == Cir3Op::Add || Op == Cir3Op::Sub || Op == Cir3Op::And ||
           Op == Cir3Op::Or || Op == Cir3Op::Xor) {
+        const bool IsAddSub = (Op == Cir3Op::Add || Op == Cir3Op::Sub);
+        const bool HadWritePF = (R.FlagsMode & kCir3FlagWritePF) != 0u;
+        const bool HadWriteAF = (R.FlagsMode & kCir3FlagWriteAF) != 0u;
+        const bool KeepAF = HadWriteAF && LiveAf;
         if ((R.FlagsMode & kCir3FlagWriteNZCV) != 0u) {
           if (!LiveNzcv) R.FlagsMode &= static_cast<uint8_t>(~kCir3FlagWriteNZCV);
           else LiveNzcv = false;
         }
-        if ((R.FlagsMode & kCir3FlagWritePF) != 0u) {
-          if (!LivePf) R.FlagsMode &= static_cast<uint8_t>(~kCir3FlagWritePF);
-          else LivePf = false;
+        // H3 W439: AF is stored as (af_raw ^ pf_raw) & 0x10u. While AF is live:
+        // - Stripping WritePF removes af_raw ^= 0x10u compensation (and changes
+        //   Add/Sub WriteAF from a^b to a^b^res^pf_raw).
+        // - WritePF without WriteAF reads prior pf_raw for bit-4 compensation.
+        // - Add/Sub WriteAF without WritePF reads prior pf_raw.
+        const bool KeepPF = HadWritePF && (LivePf || LiveAf);
+        if (HadWritePF && !KeepPF) {
+          R.FlagsMode &= static_cast<uint8_t>(~kCir3FlagWritePF);
         }
-        if ((R.FlagsMode & kCir3FlagWriteAF) != 0u) {
-          if (!LiveAf) R.FlagsMode &= static_cast<uint8_t>(~kCir3FlagWriteAF);
-          else LiveAf = false;
+        if (HadWriteAF && !KeepAF) {
+          R.FlagsMode &= static_cast<uint8_t>(~kCir3FlagWriteAF);
+        }
+        if (KeepPF) {
+          LivePf = (LiveAf && !KeepAF);
+        }
+        if (KeepAF) {
+          LiveAf = false;
+          if (IsAddSub && !KeepPF) {
+            LivePf = true;
+          }
         }
         if ((R.FlagsMode & kCir3FlagDiscardDst) != 0u &&
             (R.FlagsMode & (kCir3FlagWriteNZCV | kCir3FlagWritePF | kCir3FlagWriteAF)) == 0u) {
