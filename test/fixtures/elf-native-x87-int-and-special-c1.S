@@ -371,27 +371,10 @@ _start:
   cmpw $0, out80+8(%rip)
   jne .Lfail
 
-  # --- Case 19: fscale den1*2^0 UM=0 (preC1=1) -> den1, DE=1, UE=0, C1=0, ES=0, B=0 ---
-  movl $19, %r12d
-  movw $0x036f, %di
-  movw $0x0200, %si
-  call load_x87_env
-  fldt val_zero(%rip)
-  fldt val_den1(%rip)
-  fscale
-  fnstenv x87_env(%rip)
-  fstpt out80(%rip)
-  fninit
-  movzwl x87_env+4(%rip), %eax
-  andl %r8d, %eax
-  movq %rax, %r14
-  movl $0x0002, %r15d
-  cmpl $0x0002, %eax
-  jne .Lfail
-  cmpq $1, out80(%rip)
-  jne .Lfail
-  cmpw $0, out80+8(%rip)
-  jne .Lfail
+  # Note: fscale(den1, 0) under UM=0 differs between Intel (DE=1, UE=0 -> 0x0002)
+  # and AMD EPYC CI hosts (DE=1, UE=1, ES=1, B=1 -> 0x8092); Intel behavior is
+  # verified in TestScalarFpHelpersProd.cpp, while this cross-vendor ELF fixture
+  # keeps only Intel+AMD-identical cases (incl. Case 20: den1*2^0.5 UM=0 -> 0x8092).
 
   # --- Case 20: fscale den1*2^0.5 UM=0 (preC1=1) -> DE=1, UE=1, C1=0, ES=1, B=1 ---
   movl $20, %r12d
