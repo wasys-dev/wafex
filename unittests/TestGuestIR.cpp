@@ -4699,14 +4699,16 @@ int main(int argc, char** argv) {
 
     // H3 W428: Live-upper signed IDIV (idiv rcx/ecx) w/ exact pre-mutation #DE fallback.
     {
-      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryIdiv64Wide, Idiv64WideCode, sizeof(Idiv64WideCode),
+      auto IdivSc = std::make_unique<WafexCirSidecar>();
+      WafexCirSidecarInit(IdivSc.get(), &Auth, /*enabled=*/1u, /*promote_threshold=*/16u);
+      CHECK(WafexCirSidecarRegisterRecordEx(IdivSc.get(), EntryIdiv64Wide, Idiv64WideCode, sizeof(Idiv64WideCode),
                                             Idiv64WideExp.Cir3Bytes.data(), static_cast<uint32_t>(Idiv64WideExp.Cir3Bytes.size()),
                                             WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
       auto RunIdiv64 = [&](uint64_t Hi, uint64_t Lo, uint64_t D, uint32_t ExpStep, uint64_t ExpQ, uint64_t ExpR) {
         Gpr[2] = Hi; Gpr[0] = Lo; Gpr[1] = D; Gpr[4] = Rsp0;
         std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
         Run.pc = EntryIdiv64Wide; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
-        CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Idiv64WideCode, sizeof(Idiv64WideCode), &Stop) == ExpStep);
+        CHECK(WafexCirSidecarTryExec(IdivSc.get(), Frame, sizeof(Frame), &Run, Idiv64WideCode, sizeof(Idiv64WideCode), &Stop) == ExpStep);
         if (ExpStep == WAFEX_CIR_STEP_EXECUTED) {
           CHECK(Gpr[0] == ExpQ && Gpr[2] == ExpR && Run.pc == RetTarget && (Run.flags & KeepFlags) == KeepFlags);
         } else {
@@ -4725,14 +4727,14 @@ int main(int argc, char** argv) {
       RunIdiv64(1ULL, 0ULL, 2ULL, WAFEX_CIR_STEP_FALLBACK_JIT, 0ULL, 0ULL);                                // +q overflow
       RunIdiv64(0xfffffffffffffffeULL, 0xfffffffffffffffeULL, 2ULL, WAFEX_CIR_STEP_FALLBACK_JIT, 0ULL, 0ULL); // -q overflow
 
-      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryIdiv32Wide, Idiv32WideCode, sizeof(Idiv32WideCode),
+      CHECK(WafexCirSidecarRegisterRecordEx(IdivSc.get(), EntryIdiv32Wide, Idiv32WideCode, sizeof(Idiv32WideCode),
                                             Idiv32WideExp.Cir3Bytes.data(), static_cast<uint32_t>(Idiv32WideExp.Cir3Bytes.size()),
                                             WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
       auto RunIdiv32 = [&](uint64_t Hi, uint64_t Lo, uint64_t D, uint32_t ExpStep, uint64_t ExpQ, uint64_t ExpR) {
         Gpr[2] = Hi; Gpr[0] = Lo; Gpr[1] = D; Gpr[4] = Rsp0;
         std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
         Run.pc = EntryIdiv32Wide; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
-        CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Idiv32WideCode, sizeof(Idiv32WideCode), &Stop) == ExpStep);
+        CHECK(WafexCirSidecarTryExec(IdivSc.get(), Frame, sizeof(Frame), &Run, Idiv32WideCode, sizeof(Idiv32WideCode), &Stop) == ExpStep);
         if (ExpStep == WAFEX_CIR_STEP_EXECUTED) {
           CHECK(Gpr[0] == ExpQ && Gpr[2] == ExpR && Run.pc == RetTarget && (Run.flags & KeepFlags) == KeepFlags);
         } else {
@@ -4747,14 +4749,14 @@ int main(int argc, char** argv) {
       RunIdiv32(0xfffffffeULL, 0xfffffffeULL, 2ULL, WAFEX_CIR_STEP_FALLBACK_JIT, 0ULL, 0ULL);              // -q overflow
 
       // H3 W430: cqo; mov rax, rbx; idiv rcx; ret now exports via HAS_UPPER=0x80 (uses pre-mov old RAX sign!).
-      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryCqoClobber, CqoClobberCode, sizeof(CqoClobberCode),
+      CHECK(WafexCirSidecarRegisterRecordEx(IdivSc.get(), EntryCqoClobber, CqoClobberCode, sizeof(CqoClobberCode),
                                             CqoClobberExp.Cir3Bytes.data(), static_cast<uint32_t>(CqoClobberExp.Cir3Bytes.size()),
                                             WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
       auto RunCqoClobber = [&](uint64_t OldRax, uint64_t Rbx, uint64_t Rcx, uint32_t ExpStep, uint64_t ExpQ, uint64_t ExpR) {
         Gpr[0] = OldRax; Gpr[3] = Rbx; Gpr[1] = Rcx; Gpr[2] = 0x555ULL; Gpr[4] = Rsp0;
         std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
         Run.pc = EntryCqoClobber; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
-        CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, CqoClobberCode, sizeof(CqoClobberCode), &Stop) == ExpStep);
+        CHECK(WafexCirSidecarTryExec(IdivSc.get(), Frame, sizeof(Frame), &Run, CqoClobberCode, sizeof(CqoClobberCode), &Stop) == ExpStep);
         if (ExpStep == WAFEX_CIR_STEP_EXECUTED) {
           CHECK(Gpr[0] == ExpQ && Gpr[2] == ExpR && Run.pc == RetTarget && (Run.flags & KeepFlags) == KeepFlags);
         } else {
@@ -5081,7 +5083,9 @@ int main(int argc, char** argv) {
     CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Cir4AlignBranchCode, sizeof(Cir4AlignBranchCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
     std::memcpy(&AbGot, S.DataPage + 0x230u, 8u);
     CHECK(AbGot == AbNewMem && Xmm[0][0] == AbVecLo && Xmm[0][1] == AbVecHi && S.StoreWrites == AbWrites0 + 2u && Run.pc == RetTarget);
+#if defined(ARCHITECTURE_wasm64)
     // Taken B1 misaligned (rdx=1, rdi misaligned): FALLBACK_JIT with ZERO store/XMM/PC/flag mutation!
+    // Real x86 MOVAPS emits OP_WASMCHECKALIGNMENT only under ARCHITECTURE_wasm64 (Vector.cpp:33).
     std::memcpy(S.DataPage + 0x230u, &AbSentMem, 8u); Xmm[0][0] = 0xdeadULL; Xmm[0][1] = 0xbeefULL;
     Gpr[7] = S.DataBase + 0x228u; Gpr[6] = S.DataBase + 0x230u; Gpr[1] = AbNewMem; Gpr[2] = 1ULL; Gpr[4] = Rsp0;
     std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
@@ -5090,6 +5094,7 @@ int main(int argc, char** argv) {
     std::memcpy(&AbGot, S.DataPage + 0x230u, 8u);
     CHECK(AbGot == AbSentMem && Xmm[0][0] == 0xdeadULL && Xmm[0][1] == 0xbeefULL &&
           S.StoreWrites == AbWrites0 + 2u && Run.pc == EntryCir4AlignBranch && Gpr[4] == Rsp0 && (Run.flags & KeepFlags) == KeepFlags);
+#endif
 
     std::printf("[PASS] TestGuestIR Production CIR Real-FEX Cold Path: add_b=%zu cond_b=%zu store_b=%zu cqo_b=%zu pushpop_b=%zu lea_b=%zu shlcl_b=%zu mstore_b=%zu cmov_b=%zu adc_b=%zu imul_b=%zu movsxd_b=%zu negnot_b=%zu shrcl_b=%zu setne_b=%zu diamond_cir4_b=%zu loop_cir4_b=%zu sbb_b=%zu incdeccf_b=%zu bswap_b=%zu btimm_b=%zu div64_b=%zu cir4_immcmp_b=%zu cir4_memdiamond_b=%zu cir4_jrcxz_b=%zu cqo_clobber_rejected=1 inval_pfn=1 inval_gen=1 inval_asid=1 byte_tamper=1 mstore_zero_partial=1 div_zero_trap=1 md_fault_rollback=1 cir_exec=%llu insns=%llu cir4_exec=%llu cir4_insns=%llu cir4_exports=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
                 AddExp.Cir3Bytes.size(), CondExp.Cir3Bytes.size(), StoreExp.Cir3Bytes.size(),
