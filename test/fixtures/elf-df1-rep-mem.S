@@ -120,7 +120,7 @@ _start:
   mov $0x12345678, %eax
   mov $7, %ecx
   std
-  rep stosd
+  rep stosl
   pushfq
   pop %r15
   cld
@@ -300,7 +300,7 @@ _start:
   lea 36(%r8), %rdi
   mov $6, %ecx
   std
-  rep movsd
+  rep movsl
   pushfq
   pop %r15
   cld
