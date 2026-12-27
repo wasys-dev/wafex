@@ -111,9 +111,11 @@ try {
     const r = compiler.compile(pc, Buffer.from(hex, 'hex'), 8, 8192,
       {coldTrial:true, coldProbe:true, coldReadOnly:true});
     assert(r.coldIR && !r.block, name + ' declined: ' + r.rejectReason + '/' + r.rejectOpName);
-    assert.equal(r.telemetry.decoded, 2);
+    // SnapshotLimit isolates faulting instructions before the trailing RET.
+    assert.equal(r.telemetry.decoded, 1, name);
+    assert.equal(compiler.getLastDecodedBytes(), hex.length / 2 - 1, name);
     assert.equal(r.telemetry.postRA, true);
-    return {name, pc, bits, blob:r.coldIR};
+    return {name, pc, bits, bytes:hex.length / 2 - 1, blob:r.coldIR};
   });
   const report = runCirCases(readFileSync(interpreterPath), cases, edges);
   console.log('CIR_WASM_EXECUTED', JSON.stringify(report, (_,v) => typeof v==='bigint'?String(v):v));

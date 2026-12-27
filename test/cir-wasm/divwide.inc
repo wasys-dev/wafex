@@ -41,16 +41,17 @@ static uint32_t divwide_run_case(uint32_t blob_length, uint64_t pc,
   }
 
   if (Result.status != WAFEX_CIR3_OK) return error_base + 1u;
-  if (Result.completed_insns != 2u || Result.next_rip != return_pc ||
-      Result.taken != 1u || Result.committed_store != 0u) return error_base + 2u;
+  const uint64_t next = pc + (bits == 64u ? 3u : 2u);
+  if (Result.completed_insns != 1u || Result.next_rip != next ||
+      Result.taken != 0u || Result.committed_store != 0u) return error_base + 2u;
   const uint64_t expected_rax = bits == 32u ? (uint64_t)(uint32_t)quotient : quotient;
   const uint64_t expected_rdx = bits == 32u ? (uint64_t)(uint32_t)remainder : remainder;
   if (read_u64(GuestFrame + SnapshotGpr + GPR_RAX * 8u) != expected_rax ||
       read_u64(GuestFrame + SnapshotGpr + DIVWIDE_GPR_RDX * 8u) != expected_rdx ||
       read_u64(GuestFrame + SnapshotGpr + GPR_RCX * 8u) != rcx) return error_base + 3u;
-  if (read_u64(GuestFrame + SnapshotRip) != return_pc ||
-      read_u64(GuestFrame + SnapshotGpr + GPR_RSP * 8u) != STACK_BASE + (uint64_t)STACK_BYTES ||
-      Stack.reads != 1u || Stack.probes != 0u || Stack.writes != 0u) return error_base + 4u;
+  if (read_u64(GuestFrame + SnapshotRip) != next ||
+      read_u64(GuestFrame + SnapshotGpr + GPR_RSP * 8u) != rsp ||
+      Stack.reads != 0u || Stack.probes != 0u || Stack.writes != 0u) return error_base + 4u;
   return 0u;
 }
 

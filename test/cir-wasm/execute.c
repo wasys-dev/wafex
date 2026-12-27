@@ -166,7 +166,7 @@ static uint32_t validate_alignment_blob(uint64_t pc, uint32_t blob_length) {
   }
 
   const uint32_t count = read_u32(Blob + 36);
-  if (count > WAFEX_CIR3_MAX_RECORDS || read_u16_local(Blob + 34) != 2u ||
+  if (count > WAFEX_CIR3_MAX_RECORDS || read_u16_local(Blob + 34) != 1u ||
       WAFEX_CIR3_HEADER_BYTES + count * WAFEX_CIR3_RECORD_BYTES != blob_length)
     return ALIGNMENT_ERR_SHAPE;
   int guarded = 0;
@@ -202,10 +202,10 @@ static void prepare_alignment_run(uint64_t pc, uint64_t rdi) {
 }
 
 // Execute a compiler-produced MOVAPS/MOVDQA cold blob with RDI aligned and
-// RDI+8. Returns zero only if the aligned load commits XMM0 and RET, while the
+// RDI+8. The aligned load commits XMM0 and stops before RET, while the
 // unaligned execution faults before any memory callback or frame commit.
 __attribute__((export_name("cir_verify_alignment")))
-uint32_t cir_verify_alignment(uint64_t pc, uint32_t blob_length) {
+uint32_t cir_verify_alignment(uint64_t pc, uint32_t blob_length, uint32_t insn_bytes) {
   const uint32_t shape = validate_alignment_blob(pc, blob_length);
   if (shape != 0u) return shape;
 
@@ -219,10 +219,10 @@ uint32_t cir_verify_alignment(uint64_t pc, uint32_t blob_length) {
     return ALIGNMENT_ERR_ALIGNED_EXEC;
   }
   FrameUnchanged = (uint32_t)frames_equal(GuestFrame, GuestFrameBefore);
-  if (Result.completed_insns != 2u || Result.next_rip != ALIGNMENT_RETURN_PC ||
-      Result.taken != 1u || Result.committed_store != 0u ||
-      read_u64(GuestFrame + SnapshotRip) != ALIGNMENT_RETURN_PC ||
-      read_u64(GuestFrame + SnapshotGpr + GPR_RSP * 8u) != STACK_BASE + STACK_BYTES ||
+  if (Result.completed_insns != 1u || Result.next_rip != pc + insn_bytes ||
+      Result.taken != 0u || Result.committed_store != 0u ||
+      read_u64(GuestFrame + SnapshotRip) != pc + insn_bytes ||
+      read_u64(GuestFrame + SnapshotGpr + GPR_RSP * 8u) != initial_rsp ||
       FrameUnchanged != 0u) {
     return ALIGNMENT_ERR_ALIGNED_STATE;
   }
@@ -231,7 +231,7 @@ uint32_t cir_verify_alignment(uint64_t pc, uint32_t blob_length) {
       return ALIGNMENT_ERR_ALIGNED_VECTOR;
     }
   }
-  if (Stack.reads != 3u || Stack.probes != 0u || Stack.writes != 0u) {
+  if (Stack.reads != 2u || Stack.probes != 0u || Stack.writes != 0u) {
     return ALIGNMENT_ERR_ALIGNED_CALLBACKS;
   }
 
