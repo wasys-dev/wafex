@@ -43,6 +43,38 @@ extern "C" {
 
 namespace FEX {
 void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
+#if defined(WAFEX_ENABLE_COLD_IR3) && defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR)
+struct AlignSyntheticIR {
+  std::vector<uint8_t> Data;
+  std::vector<uint8_t> List;
+  static size_t Align8(size_t V) { return (V + 7u) & ~size_t{7u}; }
+  template<typename T>
+  FEXCore::IR::OrderedNodeWrapper AppendOp(FEXCore::IR::IROps Op, FEXCore::IR::OpSize Size, T** OutOp) {
+    const size_t Offset = Data.size();
+    Data.resize(Offset + Align8(sizeof(T)), 0u);
+    auto* H = reinterpret_cast<FEXCore::IR::IROp_Header*>(Data.data() + Offset);
+    H->Op = Op;
+    H->Size = Size;
+    H->ElementSize = Size;
+    const size_t NodeOff = List.size();
+    List.resize(NodeOff + sizeof(FEXCore::IR::OrderedNode), 0u);
+    auto* N = reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + NodeOff);
+    N->Header.Value.SetOffset(0u, static_cast<uint32_t>(Offset));
+    *OutOp = reinterpret_cast<T*>(Data.data() + Offset);
+    FEXCore::IR::OrderedNodeWrapper W;
+    W.SetOffset(0u, static_cast<uint32_t>(NodeOff));
+    return W;
+  }
+  void LinkNext(FEXCore::IR::OrderedNodeWrapper Prev, FEXCore::IR::OrderedNodeWrapper Next) {
+    reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + Prev.NodeOffset)->Header.Next = Next;
+  }
+  void SetReg(FEXCore::IR::OrderedNodeWrapper W, FEXCore::IR::RegClass Cls, uint8_t Reg) {
+    reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + W.NodeOffset)->Reg =
+        FEXCore::IR::PhysicalRegister(Cls, Reg).Raw;
+  }
+};
+#endif
+
 } // namespace FEX
 
 #define CHECK(cond)                                                               \
@@ -4508,35 +4540,6 @@ int main(int argc, char** argv) {
 
       // H3 W432: Direct real-IR OP_WASMCHECKALIGNMENT (16B & 64B) export + execution on ALL hosts.
       {
-        struct AlignSyntheticIR {
-          std::vector<uint8_t> Data;
-          std::vector<uint8_t> List;
-          static size_t Align8(size_t V) { return (V + 7u) & ~size_t{7u}; }
-          template<typename T>
-          FEXCore::IR::OrderedNodeWrapper AppendOp(FEXCore::IR::IROps Op, FEXCore::IR::OpSize Size, T** OutOp) {
-            const size_t Offset = Data.size();
-            Data.resize(Offset + Align8(sizeof(T)), 0u);
-            auto* H = reinterpret_cast<FEXCore::IR::IROp_Header*>(Data.data() + Offset);
-            H->Op = Op;
-            H->Size = Size;
-            H->ElementSize = Size;
-            const size_t NodeOff = List.size();
-            List.resize(NodeOff + sizeof(FEXCore::IR::OrderedNode), 0u);
-            auto* N = reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + NodeOff);
-            N->Header.Value.SetOffset(0u, static_cast<uint32_t>(Offset));
-            *OutOp = reinterpret_cast<T*>(Data.data() + Offset);
-            FEXCore::IR::OrderedNodeWrapper W;
-            W.SetOffset(0u, static_cast<uint32_t>(NodeOff));
-            return W;
-          }
-          void LinkNext(FEXCore::IR::OrderedNodeWrapper Prev, FEXCore::IR::OrderedNodeWrapper Next) {
-            reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + Prev.NodeOffset)->Header.Next = Next;
-          }
-          void SetReg(FEXCore::IR::OrderedNodeWrapper W, FEXCore::IR::RegClass Cls, uint8_t Reg) {
-            reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + W.NodeOffset)->Reg =
-                FEXCore::IR::PhysicalRegister(Cls, Reg).Raw;
-          }
-        };
         auto ExportCheckAlignIR = [&](uint64_t Entry, uint32_t CodeLen, uint8_t Alignment) {
           AlignSyntheticIR B;
           B.Data.reserve(4096u);
