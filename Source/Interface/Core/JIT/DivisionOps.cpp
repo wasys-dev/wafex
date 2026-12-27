@@ -409,17 +409,11 @@ namespace {
       }
     }
 
-    // Strictly scope byte-quotient #DE narrowing to x86 decode origin so
-    // non-x86 frontends (e.g. RISC-V signed 64-bit div / ARM64 udiv with no
-    // Upper operand) are NEVER narrowed to 8-bit.
-    // On x86, 8-bit DIV/IDIV r/m8 passes the 16-bit AX dividend with no Upper
-    // operand (OP_UDIV i16Bit for DIV r/m8; OP_DIV i64Bit for IDIV r/m8), while
-    // 16/32/64-bit x86 DIV/IDIV always supply Upper (DX:AX/EDX:EAX/RDX:RAX).
-    // Validate the quotient against signed/unsigned 8-bit bounds before
-    // committing AL/AH so quotient overflow raises #DE with RAX/RDX untouched.
+    // The frontend retains the AL/AH result width even for widened operands.
+    // An absent Upper alone is ambiguous after CQO + IDIV register allocation.
     const bool IsX86ByteDiv =
       Context.SystemImports != nullptr && Context.SystemImports->IsX86Guest &&
-      !HasUpper && ((!Signed && Width == 16) || (Signed && Width == 64));
+      IROp->ElementSize == IR::OpSize::i8Bit;
     const uint32_t QuotientCheckWidth = IsX86ByteDiv ? 8u : Width;
     // An unsigned Width-bit dividend with no Upper half cannot produce a
     // quotient wider than Width bits once the zero-divisor case above is
