@@ -187,7 +187,8 @@ FindMapping(const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Map
   return GuestAddress < MappingEnd ? &*It : nullptr;
 }
 
-void MarkCapturedSharedFileWrites(const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Mappings,
+void MarkCapturedSharedFileWrites(FEXCore::CPU::WasmGuestAddressSpace* AddressSpace,
+                                 const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Mappings,
                                  const GuestIovec* GuestIovecs, std::uint32_t Count,
                                  std::uint64_t MaximumSubmittedLength, std::uint32_t RequiredProtection) noexcept {
   if (MaximumSubmittedLength == 0) {
@@ -198,6 +199,17 @@ void MarkCapturedSharedFileWrites(const std::vector<FEXCore::CPU::WasmGuestAddre
   // Do not look up the guest VA in the current address space here: another
   // thread may have unmapped or replaced it while the host syscall blocked.
   FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+  bool MarkedNewDirtyChunk = false;
+  struct DirtyChunkCountSyncGuard final {
+    FEXCore::CPU::WasmGuestAddressSpace* Space;
+    const FEXCore::CPU::WasmGuestMemoryGuard& Guard;
+    bool& Marked;
+    ~DirtyChunkCountSyncGuard() noexcept {
+      if (Marked && Space != nullptr) {
+        Space->ResetDirtySharedFileChunkCountLocked(Guard);
+      }
+    }
+  } SyncGuard {AddressSpace, MemoryGuard, MarkedNewDirtyChunk};
   std::uint64_t RemainingToMark = MaximumSubmittedLength;
   for (std::uint32_t IovecIndex = 0; IovecIndex < Count && RemainingToMark != 0; ++IovecIndex) {
     const GuestIovec& Iovec = GuestIovecs[IovecIndex];
@@ -244,7 +256,11 @@ void MarkCapturedSharedFileWrites(const std::vector<FEXCore::CPU::WasmGuestAddre
         if (MappingOffset > std::numeric_limits<std::uint64_t>::max() - Mapping->FileOffset) {
           return;
         }
+        const bool WasDirty = Mapping->SharedFileChunk->HasDirtyPages();
         Mapping->SharedFileChunk->MarkDirtyRange(Mapping->FileOffset + MappingOffset, SpanLength);
+        if (!WasDirty && Mapping->SharedFileChunk->HasDirtyPages()) {
+          MarkedNewDirtyChunk = true;
+        }
       }
 
       SegmentRemaining -= SpanLength;
@@ -500,7 +516,8 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
       // when the remainder faults. The exact copied prefix is not returned;
       // conservatively dirty all valid destination spans actually submitted
       // before our synthetic fault suffix so a later msync cannot lose bytes.
-      MarkCapturedSharedFileWrites(Mappings, GuestIovecsPtr, Count, SelectedTotal, RequiredProtection);
+      MarkCapturedSharedFileWrites(Frame != nullptr ? Frame->WasmAddressSpace : nullptr,
+                                   Mappings, GuestIovecsPtr, Count, SelectedTotal, RequiredProtection);
       InvalidateTrackedCodeIovecs(SelectedTotal);
     }
     return ErrorResult(Error);
@@ -509,7 +526,8 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
     return ErrorResult(EIO);
   }
   if (HostWritesGuestMemory && PermissionsEnabled) {
-    MarkCapturedSharedFileWrites(Mappings, GuestIovecsPtr, Count, static_cast<std::uint64_t>(Result), RequiredProtection);
+    MarkCapturedSharedFileWrites(Frame != nullptr ? Frame->WasmAddressSpace : nullptr,
+                                 Mappings, GuestIovecsPtr, Count, static_cast<std::uint64_t>(Result), RequiredProtection);
     InvalidateTrackedCodeIovecs(static_cast<std::uint64_t>(Result));
   }
   return static_cast<std::uint64_t>(Result);

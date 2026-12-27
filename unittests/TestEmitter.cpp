@@ -2029,6 +2029,99 @@ int main() {
     const auto Body = Fn.Finish();
     assert(Body.Size > 0);
   }
+  {
+    // Verify Declared-layout scratch locals append cleanly without colliding
+    // with declared locals, and shift branch-hint offsets on header growth.
+    using namespace CodeEmitter;
+    auto ReadULEB = [](const uint8_t* Data, size_t Size, size_t& Pos) -> uint64_t {
+      uint64_t Val = 0;
+      unsigned Shift = 0;
+      while (Pos < Size && Shift < 64) {
+        const uint8_t B = Data[Pos++];
+        Val |= static_cast<uint64_t>(B & 0x7Fu) << Shift;
+        Shift += 7;
+        if ((B & 0x80u) == 0) return Val;
+      }
+      assert(false && "truncated ULEB128");
+      return 0;
+    };
+    auto ParseLocals = [&](const WasmFunctionBody& Body, size_t& OutPos) {
+      OutPos = 0;
+      const uint64_t Runs = ReadULEB(Body.Data, Body.Size, OutPos);
+      std::vector<ValType> Out;
+      for (uint64_t i = 0; i < Runs; ++i) {
+        const uint64_t Count = ReadULEB(Body.Data, Body.Size, OutPos);
+        assert(OutPos < Body.Size);
+        const auto Type = static_cast<ValType>(Body.Data[OutPos++]);
+        for (uint64_t j = 0; j < Count; ++j) Out.push_back(Type);
+      }
+      return Out;
+    };
+
+    FunctionEmitter Fn {{ValType::I64}, {ValType::I64}, FunctionEmitter::LocalLayout::Declared};
+    Fn.SetAddressMode(ModuleConfig {TableIndexWidth::I32, MemoryAddressWidth::I32});
+    Fn.LocalGet(0);
+    Fn.I64Const(8);
+    Fn.I64Add();
+    Fn.LocalGet(1);
+    Fn.I64Const(1);
+    Fn.I64Add();
+    Fn.I32WrapI64();
+    assert(Fn.I32Store(0));
+    const auto Body1 = Fn.Finish();
+    size_t Pos1 = 0;
+    const auto Locals1 = ParseLocals(Body1, Pos1);
+    assert(Locals1.size() == 2 && Locals1[0] == ValType::I64 && Locals1[1] == ValType::I32);
+    bool SawScratchSet = false;
+    for (size_t i = Pos1; i + 1 < Body1.Size; ++i) {
+      if (Body1.Data[i] == Wasm::LocalSet) {
+        size_t P = i + 1;
+        assert(ReadULEB(Body1.Data, Body1.Size, P) == 2);
+        SawScratchSet = true;
+      }
+    }
+    assert(SawScratchSet);
+
+    FunctionEmitter Fn2 {{ValType::I64}, {}, FunctionEmitter::LocalLayout::Declared};
+    Fn2.SetAddressMode(ModuleConfig {TableIndexWidth::I32, MemoryAddressWidth::I32});
+    Fn2.EnableCachedI32Param(0);
+    Fn2.I32Const(1);
+    assert(Fn2.IfUnlikely());
+    Fn2.LocalGet(0);
+    Fn2.I64Const(16);
+    Fn2.I64Add();
+    Fn2.LocalGet(0);
+    Fn2.I64Const(3);
+    Fn2.I64Add();
+    Fn2.I32WrapI64();
+    assert(Fn2.I32Store(0));
+    assert(Fn2.End());
+    const auto Body2 = Fn2.Finish();
+    size_t Pos2 = 0;
+    const auto Locals2 = ParseLocals(Body2, Pos2);
+    assert(Locals2.size() == 2 && Locals2[0] == ValType::I32 && Locals2[1] == ValType::I32);
+    const auto Hints2 = Fn2.GetBranchHints();
+    assert(Hints2.size() == 1 && Hints2[0].Offset < Body2.Size && Body2.Data[Hints2[0].Offset] == Wasm::If);
+
+    FunctionEmitter Fn3 {{ValType::I64}, {ValType::I64}, FunctionEmitter::LocalLayout::Declared};
+    Fn3.SetAddressMode(ModuleConfig {TableIndexWidth::I32, MemoryAddressWidth::I32});
+    Fn3.LocalGet(0);
+    Fn3.I64Const(1);
+    Fn3.I64Const(2);
+    assert(Fn3.I64AtomicRmwCmpxchg(0));
+    Fn3.Drop();
+    Fn3.LocalGet(0);
+    Fn3.I32Const(3);
+    Fn3.I32Const(4);
+    assert(Fn3.I32AtomicRmwCmpxchg(0));
+    Fn3.Drop();
+    const auto Body3 = Fn3.Finish();
+    size_t Pos3 = 0;
+    const auto Locals3 = ParseLocals(Body3, Pos3);
+    assert(Locals3.size() == 5);
+    assert(Locals3[0] == ValType::I64 && Locals3[1] == ValType::I64 && Locals3[2] == ValType::I64);
+    assert(Locals3[3] == ValType::I32 && Locals3[4] == ValType::I32);
+  }
   printf("TestEmitter: all pass\n");
   return 0;
 }

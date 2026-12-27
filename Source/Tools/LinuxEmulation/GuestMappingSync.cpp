@@ -259,6 +259,8 @@ std::uint64_t WriteBackSharedMappingRange(const FEXCore::CPU::WasmGuestAddressSp
           Chunk->CompleteDirtyWriteback(PageFileOffset, Snapshot, RunBegin + Written, static_cast<std::uint64_t>(Result));
           if (WasDirty && !Chunk->HasDirtyPages() && AddressSpace != nullptr) {
             AddressSpace->DecrementDirtySharedFileChunkCountLocked(MemoryGuard);
+          } else if (!WasDirty && Chunk->HasDirtyPages() && AddressSpace != nullptr) {
+            AddressSpace->ResetDirtySharedFileChunkCountLocked(MemoryGuard);
           }
         }
         Written += static_cast<std::uint64_t>(Result);

@@ -141,6 +141,9 @@ public:
       return;
     }
     EmitLocalDeclarations(Body, Locals);
+    DeclaredLocalCount = Locals.size();
+    DeclaredLocalsEnd = Body.Size();
+    UsedTypes.assign(Locals.begin(), Locals.end());
   }
 
 private:
@@ -2251,6 +2254,16 @@ public:
       }
       Complete.Append(Body);
       Body = std::move(Complete);
+    } else if (UsedTypes.size() > DeclaredLocalCount) {
+      CodeBuffer Complete;
+      Complete.Reserve((Body.Size() - DeclaredLocalsEnd) + 5 + 2 * UsedTypes.size());
+      EmitLocalDeclarations(Complete, UsedTypes);
+      const size_t NewPrefixSize = Complete.Size();
+      for (auto& Hint : BranchHints) {
+        Hint.Offset = static_cast<uint32_t>(Hint.Offset + NewPrefixSize - DeclaredLocalsEnd);
+      }
+      Complete.Append(Body.Ptr() + DeclaredLocalsEnd, Body.Size() - DeclaredLocalsEnd);
+      Body = std::move(Complete);
     }
     return WasmFunctionBody {Body.Ptr(), Body.Size()};
   }
@@ -2411,9 +2424,14 @@ private:
       } else if (Subopcode == 0x00 /* memory.atomic.notify */ || Subopcode == 0x17 /* i32.atomic.store */ ||
                  Subopcode == 0x1E /* i32.atomic.rmw.add */) {
         WrapOneValueStoreAddr(ValType::I32, ScratchI32A);
-      } else if (Subopcode == 0x48 /* i32.atomic.rmw.cmpxchg */) {
+      } else if (Subopcode == 0x48 /* i32.atomic.rmw.cmpxchg */ ||
+                 Subopcode == 0x4A /* i32.atomic.rmw8.cmpxchg_u */ ||
+                 Subopcode == 0x4B /* i32.atomic.rmw16.cmpxchg_u */) {
         WrapTwoValueStoreAddr(ValType::I32, ScratchI32A, ScratchI32B);
-      } else if (Subopcode >= 0x49 && Subopcode <= 0x4E) {
+      } else if (Subopcode == Wasm::Atomic::I64AtomicRmwCmpxchg ||
+                 Subopcode == Wasm::Atomic::I64AtomicRmw8CmpxchgU ||
+                 Subopcode == Wasm::Atomic::I64AtomicRmw16CmpxchgU ||
+                 Subopcode == Wasm::Atomic::I64AtomicRmw32CmpxchgU) {
         WrapTwoValueStoreAddr(ValType::I64, ScratchI64A, ScratchI64B);
       } else {
         WrapOneValueStoreAddr(ValType::I64, ScratchI64A);
@@ -2764,6 +2782,8 @@ private:
   };
   fextl::vector<LocalMapping> LocalMap;
   fextl::vector<ValType> UsedTypes;
+  size_t DeclaredLocalCount = 0;
+  size_t DeclaredLocalsEnd = 0;
   fextl::vector<BranchHint> BranchHints;
   CodeBuffer Body;
   uint32_t NumParams = 0;
