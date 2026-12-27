@@ -196,7 +196,7 @@ private:
   // Bits in a SHA256 sum are already randomly distributed, so truncation yields a suitable hash function
   struct TruncatingSHA256Hash {
     size_t operator()(const FEXCore::IR::SHA256Sum& SHA256Sum) const noexcept {
-      return HashSHA256Truncating(SHA256Sum);
+      return HashSHA256Truncating(SHA256Sum.data);
     }
   };
 

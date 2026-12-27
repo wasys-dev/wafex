@@ -9,6 +9,12 @@
 
 namespace FEX::HLE {
 
+inline size_t HashSHA256Truncating(const uint8_t (&Sum)[32]) noexcept {
+  size_t Result {};
+  std::memcpy(&Result, Sum, sizeof(Result));
+  return Result;
+}
+
 inline size_t HashSHA256Truncating(const std::array<uint8_t, 32>& Sum) noexcept {
   size_t Result {};
   std::memcpy(&Result, Sum.data(), sizeof(Result));

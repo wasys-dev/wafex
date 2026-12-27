@@ -35,7 +35,10 @@ int main() {
       std::memcpy(Sum.data(), Backing.data() + Offset, Sum.size());
       size_t Expected = 0;
       std::memcpy(&Expected, Sum.data(), sizeof(Expected));
-      RequireTrue(HashSHA256Truncating(Sum) == Expected, "HashSHA256Truncating matches memcpy");
+      RequireTrue(HashSHA256Truncating(Sum) == Expected, "HashSHA256Truncating(array) matches memcpy");
+      struct RawSha256 { uint8_t data[32]; } Raw {};
+      std::memcpy(Raw.data, Sum.data(), sizeof(Raw.data));
+      RequireTrue(HashSHA256Truncating(Raw.data) == Expected, "HashSHA256Truncating(uint8_t[32]) matches memcpy");
     }
     ++Cases;
   }
