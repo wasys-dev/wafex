@@ -12,7 +12,9 @@ trap 'rm -rf -- "$temporary"' EXIT
 
 for name in call multiply division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter; do
   if [[ $name == multiply ]]; then
-    "$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
+    # This fixture tests instruction lowering directly, independently of
+    # whether the probe advertises AVX2 in its conservative CPUID profile.
+    "$compiler" --target=x86_64-unknown-linux-gnu -DWAFEX_DIRECT_LOWERING_PROBE=1 -nostdlib -static -Wl,--build-id=none \
       "$prototype_dir/test/fixtures/elf-avx2-mulhi.S" -o "$temporary/avx2-mulhi"
     "$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/avx2-mulhi"
     echo 'AVX2 PMULHW/PMULHUW split-lane checks passed'

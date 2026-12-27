@@ -7,6 +7,7 @@
 .global _start
 .text
 _start:
+#ifndef WAFEX_DIRECT_LOWERING_PROBE
   # Require CPUID leaf 7, XSAVE, OSXSAVE, AVX, XCR0 XMM+YMM state, and AVX2.
   xorl %eax, %eax
   cpuid
@@ -28,6 +29,7 @@ _start:
   cpuid
   btl $5, %ebx
   jnc unsupported
+#endif
 
   # Signed high-half multiply, with distinct lane patterns in both YMM halves.
   vmovdqu .Lleft(%rip), %ymm0
@@ -72,8 +74,10 @@ _start:
   xorl %edi, %edi
   jmp exit
 
+#ifndef WAFEX_DIRECT_LOWERING_PROBE
 unsupported:
   movl $77, %edi
+#endif
   jmp exit
 fail:
   movl $1, %edi
