@@ -2121,6 +2121,172 @@ int main() {
         assert(!(Body.Data[I] == 0xA7 && Body.Data[I + 1] == 0xAD));
       }
     }
+
+    // Regression: WrapMem32Addresses atomic scratch-local types and operand counts.
+    {
+      auto DecodeBodyLocals = [](const CodeEmitter::WasmFunctionBody& Body,
+                                 std::initializer_list<uint8_t> ParamTypes,
+                                 size_t& OutCodeStart) -> std::vector<uint8_t> {
+        std::vector<uint8_t> Types(ParamTypes.begin(), ParamTypes.end());
+        size_t Pos = 0;
+        const uint64_t DeclRuns = ReadULEB(Body.Data, Pos, Body.Size);
+        for (uint64_t R = 0; R < DeclRuns; ++R) {
+          const uint64_t Count = ReadULEB(Body.Data, Pos, Body.Size);
+          assert(Pos < Body.Size);
+          const uint8_t T = Body.Data[Pos++];
+          for (uint64_t C = 0; C < Count; ++C) {
+            Types.push_back(T);
+          }
+        }
+        OutCodeStart = Pos;
+        return Types;
+      };
+
+      auto ExpectWrappedMem32Atomic = [&](auto EmitFn, std::initializer_list<uint8_t> Params,
+                                          std::initializer_list<uint8_t> ExpectedSavedTypes,
+                                          uint8_t ExpectedSubopcode, uint32_t ExpectedAlign) {
+        CodeEmitter::FunctionEmitter Fn(
+          std::vector<CodeEmitter::ValType>(Params.size(), CodeEmitter::ValType::I64),
+          {}, CodeEmitter::FunctionEmitter::LocalLayout::FirstUse);
+        CodeEmitter::ModuleConfig Mem32Cfg;
+        Mem32Cfg.MemoryWidth = CodeEmitter::MemoryAddressWidth::I32;
+        Fn.SetAddressMode(Mem32Cfg);
+        assert(EmitFn(Fn));
+        const auto Body = Fn.Finish();
+        size_t Pos = 0;
+        // Build actual param types from the caller list.
+        const std::vector<uint8_t> LocalTypes = DecodeBodyLocals(Body, Params, Pos);
+        // Find the atomic prefix (0xFE) + subopcode + align + offset(0) + end(0x0B).
+        assert(Body.Size >= Pos + 5);
+        const size_t AtomicOff = Body.Size - 5;
+        assert(Body.Data[AtomicOff] == 0xFE);
+        assert(Body.Data[AtomicOff + 1] == ExpectedSubopcode);
+        assert(Body.Data[AtomicOff + 2] == ExpectedAlign);
+        assert(Body.Data[AtomicOff + 3] == 0x00);
+        assert(Body.Data[AtomicOff + 4] == 0x0B);
+
+        // Verify saved scratch locals match exact expected value types around i32.wrap_i64 (0xA7).
+        std::vector<uint8_t> SetTypes;
+        std::vector<uint8_t> GetTypes;
+        bool SawWrap = false;
+        size_t Scan = Pos;
+        while (Scan < AtomicOff) {
+          const uint8_t Op = Body.Data[Scan++];
+          if (Op == 0x21) { // local.set
+            const uint64_t Idx = ReadULEB(Body.Data, Scan, AtomicOff);
+            assert(Idx < LocalTypes.size());
+            SetTypes.push_back(LocalTypes[Idx]);
+          } else if (Op == 0x20) { // local.get
+            const uint64_t Idx = ReadULEB(Body.Data, Scan, AtomicOff);
+            assert(Idx < LocalTypes.size());
+            if (SawWrap) {
+              GetTypes.push_back(LocalTypes[Idx]);
+            }
+          } else if (Op == 0xA7) { // i32.wrap_i64
+            SawWrap = true;
+          } else if (Op == 0x6A) { // i32.add (non-simple RHS forcing scratch save)
+          } else {
+            assert(Op == 0x41 || Op == 0x42); // i32.const / i64.const
+            (void)ReadULEB(Body.Data, Scan, AtomicOff);
+          }
+        }
+        assert(SawWrap);
+        const std::vector<uint8_t> Expected(ExpectedSavedTypes.begin(), ExpectedSavedTypes.end());
+        assert(SetTypes == Expected);
+        std::vector<uint8_t> ExpectedRestored(Expected.rbegin(), Expected.rend());
+        assert(GetTypes == ExpectedRestored);
+      };
+
+      // atomic loads: no scratch save, just i32.wrap_i64
+      ExpectWrappedMem32Atomic([](auto& F) { F.I64Const(0x100); return F.I32AtomicLoad8U(0); }, {}, {}, 0x12, 0);
+      ExpectWrappedMem32Atomic([](auto& F) { F.I64Const(0x100); return F.I32AtomicLoad16U(0); }, {}, {}, 0x13, 1);
+
+      // atomic stores & rmw with i32 value (non-local-get RHS forces scratch save)
+      auto I32Val = [](auto& F, auto Op) { F.I64Const(0x100); F.I32Const(1); F.I32Const(2); F.I32Add(); return Op(F); };
+      ExpectWrappedMem32Atomic([&](auto& F) { return I32Val(F, [](auto& G) { return G.I32AtomicStore8(0); }); }, {}, {0x7F}, 0x19, 0);
+      ExpectWrappedMem32Atomic([&](auto& F) { return I32Val(F, [](auto& G) { return G.I32AtomicStore16(0); }); }, {}, {0x7F}, 0x1A, 1);
+      ExpectWrappedMem32Atomic([&](auto& F) { return I32Val(F, [](auto& G) { return G.I32AtomicRmw8AddU(0); }); }, {}, {0x7F}, 0x20, 0);
+      ExpectWrappedMem32Atomic([&](auto& F) { return I32Val(F, [](auto& G) { return G.I32AtomicRmw16AddU(0); }); }, {}, {0x7F}, 0x21, 1);
+
+      // cmpxchg: i32 narrow subopcodes (0x4A/0x4B) must save two i32 locals; i64 (0x4C/0x4E) two i64 locals.
+      auto TwoI32 = [](auto& F, auto Op) { F.I64Const(0x100); F.I32Const(1); F.I32Const(2); return Op(F); };
+      ExpectWrappedMem32Atomic([&](auto& F) { return TwoI32(F, [](auto& G) { return G.I32AtomicRmw8CmpxchgU(0); }); }, {}, {0x7F, 0x7F}, 0x4A, 0);
+      ExpectWrappedMem32Atomic([&](auto& F) { return TwoI32(F, [](auto& G) { return G.I32AtomicRmw16CmpxchgU(0); }); }, {}, {0x7F, 0x7F}, 0x4B, 1);
+      auto TwoI64 = [](auto& F, auto Op) { F.I64Const(0x100); F.I64Const(1); F.I64Const(2); return Op(F); };
+      ExpectWrappedMem32Atomic([&](auto& F) { return TwoI64(F, [](auto& G) { return G.I64AtomicRmw8CmpxchgU(0); }); }, {}, {0x7E, 0x7E}, 0x4C, 0);
+      ExpectWrappedMem32Atomic([&](auto& F) { return TwoI64(F, [](auto& G) { return G.I64AtomicRmw32CmpxchgU(0); }); }, {}, {0x7E, 0x7E}, 0x4E, 2);
+
+      // wait32: [addr:i64, expected:i32, timeout:i64] -> save timeout(i64), expected(i32); restore expected, timeout.
+      ExpectWrappedMem32Atomic([](auto& F) {
+        F.I64Const(0x100); F.I32Const(7); F.I64Const(99);
+        return F.MemoryAtomicWait32(0);
+      }, {}, {0x7E, 0x7F}, 0x01, 2);
+      // wait64: [addr:i64, expected:i64, timeout:i64] -> save timeout(i64), expected(i64); restore expected, timeout.
+      ExpectWrappedMem32Atomic([](auto& F) {
+        F.I64Const(0x100); F.I64Const(7); F.I64Const(99);
+        return F.MemoryAtomicWait64(0);
+      }, {}, {0x7E, 0x7E}, 0x02, 3);
+
+      // Oversized mem32 offset (> UINT32_MAX) must be rejected without emitting bytes.
+      {
+        CodeEmitter::FunctionEmitter Fn({}, {}, CodeEmitter::FunctionEmitter::LocalLayout::FirstUse);
+        CodeEmitter::ModuleConfig Mem32Cfg;
+        Mem32Cfg.MemoryWidth = CodeEmitter::MemoryAddressWidth::I32;
+        Fn.SetAddressMode(Mem32Cfg);
+        assert(!Fn.MemoryAtomicWait32(uint64_t{1} << 32));
+        assert(!Fn.I32AtomicRmw8CmpxchgU(uint64_t{1} << 32));
+      }
+
+      // Boundary LEB128/SLEB128 round-trip assertions (INT32_MIN, INT64_MIN, INT64_MAX, UINT64_MAX).
+      auto ReadSLEB64 = [](uint8_t const* Data, size_t& Pos, size_t End) -> int64_t {
+        uint64_t Result = 0;
+        unsigned Shift = 0;
+        uint8_t Byte = 0;
+        for (unsigned I = 0; I < 10; ++I) {
+          assert(Pos < End);
+          Byte = Data[Pos++];
+          Result |= static_cast<uint64_t>(Byte & 0x7Fu) << Shift;
+          Shift += 7;
+          if ((Byte & 0x80u) == 0u) {
+            if (Shift < 64 && (Byte & 0x40u) != 0u) {
+              Result |= (~uint64_t{0}) << Shift;
+            }
+            return static_cast<int64_t>(Result);
+          }
+        }
+        assert(false && "unterminated s64 LEB128");
+        return 0;
+      };
+      {
+        CodeEmitter::CodeBuffer UB;
+        const uint64_t UVals[] = {
+          0ULL, 127ULL, 128ULL, 0xFFFFFFFFULL, 0x100000000ULL,
+          static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
+          std::numeric_limits<uint64_t>::max()
+        };
+        for (uint64_t V : UVals) UB.EmitULEB128(V);
+        size_t Pos = 0;
+        for (uint64_t V : UVals) {
+          assert(ReadULEB(UB.Ptr(), Pos, UB.Size()) == V);
+        }
+        assert(Pos == UB.Size());
+
+        CodeEmitter::CodeBuffer SB;
+        const int64_t SVals[] = {
+          0, -1, 63, -64, 64, -65,
+          std::numeric_limits<int32_t>::min(),
+          std::numeric_limits<int32_t>::max(),
+          std::numeric_limits<int64_t>::min(),
+          std::numeric_limits<int64_t>::max()
+        };
+        for (int64_t V : SVals) SB.EmitSLEB128(V);
+        Pos = 0;
+        for (int64_t V : SVals) {
+          assert(ReadSLEB64(SB.Ptr(), Pos, SB.Size()) == V);
+        }
+        assert(Pos == SB.Size());
+      }
+    }
   }
   printf("TestEmitter: all pass\n");
   return 0;
