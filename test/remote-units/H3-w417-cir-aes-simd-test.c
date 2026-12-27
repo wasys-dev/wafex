@@ -147,7 +147,7 @@ int main(void) {
 
   // 5. Strict validator rejections (10 cases)
   const struct { uint8_t op, w, dst, src, src2, fm; uint64_t imm; uint32_t err; } neg[] = {
-    {WAFEX_CIR3_OP_VEC_ALU_EXT, 16u, 0u, 1u, 2u, 86u, 0ULL,   WAFEX_CIR3_ERR_BAD_FLAGS_MODE},
+    {WAFEX_CIR3_OP_VEC_ALU_EXT, 16u, 0u, 1u, 2u, 92u, 0ULL,   WAFEX_CIR3_ERR_BAD_FLAGS_MODE},
     {WAFEX_CIR3_OP_VEC_ALU_EXT, 8u,  0u, 1u, 0u, 64u, 0ULL,   WAFEX_CIR3_ERR_BAD_WIDTH},
     {WAFEX_CIR3_OP_VEC_ALU_EXT, 16u, 0u, 1u, 2u, 64u, 0ULL,   WAFEX_CIR3_ERR_BAD_OPERAND},
     {WAFEX_CIR3_OP_VEC_ALU_EXT, 8u,  0u, 1u, 2u, 65u, 0ULL,   WAFEX_CIR3_ERR_BAD_WIDTH},

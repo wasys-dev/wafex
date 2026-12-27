@@ -153,6 +153,8 @@ struct ColdIR2BExportInput {
   // Optional exact per-block (EntryPC, NumInstructions) from FrontendDecoder::GetDecodedBlockInfo().
   // Used by CIR4 only when matched uniquely by EntryRIP + CodeBlock::GuestEntryOffset.
   std::vector<std::pair<uint64_t, uint32_t>> BlockGuestInsns {};
+  // Optional CpuStateFrame::Pointers.NamedVectorConstants table for inline OP_LOADNAMEDVECTORCONSTANT.
+  const void* NamedVectorConstants = nullptr;
 };
 
 struct ColdIR2BExportResult {

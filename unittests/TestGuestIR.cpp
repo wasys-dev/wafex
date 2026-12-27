@@ -1829,6 +1829,13 @@ int main(int argc, char** argv) {
     const uint8_t AesDecLastCode[] = {0x66u, 0x0fu, 0x38u, 0xdfu, 0xc1u, 0xc3u}; // aesdeclast xmm0,xmm1; ret
     const uint8_t AesImcCode[] = {0x66u, 0x0fu, 0x38u, 0xdbu, 0xc1u, 0xc3u}; // aesimc xmm0,xmm1; ret
     const uint8_t AesKeyGenCode[] = {0x66u, 0x0fu, 0x3au, 0xdfu, 0xc1u, 0x1bu, 0xc3u}; // aeskeygenassist xmm0,xmm1,0x1b; ret
+    // H3 W418 real-FEX SHA-NI sequences (objdump + Intel silicon verified; -> 100 real-FEX exports!)
+    const uint8_t Sha1Rnds4Code[] = {0x0fu, 0x3au, 0xccu, 0xc1u, 0x00u, 0xc3u}; // sha1rnds4 xmm0,xmm1,0; ret
+    const uint8_t Sha1NextECode[] = {0x0fu, 0x38u, 0xc8u, 0xc1u, 0xc3u}; // sha1nexte xmm0,xmm1; ret
+    const uint8_t Sha1Msg1Code[] = {0x0fu, 0x38u, 0xc9u, 0xc1u, 0xc3u}; // sha1msg1 xmm0,xmm1; ret
+    const uint8_t Sha1Msg2Code[] = {0x0fu, 0x38u, 0xcau, 0xc1u, 0xc3u}; // sha1msg2 xmm0,xmm1; ret
+    const uint8_t Sha256Msg1Code[] = {0x0fu, 0x38u, 0xccu, 0xc1u, 0xc3u}; // sha256msg1 xmm0,xmm1; ret
+    const uint8_t Sha256Msg2Code[] = {0x0fu, 0x38u, 0xcdu, 0xc1u, 0xc3u}; // sha256msg2 xmm0,xmm1; ret
     // H3 W392 multi-block CIR4 regions (acyclic diamond + 4-iter bounded countdown loop)
     const uint8_t DiamondCode[] = {
         0x48u, 0x39u, 0xf7u,                                                                 // cmp rdi,rsi
@@ -1972,6 +1979,12 @@ int main(int argc, char** argv) {
     const uint64_t EntryAesDecLast = S.CodeBase + 0x690u;
     const uint64_t EntryAesImc = S.CodeBase + 0x6a0u;
     const uint64_t EntryAesKeyGen = S.CodeBase + 0x6b0u;
+    const uint64_t EntrySha1Rnds4 = S.CodeBase + 0x4f0u;
+    const uint64_t EntrySha1NextE = S.CodeBase + 0x5a0u;
+    const uint64_t EntrySha1Msg1 = S.CodeBase + 0x6c0u;
+    const uint64_t EntrySha1Msg2 = S.CodeBase + 0x6d0u;
+    const uint64_t EntrySha256Msg1 = S.CodeBase + 0x6e0u;
+    const uint64_t EntrySha256Msg2 = S.CodeBase + 0x6f0u;
     std::memcpy(S.CodePage + 0x00u, AddRetCode, sizeof(AddRetCode));
     std::memcpy(S.CodePage + 0x40u, CondCode, sizeof(CondCode));
     std::memcpy(S.CodePage + 0x80u, StoreRetCode, sizeof(StoreRetCode));
@@ -2067,6 +2080,12 @@ int main(int argc, char** argv) {
     std::memcpy(S.CodePage + 0x690u, AesDecLastCode, sizeof(AesDecLastCode));
     std::memcpy(S.CodePage + 0x6a0u, AesImcCode, sizeof(AesImcCode));
     std::memcpy(S.CodePage + 0x6b0u, AesKeyGenCode, sizeof(AesKeyGenCode));
+    std::memcpy(S.CodePage + 0x4f0u, Sha1Rnds4Code, sizeof(Sha1Rnds4Code));
+    std::memcpy(S.CodePage + 0x5a0u, Sha1NextECode, sizeof(Sha1NextECode));
+    std::memcpy(S.CodePage + 0x6c0u, Sha1Msg1Code, sizeof(Sha1Msg1Code));
+    std::memcpy(S.CodePage + 0x6d0u, Sha1Msg2Code, sizeof(Sha1Msg2Code));
+    std::memcpy(S.CodePage + 0x6e0u, Sha256Msg1Code, sizeof(Sha256Msg1Code));
+    std::memcpy(S.CodePage + 0x6f0u, Sha256Msg2Code, sizeof(Sha256Msg2Code));
 
     struct LocalSigDelegator final : public FEXCore::SignalDelegator {};
     struct LocalSysHandler final : public FEXCore::HLE::SyscallHandler {
@@ -2125,6 +2144,7 @@ int main(int argc, char** argv) {
       In.ExpectedGuestInsns = static_cast<uint32_t>(Gen.TotalInstructions);
       In.CodePageWritable = false;
       In.HasTrapFlag = false;
+      In.NamedVectorConstants = CirThread->CurrentFrame->Pointers.NamedVectorConstants;
       return Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, In);
     };
 
@@ -2319,6 +2339,18 @@ int main(int argc, char** argv) {
     CheckExp("AesImc", AesImcExp);
     const auto AesKeyGenExp = ExportFn(EntryAesKeyGen, sizeof(AesKeyGenCode));
     CheckExp("AesKeyGen", AesKeyGenExp);
+    const auto Sha1Rnds4Exp = ExportFn(EntrySha1Rnds4, sizeof(Sha1Rnds4Code));
+    CheckExp("Sha1Rnds4", Sha1Rnds4Exp);
+    const auto Sha1NextEExp = ExportFn(EntrySha1NextE, sizeof(Sha1NextECode));
+    CheckExp("Sha1NextE", Sha1NextEExp);
+    const auto Sha1Msg1Exp = ExportFn(EntrySha1Msg1, sizeof(Sha1Msg1Code));
+    CheckExp("Sha1Msg1", Sha1Msg1Exp);
+    const auto Sha1Msg2Exp = ExportFn(EntrySha1Msg2, sizeof(Sha1Msg2Code));
+    CheckExp("Sha1Msg2", Sha1Msg2Exp);
+    const auto Sha256Msg1Exp = ExportFn(EntrySha256Msg1, sizeof(Sha256Msg1Code));
+    CheckExp("Sha256Msg1", Sha256Msg1Exp);
+    const auto Sha256Msg2Exp = ExportFn(EntrySha256Msg2, sizeof(Sha256Msg2Code));
+    CheckExp("Sha256Msg2", Sha256Msg2Exp);
 
     // Multi-block CIR4 export context (CONFIG_MULTIBLOCK="1", restored to "0" immediately after).
     Wafex::ColdIR::ColdIR2BExportResult DiamondExp {};
@@ -2369,6 +2401,7 @@ int main(int argc, char** argv) {
             }
           }
         }
+        In.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
         return Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, In);
       };
       DiamondExp = ExportCir4(EntryDiamond, sizeof(DiamondCode));
@@ -3652,6 +3685,60 @@ int main(int argc, char** argv) {
       Run.pc = EntryAesKeyGen; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
       CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, AesKeyGenCode, sizeof(AesKeyGenCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
       CHECK(Xmm[0][0] == 0x63c39399c3938263ULL && Xmm[0][1] == 0xc4eaacf5eaaceec4ULL && (Run.flags & KeepFlags) == KeepFlags);
+    }
+
+    // (xxiv-m) H3 W418 real-FEX SHA-NI checks (objdump + Intel silicon verified, zero flags clobbered)
+    {
+      const uint64_t ShaA0 = 0x67452301efcdab89ULL, ShaA1 = 0x98badcfe10325476ULL;
+      const uint64_t ShaB0 = 0xc3d2e1f001234567ULL, ShaB1 = 0x89abcdefdeadbeefULL;
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntrySha1Rnds4, Sha1Rnds4Code, sizeof(Sha1Rnds4Code),
+                                            Sha1Rnds4Exp.Cir3Bytes.data(), static_cast<uint32_t>(Sha1Rnds4Exp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      Xmm[0][0] = ShaA0; Xmm[0][1] = ShaA1; Xmm[1][0] = ShaB0; Xmm[1][1] = ShaB1;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntrySha1Rnds4; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Sha1Rnds4Code, sizeof(Sha1Rnds4Code), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Xmm[0][0] == 0xdecf7df23ad5e4b9ULL && Xmm[0][1] == 0x0acc1fac93680f36ULL && (Run.flags & KeepFlags) == KeepFlags);
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntrySha1NextE, Sha1NextECode, sizeof(Sha1NextECode),
+                                            Sha1NextEExp.Cir3Bytes.data(), static_cast<uint32_t>(Sha1NextEExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      Xmm[0][0] = ShaA0; Xmm[0][1] = ShaA1; Xmm[1][0] = ShaB0; Xmm[1][1] = ShaB1;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntrySha1NextE; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Sha1NextECode, sizeof(Sha1NextECode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Xmm[0][0] == 0xc3d2e1f001234567ULL && Xmm[0][1] == 0x2fda852edeadbeefULL && (Run.flags & KeepFlags) == KeepFlags);
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntrySha1Msg1, Sha1Msg1Code, sizeof(Sha1Msg1Code),
+                                            Sha1Msg1Exp.Cir3Bytes.data(), static_cast<uint32_t>(Sha1Msg1Exp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      Xmm[0][0] = ShaA0; Xmm[0][1] = ShaA1; Xmm[1][0] = ShaB0; Xmm[1][1] = ShaB1;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntrySha1Msg1; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Sha1Msg1Code, sizeof(Sha1Msg1Code), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Xmm[0][0] == 0xeeeeeeee31601566ULL && Xmm[0][1] == 0xffffffffffffffffULL && (Run.flags & KeepFlags) == KeepFlags);
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntrySha1Msg2, Sha1Msg2Code, sizeof(Sha1Msg2Code),
+                                            Sha1Msg2Exp.Cir3Bytes.data(), static_cast<uint32_t>(Sha1Msg2Exp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      Xmm[0][0] = ShaA0; Xmm[0][1] = ShaA1; Xmm[1][0] = ShaB0; Xmm[1][1] = ShaB1;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntrySha1Msg2; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Sha1Msg2Code, sizeof(Sha1Msg2Code), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Xmm[0][0] == 0xccccccccc7c6df56ULL && Xmm[0][1] == 0x8c2ec422a7c16b0dULL && (Run.flags & KeepFlags) == KeepFlags);
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntrySha256Msg1, Sha256Msg1Code, sizeof(Sha256Msg1Code),
+                                            Sha256Msg1Exp.Cir3Bytes.data(), static_cast<uint32_t>(Sha256Msg1Exp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      Xmm[0][0] = ShaA0; Xmm[0][1] = ShaA1; Xmm[1][0] = ShaB0; Xmm[1][1] = ShaB1;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntrySha256Msg1; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Sha256Msg1Code, sizeof(Sha256Msg1Code), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Xmm[0][0] == 0xe280cd2b36b42380ULL && Xmm[0][1] == 0xb83acb6c694bdc7eULL && (Run.flags & KeepFlags) == KeepFlags);
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntrySha256Msg2, Sha256Msg2Code, sizeof(Sha256Msg2Code),
+                                            Sha256Msg2Exp.Cir3Bytes.data(), static_cast<uint32_t>(Sha256Msg2Exp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      Xmm[0][0] = ShaA0; Xmm[0][1] = ShaA1; Xmm[1][0] = ShaB0; Xmm[1][1] = ShaB1;
+      Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntrySha256Msg2; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Sha256Msg2Code, sizeof(Sha256Msg2Code), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Xmm[0][0] == 0x06ad8214586b6b75ULL && Xmm[0][1] == 0x0a0405e1e8f47258ULL && (Run.flags & KeepFlags) == KeepFlags);
     }
 
     // (xxv) Real-FEX multi-block CIR4 immediate cmp (cmp rax, 0x10; je .Lhit; add rbx, 1; ret; .Lhit: add rbx, 7; ret)
