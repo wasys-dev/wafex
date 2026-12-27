@@ -12,6 +12,15 @@ void EmitThreadRemoveCodeEntry(LoweringContext& Context, IR::Ref CodeNode, const
   const auto* Op = Context.IR.GetOp<IR::IROp_ThreadRemoveCodeEntry>(CodeNode);
   Require(Op != nullptr, "Wasm64 code-invalidation lowering missing ThreadRemoveCodeEntry payload");
 
+  if (Context.PendingCarryInvert) {
+    // Normalize lazy CF before either SharedInvalidateExit or inline register
+    // materialization so the restarted block observes the true guest carry flag.
+    Context.Function.LocalGet(WasmNZCVLocal);
+    Context.Function.I32Const(1 << 29);
+    Context.Function.I32Xor();
+    Context.Function.LocalSet(WasmNZCVLocal);
+  }
+
   if (Context.SharedInvalidateExitDepth != 0) {
     EmitValue(Context.Function, Context.IR, Op->NewRIP, Context.GuestEntry);
     Context.Function.LocalSet(WasmActiveGuestRIPLocal);
