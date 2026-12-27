@@ -2132,8 +2132,13 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
       }
       st->wrote_nzcv = 1u;
       if (write_pf) {
+        const uint32_t old_pf = st->pf_raw;
         st->pf_raw = (uint32_t)(res & 0xffu);
         st->wrote_pf = 1u;
+        if (((old_pf ^ st->pf_raw) & 0x10u) != 0u) {
+          st->af_raw = (st->af_raw ^ 0x10u) & 0x10u;
+          st->wrote_af = 1u;
+        }
       }
     }
     if (!discard_dst) {
@@ -3824,7 +3829,15 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
         st->zf = (res == 0u) ? 1u : 0u;
         st->cf = 0u; st->of = 0u; st->wrote_nzcv = 1u;
       }
-      if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+      if (write_pf) {
+        const uint32_t old_pf = st->pf_raw;
+        st->pf_raw = (uint32_t)(res & 0xffu);
+        st->wrote_pf = 1u;
+        if (((old_pf ^ st->pf_raw) & 0x10u) != 0u) {
+          st->af_raw = (st->af_raw ^ 0x10u) & 0x10u;
+          st->wrote_af = 1u;
+        }
+      }
       break;
     case WAFEX_CIR3_OP_SHL: {
       const uint32_t cnt = (uint32_t)(b & sbit);
@@ -3837,7 +3850,15 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
           if (cnt == 1u) st->of = (st->sf ^ st->cf) & 1u;
           st->wrote_nzcv = 1u;
         }
-        if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+        if (write_pf) {
+          const uint32_t old_pf = st->pf_raw;
+          st->pf_raw = (uint32_t)(res & 0xffu);
+          st->wrote_pf = 1u;
+          if (((old_pf ^ st->pf_raw) & 0x10u) != 0u) {
+            st->af_raw = (st->af_raw ^ 0x10u) & 0x10u;
+            st->wrote_af = 1u;
+          }
+        }
       }
       break;
     }
@@ -3852,7 +3873,15 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
           if (cnt == 1u) st->of = (uint32_t)((a >> sbit) & 1u);
           st->wrote_nzcv = 1u;
         }
-        if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+        if (write_pf) {
+          const uint32_t old_pf = st->pf_raw;
+          st->pf_raw = (uint32_t)(res & 0xffu);
+          st->wrote_pf = 1u;
+          if (((old_pf ^ st->pf_raw) & 0x10u) != 0u) {
+            st->af_raw = (st->af_raw ^ 0x10u) & 0x10u;
+            st->wrote_af = 1u;
+          }
+        }
       }
       break;
     }
@@ -3867,7 +3896,15 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
           if (cnt == 1u) st->of = 0u;
           st->wrote_nzcv = 1u;
         }
-        if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+        if (write_pf) {
+          const uint32_t old_pf = st->pf_raw;
+          st->pf_raw = (uint32_t)(res & 0xffu);
+          st->wrote_pf = 1u;
+          if (((old_pf ^ st->pf_raw) & 0x10u) != 0u) {
+            st->af_raw = (st->af_raw ^ 0x10u) & 0x10u;
+            st->wrote_af = 1u;
+          }
+        }
       }
       break;
     }

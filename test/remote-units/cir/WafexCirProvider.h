@@ -156,12 +156,11 @@ static inline uint32_t WafexCirProviderEmitBlock(uint64_t guest_pc,
                 const uint8_t r_rm = (uint8_t)(modrm & 7u);
                 if (r_reg == r_rm) {
                     /* Match verified ColdIR2BExecute semantics:
-                     *   SUB w=4, temp16 = 0 - 0 (writes NZCV: N=0,Z=1,!C=1,V=0, PF: 0->even)
-                     *   STORE_AF 0 (clears AF)
+                     *   SUB w=4, temp16 = r_rm - r_rm (N=0,Z=1,!C=1,V=0, PF=1, AF=0)
                      *   CONST w=8, r_rm = 0 (zero-extends 64b) */
                     wafex_cirp_emit_rec(out_cir3, &recs,
                                         4u /* OP_SUB */, 4u, 16u, r_rm, r_rm,
-                                        0x06u /* WRITE_NZCV | WRITE_PF */, 0ULL);
+                                        0x0eu /* WRITE_NZCV | WRITE_PF | WRITE_AF */, 0ULL);
                     wafex_cirp_emit_rec(out_cir3, &recs,
                                         1u /* OP_CONST */, 8u, r_rm, 0u, 0u,
                                         0x01u /* IMM */, 0ULL);

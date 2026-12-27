@@ -5527,6 +5527,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (!Dst || !SrcV || !IdxC || P->Lane >= (16u / EW)) {
         return Reject(Input.EntryRIP, "unsupported_vec_load_ctx_elem", "WasmVLoadContextElement");
       }
+      if (P->Stride == 0u || *IdxC > UINT64_MAX / static_cast<uint64_t>(P->Stride)) {
+        return Reject(Input.EntryRIP, "ctx_offset_overflow", "WasmVLoadContextElement");
+      }
       const uint64_t CtxOff = (*IdxC) * static_cast<uint64_t>(P->Stride);
       uint8_t Fm = 0xffu;
       uint8_t FieldW = EW;
