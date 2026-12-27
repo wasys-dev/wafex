@@ -311,16 +311,19 @@ async function main() {
     // Check 3: High-address (>4 GiB) MOVNTDQ + 32-bit OP_ADD/OP_COPY runtime proof (w64 & w32).
     const HIGH_VA = 0x100600000n;
     const LOW_VA = 0x00600000n;
+    const STACK_VA = 0x00800000n;
     const HIGH_HOST = HOST_DATA;
     const LOW_HOST = HOST_DATA + 0x1000;
+    const STACK_HOST = HOST_DATA + 0x2000;
+    const RET_RIP = 0x402000n;
     const HIGH_SENT = 0xDEADBEEFCAFEC0DEn;
     const LOW_SENT = 0x1122334455667788n;
     const PAT0_LO = 0x0011223344556677n;
     const PAT0_HI = 0x8899AABBCCDDEEFFn;
     const PAT1_LO = 0xA1A2A3A4A5A6A7A8n;
     const PAT1_HI = 0xB1B2B3B4B5B6B7B8n;
-    if (hashSlot(HIGH_VA) === hashSlot(LOW_VA)) {
-      throw new Error('Check 3 HIGH_VA and LOW_VA collided in page cache');
+    if (new Set([hashSlot(HIGH_VA), hashSlot(LOW_VA), hashSlot(STACK_VA)]).size !== 3) {
+      throw new Error('Check 3 HIGH_VA, LOW_VA, and STACK_VA collided in page cache');
     }
     for (const [name, hex, lowOff] of CHECK3_CASES) {
       const bytes = Buffer.from(hex, 'hex');
@@ -338,13 +341,16 @@ async function main() {
       const dv = new DataView(mem.buffer);
       setPageEntry(dv, HIGH_VA, HIGH_HOST, 3, EPOCH);
       setPageEntry(dv, LOW_VA, LOW_HOST, 3, EPOCH);
+      setPageEntry(dv, STACK_VA, STACK_HOST, 3, EPOCH);
       for (let off = 0; off < 64; off += 8) {
         dv.setBigUint64(HIGH_HOST + off, HIGH_SENT, true);
         dv.setBigUint64(LOW_HOST + off, LOW_SENT, true);
       }
+      dv.setBigUint64(STACK_HOST, RET_RIP, true);
       dv.setBigUint64(Number(FRAME) + OFF_RIP, 0x401000n, true);
-      dv.setBigUint64(Number(FRAME) + OFF_GPR + 7 * 8, HIGH_VA, true); // rdi
-      dv.setBigUint64(Number(FRAME) + OFF_GPR + 1 * 8, 1n, true);      // rcx
+      dv.setBigUint64(Number(FRAME) + OFF_GPR + 4 * 8, STACK_VA, true); // rsp for trailing ret
+      dv.setBigUint64(Number(FRAME) + OFF_GPR + 7 * 8, HIGH_VA, true);  // rdi
+      dv.setBigUint64(Number(FRAME) + OFF_GPR + 1 * 8, 1n, true);       // rcx
       dv.setBigUint64(Number(FRAME) + OFF_XMM + 0, PAT0_LO, true);
       dv.setBigUint64(Number(FRAME) + OFF_XMM + 8, PAT0_HI, true);
       dv.setBigUint64(Number(FRAME) + OFF_XMM + 16, PAT1_LO, true);
@@ -389,19 +395,20 @@ async function main() {
       const inst = await WebAssembly.instantiate(bm, impObj);
       inst.exports.run(FRAME);
       const fault = dv.getUint8(Number(FRAME) + OFF_FAULT);
+      const rip = dv.getBigUint64(Number(FRAME) + OFF_RIP, true);
       const h0l = dv.getBigUint64(HIGH_HOST + 0, true);
       const h0h = dv.getBigUint64(HIGH_HOST + 8, true);
       const hGapL = dv.getBigUint64(HIGH_HOST + lowOff, true);
       const hGapH = dv.getBigUint64(HIGH_HOST + lowOff + 8, true);
       const lDstL = dv.getBigUint64(LOW_HOST + lowOff, true);
       const lDstH = dv.getBigUint64(LOW_HOST + lowOff + 8, true);
-      if (fault !== 0 || h0l !== PAT0_LO || h0h !== PAT0_HI ||
+      if (fault !== 0 || rip !== RET_RIP || h0l !== PAT0_LO || h0h !== PAT0_HI ||
           hGapL !== HIGH_SENT || hGapH !== HIGH_SENT ||
           lDstL !== PAT1_LO || lDstH !== PAT1_HI) {
         report.check3_failed.push({
           arch,
           name,
-          error: `fault=${fault} h0=${h0l.toString(16)}:${h0h.toString(16)} hGap=${hGapL.toString(16)}:${hGapH.toString(16)} lDst=${lDstL.toString(16)}:${lDstH.toString(16)}`,
+          error: `fault=${fault} rip=${rip.toString(16)} h0=${h0l.toString(16)}:${h0h.toString(16)} hGap=${hGapL.toString(16)}:${hGapH.toString(16)} lDst=${lDstL.toString(16)}:${lDstH.toString(16)}`,
         });
       } else {
         report.check3_passed++;
