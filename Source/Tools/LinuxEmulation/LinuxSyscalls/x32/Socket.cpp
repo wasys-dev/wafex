@@ -9,6 +9,7 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"
 #include "LinuxSyscalls/x64/Syscalls.h"
+#include "Tools/LinuxEmulation/SocketControlTranslation.h"
 
 #if defined(ARCHITECTURE_wasm64)
 #include "Tools/LinuxEmulation/GuestMessage.h"
@@ -216,52 +217,23 @@ static int ConvertControlToHost(struct msghdr& HostHeader, const struct msghdr32
 }
 
 static void ConvertControlToGuest(struct msghdr32& Guest, struct msghdr& Host, size_t OrigGuestControlLen) {
-  if (Host.msg_controllen == 0 || !Guest.msg_control || OrigGuestControlLen == 0) {
-    Guest.msg_controllen = 0;
-    return;
+  static_assert(sizeof(cmsghdr32) == kCompatCmsghdr32Size);
+  static_assert(offsetof(cmsghdr32, cmsg_len) == 0);
+  static_assert(offsetof(cmsghdr32, cmsg_level) == 4);
+  static_assert(offsetof(cmsghdr32, cmsg_type) == 8);
+  static_assert(offsetof(cmsghdr32, cmsg_data) == kCompatCmsghdr32Size);
+
+  uint8_t* GuestBase = nullptr;
+  if (Guest.msg_control && OrigGuestControlLen != 0 && Host.msg_controllen != 0) {
+    FaultSafeUserMemAccess::VerifyIsWritable(static_cast<void*>(Guest.msg_control), OrigGuestControlLen);
+    GuestBase = reinterpret_cast<uint8_t*>(static_cast<void*>(Guest.msg_control));
   }
 
-  FaultSafeUserMemAccess::VerifyIsWritable(static_cast<void*>(Guest.msg_control), OrigGuestControlLen);
-  uint8_t* GuestBase = reinterpret_cast<uint8_t*>(static_cast<void*>(Guest.msg_control));
-  const size_t HostHeaderLen = CMSG_LEN(0);
-  size_t GuestOffset = 0;
-  bool Truncated = false;
-
-  for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&Host); cmsg != nullptr; cmsg = CMSG_NXTHDR(&Host, cmsg)) {
-    if (cmsg->cmsg_len < HostHeaderLen) {
-      break;
-    }
-    if (sizeof(cmsghdr32) > OrigGuestControlLen - GuestOffset) {
-      Truncated = true;
-      break;
-    }
-    const size_t DataLen = cmsg->cmsg_len - HostHeaderLen;
-    if (DataLen > OrigGuestControlLen - GuestOffset - sizeof(cmsghdr32)) {
-      Truncated = true;
-      break;
-    }
-
-    auto* CurrentGuest = reinterpret_cast<cmsghdr32*>(GuestBase + GuestOffset);
-    CurrentGuest->cmsg_level = cmsg->cmsg_level;
-    CurrentGuest->cmsg_type = cmsg->cmsg_type;
-    CurrentGuest->cmsg_len = static_cast<uint32_t>(sizeof(cmsghdr32) + DataLen);
-    if (DataLen != 0) {
-      std::memcpy(CurrentGuest->cmsg_data, CMSG_DATA(cmsg), DataLen);
-    }
-
-    const size_t GuestLen = sizeof(cmsghdr32) + DataLen;
-    const size_t GuestSpace = (GuestLen + 3) & ~size_t {3};
-    if (GuestSpace < GuestLen || GuestSpace > OrigGuestControlLen - GuestOffset) {
-      GuestOffset = OrigGuestControlLen;
-      break;
-    }
-    GuestOffset += GuestSpace;
-  }
-
-  if (Truncated) {
-    Guest.msg_flags |= MSG_CTRUNC;
-  }
-  Guest.msg_controllen = static_cast<uint32_t>(GuestOffset);
+  uint32_t GuestControlLen = 0;
+  int32_t GuestFlags = static_cast<int32_t>(Guest.msg_flags);
+  ConvertHostControlToGuest32(GuestBase, OrigGuestControlLen, GuestControlLen, GuestFlags, Host);
+  Guest.msg_flags = GuestFlags;
+  Guest.msg_controllen = GuestControlLen;
 }
 
 static uint64_t SendMsg(int sockfd, const struct msghdr32* msg, int flags) {
@@ -317,6 +289,13 @@ static uint64_t RecvMsg(int sockfd, struct msghdr32* msg, int flags) {
   if (msg->msg_iovlen > kMaxIOVec) {
     return -EMSGSIZE;
   }
+  const int OutputValidation = ValidateRecvMsg32GuestOutputs(
+    static_cast<void*>(msg->msg_name) != nullptr, msg->msg_namelen,
+    static_cast<void*>(msg->msg_iov) != nullptr, msg->msg_iovlen,
+    static_cast<void*>(msg->msg_control) != nullptr, msg->msg_controllen);
+  if (OutputValidation != 0) {
+    return OutputValidation;
+  }
   size_t HostControlCap {};
   if (!ComputeHostControlCapacity(msg->msg_controllen, HostControlCap)) {
     return -EINVAL;
@@ -324,9 +303,6 @@ static uint64_t RecvMsg(int sockfd, struct msghdr32* msg, int flags) {
 
   fextl::vector<iovec> Host_iovec(msg->msg_iovlen);
   if (msg->msg_iovlen != 0) {
-    if (!msg->msg_iov) {
-      return -EFAULT;
-    }
     FaultSafeUserMemAccess::VerifyIsReadable(static_cast<void*>(msg->msg_iov), msg->msg_iovlen * sizeof(msg->msg_iov[0]));
     for (size_t i = 0; i < msg->msg_iovlen; ++i) {
       Host_iovec[i] = msg->msg_iov[i];
@@ -378,10 +354,11 @@ static void ConvertHeaderToHost(fextl::vector<iovec>& iovec, struct msghdr* Host
   Host->msg_iov = Guest->msg_iovlen != 0 ? &iovec[CurrentIOVecSize] : nullptr;
   Host->msg_iovlen = Guest->msg_iovlen;
 
-  const size_t HostControlLen = static_cast<size_t>(Guest->msg_controllen) * 2;
-  Host->msg_control = HostControlLen != 0 ? (ControlBuf + ControlLenOffset) : nullptr;
+  size_t SliceOffset {};
+  size_t HostControlLen {};
+  (void)ReserveAlignedHostControlSlice(ControlLenOffset, Guest->msg_controllen, SliceOffset, HostControlLen);
+  Host->msg_control = HostControlLen != 0 ? (ControlBuf + SliceOffset) : nullptr;
   Host->msg_controllen = HostControlLen;
-  ControlLenOffset += HostControlLen;
 
   Host->msg_flags = Guest->msg_flags;
 }
@@ -417,10 +394,14 @@ static uint64_t RecvMMsg(int sockfd, auto_compat_ptr<mmsghdr_32> msgvec, uint32_
     if (Guest->msg_iovlen > kMaxIOVec) {
       return -EMSGSIZE;
     }
+    const int OutputValidation = ValidateRecvMsg32GuestOutputs(
+      static_cast<void*>(Guest->msg_name) != nullptr, Guest->msg_namelen,
+      static_cast<void*>(Guest->msg_iov) != nullptr, Guest->msg_iovlen,
+      static_cast<void*>(Guest->msg_control) != nullptr, Guest->msg_controllen);
+    if (OutputValidation != 0) {
+      return OutputValidation;
+    }
     if (Guest->msg_iovlen != 0) {
-      if (!Guest->msg_iov) {
-        return -EFAULT;
-      }
       FaultSafeUserMemAccess::VerifyIsReadable(static_cast<void*>(Guest->msg_iov), Guest->msg_iovlen * sizeof(Guest->msg_iov[0]));
     }
     if (total_iov > std::numeric_limits<size_t>::max() - Guest->msg_iovlen) {
@@ -428,13 +409,12 @@ static uint64_t RecvMMsg(int sockfd, auto_compat_ptr<mmsghdr_32> msgvec, uint32_
     }
     total_iov += Guest->msg_iovlen;
 
+    size_t SliceOffset {};
     size_t HostControlCap {};
-    if (!ComputeHostControlCapacity(Guest->msg_controllen, HostControlCap) ||
-        total_control_len > std::numeric_limits<size_t>::max() - HostControlCap) {
+    if (!ReserveAlignedHostControlSlice(total_control_len, Guest->msg_controllen, SliceOffset, HostControlCap)) {
       return -EINVAL;
     }
     OrigControlLens[i] = Guest->msg_controllen;
-    total_control_len += HostControlCap;
   }
 
   ControlBuffer ControlBuf = AllocateControlBuffer(total_control_len);
