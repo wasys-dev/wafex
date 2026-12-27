@@ -7,6 +7,10 @@
 
 #include "ExternalCodeCacheFreestanding.h"
 
+#if defined(WAFEX_EXT_CACHE_TEST_ALLOC_PROBES)
+extern uint32_t WafexExtCacheTestAllocProbeCount;
+#endif
+
 struct MockGlueState {
   uint64_t next_handle;
   uint64_t next_slot;
@@ -66,14 +70,14 @@ static int mock_install(void *user_data, const uint8_t *bytes, uint32_t len,
 }
 
 static int mock_resolve(void *user_data, uint64_t handle,
+                        uint64_t installed_table_slot,
                         uint64_t *out_table_slot, WafexSnapshotBlock *out_fn) {
   struct MockGlueState *st = (struct MockGlueState *)user_data;
   if (st->resolve_fail_handle && (int)handle == st->resolve_fail_handle) {
     return 0;
   }
-  uint64_t s = handle;
-  *out_table_slot = s;
-  *out_fn = (WafexSnapshotBlock)(uintptr_t)(0x100000ull + s);
+  *out_table_slot = installed_table_slot;
+  *out_fn = (WafexSnapshotBlock)(uintptr_t)(0x100000ull + installed_table_slot);
   return 1;
 }
 
@@ -195,6 +199,9 @@ int main(void) {
   // 3. Full 16,384-entry fill + hit + clock eviction.
   assert(WafexExtCacheReleaseAll(cache) == 1);
   assert(cache->active == 0u && st.live_count == 0u);
+#if defined(WAFEX_EXT_CACHE_TEST_ALLOC_PROBES) && WAFEX_EXT_CACHE_CAP >= 256u
+  cache->clock_hand = 0u;
+#endif
   for (uint32_t i = 0; i < WAFEX_EXT_CACHE_CAP; ++i) {
     uint64_t pc = 0x1000000ull + (uint64_t)i * 16ull;
     prepare_one(cache, 1, pc, 1000u + (i / 256u), 1, 0);
@@ -221,6 +228,37 @@ int main(void) {
   }
   assert(cache->active == WAFEX_EXT_CACHE_CAP);
   assert(cache->stats.evictions == 128u);
+
+#if defined(WAFEX_EXT_CACHE_TEST_ALLOC_PROBES) && WAFEX_EXT_CACHE_CAP >= 256u
+  // Reproducible cold-hole probe comparison: create a high-index hole while
+  // the cursor is at zero. The previous allocator inspected every occupied
+  // slot before reaching this hole; retirement now points the cursor to it.
+  cache->clock_hand = 0u;
+  const uint32_t hole_start = WAFEX_EXT_CACHE_CAP - 256u;
+  const uint64_t tail_pfn = 1000u + (WAFEX_EXT_CACHE_CAP - 1u) / 256u;
+  assert(WafexExtCacheInvalidatePhysRange(cache, tail_pfn, tail_pfn + 1u) ==
+         256u);
+#if !defined(WAFEX_EXT_CACHE_TEST_EXPECT_BASELINE)
+  assert(cache->clock_hand >= hole_start &&
+         cache->entries[cache->clock_hand].valid == 0u);
+#endif
+  prepare_one(cache, 1, 0x2100000ull, 9000u, 1, 0);
+  WafexExtCacheTestAllocProbeCount = 0u;
+  assert(hooks.install_block(hooks.opaque, 0x2100000ull, bytes, 4, 16, 0, &h,
+                             &slot, &fn, &cnt, &pers) ==
+         WafexPersistentBlockReady);
+  const uint32_t optimized_probes = WafexExtCacheTestAllocProbeCount;
+  const uint32_t baseline_probes = hole_start + 1u;
+  printf("ALLOC_SLOT_PROBES cap=%u baseline=%u observed=%u\n",
+         (unsigned)WAFEX_EXT_CACHE_CAP, (unsigned)baseline_probes,
+         (unsigned)optimized_probes);
+  fflush(stdout);
+#if defined(WAFEX_EXT_CACHE_TEST_EXPECT_BASELINE)
+  assert(optimized_probes == baseline_probes);
+#else
+  assert(optimized_probes == 1u);
+#endif
+#endif
 
   // 4. Range invalidation.
   uint64_t epoch = 0;
@@ -261,6 +299,9 @@ int main(void) {
 
   // 6. KernelWrite invalidation flushes all.
   st.queued[0].kind = WafexExtCacheInvKernelWrite;
+  st.queued[0].phys_pfn = 0u;
+  st.queued[0].va_start = 0u;
+  st.queued[0].va_end = 0u;
   st.queued_count = 1;
   assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
   assert(cache->active == 0u && st.live_count == 0u);

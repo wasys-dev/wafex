@@ -126,13 +126,13 @@ namespace {
     // result.
     EmitFPRValue(Context.Function, Context.IR, Op->ShiftScalar);
     Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract the low 64-bit shift count");
+    Context.Function.LocalTee(WasmScratchLocal0);
     Context.Function.I64Const(static_cast<int64_t>(RangeShift));
     Context.Function.I64ShrU();
     Context.Function.I64Eqz();
     Context.Function.If();
     EmitData();
-    EmitFPRValue(Context.Function, Context.IR, Op->ShiftScalar);
-    Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract the low 64-bit shift count");
+    Context.Function.LocalGet(WasmScratchLocal0);
     Context.Function.I32WrapI64();
     EmitLaneShift(Context.Function, LaneBytes, Kind);
     EmitResult();
