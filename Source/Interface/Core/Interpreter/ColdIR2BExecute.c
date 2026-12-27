@@ -293,6 +293,10 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
     if ((reserved & ~0x000fu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
   } else if (op == (uint8_t)WAFEX_CIR3_OP_CAS) {
     if ((reserved & ~0x003fu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+  } else if (op == (uint8_t)WAFEX_CIR3_OP_VEC_BSL) {
+    if (reserved >= (uint16_t)WAFEX_CIR3_VEC_SLOTS) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+  } else if (op == (uint8_t)WAFEX_CIR3_OP_VEC_ELEM) {
+    if (reserved >= 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
   } else if (reserved != 0u) {
     return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
   }
@@ -309,7 +313,8 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
       op != (uint8_t)WAFEX_CIR3_OP_VEC_EXTRACT_ELEM &&
       op != (uint8_t)WAFEX_CIR3_OP_VEC_INSERT_ELEM &&
       op != (uint8_t)WAFEX_CIR3_OP_VEC_SHIFT_I &&
-      op != (uint8_t)WAFEX_CIR3_OP_VEC_EXTR) {
+      op != (uint8_t)WAFEX_CIR3_OP_VEC_EXTR &&
+      op != (uint8_t)WAFEX_CIR3_OP_VEC_ELEM) {
     return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
   }
 
@@ -1225,20 +1230,20 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
   }
 
   if (op == (uint8_t)WAFEX_CIR3_OP_VEC_ALU_EXT) {
-    if (fm > 6u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (fm > 14u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
     if (imm != 0u || dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) {
       return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
     }
-    if (fm == 0u) {
+    if (fm == 0u || fm == 11u || fm == 12u) {
       if (width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
     } else if (!is_valid_mem_width(width)) {
       return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
     }
-    if (fm <= 4u) {
+    if (fm <= 4u || fm == 7u || fm == 8u || fm == 11u) {
       if (src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) {
         return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
       }
-    } else if (fm == 5u) {
+    } else if (fm == 5u || fm == 9u || fm == 10u || fm >= 12u) {
       if (src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 != 0u) {
         return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
       }
@@ -1247,6 +1252,34 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
       if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
         if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
         if (io_upward_use) *io_upward_use |= (1ULL << src);
+      }
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_BSL) {
+    if (width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+        src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_ELEM) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm > 1u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    const uint64_t nlanes = (uint64_t)(16u / width);
+    if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || imm >= nlanes) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (fm == 0u) {
+      if (reserved != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+      if (src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    } else {
+      if (src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || (uint64_t)reserved >= nlanes) {
+        return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
       }
     }
     return (uint32_t)WAFEX_CIR3_OK;
@@ -2152,7 +2185,7 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
         if (((al >> sh) & mask) == 0u) rlo |= (mask << sh);
         if (((ah >> sh) & mask) == 0u) rhi |= (mask << sh);
       }
-    } else {
+    } else if (fm == 6u) {
       const uint64_t mask = width_mask(width);
       const uint64_t lane = st->slots[src] & mask;
       const uint32_t np = (uint32_t)(8u / width);
@@ -2160,6 +2193,57 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
         rlo |= (lane << (i * (uint32_t)width * 8u));
       }
       rhi = rlo;
+    } else if (fm == 7u || fm == 8u || fm == 11u) {
+      uint32_t lerr = vec_ensure_loaded(st, src);
+      if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+      lerr = vec_ensure_loaded(st, src2);
+      if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+      const uint64_t al = st->vec_lo[src], ah = st->vec_hi[src];
+      const uint64_t bl = st->vec_lo[src2], bh = st->vec_hi[src2];
+      if (fm == 11u) {
+        rlo = al | ~bl;
+        rhi = ah | ~bh;
+      } else {
+        const uint64_t mask = width_mask(width);
+        const uint32_t np = (uint32_t)(8u / width);
+        for (uint32_t i = 0u; i < np; ++i) {
+          const uint32_t sh = i * (uint32_t)width * 8u;
+          const uint64_t ul = (al >> sh) & mask, vl = (bl >> sh) & mask;
+          const uint64_t uh = (ah >> sh) & mask, vh = (bh >> sh) & mask;
+          int cl = 0, ch = 0;
+          if (fm == 7u) { cl = (ul == vl); ch = (uh == vh); }
+          else {
+            cl = ((int64_t)sign_extend_val(ul, width) > (int64_t)sign_extend_val(vl, width));
+            ch = ((int64_t)sign_extend_val(uh, width) > (int64_t)sign_extend_val(vh, width));
+          }
+          if (cl) rlo |= (mask << sh);
+          if (ch) rhi |= (mask << sh);
+        }
+      }
+    } else {
+      const uint32_t lerr = vec_ensure_loaded(st, src);
+      if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+      const uint64_t al = st->vec_lo[src], ah = st->vec_hi[src];
+      if (fm == 12u) {
+        rlo = ~al;
+        rhi = ~ah;
+      } else {
+        const uint64_t mask = width_mask(width);
+        const uint32_t np = (uint32_t)(8u / width);
+        for (uint32_t i = 0u; i < np; ++i) {
+          const uint32_t sh = i * (uint32_t)width * 8u;
+          const uint64_t ul = (al >> sh) & mask, uh = (ah >> sh) & mask;
+          const int64_t sl = (int64_t)sign_extend_val(ul, width);
+          const int64_t shv = (int64_t)sign_extend_val(uh, width);
+          uint64_t ol = 0u, oh = 0u;
+          if (fm == 9u) { ol = (sl > 0) ? mask : 0u; oh = (shv > 0) ? mask : 0u; }
+          else if (fm == 10u) { ol = (sl < 0) ? mask : 0u; oh = (shv < 0) ? mask : 0u; }
+          else if (fm == 13u) { ol = (0ULL - ul) & mask; oh = (0ULL - uh) & mask; }
+          else { ol = (sl < 0 ? (0ULL - ul) : ul) & mask; oh = (shv < 0 ? (0ULL - uh) : uh) & mask; }
+          rlo |= (ol << sh);
+          rhi |= (oh << sh);
+        }
+      }
     }
     const uint32_t dbit = 1u << dst;
     st->vec_lo[dst] = rlo;
@@ -2207,6 +2291,58 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
     const uint32_t dbit = 1u << dst;
     st->vec_lo[dst] = rlo;
     st->vec_hi[dst] = rhi;
+    st->vec_loaded_mask |= dbit;
+    if (dst < 16u) st->vec_dirty_mask |= dbit;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_BSL) {
+    const uint8_t mslot = (uint8_t)read_u16_le(rec + 6);
+    uint32_t lerr = vec_ensure_loaded(st, src);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    lerr = vec_ensure_loaded(st, src2);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    lerr = vec_ensure_loaded(st, mslot);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    const uint64_t rlo = (st->vec_lo[src] & st->vec_lo[mslot]) | (st->vec_lo[src2] & ~st->vec_lo[mslot]);
+    const uint64_t rhi = (st->vec_hi[src] & st->vec_hi[mslot]) | (st->vec_hi[src2] & ~st->vec_hi[mslot]);
+    const uint32_t dbit = 1u << dst;
+    st->vec_lo[dst] = rlo;
+    st->vec_hi[dst] = rhi;
+    st->vec_loaded_mask |= dbit;
+    if (dst < 16u) st->vec_dirty_mask |= dbit;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_ELEM) {
+    uint32_t lerr = vec_ensure_loaded(st, src);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    uint8_t db[16];
+    const uint32_t dbit = 1u << dst;
+    if (fm == 0u) {
+      uint8_t sb[16];
+      write_u64_le(sb, st->vec_lo[src]);
+      write_u64_le(sb + 8u, st->vec_hi[src]);
+      const uint32_t soff = (uint32_t)imm * (uint32_t)width;
+      for (uint32_t k = 0u; k < 16u; ++k) {
+        db[k] = sb[soff + (k % (uint32_t)width)];
+      }
+    } else {
+      lerr = vec_ensure_loaded(st, src2);
+      if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+      uint8_t sb[16];
+      write_u64_le(db, st->vec_lo[src]);
+      write_u64_le(db + 8u, st->vec_hi[src]);
+      write_u64_le(sb, st->vec_lo[src2]);
+      write_u64_le(sb + 8u, st->vec_hi[src2]);
+      const uint32_t soff = (uint32_t)read_u16_le(rec + 6) * (uint32_t)width;
+      const uint32_t doff = (uint32_t)imm * (uint32_t)width;
+      for (uint32_t k = 0u; k < (uint32_t)width; ++k) {
+        db[doff + k] = sb[soff + k];
+      }
+    }
+    st->vec_lo[dst] = read_u64_le(db);
+    st->vec_hi[dst] = read_u64_le(db + 8u);
     st->vec_loaded_mask |= dbit;
     if (dst < 16u) st->vec_dirty_mask |= dbit;
     return (uint32_t)WAFEX_CIR3_OK;
