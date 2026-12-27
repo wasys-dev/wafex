@@ -177,6 +177,14 @@ namespace {
       X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
       return IndefiniteExt80();
     }
+    if (IsInfExt80(Right)) {
+      if (IsDenormalExt80(Left)) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
+      }
+      // x == 0 and x == 1 are handled above; 0 < x < 1 gives negative log2(x).
+      const uint8_t LogSign = (Words[2] & 0x7fffu) < 0x3fffu ? 1u : 0u;
+      return X80SoftFloat(YSign ^ LogSign, 0x7fff, UINT64_C(0x8000000000000000));
+    }
     if (IsDenormalExt80(Left) || IsDenormalExt80(Right)) {
       X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
     }
@@ -287,6 +295,10 @@ namespace {
     if (IsDenormalExt80(Left) || IsDenormalExt80(Right)) {
       X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
     }
+    if (IsInfExt80(Right)) {
+      // x == 0, x == -1, x < -1, and |x| == inf are handled above; no PE is raised on +/-inf.
+      return X80SoftFloat(SignExt80(Left) ^ SignExt80(Right), 0x7fff, UINT64_C(0x8000000000000000));
+    }
     ScopedSoftFloatState State {FCW, Frame, true};
     softfloat_state Working = State.State;
     Working.roundingMode = softfloat_round_near_even;
@@ -320,6 +332,11 @@ namespace {
       State.State.exceptionFlags |= Working.exceptionFlags;
     }
     const X80SoftFloat ResultX80(&State.State, Tmp);
+    if (ResultX80.Top.Exponent == 0 && ResultX80.Significand != 0) {
+      // For tiny nonzero x, y*log2(1+x) is strictly tiny and inexact even when
+      // higher-order terms underflow in binary128.
+      State.State.exceptionFlags |= softfloat_flag_underflow;
+    }
     bool ExactMatch = false;
     const bool RoundedUp = CompareF128RoundAway(Tmp, ResultX80, State.State, ExactMatch);
     const uint8_t Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
