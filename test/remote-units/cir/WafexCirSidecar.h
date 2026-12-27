@@ -187,6 +187,7 @@ struct WafexCirSidecar {
     uint32_t pad0;
     uint64_t force_jit_retry_asid;
     uint64_t force_jit_retry_pc;
+    uint64_t last_live_asid;
     uint32_t compile_window_open;
     uint32_t jit_busy;
     uint32_t cir_draft_valid;
@@ -504,6 +505,7 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
     sc->force_jit_retry_valid = 0u;
     sc->force_jit_retry_asid = 0ULL;
     sc->force_jit_retry_pc = 0ULL;
+    sc->last_live_asid = 0ULL;
     sc->cir_draft_valid = 0u;
     sc->cir_draft_guest_len = 0u;
     sc->cir_draft_len = 0u;
@@ -642,6 +644,7 @@ static inline int wafex_cir_register_cir3_internal(
         ++sc->stats.auth_rejects;
         return 0;
     }
+    sc->last_live_asid = asid;
     if ((uint64_t)(guest_len - 1u) > UINT64_MAX - pc) {
         ++sc->stats.auth_rejects;
         return 0;
@@ -809,6 +812,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
         ++sc->stats.auth_rejects;
         return 0;
     }
+    sc->last_live_asid = asid;
     if ((uint64_t)(guest_len - 1u) > UINT64_MAX - pc) {
         ++sc->stats.auth_rejects;
         return 0;
@@ -883,8 +887,12 @@ static inline int WafexCirSidecarShouldBypassCold(const struct WafexCirSidecar *
                                                   uint64_t pc) {
     if (!sc || !sc->enabled) return 0;
     if (sc->compile_bypass_cold) return 1;
-    if (sc->pending_promote_valid && sc->pending_promote_pc == pc) return 1;
-    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc) return 1;
+    if (sc->pending_promote_valid && sc->pending_promote_pc == pc &&
+        (sc->pending_promote_asid == 0ULL || sc->last_live_asid == 0ULL ||
+         sc->pending_promote_asid == sc->last_live_asid)) return 1;
+    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc &&
+        (sc->force_jit_retry_asid == 0ULL || sc->last_live_asid == 0ULL ||
+         sc->force_jit_retry_asid == sc->last_live_asid)) return 1;
     return 0;
 }
 
@@ -1086,7 +1094,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
         *out_stop = WafexInterrupted;
         return WAFEX_CIR_STEP_EXECUTED;
     }
-    if ((run->flags & 0x100ULL) != 0ULL) {
+    if ((run->flags & 0x100ULL) != 0ULL || frame[SnapshotFlags + 8u] != 0u) {
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
     uint64_t live_asid = 0ULL, live_gen = 0ULL, live_epoch = 0ULL;
@@ -1095,6 +1103,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
         live_asid == 0ULL) {
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
+    sc->last_live_asid = live_asid;
 
     const uint32_t slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
     if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) return WAFEX_CIR_STEP_FALLBACK_JIT;
@@ -1236,6 +1245,7 @@ static inline int WafexCirSidecarNoteJitInstalled(struct WafexCirSidecar *sc,
         live_asid == 0ULL) {
         return 0;
     }
+    sc->last_live_asid = live_asid;
     if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc &&
         (sc->force_jit_retry_asid == 0ULL || sc->force_jit_retry_asid == live_asid)) {
         sc->force_jit_retry_valid = 0u;
