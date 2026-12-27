@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/AnonymousMapping.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 
 #define CHECK(cond)                                                                  \
   do {                                                                               \
@@ -683,6 +685,59 @@ int main() {
       const bool HasExec = (Ranges[0].Base == SharedExecAlias || Ranges[1].Base == SharedExecAlias);
       CHECK(HasWrite && HasExec);
       CHECK(AddressSpace.GetTrackedCodePageCountFast() == 0);
+    }
+  }
+
+  // 7. NeedsCacheInvalidation must invalidate FlatWritePages and bump GlobalGuestMemoryEpoch
+  //    when write-tracking metadata (e.g. PrivateFileState) changes at the same HostBase.
+  {
+    using FEXCore::CPU::WasmGuestBacking;
+    std::FILE* TempFile = std::tmpfile();
+    CHECK(TempFile != nullptr);
+    const int TempFD = ::fileno(TempFile);
+    CHECK(TempFD >= 0);
+    CHECK(::ftruncate(TempFD, 4096) == 0);
+    auto FileMap = WasmGuestBacking::MapFile(TempFD, 0, 4096, /*Shared=*/false, /*WritableShared=*/false);
+    std::fclose(TempFile);
+    CHECK(FileMap.has_value());
+    CHECK(FileMap->Backing != nullptr);
+    CHECK(FileMap->FileSource != nullptr);
+    CHECK(FileMap->PrivateFileState != nullptr);
+
+    constexpr uint64_t TrackedPage = 0x20000ULL;
+    const uint64_t SameHostBase = FileMap->Backing->HostBase() + FileMap->DataOffset;
+    WasmGuestAddressSpace TrackingAS;
+
+    WasmGuestAddressSpace::Mapping Untracked {};
+    Untracked.Base = TrackedPage;
+    Untracked.Length = 4096ULL;
+    Untracked.Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+    Untracked.BackingBase = SameHostBase;
+    Untracked.BackingOwner = FileMap->Backing;
+    CHECK(TrackingAS.ReplaceMappings({&Untracked, 1}) == 0);
+
+    auto* FlatWP = TrackingAS.GetOrCreateFlatWritePages();
+    CHECK(FlatWP != nullptr);
+    FlatWP[TrackedPage >> 12].store(0x2002'0000ULL, std::memory_order_release);
+    const uint64_t EpochBefore = GlobalGuestMemoryEpoch.load(std::memory_order_acquire);
+
+    WasmGuestAddressSpace::Mapping Tracked = Untracked;
+    Tracked.FileSource = FileMap->FileSource;
+    Tracked.FileOffset = FileMap->FileOffset;
+    Tracked.PrivateFileState = FileMap->PrivateFileState;
+    Tracked.PrivateFileImageOffset = 0;
+
+    WasmGuestAddressSpace::PreparedMappings Prepared;
+    CHECK(TrackingAS.PrepareCurrentOverlays({&Tracked, 1}, /*EnablePermissions=*/true, Prepared) == 0);
+    CHECK(TrackingAS.PublishMappings(std::move(Prepared)) == 0);
+
+    CHECK(FlatWP[TrackedPage >> 12].load(std::memory_order_acquire) == 0);
+    CHECK(GlobalGuestMemoryEpoch.load(std::memory_order_acquire) > EpochBefore);
+    {
+      WasmGuestMemoryReadGuard ReadGuard;
+      const auto TrWrite = TrackingAS.TranslateWriteLocked(TrackedPage + 16, 4, ReadGuard);
+      CHECK(TrWrite.Kind == WasmGuestAddressSpace::CheckKind::None);
+      CHECK(TrWrite.RequiresWriteTracking);
     }
   }
 
