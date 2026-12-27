@@ -859,5 +859,94 @@ int main() {
     assert(WritePages[PageIdx].load(std::memory_order_acquire) == 0);
   }
 
+  // Dirty bit must be published before a concurrent guest store becomes visible,
+  // and WasmGuestMemoryRWSpinLock must preserve reader/writer mutual exclusion.
+  {
+    constexpr uint64_t Page = 0x640000ULL;
+    constexpr uint64_t AddressSpaceIdentity = 407;
+    constexpr uint32_t Iterations = 50000;
+    TrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
+    std::vector<uint8_t> Dirty;
+    bool AnyDirty = false;
+    assert(SnapshotAndClearTrackedDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(AnyDirty && IsTrackedGuestPageClean(Page, AddressSpaceIdentity));
+
+    std::atomic<uint32_t> Seq {0};
+    std::atomic<uint32_t> Done {0};
+    std::atomic<uint32_t> ObservedCleanAfterWrite {0};
+    std::thread Writer([&]() {
+      for (uint32_t i = 1; i <= Iterations; ++i) {
+        WasmGuestMemoryReadGuard ReadGuard;
+        bool WasTracked = false;
+        (void)MarkGuestDirtyRangeUnderReadLock(Page, sizeof(uint32_t), AddressSpaceIdentity, WasTracked);
+        assert(WasTracked);
+        Seq.store(i, std::memory_order_release);
+      }
+      Done.store(1, std::memory_order_release);
+    });
+    std::thread Observer([&]() {
+      uint32_t LastSeen = 0;
+      while (Done.load(std::memory_order_acquire) == 0 || Seq.load(std::memory_order_acquire) != LastSeen) {
+        const uint32_t Seen = Seq.load(std::memory_order_acquire);
+        if (Seen != LastSeen) {
+          LastSeen = Seen;
+          if (IsTrackedGuestPageClean(Page, AddressSpaceIdentity)) {
+            ObservedCleanAfterWrite.fetch_add(1, std::memory_order_relaxed);
+          }
+        }
+      }
+    });
+    Writer.join();
+    Observer.join();
+    assert(ObservedCleanAfterWrite.load() == 0);
+    UntrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
+  }
+  {
+    WasmGuestMemoryRWSpinLock Lock;
+    std::atomic<int32_t> ActiveReaders {0};
+    std::atomic<int32_t> ActiveWriters {0};
+    std::atomic<uint32_t> Violations {0};
+    std::atomic<bool> Stop {false};
+    constexpr uint32_t WriterIters = 10000;
+    std::thread R1([&]() {
+      while (!Stop.load(std::memory_order_relaxed)) {
+        const size_t S = Lock.LockRead();
+        if (ActiveWriters.load(std::memory_order_relaxed) != 0) {
+          Violations.fetch_add(1, std::memory_order_relaxed);
+        }
+        ActiveReaders.fetch_add(1, std::memory_order_relaxed);
+        ActiveReaders.fetch_sub(1, std::memory_order_relaxed);
+        Lock.UnlockRead(S);
+      }
+    });
+    std::thread R2([&]() {
+      while (!Stop.load(std::memory_order_relaxed)) {
+        const size_t S = Lock.LockRead();
+        if (ActiveWriters.load(std::memory_order_relaxed) != 0) {
+          Violations.fetch_add(1, std::memory_order_relaxed);
+        }
+        ActiveReaders.fetch_add(1, std::memory_order_relaxed);
+        ActiveReaders.fetch_sub(1, std::memory_order_relaxed);
+        Lock.UnlockRead(S);
+      }
+    });
+    std::thread W([&]() {
+      for (uint32_t i = 0; i < WriterIters; ++i) {
+        Lock.LockWrite();
+        const int32_t WPrev = ActiveWriters.fetch_add(1, std::memory_order_relaxed);
+        if (WPrev != 0 || ActiveReaders.load(std::memory_order_relaxed) != 0) {
+          Violations.fetch_add(1, std::memory_order_relaxed);
+        }
+        ActiveWriters.fetch_sub(1, std::memory_order_relaxed);
+        Lock.UnlockWrite();
+      }
+      Stop.store(true, std::memory_order_relaxed);
+    });
+    W.join();
+    R1.join();
+    R2.join();
+    assert(Violations.load() == 0);
+  }
+
   return 0;
 }
