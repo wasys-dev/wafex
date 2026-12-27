@@ -315,6 +315,9 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
   uint32_t WasmMaskALU = 0;
   uint32_t TotalOps = 0;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
+  const bool PostDispatchSnapshot = IsPost && dispatch_snapshot();
+  const bool EmitPostSnapshotMarkers = EmitSnapshotMarkers && PostDispatchSnapshot && memory_snapshot();
+  const bool RecordPostSnapshotOperations = PostDispatchSnapshot && report_snapshot_operations();
   // Track only the flag writers admitted by the straight-line memory
   // profile. FEX normalizes carry at ordinary exits, after a possible miss.
   bool NormalizeCarry = false;
@@ -327,30 +330,30 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
       (void)CodeNode;
       ++TotalOps;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-      if (IsPost && dispatch_snapshot()) {
-        if (EmitSnapshotMarkers && memory_snapshot()) {
-          switch (Op->Op) {
-          case FEXCore::IR::OP_ANDWITHFLAGS:
-          case FEXCore::IR::OP_TESTNZ:
-          case FEXCore::IR::OP_ADDWITHFLAGS: NormalizeCarry = true; break;
-          case FEXCore::IR::OP_SUBWITHFLAGS: NormalizeCarry = false; break;
-          case FEXCore::IR::OP_CARRYINVERT: NormalizeCarry = !NormalizeCarry; break;
-          case FEXCore::IR::OP_RMIFNZCV:
-            if ((IR.GetOp<FEXCore::IR::IROp_RmifNZCV>(CodeNode)->Mask & 0x2u) != 0) {
-              NormalizeCarry = false;
-            }
-            break;
-          case FEXCore::IR::OP_GUESTOPCODE:
-            if (ExpectedDecoded != 0 && EmittedMarkers == ExpectedDecoded &&
-                IsDanglingExitMarker(IR, BlockNode, CodeNode)) {
-              break;
-            }
-            record_snapshot_marker(IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode)->GuestEntryOffset, NormalizeCarry);
-            ++EmittedMarkers;
-            break;
-          default: break;
+      if (EmitPostSnapshotMarkers) {
+        switch (Op->Op) {
+        case FEXCore::IR::OP_ANDWITHFLAGS:
+        case FEXCore::IR::OP_TESTNZ:
+        case FEXCore::IR::OP_ADDWITHFLAGS: NormalizeCarry = true; break;
+        case FEXCore::IR::OP_SUBWITHFLAGS: NormalizeCarry = false; break;
+        case FEXCore::IR::OP_CARRYINVERT: NormalizeCarry = !NormalizeCarry; break;
+        case FEXCore::IR::OP_RMIFNZCV:
+          if ((IR.GetOp<FEXCore::IR::IROp_RmifNZCV>(CodeNode)->Mask & 0x2u) != 0) {
+            NormalizeCarry = false;
           }
+          break;
+        case FEXCore::IR::OP_GUESTOPCODE:
+          if (ExpectedDecoded != 0 && EmittedMarkers == ExpectedDecoded &&
+              IsDanglingExitMarker(IR, BlockNode, CodeNode)) {
+            break;
+          }
+          record_snapshot_marker(IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode)->GuestEntryOffset, NormalizeCarry);
+          ++EmittedMarkers;
+          break;
+        default: break;
         }
+      }
+      if (RecordPostSnapshotOperations) {
         const auto Name = FEXCore::IR::GetName(Op->Op);
         record_snapshot_op(Name.data(), Name.size());
       }
