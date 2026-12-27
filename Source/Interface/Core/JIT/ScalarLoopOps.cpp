@@ -1838,7 +1838,7 @@ void EmitDualStreamVectorCopyLoopPrefix(LoweringContext& Context, IR::Ref Block)
   const Register DstReg = Stores[0].Base;
   const Register SrcIdx = Loads[0].Index;
   const Register DstIdx = Stores[0].Index;
-  if (!IsGPR(SrcReg) || !IsGPR(DstReg)) {
+  if (!IsGPR(SrcReg) || !IsGPR(DstReg) || SrcReg == DstReg) {
     return;
   }
   if (AfXorSeen) {
@@ -1942,9 +1942,6 @@ void EmitDualStreamVectorCopyLoopPrefix(LoweringContext& Context, IR::Ref Block)
         return;
       }
       if (!SawSrcAdd && U.Out == SrcReg && U.Src == SrcReg) {
-        if (SrcReg == DstReg && U.StoreCountAt != NumLoads) {
-          return;
-        }
         if (U.StoreCountAt != 0U && U.StoreCountAt != NumLoads) {
           return;
         }
