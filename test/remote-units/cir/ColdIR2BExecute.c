@@ -1422,11 +1422,9 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
     const uint32_t invert_cf = (fm & 0x02u) ? 1u : 0u;
     uint32_t raw_cf = 0u;
     if (kind == 0u) { // LSL
-      if (wbits < 32u) {
-        raw_cf = (uint32_t)((res_val >> wbits) & 1u);
-      } else {
-        raw_cf = (uint32_t)(((src1_val & wmask) >> (wbits - cnt)) & 1u);
-      }
+      // Match ShiftFlagOps.cpp:88-106 for both untruncated i32 shifts and
+      // width-masked ShiftNzcv results (bit wbits == src1[wbits-cnt] if cnt<=wbits, else 0).
+      raw_cf = (cnt <= wbits) ? (uint32_t)(((src1_val & wmask) >> (wbits - cnt)) & 1u) : 0u;
     } else if (kind == 1u) { // LSR
       const uint32_t sh = cnt - 1u;
       raw_cf = (sh < wbits) ? (uint32_t)(((src1_val & wmask) >> sh) & 1u) : 0u;
