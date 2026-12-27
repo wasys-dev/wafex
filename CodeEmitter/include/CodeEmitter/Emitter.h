@@ -3223,16 +3223,22 @@ public:
 
   fextl::vector<uint8_t> FinalizeWithGlobals(std::span<const GlobalDef> ExtraGlobals) {
     size_t CodeSecSize = 0;
+    size_t FunctionSecSize = 0;
     if (!FunctionTypeIndices.empty()) {
       CodeSecSize = CodeBuffer::ULEB128Size(FunctionTypeIndices.size());
+      FunctionSecSize = CodeBuffer::ULEB128Size(FunctionTypeIndices.size());
       for (uint32_t i = 0; i < FunctionTypeIndices.size(); ++i) {
+        FunctionSecSize += CodeBuffer::ULEB128Size(FunctionTypeIndices[i]);
         const size_t EntrySize = HasCodeBody[i] ? CodeBodies[i].Size() : 3;
         CodeSecSize += CodeBuffer::ULEB128Size(EntrySize) + EntrySize;
       }
     }
 
     CodeBuffer Out;
-    Out.Reserve(512 + CodeSecSize + static_cast<size_t>(NonEmptyBranchHintCount) * 64);
+    // Include both function and code payloads: many small or empty functions
+    // can make the function section large even when CodeSecSize is modest.
+    Out.Reserve(512 + CodeSecSize + FunctionSecSize +
+                static_cast<size_t>(NonEmptyBranchHintCount) * 64);
     // Magic + version.
     Out.Emit32(0x6D736100);
     Out.Emit32(1);
