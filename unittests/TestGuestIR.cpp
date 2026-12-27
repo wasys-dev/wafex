@@ -1888,11 +1888,38 @@ int main(int argc, char** argv) {
     const uint8_t VecPhsubswCode[] = {0x66u, 0x0fu, 0x38u, 0x07u, 0xc1u, 0xc3u};  // phsubsw %xmm1,%xmm0; ret
     // H3 W423 real-FEX SSSE3/SSE4.1/SSE2 sequences (objdump + Intel silicon verified; -> 130 real-FEX exports!)
     const uint8_t VecPabsbCode[] = {0x66u, 0x0fu, 0x38u, 0x1cu, 0xc1u, 0xc3u};    // pabsb %xmm1,%xmm0; ret
-    const uint8_t VecPabswCode[] = {0x66u, 0x0fu, 0x38u, 0x1du, 0xc1u, 0xc3u};    // pabsw %xmm1,%xmm0; ret
-    const uint8_t VecPabsdCode[] = {0x66u, 0x0fu, 0x38u, 0x1eu, 0xc1u, 0xc3u};    // pabsd %xmm1,%xmm0; ret
-    const uint8_t VecPmulldCode[] = {0x66u, 0x0fu, 0x38u, 0x40u, 0xc1u, 0xc3u};   // pmulld %xmm1,%xmm0; ret
-    const uint8_t VecPmullwCode[] = {0x66u, 0x0fu, 0xd5u, 0xc1u, 0xc3u};          // pmullw %xmm1,%xmm0; ret
+    const uint8_t VecPabswW423Code[] = {0x66u, 0x0fu, 0x38u, 0x1du, 0xc1u, 0xc3u};    // pabsw %xmm1,%xmm0; ret
+    const uint8_t VecPabsdW423Code[] = {0x66u, 0x0fu, 0x38u, 0x1eu, 0xc1u, 0xc3u};    // pabsd %xmm1,%xmm0; ret
+    const uint8_t VecPmulldW423Code[] = {0x66u, 0x0fu, 0x38u, 0x40u, 0xc1u, 0xc3u};   // pmulld %xmm1,%xmm0; ret
+    const uint8_t VecPmullwW423Code[] = {0x66u, 0x0fu, 0xd5u, 0xc1u, 0xc3u};          // pmullw %xmm1,%xmm0; ret
     const uint8_t VecPunpcklbwCode[] = {0x66u, 0x0fu, 0x60u, 0xc1u, 0xc3u};       // punpcklbw %xmm1,%xmm0; ret
+    // H3 W424 real-FEX SSE4.1 min/max & CIR4 memcmp/minmax sequences (objdump + Intel silicon verified; -> 138 real-FEX exports!)
+    const uint8_t VecPminsdCode[] = {0x66u, 0x0fu, 0x38u, 0x39u, 0xc1u, 0xc3u};   // pminsd %xmm1,%xmm0; ret
+    const uint8_t VecPmaxsdCode[] = {0x66u, 0x0fu, 0x38u, 0x3du, 0xc1u, 0xc3u};   // pmaxsd %xmm1,%xmm0; ret
+    const uint8_t VecPminudCode[] = {0x66u, 0x0fu, 0x38u, 0x3bu, 0xc1u, 0xc3u};   // pminud %xmm1,%xmm0; ret
+    const uint8_t VecPmaxudCode[] = {0x66u, 0x0fu, 0x38u, 0x3fu, 0xc1u, 0xc3u};   // pmaxud %xmm1,%xmm0; ret
+    const uint8_t VecPminuwCode[] = {0x66u, 0x0fu, 0x38u, 0x3au, 0xc1u, 0xc3u};   // pminuw %xmm1,%xmm0; ret
+    const uint8_t VecPmaxuwCode[] = {0x66u, 0x0fu, 0x38u, 0x3eu, 0xc1u, 0xc3u};   // pmaxuw %xmm1,%xmm0; ret
+    const uint8_t Cir4MemcmpCode[] = {
+        0xf3u, 0x0fu, 0x6fu, 0x07u,             // movdqu (%rdi),%xmm0
+        0xf3u, 0x0fu, 0x6fu, 0x0eu,             // movdqu (%rsi),%xmm1
+        0x66u, 0x0fu, 0x74u, 0xc1u,             // pcmpeqb %xmm1,%xmm0
+        0x66u, 0x0fu, 0xd7u, 0xc0u,             // pmovmskb %xmm0,%eax
+        0x3du, 0xffu, 0xffu, 0x00u, 0x00u,      // cmp $0xffff,%eax
+        0x75u, 0x03u,                           // jne +3 (.Ldiff)
+        0x31u, 0xc0u,                           // xor %eax,%eax
+        0xc3u,                                  // ret
+        0xb8u, 0x01u, 0x00u, 0x00u, 0x00u,      // .Ldiff: mov $1,%eax
+        0xc3u,                                  // ret
+    };
+    const uint8_t Cir4MinMaxCode[] = {
+        0x39u, 0xd1u,                           // cmp %edx,%ecx
+        0x7du, 0x06u,                           // jge +6 (.Lmax)
+        0x66u, 0x0fu, 0x38u, 0x39u, 0xc1u,      // pminsd %xmm1,%xmm0
+        0xc3u,                                  // ret
+        0x66u, 0x0fu, 0x38u, 0x3du, 0xc1u,      // .Lmax: pmaxsd %xmm1,%xmm0
+        0xc3u,                                  // ret
+    };
     // H3 W392 multi-block CIR4 regions (acyclic diamond + 4-iter bounded countdown loop)
     const uint8_t DiamondCode[] = {
         0x48u, 0x39u, 0xf7u,                                                                 // cmp rdi,rsi
@@ -2067,11 +2094,19 @@ int main(int argc, char** argv) {
     const uint64_t EntryVecPhaddsw = S.CodeBase + 0xd50u;
     const uint64_t EntryVecPhsubsw = S.CodeBase + 0xd90u;
     const uint64_t EntryVecPabsb = S.CodeBase + 0xdd0u;
-    const uint64_t EntryVecPabsw = S.CodeBase + 0xe10u;
-    const uint64_t EntryVecPabsd = S.CodeBase + 0xe50u;
-    const uint64_t EntryVecPmulld = S.CodeBase + 0xe90u;
-    const uint64_t EntryVecPmullw = S.CodeBase + 0xed0u;
+    const uint64_t EntryVecPabswW423 = S.CodeBase + 0xe10u;
+    const uint64_t EntryVecPabsdW423 = S.CodeBase + 0xe50u;
+    const uint64_t EntryVecPmulldW423 = S.CodeBase + 0xe90u;
+    const uint64_t EntryVecPmullwW423 = S.CodeBase + 0xed0u;
     const uint64_t EntryVecPunpcklbw = S.CodeBase + 0xf10u;
+    const uint64_t EntryVecPminsd = S.CodeBase + 0xf50u;
+    const uint64_t EntryVecPmaxsd = S.CodeBase + 0xf90u;
+    const uint64_t EntryVecPminud = S.CodeBase + 0xfd0u;
+    const uint64_t EntryVecPmaxud = S.CodeBase + 0x710u;
+    const uint64_t EntryVecPminuw = S.CodeBase + 0x750u;
+    const uint64_t EntryVecPmaxuw = S.CodeBase + 0x790u;
+    const uint64_t EntryCir4Memcmp = S.CodeBase + 0x510u;
+    const uint64_t EntryCir4MinMax = S.CodeBase + 0x550u;
     std::memcpy(S.CodePage + 0x00u, AddRetCode, sizeof(AddRetCode));
     std::memcpy(S.CodePage + 0x40u, CondCode, sizeof(CondCode));
     std::memcpy(S.CodePage + 0x80u, StoreRetCode, sizeof(StoreRetCode));
@@ -2198,11 +2233,19 @@ int main(int argc, char** argv) {
     std::memcpy(S.CodePage + 0xd50u, VecPhaddswCode, sizeof(VecPhaddswCode));
     std::memcpy(S.CodePage + 0xd90u, VecPhsubswCode, sizeof(VecPhsubswCode));
     std::memcpy(S.CodePage + 0xdd0u, VecPabsbCode, sizeof(VecPabsbCode));
-    std::memcpy(S.CodePage + 0xe10u, VecPabswCode, sizeof(VecPabswCode));
-    std::memcpy(S.CodePage + 0xe50u, VecPabsdCode, sizeof(VecPabsdCode));
-    std::memcpy(S.CodePage + 0xe90u, VecPmulldCode, sizeof(VecPmulldCode));
-    std::memcpy(S.CodePage + 0xed0u, VecPmullwCode, sizeof(VecPmullwCode));
+    std::memcpy(S.CodePage + 0xe10u, VecPabswW423Code, sizeof(VecPabswW423Code));
+    std::memcpy(S.CodePage + 0xe50u, VecPabsdW423Code, sizeof(VecPabsdW423Code));
+    std::memcpy(S.CodePage + 0xe90u, VecPmulldW423Code, sizeof(VecPmulldW423Code));
+    std::memcpy(S.CodePage + 0xed0u, VecPmullwW423Code, sizeof(VecPmullwW423Code));
     std::memcpy(S.CodePage + 0xf10u, VecPunpcklbwCode, sizeof(VecPunpcklbwCode));
+    std::memcpy(S.CodePage + 0xf50u, VecPminsdCode, sizeof(VecPminsdCode));
+    std::memcpy(S.CodePage + 0xf90u, VecPmaxsdCode, sizeof(VecPmaxsdCode));
+    std::memcpy(S.CodePage + 0xfd0u, VecPminudCode, sizeof(VecPminudCode));
+    std::memcpy(S.CodePage + 0x710u, VecPmaxudCode, sizeof(VecPmaxudCode));
+    std::memcpy(S.CodePage + 0x750u, VecPminuwCode, sizeof(VecPminuwCode));
+    std::memcpy(S.CodePage + 0x790u, VecPmaxuwCode, sizeof(VecPmaxuwCode));
+    std::memcpy(S.CodePage + 0x510u, Cir4MemcmpCode, sizeof(Cir4MemcmpCode));
+    std::memcpy(S.CodePage + 0x550u, Cir4MinMaxCode, sizeof(Cir4MinMaxCode));
 
     struct LocalSigDelegator final : public FEXCore::SignalDelegator {};
     struct LocalSysHandler final : public FEXCore::HLE::SyscallHandler {
@@ -2512,16 +2555,28 @@ int main(int argc, char** argv) {
     CheckExp("VecPhsubsw", VecPhsubswExp);
     const auto VecPabsbExp = ExportFn(EntryVecPabsb, sizeof(VecPabsbCode));
     CheckExp("VecPabsb", VecPabsbExp);
-    const auto VecPabswExp = ExportFn(EntryVecPabsw, sizeof(VecPabswCode));
-    CheckExp("VecPabsw", VecPabswExp);
-    const auto VecPabsdExp = ExportFn(EntryVecPabsd, sizeof(VecPabsdCode));
-    CheckExp("VecPabsd", VecPabsdExp);
-    const auto VecPmulldExp = ExportFn(EntryVecPmulld, sizeof(VecPmulldCode));
-    CheckExp("VecPmulld", VecPmulldExp);
-    const auto VecPmullwExp = ExportFn(EntryVecPmullw, sizeof(VecPmullwCode));
-    CheckExp("VecPmullw", VecPmullwExp);
+    const auto VecPabswW423Exp = ExportFn(EntryVecPabswW423, sizeof(VecPabswW423Code));
+    CheckExp("VecPabswW423", VecPabswW423Exp);
+    const auto VecPabsdW423Exp = ExportFn(EntryVecPabsdW423, sizeof(VecPabsdW423Code));
+    CheckExp("VecPabsdW423", VecPabsdW423Exp);
+    const auto VecPmulldW423Exp = ExportFn(EntryVecPmulldW423, sizeof(VecPmulldW423Code));
+    CheckExp("VecPmulldW423", VecPmulldW423Exp);
+    const auto VecPmullwW423Exp = ExportFn(EntryVecPmullwW423, sizeof(VecPmullwW423Code));
+    CheckExp("VecPmullwW423", VecPmullwW423Exp);
     const auto VecPunpcklbwExp = ExportFn(EntryVecPunpcklbw, sizeof(VecPunpcklbwCode));
     CheckExp("VecPunpcklbw", VecPunpcklbwExp);
+    const auto VecPminsdExp = ExportFn(EntryVecPminsd, sizeof(VecPminsdCode));
+    CheckExp("VecPminsd", VecPminsdExp);
+    const auto VecPmaxsdExp = ExportFn(EntryVecPmaxsd, sizeof(VecPmaxsdCode));
+    CheckExp("VecPmaxsd", VecPmaxsdExp);
+    const auto VecPminudExp = ExportFn(EntryVecPminud, sizeof(VecPminudCode));
+    CheckExp("VecPminud", VecPminudExp);
+    const auto VecPmaxudExp = ExportFn(EntryVecPmaxud, sizeof(VecPmaxudCode));
+    CheckExp("VecPmaxud", VecPmaxudExp);
+    const auto VecPminuwExp = ExportFn(EntryVecPminuw, sizeof(VecPminuwCode));
+    CheckExp("VecPminuw", VecPminuwExp);
+    const auto VecPmaxuwExp = ExportFn(EntryVecPmaxuw, sizeof(VecPmaxuwCode));
+    CheckExp("VecPmaxuw", VecPmaxuwExp);
 
     // Multi-block CIR4 export context (CONFIG_MULTIBLOCK="1", restored to "0" immediately after).
     Wafex::ColdIR::ColdIR2BExportResult DiamondExp {};
@@ -2532,6 +2587,8 @@ int main(int argc, char** argv) {
     Wafex::ColdIR::ColdIR2BExportResult Cir4MemchrExp {};
     Wafex::ColdIR::ColdIR2BExportResult Cir4CasBranchExp {};
     Wafex::ColdIR::ColdIR2BExportResult Cir4VecStoreDiamondExp {};
+    Wafex::ColdIR::ColdIR2BExportResult Cir4MemcmpExp {};
+    Wafex::ColdIR::ColdIR2BExportResult Cir4MinMaxExp {};
     {
       FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
       FEXCore::HostFeatures HF4 = FEX::FetchHostFeatures();
@@ -2594,6 +2651,10 @@ int main(int argc, char** argv) {
       CheckExp("Cir4CasBranch", Cir4CasBranchExp);
       Cir4VecStoreDiamondExp = ExportCir4(EntryCir4VecStoreDiamond, sizeof(Cir4VecStoreDiamondCode));
       CheckExp("Cir4VecStoreDiamond", Cir4VecStoreDiamondExp);
+      Cir4MemcmpExp = ExportCir4(EntryCir4Memcmp, sizeof(Cir4MemcmpCode));
+      CheckExp("Cir4Memcmp", Cir4MemcmpExp);
+      Cir4MinMaxExp = ExportCir4(EntryCir4MinMax, sizeof(Cir4MinMaxCode));
+      CheckExp("Cir4MinMax", Cir4MinMaxExp);
       Cir4Ctx->DestroyThread(Cir4Thread);
       Cir4Ctx.reset();
       FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
@@ -4191,11 +4252,31 @@ int main(int argc, char** argv) {
         CHECK(Xmm[0][0] == ExpLo && Xmm[0][1] == ExpHi && (Run.flags & KeepFlags) == KeepFlags);
       };
       RunW423(EntryVecPabsb, VecPabsbCode, sizeof(VecPabsbCode), VecPabsbExp, 0x0102030480007f01ULL, 0x0224466876543210ULL);
-      RunW423(EntryVecPabsw, VecPabswCode, sizeof(VecPabswCode), VecPabswExp, 0x0102030480007fffULL, 0x0124456876543210ULL);
-      RunW423(EntryVecPabsd, VecPabsdCode, sizeof(VecPabsdCode), VecPabsdExp, 0x010203047fff8001ULL, 0x0123456876543210ULL);
-      RunW423(EntryVecPmulld, VecPmulldCode, sizeof(VecPmulldCode), VecPmulldExp, 0x84047afc00007fffULL, 0x350687405618cf00ULL);
-      RunW423(EntryVecPmullw, VecPmullwCode, sizeof(VecPmullwCode), VecPmullwExp, 0x01027afc00007fffULL, 0x3cb087406db0cf00ULL);
+      RunW423(EntryVecPabswW423, VecPabswW423Code, sizeof(VecPabswW423Code), VecPabswW423Exp, 0x0102030480007fffULL, 0x0124456876543210ULL);
+      RunW423(EntryVecPabsdW423, VecPabsdW423Code, sizeof(VecPabsdW423Code), VecPabsdW423Exp, 0x010203047fff8001ULL, 0x0123456876543210ULL);
+      RunW423(EntryVecPmulldW423, VecPmulldW423Code, sizeof(VecPmulldW423Code), VecPmulldW423Exp, 0x84047afc00007fffULL, 0x350687405618cf00ULL);
+      RunW423(EntryVecPmullwW423, VecPmullwW423Code, sizeof(VecPmullwW423Code), VecPmullwW423Exp, 0x01027afc00007fffULL, 0x3cb087406db0cf00ULL);
       RunW423(EntryVecPunpcklbw, VecPunpcklbwCode, sizeof(VecPunpcklbwCode), VecPunpcklbwExp, 0x808000007f00ff01ULL, 0x0180020103ff047fULL);
+      // H3 W424 end-to-end SSE4.1 min/max (Intel silicon-verified)
+      const uint64_t Ma[2] = {0x800000007fffffffULL, 0xffffffff00000001ULL};
+      const uint64_t Mb[2] = {0x0000000180000001ULL, 0x00000000fffffffeULL};
+      auto RunW424 = [&](uint64_t Entry, const uint8_t* Code, size_t CodeSz,
+                         const Wafex::ColdIR::ColdIR2BExportResult& Exp, uint64_t ExpLo, uint64_t ExpHi) {
+        CHECK(WafexCirSidecarRegisterRecordEx(&Sc, Entry, Code, static_cast<uint32_t>(CodeSz),
+                                              Exp.Cir3Bytes.data(), static_cast<uint32_t>(Exp.Cir3Bytes.size()),
+                                              WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+        std::memcpy(Xmm[0], Ma, 16u); std::memcpy(Xmm[1], Mb, 16u);
+        Gpr[4] = Rsp0; std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+        Run.pc = Entry; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+        CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Code, static_cast<uint32_t>(CodeSz), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+        CHECK(Xmm[0][0] == ExpLo && Xmm[0][1] == ExpHi && (Run.flags & KeepFlags) == KeepFlags);
+      };
+      RunW424(EntryVecPminsd, VecPminsdCode, sizeof(VecPminsdCode), VecPminsdExp, 0x8000000080000001ULL, 0xfffffffffffffffeULL);
+      RunW424(EntryVecPmaxsd, VecPmaxsdCode, sizeof(VecPmaxsdCode), VecPmaxsdExp, 0x000000017fffffffULL, 0x0000000000000001ULL);
+      RunW424(EntryVecPminud, VecPminudCode, sizeof(VecPminudCode), VecPminudExp, 0x000000017fffffffULL, 0x0000000000000001ULL);
+      RunW424(EntryVecPmaxud, VecPmaxudCode, sizeof(VecPmaxudCode), VecPmaxudExp, 0x8000000080000001ULL, 0xfffffffffffffffeULL);
+      RunW424(EntryVecPminuw, VecPminuwCode, sizeof(VecPminuwCode), VecPminuwExp, 0x000000007fff0001ULL, 0x0000000000000001ULL);
+      RunW424(EntryVecPmaxuw, VecPmaxuwCode, sizeof(VecPmaxuwCode), VecPmaxuwExp, 0x800000018000ffffULL, 0xfffffffffffffffeULL);
     }
 
     // (xxv) Real-FEX multi-block CIR4 immediate cmp (cmp rax, 0x10; je .Lhit; add rbx, 1; ret; .Lhit: add rbx, 7; ret)
@@ -4348,6 +4429,41 @@ int main(int argc, char** argv) {
     CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Cir4VecStoreDiamondCode, sizeof(Cir4VecStoreDiamondCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
     std::memcpy(VsOut, S.DataPage + 0x130u, 16u);
     CHECK(VsOut[0] == 0xaaaabbbbccccddddULL && VsOut[1] == 0x1122334455667788ULL && Run.pc == RetTarget);
+
+    // (xxix) H3 W424 real-FEX CIR4 memcmp-style 16-byte compare-and-branch & conditional pminsd/pmaxsd
+    CHECK(Cir4MemcmpExp.Cir3Bytes.size() >= 4u && std::memcmp(Cir4MemcmpExp.Cir3Bytes.data(), "CIR4", 4u) == 0);
+    CHECK(WafexCirSidecarRegisterCir4Ex(&Sc, EntryCir4Memcmp, Cir4MemcmpCode, sizeof(Cir4MemcmpCode),
+                                        Cir4MemcmpExp.Cir3Bytes.data(), static_cast<uint32_t>(Cir4MemcmpExp.Cir3Bytes.size()),
+                                        Cir4MemcmpExp.GuestInsns, WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    for (size_t i = 0u; i < 16u; ++i) { S.DataPage[0x140u + i] = static_cast<uint8_t>(i + 1u); S.DataPage[0x160u + i] = static_cast<uint8_t>(i + 1u); }
+    Gpr[7] = S.DataBase + 0x140u; Gpr[6] = S.DataBase + 0x160u; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryCir4Memcmp; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Cir4MemcmpCode, sizeof(Cir4MemcmpCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == 0ULL && Run.pc == RetTarget);
+    S.DataPage[0x160u + 15u] ^= 1u;
+    Gpr[7] = S.DataBase + 0x140u; Gpr[6] = S.DataBase + 0x160u; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryCir4Memcmp; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Cir4MemcmpCode, sizeof(Cir4MemcmpCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == 1ULL && Run.pc == RetTarget);
+
+    CHECK(Cir4MinMaxExp.Cir3Bytes.size() >= 4u && std::memcmp(Cir4MinMaxExp.Cir3Bytes.data(), "CIR4", 4u) == 0);
+    CHECK(WafexCirSidecarRegisterCir4Ex(&Sc, EntryCir4MinMax, Cir4MinMaxCode, sizeof(Cir4MinMaxCode),
+                                        Cir4MinMaxExp.Cir3Bytes.data(), static_cast<uint32_t>(Cir4MinMaxExp.Cir3Bytes.size()),
+                                        Cir4MinMaxExp.GuestInsns, WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    const uint64_t C4a[2] = {0x800000007fffffffULL, 0xffffffff00000001ULL};
+    const uint64_t C4b[2] = {0x0000000180000001ULL, 0x00000000fffffffeULL};
+    Gpr[1] = 0xffffffffULL; Gpr[2] = 0ULL; std::memcpy(Xmm[0], C4a, 16u); std::memcpy(Xmm[1], C4b, 16u); Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryCir4MinMax; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Cir4MinMaxCode, sizeof(Cir4MinMaxCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Xmm[0][0] == 0x8000000080000001ULL && Xmm[0][1] == 0xfffffffffffffffeULL && Run.pc == RetTarget);
+    Gpr[1] = 0ULL; Gpr[2] = 0xffffffffULL; std::memcpy(Xmm[0], C4a, 16u); std::memcpy(Xmm[1], C4b, 16u); Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryCir4MinMax; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Cir4MinMaxCode, sizeof(Cir4MinMaxCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Xmm[0][0] == 0x000000017fffffffULL && Xmm[0][1] == 0x0000000000000001ULL && Run.pc == RetTarget);
 
     std::printf("[PASS] TestGuestIR Production CIR Real-FEX Cold Path: add_b=%zu cond_b=%zu store_b=%zu cqo_b=%zu pushpop_b=%zu lea_b=%zu shlcl_b=%zu mstore_b=%zu cmov_b=%zu adc_b=%zu imul_b=%zu movsxd_b=%zu negnot_b=%zu shrcl_b=%zu setne_b=%zu diamond_cir4_b=%zu loop_cir4_b=%zu sbb_b=%zu incdeccf_b=%zu bswap_b=%zu btimm_b=%zu div64_b=%zu cir4_immcmp_b=%zu cir4_memdiamond_b=%zu cir4_jrcxz_b=%zu cqo_clobber_rejected=1 inval_pfn=1 inval_gen=1 inval_asid=1 byte_tamper=1 mstore_zero_partial=1 div_zero_trap=1 md_fault_rollback=1 cir_exec=%llu insns=%llu cir4_exec=%llu cir4_insns=%llu cir4_exports=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
                 AddExp.Cir3Bytes.size(), CondExp.Cir3Bytes.size(), StoreExp.Cir3Bytes.size(),
