@@ -1049,6 +1049,17 @@ int main(int argc, char** argv) {
         FEXCore::GuestArch::X86_64, X86AbsCode, sizeof(X86AbsCode), 0x162000, 0x162000);
     CHECK(RX86Abs.Success && !RX86Abs.WasmModuleBytes.empty());
     WriteFile(OutDir + "/fexir_x86_64_abs.wasm", RX86Abs.WasmModuleBytes);
+
+    // A full region may fold CQO into IDIV. The quotient is still 64 bits.
+    const uint8_t Wide[] = {0x48, 0x99, 0x48, 0xf7, 0xf9, 0x0f, 0x05}; // cqo; idiv rcx; syscall
+    const uint8_t Byte[] = {0xf6, 0xf9, 0x0f, 0x05};                   // idiv cl; syscall
+    // Compile at the same address to exercise replacement of a longer input.
+    for (bool IsByte : {false, true}) {
+      auto Div = Compiler.CompileRegion(FEXCore::GuestArch::X86_64, IsByte ? Byte : Wide,
+                                        IsByte ? sizeof(Byte) : sizeof(Wide), 0x163000, 0x163000);
+      CHECK(Div.Success && !Div.WasmModuleBytes.empty());
+      WriteFile(OutDir + (IsByte ? "/idiv-byte.wasm" : "/idiv-wide.wasm"), Div.WasmModuleBytes);
+    }
   }
 
   // 32. OP_WASMTHREEWAYCMP + Relaxed SIMD FMA
