@@ -107,6 +107,33 @@ static void check_idiv(uint8_t w, uint64_t hi, uint64_t lo, uint64_t d,
   }
 }
 
+static void check_idiv_no_upper(uint8_t w, uint64_t lo, uint64_t d,
+                                uint32_t exp_status, uint64_t exp_q, uint64_t exp_r) {
+  const uint64_t kEntry = 0x1000ULL, kFt = 0x1008ULL;
+  uint8_t buf[256], frame[SnapshotFrameSize];
+  TestMem mem;
+  WafexColdIR2BResult res;
+  memset(&mem, 0, sizeof(mem));
+  mem.base = 0x20000ULL;
+  const size_t len = init_hdr3(buf, kEntry, kFt, 3u);
+  emit_rec3(buf, 0u, (uint8_t)WAFEX_CIR3_OP_DIV_REM, w, 62u, 0u, 1u, 0x20u, 0u, 0u);
+  emit_rec3(buf, 1u, (uint8_t)WAFEX_CIR3_OP_DIV_REM, w, 2u, 0u, 1u, 0x60u, 0u, 0u);
+  emit_rec3(buf, 2u, (uint8_t)WAFEX_CIR3_OP_COPY, (w < 4u ? 4u : w), 0u, 62u, 0u, 0u, 0u, 0u);
+  seed_frame(frame, kEntry);
+  wr64(frame + SnapshotGpr + 0u * 8u, lo);
+  wr64(frame + SnapshotGpr + 1u * 8u, d);
+  wr64(frame + SnapshotGpr + 2u * 8u, 0x5555555555555555ULL);
+  assert(run_one(buf, len, frame, &mem, &res) == exp_status);
+  if (exp_status == (uint32_t)WAFEX_CIR3_OK) {
+    assert(rd64(frame + SnapshotGpr + 0u * 8u) == exp_q);
+    assert(rd64(frame + SnapshotGpr + 2u * 8u) == exp_r);
+  } else {
+    assert(rd64(frame + SnapshotGpr + 0u * 8u) == lo);
+    assert(rd64(frame + SnapshotGpr + 1u * 8u) == d);
+    assert(rd64(frame + SnapshotGpr + 2u * 8u) == 0x5555555555555555ULL);
+  }
+}
+
 int main(void) {
   const uint64_t kEntry = 0x1000ULL, kFt = 0x1008ULL;
   uint8_t buf[256], frame[SnapshotFrameSize];
@@ -184,6 +211,16 @@ int main(void) {
     emit_rec3(buf, 0u, (uint8_t)WAFEX_CIR3_OP_DIV_REM, 8u, 0u, 0u, 1u, 0xa2u, 2u, 0u);
     assert(run_one(buf, len, frame, &mem, &res) == (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE);
   }
+
+  // 4) H3 W437: signed no-Upper DivRem (RA-folded cqo; idiv rcx / cdq; idiv ecx).
+  check_idiv_no_upper(8u, (uint64_t)(-10LL), 3ULL, WAFEX_CIR3_OK, (uint64_t)(-3LL), (uint64_t)(-1LL));
+  check_idiv_no_upper(8u, 0x8000000000000000ULL, 1ULL, WAFEX_CIR3_OK, 0x8000000000000000ULL, 0ULL);
+  check_idiv_no_upper(8u, 0x8000000000000000ULL, ~0ULL, WAFEX_CIR3_ERR_DIV_FAULT, 0ULL, 0ULL);
+  check_idiv_no_upper(8u, 7ULL, 0ULL, WAFEX_CIR3_ERR_DIV_FAULT, 0ULL, 0ULL);
+  check_idiv_no_upper(4u, (uint64_t)(uint32_t)(-10), 3ULL, WAFEX_CIR3_OK, (uint64_t)(uint32_t)(-3), (uint64_t)(uint32_t)(-1));
+  check_idiv_no_upper(4u, 0x80000000ULL, 1ULL, WAFEX_CIR3_OK, 0x80000000ULL, 0ULL);
+  check_idiv_no_upper(4u, 0x80000000ULL, 0xffffffffULL, WAFEX_CIR3_ERR_DIV_FAULT, 0ULL, 0ULL);
+  check_idiv_no_upper(4u, 7ULL, 0ULL, WAFEX_CIR3_ERR_DIV_FAULT, 0ULL, 0ULL);
 
   printf("PASS H3-w428-idiv-upper-and-ctx-test\n");
   return 0;

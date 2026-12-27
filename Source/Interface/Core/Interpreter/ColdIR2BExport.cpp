@@ -339,6 +339,8 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
   // Maps dst slot -> (src slot, width_bytes) when dst == Ashr(src, wbits-1) (cdq/cqo).
   std::array<std::pair<uint8_t, uint8_t>, 64> SlotSignExtSrc{};
   std::array<bool, 64> SlotHasSignExt{};
+  // Tracks low sign-extend width (OP_SBFE lsb=0, Width=8 or 16) for x86 IDIV r/m8 detection.
+  std::array<uint8_t, 64> SlotSbfeLowWidth{};
 
   // Track recent EntrypointOffset constant def so CALL rel32 folds cleanly.
   std::optional<std::pair<uint8_t, uint64_t>> LastEpOffsetDef;
@@ -351,6 +353,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     if (WrittenDst < 64u) {
       SlotIsZero[WrittenDst] = false;
       SlotHasSignExt[WrittenDst] = false;
+      SlotSbfeLowWidth[WrittenDst] = 0u;
       // Invalidate any derived sign-extension (e.g. cqo; mov rax, rbx; idiv rcx)
       // whose source slot was just overwritten.
       for (size_t s = 0; s < 64u; ++s) {
@@ -1710,6 +1713,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         LRec.FlagsMode |= kCir3FlagSignExtend;
         LRec.Dst = *Dst;
         if (IsTempSlot(*Dst)) DefinedTempMask |= TempBit(*Dst);
+        if (*Dst < 64u) {
+          SlotSbfeLowWidth[*Dst] = (Sb->Width == 8u || Sb->Width == 16u) ? static_cast<uint8_t>(Sb->Width) : 0u;
+        }
         LastLoadRecIdx.reset(); LastLoadDstSlot.reset();
         break;
       }
@@ -1729,6 +1735,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           *Dst < 64u && *Src != *Dst) {
         SlotHasSignExt[*Dst] = true;
         SlotSignExtSrc[*Dst] = {*Src, *W};
+      }
+      if (Sb->lsb == 0u && (Sb->Width == 8u || Sb->Width == 16u) && *Dst < 64u) {
+        SlotSbfeLowWidth[*Dst] = static_cast<uint8_t>(Sb->Width);
       }
       if (LastLoadDstSlot.has_value() && (*Dst == *LastLoadDstSlot || *Src == *LastLoadDstSlot)) {
         LastLoadRecIdx.reset(); LastLoadDstSlot.reset();
@@ -2088,6 +2097,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       const bool SrcSext = (*Src < 64u) && SlotHasSignExt[*Src] &&
                            SlotSignExtSrc[*Src].second == *W;
       const auto SrcSextInfo = SrcSext ? SlotSignExtSrc[*Src] : std::pair<uint8_t, uint8_t>{};
+      const uint8_t SrcSbfeLowW = (*Src < 64u && *W >= 4u) ? SlotSbfeLowWidth[*Src] : 0u;
       if (!(*W == 8u && *Dst == *Src)) {
         if (auto E = Emit(Cir3Op::Copy, *W, *Dst, *Src, 0u, 0u, 0u); !E.empty()) return Reject(Input.EntryRIP, std::move(E), "Copy");
       }
@@ -2095,6 +2105,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         SlotIsZero[*Dst] = SrcZero;
         SlotHasSignExt[*Dst] = SrcSext;
         if (SrcSext) SlotSignExtSrc[*Dst] = SrcSextInfo;
+        SlotSbfeLowWidth[*Dst] = SrcSbfeLowW;
       }
       break;
     }
@@ -3775,11 +3786,52 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       const auto OutRW = IsSigned ? IR.GetOp<FEXCore::IR::IROp_Div>(CN)->OutRemainder : IR.GetOp<FEXCore::IR::IROp_UDiv>(CN)->OutRemainder;
       const auto LowerSlot = TryResolveRegSlot(IR, LowerW);
       if (!LowerSlot) return Reject(Input.EntryRIP, "unsupported_div_lower", OpName);
-      if (UpperW.IsInvalid() && ((!IsSigned && *W == 2u) || (IsSigned && *W == 8u))) {
-        // DivisionOps.cpp:365-372: x86 DIV r/m8 emits OP_UDIV i16Bit w/ no Upper and
-        // IDIV r/m8 emits OP_DIV i64Bit w/ no Upper; both require an 8-bit #DE
-        // quotient-bounds check before committing AL/AH. Fail closed to JIT.
-        return Reject(Input.EntryRIP, "unsupported_x86_byte_div", OpName);
+      const auto QSlot = OutQW.IsInvalid() ? std::optional<uint8_t>{} : TryResolveRegSlot(IR, OutQW);
+      const auto RSlot = OutRW.IsInvalid() ? std::optional<uint8_t>{} : TryResolveRegSlot(IR, OutRW);
+      const auto DivC = TryResolveInlineConst(IR, DivW, Input.EntryRIP);
+      const auto DivSlot = DivC ? std::optional<uint8_t>{} : TryResolveRegSlot(IR, DivW);
+      if (UpperW.IsInvalid()) {
+        // x86 DIV r/m8 emits OP_UDIV i16Bit w/ no Upper (OpcodeDispatcher.cpp:4099-4106);
+        // DIV r/m16 always supplies DX and RegisterAllocationPass.cpp:514 only folds
+        // Upper for i32Bit/i64Bit. Fail closed to JIT for 8-bit #DE semantics.
+        if (!IsSigned && *W == 2u) {
+          return Reject(Input.EntryRIP, "unsupported_x86_byte_div", OpName);
+        }
+        // x86 IDIV r/m8 emits OP_DIV i64Bit w/ no Upper, OP_SBFE(16,0) Lower,
+        // OP_SBFE(8,0) Divisor, and merges Q/R via OP_BFI(8,8,Q,R)
+        // (OpcodeDispatcher.cpp:4144-4153). By contrast, cqo; idiv rcx folds Upper
+        // to Invalid in RegisterAllocationPass.cpp:514-522 without either signature.
+        if (IsSigned && *W == 8u) {
+          const bool ByteIdivOperands =
+              (*LowerSlot < 64u && SlotSbfeLowWidth[*LowerSlot] == 16u) &&
+              (DivSlot && *DivSlot < 64u && SlotSbfeLowWidth[*DivSlot] == 8u);
+          bool ByteIdivBfi = false;
+          for (size_t k = OpIdx + 1u; k < BlockOps.size(); ++k) {
+            auto [NextCN, NextOp] = BlockOps[k];
+            if (!NextOp) break;
+            if (NextOp->Op == FEXCore::IR::IROps::OP_DUMMY ||
+                NextOp->Op == FEXCore::IR::IROps::OP_INLINECONSTANT ||
+                NextOp->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET ||
+                NextOp->Op == FEXCore::IR::IROps::OP_INVALIDATEFLAGS) {
+              continue;
+            }
+            if (NextOp->Op == FEXCore::IR::IROps::OP_BFI) {
+              const auto* Bfi = IR.GetOp<FEXCore::IR::IROp_Bfi>(NextCN);
+              if (Bfi->Width == 8u && Bfi->lsb == 8u) {
+                const auto BDst = TryResolveRegSlot(IR, Bfi->Dest);
+                const auto BSrc = TryResolveRegSlot(IR, Bfi->Src);
+                if ((QSlot && RSlot && BDst == QSlot && BSrc == RSlot) ||
+                    ((!QSlot || !RSlot) && ((QSlot && BDst == QSlot) || (RSlot && BSrc == RSlot)))) {
+                  ByteIdivBfi = true;
+                }
+              }
+            }
+            break;
+          }
+          if (ByteIdivOperands || ByteIdivBfi) {
+            return Reject(Input.EntryRIP, "unsupported_x86_byte_div", OpName);
+          }
+        }
       }
       bool HasUpper = false;
       uint16_t UpRsv = 0u;
@@ -3824,13 +3876,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         HasUpper = true;
         UpRsv = static_cast<uint16_t>(kCir3ScratchSlotB);
       }
-      const auto QSlot = OutQW.IsInvalid() ? std::optional<uint8_t>{} : TryResolveRegSlot(IR, OutQW);
-      const auto RSlot = OutRW.IsInvalid() ? std::optional<uint8_t>{} : TryResolveRegSlot(IR, OutRW);
       if (!QSlot && !RSlot) return Reject(Input.EntryRIP, "unsupported_div_dst", OpName);
       if (QSlot && RSlot && *QSlot == *RSlot) return Reject(Input.EntryRIP, "unsupported_div_alias", OpName);
       const uint8_t BaseFm = static_cast<uint8_t>((IsSigned ? 0x20u : 0x00u) | (HasUpper ? 0x80u : 0x00u));
-      const auto DivC = TryResolveInlineConst(IR, DivW, Input.EntryRIP);
-      const auto DivSlot = DivC ? std::optional<uint8_t>{} : TryResolveRegSlot(IR, DivW);
       if (!DivC && !DivSlot) return Reject(Input.EntryRIP, "unsupported_div_divisor", OpName);
       const uint8_t FmQ = static_cast<uint8_t>(BaseFm | (DivC ? kCir3FlagImmMode : 0u));
       const uint8_t FmR = static_cast<uint8_t>(BaseFm | 0x40u | (DivC ? kCir3FlagImmMode : 0u));
