@@ -51,7 +51,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
     memoryProvider=externalMM?'external':'none',sharedMemory=false,
     profile,externalProfile=profile??'strict',warmup=false,mem32Table32=false,
     hoistFastMem=false,elideStraightlineBudgetCheck=false,multiblock=false,inlineTlb=false,compat32=false,branchPage=false,
-    collectOperations,validateBlock,onReady,compilerMem32=false}={}) {
+    collectOperations,validateBlock,onReady,compilerMem32=false,collectMarkers=true}={}) {
   assert(['external','software','none'].includes(memoryProvider));
   assert(['strict','general'].includes(externalProfile));
   assert(typeof mem32Table32 === 'boolean');
@@ -66,12 +66,17 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   const hasMemory=memoryProvider!=='none';
   const generalExternal=externalProfile==='general';
   const trackOperations=collectOperations ?? !generalExternal;
+  assert(typeof collectMarkers === 'boolean');
+  assert(collectMarkers || (generalExternal && !trackOperations),
+    'collectMarkers:false requires untracked external-general mode');
+  const captureMarkers=collectMarkers;
   const checkBlockValid=validateBlock ?? !generalExternal;
   assert(typeof trackOperations === 'boolean');
   assert(typeof checkBlockValid === 'boolean');
   assert(!generalExternal || memoryProvider==='external', 'general externalProfile requires external memoryProvider');
   assert(!hasMemory || dispatch);
-  let markers, accessPositions, rmw, previousAccess;
+  let markers, markerCountTotal=0, markerCallbacks=0, markerBatchExpected=false, markerBatchReceived=false,
+    accessPositions, rmw, previousAccess;
   let pc, input, count, pages, wantTailChain=false, wantMem32=mem32Table32, wantHoistFastMem=hoistFastMem,
     wantElideBudget=elideStraightlineBudgetCheck, wantMultiblock=multiblock, wantInlineTlb=inlineTlb, wantCompat32=compat32, wantBranchPage=branchPage, busy=false, closed=false, requests=0;
   const operations = new Set();
@@ -146,8 +151,18 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   const imports = {env:{memory},linux:{syscall,get_thread_area:()=>thread},
     linux_user_poll:{poll_needed:()=>0},pilot:{
       marker(offset,isolated) {
+        markerCallbacks++;
+        if (markerBatchExpected) {
+          assert(!markerBatchReceived && Number.isInteger(offset) && offset>0 && offset<=256 &&
+            (isolated===0 || isolated===1), 'invalid aggregate marker callback');
+          markerCountTotal+=offset;
+          if (isolated) rmw=true;
+          markerBatchReceived=true;
+          return;
+        }
         if (isolated) rmw=true;
-        markers.push(offset);
+        markerCountTotal++;
+        if (captureMarkers) markers.push(offset);
       },
       operation(ptr,len) {
         if (!trackOperations) return;
@@ -201,6 +216,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   e.__libc_start_init();
   e.__wasm_call_ctors();
   onReady?.(e,memory);
+  const markerBatchProtocol=typeof e.WafexCompileSnapshot==='function' &&
+    e.WafexCompileSnapshot.length===1;
   const api = {
     compile(address, snapshot, limit, memoryPages, {tailChaining=false, mem32Table32: callMem32=mem32Table32,
       hoistFastMem: callHoist=hoistFastMem, elideStraightlineBudgetCheck: callElideBudget=elideStraightlineBudgetCheck,
@@ -234,7 +251,11 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       pc=address; input=snapshot; count=limit; pages=memoryPages; wantTailChain=tailChaining;
       wantMem32=callMem32; wantHoistFastMem=callHoist; wantElideBudget=callElideBudget; wantMultiblock=callMultiblock; wantInlineTlb=callInlineTlb; wantCompat32=callCompat32; wantBranchPage=callBranchPage;
       operations.clear();
-      markers=[];
+      markers=captureMarkers?[]:undefined;
+      markerCountTotal=0;
+      markerCallbacks=0;
+      markerBatchExpected=!captureMarkers && markerBatchProtocol;
+      markerBatchReceived=false;
       accessPositions=[];
       previousAccess=undefined;
       rmw=false;
@@ -243,8 +264,13 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       busy=true;
       let inWasm = true;
       try {
-        const status=e.WafexCompileSnapshot();
+        const status=markerBatchExpected
+          ? e.WafexCompileSnapshot(0x4d430001)
+          : e.WafexCompileSnapshot();
         if (status===0 || status===4) inWasm = false;
+        if (status===0 && markerBatchExpected)
+          assert(markerBatchReceived && markerCallbacks===1,
+            'compact marker protocol did not return exactly one summary callback');
         if (status===4) {
           assert(dispatch && remaining<15 && input.length===remaining && !result && !operations.size);
           return {needPage:address+BigInt(remaining)};
@@ -264,18 +290,23 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
             result.telemetry.operations=Array.from(operations);
           }
           if (hasMemory) {
-            if (!wantBranchPage) assert.equal(markers.length,result.telemetry.decoded);
+            if (!wantBranchPage) assert.equal(markerCountTotal,result.telemetry.decoded);
             if (!generalExternal && (accessPositions[1]===0 || operations.has('MemSet') || operations.has('MemCpy') ||
                 operations.has('Break') || operations.has('Div') || operations.has('UDiv') ||
                 operations.has('WasmCheckAlignment') || operations.has('WasmX87Wait') ||
                 operations.has('WasmCheckX87PendingInvalid')))
               assert.equal(markers.length,1);
             result.telemetry.accesses=accessPositions.length;
-            result.telemetry.markers=markers;
+            if (captureMarkers) result.telemetry.markers=markers;
+            else {
+              result.telemetry.markerCount=markerCountTotal;
+              result.telemetry.markerCallbacks=markerCallbacks;
+              result.telemetry.markerProtocol=markerBatchExpected?'aggregate':'per-marker';
+            }
             result.telemetry.accessPositions=accessPositions;
           }
           if (rmw) {
-            assert(hasMemory && markers.length===1 && (!trackOperations || accessPositions.length===2));
+            assert(hasMemory && markerCountTotal===1 && (!trackOperations || accessPositions.length===2));
             if (!generalExternal) {
               assert(operations.has('AddWithFlags') || operations.has('SubWithFlags'));
               for (const name of operations) assert(rmwIR.has(name),'unsupported RMW IR: '+name);
@@ -309,6 +340,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         wantTailChain=false;
         wantBranchPage=false;
         input=result=undefined;
+        markerBatchExpected=false;
+        markerBatchReceived=false;
       }
     },
     close() {

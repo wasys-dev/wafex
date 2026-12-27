@@ -1130,6 +1130,11 @@ int main() {
     // (i) 0x1a4540 (+16 offset, stride 48): UINT64_MAX - 15 wraps EffSrc to 0 -> rejected!
     assert(ComputeDualStreamBurstIters(0xfffffffffffffff0ULL, 0x20000, 48 * 4, 10000, 48, 10, 0x10000, 0x20000, true, true, 16, 16, 1).Iters == 0);
     assert(ComputeDualStreamBurstIters(0xfffffffffffffff0ULL, 0x20000, 48 * 4, 10000, 48, 10, 0x00000, 0x20000, true, true, 16, 16, 1).Iters == 0);
+    // Large positive/negative base offsets wrapping into a valid MRU page must be rejected.
+    assert(ComputeDualStreamBurstIters(0xfffffffffffff000ULL, 0x20000, 48 * 4, 10000, 48, 10, 0x1000, 0x20000, true, true, 0x2000, 0, 1).Iters == 0);
+    assert(ComputeDualStreamBurstIters(0x10000, 0xfffffffffffff000ULL, 48 * 4, 10000, 48, 10, 0x10000, 0x1000, true, true, 0, 0x2000, 1).Iters == 0);
+    assert(ComputeDualStreamBurstIters(0x0010, 0x20000, 48 * 4, 10000, 48, 10, 0x1000, 0x20000, true, true, -0x0010, 0, 1).Iters == 0);
+    assert(ComputeDualStreamBurstIters(0x10000, 0x0000, 48 * 4, 10000, 48, 10, 0x10000, 0x1000, true, true, 0, -0x1000, 1).Iters == 0);
     // (ii) 0x1a4f40 backward (-48): low VA < 4096 + Stride & reverse overlap dst in (src - Stride, src)
     assert(ComputeDualStreamBurstIters(0x0040, 0x2040, 48 * 2, 10000, 48, 10, 0x0000, 0x2000, true, true, 0, 0, -1).Iters == 0);
     assert(ComputeDualStreamBurstIters(0x1040, 0x2040, 48 * 2, 10000, 48, 10, 0x1000, 0x2000, true, true, 0, 0, -1).Iters == 2);
