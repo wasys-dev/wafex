@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT
+// Opt-in production host test for WafexSSEFloat32, WafexSSEFMA32, and
+// WafexSoftFloatUnary (linked directly against WafexGuestIR + softfloat_3e +
+// cephes_128bit; zero mock copies).
+#include "Interface/Core/Helpers/SSEFMA.h"
+#include "Interface/Core/Helpers/SSEFloat.h"
+#include "Interface/Core/Helpers/SoftFloatUnary.h"
+#include "Interface/Core/Helpers/X87UnaryEdgeState.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/X86Enums.h>
+
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+namespace {
+
+uint32_t g_checks = 0;
+
+} // namespace
+
+#define CHECK(cond)                                                                         \
+  do {                                                                                      \
+    ++g_checks;                                                                             \
+    if (!(cond)) {                                                                          \
+      std::fprintf(stderr, "CHECK FAILED at %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+      std::exit(1);                                                                         \
+    }                                                                                       \
+  } while (0)
+
+namespace {
+
+constexpr uint32_t kMXCSRUE = 1U << 4;
+constexpr uint32_t kMXCSRPE = 1U << 5;
+constexpr uint32_t kMXCSRDefault = 0x1F80U;
+constexpr uint32_t kMXCSRFTZDAZ = 0x9FC0U;
+constexpr uint32_t kMXCSRUnmaskedUE = 0x1780U; // FTZ=0, UM=0 (bit 11 clear), PM=1, RNE
+
+constexpr uint32_t kF32PosZero = 0x00000000U;
+constexpr uint32_t kF32NegZero = 0x80000000U;
+constexpr uint32_t kF32PosFltMin = 0x00800000U;    // 2^-126
+constexpr uint32_t kF32NegFltMin = 0x80800000U;    // -2^-126
+constexpr uint32_t kF32One = 0x3F800000U;          // 1.0f
+constexpr uint32_t kF32Half = 0x3F000000U;         // 0.5f
+constexpr uint32_t kF32OneMinusUlp = 0x3F7FFFFFU;  // 1.0f - 2^-24
+constexpr uint32_t kF32OnePlus2m23 = 0x3F800001U;  // 1.0f + 2^-23
+constexpr uint32_t kF32OneMinus2m23 = 0x3F7FFFFEU; // 1.0f - 2^-23
+constexpr uint32_t kF32NegOne = 0xBF800000U;       // -1.0f
+constexpr uint32_t kF32Neg2m46 = 0xA8800000U;      // -2^-46
+
+struct UnpackedSSEResult {
+  uint64_t Bits;
+  uint64_t Flags;
+};
+
+UnpackedSSEResult Unpack(FEXCore::CPU::WasmSSEResult Res) {
+  const auto Words = std::bit_cast<std::array<uint64_t, 2>>(Res);
+  return {Words[0], Words[1]};
+}
+
+void TestSSEFloat32BeforeRoundingFTZ() {
+  // FLT_MIN * (1 - 2^-24) = 2^-126 - 2^-150: strictly tiny before rounding,
+  // rounds up to +FLT_MIN under RNE. With FTZ=1 and UM=1, x86 flushes to +0.0
+  // with UE|PE (0x30).
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = kMXCSRFTZDAZ;
+    auto Pos = Unpack(WafexSSEFloat32(
+      &Frame, static_cast<uint32_t>(FEXCore::CPU::WasmSSEOperation::Multiply),
+      kF32PosFltMin, kF32OneMinusUlp));
+    CHECK(Pos.Bits == kF32PosZero);
+    CHECK(Pos.Flags == (kMXCSRUE | kMXCSRPE));
+    CHECK((Frame.State.mxcsr & 0x3FU) == (kMXCSRUE | kMXCSRPE));
+  }
+
+  // Negative counterpart preserves sign bit (-0.0f) with UE|PE.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = kMXCSRFTZDAZ;
+    auto Neg = Unpack(WafexSSEFloat32(
+      &Frame, static_cast<uint32_t>(FEXCore::CPU::WasmSSEOperation::Multiply),
+      kF32NegFltMin, kF32OneMinusUlp));
+    CHECK(Neg.Bits == kF32NegZero);
+    CHECK(Neg.Flags == (kMXCSRUE | kMXCSRPE));
+    CHECK((Frame.State.mxcsr & 0x3FU) == (kMXCSRUE | kMXCSRPE));
+  }
+
+  // Unmasked UE (UM=0, PM=1, FTZ=0): reports UE without PE, candidate unflushed.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = kMXCSRUnmaskedUE;
+    auto Unm = Unpack(WafexSSEFloat32(
+      &Frame, static_cast<uint32_t>(FEXCore::CPU::WasmSSEOperation::Multiply),
+      kF32PosFltMin, kF32OneMinusUlp));
+    CHECK(Unm.Bits == kF32PosFltMin);
+    CHECK(Unm.Flags == kMXCSRUE);
+    CHECK((Frame.State.mxcsr & 0x3FU) == kMXCSRUE);
+  }
+
+  // Exact normal control: FLT_MIN * 1.0f must NOT be flushed.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = kMXCSRFTZDAZ;
+    auto Exact = Unpack(WafexSSEFloat32(
+      &Frame, static_cast<uint32_t>(FEXCore::CPU::WasmSSEOperation::Multiply),
+      kF32PosFltMin, kF32One));
+    CHECK(Exact.Bits == kF32PosFltMin);
+    CHECK(Exact.Flags == 0U);
+    CHECK((Frame.State.mxcsr & 0x3FU) == 0U);
+  }
+
+  // Exact subnormal control: FLT_MIN * 0.5f flushes to +0.0f with UE|PE.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = kMXCSRFTZDAZ;
+    auto Sub = Unpack(WafexSSEFloat32(
+      &Frame, static_cast<uint32_t>(FEXCore::CPU::WasmSSEOperation::Multiply),
+      kF32PosFltMin, kF32Half));
+    CHECK(Sub.Bits == kF32PosZero);
+    CHECK(Sub.Flags == (kMXCSRUE | kMXCSRPE));
+  }
+}
+
+void TestSSEFMA32BeforeRoundingFTZ() {
+  // FMA32: FLT_MIN * (1 - 2^-24) + (+0.0f) under FTZ=1, UM=1 -> +0.0f, UE|PE.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = kMXCSRFTZDAZ;
+    auto Pos = Unpack(WafexSSEFMA32(
+      &Frame, static_cast<uint32_t>(FEXCore::CPU::WasmSSEFMAOperation::MultiplyAdd),
+      kF32PosFltMin, kF32OneMinusUlp, kF32PosZero));
+    CHECK(Pos.Bits == kF32PosZero);
+    CHECK(Pos.Flags == (kMXCSRUE | kMXCSRPE));
+    CHECK((Frame.State.mxcsr & 0x3FU) == (kMXCSRUE | kMXCSRPE));
+  }
+
+  // Negative counterpart preserves sign bit (-0.0f) with UE|PE.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = kMXCSRFTZDAZ;
+    auto Neg = Unpack(WafexSSEFMA32(
+      &Frame, static_cast<uint32_t>(FEXCore::CPU::WasmSSEFMAOperation::MultiplyAdd),
+      kF32NegFltMin, kF32OneMinusUlp, kF32NegZero));
+    CHECK(Neg.Bits == kF32NegZero);
+    CHECK(Neg.Flags == (kMXCSRUE | kMXCSRPE));
+  }
+
+  // Unmasked UE (UM=0, PM=1, FTZ=0): reports UE without PE, candidate unflushed.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = kMXCSRUnmaskedUE;
+    auto Unm = Unpack(WafexSSEFMA32(
+      &Frame, static_cast<uint32_t>(FEXCore::CPU::WasmSSEFMAOperation::MultiplyAdd),
+      kF32PosFltMin, kF32OneMinusUlp, kF32PosZero));
+    CHECK(Unm.Bits == kF32PosFltMin);
+    CHECK(Unm.Flags == kMXCSRUE);
+  }
+
+  // Exact normal control: FLT_MIN * 1.0f + 0.0f must NOT be flushed.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = kMXCSRFTZDAZ;
+    auto Exact = Unpack(WafexSSEFMA32(
+      &Frame, static_cast<uint32_t>(FEXCore::CPU::WasmSSEFMAOperation::MultiplyAdd),
+      kF32PosFltMin, kF32One, kF32PosZero));
+    CHECK(Exact.Bits == kF32PosFltMin);
+    CHECK(Exact.Flags == 0U);
+  }
+
+  // Single-rounding FMA exact cancellation residual: (1 + 2^-23)*(1 - 2^-23) - 1 = -2^-46.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = kMXCSRDefault;
+    auto SingleRound = Unpack(WafexSSEFMA32(
+      &Frame, static_cast<uint32_t>(FEXCore::CPU::WasmSSEFMAOperation::MultiplyAdd),
+      kF32OnePlus2m23, kF32OneMinus2m23, kF32NegOne));
+    CHECK(SingleRound.Bits == kF32Neg2m46);
+    CHECK(SingleRound.Flags == 0U);
+  }
+}
+
+void InitX87Frame(FEXCore::Core::CpuStateFrame& Frame, uint16_t FCW, uint64_t Sig, uint16_t SignExp) {
+  Frame.State.FCW = FCW;
+  Frame.State.AbridgedFTW = 1U; // ST(0) valid at TOP=0
+  Frame.State.mm[0][0] = Sig;
+  Frame.State.mm[0][1] = SignExp;
+}
+
+void TestX87TrigUnmaskedExceptions() {
+  using namespace FEXCore::X86State;
+  const FEXCore::CPU::WasmSoftFloatVector SinKind {0U, 0U, 0U, 0U};
+  const uint32_t TrigOp = static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::TrigStack);
+
+  // 1. FSIN(1.0) with all exceptions masked (FCW=0x037F): PE=1, ES=0, B=0.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    InitX87Frame(Frame, 0x037FU, UINT64_C(0x8000000000000000), 0x3FFFU);
+    (void)WafexSoftFloatUnary(&Frame, TrigOp, SinKind);
+    CHECK(Frame.State.flags[X87FLAG_PE_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_ES_LOC] == 0);
+    CHECK(Frame.State.flags[X87FLAG_B_LOC] == 0);
+  }
+
+  // 2. FSIN(1.0) with PM unmasked (FCW=0x035F): PE=1, ES=1, B=1.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    InitX87Frame(Frame, 0x035FU, UINT64_C(0x8000000000000000), 0x3FFFU);
+    (void)WafexSoftFloatUnary(&Frame, TrigOp, SinKind);
+    CHECK(Frame.State.flags[X87FLAG_PE_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_ES_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_B_LOC] == 1);
+  }
+
+  // 3. FSIN(denormal) with DM=1, UM=0, PM=1 (FCW=0x036F): DE=1, and if UE is
+  // raised by f128_to_extF80 then ES/B must be set even with PM masked.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    InitX87Frame(Frame, 0x036FU, UINT64_C(0x4000000000000001), 0x0000U);
+    (void)WafexSoftFloatUnary(&Frame, TrigOp, SinKind);
+    CHECK(Frame.State.flags[X87FLAG_DE_LOC] == 1);
+    if (Frame.State.flags[X87FLAG_UE_LOC] != 0) {
+      CHECK(Frame.State.flags[X87FLAG_ES_LOC] == 1);
+      CHECK(Frame.State.flags[X87FLAG_B_LOC] == 1);
+    }
+  }
+
+  // 4. Direct helper contract used by EvalX87TrigValue: unmasked UF/OF with PM masked.
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    InitX87Frame(Frame, 0x036FU, 0U, 0U);
+    CHECK(FEXCore::CPU::X87UnaryEdge::SignalSoftFloatUnmasked(&Frame, 0x036FU, 2U | 1U));
+    CHECK(Frame.State.flags[X87FLAG_ES_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_B_LOC] == 1);
+  }
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    InitX87Frame(Frame, 0x0377U, 0U, 0U); // OM=0, PM=1
+    CHECK(FEXCore::CPU::X87UnaryEdge::SignalSoftFloatUnmasked(&Frame, 0x0377U, 4U | 1U));
+    CHECK(Frame.State.flags[X87FLAG_ES_LOC] == 1);
+    CHECK(Frame.State.flags[X87FLAG_B_LOC] == 1);
+  }
+  {
+    FEXCore::Core::CpuStateFrame Frame {};
+    InitX87Frame(Frame, 0x037FU, 0U, 0U); // all masked
+    CHECK(!FEXCore::CPU::X87UnaryEdge::SignalSoftFloatUnmasked(&Frame, 0x037FU, 4U | 2U | 1U));
+    CHECK(Frame.State.flags[X87FLAG_ES_LOC] == 0);
+    CHECK(Frame.State.flags[X87FLAG_B_LOC] == 0);
+  }
+}
+
+} // namespace
+
+int main() {
+  TestSSEFloat32BeforeRoundingFTZ();
+  TestSSEFMA32BeforeRoundingFTZ();
+  TestX87TrigUnmaskedExceptions();
+  std::printf("PASS [Z3_W321_SCALAR_FP_HELPERS_PROD] checks=%u\n", g_checks);
+  return 0;
+}
