@@ -508,12 +508,11 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (!UseTemp(Src2)) return "undef_temp_src2";
       if (IsTempSlot(Dst)) DefinedTempMask |= TempBit(Dst);
     } else if (Op == Cir3Op::DivRem) {
-      // C1 W217 / H3 W427 spec: width=4|8 (or 1|2|4|8 w/ HAS_UPPER=0x80, !SIGNED),
+      // C1 W217 / H3 W427 / H3 W428 spec: width=4|8 (or 1|2|4|8 w/ HAS_UPPER=0x80),
       // fm=HAS_UPPER(0x80)|REM(0x40)|SIGNED(0x20)|IMM(0x01), rsv=upper_slot (0..63) iff HAS_UPPER.
       const bool HasUpper = (FlagsMode & 0x80u) != 0u;
       if ((FlagsMode & 0x1eu) != 0u) return "invalid_div_rem";
       if (HasUpper) {
-        if ((FlagsMode & 0x20u) != 0u) return "invalid_div_rem_upper_signed";
         if (Reserved > kCir3MaxTempSlot) return "invalid_div_rem_upper_slot";
         if (!UseTemp(static_cast<uint8_t>(Reserved))) return "undef_temp_upper";
       } else if (Reserved != 0u) {
@@ -3659,81 +3658,115 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       break;
     }
-    case FEXCore::IR::IROps::OP_LOADCONTEXT: {
-      // H1 W376/W382 / C1 W216: strict allowlist for FSBase (fm=1), GSBase (fm=2), and DF (fm=0).
-      const auto* P = IR.GetOp<FEXCore::IR::IROp_LoadContext>(CN);
-      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
-      constexpr int32_t kDfCtxOffset = static_cast<int32_t>(
-          offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC]));
-      if (Dst && P->Class == FEXCore::IR::RegClass::GPR &&
-          IROp->Size == FEXCore::IR::OpSize::i8Bit && P->Offset == kDfCtxOffset) {
-        if (auto E = Emit(Cir3Op::LoadCtxField, 8u, kCir3ScratchSlotA, 0u, 0u, 0u, 0u); !E.empty()) {
+    case FEXCore::IR::IROps::OP_LOADCONTEXT:
+    case FEXCore::IR::IROps::OP_LOADCONTEXTINDEXED:
+    case FEXCore::IR::IROps::OP_LOADCONTEXTPAIR: {
+      // H1 W376/W382 / C1 W216 / H3 W428: strict read-only allowlist (DF, MXCSR, FCW, AbridgedFTW, FSBase, GSBase).
+      auto IsAllowlistedCtx = [](FEXCore::IR::RegClass Cls, FEXCore::IR::OpSize Sz, uint32_t Off) noexcept -> bool {
+        if (Cls != FEXCore::IR::RegClass::GPR) return false;
+        if (Sz == FEXCore::IR::OpSize::i8Bit &&
+            Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC]))) {
+          return true;
+        }
+        if (Sz == FEXCore::IR::OpSize::i32Bit &&
+            Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr))) {
+          return true;
+        }
+        if (Sz == FEXCore::IR::OpSize::i16Bit &&
+            Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.FCW))) {
+          return true;
+        }
+        if (Sz == FEXCore::IR::OpSize::i8Bit &&
+            Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.AbridgedFTW))) {
+          return true;
+        }
+        if (Sz == FEXCore::IR::OpSize::i64Bit &&
+            (Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.fs_cached)) ||
+             Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.gs_cached)))) {
+          return true;
+        }
+        return false;
+      };
+      auto EmitAllowlistedCtx = [&](uint8_t DstSlot, FEXCore::IR::OpSize Sz, uint32_t Off) -> std::string {
+        if (Sz == FEXCore::IR::OpSize::i8Bit &&
+            Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC]))) {
+          if (auto E = Emit(Cir3Op::LoadCtxField, 8u, kCir3ScratchSlotA, 0u, 0u, 0u, 0u); !E.empty()) return E;
+          if (auto E = Emit(Cir3Op::Shl, 8u, kCir3ScratchSlotA, kCir3ScratchSlotA, 0u, kCir3FlagImmMode, 1u); !E.empty()) return E;
+          if (auto E = Emit(Cir3Op::Const, 8u, DstSlot, 0u, 0u, kCir3FlagImmMode, 1u); !E.empty()) return E;
+          return Emit(Cir3Op::Sub, 8u, DstSlot, DstSlot, kCir3ScratchSlotA, 0u, 0u);
+        }
+        if (Sz == FEXCore::IR::OpSize::i32Bit &&
+            Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr))) {
+          return Emit(Cir3Op::LoadCtxField, 4u, DstSlot, 0u, 0u, 3u, 0u);
+        }
+        if (Sz == FEXCore::IR::OpSize::i16Bit &&
+            Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.FCW))) {
+          return Emit(Cir3Op::LoadCtxField, 2u, DstSlot, 0u, 0u, 4u, 0u);
+        }
+        if (Sz == FEXCore::IR::OpSize::i8Bit &&
+            Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.AbridgedFTW))) {
+          if (auto E = Emit(Cir3Op::LoadCtxField, 2u, DstSlot, 0u, 0u, 5u, 0u); !E.empty()) return E;
+          return Emit(Cir3Op::And, 4u, DstSlot, DstSlot, 0u, kCir3FlagImmMode, 0xffu);
+        }
+        const uint8_t FieldMode =
+            (Off == static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.fs_cached))) ? 1u : 2u;
+        return Emit(Cir3Op::LoadCtxField, 8u, DstSlot, 0u, 0u, FieldMode, 0u);
+      };
+      if (IROp->Op == FEXCore::IR::IROps::OP_LOADCONTEXT) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_LoadContext>(CN);
+        const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+        if (!Dst || P->Offset < 0 || !IsAllowlistedCtx(P->Class, IROp->Size, static_cast<uint32_t>(P->Offset))) {
+          return Reject(Input.EntryRIP, "unsupported_ir_op", "LoadContext");
+        }
+        if (auto E = EmitAllowlistedCtx(*Dst, IROp->Size, static_cast<uint32_t>(P->Offset)); !E.empty()) {
           return Reject(Input.EntryRIP, std::move(E), "LoadContext");
         }
-        if (auto E = Emit(Cir3Op::Shl, 8u, kCir3ScratchSlotA, kCir3ScratchSlotA, 0u, kCir3FlagImmMode, 1u); !E.empty()) {
-          return Reject(Input.EntryRIP, std::move(E), "LoadContext");
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_LOADCONTEXTINDEXED) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_LoadContextIndexed>(CN);
+        const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+        const auto IdxC = TryResolveInlineConst(IR, P->Index, Input.EntryRIP);
+        if (!Dst || !IdxC) {
+          return Reject(Input.EntryRIP, "unsupported_ir_op", "LoadContextIndexed");
         }
-        if (auto E = Emit(Cir3Op::Const, 8u, *Dst, 0u, 0u, kCir3FlagImmMode, 1u); !E.empty()) {
-          return Reject(Input.EntryRIP, std::move(E), "LoadContext");
+        const uint64_t Stride = static_cast<uint64_t>(P->Stride);
+        const uint64_t Base = static_cast<uint64_t>(P->BaseOffset);
+        if (Stride != 0u && *IdxC > (UINT64_MAX - Base) / Stride) {
+          return Reject(Input.EntryRIP, "unsupported_ir_op", "LoadContextIndexed");
         }
-        if (auto E = Emit(Cir3Op::Sub, 8u, *Dst, *Dst, kCir3ScratchSlotA, 0u, 0u); !E.empty()) {
-          return Reject(Input.EntryRIP, std::move(E), "LoadContext");
+        const uint64_t Eff = Base + (*IdxC) * Stride;
+        if (Eff > UINT32_MAX || !IsAllowlistedCtx(P->Class, IROp->Size, static_cast<uint32_t>(Eff))) {
+          return Reject(Input.EntryRIP, "unsupported_ir_op", "LoadContextIndexed");
         }
-        break;
-      }
-      // C3 W240 / C1 W255@b77aabb: MXCSR (fm=3, w=4), FCW (fm=4, w=2), AbridgedFTW (fm=5, w=2 + &0xff mask
-      // to strip CoreState.h _pad2[0] byte at offset 1203 since C1 reads u16_le).
-      if (Dst && P->Class == FEXCore::IR::RegClass::GPR &&
-          IROp->Size == FEXCore::IR::OpSize::i32Bit &&
-          P->Offset == static_cast<int32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr))) {
-        if (auto E = Emit(Cir3Op::LoadCtxField, 4u, *Dst, 0u, 0u, 3u, 0u); !E.empty()) {
-          return Reject(Input.EntryRIP, std::move(E), "LoadContext");
+        if (auto E = EmitAllowlistedCtx(*Dst, IROp->Size, static_cast<uint32_t>(Eff)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "LoadContextIndexed");
         }
-        break;
-      }
-      if (Dst && P->Class == FEXCore::IR::RegClass::GPR &&
-          IROp->Size == FEXCore::IR::OpSize::i16Bit &&
-          P->Offset == static_cast<int32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.FCW))) {
-        if (auto E = Emit(Cir3Op::LoadCtxField, 2u, *Dst, 0u, 0u, 4u, 0u); !E.empty()) {
-          return Reject(Input.EntryRIP, std::move(E), "LoadContext");
-        }
-        break;
-      }
-      if (Dst && P->Class == FEXCore::IR::RegClass::GPR &&
-          IROp->Size == FEXCore::IR::OpSize::i8Bit &&
-          P->Offset == static_cast<int32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.AbridgedFTW))) {
-        if (auto E = Emit(Cir3Op::LoadCtxField, 2u, *Dst, 0u, 0u, 5u, 0u); !E.empty()) {
-          return Reject(Input.EntryRIP, std::move(E), "LoadContext");
-        }
-        if (auto E = Emit(Cir3Op::And, 4u, *Dst, *Dst, 0u, kCir3FlagImmMode, 0xffu); !E.empty()) {
-          return Reject(Input.EntryRIP, std::move(E), "LoadContext");
-        }
-        break;
-      }
-      if (!Dst || IROp->Size != FEXCore::IR::OpSize::i64Bit ||
-          P->Class != FEXCore::IR::RegClass::GPR) {
-        return Reject(Input.EntryRIP, "unsupported_ir_op", "LoadContext");
-      }
-      uint8_t FieldMode = 0xffu;
-      if (P->Offset == static_cast<int32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.fs_cached))) {
-        FieldMode = 1u;
-      } else if (P->Offset == static_cast<int32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.gs_cached))) {
-        FieldMode = 2u;
       } else {
-        return Reject(Input.EntryRIP, "unsupported_ir_op", "LoadContext");
-      }
-      if (auto E = Emit(Cir3Op::LoadCtxField, 8u, *Dst, 0u, 0u, FieldMode, 0u); !E.empty()) {
-        return Reject(Input.EntryRIP, std::move(E), "LoadContext");
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_LoadContextPair>(CN);
+        const auto W = MemSizeToWidth(IROp->Size);
+        const auto Out1 = TryResolveRegSlot(IR, P->OutValue1);
+        const auto Out2 = TryResolveRegSlot(IR, P->OutValue2);
+        if (!W || !Out1 || !Out2 || *Out1 == *Out2 ||
+            static_cast<uint64_t>(P->Offset) + static_cast<uint64_t>(*W) > UINT32_MAX ||
+            !IsAllowlistedCtx(P->Class, IROp->Size, P->Offset) ||
+            !IsAllowlistedCtx(P->Class, IROp->Size, P->Offset + static_cast<uint32_t>(*W))) {
+          return Reject(Input.EntryRIP, "unsupported_ir_op", "LoadContextPair");
+        }
+        if (auto E = EmitAllowlistedCtx(*Out1, IROp->Size, P->Offset); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "LoadContextPair");
+        }
+        if (auto E = EmitAllowlistedCtx(*Out2, IROp->Size, P->Offset + static_cast<uint32_t>(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "LoadContextPair");
+        }
       }
       break;
     }
     case FEXCore::IR::IROps::OP_DIV:
     case FEXCore::IR::IROps::OP_UDIV: {
-      // H1 W377 / C1 W217 / H3 W427: wire Cir3Op::DivRem=33u (fail-closed #DE -> ERR_DIV_FAULT=30).
-      // Unsigned UDIV supports live Upper (reg or inline const via ScratchB) with fm|=0x80 and Reserved=UpSlot.
+      // H1 W377 / C1 W217 / H3 W427 / H3 W428: wire Cir3Op::DivRem=33u (fail-closed #DE -> ERR_DIV_FAULT=30).
+      // Both UDIV and signed DIV support live Upper (reg or inline const via ScratchB) with fm|=0x80 and Reserved=UpSlot.
       const bool IsSigned = (IROp->Op == FEXCore::IR::IROps::OP_DIV);
       const char* OpName = IsSigned ? "Div" : "UDiv";
-      const auto W = IsSigned ? AluSizeToWidth(IROp->Size) : MemSizeToWidth(IROp->Size);
+      const auto W = MemSizeToWidth(IROp->Size);
       if (!W) return Reject(Input.EntryRIP, "unsupported_div_width", OpName);
       const auto LowerW = IsSigned ? IR.GetOp<FEXCore::IR::IROp_Div>(CN)->Lower : IR.GetOp<FEXCore::IR::IROp_UDiv>(CN)->Lower;
       const auto UpperW = IsSigned ? IR.GetOp<FEXCore::IR::IROp_Div>(CN)->Upper : IR.GetOp<FEXCore::IR::IROp_UDiv>(CN)->Upper;
@@ -3742,6 +3775,12 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       const auto OutRW = IsSigned ? IR.GetOp<FEXCore::IR::IROp_Div>(CN)->OutRemainder : IR.GetOp<FEXCore::IR::IROp_UDiv>(CN)->OutRemainder;
       const auto LowerSlot = TryResolveRegSlot(IR, LowerW);
       if (!LowerSlot) return Reject(Input.EntryRIP, "unsupported_div_lower", OpName);
+      if (UpperW.IsInvalid() && ((!IsSigned && *W == 2u) || (IsSigned && *W == 8u))) {
+        // DivisionOps.cpp:365-372: x86 DIV r/m8 emits OP_UDIV i16Bit w/ no Upper and
+        // IDIV r/m8 emits OP_DIV i64Bit w/ no Upper; both require an 8-bit #DE
+        // quotient-bounds check before committing AL/AH. Fail closed to JIT.
+        return Reject(Input.EntryRIP, "unsupported_x86_byte_div", OpName);
+      }
       bool HasUpper = false;
       uint16_t UpRsv = 0u;
       if (!UpperW.IsInvalid()) {
@@ -3753,7 +3792,15 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
             UpperOk = true;
           } else if (UpS && *UpS < 64u && SlotIsZero[*UpS]) {
             UpperOk = true;
-          } else if (UpS && *UpS <= kCir3MaxTempSlot) {
+          }
+        } else {
+          if (UpS && *UpS < 64u && SlotHasSignExt[*UpS] &&
+              SlotSignExtSrc[*UpS].first == *LowerSlot && SlotSignExtSrc[*UpS].second == *W) {
+            UpperOk = true;
+          }
+        }
+        if (!UpperOk) {
+          if (UpS && *UpS <= kCir3MaxTempSlot) {
             HasUpper = true;
             UpRsv = static_cast<uint16_t>(*UpS);
             UpperOk = true;
@@ -3766,15 +3813,11 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
             UpRsv = static_cast<uint16_t>(kCir3ScratchSlotB);
             UpperOk = true;
           }
-        } else {
-          if (UpS && *UpS < 64u && SlotHasSignExt[*UpS] &&
-              SlotSignExtSrc[*UpS].first == *LowerSlot && SlotSignExtSrc[*UpS].second == *W) {
-            UpperOk = true;
-          }
         }
         if (!UpperOk) return Reject(Input.EntryRIP, "unsupported_div_upper", OpName);
       }
-      if (!IsSigned && *W < 4u && !HasUpper) {
+      if (*W < 4u && !HasUpper) {
+        if (IsSigned) return Reject(Input.EntryRIP, "unsupported_div_upper", OpName);
         if (auto E = Emit(Cir3Op::Const, 4u, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, 0u); !E.empty()) {
           return Reject(Input.EntryRIP, std::move(E), OpName);
         }

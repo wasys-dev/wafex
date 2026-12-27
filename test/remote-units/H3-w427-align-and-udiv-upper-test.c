@@ -291,8 +291,8 @@ int main(void) {
     emit_rec3(buf, 0u, (uint8_t)WAFEX_CIR3_OP_CHECK_ALIGN, 8u, 0u, 6u, 0u, 0u, 1u, 16ULL);
     assert(run_one(buf, len, frame, &mem, &res, 1) == (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED);
 
-    // DivRem HAS_UPPER + SIGNED rejected.
-    emit_rec3(buf, 0u, (uint8_t)WAFEX_CIR3_OP_DIV_REM, 8u, 0u, 0u, 1u, 0xa0u, 2u, 0u);
+    // DivRem HAS_UPPER + reserved flag bit 1 rejected.
+    emit_rec3(buf, 0u, (uint8_t)WAFEX_CIR3_OP_DIV_REM, 8u, 0u, 0u, 1u, 0x82u, 2u, 0u);
     assert(run_one(buf, len, frame, &mem, &res, 1) == (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE);
     // DivRem without HAS_UPPER + nonzero reserved rejected.
     emit_rec3(buf, 0u, (uint8_t)WAFEX_CIR3_OP_DIV_REM, 8u, 0u, 0u, 1u, 0x00u, 2u, 0u);

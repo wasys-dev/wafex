@@ -58,6 +58,11 @@ constexpr uint64_t kEntryCmov = kCodeBase + 0xa0u;       // cmp rbx, rcx; cmovne
 constexpr uint64_t kEntrySbfeAdj = kCodeBase + 0xc0u;    // movsx rax,[rsi]; add rax,1; movsx rax,al; ret
 constexpr uint64_t kEntryCqoClobber = kCodeBase + 0xe0u; // cqo; mov rax, rbx; idiv rcx; ret
 constexpr uint64_t kEntryCqoClean = kCodeBase + 0x120u;  // cqo; idiv rcx; ret
+constexpr uint64_t kEntryMovaps = kCodeBase + 0x140u;    // movaps (%rdi), %xmm0; ret
+constexpr uint64_t kEntryUdiv64 = kCodeBase + 0x160u;    // div %rcx; ret
+constexpr uint64_t kEntryIdiv64 = kCodeBase + 0x180u;    // idiv %rcx; ret
+constexpr uint64_t kEntryDiv8 = kCodeBase + 0x1a0u;      // div %cl; ret
+constexpr uint64_t kEntryIdiv8 = kCodeBase + 0x1c0u;     // idiv %cl; ret
 constexpr uint64_t kRetTarget = kCodeBase + 0x100u;
 constexpr uint64_t kStackBase = 0x30000000ULL;
 constexpr uint64_t kStackTop = kStackBase + 0x1000ULL;
@@ -116,6 +121,12 @@ constexpr uint8_t kCqoCleanCode[] = {
     0x48u, 0xf7u, 0xf9u,
     0xc3u,
 };
+// H3 W430: objdump-verified CheckAlign, live-upper UDiv/IDIV, and x86 byte-div reject cases.
+constexpr uint8_t kMovapsCode[] = {0x0fu, 0x28u, 0x07u, 0xc3u};
+constexpr uint8_t kUdiv64Code[] = {0x48u, 0xf7u, 0xf1u, 0xc3u};
+constexpr uint8_t kIdiv64Code[] = {0x48u, 0xf7u, 0xf9u, 0xc3u};
+constexpr uint8_t kDiv8Code[] = {0xf6u, 0xf1u, 0xc3u};
+constexpr uint8_t kIdiv8Code[] = {0xf6u, 0xf9u, 0xc3u};
 
 alignas(4096) uint8_t g_stack_page[4096];
 alignas(4096) uint8_t g_data_page[4096];
@@ -389,6 +400,11 @@ int main() {
   std::memcpy(g_code_page + (kEntrySbfeAdj - kCodeBase), kSbfeAdjCode, sizeof(kSbfeAdjCode));
   std::memcpy(g_code_page + (kEntryCqoClobber - kCodeBase), kCqoClobberCode, sizeof(kCqoClobberCode));
   std::memcpy(g_code_page + (kEntryCqoClean - kCodeBase), kCqoCleanCode, sizeof(kCqoCleanCode));
+  std::memcpy(g_code_page + (kEntryMovaps - kCodeBase), kMovapsCode, sizeof(kMovapsCode));
+  std::memcpy(g_code_page + (kEntryUdiv64 - kCodeBase), kUdiv64Code, sizeof(kUdiv64Code));
+  std::memcpy(g_code_page + (kEntryIdiv64 - kCodeBase), kIdiv64Code, sizeof(kIdiv64Code));
+  std::memcpy(g_code_page + (kEntryDiv8 - kCodeBase), kDiv8Code, sizeof(kDiv8Code));
+  std::memcpy(g_code_page + (kEntryIdiv8 - kCodeBase), kIdiv8Code, sizeof(kIdiv8Code));
 
   // 1. Export real x86-64 blocks via FEXCore GenerateIR -> production ColdIR2BExport.cpp.
   FexIRSession Session;
@@ -654,13 +670,29 @@ int main() {
   assert(g_gpr[0] == 0xffffffffffffff80ULL && run.pc == kRetTarget && g_gpr[4] == kStackTop);
   assert(g_jit_calls == jit_before_sbfe);
 
-  // 9a. Regression for stale SlotHasSignExt across overwritten CQO source:
-  //     cqo; mov rax, rbx; idiv rcx; ret MUST reject (NOT silently miscompile).
+  // 9a. H3 W428/W430: cqo; mov rax, rbx; idiv rcx; ret now lowers via HAS_UPPER=0x80
+  //     using pre-mov old RAX sign (never stale SlotHasSignExt!).
   const auto CqoClobberExport = Session.ExportBlock(kEntryCqoClobber, sizeof(kCqoClobberCode), 8u);
-  if (CqoClobberExport.Success) {
-    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(cqo; mov rax,rbx; idiv rcx) unexpectedly succeeded\n");
+  if (!CqoClobberExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(cqo; mov rax,rbx; idiv rcx) rejected: %s (%s)\n",
+                 CqoClobberExport.RejectReason.c_str(), CqoClobberExport.RejectOpName.c_str());
     return 1;
   }
+  g_active_pc = kEntryCqoClobber;
+  g_active_len = static_cast<uint32_t>(sizeof(kCqoClobberCode));
+  g_staged_blob = CqoClobberExport.Cir3Bytes;
+  const uint64_t jit_before_cqoc = g_jit_calls;
+  g_gpr[0] = ~0ULL; g_gpr[3] = 10ULL; g_gpr[1] = 3ULL; g_gpr[2] = 0ULL; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryCqoClobber; run.budget = CqoClobberExport.GuestInsns; run.retired = 1150u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_gpr[0] == 0xaaaaaaaaaaaaaaaeULL && g_gpr[2] == 0ULL && run.pc == kRetTarget && g_gpr[4] == kStackTop);
+  assert(g_jit_calls == jit_before_cqoc);
+  g_gpr[0] = ~0ULL; g_gpr[3] = 0x8000000000000000ULL; g_gpr[1] = ~0ULL; g_gpr[2] = 0x555ULL; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryCqoClobber; run.budget = CqoClobberExport.GuestInsns; run.retired = 1160u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_jit_calls == jit_before_cqoc + 1u && g_gpr[0] == ~0ULL && g_gpr[2] == 0x555ULL);
 
   // 9b. Clean cqo; idiv rcx; ret (-10 / 3 == -3 rem -1) MUST still export and execute.
   const auto CqoCleanExport = Session.ExportBlock(kEntryCqoClean, sizeof(kCqoCleanCode), 8u);
@@ -683,6 +715,78 @@ int main() {
   assert(g_gpr[0] == static_cast<uint64_t>(-3LL) && g_gpr[2] == static_cast<uint64_t>(-1LL));
   assert(run.pc == kRetTarget && g_gpr[4] == kStackTop);
   assert(g_jit_calls == jit_before_cqo);
+
+  // 10. H3 W427/W430: CheckAlign (movaps (%rdi),%xmm0; ret) aligned exec + misaligned rollback.
+  const auto MovapsExport = Session.ExportBlock(kEntryMovaps, sizeof(kMovapsCode), 8u);
+  if (!MovapsExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(movaps) rejected: %s (%s)\n",
+                 MovapsExport.RejectReason.c_str(), MovapsExport.RejectOpName.c_str());
+    return 1;
+  }
+  const uint64_t ma_lo = 0x1122334455667788ULL, ma_hi = 0x99aabbccddeeff00ULL;
+  std::memcpy(g_data_page + 0x40u, &ma_lo, 8u);
+  std::memcpy(g_data_page + 0x48u, &ma_hi, 8u);
+  g_active_pc = kEntryMovaps; g_active_len = static_cast<uint32_t>(sizeof(kMovapsCode));
+  g_staged_blob = MovapsExport.Cir3Bytes;
+  const uint64_t jit_before_ma = g_jit_calls;
+  g_xmm[0][0] = 0ULL; g_xmm[0][1] = 0ULL; g_gpr[7] = kDataBase + 0x40u; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryMovaps; run.budget = MovapsExport.GuestInsns; run.retired = 1300u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_xmm[0][0] == ma_lo && g_xmm[0][1] == ma_hi && run.pc == kRetTarget && g_jit_calls == jit_before_ma);
+  g_xmm[0][0] = 0xdeadULL; g_xmm[0][1] = 0xbeefULL; g_gpr[7] = kDataBase + 0x48u; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryMovaps; run.budget = MovapsExport.GuestInsns; run.retired = 1310u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_jit_calls == jit_before_ma + 1u && g_xmm[0][0] == 0xdeadULL && g_xmm[0][1] == 0xbeefULL);
+
+  // 11. H3 W427/W430: live-upper unsigned UDiv (div %rcx; ret).
+  const auto Udiv64Export = Session.ExportBlock(kEntryUdiv64, sizeof(kUdiv64Code), 8u);
+  if (!Udiv64Export.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(div rcx) rejected: %s (%s)\n",
+                 Udiv64Export.RejectReason.c_str(), Udiv64Export.RejectOpName.c_str());
+    return 1;
+  }
+  g_active_pc = kEntryUdiv64; g_active_len = static_cast<uint32_t>(sizeof(kUdiv64Code));
+  g_staged_blob = Udiv64Export.Cir3Bytes;
+  const uint64_t jit_before_udiv = g_jit_calls;
+  g_gpr[2] = 1ULL; g_gpr[0] = 0ULL; g_gpr[1] = 3ULL; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryUdiv64; run.budget = Udiv64Export.GuestInsns; run.retired = 1400u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_gpr[0] == 0x5555555555555555ULL && g_gpr[2] == 1ULL && run.pc == kRetTarget && g_jit_calls == jit_before_udiv);
+  g_gpr[2] = 3ULL; g_gpr[0] = 5ULL; g_gpr[1] = 3ULL; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryUdiv64; run.budget = Udiv64Export.GuestInsns; run.retired = 1410u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_jit_calls == jit_before_udiv + 1u && g_gpr[2] == 3ULL && g_gpr[0] == 5ULL);
+
+  // 12. H3 W428/W430: live-upper signed IDIV (idiv %rcx; ret).
+  const auto Idiv64Export = Session.ExportBlock(kEntryIdiv64, sizeof(kIdiv64Code), 8u);
+  if (!Idiv64Export.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(idiv rcx) rejected: %s (%s)\n",
+                 Idiv64Export.RejectReason.c_str(), Idiv64Export.RejectOpName.c_str());
+    return 1;
+  }
+  g_active_pc = kEntryIdiv64; g_active_len = static_cast<uint32_t>(sizeof(kIdiv64Code));
+  g_staged_blob = Idiv64Export.Cir3Bytes;
+  const uint64_t jit_before_idiv = g_jit_calls;
+  g_gpr[2] = ~0ULL; g_gpr[0] = 7ULL; g_gpr[1] = 3ULL; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryIdiv64; run.budget = Idiv64Export.GuestInsns; run.retired = 1500u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_gpr[0] == 0xaaaaaaaaaaaaaaadULL && g_gpr[2] == 0ULL && run.pc == kRetTarget && g_jit_calls == jit_before_idiv);
+  g_gpr[2] = ~0ULL; g_gpr[0] = 0x8000000000000000ULL; g_gpr[1] = ~0ULL; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryIdiv64; run.budget = Idiv64Export.GuestInsns; run.retired = 1510u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_jit_calls == jit_before_idiv + 1u && g_gpr[0] == 0x8000000000000000ULL && g_gpr[2] == ~0ULL);
+
+  // 13. H3 W430: x86 DIV/IDIV r/m8 MUST fail closed ("unsupported_x86_byte_div") so 8-bit #DE is never omitted.
+  const auto Div8Export = Session.ExportBlock(kEntryDiv8, sizeof(kDiv8Code), 8u);
+  assert(!Div8Export.Success && Div8Export.RejectReason == "unsupported_x86_byte_div");
+  const auto Idiv8Export = Session.ExportBlock(kEntryIdiv8, sizeof(kIdiv8Code), 8u);
+  assert(!Idiv8Export.Success && Idiv8Export.RejectReason == "unsupported_x86_byte_div");
 
   munmap(mapped, 4096u);
   std::printf("PASS [H3_W373_OPTIN_PROD_CIR_E2E] add_bytes=%zu store_bytes=%zu cir_exec=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",

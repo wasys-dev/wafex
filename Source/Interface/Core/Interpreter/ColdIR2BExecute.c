@@ -105,6 +105,34 @@ static int udivmod128by64(uint64_t hi, uint64_t lo, uint64_t d,
   return 1;
 }
 
+static int sdivmod128by64(uint64_t hi, uint64_t lo, uint64_t d,
+                          uint64_t *out_q, uint64_t *out_r) {
+  if (d == 0u) return 0;
+  const int neg_a = (hi >> 63u) != 0u;
+  const int neg_d = (d >> 63u) != 0u;
+  uint64_t lo_mag = lo;
+  uint64_t hi_mag = hi;
+  if (neg_a) {
+    lo_mag = (~lo) + 1ULL;
+    hi_mag = (~hi) + (lo_mag == 0ULL ? 1ULL : 0ULL);
+  }
+  const uint64_t d_mag = neg_d ? ((~d) + 1ULL) : d;
+  uint64_t q_mag = 0u, r_mag = 0u;
+  if (!udivmod128by64(hi_mag, lo_mag, d_mag, &q_mag, &r_mag)) {
+    return 0;
+  }
+  const int neg_q = (neg_a != neg_d);
+  if (neg_q) {
+    if (q_mag > UINT64_C(0x8000000000000000)) return 0;
+    *out_q = (q_mag == 0u) ? 0u : ((~q_mag) + 1ULL);
+  } else {
+    if (q_mag > UINT64_C(0x7fffffffffffffff)) return 0;
+    *out_q = q_mag;
+  }
+  *out_r = (neg_a && r_mag != 0u) ? ((~r_mag) + 1ULL) : r_mag;
+  return 1;
+}
+
 static uint64_t width_mask(uint8_t w) {
   if (w == 1u) return 0xffULL;
   if (w == 2u) return 0xffffULL;
@@ -1161,12 +1189,11 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
   }
 
   if (op == (uint8_t)WAFEX_CIR3_OP_DIV_REM) {
-    // fm bits: 0=IMM_MODE, 5=SIGNED (0=U, 1=S), 6=REM (0=DIV, 1=REM), 7=HAS_UPPER (unsigned only), 1..4=0.
+    // fm bits: 0=IMM_MODE, 5=SIGNED (0=U, 1=S), 6=REM (0=DIV, 1=REM), 7=HAS_UPPER (rsv=up_slot), 1..4=0.
     const int has_upper = (fm & 0x80u) != 0u;
     if ((fm & 0x1eu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
     if (has_upper) {
       if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
-      if ((fm & 0x20u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
       const uint8_t up_slot = (uint8_t)(reserved & 0x3fu);
       if (up_slot >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << up_slot)) == 0u) {
         if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
@@ -3641,16 +3668,47 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
       const uint64_t lo = st->slots[src] & mask;
       const uint64_t hi = st->slots[up_slot] & mask;
       const uint64_t d = (imm_mode ? imm : st->slots[src2]) & mask;
-      if (d == 0u || hi >= d) return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
-      if (width == 8u) {
+      if (d == 0u) return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
+      if (!is_signed) {
+        if (hi >= d) return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
+        if (width == 8u) {
+          uint64_t q = 0u, r = 0u;
+          if (!udivmod128by64(hi, lo, d, &q, &r)) {
+            return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
+          }
+          st->slots[dst] = is_rem ? r : q;
+        } else {
+          const uint64_t num = (hi << ((uint32_t)width * 8u)) | lo;
+          st->slots[dst] = is_rem ? (num % d) : (num / d);
+        }
+      } else if (width == 8u) {
         uint64_t q = 0u, r = 0u;
-        if (!udivmod128by64(hi, lo, d, &q, &r)) {
+        if (!sdivmod128by64(hi, lo, d, &q, &r)) {
           return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
         }
         st->slots[dst] = is_rem ? r : q;
       } else {
-        const uint64_t num = (hi << ((uint32_t)width * 8u)) | lo;
-        st->slots[dst] = is_rem ? (num % d) : (num / d);
+        const uint32_t wbits = (uint32_t)width * 8u;
+        const uint64_t sgn_bit = 1ULL << (wbits - 1u);
+        const int neg_a = (hi & sgn_bit) != 0u;
+        const int neg_d = (d & sgn_bit) != 0u;
+        const uint64_t d_mag = neg_d ? (((~d) + 1ULL) & mask) : d;
+        uint64_t lo_mag = lo, hi_mag = hi;
+        if (neg_a) {
+          lo_mag = ((~lo) + 1ULL) & mask;
+          hi_mag = ((~hi) + (lo_mag == 0ULL ? 1ULL : 0ULL)) & mask;
+        }
+        if (hi_mag >= d_mag) return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
+        const uint64_t num = (hi_mag << wbits) | lo_mag;
+        const uint64_t q_mag = num / d_mag;
+        const uint64_t r_mag = num % d_mag;
+        const int neg_q = (neg_a != neg_d);
+        if (neg_q ? (q_mag > sgn_bit) : (q_mag > (sgn_bit - 1ULL))) {
+          return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
+        }
+        const uint64_t q_out = (neg_q && q_mag != 0u) ? (((~q_mag) + 1ULL) & mask) : q_mag;
+        const uint64_t r_out = (neg_a && r_mag != 0u) ? (((~r_mag) + 1ULL) & mask) : r_mag;
+        st->slots[dst] = is_rem ? r_out : q_out;
       }
       return (uint32_t)WAFEX_CIR3_OK;
     }
