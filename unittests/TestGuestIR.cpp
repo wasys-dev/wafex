@@ -4454,7 +4454,7 @@ int main(int argc, char** argv) {
                                      const Wafex::ColdIR::ColdIR2BExportResult& Exp, uint64_t BadOff) {
         CHECK(WafexCirSidecarRegisterRecordEx(&Sc, Entry, Code, static_cast<uint32_t>(CodeSz),
                                               Exp.Cir3Bytes.data(), static_cast<uint32_t>(Exp.Cir3Bytes.size()),
-                                              Exp.GuestInsns, WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+                                              WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
         Gpr[7] = S.DataBase + 0x1b0u;
         Gpr[4] = Rsp0;
         std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
@@ -4475,7 +4475,7 @@ int main(int argc, char** argv) {
 
       CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryUdiv64Wide, Udiv64WideCode, sizeof(Udiv64WideCode),
                                             Udiv64WideExp.Cir3Bytes.data(), static_cast<uint32_t>(Udiv64WideExp.Cir3Bytes.size()),
-                                            Udiv64WideExp.GuestInsns, WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
       auto RunUdiv64 = [&](uint64_t Hi, uint64_t Lo, uint64_t D, uint32_t ExpStep, uint64_t ExpQ, uint64_t ExpR) {
         Gpr[2] = Hi; Gpr[0] = Lo; Gpr[1] = D; Gpr[4] = Rsp0;
         std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
@@ -4494,7 +4494,7 @@ int main(int argc, char** argv) {
 
       CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryUdiv32Wide, Udiv32WideCode, sizeof(Udiv32WideCode),
                                             Udiv32WideExp.Cir3Bytes.data(), static_cast<uint32_t>(Udiv32WideExp.Cir3Bytes.size()),
-                                            Udiv32WideExp.GuestInsns, WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
       auto RunUdiv32 = [&](uint64_t Hi, uint64_t Lo, uint64_t D, uint32_t ExpStep, uint64_t ExpQ, uint64_t ExpR) {
         Gpr[2] = Hi; Gpr[0] = Lo; Gpr[1] = D; Gpr[4] = Rsp0;
         std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
