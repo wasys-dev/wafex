@@ -181,9 +181,9 @@ jobs:
         id: host-cache
         with:
           path: .ccache-host
-          key: host-portable-v2-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          key: host-avx2-v3-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: |
-            host-portable-v2-${{ runner.os }}-${{ runner.arch }}-
+            host-avx2-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build and run host tests
         run: |
@@ -199,11 +199,12 @@ jobs:
           set -euo pipefail
           # Hosted x64 CPUs differ across jobs. FEX defaults to -march=native,
           # which can leave AVX-512 instructions in objects reused on AVX2 hosts.
+          # VectorRegType.h requires AVX. Both runner families support v3.
           cmake -S . -B build-fex-ir -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
-            -DTUNE_CPU=none -DTUNE_ARCH=x86-64 \
+            -DTUNE_CPU=none -DTUNE_ARCH=x86-64-v3 \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DBUILD_FEXCONFIG=OFF \
             -DBUILD_TESTING=OFF \
@@ -220,9 +221,9 @@ jobs:
           for unit in cpuid:
               flags = shlex.split(unit['command'])
               arches = [arg for arg in flags if arg.startswith('-march=')]
-              if arches != ['-march=x86-64'] or '-mcpu=native' in flags:
+              if arches != ['-march=x86-64-v3'] or '-mcpu=native' in flags:
                   raise SystemExit(f'Unexpected FEX host target: {arches}')
-          print('FEX host CPUID uses the portable x86-64 baseline')
+          print('FEX host CPUID uses the fixed x86-64-v3 baseline')
           PY
           cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe
 
