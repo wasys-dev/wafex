@@ -115,7 +115,7 @@ export function runCirCases(wasmBytes, cases, edgeCases = []) {
     const status = bits
       ? instance.exports.cir_verify_divwide(pc, blob.byteLength, bits)
       : instance.exports.cir_verify_alignment(pc, blob.byteLength, bytes);
-    assert.equal(status, 0, name + ' retirement/rollback step ' + status);
+    assertEqual(status, 0, name + ' retirement/rollback step ' + status);
     console.log('CIR_EDGE_EXECUTED', name, blob.byteLength);
   }
   const outputs = [];
