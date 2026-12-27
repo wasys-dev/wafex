@@ -14827,6 +14827,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         };
 
         std::optional<LoweringContext::FusedNZCVSelectInfo> ActiveCmp;
+        bool ActiveIsTestZ = false;
         std::optional<IR::PhysicalRegister> Cmp1Reg;
         std::optional<IR::PhysicalRegister> Cmp2Reg;
         for (size_t OpIdx = 0; OpIdx < BlockOps.size(); ++OpIdx) {
@@ -14834,6 +14835,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           switch (Header->Op) {
           case IR::IROps::OP_SUBNZCV: {
             ActiveCmp.reset();
+            ActiveIsTestZ = false;
             if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
               const auto* Op = IR.GetOp<IR::IROp_SubNZCV>(Node);
               ActiveCmp = LoweringContext::FusedNZCVSelectInfo {Op->Src1, Op->Src2, Header->Size, false};
@@ -14844,6 +14846,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           case IR::IROps::OP_SUBWITHFLAGS: {
             ActiveCmp.reset();
+            ActiveIsTestZ = false;
             if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
               const auto* Op = IR.GetOp<IR::IROp_SubWithFlags>(Node);
               const auto R1 = PhysicalRegForValue(IR, Op->Src1);
@@ -14859,6 +14862,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_TESTNZ:
           case IR::IROps::OP_TESTZ: {
             ActiveCmp.reset();
+            ActiveIsTestZ = false;
             if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
               IR::OrderedNodeWrapper S1 {};
               IR::OrderedNodeWrapper S2 {};
@@ -14870,6 +14874,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 const auto* Op = IR.GetOp<IR::IROp_TestZ>(Node);
                 S1 = Op->Src1;
                 S2 = Op->Src2;
+                ActiveIsTestZ = true;
               }
               ActiveCmp = LoweringContext::FusedNZCVSelectInfo {S1, S2, Header->Size, true};
               Cmp1Reg = PhysicalRegForValue(IR, S1);
@@ -14883,7 +14888,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                                          ? IR.GetOp<IR::IROp_NZCVSelect>(Node)->Cond
                                          : IR.GetOp<IR::IROp_NZCVSelectIncrement>(Node)->Cond;
             if (ActiveCmp.has_value()) {
-              const bool Fusable = ActiveCmp->IsTest ? IsFusableTestSelectCond(Cond) : IsFusableSubSelectCond(Cond);
+              // OP_TESTZ clears N=V=0 (FlagOps.cpp), so it must only fuse for EQ/NEQ/AL
+              // (matching DeferredCondJumpTail); MI/PL/SLT/SGE would inspect (S1 & S2) <s 0.
+              const bool Fusable = ActiveCmp->IsTest
+                                     ? (ActiveIsTestZ
+                                          ? (Cond == IR::CondClass::EQ || Cond == IR::CondClass::NEQ || Cond == IR::CondClass::AL)
+                                          : IsFusableTestSelectCond(Cond))
+                                     : IsFusableSubSelectCond(Cond);
               if (Fusable) {
                 FusedNZCVSelects[OpIdx] = *ActiveCmp;
               }
@@ -15487,6 +15498,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         return 0;
       };
       uint8_t Live = FlagBit_All;
+      auto IsFusedSelectOperand = [&](size_t FromIdx, IR::Ref Target) noexcept -> bool {
+        if (!BlockHasNZCVSelect[BlockIndex]) {
+          return false;
+        }
+        for (size_t K = FromIdx + 1; K < FusedNZCVSelects.size(); ++K) {
+          if (!FusedNZCVSelects[K].has_value()) {
+            continue;
+          }
+          const auto& F = *FusedNZCVSelects[K];
+          if ((!F.Cmp1.IsInvalid() && !F.Cmp1.IsImmediate() && IR.GetNode(F.Cmp1) == Target) ||
+              (!F.Cmp2.IsInvalid() && !F.Cmp2.IsImmediate() && IR.GetNode(F.Cmp2) == Target)) {
+            return true;
+          }
+        }
+        return false;
+      };
       for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
         const auto [Node, Header] = BlockOps[Rev];
         const bool IsDeferred = (DeferredTail && DeferredTail->ShouldSkip(Rev)) ||
@@ -15671,7 +15698,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 return;
               }
               const IR::Ref ValNode = IR.GetNode(Arg);
-              if (ValNode->GetUses() != 1) {
+              if (ValNode->GetUses() != 1 || IsFusedSelectOperand(Rev, ValNode)) {
                 return;
               }
               const size_t Limit = Rev > 32 ? Rev - 32 : 0;
@@ -15757,7 +15784,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     for (uint8_t A = 0; A < NumArgs; ++A) {
                       if (!ScanH->Args[A].IsInvalid() && !ScanH->Args[A].IsImmediate() &&
                           IR.GetNode(ScanH->Args[A]) == Node) {
-                        CanSkip = true;
+                        // A fused OP_NZCVSELECT* still emits the skipped compare's operand node.
+                        if (!IsFusedSelectOperand(Rev, Node)) {
+                          CanSkip = true;
+                        }
                         break;
                       }
                     }
@@ -19395,6 +19425,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_ROTATEFLAGS:
           case IR::IROps::OP_NEG:
           case IR::IROps::OP_FCMP:
+          case IR::IROps::OP_CMPPAIRZ:
           case IR::IROps::OP_RDRAND:
             WroteNZCV = true;
             break;
