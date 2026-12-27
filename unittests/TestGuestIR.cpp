@@ -5256,6 +5256,83 @@ int main(int argc, char** argv) {
         FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
         CHECK(Gpr[0] == 0x8000'0000ULL);
       }
+      // 6. H3 W438: WasmBitfieldAndShift i64 (Shift=12, Mask=0xff) & i32 (Shift=0, Mask=0x0f0f)
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmBitfieldAndShift* BS = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMBITFIELDANDSHIFT, FEXCore::IR::OpSize::i64Bit, &BS);
+        BS->Src = RegGpr(0u); BS->Shift = 12u; BS->Mask = 0xffULL;
+        Gpr[0] = 0x1234'5678'9abc'def0ULL;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 0xcdu);
+      }
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmBitfieldAndShift* BS = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMBITFIELDANDSHIFT, FEXCore::IR::OpSize::i32Bit, &BS);
+        BS->Src = RegGpr(1u); BS->Shift = 4u; BS->Mask = 0xffff'ffffULL;
+        Gpr[1] = 0xdead'0000'1234'5678ULL;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 0x0123'4567ULL);
+      }
+      // 7. H3 W438: WasmXorMul i64 (aliasing r0 = (r0 ^ r0) * r0 == 0) & i32
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmXorMul* XM = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMXORMUL, FEXCore::IR::OpSize::i64Bit, &XM);
+        XM->Src1 = RegGpr(1u); XM->Src2 = RegGpr(2u); XM->Mul = RegGpr(0u);
+        Gpr[0] = 7ULL; Gpr[1] = 0x15ULL; Gpr[2] = 0x03ULL;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == ((0x15ULL ^ 0x03ULL) * 7ULL));
+      }
+      // 8. H3 W438: WasmMaskALU i32 (Sub): r0 = zext32((r0 & 0xff) - r1)
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmMaskALU* MA = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMMASKALU, FEXCore::IR::OpSize::i32Bit, &MA);
+        MA->Src1 = RegGpr(0u); MA->Src2 = RegGpr(1u); MA->Mask = 0xffULL; MA->ALUOp = 1u;
+        Gpr[0] = 0xffff'0000'0000'0105ULL; Gpr[1] = 0x10ULL;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 0xffff'fff5ULL);
+      }
+      // 9. H3 W438: WasmBitSelect i64: r0 = ((r1 ^ r0) & r2) ^ r0
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmBitSelect* Sel = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMBITSELECT, FEXCore::IR::OpSize::i64Bit, &Sel);
+        Sel->Src1 = RegGpr(1u); Sel->Src2 = RegGpr(0u); Sel->Mask = RegGpr(2u);
+        Gpr[0] = 0xaaaa'aaaa'aaaa'aaaaULL; Gpr[1] = 0x5555'5555'5555'5555ULL; Gpr[2] = 0x0f0f'0f0f'0f0f'0f0fULL;
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 0xa5a5'a5a5'a5a5'a5a5ULL);
+      }
+      // 10. H3 W438: WasmExtendALU i64 (SXTB=3, ShiftAmt=2, AluOp=Add=0)
+      {
+        AlignSyntheticIR B;
+        FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        InitFusedIR(B, &HdrW, &CBW, &CB, &BeginW);
+        FEXCore::IR::IROp_WasmExtendALU* EA = nullptr;
+        auto OpW = B.AppendOp(FEXCore::IR::IROps::OP_WASMEXTENDALU, FEXCore::IR::OpSize::i64Bit, &EA);
+        EA->Src1 = RegGpr(0u); EA->Src2 = RegGpr(1u); EA->ExtKind = 3u; EA->ShiftAmt = 2u; EA->AluOp = 0u;
+        Gpr[0] = 100ULL; Gpr[1] = 0x1234'0000'0000'00feULL; // sext8(0xfe) = -2, << 2 = -8
+        FinalizeAndExec(B, HdrW, CBW, CB, BeginW, OpW);
+        CHECK(Gpr[0] == 92ULL);
+      }
     }
 
     std::printf("[PASS] TestGuestIR Production CIR Real-FEX Cold Path: add_b=%zu cond_b=%zu store_b=%zu cqo_b=%zu pushpop_b=%zu lea_b=%zu shlcl_b=%zu mstore_b=%zu cmov_b=%zu adc_b=%zu imul_b=%zu movsxd_b=%zu negnot_b=%zu shrcl_b=%zu setne_b=%zu diamond_cir4_b=%zu loop_cir4_b=%zu sbb_b=%zu incdeccf_b=%zu bswap_b=%zu btimm_b=%zu div64_b=%zu cir4_immcmp_b=%zu cir4_memdiamond_b=%zu cir4_jrcxz_b=%zu cqo_clobber_rejected=1 inval_pfn=1 inval_gen=1 inval_asid=1 byte_tamper=1 mstore_zero_partial=1 div_zero_trap=1 md_fault_rollback=1 cir_exec=%llu insns=%llu cir4_exec=%llu cir4_insns=%llu cir4_exports=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",

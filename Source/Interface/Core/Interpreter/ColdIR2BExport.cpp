@@ -951,6 +951,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Xor), 4u, H.Slot, H.Src1, H.Src2, 0u, 0u, 0u});
       }
       if (IsTempSlot(H.Slot)) DefinedTempMask |= TempBit(H.Slot);
+      InvalidateWrittenSlot(H.Slot);
     }
     if (Records.size() >= kCir3MaxRecords) return "record_count_overflow";
     Records.push_back(Cir3Record{static_cast<uint8_t>(Op), Width, Dst, Src, Src2, FlagsMode, Reserved, Imm});
@@ -1713,6 +1714,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         LRec.FlagsMode |= kCir3FlagSignExtend;
         LRec.Dst = *Dst;
         if (IsTempSlot(*Dst)) DefinedTempMask |= TempBit(*Dst);
+        InvalidateWrittenSlot(*Dst);
         if (*Dst < 64u) {
           SlotSbfeLowWidth[*Dst] = (Sb->Width == 8u || Sb->Width == 16u) ? static_cast<uint8_t>(Sb->Width) : 0u;
         }
@@ -2343,6 +2345,157 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       if (auto E = Emit(Cir3Op::Sub, *W, *Dst, kCir3ScratchSlotB, kCir3ScratchSlotA, 0u, 0u); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "WasmAbs");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMBITFIELDANDSHIFT: {
+      // H3 W438: exact match to ALUOps.cpp:517-545 (zero new wire opcodes, zero flags, zero mem).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmBitfieldAndShift>(CN);
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = TryResolveRegSlot(IR, P->Src);
+      if (!W || (*W != 4u && *W != 8u) || !Dst || !Src) {
+        return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmBitfieldAndShift");
+      }
+      const uint8_t MaxBits = static_cast<uint8_t>((*W) * 8u);
+      if (P->Shift >= MaxBits) {
+        return Reject(Input.EntryRIP, "unsupported_shift_amount", "WasmBitfieldAndShift");
+      }
+      const uint64_t WMask = WidthMask(*W);
+      const uint64_t Mask = P->Mask & WMask;
+      if (P->Shift == 0u && Mask == WMask) {
+        if (auto E = Emit(Cir3Op::Copy, *W, *Dst, *Src, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmBitfieldAndShift");
+        }
+      } else if (P->Shift != 0u && Mask == WMask) {
+        if (auto E = Emit(Cir3Op::Shr, *W, *Dst, *Src, 0u, kCir3FlagImmMode, P->Shift); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmBitfieldAndShift");
+        }
+      } else if (P->Shift == 0u) {
+        if (auto E = Emit(Cir3Op::And, *W, *Dst, *Src, 0u, kCir3FlagImmMode, Mask); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmBitfieldAndShift");
+        }
+      } else {
+        if (auto E = Emit(Cir3Op::Shr, *W, kCir3ScratchSlotA, *Src, 0u, kCir3FlagImmMode, P->Shift); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmBitfieldAndShift");
+        }
+        if (auto E = Emit(Cir3Op::And, *W, *Dst, kCir3ScratchSlotA, 0u, kCir3FlagImmMode, Mask); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmBitfieldAndShift");
+        }
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMXORMUL: {
+      // H3 W438: exact match to ALUOps.cpp:572-591 (zero new wire opcodes, zero flags, zero mem).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmXorMul>(CN);
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = TryResolveRegSlot(IR, P->Src1);
+      const auto Src2 = TryResolveRegSlot(IR, P->Src2);
+      const auto Mul = TryResolveRegSlot(IR, P->Mul);
+      if (!W || (*W != 4u && *W != 8u) || !Dst || !Src1 || !Src2 || !Mul) {
+        return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmXorMul");
+      }
+      if (auto E = Emit(Cir3Op::Xor, *W, kCir3ScratchSlotA, *Src1, *Src2, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmXorMul");
+      }
+      if (auto E = Emit(Cir3Op::Mul, *W, *Dst, kCir3ScratchSlotA, *Mul, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmXorMul");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMMASKALU: {
+      // H3 W438: exact match to ALUOps.cpp:593-622 (zero new wire opcodes, zero flags, zero mem).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmMaskALU>(CN);
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = TryResolveRegSlot(IR, P->Src1);
+      const auto Src2 = TryResolveRegSlot(IR, P->Src2);
+      if (!W || (*W != 4u && *W != 8u) || !Dst || !Src1 || !Src2) {
+        return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmMaskALU");
+      }
+      Cir3Op FinalOp;
+      switch (P->ALUOp) {
+      case 0: FinalOp = Cir3Op::Add; break;
+      case 1: FinalOp = Cir3Op::Sub; break;
+      case 2: FinalOp = Cir3Op::Xor; break;
+      case 3: FinalOp = Cir3Op::Or; break;
+      default: return Reject(Input.EntryRIP, "unsupported_alu_op", "WasmMaskALU");
+      }
+      const uint64_t Mask = P->Mask & WidthMask(*W);
+      if (auto E = Emit(Cir3Op::And, *W, kCir3ScratchSlotA, *Src1, 0u, kCir3FlagImmMode, Mask); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmMaskALU");
+      }
+      if (auto E = Emit(FinalOp, *W, *Dst, kCir3ScratchSlotA, *Src2, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmMaskALU");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMBITSELECT: {
+      // H3 W438: exact match to ALUOps.cpp:669-692 (zero new wire opcodes, zero flags, zero mem).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmBitSelect>(CN);
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = TryResolveRegSlot(IR, P->Src1);
+      const auto Src2 = TryResolveRegSlot(IR, P->Src2);
+      const auto Mask = TryResolveRegSlot(IR, P->Mask);
+      if (!W || (*W != 4u && *W != 8u) || !Dst || !Src1 || !Src2 || !Mask) {
+        return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmBitSelect");
+      }
+      if (auto E = Emit(Cir3Op::Xor, *W, kCir3ScratchSlotA, *Src1, *Src2, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmBitSelect");
+      }
+      if (auto E = Emit(Cir3Op::And, *W, kCir3ScratchSlotA, kCir3ScratchSlotA, *Mask, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmBitSelect");
+      }
+      if (auto E = Emit(Cir3Op::Xor, *W, *Dst, kCir3ScratchSlotA, *Src2, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmBitSelect");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMEXTENDALU: {
+      // H3 W438: exact match to ALUOps.cpp:694-744 (i64, zero new wire opcodes, zero flags, zero mem).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmExtendALU>(CN);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = TryResolveRegSlot(IR, P->Src1);
+      const auto Src2 = TryResolveRegSlot(IR, P->Src2);
+      if (IROp->Size != FEXCore::IR::OpSize::i64Bit || !Dst || !Src1 || !Src2) {
+        return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmExtendALU");
+      }
+      if (P->ShiftAmt >= 64u) {
+        return Reject(Input.EntryRIP, "unsupported_shift_amount", "WasmExtendALU");
+      }
+      uint64_t Bw = 0u;
+      bool Sext = false;
+      switch (P->ExtKind) {
+      case 0: Bw = 8u; Sext = false; break;
+      case 1: Bw = 16u; Sext = false; break;
+      case 2: Bw = 32u; Sext = false; break;
+      case 3: Bw = 8u; Sext = true; break;
+      case 4: Bw = 16u; Sext = true; break;
+      case 5: Bw = 32u; Sext = true; break;
+      default: return Reject(Input.EntryRIP, "unsupported_extend_kind", "WasmExtendALU");
+      }
+      Cir3Op FinalOp;
+      switch (P->AluOp) {
+      case 0: FinalOp = Cir3Op::Add; break;
+      case 1: FinalOp = Cir3Op::Sub; break;
+      case 2: FinalOp = Cir3Op::And; break;
+      case 3: FinalOp = Cir3Op::Or; break;
+      case 4: FinalOp = Cir3Op::Xor; break;
+      default: return Reject(Input.EntryRIP, "unsupported_alu_op", "WasmExtendALU");
+      }
+      const uint8_t BfeFm = static_cast<uint8_t>(kCir3FlagImmMode | (Sext ? kCir3FlagSignExtend : 0u));
+      if (auto E = Emit(Cir3Op::Bfe, 8u, kCir3ScratchSlotA, *Src2, 0u, BfeFm, Bw); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmExtendALU");
+      }
+      if (P->ShiftAmt != 0u) {
+        if (auto E = Emit(Cir3Op::Shl, 8u, kCir3ScratchSlotA, kCir3ScratchSlotA, 0u, kCir3FlagImmMode, P->ShiftAmt); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmExtendALU");
+        }
+      }
+      if (auto E = Emit(FinalOp, 8u, *Dst, *Src1, kCir3ScratchSlotA, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmExtendALU");
       }
       break;
     }
@@ -3576,6 +3729,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Xor), 4u, H.Slot, H.Src1, H.Src2, 0u, 0u, 0u});
         }
         if (IsTempSlot(H.Slot)) DefinedTempMask |= TempBit(H.Slot);
+        InvalidateWrittenSlot(H.Slot);
       }
       if (Records.size() >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", OpName);
       Cir3Record Rec;
@@ -3642,6 +3796,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Xor), 4u, H.Slot, H.Src1, H.Src2, 0u, 0u, 0u});
         }
         if (IsTempSlot(H.Slot)) DefinedTempMask |= TempBit(H.Slot);
+        InvalidateWrittenSlot(H.Slot);
       }
       if (Records.size() >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", "CAS");
       Cir3Record Rec;
@@ -5680,6 +5835,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Xor), 4u, H.Slot, H.Src1, H.Src2, 0u, 0u, 0u});
         }
         if (IsTempSlot(H.Slot)) DefinedTempMask |= TempBit(H.Slot);
+        InvalidateWrittenSlot(H.Slot);
       }
       if (Records.size() >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", "CASPair");
       Cir3Record Exec;
