@@ -9,6 +9,7 @@
 #include "Interface/Core/Helpers/X87UnaryEdgeState.h"
 
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/Core/X86Enums.h>
 
 #include <array>
@@ -1105,7 +1106,9 @@ void TestX87FldFromFloat32And64() {
     return Res;
   };
   auto RunFld32 = [&](uint16_t FCW, uint32_t Bits, WasmSoftFloatConversion Op) -> FldResult {
+    FEXCore::Core::InternalThreadState Thread {};
     FEXCore::Core::CpuStateFrame Frame {};
+    Frame.Thread = &Thread;
     Frame.State.FCW = FCW;
     Frame.State.flags[X87FLAG_C1_LOC] = 1; // stale C1=1
     const auto Input = std::bit_cast<WasmSoftFloatVector>(std::array<uint32_t, 4> {Bits, 0U, 0U, 0U});
@@ -1113,7 +1116,9 @@ void TestX87FldFromFloat32And64() {
     return {Out, CaptureFlags(Frame)};
   };
   auto RunFld64 = [&](uint16_t FCW, uint64_t Bits, WasmSoftFloatConversion Op) -> FldResult {
+    FEXCore::Core::InternalThreadState Thread {};
     FEXCore::Core::CpuStateFrame Frame {};
+    Frame.Thread = &Thread;
     Frame.State.FCW = FCW;
     Frame.State.flags[X87FLAG_C1_LOC] = 1; // stale C1=1
     const auto Input = std::bit_cast<WasmSoftFloatVector>(
