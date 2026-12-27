@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -31,6 +32,7 @@ struct MockFn {
   void I64Eqz() { Pop(); Push(); }
   void I64Ne() { Pop(2); Push(); }
   void I64GtU() { Pop(2); Push(); }
+  void I64LtU() { Pop(2); Push(); }
   void I64ShrU() { Pop(2); Push(); }
   void I64Xor() { Pop(2); Push(); }
   void I64And() { Pop(2); Push(); }
@@ -109,6 +111,16 @@ int main() {
   CHECK(!CheckReadOnlyPageCacheEntry(pg + 4089, 8, pg, rw, Tag, true));
   CHECK(ExactReadSpanFallbackFaultOffset(pg + 4093, 8, pg, ro, pg + 0x1000, wo, Tag) == 3);
   CHECK(ExactReadSpanFallbackFaultOffset(pg + 4093, 8, pg, wo, pg + 0x1000, ro, Tag) == 0);
+  CHECK(!CheckReadOnlyPageCacheEntry(0x100, 16, 0, ro, Tag, true));
+  CHECK(!CheckReadOnlyPageCacheEntry(UINT64_C(0xfffffffffffff800), 4096, UINT64_C(0xfffffffffffff800), ro, Tag, true));
+  CHECK(ExactReadSpanFallbackFaultOffset(std::numeric_limits<uint64_t>::max() - 1, 4,
+                                           std::numeric_limits<uint64_t>::max() & ~FEXCore::CPU::WasmMemoryPageMask, ro, 0, ro, Tag) == 2);
+  const SeqReadOp ovf[] = {
+    {SeqReadOpKind::BaseRead, RDX, std::numeric_limits<int32_t>::max() - 8, 8, 0},
+    {SeqReadOpKind::BaseAddImm, RDX, 0, 0, 16},
+    {SeqReadOpKind::BaseRead, RDX, std::numeric_limits<int32_t>::max() - 8, 16, 0},
+  };
+  CHECK(!PlanSeqReadSpan(RDX, RSP, ovf, 3).Valid);
   MockCtx ctx;
   CHECK(RunBranch(ctx, {FEXCore::IR::PhysicalRegister(RDX), 0, 16, true, false}, ADDR_L, DEST_L, 0u, true) == Outcome::InlineRead);
   CHECK(ctx.InvalidateCalls == 1 && !ctx.VerifiedSpanValid && ctx.Fn.Depth == 0 && ctx.Fn.ControlDepth == 0);

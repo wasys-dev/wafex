@@ -20,6 +20,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace FEXCore::CPU::Wasm64 {
 
@@ -151,6 +152,10 @@ struct SeqReadSpanPlan {
   }
 
   if (HaveAny && Plan.BaseReadCount >= 2u && (MaxEnd - MinOff) > 0) {
+    if (MinOff < std::numeric_limits<int32_t>::min() || MaxEnd > std::numeric_limits<int32_t>::max()) {
+      Plan.StoppedAtHazard = true;
+      return Plan;
+    }
     Plan.Valid = true;
     Plan.BaseLocal = TargetBaseLocal;
     Plan.MinOff = static_cast<int32_t>(MinOff);
@@ -170,7 +175,8 @@ struct SeqReadSpanPlan {
   uint64_t EntryPermsEpoch,
   uint64_t SeqReadTag,
   bool HasCache) noexcept {
-  if (!HasCache || SpanBytes == 0 || SpanBytes > WasmMemoryPageSize) {
+  if (!HasCache || SpanBytes == 0 || SpanBytes > WasmMemoryPageSize ||
+      Addr < WasmMemoryPageSize || (EntryGuestPage & WasmMemoryPageMask) != 0) {
     return false;
   }
   constexpr uint64_t kEpochMask = UINT64_C(0xffffffff00000000);
@@ -203,6 +209,11 @@ void EmitInlineSeqReadSpanProbe(
   static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
   static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
                 offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+  if (SpanBytes == 0 || SpanBytes > WasmMemoryPageSize) {
+    Fn.I64Const(0);
+    Fn.LocalSet(OutLocal);
+    return;
+  }
   const uint64_t MaxOffset = WasmMemoryPageSize - SpanBytes;
 
   (void)Fn.Block(); // $done
@@ -210,6 +221,11 @@ void EmitInlineSeqReadSpanProbe(
 
   Fn.LocalGet(PageCacheLocal);
   Fn.I64Eqz();
+  (void)Fn.BrIfUnlikely(0);
+
+  Fn.LocalGet(AddrLocal);
+  Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+  Fn.I64LtU();
   (void)Fn.BrIfUnlikely(0);
 
   Fn.LocalGet(AddrLocal);
@@ -263,6 +279,9 @@ void EmitInlineSeqReadSpanProbe(
   uint64_t Page1PermsEp,
   uint64_t SeqReadTag) noexcept {
   for (size_t I = 0; I < SpanBytes; ++I) {
+    if (I > std::numeric_limits<uint64_t>::max() - StartVA) {
+      return I;
+    }
     const uint64_t VA = StartVA + I;
     const uint64_t Pg = VA & ~WasmMemoryPageMask;
     const bool Ok0 = (Pg == Page0VA) && CheckReadOnlyPageCacheEntry(VA, 1u, Page0VA, Page0PermsEp, SeqReadTag, true);

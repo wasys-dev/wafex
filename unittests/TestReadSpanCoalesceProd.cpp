@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 
 namespace {
@@ -143,14 +144,24 @@ int main() {
   CHECK(!CheckReadOnlyPageCacheEntry(Pg0 + 0x100, 16, Pg0, ReadOnly, StaleTag, true));
   CHECK(!CheckReadOnlyPageCacheEntry(Pg0 + 0x100, 16, Pg0, ReadOnly, Tag, false));
   CHECK(!CheckReadOnlyPageCacheEntry(Pg0 + 4089, 8, Pg0, ReadWrite, Tag, true));
+  CHECK(!CheckReadOnlyPageCacheEntry(0x100, 16, 0, ReadOnly, Tag, true));
+  CHECK(!CheckReadOnlyPageCacheEntry(UINT64_C(0xfffffffffffff800), 4096, UINT64_C(0xfffffffffffff800), ReadOnly, Tag, true));
 
   // Cross-page fault offsets must pinpoint the exact faulting byte (#PF without silent read).
   CHECK(ExactReadSpanFallbackFaultOffset(Pg0 + 4093, 8, Pg0, ReadOnly, Pg1, WriteOnly, Tag) == 3);
   CHECK(ExactReadSpanFallbackFaultOffset(Pg0 + 4093, 8, Pg0, WriteOnly, Pg1, ReadOnly, Tag) == 0);
   CHECK(ExactReadSpanFallbackFaultOffset(Pg0 + 4093, 8, Pg0, ReadOnly, Pg1, ReadWrite, Tag) == 8);
-
+  CHECK(ExactReadSpanFallbackFaultOffset(std::numeric_limits<uint64_t>::max() - 1, 4,
+                                           std::numeric_limits<uint64_t>::max() & ~FEXCore::CPU::WasmMemoryPageMask,
+                                           ReadOnly, 0, ReadOnly, Tag) == 2);
   // Planner must reject unknown stores/hazards and rsp self-coalescing while accepting read + rsp spill.
   constexpr uint32_t RDX = 2, RSP = 4;
+  const SeqReadOp OverflowOps[] = {
+    {SeqReadOpKind::BaseRead, RDX, std::numeric_limits<int32_t>::max() - 8, 8, 0},
+    {SeqReadOpKind::BaseAddImm, RDX, 0, 0, 16},
+    {SeqReadOpKind::BaseRead, RDX, std::numeric_limits<int32_t>::max() - 8, 16, 0},
+  };
+  CHECK(!PlanSeqReadSpan(RDX, RSP, OverflowOps, 3).Valid);
   const SeqReadOp AdlerOps[] = {
     {SeqReadOpKind::BaseRead, RDX, 0, 1, 0},
     {SeqReadOpKind::BaseRead, RDX, 1, 1, 0},
