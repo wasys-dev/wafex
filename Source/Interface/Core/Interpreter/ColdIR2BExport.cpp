@@ -6487,6 +6487,14 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV) { LiveNzcv = true; continue; }
       if (Op == Cir3Op::RmifNzcv) { LiveNzcv = true; continue; }
       if (Op == Cir3Op::Select || Op == Cir3Op::SelectCc) { LiveNzcv = true; LivePf = true; continue; }
+      if (Op == Cir3Op::VecAluExt && R.FlagsMode >= 70u && R.FlagsMode <= 85u) {
+        if (R.FlagsMode == 80u || R.FlagsMode == 81u) {
+          LivePf = true;
+        } else {
+          LiveNzcv = true;
+        }
+        continue;
+      }
       if (Op == Cir3Op::AdcSbb) { LiveNzcv = true; } // reads CF before writing
       if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest || Op == Cir3Op::RotateFlags) {
         // Conditional/partial flag updates do not kill prior flag liveness.
