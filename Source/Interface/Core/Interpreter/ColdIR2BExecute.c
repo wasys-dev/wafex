@@ -1,0 +1,2718 @@
+// SPDX-License-Identifier: MIT
+#include "ColdIR2BExecute.h"
+#include "../Runtime/SnapshotFrame.h"
+
+static uint16_t read_u16_le(const uint8_t *p) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  uint16_t v;
+  __builtin_memcpy(&v, p, 2u);
+  return v;
+#else
+  return (uint16_t)(((uint16_t)p[0]) | ((uint16_t)p[1] << 8));
+#endif
+}
+
+static uint32_t read_u32_le(const uint8_t *p) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  uint32_t v;
+  __builtin_memcpy(&v, p, 4u);
+  return v;
+#else
+  return ((uint32_t)p[0]) |
+         ((uint32_t)p[1] << 8) |
+         ((uint32_t)p[2] << 16) |
+         ((uint32_t)p[3] << 24);
+#endif
+}
+
+static uint64_t read_u64_le(const uint8_t *p) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  uint64_t v;
+  __builtin_memcpy(&v, p, 8u);
+  return v;
+#else
+  return ((uint64_t)p[0]) |
+         ((uint64_t)p[1] << 8) |
+         ((uint64_t)p[2] << 16) |
+         ((uint64_t)p[3] << 24) |
+         ((uint64_t)p[4] << 32) |
+         ((uint64_t)p[5] << 40) |
+         ((uint64_t)p[6] << 48) |
+         ((uint64_t)p[7] << 56);
+#endif
+}
+
+static void write_u32_le(uint8_t *p, uint32_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  __builtin_memcpy(p, &v, 4u);
+#else
+  p[0] = (uint8_t)(v & 0xffu);
+  p[1] = (uint8_t)((v >> 8) & 0xffu);
+  p[2] = (uint8_t)((v >> 16) & 0xffu);
+  p[3] = (uint8_t)((v >> 24) & 0xffu);
+#endif
+}
+
+static void write_u64_le(uint8_t *p, uint64_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  __builtin_memcpy(p, &v, 8u);
+#else
+  p[0] = (uint8_t)(v & 0xffu);
+  p[1] = (uint8_t)((v >> 8) & 0xffu);
+  p[2] = (uint8_t)((v >> 16) & 0xffu);
+  p[3] = (uint8_t)((v >> 24) & 0xffu);
+  p[4] = (uint8_t)((v >> 32) & 0xffu);
+  p[5] = (uint8_t)((v >> 40) & 0xffu);
+  p[6] = (uint8_t)((v >> 48) & 0xffu);
+  p[7] = (uint8_t)((v >> 56) & 0xffu);
+#endif
+}
+
+static int fail3(WafexColdIR2BResult *out, uint32_t status) {
+  if (out) {
+    out->status = status;
+    out->completed_insns = 0u;
+    out->next_rip = 0u;
+    out->taken = 0u;
+    out->committed_store = 0u;
+  }
+  return 0;
+}
+
+static int is_canonical_rip(uint64_t rip) {
+  return rip < (1ULL << 47);
+}
+
+static int is_valid_mem_width(uint8_t w) {
+  return w == 1u || w == 2u || w == 4u || w == 8u;
+}
+
+static uint64_t width_mask(uint8_t w) {
+  if (w == 1u) return 0xffULL;
+  if (w == 2u) return 0xffffULL;
+  if (w == 4u) return 0xffffffffULL;
+  return 0xffffffffffffffffULL;
+}
+
+static uint64_t sign_extend_val(uint64_t raw, uint8_t w) {
+  if (w == 1u) return (uint64_t)(int64_t)(int8_t)(uint8_t)(raw & 0xffULL);
+  if (w == 2u) return (uint64_t)(int64_t)(int16_t)(uint16_t)(raw & 0xffffULL);
+  if (w == 4u) return (uint64_t)(int64_t)(int32_t)(uint32_t)(raw & 0xffffffffULL);
+  return raw;
+}
+
+static int is_canonical_same_page_ea(uint64_t ea, uint8_t width) {
+  if (!is_canonical_rip(ea)) {
+    return 0;
+  }
+  const uint64_t last = ea + (uint64_t)(width - 1u);
+  if (last < ea || !is_canonical_rip(last)) {
+    return 0;
+  }
+  return (ea & ~4095ULL) == (last & ~4095ULL);
+}
+
+static uint32_t popcount8(uint8_t x) {
+  uint32_t n = 0u;
+  while (x != 0u) {
+    n += (uint32_t)(x & 1u);
+    x = (uint8_t)(x >> 1);
+  }
+  return n;
+}
+
+static uint64_t swar_popcnt64(uint64_t x) {
+  x -= (x >> 1) & UINT64_C(0x5555555555555555);
+  x = (x & UINT64_C(0x3333333333333333)) + ((x >> 2) & UINT64_C(0x3333333333333333));
+  x = (x + (x >> 4)) & UINT64_C(0x0f0f0f0f0f0f0f0f);
+  return (x * UINT64_C(0x0101010101010101)) >> 56;
+}
+
+static uint32_t pf_from_raw(uint32_t pf_raw) {
+  return popcount8((uint8_t)((pf_raw & 0xffu) ^ 1u)) & 1u;
+}
+
+static uint64_t umulh64(uint64_t a, uint64_t b) {
+  const uint64_t a_lo = (uint64_t)(uint32_t)a;
+  const uint64_t a_hi = a >> 32;
+  const uint64_t b_lo = (uint64_t)(uint32_t)b;
+  const uint64_t b_hi = b >> 32;
+  const uint64_t p0 = a_lo * b_lo;
+  const uint64_t p1 = a_lo * b_hi;
+  const uint64_t p2 = a_hi * b_lo;
+  const uint64_t p3 = a_hi * b_hi;
+  const uint64_t mid = (p0 >> 32) + (uint64_t)(uint32_t)p1 + (uint64_t)(uint32_t)p2;
+  return p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+}
+
+static uint64_t mulh64(uint64_t a, uint64_t b) {
+  uint64_t hi = umulh64(a, b);
+  if ((a >> 63) != 0u) hi -= b;
+  if ((b >> 63) != 0u) hi -= a;
+  return hi;
+}
+
+static uint64_t arith_shr(uint64_t v, uint32_t cnt, uint32_t sign_bit, uint64_t mask) {
+  if (cnt == 0u) {
+    return v;
+  }
+  uint64_t r = v >> cnt;
+  if (((v >> sign_bit) & 1u) != 0u) {
+    const uint64_t fill = (mask << (sign_bit + 1u - cnt)) & mask;
+    r |= fill;
+  }
+  return r;
+}
+
+static uint32_t eval_jcc(uint8_t cond, uint32_t sf, uint32_t zf,
+                         uint32_t cf, uint32_t of, uint32_t pf) {
+  switch (cond) {
+    case 0u:  return of;
+    case 1u:  return of ^ 1u;
+    case 2u:  return cf;
+    case 3u:  return cf ^ 1u;
+    case 4u:  return zf;
+    case 5u:  return zf ^ 1u;
+    case 6u:  return (cf | zf);
+    case 7u:  return ((cf | zf) ^ 1u);
+    case 8u:  return sf;
+    case 9u:  return sf ^ 1u;
+    case 10u: return pf;
+    case 11u: return pf ^ 1u;
+    case 12u: return sf ^ of;
+    case 13u: return (sf ^ of) ^ 1u;
+    case 14u: return zf | (sf ^ of);
+    case 15u: return (zf ^ 1u) & ((sf ^ of) ^ 1u);
+    default:  return 0u;
+  }
+}
+
+typedef struct Cir3ShadowState {
+  uint64_t slots[WAFEX_CIR3_SLOT_COUNT];
+  uint8_t orig_nzcv;
+  uint32_t sf;
+  uint32_t zf;
+  uint32_t cf;
+  uint32_t of;
+  uint32_t pf_raw;
+  uint32_t af_raw;
+  uint64_t df_val;
+  uint64_t fs_base;
+  uint64_t gs_base;
+  uint32_t wrote_nzcv;
+  uint32_t wrote_pf;
+  uint32_t wrote_af;
+  uint32_t wrote_df;
+  uint32_t seen_store;
+  uint32_t pending_store_count;
+  uint64_t store_ea[WAFEX_CIR3_MAX_STORES];
+  uint64_t store_val[WAFEX_CIR3_MAX_STORES];
+  uint64_t store_orig[WAFEX_CIR3_MAX_STORES];
+  uint8_t store_width[WAFEX_CIR3_MAX_STORES];
+  uint8_t store_orig_valid[WAFEX_CIR3_MAX_STORES];
+  // Lazy 128-bit vector state: 0..15 = architectural XMM, 16..23 = internal temp scratch
+  // (slots 16..23 are NEVER committed to SnapshotXmm; zero init/commit overhead on scalar blocks).
+  const uint8_t *entry_frame;
+  uint32_t vec_loaded_mask;
+  uint32_t vec_dirty_mask;
+  uint64_t vec_lo[WAFEX_CIR3_VEC_SLOTS];
+  uint64_t vec_hi[WAFEX_CIR3_VEC_SLOTS];
+} Cir3ShadowState;
+
+static uint32_t vec_ensure_loaded(Cir3ShadowState *st, uint8_t idx) {
+  const uint32_t bit = 1u << idx;
+  if ((st->vec_loaded_mask & bit) != 0u) {
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+  if (idx >= 16u) {
+    // Internal temp scratch slots (16..23) have no backing SnapshotXmm entry.
+    return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+  }
+  const uint8_t *xp = st->entry_frame + SnapshotXmm + (size_t)idx * 16u;
+  st->vec_lo[idx] = read_u64_le(xp);
+  st->vec_hi[idx] = read_u64_le(xp + 8u);
+  st->vec_loaded_mask |= bit;
+  return (uint32_t)WAFEX_CIR3_OK;
+}
+
+static void init_shadow_state(Cir3ShadowState *st, const uint8_t *frame) {
+  for (uint32_t i = 0; i < (uint32_t)WAFEX_CIR3_GPR_COUNT; ++i) {
+    st->slots[i] = read_u64_le(frame + SnapshotGpr + (size_t)i * 8u);
+  }
+  // Note: validate_cir3_record() + CIR4 must-def guarantee every temp slot (>=16)
+  // is defined before read, and store_* arrays are strictly bounded by pending_store_count.
+  st->orig_nzcv = frame[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET];
+  st->sf = (uint32_t)((st->orig_nzcv >> 7) & 1u);
+  st->zf = (uint32_t)((st->orig_nzcv >> 6) & 1u);
+  st->cf = (uint32_t)(((st->orig_nzcv >> 5) & 1u) ^ 1u);
+  st->of = (uint32_t)((st->orig_nzcv >> 4) & 1u);
+  st->pf_raw = read_u32_le(frame + SnapshotParity);
+  st->af_raw = read_u32_le(frame + SnapshotAux);
+  st->df_val = (uint64_t)((frame[SnapshotFlags + 10] >> 7) & 1u);
+  st->fs_base = read_u64_le(frame + SnapshotFsBase);
+  st->gs_base = read_u64_le(frame + SnapshotGsBase);
+  st->wrote_nzcv = 0u;
+  st->wrote_pf = 0u;
+  st->wrote_af = 0u;
+  st->wrote_df = 0u;
+  st->seen_store = 0u;
+  st->pending_store_count = 0u;
+  st->entry_frame = frame;
+  st->vec_loaded_mask = 0u;
+  st->vec_dirty_mask = 0u;
+  // Note: store_* and vec_* arrays are strictly gated by pending_store_count / vec_*_mask.
+}
+
+static uint32_t validate_cir3_record(const uint8_t *rec,
+                                     uint64_t *io_local_def,
+                                     uint64_t *io_upward_use,
+                                     int enforce_inline_undef,
+                                     uint32_t *io_seen_store,
+                                     uint32_t *io_total_stores,
+                                     uint32_t *io_needs_read,
+                                     uint32_t *io_needs_write) {
+  const uint8_t op = rec[0];
+  const uint8_t width = rec[1];
+  const uint8_t dst = rec[2];
+  const uint8_t src = rec[3];
+  const uint8_t src2 = rec[4];
+  const uint8_t fm = rec[5];
+  const uint16_t reserved = read_u16_le(rec + 6);
+  const uint64_t imm = read_u64_le(rec + 8);
+
+  const int is_scaled_mem = (op == (uint8_t)WAFEX_CIR3_OP_LOAD_SCALED ||
+                             op == (uint8_t)WAFEX_CIR3_OP_STORE_SCALED);
+  if (is_scaled_mem) {
+    if ((reserved & ~0x0007u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+  } else if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_TLS) {
+    if ((reserved & ~0x0001u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+  } else if (reserved != 0u) {
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+  }
+  if (dst >= (uint8_t)WAFEX_CIR3_SLOT_COUNT ||
+      src >= (uint8_t)WAFEX_CIR3_SLOT_COUNT ||
+      src2 >= (uint8_t)WAFEX_CIR3_SLOT_COUNT) {
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_SLOT;
+  }
+
+  const int imm_mode = (fm & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) != 0;
+  const int discard_dst = (fm & (uint8_t)WAFEX_CIR3_FM_DISCARD_DST) != 0;
+  const int sign_ext = (fm & (uint8_t)WAFEX_CIR3_FM_SIGN_EXTEND) != 0;
+  if (!imm_mode && imm != 0u &&
+      op != (uint8_t)WAFEX_CIR3_OP_VEC_EXTRACT_ELEM &&
+      op != (uint8_t)WAFEX_CIR3_OP_VEC_INSERT_ELEM) {
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+  }
+
+  if (op >= WAFEX_CIR3_OP_CONST && op <= WAFEX_CIR3_OP_NOT) {
+    if ((fm & 0xe0u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (op == (uint8_t)WAFEX_CIR3_OP_ADD || op == (uint8_t)WAFEX_CIR3_OP_SUB ||
+        op == (uint8_t)WAFEX_CIR3_OP_AND || op == (uint8_t)WAFEX_CIR3_OP_OR ||
+        op == (uint8_t)WAFEX_CIR3_OP_XOR) {
+      if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    } else if (width != 4u && width != 8u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    }
+    if (discard_dst && dst != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    switch (op) {
+      case WAFEX_CIR3_OP_CONST:
+        if (fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+        if (src != 0u || src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+        break;
+      case WAFEX_CIR3_OP_COPY:
+      case WAFEX_CIR3_OP_NOT:
+        if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+        if (src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+        break;
+      case WAFEX_CIR3_OP_ADD:
+      case WAFEX_CIR3_OP_SUB:
+        if ((fm & ~0x1fu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+        if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+        break;
+      case WAFEX_CIR3_OP_AND:
+      case WAFEX_CIR3_OP_OR:
+      case WAFEX_CIR3_OP_XOR:
+        if ((fm & ~0x17u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+        if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+        break;
+      case WAFEX_CIR3_OP_SHL:
+      case WAFEX_CIR3_OP_SHR:
+      case WAFEX_CIR3_OP_SAR:
+        if ((fm & ~0x07u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+        if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+        break;
+      default:
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_OP;
+    }
+    if (op != (uint8_t)WAFEX_CIR3_OP_CONST) {
+      if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+        if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+        if (io_upward_use) *io_upward_use |= (1ULL << src);
+      }
+      if (op != (uint8_t)WAFEX_CIR3_OP_COPY && op != (uint8_t)WAFEX_CIR3_OP_NOT &&
+          !imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+          (*io_local_def & (1ULL << src2)) == 0u) {
+        if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+        if (io_upward_use) *io_upward_use |= (1ULL << src2);
+      }
+    }
+    if (!discard_dst && dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_TLS) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if ((fm & ~0x21u) != 0u || (sign_ext && width == 8u)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (src != 0u || src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    *io_needs_read = 1u;
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_SCALED) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if ((fm & ~0x21u) != 0u || (sign_ext && width == 8u)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    *io_needs_read = 1u;
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE_SCALED) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if ((fm & ~0x01u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << dst)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << dst);
+    }
+    if (io_seen_store) *io_seen_store = 1u;
+    if (io_total_stores) *io_total_stores += 1u;
+    *io_needs_write = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if ((fm & ~0x21u) != 0u || (sign_ext && width == 8u)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    (void)io_seen_store;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    *io_needs_read = 1u;
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if ((fm & ~0x01u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (io_seen_store) *io_seen_store = 1u;
+    if (io_total_stores) *io_total_stores += 1u;
+    *io_needs_write = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_SELECT) {
+    if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if ((fm & 0xe0u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_CTZ) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_CLZ) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm=0: CountLeadingZeroes (returns width*8 on 0); fm=0x02: FindMSB (returns 0 on 0).
+    if (fm != 0u && fm != 0x02u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (src2 != 0u || imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_BFE || op == (uint8_t)WAFEX_CIR3_OP_BFE_W) {
+    if (op == (uint8_t)WAFEX_CIR3_OP_BFE_W) {
+      if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    } else if (!is_valid_mem_width(width)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    }
+    // fm=0x01: unsigned BFE; fm=0x21: signed SBFE. imm packs bf_width | (lsb << 8).
+    if (fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE &&
+        fm != (uint8_t)(WAFEX_CIR3_FM_IMM_MODE | WAFEX_CIR3_FM_SIGN_EXTEND)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (src2 != 0u || (imm >> 16) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    const uint32_t bf_width = (uint32_t)(imm & 0xffu);
+    const uint32_t lsb = (uint32_t)((imm >> 8) & 0xffu);
+    if (bf_width + lsb > (uint32_t)width * 8u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_BFI) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm=0x01: BFI (src=base/Dest, src2=insert/Src, imm=bf_width|(lsb<<8)).
+    if (fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if ((imm >> 16) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    const uint32_t bf_width = (uint32_t)(imm & 0xffu);
+    const uint32_t lsb = (uint32_t)((imm >> 8) & 0xffu);
+    if (bf_width + lsb > (uint32_t)width * 8u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_NZCV) {
+    if (width != 4u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (src != 0u || src2 != 0u || imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE_PF) {
+    if (width != 1u && width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u && fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (dst != 0u || src2 != 0u || (imm_mode && src != 0u)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (!imm_mode && src >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE_NZCV) {
+    if (width != 4u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u && fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (dst != 0u || src2 != 0u || (imm_mode && (src != 0u || (imm >> 32) != 0u))) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (!imm_mode && src >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_MUL) {
+    if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm=0x00: low mul; fm=0x01: unsigned high (UMULH); fm=0x02: signed high (MULH).
+    if (fm != 0x00u && fm != 0x01u && fm != 0x02u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_ROR) {
+    if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0x00u && fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_REV || op == (uint8_t)WAFEX_CIR3_OP_BSWAP) {
+    if (width != 2u && width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0x00u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (src2 != 0u || imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE_AF) {
+    if (width != 1u && width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u && fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (dst != 0u || src2 != 0u || (imm_mode && src != 0u)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (!imm_mode && src >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_SHIFT_NZCV) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm bits: 0=IMM, 2=WRITE_PF, 4=DISCARD_DST, 6..5=kind (0=SHL,1=SHR,2=SAR; 3=reserved).
+    if ((fm & 0x8au) != 0u || ((fm >> 5) & 0x03u) == 3u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (discard_dst && dst != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (!discard_dst && dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_SELECT_CC) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm bits: 0=IMM_MODE (true arm=imm), 3..1=0, 7..4=cc (0..15).
+    if ((fm & 0x0eu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_ADC_SBB) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm bits: 0=IMM, 1=NZCV, 2=PF, 3=AF, 4=DISCARD_DST, 5=SUB_BORROW (0=ADC, 1=SBB).
+    if ((fm & 0xc0u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (discard_dst && dst != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (!discard_dst && dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_BITTEST) {
+    if (width != 2u && width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm bits: 0=IMM, 4=DISCARD_DST, 6..5=kind (0=BT,1=BTS,2=BTR,3=BTC), 1,2,3,7=0.
+    if ((fm & 0x8eu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (discard_dst && dst != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (!discard_dst && dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_MULH) {
+    if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm bits: 0=IMM_MODE, 5=SIGNED (0=UMULH, 1=SMULH), 1..4 & 6..7=0.
+    if ((fm & 0xdeu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_BITCOUNT) {
+    if (width != 2u && width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm bits: 6..5=kind (0=POPCNT, 1=CTZ, 2=BSWAP; 3 rejected), 2=WRITE_ZF (POPCNT only).
+    const uint32_t kind = (fm >> 5) & 0x03u;
+    if ((fm & 0x9bu) != 0u || kind == 3u || (kind != 0u && (fm & 0x04u) != 0u)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (src2 != 0u || imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_CTX_FIELD) {
+    // fm: 0=DF (w=8), 1=FSBase (w=8), 2=GSBase (w=8),
+    //     3=MXCSR (w=4|8), 4=FCW (w=2|4|8), 5=AbridgedFTW (u8, w=1|2|4|8; ignores pad byte 1203).
+    if (fm <= 2u) {
+      if (width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    } else if (fm == 3u) {
+      if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    } else if (fm == 4u) {
+      if (width != 2u && width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    } else if (fm == 5u) {
+      if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    } else {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    }
+    if (src != 0u || src2 != 0u || imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_DIV_REM) {
+    if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm bits: 0=IMM_MODE, 5=SIGNED (0=U, 1=S), 6=REM (0=DIV, 1=REM), 1..4 & 7=0.
+    if ((fm & 0x9eu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE_DF) {
+    if (width != 1u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst != 0u || src != 0u || src2 != 0u || imm > 1ULL) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_ROTATE_NZCV) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm bits: 0=IMM_MODE, 4=DISCARD_DST, 5=DIR_RIGHT (0=ROL, 1=ROR); bits 1,2,3,6,7=0.
+    if ((fm & 0xceu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (discard_dst && dst != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (imm_mode && src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (!discard_dst && dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STACK_PUSH_POP) {
+    if (width != 2u && width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm: 0x00=PUSH reg, 0x01=PUSH imm, 0x20=POP reg. All other values rejected.
+    if (fm != 0x00u && fm != 0x01u && fm != 0x20u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (fm == 0x20u) {
+      if (src != 0u || src2 != 0u || imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+      *io_needs_read = 1u;
+      if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+        *io_local_def |= (1ULL << dst);
+      }
+    } else {
+      if (dst != 0u || src2 != 0u || (imm_mode && src != 0u)) {
+        return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+      }
+      if (!imm_mode && src >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+          (*io_local_def & (1ULL << src)) == 0u) {
+        if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+        if (io_upward_use) *io_upward_use |= (1ULL << src);
+      }
+      if (io_seen_store) *io_seen_store = 1u;
+      if (io_total_stores) *io_total_stores += 1u;
+      *io_needs_write = 1u;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_CARRY_INVERT) {
+    if (width != 4u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst != 0u || src != 0u || src2 != 0u || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_SET_SMALL_NZV) {
+    if (width != 1u && width != 2u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst != 0u || src2 != 0u || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_LOAD) {
+    if (width != 8u && width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if ((fm & ~0x01u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    *io_needs_read = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_STORE) {
+    if (width != 8u && width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if ((fm & ~0x01u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst != 0u || src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (io_seen_store) *io_seen_store = 1u;
+    if (io_total_stores) *io_total_stores += (width == 16u) ? 2u : 1u;
+    *io_needs_write = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_MOV) {
+    if (width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 != 0u || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_XOR ||
+      op == (uint8_t)WAFEX_CIR3_OP_VEC_AND ||
+      op == (uint8_t)WAFEX_CIR3_OP_VEC_OR) {
+    if (width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+        src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_ZIP_LO ||
+      op == (uint8_t)WAFEX_CIR3_OP_VEC_ZIP_HI) {
+    if (width != 1u && width != 2u && width != 4u && width != 8u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    }
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+        src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_FROM_GPR) {
+    if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 != 0u || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_TO_GPR) {
+    if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 != 0u || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_EXTRACT_ELEM) {
+    if (width != 1u && width != 2u && width != 4u && width != 8u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    }
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 != 0u ||
+        imm >= (uint64_t)(16u / width)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_INSERT_ELEM) {
+    if (width != 1u && width != 2u && width != 4u && width != 8u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    }
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+        imm >= (uint64_t)(16u / width)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_CMPEQ_B) {
+    if (width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+        src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_PMOVMSKB) {
+    if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 != 0u || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_ADD_I ||
+      op == (uint8_t)WAFEX_CIR3_OP_VEC_SUB_I) {
+    if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+        src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || imm != 0u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_RMIF_NZCV) {
+    if (width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm bits: 7..4=mask4 (N,Z,!C,V), 0=IMM_MODE (src2 holds rotate 0..63), 3..1=0.
+    if ((fm & 0x0eu) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst != 0u || (imm_mode && src != 0u)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    }
+    if (!imm_mode && src >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_EXTR) {
+    if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    // fm bits: 7..2=lsb (0..wbits-1), 1..0=0 (imm must be 0). dst = (hi << (wbits-lsb)) | (lo >> lsb).
+    const uint32_t wbits = (uint32_t)width * 8u;
+    const uint32_t lsb = (uint32_t)(fm >> 2);
+    if ((fm & 0x03u) != 0u || lsb >= wbits) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) {
+      *io_local_def |= (1ULL << dst);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  return (uint32_t)WAFEX_CIR3_ERR_BAD_OP;
+}
+
+static uint32_t shadow_load_with_forward(const Cir3ShadowState *st,
+                                         uint64_t ea, uint8_t width,
+                                         const WafexColdIRMemOps *mem_ops,
+                                         uint64_t *out_raw) {
+  if (!is_canonical_same_page_ea(ea, width)) {
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
+  }
+  const uint64_t ld_end = ea + (uint64_t)width;
+  for (uint32_t j = st->pending_store_count; j > 0u; --j) {
+    const uint32_t k = j - 1u;
+    const uint64_t st_ea = st->store_ea[k];
+    const uint8_t st_w = st->store_width[k];
+    const uint64_t st_end = st_ea + (uint64_t)st_w;
+    if (ea == st_ea && width == st_w) {
+      *out_raw = st->store_val[k];
+      return (uint32_t)WAFEX_CIR3_OK;
+    }
+    if (ea < st_end && st_ea < ld_end) {
+      return (uint32_t)WAFEX_CIR3_ERR_LOAD_AFTER_STORE;
+    }
+  }
+  if (mem_ops->read(mem_ops->ctx, ea, width, out_raw) != 0) {
+    return (uint32_t)WAFEX_CIR3_ERR_MEM_READ_FAULT;
+  }
+  return (uint32_t)WAFEX_CIR3_OK;
+}
+
+static uint32_t exec_cir3_record(Cir3ShadowState *st,
+                                 const uint8_t *rec,
+                                 const WafexColdIRMemOps *mem_ops) {
+  const uint8_t op = rec[0];
+  const uint8_t width = rec[1];
+  const uint8_t dst = rec[2];
+  const uint8_t src = rec[3];
+  const uint8_t src2 = rec[4];
+  const uint8_t fm = rec[5];
+  const uint64_t imm = read_u64_le(rec + 8);
+
+  const int imm_mode = (fm & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) != 0;
+  const int write_nzcv = (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_NZCV) != 0;
+  const int write_pf = (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_PF) != 0;
+  const int write_af = (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_AF) != 0;
+  const int discard_dst = (fm & (uint8_t)WAFEX_CIR3_FM_DISCARD_DST) != 0;
+  const int sign_ext = (fm & (uint8_t)WAFEX_CIR3_FM_SIGN_EXTEND) != 0;
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_TLS) {
+    const uint16_t sel = read_u16_le(rec + 6);
+    const uint64_t seg_base = (sel == 0u) ? st->fs_base : st->gs_base;
+    const uint64_t ea = seg_base + (imm_mode ? imm : 0u);
+    uint64_t raw = 0u;
+    const uint32_t err = shadow_load_with_forward(st, ea, width, mem_ops, &raw);
+    if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+    st->slots[dst] = sign_ext ? sign_extend_val(raw, width) : (raw & width_mask(width));
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_SCALED) {
+    const uint16_t rsv = read_u16_le(rec + 6);
+    const uint32_t shift = (uint32_t)(rsv & 0x3u);
+    const uint64_t idx = (rsv & 0x4u) ? (uint64_t)(uint32_t)st->slots[src2] : st->slots[src2];
+    const uint64_t ea = st->slots[src] + (idx << shift) + (imm_mode ? imm : 0u);
+    uint64_t raw = 0u;
+    const uint32_t err = shadow_load_with_forward(st, ea, width, mem_ops, &raw);
+    if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+    st->slots[dst] = sign_ext ? sign_extend_val(raw, width) : (raw & width_mask(width));
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE_SCALED) {
+    const uint16_t rsv = read_u16_le(rec + 6);
+    const uint32_t shift = (uint32_t)(rsv & 0x3u);
+    const uint64_t idx = (rsv & 0x4u) ? (uint64_t)(uint32_t)st->slots[src2] : st->slots[src2];
+    const uint64_t ea = st->slots[src] + (idx << shift) + (imm_mode ? imm : 0u);
+    if (!is_canonical_same_page_ea(ea, width)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
+    }
+    if (mem_ops->probe_write(mem_ops->ctx, ea, width) != 0) {
+      return (uint32_t)WAFEX_CIR3_ERR_MEM_PROBE_FAULT;
+    }
+    if (st->pending_store_count >= (uint32_t)WAFEX_CIR3_MAX_STORES) {
+      return (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
+    }
+    if (st->pending_store_count >= 1u && !mem_ops->read) {
+      return (uint32_t)WAFEX_CIR3_ERR_NO_MEM_OPS;
+    }
+    st->seen_store = 1u;
+    st->store_ea[st->pending_store_count] = ea;
+    st->store_width[st->pending_store_count] = width;
+    st->store_val[st->pending_store_count] = st->slots[dst] & width_mask(width);
+    st->pending_store_count += 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD) {
+    const uint64_t ea = st->slots[src] + (imm_mode ? imm : 0u);
+    uint64_t raw = 0u;
+    const uint32_t err = shadow_load_with_forward(st, ea, width, mem_ops, &raw);
+    if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+    st->slots[dst] = sign_ext ? sign_extend_val(raw, width) : (raw & width_mask(width));
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE) {
+    const uint64_t ea = st->slots[src] + (imm_mode ? imm : 0u);
+    if (!is_canonical_same_page_ea(ea, width)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
+    }
+    if (mem_ops->probe_write(mem_ops->ctx, ea, width) != 0) {
+      return (uint32_t)WAFEX_CIR3_ERR_MEM_PROBE_FAULT;
+    }
+    if (st->pending_store_count >= (uint32_t)WAFEX_CIR3_MAX_STORES) {
+      return (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
+    }
+    if (st->pending_store_count >= 1u && !mem_ops->read) {
+      return (uint32_t)WAFEX_CIR3_ERR_NO_MEM_OPS;
+    }
+    st->seen_store = 1u;
+    st->store_ea[st->pending_store_count] = ea;
+    st->store_width[st->pending_store_count] = width;
+    st->store_val[st->pending_store_count] = st->slots[src2] & width_mask(width);
+    st->pending_store_count += 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_SELECT) {
+    const uint8_t cond = (uint8_t)((fm >> 1) & 0x0fu);
+    const uint64_t mask = (width == 4u) ? 0xffffffffULL : 0xffffffffffffffffULL;
+    const uint64_t tval = st->slots[src] & mask;
+    const uint64_t fval = (imm_mode ? imm : st->slots[src2]) & mask;
+    const uint32_t pf = pf_from_raw(st->pf_raw);
+    st->slots[dst] = eval_jcc(cond, st->sf, st->zf, st->cf, st->of, pf) ? tval : fval;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_CTZ) {
+    const uint64_t a = st->slots[src] & width_mask(width);
+    const uint64_t bits = (uint64_t)width * 8ULL;
+    st->slots[dst] = (a == 0u) ? bits : (uint64_t)__builtin_ctzll(a);
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_CLZ) {
+    const uint64_t a = st->slots[src] & width_mask(width);
+    if (fm == 0x02u) {
+      // FindMSB: matches BitOps.cpp (0 on zero input, else 63 - clz64(a)).
+      st->slots[dst] = (a == 0u) ? 0u : (uint64_t)(63 - __builtin_clzll(a));
+    } else {
+      // CountLeadingZeroes: matches BitOps.cpp (width*8 on zero input).
+      const uint64_t bits = (uint64_t)width * 8ULL;
+      st->slots[dst] = (a == 0u) ? bits
+                                 : (uint64_t)((uint32_t)__builtin_clzll(a) - (64u - (uint32_t)bits));
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_BFE || op == (uint8_t)WAFEX_CIR3_OP_BFE_W) {
+    const uint32_t bf_width = (uint32_t)(imm & 0xffu);
+    const uint32_t lsb = (uint32_t)((imm >> 8) & 0xffu);
+    if (bf_width == 0u) {
+      st->slots[dst] = 0u;
+      return (uint32_t)WAFEX_CIR3_OK;
+    }
+    const uint64_t wmask = width_mask(width);
+    const uint64_t fmask = (bf_width == 64u) ? UINT64_MAX : ((1ULL << bf_width) - 1ULL);
+    uint64_t res = ((st->slots[src] & wmask) >> lsb) & fmask;
+    if (sign_ext && bf_width < 64u) {
+      const uint64_t sign_bit = 1ULL << (bf_width - 1u);
+      if ((res & sign_bit) != 0u) {
+        res = (res | ~fmask) & wmask;
+      }
+    }
+    st->slots[dst] = res;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_BFI) {
+    const uint32_t bf_width = (uint32_t)(imm & 0xffu);
+    const uint32_t lsb = (uint32_t)((imm >> 8) & 0xffu);
+    const uint64_t wmask = width_mask(width);
+    if (bf_width == 0u) {
+      st->slots[dst] = st->slots[src] & wmask;
+      return (uint32_t)WAFEX_CIR3_OK;
+    }
+    if (bf_width == (uint32_t)width * 8u && lsb == 0u) {
+      st->slots[dst] = st->slots[src2] & wmask;
+      return (uint32_t)WAFEX_CIR3_OK;
+    }
+    const uint64_t fmask = (bf_width == 64u) ? UINT64_MAX : ((1ULL << bf_width) - 1ULL);
+    const uint64_t ins_mask = fmask << lsb;
+    st->slots[dst] = ((st->slots[src] & ~ins_mask) | ((st->slots[src2] & fmask) << lsb)) & wmask;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_NZCV) {
+    // Matches commit_cir3_phase3() & FEX RFLAG_NZCV_LOC (byte 3 holds N,Z,!C,V).
+    st->slots[dst] =
+        ((uint64_t)(st->orig_nzcv & 0x0fu) << 24) |
+        ((uint64_t)(st->sf & 1u) << 31) |
+        ((uint64_t)(st->zf & 1u) << 30) |
+        ((uint64_t)((st->cf ^ 1u) & 1u) << 29) |
+        ((uint64_t)(st->of & 1u) << 28);
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE_PF) {
+    st->pf_raw = (uint32_t)((imm_mode ? imm : st->slots[src]) & 0xffu);
+    st->wrote_pf = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE_AF) {
+    st->af_raw = (uint32_t)((imm_mode ? imm : st->slots[src]) & 0x10u);
+    st->wrote_af = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_SHIFT_NZCV) {
+    const uint32_t wbits = (uint32_t)width * 8u;
+    const uint32_t sbit = wbits - 1u;
+    const uint64_t mask = width_mask(width);
+    const uint64_t a = st->slots[src] & mask;
+    const uint32_t cnt =
+        (uint32_t)((imm_mode ? imm : st->slots[src2]) & ((width == 8u) ? 63u : 31u));
+    const uint32_t kind = (fm >> 5) & 0x03u;
+    uint64_t res = a;
+    if (cnt != 0u) {
+      uint32_t cf = 0u;
+      if (kind == 0u) { // SHL
+        if (cnt < wbits) {
+          res = (a << cnt) & mask;
+          cf = (uint32_t)((a >> (wbits - cnt)) & 1u);
+        } else if (cnt == wbits) {
+          res = 0u;
+          cf = (uint32_t)(a & 1u);
+        } else {
+          res = 0u;
+          cf = 0u;
+        }
+        const uint32_t sf = (uint32_t)((res >> sbit) & 1u);
+        st->sf = sf;
+        st->zf = (res == 0u) ? 1u : 0u;
+        st->cf = cf;
+        if (cnt == 1u) st->of = (sf ^ cf) & 1u;
+      } else if (kind == 1u) { // SHR
+        if (cnt < wbits) {
+          res = a >> cnt;
+          cf = (uint32_t)((a >> (cnt - 1u)) & 1u);
+        } else if (cnt == wbits) {
+          res = 0u;
+          cf = (uint32_t)((a >> sbit) & 1u);
+        } else {
+          res = 0u;
+          cf = 0u;
+        }
+        st->sf = (uint32_t)((res >> sbit) & 1u);
+        st->zf = (res == 0u) ? 1u : 0u;
+        st->cf = cf;
+        if (cnt == 1u) st->of = (uint32_t)((a >> sbit) & 1u);
+      } else { // SAR
+        const uint32_t sign = (uint32_t)((a >> sbit) & 1u);
+        if (cnt < wbits) {
+          res = arith_shr(a, cnt, sbit, mask);
+          cf = (uint32_t)(arith_shr(a, cnt - 1u, sbit, mask) & 1u);
+        } else {
+          res = sign ? mask : 0u;
+          cf = sign;
+        }
+        st->sf = (uint32_t)((res >> sbit) & 1u);
+        st->zf = (res == 0u) ? 1u : 0u;
+        st->cf = cf;
+        if (cnt == 1u) st->of = 0u;
+      }
+      st->wrote_nzcv = 1u;
+      if (write_pf) {
+        st->pf_raw = (uint32_t)(res & 0xffu);
+        st->wrote_pf = 1u;
+      }
+    }
+    if (!discard_dst) {
+      st->slots[dst] = res;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+  if (op == (uint8_t)WAFEX_CIR3_OP_SELECT_CC) {
+    const uint8_t cc = (uint8_t)((fm >> 4) & 0x0fu);
+    const uint64_t mask = width_mask(width);
+    const uint64_t fval = st->slots[src] & mask;
+    const uint64_t tval = (imm_mode ? imm : st->slots[src2]) & mask;
+    const uint32_t pf = pf_from_raw(st->pf_raw);
+    st->slots[dst] = eval_jcc(cc, st->sf, st->zf, st->cf, st->of, pf) ? tval : fval;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_ADC_SBB) {
+    const uint32_t sbit = (uint32_t)width * 8u - 1u;
+    const uint64_t mask = width_mask(width);
+    const uint64_t a = st->slots[src] & mask;
+    const uint64_t b = (imm_mode ? imm : st->slots[src2]) & mask;
+    const uint64_t cin = (uint64_t)(st->cf & 1u);
+    const int is_sbb = (fm & 0x20u) != 0u;
+    uint64_t res = 0u;
+    uint32_t cout = 0u;
+    uint32_t of = 0u;
+    if (!is_sbb) {
+      const uint64_t t = (a + b) & mask;
+      res = (t + cin) & mask;
+      cout = (uint32_t)((t < a) || (res < t));
+      of = (uint32_t)((((~(a ^ b)) & (a ^ res)) >> sbit) & 1u);
+    } else {
+      const uint64_t t = (a - b) & mask;
+      res = (t - cin) & mask;
+      cout = (uint32_t)((a < b) || (t < cin));
+      of = (uint32_t)((((a ^ b) & (a ^ res)) >> sbit) & 1u);
+    }
+    if (write_nzcv) {
+      st->sf = (uint32_t)((res >> sbit) & 1u);
+      st->zf = (res == 0u) ? 1u : 0u;
+      st->cf = cout;
+      st->of = of;
+      st->wrote_nzcv = 1u;
+    }
+    if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+    // SnapshotDispatch unpacks architectural AF as (af_raw ^ pf_raw) & 0x10.
+    // When both PF and AF are written (pf_raw = res & 0xff), store (a ^ b) & 0x10
+    // to avoid double-XORing res. When AF is written alone, compensate against the
+    // existing shadow pf_raw so the unpacked AF equals (a ^ b ^ res) & 0x10 without
+    // modifying pf_raw.
+    if (write_af) {
+      st->af_raw = write_pf ? (uint32_t)((a ^ b) & 0x10u)
+                            : (uint32_t)(((a ^ b ^ res) ^ st->pf_raw) & 0x10u);
+      st->wrote_af = 1u;
+    }
+    if (!discard_dst) {
+      st->slots[dst] = res;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STACK_PUSH_POP) {
+    const uint64_t mask = width_mask(width);
+    if (fm == 0x20u) { // POP
+      const uint64_t pop_ea = st->slots[WAFEX_CIR3_RSP_SLOT];
+      uint64_t raw = 0u;
+      const uint32_t err = shadow_load_with_forward(st, pop_ea, width, mem_ops, &raw);
+      if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+      st->slots[WAFEX_CIR3_RSP_SLOT] = pop_ea + (uint64_t)width;
+      st->slots[dst] = raw & mask; // Intel SDM POP RSP writes popped value last
+    } else { // PUSH
+      const uint64_t push_ea = st->slots[WAFEX_CIR3_RSP_SLOT] - (uint64_t)width;
+      if (!is_canonical_same_page_ea(push_ea, width)) {
+        return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
+      }
+      if (mem_ops->probe_write(mem_ops->ctx, push_ea, width) != 0) {
+        return (uint32_t)WAFEX_CIR3_ERR_MEM_PROBE_FAULT;
+      }
+      if (st->pending_store_count >= (uint32_t)WAFEX_CIR3_MAX_STORES) {
+        return (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
+      }
+      if (st->pending_store_count >= 1u && !mem_ops->read) {
+        return (uint32_t)WAFEX_CIR3_ERR_NO_MEM_OPS;
+      }
+      st->seen_store = 1u;
+      st->store_ea[st->pending_store_count] = push_ea;
+      st->store_width[st->pending_store_count] = width;
+      st->store_val[st->pending_store_count] = (imm_mode ? imm : st->slots[src]) & mask;
+      st->pending_store_count += 1u;
+      st->slots[WAFEX_CIR3_RSP_SLOT] = push_ea;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_CARRY_INVERT) {
+    st->cf ^= 1u;
+    st->wrote_nzcv = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_SET_SMALL_NZV) {
+    // Matches FlagOps.cpp:Op_SetSmallNZV (w=1|2): preserves CF/PF/AF, sets N/Z/V.
+    const uint32_t wbits = (uint32_t)width * 8u;
+    const uint64_t low_mask = width_mask(width);
+    const uint64_t v = st->slots[src];
+    st->sf = (uint32_t)((v >> (wbits - 1u)) & 1u);
+    st->zf = ((v & low_mask) == 0u) ? 1u : 0u;
+    st->of = (uint32_t)(((v >> wbits) ^ (v >> (wbits - 1u))) & 1u);
+    st->wrote_nzcv = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_LOAD) {
+    const uint64_t ea = st->slots[src] + (imm_mode ? imm : 0u);
+    if (!is_canonical_same_page_ea(ea, width)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
+    }
+    uint64_t lo = 0u, hi = 0u;
+    uint32_t err = shadow_load_with_forward(st, ea, 8u, mem_ops, &lo);
+    if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+    if (width == 16u) {
+      err = shadow_load_with_forward(st, ea + 8u, 8u, mem_ops, &hi);
+      if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+    }
+    const uint32_t bit = 1u << dst;
+    st->vec_lo[dst] = lo;
+    st->vec_hi[dst] = hi;
+    st->vec_loaded_mask |= bit;
+    if (dst < 16u) st->vec_dirty_mask |= bit;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_STORE) {
+    const uint64_t ea = st->slots[src] + (imm_mode ? imm : 0u);
+    if (!is_canonical_same_page_ea(ea, width)) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
+    }
+    const uint32_t n_parts = (width == 16u) ? 2u : 1u;
+    if (st->pending_store_count + n_parts > (uint32_t)WAFEX_CIR3_MAX_STORES) {
+      return (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
+    }
+    if (st->pending_store_count + n_parts > 1u && !mem_ops->read) {
+      return (uint32_t)WAFEX_CIR3_ERR_NO_MEM_OPS;
+    }
+    if (mem_ops->probe_write(mem_ops->ctx, ea, 8u) != 0) {
+      return (uint32_t)WAFEX_CIR3_ERR_MEM_PROBE_FAULT;
+    }
+    if (width == 16u && mem_ops->probe_write(mem_ops->ctx, ea + 8u, 8u) != 0) {
+      return (uint32_t)WAFEX_CIR3_ERR_MEM_PROBE_FAULT;
+    }
+    const uint32_t lerr = vec_ensure_loaded(st, src2);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    st->seen_store = 1u;
+    st->store_ea[st->pending_store_count] = ea;
+    st->store_width[st->pending_store_count] = 8u;
+    st->store_val[st->pending_store_count] = st->vec_lo[src2];
+    st->pending_store_count += 1u;
+    if (width == 16u) {
+      st->store_ea[st->pending_store_count] = ea + 8u;
+      st->store_width[st->pending_store_count] = 8u;
+      st->store_val[st->pending_store_count] = st->vec_hi[src2];
+      st->pending_store_count += 1u;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_MOV) {
+    const uint32_t lerr = vec_ensure_loaded(st, src);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    const uint32_t dbit = 1u << dst;
+    st->vec_lo[dst] = st->vec_lo[src];
+    st->vec_hi[dst] = st->vec_hi[src];
+    st->vec_loaded_mask |= dbit;
+    if (dst < 16u) st->vec_dirty_mask |= dbit;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_XOR ||
+      op == (uint8_t)WAFEX_CIR3_OP_VEC_AND ||
+      op == (uint8_t)WAFEX_CIR3_OP_VEC_OR) {
+    uint64_t rlo = 0u, rhi = 0u;
+    if (!(op == (uint8_t)WAFEX_CIR3_OP_VEC_XOR && src == src2)) {
+      uint32_t lerr = vec_ensure_loaded(st, src);
+      if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+      lerr = vec_ensure_loaded(st, src2);
+      if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+      if (op == (uint8_t)WAFEX_CIR3_OP_VEC_XOR) {
+        rlo = st->vec_lo[src] ^ st->vec_lo[src2];
+        rhi = st->vec_hi[src] ^ st->vec_hi[src2];
+      } else if (op == (uint8_t)WAFEX_CIR3_OP_VEC_AND) {
+        rlo = st->vec_lo[src] & st->vec_lo[src2];
+        rhi = st->vec_hi[src] & st->vec_hi[src2];
+      } else {
+        rlo = st->vec_lo[src] | st->vec_lo[src2];
+        rhi = st->vec_hi[src] | st->vec_hi[src2];
+      }
+    }
+    const uint32_t dbit = 1u << dst;
+    st->vec_lo[dst] = rlo;
+    st->vec_hi[dst] = rhi;
+    st->vec_loaded_mask |= dbit;
+    if (dst < 16u) st->vec_dirty_mask |= dbit;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_ZIP_LO ||
+      op == (uint8_t)WAFEX_CIR3_OP_VEC_ZIP_HI) {
+    uint32_t lerr = vec_ensure_loaded(st, src);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    lerr = vec_ensure_loaded(st, src2);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    const uint64_t a = (op == (uint8_t)WAFEX_CIR3_OP_VEC_ZIP_LO)
+                           ? st->vec_lo[src]
+                           : st->vec_hi[src];
+    const uint64_t b = (op == (uint8_t)WAFEX_CIR3_OP_VEC_ZIP_LO)
+                           ? st->vec_lo[src2]
+                           : st->vec_hi[src2];
+    uint8_t ab[8], bb[8], out[16];
+    for (uint8_t k = 0u; k < 8u; ++k) {
+      ab[k] = (uint8_t)((a >> (k * 8u)) & 0xffu);
+      bb[k] = (uint8_t)((b >> (k * 8u)) & 0xffu);
+    }
+    const uint8_t np = (uint8_t)(8u / width);
+    for (uint8_t i = 0u; i < np; ++i) {
+      const size_t si = (size_t)i * width;
+      const size_t di = (size_t)(i * 2u) * width;
+      for (uint8_t j = 0u; j < width; ++j) {
+        out[di + j] = ab[si + j];
+        out[di + width + j] = bb[si + j];
+      }
+    }
+    const uint32_t dbit = 1u << dst;
+    st->vec_lo[dst] = read_u64_le(out);
+    st->vec_hi[dst] = read_u64_le(out + 8u);
+    st->vec_loaded_mask |= dbit;
+    if (dst < 16u) st->vec_dirty_mask |= dbit;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_FROM_GPR) {
+    const uint32_t dbit = 1u << dst;
+    st->vec_lo[dst] = st->slots[src] & width_mask(width);
+    st->vec_hi[dst] = 0u;
+    st->vec_loaded_mask |= dbit;
+    if (dst < 16u) st->vec_dirty_mask |= dbit;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_TO_GPR) {
+    const uint32_t lerr = vec_ensure_loaded(st, src);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    st->slots[dst] = st->vec_lo[src] & width_mask(width);
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_EXTRACT_ELEM) {
+    const uint32_t lerr = vec_ensure_loaded(st, src);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    const uint32_t off = (uint32_t)imm * (uint32_t)width;
+    const uint64_t half = (off < 8u) ? st->vec_lo[src] : st->vec_hi[src];
+    const uint32_t shift = (off & 7u) * 8u;
+    st->slots[dst] = (half >> shift) & width_mask(width);
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_INSERT_ELEM) {
+    const uint32_t lerr = vec_ensure_loaded(st, src);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    uint64_t rlo = st->vec_lo[src];
+    uint64_t rhi = st->vec_hi[src];
+    const uint32_t off = (uint32_t)imm * (uint32_t)width;
+    const uint32_t shift = (off & 7u) * 8u;
+    const uint64_t wmask = width_mask(width);
+    const uint64_t ins = (st->slots[src2] & wmask) << shift;
+    const uint64_t clr = ~(wmask << shift);
+    if (off < 8u) rlo = (rlo & clr) | ins;
+    else rhi = (rhi & clr) | ins;
+    const uint32_t dbit = 1u << dst;
+    st->vec_lo[dst] = rlo;
+    st->vec_hi[dst] = rhi;
+    st->vec_loaded_mask |= dbit;
+    if (dst < 16u) st->vec_dirty_mask |= dbit;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_CMPEQ_B) {
+    uint32_t lerr = vec_ensure_loaded(st, src);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    lerr = vec_ensure_loaded(st, src2);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    const uint64_t dl = st->vec_lo[src] ^ st->vec_lo[src2];
+    const uint64_t dh = st->vec_hi[src] ^ st->vec_hi[src2];
+    const uint64_t nzl = ((dl & UINT64_C(0x7f7f7f7f7f7f7f7f)) + UINT64_C(0x7f7f7f7f7f7f7f7f)) | dl;
+    const uint64_t nzh = ((dh & UINT64_C(0x7f7f7f7f7f7f7f7f)) + UINT64_C(0x7f7f7f7f7f7f7f7f)) | dh;
+    const uint64_t rlo = ((~nzl & UINT64_C(0x8080808080808080)) >> 7) * UINT64_C(0xff);
+    const uint64_t rhi = ((~nzh & UINT64_C(0x8080808080808080)) >> 7) * UINT64_C(0xff);
+    const uint32_t dbit = 1u << dst;
+    st->vec_lo[dst] = rlo;
+    st->vec_hi[dst] = rhi;
+    st->vec_loaded_mask |= dbit;
+    if (dst < 16u) st->vec_dirty_mask |= dbit;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_PMOVMSKB) {
+    const uint32_t lerr = vec_ensure_loaded(st, src);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    const uint64_t vl = st->vec_lo[src];
+    const uint64_t vh = st->vec_hi[src];
+    uint32_t mask = 0u;
+    for (uint32_t k = 0u; k < 8u; ++k) {
+      mask |= (uint32_t)(((vl >> (k * 8u + 7u)) & 1ULL) << k);
+      mask |= (uint32_t)(((vh >> (k * 8u + 7u)) & 1ULL) << (k + 8u));
+    }
+    st->slots[dst] = (uint64_t)mask;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_VEC_ADD_I ||
+      op == (uint8_t)WAFEX_CIR3_OP_VEC_SUB_I) {
+    uint32_t lerr = vec_ensure_loaded(st, src);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    lerr = vec_ensure_loaded(st, src2);
+    if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+    const int is_sub = (op == (uint8_t)WAFEX_CIR3_OP_VEC_SUB_I);
+    const uint64_t al = st->vec_lo[src], ah = st->vec_hi[src];
+    const uint64_t bl = st->vec_lo[src2], bh = st->vec_hi[src2];
+    uint64_t rlo = 0u, rhi = 0u;
+    if (width == 8u) {
+      rlo = is_sub ? (al - bl) : (al + bl);
+      rhi = is_sub ? (ah - bh) : (ah + bh);
+    } else {
+      const uint64_t mask = width_mask(width);
+      const uint32_t np = (uint32_t)(8u / width);
+      for (uint32_t i = 0u; i < np; ++i) {
+        const uint32_t sh = i * (uint32_t)width * 8u;
+        const uint64_t el = (is_sub ? (((al >> sh) & mask) - ((bl >> sh) & mask))
+                                    : (((al >> sh) & mask) + ((bl >> sh) & mask))) & mask;
+        const uint64_t eh = (is_sub ? (((ah >> sh) & mask) - ((bh >> sh) & mask))
+                                    : (((ah >> sh) & mask) + ((bh >> sh) & mask))) & mask;
+        rlo |= (el << sh);
+        rhi |= (eh << sh);
+      }
+    }
+    const uint32_t dbit = 1u << dst;
+    st->vec_lo[dst] = rlo;
+    st->vec_hi[dst] = rhi;
+    st->vec_loaded_mask |= dbit;
+    if (dst < 16u) st->vec_dirty_mask |= dbit;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_RMIF_NZCV) {
+    // Matches FlagOps.cpp:Op_RmifNZCV (RFLAG_NZCV_LOC bits 31..28 = N,Z,!C,V).
+    const uint32_t mask4 = (uint32_t)((fm >> 4) & 0x0fu);
+    if (mask4 != 0u) {
+      const uint32_t rot = (uint32_t)(src2 & 63u);
+      const uint64_t val = imm_mode ? imm : st->slots[src];
+      const uint64_t rotated = (rot == 0u) ? val : ((val >> rot) | (val << (64u - rot)));
+      const uint32_t n4 = (uint32_t)(rotated & 0x0fu);
+      if (mask4 & 0x08u) st->sf = (n4 >> 3) & 1u;
+      if (mask4 & 0x04u) st->zf = (n4 >> 2) & 1u;
+      if (mask4 & 0x02u) st->cf = ((n4 >> 1) & 1u) ^ 1u; // !C -> architectural CF
+      if (mask4 & 0x01u) st->of = n4 & 1u;
+      st->wrote_nzcv = 1u;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_EXTR) {
+    const uint32_t wbits = (uint32_t)width * 8u;
+    const uint64_t mask = width_mask(width);
+    const uint32_t lsb = (uint32_t)(fm >> 2);
+    const uint64_t lo = st->slots[src] & mask;
+    const uint64_t hi = st->slots[src2] & mask;
+    st->slots[dst] = (lsb == 0u) ? lo : (((lo >> lsb) | (hi << (wbits - lsb))) & mask);
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_BITTEST) {
+    const uint32_t wbits = (uint32_t)width * 8u;
+    const uint64_t mask = width_mask(width);
+    const uint64_t a = st->slots[src] & mask;
+    const uint64_t raw_bit = imm_mode ? imm : st->slots[src2];
+    const uint32_t bit = (uint32_t)(raw_bit & (wbits - 1u));
+    const uint64_t bmask = 1ULL << bit;
+    const uint32_t kind = (fm >> 5) & 0x03u;
+    st->cf = (uint32_t)((a >> bit) & 1u);
+    st->wrote_nzcv = 1u;
+    if (!discard_dst) {
+      uint64_t res = a;
+      if (kind == 1u) res = a | bmask;      // BTS
+      else if (kind == 2u) res = a & ~bmask; // BTR
+      else if (kind == 3u) res = a ^ bmask;  // BTC
+      st->slots[dst] = res & mask;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_MULH) {
+    const int is_signed = (fm & 0x20u) != 0u;
+    if (width == 4u) {
+      const uint32_t u0 = (uint32_t)(st->slots[src] & 0xffffffffULL);
+      const uint32_t u1 = (uint32_t)((imm_mode ? imm : st->slots[src2]) & 0xffffffffULL);
+      if (!is_signed) {
+        st->slots[dst] = ((uint64_t)u0 * (uint64_t)u1) >> 32;
+      } else {
+        const int64_t p = (int64_t)(int32_t)u0 * (int64_t)(int32_t)u1;
+        st->slots[dst] = ((uint64_t)p >> 32) & 0xffffffffULL;
+      }
+    } else {
+      const uint64_t u0 = st->slots[src];
+      const uint64_t u1 = imm_mode ? imm : st->slots[src2];
+      st->slots[dst] = is_signed ? mulh64(u0, u1) : umulh64(u0, u1);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_BITCOUNT) {
+    const uint64_t a = st->slots[src] & width_mask(width);
+    const uint32_t kind = (fm >> 5) & 0x03u;
+    if (kind == 0u) { // POPCNT (pure-C SWAR, zero libcalls)
+      st->slots[dst] = swar_popcnt64(a);
+      if ((fm & 0x04u) != 0u) {
+        st->zf = (a == 0u) ? 1u : 0u;
+        st->sf = 0u; st->cf = 0u; st->of = 0u; st->wrote_nzcv = 1u;
+        st->pf_raw = 0x01u; st->wrote_pf = 1u; // pf_from_raw(0x01) == 0
+        st->af_raw = 0u; st->wrote_af = 1u;
+      }
+    } else if (kind == 1u) { // CTZ (returns wbits on 0)
+      st->slots[dst] = (a == 0u) ? ((uint64_t)width * 8ULL) : (uint64_t)__builtin_ctzll(a);
+    } else { // BSWAP
+      if (width == 2u) {
+        st->slots[dst] = (uint64_t)__builtin_bswap16((uint16_t)a);
+      } else if (width == 4u) {
+        st->slots[dst] = (uint64_t)__builtin_bswap32((uint32_t)a);
+      } else {
+        st->slots[dst] = __builtin_bswap64(a);
+      }
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_CTX_FIELD) {
+    if (fm == 0u) st->slots[dst] = st->df_val;
+    else if (fm == 1u) st->slots[dst] = st->fs_base;
+    else if (fm == 2u) st->slots[dst] = st->gs_base;
+    else if (fm == 3u) st->slots[dst] = (uint64_t)read_u32_le(st->entry_frame + SnapshotMxcsr);
+    else if (fm == 4u) st->slots[dst] = (uint64_t)read_u16_le(st->entry_frame + SnapshotFCW);
+    else st->slots[dst] = (uint64_t)st->entry_frame[SnapshotFTW];
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE_DF) {
+    st->df_val = imm & 1ULL;
+    st->wrote_df = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_ROTATE_NZCV) {
+    const uint32_t wbits = (uint32_t)width * 8u;
+    const uint32_t sbit = wbits - 1u;
+    const uint64_t mask = width_mask(width);
+    const uint64_t a = st->slots[src] & mask;
+    const uint32_t raw_cnt =
+        (uint32_t)((imm_mode ? imm : st->slots[src2]) & ((width == 8u) ? 63u : 31u));
+    const uint32_t cnt = raw_cnt & (wbits - 1u);
+    const int is_ror = (fm & 0x20u) != 0u;
+    uint64_t res = a;
+    if (cnt != 0u) {
+      res = is_ror ? (((a >> cnt) | (a << (wbits - cnt))) & mask)
+                   : (((a << cnt) | (a >> (wbits - cnt))) & mask);
+    }
+    if (raw_cnt != 0u) {
+      const uint32_t cf = is_ror ? (uint32_t)((res >> sbit) & 1u)
+                                 : (uint32_t)(res & 1u);
+      st->cf = cf;
+      if (raw_cnt == 1u) {
+        st->of = is_ror
+            ? (uint32_t)(((res >> sbit) ^ (res >> (sbit - 1u))) & 1u)
+            : (uint32_t)(((res >> sbit) ^ cf) & 1u);
+      }
+      st->wrote_nzcv = 1u;
+    }
+    if (!discard_dst) {
+      st->slots[dst] = res;
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+  if (op == (uint8_t)WAFEX_CIR3_OP_DIV_REM) {
+    const int is_signed = (fm & 0x20u) != 0u;
+    const int is_rem = (fm & 0x40u) != 0u;
+    if (width == 4u) {
+      const uint32_t u0 = (uint32_t)(st->slots[src] & 0xffffffffULL);
+      const uint32_t u1 = (uint32_t)((imm_mode ? imm : st->slots[src2]) & 0xffffffffULL);
+      if (u1 == 0u) return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
+      if (!is_signed) {
+        st->slots[dst] = (uint64_t)(is_rem ? (u0 % u1) : (u0 / u1));
+      } else {
+        const int32_t s0 = (int32_t)u0;
+        const int32_t s1 = (int32_t)u1;
+        if (s0 == (int32_t)0x80000000u && s1 == -1) return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
+        st->slots[dst] = (uint64_t)(uint32_t)(is_rem ? (s0 % s1) : (s0 / s1));
+      }
+    } else {
+      const uint64_t u0 = st->slots[src];
+      const uint64_t u1 = imm_mode ? imm : st->slots[src2];
+      if (u1 == 0u) return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
+      if (!is_signed) {
+        st->slots[dst] = is_rem ? (u0 % u1) : (u0 / u1);
+      } else {
+        const int64_t s0 = (int64_t)u0;
+        const int64_t s1 = (int64_t)u1;
+        if (s0 == (int64_t)UINT64_C(0x8000000000000000) && s1 == -1) {
+          return (uint32_t)WAFEX_CIR3_ERR_DIV_FAULT;
+        }
+        st->slots[dst] = (uint64_t)(is_rem ? (s0 % s1) : (s0 / s1));
+      }
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_STORE_NZCV) {
+    // Matches init_shadow_state(), commit_cir3_phase3(), and OP_LOAD_NZCV=19u
+    // (byte 3 of RFLAG_NZCV_LOC holds N, Z, !C, V, and preserved low nibble).
+    const uint32_t word = (uint32_t)((imm_mode ? imm : st->slots[src]) & 0xffffffffULL);
+    const uint8_t b3 = (uint8_t)((word >> 24) & 0xffu);
+    st->orig_nzcv = b3;
+    st->sf = (uint32_t)((b3 >> 7) & 1u);
+    st->zf = (uint32_t)((b3 >> 6) & 1u);
+    st->cf = (uint32_t)(((b3 >> 5) & 1u) ^ 1u);
+    st->of = (uint32_t)((b3 >> 4) & 1u);
+    st->wrote_nzcv = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_MUL) {
+    if (width == 4u) {
+      const uint32_t u0 = (uint32_t)(st->slots[src] & 0xffffffffULL);
+      const uint32_t u1 = (uint32_t)(st->slots[src2] & 0xffffffffULL);
+      if (fm == 0x00u) {
+        st->slots[dst] = (uint64_t)(uint32_t)((uint64_t)u0 * (uint64_t)u1);
+      } else if (fm == 0x01u) {
+        st->slots[dst] = ((uint64_t)u0 * (uint64_t)u1) >> 32;
+      } else {
+        const int64_t p = (int64_t)(int32_t)u0 * (int64_t)(int32_t)u1;
+        st->slots[dst] = ((uint64_t)p >> 32) & 0xffffffffULL;
+      }
+    } else {
+      const uint64_t u0 = st->slots[src];
+      const uint64_t u1 = st->slots[src2];
+      if (fm == 0x00u) {
+        st->slots[dst] = u0 * u1;
+      } else if (fm == 0x01u) {
+        st->slots[dst] = umulh64(u0, u1);
+      } else {
+        st->slots[dst] = mulh64(u0, u1);
+      }
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_ROR) {
+    const uint32_t wbits = (width == 4u) ? 32u : 64u;
+    const uint64_t mask = (width == 4u) ? 0xffffffffULL : 0xffffffffffffffffULL;
+    const uint64_t a = st->slots[src] & mask;
+    const uint64_t b = (imm_mode ? imm : st->slots[src2]) & mask;
+    const uint32_t cnt = (uint32_t)(b & (wbits - 1u));
+    st->slots[dst] = (cnt == 0u) ? a : (((a >> cnt) | (a << (wbits - cnt))) & mask);
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_REV || op == (uint8_t)WAFEX_CIR3_OP_BSWAP) {
+    const uint64_t a = st->slots[src];
+    if (width == 2u) {
+      st->slots[dst] = (uint64_t)__builtin_bswap16((uint16_t)(a & 0xffffULL));
+    } else if (width == 4u) {
+      st->slots[dst] = (uint64_t)__builtin_bswap32((uint32_t)(a & 0xffffffffULL));
+    } else {
+      st->slots[dst] = __builtin_bswap64(a);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  const uint32_t wbits = (uint32_t)width * 8u;
+  const uint32_t sbit = wbits - 1u;
+  const uint64_t mask = width_mask(width);
+  const uint64_t a = st->slots[src] & mask;
+  const uint64_t b = (imm_mode ? imm : st->slots[src2]) & mask;
+  uint64_t res = 0u;
+
+  switch (op) {
+    case WAFEX_CIR3_OP_CONST:
+      res = imm & mask;
+      break;
+    case WAFEX_CIR3_OP_COPY:
+      res = a;
+      break;
+    case WAFEX_CIR3_OP_NOT:
+      res = (~a) & mask;
+      break;
+    case WAFEX_CIR3_OP_ADD:
+      res = (a + b) & mask;
+      if (write_nzcv) {
+        st->sf = (uint32_t)((res >> sbit) & 1u);
+        st->zf = (res == 0u) ? 1u : 0u;
+        st->cf = (res < a) ? 1u : 0u;
+        st->of = (uint32_t)((((~(a ^ b)) & (a ^ res)) >> sbit) & 1u);
+        st->wrote_nzcv = 1u;
+      }
+      if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+      if (write_af) {
+        st->af_raw = write_pf ? (uint32_t)((a ^ b) & 0x10u)
+                              : (uint32_t)(((a ^ b ^ res) ^ st->pf_raw) & 0x10u);
+        st->wrote_af = 1u;
+      }
+      break;
+    case WAFEX_CIR3_OP_SUB:
+      res = (a - b) & mask;
+      if (write_nzcv) {
+        st->sf = (uint32_t)((res >> sbit) & 1u);
+        st->zf = (res == 0u) ? 1u : 0u;
+        st->cf = (a < b) ? 1u : 0u;
+        st->of = (uint32_t)((((a ^ b) & (a ^ res)) >> sbit) & 1u);
+        st->wrote_nzcv = 1u;
+      }
+      if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+      if (write_af) {
+        st->af_raw = write_pf ? (uint32_t)((a ^ b) & 0x10u)
+                              : (uint32_t)(((a ^ b ^ res) ^ st->pf_raw) & 0x10u);
+        st->wrote_af = 1u;
+      }
+      break;
+    case WAFEX_CIR3_OP_AND:
+    case WAFEX_CIR3_OP_OR:
+    case WAFEX_CIR3_OP_XOR:
+      res = (op == (uint8_t)WAFEX_CIR3_OP_AND) ? (a & b)
+          : (op == (uint8_t)WAFEX_CIR3_OP_OR)  ? (a | b) : (a ^ b);
+      if (write_nzcv) {
+        st->sf = (uint32_t)((res >> sbit) & 1u);
+        st->zf = (res == 0u) ? 1u : 0u;
+        st->cf = 0u; st->of = 0u; st->wrote_nzcv = 1u;
+      }
+      if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+      break;
+    case WAFEX_CIR3_OP_SHL: {
+      const uint32_t cnt = (uint32_t)(b & sbit);
+      res = (a << cnt) & mask;
+      if (cnt != 0u) {
+        if (write_nzcv) {
+          st->sf = (uint32_t)((res >> sbit) & 1u);
+          st->zf = (res == 0u) ? 1u : 0u;
+          st->cf = (uint32_t)((a >> (wbits - cnt)) & 1u);
+          if (cnt == 1u) st->of = (st->sf ^ st->cf) & 1u;
+          st->wrote_nzcv = 1u;
+        }
+        if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+      }
+      break;
+    }
+    case WAFEX_CIR3_OP_SHR: {
+      const uint32_t cnt = (uint32_t)(b & sbit);
+      res = a >> cnt;
+      if (cnt != 0u) {
+        if (write_nzcv) {
+          st->sf = (uint32_t)((res >> sbit) & 1u);
+          st->zf = (res == 0u) ? 1u : 0u;
+          st->cf = (uint32_t)((a >> (cnt - 1u)) & 1u);
+          if (cnt == 1u) st->of = (uint32_t)((a >> sbit) & 1u);
+          st->wrote_nzcv = 1u;
+        }
+        if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+      }
+      break;
+    }
+    case WAFEX_CIR3_OP_SAR: {
+      const uint32_t cnt = (uint32_t)(b & sbit);
+      res = arith_shr(a, cnt, sbit, mask);
+      if (cnt != 0u) {
+        if (write_nzcv) {
+          st->sf = (uint32_t)((res >> sbit) & 1u);
+          st->zf = (res == 0u) ? 1u : 0u;
+          st->cf = (uint32_t)(arith_shr(a, cnt - 1u, sbit, mask) & 1u);
+          if (cnt == 1u) st->of = 0u;
+          st->wrote_nzcv = 1u;
+        }
+        if (write_pf) { st->pf_raw = (uint32_t)(res & 0xffu); st->wrote_pf = 1u; }
+      }
+      break;
+    }
+    default:
+  return (uint32_t)WAFEX_CIR3_ERR_BAD_OP;
+  }
+
+  if (!discard_dst) {
+    st->slots[dst] = res;
+  }
+  return (uint32_t)WAFEX_CIR3_OK;
+}
+
+static int commit_cir3_phase3(Cir3ShadowState *st,
+                              uint8_t *frame,
+                              const WafexColdIRMemOps *mem_ops,
+                              uint32_t completed_insns,
+                              uint64_t next_rip,
+                              uint32_t taken,
+                              WafexColdIR2BResult *out_result) {
+  if (st->pending_store_count > 1u) {
+    if (!mem_ops || !mem_ops->read) {
+      return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
+    }
+    for (uint32_t i = 0; i < st->pending_store_count; ++i) {
+      uint64_t orig = 0u;
+      if (mem_ops->read(mem_ops->ctx, st->store_ea[i], st->store_width[i], &orig) != 0) {
+        return fail3(out_result, WAFEX_CIR3_ERR_MEM_READ_FAULT);
+      }
+      st->store_orig[i] = orig & width_mask(st->store_width[i]);
+      st->store_orig_valid[i] = 1u;
+    }
+  }
+  for (uint32_t i = 0; i < st->pending_store_count; ++i) {
+    if (mem_ops->write(mem_ops->ctx, st->store_ea[i], st->store_width[i], st->store_val[i]) != 0) {
+      int rollback_failed = 0;
+      for (uint32_t j = i; j > 0u; --j) {
+        const uint32_t k = j - 1u;
+        if (!st->store_orig_valid[k] ||
+            mem_ops->write(mem_ops->ctx, st->store_ea[k], st->store_width[k], st->store_orig[k]) != 0) {
+          rollback_failed = 1;
+        }
+      }
+      if (rollback_failed) {
+        out_result->status = (uint32_t)WAFEX_CIR3_ERR_MEM_ROLLBACK_FAILED;
+        out_result->completed_insns = 0u;
+        out_result->next_rip = 0u;
+        out_result->taken = 0u;
+        out_result->committed_store = i;
+        return 0;
+      }
+      return fail3(out_result, WAFEX_CIR3_ERR_MEM_WRITE_FAULT);
+    }
+  }
+
+  for (uint32_t i = 0; i < (uint32_t)WAFEX_CIR3_GPR_COUNT; ++i) {
+    write_u64_le(frame + SnapshotGpr + (size_t)i * 8u, st->slots[i]);
+  }
+  if (st->vec_dirty_mask) {
+    uint32_t m = st->vec_dirty_mask & 0xffffu;
+    for (uint32_t i = 0u; m != 0u; ++i, m >>= 1) {
+      if (m & 1u) {
+        uint8_t *xp = frame + SnapshotXmm + (size_t)i * 16u;
+        write_u64_le(xp, st->vec_lo[i]);
+        write_u64_le(xp + 8u, st->vec_hi[i]);
+      }
+    }
+  }
+  if (st->wrote_nzcv) {
+    const uint8_t new_nzcv = (uint8_t)(
+        (st->orig_nzcv & 0x0fu) |
+        ((st->sf & 1u) << 7) |
+        ((st->zf & 1u) << 6) |
+        (((st->cf ^ 1u) & 1u) << 5) |
+        ((st->of & 1u) << 4));
+    frame[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET] = new_nzcv;
+  }
+  if (st->wrote_pf) {
+    write_u32_le(frame + SnapshotParity, st->pf_raw);
+  }
+  if (st->wrote_af) {
+    write_u32_le(frame + SnapshotAux, st->af_raw);
+  }
+  if (st->wrote_df) {
+    frame[SnapshotFlags + 10] = st->df_val ? 0xffu : 0x01u;
+  }
+  write_u64_le(frame + SnapshotRip, next_rip);
+
+  out_result->status = WAFEX_CIR3_OK;
+  out_result->completed_insns = completed_insns;
+  out_result->next_rip = next_rip;
+  out_result->taken = taken;
+  out_result->committed_store = st->pending_store_count;
+  return 1;
+}
+
+static int exec_cir4_multiblock(uint8_t *frame,
+                                const uint8_t *buf, size_t buf_len,
+                                uint32_t budget, const WafexColdIRMemOps *mem_ops,
+                                WafexColdIR2BResult *out_result) {
+  if (buf_len < (size_t)WAFEX_CIR4_HEADER_BYTES) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_LENGTH);
+  }
+
+  const uint32_t total_bytes = read_u32_le(buf + 4);
+  const uint64_t entry_rip = read_u64_le(buf + 8);
+  const uint8_t block_count = buf[16];
+  const uint8_t max_steps = buf[17];
+  const uint8_t hdr_flags = buf[18];
+  const uint8_t hdr_reserved = buf[19];
+  const uint32_t total_recs = read_u32_le(buf + 20);
+
+  // Reject legacy CIR4 blobs lacking SAFE_PRED (e.g. pre-W183 JRCXZ/LOOP blobs
+  // that clobbered preserved arithmetic flags via discarded AND+WRITE_NZCV).
+  if (hdr_flags != (uint8_t)WAFEX_CIR4_HDR_FLAG_SAFE_PRED || hdr_reserved != 0u) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_RESERVED);
+  }
+  if (block_count < 1u || block_count > (uint8_t)WAFEX_CIR4_MAX_BLOCKS) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_BLOCK_COUNT);
+  }
+  if (max_steps < 1u || max_steps > (uint8_t)WAFEX_CIR4_MAX_STEPS) {
+    return fail3(out_result, WAFEX_CIR3_ERR_STEP_LIMIT);
+  }
+  if (total_recs > (uint32_t)WAFEX_CIR3_MAX_RECORDS) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_REC_COUNT);
+  }
+  const uint32_t expected_bytes =
+      (uint32_t)WAFEX_CIR4_HEADER_BYTES +
+      (uint32_t)block_count * (uint32_t)WAFEX_CIR4_BLOCK_BYTES +
+      total_recs * (uint32_t)WAFEX_CIR3_RECORD_BYTES;
+  if (total_bytes != expected_bytes || buf_len != (size_t)expected_bytes) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_LENGTH);
+  }
+  if (!is_canonical_rip(entry_rip)) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+  }
+  if (entry_rip != read_u64_le(frame + SnapshotRip)) {
+    return fail3(out_result, WAFEX_CIR3_ERR_ENTRY_RIP_MISMATCH);
+  }
+
+  const uint8_t *blk_base = buf + (size_t)WAFEX_CIR4_HEADER_BYTES;
+  const uint8_t *rec_base = blk_base + (size_t)block_count * (size_t)WAFEX_CIR4_BLOCK_BYTES;
+
+  // Phase 1: Validate block descriptors, all records, and cross-block must-def.
+  uint64_t gen_def[WAFEX_CIR4_MAX_BLOCKS];
+  uint64_t upward_use[WAFEX_CIR4_MAX_BLOCKS];
+  uint64_t in_def[WAFEX_CIR4_MAX_BLOCKS];
+  uint8_t reachable[WAFEX_CIR4_MAX_BLOCKS];
+  uint32_t rec_cursor = 0u;
+  uint32_t needs_read = 0u;
+  uint32_t needs_write = 0u;
+
+  for (uint32_t b = 0; b < (uint32_t)block_count; ++b) {
+    const uint8_t *bd = blk_base + (size_t)b * (size_t)WAFEX_CIR4_BLOCK_BYTES;
+    const uint16_t rec_start = read_u16_le(bd + 0);
+    const uint16_t rec_count = read_u16_le(bd + 2);
+    const uint8_t term_kind = bd[4];
+    const uint8_t cond_kind = bd[5];
+    const uint8_t edge_flags = bd[6];
+    const uint8_t guest_insns = bd[7];
+    const uint64_t ft_target = read_u64_le(bd + 8);
+    const uint64_t tk_target = read_u64_le(bd + 16);
+
+    if ((uint32_t)rec_start != rec_cursor || (uint32_t)rec_count > total_recs - rec_cursor) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_REC_COUNT);
+    }
+    rec_cursor += (uint32_t)rec_count;
+
+    if ((edge_flags & ~0x07u) != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
+    const int ft_int = (edge_flags & (uint8_t)WAFEX_CIR4_EDGE_FT_INTERNAL) != 0;
+    const int tk_int = (edge_flags & (uint8_t)WAFEX_CIR4_EDGE_TK_INTERNAL) != 0;
+    const int temp_pred = (edge_flags & (uint8_t)WAFEX_CIR4_EDGE_TEMP_PRED) != 0;
+    if (temp_pred) {
+      if (term_kind != (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) {
+        return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
+      }
+      if (rec_count == 0u) {
+        return fail3(out_result, WAFEX_CIR3_ERR_BAD_REC_COUNT);
+      }
+      const uint8_t *pred =
+          rec_base + (size_t)(rec_start + rec_count - 1u) * (size_t)WAFEX_CIR3_RECORD_BYTES;
+      const uint8_t pfm = pred[5];
+      const int is_and = (pred[0] == (uint8_t)WAFEX_CIR3_OP_AND);
+      const int is_sub = (pred[0] == (uint8_t)WAFEX_CIR3_OP_SUB);
+      const int pred_reg_ok =
+          (pfm == (uint8_t)(WAFEX_CIR3_FM_DISCARD_DST | WAFEX_CIR3_FM_WRITE_NZCV)) &&
+          (is_sub || pred[3] == pred[4]) && read_u64_le(pred + 8) == 0u;
+      const int pred_imm_ok =
+          (pfm == (uint8_t)(WAFEX_CIR3_FM_DISCARD_DST | WAFEX_CIR3_FM_WRITE_NZCV | WAFEX_CIR3_FM_IMM_MODE)) &&
+          pred[4] == 0u;
+      if ((!is_and && !is_sub) ||
+          (pred[1] != 4u && pred[1] != 8u) ||
+          pred[2] != 0u ||
+          read_u16_le(pred + 6) != 0u ||
+          (!pred_reg_ok && !pred_imm_ok)) {
+        return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
+      }
+    }
+
+    if (guest_insns > (uint8_t)WAFEX_CIR3_MAX_GUEST_INSNS ||
+        (rec_count > 0u && guest_insns == 0u)) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_GUEST_INSNS);
+    }
+
+    if (term_kind == (uint8_t)WAFEX_CIR3_TERM_STRAIGHTLINE) {
+      if (cond_kind != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
+      if (tk_int || tk_target != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+      if (ft_int ? ft_target >= (uint64_t)block_count : !is_canonical_rip(ft_target)) {
+        return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+      }
+      if (rec_count == 0u && !ft_int) return fail3(out_result, WAFEX_CIR3_ERR_BAD_REC_COUNT);
+    } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JMP) {
+      if (cond_kind != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
+      if (ft_int || !is_canonical_rip(ft_target)) return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+      if (tk_int ? tk_target >= (uint64_t)block_count : !is_canonical_rip(tk_target)) {
+        return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+      }
+    } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) {
+      if (cond_kind > 15u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
+      if (ft_int ? ft_target >= (uint64_t)block_count : !is_canonical_rip(ft_target)) {
+        return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+      }
+      if (tk_int ? tk_target >= (uint64_t)block_count : !is_canonical_rip(tk_target)) {
+        return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+      }
+    } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) {
+      if (edge_flags != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
+      if (cond_kind != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
+      if (!is_canonical_rip(ft_target) || !is_canonical_rip(tk_target)) {
+        return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+      }
+      needs_write = 1u;
+    } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_RET) {
+      if (edge_flags != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
+      if (cond_kind != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
+      if (!is_canonical_rip(ft_target) || tk_target != 0u) {
+        return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+      }
+      needs_read = 1u;
+    } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_INDIRECT_JMP) {
+      if (edge_flags != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
+      if (ft_target != 0u || tk_target != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+      if (cond_kind >= (uint8_t)WAFEX_CIR3_SLOT_COUNT) return fail3(out_result, WAFEX_CIR3_ERR_BAD_SLOT);
+    } else {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_TERM);
+    }
+
+    uint64_t local_def = 0u;
+    uint64_t local_use = 0u;
+    uint32_t blk_seen_store = 0u;
+    uint32_t blk_stores = (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) ? 1u : 0u;
+    for (uint32_t i = 0; i < (uint32_t)rec_count; ++i) {
+      const uint8_t *rec = rec_base + (size_t)(rec_start + i) * (size_t)WAFEX_CIR3_RECORD_BYTES;
+      const uint32_t err = validate_cir3_record(rec, &local_def, &local_use, 0,
+                                                &blk_seen_store, &blk_stores,
+                                                &needs_read, &needs_write);
+      if (err != (uint32_t)WAFEX_CIR3_OK) return fail3(out_result, err);
+    }
+    if (blk_stores > (uint32_t)WAFEX_CIR3_MAX_STORES) {
+      return fail3(out_result, WAFEX_CIR3_ERR_MULTI_STORE);
+    }
+    (void)blk_seen_store;
+    if (term_kind == (uint8_t)WAFEX_CIR3_TERM_INDIRECT_JMP &&
+        cond_kind >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (local_def & (1ULL << cond_kind)) == 0u) {
+      local_use |= (1ULL << cond_kind);
+    }
+
+    gen_def[b] = local_def;
+    upward_use[b] = local_use;
+    in_def[b] = 0u;
+    reachable[b] = 0u;
+  }
+  if (rec_cursor != total_recs) return fail3(out_result, WAFEX_CIR3_ERR_BAD_REC_COUNT);
+
+  // Must-def fixed-point across internal CFG edges starting from block 0.
+  reachable[0] = 1u;
+  in_def[0] = 0u;
+  int changed = 1;
+  while (changed) {
+    changed = 0;
+    for (uint32_t b = 0; b < (uint32_t)block_count; ++b) {
+      if (!reachable[b]) continue;
+      const uint8_t *bd = blk_base + (size_t)b * (size_t)WAFEX_CIR4_BLOCK_BYTES;
+      const uint8_t term_kind = bd[4];
+      const uint8_t edge_flags = bd[6];
+      const uint64_t out_b = in_def[b] | gen_def[b];
+      if ((term_kind == (uint8_t)WAFEX_CIR3_TERM_STRAIGHTLINE ||
+           term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) &&
+          (edge_flags & (uint8_t)WAFEX_CIR4_EDGE_FT_INTERNAL) != 0) {
+        const uint32_t succ = (uint32_t)read_u64_le(bd + 8);
+        if (!reachable[succ]) {
+          reachable[succ] = 1u; in_def[succ] = out_b; changed = 1;
+        } else {
+          const uint64_t next_in = in_def[succ] & out_b;
+          if (next_in != in_def[succ]) { in_def[succ] = next_in; changed = 1; }
+        }
+      }
+      if ((term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JMP ||
+           term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) &&
+          (edge_flags & (uint8_t)WAFEX_CIR4_EDGE_TK_INTERNAL) != 0) {
+        const uint32_t succ = (uint32_t)read_u64_le(bd + 16);
+        if (!reachable[succ]) {
+          reachable[succ] = 1u; in_def[succ] = out_b; changed = 1;
+        } else {
+          const uint64_t next_in = in_def[succ] & out_b;
+          if (next_in != in_def[succ]) { in_def[succ] = next_in; changed = 1; }
+        }
+      }
+    }
+  }
+  for (uint32_t b = 0; b < (uint32_t)block_count; ++b) {
+    if (reachable[b] && (upward_use[b] & ~in_def[b]) != 0u) {
+      return fail3(out_result, WAFEX_CIR3_ERR_UNDEF_TEMP);
+    }
+  }
+
+  if ((needs_read || needs_write) && !mem_ops) return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
+  if (needs_read && !mem_ops->read) return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
+  if (needs_write && (!mem_ops->probe_write || !mem_ops->write)) {
+    return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
+  }
+
+  // Phase 2: Bounded shadow execution (reads + probe_write ONLY).
+  Cir3ShadowState st;
+  init_shadow_state(&st, frame);
+  uint32_t cur_blk = 0u;
+  uint32_t accum_insns = 0u;
+  uint32_t step = 0u;
+  uint32_t exited = 0u;
+  uint32_t exit_taken = 0u;
+  uint64_t next_rip = 0u;
+
+  while (step < (uint32_t)max_steps) {
+    const uint8_t *bd = blk_base + (size_t)cur_blk * (size_t)WAFEX_CIR4_BLOCK_BYTES;
+    const uint16_t rec_start = read_u16_le(bd + 0);
+    const uint16_t rec_count = read_u16_le(bd + 2);
+    const uint8_t term_kind = bd[4];
+    const uint8_t cond_kind = bd[5];
+    const uint8_t edge_flags = bd[6];
+    const uint8_t guest_insns = bd[7];
+    const uint64_t ft_target = read_u64_le(bd + 8);
+    const uint64_t tk_target = read_u64_le(bd + 16);
+
+    if ((uint32_t)guest_insns > budget - accum_insns) {
+      return fail3(out_result, WAFEX_CIR3_ERR_INSUFFICIENT_BUDGET);
+    }
+    const int temp_pred = (edge_flags & (uint8_t)WAFEX_CIR4_EDGE_TEMP_PRED) != 0;
+    const uint32_t exec_recs = temp_pred ? ((uint32_t)rec_count - 1u) : (uint32_t)rec_count;
+    for (uint32_t i = 0; i < exec_recs; ++i) {
+      const uint8_t *rec = rec_base + (size_t)(rec_start + i) * (size_t)WAFEX_CIR3_RECORD_BYTES;
+      const uint32_t err = exec_cir3_record(&st, rec, mem_ops);
+      if (err != (uint32_t)WAFEX_CIR3_OK) return fail3(out_result, err);
+    }
+    accum_insns += (uint32_t)guest_insns;
+    ++step;
+
+    if (term_kind == (uint8_t)WAFEX_CIR3_TERM_STRAIGHTLINE) {
+      if ((edge_flags & (uint8_t)WAFEX_CIR4_EDGE_FT_INTERNAL) != 0) {
+        cur_blk = (uint32_t)ft_target;
+        continue;
+      }
+      exit_taken = 0u; next_rip = ft_target; exited = 1u; break;
+    } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JMP) {
+      if ((edge_flags & (uint8_t)WAFEX_CIR4_EDGE_TK_INTERNAL) != 0) {
+        cur_blk = (uint32_t)tk_target;
+        continue;
+      }
+      exit_taken = 1u; next_rip = tk_target; exited = 1u; break;
+    } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) {
+      const int needs_pf = (cond_kind & 0x0eu) == 0x0au;
+      uint32_t t = 0u;
+      if (temp_pred) {
+        const uint8_t *pred =
+            rec_base + (size_t)(rec_start + rec_count - 1u) * (size_t)WAFEX_CIR3_RECORD_BYTES;
+        const uint8_t pw = pred[1];
+        const uint32_t sbit = (pw == 4u) ? 31u : 63u;
+        const uint64_t mask = (pw == 4u) ? 0xffffffffULL : 0xffffffffffffffffULL;
+        const uint64_t a = st.slots[pred[3]] & mask;
+        const uint64_t b = (pred[5] & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) != 0
+            ? (read_u64_le(pred + 8) & mask)
+            : (st.slots[pred[4]] & mask);
+        uint64_t pv;
+        uint32_t t_cf = 0u;
+        uint32_t t_of = 0u;
+        if (pred[0] == (uint8_t)WAFEX_CIR3_OP_SUB) {
+          pv = (a - b) & mask;
+          t_cf = (a < b) ? 1u : 0u;
+          t_of = (uint32_t)((((a ^ b) & (a ^ pv)) >> sbit) & 1u);
+        } else {
+          pv = a & b;
+        }
+        const uint32_t t_sf = (uint32_t)((pv >> sbit) & 1u);
+        const uint32_t t_zf = (pv == 0u) ? 1u : 0u;
+        const uint32_t t_pf = needs_pf ? pf_from_raw((uint32_t)(pv & 0xffu)) : 0u;
+        t = eval_jcc(cond_kind, t_sf, t_zf, t_cf, t_of, t_pf);
+      } else {
+        const uint32_t pf = needs_pf ? pf_from_raw(st.pf_raw) : 0u;
+        t = eval_jcc(cond_kind, st.sf, st.zf, st.cf, st.of, pf);
+      }
+      if (t) {
+        if ((edge_flags & (uint8_t)WAFEX_CIR4_EDGE_TK_INTERNAL) != 0) {
+          cur_blk = (uint32_t)tk_target;
+          continue;
+        }
+        exit_taken = 1u; next_rip = tk_target; exited = 1u; break;
+      } else {
+        if ((edge_flags & (uint8_t)WAFEX_CIR4_EDGE_FT_INTERNAL) != 0) {
+          cur_blk = (uint32_t)ft_target;
+          continue;
+        }
+        exit_taken = 0u; next_rip = ft_target; exited = 1u; break;
+      }
+    } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) {
+      const uint64_t push_ea = st.slots[WAFEX_CIR3_RSP_SLOT] - 8u;
+      if (!is_canonical_same_page_ea(push_ea, 8u)) return fail3(out_result, WAFEX_CIR3_ERR_BAD_EA);
+      if (mem_ops->probe_write(mem_ops->ctx, push_ea, 8u) != 0) {
+        return fail3(out_result, WAFEX_CIR3_ERR_MEM_PROBE_FAULT);
+      }
+      if (st.pending_store_count >= (uint32_t)WAFEX_CIR3_MAX_STORES) {
+        return fail3(out_result, WAFEX_CIR3_ERR_MULTI_STORE);
+      }
+      st.store_ea[st.pending_store_count] = push_ea;
+      st.store_width[st.pending_store_count] = 8u;
+      st.store_val[st.pending_store_count] = ft_target;
+      st.pending_store_count += 1u;
+      st.slots[WAFEX_CIR3_RSP_SLOT] = push_ea;
+      exit_taken = 1u; next_rip = tk_target; exited = 1u; break;
+    } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_RET) {
+      const uint64_t pop_ea = st.slots[WAFEX_CIR3_RSP_SLOT];
+      uint64_t ret_rip = 0u;
+      const uint32_t err = shadow_load_with_forward(&st, pop_ea, 8u, mem_ops, &ret_rip);
+      if (err != (uint32_t)WAFEX_CIR3_OK) return fail3(out_result, err);
+      if (!is_canonical_rip(ret_rip)) return fail3(out_result, WAFEX_CIR3_ERR_BAD_RET_RIP);
+      st.slots[WAFEX_CIR3_RSP_SLOT] = pop_ea + 8u;
+      exit_taken = 1u; next_rip = ret_rip; exited = 1u; break;
+    } else { // WAFEX_CIR3_TERM_INDIRECT_JMP
+      const uint64_t target_rip = st.slots[cond_kind];
+      if (!is_canonical_rip(target_rip)) return fail3(out_result, WAFEX_CIR3_ERR_BAD_RET_RIP);
+      exit_taken = 1u; next_rip = target_rip; exited = 1u; break;
+    }
+  }
+
+  if (!exited) return fail3(out_result, WAFEX_CIR3_ERR_STEP_LIMIT);
+  if (accum_insns == 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_GUEST_INSNS);
+
+  return commit_cir3_phase3(&st, frame, mem_ops, accum_insns, next_rip, exit_taken, out_result);
+}
+
+int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
+                         const uint8_t *buf, size_t buf_len,
+                         uint32_t budget, const WafexColdIRMemOps *mem_ops,
+                         WafexColdIR2BResult *out_result) {
+  if (!out_result) {
+    return 0;
+  }
+  if (!frame || !buf) {
+    return fail3(out_result, WAFEX_CIR3_ERR_NULL_ARG);
+  }
+  if (frame_size < (size_t)SnapshotFrameSize) {
+    return fail3(out_result, WAFEX_CIR3_ERR_FRAME_TOO_SMALL);
+  }
+  if (buf_len >= 4u && read_u32_le(buf) == 0x34524943u /* "CIR4" */) {
+    return exec_cir4_multiblock(frame, buf, buf_len, budget, mem_ops, out_result);
+  }
+  if (buf_len < (size_t)WAFEX_CIR3_HEADER_BYTES) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_LENGTH);
+  }
+
+  // ===== PHASE 1: FULL STATIC VALIDATION (zero mem_ops calls, zero frame writes) =====
+  if (read_u32_le(buf) != 0x33524943u /* "CIR3" */) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_MAGIC);
+  }
+
+  const uint32_t total_bytes = read_u32_le(buf + 4);
+  const uint64_t entry_rip = read_u64_le(buf + 8);
+  const uint64_t fallthrough_rip = read_u64_le(buf + 16);
+  const uint64_t taken_rip = read_u64_le(buf + 24);
+  const uint8_t term_kind = buf[32];
+  const uint8_t cond_kind = buf[33];
+  const uint16_t guest_insns = read_u16_le(buf + 34);
+  const uint32_t rec_count = read_u32_le(buf + 36);
+
+  if (!is_canonical_rip(entry_rip) || !is_canonical_rip(fallthrough_rip)) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+  }
+  if (term_kind == (uint8_t)WAFEX_CIR3_TERM_STRAIGHTLINE ||
+      term_kind == (uint8_t)WAFEX_CIR3_TERM_RET) {
+    if (taken_rip != 0u) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+    }
+    if (cond_kind != 0u) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
+    }
+  } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JMP ||
+             term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) {
+    if (!is_canonical_rip(taken_rip)) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+    }
+    if (cond_kind != 0u) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
+    }
+  } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) {
+    if (!is_canonical_rip(taken_rip)) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+    }
+    if (cond_kind > 15u) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
+    }
+  } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_INDIRECT_JMP) {
+    // cond_kind holds target_slot (0..63); fallthrough_rip & taken_rip must be 0.
+    if (fallthrough_rip != 0u || taken_rip != 0u) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+    }
+    if (cond_kind >= (uint8_t)WAFEX_CIR3_SLOT_COUNT) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_SLOT);
+    }
+  } else {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_TERM);
+  }
+
+  if (guest_insns < 1u || guest_insns > (uint16_t)WAFEX_CIR3_MAX_GUEST_INSNS) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_GUEST_INSNS);
+  }
+  if ((uint32_t)guest_insns > budget) {
+    return fail3(out_result, WAFEX_CIR3_ERR_INSUFFICIENT_BUDGET);
+  }
+  if (rec_count > (uint32_t)WAFEX_CIR3_MAX_RECORDS ||
+      (rec_count == 0u && term_kind == (uint8_t)WAFEX_CIR3_TERM_STRAIGHTLINE)) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_REC_COUNT);
+  }
+
+  const uint32_t expected_bytes =
+      (uint32_t)WAFEX_CIR3_HEADER_BYTES +
+      rec_count * (uint32_t)WAFEX_CIR3_RECORD_BYTES;
+  if (total_bytes != expected_bytes || buf_len != (size_t)expected_bytes) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_LENGTH);
+  }
+
+  if (entry_rip != read_u64_le(frame + SnapshotRip)) {
+    return fail3(out_result, WAFEX_CIR3_ERR_ENTRY_RIP_MISMATCH);
+  }
+
+  // Static pass over all records: validate encodings, temp define-before-read,
+  // multi-store cap (<= WAFEX_CIR3_MAX_STORES incl. CallRel), no LOAD/Ret after
+  // STORE, and mem_ops.
+  uint64_t static_def = 0u;
+  uint32_t total_stores = (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) ? 1u : 0u;
+  uint32_t seen_store = 0u;
+  uint32_t needs_read = (term_kind == (uint8_t)WAFEX_CIR3_TERM_RET) ? 1u : 0u;
+  uint32_t needs_write = (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) ? 1u : 0u;
+
+  for (uint32_t i = 0; i < rec_count; ++i) {
+    const uint8_t *rec = buf + (size_t)WAFEX_CIR3_HEADER_BYTES +
+                         (size_t)i * (size_t)WAFEX_CIR3_RECORD_BYTES;
+    const uint32_t err = validate_cir3_record(rec, &static_def, NULL, 1,
+                                              &seen_store, &total_stores,
+                                              &needs_read, &needs_write);
+    if (err != (uint32_t)WAFEX_CIR3_OK) {
+      return fail3(out_result, err);
+    }
+  }
+
+  if (total_stores > (uint32_t)WAFEX_CIR3_MAX_STORES) {
+    return fail3(out_result, WAFEX_CIR3_ERR_MULTI_STORE);
+  }
+  (void)seen_store;
+  if (term_kind == (uint8_t)WAFEX_CIR3_TERM_INDIRECT_JMP &&
+      cond_kind >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+      (static_def & (1ULL << cond_kind)) == 0u) {
+    return fail3(out_result, WAFEX_CIR3_ERR_UNDEF_TEMP);
+  }
+  if ((needs_read || needs_write) && !mem_ops) {
+    return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
+  }
+  if (needs_read && !mem_ops->read) {
+    return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
+  }
+  if (total_stores > 1u && !mem_ops->read) {
+    return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
+  }
+  if (needs_write && (!mem_ops->probe_write || !mem_ops->write)) {
+    return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
+  }
+
+  // ===== PHASE 2: SHADOW SIMULATION (reads + probe_write ONLY, zero mutations!) =====
+  Cir3ShadowState st;
+  init_shadow_state(&st, frame);
+
+  for (uint32_t i = 0; i < rec_count; ++i) {
+    const uint8_t *rec = buf + (size_t)WAFEX_CIR3_HEADER_BYTES +
+                         (size_t)i * (size_t)WAFEX_CIR3_RECORD_BYTES;
+    const uint32_t err = exec_cir3_record(&st, rec, mem_ops);
+    if (err != (uint32_t)WAFEX_CIR3_OK) {
+      return fail3(out_result, err);
+    }
+  }
+
+  // Terminator simulation (probe_write for CallRel, read + canonical check for Ret).
+  uint32_t taken = 0u;
+  uint64_t next_rip = fallthrough_rip;
+  if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JMP) {
+    taken = 1u;
+    next_rip = taken_rip;
+  } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) {
+    const uint32_t pf = pf_from_raw(st.pf_raw);
+    taken = eval_jcc(cond_kind, st.sf, st.zf, st.cf, st.of, pf);
+    next_rip = taken ? taken_rip : fallthrough_rip;
+  } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) {
+    const uint64_t push_ea = st.slots[WAFEX_CIR3_RSP_SLOT] - 8u;
+    if (!is_canonical_same_page_ea(push_ea, 8u)) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_EA);
+    }
+    if (mem_ops->probe_write(mem_ops->ctx, push_ea, 8u) != 0) {
+      return fail3(out_result, WAFEX_CIR3_ERR_MEM_PROBE_FAULT);
+    }
+    if (st.pending_store_count >= (uint32_t)WAFEX_CIR3_MAX_STORES) {
+      return fail3(out_result, WAFEX_CIR3_ERR_MULTI_STORE);
+    }
+    st.store_ea[st.pending_store_count] = push_ea;
+    st.store_width[st.pending_store_count] = 8u;
+    st.store_val[st.pending_store_count] = fallthrough_rip;
+    st.pending_store_count += 1u;
+    st.slots[WAFEX_CIR3_RSP_SLOT] = push_ea;
+    taken = 1u;
+    next_rip = taken_rip;
+  } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_RET) {
+    const uint64_t pop_ea = st.slots[WAFEX_CIR3_RSP_SLOT];
+    uint64_t ret_rip = 0u;
+    const uint32_t err = shadow_load_with_forward(&st, pop_ea, 8u, mem_ops, &ret_rip);
+    if (err != (uint32_t)WAFEX_CIR3_OK) {
+      return fail3(out_result, err);
+    }
+    if (!is_canonical_rip(ret_rip)) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_RET_RIP);
+    }
+    st.slots[WAFEX_CIR3_RSP_SLOT] = pop_ea + 8u;
+    taken = 1u;
+    next_rip = ret_rip;
+  } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_INDIRECT_JMP) {
+    const uint64_t target_rip = st.slots[cond_kind];
+    if (!is_canonical_rip(target_rip)) {
+      return fail3(out_result, WAFEX_CIR3_ERR_BAD_RET_RIP);
+    }
+    taken = 1u;
+    next_rip = target_rip;
+  }
+
+  return commit_cir3_phase3(&st, frame, mem_ops, (uint32_t)guest_insns, next_rip, taken, out_result);
+}
