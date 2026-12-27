@@ -164,6 +164,88 @@ static uint64_t arith_shr(uint64_t v, uint32_t cnt, uint32_t sign_bit, uint64_t 
   return r;
 }
 
+static uint8_t aes_xtime(uint8_t x) {
+  return (uint8_t)((uint8_t)(x << 1u) ^ ((x & 0x80u) ? 0x1bu : 0x00u));
+}
+
+static uint8_t aes_sbox_lookup(uint8_t x) {
+  static const uint8_t sbox[256] = {
+    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
+  };
+  return sbox[x];
+}
+
+static uint8_t aes_inv_sbox_lookup(uint8_t x) {
+  static const uint8_t inv[256] = {
+    0x52,0x09,0x6a,0xd5,0x30,0x36,0xa5,0x38,0xbf,0x40,0xa3,0x9e,0x81,0xf3,0xd7,0xfb,
+    0x7c,0xe3,0x39,0x82,0x9b,0x2f,0xff,0x87,0x34,0x8e,0x43,0x44,0xc4,0xde,0xe9,0xcb,
+    0x54,0x7b,0x94,0x32,0xa6,0xc2,0x23,0x3d,0xee,0x4c,0x95,0x0b,0x42,0xfa,0xc3,0x4e,
+    0x08,0x2e,0xa1,0x66,0x28,0xd9,0x24,0xb2,0x76,0x5b,0xa2,0x49,0x6d,0x8b,0xd1,0x25,
+    0x72,0xf8,0xf6,0x64,0x86,0x68,0x98,0x16,0xd4,0xa4,0x5c,0xcc,0x5d,0x65,0xb6,0x92,
+    0x6c,0x70,0x48,0x50,0xfd,0xed,0xb9,0xda,0x5e,0x15,0x46,0x57,0xa7,0x8d,0x9d,0x84,
+    0x90,0xd8,0xab,0x00,0x8c,0xbc,0xd3,0x0a,0xf7,0xe4,0x58,0x05,0xb8,0xb3,0x45,0x06,
+    0xd0,0x2c,0x1e,0x8f,0xca,0x3f,0x0f,0x02,0xc1,0xaf,0xbd,0x03,0x01,0x13,0x8a,0x6b,
+    0x3a,0x91,0x11,0x41,0x4f,0x67,0xdc,0xea,0x97,0xf2,0xcf,0xce,0xf0,0xb4,0xe6,0x73,
+    0x96,0xac,0x74,0x22,0xe7,0xad,0x35,0x85,0xe2,0xf9,0x37,0xe8,0x1c,0x75,0xdf,0x6e,
+    0x47,0xf1,0x1a,0x71,0x1d,0x29,0xc5,0x89,0x6f,0xb7,0x62,0x0e,0xaa,0x18,0xbe,0x1b,
+    0xfc,0x56,0x3e,0x4b,0xc6,0xd2,0x79,0x20,0x9a,0xdb,0xc0,0xfe,0x78,0xcd,0x5a,0xf4,
+    0x1f,0xdd,0xa8,0x33,0x88,0x07,0xc7,0x31,0xb1,0x12,0x10,0x59,0x27,0x80,0xec,0x5f,
+    0x60,0x51,0x7f,0xa9,0x19,0xb5,0x4a,0x0d,0x2d,0xe5,0x7a,0x9f,0x93,0xc9,0x9c,0xef,
+    0xa0,0xe0,0x3b,0x4d,0xae,0x2a,0xf5,0xb0,0xc8,0xeb,0xbb,0x3c,0x83,0x53,0x99,0x61,
+    0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d,
+  };
+  return inv[x];
+}
+
+static void aes_mix_columns(uint8_t s[16]) {
+  for (uint32_t c = 0u; c < 4u; ++c) {
+    uint8_t *col = s + c * 4u;
+    const uint8_t a0 = col[0], a1 = col[1], a2 = col[2], a3 = col[3];
+    const uint8_t p = (uint8_t)(a0 ^ a1 ^ a2 ^ a3);
+    col[0] = (uint8_t)(a0 ^ p ^ aes_xtime((uint8_t)(a0 ^ a1)));
+    col[1] = (uint8_t)(a1 ^ p ^ aes_xtime((uint8_t)(a1 ^ a2)));
+    col[2] = (uint8_t)(a2 ^ p ^ aes_xtime((uint8_t)(a2 ^ a3)));
+    col[3] = (uint8_t)(a3 ^ p ^ aes_xtime((uint8_t)(a3 ^ a0)));
+  }
+}
+
+static void aes_inv_mix_columns(uint8_t s[16]) {
+  for (uint32_t c = 0u; c < 4u; ++c) {
+    uint8_t *col = s + c * 4u;
+    const uint8_t u = aes_xtime(aes_xtime((uint8_t)(col[0] ^ col[2])));
+    const uint8_t v = aes_xtime(aes_xtime((uint8_t)(col[1] ^ col[3])));
+    col[0] ^= u; col[1] ^= v; col[2] ^= u; col[3] ^= v;
+  }
+  aes_mix_columns(s);
+}
+
+static void aes_sub_shift_round(uint8_t out[16], const uint8_t in[16], int inv, int mix) {
+  static const uint8_t sr[16]  = {0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11};
+  static const uint8_t isr[16] = {0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3};
+  for (uint32_t i = 0u; i < 16u; ++i) {
+    out[i] = inv ? aes_inv_sbox_lookup(in[isr[i]]) : aes_sbox_lookup(in[sr[i]]);
+  }
+  if (mix) {
+    if (inv) aes_inv_mix_columns(out);
+    else aes_mix_columns(out);
+  }
+}
+
 static uint32_t eval_jcc(uint8_t cond, uint32_t sf, uint32_t zf,
                          uint32_t cf, uint32_t of, uint32_t pf) {
   switch (cond) {
@@ -1230,12 +1312,14 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
   }
 
   if (op == (uint8_t)WAFEX_CIR3_OP_VEC_ALU_EXT) {
-    if (fm > 63u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (fm > 85u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
     if (imm != 0u || dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) {
       return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
     }
-    if (fm == 0u || fm == 11u || fm == 12u || fm == 27u || fm == 28u || fm >= 60u) {
+    if (fm == 0u || fm == 11u || fm == 12u || fm == 27u || fm == 28u || (fm >= 60u && fm <= 69u)) {
       if (width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    } else if (fm >= 70u) {
+      if (width != 4u && width != 8u && width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
     } else if (fm >= 32u && fm <= 36u) {
       if (width != 1u && width != 2u && width != 4u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
     } else if (fm == 37u || fm == 38u || fm == 59u) {
@@ -1253,14 +1337,25 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
     }
     if (fm <= 4u || fm == 7u || fm == 8u || fm == 11u ||
         (fm >= 15u && fm <= 37u) || (fm >= 44u && fm <= 49u) ||
-        (fm >= 51u && fm <= 53u) || fm == 58u || fm >= 60u) {
+        (fm >= 51u && fm <= 53u) || fm == 58u || (fm >= 60u && fm <= 63u) ||
+        (fm >= 65u && fm <= 68u) || fm >= 70u) {
       if (src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) {
         return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
       }
     } else if (fm == 5u || fm == 9u || fm == 10u || (fm >= 12u && fm <= 14u) ||
-               (fm >= 38u && fm <= 43u) || fm == 50u || (fm >= 54u && fm <= 57u) || fm == 59u) {
+               (fm >= 38u && fm <= 43u) || fm == 50u || (fm >= 54u && fm <= 57u) ||
+               fm == 59u || fm == 64u) {
       if (src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 != 0u) {
         return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+      }
+    } else if (fm == 69u) {
+      if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+        if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+        if (io_upward_use) *io_upward_use |= (1ULL << src);
+      }
+      if (src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src2)) == 0u) {
+        if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+        if (io_upward_use) *io_upward_use |= (1ULL << src2);
       }
     } else {
       if (src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
@@ -1301,11 +1396,14 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
   }
 
   if (op == (uint8_t)WAFEX_CIR3_OP_VEC_SHIFT_I) {
-    if (fm > 10u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (fm > 11u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
     if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) {
       return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
     }
-    if (fm <= 2u) {
+    if (fm == 11u) {
+      if (width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+      if (src2 != 0u || imm > 255u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    } else if (fm <= 2u) {
       if (!is_valid_mem_width(width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
       if (src2 != 0u || imm > 255u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
     } else if (fm >= 3u && fm <= 6u) {
@@ -2247,6 +2345,42 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
         rlo |= (lane << (i * (uint32_t)width * 8u));
       }
       rhi = rlo;
+    } else if (fm >= 64u) {
+      if (fm == 69u) {
+        rlo = st->slots[src];
+        rhi = st->slots[src2];
+      } else if (fm >= 70u) {
+        uint32_t lerr = vec_ensure_loaded(st, src);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        lerr = vec_ensure_loaded(st, src2);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        const uint8_t chosen = eval_jcc((uint8_t)(fm - 70u), st->sf, st->zf, st->cf, st->of, pf_from_raw(st->pf_raw)) ? src : src2;
+        rlo = st->vec_lo[chosen];
+        rhi = st->vec_hi[chosen];
+        if (width == 4u) { rlo &= 0xffffffffULL; rhi = 0ULL; }
+        else if (width == 8u) { rhi = 0ULL; }
+      } else {
+        uint32_t lerr = vec_ensure_loaded(st, src);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        uint8_t s[16], k[16], o[16];
+        write_u64_le(s, st->vec_lo[src]);
+        write_u64_le(s + 8u, st->vec_hi[src]);
+        if (fm == 64u) {
+          for (uint32_t i = 0u; i < 16u; ++i) o[i] = s[i];
+          aes_inv_mix_columns(o);
+        } else {
+          lerr = vec_ensure_loaded(st, src2);
+          if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+          write_u64_le(k, st->vec_lo[src2]);
+          write_u64_le(k + 8u, st->vec_hi[src2]);
+          const int inv = (fm == 67u || fm == 68u);
+          const int mix = (fm == 65u || fm == 67u);
+          aes_sub_shift_round(o, s, inv, mix);
+          for (uint32_t i = 0u; i < 16u; ++i) o[i] ^= k[i];
+        }
+        rlo = read_u64_le(o);
+        rhi = read_u64_le(o + 8u);
+      }
     } else if (fm >= 58u) {
       uint32_t lerr = vec_ensure_loaded(st, src);
       if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
@@ -2669,7 +2803,18 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
     if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
     const uint32_t raw_sh = (uint32_t)imm;
     uint64_t rlo = 0u, rhi = 0u;
-    if (fm <= 2u) {
+    if (fm == 11u) {
+      // Exact mirror of AESCryptoOps.cpp:271-301 (VAESKeyGenAssist).
+      uint8_t s[16], o[16];
+      write_u64_le(s, st->vec_lo[src]);
+      write_u64_le(s + 8u, st->vec_hi[src]);
+      static const uint8_t sw[16] = {4, 5, 6, 7, 5, 6, 7, 4, 12, 13, 14, 15, 13, 14, 15, 12};
+      for (uint32_t i = 0u; i < 16u; ++i) o[i] = aes_sbox_lookup(s[sw[i]]);
+      o[4] = (uint8_t)(o[4] ^ (uint8_t)raw_sh);
+      o[12] = (uint8_t)(o[12] ^ (uint8_t)raw_sh);
+      rlo = read_u64_le(o);
+      rhi = read_u64_le(o + 8u);
+    } else if (fm <= 2u) {
       const uint32_t wbits = (uint32_t)width * 8u;
       const uint64_t mask = width_mask(width);
       const uint32_t np = (uint32_t)(8u / width);

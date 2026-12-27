@@ -269,7 +269,7 @@ static void test_strict_rejects(void) {
     uint8_t w, dst, src, src2, fm;
     uint32_t exp;
   } cases[9] = {
-    {4u,  0u, 1u, 2u, 64u, WAFEX_CIR3_ERR_BAD_FLAGS_MODE},
+    {4u,  0u, 1u, 2u, 86u, WAFEX_CIR3_ERR_BAD_FLAGS_MODE},
     {8u,  0u, 1u, 2u, 27u, WAFEX_CIR3_ERR_BAD_WIDTH},
     {8u,  0u, 1u, 2u, 28u, WAFEX_CIR3_ERR_BAD_WIDTH},
     {8u,  0u, 1u, 2u, 32u, WAFEX_CIR3_ERR_BAD_WIDTH},

@@ -403,7 +403,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     } else if (Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecExtr || Op == Cir3Op::VecElem || Op == Cir3Op::Crc32) {
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_arith_width";
     } else if (Op == Cir3Op::VecShiftI) {
-      if (FlagsMode <= 2u || FlagsMode == 7u || FlagsMode == 8u) {
+      if (FlagsMode == 11u) {
+        if (Width != 16u) return "invalid_vec_width";
+      } else if (FlagsMode <= 2u || FlagsMode == 7u || FlagsMode == 8u) {
         if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_arith_width";
       } else if (FlagsMode >= 3u && FlagsMode <= 6u) {
         if (Width != 1u && Width != 2u && Width != 4u) return "invalid_vec_arith_width";
@@ -415,8 +417,10 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     } else if (Op == Cir3Op::VecBsl) {
       if (Width != 16u) return "invalid_vec_width";
     } else if (Op == Cir3Op::VecAluExt) {
-      if (FlagsMode == 0u || FlagsMode == 11u || FlagsMode == 12u || FlagsMode == 27u || FlagsMode == 28u || (FlagsMode >= 60u && FlagsMode <= 63u)) {
+      if (FlagsMode == 0u || FlagsMode == 11u || FlagsMode == 12u || FlagsMode == 27u || FlagsMode == 28u || (FlagsMode >= 60u && FlagsMode <= 69u)) {
         if (Width != 16u) return "invalid_vec_width";
+      } else if (FlagsMode >= 70u && FlagsMode <= 85u) {
+        if (Width != 4u && Width != 8u && Width != 16u) return "invalid_vec_width";
       } else if (FlagsMode >= 32u && FlagsMode <= 36u) {
         if (Width != 1u && Width != 2u && Width != 4u) return "invalid_vec_arith_width";
       } else if (FlagsMode == 37u || FlagsMode == 38u || FlagsMode == 59u) {
@@ -684,13 +688,15 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (!UseVecTemp(Src) || !UseVecTemp(Src2)) return "undef_temp_vec";
       DefVecTemp(Dst);
     } else if (Op == Cir3Op::VecAluExt) {
-      if (Dst >= kCir3VecSlots || Imm != 0u || FlagsMode > 63u) return "invalid_vec_alu_ext";
-      if (FlagsMode <= 4u || FlagsMode == 7u || FlagsMode == 8u || FlagsMode == 11u || (FlagsMode >= 15u && FlagsMode <= 37u) || (FlagsMode >= 44u && FlagsMode <= 49u) || (FlagsMode >= 51u && FlagsMode <= 53u) || FlagsMode == 58u || FlagsMode >= 60u) {
+      if (Dst >= kCir3VecSlots || Imm != 0u || FlagsMode > 85u) return "invalid_vec_alu_ext";
+      if (FlagsMode <= 4u || FlagsMode == 7u || FlagsMode == 8u || FlagsMode == 11u || (FlagsMode >= 15u && FlagsMode <= 37u) || (FlagsMode >= 44u && FlagsMode <= 49u) || (FlagsMode >= 51u && FlagsMode <= 53u) || FlagsMode == 58u || (FlagsMode >= 60u && FlagsMode <= 63u) || (FlagsMode >= 65u && FlagsMode <= 68u) || FlagsMode >= 70u) {
         if (Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "invalid_vec_alu_ext";
         if (!UseVecTemp(Src) || !UseVecTemp(Src2)) return "undef_temp_vec";
-      } else if (FlagsMode == 5u || FlagsMode == 9u || FlagsMode == 10u || (FlagsMode >= 12u && FlagsMode <= 14u) || (FlagsMode >= 38u && FlagsMode <= 43u) || FlagsMode == 50u || (FlagsMode >= 54u && FlagsMode <= 57u) || FlagsMode == 59u) {
+      } else if (FlagsMode == 5u || FlagsMode == 9u || FlagsMode == 10u || (FlagsMode >= 12u && FlagsMode <= 14u) || (FlagsMode >= 38u && FlagsMode <= 43u) || FlagsMode == 50u || (FlagsMode >= 54u && FlagsMode <= 57u) || FlagsMode == 59u || FlagsMode == 64u) {
         if (Src >= kCir3VecSlots || Src2 != 0u) return "invalid_vec_alu_ext";
         if (!UseVecTemp(Src)) return "undef_temp_vec";
+      } else if (FlagsMode == 69u) {
+        if (!UseTemp(Src) || !UseTemp(Src2)) return "undef_temp_src";
       } else {
         if (Src2 != 0u) return "invalid_vec_alu_ext";
         if (!UseTemp(Src)) return "undef_temp_src";
@@ -713,8 +719,10 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       DefVecTemp(Dst);
     } else if (Op == Cir3Op::VecShiftI) {
-      if (FlagsMode > 10u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots) return "invalid_vec_shift_i";
-      if (FlagsMode <= 2u) {
+      if (FlagsMode > 11u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots) return "invalid_vec_shift_i";
+      if (FlagsMode == 11u) {
+        if (Src2 != 0u || Imm > 255u || !UseVecTemp(Src)) return "invalid_vec_shift_i";
+      } else if (FlagsMode <= 2u) {
         if (Src2 != 0u || Imm > 255u) return "invalid_vec_shift_i";
         if (!UseVecTemp(Src)) return "undef_temp_vec";
       } else if (FlagsMode >= 3u && FlagsMode <= 6u) {
@@ -4998,6 +5006,101 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
       if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src, 0u, Fm, 0u); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VAESIMC: {
+      // H3 W417 / AESCryptoOps.cpp:195-206 -> VecAluExt(70u, fm=64), zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) return Reject(Input.EntryRIP, "unsupported_vaes", "VAESImc");
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESImc>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, V->Vector);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VAESImc");
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src, 0u, 64u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VAESImc");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VAESENC:
+    case FEXCore::IR::IROps::OP_VAESENCLAST:
+    case FEXCore::IR::IROps::OP_VAESDEC:
+    case FEXCore::IR::IROps::OP_VAESDECLAST: {
+      // H3 W417 / AESCryptoOps.cpp:209-269 -> VecAluExt(70u, fm=65..68), zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) return Reject(Input.EntryRIP, "unsupported_vaes", "VAES");
+      uint8_t Fm = 65u;
+      FEXCore::IR::OrderedNodeWrapper State {}, Key {};
+      const char* OpName = "VAESEnc";
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_VAESENC:     { const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESEnc>(CN); State = V->State; Key = V->Key; Fm = 65u; OpName = "VAESEnc"; break; }
+      case FEXCore::IR::IROps::OP_VAESENCLAST: { const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESEncLast>(CN); State = V->State; Key = V->Key; Fm = 66u; OpName = "VAESEncLast"; break; }
+      case FEXCore::IR::IROps::OP_VAESDEC:     { const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESDec>(CN); State = V->State; Key = V->Key; Fm = 67u; OpName = "VAESDec"; break; }
+      default:                                 { const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESDecLast>(CN); State = V->State; Key = V->Key; Fm = 68u; OpName = "VAESDecLast"; break; }
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, State);
+      const auto Src2 = FprSlotForReg(IR, Key);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VAESKEYGENASSIST: {
+      // H3 W417 / AESCryptoOps.cpp:271-301 -> VecShiftI(71u, fm=11, imm=RCON), zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) return Reject(Input.EntryRIP, "unsupported_vaes", "VAESKeyGenAssist");
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESKeyGenAssist>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, V->Src);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VAESKeyGenAssist");
+      if (auto E = Emit(Cir3Op::VecShiftI, 16u, *Dst, *Src, 0u, 11u, V->RCON); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VAESKeyGenAssist");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VLOADTWOGPRS: {
+      // H3 W417 / VectorFromGPROps.cpp:22-40 -> VecAluExt(70u, fm=69), zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || IROp->ElementSize != FEXCore::IR::OpSize::i64Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vloadtwogprs", "VLoadTwoGPRs");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VLoadTwoGPRs>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!Dst) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VLoadTwoGPRs");
+      auto Lo = TryResolveRegSlot(IR, V->Lower);
+      if (!Lo) {
+        const auto C = TryResolveInlineConst(IR, V->Lower, Input.EntryRIP);
+        if (!C) return Reject(Input.EntryRIP, "unsupported_vloadtwogprs_lo", "VLoadTwoGPRs");
+        if (auto E = Emit(Cir3Op::Const, 8u, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, *C); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "VLoadTwoGPRs");
+        }
+        Lo = kCir3ScratchSlotA;
+      }
+      auto Hi = TryResolveRegSlot(IR, V->Upper);
+      if (!Hi) {
+        const auto C = TryResolveInlineConst(IR, V->Upper, Input.EntryRIP);
+        if (!C) return Reject(Input.EntryRIP, "unsupported_vloadtwogprs_hi", "VLoadTwoGPRs");
+        if (auto E = Emit(Cir3Op::Const, 8u, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, *C); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "VLoadTwoGPRs");
+        }
+        Hi = kCir3ScratchSlotB;
+      }
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Lo, *Hi, 69u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VLoadTwoGPRs");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_NZCVSELECTV: {
+      // H3 W417 / VectorConditionalOps.cpp:46-65 -> VecAluExt(70u, fm=70+jcc), zero flags.
+      const uint8_t W = static_cast<uint8_t>(IROp->Size);
+      const auto* Sel = IR.GetOp<FEXCore::IR::IROp_NZCVSelectV>(CN);
+      const auto Jcc = MapCondClassToX86Jcc(Sel->Cond);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto SrcT = FprSlotForReg(IR, Sel->TrueVal);
+      const auto SrcF = FprSlotForReg(IR, Sel->FalseVal);
+      if ((W != 4u && W != 8u && W != 16u) || !Jcc || !Dst || !SrcT || !SrcF) {
+        return Reject(Input.EntryRIP, "unsupported_nzcvselectv", "NZCVSelectV");
+      }
+      if (auto E = Emit(Cir3Op::VecAluExt, W, *Dst, *SrcT, *SrcF, static_cast<uint8_t>(70u + *Jcc), 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "NZCVSelectV");
       }
       break;
     }
