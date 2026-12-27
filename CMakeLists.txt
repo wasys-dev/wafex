@@ -1113,6 +1113,9 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestIOBounce COMMAND TestGuestIOBounce)
 
+  add_executable(TestFusedPackedSignZero unittests/TestFusedPackedSignZero.cpp)
+  add_test(NAME FusedPackedSignZero COMMAND TestFusedPackedSignZero)
+
   add_executable(TestGuestSleep
     unittests/TestGuestSleep.cpp
     Source/Tools/LinuxEmulation/GuestSleep.cpp)

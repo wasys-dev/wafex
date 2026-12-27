@@ -70,11 +70,13 @@ namespace {
       EmitSub();
       break;
     case WasmSSEFMAOperation::NegatedMultiplySubtract:
-      EmitMul();
-      EmitVectorValue(Function, Context.IR, Addend, Context.GuestEntry);
-      EmitAdd();
+      // Compute (-0.0 - Addend) - (Vector1 * Vector2) to match scalar
+      // EmitNativeFusedScalarInsert and IEEE-754 fma(-a, b, -c) signed zeros.
       Function.V128Const(IsF32 ? F32x4SignMaskVector : F64x2SignMaskVector);
-      Function.V128Xor();
+      EmitVectorValue(Function, Context.IR, Addend, Context.GuestEntry);
+      EmitSub();
+      EmitMul();
+      EmitSub();
       break;
     }
     Function.LocalSet(FusedFloatDestinationLocal(CodeNode));
