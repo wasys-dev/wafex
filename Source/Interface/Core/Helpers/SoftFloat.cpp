@@ -465,6 +465,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatConvert(FEXC
     const uint32_t InputBits = ToWords(Value)[0];
     const float Input = std::bit_cast<float>(InputBits);
     const GuestVector Result = OpHandlers<IR::OP_F80CVTTO>::handle4(FCW, Input, Frame);
+    if (Conversion == WasmSoftFloatConversion::FLDFromFloat32) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
+    }
     X87IntegerEdge::RecordFloatLoadSNaN(Frame, FCW, X87IntegerEdge::IsFloat32SNaN(InputBits));
     if (Conversion == WasmSoftFloatConversion::FLDFromFloat32 &&
         (InputBits & 0x7f800000u) == 0 && (InputBits & 0x007fffffu) != 0) {
@@ -478,6 +481,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatConvert(FEXC
     const uint64_t InputBits = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
     const double Input = std::bit_cast<double>(InputBits);
     const GuestVector Result = OpHandlers<IR::OP_F80CVTTO>::handle8(FCW, Input, Frame);
+    if (Conversion == WasmSoftFloatConversion::FLDFromFloat64) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
+    }
     X87IntegerEdge::RecordFloatLoadSNaN(Frame, FCW, X87IntegerEdge::IsFloat64SNaN(InputBits));
     if (Conversion == WasmSoftFloatConversion::FLDFromFloat64 &&
         (InputBits & UINT64_C(0x7ff0000000000000)) == 0 &&
@@ -497,8 +503,14 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatConvert(FEXC
     }
     ScopedSoftFloatState State {FCW, Frame};
     const float Result = X80SoftFloat(ToGuestVector(Value)).ToF32(&State.State);
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
-    return FromWords({std::bit_cast<uint32_t>(Result), 0, 0, 0});
+    const uint32_t ResultBits = std::bit_cast<uint32_t>(Result);
+    const bool IsSubnormal = (ResultBits & 0x7f800000u) == 0 && (ResultBits & 0x007fffffu) != 0;
+    uint64_t AbsResSig = 0;
+    int32_t AbsResExp = 0;
+    X87IntegerEdge::Float32AbsToExt80(ResultBits & 0x7fffffffu, AbsResSig, AbsResExp);
+    X87IntegerEdge::CommitFloatStoreStatus(Frame, FCW, Significand, static_cast<uint16_t>(Words[2]),
+                                           State.State.exceptionFlags, IsSubnormal, AbsResSig, AbsResExp);
+    return FromWords({ResultBits, 0, 0, 0});
   }
   case WasmSoftFloatConversion::ToFloat64: {
     const auto Words = ToWords(Value);
@@ -511,8 +523,14 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatConvert(FEXC
     }
     ScopedSoftFloatState State {FCW, Frame};
     const double Result = X80SoftFloat(ToGuestVector(Value)).ToF64(&State.State);
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
     const uint64_t ResultBits = std::bit_cast<uint64_t>(Result);
+    const bool IsSubnormal = (ResultBits & UINT64_C(0x7ff0000000000000)) == 0 &&
+                             (ResultBits & UINT64_C(0x000fffffffffffff)) != 0;
+    uint64_t AbsResSig = 0;
+    int32_t AbsResExp = 0;
+    X87IntegerEdge::Float64AbsToExt80(ResultBits & UINT64_C(0x7fffffffffffffff), AbsResSig, AbsResExp);
+    X87IntegerEdge::CommitFloatStoreStatus(Frame, FCW, Significand, static_cast<uint16_t>(Words[2]),
+                                           State.State.exceptionFlags, IsSubnormal, AbsResSig, AbsResExp);
     return FromWords({static_cast<uint32_t>(ResultBits), static_cast<uint32_t>(ResultBits >> 32), 0, 0});
   }
   default: UnknownOperation("x87 conversion", Operation);

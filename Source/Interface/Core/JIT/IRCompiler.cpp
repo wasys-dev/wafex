@@ -4,6 +4,7 @@
 #include "Snapshot.h"
 #include "Runtime/SnapshotFrame.h"
 #endif
+#include "Interface/Core/Helpers/SoftFloat.h"
 #include "Interface/Core/Helpers/SoftFloatUnary.h"
 #include "ScalarLoopOps.h"
 #include "SingleStepOps.h"
@@ -1209,9 +1210,12 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
       {CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
        CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+    ApplyAddressMode(Fn);
     constexpr uint32_t Frame = 0, Op = 1, Val = 2;
     constexpr uint32_t Bits = 3, Exp = 4, Mant = 5;
     constexpr uint32_t Sig = 6, Se = 7;
+    constexpr uint32_t FldC1Offset =
+      offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_C1_LOC;
 
     Require(Fn.Block(), "Wasm64 F80FromF32 miss block");
     Fn.LocalGet(Val);
@@ -1244,6 +1248,14 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
       Fn.I32Shl();
       Fn.I64ExtendI32U();
       Fn.LocalSet(Se);
+      Fn.LocalGet(Op);
+      Fn.I32Const(static_cast<int32_t>(WasmSoftFloatConversion::FLDFromFloat32));
+      Fn.I32Eq();
+      Fn.If();
+        Fn.LocalGet(Frame);
+        Fn.I32Const(0);
+        Require(Fn.I32Store8(FldC1Offset), "Wasm64 F80FromF32 clear C1");
+      Fn.End();
       EmitPackExt80Return(Fn, Sig, Se);
     Fn.End();
 
@@ -1271,6 +1283,14 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I32Or();
     Fn.I64ExtendI32U();
     Fn.LocalSet(Se);
+    Fn.LocalGet(Op);
+    Fn.I32Const(static_cast<int32_t>(WasmSoftFloatConversion::FLDFromFloat32));
+    Fn.I32Eq();
+    Fn.If();
+      Fn.LocalGet(Frame);
+      Fn.I32Const(0);
+      Require(Fn.I32Store8(FldC1Offset), "Wasm64 F80FromF32 clear C1");
+    Fn.End();
     EmitPackExt80Return(Fn, Sig, Se);
 
     Fn.End(); // miss
@@ -1292,8 +1312,11 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
        CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+    ApplyAddressMode(Fn);
     constexpr uint32_t Frame = 0, Op = 1, Val = 2;
     constexpr uint32_t Bits = 3, Exp = 4, Mant = 5, Sig = 6, Se = 7;
+    constexpr uint32_t FldC1Offset =
+      offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_C1_LOC;
 
     Require(Fn.Block(), "Wasm64 F80FromF64 miss block");
     Fn.LocalGet(Val);
@@ -1325,6 +1348,14 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
       Fn.I64Const(15);
       Fn.I64Shl();
       Fn.LocalSet(Se);
+      Fn.LocalGet(Op);
+      Fn.I32Const(static_cast<int32_t>(WasmSoftFloatConversion::FLDFromFloat64));
+      Fn.I32Eq();
+      Fn.If();
+        Fn.LocalGet(Frame);
+        Fn.I32Const(0);
+        Require(Fn.I32Store8(FldC1Offset), "Wasm64 F80FromF64 clear C1");
+      Fn.End();
       EmitPackExt80Return(Fn, Sig, Se);
     Fn.End();
 
@@ -1350,6 +1381,14 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64Add();
     Fn.I64Or();
     Fn.LocalSet(Se);
+    Fn.LocalGet(Op);
+    Fn.I32Const(static_cast<int32_t>(WasmSoftFloatConversion::FLDFromFloat64));
+    Fn.I32Eq();
+    Fn.If();
+      Fn.LocalGet(Frame);
+      Fn.I32Const(0);
+      Require(Fn.I32Store8(FldC1Offset), "Wasm64 F80FromF64 clear C1");
+    Fn.End();
     EmitPackExt80Return(Fn, Sig, Se);
 
     Fn.End(); // miss
