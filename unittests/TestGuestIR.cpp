@@ -2103,7 +2103,7 @@ int main(int argc, char** argv) {
     const uint64_t EntryVecPmaxsd = S.CodeBase + 0xf90u;
     const uint64_t EntryVecPminud = S.CodeBase + 0xfd0u;
     const uint64_t EntryVecPmaxud = S.CodeBase + 0x710u;
-    const uint64_t EntryVecPminuw = S.CodeBase + 0x750u;
+    const uint64_t EntryVecPminuw = S.CodeBase + 0x760u;
     const uint64_t EntryVecPmaxuw = S.CodeBase + 0x790u;
     const uint64_t EntryCir4Memcmp = S.CodeBase + 0x510u;
     const uint64_t EntryCir4MinMax = S.CodeBase + 0x550u;
@@ -2242,7 +2242,7 @@ int main(int argc, char** argv) {
     std::memcpy(S.CodePage + 0xf90u, VecPmaxsdCode, sizeof(VecPmaxsdCode));
     std::memcpy(S.CodePage + 0xfd0u, VecPminudCode, sizeof(VecPminudCode));
     std::memcpy(S.CodePage + 0x710u, VecPmaxudCode, sizeof(VecPmaxudCode));
-    std::memcpy(S.CodePage + 0x750u, VecPminuwCode, sizeof(VecPminuwCode));
+    std::memcpy(S.CodePage + 0x760u, VecPminuwCode, sizeof(VecPminuwCode));
     std::memcpy(S.CodePage + 0x790u, VecPmaxuwCode, sizeof(VecPmaxuwCode));
     std::memcpy(S.CodePage + 0x510u, Cir4MemcmpCode, sizeof(Cir4MemcmpCode));
     std::memcpy(S.CodePage + 0x550u, Cir4MinMaxCode, sizeof(Cir4MinMaxCode));
