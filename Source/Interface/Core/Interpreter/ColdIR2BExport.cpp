@@ -5432,6 +5432,57 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       LastLoadDstSlot.reset();
       break;
     }
+    case FEXCore::IR::IROps::OP_WASMVLOADCONTEXTELEMENT: {
+      // H3 W425 / VectorMemoryElementOps.cpp:161-225 -> LoadCtxField (fm=1..5) + VecInsertElem (0 new wire opcodes).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_load_ctx_elem", "WasmVLoadContextElement");
+      }
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmVLoadContextElement>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto SrcV = FprSlotForReg(IR, P->DstSrc);
+      const auto IdxC = TryResolveInlineConst(IR, P->ContextIndex, Input.EntryRIP);
+      if (!Dst || !SrcV || !IdxC || P->Lane >= (16u / EW)) {
+        return Reject(Input.EntryRIP, "unsupported_vec_load_ctx_elem", "WasmVLoadContextElement");
+      }
+      const uint64_t CtxOff = (*IdxC) * static_cast<uint64_t>(P->Stride);
+      uint8_t Fm = 0xffu;
+      uint8_t FieldW = EW;
+      bool MaskByte = false;
+      if (EW == 8u && CtxOff == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.fs_cached))) {
+        Fm = 1u;
+      } else if (EW == 8u && CtxOff == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.gs_cached))) {
+        Fm = 2u;
+      } else if (EW == 4u && CtxOff == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr))) {
+        Fm = 3u;
+      } else if (EW == 2u && CtxOff == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.FCW))) {
+        Fm = 4u;
+      } else if (EW == 1u && CtxOff == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.AbridgedFTW))) {
+        Fm = 5u; FieldW = 2u; MaskByte = true;
+      } else {
+        return Reject(Input.EntryRIP, "unsupported_vec_load_ctx_elem_offset", "WasmVLoadContextElement");
+      }
+      if (auto E = Emit(Cir3Op::LoadCtxField, FieldW, kCir3ScratchSlotA, 0u, 0u, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmVLoadContextElement");
+      }
+      if (MaskByte) {
+        if (auto E = Emit(Cir3Op::And, 4u, kCir3ScratchSlotA, kCir3ScratchSlotA, 0u, kCir3FlagImmMode, 0xffu); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmVLoadContextElement");
+        }
+      }
+      if (*SrcV != *Dst) {
+        if (auto E = Emit(Cir3Op::VecMov, 16u, *Dst, *SrcV, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "WasmVLoadContextElement");
+        }
+      }
+      if (auto E = Emit(Cir3Op::VecInsertElem, EW, *Dst, *Dst, kCir3ScratchSlotA, 0u, P->Lane); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "WasmVLoadContextElement");
+      }
+      break;
+    }
     case FEXCore::IR::IROps::OP_VLOADVECTORELEMENT:
     case FEXCore::IR::IROps::OP_WASMVLOADVECTORELEMENT: {
       // H3 W420 / VectorMemoryElementOps.cpp:159-235 -> Load(EW) + optional VecMov + VecInsertElem.

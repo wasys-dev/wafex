@@ -4239,6 +4239,7 @@ static int exec_cir4_multiblock(uint8_t *frame,
 
   if (!exited) return fail3(out_result, WAFEX_CIR3_ERR_STEP_LIMIT);
   if (accum_insns == 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_GUEST_INSNS);
+  if (st.caspair_armed != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
 
   return commit_cir3_phase3(&st, frame, mem_ops, accum_insns, next_rip, exit_taken, out_result);
 }
@@ -4441,6 +4442,8 @@ int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
     taken = 1u;
     next_rip = target_rip;
   }
+
+  if (st.caspair_armed != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
 
   return commit_cir3_phase3(&st, frame, mem_ops, (uint32_t)guest_insns, next_rip, taken, out_result);
 }
