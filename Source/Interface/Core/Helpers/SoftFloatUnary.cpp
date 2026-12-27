@@ -146,6 +146,24 @@ namespace {
     return Input;
   }
 
+  bool DidF128RoundAway(const float128_t& Exact, const X80SoftFloat& Rounded, const softfloat_state& BaseState) {
+    if (Rounded.Top.Exponent == 0x7fff && (Rounded.Significand & UINT64_C(0x7fffffffffffffff)) != 0) {
+      return false;
+    }
+    softfloat_state CmpState {};
+    CmpState.detectTininess = BaseState.detectTininess;
+    float128_t AbsExact = Exact;
+    AbsExact.v[1] &= UINT64_C(0x7fffffffffffffff);
+    float128_t AbsRounded = extF80_to_f128(&CmpState, Rounded);
+    AbsRounded.v[1] &= UINT64_C(0x7fffffffffffffff);
+    return f128_lt(&CmpState, AbsExact, AbsRounded);
+  }
+
+  bool IsUnmaskedOeUeTrap(uint16_t FCW, uint8_t Flags, bool Trapped) {
+    return Trapped && (((Flags & softfloat_flag_overflow) != 0 && (FCW & 0x0008u) == 0) ||
+                       ((Flags & softfloat_flag_underflow) != 0 && (FCW & 0x0010u) == 0));
+  }
+
   constexpr int SmallF2XM1Exponent = -24;
   float128_t SmallF2XM1(softfloat_state& State, float128_t Input) {
     // Binary128 words are stored low first. For t = x * ln(2) and |x| < 2^-24,
@@ -166,6 +184,7 @@ namespace {
   }
 
   GuestVector F2XM1(uint16_t FCW, GuestVector Source, GuestFrame* Frame) {
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
     const X80SoftFloat Input {Source};
     const uint16_t Exponent = Input.Top.Exponent;
     const bool Sign = Input.Top.Sign != 0;
@@ -263,11 +282,12 @@ namespace {
 
     Output.State.exceptionFlags |= Working.exceptionFlags;
     const X80SoftFloat OutX80(f128_to_extF80(&Output.State, Result));
-    const GuestVector OutResult = OutX80;
-    X87UnaryEdge::SignalSoftFloatUnmasked(
-      Frame, FCW, X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
-                    FCW, Output.State.exceptionFlags, OutX80.Top.Exponent, OutX80.Significand));
-    return OutResult;
+    const bool RoundedUp = DidF128RoundAway(Result, OutX80, Output.State);
+    const uint8_t Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+      FCW, Output.State.exceptionFlags, OutX80.Top.Exponent, OutX80.Significand);
+    const bool Trapped = X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = (!IsUnmaskedOeUeTrap(FCW, Flags, Trapped) && RoundedUp) ? 1 : 0;
+    return GuestVector(OutX80);
   }
 
   WasmSoftFloatVector FromWords(const std::array<uint32_t, 4>& Words) {
@@ -755,6 +775,7 @@ namespace {
                         X80SoftFloat& OutPrimary, X80SoftFloat& OutSecondary) {
     using namespace FEXCore::X86State;
     auto& State = Frame->State;
+    State.flags[X87FLAG_C1_LOC] = 0;
     const uint16_t Exp = Input.Top.Exponent;
     const bool HasIntegerBit = (Input.Significand >> 63) != 0;
 
@@ -814,26 +835,36 @@ namespace {
     softfloat_state Working = SoftState.State;
     Working.roundingMode = softfloat_round_near_even;
     const float128_t Extended = extF80_to_f128(&Working, NormalizePseudoDenormExt80(Input));
+    float128_t C1Source {};
     if (Kind == 0) {
-      OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_sinl(Extended)));
+      C1Source = cephes_f128_sinl(Extended);
+      OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, C1Source));
     } else if (Kind == 1) {
-      OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_cosl(Extended)));
+      C1Source = cephes_f128_cosl(Extended);
+      OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, C1Source));
     } else if (Kind == 2) {
-      OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_tanl(Extended)));
+      C1Source = cephes_f128_tanl(Extended);
+      OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, C1Source));
       OutSecondary = TrigOneExt80();
     } else {
       OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_sinl(Extended)));
-      OutSecondary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_cosl(Extended)));
+      // Intel FSINCOS sets C1 from the final ST(0) result (cos), not sin.
+      C1Source = cephes_f128_cosl(Extended);
+      OutSecondary = X80SoftFloat(f128_to_extF80(&SoftState.State, C1Source));
     }
+    const bool RoundedUp = DidF128RoundAway(C1Source, Kind == 3 ? OutSecondary : OutPrimary, SoftState.State);
     SoftState.State.exceptionFlags |= softfloat_flag_inexact;
     if (Kind != 1 && OutPrimary.Top.Exponent == 0 && OutPrimary.Significand != 0) {
       // For tiny nonzero x, sin(x)/tan(x) are strictly tiny and inexact even when
       // cephes_f128_sinl/tanl underflow the cubic term in binary128.
       SoftState.State.exceptionFlags |= softfloat_flag_underflow;
     }
+    bool UnmaskedOeUe = false;
     if (CheckExceptions) {
-      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, SoftState.State.exceptionFlags);
+      const bool Trapped = X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, SoftState.State.exceptionFlags);
+      UnmaskedOeUe = IsUnmaskedOeUeTrap(FCW, SoftState.State.exceptionFlags, Trapped);
     }
+    State.flags[X87FLAG_C1_LOC] = (!UnmaskedOeUe && RoundedUp) ? 1 : 0;
     return true;
   }
 
