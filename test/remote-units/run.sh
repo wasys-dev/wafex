@@ -57,6 +57,8 @@ case "$lane" in
     check read-on ;;
   cir)
     inc=(-I"$core/Dispatcher" -I"$core/Interpreter" -I"$core/Runtime" -I"$tests/cir" -DWAFEX_EXPERIMENTAL_CIR_SIDECAR=1 -Wno-unused-function)
+    build rebind "$tests/strict-rebind.c" "${inc[@]}"
+    check rebind
     build execute "$core/Interpreter/ColdIR2BExecute.c" "${inc[@]}"
     build dispatch "$core/Dispatcher/SnapshotDispatch.c" "${inc[@]}"
     for src in "$tests"/abi10_cir_*.c "$tests"/H3-*.c "$tests"/H3-*.cpp "$tests/w357_w358_check.cpp"; do
