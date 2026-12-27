@@ -12,7 +12,7 @@ on:
         type: choice
         description: Work to run
         default: all
-        options: [all, host, wasm64, gui]
+        options: [all, host, wasm64, gui, memory]
       sdk_release_tag:
         description: "wasys-dev/distro release tag providing the Linux64-ABI Wasm64 SDK closure"
         required: false
@@ -27,6 +27,31 @@ permissions:
   contents: read
 
 jobs:
+  memory:
+    if: github.event_name != 'workflow_dispatch' || inputs.lane == 'all' || inputs.lane == 'memory'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test SSE scans, copies and precise fault recovery on native Linux
+        run: python3 test/libc-memory/run.py --output-dir "$RUNNER_TEMP/libc-memory"
+      - name: Verify the native result bundle
+        run: |
+          cd "$RUNNER_TEMP/libc-memory"
+          sha256sum -c SHA256SUMS
+          cat RESULTS.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: libc-memory-x86_64-${{ github.sha }}
+          path: ${{ runner.temp }}/libc-memory/
+          retention-days: 5
+          if-no-files-found: error
+
   host-and-v8:
     if: github.event_name != 'workflow_dispatch' || inputs.lane == 'all' || inputs.lane == 'host'
     env:
