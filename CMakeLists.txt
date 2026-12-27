@@ -1021,6 +1021,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME BorrowedPrivateFork COMMAND TestBorrowedPrivateFork)
 
+  add_executable(TestBranchFoldingAndZero unittests/TestBranchFoldingAndZero.cpp)
+  target_include_directories(TestBranchFoldingAndZero PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME BranchFoldingAndZero COMMAND TestBranchFoldingAndZero)
+
   add_executable(TestGuestAddressSpaceLazyReserve
     unittests/TestGuestAddressSpaceLazyReserve.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp

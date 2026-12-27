@@ -1419,9 +1419,6 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         IR::OrderedNodeWrapper Vec2Wrap = IsSub
             ? CurrentIR.GetOp<IR::IROp_VFSubScalarInsert>(Node)->Vector2
             : CurrentIR.GetOp<IR::IROp_VFAddScalarInsert>(Node)->Vector2;
-        const bool ZeroUpper = IsSub
-            ? CurrentIR.GetOp<IR::IROp_VFSubScalarInsert>(Node)->ZeroUpperBits
-            : CurrentIR.GetOp<IR::IROp_VFAddScalarInsert>(Node)->ZeroUpperBits;
         auto TryFuseFloatMulAdd = [&](IR::OrderedNodeWrapper AccWrap, IR::OrderedNodeWrapper MulWrap) -> bool {
           if (AccWrap.IsInvalid() || !AccWrap.IsPointer() || MulWrap.IsInvalid() || !MulWrap.IsPointer()) {
             return false;
@@ -1444,9 +1441,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           ToRemove.push_back(MulRef);
           return true;
         };
-        if (!TryFuseFloatMulAdd(Vec1Wrap, Vec2Wrap) && !IsSub && ZeroUpper) {
-          TryFuseFloatMulAdd(Vec2Wrap, Vec1Wrap);
-        }
+        TryFuseFloatMulAdd(Vec1Wrap, Vec2Wrap);
       } else if ((Header->Op == IR::OP_VFADD || Header->Op == IR::OP_VFSUB) &&
                  (Header->Size == IR::OpSize::i64Bit || Header->Size == IR::OpSize::i128Bit) &&
                  (Header->ElementSize == IR::OpSize::i32Bit || Header->ElementSize == IR::OpSize::i64Bit)) {
@@ -1908,7 +1903,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
               if (H->Op == IR::OP_COPY) {
                 const auto* Cp = CurrentIR.GetOp<IR::IROp_Copy>(R);
                 R = Cp->Source.IsPointer() ? CurrentIR.GetNode(Cp->Source) : nullptr;
-              } else if (H->Op == IR::OP_BFE) {
+              } else if (CJ->CompareSize == IR::OpSize::i32Bit && H->Op == IR::OP_BFE) {
                 const auto* Bfe = CurrentIR.GetOp<IR::IROp_Bfe>(R);
                 if (Bfe->Width == 32 && Bfe->lsb == 0 && Bfe->Src.IsPointer()) {
                   R = CurrentIR.GetNode(Bfe->Src);
