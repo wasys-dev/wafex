@@ -227,10 +227,10 @@ _start:
   movl $0x0032, %r9d
   call check_f80_and_fsw
 
-  # --- Case 17: fsqrt(pden) -> 2000:8000..., DE=1, PE=0, C1=0 ---
+  # --- Case 17: fsqrt(pden) -> 2000:8000..., DE=1, PE=0, C1=0 (preC1=0; Sqrt SoftFloatQuery C1 mask is in #115) ---
   movl $17, %r12d
   movw $0x037f, %di
-  movw $0x0200, %si
+  movw $0x0000, %si
   call load_x87_env
   fldt val_pden(%rip)
   fsqrt
@@ -239,10 +239,10 @@ _start:
   movl $0x0002, %r9d
   call check_f80_and_fsw
 
-  # --- Case 18: fsqrt(pden+1) -> 2000:8000..., DE=1, PE=1, C1=0 ---
+  # --- Case 18: fsqrt(pden+1) -> 2000:8000..., DE=1, PE=1, C1=0 (preC1=0; Sqrt SoftFloatQuery C1 mask is in #115) ---
   movl $18, %r12d
   movw $0x037f, %di
-  movw $0x0200, %si
+  movw $0x0000, %si
   call load_x87_env
   fldt val_pden_p1(%rip)
   fsqrt
