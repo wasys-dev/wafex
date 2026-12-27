@@ -391,6 +391,10 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       return "invalid_width";
     }
     if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) return "slot_oob";
+    // Any emitted record breaks load-to-SBFE adjacency so a later OP_SBFE cannot
+    // retroactively fold onto an earlier Load across intervening instructions.
+    LastLoadRecIdx.reset();
+    LastLoadDstSlot.reset();
     if (Op == Cir3Op::Load) {
       // C1 W180 enables safe Phase 2 shadow store-to-load forwarding (exact (ea, width)
       // forwards pending store value; partial overlap rejects fail-closed at runtime).
@@ -1428,7 +1432,13 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (IROp->Size == FEXCore::IR::OpSize::i64Bit && Sb->lsb == 0u &&
           (Sb->Width == 8u || Sb->Width == 16u || Sb->Width == 32u) &&
           Dst && Src && LastLoadRecIdx.has_value() && LastLoadDstSlot.has_value() &&
-          *Src == *LastLoadDstSlot && Records[*LastLoadRecIdx].Width * 8u == Sb->Width) {
+          *LastLoadRecIdx + 1u == Records.size() &&
+          *Src == *LastLoadDstSlot &&
+          (Records[*LastLoadRecIdx].Op == static_cast<uint8_t>(Cir3Op::Load) ||
+           Records[*LastLoadRecIdx].Op == static_cast<uint8_t>(Cir3Op::LoadScaled) ||
+           Records[*LastLoadRecIdx].Op == static_cast<uint8_t>(Cir3Op::LoadTls)) &&
+          (Records[*LastLoadRecIdx].FlagsMode & kCir3FlagSignExtend) == 0u &&
+          Records[*LastLoadRecIdx].Width * 8u == Sb->Width) {
         // Fold sign-extension directly onto the preceding LOAD record.
         auto& LRec = Records[*LastLoadRecIdx];
         LRec.FlagsMode |= kCir3FlagSignExtend;

@@ -54,6 +54,8 @@ constexpr uint64_t kEntryCondTaken = kEntryCond + 5u + 9u;
 constexpr uint64_t kEntryCondFall = kEntryCond + 5u;
 constexpr uint64_t kEntryVec = kCodeBase + 0x60u;        // movdqu xmm0,[rsi]; pxor xmm0,xmm1; movdqu [rdi],xmm0; ret
 constexpr uint64_t kEntryTls = kCodeBase + 0x80u;        // mov rax, fs:[0x28]; ret
+constexpr uint64_t kEntryCmov = kCodeBase + 0xa0u;       // cmp rbx, rcx; cmovne rax, rdx; ret
+constexpr uint64_t kEntrySbfeAdj = kCodeBase + 0xc0u;    // movsx rax,[rsi]; add rax,1; movsx rax,al; ret
 constexpr uint64_t kRetTarget = kCodeBase + 0x100u;
 constexpr uint64_t kStackBase = 0x30000000ULL;
 constexpr uint64_t kStackTop = kStackBase + 0x1000ULL;
@@ -84,6 +86,19 @@ constexpr uint8_t kVecCode[] = {
 // Block E: mov rax, fs:[0x28]; ret (10 bytes, 2 insns)
 constexpr uint8_t kTlsCode[] = {
     0x64u, 0x48u, 0x8bu, 0x04u, 0x25u, 0x28u, 0x00u, 0x00u, 0x00u,
+    0xc3u,
+};
+// Block F: cmp rbx, rcx; cmovne rax, rdx; ret (8 bytes, 3 insns)
+constexpr uint8_t kCmovCode[] = {
+    0x48u, 0x39u, 0xcbu,
+    0x48u, 0x0fu, 0x45u, 0xc2u,
+    0xc3u,
+};
+// Block G: movsx rax, byte ptr [rsi]; add rax, 1; movsx rax, al; ret (13 bytes, 4 insns)
+constexpr uint8_t kSbfeAdjCode[] = {
+    0x48u, 0x0fu, 0xbeu, 0x06u,
+    0x48u, 0x83u, 0xc0u, 0x01u,
+    0x48u, 0x0fu, 0xbeu, 0xc0u,
     0xc3u,
 };
 
@@ -355,6 +370,8 @@ int main() {
   std::memcpy(g_code_page + (kEntryCond - kCodeBase), kCondCode, sizeof(kCondCode));
   std::memcpy(g_code_page + (kEntryVec - kCodeBase), kVecCode, sizeof(kVecCode));
   std::memcpy(g_code_page + (kEntryTls - kCodeBase), kTlsCode, sizeof(kTlsCode));
+  std::memcpy(g_code_page + (kEntryCmov - kCodeBase), kCmovCode, sizeof(kCmovCode));
+  std::memcpy(g_code_page + (kEntrySbfeAdj - kCodeBase), kSbfeAdjCode, sizeof(kSbfeAdjCode));
 
   // 1. Export real x86-64 blocks via FEXCore GenerateIR -> production ColdIR2BExport.cpp.
   FexIRSession Session;
@@ -573,6 +590,52 @@ int main() {
   assert(run.pc == kRetTarget && g_gpr[4] == kStackTop && run.budget == 0u);
   assert(g_gpr[0] == kTlsCanaryVal);
   assert(g_jit_calls == jit_before_tls);
+
+  // 8a. CMOVcc (cmp rbx, rcx; cmovne rax, rdx; ret): taken AND not-taken via real CIR3.
+  const auto CmovExport = Session.ExportBlock(kEntryCmov, sizeof(kCmovCode), 8u);
+  if (!CmovExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(cmovne+ret) rejected: %s (%s)\n",
+                 CmovExport.RejectReason.c_str(), CmovExport.RejectOpName.c_str());
+    return 1;
+  }
+  g_active_pc = kEntryCmov;
+  g_active_len = static_cast<uint32_t>(sizeof(kCmovCode));
+  g_staged_blob = CmovExport.Cir3Bytes;
+  const uint64_t jit_before_cmov = g_jit_calls;
+  g_gpr[0] = 111ULL; g_gpr[2] = 999ULL; g_gpr[3] = 10ULL; g_gpr[1] = 20ULL; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryCmov; run.budget = CmovExport.GuestInsns; run.retired = 900u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_gpr[0] == 999ULL && run.pc == kRetTarget && g_gpr[4] == kStackTop);
+  assert(g_jit_calls == jit_before_cmov);
+
+  g_gpr[0] = 111ULL; g_gpr[2] = 999ULL; g_gpr[3] = 20ULL; g_gpr[1] = 20ULL; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  run.pc = kEntryCmov; run.budget = CmovExport.GuestInsns; run.retired = 1000u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_gpr[0] == 111ULL && run.pc == kRetTarget && g_gpr[4] == kStackTop);
+  assert(g_jit_calls == jit_before_cmov);
+
+  // 8b. Regression for ColdIR2BExport stale LastLoadRecIdx across intervening ALU op:
+  //     movsx rax, byte ptr [rsi] (0x7f -> +127); add rax, 1 (128 = 0x80);
+  //     movsx rax, al (must yield -128 = 0xffffffffffffff80ULL).
+  const auto SbfeExport = Session.ExportBlock(kEntrySbfeAdj, sizeof(kSbfeAdjCode), 8u);
+  if (!SbfeExport.Success) {
+    std::fprintf(stderr, "FAIL: ExportPostRAToCIR2B(movsx+add+movsx) rejected: %s (%s)\n",
+                 SbfeExport.RejectReason.c_str(), SbfeExport.RejectOpName.c_str());
+    return 1;
+  }
+  g_data_page[0] = 0x7fu;
+  g_gpr[6] = kDataBase; g_gpr[0] = 0ULL; g_gpr[4] = rsp0;
+  std::memcpy(g_stack_page + (rsp0 - kStackBase), &kRetTarget, sizeof(kRetTarget));
+  g_active_pc = kEntrySbfeAdj;
+  g_active_len = static_cast<uint32_t>(sizeof(kSbfeAdjCode));
+  g_staged_blob = SbfeExport.Cir3Bytes;
+  const uint64_t jit_before_sbfe = g_jit_calls;
+  run.pc = kEntrySbfeAdj; run.budget = SbfeExport.GuestInsns; run.retired = 1100u;
+  assert(WafexDispatchPersistentInstance(&g_inst, &run, &hooks, &shooks) == WafexSlice);
+  assert(g_gpr[0] == 0xffffffffffffff80ULL && run.pc == kRetTarget && g_gpr[4] == kStackTop);
+  assert(g_jit_calls == jit_before_sbfe);
 
   munmap(mapped, 4096u);
   std::printf("PASS [H3_W373_OPTIN_PROD_CIR_E2E] add_bytes=%zu store_bytes=%zu cir_exec=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
