@@ -4385,6 +4385,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
               R2.Src == R1.Dst &&
               R2.Dst == *ValSlot) {
             Records.resize(Records.size() - 3u);
+            PendingAdcExitCarryInvert = false;
+            LastFlagRecIdx.reset();
+            LastFlagDstSlot.reset();
             break;
           }
         }
@@ -4520,6 +4523,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         const auto Target = TryResolveInlineConst(IR, E->NewRIP, Input.EntryRIP);
         if (!Target || !IsCanonicalRIP(*Target) || !LastPush || !LastPush->IsCallRetAddr ||
             Records.size() < 2u || LastPush->SubRecIdx >= Records.size() ||
+            LastPush->RecIdx + 1u != LastPush->SubRecIdx ||
             TotalStores == 0u || TotalStores > kCir3MaxStores) {
           return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
         }
@@ -4529,7 +4533,10 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           const auto OpK = static_cast<Cir3Op>(Records[k].Op);
           const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf ||
                                   OpK == Cir3Op::LoadAf || OpK == Cir3Op::Xor);
-          if (WritesGpr && Records[k].Dst == kGuestRspSlot) {
+          const bool ReadsSrc = (OpK == Cir3Op::Xor || OpK == Cir3Op::StoreNzcv ||
+                                 OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf);
+          if ((WritesGpr && Records[k].Dst == kGuestRspSlot) ||
+              (ReadsSrc && Records[k].Src == kGuestRspSlot)) {
             TailOk = false;
             break;
           }
@@ -4568,7 +4575,8 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (E->Hint == FEXCore::IR::BranchHint::Return) {
         const auto RipSlot = TryResolveRegSlot(IR, E->NewRIP);
         if (!RipSlot || !LastPop || *RipSlot != LastPop->OutSlot ||
-            Records.size() < 2u || LastPop->AddRecIdx >= Records.size()) {
+            Records.size() < 2u || LastPop->AddRecIdx >= Records.size() ||
+            LastPop->AddRecIdx != LastPop->LoadRecIdx + (LastPop->IsPopTwo ? 2u : 1u)) {
           return Reject(Input.EntryRIP, "unsupported_ret_exit", "ExitFunction");
         }
         // H1 W387: preserve pure flag/DF tail ops (StoreDf, CarryInvert, LoadNzcv/Xor/StoreNzcv,
@@ -4580,7 +4588,10 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           const auto OpK = static_cast<Cir3Op>(Records[k].Op);
           const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf ||
                                   OpK == Cir3Op::LoadAf || OpK == Cir3Op::Xor);
-          if (WritesGpr && (Records[k].Dst == kGuestRspSlot || Records[k].Dst == *RipSlot)) {
+          const bool ReadsSrc = (OpK == Cir3Op::Xor || OpK == Cir3Op::StoreNzcv ||
+                                 OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf);
+          if ((WritesGpr && (Records[k].Dst == kGuestRspSlot || Records[k].Dst == *RipSlot)) ||
+              (ReadsSrc && (Records[k].Src == kGuestRspSlot || Records[k].Src == *RipSlot))) {
             TailOk = false;
             break;
           }
