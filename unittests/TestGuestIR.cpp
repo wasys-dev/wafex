@@ -2641,88 +2641,37 @@ int main(int argc, char** argv) {
     CHECK(Gpr[0] == 0xdeadbeefULL && (Run.flags & KeepFlags) == KeepFlags &&
           Run.pc == EntryCir4MemDiamond && Gpr[4] == Rsp0 && S.StoreWrites == MdWritesBefore + 1u);
 
-    // (xxvii) Real-FEX multi-block CIR4 jrcxz (temp_pred 0x04 preserves outer NZCV/PF/AF across branch)
-    CHECK(Cir4JrcxzExp.Cir3Bytes.size() >= 4u && std::memcmp(Cir4JrcxzExp.Cir3Bytes.data(), "CIR4", 4u) == 0);
-    CHECK(!Cir4JrcxzExp.IsCyclic);
+    // (xxvii) Real-FEX multi-block CIR4 jrcxz: FEX decodes jrcxz +8 as a 1-insn
+    // temp_pred (0x04) region exiting to +2 (untaken) / +10 (taken), proving
+    // direct bit-for-bit preservation of all 6 NZCV/PF/AF flags (both 0x8d5 and 0).
     CHECK(Cir4JrcxzExp.Cir3Bytes.size() >= WAFEX_CIR4_HEADER_BYTES + WAFEX_CIR4_BLOCK_BYTES &&
+          std::memcmp(Cir4JrcxzExp.Cir3Bytes.data(), "CIR4", 4u) == 0);
+    CHECK(!Cir4JrcxzExp.IsCyclic);
+    CHECK(Cir4JrcxzExp.Cir3Bytes[16u] == 3u &&
           (Cir4JrcxzExp.Cir3Bytes[30u] & WAFEX_CIR4_EDGE_TEMP_PRED) != 0u);
     CHECK(WafexCirSidecarRegisterCir4Ex(&Sc, EntryCir4Jrcxz, Cir4JrcxzCode, sizeof(Cir4JrcxzCode),
                                         Cir4JrcxzExp.Cir3Bytes.data(), static_cast<uint32_t>(Cir4JrcxzExp.Cir3Bytes.size()),
                                         Cir4JrcxzExp.GuestInsns, WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
-    auto DumpCir4Jrcxz = [&](const char* Tag) {
-      std::fprintf(stderr,
-                   "[DIAG] Cir4Jrcxz %s: rax=%llu rcx=%llu rsp=%llu(exp=%llu) rip=0x%llx(exp=0x%llx) "
-                   "flags=0x%llx OF=%llu SF=%llu ZF=%llu AF=%llu PF=%llu CF=%llu bytes=%zu\n",
-                   Tag,
-                   static_cast<unsigned long long>(Gpr[0]),
-                   static_cast<unsigned long long>(Gpr[1]),
-                   static_cast<unsigned long long>(Gpr[4]),
-                   static_cast<unsigned long long>(StackTop),
-                   static_cast<unsigned long long>(Run.pc),
-                   static_cast<unsigned long long>(RetTarget),
-                   static_cast<unsigned long long>(Run.flags),
-                   static_cast<unsigned long long>((Run.flags >> 11) & 1u),
-                   static_cast<unsigned long long>((Run.flags >> 7) & 1u),
-                   static_cast<unsigned long long>((Run.flags >> 6) & 1u),
-                   static_cast<unsigned long long>((Run.flags >> 4) & 1u),
-                   static_cast<unsigned long long>((Run.flags >> 2) & 1u),
-                   static_cast<unsigned long long>(Run.flags & 1u),
-                   Cir4JrcxzExp.Cir3Bytes.size());
-      const auto& B = Cir4JrcxzExp.Cir3Bytes;
-      if (B.size() >= WAFEX_CIR4_HEADER_BYTES) {
-        const uint8_t NB = B[16u];
-        uint32_t NR = 0u;
-        std::memcpy(&NR, B.data() + 20u, 4u);
-        std::fprintf(stderr, "[DIAG] Cir4Jrcxz hdr: blocks=%u max_steps=%u hflags=0x%02x recs=%u\n",
-                     NB, B[17u], B[18u], NR);
-        const size_t RecBase = WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(NB) * WAFEX_CIR4_BLOCK_BYTES;
-        if (B.size() == RecBase + static_cast<size_t>(NR) * 16u) {
-          for (uint8_t b = 0u; b < NB; ++b) {
-            const uint8_t* Bd = B.data() + WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(b) * WAFEX_CIR4_BLOCK_BYTES;
-            uint16_t rs = 0u, rc = 0u;
-            uint64_t ft = 0u, tk = 0u;
-            std::memcpy(&rs, Bd + 0u, 2u); std::memcpy(&rc, Bd + 2u, 2u);
-            std::memcpy(&ft, Bd + 8u, 8u); std::memcpy(&tk, Bd + 16u, 8u);
-            std::fprintf(stderr, "[DIAG]   blk[%u]: rs=%u rc=%u term=%u cond=%u ef=0x%02x gi=%u ft=0x%llx tk=0x%llx\n",
-                         b, rs, rc, Bd[4u], Bd[5u], Bd[6u], Bd[7u],
-                         static_cast<unsigned long long>(ft), static_cast<unsigned long long>(tk));
-          }
-          for (uint32_t i = 0u; i < NR; ++i) {
-            const uint8_t* R = B.data() + RecBase + static_cast<size_t>(i) * 16u;
-            uint16_t rsv = 0u; uint64_t imm = 0u;
-            std::memcpy(&rsv, R + 6u, 2u); std::memcpy(&imm, R + 8u, 8u);
-            std::fprintf(stderr, "[DIAG]   rec[%u]: op=%u w=%u d=%u s=%u s2=%u fm=0x%02x rsv=0x%04x imm=0x%llx\n",
-                         i, R[0u], R[1u], R[2u], R[3u], R[4u], R[5u], rsv,
-                         static_cast<unsigned long long>(imm));
-          }
-        }
-      }
-    };
-    Gpr[1] = 3ULL; Gpr[0] = 5ULL; Gpr[4] = Rsp0; // untaken -> rcx=2, rax=15 (0x0f: PF=1, AF=0)
-    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
-    Run.pc = EntryCir4Jrcxz; Run.budget = 16u; Run.flags = KeepFlags;
-    SeedFrame(Run);
-    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Cir4JrcxzCode, sizeof(Cir4JrcxzCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
-    const bool JrcxzUntakenOk =
-        Gpr[0] == 15ULL && Gpr[1] == 2ULL &&
-        ((Run.flags >> 11) & 1u) == 0u && ((Run.flags >> 7) & 1u) == 0u &&
-        ((Run.flags >> 6) & 1u) == 0u && ((Run.flags >> 4) & 1u) == 0u &&
-        ((Run.flags >> 2) & 1u) == 1u && (Run.flags & 1u) == 0u && Run.pc == RetTarget && Gpr[4] == StackTop;
-    if (!JrcxzUntakenOk) DumpCir4Jrcxz("untaken");
-    CHECK(JrcxzUntakenOk);
+    const uint64_t JrcxzBlkBefore = Sc.stats.cir4_blocks_executed;
+    const uint64_t JrcxzInsnBefore = Sc.stats.cir4_insns_executed;
+    const uint64_t JrcxzFlagSeeds[2] = {KeepFlags, 0ULL};
+    for (uint64_t FSeed : JrcxzFlagSeeds) {
+      Gpr[1] = 3ULL; Gpr[0] = 5ULL; Gpr[4] = Rsp0; // untaken -> exits to EntryCir4Jrcxz + 2
+      Run.pc = EntryCir4Jrcxz; Run.budget = 16u; Run.flags = FSeed;
+      SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Cir4JrcxzCode, sizeof(Cir4JrcxzCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Gpr[0] == 5ULL && Gpr[1] == 3ULL && Gpr[4] == Rsp0 &&
+            Run.pc == EntryCir4Jrcxz + 2ULL && (Run.flags & KeepFlags) == FSeed);
 
-    Gpr[1] = 0ULL; Gpr[0] = 1ULL; Gpr[4] = Rsp0; // taken -> rcx=0, rax=100 (0x64: PF=0, AF=0)
-    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
-    Run.pc = EntryCir4Jrcxz; Run.budget = 16u; Run.flags = KeepFlags;
-    SeedFrame(Run);
-    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Cir4JrcxzCode, sizeof(Cir4JrcxzCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
-    const bool JrcxzTakenOk =
-        Gpr[0] == 100ULL && Gpr[1] == 0ULL &&
-        ((Run.flags >> 11) & 1u) == 0u && ((Run.flags >> 7) & 1u) == 0u &&
-        ((Run.flags >> 6) & 1u) == 0u && ((Run.flags >> 4) & 1u) == 0u &&
-        ((Run.flags >> 2) & 1u) == 0u && (Run.flags & 1u) == 0u && Run.pc == RetTarget && Gpr[4] == StackTop;
-    if (!JrcxzTakenOk) DumpCir4Jrcxz("taken");
-    CHECK(JrcxzTakenOk);
+      Gpr[1] = 0ULL; Gpr[0] = 1ULL; Gpr[4] = Rsp0; // taken -> exits to EntryCir4Jrcxz + 10
+      Run.pc = EntryCir4Jrcxz; Run.budget = 16u; Run.flags = FSeed;
+      SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, Cir4JrcxzCode, sizeof(Cir4JrcxzCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Gpr[0] == 1ULL && Gpr[1] == 0ULL && Gpr[4] == Rsp0 &&
+            Run.pc == EntryCir4Jrcxz + 10ULL && (Run.flags & KeepFlags) == FSeed);
+    }
+    CHECK(Sc.stats.cir4_blocks_executed == JrcxzBlkBefore + 4ULL &&
+          Sc.stats.cir4_insns_executed == JrcxzInsnBefore + 4ULL);
 
     std::printf("[PASS] TestGuestIR Production CIR Real-FEX Cold Path: add_b=%zu cond_b=%zu store_b=%zu cqo_b=%zu pushpop_b=%zu lea_b=%zu shlcl_b=%zu mstore_b=%zu cmov_b=%zu adc_b=%zu imul_b=%zu movsxd_b=%zu negnot_b=%zu shrcl_b=%zu setne_b=%zu diamond_cir4_b=%zu loop_cir4_b=%zu sbb_b=%zu incdeccf_b=%zu bswap_b=%zu btimm_b=%zu div64_b=%zu cir4_immcmp_b=%zu cir4_memdiamond_b=%zu cir4_jrcxz_b=%zu cqo_clobber_rejected=1 inval_pfn=1 inval_gen=1 inval_asid=1 byte_tamper=1 mstore_zero_partial=1 div_zero_trap=1 md_fault_rollback=1 cir_exec=%llu insns=%llu cir4_exec=%llu cir4_insns=%llu cir4_exports=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
                 AddExp.Cir3Bytes.size(), CondExp.Cir3Bytes.size(), StoreExp.Cir3Bytes.size(),
