@@ -21,6 +21,17 @@ trap 'rm -rf -- "$temporary"' EXIT
   "$prototype_dir/test/division-narrow-regression.S" -o "$temporary/narrow-div"
 timeout 5 "$temporary/narrow-div"
 
+for variant in DIVIDE_ZERO DIVIDE_OVERFLOW DIVIDE_SIGNED_MIN; do
+  "$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none -D"$variant" \
+    "$prototype_dir/test/fixtures/elf-divide-fault.S" -o "$temporary/fault-div"
+  rip=$(nm "$temporary/fault-div" | awk '$3 == "fault_instruction" {print "0x" $1}')
+  rax=0x123456789abcdef0
+  if [[ $variant == DIVIDE_SIGNED_MIN ]]; then rax=0x8000000000000000; fi
+  "$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/fault-div" \
+    "--expect-fault=8,0,1,$rip" "--expect-fault-rax=$rax"
+  echo "ELF $variant checked #DE, fault RIP and original RAX"
+done
+
 # New independent SSE2 / native x86 fixtures can opt in by filename.
 # ISA-specific self-checks requiring additional host features stay separate.
 cases=(call multiply division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter ir-passes df1-rep-mem scalarfp-edge)
@@ -68,6 +79,14 @@ if grep -qw bmi2 /proc/cpuinfo; then
 fi
 "$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/bmi2"
 echo 'ELF BMI2 mask and alias checks passed through Wasm blocks'
+
+"$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
+  "$prototype_dir/test/fixtures/elf-bmi2-parallel.S" -o "$temporary/bmi2-parallel"
+if grep -qw bmi2 /proc/cpuinfo; then
+  "$temporary/bmi2-parallel"
+fi
+"$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/bmi2-parallel"
+echo 'ELF BMI2 contiguous and sparse checks passed through Wasm blocks'
 
 # VEX dot products are not available on every x86 host. Check the embedded
 # expected results in Wasm, without executing these opcodes on the runner.

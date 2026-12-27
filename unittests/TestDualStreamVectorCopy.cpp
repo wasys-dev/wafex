@@ -958,6 +958,17 @@ int main() {
     // Clobber check: lane 1 must not load into lane 0's live output local (9)
     auto BadRmw = Rmw; BadRmw.Lanes[1].Src2XmmLocal = 9;
     assert(!ValidateVectorArithBurstPlan(BadRmw));
+    // Phase-1 source clobber checks: same-lane and cross-lane source reuse must be rejected.
+    auto BadSameLaneSrc = Rmw; BadSameLaneSrc.Lanes[0].Src2XmmLocal = 9;
+    assert(!ValidateVectorArithBurstPlan(BadSameLaneSrc));
+    auto BadReuseSrc2 = Rmw; BadReuseSrc2.Lanes[1].Src2XmmLocal = 11;
+    assert(!ValidateVectorArithBurstPlan(BadReuseSrc2));
+    auto BadReuseSrc1To2 = Rmw; BadReuseSrc1To2.Lanes[1].Src1XmmLocal = 11;
+    assert(!ValidateVectorArithBurstPlan(BadReuseSrc1To2));
+    auto BadReuseSrc2To1 = Rmw; BadReuseSrc2To1.Lanes[1].Src2XmmLocal = 9;
+    assert(!ValidateVectorArithBurstPlan(BadReuseSrc2To1));
+    auto BadReuseSrc1 = Rmw; BadReuseSrc1.Lanes[1].Src1XmmLocal = 9;
+    assert(!ValidateVectorArithBurstPlan(BadReuseSrc1));
 
     constexpr uint64_t Ep = 11ULL, Tag = (Ep << 32) | 1ULL;
     const uint64_t P0 = (Ep << 32) | 0ULL, P1 = (Ep << 32) | 1ULL, P2 = (Ep << 32) | 2ULL, P3 = (Ep << 32) | 3ULL;

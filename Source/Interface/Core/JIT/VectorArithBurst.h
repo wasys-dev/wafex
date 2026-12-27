@@ -92,9 +92,18 @@ struct VectorArithBurstPlan {
     if (!IsValidVectorArithElemBytes(L.Op, L.ElemBytes)) {
       return false;
     }
+    // Phase 1 loads both operands before Phase 2 computes; forbid same-lane source aliasing.
+    if (L.Src1XmmLocal == L.Src2XmmLocal) {
+      return false;
+    }
     for (uint32_t J = 0; J < I; ++J) {
       // Prevent clobbering an earlier lane's still-live XMM output.
       if (L.OutXmmLocal == P.Lanes[J].OutXmmLocal) {
+        return false;
+      }
+      // Prevent Phase 1 loads from overwriting an earlier lane's unread source operand.
+      if (L.Src1XmmLocal == P.Lanes[J].Src1XmmLocal || L.Src1XmmLocal == P.Lanes[J].Src2XmmLocal ||
+          L.Src2XmmLocal == P.Lanes[J].Src1XmmLocal || L.Src2XmmLocal == P.Lanes[J].Src2XmmLocal) {
         return false;
       }
       // Prevent a later load overwriting an earlier lane's output register before Phase 3 store.

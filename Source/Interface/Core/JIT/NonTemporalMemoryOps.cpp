@@ -54,6 +54,11 @@ void EmitWasmVLoadNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const 
   if (!Op->Addr.IsImmediate() && Context.IR.GetOp<IR::IROp_Header>(Op->Addr)->Op == IR::IROps::OP_INLINECONSTANT) {
     const uint64_t EffectiveAddr = Context.IR.GetOp<IR::IROp_InlineConstant>(Op->Addr)->Constant + static_cast<uint64_t>(Op->Offset);
     if ((EffectiveAddr & (Op->RequiredAlignment - 1)) != 0) {
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      if (Context.EmitColdEdgeFlagReplay) {
+        Context.EmitColdEdgeFlagReplay();
+      }
+#endif
       EmitGuestFaultExit(Context, FaultDef, true);
       return;
     }
@@ -69,6 +74,11 @@ void EmitWasmVLoadNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const 
     Context.Function.I32Const(static_cast<int32_t>(Op->RequiredAlignment - 1));
     Context.Function.I32And();
     Context.Function.If();
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    if (Context.EmitColdEdgeFlagReplay) {
+      Context.EmitColdEdgeFlagReplay();
+    }
+#endif
     EmitGuestFaultExit(Context, FaultDef, true);
     Context.Function.End();
 
