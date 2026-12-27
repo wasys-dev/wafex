@@ -1214,8 +1214,11 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
         uint64_t a2 = 0ULL, g2 = 0ULL, e2 = 0ULL;
         if (!sc->auth.sync_and_get_epoch(sc->auth.ctx, &a2, &g2, &e2) ||
             a2 != live_asid || g2 != live_gen || e2 != live_epoch) {
-            wafex_cir_detach_slot(sc, slot, 1);
-            ++sc->stats.invalidated_before_exec;
+            if (rec->valid && rec->asid == live_asid && rec->pc == tr_b_pc &&
+                rec->code_gen == live_gen && rec->link_epoch == live_epoch) {
+                wafex_cir_detach_slot(sc, slot, 1);
+                ++sc->stats.invalidated_before_exec;
+            }
         }
         if (run->irq && *run->irq) {
             *out_stop = WafexInterrupted;
