@@ -111,8 +111,30 @@ namespace {
     return X80;
   }
 
+  bool CompareF128RoundAway(const float128_t& Exact, const X80SoftFloat& Rounded, const softfloat_state& BaseState,
+                            bool& OutExactMatch) {
+    OutExactMatch = false;
+    if (Rounded.Top.Exponent == 0x7fff && (Rounded.Significand & UINT64_C(0x7fffffffffffffff)) != 0) {
+      return false;
+    }
+    softfloat_state CmpState {};
+    CmpState.detectTininess = BaseState.detectTininess;
+    float128_t AbsExact = Exact;
+    AbsExact.v[1] &= UINT64_C(0x7fffffffffffffff);
+    float128_t AbsRounded = extF80_to_f128(&CmpState, Rounded);
+    AbsRounded.v[1] &= UINT64_C(0x7fffffffffffffff);
+    OutExactMatch = AbsExact.v[0] == AbsRounded.v[0] && AbsExact.v[1] == AbsRounded.v[1];
+    return f128_lt(&CmpState, AbsExact, AbsRounded);
+  }
+
+  bool IsUnmaskedOeUeTrap(uint16_t FCW, uint8_t Flags, bool Trapped) {
+    return Trapped && (((Flags & softfloat_flag_overflow) != 0 && (FCW & 0x0008u) == 0) ||
+                       ((Flags & softfloat_flag_underflow) != 0 && (FCW & 0x0010u) == 0));
+  }
+
   GuestVector EvalFyl2x(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
     using namespace FEXCore::X86State;
+    Frame->State.flags[X87FLAG_C1_LOC] = 0;
     if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right)) {
       X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
       return IndefiniteExt80();
@@ -171,16 +193,41 @@ namespace {
       // including exact power-of-two results such as log2(2^-16382) = -16382.
       State.State.exceptionFlags |= softfloat_flag_inexact;
     }
-    const X80SoftFloat ResultX80(&State.State, Tmp);
-    const GuestVector Result = ResultX80;
-    X87UnaryEdge::SignalSoftFloatUnmasked(
-      Frame, FCW, X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
-                    FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand));
-    return Result;
+    X80SoftFloat ResultX80(&State.State, Tmp);
+    bool ExactMatch = false;
+    bool RoundedUp = CompareF128RoundAway(Tmp, ResultX80, State.State, ExactMatch);
+    // Intel x87 FYL2X evaluates log2(2^k) for k < 0 with a negative infinitesimal bias
+    // (k - eps), so exact products y * k round away from zero on RN/RD(neg)/RU(pos) (C1=1)
+    // and step 1 ULP toward zero on RTZ/RU(neg)/RD(pos) (C1=0).
+    const bool IsNegPow2 = X80Left.Top.Exponent > 0 && X80Left.Top.Exponent < 0x3fffu &&
+                           X80Left.Significand == UINT64_C(0x8000000000000000);
+    if (ExactMatch && IsNegPow2 && !IsZeroExt80(Right) &&
+        ResultX80.Top.Exponent > 0 && ResultX80.Top.Exponent < 0x7fffu) {
+      const uint16_t RC = static_cast<uint16_t>((FCW >> 10) & 3u);
+      const bool Neg = ResultX80.Top.Sign != 0;
+      const bool RoundAway = RC == 0 || (RC == 1 && Neg) || (RC == 2 && !Neg);
+      RoundedUp = RoundAway;
+      if (!RoundAway) {
+        if (ResultX80.Significand == UINT64_C(0x8000000000000000)) {
+          if (ResultX80.Top.Exponent > 1) {
+            --ResultX80.Top.Exponent;
+            ResultX80.Significand = UINT64_C(0xffffffffffffffff);
+          }
+        } else {
+          --ResultX80.Significand;
+        }
+      }
+    }
+    const uint8_t Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+      FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand);
+    const bool Trapped = X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
+    Frame->State.flags[X87FLAG_C1_LOC] = (!IsUnmaskedOeUeTrap(FCW, Flags, Trapped) && RoundedUp) ? 1 : 0;
+    return GuestVector(ResultX80);
   }
 
   GuestVector EvalFyl2xp1(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
     using namespace FEXCore::X86State;
+    Frame->State.flags[X87FLAG_C1_LOC] = 0;
     if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right)) {
       X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
       return IndefiniteExt80();
@@ -273,11 +320,13 @@ namespace {
       State.State.exceptionFlags |= Working.exceptionFlags;
     }
     const X80SoftFloat ResultX80(&State.State, Tmp);
-    const GuestVector Result = ResultX80;
-    X87UnaryEdge::SignalSoftFloatUnmasked(
-      Frame, FCW, X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
-                    FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand));
-    return Result;
+    bool ExactMatch = false;
+    const bool RoundedUp = CompareF128RoundAway(Tmp, ResultX80, State.State, ExactMatch);
+    const uint8_t Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
+      FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand);
+    const bool Trapped = X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
+    Frame->State.flags[X87FLAG_C1_LOC] = (!IsUnmaskedOeUeTrap(FCW, Flags, Trapped) && RoundedUp) ? 1 : 0;
+    return GuestVector(ResultX80);
   }
 
   GuestVector EvalAtan(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {

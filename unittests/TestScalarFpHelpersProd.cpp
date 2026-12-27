@@ -928,6 +928,151 @@ void TestX87RoundingModesAndC1() {
   CheckBCD("EdgeBCD", EdgeBCD, 1, 0x99U, 0x00U, 0, 1, 0);
   CheckBCD("EdgeBCD", EdgeBCD, 2, 0x00U, 0xFFU, 1, 0, 0);
   CheckBCD("EdgeBCD", EdgeBCD, 3, 0x99U, 0x00U, 0, 1, 0);
+
+  // Transcendental C1 (round-up bit) and directed RC=0..3 across FYL2X, FYL2XP1,
+  // F2XM1, FSIN, FCOS, FPTAN, and FSINCOS (measured on Intel x87 hardware).
+  auto CheckBinTrans = [&](const char* Name, WasmSoftFloatBinary Op, FEXCore::CPU::WasmSoftFloatVector Left,
+                           FEXCore::CPU::WasmSoftFloatVector Right, uint16_t RC, uint16_t ExpSE, uint64_t ExpSig,
+                           uint8_t ExpPE, uint8_t ExpC1) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = static_cast<uint16_t>(0x037FU | (RC << 10));
+    Frame.State.flags[X87FLAG_C1_LOC] = static_cast<uint8_t>(ExpC1 ^ 1u);
+    const auto Out = WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(Op), Left, Right);
+    const uint64_t GotSig = uint64_t {Out[0]} | (uint64_t {Out[1]} << 32);
+    const uint16_t GotSE = static_cast<uint16_t>(Out[2]);
+    const uint8_t GotPE = Frame.State.flags[X87FLAG_PE_LOC];
+    const uint8_t GotC1 = Frame.State.flags[X87FLAG_C1_LOC];
+    ++g_checks;
+    if (GotSE != ExpSE || GotSig != ExpSig || GotPE != ExpPE || GotC1 != ExpC1) {
+      ++Failures;
+      std::fprintf(stderr,
+                   "FAIL %s rc=%u in=(%04x:%016llx,%04x:%016llx) got=(%04x:%016llx PE=%u C1=%u) "
+                   "exp=(%04x:%016llx PE=%u C1=%u)\n",
+                   Name, RC,
+                   static_cast<uint16_t>(Left[2]), static_cast<unsigned long long>(uint64_t {Left[0]} | (uint64_t {Left[1]} << 32)),
+                   static_cast<uint16_t>(Right[2]), static_cast<unsigned long long>(uint64_t {Right[0]} | (uint64_t {Right[1]} << 32)),
+                   GotSE, static_cast<unsigned long long>(GotSig), GotPE, GotC1,
+                   ExpSE, static_cast<unsigned long long>(ExpSig), ExpPE, ExpC1);
+    }
+  };
+  auto CheckUnaryTrans = [&](const char* Name, WasmSoftFloatUnaryOperation Op, FEXCore::CPU::WasmSoftFloatVector Val,
+                             uint16_t RC, uint16_t ExpSE, uint64_t ExpSig, uint8_t ExpPE, uint8_t ExpC1) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = static_cast<uint16_t>(0x037FU | (RC << 10));
+    Frame.State.flags[X87FLAG_C1_LOC] = static_cast<uint8_t>(ExpC1 ^ 1u);
+    const auto Out = WafexSoftFloatUnary(&Frame, static_cast<uint32_t>(Op), Val);
+    const uint64_t GotSig = uint64_t {Out[0]} | (uint64_t {Out[1]} << 32);
+    const uint16_t GotSE = static_cast<uint16_t>(Out[2]);
+    const uint8_t GotPE = Frame.State.flags[X87FLAG_PE_LOC];
+    const uint8_t GotC1 = Frame.State.flags[X87FLAG_C1_LOC];
+    ++g_checks;
+    if (GotSE != ExpSE || GotSig != ExpSig || GotPE != ExpPE || GotC1 != ExpC1) {
+      ++Failures;
+      std::fprintf(stderr,
+                   "FAIL %s rc=%u in=%04x:%016llx got=(%04x:%016llx PE=%u C1=%u) exp=(%04x:%016llx PE=%u C1=%u)\n",
+                   Name, RC,
+                   static_cast<uint16_t>(Val[2]), static_cast<unsigned long long>(uint64_t {Val[0]} | (uint64_t {Val[1]} << 32)),
+                   GotSE, static_cast<unsigned long long>(GotSig), GotPE, GotC1,
+                   ExpSE, static_cast<unsigned long long>(ExpSig), ExpPE, ExpC1);
+    }
+  };
+  auto CheckSinCosC1 = [&](const char* Name, FEXCore::CPU::WasmSoftFloatVector Val, uint16_t RC,
+                           uint16_t ExpCosSE, uint64_t ExpCosSig, uint8_t ExpC1) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.FCW = static_cast<uint16_t>(0x037FU | (RC << 10));
+    Frame.State.flags[X87FLAG_TOP_LOC] = 1;
+    Frame.State.AbridgedFTW = 0x02U;
+    Frame.State.mm[1][0] = uint64_t {Val[0]} | (uint64_t {Val[1]} << 32);
+    Frame.State.mm[1][1] = static_cast<uint16_t>(Val[2]);
+    Frame.State.flags[X87FLAG_C1_LOC] = static_cast<uint8_t>(ExpC1 ^ 1u);
+    const uint64_t Packed = 3U; // Kind=3 (SinCos)
+    (void)WafexSoftFloatUnary(&Frame, static_cast<uint32_t>(WasmSoftFloatUnaryOperation::TrigStack),
+                              MakeExt80(Packed, 0));
+    const unsigned Top = Frame.State.flags[X87FLAG_TOP_LOC] & 7U;
+    const uint64_t GotCosSig = Frame.State.mm[Top][0];
+    const uint16_t GotCosSE = static_cast<uint16_t>(Frame.State.mm[Top][1]);
+    const uint8_t GotC1 = Frame.State.flags[X87FLAG_C1_LOC];
+    ++g_checks;
+    if (GotCosSE != ExpCosSE || GotCosSig != ExpCosSig || GotC1 != ExpC1) {
+      ++Failures;
+      std::fprintf(stderr,
+                   "FAIL FSINCOS %s rc=%u in=%04x:%016llx got=(cos=%04x:%016llx C1=%u) exp=(cos=%04x:%016llx C1=%u)\n",
+                   Name, RC,
+                   static_cast<uint16_t>(Val[2]), static_cast<unsigned long long>(uint64_t {Val[0]} | (uint64_t {Val[1]} << 32)),
+                   GotCosSE, static_cast<unsigned long long>(GotCosSig), GotC1,
+                   ExpCosSE, static_cast<unsigned long long>(ExpCosSig), ExpC1);
+    }
+  };
+
+  const auto Two = MakeExt80(UINT64_C(0x8000000000000000), 0x4000U);
+  const auto Three = MakeExt80(UINT64_C(0xC000000000000000), 0x4000U);
+  const auto Quarter = MakeExt80(UINT64_C(0x8000000000000000), 0x3FFDU);
+  const auto NegQuarter = MakeExt80(UINT64_C(0x8000000000000000), 0xBFFDU);
+  const auto PseudoDenorm = MakeExt80(UINT64_C(0x8000000000000000), 0x0000U);
+  const auto MinNorm = MakeExt80(UINT64_C(0x8000000000000000), 0x0001U);
+
+  // FYL2X (RC=0..3 + C1): exact 2.0 -> C1=0; 0.5 & pden8/minN (k < 0) -> RN/RD C1=1, RU/RTZ step toward 0 C1=0.
+  CheckBinTrans("FYL2X(3,1)", WasmSoftFloatBinary::Fyl2x, Three, One, 0, 0x3FFFU, UINT64_C(0xCAE00D1CFDEB43D0), 1, 1);
+  CheckBinTrans("FYL2X(3,1)", WasmSoftFloatBinary::Fyl2x, Three, One, 1, 0x3FFFU, UINT64_C(0xCAE00D1CFDEB43CF), 1, 0);
+  CheckBinTrans("FYL2X(3,1)", WasmSoftFloatBinary::Fyl2x, Three, One, 2, 0x3FFFU, UINT64_C(0xCAE00D1CFDEB43D0), 1, 1);
+  CheckBinTrans("FYL2X(3,1)", WasmSoftFloatBinary::Fyl2x, Three, One, 3, 0x3FFFU, UINT64_C(0xCAE00D1CFDEB43CF), 1, 0);
+  CheckBinTrans("FYL2X(3,-1)", WasmSoftFloatBinary::Fyl2x, Three, NegOne, 0, 0xBFFFU, UINT64_C(0xCAE00D1CFDEB43D0), 1, 1);
+  CheckBinTrans("FYL2X(3,-1)", WasmSoftFloatBinary::Fyl2x, Three, NegOne, 1, 0xBFFFU, UINT64_C(0xCAE00D1CFDEB43D0), 1, 1);
+  CheckBinTrans("FYL2X(3,-1)", WasmSoftFloatBinary::Fyl2x, Three, NegOne, 2, 0xBFFFU, UINT64_C(0xCAE00D1CFDEB43CF), 1, 0);
+  CheckBinTrans("FYL2X(3,-1)", WasmSoftFloatBinary::Fyl2x, Three, NegOne, 3, 0xBFFFU, UINT64_C(0xCAE00D1CFDEB43CF), 1, 0);
+  CheckBinTrans("FYL2X(0.5,1)", WasmSoftFloatBinary::Fyl2x, Half, One, 0, 0xBFFFU, UINT64_C(0x8000000000000000), 1, 1);
+  CheckBinTrans("FYL2X(0.5,1)", WasmSoftFloatBinary::Fyl2x, Half, One, 1, 0xBFFFU, UINT64_C(0x8000000000000000), 1, 1);
+  CheckBinTrans("FYL2X(0.5,1)", WasmSoftFloatBinary::Fyl2x, Half, One, 2, 0xBFFEU, UINT64_C(0xFFFFFFFFFFFFFFFF), 1, 0);
+  CheckBinTrans("FYL2X(0.5,1)", WasmSoftFloatBinary::Fyl2x, Half, One, 3, 0xBFFEU, UINT64_C(0xFFFFFFFFFFFFFFFF), 1, 0);
+  CheckBinTrans("FYL2X(0.5,-1)", WasmSoftFloatBinary::Fyl2x, Half, NegOne, 0, 0x3FFFU, UINT64_C(0x8000000000000000), 1, 1);
+  CheckBinTrans("FYL2X(0.5,-1)", WasmSoftFloatBinary::Fyl2x, Half, NegOne, 1, 0x3FFEU, UINT64_C(0xFFFFFFFFFFFFFFFF), 1, 0);
+  CheckBinTrans("FYL2X(0.5,-1)", WasmSoftFloatBinary::Fyl2x, Half, NegOne, 2, 0x3FFFU, UINT64_C(0x8000000000000000), 1, 1);
+  CheckBinTrans("FYL2X(0.5,-1)", WasmSoftFloatBinary::Fyl2x, Half, NegOne, 3, 0x3FFEU, UINT64_C(0xFFFFFFFFFFFFFFFF), 1, 0);
+  CheckBinTrans("FYL2X(2,1)", WasmSoftFloatBinary::Fyl2x, Two, One, 0, 0x3FFFU, UINT64_C(0x8000000000000000), 1, 0);
+  CheckBinTrans("FYL2X(2,1)", WasmSoftFloatBinary::Fyl2x, Two, One, 2, 0x3FFFU, UINT64_C(0x8000000000000000), 1, 0);
+  CheckBinTrans("FYL2X(pden8,1)", WasmSoftFloatBinary::Fyl2x, PseudoDenorm, One, 0, 0xC00CU, UINT64_C(0xFFF8000000000000), 1, 1);
+  CheckBinTrans("FYL2X(pden8,1)", WasmSoftFloatBinary::Fyl2x, PseudoDenorm, One, 2, 0xC00CU, UINT64_C(0xFFF7FFFFFFFFFFFF), 1, 0);
+  CheckBinTrans("FYL2X(minN,1)", WasmSoftFloatBinary::Fyl2x, MinNorm, One, 0, 0xC00CU, UINT64_C(0xFFF8000000000000), 1, 1);
+  CheckBinTrans("FYL2X(minN,1)", WasmSoftFloatBinary::Fyl2x, MinNorm, One, 3, 0xC00CU, UINT64_C(0xFFF7FFFFFFFFFFFF), 1, 0);
+  CheckBinTrans("FYL2X(1,1)", WasmSoftFloatBinary::Fyl2x, One, One, 0, 0x0000U, 0U, 0, 0);
+
+  // FYL2XP1 (RC=0..3 + C1).
+  CheckBinTrans("FYL2XP1(0.25,1)", WasmSoftFloatBinary::Fyl2xp1, Quarter, One, 0, 0x3FFDU, UINT64_C(0xA4D3C25E68DC57F2), 1, 0);
+  CheckBinTrans("FYL2XP1(0.25,1)", WasmSoftFloatBinary::Fyl2xp1, Quarter, One, 2, 0x3FFDU, UINT64_C(0xA4D3C25E68DC57F3), 1, 1);
+  CheckBinTrans("FYL2XP1(-0.25,1)", WasmSoftFloatBinary::Fyl2xp1, NegQuarter, One, 0, 0xBFFDU, UINT64_C(0xD47FCB8C0852F0C1), 1, 1);
+  CheckBinTrans("FYL2XP1(-0.25,1)", WasmSoftFloatBinary::Fyl2xp1, NegQuarter, One, 1, 0xBFFDU, UINT64_C(0xD47FCB8C0852F0C1), 1, 1);
+  CheckBinTrans("FYL2XP1(-0.25,1)", WasmSoftFloatBinary::Fyl2xp1, NegQuarter, One, 2, 0xBFFDU, UINT64_C(0xD47FCB8C0852F0C0), 1, 0);
+  CheckBinTrans("FYL2XP1(-0.25,1)", WasmSoftFloatBinary::Fyl2xp1, NegQuarter, One, 3, 0xBFFDU, UINT64_C(0xD47FCB8C0852F0C0), 1, 0);
+  CheckBinTrans("FYL2XP1(pden8,1)", WasmSoftFloatBinary::Fyl2xp1, PseudoDenorm, One, 0, 0x0001U, UINT64_C(0xB8AA3B295C17F0BC), 1, 1);
+  CheckBinTrans("FYL2XP1(pden8,1)", WasmSoftFloatBinary::Fyl2xp1, PseudoDenorm, One, 1, 0x0001U, UINT64_C(0xB8AA3B295C17F0BB), 1, 0);
+  CheckBinTrans("FYL2XP1(den1,1)", WasmSoftFloatBinary::Fyl2xp1, Denorm, One, 0, 0x0000U, 1U, 1, 0);
+  CheckBinTrans("FYL2XP1(den1,1)", WasmSoftFloatBinary::Fyl2xp1, Denorm, One, 2, 0x0000U, 2U, 1, 1);
+
+  // F2XM1 (RC=0..3 + C1).
+  CheckUnaryTrans("F2XM1(0.5)", WasmSoftFloatUnaryOperation::F2XM1, Half, 0, 0x3FFDU, UINT64_C(0xD413CCCFE7799211), 1, 0);
+  CheckUnaryTrans("F2XM1(0.5)", WasmSoftFloatUnaryOperation::F2XM1, Half, 2, 0x3FFDU, UINT64_C(0xD413CCCFE7799212), 1, 1);
+  CheckUnaryTrans("F2XM1(-0.5)", WasmSoftFloatUnaryOperation::F2XM1, NegHalf, 0, 0xBFFDU, UINT64_C(0x95F619980C4336F7), 1, 0);
+  CheckUnaryTrans("F2XM1(-0.5)", WasmSoftFloatUnaryOperation::F2XM1, NegHalf, 1, 0xBFFDU, UINT64_C(0x95F619980C4336F8), 1, 1);
+  CheckUnaryTrans("F2XM1(pden8)", WasmSoftFloatUnaryOperation::F2XM1, PseudoDenorm, 0, 0x0000U, UINT64_C(0x58B90BFBE8E7BCD6), 1, 1);
+  CheckUnaryTrans("F2XM1(pden8)", WasmSoftFloatUnaryOperation::F2XM1, PseudoDenorm, 1, 0x0000U, UINT64_C(0x58B90BFBE8E7BCD5), 1, 0);
+  CheckUnaryTrans("F2XM1(den1)", WasmSoftFloatUnaryOperation::F2XM1, Denorm, 0, 0x0000U, 1U, 1, 1);
+  CheckUnaryTrans("F2XM1(den1)", WasmSoftFloatUnaryOperation::F2XM1, Denorm, 1, 0x0000U, 0U, 1, 0);
+  CheckUnaryTrans("F2XM1(0)", WasmSoftFloatUnaryOperation::F2XM1, Zero, 0, 0x0000U, 0U, 0, 0);
+
+  // FSIN, FCOS, FPTAN, FSINCOS (RC=0..3 + C1; FSINCOS sets C1 from cos).
+  CheckUnaryTrans("FSIN(0.5)", WasmSoftFloatUnaryOperation::Sin, Half, 0, 0x3FFDU, UINT64_C(0xF57743A2582F7F44), 1, 1);
+  CheckUnaryTrans("FSIN(0.5)", WasmSoftFloatUnaryOperation::Sin, Half, 1, 0x3FFDU, UINT64_C(0xF57743A2582F7F43), 1, 0);
+  CheckUnaryTrans("FSIN(-0.5)", WasmSoftFloatUnaryOperation::Sin, NegHalf, 1, 0xBFFDU, UINT64_C(0xF57743A2582F7F44), 1, 1);
+  CheckUnaryTrans("FSIN(-0.5)", WasmSoftFloatUnaryOperation::Sin, NegHalf, 2, 0xBFFDU, UINT64_C(0xF57743A2582F7F43), 1, 0);
+  CheckUnaryTrans("FCOS(0.5)", WasmSoftFloatUnaryOperation::Cos, Half, 0, 0x3FFEU, UINT64_C(0xE0A94032DBEA7CEE), 1, 1);
+  CheckUnaryTrans("FCOS(0.5)", WasmSoftFloatUnaryOperation::Cos, Half, 1, 0x3FFEU, UINT64_C(0xE0A94032DBEA7CED), 1, 0);
+  CheckUnaryTrans("FPTAN(-0.5)", WasmSoftFloatUnaryOperation::Tan, NegHalf, 1, 0xBFFEU, UINT64_C(0x8BDA7ADF9A3A5219), 1, 1);
+  CheckUnaryTrans("FPTAN(-0.5)", WasmSoftFloatUnaryOperation::Tan, NegHalf, 2, 0xBFFEU, UINT64_C(0x8BDA7ADF9A3A5218), 1, 0);
+  CheckSinCosC1("(-0.5)", NegHalf, 0, 0x3FFEU, UINT64_C(0xE0A94032DBEA7CEE), 1);
+  CheckSinCosC1("(-0.5)", NegHalf, 1, 0x3FFEU, UINT64_C(0xE0A94032DBEA7CED), 0);
+  CheckSinCosC1("(-0.5)", NegHalf, 2, 0x3FFEU, UINT64_C(0xE0A94032DBEA7CEE), 1);
+  CheckSinCosC1("(-0.5)", NegHalf, 3, 0x3FFEU, UINT64_C(0xE0A94032DBEA7CED), 0);
+  CheckSinCosC1("(0.0)", Zero, 0, 0x3FFFU, UINT64_C(0x8000000000000000), 0);
   CHECK(Failures == 0);
 }
 
