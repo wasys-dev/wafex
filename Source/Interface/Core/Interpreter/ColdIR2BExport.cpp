@@ -1422,8 +1422,10 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         if (auto E = Emit(Cir3Op::Add, 8u, kGuestRspSlot, *Addr, 0u, kCir3FlagImmMode, 8ULL); !E.empty()) {
           return Reject(Input.EntryRIP, std::move(E), "Pop");
         }
+        LastPop = PendingPopInfo{*Out, LoadIdx, AddIdx};
+      } else {
+        LastPop.reset();
       }
-      LastPop = PendingPopInfo{*Out, LoadIdx, AddIdx};
       break;
     }
 
@@ -2973,6 +2975,11 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         bool TailOk = true;
         for (size_t k = LastPush->SubRecIdx + 1u; k < Records.size(); ++k) {
           const auto OpK = static_cast<Cir3Op>(Records[k].Op);
+          const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::Xor);
+          if (WritesGpr && Records[k].Dst == kGuestRspSlot) {
+            TailOk = false;
+            break;
+          }
           if (OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert ||
               OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::StoreNzcv ||
               OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf ||
@@ -3018,6 +3025,11 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         bool TailOk = true;
         for (size_t k = LastPop->AddRecIdx + 1u; k < Records.size(); ++k) {
           const auto OpK = static_cast<Cir3Op>(Records[k].Op);
+          const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::Xor);
+          if (WritesGpr && (Records[k].Dst == kGuestRspSlot || Records[k].Dst == *RipSlot)) {
+            TailOk = false;
+            break;
+          }
           if (OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert ||
               OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::StoreNzcv ||
               OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf ||

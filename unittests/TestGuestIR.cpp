@@ -23,7 +23,6 @@
 
 extern "C" {
 #include "Interface/Core/Dispatcher/WafexCirSidecar.h"
-#include "Interface/Core/Interpreter/ColdIR2BExecute.h"
 #include "Interface/Core/Runtime/SnapshotFrame.h"
 }
 
@@ -1701,6 +1700,7 @@ int main(int argc, char** argv) {
       uint64_t CodeBase {0};
       uint64_t StackBase {0};
       uint64_t DataBase {0};
+      uint64_t Asid {1ULL};
       uint64_t CodePfn {0x333ULL};
       uint64_t CodeGen {5ULL};
       uint64_t LinkEpoch {2ULL};
@@ -1736,17 +1736,22 @@ int main(int argc, char** argv) {
     const uint8_t StoreRetCode[] = {0x48u, 0x89u, 0x07u, 0xc3u};                             // mov [rdi],rax; ret
     const uint8_t CqoClobberCode[] = {0x48u, 0x99u, 0x48u, 0x89u, 0xd8u, 0x48u, 0xf7u, 0xf9u, 0xc3u}; // cqo; mov rax,rbx; idiv rcx; ret
     const uint8_t CqoCleanCode[] = {0x48u, 0x99u, 0x48u, 0xf7u, 0xf9u, 0xc3u};               // cqo; idiv rcx; ret
+    const uint8_t PushPopCode[] = {0x53u, 0x48u, 0x89u, 0xd8u, 0x48u, 0x83u, 0xc0u, 0x0au, 0x5bu, 0xc3u}; // push rbx; mov rax,rbx; add rax,10; pop rbx; ret
 
     const uint64_t EntryAdd = S.CodeBase + 0x00u;
     const uint64_t EntryCond = S.CodeBase + 0x40u;
     const uint64_t EntryStore = S.CodeBase + 0x80u;
     const uint64_t EntryCqoClobber = S.CodeBase + 0xc0u;
     const uint64_t EntryCqoClean = S.CodeBase + 0x100u;
+    const uint64_t EntryInval = S.CodeBase + 0x140u;
+    const uint64_t EntryPushPop = S.CodeBase + 0x180u;
     std::memcpy(S.CodePage + 0x00u, AddRetCode, sizeof(AddRetCode));
     std::memcpy(S.CodePage + 0x40u, CondCode, sizeof(CondCode));
     std::memcpy(S.CodePage + 0x80u, StoreRetCode, sizeof(StoreRetCode));
     std::memcpy(S.CodePage + 0xc0u, CqoClobberCode, sizeof(CqoClobberCode));
     std::memcpy(S.CodePage + 0x100u, CqoCleanCode, sizeof(CqoCleanCode));
+    std::memcpy(S.CodePage + 0x140u, AddRetCode, sizeof(AddRetCode));
+    std::memcpy(S.CodePage + 0x180u, PushPopCode, sizeof(PushPopCode));
 
     struct LocalSigDelegator final : public FEXCore::SignalDelegator {};
     struct LocalSysHandler final : public FEXCore::HLE::SyscallHandler {
@@ -1818,12 +1823,16 @@ int main(int argc, char** argv) {
     CHECK(!CqoClobberExp.Success);
     const auto CqoCleanExp = ExportFn(EntryCqoClean, sizeof(CqoCleanCode));
     CHECK(CqoCleanExp.Success && CqoCleanExp.Cir3Bytes.size() >= WAFEX_CIR_SIDECAR_MIN_BLOB);
+    const auto InvalExp = ExportFn(EntryInval, sizeof(AddRetCode));
+    CHECK(InvalExp.Success && InvalExp.Cir3Bytes.size() >= WAFEX_CIR_SIDECAR_MIN_BLOB);
+    const auto PushPopExp = ExportFn(EntryPushPop, sizeof(PushPopCode));
+    CHECK(PushPopExp.Success && PushPopExp.Cir3Bytes.size() >= WAFEX_CIR_SIDECAR_MIN_BLOB);
 
     WafexCirPageAuthOps Auth {};
     Auth.ctx = &S;
     Auth.sync_and_get_epoch = [](void* Ctx, uint64_t* OA, uint64_t* OG, uint64_t* OE) -> int {
       auto* StPtr = static_cast<CirTestState*>(Ctx);
-      *OA = 1ULL;
+      *OA = StPtr->Asid;
       *OG = StPtr->CodeGen;
       *OE = StPtr->LinkEpoch;
       return 1;
@@ -1977,8 +1986,64 @@ int main(int argc, char** argv) {
     CHECK(Gpr[0] == static_cast<uint64_t>(-3LL) && Gpr[2] == static_cast<uint64_t>(-1LL));
     CHECK(Run.pc == RetTarget && Gpr[4] == StackTop && Run.retired > 0u && Sc.stats.blocks_executed >= 6u);
 
-    std::printf("[PASS] TestGuestIR Production CIR Real-FEX Cold Path: add_b=%zu cond_b=%zu store_b=%zu cqo_b=%zu cqo_clobber_rejected=1 cir_exec=%llu insns=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
-                AddExp.Cir3Bytes.size(), CondExp.Cir3Bytes.size(), StoreExp.Cir3Bytes.size(), CqoCleanExp.Cir3Bytes.size(),
+    // (vi) push rbx; mov rax, rbx; add rax, 10; pop rbx; ret (real-FEX prologue/epilogue)
+    CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryPushPop, PushPopCode, sizeof(PushPopCode),
+                                          PushPopExp.Cir3Bytes.data(), static_cast<uint32_t>(PushPopExp.Cir3Bytes.size()),
+                                          WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    Gpr[3] = 42ULL; Gpr[0] = 0ULL; Gpr[4] = Rsp0;
+    std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+    Run.pc = EntryPushPop; Run.budget = 16u;
+    SeedFrame(Run);
+    CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, PushPopCode, sizeof(PushPopCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+    CHECK(Gpr[0] == 52ULL && Gpr[3] == 42ULL && Run.pc == RetTarget && Gpr[4] == StackTop);
+
+    // (vii) Real invalidation gates: PFN invalidate, CodeGen bump, ASID switch, and modified guest bytes
+    auto ReRegisterInval = [&]() {
+      CHECK(WafexCirSidecarRegisterRecordEx(&Sc, EntryInval, S.CodePage + 0x140u, sizeof(AddRetCode),
+                                            InvalExp.Cir3Bytes.data(), static_cast<uint32_t>(InvalExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+    };
+    auto ExecInvalLive = [&](uint64_t ExpectExecDelta, WafexCirStepResult ExpectRc) {
+      const uint64_t ExecBefore = Sc.stats.blocks_executed;
+      Gpr[3] = 15ULL; Gpr[1] = 27ULL; Gpr[4] = Rsp0;
+      std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
+      Run.pc = EntryInval; Run.budget = 16u;
+      SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, S.CodePage + 0x140u, sizeof(AddRetCode), &Stop) == ExpectRc);
+      CHECK(Sc.stats.blocks_executed == ExecBefore + ExpectExecDelta);
+      if (ExpectExecDelta == 1u) {
+        CHECK(Gpr[0] == 42ULL && Run.pc == RetTarget && Gpr[4] == StackTop);
+      }
+    };
+
+    // (vii-a) PFN invalidation evicts entry with zero stale exec
+    ReRegisterInval();
+    ExecInvalLive(1u, WAFEX_CIR_STEP_EXECUTED);
+    CHECK(WafexCirSidecarInvalidatePfn(&Sc, S.CodePfn) >= 1u);
+    ExecInvalLive(0u, WAFEX_CIR_STEP_FALLBACK_JIT);
+
+    // (vii-b) CodeGen bump invalidates before exec
+    const uint64_t InvBeforeGen = Sc.stats.invalidated_before_exec;
+    ReRegisterInval();
+    S.CodeGen += 1ULL;
+    ExecInvalLive(0u, WAFEX_CIR_STEP_FALLBACK_JIT);
+    CHECK(Sc.stats.invalidated_before_exec == InvBeforeGen + 1u);
+
+    // (vii-c) ASID switch isolates ASID 1 entry from ASID 2
+    ReRegisterInval();
+    S.Asid = 2ULL;
+    ExecInvalLive(0u, WAFEX_CIR_STEP_FALLBACK_JIT);
+    S.Asid = 1ULL;
+
+    // (vii-d) Modified guest code byte at same PC fails closed (add -> sub)
+    const uint64_t AuthRejBefore = Sc.stats.auth_rejects;
+    S.CodePage[0x140u + 4u] = 0x29u; // sub rax, rcx instead of add rax, rcx
+    ExecInvalLive(0u, WAFEX_CIR_STEP_FALLBACK_JIT);
+    CHECK(Sc.stats.auth_rejects >= AuthRejBefore + 1u);
+
+    std::printf("[PASS] TestGuestIR Production CIR Real-FEX Cold Path: add_b=%zu cond_b=%zu store_b=%zu cqo_b=%zu pushpop_b=%zu cqo_clobber_rejected=1 inval_pfn=1 inval_gen=1 inval_asid=1 byte_tamper=1 cir_exec=%llu insns=%llu promoted=%llu fallback_jit=%llu store_writes=%llu\n",
+                AddExp.Cir3Bytes.size(), CondExp.Cir3Bytes.size(), StoreExp.Cir3Bytes.size(),
+                CqoCleanExp.Cir3Bytes.size(), PushPopExp.Cir3Bytes.size(),
                 static_cast<unsigned long long>(Sc.stats.blocks_executed),
                 static_cast<unsigned long long>(Sc.stats.insns_executed),
                 static_cast<unsigned long long>(Sc.stats.promoted_entries),
