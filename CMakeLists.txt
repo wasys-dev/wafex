@@ -1117,6 +1117,19 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestSleep COMMAND TestGuestSleep)
 
+  add_executable(TestGuestReadOnlyRange
+    unittests/TestGuestReadOnlyRange.cpp
+    Source/Tools/LinuxEmulation/AnonymousMapping.cpp
+    Source/Interface/Core/Runtime/GuestAddressSpace.cpp
+    Source/Interface/Core/Runtime/GuestBacking.cpp
+    Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp
+    Source/Interface/Core/Runtime/SharedFileBacking.cpp)
+  target_include_directories(TestGuestReadOnlyRange PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
+  add_test(NAME GuestReadOnlyRange COMMAND TestGuestReadOnlyRange)
+
   add_executable(TestDisplayBridgeABI unittests/TestDisplayBridgeABI.cpp)
   target_include_directories(TestDisplayBridgeABI PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include)

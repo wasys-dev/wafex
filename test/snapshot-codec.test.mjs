@@ -308,3 +308,30 @@ test("SnapshotCodec rejects corrupt compressed deflate payload cleanly without u
 
   await assert.rejects(() => decodeMemorySnapshotCompressed(tampered));
 });
+
+test("decodeMemorySnapshot preserves payload when opts.target aliases encoded buffer", () => {
+  const mem = new Uint8Array(8192);
+  mem[0] = 0xaa;
+  mem[4096] = 0xbb;
+  mem[8191] = 0xcc;
+  const encoded = encodeMemorySnapshot(mem);
+
+  // Exact start overlap: target starts at byte 0 of the same backing buffer.
+  const backing = new Uint8Array(Math.max(8192, encoded.byteLength));
+  backing.set(encoded, 0);
+  const aliasView = backing.subarray(0, encoded.byteLength);
+  const decoded = decodeMemorySnapshot(aliasView, { target: backing });
+  assert.equal(decoded.memory[0], 0xaa);
+  assert.equal(decoded.memory[4096], 0xbb);
+  assert.equal(decoded.memory[8191], 0xcc);
+
+  // Shifted partial overlap: target overlaps only the tail of the payload.
+  const shifted = new Uint8Array(encoded.byteLength + 8192);
+  shifted.set(encoded, 0);
+  const targetTail = shifted.subarray(4096, 4096 + 8192);
+  const encodedTail = shifted.subarray(0, encoded.byteLength);
+  const decodedTail = decodeMemorySnapshot(encodedTail, { target: targetTail });
+  assert.equal(decodedTail.memory[0], 0xaa);
+  assert.equal(decodedTail.memory[4096], 0xbb);
+  assert.equal(decodedTail.memory[8191], 0xcc);
+});
