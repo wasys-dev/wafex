@@ -4,6 +4,10 @@
 #define WAFEX_EXT_CACHE_PAGE_SIZE 4096ull
 #define WAFEX_EXT_CACHE_UINT32_MAX 0xffffffffull
 
+#if defined(WAFEX_EXT_CACHE_TEST_ALLOC_PROBES)
+uint32_t WafexExtCacheTestAllocProbeCount;
+#endif
+
 static void zero_bytes(void *ptr, size_t n) {
   unsigned char *p = (unsigned char *)ptr;
   size_t i = 0;
@@ -1089,6 +1093,7 @@ static void retire_entry_unlink_only(struct WafexExtCache *cache, uint32_t idx,
     cache->active -= 1u;
   }
   cache->stats.active = cache->active;
+  cache->clock_hand = idx;
 }
 
 static uint32_t retire_entry_group_impl(struct WafexExtCache *cache,
@@ -1198,6 +1203,10 @@ static void retire_entry(struct WafexExtCache *cache, uint32_t idx,
     cache->active -= 1u;
   }
   cache->stats.active = cache->active;
+  // Reuse the CLOCK cursor as a free-slot hint after retirement. Entry
+  // identity, generation, and release ordering stay unchanged; the next
+  // allocation begins at this hole before applying the usual CLOCK rules.
+  cache->clock_hand = idx;
   queue_release(cache, handle);
   maybe_rebuild_pfn_hash(cache);
 }
@@ -1297,6 +1306,9 @@ static uint32_t allocate_entry_slot(struct WafexExtCache *cache) {
   // amortized while spreading entries across the array.
   if (cache->active < WAFEX_EXT_CACHE_CAP) {
     for (; scanned < WAFEX_EXT_CACHE_CAP; ++scanned) {
+#if defined(WAFEX_EXT_CACHE_TEST_ALLOC_PROBES)
+      ++WafexExtCacheTestAllocProbeCount;
+#endif
       uint32_t idx = cache->clock_hand;
       cache->clock_hand = (cache->clock_hand + 1u) & (WAFEX_EXT_CACHE_CAP - 1u);
       if (cache->entries[idx].valid == 0u) {
