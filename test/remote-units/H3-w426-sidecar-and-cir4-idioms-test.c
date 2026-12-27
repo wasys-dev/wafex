@@ -162,7 +162,10 @@ int main(void) {
   ac.sc = &sc; ac.asid = 1ULL; ac.code_gen = 1ULL; ac.link_epoch = 1ULL;
   ac.pfn0_next = 0x100ULL; ac.pfn1_next = 0x200ULL;
   ac.data_base = 0x500000ULL;
-  struct WafexCirPageAuthOps auth = {&ac, auth_sync, auth_block, {&ac, mem_read, mem_probe, mem_write}, NULL};
+  struct WafexCirPageAuthOps auth = {
+    .ctx = &ac, .sync_and_get_epoch = auth_sync, .authorize_exec_block = auth_block,
+    .mem_ops = {&ac, mem_read, mem_probe, mem_write},
+  };
   WafexCirSidecarInit(&sc, &auth, 1u, 4u);
 
   uint8_t frame[SnapshotFrameSize];
