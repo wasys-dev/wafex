@@ -370,29 +370,24 @@ namespace {
 
     ScopedSoftFloatState SoftState {FCW, Frame};
     const X80SoftFloat Result = X80SoftFloat::FSQRT(&SoftState.State, Source);
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, SoftState.State.exceptionFlags);
     const bool Invalid = (SoftState.State.exceptionFlags & softfloat_flag_invalid) != 0;
     const bool Inexact = (SoftState.State.exceptionFlags & softfloat_flag_inexact) != 0;
     if (Invalid && (FCW & 0x0001) == 0) {
-      RecordPendingX87Exception(Frame);
       return;
     }
-    if (Inexact) {
-      if (Result.Top.Exponent < 0x7fff && Exponent < 0x7fff && HasSignificand && !Negative) {
-        uint64_t SrcSig = Source.Significand;
-        int SrcExp = static_cast<int>(Exponent);
-        if (SrcExp == 0) {
-          const int Shift = std::countl_zero(SrcSig);
-          SrcSig <<= Shift;
-          SrcExp = 1 - Shift;
-        }
-        const unsigned OddExp = static_cast<unsigned>(SrcExp - 0x3fff) & 1u;
-        const __uint128_t ResSq = static_cast<__uint128_t>(Result.Significand) * Result.Significand;
-        const __uint128_t SrcScaled = (static_cast<__uint128_t>(SrcSig) << 63) << OddExp;
-        State.flags[X87FLAG_C1_LOC] = ResSq > SrcScaled ? 1 : 0;
+    if (Inexact && Result.Top.Exponent < 0x7fff && Exponent < 0x7fff && HasSignificand && !Negative) {
+      uint64_t SrcSig = Source.Significand;
+      int SrcExp = static_cast<int>(Exponent);
+      if (SrcExp == 0) {
+        const int Shift = std::countl_zero(SrcSig);
+        SrcSig <<= Shift;
+        SrcExp = 1 - Shift;
       }
-      if ((FCW & 0x0020) == 0) {
-        RecordPendingX87Exception(Frame);
-      }
+      const unsigned OddExp = static_cast<unsigned>(SrcExp - 0x3fff) & 1u;
+      const __uint128_t ResSq = static_cast<__uint128_t>(Result.Significand) * Result.Significand;
+      const __uint128_t SrcScaled = (static_cast<__uint128_t>(SrcSig) << 63) << OddExp;
+      State.flags[X87FLAG_C1_LOC] = ResSq > SrcScaled ? 1 : 0;
     }
     WriteSlotExt80(State, Top, Result);
   }
@@ -681,9 +676,9 @@ namespace {
     ScopedSoftFloatState SoftState {FCW, Frame};
     const X80SoftFloat Result = EvalSoftFloatBinary(SoftState.State, OpKind, Left, Right);
     const auto Flags = SoftState.State.exceptionFlags;
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
     if (((Flags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) ||
         ((Flags & softfloat_flag_infinite) != 0 && (FCW & 0x0004) == 0)) {
-      RecordPendingX87Exception(Frame);
       return;
     }
 
@@ -694,11 +689,6 @@ namespace {
       const bool RoundedUp = Result.Top.Exponent > TruncResult.Top.Exponent ||
                              (Result.Top.Exponent == TruncResult.Top.Exponent && Result.Significand > TruncResult.Significand);
       State.flags[X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
-    }
-    if (((Flags & softfloat_flag_overflow) != 0 && (FCW & 0x0008) == 0) ||
-        ((Flags & softfloat_flag_underflow) != 0 && (FCW & 0x0010) == 0) ||
-        ((Flags & softfloat_flag_inexact) != 0 && (FCW & 0x0020) == 0)) {
-      RecordPendingX87Exception(Frame);
     }
 
     WriteSlotExt80(State, DstSlot, Result);
@@ -736,8 +726,9 @@ namespace {
       if ((Input.Significand & UINT64_C(0x7fffffffffffffff)) != 0) {
         ScopedSoftFloatState SoftState {FCW, Frame, true};
         const X80SoftFloat QuietNaN(extF80_add(&SoftState.State, Input, Input));
-        if (CheckExceptions && (SoftState.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) {
-          RecordPendingX87Exception(Frame);
+        if (CheckExceptions &&
+            X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, SoftState.State.exceptionFlags) &&
+            (SoftState.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) {
           return false;
         }
         OutPrimary = QuietNaN;
