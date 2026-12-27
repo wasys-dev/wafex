@@ -39,7 +39,10 @@ namespace {
     // Select the highest-priority newly raised, unmasked exception once for
     // the whole packed instruction. The helper returns raw per-lane flags, so
     // do this after OR-aggregating every lane's result.
-    for (uint32_t Priority = 0; Priority < 5; ++Priority) {
+    // Cross-lane priority suppression applies to operand exceptions (IE, DE, ZE).
+    // Result exceptions (OE, UE) are already priority-filtered per lane inside
+    // WafexSSEHalfConvert, so other lanes' sticky PE flags remain visible.
+    for (uint32_t Priority = 0; Priority < 3; ++Priority) {
       const uint64_t HigherOrEqualFlags = (uint64_t {1} << (Priority + 1)) - 1;
       Function.LocalGet(WasmArithmeticResultLocal);
       Function.LocalGet(WasmScratchLocal2);
@@ -116,6 +119,21 @@ void EmitVectorHalfNarrow(LoweringContext& Context, IR::Ref CodeNode, const IR::
   const uint32_t Import = RequireHalfConvertImport(Context);
   auto& Function = Context.Function;
 
+  if (Context.FastMem != nullptr) {
+    const int32_t Packed = static_cast<int32_t>((Op->Lanes & 0xFu) | ((Op->RoundMode & 0x7u) << 4));
+    Function.LocalGet(WasmStateParameter);
+    EmitFPRValue(Function, Context.IR, Op->VectorLow);
+    EmitFPRValue(Function, Context.IR, Op->VectorHigh);
+    Function.I32Const(Packed);
+    Require(Context.EmitFastMemCall(WasmFastMemKind::VectorHalfNarrow, Import),
+            "Wasm64 could not emit VectorHalfNarrow helper call");
+    Function.LocalSet(WasmSystemVectorLocal);
+    EmitSSEStoredFaultExitIf(Context);
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalSet(VectorHalfNarrowDestinationLocal(CodeNode));
+    return;
+  }
+
   // Do not write the allocated result until every source lane has been read
   // and exception handling has completed. This keeps source/destination FPR
   // aliases safe. A four-lane conversion leaves the upper 64 result bits zero.
@@ -153,5 +171,135 @@ void EmitVectorHalfNarrow(LoweringContext& Context, IR::Ref CodeNode, const IR::
 
   Function.LocalGet(WasmSystemVectorLocal);
   Function.LocalSet(VectorHalfNarrowDestinationLocal(CodeNode));
+}
+
+__attribute__((minsize)) WasmCompiledInternalHelper BuildVectorHalfNarrowHelper(uint32_t FallbackLocalImport, bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::I64, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128, CodeEmitter::ValType::I32};
+  Type.Results = {CodeEmitter::ValType::V128};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params,
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::V128,
+     CodeEmitter::ValType::V128, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I64},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  constexpr uint32_t State = 0, VecLo = 1, VecHi = 2, Packed = 3;
+  constexpr uint32_t OrigMx = 4, Rc = 5, Agg = 6, Res = 7, ImpRet = 8, TmpBits = 9, TmpFlags = 10;
+  constexpr uint32_t MxTmp = 11, UnmTmp = 12, PendTmp = 13, FaultTmp = 14;
+
+  Fn.LocalGet(State);
+  Require(Fn.I64Load32U(MXCSROffset, 2), "Wasm64 VectorHalfNarrow helper snapshot MXCSR");
+  Fn.LocalSet(OrigMx);
+
+  // Extract round mode (bits 4..6); 4 means use MXCSR.RC (bits 13..14).
+  Fn.LocalGet(Packed);
+  Fn.I32Const(4);
+  Fn.I32ShrU();
+  Fn.I32Const(7);
+  Fn.I32And();
+  Fn.I64ExtendI32U();
+  Fn.LocalTee(Rc);
+  Fn.I64Const(4);
+  Fn.I64Eq();
+  Fn.If();
+  Fn.LocalGet(OrigMx);
+  Fn.I64Const(13);
+  Fn.I64ShrU();
+  Fn.I64Const(3);
+  Fn.I64And();
+  Fn.LocalSet(Rc);
+  Fn.End();
+
+  Fn.I64Const(0);
+  Fn.LocalSet(Agg);
+  Fn.V128Const(std::array<uint8_t, 16> {});
+  Fn.LocalSet(Res);
+
+  auto EmitLane = [&](uint32_t SrcVec, uint32_t Lane) {
+    Fn.LocalGet(State);
+    Fn.I32Const(SingleToHalfDirection);
+    Fn.LocalGet(Rc);
+    Fn.I32WrapI64();
+    Fn.LocalGet(SrcVec);
+    Require(Fn.I32x4ExtractLane(static_cast<uint8_t>(Lane & 3)), "Wasm64 VectorHalfNarrow helper extract lane {}", Lane);
+    Fn.I64ExtendI32U();
+    Fn.Call(FallbackLocalImport);
+    Fn.LocalSet(ImpRet);
+
+    Fn.LocalGet(State);
+    Fn.LocalGet(OrigMx);
+    Require(Fn.I64Store32(MXCSROffset, 2), "Wasm64 VectorHalfNarrow helper restore MXCSR");
+
+    Fn.LocalGet(ImpRet);
+    Require(Fn.I64x2ExtractLane(0), "Wasm64 VectorHalfNarrow helper extract result");
+    Fn.LocalSet(TmpBits);
+    Fn.LocalGet(ImpRet);
+    Require(Fn.I64x2ExtractLane(1), "Wasm64 VectorHalfNarrow helper extract flags");
+    Fn.LocalSet(TmpFlags);
+    Fn.LocalGet(Agg);
+    Fn.LocalGet(TmpFlags);
+    Fn.I64Or();
+    Fn.LocalSet(Agg);
+
+    Fn.LocalGet(Res);
+    Fn.LocalGet(TmpBits);
+    Fn.I32WrapI64();
+    Require(Fn.I16x8ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 VectorHalfNarrow helper insert lane {}", Lane);
+    Fn.LocalSet(Res);
+  };
+
+  for (uint32_t Lane = 0; Lane < 4; ++Lane) {
+    EmitLane(VecLo, Lane);
+  }
+  Fn.LocalGet(Packed);
+  Fn.I32Const(15);
+  Fn.I32And();
+  Fn.I32Const(4);
+  Fn.I32GtU();
+  Fn.If();
+  for (uint32_t Lane = 4; Lane < 8; ++Lane) {
+    EmitLane(VecHi, Lane);
+  }
+  Fn.End();
+
+  // Cross-lane priority suppression applies to operand exceptions (IE, DE, ZE);
+  // per-lane OE/UE priority is already applied by WafexSSEHalfConvert.
+  for (uint32_t Priority = 0; Priority < 3; ++Priority) {
+    const uint64_t HigherOrEqualFlags = (uint64_t {1} << (Priority + 1)) - 1;
+    Fn.LocalGet(Agg);
+    Fn.LocalGet(OrigMx);
+    Fn.I64Const(0x3fU << 7);
+    Fn.I64And();
+    Fn.I64Const(7);
+    Fn.I64ShrU();
+    Fn.I64Const(0x3f);
+    Fn.I64Xor();
+    Fn.I64And();
+    Fn.I64Const(static_cast<int64_t>(HigherOrEqualFlags));
+    Fn.I64And();
+    Fn.I64Eqz();
+    Fn.I32Eqz();
+    Fn.If();
+    Fn.LocalGet(Agg);
+    Fn.I64Const(static_cast<int64_t>(HigherOrEqualFlags));
+    Fn.I64And();
+    Fn.LocalSet(Agg);
+    Fn.End();
+  }
+
+  Fn.LocalGet(State);
+  Fn.LocalGet(OrigMx);
+  Fn.LocalGet(Agg);
+  Fn.I64Or();
+  Require(Fn.I64Store32(MXCSROffset, 2), "Wasm64 VectorHalfNarrow helper commit MXCSR");
+  EmitSSECheckAndStoreFault(Fn, State, Agg, MxTmp, UnmTmp, PendTmp, FaultTmp, true);
+
+  Fn.LocalGet(Res);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 } // namespace FEXCore::CPU::Wasm64

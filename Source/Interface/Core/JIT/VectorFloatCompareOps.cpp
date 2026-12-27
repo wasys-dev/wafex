@@ -2,6 +2,7 @@
 #include "IRCompiler.h"
 #include "SSEExceptionOps.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -147,12 +148,13 @@ void EmitIsSignalingNaN(CodeEmitter::FunctionEmitter &Function,
   Function.I32And();
 }
 
-void EmitSetFlagIf(CodeEmitter::FunctionEmitter &Function, uint64_t Flag) {
+void EmitSetFlagIf(CodeEmitter::FunctionEmitter &Function, uint64_t Flag,
+                   uint32_t FlagsLocal = WasmArithmeticResultLocal) {
   Function.If();
-  Function.LocalGet(WasmArithmeticResultLocal);
+  Function.LocalGet(FlagsLocal);
   Function.I64Const(static_cast<int64_t>(Flag));
   Function.I64Or();
-  Function.LocalSet(WasmArithmeticResultLocal);
+  Function.LocalSet(FlagsLocal);
   Function.End();
 }
 
@@ -196,10 +198,10 @@ void EmitCompareExceptionFlags(LoweringContext &Context,
 }
 
 void EmitApplyDAZ(CodeEmitter::FunctionEmitter &Function, uint32_t BitsLocal,
-                  bool IsF32) {
+                  bool IsF32, uint32_t DazLocal = WasmForeignGenerationLocal) {
   const uint64_t SignMask = IsF32 ? UINT64_C(0x80000000) : UINT64_C(0x8000000000000000);
   EmitIsSubnormal(Function, BitsLocal, IsF32);
-  Function.LocalGet(WasmForeignGenerationLocal);
+  Function.LocalGet(DazLocal);
   Function.I64Eqz();
   Function.I32Eqz();
   Function.I32And();
@@ -223,14 +225,16 @@ void EmitScalarFloatValue(CodeEmitter::FunctionEmitter &Function,
 }
 
 void EmitScalarPredicate(CodeEmitter::FunctionEmitter &Function,
-                         FloatCompareKind Kind, bool IsF32) {
+                         FloatCompareKind Kind, bool IsF32,
+                         uint32_t S0Local = WasmScratchLocal0,
+                         uint32_t S1Local = WasmScratchLocal1) {
   if (Kind == FloatCompareKind::Ordered || Kind == FloatCompareKind::Unordered) {
-    EmitScalarFloatValue(Function, WasmScratchLocal0, IsF32);
-    EmitScalarFloatValue(Function, WasmScratchLocal0, IsF32);
+    EmitScalarFloatValue(Function, S0Local, IsF32);
+    EmitScalarFloatValue(Function, S0Local, IsF32);
     if (IsF32) Function.F32Eq();
     else Function.F64Eq();
-    EmitScalarFloatValue(Function, WasmScratchLocal1, IsF32);
-    EmitScalarFloatValue(Function, WasmScratchLocal1, IsF32);
+    EmitScalarFloatValue(Function, S1Local, IsF32);
+    EmitScalarFloatValue(Function, S1Local, IsF32);
     if (IsF32) Function.F32Eq();
     else Function.F64Eq();
     Function.I32And();
@@ -238,8 +242,8 @@ void EmitScalarPredicate(CodeEmitter::FunctionEmitter &Function,
     return;
   }
 
-  EmitScalarFloatValue(Function, WasmScratchLocal0, IsF32);
-  EmitScalarFloatValue(Function, WasmScratchLocal1, IsF32);
+  EmitScalarFloatValue(Function, S0Local, IsF32);
+  EmitScalarFloatValue(Function, S1Local, IsF32);
   switch (Kind) {
   case FloatCompareKind::Equal:
     if (IsF32) Function.F32Eq();
@@ -324,6 +328,8 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
     if (Context.HasHoistedDefaultMxcsr) {
       Function.LocalGet(WasmDefaultMxcsrLocal);
       Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32Eq();
     } else {
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 {} could not load MXCSR for fast-path", Operation);
@@ -387,10 +393,27 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
       Function.LocalSet(WasmSystemVectorLocal);
       EmitVectorValue(Function, Context.IR, Vector2, Context.GuestEntry);
       Function.LocalSet(WasmSecondaryVectorLocal);
-      EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, IsF32);
-      Function.LocalSet(WasmSystemVectorLocal);
-      EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, IsF32);
-      Function.LocalSet(WasmSecondaryVectorLocal);
+      // H3-w287: Read-only input-flush elision using H3-w274 FlushedF32XmmMask.
+      auto IsFlushedF32Op = [&](IR::OrderedNodeWrapper W) noexcept -> bool {
+        if (!IsF32 || W.IsInvalid()) return false;
+        const IR::PhysicalRegister Reg = W.IsImmediate() ? IR::PhysicalRegister {W} : IR::PhysicalRegister {Context.IR.GetNode(W)};
+        const auto Bit = LoweringContext::FlushedF32XmmBit(Reg);
+        return Bit.has_value() && (Context.FlushedF32XmmMask & (UINT64_C(1) << *Bit)) != 0;
+      };
+      // H3-w307: Deduplicate FTZ input flush & self Ordered/Unordered check (cmpordps/cmpunordps x, x).
+      const bool SameVec = IsSameOperand(Vector1, Vector2);
+      if (!IsFlushedF32Op(Vector1)) {
+        EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
+        Function.LocalSet(WasmSystemVectorLocal);
+        if (SameVec) {
+          Function.LocalGet(WasmSystemVectorLocal);
+          Function.LocalSet(WasmSecondaryVectorLocal);
+        }
+      }
+      if (!SameVec && !IsFlushedF32Op(Vector2)) {
+        EmitFlushSubnormals(Context, WasmSecondaryVectorLocal, IsF32);
+        Function.LocalSet(WasmSecondaryVectorLocal);
+      }
       if (Kind == FloatCompareKind::Ordered || Kind == FloatCompareKind::Unordered) {
         Function.LocalGet(WasmSystemVectorLocal);
         Function.LocalGet(WasmSystemVectorLocal);
@@ -399,14 +422,16 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
         } else {
           if (Kind == FloatCompareKind::Ordered) Function.F64x2Eq(); else Function.F64x2Ne();
         }
-        Function.LocalGet(WasmSecondaryVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
-        if (IsF32) {
-          if (Kind == FloatCompareKind::Ordered) Function.F32x4Eq(); else Function.F32x4Ne();
-        } else {
-          if (Kind == FloatCompareKind::Ordered) Function.F64x2Eq(); else Function.F64x2Ne();
+        if (!SameVec) {
+          Function.LocalGet(WasmSecondaryVectorLocal);
+          Function.LocalGet(WasmSecondaryVectorLocal);
+          if (IsF32) {
+            if (Kind == FloatCompareKind::Ordered) Function.F32x4Eq(); else Function.F32x4Ne();
+          } else {
+            if (Kind == FloatCompareKind::Ordered) Function.F64x2Eq(); else Function.F64x2Ne();
+          }
+          if (Kind == FloatCompareKind::Ordered) Function.V128And(); else Function.V128Or();
         }
-        if (Kind == FloatCompareKind::Ordered) Function.V128And(); else Function.V128Or();
       } else {
         Function.LocalGet(WasmSystemVectorLocal);
         Function.LocalGet(WasmSecondaryVectorLocal);
@@ -432,6 +457,33 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
       Function.LocalSet(VectorFloatCompareDestinationLocal(CodeNode));
     }
     Function.Else();
+    if (Context.FastMem != nullptr) {
+      EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+      EmitVectorValue(Function, Context.IR, Vector2, Context.GuestEntry);
+      Function.LocalSet(WasmSecondaryVectorLocal);
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Function.I32Const(static_cast<int32_t>(Kind) | (Signaling ? 8 : 0));
+      Context.FastMem->EmitCall(Function,
+                                IsF32 ? WasmFastMemKind::VectorFloatCompareF32Slow
+                                      : WasmFastMemKind::VectorFloatCompareF64Slow,
+                                0u);
+      if (IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
+        Function.Drop();
+      } else {
+        Function.LocalSet(WasmSystemVectorLocal);
+      }
+      EmitSSEStoredFaultExitIf(Context);
+      if (!IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalSet(VectorFloatCompareDestinationLocal(CodeNode));
+      }
+      Function.End();
+      Function.End();
+      return;
+    }
   }
 
   Function.LocalGet(WasmStateParameter);
@@ -638,5 +690,124 @@ void EmitVectorFloatCompare(LoweringContext &Context, IR::Ref CodeNode,
     EmitUnsupported(IROp);
     return;
   }
+}
+__attribute__((minsize)) WasmCompiledInternalHelper BuildVectorFloatCompareSlowHelper(bool IsF32, bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::I64, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128, CodeEmitter::ValType::I32};
+  Type.Results = {CodeEmitter::ValType::V128};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params,
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::V128, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::I64},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  constexpr uint32_t State = 0, VecA = 1, VecB = 2, Mode = 3;
+  constexpr uint32_t Daz = 4, Flags = 5, S0 = 6, S1 = 7, Res = 8, MxTmp = 9, UnmTmp = 10, PendTmp = 11, FaultTmp = 12;
+  const uint32_t LaneCount = IsF32 ? 4 : 2;
+
+  auto ExtractLane = [&](uint32_t Vec, uint8_t Lane, uint32_t Dst) {
+    Fn.LocalGet(Vec);
+    if (IsF32) {
+      Require(Fn.I32x4ExtractLane(Lane), "Wasm64 VFCmp helper extract f32 lane");
+      Fn.I64ExtendI32U();
+    } else {
+      Require(Fn.I64x2ExtractLane(Lane), "Wasm64 VFCmp helper extract f64 lane");
+    }
+    Fn.LocalSet(Dst);
+  };
+
+  Fn.LocalGet(State);
+  Require(Fn.I64Load32U(MXCSROffset, 2), "Wasm64 VFCmp helper could not load MXCSR");
+  Fn.I64Const(MXCSRDAZBit);
+  Fn.I64ShrU();
+  Fn.I64Const(1);
+  Fn.I64And();
+  Fn.LocalSet(Daz);
+  Fn.I64Const(0);
+  Fn.LocalSet(Flags);
+
+  for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
+    ExtractLane(VecA, Lane, S0);
+    ExtractLane(VecB, Lane, S1);
+    EmitIsSubnormal(Fn, S0, IsF32);
+    EmitIsSubnormal(Fn, S1, IsF32);
+    Fn.I32Or();
+    Fn.LocalGet(Daz);
+    Fn.I64Eqz();
+    Fn.I32And();
+    EmitIsNaN(Fn, S0, IsF32);
+    Fn.I32Eqz();
+    Fn.I32And();
+    EmitIsNaN(Fn, S1, IsF32);
+    Fn.I32Eqz();
+    Fn.I32And();
+    EmitSetFlagIf(Fn, DenormalFlag, Flags);
+
+    Fn.LocalGet(Mode);
+    Fn.I32Const(8);
+    Fn.I32And();
+    Fn.If();
+    EmitIsNaN(Fn, S0, IsF32);
+    EmitIsNaN(Fn, S1, IsF32);
+    Fn.I32Or();
+    Fn.LocalSet(MxTmp);
+    Fn.Else();
+    EmitIsSignalingNaN(Fn, S0, IsF32);
+    EmitIsSignalingNaN(Fn, S1, IsF32);
+    Fn.I32Or();
+    Fn.LocalSet(MxTmp);
+    Fn.End();
+    Fn.LocalGet(MxTmp);
+    EmitSetFlagIf(Fn, InvalidFlag, Flags);
+  }
+
+  Fn.LocalGet(State);
+  Fn.LocalGet(State);
+  Require(Fn.I64Load32U(MXCSROffset, 2), "Wasm64 VFCmp helper could not reload MXCSR");
+  Fn.LocalGet(Flags);
+  Fn.I64Or();
+  Require(Fn.I64Store32(MXCSROffset, 2), "Wasm64 VFCmp helper could not store MXCSR");
+  EmitSSECheckAndStoreFault(Fn, State, Flags, MxTmp, UnmTmp, PendTmp, FaultTmp, false);
+
+  Fn.V128Const(std::array<uint8_t, 16> {});
+  for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
+    ExtractLane(VecA, Lane, S0);
+    ExtractLane(VecB, Lane, S1);
+    EmitApplyDAZ(Fn, S0, IsF32, Daz);
+    EmitApplyDAZ(Fn, S1, IsF32, Daz);
+    Fn.I32Const(0);
+    Fn.LocalSet(MxTmp);
+    for (int K = 0; K <= 6; ++K) {
+      Fn.LocalGet(Mode);
+      Fn.I32Const(7);
+      Fn.I32And();
+      Fn.I32Const(K);
+      Fn.I32Eq();
+      Fn.If();
+      EmitScalarPredicate(Fn, static_cast<FloatCompareKind>(K), IsF32, S0, S1);
+      Fn.LocalSet(MxTmp);
+      Fn.End();
+    }
+    if (IsF32) {
+      Fn.I32Const(0);
+      Fn.LocalGet(MxTmp);
+      Fn.I32Sub();
+      Require(Fn.I32x4ReplaceLane(Lane), "Wasm64 VFCmp helper replace f32 lane");
+    } else {
+      Fn.I64Const(0);
+      Fn.LocalGet(MxTmp);
+      Fn.I64ExtendI32U();
+      Fn.I64Sub();
+      Require(Fn.I64x2ReplaceLane(Lane), "Wasm64 VFCmp helper replace f64 lane");
+    }
+  }
+  Fn.LocalSet(Res);
+  Fn.LocalGet(Res);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 } // namespace FEXCore::CPU::Wasm64

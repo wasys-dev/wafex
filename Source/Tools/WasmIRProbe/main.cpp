@@ -1455,7 +1455,11 @@ int main(int argc, char** argv) {
 
   auto* Impl = static_cast<FEXCore::Context::ContextImpl*>(Context.get());
   auto* Thread = Context->CreateThread();
+#if !defined(ARCHITECTURE_wasm64)
+  // On ARCHITECTURE_wasm64, CreateThread() constructs Wasm64JITCore (JIT.cpp:136),
+  // which already calls ConfigureWasmPasses(*Thread->PassManager).
   FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thread->PassManager);
+#endif
 
   if (ContextPair256Case) {
     const bool Success = CompileContextPair256Probe(Impl, Thread, Prefix);

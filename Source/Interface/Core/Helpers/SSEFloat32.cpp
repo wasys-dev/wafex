@@ -88,8 +88,8 @@ namespace {
 
 extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFloat32(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
                                                                   uint64_t LeftBits, uint64_t RightBits) {
-  if (Frame == nullptr || Frame->Thread == nullptr) {
-    ERROR_AND_DIE_FMT("WafexSSEFloat32 called without an active FEX thread");
+  if (Frame == nullptr) {
+    ERROR_AND_DIE_FMT("WafexSSEFloat32 called without a CPU state frame");
   }
 
   const uint32_t MXCSR = Frame->State.mxcsr;

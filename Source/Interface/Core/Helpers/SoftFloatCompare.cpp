@@ -24,9 +24,6 @@ void RequireValidFrame(GuestFrame* Frame) {
   if (Frame == nullptr) {
     ERROR_AND_DIE_FMT("WafexSoftFloatCompare called without a CPU state frame");
   }
-  if (Frame->Thread == nullptr) {
-    ERROR_AND_DIE_FMT("WafexSoftFloatCompare called without an active FEX thread");
-  }
 }
 
 GuestVector ToGuestVector(WasmVector Value) {

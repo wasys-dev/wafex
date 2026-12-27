@@ -128,10 +128,75 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   thread_local std::vector<IR::Ref> ToRemove;
   ToRemove.clear();
 
+  // Exact BIT_IDENTICAL op-presence mask collected during Walk #1 (zero extra IR pass!).
+  constexpr uint32_t RegHasBfe = 1u << 0;
+  constexpr uint32_t RegHasConst = 1u << 1;
+  constexpr uint32_t RegHasDeadConstCand = 1u << 2;
+  constexpr uint32_t RegHasWalk3 = 1u << 3;
+  uint32_t RegionMask = 0u;
+
+  auto IsWalk1Op = [](IR::IROps Op) noexcept -> bool {
+    switch (Op) {
+    case IR::OP_ADD:
+    case IR::OP_SUB:
+    case IR::OP_OR:
+    case IR::OP_XOR:
+    case IR::OP_AND:
+    case IR::OP_MUL:
+    case IR::OP_LSHL:
+    case IR::OP_LSHR:
+    case IR::OP_ASHR:
+    case IR::OP_BFE:
+    case IR::OP_SELECT:
+    case IR::OP_SBFE:
+    case IR::OP_NEG:
+    case IR::OP_NOT:
+      return true;
+    default:
+      return false;
+    }
+  };
+  auto IsWalk3Op = [](IR::IROps Op) noexcept -> bool {
+    switch (Op) {
+    case IR::OP_ADD:
+    case IR::OP_SUB:
+    case IR::OP_MUL:
+    case IR::OP_AND:
+    case IR::OP_OR:
+    case IR::OP_XOR:
+    case IR::OP_ADDSHIFT:
+    case IR::OP_SUBSHIFT:
+    case IR::OP_LOADMEM:
+    case IR::OP_LOADMEMTSO:
+    case IR::OP_STOREMEM:
+    case IR::OP_STOREMEMTSO:
+    case IR::OP_VFADDSCALARINSERT:
+    case IR::OP_VFSUBSCALARINSERT:
+    case IR::OP_VFADD:
+    case IR::OP_VFSUB:
+      return true;
+    default:
+      return false;
+    }
+  };
+
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      Nodes.push_back(Node);
+      const IR::IROps Op = Header->Op;
+      if (Op == IR::OP_BFE) {
+        RegionMask |= RegHasBfe;
+      } else if (Op == IR::OP_CONSTANT) {
+        RegionMask |= RegHasConst | RegHasDeadConstCand;
+      } else if (Op == IR::OP_ENTRYPOINTOFFSET || Op == IR::OP_LOADNZCV) {
+        RegionMask |= RegHasDeadConstCand;
+      }
+      if (IsWalk3Op(Op)) {
+        RegionMask |= RegHasWalk3;
+      }
+      if ((Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) && IsWalk1Op(Op)) {
+        Nodes.push_back(Node);
+      }
     }
 
     for (IR::Ref Node : Nodes) {
@@ -175,6 +240,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         IREmit->SetWriteCursorBefore(Node);
         auto C = IREmit->_Constant(Value);
         C.first->Header.Size = Header->Size;
+        RegionMask |= RegHasConst | RegHasDeadConstCand;
         IREmit->ReplaceUsesWithAfter(Node, C.Node, Node);
         ToRemove.push_back(Node);
       };
@@ -432,6 +498,8 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   ToRemove.clear();
 
   // Strip redundant OP_BFE(32, 0, Src) from 32-bit operand consumers.
+  // Walk #1 never emits OP_BFE, so skipping when RegHasBfe==0 is exact BIT_IDENTICAL.
+  if (RegionMask & RegHasBfe) {
   CurrentIR = IREmit->ViewIR();
   thread_local std::vector<IR::Ref> CandidateBFEs;
   CandidateBFEs.clear();
@@ -528,15 +596,20 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       IREmit->Remove(BfeNode);
     }
   }
+  } // if (RegionMask & RegHasBfe)
 
   // Cross-arch Wasm IR fusion:
   // 1) Add(Mul(a, b), c) / Add(c, Mul(a, b)) / Sub(c, Mul(a, b)) -> WasmMAdd
   // 2) Add(AddShift(Base, Index, LSL, Shift), Const(Disp)) -> WasmAddrScaleAdd
+  // Walk #1 and Walk #2 never emit any Walk #3 root op, so skipping when RegHasWalk3==0 is exact BIT_IDENTICAL.
+  if (RegionMask & RegHasWalk3) {
   CurrentIR = IREmit->ViewIR();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      Nodes.push_back(Node);
+      if (IsWalk3Op(Header->Op)) {
+        Nodes.push_back(Node);
+      }
     }
     for (IR::Ref Node : Nodes) {
       CurrentIR = IREmit->ViewIR();
@@ -1416,6 +1489,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       IREmit->Remove(Node);
     }
   }
+  } // if (RegionMask & RegHasWalk3)
   CurrentIR = IREmit->ViewIR();
   auto TryInlineConstArg = [&](IR::Ref TargetNode, uint8_t ArgIdx, IR::OrderedNodeWrapper Arg) {
     if (Arg.IsInvalid() || !Arg.IsPointer()) {
@@ -1434,6 +1508,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     auto Inline = IREmit->_InlineConstant(Val);
     IREmit->ReplaceNodeArgument(TargetNode, ArgIdx, Inline.Node);
   };
+  if (RegionMask & RegHasConst) {
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
@@ -1518,6 +1593,8 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
     }
   }
+  } // if (RegionMask & RegHasConst)
+  if (RegionMask & RegHasDeadConstCand) {
   thread_local std::vector<IR::Ref> DeadConsts;
   DeadConsts.clear();
   CurrentIR = IREmit->ViewIR();
@@ -1536,6 +1613,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       IREmit->Remove(Node);
     }
   }
+  } // if (RegionMask & RegHasDeadConstCand)
 }
 
 void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
@@ -1556,12 +1634,14 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
   ToRemove.clear();
 
   auto InvalidateRange = [&](uint32_t Start, uint32_t Bytes) {
-    const uint32_t End = Start + Bytes;
+    // H2-w401: Widen interval bounds to uint64_t to prevent 32-bit wrap on ContextClear/StoreContext.
+    const uint64_t S64 = Start;
+    const uint64_t E64 = S64 + Bytes;
     size_t Out = 0;
     for (size_t I = 0; I < ActiveCount; ++I) {
-      const uint32_t SlotStart = ActiveStores[I].Offset;
-      const uint32_t SlotEnd = SlotStart + ActiveStores[I].Bytes;
-      if (Start < SlotEnd && End > SlotStart) {
+      const uint64_t SlotStart = ActiveStores[I].Offset;
+      const uint64_t SlotEnd = SlotStart + ActiveStores[I].Bytes;
+      if (S64 < SlotEnd && E64 > SlotStart) {
         continue;
       }
       ActiveStores[Out++] = ActiveStores[I];
@@ -1575,32 +1655,52 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
     }
   };
 
-  std::unordered_map<IR::Ref, IR::Ref> UniquePred;
-  auto RecordPred = [&](IR::Ref Target, IR::Ref Pred) {
-    auto [It, Inserted] = UniquePred.try_emplace(Target, Pred);
-    if (!Inserted) {
-      It->second = nullptr; // Multiple predecessors: not unique.
-    }
-  };
-  for (auto [BNode, BHeader] : CurrentIR.GetBlocks()) {
-    (void)BHeader;
-    for (auto [N, H] : CurrentIR.GetCode(BNode)) {
-      if (H->Op == IR::OP_JUMP) {
-        const auto* J = CurrentIR.GetOp<IR::IROp_Jump>(N);
-        if (J->TargetBlock.IsPointer()) {
-          RecordPred(CurrentIR.GetNode(J->TargetBlock), BNode);
+  // Lazy unique-predecessor lookup (zero heap alloc / zero scan unless MatchThreeWay queries it).
+  // Skips nodes already queued in ToRemove so results match pre-mutation CFG even after _CondJump rewrites.
+  auto FindUniquePred = [&](IR::Ref Target) -> IR::Ref {
+    auto IsQueuedForRemoval = [&](IR::Ref Op) -> bool {
+      for (IR::Ref Dead : ToRemove) {
+        if (Dead == Op) {
+          return true;
         }
-      } else if (H->Op == IR::OP_CONDJUMP) {
-        const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(N);
-        if (CJ->TrueBlock.IsPointer()) {
-          RecordPred(CurrentIR.GetNode(CJ->TrueBlock), BNode);
-        }
-        if (CJ->FalseBlock.IsPointer()) {
-          RecordPred(CurrentIR.GetNode(CJ->FalseBlock), BNode);
+      }
+      return false;
+    };
+    IR::Ref Unique = nullptr;
+    auto RecordEdge = [&](IR::Ref Dest, IR::Ref Pred) -> bool {
+      if (Dest != Target) {
+        return true;
+      }
+      if (Unique != nullptr) {
+        Unique = nullptr;
+        return false; // Multiple incoming edges: not unique.
+      }
+      Unique = Pred;
+      return true;
+    };
+    for (auto [BNode, BHeader] : CurrentIR.GetBlocks()) {
+      (void)BHeader;
+      for (auto [N, H] : CurrentIR.GetCode(BNode)) {
+        if (H->Op == IR::OP_JUMP) {
+          if (IsQueuedForRemoval(N)) continue;
+          const auto* J = CurrentIR.GetOp<IR::IROp_Jump>(N);
+          if (J->TargetBlock.IsPointer() && !RecordEdge(CurrentIR.GetNode(J->TargetBlock), BNode)) {
+            return nullptr;
+          }
+        } else if (H->Op == IR::OP_CONDJUMP) {
+          if (IsQueuedForRemoval(N)) continue;
+          const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(N);
+          if (CJ->TrueBlock.IsPointer() && !RecordEdge(CurrentIR.GetNode(CJ->TrueBlock), BNode)) {
+            return nullptr;
+          }
+          if (CJ->FalseBlock.IsPointer() && !RecordEdge(CurrentIR.GetNode(CJ->FalseBlock), BNode)) {
+            return nullptr;
+          }
         }
       }
     }
-  }
+    return Unique;
+  };
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     ActiveCount = 0;
@@ -1713,10 +1813,72 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
       case IR::OP_LOADCONTEXTPAIR:
       case IR::OP_DIV:
       case IR::OP_UDIV:
+      // Z2-w322: Every other op that can raise a guest-visible fault (memory, alignment, x87/MXCSR/XSTATE
+      // checks, gather parts) or reads CpuState behind the IR's back must flush pending StoreContexts:
+      // otherwise a dead-store-eliminated AVX-high/MMX slot leaves the *pre-block* value in the frame at
+      // #PF/#GP time (e.g. vmovdqu ymm2,[rsi]; vpbroadcastd/vbroadcasti128/vpmaskmovd ymm2,[bad] reported
+      // the stale ymm2[255:128] to the signal frame).
+      case IR::OP_PUSH:
+      case IR::OP_POP:
+      case IR::OP_PUSHTWO:
+      case IR::OP_POPTWO:
+      case IR::OP_STORESTACKMEM:
+      case IR::OP_MEMCPY:
+      case IR::OP_MEMSET:
+      case IR::OP_VBROADCASTFROMMEM:
+      case IR::OP_VLOADVECTORELEMENT:
+      case IR::OP_VSTOREVECTORELEMENT:
+      case IR::OP_VLOADNONTEMPORAL:
+      case IR::OP_VSTORENONTEMPORAL:
+      case IR::OP_VSTORENONTEMPORALPAIR:
+      case IR::OP_VLOADTWOGPRS:
+      case IR::OP_VLOADVECTORMASKED:
+      case IR::OP_VSTOREVECTORMASKED:
+      case IR::OP_VLOADVECTORGATHERMASKED:
+      case IR::OP_VLOADVECTORGATHERMASKEDQPS:
+      case IR::OP_CACHELINECLEAR:
+      case IR::OP_CACHELINECLEAN:
+      case IR::OP_CACHELINEZERO:
+      case IR::OP_WASMCHECKALIGNMENT:
+      case IR::OP_WASMCHECKMXCSR:
+      case IR::OP_WASMCHECKXSTATE:
+      case IR::OP_WASMCHECKX87PENDINGINVALID:
+      case IR::OP_WASMX87WAIT:
+      case IR::OP_WASMX87INTEGERSTORE:
+      case IR::OP_WASMLOADVECTORMASKED:
+      case IR::OP_WASMREPMEMCPY32:
+      case IR::OP_WASMREPMEMSET32:
+      case IR::OP_WASMVBROADCASTFROMMEM:
+      case IR::OP_WASMVLOADNONTEMPORAL:
+      case IR::OP_WASMVLOADVECTORELEMENT:
+      case IR::OP_WASMVLOADVECTORGATHERMASKED:
+      case IR::OP_WASMVLOADVECTORGATHERMASKEDQPS:
+      case IR::OP_WASMGATHERBEGIN:
+      case IR::OP_WASMGATHEREND:
+      case IR::OP_WASMVLOADCONTEXTELEMENT:
+      case IR::OP_WASMLOADSEGMENTDESCRIPTOR:
+      // H2-w401: RMW fault boundary & x87 soft-float helpers touching CpuStateFrame flags/state.
+      case IR::OP_RMWHANDLE:
+      case IR::OP_WASMX87BINARYSTACK:
+      case IR::OP_WASMX87EXAMINE:
+      case IR::OP_WASMX87EXTRACT:
+      case IR::OP_WASMX87LOADNARROW:
+      case IR::OP_WASMX87REMAINDER:
+      case IR::OP_WASMX87SQRT:
+      case IR::OP_WASMX87TRIG:
         ClearPendingStores();
         break;
+      case IR::OP_CONTEXTCLEAR: {
+        // Z2-w322: VZEROUPPER/VZEROALL zero CpuState::avx_high directly. Forwarding an earlier
+        // StoreContext of an AVX-high slot across the clear returned the stale YMM[255:128].
+        const auto* Clear = CurrentIR.GetOp<IR::IROp_ContextClear>(Node);
+        InvalidateRange(Clear->Offset, Clear->Size);
+        break;
+      }
       case IR::OP_SYSCALL:
       case IR::OP_WASMSYSCALL:
+      // H2-w401: WafexCPUID reads/writes CpuState frame and may trap/exit.
+      case IR::OP_CPUID:
       case IR::OP_THUNK:
       case IR::OP_STORECONTEXTINDEXED:
       case IR::OP_STORECONTEXTPAIR:
@@ -1759,8 +1921,8 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
             const auto* H = CurrentIR.GetOp<IR::IROp_Header>(R);
             if (H->Op == IR::OP_WASMTHREEWAYCMP) return R;
             if (H->Op == IR::OP_LOADCONTEXT && !CurrentIR.GetOp<IR::IROp_CodeBlock>(BlockNode)->EntryPoint) {
-              auto PredIt = UniquePred.find(BlockNode);
-              if (PredIt != UniquePred.end() && PredIt->second != nullptr) {
+              IR::Ref PredBlk = FindUniquePred(BlockNode);
+              if (PredBlk != nullptr) {
                 const auto* Load = CurrentIR.GetOp<IR::IROp_LoadContext>(R);
                 const uint32_t LoadBytes = SizeBytes(H->Size);
                 bool ClobberedInCurBlock = false;
@@ -1778,13 +1940,14 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
                     }
                   } else if (CH->Op == IR::OP_STORECONTEXTINDEXED || CH->Op == IR::OP_STORECONTEXTPAIR ||
                              CH->Op == IR::OP_CONTEXTCLEAR || CH->Op == IR::OP_SYSCALL ||
-                             CH->Op == IR::OP_WASMSYSCALL || CH->Op == IR::OP_THUNK) {
+                             CH->Op == IR::OP_WASMSYSCALL || CH->Op == IR::OP_CPUID ||
+                             CH->Op == IR::OP_BREAK || CH->Op == IR::OP_CALLBACKRETURN ||
+                             CH->Op == IR::OP_THUNK) {
                     ClobberedInCurBlock = true;
                     break;
                   }
                 }
                 if (!ClobberedInCurBlock && Load->Class == IR::RegClass::GPR && H->Size != IR::OpSize::i128Bit) {
-                  IR::Ref PredBlk = PredIt->second;
                   IR::Ref FoundTW = nullptr;
                   for (auto [PN, PH] : CurrentIR.GetCode(PredBlk)) {
                     if (PH->Op == IR::OP_STORECONTEXT) {
@@ -1802,7 +1965,9 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
                       }
                     } else if (PH->Op == IR::OP_STORECONTEXTINDEXED || PH->Op == IR::OP_STORECONTEXTPAIR ||
                                PH->Op == IR::OP_CONTEXTCLEAR || PH->Op == IR::OP_SYSCALL ||
-                               PH->Op == IR::OP_WASMSYSCALL || PH->Op == IR::OP_THUNK) {
+                               PH->Op == IR::OP_WASMSYSCALL || PH->Op == IR::OP_CPUID ||
+                               PH->Op == IR::OP_BREAK || PH->Op == IR::OP_CALLBACKRETURN ||
+                               PH->Op == IR::OP_THUNK) {
                       FoundTW = nullptr;
                     }
                   }

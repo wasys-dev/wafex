@@ -197,7 +197,10 @@ namespace {
       TinyAfterPrecisionRounding = PrecisionExponent < -14;
     }
 
-    if (TinyAfterPrecisionRounding && Inexact) {
+    // Unmasked UM=0 reports underflow on tininess even when the subnormal result
+    // is exact (e.g., 2^-24 -> 0x0001). Masked UM=1 requires tininess && inexact.
+    const bool UnderflowUnmasked = (MXCSR & (1U << 11)) == 0;
+    if (TinyAfterPrecisionRounding && (Inexact || UnderflowUnmasked)) {
       NewFlags |= 1U << 4; // UE
     }
 
@@ -225,8 +228,8 @@ namespace {
 
 extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEHalfConvert(FEXCore::Core::CpuStateFrame* Frame, uint32_t Direction,
                                                                       uint32_t RoundingMode, uint64_t InputBits) {
-  if (Frame == nullptr || Frame->Thread == nullptr) {
-    ERROR_AND_DIE_FMT("WafexSSEHalfConvert called without an active FEX thread");
+  if (Frame == nullptr) {
+    ERROR_AND_DIE_FMT("WafexSSEHalfConvert called without a CPU state frame");
   }
   if (Direction > static_cast<uint32_t>(WasmSSEHalfDirection::F32ToF16)) {
     UnknownDirection(Direction);
@@ -243,7 +246,21 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEHalfConvert(FEXCore::Cor
     ResultBits = ConvertSingleToHalf(static_cast<uint32_t>(InputBits), RoundingMode, Frame->State.mxcsr, NewFlags);
   }
 
+  const uint32_t PreFilteredFlags = NewFlags;
   NewFlags = ApplyUnmaskedExceptionPriority(Frame->State.mxcsr, NewFlags);
+  // x86 F16C VCVTPS2PH preserves PE alongside unmasked OE/UE when the
+  // underlying f32 input is subnormal or drops bits in the low-13 significand.
+  if (Direction == static_cast<uint32_t>(WasmSSEHalfDirection::F32ToF16) &&
+      (PreFilteredFlags & (1U << 5)) != 0 &&
+      (NewFlags & ((1U << 3) | (1U << 4))) != 0 &&
+      ((NewFlags & ((~(Frame->State.mxcsr >> 7)) & 0x7U)) == 0)) {
+    const uint32_t Bits = static_cast<uint32_t>(InputBits);
+    const uint32_t ExpBits = Bits & F32ExponentMask;
+    const uint32_t FracBits = Bits & F32FractionMask;
+    if ((ExpBits == 0 && FracBits != 0) || (ExpBits != 0 && ExpBits != F32ExponentMask && (FracBits & 0x1fffU) != 0)) {
+      NewFlags |= 1U << 5;
+    }
+  }
   Frame->State.mxcsr |= NewFlags;
   return MakeResult(ResultBits, NewFlags);
 }

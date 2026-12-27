@@ -41,9 +41,6 @@ namespace {
 void LoweringContext::Op_Constant(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const IR::PhysicalRegister DestReg(CodeNode);
-  if (CodeNode->GetUses() == 0 && DestReg.AsRegClass() == IR::RegClass::GPR) {
-    return;
-  }
   const auto* Constant = IR.GetOp<IR::IROp_Constant>(CodeNode);
   const uint64_t Normalized = Constant->Constant & LowBitsMask(BitWidth);
   Function.I64Const(std::bit_cast<int64_t>(Normalized));
@@ -54,9 +51,6 @@ void LoweringContext::Op_Constant(IR::Ref CodeNode, const IR::IROp_Header* IROp)
 void LoweringContext::Op_EntrypointOffset(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const IR::PhysicalRegister DestReg(CodeNode);
-  if (CodeNode->GetUses() == 0 && DestReg.AsRegClass() == IR::RegClass::GPR) {
-    return;
-  }
   const auto* Offset = IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode);
   const uint64_t Normalized = (GuestEntry + static_cast<uint64_t>(Offset->Offset)) & LowBitsMask(BitWidth);
   Function.I64Const(std::bit_cast<int64_t>(Normalized));
@@ -86,10 +80,13 @@ void LoweringContext::Op_StoreRegister(IR::Ref CodeNode, const IR::IROp_Header* 
                                                                                                  "16 guest GPRs");
   Require(IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit, "Wasm64 only supports 32/64-bit guest GPR register stores");
   const uint32_t DestLocal = WasmFixedRegisterLocalBase + Destination.Reg;
-  if (IROp->Size == IR::OpSize::i64Bit && IsSameGPRLocal(IR, Store->Value, DestLocal)) {
+  // H2-w362: Elide redundant i32.wrap_i64 + i64.extend_i32_u when source is
+  // already proven zero-extended to 32 bits in the current basic block.
+  const bool ZExt32Elide = (IROp->Size == IR::OpSize::i32Bit && IsKnownZeroExt32Wrapper(Store->Value));
+  if ((IROp->Size == IR::OpSize::i64Bit || ZExt32Elide) && IsSameGPRLocal(IR, Store->Value, DestLocal)) {
     return;
   }
-  if (CurrentStoreValueDeadAfterOp && IROp->Size == IR::OpSize::i64Bit && !Store->Value.IsInvalid()) {
+  if (CurrentStoreValueDeadAfterOp && !Store->Value.IsInvalid()) {
     bool IsInline = false;
     if (!Store->Value.IsImmediate()) {
       const auto* VH = IR.GetOp<IR::IROp_Header>(Store->Value);
@@ -98,14 +95,22 @@ void LoweringContext::Op_StoreRegister(IR::Ref CodeNode, const IR::IROp_Header* 
     if (!IsInline) {
       const IR::PhysicalRegister SrcReg =
         Store->Value.IsImmediate() ? IR::PhysicalRegister(Store->Value) : IR::PhysicalRegister(IR.GetNode(Store->Value));
-      if (SrcReg.AsRegClass() == IR::RegClass::GPR &&
-          Function.TryRetargetLastLocalSet(LocalForRegister(SrcReg), DestLocal)) {
-        return;
+      if (SrcReg.AsRegClass() == IR::RegClass::GPR) {
+        const uint32_t SrcLocal = LocalForRegister(SrcReg);
+        if ((IROp->Size == IR::OpSize::i64Bit || ZExt32Elide) && Function.TryRetargetLastLocalSet(SrcLocal, DestLocal)) {
+          return;
+        }
+        if (IROp->Size == IR::OpSize::i32Bit) {
+          Function.SetConsumeDeadLocal(SrcLocal);
+        }
       }
     }
   }
   EmitValue(Function, IR, Store->Value, GuestEntry);
-  NormalizeIntegerTop(Function, IROp->Size);
+  Function.ClearConsumeDeadLocal();
+  if (!ZExt32Elide) {
+    NormalizeIntegerTop(Function, IROp->Size);
+  }
   Function.LocalSet(DestLocal);
   return;
 }
@@ -136,11 +141,14 @@ void LoweringContext::Op_Copy(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       return;
     }
   }
-  if (IROp->Size == IR::OpSize::i64Bit && IsSameGPRLocal(IR, Copy->Source, DestLocal)) {
+  const bool ZExt32Elide = (IROp->Size == IR::OpSize::i32Bit && IsKnownZeroExt32Wrapper(Copy->Source));
+  if ((IROp->Size == IR::OpSize::i64Bit || ZExt32Elide) && IsSameGPRLocal(IR, Copy->Source, DestLocal)) {
     return;
   }
   EmitValue(Function, IR, Copy->Source, GuestEntry);
-  NormalizeIntegerTop(Function, IROp->Size);
+  if (!ZExt32Elide) {
+    NormalizeIntegerTop(Function, IROp->Size);
+  }
   Function.LocalSet(DestLocal);
   return;
 }

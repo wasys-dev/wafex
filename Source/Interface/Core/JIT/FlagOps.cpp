@@ -6,28 +6,32 @@
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
-  void EmitFrameCarry(CodeEmitter::FunctionEmitter& Function) {
+  // C3-w234: Shift/mask carry in i32 before extend (-4 B; -6 B / -1 op when inverted via eqz).
+  void EmitFrameCarry(CodeEmitter::FunctionEmitter& Function, bool Invert = false) {
     Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(29);
+    Function.I32ShrU();
+    Function.I32Const(1);
+    Function.I32And();
+    if (Invert) {
+      Function.I32Eqz();
+    }
     Function.I64ExtendI32U();
-    Function.I64Const(1u << 29);
-    Function.I64And();
-    Function.I64Const(29);
-    Function.I64ShrU();
   }
 
   void EmitPackedCarryArithmeticFlags(CodeEmitter::FunctionEmitter& Function, uint32_t Width, bool Subtract, bool ZeroRight,
                                       uint32_t LeftLocal, uint32_t RightLocal, uint32_t CarryInLocal, uint32_t ResultLocal) {
-    Function.I64Const(0);
-
+    // C3-w232: Drop dead 0 | N (-3 B, -2 ops) and dead & 1 on 64-bit shr_u 63 (-3 B, -2 ops).
     // N = result[Width - 1].
     Function.LocalGet(ResultLocal);
     Function.I64Const(Width - 1);
     Function.I64ShrU();
-    Function.I64Const(1);
-    Function.I64And();
+    if (Width < 64) {
+      Function.I64Const(1);
+      Function.I64And();
+    }
     Function.I64Const(31);
     Function.I64Shl();
-    Function.I64Or();
 
     // Z = result == 0. ResultLocal already contains the width-truncated value.
     Function.LocalGet(ResultLocal);
@@ -105,8 +109,10 @@ namespace {
     Function.I64And();
     Function.I64Const(Width - 1);
     Function.I64ShrU();
-    Function.I64Const(1);
-    Function.I64And();
+    if (Width < 64) {
+      Function.I64Const(1);
+      Function.I64And();
+    }
     Function.I64Const(28);
     Function.I64Shl();
     Function.I64Or();
@@ -173,44 +179,67 @@ void LoweringContext::Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* I
   const auto* Op = IR.GetOp<IR::IROp_AndWithFlags>(CodeNode);
   const uint64_t WidthMask = LowBitsMask(Width);
 
-  // Read both inputs before writing the destination; RA can tie it to Src1.
-  EmitValue(Function, IR, Op->Src1, GuestEntry);
-  if (Width < 64) {
-    Function.I64Const(static_cast<int64_t>(WidthMask));
-    Function.I64And();
-  }
-  Function.LocalSet(WasmScratchLocal0);
+  // C3-w233: `test r, r` / `and r, r` self-AND skips duplicate operand & scratch spills (-10..-15 B).
+  if (IsSameOperand(Op->Src1, Op->Src2)) {
+    EmitValue(Function, IR, Op->Src1, GuestEntry);
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(WidthMask));
+      Function.I64And();
+    }
+    Function.LocalSet(WasmArithmeticResultLocal);
+  } else {
+    // Read both inputs before writing the destination; RA can tie it to Src1.
+    EmitValue(Function, IR, Op->Src1, GuestEntry);
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(WidthMask));
+      Function.I64And();
+    }
+    Function.LocalSet(WasmScratchLocal0);
 
-  EmitValue(Function, IR, Op->Src2, GuestEntry);
-  if (Width < 64) {
-    Function.I64Const(static_cast<int64_t>(WidthMask));
-    Function.I64And();
-  }
-  Function.LocalSet(WasmScratchLocal1);
+    EmitValue(Function, IR, Op->Src2, GuestEntry);
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(WidthMask));
+      Function.I64And();
+    }
+    Function.LocalSet(WasmScratchLocal1);
 
-  Function.LocalGet(WasmScratchLocal0);
-  Function.LocalGet(WasmScratchLocal1);
-  Function.I64And();
-  Function.LocalSet(WasmArithmeticResultLocal);
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64And();
+    Function.LocalSet(WasmArithmeticResultLocal);
+  }
 
   // Logical AND sets N/Z and clears C/V. PF and AF are maintained separately
   // by the front-end's raw flag state operations.
-  Function.I64Const(0);
+  // C3-w232: Pack N/Z directly in i32 (drops 0|, extend, wrap, and masks: -5..-8 B).
   Function.LocalGet(WasmArithmeticResultLocal);
-  Function.I64Const(Width - 1);
-  Function.I64ShrU();
-  Function.I64Const(1);
-  Function.I64And();
-  Function.I64Const(31);
-  Function.I64Shl();
-  Function.I64Or();
+  if (Width == 64) {
+    Function.I64Const(0);
+    Function.I64LtS();
+    Function.I32Const(31);
+    Function.I32Shl();
+  } else {
+    Function.I32WrapI64();
+    if (Width == 8) {
+      Function.I32Const(127);
+      Function.I32GtU();
+      Function.I32Const(31);
+      Function.I32Shl();
+    } else if (Width == 16) {
+      Function.I32Const(32767);
+      Function.I32GtU();
+      Function.I32Const(31);
+      Function.I32Shl();
+    } else {
+      Function.I32Const(INT32_MIN);
+      Function.I32And();
+    }
+  }
   Function.LocalGet(WasmArithmeticResultLocal);
   Function.I64Eqz();
-  Function.I64ExtendI32U();
-  Function.I64Const(30);
-  Function.I64Shl();
-  Function.I64Or();
-  Function.I32WrapI64();
+  Function.I32Const(30);
+  Function.I32Shl();
+  Function.I32Or();
   Function.LocalSet(WasmNZCVLocal);
 
   Function.LocalGet(WasmArithmeticResultLocal);
@@ -231,6 +260,16 @@ void LoweringContext::Op_AndNoFlags(IR::Ref CodeNode, const IR::IROp_Header* IRO
 
   const auto* Op = IR.GetOp<IR::IROp_AndWithFlags>(CodeNode);
   if (Width == 32) {
+    // H2-w287b: Avoid redundant i32.and and wrap+extend on `test r32, r32`
+    // when Src1 == Src2 is already proven ZExt32 (e.g. from i8x16.bitmask).
+    if (IsSameOperand(Op->Src1, Op->Src2)) {
+      EmitValue(Function, IR, Op->Src1, GuestEntry);
+      if (!Function.IsLastEmitZExt32()) {
+        NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+      }
+      Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+      return;
+    }
     EmitI32Value(Function, IR, Op->Src1, GuestEntry);
     EmitI32Value(Function, IR, Op->Src2, GuestEntry);
     Function.I32And();
@@ -240,23 +279,32 @@ void LoweringContext::Op_AndNoFlags(IR::Ref CodeNode, const IR::IROp_Header* IRO
   }
   const uint64_t WidthMask = LowBitsMask(Width);
 
-  EmitValue(Function, IR, Op->Src1, GuestEntry);
-  if (Width < 64) {
-    Function.I64Const(static_cast<int64_t>(WidthMask));
+  // C3-w233: Extend H2-w287b self-AND fold to Width == 8/16/64 (-10..-15 B).
+  if (IsSameOperand(Op->Src1, Op->Src2)) {
+    EmitValue(Function, IR, Op->Src1, GuestEntry);
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(WidthMask));
+      Function.I64And();
+    }
+  } else {
+    EmitValue(Function, IR, Op->Src1, GuestEntry);
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(WidthMask));
+      Function.I64And();
+    }
+    Function.LocalSet(WasmScratchLocal0);
+
+    EmitValue(Function, IR, Op->Src2, GuestEntry);
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(WidthMask));
+      Function.I64And();
+    }
+    Function.LocalSet(WasmScratchLocal1);
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
     Function.I64And();
   }
-  Function.LocalSet(WasmScratchLocal0);
-
-  EmitValue(Function, IR, Op->Src2, GuestEntry);
-  if (Width < 64) {
-    Function.I64Const(static_cast<int64_t>(WidthMask));
-    Function.I64And();
-  }
-  Function.LocalSet(WasmScratchLocal1);
-
-  Function.LocalGet(WasmScratchLocal0);
-  Function.LocalGet(WasmScratchLocal1);
-  Function.I64And();
   const IR::PhysicalRegister Destination(CodeNode);
   Require(!Destination.IsInvalid(), "Wasm64 AndNoFlags has an invalid destination register");
   Function.LocalSet(LocalForRegister(Destination));
@@ -355,7 +403,10 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
   }
 
   const auto MaskToWidth = [&]() {
-    if (Width < 64) {
+    if (Width == 32) {
+      Function.I32WrapI64();
+      Function.I64ExtendI32U();
+    } else if (Width < 64) {
       Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
       Function.I64And();
     }
@@ -372,19 +423,17 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
   }
   Function.LocalSet(WasmScratchLocal1);
 
-  EmitFrameCarry(Function);
-  if (InvertCarryIn) {
-    Function.I64Const(1);
-    Function.I64Xor();
-  }
+  EmitFrameCarry(Function, InvertCarryIn);
   Function.LocalSet(WasmScratchLocal2);
 
   Function.LocalGet(WasmScratchLocal0);
-  Function.LocalGet(WasmScratchLocal1);
-  if (Subtract) {
-    Function.I64Sub();
-  } else {
-    Function.I64Add();
+  if (HasSrc2) {
+    Function.LocalGet(WasmScratchLocal1);
+    if (Subtract) {
+      Function.I64Sub();
+    } else {
+      Function.I64Add();
+    }
   }
   Function.LocalGet(WasmScratchLocal2);
   if (Subtract) {
@@ -404,7 +453,10 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
 
   if (HasResult) {
     Function.LocalGet(WasmArithmeticResultLocal);
-    NormalizeIntegerTop(Function, IROp->Size);
+    // WasmArithmeticResultLocal is already masked to Width (8/16/32/64); no second wrap/extend.
+    if (Width == 32) {
+      Function.MarkTopZExt32();
+    }
     const IR::PhysicalRegister Destination(CodeNode);
     Require(!Destination.IsInvalid(), "Wasm64 carry arithmetic has an invalid destination register");
     Function.LocalSet(LocalForRegister(Destination));
@@ -446,29 +498,43 @@ void LoweringContext::Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp
 
   // TestZ leaves N architecturally undefined; clear it for stable NZCV output.
   // Both operations set C=V=0 and update only the packed NZCV compatibility word.
+  // C3-w232: Pack TestNZ/TestZ N/Z directly in i32 (-2..-5 B, drops extend+wrap).
   if (TestNZ) {
     Function.LocalTee(WasmArithmeticResultLocal);
-    Function.I64Const(Width - 1);
-    Function.I64ShrU();
-    Function.I64Const(1);
-    Function.I64And();
-    Function.I64Const(31);
-    Function.I64Shl();
+    if (Width == 64) {
+      Function.I64Const(0);
+      Function.I64LtS();
+      Function.I32Const(31);
+      Function.I32Shl();
+    } else {
+      Function.I32WrapI64();
+      if (Width == 8) {
+        Function.I32Const(127);
+        Function.I32GtU();
+        Function.I32Const(31);
+        Function.I32Shl();
+      } else if (Width == 16) {
+        Function.I32Const(32767);
+        Function.I32GtU();
+        Function.I32Const(31);
+        Function.I32Shl();
+      } else {
+        Function.I32Const(INT32_MIN);
+        Function.I32And();
+      }
+    }
 
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.I64Eqz();
-    Function.I64ExtendI32U();
-    Function.I64Const(30);
-    Function.I64Shl();
-    Function.I64Or();
+    Function.I32Const(30);
+    Function.I32Shl();
+    Function.I32Or();
   } else {
     Function.I64Eqz();
-    Function.I64ExtendI32U();
-    Function.I64Const(30);
-    Function.I64Shl();
+    Function.I32Const(30);
+    Function.I32Shl();
   }
 
-  Function.I32WrapI64();
   Function.LocalSet(WasmNZCVLocal);
   return;
 }
@@ -507,12 +573,36 @@ void LoweringContext::Op_RmifNZCV(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     Function.I64Rotr();
   }
   Function.I32WrapI64();
-  Function.I32Const(28);
-  Function.I32Shl();
-  if (Mask4 != 0xFu) {
-    Function.I32Const(static_cast<int32_t>(Mask32));
+  // C3-w233: Single-bit RmifNZCV avoids 6-byte Mask32 SLEB128 (-1..-4 B).
+  if (Mask4 == 0x1u) {
+    Function.I32Const(1);
     Function.I32And();
+    Function.I32Const(28);
+    Function.I32Shl();
     Function.I32Or();
+  } else if (Mask4 == 0x8u) {
+    Function.I32Const(3);
+    Function.I32ShrU();
+    Function.I32Const(31);
+    Function.I32Shl();
+    Function.I32Or();
+  } else if (Mask4 == 0x2u || Mask4 == 0x4u) {
+    const uint32_t Bit = Mask4 == 0x2u ? 1u : 2u;
+    Function.I32Const(static_cast<int32_t>(Bit));
+    Function.I32ShrU();
+    Function.I32Const(1);
+    Function.I32And();
+    Function.I32Const(static_cast<int32_t>(28u + Bit));
+    Function.I32Shl();
+    Function.I32Or();
+  } else {
+    Function.I32Const(28);
+    Function.I32Shl();
+    if (Mask4 != 0xFu) {
+      Function.I32Const(static_cast<int32_t>(Mask32));
+      Function.I32And();
+      Function.I32Or();
+    }
   }
   Function.LocalSet(WasmNZCVLocal);
 }

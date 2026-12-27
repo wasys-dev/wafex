@@ -80,6 +80,30 @@ int main() {
   assert(Cache.LastEntry0.GuestRIP == 0);
   assert(Cache.LastEntry1.GuestRIP == 0);
 
+  // Simulate an H3 code_gen bump. The same numeric table slot may be reused
+  // only after the epoch makes every old cached edge unreachable; an install
+  // racing the bump must not be retained.
+  WasmTailCache GatedChainCache {};
+  const uint64_t SlotGeneration1 = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+  GatedChainCache.Insert(0x511000, 700, SlotGeneration1, SlotGeneration1);
+  assert(GatedChainCache.Lookup(0x511000, SlotGeneration1) == 700);
+  WafexBumpTailCacheEpoch();
+  const uint64_t SlotGeneration2 = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+  assert(GatedChainCache.Lookup(0x511000, SlotGeneration2) == 0);
+  GatedChainCache.Insert(0x511000, 701, SlotGeneration1, SlotGeneration2);
+  assert(GatedChainCache.Lookup(0x511000, SlotGeneration2) == 0);
+  GatedChainCache.Insert(0x511000, 700, SlotGeneration2, SlotGeneration2);
+  assert(GatedChainCache.Lookup(0x511000, SlotGeneration2) == 700);
+
+  // Z1 slot retirement also bumps the global epoch before the slot can be
+  // published again, even when code_gen itself did not change.
+  WafexBumpTailCacheEpoch();
+  const uint64_t SlotRetirementEpoch = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+  assert(SlotRetirementEpoch > SlotGeneration2);
+  assert(GatedChainCache.Lookup(0x511000, SlotRetirementEpoch) == 0);
+  GatedChainCache.Insert(0x511000, 700, SlotRetirementEpoch, SlotRetirementEpoch);
+  assert(GatedChainCache.Lookup(0x511000, SlotRetirementEpoch) == 700);
+
   // 3-RIP working set after epoch bump: MRU holds 2 entries, table holds all 3, and Slot==0 is ignored.
   Cache.Insert(0x601000, 301, E3, E3);
   Cache.Insert(0x602000, 302, E3, E3);

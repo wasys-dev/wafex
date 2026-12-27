@@ -256,6 +256,8 @@ namespace {
     if (Context.HasHoistedDefaultMxcsr) {
       Function.LocalGet(WasmDefaultMxcsrLocal);
       Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32Eq();
       return;
     }
     Function.LocalGet(WasmStateParameter);

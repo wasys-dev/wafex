@@ -934,6 +934,15 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   target_include_directories(TestTailCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME TailCache COMMAND TestTailCache)
 
+  add_executable(TestSnapshotDispatch
+    unittests/TestSnapshotDispatch.cpp
+    Source/Interface/Core/Dispatcher/SnapshotDispatch.c)
+  target_include_directories(TestSnapshotDispatch PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime)
+  add_test(NAME SnapshotDispatch COMMAND TestSnapshotDispatch)
+
   add_executable(TestPersistentBlockCache
     unittests/TestPersistentBlockCache.cpp
     Source/Interface/Core/Runtime/PersistentBlockCache.cpp)

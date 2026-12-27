@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: MIT
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ExternalCodeCacheFreestanding.h"
+
+struct MockGlueState {
+  uint64_t next_handle;
+  uint64_t next_slot;
+  uint64_t live_count;
+  uint64_t released_count;
+  uint64_t release_batches;
+  uint64_t release_all_calls;
+  uint64_t dcache_flushes;
+  uint64_t epoch_bumps;
+  uint64_t last_event_seq;
+  uint64_t bump_before_release_ok;
+  uint64_t last_bump_epoch;
+  uint64_t last_release_epoch;
+  int resolve_fail_handle;
+
+  struct WafexExtCacheInvEvent queued[16];
+  uint32_t queued_count;
+  uint32_t queued_overflow;
+  uint64_t cur_as_id;
+  uint64_t cur_code_gen;
+};
+
+static int mock_poll(void *user_data, struct WafexExtCacheInvEvent *out_events,
+                     uint32_t max_events, uint32_t *out_count,
+                     uint32_t *out_overflowed, uint64_t *out_as_id,
+                     uint64_t *out_global_code_gen) {
+  struct MockGlueState *st = (struct MockGlueState *)user_data;
+  uint32_t n = st->queued_count;
+  if (n > max_events) {
+    n = max_events;
+  }
+  for (uint32_t i = 0; i < n; ++i) {
+    out_events[i] = st->queued[i];
+  }
+  *out_count = n;
+  *out_overflowed = st->queued_overflow;
+  *out_as_id = st->cur_as_id;
+  *out_global_code_gen = st->cur_code_gen;
+  st->queued_count = 0;
+  st->queued_overflow = 0;
+  return 0;
+}
+
+static int mock_install(void *user_data, const uint8_t *bytes, uint32_t len,
+                        uint64_t *out_handle, uint64_t *out_table_slot,
+                        WafexSnapshotBlock *out_fn) {
+  struct MockGlueState *st = (struct MockGlueState *)user_data;
+  (void)bytes;
+  (void)len;
+  uint64_t h = st->next_handle++;
+  uint64_t s = st->next_slot++;
+  *out_handle = h;
+  *out_table_slot = s;
+  *out_fn = (WafexSnapshotBlock)(uintptr_t)(0x100000ull + s);
+  st->live_count += 1;
+  return 1;
+}
+
+static int mock_resolve(void *user_data, uint64_t handle,
+                        uint64_t *out_table_slot, WafexSnapshotBlock *out_fn) {
+  struct MockGlueState *st = (struct MockGlueState *)user_data;
+  if (st->resolve_fail_handle && (int)handle == st->resolve_fail_handle) {
+    return 0;
+  }
+  uint64_t s = handle;
+  *out_table_slot = s;
+  *out_fn = (WafexSnapshotBlock)(uintptr_t)(0x100000ull + s);
+  return 1;
+}
+
+static int mock_release_batch(void *user_data, const uint64_t *handles,
+                              uint32_t count, uint32_t *out_released) {
+  struct MockGlueState *st = (struct MockGlueState *)user_data;
+  (void)handles;
+  st->release_batches += 1;
+  st->released_count += count;
+  if (st->live_count >= count) {
+    st->live_count -= count;
+  } else {
+    st->live_count = 0;
+  }
+  st->last_release_epoch = st->epoch_bumps;
+  if (st->epoch_bumps == 0) {
+    st->bump_before_release_ok = 0;
+  }
+  *out_released = count;
+  return 1;
+}
+
+static int mock_release_all(void *user_data) {
+  struct MockGlueState *st = (struct MockGlueState *)user_data;
+  st->release_all_calls += 1;
+  st->released_count += st->live_count;
+  st->live_count = 0;
+  return 1;
+}
+
+static void mock_flush_dcache(void *user_data) {
+  struct MockGlueState *st = (struct MockGlueState *)user_data;
+  st->dcache_flushes += 1;
+}
+
+static void mock_bump_epoch(void *user_data) {
+  struct MockGlueState *st = (struct MockGlueState *)user_data;
+  st->epoch_bumps += 1;
+  st->last_bump_epoch = st->epoch_bumps;
+}
+
+static void init_mock(struct MockGlueState *st, struct WafexExtCacheGlue *g) {
+  memset(st, 0, sizeof(*st));
+  st->next_handle = 1;
+  st->next_slot = 1;
+  st->bump_before_release_ok = 1;
+  st->cur_as_id = 1;
+  st->cur_code_gen = 1;
+  memset(g, 0, sizeof(*g));
+  g->user_data = st;
+  g->poll_invalidation = mock_poll;
+  g->install_module = mock_install;
+  g->resolve_slot = mock_resolve;
+  g->release_batch = mock_release_batch;
+  g->release_all = mock_release_all;
+  g->flush_data_cache = mock_flush_dcache;
+  g->bump_tail_epoch = mock_bump_epoch;
+}
+
+static void prepare_one(struct WafexExtCache *cache, uint64_t as_id,
+                        uint64_t pc, uint64_t pfn, uint64_t code_gen,
+                        uint32_t writable) {
+  struct WafexExtCachePage pg;
+  memset(&pg, 0, sizeof(pg));
+  pg.guest_page_base = pc & ~4095ull;
+  pg.phys_pfn = pfn;
+  pg.page_generation = code_gen;
+  pg.writable = writable;
+  assert(WafexExtCachePrepareBlock(cache, as_id, 0, pc, code_gen, &pg, 1, 4,
+                                   writable, 0) == 1);
+}
+
+int main(void) {
+  struct WafexExtCache *cache =
+      (struct WafexExtCache *)calloc(1, sizeof(*cache));
+  assert(cache != NULL);
+  struct MockGlueState st;
+  struct WafexExtCacheGlue glue;
+  init_mock(&st, &glue);
+  WafexExtCacheInit(cache, &glue);
+
+  struct WafexPersistentDispatchHooks hooks;
+  assert(WafexExtCachePopulateHooks(cache, &hooks) == 1);
+  assert(hooks.version == WAFEX_PERSISTENT_DISPATCH_HOOKS_VERSION);
+  assert(hooks.struct_size == sizeof(hooks));
+  assert(hooks.enable_direct_chaining == 0u);
+
+  const unsigned char bytes[4] = {0x00, 0x61, 0x73, 0x6d};
+  uint64_t h = 0, slot = 0;
+  WafexSnapshotBlock fn = 0;
+  unsigned cnt = 0, wr = 0, pers = 0;
+
+  // 1. Default-OFF behavior: installs transiently, never caches.
+  prepare_one(cache, 1, 0x400000, 100, 1, 0);
+  assert(hooks.install_block(hooks.opaque, 0x400000, bytes, 4, 16, 0, &h, &slot,
+                             &fn, &cnt, &pers) == WafexPersistentBlockReady);
+  assert(pers == 0u);
+  hooks.release_block(hooks.opaque, h, slot);
+  assert(cache->active == 0u);
+  assert(st.live_count == 0u);
+
+  // Enable cache.
+  WafexExtCacheSetEnabled(cache, 1u);
+
+  // 2. Duplicate (as_id, pc) stale-retire.
+  prepare_one(cache, 1, 0x401000, 101, 1, 0);
+  assert(hooks.install_block(hooks.opaque, 0x401000, bytes, 4, 16, 0, &h, &slot,
+                             &fn, &cnt, &pers) == WafexPersistentBlockReady);
+  assert(pers == 1u);
+  uint64_t h1 = h;
+  prepare_one(cache, 1, 0x401000, 101, 1, 0);
+  assert(hooks.install_block(hooks.opaque, 0x401000, bytes, 4, 16, 0, &h, &slot,
+                             &fn, &cnt, &pers) == WafexPersistentBlockReady);
+  assert(pers == 1u && h != h1);
+  assert(cache->active == 1u);
+  assert(cache->stats.duplicate_retires == 1u);
+  assert(st.epoch_bumps >= 2u);
+
+  // 3. Full 16,384-entry fill + hit + clock eviction.
+  assert(WafexExtCacheReleaseAll(cache) == 1);
+  assert(cache->active == 0u && st.live_count == 0u);
+  for (uint32_t i = 0; i < WAFEX_EXT_CACHE_CAP; ++i) {
+    uint64_t pc = 0x1000000ull + (uint64_t)i * 16ull;
+    prepare_one(cache, 1, pc, 1000u + (i / 256u), 1, 0);
+    assert(hooks.install_block(hooks.opaque, pc, bytes, 4, 16, 0, &h, &slot,
+                               &fn, &cnt, &pers) == WafexPersistentBlockReady);
+    assert(pers == 1u && slot >= 1u && slot <= 0xffffffffull);
+  }
+  assert(cache->active == WAFEX_EXT_CACHE_CAP);
+  // Hit check.
+  for (uint32_t i = 0; i < 64; ++i) {
+    uint64_t pc = 0x1000000ull + (uint64_t)i * 16ull;
+    prepare_one(cache, 1, pc, 1000u, 1, 0);
+    assert(hooks.lookup_block(hooks.opaque, pc, 16, &h, &slot, &fn, &cnt,
+                              &wr) == WafexPersistentBlockReady);
+    assert(cnt == 4u && wr == 0u && fn != 0);
+  }
+  // Evict 128 entries.
+  for (uint32_t i = 0; i < 128; ++i) {
+    uint64_t pc = 0x2000000ull + (uint64_t)i * 16ull;
+    prepare_one(cache, 1, pc, 2000u + i, 1, 0);
+    assert(hooks.install_block(hooks.opaque, pc, bytes, 4, 16, 0, &h, &slot,
+                               &fn, &cnt, &pers) == WafexPersistentBlockReady);
+    assert(pers == 1u);
+  }
+  assert(cache->active == WAFEX_EXT_CACHE_CAP);
+  assert(cache->stats.evictions == 128u);
+
+  // 4. Range invalidation.
+  uint64_t epoch = 0;
+  uint32_t flags = 0;
+  st.queued[0].kind = WafexExtCacheInvFlushRange;
+  st.queued[0].as_id = 1;
+  st.queued[0].va_start = 0x1000000ull;
+  st.queued[0].va_end = 0x1001000ull;
+  st.queued_count = 1;
+  assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
+  assert(flags == 0u);
+  assert(cache->active < WAFEX_EXT_CACHE_CAP);
+  prepare_one(cache, 1, 0x1000000ull, 1000u, 1, 0);
+  assert(hooks.lookup_block(hooks.opaque, 0x1000000ull, 16, &h, &slot, &fn,
+                            &cnt, &wr) == WafexPersistentBlockMiss);
+
+  // 5. WritableAlias (Order-B) invalidation by phys_pfn + forced single-step.
+  st.queued[0].kind = WafexExtCacheInvWritableAlias;
+  st.queued[0].as_id = 1;
+  st.queued[0].va_start = 0;
+  st.queued[0].va_end = 0;
+  st.queued[0].phys_pfn = 2000u;
+  st.queued_count = 1;
+  assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
+  assert((flags & WafexPersistentNeedDataCacheFlush) != 0u);
+  assert(cache->stats.order_b_flushes == 1u);
+  // While Order-B flush is pending, installs must be non-persistent single-step.
+  prepare_one(cache, 1, 0x3000000ull, 3000u, 1, 0);
+  assert(hooks.install_block(hooks.opaque, 0x3000000ull, bytes, 4, 16, 0, &h,
+                             &slot, &fn, &cnt, &pers) ==
+         WafexPersistentBlockReady);
+  assert(pers == 0u);
+  hooks.release_block(hooks.opaque, h, slot);
+  // Complete Order-B flush.
+  hooks.on_data_cache_flush(hooks.opaque);
+  assert(st.dcache_flushes == 1u);
+  assert(cache->force_single_step == 0u);
+
+  // 6. KernelWrite invalidation flushes all.
+  st.queued[0].kind = WafexExtCacheInvKernelWrite;
+  st.queued_count = 1;
+  assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
+  assert(cache->active == 0u && st.live_count == 0u);
+
+  // 7. AS switch invalidation.
+  prepare_one(cache, 1, 0x4000000ull, 4000u, 1, 0);
+  assert(hooks.install_block(hooks.opaque, 0x4000000ull, bytes, 4, 16, 0, &h,
+                             &slot, &fn, &cnt, &pers) ==
+         WafexPersistentBlockReady);
+  assert(pers == 1u && cache->active == 1u);
+  st.cur_as_id = 2;
+  st.queued[0].kind = WafexExtCacheInvAsSwitch;
+  st.queued[0].as_id = 2;
+  st.queued_count = 1;
+  assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
+  assert(cache->active == 0u && st.live_count == 0u);
+
+  // 8. release_all leaves active == 0.
+  prepare_one(cache, 2, 0x5000000ull, 5000u, 1, 0);
+  assert(hooks.install_block(hooks.opaque, 0x5000000ull, bytes, 4, 16, 0, &h,
+                             &slot, &fn, &cnt, &pers) ==
+         WafexPersistentBlockReady);
+  assert(cache->active == 1u);
+  assert(hooks.release_all(hooks.opaque) == 1);
+  assert(cache->active == 0u && cache->stats.active == 0u);
+  assert(st.live_count == 0u);
+  assert(st.bump_before_release_ok == 1u);
+
+  free(cache);
+  printf("FREESTANDING_CODECACHE_UNIT_PASS\n");
+  return 0;
+}

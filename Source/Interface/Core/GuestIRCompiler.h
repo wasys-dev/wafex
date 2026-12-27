@@ -12,6 +12,14 @@
 
 namespace Wafex::GuestIR {
 
+// Adaptive target address mode for emitted Wasm modules.
+// Default Mem64Table64 preserves 100% compatibility with existing memory64/table64
+// hosts; Mem32Table32 targets memory32/table32 kernels (e.g. vmlinux32.wasm).
+enum class WasmAddressMode : uint8_t {
+  Mem64Table64 = 0,
+  Mem32Table32 = 1,
+};
+
 struct IRPassTelemetry {
   uint32_t PreBlockCount {0};
   uint32_t PostBlockCount {0};
@@ -41,6 +49,7 @@ struct GuestIRCompileResult {
   FEXCore::GuestArch Arch {FEXCore::GuestArch::Unknown};
   uint64_t EntryPC {0};
   uint32_t DecodedInstructions {0};
+  uint32_t DecodedBytes {0};
   std::vector<uint8_t> WasmModuleBytes;
   IRPassTelemetry Telemetry {};
 };
@@ -66,7 +75,12 @@ struct GuestBatchCompileResult {
   uint32_t SkippedRegions {0};
   std::vector<uint32_t> CompiledRegionIndices;
   std::vector<uint32_t> DecodedInstructions;
+  std::vector<uint32_t> DecodedBytes;
   std::vector<uint8_t> WasmModuleBytes;
+  uint32_t DirectTargetCount {0};
+  uint32_t DirectReturnTargetCount {0};
+  uint32_t ImportCount {0};
+  uint32_t FirstRegionFuncIndex {0};
 };
 
 // Unified Guest -> FEXCore::IR -> PassManager (ConfigureWasmPasses + RA) -> CompileWasm64IR compiler.
@@ -88,7 +102,13 @@ public:
       bool IsThumb = false,
       uint64_t MemoryPages = 4,
       bool EnableTailChaining = false,
-      std::span<const std::pair<uint32_t, uint64_t>> LiveSpecGPRs = {});
+      std::span<const std::pair<uint32_t, uint64_t>> LiveSpecGPRs = {},
+      WasmAddressMode AddressMode = WasmAddressMode::Mem64Table64,
+      bool HoistFastMemHelpers = false,
+      bool ElideStraightlineBudgetCheck = false,
+      bool EnableMultiblock = false,
+      bool InlineExternalTLB = false,
+      bool Compat32 = false);
 
   GuestBatchCompileResult CompileBatchRegions(
       FEXCore::GuestArch Arch,
@@ -98,6 +118,20 @@ public:
       bool EnableDirectModuleCalls = false,
       bool StaticAOT = false,
       bool AllowSkipFailed = false);
+
+  GuestBatchCompileResult CompileBatchRegionsExternalMM(
+      FEXCore::GuestArch Arch,
+      std::span<const GuestRegionSpec> Regions,
+      uint64_t MemoryPages,
+      bool EnableTailChaining,
+      bool EnableDirectModuleCalls,
+      WasmAddressMode AddressMode,
+      bool HoistFastMemHelpers,
+      bool ElideStraightlineBudgetCheck,
+      bool EnableMultiblock,
+      bool InlineExternalTLB,
+      bool Compat32,
+      void (*BeforeRegion)(uint64_t EntryPC) = nullptr);
 
 private:
   struct Impl;

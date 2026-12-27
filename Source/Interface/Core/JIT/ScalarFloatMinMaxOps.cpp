@@ -145,6 +145,8 @@ namespace {
     if (Context.HasHoistedDefaultMxcsr) {
       Function.LocalGet(WasmDefaultMxcsrLocal);
       Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32Eq();
       return;
     }
     Function.LocalGet(WasmStateParameter);
@@ -243,34 +245,64 @@ namespace {
     Function.IfLikely();
     EmitFastBody();
     Function.Else();
-    // x86 minss/maxss/minsd/maxsd under MXCSR=0x9FC0 apply DAZ to comparison inputs ONLY
-    // (do NOT flush outputs) and return original unflushed src1/src2 (preserving upper lanes).
+    // x86 minss/maxss/minsd/maxsd under MXCSR=0x9FC0 (DAZ=1) flush lane-0 subnormals
+    // to signed zero before compare and return the DAZ-flushed selected lane (upper lanes untouched).
     EmitCheckFtzDazMXCSR(Context);
     Function.IfLikely();
     if (!DeadResult) {
       if (SameOperand) {
         Function.LocalGet(WasmSystemVectorLocal);
-      } else {
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSystemVectorLocal);
+        EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
         if (IsF32) {
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ scalar f32 min/max lane");
+          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f32 min/max lane");
+          Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert DAZ flushed scalar f32 min/max result lane");
+        } else {
+          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f64 min/max lane");
+          Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert DAZ flushed scalar f64 min/max result lane");
+        }
+      } else {
+        // H3-w287: Read-only input-flush elision using H3-w274 FlushedF32XmmMask.
+        auto IsFlushedF32Op = [&](IR::OrderedNodeWrapper W) noexcept -> bool {
+          if (!IsF32 || W.IsInvalid()) return false;
+          const IR::PhysicalRegister Reg = W.IsImmediate() ? IR::PhysicalRegister {W} : IR::PhysicalRegister {Context.IR.GetNode(W)};
+          const auto Bit = LoweringContext::FlushedF32XmmBit(Reg);
+          return Bit.has_value() && (Context.FlushedF32XmmMask & (UINT64_C(1) << *Bit)) != 0;
+        };
+        // H3-w307: Deduplicate FTZ input flush when Vector1 == Vector2 (minss/maxss x, x).
+        const bool SameVec = IsSameOperand(Vector1, Vector2);
+        if (IsFlushedF32Op(Vector1)) {
+          Function.LocalGet(WasmSystemVectorLocal);
+        } else {
+          EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
+        }
+        Function.LocalSet(WasmMemFastVecLocal);
+        if (SameVec) {
+          Function.LocalGet(WasmMemFastVecLocal);
+          Function.LocalSet(WasmSecondaryVectorLocal);
+        } else if (!IsFlushedF32Op(Vector2)) {
+          EmitFlushSubnormals(Context, WasmSecondaryVectorLocal, IsF32);
+          Function.LocalSet(WasmSecondaryVectorLocal);
+        }
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmMemFastVecLocal);
+        if (IsF32) {
+          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f32 min/max lane");
           Function.LocalGet(WasmSecondaryVectorLocal);
-          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ scalar f32 min/max lane");
-          EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, true);
+          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f32 min/max lane");
+          Function.LocalGet(WasmMemFastVecLocal);
           Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ flushed f32 min/max lane");
-          EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, true);
+          Function.LocalGet(WasmSecondaryVectorLocal);
           Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ flushed f32 min/max lane");
           if (IsMin) Function.F32Lt(); else Function.F32Gt();
           Function.Select();
           Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert DAZ scalar f32 min/max result lane");
         } else {
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ scalar f64 min/max lane");
+          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f64 min/max lane");
           Function.LocalGet(WasmSecondaryVectorLocal);
-          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ scalar f64 min/max lane");
-          EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, false);
+          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ flushed scalar f64 min/max lane");
+          Function.LocalGet(WasmMemFastVecLocal);
           Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ flushed f64 min/max lane");
-          EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, false);
+          Function.LocalGet(WasmSecondaryVectorLocal);
           Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract DAZ flushed f64 min/max lane");
           if (IsMin) Function.F64Lt(); else Function.F64Gt();
           Function.Select();

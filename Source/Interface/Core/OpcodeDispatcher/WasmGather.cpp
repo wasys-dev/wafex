@@ -76,8 +76,8 @@ OpDispatchBuilder::RefPair OpDispatchBuilder::WasmVPGather(OpcodeArgs, OpSize Si
     if (Is128Bit) {
       Result.High = LoadZeroVector(OpSize::i128Bit);
     } else {
-      Ref IndexLow {};
-      Ref IndexHigh {};
+      Ref IndexLow = Invalid();
+      Ref IndexHigh = Invalid();
       Ref DestHigh = Dest.High;
       Ref MaskHigh = Mask.High;
       uint8_t IndexElementOffset {};

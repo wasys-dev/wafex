@@ -56,7 +56,8 @@ namespace {
     Function.I64x2Splat();
   }
 
-  void EmitNamedVectorConstant(CodeEmitter::FunctionEmitter& Function, uint32_t FrameParam, IR::NamedVectorConstant Constant) {
+  void EmitNamedVectorConstant(CodeEmitter::FunctionEmitter& Function, uint32_t FrameParam, IR::NamedVectorConstant Constant,
+                               const void* NamedVectorConstants = nullptr) {
     if (Constant == IR::NamedVectorConstant::NAMED_VECTOR_ZERO) {
       EmitZeroVector(Function);
       return;
@@ -64,6 +65,14 @@ namespace {
 
     const uint32_t Index = static_cast<uint32_t>(Constant);
     Require(Index < IR::NamedVectorConstant::NAMED_VECTOR_CONST_POOL_MAX, "Wasm64 named vector constant {} is not backed by the frame table", Index);
+
+    if (NamedVectorConstants != nullptr) {
+      std::array<uint8_t, VectorWidthBytes> Bytes {};
+      const auto* Table = static_cast<const uint8_t*>(NamedVectorConstants);
+      std::memcpy(Bytes.data(), Table + static_cast<size_t>(Index) * VectorWidthBytes, Bytes.size());
+      Function.V128Const(Bytes);
+      return;
+    }
 
     constexpr uint64_t TableOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.NamedVectorConstants);
     const uint64_t Offset = TableOffset + static_cast<uint64_t>(Index) * VectorWidthBytes;
@@ -342,7 +351,8 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     VectorRegisterSizeBytes(IROp->Size, "LoadNamedVectorConstant");
     if (IsDeadVectorResult(CodeNode, "LoadNamedVectorConstant")) return;
     const auto* Op = IR.GetOp<IR::IROp_LoadNamedVectorConstant>(CodeNode);
-    EmitNamedVectorConstant(Function, WasmStateParameter, Op->Constant);
+    EmitNamedVectorConstant(Function, WasmStateParameter, Op->Constant,
+                            SystemImports != nullptr ? SystemImports->NamedVectorConstants : nullptr);
     if (Op->Constant != IR::NamedVectorConstant::NAMED_VECTOR_ZERO) {
       EmitClearVectorUpper64(Function, IROp->Size, "LoadNamedVectorConstant");
     }
@@ -618,12 +628,23 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
       auto EmitSlow = [&]() {
         EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
-        EmitGuestMemoryVectorLoad(*this, IROp->Size);
+        EmitGuestMemoryVectorLoad(*this, IROp->Size, 0, !HasMruPageCache);
         Function.LocalSet(DestLocal);
       };
       auto EmitFast = [&]() {
-        Function.LocalGet(HostPtrLocal);
+        const bool UsePtr32 = (HostPtrLocal == WasmMemFastPtrLocal) && Span.Stream0Ptr32Valid;
+        if (UsePtr32) {
+          Function.SetAddressMode(CodeEmitter::ModuleConfig {
+              CodeEmitter::TableIndexWidth::I32,
+              CodeEmitter::MemoryAddressWidth::I64});
+        }
+        Function.LocalGet(UsePtr32 ? WasmMemFastPtr32Local : HostPtrLocal);
         Require(Function.V128Load(Disp, 0), "Wasm64 span vector load128");
+        if (UsePtr32) {
+          Function.SetAddressMode(CodeEmitter::ModuleConfig {
+              CodeEmitter::TableIndexWidth::I32,
+              CodeEmitter::MemoryAddressWidth::I32});
+        }
         Function.LocalSet(DestLocal);
       };
       if (Span.Mode == MemorySpan::EmitMode::Fast) {
@@ -635,9 +656,16 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.I64Eqz();
         Function.IfUnlikely();
         EmitSlow();
+        if (Span.Stream0Ptr32Valid) {
+          Function.I64Const(0);
+          Function.LocalSet(WasmMemFastPtrLocal);
+        }
         Function.Else();
         EmitFast();
         Function.End();
+        if (Span.Next >= Span.Count) {
+          Span.Stream0Ptr32Valid = false;
+        }
       }
       return;
     }
@@ -666,11 +694,12 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.LocalGet(WasmMemFastAddrLocal);
         Function.LocalGet(WasmStackHostDeltaLocal);
         Function.I64Add();
-        Function.LocalSet(WasmMemFastPtrLocal);
+        // H3-w284: Keep hostPtr on the operand stack for i128Bit V128Load,
+        // eliminating a dead local.set + local.get WasmMemFastPtrLocal pair.
         if (IROp->Size == IR::OpSize::i128Bit) {
-          Function.LocalGet(WasmMemFastPtrLocal);
           Require(Function.V128Load(0, 0), "Wasm64 stack vector load128");
         } else {
+          Function.LocalSet(WasmMemFastPtrLocal);
           EmitZeroVector(Function);
           Function.LocalGet(WasmMemFastPtrLocal);
           EmitFPRScalarLoadOp(Function, IROp->Size, 0, 0, false);
@@ -678,7 +707,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.LocalSet(DestLocal);
         Function.Else();
         Function.LocalGet(WasmMemFastAddrLocal);
-        EmitGuestMemoryVectorLoad(*this, IROp->Size);
+        EmitGuestMemoryVectorLoad(*this, IROp->Size, 0, !HasMruPageCache);
         Function.LocalSet(DestLocal);
         Function.End();
         return;
@@ -710,9 +739,23 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.LocalGet(WasmMemFastAddrLocal);
         Function.LocalGet(BucketDeltaLocal);
         Function.I64Add();
-        Function.LocalSet(WasmMemFastPtrLocal);
-        EmitFPRHostLoad();
+        if (IROp->Size == IR::OpSize::i128Bit) {
+          Require(Function.V128Load(0, 0), "Wasm64 MRU vector load128");
+          Function.LocalSet(DestLocal);
+        } else {
+          Function.LocalSet(WasmMemFastPtrLocal);
+          EmitFPRHostLoad();
+        }
         Function.Else();
+        if (MruMissBreakDepth.has_value()) {
+          Require(Function.Br(Function.CurrentControlDepth() - *MruMissBreakDepth),
+                  "Wasm64 vector bucket MRU miss break to cold loop tail");
+          if (MruMissBreakEmitted) {
+            *MruMissBreakEmitted = true;
+          }
+          Function.End();
+          return;
+        }
         Function.LocalGet(WasmMemFastAddrLocal);
         Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
         Function.LocalGet(WasmPageCacheLocal);
@@ -722,13 +765,10 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.I64Eqz();
         Function.IfUnlikely();
         Function.LocalGet(WasmMemFastAddrLocal);
-        EmitGuestMemoryVectorLoad(*this, IROp->Size);
+        EmitGuestMemoryVectorLoad(*this, IROp->Size, 0, false);
         Function.LocalSet(DestLocal);
         Function.Else();
-        Function.LocalGet(WasmMemFastAddrLocal);
-        Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
-        Function.I64And();
-        Function.LocalSet(BucketPageLocal);
+        EmitSetMaskedPageFromAddr(Op->Addr, Op->Offset, BucketPageLocal);
         Function.LocalGet(WasmMemFastPtrLocal);
         Function.LocalGet(WasmMemFastAddrLocal);
         Function.I64Sub();
@@ -747,7 +787,10 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
                               (Reg.Reg == FEXCore::X86State::REG_RBP || Reg.Reg == FEXCore::X86State::REG_RSP);
       }
       uint32_t FirstPageLocal = 0, FirstDeltaLocal = 0, SecondPageLocal = 0, SecondDeltaLocal = 0;
-      GetReadMruLocals(ResolveBaseLocal(Op->Addr), FallbackPreferWrite,
+      const uint32_t ReadBaseLocal = ResolveBaseLocal(Op->Addr);
+      const bool DirectQuadSlot =
+        IsQuadReadMruBase(ReadBaseLocal) && !IsStoreBaseLocal(ReadBaseLocal) && !FallbackPreferWrite;
+      GetReadMruLocals(ReadBaseLocal, FallbackPreferWrite,
                        FirstPageLocal, FirstDeltaLocal, SecondPageLocal, SecondDeltaLocal);
 
       Function.LocalTee(WasmMemFastAddrLocal);
@@ -759,21 +802,47 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.LocalGet(FirstDeltaLocal);
       Function.I64Add();
-      Function.LocalSet(WasmMemFastPtrLocal);
-      EmitFPRHostLoad();
+      // Z2-w296: Keep computed host pointer on stack for i128Bit v128.load (-4 B/site).
+      if (IROp->Size == IR::OpSize::i128Bit) {
+        Require(Function.V128Load(0, 0), "Wasm64 MRU vector load128");
+        Function.LocalSet(DestLocal);
+      } else {
+        Function.LocalSet(WasmMemFastPtrLocal);
+        EmitFPRHostLoad();
+      }
       Function.Else();
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.LocalGet(SecondPageLocal);
-      Function.I64Sub();
-      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
-      Function.I64LeU();
-      Function.IfLikely();
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.LocalGet(SecondDeltaLocal);
-      Function.I64Add();
-      Function.LocalSet(WasmMemFastPtrLocal);
-      EmitFPRHostLoad();
-      Function.Else();
+      if (!DirectQuadSlot) {
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(SecondPageLocal);
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+        Function.I64LeU();
+        Function.IfLikely();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(SecondDeltaLocal);
+        Function.I64Add();
+        // Z2-w296: Keep computed host pointer on stack for i128Bit v128.load (-4 B/site).
+        if (IROp->Size == IR::OpSize::i128Bit) {
+          Require(Function.V128Load(0, 0), "Wasm64 MRU2 vector load128");
+          Function.LocalSet(DestLocal);
+        } else {
+          Function.LocalSet(WasmMemFastPtrLocal);
+          EmitFPRHostLoad();
+        }
+        Function.Else();
+      }
+      if (MruMissBreakDepth.has_value()) {
+        Require(Function.Br(Function.CurrentControlDepth() - *MruMissBreakDepth),
+                "Wasm64 vector MRU miss break to cold loop tail");
+        if (MruMissBreakEmitted) {
+          *MruMissBreakEmitted = true;
+        }
+        if (!DirectQuadSlot) {
+          Function.End();
+        }
+        Function.End();
+        return;
+      }
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.LocalGet(WasmPageCacheLocal);
@@ -783,24 +852,25 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.I64Eqz();
       Function.IfUnlikely();
       Function.LocalGet(WasmMemFastAddrLocal);
-      EmitGuestMemoryVectorLoad(*this, IROp->Size);
+      EmitGuestMemoryVectorLoad(*this, IROp->Size, 0, false);
       Function.LocalSet(DestLocal);
       Function.Else();
-      Function.LocalGet(WasmMruReadPageLocal);
-      Function.LocalSet(WasmMruRead2PageLocal);
-      Function.LocalGet(WasmMruReadDeltaLocal);
-      Function.LocalSet(WasmMruRead2DeltaLocal);
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
-      Function.I64And();
-      Function.LocalSet(WasmMruReadPageLocal);
+      if (!DirectQuadSlot) {
+        Function.LocalGet(WasmMruReadPageLocal);
+        Function.LocalSet(WasmMruRead2PageLocal);
+        Function.LocalGet(WasmMruReadDeltaLocal);
+        Function.LocalSet(WasmMruRead2DeltaLocal);
+      }
+      EmitSetMaskedPageFromAddr(Op->Addr, Op->Offset, DirectQuadSlot ? FirstPageLocal : WasmMruReadPageLocal);
       Function.LocalGet(WasmMemFastPtrLocal);
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Sub();
-      Function.LocalSet(WasmMruReadDeltaLocal);
+      Function.LocalSet(DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal);
       EmitFPRHostLoad();
       Function.End();
-      Function.End();
+      if (!DirectQuadSlot) {
+        Function.End();
+      }
       Function.End();
       return;
     }
@@ -820,7 +890,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       auto EmitSlow = [&]() {
         EmitMemoryAddress(Function, IR, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, GuestEntry);
         EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMem");
-        EmitGuestMemoryVectorStore(*this, IROp->Size);
+        EmitGuestMemoryVectorStore(*this, IROp->Size, 0, !HasMruPageCache);
       };
       auto EmitFast = [&]() {
         Function.LocalGet(HostPtrLocal);
@@ -867,15 +937,29 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.LocalGet(WasmStackHostDeltaLocal);
         Function.I64Add();
         if (IROp->Size == IR::OpSize::i128Bit) {
+          // H3-w285: In w32 mode, wrap hostPtr to i32 BEFORE pushing the v128
+          // value so CodeEmitter skips spilling/reloading v128 via a temp local.
+          const bool PreWrap32 = (SystemImports != nullptr && SystemImports->UseMem32Table32);
+          if (PreWrap32) {
+            Function.I32WrapI64();
+            Function.SetAddressMode(CodeEmitter::ModuleConfig {
+                CodeEmitter::TableIndexWidth::I32,
+                CodeEmitter::MemoryAddressWidth::I64});
+          }
           EmitFPR128StoreValue(Function, IR, Op->Value, "FPR stack StoreMem");
           Require(Function.V128Store(0, 0), "Wasm64 stack vector store128");
+          if (PreWrap32) {
+            Function.SetAddressMode(CodeEmitter::ModuleConfig {
+                CodeEmitter::TableIndexWidth::I32,
+                CodeEmitter::MemoryAddressWidth::I32});
+          }
         } else {
           EmitFPRScalarStoreOp(Function, IR, Op->Value, IROp->Size, 0, 0, false, "FPR stack StoreMem");
         }
         Function.Else();
         Function.LocalGet(WasmMemFastAddrLocal);
         EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMem");
-        EmitGuestMemoryVectorStore(*this, IROp->Size);
+        EmitGuestMemoryVectorStore(*this, IROp->Size, 0, !HasMruPageCache);
         Function.End();
         return;
       }
@@ -883,8 +967,21 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
       auto EmitFPRHostStore = [&]() {
         if (IROp->Size == IR::OpSize::i128Bit) {
+          // H3-w285: Same w32 pre-wrap for MRU/ProbeWriteSpan v128.store sites.
+          const bool PreWrap32 = (SystemImports != nullptr && SystemImports->UseMem32Table32);
+          if (PreWrap32) {
+            Function.I32WrapI64();
+            Function.SetAddressMode(CodeEmitter::ModuleConfig {
+                CodeEmitter::TableIndexWidth::I32,
+                CodeEmitter::MemoryAddressWidth::I64});
+          }
           EmitFPR128StoreValue(Function, IR, Op->Value, "FPR MRU StoreMem");
           Require(Function.V128Store(0, 0), "Wasm64 MRU vector store128");
+          if (PreWrap32) {
+            Function.SetAddressMode(CodeEmitter::ModuleConfig {
+                CodeEmitter::TableIndexWidth::I32,
+                CodeEmitter::MemoryAddressWidth::I32});
+          }
         } else {
           EmitFPRScalarStoreOp(Function, IR, Op->Value, IROp->Size, 0, 0, false, "FPR MRU StoreMem");
         }
@@ -905,6 +1002,15 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.I64Add();
       EmitFPRHostStore();
       Function.Else();
+      if (MruMissBreakDepth.has_value()) {
+        Require(Function.Br(Function.CurrentControlDepth() - *MruMissBreakDepth),
+                "Wasm64 vector store MRU miss break to cold loop tail");
+        if (MruMissBreakEmitted) {
+          *MruMissBreakEmitted = true;
+        }
+        Function.End();
+        return;
+      }
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
       Function.LocalGet(WasmPageCacheLocal);
@@ -915,12 +1021,9 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.IfUnlikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       EmitFPR128StoreValue(Function, IR, Op->Value, "FPR StoreMem");
-      EmitGuestMemoryVectorStore(*this, IROp->Size);
+      EmitGuestMemoryVectorStore(*this, IROp->Size, 0, false);
       Function.Else();
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
-      Function.I64And();
-      Function.LocalSet(WritePageLocal);
+      EmitSetMaskedPageFromAddr(Op->Addr, Op->Offset, WritePageLocal);
       Function.LocalGet(WasmMemFastPtrLocal);
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Sub();

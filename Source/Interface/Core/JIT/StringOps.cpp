@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 #include "IRCompiler.h"
+#include <bit>
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+#include "Snapshot.h"
+#include "Runtime/SnapshotFrame.h"
+#endif
 
 #include <cstddef>
 
@@ -17,11 +22,15 @@ namespace {
 
   void EmitStringStride(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Direction,
                         uint32_t ElementSize, uint64_t GuestEntry, uint32_t DestinationLocal) {
+    // The frontend encodes the direction as the raw DF byte: 0 (reset or
+    // DF=0 without an explicit CLD), +1 after CLD, -1 after STD. Forward is
+    // anything not negative; matching upstream's `tbnz Direction, #1` would
+    // otherwise send the initial DF=0 state to the backward loop.
     Function.I64Const(ElementSize);
     Function.I64Const(-static_cast<int64_t>(ElementSize));
     EmitValue(Function, IR, Direction, GuestEntry);
     Function.I64Const(0);
-    Function.I64GtS();
+    Function.I64GeS();
     Function.Select();
     Function.LocalSet(DestinationLocal);
   }
@@ -61,6 +70,9 @@ namespace {
     Function.If();
     EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitProgress(Context);
+    if (Context.HasLocalBudget) {
+      EmitFlushLocalBudget(Function);
+    }
     EmitPublishGuestRIP(Function);
     Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
     Function.Return();
@@ -106,6 +118,9 @@ namespace {
       Function.LocalGet(WasmMemoryResultLocal);
       Function.I64Sub();
     }
+    // H2-w383: Match EmitRepMovsProgress:153 — wrap 32-bit guest RDI/EDI
+    // on DF=0/DF=1 crossing 0/0xffffffff or with a segment Prefix.
+    NormalizeIntegerTop(Function, Context.GuestAddressSize);
     Require(Function.I64Store(DestinationOffset), "Wasm64 could not store the pending REP STOS destination");
     EmitStoreDirectionFlagFromStride(Function);
   }
@@ -182,15 +197,51 @@ namespace {
     EmitStoreDirectionFlagFromStride(Function);
   }
 
-  void EmitBulkStrideCountCheck(CodeEmitter::FunctionEmitter& Function, uint32_t CountLocal) {
-    Function.LocalGet(WasmArithmeticResultLocal);
-    Function.I64Const(0);
-    Function.I64GtS();
+  // H2-w379: Strength-reduce ElementSize scaling (1 -> no-op, 2/4/8 -> i64.shl).
+  void EmitScaleByElementSize(CodeEmitter::FunctionEmitter& Function, uint32_t ElementSize) {
+    if (ElementSize == 1) {
+      return;
+    }
+    if (std::has_single_bit(ElementSize)) {
+      Function.I64Const(std::countr_zero(ElementSize));
+      Function.I64Shl();
+      return;
+    }
+    Function.I64Const(static_cast<int64_t>(ElementSize));
+    Function.I64Mul();
+  }
+
+  // H2-w379: Hoist Count >= 4 once outside DF=0/DF=1 dispatch so short strings
+  // (Count < 4) skip both direction checks and DF=1 reuses !(Stride > 0).
+  void EmitBulkCountCheck(CodeEmitter::FunctionEmitter& Function, uint32_t CountLocal) {
     Function.LocalGet(CountLocal);
     Function.I64Const(4);
     Function.I64GeU();
-    Function.I32And();
     Function.If();
+  }
+
+  void EmitBulkForwardIf(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Const(0);
+    Function.I64GtS();
+    Function.If();
+  }
+
+  void EmitBulkSnapshotLocation(LoweringContext& Context) {
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    if (!memory_snapshot()) return;
+    auto& Function = Context.Function;
+    Function.LocalGet(WasmStateParameter);
+    Function.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+    Require(Function.I64Store(SnapshotAccessPC), "snapshot bulk access PC");
+    Function.LocalGet(WasmStateParameter);
+    const uint32_t BulkCompleted =
+      Context.ExactInsnBudgetMode ? Context.CurrentBlockCompletedInsns : snapshot_prefix(Context.CurrentGuestRIP);
+    Function.I64Const(BulkCompleted);
+    Require(Function.I64Store(SnapshotCompleted), "snapshot bulk prefix");
+#else
+    (void)Context;
+#endif
   }
 
   void EmitBulkSetFastPath(LoweringContext& Context, uint32_t DstLocal, IR::OrderedNodeWrapper Prefix, bool IsAddr32,
@@ -200,9 +251,15 @@ namespace {
       return;
     }
     auto& Function = Context.Function;
-    EmitBulkStrideCountCheck(Function, CountLocal);
-
+    EmitBulkCountCheck(Function, CountLocal);
+    // H2-w399: For !IsAddr32 both DF=0 and DF=1 execute MemoryBulkSet; hoist shared
+    // snapshot location before branch and fault check after If/Else (cuts duplicate cold arm).
+    if (!IsAddr32) {
+      EmitBulkSnapshotLocation(Context);
+    }
+    EmitBulkForwardIf(Function);
     if (IsAddr32) {
+      EmitBulkSnapshotLocation(Context);
       EmitRepAddress32(Context, DstLocal, Prefix);
     } else {
       Function.LocalGet(DstLocal);
@@ -217,18 +274,44 @@ namespace {
     Function.LocalGet(CountLocal);
     Function.LocalGet(WasmMemFastAddrLocal);
     Function.I64Sub();
-    Function.I64Const(static_cast<int64_t>(ElementSize));
-    Function.I64Mul();
+    EmitScaleByElementSize(Function, ElementSize);
     Function.LocalGet(DstLocal);
     Function.I64Add();
-    if (IsAddr32) {
-      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
-    }
+    // H2-w397: Keep 32-bit compat EDI zero-extended on bulk DF=0 wrap (no-op on i64Bit).
+    NormalizeIntegerTop(Function, IsAddr32 ? IR::OpSize::i32Bit : Context.GuestAddressSize);
     Function.LocalSet(DstLocal);
 
-    Function.LocalGet(WasmMemFastAddrLocal);
-    Function.LocalSet(CountLocal);
-    EmitGuestMemoryFaultCheck(Context, true, EmitProgress);
+    if (IsAddr32) {
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalSet(CountLocal);
+      EmitGuestMemoryFaultCheck(Context, true, EmitProgress);
+    } else {
+      // C3-w119 / H2-w379: Stride is +-ElementSize (nonzero), so Else implies DF=1 & Count >= 4.
+      Function.Else();
+      Function.LocalGet(DstLocal);
+      Function.LocalGet(ValLocal);
+      Function.LocalGet(CountLocal);
+      Function.I32Const(static_cast<int32_t>(ElementSize | 0x80000000u));
+      Function.LocalGet(WasmStateParameter);
+      Context.CallImport(*Context.SystemImports->MemoryBulkSet);
+      Function.LocalSet(WasmMemFastAddrLocal); // NewRemaining
+
+      Function.LocalGet(DstLocal);
+      Function.LocalGet(CountLocal);
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Sub();
+      EmitScaleByElementSize(Function, ElementSize);
+      Function.I64Sub();
+      // H2-w397: Keep 32-bit compat EDI zero-extended on bulk DF=1 underflow wrap (no-op on i64Bit).
+      NormalizeIntegerTop(Function, Context.GuestAddressSize);
+      Function.LocalSet(DstLocal);
+    }
+    Function.End();
+    if (!IsAddr32) {
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalSet(CountLocal);
+      EmitGuestMemoryFaultCheck(Context, true, EmitProgress);
+    }
     Function.End();
   }
 
@@ -239,9 +322,15 @@ namespace {
       return;
     }
     auto& Function = Context.Function;
-    EmitBulkStrideCountCheck(Function, CountLocal);
-
+    EmitBulkCountCheck(Function, CountLocal);
+    // H2-w399: For !IsAddr32 both DF=0 and DF=1 execute MemoryBulkCopy; hoist shared
+    // snapshot location before branch and fault check after If/Else (cuts duplicate cold arm).
+    if (!IsAddr32) {
+      EmitBulkSnapshotLocation(Context);
+    }
+    EmitBulkForwardIf(Function);
     if (IsAddr32) {
+      EmitBulkSnapshotLocation(Context);
       EmitRepAddress32(Context, DstLocal, DstPrefix);
       EmitRepAddress32(Context, SrcLocal, SrcPrefix);
     } else {
@@ -257,23 +346,54 @@ namespace {
     Function.LocalGet(CountLocal);
     Function.LocalGet(WasmMemFastAddrLocal);
     Function.I64Sub();
-    Function.I64Const(static_cast<int64_t>(ElementSize));
-    Function.I64Mul();
+    EmitScaleByElementSize(Function, ElementSize);
     Function.LocalSet(WasmMemFastValLocal); // CompletedBytes
 
     for (const uint32_t PtrLocal : {DstLocal, SrcLocal}) {
       Function.LocalGet(PtrLocal);
       Function.LocalGet(WasmMemFastValLocal);
       Function.I64Add();
-      if (IsAddr32) {
-        NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
-      }
+      // H2-w397: Keep 32-bit compat EDI/ESI zero-extended on bulk DF=0 wrap (no-op on i64Bit).
+      NormalizeIntegerTop(Function, IsAddr32 ? IR::OpSize::i32Bit : Context.GuestAddressSize);
       Function.LocalSet(PtrLocal);
     }
 
-    Function.LocalGet(WasmMemFastAddrLocal);
-    Function.LocalSet(CountLocal);
-    EmitGuestMemoryFaultCheck(Context, true, EmitProgress);
+    if (IsAddr32) {
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalSet(CountLocal);
+      EmitGuestMemoryFaultCheck(Context, true, EmitProgress);
+    } else {
+      // C3-w118 / H3-w217 / H2-w379: Stride is +-ElementSize (nonzero), so Else implies DF=1 & Count >= 4.
+      Function.Else();
+      Function.LocalGet(DstLocal);
+      Function.LocalGet(SrcLocal);
+      Function.LocalGet(CountLocal);
+      Function.I32Const(static_cast<int32_t>(ElementSize | 0x80000000u));
+      Function.LocalGet(WasmStateParameter);
+      Context.CallImport(*Context.SystemImports->MemoryBulkCopy);
+      Function.LocalSet(WasmMemFastAddrLocal); // NewRemaining
+
+      Function.LocalGet(CountLocal);
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Sub();
+      EmitScaleByElementSize(Function, ElementSize);
+      Function.LocalSet(WasmMemFastValLocal); // CompletedBytes
+
+      for (const uint32_t PtrLocal : {DstLocal, SrcLocal}) {
+        Function.LocalGet(PtrLocal);
+        Function.LocalGet(WasmMemFastValLocal);
+        Function.I64Sub();
+        // H2-w397: Keep 32-bit compat EDI/ESI zero-extended on bulk DF=1 underflow wrap (no-op on i64Bit).
+        NormalizeIntegerTop(Function, Context.GuestAddressSize);
+        Function.LocalSet(PtrLocal);
+      }
+    }
+    Function.End();
+    if (!IsAddr32) {
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalSet(CountLocal);
+      EmitGuestMemoryFaultCheck(Context, true, EmitProgress);
+    }
     Function.End();
   }
 
@@ -330,6 +450,8 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
       Function.LocalGet(WasmMemoryResultLocal);
       Function.I64Sub();
     }
+    // H2-w383: Keep completed 32-bit guest RDI/EDI zero-extended.
+    NormalizeIntegerTop(Function, GuestAddressSize);
     Function.LocalSet(ResultLocal);
     return;
   }
@@ -372,8 +494,12 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     EmitLoopBodyEnd(*this, WasmScratchLocal2, EmitRepMovsProgress);
 
     Function.LocalGet(WasmScratchLocal0);
+    // H2-w388: Match EmitRepMovsProgress:153 — keep completed 32-bit guest
+    // EDI/ESI zero-extended across DF=0/DF=1 wraps at 0/0xffffffff.
+    NormalizeIntegerTop(Function, GuestAddressSize);
     Function.LocalSet(DstOutputLocal);
     Function.LocalGet(WasmScratchLocal1);
+    NormalizeIntegerTop(Function, GuestAddressSize);
     Function.LocalSet(SrcOutputLocal);
     return;
   }

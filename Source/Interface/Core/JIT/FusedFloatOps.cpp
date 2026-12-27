@@ -260,13 +260,16 @@ namespace {
     }
   }
 
-  void EmitFilterFusedFlagsByInstructionPriority(CodeEmitter::FunctionEmitter& Function) {
+  void EmitFilterFusedFlagsByInstructionPriority(CodeEmitter::FunctionEmitter& Function,
+                                                 uint32_t InitialMxcsrLocal = WasmScratchLocal2,
+                                                 uint32_t FlagsLocal = WasmArithmeticResultLocal,
+                                                 uint32_t TmpLocal = WasmScratchLocal0) {
     // MXCSR exception priority is IE, DE, ZE, OE, UE, PE. For the highest
     // newly raised unmasked class, discard lower-priority new flags across all
     // lanes. Existing sticky status is preserved when the filtered flags are
     // committed below.
-    Function.LocalGet(WasmArithmeticResultLocal);
-    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(FlagsLocal);
+    Function.LocalGet(InitialMxcsrLocal);
     Function.I64Const(0x3fU << 7);
     Function.I64And();
     Function.I64Const(7);
@@ -274,26 +277,34 @@ namespace {
     Function.I64Const(0x3f);
     Function.I64Xor();
     Function.I64And();
-    Function.LocalSet(WasmScratchLocal0);
+    Function.LocalSet(TmpLocal);
 
     for (uint32_t Priority = 0; Priority < 5; ++Priority) {
       const uint64_t HigherOrEqualFlags = (uint64_t {1} << (Priority + 1)) - 1;
-      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(TmpLocal);
       Function.I64Const(static_cast<int64_t>(HigherOrEqualFlags));
       Function.I64And();
       Function.I64Eqz();
       Function.I32Eqz();
       Function.If();
-      Function.LocalGet(WasmArithmeticResultLocal);
+      Function.LocalGet(FlagsLocal);
       Function.I64Const(static_cast<int64_t>(HigherOrEqualFlags));
       Function.I64And();
-      Function.LocalSet(WasmArithmeticResultLocal);
+      Function.LocalSet(FlagsLocal);
       Function.End();
     }
   }
 
   void EmitFusedStatusAndException(LoweringContext& Context) {
     auto& Function = Context.Function;
+    if (Context.FastMem != nullptr) {
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmArithmeticResultLocal);
+      Context.FastMem->EmitCall(Function, WasmFastMemKind::FusedFloatCommitStatus, 0u);
+      EmitSSEStoredFaultExitIf(Context);
+      return;
+    }
     EmitFilterFusedFlagsByInstructionPriority(Function);
 
     Function.LocalGet(WasmStateParameter);
@@ -433,5 +444,32 @@ void EmitFusedFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_H
   }
   default: EmitUnsupported(IROp); return;
   }
+}
+
+__attribute__((minsize)) WasmCompiledInternalHelper BuildFusedFloatCommitStatusHelper(bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64};
+  Type.Results = {};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params,
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::I64},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  constexpr uint32_t State = 0, InitialMxcsr = 1, Flags = 2;
+  constexpr uint32_t Tmp = 3, MxTmp = 4, UnmTmp = 5, PendTmp = 6, FaultTmp = 7;
+
+  EmitFilterFusedFlagsByInstructionPriority(Fn, InitialMxcsr, Flags, Tmp);
+  Fn.LocalGet(State);
+  Fn.LocalGet(InitialMxcsr);
+  Fn.LocalGet(Flags);
+  Fn.I64Or();
+  Require(Fn.I64Store32(MXCSROffset, 2), "Wasm64 FMA commit helper could not store MXCSR");
+  EmitSSECheckAndStoreFault(Fn, State, Flags, MxTmp, UnmTmp, PendTmp, FaultTmp, false);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 } // namespace FEXCore::CPU::Wasm64

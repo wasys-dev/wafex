@@ -220,7 +220,13 @@ namespace {
 
     // x86 AESENC performs SubBytes, ShiftRows, MixColumns, then XORs the
     // supplied round key. AESENCLAST omits only MixColumns.
-    EmitSubBytes<AESSBox>(Function, WasmSystemVectorLocal, DestinationLocal, Operation);
+    if (Context.FastMem != nullptr) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Context.FastMem->EmitCall(Function, WasmFastMemKind::AESSubBytesFwd, 0u);
+      Function.LocalSet(DestinationLocal);
+    } else {
+      EmitSubBytes<AESSBox>(Function, WasmSystemVectorLocal, DestinationLocal, Operation);
+    }
     EmitShuffle(Function, DestinationLocal, WasmSystemVectorLocal, ShiftRows, Operation);
     if (!LastRound) {
       EmitMixColumns(Function, WasmSystemVectorLocal, DestinationLocal, Operation);
@@ -245,7 +251,13 @@ namespace {
     Function.LocalSet(WasmSecondaryVectorLocal);
 
     EmitShuffle(Function, WasmSystemVectorLocal, DestinationLocal, InvShiftRows, Operation);
-    EmitSubBytes<AESInvSBox>(Function, DestinationLocal, WasmSystemVectorLocal, Operation);
+    if (Context.FastMem != nullptr) {
+      Function.LocalGet(DestinationLocal);
+      Context.FastMem->EmitCall(Function, WasmFastMemKind::AESSubBytesInv, 0u);
+      Function.LocalSet(WasmSystemVectorLocal);
+    } else {
+      EmitSubBytes<AESInvSBox>(Function, DestinationLocal, WasmSystemVectorLocal, Operation);
+    }
     if (!LastRound) {
       EmitInverseMixColumns(Function, WasmSystemVectorLocal, DestinationLocal, Operation);
     }
@@ -264,7 +276,13 @@ namespace {
 
     EmitVectorValue(Function, Context.IR, Op->Src, Context.GuestEntry);
     Function.LocalSet(WasmSystemVectorLocal);
-    EmitSubBytes<AESSBox>(Function, WasmSystemVectorLocal, DestinationLocal, "VAESKeyGenAssist");
+    if (Context.FastMem != nullptr) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Context.FastMem->EmitCall(Function, WasmFastMemKind::AESSubBytesFwd, 0u);
+      Function.LocalSet(DestinationLocal);
+    } else {
+      EmitSubBytes<AESSBox>(Function, WasmSystemVectorLocal, DestinationLocal, "VAESKeyGenAssist");
+    }
 
     constexpr std::array<uint8_t, 16> KeyGenSwizzle {
       4, 5, 6, 7, 5, 6, 7, 4, 12, 13, 14, 15, 13, 14, 15, 12,
@@ -293,5 +311,26 @@ void EmitAESCrypto(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_He
   case IR::IROps::OP_VAESKEYGENASSIST: EmitAESKeyGenAssist<IR::IROp_VAESKeyGenAssist>(Context, CodeNode, IROp); return;
   default: EmitUnsupported(IROp); return;
   }
+}
+
+__attribute__((minsize)) WasmCompiledInternalHelper BuildAESSubBytesHelper(bool Inverse, bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::V128};
+  Type.Results = {CodeEmitter::ValType::V128};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params, {CodeEmitter::ValType::V128},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  if (Inverse) {
+    EmitSubBytes<AESInvSBox>(Fn, 0, 1, "AESSubBytesInv");
+  } else {
+    EmitSubBytes<AESSBox>(Fn, 0, 1, "AESSubBytesFwd");
+  }
+  Fn.LocalGet(1);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 } // namespace FEXCore::CPU::Wasm64

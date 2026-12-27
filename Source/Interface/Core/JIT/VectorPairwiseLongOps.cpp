@@ -128,12 +128,39 @@ namespace {
     }
     Context.Function.LocalSet(DestinationLocal);
   }
+  void EmitUnsignedPairwiseLong(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    constexpr const char* Operation = "VUAdALP";
+    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 {} currently supports only 128-bit vectors", Operation);
+    Require(IROp->ElementSize == IR::OpSize::i64Bit, "Wasm64 {} currently supports only 32-to-64-bit pairwise long", Operation);
+
+    const auto* Op = Context.IR.GetOp<IR::IROp_VUAdALP>(CodeNode);
+    const uint32_t DestinationLocal = PairwiseLongDestinationLocal(CodeNode);
+    auto& Function = Context.Function;
+
+    // Keep the result on the Wasm stack until all source and accumulator lanes
+    // have been read so post-RA source/destination aliases remain safe.
+    Function.V128Const(ZeroVector);
+    for (uint32_t Lane = 0; Lane < 2; ++Lane) {
+      EmitVectorValue(Function, Context.IR, Op->Vector, Context.GuestEntry);
+      Require(Function.I32x4ExtractLane(static_cast<uint8_t>(Lane * 2)), "Wasm64 {} could not extract even i32 lane", Operation);
+      Function.I64ExtendI32U();
+      EmitVectorValue(Function, Context.IR, Op->Vector, Context.GuestEntry);
+      Require(Function.I32x4ExtractLane(static_cast<uint8_t>(Lane * 2 + 1)), "Wasm64 {} could not extract odd i32 lane", Operation);
+      Function.I64ExtendI32U();
+      Function.I64Add();
+      EmitAccumulatorLaneI64(Context, Op->Acc, 64, static_cast<uint8_t>(Lane));
+      Function.I64Add();
+      EmitReplaceResultLane(Function, 64, static_cast<uint8_t>(Lane));
+    }
+    Function.LocalSet(DestinationLocal);
+  }
 } // namespace
 
 void EmitVectorPairwiseLong(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   switch (IROp->Op) {
   case IR::IROps::OP_VSADDLP: EmitPairwiseLong<IR::IROp_VSAddLP, false>(Context, CodeNode, IROp, "VSAddLP"); return;
   case IR::IROps::OP_VSADALP: EmitPairwiseLong<IR::IROp_VSAdALP, true>(Context, CodeNode, IROp, "VSAdALP"); return;
+  case IR::IROps::OP_VUADALP: EmitUnsignedPairwiseLong(Context, CodeNode, IROp); return;
   default: EmitUnsupported(IROp); return;
   }
 }

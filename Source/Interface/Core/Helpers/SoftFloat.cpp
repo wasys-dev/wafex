@@ -36,9 +36,6 @@ namespace {
     if (!Frame) {
       ERROR_AND_DIE_FMT("{} called without a CPU state frame", Operation);
     }
-    if (!Frame->Thread) {
-      ERROR_AND_DIE_FMT("{} called without an active FEX thread", Operation);
-    }
   }
 
   GuestVector ToGuestVector(WasmSoftFloatVector Value) {
@@ -354,7 +351,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatBinary(FEXCo
       return ReturnIndefinite ? FromWords({0, 0xc000'0000u, 0xffff, 0}) : Left;
     }
 
-    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Frame->Thread) {
+      FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    }
     ScopedSoftFloatState State {FCW, Frame};
     const X80SoftFloat X80Left {LHS};
     const X80SoftFloat X80Right {RHS};
@@ -437,7 +436,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatConvert(FEXC
     if (X87IntegerEdge::CheckUnsupportedExt80Store(Frame, FCW, Significand, static_cast<uint16_t>(Words[2]))) {
       return FromWords({0xffc00000u, 0, 0, 0});
     }
-    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Frame->Thread) {
+      FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    }
     ScopedSoftFloatState State {FCW, Frame};
     const float Result = X80SoftFloat(ToGuestVector(Value)).ToF32(&State.State);
     X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
@@ -449,7 +450,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatConvert(FEXC
     if (X87IntegerEdge::CheckUnsupportedExt80Store(Frame, FCW, Significand, static_cast<uint16_t>(Words[2]))) {
       return FromWords({0, 0xfff80000u, 0, 0});
     }
-    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Frame->Thread) {
+      FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    }
     ScopedSoftFloatState State {FCW, Frame};
     const double Result = X80SoftFloat(ToGuestVector(Value)).ToF64(&State.State);
     X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);

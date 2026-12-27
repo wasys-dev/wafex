@@ -99,7 +99,7 @@ namespace {
       Function.IfUnlikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       EmitFPRValue(Function, Context.IR, Op->Value);
-      EmitGuestMemoryVectorStore(Context, IROp->Size);
+      EmitGuestMemoryVectorStore(Context, IROp->Size, 0, false);
       Function.Else();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
@@ -169,12 +169,12 @@ namespace {
       Function.IfUnlikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       EmitFPRValue(Function, Context.IR, Op->ValueLow);
-      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit, 0, false);
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Const(16);
       Function.I64Add();
       Function.LocalGet(WasmSystemVectorLocal);
-      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit, 0, false);
       Function.Else();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
@@ -413,7 +413,7 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
       Function.I64Add();
     }
     EmitFPRValue(Function, IR, Run[I].Op->Value);
-    EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+    EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit, 0, false);
   }
   Function.Else();
   Function.LocalGet(WasmMemFastAddrLocal);

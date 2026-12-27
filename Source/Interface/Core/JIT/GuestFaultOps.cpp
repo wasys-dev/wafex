@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+#include "Snapshot.h"
+#include "Runtime/SnapshotFrame.h"
+#endif
 
 #include <array>
 #include <bit>
@@ -53,8 +57,33 @@ void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, boo
   // spills dirty registers and publishes the current instruction's RIP.
   // Breaks which preserve a previously selected RIP must stay local.
   const bool PublishRIP = SetInstructionRIP || IsInstructionFetchFault;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  if (memory_snapshot() && Context.ExactInsnBudgetMode) {
+    // H1-w256: Match EmitSnapshotLocation() in ExactInsnBudgetMode so mid-multiblock
+    // GuestFault (e.g. misaligned movaps/movdqa/vmovdqa) reports exact BB-local
+    // completed prefix alongside exact prior-BB budget in consumed.
+    Function.LocalGet(WasmStateParameter);
+    Function.I32Const(static_cast<int32_t>(Context.CurrentBlockCompletedInsns));
+    Require(Function.I32Store(SnapshotCompleted, 2), "Wasm64 could not store GuestFault SnapshotCompleted");
+    if (Context.PendingCarryInvert) {
+      // Match EmitSnapshotFault() (GuestMemoryOps.cpp:145): normalize lazy CF
+      // on the returning fault edge without mutating the continuing hot path.
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(1 << 29);
+      Function.I32Xor();
+      Function.LocalSet(WasmNZCVLocal);
+    }
+    if (PublishRIP && Context.PendingGuestRIP && !IsInstructionFetchFault) {
+      Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
+      Function.LocalSet(WasmActiveGuestRIPLocal);
+    }
+  }
+#endif
   if (PublishRIP && TryEmitSharedColdExit(Context, WasmExitReason::GuestFault)) {
     return;
+  }
+  if (Context.HasLocalBudget) {
+    EmitFlushLocalBudget(Function);
   }
   EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
   if (PublishRIP) {

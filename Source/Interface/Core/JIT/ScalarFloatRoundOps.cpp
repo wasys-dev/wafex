@@ -49,6 +49,8 @@ namespace {
     if (Context.HasHoistedDefaultMxcsr) {
       Function.LocalGet(WasmDefaultMxcsrLocal);
       Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32Eq();
       return;
     }
     Function.LocalGet(WasmStateParameter);
@@ -165,7 +167,7 @@ namespace {
       }
       Function.LocalSet(WasmSecondaryVectorLocal);
       Function.LocalGet(WasmSystemVectorLocal);
-      EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, IsF32);
+      EmitFlushSubnormals(Context, WasmSecondaryVectorLocal, IsF32);
       if (IsF32) {
         Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract DAZ scalar f32 round input");
         EmitNativeScalarRound(Function, IROp->ElementSize, Op->Round);

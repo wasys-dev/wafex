@@ -41,8 +41,24 @@ void RequireGPRAddress(const IR::IRListView& IR, IR::OrderedNodeWrapper Address)
   }
 }
 
-void EmitScalarBroadcast(LoweringContext& Context, IR::OpSize ElementSize) {
+void EmitScalarBroadcast(LoweringContext& Context, IR::OpSize ElementSize, uint32_t RegisterWidth) {
   auto& Function = Context.Function;
+  // Z2-w310: Direct flat-memory v128.load{32,64}_splat / load64_zero lowering
+  // (AlignLog2=0 for unaligned x86-64 guest addresses; skips scalar load + wrap + splat).
+  if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
+    if (ElementSize == IR::OpSize::i32Bit) {
+      Require(Function.V128Load32Splat(0, 0), "Wasm64 flat vector load32_splat");
+      return;
+    }
+    if (ElementSize == IR::OpSize::i64Bit) {
+      if (RegisterWidth == 64) {
+        Require(Function.V128Load64Zero(0, 0), "Wasm64 flat vector load64_zero");
+      } else {
+        Require(Function.V128Load64Splat(0, 0), "Wasm64 flat vector load64_splat");
+      }
+      return;
+    }
+  }
   EmitGuestMemoryLoad(Context, ElementSize);
   switch (ElementSize) {
   case IR::OpSize::i8Bit:
@@ -124,8 +140,11 @@ void EmitVectorBroadcast(LoweringContext& Context, IR::Ref CodeNode, const IR::I
     Require(RegisterWidth >= 128, "Wasm64 i128 VBroadcastFromMem requires at least a 128-bit result");
     EmitGuestMemoryVectorLoad(Context, IR::OpSize::i128Bit);
   } else {
-    EmitScalarBroadcast(Context, Op.ElementSize);
-    if (RegisterWidth == 64) {
+    EmitScalarBroadcast(Context, Op.ElementSize, RegisterWidth);
+    const bool DirectZeroedI64 =
+      Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory &&
+      Op.ElementSize == IR::OpSize::i64Bit;
+    if (RegisterWidth == 64 && !DirectZeroedI64) {
       Context.Function.I64Const(0);
       Require(Context.Function.I64x2ReplaceLane(1), "Wasm64 could not clear the upper half of a 64-bit broadcast result");
     }

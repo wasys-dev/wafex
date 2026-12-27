@@ -190,10 +190,20 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
         Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
         return;
       }
+      uint64_t ArmConst = 0;
       EmitValue(Function, IR, Select->TrueVal, GuestEntry);
+      const bool TrueZExt = Function.IsLastEmitZExt32() ||
+        (TryResolveConstantValue(Select->TrueVal, ArmConst) && ArmConst <= 0xFFFFFFFFULL);
       EmitValue(Function, IR, Select->FalseVal, GuestEntry);
+      const bool FalseZExt = Function.IsLastEmitZExt32() ||
+        (TryResolveConstantValue(Select->FalseVal, ArmConst) && ArmConst <= 0xFFFFFFFFULL);
       EmitNZCVOrFusedCond(Select->Cond);
       Function.Select();
+      if (IROp->Size == IR::OpSize::i32Bit && TrueZExt && FalseZExt) {
+        Function.MarkTopZExt32();
+        Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+        return;
+      }
     }
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
@@ -268,10 +278,20 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
       }
     }
 
+    uint64_t ArmConst = 0;
     EmitValue(Function, IR, Select->TrueVal, GuestEntry);
+    const bool TrueZExt = Function.IsLastEmitZExt32() ||
+      (TryResolveConstantValue(Select->TrueVal, ArmConst) && ArmConst <= 0xFFFFFFFFULL);
     EmitValue(Function, IR, Select->FalseVal, GuestEntry);
+    const bool FalseZExt = Function.IsLastEmitZExt32() ||
+      (TryResolveConstantValue(Select->FalseVal, ArmConst) && ArmConst <= 0xFFFFFFFFULL);
     EmitCondJumpCondition(Function, IR, &CondJump, GuestEntry, false, true);
     Function.Select();
+    if (IROp->Size == IR::OpSize::i32Bit && TrueZExt && FalseZExt) {
+      Function.MarkTopZExt32();
+      Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+      return;
+    }
   }
   NormalizeIntegerTop(Function, IROp->Size);
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
@@ -327,8 +347,23 @@ void LoweringContext::Op_StoreFlag(IR::Ref CodeNode, const IR::IROp_Header* IROp
     const auto* Store = IR.GetOp<IR::IROp_StoreAF>(CodeNode);
     Value = Store->Value;
   }
+  const uint32_t DestLocal = WasmFixedRegisterLocalBase + Destination;
+  if (!Value.IsInvalid()) {
+    bool IsInline = false;
+    if (!Value.IsImmediate()) {
+      const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+      IsInline = Header->Op == IR::IROps::OP_INLINECONSTANT || Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET;
+    }
+    if (!IsInline) {
+      const IR::PhysicalRegister SrcReg = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
+      if ((SrcReg.AsRegClass() == IR::RegClass::GPR || SrcReg.AsRegClass() == IR::RegClass::GPRFixed) &&
+          LocalForRegister(SrcReg) == DestLocal) {
+        return;
+      }
+    }
+  }
   EmitValue(Function, IR, Value, GuestEntry);
-  Function.LocalSet(WasmFixedRegisterLocalBase + Destination);
+  Function.LocalSet(DestLocal);
   return;
 }
 
@@ -336,7 +371,8 @@ void LoweringContext::Op_LoadConditionFlags(IR::Ref CodeNode, const IR::IROp_Hea
   (void)RequireIntegerBitWidth(IROp->Size);
   Require(IROp->Size == IR::OpSize::i32Bit, "Wasm64 LoadNZCV must produce an i32 value");
   const IR::PhysicalRegister DestReg(CodeNode);
-  if (CodeNode->GetUses() == 0 && (DestReg.IsInvalid() || DestReg.AsRegClass() == IR::RegClass::GPR)) {
+  if (DestReg.IsInvalid()) {
+    Require(CodeNode->GetUses() == 0, "Wasm64 LoadNZCV has an unallocated live result");
     return;
   }
   Function.LocalGet(WasmNZCVLocal);
@@ -671,8 +707,8 @@ void LoweringContext::Op_WasmExtendALU(IR::Ref CodeNode, const IR::IROp_Header* 
     Function.I64And();
     break;
   case 2:
-    Function.I64Const(0xFFFFFFFFLL);
-    Function.I64And();
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
     break;
   case 3:
     Function.I64Const(56);
@@ -1150,6 +1186,151 @@ void LoweringContext::EmitDeferredReturnFlagsReplay() {
   }
 }
 
+void LoweringContext::EmitColdLoadFlagReplay() {
+  if (!ActiveColdLoadFlagReplay.has_value()) {
+    return;
+  }
+  const auto& S = *ActiveColdLoadFlagReplay;
+  if (S.ReplayKind == ColdLoadFlagReplayState::Kind::ShrImm ||
+      S.ReplayKind == ColdLoadFlagReplayState::Kind::ShlImm ||
+      S.ReplayKind == ColdLoadFlagReplayState::Kind::SarImm) {
+    // H2-w340 / H2-w364: Exact cold #PF flag replay for shr/shl/sar reg, imm
+    // (1 <= ShiftAmt < Width). Src1Local holds the surviving pre-shift operand.
+    const bool IsShl = (S.ReplayKind == ColdLoadFlagReplayState::Kind::ShlImm);
+    const bool IsSar = (S.ReplayKind == ColdLoadFlagReplayState::Kind::SarImm);
+    Function.LocalGet(S.Src1Local);
+    if (S.Width < 64) {
+      Function.I64Const(static_cast<int64_t>(LowBitsMask(S.Width)));
+      Function.I64And();
+    }
+    Function.LocalTee(WasmScratchLocal0);
+    if (IsShl) {
+      Function.I64Const(static_cast<int64_t>(S.ShiftAmt));
+      Function.I64Shl();
+      if (S.Width < 64) {
+        Function.I64Const(static_cast<int64_t>(LowBitsMask(S.Width)));
+        Function.I64And();
+      }
+    } else if (IsSar) {
+      if (S.Width == 32) {
+        Function.I32WrapI64();
+        Function.I32Const(static_cast<int32_t>(S.ShiftAmt));
+        Function.I32ShrS();
+        Function.I64ExtendI32U();
+      } else {
+        Function.I64Const(static_cast<int64_t>(S.ShiftAmt));
+        Function.I64ShrS();
+      }
+    } else {
+      Function.I64Const(static_cast<int64_t>(S.ShiftAmt));
+      Function.I64ShrU();
+    }
+    Function.LocalTee(WasmArithmeticResultLocal);
+    Function.LocalSet(WasmFixedRegisterLocalBase + GuestPFRegister);
+    Function.I64Const(0);
+    Function.LocalSet(WasmFixedRegisterLocalBase + GuestAFRegister);
+    // Z = (res == 0) << 30
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Eqz();
+    Function.I32Const(30);
+    Function.I32Shl();
+    // N = (res >> (Width - 1)) & 1 << 31 (always 0 for logical right shift).
+    if (IsShl || IsSar) {
+      Function.LocalGet(WasmArithmeticResultLocal);
+      Function.I64Const(static_cast<int64_t>(S.Width - 1));
+      Function.I64ShrU();
+      Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32And();
+      Function.I32Const(31);
+      Function.I32Shl();
+      Function.I32Or();
+    }
+    // C (x86 CF stored directly in bit 29):
+    //   SHL: (pre >> (Width - ShiftAmt)) & 1
+    //   SHR/SAR: (pre >> (ShiftAmt - 1)) & 1
+    Function.LocalGet(WasmScratchLocal0);
+    if (IsShl) {
+      Function.I64Const(static_cast<int64_t>(S.Width - S.ShiftAmt));
+      Function.I64ShrU();
+    } else if (S.ShiftAmt > 1) {
+      Function.I64Const(static_cast<int64_t>(S.ShiftAmt - 1));
+      Function.I64ShrU();
+    }
+    Function.I32WrapI64();
+    Function.I32Const(1);
+    Function.I32And();
+    Function.I32Const(29);
+    Function.I32Shl();
+    Function.I32Or();
+    // V (OF, bit 28): defined only for ShiftAmt == 1 (0 otherwise).
+    //   SHL: ((res ^ pre) >> (Width - 1)) & 1  (== MSB(res) ^ CF)
+    //   SHR: (pre >> (Width - 1)) & 1
+    //   SAR: 0
+    if (S.ShiftAmt == 1 && !IsSar) {
+      if (IsShl) {
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.LocalGet(WasmScratchLocal0);
+        Function.I64Xor();
+      } else {
+        Function.LocalGet(WasmScratchLocal0);
+      }
+      Function.I64Const(static_cast<int64_t>(S.Width - 1));
+      Function.I64ShrU();
+      Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32And();
+      Function.I32Const(28);
+      Function.I32Shl();
+      Function.I32Or();
+    }
+    Function.LocalSet(WasmNZCVLocal);
+    return;
+  }
+  if (S.Src2IsImm) {
+    Function.I64Const(std::bit_cast<int64_t>(S.Width < 64 ? (S.Src2Imm & LowBitsMask(S.Width)) : S.Src2Imm));
+    Function.LocalSet(WasmScratchLocal1);
+  } else {
+    Function.LocalGet(S.Src2Local);
+    if (S.Width < 64) {
+      Function.I64Const(static_cast<int64_t>(LowBitsMask(S.Width)));
+      Function.I64And();
+    }
+    Function.LocalSet(WasmScratchLocal1);
+  }
+  if (S.Src1IsDest) {
+    Function.LocalGet(S.DestLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    if (S.IsSub) {
+      Function.I64Add();
+    } else {
+      Function.I64Sub();
+    }
+  } else {
+    Function.LocalGet(S.Src1Local);
+  }
+  if (S.Width < 64) {
+    Function.I64Const(static_cast<int64_t>(LowBitsMask(S.Width)));
+    Function.I64And();
+  }
+  Function.LocalSet(WasmScratchLocal0);
+  EmitAddSubNZCVI32(Function, S.Width, S.IsSub, WasmScratchLocal0, WasmScratchLocal1, WasmArithmeticResultLocal);
+  if (S.InvertCarry) {
+    Function.I32Const(1 << 29);
+    Function.I32Xor();
+  }
+  Function.LocalSet(WasmNZCVLocal);
+  Function.LocalGet(WasmArithmeticResultLocal);
+  Function.LocalSet(WasmFixedRegisterLocalBase + GuestPFRegister);
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64Xor();
+  if (S.Width < 64) {
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+  }
+  Function.LocalSet(WasmFixedRegisterLocalBase + GuestAFRegister);
+}
+
 void EmitRegionDeferredExtRetFlagsReplay(CodeEmitter::FunctionEmitter& Function, uint8_t Kinds) {
   if (Kinds == 0) {
     return;
@@ -1176,18 +1357,48 @@ void EmitRegionDeferredExtRetFlagsReplay(CodeEmitter::FunctionEmitter& Function,
   Function.I64Const(0);
   Function.I64Ne();
   Function.If();
+  auto WidthForKind = [](uint8_t K) -> uint32_t {
+    switch (K) {
+    case 1: return 32u;
+    case 2: return 64u;
+    case 3: return 8u;
+    case 4: return 16u;
+    default: return 64u;
+    }
+  };
   if ((Kinds & (Kinds - 1u)) == 0) {
-    const uint32_t SingleWidth = (Kinds & (1u << 1)) != 0 ? 32u : 64u;
-    EmitKind(SingleWidth, true);
+    uint8_t SingleKind = 2u;
+    for (uint8_t K = 1; K <= 4; ++K) {
+      if ((Kinds & (1u << K)) != 0) {
+        SingleKind = K;
+        break;
+      }
+    }
+    EmitKind(WidthForKind(SingleKind), true);
   } else {
-    Function.LocalGet(WasmDeferredRetKindLocal);
-    Function.I64Const(1);
-    Function.I64Eq();
-    Function.If();
-    EmitKind(32u, true);
-    Function.Else();
-    EmitKind(64u, true);
-    Function.End();
+    uint8_t Remaining = Kinds;
+    uint32_t OpenIfs = 0;
+    for (uint8_t K = 1; K <= 4; ++K) {
+      const uint8_t Bit = static_cast<uint8_t>(1u << K);
+      if ((Remaining & Bit) == 0) {
+        continue;
+      }
+      Remaining = static_cast<uint8_t>(Remaining & ~Bit);
+      if (Remaining != 0) {
+        Function.LocalGet(WasmDeferredRetKindLocal);
+        Function.I64Const(static_cast<int64_t>(K));
+        Function.I64Eq();
+        Function.If();
+        EmitKind(WidthForKind(K), true);
+        Function.Else();
+        ++OpenIfs;
+      } else {
+        EmitKind(WidthForKind(K), true);
+      }
+    }
+    for (uint32_t I = 0; I < OpenIfs; ++I) {
+      Function.End();
+    }
   }
   Function.I64Const(0);
   Function.LocalSet(WasmDeferredRetKindLocal);
@@ -1309,11 +1520,12 @@ void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNo
         Function.LocalSet(*Destination);
         Function.LocalGet(WasmArithmeticResultLocal);
       }
-      Function.I64Const(32);
-      Function.I64ShrU();
-      Function.I32WrapI64();
-      Function.I32Const(INT32_MIN);
-      Function.I32And();
+      // H2-w368: Match C3-w184 (bit 63 -> bit 31 via (x <s 0) << 31:
+      // -1 i64.shr_u, -1 i32.wrap_i64, -5 B vs shr 32; wrap; and INT32_MIN).
+      Function.I64Const(0);
+      Function.I64LtS();
+      Function.I32Const(31);
+      Function.I32Shl();
       Function.LocalGet(WasmArithmeticResultLocal);
       Function.I64Eqz();
       Function.I32Const(30);
@@ -1381,7 +1593,12 @@ void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNo
     const auto Read = [&](IR::OrderedNodeWrapper Operand) {
       EmitI32Value(Function, IR, Operand, GuestEntry);
     };
-    EmitI32AddSubFlags(Function, Subtract, WasmNZCVLocal, [&] { Read(Left); }, [&] { Read(Right); });
+    uint64_t TmpConst = 0;
+    const bool LeftIsConst = TryGetIntegerConstant(IR, Left, TmpConst);
+    const bool RightIsConst = TryGetIntegerConstant(IR, Right, TmpConst);
+    uint32_t* LeftSlot = LeftIsConst ? nullptr : &FlagI32ScratchLeft;
+    uint32_t* RightSlot = RightIsConst ? nullptr : (IsSameOperand(Left, Right) ? LeftSlot : &FlagI32ScratchRight);
+    EmitI32AddSubFlags(Function, Subtract, WasmNZCVLocal, [&] { Read(Left); }, [&] { Read(Right); }, LeftSlot, RightSlot);
     if (Destination) {
       Function.LocalGet(WasmNZCVLocal);
       Function.I64ExtendI32U();
@@ -1393,7 +1610,10 @@ void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNo
 
   const auto Save = [&](IR::OrderedNodeWrapper Operand, uint32_t Local) {
     EmitValue(Function, IR, Operand, GuestEntry);
-    if (Width < 64) {
+    if (Width == 32) {
+      Function.I32WrapI64();
+      Function.I64ExtendI32U();
+    } else if (Width < 64) {
       Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
       Function.I64And();
     }
@@ -1766,24 +1986,50 @@ void LoweringContext::Op_InsertBits(IR::Ref CodeNode, const IR::IROp_Header* IRO
     EmitValue(Function, IR, Src, GuestEntry);
     NormalizeIntegerTop(Function, IROp->Size);
   } else {
+    const uint64_t WidthMask = LowBitsMask(BitWidth);
     const uint64_t FieldMask = LowBitsMask(Width);
     const uint64_t InsertMask = FieldMask << DestinationLSB;
-    EmitValue(Function, IR, Dest, GuestEntry);
-    Function.I64Const(std::bit_cast<int64_t>(~InsertMask));
-    Function.I64And();
-    EmitValue(Function, IR, Src, GuestEntry);
-    if (SourceLSB != 0) {
-      Function.I64Const(SourceLSB);
-      Function.I64ShrU();
+    const uint64_t KeepMask = (~InsertMask) & WidthMask;
+    uint64_t DestConst = 0;
+    const bool HasDestConst = TryResolveConstantValue(Dest, DestConst);
+    const uint64_t PreservedDest = DestConst & KeepMask;
+    const bool NeedDest = !HasDestConst || PreservedDest != 0;
+    if (HasDestConst) {
+      if (PreservedDest != 0) {
+        Function.I64Const(std::bit_cast<int64_t>(PreservedDest));
+      }
+    } else {
+      EmitValue(Function, IR, Dest, GuestEntry);
+      Function.I64Const(std::bit_cast<int64_t>(KeepMask));
+      Function.I64And();
     }
-    Function.I64Const(std::bit_cast<int64_t>(FieldMask));
-    Function.I64And();
-    if (DestinationLSB != 0) {
-      Function.I64Const(DestinationLSB);
-      Function.I64Shl();
+    uint64_t SrcConst = 0;
+    if (TryResolveConstantValue(Src, SrcConst)) {
+      const uint64_t ShiftedSrc = ((SrcConst >> SourceLSB) & FieldMask) << DestinationLSB;
+      Function.I64Const(std::bit_cast<int64_t>(ShiftedSrc));
+    } else {
+      EmitValue(Function, IR, Src, GuestEntry);
+      if (SourceLSB != 0) {
+        Function.I64Const(SourceLSB);
+        Function.I64ShrU();
+      }
+      // H2-w372: Skip redundant FieldMask AND when SourceLSB + Width == 64 (shift already cleared upper bits).
+      if (!(BitWidth == 64 && SourceLSB != 0 && SourceLSB + Width == 64)) {
+        Function.I64Const(std::bit_cast<int64_t>(FieldMask));
+        Function.I64And();
+      }
+      if (DestinationLSB != 0) {
+        Function.I64Const(DestinationLSB);
+        Function.I64Shl();
+      }
     }
-    Function.I64Or();
-    NormalizeIntegerTop(Function, IROp->Size);
+    if (NeedDest) {
+      Function.I64Or();
+    }
+    // H2-w372: KeepMask already zero-extends BitWidth == 32 (and 64 is full width), so NormalizeIntegerTop is redundant.
+    if (BitWidth != 32 && BitWidth != 64) {
+      NormalizeIntegerTop(Function, IROp->Size);
+    }
   }
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
@@ -1885,7 +2131,11 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
       NormalizeIntegerTop(Function, IROp->Size);
     }
   } else if (Width != BitWidth) {
-    if (Width == 32 && BitWidth == 64) {
+    // H2-w371: For 64-bit unsigned OP_BFE with LSB in [1, 63] and LSB + Width >= 64,
+    // the preceding I64ShrU(LSB) already cleared all bits above Width - 1.
+    if (BitWidth == 64 && LSB != 0 && LSB < 64 && LSB + Width >= 64) {
+      // Exact no-op: keep the shift result directly (and preserve ZExt32 tracking).
+    } else if (Width == 32 && BitWidth == 64) {
       Function.I32WrapI64();
       Function.I64ExtendI32U();
     } else {

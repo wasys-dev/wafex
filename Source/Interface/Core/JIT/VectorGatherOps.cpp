@@ -199,6 +199,60 @@ namespace {
       const uint32_t LanesToProcess = NumDataElements - DataElementOffsetStart;
       Require(static_cast<uint32_t>(IndexElementOffsetStart) + LanesToProcess <= AvailableIndexCount,
               "Wasm64 {} index range exceeds its low/high index vectors", Operation);
+      if (Restartable && Context.FastMem != nullptr) {
+        Require(Context.SystemImports != nullptr && Context.SystemImports->MemoryLoad.has_value(),
+                "Wasm64 restartable gather has no guest scalar-load import");
+        for (uint32_t DataLane = DataElementOffsetStart; DataLane < NumDataElements; ++DataLane) {
+          Require(static_cast<uint32_t>(GlobalDataLaneBase) + DataLane < 8,
+                  "Wasm64 restartable gather global data lane {} is outside a 256-bit register",
+                  static_cast<uint32_t>(GlobalDataLaneBase) + DataLane);
+        }
+        const uint64_t ScaleShift = std::countr_zero(static_cast<uint32_t>(OffsetScale));
+        const uint64_t Packed =
+          (uint64_t {DestFrameOffset} & 0xFFFFu) |
+          ((uint64_t {MaskFrameOffset} & 0xFFFFu) << 16) |
+          ((uint64_t {DataElementOffsetStart} & 0xFu) << 32) |
+          ((uint64_t {IndexElementOffsetStart} & 0xFu) << 36) |
+          ((uint64_t {NumDataElements} & 0xFu) << 40) |
+          ((ElementBits == 64 ? 1ULL : 0ULL) << 44) |
+          ((IndexBits == 64 ? 1ULL : 0ULL) << 45) |
+          ((AddrSize == IR::OpSize::i32Bit ? 1ULL : 0ULL) << 46) |
+          ((ScaleShift & 0x3ULL) << 48);
+        Context.Function.LocalGet(WasmStateParameter);
+        Context.Function.LocalGet(WasmSystemVectorLocal);
+        if (AddrBase.IsInvalid()) {
+          Context.Function.I64Const(0);
+        } else {
+          if (!AddrBase.IsImmediate()) {
+            const auto* AddressHeader = Context.IR.GetOp<IR::IROp_Header>(AddrBase);
+            Require(AddressHeader->Size == IR::OpSize::i32Bit || AddressHeader->Size == IR::OpSize::i64Bit,
+                    "Wasm64 {} base address must be an i32/i64 GPR value", Operation);
+          }
+          EmitValue(Context.Function, Context.IR, AddrBase, Context.GuestEntry);
+        }
+        EmitFPRValue(Context.Function, Context.IR, VectorIndexLow);
+        if (HasHighIndex) {
+          EmitFPRValue(Context.Function, Context.IR, VectorIndexHigh);
+        } else {
+          Context.Function.V128Const(std::array<uint8_t, 16> {});
+        }
+        Context.Function.I64Const(static_cast<int64_t>(Packed));
+        Require(Context.EmitFastMemCall(WasmFastMemKind::VectorGatherRestartable, *Context.SystemImports->MemoryLoad),
+                "Wasm64 could not emit restartable gather helper call");
+        Context.Function.LocalSet(WasmSystemVectorLocal);
+        EmitGuestMemoryFaultCheck(Context, false);
+        if (IROp->Size == IR::OpSize::i64Bit) {
+          Context.Function.LocalGet(WasmSystemVectorLocal);
+          Context.Function.I64Const(0);
+          Require(Context.Function.I64x2ReplaceLane(1), "Wasm64 {} could not clear the upper half of its 64-bit result", Operation);
+          Context.Function.LocalSet(WasmSystemVectorLocal);
+        }
+        if (DestinationLocal) {
+          Context.Function.LocalGet(WasmSystemVectorLocal);
+          Context.Function.LocalSet(*DestinationLocal);
+        }
+        return;
+      }
 
       for (uint32_t DataLane = DataElementOffsetStart, IndexElement = IndexElementOffsetStart; DataLane < NumDataElements;
            ++DataLane, ++IndexElement) {
@@ -321,6 +375,197 @@ void EmitVectorGather(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp
   }
   default: EmitUnsupported(IROp); return;
   }
+}
+
+__attribute__((minsize)) WasmCompiledInternalHelper BuildVectorGatherRestartableHelper(uint32_t FallbackLocalImport, bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::I64, CodeEmitter::ValType::V128, CodeEmitter::ValType::I64,
+                 CodeEmitter::ValType::V128, CodeEmitter::ValType::V128, CodeEmitter::ValType::I64};
+  Type.Results = {CodeEmitter::ValType::V128};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params,
+    {CodeEmitter::ValType::V128, CodeEmitter::ValType::V128, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::I32, CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  constexpr uint32_t State = 0, Incoming = 1, AddrBase = 2, IdxLo = 3, IdxHi = 4, Packed = 5;
+  constexpr uint32_t Acc = 6, MaskAcc = 7, DestOff = 8, MaskOff = 9, Addr = 10, Val = 11;
+  constexpr uint32_t DataStart = 12, IdxStart = 13, NumData = 14;
+  constexpr uint32_t ScaleShift = 15, IsElem64 = 16, IsIdx64 = 17, IsAddr32 = 18, MaskBit = 19, IdxElem = 20;
+  constexpr uint32_t FaultFlagOffset = offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData) +
+                                       offsetof(FEXCore::Core::CpuStateFrame::SynchronousFaultDataStruct, FaultToTopAndGeneratedException);
+
+  auto UnpackI64 = [&](uint32_t Shift, uint64_t Mask, uint32_t Dst) {
+    Fn.LocalGet(Packed);
+    if (Shift != 0) { Fn.I64Const(Shift); Fn.I64ShrU(); }
+    Fn.I64Const(static_cast<int64_t>(Mask));
+    Fn.I64And();
+    Fn.LocalSet(Dst);
+  };
+  auto UnpackI32 = [&](uint32_t Shift, uint64_t Mask, uint32_t Dst) {
+    Fn.LocalGet(Packed);
+    Fn.I64Const(Shift);
+    Fn.I64ShrU();
+    Fn.I64Const(static_cast<int64_t>(Mask));
+    Fn.I64And();
+    Fn.I32WrapI64();
+    Fn.LocalSet(Dst);
+  };
+
+  Fn.LocalGet(Incoming);
+  Fn.LocalSet(Acc);
+  UnpackI64(0, 0xFFFFu, DestOff);
+  UnpackI64(16, 0xFFFFu, MaskOff);
+  UnpackI32(32, 0xFu, DataStart);
+  UnpackI32(36, 0xFu, IdxStart);
+  UnpackI32(40, 0xFu, NumData);
+  UnpackI32(44, 0x1u, IsElem64);
+  UnpackI32(45, 0x1u, IsIdx64);
+  UnpackI32(46, 0x1u, IsAddr32);
+  UnpackI64(48, 0x3u, ScaleShift);
+
+  Fn.LocalGet(State);
+  Fn.LocalGet(MaskOff);
+  Fn.I64Add();
+  Require(Fn.V128Load(0, 4), "Wasm64 gather helper reload mask");
+  Fn.LocalSet(MaskAcc);
+
+  auto EmitExtractIndex = [&]() {
+    Fn.LocalGet(IsIdx64);
+    Fn.If();
+    for (uint8_t E = 0; E < 4; ++E) {
+      Fn.LocalGet(IdxElem); Fn.I32Const(E); Fn.I32Eq(); Fn.If();
+      Fn.LocalGet(E < 2 ? IdxLo : IdxHi);
+      Require(Fn.I64x2ExtractLane(E & 1), "Wasm64 gather helper extract i64 idx");
+      Fn.LocalSet(Val);
+      Fn.End();
+    }
+    Fn.Else();
+    for (uint8_t E = 0; E < 8; ++E) {
+      Fn.LocalGet(IdxElem); Fn.I32Const(E); Fn.I32Eq(); Fn.If();
+      Fn.LocalGet(E < 4 ? IdxLo : IdxHi);
+      Require(Fn.I32x4ExtractLane(E & 3), "Wasm64 gather helper extract i32 idx");
+      Fn.I64ExtendI32S();
+      Fn.LocalSet(Val);
+      Fn.End();
+    }
+    Fn.End();
+    Fn.LocalGet(Val);
+  };
+
+  for (uint8_t Lane = 0; Lane < 4; ++Lane) {
+    Fn.I32Const(Lane); Fn.LocalGet(DataStart); Fn.I32GeU();
+    Fn.If();
+    Fn.I32Const(Lane); Fn.LocalGet(NumData); Fn.I32LtU();
+    Fn.If();
+
+    Fn.LocalGet(IsElem64);
+    Fn.If();
+    if (Lane < 2) {
+      Fn.LocalGet(MaskAcc);
+      Require(Fn.I64x2ExtractLane(Lane), "Wasm64 gather helper extract i64 mask");
+      Fn.I64Const(63); Fn.I64ShrU(); Fn.I32WrapI64();
+      Fn.LocalSet(MaskBit);
+    } else {
+      Fn.I32Const(0);
+      Fn.LocalSet(MaskBit);
+    }
+    Fn.Else();
+    Fn.LocalGet(MaskAcc);
+    Require(Fn.I32x4ExtractLane(Lane), "Wasm64 gather helper extract i32 mask");
+    Fn.I32Const(31); Fn.I32ShrU();
+    Fn.LocalSet(MaskBit);
+    Fn.End();
+
+    Fn.LocalGet(MaskBit);
+    Fn.If();
+
+    Fn.LocalGet(IdxStart);
+    Fn.I32Const(Lane);
+    Fn.I32Add();
+    Fn.LocalGet(DataStart);
+    Fn.I32Sub();
+    Fn.LocalSet(IdxElem);
+
+    Fn.LocalGet(AddrBase);
+    EmitExtractIndex();
+    Fn.LocalGet(ScaleShift);
+    Fn.I64Shl();
+    Fn.I64Add();
+    Fn.LocalSet(Addr);
+    Fn.LocalGet(IsAddr32);
+    Fn.If();
+    Fn.LocalGet(Addr); Fn.I32WrapI64(); Fn.I64ExtendI32U(); Fn.LocalSet(Addr);
+    Fn.End();
+
+    Fn.LocalGet(Addr);
+    Fn.LocalGet(State);
+    Fn.LocalGet(IsElem64);
+    Fn.If();
+    Fn.I32Const(8);
+    Fn.LocalSet(MaskBit);
+    Fn.Else();
+    Fn.I32Const(4);
+    Fn.LocalSet(MaskBit);
+    Fn.End();
+    Fn.LocalGet(MaskBit);
+    Fn.Call(FallbackLocalImport);
+    Fn.LocalSet(Val);
+
+    Fn.LocalGet(State);
+    Require(Fn.I32Load8U(FaultFlagOffset), "Wasm64 gather helper check fault flag");
+    Fn.If();
+    Fn.LocalGet(Acc);
+    Fn.Return();
+    Fn.End();
+
+    Fn.LocalGet(IsElem64);
+    Fn.If();
+    if (Lane < 2) {
+      Fn.LocalGet(Acc); Fn.LocalGet(Val);
+      Require(Fn.I64x2ReplaceLane(Lane), "Wasm64 gather helper replace i64 acc");
+      Fn.LocalSet(Acc);
+    }
+    Fn.Else();
+    Fn.LocalGet(Acc); Fn.LocalGet(Val); Fn.I32WrapI64();
+    Require(Fn.I32x4ReplaceLane(Lane), "Wasm64 gather helper replace i32 acc");
+    Fn.LocalSet(Acc);
+    Fn.End();
+
+    Fn.LocalGet(State); Fn.LocalGet(DestOff); Fn.I64Add();
+    Fn.LocalGet(Acc);
+    Require(Fn.V128Store(0, 4), "Wasm64 gather helper commit dest");
+
+    Fn.LocalGet(IsElem64);
+    Fn.If();
+    if (Lane < 2) {
+      Fn.LocalGet(MaskAcc); Fn.I64Const(0);
+      Require(Fn.I64x2ReplaceLane(Lane), "Wasm64 gather helper clear i64 mask");
+      Fn.LocalSet(MaskAcc);
+    }
+    Fn.Else();
+    Fn.LocalGet(MaskAcc); Fn.I32Const(0);
+    Require(Fn.I32x4ReplaceLane(Lane), "Wasm64 gather helper clear i32 mask");
+    Fn.LocalSet(MaskAcc);
+    Fn.End();
+
+    Fn.LocalGet(State); Fn.LocalGet(MaskOff); Fn.I64Add();
+    Fn.LocalGet(MaskAcc);
+    Require(Fn.V128Store(0, 4), "Wasm64 gather helper commit mask");
+
+    Fn.End();
+    Fn.End();
+    Fn.End();
+  }
+
+  Fn.LocalGet(Acc);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 
 } // namespace FEXCore::CPU::Wasm64
