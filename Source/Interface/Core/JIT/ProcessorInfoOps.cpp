@@ -15,6 +15,16 @@ void EmitProcessorInfo(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
   const std::uint32_t DestinationLocal = LocalForRegister(Destination);
 
   auto& Function = Context.Function;
+  if (Context.PendingCarryInvert) {
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(1 << 29);
+    Function.I32Xor();
+    Function.LocalSet(WasmNZCVLocal);
+    Context.PendingCarryInvert = false;
+  }
+  if (Context.HasLocalBudget) {
+    EmitFlushLocalBudget(Function);
+  }
   EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
   EmitPublishGuestRIP(Function);
 
