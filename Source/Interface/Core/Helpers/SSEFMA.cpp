@@ -31,6 +31,7 @@ namespace {
   constexpr uint64_t F64FractionMask = UINT64_C(0x000fffffffffffff);
   constexpr uint64_t F64QuietNaNMask = UINT64_C(0x0008000000000000);
   constexpr uint64_t F128SignMask = UINT64_C(0x8000000000000000);
+  constexpr uint64_t F128F32MinimumNormalHigh = UINT64_C(0x3f81000000000000);
   constexpr uint64_t F128F64MinimumNormalHigh = UINT64_C(0x3c01000000000000);
 
   struct OperationSigns {
@@ -109,6 +110,12 @@ namespace {
 
   bool IsF128Zero(float128_t Value) {
     return (Value.v[1] & ~F128SignMask) == 0 && Value.v[0] == 0;
+  }
+
+  bool IsNonzeroTinyF32Value(float128_t Value) {
+    const uint64_t MagnitudeHigh = Value.v[1] & ~F128SignMask;
+    const bool Nonzero = MagnitudeHigh != 0 || Value.v[0] != 0;
+    return Nonzero && MagnitudeHigh < F128F32MinimumNormalHigh;
   }
 
   bool IsNonzeroTinyF64Value(float128_t Value) {
@@ -225,13 +232,14 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFMA32(FEXCore::Core::Cpu
   FixExactZeroSign(Intermediate, Left, Right, Addend, GuestRoundingMode);
   State.roundingMode = GuestRoundingMode;
   const uint32_t ResultBits = static_cast<uint32_t>(f128_to_f32(&State, Intermediate).v);
+  const bool TinyBeforeRounding = IsNonzeroTinyF32Value(Intermediate);
 
   uint32_t NewFlags = SSEFloatDetail::MXCSRFlags(State.exceptionFlags) | ExtraFlags;
   uint32_t FinalBits = ResultBits;
-  const bool UnderflowDetected = (NewFlags & MXCSRUnderflow) != 0 || IsSubnormal(ResultBits);
+  const bool UnderflowDetected = (NewFlags & MXCSRUnderflow) != 0 || TinyBeforeRounding;
   if ((MXCSR & MXCSRUnderflowMask) == 0 && UnderflowDetected) {
     NewFlags |= MXCSRUnderflow;
-  } else if ((MXCSR & MXCSRFTZ) != 0 && IsSubnormal(ResultBits)) {
+  } else if ((MXCSR & MXCSRFTZ) != 0 && TinyBeforeRounding) {
     FinalBits &= F32SignMask;
     NewFlags |= MXCSRUnderflow | MXCSRPrecision;
   }
