@@ -11,7 +11,7 @@
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
-#include <FEXCore/IR/IR.h>
+#include "Interface/IR/IR.h"
 
 #include <array>
 #include <bit>
