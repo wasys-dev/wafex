@@ -1,0 +1,26 @@
+--- a/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp
+@@ -1667,6 +1667,23 @@
+                                           : Emitter._Add(OpSize::i64Bit, Left, Right).Node;
+           Ref Zero = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
+           B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 0, Zero, Value).Node);
++        } else if ((Insn & 0xFFFFFC00u) == 0x5EE08800u || (Insn & 0xFFFFFC00u) == 0x7EE08800u ||
++                   (Insn & 0xFFFFFC00u) == 0x5EE09800u || (Insn & 0xFFFFFC00u) == 0x7EE09800u ||
++                   (Insn & 0xFFFFFC00u) == 0x5EE0A800u) { // Scalar CM{GT,GE,EQ,LE,LT} Dd, Dn, #0
++          Ref Src = Emitter._VExtractToGPR(OpSize::i128Bit, OpSize::i64Bit, B.ReadVec(Rn), 0).Node;
++          Ref Zero64 = B.Zero(OpSize::i64Bit);
++          Ref AllOnes = B.Const64(~0ULL);
++          CondClass Cond = CondClass::EQ;
++          switch (Insn & 0xFFFFFC00u) {
++            case 0x5EE08800u: Cond = CondClass::SGT; break; // CMGT
++            case 0x7EE08800u: Cond = CondClass::SGE; break; // CMGE
++            case 0x5EE09800u: Cond = CondClass::EQ;  break; // CMEQ
++            case 0x7EE09800u: Cond = CondClass::SLE; break; // CMLE
++            case 0x5EE0A800u: Cond = CondClass::SLT; break; // CMLT
++          }
++          Ref Mask = Emitter._Select(OpSize::i64Bit, OpSize::i64Bit, Cond, Src, Zero64, AllOnes, Zero64).Node;
++          Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
++          B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 0, ZeroVec, Mask).Node);
+         } else if ((Insn & 0xDFC0FC00u) == 0x5F400400u || (Insn & 0xFFC0FC00u) == 0x5F405400u) { // SSHR / USHR / SHL Dd, Dn, #imm
+           const bool Left = (Insn & (1u << 14)) != 0;
+           const bool Unsigned = (Insn & (1u << 29)) != 0;

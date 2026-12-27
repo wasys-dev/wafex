@@ -1,0 +1,43 @@
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -3211,9 +3211,18 @@
+     Ref Mask = LoadGuestXSaveMask();
+     Ref RequestedFeatures = _Bfe(OpSize, 3, 0, Mask);
+ 
++#if defined(ARCHITECTURE_wasm64)
++    // XSAVE updates XSTATE_BV only for requested components and preserves other bits;
++    // every other XSTATE_BV bit is preserved (native i9-13900KF leaves them untouched). Overwriting the
++    // whole qword cleared components saved by an earlier, wider XSAVE into the same area.
++    Ref OldHeaderBits = _LoadMemGPR(OpSize::i64Bit, Base, Constant(512), OpSize::i64Bit, MemOffsetType::SXTX, 1);
++    _StoreMemGPR(OpSize::i64Bit, _Or(OpSize::i64Bit, OldHeaderBits, RequestedFeatures), Base, Constant(512), OpSize::i8Bit,
++                 MemOffsetType::SXTX, 1);
++#else
+     // XSTATE_BV section of the header is 8 bytes in size, but we only really
+     // care about setting at most 3 bits in the first byte. We zero out the rest.
+     _StoreMemGPR(OpSize::i64Bit, RequestedFeatures, Base, Constant(512), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++#endif
+   }
+ }
+ 
+@@ -3253,6 +3262,21 @@
+     _StoreMemGPR(OpSize::i8Bit, FTW, MemBase, Constant(4), OpSize::i8Bit, MemOffsetType::SXTX, 1);
+   }
+ 
++#if defined(ARCHITECTURE_wasm64)
++  {
++    // Initialize the remaining legacy-header fields instead of exposing stale guest bytes in the
++    // save image: byte 5 (reserved) and FOP (untracked => 0), FCS + reserved (32-bit form only; FCS/FDS are
++    // deprecated and stored as 0), and FDP/FDS/reserved (untracked => 0). Matches native FXSAVE after FNINIT.
++    auto Zero = Constant(0);
++    _StoreMemGPR(OpSize::i8Bit, Zero, MemBase, Constant(5), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    _StoreMemGPR(OpSize::i16Bit, Zero, MemBase, Constant(6), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    if (!(Op->Flags & X86Tables::DecodeFlags::FLAG_REX_WIDENING)) {
++      _StoreMemGPR(OpSize::i32Bit, Zero, MemBase, Constant(12), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    }
++    _StoreMemGPR(OpSize::i64Bit, Zero, MemBase, Constant(16), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++  }
++#endif
++
+   // BYTE | 0 1 | 2 3 | 4   | 5     | 6 7 | 8 9 | a b | c d | e f |
+   // ------------------------------------------
+   //   32 | ST0/MM0                             | <R>

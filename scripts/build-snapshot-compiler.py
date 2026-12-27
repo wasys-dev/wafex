@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Build the one-shot compiler with the SDK and archives of a wasm64 FEX build."""
 import argparse
+import os
 import concurrent.futures
 import datetime
 import hashlib
@@ -241,7 +242,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                *flags[1:], "-O2", "-DWAFEX_SNAPSHOT_COMPILER=1",
                "-c", str(src), "-o", obj_path]
         compile_jobs.append(cmd)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.environ.get("WAFEX_SNAPSHOT_JOBS", "8"))) as pool:
         list(pool.map(lambda cmd: subprocess.run(cmd, cwd=root, check=True), compile_jobs))
     if link:
         line = link.read_text()
@@ -318,12 +319,12 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
 
     # Build the executor separately. Consumers need only the packaged ABI and
     # object, never FEX declarations or offsets in their own source.
-    subprocess.run(["clang-22", "--target=wasm64-unknown-unknown", "-O2", "-mbulk-memory",
+    subprocess.run([os.environ.get("WAFEX_FREESTANDING_CC", "clang-22"), "--target=wasm64-unknown-unknown", "-O2", "-mbulk-memory",
                     "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-c",
                     str(runtime / "SnapshotExecutor.c"), "-o", str(output / "executor.o")], check=True)
     shutil.copyfile(runtime / "SnapshotExecutor.h", output / "SnapshotExecutor.h")
     dispatch = core / "Dispatcher"
-    subprocess.run(["clang-22", "--target=wasm64-unknown-unknown", "-O2", "-mbulk-memory",
+    subprocess.run([os.environ.get("WAFEX_FREESTANDING_CC", "clang-22"), "--target=wasm64-unknown-unknown", "-O2", "-mbulk-memory",
                     "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-I" + str(runtime),
                     "-c", str(dispatch / "SnapshotDispatch.c"), "-o", str(output / "dispatch.o")], check=True)
     shutil.copyfile(dispatch / "SnapshotDispatch.h", output / "SnapshotDispatch.h")
@@ -334,7 +335,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                      f"-DWAFEX_EXT_CACHE_L1_WAYS={cache_l1_ways}",
                      f"-DWAFEX_EXT_CACHE_CHAIN_CAP={cache_chain_capacity}"]
     if (runtime / "ExternalCodeCacheFreestanding.c").exists():
-        subprocess.run(["clang-22", "--target=wasm64-unknown-unknown", "-O2", "-mbulk-memory",
+        subprocess.run([os.environ.get("WAFEX_FREESTANDING_CC", "clang-22"), "--target=wasm64-unknown-unknown", "-O2", "-mbulk-memory",
                         "-ffreestanding", "-DWAFEX_EXTERNAL_FREESTANDING=1", *cache_defines,
                         "-Wall", "-Wextra", "-Werror",
                         "-I" + str(runtime), "-I" + str(dispatch),
@@ -343,7 +344,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
         shutil.copyfile(runtime / "ExternalCodeCacheFreestanding.h",
                         output / "ExternalCodeCacheFreestanding.h")
     if (runtime / "ExternalCodeCacheAdapter.c").exists() and (runtime / "ExternalGuestIsa.h").exists():
-        subprocess.run(["clang-22", "--target=wasm64-unknown-unknown", "-O2", "-mbulk-memory",
+        subprocess.run([os.environ.get("WAFEX_FREESTANDING_CC", "clang-22"), "--target=wasm64-unknown-unknown", "-O2", "-mbulk-memory",
                         "-ffreestanding", "-DWAFEX_EXTERNAL_FREESTANDING=1", *cache_defines,
                         "-Wall", "-Wextra", "-Werror",
                         "-I" + str(source), "-I" + str(runtime), "-I" + str(dispatch),

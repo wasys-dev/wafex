@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: MIT
 // A single compiler instance serves bounded requests. Private SDK heap only.
-import assert from 'node:assert/strict';
-import {randomFillSync} from 'node:crypto';
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg || 'Assertion failed');
+}
+assert.equal = (actual, expected, msg) => {
+  if (!Object.is(actual, expected)) throw new Error(msg || `Expected ${String(actual)} === ${String(expected)}`);
+};
+function randomFillSync(target) {
+  for (let off = 0; off < target.byteLength; off += 65536) {
+    globalThis.crypto.getRandomValues(target.subarray(off, Math.min(off + 65536, target.byteLength)));
+  }
+}
 import {adaptRegisterBlock, adaptMemoryBlock} from './snapshot-block.mjs';
 
 // Reject unknown operations before installation. Memory profiles admit
@@ -232,8 +241,10 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       if (hasMemory) assert(limit <= (wantMultiblock ? 64 : 32));
       received=false;
       busy=true;
+      let inWasm = true;
       try {
         const status=e.WafexCompileSnapshot();
+        if (status===0 || status===4) inWasm = false;
         if (status===4) {
           assert(dispatch && remaining<15 && input.length===remaining && !result && !operations.size);
           return {needPage:address+BigInt(remaining)};
@@ -289,7 +300,9 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
                            : adaptRegisterBlock(result.block,pages);
         return {block,telemetry:result.telemetry};
       } catch (err) {
-        closed=true; // A trapped compiler must not be reused.
+        if (inWasm || err instanceof WebAssembly.RuntimeError) {
+          closed=true; // A trapped or aborted compiler must not be reused.
+        }
         throw err;
       } finally {
         busy=false;

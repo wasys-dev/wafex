@@ -1,0 +1,36 @@
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -284,8 +284,16 @@
+ }
+ 
+ void OpDispatchBuilder::VectorALUOp(OpcodeArgs, IROps IROp, IR::OpSize ElementSize) {
+   const auto Size = OpSizeFromSrc(Op);
++#if defined(ARCHITECTURE_wasm64)
++  // Legacy packed SSE ALU memory operands require 16-byte alignment. Check
++  // before loading so a misaligned operand raises #GP before a possible #PF.
++  // MMX uses m64. VEX ALU and unaligned moves use different dispatchers.
++  if (Size == OpSize::i128Bit && IsOperandMem(Op->Src[0], true)) {
++    _WasmCheckAlignment(MakeSegmentAddress(Op, Op->Src[0]), 16);
++  }
++#endif
+   Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+   Ref Dest = LoadSourceFPR(Op, Op->Dest, Op->Flags);
+ 
+   DeriveOp(ALUOp, IROp, _VAdd(Size, ElementSize, Dest, Src));
+@@ -332,8 +340,16 @@
+ }
+ 
+ void OpDispatchBuilder::VectorALUROp(OpcodeArgs, IROps IROp, IR::OpSize ElementSize) {
+   const auto Size = OpSizeFromSrc(Op);
++#if defined(ARCHITECTURE_wasm64)
++  // Legacy packed SSE ALU memory operands require 16-byte alignment. Check
++  // before loading so a misaligned operand raises #GP before a possible #PF.
++  // MMX uses m64. VEX ALU and unaligned moves use different dispatchers.
++  if (Size == OpSize::i128Bit && IsOperandMem(Op->Src[0], true)) {
++    _WasmCheckAlignment(MakeSegmentAddress(Op, Op->Src[0]), 16);
++  }
++#endif
+   Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+   Ref Dest = LoadSourceFPR(Op, Op->Dest, Op->Flags);
+ 
+   DeriveOp(ALUOp, IROp, _VAdd(Size, ElementSize, Src, Dest));

@@ -1,0 +1,12 @@
+--- a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
+@@ -316,6 +316,9 @@
+   case OP_LOADMEMTSO:
+   case OP_WASMLOADMEM:
+   case OP_WASMLOADMEMTSO:
++  case OP_STOREMEM:
++  case OP_STOREMEMPAIR:
++  case OP_STOREMEMTSO:
+   case OP_ATOMICSWAP:
+   case OP_ATOMICFETCHADD:
+   case OP_ATOMICFETCHSUB:

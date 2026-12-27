@@ -1,0 +1,14 @@
+--- a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
+@@ -311,6 +311,11 @@
+ 
+   case OP_LOADNZCV: return FlagInfo::Pack({.Read = FLAG_NZCV});
+ #if defined(ARCHITECTURE_wasm64)
++  case OP_LOADMEM:
++  case OP_LOADMEMPAIR:
++  case OP_LOADMEMTSO:
++  case OP_WASMLOADMEM:
++  case OP_WASMLOADMEMTSO:
+   case OP_ATOMICSWAP:
+   case OP_ATOMICFETCHADD:
+   case OP_ATOMICFETCHSUB:

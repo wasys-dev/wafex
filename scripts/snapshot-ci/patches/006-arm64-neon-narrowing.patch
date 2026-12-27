@@ -1,0 +1,116 @@
+--- a/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp
+@@ -1340,10 +1340,61 @@
+                         : Emitter._VAbs(OpSize::i128Bit, ElemSz, B.ReadVec(Rn)).Node;
+           if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
+           B.WriteVec(Rd, V);
+-        } else if ((Insn & 0xBF3FFC00u) == 0x0E212800u) { // XTN (narrow low half of each element)
++        } else if ((Insn & 0xBF3FFC00u) == 0x0E212800u && SizeBits < 3u) { // XTN / XTN2 (narrow low half of each element)
+           OpSize NarrowElem = (SizeBits == 0u) ? OpSize::i16Bit : (SizeBits == 1u) ? OpSize::i32Bit : OpSize::i64Bit;
+-          B.WriteVec(Rd, Emitter._VUShrNI(OpSize::i128Bit, NarrowElem, B.ReadVec(Rn), 0).Node);
++          Ref Narrowed = Emitter._VUShrNI(OpSize::i128Bit, NarrowElem, B.ReadVec(Rn), 0).Node;
++          Ref Res = Q ? Emitter._VInsElement(OpSize::i128Bit, OpSize::i64Bit, 1, 0, B.ReadVec(Rd), Narrowed).Node : Narrowed;
++          B.WriteVec(Rd, Res);
++        } else if ((Insn & 0xBF3FFC00u) == 0x2E212800u && SizeBits < 2u) { // SQXTUN / SQXTUN2
++          OpSize SrcElem = (SizeBits == 0u) ? OpSize::i16Bit : OpSize::i32Bit;
++          Ref Zero = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
++          Ref Narrowed = Emitter._VSQXTUNPair(OpSize::i128Bit, SrcElem, B.ReadVec(Rn), Zero).Node;
++          Ref Res = Q ? Emitter._VInsElement(OpSize::i128Bit, OpSize::i64Bit, 1, 0, B.ReadVec(Rd), Narrowed).Node : Narrowed;
++          B.WriteVec(Rd, Res);
++        } else if ((Insn & 0x9F3FFC00u) == 0x0E214800u && SizeBits < 2u) { // SQXTN / SQXTN2 / UQXTN / UQXTN2
++          OpSize SrcElem = (SizeBits == 0u) ? OpSize::i16Bit : OpSize::i32Bit;
++          Ref Narrowed;
++          if (!U) {
++            Narrowed = Emitter._VSQXTN(OpSize::i128Bit, SrcElem, B.ReadVec(Rn)).Node;
++          } else {
++            uint64_t MaxVal = (SizeBits == 0u) ? 0xFFULL : 0xFFFFULL;
++            Ref MaxVec = Emitter._VDupFromGPR(OpSize::i128Bit, SrcElem, B.Const32(static_cast<uint32_t>(MaxVal))).Node;
++            Ref Clamped = Emitter._VUMin(OpSize::i128Bit, SrcElem, B.ReadVec(Rn), MaxVec).Node;
++            Narrowed = Emitter._VUShrNI(OpSize::i128Bit, SrcElem, Clamped, 0).Node;
++          }
++          Ref Res = Q ? Emitter._VInsElement(OpSize::i128Bit, OpSize::i64Bit, 1, 0, B.ReadVec(Rd), Narrowed).Node : Narrowed;
++          B.WriteVec(Rd, Res);
++        } else if (((Insn & 0xBF20FC00u) == 0x0E204000u || (Insn & 0xBF20FC00u) == 0x0E206000u) && SizeBits < 3u) { // ADDHN/ADDHN2/SUBHN/SUBHN2
++          bool IsSub = ((Insn >> 13) & 1u) != 0u;
++          OpSize WideElem = (SizeBits == 0u) ? OpSize::i16Bit : (SizeBits == 1u) ? OpSize::i32Bit : OpSize::i64Bit;
++          uint8_t Shift = static_cast<uint8_t>(8u << SizeBits);
++          Ref Combined = IsSub ? Emitter._VSub(OpSize::i128Bit, WideElem, B.ReadVec(Rn), B.ReadVec(Rm)).Node
++                               : Emitter._VAdd(OpSize::i128Bit, WideElem, B.ReadVec(Rn), B.ReadVec(Rm)).Node;
++          Ref Res = Q ? Emitter._VUShrNI2(OpSize::i128Bit, WideElem, B.ReadVec(Rd), Combined, Shift).Node
++                      : Emitter._VUShrNI(OpSize::i128Bit, WideElem, Combined, Shift).Node;
++          B.WriteVec(Rd, Res);
+         } else if ((Insn & 0xBF80FC00u) == 0x0F008400u && ((Insn >> 19) & 0xFu) != 0u) { // SHRN
++          // (and SHRN2 when Q=1)
++          uint32_t ImmH = (Insn >> 19) & 0xFu;
++          uint32_t ImmB = (Insn >> 16) & 0x7u;
++          uint32_t Imm7 = (ImmH << 3) | ImmB;
++          OpSize NarrowElem = OpSize::i16Bit;
++          uint32_t Shift = 0;
++          if (ImmH == 1u) {
++            NarrowElem = OpSize::i16Bit;
++            Shift = 16u - Imm7;
++          } else if (ImmH <= 3u) {
++            NarrowElem = OpSize::i32Bit;
++            Shift = 32u - Imm7;
++          } else {
++            NarrowElem = OpSize::i64Bit;
++            Shift = 64u - Imm7;
++          }
++          Ref Res = Q
++            ? Emitter._VUShrNI2(OpSize::i128Bit, NarrowElem, B.ReadVec(Rd), B.ReadVec(Rn), static_cast<uint8_t>(Shift)).Node
++            : Emitter._VUShrNI(OpSize::i128Bit, NarrowElem, B.ReadVec(Rn), static_cast<uint8_t>(Shift)).Node;
++          B.WriteVec(Rd, Res);
++        } else if ((Insn & 0xBF80FC00u) == 0x0F008C00u && ((Insn >> 19) & 0xFu) != 0u) { // RSHRN / RSHRN2
+           uint32_t ImmH = (Insn >> 19) & 0xFu;
+           uint32_t ImmB = (Insn >> 16) & 0x7u;
+           uint32_t Imm7 = (ImmH << 3) | ImmB;
+@@ -1359,7 +1410,9 @@
+             NarrowElem = OpSize::i64Bit;
+             Shift = 64u - Imm7;
+           }
+-          B.WriteVec(Rd, Emitter._VUShrNI(OpSize::i128Bit, NarrowElem, B.ReadVec(Rn), static_cast<uint8_t>(Shift)).Node);
++          Ref Narrowed = Emitter._VRSHRN(OpSize::i128Bit, NarrowElem, B.ReadVec(Rn), static_cast<uint8_t>(Shift)).Node;
++          Ref Res = Q ? Emitter._VInsElement(OpSize::i128Bit, OpSize::i64Bit, 1, 0, B.ReadVec(Rd), Narrowed).Node : Narrowed;
++          B.WriteVec(Rd, Res);
+         } else if ((Insn & 0xFFE08400u) == 0x6E000400u) { // INS (element): Vd.T[dst] = Vn.T[src]
+           uint32_t Imm5 = (Insn >> 16) & 0x1Fu;
+           uint32_t Imm4 = (Insn >> 11) & 0xFu;
+@@ -1551,6 +1604,13 @@
+             Ref Lane0 = Emitter._VExtractToGPR(OpSize::i128Bit, FpSz, Raw, 0).Node;
+             Res = Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, ZeroVec, Lane0).Node;
+           }
++          else if (Opc == 8u) { // FNMUL: -(a * b)
++            Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
++            Ref Prod = Emitter._VFMulScalarInsert(OpSize::i128Bit, FpSz, V1, V2, true).Node;
++            Ref Neg = Emitter._VFNeg(OpSize::i128Bit, FpSz, Prod).Node;
++            Ref Lane0 = Emitter._VExtractToGPR(OpSize::i128Bit, FpSz, Neg, 0).Node;
++            Res = Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, ZeroVec, Lane0).Node;
++          }
+           else Handled = false;
+           if (Res) B.WriteVec(Rd, Res);
+         } else if ((Insn & 0x5F207C00u) == 0x1E204000u && (FType == 0u || FType == 1u)) { // FP 1-source
+@@ -1576,8 +1636,8 @@
+             B.WriteVec(Rd, Emitter._Float_FToF(OpSize::i64Bit, OpSize::i32Bit, V1, true).Node);
+           } else if (Opc == 12u) { // FRINTA
+             B.WriteVec(Rd, RoundTiesAway(V1, FpSz));
+-          } else if ((Opc >= 8u && Opc <= 11u) || Opc == 15u) { // FRINTN, FRINTP, FRINTM, FRINTZ, FRINTI
+-            IR::RoundMode Mode = (Opc == 15u) ? IR::RoundMode::Host
++          } else if ((Opc >= 8u && Opc <= 11u) || Opc == 14u || Opc == 15u) { // FRINTN, FRINTP, FRINTM, FRINTZ, FRINTX, FRINTI
++            IR::RoundMode Mode = (Opc == 14u || Opc == 15u) ? IR::RoundMode::Host
+                                : (Opc == 8u) ? IR::RoundMode::Nearest
+                                : (Opc == 9u) ? IR::RoundMode::PosInfinity
+                                : (Opc == 10u) ? IR::RoundMode::NegInfinity
+@@ -1684,6 +1744,13 @@
+           Ref Mask = Emitter._Select(OpSize::i64Bit, OpSize::i64Bit, Cond, Src, Zero64, AllOnes, Zero64).Node;
+           Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
+           B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 0, ZeroVec, Mask).Node);
++        } else if ((Insn & 0xFFA0FC00u) == 0x7EA0D400u) { // Scalar FABD Sd/Dd, Sn/Dn, Sm/Dm: |a - b|
++          OpSize Elem = ((Insn >> 22) & 1u) ? OpSize::i64Bit : OpSize::i32Bit;
++          Ref Diff = Emitter._VFSubScalarInsert(OpSize::i128Bit, Elem, B.ReadVec(Rn), B.ReadVec(Rm), true).Node;
++          Ref Abs = Emitter._VFAbs(OpSize::i128Bit, Elem, Diff).Node;
++          Ref Lane0 = Emitter._VExtractToGPR(OpSize::i128Bit, Elem, Abs, 0).Node;
++          Ref Zero = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
++          B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, Elem, 0, Zero, Lane0).Node);
+         } else if ((Insn & 0xDFC0FC00u) == 0x5F400400u || (Insn & 0xFFC0FC00u) == 0x5F405400u) { // SSHR / USHR / SHL Dd, Dn, #imm
+           const bool Left = (Insn & (1u << 14)) != 0;
+           const bool Unsigned = (Insn & (1u << 29)) != 0;

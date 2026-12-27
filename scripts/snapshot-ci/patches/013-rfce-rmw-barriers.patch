@@ -1,0 +1,26 @@
+--- a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
+@@ -555,8 +555,23 @@
+   }
+ 
+   // Iterate the block in reverse
++#if defined(ARCHITECTURE_wasm64)
++  bool SawStoreMemTSOInInsn = false;
++#endif
+   while (true) {
+     auto [CodeNode, IROp] = CodeLast();
++#if defined(ARCHITECTURE_wasm64)
++    if (IROp->Op == IR::OP_GUESTOPCODE) {
++      SawStoreMemTSOInInsn = false;
++    } else if (IROp->Op == IR::OP_STOREMEMTSO) {
++      SawStoreMemTSOInInsn = true;
++    } else if (IROp->Op == IR::OP_WASMLOADMEMTSO && SawStoreMemTSOInInsn) {
++      // Preserve all prefix flags across non-LOCK scalar GPR RMW loads so a
++      // write-intent #PF at RMW_PC commits exact architectural RFLAGS.
++      SawStoreMemTSOInInsn = false;
++      FlagsRead = FLAG_ALL;
++    }
++#endif
+ 
+     // Optimizing flags can cause earlier flag reads to become dead but dead
+     // flag reads should not impede optimiation of earlier dead flag writes.
