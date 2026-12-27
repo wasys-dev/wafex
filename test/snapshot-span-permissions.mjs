@@ -149,6 +149,16 @@ const CHECK3_CASES = [
   ['movnt_mov_add32_high_addr', '660fe70789fe83c620660fe70e4883e90175edc3', 0x20],
 ];
 
+// Check 4 (Z3-w351): Single-instruction cross-page vector/pair stores (P0 RW -> P1 RO)
+// must fault cleanly without writing any torn bytes to P0.
+const CHECK4_CASES = [
+  ['vmovdqu_ymm_cross_ff0', 'c5fe7f07c3', 0xff0n],
+  ['vmovdqu_ymm_cross_fe1', 'c5fe7f07c3', 0xfe1n],
+  ['vmovups_ymm_cross_ff0', 'c5fc1107c3', 0xff0n],
+  ['movdqu_xmm_cross_ff8',  'f30f7f07c3', 0xff8n],
+  ['movups_xmm_cross_ff8',  '0f1107c3',   0xff8n],
+];
+
 const CHECK2_CASES = [
   ['movdqa_1',             '660f7f07c3'],
   ['movaps_1',             '0f2907c3'],
@@ -188,6 +198,9 @@ async function main() {
     check3_passed: 0,
     check3_total: 0,
     check3_failed: [],
+    check4_passed: 0,
+    check4_total: 0,
+    check4_failed: [],
   };
 
   for (const [arch, w32] of [['w64', false], ['w32', true]]) {
@@ -414,6 +427,120 @@ async function main() {
         report.check3_passed++;
       }
     }
+
+    // Check 4: Cross-page RW->RO single-instruction vector/pair stores (zero torn bytes on P0).
+    const C4_P1 = P0 + 0x1000n;
+    const C4_HOST_P0 = HOST_DATA;
+    const C4_HOST_P1 = HOST_DATA + 0x1000;
+    const C4_HOST_STACK = HOST_DATA + 0x2000;
+    const C4_SENT = 0x1122334455667788n;
+    if (new Set([hashSlot(P0), hashSlot(C4_P1), hashSlot(STACK_VA)]).size !== 3) {
+      throw new Error('Check 4 P0, P1, and STACK_VA collided in page cache');
+    }
+    for (const inlineTlb of [false, true]) {
+      for (const [name, hex, pageOff] of CHECK4_CASES) {
+        const bytes = Buffer.from(hex, 'hex');
+        const res = sc.compile(0x401000n, bytes, 64, pages, { hoistFastMem: true, multiblock: true, inlineTlb });
+        const raw = w32 ? patchMem32ImportShared(res.block) : res.block;
+        report.check4_total++;
+        if (!WebAssembly.validate(raw)) {
+          report.check4_failed.push({ arch, inlineTlb, name, error: 'INVALID_WASM' });
+          continue;
+        }
+        const bm = await WebAssembly.compile(raw);
+        const mem = w32
+          ? new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true })
+          : new WebAssembly.Memory({ initial: 128n, maximum: 128n, address: 'i64' });
+        const dv = new DataView(mem.buffer);
+        setPageEntry(dv, P0, C4_HOST_P0, 3, EPOCH);
+        setPageEntry(dv, C4_P1, C4_HOST_P1, 1, EPOCH);
+        setPageEntry(dv, STACK_VA, C4_HOST_STACK, 3, EPOCH);
+        for (let off = 0xfe0; off < 0x1020; off += 8) {
+          dv.setBigUint64(C4_HOST_P0 + off, C4_SENT, true);
+        }
+        dv.setBigUint64(C4_HOST_STACK, RET_RIP, true);
+        dv.setBigUint64(Number(FRAME) + OFF_RIP, 0x401000n, true);
+        dv.setBigUint64(Number(FRAME) + OFF_GPR + 4 * 8, STACK_VA, true);
+        dv.setBigUint64(Number(FRAME) + OFF_GPR + 7 * 8, P0 + pageOff, true);
+        dv.setBigUint64(Number(FRAME) + OFF_XMM + 0, PAT0_LO, true);
+        dv.setBigUint64(Number(FRAME) + OFF_XMM + 8, PAT0_HI, true);
+        dv.setBigUint64(Number(FRAME) + OFF_XMM + 16, PAT1_LO, true);
+        dv.setBigUint64(Number(FRAME) + OFF_XMM + 24, PAT1_HI, true);
+        dv.setBigUint64(Number(FRAME) + OFF_PCACHE, BigInt(PAGE_CACHE_BASE), true);
+        dv.setBigUint64(Number(FRAME) + OFF_EPOCH, (EPOCH << 32n) | 1n, true);
+        dv.setUint32(Number(FRAME) + OFF_BUDGET, 50000, true);
+
+        const spanWritable = (addr, len) => {
+          const start = BigInt(addr);
+          const n = BigInt(len);
+          if (n <= 0n) return true;
+          let cur = start;
+          const end = start + n;
+          while (cur < end) {
+            const page = cur & ~0xfffn;
+            if (page !== P0) {
+              dv.setUint8(Number(FRAME) + OFF_FAULT, 1);
+              return false;
+            }
+            const nextPage = page + 0x1000n;
+            cur = nextPage < end ? nextPage : end;
+          }
+          return true;
+        };
+        const bridge = buildVecBridge(
+          mem,
+          () => { dv.setUint8(Number(FRAME) + OFF_FAULT, 1); return null; },
+          (addr, data) => {
+            if (!spanWritable(addr, data.length)) return;
+            const u = new Uint8Array(mem.buffer);
+            u.set(data, C4_HOST_P0 + Number(BigInt(addr) - P0));
+          },
+          w32
+        );
+        const env = {
+          memory: mem,
+          WafexMemoryLoad: () => { dv.setUint8(Number(FRAME) + OFF_FAULT, 1); return 0n; },
+          WafexMemoryStore: (addr, val, _f, width) => {
+            const w = Number(width);
+            if (w > 8 && w <= 1024) {
+              spanWritable(addr, w);
+              return;
+            }
+            if (!spanWritable(addr, w)) return;
+            const off = C4_HOST_P0 + Number(BigInt(addr) - P0);
+            const v = BigInt.asUintN(64, BigInt(val));
+            for (let i = 0; i < w; i++) {
+              dv.setUint8(off + i, Number((v >> BigInt(i * 8)) & 0xffn));
+            }
+          },
+          WafexMemoryAtomic: () => { dv.setUint8(Number(FRAME) + OFF_FAULT, 1); return 0n; },
+          WafexMemoryLoadVector: bridge.load_vec,
+          WafexMemoryStoreVector: bridge.store_vec,
+          WafexFastMemProbeReadSpan: () => 0n,
+          WafexFastMemProbeWriteSpan: () => 0n,
+        };
+        const impObj = {};
+        for (const imp of WebAssembly.Module.imports(bm)) {
+          impObj[imp.module] ??= {};
+          impObj[imp.module][imp.name] = env[imp.name] ?? (() => 0);
+        }
+        const inst = await WebAssembly.instantiate(bm, impObj);
+        inst.exports.run(FRAME);
+        const fault = dv.getUint8(Number(FRAME) + OFF_FAULT);
+        let torn = false;
+        for (let off = 0xfe0; off < 0x1020; off += 8) {
+          if (dv.getBigUint64(C4_HOST_P0 + off, true) !== C4_SENT) {
+            torn = true;
+            break;
+          }
+        }
+        if (fault === 0 || torn) {
+          report.check4_failed.push({ arch, inlineTlb, name, error: `fault=${fault} torn=${torn}` });
+        } else {
+          report.check4_passed++;
+        }
+      }
+    }
   }
 
   if (OUT_JSON) {
@@ -421,15 +548,16 @@ async function main() {
     fs.writeFileSync(OUT_JSON, JSON.stringify(report, null, 2) + '\n');
   }
 
-  const ok = report.check1_leaked === 0 && report.check2_invalid.length === 0 && report.check3_failed.length === 0;
+  const ok = report.check1_leaked === 0 && report.check2_invalid.length === 0 && report.check3_failed.length === 0 && report.check4_failed.length === 0;
   if (ok) {
-    console.log(`Z2_W374_GATE_OK sha256=${compSha.slice(0, 16)}... check1=${report.check1_passed}/${report.check1_total} leaked=0 check2=${report.check2_valid}/${report.check2_total} invalid=0 check3=${report.check3_passed}/${report.check3_total} failed=0`);
+    console.log(`Z2_W374_GATE_OK sha256=${compSha.slice(0, 16)}... check1=${report.check1_passed}/${report.check1_total} leaked=0 check2=${report.check2_valid}/${report.check2_total} invalid=0 check3=${report.check3_passed}/${report.check3_total} failed=0 check4=${report.check4_passed}/${report.check4_total} failed=0`);
     process.exit(0);
   } else {
-    console.error(`Z2_W374_GATE_FAIL sha256=${compSha.slice(0, 16)}... check1=${report.check1_passed}/${report.check1_total} leaked=${report.check1_leaked} check2=${report.check2_valid}/${report.check2_total} invalid=${report.check2_invalid.length} check3=${report.check3_passed}/${report.check3_total} failed=${report.check3_failed.length}`);
+    console.error(`Z2_W374_GATE_FAIL sha256=${compSha.slice(0, 16)}... check1=${report.check1_passed}/${report.check1_total} leaked=${report.check1_leaked} check2=${report.check2_valid}/${report.check2_total} invalid=${report.check2_invalid.length} check3=${report.check3_passed}/${report.check3_total} failed=${report.check3_failed.length} check4=${report.check4_passed}/${report.check4_total} failed=${report.check4_failed.length}`);
     for (const c of report.check1_cases) if (!c.ok) console.error(`  CHECK1_LEAK ${c.arch} ${c.name}: ${c.reason}`);
     for (const e of report.check2_invalid) console.error(`  CHECK2_INVALID ${e.arch} inlineTlb=${e.inlineTlb} ${e.name}: ${e.error}`);
     for (const e of report.check3_failed) console.error(`  CHECK3_FAIL ${e.arch} ${e.name}: ${e.error}`);
+    for (const e of report.check4_failed) console.error(`  CHECK4_FAIL ${e.arch} inlineTlb=${e.inlineTlb} ${e.name}: ${e.error}`);
     process.exit(1);
   }
 }
