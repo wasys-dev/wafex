@@ -7,6 +7,7 @@ $end_info$
 */
 
 #include "Thunks.h"
+#include "Tools/LinuxEmulation/ThunkHelpers.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
 #if defined(ARCHITECTURE_wasm64)
@@ -28,6 +29,7 @@ $end_info$
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <dlfcn.h>
 #include <string_view>
 
@@ -135,7 +137,7 @@ struct ThunkHandler_impl final : public FEX::HLE::ThunkHandler {
 #if defined(ARCHITECTURE_wasm64)
   FEXCore::CPU::WasmCallbackRegistry CallbackRegistry {WAFEX_MAX_MEMORY_PAGES};
 #else
-  uint8_t* HostTrampolineInstanceDataPtr;
+  uint8_t* HostTrampolineInstanceDataPtr = nullptr;
   size_t HostTrampolineInstanceDataAvailable = 0;
 #endif
 
@@ -182,6 +184,7 @@ struct ThunkHandler_impl final : public FEX::HLE::ThunkHandler {
   }
 
   void AppendThunkDefinitions(std::span<const FEXCore::IR::ThunkDefinition> Definitions) override {
+    std::lock_guard lk(ThunksMutex);
     for (auto& Definition : Definitions) {
       Thunks.emplace(Definition.Sum, Definition.ThunkFunction);
     }
@@ -193,7 +196,7 @@ private:
   // Bits in a SHA256 sum are already randomly distributed, so truncation yields a suitable hash function
   struct TruncatingSHA256Hash {
     size_t operator()(const FEXCore::IR::SHA256Sum& SHA256Sum) const noexcept {
-      return (const size_t&)SHA256Sum;
+      return HashSHA256Truncating(SHA256Sum);
     }
   };
 
@@ -225,6 +228,9 @@ private:
 };
 
 void ThunkHandler_impl::LoadLib(std::string_view Name) {
+  if (!IsValidThunkLibraryName(Name)) {
+    ERROR_AND_DIE_FMT("LoadLib: Invalid thunk library name '{}'", Name);
+  }
   auto SOName = ThunkHostLibsPath();
   while (SOName.ends_with('/')) {
     SOName.pop_back();
@@ -235,7 +241,8 @@ void ThunkHandler_impl::LoadLib(std::string_view Name) {
 
   auto Handle = dlopen(SOName.c_str(), RTLD_LOCAL | RTLD_NOW);
   if (!Handle) {
-    ERROR_AND_DIE_FMT("LoadLib: Failed to dlopen thunk library {}: {}", SOName, dlerror());
+    const char* Err = dlerror();
+    ERROR_AND_DIE_FMT("LoadLib: Failed to dlopen thunk library {}: {}", SOName, Err ? Err : "unknown error");
   }
 
   // Library names often include dashes, which may not be used in C++ identifiers.
@@ -251,11 +258,13 @@ void ThunkHandler_impl::LoadLib(std::string_view Name) {
   ExportEntry* (*InitFN)();
   (void*&)InitFN = dlsym(Handle, InitSym.c_str());
   if (!InitFN) {
+    dlclose(Handle);
     ERROR_AND_DIE_FMT("LoadLib: Failed to find export {}", InitSym);
   }
 
   auto Exports = InitFN();
   if (!Exports) {
+    dlclose(Handle);
     ERROR_AND_DIE_FMT("LoadLib: Failed to initialize thunk library {}. "
                       "Check if the corresponding host library is installed "
                       "or disable thunking of this library.",
@@ -275,6 +284,9 @@ void ThunkHandler_impl::LoadLib(std::string_view Name) {
     LogMan::Msg::DFmt("Loaded {} syms", i);
   }
 
+  if (!ThreadObject) {
+    ERROR_AND_DIE_FMT("LoadLib: Attempted to trigger guest wrapper load without TLS state");
+  }
   _SyscallHandler->TriggerGuestLibWrapperCodeCacheLoad(*ThreadObject->Thread, ThreadObject->Thread->CurrentFrame->State.rip);
 }
 
@@ -356,9 +368,12 @@ MakeHostTrampolineForGuestFunction(void* HostPacker, uintptr_t GuestTarget, uint
   LogMan::Msg::DFmt("Thunks: Adding host trampoline for guest function {:#x} via unpacker {:#x}", GuestTarget, GuestUnpacker);
 
   const auto HostToGuestTrampolineSize = __stop_HostToGuestTrampolineTemplate - __start_HostToGuestTrampolineTemplate;
+  constexpr size_t allocation_step = 16 * 1024;
+  LOGMAN_THROW_A_FMT(HostToGuestTrampolineSize > 0 && static_cast<size_t>(HostToGuestTrampolineSize) <= allocation_step,
+                     "Invalid HostToGuestTrampolineTemplate size {}", HostToGuestTrampolineSize);
+  const size_t TrampolineSize = static_cast<size_t>(HostToGuestTrampolineSize);
 
-  if (ThunkHandler->HostTrampolineInstanceDataAvailable < HostToGuestTrampolineSize) {
-    const auto allocation_step = 16 * 1024;
+  if (ThunkHandler->HostTrampolineInstanceDataAvailable < TrampolineSize) {
     ThunkHandler->HostTrampolineInstanceDataAvailable = allocation_step;
     ThunkHandler->HostTrampolineInstanceDataPtr = (uint8_t*)mmap(0, ThunkHandler->HostTrampolineInstanceDataAvailable,
                                                                  PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -367,9 +382,9 @@ MakeHostTrampolineForGuestFunction(void* HostPacker, uintptr_t GuestTarget, uint
   }
 
   auto HostTrampoline = reinterpret_cast<HostToGuestTrampolinePtr*>(ThunkHandler->HostTrampolineInstanceDataPtr);
-  ThunkHandler->HostTrampolineInstanceDataAvailable -= HostToGuestTrampolineSize;
-  ThunkHandler->HostTrampolineInstanceDataPtr += HostToGuestTrampolineSize;
-  memcpy(HostTrampoline, (void*)&HostToGuestTrampolineTemplate, HostToGuestTrampolineSize);
+  ThunkHandler->HostTrampolineInstanceDataAvailable -= TrampolineSize;
+  ThunkHandler->HostTrampolineInstanceDataPtr += TrampolineSize;
+  memcpy(HostTrampoline, (void*)&HostToGuestTrampolineTemplate, TrampolineSize);
   GetInstanceInfo(HostTrampoline) = TrampolineInstanceInfo {
     .HostPacker = HostPacker, .CallCallback = (uintptr_t)&ThunkHandler_impl::CallCallback, .GuestUnpacker = GuestUnpacker, .GuestTarget = GuestTarget};
 
@@ -531,6 +546,9 @@ namespace ThunkFunctions {
    * returned from thunked APIs can safely be called by the guest.
    */
   void LinkAddressToGuestFunction(void* argsv) {
+    if (!ThreadObject) {
+      ERROR_AND_DIE_FMT("LinkAddressToGuestFunction: Attempted to link thunk without TLS state");
+    }
 #if defined(ARCHITECTURE_wasm64)
     // The guest thunk ABI uses two fixed uint64_t fields on both guest modes.
     struct GuestArgs64 {

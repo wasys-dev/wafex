@@ -332,12 +332,14 @@ public:
     EntryAddress = Entry;
 
     if (!BuildProtectionRuns(Error) || !MapSegments(Error)) {
+      Unmap();
       return false;
     }
     for (const auto& Segment : Segments) {
       if (Segment.FileSize != 0 &&
           !ReadExact(Parser.fd, reinterpret_cast<void*>(static_cast<uintptr_t>(Segment.Address)),
                      Segment.FileSize, Segment.FileOffset)) {
+        Unmap();
         Error = SystemError("could not read the complete PT_LOAD file contents");
         return false;
       }
@@ -348,6 +350,7 @@ public:
     }
     for (const auto& Run : ProtectionRuns) {
       if (mprotect(reinterpret_cast<void*>(Run.Start), Run.End - Run.Start, Run.Protection) == -1) {
+        Unmap();
         Error = SystemError("could not set PT_LOAD page permissions");
         return false;
       }
@@ -408,6 +411,8 @@ private:
   struct ScopedFD {
     explicit ScopedFD(int FD)
       : Value {FD} {}
+    ScopedFD(const ScopedFD&) = delete;
+    ScopedFD& operator=(const ScopedFD&) = delete;
     ~ScopedFD() {
       if (Value != -1) {
         close(Value);
@@ -743,6 +748,10 @@ private:
   }
 
   bool BuildProtectionRuns(std::string& Error) {
+    if (ProtectionEvents.empty()) {
+      Error = "ELF input has no PT_LOAD protection events";
+      return false;
+    }
     std::sort(ProtectionEvents.begin(), ProtectionEvents.end(), [](const auto& A, const auto& B) {
       if (A.Address != B.Address) {
         return A.Address < B.Address;
