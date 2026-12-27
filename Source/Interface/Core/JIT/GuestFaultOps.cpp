@@ -65,22 +65,26 @@ void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, boo
     Function.LocalGet(WasmStateParameter);
     Function.I32Const(static_cast<int32_t>(Context.CurrentBlockCompletedInsns));
     Require(Function.I32Store(SnapshotCompleted, 2), "Wasm64 could not store GuestFault SnapshotCompleted");
-    if (Context.PendingCarryInvert) {
-      // Match EmitSnapshotFault() (GuestMemoryOps.cpp:145): normalize lazy CF
-      // on the returning fault edge without mutating the continuing hot path.
-      Function.LocalGet(WasmNZCVLocal);
-      Function.I32Const(1 << 29);
-      Function.I32Xor();
-      Function.LocalSet(WasmNZCVLocal);
-    }
     if (PublishRIP && Context.PendingGuestRIP && !IsInstructionFetchFault) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
     }
   }
 #endif
+  if (Context.PendingCarryInvert) {
+    // Normalize lazy CF on EVERY returning GuestFault edge (snapshot or non-snapshot,
+    // ExactInsnBudgetMode or not) without mutating the continuing hot path.
+    // SharedColdExit landing pad (IRCompiler.cpp:19769) does not XOR PendingCarryInvert.
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(1 << 29);
+    Function.I32Xor();
+    Function.LocalSet(WasmNZCVLocal);
+  }
   if (PublishRIP && TryEmitSharedColdExit(Context, WasmExitReason::GuestFault)) {
     return;
+  }
+  if (Context.HasDeferredSyscallR11) {
+    EmitFlushDeferredSyscallR11(Function, Context.FastMem);
   }
   if (Context.HasLocalBudget) {
     EmitFlushLocalBudget(Function);

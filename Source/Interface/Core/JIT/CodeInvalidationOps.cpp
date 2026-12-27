@@ -23,6 +23,15 @@ void EmitThreadRemoveCodeEntry(LoweringContext& Context, IR::Ref CodeNode, const
     return;
   }
 
+  // Flush deferred syscall R11 and local budget FIRST (matching SharedInvalidateExit
+  // at IRCompiler.cpp:19854-19859) and BEFORE writing WasmScratchLocal0/1, because
+  // EmitFlushDeferredSyscallR11 clobbers WasmScratchLocal0 when FastMem == nullptr.
+  if (Context.HasDeferredSyscallR11) {
+    EmitFlushDeferredSyscallR11(Context.Function, Context.FastMem);
+  }
+  if (Context.HasLocalBudget) {
+    EmitFlushLocalBudget(Context.Function);
+  }
   // The invalidation call materializes all guest state, so snapshot both inputs
   // before any frame writes. This also handles either input aliasing a fixed GPR.
   EmitValue(Context.Function, Context.IR, Op->EntryToInvalidate, Context.GuestEntry);
