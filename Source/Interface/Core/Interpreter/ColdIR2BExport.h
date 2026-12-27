@@ -112,6 +112,15 @@ enum class Cir3Op : uint8_t {
   ShiftFlags = 64u,
   CondSubNZCV = 65u,
   CondAddNZCV = 66u,
+  RotateFlags = 67u,
+  AtomicRmw = 68u,
+  Cas = 69u,
+  VecAluExt = 70u,
+  VecShiftI = 71u,
+  VecExtr = 72u,
+  VecBsl = 73u,
+  VecElem = 74u,
+  Crc32 = 75u,
 };
 
 inline constexpr uint8_t kCir3FlagImmMode = 0x01u;
@@ -144,6 +153,8 @@ struct ColdIR2BExportInput {
   // Optional exact per-block (EntryPC, NumInstructions) from FrontendDecoder::GetDecodedBlockInfo().
   // Used by CIR4 only when matched uniquely by EntryRIP + CodeBlock::GuestEntryOffset.
   std::vector<std::pair<uint64_t, uint32_t>> BlockGuestInsns {};
+  // Optional CpuStateFrame::Pointers.NamedVectorConstants table for inline OP_LOADNAMEDVECTORCONSTANT.
+  const void* NamedVectorConstants = nullptr;
 };
 
 struct ColdIR2BExportResult {

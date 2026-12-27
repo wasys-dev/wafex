@@ -4,12 +4,14 @@
 #include <cstddef>
 #include "ColdIR2BExport.h"
 
+#include "Interface/Core/CPUBackend.h"
 #include "Interface/IR/IR.h"
 #include "Interface/IR/IntrusiveIRList.h"
 #include "Interface/IR/RegisterAllocationData.h"
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <utility>
@@ -369,12 +371,12 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
   };
 
   auto Emit = [&](Cir3Op Op, uint8_t Width, uint8_t Dst, uint8_t Src, uint8_t Src2,
-                  uint8_t FlagsMode, uint64_t Imm) -> std::string {
+                  uint8_t FlagsMode, uint64_t Imm, uint16_t Reserved = 0u) -> std::string {
     if (Op == Cir3Op::Load || Op == Cir3Op::Store || Op == Cir3Op::Ctz ||
         Op == Cir3Op::Clz || Op == Cir3Op::Bfe || Op == Cir3Op::Bfi ||
         Op == Cir3Op::Add || Op == Cir3Op::Sub ||
         Op == Cir3Op::And || Op == Cir3Op::Or || Op == Cir3Op::Xor ||
-        Op == Cir3Op::ShiftNzcv || Op == Cir3Op::RotateNzcv || Op == Cir3Op::SelectCc ||
+        Op == Cir3Op::ShiftNzcv || Op == Cir3Op::RotateNzcv || Op == Cir3Op::ShiftFlags || Op == Cir3Op::RotateFlags || Op == Cir3Op::SelectCc ||
         Op == Cir3Op::AdcSbb) {
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_mem_width";
     } else if (Op == Cir3Op::LoadNzcv || Op == Cir3Op::StoreNzcv || Op == Cir3Op::CarryInvert) {
@@ -386,7 +388,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     } else if (Op == Cir3Op::Extr) {
       if (Width != 4u && Width != 8u) return "invalid_extr_width";
     } else if (Op == Cir3Op::VecLoad || Op == Cir3Op::VecStore) {
-      if (Width != 8u && Width != 16u) return "invalid_vec_width";
+      if (Width != 1u && Width != 2u && Width != 4u && Width != 8u && Width != 16u) return "invalid_vec_width";
     } else if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor ||
                Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr) {
       if (Width != 16u) return "invalid_vec_width";
@@ -400,8 +402,48 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Width != 16u) return "invalid_vec_width";
     } else if (Op == Cir3Op::VecPmovmskb) {
       if (Width != 4u && Width != 8u) return "invalid_vec_pmovmskb_width";
-    } else if (Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI) {
+    } else if (Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecExtr || Op == Cir3Op::VecElem || Op == Cir3Op::Crc32) {
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_arith_width";
+    } else if (Op == Cir3Op::VecShiftI) {
+      if (FlagsMode == 11u) {
+        if (Width != 16u) return "invalid_vec_width";
+      } else if (FlagsMode <= 2u || FlagsMode == 7u || FlagsMode == 8u) {
+        if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_arith_width";
+      } else if (FlagsMode >= 3u && FlagsMode <= 6u) {
+        if (Width != 1u && Width != 2u && Width != 4u) return "invalid_vec_arith_width";
+      } else if (FlagsMode == 9u || FlagsMode == 10u) {
+        if (Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_arith_width";
+      } else {
+        return "invalid_vec_shift_i";
+      }
+    } else if (Op == Cir3Op::VecBsl) {
+      if (Width != 16u) return "invalid_vec_width";
+    } else if (Op == Cir3Op::VecAluExt) {
+      if (FlagsMode == 90u || FlagsMode == 91u) {
+        if (Width != 8u) return "invalid_vec_arith_width";
+      } else if (FlagsMode == 0u || FlagsMode == 11u || FlagsMode == 12u || FlagsMode == 27u || FlagsMode == 28u || (FlagsMode >= 60u && FlagsMode <= 69u) || (FlagsMode >= 87u && FlagsMode <= 89u)) {
+        if (Width != 16u) return "invalid_vec_width";
+      } else if (FlagsMode == 86u) {
+        if (Width != 4u) return "invalid_vec_arith_width";
+      } else if (FlagsMode >= 70u && FlagsMode <= 85u) {
+        if (Width != 4u && Width != 8u && Width != 16u) return "invalid_vec_width";
+      } else if (FlagsMode >= 32u && FlagsMode <= 36u) {
+        if (Width != 1u && Width != 2u && Width != 4u) return "invalid_vec_arith_width";
+      } else if (FlagsMode == 37u || FlagsMode == 38u || FlagsMode == 59u) {
+        if (Width != 1u && Width != 2u) return "invalid_vec_arith_width";
+      } else if (FlagsMode == 39u) {
+        if (Width != 1u && Width != 2u && Width != 4u) return "invalid_vec_arith_width";
+      } else if (FlagsMode >= 40u && FlagsMode <= 51u) {
+        if (Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_arith_width";
+      } else if (FlagsMode == 52u) {
+        if (Width != 8u) return "invalid_vec_arith_width";
+      } else if (FlagsMode == 57u) {
+        if (Width != 1u) return "invalid_vec_arith_width";
+      } else if (FlagsMode <= 58u) {
+        if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_arith_width";
+      } else {
+        return "invalid_vec_alu_ext";
+      }
     } else if (Op == Cir3Op::LoadTls) {
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_load_tls_width";
     } else if (Op == Cir3Op::LoadCtxField) {
@@ -541,6 +583,16 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (!UseTemp(Src)) return "undef_temp_src";
       if (!ImmMode && !UseTemp(Src2)) return "undef_temp_src2";
       if (!Discard && IsTempSlot(Dst)) DefinedTempMask |= TempBit(Dst);
+    } else if (Op == Cir3Op::RotateFlags) {
+      // Exact H3 W409 spec: width=1|2|4|8, dst=0, fm=ROR(0x20)|IMM(0x01), src=result, src2/imm=shift.
+      if (Dst != 0u || (FlagsMode & ~static_cast<uint8_t>(0x20u | kCir3FlagImmMode)) != 0u) {
+        return "invalid_rotate_flags";
+      }
+      const bool ImmMode = (FlagsMode & kCir3FlagImmMode) != 0u;
+      if (ImmMode && Src2 != 0u) return "invalid_rotate_flags_imm";
+      if (!ImmMode && Imm != 0u) return "invalid_rotate_flags_reg_imm";
+      if (!UseTemp(Src)) return "undef_temp_src";
+      if (!ImmMode && !UseTemp(Src2)) return "undef_temp_src2";
     } else if (Op == Cir3Op::RmifNzcv) {
       // Exact C1 W225 spec: w=8, dst=0, src=val(or imm w/ fm&1), src2=rot(0..63), fm=(mask4<<4)|IMM.
       if (Dst != 0u || (FlagsMode & 0x0eu) != 0u || Src2 > 63u) {
@@ -632,13 +684,87 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (!UseVecTemp(Src) || !UseVecTemp(Src2)) return "undef_temp_vec";
       DefVecTemp(Dst);
     } else if (Op == Cir3Op::VecPmovmskb) {
-      // Exact ColdIR2BExecute.c VEC_PMOVMSKB=56u spec: w=4|8, fm=0, src<24, src2=0, imm=0, zero flags.
-      if (FlagsMode != 0u || Src >= kCir3VecSlots || Src2 != 0u || Imm != 0u) return "invalid_vec_pmovmskb";
+      // Exact ColdIR2BExecute.c VEC_PMOVMSKB=56u spec: w=4|8, fm=0..3 (lane=1<<fm B), src<24, src2=0, imm=0, zero flags.
+      if (FlagsMode > 3u || Src >= kCir3VecSlots || Src2 != 0u || Imm != 0u) return "invalid_vec_pmovmskb";
       if (!UseVecTemp(Src)) return "undef_temp_vec";
       if (IsTempSlot(Dst)) DefinedTempMask |= TempBit(Dst);
     } else if (Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI) {
       // Exact ColdIR2BExecute.c VEC_ADD_I=57u/VEC_SUB_I=58u spec: w=1|2|4|8, fm=0, dst/src/src2<24, imm=0, zero flags.
       if (FlagsMode != 0u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots || Imm != 0u) return "invalid_vec_arith";
+      if (!UseVecTemp(Src) || !UseVecTemp(Src2)) return "undef_temp_vec";
+      DefVecTemp(Dst);
+    } else if (Op == Cir3Op::VecAluExt) {
+      if (Dst >= kCir3VecSlots || FlagsMode > 91u) return "invalid_vec_alu_ext";
+      if (FlagsMode == 90u || FlagsMode == 91u) {
+        if (Src != 0u || Src2 != 0u) return "invalid_vec_alu_ext";
+        if (FlagsMode == 91u && !UseVecTemp(Dst)) return "undef_temp_vec";
+        DefVecTemp(Dst);
+      } else if (Imm != 0u) {
+        return "invalid_vec_alu_ext";
+      } else if (FlagsMode <= 4u || FlagsMode == 7u || FlagsMode == 8u || FlagsMode == 11u || (FlagsMode >= 15u && FlagsMode <= 37u) || (FlagsMode >= 44u && FlagsMode <= 49u) || (FlagsMode >= 51u && FlagsMode <= 53u) || FlagsMode == 58u || (FlagsMode >= 60u && FlagsMode <= 63u) || (FlagsMode >= 65u && FlagsMode <= 68u) || (FlagsMode >= 70u && FlagsMode <= 85u) || FlagsMode >= 87u) {
+        if (Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "invalid_vec_alu_ext";
+        if (!UseVecTemp(Src) || !UseVecTemp(Src2)) return "undef_temp_vec";
+      } else if (FlagsMode == 5u || FlagsMode == 9u || FlagsMode == 10u || (FlagsMode >= 12u && FlagsMode <= 14u) || (FlagsMode >= 38u && FlagsMode <= 43u) || FlagsMode == 50u || (FlagsMode >= 54u && FlagsMode <= 57u) || FlagsMode == 59u || FlagsMode == 64u || FlagsMode == 86u) {
+        if (Src >= kCir3VecSlots || Src2 != 0u) return "invalid_vec_alu_ext";
+        if (!UseVecTemp(Src)) return "undef_temp_vec";
+      } else if (FlagsMode == 69u) {
+        if (!UseTemp(Src) || !UseTemp(Src2)) return "undef_temp_src";
+      } else {
+        if (Src2 != 0u) return "invalid_vec_alu_ext";
+        if (!UseTemp(Src)) return "undef_temp_src";
+      }
+      DefVecTemp(Dst);
+    } else if (Op == Cir3Op::VecBsl) {
+      if (FlagsMode > 10u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots ||
+          Reserved >= kCir3VecSlots || Imm != 0u) return "invalid_vec_bsl";
+      if (!UseVecTemp(Src) || !UseVecTemp(Src2) || !UseVecTemp(static_cast<uint8_t>(Reserved))) return "undef_temp_vec";
+      DefVecTemp(Dst);
+    } else if (Op == Cir3Op::VecElem) {
+      const uint64_t NLanes = static_cast<uint64_t>(16u / Width);
+      if (FlagsMode > 1u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Imm >= NLanes) return "invalid_vec_elem";
+      if (!UseVecTemp(Src)) return "undef_temp_vec";
+      if (FlagsMode == 0u) {
+        if (Src2 != 0u || Reserved != 0u) return "invalid_vec_elem";
+      } else {
+        if (Src2 >= kCir3VecSlots || static_cast<uint64_t>(Reserved) >= NLanes) return "invalid_vec_elem";
+        if (!UseVecTemp(Src2)) return "undef_temp_vec";
+      }
+      DefVecTemp(Dst);
+    } else if (Op == Cir3Op::VecShiftI) {
+      if (FlagsMode > 11u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots) return "invalid_vec_shift_i";
+      if (FlagsMode == 11u) {
+        if (Src2 != 0u || Imm > 255u || !UseVecTemp(Src)) return "invalid_vec_shift_i";
+      } else if (FlagsMode <= 2u) {
+        if (Src2 != 0u || Imm > 255u) return "invalid_vec_shift_i";
+        if (!UseVecTemp(Src)) return "undef_temp_vec";
+      } else if (FlagsMode >= 3u && FlagsMode <= 6u) {
+        const uint64_t SWBits = static_cast<uint64_t>(Width) * 16u;
+        if (Imm > SWBits || (FlagsMode >= 4u && Imm == 0u)) return "invalid_vec_shift_i";
+        if (FlagsMode == 4u || FlagsMode == 6u) {
+          if (Src2 >= kCir3VecSlots) return "invalid_vec_shift_i";
+          if (!UseVecTemp(Src) || !UseVecTemp(Src2)) return "undef_temp_vec";
+        } else {
+          if (Src2 != 0u) return "invalid_vec_shift_i";
+          if (!UseVecTemp(Src)) return "undef_temp_vec";
+        }
+      } else if (FlagsMode == 7u || FlagsMode == 8u) {
+        const uint64_t WBits = static_cast<uint64_t>(Width) * 8u;
+        if (Src2 != 0u || !UseVecTemp(Src)) return "invalid_vec_shift_i";
+        if (FlagsMode == 7u && (Imm == 0u || Imm > WBits)) return "invalid_vec_shift_i";
+        if (FlagsMode == 8u && Imm >= WBits) return "invalid_vec_shift_i";
+      } else {
+        const uint64_t SWBits = static_cast<uint64_t>(Width) * 4u;
+        if (Src2 != 0u || Imm >= SWBits) return "invalid_vec_shift_i";
+        if (!UseVecTemp(Src)) return "undef_temp_vec";
+      }
+      DefVecTemp(Dst);
+    } else if (Op == Cir3Op::Crc32) {
+      if (FlagsMode != 0u || Imm != 0u) return "invalid_crc32";
+      if (!UseTemp(Src) || !UseTemp(Src2)) return "undef_temp_src";
+      if (IsTempSlot(Dst)) DefinedTempMask |= TempBit(Dst);
+    } else if (Op == Cir3Op::VecExtr) {
+      const uint64_t MaxIdx = (Width == 1u) ? 32u : static_cast<uint64_t>(16u / Width);
+      if (FlagsMode != 0u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots || Imm >= MaxIdx) return "invalid_vec_extr";
       if (!UseVecTemp(Src) || !UseVecTemp(Src2)) return "undef_temp_vec";
       DefVecTemp(Dst);
     } else if (Op == Cir3Op::CarryInvert) {
@@ -795,7 +921,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (IsTempSlot(H.Slot)) DefinedTempMask |= TempBit(H.Slot);
     }
     if (Records.size() >= kCir3MaxRecords) return "record_count_overflow";
-    Records.push_back(Cir3Record{static_cast<uint8_t>(Op), Width, Dst, Src, Src2, FlagsMode, 0u, Imm});
+    Records.push_back(Cir3Record{static_cast<uint8_t>(Op), Width, Dst, Src, Src2, FlagsMode, Reserved, Imm});
     const bool IsPureSideEffect =
         Op == Cir3Op::Store || Op == Cir3Op::StoreScaled || Op == Cir3Op::VecStore ||
         Op == Cir3Op::StoreNzcv || Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf ||
@@ -1003,33 +1129,76 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       break;
     }
 
+    case FEXCore::IR::IROps::OP_LOADMEM:
+    case FEXCore::IR::IROps::OP_LOADMEMTSO:
     case FEXCore::IR::IROps::OP_WASMLOADMEM:
     case FEXCore::IR::IROps::OP_WASMLOADMEMTSO: {
-      const bool IsTso = (IROp->Op == FEXCore::IR::IROps::OP_WASMLOADMEMTSO);
-      const char* OpName = IsTso ? "WasmLoadMemTSO" : "WasmLoadMem";
+      const bool IsTso = (IROp->Op == FEXCore::IR::IROps::OP_WASMLOADMEMTSO ||
+                          IROp->Op == FEXCore::IR::IROps::OP_LOADMEMTSO);
+      const bool IsGeneric = (IROp->Op == FEXCore::IR::IROps::OP_LOADMEM ||
+                              IROp->Op == FEXCore::IR::IROps::OP_LOADMEMTSO);
+      const char* OpName = IsGeneric ? (IsTso ? "LoadMemTSO" : "LoadMem")
+                                     : (IsTso ? "WasmLoadMemTSO" : "WasmLoadMem");
       FEXCore::IR::RegClass LoadClass {};
       FEXCore::IR::OrderedNodeWrapper LoadAddr {}, LoadOffset {};
+      FEXCore::IR::MemOffsetType LoadOffsetType = FEXCore::IR::MemOffsetType::SXTX;
       uint8_t LoadOffsetScale = 0u;
-      if (IsTso) {
+      if (IROp->Op == FEXCore::IR::IROps::OP_LOADMEMTSO) {
+        const auto* L = IR.GetOp<FEXCore::IR::IROp_LoadMemTSO>(CN);
+        LoadClass = L->Class; LoadAddr = L->Addr; LoadOffset = L->Offset;
+        LoadOffsetType = L->OffsetType; LoadOffsetScale = L->OffsetScale;
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_LOADMEM) {
+        const auto* L = IR.GetOp<FEXCore::IR::IROp_LoadMem>(CN);
+        LoadClass = L->Class; LoadAddr = L->Addr; LoadOffset = L->Offset;
+        LoadOffsetType = L->OffsetType; LoadOffsetScale = L->OffsetScale;
+      } else if (IsTso) {
         const auto* L = IR.GetOp<FEXCore::IR::IROp_WasmLoadMemTSO>(CN);
         LoadClass = L->Class; LoadAddr = L->Addr; LoadOffset = L->Offset; LoadOffsetScale = L->OffsetScale;
       } else {
         const auto* L = IR.GetOp<FEXCore::IR::IROp_WasmLoadMem>(CN);
         LoadClass = L->Class; LoadAddr = L->Addr; LoadOffset = L->Offset; LoadOffsetScale = L->OffsetScale;
       }
+      if (!LoadOffset.IsInvalid() && LoadOffsetType != FEXCore::IR::MemOffsetType::SXTX) {
+        return Reject(Input.EntryRIP, "unsupported_mem_offset_type", OpName);
+      }
       if (LoadClass == FEXCore::IR::RegClass::FPR) {
-        // H1 W399 / C1 W245@b68f1782: lower 8/16B FPRFixed loads via Cir3Op::VecLoad=43u.
+        // H1 W399 + H3 W419: lower 1/2/4/8/16B FPR loads (incl. scaled/dynamic offsets) via VecLoad(43u).
         const uint8_t VW = (IROp->Size == FEXCore::IR::OpSize::i128Bit) ? uint8_t{16u}
-                         : (IROp->Size == FEXCore::IR::OpSize::i64Bit)  ? uint8_t{8u} : uint8_t{0u};
+                         : (IROp->Size == FEXCore::IR::OpSize::i64Bit)  ? uint8_t{8u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i32Bit)  ? uint8_t{4u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i16Bit)  ? uint8_t{2u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i8Bit)   ? uint8_t{1u} : uint8_t{0u};
         const auto XmmDst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
         const auto Base = TryResolveRegSlot(IR, LoadAddr);
         if (VW == 0u || !XmmDst || !Base) return Reject(Input.EntryRIP, "non_gpr_mem_load", OpName);
         if (!LoadOffset.IsInvalid()) {
-          if (LoadOffsetScale != 1u) return Reject(Input.EntryRIP, "scaled_mem_offset_unsupported", OpName);
+          uint64_t ScaleLog2 = 0u;
+          if (LoadOffsetScale == 1u) ScaleLog2 = 0u;
+          else if (LoadOffsetScale == 2u) ScaleLog2 = 1u;
+          else if (LoadOffsetScale == 4u) ScaleLog2 = 2u;
+          else if (LoadOffsetScale == 8u) ScaleLog2 = 3u;
+          else return Reject(Input.EntryRIP, "scaled_mem_offset_unsupported", OpName);
           const auto OffC = TryResolveInlineConst(IR, LoadOffset, Input.EntryRIP);
-          if (!OffC) return Reject(Input.EntryRIP, "dynamic_mem_offset_unsupported", OpName);
-          if (auto E = Emit(Cir3Op::VecLoad, VW, *XmmDst, *Base, 0u, kCir3FlagImmMode, *OffC); !E.empty()) {
-            return Reject(Input.EntryRIP, std::move(E), OpName);
+          if (OffC) {
+            if (auto E = Emit(Cir3Op::VecLoad, VW, *XmmDst, *Base, 0u, kCir3FlagImmMode, (*OffC) << ScaleLog2); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), OpName);
+            }
+          } else {
+            const auto Idx = TryResolveRegSlot(IR, LoadOffset);
+            if (!Idx) return Reject(Input.EntryRIP, "dynamic_mem_offset_unsupported", OpName);
+            uint8_t OffSlot = *Idx;
+            if (ScaleLog2 != 0u) {
+              if (auto E = Emit(Cir3Op::Shl, 8u, kCir3ScratchSlotB, *Idx, 0u, kCir3FlagImmMode, ScaleLog2); !E.empty()) {
+                return Reject(Input.EntryRIP, std::move(E), OpName);
+              }
+              OffSlot = kCir3ScratchSlotB;
+            }
+            if (auto E = Emit(Cir3Op::Add, 8u, kCir3ScratchSlotA, *Base, OffSlot, 0u, 0u); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), OpName);
+            }
+            if (auto E = Emit(Cir3Op::VecLoad, VW, *XmmDst, kCir3ScratchSlotA, 0u, 0u, 0u); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), OpName);
+            }
           }
         } else {
           if (auto E = Emit(Cir3Op::VecLoad, VW, *XmmDst, *Base, 0u, 0u, 0u); !E.empty()) {
@@ -1143,18 +1312,43 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         SClass = S->Class; SAddr = S->Addr; SValue = S->Value; SOffset = S->Offset; SOffsetScale = S->OffsetScale;
       }
       if (SClass == FEXCore::IR::RegClass::FPR) {
-        // H1 W399 / C1 W245@b68f1782: lower 8/16B FPRFixed stores via Cir3Op::VecStore=44u.
+        // H1 W399 + H3 W419: lower 1/2/4/8/16B FPR stores (incl. scaled/dynamic offsets) via VecStore(44u).
         const uint8_t VW = (IROp->Size == FEXCore::IR::OpSize::i128Bit) ? uint8_t{16u}
-                         : (IROp->Size == FEXCore::IR::OpSize::i64Bit)  ? uint8_t{8u} : uint8_t{0u};
+                         : (IROp->Size == FEXCore::IR::OpSize::i64Bit)  ? uint8_t{8u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i32Bit)  ? uint8_t{4u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i16Bit)  ? uint8_t{2u}
+                         : (IROp->Size == FEXCore::IR::OpSize::i8Bit)   ? uint8_t{1u} : uint8_t{0u};
         const auto XmmSrc = FprSlotForReg(IR, SValue);
         const auto Base = TryResolveRegSlot(IR, SAddr);
         if (VW == 0u || !XmmSrc || !Base) return Reject(Input.EntryRIP, "non_gpr_mem_store", SName);
         if (!SOffset.IsInvalid()) {
-          if (SOffsetScale != 1u) return Reject(Input.EntryRIP, "scaled_mem_offset_unsupported", SName);
+          uint64_t ScaleLog2 = 0u;
+          if (SOffsetScale == 1u) ScaleLog2 = 0u;
+          else if (SOffsetScale == 2u) ScaleLog2 = 1u;
+          else if (SOffsetScale == 4u) ScaleLog2 = 2u;
+          else if (SOffsetScale == 8u) ScaleLog2 = 3u;
+          else return Reject(Input.EntryRIP, "scaled_mem_offset_unsupported", SName);
           const auto OffC = TryResolveInlineConst(IR, SOffset, Input.EntryRIP);
-          if (!OffC) return Reject(Input.EntryRIP, "dynamic_mem_offset_unsupported", SName);
-          if (auto E = Emit(Cir3Op::VecStore, VW, 0u, *Base, *XmmSrc, kCir3FlagImmMode, *OffC); !E.empty()) {
-            return Reject(Input.EntryRIP, std::move(E), SName);
+          if (OffC) {
+            if (auto E = Emit(Cir3Op::VecStore, VW, 0u, *Base, *XmmSrc, kCir3FlagImmMode, (*OffC) << ScaleLog2); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), SName);
+            }
+          } else {
+            const auto Idx = TryResolveRegSlot(IR, SOffset);
+            if (!Idx) return Reject(Input.EntryRIP, "dynamic_mem_offset_unsupported", SName);
+            uint8_t OffSlot = *Idx;
+            if (ScaleLog2 != 0u) {
+              if (auto E = Emit(Cir3Op::Shl, 8u, kCir3ScratchSlotB, *Idx, 0u, kCir3FlagImmMode, ScaleLog2); !E.empty()) {
+                return Reject(Input.EntryRIP, std::move(E), SName);
+              }
+              OffSlot = kCir3ScratchSlotB;
+            }
+            if (auto E = Emit(Cir3Op::Add, 8u, kCir3ScratchSlotA, *Base, OffSlot, 0u, 0u); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), SName);
+            }
+            if (auto E = Emit(Cir3Op::VecStore, VW, 0u, kCir3ScratchSlotA, *XmmSrc, 0u, 0u); !E.empty()) {
+              return Reject(Input.EntryRIP, std::move(E), SName);
+            }
           }
         } else {
           if (auto E = Emit(Cir3Op::VecStore, VW, 0u, *Base, *XmmSrc, 0u, 0u); !E.empty()) {
@@ -1550,6 +1744,58 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       const uint64_t Imm = static_cast<uint64_t>(Bfi->Width) | (static_cast<uint64_t>(Bfi->lsb) << 8);
       if (auto E = Emit(Cir3Op::Bfi, *W, *Dst, *SrcDst, *Src, kCir3FlagImmMode, Imm); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "Bfi");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_BFXIL: {
+      // H3 W407: exact match to ALUOps.cpp:1969-2030 using existing Cir3Op::Bfe + Bfi
+      // (zero new wire opcodes; zero flags clobbered; w=1|2|4|8).
+      const auto* Bfxil = IR.GetOp<FEXCore::IR::IROp_Bfxil>(CN);
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!W || !Dst) return Reject(Input.EntryRIP, "unsupported_bfxil_operand", "Bfxil");
+      const uint32_t MaxBits = static_cast<uint32_t>(*W) * 8u;
+      if (static_cast<uint32_t>(Bfxil->Width) + static_cast<uint32_t>(Bfxil->lsb) > MaxBits) {
+        return Reject(Input.EntryRIP, "unsupported_bfxil_range", "Bfxil");
+      }
+      const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+      auto DestSlot = TryResolveRegSlot(IR, Bfxil->Dest);
+      if (!DestSlot) {
+        const auto CD = TryResolveInlineConst(IR, Bfxil->Dest, Input.EntryRIP);
+        if (!CD) return Reject(Input.EntryRIP, "unsupported_bfxil_dest", "Bfxil");
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, (*CD) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+        }
+        DestSlot = kCir3ScratchSlotB;
+      }
+      if (Bfxil->Width == 0u) {
+        if (auto E = Emit(Cir3Op::Bfi, *W, *Dst, *DestSlot, *DestSlot, kCir3FlagImmMode, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+        }
+        break;
+      }
+      auto SrcSlot = TryResolveRegSlot(IR, Bfxil->Src);
+      if (!SrcSlot) {
+        const auto CS = TryResolveInlineConst(IR, Bfxil->Src, Input.EntryRIP);
+        if (!CS) return Reject(Input.EntryRIP, "unsupported_bfxil_src", "Bfxil");
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*CS) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+        }
+        SrcSlot = kCir3ScratchSlotA;
+      }
+      if (Bfxil->Width == MaxBits && Bfxil->lsb == 0u) {
+        if (auto E = Emit(Cir3Op::Bfi, *W, *Dst, *DestSlot, *SrcSlot, kCir3FlagImmMode, Bfxil->Width); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+        }
+        break;
+      }
+      const uint64_t ExtImm = static_cast<uint64_t>(Bfxil->Width) | (static_cast<uint64_t>(Bfxil->lsb) << 8);
+      if (auto E = Emit(Cir3Op::Bfe, *W, kCir3ScratchSlotA, *SrcSlot, 0u, kCir3FlagImmMode, ExtImm); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+      }
+      if (auto E = Emit(Cir3Op::Bfi, *W, *Dst, *DestSlot, kCir3ScratchSlotA, kCir3FlagImmMode, Bfxil->Width); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "Bfxil");
       }
       break;
     }
@@ -1998,9 +2244,152 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       break;
     }
+    case FEXCore::IR::IROps::OP_ANDSHIFT:
+    case FEXCore::IR::IROps::OP_XORSHIFT:
+    case FEXCore::IR::IROps::OP_XORNSHIFT: {
+      // H3 W408: exact match to ScalarLogicalShiftOps.cpp:1-180 (w=4|8,
+      // ShiftType LSL/LSR/ASR/ROR, ShiftAmount < width, aliasing-safe via
+      // scratch A/B, zero flags clobbered, zero new wire opcodes).
+      const bool IsAnd = (IROp->Op == FEXCore::IR::IROps::OP_ANDSHIFT);
+      const bool IsXorNot = (IROp->Op == FEXCore::IR::IROps::OP_XORNSHIFT);
+      const char* OpName = IsAnd ? "AndShift" : (IsXorNot ? "XornShift" : "XorShift");
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!W || !Dst) return Reject(Input.EntryRIP, "unsupported_logshift_operand", OpName);
+      FEXCore::IR::OrderedNodeWrapper S1, S2;
+      FEXCore::IR::ShiftType ShType = FEXCore::IR::ShiftType::LSL;
+      uint8_t ShiftAmt = 0u;
+      if (IsAnd) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_AndShift>(CN);
+        S1 = P->Src1; S2 = P->Src2; ShType = P->Shift; ShiftAmt = P->ShiftAmount;
+      } else if (IsXorNot) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_XornShift>(CN);
+        S1 = P->Src1; S2 = P->Src2; ShType = P->Shift; ShiftAmt = P->ShiftAmount;
+      } else {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_XorShift>(CN);
+        S1 = P->Src1; S2 = P->Src2; ShType = P->Shift; ShiftAmt = P->ShiftAmount;
+      }
+      if (ShiftAmt >= static_cast<uint8_t>((*W) * 8u)) {
+        return Reject(Input.EntryRIP, "unsupported_logshift_amount", OpName);
+      }
+      Cir3Op ShOp = Cir3Op::Shl;
+      switch (ShType) {
+      case FEXCore::IR::ShiftType::LSL: ShOp = Cir3Op::Shl; break;
+      case FEXCore::IR::ShiftType::LSR: ShOp = Cir3Op::Shr; break;
+      case FEXCore::IR::ShiftType::ASR: ShOp = Cir3Op::Sar; break;
+      case FEXCore::IR::ShiftType::ROR: ShOp = Cir3Op::Ror; break;
+      default: return Reject(Input.EntryRIP, "unsupported_logshift_type", OpName);
+      }
+      auto Src1 = TryResolveRegSlot(IR, S1);
+      if (!Src1) {
+        const auto C1 = TryResolveInlineConst(IR, S1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_logshift_src1", OpName);
+        if (auto E = Emit(Cir3Op::Const, *W, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C1) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      auto Src2 = TryResolveRegSlot(IR, S2);
+      if (!Src2) {
+        const auto C2 = TryResolveInlineConst(IR, S2, Input.EntryRIP);
+        if (!C2) return Reject(Input.EntryRIP, "unsupported_logshift_src2", OpName);
+        if (auto E = Emit(Cir3Op::Const, *W, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, (*C2) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Src2 = kCir3ScratchSlotB;
+      }
+      uint8_t Rhs = *Src2;
+      if (ShiftAmt != 0u) {
+        if (auto E = Emit(ShOp, *W, kCir3ScratchSlotB, *Src2, 0u, kCir3FlagImmMode, ShiftAmt); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Rhs = kCir3ScratchSlotB;
+      }
+      if (IsXorNot) {
+        if (auto E = Emit(Cir3Op::Not, *W, kCir3ScratchSlotB, Rhs, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Rhs = kCir3ScratchSlotB;
+      }
+      if (auto E = Emit(IsAnd ? Cir3Op::And : Cir3Op::Xor, *W, *Dst, *Src1, Rhs, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
     case FEXCore::IR::IROps::OP_OR:
       if (auto E = EmitBinaryAlu(IR, CN, IROp, Cir3Op::Or, IR.GetOp<FEXCore::IR::IROp_Or>(CN)->Src1, IR.GetOp<FEXCore::IR::IROp_Or>(CN)->Src2, 0u, false); !E.empty()) return Reject(Input.EntryRIP, std::move(E), "Or");
       break;
+    case FEXCore::IR::IROps::OP_ORLSHL:
+    case FEXCore::IR::IROps::OP_ORLSHR:
+    case FEXCore::IR::IROps::OP_ORNROR: {
+      // H3 W407: exact match to ALUOps.cpp:1780-1870 (zero new wire opcodes; zero flags clobbered).
+      const bool IsShl = (IROp->Op == FEXCore::IR::IROps::OP_ORLSHL);
+      const bool IsShr = (IROp->Op == FEXCore::IR::IROps::OP_ORLSHR);
+      const char* OpName = IsShl ? "OrLshl" : (IsShr ? "OrLshr" : "OrnRor");
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!W || !Dst) return Reject(Input.EntryRIP, "unsupported_fused_or_operand", OpName);
+      FEXCore::IR::OrderedNodeWrapper S1, S2;
+      uint8_t BitShift = 0u;
+      if (IsShl) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_Orlshl>(CN);
+        S1 = P->Src1; S2 = P->Src2; BitShift = P->BitShift;
+      } else if (IsShr) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_Orlshr>(CN);
+        S1 = P->Src1; S2 = P->Src2; BitShift = P->BitShift;
+      } else {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_Ornror>(CN);
+        S1 = P->Src1; S2 = P->Src2; BitShift = P->BitShift;
+      }
+      if (BitShift >= static_cast<uint8_t>((*W) * 8u)) {
+        return Reject(Input.EntryRIP, "unsupported_fused_or_shift", OpName);
+      }
+      auto Src1 = TryResolveRegSlot(IR, S1);
+      if (!Src1) {
+        const auto C1 = TryResolveInlineConst(IR, S1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_fused_or_src1", OpName);
+        if (auto E = Emit(Cir3Op::Const, *W, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C1) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      auto Src2 = TryResolveRegSlot(IR, S2);
+      if (!Src2) {
+        const auto C2 = TryResolveInlineConst(IR, S2, Input.EntryRIP);
+        if (!C2) return Reject(Input.EntryRIP, "unsupported_fused_or_src2", OpName);
+        if (auto E = Emit(Cir3Op::Const, *W, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, (*C2) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Src2 = kCir3ScratchSlotB;
+      }
+      uint8_t Rhs = *Src2;
+      if (IsShl || IsShr) {
+        if (BitShift != 0u) {
+          if (auto E = Emit(IsShl ? Cir3Op::Shl : Cir3Op::Shr, *W, kCir3ScratchSlotB, *Src2, 0u, kCir3FlagImmMode, BitShift); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), OpName);
+          }
+          Rhs = kCir3ScratchSlotB;
+        }
+      } else {
+        if (BitShift != 0u) {
+          if (auto E = Emit(Cir3Op::Ror, *W, kCir3ScratchSlotB, *Src2, 0u, kCir3FlagImmMode, BitShift); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), OpName);
+          }
+          if (auto E = Emit(Cir3Op::Not, *W, kCir3ScratchSlotB, kCir3ScratchSlotB, 0u, 0u, 0u); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), OpName);
+          }
+        } else {
+          if (auto E = Emit(Cir3Op::Not, *W, kCir3ScratchSlotB, *Src2, 0u, 0u, 0u); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), OpName);
+          }
+        }
+        Rhs = kCir3ScratchSlotB;
+      }
+      if (auto E = Emit(Cir3Op::Or, *W, *Dst, *Src1, Rhs, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
     case FEXCore::IR::IROps::OP_XOR: {
       const auto* P = IR.GetOp<FEXCore::IR::IROp_Xor>(CN);
       const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
@@ -2095,9 +2484,114 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       PendingAdcExitCarryInvert = false;
       break;
     }
+    case FEXCore::IR::IROps::OP_ADCZERO:
+    case FEXCore::IR::IROps::OP_ADCZEROWITHFLAGS: {
+      // H3 W408: exact match to FlagOps.cpp:349-357,376-385,50-95 (w=1|2|4|8,
+      // zero new wire opcodes). FEX passes InvertCarryIn=true (reads !NZCV.C = st->cf
+      // directly, so NO leading CarryInvert). OP_ADCZEROWITHFLAGS writes uninverted
+      // ARM carry-out (NZCV.C = cout), requiring ONE trailing CarryInvert after AdcSbb.
+      const bool WithFlags = (IROp->Op == FEXCore::IR::IROps::OP_ADCZEROWITHFLAGS);
+      const char* OpName = WithFlags ? "AdcZeroWithFlags" : "AdcZero";
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!W || !Dst) return Reject(Input.EntryRIP, "unsupported_adczero_operand", OpName);
+      const auto S1Node = WithFlags ? IR.GetOp<FEXCore::IR::IROp_AdcZeroWithFlags>(CN)->Src1
+                                    : IR.GetOp<FEXCore::IR::IROp_AdcZero>(CN)->Src1;
+      auto Src1 = TryResolveRegSlot(IR, S1Node);
+      if (!Src1) {
+        const auto C1 = TryResolveInlineConst(IR, S1Node, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_adczero_src1", OpName);
+        const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C1) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      const uint8_t Fm = static_cast<uint8_t>(kCir3FlagImmMode | (WithFlags ? kCir3FlagWriteNZCV : 0u));
+      if (auto E = Emit(Cir3Op::AdcSbb, *W, *Dst, *Src1, 0u, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      if (WithFlags) {
+        if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        LastFlagRecIdx.reset();
+        LastFlagDstSlot.reset();
+        LastFlagWasAddOrAnd = false;
+        LastFlagWasNarrowSubNZCV = false;
+        LastFlagWasNarrowTestNZ = false;
+        LastPlainSubRecIdx.reset();
+        LastPlainSubDstSlot.reset();
+        PendingAdcExitCarryInvert = false;
+      }
+      break;
+    }
     case FEXCore::IR::IROps::OP_SBBWITHFLAGS:
       if (auto E = EmitBinaryAlu(IR, CN, IROp, Cir3Op::AdcSbb, IR.GetOp<FEXCore::IR::IROp_SbbWithFlags>(CN)->Src1, IR.GetOp<FEXCore::IR::IROp_SbbWithFlags>(CN)->Src2, static_cast<uint8_t>(kCir3FlagWriteNZCV | 0x20u), true); !E.empty()) return Reject(Input.EntryRIP, std::move(E), "SbbWithFlags");
       break;
+    case FEXCore::IR::IROps::OP_ADCNZCV:
+    case FEXCore::IR::IROps::OP_SBBNZCV: {
+      // H3 W407: exact match to FlagOps.cpp:386-401 (flag-only carry arithmetic,
+      // w=1|2|4|8, zero new wire opcodes; ADC brackets with CarryInvert to match
+      // OP_ADCWITHFLAGS CF polarity, SBB matches OP_SBBWITHFLAGS directly).
+      const bool IsSbb = (IROp->Op == FEXCore::IR::IROps::OP_SBBNZCV);
+      const char* OpName = IsSbb ? "SbbNZCV" : "AdcNZCV";
+      const auto W = MemSizeToWidth(IROp->Size);
+      if (!W) return Reject(Input.EntryRIP, "unsupported_carry_nzcv_width", OpName);
+      FEXCore::IR::OrderedNodeWrapper S1, S2;
+      if (IsSbb) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_SbbNZCV>(CN); S1 = P->Src1; S2 = P->Src2;
+      } else {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_AdcNZCV>(CN); S1 = P->Src1; S2 = P->Src2;
+      }
+      const auto S1Reg = TryResolveRegSlot(IR, S1);
+      const auto S1Const = S1Reg ? std::nullopt : TryResolveInlineConst(IR, S1, Input.EntryRIP);
+      if (!S1Reg && !S1Const) return Reject(Input.EntryRIP, "unsupported_carry_nzcv_src1", OpName);
+      const auto S2Const = TryResolveInlineConst(IR, S2, Input.EntryRIP);
+      const auto S2Reg = S2Const ? std::nullopt : TryResolveRegSlot(IR, S2);
+      if (!S2Const && !S2Reg) return Reject(Input.EntryRIP, "unsupported_carry_nzcv_src2", OpName);
+      if (!IsSbb) {
+        if (!Records.empty() && Records.back().Op == static_cast<uint8_t>(Cir3Op::CarryInvert)) {
+          Records.pop_back();
+        } else if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+      }
+      uint8_t Src1 = 0u;
+      if (S1Reg) {
+        Src1 = *S1Reg;
+      } else {
+        const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*S1Const) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      const uint8_t Fm = static_cast<uint8_t>(kCir3FlagWriteNZCV | kCir3FlagDiscardDst | (IsSbb ? 0x20u : 0x00u));
+      if (S2Const) {
+        if (auto E = Emit(Cir3Op::AdcSbb, *W, 0u, Src1, 0u, static_cast<uint8_t>(Fm | kCir3FlagImmMode), (*S2Const) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+      } else {
+        if (auto E = Emit(Cir3Op::AdcSbb, *W, 0u, Src1, *S2Reg, Fm, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+      }
+      if (!IsSbb) {
+        if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        PendingAdcExitCarryInvert = false;
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      LastFlagWasAddOrAnd = false;
+      LastFlagWasNarrowSubNZCV = false;
+      LastFlagWasNarrowTestNZ = false;
+      LastPlainSubRecIdx.reset();
+      LastPlainSubDstSlot.reset();
+      break;
+    }
     case FEXCore::IR::IROps::OP_POPCOUNT: {
       const auto W = MemSizeToWidth(IROp->Size);
       const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
@@ -2233,6 +2727,60 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       LastPlainSubDstSlot.reset();
       break;
     }
+    case FEXCore::IR::IROps::OP_TESTZ: {
+      // H3 W407: exact match to FlagOps.cpp:467-539 (N=0, Z=((S1&S2)&mask)==0, C=0, V=0;
+      // w=1|2|4|8; preserves PF/AF; zero new wire opcodes via And + RmifNzcv + CarryInvert).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_TestZ>(CN);
+      const auto W = MemSizeToWidth(IROp->Size);
+      if (!W) return Reject(Input.EntryRIP, "unsupported_testz_width", "TestZ");
+      const uint8_t TestW = (*W < 4u) ? uint8_t{4u} : *W;
+      const uint64_t WMask = WidthMask(*W);
+      std::optional<uint8_t> Src1 = TryResolveRegSlot(IR, P->Src1);
+      if (!Src1) {
+        const auto C1 = TryResolveInlineConst(IR, P->Src1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_testz_src1", "TestZ");
+        if (auto E = Emit(Cir3Op::Const, TestW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C1) & WMask); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "TestZ");
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      if (const auto C2 = TryResolveInlineConst(IR, P->Src2, Input.EntryRIP)) {
+        if (auto E = Emit(Cir3Op::And, TestW, kCir3ScratchSlotA, *Src1, 0u, kCir3FlagImmMode, (*C2) & WMask); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "TestZ");
+        }
+      } else {
+        const auto Src2 = TryResolveRegSlot(IR, P->Src2);
+        if (!Src2) return Reject(Input.EntryRIP, "unsupported_testz_src2", "TestZ");
+        if (auto E = Emit(Cir3Op::And, TestW, kCir3ScratchSlotA, *Src1, *Src2, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "TestZ");
+        }
+        if (*W < 4u) {
+          if (auto E = Emit(Cir3Op::And, 4u, kCir3ScratchSlotA, kCir3ScratchSlotA, 0u, kCir3FlagImmMode, WMask); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), "TestZ");
+          }
+        }
+      }
+      const uint8_t BaseFlags = static_cast<uint8_t>(kCir3FlagWriteNZCV | kCir3FlagDiscardDst);
+      if (auto E = Emit(Cir3Op::And, TestW, 0u, kCir3ScratchSlotA, kCir3ScratchSlotA, BaseFlags, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "TestZ");
+      }
+      // Clear N (mask4=0x8, imm=0) so TestZ output is strictly N=0, Z=(res==0), C=0, V=0.
+      if (auto E = Emit(Cir3Op::RmifNzcv, 8u, 0u, 0u, 0u, 0x81u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "TestZ");
+      }
+      // Normalize And's raw !CF=1 to FEX TestZ's raw C=0 polarity (matching OP_TESTNZ).
+      if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "TestZ");
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      LastFlagWasAddOrAnd = false;
+      LastFlagWasNarrowSubNZCV = false;
+      LastFlagWasNarrowTestNZ = false;
+      LastPlainSubRecIdx.reset();
+      LastPlainSubDstSlot.reset();
+      break;
+    }
     case FEXCore::IR::IROps::OP_UMULH:
     case FEXCore::IR::IROps::OP_MULH: {
       // H1 W371: route OP_UMULH/OP_MULH through reachable Cir3Op::Mulh=30u (C1 W210 zero-libcall).
@@ -2296,6 +2844,46 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         Src2 = kCir3ScratchSlotB;
       }
       if (auto E = Emit(Cir3Op::Mul, *W, *Dst, *Src1, *Src2, 0x00u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_UMULL:
+    case FEXCore::IR::IROps::OP_SMULL: {
+      // H3 W408: exact match to ALUOps.cpp:991-1002,1085-1101 (32x32->64 widening
+      // multiply, zero flags clobbered, zero new wire opcodes via zext/sext + 64-bit Mul).
+      const bool IsSigned = (IROp->Op == FEXCore::IR::IROps::OP_SMULL);
+      const char* OpName = IsSigned ? "SMull" : "UMull";
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!Dst || IROp->Size != FEXCore::IR::OpSize::i64Bit) {
+        return Reject(Input.EntryRIP, "unsupported_mull_operand", OpName);
+      }
+      const auto S1 = IsSigned ? IR.GetOp<FEXCore::IR::IROp_SMull>(CN)->Src1
+                               : IR.GetOp<FEXCore::IR::IROp_UMull>(CN)->Src1;
+      const auto S2 = IsSigned ? IR.GetOp<FEXCore::IR::IROp_SMull>(CN)->Src2
+                               : IR.GetOp<FEXCore::IR::IROp_UMull>(CN)->Src2;
+      auto EmitExt32 = [&](FEXCore::IR::OrderedNodeWrapper Node, uint8_t Scratch) -> std::string {
+        if (const auto R = TryResolveRegSlot(IR, Node)) {
+          if (IsSigned) {
+            return Emit(Cir3Op::Bfe, 8u, Scratch, *R, 0u, static_cast<uint8_t>(kCir3FlagImmMode | kCir3FlagSignExtend), 32u);
+          }
+          return Emit(Cir3Op::Copy, 4u, Scratch, *R, 0u, 0u, 0u);
+        }
+        if (const auto C = TryResolveInlineConst(IR, Node, Input.EntryRIP)) {
+          const uint64_t Ext = IsSigned
+              ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(*C))))
+              : ((*C) & 0xffffffffULL);
+          return Emit(Cir3Op::Const, 8u, Scratch, 0u, 0u, kCir3FlagImmMode, Ext);
+        }
+        return "unsupported_mull_src";
+      };
+      if (auto E = EmitExt32(S1, kCir3ScratchSlotA); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      if (auto E = EmitExt32(S2, kCir3ScratchSlotB); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      if (auto E = Emit(Cir3Op::Mul, 8u, *Dst, kCir3ScratchSlotA, kCir3ScratchSlotB, 0x00u, 0u); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), OpName);
       }
       break;
@@ -2629,6 +3217,249 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       LastFlagWasAddOrAnd = false;
       LastFlagWasNarrowSubNZCV = false;
       LastFlagWasNarrowTestNZ = false;
+      break;
+    }
+    case FEXCore::IR::IROps::OP_ROTATEFLAGS: {
+      // H3 W409: exact match to ShiftFlagOps.cpp:215-270 (w=1|2|4|8, preserves N/Z/PF/AF,
+      // updates only CF and OF for nonzero masked counts; zero-emit for const count 0).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_RotateFlags>(CN);
+      const auto W = MemSizeToWidth(P->Size);
+      if (!W) return Reject(Input.EntryRIP, "unsupported_rotateflags_width", "RotateFlags");
+      const uint64_t CntMask = (*W == 8u) ? 63ULL : 31ULL;
+      uint8_t Fm = P->Left ? 0x00u : 0x20u;
+      uint8_t Src2Slot = 0u;
+      uint64_t ImmVal = 0u;
+      if (const auto CntC = TryResolveInlineConst(IR, P->Shift, Input.EntryRIP)) {
+        const uint64_t Masked = (*CntC) & CntMask;
+        if (Masked == 0u) {
+          break;
+        }
+        Fm |= kCir3FlagImmMode;
+        ImmVal = Masked;
+      } else {
+        const auto CntSlot = TryResolveRegSlot(IR, P->Shift);
+        if (!CntSlot) return Reject(Input.EntryRIP, "unsupported_rotateflags_count", "RotateFlags");
+        Src2Slot = *CntSlot;
+      }
+      auto ResSlot = TryResolveRegSlot(IR, P->Result);
+      if (!ResSlot) {
+        const auto CR = TryResolveInlineConst(IR, P->Result, Input.EntryRIP);
+        if (!CR) return Reject(Input.EntryRIP, "unsupported_rotateflags_result", "RotateFlags");
+        const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*CR) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "RotateFlags");
+        }
+        ResSlot = kCir3ScratchSlotA;
+      }
+      if (auto E = Emit(Cir3Op::RotateFlags, *W, 0u, *ResSlot, Src2Slot, Fm, ImmVal); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "RotateFlags");
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      LastFlagWasAddOrAnd = false;
+      LastFlagWasNarrowSubNZCV = false;
+      LastFlagWasNarrowTestNZ = false;
+      LastPlainSubRecIdx.reset();
+      LastPlainSubDstSlot.reset();
+      break;
+    }
+    case FEXCore::IR::IROps::OP_FENCE: {
+      // H3 W410: single-threaded ColdIR executes Phase 2/3 atomically; valid fences are no-ops.
+      const auto* F = IR.GetOp<FEXCore::IR::IROp_Fence>(CN);
+      switch (F->Fence) {
+      case FEXCore::IR::FenceType::Load:
+      case FEXCore::IR::FenceType::Store:
+      case FEXCore::IR::FenceType::LoadStore:
+      case FEXCore::IR::FenceType::Inst:
+        break;
+      default:
+        return Reject(Input.EntryRIP, "unsupported_fence_type", "Fence");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_ATOMICSWAP:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHADD:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHSUB:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHAND:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHOR:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHXOR:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHCLR:
+    case FEXCore::IR::IROps::OP_ATOMICFETCHNEG: {
+      // H3 W410: exact match to AtomicOps.cpp + GuestMemoryOps.cpp:1210-1400.
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!W || !Dst) return Reject(Input.EntryRIP, "unsupported_atomic_operand", "AtomicRmw");
+      uint8_t Kind = 0u;
+      FEXCore::IR::OrderedNodeWrapper Addr {}, Val {};
+      bool HasVal = true;
+      const char* OpName = "AtomicRmw";
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_ATOMICSWAP: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicSwap>(CN);
+        Kind = 0u; Addr = A->Addr; Val = A->Value; OpName = "AtomicSwap"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHADD: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchAdd>(CN);
+        Kind = 1u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchAdd"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHSUB: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchSub>(CN);
+        Kind = 2u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchSub"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHAND: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchAnd>(CN);
+        Kind = 3u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchAnd"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHOR: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchOr>(CN);
+        Kind = 4u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchOr"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHXOR: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchXor>(CN);
+        Kind = 5u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchXor"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHCLR: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchCLR>(CN);
+        Kind = 6u; Addr = A->Addr; Val = A->Value; OpName = "AtomicFetchCLR"; break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICFETCHNEG: {
+        const auto* A = IR.GetOp<FEXCore::IR::IROp_AtomicFetchNeg>(CN);
+        Kind = 7u; Addr = A->Addr; HasVal = false; OpName = "AtomicFetchNeg"; break;
+      }
+      default:
+        return Reject(Input.EntryRIP, "unsupported_atomic_op", OpName);
+      }
+      const auto Base = TryResolveRegSlot(IR, Addr);
+      if (!Base || !UseTemp(*Base)) return Reject(Input.EntryRIP, "unsupported_atomic_addr", OpName);
+      uint8_t Fm = static_cast<uint8_t>(Kind << 4);
+      uint8_t Src2Slot = 0u;
+      uint64_t ImmVal = 0u;
+      if (HasVal) {
+        if (const auto ValSlot = TryResolveRegSlot(IR, Val)) {
+          if (!UseTemp(*ValSlot)) return Reject(Input.EntryRIP, "undef_temp_src2", OpName);
+          Src2Slot = *ValSlot;
+        } else if (const auto ValC = TryResolveInlineConst(IR, Val, Input.EntryRIP)) {
+          Fm |= kCir3FlagImmMode;
+          ImmVal = (*ValC) & WidthMask(*W);
+        } else {
+          return Reject(Input.EntryRIP, "unsupported_atomic_value", OpName);
+        }
+      }
+      if (TotalStores >= kCir3MaxStores) return Reject(Input.EntryRIP, "multiple_stores_unsupported", OpName);
+      if (PendingAfHelper &&
+          (*Dst == PendingAfHelper->Src1 || (!PendingAfHelper->IsNot && *Dst == PendingAfHelper->Src2))) {
+        if (Records.size() + 1u >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", OpName);
+        const auto H = *PendingAfHelper;
+        PendingAfHelper.reset();
+        if (H.IsNot) {
+          Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Not), 4u, H.Slot, H.Src1, 0u, 0u, 0u, 0u});
+        } else {
+          Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Xor), 4u, H.Slot, H.Src1, H.Src2, 0u, 0u, 0u});
+        }
+        if (IsTempSlot(H.Slot)) DefinedTempMask |= TempBit(H.Slot);
+      }
+      if (Records.size() >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", OpName);
+      Cir3Record Rec;
+      Rec.Op = static_cast<uint8_t>(Cir3Op::AtomicRmw);
+      Rec.Width = *W;
+      Rec.Dst = *Dst;
+      Rec.Src = *Base;
+      Rec.Src2 = Src2Slot;
+      Rec.FlagsMode = Fm;
+      Rec.Reserved = 0u;
+      Rec.Imm = ImmVal;
+      Records.push_back(Rec);
+      if (AllowMultiBlock) B.HasLoadOrRet = true;
+      SawStore = true;
+      ++TotalStores;
+      if (IsTempSlot(*Dst)) DefinedTempMask |= TempBit(*Dst);
+      InvalidateWrittenSlot(*Dst);
+      LastLoadRecIdx.reset();
+      LastLoadDstSlot.reset();
+      break;
+    }
+    case FEXCore::IR::IROps::OP_CAS: {
+      // H3 W410: exact match to AtomicOps.cpp + GuestMemoryOps.cpp:1210-1400.
+      const auto* C = IR.GetOp<FEXCore::IR::IROp_CAS>(CN);
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Base = TryResolveRegSlot(IR, C->Addr);
+      if (!W || !Dst || !Base || !UseTemp(*Base)) {
+        return Reject(Input.EntryRIP, "unsupported_cas_operand", "CAS");
+      }
+      auto ExpSlot = TryResolveRegSlot(IR, C->Expected);
+      if (ExpSlot) {
+        if (!UseTemp(*ExpSlot)) return Reject(Input.EntryRIP, "undef_temp_expected", "CAS");
+      } else {
+        const auto ExpC = TryResolveInlineConst(IR, C->Expected, Input.EntryRIP);
+        if (!ExpC) return Reject(Input.EntryRIP, "unsupported_cas_expected", "CAS");
+        const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*ExpC) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "CAS");
+        }
+        ExpSlot = kCir3ScratchSlotA;
+      }
+      uint8_t Fm = 0u;
+      uint8_t DesSlot = 0u;
+      uint64_t ImmVal = 0u;
+      if (const auto DS = TryResolveRegSlot(IR, C->Desired)) {
+        if (!UseTemp(*DS)) return Reject(Input.EntryRIP, "undef_temp_desired", "CAS");
+        DesSlot = *DS;
+      } else if (const auto DC = TryResolveInlineConst(IR, C->Desired, Input.EntryRIP)) {
+        Fm = kCir3FlagImmMode;
+        ImmVal = (*DC) & WidthMask(*W);
+      } else {
+        return Reject(Input.EntryRIP, "unsupported_cas_desired", "CAS");
+      }
+      if (TotalStores >= kCir3MaxStores) return Reject(Input.EntryRIP, "multiple_stores_unsupported", "CAS");
+      if (PendingAfHelper &&
+          (*Dst == PendingAfHelper->Src1 || (!PendingAfHelper->IsNot && *Dst == PendingAfHelper->Src2))) {
+        if (Records.size() + 1u >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", "CAS");
+        const auto H = *PendingAfHelper;
+        PendingAfHelper.reset();
+        if (H.IsNot) {
+          Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Not), 4u, H.Slot, H.Src1, 0u, 0u, 0u, 0u});
+        } else {
+          Records.push_back(Cir3Record{static_cast<uint8_t>(Cir3Op::Xor), 4u, H.Slot, H.Src1, H.Src2, 0u, 0u, 0u});
+        }
+        if (IsTempSlot(H.Slot)) DefinedTempMask |= TempBit(H.Slot);
+      }
+      if (Records.size() >= kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", "CAS");
+      Cir3Record Rec;
+      Rec.Op = static_cast<uint8_t>(Cir3Op::Cas);
+      Rec.Width = *W;
+      Rec.Dst = *Dst;
+      Rec.Src = *Base;
+      Rec.Src2 = DesSlot;
+      Rec.FlagsMode = Fm;
+      Rec.Reserved = static_cast<uint16_t>(*ExpSlot);
+      Rec.Imm = ImmVal;
+      Records.push_back(Rec);
+      if (AllowMultiBlock) B.HasLoadOrRet = true;
+      SawStore = true;
+      ++TotalStores;
+      if (IsTempSlot(*Dst)) DefinedTempMask |= TempBit(*Dst);
+      InvalidateWrittenSlot(*Dst);
+      LastLoadRecIdx.reset();
+      LastLoadDstSlot.reset();
+      break;
+    }
+    case FEXCore::IR::IROps::OP_MASKGENERATEFROMBITWIDTH: {
+      // H3 W409: constant-width lowering matching BitManipulationOps.cpp:177-201
+      // (zero flags clobbered; dynamic register width deferred cleanly).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_MaskGenerateFromBitWidth>(CN);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!Dst || IROp->Size != FEXCore::IR::OpSize::i64Bit) {
+        return Reject(Input.EntryRIP, "unsupported_maskgen_operand", "MaskGenerateFromBitWidth");
+      }
+      const auto BW = TryResolveInlineConst(IR, P->BitWidth, Input.EntryRIP);
+      if (!BW) {
+        return Reject(Input.EntryRIP, "dynamic_maskgen_unsupported", "MaskGenerateFromBitWidth");
+      }
+      const uint64_t Mask = (*BW == 0u) ? ~0ULL : ((~0ULL << ((*BW) & 63u)) ^ ~0ULL);
+      if (auto E = Emit(Cir3Op::Const, 8u, *Dst, 0u, 0u, kCir3FlagImmMode, Mask); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "MaskGenerateFromBitWidth");
+      }
       break;
     }
     case FEXCore::IR::IROps::OP_CONDSUBNZCV:
@@ -3469,9 +4300,12 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       break;
     }
     case FEXCore::IR::IROps::OP_VCMPEQ: {
-      // H3 W361 / VectorCompareOps.cpp:200-220,276: 128-bit byte-wise pcmpeqb -> VecCmpEqB (55u).
-      if (IROp->Size != FEXCore::IR::OpSize::i128Bit ||
-          IROp->ElementSize != FEXCore::IR::OpSize::i8Bit) {
+      // H3 W361 / W412 / VectorCompareOps.cpp:171-220,276: w=1 keeps VecCmpEqB(55u); w=2|4|8 -> VecAluExt(70u, fm=7).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
         return Reject(Input.EntryRIP, "unsupported_vec_cmpeq", "VCmpEq");
       }
       const auto* V = IR.GetOp<FEXCore::IR::IROp_VCMPEQ>(CN);
@@ -3479,24 +4313,1205 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       const auto Src1 = FprSlotForReg(IR, V->Vector1);
       const auto Src2 = FprSlotForReg(IR, V->Vector2);
       if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VCmpEq");
-      if (auto E = Emit(Cir3Op::VecCmpEqB, 16u, *Dst, *Src1, *Src2, 0u, 0u); !E.empty()) {
-        return Reject(Input.EntryRIP, std::move(E), "VCmpEq");
+      if (EW == 1u) {
+        if (auto E = Emit(Cir3Op::VecCmpEqB, 16u, *Dst, *Src1, *Src2, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "VCmpEq");
+        }
+      } else {
+        if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, 7u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "VCmpEq");
+        }
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VCMPGT: {
+      // H3 W412 / VectorCompareOps.cpp:171-220,277: signed lane a > b -> VecAluExt(70u, fm=8).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_cmpgt", "VCmpGt");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VCMPGT>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V->Vector1);
+      const auto Src2 = FprSlotForReg(IR, V->Vector2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VCmpGt");
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, 8u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VCmpGt");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VCMPGTZ:
+    case FEXCore::IR::IROps::OP_VCMPLTZ: {
+      // H3 W412 / VectorCompareOps.cpp:229-286: signed lane > 0 / < 0 -> VecAluExt(70u, fm=9/10).
+      const bool IsGt = (IROp->Op == FEXCore::IR::IROps::OP_VCMPGTZ);
+      const char* OpName = IsGt ? "VCmpGtZ" : "VCmpLtZ";
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_cmpz", OpName);
+      }
+      const auto Vec = IsGt ? IR.GetOp<FEXCore::IR::IROp_VCMPGTZ>(CN)->Vector
+                            : IR.GetOp<FEXCore::IR::IROp_VCMPLTZ>(CN)->Vector;
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, Vec);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src, 0u, IsGt ? 9u : 10u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VORN: {
+      // H3 W412 / VectorOps.cpp:465-475: 128-bit Vector1 | ~Vector2 -> VecAluExt(70u, fm=11).
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_width", "VOrn");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VOrn>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V->Vector1);
+      const auto Src2 = FprSlotForReg(IR, V->Vector2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VOrn");
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, 11u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VOrn");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VNOT: {
+      // H3 W412 / VectorOps.cpp:477-498: 128-bit ~Vector -> VecAluExt(70u, fm=12).
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_width", "VNot");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VNot>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, V->Vector);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VNot");
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src, 0u, 12u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VNot");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VNEG:
+    case FEXCore::IR::IROps::OP_VABS: {
+      // H3 W412 / VectorUnaryOps.cpp:78-129: 128-bit wrapping lane neg/abs -> VecAluExt(70u, fm=13/14).
+      const bool IsNeg = (IROp->Op == FEXCore::IR::IROps::OP_VNEG);
+      const char* OpName = IsNeg ? "VNeg" : "VAbs";
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_unary", OpName);
+      }
+      const auto Vec = IsNeg ? IR.GetOp<FEXCore::IR::IROp_VNeg>(CN)->Vector
+                             : IR.GetOp<FEXCore::IR::IROp_VAbs>(CN)->Vector;
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, Vec);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src, 0u, IsNeg ? 13u : 14u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VBSL: {
+      // H3 W412 / VectorOps.cpp:500-516: 128-bit (True & Mask) | (False & ~Mask) -> VecBsl(73u).
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_width", "VBSL");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VBSL>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto MaskS = FprSlotForReg(IR, V->VectorMask);
+      const auto TrueS = FprSlotForReg(IR, V->VectorTrue);
+      const auto FalseS = FprSlotForReg(IR, V->VectorFalse);
+      if (!Dst || !MaskS || !TrueS || !FalseS) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VBSL");
+      if (auto E = Emit(Cir3Op::VecBsl, 16u, *Dst, *TrueS, *FalseS, 0u, 0u, static_cast<uint16_t>(*MaskS)); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VBSL");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VDUPELEMENT: {
+      // H3 W412 / VectorMoveOps.cpp:378-412: 128-bit lane broadcast -> VecElem(74u, fm=0).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VDupElement>(CN);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u || V->Index >= (16u / EW)) {
+        return Reject(Input.EntryRIP, "unsupported_vec_dup_elem", "VDupElement");
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, V->Vector);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VDupElement");
+      if (auto E = Emit(Cir3Op::VecElem, EW, *Dst, *Src, 0u, 0u, V->Index, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VDupElement");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VINSELEMENT: {
+      // H3 W412 / VectorMoveOps.cpp:308-376: 128-bit lane insert -> VecElem(74u, fm=1).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VInsElement>(CN);
+      const uint32_t NLanes = (EW != 0u) ? (16u / EW) : 0u;
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u || V->DestIdx >= NLanes || V->SrcIdx >= NLanes) {
+        return Reject(Input.EntryRIP, "unsupported_vec_ins_elem", "VInsElement");
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto DstVec = FprSlotForReg(IR, V->DestVector);
+      const auto SrcVec = FprSlotForReg(IR, V->SrcVector);
+      if (!Dst || !DstVec || !SrcVec) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VInsElement");
+      if (auto E = Emit(Cir3Op::VecElem, EW, *Dst, *DstVec, *SrcVec, 1u, V->DestIdx, static_cast<uint16_t>(V->SrcIdx)); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VInsElement");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VECTORIMM: {
+      // H3 W412 / VectorOps.cpp:84-115,344-350: 128-bit repeated imm -> Const(ScratchA) + VecAluExt(VDUP_GPR).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VectorImm>(CN);
+      const uint32_t EBits = static_cast<uint32_t>(EW) * 8u;
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u || V->ShiftAmount >= EBits) {
+        return Reject(Input.EntryRIP, "unsupported_vector_imm", "VectorImm");
+      }
+      uint64_t Elem = 0u;
+      if (V->Do64BitExpansion) {
+        if (EW != 8u) return Reject(Input.EntryRIP, "unsupported_vector_imm", "VectorImm");
+        for (uint32_t Bit = 0u; Bit < 8u; ++Bit) {
+          if ((V->Immediate >> Bit) & 1u) Elem |= (uint64_t{0xffu} << (Bit * 8u));
+        }
+        Elem <<= V->ShiftAmount;
+      } else {
+        Elem = static_cast<uint64_t>(V->Immediate) << V->ShiftAmount;
+        if (EBits < 64u) Elem &= (uint64_t{1u} << EBits) - 1u;
+      }
+      uint64_t Pattern64 = 0u;
+      for (uint32_t i = 0u; i < (8u / EW); ++i) Pattern64 |= (Elem << (i * EBits));
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!Dst) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VectorImm");
+      if (auto E = Emit(Cir3Op::Const, 8u, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, Pattern64); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VectorImm");
+      }
+      if (auto E = Emit(Cir3Op::VecAluExt, 8u, *Dst, kCir3ScratchSlotA, 0u, 6u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VectorImm");
       }
       break;
     }
     case FEXCore::IR::IROps::OP_VSIGNBITMASK: {
-      // H3 W361 / VectorBitMaskOps.cpp:43-52: 128-bit byte-lane pmovmskb -> VecPmovmskb (56u).
+      // H3 W361 + W420 / VectorBitMaskOps.cpp:42-100: 128-bit 1/2/4/8B lane bitmask -> VecPmovmskb (56u, fm=0..3).
       const auto* M = IR.GetOp<FEXCore::IR::IROp_VSignBitMask>(CN);
+      uint8_t Fm = 0xffu;
+      if (M->LaneSize == FEXCore::IR::OpSize::i8Bit) Fm = 0u;
+      else if (M->LaneSize == FEXCore::IR::OpSize::i16Bit) Fm = 1u;
+      else if (M->LaneSize == FEXCore::IR::OpSize::i32Bit) Fm = 2u;
+      else if (M->LaneSize == FEXCore::IR::OpSize::i64Bit) Fm = 3u;
       if (IROp->Size != FEXCore::IR::OpSize::i32Bit ||
-          M->VectorSize != FEXCore::IR::OpSize::i128Bit ||
-          M->LaneSize != FEXCore::IR::OpSize::i8Bit) {
+          M->VectorSize != FEXCore::IR::OpSize::i128Bit || Fm == 0xffu) {
         return Reject(Input.EntryRIP, "unsupported_vec_signbitmask", "VSignBitMask");
       }
       const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
       const auto Src = FprSlotForReg(IR, M->Vector);
       if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VSignBitMask");
-      if (auto E = Emit(Cir3Op::VecPmovmskb, 4u, *Dst, *Src, 0u, 0u, 0u); !E.empty()) {
+      if (auto E = Emit(Cir3Op::VecPmovmskb, 4u, *Dst, *Src, 0u, Fm, 0u); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "VSignBitMask");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VANDN: {
+      // H3 W411 / VectorOps.cpp:426-441: 128-bit Vector1 & ~Vector2 -> VecAluExt (70u, fm=0).
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_width", "VAndn");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VAndn>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V->Vector1);
+      const auto Src2 = FprSlotForReg(IR, V->Vector2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VAndn");
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VAndn");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VUMIN:
+    case FEXCore::IR::IROps::OP_VUMAX:
+    case FEXCore::IR::IROps::OP_VSMIN:
+    case FEXCore::IR::IROps::OP_VSMAX: {
+      // H3 W411 / VectorMinMaxOps.cpp:251-258: 128-bit lane min/max -> VecAluExt (70u, fm=1..4).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_minmax", "VMinMax");
+      }
+      uint8_t Fm = 1u;
+      FEXCore::IR::OrderedNodeWrapper V1 {}, V2 {};
+      const char* OpName = "VUMin";
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_VUMIN: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUMin>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 1u; OpName = "VUMin"; break;
+      }
+      case FEXCore::IR::IROps::OP_VUMAX: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUMax>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 2u; OpName = "VUMax"; break;
+      }
+      case FEXCore::IR::IROps::OP_VSMIN: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSMin>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 3u; OpName = "VSMin"; break;
+      }
+      case FEXCore::IR::IROps::OP_VSMAX: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSMax>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 4u; OpName = "VSMax"; break;
+      }
+      default: break;
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V1);
+      const auto Src2 = FprSlotForReg(IR, V2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VCMPEQZ: {
+      // H3 W411 / VectorCompareOps.cpp:229-279: 128-bit lane == 0 -> VecAluExt (70u, fm=5).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_cmpeqz", "VCmpEqZ");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VCMPEQZ>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, V->Vector);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VCmpEqZ");
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src, 0u, 5u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VCmpEqZ");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VDUPFROMGPR: {
+      // H3 W411 / VectorMoveOps.cpp:244-258: 128-bit splat GPR lane -> VecAluExt (70u, fm=6).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_dup", "VDupFromGPR");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VDupFromGPR>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = TryResolveRegSlot(IR, V->Src);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VDupFromGPR");
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src, 0u, 6u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VDupFromGPR");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSHLI:
+    case FEXCore::IR::IROps::OP_VUSHRI:
+    case FEXCore::IR::IROps::OP_VSSHRI: {
+      // H3 W411 / VectorShiftOps.cpp:114-190: 128-bit immediate lane shift -> VecShiftI (71u).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_shift_i", "VShiftI");
+      }
+      uint8_t Kind = 0u;
+      uint32_t BitShift = 0u;
+      FEXCore::IR::OrderedNodeWrapper Vec {};
+      const char* OpName = "VShlI";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VSHLI) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VShlI>(CN); Vec = V->Vector; BitShift = V->BitShift; Kind = 0u; OpName = "VShlI";
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_VUSHRI) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUShrI>(CN); Vec = V->Vector; BitShift = V->BitShift; Kind = 1u; OpName = "VUShrI";
+      } else {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSShrI>(CN); Vec = V->Vector; BitShift = V->BitShift; Kind = 2u; OpName = "VSShrI";
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, Vec);
+      if (!Dst || !Src || BitShift > 255u) return Reject(Input.EntryRIP, "unsupported_vec_shift_i", OpName);
+      if (auto E = Emit(Cir3Op::VecShiftI, EW, *Dst, *Src, 0u, Kind, BitShift); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VEXTR: {
+      // H3 W411 / VectorShuffleOps.cpp:195-225: 128-bit extract [Upper, Lower] -> VecExtr (72u).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VExtr>(CN);
+      const uint32_t MaxIdx = (EW == 1u) ? 32u : (EW != 0u ? (16u / EW) : 0u);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u || V->Index >= MaxIdx) {
+        return Reject(Input.EntryRIP, "unsupported_vec_extr", "VExtr");
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto SrcUpper = FprSlotForReg(IR, V->VectorUpper);
+      const auto SrcLower = FprSlotForReg(IR, V->VectorLower);
+      if (!Dst || !SrcUpper || !SrcLower) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VExtr");
+      if (auto E = Emit(Cir3Op::VecExtr, EW, *Dst, *SrcUpper, *SrcLower, 0u, V->Index); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VExtr");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VUNZIP:
+    case FEXCore::IR::IROps::OP_VUNZIP2:
+    case FEXCore::IR::IROps::OP_VTRN:
+    case FEXCore::IR::IROps::OP_VTRN2: {
+      // H3 W413 / VectorShuffleOps.cpp:129-138,331-336: 128-bit unzip/trn -> VecAluExt(70u, fm=15..18).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_unzip_trn", "VUnzipTrn");
+      }
+      uint8_t Fm = 15u;
+      FEXCore::IR::OrderedNodeWrapper Lo {}, Hi {};
+      const char* OpName = "VUnZip";
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_VUNZIP: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUnZip>(CN); Lo = V->VectorLower; Hi = V->VectorUpper; Fm = 15u; OpName = "VUnZip"; break;
+      }
+      case FEXCore::IR::IROps::OP_VUNZIP2: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUnZip2>(CN); Lo = V->VectorLower; Hi = V->VectorUpper; Fm = 16u; OpName = "VUnZip2"; break;
+      }
+      case FEXCore::IR::IROps::OP_VTRN: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VTrn>(CN); Lo = V->VectorLower; Hi = V->VectorUpper; Fm = 17u; OpName = "VTrn"; break;
+      }
+      case FEXCore::IR::IROps::OP_VTRN2: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VTrn2>(CN); Lo = V->VectorLower; Hi = V->VectorUpper; Fm = 18u; OpName = "VTrn2"; break;
+      }
+      default: break;
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, Lo);
+      const auto Src2 = FprSlotForReg(IR, Hi);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VMUL: {
+      // H3 W413 / VectorMultiplyOps.cpp:64-115: 128-bit wrapping lane mul -> VecAluExt(70u, fm=19).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_mul", "VMul");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VMul>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V->Vector1);
+      const auto Src2 = FprSlotForReg(IR, V->Vector2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VMul");
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, 19u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VMul");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VUQADD:
+    case FEXCore::IR::IROps::OP_VUQSUB:
+    case FEXCore::IR::IROps::OP_VSQADD:
+    case FEXCore::IR::IROps::OP_VSQSUB: {
+      // H3 W413 / VectorSaturatingOps.cpp:378-386: 128-bit saturating add/sub -> VecAluExt(70u, fm=20..23).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_sat", "VSat");
+      }
+      uint8_t Fm = 20u;
+      FEXCore::IR::OrderedNodeWrapper V1 {}, V2 {};
+      const char* OpName = "VUQAdd";
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_VUQADD: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUQAdd>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 20u; OpName = "VUQAdd"; break;
+      }
+      case FEXCore::IR::IROps::OP_VUQSUB: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUQSub>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 21u; OpName = "VUQSub"; break;
+      }
+      case FEXCore::IR::IROps::OP_VSQADD: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSQAdd>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 22u; OpName = "VSQAdd"; break;
+      }
+      case FEXCore::IR::IROps::OP_VSQSUB: {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSQSub>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 23u; OpName = "VSQSub"; break;
+      }
+      default: break;
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V1);
+      const auto Src2 = FprSlotForReg(IR, V2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VUSHL:
+    case FEXCore::IR::IROps::OP_VUSHR:
+    case FEXCore::IR::IROps::OP_VSSHR: {
+      // H3 W413 / VectorVariableShiftOps.cpp:120-195: 128-bit RangeCheck variable shift -> VecAluExt(70u, fm=24..26).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_var_shift", "VVarShift");
+      }
+      uint8_t Fm = 24u;
+      bool RangeCheck = false;
+      FEXCore::IR::OrderedNodeWrapper Vec {}, ShVec {};
+      const char* OpName = "VUShl";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VUSHL) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUShl>(CN); Vec = V->Vector; ShVec = V->ShiftVector; RangeCheck = V->RangeCheck; Fm = 24u; OpName = "VUShl";
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_VUSHR) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUShr>(CN); Vec = V->Vector; ShVec = V->ShiftVector; RangeCheck = V->RangeCheck; Fm = 25u; OpName = "VUShr";
+      } else {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSShr>(CN); Vec = V->Vector; ShVec = V->ShiftVector; RangeCheck = V->RangeCheck; Fm = 26u; OpName = "VSShr";
+      }
+      if (!RangeCheck) return Reject(Input.EntryRIP, "unchecked_vec_var_shift", OpName);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, Vec);
+      const auto Src2 = FprSlotForReg(IR, ShVec);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_WASMVPSHUFB:
+    case FEXCore::IR::IROps::OP_VTBL1: {
+      // H3 W414 / VectorShuffleOps.cpp:235-287: PSHUFB(fm=27) masks 0x8f; VTBL1(fm=28) checks idx < 16.
+      const bool IsPShufB = (IROp->Op == FEXCore::IR::IROps::OP_WASMVPSHUFB);
+      const char* OpName = IsPShufB ? "WasmVPShufB" : "VTBL1";
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_shufb", OpName);
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Tbl = IsPShufB ? IR.GetOp<FEXCore::IR::IROp_WasmVPShufB>(CN)->VectorTable
+                                : IR.GetOp<FEXCore::IR::IROp_VTBL1>(CN)->VectorTable;
+      const auto Idx = IsPShufB ? IR.GetOp<FEXCore::IR::IROp_WasmVPShufB>(CN)->VectorIndices
+                                : IR.GetOp<FEXCore::IR::IROp_VTBL1>(CN)->VectorIndices;
+      const auto Src1 = FprSlotForReg(IR, Tbl);
+      const auto Src2 = FprSlotForReg(IR, Idx);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, IsPShufB ? 27u : 28u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VUSHLSWIDE:
+    case FEXCore::IR::IROps::OP_VUSHRSWIDE:
+    case FEXCore::IR::IROps::OP_VSSHRSWIDE: {
+      // H3 W414 / VectorScalarShiftOps.cpp:96-163: 64-bit scalar shift count -> VecAluExt(70u, fm=29..31).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_scalar_shift", "VScalarShift");
+      }
+      uint8_t Fm = 29u;
+      FEXCore::IR::OrderedNodeWrapper Vec {}, ShSc {};
+      const char* OpName = "VUShlSWide";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VUSHLSWIDE) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUShlSWide>(CN); Vec = V->Vector; ShSc = V->ShiftScalar; Fm = 29u; OpName = "VUShlSWide";
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_VUSHRSWIDE) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUShrSWide>(CN); Vec = V->Vector; ShSc = V->ShiftScalar; Fm = 30u; OpName = "VUShrSWide";
+      } else {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSShrSWide>(CN); Vec = V->Vector; ShSc = V->ShiftScalar; Fm = 31u; OpName = "VSShrSWide";
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, Vec);
+      const auto Src2 = FprSlotForReg(IR, ShSc);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSQXTNPAIR:
+    case FEXCore::IR::IROps::OP_VSQXTUNPAIR:
+    case FEXCore::IR::IROps::OP_VUQXTNPAIR: {
+      // H3 W414 / VectorNarrowOps.cpp:77-175: pair narrow -> VecAluExt(70u, fm=32..34).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_narrow", "VNarrowPair");
+      }
+      uint8_t Fm = 32u;
+      FEXCore::IR::OrderedNodeWrapper Lo {}, Hi {};
+      const char* OpName = "VSQXTNPair";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VSQXTNPAIR) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSQXTNPair>(CN); Lo = V->VectorLower; Hi = V->VectorUpper; Fm = 32u; OpName = "VSQXTNPair";
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_VSQXTUNPAIR) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSQXTUNPair>(CN); Lo = V->VectorLower; Hi = V->VectorUpper; Fm = 33u; OpName = "VSQXTUNPair";
+      } else {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUQXTNPair>(CN); Lo = V->VectorLower; Hi = V->VectorUpper; Fm = 34u; OpName = "VUQXTNPair";
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, Lo);
+      const auto Src2 = FprSlotForReg(IR, Hi);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSMULH:
+    case FEXCore::IR::IROps::OP_VUMULH: {
+      // H3 W414 / VectorMultiplyHighOps.cpp:115-158: high mul -> VecAluExt(70u, fm=35/36).
+      const bool Signed = (IROp->Op == FEXCore::IR::IROps::OP_VSMULH);
+      const char* OpName = Signed ? "VSMulH" : "VUMulH";
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_mulh", OpName);
+      }
+      const auto V1 = Signed ? IR.GetOp<FEXCore::IR::IROp_VSMulH>(CN)->Vector1
+                             : IR.GetOp<FEXCore::IR::IROp_VUMulH>(CN)->Vector1;
+      const auto V2 = Signed ? IR.GetOp<FEXCore::IR::IROp_VSMulH>(CN)->Vector2
+                             : IR.GetOp<FEXCore::IR::IROp_VUMulH>(CN)->Vector2;
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V1);
+      const auto Src2 = FprSlotForReg(IR, V2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, Signed ? 35u : 36u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VURAVG: {
+      // H3 W414 / VectorAverageOps.cpp:29-82: unsigned rounding avg -> VecAluExt(70u, fm=37).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_avg", "VURAvg");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VURAvg>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V->Vector1);
+      const auto Src2 = FprSlotForReg(IR, V->Vector2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VURAvg");
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, 37u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VURAvg");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VREV32:
+    case FEXCore::IR::IROps::OP_VREV64: {
+      // H3 W414 / VectorShuffleOps.cpp:141-148,337-338: reverse within 4B/8B -> VecAluExt(70u, fm=38/39).
+      const bool Is64 = (IROp->Op == FEXCore::IR::IROps::OP_VREV64);
+      const char* OpName = Is64 ? "VRev64" : "VRev32";
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (Is64 && IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_rev", OpName);
+      }
+      const auto Vec = Is64 ? IR.GetOp<FEXCore::IR::IROp_VRev64>(CN)->Vector
+                            : IR.GetOp<FEXCore::IR::IROp_VRev32>(CN)->Vector;
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, Vec);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src, 0u, Is64 ? 39u : 38u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSXTL:
+    case FEXCore::IR::IROps::OP_VSXTL2:
+    case FEXCore::IR::IROps::OP_VUXTL:
+    case FEXCore::IR::IROps::OP_VUXTL2: {
+      // H3 W415 / VectorWidenOps.cpp:101-128: sign/zero widen lo/hi half -> VecAluExt(70u, fm=40..43).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_widen", "VXTL");
+      }
+      uint8_t Fm = 40u;
+      FEXCore::IR::OrderedNodeWrapper Vec {};
+      const char* OpName = "VSXTL";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VSXTL) { Vec = IR.GetOp<FEXCore::IR::IROp_VSXTL>(CN)->Vector; Fm = 40u; OpName = "VSXTL"; }
+      else if (IROp->Op == FEXCore::IR::IROps::OP_VSXTL2) { Vec = IR.GetOp<FEXCore::IR::IROp_VSXTL2>(CN)->Vector; Fm = 41u; OpName = "VSXTL2"; }
+      else if (IROp->Op == FEXCore::IR::IROps::OP_VUXTL) { Vec = IR.GetOp<FEXCore::IR::IROp_VUXTL>(CN)->Vector; Fm = 42u; OpName = "VUXTL"; }
+      else { Vec = IR.GetOp<FEXCore::IR::IROp_VUXTL2>(CN)->Vector; Fm = 43u; OpName = "VUXTL2"; }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, Vec);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src, 0u, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSMULL:
+    case FEXCore::IR::IROps::OP_VSMULL2:
+    case FEXCore::IR::IROps::OP_VUMULL:
+    case FEXCore::IR::IROps::OP_VUMULL2:
+    case FEXCore::IR::IROps::OP_VUABDL:
+    case FEXCore::IR::IROps::OP_VUABDL2: {
+      // H3 W415 / VectorWidenMultiplyOps.cpp:130-137 & VectorAbsoluteDifferenceOps.cpp:99-104.
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_widen_bin", "VWidenBin");
+      }
+      uint8_t Fm = 44u;
+      FEXCore::IR::OrderedNodeWrapper V1 {}, V2 {};
+      const char* OpName = "VSMull";
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_VSMULL: { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSMull>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 44u; OpName = "VSMull"; break; }
+      case FEXCore::IR::IROps::OP_VSMULL2: { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSMull2>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 45u; OpName = "VSMull2"; break; }
+      case FEXCore::IR::IROps::OP_VUMULL: { const auto* V = IR.GetOp<FEXCore::IR::IROp_VUMull>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 46u; OpName = "VUMull"; break; }
+      case FEXCore::IR::IROps::OP_VUMULL2: { const auto* V = IR.GetOp<FEXCore::IR::IROp_VUMull2>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 47u; OpName = "VUMull2"; break; }
+      case FEXCore::IR::IROps::OP_VUABDL: { const auto* V = IR.GetOp<FEXCore::IR::IROp_VUABDL>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 48u; OpName = "VUABDL"; break; }
+      case FEXCore::IR::IROps::OP_VUABDL2: { const auto* V = IR.GetOp<FEXCore::IR::IROp_VUABDL2>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 49u; OpName = "VUABDL2"; break; }
+      default: break;
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V1);
+      const auto Src2 = FprSlotForReg(IR, V2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSADDLP:
+    case FEXCore::IR::IROps::OP_VSADALP:
+    case FEXCore::IR::IROps::OP_VUADALP: {
+      // H3 W415 / VectorPairwiseLongOps.cpp:99-105 -> VecAluExt(70u, fm=50..52).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u ||
+          (IROp->Op == FEXCore::IR::IROps::OP_VUADALP && EW != 8u)) {
+        return Reject(Input.EntryRIP, "unsupported_vec_pairwise_long", "VPairwiseLong");
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (IROp->Op == FEXCore::IR::IROps::OP_VSADDLP) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSAddLP>(CN);
+        const auto Src = FprSlotForReg(IR, V->Vector);
+        if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VSAddLP");
+        if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src, 0u, 50u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "VSAddLP");
+        }
+      } else {
+        const bool IsU = (IROp->Op == FEXCore::IR::IROps::OP_VUADALP);
+        const auto Vec = IsU ? IR.GetOp<FEXCore::IR::IROp_VUAdALP>(CN)->Vector : IR.GetOp<FEXCore::IR::IROp_VSAdALP>(CN)->Vector;
+        const auto Acc = IsU ? IR.GetOp<FEXCore::IR::IROp_VUAdALP>(CN)->Acc : IR.GetOp<FEXCore::IR::IROp_VSAdALP>(CN)->Acc;
+        const auto Src1 = FprSlotForReg(IR, Vec);
+        const auto Src2 = FprSlotForReg(IR, Acc);
+        const char* OpName = IsU ? "VUAdALP" : "VSAdALP";
+        if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+        if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, IsU ? 52u : 51u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VUCMPGT: {
+      // H3 W415 / VectorUnsignedCompareOps.cpp:50-70 -> VecAluExt(70u, fm=53).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_ucmpgt", "VUCMPGT");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VUCMPGT>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V->Vector1);
+      const auto Src2 = FprSlotForReg(IR, V->Vector2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VUCMPGT");
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, 53u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VUCMPGT");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VADDV:
+    case FEXCore::IR::IROps::OP_VUMINV:
+    case FEXCore::IR::IROps::OP_VUMAXV:
+    case FEXCore::IR::IROps::OP_VPOPCOUNT: {
+      // H3 W415 / VectorReductionOps.cpp:224-231 -> VecAluExt(70u, fm=54..57).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u ||
+          (IROp->Op == FEXCore::IR::IROps::OP_VPOPCOUNT && EW != 1u)) {
+        return Reject(Input.EntryRIP, "unsupported_vec_reduction", "VReduction");
+      }
+      uint8_t Fm = 54u;
+      FEXCore::IR::OrderedNodeWrapper Vec {};
+      const char* OpName = "VAddV";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VADDV) { Vec = IR.GetOp<FEXCore::IR::IROp_VAddV>(CN)->Vector; Fm = 54u; OpName = "VAddV"; }
+      else if (IROp->Op == FEXCore::IR::IROps::OP_VUMINV) { Vec = IR.GetOp<FEXCore::IR::IROp_VUMinV>(CN)->Vector; Fm = 55u; OpName = "VUMinV"; }
+      else if (IROp->Op == FEXCore::IR::IROps::OP_VUMAXV) { Vec = IR.GetOp<FEXCore::IR::IROp_VUMaxV>(CN)->Vector; Fm = 56u; OpName = "VUMaxV"; }
+      else { Vec = IR.GetOp<FEXCore::IR::IROp_VPopcount>(CN)->Vector; Fm = 57u; OpName = "VPopcount"; }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, Vec);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src, 0u, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSDOT4:
+    case FEXCore::IR::IROps::OP_VUSDOT4: {
+      // H3 W420 / VectorDotOps.cpp:75-105 -> VecBsl(73u, fm=9|10, rsv=Acc), w=16, zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || IROp->ElementSize != FEXCore::IR::OpSize::i32Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_dot", "VDot4");
+      }
+      const bool IsU = (IROp->Op == FEXCore::IR::IROps::OP_VUSDOT4);
+      const auto V1 = IsU ? IR.GetOp<FEXCore::IR::IROp_VUSDot4>(CN)->Vector1 : IR.GetOp<FEXCore::IR::IROp_VSDot4>(CN)->Vector1;
+      const auto V2 = IsU ? IR.GetOp<FEXCore::IR::IROp_VUSDot4>(CN)->Vector2 : IR.GetOp<FEXCore::IR::IROp_VSDot4>(CN)->Vector2;
+      const auto Acc = IsU ? IR.GetOp<FEXCore::IR::IROp_VUSDot4>(CN)->Acc : IR.GetOp<FEXCore::IR::IROp_VSDot4>(CN)->Acc;
+      const char* OpName = IsU ? "VUSDot4" : "VSDot4";
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto S1 = FprSlotForReg(IR, V1);
+      const auto S2 = FprSlotForReg(IR, V2);
+      const auto SAcc = FprSlotForReg(IR, Acc);
+      if (!Dst || !S1 || !S2 || !SAcc) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecBsl, 16u, *Dst, *S1, *S2, IsU ? 10u : 9u, 0u, *SAcc); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VBROADCASTFROMMEM:
+    case FEXCore::IR::IROps::OP_WASMVBROADCASTFROMMEM: {
+      // H3 W420 / VectorBroadcastOps.cpp:91-150 -> VecLoad(EW) + optional VecElem(dup lane 0).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i128Bit) ? uint8_t{16u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit)  ? uint8_t{8u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit)  ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit)  ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)   ? uint8_t{1u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_broadcast", "VBroadcastFromMem");
+      }
+      const auto Addr = (IROp->Op == FEXCore::IR::IROps::OP_VBROADCASTFROMMEM)
+                      ? IR.GetOp<FEXCore::IR::IROp_VBroadcastFromMem>(CN)->Address
+                      : IR.GetOp<FEXCore::IR::IROp_WasmVBroadcastFromMem>(CN)->Address;
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Base = TryResolveRegSlot(IR, Addr);
+      if (!Dst || !Base) return Reject(Input.EntryRIP, "unsupported_vec_broadcast", "VBroadcastFromMem");
+      if (auto E = Emit(Cir3Op::VecLoad, EW, *Dst, *Base, 0u, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VBroadcastFromMem");
+      }
+      if (EW < 16u) {
+        if (auto E = Emit(Cir3Op::VecElem, EW, *Dst, *Dst, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "VBroadcastFromMem");
+        }
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VLOADNONTEMPORAL: {
+      // H3 W420 / VectorMemoryTransferOps.cpp:39-76 -> VecLoad(16u).
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_nt_load", "VLoadNonTemporal");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VLoadNonTemporal>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Base = TryResolveRegSlot(IR, V->Addr);
+      if (!Dst || !Base) return Reject(Input.EntryRIP, "unsupported_vec_nt_load", "VLoadNonTemporal");
+      const uint8_t Fm = (V->Offset != 0) ? kCir3FlagImmMode : uint8_t{0u};
+      const uint64_t Imm = static_cast<uint64_t>(static_cast<int64_t>(V->Offset));
+      if (auto E = Emit(Cir3Op::VecLoad, 16u, *Dst, *Base, 0u, Fm, Imm); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VLoadNonTemporal");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VLOADVECTORELEMENT:
+    case FEXCore::IR::IROps::OP_WASMVLOADVECTORELEMENT: {
+      // H3 W420 / VectorMemoryElementOps.cpp:159-235 -> Load(EW) + optional VecMov + VecInsertElem.
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_load_elem", "VLoadVectorElement");
+      }
+      const bool IsW = (IROp->Op == FEXCore::IR::IROps::OP_WASMVLOADVECTORELEMENT);
+      const auto DstSrc = IsW ? IR.GetOp<FEXCore::IR::IROp_WasmVLoadVectorElement>(CN)->DstSrc : IR.GetOp<FEXCore::IR::IROp_VLoadVectorElement>(CN)->DstSrc;
+      const auto Addr   = IsW ? IR.GetOp<FEXCore::IR::IROp_WasmVLoadVectorElement>(CN)->Addr   : IR.GetOp<FEXCore::IR::IROp_VLoadVectorElement>(CN)->Addr;
+      const uint8_t Idx = IsW ? IR.GetOp<FEXCore::IR::IROp_WasmVLoadVectorElement>(CN)->Index  : IR.GetOp<FEXCore::IR::IROp_VLoadVectorElement>(CN)->Index;
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto SrcV = FprSlotForReg(IR, DstSrc);
+      const auto Base = TryResolveRegSlot(IR, Addr);
+      if (!Dst || !SrcV || !Base || Idx >= (16u / EW)) {
+        return Reject(Input.EntryRIP, "unsupported_vec_load_elem", "VLoadVectorElement");
+      }
+      if (auto E = Emit(Cir3Op::Load, EW, kCir3ScratchSlotA, *Base, 0u, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VLoadVectorElement");
+      }
+      if (*SrcV != *Dst) {
+        if (auto E = Emit(Cir3Op::VecMov, 16u, *Dst, *SrcV, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "VLoadVectorElement");
+        }
+      }
+      if (auto E = Emit(Cir3Op::VecInsertElem, EW, *Dst, *Dst, kCir3ScratchSlotA, 0u, Idx); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VLoadVectorElement");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSTOREVECTORELEMENT: {
+      // H3 W420 / VectorMemoryElementOps.cpp:238-265 -> VecExtractElem + Store(EW).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_store_elem", "VStoreVectorElement");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VStoreVectorElement>(CN);
+      const auto SrcV = FprSlotForReg(IR, V->Value);
+      const auto Base = TryResolveRegSlot(IR, V->Addr);
+      if (!SrcV || !Base || V->Index >= (16u / EW)) {
+        return Reject(Input.EntryRIP, "unsupported_vec_store_elem", "VStoreVectorElement");
+      }
+      if (auto E = Emit(Cir3Op::VecExtractElem, EW, kCir3ScratchSlotA, *SrcV, 0u, 0u, V->Index); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VStoreVectorElement");
+      }
+      if (auto E = Emit(Cir3Op::Store, EW, 0u, *Base, kCir3ScratchSlotA, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VStoreVectorElement");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSHA1H: {
+      // H3 W418 / SHA1Ops.cpp:204-218 -> VecAluExt(70u, fm=86), w=4, zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i32Bit) return Reject(Input.EntryRIP, "unsupported_sha", "VSha1H");
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VSha1H>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, V->Src);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VSha1H");
+      if (auto E = Emit(Cir3Op::VecAluExt, 4u, *Dst, *Src, 0u, 86u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VSha1H");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSHA1SU1:
+    case FEXCore::IR::IROps::OP_VSHA256U0:
+    case FEXCore::IR::IROps::OP_VSHA256U1: {
+      // H3 W418 / SHA1Ops.cpp:220-255 & SHA256Ops.cpp:308-375 -> VecAluExt(70u, fm=87..89), w=16.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) return Reject(Input.EntryRIP, "unsupported_sha", "VShaBin");
+      uint8_t Fm = 87u;
+      FEXCore::IR::OrderedNodeWrapper S1 {}, S2 {};
+      const char* OpName = "VSha1SU1";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VSHA1SU1) { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSha1SU1>(CN); S1 = V->Src1; S2 = V->Src2; Fm = 87u; OpName = "VSha1SU1"; }
+      else if (IROp->Op == FEXCore::IR::IROps::OP_VSHA256U0) { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSha256U0>(CN); S1 = V->Src1; S2 = V->Src2; Fm = 88u; OpName = "VSha256U0"; }
+      else { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSha256U1>(CN); S1 = V->Src1; S2 = V->Src2; Fm = 89u; OpName = "VSha256U1"; }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, S1);
+      const auto Src2 = FprSlotForReg(IR, S2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSHA1C:
+    case FEXCore::IR::IROps::OP_VSHA1P:
+    case FEXCore::IR::IROps::OP_VSHA1M:
+    case FEXCore::IR::IROps::OP_VSHA256H:
+    case FEXCore::IR::IROps::OP_VSHA256H2:
+    case FEXCore::IR::IROps::OP_WASMSHA256RNDS2:
+    case FEXCore::IR::IROps::OP_VTBL2:
+    case FEXCore::IR::IROps::OP_VTBX1: {
+      // H3 W418 / 3-vec ops via VecBsl(73u, fm=1..8, rsv=src3), w=16, zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) return Reject(Input.EntryRIP, "unsupported_vec_tri", "VTri");
+      uint8_t Fm = 1u;
+      FEXCore::IR::OrderedNodeWrapper S1 {}, S2 {}, S3 {};
+      const char* OpName = "VTri";
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_VSHA1C:          { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSha1C>(CN); S1 = V->Src1; S2 = V->Src2; S3 = V->Src3; Fm = 1u; OpName = "VSha1C"; break; }
+      case FEXCore::IR::IROps::OP_VSHA1P:          { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSha1P>(CN); S1 = V->Src1; S2 = V->Src2; S3 = V->Src3; Fm = 2u; OpName = "VSha1P"; break; }
+      case FEXCore::IR::IROps::OP_VSHA1M:          { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSha1M>(CN); S1 = V->Src1; S2 = V->Src2; S3 = V->Src3; Fm = 3u; OpName = "VSha1M"; break; }
+      case FEXCore::IR::IROps::OP_VSHA256H:        { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSha256H>(CN); S1 = V->Src1; S2 = V->Src2; S3 = V->Src3; Fm = 4u; OpName = "VSha256H"; break; }
+      case FEXCore::IR::IROps::OP_VSHA256H2:       { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSha256H2>(CN); S1 = V->Src1; S2 = V->Src2; S3 = V->Src3; Fm = 5u; OpName = "VSha256H2"; break; }
+      case FEXCore::IR::IROps::OP_WASMSHA256RNDS2: { const auto* V = IR.GetOp<FEXCore::IR::IROp_WasmSHA256RNDS2>(CN); S1 = V->CDGH; S2 = V->ABEF; S3 = V->WK; Fm = 6u; OpName = "WasmSHA256RNDS2"; break; }
+      case FEXCore::IR::IROps::OP_VTBL2:           { const auto* V = IR.GetOp<FEXCore::IR::IROp_VTBL2>(CN); S1 = V->VectorTable1; S2 = V->VectorTable2; S3 = V->VectorIndices; Fm = 7u; OpName = "VTBL2"; break; }
+      default:                                     { const auto* V = IR.GetOp<FEXCore::IR::IROp_VTBX1>(CN); S1 = V->VectorSrcDst; S2 = V->VectorTable; S3 = V->VectorIndices; Fm = 8u; OpName = "VTBX1"; break; }
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, S1);
+      const auto Src2 = FprSlotForReg(IR, S2);
+      const auto Src3 = FprSlotForReg(IR, S3);
+      if (!Dst || !Src1 || !Src2 || !Src3) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecBsl, 16u, *Dst, *Src1, *Src2, Fm, 0u, *Src3); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VAESIMC: {
+      // H3 W417 / AESCryptoOps.cpp:195-206 -> VecAluExt(70u, fm=64), zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) return Reject(Input.EntryRIP, "unsupported_vaes", "VAESImc");
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESImc>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, V->Vector);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VAESImc");
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src, 0u, 64u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VAESImc");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VAESENC:
+    case FEXCore::IR::IROps::OP_VAESENCLAST:
+    case FEXCore::IR::IROps::OP_VAESDEC:
+    case FEXCore::IR::IROps::OP_VAESDECLAST: {
+      // H3 W417 / AESCryptoOps.cpp:209-269 -> VecAluExt(70u, fm=65..68), zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) return Reject(Input.EntryRIP, "unsupported_vaes", "VAES");
+      uint8_t Fm = 65u;
+      FEXCore::IR::OrderedNodeWrapper State {}, Key {};
+      const char* OpName = "VAESEnc";
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_VAESENC:     { const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESEnc>(CN); State = V->State; Key = V->Key; Fm = 65u; OpName = "VAESEnc"; break; }
+      case FEXCore::IR::IROps::OP_VAESENCLAST: { const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESEncLast>(CN); State = V->State; Key = V->Key; Fm = 66u; OpName = "VAESEncLast"; break; }
+      case FEXCore::IR::IROps::OP_VAESDEC:     { const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESDec>(CN); State = V->State; Key = V->Key; Fm = 67u; OpName = "VAESDec"; break; }
+      default:                                 { const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESDecLast>(CN); State = V->State; Key = V->Key; Fm = 68u; OpName = "VAESDecLast"; break; }
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, State);
+      const auto Src2 = FprSlotForReg(IR, Key);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", OpName);
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VAESKEYGENASSIST: {
+      // H3 W417 / AESCryptoOps.cpp:271-301 -> VecShiftI(71u, fm=11, imm=RCON), zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) return Reject(Input.EntryRIP, "unsupported_vaes", "VAESKeyGenAssist");
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VAESKeyGenAssist>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, V->Src);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VAESKeyGenAssist");
+      if (auto E = Emit(Cir3Op::VecShiftI, 16u, *Dst, *Src, 0u, 11u, V->RCON); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VAESKeyGenAssist");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VLOADTWOGPRS: {
+      // H3 W417 / VectorFromGPROps.cpp:22-40 -> VecAluExt(70u, fm=69), zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || IROp->ElementSize != FEXCore::IR::OpSize::i64Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vloadtwogprs", "VLoadTwoGPRs");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VLoadTwoGPRs>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!Dst) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VLoadTwoGPRs");
+      auto Lo = TryResolveRegSlot(IR, V->Lower);
+      if (!Lo) {
+        const auto C = TryResolveInlineConst(IR, V->Lower, Input.EntryRIP);
+        if (!C) return Reject(Input.EntryRIP, "unsupported_vloadtwogprs_lo", "VLoadTwoGPRs");
+        if (auto E = Emit(Cir3Op::Const, 8u, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, *C); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "VLoadTwoGPRs");
+        }
+        Lo = kCir3ScratchSlotA;
+      }
+      auto Hi = TryResolveRegSlot(IR, V->Upper);
+      if (!Hi) {
+        const auto C = TryResolveInlineConst(IR, V->Upper, Input.EntryRIP);
+        if (!C) return Reject(Input.EntryRIP, "unsupported_vloadtwogprs_hi", "VLoadTwoGPRs");
+        if (auto E = Emit(Cir3Op::Const, 8u, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, *C); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "VLoadTwoGPRs");
+        }
+        Hi = kCir3ScratchSlotB;
+      }
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Lo, *Hi, 69u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VLoadTwoGPRs");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_NZCVSELECTV: {
+      // H3 W417 / VectorConditionalOps.cpp:46-65 -> VecAluExt(70u, fm=70+jcc), zero flags.
+      const uint8_t W = static_cast<uint8_t>(IROp->Size);
+      const auto* Sel = IR.GetOp<FEXCore::IR::IROp_NZCVSelectV>(CN);
+      const auto Jcc = MapCondClassToX86Jcc(Sel->Cond);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto SrcT = FprSlotForReg(IR, Sel->TrueVal);
+      const auto SrcF = FprSlotForReg(IR, Sel->FalseVal);
+      if ((W != 4u && W != 8u && W != 16u) || !Jcc || !Dst || !SrcT || !SrcF) {
+        return Reject(Input.EntryRIP, "unsupported_nzcvselectv", "NZCVSelectV");
+      }
+      if (auto E = Emit(Cir3Op::VecAluExt, W, *Dst, *SrcT, *SrcF, static_cast<uint8_t>(70u + *Jcc), 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "NZCVSelectV");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_CRC32: {
+      // H3 W416 / ChecksumOps.cpp:50-80 -> Cir3Op::Crc32 (75u), zero flags.
+      const auto* Crc = IR.GetOp<FEXCore::IR::IROp_CRC32>(CN);
+      const auto SW = MemSizeToWidth(Crc->SrcSize);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (IROp->Size != FEXCore::IR::OpSize::i32Bit || !SW || !Dst) {
+        return Reject(Input.EntryRIP, "unsupported_crc32", "CRC32");
+      }
+      auto Src1 = TryResolveRegSlot(IR, Crc->Src1);
+      if (!Src1) {
+        const auto C1 = TryResolveInlineConst(IR, Crc->Src1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_crc32_src1", "CRC32");
+        if (auto E = Emit(Cir3Op::Const, 4u, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C1) & 0xffff'ffffULL); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "CRC32");
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      auto Src2 = TryResolveRegSlot(IR, Crc->Src2);
+      if (!Src2) {
+        const auto C2 = TryResolveInlineConst(IR, Crc->Src2, Input.EntryRIP);
+        if (!C2) return Reject(Input.EntryRIP, "unsupported_crc32_src2", "CRC32");
+        const uint8_t CW = (*SW < 4u) ? uint8_t{4u} : *SW;
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, (*C2) & WidthMask(*SW)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "CRC32");
+        }
+        Src2 = kCir3ScratchSlotB;
+      }
+      if (auto E = Emit(Cir3Op::Crc32, *SW, *Dst, *Src1, *Src2, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "CRC32");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_PCLMUL: {
+      // H3 W416 / ChecksumCarrylessOps.cpp:25-70 -> VecAluExt(70u, fm=60..63), zero flags.
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_pclmul", "PCLMUL");
+      }
+      const auto* Pm = IR.GetOp<FEXCore::IR::IROp_PCLMUL>(CN);
+      const uint8_t Fm = static_cast<uint8_t>(60u | (Pm->Selector & 1u) | (((Pm->Selector >> 4) & 1u) << 1));
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, Pm->Src1);
+      const auto Src2 = FprSlotForReg(IR, Pm->Src2);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "PCLMUL");
+      if (auto E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, Fm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "PCLMUL");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VADDP: {
+      // H3 W416 / VectorPairwiseOps.cpp:52-80 -> VecAluExt(70u, fm=58), zero flags.
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_pairwise", "VAddP");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VAddP>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src1 = FprSlotForReg(IR, V->VectorLower);
+      const auto Src2 = FprSlotForReg(IR, V->VectorUpper);
+      if (!Dst || !Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VAddP");
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src1, *Src2, 58u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VAddP");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSQXTN: {
+      // H3 W416 / VectorNarrowOps.cpp:99-130 -> VecAluExt(70u, fm=59), zero flags.
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_narrow", "VSQXTN");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VSQXTN>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, V->Vector);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VSQXTN");
+      if (auto E = Emit(Cir3Op::VecAluExt, EW, *Dst, *Src, 0u, 59u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "VSQXTN");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VUSHRNI:
+    case FEXCore::IR::IROps::OP_VRSHRN:
+    case FEXCore::IR::IROps::OP_VUSHRNI2:
+    case FEXCore::IR::IROps::OP_VRSHRNPAIR: {
+      // H3 W416 / VectorNarrowShiftOps.cpp & VectorRoundedNarrowOps.cpp -> VecShiftI(71u, fm=3..6).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_narrow_shift", "VNarrowShift");
+      }
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!Dst) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", "VNarrowShift");
+      if (IROp->Op == FEXCore::IR::IROps::OP_VUSHRNI || IROp->Op == FEXCore::IR::IROps::OP_VRSHRN) {
+        const bool IsRound = (IROp->Op == FEXCore::IR::IROps::OP_VRSHRN);
+        const auto Vec = IsRound ? IR.GetOp<FEXCore::IR::IROp_VRSHRN>(CN)->Vector : IR.GetOp<FEXCore::IR::IROp_VUShrNI>(CN)->Vector;
+        const uint8_t Sh = IsRound ? IR.GetOp<FEXCore::IR::IROp_VRSHRN>(CN)->BitShift : IR.GetOp<FEXCore::IR::IROp_VUShrNI>(CN)->BitShift;
+        const auto Src = FprSlotForReg(IR, Vec);
+        if (!Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", IsRound ? "VRSHRN" : "VUShrNI");
+        if (auto E = Emit(Cir3Op::VecShiftI, EW, *Dst, *Src, 0u, IsRound ? 5u : 3u, Sh); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), IsRound ? "VRSHRN" : "VUShrNI");
+        }
+      } else {
+        const bool IsRound = (IROp->Op == FEXCore::IR::IROps::OP_VRSHRNPAIR);
+        const auto VL = IsRound ? IR.GetOp<FEXCore::IR::IROp_VRSHRNPair>(CN)->VectorLower : IR.GetOp<FEXCore::IR::IROp_VUShrNI2>(CN)->VectorLower;
+        const auto VU = IsRound ? IR.GetOp<FEXCore::IR::IROp_VRSHRNPair>(CN)->VectorUpper : IR.GetOp<FEXCore::IR::IROp_VUShrNI2>(CN)->VectorUpper;
+        const uint8_t Sh = IsRound ? IR.GetOp<FEXCore::IR::IROp_VRSHRNPair>(CN)->BitShift : IR.GetOp<FEXCore::IR::IROp_VUShrNI2>(CN)->BitShift;
+        const auto Src1 = FprSlotForReg(IR, VL);
+        const auto Src2 = FprSlotForReg(IR, VU);
+        if (!Src1 || !Src2) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", IsRound ? "VRSHRNPair" : "VUShrNI2");
+        if (auto E = Emit(Cir3Op::VecShiftI, EW, *Dst, *Src1, *Src2, IsRound ? 6u : 4u, Sh); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), IsRound ? "VRSHRNPair" : "VUShrNI2");
+        }
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSRSHR:
+    case FEXCore::IR::IROps::OP_VSQSHL: {
+      // H3 W416 / VectorSaturatingShiftOps.cpp:170-208 -> VecShiftI(71u, fm=7..8).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i8Bit)  ? uint8_t{1u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_sat_shift", "VSatShift");
+      }
+      const bool IsSqshl = (IROp->Op == FEXCore::IR::IROps::OP_VSQSHL);
+      const auto Vec = IsSqshl ? IR.GetOp<FEXCore::IR::IROp_VSQSHL>(CN)->Vector : IR.GetOp<FEXCore::IR::IROp_VSRSHR>(CN)->Vector;
+      const uint8_t Sh = IsSqshl ? IR.GetOp<FEXCore::IR::IROp_VSQSHL>(CN)->BitShift : IR.GetOp<FEXCore::IR::IROp_VSRSHR>(CN)->BitShift;
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, Vec);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", IsSqshl ? "VSQSHL" : "VSRSHR");
+      if (auto E = Emit(Cir3Op::VecShiftI, EW, *Dst, *Src, 0u, IsSqshl ? 8u : 7u, Sh); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), IsSqshl ? "VSQSHL" : "VSRSHR");
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_VSSHLL:
+    case FEXCore::IR::IROps::OP_VSSHLL2: {
+      // H3 W416 / VectorSignedWidenShiftOps.cpp:52-88 -> VecShiftI(71u, fm=9..10).
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i16Bit) ? uint8_t{2u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? uint8_t{4u}
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? uint8_t{8u} : uint8_t{0u};
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || EW == 0u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_widen_shift", "VSSHLL");
+      }
+      const bool IsHigh = (IROp->Op == FEXCore::IR::IROps::OP_VSSHLL2);
+      const auto Vec = IsHigh ? IR.GetOp<FEXCore::IR::IROp_VSSHLL2>(CN)->Vector : IR.GetOp<FEXCore::IR::IROp_VSSHLL>(CN)->Vector;
+      const uint8_t Sh = IsHigh ? IR.GetOp<FEXCore::IR::IROp_VSSHLL2>(CN)->BitShift : IR.GetOp<FEXCore::IR::IROp_VSSHLL>(CN)->BitShift;
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      const auto Src = FprSlotForReg(IR, Vec);
+      if (!Dst || !Src) return Reject(Input.EntryRIP, "non_fprfixed_vec_op", IsHigh ? "VSSHLL2" : "VSSHLL");
+      if (auto E = Emit(Cir3Op::VecShiftI, EW, *Dst, *Src, 0u, IsHigh ? 10u : 9u, Sh); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), IsHigh ? "VSSHLL2" : "VSSHLL");
       }
       break;
     }
@@ -3526,18 +5541,71 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       break;
     }
     case FEXCore::IR::IROps::OP_LOADNAMEDVECTORCONSTANT: {
-      // H1 W406: lower NAMED_VECTOR_ZERO -> VecXor(dst, dst, dst) (zero new wire ops;
-      // C1 zeroes vec_lo/vec_hi without loading even on internal scratch slots 16..17).
+      // H1 W406 + H3 W418b: lower NAMED_VECTOR_ZERO -> VecXor(dst,dst,dst) and any
+      // pool entry < NAMED_VECTOR_CONST_POOL_MAX -> VecAluExt fm=90 (lo64) [+ fm=91 (hi64)].
       const auto* L = IR.GetOp<FEXCore::IR::IROp_LoadNamedVectorConstant>(CN);
       const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
-      if (L->Constant != FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_ZERO || !Dst ||
-          (IROp->Size != FEXCore::IR::OpSize::i128Bit &&
-           IROp->Size != FEXCore::IR::OpSize::i64Bit &&
-           IROp->Size != FEXCore::IR::OpSize::i32Bit)) {
+      if (!Dst || (IROp->Size != FEXCore::IR::OpSize::i128Bit &&
+                   IROp->Size != FEXCore::IR::OpSize::i64Bit &&
+                   IROp->Size != FEXCore::IR::OpSize::i32Bit)) {
         return Reject(Input.EntryRIP, "unsupported_named_vec_const", "LoadNamedVectorConstant");
       }
-      if (auto E = Emit(Cir3Op::VecXor, 16u, *Dst, *Dst, *Dst, 0u, 0u); !E.empty()) {
+      if (L->Constant == FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_ZERO) {
+        if (auto E = Emit(Cir3Op::VecXor, 16u, *Dst, *Dst, *Dst, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "LoadNamedVectorConstant");
+        }
+        break;
+      }
+      const uint32_t Idx = static_cast<uint32_t>(L->Constant);
+      if (Input.NamedVectorConstants == nullptr ||
+          Idx >= static_cast<uint32_t>(FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_CONST_POOL_MAX)) {
+        return Reject(Input.EntryRIP, "unsupported_named_vec_const", "LoadNamedVectorConstant");
+      }
+      const auto* Table = static_cast<const uint8_t*>(Input.NamedVectorConstants);
+      uint64_t Lo = 0u, Hi = 0u;
+      std::memcpy(&Lo, Table + static_cast<size_t>(Idx) * 16u, 8u);
+      std::memcpy(&Hi, Table + static_cast<size_t>(Idx) * 16u + 8u, 8u);
+      if (IROp->Size == FEXCore::IR::OpSize::i32Bit) { Lo &= 0xffff'ffffULL; Hi = 0ULL; }
+      else if (IROp->Size == FEXCore::IR::OpSize::i64Bit) { Hi = 0ULL; }
+      if (auto E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 90u, Lo); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "LoadNamedVectorConstant");
+      }
+      if (Hi != 0ULL) {
+        if (auto E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 91u, Hi); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "LoadNamedVectorConstant");
+        }
+      }
+      break;
+    }
+    case FEXCore::IR::IROps::OP_LOADNAMEDVECTORINDEXEDCONSTANT: {
+      const auto* L = IR.GetOp<FEXCore::IR::IROp_LoadNamedVectorIndexedConstant>(CN);
+      const auto Dst = FprSlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!Dst || (IROp->Size != FEXCore::IR::OpSize::i64Bit && IROp->Size != FEXCore::IR::OpSize::i128Bit)) {
+        return Reject(Input.EntryRIP, "unsupported_indexed_vec_const", "LoadNamedVectorIndexedConstant");
+      }
+      const auto Table = FEXCore::CPU::CPUBackend::GetIndexedVectorConstantData(L->Constant);
+      const std::size_t RegBytes = static_cast<std::uint8_t>(IROp->Size);
+      if (L->Index % RegBytes != 0 || L->Index > Table.size() || RegBytes > Table.size() - L->Index) {
+        return Reject(Input.EntryRIP, "oob_indexed_vec_const", "LoadNamedVectorIndexedConstant");
+      }
+      uint64_t Lo = 0u, Hi = 0u;
+      std::memcpy(&Lo, Table.data() + L->Index, 8u);
+      if (RegBytes == 16u) {
+        std::memcpy(&Hi, Table.data() + L->Index + 8u, 8u);
+      }
+      if (Lo == 0u && Hi == 0u) {
+        if (auto E = Emit(Cir3Op::VecXor, 16u, *Dst, *Dst, *Dst, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "LoadNamedVectorIndexedConstant");
+        }
+      } else {
+        if (auto E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 90u, Lo); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "LoadNamedVectorIndexedConstant");
+        }
+        if (Hi != 0u) {
+          if (auto E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 91u, Hi); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), "LoadNamedVectorIndexedConstant");
+          }
+        }
       }
       break;
     }
@@ -3613,7 +5681,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV) { LiveNzcv = true; continue; }
       if (Op == Cir3Op::Select || Op == Cir3Op::SelectCc) { LiveNzcv = true; LivePf = true; continue; }
       if (Op == Cir3Op::AdcSbb) { LiveNzcv = true; } // reads CF before writing
-      if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest) {
+      if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest || Op == Cir3Op::RotateFlags) {
         // Conditional/partial flag updates do not kill prior flag liveness.
         continue;
       }

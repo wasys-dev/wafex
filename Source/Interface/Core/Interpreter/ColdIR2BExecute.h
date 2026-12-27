@@ -119,8 +119,8 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_BFE_W = 41u,      // Alias for OP_BFE=17u (w=4|8, fm=0x01 u | 0x21 s, imm=bf_width|(lsb<<8)); keeps OP_BFE=17u intact
   WAFEX_CIR3_OP_SET_SMALL_NZV = 42u, // FEX OP_SETSMALLNZV: w=1|2, fm=0, dst=src2=imm=0; preserves CF/PF/AF, sets N/Z/V from src
   WAFEX_CIR3_VEC_SLOTS = 24u,        // 0..15 architectural XMM, 16..23 internal temp scratch (never committed)
-  WAFEX_CIR3_OP_VEC_LOAD = 43u,      // Load XMM/vec[dst 0..23]: w=8|16, fm=0|1 (IMM offset), src=base, src2=0; 16..23 temp scratch
-  WAFEX_CIR3_OP_VEC_STORE = 44u,     // Store XMM/vec[src2 0..23]: w=8|16, fm=0|1 (IMM offset), dst=0, src=base; 2x8B w/ Phase-2 rollback
+  WAFEX_CIR3_OP_VEC_LOAD = 43u,      // Load XMM/vec[dst 0..23]: w=1|2|4|8|16 (zext upper, cross-page OK), fm=0|1 (IMM offset), src=base, src2=0
+  WAFEX_CIR3_OP_VEC_STORE = 44u,     // Store XMM/vec[src2 0..23]: w=1|2|4|8|16 (cross-page chunked, full Phase-2/3 rollback), fm=0|1, dst=0, src=base
   WAFEX_CIR3_OP_VEC_MOV = 45u,       // Copy vec[dst 0..23] = vec[src 0..23]: w=16, fm=0, src2=0, imm=0; zero flags, lazy load/dirty
   WAFEX_CIR3_OP_VEC_XOR = 46u,       // vec[dst 0..23] = vec[src] ^ vec[src2]: w=16, fm=0, imm=0; zero flags (src==src2 zeroes w/o load)
   WAFEX_CIR3_OP_VEC_AND = 47u,       // vec[dst 0..23] = vec[src] & vec[src2]: w=16, fm=0, imm=0; zero flags, lazy load/dirty
@@ -132,7 +132,7 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_VEC_EXTRACT_ELEM = 53u, // slots[dst] = zext(vec[src 0..23][lane]): w=1|2|4|8, fm=0, src2=0, imm=lane (<16/w)
   WAFEX_CIR3_OP_VEC_INSERT_ELEM = 54u,  // vec[dst 0..23] = replace lane in vec[src 0..23] w/ slots[src2]: w=1|2|4|8, fm=0, imm=lane
   WAFEX_CIR3_OP_VEC_CMPEQ_B = 55u,      // Byte-wise pcmpeqb (0xff/0x00): w=16, fm=0, imm=0, dst,src,src2 in 0..23; zero flags
-  WAFEX_CIR3_OP_VEC_PMOVMSKB = 56u,     // pmovmskb r32/r64, vec[src 0..23]: w=4|8, fm=0, src2=0, imm=0; zero-ext 16b mask
+  WAFEX_CIR3_OP_VEC_PMOVMSKB = 56u,     // VSignBitMask r32/r64, vec[src 0..23]: w=4|8, fm=0..3 (lane=1<<fm B: pmovmskb/16/movmskps/movmskpd), zero flags
   WAFEX_CIR3_OP_VEC_ADD_I = 57u,        // Wrapping integer lane add (paddb/w/d/q): w=1|2|4|8, fm=0, imm=0, 0..23; zero flags
   WAFEX_CIR3_OP_VEC_SUB_I = 58u,        // Wrapping integer lane sub (psubb/w/d/q): w=1|2|4|8, fm=0, imm=0, 0..23; zero flags
   WAFEX_CIR3_OP_LOAD_SCALED = 59u,      // Scaled/dynamic load: w=1|2|4|8, dst=target, src=base, src2=idx, rsv=(w32<<2)|log2(scale), imm=disp
@@ -143,6 +143,15 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_SHIFT_FLAGS = 64u,      // FEX OP_SHIFTFLAGS: w=1|2|4|8, dst=raw PF, src=orig src1, src2/imm=count, rsv=(res_slot<<8)|pf_slot, fm=(kind<<5)|INVERT_CF(0x02)|IMM(0x01)
   WAFEX_CIR3_OP_COND_SUB_NZCV = 65u,    // FEX OP_CONDSUBNZCV: w=1|2|4|8, dst=0, src=src1, src2/imm=src2, rsv=false_nzcv(0..15), fm=(cond<<4)|IMM(0x01)
   WAFEX_CIR3_OP_COND_ADD_NZCV = 66u,    // FEX OP_CONDADDNZCV: w=1|2|4|8, dst=0, src=src1, src2/imm=src2, rsv=false_nzcv(0..15), fm=(cond<<4)|IMM(0x01)
+  WAFEX_CIR3_OP_ROTATE_FLAGS = 67u,     // FEX OP_ROTATEFLAGS: w=1|2|4|8, dst=0, src=result, src2/imm=count, fm=DIR_RIGHT(0x20)|IMM(0x01)
+  WAFEX_CIR3_OP_ATOMIC_RMW = 68u,       // FEX OP_ATOMICSWAP/OP_ATOMICFETCH*: w=1|2|4|8, dst=old(zext), src=addr, src2/imm=val, fm=(kind<<4)|IMM(0x01), zero flags
+  WAFEX_CIR3_OP_CAS = 69u,              // FEX OP_CAS: w=1|2|4|8, dst=old(zext), src=addr, src2/imm=desired, rsv=expected_slot(0..63), fm=IMM(0x01), zero flags
+  WAFEX_CIR3_OP_VEC_ALU_EXT = 70u,      // fm: 0..89 prev, 90=VecImmLo(w=8,dst=imm:0), 91=VecImmHi(w=8,hi=imm); zero flags
+  WAFEX_CIR3_OP_VEC_SHIFT_I = 71u,      // fm: 0..10 prev, 11=VAESKEYGENASSIST(w=16, src2=0, imm=RCON 0..255); zero flags
+  WAFEX_CIR3_OP_VEC_EXTR = 72u,         // VExtr/PALIGNR: w=1|2|4|8, dst/src(upper)/src2(lower)<24, fm=0, imm=idx(<32 w=1, <16/w w>1); zero flags
+  WAFEX_CIR3_OP_VEC_BSL = 73u,          // fm: 0=VBSL, 1..3=VSHA1C/P/M, 4..5=VSHA256H/H2, 6=WASMSHA256RNDS2, 7=VTBL2, 8=VTBX1, 9..10=VSDOT4/VUSDOT4; w=16, rsv=src3; zero flags
+  WAFEX_CIR3_OP_VEC_ELEM = 74u,         // fm=0: VDUP_ELEM(src2=0,rsv=0,imm=src_idx); fm=1: VINS_ELEM(src=dst_vec,src2=src_vec,rsv=src_idx,imm=dst_idx); zero flags
+  WAFEX_CIR3_OP_CRC32 = 75u,            // FEX OP_CRC32: w=1|2|4|8, dst=GPR(zext32), src=crc32, src2=data, fm=0, imm=0, rsv=0; zero flags
 };
 
 enum WafexColdIR2BStatus {
