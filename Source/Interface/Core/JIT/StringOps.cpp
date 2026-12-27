@@ -68,8 +68,20 @@ namespace {
     Function.I64Eqz();
     Function.I32And();
     Function.If();
+    if (Context.PendingCarryInvert) {
+      // Normalize lazy CF on the returning preemption edge without mutating the loop.
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(1 << 29);
+      Function.I32Xor();
+      Function.LocalSet(WasmNZCVLocal);
+    }
     EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitProgress(Context);
+    if (Context.HasDeferredSyscallR11) {
+      // Run AFTER EmitProgress because EmitFlushDeferredSyscallR11 clobbers
+      // WasmScratchLocal0 when FastMem == nullptr, and writes R11 to Frame.
+      EmitFlushDeferredSyscallR11(Function, Context.FastMem);
+    }
     if (Context.HasLocalBudget) {
       EmitFlushLocalBudget(Function);
     }
@@ -246,7 +258,7 @@ namespace {
 
   void EmitBulkSetFastPath(LoweringContext& Context, uint32_t DstLocal, IR::OrderedNodeWrapper Prefix, bool IsAddr32,
                            uint32_t CountLocal, uint32_t ValLocal, uint32_t ElementSize,
-                           GuestMemoryFaultEmitter EmitProgress) {
+                           GuestMemoryFaultEmitter EmitProgress, bool HasPrefix = false) {
     if (!Context.SystemImports || !Context.SystemImports->MemoryBulkSet) {
       return;
     }
@@ -277,8 +289,11 @@ namespace {
     EmitScaleByElementSize(Function, ElementSize);
     Function.LocalGet(DstLocal);
     Function.I64Add();
-    // H2-w397: Keep 32-bit compat EDI zero-extended on bulk DF=0 wrap (no-op on i64Bit).
-    NormalizeIntegerTop(Function, IsAddr32 ? IR::OpSize::i32Bit : Context.GuestAddressSize);
+    // H2-w397 / Z3-w314: Keep 32-bit compat EDI zero-extended on bulk DF=0 wrap,
+    // but do NOT truncate prefixed Addr + Prefix (matches scalar loop; normalized on exit).
+    if (IsAddr32 || !HasPrefix) {
+      NormalizeIntegerTop(Function, IsAddr32 ? IR::OpSize::i32Bit : Context.GuestAddressSize);
+    }
     Function.LocalSet(DstLocal);
 
     if (IsAddr32) {
@@ -302,8 +317,11 @@ namespace {
       Function.I64Sub();
       EmitScaleByElementSize(Function, ElementSize);
       Function.I64Sub();
-      // H2-w397: Keep 32-bit compat EDI zero-extended on bulk DF=1 underflow wrap (no-op on i64Bit).
-      NormalizeIntegerTop(Function, Context.GuestAddressSize);
+      // H2-w397 / Z3-w314: Keep 32-bit compat EDI zero-extended on bulk DF=1 underflow wrap,
+      // but do NOT truncate prefixed Addr + Prefix (matches scalar loop; normalized on exit).
+      if (!HasPrefix) {
+        NormalizeIntegerTop(Function, Context.GuestAddressSize);
+      }
       Function.LocalSet(DstLocal);
     }
     Function.End();
@@ -431,7 +449,7 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
 
     const auto EmitProgress = HasPrefix ? EmitRepStosProgress<true> : EmitRepStosProgress<false>;
     EmitBulkSetFastPath(*this, WasmScratchLocal0, IR::OrderedNodeWrapper{}, false, WasmScratchLocal1,
-                        WasmScratchLocal2, ElementSize, EmitProgress);
+                        WasmScratchLocal2, ElementSize, EmitProgress, HasPrefix);
 
     EmitLoopBodyStart(Function, WasmScratchLocal1);
     Function.LocalGet(WasmScratchLocal0);

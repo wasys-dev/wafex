@@ -15,6 +15,12 @@ void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR:
           "Wasm64 segment-descriptor result must be allocated to a GPR");
 
   auto& Function = Context.Function;
+  if (Context.HasDeferredSyscallR11) {
+    EmitFlushDeferredSyscallR11(Function, Context.FastMem);
+  }
+  if (Context.HasLocalBudget) {
+    EmitFlushLocalBudget(Function);
+  }
   EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
   EmitPublishGuestRIP(Function);
 

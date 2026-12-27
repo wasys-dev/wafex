@@ -170,7 +170,9 @@ uint64_t snapshot_next_rip(uint64_t rip) {
   for (unsigned i = 0; i < markers; ++i) {
     if (marker_base + offsets[i] == rip) {
       if (i + 1u < markers) return marker_base + offsets[i + 1u];
-      if (decoded_end_offset > offsets[i] && decoded_end_offset <= size) {
+      // Match record_snapshot_marker(): decoded_end_offset is relative to marker_base, not base.
+      const uint64_t end_off = (marker_base >= base && marker_base - base < size) ? (size - (marker_base - base)) : 0;
+      if (decoded_end_offset > offsets[i] && decoded_end_offset <= end_off) {
         return marker_base + decoded_end_offset;
       }
       return 0;
@@ -511,6 +513,15 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
   report_markers = false;
   report_operations = false;
   need_page = false;
+  need_branch_page = false;
+  requested_branch_page = 0;
+  last_used_page2_base = 0;
+  last_page2_span = 0;
+  branch_page_allowed = false;
+  page2_staged = false;
+  page2_base = 0;
+  page2_size = 0;
+  last_decoded_bytes = 0u;
   reads = 0;
   if (!bind_snapshot(r.page_pc, r.bytes, r.page_length)) return 2;
   in_batch_compile = true;
