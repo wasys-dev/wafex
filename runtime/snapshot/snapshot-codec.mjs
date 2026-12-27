@@ -355,22 +355,31 @@ function decodeBody(bodySrc, bodyOffset, bodyEnd, meta, opts) {
     );
   }
 
+  let payloadSrc = bodySrc;
+  let cursor = payloadOffset;
   let memory;
   if (opts?.target !== undefined && opts.target !== null) {
     memory = toUint8Array(opts.target, "target");
     if (memory.byteLength < meta.memoryBytes) {
       throw new RangeError(`Snapshot target buffer (${memory.byteLength}) smaller than memoryBytes (${meta.memoryBytes})`);
     }
+    const targetStart = memory.byteOffset;
+    const targetEnd = targetStart + meta.memoryBytes;
+    const payloadStart = bodySrc.byteOffset + payloadOffset;
+    const payloadEnd = bodySrc.byteOffset + bodyEnd;
+    if (memory.buffer === bodySrc.buffer && targetStart < payloadEnd && payloadStart < targetEnd) {
+      payloadSrc = new Uint8Array(bodySrc.subarray(payloadOffset, bodyEnd));
+      cursor = 0;
+    }
     memory.fill(0, 0, meta.memoryBytes);
   } else {
     memory = new Uint8Array(meta.memoryBytes);
   }
 
-  let cursor = payloadOffset;
   for (let i = 0; i < pages.length; i++) {
     const pageStart = pages[i] * meta.pageSize;
     const pageLen = Math.min(meta.pageSize, meta.memoryBytes - pageStart);
-    memory.set(bodySrc.subarray(cursor, cursor + pageLen), pageStart);
+    memory.set(payloadSrc.subarray(cursor, cursor + pageLen), pageStart);
     cursor += pageLen;
   }
 

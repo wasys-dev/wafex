@@ -1044,6 +1044,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestAddressSpaceLazyReserve COMMAND TestGuestAddressSpaceLazyReserve)
 
+  add_executable(TestGuestELFProbeBounds unittests/TestGuestELFProbeBounds.cpp)
+  target_include_directories(TestGuestELFProbeBounds PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME GuestELFProbeBounds COMMAND TestGuestELFProbeBounds)
+
   if(_WAFEX_FEX_DIR AND EXISTS "${_WAFEX_FEX_DIR}/FEXCore/include/FEXCore/Utils/TypeDefines.h")
     set(_FEX_ELF_TEST_CORE_INC "${_WAFEX_FEX_DIR}/FEXCore/include")
   else()
@@ -1108,6 +1113,9 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestIOBounce COMMAND TestGuestIOBounce)
 
+  add_executable(TestFusedPackedSignZero unittests/TestFusedPackedSignZero.cpp)
+  add_test(NAME FusedPackedSignZero COMMAND TestFusedPackedSignZero)
+
   add_executable(TestGuestSleep
     unittests/TestGuestSleep.cpp
     Source/Tools/LinuxEmulation/GuestSleep.cpp)
@@ -1116,6 +1124,19 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestSleep COMMAND TestGuestSleep)
+
+  add_executable(TestGuestReadOnlyRange
+    unittests/TestGuestReadOnlyRange.cpp
+    Source/Tools/LinuxEmulation/AnonymousMapping.cpp
+    Source/Interface/Core/Runtime/GuestAddressSpace.cpp
+    Source/Interface/Core/Runtime/GuestBacking.cpp
+    Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp
+    Source/Interface/Core/Runtime/SharedFileBacking.cpp)
+  target_include_directories(TestGuestReadOnlyRange PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
+  add_test(NAME GuestReadOnlyRange COMMAND TestGuestReadOnlyRange)
 
   add_executable(TestDisplayBridgeABI unittests/TestDisplayBridgeABI.cpp)
   target_include_directories(TestDisplayBridgeABI PRIVATE
