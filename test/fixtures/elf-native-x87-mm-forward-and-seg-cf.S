@@ -68,11 +68,10 @@ _start:
   cmpw $0x3fff, out_a+8(%rip)
   jne .Lfail5
 
-  # Case 6: ADD overflow CF=1 across MOV DS selector reload
+  # Case 6: ADD overflow CF=1 across RDTSC (OP_CYCLECOUNTER IsNZCVReaderOp barrier)
   movl $0xffffffff, %eax
   addl $1, %eax
-  movw %ds, %bx
-  movw %bx, %ds
+  rdtsc
   jnc .Lfail6
 
   movl $1, %eax
