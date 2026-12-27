@@ -132,7 +132,7 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_VEC_EXTRACT_ELEM = 53u, // slots[dst] = zext(vec[src 0..23][lane]): w=1|2|4|8, fm=0, src2=0, imm=lane (<16/w)
   WAFEX_CIR3_OP_VEC_INSERT_ELEM = 54u,  // vec[dst 0..23] = replace lane in vec[src 0..23] w/ slots[src2]: w=1|2|4|8, fm=0, imm=lane
   WAFEX_CIR3_OP_VEC_CMPEQ_B = 55u,      // Byte-wise pcmpeqb (0xff/0x00): w=16, fm=0, imm=0, dst,src,src2 in 0..23; zero flags
-  WAFEX_CIR3_OP_VEC_PMOVMSKB = 56u,     // pmovmskb r32/r64, vec[src 0..23]: w=4|8, fm=0, src2=0, imm=0; zero-ext 16b mask
+  WAFEX_CIR3_OP_VEC_PMOVMSKB = 56u,     // VSignBitMask r32/r64, vec[src 0..23]: w=4|8, fm=0..3 (lane=1<<fm B: pmovmskb/16/movmskps/movmskpd), zero flags
   WAFEX_CIR3_OP_VEC_ADD_I = 57u,        // Wrapping integer lane add (paddb/w/d/q): w=1|2|4|8, fm=0, imm=0, 0..23; zero flags
   WAFEX_CIR3_OP_VEC_SUB_I = 58u,        // Wrapping integer lane sub (psubb/w/d/q): w=1|2|4|8, fm=0, imm=0, 0..23; zero flags
   WAFEX_CIR3_OP_LOAD_SCALED = 59u,      // Scaled/dynamic load: w=1|2|4|8, dst=target, src=base, src2=idx, rsv=(w32<<2)|log2(scale), imm=disp
@@ -149,7 +149,7 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_VEC_ALU_EXT = 70u,      // fm: 0..89 prev, 90=VecImmLo(w=8,dst=imm:0), 91=VecImmHi(w=8,hi=imm); zero flags
   WAFEX_CIR3_OP_VEC_SHIFT_I = 71u,      // fm: 0..10 prev, 11=VAESKEYGENASSIST(w=16, src2=0, imm=RCON 0..255); zero flags
   WAFEX_CIR3_OP_VEC_EXTR = 72u,         // VExtr/PALIGNR: w=1|2|4|8, dst/src(upper)/src2(lower)<24, fm=0, imm=idx(<32 w=1, <16/w w>1); zero flags
-  WAFEX_CIR3_OP_VEC_BSL = 73u,          // fm: 0=VBSL, 1..3=VSHA1C/P/M, 4..5=VSHA256H/H2, 6=WASMSHA256RNDS2, 7=VTBL2, 8=VTBX1; w=16, rsv=src3; zero flags
+  WAFEX_CIR3_OP_VEC_BSL = 73u,          // fm: 0=VBSL, 1..3=VSHA1C/P/M, 4..5=VSHA256H/H2, 6=WASMSHA256RNDS2, 7=VTBL2, 8=VTBX1, 9..10=VSDOT4/VUSDOT4; w=16, rsv=src3; zero flags
   WAFEX_CIR3_OP_VEC_ELEM = 74u,         // fm=0: VDUP_ELEM(src2=0,rsv=0,imm=src_idx); fm=1: VINS_ELEM(src=dst_vec,src2=src_vec,rsv=src_idx,imm=dst_idx); zero flags
   WAFEX_CIR3_OP_CRC32 = 75u,            // FEX OP_CRC32: w=1|2|4|8, dst=GPR(zext32), src=crc32, src2=data, fm=0, imm=0, rsv=0; zero flags
 };

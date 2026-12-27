@@ -1360,7 +1360,7 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
 
   if (op == (uint8_t)WAFEX_CIR3_OP_VEC_PMOVMSKB) {
     if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
-    if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (fm > 3u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
     if (src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src2 != 0u || imm != 0u) {
       return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
     }
@@ -1438,7 +1438,7 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
 
   if (op == (uint8_t)WAFEX_CIR3_OP_VEC_BSL) {
     if (width != 16u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
-    if (fm > 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (fm > 10u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
     if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
         src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS || imm != 0u) {
       return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
@@ -2346,10 +2346,14 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
     if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
     const uint64_t vl = st->vec_lo[src];
     const uint64_t vh = st->vec_hi[src];
+    uint8_t vb[16];
+    write_u64_le(vb, vl);
+    write_u64_le(vb + 8u, vh);
+    const uint32_t lw = 1u << fm;
+    const uint32_t n = 16u / lw;
     uint32_t mask = 0u;
-    for (uint32_t k = 0u; k < 8u; ++k) {
-      mask |= (uint32_t)(((vl >> (k * 8u + 7u)) & 1ULL) << k);
-      mask |= (uint32_t)(((vh >> (k * 8u + 7u)) & 1ULL) << (k + 8u));
+    for (uint32_t k = 0u; k < n; ++k) {
+      mask |= (uint32_t)(((vb[k * lw + lw - 1u] >> 7u) & 1u) << k);
     }
     st->slots[dst] = (uint64_t)mask;
     return (uint32_t)WAFEX_CIR3_OK;
@@ -3131,6 +3135,27 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
       }
       rlo = (uint64_t)stw[3] | ((uint64_t)stw[2] << 32u);
       rhi = (uint64_t)stw[7] | ((uint64_t)stw[6] << 32u);
+    } else if (fm == 9u || fm == 10u) {
+      // Exact mirror of VectorDotOps.cpp:75-105 (VSDot4 fm=9, VUSDot4 fm=10; rsv=Acc).
+      uint8_t v1b[16], v2b[16], ab[16], db[16];
+      write_u64_le(v1b, st->vec_lo[src]); write_u64_le(v1b + 8u, st->vec_hi[src]);
+      write_u64_le(v2b, st->vec_lo[src2]); write_u64_le(v2b + 8u, st->vec_hi[src2]);
+      write_u64_le(ab, st->vec_lo[mslot]); write_u64_le(ab + 8u, st->vec_hi[mslot]);
+      for (uint32_t i = 0u; i < 4u; ++i) {
+        uint32_t acc = (uint32_t)ab[i*4u] | ((uint32_t)ab[i*4u+1u] << 8u) |
+                       ((uint32_t)ab[i*4u+2u] << 16u) | ((uint32_t)ab[i*4u+3u] << 24u);
+        for (uint32_t k = 0u; k < 4u; ++k) {
+          const int32_t x = (fm == 10u) ? (int32_t)v1b[i*4u+k] : (int32_t)(int8_t)v1b[i*4u+k];
+          const int32_t y = (int32_t)(int8_t)v2b[i*4u+k];
+          acc += (uint32_t)(x * y);
+        }
+        db[i*4u]    = (uint8_t)(acc & 0xffu);
+        db[i*4u+1u] = (uint8_t)((acc >> 8u) & 0xffu);
+        db[i*4u+2u] = (uint8_t)((acc >> 16u) & 0xffu);
+        db[i*4u+3u] = (uint8_t)((acc >> 24u) & 0xffu);
+      }
+      rlo = read_u64_le(db);
+      rhi = read_u64_le(db + 8u);
     } else {
       uint8_t s1b[16], s2b[16], idx[16], db[16];
       write_u64_le(s1b, st->vec_lo[src]); write_u64_le(s1b + 8u, st->vec_hi[src]);
