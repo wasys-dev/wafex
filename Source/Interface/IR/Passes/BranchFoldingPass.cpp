@@ -82,9 +82,12 @@ bool IsFlagNeutralGap(const IR::IRListView& CurrentIR, IR::Ref Node) {
   case IR::OP_WASMTHREEWAYCMP:
   case IR::OP_WASMFLOATMULADD:
   case IR::OP_WASMVECTORFLOATMULADD:
+    return true;
   case IR::OP_LOADMEM:
   case IR::OP_STOREMEM:
-    return true;
+    // Faulting guest memory accesses must keep preceding NZCV live for
+    // exact pre-fault signal-frame EFLAGS.
+    return false;
   case IR::OP_NEG:
     return CurrentIR.GetOp<IR::IROp_Neg>(Node)->Cond == IR::CondClass::AL;
   case IR::OP_STORECONTEXT: {
@@ -968,9 +971,15 @@ bool IsNZCVReaderOp(const IR::IRListView& CurrentIR, const IR::IROp_Header* Head
   case IR::OP_WASMX87TRIG:
   case IR::OP_LOADCONTEXTINDEXED:
   case IR::OP_STORECONTEXTINDEXED:
+  case IR::OP_LOADCONTEXTPAIR:
+  case IR::OP_STORECONTEXTPAIR:
   case IR::OP_CONTEXTCLEAR:
   // Z3-w362: Mirror faulting segment load & foreign-call early-exit barriers.
   case IR::OP_WASMLOADSEGMENTDESCRIPTOR:
+  case IR::OP_WASMGATHERBEGIN:
+  case IR::OP_WASMGATHEREND:
+  case IR::OP_WASMVLOADCONTEXTELEMENT:
+  case IR::OP_RDRAND:
   case IR::OP_XGETBV:
   case IR::OP_CYCLECOUNTER:
   case IR::OP_PROCESSORID:
@@ -1141,8 +1150,11 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
         }
         if (H->Op == IR::OP_STORECONTEXT) {
           const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Nodes[J]);
-          if (Store->Offset == offsetof(FEXCore::Core::CPUState, pf_raw) ||
-              Store->Offset == offsetof(FEXCore::Core::CPUState, af_raw)) {
+          const uint64_t StoreBytes = std::max<uint64_t>(1u, IR::OpSizeAsBits(H->Size) / 8u);
+          if ((Store->Offset == offsetof(FEXCore::Core::CPUState, pf_raw) &&
+               StoreBytes <= sizeof(FEXCore::Core::CPUState::pf_raw)) ||
+              (Store->Offset == offsetof(FEXCore::Core::CPUState, af_raw) &&
+               StoreBytes <= sizeof(FEXCore::Core::CPUState::af_raw))) {
             continue;
           }
         }
