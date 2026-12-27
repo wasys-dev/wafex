@@ -1003,19 +1003,37 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       break;
     }
 
+    case FEXCore::IR::IROps::OP_LOADMEM:
+    case FEXCore::IR::IROps::OP_LOADMEMTSO:
     case FEXCore::IR::IROps::OP_WASMLOADMEM:
     case FEXCore::IR::IROps::OP_WASMLOADMEMTSO: {
-      const bool IsTso = (IROp->Op == FEXCore::IR::IROps::OP_WASMLOADMEMTSO);
-      const char* OpName = IsTso ? "WasmLoadMemTSO" : "WasmLoadMem";
+      const bool IsTso = (IROp->Op == FEXCore::IR::IROps::OP_WASMLOADMEMTSO ||
+                          IROp->Op == FEXCore::IR::IROps::OP_LOADMEMTSO);
+      const bool IsGeneric = (IROp->Op == FEXCore::IR::IROps::OP_LOADMEM ||
+                              IROp->Op == FEXCore::IR::IROps::OP_LOADMEMTSO);
+      const char* OpName = IsGeneric ? (IsTso ? "LoadMemTSO" : "LoadMem")
+                                     : (IsTso ? "WasmLoadMemTSO" : "WasmLoadMem");
       FEXCore::IR::RegClass LoadClass {};
       FEXCore::IR::OrderedNodeWrapper LoadAddr {}, LoadOffset {};
+      FEXCore::IR::MemOffsetType LoadOffsetType = FEXCore::IR::MemOffsetType::SXTX;
       uint8_t LoadOffsetScale = 0u;
-      if (IsTso) {
+      if (IROp->Op == FEXCore::IR::IROps::OP_LOADMEMTSO) {
+        const auto* L = IR.GetOp<FEXCore::IR::IROp_LoadMemTSO>(CN);
+        LoadClass = L->Class; LoadAddr = L->Addr; LoadOffset = L->Offset;
+        LoadOffsetType = L->OffsetType; LoadOffsetScale = L->OffsetScale;
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_LOADMEM) {
+        const auto* L = IR.GetOp<FEXCore::IR::IROp_LoadMem>(CN);
+        LoadClass = L->Class; LoadAddr = L->Addr; LoadOffset = L->Offset;
+        LoadOffsetType = L->OffsetType; LoadOffsetScale = L->OffsetScale;
+      } else if (IsTso) {
         const auto* L = IR.GetOp<FEXCore::IR::IROp_WasmLoadMemTSO>(CN);
         LoadClass = L->Class; LoadAddr = L->Addr; LoadOffset = L->Offset; LoadOffsetScale = L->OffsetScale;
       } else {
         const auto* L = IR.GetOp<FEXCore::IR::IROp_WasmLoadMem>(CN);
         LoadClass = L->Class; LoadAddr = L->Addr; LoadOffset = L->Offset; LoadOffsetScale = L->OffsetScale;
+      }
+      if (!LoadOffset.IsInvalid() && LoadOffsetType != FEXCore::IR::MemOffsetType::SXTX) {
+        return Reject(Input.EntryRIP, "unsupported_mem_offset_type", OpName);
       }
       if (LoadClass == FEXCore::IR::RegClass::FPR) {
         // H1 W399 / C1 W245@b68f1782: lower 8/16B FPRFixed loads via Cir3Op::VecLoad=43u.
@@ -3025,6 +3043,68 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       LastFlagWasNarrowTestNZ = false;
       break;
     }
+    case FEXCore::IR::IROps::OP_ROTATEFLAGS: {
+      // H3 W409: exact match to ShiftFlagOps.cpp:215-270 (w=1|2|4|8, preserves N/Z/PF/AF,
+      // updates only CF and OF for nonzero masked counts; zero-emit for const count 0).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_RotateFlags>(CN);
+      const auto W = MemSizeToWidth(P->Size);
+      if (!W) return Reject(Input.EntryRIP, "unsupported_rotateflags_width", "RotateFlags");
+      const uint64_t CntMask = (*W == 8u) ? 63ULL : 31ULL;
+      uint8_t Fm = P->Left ? 0x00u : 0x20u;
+      uint8_t Src2Slot = 0u;
+      uint64_t ImmVal = 0u;
+      if (const auto CntC = TryResolveInlineConst(IR, P->Shift, Input.EntryRIP)) {
+        const uint64_t Masked = (*CntC) & CntMask;
+        if (Masked == 0u) {
+          break;
+        }
+        Fm |= kCir3FlagImmMode;
+        ImmVal = Masked;
+      } else {
+        const auto CntSlot = TryResolveRegSlot(IR, P->Shift);
+        if (!CntSlot) return Reject(Input.EntryRIP, "unsupported_rotateflags_count", "RotateFlags");
+        Src2Slot = *CntSlot;
+      }
+      auto ResSlot = TryResolveRegSlot(IR, P->Result);
+      if (!ResSlot) {
+        const auto CR = TryResolveInlineConst(IR, P->Result, Input.EntryRIP);
+        if (!CR) return Reject(Input.EntryRIP, "unsupported_rotateflags_result", "RotateFlags");
+        const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*CR) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "RotateFlags");
+        }
+        ResSlot = kCir3ScratchSlotA;
+      }
+      if (auto E = Emit(Cir3Op::RotateFlags, *W, 0u, *ResSlot, Src2Slot, Fm, ImmVal); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "RotateFlags");
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      LastFlagWasAddOrAnd = false;
+      LastFlagWasNarrowSubNZCV = false;
+      LastFlagWasNarrowTestNZ = false;
+      LastPlainSubRecIdx.reset();
+      LastPlainSubDstSlot.reset();
+      break;
+    }
+    case FEXCore::IR::IROps::OP_MASKGENERATEFROMBITWIDTH: {
+      // H3 W409: constant-width lowering matching BitManipulationOps.cpp:177-201
+      // (zero flags clobbered; dynamic register width deferred cleanly).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_MaskGenerateFromBitWidth>(CN);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!Dst || IROp->Size != FEXCore::IR::OpSize::i64Bit) {
+        return Reject(Input.EntryRIP, "unsupported_maskgen_operand", "MaskGenerateFromBitWidth");
+      }
+      const auto BW = TryResolveInlineConst(IR, P->BitWidth, Input.EntryRIP);
+      if (!BW) {
+        return Reject(Input.EntryRIP, "dynamic_maskgen_unsupported", "MaskGenerateFromBitWidth");
+      }
+      const uint64_t Mask = (*BW == 0u) ? ~0ULL : ((~0ULL << ((*BW) & 63u)) ^ ~0ULL);
+      if (auto E = Emit(Cir3Op::Const, 8u, *Dst, 0u, 0u, kCir3FlagImmMode, Mask); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "MaskGenerateFromBitWidth");
+      }
+      break;
+    }
     case FEXCore::IR::IROps::OP_CONDSUBNZCV:
     case FEXCore::IR::IROps::OP_CONDADDNZCV: {
       const bool IsSub = (IROp->Op == FEXCore::IR::IROps::OP_CONDSUBNZCV);
@@ -4007,7 +4087,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV) { LiveNzcv = true; continue; }
       if (Op == Cir3Op::Select || Op == Cir3Op::SelectCc) { LiveNzcv = true; LivePf = true; continue; }
       if (Op == Cir3Op::AdcSbb) { LiveNzcv = true; } // reads CF before writing
-      if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest) {
+      if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest || Op == Cir3Op::RotateFlags) {
         // Conditional/partial flag updates do not kill prior flag liveness.
         continue;
       }

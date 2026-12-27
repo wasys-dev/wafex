@@ -143,6 +143,7 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_SHIFT_FLAGS = 64u,      // FEX OP_SHIFTFLAGS: w=1|2|4|8, dst=raw PF, src=orig src1, src2/imm=count, rsv=(res_slot<<8)|pf_slot, fm=(kind<<5)|INVERT_CF(0x02)|IMM(0x01)
   WAFEX_CIR3_OP_COND_SUB_NZCV = 65u,    // FEX OP_CONDSUBNZCV: w=1|2|4|8, dst=0, src=src1, src2/imm=src2, rsv=false_nzcv(0..15), fm=(cond<<4)|IMM(0x01)
   WAFEX_CIR3_OP_COND_ADD_NZCV = 66u,    // FEX OP_CONDADDNZCV: w=1|2|4|8, dst=0, src=src1, src2/imm=src2, rsv=false_nzcv(0..15), fm=(cond<<4)|IMM(0x01)
+  WAFEX_CIR3_OP_ROTATE_FLAGS = 67u,     // FEX OP_ROTATEFLAGS: w=1|2|4|8, dst=0, src=result, src2/imm=count, fm=DIR_RIGHT(0x20)|IMM(0x01)
 };
 
 enum WafexColdIR2BStatus {

@@ -618,6 +618,29 @@ static uint32_t validate_cir3_record(const uint8_t *rec,
     return (uint32_t)WAFEX_CIR3_OK;
   }
 
+  if (op == (uint8_t)WAFEX_CIR3_OP_ROTATE_FLAGS) {
+    // FEX OP_ROTATEFLAGS: w=1|2|4|8, dst=0, src=result, src2/imm=count,
+    // fm bits: 0=IMM_MODE, 5=DIR_RIGHT (0=ROL, 1=ROR); bits 1..4,6..7=0.
+    const uint64_t cnt_mask = (width == 8u) ? 63ULL : 31ULL;
+    if (width != 1u && width != 2u && width != 4u && width != 8u) {
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+    }
+    if ((fm & ~0x21u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+    if (dst != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (imm_mode && (src2 != 0u || imm > cnt_mask)) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (!imm_mode && imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+    if (src >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src);
+    }
+    if (!imm_mode && src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
+        (*io_local_def & (1ULL << src2)) == 0u) {
+      if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+      if (io_upward_use) *io_upward_use |= (1ULL << src2);
+    }
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
   if (op == (uint8_t)WAFEX_CIR3_OP_COND_SUB_NZCV ||
       op == (uint8_t)WAFEX_CIR3_OP_COND_ADD_NZCV) {
     const uint8_t cond = (uint8_t)((fm >> 4) & 0x0fu);
@@ -1440,6 +1463,26 @@ static uint32_t exec_cir3_record(Cir3ShadowState *st,
     // NZCV bit 29 stores !CF; invert_cf==1 stores raw_cf^1 -> architectural st->cf = raw_cf.
     st->cf = invert_cf ? raw_cf : (raw_cf ^ 1u);
     st->of = (uint32_t)(((src1_val ^ res_val) >> (wbits - 1u)) & 1u);
+    st->wrote_nzcv = 1u;
+    return (uint32_t)WAFEX_CIR3_OK;
+  }
+
+  if (op == (uint8_t)WAFEX_CIR3_OP_ROTATE_FLAGS) {
+    // Exact mirror of ShiftFlagOps.cpp:215-270 (EmitRotateFlags).
+    // Updates ONLY CF (architectural C = result bit) and OF; preserves N/Z/PF/AF.
+    const uint64_t cnt_mask = (width == 8u) ? 63ULL : 31ULL;
+    const uint32_t cnt = (uint32_t)((imm_mode ? imm : st->slots[src2]) & cnt_mask);
+    if (cnt == 0u) return (uint32_t)WAFEX_CIR3_OK;
+    const uint32_t wbits = (uint32_t)width * 8u;
+    const uint64_t res = st->slots[src] & width_mask(width);
+    const int is_ror = (fm & 0x20u) != 0u;
+    const uint32_t c_bit = is_ror ? (uint32_t)((res >> (wbits - 1u)) & 1u)
+                                  : (uint32_t)(res & 1u);
+    // ShiftFlagOps.cpp stores !c_bit in NZCV.C, which equals st->cf == c_bit.
+    st->cf = c_bit;
+    st->of = is_ror
+        ? (uint32_t)(((res >> (wbits - 1u)) ^ (res >> (wbits - 2u))) & 1u)
+        : (uint32_t)((res ^ (res >> (wbits - 1u))) & 1u);
     st->wrote_nzcv = 1u;
     return (uint32_t)WAFEX_CIR3_OK;
   }
