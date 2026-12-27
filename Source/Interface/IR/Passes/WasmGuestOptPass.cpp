@@ -64,7 +64,8 @@ bool IsKnownZeroExt32(const IR::IRListView& IR, IR::Ref Node) {
     if (H->Size == IR::OpSize::i32Bit) return true;
     const auto* Op = IR.GetOp<IR::IROp_Lshr>(Node);
     uint64_t Sh = 0;
-    return TryGetConstValue(IR, Op->Src2, Sh) && Sh >= 32;
+    // Z3-w310: Guard Sh < 64 so masked i64 shift counts (e.g. Sh==64 -> 0) are not misclassified as zext32.
+    return TryGetConstValue(IR, Op->Src2, Sh) && Sh >= 32 && Sh < 64;
   }
   case IR::OP_ADD:
   case IR::OP_SUB:
@@ -1773,11 +1774,13 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
           }
           if (!Forwarded) {
             const uint32_t Bytes = SizeBytes(Header->Size);
-            const uint32_t End = Load->Offset + Bytes;
+            // Z3-w310: Widen interval bounds to uint64_t (matching InvalidateRange H2-w401) to prevent 32-bit wrap.
+            const uint64_t LoadStart64 = Load->Offset;
+            const uint64_t LoadEnd64 = LoadStart64 + Bytes;
             for (size_t I = 0; I < ActiveCount; ++I) {
-              const uint32_t SlotStart = ActiveStores[I].Offset;
-              const uint32_t SlotEnd = SlotStart + ActiveStores[I].Bytes;
-              if (Load->Offset < SlotEnd && End > SlotStart) {
+              const uint64_t SlotStart64 = ActiveStores[I].Offset;
+              const uint64_t SlotEnd64 = SlotStart64 + ActiveStores[I].Bytes;
+              if (LoadStart64 < SlotEnd64 && LoadEnd64 > SlotStart64) {
                 ActiveStores[I].LastStoreNode = nullptr;
               }
             }
@@ -1934,7 +1937,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
                   if (CH->Op == IR::OP_STORECONTEXT) {
                     const auto* CSt = CurrentIR.GetOp<IR::IROp_StoreContext>(CN);
                     const uint32_t CBytes = SizeBytes(CH->Size);
-                    if (Load->Offset < CSt->Offset + CBytes && Load->Offset + LoadBytes > CSt->Offset) {
+                    if (uint64_t(Load->Offset) < uint64_t(CSt->Offset) + CBytes && uint64_t(Load->Offset) + LoadBytes > uint64_t(CSt->Offset)) {
                       ClobberedInCurBlock = true;
                       break;
                     }
@@ -1960,7 +1963,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
                         } else {
                           FoundTW = nullptr;
                         }
-                      } else if (Load->Offset < St->Offset + StBytes && Load->Offset + LoadBytes > St->Offset) {
+                      } else if (uint64_t(Load->Offset) < uint64_t(St->Offset) + StBytes && uint64_t(Load->Offset) + LoadBytes > uint64_t(St->Offset)) {
                         FoundTW = nullptr;
                       }
                     } else if (PH->Op == IR::OP_STORECONTEXTINDEXED || PH->Op == IR::OP_STORECONTEXTPAIR ||

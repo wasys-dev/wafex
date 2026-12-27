@@ -1539,10 +1539,27 @@ WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t El
   }
 #endif
   ClearFault(Frame);
+  // Match ExternalGuestMemory.cpp: bit 31 selects DF=1 backward fill (StringOps.cpp:292).
+  const bool Backward = (ElemWidth & 0x80000000u) != 0u;
+  ElemWidth &= 0x7fffffffu;
   if (__builtin_expect(!IsValidWidth(ElemWidth, false), 0)) {
     __builtin_trap();
   }
   if (Count == 0) {
+    return 0;
+  }
+
+  uint64_t Remaining = Count;
+  uint64_t CurDst = DstAddr;
+  if (Backward) {
+    while (Remaining > 0) {
+      AccessWasmGuestIntegerStore(CurDst, Value, Frame, ElemWidth, true);
+      if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+        return Remaining;
+      }
+      CurDst -= ElemWidth;
+      --Remaining;
+    }
     return 0;
   }
 
@@ -1556,8 +1573,6 @@ WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t El
     UniformBytes = ((Value & WidthMask(ElemWidth)) == Pattern);
   }
 
-  uint64_t Remaining = Count;
-  uint64_t CurDst = DstAddr;
   while (Remaining > 0) {
 #if defined(ARCHITECTURE_wasm64)
     if (std::endian::native == std::endian::little && Frame->WasmAddressSpace != nullptr) {
@@ -1635,10 +1650,34 @@ WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t
   }
 #endif
   ClearFault(Frame);
+  // Match ExternalGuestMemory.cpp: bit 31 selects DF=1 backward copy (StringOps.cpp:368).
+  const bool Backward = (ElemWidth & 0x80000000u) != 0u;
+  ElemWidth &= 0x7fffffffu;
   if (__builtin_expect(!IsValidWidth(ElemWidth, false), 0)) {
     __builtin_trap();
   }
   if (Count == 0) {
+    return 0;
+  }
+
+  uint64_t Remaining = Count;
+  uint64_t CurDst = DstAddr;
+  uint64_t CurSrc = SrcAddr;
+
+  if (Backward) {
+    while (Remaining > 0) {
+      const uint64_t Val = WafexMemoryLoad(CurSrc, Frame, ElemWidth);
+      if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+        return Remaining;
+      }
+      AccessWasmGuestIntegerStore(CurDst, Val, Frame, ElemWidth, true);
+      if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+        return Remaining;
+      }
+      CurSrc -= ElemWidth;
+      CurDst -= ElemWidth;
+      --Remaining;
+    }
     return 0;
   }
 
@@ -1647,10 +1686,6 @@ WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t
   const bool OverlapForward =
     DstAddr > SrcAddr &&
     (!HasTotalBytes || (SrcAddr > std::numeric_limits<uint64_t>::max() - TotalBytes) || DstAddr < SrcAddr + TotalBytes);
-
-  uint64_t Remaining = Count;
-  uint64_t CurDst = DstAddr;
-  uint64_t CurSrc = SrcAddr;
 
   if (OverlapForward) {
     while (Remaining > 0) {

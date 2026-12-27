@@ -72,6 +72,10 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
 }
 
+std::uint64_t HostErrorResult(int Error = errno) noexcept {
+  return ErrorResult(Error != 0 ? Error : EIO);
+}
+
 int AppendGuestCString(std::uint64_t GuestString, std::uint64_t MaxStringBytes, std::uint64_t MaxAggregateBytes, std::uint32_t GuestPointerSize,
                        int TooLongError, std::vector<char>& Storage, std::size_t& StringOffset, std::uint64_t& CopiedBytes) {
   if (GuestString == 0) {
@@ -267,21 +271,24 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   if (OriginalFlags < 0 || !CanPin(OriginalFlags)) {
     return std::nullopt;
   }
+  errno = 0;
   ScopedExecFD Path {fcntl(OriginalFD, F_DUPFD_CLOEXEC, 3)};
   if (Path.FD < 0) {
-    return ErrorResult(errno);
+    return HostErrorResult();
   }
+  errno = 0;
   const int PinnedFlags = fcntl(Path.FD, F_GETFL);
   if (PinnedFlags < 0) {
-    return ErrorResult(errno);
+    return HostErrorResult();
   }
   if (!CanPin(PinnedFlags)) {
     return std::nullopt;
   }
 
   struct stat Held {};
+  errno = 0;
   if (fstat(Path.FD, &Held) == -1) {
-    return ErrorResult(errno);
+    return HostErrorResult();
   }
   if (!S_ISREG(Held.st_mode)) {
     if (NamedGuestPath) {
@@ -292,20 +299,24 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   // Check execution against the pinned mount and effective credentials.
   // Apply the result after identifying a guest ELF, leaving other formats to
   // their existing route.
+  errno = 0;
   const long Access = Wafex::HostSyscall(SYS_faccessat2, Path.FD, reinterpret_cast<long>(""), X_OK, AT_EMPTY_PATH | AT_EACCESS);
-  const int AccessError = Access < 0 ? errno : 0;
+  const int AccessError = Access < 0 ? (errno != 0 ? errno : EIO) : 0;
   // Reopen the pinned inode with its own file offset. A borrowed child's
   // inherited read-only descriptor can share its offset with the parent.
+  errno = 0;
   ScopedExecFD Readable {ReopenWasmExecutablePathFD(Path.FD)};
   if (Readable.FD < 0) {
-    if (errno == EACCES || errno == EPERM) {
+    const int ReopenError = errno;
+    if (ReopenError == EACCES || ReopenError == EPERM) {
       return std::nullopt;
     }
-    return ErrorResult(errno);
+    return HostErrorResult(ReopenError);
   }
   struct stat Reopened {};
+  errno = 0;
   if (fstat(Readable.FD, &Reopened) == -1) {
-    return ErrorResult(errno);
+    return HostErrorResult();
   }
   if (!S_ISREG(Reopened.st_mode) || Reopened.st_dev != Held.st_dev || Reopened.st_ino != Held.st_ino) {
     return ErrorResult(EAGAIN);
@@ -343,9 +354,10 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   char ReadablePath[64];
   std::snprintf(ReadablePath, sizeof(ReadablePath), "/proc/self/fd/%d", Readable.FD);
   std::array<char, PATH_MAX> ProcLink;
+  errno = 0;
   const ssize_t LinkSize = readlink(ReadablePath, ProcLink.data(), ProcLink.size());
   if (LinkSize < 0) {
-    return ErrorResult(errno);
+    return HostErrorResult();
   }
   if (static_cast<std::size_t>(LinkSize) == ProcLink.size()) {
     return ErrorResult(ENAMETOOLONG);
@@ -417,9 +429,10 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   if (Serialized && Seccomp.FD < 0) {
     return ErrorResult(EIO);
   }
+  errno = 0;
   ScopedExecFD Inherited {fcntl(Readable.FD, F_DUPFD, 3)};
   if (Inherited.FD < 0) {
-    return ErrorResult(errno);
+    return HostErrorResult();
   }
   Readable.Close();
 
@@ -457,9 +470,10 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
     return Queued.value_or(ErrorResult(EIO));
   }
 #endif
+  errno = 0;
   const long Result = Wafex::HostSyscall(SYS_execveat, AT_FDCWD, reinterpret_cast<long>("/proc/self/exe"),
                                             reinterpret_cast<long>(Arguments.data()), reinterpret_cast<long>(Environment.data()), 0);
-  return Result < 0 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
+  return Result < 0 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
 }
 
 bool IsGuestProcSelfExePath(const char* Path) noexcept {
@@ -513,9 +527,10 @@ std::optional<std::uint64_t> TryExecNativeWasmBinary(FEXCore::Core::CpuStateFram
     return ErrorResult(EOPNOTSUPP);
   }
 #endif
+  errno = 0;
   const long Result = Wafex::HostSyscall(SYS_execveat, DirFD, reinterpret_cast<long>(HostPath),
                                             reinterpret_cast<long>(Argv), reinterpret_cast<long>(Envp), Flags);
-  return Result < 0 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
+  return Result < 0 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
 }
 #endif
 } // namespace
@@ -527,9 +542,10 @@ std::uint64_t WafexExecNamedELF(FEXCore::Core::CpuStateFrame* Frame, const char*
     return ErrorResult(EINVAL);
   }
   const int OpenFlags = O_PATH | O_CLOEXEC | ((Flags & AT_SYMLINK_NOFOLLOW) ? O_NOFOLLOW : 0);
+  errno = 0;
   const ScopedExecFD Path {open(ResolvedPath, OpenFlags)};
   if (Path.FD < 0) {
-    return ErrorResult(errno);
+    return HostErrorResult();
   }
   // The same opened file supplies the permission check and the new image.
   return TryExecPinnedELF(Frame, Path.FD, Flags | AT_EMPTY_PATH, Argv, Envp, GuestPath).value_or(ErrorResult(ENOEXEC));

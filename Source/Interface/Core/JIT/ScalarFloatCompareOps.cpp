@@ -251,22 +251,6 @@ namespace {
     default: Require(false, "Wasm64 scalar {} compare received unsupported predicate {}", IsF32 ? "f32" : "f64", static_cast<uint8_t>(Compare)); return;
     }
   }
-  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
-    auto& Function = Context.Function;
-    if (Context.HasHoistedDefaultMxcsr) {
-      Function.LocalGet(WasmDefaultMxcsrLocal);
-      Function.I32WrapI64();
-      Function.I32Const(1);
-      Function.I32Eq();
-      return;
-    }
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar float compare fast-path");
-    Function.I64Const(0xFFC0);
-    Function.I64And();
-    Function.I64Const(0x1F80);
-    Function.I64Eq();
-  }
 } // namespace
 
 void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -290,20 +274,8 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
   }
 
   if (!(Context.SystemImports && Context.SystemImports->NativeFloatMath)) {
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    Function.Else();
-    EmitCheckFtzDazMXCSR(Context);
-    Function.IfLikely();
-    if (!IsDeadScalarFloatCompareResult(CodeNode)) {
-      Function.I64Const(1);
-      Function.LocalSet(WasmForeignGenerationLocal);
-      EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);
-      if (!SameOperand) {
-        EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
-      }
-    }
-    Function.Else();
+    // Z3-w330: Do not bypass sticky MXCSR IE/DE updates on 0x1F80/0x9FC0;
+    // cmpss/cmpsd still record IE (and DE when DAZ=0) with traps masked.
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for scalar compare DAZ");
     Function.I64Const(MXCSRDAZBit);
@@ -322,8 +294,6 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
         EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
       }
     }
-    Function.End();
-    Function.End();
 
     if (IsDeadScalarFloatCompareResult(CodeNode)) {
       return;
