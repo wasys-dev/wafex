@@ -515,6 +515,42 @@ struct GuestIRCompiler::Impl {
     FEXCore::Config::Shutdown();
   }
 
+  struct DirectCallSite {
+    uint32_t Instructions {};
+    uint32_t Bytes {};
+    uint64_t Target {};
+  };
+
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  // A trailing E8 byte alone is ambiguous: it can be part of a displacement
+  // or immediate. Require a post-RA instruction boundary at exactly end - 5.
+  void FindDirectCall(const GuestRegionSpec& Region, const FEXCore::IR::IRListView& View,
+                      DirectCallSite& Site) {
+    const auto& Blocks = Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
+    if (Blocks.empty()) return;
+    const auto& B = Blocks.front();
+    if (B.Entry != Region.EntryPC || B.NumInstructions == 0 || B.NumInstructions >= 50 ||
+        B.Size < 5 || B.Size > Region.CodeSize || B.Entry < Region.BasePC ||
+        B.Entry - Region.BasePC > Region.CodeSize - B.Size) return;
+    const auto Offset = B.Size - 5;
+    const auto* Call = Region.Code + (B.Entry - Region.BasePC) + Offset;
+    if (*Call != 0xe8) return;
+    for (auto [Block, Header] : View.GetBlocks()) {
+      (void)Header;
+      for (auto [Node, Op] : View.GetCode(Block)) {
+        if (Op->Op != FEXCore::IR::OP_GUESTOPCODE ||
+            View.GetOp<FEXCore::IR::IROp_GuestOpcode>(Node)->GuestEntryOffset != Offset) continue;
+        int32_t Disp {};
+        std::memcpy(&Disp, Call + 1, sizeof(Disp));
+        const auto Target = B.Entry + B.Size + static_cast<uint64_t>(static_cast<int64_t>(Disp));
+        if (Target >= (1ULL << 47)) return;
+        Site = {static_cast<uint32_t>(B.NumInstructions), static_cast<uint32_t>(B.Size), Target};
+        return;
+      }
+    }
+  }
+#endif
+
   bool CompileSingleRegionIR(
       FEXCore::GuestArch Arch,
       const GuestRegionSpec& Region,
@@ -525,7 +561,8 @@ struct GuestIRCompiler::Impl {
       std::string& OutError,
       bool EnableMultiblock = false,
       uint32_t* OutDecodedBytes = nullptr,
-      bool Compat32 = false) {
+      bool Compat32 = false,
+      [[maybe_unused]] DirectCallSite* CallSite = nullptr) {
     if (OutDecodedBytes) {
       *OutDecodedBytes = 0u;
     }
@@ -609,7 +646,7 @@ struct GuestIRCompiler::Impl {
           if (Count > 1 && Count <= Region.MaxInstructions) {
             auto Prefix = Region;
             Prefix.MaxInstructions = Count - 1;
-            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32);
+            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
           }
           if (Count == 1 && Region.CodeSize < 15 && Region.CodeSize == 4096 - (Region.EntryPC & 4095)) {
             request_snapshot_page();
@@ -697,7 +734,7 @@ struct GuestIRCompiler::Impl {
         if (Limit < OutDecodedInsns) {
           auto Prefix = Region;
           Prefix.MaxInstructions = Limit;
-          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32);
+          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
         }
       }
 #endif
@@ -709,6 +746,16 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (memory_snapshot() && Thread && Thread->CurrentFrame) {
         BlockImports.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
+      }
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      if (CallSite && !Compat32 && EnableMultiblock && memory_snapshot() && snapshot_branch_page_allowed()) {
+        FindDirectCall(Region, *Generated.IRView, *CallSite);
+        if (CallSite->Instructions) {
+          // An unstaged cross-page target needs Linux permission. Avoid
+          // lowering a caller module that would be discarded on status 5.
+          if (snapshot_try_request_branch_page(CallSite->Target)) return false;
+        }
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
@@ -1210,10 +1257,12 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   GuestRegionSpec Spec {Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb};
   Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
+  Impl::DirectCallSite CallSite {};
   if (!Impl_->CompileSingleRegionIR(
           Arch, Spec, Imports,
           Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
-          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32)) {
+          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
+          EnableTailChaining ? &CallSite : nullptr)) {
     return Result;
   }
 
@@ -1226,32 +1275,12 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       Arch == FEXCore::GuestArch::X86_64 && snapshot_branch_page_allowed() &&
       !snapshot_has_branch_page_request() &&
       Impl_->Thread && Impl_->Thread->FrontendDecoder) {
-    const auto& DecBlocks = Impl_->Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
-    uint32_t CallerInsns = 0;
-    uint32_t CallerBytes = 0;
-    size_t CallOff = 0;
-    bool FoundDirectCall = false;
-    if (!DecBlocks.empty()) {
-      const auto& B0 = DecBlocks[0];
-      if (B0.Entry == EntryPC && B0.NumInstructions >= 1u && B0.NumInstructions < 50u &&
-          B0.Size >= 5u && B0.Size <= CodeSize && EntryPC >= BasePC &&
-          EntryPC - BasePC <= CodeSize - B0.Size) {
-        const size_t Off = static_cast<size_t>((EntryPC - BasePC) + B0.Size - 5u);
-        if (Code[Off] == 0xE8u) {
-          CallerInsns = B0.NumInstructions;
-          CallerBytes = static_cast<uint32_t>(B0.Size);
-          CallOff = Off;
-          FoundDirectCall = true;
-        }
-      }
-    }
-    if (FoundDirectCall) {
-      int32_t RelDisp = 0;
-      std::memcpy(&RelDisp, Code + CallOff + 1u, 4);
+    if (CallSite.Instructions) {
+      const uint32_t CallerInsns = CallSite.Instructions;
+      const uint32_t CallerBytes = CallSite.Bytes;
       const uint64_t FallthroughPC = EntryPC + CallerBytes;
-      const int64_t TargetSigned = static_cast<int64_t>(FallthroughPC) + static_cast<int64_t>(RelDisp);
-      if (TargetSigned >= 0 && static_cast<uint64_t>(TargetSigned) < (1ULL << 47)) {
-        const uint64_t TargetPC = static_cast<uint64_t>(TargetSigned);
+      const uint64_t TargetPC = CallSite.Target;
+      {
         const uint64_t P1Base = EntryPC & ~4095ULL;
         const uint64_t TargetPage = TargetPC & ~4095ULL;
         const int64_t DeltaPages =
@@ -1263,12 +1292,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           size_t P2Size = 0;
           const bool HasP2 = snapshot_get_page2(&P2Base, &P2Size);
           const uint8_t* P2Ptr = HasP2 ? snapshot_get_page2_ptr() : nullptr;
-          if (!SamePage && !HasP2) {
-            if (snapshot_try_request_branch_page(TargetPC)) {
-              Result.Success = false;
-              return Result;
-            }
-          } else {
+          if (SamePage || HasP2) {
             const uint8_t* LeafBuf = SamePage ? Code : P2Ptr;
             const uint64_t LeafBufBase = SamePage ? BasePC : P2Base;
             const size_t LeafBufSize = SamePage ? CodeSize : P2Size;

@@ -20,6 +20,21 @@ try {
     assert(WebAssembly.validate(result.block));
   }
   console.log('SINGLE_BLOCK_MODE_SWITCH_OK');
+
+  // NOP; MOVABS RAX,imm64. The last five bytes look like a cross-page call.
+  const literal = compile('9048b8000000e800100000', 2);
+  assert.equal(literal.needBranchPage, undefined);
+  assert.deepEqual(literal.telemetry?.markers, [0, 1]);
+  assert(WebAssembly.validate(literal.block));
+  // An actual call at the same offset must request its target and still
+  // compile normally when the dispatcher declines the speculative grant.
+  const caller = '909090909090e800100000c3';
+  const pending = compile(caller, 16);
+  assert.deepEqual(pending, {needBranchPage:0x401000n});
+  const fallback = compiler.compile(0x400000n, Buffer.from(caller,'hex'), 16, 8192,
+    {tailChaining:true, branchPage:false});
+  assert(WebAssembly.validate(fallback.block));
+  console.log('SNAPSHOT_CALL_BOUNDARIES_OK');
 } finally {
   compiler.close();
 }
