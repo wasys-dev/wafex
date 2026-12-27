@@ -232,6 +232,7 @@ public:
       return false;
     }
     Body.Truncate(LastLocalSetOffset);
+    InvalidateLocalStateOnRetract(ExpectedFromLocal);
     ResetPeepholeTrackers();
     LocalSet(NewTargetLocal);
     return true;
@@ -249,12 +250,8 @@ public:
         Body.Size() == LastLocalSetEnd && LastLocalSetIndex == Index &&
         (BranchHints.empty() || BranchHints.back().Offset < LastLocalSetOffset)) {
       Body.Truncate(LastLocalSetOffset);
-      if (Index < MaxTrackedAliasLocal) {
-        ZExt32Locals &= ~(uint64_t {1} << Index);
-      }
-      LastLocalSetOffset = SIZE_MAX;
-      ConsumeDeadLocal = UINT32_MAX;
-      ResetZExt32Peephole();
+      InvalidateLocalStateOnRetract(Index);
+      ResetPeepholeTrackers();
       return;
     }
     ConsumeDeadLocal = UINT32_MAX;
@@ -2370,7 +2367,7 @@ private:
   }
 
   bool EmitMemoryAccess(uint8_t Opcode, uint64_t Offset, uint32_t AlignLog2, uint32_t NaturalAlignLog2, uint32_t MemoryIndex) {
-    if (AlignLog2 > NaturalAlignLog2) {
+    if (AlignLog2 > NaturalAlignLog2 || (WrapMem32Addresses && Offset > std::numeric_limits<uint32_t>::max())) {
       return false;
     }
     if (WrapMem32Addresses) {
@@ -2403,6 +2400,9 @@ private:
   }
 
   bool EmitAtomicMemoryAccess(uint8_t Subopcode, uint64_t Offset, uint32_t NaturalAlignLog2, uint32_t MemoryIndex) {
+    if (WrapMem32Addresses && Offset > std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
     if (WrapMem32Addresses) {
       if (Subopcode == Wasm::Atomic::I64AtomicLoad || Subopcode == Wasm::Atomic::I64AtomicLoad8U ||
           Subopcode == Wasm::Atomic::I64AtomicLoad16U || Subopcode == Wasm::Atomic::I64AtomicLoad32U ||
@@ -2427,7 +2427,7 @@ private:
 
   bool EmitSIMDMemoryAccess(uint8_t Subopcode, uint64_t Offset, uint32_t AlignLog2, uint32_t NaturalAlignLog2,
                             uint32_t MemoryIndex) {
-    if (AlignLog2 > NaturalAlignLog2) {
+    if (AlignLog2 > NaturalAlignLog2 || (WrapMem32Addresses && Offset > std::numeric_limits<uint32_t>::max())) {
       return false;
     }
     if (WrapMem32Addresses) {
@@ -2445,7 +2445,8 @@ private:
 
   bool EmitSIMDMemoryLaneAccess(uint8_t Subopcode, uint64_t Offset, uint32_t AlignLog2, uint32_t NaturalAlignLog2,
                                 uint8_t Lane, uint8_t LaneCount, uint32_t MemoryIndex) {
-    if (AlignLog2 > NaturalAlignLog2 || Lane >= LaneCount) {
+    if (AlignLog2 > NaturalAlignLog2 || Lane >= LaneCount ||
+        (WrapMem32Addresses && Offset > std::numeric_limits<uint32_t>::max())) {
       return false;
     }
     if (WrapMem32Addresses) {
@@ -2614,6 +2615,18 @@ private:
       }
     }
     return UINT32_MAX;
+  }
+  void InvalidateLocalStateOnRetract(uint32_t Local) noexcept {
+    if (Local < MaxTrackedAliasLocal) {
+      ZExt32Locals &= ~(uint64_t {1} << Local);
+    }
+    if (LastConstI64Local == Local) {
+      LastConstI64Local = UINT32_MAX;
+      LastConstI64LocalVal = 0;
+      LastConstI64LocalDepth = UINT32_MAX;
+    }
+    InvalidateConstI64CacheLocal(Local);
+    InvalidateWrap32AliasesTouching(Local);
   }
   void ResetConstI64Local() noexcept {
     LastConstI64Local = UINT32_MAX;
@@ -2979,7 +2992,10 @@ public:
   }
 
   bool TryDefineMemory(uint64_t MinPages, uint64_t MaxPages = 0) {
-    if (MemoryImported || (MaxPages != 0 && MinPages > MaxPages)) {
+    const uint64_t MaxAllowedPages =
+      Config.MemoryWidth == MemoryAddressWidth::I64 ? (uint64_t {1} << 48) : 65536u;
+    if (MemoryImported || (MaxPages != 0 && MinPages > MaxPages) || MinPages > MaxAllowedPages ||
+        MaxPages > MaxAllowedPages) {
       return false;
     }
     MemoryDefined = true;
@@ -3114,8 +3130,8 @@ public:
    */
   bool ImportSecondSharedMemory64(const char* EnvModule, const char* Field, uint64_t MinPages, uint64_t MaxPages) {
     constexpr uint64_t MaxMemory64Pages = uint64_t {1} << 48;
-    if (MemoryDefined || !MemoryImported || SecondMemoryImported || MinPages > MaxPages || MinPages > MaxMemory64Pages ||
-        MaxPages > MaxMemory64Pages) {
+    if (MemoryDefined || !MemoryImported || MemoryIs32Bit || SecondMemoryImported || MinPages > MaxPages ||
+        MinPages > MaxMemory64Pages || MaxPages > MaxMemory64Pages) {
       return false;
     }
     WasmName ModuleName {EnvModule};
@@ -3356,7 +3372,9 @@ public:
     if (MemoryDefined) {
       Sec.Clear();
       Sec.EmitULEB128(1);
-      Sec.Emit8(MemoryMax ? 0x05 : 0x04);
+      const uint8_t Flags =
+        (Config.MemoryWidth == MemoryAddressWidth::I64 ? 0x04 : 0x00) | (MemoryMax ? 0x01 : 0x00);
+      Sec.Emit8(Flags);
       Sec.EmitULEB128(MemoryMin);
       if (MemoryMax) {
         Sec.EmitULEB128(MemoryMax);
