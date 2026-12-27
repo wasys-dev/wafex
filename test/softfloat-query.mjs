@@ -37,7 +37,7 @@ function hexU64(value) {
  * backed by the native FEX SoftFloat query. Each Low import performs one native
  * operation; its matching High import must immediately consume that result.
  */
-export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, invalidOffset }) {
+export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, invalidOffset, x87FlagsBaseOffset }) {
   assert.equal(typeof query, 'function', 'query must be a function');
   assert.ok(memory instanceof WebAssembly.Memory, 'memory must be a WebAssembly.Memory');
 
@@ -52,6 +52,11 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
 
   const FCWOffset = requireNonNegativeOffset(fcwOffset, 'fcwOffset');
   const InvalidOffset = requireNonNegativeOffset(invalidOffset, 'invalidOffset');
+  const X87FlagsBaseOffset = requireNonNegativeOffset(x87FlagsBaseOffset, 'x87FlagsBaseOffset');
+  const X87AdditionalStatusBits = [1, 2, 3, 4, 5, 6, 7, 15];
+  const X87AdditionalStatusMask = 0x80fe;
+  const X87ConditionBits = [8, 9, 10, 14];
+  const X87ConditionMask = 0x4700;
   let pending = null;
 
   function checkFrame(frame) {
@@ -75,11 +80,39 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
     return view.getUint16(byteOffset, true);
   }
 
-  function applyInvalid(frame, invalid) {
+  function applyStatus(frame, invalid, status, cond, condMask) {
+    assert.ok(Number.isInteger(invalid) && (invalid === 0 || invalid === 1),
+      'soft-float invalid result must be 0 or 1');
+    assert.ok(Number.isInteger(status) && status >= 0 && status <= 0xffff && (status & ~X87AdditionalStatusMask) === 0,
+      'soft-float x87_status result must be a valid additional status bitmask');
     if (invalid === 1) {
       checkFrame(frame);
       const { view, byteOffset } = frameView(InvalidOffset, 1, 'x87 invalid flag');
       view.setUint8(byteOffset, 1);
+    }
+    if (status !== 0) {
+      checkFrame(frame);
+      for (const bit of X87AdditionalStatusBits) {
+        if ((status & (1 << bit)) !== 0) {
+          const { view, byteOffset } = frameView(X87FlagsBaseOffset + BigInt(bit), 1, `x87 status bit ${bit}`);
+          view.setUint8(byteOffset, 1);
+        }
+      }
+    }
+    if (cond !== undefined || condMask !== undefined) {
+      assert.ok(Number.isInteger(condMask) && condMask >= 0 && condMask <= 0xffff && (condMask & ~X87ConditionMask) === 0,
+        'soft-float x87_cond_mask result must be a valid condition bitmask');
+      assert.ok(Number.isInteger(cond) && cond >= 0 && cond <= 0xffff && (cond & ~condMask) === 0,
+        'soft-float x87_cond result must be masked by x87_cond_mask');
+      if (condMask !== 0) {
+        checkFrame(frame);
+        for (const bit of X87ConditionBits) {
+          if ((condMask & (1 << bit)) !== 0) {
+            const { view, byteOffset } = frameView(X87FlagsBaseOffset + BigInt(bit), 1, `x87 condition bit ${bit}`);
+            view.setUint8(byteOffset, (cond & (1 << bit)) !== 0 ? 1 : 0);
+          }
+        }
+      }
     }
   }
 
@@ -112,9 +145,7 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
     assert.ok(result && typeof result === 'object' && !Array.isArray(result), 'soft-float query must return a JSON object');
     const low = resultU64(result.lo, 'soft-float result lo');
     const high = resultU64(result.hi, 'soft-float result hi');
-    assert.ok(Number.isInteger(result.invalid) && (result.invalid === 0 || result.invalid === 1),
-      'soft-float invalid result must be 0 or 1');
-    applyInvalid(frame, result.invalid);
+    applyStatus(frame, result.invalid, result.x87_status, result.x87_cond, result.x87_cond_mask);
     return { low, high };
   }
 
@@ -130,9 +161,7 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
     const result = query(args, 'x87 soft-float integer conversion');
     assert.ok(result && typeof result === 'object' && !Array.isArray(result), 'soft-float integer query must return a JSON object');
     const value = resultU64(result.value, 'soft-float integer result');
-    assert.ok(Number.isInteger(result.invalid) && (result.invalid === 0 || result.invalid === 1),
-      'soft-float integer invalid result must be 0 or 1');
-    applyInvalid(frame, result.invalid);
+    applyStatus(frame, result.invalid, result.x87_status);
     return BigInt.asIntN(64, value);
   }
 

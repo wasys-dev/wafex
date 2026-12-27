@@ -4,6 +4,7 @@
 #include "SSEExceptionOps.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 
 namespace FEXCore::CPU::Wasm64 {
@@ -212,6 +213,127 @@ namespace {
     }
   }
 
+  void EmitScalarFloatValueFromBits(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal, bool IsF32) {
+    Function.LocalGet(BitsLocal);
+    if (IsF32) {
+      Function.I32WrapI64();
+      Function.F32ReinterpretI32();
+    } else {
+      Function.F64ReinterpretI64();
+    }
+  }
+
+  void EmitScalarFloatBitsAreNormalFinite(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal, bool IsF32) {
+    const uint64_t MagnitudeMask = IsF32 ? UINT64_C(0x7fffffff) : UINT64_C(0x7fffffffffffffff);
+    const uint64_t MinNormal = IsF32 ? UINT64_C(0x00800000) : UINT64_C(0x0010000000000000);
+    const uint64_t Infinity = IsF32 ? UINT64_C(0x7f800000) : UINT64_C(0x7ff0000000000000);
+
+    // Strictly above MIN_NORMAL excludes zero, subnormals, and the boundary
+    // where a rounded result could underflow. Below infinity also excludes
+    // infinities and all NaNs.
+    Function.LocalGet(BitsLocal);
+    Function.I64Const(static_cast<int64_t>(MagnitudeMask));
+    Function.I64And();
+    Function.I64Const(static_cast<int64_t>(MinNormal));
+    Function.I64GtU();
+    Function.LocalGet(BitsLocal);
+    Function.I64Const(static_cast<int64_t>(MagnitudeMask));
+    Function.I64And();
+    Function.I64Const(static_cast<int64_t>(Infinity));
+    Function.I64LtU();
+    Function.I32And();
+  }
+
+  void EmitX86ScalarFloatBinarySafeFastPath(LoweringContext& Context, IR::Ref CodeNode, bool IsF32,
+                                            IR::OrderedNodeWrapper Vector1, IR::OrderedNodeWrapper Vector2,
+                                            bool SameOperand, bool DeadResult, IR::IROps Opcode,
+                                            uint32_t Import, WasmSSEOperation Operation) {
+    auto& Function = Context.Function;
+
+    // Keep the source vector available for both the scalar insert and exact
+    // fallback, including destination/source aliasing.
+    if (!DeadResult) {
+      EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+    }
+
+    // The fast result is accepted only for RN, masked exceptions, PE already
+    // sticky, and finite normal inputs and output. Every rejected case calls
+    // the SSE helper, including dead results that still need MXCSR updates.
+    Function.I64Const(0);
+    Function.LocalSet(WasmScratchLocal2);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar float safe fast-path");
+    Function.I64Const(0xFFE0); // FTZ, DAZ, RC, exception masks, and PE sticky.
+    Function.I64And();
+    Function.I64Const(0x1FA0); // DAZ off, RN, all exceptions masked, PE already set.
+    Function.I64Eq();
+    Function.IfLikely();
+    if (DeadResult) {
+      EmitScalarFloatBits(Context, Vector1, IsF32);
+    } else {
+      Function.LocalGet(WasmSystemVectorLocal);
+      EmitScalarFloatLaneBits(Function, IsF32);
+    }
+    Function.LocalSet(WasmScratchLocal0);
+    if (SameOperand) {
+      Function.LocalGet(WasmScratchLocal0);
+    } else {
+      EmitScalarFloatBits(Context, Vector2, IsF32);
+    }
+    Function.LocalSet(WasmScratchLocal1);
+    EmitScalarFloatBitsAreNormalFinite(Function, WasmScratchLocal0, IsF32);
+    EmitScalarFloatBitsAreNormalFinite(Function, WasmScratchLocal1, IsF32);
+    Function.I32And();
+    Function.IfLikely();
+    EmitScalarFloatValueFromBits(Function, WasmScratchLocal0, IsF32);
+    EmitScalarFloatValueFromBits(Function, WasmScratchLocal1, IsF32);
+    EmitNativeScalarFloatBinaryOp(Function, Opcode, IsF32);
+    if (IsF32) {
+      Function.I32ReinterpretF32();
+      Function.I64ExtendI32U();
+    } else {
+      Function.I64ReinterpretF64();
+    }
+    Function.LocalSet(WasmArithmeticResultLocal);
+    EmitScalarFloatBitsAreNormalFinite(Function, WasmArithmeticResultLocal, IsF32);
+    Function.IfLikely();
+    Function.I64Const(1);
+    Function.LocalSet(WasmScratchLocal2);
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      EmitInsertScalarFloatResultBits(Function, WasmArithmeticResultLocal, IsF32);
+      Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+    }
+    Function.End();
+    Function.End();
+    Function.End();
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Eqz();
+    Function.If();
+    EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, Operation, DeadResult, [&]() {
+      if (!DeadResult) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        EmitScalarFloatLaneBits(Function, IsF32);
+        if (SameOperand) {
+          Function.LocalGet(WasmSystemVectorLocal);
+          EmitScalarFloatLaneBits(Function, IsF32);
+        } else {
+          EmitScalarFloatBits(Context, Vector2, IsF32);
+        }
+      } else {
+        EmitScalarFloatBits(Context, Vector1, IsF32);
+        if (SameOperand) {
+          EmitScalarFloatBits(Context, Vector1, IsF32);
+        } else {
+          EmitScalarFloatBits(Context, Vector2, IsF32);
+        }
+      }
+    });
+    Function.End();
+  }
+
   void EmitFlushSubnormalsHelper(LoweringContext& Context, uint32_t SrcLocal, bool IsF32) {
     if (Context.FastMem != nullptr) {
       Context.Function.LocalGet(SrcLocal);
@@ -301,6 +423,12 @@ namespace {
 
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
     const WasmSSEOperation Operation = ScalarFloatOperation(Opcode);
+
+    if (Context.SystemImports->IsX86Guest) {
+      EmitX86ScalarFloatBinarySafeFastPath(Context, CodeNode, IsF32, Vector1, Vector2, SameOperand, DeadResult,
+                                           Opcode, Import, Operation);
+      return;
+    }
 
     // H3-w299: Hoisted MXCSR run direct-stack lowering (zero scratch-vector spills).
     // Preserves upper 3 lanes of Vector1 untouched and handles D==A, D==B, A==B==D.

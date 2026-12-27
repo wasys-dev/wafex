@@ -58,7 +58,7 @@ inline void CommitX87TrigStack(FEXCore::Core::CpuStateFrame* Frame, uint8_t Kind
 
   const Ext80Value Input = ReadSlotExt80(State, Top);
   const uint16_t Exp = Input.Exponent;
-  if (Exp >= (0x3fff + 63) && Exp < 0x7fff) {
+  if ((Input.Significand >> 63) != 0 && Exp >= (0x3fff + 63) && Exp < 0x7fff) {
     State.flags[X87FLAG_C2_LOC] = 1;
     return;
   }

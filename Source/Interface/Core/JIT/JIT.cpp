@@ -365,10 +365,14 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
           case IR::OP_BREAK: {
             const auto& R = IR->GetOp<IR::IROp_Break>(Node)->Reason;
             CacheKeyLo = MixU64(CacheKeyLo,
-                                (uint64_t{R.ErrorRegister} << 24) |
-                                (uint64_t{R.Signal} << 16) |
-                                (uint64_t{R.TrapNumber} << 8) |
-                                uint64_t{R.si_code});
+                                (uint64_t{R.ErrorRegister} << 32) |
+                                (uint64_t{R.Signal} << 24) |
+                                (uint64_t{R.TrapNumber} << 16) |
+                                (uint64_t{R.si_code} << 8) |
+                                (R.HasFaultAddress ? 1ULL : 0ULL));
+            if (R.HasFaultAddress) {
+              CacheKeyHi = MixU64(CacheKeyHi, R.FaultAddress);
+            }
             break;
           }
           case IR::OP_LOADREGISTER: {

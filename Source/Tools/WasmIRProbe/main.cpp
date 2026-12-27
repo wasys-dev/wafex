@@ -1052,6 +1052,7 @@ bool WriteManifest(const std::string& Path, uint64_t GuestEntry, uint64_t Syscal
       << "    \"mxcsr_offset\": " << offsetof(Frame, State.mxcsr) << ",\n"
       << "    \"fcw_offset\": " << offsetof(Frame, State.FCW) << ",\n"
       << "    \"x87_invalid_offset\": " << offsetof(Frame, State.flags[FEXCore::X86State::X87FLAG_IE_LOC]) << ",\n"
+      << "    \"x87_flags_base_offset\": " << offsetof(Frame, State.flags[FEXCore::X86State::X87FLAG_BASE]) << ",\n"
       << "    \"reset_pf\": " << ResetState.pf_raw << ",\n"
       << "    \"reset_af\": " << ResetState.af_raw << ",\n"
       << "    \"reset_mxcsr\": " << ResetState.mxcsr << ",\n"
@@ -1557,11 +1558,14 @@ int main(int argc, char** argv) {
   }
 
   CodeEmitter::ModuleBuilder Builder;
-  const auto SystemImports = AddSystemImports(Builder, IR, ELFCase ? ELF.MemoryPages() : 1);
+  auto SystemImports = AddSystemImports(Builder, IR, ELFCase ? ELF.MemoryPages() : 1);
   if (!SystemImports) {
     Context->DestroyThread(Thread);
     return 1;
   }
+  // This path decodes x86 instructions. Use the same ISA-specific lowering as
+  // the snapshot compiler, without changing the synthetic IR-only probes.
+  SystemImports->IsX86Guest = true;
   const auto Compilation = FEXCore::CPU::CompileWasm64IR(IR, GuestEntry, false, std::nullopt, *SystemImports);
   if (!WriteModule(Builder, ModulePath, Compilation)) {
     std::fprintf(stderr, "could not write generated Wasm module to %s\n", ModulePath.c_str());

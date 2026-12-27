@@ -80,6 +80,14 @@ fi
 "$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/bmi2"
 echo 'ELF BMI2 mask and alias checks passed through Wasm blocks'
 
+"$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
+  "$prototype_dir/test/fixtures/elf-bmi2-parallel.S" -o "$temporary/bmi2-parallel"
+if grep -qw bmi2 /proc/cpuinfo; then
+  "$temporary/bmi2-parallel"
+fi
+"$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/bmi2-parallel"
+echo 'ELF BMI2 contiguous and sparse checks passed through Wasm blocks'
+
 # VEX dot products are not available on every x86 host. Check the embedded
 # expected results in Wasm, without executing these opcodes on the runner.
 for name in vector-dot vector-dot-word; do

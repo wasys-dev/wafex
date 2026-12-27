@@ -21,15 +21,6 @@ namespace {
     Function.LocalSet(DestinationLocal);
   }
 
-  void EmitRemoveLowestSetMaskBit(CodeEmitter::FunctionEmitter& Function, uint32_t MaskLocal) {
-    Function.LocalGet(MaskLocal);
-    Function.LocalGet(MaskLocal);
-    Function.I64Const(1);
-    Function.I64Sub();
-    Function.I64And();
-    Function.LocalSet(MaskLocal);
-  }
-
   void EmitLoadNormalizedOperands(LoweringContext& Context, IR::OpSize Size, IR::OrderedNodeWrapper First,
                                   IR::OrderedNodeWrapper Second) {
     auto& Function = Context.Function;
@@ -53,22 +44,46 @@ namespace {
     (void)RequireIntegerBitWidth(IROp->Size);
 
     EmitLoadNormalizedOperands(Context, IROp->Size, Input, Mask);
+    // Adding the lowest set bit clears a whole run. No original bits
+    // survive iff there is at most one run, including the empty mask.
+    // Wasm ctz(0) = 64 and i64 shifts reduce the count modulo 64.
+    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(0);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Sub();
+    Function.I64And();
+    Function.I64Add();
+    Function.I64And();
+    Function.I64Eqz();
+    Function.IfLikely();
+    Function.LocalGet(WasmScratchLocal0);
+    if (IsDeposit) {
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Ctz();
+      Function.I64Shl();
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64And();
+    } else {
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64And();
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Ctz();
+      Function.I64ShrU();
+    }
+    Function.LocalSet(DestinationLocal);
+    Function.Else();
+    // Arbitrary sparse controls retain the original bit-by-bit implementation.
     Function.I64Const(0);
     Function.LocalSet(DestinationLocal);
     if (!IsDeposit) {
       Function.I64Const(1);
       Function.LocalSet(WasmScratchLocal2);
     }
-
-    // Each pass clears one set mask bit, so the loop executes at most the
-    // normalized operand width. The block exit also makes an empty mask a
-    // zero-result fast path.
-    Require(Function.Block(), "Wasm64 PEXT/PDEP could not encode its loop exit block");
+    // The contiguous-mask test above already proved the sparse mask is
+    // nonzero, so start directly with one iteration and test only after it.
     Require(Function.Loop(), "Wasm64 PEXT/PDEP could not encode its mask-bit loop");
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64Eqz();
-      Require(Function.BrIf(1), "Wasm64 PEXT/PDEP could not encode the empty-mask exit");
-
       EmitLowestSetMaskBit(Function, WasmScratchLocal1, WasmArithmeticResultLocal);
 
       if (IsDeposit) {
@@ -109,8 +124,14 @@ namespace {
         Function.I64Shl();
         Function.LocalSet(WasmScratchLocal2);
       }
-      EmitRemoveLowestSetMaskBit(Function, WasmScratchLocal1);
-      Require(Function.Br(0), "Wasm64 PEXT/PDEP could not encode its mask-bit loop");
+      // The bit consumed above is known set. Clear it and test the remainder.
+      Function.LocalGet(WasmScratchLocal1);
+      Function.LocalGet(WasmArithmeticResultLocal);
+      Function.I64Xor();
+      Function.LocalTee(WasmScratchLocal1);
+      Function.I64Const(0);
+      Function.I64Ne();
+      Require(Function.BrIf(0), "Wasm64 PEXT/PDEP could not encode its sparse-mask loop");
     Function.End();
     Function.End();
   }

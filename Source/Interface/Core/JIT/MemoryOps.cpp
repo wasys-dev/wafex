@@ -1339,6 +1339,11 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
             Fn.End();
           }
         }
+        // Invalidate any proof backed by WriteDeltaLocal BEFORE promoting
+        // VerifiedSpan -> VerifiedSpan2. Distinct bases share the same write
+        // MRU delta slot, so promoting after a delta refresh would otherwise
+        // leave VerifiedSpan2 pointing at another base's host delta.
+        Context.InvalidateVerifiedSpansForDelta(WriteDeltaLocal);
         // Z2 W374: Never record a W-only pure-store proof in VerifiedSpan (which has no HasRead bit
         // and would let subsequent reads/RMWs skip Perms&1 checks); invalidate stale slots instead.
         if (CanTrackSpanProof && !IsPureStore) {
@@ -1358,13 +1363,6 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
           Context.VerifiedSpanDeltaLocal = WriteDeltaLocal;
           Context.VerifiedSpanLow = S.Low;
           Context.VerifiedSpanHigh = S.High;
-        } else {
-          if (Context.VerifiedSpanValid && Context.VerifiedSpanDeltaLocal == WriteDeltaLocal) {
-            Context.VerifiedSpanValid = false;
-          }
-          if (Context.VerifiedSpan2Valid && Context.VerifiedSpan2DeltaLocal == WriteDeltaLocal) {
-            Context.VerifiedSpan2Valid = false;
-          }
         }
       } else if (Context.HasMultiPageBucketMru) {
         const uint32_t Bucket =
@@ -1412,6 +1410,10 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
             Fn.End();
           }
         Fn.End();
+        // Invalidate any proof backed by BucketDeltaLocal BEFORE promoting
+        // VerifiedSpan -> VerifiedSpan2. Distinct bases with equal (Low>>12)&3
+        // share the same bucket MRU delta slot.
+        Context.InvalidateVerifiedSpansForDelta(BucketDeltaLocal);
         if (CanTrackSpanProof) {
           // H3-w301: Mirror Write-path 2-slot eviction on HasMultiPageBucketMru reads.
           if (Context.VerifiedSpanValid && Context.VerifiedSpanBaseLocal != BaseLocal) {
@@ -1430,13 +1432,6 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
           Context.VerifiedSpanDeltaLocal = BucketDeltaLocal;
           Context.VerifiedSpanLow = S.Low;
           Context.VerifiedSpanHigh = S.High;
-        } else {
-          if (Context.VerifiedSpanValid && Context.VerifiedSpanDeltaLocal == BucketDeltaLocal) {
-            Context.VerifiedSpanValid = false;
-          }
-          if (Context.VerifiedSpan2Valid && Context.VerifiedSpan2DeltaLocal == BucketDeltaLocal) {
-            Context.VerifiedSpan2Valid = false;
-          }
         }
       } else {
         const bool FallbackPreferWrite =

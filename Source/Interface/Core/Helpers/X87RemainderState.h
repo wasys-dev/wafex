@@ -48,6 +48,7 @@ inline void CommitX87Remainder(FEXCore::Core::CPUState& State, bool Nearest) noe
     Dividend = {State.mm[Top][0], static_cast<uint16_t>(State.mm[Top][1])};
     Divisor = {State.mm[DivisorSlot][0], static_cast<uint16_t>(State.mm[DivisorSlot][1])};
   }
+  constexpr uint16_t Underflow = 0x10;
   constexpr X87ExtractValue Indefinite {IntegerBit | QuietBit, SignBit | MaxExponent};
   X87ExtractValue Value = Indefinite;
   uint16_t Raised = 0;
@@ -80,24 +81,32 @@ inline void CommitX87Remainder(FEXCore::Core::CPUState& State, bool Nearest) noe
       Quotient = Result.QuotientLow;
       Partial = Result.Partial;
       if (Result.OperandDenormal) Raised |= Denormal;
+      // FPREM/FPREM1 are exact: masked UM=1 keeps UE=0, while unmasked UM=0
+      // raises UE (+ ES/B) on a completed nonzero subnormal remainder.
+      if (!Partial && (Value.SignExponent & MaxExponent) == 0 && Value.Significand != 0 &&
+          (State.FCW & Underflow) == 0) {
+        Raised |= Underflow;
+      }
     }
     CompletedFinite = true;
   }
 
   if (Raised & Invalid) State.flags[X87FLAG_IE_LOC] = 1;
   if (Raised & Denormal) State.flags[X87FLAG_DE_LOC] = 1;
-  if ((Raised & ~State.FCW) != 0) {
-    State.flags[X87FLAG_ES_LOC] = 1;
-    State.flags[X87FLAG_B_LOC] = 1;
-    return;
-  }
-  if (CompletedFinite) {
+  if (Raised & Underflow) State.flags[X87FLAG_UE_LOC] = 1;
+  const uint16_t Unmasked = static_cast<uint16_t>(Raised & ~State.FCW);
+  if (CompletedFinite && (Unmasked == 0 || Unmasked == Underflow)) {
     // Only C2 is defined for partial reduction; its quotient bits are not
     // valid. Completed reductions publish the three low quotient bits.
     State.flags[X87FLAG_C2_LOC] = Partial;
     State.flags[X87FLAG_C0_LOC] = Partial ? 0 : (Quotient >> 2) & 1u;
     State.flags[X87FLAG_C3_LOC] = Partial ? 0 : (Quotient >> 1) & 1u;
     State.flags[X87FLAG_C1_LOC] = Partial ? 0 : Quotient & 1u;
+  }
+  if (Unmasked != 0) {
+    State.flags[X87FLAG_ES_LOC] = 1;
+    State.flags[X87FLAG_B_LOC] = 1;
+    return;
   }
   State.mm[Top][0] = Value.Significand;
   State.mm[Top][1] = Value.SignExponent;
