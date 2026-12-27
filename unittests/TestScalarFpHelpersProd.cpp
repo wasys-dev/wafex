@@ -322,73 +322,73 @@ void TestX87BinaryUnmaskedExceptions() {
     FEXCore::Core::CpuStateFrame Frame {};
     Frame.State.FCW = FCW;
     (void)WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(Op), Left, Right);
-    return Frame;
+    return std::to_array(Frame.State.flags);
   };
 
   // FYL2X: SNaN unmasked IM sets IE/ES/B; masked leaves ES/B clear.
   {
     auto F = Run(0x037EU, WasmSoftFloatBinary::Fyl2x, SNaN, One);
-    CHECK(F.State.flags[X87FLAG_IE_LOC] == 1);
-    CHECK(F.State.flags[X87FLAG_ES_LOC] == 1);
-    CHECK(F.State.flags[X87FLAG_B_LOC] == 1);
+    CHECK(F[X87FLAG_IE_LOC] == 1);
+    CHECK(F[X87FLAG_ES_LOC] == 1);
+    CHECK(F[X87FLAG_B_LOC] == 1);
     auto M = Run(0x037FU, WasmSoftFloatBinary::Fyl2x, SNaN, One);
-    CHECK(M.State.flags[X87FLAG_IE_LOC] == 1);
-    CHECK(M.State.flags[X87FLAG_ES_LOC] == 0);
-    CHECK(M.State.flags[X87FLAG_B_LOC] == 0);
+    CHECK(M[X87FLAG_IE_LOC] == 1);
+    CHECK(M[X87FLAG_ES_LOC] == 0);
+    CHECK(M[X87FLAG_B_LOC] == 0);
   }
   // FYL2X: overflow (2^16383 * log2(4)) with unmasked OM sets OE/ES/B.
   {
     auto F = Run(0x0377U, WasmSoftFloatBinary::Fyl2x, Four, MaxPow2);
-    CHECK(F.State.flags[X87FLAG_OE_LOC] == 1);
-    CHECK(F.State.flags[X87FLAG_ES_LOC] == 1);
-    CHECK(F.State.flags[X87FLAG_B_LOC] == 1);
+    CHECK(F[X87FLAG_OE_LOC] == 1);
+    CHECK(F[X87FLAG_ES_LOC] == 1);
+    CHECK(F[X87FLAG_B_LOC] == 1);
   }
   // FYL2XP1: SNaN unmasked IM sets IE/ES/B; inexact finite with unmasked PM sets PE/ES/B.
   {
     auto F = Run(0x037EU, WasmSoftFloatBinary::Fyl2xp1, SNaN, One);
-    CHECK(F.State.flags[X87FLAG_IE_LOC] == 1);
-    CHECK(F.State.flags[X87FLAG_ES_LOC] == 1);
-    CHECK(F.State.flags[X87FLAG_B_LOC] == 1);
+    CHECK(F[X87FLAG_IE_LOC] == 1);
+    CHECK(F[X87FLAG_ES_LOC] == 1);
+    CHECK(F[X87FLAG_B_LOC] == 1);
     auto P = Run(0x035FU, WasmSoftFloatBinary::Fyl2xp1, Half, One);
-    CHECK(P.State.flags[X87FLAG_PE_LOC] == 1);
-    CHECK(P.State.flags[X87FLAG_ES_LOC] == 1);
-    CHECK(P.State.flags[X87FLAG_B_LOC] == 1);
+    CHECK(P[X87FLAG_PE_LOC] == 1);
+    CHECK(P[X87FLAG_ES_LOC] == 1);
+    CHECK(P[X87FLAG_B_LOC] == 1);
   }
   // FPATAN: SNaN unmasked IM sets IE/ES/B; denormal sets DE (+ ES/B when DM=0);
   // finite atan2(1, 1) with unmasked PM sets PE/ES/B.
   {
     auto F = Run(0x037EU, WasmSoftFloatBinary::Atan, One, SNaN);
-    CHECK(F.State.flags[X87FLAG_IE_LOC] == 1);
-    CHECK(F.State.flags[X87FLAG_ES_LOC] == 1);
-    CHECK(F.State.flags[X87FLAG_B_LOC] == 1);
+    CHECK(F[X87FLAG_IE_LOC] == 1);
+    CHECK(F[X87FLAG_ES_LOC] == 1);
+    CHECK(F[X87FLAG_B_LOC] == 1);
     auto DU = Run(0x037DU, WasmSoftFloatBinary::Atan, Zero, Denorm);
-    CHECK(DU.State.flags[X87FLAG_DE_LOC] == 1);
-    CHECK(DU.State.flags[X87FLAG_ES_LOC] == 1);
-    CHECK(DU.State.flags[X87FLAG_B_LOC] == 1);
+    CHECK(DU[X87FLAG_DE_LOC] == 1);
+    CHECK(DU[X87FLAG_ES_LOC] == 1);
+    CHECK(DU[X87FLAG_B_LOC] == 1);
     auto DM = Run(0x037FU, WasmSoftFloatBinary::Atan, Zero, Denorm);
-    CHECK(DM.State.flags[X87FLAG_DE_LOC] == 1);
-    CHECK(DM.State.flags[X87FLAG_ES_LOC] == 0);
-    CHECK(DM.State.flags[X87FLAG_B_LOC] == 0);
+    CHECK(DM[X87FLAG_DE_LOC] == 1);
+    CHECK(DM[X87FLAG_ES_LOC] == 0);
+    CHECK(DM[X87FLAG_B_LOC] == 0);
     auto P = Run(0x035FU, WasmSoftFloatBinary::Atan, One, One);
-    CHECK(P.State.flags[X87FLAG_PE_LOC] == 1);
-    CHECK(P.State.flags[X87FLAG_ES_LOC] == 1);
-    CHECK(P.State.flags[X87FLAG_B_LOC] == 1);
+    CHECK(P[X87FLAG_PE_LOC] == 1);
+    CHECK(P[X87FLAG_ES_LOC] == 1);
+    CHECK(P[X87FLAG_B_LOC] == 1);
   }
   // FSCALE: SNaN unmasked IM sets IE/ES/B; overflow unmasked OM sets OE/ES/B;
   // underflow unmasked UM sets UE/ES/B.
   {
     auto I = Run(0x037EU, WasmSoftFloatBinary::Scale, SNaN, Two);
-    CHECK(I.State.flags[X87FLAG_IE_LOC] == 1);
-    CHECK(I.State.flags[X87FLAG_ES_LOC] == 1);
-    CHECK(I.State.flags[X87FLAG_B_LOC] == 1);
+    CHECK(I[X87FLAG_IE_LOC] == 1);
+    CHECK(I[X87FLAG_ES_LOC] == 1);
+    CHECK(I[X87FLAG_B_LOC] == 1);
     auto O = Run(0x0377U, WasmSoftFloatBinary::Scale, MaxPow2, Scale32768);
-    CHECK(O.State.flags[X87FLAG_OE_LOC] == 1);
-    CHECK(O.State.flags[X87FLAG_ES_LOC] == 1);
-    CHECK(O.State.flags[X87FLAG_B_LOC] == 1);
+    CHECK(O[X87FLAG_OE_LOC] == 1);
+    CHECK(O[X87FLAG_ES_LOC] == 1);
+    CHECK(O[X87FLAG_B_LOC] == 1);
     auto U = Run(0x036FU, WasmSoftFloatBinary::Scale, MinNormal, ScaleNeg32768);
-    CHECK(U.State.flags[X87FLAG_UE_LOC] == 1);
-    CHECK(U.State.flags[X87FLAG_ES_LOC] == 1);
-    CHECK(U.State.flags[X87FLAG_B_LOC] == 1);
+    CHECK(U[X87FLAG_UE_LOC] == 1);
+    CHECK(U[X87FLAG_ES_LOC] == 1);
+    CHECK(U[X87FLAG_B_LOC] == 1);
   }
 }
 
