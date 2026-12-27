@@ -2,6 +2,7 @@
 
 #include "IRCompiler.h"
 #include <bit>
+#include <optional>
 #if defined(WAFEX_SNAPSHOT_COMPILER)
 #include "Snapshot.h"
 #include "Runtime/SnapshotFrame.h"
@@ -225,10 +226,32 @@ namespace {
 
   // H2-w379: Hoist Count >= 4 once outside DF=0/DF=1 dispatch so short strings
   // (Count < 4) skip both direction checks and DF=1 reuses !(Stride > 0).
-  void EmitBulkCountCheck(CodeEmitter::FunctionEmitter& Function, uint32_t CountLocal) {
+  void EmitBulkCountCheck(CodeEmitter::FunctionEmitter& Function, uint32_t CountLocal,
+                          bool IsAddr32, uint32_t DstLocal, std::optional<uint32_t> SrcLocal = {}) {
     Function.LocalGet(CountLocal);
     Function.I64Const(4);
     Function.I64GeU();
+    if (IsAddr32) {
+      // Only the addr32 IR carries raw offsets separate from segment bases.
+      // The bulk import walks linear addresses. If the final element would
+      // cross an index wrap, use the existing per-element offset loop instead.
+      // Counts are u32 and stride is +/-1,2,4,8, so the signed displacement
+      // fits in i64. Unsigned comparison rejects underflow as well as overflow.
+      auto CheckOffset = [&](uint32_t Offset) {
+        Function.LocalGet(Offset);
+        Function.LocalGet(CountLocal);
+        Function.I64Const(1);
+        Function.I64Sub();
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Mul();
+        Function.I64Add();
+        Function.I64Const(0xffffffffLL);
+        Function.I64LeU();
+        Function.I32And();
+      };
+      CheckOffset(DstLocal);
+      if (SrcLocal) CheckOffset(*SrcLocal);
+    }
     Function.If();
   }
 
@@ -263,7 +286,7 @@ namespace {
       return;
     }
     auto& Function = Context.Function;
-    EmitBulkCountCheck(Function, CountLocal);
+    EmitBulkCountCheck(Function, CountLocal, IsAddr32, DstLocal);
     // H2-w399: For !IsAddr32 both DF=0 and DF=1 execute MemoryBulkSet; hoist shared
     // snapshot location before branch and fault check after If/Else (cuts duplicate cold arm).
     if (!IsAddr32) {
@@ -340,7 +363,7 @@ namespace {
       return;
     }
     auto& Function = Context.Function;
-    EmitBulkCountCheck(Function, CountLocal);
+    EmitBulkCountCheck(Function, CountLocal, IsAddr32, DstLocal, SrcLocal);
     // H2-w399: For !IsAddr32 both DF=0 and DF=1 execute MemoryBulkCopy; hoist shared
     // snapshot location before branch and fault check after If/Else (cuts duplicate cold arm).
     if (!IsAddr32) {
