@@ -766,6 +766,11 @@ struct GuestIRCompiler::Impl {
         Input.GuestCodeBytes = *OutDecodedBytes;
         Input.ExpectedGuestInsns = OutDecodedInsns;
         Input.SkipCyclic = true;
+        // Match the JIT path below. The exporter embeds the constant values,
+        // never a compiler-frame address, into the immutable CIR payload.
+        if (memory_snapshot() && Thread && Thread->CurrentFrame) {
+          Input.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
+        }
         auto Cold = Wafex::ColdIR::ExportPostRAToCIR2B(*Generated.IRView, Input);
         if (Cold.Success && Cold.GuestInsns == OutDecodedInsns &&
             Cold.Cir3Bytes.size() >= Wafex::ColdIR::kCir3HeaderBytes &&

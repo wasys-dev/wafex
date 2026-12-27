@@ -38,6 +38,17 @@ try {
     return {name, pc, blob:result.coldIR};
   });
 
+  // This lowering reads FEX's named vector table. The native unit sets up
+  // its own frame, so also exercise the actual snapshot compiler entry.
+  const vectorBytes = Buffer.from('660f3adfc11bc3', 'hex');
+  const vector = compiler.compile(0x400180n, vectorBytes, 2, 8192,
+    {coldTrial:true,coldProbe:true});
+  assert(vector.coldIR && !vector.block,
+    'named vector export: ' + vector.rejectReason + '/' + vector.rejectOpName);
+  assert.equal(vector.telemetry.decoded, 2);
+  assert.equal(vector.telemetry.postRA, true);
+  console.log('CIR_NAMED_VECTOR_EXPORT', vector.coldIR.length);
+
   const acceptedProbe = compiler.compile(fixtures[0][1], Buffer.from(fixtures[0][2], 'hex'), 8, 8192,
     {coldTrial:true,coldProbe:true});
   assert(acceptedProbe.coldIR && !acceptedProbe.block, 'successful cold probe did not return CIR');
