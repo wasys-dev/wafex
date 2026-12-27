@@ -236,6 +236,8 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
   // TranslatePage bakes a process-local host mmap address into Wasm64 memarg.offset
   // (MemoryOps.cpp), which segfaults or reads wrong data on cross-process cache replay
   // (PersistentBlockCache AND WAFEX_CODE_ARENA GuestPreIRCache) even with ASLR disabled.
+  // Read bakes live RO jump-table targets into BlockDirectJumpTables (IRCompiler.cpp:12286)
+  // without hashing table contents into PersistentBlockCache's key, so disable it too.
   WasmReadOnlyMemoryReader EffectiveReadOnlyReader = ReadOnlyReader;
 #if defined(WAFEX_CODE_ARENA) && WAFEX_CODE_ARENA
   constexpr bool CrossProcessPreIRCache = true;
@@ -243,6 +245,7 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
   constexpr bool CrossProcessPreIRCache = false;
 #endif
   if (UseBlockCache || CrossProcessPreIRCache) {
+    EffectiveReadOnlyReader.Read = nullptr;
     EffectiveReadOnlyReader.TranslatePage = nullptr;
   }
   uint64_t CacheKeyHi = 0;
@@ -1049,7 +1052,10 @@ CPUBackend::CompiledCode Wasm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Siz
         uint64_t{NumGuestEntries} * 8ULL +
         uint64_t{NumExtraCodePages} * 8ULL +
         uint64_t{BodySize};
-      if (Magic == BlobMagic && BodySize > 0 && FixedPrefix <= CachedBlob.size()) {
+      // Each serialized InternalHelper carries at least four u32 headers (16 bytes);
+      // reject inflated NumHelpers before calling InternalHelpers.reserve(NumHelpers).
+      if (Magic == BlobMagic && BodySize > 0 && FixedPrefix <= CachedBlob.size() &&
+          uint64_t{NumHelpers} * 16ULL <= CachedBlob.size() - FixedPrefix) {
         size_t Off = HeaderBytes;
         Compilation.UsedImports.resize(NumImports);
         if (NumImports > 0) {
