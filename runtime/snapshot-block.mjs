@@ -4,6 +4,9 @@ import { createFastMemHelpers, FASTMEM_HELPER_EXPORTS } from './fastmem-helpers-
 // memory64 import. This experiment targets unkernel's single-CPU memory64.
 // Match the complete ABI prefix and leave every byte of the code section alone.
 function uleb(value) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError("expected a non-negative safe integer ULEB128 value");
+  }
   const bytes = [];
   do {
     const rest = Math.floor(value / 128);
@@ -153,6 +156,9 @@ export function instantiateMemoryBlock(compiled, memory, runtime, {general = fal
 export function adaptMemoryBlock(bytes, pages, shared, {general = false, tailChaining = false, mem32Table32 = false} = {}) {
   void general;
   void tailChaining;
+  if (!Number.isSafeInteger(pages) || pages < 0) {
+    throw new RangeError('expected a non-negative safe integer page count');
+  }
   if (!(bytes instanceof Uint8Array) || bytes.length < 8 ||
       bytes[0] !== 0x00 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d ||
       bytes[4] !== 0x01 || bytes[5] !== 0x00 || bytes[6] !== 0x00 || bytes[7] !== 0x00) {
@@ -165,6 +171,7 @@ export function adaptMemoryBlock(bytes, pages, shared, {general = false, tailCha
     for (let shift = 0; shift < 35; shift += 7) {
       if (pos >= bytes.length) throw Error('invalid section length');
       const b = bytes[pos++];
+      if (shift === 28 && (b & 0xf0) !== 0) throw Error('invalid section length');
       length += (b & 127) * 2 ** shift;
       if (!(b & 128)) {
         const end = pos + length;

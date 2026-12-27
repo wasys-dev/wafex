@@ -41,4 +41,14 @@ assert.strictEqual(shared, input, 'shared fast path returns the original buffer'
 assert.equal(input[flagsOffset], 0x07);
 assert.equal(WebAssembly.validate(shared), true);
 
+assert.throws(() => adaptMemoryBlock(input, -1, true), RangeError, 'negative pages must throw instead of looping in uleb');
+assert.throws(() => adaptMemoryBlock(input, Number.NaN, true), RangeError, 'NaN pages must throw');
+assert.throws(() => adaptMemoryBlock(input, 1.5, true), RangeError, 'non-integer pages must throw');
+
+const badSectionLen = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  1, 0x80, 0x80, 0x80, 0x80, 0x70, // shift=28 with upper bits set (> uint32 max)
+]);
+assert.throws(() => adaptMemoryBlock(badSectionLen, 4, true), /invalid section length/);
+
 console.log(JSON.stringify({status: 'SNAPSHOT_BLOCK_BUFFER_ADAPTATION_PASS', inputView: 'Buffer.subarray', sharedZeroCopy: true}));

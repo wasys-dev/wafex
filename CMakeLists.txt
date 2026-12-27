@@ -1125,6 +1125,20 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   target_link_libraries(TestWasmThreadPool PRIVATE pthread)
   add_test(NAME WasmThreadPool COMMAND TestWasmThreadPool)
 
+  if(NOT ARCHITECTURE_wasm64 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_executable(TestGeneratedCodeEviction
+      unittests/TestGeneratedCodeEviction.cpp
+      Source/Interface/Utils/GeneratedCodeTransport.cpp)
+    target_include_directories(TestGeneratedCodeEviction PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
+    target_compile_definitions(TestGeneratedCodeEviction PRIVATE __wasm64__)
+    target_compile_options(TestGeneratedCodeEviction PRIVATE -fexceptions -Wno-attributes)
+    add_test(NAME GeneratedCodeEviction COMMAND TestGeneratedCodeEviction)
+  endif()
+
   set(_WAFEX_DIR "${_WAFEX_FEX_DIR}")
 
   if(_WAFEX_DIR)
