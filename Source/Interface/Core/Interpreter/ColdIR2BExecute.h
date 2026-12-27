@@ -146,6 +146,9 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_ROTATE_FLAGS = 67u,     // FEX OP_ROTATEFLAGS: w=1|2|4|8, dst=0, src=result, src2/imm=count, fm=DIR_RIGHT(0x20)|IMM(0x01)
   WAFEX_CIR3_OP_ATOMIC_RMW = 68u,       // FEX OP_ATOMICSWAP/OP_ATOMICFETCH*: w=1|2|4|8, dst=old(zext), src=addr, src2/imm=val, fm=(kind<<4)|IMM(0x01), zero flags
   WAFEX_CIR3_OP_CAS = 69u,              // FEX OP_CAS: w=1|2|4|8, dst=old(zext), src=addr, src2/imm=desired, rsv=expected_slot(0..63), fm=IMM(0x01), zero flags
+  WAFEX_CIR3_OP_VEC_ALU_EXT = 70u,      // fm: 0=VANDN(w=16), 1=UMIN, 2=UMAX, 3=SMIN, 4=SMAX, 5=VCMPEQZ(src2=0), 6=VDUP_GPR(src=gpr,src2=0); zero flags
+  WAFEX_CIR3_OP_VEC_SHIFT_I = 71u,      // VShlI(0)/VUShrI(1)/VSShrI(2): w=1|2|4|8, dst/src<24, src2=0, imm=shift(0..255); zero flags
+  WAFEX_CIR3_OP_VEC_EXTR = 72u,         // VExtr/PALIGNR: w=1|2|4|8, dst/src(upper)/src2(lower)<24, fm=0, imm=idx(<32 w=1, <16/w w>1); zero flags
 };
 
 enum WafexColdIR2BStatus {

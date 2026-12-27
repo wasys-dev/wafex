@@ -115,6 +115,9 @@ enum class Cir3Op : uint8_t {
   RotateFlags = 67u,
   AtomicRmw = 68u,
   Cas = 69u,
+  VecAluExt = 70u,
+  VecShiftI = 71u,
+  VecExtr = 72u,
 };
 
 inline constexpr uint8_t kCir3FlagImmMode = 0x01u;
