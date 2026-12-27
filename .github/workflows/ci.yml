@@ -4,9 +4,15 @@ on:
   push:
     branches:
       - main
+      - codex/ci-offload-*
   pull_request:
   workflow_dispatch:
     inputs:
+      lane:
+        type: choice
+        description: Work to run
+        default: all
+        options: [all, host, wasm64, gui]
       sdk_release_tag:
         description: "wasys-dev/distro release tag providing the Linux64-ABI Wasm64 SDK closure"
         required: false
@@ -14,14 +20,21 @@ on:
         default: sdk-736384fad
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.lane || github.event_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
   host-and-v8:
+    if: github.event_name != 'workflow_dispatch' || inputs.lane == 'all' || inputs.lane == 'host'
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-host
+      CCACHE_MAXSIZE: 450M
+      CCACHE_COMPILERCHECK: content
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     name: Host Tests & Multi-Arch V8 E2E
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -54,21 +67,28 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build clang lld python3 \
+            cmake ninja-build clang lld python3 ccache \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
 
-      - name: Build & run host ctest suite (39/39)
+      - uses: actions/cache@v4
+        with:
+          path: .ccache-host
+          key: host-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            host-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build and run host tests
         run: |
           set -euo pipefail
           cmake -S . -B build-host -G Ninja \
             -DBUILD_TESTS=ON \
             -DWAFEX_STANDALONE=ON
           cmake --build build-host -j"$(nproc)"
-          ctest --test-dir build-host --output-on-failure
+          ctest --test-dir build-host --output-on-failure --output-junit results.xml
 
       - name: Build FEX-IR & V8 probes (build-fex-ir)
         run: |
@@ -95,7 +115,32 @@ jobs:
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
           scripts/check-elf-reference.sh build-fex-ir/Bin/WasmIRProbe
 
+      - name: Collect host build results
+        if: always()
+        run: |
+          mkdir -p host-results
+          git rev-parse HEAD > host-results/revision.txt
+          git submodule status External/FEX >> host-results/revision.txt
+          if command -v ccache >/dev/null; then ccache -s | tee host-results/ccache.txt; fi
+          for f in build-host/results.xml build-host/Testing/Temporary/LastTest.log build-fex-ir/TestGuestIR build-fex-ir/Bin/WasmIRProbe build-fex-ir/WafexGuestELFProbe; do
+            if test -f "$f"; then cp "$f" host-results/; fi
+          done
+          (cd host-results && sha256sum ./* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: host-results-${{ github.sha }}
+          path: host-results/
+          retention-days: 5
+          if-no-files-found: error
+
   build-wasm64:
+    if: (github.event_name == 'workflow_dispatch' && contains(fromJSON('["all","wasm64"]'), inputs.lane)) || (github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/codex/ci-offload-'))
+    env:
+      CCACHE_MAXSIZE: 600M
+      CCACHE_COMPILERCHECK: content
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     name: Build Wasm64 (wafex + wafex-server)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -135,9 +180,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-wasm64-${{ runner.os }}-${{ github.sha }}
+          key: wasm64-v2-${{ runner.arch }}-${{ inputs.sdk_release_tag || 'sdk-736384fad' }}-${{ github.sha }}
           restore-keys: |
-            ccache-wasm64-${{ runner.os }}-
+            wasm64-v2-${{ runner.arch }}-${{ inputs.sdk_release_tag || 'sdk-736384fad' }}-
 
       - name: Download & import Linux64-ABI Wasm64 SDK closure into /nix/store
         id: sdk
@@ -225,6 +270,7 @@ jobs:
           retention-days: 14
 
   build-wasm64-gui:
+    if: (github.event_name == 'workflow_dispatch' && (inputs.lane == 'all' || inputs.lane == 'gui')) || (github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/codex/ci-offload-'))
     name: Build Wasm64 GUI Bridge (wafex + wafex-server)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -270,7 +316,6 @@ jobs:
           key: ccache-wasm64-gui-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
             ccache-wasm64-gui-${{ runner.os }}-
-            ccache-wasm64-${{ runner.os }}-
 
       - name: Download & import Linux64-ABI Wasm64 SDK closure into /nix/store
         id: sdk
