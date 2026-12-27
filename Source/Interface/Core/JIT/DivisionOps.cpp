@@ -168,6 +168,63 @@ namespace {
     EmitValue(Function, Context.IR, Lower, Context.GuestEntry);
     Function.LocalSet(WasmScratchLocal2);
 
+    // Divide by zero is x86 #DE for both the narrow and true 128-bit cases.
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Eqz();
+    EmitGuestFaultIf(Context);
+
+    // The common 64-bit x86 forms have a redundant high half: DIV starts with
+    // RDX=0, while IDIV starts with RDX=signextend(RAX). Once that relation is
+    // proven at runtime, the dividend is exactly one signed/unsigned i64 and
+    // native Wasm div/rem are sufficient. Keep the general restoring divide
+    // below for every genuine 128-bit dividend.
+    if (Signed) {
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(63);
+      Function.I64ShrS();
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Eq();
+    } else {
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Eqz();
+    }
+    Function.If();
+    if (Signed) {
+      // Wasm i64.div_s traps on INT64_MIN / -1. x86 reports #DE instead,
+      // including when the quotient or remainder is dead in the IR.
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(INT64_MIN);
+      Function.I64Eq();
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(-1);
+      Function.I64Eq();
+      Function.I32And();
+      EmitGuestFaultIf(Context);
+    }
+    if (QuotientDestination) {
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal1);
+      if (Signed) {
+        Function.I64DivS();
+      } else {
+        Function.I64DivU();
+      }
+      Function.LocalSet(WasmArithmeticResultLocal);
+    }
+    if (RemainderDestination) {
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal1);
+      if (Signed) {
+        Function.I64RemS();
+      } else {
+        Function.I64RemU();
+      }
+      Function.LocalSet(WasmScratchLocal0);
+    }
+    EmitCommitDivisionOutput(Function, WasmArithmeticResultLocal, QuotientDestination, 64);
+    EmitCommitDivisionOutput(Function, WasmScratchLocal0, RemainderDestination, 64);
+    Function.Else();
+
     if (Signed) {
       Function.LocalGet(WasmScratchLocal0);
       Function.I64Const(63);
@@ -179,15 +236,7 @@ namespace {
       Function.I64Shl();
       Function.I64Or();
       Function.LocalSet(WasmArithmeticResultLocal);
-    }
 
-    // Divide by zero and a 128-bit quotient wider than 64 bits are x86 #DE.
-    // Transfer these faults to the synchronous guest-signal path.
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64Eqz();
-    EmitGuestFaultIf(Context);
-
-    if (Signed) {
       // Convert the 128-bit dividend to its unsigned magnitude. For a
       // two-word two's-complement value, lowAbs = 0 - low and
       // highAbs = ~high + (lowAbs == 0).
@@ -298,6 +347,7 @@ namespace {
     // Both signed-adjusted results are ready before committing either output.
     EmitCommitDivisionOutput(Function, WasmScratchLocal2, QuotientDestination, 64);
     EmitCommitDivisionOutput(Function, WasmScratchLocal0, RemainderDestination, 64);
+    Function.End();
   }
 
   template<typename OpType>

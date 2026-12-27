@@ -2,6 +2,32 @@
 .global _start
 .text
 _start:
+  # New blocks must handle a runtime high half, independently of the
+  # register allocator's adjacent zero/sign-extension optimization.
+  xor %edx, %edx
+  mov $100, %eax
+  mov $3, %ecx
+  jmp 1f
+1:
+  divq %rcx
+  cmp $33, %rax
+  jne fail
+  cmp $1, %rdx
+  jne fail
+  mov $-1, %rdx
+  mov $-9, %rax
+  idivq %rdx
+  cmp $9, %rax
+  jne fail
+  test %rdx, %rdx
+  jne fail
+  xor %edx, %edx
+  mov $17, %eax
+  divq %rax
+  cmp $1, %rax
+  jne fail
+  test %rdx, %rdx
+  jne fail
   mov $1, %edx
   xor %eax, %eax
   mov $3, %ecx

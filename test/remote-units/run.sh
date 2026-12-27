@@ -40,6 +40,11 @@ case "$lane" in
     check cache "$obj/cache-impl.o"
     build cache-hot test/cache-hot-lookup.c "${cache_flags[@]}"
     check cache-hot "$obj/cache-impl.o"
+    adapter_flags=(-ISource -I"$core/Runtime" -I"$core/Dispatcher" -DWAFEX_EXT_CACHE_CAP=64u)
+    build adapter-cache-impl "$core/Runtime/ExternalCodeCacheFreestanding.c" "${adapter_flags[@]}"
+    build adapter-impl "$core/Runtime/ExternalCodeCacheAdapter.c" "${adapter_flags[@]}"
+    build adapter-sync-inv "$tests/adapter_w403_sync_inv_test.c" "${adapter_flags[@]}"
+    check adapter-sync-inv "$obj/adapter-impl.o" "$obj/adapter-cache-impl.o"
     build dual "$tests/dual-stream.cpp" -I"$core/JIT" -ISource
     check dual
     build fill "$tests/test_w372.cpp" -I"$tests/include"
