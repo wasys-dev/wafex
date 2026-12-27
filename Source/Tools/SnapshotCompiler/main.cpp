@@ -29,6 +29,12 @@ static bool page2_staged;
 static uint8_t page2_buf[4096];
 static uint64_t last_used_page2_base;
 static uint64_t last_page2_span;
+// Optional i32 export argument from JS. Omitted arguments become zero.
+// Keep the full offset stream for existing callers and operation tracing.
+static constexpr uint32_t kMarkerCountMode = 0x4d430001u;
+static bool marker_batch_active;
+static unsigned marker_batch_count;
+static bool marker_batch_rmw;
 void request_snapshot_page() { need_page = true; }
 bool dispatch_snapshot() { return dispatch != 0; }
 bool memory_snapshot() { return dispatch == 2; }
@@ -133,19 +139,21 @@ void snapshot_reset_batch_region(uint64_t entry_pc) {
   set_snapshot_marker_base(entry_pc);
 }
 void record_snapshot_marker(uint32_t offset, bool normalizeCarry) {
-  if (page2_staged) {
-    if (markers == 256) __builtin_trap();
-    normalize_carry[markers] = normalizeCarry;
-    offsets[markers++] = offset;
-    if (report_markers) report_marker(offset, rmw);
-    return;
+  if (markers == 256) __builtin_trap();
+  if (!page2_staged) {
+    const uint64_t end_off = (marker_base >= base && marker_base - base < size) ? (size - (marker_base - base)) : 0;
+    if (offset >= end_off || (!markers ? offset != 0 : offset <= offsets[markers - 1])) __builtin_trap();
   }
-  const uint64_t end_off = (marker_base >= base && marker_base - base < size) ? (size - (marker_base - base)) : 0;
-  if (markers == 256 || offset >= end_off || (!markers ? offset != 0 : offset <= offsets[markers - 1]))
-    __builtin_trap();
   normalize_carry[markers] = normalizeCarry;
   offsets[markers++] = offset;
-  if (report_markers) report_marker(offset, rmw);
+  // Internal offsets are needed for recovery even without host telemetry.
+  if (!report_markers) return;
+  if (marker_batch_active) {
+    ++marker_batch_count;
+    marker_batch_rmw |= rmw;
+  } else {
+    report_marker(offset, rmw);
+  }
 }
 bool snapshot_normalize_carry(unsigned prefix) {
   if (is_arm64_snapshot && markers == 0) return false;
@@ -288,7 +296,7 @@ extern "C" void send_result(const void*, size_t, uint32_t, uint32_t, uint32_t, u
 // One compiler per Wasm instance. Requests cannot change the scheduling
 // policy or retain a pointer into another request's bounded code snapshot.
 static std::unique_ptr<Wafex::GuestIR::GuestIRCompiler> compiler;
-extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request() {
+extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
                 offsetof(Frame, State.gregs) == SnapshotGpr && offsetof(Frame, State.xmm) == SnapshotXmm &&
@@ -313,6 +321,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   static_assert(offsetof(Frame, WasmMemoryFaultAddress) == SnapshotFaultAddress);
   Request r {};
   receive(&r);
+  marker_batch_active = false;
   // Request.dispatch bitfield (non-overlapping, backward-compatible):
   //   bits  0..7 : dispatch mode (0, 1, 2)
   //   bit   8    : WAFEX_SNAPSHOT_FLAG_TAIL_CHAINING (0x100)
@@ -382,6 +391,10 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   }
   reads = 0;
   markers = 0;
+  marker_batch_count = 0;
+  marker_batch_rmw = false;
+  marker_batch_active = marker_mode == kMarkerCountMode &&
+      isa == WafexGuestIsaX86_64 && mode == 2u && !report_operations;
   set_isolated_rmw(false);
   set_isolated_split_store(false);
   set_snapshot_decoded_end(0);
@@ -399,8 +412,14 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   page2_base = 0;
   page2_size = 0;
   branch_page_allowed = false;
-  if (need_page) return 4;
-  if (need_branch_page) return 5;
+  if (need_page) {
+    marker_batch_active = false;
+    return 4;
+  }
+  if (need_branch_page) {
+    marker_batch_active = false;
+    return 5;
+  }
   const auto& t = out.Telemetry;
   const bool need_x86_markers = isa == WafexGuestIsaX86_64 && memory_snapshot() && !multiblock;
   const bool missing_reads = isa == WafexGuestIsaX86_64 && !reads;
@@ -419,6 +438,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
         : "empty_wasm";
     std::fprintf(stderr, "wafex: %s (%u instructions, %u markers, %u reads)\n",
                  reason, out.DecodedInstructions, markers, reads);
+    marker_batch_active = false;
     return 3;
   }
   last_decoded_bytes = (out.Success && out.DecodedBytes > 0u &&
@@ -426,6 +446,11 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
                         out.DecodedBytes <= 0xffffu)
                            ? out.DecodedBytes
                            : 0u;
+  if (marker_batch_active && marker_batch_count) {
+    if (marker_batch_count > 256u) __builtin_trap();
+    report_marker(marker_batch_count, marker_batch_rmw ? 1u : 0u);
+  }
+  marker_batch_active = false;
   send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
               t.PostBlockCount, t.PostTotalOps, reads);
   return 0;
@@ -571,7 +596,7 @@ extern "C" __attribute__((export_name("WafexCloseCompiler"))) void close_compile
 }
 
 int main() {
-  const int status = compile_request();
+  const int status = compile_request(0u);
   close_compiler();
   return status;
 }

@@ -2104,7 +2104,13 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
           return true;
         }
         const auto& NR = NewIt->second;
+        // Write-tracking state transitions (e.g. attaching COW PrivateFileState,
+        // SharedFileChunk, or AuxiliaryReadBacking at the same HostBase) must
+        // invalidate cached unrestricted FlatWritePages/TLB entries.
         if (NR.BusError || NR.LazyUnbacked || NR.Shared != OldIt->second.Shared ||
+            NR.PrivateFileState.get() != OldIt->second.PrivateFileState.get() ||
+            NR.SharedFileChunk.get() != OldIt->second.SharedFileChunk.get() ||
+            NR.AuxiliaryReadBacking.get() != OldIt->second.AuxiliaryReadBacking.get() ||
             (OldIt->second.Protection & NR.Protection) != OldIt->second.Protection) {
           return true;
         }

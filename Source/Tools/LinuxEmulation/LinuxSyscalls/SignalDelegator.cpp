@@ -872,6 +872,8 @@ bool SignalDelegator::UpdateHostThunk(int Signal) {
       SignalHandler.HostAction.sa_mask &= ~(1ULL << (i - 1));
     } else if (SigIsMember(&SignalHandler.GuestAction.sa_mask, i)) {
       SignalHandler.HostAction.sa_mask |= (1ULL << (i - 1));
+    } else {
+      SignalHandler.HostAction.sa_mask &= ~(1ULL << (i - 1));
     }
   }
 
@@ -1235,6 +1237,11 @@ uint64_t SignalDelegator::RegisterGuestSignalHandler(int Signal, const GuestSigA
     return -EINVAL;
   }
 
+  // Reject uncatchable signal updates before touching OldAction, matching Linux rt_sigaction.
+  if (Action && (Signal == SIGKILL || Signal == SIGSTOP)) {
+    return -EINVAL;
+  }
+
   // If we have an old signal set then give it back
   if (OldAction) {
     *OldAction = HostHandlers[Signal].GuestAction;
@@ -1242,11 +1249,6 @@ uint64_t SignalDelegator::RegisterGuestSignalHandler(int Signal, const GuestSigA
 
   // Now assign the new action
   if (Action) {
-    // These signal dispositions can't be changed on Linux
-    if (Signal == SIGKILL || Signal == SIGSTOP) {
-      return -EINVAL;
-    }
-
     HostHandlers[Signal].GuestAction = *Action;
 #if defined(ARCHITECTURE_wasm64)
     HostHandlers[Signal].WasmResetToDefault = false;

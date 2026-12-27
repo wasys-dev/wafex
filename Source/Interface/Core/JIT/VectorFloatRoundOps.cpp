@@ -202,20 +202,67 @@ namespace {
     Function.LocalSet(WasmSystemVectorLocal);
 
     if (IROp->Size == IR::OpSize::i128Bit) {
+      // Fast path is exact with zero MXCSR updates iff no lane is NaN (avoids IE
+      // and preserves payloads) and, when PE is unsuppressed, every lane is unchanged.
+      auto EmitRoundFastGuard = [&](uint32_t SrcLocal, uint32_t RoundedLocal) {
+        Function.LocalGet(SrcLocal);
+        if (IsF32) {
+          Function.I32Const(INT32_C(0x7fffffff));
+          Function.I32x4Splat();
+          Function.V128And();
+          Function.I32Const(INT32_C(0x7f800000));
+          Function.I32x4Splat();
+          Function.I32x4GtS();
+          if (!Op->SuppressPrecision) {
+            Function.LocalGet(SrcLocal);
+            Function.LocalGet(RoundedLocal);
+            Function.F32x4Ne();
+            Function.V128Or();
+          }
+          Function.I32x4Bitmask();
+        } else {
+          Function.I64Const(INT64_C(0x7fffffffffffffff));
+          Function.I64x2Splat();
+          Function.V128And();
+          Function.I64Const(INT64_C(0x7ff0000000000000));
+          Function.I64x2Splat();
+          Function.I64x2GtS();
+          if (!Op->SuppressPrecision) {
+            Function.LocalGet(SrcLocal);
+            Function.LocalGet(RoundedLocal);
+            Function.F64x2Ne();
+            Function.V128Or();
+          }
+          Function.I64x2Bitmask();
+        }
+        Function.I32Eqz();
+      };
+
+      Function.LocalGet(WasmSystemVectorLocal);
+      EmitSIMD128Round(Function, IROp->ElementSize, Op->Round);
+      Function.LocalSet(WasmSecondaryVectorLocal);
+
       EmitCheckDefaultMXCSR(Context);
+      EmitRoundFastGuard(WasmSystemVectorLocal, WasmSecondaryVectorLocal);
+      Function.I32And();
       Function.IfLikely();
       if (!DeadResult) {
-        Function.LocalGet(WasmSystemVectorLocal);
-        EmitSIMD128Round(Function, IROp->ElementSize, Op->Round);
+        Function.LocalGet(WasmSecondaryVectorLocal);
         Function.LocalSet(VectorFloatRoundDestinationLocal(CodeNode));
       }
       Function.Else();
-      // x86 roundps/roundpd under MXCSR=0x9FC0 flush subnormal inputs before rounding (exact for all 4 rounding modes).
+      // x86 roundps/roundpd under MXCSR=0x9FC0 flush subnormal inputs before rounding.
+      EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
+      Function.LocalTee(WasmMemoryVectorLocal);
+      EmitSIMD128Round(Function, IROp->ElementSize, Op->Round);
+      Function.LocalSet(WasmSecondaryVectorLocal);
+
       EmitCheckFtzDazMXCSR(Context);
+      EmitRoundFastGuard(WasmMemoryVectorLocal, WasmSecondaryVectorLocal);
+      Function.I32And();
       Function.IfLikely();
       if (!DeadResult) {
-        EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
-        EmitSIMD128Round(Function, IROp->ElementSize, Op->Round);
+        Function.LocalGet(WasmSecondaryVectorLocal);
         Function.LocalSet(VectorFloatRoundDestinationLocal(CodeNode));
       }
       Function.Else();

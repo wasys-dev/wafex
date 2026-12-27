@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Build and run natively with:
-#   cc -mavxvnni -mavx2 -nostdlib -no-pie -Wl,--build-id=none test/fixtures/elf-vector-dot.S \
+#   cc -mavxvnni -mavxvnniint8 -mavx2 -nostdlib -no-pie -Wl,--build-id=none test/fixtures/elf-vector-dot.S \
 #     -o /tmp/elf-vector-dot
 #
-# These are real x86 VPDPBUSD/VPDPBUSDS producers. Explicit VEX encodings
+# These are real x86 VPDPBUSD/VPDPBUSDS/VPDPBSSD producers. Explicit VEX encodings
 # cover the 128-bit and YMM forms. The Wasm front end lowers them to VUSDot,
 # with VSQAdd for the saturating form, without ARM feature overrides. The
 # result checks cover wrapping, signed saturation, accumulator/source aliasing,
@@ -28,6 +28,10 @@ alias_input:
   .long 0x01010101, 0x01010101, 0x01010101, 0x01010101
 expected_alias:
   .long 0x01010105, 0x01010105, 0x01010105, 0x01010105
+signed_alias:
+  .long 0x80808080, 0x80808080, 0x80808080, 0x80808080
+expected_signed_alias:
+  .long 0x80818080, 0x80818080, 0x80818080, 0x80818080
 .p2align 5
 accumulator_256:
   .long 0x7fffffff, -10, 0x7fffffff, 0x80000000, 0, 1, 0x12345678, -1
@@ -68,6 +72,15 @@ _start:
   movdqa alias_input(%rip), %xmm0
   {vex} vpdpbusd %xmm0, %xmm0, %xmm0
   pcmpeqd expected_alias(%rip), %xmm0
+  pmovmskb %xmm0, %eax
+  cmp $0xffff, %eax
+  jne fail
+
+  # Signed * signed dot, with accumulator and both inputs aliased. Each dword
+  # gains four products of -128 * -128 (65536), then wraps as an i32 lane.
+  movdqa signed_alias(%rip), %xmm0
+  {vex} vpdpbssd %xmm0, %xmm0, %xmm0
+  pcmpeqd expected_signed_alias(%rip), %xmm0
   pmovmskb %xmm0, %eax
   cmp $0xffff, %eax
   jne fail
