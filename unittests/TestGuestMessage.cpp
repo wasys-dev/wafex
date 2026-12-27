@@ -15,6 +15,9 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <sys/mman.h>
@@ -383,6 +386,22 @@ int main() {
     static_assert(GzipCloseConsumed(PackGzipCloseResult(INT32_MIN, true)));
     assert(GzipCloseStatus(PackGzipCloseResult(-5, true)) == -5);
     assert(GzipCloseConsumed(PackGzipCloseResult(-5, true)));
+  }
+
+  // Source invariants: GuestSignalWait and GuestFutex clear errno before host calls.
+  {
+    const auto W413Root = std::filesystem::path(__FILE__).parent_path().parent_path();
+    auto ReadW413Text = [&W413Root](const char* RelPath) {
+      std::ifstream In(W413Root / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+    const std::string SigWaitSrc = ReadW413Text("Source/Tools/LinuxEmulation/GuestSignalWait.cpp");
+    assert(SigWaitSrc.find("errno = 0;\n  const long Result = Wafex::HostSyscall(SYS_rt_sigtimedwait,") !=
+           std::string::npos);
+    const std::string FutexErrnoSrc = ReadW413Text("Source/Tools/LinuxEmulation/GuestFutex.cpp");
+    assert(FutexErrnoSrc.find("errno = 0;\n  if (::clock_gettime(CLOCK_MONOTONIC, &Now) != 0)") !=
+           std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

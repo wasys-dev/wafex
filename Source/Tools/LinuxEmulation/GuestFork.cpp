@@ -189,7 +189,8 @@ long ExecuteBorrowedChildExec(BorrowedChildLaunch& Launch) {
         std::_Exit(125);
       }
     } else {
-      Error = errno;
+      const int RawError = errno;
+      Error = RawError != 0 ? RawError : EIO;
     }
   }
   if (Actions.Restore() != 0) {
@@ -316,19 +317,26 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
     }
   }
   WasmForkStack Stack {};
+  errno = 0;
   if (PrepareWasmForkStack(Stack) != 0) {
-    return ErrorResult(errno);
+    const int StackError = errno;
+    return ErrorResult(StackError != 0 ? StackError : ENOMEM);
   }
   int Error = WafexPrepareBorrowedForkTLS(&Launch.TLS);
   int PID = -1;
   bool SignalsBlocked = false;
   if (Error == 0) {
     if (SetSignalMask(BorrowedBlockedSignals, &Launch.SignalMask) != 0) {
-      Error = errno;
+      const int MaskError = errno;
+      Error = MaskError != 0 ? MaskError : EIO;
     } else {
       SignalsBlocked = true;
+      errno = 0;
       PID = CloneWasmSharedVFork(Stack, RunBorrowedChild, &Launch);
-      Error = errno;
+      if (PID < 0) {
+        const int CloneError = errno;
+        Error = CloneError != 0 ? CloneError : EAGAIN;
+      }
     }
   }
   (void)WafexReleaseBorrowedForkTLS(&Launch.TLS);
@@ -339,7 +347,7 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
   if (ShouldTraceFork() && PID < 0) {
     std::fprintf(stderr, "[fex-fork] LaunchBorrowedChild(private=%d): failed errno=%d\n", PrivateCopy ? 1 : 0, Error);
   }
-  return PID < 0 ? ErrorResult(Error) : static_cast<std::uint64_t>(PID);
+  return PID < 0 ? ErrorResult(Error != 0 ? Error : EIO) : static_cast<std::uint64_t>(PID);
 }
 #endif
 
@@ -848,8 +856,10 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   }
 
   ChildLaunch Launch {.Frame = Frame, .Flags = Flags, .ChildTID = Args.child_tid, .GuestStackPointer = GuestStackPointer};
+  errno = 0;
   if (PrepareWasmForkStack(Launch.Stack) != 0) {
-    return ErrorResult(errno);
+    const int StackError = errno;
+    return ErrorResult(StackError != 0 ? StackError : ENOMEM);
   }
   auto FailSetup = [&](int Error) {
     if (Launch.VForkPipe[0] >= 0) {
