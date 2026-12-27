@@ -183,6 +183,45 @@ void TestSSEFMA32BeforeRoundingFTZ() {
   }
 }
 
+void TestSSEFMAUnmaskedExactInexactPE() {
+  constexpr uint32_t kMXCSROE = 1U << 3;
+  constexpr uint32_t kMXCSRUnmaskedOE = 0x1B80U; // FTZ=0, OM=0 (bit 10 clear), PM=1, RNE
+  const uint32_t MulAdd = static_cast<uint32_t>(FEXCore::CPU::WasmSSEFMAOperation::MultiplyAdd);
+
+  auto Run32 = [&](uint32_t MXCSR, uint32_t A, uint32_t B, uint32_t C) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = MXCSR;
+    auto Res = Unpack(WafexSSEFMA32(&Frame, MulAdd, A, B, C));
+    CHECK((Frame.State.mxcsr & 0x3FU) == Res.Flags);
+    return Res.Flags;
+  };
+  auto Run64 = [&](uint32_t MXCSR, uint64_t A, uint64_t B, uint64_t C) {
+    FEXCore::Core::CpuStateFrame Frame {};
+    Frame.State.mxcsr = MXCSR;
+    auto Res = Unpack(WafexSSEFMA64(&Frame, MulAdd, A, B, C));
+    CHECK((Frame.State.mxcsr & 0x3FU) == Res.Flags);
+    return Res.Flags;
+  };
+
+  // FMA32 exact vs inexact overflow (unmasked OE and masked OE).
+  CHECK(Run32(kMXCSRUnmaskedOE, 0x7F000000U, 0x40000000U, 0U) == kMXCSROE);
+  CHECK(Run32(kMXCSRUnmaskedOE, 0x7F000000U, 0x40000000U, kF32One) == (kMXCSROE | kMXCSRPE));
+  CHECK(Run32(kMXCSRDefault, 0x7F000000U, 0x40000000U, 0U) == (kMXCSROE | kMXCSRPE));
+
+  // FMA32 normal tiny exact vs inexact underflow (unmasked UE).
+  CHECK(Run32(kMXCSRUnmaskedUE, 0x0D800000U, 0x32000001U, 0U) == kMXCSRUE);
+  CHECK(Run32(kMXCSRUnmaskedUE, 0x0D800001U, 0x32000001U, 0U) == (kMXCSRUE | kMXCSRPE));
+
+  // FMA64 exact vs inexact overflow (unmasked OE and masked OE).
+  CHECK(Run64(kMXCSRUnmaskedOE, UINT64_C(0x7FE0000000000000), UINT64_C(0x4000000000000000), 0ULL) == kMXCSROE);
+  CHECK(Run64(kMXCSRUnmaskedOE, UINT64_C(0x7FE0000000000000), UINT64_C(0x4000000000000000), UINT64_C(0x3FF0000000000000)) == (kMXCSROE | kMXCSRPE));
+  CHECK(Run64(kMXCSRDefault, UINT64_C(0x7FE0000000000000), UINT64_C(0x4000000000000000), 0ULL) == (kMXCSROE | kMXCSRPE));
+
+  // FMA64 normal tiny exact vs inexact underflow (unmasked UE).
+  CHECK(Run64(kMXCSRUnmaskedUE, UINT64_C(0x0DF0000000000000), UINT64_C(0x3200000000000000), 0ULL) == kMXCSRUE);
+  CHECK(Run64(kMXCSRUnmaskedUE, UINT64_C(0x0DF0000000000001), UINT64_C(0x3200000000000001), 0ULL) == (kMXCSRUE | kMXCSRPE));
+}
+
 void InitX87Frame(FEXCore::Core::CpuStateFrame& Frame, uint16_t FCW, uint64_t Sig, uint16_t SignExp) {
   Frame.State.FCW = FCW;
   Frame.State.AbridgedFTW = 1U; // ST(0) valid at TOP=0
@@ -358,6 +397,7 @@ void TestX87BinaryUnmaskedExceptions() {
 int main() {
   TestSSEFloat32BeforeRoundingFTZ();
   TestSSEFMA32BeforeRoundingFTZ();
+  TestSSEFMAUnmaskedExactInexactPE();
   TestX87TrigUnmaskedExceptions();
   TestX87BinaryUnmaskedExceptions();
   std::printf("PASS [Z3_W321_SCALAR_FP_HELPERS_PROD] checks=%u\n", g_checks);
