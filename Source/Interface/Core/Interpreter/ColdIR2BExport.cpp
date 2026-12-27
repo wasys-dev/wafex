@@ -374,7 +374,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         Op == Cir3Op::Clz || Op == Cir3Op::Bfe || Op == Cir3Op::Bfi ||
         Op == Cir3Op::Add || Op == Cir3Op::Sub ||
         Op == Cir3Op::And || Op == Cir3Op::Or || Op == Cir3Op::Xor ||
-        Op == Cir3Op::ShiftNzcv || Op == Cir3Op::RotateNzcv || Op == Cir3Op::SelectCc ||
+        Op == Cir3Op::ShiftNzcv || Op == Cir3Op::RotateNzcv || Op == Cir3Op::ShiftFlags || Op == Cir3Op::RotateFlags || Op == Cir3Op::SelectCc ||
         Op == Cir3Op::AdcSbb) {
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_mem_width";
     } else if (Op == Cir3Op::LoadNzcv || Op == Cir3Op::StoreNzcv || Op == Cir3Op::CarryInvert) {
