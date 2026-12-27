@@ -249,8 +249,8 @@ int main() {
 
     const std::string GuestEpollSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestEpoll.cpp");
     assert(GuestEpollSrc.find("ValidateGuestBuffer") != std::string::npos);
-    assert(GuestEpollSrc.find("!ValidateGuestBuffer(GuestEvent, sizeof(Guest))") != std::string::npos);
-    assert(GuestEpollSrc.find("!ValidateGuestBuffer(GuestEvents, GuestBufferSize)") != std::string::npos);
+    assert(GuestEpollSrc.find("!ValidateGuestBuffer(GuestEvent, Layout.Size())") != std::string::npos);
+    assert(GuestEpollSrc.find("!ValidateGuestBuffer(GuestEvents, ReturnedCount * Layout.Size())") != std::string::npos);
     assert(GuestEpollSrc.find("std::vector") == std::string::npos);
     assert(GuestEpollSrc.find("sysconf") == std::string::npos);
     assert(GuestEpollSrc.find("getrlimit") == std::string::npos);
