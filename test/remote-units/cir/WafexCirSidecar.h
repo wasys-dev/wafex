@@ -128,6 +128,21 @@ struct WafexCirSidecarRecord {
     uint8_t blob[WAFEX_CIR_SIDECAR_BLOB_MAX];
 };
 
+enum WafexCirPreExecAuthRejectReason {
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE = 0u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_ASID = 1u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_CODE_GEN = 2u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_LINK_EPOCH = 3u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_INVALID_PFN = 4u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_MISSING = 5u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_SHORT = 6u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_GUEST_BYTES_CHANGED = 7u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_PTE_AUTH_FAILED = 8u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_PFN_MISMATCH = 9u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_OTHER = 10u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_REASON_COUNT = 11u,
+};
+
 struct WafexCirSidecarStats {
     uint64_t records_registered;
     uint64_t real_fex_cir_exports;    /* Strictly CIR3 source_kind == WAFEX_CIR_SRC_REAL_FEX_IR */
@@ -155,6 +170,9 @@ struct WafexCirSidecarStats {
     uint64_t draft_rejected_auth;
     uint64_t draft_rejected_promote;
     uint64_t register_while_busy_violations;
+    /* First failing cause for TryExec pre-exec auth rejects only. Index 0 is
+     * reserved for NONE; the array is appended to preserve prior field offsets. */
+    uint64_t preexec_auth_reject[WAFEX_CIR_PREEXEC_AUTH_REJECT_REASON_COUNT];
 };
 
 /* H3 W353 bounded handoff trace ring (exact before/after PC/budget/retired). */
@@ -1075,6 +1093,31 @@ static inline void wafex_cir_sync_run_from_frame(const uint8_t *frame,
 /* WafexColdIR2BExecute declared solely in ColdIR2BExecute.h. */
 #endif
 
+/* Single-pass equivalent of TryExec's pre-PTE short-circuit predicates. */
+static inline enum WafexCirPreExecAuthRejectReason
+wafex_cir_preexec_auth_reject_reason(
+    const struct WafexCirSidecarRecord *rec,
+    uint64_t live_asid,
+    uint64_t live_gen,
+    uint64_t live_epoch,
+    const uint8_t *fetched_bytes,
+    unsigned fetched_len) {
+    if (!rec) return WAFEX_CIR_PREEXEC_AUTH_REJECT_OTHER;
+    if (rec->asid != live_asid) return WAFEX_CIR_PREEXEC_AUTH_REJECT_ASID;
+    if (rec->code_gen != live_gen) return WAFEX_CIR_PREEXEC_AUTH_REJECT_CODE_GEN;
+    if (rec->link_epoch != live_epoch) return WAFEX_CIR_PREEXEC_AUTH_REJECT_LINK_EPOCH;
+    if (rec->pfn0 == 0ULL) return WAFEX_CIR_PREEXEC_AUTH_REJECT_INVALID_PFN;
+    if (!fetched_bytes) return WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_MISSING;
+    if (fetched_len < rec->guest_len) return WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_SHORT;
+    if (rec->has_guest_bytes) {
+        for (uint32_t bi = 0u; bi < rec->guest_len; ++bi) {
+            if (fetched_bytes[bi] != rec->guest_bytes[bi])
+                return WAFEX_CIR_PREEXEC_AUTH_REJECT_GUEST_BYTES_CHANGED;
+        }
+    }
+    return WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE;
+}
+
 /* Called directly by SnapshotDispatch.c on every real block entry after a
  * persistent JIT cache miss (covers ordinary CALL/JMP/loop transitions!). */
 static inline enum WafexCirStepResult WafexCirSidecarTryExec(
@@ -1110,32 +1153,33 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
     struct WafexCirSidecarRecord *rec = &sc->records[slot];
 
     /* Fail-closed staleness, PFN identity & full-byte authorization check via kwfex. */
-    int auth_ok = (rec->asid == live_asid &&
-                   rec->code_gen == live_gen &&
-                   rec->link_epoch == live_epoch &&
-                   rec->pfn0 != 0ULL &&
-                   fetched_bytes != 0 &&
-                   fetched_len >= rec->guest_len);
-    if (auth_ok && rec->has_guest_bytes) {
-        for (uint32_t bi = 0u; bi < rec->guest_len; ++bi) {
-            if (fetched_bytes[bi] != rec->guest_bytes[bi]) { auth_ok = 0; break; }
-        }
-    }
+    enum WafexCirPreExecAuthRejectReason reject_reason =
+        wafex_cir_preexec_auth_reject_reason(rec, live_asid, live_gen,
+            live_epoch, fetched_bytes, fetched_len);
+    int auth_ok = reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE;
     if (auth_ok) {
         uint64_t chk_pfn0 = 0ULL, chk_pfn1 = 0ULL;
         auth_ok = sc->auth.authorize_exec_block(
             sc->auth.ctx, run->pc, rec->guest_len,
             rec->has_guest_bytes ? rec->guest_bytes : fetched_bytes,
             rec->pfn0, rec->pfn1, &chk_pfn0, &chk_pfn1);
-        if (auth_ok && (chk_pfn0 != rec->pfn0 ||
-                        (rec->has_pfn1 && chk_pfn1 != rec->pfn1))) {
+        if (!auth_ok) {
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_PTE_AUTH_FAILED;
+        } else if (chk_pfn0 != rec->pfn0 ||
+                   (rec->has_pfn1 && chk_pfn1 != rec->pfn1)) {
             auth_ok = 0;
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_PFN_MISMATCH;
         }
     }
     if (!auth_ok) {
         wafex_cir_detach_slot(sc, slot, 1);
         ++sc->stats.invalidated_before_exec;
         ++sc->stats.auth_rejects;
+        if (reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE ||
+            reject_reason >= WAFEX_CIR_PREEXEC_AUTH_REJECT_REASON_COUNT) {
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_OTHER;
+        }
+        ++sc->stats.preexec_auth_reject[reject_reason];
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
 
