@@ -146,11 +146,12 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_ROTATE_FLAGS = 67u,     // FEX OP_ROTATEFLAGS: w=1|2|4|8, dst=0, src=result, src2/imm=count, fm=DIR_RIGHT(0x20)|IMM(0x01)
   WAFEX_CIR3_OP_ATOMIC_RMW = 68u,       // FEX OP_ATOMICSWAP/OP_ATOMICFETCH*: w=1|2|4|8, dst=old(zext), src=addr, src2/imm=val, fm=(kind<<4)|IMM(0x01), zero flags
   WAFEX_CIR3_OP_CAS = 69u,              // FEX OP_CAS: w=1|2|4|8, dst=old(zext), src=addr, src2/imm=desired, rsv=expected_slot(0..63), fm=IMM(0x01), zero flags
-  WAFEX_CIR3_OP_VEC_ALU_EXT = 70u,      // fm: 0..39 prev, 40..43=S/UXTL(2|4|8), 44..47=S/UMULL(2|4|8), 48..49=UABDL(2|4|8), 50..52=PAIRWISE_LONG, 53=UCMPGT, 54..56=ADDV/UMINV/UMAXV, 57=POPCNT(1); zero flags
-  WAFEX_CIR3_OP_VEC_SHIFT_I = 71u,      // VShlI(0)/VUShrI(1)/VSShrI(2): w=1|2|4|8, dst/src<24, src2=0, imm=shift(0..255); zero flags
+  WAFEX_CIR3_OP_VEC_ALU_EXT = 70u,      // fm: 0..57 prev, 58=VADDP, 59=VSQXTN(1|2), 60..63=PCLMUL(16, s1=fm&1, s2=(fm>>1)&1); zero flags
+  WAFEX_CIR3_OP_VEC_SHIFT_I = 71u,      // fm: 0..2 VShlI/VUShrI/VSShrI, 3=VUSHRNI, 4=VUSHRNI2, 5=VRSHRN, 6=VRSHRNPAIR, 7=VSRSHR, 8=VSQSHL, 9=VSSHLL, 10=VSSHLL2; zero flags
   WAFEX_CIR3_OP_VEC_EXTR = 72u,         // VExtr/PALIGNR: w=1|2|4|8, dst/src(upper)/src2(lower)<24, fm=0, imm=idx(<32 w=1, <16/w w>1); zero flags
   WAFEX_CIR3_OP_VEC_BSL = 73u,          // VBSL: w=16, dst/src(true)/src2(false)<24, rsv=mask_vec(0..23), fm=0, imm=0; zero flags
   WAFEX_CIR3_OP_VEC_ELEM = 74u,         // fm=0: VDUP_ELEM(src2=0,rsv=0,imm=src_idx); fm=1: VINS_ELEM(src=dst_vec,src2=src_vec,rsv=src_idx,imm=dst_idx); zero flags
+  WAFEX_CIR3_OP_CRC32 = 75u,            // FEX OP_CRC32: w=1|2|4|8, dst=GPR(zext32), src=crc32, src2=data, fm=0, imm=0, rsv=0; zero flags
 };
 
 enum WafexColdIR2BStatus {
