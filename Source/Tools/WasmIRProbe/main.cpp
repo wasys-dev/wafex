@@ -1557,11 +1557,14 @@ int main(int argc, char** argv) {
   }
 
   CodeEmitter::ModuleBuilder Builder;
-  const auto SystemImports = AddSystemImports(Builder, IR, ELFCase ? ELF.MemoryPages() : 1);
+  auto SystemImports = AddSystemImports(Builder, IR, ELFCase ? ELF.MemoryPages() : 1);
   if (!SystemImports) {
     Context->DestroyThread(Thread);
     return 1;
   }
+  // This path decodes x86 instructions. Use the same ISA-specific lowering as
+  // the snapshot compiler, without changing the synthetic IR-only probes.
+  SystemImports->IsX86Guest = true;
   const auto Compilation = FEXCore::CPU::CompileWasm64IR(IR, GuestEntry, false, std::nullopt, *SystemImports);
   if (!WriteModule(Builder, ModulePath, Compilation)) {
     std::fprintf(stderr, "could not write generated Wasm module to %s\n", ModulePath.c_str());
