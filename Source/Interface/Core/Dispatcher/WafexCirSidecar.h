@@ -40,6 +40,16 @@ extern "C" {
 #define WAFEX_CIR_SIDECAR_MAX_STEP 256u
 #define WAFEX_CIR_SIDECAR_STATUS_OK 0u
 #define WAFEX_CIR_SIDECAR_STATUS_ROLLBACK_FAILED 27u
+#ifndef WAFEX_CIR_GHOST_CAP
+#define WAFEX_CIR_GHOST_CAP 256u
+#endif
+#define WAFEX_CIR_GHOST_WAYS 4u
+#define WAFEX_CIR_GHOST_SET_COUNT (WAFEX_CIR_GHOST_CAP / WAFEX_CIR_GHOST_WAYS)
+#define WAFEX_CIR_GHOST_SET_MASK (WAFEX_CIR_GHOST_SET_COUNT - 1u)
+#if WAFEX_CIR_GHOST_CAP < WAFEX_CIR_GHOST_WAYS || \
+    (WAFEX_CIR_GHOST_CAP & (WAFEX_CIR_GHOST_CAP - 1u)) != 0u
+#error "WAFEX_CIR_GHOST_CAP must be a power of 2 >= WAFEX_CIR_GHOST_WAYS"
+#endif
 
 enum WafexCirStepResult {
     WAFEX_CIR_STEP_FALLBACK_JIT = 0,
@@ -180,6 +190,12 @@ struct WafexCirSidecarStats {
     uint64_t preexec_auth_reject[WAFEX_CIR_PREEXEC_AUTH_REJECT_REASON_COUNT];
     /* Separate from the existing exec-stats ABI; success only. */
     uint64_t strict_rebind_successes;
+    /* Optional capacity-eviction ghost heat counters. */
+    uint64_t ghost_evictions_saved;
+    uint64_t ghost_inherit_events;
+    uint64_t ghost_hits_inherited;
+    uint64_t ghost_slot_replacements;
+    uint64_t ghost_clears;
 };
 
 /* H3 W353 bounded handoff trace ring (exact before/after PC/budget/retired). */
@@ -199,6 +215,17 @@ struct WafexCirTraceEvent {
     uint64_t after_budget;
     uint64_t before_retired;
     uint64_t after_retired;
+};
+
+/* A ghost keeps only a heat hint. It never stores executable bytes or CIR. */
+struct WafexCirGhostHeat {
+    uint32_t valid;
+    uint32_t hits;
+    uint32_t guest_len;
+    uint32_t pad0;
+    uint64_t asid;
+    uint64_t pc;
+    uint64_t snapshot_digest;
 };
 
 struct WafexCirSidecar {
@@ -240,6 +267,11 @@ struct WafexCirSidecar {
     struct WafexCirTraceEvent trace[WAFEX_CIR_TRACE_CAP];
     /* Default-off and appended so existing member offsets remain stable. */
     uint32_t strict_rebind_enabled;
+    /* Small per-sidecar FIFO ghost table, default-off and heat-only. */
+    uint32_t ghost_enabled;
+    uint32_t ghost_count;
+    uint8_t ghost_way_next[WAFEX_CIR_GHOST_SET_COUNT];
+    struct WafexCirGhostHeat ghost_heat[WAFEX_CIR_GHOST_CAP];
 };
 
 static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
@@ -309,6 +341,111 @@ static inline uint64_t wafex_cir_mix64(uint64_t x) {
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
     x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
     return x ^ (x >> 31);
+}
+
+static inline uint64_t wafex_cir_guest_snapshot_digest(const uint8_t *bytes,
+                                                        uint32_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (uint32_t i = 0u; i < len; ++i) {
+        h = (h ^ (uint64_t)bytes[i]) * 1099511628211ULL;
+    }
+    return wafex_cir_mix64(h ^ ((uint64_t)len << 32));
+}
+
+static inline void wafex_cir_ghost_clear(struct WafexCirSidecar *sc) {
+    if (!sc) return;
+    if (sc->ghost_count != 0u) ++sc->stats.ghost_clears;
+    __builtin_memset(sc->ghost_heat, 0, sizeof(sc->ghost_heat));
+    __builtin_memset(sc->ghost_way_next, 0, sizeof(sc->ghost_way_next));
+    sc->ghost_count = 0u;
+}
+
+static inline int wafex_cir_ghost_key_matches(
+    const struct WafexCirGhostHeat *g, uint64_t asid, uint64_t pc,
+    uint32_t guest_len, uint64_t digest) {
+    return g->valid && g->asid == asid && g->pc == pc &&
+           g->guest_len == guest_len && g->snapshot_digest == digest;
+}
+
+static inline uint32_t wafex_cir_ghost_set(
+    uint64_t asid, uint64_t pc, uint32_t guest_len, uint64_t digest) {
+    const uint64_t key = asid ^ wafex_cir_mix64(pc) ^ digest ^
+                         ((uint64_t)guest_len << 32);
+    return (uint32_t)(wafex_cir_mix64(key) & WAFEX_CIR_GHOST_SET_MASK);
+}
+
+static inline void wafex_cir_ghost_remember(
+    struct WafexCirSidecar *sc, const struct WafexCirSidecarRecord *r) {
+    if (!sc || !sc->ghost_enabled || !r || !r->valid || r->promoted ||
+        r->source_kind != WAFEX_CIR_SRC_REAL_FEX_IR ||
+        r->format != WAFEX_CIR_FMT_CIR3 || !r->has_guest_bytes ||
+        r->guest_len == 0u || r->guest_len > WAFEX_CIR_SIDECAR_GUEST_MAX ||
+        r->pfn0 == 0ULL || r->blob_len < WAFEX_CIR_SIDECAR_MIN_BLOB ||
+        r->blob_len > WAFEX_CIR_SIDECAR_BLOB_MAX ||
+        r->blob[0] != 'C' || r->blob[1] != 'I' ||
+        r->blob[2] != 'R' || r->blob[3] != '3' ||
+        wafex_cir_rd32(r->blob + 4u) != r->blob_len ||
+        wafex_cir_rd64(r->blob + 8u) != r->pc ||
+        r->guest_insns == 0u || r->guest_insns > 64u || r->hits == 0u) {
+        return;
+    }
+    const uint64_t digest = wafex_cir_guest_snapshot_digest(r->guest_bytes,
+                                                            r->guest_len);
+    const uint32_t set = wafex_cir_ghost_set(r->asid, r->pc, r->guest_len, digest);
+    const uint32_t first = set * WAFEX_CIR_GHOST_WAYS;
+    uint32_t empty = WAFEX_CIR_SIDECAR_SLOT_NONE;
+    for (uint32_t way = 0u; way < WAFEX_CIR_GHOST_WAYS; ++way) {
+        const uint32_t i = first + way;
+        struct WafexCirGhostHeat *g = &sc->ghost_heat[i];
+        if (wafex_cir_ghost_key_matches(g, r->asid, r->pc, r->guest_len, digest)) {
+            if (r->hits > g->hits) g->hits = r->hits;
+            ++sc->stats.ghost_evictions_saved;
+            return;
+        }
+        if (!g->valid && empty == WAFEX_CIR_SIDECAR_SLOT_NONE) empty = i;
+    }
+    uint32_t slot = empty;
+    if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+        const uint32_t way = sc->ghost_way_next[set] & (WAFEX_CIR_GHOST_WAYS - 1u);
+        sc->ghost_way_next[set] = (uint8_t)((way + 1u) & (WAFEX_CIR_GHOST_WAYS - 1u));
+        slot = first + way;
+        ++sc->stats.ghost_slot_replacements;
+    } else {
+        ++sc->ghost_count;
+    }
+    struct WafexCirGhostHeat *g = &sc->ghost_heat[slot];
+    g->valid = 1u;
+    g->hits = r->hits;
+    g->guest_len = r->guest_len;
+    g->pad0 = 0u;
+    g->asid = r->asid;
+    g->pc = r->pc;
+    g->snapshot_digest = digest;
+    ++sc->stats.ghost_evictions_saved;
+}
+
+static inline uint32_t wafex_cir_ghost_take(
+    struct WafexCirSidecar *sc, uint64_t asid, uint64_t pc,
+    const uint8_t *guest_bytes, uint32_t guest_len) {
+    if (!sc || !sc->ghost_enabled || !guest_bytes || guest_len == 0u ||
+        guest_len > WAFEX_CIR_SIDECAR_GUEST_MAX) {
+        return 0u;
+    }
+    const uint64_t digest = wafex_cir_guest_snapshot_digest(guest_bytes, guest_len);
+    const uint32_t first = wafex_cir_ghost_set(asid, pc, guest_len, digest) *
+                           WAFEX_CIR_GHOST_WAYS;
+    for (uint32_t way = 0u; way < WAFEX_CIR_GHOST_WAYS; ++way) {
+        const uint32_t i = first + way;
+        struct WafexCirGhostHeat *g = &sc->ghost_heat[i];
+        if (!wafex_cir_ghost_key_matches(g, asid, pc, guest_len, digest)) continue;
+        const uint32_t hits = g->hits;
+        __builtin_memset(g, 0, sizeof(*g));
+        if (sc->ghost_count) --sc->ghost_count;
+        ++sc->stats.ghost_inherit_events;
+        sc->stats.ghost_hits_inherited += hits;
+        return hits;
+    }
+    return 0u;
 }
 
 static inline uint32_t wafex_cir_pc_bucket(uint64_t asid, uint64_t pc) {
@@ -541,6 +678,7 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
     sc->cir_draft_pc = 0ULL;
     sc->cir_draft_slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
     wafex_cir_reset_indices(sc);
+    if (sc->ghost_enabled) wafex_cir_ghost_clear(sc);
     ++sc->stats.table_flushes;
 }
 
@@ -617,6 +755,16 @@ static inline int WafexCirSidecarSetStrictRebindEnabled(
         return 0;
     }
     sc->strict_rebind_enabled = 1u;
+    return 1;
+}
+
+/* Independent heat-only experiment switch. Disabling forgets all ghosts. */
+static inline int WafexCirSidecarSetGhostEnabled(
+    struct WafexCirSidecar *sc, uint32_t enabled) {
+    if (!sc || enabled > 1u || sc->compile_window_open || sc->jit_busy) return 0;
+    if (sc->ghost_enabled == enabled) return 1;
+    sc->ghost_enabled = enabled;
+    if (!enabled) wafex_cir_ghost_clear(sc);
     return 1;
 }
 
@@ -747,6 +895,7 @@ static inline int wafex_cir_register_cir3_internal(
         slot = sc->free_slots[--sc->free_top];
     } else {
         slot = wafex_cir_pick_victim_slot(sc);
+        wafex_cir_ghost_remember(sc, &sc->records[slot]);
         wafex_cir_detach_slot(sc, slot, 0);
         ++sc->stats.evictions;
     }
@@ -754,6 +903,8 @@ static inline int wafex_cir_register_cir3_internal(
         WafexCirSidecarDiscardDraft(sc);
     }
     wafex_cir_clear_transient_flags(sc, asid, pc);
+    const uint32_t inherited_hits = source_kind == WAFEX_CIR_SRC_REAL_FEX_IR
+        ? wafex_cir_ghost_take(sc, asid, pc, guest_bytes, guest_len) : 0u;
     struct WafexCirSidecarRecord *r = &sc->records[slot];
     r->valid = 1u;
     r->promoted = 0u;
@@ -764,7 +915,7 @@ static inline int wafex_cir_register_cir3_internal(
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
     r->clock_ref = 0u;
-    r->hits = 0u;
+    r->hits = inherited_hits;
     r->guest_len = guest_len;
     r->blob_len = cir3_len;
     r->guest_insns = guest_insns;
@@ -907,6 +1058,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
         slot = sc->free_slots[--sc->free_top];
     } else {
         slot = wafex_cir_pick_victim_slot(sc);
+        wafex_cir_ghost_remember(sc, &sc->records[slot]);
         wafex_cir_detach_slot(sc, slot, 0);
         ++sc->stats.evictions;
     }
