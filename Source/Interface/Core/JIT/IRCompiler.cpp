@@ -12626,9 +12626,52 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             case IR::IROps::OP_ATOMICFETCHOR:
             case IR::IROps::OP_ATOMICFETCHXOR:
             case IR::IROps::OP_ATOMICFETCHNEG:
+            case IR::IROps::OP_CAS:
+            case IR::IROps::OP_CASPAIR:
+            case IR::IROps::OP_STOREMEM:
+            case IR::IROps::OP_STOREMEMTSO:
+            case IR::IROps::OP_STOREMEMPAIR:
+            case IR::IROps::OP_VSTORENONTEMPORAL:
+            case IR::IROps::OP_VSTORENONTEMPORALPAIR:
+            case IR::IROps::OP_VSTOREVECTORELEMENT:
+            case IR::IROps::OP_VSTOREVECTORMASKED:
+            case IR::IROps::OP_MEMSET:
+            case IR::IROps::OP_MEMCPY:
+            case IR::IROps::OP_WASMREPMEMSET32:
+            case IR::IROps::OP_WASMREPMEMCPY32:
+            case IR::IROps::OP_WASMCHECKALIGNMENT:
+            case IR::IROps::OP_WASMCHECKMXCSR:
+            case IR::IROps::OP_WASMCHECKXSTATE:
+            case IR::IROps::OP_WASMCHECKX87PENDINGINVALID:
+            case IR::IROps::OP_VALIDATECODEBYTES:
+            case IR::IROps::OP_THREADREMOVECODEENTRY:
+            case IR::IROps::OP_XGETBV:
+            case IR::IROps::OP_CYCLECOUNTER:
+            case IR::IROps::OP_PROCESSORID:
+            case IR::IROps::OP_TELEMETRYSETVALUE:
+            case IR::IROps::OP_WASMLOADSEGMENTDESCRIPTOR:
+            case IR::IROps::OP_RDRAND:
             case IR::IROps::OP_CONDJUMP:
             case IR::IROps::OP_JUMP:
               NoSuccFlagRead = false;
+              break;
+            case IR::IROps::OP_LOADMEM:
+            case IR::IROps::OP_LOADMEMTSO:
+            case IR::IROps::OP_WASMLOADMEM:
+            case IR::IROps::OP_WASMLOADMEMTSO:
+            case IR::IROps::OP_LOADMEMPAIR:
+            case IR::IROps::OP_VLOADNONTEMPORAL:
+            case IR::IROps::OP_WASMVLOADNONTEMPORAL:
+            case IR::IROps::OP_VLOADVECTORELEMENT:
+            case IR::IROps::OP_WASMVLOADVECTORELEMENT:
+            case IR::IROps::OP_VLOADVECTORMASKED:
+            case IR::IROps::OP_WASMLOADVECTORMASKED:
+            case IR::IROps::OP_WASMVBROADCASTFROMMEM:
+              // Loads strictly before JT.TriggerIdx run ahead of br_table and are
+              // not covered by MissReplayMask; keep flags live for signal EFLAGS.
+              if (SuccOpIdx < JT.TriggerIdx) {
+                NoSuccFlagRead = false;
+              }
               break;
             default:
               break;
