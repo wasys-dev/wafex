@@ -275,6 +275,74 @@ namespace {
     Require(false, "Wasm64 vector float operation is invalid");
   }
 
+  bool IsFastF32PackedBinary(FloatBinaryKind Kind) {
+    return Kind == FloatBinaryKind::Add || Kind == FloatBinaryKind::Sub || Kind == FloatBinaryKind::Mul;
+  }
+
+  void EmitFastF32PackedBinary(LoweringContext& Context, FloatBinaryKind Kind, uint32_t Import, bool DeadResult) {
+    auto& Function = Context.Function;
+
+    // Read the architectural MXCSR at this operation, rather than relying on
+    // a compile-time or hoisted approximation. RN + all six masks + sticky PE
+    // means an inexact result cannot change visible status or trap. Inputs
+    // must be finite normal values, and the computed result is committed only
+    // when it remains strictly above MIN_NORMAL and finite.
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not read MXCSR for packed f32 fast guard");
+    Function.I64Const(0x7fa0); // rounding mode, exception masks, and PE
+    Function.I64And();
+    Function.I64Const(0x1fa0); // round-to-nearest, all masked, PE already sticky
+    Function.I64Eq();
+
+    // Wasm arithmetic has no observable FP exception state. Speculatively
+    // compute the result but keep both inputs untouched for the slow call.
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalGet(WasmSecondaryVectorLocal);
+    EmitNativeVectorFloatBinaryOp(Function, Kind, true);
+    Function.LocalSet(WasmMemoryVectorLocal);
+
+    // Bias normal magnitudes into [0, Infinity - Low). Unsigned underflow
+    // excludes zeros, denormals and MIN_NORMAL. Check both sources and the
+    // result with a single lane mask; any exceptional lane calls the helper.
+    constexpr int32_t Low = 0x00800001;
+    Function.I32Const(0x7f800000 - Low);
+    Function.I32x4Splat();
+    for (const auto Local : {WasmSystemVectorLocal, WasmSecondaryVectorLocal, WasmMemoryVectorLocal}) {
+      Function.LocalGet(Local);
+      Function.I32Const(0x7fffffff);
+      Function.I32x4Splat();
+      Function.V128And();
+      Function.I32Const(Low);
+      Function.I32x4Splat();
+      Function.I32x4Sub();
+      if (Local != WasmSystemVectorLocal) Function.I32x4MaxU();
+    }
+    Function.I32x4GtU();
+    Function.I32x4Bitmask();
+    Function.I32Const(15);
+    Function.I32Eq();
+    Function.I32And();
+    Function.IfLikely();
+    if (!DeadResult) {
+      Function.LocalGet(WasmMemoryVectorLocal);
+      Function.LocalSet(WasmSystemVectorLocal);
+    }
+    Function.Else();
+    Function.LocalGet(WasmStateParameter);
+    Function.I32Const(static_cast<int32_t>(RuntimeOperation(Kind)));
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalGet(WasmSecondaryVectorLocal);
+    Require(Context.EmitFastMemCall(WasmFastMemKind::VectorFloatBinaryF32Slow, Import),
+            "Wasm64 could not emit guarded VF slow helper call");
+    if (DeadResult) {
+      Function.Drop();
+    } else {
+      Function.LocalSet(WasmSystemVectorLocal);
+    }
+    EmitSSEStoredFaultExitIf(Context);
+    Function.End();
+  }
+
   inline void UpdateFlushedF32XmmDest(LoweringContext& Context, IR::Ref CodeNode, bool SetFlushed) {
     if (const auto Bit = LoweringContext::FlushedF32XmmBit(IR::PhysicalRegister {CodeNode})) {
       if (SetFlushed) {
@@ -310,18 +378,20 @@ namespace {
     }
 
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
-    // Z3-w339: Under !NativeFloatMath, no inline Wasm f32x4/f64x2 fast path
-    // preserves sticky MXCSR IE/DE/ZE/OE/UE/PE flags (including normal-input
-    // underflow rounded all the way to zero, overflow, and ordinary inexact
-    // results) or exact x86 NaN payloads. Route all !NativeFloatMath packed
-    // arithmetic directly through the exact runtime helper (leaving explicit
-    // NativeFloatMath mode untouched above).
+    // The normal !NativeFloatMath path preserves sticky flags and exact NaN
+    // payloads through the SSE helper. A narrow 4xf32 add/sub/mul guard below
+    // bypasses it only when current MXCSR and proven normal finite results
+    // make those effects unobservable; every uncertain case still uses it.
     EmitFloatVectorOperand(Context, Op->Vector1, IROp->Size, Operation);
     Function.LocalSet(WasmSystemVectorLocal);
     EmitFloatVectorOperand(Context, Op->Vector2, IROp->Size, Operation);
     Function.LocalSet(WasmSecondaryVectorLocal);
 
-    if (((IsF32 && LaneCount == 4) || (!IsF32 && LaneCount == 2)) && Context.FastMem != nullptr) {
+    // This only covers plain VFADD/VFSUB/VFMUL nodes. Fused mul-add lowering
+    // remains in EmitWasmVectorFloatMulAdd and keeps its exact helper sequence.
+    if (IsF32 && LaneCount == 4 && Context.FastMem != nullptr && IsFastF32PackedBinary(Kind)) {
+      EmitFastF32PackedBinary(Context, Kind, Import, DeadResult);
+    } else if (((IsF32 && LaneCount == 4) || (!IsF32 && LaneCount == 2)) && Context.FastMem != nullptr) {
       Function.LocalGet(WasmStateParameter);
       Function.I32Const(static_cast<int32_t>(RuntimeOperation(Kind)));
       Function.LocalGet(WasmSystemVectorLocal);
