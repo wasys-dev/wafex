@@ -350,11 +350,11 @@ namespace {
     Function.End();
   }
 
-  bool IsFastF32PackedBinary(FloatBinaryKind Kind) {
+  bool IsFastPackedBinary(FloatBinaryKind Kind) {
     return Kind == FloatBinaryKind::Add || Kind == FloatBinaryKind::Sub || Kind == FloatBinaryKind::Mul;
   }
 
-  void EmitFastF32PackedBinary(LoweringContext& Context, FloatBinaryKind Kind, uint32_t Import, bool DeadResult) {
+  void EmitFastPackedBinary(LoweringContext& Context, FloatBinaryKind Kind, uint32_t Import, bool IsF32, bool DeadResult) {
     auto& Function = Context.Function;
 
     // Read the architectural MXCSR at this operation, rather than relying on
@@ -368,29 +368,57 @@ namespace {
     // compute the result but keep both inputs untouched for the slow call.
     Function.LocalGet(WasmSystemVectorLocal);
     Function.LocalGet(WasmSecondaryVectorLocal);
-    EmitNativeVectorFloatBinaryOp(Function, Kind, true);
+    EmitNativeVectorFloatBinaryOp(Function, Kind, IsF32);
     Function.LocalSet(WasmMemoryVectorLocal);
 
-    // Bias normal magnitudes into [0, Infinity - Low). Unsigned underflow
-    // excludes zeros, denormals and MIN_NORMAL. Check both sources and the
-    // result with a single lane mask; any exceptional lane calls the helper.
-    constexpr int32_t Low = 0x00800001;
-    Function.I32Const(0x7f800000 - Low);
-    Function.I32x4Splat();
-    for (const auto Local : {WasmSystemVectorLocal, WasmSecondaryVectorLocal, WasmMemoryVectorLocal}) {
-      Function.LocalGet(Local);
-      Function.I32Const(0x7fffffff);
+    if (IsF32) {
+      // Bias normal magnitudes into [0, Infinity - Low). Unsigned underflow
+      // excludes zeros, denormals and MIN_NORMAL. Check both sources and the
+      // result with a single lane mask; any exceptional lane calls the helper.
+      constexpr int32_t Low = 0x00800001;
+      Function.I32Const(0x7f800000 - Low);
       Function.I32x4Splat();
-      Function.V128And();
-      Function.I32Const(Low);
-      Function.I32x4Splat();
-      Function.I32x4Sub();
-      if (Local != WasmSystemVectorLocal) Function.I32x4MaxU();
+      for (const auto Local : {WasmSystemVectorLocal, WasmSecondaryVectorLocal, WasmMemoryVectorLocal}) {
+        Function.LocalGet(Local);
+        Function.I32Const(0x7fffffff);
+        Function.I32x4Splat();
+        Function.V128And();
+        Function.I32Const(Low);
+        Function.I32x4Splat();
+        Function.I32x4Sub();
+        if (Local != WasmSystemVectorLocal) Function.I32x4MaxU();
+      }
+      Function.I32x4GtU();
+      Function.I32x4Bitmask();
+      Function.I32Const(15);
+      Function.I32Eq();
+    } else {
+      // A finite f64 magnitude has its sign bit clear. Signed lane compares
+      // therefore implement both strict bounds without unsigned i64x2 ops.
+      bool First = true;
+      for (const auto Local : {WasmSystemVectorLocal, WasmSecondaryVectorLocal, WasmMemoryVectorLocal}) {
+        auto EmitMagnitude = [&] {
+          Function.LocalGet(Local);
+          Function.I64Const(0x7fffffffffffffff);
+          Function.I64x2Splat();
+          Function.V128And();
+        };
+        EmitMagnitude();
+        Function.I64Const(0x0010000000000000);
+        Function.I64x2Splat();
+        Function.I64x2GtS();
+        Function.I64Const(0x7ff0000000000000);
+        Function.I64x2Splat();
+        EmitMagnitude();
+        Function.I64x2GtS();
+        Function.V128And();
+        if (!First) Function.V128And();
+        First = false;
+      }
+      Function.I64x2Bitmask();
+      Function.I32Const(3);
+      Function.I32Eq();
     }
-    Function.I32x4GtU();
-    Function.I32x4Bitmask();
-    Function.I32Const(15);
-    Function.I32Eq();
     Function.I32And();
     Function.IfLikely();
     if (!DeadResult) {
@@ -402,7 +430,7 @@ namespace {
     Function.I32Const(static_cast<int32_t>(RuntimeOperation(Kind)));
     Function.LocalGet(WasmSystemVectorLocal);
     Function.LocalGet(WasmSecondaryVectorLocal);
-    Require(Context.EmitFastMemCall(WasmFastMemKind::VectorFloatBinaryF32Slow, Import),
+    Require(Context.EmitFastMemCall(IsF32 ? WasmFastMemKind::VectorFloatBinaryF32Slow : WasmFastMemKind::VectorFloatBinaryF64Slow, Import),
             "Wasm64 could not emit guarded VF slow helper call");
     if (DeadResult) {
       Function.Drop();
@@ -449,7 +477,7 @@ namespace {
 
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
     // The normal !NativeFloatMath path preserves sticky flags and exact NaN
-    // payloads through the SSE helper. A narrow 4xf32 add/sub/mul guard below
+    // payloads through the SSE helper. A narrow packed add/sub/mul guard below
     // bypasses it only when current MXCSR and proven normal finite results
     // make those effects unobservable; every uncertain case still uses it.
     EmitFloatVectorOperand(Context, Op->Vector1, IROp->Size, Operation);
@@ -459,8 +487,8 @@ namespace {
 
     // This only covers plain VFADD/VFSUB/VFMUL nodes. Fused mul-add lowering
     // remains in EmitWasmVectorFloatMulAdd and keeps its exact helper sequence.
-    if (IsF32 && LaneCount == 4 && Context.FastMem != nullptr && IsFastF32PackedBinary(Kind)) {
-      EmitFastF32PackedBinary(Context, Kind, Import, DeadResult);
+    if (((IsF32 && LaneCount == 4) || (!IsF32 && LaneCount == 2)) && Context.FastMem != nullptr && IsFastPackedBinary(Kind)) {
+      EmitFastPackedBinary(Context, Kind, Import, IsF32, DeadResult);
     } else if (((IsF32 && LaneCount == 4) || (!IsF32 && LaneCount == 2)) && Context.FastMem != nullptr) {
       Function.LocalGet(WasmStateParameter);
       Function.I32Const(static_cast<int32_t>(RuntimeOperation(Kind)));
