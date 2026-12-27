@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -589,4 +589,87 @@ fault_insn:
       `--expect-fault-mxcsr=0x${tc.expectMxcsr.toString(16)}`,
     ], { stdio: 'pipe' });
   }
+});
+
+test('WafexGuestELFProbe rejects malformed/overflowing ELF headers cleanly without OOB reads', () => {
+  assert.ok(fs.existsSync(probePath), `WafexGuestELFProbe missing at ${probePath}`);
+  const makeElf64Header = (opts = {}) => {
+    const buf = Buffer.alloc(opts.size || 256, 0);
+    buf.writeUInt32BE(0x7f454c46, 0);
+    buf[4] = 2; // ELFCLASS64
+    buf[5] = 1; // ELFDATA2LSB
+    buf[6] = 1; // EV_CURRENT
+    buf.writeUInt16LE(opts.eType ?? 2, 16); // ET_EXEC
+    buf.writeUInt16LE(opts.eMachine ?? 62, 18); // EM_X86_64
+    buf.writeUInt32LE(1, 20);
+    buf.writeBigUInt64LE(opts.eEntry ?? 0x400000n, 24);
+    buf.writeBigUInt64LE(opts.ePhoff ?? 64n, 32);
+    buf.writeBigUInt64LE(opts.eShoff ?? 0n, 40);
+    buf.writeUInt16LE(64, 52);
+    buf.writeUInt16LE(opts.ePhentsize ?? 56, 54);
+    buf.writeUInt16LE(opts.ePhnum ?? 0, 56);
+    buf.writeUInt16LE(opts.eShentsize ?? 64, 58);
+    buf.writeUInt16LE(opts.eShnum ?? 0, 60);
+    return buf;
+  };
+  const runLoad = (name, buf) => {
+    const p = path.join(tmpDir, `${name}.elf`);
+    fs.writeFileSync(p, buf);
+    const r = spawnSync(probePath, ['--load', p], { encoding: 'utf8' });
+    assert.equal(r.signal, null, `${name} crashed with signal ${r.signal}`);
+    return r;
+  };
+
+  // 1. e_phentsize < sizeof(Elf64_Phdr)
+  assert.equal(runLoad('bad_phentsize', makeElf64Header({ ePhentsize: 16, ePhnum: 1 })).status, 1);
+
+  // 2. Wrapped e_phoff near UINT64_MAX must not OOB memcpy (cleanly rejected: 0 PT_LOAD segments)
+  const wrapPh = makeElf64Header({ ePhoff: 0xfffffffffffffff8n, ePhnum: 2 });
+  assert.equal(runLoad('wrap_phoff', wrapPh).status, 1);
+
+  // 3. PT_LOAD with p_filesz > p_memsz
+  const badLoad = makeElf64Header({ ePhnum: 1 });
+  badLoad.writeUInt32LE(1, 64); // PT_LOAD
+  badLoad.writeUInt32LE(5, 68); // PF_R|PF_X
+  badLoad.writeBigUInt64LE(0n, 72); // p_offset
+  badLoad.writeBigUInt64LE(0x400000n, 80); // p_vaddr
+  badLoad.writeBigUInt64LE(128n, 96); // p_filesz
+  badLoad.writeBigUInt64LE(64n, 104); // p_memsz < p_filesz
+  assert.equal(runLoad('filesz_gt_memsz', badLoad).status, 1);
+
+  // 4. PT_LOAD with p_vaddr + p_memsz u64 wrap
+  const wrapLoad = makeElf64Header({ ePhnum: 1 });
+  wrapLoad.writeUInt32LE(1, 64);
+  wrapLoad.writeUInt32LE(5, 68);
+  wrapLoad.writeBigUInt64LE(0n, 72);
+  wrapLoad.writeBigUInt64LE(0xfffffffffffff000n, 80);
+  wrapLoad.writeBigUInt64LE(0n, 96);
+  wrapLoad.writeBigUInt64LE(0x2000n, 104);
+  assert.equal(runLoad('wrap_pt_load', wrapLoad).status, 1);
+
+  // 5. Unterminated STRTAB string referenced by STT_FUNC symbol (with 1 valid PT_LOAD so LoadELFFile succeeds cleanly)
+  const unterm = makeElf64Header({ size: 512, ePhoff: 64n, ePhnum: 1, eShoff: 128n, eShnum: 2 });
+  unterm.writeUInt32LE(1, 64); // PT_LOAD
+  unterm.writeUInt32LE(5, 68); // PF_R|PF_X
+  unterm.writeBigUInt64LE(0n, 72);
+  unterm.writeBigUInt64LE(0x400000n, 80);
+  unterm.writeBigUInt64LE(64n, 96);
+  unterm.writeBigUInt64LE(64n, 104);
+  // Section 0: SHT_SYMTAB (offset=256, size=24, link=1, entsize=24)
+  unterm.writeUInt32LE(2, 128 + 4); // SHT_SYMTAB
+  unterm.writeBigUInt64LE(256n, 128 + 24);
+  unterm.writeBigUInt64LE(24n, 128 + 32);
+  unterm.writeUInt32LE(1, 128 + 40); // sh_link = 1
+  unterm.writeBigUInt64LE(24n, 128 + 56);
+  // Section 1: SHT_STRTAB (offset=300, size=8, filled with 'A' and no NUL)
+  unterm.writeUInt32LE(3, 192 + 4);
+  unterm.writeBigUInt64LE(300n, 192 + 24);
+  unterm.writeBigUInt64LE(8n, 192 + 32);
+  // Elf64_Sym at 256: st_name=0, st_info=STT_FUNC(2), st_value=0x400000, st_size=16
+  unterm.writeUInt32LE(0, 256);
+  unterm[256 + 4] = 2;
+  unterm.writeBigUInt64LE(0x400000n, 256 + 8);
+  unterm.writeBigUInt64LE(16n, 256 + 16);
+  unterm.fill(0x41, 300, 308);
+  assert.equal(runLoad('unterminated_strtab', unterm).status, 0);
 });

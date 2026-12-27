@@ -16,6 +16,7 @@
 #include <elf.h>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <string>
@@ -76,6 +77,18 @@ const char* ArchName(FEXCore::GuestArch Arch) {
   }
 }
 
+bool AddU64(uint64_t A, uint64_t B, uint64_t& Out) noexcept {
+  if (A > std::numeric_limits<uint64_t>::max() - B) {
+    return false;
+  }
+  Out = A + B;
+  return true;
+}
+
+bool FileRangeOk(uint64_t FileSize, uint64_t Offset, uint64_t Length) noexcept {
+  return Offset <= FileSize && Length <= FileSize - Offset;
+}
+
 bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
   std::ifstream In(Path, std::ios::binary | std::ios::ate);
   if (!In) {
@@ -114,64 +127,107 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
     }
     Out.Is64Bit = true;
     Out.LoadBias = (Ehdr.e_type == ET_DYN) ? 0x01000000ULL : 0ULL;
-    Out.Entry = Ehdr.e_entry + Out.LoadBias;
+    if (!AddU64(Ehdr.e_entry, Out.LoadBias, Out.Entry)) {
+      Err = "ELF64 entry overflows load bias";
+      return false;
+    }
     Out.PhentSize = Ehdr.e_phentsize;
     Out.Phnum = Ehdr.e_phnum;
+    const uint64_t FileSize = static_cast<uint64_t>(Out.FileBytes.size());
 
+    if (Ehdr.e_phnum > 0 && Ehdr.e_phentsize < sizeof(Elf64_Phdr)) {
+      Err = "ELF64 e_phentsize is smaller than Elf64_Phdr";
+      return false;
+    }
     for (uint16_t i = 0; i < Ehdr.e_phnum; ++i) {
-      const size_t Off = Ehdr.e_phoff + static_cast<size_t>(i) * Ehdr.e_phentsize;
-      if (Off + sizeof(Elf64_Phdr) > Out.FileBytes.size()) break;
+      uint64_t Off = 0;
+      if (!AddU64(Ehdr.e_phoff, static_cast<uint64_t>(i) * Ehdr.e_phentsize, Off) ||
+          !FileRangeOk(FileSize, Off, sizeof(Elf64_Phdr))) {
+        break;
+      }
       Elf64_Phdr Ph {};
-      std::memcpy(&Ph, Out.FileBytes.data() + Off, sizeof(Ph));
+      std::memcpy(&Ph, Out.FileBytes.data() + static_cast<size_t>(Off), sizeof(Ph));
       if (Ph.p_type == PT_PHDR) {
-        Out.PhdrAddr = Ph.p_vaddr + Out.LoadBias;
+        uint64_t PhdrAddr = 0;
+        if (!AddU64(Ph.p_vaddr, Out.LoadBias, PhdrAddr)) {
+          Err = "ELF64 PT_PHDR overflows load bias";
+          return false;
+        }
+        Out.PhdrAddr = PhdrAddr;
       }
       if (Ph.p_type == PT_LOAD && Ph.p_memsz > 0) {
-        Segment S {Ph.p_vaddr + Out.LoadBias, Ph.p_memsz, Ph.p_filesz, Ph.p_offset, Ph.p_flags};
+        uint64_t SegVAddr = 0;
+        uint64_t SegEnd = 0;
+        if (Ph.p_filesz > Ph.p_memsz || !FileRangeOk(FileSize, Ph.p_offset, Ph.p_filesz) ||
+            !AddU64(Ph.p_vaddr, Out.LoadBias, SegVAddr) || !AddU64(SegVAddr, Ph.p_memsz, SegEnd)) {
+          Err = "ELF64 PT_LOAD has invalid or overflowing range";
+          return false;
+        }
+        Segment S {SegVAddr, Ph.p_memsz, Ph.p_filesz, Ph.p_offset, Ph.p_flags};
         Out.Segments.push_back(S);
-        MaxEnd = std::max(MaxEnd, S.VAddr + S.MemSz);
-        if (Out.PhdrAddr == 0 && Ehdr.e_phoff >= Ph.p_offset && Ehdr.e_phoff < Ph.p_offset + Ph.p_filesz) {
+        MaxEnd = std::max(MaxEnd, SegEnd);
+        if (Out.PhdrAddr == 0 && Ehdr.e_phoff >= Ph.p_offset &&
+            Ehdr.e_phoff - Ph.p_offset < Ph.p_filesz) {
           Out.PhdrAddr = S.VAddr + (Ehdr.e_phoff - Ph.p_offset);
         }
       }
     }
-    for (uint16_t i = 0; i < Ehdr.e_shnum; ++i) {
-      const size_t Off = Ehdr.e_shoff + static_cast<size_t>(i) * Ehdr.e_shentsize;
-      if (Off + sizeof(Elf64_Shdr) > Out.FileBytes.size()) break;
-      Elf64_Shdr Sh {};
-      std::memcpy(&Sh, Out.FileBytes.data() + Off, sizeof(Sh));
-      if (Sh.sh_type == SHT_PROGBITS && (Sh.sh_flags & SHF_EXECINSTR) != 0 && Sh.sh_size > 0) {
-        Out.ExecRanges.push_back({Sh.sh_addr + Out.LoadBias, Sh.sh_addr + Out.LoadBias + Sh.sh_size});
-      }
-      if (Sh.sh_type == SHT_RELA && Sh.sh_entsize == sizeof(Elf64_Rela)) {
-        for (size_t ROff = Sh.sh_offset; ROff + sizeof(Elf64_Rela) <= Sh.sh_offset + Sh.sh_size && ROff + sizeof(Elf64_Rela) <= Out.FileBytes.size();
-             ROff += sizeof(Elf64_Rela)) {
-          Elf64_Rela R {};
-          std::memcpy(&R, Out.FileBytes.data() + ROff, sizeof(R));
-          const uint32_t Type = ELF64_R_TYPE(R.r_info);
-          if ((Out.Arch == FEXCore::GuestArch::Arm64 && Type == 1027 /* R_AARCH64_RELATIVE */) ||
-              (Out.Arch == FEXCore::GuestArch::RiscV64 && Type == 3 /* R_RISCV_RELATIVE */) ||
-              (Out.Arch == FEXCore::GuestArch::X86_64 && Type == 8 /* R_X86_64_RELATIVE */)) {
-            Out.Relocations.push_back({R.r_offset + Out.LoadBias, static_cast<uint64_t>(R.r_addend) + Out.LoadBias});
+    if (Ehdr.e_shnum == 0 || Ehdr.e_shentsize >= sizeof(Elf64_Shdr)) {
+      for (uint16_t i = 0; i < Ehdr.e_shnum; ++i) {
+        uint64_t Off = 0;
+        if (!AddU64(Ehdr.e_shoff, static_cast<uint64_t>(i) * Ehdr.e_shentsize, Off) ||
+            !FileRangeOk(FileSize, Off, sizeof(Elf64_Shdr))) {
+          break;
+        }
+        Elf64_Shdr Sh {};
+        std::memcpy(&Sh, Out.FileBytes.data() + static_cast<size_t>(Off), sizeof(Sh));
+        if (Sh.sh_type == SHT_PROGBITS && (Sh.sh_flags & SHF_EXECINSTR) != 0 && Sh.sh_size > 0) {
+          uint64_t ShStart = 0;
+          uint64_t ShEnd = 0;
+          if (AddU64(Sh.sh_addr, Out.LoadBias, ShStart) && AddU64(ShStart, Sh.sh_size, ShEnd)) {
+            Out.ExecRanges.push_back({ShStart, ShEnd});
           }
         }
-      } else if (Sh.sh_type == SHT_SYMTAB && Sh.sh_entsize == sizeof(Elf64_Sym) && Sh.sh_link < Ehdr.e_shnum) {
-        const size_t StrOff = Ehdr.e_shoff + static_cast<size_t>(Sh.sh_link) * Ehdr.e_shentsize;
-        if (StrOff + sizeof(Elf64_Shdr) <= Out.FileBytes.size()) {
-          Elf64_Shdr StrSh {};
-          std::memcpy(&StrSh, Out.FileBytes.data() + StrOff, sizeof(StrSh));
-          if (StrSh.sh_offset + StrSh.sh_size <= Out.FileBytes.size()) {
-            const char* StrTab = reinterpret_cast<const char*>(Out.FileBytes.data() + StrSh.sh_offset);
-            for (size_t SOff = Sh.sh_offset;
-                 SOff + sizeof(Elf64_Sym) <= Sh.sh_offset + Sh.sh_size && SOff + sizeof(Elf64_Sym) <= Out.FileBytes.size();
-                 SOff += sizeof(Elf64_Sym)) {
-              Elf64_Sym Sym {};
-              std::memcpy(&Sym, Out.FileBytes.data() + SOff, sizeof(Sym));
-              if (ELF64_ST_TYPE(Sym.st_info) == STT_FUNC && Sym.st_value != 0 && Sym.st_size > 0 &&
-                  Sym.st_name < StrSh.sh_size) {
-                const char* Name = StrTab + Sym.st_name;
-                if (Name[0] != '\0') {
-                  Out.Functions.push_back({Name, Sym.st_value + Out.LoadBias, Sym.st_size});
+        if (Sh.sh_type == SHT_RELA && Sh.sh_entsize == sizeof(Elf64_Rela) &&
+            FileRangeOk(FileSize, Sh.sh_offset, Sh.sh_size)) {
+          const uint64_t RelaEnd = Sh.sh_offset + Sh.sh_size;
+          for (uint64_t ROff = Sh.sh_offset; RelaEnd - ROff >= sizeof(Elf64_Rela);
+               ROff += sizeof(Elf64_Rela)) {
+            Elf64_Rela R {};
+            std::memcpy(&R, Out.FileBytes.data() + static_cast<size_t>(ROff), sizeof(R));
+            const uint32_t Type = ELF64_R_TYPE(R.r_info);
+            if ((Out.Arch == FEXCore::GuestArch::Arm64 && Type == 1027 /* R_AARCH64_RELATIVE */) ||
+                (Out.Arch == FEXCore::GuestArch::RiscV64 && Type == 3 /* R_RISCV_RELATIVE */) ||
+                (Out.Arch == FEXCore::GuestArch::X86_64 && Type == 8 /* R_X86_64_RELATIVE */)) {
+              uint64_t RelAddr = 0;
+              if (AddU64(R.r_offset, Out.LoadBias, RelAddr)) {
+                Out.Relocations.push_back({RelAddr, static_cast<uint64_t>(R.r_addend) + Out.LoadBias});
+              }
+            }
+          }
+        } else if (Sh.sh_type == SHT_SYMTAB && Sh.sh_entsize == sizeof(Elf64_Sym) &&
+                   Sh.sh_link < Ehdr.e_shnum && FileRangeOk(FileSize, Sh.sh_offset, Sh.sh_size)) {
+          uint64_t StrOff = 0;
+          if (AddU64(Ehdr.e_shoff, static_cast<uint64_t>(Sh.sh_link) * Ehdr.e_shentsize, StrOff) &&
+              FileRangeOk(FileSize, StrOff, sizeof(Elf64_Shdr))) {
+            Elf64_Shdr StrSh {};
+            std::memcpy(&StrSh, Out.FileBytes.data() + static_cast<size_t>(StrOff), sizeof(StrSh));
+            if (FileRangeOk(FileSize, StrSh.sh_offset, StrSh.sh_size)) {
+              const char* StrTab = reinterpret_cast<const char*>(Out.FileBytes.data() + static_cast<size_t>(StrSh.sh_offset));
+              const uint64_t SymEnd = Sh.sh_offset + Sh.sh_size;
+              for (uint64_t SOff = Sh.sh_offset; SymEnd - SOff >= sizeof(Elf64_Sym);
+                   SOff += sizeof(Elf64_Sym)) {
+                Elf64_Sym Sym {};
+                std::memcpy(&Sym, Out.FileBytes.data() + static_cast<size_t>(SOff), sizeof(Sym));
+                if (ELF64_ST_TYPE(Sym.st_info) == STT_FUNC && Sym.st_value != 0 && Sym.st_size > 0 &&
+                    Sym.st_name < StrSh.sh_size) {
+                  const char* Name = StrTab + Sym.st_name;
+                  const size_t MaxLen = static_cast<size_t>(StrSh.sh_size - Sym.st_name);
+                  uint64_t SymAddr = 0;
+                  if (std::memchr(Name, '\0', MaxLen) != nullptr && Name[0] != '\0' &&
+                      AddU64(Sym.st_value, Out.LoadBias, SymAddr)) {
+                    Out.Functions.push_back({Name, SymAddr, Sym.st_size});
+                  }
                 }
               }
             }
@@ -191,16 +247,29 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
     Out.Is64Bit = false;
     Out.LoadBias = (Ehdr.e_type == ET_DYN) ? 0x01000000ULL : 0ULL;
     Out.Entry = static_cast<uint64_t>(Ehdr.e_entry) + Out.LoadBias;
+    const uint64_t FileSize = static_cast<uint64_t>(Out.FileBytes.size());
 
+    if (Ehdr.e_phnum > 0 && Ehdr.e_phentsize < sizeof(Elf32_Phdr)) {
+      Err = "ELF32 e_phentsize is smaller than Elf32_Phdr";
+      return false;
+    }
     for (uint16_t i = 0; i < Ehdr.e_phnum; ++i) {
-      const size_t Off = Ehdr.e_phoff + static_cast<size_t>(i) * Ehdr.e_phentsize;
-      if (Off + sizeof(Elf32_Phdr) > Out.FileBytes.size()) break;
+      uint64_t Off = 0;
+      if (!AddU64(Ehdr.e_phoff, static_cast<uint64_t>(i) * Ehdr.e_phentsize, Off) ||
+          !FileRangeOk(FileSize, Off, sizeof(Elf32_Phdr))) {
+        break;
+      }
       Elf32_Phdr Ph {};
-      std::memcpy(&Ph, Out.FileBytes.data() + Off, sizeof(Ph));
+      std::memcpy(&Ph, Out.FileBytes.data() + static_cast<size_t>(Off), sizeof(Ph));
       if (Ph.p_type == PT_LOAD && Ph.p_memsz > 0) {
-        Segment S {static_cast<uint64_t>(Ph.p_vaddr) + Out.LoadBias, Ph.p_memsz, Ph.p_filesz, Ph.p_offset, Ph.p_flags};
+        if (Ph.p_filesz > Ph.p_memsz || !FileRangeOk(FileSize, Ph.p_offset, Ph.p_filesz)) {
+          Err = "ELF32 PT_LOAD has invalid file range";
+          return false;
+        }
+        const uint64_t SegVAddr = static_cast<uint64_t>(Ph.p_vaddr) + Out.LoadBias;
+        Segment S {SegVAddr, Ph.p_memsz, Ph.p_filesz, Ph.p_offset, Ph.p_flags};
         Out.Segments.push_back(S);
-        MaxEnd = std::max(MaxEnd, S.VAddr + S.MemSz);
+        MaxEnd = std::max(MaxEnd, SegVAddr + S.MemSz);
       }
     }
   } else {
@@ -213,8 +282,13 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
     return false;
   }
   // Reserve enough pages for ELF + 32 MiB brk/mmap/stack + 3 MiB TailCache headroom (capped at 4096 pages = 256 MiB).
-  const uint64_t NeededBytes = MaxEnd + 35ULL * 1024 * 1024;
-  Out.MemoryPages = std::min<uint64_t>(4096, std::max<uint64_t>(1024, (NeededBytes + 65535ULL) / 65536ULL));
+  constexpr uint64_t kHeadroom = 35ULL * 1024 * 1024;
+  if (MaxEnd > std::numeric_limits<uint64_t>::max() - kHeadroom) {
+    Out.MemoryPages = 4096;
+  } else {
+    const uint64_t NeededBytes = MaxEnd + kHeadroom;
+    Out.MemoryPages = std::min<uint64_t>(4096, std::max<uint64_t>(1024, (NeededBytes + 65535ULL) / 65536ULL));
+  }
 
   // Statically discover call-return continuation PCs in executable segments so AOT batches
   // can pack both function entries and return continuations into a single Wasm module.
@@ -246,7 +320,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
   };
   std::vector<std::pair<uint64_t, uint64_t>> TailCallEdges;
   for (const auto& S : Out.Segments) {
-    if ((S.Flags & PF_X) == 0 || S.FileSz == 0 || S.FileOff + S.FileSz > Out.FileBytes.size()) continue;
+    if ((S.Flags & PF_X) == 0 || S.FileSz == 0 || !FileRangeOk(static_cast<uint64_t>(Out.FileBytes.size()), S.FileOff, S.FileSz)) continue;
     const uint8_t* Code = Out.FileBytes.data() + S.FileOff;
     if (Out.Arch == FEXCore::GuestArch::Arm64) {
       for (size_t Off = 0; Off + 4 <= S.FileSz; Off += 4) {
@@ -407,7 +481,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
         }
       }
       for (const auto& F : Out.Functions) {
-        if (F.Addr < S.VAddr || F.Addr + F.Size > S.VAddr + S.FileSz || F.Size < 4) continue;
+        if (F.Addr < S.VAddr || (F.Addr - S.VAddr) >= S.FileSz || F.Size > S.FileSz - (F.Addr - S.VAddr) || F.Size < 4) continue;
         const size_t FStart = static_cast<size_t>(F.Addr - S.VAddr);
         const size_t FEnd = FStart + static_cast<size_t>(F.Size);
         auto HasRiscVCallInSpan = [&](size_t StartOff, size_t EndOff) -> bool {
@@ -526,7 +600,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
         return TryDecodeX64IndirectLen(Buf, Pos, End, RegOp, OutLen) && RegOp == 2u;
       };
       for (const auto& F : Out.Functions) {
-        if (F.Addr < S.VAddr || F.Addr + F.Size > S.VAddr + S.FileSz || F.Size < 2) continue;
+        if (F.Addr < S.VAddr || (F.Addr - S.VAddr) >= S.FileSz || F.Size > S.FileSz - (F.Addr - S.VAddr) || F.Size < 2) continue;
         const size_t FStart = static_cast<size_t>(F.Addr - S.VAddr);
         const size_t FEnd = FStart + static_cast<size_t>(F.Size);
         for (size_t Off = FStart; Off < FEnd; ++Off) {
@@ -750,7 +824,8 @@ int ServeELF(const LoadedELF& Elf) {
           }
         }
         for (const auto& S : Elf.Segments) {
-          if (PC >= S.VAddr && PC < S.VAddr + S.FileSz && S.FileOff + S.FileSz <= Elf.FileBytes.size()) {
+          if (PC >= S.VAddr && (PC - S.VAddr) < S.FileSz &&
+              FileRangeOk(static_cast<uint64_t>(Elf.FileBytes.size()), S.FileOff, S.FileSz)) {
             Wafex::GuestIR::GuestRegionSpec Spec;
             Spec.Code = Elf.FileBytes.data() + S.FileOff;
             Spec.CodeSize = static_cast<size_t>(S.FileSz);
@@ -814,14 +889,14 @@ int ServeELF(const LoadedELF& Elf) {
 
     const Segment* Found = nullptr;
     for (const auto& S : Elf.Segments) {
-      if (PC >= S.VAddr && PC < S.VAddr + S.FileSz) {
+      if (PC >= S.VAddr && (PC - S.VAddr) < S.FileSz) {
         Found = &S;
         break;
       }
     }
 
     uint32_t Header[4] {1, 0, 0, 0};
-    if (!Found || Found->FileOff + Found->FileSz > Elf.FileBytes.size()) {
+    if (!Found || !FileRangeOk(static_cast<uint64_t>(Elf.FileBytes.size()), Found->FileOff, Found->FileSz)) {
       char Buf[128];
       std::snprintf(Buf, sizeof(Buf), "PC 0x%llx outside executable file-backed PT_LOAD",
                     static_cast<unsigned long long>(RawPC));
