@@ -5,7 +5,7 @@
 //       - page 2 unmapped (pfn1=0), writable (W), non-exec (NX), or byte-flipped -> 0 entries!
 //   (g) uint64_t overflow PC (pc=UINT64_MAX, guest_len=2) -> cleanly rejected (0 entries, no UBSan)!
 //   (h) Stale draft overwritten by second StageDraft -> only second draft published!
-//   (i) Full table (32/32) + deferred draft publish -> clean clock eviction (evictions=1, hash_used=32)!
+//   (i) Full table + deferred draft publish -> clean clock eviction (evictions=1, hash_used=32)!
 //   (j) compile_snapshot returning -5 when cir_sc == NULL -> immediate WafexUnsupported (1 compile call)!
 #include <assert.h>
 #include <stdint.h>
@@ -216,7 +216,7 @@ int main(void) {
     assert(wafex_cir_pc_hash_find(&g_sc, 1ULL, 0x20000010ULL) == WAFEX_CIR_SIDECAR_SLOT_NONE);
     assert(wafex_cir_pc_hash_find(&g_sc, 1ULL, 0x20000020ULL) != WAFEX_CIR_SIDECAR_SLOT_NONE);
 
-    /* === (i) Full table (32/32) + deferred draft publish -> clean eviction === */
+    /* === (i) Full table + deferred draft publish -> clean eviction === */
     init_cross();
     for (uint32_t i = 0u; i < WAFEX_CIR_SIDECAR_CAP; ++i) {
         uint64_t p = 0x20000000ULL + i * 2ULL;
@@ -224,12 +224,16 @@ int main(void) {
         assert(WafexCirSidecarRegisterRecordEx(&g_sc, p, g_ctx.page0 + i * 2ULL, 1u, cir3, 40u, WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
     }
     assert(active_count(&g_sc) == WAFEX_CIR_SIDECAR_CAP && g_sc.hash_used == WAFEX_CIR_SIDECAR_CAP);
-    uint64_t extra_pc = 0x20000100ULL;
+    /* The fill uses only even PCs. Offset 0x100 would update entry 128
+       when the table grows from 32 to 256 slots, bypassing eviction. */
+    const uint64_t extra_pc = 0x20000001ULL;
+    assert(wafex_cir_pc_hash_find(&g_sc, 1ULL, extra_pc) == WAFEX_CIR_SIDECAR_SLOT_NONE);
     build_cir3_hdr(cir3, extra_pc, 1u);
     assert(WafexCirSidecarStageDraft(&g_sc, extra_pc, 1u, cir3, 40u) == 1);
-    assert(WafexCirSidecarConsumeDeferredDraft(&g_sc, extra_pc, g_ctx.page0 + 0x100u, 1u, 0, 0) == 1);
+    assert(WafexCirSidecarConsumeDeferredDraft(&g_sc, extra_pc, g_ctx.page0 + 1u, 1u, 0, 0) == 1);
     assert(active_count(&g_sc) == WAFEX_CIR_SIDECAR_CAP && g_sc.hash_used == WAFEX_CIR_SIDECAR_CAP);
     assert(g_sc.stats.evictions == 1u);
+    assert(wafex_cir_pc_hash_find(&g_sc, 1ULL, extra_pc) != WAFEX_CIR_SIDECAR_SLOT_NONE);
 
     /* === (j) compile_snapshot returning -5 with cir_sc == NULL fails closed immediately === */
     init_cross();
