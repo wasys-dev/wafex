@@ -2,10 +2,12 @@
 /* Reproducible memcpy size/alignment workload for the Linux glibc IFUNC path. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/reboot.h>
 #include <time.h>
 #include <unistd.h>
@@ -117,6 +119,116 @@ static void resolve_ifunc(void) {
     putchar('\n');
 }
 
+
+static const size_t boundary_lengths[] = {
+    0, 1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 47, 48, 49,
+    63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 1024, 1025,
+    4095, 4096
+};
+
+struct align_pair {
+    size_t src_off;
+    size_t dst_off;
+};
+
+static const struct align_pair boundary_aligns[] = {
+    {0, 0}, {1, 3}, {7, 15}, {15, 1}
+};
+
+static void check_boundary_copy(const char *tag, uint8_t *dst_page,
+                                const uint8_t *src_page, size_t page,
+                                size_t dst_off, size_t src_off, size_t n,
+                                unsigned *checks) {
+    memset(dst_page, GUARD_BYTE, page);
+    uint8_t *dst = dst_page + dst_off;
+    const uint8_t *src = src_page + src_off;
+    void *ret = fn_memcpy(dst, src, n);
+    if (ret != dst) {
+        fprintf(stderr,
+                "COPY_VERIFY_FAIL case=%s reason=ret n=%zu src_off=%zu dst_off=%zu\n",
+                tag, n, src_off, dst_off);
+        exit(30);
+    }
+    if (n > 0 && memcmp(dst, src, n) != 0) {
+        fprintf(stderr,
+                "COPY_VERIFY_FAIL case=%s reason=bytes n=%zu src_off=%zu dst_off=%zu\n",
+                tag, n, src_off, dst_off);
+        exit(31);
+    }
+    for (size_t i = 0; i < page; ++i) {
+        if (i >= dst_off && i < dst_off + n) continue;
+        if (dst_page[i] != GUARD_BYTE) {
+            fprintf(stderr,
+                    "COPY_VERIFY_FAIL case=%s reason=guard n=%zu src_off=%zu dst_off=%zu off=%zu\n",
+                    tag, n, src_off, dst_off, i);
+            exit(32);
+        }
+    }
+    ++(*checks);
+}
+
+static unsigned verify_boundary_guards(void) {
+    long page_val = sysconf(_SC_PAGESIZE);
+    if (page_val < 4096 || page_val > INT32_MAX || (page_val % 16) != 0) {
+        fputs("COPY_VERIFY_FAIL case=page-setup reason=pagesize\n", stderr);
+        exit(33);
+    }
+    size_t page = (size_t)page_val;
+    uint8_t *src_map = mmap(NULL, page * 3u, PROT_NONE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t *dst_map = mmap(NULL, page * 3u, PROT_NONE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (src_map == MAP_FAILED || dst_map == MAP_FAILED) {
+        if (src_map != MAP_FAILED) munmap(src_map, page * 3u);
+        if (dst_map != MAP_FAILED) munmap(dst_map, page * 3u);
+        perror("mmap guard pages");
+        exit(34);
+    }
+    if (mprotect(src_map + page, page, PROT_READ | PROT_WRITE) != 0 ||
+        mprotect(dst_map + page, page, PROT_READ | PROT_WRITE) != 0) {
+        perror("mprotect guard window");
+        munmap(src_map, page * 3u);
+        munmap(dst_map, page * 3u);
+        exit(35);
+    }
+
+    uint8_t *src_page = src_map + page;
+    uint8_t *dst_page = dst_map + page;
+    for (size_t i = 0; i < page; ++i) src_page[i] = source_byte(i);
+
+    unsigned checks = 0;
+    for (size_t li = 0; li < sizeof(boundary_lengths) / sizeof(boundary_lengths[0]); ++li) {
+        size_t n = boundary_lengths[li];
+        if (n > page) continue;
+        /* Both ranges flush against trailing PROT_NONE (incl. n == 0 right at guard). */
+        check_boundary_copy("guard-end", dst_page, src_page, page,
+                            page - n, page - n, n, &checks);
+        /* Both ranges flush after leading PROT_NONE. */
+        check_boundary_copy("guard-start", dst_page, src_page, page,
+                            0, 0, n, &checks);
+        /* Asymmetric trailing PROT_NONE guards catch over-read vs over-write separately. */
+        check_boundary_copy("guard-src-end", dst_page, src_page, page,
+                            0, page - n, n, &checks);
+        check_boundary_copy("guard-dst-end", dst_page, src_page, page,
+                            page - n, 0, n, &checks);
+        /* Misaligned small/medium tail transitions (scalar, 16B v128, 64B loop, 256B cutoff). */
+        for (size_t ai = 0; ai < sizeof(boundary_aligns) / sizeof(boundary_aligns[0]); ++ai) {
+            size_t so = boundary_aligns[ai].src_off;
+            size_t doff = boundary_aligns[ai].dst_off;
+            if (n + so <= page && n + doff <= page) {
+                check_boundary_copy("misalign-tail", dst_page, src_page, page,
+                                    doff, so, n, &checks);
+            }
+        }
+    }
+
+    if (munmap(src_map, page * 3u) != 0 || munmap(dst_map, page * 3u) != 0) {
+        perror("munmap guard pages");
+        exit(36);
+    }
+    return checks;
+}
+
 static void run_case(struct copy_case *c) {
     memset(dst_buf, GUARD_BYTE, sizeof(dst_buf));
     if (digest_bytes(src_buf + c->src_off, c->size) != c->digest) {
@@ -159,8 +271,14 @@ int main(void) {
            sizeof(cases) / sizeof(cases[0]), WARM_ROUNDS, TIMED_ROUNDS,
            TARGET_BYTES);
     resolve_ifunc();
+    unsigned boundary_checks = verify_boundary_guards();
+    printf("COPY_WARMUP boundary_lengths=%zu align_pairs=%zu boundary_checks=%u guard=PROT_NONE\n",
+           sizeof(boundary_lengths) / sizeof(boundary_lengths[0]),
+           sizeof(boundary_aligns) / sizeof(boundary_aligns[0]),
+           boundary_checks);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) run_case(&cases[i]);
-    printf("MEMCPY_SHAPES_PASS sink=%016llx\n", (unsigned long long)g_sink);
+    printf("MEMCPY_SHAPES_PASS boundary_checks=%u sink=%016llx\n",
+           boundary_checks, (unsigned long long)g_sink);
     fflush(stdout);
     if (getpid() == 1) reboot(RB_POWER_OFF);
     return 0;

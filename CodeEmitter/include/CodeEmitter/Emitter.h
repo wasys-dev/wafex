@@ -1095,11 +1095,20 @@ public:
   void I8x16GtS() {
     EmitSIMDOpcode(Wasm::SIMD::I8x16GtS);
   }
+  void I8x16GtU() {
+    EmitSIMDOpcode(Wasm::SIMD::I8x16GtU);
+  }
   void I16x8GtS() {
     EmitSIMDOpcode(Wasm::SIMD::I16x8GtS);
   }
+  void I16x8GtU() {
+    EmitSIMDOpcode(Wasm::SIMD::I16x8GtU);
+  }
   void I32x4GtS() {
     EmitSIMDOpcode(Wasm::SIMD::I32x4GtS);
+  }
+  void I32x4GtU() {
+    EmitSIMDOpcode(Wasm::SIMD::I32x4GtU);
   }
   void I64x2GtS() {
     EmitSIMDOpcode(Wasm::SIMD::I64x2GtS);
