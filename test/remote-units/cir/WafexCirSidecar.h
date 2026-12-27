@@ -23,14 +23,14 @@ extern "C" {
 #endif
 
 #ifndef WAFEX_CIR_SIDECAR_CAP
-#define WAFEX_CIR_SIDECAR_CAP 32u
+#define WAFEX_CIR_SIDECAR_CAP 256u
 #endif
 #if WAFEX_CIR_SIDECAR_CAP < 2u || (WAFEX_CIR_SIDECAR_CAP & (WAFEX_CIR_SIDECAR_CAP - 1u)) != 0u
 #error "WAFEX_CIR_SIDECAR_CAP must be a power of 2 >= 2"
 #endif
 #define WAFEX_CIR_SIDECAR_HASH_CAP (WAFEX_CIR_SIDECAR_CAP * 2u)
 #define WAFEX_CIR_SIDECAR_HASH_MASK (WAFEX_CIR_SIDECAR_HASH_CAP - 1u)
-#define WAFEX_CIR_SIDECAR_PFN_HASH_CAP (WAFEX_CIR_SIDECAR_CAP * 2u)
+#define WAFEX_CIR_SIDECAR_PFN_HASH_CAP (WAFEX_CIR_SIDECAR_CAP)
 #define WAFEX_CIR_SIDECAR_PFN_HASH_MASK (WAFEX_CIR_SIDECAR_PFN_HASH_CAP - 1u)
 #define WAFEX_CIR_SIDECAR_SLOT_NONE 0xffffffffu
 #define WAFEX_CIR_SIDECAR_BLOB_MAX 2088u
@@ -117,7 +117,8 @@ struct WafexCirSidecarRecord {
     uint8_t source_kind; /* WAFEX_CIR_SRC_FIXTURE or WAFEX_CIR_SRC_REAL_FEX_IR */
     uint8_t has_pfn1;
     uint8_t format;      /* WAFEX_CIR_FMT_CIR3 or WAFEX_CIR_FMT_CIR4 */
-    uint8_t pad0[2];
+    uint8_t clock_ref;   /* Second-chance clock reference bit (hit or promoted). */
+    uint8_t pad0;
     uint32_t hits;
     uint32_t guest_len;
     uint32_t blob_len;
@@ -203,6 +204,8 @@ struct WafexCirSidecar {
     uint32_t cir_draft_len;
     uint32_t compile_bypass_cold;
     uint64_t cir_draft_pc;
+    uint32_t cir_draft_slot; /* WAFEX_CIR_SIDECAR_SLOT_NONE or unpublished free slot */
+    uint32_t cir_draft_pad0;
     uint8_t cir_draft_buf[WAFEX_CIR_SIDECAR_BLOB_MAX];
     uint32_t hash_used;
     uint32_t free_top;
@@ -309,10 +312,12 @@ static inline void wafex_cir_reset_indices(struct WafexCirSidecar *sc) {
         sc->records[i].pfn0_next = WAFEX_CIR_SIDECAR_SLOT_NONE;
         sc->records[i].pfn1_prev = WAFEX_CIR_SIDECAR_SLOT_NONE;
         sc->records[i].pfn1_next = WAFEX_CIR_SIDECAR_SLOT_NONE;
+        sc->records[i].clock_ref = 0u;
     }
     sc->hash_used = 0u;
     sc->free_top = WAFEX_CIR_SIDECAR_CAP;
     sc->clock = 0u;
+    sc->cir_draft_slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
 }
 
 static inline void wafex_cir_clear_transient_flags(struct WafexCirSidecar *sc,
@@ -468,6 +473,7 @@ static inline void wafex_cir_detach_slot(struct WafexCirSidecar *sc,
     r->promoted = 0u;
     r->has_guest_bytes = 0u;
     r->has_pfn1 = 0u;
+    r->clock_ref = 0u;
     r->hits = 0u;
     r->guest_len = 0u;
     r->blob_len = 0u;
@@ -490,6 +496,7 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
         sc->records[i].promoted = 0u;
         sc->records[i].has_guest_bytes = 0u;
         sc->records[i].has_pfn1 = 0u;
+        sc->records[i].clock_ref = 0u;
         sc->records[i].hits = 0u;
         sc->records[i].pc = 0ULL;
         sc->records[i].asid = 0ULL;
@@ -508,6 +515,7 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
     sc->cir_draft_guest_len = 0u;
     sc->cir_draft_len = 0u;
     sc->cir_draft_pc = 0ULL;
+    sc->cir_draft_slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
     wafex_cir_reset_indices(sc);
     ++sc->stats.table_flushes;
 }
@@ -560,7 +568,7 @@ static inline void WafexCirSidecarInit(struct WafexCirSidecar *sc,
                                        const struct WafexCirPageAuthOps *auth,
                                        uint32_t enabled,
                                        uint32_t promote_threshold) {
-    for (size_t i = 0; i < sizeof(*sc); ++i) ((uint8_t *)(void *)sc)[i] = 0u;
+    __builtin_memset(sc, 0, sizeof(*sc));
     wafex_cir_reset_indices(sc);
     if (auth) sc->auth = *auth;
     sc->promote_threshold = promote_threshold > 0u ? promote_threshold : 32u;
@@ -572,14 +580,39 @@ static inline void WafexCirSidecarInit(struct WafexCirSidecar *sc,
  * authorization (non-zero pfn0/pfn1, RX !W), and ALL guest_len live bytes.
  * Explicitly tags provenance (WAFEX_CIR_SRC_REAL_FEX_IR vs WAFEX_CIR_SRC_FIXTURE)
  * so transport fixtures can NEVER inflate real_fex_cir_exports. */
-static inline int WafexCirSidecarRegisterRecordEx(
+static inline void WafexCirSidecarDiscardDraft(struct WafexCirSidecar *sc);
+
+/* Bounded second-chance clock eviction: scans at most 2 * CAP slots so hot
+ * (recently hit or promoted) entries survive cold-block bursts. */
+static inline uint32_t wafex_cir_pick_victim_slot(struct WafexCirSidecar *sc) {
+    uint32_t victim = sc->clock & (WAFEX_CIR_SIDECAR_CAP - 1u);
+    for (uint32_t probe = 0u; probe < (WAFEX_CIR_SIDECAR_CAP * 2u); ++probe) {
+        const uint32_t idx = sc->clock & (WAFEX_CIR_SIDECAR_CAP - 1u);
+        sc->clock = (sc->clock + 1u) & (WAFEX_CIR_SIDECAR_CAP - 1u);
+        struct WafexCirSidecarRecord *r = &sc->records[idx];
+        if (!r->valid) {
+            victim = idx;
+            break;
+        }
+        if (r->clock_ref) {
+            r->clock_ref = 0u;
+            continue;
+        }
+        victim = idx;
+        break;
+    }
+    return victim;
+}
+
+static inline int wafex_cir_register_cir3_internal(
     struct WafexCirSidecar *sc,
     uint64_t pc,
     const uint8_t *guest_bytes,
     uint32_t guest_len,
     const uint8_t *cir3_bytes,
     uint32_t cir3_len,
-    uint8_t source_kind) {
+    uint8_t source_kind,
+    uint32_t preferred_slot) {
     if (!sc || !sc->enabled || !sc->auth.sync_and_get_epoch ||
         !sc->auth.authorize_exec_block) {
         return 0;
@@ -638,13 +671,21 @@ static inline int WafexCirSidecarRegisterRecordEx(
         /* Replacing an existing (asid, pc) entry: detach old (pfn0, pfn1) links
          * and clear any stale promoted/retry flags cleanly before re-insert. */
         wafex_cir_detach_slot(sc, slot, 0);
+    } else if (preferred_slot != WAFEX_CIR_SIDECAR_SLOT_NONE &&
+               sc->free_top > 0u &&
+               sc->free_slots[sc->free_top - 1u] == preferred_slot &&
+               !sc->records[preferred_slot].valid) {
+        /* Single-copy deferred publish fast path: blob already resides in records[slot].blob. */
+        slot = sc->free_slots[--sc->free_top];
     } else if (sc->free_top > 0u) {
         slot = sc->free_slots[--sc->free_top];
     } else {
-        slot = sc->clock & (WAFEX_CIR_SIDECAR_CAP - 1u);
-        sc->clock = (sc->clock + 1u) & (WAFEX_CIR_SIDECAR_CAP - 1u);
+        slot = wafex_cir_pick_victim_slot(sc);
         wafex_cir_detach_slot(sc, slot, 0);
         ++sc->stats.evictions;
+    }
+    if (sc->cir_draft_valid && sc->cir_draft_slot == slot) {
+        WafexCirSidecarDiscardDraft(sc);
     }
     wafex_cir_clear_transient_flags(sc, asid, pc);
     struct WafexCirSidecarRecord *r = &sc->records[slot];
@@ -656,6 +697,7 @@ static inline int WafexCirSidecarRegisterRecordEx(
                          ? WAFEX_CIR_SRC_REAL_FEX_IR
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
+    r->clock_ref = 0u;
     r->hits = 0u;
     r->guest_len = guest_len;
     r->blob_len = cir3_len;
@@ -666,8 +708,10 @@ static inline int WafexCirSidecarRegisterRecordEx(
     r->link_epoch = link_epoch;
     r->pfn0 = pfn0;
     r->pfn1 = cross ? pfn1 : 0xffffffffffffffffULL;
-    for (uint32_t i = 0u; i < guest_len; ++i) r->guest_bytes[i] = guest_bytes[i];
-    for (uint32_t i = 0u; i < cir3_len; ++i) r->blob[i] = cir3_bytes[i];
+    __builtin_memcpy(r->guest_bytes, guest_bytes, guest_len);
+    if ((const uint8_t *)r->blob != cir3_bytes) {
+        __builtin_memcpy(r->blob, cir3_bytes, cir3_len);
+    }
     wafex_cir_pc_hash_insert(sc, slot);
     wafex_cir_pfn_link(sc, slot);
     ++sc->stats.records_registered;
@@ -677,6 +721,19 @@ static inline int WafexCirSidecarRegisterRecordEx(
         ++sc->stats.fixture_cir_exports;
     }
     return 1;
+}
+
+static inline int WafexCirSidecarRegisterRecordEx(
+    struct WafexCirSidecar *sc,
+    uint64_t pc,
+    const uint8_t *guest_bytes,
+    uint32_t guest_len,
+    const uint8_t *cir3_bytes,
+    uint32_t cir3_len,
+    uint8_t source_kind) {
+    return wafex_cir_register_cir3_internal(
+        sc, pc, guest_bytes, guest_len, cir3_bytes, cir3_len,
+        source_kind, WAFEX_CIR_SIDECAR_SLOT_NONE);
 }
 
 /* Back-compat wrapper defaults strictly to WAFEX_CIR_SRC_FIXTURE so callers
@@ -781,10 +838,12 @@ static inline int WafexCirSidecarRegisterCir4Ex(
     } else if (sc->free_top > 0u) {
         slot = sc->free_slots[--sc->free_top];
     } else {
-        slot = sc->clock & (WAFEX_CIR_SIDECAR_CAP - 1u);
-        sc->clock = (sc->clock + 1u) & (WAFEX_CIR_SIDECAR_CAP - 1u);
+        slot = wafex_cir_pick_victim_slot(sc);
         wafex_cir_detach_slot(sc, slot, 0);
         ++sc->stats.evictions;
+    }
+    if (sc->cir_draft_valid && sc->cir_draft_slot == slot) {
+        WafexCirSidecarDiscardDraft(sc);
     }
     wafex_cir_clear_transient_flags(sc, asid, pc);
     struct WafexCirSidecarRecord *r = &sc->records[slot];
@@ -796,6 +855,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
                          ? WAFEX_CIR_SRC_REAL_FEX_IR
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
+    r->clock_ref = 0u;
     r->hits = 0u;
     r->guest_len = guest_len;
     r->blob_len = cir4_len;
@@ -806,8 +866,8 @@ static inline int WafexCirSidecarRegisterCir4Ex(
     r->link_epoch = link_epoch;
     r->pfn0 = pfn0;
     r->pfn1 = cross ? pfn1 : 0xffffffffffffffffULL;
-    for (uint32_t i = 0u; i < guest_len; ++i) r->guest_bytes[i] = guest_bytes[i];
-    for (uint32_t i = 0u; i < cir4_len; ++i) r->blob[i] = cir4_bytes[i];
+    __builtin_memcpy(r->guest_bytes, guest_bytes, guest_len);
+    __builtin_memcpy(r->blob, cir4_bytes, cir4_len);
     wafex_cir_pc_hash_insert(sc, slot);
     wafex_cir_pfn_link(sc, slot);
     ++sc->stats.records_registered;
@@ -842,6 +902,7 @@ static inline void WafexCirSidecarDiscardDraft(struct WafexCirSidecar *sc) {
     sc->cir_draft_guest_len = 0u;
     sc->cir_draft_len = 0u;
     sc->cir_draft_pc = 0ULL;
+    sc->cir_draft_slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
 }
 
 /* Stages a real-FEX CIR3 draft into the dedicated out-of-band buffer (NOT Wasm
@@ -881,11 +942,24 @@ static inline int WafexCirSidecarStageDraft(struct WafexCirSidecar *sc,
         ++sc->stats.draft_rejected_auth;
         return 0;
     }
+    /* Single-copy staging: peek an unpublished free slot (valid stays 0, free_top unchanged)
+     * so deferred publish links it in place with zero second blob copy. Fall back safely to
+     * cir_draft_buf when the table is full so live records are never touched while busy. */
+    uint32_t dslot = WAFEX_CIR_SIDECAR_SLOT_NONE;
+    uint8_t *dst = sc->cir_draft_buf;
+    if (sc->free_top > 0u) {
+        const uint32_t cand = sc->free_slots[sc->free_top - 1u];
+        if (cand < WAFEX_CIR_SIDECAR_CAP && !sc->records[cand].valid) {
+            dslot = cand;
+            dst = sc->records[cand].blob;
+        }
+    }
     sc->cir_draft_valid = 1u;
     sc->cir_draft_pc = pc;
     sc->cir_draft_guest_len = guest_len;
     sc->cir_draft_len = cir3_len;
-    for (uint32_t i = 0u; i < cir3_len; ++i) sc->cir_draft_buf[i] = cir3_bytes[i];
+    sc->cir_draft_slot = dslot;
+    __builtin_memcpy(dst, cir3_bytes, cir3_len);
     ++sc->stats.draft_staged;
     return 1;
 }
@@ -911,11 +985,13 @@ static inline int WafexCirSidecarConsumeDeferredDraft(
     const uint64_t d_pc = sc->cir_draft_pc;
     const uint32_t d_glen = sc->cir_draft_guest_len;
     const uint32_t d_len = sc->cir_draft_len;
+    const uint32_t d_slot = sc->cir_draft_slot;
     /* Clear valid flag unconditionally so a draft can never be replayed/leaked. */
     sc->cir_draft_valid = 0u;
     sc->cir_draft_guest_len = 0u;
     sc->cir_draft_len = 0u;
     sc->cir_draft_pc = 0ULL;
+    sc->cir_draft_slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
 
     if (flush_occurred || epoch_changed) {
         ++sc->stats.draft_discarded_flush;
@@ -929,9 +1005,20 @@ static inline int WafexCirSidecarConsumeDeferredDraft(
         ++sc->stats.draft_rejected_auth;
         return 0;
     }
-    if (WafexCirSidecarRegisterRecordEx(
-            sc, pc, fetched_bytes, d_glen, sc->cir_draft_buf, d_len,
-            WAFEX_CIR_SRC_REAL_FEX_IR)) {
+    const uint8_t *d_blob = sc->cir_draft_buf;
+    uint32_t preferred_slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
+    if (d_slot != WAFEX_CIR_SIDECAR_SLOT_NONE) {
+        if (d_slot < WAFEX_CIR_SIDECAR_CAP && !sc->records[d_slot].valid) {
+            d_blob = sc->records[d_slot].blob;
+            preferred_slot = d_slot;
+        } else {
+            ++sc->stats.draft_rejected_auth;
+            return 0;
+        }
+    }
+    if (wafex_cir_register_cir3_internal(
+            sc, pc, fetched_bytes, d_glen, d_blob, d_len,
+            WAFEX_CIR_SRC_REAL_FEX_IR, preferred_slot)) {
         ++sc->stats.draft_published;
         return 1;
     }
@@ -1117,6 +1204,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                                tr_b_budget, run->budget,
                                tr_b_retired, run->retired);
         ++rec->hits;
+        rec->clock_ref = 1u;
         if (rec->format == WAFEX_CIR_FMT_CIR4) {
             ++sc->stats.cir4_blocks_executed;
             sc->stats.cir4_insns_executed += cres.completed_insns;
@@ -1169,6 +1257,7 @@ static inline int WafexCirSidecarNoteJitInstalled(struct WafexCirSidecar *sc,
         sc->records[slot].pfn0 != 0ULL &&
         !sc->records[slot].promoted) {
         sc->records[slot].promoted = 1u;
+        sc->records[slot].clock_ref = 1u;
         ++sc->stats.promoted_entries;
         return 1;
     }

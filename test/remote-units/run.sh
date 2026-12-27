@@ -27,7 +27,12 @@ check() {
 case "$lane" in
   scalar)
     build scalar "$tests/z3_unit.cpp"
-    check scalar ;;
+    check scalar
+    for src in "$tests"/Z3-*.cpp; do
+      name=$(basename "$src" .cpp)
+      build "$name" "$src"
+      check "$name"
+    done ;;
   spans)
     build dual "$tests/dual-stream.cpp" -I"$core/JIT" -ISource
     check dual
@@ -43,10 +48,10 @@ case "$lane" in
     inc=(-I"$tests/cir" -I"$core/Runtime" -DWAFEX_EXPERIMENTAL_CIR_SIDECAR=1 -Wno-unused-function)
     build execute "$tests/cir/ColdIR2BExecute.c" "${inc[@]}"
     build dispatch "$tests/cir/SnapshotDispatch.c" "${inc[@]}"
-    for src in "$tests"/abi10_cir_*.c "$tests"/H3-*.c "$tests/w357_w358_check.cpp"; do
+    for src in "$tests"/abi10_cir_*.c "$tests"/H3-*.c "$tests"/H3-*.cpp "$tests/w357_w358_check.cpp"; do
       name=$(basename "${src%.*}")
       extra=("$obj/execute.o")
-      if [[ $name == abi10* ]]; then extra+=("$obj/dispatch.o"); fi
+      if [[ $name == abi10* || $name == H3-w36[03]* ]]; then extra+=("$obj/dispatch.o"); fi
       build "$name" "$src" "${inc[@]}"
       check "$name" "${extra[@]}"
     done ;;
