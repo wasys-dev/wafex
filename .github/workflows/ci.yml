@@ -499,6 +499,10 @@ jobs:
             "$core/Interpreter/ColdIR2BExecute.c" test/cir-wasm/execute.c -o "$RUNNER_TEMP/cir-execute.wasm"
           node test/cir-wasm/run.mjs "$RUNNER_TEMP/snapshot/compiler.wasm" \
             "$RUNNER_TEMP/cir-compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm"
+          mkdir -p "$RUNNER_TEMP/checks"
+          node test/cir-wasm/bench.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
+            "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm" \
+            --rounds 24 --steady 128 | tee "$RUNNER_TEMP/checks/cold-pairs.log"
       - name: Check both memory widths and translation permissions
         if: needs.plan.outputs.snapshot == 'true'
         run: |
