@@ -142,6 +142,13 @@ const CHECK2B_CASES = [
 const SPARE_LOCAL_TEE_RE = /local\.tee (\d+)\n\s+[0-9a-f]+:.*local\.get \1\n\s+[0-9a-f]+:.*i32\.wrap_i64\n\s+[0-9a-f]+:.*i32\.const 15\n\s+[0-9a-f]+:.*i32\.and\n\s+[0-9a-f]+:.*br_if 0\n\s+[0-9a-f]+:.*local\.get \d+\n\s+[0-9a-f]+:.*i64\.eqz\n\s+[0-9a-f]+:.*br_if 0/;
 
 // Check 2: WebAssembly.validate() matrix across !HasMruPageCache / RequiredAlign > 1 / SlowBranchDepth.
+// Check 3 (Z3-w340 / wafex#44): High-address (>4 GiB) looping MOVNTDQ followed by
+// 32-bit LEA or MOV+ADD must NOT be coalesced across the truncated 32-bit address.
+const CHECK3_CASES = [
+  ['movnt_lea32_high_addr',     '660fe7078d7710660fe70e4883e90175efc3', 0x10],
+  ['movnt_mov_add32_high_addr', '660fe70789fe83c620660fe70e4883e90175edc3', 0x20],
+];
+
 const CHECK2_CASES = [
   ['movdqa_1',             '660f7f07c3'],
   ['movaps_1',             '0f2907c3'],
@@ -178,6 +185,9 @@ async function main() {
     check2_valid: 0,
     check2_total: 0,
     check2_invalid: [],
+    check3_passed: 0,
+    check3_total: 0,
+    check3_failed: [],
   };
 
   for (const [arch, w32] of [['w64', false], ['w32', true]]) {
@@ -297,6 +307,106 @@ async function main() {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+
+    // Check 3: High-address (>4 GiB) MOVNTDQ + 32-bit OP_ADD/OP_COPY runtime proof (w64 & w32).
+    const HIGH_VA = 0x100600000n;
+    const LOW_VA = 0x00600000n;
+    const HIGH_HOST = HOST_DATA;
+    const LOW_HOST = HOST_DATA + 0x1000;
+    const HIGH_SENT = 0xDEADBEEFCAFEC0DEn;
+    const LOW_SENT = 0x1122334455667788n;
+    const PAT0_LO = 0x0011223344556677n;
+    const PAT0_HI = 0x8899AABBCCDDEEFFn;
+    const PAT1_LO = 0xA1A2A3A4A5A6A7A8n;
+    const PAT1_HI = 0xB1B2B3B4B5B6B7B8n;
+    if (hashSlot(HIGH_VA) === hashSlot(LOW_VA)) {
+      throw new Error('Check 3 HIGH_VA and LOW_VA collided in page cache');
+    }
+    for (const [name, hex, lowOff] of CHECK3_CASES) {
+      const bytes = Buffer.from(hex, 'hex');
+      const res = sc.compile(0x401000n, bytes, 64, pages, { hoistFastMem: true, multiblock: true, inlineTlb: true });
+      const raw = w32 ? patchMem32ImportShared(res.block) : res.block;
+      report.check3_total++;
+      if (!WebAssembly.validate(raw)) {
+        report.check3_failed.push({ arch, name, error: 'INVALID_WASM' });
+        continue;
+      }
+      const bm = await WebAssembly.compile(raw);
+      const mem = w32
+        ? new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true })
+        : new WebAssembly.Memory({ initial: 128n, maximum: 128n, address: 'i64' });
+      const dv = new DataView(mem.buffer);
+      setPageEntry(dv, HIGH_VA, HIGH_HOST, 3, EPOCH);
+      setPageEntry(dv, LOW_VA, LOW_HOST, 3, EPOCH);
+      for (let off = 0; off < 64; off += 8) {
+        dv.setBigUint64(HIGH_HOST + off, HIGH_SENT, true);
+        dv.setBigUint64(LOW_HOST + off, LOW_SENT, true);
+      }
+      dv.setBigUint64(Number(FRAME) + OFF_RIP, 0x401000n, true);
+      dv.setBigUint64(Number(FRAME) + OFF_GPR + 7 * 8, HIGH_VA, true); // rdi
+      dv.setBigUint64(Number(FRAME) + OFF_GPR + 1 * 8, 1n, true);      // rcx
+      dv.setBigUint64(Number(FRAME) + OFF_XMM + 0, PAT0_LO, true);
+      dv.setBigUint64(Number(FRAME) + OFF_XMM + 8, PAT0_HI, true);
+      dv.setBigUint64(Number(FRAME) + OFF_XMM + 16, PAT1_LO, true);
+      dv.setBigUint64(Number(FRAME) + OFF_XMM + 24, PAT1_HI, true);
+      dv.setBigUint64(Number(FRAME) + OFF_PCACHE, BigInt(PAGE_CACHE_BASE), true);
+      dv.setBigUint64(Number(FRAME) + OFF_EPOCH, (EPOCH << 32n) | 1n, true);
+      dv.setUint32(Number(FRAME) + OFF_BUDGET, 50000, true);
+
+      const bridge = buildVecBridge(
+        mem,
+        () => { dv.setUint8(Number(FRAME) + OFF_FAULT, 1); return null; },
+        (addr, data) => {
+          const u = new Uint8Array(mem.buffer);
+          let dst = -1;
+          if (addr >= HIGH_VA && addr + BigInt(data.length) <= HIGH_VA + 0x1000n) {
+            dst = HIGH_HOST + Number(addr - HIGH_VA);
+          } else if (addr >= LOW_VA && addr + BigInt(data.length) <= LOW_VA + 0x1000n) {
+            dst = LOW_HOST + Number(addr - LOW_VA);
+          } else {
+            dv.setUint8(Number(FRAME) + OFF_FAULT, 1);
+            return;
+          }
+          u.set(data, dst);
+        },
+        w32
+      );
+      const env = {
+        memory: mem,
+        WafexMemoryLoad: () => { dv.setUint8(Number(FRAME) + OFF_FAULT, 1); return 0n; },
+        WafexMemoryStore: () => 0,
+        WafexMemoryAtomic: () => { dv.setUint8(Number(FRAME) + OFF_FAULT, 1); return 0n; },
+        WafexMemoryLoadVector: bridge.load_vec,
+        WafexMemoryStoreVector: bridge.store_vec,
+        WafexFastMemProbeReadSpan: () => 0n,
+        WafexFastMemProbeWriteSpan: () => 0n,
+      };
+      const impObj = {};
+      for (const imp of WebAssembly.Module.imports(bm)) {
+        impObj[imp.module] ??= {};
+        impObj[imp.module][imp.name] = env[imp.name] ?? (() => 0);
+      }
+      const inst = await WebAssembly.instantiate(bm, impObj);
+      inst.exports.run(FRAME);
+      const fault = dv.getUint8(Number(FRAME) + OFF_FAULT);
+      const h0l = dv.getBigUint64(HIGH_HOST + 0, true);
+      const h0h = dv.getBigUint64(HIGH_HOST + 8, true);
+      const hGapL = dv.getBigUint64(HIGH_HOST + lowOff, true);
+      const hGapH = dv.getBigUint64(HIGH_HOST + lowOff + 8, true);
+      const lDstL = dv.getBigUint64(LOW_HOST + lowOff, true);
+      const lDstH = dv.getBigUint64(LOW_HOST + lowOff + 8, true);
+      if (fault !== 0 || h0l !== PAT0_LO || h0h !== PAT0_HI ||
+          hGapL !== HIGH_SENT || hGapH !== HIGH_SENT ||
+          lDstL !== PAT1_LO || lDstH !== PAT1_HI) {
+        report.check3_failed.push({
+          arch,
+          name,
+          error: `fault=${fault} h0=${h0l.toString(16)}:${h0h.toString(16)} hGap=${hGapL.toString(16)}:${hGapH.toString(16)} lDst=${lDstL.toString(16)}:${lDstH.toString(16)}`,
+        });
+      } else {
+        report.check3_passed++;
+      }
+    }
   }
 
   if (OUT_JSON) {
@@ -304,14 +414,15 @@ async function main() {
     fs.writeFileSync(OUT_JSON, JSON.stringify(report, null, 2) + '\n');
   }
 
-  const ok = report.check1_leaked === 0 && report.check2_invalid.length === 0;
+  const ok = report.check1_leaked === 0 && report.check2_invalid.length === 0 && report.check3_failed.length === 0;
   if (ok) {
-    console.log(`Z2_W374_GATE_OK sha256=${compSha.slice(0, 16)}... check1=${report.check1_passed}/${report.check1_total} leaked=0 check2=${report.check2_valid}/${report.check2_total} invalid=0`);
+    console.log(`Z2_W374_GATE_OK sha256=${compSha.slice(0, 16)}... check1=${report.check1_passed}/${report.check1_total} leaked=0 check2=${report.check2_valid}/${report.check2_total} invalid=0 check3=${report.check3_passed}/${report.check3_total} failed=0`);
     process.exit(0);
   } else {
-    console.error(`Z2_W374_GATE_FAIL sha256=${compSha.slice(0, 16)}... check1=${report.check1_passed}/${report.check1_total} leaked=${report.check1_leaked} check2=${report.check2_valid}/${report.check2_total} invalid=${report.check2_invalid.length}`);
+    console.error(`Z2_W374_GATE_FAIL sha256=${compSha.slice(0, 16)}... check1=${report.check1_passed}/${report.check1_total} leaked=${report.check1_leaked} check2=${report.check2_valid}/${report.check2_total} invalid=${report.check2_invalid.length} check3=${report.check3_passed}/${report.check3_total} failed=${report.check3_failed.length}`);
     for (const c of report.check1_cases) if (!c.ok) console.error(`  CHECK1_LEAK ${c.arch} ${c.name}: ${c.reason}`);
     for (const e of report.check2_invalid) console.error(`  CHECK2_INVALID ${e.arch} inlineTlb=${e.inlineTlb} ${e.name}: ${e.error}`);
+    for (const e of report.check3_failed) console.error(`  CHECK3_FAIL ${e.arch} ${e.name}: ${e.error}`);
     process.exit(1);
   }
 }
