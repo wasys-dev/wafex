@@ -5,6 +5,7 @@
 #include "Interface/Core/Runtime/MemorySignalDeferral.h"
 #include "Tools/LinuxEmulation/SignalActionLock.h"
 #include "Tools/LinuxEmulation/SignalMaskCache.h"
+#include "Tools/LinuxEmulation/SignalQueueOrdering.h"
 #include "Interface/Core/Dispatcher/ZygoteInProcExit.h"
 #include "Tools/LinuxEmulation/SignalSyscall.h"
 #include "Tools/LinuxEmulation/SignalSyscallDecision.h"
@@ -339,7 +340,7 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
     return;
   }
 
-  if (Async) {
+  if (Async && !HasDeferredSignal(Thread->SignalInfo.DeferredSignalFrames, Signal)) {
     Thread->SignalInfo.PendingSignals &= ~Bit;
   }
 
@@ -508,16 +509,7 @@ void SignalDelegator::DrainWasmDeferredSignals(ThreadStateObject* Thread) {
 
   while (Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() == 0 &&
          !FEXCore::CPU::GuestMemoryDefersAsyncSignals()) {
-    size_t Selected = Deferred.size();
-    for (size_t Index = Deferred.size(); Index != 0; --Index) {
-      const auto& Candidate = Deferred[Index - 1];
-      const uint64_t CandidateBit = SignalBit(Candidate.Signal);
-      if ((Thread->SignalInfo.CurrentSignalMask.Val & CandidateBit) == 0) {
-        Selected = Index - 1;
-        break;
-      }
-    }
-
+    const size_t Selected = SelectNextUnblockedDeferredSignal(Deferred, Thread->SignalInfo.CurrentSignalMask.Val);
     if (Selected == Deferred.size()) {
       break;
     }
@@ -526,7 +518,7 @@ void SignalDelegator::DrainWasmDeferredSignals(ThreadStateObject* Thread) {
     Deferred.erase(Deferred.begin() + Selected);
 
     const uint64_t Bit = SignalBit(Entry.Signal);
-    if ((Thread->SignalInfo.CurrentSignalMask.Val & Bit) == 0) {
+    if (ShouldClearPendingSignalBit(Deferred, Entry.Signal, Thread->SignalInfo.CurrentSignalMask.Val)) {
       Thread->SignalInfo.PendingSignals &= ~Bit;
     }
 

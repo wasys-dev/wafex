@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/SignalMaskCache.h"
+#include "Tools/LinuxEmulation/SignalFrameValidation.h"
+#include "Tools/LinuxEmulation/SignalQueueOrdering.h"
 #include "Tools/LinuxEmulation/SignalSyscallDecision.h"
 
 #include <cerrno>
 #include <cstdio>
 #include <limits>
+#include <vector>
 #include <string>
 
 namespace {
@@ -609,6 +612,135 @@ int main() {
                      SaveFPCtlPos < ResetMXCSRPos && ResetMXCSRPos < RestoreEntryFPCtlPos,
                    "SignalDelivery resets MXCSR/WasmFPControl on entry and preserves SavedEntryWasmFPControl");
     }
+  }
+
+  // Deferred signal queue FIFO ordering and duplicate pending-bit preservation.
+  {
+    struct QueueEntry {
+      int Signal;
+      int Value;
+    };
+
+    using FEX::HLE::DeferredSignalMaskBit;
+    using FEX::HLE::HasDeferredSignal;
+    using FEX::HLE::SelectNextUnblockedDeferredSignal;
+    using FEX::HLE::ShouldClearPendingSignalBit;
+    using FEX::HLE::SignalFrameRegion;
+    using FEX::HLE::SignalFrameRangesOverlap;
+    using FEX::HLE::ValidateSignalFrame64RegionsDisjoint;
+
+    constexpr int kSigRTMin = 34;
+    constexpr int kSigUsr1 = 10;
+    constexpr int kSigUsr2 = 12;
+
+    std::vector<QueueEntry> EmptyQueue;
+    Ok &= Expect(SelectNextUnblockedDeferredSignal(EmptyQueue, 0) == 0,
+                 "empty deferred queue returns size()");
+    Ok &= Expect(!HasDeferredSignal(EmptyQueue, kSigRTMin),
+                 "empty deferred queue does not contain SIGRTMIN");
+
+    // Out-of-range signals must be skipped without shift UB and never clear bits.
+    std::vector<QueueEntry> InvalidQueue {{.Signal = 0, .Value = 1}, {.Signal = -5, .Value = 2}, {.Signal = 65, .Value = 3}};
+    Ok &= Expect(SelectNextUnblockedDeferredSignal(InvalidQueue, 0) == InvalidQueue.size(),
+                 "out-of-range deferred signal numbers are skipped safely");
+    Ok &= Expect(!ShouldClearPendingSignalBit(EmptyQueue, 0, 0),
+                 "ShouldClearPendingSignalBit rejects signal 0");
+    Ok &= Expect(!ShouldClearPendingSignalBit(EmptyQueue, 65, 0),
+                 "ShouldClearPendingSignalBit rejects signal 65");
+
+    // FIFO order for queued duplicate RT signals and distinct async signals.
+    std::vector<QueueEntry> Queue {
+      {.Signal = kSigUsr1, .Value = 10},
+      {.Signal = kSigRTMin, .Value = 1},
+      {.Signal = kSigUsr2, .Value = 20},
+      {.Signal = kSigRTMin, .Value = 2},
+    };
+    const std::uint64_t Usr1Mask = DeferredSignalMaskBit(kSigUsr1);
+
+    // SIGUSR1 is blocked at head: skip it and deliver SIGRTMIN(1), SIGUSR2(20), SIGRTMIN(2) in FIFO order.
+    std::size_t Idx = SelectNextUnblockedDeferredSignal(Queue, Usr1Mask);
+    Ok &= Expect(Idx == 1 && Queue[Idx].Signal == kSigRTMin && Queue[Idx].Value == 1,
+                 "FIFO skips masked head and selects oldest SIGRTMIN (value 1)");
+    Queue.erase(Queue.begin() + static_cast<std::ptrdiff_t>(Idx));
+    Ok &= Expect(HasDeferredSignal(Queue, kSigRTMin),
+                 "duplicate SIGRTMIN remains queued after popping first instance");
+    Ok &= Expect(!ShouldClearPendingSignalBit(Queue, kSigRTMin, Usr1Mask),
+                 "pending bit stays set while second SIGRTMIN remains deferred");
+
+    Idx = SelectNextUnblockedDeferredSignal(Queue, Usr1Mask);
+    Ok &= Expect(Idx == 1 && Queue[Idx].Signal == kSigUsr2 && Queue[Idx].Value == 20,
+                 "FIFO selects SIGUSR2 next before later SIGRTMIN");
+    Queue.erase(Queue.begin() + static_cast<std::ptrdiff_t>(Idx));
+    Ok &= Expect(ShouldClearPendingSignalBit(Queue, kSigUsr2, Usr1Mask),
+                 "pending bit clears when last unblocked SIGUSR2 is popped");
+
+    Idx = SelectNextUnblockedDeferredSignal(Queue, Usr1Mask);
+    Ok &= Expect(Idx == 1 && Queue[Idx].Signal == kSigRTMin && Queue[Idx].Value == 2,
+                 "FIFO selects second SIGRTMIN (value 2) after SIGUSR2");
+    Queue.erase(Queue.begin() + static_cast<std::ptrdiff_t>(Idx));
+    Ok &= Expect(ShouldClearPendingSignalBit(Queue, kSigRTMin, Usr1Mask),
+                 "pending bit clears when last unblocked SIGRTMIN is popped");
+
+    // Only masked SIGUSR1 remains.
+    Ok &= Expect(SelectNextUnblockedDeferredSignal(Queue, Usr1Mask) == Queue.size(),
+                 "no unblocked signal remains when only masked SIGUSR1 is queued");
+    Ok &= Expect(!ShouldClearPendingSignalBit(Queue, kSigUsr1, Usr1Mask),
+                 "pending bit stays set while SIGUSR1 is blocked");
+    Idx = SelectNextUnblockedDeferredSignal(Queue, 0);
+    Ok &= Expect(Idx == 0 && Queue[Idx].Signal == kSigUsr1 && Queue[Idx].Value == 10,
+                 "unmasking SIGUSR1 delivers deferred entry");
+    Queue.erase(Queue.begin() + static_cast<std::ptrdiff_t>(Idx));
+    Ok &= Expect(ShouldClearPendingSignalBit(Queue, kSigUsr1, 0),
+                 "pending bit clears once final SIGUSR1 is popped unblocked");
+
+    // Boundary check for signal 64 (high bit).
+    std::vector<QueueEntry> HighBitQueue {{.Signal = 64, .Value = 99}};
+    const std::uint64_t Bit64 = std::uint64_t {1} << 63;
+    Ok &= Expect(SelectNextUnblockedDeferredSignal(HighBitQueue, Bit64) == 1,
+                 "signal 64 respects high mask bit");
+    Ok &= Expect(SelectNextUnblockedDeferredSignal(HighBitQueue, 0) == 0,
+                 "signal 64 selectable when unmasked");
+
+    // SignalFrame64 disjoint-region validation.
+    Ok &= Expect(!SignalFrameRangesOverlap(SignalFrameRegion {0, 8}, SignalFrameRegion {8, 128}),
+                 "adjacent touching signal frame regions do not overlap");
+    Ok &= Expect(!SignalFrameRangesOverlap(SignalFrameRegion {100, 0}, SignalFrameRegion {90, 20}),
+                 "zero-size region does not overlap");
+    Ok &= Expect(SignalFrameRangesOverlap(SignalFrameRegion {0, 8}, SignalFrameRegion {7, 128}),
+                 "1-byte overlap is detected");
+    Ok &= Expect(SignalFrameRangesOverlap(SignalFrameRegion {100, 64}, SignalFrameRegion {110, 8}),
+                 "contained region overlap is detected");
+    Ok &= Expect(SignalFrameRangesOverlap(SignalFrameRegion {std::numeric_limits<std::size_t>::max() - 4, 4},
+                                          SignalFrameRegion {std::numeric_limits<std::size_t>::max() - 1, 1}),
+                 "overflow-safe overlap check handles SIZE_MAX boundary");
+    Ok &= Expect(!SignalFrameRangesOverlap(SignalFrameRegion {std::numeric_limits<std::size_t>::max() - 8, 4},
+                                           SignalFrameRegion {std::numeric_limits<std::size_t>::max() - 4, 4}),
+                 "overflow-safe touching check handles SIZE_MAX boundary");
+
+    // Realistic x86-64 frame layout: Restorer[0,8), UContext[8,976), SigInfo[976,1104), FPState[1152,1992), HostStack[1992,2000).
+    Ok &= Expect(ValidateSignalFrame64RegionsDisjoint(0, 8, 968, 976, 128, 1152, 840, 1992),
+                 "valid disjoint x86-64 signal frame layout passes");
+    // All 10 pairwise overlap combinations must be rejected.
+    Ok &= Expect(!ValidateSignalFrame64RegionsDisjoint(0, 7, 968, 976, 128, 1152, 840, 1992),
+                 "Restorer/UContext overlap rejected");
+    Ok &= Expect(!ValidateSignalFrame64RegionsDisjoint(976, 8, 968, 976, 128, 1152, 840, 1992),
+                 "Restorer/SigInfo overlap rejected");
+    Ok &= Expect(!ValidateSignalFrame64RegionsDisjoint(1152, 8, 968, 976, 128, 1152, 840, 1992),
+                 "Restorer/FPState overlap rejected");
+    Ok &= Expect(!ValidateSignalFrame64RegionsDisjoint(1992, 8, 968, 976, 128, 1152, 840, 1992),
+                 "Restorer/HostStack overlap rejected");
+    Ok &= Expect(!ValidateSignalFrame64RegionsDisjoint(0, 8, 969, 976, 128, 1152, 840, 1992),
+                 "UContext/SigInfo overlap rejected");
+    Ok &= Expect(!ValidateSignalFrame64RegionsDisjoint(0, 8, 1145, 976, 128, 1152, 840, 1992),
+                 "UContext/FPState overlap rejected");
+    Ok &= Expect(!ValidateSignalFrame64RegionsDisjoint(0, 8, 968, 976, 128, 1152, 840, 100),
+                 "UContext/HostStack overlap rejected");
+    Ok &= Expect(!ValidateSignalFrame64RegionsDisjoint(0, 8, 968, 1100, 128, 1152, 840, 1992),
+                 "SigInfo/FPState overlap rejected");
+    Ok &= Expect(!ValidateSignalFrame64RegionsDisjoint(0, 8, 968, 976, 128, 1152, 840, 1000),
+                 "SigInfo/HostStack overlap rejected");
+    Ok &= Expect(!ValidateSignalFrame64RegionsDisjoint(0, 8, 968, 976, 128, 1152, 841, 1992),
+                 "FPState/HostStack overlap rejected");
   }
 
   if (!Ok) {
