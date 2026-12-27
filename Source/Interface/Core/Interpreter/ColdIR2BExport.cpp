@@ -1554,6 +1554,58 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       break;
     }
 
+    case FEXCore::IR::IROps::OP_BFXIL: {
+      // H3 W407: exact match to ALUOps.cpp:1969-2030 using existing Cir3Op::Bfe + Bfi
+      // (zero new wire opcodes; zero flags clobbered; w=1|2|4|8).
+      const auto* Bfxil = IR.GetOp<FEXCore::IR::IROp_Bfxil>(CN);
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!W || !Dst) return Reject(Input.EntryRIP, "unsupported_bfxil_operand", "Bfxil");
+      const uint32_t MaxBits = static_cast<uint32_t>(*W) * 8u;
+      if (static_cast<uint32_t>(Bfxil->Width) + static_cast<uint32_t>(Bfxil->lsb) > MaxBits) {
+        return Reject(Input.EntryRIP, "unsupported_bfxil_range", "Bfxil");
+      }
+      const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+      auto DestSlot = TryResolveRegSlot(IR, Bfxil->Dest);
+      if (!DestSlot) {
+        const auto CD = TryResolveInlineConst(IR, Bfxil->Dest, Input.EntryRIP);
+        if (!CD) return Reject(Input.EntryRIP, "unsupported_bfxil_dest", "Bfxil");
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, (*CD) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+        }
+        DestSlot = kCir3ScratchSlotB;
+      }
+      if (Bfxil->Width == 0u) {
+        if (auto E = Emit(Cir3Op::Bfi, *W, *Dst, *DestSlot, *DestSlot, kCir3FlagImmMode, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+        }
+        break;
+      }
+      auto SrcSlot = TryResolveRegSlot(IR, Bfxil->Src);
+      if (!SrcSlot) {
+        const auto CS = TryResolveInlineConst(IR, Bfxil->Src, Input.EntryRIP);
+        if (!CS) return Reject(Input.EntryRIP, "unsupported_bfxil_src", "Bfxil");
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*CS) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+        }
+        SrcSlot = kCir3ScratchSlotA;
+      }
+      if (Bfxil->Width == MaxBits && Bfxil->lsb == 0u) {
+        if (auto E = Emit(Cir3Op::Bfi, *W, *Dst, *DestSlot, *SrcSlot, kCir3FlagImmMode, Bfxil->Width); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+        }
+        break;
+      }
+      const uint64_t ExtImm = static_cast<uint64_t>(Bfxil->Width) | (static_cast<uint64_t>(Bfxil->lsb) << 8);
+      if (auto E = Emit(Cir3Op::Bfe, *W, kCir3ScratchSlotA, *SrcSlot, 0u, kCir3FlagImmMode, ExtImm); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+      }
+      if (auto E = Emit(Cir3Op::Bfi, *W, *Dst, *DestSlot, kCir3ScratchSlotA, kCir3FlagImmMode, Bfxil->Width); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "Bfxil");
+      }
+      break;
+    }
+
     case FEXCore::IR::IROps::OP_NZCVSELECT: {
       const auto* Sel = IR.GetOp<FEXCore::IR::IROp_NZCVSelect>(CN);
       const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
@@ -2001,6 +2053,77 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     case FEXCore::IR::IROps::OP_OR:
       if (auto E = EmitBinaryAlu(IR, CN, IROp, Cir3Op::Or, IR.GetOp<FEXCore::IR::IROp_Or>(CN)->Src1, IR.GetOp<FEXCore::IR::IROp_Or>(CN)->Src2, 0u, false); !E.empty()) return Reject(Input.EntryRIP, std::move(E), "Or");
       break;
+    case FEXCore::IR::IROps::OP_ORLSHL:
+    case FEXCore::IR::IROps::OP_ORLSHR:
+    case FEXCore::IR::IROps::OP_ORNROR: {
+      // H3 W407: exact match to ALUOps.cpp:1780-1870 (zero new wire opcodes; zero flags clobbered).
+      const bool IsShl = (IROp->Op == FEXCore::IR::IROps::OP_ORLSHL);
+      const bool IsShr = (IROp->Op == FEXCore::IR::IROps::OP_ORLSHR);
+      const char* OpName = IsShl ? "OrLshl" : (IsShr ? "OrLshr" : "OrnRor");
+      const auto W = AluSizeToWidth(IROp->Size);
+      const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
+      if (!W || !Dst) return Reject(Input.EntryRIP, "unsupported_fused_or_operand", OpName);
+      FEXCore::IR::OrderedNodeWrapper S1, S2;
+      uint8_t BitShift = 0u;
+      if (IsShl) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_Orlshl>(CN);
+        S1 = P->Src1; S2 = P->Src2; BitShift = P->BitShift;
+      } else if (IsShr) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_Orlshr>(CN);
+        S1 = P->Src1; S2 = P->Src2; BitShift = P->BitShift;
+      } else {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_Ornror>(CN);
+        S1 = P->Src1; S2 = P->Src2; BitShift = P->BitShift;
+      }
+      if (BitShift >= static_cast<uint8_t>((*W) * 8u)) {
+        return Reject(Input.EntryRIP, "unsupported_fused_or_shift", OpName);
+      }
+      auto Src1 = TryResolveRegSlot(IR, S1);
+      if (!Src1) {
+        const auto C1 = TryResolveInlineConst(IR, S1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_fused_or_src1", OpName);
+        if (auto E = Emit(Cir3Op::Const, *W, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C1) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      auto Src2 = TryResolveRegSlot(IR, S2);
+      if (!Src2) {
+        const auto C2 = TryResolveInlineConst(IR, S2, Input.EntryRIP);
+        if (!C2) return Reject(Input.EntryRIP, "unsupported_fused_or_src2", OpName);
+        if (auto E = Emit(Cir3Op::Const, *W, kCir3ScratchSlotB, 0u, 0u, kCir3FlagImmMode, (*C2) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Src2 = kCir3ScratchSlotB;
+      }
+      uint8_t Rhs = *Src2;
+      if (IsShl || IsShr) {
+        if (BitShift != 0u) {
+          if (auto E = Emit(IsShl ? Cir3Op::Shl : Cir3Op::Shr, *W, kCir3ScratchSlotB, *Src2, 0u, kCir3FlagImmMode, BitShift); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), OpName);
+          }
+          Rhs = kCir3ScratchSlotB;
+        }
+      } else {
+        if (BitShift != 0u) {
+          if (auto E = Emit(Cir3Op::Ror, *W, kCir3ScratchSlotB, *Src2, 0u, kCir3FlagImmMode, BitShift); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), OpName);
+          }
+          if (auto E = Emit(Cir3Op::Not, *W, kCir3ScratchSlotB, kCir3ScratchSlotB, 0u, 0u, 0u); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), OpName);
+          }
+        } else {
+          if (auto E = Emit(Cir3Op::Not, *W, kCir3ScratchSlotB, *Src2, 0u, 0u, 0u); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), OpName);
+          }
+        }
+        Rhs = kCir3ScratchSlotB;
+      }
+      if (auto E = Emit(Cir3Op::Or, *W, *Dst, *Src1, Rhs, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
     case FEXCore::IR::IROps::OP_XOR: {
       const auto* P = IR.GetOp<FEXCore::IR::IROp_Xor>(CN);
       const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
@@ -2098,6 +2221,69 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     case FEXCore::IR::IROps::OP_SBBWITHFLAGS:
       if (auto E = EmitBinaryAlu(IR, CN, IROp, Cir3Op::AdcSbb, IR.GetOp<FEXCore::IR::IROp_SbbWithFlags>(CN)->Src1, IR.GetOp<FEXCore::IR::IROp_SbbWithFlags>(CN)->Src2, static_cast<uint8_t>(kCir3FlagWriteNZCV | 0x20u), true); !E.empty()) return Reject(Input.EntryRIP, std::move(E), "SbbWithFlags");
       break;
+    case FEXCore::IR::IROps::OP_ADCNZCV:
+    case FEXCore::IR::IROps::OP_SBBNZCV: {
+      // H3 W407: exact match to FlagOps.cpp:386-401 (flag-only carry arithmetic,
+      // w=1|2|4|8, zero new wire opcodes; ADC brackets with CarryInvert to match
+      // OP_ADCWITHFLAGS CF polarity, SBB matches OP_SBBWITHFLAGS directly).
+      const bool IsSbb = (IROp->Op == FEXCore::IR::IROps::OP_SBBNZCV);
+      const char* OpName = IsSbb ? "SbbNZCV" : "AdcNZCV";
+      const auto W = MemSizeToWidth(IROp->Size);
+      if (!W) return Reject(Input.EntryRIP, "unsupported_carry_nzcv_width", OpName);
+      FEXCore::IR::OrderedNodeWrapper S1, S2;
+      if (IsSbb) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_SbbNZCV>(CN); S1 = P->Src1; S2 = P->Src2;
+      } else {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_AdcNZCV>(CN); S1 = P->Src1; S2 = P->Src2;
+      }
+      const auto S1Reg = TryResolveRegSlot(IR, S1);
+      const auto S1Const = S1Reg ? std::nullopt : TryResolveInlineConst(IR, S1, Input.EntryRIP);
+      if (!S1Reg && !S1Const) return Reject(Input.EntryRIP, "unsupported_carry_nzcv_src1", OpName);
+      const auto S2Const = TryResolveInlineConst(IR, S2, Input.EntryRIP);
+      const auto S2Reg = S2Const ? std::nullopt : TryResolveRegSlot(IR, S2);
+      if (!S2Const && !S2Reg) return Reject(Input.EntryRIP, "unsupported_carry_nzcv_src2", OpName);
+      if (!IsSbb) {
+        if (!Records.empty() && Records.back().Op == static_cast<uint8_t>(Cir3Op::CarryInvert)) {
+          Records.pop_back();
+        } else if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+      }
+      uint8_t Src1 = 0u;
+      if (S1Reg) {
+        Src1 = *S1Reg;
+      } else {
+        const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+        if (auto E = Emit(Cir3Op::Const, CW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*S1Const) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      const uint8_t Fm = static_cast<uint8_t>(kCir3FlagWriteNZCV | kCir3FlagDiscardDst | (IsSbb ? 0x20u : 0x00u));
+      if (S2Const) {
+        if (auto E = Emit(Cir3Op::AdcSbb, *W, 0u, Src1, 0u, static_cast<uint8_t>(Fm | kCir3FlagImmMode), (*S2Const) & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+      } else {
+        if (auto E = Emit(Cir3Op::AdcSbb, *W, 0u, Src1, *S2Reg, Fm, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+      }
+      if (!IsSbb) {
+        if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        PendingAdcExitCarryInvert = false;
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      LastFlagWasAddOrAnd = false;
+      LastFlagWasNarrowSubNZCV = false;
+      LastFlagWasNarrowTestNZ = false;
+      LastPlainSubRecIdx.reset();
+      LastPlainSubDstSlot.reset();
+      break;
+    }
     case FEXCore::IR::IROps::OP_POPCOUNT: {
       const auto W = MemSizeToWidth(IROp->Size);
       const auto Dst = SlotForPhysReg(FEXCore::IR::PhysicalRegister(CN));
@@ -2229,6 +2415,60 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           return Reject(Input.EntryRIP, std::move(E), OpName);
         }
       }
+      LastPlainSubRecIdx.reset();
+      LastPlainSubDstSlot.reset();
+      break;
+    }
+    case FEXCore::IR::IROps::OP_TESTZ: {
+      // H3 W407: exact match to FlagOps.cpp:467-539 (N=0, Z=((S1&S2)&mask)==0, C=0, V=0;
+      // w=1|2|4|8; preserves PF/AF; zero new wire opcodes via And + RmifNzcv + CarryInvert).
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_TestZ>(CN);
+      const auto W = MemSizeToWidth(IROp->Size);
+      if (!W) return Reject(Input.EntryRIP, "unsupported_testz_width", "TestZ");
+      const uint8_t TestW = (*W < 4u) ? uint8_t{4u} : *W;
+      const uint64_t WMask = WidthMask(*W);
+      std::optional<uint8_t> Src1 = TryResolveRegSlot(IR, P->Src1);
+      if (!Src1) {
+        const auto C1 = TryResolveInlineConst(IR, P->Src1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_testz_src1", "TestZ");
+        if (auto E = Emit(Cir3Op::Const, TestW, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, (*C1) & WMask); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "TestZ");
+        }
+        Src1 = kCir3ScratchSlotA;
+      }
+      if (const auto C2 = TryResolveInlineConst(IR, P->Src2, Input.EntryRIP)) {
+        if (auto E = Emit(Cir3Op::And, TestW, kCir3ScratchSlotA, *Src1, 0u, kCir3FlagImmMode, (*C2) & WMask); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "TestZ");
+        }
+      } else {
+        const auto Src2 = TryResolveRegSlot(IR, P->Src2);
+        if (!Src2) return Reject(Input.EntryRIP, "unsupported_testz_src2", "TestZ");
+        if (auto E = Emit(Cir3Op::And, TestW, kCir3ScratchSlotA, *Src1, *Src2, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "TestZ");
+        }
+        if (*W < 4u) {
+          if (auto E = Emit(Cir3Op::And, 4u, kCir3ScratchSlotA, kCir3ScratchSlotA, 0u, kCir3FlagImmMode, WMask); !E.empty()) {
+            return Reject(Input.EntryRIP, std::move(E), "TestZ");
+          }
+        }
+      }
+      const uint8_t BaseFlags = static_cast<uint8_t>(kCir3FlagWriteNZCV | kCir3FlagDiscardDst);
+      if (auto E = Emit(Cir3Op::And, TestW, 0u, kCir3ScratchSlotA, kCir3ScratchSlotA, BaseFlags, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "TestZ");
+      }
+      // Clear N (mask4=0x8, imm=0) so TestZ output is strictly N=0, Z=(res==0), C=0, V=0.
+      if (auto E = Emit(Cir3Op::RmifNzcv, 8u, 0u, 0u, 0u, 0x81u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "TestZ");
+      }
+      // Normalize And's raw !CF=1 to FEX TestZ's raw C=0 polarity (matching OP_TESTNZ).
+      if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "TestZ");
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      LastFlagWasAddOrAnd = false;
+      LastFlagWasNarrowSubNZCV = false;
+      LastFlagWasNarrowTestNZ = false;
       LastPlainSubRecIdx.reset();
       LastPlainSubDstSlot.reset();
       break;
