@@ -181,9 +181,9 @@ jobs:
         id: host-cache
         with:
           path: .ccache-host
-          key: host-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          key: host-portable-v2-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: |
-            host-v1-${{ runner.os }}-${{ runner.arch }}-
+            host-portable-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build and run host tests
         run: |
@@ -197,16 +197,33 @@ jobs:
       - name: Build FEX-IR & V8 probes (build-fex-ir)
         run: |
           set -euo pipefail
+          # Hosted x64 CPUs differ across jobs. FEX defaults to -march=native,
+          # which can leave AVX-512 instructions in objects reused on AVX2 hosts.
           cmake -S . -B build-fex-ir -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
+            -DTUNE_CPU=none -DTUNE_ARCH=x86-64 \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DBUILD_FEXCONFIG=OFF \
             -DBUILD_TESTING=OFF \
             -DENABLE_LTO=OFF \
             -DENABLE_X86_HOST_DEBUG=ON \
             -DFEX_BUILD_WASM_IR_PROBE=ON \
             -DWAFEX_STANDALONE=OFF
+          python3 - <<'PY'
+          import json, shlex, pathlib
+          commands = json.loads(pathlib.Path('build-fex-ir/compile_commands.json').read_text())
+          cpuid = [c for c in commands if c['file'].endswith('/Interface/Core/CPUID.cpp')]
+          if not cpuid:
+              raise SystemExit('Missing FEX CPUID translation unit')
+          for unit in cpuid:
+              flags = shlex.split(unit['command'])
+              arches = [arg for arg in flags if arg.startswith('-march=')]
+              if arches != ['-march=x86-64'] or '-mcpu=native' in flags:
+                  raise SystemExit(f'Unexpected FEX host target: {arches}')
+          print('FEX host CPUID uses the portable x86-64 baseline')
+          PY
           cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe
 
       - name: Run TestGuestIR, V8 multi-arch IR/ELF E2E & ELF reference check
