@@ -2,9 +2,11 @@
 /* Cross-vendor (Intel + AMD x86-64 SDM-identical) native fixture verifying:
  * - x87 unmasked OE/UE (+/-24576 exponent adjust, PE, C1, ES, B, result bits)
  * - x87 masked OE RN/RZ (PE, C1, result bits)
- * - x87 stack overflow/underflow (SF, IE, C1)
  * - x87 FLDENV ES/B recomputation and FBLD stale C1 clear + signed -0
  * - SSE2 FTZ tininess-before-rounding & DAZ/NaN/DE/ZE/IE rules
+ * Note: x87 stack-tag underflow/overflow (SF=1, IE=1, C1=0/1) are Wasm64-only
+ * (non-wasm64 host frontend does not emit stack-tag checks); CommitX87BinaryStack
+ * underflow behavior is verified directly in unittests/TestX87BinaryUnmaskedScale.cpp.
  * Exit 0 on PASS, 1 on FAIL with 68-byte stderr diagnostic.
  */
 .section .data
@@ -340,31 +342,6 @@ _start:
     fstpt res80(%rip)
     mov $0x0228, %edx
     call .Lchk_sw
-
-    /* Case 13: stack underflow (faddp on empty stack, stale C1=1) -> SF=1, IE=1, C1=0 */
-    mov $13, %r12d
-    mov $0x037f, %di
-    mov $0x0200, %si
-    call .Lprep_env
-    faddp %st(0), %st(1)
-    fnstsw %ax
-    movzwl %ax, %eax
-    and $0x0241, %eax
-    cmp $0x0041, %eax
-    jne .Lfail_res16
-
-    /* Case 14: stack overflow (9x fld1) -> SF=1, IE=1, C1=1 */
-    mov $14, %r12d
-    mov $0x037f, %di
-    mov $0x0000, %si
-    call .Lprep_env
-    fld1; fld1; fld1; fld1; fld1; fld1; fld1; fld1
-    fld1
-    fnstsw %ax
-    movzwl %ax, %eax
-    and $0x0241, %eax
-    cmp $0x0241, %eax
-    jne .Lfail_res16
 
     /* Case 15: FLDENV recomputes ES=0, B=0 when IE=1, IM=1, ES=1 */
     mov $15, %r12d

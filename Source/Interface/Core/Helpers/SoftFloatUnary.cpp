@@ -698,15 +698,21 @@ namespace {
       }
     };
 
-    if ((State.AbridgedFTW & (1u << Src1Slot)) == 0 || (State.AbridgedFTW & (1u << Src2Slot)) == 0) {
+    if (const auto TagCheck = X87BinaryUnmasked::CheckBinaryStackEmptyTag(State.AbridgedFTW, Src1Slot, Src2Slot, FCW);
+        TagCheck.Underflow) {
       State.flags[X87FLAG_SF_LOC] = 1;
       State.flags[X87FLAG_IE_LOC] = 1;
-      if ((FCW & 0x0001) == 0) {
+      State.flags[X87FLAG_C1_LOC] = TagCheck.C1 ? 1 : 0;
+      if (TagCheck.UnmaskedInvalid) {
         RecordPendingX87Exception(Frame);
         return;
       }
-      WriteSlotExt80(State, DstSlot, X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000)));
-      PopIfRequested();
+      if (TagCheck.WriteIndefinite) {
+        WriteSlotExt80(State, DstSlot, X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000)));
+      }
+      if (TagCheck.Pop) {
+        PopIfRequested();
+      }
       return;
     }
 

@@ -7,6 +7,7 @@
 
 namespace {
 using FEXCore::CPU::X87BinaryUnmasked::BuildRescalePlan;
+using FEXCore::CPU::X87BinaryUnmasked::CheckBinaryStackEmptyTag;
 using FEXCore::CPU::X87BinaryUnmasked::Ext80IntegerBit;
 using FEXCore::CPU::X87BinaryUnmasked::Ext80Parts;
 using FEXCore::CPU::X87BinaryUnmasked::RescaleMode;
@@ -157,6 +158,24 @@ int main() {
     }
   }
   assert(Checked > 100000);
+
+  // 15. Wasm64 CommitX87BinaryStack stack-tag underflow checks (SF=1, IE=1, C1=0).
+  {
+    const auto MaskedSrc1 = CheckBinaryStackEmptyTag(0xFE, 0, 1, 0x037F);
+    assert(MaskedSrc1.Underflow && !MaskedSrc1.UnmaskedInvalid && MaskedSrc1.WriteIndefinite &&
+           MaskedSrc1.Pop && !MaskedSrc1.C1);
+    const auto MaskedSrc2 = CheckBinaryStackEmptyTag(0xFD, 0, 1, 0x037F);
+    assert(MaskedSrc2.Underflow && !MaskedSrc2.UnmaskedInvalid && MaskedSrc2.WriteIndefinite &&
+           MaskedSrc2.Pop && !MaskedSrc2.C1);
+    const auto UnmaskedBoth = CheckBinaryStackEmptyTag(0x00, 0, 1, 0x037E);
+    assert(UnmaskedBoth.Underflow && UnmaskedBoth.UnmaskedInvalid && !UnmaskedBoth.WriteIndefinite &&
+           !UnmaskedBoth.Pop && !UnmaskedBoth.C1);
+    const auto Occupied = CheckBinaryStackEmptyTag(0x03, 0, 1, 0x037E);
+    assert(!Occupied.Underflow && !Occupied.UnmaskedInvalid && !Occupied.WriteIndefinite && !Occupied.Pop);
+    const auto Wrapped = CheckBinaryStackEmptyTag(0x7F, 7, 8, 0x037F); // 8 wraps to slot 0 (occupied)
+    assert(Wrapped.Underflow && Wrapped.WriteIndefinite && Wrapped.Pop && !Wrapped.C1);
+  }
+
   std::printf("TestX87BinaryUnmaskedScale PASS (swept=%llu)\n", static_cast<unsigned long long>(Checked));
   return 0;
 }

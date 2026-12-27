@@ -170,4 +170,26 @@ constexpr RescaledBinaryPlan BuildRescalePlan(uint8_t OpKind, const Ext80Parts& 
   return Plan;
 }
 
+struct BinaryStackTagCheck {
+  bool Underflow = false;
+  bool UnmaskedInvalid = false;
+  bool WriteIndefinite = false;
+  bool Pop = false;
+  bool C1 = false;
+};
+
+// Evaluates x87 register-stack operand tag validity for Wasm64 CommitX87BinaryStack.
+// On stack underflow (empty Src1 or Src2): sets SF=1, IE=1, C1=0; unmasked IM=0
+// suppresses committing indefinite and popping (sets ES/B pending exception).
+constexpr BinaryStackTagCheck CheckBinaryStackEmptyTag(uint8_t AbridgedFTW, unsigned Src1Slot, unsigned Src2Slot,
+                                                       uint16_t FCW) noexcept {
+  const bool Src1Empty = (AbridgedFTW & (1u << (Src1Slot & 7u))) == 0;
+  const bool Src2Empty = (AbridgedFTW & (1u << (Src2Slot & 7u))) == 0;
+  if (!Src1Empty && !Src2Empty) {
+    return {};
+  }
+  const bool UnmaskedIM = (FCW & 0x0001u) == 0;
+  return {true, UnmaskedIM, !UnmaskedIM, !UnmaskedIM, false};
+}
+
 } // namespace FEXCore::CPU::X87BinaryUnmasked
