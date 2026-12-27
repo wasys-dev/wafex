@@ -17128,7 +17128,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.FlushedF32XmmMask = 0;
           break;
         default:
-          if (IR::GetHasDest(Op)) {
+          if (IR::GetHasDest(Op) || Op == IR::IROps::OP_STOREREGISTER) {
             if (const auto Bit = LoweringContext::FlushedF32XmmBit(IR::PhysicalRegister {CodeNode})) {
               Context.FlushedF32XmmMask &= ~(UINT64_C(1) << *Bit);
             }
@@ -19848,6 +19848,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               const auto SavedKnownFixedGPRConstants = Context.KnownFixedGPRConstants;
               const auto SavedKnownReadOnlyBasePage = Context.KnownReadOnlyBasePage;
               const auto SavedKnownFixedReadOnlyBasePage = Context.KnownFixedReadOnlyBasePage;
+              const uint32_t SavedKnownZeroExt32GPRMask = Context.KnownZeroExt32GPRMask;
+              const uint32_t SavedKnownFixedZeroExt32GPRMask = Context.KnownFixedZeroExt32GPRMask;
+              const uint64_t SavedFlushedF32XmmMask = Context.FlushedF32XmmMask;
+              const bool SavedPendingCarryInvert = Context.PendingCarryInvert;
               const auto SavedRegBaseLocals = Context.RegBaseLocals;
               const auto SavedReadAliases = Function.SaveLocalReadAliases();
 
@@ -20167,6 +20171,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Context.KnownFixedGPRConstants = SavedKnownFixedGPRConstants;
               Context.KnownReadOnlyBasePage = SavedKnownReadOnlyBasePage;
               Context.KnownFixedReadOnlyBasePage = SavedKnownFixedReadOnlyBasePage;
+              Context.KnownZeroExt32GPRMask = SavedKnownZeroExt32GPRMask;
+              Context.KnownFixedZeroExt32GPRMask = SavedKnownFixedZeroExt32GPRMask;
+              Context.FlushedF32XmmMask = SavedFlushedF32XmmMask;
+              Context.PendingCarryInvert = SavedPendingCarryInvert;
               Context.RegBaseLocals = SavedRegBaseLocals;
               Function.RestoreLocalReadAliases(SavedReadAliases);
               DeadFlagSkip.swap(Scratch.SpanSkipSnapshot);
@@ -20315,7 +20323,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             const bool SavedPendingRIP = Context.PendingGuestRIP;
             const uint32_t SavedCompleted = Context.CurrentBlockCompletedInsns;
             const bool SavedSeenMarker = Context.CurrentBlockSeenMarker;
+            uint64_t PostMode1Mask = EntryFlushedMask;
             uint64_t Post9FC0Mask = EntryFlushedMask;
+            uint64_t PostMode3Mask = EntryFlushedMask;
             auto RestoreRunMeta = [&]() {
               Context.FlushedF32XmmMask = EntryFlushedMask;
               Context.CurrentGuestRIP = SavedRIP;
@@ -20339,6 +20349,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Function.IfLikely();
             RestoreRunMeta();
             EmitRunBody(1);
+            PostMode1Mask = Context.FlushedF32XmmMask;
             Function.Else();
             Wasm64::EmitCheckFtzDazMXCSR(Context);
             Function.IfLikely();
@@ -20348,9 +20359,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Function.Else();
             RestoreRunMeta();
             EmitRunBody(3);
+            PostMode3Mask = Context.FlushedF32XmmMask;
             Function.End();
             Function.End();
-            Context.FlushedF32XmmMask = Post9FC0Mask;
+            Context.FlushedF32XmmMask = PostMode1Mask & Post9FC0Mask & PostMode3Mask;
             Idx = EndIdx;
             continue;
           }
