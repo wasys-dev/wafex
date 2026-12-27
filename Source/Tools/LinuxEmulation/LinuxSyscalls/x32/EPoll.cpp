@@ -22,6 +22,7 @@ $end_info$
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <sys/epoll.h>
 #include <syscall.h>
 #include <time.h>
@@ -41,6 +42,12 @@ static_assert(offsetof(FEX::HLE::x32::epoll_event32, data) == offsetof(FEX::HLE:
 #endif
 
 namespace FEX::HLE::x32 {
+static constexpr int MaxHostEpollEvents = std::numeric_limits<int>::max() / static_cast<int>(sizeof(struct epoll_event));
+
+static constexpr size_t SanitizeEpollMaxEvents(int maxevents) {
+  return (maxevents > 0 && maxevents <= MaxHostEpollEvents) ? static_cast<size_t>(maxevents) : 0;
+}
+
 void RegisterEpoll(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     epoll_wait,
@@ -48,7 +55,7 @@ void RegisterEpoll(FEX::HLE::SyscallHandler* Handler) {
 #if defined(ARCHITECTURE_wasm64)
       return WafexGuestEpollWait(Frame, epfd, static_cast<std::uint64_t>(static_cast<std::uintptr_t>(events)), maxevents, timeout);
 #else
-      fextl::vector<struct epoll_event> Events(std::max(0, maxevents));
+      fextl::vector<struct epoll_event> Events(SanitizeEpollMaxEvents(maxevents));
       uint64_t Result = ::syscall(SYSCALL_DEF(epoll_pwait), epfd, Events.data(), maxevents, timeout, nullptr, 8);
 
       if (Result != -1) {
@@ -91,7 +98,7 @@ void RegisterEpoll(FEX::HLE::SyscallHandler* Handler) {
                                 Frame, epfd, static_cast<std::uint64_t>(static_cast<std::uintptr_t>(events)), maxevent, timeout,
                                 static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(sigmask)), static_cast<std::uint64_t>(sigsetsize));
 #else
-                              fextl::vector<struct epoll_event> Events(std::max(0, maxevent));
+                              fextl::vector<struct epoll_event> Events(SanitizeEpollMaxEvents(maxevent));
 
                               uint64_t Result = ::syscall(SYSCALL_DEF(epoll_pwait), epfd, Events.data(), maxevent, timeout, sigmask, sigsetsize);
 
@@ -115,11 +122,12 @@ void RegisterEpoll(FEX::HLE::SyscallHandler* Handler) {
                                                              static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(sigmask)),
                                                              static_cast<std::uint64_t>(sigsetsize));
 #else
-                              fextl::vector<struct epoll_event> Events(std::max(0, maxevent));
+                              fextl::vector<struct epoll_event> Events(SanitizeEpollMaxEvents(maxevent));
 
                               struct timespec tp64 {};
                               struct timespec* timed_ptr {};
                               if (timeout) {
+                                FaultSafeUserMemAccess::VerifyIsReadable(timeout, sizeof(*timeout));
                                 tp64 = *timeout;
                                 timed_ptr = &tp64;
                               }
