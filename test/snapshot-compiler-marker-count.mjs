@@ -50,7 +50,7 @@ if (!wasmPath) {
       const countOnlyTelemetry=countOnlyResult.telemetry;
       const collectedTelemetry=collectedResult.telemetry;
 
-      assert(Buffer.isBuffer(plainResult.block) && Buffer.isBuffer(countOnlyResult.block) && Buffer.isBuffer(collectedResult.block));
+      assert((plainResult.block instanceof Uint8Array) && (countOnlyResult.block instanceof Uint8Array) && (collectedResult.block instanceof Uint8Array));
       assert.deepEqual(plainResult.block,countOnlyResult.block);
       assert.deepEqual(plainResult.block,collectedResult.block);
       assert(Array.isArray(plainTelemetry.markers), 'omitting collectMarkers must retain per-marker telemetry');
@@ -96,19 +96,19 @@ if (!wasmPath) {
     countOnly.stageBranchPage(branchRequest.needBranchPage,secondPage);
     const branchRetry=countOnly.compile(branchPc,caller,64,16,
       {multiblock:true,tailChaining:true,branchPage:true});
-    assert(Buffer.isBuffer(branchRetry.block));
+    assert((branchRetry.block instanceof Uint8Array));
     assert.equal(branchRetry.telemetry.markerProtocol,compactProtocolAvailable?'aggregate':'per-marker');
     assert.equal(branchRetry.telemetry.markerCallbacks,
       compactProtocolAvailable?1:branchRetry.telemetry.markerCount);
     const afterBranch=countOnly.compile(0x650000n,new Uint8Array([0x90,0xc3]),2,16,
       {multiblock:true,tailChaining:true,branchPage:true});
-    assert(Buffer.isBuffer(afterBranch.block),'marker mode must remain reusable after branch-page retry');
+    assert((afterBranch.block instanceof Uint8Array),'marker mode must remain reusable after branch-page retry');
     const pageEnd=countOnly.compile(0x63ffffn,new Uint8Array([0xe8]),1,16,
       {multiblock:true,tailChaining:true,branchPage:true});
     assert.deepEqual(pageEnd,{needPage:0x640000n},'sequential page status must not be mistaken for a marker summary');
     const afterPage=countOnly.compile(0x651000n,new Uint8Array([0x90,0xc3]),2,16,
       {multiblock:true,tailChaining:true,branchPage:true});
-    assert(Buffer.isBuffer(afterPage.block),'marker mode must remain reusable after sequential page request');
+    assert((afterPage.block instanceof Uint8Array),'marker mode must remain reusable after sequential page request');
     assert.equal(afterPage.telemetry.markerCallbacks,compactProtocolAvailable?1:afterPage.telemetry.markerCount);
   } finally {
     plain.close();

@@ -54,7 +54,7 @@ if (!wasmPath) {
           const started=process.hrtime.bigint();
           const result=compiler.compile(pc,guestBytes,instructionCount,16,compileOptions);
           const elapsed=Number(process.hrtime.bigint()-started);
-          assert(Buffer.isBuffer(result.block) && result.telemetry);
+          assert((result.block instanceof Uint8Array) && result.telemetry);
           pairResults[kind]=result.block;
           if (kind==='default') {
             defaultNs+=elapsed;
@@ -71,7 +71,7 @@ if (!wasmPath) {
             countOnlyHash.update(result.block);
           }
         }
-        if (!pairResults.default.equals(pairResults.countOnly)) pairMismatches++;
+        if (Buffer.compare(pairResults.default, pairResults.countOnly) !== 0) pairMismatches++;
       }
     } finally {
       defaultCompiler.close();
