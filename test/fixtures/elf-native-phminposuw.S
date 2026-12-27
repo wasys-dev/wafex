@@ -2,7 +2,7 @@
 # Native x86-64 oracle for the unsigned dword VUMinV path used by PHMINPOSUW.
 # Build and run:
 #   cc -msse4.1 -nostdlib -static -Wl,--build-id=none -Wl,-e,_start \
-#     .rc-umin/elf-native-phminposuw.S -o /tmp/elf-native-phminposuw && \
+#     test/fixtures/elf-native-phminposuw.S -o /tmp/elf-native-phminposuw && \
 #     /tmp/elf-native-phminposuw
 .global _start
 .text
