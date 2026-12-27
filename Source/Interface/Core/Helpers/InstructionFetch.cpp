@@ -293,7 +293,8 @@ bool Wasm64TranslateGuestReadOnlyPage(FEXCore::Core::InternalThreadState* Thread
   }
 
   const auto Translation = AddressSpace->TranslateLocked(GuestPage, GuestPageSize, WasmGuestAddressSpace::Read, Guard);
-  if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length != GuestPageSize) {
+  if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length != GuestPageSize ||
+      Translation.AuxiliaryReadBacking != nullptr) {
     return false;
   }
 
