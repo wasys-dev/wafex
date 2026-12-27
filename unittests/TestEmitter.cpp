@@ -2029,6 +2029,99 @@ int main() {
     const auto Body = Fn.Finish();
     assert(Body.Size > 0);
   }
+  {
+    // Regression: writing CachedI32Param (via LocalSet or LocalTee) must
+    // invalidate the cached i32.wrap_i64 copy so later memory32 accesses use
+    // the updated parameter value instead of the stale prologue copy.
+    using CodeEmitter::MemoryAddressWidth;
+    using CodeEmitter::ModuleConfig;
+    using CodeEmitter::TableIndexWidth;
+    using CodeEmitter::ValType;
+    const ModuleConfig Mem32Cfg {TableIndexWidth::I32, MemoryAddressWidth::I32};
+
+    auto VerifySetOrTee = [&](bool UseTee) {
+      CodeEmitter::FunctionEmitter Fn {{ValType::I64}, {}, CodeEmitter::FunctionEmitter::LocalLayout::FirstUse};
+      Fn.SetAddressMode(Mem32Cfg);
+      Fn.EnableCachedI32Param(0);
+      Fn.I64Const(16);
+      if (UseTee) {
+        Fn.LocalTee(0);
+        Fn.Drop();
+      } else {
+        Fn.LocalSet(0);
+      }
+      Fn.I64Const(0);
+      Fn.Drop();
+      Fn.LocalGet(0);
+      assert(Fn.I64Load(0));
+      const auto Body = Fn.Finish();
+      // The trailing sequence before End(0x0B) must contain `local.get 0; i32.wrap_i64; i64.load`,
+      // NOT `local.get ctx32 (1); i64.load`.
+      bool SawWrappedParam0 = false;
+      for (size_t I = 0; I + 4 < Body.Size; ++I) {
+        if (Body.Data[I] == 0x20 && Body.Data[I + 1] == 0x00 &&
+            Body.Data[I + 2] == 0xA7 && Body.Data[I + 3] == 0x29) {
+          SawWrappedParam0 = true;
+          break;
+        }
+      }
+      assert(SawWrappedParam0);
+    };
+    VerifySetOrTee(false);
+    VerifySetOrTee(true);
+
+    // EnableCachedI32Param must be ignored when ControlDepth != 0.
+    {
+      CodeEmitter::FunctionEmitter Fn {{ValType::I64}, {}, CodeEmitter::FunctionEmitter::LocalLayout::FirstUse};
+      Fn.SetAddressMode(Mem32Cfg);
+      Fn.LocalGet(0);
+      Fn.I32WrapI64();
+      assert(Fn.If());
+      Fn.EnableCachedI32Param(0);
+      Fn.LocalGet(0);
+      assert(Fn.I64Load(0));
+      Fn.Drop();
+      assert(Fn.End());
+      const auto Body = Fn.Finish();
+      bool SawWrappedParam0 = false;
+      for (size_t I = 0; I + 4 < Body.Size; ++I) {
+        if (Body.Data[I] == 0x20 && Body.Data[I + 1] == 0x00 &&
+            Body.Data[I + 2] == 0xA7 && Body.Data[I + 3] == 0x29) {
+          SawWrappedParam0 = true;
+          break;
+        }
+      }
+      assert(SawWrappedParam0);
+    }
+
+    // Regression: rejected BrTable must not mutate ZExtFrames for earlier valid entries.
+    {
+      CodeEmitter::FunctionEmitter Fn {{ValType::I64}, {ValType::I64}};
+      Fn.I64Const(5);
+      Fn.LocalSet(1); // ZExt32Locals has bit 1 set.
+      assert(Fn.Block());
+      // Clear bit 1 inside the block, then pass an invalid BrTable ({0, 99}, 0).
+      Fn.LocalGet(0);
+      Fn.LocalSet(1); // bit 1 cleared.
+      Fn.I32Const(0);
+      const uint32_t BadDepths[] = {0u, 99u};
+      assert(!Fn.BrTable(BadDepths, 0u));
+      Fn.Drop(); // drop the i32 selector for the unemitted BrTable.
+      // Restore bit 1 before normal block exit.
+      Fn.I64Const(7);
+      Fn.LocalSet(1);
+      assert(Fn.End()); // Bit 1 must still be known ZExt32 if rejected BrTable did not taint ExitMask.
+      Fn.LocalGet(1);
+      Fn.I32WrapI64();
+      Fn.I64ExtendI32U();
+      Fn.Drop();
+      const auto Body = Fn.Finish();
+      // With ZExt32 preserved on local 1, wrap+extend before drop is elided (no 0xA7 0xAD pair).
+      for (size_t I = 0; I + 1 < Body.Size; ++I) {
+        assert(!(Body.Data[I] == 0xA7 && Body.Data[I + 1] == 0xAD));
+      }
+    }
+  }
   printf("TestEmitter: all pass\n");
   return 0;
 }
