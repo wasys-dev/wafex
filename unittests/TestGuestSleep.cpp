@@ -2,13 +2,18 @@
 #include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/GuestMappingSync.h"
 #include "Tools/LinuxEmulation/GuestSleep.h"
+#include "Tools/LinuxEmulation/ThunkDirtyRunQueue.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 
 #include <cassert>
 #include <cerrno>
+#include <array>
 #include <cstdint>
+#include <new>
+#include <utility>
+#include <vector>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -50,6 +55,44 @@ extern "C" FEX_DEFAULT_VISIBILITY int Wasm64CopyToUser(void* Dest, const void* S
   std::memcpy(Dest, Src, Size);
   return 0;
 }
+
+namespace {
+struct TestAllocBudget {
+  int Remaining {1};
+};
+
+template<typename T>
+struct TestFailingAllocator {
+  using value_type = T;
+  TestAllocBudget* Budget {nullptr};
+
+  explicit TestFailingAllocator(TestAllocBudget* B = nullptr) noexcept
+    : Budget {B} {}
+
+  template<typename U>
+  TestFailingAllocator(const TestFailingAllocator<U>& Other) noexcept
+    : Budget {Other.Budget} {}
+
+  T* allocate(std::size_t N) {
+    if (Budget != nullptr && Budget->Remaining <= 0) {
+      throw std::bad_alloc {};
+    }
+    if (Budget != nullptr) {
+      --Budget->Remaining;
+    }
+    return static_cast<T*>(::operator new(N * sizeof(T)));
+  }
+
+  void deallocate(T* P, std::size_t) noexcept {
+    ::operator delete(P);
+  }
+
+  template<typename U>
+  bool operator==(const TestFailingAllocator<U>& Other) const noexcept {
+    return Budget == Other.Budget;
+  }
+};
+} // namespace
 
 int main() {
   FEXCore::Core::CpuStateFrame Frame {};
@@ -204,6 +247,143 @@ int main() {
     const std::string ThreadTIDSrc = ReadText("Source/Tools/LinuxEmulation/GuestThreadTID.cpp");
     assert(ThreadTIDSrc.find("ThreadObject->Thread != Frame->Thread") != std::string::npos);
     assert(ThreadTIDSrc.find("sizeof(TID) > MaxAddress - GuestAddress") != std::string::npos);
+  }
+
+
+  // Behavioral checks for ThunkDirtyRunQueue (coalescing, partial-failure
+  // notification preservation, re-entrancy safety, and noexcept OOM handling).
+  {
+    using FEX::HLE::ThunkDirtyRunQueue::BasicRunRecorder;
+    using FEX::HLE::ThunkDirtyRunQueue::DispatchRuns;
+    using FEX::HLE::ThunkDirtyRunQueue::Run;
+    using FEX::HLE::ThunkDirtyRunQueue::RunRecorder;
+
+    // 1. Contiguous dirty spans coalesce; clean spans and zero-len calls split/no-op.
+    {
+      std::array<std::uint8_t, 4 * 4096> Guest {};
+      std::array<std::uint8_t, 4 * 4096> Host {};
+      Guest[0] = 0x11;
+      Guest[4096] = 0x22;
+      Guest[3 * 4096] = 0x33;
+
+      std::vector<Run> Cache;
+      RunRecorder Rec {Cache};
+      assert(Rec.DiffAndCopy(Guest.data(), Host.data(), 0, 4096));
+      assert(Rec.DiffAndCopy(Guest.data() + 4096, Host.data(), 4096, 4096));
+      assert(Rec.DiffAndCopy(Guest.data() + 2 * 4096, Host.data(), 2 * 4096, 4096));
+      assert(Rec.DiffAndCopy(Guest.data() + 3 * 4096, Host.data(), 3 * 4096, 4096));
+      assert(Rec.DiffAndCopy(Guest.data(), Host.data(), 0, 0));
+
+      std::vector<Run> Seen;
+      DispatchRuns(Cache, [&](std::size_t Off, std::size_t Len) noexcept { Seen.emplace_back(Off, Len); });
+      assert(Cache.empty());
+      assert(Seen.size() == 2);
+      assert(Seen[0] == (Run {0, 8192}));
+      assert(Seen[1] == (Run {3 * 4096, 4096}));
+      assert(Host == Guest);
+    }
+
+    // 2. Non-contiguous Pos without an explicit Break() must start a new run.
+    {
+      std::array<std::uint8_t, 3 * 4096> Guest {};
+      std::array<std::uint8_t, 3 * 4096> Host {};
+      Guest[0] = 0xAA;
+      Guest[2 * 4096] = 0xBB;
+
+      std::vector<Run> Cache;
+      RunRecorder Rec {Cache};
+      assert(Rec.DiffAndCopy(Guest.data(), Host.data(), 0, 4096));
+      assert(Rec.DiffAndCopy(Guest.data() + 2 * 4096, Host.data(), 2 * 4096, 4096));
+
+      std::vector<Run> Seen;
+      DispatchRuns(Cache, [&](std::size_t Off, std::size_t Len) noexcept { Seen.emplace_back(Off, Len); });
+      assert(Seen.size() == 2);
+      assert(Seen[0] == (Run {0, 4096}));
+      assert(Seen[1] == (Run {2 * 4096, 4096}));
+    }
+
+    // 3. Partial failure after copying page 0 must still notify page 0 and
+    // leave page 1 untouched so retry notifies only page 1.
+    {
+      std::array<std::uint8_t, 2 * 4096> Guest {};
+      std::array<std::uint8_t, 2 * 4096> Host {};
+      Guest[10] = 0x5A;
+      Guest[4096 + 10] = 0xA5;
+
+      std::vector<Run> Cache;
+      std::vector<Run> FirstSeen;
+      {
+        RunRecorder Rec {Cache};
+        assert(Rec.DiffAndCopy(Guest.data(), Host.data(), 0, 4096));
+        Rec.Break();
+      }
+      DispatchRuns(Cache, [&](std::size_t Off, std::size_t Len) noexcept { FirstSeen.emplace_back(Off, Len); });
+      assert(FirstSeen.size() == 1 && FirstSeen[0] == (Run {0, 4096}));
+      assert(Host[10] == 0x5A);
+      assert(Host[4096 + 10] == 0x00);
+
+      std::vector<Run> RetrySeen;
+      {
+        RunRecorder Rec {Cache};
+        assert(Rec.DiffAndCopy(Guest.data(), Host.data(), 0, 4096));
+        assert(Rec.DiffAndCopy(Guest.data() + 4096, Host.data(), 4096, 4096));
+      }
+      DispatchRuns(Cache, [&](std::size_t Off, std::size_t Len) noexcept { RetrySeen.emplace_back(Off, Len); });
+      assert(RetrySeen.size() == 1 && RetrySeen[0] == (Run {4096, 4096}));
+      assert(Host == Guest);
+    }
+
+    // 4. Re-entering DispatchRuns with the same Cache during callback must not
+    // invalidate or clobber the outer call's run list.
+    {
+      std::vector<Run> SharedCache;
+      SharedCache.emplace_back(0, 4096);
+      SharedCache.emplace_back(8192, 4096);
+      std::vector<Run> OuterSeen;
+      std::vector<Run> InnerSeen;
+      bool Reentered = false;
+      DispatchRuns(SharedCache, [&](std::size_t Off, std::size_t Len) noexcept {
+        OuterSeen.emplace_back(Off, Len);
+        if (!Reentered) {
+          Reentered = true;
+          RunRecorder InnerRec {SharedCache};
+          for (std::size_t i = 0; i < 64; ++i) {
+            std::uint8_t Src = static_cast<std::uint8_t>(i + 1);
+            std::uint8_t Dst = 0;
+            assert(InnerRec.DiffAndCopy(&Src, &Dst, 0, 1));
+            InnerRec.Break();
+          }
+          DispatchRuns(SharedCache, [&](std::size_t IOff, std::size_t ILen) noexcept { InnerSeen.emplace_back(IOff, ILen); });
+        }
+      });
+      assert(OuterSeen.size() == 2);
+      assert(OuterSeen[0] == (Run {0, 4096}));
+      assert(OuterSeen[1] == (Run {8192, 4096}));
+      assert(InnerSeen.size() == 64);
+      assert(SharedCache.empty());
+    }
+
+    // 5. OOM while recording a new run returns false (no terminate), leaves
+    // HostBytes unmodified for the failing span, and preserves prior runs.
+    {
+      TestAllocBudget Budget {.Remaining = 1};
+      using FailingVec = std::vector<Run, TestFailingAllocator<Run>>;
+      FailingVec Runs {TestFailingAllocator<Run> {&Budget}};
+      std::array<std::uint8_t, 3 * 16> Guest {};
+      std::array<std::uint8_t, 3 * 16> Host {};
+      Guest[0] = 0x12;
+      Guest[32] = 0x34;
+
+      BasicRunRecorder<FailingVec> Rec {Runs};
+      assert(Rec.DiffAndCopy(Guest.data(), Host.data(), 0, 16));
+      assert(Host[0] == 0x12);
+      assert(Rec.DiffAndCopy(Guest.data() + 16, Host.data(), 16, 16));
+      // Second distinct run triggers vector growth beyond initial capacity=1.
+      assert(!Rec.DiffAndCopy(Guest.data() + 32, Host.data(), 32, 16));
+      assert(Host[32] == 0x00);
+      assert(Runs.size() == 1);
+      assert(Runs[0] == (Run {0, 16}));
+    }
   }
 
   return 0;
