@@ -172,6 +172,7 @@ ssize_t HostVectorIO(int FD, iovec* Vectors, int Count, bool IsRead, bool IsPosi
     // The Linux 64-bit syscall ABI forms the signed 64-bit position from
     // pos_l/pos_h. Keep pos_h zero and pass -1 in pos_l unchanged so the
     // kernel selects the current file position for preadv2/pwritev2.
+    errno = 0;
     return static_cast<ssize_t>(::syscall(SyscallNumber, static_cast<long>(FD),
                                           static_cast<long>(reinterpret_cast<uintptr_t>(Vectors)),
                                           static_cast<unsigned long>(Count), PositionLow, 0UL,

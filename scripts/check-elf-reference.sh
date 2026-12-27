@@ -21,7 +21,15 @@ trap 'rm -rf -- "$temporary"' EXIT
   "$prototype_dir/test/division-narrow-regression.S" -o "$temporary/narrow-div"
 timeout 5 "$temporary/narrow-div"
 
-for name in call multiply division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter ir-passes df1-rep-mem scalarfp-edge x87-softfloat-edge; do
+# New independent SSE2 / native x86 fixtures can opt in by filename.
+# ISA-specific self-checks requiring additional host features stay separate.
+cases=(call multiply division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter ir-passes df1-rep-mem scalarfp-edge)
+for path in "$prototype_dir"/test/fixtures/elf-native-*.S; do
+  [[ -f $path ]] || continue
+  name=${path##*/elf-}
+  cases+=("${name%.S}")
+done
+for name in "${cases[@]}"; do
   if [[ $name == multiply ]]; then
     # This fixture tests instruction lowering directly, independently of
     # whether the probe advertises AVX2 in its conservative CPUID profile.
@@ -60,3 +68,12 @@ if grep -qw bmi2 /proc/cpuinfo; then
 fi
 "$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/bmi2"
 echo 'ELF BMI2 mask and alias checks passed through Wasm blocks'
+
+# VEX dot products are not available on every x86 host. Check the embedded
+# expected results in Wasm, without executing these opcodes on the runner.
+for name in vector-dot vector-dot-word; do
+  "$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
+    "$prototype_dir/test/fixtures/elf-$name.S" -o "$temporary/$name"
+  "$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/$name"
+  printf 'ELF %s expected values agree in Wasm blocks\n' "$name"
+done

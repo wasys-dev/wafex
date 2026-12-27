@@ -95,17 +95,13 @@ void LoweringContext::Op_BitCount(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   if (IsPopcount) {
     Function.I64Popcnt();
   } else if (IsFindMSB) {
-    // For nonzero x, 63 - clz64(x) is its highest set-bit index at any input
-    // width after masking. FindMSB(0) is undefined; return a stable zero.
-    Function.LocalSet(WasmScratchLocal0);
-    Function.I64Const(0);
-    Function.I64Const(63);
-    Function.LocalGet(WasmScratchLocal0);
+    // OR 1 maps a zero input to a leading-zero count of 63; XOR 63 then gives a
+    // stable zero result. For nonzero masked inputs it returns the MSB index.
+    Function.I64Const(1);
+    Function.I64Or();
     Function.I64Clz();
-    Function.I64Sub();
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Eqz();
-    Function.Select();
+    Function.I64Const(63);
+    Function.I64Xor();
   } else if (IsCountLeadingZeroes) {
     // i64.clz already returns Width for zero after masking. Subtract the
     // unused upper part to make smaller input widths report their own count.
