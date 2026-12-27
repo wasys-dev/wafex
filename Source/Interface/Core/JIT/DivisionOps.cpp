@@ -371,8 +371,17 @@ namespace {
       Context.SystemImports != nullptr && Context.SystemImports->IsX86Guest &&
       !HasUpper && ((!Signed && Width == 16) || (Signed && Width == 64));
     const uint32_t QuotientCheckWidth = IsX86ByteDiv ? 8u : Width;
+    // An unsigned Width-bit dividend with no Upper half cannot produce a
+    // quotient wider than Width bits once the zero-divisor case above is
+    // handled. FEX's constrained RA can expose this form for x86 DIV r/m32
+    // after it proves EDX is zero. Keep the separate AX/byte check above:
+    // DIV r/m8 has a 16-bit dividend but only an 8-bit quotient.
+    const bool NarrowQuotientCheckIsRedundant =
+      !Signed && !HasUpper && QuotientCheckWidth == Width;
+    const bool NeedsNarrowQuotientCheck = QuotientCheckWidth < 64 &&
+      !(IsArm64SignedNoUpper && Width == 32) && !NarrowQuotientCheckIsRedundant;
 
-    if (QuotientDestination || QuotientCheckWidth < 64) {
+    if (QuotientDestination || NeedsNarrowQuotientCheck) {
       Function.LocalGet(WasmScratchLocal0);
       Function.LocalGet(WasmScratchLocal1);
       if (Signed) {
@@ -382,7 +391,7 @@ namespace {
       }
       Function.LocalSet(WasmScratchLocal2);
 
-      if (QuotientCheckWidth < 64 && !(IsArm64SignedNoUpper && Width == 32)) {
+      if (NeedsNarrowQuotientCheck) {
         EmitRequireNarrowQuotientFits(Context, WasmScratchLocal2, QuotientCheckWidth, Signed);
       }
     }
