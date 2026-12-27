@@ -749,20 +749,23 @@ void TestX87RoundingModesAndC1() {
   const auto OneHalf = MakeExt80(UINT64_C(0xC000000000000000), 0x3FFFU);
   const auto NegOneHalf = MakeExt80(UINT64_C(0xC000000000000000), 0xBFFFU);
 
+  uint32_t Failures = 0;
+
   // FPATAN special constants (pi, pi/2, pi/4, 3*pi/4) across RC=0..3 + C1.
   struct AtanSpec {
+    const char* Name;
     FEXCore::CPU::WasmSoftFloatVector Y, X;
     uint16_t Exp;
     uint64_t LowSig, HighSig;
   };
   const AtanSpec AtanSpecs[] = {
-    {Zero, NegZero, 0x4000U, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
-    {NegZero, NegZero, 0xC000U, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
-    {Zero, NInf, 0x4000U, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
-    {PInf, PInf, 0x3FFEU, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
-    {PInf, NInf, 0x4000U, UINT64_C(0x96CBE3F9990E91A7), UINT64_C(0x96CBE3F9990E91A8)},
-    {One, Zero, 0x3FFFU, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
-    {NegOne, Zero, 0xBFFFU, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
+    {"(+0,-0)", Zero, NegZero, 0x4000U, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
+    {"(-0,-0)", NegZero, NegZero, 0xC000U, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
+    {"(+0,-Inf)", Zero, NInf, 0x4000U, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
+    {"(+Inf,+Inf)", PInf, PInf, 0x3FFEU, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
+    {"(+Inf,-Inf)", PInf, NInf, 0x4000U, UINT64_C(0x96CBE3F9990E91A7), UINT64_C(0x96CBE3F9990E91A8)},
+    {"(+1,+0)", One, Zero, 0x3FFFU, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
+    {"(-1,+0)", NegOne, Zero, 0xBFFFU, UINT64_C(0xC90FDAA22168C234), UINT64_C(0xC90FDAA22168C235)},
   };
   for (const auto& S : AtanSpecs) {
     const bool Neg = (S.Exp & 0x8000U) != 0;
@@ -771,65 +774,92 @@ void TestX87RoundingModesAndC1() {
       Frame.State.FCW = static_cast<uint16_t>(0x037FU | (RC << 10));
       const bool RoundAway = RC == 0 || (RC == 1 && Neg) || (RC == 2 && !Neg);
       const auto Out = WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(WasmSoftFloatBinary::Atan), S.Y, S.X);
-      CHECK((uint64_t {Out[0]} | (uint64_t {Out[1]} << 32)) == (RoundAway ? S.HighSig : S.LowSig));
-      CHECK(static_cast<uint16_t>(Out[2]) == S.Exp);
-      CHECK(Frame.State.flags[X87FLAG_PE_LOC] == 1);
-      CHECK(Frame.State.flags[X87FLAG_C1_LOC] == (RoundAway ? 1 : 0));
+      const uint64_t GotSig = uint64_t {Out[0]} | (uint64_t {Out[1]} << 32);
+      const uint16_t GotExp = static_cast<uint16_t>(Out[2]);
+      const uint64_t ExpSig = RoundAway ? S.HighSig : S.LowSig;
+      const uint8_t GotPE = Frame.State.flags[X87FLAG_PE_LOC];
+      const uint8_t GotC1 = Frame.State.flags[X87FLAG_C1_LOC];
+      const uint8_t ExpC1 = RoundAway ? 1 : 0;
+      ++g_checks;
+      if (GotSig != ExpSig || GotExp != S.Exp || GotPE != 1 || GotC1 != ExpC1) {
+        ++Failures;
+        std::fprintf(stderr, "FAIL FPATAN %s rc=%u got=(%04x:%016llx PE=%u C1=%u) exp=(%04x:%016llx PE=1 C1=%u)\n",
+                     S.Name, RC, GotExp, static_cast<unsigned long long>(GotSig), GotPE, GotC1,
+                     S.Exp, static_cast<unsigned long long>(ExpSig), ExpC1);
+      }
     }
   }
 
   // FSCALE overflow/underflow C1 across RC=0..3.
-  auto CheckScale = [](FEXCore::CPU::WasmSoftFloatVector Val, FEXCore::CPU::WasmSoftFloatVector Scale, uint16_t RC,
-                       uint64_t ExpSig, uint16_t ExpSignExp, uint8_t ExpC1) {
+  auto CheckScale = [&](const char* Name, FEXCore::CPU::WasmSoftFloatVector Val, FEXCore::CPU::WasmSoftFloatVector Scale,
+                        uint16_t RC, uint64_t ExpSig, uint16_t ExpSignExp, uint8_t ExpC1) {
     FEXCore::Core::CpuStateFrame Frame {};
     Frame.State.FCW = static_cast<uint16_t>(0x037FU | (RC << 10));
     const auto Out = WafexSoftFloatBinary(&Frame, static_cast<uint32_t>(WasmSoftFloatBinary::Scale), Val, Scale);
-    CHECK((uint64_t {Out[0]} | (uint64_t {Out[1]} << 32)) == ExpSig);
-    CHECK(static_cast<uint16_t>(Out[2]) == ExpSignExp);
-    CHECK(Frame.State.flags[X87FLAG_C1_LOC] == ExpC1);
+    const uint64_t GotSig = uint64_t {Out[0]} | (uint64_t {Out[1]} << 32);
+    const uint16_t GotExp = static_cast<uint16_t>(Out[2]);
+    const uint8_t GotC1 = Frame.State.flags[X87FLAG_C1_LOC];
+    ++g_checks;
+    if (GotSig != ExpSig || GotExp != ExpSignExp || GotC1 != ExpC1) {
+      ++Failures;
+      std::fprintf(stderr, "FAIL FSCALE %s rc=%u got=(%04x:%016llx C1=%u) exp=(%04x:%016llx C1=%u)\n",
+                   Name, RC, GotExp, static_cast<unsigned long long>(GotSig), GotC1,
+                   ExpSignExp, static_cast<unsigned long long>(ExpSig), ExpC1);
+    }
   };
   constexpr uint64_t InfSig = UINT64_C(0x8000000000000000);
   constexpr uint64_t MaxSig = UINT64_C(0xFFFFFFFFFFFFFFFF);
-  CheckScale(MaxNorm, One, 0, InfSig, 0x7FFFU, 1);
-  CheckScale(MaxNorm, One, 1, MaxSig, 0x7FFEU, 0);
-  CheckScale(MaxNorm, One, 2, InfSig, 0x7FFFU, 1);
-  CheckScale(MaxNorm, One, 3, MaxSig, 0x7FFEU, 0);
-  CheckScale(NegMaxNorm, One, 0, InfSig, 0xFFFFU, 1);
-  CheckScale(NegMaxNorm, One, 1, InfSig, 0xFFFFU, 1);
-  CheckScale(NegMaxNorm, One, 2, MaxSig, 0xFFFEU, 0);
-  CheckScale(NegMaxNorm, One, 3, MaxSig, 0xFFFEU, 0);
-  CheckScale(Denorm, NegOne, 0, 0U, 0x0000U, 0);
-  CheckScale(Denorm, NegOne, 2, 1U, 0x0000U, 1);
-  CheckScale(NegDenorm, NegOne, 1, 1U, 0x8000U, 1);
-  CheckScale(NegDenorm, NegOne, 2, 0U, 0x8000U, 0);
+  CheckScale("MaxNorm,+1", MaxNorm, One, 0, InfSig, 0x7FFFU, 1);
+  CheckScale("MaxNorm,+1", MaxNorm, One, 1, MaxSig, 0x7FFEU, 0);
+  CheckScale("MaxNorm,+1", MaxNorm, One, 2, InfSig, 0x7FFFU, 1);
+  CheckScale("MaxNorm,+1", MaxNorm, One, 3, MaxSig, 0x7FFEU, 0);
+  CheckScale("NegMaxNorm,+1", NegMaxNorm, One, 0, InfSig, 0xFFFFU, 1);
+  CheckScale("NegMaxNorm,+1", NegMaxNorm, One, 1, InfSig, 0xFFFFU, 1);
+  CheckScale("NegMaxNorm,+1", NegMaxNorm, One, 2, MaxSig, 0xFFFEU, 0);
+  CheckScale("NegMaxNorm,+1", NegMaxNorm, One, 3, MaxSig, 0xFFFEU, 0);
+  CheckScale("Denorm,-1", Denorm, NegOne, 0, 0U, 0x0000U, 0);
+  CheckScale("Denorm,-1", Denorm, NegOne, 2, 1U, 0x0000U, 1);
+  CheckScale("NegDenorm,-1", NegDenorm, NegOne, 1, 1U, 0x8000U, 1);
+  CheckScale("NegDenorm,-1", NegDenorm, NegOne, 2, 0U, 0x8000U, 0);
 
   // FBSTP C1 and rounding across RC=0..3 (plus out-of-range #IA -> C1=0, PE=0).
-  auto CheckBCD = [](FEXCore::CPU::WasmSoftFloatVector Val, uint16_t RC, uint8_t ExpB0, uint8_t ExpB9,
-                     uint8_t ExpIE, uint8_t ExpPE, uint8_t ExpC1) {
+  auto CheckBCD = [&](const char* Name, FEXCore::CPU::WasmSoftFloatVector Val, uint16_t RC, uint8_t ExpB0,
+                      uint8_t ExpB9, uint8_t ExpIE, uint8_t ExpPE, uint8_t ExpC1) {
     FEXCore::Core::CpuStateFrame Frame {};
     Frame.State.FCW = static_cast<uint16_t>(0x037FU | (RC << 10));
     const auto Out = WafexSoftFloatUnary(&Frame, static_cast<uint32_t>(WasmSoftFloatUnaryOperation::BCDStore), Val);
     const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Out);
-    CHECK(Bytes[0] == ExpB0 && Bytes[9] == ExpB9);
-    CHECK(Frame.State.flags[X87FLAG_IE_LOC] == ExpIE);
-    CHECK(Frame.State.flags[X87FLAG_PE_LOC] == ExpPE);
-    CHECK(Frame.State.flags[X87FLAG_C1_LOC] == ExpC1);
+    const uint64_t InSig = uint64_t {Val[0]} | (uint64_t {Val[1]} << 32);
+    const uint16_t InExp = static_cast<uint16_t>(Val[2]);
+    const uint8_t GotIE = Frame.State.flags[X87FLAG_IE_LOC];
+    const uint8_t GotPE = Frame.State.flags[X87FLAG_PE_LOC];
+    const uint8_t GotC1 = Frame.State.flags[X87FLAG_C1_LOC];
+    ++g_checks;
+    if (Bytes[0] != ExpB0 || Bytes[9] != ExpB9 || GotIE != ExpIE || GotPE != ExpPE || GotC1 != ExpC1) {
+      ++Failures;
+      std::fprintf(stderr,
+                   "FAIL FBSTP %s rc=%u in=%04x:%016llx got=(b0=%02x b9=%02x IE=%u PE=%u C1=%u) "
+                   "exp=(b0=%02x b9=%02x IE=%u PE=%u C1=%u)\n",
+                   Name, RC, InExp, static_cast<unsigned long long>(InSig),
+                   Bytes[0], Bytes[9], GotIE, GotPE, GotC1, ExpB0, ExpB9, ExpIE, ExpPE, ExpC1);
+    }
   };
-  CheckBCD(Half, 0, 0x00U, 0x00U, 0, 1, 0);
-  CheckBCD(Half, 2, 0x01U, 0x00U, 0, 1, 1);
-  CheckBCD(NegHalf, 1, 0x01U, 0x80U, 0, 1, 1);
-  CheckBCD(NegHalf, 2, 0x00U, 0x80U, 0, 1, 0);
-  CheckBCD(OneHalf, 0, 0x02U, 0x00U, 0, 1, 1);
-  CheckBCD(OneHalf, 1, 0x01U, 0x00U, 0, 1, 0);
-  CheckBCD(NegOneHalf, 1, 0x02U, 0x80U, 0, 1, 1);
-  CheckBCD(NegOneHalf, 2, 0x01U, 0x80U, 0, 1, 0);
-  CheckBCD(Denorm, 2, 0x01U, 0x00U, 0, 1, 1);
-  CheckBCD(NegDenorm, 1, 0x01U, 0x80U, 0, 1, 1);
+  CheckBCD("Half", Half, 0, 0x00U, 0x00U, 0, 1, 0);
+  CheckBCD("Half", Half, 2, 0x01U, 0x00U, 0, 1, 1);
+  CheckBCD("NegHalf", NegHalf, 1, 0x01U, 0x80U, 0, 1, 1);
+  CheckBCD("NegHalf", NegHalf, 2, 0x00U, 0x80U, 0, 1, 0);
+  CheckBCD("OneHalf", OneHalf, 0, 0x02U, 0x00U, 0, 1, 1);
+  CheckBCD("OneHalf", OneHalf, 1, 0x01U, 0x00U, 0, 1, 0);
+  CheckBCD("NegOneHalf", NegOneHalf, 1, 0x02U, 0x80U, 0, 1, 1);
+  CheckBCD("NegOneHalf", NegOneHalf, 2, 0x01U, 0x80U, 0, 1, 0);
+  CheckBCD("Denorm", Denorm, 2, 0x01U, 0x00U, 0, 1, 1);
+  CheckBCD("NegDenorm", NegDenorm, 1, 0x01U, 0x80U, 0, 1, 1);
   const auto EdgeBCD = MakeExt80(UINT64_C(0xDE0B6B3A763FFFF8), 0x403AU); // 10^18 - 0.5
-  CheckBCD(EdgeBCD, 0, 0x00U, 0xFFU, 1, 0, 0);
-  CheckBCD(EdgeBCD, 1, 0x99U, 0x00U, 0, 1, 0);
-  CheckBCD(EdgeBCD, 2, 0x00U, 0xFFU, 1, 0, 0);
-  CheckBCD(EdgeBCD, 3, 0x99U, 0x00U, 0, 1, 0);
+  CheckBCD("EdgeBCD", EdgeBCD, 0, 0x00U, 0xFFU, 1, 0, 0);
+  CheckBCD("EdgeBCD", EdgeBCD, 1, 0x99U, 0x00U, 0, 1, 0);
+  CheckBCD("EdgeBCD", EdgeBCD, 2, 0x00U, 0xFFU, 1, 0, 0);
+  CheckBCD("EdgeBCD", EdgeBCD, 3, 0x99U, 0x00U, 0, 1, 0);
+  CHECK(Failures == 0);
 }
 
 int main() {

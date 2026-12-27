@@ -893,7 +893,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatUnary(GuestF
     const X80SoftFloat Original = Src1;
     ScopedSoftFloatState State {FCW, Frame};
     const bool Negative = Src1.Top.Sign;
-    Src1 = X80SoftFloat::FRNDINT(&State.State, Src1);
+    // Call extF80_roundToInt with exact=true so PE and C1 reflect rounding
+    // (X80SoftFloat::FRNDINT passes exact=false and suppresses softfloat_flag_inexact).
+    Src1 = X80SoftFloat(extF80_roundToInt(&State.State, Src1, State.State.roundingMode, true));
     const bool Inexact = (State.State.exceptionFlags & softfloat_flag_inexact) != 0;
     const uint16_t InExp = Original.Top.Exponent & 0x7fffu;
     const uint16_t ResExp = Src1.Top.Exponent & 0x7fffu;
