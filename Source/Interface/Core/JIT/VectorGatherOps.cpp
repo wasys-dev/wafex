@@ -58,6 +58,23 @@ namespace {
     return VectorBits / IndexBits;
   }
 
+  void EmitMaskActiveFromLocal(CodeEmitter::FunctionEmitter& Function, uint32_t MaskLocal, uint32_t ElementBits,
+                               uint8_t DataLane, const char* Operation) {
+    Function.LocalGet(MaskLocal);
+    if (ElementBits == 32) {
+      Require(Function.I32x4ExtractLane(DataLane), "Wasm64 {} could not extract mask lane {}", Operation, DataLane);
+      Function.I32Const(31);
+      Function.I32ShrU();
+      return;
+    }
+
+    Require(Function.I64x2ExtractLane(DataLane), "Wasm64 {} could not extract mask lane {}", Operation, DataLane);
+    Function.I64Const(63);
+    Function.I64ShrU();
+    Function.I64Eqz();
+    Function.I32Eqz();
+  }
+
   void EmitMaskActive(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Mask, uint32_t ElementBits,
                       uint8_t DataLane, const char* Operation) {
     EmitFPRValue(Function, IR, Mask);
@@ -262,7 +279,13 @@ namespace {
                   "Wasm64 restartable gather global data lane {} is outside a 256-bit register",
                   static_cast<uint32_t>(GlobalDataLaneBase) + DataLane);
         }
-        EmitMaskActive(Context.Function, Context.IR, Mask, ElementBits, Lane, Operation);
+        if (Restartable) {
+          // Use the committed mask snapshot reloaded above so a later split
+          // part cannot re-execute lanes cleared by an earlier part.
+          EmitMaskActiveFromLocal(Context.Function, WasmSecondaryVectorLocal, ElementBits, Lane, Operation);
+        } else {
+          EmitMaskActive(Context.Function, Context.IR, Mask, ElementBits, Lane, Operation);
+        }
         Context.Function.If();
         Context.Function.LocalGet(WasmSystemVectorLocal);
 
