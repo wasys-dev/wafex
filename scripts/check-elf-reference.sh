@@ -25,5 +25,11 @@ for name in call multiply division division64 atomic atomicpair bitops strings s
   fi
   cmp "$temporary/$name.native.stdout" "$temporary/$name.wasm.stdout"
   cat "$temporary/$name.wasm.stderr"
+  if [[ $name == shiftflags ]]; then
+    "$compiler" --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none \
+      "$prototype_dir/test/fixtures/elf-avx2-scalar-shift.S" -o "$temporary/avx2-scalar-shift"
+    "$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/avx2-scalar-shift"
+    echo 'AVX2 shared scalar count checks passed'
+  fi
   printf 'ELF %s native and Wasm-block execution agree\n' "$name"
 done
