@@ -260,7 +260,8 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
     return false;
   };
   auto ResolveBaseAndDisp = [&](IR::OrderedNodeWrapper Addr, int8_t ExtraOff,
-                                uint32_t& BaseKeyOut, uint64_t& DispOut) noexcept -> bool {
+                                uint32_t& BaseKeyOut, uint64_t& BaseIDOut,
+                                uint64_t& DispOut) noexcept -> bool {
     uint64_t Total = static_cast<uint64_t>(static_cast<int64_t>(ExtraOff));
     IR::OrderedNodeWrapper Cur = Addr;
     for (int Depth = 0; Depth < 4; ++Depth) {
@@ -269,6 +270,7 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
       }
       if (Cur.IsImmediate()) {
         BaseKeyOut = IR::PhysicalRegister(Cur).Raw;
+        BaseIDOut = (UINT64_C(1) << 32) | static_cast<uint64_t>(BaseKeyOut);
         DispOut = Total;
         return BaseKeyOut != 0;
       }
@@ -293,6 +295,7 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
         return false;
       }
       BaseKeyOut = IR::PhysicalRegister(IR.GetNode(Cur)).Raw;
+      BaseIDOut = (UINT64_C(2) << 32) | static_cast<uint64_t>(Cur.ID().Value);
       DispOut = Total;
       return BaseKeyOut != 0;
     }
@@ -309,8 +312,9 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
     return 0;
   }
   uint32_t BaseKey = 0;
+  uint64_t BaseID = 0;
   uint64_t BaseDisp = 0;
-  if (!ResolveBaseAndDisp(FirstNT->Addr, FirstNT->Offset, BaseKey, BaseDisp)) {
+  if (!ResolveBaseAndDisp(FirstNT->Addr, FirstNT->Offset, BaseKey, BaseID, BaseDisp)) {
     return 0;
   }
 
@@ -342,9 +346,11 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
       break;
     }
     uint32_t NextBaseKey = 0;
+    uint64_t NextBaseID = 0;
     uint64_t NextDisp = 0;
-    if (!ResolveBaseAndDisp(NT->Addr, NT->Offset, NextBaseKey, NextDisp) ||
-        NextBaseKey != BaseKey || NextDisp != BaseDisp + static_cast<uint64_t>(Count) * 16u) {
+    if (!ResolveBaseAndDisp(NT->Addr, NT->Offset, NextBaseKey, NextBaseID, NextDisp) ||
+        NextBaseKey != BaseKey || NextBaseID != BaseID ||
+        NextDisp != BaseDisp + static_cast<uint64_t>(Count) * 16u) {
       break;
     }
     Run[Count++] = {Node, Op, NT};
@@ -359,13 +365,17 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
     ConsumedOut[I] = Run[I].Node;
   }
 
-  // Exact 16-byte alignment check ONCE per (BaseKey, BaseDisp mod 16) run sequence
+  // Exact 16-byte alignment check ONCE per (BaseKey, BaseID, BaseDisp mod 16) run sequence
   // (e.g. glibc __memcpy_sse2_unaligned_erms 4-stream +0x0/+0x1000/+0x2000/+0x3000 movntdq).
   EmitEffectiveAddress(Context, FirstNT->Addr, FirstNT->Offset);
   const uint32_t DispMod16 = static_cast<uint32_t>(BaseDisp) & 15u;
-  if (BaseKey == 0 || Context.VerifiedAlign16BaseKey != BaseKey || Context.VerifiedAlign16DispMod16 != DispMod16) {
+  if (BaseKey == 0 || BaseID == 0 ||
+      Context.VerifiedAlign16BaseKey != BaseKey ||
+      Context.VerifiedAlign16BaseID != BaseID ||
+      Context.VerifiedAlign16DispMod16 != DispMod16) {
     EmitAlignmentCheck(Context, 16);
     Context.VerifiedAlign16BaseKey = BaseKey;
+    Context.VerifiedAlign16BaseID = BaseID;
     Context.VerifiedAlign16DispMod16 = DispMod16;
   }
 
