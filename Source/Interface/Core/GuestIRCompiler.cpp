@@ -7,6 +7,7 @@
 // A non-null destination exists only for the separate CIR trial entry.
 std::vector<uint8_t>* snapshot_cold_destination();
 bool snapshot_cold_probe_active();
+bool snapshot_cold_read_only();
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
 #endif
 #include "Runtime/RuntimeImports.h"
@@ -766,6 +767,7 @@ struct GuestIRCompiler::Impl {
         Input.GuestCodeBytes = *OutDecodedBytes;
         Input.ExpectedGuestInsns = OutDecodedInsns;
         Input.SkipCyclic = true;
+        Input.ReadOnlyMemory = snapshot_cold_read_only();
         // Match the JIT path below. The exporter embeds the constant values,
         // never a compiler-frame address, into the immutable CIR payload.
         if (memory_snapshot() && Thread && Thread->CurrentFrame) {

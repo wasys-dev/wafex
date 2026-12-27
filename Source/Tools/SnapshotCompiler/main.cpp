@@ -304,6 +304,7 @@ static std::unique_ptr<Wafex::GuestIR::GuestIRCompiler> compiler;
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
 static std::vector<uint8_t>* cold_destination;
 static bool cold_probe_active;
+static bool cold_read_only;
 static bool cold_probe_declined;
 static char cold_decline_reason[48];
 static char cold_decline_op_name[48];
@@ -311,6 +312,7 @@ static uint32_t cold_decline_reason_len;
 static uint32_t cold_decline_op_name_len;
 std::vector<uint8_t>* snapshot_cold_destination() { return cold_destination; }
 bool snapshot_cold_probe_active() { return cold_probe_active; }
+bool snapshot_cold_read_only() { return cold_read_only; }
 static uint32_t copy_cold_identifier(char* dst, uint32_t capacity,
                                      const char* src, bool required) {
   if (!capacity) return 0u;
@@ -541,11 +543,12 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
 // Trial only: the caller supplies immutable single-page fixtures with no TF.
 // This is not an authorization interface for executing arbitrary Linux pages.
-static int run_cold_snapshot(bool ProbeOnly) {
+static int run_cold_snapshot(bool ProbeOnly, bool ReadOnly) {
   if (cold_destination) return 2;
   std::vector<uint8_t> bytes;
   cold_destination = &bytes;
   cold_probe_active = ProbeOnly;
+  cold_read_only = ReadOnly;
   cold_probe_declined = false;
   cold_decline_reason[0] = '\0';
   cold_decline_op_name[0] = '\0';
@@ -554,6 +557,7 @@ static int run_cold_snapshot(bool ProbeOnly) {
   struct ResetColdSnapshotState {
     ~ResetColdSnapshotState() {
       cold_probe_active = false;
+      cold_read_only = false;
       cold_probe_declined = false;
       cold_destination = nullptr;
       cold_decline_reason[0] = '\0';
@@ -567,10 +571,13 @@ static int run_cold_snapshot(bool ProbeOnly) {
   return status;
 }
 extern "C" __attribute__((export_name("WafexTryColdSnapshot"))) int try_cold_snapshot() {
-  return run_cold_snapshot(false);
+  return run_cold_snapshot(false, false);
 }
 extern "C" __attribute__((export_name("WafexProbeColdSnapshot"))) int probe_cold_snapshot() {
-  return run_cold_snapshot(true);
+  return run_cold_snapshot(true, false);
+}
+extern "C" __attribute__((export_name("WafexProbeReadOnlyColdSnapshot"))) int probe_read_only_cold_snapshot() {
+  return run_cold_snapshot(true, true);
 }
 #endif
 

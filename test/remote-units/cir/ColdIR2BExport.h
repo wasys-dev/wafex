@@ -155,6 +155,9 @@ struct ColdIR2BExportInput {
   std::vector<std::pair<uint64_t, uint32_t>> BlockGuestInsns {};
   // Optional CpuStateFrame::Pointers.NamedVectorConstants table for inline OP_LOADNAMEDVECTORCONSTANT.
   const void* NamedVectorConstants = nullptr;
+  // Opt-in for callers whose external guest mapping is read-only. Any CIR
+  // block that writes guest data memory is rejected before serialization.
+  bool ReadOnlyMemory = false;
 };
 
 struct ColdIR2BExportResult {

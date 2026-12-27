@@ -244,6 +244,32 @@ struct LoweredBlock {
   bool SawTerm = false;
 };
 
+[[nodiscard]] bool HasGuestMemoryWrite(const LoweredBlock& B) noexcept {
+  // StoreCount/SawStore cover direct, scaled, vector, pair, push, and atomic
+  // lowering. A folded CALL keeps its implicit stack write in HasCallStore /
+  // TermKind after the explicit Push records are removed. Recheck encoded
+  // data-memory write opcodes here so this gate stays correct if accounting
+  // is missed by a future lowering. StorePf/Af/Nzcv/Df update guest flags,
+  // not guest data memory, and deliberately do not match this list.
+  if (B.StoreCount != 0u || B.SawStore || B.HasCallStore ||
+      B.TermKind == static_cast<uint8_t>(Cir3TermKind::CallRel)) {
+    return true;
+  }
+  for (const auto& R : B.Records) {
+    switch (static_cast<Cir3Op>(R.Op)) {
+    case Cir3Op::Store:
+    case Cir3Op::StoreScaled:
+    case Cir3Op::VecStore:
+    case Cir3Op::AtomicRmw:
+    case Cir3Op::Cas:
+      return true;
+    default:
+      break;
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 ColdIR2BExportResult ExportPostRAToCIR2B(
@@ -5729,6 +5755,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
   if (Blocks.size() == 1u || Blocks.size() == 3u) {
     LoweredBlock B0;
     if (auto Err = LowerBlock(0u, false, B0); !Err.has_value()) {
+      if (Input.ReadOnlyMemory && HasGuestMemoryWrite(B0)) {
+        return Reject(Input.EntryRIP, "memory_write_unavailable");
+      }
       const uint32_t EffInsns = (Input.ExpectedGuestInsns > 0u) ? Input.ExpectedGuestInsns : B0.GuestInsns;
       if (EffInsns < kCir3MinGuestInsns || EffInsns > kCir3MaxGuestInsns) return Reject(Input.EntryRIP, "guest_insn_count_invalid");
       if (B0.TermKind == static_cast<uint8_t>(Cir3TermKind::StraightLine) && B0.Records.empty()) return Reject(Input.EntryRIP, "empty_straightline_region");
@@ -5775,6 +5804,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
   for (size_t i = 0; i < NB; ++i) {
     if (auto Err = LowerBlock(i, true, LB[i])) {
       return *Err;
+    }
+    if (Input.ReadOnlyMemory && HasGuestMemoryWrite(LB[i])) {
+      return Reject(Input.EntryRIP, "memory_write_unavailable");
     }
     // Prefer exact per-block instruction count from FrontendDecoder::GetDecodedBlockInfo()
     // when matched uniquely by EntryRIP + CodeBlock::GuestEntryOffset across real

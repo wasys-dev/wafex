@@ -8,8 +8,11 @@ const [normalPath, trialPath, interpreterPath] = process.argv.slice(2);
 const load = path => new WebAssembly.Module(readFileSync(path));
 assert(!WebAssembly.Module.exports(load(normalPath)).some(e => e.name==='WafexTryColdSnapshot'));
 assert(!WebAssembly.Module.exports(load(normalPath)).some(e => e.name==='WafexProbeColdSnapshot'));
+assert(!WebAssembly.Module.exports(load(normalPath)).some(e => e.name==='WafexProbeReadOnlyColdSnapshot'));
 assert(WebAssembly.Module.exports(load(trialPath)).some(e => e.name==='WafexProbeColdSnapshot'),
   'experimental compiler is missing WafexProbeColdSnapshot');
+assert(WebAssembly.Module.exports(load(trialPath)).some(e => e.name==='WafexProbeReadOnlyColdSnapshot'),
+  'experimental compiler is missing WafexProbeReadOnlyColdSnapshot');
 const compiler = createSnapshotCompiler(load(trialPath), {
   dispatch:true, memoryProvider:'external', externalProfile:'general', mem32Table32:true,
 });
@@ -52,6 +55,29 @@ try {
   const acceptedProbe = compiler.compile(fixtures[0][1], Buffer.from(fixtures[0][2], 'hex'), 8, 8192,
     {coldTrial:true,coldProbe:true});
   assert(acceptedProbe.coldIR && !acceptedProbe.block, 'successful cold probe did not return CIR');
+
+  const storePc = 0x4000c0n;
+  const storeBytes = Buffer.from('488907c3', 'hex'); // mov [rdi], rax; ret
+  const ordinaryStoreProbe = compiler.compile(storePc, storeBytes, 2, 8192,
+    {coldTrial:true,coldProbe:true});
+  assert(ordinaryStoreProbe.coldIR && !ordinaryStoreProbe.block,
+    'ordinary probe should still export CIR containing a store');
+  assert.throws(() => compiler.compile(storePc, storeBytes, 2, 8192,
+    {coldTrial:true,coldReadOnly:true}), /coldReadOnly requires coldProbe:true/);
+  const readOnlyStoreProbe = compiler.compile(storePc, storeBytes, 2, 8192,
+    {coldTrial:true,coldProbe:true,coldReadOnly:true});
+  assert.equal(readOnlyStoreProbe.coldDeclined, true,
+    'read-only cold probe should decline a block containing a store');
+  assert.equal(readOnlyStoreProbe.rejectReason, 'memory_write_unavailable');
+  const ordinaryStoreProbeAfter = compiler.compile(storePc, storeBytes, 2, 8192,
+    {coldTrial:true,coldProbe:true});
+  assert(ordinaryStoreProbeAfter.coldIR && !ordinaryStoreProbeAfter.block,
+    'read-only probe state must reset before the next ordinary probe');
+  console.log('CIR_READONLY_STORE_PROBE_OK', JSON.stringify({
+    ordinaryDecoded:ordinaryStoreProbe.telemetry.decoded,
+    declined:readOnlyStoreProbe.rejectReason,
+    ordinaryAfterDecoded:ordinaryStoreProbeAfter.telemetry.decoded,
+  }));
 
   assert.throws(() => compiler.compile(0x400100n, Uint8Array.of(0x90), 1, 8192, {coldProbe:true}),
     /coldProbe requires coldTrial:true/);

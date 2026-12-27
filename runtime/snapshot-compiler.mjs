@@ -236,12 +236,14 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   const markerBatchProtocol=typeof e.WafexCompileSnapshot==='function' &&
     e.WafexCompileSnapshot.length===1;
   const api = {
-    compile(address, snapshot, limit, memoryPages, {tailChaining=false, coldTrial=false, coldProbe=false, mem32Table32: callMem32=mem32Table32,
+    compile(address, snapshot, limit, memoryPages, {tailChaining=false, coldTrial=false, coldProbe=false, coldReadOnly=false, mem32Table32: callMem32=mem32Table32,
       hoistFastMem: callHoist=hoistFastMem, elideStraightlineBudgetCheck: callElideBudget=elideStraightlineBudgetCheck,
       multiblock: callMultiblock=multiblock, inlineTlb: callInlineTlb=inlineTlb, compat32: callCompat32=compat32, branchPage: callBranchPage=branchPage}={}) {
       assert(!closed && !busy);
       assert(typeof coldProbe === 'boolean');
+      assert(typeof coldReadOnly === 'boolean');
       assert(!coldProbe || coldTrial === true, 'coldProbe requires coldTrial:true');
+      assert(!coldReadOnly || coldProbe === true, 'coldReadOnly requires coldProbe:true');
       if (coldTrial) {
         assert(typeof e.WafexTryColdSnapshot==='function' && dispatch &&
           memoryProvider==='external' && generalExternal && captureMarkers &&
@@ -249,6 +251,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
           'cold trial requires an experimental compiler and immutable single-page x86-64 fixture');
         assert(!coldProbe || typeof e.WafexProbeColdSnapshot==='function',
           'coldProbe requires an experimental compiler with WafexProbeColdSnapshot');
+        assert(!coldReadOnly || typeof e.WafexProbeReadOnlyColdSnapshot==='function',
+          'coldReadOnly requires an experimental compiler with WafexProbeReadOnlyColdSnapshot');
       }
       assert(typeof tailChaining === 'boolean');
       assert(typeof callMem32 === 'boolean');
@@ -292,7 +296,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       busy=true;
       let inWasm = true;
       try {
-        const status=coldTrial ? (coldProbe ? e.WafexProbeColdSnapshot() : e.WafexTryColdSnapshot()) : markerBatchExpected
+        const status=coldTrial ? (coldProbe ? (coldReadOnly ? e.WafexProbeReadOnlyColdSnapshot() : e.WafexProbeColdSnapshot()) : e.WafexTryColdSnapshot()) : markerBatchExpected
           ? e.WafexCompileSnapshot(0x4d430001)
           : e.WafexCompileSnapshot();
         if (status===0 || status===4 || (coldTrial && status===6) || (coldProbe && status===7)) inWasm = false;
