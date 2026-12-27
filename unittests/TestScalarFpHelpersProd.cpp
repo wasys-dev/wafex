@@ -1097,7 +1097,7 @@ void TestX87FldFromFloat32And64() {
   };
   struct FldFrameSnapshot {
     struct {
-      uint8_t flags[FEXCore::X86State::NUM_EFLAG_BITS] {};
+      uint8_t flags[sizeof(FEXCore::Core::CPUState::flags)] {};
     } State;
   };
   struct FldResult {
@@ -1106,7 +1106,7 @@ void TestX87FldFromFloat32And64() {
   };
   auto CaptureFlags = [](const FEXCore::Core::CpuStateFrame& Frame) -> FldFrameSnapshot {
     FldFrameSnapshot Res {};
-    for (size_t i = 0; i < FEXCore::X86State::NUM_EFLAG_BITS; ++i) {
+    for (size_t i = 0; i < sizeof(FEXCore::Core::CPUState::flags); ++i) {
       Res.State.flags[i] = Frame.State.flags[i];
     }
     return Res;
