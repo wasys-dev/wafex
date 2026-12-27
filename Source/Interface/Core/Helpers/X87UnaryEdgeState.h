@@ -56,23 +56,30 @@ inline bool CheckUnaryOperandPreconditions(FEXCore::Core::CpuStateFrame* Frame, 
 }
 
 // Maps SoftFloat-3e exceptionFlags (inexact=1, underflow=2, overflow=4,
-// infinite=8, invalid=16) to x87 ES/B if any raised bit is unmasked in FCW.
+// infinite=8, invalid=16) to sticky x87 FSW flags and ES/B if any raised bit
+// is unmasked in FCW. Idempotent with ScopedSoftFloatState on wasm64 and
+// ensures host builds (e.g. WasmIRProbe) also record ZE/OE/UE/PE.
 inline bool SignalSoftFloatUnmasked(FEXCore::Core::CpuStateFrame* Frame, uint16_t FCW, uint8_t SoftFloatFlags) noexcept {
   using namespace FEXCore::X86State;
   uint16_t X87MaskBits = 0;
   if ((SoftFloatFlags & 16u) != 0) {
+    Frame->State.flags[X87FLAG_IE_LOC] = 1;
     X87MaskBits |= 0x0001u;
   }
   if ((SoftFloatFlags & 8u) != 0) {
+    Frame->State.flags[X87FLAG_ZE_LOC] = 1;
     X87MaskBits |= 0x0004u;
   }
   if ((SoftFloatFlags & 4u) != 0) {
+    Frame->State.flags[X87FLAG_OE_LOC] = 1;
     X87MaskBits |= 0x0008u;
   }
   if ((SoftFloatFlags & 2u) != 0) {
+    Frame->State.flags[X87FLAG_UE_LOC] = 1;
     X87MaskBits |= 0x0010u;
   }
   if ((SoftFloatFlags & 1u) != 0) {
+    Frame->State.flags[X87FLAG_PE_LOC] = 1;
     X87MaskBits |= 0x0020u;
   }
   if ((X87MaskBits & ~FCW) != 0) {
