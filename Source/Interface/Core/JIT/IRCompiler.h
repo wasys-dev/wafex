@@ -474,7 +474,8 @@ namespace Wasm64 {
                             bool HasLocalBudget = false, bool HasDeferredSyscallR11 = false,
                             WasmFastMemTracker* FastMem = nullptr, bool IsReturnExit = false,
                             fextl::vector<size_t>* TailProbeRelocs = nullptr,
-                            WasmPrivateGlobalMICTracker* PrivateGlobalMIC = nullptr);
+                            WasmPrivateGlobalMICTracker* PrivateGlobalMIC = nullptr,
+                            bool IsIndirectCallExit = false);
 
   using BlockIndexMap = fextl::unordered_map<uint32_t, uint32_t>;
   using SpillLocalMap = fextl::unordered_map<uint64_t, uint32_t>;
