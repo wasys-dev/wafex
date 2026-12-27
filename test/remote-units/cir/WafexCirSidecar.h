@@ -198,6 +198,18 @@ struct WafexCirSidecarStats {
     uint64_t ghost_clears;
 };
 
+/* Experimental per-guest-PC committed CIR3 measurement. Kept separate from
+ * the long-standing sidecar counters and disabled by WafexCirSidecarInit. */
+struct WafexCirExecRangeStats {
+    uint32_t enabled;
+    uint32_t pad0;
+    uint64_t start_pc; /* Inclusive. */
+    uint64_t end_pc;   /* Exclusive. */
+    uint64_t cir3_blocks;
+    uint64_t guest_insns;
+    uint64_t vector_alu_blocks;
+};
+
 /* H3 W353 bounded handoff trace ring (exact before/after PC/budget/retired). */
 #define WAFEX_CIR_TRACE_CAP 64u
 enum WafexCirTraceKind {
@@ -272,6 +284,8 @@ struct WafexCirSidecar {
     uint32_t ghost_count;
     uint8_t ghost_way_next[WAFEX_CIR_GHOST_SET_COUNT];
     struct WafexCirGhostHeat ghost_heat[WAFEX_CIR_GHOST_CAP];
+    /* Appended experimental telemetry; existing member offsets stay stable. */
+    struct WafexCirExecRangeStats exec_range_stats;
 };
 
 static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
@@ -765,6 +779,25 @@ static inline int WafexCirSidecarSetGhostEnabled(
     if (sc->ghost_enabled == enabled) return 1;
     sc->ghost_enabled = enabled;
     if (!enabled) wafex_cir_ghost_clear(sc);
+    return 1;
+}
+
+/* Opt-in measurement is independently range-scoped; each setter call clears
+ * its counts. Changing it during the sensitive JIT window is refused. */
+static inline int WafexCirSidecarSetExecRangeStats(
+    struct WafexCirSidecar *sc, uint32_t enabled,
+    uint64_t start_pc, uint64_t end_pc) {
+    if (!sc || enabled > 1u || (enabled && start_pc >= end_pc) ||
+        sc->compile_window_open || sc->jit_busy) {
+        return 0;
+    }
+    sc->exec_range_stats.enabled = enabled;
+    sc->exec_range_stats.pad0 = 0u;
+    sc->exec_range_stats.start_pc = start_pc;
+    sc->exec_range_stats.end_pc = end_pc;
+    sc->exec_range_stats.cir3_blocks = 0ULL;
+    sc->exec_range_stats.guest_insns = 0ULL;
+    sc->exec_range_stats.vector_alu_blocks = 0ULL;
     return 1;
 }
 
@@ -1398,6 +1431,76 @@ static inline int wafex_cir_try_strict_rebind(
     return 1;
 }
 
+/* CIR3 is a single-basic-block stream of fixed 16-byte records. This
+ * conservative classifier recognizes vector arithmetic/logical/compare,
+ * lane-permute, extract/align, crypto/table, and vector shift operations.
+ * Loads, stores, moves, scalar conversions, and scalar-result extracts do not
+ * count as vector ALU. The blob is already accepted by CIR3 execution, but
+ * these bounds keep telemetry fail-closed if a test exec_fn is substituted. */
+static inline int wafex_cir3_blob_has_vector_alu(
+    const struct WafexCirSidecarRecord *rec) {
+    if (!rec || rec->format != WAFEX_CIR_FMT_CIR3 ||
+        rec->blob_len < (uint32_t)WAFEX_CIR3_HEADER_BYTES ||
+        rec->blob_len > WAFEX_CIR_SIDECAR_BLOB_MAX ||
+        rec->blob[0] != 'C' || rec->blob[1] != 'I' ||
+        rec->blob[2] != 'R' || rec->blob[3] != '3' ||
+        wafex_cir_rd32(rec->blob + 4u) != rec->blob_len) {
+        return 0;
+    }
+    const uint32_t rec_count = wafex_cir_rd32(rec->blob + 36u);
+    if (rec_count > (uint32_t)WAFEX_CIR3_MAX_RECORDS ||
+        (uint32_t)WAFEX_CIR3_HEADER_BYTES +
+                rec_count * (uint32_t)WAFEX_CIR3_RECORD_BYTES != rec->blob_len) {
+        return 0;
+    }
+    for (uint32_t i = 0u; i < rec_count; ++i) {
+        const uint8_t *oprec = rec->blob + (size_t)WAFEX_CIR3_HEADER_BYTES +
+            (size_t)i * (size_t)WAFEX_CIR3_RECORD_BYTES;
+        switch (oprec[0]) {
+        case WAFEX_CIR3_OP_VEC_XOR:
+        case WAFEX_CIR3_OP_VEC_AND:
+        case WAFEX_CIR3_OP_VEC_OR:
+        case WAFEX_CIR3_OP_VEC_ZIP_LO:
+        case WAFEX_CIR3_OP_VEC_ZIP_HI:
+        case WAFEX_CIR3_OP_VEC_CMPEQ_B:
+        case WAFEX_CIR3_OP_VEC_ADD_I:
+        case WAFEX_CIR3_OP_VEC_SUB_I:
+        case WAFEX_CIR3_OP_VEC_EXTR:
+        case WAFEX_CIR3_OP_VEC_BSL:
+        case WAFEX_CIR3_OP_VEC_SHIFT_I:
+            return 1;
+        case WAFEX_CIR3_OP_VEC_ALU_EXT:
+            /* fm 90/91 are vector immediates, not an ALU operation. */
+            if (oprec[5] < 90u) return 1;
+            break;
+        default:
+            break;
+        }
+    }
+    return 0;
+}
+
+/* Called only from TryExec's committed-success branch. CIR3 must report the
+ * full guest instruction count: a partial test executor result is excluded. */
+static inline void wafex_cir_note_committed_range_success(
+    struct WafexCirSidecar *sc,
+    const struct WafexCirSidecarRecord *rec,
+    uint64_t guest_pc,
+    uint32_t completed_insns) {
+    if (!sc || !rec) return;
+    struct WafexCirExecRangeStats *m = &sc->exec_range_stats;
+    if (!m->enabled ||
+        rec->source_kind != WAFEX_CIR_SRC_REAL_FEX_IR ||
+        rec->format != WAFEX_CIR_FMT_CIR3 ||
+        completed_insns == 0u || completed_insns != rec->guest_insns ||
+        guest_pc < m->start_pc || guest_pc >= m->end_pc) {
+        return;
+    }
+    ++m->cir3_blocks;
+    m->guest_insns += completed_insns;
+    if (wafex_cir3_blob_has_vector_alu(rec)) ++m->vector_alu_blocks;
+}
+
 /* Called directly by SnapshotDispatch.c on every real block entry after a
  * persistent JIT cache miss (covers ordinary CALL/JMP/loop transitions!). */
 static inline enum WafexCirStepResult WafexCirSidecarTryExec(
@@ -1542,6 +1645,10 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
             ++sc->stats.blocks_executed;
             sc->stats.insns_executed += cres.completed_insns;
         }
+        /* Independent opt-in measurement. This runs only after the CIR result
+         * and SnapshotFrame/guest retirement state were committed above. */
+        wafex_cir_note_committed_range_success(
+            sc, rec, tr_b_pc, cres.completed_insns);
         /* Drain post-retire invalidations, eagerly detach stale entry, and re-poll IRQ. */
         uint64_t a2 = 0ULL, g2 = 0ULL, e2 = 0ULL;
         if (!sc->auth.sync_and_get_epoch(sc->auth.ctx, &a2, &g2, &e2) ||

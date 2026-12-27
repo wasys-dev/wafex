@@ -61,6 +61,8 @@ case "$lane" in
     check rebind
     build heat "$tests/eviction-heat.c" "${inc[@]}"
     check heat
+    build exec-range "$tests/exec-range.c" "${inc[@]}"
+    check exec-range
     build execute "$core/Interpreter/ColdIR2BExecute.c" "${inc[@]}"
     build dispatch "$core/Dispatcher/SnapshotDispatch.c" "${inc[@]}"
     for src in "$tests"/abi10_cir_*.c "$tests"/H3-*.c "$tests"/H3-*.cpp "$tests/w357_w358_check.cpp"; do
