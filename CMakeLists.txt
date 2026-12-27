@@ -1436,6 +1436,14 @@ if(_wafex_top_fex)
       "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
     target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
 
+    option(WAFEX_BUILD_OPTIN_READSPAN_TEST "Build opt-in TestReadSpanCoalesceProd against production MemoryOps.cpp" OFF)
+    if(WAFEX_BUILD_OPTIN_READSPAN_TEST)
+      add_executable(TestReadSpanCoalesceProd unittests/TestReadSpanCoalesceProd.cpp)
+      target_include_directories(TestReadSpanCoalesceProd PRIVATE
+        "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
+      target_link_libraries(TestReadSpanCoalesceProd PRIVATE WafexGuestIR)
+    endif()
+
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/GuestELFProbe")
   endif()
   if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")

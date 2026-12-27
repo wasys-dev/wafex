@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "PureStoreSpanProbe.h"
+#include "ReadSpanCoalesce.h"
 
 namespace FEXCore::CPU::Wasm64 {
 
@@ -703,6 +704,24 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     return std::nullopt;
   };
 
+  // Z2 W379/W381/W393 (opt-in default-OFF; 0 or undefined = zero behavioral change):
+  // wires PlanSeqReadSpan() and EmitInlineSeqReadSpanProbe() into Plan64BitSpan()
+  // and Emit64BitSpanProbe() for sequential read-only spans (Perms&1), preserving
+  // strict RW=3 writes, InvalidateVerifiedSpansForDelta(), and exact page-crossing
+  // byte-by-byte `#PF` fallback.
+#if defined(WAFEX_ENABLE_READ_SPAN_COALESCE) && WAFEX_ENABLE_READ_SPAN_COALESCE
+  std::array<SeqReadOp, 32> SeqReadOps {};
+  uint32_t SeqReadOpCount = 0;
+  bool SeqReadOpOverflow = false;
+  auto RecordSeqReadOp = [&](SeqReadOpKind Kind, uint32_t BaseLoc, int32_t Disp, uint32_t Width, int32_t Imm) noexcept {
+    if (SeqReadOpCount < SeqReadOps.size()) {
+      SeqReadOps[SeqReadOpCount++] = SeqReadOp {Kind, BaseLoc, Disp, Width, Imm};
+    } else {
+      SeqReadOpOverflow = true;
+    }
+  };
+#endif
+
   // Resolve PriorAligns against the pre-span Exprs snapshot before the scan
   // loop below reuses scratch temp registers (e.g. movaps 0x20/0x30(%rsi)).
   for (uint32_t I = 0; I < PriorAlignCount; ++I) {
@@ -784,6 +803,22 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     if (IsVector) {
       VectorMask |= (1U << Count);
     }
+#if defined(WAFEX_ENABLE_READ_SPAN_COALESCE) && WAFEX_ENABLE_READ_SPAN_COALESCE
+    if (IsWrite) {
+      // Never weaken writes or allow rsp-self-coalescing; non-aliasing rsp spills
+      // are allowed only when Stream0 is a read-only non-rsp base.
+      if (Context.HasHoistedStackPage && Expr.BaseLocal == Context.StackBaseLocal &&
+          Expr.IndexLocal == UINT32_MAX) {
+        RecordSeqReadOp(SeqReadOpKind::RspSpill, Expr.BaseLocal, Expr.Offset, Width, 0);
+      } else {
+        RecordSeqReadOp(SeqReadOpKind::AliasOrHazard, Expr.BaseLocal, Expr.Offset, Width, 0);
+      }
+    } else if (StreamIdx == 0 && Expr.IndexLocal == UINT32_MAX && Expr.BaseLocal != UINT32_MAX) {
+      RecordSeqReadOp(SeqReadOpKind::BaseRead, Expr.BaseLocal, Expr.Offset, Width, 0);
+    } else {
+      RecordSeqReadOp(SeqReadOpKind::OtherRead, Expr.BaseLocal, Expr.Offset, Width, 0);
+    }
+#endif
     ++Count;
     return true;
   };
@@ -903,13 +938,24 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
             TryGetExtGPRIndex(IR.GetOp<IR::IROp_LoadContext>(Node)->Offset, Op->Size).has_value())) {
         break;
       }
-      const int DestSlot = SlotForReg(IR::PhysicalRegister {Node});
+      const IR::PhysicalRegister DestReg {Node};
+      const int DestSlot = SlotForReg(DestReg);
       if (DestSlot >= 0) {
         if (auto Derived = DeriveFromOp(Exprs, Node, Op)) {
           Exprs[DestSlot] = *Derived;
         } else {
           Exprs[DestSlot] = {};
         }
+#if defined(WAFEX_ENABLE_READ_SPAN_COALESCE) && WAFEX_ENABLE_READ_SPAN_COALESCE
+        // Record BaseAddImm ONLY when an in-place OP_ADD/OP_SUB mutates Stream0.Base itself
+        // (never when deriving a scratch temp like `tmp = rdx + 1`).
+        if ((Op->Op == IR::OP_ADD || Op->Op == IR::OP_SUB) &&
+            Stream0.Count > 0 && Stream0.BaseLocal != UINT32_MAX &&
+            !DestReg.IsInvalid() && LocalForRegister(DestReg) == Stream0.BaseLocal) {
+          RecordSeqReadOp(SeqReadOpKind::BaseAddImm, Stream0.BaseLocal, 0, 0,
+                          Exprs[DestSlot].Valid() ? Exprs[DestSlot].Offset : 0);
+        }
+#endif
       }
       continue;
     }
@@ -1126,6 +1172,27 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
   for (uint32_t I = 0; I < Count; ++I) {
     Span.Offsets[I] -= (StreamMask & (1U << I)) ? Stream1.Low : Stream0.Low;
   }
+#if defined(WAFEX_ENABLE_READ_SPAN_COALESCE) && WAFEX_ENABLE_READ_SPAN_COALESCE
+  if (!Stream0.HasWrite && Stream0.HasRead && Stream0.IndexLocal == UINT32_MAX &&
+      Stream0.BaseLocal != UINT32_MAX && SeqReadOpCount >= 2u) {
+    if (SeqReadOpOverflow) {
+      Span.Count = 0;
+      Span.ElidedAlignCount = 0;
+      return std::nullopt;
+    }
+    const auto SeqPlan = PlanSeqReadSpan(
+      Stream0.BaseLocal,
+      Context.HasHoistedStackPage ? Context.StackBaseLocal : UINT32_MAX,
+      SeqReadOps.data(), SeqReadOpCount,
+      /*AllowBaseAdvance=*/false,
+      /*AllowRspSpills=*/Context.HasHoistedStackPage);
+    if (!SeqPlan.Valid && SeqPlan.StoppedAtHazard) {
+      Span.Count = 0;
+      Span.ElidedAlignCount = 0;
+      return std::nullopt;
+    }
+  }
+#endif
   return Planned64BitSpan {Stream0, Stream1};
 }
 
@@ -1646,6 +1713,21 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
       Fn.Else();
         if (IsPureStore) {
           EmitWriteOnlySpanCheck(WasmMemFastAddrLocal, DestLocal);
+#if defined(WAFEX_ENABLE_READ_SPAN_COALESCE) && WAFEX_ENABLE_READ_SPAN_COALESCE
+        } else if (const int64_t SpanLen = static_cast<int64_t>(S.High) - static_cast<int64_t>(S.Low);
+                   !S.HasWrite && S.HasRead && SpanLen > 0 &&
+                   SpanLen <= static_cast<int64_t>(WasmMemoryPageSize)) {
+          Context.InvalidateVerifiedSpansForDelta(DestLocal);
+          EmitInlineSeqReadSpanProbe(Fn, WasmMemFastAddrLocal,
+                                     static_cast<uint32_t>(SpanLen),
+                                     DestLocal, WasmPageCacheLocal, WasmMemorySeqReadTagLocal);
+          if (SlowBranchDepth.has_value()) {
+            Fn.LocalGet(DestLocal);
+            Fn.I64Eqz();
+            Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                    "Wasm64 stack-page inline read-span probe could not branch to slow arm");
+          }
+#endif
         } else {
           Fn.LocalGet(WasmMemFastAddrLocal);
           Fn.I64Const(static_cast<int64_t>(MaxOffset));
@@ -1678,6 +1760,22 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
     }
     if (IsPureStore) {
       EmitWriteOnlySpanCheck(WasmMemFastAddrLocal, DestLocal);
+#if defined(WAFEX_ENABLE_READ_SPAN_COALESCE) && WAFEX_ENABLE_READ_SPAN_COALESCE
+    } else if (const int64_t SpanLen = static_cast<int64_t>(S.High) - static_cast<int64_t>(S.Low);
+               !S.HasWrite && S.HasRead && SpanLen > 0 &&
+               SpanLen <= static_cast<int64_t>(WasmMemoryPageSize)) {
+      Fn.LocalSet(WasmMemFastAddrLocal);
+      Context.InvalidateVerifiedSpansForDelta(DestLocal);
+      EmitInlineSeqReadSpanProbe(Fn, WasmMemFastAddrLocal,
+                                 static_cast<uint32_t>(SpanLen),
+                                 DestLocal, WasmPageCacheLocal, WasmMemorySeqReadTagLocal);
+      if (SlowBranchDepth.has_value()) {
+        Fn.LocalGet(DestLocal);
+        Fn.I64Eqz();
+        Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                "Wasm64 fallback inline read-span probe could not branch to slow arm");
+      }
+#endif
     } else {
       Fn.I64Const(MaxOffset);
       Fn.LocalGet(WasmPageCacheLocal);

@@ -46,9 +46,9 @@ case "$lane" in
     check fill
     build registers "$tests/test_w374_w380.cpp"
     check registers
-    build read-off "$tests/test_w379_w381.cpp" -I"$tests/include"
+    build read-off "$tests/test_w379_w381.cpp" -I"$core/JIT" -ISource -DWAFEX_ENABLE_READ_SPAN_COALESCE=0
     check read-off
-    build read-on "$tests/test_w379_w381.cpp" -I"$tests/include" -DWAFEX_ENABLE_READ_SPAN_COALESCE
+    build read-on "$tests/test_w379_w381.cpp" -I"$core/JIT" -ISource -DWAFEX_ENABLE_READ_SPAN_COALESCE=1
     check read-on ;;
   cir)
     inc=(-I"$tests/cir" -I"$core/Runtime" -DWAFEX_EXPERIMENTAL_CIR_SIDECAR=1 -Wno-unused-function)
