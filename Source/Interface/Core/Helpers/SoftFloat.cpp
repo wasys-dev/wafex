@@ -108,7 +108,9 @@ namespace {
     }
     if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
       ScopedSoftFloatState State {FCW, Frame, true};
-      return X80SoftFloat(extF80_add(&State.State, X80SoftFloat(ToGuestVector(Left)), X80SoftFloat(ToGuestVector(Right))));
+      const GuestVector Result = X80SoftFloat(extF80_add(&State.State, X80SoftFloat(ToGuestVector(Left)), X80SoftFloat(ToGuestVector(Right))));
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+      return Result;
     }
     const uint8_t XSign = SignExt80(Left);
     const uint8_t YSign = SignExt80(Right);
@@ -154,7 +156,9 @@ namespace {
     const float128_t Src1_d = X80Left.ToFMax(&State.State);
     const float128_t Src2_d = X80Right.ToFMax(&State.State);
     const float128_t Tmp = f128_mul(&State.State, Src2_d, cephes_f128_log2l(Src1_d));
-    return X80SoftFloat(&State.State, Tmp);
+    const GuestVector Result = X80SoftFloat(&State.State, Tmp);
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+    return Result;
   }
 
   GuestVector EvalFyl2xp1(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
@@ -165,7 +169,9 @@ namespace {
     }
     if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
       ScopedSoftFloatState State {FCW, Frame, true};
-      return X80SoftFloat(extF80_add(&State.State, X80SoftFloat(ToGuestVector(Left)), X80SoftFloat(ToGuestVector(Right))));
+      const GuestVector Result = X80SoftFloat(extF80_add(&State.State, X80SoftFloat(ToGuestVector(Left)), X80SoftFloat(ToGuestVector(Right))));
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+      return Result;
     }
     if (IsZeroExt80(Left)) {
       if (IsInfExt80(Right)) {
@@ -221,7 +227,9 @@ namespace {
     const float128_t Src1_d = Shifted.ToFMax(&State.State);
     const float128_t Src2_d = X80Right.ToFMax(&State.State);
     const float128_t Tmp = f128_mul(&State.State, Src2_d, cephes_f128_log2l(Src1_d));
-    return X80SoftFloat(&State.State, Tmp);
+    const GuestVector Result = X80SoftFloat(&State.State, Tmp);
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+    return Result;
   }
 
   GuestVector EvalAtan(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
@@ -232,7 +240,12 @@ namespace {
     }
     if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
       ScopedSoftFloatState State {FCW, Frame, true};
-      return X80SoftFloat(extF80_add(&State.State, X80SoftFloat(ToGuestVector(Left)), X80SoftFloat(ToGuestVector(Right))));
+      const GuestVector Result = X80SoftFloat(extF80_add(&State.State, X80SoftFloat(ToGuestVector(Left)), X80SoftFloat(ToGuestVector(Right))));
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+      return Result;
+    }
+    if (IsDenormalExt80(Left) || IsDenormalExt80(Right)) {
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
     }
     const uint8_t YSign = SignExt80(Left);
     const uint8_t XSign = SignExt80(Right);
@@ -277,7 +290,9 @@ namespace {
     const float128_t Src1_d = X80Left.ToFMax(&State.State);
     const float128_t Src2_d = X80Right.ToFMax(&State.State);
     const float128_t Tmp = cephes_f128_atan2l(Src1_d, Src2_d);
-    return X80SoftFloat(&State.State, Tmp);
+    const GuestVector Result = X80SoftFloat(&State.State, Tmp);
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+    return Result;
   }
 
   bool IsOrderedExt80(WasmSoftFloatVector Value) {
@@ -295,6 +310,7 @@ namespace {
       ScopedSoftFloatState State {ControlWord, Frame, true};
       const X80SoftFloat Res(extF80_mul(&State.State, X80SoftFloat(L.Sign, L.Exponent, L.Significand),
                                         X80SoftFloat(R.Sign, R.Exponent, R.Significand)));
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, ControlWord, State.State.exceptionFlags);
       return X87Scale::Ext80Value {Res.Top.Sign, Res.Top.Exponent, Res.Significand};
     };
     const X87Scale::Ext80Value Out = X87Scale::ScaleExt80(Frame, FCW, Value, Scale, Mul);
