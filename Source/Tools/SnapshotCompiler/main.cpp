@@ -299,7 +299,11 @@ extern "C" void send_result(const void*, size_t, uint32_t, uint32_t, uint32_t, u
 static std::unique_ptr<Wafex::GuestIR::GuestIRCompiler> compiler;
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
 static std::vector<uint8_t>* cold_destination;
+static bool cold_probe_active;
+static bool cold_probe_declined;
 std::vector<uint8_t>* snapshot_cold_destination() { return cold_destination; }
+bool snapshot_cold_probe_active() { return cold_probe_active; }
+void snapshot_mark_cold_declined() { cold_probe_declined = true; }
 #endif
 
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
@@ -430,6 +434,15 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     marker_batch_active = false;
     return 5;
   }
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  // Preserve NeedPage and branch-page retries above. Status 7 is reserved for
+  // a probe that reached PostRA but could not export CIR3; it has no Wasm
+  // result payload and must not be confused with a compilation error.
+  if (cold_probe_active && cold_probe_declined) {
+    marker_batch_active = false;
+    return 7;
+  }
+#endif
   const auto& t = out.Telemetry;
   const bool need_x86_markers = isa == WafexGuestIsaX86_64 && memory_snapshot() && !multiblock;
   const bool missing_reads = isa == WafexGuestIsaX86_64 && !reads;
@@ -480,13 +493,27 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
 // Trial only: the caller supplies immutable single-page fixtures with no TF.
 // This is not an authorization interface for executing arbitrary Linux pages.
-extern "C" __attribute__((export_name("WafexTryColdSnapshot"))) int try_cold_snapshot() {
+static int run_cold_snapshot(bool ProbeOnly) {
   if (cold_destination) return 2;
   std::vector<uint8_t> bytes;
   cold_destination = &bytes;
+  cold_probe_active = ProbeOnly;
+  cold_probe_declined = false;
+  struct ResetColdSnapshotState {
+    ~ResetColdSnapshotState() {
+      cold_probe_active = false;
+      cold_destination = nullptr;
+    }
+  };
+  [[maybe_unused]] ResetColdSnapshotState Reset;
   const int status = compile_request(0u);
-  cold_destination = nullptr;
   return status;
+}
+extern "C" __attribute__((export_name("WafexTryColdSnapshot"))) int try_cold_snapshot() {
+  return run_cold_snapshot(false);
+}
+extern "C" __attribute__((export_name("WafexProbeColdSnapshot"))) int probe_cold_snapshot() {
+  return run_cold_snapshot(true);
 }
 #endif
 

@@ -7,6 +7,9 @@ import {runCirCases} from './execute.mjs';
 const [normalPath, trialPath, interpreterPath] = process.argv.slice(2);
 const load = path => new WebAssembly.Module(readFileSync(path));
 assert(!WebAssembly.Module.exports(load(normalPath)).some(e => e.name==='WafexTryColdSnapshot'));
+assert(!WebAssembly.Module.exports(load(normalPath)).some(e => e.name==='WafexProbeColdSnapshot'));
+assert(WebAssembly.Module.exports(load(trialPath)).some(e => e.name==='WafexProbeColdSnapshot'),
+  'experimental compiler is missing WafexProbeColdSnapshot');
 const compiler = createSnapshotCompiler(load(trialPath), {
   dispatch:true, memoryProvider:'external', externalProfile:'general', mem32Table32:true,
 });
@@ -34,6 +37,29 @@ try {
     assert.equal(other.telemetry.decoded, count);
     return {name, pc, blob:result.coldIR};
   });
+
+  const acceptedProbe = compiler.compile(fixtures[0][1], Buffer.from(fixtures[0][2], 'hex'), 8, 8192,
+    {coldTrial:true,coldProbe:true});
+  assert(acceptedProbe.coldIR && !acceptedProbe.block, 'successful cold probe did not return CIR');
+
+  assert.throws(() => compiler.compile(0x400100n, Uint8Array.of(0x90), 1, 8192, {coldProbe:true}),
+    /coldProbe requires coldTrial:true/);
+
+  // Stay within the 32-instruction ExternalMM limit, but exceed the
+  // 256-byte sidecar extent with 26 movabs instructions and a return.
+  const unexportable = Buffer.from('48b88877665544332211'.repeat(26) + 'c3', 'hex');
+  const declined = compiler.compile(0x400100n, unexportable, 27, 8192,
+    {coldTrial:true,coldProbe:true});
+  assert.deepEqual(declined, {coldDeclined:true}, 'cold probe should decline without a Wasm module');
+  const legacyFallback = compiler.compile(0x400100n, unexportable, 27, 8192, {coldTrial:true});
+  assert(legacyFallback.block && !legacyFallback.coldIR && WebAssembly.validate(legacyFallback.block),
+    'legacy cold trial must still fall back to single-block JIT Wasm');
+  assert.equal(legacyFallback.telemetry.decoded, 27);
+
+  const pageBoundary = compiler.compile(0x400fffn, Uint8Array.of(0x48), 1, 8192,
+    {coldTrial:true,coldProbe:true});
+  assert.deepEqual(pageBoundary, {needPage:0x401000n}, 'NeedPage must win over cold-probe decline');
+
   const report = runCirCases(readFileSync(interpreterPath), cases);
   console.log('CIR_WASM_EXECUTED', JSON.stringify(report, (_,v) => typeof v==='bigint'?String(v):v));
 } finally {
