@@ -132,5 +132,69 @@ int main() {
   auto R11 = ScaleExt80(&Frame, 0x037F, Three, Half, MockMul);
   assert(!MulCalled && R11.Sign == 0 && R11.Exponent == Three.Exponent && R11.Significand == Three.Significand);
 
+  // 10. Single-range unmasked OE (OM=0) adjusts exponent by -24576 with PE=0, C1=0, preserving full significand.
+  ResetFlags(Frame);
+  MulCalled = false;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 1;
+  const Ext80Value Max80 {0, 0x7ffe, UINT64_C(0xffffffffffffffff)};
+  const Ext80Value ScaleOne {0, 0x3fff, IntegerBit};
+  auto R12 = ScaleExt80(&Frame, 0x0277, Max80, ScaleOne, MockMul);
+  assert(!MulCalled && R12.Sign == 0 && R12.Exponent == 0x1fff && R12.Significand == Max80.Significand);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_OE_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_PE_LOC] == 0);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_ES_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_B_LOC] == 1);
+
+  // 11. Single-range unmasked OE with larger scale (max * 2^24576 OM=0 -> 0x7ffe:ffff...).
+  ResetFlags(Frame);
+  MulCalled = false;
+  const Ext80Value Scale24576 {0, 0x3fff + 14, UINT64_C(0xc000000000000000)};
+  auto R13 = ScaleExt80(&Frame, 0x0377, Max80, Scale24576, MockMul);
+  assert(!MulCalled && R13.Sign == 0 && R13.Exponent == 0x7ffe && R13.Significand == Max80.Significand);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_OE_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_PE_LOC] == 0);
+
+  // 12. Single-range unmasked UE (UM=0) adjusts exponent by +24576 with PE=0 (min * 2^-1, min * 2^-64, den * 2^1).
+  ResetFlags(Frame);
+  MulCalled = false;
+  const Ext80Value Min80 {0, 1, IntegerBit};
+  const Ext80Value ScaleNegOne {1, 0x3fff, IntegerBit};
+  auto R14 = ScaleExt80(&Frame, 0x036f, Min80, ScaleNegOne, MockMul);
+  assert(!MulCalled && R14.Sign == 0 && R14.Exponent == 0x6000 && R14.Significand == IntegerBit);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_UE_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_PE_LOC] == 0);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_ES_LOC] == 1);
+
+  ResetFlags(Frame);
+  MulCalled = false;
+  const Ext80Value ScaleNeg64 {1, 0x3fff + 6, IntegerBit};
+  auto R15 = ScaleExt80(&Frame, 0x036f, Min80, ScaleNeg64, MockMul);
+  assert(!MulCalled && R15.Sign == 0 && R15.Exponent == 0x5fc1 && R15.Significand == IntegerBit);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_UE_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_PE_LOC] == 0);
+
+  ResetFlags(Frame);
+  MulCalled = false;
+  auto R16 = ScaleExt80(&Frame, 0x036f, Denorm, ScaleOne, MockMul);
+  assert(!MulCalled && R16.Sign == 0 && R16.Exponent == 0x5fc3 && R16.Significand == IntegerBit);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_DE_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_UE_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_PE_LOC] == 0);
+
+  // 13. Double overflow (1.0 * 2^65536 OM=0 RZ) still produces +Inf, PE=1, C1=1 independent of RC.
+  ResetFlags(Frame);
+  MulCalled = false;
+  uint16_t SeenFCW = 0;
+  auto CaptureMul = [&](uint16_t FCW, const Ext80Value& L, const Ext80Value& R) -> Ext80Value {
+    SeenFCW = FCW;
+    return MockMul(FCW, L, R);
+  };
+  const Ext80Value Scale65536 {0, 0x3fff + 16, IntegerBit};
+  auto R17 = ScaleExt80(&Frame, 0x0f77, ScaleOne, Scale65536, CaptureMul);
+  assert(MulCalled && (SeenFCW & 0x0c00u) == 0 && R17.Exponent == InfinityExponent);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_OE_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_PE_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_C1_LOC] == 1);
+
   return 0;
 }
