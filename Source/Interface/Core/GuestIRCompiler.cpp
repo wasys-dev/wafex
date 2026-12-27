@@ -7,7 +7,7 @@
 // A non-null destination exists only for the separate CIR trial entry.
 std::vector<uint8_t>* snapshot_cold_destination();
 bool snapshot_cold_probe_active();
-void snapshot_mark_cold_declined();
+void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
 #endif
 #include "Runtime/RuntimeImports.h"
 #if defined(WAFEX_SOFTWARE_PROBE)
@@ -773,13 +773,19 @@ struct GuestIRCompiler::Impl {
           *Dest = std::move(Cold.Cir3Bytes);
           return true;
         }
+        if (snapshot_cold_probe_active()) {
+          snapshot_mark_cold_declined(
+              Cold.Success ? "cir_result_mismatch" : Cold.RejectReason.c_str(),
+              Cold.Success ? "" : Cold.RejectOpName.c_str());
+          return false;
+        }
       }
       // Probe callers only need to learn whether this PostRA block is
       // exportable. Do not build a non-linked one-block Wasm module that they
       // must immediately discard. Ordinary cold trials still fall through to
       // the same IR and emit Wasm as before.
       if (snapshot_cold_probe_active()) {
-        snapshot_mark_cold_declined();
+        snapshot_mark_cold_declined("probe_precondition", "");
         return false;
       }
 #endif

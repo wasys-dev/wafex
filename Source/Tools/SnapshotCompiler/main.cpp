@@ -293,6 +293,10 @@ __attribute__((import_module("pilot"), import_name("request")))
 extern "C" void receive(Request*);
 __attribute__((import_module("pilot"), import_name("result")))
 extern "C" void send_result(const void*, size_t, uint32_t, uint32_t, uint32_t, uint32_t);
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+__attribute__((import_module("pilot"), import_name("decline")))
+extern "C" void send_decline(const char*, uint32_t, const char*, uint32_t);
+#endif
 
 // One compiler per Wasm instance. Requests cannot change the scheduling
 // policy or retain a pointer into another request's bounded code snapshot.
@@ -301,9 +305,51 @@ static std::unique_ptr<Wafex::GuestIR::GuestIRCompiler> compiler;
 static std::vector<uint8_t>* cold_destination;
 static bool cold_probe_active;
 static bool cold_probe_declined;
+static char cold_decline_reason[48];
+static char cold_decline_op_name[48];
+static uint32_t cold_decline_reason_len;
+static uint32_t cold_decline_op_name_len;
 std::vector<uint8_t>* snapshot_cold_destination() { return cold_destination; }
 bool snapshot_cold_probe_active() { return cold_probe_active; }
-void snapshot_mark_cold_declined() { cold_probe_declined = true; }
+static uint32_t copy_cold_identifier(char* dst, uint32_t capacity,
+                                     const char* src, bool required) {
+  if (!capacity) return 0u;
+  if (!src || !*src) {
+    if (!required) {
+      dst[0] = '\0';
+      return 0u;
+    }
+    src = "unknown";
+  }
+  uint32_t len = 0u;
+  bool valid = true;
+  while (src[len] && len + 1u < capacity) {
+    const unsigned char c = static_cast<unsigned char>(src[len]);
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_')) {
+      valid = false;
+      break;
+    }
+    ++len;
+  }
+  if (!valid) {
+    src = "other";
+    len = 5u;
+    if (len + 1u > capacity) len = capacity - 1u;
+  }
+  for (uint32_t i = 0u; i < len; ++i) dst[i] = src[i];
+  dst[len] = '\0';
+  return len;
+}
+void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName) {
+  cold_decline_reason_len = copy_cold_identifier(
+      cold_decline_reason, static_cast<uint32_t>(sizeof(cold_decline_reason)),
+      RejectReason, true);
+  cold_decline_op_name_len = copy_cold_identifier(
+      cold_decline_op_name, static_cast<uint32_t>(sizeof(cold_decline_op_name)),
+      RejectOpName, false);
+  cold_probe_declined = true;
+}
 #endif
 
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
@@ -440,6 +486,8 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   // result payload and must not be confused with a compilation error.
   if (cold_probe_active && cold_probe_declined) {
     marker_batch_active = false;
+    send_decline(cold_decline_reason, cold_decline_reason_len,
+                 cold_decline_op_name, cold_decline_op_name_len);
     return 7;
   }
 #endif
@@ -499,10 +547,19 @@ static int run_cold_snapshot(bool ProbeOnly) {
   cold_destination = &bytes;
   cold_probe_active = ProbeOnly;
   cold_probe_declined = false;
+  cold_decline_reason[0] = '\0';
+  cold_decline_op_name[0] = '\0';
+  cold_decline_reason_len = 0u;
+  cold_decline_op_name_len = 0u;
   struct ResetColdSnapshotState {
     ~ResetColdSnapshotState() {
       cold_probe_active = false;
+      cold_probe_declined = false;
       cold_destination = nullptr;
+      cold_decline_reason[0] = '\0';
+      cold_decline_op_name[0] = '\0';
+      cold_decline_reason_len = 0u;
+      cold_decline_op_name_len = 0u;
     }
   };
   [[maybe_unused]] ResetColdSnapshotState Reset;

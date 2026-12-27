@@ -50,7 +50,9 @@ try {
   const unexportable = Buffer.from('48b88877665544332211'.repeat(26) + 'c3', 'hex');
   const declined = compiler.compile(0x400100n, unexportable, 27, 8192,
     {coldTrial:true,coldProbe:true});
-  assert.deepEqual(declined, {coldDeclined:true}, 'cold probe should decline without a Wasm module');
+  assert.equal(declined.coldDeclined, true, 'cold probe should decline without a Wasm module');
+  assert.match(declined.rejectReason, /^[A-Za-z0-9_]{1,47}$/, 'decline reason must be a short identifier');
+  assert.match(declined.rejectOpName, /^[A-Za-z0-9_]{0,47}$/, 'decline op must be a short identifier');
   const legacyFallback = compiler.compile(0x400100n, unexportable, 27, 8192, {coldTrial:true});
   assert(legacyFallback.block && !legacyFallback.coldIR && WebAssembly.validate(legacyFallback.block),
     'legacy cold trial must still fall back to single-block JIT Wasm');

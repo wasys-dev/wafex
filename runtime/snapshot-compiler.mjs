@@ -88,7 +88,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   const view = () => new DataView(memory.buffer);
   const bytes = (p,n) => new Uint8Array(memory.buffer,Number(p),Number(n));
   const put = (p,v) => view().setBigUint64(p,BigInt(v),true);
-  let thread = 0n, result, received = false;
+  let thread = 0n, result, received = false, coldDecline;
   const mappings = new Map();
   function syscall(number,...args) {
     const [a,b,c,d,e] = args.map(Number);
@@ -202,6 +202,23 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       result(ptr,len,decoded,blocks,ops,reads) {
         assert(received && !result);
         result = {block:Buffer.from(bytes(ptr,len)),telemetry:{decoded,blocks,ops,reads,postRA:true}};
+      },
+      decline(reasonPtr,reasonLen,opPtr,opLen) {
+        assert(coldDecline === undefined, 'cold decline may be reported only once');
+        function readIdentifier(ptr,len,required) {
+          const n=Number(len);
+          if (!Number.isSafeInteger(n) || n<0 || n>47) return required?'other':'';
+          const raw=bytes(Number(ptr),n);
+          let value='';
+          for (const c of raw) {
+            if (!((c>=0x30 && c<=0x39) || (c>=0x41 && c<=0x5a) ||
+                  (c>=0x61 && c<=0x7a) || c===0x5f)) return required?'other':'';
+            value+=String.fromCharCode(c);
+          }
+          return value || (required?'unknown':'');
+        }
+        coldDecline={rejectReason:readIdentifier(reasonPtr,reasonLen,true),
+          rejectOpName:readIdentifier(opPtr,opLen,false)};
       }
     }};
   for (const {module:ns,name,kind} of WebAssembly.Module.imports(module)) {
@@ -271,6 +288,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       rmw=false;
       if (hasMemory) assert(limit <= (wantMultiblock ? 64 : 32));
       received=false;
+      coldDecline=undefined;
       busy=true;
       let inWasm = true;
       try {
@@ -291,7 +309,9 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         }
         if (coldProbe && status===7) {
           assert(!result, 'declined cold probe unexpectedly returned a Wasm module');
-          return {coldDeclined:true};
+          return {coldDeclined:true,
+            rejectReason:coldDecline?.rejectReason ?? 'unknown',
+            rejectOpName:coldDecline?.rejectOpName ?? ''};
         }
         if (coldTrial && status===6) {
           assert(result && result.telemetry.reads>0 && result.telemetry.ops>0 &&
@@ -363,6 +383,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         input=result=undefined;
         markerBatchExpected=false;
         markerBatchReceived=false;
+        coldDecline=undefined;
       }
     },
     close() {
