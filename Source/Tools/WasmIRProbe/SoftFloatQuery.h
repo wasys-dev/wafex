@@ -4,6 +4,7 @@
 #include "Interface/Core/Helpers/SoftFloat.h"
 #include "Interface/Core/Helpers/SoftFloatInteger.h"
 #include "Interface/Core/Helpers/SoftFloatUnary.h"
+#include "Interface/Core/Helpers/X87Status.h"
 #include "Interface/Context/Context.h"
 #include "Interface/Core/Frontend.h"
 #include "Interface/Core/LookupCache.h"
@@ -71,15 +72,68 @@ namespace Detail {
                  Program, Program, Program, Program);
   }
 
-  inline void PrintSoftFloatResult(const FEXCore::Core::CpuStateFrame& Frame, FEXCore::CPU::WasmSoftFloatVector Result) {
+  static_assert(FEXCore::X86State::X87FLAG_DE_LOC - FEXCore::X86State::X87FLAG_BASE == 1);
+  static_assert(FEXCore::X86State::X87FLAG_ZE_LOC - FEXCore::X86State::X87FLAG_BASE == 2);
+  static_assert(FEXCore::X86State::X87FLAG_OE_LOC - FEXCore::X86State::X87FLAG_BASE == 3);
+  static_assert(FEXCore::X86State::X87FLAG_UE_LOC - FEXCore::X86State::X87FLAG_BASE == 4);
+  static_assert(FEXCore::X86State::X87FLAG_PE_LOC - FEXCore::X86State::X87FLAG_BASE == 5);
+  static_assert(FEXCore::X86State::X87FLAG_SF_LOC - FEXCore::X86State::X87FLAG_BASE == 6);
+  static_assert(FEXCore::X86State::X87FLAG_ES_LOC - FEXCore::X86State::X87FLAG_BASE == 7);
+  static_assert(FEXCore::X86State::X87FLAG_B_LOC - FEXCore::X86State::X87FLAG_BASE == 15);
+  static_assert(FEXCore::X86State::X87FLAG_C0_LOC - FEXCore::X86State::X87FLAG_BASE == 8);
+  static_assert(FEXCore::X86State::X87FLAG_C1_LOC - FEXCore::X86State::X87FLAG_BASE == 9);
+  static_assert(FEXCore::X86State::X87FLAG_C2_LOC - FEXCore::X86State::X87FLAG_BASE == 10);
+  static_assert(FEXCore::X86State::X87FLAG_C3_LOC - FEXCore::X86State::X87FLAG_BASE == 14);
+
+  inline uint32_t SaveSoftFloatCondition(const FEXCore::Core::CpuStateFrame& Frame, uint32_t CondMask) noexcept {
+    using namespace FEXCore::X86State;
+    unsigned Cond = 0;
+    if ((CondMask & 0x0100u) != 0) Cond |= (Frame.State.flags[X87FLAG_C0_LOC] & 1u) << 8;
+    if ((CondMask & 0x0200u) != 0) Cond |= (Frame.State.flags[X87FLAG_C1_LOC] & 1u) << 9;
+    if ((CondMask & 0x0400u) != 0) Cond |= (Frame.State.flags[X87FLAG_C2_LOC] & 1u) << 10;
+    if ((CondMask & 0x4000u) != 0) Cond |= (Frame.State.flags[X87FLAG_C3_LOC] & 1u) << 14;
+    return Cond;
+  }
+
+  inline uint32_t SoftFloatConditionMask(bool Binary, bool Unary, uint32_t Operation,
+                                         const FEXCore::Core::CpuStateFrame& Frame, uint16_t FCW) noexcept {
+    using namespace FEXCore::X86State;
+    if (Binary && (Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::Fprem) ||
+                   Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::Fprem1))) {
+      const bool UnmaskedIE = Frame.State.flags[X87FLAG_IE_LOC] != 0 && (FCW & 0x0001u) == 0;
+      const bool UnmaskedDE = Frame.State.flags[X87FLAG_DE_LOC] != 0 && (FCW & 0x0002u) == 0;
+      return (UnmaskedIE || UnmaskedDE) ? 0x0600u : 0x4700u;
+    }
+    if (Unary) {
+      if (Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::Sin) ||
+          Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::Cos) ||
+          Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::Tan)) {
+        return 0x0400u;
+      }
+      if (Operation == static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::Round)) {
+        const bool UnmaskedIE = Frame.State.flags[X87FLAG_IE_LOC] != 0 && (FCW & 0x0001u) == 0;
+        const bool UnmaskedDE = Frame.State.flags[X87FLAG_DE_LOC] != 0 && (FCW & 0x0002u) == 0;
+        return (UnmaskedIE || UnmaskedDE) ? 0u : 0x0200u;
+      }
+    }
+    return 0u;
+  }
+
+  inline void PrintSoftFloatResult(const FEXCore::Core::CpuStateFrame& Frame, FEXCore::CPU::WasmSoftFloatVector Result,
+                                   uint32_t CondMask = 0) {
     const auto Words = std::bit_cast<std::array<uint64_t, 2>>(Result);
     const uint32_t Invalid = Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] != 0;
-    std::printf("{\"lo\":\"0x%016" PRIx64 "\",\"hi\":\"0x%016" PRIx64 "\",\"invalid\":%u}\n", Words[0], Words[1], Invalid);
+    const uint32_t Status = FEXCore::CPU::SaveWasmX87AdditionalStatus(Frame.State.flags);
+    const uint32_t Cond = SaveSoftFloatCondition(Frame, CondMask);
+    std::printf("{\"lo\":\"0x%016" PRIx64 "\",\"hi\":\"0x%016" PRIx64 "\",\"invalid\":%u,\"x87_status\":%u,\"x87_cond\":%u,\"x87_cond_mask\":%u}\n",
+                Words[0], Words[1], Invalid, Status, Cond, CondMask);
   }
 
   inline void PrintSoftFloatIntegerResult(const FEXCore::Core::CpuStateFrame& Frame, uint64_t Result) {
     const uint32_t Invalid = Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] != 0;
-    std::printf("{\"value\":\"0x%016" PRIx64 "\",\"invalid\":%u}\n", Result, Invalid);
+    const uint32_t Status = FEXCore::CPU::SaveWasmX87AdditionalStatus(Frame.State.flags);
+    std::printf("{\"value\":\"0x%016" PRIx64 "\",\"invalid\":%u,\"x87_status\":%u}\n",
+                Result, Invalid, Status);
   }
 } // namespace Detail
 
@@ -144,7 +198,7 @@ inline int RunSoftFloatQuery(int argc, char** argv) {
     return 0;
   }
 
-  Detail::PrintSoftFloatResult(Frame, Result);
+  Detail::PrintSoftFloatResult(Frame, Result, Detail::SoftFloatConditionMask(Binary, Unary, Operation, Frame, static_cast<uint16_t>(FCW)));
   return 0;
 }
 

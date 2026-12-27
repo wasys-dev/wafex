@@ -1052,6 +1052,7 @@ bool WriteManifest(const std::string& Path, uint64_t GuestEntry, uint64_t Syscal
       << "    \"mxcsr_offset\": " << offsetof(Frame, State.mxcsr) << ",\n"
       << "    \"fcw_offset\": " << offsetof(Frame, State.FCW) << ",\n"
       << "    \"x87_invalid_offset\": " << offsetof(Frame, State.flags[FEXCore::X86State::X87FLAG_IE_LOC]) << ",\n"
+      << "    \"x87_flags_base_offset\": " << offsetof(Frame, State.flags[FEXCore::X86State::X87FLAG_BASE]) << ",\n"
       << "    \"reset_pf\": " << ResetState.pf_raw << ",\n"
       << "    \"reset_af\": " << ResetState.af_raw << ",\n"
       << "    \"reset_mxcsr\": " << ResetState.mxcsr << ",\n"
