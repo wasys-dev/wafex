@@ -599,6 +599,12 @@ int main() {
     CHECK(RefreshImpl.find("IsAlreadyRefreshed(CurrentVfsSeq)") == std::string::npos);
     CHECK(RefreshImpl.find("AddressSpace.GetSnapshotSeq() != CurrentSnapSeq") != std::string::npos);
 
+    // Guard FIEMAP host return count against allocated extent slots (0 when CountTooLarge).
+    const std::string ExtentsSrc = ReadFile("Source/Tools/LinuxEmulation/GuestFileExtents.cpp");
+    CHECK(ExtentsSrc.find("const std::uint32_t AllocatedExtents = CountTooLarge ? 0U : InputHeader.ExtentCount;") !=
+          std::string::npos);
+    CHECK(ExtentsSrc.find("if (OutputHeader.MappedExtents > AllocatedExtents)") != std::string::npos);
+
     // Kernel contract: 0 alone means unchanged; packed spans may cover gaps
     // between disjoint writes; unknown/invalid answers require a full read.
     struct DirtyPlan {

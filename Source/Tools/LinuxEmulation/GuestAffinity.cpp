@@ -71,6 +71,7 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
   const uint32_t KernelLength = static_cast<uint32_t>(Size);
   if (KernelLength == 0) {
     std::byte Dummy {};
+    errno = 0;
     const long Result =
       Wafex::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), 0L, static_cast<long>(reinterpret_cast<uintptr_t>(&Dummy)));
     if (Result < 0) {
