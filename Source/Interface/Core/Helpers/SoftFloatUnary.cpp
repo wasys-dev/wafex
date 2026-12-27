@@ -688,13 +688,17 @@ namespace {
       return;
     }
 
-    if ((Flags & softfloat_flag_inexact) != 0 && Result.Top.Exponent < 0x7fff) {
-      softfloat_state TruncState = SoftFloatStateFromFCW(FCW);
-      TruncState.roundingMode = softfloat_round_minMag;
-      const X80SoftFloat TruncResult = EvalSoftFloatBinary(TruncState, OpKind, Left, Right);
-      const bool RoundedUp = Result.Top.Exponent > TruncResult.Top.Exponent ||
-                             (Result.Top.Exponent == TruncResult.Top.Exponent && Result.Significand > TruncResult.Significand);
-      State.flags[X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
+    if ((Flags & softfloat_flag_inexact) != 0) {
+      if (Result.Top.Exponent == 0x7fff && (Flags & softfloat_flag_overflow) != 0) {
+        State.flags[X87FLAG_C1_LOC] = 1;
+      } else if (Result.Top.Exponent < 0x7fff) {
+        softfloat_state TruncState = SoftFloatStateFromFCW(FCW);
+        TruncState.roundingMode = softfloat_round_minMag;
+        const X80SoftFloat TruncResult = EvalSoftFloatBinary(TruncState, OpKind, Left, Right);
+        const bool RoundedUp = Result.Top.Exponent > TruncResult.Top.Exponent ||
+                               (Result.Top.Exponent == TruncResult.Top.Exponent && Result.Significand > TruncResult.Significand);
+        State.flags[X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
+      }
     }
 
     WriteSlotExt80(State, DstSlot, Result);
