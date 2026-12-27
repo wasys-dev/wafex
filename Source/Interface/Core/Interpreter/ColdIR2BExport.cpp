@@ -371,6 +371,10 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     if (LastPlainSubDstSlot && *LastPlainSubDstSlot == WrittenDst) {
       LastPlainSubDstSlot.reset();
     }
+    if (ShiftDstSlot && *ShiftDstSlot == WrittenDst) {
+      ShiftDstSlot.reset();
+      ShiftWidth = 0u;
+    }
   };
 
   auto Emit = [&](Cir3Op Op, uint8_t Width, uint8_t Dst, uint8_t Src, uint8_t Src2,
@@ -3400,7 +3404,10 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           SlotSignExtSrc[*SarDst] = {*SarSrc, *W};
         }
       }
-      ShiftDstSlot = LastFlagDstSlot; ShiftWidth = *W;
+      if (ShSetsFlag) {
+        ShiftDstSlot = LastFlagDstSlot;
+        ShiftWidth = *W;
+      }
       break;
     }
     case FEXCore::IR::IROps::OP_RMIFNZCV: {
