@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const rootDir = path.resolve(import.meta.dirname, '..');
@@ -1353,4 +1354,125 @@ const setGpr = (dv, base, idx, val) => {
   assert.equal(rRound.dv.getFloat32(rRound.statePtr + OFFSETS.xmm + 0 * 16 + 8, true), 3.0);
   assert.equal(Object.is(rRound.dv.getFloat32(rRound.statePtr + OFFSETS.xmm + 0 * 16 + 12, true), -0.0), true);
   console.log('[V8 PASS] X86_64 MXCSR=0x9FC0 roundps');
+}
+
+// Section 55: X86_64 VFMADD213PS/VFMADD213PD unmasked OE/UE exact vs inexact PE & cross-lane MXCSR.
+{
+  const wasmIrProbe = process.env.WAFEX_WASM_IR_PROBE || path.join(rootDir, 'build-fex-ir', 'Bin', 'WasmIRProbe');
+  const runElf = path.join(rootDir, 'test', 'run-elf.mjs');
+  if (fs.existsSync(wasmIrProbe)) {
+    const fmaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wafex-fma-mxcsr-'));
+    try {
+      const cases = [
+        {
+          name: 'vfmadd213ps_oe_inexact',
+          insn: 'vfmadd213ps %xmm2, %xmm1, %xmm0',
+          v0: '.long 0x7f000000, 0x3f800000, 0x3f800000, 0x3f800000',
+          v1: '.long 0x40000000, 0x3f800000, 0x3f800000, 0x3f800000',
+          v2: '.long 0x3f800000, 0x00000000, 0x00000000, 0x00000000',
+          mxcsr: 0x1b80, code: 4, expectMxcsr: 0x1ba8,
+        },
+        {
+          name: 'vfmadd213ps_oe_exact',
+          insn: 'vfmadd213ps %xmm2, %xmm1, %xmm0',
+          v0: '.long 0x7f000000, 0x3f800000, 0x3f800000, 0x3f800000',
+          v1: '.long 0x40000000, 0x3f800000, 0x3f800000, 0x3f800000',
+          v2: '.long 0x00000000, 0x00000000, 0x00000000, 0x00000000',
+          mxcsr: 0x1b80, code: 4, expectMxcsr: 0x1b88,
+        },
+        {
+          name: 'vfmadd213ps_cross_ue_pe',
+          insn: 'vfmadd213ps %xmm2, %xmm1, %xmm0',
+          v0: '.long 0x00800000, 0x3f800000, 0x3f800000, 0x3f800000',
+          v1: '.long 0x3f000000, 0x3f800000, 0x3f800000, 0x3f800000',
+          v2: '.long 0x00000000, 0x33800000, 0x00000000, 0x00000000',
+          mxcsr: 0x1780, code: 5, expectMxcsr: 0x17b0,
+        },
+        {
+          name: 'vfmadd213pd_oe_inexact',
+          insn: 'vfmadd213pd %xmm2, %xmm1, %xmm0',
+          v0: '.quad 0x7fe0000000000000, 0x3ff0000000000000',
+          v1: '.quad 0x4000000000000000, 0x3ff0000000000000',
+          v2: '.quad 0x3ff0000000000000, 0x0000000000000000',
+          mxcsr: 0x1b80, code: 4, expectMxcsr: 0x1ba8,
+        },
+        {
+          name: 'vfmadd213pd_oe_exact',
+          insn: 'vfmadd213pd %xmm2, %xmm1, %xmm0',
+          v0: '.quad 0x7fe0000000000000, 0x3ff0000000000000',
+          v1: '.quad 0x4000000000000000, 0x3ff0000000000000',
+          v2: '.quad 0x0000000000000000, 0x0000000000000000',
+          mxcsr: 0x1b80, code: 4, expectMxcsr: 0x1b88,
+        },
+        {
+          name: 'vfmadd213pd_ue_inexact',
+          insn: 'vfmadd213pd %xmm2, %xmm1, %xmm0',
+          v0: '.quad 0x0df0000000000001, 0x3ff0000000000000',
+          v1: '.quad 0x3200000000000001, 0x3ff0000000000000',
+          v2: '.quad 0x0000000000000000, 0x0000000000000000',
+          mxcsr: 0x1780, code: 5, expectMxcsr: 0x17b0,
+        },
+        {
+          name: 'vfmadd213pd_ue_exact',
+          insn: 'vfmadd213pd %xmm2, %xmm1, %xmm0',
+          v0: '.quad 0x0df0000000000000, 0x3ff0000000000000',
+          v1: '.quad 0x3200000000000000, 0x3ff0000000000000',
+          v2: '.quad 0x0000000000000000, 0x0000000000000000',
+          mxcsr: 0x1780, code: 5, expectMxcsr: 0x1790,
+        },
+        {
+          name: 'vfmadd213ps_unmasked_ie',
+          insn: 'vfmadd213ps %xmm2, %xmm1, %xmm0',
+          v0: '.long 0x00000000, 0x7f000000, 0x3f800000, 0x3f800000',
+          v1: '.long 0x7f800000, 0x40000000, 0x3f800000, 0x3f800000',
+          v2: '.long 0x00000000, 0x3f800000, 0x00000000, 0x00000000',
+          mxcsr: 0x1f00, code: 7, expectMxcsr: 0x1f01,
+        },
+      ];
+      for (const tc of cases) {
+        const asmPath = path.join(fmaDir, `${tc.name}.S`);
+        const elfPath = path.join(fmaDir, tc.name);
+        fs.writeFileSync(asmPath, `.section .rodata
+.balign 16
+mxcsr_in: .long 0x${tc.mxcsr.toString(16)}
+.balign 16
+vec0: ${tc.v0}
+.balign 16
+vec1: ${tc.v1}
+.balign 16
+vec2: ${tc.v2}
+.section .text
+.global _start
+.type _start,@function
+_start:
+  ldmxcsr mxcsr_in(%rip)
+  movdqa vec0(%rip), %xmm0
+  movdqa vec1(%rip), %xmm1
+  movdqa vec2(%rip), %xmm2
+.global fault_insn
+fault_insn:
+  ${tc.insn}
+  mov $1, %edi
+  mov $60, %eax
+  syscall
+.section .note.GNU-stack,"",@progbits
+`);
+        execFileSync('clang', [
+          '--target=x86_64-unknown-linux-gnu', '-mavx', '-mfma',
+          '-nostdlib', '-static', '-Wl,--build-id=none', asmPath, '-o', elfPath,
+        ]);
+        const nmOut = execFileSync('nm', [elfPath], { encoding: 'utf8' });
+        const match = nmOut.match(/^([0-9a-fA-F]+)\s+\S+\s+fault_insn$/m);
+        assert.ok(match, `${tc.name}: fault_insn symbol missing`);
+        execFileSync(process.execPath, [
+          runElf, wasmIrProbe, elfPath,
+          `--expect-fault=8,19,${tc.code},0x${match[1]}`,
+          `--expect-fault-mxcsr=0x${tc.expectMxcsr.toString(16)}`,
+        ], { stdio: 'pipe' });
+      }
+      console.log('[V8 PASS] X86_64 VFMADD213PS/VFMADD213PD unmasked OE/UE/IE MXCSR');
+    } finally {
+      fs.rmSync(fmaDir, { recursive: true, force: true });
+    }
+  }
 }
