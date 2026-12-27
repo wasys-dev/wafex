@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+lane=${1:?choose cir, spans or scalar}
+out=${2:?absolute output directory}
+mkdir -p "$out/bin"
+tests=test/remote-units
+core=Source/Interface/Core
+obj=$(mktemp -d)
+trap 'rm -f "$obj"/*.o; rmdir "$obj"' EXIT
+export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+export ASAN_OPTIONS=halt_on_error=1
+flags=(-O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie)
+build() {
+  local name=$1 src=$2 lang=$CXX std=c++20
+  shift 2
+  if [[ $src == *.c ]]; then lang=$CC; std=c11; fi
+  ccache "$lang" "-std=$std" "${flags[@]}" "$@" -c "$src" -o "$obj/$name.o"
+}
+check() {
+  local name=$1; shift
+  "$CXX" -fsanitize=address,undefined -no-pie "$obj/$name.o" "$@" -o "$out/bin/$name"
+  "$out/bin/$name" | tee "$out/$name.log"
+  grep -q PASS "$out/$name.log"
+}
+case "$lane" in
+  scalar)
+    build scalar "$tests/z3_unit.cpp"
+    check scalar ;;
+  spans)
+    build dual "$tests/dual-stream.cpp" -I"$core/JIT" -ISource
+    check dual
+    build fill "$tests/test_w372.cpp" -I"$tests/include"
+    check fill
+    build registers "$tests/test_w374_w380.cpp"
+    check registers
+    build read-off "$tests/test_w379_w381.cpp" -I"$tests/include"
+    check read-off
+    build read-on "$tests/test_w379_w381.cpp" -I"$tests/include" -DWAFEX_ENABLE_READ_SPAN_COALESCE
+    check read-on ;;
+  cir)
+    inc=(-I"$tests/cir" -I"$core/Runtime" -DWAFEX_EXPERIMENTAL_CIR_SIDECAR=1 -Wno-unused-function)
+    build execute "$tests/cir/ColdIR2BExecute.c" "${inc[@]}"
+    build dispatch "$tests/cir/SnapshotDispatch.c" "${inc[@]}"
+    for src in "$tests"/abi10_cir_*.c "$tests"/H3-*.c "$tests/w357_w358_check.cpp"; do
+      name=$(basename "${src%.*}")
+      extra=("$obj/execute.o")
+      if [[ $name == abi10* ]]; then extra+=("$obj/dispatch.o"); fi
+      build "$name" "$src" "${inc[@]}"
+      check "$name" "${extra[@]}"
+    done ;;
+  *) exit 2 ;;
+esac
+echo "PASS lane=$lane compiler=$CC"

@@ -11,7 +11,7 @@ on:
         type: choice
         description: Work to run
         default: all
-        options: [all, host, wasm64, gui, memory, snapshot]
+        options: [all, host, wasm64, gui, memory, snapshot, units, scalar, spans, cir]
       sdk_release_tag:
         description: "wasys-dev/distro release tag providing the Linux64-ABI Wasm64 SDK closure"
         required: false
@@ -26,6 +26,57 @@ permissions:
   contents: read
 
 jobs:
+  units:
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["units","spans","scalar","cir","all"]'), inputs.lane)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ (inputs.lane == 'all' || inputs.lane == 'units') && fromJSON('["spans","scalar","cir"]') || fromJSON(format('["{0}"]', inputs.lane)) }}
+        tool: [gcc, clang]
+    env:
+      CC: ${{ matrix.tool }}
+      CXX: ${{ matrix.tool == 'gcc' && 'g++' || 'clang++' }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-units
+      CCACHE_MAXSIZE: 96M
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install compiler cache
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ccache
+      - uses: actions/cache@v4
+        with:
+          path: .ccache-units
+          key: u1-${{ runner.arch }}-${{ matrix.suite }}-${{ matrix.tool }}-${{ hashFiles('test/remote-units/**', 'Source/Interface/Core/JIT/*.h', 'Source/Interface/Core/Runtime/*.h') }}
+          restore-keys: |
+            u1-${{ runner.arch }}-${{ matrix.suite }}-${{ matrix.tool }}-
+      - name: Run ASan and UBSan units
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/results"
+          mkdir -p "$out"
+          ccache -z
+          bash test/remote-units/run.sh "$SUITE" "$out" 2>&1 | tee "$out/run.log"
+      - name: Collect binaries, provenance and logs
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/results"
+          { echo "$GITHUB_SHA"; "$CC" --version; "$CXX" --version; ccache -s; } > metadata.txt
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.suite }}-${{ matrix.tool }}-${{ github.sha }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 3
+          if-no-files-found: error
+
   memory:
     if: github.event_name != 'workflow_dispatch' || inputs.lane == 'all' || inputs.lane == 'memory'
     runs-on: ubuntu-24.04
