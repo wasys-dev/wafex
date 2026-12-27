@@ -84,14 +84,50 @@ namespace {
   }
 
   template<typename OpType>
+  void EmitI16MultiplyHigh(LoweringContext& Context, IR::Ref CodeNode, const OpType* Op, bool Signed) {
+    // The low and high widening multiplies produce four i32 products each.
+    // Their high words occupy bytes 2..3 of each product in little-endian
+    // order, so one shuffle directly packs all eight result lanes.
+    constexpr std::array<uint8_t, VectorBytes> HighWordBytes {
+      2, 3, 6, 7, 10, 11, 14, 15,
+      18, 19, 22, 23, 26, 27, 30, 31,
+    };
+
+    EmitVectorValue(Context.Function, Context.IR, Op->Vector1, Context.GuestEntry);
+    EmitVectorValue(Context.Function, Context.IR, Op->Vector2, Context.GuestEntry);
+    if (Signed) {
+      Context.Function.I32x4ExtmulLowI16x8S();
+    } else {
+      Context.Function.I32x4ExtmulLowI16x8U();
+    }
+    EmitVectorValue(Context.Function, Context.IR, Op->Vector1, Context.GuestEntry);
+    EmitVectorValue(Context.Function, Context.IR, Op->Vector2, Context.GuestEntry);
+    if (Signed) {
+      Context.Function.I32x4ExtmulHighI16x8S();
+    } else {
+      Context.Function.I32x4ExtmulHighI16x8U();
+    }
+    Require(Context.Function.I8x16Shuffle(HighWordBytes), "Wasm64 could not select i16 multiply-high result bytes");
+    Context.Function.LocalSet(MultiplyHighDestinationLocal(CodeNode));
+  }
+
+  template<typename OpType>
   void EmitMultiplyHigh(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, bool Signed, const char* Operation) {
-    Require(IROp->Size == IR::OpSize::i64Bit || IROp->Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 64-bit MMX or 128-bit vectors",
-            Operation);
+    Require(IROp->Size == IR::OpSize::i64Bit || IROp->Size == IR::OpSize::i128Bit,
+            "Wasm64 {} supports only 64-bit MMX or 128-bit vectors", Operation);
     const uint32_t LaneBytes = MultiplyHighLaneBytes(IROp->ElementSize, Operation);
+    const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
+    // Wasm's AVX split frontend lowers a YMM VPMULH as two i128 operations.
+    // Keep this vector path on the actual emitted i128 halves instead of
+    // adding an unreachable i256 case.
+    if (IROp->Size == IR::OpSize::i128Bit && LaneBytes == 2) {
+      EmitI16MultiplyHigh(Context, CodeNode, Op, Signed);
+      return;
+    }
+
     const bool Low64Only = IROp->Size == IR::OpSize::i64Bit;
     const uint32_t RegisterBytes = Low64Only ? VectorBytes / 2 : VectorBytes;
     const uint32_t LaneCount = RegisterBytes / LaneBytes;
-    const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
 
     if (Low64Only) {
       RequireLow64SourceSize(Context.IR, Op->Vector1, Operation, "first");

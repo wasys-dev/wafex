@@ -21,6 +21,7 @@ namespace {
   }
 
   uint32_t RegisterBitWidth(IR::OpSize Size, const char* Operation) {
+    // The Wasm x86 frontend splits YMM VEX instructions into separate i128 IR ops.
     const uint32_t Width = IR::OpSizeAsBits(Size);
     Require(Width == 64 || Width == 128, "Wasm64 {} supports only 64/128-bit vector values (got {} bits)", Operation, Width);
     return Width;
@@ -34,11 +35,10 @@ namespace {
     }
 
     const auto OperandSize = IR.GetOp<IR::IROp_Header>(Value)->Size;
-    const uint32_t OperandBytes = static_cast<uint8_t>(OperandSize);
-    const uint32_t RegisterBytes = static_cast<uint8_t>(RegisterSize);
-    Require((OperandSize == IR::OpSize::i64Bit || OperandSize == IR::OpSize::i128Bit) && OperandBytes >= RegisterBytes,
-            "Wasm64 {} {} operand size {} cannot supply a {}-bit vector", Operation, OperandName, OperandBytes * 8,
-            IR::OpSizeAsBits(RegisterSize));
+    const uint32_t OperandBits = IR::OpSizeAsBits(OperandSize);
+    const uint32_t RegisterBits = IR::OpSizeAsBits(RegisterSize);
+    Require((OperandBits == 64 || OperandBits == 128) && OperandBits >= RegisterBits,
+            "Wasm64 {} {} operand size {} cannot supply a {}-bit vector", Operation, OperandName, OperandBits, RegisterBits);
   }
 
   uint32_t VariableShiftDestinationLocal(IR::Ref CodeNode, const char* Operation) {
@@ -53,9 +53,15 @@ namespace {
     return LocalForRegister(Destination);
   }
 
-  void EmitExtractUnsignedLane(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value,
-                               uint32_t LaneWidth, uint8_t Lane, const char* Operation, const char* OperandName) {
+  void EmitVectorOperand(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value,
+                         uint32_t DestinationLocal) {
     EmitFPRValue(Function, IR, Value);
+    Function.LocalSet(DestinationLocal);
+  }
+
+  void EmitExtractUnsignedLane(CodeEmitter::FunctionEmitter& Function, uint32_t VectorLocal, uint32_t LaneWidth, uint8_t Lane,
+                               const char* Operation, const char* OperandName) {
+    Function.LocalGet(VectorLocal);
     switch (LaneWidth) {
     case 8: Require(Function.I8x16ExtractLaneU(Lane), "Wasm64 {} could not extract {} byte lane {}", Operation, OperandName, Lane); break;
     case 16: Require(Function.I16x8ExtractLaneU(Lane), "Wasm64 {} could not extract {} word lane {}", Operation, OperandName, Lane); break;
@@ -66,9 +72,9 @@ namespace {
     Function.I64ExtendI32U();
   }
 
-  void EmitSignedDataLane(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value,
-                          uint32_t LaneWidth, uint8_t Lane, const char* Operation) {
-    EmitExtractUnsignedLane(Function, IR, Value, LaneWidth, Lane, Operation, "data");
+  void EmitSignedDataLane(CodeEmitter::FunctionEmitter& Function, uint32_t VectorLocal, uint32_t LaneWidth, uint8_t Lane,
+                          const char* Operation) {
+    EmitExtractUnsignedLane(Function, VectorLocal, LaneWidth, Lane, Operation, "data");
     if (LaneWidth < 64) {
       const int64_t ExtendShift = static_cast<int64_t>(64 - LaneWidth);
       Function.I64Const(ExtendShift);
@@ -92,20 +98,19 @@ namespace {
     }
   }
 
-  void EmitNormalLaneResult(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Vector,
-                            IR::OrderedNodeWrapper ShiftVector, uint32_t LaneWidth, uint8_t Lane, VariableShiftKind Kind, const char* Operation) {
+  void EmitNormalLaneResult(CodeEmitter::FunctionEmitter& Function, uint32_t VectorLocal, uint32_t LaneWidth, uint8_t Lane,
+                            VariableShiftKind Kind, const char* Operation) {
     if (Kind == VariableShiftKind::ArithmeticRight) {
-      EmitSignedDataLane(Function, IR, Vector, LaneWidth, Lane, Operation);
+      EmitSignedDataLane(Function, VectorLocal, LaneWidth, Lane, Operation);
     } else {
-      EmitExtractUnsignedLane(Function, IR, Vector, LaneWidth, Lane, Operation, "data");
+      EmitExtractUnsignedLane(Function, VectorLocal, LaneWidth, Lane, Operation, "data");
     }
-    EmitExtractUnsignedLane(Function, IR, ShiftVector, LaneWidth, Lane, Operation, "shift-count");
+    Function.LocalGet(WasmScratchLocal0);
     EmitLaneShift(Function, LaneWidth, Kind);
   }
 
-  void EmitCountAtLeast(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper ShiftVector,
-                        uint32_t LaneWidth, uint8_t Lane, uint32_t Threshold, const char* Operation) {
-    EmitExtractUnsignedLane(Function, IR, ShiftVector, LaneWidth, Lane, Operation, "shift-count");
+  void EmitCountAtLeast(CodeEmitter::FunctionEmitter& Function, uint32_t Threshold) {
+    Function.LocalGet(WasmScratchLocal0);
     Function.I64Const(Threshold);
     Function.I64GeU();
   }
@@ -122,34 +127,38 @@ namespace {
 
     const uint32_t LaneCount = RegisterBits / ElementBits;
     const uint32_t DestinationLocal = VariableShiftDestinationLocal(CodeNode, Operation);
+
+    // Snapshot both operands before writing the result so data/count aliases
+    // remain safe. Each lane's count is then extracted once and reused for the
+    // shift and its saturation check.
+    EmitVectorOperand(Context.Function, Context.IR, Op->Vector, WasmSystemVectorLocal);
+    EmitVectorOperand(Context.Function, Context.IR, Op->ShiftVector, WasmSecondaryVectorLocal);
     Context.Function.V128Const(ZeroVector);
 
     for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
       const auto LaneIndex = static_cast<uint8_t>(Lane);
+      EmitExtractUnsignedLane(Context.Function, WasmSecondaryVectorLocal, ElementBits, LaneIndex, Operation, "shift-count");
+      Context.Function.LocalSet(WasmScratchLocal0);
       if (Op->RangeCheck) {
         if (Kind == VariableShiftKind::ArithmeticRight) {
-          // RangeCheck follows x86 variable-shift semantics: unsigned counts at
-          // or above width-1 select the sign-fill result.
-          EmitSignedDataLane(Context.Function, Context.IR, Op->Vector, ElementBits, LaneIndex, Operation);
+          // Counts at or above width-1 already produce the sign-fill value.
+          EmitSignedDataLane(Context.Function, WasmSystemVectorLocal, ElementBits, LaneIndex, Operation);
           Context.Function.I64Const(static_cast<int64_t>(ElementBits - 1));
           Context.Function.I64ShrS();
-          EmitNormalLaneResult(Context.Function, Context.IR, Op->Vector, Op->ShiftVector, ElementBits, LaneIndex, Kind, Operation);
-          EmitCountAtLeast(Context.Function, Context.IR, Op->ShiftVector, ElementBits, LaneIndex, ElementBits - 1, Operation);
+          EmitNormalLaneResult(Context.Function, WasmSystemVectorLocal, ElementBits, LaneIndex, Kind, Operation);
+          EmitCountAtLeast(Context.Function, ElementBits - 1);
           Context.Function.Select();
         } else {
-          // Left and logical-right shifts return zero when the unsigned count
-          // reaches the lane width.
+          // Left and logical-right shifts return zero at or above lane width.
           Context.Function.I64Const(0);
-          EmitNormalLaneResult(Context.Function, Context.IR, Op->Vector, Op->ShiftVector, ElementBits, LaneIndex, Kind, Operation);
-          EmitCountAtLeast(Context.Function, Context.IR, Op->ShiftVector, ElementBits, LaneIndex, ElementBits, Operation);
+          EmitNormalLaneResult(Context.Function, WasmSystemVectorLocal, ElementBits, LaneIndex, Kind, Operation);
+          EmitCountAtLeast(Context.Function, ElementBits);
           Context.Function.Select();
         }
       } else {
-        // Unchecked IR callers are responsible for keeping counts below the
-        // lane width. Existing callers build bounded sign-bit counts or mask
-        // 64-bit EXTRQ/INSERTQ counts to 0..63. Thus Wasm's modulo behavior is
-        // equivalent on this path; out-of-range counts are not defined here.
-        EmitNormalLaneResult(Context.Function, Context.IR, Op->Vector, Op->ShiftVector, ElementBits, LaneIndex, Kind, Operation);
+        // Unchecked IR callers keep counts below lane width; the cached value
+        // therefore preserves the existing Wasm modulo behavior here.
+        EmitNormalLaneResult(Context.Function, WasmSystemVectorLocal, ElementBits, LaneIndex, Kind, Operation);
       }
 
       if (ElementBits < 64) {
