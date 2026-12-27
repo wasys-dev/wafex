@@ -131,6 +131,8 @@ namespace {
     if (Context.HasHoistedDefaultMxcsr) {
       Function.LocalGet(WasmDefaultMxcsrLocal);
       Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32Eq();
       return;
     }
     Function.LocalGet(WasmStateParameter);
@@ -212,11 +214,35 @@ namespace {
       EmitCheckFtzDazMXCSR(Context);
       Function.IfLikely();
       if (!DeadResult) {
-        EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, IsF32);
+        EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
         EmitSIMD128Round(Function, IROp->ElementSize, Op->Round);
         Function.LocalSet(VectorFloatRoundDestinationLocal(CodeNode));
       }
       Function.Else();
+      if (Context.FastMem != nullptr) {
+        uint32_t Mode = static_cast<uint32_t>(Op->Round) & 7u;
+        if (Op->SuppressPrecision) Mode |= 8u;
+        Function.LocalGet(WasmStateParameter);
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.I32Const(static_cast<int32_t>(Mode));
+        Context.FastMem->EmitCall(Function,
+                                  IsF32 ? WasmFastMemKind::VectorFloatRoundF32Slow
+                                        : WasmFastMemKind::VectorFloatRoundF64Slow,
+                                  0u);
+        if (DeadResult) {
+          Function.Drop();
+        } else {
+          Function.LocalSet(WasmSystemVectorLocal);
+        }
+        EmitSSEStoredFaultExitIf(Context);
+        if (!DeadResult) {
+          Function.LocalGet(WasmSystemVectorLocal);
+          Function.LocalSet(VectorFloatRoundDestinationLocal(CodeNode));
+        }
+        Function.End();
+        Function.End();
+        return;
+      }
     }
 
     if (!DeadResult) {
@@ -319,6 +345,220 @@ void EmitVectorFloatRound(LoweringContext& Context, IR::Ref CodeNode, const IR::
   case IR::IROps::OP_VECTOR_FTOI: EmitVectorFToI(Context, CodeNode, IROp); return;
   default: EmitUnsupported(IROp); return;
   }
+}
+
+__attribute__((minsize)) WasmCompiledInternalHelper BuildVectorFloatRoundSlowHelper(bool IsF32, bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::I64, CodeEmitter::ValType::V128, CodeEmitter::ValType::I32};
+  Type.Results = {CodeEmitter::ValType::V128};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params,
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::V128, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::I64, CodeEmitter::ValType::I32},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  constexpr uint32_t State = 0, VecA = 1, Mode = 2;
+  constexpr uint32_t S0 = 3, Ctrl = 4, S2 = 5, Flags = 6, Res = 7, MxTmp = 8, UnmTmp = 9, PendTmp = 10, FaultTmp = 11, EffRC = 12;
+  const IR::OpSize ElemSize = IsF32 ? IR::OpSize::i32Bit : IR::OpSize::i64Bit;
+  const uint32_t LaneCount = IsF32 ? 4 : 2;
+  const uint64_t QuietMask = IsF32 ? UINT64_C(0x00400000) : UINT64_C(0x0008000000000000);
+  const uint64_t SignMask = IsF32 ? UINT64_C(0x80000000) : UINT64_C(0x8000000000000000);
+  const uint64_t ExpMask = IsF32 ? UINT64_C(0x7f800000) : UINT64_C(0x7ff0000000000000);
+  const uint64_t FracMask = IsF32 ? UINT64_C(0x007fffff) : UINT64_C(0x000fffffffffffff);
+
+  // Load MXCSR.RC (bits 0..1) and DAZ (bit 2) into Ctrl.
+  Fn.LocalGet(State);
+  Require(Fn.I64Load32U(FloatRoundOps::MXCSROffset, 2), "Wasm64 VFRound helper load MXCSR");
+  Fn.LocalTee(S0);
+  Fn.I64Const(13);
+  Fn.I64ShrU();
+  Fn.I64Const(3);
+  Fn.I64And();
+  Fn.LocalGet(S0);
+  Fn.I64Const(4);
+  Fn.I64ShrU();
+  Fn.I64Const(FloatRoundOps::DAZControl);
+  Fn.I64And();
+  Fn.I64Or();
+  Fn.LocalSet(Ctrl);
+
+  Fn.I64Const(0);
+  Fn.LocalSet(Flags);
+
+  // Effective RC: if (Mode & 7) == 4 (Host), use MXCSR.RC; else use Mode & 7.
+  Fn.LocalGet(Mode);
+  Fn.I32Const(7);
+  Fn.I32And();
+  Fn.LocalTee(EffRC);
+  Fn.I32Const(static_cast<int32_t>(IR::RoundMode::Host));
+  Fn.I32Eq();
+  Fn.If();
+  Fn.LocalGet(Ctrl);
+  Fn.I64Const(3);
+  Fn.I64And();
+  Fn.I32WrapI64();
+  Fn.LocalSet(EffRC);
+  Fn.End();
+
+  Fn.LocalGet(VecA);
+  for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
+    Fn.LocalGet(VecA);
+    if (IsF32) {
+      Require(Fn.I32x4ExtractLane(Lane), "Wasm64 VFRound helper extract f32 lane");
+      Fn.I64ExtendI32U();
+    } else {
+      Require(Fn.I64x2ExtractLane(Lane), "Wasm64 VFRound helper extract f64 lane");
+    }
+    Fn.LocalSet(S0);
+
+    // IsNaN(S0)
+    Fn.LocalGet(S0);
+    Fn.I64Const(static_cast<int64_t>(ExpMask));
+    Fn.I64And();
+    Fn.I64Const(static_cast<int64_t>(ExpMask));
+    Fn.I64Eq();
+    Fn.LocalGet(S0);
+    Fn.I64Const(static_cast<int64_t>(FracMask));
+    Fn.I64And();
+    Fn.I64Eqz();
+    Fn.I32Eqz();
+    Fn.I32And();
+    Fn.If();
+    // Preserve NaN sign/payload, quiet sNaNs, and raise IE.
+    Fn.LocalGet(S0);
+    Fn.I64Const(static_cast<int64_t>(QuietMask));
+    Fn.I64And();
+    Fn.I64Eqz();
+    Fn.If();
+    Fn.LocalGet(Flags);
+    Fn.I64Const(static_cast<int64_t>(FloatRoundOps::InvalidFlag));
+    Fn.I64Or();
+    Fn.LocalSet(Flags);
+    Fn.End();
+    Fn.LocalGet(S0);
+    Fn.I64Const(static_cast<int64_t>(QuietMask));
+    Fn.I64Or();
+    Fn.LocalSet(S2);
+    Fn.Else();
+
+    // IsDenormal(S0) && DAZ
+    Fn.LocalGet(S0);
+    Fn.I64Const(static_cast<int64_t>(ExpMask));
+    Fn.I64And();
+    Fn.I64Eqz();
+    Fn.LocalGet(S0);
+    Fn.I64Const(static_cast<int64_t>(FracMask));
+    Fn.I64And();
+    Fn.I64Eqz();
+    Fn.I32Eqz();
+    Fn.I32And();
+    Fn.LocalGet(Ctrl);
+    Fn.I64Const(FloatRoundOps::DAZControl);
+    Fn.I64And();
+    Fn.I64Eqz();
+    Fn.I32Eqz();
+    Fn.I32And();
+    Fn.If();
+    Fn.LocalGet(S0);
+    Fn.I64Const(static_cast<int64_t>(SignMask));
+    Fn.I64And();
+    Fn.LocalSet(S2);
+    Fn.Else();
+
+    // Round according to EffRC (default RC=3 truncate, overridden by 0..2).
+    auto EmitOneMode = [&](IR::RoundMode R) {
+      Fn.LocalGet(S0);
+      if (IsF32) {
+        Fn.I32WrapI64();
+        Fn.F32ReinterpretI32();
+        FloatRoundOps::EmitF32Round(Fn, R);
+        Fn.I32ReinterpretF32();
+        Fn.I64ExtendI32U();
+      } else {
+        Fn.F64ReinterpretI64();
+        FloatRoundOps::EmitF64Round(Fn, R);
+        Fn.I64ReinterpretF64();
+      }
+      Fn.LocalSet(S2);
+    };
+    EmitOneMode(IR::RoundMode::TowardsZero);
+    for (uint32_t M = 0; M < 3; ++M) {
+      Fn.LocalGet(EffRC);
+      Fn.I32Const(static_cast<int32_t>(M));
+      Fn.I32Eq();
+      Fn.If();
+      EmitOneMode(static_cast<IR::RoundMode>(M));
+      Fn.End();
+    }
+
+    // Raise PE if !SuppressPrecision && (S0 != S2).
+    Fn.LocalGet(Mode);
+    Fn.I32Const(8);
+    Fn.I32And();
+    Fn.I32Eqz();
+    Fn.LocalGet(S0);
+    Fn.LocalGet(S2);
+    Fn.I64Ne();
+    Fn.I32And();
+    Fn.If();
+    Fn.LocalGet(Flags);
+    Fn.I64Const(static_cast<int64_t>(FloatRoundOps::PrecisionFlag));
+    Fn.I64Or();
+    Fn.LocalSet(Flags);
+    Fn.End();
+
+    Fn.End();
+    Fn.End();
+
+    Fn.LocalGet(S2);
+    if (IsF32) {
+      Fn.I32WrapI64();
+      Require(Fn.I32x4ReplaceLane(Lane), "Wasm64 VFRound helper replace f32 lane");
+    } else {
+      Require(Fn.I64x2ReplaceLane(Lane), "Wasm64 VFRound helper replace f64 lane");
+    }
+  }
+  Fn.LocalSet(Res);
+
+  // Match EmitSSEConversionStatusAndExceptionIf: unmasked IE/DE discards result flags (PE).
+  constexpr uint32_t OperandFlags = (1U << 0) | (1U << 1);
+  Fn.LocalGet(State);
+  Require(Fn.I64Load32U(FloatRoundOps::MXCSROffset, 2), "Wasm64 VFRound helper reload MXCSR");
+  Fn.LocalTee(S0);
+  Fn.I64Const(7);
+  Fn.I64ShrU();
+  Fn.I64Const(-1);
+  Fn.I64Xor();
+  Fn.I64Const(63);
+  Fn.I64And();
+  Fn.LocalGet(Flags);
+  Fn.I64And();
+  Fn.I64Const(OperandFlags);
+  Fn.I64And();
+  Fn.I64Eqz();
+  Fn.I32Eqz();
+  Fn.If();
+  Fn.LocalGet(Flags);
+  Fn.I64Const(OperandFlags);
+  Fn.I64And();
+  Fn.LocalSet(Flags);
+  Fn.End();
+
+  Fn.LocalGet(State);
+  Fn.LocalGet(S0);
+  Fn.LocalGet(Flags);
+  Fn.I64Or();
+  Require(Fn.I64Store32(FloatRoundOps::MXCSROffset, 2), "Wasm64 VFRound helper store MXCSR");
+  EmitSSECheckAndStoreFault(Fn, State, Flags, MxTmp, UnmTmp, PendTmp, FaultTmp, true);
+
+  (void)ElemSize;
+  Fn.LocalGet(Res);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 
 } // namespace FEXCore::CPU::Wasm64

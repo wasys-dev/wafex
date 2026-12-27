@@ -1,0 +1,26 @@
+--- a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
+@@ -319,6 +319,23 @@
+   case OP_STOREMEM:
+   case OP_STOREMEMPAIR:
+   case OP_STOREMEMTSO:
++  case OP_PUSH:
++  case OP_POP:
++  case OP_PUSHTWO:
++  case OP_POPTWO:
++  case OP_VLOADVECTORELEMENT:
++  case OP_VSTOREVECTORELEMENT:
++  case OP_VLOADNONTEMPORAL:
++  case OP_VSTORENONTEMPORAL:
++  case OP_VSTORENONTEMPORALPAIR:
++  case OP_VLOADVECTORMASKED:
++  case OP_WASMLOADVECTORMASKED:
++  case OP_VSTOREVECTORMASKED:
++  case OP_VLOADVECTORGATHERMASKED:
++  case OP_VLOADVECTORGATHERMASKEDQPS:
++  case OP_CACHELINEZERO:
++  case OP_CACHELINECLEAR:
++  case OP_CACHELINECLEAN:
+   case OP_ATOMICSWAP:
+   case OP_ATOMICFETCHADD:
+   case OP_ATOMICFETCHSUB:

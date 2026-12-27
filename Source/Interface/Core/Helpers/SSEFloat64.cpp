@@ -101,9 +101,6 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFloat64(FEXCore::Core::C
   if (!Frame) {
     ERROR_AND_DIE_FMT("WafexSSEFloat64 called without a CPU state frame");
   }
-  if (!Frame->Thread) {
-    ERROR_AND_DIE_FMT("WafexSSEFloat64 called without an active FEX thread");
-  }
   if (Operation > static_cast<uint32_t>(WasmSSEOperation::SquareRoot)) {
     UnknownOperation(Operation);
   }

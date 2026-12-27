@@ -28,14 +28,27 @@ enum class TableIndexWidth : uint8_t {
 };
 
 /**
+ * @brief Address width of the module's linear memory (memory32 vs memory64).
+ *
+ * Defaults to I64 for backward compatibility with existing memory64 callers.
+ */
+enum class MemoryAddressWidth : uint8_t {
+  I32,
+  I64,
+};
+
+/**
  * @brief Explicit module feature selection; the default preserves legacy
- * table32 module output.
+ * table32 / memory64 module output unless MemoryWidth is explicitly set.
  */
 struct ModuleConfig {
-  constexpr explicit ModuleConfig(TableIndexWidth Width = TableIndexWidth::I32)
-    : TableWidth {Width} {}
+  constexpr explicit ModuleConfig(TableIndexWidth Width = TableIndexWidth::I32,
+                                  MemoryAddressWidth MemWidth = MemoryAddressWidth::I64)
+    : TableWidth {Width}
+    , MemoryWidth {MemWidth} {}
 
   TableIndexWidth TableWidth;
+  MemoryAddressWidth MemoryWidth;
 };
 
 /**
@@ -257,6 +270,8 @@ namespace Wasm {
 
     enum Opcode : uint32_t {
       V128Load = 0x00,
+      V128Load32Splat = 0x09,
+      V128Load64Splat = 0x0A,
       V128Store = 0x0B,
       V128Const = 0x0C,
       I8x16Shuffle = 0x0D,

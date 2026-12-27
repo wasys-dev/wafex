@@ -112,6 +112,8 @@ namespace {
     if (Context.HasHoistedDefaultMxcsr) {
       Function.LocalGet(WasmDefaultMxcsrLocal);
       Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32Eq();
       return;
     }
     Function.LocalGet(WasmStateParameter);
@@ -174,6 +176,43 @@ namespace {
     }
   }
 
+  void EmitFlushSubnormalsHelper(LoweringContext& Context, uint32_t SrcLocal, bool IsF32) {
+    if (Context.FastMem != nullptr) {
+      Context.Function.LocalGet(SrcLocal);
+      Context.FastMem->EmitCall(Context.Function,
+                                IsF32 ? WasmFastMemKind::FlushSubnormalsF32 : WasmFastMemKind::FlushSubnormalsF64, 0u);
+      return;
+    }
+    EmitFlushSubnormalsToZero(Context.Function, SrcLocal, IsF32);
+  }
+
+  // H3-w299: Flush a scalar float result directly on the Wasm stack without
+  // round-tripping through WasmSystemVectorLocal / WasmMemFastVecLocal.
+  void EmitSplatFlushScalarResult(LoweringContext& Context, bool IsF32) {
+    auto& Function = Context.Function;
+    if (IsF32) {
+      Function.I32ReinterpretF32();
+      Function.I32x4Splat();
+    } else {
+      Function.I64ReinterpretF64();
+      Function.I64x2Splat();
+    }
+    Require(Context.FastMem != nullptr, "Wasm64 hoisted scalar float FTZ requires FastMem helper");
+    Context.FastMem->EmitCall(Function,
+                              IsF32 ? WasmFastMemKind::FlushSubnormalsF32 : WasmFastMemKind::FlushSubnormalsF64, 0u);
+    EmitScalarFloatLaneValue(Function, IsF32);
+  }
+
+  bool IsFlushedScalarF32Operand(const LoweringContext& Context, bool IsF32, IR::OrderedNodeWrapper W) noexcept {
+    // H3-w291: Handle immediate post-RA PhysicalRegister wrappers (matching VectorOps.cpp:161).
+    if (!Context.HasHoistedDefaultMxcsr || !IsF32 || Context.FastMem == nullptr || W.IsInvalid()) {
+      return false;
+    }
+    const IR::PhysicalRegister Reg = W.IsImmediate() ? IR::PhysicalRegister {W} : IR::PhysicalRegister {Context.IR.GetNode(W)};
+    const auto Bit = LoweringContext::FlushedF32XmmBit(Reg);
+    return Bit.has_value() && (Context.FlushedF32XmmMask & (UINT64_C(1) << *Bit)) != 0;
+  }
+
   void EmitScalarFloatBinary(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector1,
                              IR::OrderedNodeWrapper Vector2, bool ZeroUpperBits, IR::IROps Opcode) {
     (void)ZeroUpperBits; // A 128-bit Wasm value has no upper XMM/YMM half to clear.
@@ -227,6 +266,74 @@ namespace {
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
     const WasmSSEOperation Operation = ScalarFloatOperation(Opcode);
 
+    // H3-w299: Hoisted MXCSR run direct-stack lowering (zero scratch-vector spills).
+    // Preserves upper 3 lanes of Vector1 untouched and handles D==A, D==B, A==B==D.
+    if (Context.ForcedMxcsrRunMode != 0) {
+      if (Context.ForcedMxcsrRunMode == 1) {
+        if (!DeadResult) {
+          EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+          EmitFPRValue(Function, Context.IR, Vector1);
+          EmitScalarFloatLaneValue(Function, IsF32);
+          EmitFPRValue(Function, Context.IR, SameOperand ? Vector1 : Vector2);
+          EmitScalarFloatLaneValue(Function, IsF32);
+          EmitNativeScalarFloatBinaryOp(Function, Opcode, IsF32);
+          EmitInsertScalarFloatResult(Function, IsF32);
+          Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+        }
+        return;
+      }
+      if (Context.ForcedMxcsrRunMode == 2) {
+        if (!DeadResult) {
+          Require(Context.FastMem != nullptr, "Wasm64 hoisted scalar float FTZ requires FastMem helper");
+          const bool Src1Flushed = IsFlushedScalarF32Operand(Context, IsF32, Vector1);
+          const bool Src2Flushed = SameOperand ? Src1Flushed : IsFlushedScalarF32Operand(Context, IsF32, Vector2);
+          EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+          EmitFPRValue(Function, Context.IR, Vector1);
+          if (!Src1Flushed) {
+            Context.FastMem->EmitCall(Function,
+                                      IsF32 ? WasmFastMemKind::FlushSubnormalsF32 : WasmFastMemKind::FlushSubnormalsF64, 0u);
+          }
+          EmitScalarFloatLaneValue(Function, IsF32);
+          EmitFPRValue(Function, Context.IR, SameOperand ? Vector1 : Vector2);
+          if (!Src2Flushed) {
+            Context.FastMem->EmitCall(Function,
+                                      IsF32 ? WasmFastMemKind::FlushSubnormalsF32 : WasmFastMemKind::FlushSubnormalsF64, 0u);
+          }
+          EmitScalarFloatLaneValue(Function, IsF32);
+          EmitNativeScalarFloatBinaryOp(Function, Opcode, IsF32);
+          EmitSplatFlushScalarResult(Context, IsF32);
+          EmitInsertScalarFloatResult(Function, IsF32);
+          Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+        }
+        return;
+      }
+      // Mode 3: guaranteed slow path (MXCSR neither 0x1F80 nor 0x9FC0).
+      if (!DeadResult) {
+        EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+        Function.LocalSet(WasmSystemVectorLocal);
+      }
+      EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, Operation, DeadResult, [&]() {
+        if (!DeadResult) {
+          Function.LocalGet(WasmSystemVectorLocal);
+          EmitScalarFloatLaneBits(Function, IsF32);
+          if (SameOperand) {
+            Function.LocalGet(WasmSystemVectorLocal);
+            EmitScalarFloatLaneBits(Function, IsF32);
+          } else {
+            EmitScalarFloatBits(Context, Vector2, IsF32);
+          }
+        } else {
+          EmitScalarFloatBits(Context, Vector1, IsF32);
+          if (SameOperand) {
+            EmitScalarFloatBits(Context, Vector1, IsF32);
+          } else {
+            EmitScalarFloatBits(Context, Vector2, IsF32);
+          }
+        }
+      });
+      return;
+    }
+
     // Hold the original Vector1 until exception delivery is checked when the
     // result is live. In VEX forms it may differ from destination on #XM.
     if (!DeadResult) {
@@ -252,37 +359,62 @@ namespace {
     }
     Function.Else();
     // Fast bit-exact IEEE-754 FTZ+DAZ path for MXCSR 0x9FC0 (RNE + all exceptions masked).
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar FTZ/DAZ fast-path");
-    Function.I64Const(0xFFC0);
-    Function.I64And();
-    Function.I64Const(0x9FC0);
-    Function.I64Eq();
+    EmitCheckFtzDazMXCSR(Context);
     Function.IfLikely();
     if (!DeadResult) {
-      // Flush v1 into WasmMemFastVecLocal and v2 into WasmSecondaryVectorLocal,
-      // keeping original WasmSystemVectorLocal intact so upper lanes are never flushed.
-      EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, IsF32);
-      Function.LocalSet(WasmMemFastVecLocal);
-      if (!SameOperand) {
-        EmitFPRValue(Function, Context.IR, Vector2);
-        Function.LocalSet(WasmSecondaryVectorLocal);
-        EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, IsF32);
-        Function.LocalSet(WasmSecondaryVectorLocal);
+      // H3-w306: Reuse H3-w299 direct-stack splat flush & IsFlushedScalarF32Operand
+      // on unhoisted 0x9FC0 path, keeping original WasmSystemVectorLocal upper lanes intact.
+      const bool Src1Flushed = IsFlushedScalarF32Operand(Context, IsF32, Vector1);
+      const bool Src2Flushed = SameOperand ? Src1Flushed : IsFlushedScalarF32Operand(Context, IsF32, Vector2);
+      if (Context.FastMem != nullptr) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        if (Src1Flushed) {
+          Function.LocalGet(WasmSystemVectorLocal);
+        } else {
+          EmitFlushSubnormalsHelper(Context, WasmSystemVectorLocal, IsF32);
+        }
+        if (SameOperand) {
+          if (!Src1Flushed) {
+            Function.LocalTee(WasmMemFastVecLocal);
+          }
+          EmitScalarFloatLaneValue(Function, IsF32);
+          Function.LocalGet(Src1Flushed ? WasmSystemVectorLocal : WasmMemFastVecLocal);
+        } else {
+          EmitScalarFloatLaneValue(Function, IsF32);
+          EmitFPRValue(Function, Context.IR, Vector2);
+          if (!Src2Flushed) {
+            Context.FastMem->EmitCall(Function,
+                                      IsF32 ? WasmFastMemKind::FlushSubnormalsF32 : WasmFastMemKind::FlushSubnormalsF64, 0u);
+          }
+        }
+        EmitScalarFloatLaneValue(Function, IsF32);
+        EmitNativeScalarFloatBinaryOp(Function, Opcode, IsF32);
+        EmitSplatFlushScalarResult(Context, IsF32);
+        EmitInsertScalarFloatResult(Function, IsF32);
+        Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+      } else {
+        EmitFlushSubnormalsHelper(Context, WasmSystemVectorLocal, IsF32);
+        Function.LocalSet(WasmMemFastVecLocal);
+        if (!SameOperand) {
+          EmitFPRValue(Function, Context.IR, Vector2);
+          Function.LocalSet(WasmSecondaryVectorLocal);
+          EmitFlushSubnormalsHelper(Context, WasmSecondaryVectorLocal, IsF32);
+          Function.LocalSet(WasmSecondaryVectorLocal);
+        }
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmMemFastVecLocal);
+        EmitScalarFloatLaneValue(Function, IsF32);
+        Function.LocalGet(SameOperand ? WasmMemFastVecLocal : WasmSecondaryVectorLocal);
+        EmitScalarFloatLaneValue(Function, IsF32);
+        EmitNativeScalarFloatBinaryOp(Function, Opcode, IsF32);
+        EmitInsertScalarFloatResult(Function, IsF32);
+        Function.LocalSet(WasmMemFastVecLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        EmitFlushSubnormalsHelper(Context, WasmMemFastVecLocal, IsF32);
+        EmitScalarFloatLaneValue(Function, IsF32);
+        EmitInsertScalarFloatResult(Function, IsF32);
+        Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
       }
-      Function.LocalGet(WasmSystemVectorLocal);
-      Function.LocalGet(WasmMemFastVecLocal);
-      EmitScalarFloatLaneValue(Function, IsF32);
-      Function.LocalGet(SameOperand ? WasmMemFastVecLocal : WasmSecondaryVectorLocal);
-      EmitScalarFloatLaneValue(Function, IsF32);
-      EmitNativeScalarFloatBinaryOp(Function, Opcode, IsF32);
-      EmitInsertScalarFloatResult(Function, IsF32);
-      Function.LocalSet(WasmMemFastVecLocal);
-      Function.LocalGet(WasmSystemVectorLocal);
-      EmitFlushSubnormalsToZero(Function, WasmMemFastVecLocal, IsF32);
-      EmitScalarFloatLaneValue(Function, IsF32);
-      EmitInsertScalarFloatResult(Function, IsF32);
-      Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
     }
     Function.Else();
     EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, Operation, DeadResult, [&]() {
@@ -334,6 +466,64 @@ namespace {
 
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
 
+    // H3-w299: Hoisted MXCSR run direct-stack lowering for sqrtss/sqrtsd
+    // (zero WasmSystemVectorLocal / WasmSecondaryVectorLocal / WasmMemFastVecLocal spills).
+    if (Context.ForcedMxcsrRunMode != 0) {
+      if (Context.ForcedMxcsrRunMode == 1) {
+        if (!DeadResult) {
+          EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+          EmitFPRValue(Function, Context.IR, SameOperand ? Vector1 : Vector2);
+          EmitScalarFloatLaneValue(Function, IsF32);
+          if (IsF32) {
+            Function.F32Sqrt();
+          } else {
+            Function.F64Sqrt();
+          }
+          EmitInsertScalarFloatResult(Function, IsF32);
+          Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+        }
+        return;
+      }
+      if (Context.ForcedMxcsrRunMode == 2) {
+        if (!DeadResult) {
+          Require(Context.FastMem != nullptr, "Wasm64 hoisted scalar sqrt FTZ requires FastMem helper");
+          const IR::OrderedNodeWrapper SrcNode = SameOperand ? Vector1 : Vector2;
+          const bool SrcFlushed = IsFlushedScalarF32Operand(Context, IsF32, SrcNode);
+          EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+          EmitFPRValue(Function, Context.IR, SrcNode);
+          if (!SrcFlushed) {
+            Context.FastMem->EmitCall(Function,
+                                      IsF32 ? WasmFastMemKind::FlushSubnormalsF32 : WasmFastMemKind::FlushSubnormalsF64, 0u);
+          }
+          EmitScalarFloatLaneValue(Function, IsF32);
+          if (IsF32) {
+            Function.F32Sqrt();
+          } else {
+            Function.F64Sqrt();
+          }
+          EmitSplatFlushScalarResult(Context, IsF32);
+          EmitInsertScalarFloatResult(Function, IsF32);
+          Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+        }
+        return;
+      }
+      // Mode 3: guaranteed slow path (MXCSR neither 0x1F80 nor 0x9FC0).
+      if (!DeadResult) {
+        EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+        Function.LocalSet(WasmSystemVectorLocal);
+      }
+      EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, WasmSSEOperation::SquareRoot, DeadResult, [&]() {
+        if (!DeadResult && SameOperand) {
+          Function.LocalGet(WasmSystemVectorLocal);
+          EmitScalarFloatLaneBits(Function, IsF32);
+        } else {
+          EmitScalarFloatBits(Context, Vector2, IsF32);
+        }
+        Function.I64Const(0);
+      });
+      return;
+    }
+
     // Vector1 supplies the untouched scalar-result lanes when live. Vector2
     // supplies the sqrt operand; the runtime helper applies MXCSR rules.
     if (!DeadResult) {
@@ -360,35 +550,55 @@ namespace {
       Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
     }
     Function.Else();
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar sqrt FTZ/DAZ fast-path");
-    Function.I64Const(0xFFC0);
-    Function.I64And();
-    Function.I64Const(0x9FC0);
-    Function.I64Eq();
+    EmitCheckFtzDazMXCSR(Context);
     Function.IfLikely();
     if (!DeadResult) {
-      if (!SameOperand) {
-        EmitFPRValue(Function, Context.IR, Vector2);
-        Function.LocalSet(WasmSecondaryVectorLocal);
-      }
-      EmitFlushSubnormalsToZero(Function, SameOperand ? WasmSystemVectorLocal : WasmSecondaryVectorLocal, IsF32);
-      Function.LocalSet(WasmMemFastVecLocal);
-      Function.LocalGet(WasmSystemVectorLocal);
-      Function.LocalGet(WasmMemFastVecLocal);
-      EmitScalarFloatLaneValue(Function, IsF32);
-      if (IsF32) {
-        Function.F32Sqrt();
+      // H3-w306: Direct-stack splat flush on unhoisted 0x9FC0 sqrt path.
+      const IR::OrderedNodeWrapper SrcNode = SameOperand ? Vector1 : Vector2;
+      const bool SrcFlushed = IsFlushedScalarF32Operand(Context, IsF32, SrcNode);
+      if (Context.FastMem != nullptr) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        if (SameOperand) {
+          Function.LocalGet(WasmSystemVectorLocal);
+        } else {
+          EmitFPRValue(Function, Context.IR, Vector2);
+        }
+        if (!SrcFlushed) {
+          Context.FastMem->EmitCall(Function,
+                                    IsF32 ? WasmFastMemKind::FlushSubnormalsF32 : WasmFastMemKind::FlushSubnormalsF64, 0u);
+        }
+        EmitScalarFloatLaneValue(Function, IsF32);
+        if (IsF32) {
+          Function.F32Sqrt();
+        } else {
+          Function.F64Sqrt();
+        }
+        EmitSplatFlushScalarResult(Context, IsF32);
+        EmitInsertScalarFloatResult(Function, IsF32);
+        Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
       } else {
-        Function.F64Sqrt();
+        if (!SameOperand) {
+          EmitFPRValue(Function, Context.IR, Vector2);
+          Function.LocalSet(WasmSecondaryVectorLocal);
+        }
+        EmitFlushSubnormalsHelper(Context, SameOperand ? WasmSystemVectorLocal : WasmSecondaryVectorLocal, IsF32);
+        Function.LocalSet(WasmMemFastVecLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmMemFastVecLocal);
+        EmitScalarFloatLaneValue(Function, IsF32);
+        if (IsF32) {
+          Function.F32Sqrt();
+        } else {
+          Function.F64Sqrt();
+        }
+        EmitInsertScalarFloatResult(Function, IsF32);
+        Function.LocalSet(WasmMemFastVecLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        EmitFlushSubnormalsHelper(Context, WasmMemFastVecLocal, IsF32);
+        EmitScalarFloatLaneValue(Function, IsF32);
+        EmitInsertScalarFloatResult(Function, IsF32);
+        Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
       }
-      EmitInsertScalarFloatResult(Function, IsF32);
-      Function.LocalSet(WasmMemFastVecLocal);
-      Function.LocalGet(WasmSystemVectorLocal);
-      EmitFlushSubnormalsToZero(Function, WasmMemFastVecLocal, IsF32);
-      EmitScalarFloatLaneValue(Function, IsF32);
-      EmitInsertScalarFloatResult(Function, IsF32);
-      Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
     }
     Function.Else();
     EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, WasmSSEOperation::SquareRoot, DeadResult, [&]() {

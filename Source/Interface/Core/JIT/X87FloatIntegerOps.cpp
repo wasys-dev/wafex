@@ -42,7 +42,8 @@ void EmitX87FloatToInteger(LoweringContext& Context, IR::Ref CodeNode, IR::Order
   Function.LocalSet(WasmSystemVectorLocal);
   EmitFinishPureForeignCall(Function);
 
-  EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
+  // Guest locals are unchanged since the materialize above (EmitFinishPureForeignCall
+  // returns early if a signal modified Frame->State).
   EmitPublishGuestRIP(Function);
   EmitBeginForeignCall(Function);
   Function.LocalGet(WasmStateParameter);

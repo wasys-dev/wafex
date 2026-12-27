@@ -139,7 +139,7 @@ namespace {
   void EmitSSEFloatReductionAdd(LoweringContext& Context, uint32_t Import, const char* Operation, EmitLeft&& EmitLeftOperand,
                                 EmitRight&& EmitRightOperand, bool CaptureResult) {
     auto& Function = Context.Function;
-    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
+    // WafexSSEFloat32/64 only touch Frame->State.mxcsr; #XM fault exits materialize on trap.
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
@@ -209,6 +209,8 @@ namespace {
     if (Context.HasHoistedDefaultMxcsr) {
       Function.LocalGet(WasmDefaultMxcsrLocal);
       Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32Eq();
       return;
     }
     Function.LocalGet(WasmStateParameter);
@@ -262,6 +264,35 @@ namespace {
     Function.IfLikely();
     EmitFastBody();
     Function.Else();
+    if (Context.FastMem != nullptr) {
+      EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+      EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
+      Function.LocalSet(WasmSecondaryVectorLocal);
+      // VectorFloatAddPSlow only touches Frame->State.mxcsr and SynchronousFaultData;
+      // EmitSSEStoredFaultExitIf materializes guest registers on the #XM trap path.
+      EmitPublishGuestRIP(Function);
+      EmitBeginForeignCall(Function);
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Require(Context.EmitFastMemCall(
+                IsF32 ? WasmFastMemKind::VectorFloatAddPF32Slow : WasmFastMemKind::VectorFloatAddPF64Slow, Import),
+              "Wasm64 could not emit VFAddP slow helper call");
+      if (DeadResult) {
+        Function.Drop();
+      } else {
+        Function.LocalSet(WasmSystemVectorLocal);
+      }
+      EmitFinishPureForeignCall(Function);
+      EmitSSEStoredFaultExitIf(Context);
+      if (!DeadResult) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+      }
+      Function.End();
+      return;
+    }
     // x86 haddps/haddpd under MXCSR=0x9FC0 apply DAZ to inputs and FTZ to outputs.
     EmitCheckFtzDazMXCSR(Context);
     Function.IfLikely();
@@ -270,9 +301,9 @@ namespace {
       Function.LocalSet(WasmSystemVectorLocal);
       EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
       Function.LocalSet(WasmSecondaryVectorLocal);
-      EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, IsF32);
+      EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
       Function.LocalSet(WasmSystemVectorLocal);
-      EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, IsF32);
+      EmitFlushSubnormals(Context, WasmSecondaryVectorLocal, IsF32);
       Function.LocalSet(WasmSecondaryVectorLocal);
       if (IsF32) {
         static constexpr std::array<uint8_t, 16> EvenF32 {0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27};
@@ -296,7 +327,7 @@ namespace {
         Function.F64x2Add();
       }
       Function.LocalSet(WasmSystemVectorLocal);
-      EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, IsF32);
+      EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
       Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
     }
     Function.Else();
@@ -397,6 +428,32 @@ namespace {
     Function.IfLikely();
     EmitFastBody();
     Function.Else();
+    if (Context.FastMem != nullptr) {
+      EmitVectorValue(Function, Context.IR, Op->Vector, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+      // VectorFloatAddVSlow only touches Frame->State.mxcsr and SynchronousFaultData;
+      // EmitSSEStoredFaultExitIf materializes guest registers on the #XM trap path.
+      EmitPublishGuestRIP(Function);
+      EmitBeginForeignCall(Function);
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Require(Context.EmitFastMemCall(
+                IsF32 ? WasmFastMemKind::VectorFloatAddVF32Slow : WasmFastMemKind::VectorFloatAddVF64Slow, Import),
+              "Wasm64 could not emit VFAddV slow helper call");
+      if (DeadResult) {
+        Function.Drop();
+      } else {
+        Function.LocalSet(WasmSystemVectorLocal);
+      }
+      EmitFinishPureForeignCall(Function);
+      EmitSSEStoredFaultExitIf(Context);
+      if (!DeadResult) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+      }
+      Function.End();
+      return;
+    }
 
     if (IsF32 || !DeadResult) {
       Function.V128Const(ZeroVector);
@@ -507,5 +564,234 @@ void EmitVectorFloatReduction(LoweringContext& Context, IR::Ref CodeNode, const 
   case IR::IROps::OP_VFADDV: EmitVectorFloatAddV(Context, CodeNode, IROp); return;
   default: EmitUnsupported(IROp); return;
   }
+}
+
+namespace {
+  constexpr uint32_t SignalRestoreGenOffset = offsetof(FEXCore::Core::CpuStateFrame, WasmSignalRestoreGeneration);
+
+  void EmitHelperFilterSSEFloatReductionFlags(CodeEmitter::FunctionEmitter& Fn, uint32_t OrigMx, uint32_t Agg) {
+    Fn.LocalGet(Agg);
+    Fn.LocalGet(OrigMx);
+    Fn.I64Const(3 << 7);
+    Fn.I64And();
+    Fn.I64Const(7);
+    Fn.I64ShrU();
+    Fn.I64Const(3);
+    Fn.I64Xor();
+    Fn.I64And();
+    Fn.I64Eqz();
+    Fn.I32Eqz();
+    Fn.If();
+    Fn.LocalGet(Agg);
+    Fn.I64Const(static_cast<int64_t>(~uint64_t {0x38}));
+    Fn.I64And();
+    Fn.LocalSet(Agg);
+    Fn.End();
+  }
+
+  template<typename EmitL, typename EmitR>
+  void EmitHelperReductionAdd(CodeEmitter::FunctionEmitter& Fn, uint32_t Import, uint32_t State, uint32_t OrigMx,
+                              uint32_t Agg, uint32_t Res, uint32_t PairRes, uint32_t Gen, bool IsF32, uint8_t DstLane,
+                              EmitL&& EmitLeft, EmitR&& EmitRight) {
+    Fn.LocalGet(State);
+    Fn.I32Const(static_cast<int32_t>(WasmSSEOperation::Add));
+    EmitLeft();
+    EmitRight();
+    Fn.Call(Import);
+    Fn.LocalSet(PairRes);
+
+    // Bail out immediately if a signal restored context during the import call.
+    Fn.LocalGet(State);
+    Require(Fn.I64Load(SignalRestoreGenOffset), "Wasm64 reduction helper load signal gen");
+    Fn.LocalGet(Gen);
+    Fn.I64Ne();
+    Fn.If();
+    Fn.LocalGet(Res);
+    Fn.Return();
+    Fn.End();
+
+    Fn.LocalGet(State);
+    Fn.LocalGet(OrigMx);
+    Require(Fn.I64Store32(MXCSROffset, 2), "Wasm64 reduction helper restore MXCSR");
+
+    Fn.LocalGet(Res);
+    Fn.LocalGet(PairRes);
+    Require(Fn.I64x2ExtractLane(0), "Wasm64 reduction helper extract result");
+    if (IsF32) {
+      Fn.I32WrapI64();
+      Require(Fn.I32x4ReplaceLane(DstLane), "Wasm64 reduction helper replace f32 lane");
+    } else {
+      Require(Fn.I64x2ReplaceLane(DstLane), "Wasm64 reduction helper replace f64 lane");
+    }
+    Fn.LocalSet(Res);
+
+    Fn.LocalGet(Agg);
+    Fn.LocalGet(PairRes);
+    Require(Fn.I64x2ExtractLane(1), "Wasm64 reduction helper extract flags");
+    Fn.I64Or();
+    Fn.LocalSet(Agg);
+  }
+} // namespace
+
+__attribute__((minsize)) WasmCompiledInternalHelper BuildVectorFloatAddPSlowHelper(bool IsF32, uint32_t FallbackLocalImport,
+                                                                                  bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::I64, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128};
+  Type.Results = {CodeEmitter::ValType::V128};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params,
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128,
+     CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::I64},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  constexpr uint32_t State = 0, VecL = 1, VecU = 2;
+  constexpr uint32_t OrigMx = 3, Agg = 4, Res = 5, PairRes = 6, Gen = 7, MxTmp = 8, UnmTmp = 9, PendTmp = 10, FaultTmp = 11;
+
+  Fn.LocalGet(State);
+  Require(Fn.I64Load32U(MXCSROffset, 2), "Wasm64 VFAddP helper load MXCSR");
+  Fn.LocalTee(OrigMx);
+  Fn.I64Const(0xFFC0);
+  Fn.I64And();
+  Fn.I64Const(0x9FC0);
+  Fn.I64Eq();
+  Fn.IfLikely();
+  EmitFlushSubnormalsToZero(Fn, VecL, IsF32);
+  Fn.LocalSet(VecL);
+  EmitFlushSubnormalsToZero(Fn, VecU, IsF32);
+  Fn.LocalSet(VecU);
+  if (IsF32) {
+    static constexpr std::array<uint8_t, 16> EvenF32 {0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27};
+    static constexpr std::array<uint8_t, 16> OddF32 {4, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31};
+    Fn.LocalGet(VecL); Fn.LocalGet(VecU); Fn.I8x16Shuffle(EvenF32);
+    Fn.LocalGet(VecL); Fn.LocalGet(VecU); Fn.I8x16Shuffle(OddF32);
+    Fn.F32x4Add();
+  } else {
+    static constexpr std::array<uint8_t, 16> EvenF64 {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23};
+    static constexpr std::array<uint8_t, 16> OddF64 {8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31};
+    Fn.LocalGet(VecL); Fn.LocalGet(VecU); Fn.I8x16Shuffle(EvenF64);
+    Fn.LocalGet(VecL); Fn.LocalGet(VecU); Fn.I8x16Shuffle(OddF64);
+    Fn.F64x2Add();
+  }
+  Fn.LocalSet(Res);
+  EmitFlushSubnormalsToZero(Fn, Res, IsF32);
+  Fn.Return();
+  Fn.End();
+
+  Fn.LocalGet(State);
+  Require(Fn.I64Load(SignalRestoreGenOffset), "Wasm64 VFAddP helper snapshot signal gen");
+  Fn.LocalSet(Gen);
+  Fn.V128Const(ZeroVector);
+  Fn.LocalSet(Res);
+  Fn.I64Const(0);
+  Fn.LocalSet(Agg);
+
+  auto ExtractBits = [&](uint32_t VecLocal, uint8_t Lane) {
+    Fn.LocalGet(VecLocal);
+    if (IsF32) {
+      Require(Fn.I32x4ExtractLane(Lane), "Wasm64 VFAddP helper extract f32 lane");
+      Fn.I64ExtendI32U();
+    } else {
+      Require(Fn.I64x2ExtractLane(Lane), "Wasm64 VFAddP helper extract f64 lane");
+    }
+  };
+
+  if (IsF32) {
+    EmitHelperReductionAdd(Fn, FallbackLocalImport, State, OrigMx, Agg, Res, PairRes, Gen, true, 0,
+                           [&]() { ExtractBits(VecL, 0); }, [&]() { ExtractBits(VecL, 1); });
+    EmitHelperReductionAdd(Fn, FallbackLocalImport, State, OrigMx, Agg, Res, PairRes, Gen, true, 1,
+                           [&]() { ExtractBits(VecL, 2); }, [&]() { ExtractBits(VecL, 3); });
+    EmitHelperReductionAdd(Fn, FallbackLocalImport, State, OrigMx, Agg, Res, PairRes, Gen, true, 2,
+                           [&]() { ExtractBits(VecU, 0); }, [&]() { ExtractBits(VecU, 1); });
+    EmitHelperReductionAdd(Fn, FallbackLocalImport, State, OrigMx, Agg, Res, PairRes, Gen, true, 3,
+                           [&]() { ExtractBits(VecU, 2); }, [&]() { ExtractBits(VecU, 3); });
+  } else {
+    EmitHelperReductionAdd(Fn, FallbackLocalImport, State, OrigMx, Agg, Res, PairRes, Gen, false, 0,
+                           [&]() { ExtractBits(VecL, 0); }, [&]() { ExtractBits(VecL, 1); });
+    EmitHelperReductionAdd(Fn, FallbackLocalImport, State, OrigMx, Agg, Res, PairRes, Gen, false, 1,
+                           [&]() { ExtractBits(VecU, 0); }, [&]() { ExtractBits(VecU, 1); });
+  }
+
+  EmitHelperFilterSSEFloatReductionFlags(Fn, OrigMx, Agg);
+  Fn.LocalGet(State);
+  Fn.LocalGet(OrigMx);
+  Fn.LocalGet(Agg);
+  Fn.I64Or();
+  Require(Fn.I64Store32(MXCSROffset, 2), "Wasm64 VFAddP helper commit MXCSR");
+  EmitSSECheckAndStoreFault(Fn, State, Agg, MxTmp, UnmTmp, PendTmp, FaultTmp, false);
+  Fn.LocalGet(Res);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
+}
+
+__attribute__((minsize)) WasmCompiledInternalHelper BuildVectorFloatAddVSlowHelper(bool IsF32, uint32_t FallbackLocalImport,
+                                                                                  bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::I64, CodeEmitter::ValType::V128};
+  Type.Results = {CodeEmitter::ValType::V128};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params,
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128,
+     CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::I64},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  constexpr uint32_t State = 0, Vec = 1;
+  constexpr uint32_t OrigMx = 2, Agg = 3, Res = 4, PairRes = 5, Gen = 6, MxTmp = 7, UnmTmp = 8, PendTmp = 9, FaultTmp = 10;
+
+  Fn.LocalGet(State);
+  Require(Fn.I64Load32U(MXCSROffset, 2), "Wasm64 VFAddV helper load MXCSR");
+  Fn.LocalSet(OrigMx);
+  Fn.LocalGet(State);
+  Require(Fn.I64Load(SignalRestoreGenOffset), "Wasm64 VFAddV helper snapshot signal gen");
+  Fn.LocalSet(Gen);
+  Fn.V128Const(ZeroVector);
+  Fn.LocalSet(Res);
+  Fn.I64Const(0);
+  Fn.LocalSet(Agg);
+
+  auto ExtractBits = [&](uint32_t VecLocal, uint8_t Lane) {
+    Fn.LocalGet(VecLocal);
+    if (IsF32) {
+      Require(Fn.I32x4ExtractLane(Lane), "Wasm64 VFAddV helper extract f32 lane");
+      Fn.I64ExtendI32U();
+    } else {
+      Require(Fn.I64x2ExtractLane(Lane), "Wasm64 VFAddV helper extract f64 lane");
+    }
+  };
+
+  if (IsF32) {
+    // Preserve the exact producer tree: (lane0 + lane1) + (lane2 + lane3).
+    EmitHelperReductionAdd(Fn, FallbackLocalImport, State, OrigMx, Agg, Res, PairRes, Gen, true, 0,
+                           [&]() { ExtractBits(Vec, 0); }, [&]() { ExtractBits(Vec, 1); });
+    EmitHelperReductionAdd(Fn, FallbackLocalImport, State, OrigMx, Agg, Res, PairRes, Gen, true, 1,
+                           [&]() { ExtractBits(Vec, 2); }, [&]() { ExtractBits(Vec, 3); });
+    EmitHelperReductionAdd(Fn, FallbackLocalImport, State, OrigMx, Agg, Res, PairRes, Gen, true, 0,
+                           [&]() { ExtractBits(Res, 0); }, [&]() { ExtractBits(Res, 1); });
+    Fn.LocalGet(Res);
+    Fn.I32Const(0);
+    Require(Fn.I32x4ReplaceLane(1), "Wasm64 VFAddV helper clear lane 1");
+    Fn.LocalSet(Res);
+  } else {
+    EmitHelperReductionAdd(Fn, FallbackLocalImport, State, OrigMx, Agg, Res, PairRes, Gen, false, 0,
+                           [&]() { ExtractBits(Vec, 0); }, [&]() { ExtractBits(Vec, 1); });
+  }
+
+  EmitHelperFilterSSEFloatReductionFlags(Fn, OrigMx, Agg);
+  Fn.LocalGet(State);
+  Fn.LocalGet(OrigMx);
+  Fn.LocalGet(Agg);
+  Fn.I64Or();
+  Require(Fn.I64Store32(MXCSROffset, 2), "Wasm64 VFAddV helper commit MXCSR");
+  EmitSSECheckAndStoreFault(Fn, State, Agg, MxTmp, UnmTmp, PendTmp, FaultTmp, false);
+  Fn.LocalGet(Res);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 } // namespace FEXCore::CPU::Wasm64

@@ -164,8 +164,8 @@ namespace {
   }
 
   void RequireFrame(FEXCore::Core::CpuStateFrame* Frame, const char* Name) {
-    if (Frame == nullptr || Frame->Thread == nullptr) {
-      ERROR_AND_DIE_FMT("{} called without an active FEX thread", Name);
+    if (Frame == nullptr) {
+      ERROR_AND_DIE_FMT("{} called without a CPU state frame", Name);
     }
   }
 } // namespace

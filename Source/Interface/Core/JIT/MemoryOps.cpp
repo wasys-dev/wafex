@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 #include "IRCompiler.h"
+#include "Interface/Core/Runtime/GuestAddressSpace.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 
 #include <algorithm>
 #include <optional>
+
+#include "PureStoreSpanProbe.h"
 
 namespace FEXCore::CPU::Wasm64 {
 
@@ -566,6 +569,13 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
   };
   std::array<LookbackItem, 8> Lookback {};
   size_t LookbackCount = 0;
+  struct PriorAlignItem {
+    IR::OrderedNodeWrapper Addr {};
+    AddrExpr Expr {};
+    uint32_t Align {0};
+  };
+  std::array<PriorAlignItem, 4> PriorAligns {};
+  uint32_t PriorAlignCount = 0;
   auto Prev = IR.at(First);
   while (Prev != IR.begin() && LookbackCount < Lookback.size()) {
     --Prev;
@@ -577,6 +587,14 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     // base address. Replay that write to invalidate the stale expression.
     if (POp->Op == IR::OP_GUESTOPCODE || POp->Op == IR::OP_INLINECONSTANT || POp->Op == IR::OP_INVALIDATEFLAGS) {
       continue;
+    }
+    if (POp->Op == IR::OP_WASMCHECKALIGNMENT && LookbackCount == 0 && PriorAlignCount < PriorAligns.size()) {
+      const auto* AlignOp = IR.GetOp<IR::IROp_WasmCheckAlignment>(PNode);
+      if (AlignOp->Alignment > 1 && std::has_single_bit(AlignOp->Alignment) &&
+          AlignOp->Alignment <= 64 && !AlignOp->Addr.IsInvalid()) {
+        PriorAligns[PriorAlignCount++] = {AlignOp->Addr, {}, AlignOp->Alignment};
+        continue;
+      }
     }
     if (POp->Size == IR::OpSize::i64Bit &&
         (POp->Op == IR::OP_CONSTANT || POp->Op == IR::OP_ADD || POp->Op == IR::OP_SUB || POp->Op == IR::OP_ADDSHIFT ||
@@ -666,15 +684,32 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     if (OffsetW.IsImmediate() && std::has_single_bit(OffsetScale) && OffsetScale <= 16) {
       const int IdxSlot = SlotForReg(IR::PhysicalRegister {OffsetW});
       if (IdxSlot >= 0 && Exprs[IdxSlot].Valid() &&
-          BaseExpr.IndexLocal == UINT32_MAX && Exprs[IdxSlot].IndexLocal == UINT32_MAX && Exprs[IdxSlot].Offset == 0) {
-        BaseExpr.IndexLocal = Exprs[IdxSlot].BaseLocal;
-        BaseExpr.Shift = static_cast<uint8_t>(std::countr_zero(OffsetScale));
-        BaseExpr.Canonicalize();
-        return BaseExpr;
+          BaseExpr.IndexLocal == UINT32_MAX && Exprs[IdxSlot].IndexLocal == UINT32_MAX) {
+        // H2-w377: Fold constant displacement on scaled index:
+        //   (Base + BaseOff) + ((Idx + IdxOff) << Shift)
+        //   == Base + (Idx << Shift) + (BaseOff + (IdxOff << Shift)).
+        const uint8_t Shift = static_cast<uint8_t>(std::countr_zero(OffsetScale));
+        const int64_t ScaledIdxOff = static_cast<int64_t>(Exprs[IdxSlot].Offset) << Shift;
+        const int64_t Sum = static_cast<int64_t>(BaseExpr.Offset) + ScaledIdxOff;
+        if (Sum >= -16384 && Sum <= 16384) {
+          BaseExpr.IndexLocal = Exprs[IdxSlot].BaseLocal;
+          BaseExpr.Shift = Shift;
+          BaseExpr.Offset = static_cast<int32_t>(Sum);
+          BaseExpr.Canonicalize();
+          return BaseExpr;
+        }
       }
     }
     return std::nullopt;
   };
+
+  // Resolve PriorAligns against the pre-span Exprs snapshot before the scan
+  // loop below reuses scratch temp registers (e.g. movaps 0x20/0x30(%rsi)).
+  for (uint32_t I = 0; I < PriorAlignCount; ++I) {
+    if (const auto Expr = ResolveMemExpr(PriorAligns[I].Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1)) {
+      PriorAligns[I].Expr = *Expr;
+    }
+  }
 
   struct SpanStream : Planned64BitSpanStream {
     bool TryAdd(const AddrExpr& Expr, uint32_t Width, bool IsWrite) {
@@ -685,6 +720,7 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
         Low = Expr.Offset;
         High = Expr.Offset + static_cast<int32_t>(Width);
         Count = 1;
+        HasRead = !IsWrite;
         HasWrite = IsWrite;
         return true;
       }
@@ -699,17 +735,28 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       Low = NewLow;
       High = NewHigh;
       ++Count;
+      HasRead = HasRead || !IsWrite;
       HasWrite = HasWrite || IsWrite;
       return true;
     }
   };
 
   SpanStream Stream0, Stream1;
+  struct PendingAlignItem {
+    AddrExpr Expr {};
+    uint32_t Align {0};
+    IR::Ref Node {nullptr};
+    uint32_t SeenMemCount {0};
+  };
+  std::array<PendingAlignItem, 16> PendingAligns {};
+  uint32_t PendingAlignCount = 0;
   uint32_t Count = 0;
   uint32_t WriteMask = 0;
   uint32_t StreamMask = 0;
   uint32_t VectorMask = 0;
   IR::Ref LastMemNode = nullptr;
+  uint32_t SavedBeforeStream1Count = 0;
+  IR::Ref SavedBeforeStream1LastNode = nullptr;
 
   auto AddMemOp = [&](const AddrExpr& Expr, uint32_t Width, bool IsWrite, bool IsVector) -> bool {
     uint32_t StreamIdx = 0;
@@ -717,6 +764,10 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       if (Stream0.Count > 0 && Stream0.BaseLocal == Expr.BaseLocal && Stream0.IndexLocal == Expr.IndexLocal &&
           Stream0.Shift == Expr.Shift) {
         return false;
+      }
+      if (Stream1.Count == 0) {
+        SavedBeforeStream1Count = Count;
+        SavedBeforeStream1LastNode = LastMemNode;
       }
       if (!Stream1.TryAdd(Expr, Width, IsWrite)) {
         return false;
@@ -743,6 +794,22 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     if (Op->Op == IR::OP_GUESTOPCODE || Op->Op == IR::OP_INLINECONSTANT || Op->Op == IR::OP_INVALIDATEFLAGS ||
         Op->Op == IR::OP_STOREPF || Op->Op == IR::OP_STOREAF || Op->Op == IR::OP_STORENZCV ||
         Op->Op == IR::OP_CARRYINVERT || Op->Op == IR::OP_PREFETCH) {
+      continue;
+    }
+    if (Op->Op == IR::OP_WASMCHECKALIGNMENT) {
+      const auto* AlignOp = IR.GetOp<IR::IROp_WasmCheckAlignment>(Node);
+      if (AlignOp->Alignment == 0 || !std::has_single_bit(AlignOp->Alignment) ||
+          AlignOp->Alignment > 64 || AlignOp->Addr.IsInvalid()) {
+        break;
+      }
+      if (AlignOp->Alignment == 1) {
+        continue;
+      }
+      const auto Expr = ResolveMemExpr(AlignOp->Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1);
+      if (!Expr || PendingAlignCount >= PendingAligns.size()) {
+        break;
+      }
+      PendingAligns[PendingAlignCount++] = {*Expr, AlignOp->Alignment, Node, Count};
       continue;
     }
 
@@ -934,7 +1001,13 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     case IR::OP_VECTOR_STOF:
     case IR::OP_VUSHL:
     case IR::OP_VUSHR:
-    case IR::OP_VSSHR: {
+    case IR::OP_VSSHR:
+    case IR::OP_VUMIN:
+    case IR::OP_VUMAX:
+    case IR::OP_VSMIN:
+    case IR::OP_VSMAX:
+    case IR::OP_VEXTR:
+    case IR::OP_SELECT: {
       if (const int DestSlot = SlotForReg(IR::PhysicalRegister {Node}); DestSlot >= 0) {
         Exprs[DestSlot] = {};
       }
@@ -972,10 +1045,76 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     break;
   }
 
-  if (Stream1.Count == 0 ? (Stream0.Count < (Stream0.HasWrite ? 2u : 3u))
+  if (Stream1.Count == 1 && !Stream0.HasWrite && Stream0.Count >= 2 &&
+      Count == SavedBeforeStream1Count + 1 && SavedBeforeStream1LastNode != nullptr) {
+    // Phase 2A (H1 W260) + H1 W277b: Keep a profitable Stream0 read span
+    // (including 2-load narrow pairs like match[0..1] / scan[0..1]) when a
+    // trailing singleton Stream1 read follows it.
+    Stream1 = {};
+    Count = SavedBeforeStream1Count;
+    LastMemNode = SavedBeforeStream1LastNode;
+    StreamMask &= ((1U << Count) - 1U);
+    WriteMask &= ((1U << Count) - 1U);
+    VectorMask &= ((1U << Count) - 1U);
+    while (PendingAlignCount > 0 && PendingAligns[PendingAlignCount - 1].SeenMemCount >= Count) {
+      --PendingAlignCount;
+    }
+  }
+  if (Stream1.Count == 0 ? (Stream0.Count < 2u)
                          : (Stream0.Count < 2 || (Stream1.Count < 2 && !(Stream0.HasWrite && Stream1.Count == 1)))) {
     return std::nullopt;
   }
+
+  Span.ElidedAlignCount = 0;
+  for (uint32_t I = 0; I < PendingAlignCount; ++I) {
+    const auto& PA = PendingAligns[I];
+    if (PA.SeenMemCount >= Count) {
+      continue;
+    }
+    Planned64BitSpanStream* TargetStream = nullptr;
+    if (Stream0.Count > 0 && Stream0.BaseLocal == PA.Expr.BaseLocal &&
+        Stream0.IndexLocal == PA.Expr.IndexLocal && Stream0.Shift == PA.Expr.Shift) {
+      TargetStream = &Stream0;
+    } else if (Stream1.Count > 0 && Stream1.BaseLocal == PA.Expr.BaseLocal &&
+               Stream1.IndexLocal == PA.Expr.IndexLocal && Stream1.Shift == PA.Expr.Shift) {
+      TargetStream = &Stream1;
+    }
+    if (TargetStream == nullptr) {
+      Span.ElidedAlignCount = 0;
+      return std::nullopt;
+    }
+    const uint32_t AlignMask = PA.Align - 1u;
+    if ((static_cast<uint32_t>(PA.Expr.Offset - TargetStream->Low) & AlignMask) != 0) {
+      Span.ElidedAlignCount = 0;
+      return std::nullopt;
+    }
+    TargetStream->RequiredAlign = std::max(TargetStream->RequiredAlign, PA.Align);
+    Span.ElidedAlignNodes[Span.ElidedAlignCount++] = PA.Node;
+  }
+
+  // H1-w295a / H2-w380: If an OP_WASMCHECKALIGNMENT immediately preceding First
+  // (zero intervening writes) already trapped #GP for Stream0 or Stream1's
+  // alignment, skip the duplicate EmitStreamAlignCheck() in Emit64BitSpanProbe.
+  auto TryElidePriorAlign = [&](Planned64BitSpanStream& Stream) {
+    if (Stream.Count == 0 || Stream.RequiredAlign <= 1 || PriorAlignCount == 0) {
+      return;
+    }
+    for (uint32_t I = 0; I < PriorAlignCount; ++I) {
+      const auto& PA = PriorAligns[I];
+      if (PA.Align < Stream.RequiredAlign || !PA.Expr.Valid()) {
+        continue;
+      }
+      if (PA.Expr.BaseLocal == Stream.BaseLocal &&
+          PA.Expr.IndexLocal == Stream.IndexLocal &&
+          PA.Expr.Shift == Stream.Shift &&
+          (static_cast<uint32_t>(PA.Expr.Offset - Stream.Low) & (Stream.RequiredAlign - 1u)) == 0) {
+        Stream.RequiredAlign = 0;
+        break;
+      }
+    }
+  };
+  TryElidePriorAlign(Stream0);
+  TryElidePriorAlign(Stream1);
 
   Span.Next = 0;
   Span.Count = Count;
@@ -1013,25 +1152,162 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
       }
     };
     const uint32_t MaxOffset = WasmMemoryPageSize - static_cast<uint32_t>(S.High - S.Low);
+    auto EmitStreamAlignCheck = [&]() {
+      if (S.RequiredAlign > 1 && SlowBranchDepth.has_value()) {
+        Fn.LocalGet(WasmMemFastAddrLocal);
+        Fn.I32WrapI64();
+        Fn.I32Const(static_cast<int32_t>(S.RequiredAlign - 1u));
+        Fn.I32And();
+        Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                "Wasm64 span alignment check could not branch to slow arm");
+      }
+    };
+    const bool CanTrackSpanProof =
+      SlowBranchDepth.has_value() && IndexLocal == UINT32_MAX && S.Index.IsInvalid() &&
+      !S.Base.IsInvalid() && S.Base.Raw != 0 && S.High > S.Low;
+    if (Context.HasMruPageCache && CanTrackSpanProof) {
+      const bool Hit1 = Context.VerifiedSpanValid &&
+                        Context.VerifiedSpanBaseLocal == BaseLocal &&
+                        (!S.HasWrite || Context.VerifiedSpanHasWrite) &&
+                        S.Low >= Context.VerifiedSpanLow && S.High <= Context.VerifiedSpanHigh;
+      const bool Hit2 = !Hit1 && Context.VerifiedSpan2Valid &&
+                        Context.VerifiedSpan2BaseLocal == BaseLocal &&
+                        (!S.HasWrite || Context.VerifiedSpan2HasWrite) &&
+                        S.Low >= Context.VerifiedSpan2Low && S.High <= Context.VerifiedSpan2High;
+      if (Hit1 || Hit2) {
+        // H3-w276 / H3-w293: Sub-span is contained within verified slot 1 or 2
+        // with equal-or-stronger permission. Skip redundant i64.le_u + Probe*Span.
+        EmitSpanAddr();
+        Fn.LocalTee(WasmMemFastAddrLocal);
+        EmitStreamAlignCheck();
+        Fn.LocalGet(Hit1 ? Context.VerifiedSpanDeltaLocal : Context.VerifiedSpan2DeltaLocal);
+        Fn.I64Add();
+        Fn.LocalSet(DestLocal);
+        return;
+      }
+    }
+    const bool IsPureStore = S.HasWrite && !S.HasRead;
+    // Z2 W348: Inline write-only span probe for strictly pure-store-only hoistFastMem
+    // spans (zero reads through this span). ExternalGuestMemory.cpp:66 caches pure
+    // stores with Perms=2 (Read bit 0 clear), causing ProbeWriteSpan ((Perms&3)==3)
+    // to miss 100% even on C54. RMW spans (HasRead && HasWrite) stay on strict RW
+    // ProbeWriteSpan untouched; zero GuestIRCompiler.cpp or ABI/import changes.
+    auto EmitWriteOnlySpanCheck = [&](uint32_t AddrLocal, uint32_t OutLocal) {
+      constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+      constexpr uint32_t Scale = 5;
+      constexpr uint32_t Unit = 1u << Scale;
+      constexpr uint64_t EpochMask = UINT64_C(0xffffffff00000000);
+      constexpr uint32_t PermRead = 1u;
+      constexpr uint32_t PermWrite = 2u;
+      static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
+      static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
+                    offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+      auto EmitCore = [&](uint32_t MissBranchDepth) {
+        Fn.LocalGet(WasmPageCacheLocal);
+        Fn.I64Eqz();
+        Require(Fn.BrIfUnlikely(MissBranchDepth), "Wasm64 pure-store span null cache");
+
+        Fn.LocalGet(AddrLocal);
+        Fn.I64Const(WasmMemoryPageShift - Scale);
+        Fn.I64ShrU();
+        Fn.LocalGet(AddrLocal);
+        Fn.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+        Fn.I64ShrU();
+        Fn.I64Xor();
+        Fn.I64Const(static_cast<int64_t>((WasmMemoryPageCacheSize - 1) * Unit));
+        Fn.I64And();
+        Fn.LocalGet(WasmPageCacheLocal);
+        Fn.I64Add();
+        Fn.LocalTee(OutLocal);
+        Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, Perms)),
+                "Wasm64 pure-store span load perms");
+        Fn.I64Const(static_cast<int64_t>(EpochMask | PermWrite));
+        Fn.I64And();
+        Fn.LocalGet(WasmMemorySeqReadTagLocal);
+        Fn.I64Const(static_cast<int64_t>(PermRead ^ PermWrite));
+        Fn.I64Xor();
+        Fn.I64Ne();
+        Require(Fn.BrIfUnlikely(MissBranchDepth), "Wasm64 pure-store span write-perm/epoch miss");
+
+        Fn.LocalGet(AddrLocal);
+        Fn.LocalGet(OutLocal);
+        Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage)),
+                "Wasm64 pure-store span load GuestPage");
+        Fn.I64Sub();
+        Fn.I64Const(static_cast<int64_t>(MaxOffset));
+        Fn.I64GtU();
+        Require(Fn.BrIfUnlikely(MissBranchDepth), "Wasm64 pure-store span page/span miss");
+
+        Fn.LocalGet(AddrLocal);
+        Fn.LocalGet(OutLocal);
+        Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta)),
+                "Wasm64 pure-store span load HostDelta");
+        Fn.I64Add();
+        Fn.LocalSet(OutLocal);
+      };
+      if (SlowBranchDepth.has_value()) {
+        EmitCore(Fn.CurrentControlDepth() - *SlowBranchDepth);
+      } else {
+        Fn.Block();
+          Fn.Block();
+            EmitCore(0);
+            Fn.Br(1);
+          Fn.End();
+          Fn.I64Const(0);
+          Fn.LocalSet(OutLocal);
+        Fn.End();
+      }
+    };
     if (Context.HasMruPageCache) {
       EmitSpanAddr();
       Fn.LocalTee(WasmMemFastAddrLocal);
+      EmitStreamAlignCheck();
       if (S.HasWrite) {
         const auto [WritePageLocal, WriteDeltaLocal] = Context.HasMultiPageBucketMru
           ? LoweringContext::GetBucketWriteMruLocals(
               static_cast<uint32_t>((static_cast<uint64_t>(static_cast<int64_t>(S.Low)) >> WasmMemoryPageShift) & 3u))
           : Context.GetWriteMruLocals(BaseLocal);
-        Fn.LocalGet(WritePageLocal);
-        Fn.I64Sub();
-        Fn.I64Const(static_cast<int64_t>(MaxOffset));
-        Fn.I64LeU();
-        Fn.IfLikely();
-          Fn.LocalGet(WasmMemFastAddrLocal);
-          Fn.LocalGet(WriteDeltaLocal);
-          Fn.I64Add();
-          Fn.LocalSet(DestLocal);
-        Fn.Else();
-          Fn.LocalGet(WasmMemFastAddrLocal);
+        if (IsPureStore) {
+          Fn.LocalGet(WritePageLocal);
+          Fn.I64Sub();
+          Fn.I64Const(static_cast<int64_t>(MaxOffset));
+          Fn.I64LeU();
+          Fn.IfLikely();
+            Fn.LocalGet(WasmMemFastAddrLocal);
+            Fn.LocalGet(WriteDeltaLocal);
+            Fn.I64Add();
+            Fn.LocalSet(DestLocal);
+          Fn.Else();
+            EmitWriteOnlySpanCheck(WasmMemFastAddrLocal, DestLocal);
+            if (SlowBranchDepth.has_value()) {
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+              Fn.I64And();
+              Fn.LocalSet(WritePageLocal);
+              Fn.LocalGet(DestLocal);
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.I64Sub();
+              Fn.LocalSet(WriteDeltaLocal);
+            } else {
+              Fn.LocalGet(DestLocal);
+              Fn.I64Eqz();
+              Fn.I32Eqz();
+              Fn.IfLikely();
+                Fn.LocalGet(WasmMemFastAddrLocal);
+                Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+                Fn.I64And();
+                Fn.LocalSet(WritePageLocal);
+                Fn.LocalGet(DestLocal);
+                Fn.LocalGet(WasmMemFastAddrLocal);
+                Fn.I64Sub();
+                Fn.LocalSet(WriteDeltaLocal);
+              Fn.End();
+            }
+          Fn.End();
+        } else {
+          // Z2 W374: Mixed RW span (S.HasWrite && S.HasRead) requires Perms&3 == 3.
+          // WasmMruWrite* may hold a W-only (Perms=2) page from a pure-store probe,
+          // so consume the stacked WasmMemFastAddrLocal via strict RW ProbeWriteSpan.
           Fn.I64Const(static_cast<int64_t>(MaxOffset));
           Fn.LocalGet(WasmPageCacheLocal);
           Fn.LocalGet(WasmMemorySeqReadTagLocal);
@@ -1062,7 +1338,34 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
               Fn.LocalSet(WriteDeltaLocal);
             Fn.End();
           }
-        Fn.End();
+        }
+        // Z2 W374: Never record a W-only pure-store proof in VerifiedSpan (which has no HasRead bit
+        // and would let subsequent reads/RMWs skip Perms&1 checks); invalidate stale slots instead.
+        if (CanTrackSpanProof && !IsPureStore) {
+          if (Context.VerifiedSpanValid && Context.VerifiedSpanBaseLocal != BaseLocal) {
+            Context.VerifiedSpan2Valid = true;
+            Context.VerifiedSpan2HasWrite = Context.VerifiedSpanHasWrite;
+            Context.VerifiedSpan2BaseLocal = Context.VerifiedSpanBaseLocal;
+            Context.VerifiedSpan2BaseRaw = Context.VerifiedSpanBaseRaw;
+            Context.VerifiedSpan2DeltaLocal = Context.VerifiedSpanDeltaLocal;
+            Context.VerifiedSpan2Low = Context.VerifiedSpanLow;
+            Context.VerifiedSpan2High = Context.VerifiedSpanHigh;
+          }
+          Context.VerifiedSpanValid = true;
+          Context.VerifiedSpanHasWrite = true;
+          Context.VerifiedSpanBaseLocal = BaseLocal;
+          Context.VerifiedSpanBaseRaw = S.Base.Raw;
+          Context.VerifiedSpanDeltaLocal = WriteDeltaLocal;
+          Context.VerifiedSpanLow = S.Low;
+          Context.VerifiedSpanHigh = S.High;
+        } else {
+          if (Context.VerifiedSpanValid && Context.VerifiedSpanDeltaLocal == WriteDeltaLocal) {
+            Context.VerifiedSpanValid = false;
+          }
+          if (Context.VerifiedSpan2Valid && Context.VerifiedSpan2DeltaLocal == WriteDeltaLocal) {
+            Context.VerifiedSpan2Valid = false;
+          }
+        }
       } else if (Context.HasMultiPageBucketMru) {
         const uint32_t Bucket =
           static_cast<uint32_t>((static_cast<uint64_t>(static_cast<int64_t>(S.Low)) >> WasmMemoryPageShift) & 3u);
@@ -1109,11 +1412,39 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
             Fn.End();
           }
         Fn.End();
+        if (CanTrackSpanProof) {
+          // H3-w301: Mirror Write-path 2-slot eviction on HasMultiPageBucketMru reads.
+          if (Context.VerifiedSpanValid && Context.VerifiedSpanBaseLocal != BaseLocal) {
+            Context.VerifiedSpan2Valid = true;
+            Context.VerifiedSpan2HasWrite = Context.VerifiedSpanHasWrite;
+            Context.VerifiedSpan2BaseLocal = Context.VerifiedSpanBaseLocal;
+            Context.VerifiedSpan2BaseRaw = Context.VerifiedSpanBaseRaw;
+            Context.VerifiedSpan2DeltaLocal = Context.VerifiedSpanDeltaLocal;
+            Context.VerifiedSpan2Low = Context.VerifiedSpanLow;
+            Context.VerifiedSpan2High = Context.VerifiedSpanHigh;
+          }
+          Context.VerifiedSpanValid = true;
+          Context.VerifiedSpanHasWrite = false;
+          Context.VerifiedSpanBaseLocal = BaseLocal;
+          Context.VerifiedSpanBaseRaw = S.Base.Raw;
+          Context.VerifiedSpanDeltaLocal = BucketDeltaLocal;
+          Context.VerifiedSpanLow = S.Low;
+          Context.VerifiedSpanHigh = S.High;
+        } else {
+          if (Context.VerifiedSpanValid && Context.VerifiedSpanDeltaLocal == BucketDeltaLocal) {
+            Context.VerifiedSpanValid = false;
+          }
+          if (Context.VerifiedSpan2Valid && Context.VerifiedSpan2DeltaLocal == BucketDeltaLocal) {
+            Context.VerifiedSpan2Valid = false;
+          }
+        }
       } else {
         const bool FallbackPreferWrite =
           BaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RBP) ||
           BaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP);
         uint32_t FirstPageLocal = 0, FirstDeltaLocal = 0, SecondPageLocal = 0, SecondDeltaLocal = 0;
+        const bool DirectQuadSlot =
+          Context.IsQuadReadMruBase(BaseLocal) && !Context.IsStoreBaseLocal(BaseLocal) && !FallbackPreferWrite;
         Context.GetReadMruLocals(BaseLocal, FallbackPreferWrite,
                                  FirstPageLocal, FirstDeltaLocal, SecondPageLocal, SecondDeltaLocal);
 
@@ -1127,58 +1458,174 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
           Fn.I64Add();
           Fn.LocalSet(DestLocal);
         Fn.Else();
-          Fn.LocalGet(WasmMemFastAddrLocal);
-          Fn.LocalGet(SecondPageLocal);
-          Fn.I64Sub();
-          Fn.I64Const(static_cast<int64_t>(MaxOffset));
-          Fn.I64LeU();
-          Fn.IfLikely();
+          if (!DirectQuadSlot) {
             Fn.LocalGet(WasmMemFastAddrLocal);
-            Fn.LocalGet(SecondDeltaLocal);
-            Fn.I64Add();
-            Fn.LocalSet(DestLocal);
-          Fn.Else();
-            Fn.LocalGet(WasmMemFastAddrLocal);
+            Fn.LocalGet(SecondPageLocal);
+            Fn.I64Sub();
             Fn.I64Const(static_cast<int64_t>(MaxOffset));
-            Fn.LocalGet(WasmPageCacheLocal);
-            Fn.LocalGet(WasmMemorySeqReadTagLocal);
-            Context.FastMem->EmitCall(Fn, WasmFastMemKind::ProbeReadSpan, 0);
-            Fn.LocalTee(DestLocal);
-            Fn.I64Eqz();
-            if (SlowBranchDepth.has_value()) {
-              Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
-                      "Wasm64 span read probe could not branch to slow arm");
-              Fn.LocalGet(WasmMruReadPageLocal);
-              Fn.LocalSet(WasmMruRead2PageLocal);
-              Fn.LocalGet(WasmMruReadDeltaLocal);
-              Fn.LocalSet(WasmMruRead2DeltaLocal);
+            Fn.I64LeU();
+            Fn.IfLikely();
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.LocalGet(SecondDeltaLocal);
+              Fn.I64Add();
+              Fn.LocalSet(DestLocal);
+            Fn.Else();
+          }
+            if (Context.SystemImports != nullptr && !Context.SystemImports->DirectFlatGuestMemory) {
+              // Z3-w275: Inline hash-TLB read span refill (used by libc __strlen_sse2 0xc1810
+              // and scalar/vector read spans). Eliminates out-of-line ProbeReadSpan call and
+              // `hostPtr - va` undo; preserves exact MaxOffset, Read=1/epoch, null cache, and
+              // strict RW=3 on ProbeWriteSpan (untouched).
+              constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+              constexpr uint32_t EntryGuestPage = Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage);
+              constexpr uint32_t EntryPerms = Entries + offsetof(WasmMemoryPageCacheEntry, Perms);
+              constexpr uint32_t EntryHostDelta = Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta);
+              constexpr uint32_t Scale = 5;
+              constexpr uint32_t Unit = 1u << Scale;
+              constexpr uint32_t IndexMask = (WasmMemoryPageCacheSize - 1) * Unit;
+              constexpr uint64_t EpochAndReadMask = UINT64_C(0xffffffff00000000) | WasmGuestAddressSpace::Read;
+              static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
+              static_assert(WasmGuestAddressSpace::Read == 1);
+              static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
+                            offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+              const bool IsW32 = Context.SystemImports->UseMem32Table32;
+              const uint32_t EntryLocal = IsW32 ? WasmMemFastPtr32Local : WasmMemFastPtrLocal;
+
+              Require(Fn.Block(), "Z3-w275 inline span read TLB done block");
+              Require(Fn.Block(), "Z3-w275 inline span read TLB miss block");
+              Fn.LocalGet(WasmPageCacheLocal);
+              Fn.I64Eqz();
+              Require(Fn.BrIfUnlikely(0), "Z3-w275 inline span read TLB null cache");
+
+              Fn.LocalGet(WasmPageCacheLocal);
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.I64Const(WasmMemoryPageShift - Scale);
+              Fn.I64ShrU();
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+              Fn.I64ShrU();
+              Fn.I64Xor();
+              Fn.I64Const(static_cast<int64_t>(IndexMask));
+              Fn.I64And();
+              Fn.I64Add();
+              if (IsW32) {
+                Fn.I32WrapI64();
+                Fn.LocalTee(EntryLocal);
+                Fn.SetAddressMode(CodeEmitter::ModuleConfig {
+                    CodeEmitter::TableIndexWidth::I32,
+                    CodeEmitter::MemoryAddressWidth::I64});
+              } else {
+                Fn.LocalTee(EntryLocal);
+              }
+              Require(Fn.I64Load(EntryPerms, 3), "Z3-w275 inline span read TLB load perms");
+              Fn.I64Const(std::bit_cast<int64_t>(EpochAndReadMask));
+              Fn.I64And();
+              Fn.LocalGet(WasmMemorySeqReadTagLocal);
+              Fn.I64Ne();
+              Require(Fn.BrIfUnlikely(0), "Z3-w275 inline span read TLB perm/epoch miss");
+
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.LocalGet(EntryLocal);
+              Require(Fn.I64Load(EntryGuestPage, 3), "Z3-w275 inline span read TLB load GuestPage");
+              Fn.I64Sub();
+              Fn.I64Const(static_cast<int64_t>(MaxOffset));
+              Fn.I64GtU();
+              Require(Fn.BrIfUnlikely(0), "Z3-w275 inline span read TLB page/width miss");
+
+              if (!DirectQuadSlot) {
+                Fn.LocalGet(WasmMruReadDeltaLocal);
+                Fn.LocalSet(WasmMruRead2DeltaLocal);
+              }
+              Fn.LocalGet(EntryLocal);
+              Require(Fn.I64Load(EntryHostDelta, 3), "Z3-w275 inline span read TLB load HostDelta");
+              Fn.LocalTee(DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal);
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.I64Add();
+              Fn.LocalSet(DestLocal);
+              if (!DirectQuadSlot) {
+                Fn.LocalGet(WasmMruReadPageLocal);
+                Fn.LocalSet(WasmMruRead2PageLocal);
+              }
               Fn.LocalGet(WasmMemFastAddrLocal);
               Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
               Fn.I64And();
-              Fn.LocalSet(WasmMruReadPageLocal);
-              Fn.LocalGet(DestLocal);
-              Fn.LocalGet(WasmMemFastAddrLocal);
-              Fn.I64Sub();
-              Fn.LocalSet(WasmMruReadDeltaLocal);
+              Fn.LocalSet(DirectQuadSlot ? FirstPageLocal : WasmMruReadPageLocal);
+              Require(Fn.Br(1), "Z3-w275 inline span read TLB hit done");
+              Fn.End(); // $miss
+              if (IsW32) {
+                Fn.SetAddressMode(CodeEmitter::ModuleConfig {
+                    CodeEmitter::TableIndexWidth::I32,
+                    CodeEmitter::MemoryAddressWidth::I32});
+              }
+              if (SlowBranchDepth.has_value()) {
+                Require(Fn.Br(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                        "Z3-w275 inline span read TLB miss branch to slow arm");
+              } else {
+                Fn.I64Const(0);
+                Fn.LocalSet(DestLocal);
+              }
+              Fn.End(); // $done
             } else {
-              Fn.I32Eqz();
-              Fn.IfLikely();
-                Fn.LocalGet(WasmMruReadPageLocal);
-                Fn.LocalSet(WasmMruRead2PageLocal);
-                Fn.LocalGet(WasmMruReadDeltaLocal);
-                Fn.LocalSet(WasmMruRead2DeltaLocal);
+              Fn.LocalGet(WasmMemFastAddrLocal);
+              Fn.I64Const(static_cast<int64_t>(MaxOffset));
+              Fn.LocalGet(WasmPageCacheLocal);
+              Fn.LocalGet(WasmMemorySeqReadTagLocal);
+              Context.FastMem->EmitCall(Fn, WasmFastMemKind::ProbeReadSpan, 0);
+              Fn.LocalTee(DestLocal);
+              Fn.I64Eqz();
+              if (SlowBranchDepth.has_value()) {
+                Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                        "Wasm64 span read probe could not branch to slow arm");
+                if (!DirectQuadSlot) {
+                  Fn.LocalGet(WasmMruReadPageLocal);
+                  Fn.LocalSet(WasmMruRead2PageLocal);
+                  Fn.LocalGet(WasmMruReadDeltaLocal);
+                  Fn.LocalSet(WasmMruRead2DeltaLocal);
+                }
                 Fn.LocalGet(WasmMemFastAddrLocal);
                 Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
                 Fn.I64And();
-                Fn.LocalSet(WasmMruReadPageLocal);
+                Fn.LocalSet(DirectQuadSlot ? FirstPageLocal : WasmMruReadPageLocal);
                 Fn.LocalGet(DestLocal);
                 Fn.LocalGet(WasmMemFastAddrLocal);
                 Fn.I64Sub();
-                Fn.LocalSet(WasmMruReadDeltaLocal);
-              Fn.End();
+                Fn.LocalSet(DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal);
+              } else {
+                Fn.I32Eqz();
+                Fn.IfLikely();
+                  if (!DirectQuadSlot) {
+                    Fn.LocalGet(WasmMruReadPageLocal);
+                    Fn.LocalSet(WasmMruRead2PageLocal);
+                    Fn.LocalGet(WasmMruReadDeltaLocal);
+                    Fn.LocalSet(WasmMruRead2DeltaLocal);
+                  }
+                  Fn.LocalGet(WasmMemFastAddrLocal);
+                  Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+                  Fn.I64And();
+                  Fn.LocalSet(DirectQuadSlot ? FirstPageLocal : WasmMruReadPageLocal);
+                  Fn.LocalGet(DestLocal);
+                  Fn.LocalGet(WasmMemFastAddrLocal);
+                  Fn.I64Sub();
+                  Fn.LocalSet(DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal);
+                Fn.End();
+              }
             }
-          Fn.End();
+          if (!DirectQuadSlot) {
+            Fn.End();
+          }
         Fn.End();
+        const uint32_t UpdatedReadDelta = DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal;
+        // H3-w301: Invalidate both VerifiedSpan slots when backing read delta changes.
+        if (Context.VerifiedSpanValid &&
+            (Context.VerifiedSpanDeltaLocal == UpdatedReadDelta ||
+             (!DirectQuadSlot && Context.VerifiedSpanDeltaLocal == WasmMruRead2DeltaLocal))) {
+          Context.VerifiedSpanValid = false;
+        }
+        if (Context.VerifiedSpan2Valid &&
+            (Context.VerifiedSpan2DeltaLocal == UpdatedReadDelta ||
+             (!DirectQuadSlot && Context.VerifiedSpan2DeltaLocal == WasmMruRead2DeltaLocal))) {
+          Context.VerifiedSpan2Valid = false;
+        }
       }
       return;
     }
@@ -1186,6 +1633,7 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
     if (Context.HasHoistedStackPage && BaseLocal == Context.StackBaseLocal && IndexLocal == UINT32_MAX) {
       EmitSpanAddr();
       Fn.LocalTee(WasmMemFastAddrLocal);
+      EmitStreamAlignCheck();
       Fn.LocalGet(WasmStackGuestPageLocal);
       Fn.I64Sub();
       Fn.I64Const(static_cast<int64_t>(MaxOffset));
@@ -1196,35 +1644,53 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
         Fn.I64Add();
         Fn.LocalSet(DestLocal);
       Fn.Else();
-        Fn.LocalGet(WasmMemFastAddrLocal);
-        Fn.I64Const(static_cast<int64_t>(MaxOffset));
-        Fn.LocalGet(WasmPageCacheLocal);
-        Fn.LocalGet(WasmMemorySeqReadTagLocal);
-        Context.FastMem->EmitCall(Fn, S.HasWrite ? WasmFastMemKind::ProbeWriteSpan : WasmFastMemKind::ProbeReadSpan, 0);
-        if (SlowBranchDepth.has_value()) {
-          Fn.LocalTee(DestLocal);
-          Fn.I64Eqz();
-          Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
-                  "Wasm64 stack-page span probe could not branch to slow arm");
+        if (IsPureStore) {
+          EmitWriteOnlySpanCheck(WasmMemFastAddrLocal, DestLocal);
         } else {
-          Fn.LocalSet(DestLocal);
+          Fn.LocalGet(WasmMemFastAddrLocal);
+          Fn.I64Const(static_cast<int64_t>(MaxOffset));
+          Fn.LocalGet(WasmPageCacheLocal);
+          Fn.LocalGet(WasmMemorySeqReadTagLocal);
+          Context.FastMem->EmitCall(Fn, S.HasWrite ? WasmFastMemKind::ProbeWriteSpan : WasmFastMemKind::ProbeReadSpan, 0);
+          if (SlowBranchDepth.has_value()) {
+            Fn.LocalTee(DestLocal);
+            Fn.I64Eqz();
+            Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                    "Wasm64 stack-page span probe could not branch to slow arm");
+          } else {
+            Fn.LocalSet(DestLocal);
+          }
         }
       Fn.End();
       return;
     }
 
     EmitSpanAddr();
-    Fn.I64Const(MaxOffset);
-    Fn.LocalGet(WasmPageCacheLocal);
-    Fn.LocalGet(WasmMemorySeqReadTagLocal);
-    Context.FastMem->EmitCall(Fn, S.HasWrite ? WasmFastMemKind::ProbeWriteSpan : WasmFastMemKind::ProbeReadSpan, 0);
-    if (SlowBranchDepth.has_value()) {
-      Fn.LocalTee(DestLocal);
-      Fn.I64Eqz();
-      Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
-              "Wasm64 fallback span probe could not branch to slow arm");
+    if (S.RequiredAlign > 1 && SlowBranchDepth.has_value()) {
+      if (IsPureStore) {
+        Fn.LocalSet(WasmMemFastAddrLocal);
+      } else {
+        Fn.LocalTee(WasmMemFastAddrLocal);
+      }
+      EmitStreamAlignCheck();
+    } else if (IsPureStore) {
+      Fn.LocalSet(WasmMemFastAddrLocal);
+    }
+    if (IsPureStore) {
+      EmitWriteOnlySpanCheck(WasmMemFastAddrLocal, DestLocal);
     } else {
-      Fn.LocalSet(DestLocal);
+      Fn.I64Const(MaxOffset);
+      Fn.LocalGet(WasmPageCacheLocal);
+      Fn.LocalGet(WasmMemorySeqReadTagLocal);
+      Context.FastMem->EmitCall(Fn, S.HasWrite ? WasmFastMemKind::ProbeWriteSpan : WasmFastMemKind::ProbeReadSpan, 0);
+      if (SlowBranchDepth.has_value()) {
+        Fn.LocalTee(DestLocal);
+        Fn.I64Eqz();
+        Require(Fn.BrIfUnlikely(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                "Wasm64 fallback span probe could not branch to slow arm");
+      } else {
+        Fn.LocalSet(DestLocal);
+      }
     }
   };
 
@@ -1249,14 +1715,18 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
   }
 }
 
-static void EmitSpanLoad(CodeEmitter::FunctionEmitter& Fn, uint32_t HostPtrLocal, uint32_t Offset, IR::OpSize Size) {
-  Fn.LocalGet(HostPtrLocal);
+static void EmitSpanLoadFromStack(CodeEmitter::FunctionEmitter& Fn, uint32_t Offset, IR::OpSize Size) {
   switch (ScalarSize(Size)) {
   case 1: Require(Fn.I64Load8U(Offset, 0), "Wasm64 span load8"); break;
   case 2: Require(Fn.I64Load16U(Offset, 0), "Wasm64 span load16"); break;
   case 4: Require(Fn.I64Load32U(Offset, 0), "Wasm64 span load32"); break;
   case 8: Require(Fn.I64Load(Offset, 0), "Wasm64 span load64"); break;
   }
+}
+
+static void EmitSpanLoad(CodeEmitter::FunctionEmitter& Fn, uint32_t HostPtrLocal, uint32_t Offset, IR::OpSize Size) {
+  Fn.LocalGet(HostPtrLocal);
+  EmitSpanLoadFromStack(Fn, Offset, Size);
 }
 
 static void EmitSpanStoreOp(CodeEmitter::FunctionEmitter& Fn, uint32_t Offset, IR::OpSize Size) {
@@ -1333,18 +1803,30 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     auto EmitSlow = [&]() {
       EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
       if (IsVec) {
-        EmitGuestMemoryVectorLoad(*this, IROp->Size);
+        EmitGuestMemoryVectorLoad(*this, IROp->Size, 0, !HasMruPageCache);
       } else {
-        EmitGuestMemoryLoad(*this, IROp->Size);
+        EmitGuestMemoryLoad(*this, IROp->Size, nullptr, 0, !HasMruPageCache);
       }
       Function.LocalSet(*Destination);
     };
     auto EmitFast = [&]() {
+      // C1-w155: in w32 EmitMode::Fast, reuse pre-wrapped Stream0 hostPtr32 (0 wraps per load).
+      const bool UsePtr32 = (HostPtrLocal == WasmMemFastPtrLocal) && Span.Stream0Ptr32Valid;
+      if (UsePtr32) {
+        Function.SetAddressMode(CodeEmitter::ModuleConfig {
+            CodeEmitter::TableIndexWidth::I32,
+            CodeEmitter::MemoryAddressWidth::I64});
+      }
       if (IsVec) {
-        Function.LocalGet(HostPtrLocal);
+        Function.LocalGet(UsePtr32 ? WasmMemFastPtr32Local : HostPtrLocal);
         Require(Function.V128Load(Disp, 0), "Wasm64 span vector load128");
       } else {
-        EmitSpanLoad(Function, HostPtrLocal, Disp, IROp->Size);
+        EmitSpanLoad(Function, UsePtr32 ? WasmMemFastPtr32Local : HostPtrLocal, Disp, IROp->Size);
+      }
+      if (UsePtr32) {
+        Function.SetAddressMode(CodeEmitter::ModuleConfig {
+            CodeEmitter::TableIndexWidth::I32,
+            CodeEmitter::MemoryAddressWidth::I32});
       }
       Function.LocalSet(*Destination);
     };
@@ -1359,9 +1841,16 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I64Eqz();
       Function.IfUnlikely();
       EmitSlow();
+      if (Span.Stream0Ptr32Valid) {
+        Function.I64Const(0);
+        Function.LocalSet(WasmMemFastPtrLocal);
+      }
       Function.Else();
       EmitFast();
       Function.End();
+      if (Span.Next >= Span.Count) {
+        Span.Stream0Ptr32Valid = false;
+      }
     }
     return;
   }
@@ -1383,7 +1872,17 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     }
     return;
   }
-  EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
+  // Z3-w268: In a single-load MRU cold miss tail, WasmMemFastAddrLocal already holds the
+  // missed guest VA from the hot branch right before `br $miss`, so skip re-emitting Addr.
+  const bool ReuseMruMissAddr =
+    Class == IR::RegClass::GPR && HasMruPageCache && FastMem &&
+    GuestAddressSize == IR::OpSize::i64Bit && SystemImports != nullptr &&
+    !SystemImports->DirectFlatGuestMemory && MruMissSkipL0Check &&
+    !MruMissBreakDepth.has_value() && !HasHoistedStackPage &&
+    ReadOnlyMemory.TranslatePage == nullptr;
+  if (!ReuseMruMissAddr) {
+    EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
+  }
   if (Class == IR::RegClass::GPR) {
     if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit) {
       const uint32_t BaseLocal = ResolveBaseLocal(Addr);
@@ -1402,8 +1901,8 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.LocalGet(WasmMemFastAddrLocal);
         Function.LocalGet(WasmStackHostDeltaLocal);
         Function.I64Add();
-        Function.LocalSet(WasmMemFastPtrLocal);
-        EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, IROp->Size);
+        // Z3-w276: Load directly off stack to drop dead local.set + local.get WasmMemFastPtrLocal.
+        EmitSpanLoadFromStack(Function, 0, IROp->Size);
         if (Destination) {
           Function.LocalSet(*Destination);
         } else {
@@ -1411,7 +1910,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         }
         Function.Else();
         Function.LocalGet(WasmMemFastAddrLocal);
-        EmitGuestMemoryLoad(*this, IROp->Size);
+        EmitGuestMemoryLoad(*this, IROp->Size, nullptr, 0, !HasMruPageCache);
         if (Destination) {
           Function.LocalSet(*Destination);
         } else {
@@ -1451,7 +1950,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           }
           Function.Else();
           Function.LocalGet(WasmMemFastAddrLocal);
-          EmitGuestMemoryLoad(*this, IROp->Size);
+          EmitGuestMemoryLoad(*this, IROp->Size, nullptr, 0, !HasMruPageCache);
           if (Destination) {
             Function.LocalSet(*Destination);
           } else {
@@ -1462,7 +1961,8 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         }
       }
     }
-    if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
+    if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit &&
+        SystemImports != nullptr && !SystemImports->DirectFlatGuestMemory) {
       bool FallbackPreferWrite = false;
       if (!Addr.IsInvalid()) {
         const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
@@ -1470,10 +1970,160 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
                               (Reg.Reg == FEXCore::X86State::REG_RBP || Reg.Reg == FEXCore::X86State::REG_RSP);
       }
       uint32_t FirstPageLocal = 0, FirstDeltaLocal = 0, SecondPageLocal = 0, SecondDeltaLocal = 0;
-      GetReadMruLocals(ResolveBaseLocal(Addr), FallbackPreferWrite,
+      const uint32_t ReadBaseLocal = ResolveBaseLocal(Addr);
+      const bool DirectQuadSlot =
+        IsQuadReadMruBase(ReadBaseLocal) && !IsStoreBaseLocal(ReadBaseLocal) && !FallbackPreferWrite;
+      GetReadMruLocals(ReadBaseLocal, FallbackPreferWrite,
                        FirstPageLocal, FirstDeltaLocal, SecondPageLocal, SecondDeltaLocal);
 
       const uint32_t AccessBytes = ScalarSize(IROp->Size);
+      const bool IsW32 = SystemImports->UseMem32Table32;
+      const bool SkipL0Check = MruMissSkipL0Check && !MruMissBreakDepth.has_value();
+
+      auto EmitInlineMruTlbReadRefill = [&]() {
+        // Z3-w261: Direct inline hash-TLB read refill on the MRU miss cold path.
+        // Eliminates the out-of-line ProbeReadSpan call, eliminates the redundant
+        // `hostPtr - va` undo (loads HostDelta directly), and preserves exact
+        // cross-page (va - GuestPage > 4096 - AccessBytes), perm/epoch, null-cache,
+        // and #PF slow-path semantics.
+        constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+        constexpr uint32_t EntryGuestPage = Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage);
+        constexpr uint32_t EntryPerms = Entries + offsetof(WasmMemoryPageCacheEntry, Perms);
+        constexpr uint32_t EntryHostDelta = Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta);
+        constexpr uint32_t Scale = 5;
+        constexpr uint32_t Unit = 1u << Scale;
+        constexpr uint32_t IndexMask = (WasmMemoryPageCacheSize - 1) * Unit;
+        constexpr uint64_t EpochAndReadMask = UINT64_C(0xffffffff00000000) | WasmGuestAddressSpace::Read;
+        static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
+        static_assert(WasmGuestAddressSpace::Read == 1);
+        static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
+                      offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+
+        Require(Function.Block(), "Z3-w261 inline scalar TLB done block");
+        Require(Function.Block(), "Z3-w261 inline scalar TLB miss block");
+
+        Function.LocalGet(WasmPageCacheLocal);
+        Function.I64Eqz();
+        Require(Function.BrIfUnlikely(0), "Z3-w261 inline scalar TLB null cache");
+
+        // EntryPtr = PageCache + (((va >> 7) ^ (va >> 21)) & 0x7ffe0)
+        // Z3-w273: Keep the 12-op / 1-wrap i64 hash on w32 (replacing W269's 14-op /
+        // 3-wrap i32 variant, which added +2 ops on every L0 MRU miss in ring16/ring512).
+        Function.LocalGet(WasmPageCacheLocal);
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Const(WasmMemoryPageShift - Scale);
+        Function.I64ShrU();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+        Function.I64ShrU();
+        Function.I64Xor();
+        Function.I64Const(static_cast<int64_t>(IndexMask));
+        Function.I64And();
+        Function.I64Add();
+        if (IsW32) {
+          Function.I32WrapI64();
+          Function.LocalTee(WasmMemFastPtr32Local);
+          Function.SetAddressMode(CodeEmitter::ModuleConfig {
+              CodeEmitter::TableIndexWidth::I32,
+              CodeEmitter::MemoryAddressWidth::I64});
+        } else {
+          Function.LocalTee(WasmMemFastPtrLocal);
+        }
+
+        // Single 64-bit load checks both EntryEpoch and Read permission bit.
+        Require(Function.I64Load(EntryPerms, 3), "Z3-w261 inline scalar TLB load perms");
+        Function.I64Const(std::bit_cast<int64_t>(EpochAndReadMask));
+        Function.I64And();
+        Function.LocalGet(WasmMemorySeqReadTagLocal);
+        Function.I64Ne();
+        Require(Function.BrIfUnlikely(0), "Z3-w261 inline scalar TLB perm/epoch miss");
+
+        // Unsigned subtract rejects va < GuestPage (incl. va < 4096) and cross-page offsets.
+        // Z3-w273: Store register-only (va & -4096) instead of W270's entry.GuestPage
+        // local.tee (avoids allocating an extra i64 local and avoids a load-use stall).
+        const bool HasCachedPageMask =
+          CachedPageBaseValid && CachedPageMaskScratch != UINT32_MAX &&
+          Offset.IsInvalid() && !Addr.IsInvalid() && !Addr.IsImmediate() &&
+          IR::PhysicalRegister(IR.GetNode(Addr)).Raw == CachedPageBaseRaw;
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(IsW32 ? WasmMemFastPtr32Local : WasmMemFastPtrLocal);
+        Require(Function.I64Load(EntryGuestPage, 3), "Z3-w261 inline scalar TLB load GuestPage");
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+        Function.I64GtU();
+        Require(Function.BrIfUnlikely(0), "Z3-w261 inline scalar TLB page/width miss");
+
+        // TLB hit: update L0 MRU using loaded HostDelta directly (no `hostPtr - va` undo).
+        // Z3-w274: Issue HostDelta load + guest load BEFORE updating page MRU locals
+        // (6 ops), hiding MRU bookkeeping under the guest load latency on ring16/ring512.
+        const uint32_t TargetPageLocal = DirectQuadSlot ? FirstPageLocal : WasmMruReadPageLocal;
+        const uint32_t TargetDeltaLocal = DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal;
+        if (!DirectQuadSlot) {
+          Function.LocalGet(WasmMruReadDeltaLocal);
+          Function.LocalSet(WasmMruRead2DeltaLocal);
+        }
+        Function.LocalGet(IsW32 ? WasmMemFastPtr32Local : WasmMemFastPtrLocal);
+        Require(Function.I64Load(EntryHostDelta, 3), "Z3-w261 inline scalar TLB load HostDelta");
+        Function.LocalTee(TargetDeltaLocal);
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Add();
+        if (IsW32) {
+          Function.I32WrapI64();
+          // Z3-w269: Load directly off stack to drop dead local.tee WasmMemFastPtr32Local.
+          EmitSpanLoadFromStack(Function, 0, IROp->Size);
+          Function.SetAddressMode(CodeEmitter::ModuleConfig {
+              CodeEmitter::TableIndexWidth::I32,
+              CodeEmitter::MemoryAddressWidth::I32});
+        } else {
+          // Z3-w269: Load directly off stack to drop dead local.tee WasmMemFastPtrLocal.
+          EmitSpanLoadFromStack(Function, 0, IROp->Size);
+        }
+        if (Destination) {
+          Function.LocalSet(*Destination);
+        } else {
+          Function.Drop();
+        }
+        if (!DirectQuadSlot) {
+          Function.LocalGet(WasmMruReadPageLocal);
+          Function.LocalSet(WasmMruRead2PageLocal);
+          InvalidateVerifiedSpansForDelta(WasmMruRead2DeltaLocal);
+        }
+        InvalidateVerifiedSpansForDelta(TargetDeltaLocal);
+        if (HasCachedPageMask) {
+          Function.LocalGet(CachedPageMaskScratch);
+          Function.LocalSet(TargetPageLocal);
+        } else {
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.I64Const(-static_cast<int64_t>(WasmMemoryPageSize));
+          Function.I64And();
+          Function.LocalSet(TargetPageLocal);
+        }
+        Require(Function.Br(1), "Z3-w261 inline scalar TLB hit done");
+        Function.End(); // $miss
+
+        if (IsW32) {
+          Function.SetAddressMode(CodeEmitter::ModuleConfig {
+              CodeEmitter::TableIndexWidth::I32,
+              CodeEmitter::MemoryAddressWidth::I32});
+        }
+        Function.LocalGet(WasmMemFastAddrLocal);
+        EmitGuestMemoryLoad(*this, IROp->Size, nullptr, 0, false);
+        if (Destination) {
+          Function.LocalSet(*Destination);
+        } else {
+          Function.Drop();
+        }
+        Function.End(); // $done
+      };
+
+      if (SkipL0Check) {
+        if (!ReuseMruMissAddr) {
+          Function.LocalSet(WasmMemFastAddrLocal);
+        }
+        EmitInlineMruTlbReadRefill();
+        return;
+      }
+
       Function.LocalTee(WasmMemFastAddrLocal);
       Function.LocalGet(FirstPageLocal);
       Function.I64Sub();
@@ -1483,67 +2133,48 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.LocalGet(FirstDeltaLocal);
       Function.I64Add();
-      Function.LocalSet(WasmMemFastPtrLocal);
-      EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, IROp->Size);
+      // Z3-w262: load directly off stack (eliminates dead local.tee WasmMemFastPtrLocal).
+      EmitSpanLoadFromStack(Function, 0, IROp->Size);
       if (Destination) {
         Function.LocalSet(*Destination);
       } else {
         Function.Drop();
       }
       Function.Else();
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.LocalGet(SecondPageLocal);
-      Function.I64Sub();
-      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
-      Function.I64LeU();
-      Function.IfLikely();
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.LocalGet(SecondDeltaLocal);
-      Function.I64Add();
-      Function.LocalSet(WasmMemFastPtrLocal);
-      EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, IROp->Size);
-      if (Destination) {
-        Function.LocalSet(*Destination);
-      } else {
-        Function.Drop();
+      if (!DirectQuadSlot) {
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(SecondPageLocal);
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+        Function.I64LeU();
+        Function.IfLikely();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(SecondDeltaLocal);
+        Function.I64Add();
+        EmitSpanLoadFromStack(Function, 0, IROp->Size);
+        if (Destination) {
+          Function.LocalSet(*Destination);
+        } else {
+          Function.Drop();
+        }
+        Function.Else();
       }
-      Function.Else();
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
-      Function.LocalGet(WasmPageCacheLocal);
-      Function.LocalGet(WasmMemorySeqReadTagLocal);
-      FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
-      Function.LocalTee(WasmMemFastPtrLocal);
-      Function.I64Eqz();
-      Function.IfUnlikely();
-      Function.LocalGet(WasmMemFastAddrLocal);
-      EmitGuestMemoryLoad(*this, IROp->Size);
-      if (Destination) {
-        Function.LocalSet(*Destination);
-      } else {
-        Function.Drop();
+      if (MruMissBreakDepth.has_value()) {
+        Require(Function.Br(Function.CurrentControlDepth() - *MruMissBreakDepth),
+                "Wasm64 scalar MRU miss break to cold loop tail");
+        if (MruMissBreakEmitted) {
+          *MruMissBreakEmitted = true;
+        }
+        if (!DirectQuadSlot) {
+          Function.End();
+        }
+        Function.End();
+        return;
       }
-      Function.Else();
-      Function.LocalGet(WasmMruReadPageLocal);
-      Function.LocalSet(WasmMruRead2PageLocal);
-      Function.LocalGet(WasmMruReadDeltaLocal);
-      Function.LocalSet(WasmMruRead2DeltaLocal);
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
-      Function.I64And();
-      Function.LocalSet(WasmMruReadPageLocal);
-      Function.LocalGet(WasmMemFastPtrLocal);
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.I64Sub();
-      Function.LocalSet(WasmMruReadDeltaLocal);
-      EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, IROp->Size);
-      if (Destination) {
-        Function.LocalSet(*Destination);
-      } else {
-        Function.Drop();
+      EmitInlineMruTlbReadRefill();
+      if (!DirectQuadSlot) {
+        Function.End();
       }
-      Function.End();
-      Function.End();
       Function.End();
       return;
     }
@@ -1556,12 +2187,285 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   } else {
     const uint32_t AccessBytes = MemoryVectorAccessBytes(IROp->Size);
     Require(!IsTSO || AccessBytes <= sizeof(uint64_t), "Wasm64 FPR TSO loads support only scalar i8/i16/i32/i64");
-    EmitGuestMemoryVectorLoad(*this, IROp->Size);
-    if (Destination) {
-      Function.LocalSet(*Destination);
-    } else {
-      Function.Drop();
+    auto StoreDest = [&]() {
+      if (Destination) {
+        Function.LocalSet(*Destination);
+      } else {
+        Function.Drop();
+      }
+    };
+    if (!IsTSO && IROp->Size == IR::OpSize::i128Bit && GuestAddressSize == IR::OpSize::i64Bit) {
+      if (HasHoistedStackPage) {
+        const uint32_t BaseLocal = ResolveBaseLocal(Addr);
+        const bool IsX86Stack = (StackBaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP));
+        const bool IsStackBase =
+          (BaseLocal == StackBaseLocal) ||
+          (IsX86Stack && BaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RBP));
+        if (IsStackBase) {
+          Function.LocalTee(WasmMemFastAddrLocal);
+          Function.LocalGet(WasmStackGuestPageLocal);
+          Function.I64Sub();
+          Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+          Function.I64LeU();
+          Function.IfLikely();
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.LocalGet(WasmStackHostDeltaLocal);
+          Function.I64Add();
+          Require(Function.V128Load(0, 0), "Wasm64 stack vector load128");
+          StoreDest();
+          Function.Else();
+          Function.LocalGet(WasmMemFastAddrLocal);
+          EmitGuestMemoryVectorLoad(*this, IROp->Size, 0, !HasMruPageCache);
+          StoreDest();
+          Function.End();
+          return;
+        }
+      }
+      if (HasMruPageCache && FastMem) {
+        auto EmitFPRHostLoad = [&]() {
+          Function.LocalGet(WasmMemFastPtrLocal);
+          Require(Function.V128Load(0, 0), "Wasm64 MRU vector load128");
+          StoreDest();
+        };
+        auto EmitInlineV128TlbReadRefill = [&](bool ShiftSlot2, uint32_t TargetPageLocal, uint32_t TargetDeltaLocal) {
+          // Z3-w276: Inline hash-TLB read refill for Op_LoadMem FPR i128Bit (hit by real
+          // libc __strchr_sse2, __strcmp_sse2, __strnlen_sse2, py_re, py_json).
+          // Eliminates out-of-line ProbeReadSpan call and `hostPtr - va` undo while keeping
+          // exact Read=1/epoch, 4096-16 bound, null cache, and HostDelta-first scheduling.
+          constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+          constexpr uint32_t EntryGuestPage = Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage);
+          constexpr uint32_t EntryPerms = Entries + offsetof(WasmMemoryPageCacheEntry, Perms);
+          constexpr uint32_t EntryHostDelta = Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta);
+          constexpr uint32_t Scale = 5;
+          constexpr uint32_t Unit = 1u << Scale;
+          constexpr uint32_t IndexMask = (WasmMemoryPageCacheSize - 1) * Unit;
+          constexpr uint64_t EpochAndReadMask = UINT64_C(0xffffffff00000000) | WasmGuestAddressSpace::Read;
+          static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
+          static_assert(WasmGuestAddressSpace::Read == 1);
+          static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
+                        offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+          const bool IsW32 = SystemImports->UseMem32Table32;
+          const uint32_t EntryLocal = IsW32 ? WasmMemFastPtr32Local : WasmMemFastPtrLocal;
+
+          Require(Function.Block(), "Z3-w276 inline v128 TLB done block");
+          Require(Function.Block(), "Z3-w276 inline v128 TLB miss block");
+          Function.LocalGet(WasmPageCacheLocal);
+          Function.I64Eqz();
+          Require(Function.BrIfUnlikely(0), "Z3-w276 inline v128 TLB null cache");
+
+          Function.LocalGet(WasmPageCacheLocal);
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.I64Const(WasmMemoryPageShift - Scale);
+          Function.I64ShrU();
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+          Function.I64ShrU();
+          Function.I64Xor();
+          Function.I64Const(static_cast<int64_t>(IndexMask));
+          Function.I64And();
+          Function.I64Add();
+          if (IsW32) {
+            Function.I32WrapI64();
+            Function.LocalTee(EntryLocal);
+            Function.SetAddressMode(CodeEmitter::ModuleConfig {
+                CodeEmitter::TableIndexWidth::I32,
+                CodeEmitter::MemoryAddressWidth::I64});
+          } else {
+            Function.LocalTee(EntryLocal);
+          }
+          Require(Function.I64Load(EntryPerms, 3), "Z3-w276 inline v128 TLB load perms");
+          Function.I64Const(std::bit_cast<int64_t>(EpochAndReadMask));
+          Function.I64And();
+          Function.LocalGet(WasmMemorySeqReadTagLocal);
+          Function.I64Ne();
+          Require(Function.BrIfUnlikely(0), "Z3-w276 inline v128 TLB perm/epoch miss");
+
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.LocalGet(EntryLocal);
+          Require(Function.I64Load(EntryGuestPage, 3), "Z3-w276 inline v128 TLB load GuestPage");
+          Function.I64Sub();
+          Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+          Function.I64GtU();
+          Require(Function.BrIfUnlikely(0), "Z3-w276 inline v128 TLB page/width miss");
+
+          if (ShiftSlot2) {
+            Function.LocalGet(WasmMruReadDeltaLocal);
+            Function.LocalSet(WasmMruRead2DeltaLocal);
+          }
+          Function.LocalGet(EntryLocal);
+          Require(Function.I64Load(EntryHostDelta, 3), "Z3-w276 inline v128 TLB load HostDelta");
+          Function.LocalTee(TargetDeltaLocal);
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.I64Add();
+          if (IsW32) {
+            Function.I32WrapI64();
+            Require(Function.V128Load(0, 0), "Z3-w276 inline v128 TLB load128 w32");
+          } else {
+            Require(Function.V128Load(0, 0), "Z3-w276 inline v128 TLB load128 w64");
+          }
+          StoreDest();
+          if (ShiftSlot2) {
+            Function.LocalGet(WasmMruReadPageLocal);
+            Function.LocalSet(WasmMruRead2PageLocal);
+            InvalidateVerifiedSpansForDelta(WasmMruRead2DeltaLocal);
+          }
+          InvalidateVerifiedSpansForDelta(TargetDeltaLocal);
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+          Function.I64And();
+          Function.LocalSet(TargetPageLocal);
+          Require(Function.Br(1), "Z3-w276 inline v128 TLB hit done");
+          Function.End(); // $miss
+
+          if (IsW32) {
+            Function.SetAddressMode(CodeEmitter::ModuleConfig {
+                CodeEmitter::TableIndexWidth::I32,
+                CodeEmitter::MemoryAddressWidth::I32});
+          }
+          Function.LocalGet(WasmMemFastAddrLocal);
+          EmitGuestMemoryVectorLoad(*this, IROp->Size, 0, false);
+          StoreDest();
+          Function.End(); // $done
+        };
+        if (HasMultiPageBucketMru) {
+          const uint32_t Bucket = LoweringContext::ExtractStaticPageBucket(IR, Addr, Offset);
+          const auto [BucketPageLocal, BucketDeltaLocal] = LoweringContext::GetBucketReadMruLocals(Bucket);
+          Function.LocalTee(WasmMemFastAddrLocal);
+          Function.LocalGet(BucketPageLocal);
+          Function.I64Sub();
+          Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+          Function.I64LeU();
+          Function.IfLikely();
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.LocalGet(BucketDeltaLocal);
+          Function.I64Add();
+          // Z3-w275: Keep computed host pointer on stack for V128Load (mirrors VectorOps H3-w284).
+          Require(Function.V128Load(0, 0), "Wasm64 bucket vector load128");
+          StoreDest();
+          Function.Else();
+          if (SystemImports != nullptr && !SystemImports->DirectFlatGuestMemory) {
+            EmitInlineV128TlbReadRefill(false, BucketPageLocal, BucketDeltaLocal);
+          } else {
+            Function.LocalGet(WasmMemFastAddrLocal);
+            Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+            Function.LocalGet(WasmPageCacheLocal);
+            Function.LocalGet(WasmMemorySeqReadTagLocal);
+            FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+            Function.LocalTee(WasmMemFastPtrLocal);
+            Function.I64Eqz();
+            Function.IfUnlikely();
+            Function.LocalGet(WasmMemFastAddrLocal);
+            EmitGuestMemoryVectorLoad(*this, IROp->Size, 0, false);
+            StoreDest();
+            Function.Else();
+            EmitSetMaskedPageFromAddr(Addr, Offset, BucketPageLocal);
+            Function.LocalGet(WasmMemFastPtrLocal);
+            Function.LocalGet(WasmMemFastAddrLocal);
+            Function.I64Sub();
+            Function.LocalSet(BucketDeltaLocal);
+            InvalidateVerifiedSpansForDelta(BucketDeltaLocal);
+            EmitFPRHostLoad();
+            Function.End();
+          }
+          Function.End();
+          return;
+        }
+        bool FallbackPreferWrite = false;
+        if (!Addr.IsInvalid()) {
+          const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
+          FallbackPreferWrite = Reg.AsRegClass() == IR::RegClass::GPRFixed &&
+                                (Reg.Reg == FEXCore::X86State::REG_RBP || Reg.Reg == FEXCore::X86State::REG_RSP);
+        }
+        uint32_t FirstPageLocal = 0, FirstDeltaLocal = 0, SecondPageLocal = 0, SecondDeltaLocal = 0;
+        const uint32_t ReadBaseLocal = ResolveBaseLocal(Addr);
+        const bool DirectQuadSlot =
+          IsQuadReadMruBase(ReadBaseLocal) && !IsStoreBaseLocal(ReadBaseLocal) && !FallbackPreferWrite;
+        GetReadMruLocals(ReadBaseLocal, FallbackPreferWrite,
+                         FirstPageLocal, FirstDeltaLocal, SecondPageLocal, SecondDeltaLocal);
+        Function.LocalTee(WasmMemFastAddrLocal);
+        Function.LocalGet(FirstPageLocal);
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+        Function.I64LeU();
+        Function.If();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(FirstDeltaLocal);
+        Function.I64Add();
+        // Z3-w275: Keep computed host pointer on stack for V128Load (mirrors VectorOps Z2-w296).
+        Require(Function.V128Load(0, 0), "Wasm64 MRU vector load128");
+        StoreDest();
+        Function.Else();
+        if (!DirectQuadSlot) {
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.LocalGet(SecondPageLocal);
+          Function.I64Sub();
+          Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+          Function.I64LeU();
+          Function.IfLikely();
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.LocalGet(SecondDeltaLocal);
+          Function.I64Add();
+          // Z3-w275: Keep computed host pointer on stack for V128Load (mirrors VectorOps Z2-w296).
+          Require(Function.V128Load(0, 0), "Wasm64 MRU2 vector load128");
+          StoreDest();
+          Function.Else();
+        }
+        if (MruMissBreakDepth.has_value()) {
+          Require(Function.Br(Function.CurrentControlDepth() - *MruMissBreakDepth),
+                  "Wasm64 vector-in-LoadMem MRU miss break to cold loop tail");
+          if (MruMissBreakEmitted) {
+            *MruMissBreakEmitted = true;
+          }
+          if (!DirectQuadSlot) {
+            Function.End();
+          }
+          Function.End();
+          return;
+        }
+        if (SystemImports != nullptr && !SystemImports->DirectFlatGuestMemory) {
+          EmitInlineV128TlbReadRefill(!DirectQuadSlot,
+                                      DirectQuadSlot ? FirstPageLocal : WasmMruReadPageLocal,
+                                      DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal);
+        } else {
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+          Function.LocalGet(WasmPageCacheLocal);
+          Function.LocalGet(WasmMemorySeqReadTagLocal);
+          FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+          Function.LocalTee(WasmMemFastPtrLocal);
+          Function.I64Eqz();
+          Function.IfUnlikely();
+          Function.LocalGet(WasmMemFastAddrLocal);
+          EmitGuestMemoryVectorLoad(*this, IROp->Size, 0, false);
+          StoreDest();
+          Function.Else();
+          if (!DirectQuadSlot) {
+            Function.LocalGet(WasmMruReadPageLocal);
+            Function.LocalSet(WasmMruRead2PageLocal);
+            Function.LocalGet(WasmMruReadDeltaLocal);
+            Function.LocalSet(WasmMruRead2DeltaLocal);
+          }
+          EmitSetMaskedPageFromAddr(Addr, Offset, DirectQuadSlot ? FirstPageLocal : WasmMruReadPageLocal);
+          Function.LocalGet(WasmMemFastPtrLocal);
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.I64Sub();
+          Function.LocalSet(DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal);
+          InvalidateVerifiedSpansForDelta(DirectQuadSlot ? FirstDeltaLocal : WasmMruReadDeltaLocal);
+          if (!DirectQuadSlot) {
+            InvalidateVerifiedSpansForDelta(WasmMruRead2DeltaLocal);
+          }
+          EmitFPRHostLoad();
+          Function.End();
+        }
+        if (!DirectQuadSlot) {
+          Function.End();
+        }
+        Function.End();
+        return;
+      }
     }
+    EmitGuestMemoryVectorLoad(*this, IROp->Size);
+    StoreDest();
   }
   return;
 }
@@ -1601,12 +2505,25 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     auto EmitSlow = [&]() {
       EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
       EmitValue(Function, IR, Value, GuestEntry);
-      EmitGuestMemoryStore(*this, IROp->Size);
+      EmitGuestMemoryStore(*this, IROp->Size, nullptr, 0, !HasMruPageCache);
     };
     auto EmitFast = [&]() {
-      Function.LocalGet(HostPtrLocal);
+      // C1-w155: in w32 EmitMode::Fast, reuse pre-wrapped Stream0 hostPtr32
+      // (eliminates both i32.wrap_i64 and WrapOneValueStoreAddr 3-op shuffle per store).
+      const bool UsePtr32 = (HostPtrLocal == WasmMemFastPtrLocal) && Span.Stream0Ptr32Valid;
+      Function.LocalGet(UsePtr32 ? WasmMemFastPtr32Local : HostPtrLocal);
       EmitValue(Function, IR, Value, GuestEntry);
+      if (UsePtr32) {
+        Function.SetAddressMode(CodeEmitter::ModuleConfig {
+            CodeEmitter::TableIndexWidth::I32,
+            CodeEmitter::MemoryAddressWidth::I64});
+      }
       EmitSpanStoreOp(Function, Displacement, IROp->Size);
+      if (UsePtr32) {
+        Function.SetAddressMode(CodeEmitter::ModuleConfig {
+            CodeEmitter::TableIndexWidth::I32,
+            CodeEmitter::MemoryAddressWidth::I32});
+      }
     };
     if (Span.Mode == MemorySpan::EmitMode::Fast) {
       EmitFast();
@@ -1617,9 +2534,16 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
       Function.I64Eqz();
       Function.IfUnlikely();
       EmitSlow();
+      if (Span.Stream0Ptr32Valid) {
+        Function.I64Const(0);
+        Function.LocalSet(WasmMemFastPtrLocal);
+      }
       Function.Else();
       EmitFast();
       Function.End();
+      if (Span.Next >= Span.Count) {
+        Span.Stream0Ptr32Valid = false;
+      }
     }
     return;
   }
@@ -1652,9 +2576,18 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
       EmitValue(Function, IR, Value, GuestEntry);
       EmitSpanStoreOp(Function, 0, IROp->Size);
       Function.Else();
+      if (MruMissBreakDepth.has_value()) {
+        Require(Function.Br(Function.CurrentControlDepth() - *MruMissBreakDepth),
+                "Wasm64 stack store MRU miss break to cold loop tail");
+        if (MruMissBreakEmitted) {
+          *MruMissBreakEmitted = true;
+        }
+        Function.End();
+        return;
+      }
       Function.LocalGet(WasmMemFastAddrLocal);
       EmitValue(Function, IR, Value, GuestEntry);
-      EmitGuestMemoryStore(*this, IROp->Size);
+      EmitGuestMemoryStore(*this, IROp->Size, nullptr, 0, !HasMruPageCache);
       Function.End();
       return;
     }
@@ -1674,6 +2607,139 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     EmitValue(Function, IR, Value, GuestEntry);
     EmitSpanStoreOp(Function, 0, IROp->Size);
     Function.Else();
+    if (MruMissBreakDepth.has_value()) {
+      Require(Function.Br(Function.CurrentControlDepth() - *MruMissBreakDepth),
+              "Wasm64 scalar store MRU miss break to cold loop tail");
+      if (MruMissBreakEmitted) {
+        *MruMissBreakEmitted = true;
+      }
+      Function.End();
+      return;
+    }
+    // Z3-w271: Inline pure-store hash-TLB write refill for scalar StoreCount==1 / Load+Store
+    // loops. Checks Write-only permission `(Perms & 2) == 2` and live `EntryEpoch` (matching
+    // ExternalGuestMemory's `NeedPerm=2` pure-store cache entries and WafexMemoryStore without
+    // weakening ProbeWriteSpan, which stays strict RW=3 for RMW/atomics). Keeps the 12-op/1-wrap
+    // w32 hash, register-only `va & -4096`, and direct HostDelta load (no undo).
+    if (SystemImports != nullptr && !SystemImports->DirectFlatGuestMemory) {
+      constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+      constexpr uint32_t EntryGuestPage = Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage);
+      constexpr uint32_t EntryPerms = Entries + offsetof(WasmMemoryPageCacheEntry, Perms);
+      constexpr uint32_t EntryHostDelta = Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta);
+      constexpr uint32_t Scale = 5;
+      constexpr uint32_t Unit = 1u << Scale;
+      constexpr uint32_t IndexMask = (WasmMemoryPageCacheSize - 1) * Unit;
+      constexpr uint64_t EpochAndWriteMask = UINT64_C(0xffffffff00000000) | WasmGuestAddressSpace::Write;
+      static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
+      static_assert(WasmGuestAddressSpace::Read == 1 && WasmGuestAddressSpace::Write == 2);
+      static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
+                    offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+      const bool IsW32 = SystemImports->UseMem32Table32;
+      const bool HasCachedPageMask =
+        CachedPageBaseValid && CachedPageMaskScratch != UINT32_MAX &&
+        Offset.IsInvalid() && !Addr.IsInvalid() && !Addr.IsImmediate() &&
+        IR::PhysicalRegister(IR.GetNode(Addr)).Raw == CachedPageBaseRaw;
+
+      Require(Function.Block(), "Z3-w271 inline scalar store TLB done block");
+      Require(Function.Block(), "Z3-w271 inline scalar store TLB miss block");
+
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.I64Eqz();
+      Require(Function.BrIfUnlikely(0), "Z3-w271 inline scalar store TLB null cache");
+
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(WasmMemoryPageShift - Scale);
+      Function.I64ShrU();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+      Function.I64ShrU();
+      Function.I64Xor();
+      Function.I64Const(static_cast<int64_t>(IndexMask));
+      Function.I64And();
+      Function.I64Add();
+      if (IsW32) {
+        Function.I32WrapI64();
+        Function.LocalTee(WasmMemFastPtr32Local);
+        Function.SetAddressMode(CodeEmitter::ModuleConfig {
+            CodeEmitter::TableIndexWidth::I32,
+            CodeEmitter::MemoryAddressWidth::I64});
+      } else {
+        Function.LocalTee(WasmMemFastPtrLocal);
+      }
+
+      // Single 64-bit load checks EntryEpoch and pure-store Write permission bit (bit 1).
+      Require(Function.I64Load(EntryPerms, 3), "Z3-w271 inline scalar store TLB load perms");
+      Function.I64Const(std::bit_cast<int64_t>(EpochAndWriteMask));
+      Function.I64And();
+      Function.LocalGet(WasmMemorySeqReadTagLocal);
+      Function.I64Const(static_cast<int64_t>(WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write));
+      Function.I64Xor(); // (Epoch<<32 | 1) ^ 3 == (Epoch<<32 | 2)
+      Function.I64Ne();
+      Require(Function.BrIfUnlikely(0), "Z3-w271 inline scalar store TLB perm/epoch miss");
+
+      // Unsigned subtract rejects va < GuestPage (incl. va < 4096) and cross-page stores.
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(IsW32 ? WasmMemFastPtr32Local : WasmMemFastPtrLocal);
+      Require(Function.I64Load(EntryGuestPage, 3), "Z3-w271 inline scalar store TLB load GuestPage");
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+      Function.I64GtU();
+      Require(Function.BrIfUnlikely(0), "Z3-w271 inline scalar store TLB page/width miss");
+
+      // Z3-w274: Issue HostDelta load + guest store before updating WritePageLocal.
+      Function.LocalGet(IsW32 ? WasmMemFastPtr32Local : WasmMemFastPtrLocal);
+      Require(Function.I64Load(EntryHostDelta, 3), "Z3-w271 inline scalar store TLB load HostDelta");
+      Function.LocalTee(WriteDeltaLocal);
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Add();
+      if (IsW32) {
+        Function.I32WrapI64();
+        EmitValue(Function, IR, Value, GuestEntry);
+        EmitSpanStoreOp(Function, 0, IROp->Size);
+        Function.SetAddressMode(CodeEmitter::ModuleConfig {
+            CodeEmitter::TableIndexWidth::I32,
+            CodeEmitter::MemoryAddressWidth::I32});
+      } else {
+        EmitValue(Function, IR, Value, GuestEntry);
+        EmitSpanStoreOp(Function, 0, IROp->Size);
+      }
+      if (HasCachedPageMask) {
+        Function.LocalGet(CachedPageMaskScratch);
+        Function.LocalSet(WritePageLocal);
+      } else {
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Const(-static_cast<int64_t>(WasmMemoryPageSize));
+        Function.I64And();
+        Function.LocalSet(WritePageLocal);
+      }
+      // Z3-w295: Updating WriteDeltaLocal with a W-only (Perms=2) refill can
+      // alias an earlier RW VerifiedSpan/VerifiedSpan2 entry in the same BB.
+      if (VerifiedSpanValid && VerifiedSpanDeltaLocal == WriteDeltaLocal) {
+        VerifiedSpanValid = false;
+        VerifiedSpanBaseRaw = 0;
+        VerifiedSpanDeltaLocal = UINT32_MAX;
+      }
+      if (VerifiedSpan2Valid && VerifiedSpan2DeltaLocal == WriteDeltaLocal) {
+        VerifiedSpan2Valid = false;
+        VerifiedSpan2BaseRaw = 0;
+        VerifiedSpan2DeltaLocal = UINT32_MAX;
+      }
+      Require(Function.Br(1), "Z3-w271 inline scalar store TLB hit done");
+      Function.End(); // $miss
+
+      if (IsW32) {
+        Function.SetAddressMode(CodeEmitter::ModuleConfig {
+            CodeEmitter::TableIndexWidth::I32,
+            CodeEmitter::MemoryAddressWidth::I32});
+      }
+      Function.LocalGet(WasmMemFastAddrLocal);
+      EmitValue(Function, IR, Value, GuestEntry);
+      EmitGuestMemoryStore(*this, IROp->Size, nullptr, 0, false);
+      Function.End(); // $done
+      Function.End(); // MRU else
+      return;
+    }
     Function.LocalGet(WasmMemFastAddrLocal);
     Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
     Function.LocalGet(WasmPageCacheLocal);
@@ -1684,16 +2750,24 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     Function.IfUnlikely();
     Function.LocalGet(WasmMemFastAddrLocal);
     EmitValue(Function, IR, Value, GuestEntry);
-    EmitGuestMemoryStore(*this, IROp->Size);
+    EmitGuestMemoryStore(*this, IROp->Size, nullptr, 0, false);
     Function.Else();
-    Function.LocalGet(WasmMemFastAddrLocal);
-    Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
-    Function.I64And();
-    Function.LocalSet(WritePageLocal);
+    EmitSetMaskedPageFromAddr(Addr, Offset, WritePageLocal);
     Function.LocalGet(WasmMemFastPtrLocal);
     Function.LocalGet(WasmMemFastAddrLocal);
     Function.I64Sub();
     Function.LocalSet(WriteDeltaLocal);
+    // Z3-w295: Invalidate any VerifiedSpan/VerifiedSpan2 backed by WriteDeltaLocal.
+    if (VerifiedSpanValid && VerifiedSpanDeltaLocal == WriteDeltaLocal) {
+      VerifiedSpanValid = false;
+      VerifiedSpanBaseRaw = 0;
+      VerifiedSpanDeltaLocal = UINT32_MAX;
+    }
+    if (VerifiedSpan2Valid && VerifiedSpan2DeltaLocal == WriteDeltaLocal) {
+      VerifiedSpan2Valid = false;
+      VerifiedSpan2BaseRaw = 0;
+      VerifiedSpan2DeltaLocal = UINT32_MAX;
+    }
     Function.LocalGet(WasmMemFastPtrLocal);
     EmitValue(Function, IR, Value, GuestEntry);
     EmitSpanStoreOp(Function, 0, IROp->Size);
@@ -1823,11 +2897,13 @@ namespace {
     Function.I64Add();
     Function.LocalSet(RSPLocal);
     Function.Else();
+    const uint64_t SavedGuestRIP = Context.CurrentGuestRIP;
     uint64_t LastEmittedRIP = Context.CurrentGuestRIP;
     for (uint32_t i = 0; i < TotalQwords; ++i) {
       if (OpRIPs[i] != LastEmittedRIP) {
         Function.I64Const(std::bit_cast<int64_t>(OpRIPs[i]));
         Function.LocalSet(WasmActiveGuestRIPLocal);
+        Context.CurrentGuestRIP = OpRIPs[i];
         LastEmittedRIP = OpRIPs[i];
       }
       Function.LocalGet(RSPLocal);
@@ -1840,6 +2916,7 @@ namespace {
       Function.LocalGet(WasmScratchLocal1);
       Function.LocalSet(Dests[i]);
     }
+    Context.CurrentGuestRIP = SavedGuestRIP;
     Function.End();
     return true;
   }
@@ -2028,11 +3105,13 @@ namespace {
     Function.LocalGet(WasmScratchLocal2);
     Function.LocalSet(RSPLocal);
     Function.Else();
+    const uint64_t SavedGuestRIP = Context.CurrentGuestRIP;
     uint64_t LastEmittedRIP = Context.CurrentGuestRIP;
     for (uint32_t i = 0; i < TotalQwords; ++i) {
       if (OpRIPs[i] != LastEmittedRIP) {
         Function.I64Const(std::bit_cast<int64_t>(OpRIPs[i]));
         Function.LocalSet(WasmActiveGuestRIPLocal);
+        Context.CurrentGuestRIP = OpRIPs[i];
         LastEmittedRIP = OpRIPs[i];
       }
       EmitValue(Function, IR, Values[i], Context.GuestEntry);
@@ -2050,6 +3129,7 @@ namespace {
         Function.LocalSet(*FramePtrLocal);
       }
     }
+    Context.CurrentGuestRIP = SavedGuestRIP;
     Function.End();
     return true;
   }
@@ -2089,11 +3169,11 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.Else();
       Function.LocalGet(WasmScratchLocal2);
       Function.LocalGet(WasmScratchLocal0);
-      EmitGuestMemoryStore(*this, Push->ValueSize);
+      EmitGuestMemoryStore(*this, Push->ValueSize, nullptr, 0, !HasMruPageCache);
       Function.End();
     } else {
       Function.LocalGet(WasmScratchLocal0);
-      EmitGuestMemoryStore(*this, Push->ValueSize);
+      EmitGuestMemoryStore(*this, Push->ValueSize, nullptr, 0, !HasMruPageCache);
     }
 
     Function.LocalGet(WasmScratchLocal2);
@@ -2145,23 +3225,20 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.LocalGet(WasmScratchLocal0);
         EmitSpanStoreOp(Function, 0, Push->ValueSize);
         Function.Else();
-        Function.LocalGet(WasmArithmeticResultLocal);
-        Function.I64Const(WasmMemoryPageSize - 2 * ValueBytes);
-        Function.LocalGet(WasmPageCacheLocal);
-        Function.LocalGet(WasmMemorySeqReadTagLocal);
-        FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
-        Function.LocalTee(WasmMemFastPtrLocal);
+        EmitInlinePureStoreSpanProbe(Function, WasmArithmeticResultLocal, WasmMemoryPageSize - 2 * ValueBytes,
+                                     WasmMemFastPtrLocal, WasmPageCacheLocal, WasmMemorySeqReadTagLocal);
+        Function.LocalGet(WasmMemFastPtrLocal);
         Function.I64Eqz();
         Function.IfUnlikely();
         Function.LocalGet(WasmArithmeticResultLocal);
         Function.I64Const(ValueBytes);
         Function.I64Add();
         Function.LocalGet(WasmScratchLocal1);
-        EmitGuestMemoryStore(*this, Push->ValueSize);
+        EmitGuestMemoryStore(*this, Push->ValueSize, nullptr, 0, !HasMruPageCache);
 
         Function.LocalGet(WasmArithmeticResultLocal);
         Function.LocalGet(WasmScratchLocal0);
-        EmitGuestMemoryStore(*this, Push->ValueSize);
+        EmitGuestMemoryStore(*this, Push->ValueSize, nullptr, 0, !HasMruPageCache);
         Function.Else();
         Function.LocalGet(WasmMemFastPtrLocal);
         Function.LocalGet(WasmScratchLocal1);
@@ -2173,22 +3250,21 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.End();
         Function.End();
       } else {
-        Function.I64Const(WasmMemoryPageSize - 2 * ValueBytes);
-        Function.LocalGet(WasmPageCacheLocal);
-        Function.LocalGet(WasmMemorySeqReadTagLocal);
-        FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
-        Function.LocalTee(WasmMemFastPtrLocal);
+        Function.Drop(); // WasmArithmeticResultLocal was left on stack by LocalTee above
+        EmitInlinePureStoreSpanProbe(Function, WasmArithmeticResultLocal, WasmMemoryPageSize - 2 * ValueBytes,
+                                     WasmMemFastPtrLocal, WasmPageCacheLocal, WasmMemorySeqReadTagLocal);
+        Function.LocalGet(WasmMemFastPtrLocal);
         Function.I64Eqz();
         Function.IfUnlikely();
         Function.LocalGet(WasmArithmeticResultLocal);
         Function.I64Const(ValueBytes);
         Function.I64Add();
         Function.LocalGet(WasmScratchLocal1);
-        EmitGuestMemoryStore(*this, Push->ValueSize);
+        EmitGuestMemoryStore(*this, Push->ValueSize, nullptr, 0, !HasMruPageCache);
 
         Function.LocalGet(WasmArithmeticResultLocal);
         Function.LocalGet(WasmScratchLocal0);
-        EmitGuestMemoryStore(*this, Push->ValueSize);
+        EmitGuestMemoryStore(*this, Push->ValueSize, nullptr, 0, !HasMruPageCache);
         Function.Else();
         Function.LocalGet(WasmMemFastPtrLocal);
         Function.LocalGet(WasmScratchLocal1);
@@ -2204,11 +3280,11 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.I64Add();
       NormalizeIntegerTop(Function, AddrSize);
       Function.LocalGet(WasmScratchLocal1);
-      EmitGuestMemoryStore(*this, Push->ValueSize);
+      EmitGuestMemoryStore(*this, Push->ValueSize, nullptr, 0, !HasMruPageCache);
 
       Function.LocalGet(WasmArithmeticResultLocal);
       Function.LocalGet(WasmScratchLocal0);
-      EmitGuestMemoryStore(*this, Push->ValueSize);
+      EmitGuestMemoryStore(*this, Push->ValueSize, nullptr, 0, !HasMruPageCache);
     }
 
     Function.LocalGet(WasmArithmeticResultLocal);
@@ -2225,12 +3301,13 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     }
     const auto* Pop = IR.GetOp<IR::IROp_Pop>(CodeNode);
     const uint32_t ValueBytes = ScalarSize(Pop->Size);
-    (void)RequireIntegerBitWidth(IROp->Size);
+    const IR::OpSize AddrSize = IROp->Size == IR::OpSize::i16Bit ? GuestAddressSize : IROp->Size;
+    (void)RequireIntegerBitWidth(AddrSize);
     const uint32_t AddressLocal = StackOutputLocal(IR, Pop->InoutAddr, "pop address");
     const uint32_t ValueLocal = StackOutputLocal(IR, Pop->OutValue, "pop value");
 
     EmitValue(Function, IR, Pop->InoutAddr, GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
+    NormalizeIntegerTop(Function, AddrSize);
     Function.LocalTee(WasmScratchLocal0);
 
     if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit && ValueBytes == 8) {
@@ -2246,11 +3323,11 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.LocalSet(WasmScratchLocal1);
       Function.Else();
       Function.LocalGet(WasmScratchLocal0);
-      EmitGuestMemoryLoad(*this, Pop->Size);
+      EmitGuestMemoryLoad(*this, Pop->Size, nullptr, 0, !HasMruPageCache);
       Function.LocalSet(WasmScratchLocal1);
       Function.End();
     } else {
-      EmitGuestMemoryLoad(*this, Pop->Size);
+      EmitGuestMemoryLoad(*this, Pop->Size, nullptr, 0, !HasMruPageCache);
       Function.LocalSet(WasmScratchLocal1);
     }
 
@@ -2258,7 +3335,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     // leaves the popped value in RSP, matching x86 architectural semantics.
     Function.LocalGet(WasmScratchLocal0);
     EmitStackPointerAdd(Function, ValueBytes);
-    NormalizeIntegerTop(Function, IROp->Size);
+    NormalizeIntegerTop(Function, AddrSize);
     Function.LocalSet(AddressLocal);
     Function.LocalGet(WasmScratchLocal1);
     Function.LocalSet(ValueLocal);
@@ -2309,12 +3386,12 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.I64Eqz();
         Function.IfUnlikely();
         Function.LocalGet(WasmScratchLocal0);
-        EmitGuestMemoryLoad(*this, Pop->Size);
+        EmitGuestMemoryLoad(*this, Pop->Size, nullptr, 0, !HasMruPageCache);
         Function.LocalSet(WasmScratchLocal1);
 
         Function.LocalGet(WasmScratchLocal0);
         EmitStackPointerAdd(Function, ValueBytes);
-        EmitGuestMemoryLoad(*this, Pop->Size);
+        EmitGuestMemoryLoad(*this, Pop->Size, nullptr, 0, !HasMruPageCache);
         Function.LocalSet(WasmScratchLocal2);
         Function.Else();
         EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, Pop->Size);
@@ -2332,12 +3409,12 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.I64Eqz();
         Function.IfUnlikely();
         Function.LocalGet(WasmScratchLocal0);
-        EmitGuestMemoryLoad(*this, Pop->Size);
+        EmitGuestMemoryLoad(*this, Pop->Size, nullptr, 0, !HasMruPageCache);
         Function.LocalSet(WasmScratchLocal1);
 
         Function.LocalGet(WasmScratchLocal0);
         EmitStackPointerAdd(Function, ValueBytes);
-        EmitGuestMemoryLoad(*this, Pop->Size);
+        EmitGuestMemoryLoad(*this, Pop->Size, nullptr, 0, !HasMruPageCache);
         Function.LocalSet(WasmScratchLocal2);
         Function.Else();
         EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, Pop->Size);
@@ -2347,7 +3424,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.End();
       }
     } else {
-      EmitGuestMemoryLoad(*this, Pop->Size);
+      EmitGuestMemoryLoad(*this, Pop->Size, nullptr, 0, !HasMruPageCache);
       Function.LocalSet(WasmScratchLocal1);
 
       if (Value1Local == AddressLocal) {
@@ -2355,7 +3432,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
         Function.LocalGet(WasmScratchLocal1);
         NormalizeIntegerTop(Function, IROp->Size);
         Function.LocalTee(WasmScratchLocal0);
-        EmitGuestMemoryLoad(*this, Pop->Size);
+        EmitGuestMemoryLoad(*this, Pop->Size, nullptr, 0, !HasMruPageCache);
         Function.LocalSet(WasmScratchLocal2);
 
         Function.LocalGet(WasmScratchLocal0);
@@ -2370,7 +3447,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.LocalGet(WasmScratchLocal0);
       EmitStackPointerAdd(Function, ValueBytes);
       NormalizeIntegerTop(Function, IROp->Size);
-      EmitGuestMemoryLoad(*this, Pop->Size);
+      EmitGuestMemoryLoad(*this, Pop->Size, nullptr, 0, !HasMruPageCache);
       Function.LocalSet(WasmScratchLocal2);
     }
 

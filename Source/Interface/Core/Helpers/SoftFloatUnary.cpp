@@ -47,9 +47,6 @@ namespace {
     if (Frame == nullptr) {
       ERROR_AND_DIE_FMT("WafexSoftFloatUnary called without a CPU state frame");
     }
-    if (Frame->Thread == nullptr) {
-      ERROR_AND_DIE_FMT("WafexSoftFloatUnary called without an active FEX thread");
-    }
   }
 
   GuestVector ToGuestVector(WasmSoftFloatVector Value) {
@@ -69,7 +66,7 @@ namespace {
   }
 
   GuestVector RoundX87ToInteger(uint16_t FCW, GuestVector Source, GuestFrame* Frame) {
-    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
     const X80SoftFloat Input {Source};
     bool Unsupported = false;
     if (X87UnaryEdge::CheckUnaryOperandPreconditions(Frame, FCW, Input.Top.Exponent, Input.Significand, Unsupported)) {
@@ -95,7 +92,7 @@ namespace {
   }
 
   GuestVector SqrtX87(uint16_t FCW, WasmSoftFloatVector Value, GuestVector Source, GuestFrame* Frame) {
-    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
     const auto Words = ToWords(Value);
     const uint64_t Significand = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
     const uint16_t SignExponent = static_cast<uint16_t>(Words[2]);
@@ -163,7 +160,7 @@ namespace {
       return Sign ? GuestVector(X80SoftFloat(1, 0x3fff, 0x8000000000000000ULL)) : Source;
     }
 
-    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
     if (Exponent == 0x3fff && Input.Significand == 0x8000000000000000ULL) {
       // Exact +/- 1.0 -> +1.0 or -0.5
       return Sign ? X80SoftFloat(1, 0x3ffe, 0x8000000000000000ULL) : X80SoftFloat(0, 0x3fff, 0x8000000000000000ULL);
@@ -288,7 +285,7 @@ namespace {
       return OpHandlers<IR::OP_F64F2XM1>::handle(Input, Frame);
     }
 
-    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
     if (Magnitude == 0) {
       return Input;
     }
@@ -866,7 +863,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatUnary(GuestF
     if (X87IntegerEdge::CheckUnsupportedExt80Store(Frame, FCW, Significand, static_cast<uint16_t>(Words[2]))) {
       return FromWords({0, 0xc000'0000u, 0xffff, 0});
     }
-    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Frame->Thread) { FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1); }
     X80SoftFloat Src1 = Source;
     ScopedSoftFloatState State {FCW, Frame};
     const bool Negative = Src1.Top.Sign;

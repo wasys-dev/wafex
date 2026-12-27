@@ -5,6 +5,7 @@
 #include "Interface/IR/IntrusiveIRList.h"
 #include "Interface/IR/RegisterAllocationData.h"
 #include "Interface/Core/Runtime/GuestMemory.h"
+#include "DualStreamVectorCopy.h"
 
 #include <CodeEmitter/Wasm/Emitter.h>
 #include <FEXCore/Core/CoreState.h>
@@ -16,6 +17,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
@@ -51,6 +53,38 @@ enum class WasmFastMemKind : uint8_t {
   F80Cmp,
   X87BinaryStack,
   FlushDeferredR11,
+  InlineTlbProbe,
+  InlineTlbProbeAddr32,
+  FlushSubnormalsF32,
+  FlushSubnormalsF64,
+  SSEExceptionCheck,
+  VectorFloatBinaryF32Slow,
+  VectorFloatBinaryF64Slow,
+  VectorFloatSqrtF32Slow,
+  VectorFloatSqrtF64Slow,
+  VectorFloatMinMaxF32Slow,
+  VectorFloatMinMaxF64Slow,
+  VectorFloatCompareF32Slow,
+  VectorFloatCompareF64Slow,
+  VectorF32ToI32Slow,
+  VectorI32ToF32Slow,
+  VectorFloatRoundF32Slow,
+  VectorFloatRoundF64Slow,
+  FusedFloatCommitStatus,
+  AESSubBytesFwd,
+  AESSubBytesInv,
+  VectorRecipF32,
+  VectorF64ToF32Slow,
+  VectorF32ToF64Slow,
+  VectorHalfNarrow,
+  ContextClear,
+  VectorMaskedLoad,
+  VectorMaskedStore,
+  VectorFloatAddPF32Slow,
+  VectorFloatAddPF64Slow,
+  VectorFloatAddVF32Slow,
+  VectorFloatAddVF64Slow,
+  VectorGatherRestartable,
   Count,
 };
 
@@ -74,6 +108,7 @@ struct Wasm64IRCompileResult {
   fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
   fextl::vector<CodeEmitter::BranchHint> BranchHints {};
   fextl::vector<uint64_t> ExtraCodePages;
+  uint32_t PrivateGlobalCount = 0;
 };
 
 struct WasmImportTracker {
@@ -173,12 +208,41 @@ struct WasmSystemImports {
   std::optional<uint32_t> RawSyscall3;
   std::optional<uint32_t> RawSyscallFlags;
   std::optional<uint32_t> TailBlockType;
+  // Optional compile-time pointer to FEX's static NamedVectorConstants table.
+  // When provided, LoadNamedVectorConstant emits inline v128.const instead of
+  // reading CpuStateFrame::Pointers.NamedVectorConstants at runtime.
+  const void* NamedVectorConstants = nullptr;
   bool DirectFlatGuestMemory = false;
   // Emit direct native Wasm IEEE-754 scalar/vector float ops without x86
   // MXCSR checks or SSE runtime helper imports (for non-x86 guests).
   bool NativeFloatMath = false;
   bool UseRelaxedFma = false;
   bool IsArm64Guest = false;
+  bool IsX86Guest = false;
+  // Adaptive memory32/table32 lowering for memory32 hosts (e.g. vmlinux32.wasm).
+  // False preserves 100% zero-overhead bit-identical mem64/table64 emission.
+  bool UseMem32Table32 = false;
+  // Opt-in FastMem helper hoisting: when true and FastMem* import indices are
+  // provided by the host runtime (e.g. memory.o), emit direct calls to shared
+  // imports instead of duplicating 74-100 B helper bodies in every block.
+  bool HoistFastMemHelpers = false;
+  // Opt-in inline FastMem TLB + L0 MRU check (flag 0x2000). Default false so
+  // compile-heavy workloads keep compact WafexFastMem* helper calls.
+  bool InlineExternalTLB = false;
+  // Opt-in: omit the redundant per-block entry cooperative budget/poll check
+  // on provably acyclic DAG regions when an outer dispatcher enforces
+  // budget==0 and poll between blocks (incompatible with tail chaining).
+  bool ElideStraightlineBudgetCheck = false;
+  bool EnableMultiblock = false;
+  // Opt-in zero-ABI per-block private mutable Wasm-global MIC around Mode 3
+  // inline tail lookups. Callers enabling this must emit PrivateGlobalCount
+  // mutable i64 globals (init 0) starting at PrivateGlobalBase in ModuleBuilder.
+  bool EnablePrivateGlobalMIC = false;
+  uint32_t PrivateGlobalBase = 0;
+  // Base sentinel import ID for the 12 hoistable FastMem helpers
+  // (WasmFastMemKind::Load8..ProbeWriteSpan). Disjoint from Runtime.FunctionImports
+  // and ResolveTailTarget so ImportTracker assigns compact indices 1:1 with Builder.
+  std::optional<uint32_t> HoistFastMemImportBase;
   // Static AOT mode: skip SMC TailCache epoch checks on cross-region direct calls/returns.
   bool OmitDirectModuleEpochCheck = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and
@@ -284,6 +348,10 @@ namespace Wasm64 {
   constexpr uint32_t WasmMruRead4PageLocal = WasmMruRead3DeltaLocal + 1;
   constexpr uint32_t WasmMruRead4DeltaLocal = WasmMruRead4PageLocal + 1;
   constexpr uint32_t WasmDeferredRetKindLocal = WasmMruRead4DeltaLocal + 1;
+  constexpr uint32_t WasmMemFastPtr32Local = WasmDeferredRetKindLocal + 1;
+  // C1-w157: dedicated i32 boolean for DeferredCondJumpTail (eliminates i64.extend_i32_u
+  // + i32.wrap_i64 round-trips on both w64 and w32).
+  constexpr uint32_t WasmDeferredCondBoolLocal = WasmMemFastPtr32Local + 1;
   constexpr uint64_t WasmInvalidStackPageSentinel = UINT64_C(0x5A5A5A5A5A5A5001);
 
   inline uint64_t ResolveSignedGuestOffset(uint64_t Base, uint32_t Offset) noexcept {
@@ -378,6 +446,22 @@ namespace Wasm64 {
   void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function);
   struct WasmFastMemTracker;
+  struct WasmPrivateGlobalMICTracker {
+    // Cap private mutable globals per block (<= 10 dynamic 3-global or 16 const 2-global exits;
+    // covers py_re_6448ab's 13 distinct const exit RIPs without spilling to FallbackDynMicBase).
+    static constexpr uint32_t MaxGlobals = 32u;
+    uint32_t BaseIndex = 0;
+    uint32_t Allocated = 0;
+
+    std::optional<uint32_t> Allocate(uint32_t Count) noexcept {
+      if (Count == 0 || Allocated + Count > MaxGlobals) {
+        return std::nullopt;
+      }
+      const uint32_t Start = BaseIndex + Allocated;
+      Allocated += Count;
+      return Start;
+    }
+  };
   void EmitFlushLocalBudget(CodeEmitter::FunctionEmitter& Function);
   void EmitFlushDeferredSyscallR11(CodeEmitter::FunctionEmitter& Function, WasmFastMemTracker* FastMem = nullptr);
   bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out);
@@ -388,7 +472,9 @@ namespace Wasm64 {
                             std::optional<uint64_t> ConstNewRIP = std::nullopt, uint64_t GuestEntry = 0,
                             fextl::vector<size_t>* SelfReturnCallRelocs = nullptr,
                             bool HasLocalBudget = false, bool HasDeferredSyscallR11 = false,
-                            WasmFastMemTracker* FastMem = nullptr, bool IsReturnExit = false);
+                            WasmFastMemTracker* FastMem = nullptr, bool IsReturnExit = false,
+                            fextl::vector<size_t>* TailProbeRelocs = nullptr,
+                            WasmPrivateGlobalMICTracker* PrivateGlobalMIC = nullptr);
 
   using BlockIndexMap = fextl::unordered_map<uint32_t, uint32_t>;
   using SpillLocalMap = fextl::unordered_map<uint64_t, uint32_t>;
@@ -408,6 +494,14 @@ namespace Wasm64 {
     fextl::vector<HelperSpec> Specs;
     fextl::vector<CallReloc> Relocs;
 
+    static constexpr uint32_t HoistableFastMemCount = 12u;
+    WasmImportTracker* HoistTracker = nullptr;
+    uint32_t HoistImportBase = 0;
+
+    static constexpr bool IsHoistableKind(WasmFastMemKind Kind) noexcept {
+      return static_cast<uint32_t>(Kind) < HoistableFastMemCount;
+    }
+
     WasmFastMemTracker() {
       Slots.fill(-1);
     }
@@ -424,8 +518,12 @@ namespace Wasm64 {
     }
 
     void EmitCall(CodeEmitter::FunctionEmitter& Function, WasmFastMemKind Kind, uint32_t FallbackLocalImport) {
+      if (HoistTracker && IsHoistableKind(Kind)) {
+        Function.Call(HoistTracker->Map(HoistImportBase + static_cast<uint32_t>(Kind)));
+        return;
+      }
       const uint8_t Slot = Register(Kind, FallbackLocalImport);
-      Relocs.push_back({Function.CallPlaceholder1Byte(), Slot});
+      Relocs.push_back({Function.CallPlaceholder(), Slot});
     }
   };
 
@@ -442,15 +540,33 @@ namespace Wasm64 {
     const WasmSystemImports* SystemImports = nullptr;
     uint64_t CurrentGuestRIP = 0;
     bool PendingGuestRIP = false;
+    bool DeferredFastSpanGuestRIP = false;
     void EmitPendingGuestRIP() {
+      // Z2 W336-W342: Inside proven-fault-free EmitMode::Fast spans (no CheckTF),
+      // per-op LocalSet(WasmActiveGuestRIPLocal) stores are dead; defer and
+      // flush once on EmitMode::Fast exit.
+      if (CanElideDeadGuestRIPInFastSpan(Span.Mode == MemorySpan::EmitMode::Fast, CheckTF, false)) {
+        DeferredFastSpanGuestRIP = true;
+        return;
+      }
       Function.I64Const(std::bit_cast<int64_t>(CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
+      DeferredFastSpanGuestRIP = false;
     }
     uint32_t SharedColdExitDepth = 0;
+    uint32_t EntryColdReloadGPRMask = 0;
+    uint32_t SharedSmcColdExitDepth = 0;
     uint32_t SharedInvalidateExitDepth = 0;
     uint32_t SharedTailExitDepth = 0;
     uint32_t DispatchLoopDepth = 0;
     uint32_t BlockBodyDepth = 0;
+    // H2-w293/w295: Zero-call inner MRU loop (break out to cold miss tail).
+    std::optional<uint32_t> MruMissBreakDepth {};
+    bool* MruMissBreakEmitted = nullptr;
+    bool MruMissSkipL0Check = false;
+    uint32_t MruMissExtraDepth = 0;
+    uint32_t MruInnerLoopLastBlock = 0;
+    std::optional<uint32_t> MruInnerLoopHeaderBlock {};
     // In the nested block layout, label zero leads to the next IR body.
     // The linear search layout has no such labels.
     std::optional<uint32_t> NextBlockIndex {};
@@ -463,6 +579,7 @@ namespace Wasm64 {
     uint32_t ExternalExitFunctionCount = 0;
     WasmImportTracker* ImportTracker = nullptr;
     WasmFastMemTracker* FastMem = nullptr;
+    WasmPrivateGlobalMICTracker* PrivateGlobalMIC = nullptr;
     std::optional<uint64_t> LastConstantRIP {};
     std::optional<uint64_t> LastConstantArm64SyscallNr {};
     std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownGPRConstants {};
@@ -471,9 +588,17 @@ namespace Wasm64 {
     fextl::vector<uint64_t>* ExtraCodePages = nullptr;
     std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownReadOnlyBasePage {};
     std::array<std::optional<uint64_t>, Wasm64FixedGPRCount> KnownFixedReadOnlyBasePage {};
+    // H2-w362: BB-local zero-extended i32 GPR tracking (strictly cleared on any
+    // clobber, merge, call, thunk, MRU cold-tail, or overlapping StoreContext).
+    uint32_t KnownZeroExt32GPRMask = 0;
+    uint32_t KnownFixedZeroExt32GPRMask = 0;
+    static_assert(Wasm64AllocatedGPRCount <= 32 && Wasm64FixedGPRCount <= 32,
+                  "H2-w362 zero-ext32 masks require <= 32 GPRs each");
     bool TryResolveConstantValue(IR::OrderedNodeWrapper Value, uint64_t& Out) const;
     void SetKnownGPRConstant(IR::PhysicalRegister Reg, std::optional<uint64_t> Value);
     void ClearKnownGPRConstants();
+    bool IsKnownZeroExt32Wrapper(IR::OrderedNodeWrapper Value) const;
+    void SetKnownZeroExt32GPR(IR::PhysicalRegister Reg, bool IsZExt32);
     std::optional<uint64_t> TryResolveReadOnlyBasePage(IR::OrderedNodeWrapper Value) const;
     void SetKnownReadOnlyBasePage(IR::PhysicalRegister Reg, std::optional<uint64_t> Page);
     void ClearKnownReadOnlyBasePages();
@@ -497,17 +622,113 @@ namespace Wasm64 {
     bool HasHoistedStackPage = false;
     bool HasMruPageCache = false;
     bool HasDualWriteMru = false;
+    // H2-w384: BB-local same-page span verification tracker (strictly separated
+    // read vs write permission; cleared on any call, branch, label, or base write).
+    struct ProvenPageSpan {
+      uint32_t BaseLocal = UINT32_MAX;
+      uint32_t MinOff = 0;
+      uint32_t MaxEnd = 0;
+      bool IsValidFor(uint32_t Local, uint32_t Off, uint32_t Width) const noexcept {
+        if (BaseLocal == UINT32_MAX || Local != BaseLocal || Width == 0 || MaxEnd == 0 || MaxEnd > 4096u) {
+          return false;
+        }
+        if (Off < MinOff || Off > MaxEnd || Width > (MaxEnd - Off)) {
+          return false;
+        }
+        return true;
+      }
+      void Clear() noexcept { BaseLocal = UINT32_MAX; MinOff = 0; MaxEnd = 0; }
+    };
+    ProvenPageSpan ProvenReadPageSpan {};
+    ProvenPageSpan ProvenWritePageSpan {};
+    void ClearProvenPageSpans() noexcept {
+      ProvenReadPageSpan.Clear();
+      ProvenWritePageSpan.Clear();
+    }
+    bool TryMatchProvenPageSpan(bool IsLoad, uint32_t Local, uint32_t Off, uint32_t Width) const noexcept {
+      return (IsLoad ? ProvenReadPageSpan : ProvenWritePageSpan).IsValidFor(Local, Off, Width);
+    }
+    // H2-w387: Single-use caller hint consumed & cleared by EmitGuestMemory*.
+    struct CoalescedSpanHint {
+      uint32_t BaseLocal = UINT32_MAX;
+      uint32_t Offset = 0;
+      bool IsLoad = false;
+      void Clear() noexcept { BaseLocal = UINT32_MAX; Offset = 0; IsLoad = false; }
+    };
+    CoalescedSpanHint ActiveCoalescedSpan {};
     bool HasMultiPageBucketMru = false;
+    bool HasQuadReadMru = false;
+    std::array<uint32_t, 4> QuadReadMruBases {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
     bool HasLocalBudget = false;
+    bool ExactInsnBudgetMode = false;
+    uint32_t CurrentBlockGuestInsns = 0;
+    uint32_t CurrentBlockCompletedInsns = 0;
+    bool CurrentBlockSeenMarker = false;
+    bool PendingCarryInvert = false;
     bool HasHoistedFastSyscall = false;
     bool HasDeferredSyscallR11 = false;
     bool HasHoistedDefaultMxcsr = false;
+    // H2-w350 + H3-w274: Per-BB bitmask of FPRFixed [0..15] (bits 0..15) and
+    // allocated FPR [0..30] (bits 16..46) locals guaranteed FTZ-flushed along
+    // the MXCSR==0x9FC0 path (valid only when HasHoistedDefaultMxcsr == true,
+    // which guarantees !WritesMXCSR). Cleared at BB start, control-flow/calls,
+    // and on any non-0x9FC0-flushed write to dst.
+    static_assert(Wasm64FixedFPRCount + Wasm64AllocatedFPRCount <= 64u,
+                  "FlushedF32XmmMask must cover all FPRFixed + FPR locals");
+    uint64_t FlushedF32XmmMask = 0;
+
+    static inline std::optional<uint32_t> FlushedF32XmmBit(IR::PhysicalRegister Reg) noexcept {
+      if (Reg.IsInvalid()) {
+        return std::nullopt;
+      }
+      if (Reg.AsRegClass() == IR::RegClass::FPRFixed && Reg.Reg < Wasm64FixedFPRCount) {
+        return static_cast<uint32_t>(Reg.Reg);
+      }
+      if (Reg.AsRegClass() == IR::RegClass::FPR && Reg.Reg < Wasm64AllocatedFPRCount) {
+        return static_cast<uint32_t>(Wasm64FixedFPRCount + Reg.Reg);
+      }
+      return std::nullopt;
+    }
+    // H2-w352: When nonzero, caller hoisted the MXCSR mode check over a contiguous
+    // pure f32x4 run (1=0x1F80 native, 2=0x9FC0 FTZ+DAZ, 3=slow fallback).
+    uint8_t ForcedMxcsrRunMode = 0;
     bool CacheExtGPR = false;
     bool CacheExtVec = false;
     bool CurrentStoreValueDeadAfterOp = false;
+    // H2-w330: lazy i32 scratch locals for EmitI32AddSubFlags operand caching.
+    uint32_t FlagI32ScratchLeft = UINT32_MAX;
+    uint32_t FlagI32ScratchRight = UINT32_MAX;
+    // H2-w355: lazy i64 scratch local holding exact `(Base & ~WasmMemoryPageMask)`
+    // when unconditionally hoisted for >=2 consecutive same-base (disp=0) memops
+    // in one BB (zero stale-page risk even when a cold miss executes).
+    uint32_t CachedPageMaskScratch = UINT32_MAX;
+    uint32_t CachedPageBaseRaw = 0;
+    bool CachedPageBaseValid = false;
+    bool HasLastSnapshotLocation = false;
+    uint64_t LastSnapshotAccessPC = 0;
+    uint64_t LastSnapshotCompleted = 0;
     uint32_t StackBaseLocal = WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP;
     uint32_t VerifiedAlign16BaseKey = 0;
     uint32_t VerifiedAlign16DispMod16 = 0;
+    // H3-w276: BB-local verified single-page span proof for constant-offset
+    // same-base Emit64BitSpanProbe hoisting (strictly perm-ordered: Write
+    // satisfies Read/Write; Read satisfies Read only). Cleared on base def,
+    // call/branch/invalidation, delta overwrite, or ResetBlockMruHints().
+    bool VerifiedSpanValid = false;
+    bool VerifiedSpanHasWrite = false;
+    uint32_t VerifiedSpanBaseLocal = UINT32_MAX;
+    uint32_t VerifiedSpanBaseRaw = 0;
+    uint32_t VerifiedSpanDeltaLocal = UINT32_MAX;
+    int64_t VerifiedSpanLow = 0;
+    int64_t VerifiedSpanHigh = 0;
+    // H3-w293: 2nd verified span slot for alternating 2-base loops (e.g. libz deflate_ab78).
+    bool VerifiedSpan2Valid = false;
+    bool VerifiedSpan2HasWrite = false;
+    uint32_t VerifiedSpan2BaseLocal = UINT32_MAX;
+    uint32_t VerifiedSpan2BaseRaw = 0;
+    uint32_t VerifiedSpan2DeltaLocal = UINT32_MAX;
+    int64_t VerifiedSpan2Low = 0;
+    int64_t VerifiedSpan2High = 0;
     std::array<uint32_t, 8> BlockStoreBaseLocals {};
     uint32_t BlockStoreBaseCount = 0;
     std::array<uint32_t, 8> BlockWriteSlot1Locals {};
@@ -517,9 +738,59 @@ namespace Wasm64 {
     void ResetBlockMruHints() noexcept {
       VerifiedAlign16BaseKey = 0;
       VerifiedAlign16DispMod16 = 0;
+      CachedPageBaseRaw = 0;
+      CachedPageBaseValid = false;
+      VerifiedSpanValid = false;
+      VerifiedSpanHasWrite = false;
+      VerifiedSpanBaseLocal = UINT32_MAX;
+      VerifiedSpanBaseRaw = 0;
+      VerifiedSpanDeltaLocal = UINT32_MAX;
+      VerifiedSpanLow = 0;
+      VerifiedSpanHigh = 0;
+      VerifiedSpan2Valid = false;
+      VerifiedSpan2HasWrite = false;
+      VerifiedSpan2BaseLocal = UINT32_MAX;
+      VerifiedSpan2BaseRaw = 0;
+      VerifiedSpan2DeltaLocal = UINT32_MAX;
+      VerifiedSpan2Low = 0;
+      VerifiedSpan2High = 0;
       BlockStoreBaseCount = 0;
       BlockWriteSlot1Count = 0;
       RegBaseLocals.fill(UINT32_MAX);
+    }
+
+    // Z3-w296: Invalidate any VerifiedSpan/VerifiedSpan2 entry backed by DeltaLocal
+    // so mutating an MRU delta (Read/Read2/Write/Bucket/Quad) can never alias a
+    // prior RW proof onto a different guest page (incl. W-only Perms=2 pages).
+    void InvalidateVerifiedSpansForDelta(uint32_t DeltaLocal) noexcept {
+      if (VerifiedSpanValid && VerifiedSpanDeltaLocal == DeltaLocal) {
+        VerifiedSpanValid = false;
+        VerifiedSpanBaseRaw = 0;
+        VerifiedSpanDeltaLocal = UINT32_MAX;
+      }
+      if (VerifiedSpan2Valid && VerifiedSpan2DeltaLocal == DeltaLocal) {
+        VerifiedSpan2Valid = false;
+        VerifiedSpan2BaseRaw = 0;
+        VerifiedSpan2DeltaLocal = UINT32_MAX;
+      }
+    }
+
+    // H2-w355: Store `(WasmMemFastAddrLocal & ~WasmMemoryPageMask)` into TargetPageLocal,
+    // reusing CachedPageMaskScratch when Base+0 was unconditionally hoisted in this BB.
+    void EmitSetMaskedPageFromAddr(IR::OrderedNodeWrapper Addr, IR::OrderedNodeWrapper Offset, uint32_t TargetPageLocal) {
+      if (CachedPageBaseValid && CachedPageMaskScratch != UINT32_MAX &&
+          Offset.IsInvalid() && !Addr.IsInvalid() && !Addr.IsImmediate()) {
+        const IR::PhysicalRegister Reg {IR.GetNode(Addr)};
+        if (!Reg.IsInvalid() && Reg.Raw == CachedPageBaseRaw) {
+          Function.LocalGet(CachedPageMaskScratch);
+          Function.LocalSet(TargetPageLocal);
+          return;
+        }
+      }
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(std::bit_cast<int64_t>(~uint64_t {4095ull}));
+      Function.I64And();
+      Function.LocalSet(TargetPageLocal);
     }
 
     uint8_t GetWriteSlotForBaseLocal(uint32_t BaseLocal) const noexcept {
@@ -624,23 +895,37 @@ namespace Wasm64 {
       return static_cast<uint32_t>((static_cast<uint64_t>(Total) >> 12) & 3u);
     }
 
+    bool IsQuadReadMruBase(uint32_t BaseLocal) const noexcept {
+      if (!HasQuadReadMru || BaseLocal == UINT32_MAX) {
+        return false;
+      }
+      for (uint32_t B : QuadReadMruBases) {
+        if (B == BaseLocal) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     void GetReadMruLocals(uint32_t BaseLocal, bool FallbackPreferWrite,
                           uint32_t& FirstPageLocal, uint32_t& FirstDeltaLocal,
                           uint32_t& SecondPageLocal, uint32_t& SecondDeltaLocal) const noexcept {
-      if (IsStoreBaseLocal(BaseLocal)) {
-        const auto [WritePage, WriteDelta] = GetWriteMruLocals(BaseLocal);
-        FirstPageLocal = WritePage;
-        FirstDeltaLocal = WriteDelta;
-        SecondPageLocal = WasmMruReadPageLocal;
-        SecondDeltaLocal = WasmMruReadDeltaLocal;
-        return;
-      }
-      if (FallbackPreferWrite) {
-        FirstPageLocal = WasmMruWritePageLocal;
-        FirstDeltaLocal = WasmMruWriteDeltaLocal;
-        SecondPageLocal = WasmMruReadPageLocal;
-        SecondDeltaLocal = WasmMruReadDeltaLocal;
-        return;
+      // Z2 W374: Pure-store inline probes may cache W-only (Perms=2, Read bit clear) pages in
+      // WasmMruWrite* locals. Never reuse WasmMruWrite* to authorize guest reads; consult only
+      // WasmMruRead* slots populated by Read/RW (Perms&1) probes.
+      (void)FallbackPreferWrite;
+      if (HasQuadReadMru && BaseLocal != UINT32_MAX) {
+        for (uint32_t I = 0; I < QuadReadMruBases.size(); ++I) {
+          if (QuadReadMruBases[I] == BaseLocal) {
+            const auto [P1, D1] = GetBucketReadMruLocals(I);
+            const auto [P2, D2] = GetBucketReadMruLocals((I + 1u) & 3u);
+            FirstPageLocal = P1;
+            FirstDeltaLocal = D1;
+            SecondPageLocal = P2;
+            SecondDeltaLocal = D2;
+            return;
+          }
+        }
       }
       FirstPageLocal = WasmMruReadPageLocal;
       FirstDeltaLocal = WasmMruReadDeltaLocal;
@@ -688,6 +973,28 @@ namespace Wasm64 {
     };
     std::optional<DeferredReturnFlagsState> ActiveDeferredReturnFlags {};
     void EmitDeferredReturnFlagsReplay();
+    struct ColdLoadFlagReplayState {
+      enum class Kind : uint8_t {
+        AddSub = 0,
+        ShrImm = 1,
+        ShlImm = 2,
+        SarImm = 3,
+      };
+      Kind ReplayKind = Kind::AddSub;
+      uint8_t ShiftAmt = 0; // Shift imm kinds only: strictly in [1, Width - 1]
+      uint32_t Width = 0;   // 32 or 64
+      bool IsSub = false;
+      bool InvertCarry = false;
+      bool Src1IsDest = false;
+      bool Src2IsImm = false;
+      uint32_t DestLocal = 0;
+      uint32_t Src1Local = 0;
+      uint32_t Src2Local = 0;
+      uint64_t Src2Imm = 0;
+    };
+    std::optional<ColdLoadFlagReplayState> ActiveColdLoadFlagReplay {};
+    void EmitColdLoadFlagReplay();
+    std::function<void()> EmitColdEdgeFlagReplay {};
     uint8_t RegionDeferredExtRetFlagKinds {0};
     void EmitRegionDeferredExtRetFlagsReplay();
 
@@ -700,6 +1007,8 @@ namespace Wasm64 {
         Slow = 2,
       };
       std::array<int32_t, 16> Offsets {};
+      std::array<IR::Ref, 16> ElidedAlignNodes {};
+      uint32_t ElidedAlignCount {};
       uint32_t WriteMask {};
       uint32_t StreamMask {};
       uint32_t VectorMask {};
@@ -707,6 +1016,16 @@ namespace Wasm64 {
       uint32_t Count {};
       IR::Ref LastNode = nullptr;
       EmitMode Mode = EmitMode::PerOp;
+      bool Stream0Ptr32Valid {false};
+
+      bool IsElidedAlignNode(IR::Ref Node) const noexcept {
+        for (uint32_t I = 0; I < ElidedAlignCount; ++I) {
+          if (ElidedAlignNodes[I] == Node) {
+            return true;
+          }
+        }
+        return false;
+      }
 
       bool NextIsStore() const {
         return (WriteMask & (1U << Next)) != 0;
@@ -728,6 +1047,12 @@ namespace Wasm64 {
     bool EmitFastMemCall(WasmFastMemKind Kind, uint32_t FallbackGlobalImport) const {
       if (FastMem == nullptr) {
         return false;
+      }
+      if (FastMem->HoistTracker && WasmFastMemTracker::IsHoistableKind(Kind)) {
+        // Hoisted FastMem helper carries its own fallback import in the helper module.
+        // Do not register FallbackGlobalImport in the block's ImportTracker.
+        FastMem->EmitCall(Function, Kind, 0u);
+        return true;
       }
       const uint32_t LocalImport =
         ImportTracker != nullptr ? ImportTracker->Map(FallbackGlobalImport) : FallbackGlobalImport;
@@ -838,6 +1163,8 @@ namespace Wasm64 {
     int32_t Low {0};
     int32_t High {0};
     uint32_t Count {0};
+    uint32_t RequiredAlign {0};
+    bool HasRead {false};
     bool HasWrite {false};
   };
   struct Planned64BitSpan {
@@ -897,8 +1224,25 @@ namespace Wasm64 {
     Function.V128Bitselect();
   }
 
+  inline void EmitFlushSubnormals(LoweringContext& Context, uint32_t SrcLocal, bool IsF32) {
+    if (Context.FastMem != nullptr) {
+      Context.Function.LocalGet(SrcLocal);
+      Context.FastMem->EmitCall(Context.Function,
+                                IsF32 ? WasmFastMemKind::FlushSubnormalsF32 : WasmFastMemKind::FlushSubnormalsF64, 0u);
+      return;
+    }
+    EmitFlushSubnormalsToZero(Context.Function, SrcLocal, IsF32);
+  }
+
   // Push i32 == 1 iff guest (MXCSR & 0xFFC0) == 0x9FC0 (FTZ+DAZ+RNE+all exceptions masked).
   inline void EmitCheckFtzDazMXCSR(LoweringContext& Context) {
+    if (Context.HasHoistedDefaultMxcsr) {
+      Context.Function.LocalGet(WasmDefaultMxcsrLocal);
+      Context.Function.I32WrapI64();
+      Context.Function.I32Const(2);
+      Context.Function.I32Eq();
+      return;
+    }
     constexpr uint32_t Offset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
     Context.Function.LocalGet(WasmStateParameter);
     Require(Context.Function.I64Load32U(Offset, 2), "Wasm64 could not load MXCSR for FTZ/DAZ fast-path");
@@ -915,16 +1259,6 @@ namespace Wasm64 {
     auto& Function = Context.Function;
     if (Context.HasHoistedDefaultMxcsr) {
       Function.LocalGet(WasmDefaultMxcsrLocal);
-      Function.I32WrapI64();
-      Function.IfLikely();
-      Function.I64Const(1);
-      Function.LocalSet(WasmScratchLocal2);
-      Function.Else();
-      EmitCheckFtzDazMXCSR(Context);
-      Function.I64ExtendI32U();
-      Function.LocalSet(WasmScratchLocal2);
-      Function.End();
-      Function.LocalGet(WasmScratchLocal2);
       Function.I32WrapI64();
       return;
     }
@@ -967,16 +1301,19 @@ namespace Wasm64 {
   void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitCallbackReturn(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP);
+  void EmitChargeCurrentBlockBudget(LoweringContext& Context);
   bool TryEmitSharedColdExit(LoweringContext& Context, WasmExitReason Reason);
   // Emits operation-specific frame updates after generic fault materialization.
   using GuestMemoryFaultEmitter = void (*)(LoweringContext&);
   // Address/value operands are already on the stack. These preserve all scratch locals.
-  void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr, uint32_t FlatOffset = 0);
-  void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr, uint32_t FlatOffset = 0);
-  void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size, uint32_t FlatOffset = 0);
-  void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size, uint32_t FlatOffset = 0);
+  void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr, uint32_t FlatOffset = 0, bool AllowInlineTLB = true);
+  void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr, uint32_t FlatOffset = 0, bool AllowInlineTLB = true);
+  void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size, uint32_t FlatOffset = 0, bool AllowInlineTLB = true);
+  void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size, uint32_t FlatOffset = 0, bool AllowInlineTLB = true);
   bool TryExtractFlatConstOffset(const LoweringContext& Ctx, IR::OrderedNodeWrapper Offset,
                                  IR::MemOffsetType OffsetType, uint8_t OffsetScale, uint32_t& OutDisp);
+  void EmitWideStoreSpanPreProbe(LoweringContext& Context, uint32_t SpanWidth);
+  void EmitWideStoreSpanPreProbeDynamic(LoweringContext& Context);
   void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState = true, GuestMemoryFaultEmitter EmitFaultState = nullptr);
   void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
@@ -1025,7 +1362,11 @@ namespace Wasm64 {
   void EmitWasmVLoadNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorBroadcast(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitWasmAlignmentCheck(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
-  void EmitVectorMaskedMemory(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorMaskedStoreProbeReset(LoweringContext& Context);
+  void EmitVectorMaskedStoreProbeAccum(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorMaskedStoreProbeCheck(LoweringContext& Context);
+  void EmitVectorMaskedMemory(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp,
+                              bool DeferLoadCommit = false, std::optional<uint32_t>* OutDeferredDst = nullptr);
   void EmitVectorGather(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorFloatReduction(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorFloatRound(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
@@ -1040,7 +1381,24 @@ namespace Wasm64 {
   void EmitVectorNarrowShift(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitScalarFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
-  void EmitCondJumpFromLocal(LoweringContext& Context, IR::Ref CodeNode, uint32_t CondLocal);
+  WasmCompiledInternalHelper BuildVectorFloatMinMaxSlowHelper(bool IsF32, bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorFloatCompareSlowHelper(bool IsF32, bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorF32ToI32SlowHelper(bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorI32ToF32SlowHelper(bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorFloatRoundSlowHelper(bool IsF32, bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildFusedFloatCommitStatusHelper(bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildAESSubBytesHelper(bool Inverse, bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorRecipF32Helper(bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorF64ToF32SlowHelper(bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorF32ToF64SlowHelper(bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorHalfNarrowHelper(uint32_t FallbackLocalImport, bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildContextClearHelper(bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorMaskedLoadHelper(uint32_t FallbackLocalImport, bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorMaskedStoreHelper(uint32_t FallbackLocalImport, bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorFloatAddPSlowHelper(bool IsF32, uint32_t FallbackLocalImport, bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorFloatAddVSlowHelper(bool IsF32, uint32_t FallbackLocalImport, bool UseMem32Table32);
+  WasmCompiledInternalHelper BuildVectorGatherRestartableHelper(uint32_t FallbackLocalImport, bool UseMem32Table32);
+  void EmitCondJumpFromLocal(LoweringContext& Context, IR::Ref CodeNode, uint32_t CondLocal, bool CondIsI32 = false);
 
   [[nodiscard]] inline bool IsSameOperand(IR::OrderedNodeWrapper A, IR::OrderedNodeWrapper B) {
     if (A.IsInvalid() || B.IsInvalid()) {

@@ -1,0 +1,30 @@
+--- a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
+@@ -346,6 +346,27 @@
+   case OP_ATOMICFETCHNEG:
+   case OP_CAS:
+   case OP_CASPAIR:
++  case OP_MEMSET:
++  case OP_MEMCPY:
++  case OP_WASMREPMEMSET32:
++  case OP_WASMREPMEMCPY32:
++  case OP_DIV:
++  case OP_UDIV:
++  case OP_RMWHANDLE:
++  case OP_BREAK:
++  case OP_SYSCALL:
++  case OP_WASMSYSCALL:
++  case OP_CPUID:
++  case OP_THUNK:
++  case OP_CALLBACKRETURN:
++  case OP_WASMCHECKALIGNMENT:
++  case OP_WASMCHECKXSTATE:
++  case OP_WASMCHECKX87PENDINGINVALID:
++  case OP_WASMX87WAIT:
++  case OP_WASMCHECKMXCSR:
++  case OP_LOADCONTEXTINDEXED:
++  case OP_STORECONTEXTINDEXED:
++  case OP_CONTEXTCLEAR:
+     return FlagInfo::Pack({.Read = FLAG_ALL});
+ #endif
+ 

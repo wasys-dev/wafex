@@ -139,7 +139,7 @@ namespace {
 
   template<typename OpType>
   void EmitVectorReverse(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, uint32_t GroupBytes, const char* Operation) {
-    Require128BitVector(IROp->Size, Operation);
+    Require(IROp->Size == IR::OpSize::i64Bit || IROp->Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 64/128-bit vectors", Operation);
     const uint32_t LaneBytes = ElementBytes(IROp->ElementSize, Operation);
     Require(LaneBytes < GroupBytes && GroupBytes % LaneBytes == 0, "Wasm64 {} does not support {}-byte lanes", Operation, LaneBytes);
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
@@ -148,11 +148,12 @@ namespace {
   }
 
   void EmitVectorExtractLow64(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-    Require(IROp->ElementSize == IR::OpSize::i8Bit, "Wasm64 64-bit VExtr supports only byte elements");
+    const uint32_t LaneBytes = ElementBytes(IROp->ElementSize, "VExtr");
+    Require(LaneBytes <= 8, "Wasm64 64-bit VExtr lane exceeds 64 bits");
     const auto* Op = Context.IR.GetOp<IR::IROp_VExtr>(CodeNode);
     constexpr uint32_t Width = 8;
     auto& Function = Context.Function;
-    const uint32_t Start = Op->Index;
+    const uint32_t Start = static_cast<uint32_t>(Op->Index) * LaneBytes;
     if (Start >= 2 * Width) {
       Function.V128Const(ZeroVector);
     } else if (Start == 0) {

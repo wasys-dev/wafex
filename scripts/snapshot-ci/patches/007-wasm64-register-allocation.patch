@@ -1,0 +1,24 @@
+--- a/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp
+@@ -488,6 +488,7 @@
+ bool ConstrainedRAPass::TryPostRAMerge(Ref LastNode, Ref CodeNode, IROp_Header* IROp) {
+   auto LastOp = IR->GetOp<IROp_Header>(LastNode);
+ 
++#if !defined(ARCHITECTURE_wasm64)
+   if (IROp->Op == OP_PUSH && LastOp->Op == OP_PUSH) {
+     auto SP = PhysicalRegister(CodeNode);
+     auto Push = IR->GetOp<IROp_Push>(CodeNode);
+@@ -511,7 +512,12 @@
+       IREmit->RemovePostRA(CodeNode);
+       return true;
+     }
+-  } else if ((IROp->Op == OP_DIV || IROp->Op == OP_UDIV) && IROp->Size >= OpSize::i32Bit) {
++  } else
++#else
++  if (false) {
++  } else
++#endif
++  if ((IROp->Op == OP_DIV || IROp->Op == OP_UDIV) && IROp->Size >= OpSize::i32Bit) {
+     // If Upper came from a sign/zero extension, we only need a 64-bit division.
+     auto Op = IROp->CW<IR::IROp_Div>();
+     if (!Op->Upper.IsInvalid() && PhysicalRegister(Op->Upper) == PhysicalRegister(LastNode)) {

@@ -875,6 +875,72 @@ bool IsNZCVReaderOp(const IR::IRListView& CurrentIR, const IR::IROp_Header* Head
   case IR::OP_RMIFNZCV:
   case IR::OP_AXFLAG:
   case IR::OP_CARRYINVERT:
+  case IR::OP_LOADMEM:
+  case IR::OP_LOADMEMPAIR:
+  case IR::OP_LOADMEMTSO:
+  case IR::OP_WASMLOADMEM:
+  case IR::OP_WASMLOADMEMTSO:
+  // H2-w356: Mirror H2-w338 RFCE OP_STOREMEM* #PF barrier in pre-RA
+  // NormalizeWasmDeadFlagALU / NormalizeWasmFlagSelects so a store that can
+  // fault (e.g. RO #PF) preserves preceding NZCV (OP_TESTNZ / OP_SUBNZCV /
+  // OP_*WITHFLAGS) instead of letting a later writer kill it.
+  case IR::OP_STOREMEM:
+  case IR::OP_STOREMEMPAIR:
+  case IR::OP_STOREMEMTSO:
+  // H2-w357: Mirror IRCompiler.cpp:14367-14383 faulting stack, vector, and
+  // cacheline ops so pre-RA NormalizeWasmDeadFlagALU / NormalizeWasmFlagSelects
+  // never drop or downgrade preceding NZCV across a faulting access.
+  case IR::OP_PUSH:
+  case IR::OP_POP:
+  case IR::OP_PUSHTWO:
+  case IR::OP_POPTWO:
+  case IR::OP_VLOADVECTORELEMENT:
+  case IR::OP_VSTOREVECTORELEMENT:
+  case IR::OP_VLOADNONTEMPORAL:
+  case IR::OP_VSTORENONTEMPORAL:
+  case IR::OP_VSTORENONTEMPORALPAIR:
+  case IR::OP_VLOADVECTORMASKED:
+  case IR::OP_WASMLOADVECTORMASKED:
+  case IR::OP_VSTOREVECTORMASKED:
+  case IR::OP_VLOADVECTORGATHERMASKED:
+  case IR::OP_VLOADVECTORGATHERMASKEDQPS:
+  case IR::OP_CACHELINEZERO:
+  case IR::OP_CACHELINECLEAR:
+  case IR::OP_CACHELINECLEAN:
+  case IR::OP_ATOMICSWAP:
+  case IR::OP_ATOMICFETCHADD:
+  case IR::OP_ATOMICFETCHSUB:
+  case IR::OP_ATOMICFETCHAND:
+  case IR::OP_ATOMICFETCHCLR:
+  case IR::OP_ATOMICFETCHOR:
+  case IR::OP_ATOMICFETCHXOR:
+  case IR::OP_ATOMICFETCHNEG:
+  case IR::OP_CAS:
+  case IR::OP_CASPAIR:
+  // H2-w361: Remaining faulting/trapping/syscall/bulk-mem/context-escape ops
+  // mirroring IRCompiler.cpp:14450-14520 so pre-RA NormalizeWasmDeadFlagALU
+  // and NormalizeWasmFlagSelects never drop NZCV across them.
+  case IR::OP_MEMSET:
+  case IR::OP_MEMCPY:
+  case IR::OP_WASMREPMEMSET32:
+  case IR::OP_WASMREPMEMCPY32:
+  case IR::OP_DIV:
+  case IR::OP_UDIV:
+  case IR::OP_RMWHANDLE:
+  case IR::OP_BREAK:
+  case IR::OP_SYSCALL:
+  case IR::OP_WASMSYSCALL:
+  case IR::OP_CPUID:
+  case IR::OP_THUNK:
+  case IR::OP_CALLBACKRETURN:
+  case IR::OP_WASMCHECKALIGNMENT:
+  case IR::OP_WASMCHECKXSTATE:
+  case IR::OP_WASMCHECKX87PENDINGINVALID:
+  case IR::OP_WASMX87WAIT:
+  case IR::OP_WASMCHECKMXCSR:
+  case IR::OP_LOADCONTEXTINDEXED:
+  case IR::OP_STORECONTEXTINDEXED:
+  case IR::OP_CONTEXTCLEAR:
     return true;
   case IR::OP_NEG:
     return reinterpret_cast<const IR::IROp_Neg*>(Header)->Cond != IR::CondClass::AL;
@@ -913,9 +979,29 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
       Nodes.push_back(Node);
     }
     bool NZCVDeadAfter = false;
+    bool SawStoreMemTSOInInsn = false;
     for (size_t I = Nodes.size(); I-- > 0;) {
       IR::Ref Node = Nodes[I];
       auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+      if (Header->Op == IR::OP_GUESTOPCODE) {
+        if (SawStoreMemTSOInInsn) {
+          // H2-w356: Standalone OP_STOREMEMTSO (not paired with an
+          // OP_WASMLOADMEMTSO in the same guest instruction) can fault and
+          // must preserve prior NZCV.
+          SawStoreMemTSOInInsn = false;
+          NZCVDeadAfter = false;
+        }
+        continue;
+      }
+      if (Header->Op == IR::OP_STOREMEMTSO) {
+        SawStoreMemTSOInInsn = true;
+        continue;
+      }
+      if (Header->Op == IR::OP_WASMLOADMEMTSO && SawStoreMemTSOInInsn) {
+        SawStoreMemTSOInInsn = false;
+        NZCVDeadAfter = false;
+        continue;
+      }
       if (Header->Op == IR::OP_CONDJUMP) {
         const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
         if (CJ->FromNZCV) {

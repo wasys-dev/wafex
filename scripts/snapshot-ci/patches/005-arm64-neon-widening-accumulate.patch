@@ -1,0 +1,16 @@
+--- a/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp
+@@ -1205,6 +1205,13 @@
+           Ref Res = U ? (Q ? Emitter._VUMull2(OpSize::i128Bit, ElemSz, V1, V2).Node : Emitter._VUMull(OpSize::i128Bit, ElemSz, V1, V2).Node)
+                       : (Q ? Emitter._VSMull2(OpSize::i128Bit, ElemSz, V1, V2).Node : Emitter._VSMull(OpSize::i128Bit, ElemSz, V1, V2).Node);
+           B.WriteVec(Rd, Res);
++        } else if ((Insn & 0x9F20FC00u) == 0x0E208000u && SizeBits < 3u) { // SMLAL/SMLAL2/UMLAL/UMLAL2
++          const OpSize WideSize = static_cast<OpSize>(2u << SizeBits);
++          Ref V1 = B.ReadVec(Rn);
++          Ref V2 = B.ReadVec(Rm);
++          Ref Prod = U ? (Q ? Emitter._VUMull2(OpSize::i128Bit, ElemSz, V1, V2).Node : Emitter._VUMull(OpSize::i128Bit, ElemSz, V1, V2).Node)
++                       : (Q ? Emitter._VSMull2(OpSize::i128Bit, ElemSz, V1, V2).Node : Emitter._VSMull(OpSize::i128Bit, ElemSz, V1, V2).Node);
++          B.WriteVec(Rd, Emitter._VAdd(OpSize::i128Bit, WideSize, B.ReadVec(Rd), Prod).Node);
+         } else if ((Insn & 0x9F3FFC00u) == 0x0E21D800u && (SizeBits & 2u) == 0u) { // SCVTF / UCVTF Vd, Vn (vector)
+           OpSize FElem = (SizeBits & 1u) ? OpSize::i64Bit : OpSize::i32Bit;
+           Ref Src = B.ReadVec(Rn);

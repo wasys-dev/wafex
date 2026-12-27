@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "GuestIRCompiler.h"
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+#include "Snapshot.h"
+#include "Runtime/RuntimeImports.h"
+#if defined(WAFEX_SOFTWARE_PROBE)
+#include <FEXCore/Core/CoreState.h>
+void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
+#endif
+#endif
 #include <FEXCore/Core/GuestState.h>
 
 #include "Common/HostFeatures.h"
@@ -47,6 +55,20 @@ bool AccessWasmGuestIntegerStore(uint64_t, uint64_t, FEXCore::Core::CpuStateFram
 } // namespace FEXCore::CPU
 #endif
 
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+// H1-w303 (v1.9.38): Defined in SnapshotCompiler/main.cpp (zero header edits).
+bool snapshot_branch_page_allowed();
+bool snapshot_get_page2(uint64_t* out_base, size_t* out_size);
+const uint8_t* snapshot_get_page2_ptr();
+static thread_local bool g_inline_leaf_omit_epoch = false;
+void snapshot_record_used_page2(uint64_t used_base, uint32_t min_off, uint32_t span_len);
+bool snapshot_has_branch_page_request();
+bool snapshot_try_request_branch_page(uint64_t target_pc);
+void snapshot_begin_leaf_batch();
+void snapshot_end_leaf_batch();
+void snapshot_reset_batch_region(uint64_t entry_pc);
+#endif
+
 namespace Wafex::GuestIR {
 
 namespace {
@@ -67,6 +89,11 @@ public:
         return {R.Base, R.Size, false};
       }
     }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    if (snapshot_branch_page_allowed()) {
+      (void)snapshot_try_request_branch_page(Address);
+    }
+#endif
     return {0, 0, false};
   }
   std::optional<FEXCore::ExecutableFileSectionInfo>
@@ -75,7 +102,206 @@ public:
   }
 };
 
-void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out, bool IsPost) {
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+// Locate a load/store pair in one guest instruction before reporting or
+// lowering the block. FEX can discard a preceding flag producer if the
+// arithmetic overwrites its flags. Regenerate the prefix to make it live.
+uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool AllowAlignedFaultInMultiblock = false) {
+  using namespace FEXCore::IR;
+  uint32_t Position = 0;
+  const IROp_WasmLoadMemTSO* Load = nullptr;
+  Ref LoadBlock = nullptr;
+  bool PlainLoad = false;
+  uint32_t StoreMemCount = 0;
+  OpSize FirstStoreSize = OpSize::i8Bit;
+  OpSize SecondStoreSize = OpSize::i8Bit;
+  bool HasStoreMemPair = false;
+  bool HasCheckAlignment = false;
+  bool SawRmwInInsn = false;
+  bool SawOtherMemInInsn = false;
+  set_isolated_split_store(false);
+  for (auto [Block, Header] : View.GetBlocks()) {
+    (void)Header;
+    for (auto [Node, Op] : View.GetCode(Block)) {
+      switch (Op->Op) {
+      case OP_GUESTOPCODE:
+        ++Position;
+        Load = nullptr;
+        LoadBlock = nullptr;
+        PlainLoad = false;
+        StoreMemCount = 0;
+        FirstStoreSize = OpSize::i8Bit;
+        SecondStoreSize = OpSize::i8Bit;
+        HasStoreMemPair = false;
+        HasCheckAlignment = false;
+        SawRmwInInsn = false;
+        SawOtherMemInInsn = false;
+        break;
+      case OP_PUSHTWO:
+      case OP_POPTWO:
+        // Post-RA pairing can move either access across an instruction
+        // marker. Isolate to a single instruction boundary rather than
+        // dropping the block when Count == 1.
+        if (Count > 1) return Position <= 1 ? 1 : Position - 1;
+        break;
+      case OP_WASMLOADMEM:
+        if (SawRmwInInsn && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        PlainLoad = true;
+        break;
+      case OP_LOADMEM:
+      case OP_LOADMEMPAIR:
+        if (SawRmwInInsn && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        SawOtherMemInInsn = true;
+        break;
+      case OP_WASMVLOADVECTORELEMENT:
+        // FLDT splits an 80-bit load into WasmLoadMem (8B) + element load (2B).
+        // Keep the instruction isolated so a faulting second page cannot commit
+        // partial prefix state.
+        if ((PlainLoad || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        break;
+      case OP_LOADNAMEDVECTORCONSTANT: {
+        // Synthesized inline via SystemImports.NamedVectorConstants so
+        // standalone ExternalMM frames need no runtime constant-pool pointer.
+        const auto Constant = View.GetOp<IROp_LoadNamedVectorConstant>(Node)->Constant;
+        if (Constant != NamedVectorConstant::NAMED_VECTOR_ZERO &&
+            static_cast<uint32_t>(Constant) >= static_cast<uint32_t>(NamedVectorConstant::NAMED_VECTOR_CONST_POOL_MAX))
+          return 0;
+        break;
+      }
+      case OP_STOREMEM:
+        ++StoreMemCount;
+        if (StoreMemCount == 1) FirstStoreSize = Op->Size;
+        else if (StoreMemCount == 2) SecondStoreSize = Op->Size;
+        // FSTPT splits an 80-bit store into two StoreMem ops (8B + 2B), and
+        // MOVS pairs a load with a store. Isolate so prefix state stays exact
+        // and the first store can pre-probe the full 10-byte write span.
+        if ((PlainLoad || StoreMemCount > 1 || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        break;
+      case OP_STOREMEMPAIR:
+        if (SawRmwInInsn && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        HasStoreMemPair = true;
+        break;
+      case OP_PUSH:
+        // Indirect memory CALL reads its target before pushing the return
+        // address. Neither fault may commit a new RSP.
+        if ((Load || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        SawOtherMemInInsn = true;
+        break;
+      case OP_MEMSET:
+      case OP_MEMCPY:
+        // C1-w144: Allow REP MOVS/STOS continuation inside multiblocks (ExternalMM
+        // handles Count>=4 atomically per page via WafexMemoryBulkCopy/BulkSet with
+        // exact partial RCX/RSI/RDI/DF progress via EmitRepMovsProgress/EmitRepStosProgress
+        // and SnapshotCompleted/SnapshotRip via EmitBulkSnapshotLocation/EmitSnapshotFault).
+        if (AllowAlignedFaultInMultiblock && Count > 1 && !SawRmwInInsn) break;
+        if (Count > 1) return Position <= 1 ? 1 : Position - 1;
+        break;
+      case OP_WASMCHECKALIGNMENT:
+        HasCheckAlignment = true;
+        if (AllowAlignedFaultInMultiblock && !SawRmwInInsn) break;
+        [[fallthrough]];
+      case OP_DIV:
+      case OP_UDIV:
+      case OP_BREAK:
+      case OP_WASMX87WAIT:
+      case OP_WASMCHECKX87PENDINGINVALID:
+        // Synchronous faults do not retire the faulting instruction. Keep
+        // preceding state live and committed even if the op would kill flags.
+        if (Count > 1) return Position <= 1 ? 1 : Position - 1;
+        break;
+      case OP_WASMLOADMEMTSO:
+        if ((Load || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        Load = View.GetOp<IROp_WasmLoadMemTSO>(Node);
+        LoadBlock = Block;
+        break;
+      case OP_STOREMEMTSO: {
+        if (SawRmwInInsn && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if (!Load || !Position) break;
+        const auto* Store = View.GetOp<IROp_StoreMemTSO>(Node);
+        const bool IsScalarGprRmw =
+          Load->Class == RegClass::GPR && Store->Class == RegClass::GPR &&
+          Load->Header.Size == Op->Size &&
+          (Op->Size == OpSize::i8Bit || Op->Size == OpSize::i16Bit ||
+           Op->Size == OpSize::i32Bit || Op->Size == OpSize::i64Bit);
+        if (AllowAlignedFaultInMultiblock && Count > 1 && Position >= 1 && IsScalarGprRmw &&
+            LoadBlock == Block && !PlainLoad && StoreMemCount == 0 &&
+            !HasStoreMemPair && !HasCheckAlignment && !SawOtherMemInInsn) {
+          // C1-w143: Lift H1-w296 Position==1 guard now that both
+          // DeadFlagCalculationElimination (RedundantFlagCalculationElimination.cpp)
+          // and NormalizeWasmDeadFlagALU (BranchFoldingPass.cpp) preserve all
+          // prefix flags live across paired OP_WASMLOADMEMTSO + OP_STOREMEMTSO.
+          // IRCompiler validates write permission on LoadMemTSO (WriteMru/ProbeWriteSpan
+          // fast path, ReadForWrite cold fallback with err_code|=2) before any
+          // register/flag mutation, and StoreMemTSO triggers SharedSmcColdExit on
+          // any self-modifying code page.
+          Load = nullptr;
+          LoadBlock = nullptr;
+          SawRmwInInsn = true;
+          break;
+        }
+        if (Count > 1) return Position == 1 ? 1 : Position - 1;
+        if (!IsScalarGprRmw) return 0;
+        set_isolated_rmw(true);
+        break;
+      }
+      default: break;
+      }
+    }
+  }
+  // Only enable FSTPT split-store 64-bit base+8 preservation when the entire
+  // isolated instruction is exactly an 8B + 2B StoreMem pair (never FXSAVE,
+  // whose leading FCW/FSW/FTW/FOP 2B stores would read uninitialized
+  // SnapshotRmwAddress + 8 == 0x8).
+  if (Count == 1 && !PlainLoad && StoreMemCount == 2 &&
+      FirstStoreSize == OpSize::i64Bit && SecondStoreSize == OpSize::i16Bit &&
+      !HasStoreMemPair && !HasCheckAlignment) {
+    set_isolated_split_store(true);
+  }
+  return Count;
+}
+#endif
+
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+// FEX can emit a trailing OP_GUESTOPCODE right before exiting on an
+// unimplemented instruction (e.g. AVX-512 / xtest) without incrementing
+// Generated.TotalInstructions. Prove that no guest semantic op follows it
+// before suppressing the dangling exit marker.
+bool IsDanglingExitMarker(const FEXCore::IR::IRListView& IR,
+                          FEXCore::IR::Ref StartBlock,
+                          FEXCore::IR::Ref MarkerNode) {
+  using namespace FEXCore::IR;
+  bool PassedMarker = false;
+  for (auto [BlockNode, BlockHeader] : IR.GetBlocks()) {
+    (void)BlockHeader;
+    if (!PassedMarker && BlockNode != StartBlock) continue;
+    for (auto [CodeNode, Op] : IR.GetCode(BlockNode)) {
+      if (!PassedMarker) {
+        if (CodeNode == MarkerNode) PassedMarker = true;
+        continue;
+      }
+      switch (Op->Op) {
+      case OP_INLINEENTRYPOINTOFFSET:
+      case OP_ENTRYPOINTOFFSET:
+      case OP_CARRYINVERT:
+      case OP_STORECONTEXT:
+      case OP_STORECONTEXTPAIR:
+      case OP_INLINECONSTANT:
+      case OP_CONSTANT:
+      case OP_INVALIDATEFLAGS:
+      case OP_EXITFUNCTION:
+      case OP_ENDBLOCK:
+        break;
+      default:
+        return false;
+      }
+    }
+  }
+  return PassedMarker;
+}
+#endif
+
+void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out, bool IsPost,
+                        uint32_t ExpectedDecoded = 0, bool EmitSnapshotMarkers = false) {
   uint32_t SubNZCV = 0;
   uint32_t AddWithFlags = 0;
   uint32_t NZCVSelect = 0;
@@ -88,12 +314,47 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
   uint32_t WasmXorMul = 0;
   uint32_t WasmMaskALU = 0;
   uint32_t TotalOps = 0;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  // Track only the flag writers admitted by the straight-line memory
+  // profile. FEX normalizes carry at ordinary exits, after a possible miss.
+  bool NormalizeCarry = false;
+  uint32_t EmittedMarkers = 0;
+#endif
 
   for (auto [BlockNode, BlockHeader] : IR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, Op] : IR.GetCode(BlockNode)) {
       (void)CodeNode;
       ++TotalOps;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      if (IsPost && dispatch_snapshot()) {
+        if (EmitSnapshotMarkers && memory_snapshot()) {
+          switch (Op->Op) {
+          case FEXCore::IR::OP_ANDWITHFLAGS:
+          case FEXCore::IR::OP_TESTNZ:
+          case FEXCore::IR::OP_ADDWITHFLAGS: NormalizeCarry = true; break;
+          case FEXCore::IR::OP_SUBWITHFLAGS: NormalizeCarry = false; break;
+          case FEXCore::IR::OP_CARRYINVERT: NormalizeCarry = !NormalizeCarry; break;
+          case FEXCore::IR::OP_RMIFNZCV:
+            if ((IR.GetOp<FEXCore::IR::IROp_RmifNZCV>(CodeNode)->Mask & 0x2u) != 0) {
+              NormalizeCarry = false;
+            }
+            break;
+          case FEXCore::IR::OP_GUESTOPCODE:
+            if (ExpectedDecoded != 0 && EmittedMarkers == ExpectedDecoded &&
+                IsDanglingExitMarker(IR, BlockNode, CodeNode)) {
+              break;
+            }
+            record_snapshot_marker(IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode)->GuestEntryOffset, NormalizeCarry);
+            ++EmittedMarkers;
+            break;
+          default: break;
+          }
+        }
+        const auto Name = FEXCore::IR::GetName(Op->Op);
+        record_snapshot_op(Name.data(), Name.size());
+      }
+#endif
       switch (Op->Op) {
       case FEXCore::IR::IROps::OP_SUBNZCV: ++SubNZCV; break;
       case FEXCore::IR::IROps::OP_ADDWITHFLAGS: ++AddWithFlags; break;
@@ -154,6 +415,21 @@ struct GuestIRCompiler::Impl {
   bool X86GdtInitialized {false};
 
   bool EnsureMappedX86Region(uint64_t BasePC, const uint8_t* Code, size_t CodeSize, std::string& OutError) {
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    if (!bind_snapshot(BasePC, Code, CodeSize)) {
+      OutError = "Invalid x86 instruction snapshot";
+      return false;
+    }
+    SyscallHandler.Ranges.clear();
+    SyscallHandler.Ranges.push_back({BasePC, CodeSize});
+    uint64_t Page2Base = 0;
+    size_t Page2Size = 0;
+    if (!g_inline_leaf_omit_epoch && snapshot_branch_page_allowed() && snapshot_get_page2(&Page2Base, &Page2Size)) {
+      SyscallHandler.Ranges.push_back({Page2Base, Page2Size});
+    }
+    Thread->FrontendDecoder->ResetExecutableRangeCache();
+    return true;
+#else
     for (const auto& M : HostMappings) {
       if (M.BasePC == BasePC && M.CodeSize >= CodeSize) {
         return true;
@@ -172,6 +448,7 @@ struct GuestIRCompiler::Impl {
     HostMappings.push_back({BasePC, CodeSize, Mapped, MapLen});
     SyscallHandler.Ranges.push_back({BasePC, CodeSize});
     return true;
+#endif
   }
 
   void EnsureX86Gdt() {
@@ -195,6 +472,10 @@ struct GuestIRCompiler::Impl {
     FEXCore::Config::Load();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_SMCCHECKS, "0");
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    // The external scheduler currently charges one decoded basic block at a time.
+    if (dispatch_snapshot()) FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+#endif
     FEXCore::HostFeatures HostFeatures = FEX::FetchHostFeatures();
 #if !defined(ARCHITECTURE_wasm64)
     FEX::ApplyWasmHostFeatures(HostFeatures);
@@ -206,9 +487,17 @@ struct GuestIRCompiler::Impl {
     if (Context->InitCore()) {
       CtxImpl = static_cast<FEXCore::Context::ContextImpl*>(Context.get());
       Thread = Context->CreateThread();
+#if defined(WAFEX_SOFTWARE_PROBE)
+      BindSoftwareProbeThread(Thread);
+#endif
+#if !defined(ARCHITECTURE_wasm64)
+      // On ARCHITECTURE_wasm64, CreateThread() constructs Wasm64JITCore (JIT.cpp:136),
+      // which already calls ConfigureWasmPasses(*Thread->PassManager). Calling it again
+      // here inserts a duplicate unnamed ContextAccessNormalization pass before "RA".
       if (Thread && Thread->PassManager) {
         FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thread->PassManager);
       }
+#endif
     }
   }
 
@@ -233,7 +522,13 @@ struct GuestIRCompiler::Impl {
       uint32_t& OutDecodedInsns,
       IRPassTelemetry* OutTelemetry,
       FEXCore::CPU::Wasm64IRCompileResult& OutCompilation,
-      std::string& OutError) {
+      std::string& OutError,
+      bool EnableMultiblock = false,
+      uint32_t* OutDecodedBytes = nullptr,
+      bool Compat32 = false) {
+    if (OutDecodedBytes) {
+      *OutDecodedBytes = 0u;
+    }
     if (!Region.Code || Region.CodeSize == 0) {
       OutError = "Empty guest code buffer";
       return false;
@@ -248,19 +543,176 @@ struct GuestIRCompiler::Impl {
         return false;
       }
       EnsureX86Gdt();
+      struct MultiblockGuard {
+        FEXCore::Context::ContextImpl* Ctx {nullptr};
+        bool Prev {false};
+        MultiblockGuard(FEXCore::Context::ContextImpl* C, bool Enable) : Ctx(C) {
+#if defined(ARCHITECTURE_wasm64)
+          if (Ctx && Enable) {
+            Prev = Ctx->Config.Multiblock();
+            Ctx->Config.Multiblock.Set(true);
+          } else {
+            Ctx = nullptr;
+          }
+#else
+          (void)Enable;
+          Ctx = nullptr;
+#endif
+        }
+        ~MultiblockGuard() {
+#if defined(ARCHITECTURE_wasm64)
+          if (Ctx) {
+            Ctx->Config.Multiblock.Set(Prev);
+          }
+#endif
+        }
+      } MBGuard(CtxImpl, EnableMultiblock);
+      struct Compat32Guard {
+        FEXCore::Context::ContextImpl* Ctx {nullptr};
+        bool Prev {true};
+        Compat32Guard(FEXCore::Context::ContextImpl* C, bool Enable) : Ctx(C) {
+#if defined(ARCHITECTURE_wasm64)
+          if (Ctx && Enable) {
+            Prev = Ctx->Config.Is64BitMode();
+            Ctx->Config.Is64BitMode.Set(false);
+          } else {
+            Ctx = nullptr;
+          }
+#else
+          (void)Enable;
+          Ctx = nullptr;
+#endif
+        }
+        ~Compat32Guard() {
+#if defined(ARCHITECTURE_wasm64)
+          if (Ctx) {
+            Ctx->Config.Is64BitMode.Set(Prev);
+          }
+#endif
+        }
+      } C32Guard(CtxImpl, Compat32);
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      if (snapshot_has_branch_page_request()) {
+        return false;
+      }
+      if (dispatch_snapshot()) {
+        // The FEX decoder counts its trailing partial instruction. Execute
+        // the complete prefix first, even when the missing byte is NX.
+        using Status = FEXCore::Frontend::Decoder::DecodedBlockStatus;
+        const auto& Blocks = Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
+        if (Blocks.size() == 1 && Blocks[0].Entry == Region.EntryPC &&
+            (Blocks[0].BlockStatus == Status::NOEXEC_INST || Blocks[0].BlockStatus == Status::PARTIAL_DECODE_INST)) {
+          const auto Count = Blocks[0].NumInstructions;
+          if (Count > 1 && Count <= Region.MaxInstructions) {
+            auto Prefix = Region;
+            Prefix.MaxInstructions = Count - 1;
+            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes);
+          }
+          if (Count == 1 && Region.CodeSize < 15 && Region.CodeSize == 4096 - (Region.EntryPC & 4095)) {
+            request_snapshot_page();
+            return false;
+          }
+        }
+      }
+#endif
       if (!Generated.IRView || !Generated.IRView->PostRA()) {
         OutError = "X86_64 GenerateIR did not produce postRA IR view";
         return false;
       }
       OutDecodedInsns = static_cast<uint32_t>(Generated.TotalInstructions);
-      if (OutTelemetry) {
-        CollectIRTelemetry(*Generated.IRView, *OutTelemetry, true);
+      if (OutDecodedBytes) {
+        uint32_t ProvenSpan = 0u;
+        if (Thread->FrontendDecoder &&
+            Region.CodeSize <= UINT64_MAX - Region.BasePC &&
+            Region.EntryPC >= Region.BasePC) {
+          const uint64_t RegionEnd = Region.BasePC + Region.CodeSize;
+          uint64_t Page2Base = 0;
+          size_t Page2Size = 0;
+          const bool HasPage2 =
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+              snapshot_branch_page_allowed() && snapshot_get_page2(&Page2Base, &Page2Size);
+#else
+              false;
+#endif
+          const uint64_t Page2End = HasPage2 ? (Page2Base + Page2Size) : 0;
+          if (Region.EntryPC <= RegionEnd) {
+            const auto& DecodedBlocks =
+                Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
+            if (!DecodedBlocks.empty()) {
+              uint64_t MinStart = UINT64_MAX;
+              uint64_t MaxEnd = Region.EntryPC;
+              uint64_t P2MinStart = UINT64_MAX;
+              uint64_t P2MaxEnd = 0;
+              bool Sound = true;
+              for (const auto& Block : DecodedBlocks) {
+                if (Block.Size == 0u || Block.Size > UINT64_MAX - Block.Entry) {
+                  Sound = false;
+                  break;
+                }
+                const uint64_t End = Block.Entry + Block.Size;
+                if (Block.Entry >= Region.EntryPC && End <= RegionEnd) {
+                  if (Block.Entry < MinStart) MinStart = Block.Entry;
+                  if (End > MaxEnd) MaxEnd = End;
+                } else if (HasPage2 && Block.Entry >= Page2Base && End <= Page2End) {
+                  if (Block.Entry < P2MinStart) P2MinStart = Block.Entry;
+                  if (End > P2MaxEnd) P2MaxEnd = End;
+                } else {
+                  Sound = false;
+                  break;
+                }
+              }
+              if (Sound && MinStart >= Region.EntryPC && MaxEnd > Region.EntryPC) {
+                const uint64_t Span = MaxEnd - Region.EntryPC;
+                if (Span <= 0xffffu) {
+                  ProvenSpan = static_cast<uint32_t>(Span);
+                }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+                if (HasPage2 && P2MaxEnd > P2MinStart) {
+                  snapshot_record_used_page2(
+                      Page2Base,
+                      static_cast<uint32_t>(P2MinStart - Page2Base),
+                      static_cast<uint32_t>(P2MaxEnd - P2MinStart));
+                }
+#endif
+              }
+            }
+          }
+        }
+        *OutDecodedBytes = ProvenSpan;
       }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      if (OutDecodedBytes) {
+        set_snapshot_decoded_end(*OutDecodedBytes);
+      }
+      if (memory_snapshot()) {
+        const uint32_t Limit = SnapshotLimit(*Generated.IRView, OutDecodedInsns,
+                                             EnableMultiblock && Arch == FEXCore::GuestArch::X86_64);
+        if (!Limit || OutDecodedInsns > Region.MaxInstructions) {
+          OutError = "Unsupported snapshot operand or instruction boundary";
+          return false;
+        }
+        if (Limit < OutDecodedInsns) {
+          auto Prefix = Region;
+          Prefix.MaxInstructions = Limit;
+          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes);
+        }
+      }
+#endif
+      if (OutTelemetry) {
+        CollectIRTelemetry(*Generated.IRView, *OutTelemetry, true, OutDecodedInsns,
+                           Arch == FEXCore::GuestArch::X86_64);
+      }
+      auto BlockImports = Imports;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      if (memory_snapshot() && Thread && Thread->CurrentFrame) {
+        BlockImports.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
+      }
+#endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
-          *Generated.IRView, Region.EntryPC, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
+          *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
       return true;
     }
 
@@ -495,7 +947,13 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     bool IsThumb,
     uint64_t MemoryPages,
     bool EnableTailChaining,
-    std::span<const std::pair<uint32_t, uint64_t>> LiveSpecGPRs) {
+    std::span<const std::pair<uint32_t, uint64_t>> LiveSpecGPRs,
+    WasmAddressMode AddressMode,
+    bool HoistFastMemHelpers,
+    bool ElideStraightlineBudgetCheck,
+    bool EnableMultiblock,
+    bool InlineExternalTLB,
+    bool Compat32) {
   GuestIRCompileResult Result;
   Result.Arch = Arch;
   Result.EntryPC = EntryPC;
@@ -539,14 +997,20 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         std::span<const uint8_t>{Code, CodeSize}, 0xCBF29CE484222325ULL);
     const uint64_t CodeSpanHashLo = FEXCore::CPU::PersistentBlockCache::HashBytes64(
         std::span<const uint8_t>{Code, CodeSize}, 0x84222325CBF29CE4ULL);
+    const bool UseMem32ForKey = (AddressMode == WasmAddressMode::Mem32Table32);
     const uint64_t OptionFlags =
         (IsThumb ? 1ULL : 0ULL) |
         (EnableTailChaining ? 2ULL : 0ULL) |
         (UseRelaxedFma ? 4ULL : 0ULL) |
-        (1ULL << 3); // DirectFlatGuestMemory | NativeFloatMath fingerprint
+        (1ULL << 3) | // DirectFlatGuestMemory | NativeFloatMath fingerprint
+        (UseMem32ForKey ? (1ULL << 4) : 0ULL) |
+        (HoistFastMemHelpers ? (1ULL << 5) : 0ULL) |
+        (ElideStraightlineBudgetCheck ? (1ULL << 6) : 0ULL) |
+        (InlineExternalTLB ? (1ULL << 7) : 0ULL) |
+        (Compat32 ? (1ULL << 8) : 0ULL);
     CacheKeyHi = MixU64(MixU64(MixU64(MixU64(CodeSpanHashHi, WafexCodegenFingerprint), BasePC), EntryPC),
                         static_cast<uint64_t>(CodeSize));
-    CacheKeyLo = MixU64(MixU64(MixU64(MixU64(CodeSpanHashLo, WafexCodegenAbiVersion), MemoryPages), MaxInstructions),
+    CacheKeyLo = MixU64(MixU64(MixU64(MixU64(CodeSpanHashLo, WafexCodegenAbiVersion), MemoryPages), MaxInstructions ^ (EnableMultiblock ? 0x1000u : 0u)),
                         OptionFlags);
     // Mix speculative LiveSpecGPRs (sorted deterministically) and any AllowedIndirectTargets.
     // CompileRegion does not populate AllowedIndirectTargets today, but hashing Spec keeps the
@@ -568,31 +1032,167 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     }
   }
 
-  CodeEmitter::ModuleConfig Cfg {CodeEmitter::TableIndexWidth::I64};
+  const bool UseMem32 = (AddressMode == WasmAddressMode::Mem32Table32);
+  CodeEmitter::ModuleConfig Cfg {
+      UseMem32 ? CodeEmitter::TableIndexWidth::I32 : CodeEmitter::TableIndexWidth::I64,
+      UseMem32 ? CodeEmitter::MemoryAddressWidth::I32 : CodeEmitter::MemoryAddressWidth::I64};
   CodeEmitter::ModuleBuilder Builder {Cfg};
-  if (!Builder.ImportSharedMemory64("env", "memory", MemoryPages, MemoryPages)) {
-    Result.Error = "Failed to define shared memory64 import";
-    return Result;
+  uint64_t MinimumPages = MemoryPages;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  if (memory_snapshot()) MinimumPages = 1;
+#endif
+  if (UseMem32) {
+    // WebAssembly 32-bit shared memory caps maximum pages at 65536 (4 GiB).
+    // Treat 0 (unspecified/wasm64 default) or > 65536 as the 65536-page ceiling.
+    const uint64_t MaxMem32Pages = (MemoryPages == 0 || MemoryPages > 65536u) ? 65536u : MemoryPages;
+    const uint64_t MinMem32Pages = MinimumPages > MaxMem32Pages ? MaxMem32Pages : MinimumPages;
+    if (!Builder.ImportSharedMemory32("env", "memory", static_cast<uint32_t>(MinMem32Pages),
+                                      static_cast<uint32_t>(MaxMem32Pages))) {
+      Result.Error = "Failed to define shared memory32 import";
+      return Result;
+    }
+  } else {
+    if (!Builder.ImportSharedMemory64("env", "memory", MinimumPages, MemoryPages)) {
+      Result.Error = "Failed to define shared memory64 import";
+      return Result;
+    }
   }
   const uint32_t BlockTypeIdx = Builder.GetOrAddType(CodeEmitter::BlockABIType());
 
   FEXCore::CPU::WasmSystemImports Imports {};
   Imports.DirectFlatGuestMemory = true;
+  Imports.UseMem32Table32 = UseMem32;
+  Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
+  Imports.EnableMultiblock = EnableMultiblock;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  if (dispatch_snapshot()) Imports.DirectFlatGuestMemory = false;
+  struct CachedSnapshotRuntime {
+    FEXCore::CPU::BatchModuleCodeManager::Config Runtime {};
+    FEXCore::CPU::WasmSystemImports TemplateImports {};
+    bool Valid = false;
+  };
+  static const CachedSnapshotRuntime CachedRuntime = []() {
+    CachedSnapshotRuntime C {};
+    FEXCore::CPU::AddWasmRuntimeImports(C.Runtime);
+    auto& T = C.TemplateImports;
+    for (uint32_t i = 0; i < C.Runtime.FunctionImports.size(); ++i) {
+      const auto& Import = C.Runtime.FunctionImports[i];
+      const std::string_view Name {Import.Field.Buf, Import.Field.Len};
+      if (Name == "WafexMemoryLoad") T.MemoryLoad = i;
+      else if (Name == "WafexMemoryStore") T.MemoryStore = i;
+      else if (Name == "WafexMemoryAtomic") T.MemoryAtomic = i;
+      else if (Name == "WafexMemoryLoadVector") T.MemoryLoadVector = i;
+      else if (Name == "WafexMemoryStoreVector") T.MemoryStoreVector = i;
+      else if (Name == "WafexMemoryCAS128") T.MemoryCAS128 = i;
+      else if (Name == "WafexMemoryBulkSet") T.MemoryBulkSet = i;
+      else if (Name == "WafexMemoryBulkCopy") T.MemoryBulkCopy = i;
+      else if (Name == "WafexSSEFloat32") T.SSEFloat32 = i;
+      else if (Name == "WafexSSEFloat64") T.SSEFloat64 = i;
+      else if (Name == "WafexSSEHalfConvert") T.SSEHalfConvert = i;
+      else if (Name == "WafexSSEFMA32") T.SSEFMA32 = i;
+      else if (Name == "WafexSSEFMA64") T.SSEFMA64 = i;
+      else if (Name == "WafexCPUID") T.CPUID = i;
+      else if (Name == "WafexXGetBV") T.XGetBV = i;
+      else if (Name == "WafexCycleCounter") T.CycleCounter = i;
+      else if (Name == "WafexProcessorID") T.ProcessorID = i;
+      else if (Name == "WafexRandom") T.Random = i;
+      else if (Name == "WafexSoftFloatBinary") T.SoftFloatBinary = i;
+      else if (Name == "WafexSoftFloatConvert") T.SoftFloatConvert = i;
+      else if (Name == "WafexSoftFloatFromInteger") T.SoftFloatFromInteger = i;
+      else if (Name == "WafexSoftFloatToInteger") T.SoftFloatToInteger = i;
+      else if (Name == "WafexSoftFloatUnary") T.SoftFloatUnary = i;
+      else if (Name == "WafexSoftFloatCompare") T.SoftFloatCompare = i;
+      else if (Name == "WafexLoadSegmentDescriptor") T.SegmentDescriptor = i;
+    }
+    C.Valid = T.MemoryLoad && T.MemoryStore && T.MemoryAtomic &&
+              T.MemoryLoadVector && T.MemoryStoreVector &&
+              T.SoftFloatBinary && T.SoftFloatConvert &&
+              T.SoftFloatFromInteger && T.SoftFloatToInteger &&
+              T.SoftFloatUnary && T.SoftFloatCompare;
+    return C;
+  }();
+  const auto& Runtime = CachedRuntime.Runtime;
+  if (memory_snapshot()) {
+    if (!CachedRuntime.Valid) {
+      Result.Error = "Missing memory or soft-float runtime imports";
+      return Result;
+    }
+    if (HoistFastMemHelpers) {
+      Imports.HoistFastMemHelpers = true;
+      Imports.InlineExternalTLB = InlineExternalTLB;
+      // Disjoint sentinel range strictly above Runtime.FunctionImports and
+      // ResolveTailTarget sentinel (Runtime.FunctionImports.size()).
+      Imports.HoistFastMemImportBase = static_cast<uint32_t>(Runtime.FunctionImports.size()) + 1u;
+    }
+    const auto& T = CachedRuntime.TemplateImports;
+    Imports.MemoryLoad = T.MemoryLoad;
+    Imports.MemoryStore = T.MemoryStore;
+    Imports.MemoryAtomic = T.MemoryAtomic;
+    Imports.MemoryLoadVector = T.MemoryLoadVector;
+    Imports.MemoryStoreVector = T.MemoryStoreVector;
+    Imports.MemoryCAS128 = T.MemoryCAS128;
+    Imports.MemoryBulkSet = T.MemoryBulkSet;
+    Imports.MemoryBulkCopy = T.MemoryBulkCopy;
+    Imports.SSEFloat32 = T.SSEFloat32;
+    Imports.SSEFloat64 = T.SSEFloat64;
+    Imports.SSEHalfConvert = T.SSEHalfConvert;
+    Imports.SSEFMA32 = T.SSEFMA32;
+    Imports.SSEFMA64 = T.SSEFMA64;
+    Imports.CPUID = T.CPUID;
+    Imports.XGetBV = T.XGetBV;
+    Imports.CycleCounter = T.CycleCounter;
+    Imports.ProcessorID = T.ProcessorID;
+    Imports.Random = T.Random;
+    Imports.SoftFloatBinary = T.SoftFloatBinary;
+    Imports.SoftFloatConvert = T.SoftFloatConvert;
+    Imports.SoftFloatFromInteger = T.SoftFloatFromInteger;
+    Imports.SoftFloatToInteger = T.SoftFloatToInteger;
+    Imports.SoftFloatUnary = T.SoftFloatUnary;
+    Imports.SoftFloatCompare = T.SoftFloatCompare;
+    Imports.SegmentDescriptor = T.SegmentDescriptor;
+  }
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  // Honor guest MXCSR rounding/DAZ/FTZ on x86-64 ExternalMM snapshots instead
+  // of bypassing checks via NativeFloatMath (which silently breaks ROUND* /
+  // DAZTest / CVT* whenever MXCSR != 0x1f80).
+  Imports.NativeFloatMath = !(Arch == FEXCore::GuestArch::X86_64 && memory_snapshot());
+#else
   Imports.NativeFloatMath = true;
+#endif
+  Imports.IsArm64Guest = (Arch == FEXCore::GuestArch::Arm64);
+  Imports.IsX86Guest = (Arch == FEXCore::GuestArch::X86_64 || Arch == FEXCore::GuestArch::X86_32);
   Imports.UseRelaxedFma = UseRelaxedFma;
   if (EnableTailChaining) {
     if (!Builder.TryImportTable("env", "__indirect_function_table", 0)) {
       Result.Error = "Failed to import shared table64";
       return Result;
     }
-    const auto ResolveIdx = Builder.TryImportFunction("env", "WafexResolveTailTarget", BlockTypeIdx);
-    if (!ResolveIdx) {
-      Result.Error = "Failed to import WafexResolveTailTarget";
-      return Result;
-    }
-    Imports.ResolveTailTarget = *ResolveIdx;
     Imports.TailBlockType = BlockTypeIdx;
-    Imports.DirectFunctionBaseIndex = *ResolveIdx + 1;
+    Imports.EnablePrivateGlobalMIC = true;
+    Imports.PrivateGlobalBase = 0;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    if (memory_snapshot()) {
+      // In memory_snapshot() mode, Builder imports only Compilation.UsedImports
+      // in compact order. Use a disjoint sentinel id and keep DirectFunctionBaseIndex
+      // unset so ImportTracker assigns compact indices matching Builder 1:1.
+      Imports.ResolveTailTarget = static_cast<uint32_t>(Runtime.FunctionImports.size());
+    } else
+#endif
+    {
+      const auto ResolveIdx = Builder.TryImportFunction("env", "WafexResolveTailTarget", BlockTypeIdx);
+      if (!ResolveIdx) {
+        Result.Error = "Failed to import WafexResolveTailTarget";
+        return Result;
+      }
+      Imports.ResolveTailTarget = *ResolveIdx;
+      Imports.DirectFunctionBaseIndex = *ResolveIdx + 1;
+    }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    // Standalone ExternalMM routes syscalls through the kernel trap boundary;
+    // never emit inline ThreadDispatchRemoveCodeEntry getpid shortcuts.
+    if (!memory_snapshot())
+#endif
     if (Arch == FEXCore::GuestArch::Arm64 || Arch == FEXCore::GuestArch::RiscV64 ||
         Arch == FEXCore::GuestArch::X86_64) {
       Imports.InlineArm64GetpidOffset =
@@ -612,10 +1212,261 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
   if (!Impl_->CompileSingleRegionIR(
           Arch, Spec, Imports,
-          Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error)) {
+          Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
+          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes)) {
     return Result;
   }
 
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  // H1-w306 (v1.9.40): Direct `call rel32` leaf inlining (same-page or 2-page via H1-w303).
+  // Reuses CompileBatchRegionsExternalMM([Caller, Leaf, Cont]) with direct intra-module
+  // return_call $Leaf and return_call $Cont while preserving literal `push fallthroughPC`
+  // so any #PF inside the leaf sees exact RSP = RSP0 - 8 and [RSP] == fallthroughPC.
+  if (memory_snapshot() && EnableMultiblock && EnableTailChaining &&
+      Arch == FEXCore::GuestArch::X86_64 && snapshot_branch_page_allowed() &&
+      !snapshot_has_branch_page_request() &&
+      Impl_->Thread && Impl_->Thread->FrontendDecoder) {
+    const auto& DecBlocks = Impl_->Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
+    uint32_t CallerInsns = 0;
+    uint32_t CallerBytes = 0;
+    size_t CallOff = 0;
+    bool FoundDirectCall = false;
+    if (!DecBlocks.empty()) {
+      const auto& B0 = DecBlocks[0];
+      if (B0.Entry == EntryPC && B0.NumInstructions >= 1u && B0.NumInstructions < 50u &&
+          B0.Size >= 5u && B0.Size <= CodeSize && EntryPC >= BasePC &&
+          EntryPC - BasePC <= CodeSize - B0.Size) {
+        const size_t Off = static_cast<size_t>((EntryPC - BasePC) + B0.Size - 5u);
+        if (Code[Off] == 0xE8u) {
+          CallerInsns = B0.NumInstructions;
+          CallerBytes = static_cast<uint32_t>(B0.Size);
+          CallOff = Off;
+          FoundDirectCall = true;
+        }
+      }
+    }
+    if (FoundDirectCall) {
+      int32_t RelDisp = 0;
+      std::memcpy(&RelDisp, Code + CallOff + 1u, 4);
+      const uint64_t FallthroughPC = EntryPC + CallerBytes;
+      const int64_t TargetSigned = static_cast<int64_t>(FallthroughPC) + static_cast<int64_t>(RelDisp);
+      if (TargetSigned >= 0 && static_cast<uint64_t>(TargetSigned) < (1ULL << 47)) {
+        const uint64_t TargetPC = static_cast<uint64_t>(TargetSigned);
+        const uint64_t P1Base = EntryPC & ~4095ULL;
+        const uint64_t TargetPage = TargetPC & ~4095ULL;
+        const int64_t DeltaPages =
+            static_cast<int64_t>(TargetPage >> 12) - static_cast<int64_t>(P1Base >> 12);
+        const bool SamePage = (TargetPage == P1Base);
+        const bool DeltaOk = SamePage || (DeltaPages >= -0x7fffffLL && DeltaPages <= 0x7fffffLL && DeltaPages != 0);
+        if (DeltaOk) {
+          uint64_t P2Base = 0;
+          size_t P2Size = 0;
+          const bool HasP2 = snapshot_get_page2(&P2Base, &P2Size);
+          const uint8_t* P2Ptr = HasP2 ? snapshot_get_page2_ptr() : nullptr;
+          if (!SamePage && !HasP2) {
+            if (snapshot_try_request_branch_page(TargetPC)) {
+              Result.Success = false;
+              return Result;
+            }
+          } else {
+            const uint8_t* LeafBuf = SamePage ? Code : P2Ptr;
+            const uint64_t LeafBufBase = SamePage ? BasePC : P2Base;
+            const size_t LeafBufSize = SamePage ? CodeSize : P2Size;
+            const bool LeafInBuf =
+                LeafBuf != nullptr && TargetPC >= LeafBufBase && TargetPC - LeafBufBase < LeafBufSize;
+            if (LeafInBuf && (SamePage || TargetPage == P2Base)) {
+              const size_t LeafStart = static_cast<size_t>(TargetPC - LeafBufBase);
+              const size_t ScanLimit = std::min<size_t>(LeafBufSize - LeafStart, 48u);
+              size_t RetEndOff = 0;
+              for (size_t k = 0; k < ScanLimit; ++k) {
+                const uint8_t b = LeafBuf[LeafStart + k];
+                if (b == 0xE8u || b == 0x9Au || b == 0xCCu || b == 0xF4u || b == 0xFFu) break;
+                if (b == 0x0Fu && k + 1u < ScanLimit &&
+                    (LeafBuf[LeafStart + k + 1u] == 0x05u || LeafBuf[LeafStart + k + 1u] == 0x0Bu)) break;
+                if (((b >= 0x70u && b <= 0x7Fu) || b == 0xEBu || (b >= 0xE0u && b <= 0xE3u)) &&
+                    k + 1u < ScanLimit && static_cast<int8_t>(LeafBuf[LeafStart + k + 1u]) < 0) break;
+                if (b == 0xC3u) { RetEndOff = k + 1u; break; }
+              }
+              const bool ContInP1 =
+                  FallthroughPC >= BasePC && FallthroughPC - BasePC < CodeSize;
+              if (RetEndOff > 0 && ContInP1) {
+                const uint32_t ContMax = (CallerInsns + 12u < 64u) ? (64u - CallerInsns - 12u) : 0u;
+                if (ContMax >= 1u) {
+                  GuestRegionSpec LeafRegions[3] {};
+                  LeafRegions[0] = {Code, CodeSize, BasePC, EntryPC, CallerInsns, false, false};
+                  LeafRegions[1] = {LeafBuf + LeafStart, RetEndOff, TargetPC, TargetPC, 12u, false, false};
+                  LeafRegions[1].AllowedReturnTargets.push_back(FallthroughPC);
+                  LeafRegions[2] = {Code, CodeSize, BasePC, FallthroughPC, ContMax, false, true};
+                  const bool PrevOmit = g_inline_leaf_omit_epoch;
+                  g_inline_leaf_omit_epoch = true;
+                  snapshot_begin_leaf_batch();
+                  const auto LeafMod = CompileBatchRegionsExternalMM(
+                      Arch, std::span<const GuestRegionSpec>(LeafRegions, 3), MemoryPages,
+                      /*EnableTailChaining=*/true, /*EnableDirectModuleCalls=*/true,
+                      AddressMode, HoistFastMemHelpers, /*ElideStraightlineBudgetCheck=*/false,
+                      /*EnableMultiblock=*/true, InlineExternalTLB, Compat32,
+                      snapshot_reset_batch_region);
+                  snapshot_end_leaf_batch();
+                  g_inline_leaf_omit_epoch = PrevOmit;
+                  if (LeafMod.Success && LeafMod.RegionCount == 3u &&
+                      LeafMod.DecodedInstructions.size() == 3u &&
+                      LeafMod.DecodedInstructions[1] > 0u && LeafMod.DecodedInstructions[1] <= 12u &&
+                      LeafMod.WasmModuleBytes.size() <= 50000u &&
+                      LeafMod.DecodedBytes.size() == 3u &&
+                      CallerInsns + LeafMod.DecodedInstructions[1] + LeafMod.DecodedInstructions[2] <= 64u) {
+                    auto Bytes = LeafMod.WasmModuleBytes;
+                    size_t pos = 8;
+                    auto ReadUleb = [&](size_t& p) -> uint32_t {
+                      uint32_t v = 0, sh = 0;
+                      while (p < Bytes.size()) {
+                        uint8_t x = Bytes[p++];
+                        v |= uint32_t{x & 0x7fu} << sh;
+                        if (!(x & 0x80u)) break;
+                        sh += 7u;
+                      }
+                      return v;
+                    };
+                    bool Renamed = false;
+                    while (pos < Bytes.size()) {
+                      const uint8_t sid = Bytes[pos++];
+                      const size_t szPos = pos;
+                      const uint32_t ssz = ReadUleb(pos);
+                      const size_t bStart = pos;
+                      const size_t bEnd = bStart + ssz;
+                      if (sid == 7u && bEnd <= Bytes.size()) {
+                        // Rewrite Export section to strictly 1 export ("run" -> b0 / FirstRegionFuncIndex)
+                        // so snapshot-block.mjs's single-entry ABI contract accepts the module unchanged.
+                        std::vector<uint8_t> NewSec;
+                        NewSec.push_back(1u); // export count = 1
+                        NewSec.push_back(3u); // name len = 3
+                        NewSec.push_back('r');
+                        NewSec.push_back('u');
+                        NewSec.push_back('n');
+                        NewSec.push_back(0u); // func export kind
+                        uint32_t fnIdx = LeafMod.FirstRegionFuncIndex;
+                        do {
+                          uint8_t x = static_cast<uint8_t>(fnIdx & 0x7fu);
+                          fnIdx >>= 7u;
+                          if (fnIdx) x |= 0x80u;
+                          NewSec.push_back(x);
+                        } while (fnIdx);
+                        std::vector<uint8_t> SecLen;
+                        uint32_t newSz = static_cast<uint32_t>(NewSec.size());
+                        do {
+                          uint8_t x = static_cast<uint8_t>(newSz & 0x7fu);
+                          newSz >>= 7u;
+                          if (newSz) x |= 0x80u;
+                          SecLen.push_back(x);
+                        } while (newSz);
+                        Bytes.erase(Bytes.begin() + static_cast<ptrdiff_t>(szPos),
+                                    Bytes.begin() + static_cast<ptrdiff_t>(bEnd));
+                        Bytes.insert(Bytes.begin() + static_cast<ptrdiff_t>(szPos),
+                                     SecLen.begin(), SecLen.end());
+                        Bytes.insert(Bytes.begin() + static_cast<ptrdiff_t>(szPos + SecLen.size()),
+                                     NewSec.begin(), NewSec.end());
+                        Renamed = true;
+                        break;
+                      }
+                      pos = bEnd;
+                    }
+                    if (Renamed) {
+                      if (!SamePage) {
+                        snapshot_record_used_page2(
+                            P2Base, static_cast<uint32_t>(TargetPC - P2Base),
+                            static_cast<uint32_t>(RetEndOff));
+                      }
+                      Result.Success = true;
+                      Result.Error.clear();
+                      Result.WasmModuleBytes = std::move(Bytes);
+                      Result.DecodedInstructions =
+                          CallerInsns + LeafMod.DecodedInstructions[1] + LeafMod.DecodedInstructions[2];
+                      Result.DecodedBytes = CallerBytes + LeafMod.DecodedBytes[2];
+                      return Result;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+#endif
+
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  if (memory_snapshot()) {
+    static constexpr const char* kHoistableFastMemNames[12] = {
+      "WafexFastMemLoad8",
+      "WafexFastMemLoad16",
+      "WafexFastMemLoad32",
+      "WafexFastMemLoad64",
+      "WafexFastMemLoad128",
+      "WafexFastMemStore8",
+      "WafexFastMemStore16",
+      "WafexFastMemStore32",
+      "WafexFastMemStore64",
+      "WafexFastMemStore128",
+      "WafexFastMemProbeReadSpan",
+      "WafexFastMemProbeWriteSpan",
+    };
+    auto MakeHoistableFastMemType = [](uint32_t Slot) -> CodeEmitter::FunctionType {
+      using VT = CodeEmitter::ValType;
+      if (Slot <= 3u) {
+        return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I32}};
+      }
+      if (Slot == 4u) {
+        return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::V128, VT::I32}};
+      }
+      if (Slot <= 8u) {
+        return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I32}};
+      }
+      if (Slot == 9u) {
+        return {{VT::I64, VT::V128, VT::I64, VT::I64, VT::I64}, {VT::I32}};
+      }
+      return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64}};
+    };
+    for (uint32_t i : Compilation.UsedImports) {
+      if (EnableTailChaining && Imports.ResolveTailTarget && i == *Imports.ResolveTailTarget) {
+        if (!Builder.TryImportFunction("env", "WafexResolveTailTarget", BlockTypeIdx)) {
+          Result.Error = "Failed to import WafexResolveTailTarget";
+          return Result;
+        }
+        continue;
+      }
+      if (Imports.HoistFastMemHelpers && Imports.HoistFastMemImportBase &&
+          i >= *Imports.HoistFastMemImportBase &&
+          i < *Imports.HoistFastMemImportBase + 12u) {
+        const uint32_t Slot = i - *Imports.HoistFastMemImportBase;
+        const uint32_t TypeIdx = Builder.GetOrAddType(MakeHoistableFastMemType(Slot));
+        if (!Builder.TryImportFunction("env", kHoistableFastMemNames[Slot], TypeIdx)) {
+          Result.Error = "Failed to import hoisted FastMem helper";
+          return Result;
+        }
+        continue;
+      }
+      if (i != Imports.MemoryLoad && i != Imports.MemoryStore && i != Imports.MemoryAtomic &&
+          i != Imports.MemoryLoadVector && i != Imports.MemoryStoreVector &&
+          i != Imports.MemoryCAS128 && i != Imports.MemoryBulkSet && i != Imports.MemoryBulkCopy &&
+          i != Imports.SSEFloat32 && i != Imports.SSEFloat64 && i != Imports.SSEHalfConvert &&
+          i != Imports.SSEFMA32 && i != Imports.SSEFMA64 &&
+          i != Imports.CPUID && i != Imports.XGetBV && i != Imports.CycleCounter &&
+          i != Imports.ProcessorID && i != Imports.Random &&
+          i != Imports.SoftFloatBinary && i != Imports.SoftFloatConvert &&
+          i != Imports.SoftFloatFromInteger && i != Imports.SoftFloatToInteger &&
+          i != Imports.SoftFloatUnary && i != Imports.SoftFloatCompare &&
+          i != Imports.SegmentDescriptor) {
+        Result.Error = "Unexpected snapshot runtime import";
+        return Result;
+      }
+      const auto& Import = Runtime.FunctionImports[i];
+      if (!Builder.TryImportFunction(Import.Module.Buf, Import.Field.Buf, Builder.GetOrAddType(Import.Type))) {
+        Result.Error = "Cannot import memory runtime helper";
+        return Result;
+      }
+    }
+  }
+#endif
   const uint32_t FuncIdx = Builder.AddFunction(BlockTypeIdx);
   if (!Builder.ExportFunction(FuncIdx, CodeEmitter::WasmName {"run"})) {
     Result.Error = "Failed to export run function";
@@ -637,7 +1488,14 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     }
   }
 
-  const auto ModuleVec = Builder.Finalize();
+  // C3-w114: Init private MIC globals to UINT64_C(0x100000000) (low-32 == 0),
+  // a sentinel forbidden by SnapshotDispatch.c:307, ExternalCodeCacheFreestanding.c:293,
+  // and TailCache.h, so hot MIC hit paths can drop the redundant `i64.eqz; br_if` epoch check.
+  std::vector<CodeEmitter::ModuleBuilder::GlobalDef> PrivateGlobals(
+      Compilation.PrivateGlobalCount, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
+  const auto ModuleVec = PrivateGlobals.empty()
+      ? Builder.Finalize()
+      : Builder.FinalizeWithGlobals(PrivateGlobals);
   Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
@@ -856,6 +1714,444 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
   Result.WasmModuleBytes = std::move(Capture.ModuleBytes);
   Result.Success = true;
   return Result;
+}
+
+GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
+    FEXCore::GuestArch Arch,
+    std::span<const GuestRegionSpec> Regions,
+    uint64_t MemoryPages,
+    bool EnableTailChaining,
+    bool EnableDirectModuleCalls,
+    WasmAddressMode AddressMode,
+    bool HoistFastMemHelpers,
+    bool ElideStraightlineBudgetCheck,
+    bool EnableMultiblock,
+    bool InlineExternalTLB,
+    bool Compat32,
+    void (*BeforeRegion)(uint64_t EntryPC)) {
+  GuestBatchCompileResult Result;
+  Result.Arch = Arch;
+  Result.RegionCount = static_cast<uint32_t>(Regions.size());
+
+#if !defined(WAFEX_SNAPSHOT_COMPILER)
+  (void)MemoryPages; (void)EnableTailChaining; (void)EnableDirectModuleCalls;
+  (void)AddressMode; (void)HoistFastMemHelpers; (void)ElideStraightlineBudgetCheck;
+  (void)EnableMultiblock; (void)InlineExternalTLB; (void)Compat32; (void)BeforeRegion;
+  Result.Error = "CompileBatchRegionsExternalMM requires WAFEX_SNAPSHOT_COMPILER";
+  return Result;
+#else
+  if (!Impl_ || !Impl_->CtxImpl || !Impl_->Thread || !Impl_->Thread->PassManager) {
+    Result.Error = "FEXCore context initialization failed";
+    return Result;
+  }
+  if (Regions.empty() || Regions.size() > 8) {
+    Result.Error = "Batch ExternalMM region count must be 1..8";
+    return Result;
+  }
+  if (!memory_snapshot()) {
+    Result.Error = "CompileBatchRegionsExternalMM requires memory_snapshot() mode";
+    return Result;
+  }
+
+  static const bool UseRelaxedFma = []() {
+    const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
+    return !(DisableFma && DisableFma[0] == '1');
+  }();
+
+  FEXCore::CPU::BatchModuleCodeManager::Config Runtime {};
+  FEXCore::CPU::AddWasmRuntimeImports(Runtime);
+  FEXCore::CPU::WasmSystemImports TemplateImports {};
+  for (uint32_t i = 0; i < Runtime.FunctionImports.size(); ++i) {
+    const auto& Import = Runtime.FunctionImports[i];
+    const std::string_view Name {Import.Field.Buf, Import.Field.Len};
+    if (Name == "WafexMemoryLoad") TemplateImports.MemoryLoad = i;
+    else if (Name == "WafexMemoryStore") TemplateImports.MemoryStore = i;
+    else if (Name == "WafexMemoryAtomic") TemplateImports.MemoryAtomic = i;
+    else if (Name == "WafexMemoryLoadVector") TemplateImports.MemoryLoadVector = i;
+    else if (Name == "WafexMemoryStoreVector") TemplateImports.MemoryStoreVector = i;
+    else if (Name == "WafexMemoryCAS128") TemplateImports.MemoryCAS128 = i;
+    else if (Name == "WafexMemoryBulkSet") TemplateImports.MemoryBulkSet = i;
+    else if (Name == "WafexMemoryBulkCopy") TemplateImports.MemoryBulkCopy = i;
+    else if (Name == "WafexSSEFloat32") TemplateImports.SSEFloat32 = i;
+    else if (Name == "WafexSSEFloat64") TemplateImports.SSEFloat64 = i;
+    else if (Name == "WafexSSEHalfConvert") TemplateImports.SSEHalfConvert = i;
+    else if (Name == "WafexSSEFMA32") TemplateImports.SSEFMA32 = i;
+    else if (Name == "WafexSSEFMA64") TemplateImports.SSEFMA64 = i;
+    else if (Name == "WafexCPUID") TemplateImports.CPUID = i;
+    else if (Name == "WafexXGetBV") TemplateImports.XGetBV = i;
+    else if (Name == "WafexCycleCounter") TemplateImports.CycleCounter = i;
+    else if (Name == "WafexProcessorID") TemplateImports.ProcessorID = i;
+    else if (Name == "WafexRandom") TemplateImports.Random = i;
+    else if (Name == "WafexSoftFloatBinary") TemplateImports.SoftFloatBinary = i;
+    else if (Name == "WafexSoftFloatConvert") TemplateImports.SoftFloatConvert = i;
+    else if (Name == "WafexSoftFloatFromInteger") TemplateImports.SoftFloatFromInteger = i;
+    else if (Name == "WafexSoftFloatToInteger") TemplateImports.SoftFloatToInteger = i;
+    else if (Name == "WafexSoftFloatUnary") TemplateImports.SoftFloatUnary = i;
+    else if (Name == "WafexSoftFloatCompare") TemplateImports.SoftFloatCompare = i;
+    else if (Name == "WafexLoadSegmentDescriptor") TemplateImports.SegmentDescriptor = i;
+  }
+
+  const bool UseMem32 = (AddressMode == WasmAddressMode::Mem32Table32);
+  CodeEmitter::ModuleConfig Cfg {
+      UseMem32 ? CodeEmitter::TableIndexWidth::I32 : CodeEmitter::TableIndexWidth::I64,
+      UseMem32 ? CodeEmitter::MemoryAddressWidth::I32 : CodeEmitter::MemoryAddressWidth::I64};
+  CodeEmitter::ModuleBuilder Builder {Cfg};
+  const uint64_t MinimumPages = 1;
+  if (UseMem32) {
+    const uint64_t MaxMem32Pages = (MemoryPages == 0 || MemoryPages > 65536u) ? 65536u : MemoryPages;
+    const uint64_t MinMem32Pages = MinimumPages > MaxMem32Pages ? MaxMem32Pages : MinimumPages;
+    if (!Builder.ImportSharedMemory32("env", "memory", static_cast<uint32_t>(MinMem32Pages),
+                                      static_cast<uint32_t>(MaxMem32Pages))) {
+      Result.Error = "Failed to define shared memory32 import";
+      return Result;
+    }
+  } else {
+    if (!Builder.ImportSharedMemory64("env", "memory", MinimumPages, MemoryPages)) {
+      Result.Error = "Failed to define shared memory64 import";
+      return Result;
+    }
+  }
+  const uint32_t BlockTypeIdx = Builder.GetOrAddType(CodeEmitter::BlockABIType());
+  if (EnableTailChaining) {
+    if (!Builder.TryImportTable("env", "__indirect_function_table", 0)) {
+      Result.Error = "Failed to import shared table";
+      return Result;
+    }
+  }
+
+  const uint32_t ResolveSentinel = static_cast<uint32_t>(Runtime.FunctionImports.size());
+  const uint32_t HoistSentinel = ResolveSentinel + 1u;
+
+  FEXCore::CPU::WasmSystemImports Pass1Imports = TemplateImports;
+  Pass1Imports.DirectFlatGuestMemory = false;
+  Pass1Imports.UseMem32Table32 = UseMem32;
+  Pass1Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
+  Pass1Imports.EnableMultiblock = EnableMultiblock;
+  Pass1Imports.NativeFloatMath = !(Arch == FEXCore::GuestArch::X86_64 && memory_snapshot());
+  Pass1Imports.IsArm64Guest = (Arch == FEXCore::GuestArch::Arm64);
+  Pass1Imports.IsX86Guest = (Arch == FEXCore::GuestArch::X86_64 || Arch == FEXCore::GuestArch::X86_32);
+  Pass1Imports.UseRelaxedFma = UseRelaxedFma;
+  Pass1Imports.OmitDirectModuleEpochCheck = false; // Mandatory epoch check on ExternalMM!
+  if (HoistFastMemHelpers) {
+    Pass1Imports.HoistFastMemHelpers = true;
+    Pass1Imports.InlineExternalTLB = InlineExternalTLB;
+    Pass1Imports.HoistFastMemImportBase = HoistSentinel;
+  }
+  if (EnableTailChaining) {
+    Pass1Imports.TailBlockType = BlockTypeIdx;
+    Pass1Imports.ResolveTailTarget = ResolveSentinel;
+  }
+
+  std::vector<GuestRegionSpec> ActiveRegions;
+  std::vector<uint32_t> ActiveIndices;
+  std::vector<uint32_t> ActiveDecoded;
+  std::vector<uint32_t> ActiveDecodedBytes;
+  std::vector<size_t> ExpectedHelperCounts;
+  std::vector<uint32_t> ExpectedGlobalCounts;
+  std::vector<uint32_t> UsedRuntimeImports;
+  bool NeedResolveTail = false;
+  bool NeedHoistFastMem = false;
+
+  auto RecordImport = [&](uint32_t Id) {
+    if (EnableTailChaining && Id == ResolveSentinel) {
+      NeedResolveTail = true;
+      return;
+    }
+    if (HoistFastMemHelpers && Id >= HoistSentinel && Id < HoistSentinel + 12u) {
+      NeedHoistFastMem = true;
+      // GuestMemoryOps checks MemoryLoad/MemoryStore/Vector presence before emitting hoisted FastMem calls.
+      for (const auto& Fb : {TemplateImports.MemoryLoad, TemplateImports.MemoryStore,
+                             TemplateImports.MemoryLoadVector, TemplateImports.MemoryStoreVector}) {
+        if (Fb && *Fb < Runtime.FunctionImports.size() &&
+            std::find(UsedRuntimeImports.begin(), UsedRuntimeImports.end(), *Fb) == UsedRuntimeImports.end()) {
+          UsedRuntimeImports.push_back(*Fb);
+        }
+      }
+      return;
+    }
+    if (Id < Runtime.FunctionImports.size() &&
+        std::find(UsedRuntimeImports.begin(), UsedRuntimeImports.end(), Id) == UsedRuntimeImports.end()) {
+      UsedRuntimeImports.push_back(Id);
+    }
+  };
+
+  // Pass 1: discover compact imports, trimmed instruction budgets, and helper counts.
+  ActiveRegions.reserve(Regions.size());
+  ActiveIndices.reserve(Regions.size());
+  ActiveDecoded.reserve(Regions.size());
+  ActiveDecodedBytes.reserve(Regions.size());
+  ExpectedHelperCounts.reserve(Regions.size());
+  for (uint32_t idx = 0; idx < Regions.size(); ++idx) {
+    const auto& Region = Regions[idx];
+    if (BeforeRegion) BeforeRegion(Region.EntryPC);
+    uint32_t Decoded = 0;
+    uint32_t DecBytes = 0;
+    IRPassTelemetry Tel {};
+    FEXCore::CPU::Wasm64IRCompileResult Pass1Comp;
+    std::string RegionErr;
+    if (!Impl_->CompileSingleRegionIR(
+            Arch, Region, Pass1Imports,
+            Decoded, &Tel, Pass1Comp, RegionErr,
+            EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &DecBytes, Compat32) ||
+        Pass1Comp.FunctionBody.empty() || Decoded == 0) {
+      Result.Error = RegionErr.empty() ? "Batch ExternalMM region pass 1 failed" : std::move(RegionErr);
+      return Result;
+    }
+    for (uint32_t Imp : Pass1Comp.UsedImports) RecordImport(Imp);
+    GuestRegionSpec Clamped = Region;
+    Clamped.MaxInstructions = Decoded;
+    ActiveRegions.push_back(std::move(Clamped));
+    ActiveIndices.push_back(idx);
+    ActiveDecoded.push_back(Decoded);
+    ActiveDecodedBytes.push_back(DecBytes);
+    ExpectedHelperCounts.push_back(Pass1Comp.InternalHelpers.size());
+    ExpectedGlobalCounts.push_back(Pass1Comp.PrivateGlobalCount);
+  }
+
+  std::sort(UsedRuntimeImports.begin(), UsedRuntimeImports.end());
+
+  // Build compact import section with exact builder indices for IdentityMode=true in Pass 2.
+  FEXCore::CPU::WasmSystemImports Pass2Imports {};
+  Pass2Imports.DirectFlatGuestMemory = false;
+  Pass2Imports.UseMem32Table32 = UseMem32;
+  Pass2Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
+  Pass2Imports.EnableMultiblock = EnableMultiblock;
+  Pass2Imports.NativeFloatMath = Pass1Imports.NativeFloatMath;
+  Pass2Imports.IsArm64Guest = Pass1Imports.IsArm64Guest;
+  Pass2Imports.IsX86Guest = Pass1Imports.IsX86Guest;
+  Pass2Imports.UseRelaxedFma = UseRelaxedFma;
+  Pass2Imports.OmitDirectModuleEpochCheck = g_inline_leaf_omit_epoch; // H1-w306: true only for closed [Caller,Leaf,Cont]!
+
+  uint32_t NextImport = 0;
+  auto MapField = [&](const std::optional<uint32_t>& Src, std::optional<uint32_t>& Dst, uint32_t OrigIdx, uint32_t MappedIdx) {
+    if (Src && *Src == OrigIdx) Dst = MappedIdx;
+  };
+  for (uint32_t OrigIdx : UsedRuntimeImports) {
+    const auto& Import = Runtime.FunctionImports[OrigIdx];
+    const auto Added = Builder.TryImportFunction(Import.Module.Buf, Import.Field.Buf, Builder.GetOrAddType(Import.Type));
+    if (!Added || *Added != NextImport) {
+      Result.Error = "Failed to import batch runtime helper";
+      return Result;
+    }
+    MapField(TemplateImports.MemoryLoad, Pass2Imports.MemoryLoad, OrigIdx, NextImport);
+    MapField(TemplateImports.MemoryStore, Pass2Imports.MemoryStore, OrigIdx, NextImport);
+    MapField(TemplateImports.MemoryAtomic, Pass2Imports.MemoryAtomic, OrigIdx, NextImport);
+    MapField(TemplateImports.MemoryLoadVector, Pass2Imports.MemoryLoadVector, OrigIdx, NextImport);
+    MapField(TemplateImports.MemoryStoreVector, Pass2Imports.MemoryStoreVector, OrigIdx, NextImport);
+    MapField(TemplateImports.MemoryCAS128, Pass2Imports.MemoryCAS128, OrigIdx, NextImport);
+    MapField(TemplateImports.MemoryBulkSet, Pass2Imports.MemoryBulkSet, OrigIdx, NextImport);
+    MapField(TemplateImports.MemoryBulkCopy, Pass2Imports.MemoryBulkCopy, OrigIdx, NextImport);
+    MapField(TemplateImports.SSEFloat32, Pass2Imports.SSEFloat32, OrigIdx, NextImport);
+    MapField(TemplateImports.SSEFloat64, Pass2Imports.SSEFloat64, OrigIdx, NextImport);
+    MapField(TemplateImports.SSEHalfConvert, Pass2Imports.SSEHalfConvert, OrigIdx, NextImport);
+    MapField(TemplateImports.SSEFMA32, Pass2Imports.SSEFMA32, OrigIdx, NextImport);
+    MapField(TemplateImports.SSEFMA64, Pass2Imports.SSEFMA64, OrigIdx, NextImport);
+    MapField(TemplateImports.CPUID, Pass2Imports.CPUID, OrigIdx, NextImport);
+    MapField(TemplateImports.XGetBV, Pass2Imports.XGetBV, OrigIdx, NextImport);
+    MapField(TemplateImports.CycleCounter, Pass2Imports.CycleCounter, OrigIdx, NextImport);
+    MapField(TemplateImports.ProcessorID, Pass2Imports.ProcessorID, OrigIdx, NextImport);
+    MapField(TemplateImports.Random, Pass2Imports.Random, OrigIdx, NextImport);
+    MapField(TemplateImports.SoftFloatBinary, Pass2Imports.SoftFloatBinary, OrigIdx, NextImport);
+    MapField(TemplateImports.SoftFloatConvert, Pass2Imports.SoftFloatConvert, OrigIdx, NextImport);
+    MapField(TemplateImports.SoftFloatFromInteger, Pass2Imports.SoftFloatFromInteger, OrigIdx, NextImport);
+    MapField(TemplateImports.SoftFloatToInteger, Pass2Imports.SoftFloatToInteger, OrigIdx, NextImport);
+    MapField(TemplateImports.SoftFloatUnary, Pass2Imports.SoftFloatUnary, OrigIdx, NextImport);
+    MapField(TemplateImports.SoftFloatCompare, Pass2Imports.SoftFloatCompare, OrigIdx, NextImport);
+    MapField(TemplateImports.SegmentDescriptor, Pass2Imports.SegmentDescriptor, OrigIdx, NextImport);
+    ++NextImport;
+  }
+  if (EnableTailChaining && NeedResolveTail) {
+    const auto Added = Builder.TryImportFunction("env", "WafexResolveTailTarget", BlockTypeIdx);
+    if (!Added || *Added != NextImport) {
+      Result.Error = "Failed to import batch WafexResolveTailTarget";
+      return Result;
+    }
+    Pass2Imports.TailBlockType = BlockTypeIdx;
+    Pass2Imports.ResolveTailTarget = NextImport++;
+    Pass2Imports.EnablePrivateGlobalMIC = true;
+  }
+  if (HoistFastMemHelpers && NeedHoistFastMem) {
+    static constexpr const char* kHoistableFastMemNames[12] = {
+      "WafexFastMemLoad8", "WafexFastMemLoad16", "WafexFastMemLoad32", "WafexFastMemLoad64",
+      "WafexFastMemLoad128", "WafexFastMemStore8", "WafexFastMemStore16", "WafexFastMemStore32",
+      "WafexFastMemStore64", "WafexFastMemStore128", "WafexFastMemProbeReadSpan", "WafexFastMemProbeWriteSpan",
+    };
+    auto MakeHoistableFastMemType = [](uint32_t Slot) -> CodeEmitter::FunctionType {
+      using VT = CodeEmitter::ValType;
+      if (Slot <= 3u) return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I32}};
+      if (Slot == 4u) return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::V128, VT::I32}};
+      if (Slot <= 8u) return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I32}};
+      if (Slot == 9u) return {{VT::I64, VT::V128, VT::I64, VT::I64, VT::I64}, {VT::I32}};
+      return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64}};
+    };
+    const uint32_t HoistBase = NextImport;
+    for (uint32_t Slot = 0; Slot < 12u; ++Slot) {
+      const uint32_t TypeIdx = Builder.GetOrAddType(MakeHoistableFastMemType(Slot));
+      const auto Added = Builder.TryImportFunction("env", kHoistableFastMemNames[Slot], TypeIdx);
+      if (!Added || *Added != NextImport) {
+        Result.Error = "Failed to import batch hoisted FastMem helper";
+        return Result;
+      }
+      ++NextImport;
+    }
+    Pass2Imports.HoistFastMemHelpers = true;
+    Pass2Imports.InlineExternalTLB = InlineExternalTLB;
+    Pass2Imports.HoistFastMemImportBase = HoistBase;
+  }
+
+  const uint32_t NumImports = NextImport;
+  Result.ImportCount = NumImports;
+  Result.FirstRegionFuncIndex = NumImports;
+
+  std::vector<FEXCore::CPU::Wasm64IRCompileResult> FinalCompilations;
+  std::vector<FEXCore::CPU::WasmDirectModuleTarget> DirectTargets;
+  std::vector<FEXCore::CPU::WasmDirectModuleTarget> DirectReturnTargets;
+
+  // Pass 2 (converges in <= 2 attempts if DirectModuleReturnTargets changes TailProbeHelper count).
+  bool Converged = false;
+  for (int Attempt = 0; Attempt < 2 && !Converged; ++Attempt) {
+    DirectTargets.clear();
+    DirectReturnTargets.clear();
+    uint32_t NextIdx = NumImports;
+    for (size_t i = 0; i < ActiveRegions.size(); ++i) {
+      if (EnableDirectModuleCalls && ActiveRegions.size() > 1) {
+        DirectTargets.push_back({ActiveRegions[i].EntryPC, NextIdx});
+        if (ActiveRegions[i].IsReturnTarget) {
+          DirectReturnTargets.push_back({ActiveRegions[i].EntryPC, NextIdx});
+        }
+      }
+      NextIdx += 1u + static_cast<uint32_t>(ExpectedHelperCounts[i]);
+    }
+    if (NextIdx >= 128u) {
+      Result.Error = "Batch module function index exceeds 1-byte ULEB128 limit (128)";
+      return Result;
+    }
+    std::sort(DirectReturnTargets.begin(), DirectReturnTargets.end(),
+              [](const auto& A, const auto& B) { return A.GuestRIP < B.GuestRIP; });
+
+    FinalCompilations.clear();
+    FinalCompilations.reserve(ActiveRegions.size());
+    bool HelperCountsMatch = true;
+    uint32_t CurIdx = NumImports;
+    uint32_t CurGlobalIdx = 0;
+    for (size_t i = 0; i < ActiveRegions.size(); ++i) {
+      const auto& Region = ActiveRegions[i];
+      if (BeforeRegion) BeforeRegion(Region.EntryPC);
+      FEXCore::CPU::WasmSystemImports RegionImports = Pass2Imports;
+      RegionImports.DirectFunctionBaseIndex = CurIdx;
+      RegionImports.PrivateGlobalBase = CurGlobalIdx;
+      std::vector<FEXCore::CPU::WasmDirectModuleTarget> FilteredReturnTargets;
+      std::vector<FEXCore::CPU::WasmDirectModuleTarget> FilteredIndirectTargets;
+      if (EnableDirectModuleCalls && ActiveRegions.size() > 1) {
+        RegionImports.DirectModuleTargets = DirectTargets;
+        RegionImports.DirectModuleReturnTargets = DirectReturnTargets;
+        if (!Region.AllowedReturnTargets.empty()) {
+          for (const auto& T : DirectReturnTargets) {
+            if (std::find(Region.AllowedReturnTargets.begin(), Region.AllowedReturnTargets.end(), T.GuestRIP) !=
+                Region.AllowedReturnTargets.end()) {
+              FilteredReturnTargets.push_back(T);
+            }
+          }
+          RegionImports.DirectModuleReturnTargets = FilteredReturnTargets;
+        }
+        if (!Region.AllowedIndirectTargets.empty()) {
+          for (const auto& T : DirectTargets) {
+            if (std::find(Region.AllowedIndirectTargets.begin(), Region.AllowedIndirectTargets.end(), T.GuestRIP) !=
+                Region.AllowedIndirectTargets.end()) {
+              FilteredIndirectTargets.push_back(T);
+              if (FilteredIndirectTargets.size() >= 4) break;
+            }
+          }
+          std::sort(FilteredIndirectTargets.begin(), FilteredIndirectTargets.end(),
+                    [](const auto& A, const auto& B) { return A.GuestRIP < B.GuestRIP; });
+          RegionImports.DirectModuleIndirectTargets = FilteredIndirectTargets;
+        }
+      }
+
+      uint32_t Decoded = 0;
+      uint32_t DecBytes = 0;
+      IRPassTelemetry Tel {};
+      FEXCore::CPU::Wasm64IRCompileResult Comp;
+      if (!Impl_->CompileSingleRegionIR(
+              Arch, Region, RegionImports,
+              Decoded, &Tel, Comp, Result.Error,
+              EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &DecBytes, Compat32) ||
+          Comp.FunctionBody.empty()) {
+        if (Result.Error.empty()) Result.Error = "Batch ExternalMM pass 2 failed";
+        return Result;
+      }
+      if (Comp.InternalHelpers.size() != ExpectedHelperCounts[i]) {
+        ExpectedHelperCounts[i] = Comp.InternalHelpers.size();
+        HelperCountsMatch = false;
+      }
+      if (Comp.PrivateGlobalCount != ExpectedGlobalCounts[i]) {
+        ExpectedGlobalCounts[i] = Comp.PrivateGlobalCount;
+        HelperCountsMatch = false;
+      }
+      ActiveDecoded[i] = Decoded;
+      ActiveDecodedBytes[i] = DecBytes;
+      CurIdx += 1u + static_cast<uint32_t>(Comp.InternalHelpers.size());
+      CurGlobalIdx += Comp.PrivateGlobalCount;
+      FinalCompilations.push_back(std::move(Comp));
+    }
+    Converged = HelperCountsMatch;
+  }
+
+  if (!Converged) {
+    Result.Error = "Batch ExternalMM helper counts did not converge";
+    return Result;
+  }
+
+  // Emit all region functions, private MIC globals, and internal helpers in exact index order.
+  uint32_t TotalBatchGlobals = 0;
+  for (size_t i = 0; i < ActiveRegions.size(); ++i) {
+    const auto& Comp = FinalCompilations[i];
+    TotalBatchGlobals += Comp.PrivateGlobalCount;
+    const uint32_t FuncIdx = Builder.AddFunction(BlockTypeIdx);
+    char NameBuf[16];
+    std::snprintf(NameBuf, sizeof(NameBuf), "b%zu", i);
+    if (!Builder.ExportFunction(FuncIdx, CodeEmitter::WasmName {NameBuf})) {
+      Result.Error = "Failed to export batch region function";
+      return Result;
+    }
+    const CodeEmitter::WasmFunctionBody Body {Comp.FunctionBody.data(), Comp.FunctionBody.size()};
+    if (!Builder.SetCodeBody(FuncIdx, Body)) {
+      Result.Error = "Failed to set batch region function body";
+      return Result;
+    }
+    if (!Comp.BranchHints.empty()) {
+      (void)Builder.SetBranchHints(FuncIdx, Comp.BranchHints);
+    }
+    for (const auto& Helper : Comp.InternalHelpers) {
+      const uint32_t HelperTypeIdx = Builder.GetOrAddType(Helper.Type);
+      const uint32_t HelperIdx = Builder.AddFunction(HelperTypeIdx);
+      const CodeEmitter::WasmFunctionBody HelperBody {Helper.Body.data(), Helper.Body.size()};
+      if (!Builder.SetCodeBody(HelperIdx, HelperBody)) {
+        Result.Error = "Failed to set batch internal helper body";
+        return Result;
+      }
+      if (!Helper.BranchHints.empty()) {
+        (void)Builder.SetBranchHints(HelperIdx, Helper.BranchHints);
+      }
+    }
+  }
+
+  // C3-w114: Match single-region cold sentinel (UINT64_C(0x100000000), low-32 == 0).
+  std::vector<CodeEmitter::ModuleBuilder::GlobalDef> BatchGlobals(
+      TotalBatchGlobals, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
+  const auto ModuleVec = BatchGlobals.empty()
+      ? Builder.Finalize()
+      : Builder.FinalizeWithGlobals(BatchGlobals);
+  Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+  Result.RegionCount = static_cast<uint32_t>(ActiveRegions.size());
+  Result.CompiledRegionIndices = std::move(ActiveIndices);
+  Result.DecodedInstructions = std::move(ActiveDecoded);
+  Result.DecodedBytes = std::move(ActiveDecodedBytes);
+  Result.DirectTargetCount = static_cast<uint32_t>(DirectTargets.size());
+  Result.DirectReturnTargetCount = static_cast<uint32_t>(DirectReturnTargets.size());
+  Result.Success = true;
+  return Result;
+#endif
 }
 
 } // namespace Wafex::GuestIR

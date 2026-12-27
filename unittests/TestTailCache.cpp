@@ -38,11 +38,12 @@ int main() {
   static_assert(WasmTailCacheSize == 65536);
   Cache.Insert(0x401000, 88, E2, E2);
   assert(Cache.Lookup(0x401000, E2) == 88);
-  const uint64_t CollidingRIP = 0x401000 ^ (1ULL << 40);
-  static_assert(WasmTailCache::Index(0x401000) == WasmTailCache::Index(0x401000 ^ (1ULL << 40)));
+  constexpr uint64_t CollidingRIP = 0x40c520;
+  constexpr uint64_t CollidingRIP2 = 0x413511;
+  static_assert(WasmTailCache::Index(0x401000) == WasmTailCache::Index(CollidingRIP));
+  static_assert(WasmTailCache::Index(0x401000) == WasmTailCache::Index(CollidingRIP2));
   Cache.Insert(CollidingRIP, 99, E2, E2);
   assert(Cache.Lookup(CollidingRIP, E2) == 99);
-  const uint64_t CollidingRIP2 = 0x401000 ^ (2ULL << 40);
   Cache.Insert(CollidingRIP2, 100, E2, E2);
   assert(Cache.Lookup(CollidingRIP2, E2) == 100);
   assert(Cache.Lookup(0x401000, E2) == 0);
@@ -80,6 +81,30 @@ int main() {
   assert(Cache.LastEntry0.GuestRIP == 0);
   assert(Cache.LastEntry1.GuestRIP == 0);
 
+  // Simulate an H3 code_gen bump. The same numeric table slot may be reused
+  // only after the epoch makes every old cached edge unreachable; an install
+  // racing the bump must not be retained.
+  WasmTailCache GatedChainCache {};
+  const uint64_t SlotGeneration1 = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+  GatedChainCache.Insert(0x511000, 700, SlotGeneration1, SlotGeneration1);
+  assert(GatedChainCache.Lookup(0x511000, SlotGeneration1) == 700);
+  WafexBumpTailCacheEpoch();
+  const uint64_t SlotGeneration2 = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+  assert(GatedChainCache.Lookup(0x511000, SlotGeneration2) == 0);
+  GatedChainCache.Insert(0x511000, 701, SlotGeneration1, SlotGeneration2);
+  assert(GatedChainCache.Lookup(0x511000, SlotGeneration2) == 0);
+  GatedChainCache.Insert(0x511000, 700, SlotGeneration2, SlotGeneration2);
+  assert(GatedChainCache.Lookup(0x511000, SlotGeneration2) == 700);
+
+  // Z1 slot retirement also bumps the global epoch before the slot can be
+  // published again, even when code_gen itself did not change.
+  WafexBumpTailCacheEpoch();
+  const uint64_t SlotRetirementEpoch = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+  assert(SlotRetirementEpoch > SlotGeneration2);
+  assert(GatedChainCache.Lookup(0x511000, SlotRetirementEpoch) == 0);
+  GatedChainCache.Insert(0x511000, 700, SlotRetirementEpoch, SlotRetirementEpoch);
+  assert(GatedChainCache.Lookup(0x511000, SlotRetirementEpoch) == 700);
+
   // 3-RIP working set after epoch bump: MRU holds 2 entries, table holds all 3, and Slot==0 is ignored.
   Cache.Insert(0x601000, 301, E3, E3);
   Cache.Insert(0x602000, 302, E3, E3);
@@ -108,16 +133,16 @@ int main() {
     const uint64_t HighWrapOne = 0x100000001ULL;
     WrapCache.Insert(0x701000, 501, LowEpoch1, LowEpoch1);
     assert(WrapCache.Lookup(0x701000, LowEpoch1) == 501);
-    assert(WrapCache.Entries[WasmTailCache::Index(0x701000)].Epoch == 1u);
+    assert(WrapCache.Entries[WasmTailCache::Index(0x701000) * WasmTailCacheWays].Epoch == 1u);
 
     // Normal epoch bump invalidates in O(1) without clearing untouched slots.
     assert(WrapCache.Lookup(0x701000, 2ULL) == 0);
-    assert(WrapCache.Entries[WasmTailCache::Index(0x701000)].Epoch == 1u);
+    assert(WrapCache.Entries[WasmTailCache::Index(0x701000) * WasmTailCacheWays].Epoch == 1u);
 
     // Crossing 32-bit epoch boundary clears the table so Epoch==1 cannot alias.
     WrapCache.Insert(0x701000, 502, 2ULL, 2ULL);
     assert(WrapCache.Lookup(0x701000, HighWrapZero) == 0);
-    assert(WrapCache.Entries[WasmTailCache::Index(0x701000)].Slot == 0);
+    assert(WrapCache.Entries[WasmTailCache::Index(0x701000) * WasmTailCacheWays].Slot == 0);
     assert(WrapCache.Lookup(0x701000, HighWrapOne) == 0);
     WrapCache.Insert(0x701000, 503, HighWrapOne, HighWrapOne);
     assert(WrapCache.Lookup(0x701000, HighWrapOne) == 503);

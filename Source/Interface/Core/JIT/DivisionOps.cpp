@@ -329,9 +329,15 @@ namespace {
       }
     }
 
+    // ARMv8-A SDIV never traps: divide-by-zero yields 0 (handled by the ARM64
+    // frontend), and INT_MIN / -1 wraps to INT_MIN with remainder 0.
+    const bool IsArm64SignedNoUpper =
+      Context.SystemImports != nullptr && Context.SystemImports->IsArm64Guest && Signed && !HasUpper;
+
     // WebAssembly signed division traps for i64::MIN / -1. Check that case
     // explicitly as x86 #DE so it takes the same guest signal exit as the
-    // divide-by-zero and quotient-width faults below.
+    // divide-by-zero and quotient-width faults below (on ARM64, rewrite the
+    // divisor to 1 so i64.div_s yields INT64_MIN and i64.rem_s yields 0).
     Function.LocalGet(WasmScratchLocal1);
     Function.I64Eqz();
     EmitGuestFaultIf(Context);
@@ -343,10 +349,30 @@ namespace {
       Function.I64Const(-1);
       Function.I64Eq();
       Function.I32And();
-      EmitGuestFaultIf(Context);
+      if (IsArm64SignedNoUpper && Width == 64) {
+        Function.If();
+        Function.I64Const(1);
+        Function.LocalSet(WasmScratchLocal1);
+        Function.End();
+      } else {
+        EmitGuestFaultIf(Context);
+      }
     }
 
-    if (QuotientDestination || Width < 64) {
+    // Strictly scope byte-quotient #DE narrowing to x86 decode origin so
+    // non-x86 frontends (e.g. RISC-V signed 64-bit div / ARM64 udiv with no
+    // Upper operand) are NEVER narrowed to 8-bit.
+    // On x86, 8-bit DIV/IDIV r/m8 passes the 16-bit AX dividend with no Upper
+    // operand (OP_UDIV i16Bit for DIV r/m8; OP_DIV i64Bit for IDIV r/m8), while
+    // 16/32/64-bit x86 DIV/IDIV always supply Upper (DX:AX/EDX:EAX/RDX:RAX).
+    // Validate the quotient against signed/unsigned 8-bit bounds before
+    // committing AL/AH so quotient overflow raises #DE with RAX/RDX untouched.
+    const bool IsX86ByteDiv =
+      Context.SystemImports != nullptr && Context.SystemImports->IsX86Guest &&
+      !HasUpper && ((!Signed && Width == 16) || (Signed && Width == 64));
+    const uint32_t QuotientCheckWidth = IsX86ByteDiv ? 8u : Width;
+
+    if (QuotientDestination || QuotientCheckWidth < 64) {
       Function.LocalGet(WasmScratchLocal0);
       Function.LocalGet(WasmScratchLocal1);
       if (Signed) {
@@ -356,8 +382,8 @@ namespace {
       }
       Function.LocalSet(WasmScratchLocal2);
 
-      if (Width < 64) {
-        EmitRequireNarrowQuotientFits(Context, WasmScratchLocal2, Width, Signed);
+      if (QuotientCheckWidth < 64 && !(IsArm64SignedNoUpper && Width == 32)) {
+        EmitRequireNarrowQuotientFits(Context, WasmScratchLocal2, QuotientCheckWidth, Signed);
       }
     }
 

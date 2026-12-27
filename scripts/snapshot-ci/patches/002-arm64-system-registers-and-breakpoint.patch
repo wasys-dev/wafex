@@ -1,0 +1,57 @@
+--- a/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "Interface/IR/IREmitter.h"
+ 
++#include <FEXCore/Core/SignalDelegator.h>
+ #include <FEXCore/IR/IR.h>
+ 
+ #include <algorithm>
+@@ -107,6 +108,12 @@
+           B.WriteGPR(Rt, B.Const64(1000000000ULL), OpSize::i64Bit, true);
+         } else if (SysReg == 0x5F02u) { // CNTVCT_EL0
+           B.WriteGPR(Rt, Emitter._CycleCounter(false).Node, OpSize::i64Bit, true);
++        } else if (SysReg == 0x5A20u) { // FPCR (op0=3, op1=3, CRn=4, CRm=4, op2=0)
++          Ref Fpcr = Emitter._LoadContextGPR(OpSize::i32Bit, CPUStateOffsets::FPCR).Node;
++          B.WriteGPR(Rt, Emitter._Bfe(OpSize::i64Bit, 32, 0, Fpcr).Node, OpSize::i64Bit, true);
++        } else if (SysReg == 0x5A21u) { // FPSR (op0=3, op1=3, CRn=4, CRm=4, op2=1)
++          Ref Fpsr = Emitter._LoadContextGPR(OpSize::i32Bit, CPUStateOffsets::FPSR).Node;
++          B.WriteGPR(Rt, Emitter._Bfe(OpSize::i64Bit, 32, 0, Fpsr).Node, OpSize::i64Bit, true);
+         } else {
+           B.WriteGPR(Rt, B.Zero(OpSize::i64Bit), OpSize::i64Bit, true);
+         }
+@@ -125,6 +132,12 @@
+         if (SysReg == 0x5E82u) {
+           Ref Val = B.ReadGPR(Rt, OpSize::i64Bit, true);
+           Emitter._StoreContextGPR(OpSize::i64Bit, Val, CPUStateOffsets::TPIDR);
++        } else if (SysReg == 0x5A20u) { // FPCR
++          Ref Val = B.ReadGPR(Rt, OpSize::i32Bit, true);
++          Emitter._StoreContextGPR(OpSize::i32Bit, Val, CPUStateOffsets::FPCR);
++        } else if (SysReg == 0x5A21u) { // FPSR
++          Ref Val = B.ReadGPR(Rt, OpSize::i32Bit, true);
++          Emitter._StoreContextGPR(OpSize::i32Bit, Val, CPUStateOffsets::FPSR);
+         }
+       }
+ 
+@@ -2228,6 +2241,20 @@
+         Terminated = true;
+         break;
+       }
++      if ((Insn & 0xFFE0001Fu) == 0xD4200000u) { // BRK #imm
++        Emitter._StoreContextGPR(OpSize::i64Bit, B.Const64(PC), CPUStateOffsets::RIP);
++        B.FlushAll();
++        BreakDefinition Reason {};
++        Reason.ErrorRegister = static_cast<uint16_t>((Insn >> 5) & 0xFFFFu);
++        Reason.Signal = FEXCore::Core::FAULT_SIGTRAP;
++        Reason.TrapNumber = 3u;
++        Reason.si_code = 1u; // TRAP_BRKPT
++        Reason.FaultAddress = PC;
++        Reason.HasFaultAddress = true;
++        Emitter._Break(Reason, B.Const64(PC));
++        Terminated = true;
++        break;
++      }
+       Handled = EmitArm64NonTermInsn(Emitter, B, Insn, PC);
+ 
+       if (!Handled) {

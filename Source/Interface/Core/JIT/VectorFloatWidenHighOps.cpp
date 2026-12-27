@@ -112,7 +112,7 @@ namespace {
     EmitSSEConversionExceptionIf(Context, WasmArithmeticResultLocal);
   }
 
-  void EmitF32ToF64High(LoweringContext& Context, const IR::IROp_VFCVTL2* Op) {
+  void EmitF32ToF64High(LoweringContext& Context, const IR::IROp_VFCVTL2* Op, uint32_t DestLocal) {
     auto& Function = Context.Function;
 
     if (Context.SystemImports && Context.SystemImports->NativeFloatMath) {
@@ -123,11 +123,33 @@ namespace {
                 0, 1, 2, 3, 4, 5, 6, 7}),
               "Wasm64 could not shuffle high f32 lanes for VFCVTL2");
       Function.F64x2PromoteLowF32x4();
+      Function.LocalSet(DestLocal);
       return;
     }
 
     EmitFPRValue(Function, Context.IR, Op->Vector);
     Function.LocalSet(WasmSystemVectorLocal);
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalGet(WasmSystemVectorLocal);
+    Require(Function.I8x16Shuffle(std::array<uint8_t, 16> {
+              8, 9, 10, 11, 12, 13, 14, 15,
+              0, 1, 2, 3, 4, 5, 6, 7}),
+            "Wasm64 could not shuffle high f32 lanes for VFCVTL2");
+    Function.LocalSet(WasmSystemVectorLocal);
+
+    if (Context.FastMem != nullptr) {
+      // Preserve exact v1.9.33 sticky IE/DE semantics for VFCVTL2 while
+      // outlining the full cold conversion body into VectorF32ToF64Slow.
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.I32Const(2);
+      Context.FastMem->EmitCall(Function, WasmFastMemKind::VectorF32ToF64Slow, 0u);
+      Function.LocalSet(WasmSecondaryVectorLocal);
+      EmitSSEStoredFaultExitIf(Context);
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Function.LocalSet(DestLocal);
+      return;
+    }
 
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR DAZ for VFCVTL2 f32 conversion");
@@ -142,7 +164,7 @@ namespace {
     Function.LocalSet(WasmSecondaryVectorLocal);
 
     for (uint8_t Lane = 0; Lane < 2; ++Lane) {
-      EmitSSEConvertF32ToF64Lane(Function, Lane + 2);
+      EmitSSEConvertF32ToF64Lane(Function, Lane);
       Function.LocalGet(WasmSecondaryVectorLocal);
       Function.LocalGet(WasmScratchLocal2);
       Require(Function.I64x2ReplaceLane(Lane), "Wasm64 could not insert VFCVTL2 f64 lane {}", Lane);
@@ -151,6 +173,7 @@ namespace {
 
     EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
     Function.LocalGet(WasmSecondaryVectorLocal);
+    Function.LocalSet(DestLocal);
   }
 
   void EmitF16ToF32High(LoweringContext& Context, const IR::IROp_VFCVTL2* Op) {
@@ -191,8 +214,10 @@ void EmitVectorFloatWidenHigh(LoweringContext& Context, IR::Ref CodeNode, const 
   const auto* Op = Context.IR.GetOp<IR::IROp_VFCVTL2>(CodeNode);
   ValidateSourceVector(Context, Op);
 
+  const uint32_t DestLocal = VectorFloatWidenHighDestinationLocal(CodeNode);
   if (IROp->ElementSize == IR::OpSize::i64Bit) {
-    EmitF32ToF64High(Context, Op);
+    EmitF32ToF64High(Context, Op, DestLocal);
+    return;
   } else if (IROp->ElementSize == IR::OpSize::i32Bit) {
     EmitF16ToF32High(Context, Op);
   } else {
@@ -200,6 +225,6 @@ void EmitVectorFloatWidenHigh(LoweringContext& Context, IR::Ref CodeNode, const 
             static_cast<uint8_t>(IROp->ElementSize) * 8);
   }
 
-  Context.Function.LocalSet(VectorFloatWidenHighDestinationLocal(CodeNode));
+  Context.Function.LocalSet(DestLocal);
 }
 } // namespace FEXCore::CPU::Wasm64

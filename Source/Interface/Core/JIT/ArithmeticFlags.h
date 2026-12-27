@@ -12,9 +12,48 @@ namespace FEXCore::CPU::Wasm64 {
 // operand independent of Result. Leave the packed condition bits on the stack.
 template<typename EmitLeft, typename EmitRight>
 inline void EmitI32AddSubFlags(CodeEmitter::FunctionEmitter& Function, bool Subtract, uint32_t Result,
-                               EmitLeft Left, EmitRight Right) {
-  Left();
-  Right();
+                               EmitLeft Left, EmitRight Right,
+                               uint32_t* LeftCacheSlot = nullptr, uint32_t* RightCacheSlot = nullptr) {
+  // H2-w330: keep non-constant i32 operands in lazy i32 scratch locals so
+  // each operand emits i32.wrap_i64 ONCE instead of 3-4 times per add/sub/cmp.
+  const bool SameCache = (LeftCacheSlot != nullptr && RightCacheSlot == LeftCacheSlot);
+  uint32_t LeftCached = UINT32_MAX;
+  uint32_t RightCached = UINT32_MAX;
+  const auto EmitLeftFirst = [&]() {
+    Left();
+    if (LeftCacheSlot != nullptr) {
+      LeftCached = Function.AllocI32Scratch(*LeftCacheSlot);
+      Function.LocalTee(LeftCached);
+    }
+  };
+  const auto EmitLeftAgain = [&]() {
+    if (LeftCached != UINT32_MAX) {
+      Function.LocalGet(LeftCached);
+    } else {
+      Left();
+    }
+  };
+  const auto EmitRightFirst = [&]() {
+    if (SameCache && LeftCached != UINT32_MAX) {
+      RightCached = LeftCached;
+      Function.LocalGet(RightCached);
+      return;
+    }
+    Right();
+    if (RightCacheSlot != nullptr) {
+      RightCached = Function.AllocI32Scratch(*RightCacheSlot);
+      Function.LocalTee(RightCached);
+    }
+  };
+  const auto EmitRightAgain = [&]() {
+    if (RightCached != UINT32_MAX) {
+      Function.LocalGet(RightCached);
+    } else {
+      Right();
+    }
+  };
+  EmitLeftFirst();
+  EmitRightFirst();
   if (Subtract) {
     Function.I32Sub();
   } else {
@@ -32,12 +71,12 @@ inline void EmitI32AddSubFlags(CodeEmitter::FunctionEmitter& Function, bool Subt
 
   // The IR consumes no-borrow for subtraction and carry-out for addition.
   if (Subtract) {
-    Left();
-    Right();
+    EmitLeftAgain();
+    EmitRightAgain();
     Function.I32GeU();
   } else {
     Function.LocalGet(Result);
-    Left();
+    EmitLeftAgain();
     Function.I32LtU();
   }
   Function.I32Const(29);
@@ -46,15 +85,15 @@ inline void EmitI32AddSubFlags(CodeEmitter::FunctionEmitter& Function, bool Subt
 
   // Overflow requires a result sign change from Left. For subtraction
   // the operands have opposite signs. For addition both differ from Result.
-  Left();
+  EmitLeftAgain();
   Function.LocalGet(Result);
   Function.I32Xor();
   if (Subtract) {
-    Left();
+    EmitLeftAgain();
   } else {
     Function.LocalGet(Result);
   }
-  Right();
+  EmitRightAgain();
   Function.I32Xor();
   Function.I32And();
   Function.I32Const(31);
@@ -83,7 +122,10 @@ inline void EmitAddSubNZCV(CodeEmitter::FunctionEmitter& Function, uint32_t Widt
   } else {
     Function.I64Add();
   }
-  if (Width < 64) {
+  if (Width == 32) {
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
+  } else if (Width < 64) {
     const uint64_t WidthMask = (uint64_t {1} << Width) - 1;
     Function.I64Const(static_cast<int64_t>(WidthMask));
     Function.I64And();
@@ -94,8 +136,10 @@ inline void EmitAddSubNZCV(CodeEmitter::FunctionEmitter& Function, uint32_t Widt
   Function.LocalGet(ResultLocal);
   Function.I64Const(Width - 1);
   Function.I64ShrU();
-  Function.I64Const(1);
-  Function.I64And();
+  if (Width < 64) {
+    Function.I64Const(1);
+    Function.I64And();
+  }
   Function.I64Const(31);
   Function.I64Shl();
 
@@ -137,8 +181,10 @@ inline void EmitAddSubNZCV(CodeEmitter::FunctionEmitter& Function, uint32_t Widt
   Function.I64And();
   Function.I64Const(Width - 1);
   Function.I64ShrU();
-  Function.I64Const(1);
-  Function.I64And();
+  if (Width < 64) {
+    Function.I64Const(1);
+    Function.I64And();
+  }
   Function.I64Const(28);
   Function.I64Shl();
   Function.I64Or();
@@ -161,7 +207,10 @@ inline void EmitAddSubNZCVI32(CodeEmitter::FunctionEmitter& Function, uint32_t W
   } else {
     Function.I64Add();
   }
-  if (Width < 64) {
+  if (Width == 32) {
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
+  } else if (Width < 64) {
     const uint64_t WidthMask = (uint64_t {1} << Width) - 1;
     Function.I64Const(static_cast<int64_t>(WidthMask));
     Function.I64And();
@@ -171,18 +220,30 @@ inline void EmitAddSubNZCVI32(CodeEmitter::FunctionEmitter& Function, uint32_t W
   // N = result[Width - 1] in bit 31.
   Function.LocalGet(ResultLocal);
   if (Width == 64) {
-    Function.I64Const(32);
-    Function.I64ShrU();
-    Function.I32WrapI64();
+    // C3-w184: bit 63 -> bit 31 via (x <s 0) << 31 (-1 op, -1 wrap, -5 B vs shr 32; wrap; and INT32_MIN).
+    Function.I64Const(0);
+    Function.I64LtS();
+    Function.I32Const(31);
+    Function.I32Shl();
   } else {
     Function.I32WrapI64();
-    if (Width < 32) {
-      Function.I32Const(static_cast<int32_t>(32 - Width));
+    if (Width == 8) {
+      // C3-w227: ResultLocal is already masked to 8 bits; >127 << 31 saves -3 B (same 4 ops).
+      Function.I32Const(127);
+      Function.I32GtU();
+      Function.I32Const(31);
       Function.I32Shl();
+    } else if (Width == 16) {
+      // C3-w227: ResultLocal is already masked to 16 bits; >32767 << 31 saves -2 B (same 4 ops).
+      Function.I32Const(32767);
+      Function.I32GtU();
+      Function.I32Const(31);
+      Function.I32Shl();
+    } else {
+      Function.I32Const(INT32_MIN);
+      Function.I32And();
     }
   }
-  Function.I32Const(INT32_MIN);
-  Function.I32And();
 
   // Z = (result == 0) in bit 30.
   Function.LocalGet(ResultLocal);
@@ -214,21 +275,31 @@ inline void EmitAddSubNZCVI32(CodeEmitter::FunctionEmitter& Function, uint32_t W
   Function.I64Xor();
   Function.I64And();
   if (Width == 64) {
-    Function.I64Const(35);
-    Function.I64ShrU();
-    Function.I32WrapI64();
+    // C3-w184: bit 63 -> bit 28 via (x <s 0) << 28 (-1 op, -1 wrap, -5 B vs shr 35; wrap; and 1<<28).
+    Function.I64Const(0);
+    Function.I64LtS();
+    Function.I32Const(28);
+    Function.I32Shl();
   } else {
     Function.I32WrapI64();
-    if (Width < 29) {
-      Function.I32Const(static_cast<int32_t>(29 - Width));
+    if (Width == 32) {
+      // C3-w227: Match EmitI32AddSubFlags: (x >>u 31) << 28 saves -4 B (same 4 ops vs shr 3; and 1<<28).
+      Function.I32Const(31);
+      Function.I32ShrU();
+      Function.I32Const(28);
       Function.I32Shl();
     } else {
-      Function.I32Const(static_cast<int32_t>(Width - 29));
-      Function.I32ShrU();
+      if (Width < 29) {
+        Function.I32Const(static_cast<int32_t>(29 - Width));
+        Function.I32Shl();
+      } else {
+        Function.I32Const(static_cast<int32_t>(Width - 29));
+        Function.I32ShrU();
+      }
+      Function.I32Const(1 << 28);
+      Function.I32And();
     }
   }
-  Function.I32Const(1 << 28);
-  Function.I32And();
   Function.I32Or();
 }
 
@@ -264,8 +335,11 @@ inline void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, uint8_t W
     Function.I64Shl();
     Function.I64Const(Shift);
     Function.I64ShrS();
+  } else if (Width == 32) {
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
   } else {
-    const uint64_t Mask = Width == 32 ? 0xFFFFFFFFULL : ((1ULL << Width) - 1ULL);
+    const uint64_t Mask = (1ULL << Width) - 1ULL;
     Function.I64Const(static_cast<int64_t>(Mask));
     Function.I64And();
   }

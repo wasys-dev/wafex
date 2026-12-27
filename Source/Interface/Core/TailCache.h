@@ -9,7 +9,22 @@
 
 namespace FEXCore::CPU {
 
-inline constexpr size_t WasmTailCacheSize = 65536;
+inline constexpr size_t WasmTailCacheWays = 2;
+inline constexpr size_t WasmTailCacheSets = 32768;
+inline constexpr size_t WasmTailCacheSize = WasmTailCacheSets * WasmTailCacheWays;
+inline constexpr uint64_t WasmTailCacheHashMul = 0x9E3779B97F4A7C15ULL;
+inline constexpr uint32_t WasmTailCacheSetIndexBits = 15;
+inline constexpr uint32_t WasmTailCacheSetByteShift = 5;
+inline constexpr uint32_t WasmTailCacheHashShift = 64u - WasmTailCacheSetIndexBits;
+inline constexpr uint32_t WasmTailCacheByteOffsetShift = WasmTailCacheHashShift - WasmTailCacheSetByteShift;
+inline constexpr uint64_t WasmTailCacheSetByteMask =
+  static_cast<uint64_t>(WasmTailCacheSets - 1) << WasmTailCacheSetByteShift;
+static_assert((WasmTailCacheSets & (WasmTailCacheSets - 1)) == 0,
+              "WasmTailCacheSets must be a power of two");
+static_assert(WasmTailCacheSets == (1u << WasmTailCacheSetIndexBits),
+              "WasmTailCacheSets must match WasmTailCacheSetIndexBits");
+static_assert(WasmTailCacheWays == 2,
+              "WasmTailCache inline probe is specialized for 2-way sets");
 static_assert((WasmTailCacheSize & (WasmTailCacheSize - 1)) == 0,
               "WasmTailCacheSize must be a power of two");
 
@@ -19,6 +34,8 @@ struct WasmTailCacheEntry {
   uint32_t Epoch {};
 };
 static_assert(sizeof(WasmTailCacheEntry) == 16, "WasmTailCacheEntry must be 16 bytes for shift-indexed inline probe");
+static_assert((sizeof(WasmTailCacheEntry) * WasmTailCacheWays) == (1u << WasmTailCacheSetByteShift),
+              "2-way WasmTailCache set must match WasmTailCacheSetByteShift (32 bytes)");
 static_assert(offsetof(WasmTailCacheEntry, Slot) == 8 && offsetof(WasmTailCacheEntry, Epoch) == 12,
               "Slot and Epoch must be packed in the upper 64-bit word");
 
@@ -45,9 +62,11 @@ struct alignas(64) WasmTailCache {
   WasmTailCacheEntry LastEntry1 {};
   alignas(64) std::array<WasmTailCacheEntry, WasmTailCacheSize> Entries {};
 
+  // 2-way set-associative index in [0, WasmTailCacheSets) using Fibonacci hash
+  // so all 64 key bits (including Compat32Tag bit 63) mix identically across
+  // Pure64Bit, !Pure64Bit, TailCache.h, and SnapshotDispatch.c.
   static constexpr size_t Index(uint64_t GuestRIP) noexcept {
-    const uint64_t Mixed = GuestRIP ^ (GuestRIP >> 16) ^ (GuestRIP >> 48);
-    return static_cast<size_t>(Mixed & (WasmTailCacheSize - 1));
+    return static_cast<size_t>((GuestRIP * WasmTailCacheHashMul) >> WasmTailCacheHashShift);
   }
 
   void Clear() noexcept {
@@ -76,10 +95,14 @@ struct alignas(64) WasmTailCache {
     }
     const uint32_t EntryEpoch = static_cast<uint32_t>(CurrentEpoch);
     auto PromoteToMainTable = [&](const WasmTailCacheEntry& Hit) noexcept {
-      auto& Slot = Entries[Index(GuestRIP)];
-      if (Slot.GuestRIP != GuestRIP || Slot.Epoch != EntryEpoch) {
-        Slot = Hit;
+      WasmTailCacheEntry* Set = &Entries[Index(GuestRIP) * WasmTailCacheWays];
+      if (Set[0].GuestRIP == GuestRIP && Set[0].Epoch == EntryEpoch) {
+        return;
       }
+      if (Set[0].GuestRIP != GuestRIP && Set[0].Epoch == EntryEpoch) {
+        Set[1] = Set[0];
+      }
+      Set[0] = Hit;
     };
     if (__builtin_expect(LastEntry0.GuestRIP == GuestRIP && LastEntry0.Slot != 0, 1)) {
       ++FastHits;
@@ -92,11 +115,20 @@ struct alignas(64) WasmTailCache {
       PromoteToMainTable(LastEntry0);
       return LastEntry0.Slot;
     }
-    const auto& Entry = Entries[Index(GuestRIP)];
-    if (EntryEpoch != 0 && Entry.Epoch == EntryEpoch && Entry.GuestRIP == GuestRIP && Entry.Slot != 0) {
-      LastEntry1 = LastEntry0;
-      LastEntry0 = Entry;
-      return Entry.Slot;
+    if (EntryEpoch == 0) {
+      return 0;
+    }
+    const WasmTailCacheEntry* Set = &Entries[Index(GuestRIP) * WasmTailCacheWays];
+    for (size_t Way = 0; Way < WasmTailCacheWays; ++Way) {
+      const auto& Entry = Set[Way];
+      if (Entry.GuestRIP == GuestRIP) {
+        if (Entry.Epoch == EntryEpoch && Entry.Slot != 0) {
+          LastEntry1 = LastEntry0;
+          LastEntry0 = Entry;
+          return Entry.Slot;
+        }
+        return 0;
+      }
     }
     return 0;
   }
@@ -110,7 +142,11 @@ struct alignas(64) WasmTailCache {
     const uint32_t EntryEpoch = static_cast<uint32_t>(EpochAfter);
     if (Slot != 0 && Slot <= UINT32_MAX && EntryEpoch != 0) {
       const WasmTailCacheEntry Entry {GuestRIP, static_cast<uint32_t>(Slot), EntryEpoch};
-      Entries[Index(GuestRIP)] = Entry;
+      WasmTailCacheEntry* Set = &Entries[Index(GuestRIP) * WasmTailCacheWays];
+      if (Set[0].GuestRIP != GuestRIP && Set[0].Epoch == EntryEpoch) {
+        Set[1] = Set[0];
+      }
+      Set[0] = Entry;
       if (LastEntry0.GuestRIP != GuestRIP) {
         LastEntry1 = LastEntry0;
       }

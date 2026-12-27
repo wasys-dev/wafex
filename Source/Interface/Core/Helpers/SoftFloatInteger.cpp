@@ -25,9 +25,6 @@ void ValidateFrame(FEXCore::Core::CpuStateFrame* Frame, const char* Operation) {
   if (Frame == nullptr) {
     ERROR_AND_DIE_FMT("{} called without a CPU state frame", Operation);
   }
-  if (Frame->Thread == nullptr) {
-    ERROR_AND_DIE_FMT("{} called without an internal thread state", Operation);
-  }
 }
 } // namespace
 
@@ -45,7 +42,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WafexSoftFloatIntegerVector WafexSoftFloatFrom
     // The vendored SoftFloat build provides ui64_to_extF80 but not its signed
     // counterpart. Convert the unsigned magnitude exactly, then apply the
     // sign bit. Unsigned subtraction also handles INT64_MIN without overflow.
-    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Frame->Thread) {
+      FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    }
     const uint64_t UnsignedValue = static_cast<uint64_t>(Value);
     const uint64_t Magnitude = Value < 0 ? uint64_t {0} - UnsignedValue : UnsignedValue;
     ::extFloat80_t Extended = ui64_to_extF80(Magnitude);
@@ -75,7 +74,9 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexSoftFloatToInteger(FEXCore::Core
   default: ERROR_AND_DIE_FMT("Wasm x87 float-to-integer bridge does not support width {}", Width);
   }
 
-  FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+  if (Frame->Thread) {
+    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+  }
   const uint64_t Significand = uint64_t {Value[0]} | (uint64_t {Value[1]} << 32);
   const uint16_t SignExp = static_cast<uint16_t>(Value[2]);
   const auto Result = FEXCore::CPU::EvaluateX87IntegerStore({Significand, SignExp}, StoreSize, ControlWord, Truncate != 0);

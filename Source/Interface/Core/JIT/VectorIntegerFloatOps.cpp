@@ -35,17 +35,19 @@ namespace {
     return Value.IsImmediate() ? 128 : IR::OpSizeAsBits(IR.GetOp<IR::IROp_Header>(Value)->Size);
   }
 
-  void EmitLoadMXCSRMode(CodeEmitter::FunctionEmitter& Function) {
-    Function.LocalGet(WasmStateParameter);
+  void EmitLoadMXCSRMode(CodeEmitter::FunctionEmitter& Function, uint32_t StateLocal = WasmStateParameter,
+                         uint32_t OutLocal = WasmScratchLocal1) {
+    Function.LocalGet(StateLocal);
     Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for vector integer-to-float conversion");
     Function.I64Const(13);
     Function.I64ShrU();
     Function.I64Const(3);
     Function.I64And();
-    Function.LocalSet(WasmScratchLocal1);
+    Function.LocalSet(OutLocal);
   }
 
-  void EmitSignedI32Lane(CodeEmitter::FunctionEmitter& Function, uint8_t Lane, uint32_t SourceLocal) {
+  void EmitSignedI32Lane(CodeEmitter::FunctionEmitter& Function, uint8_t Lane, uint32_t SourceLocal,
+                         uint32_t OutLocal = WasmScratchLocal0) {
     Function.LocalGet(SourceLocal);
     Require(Function.I32x4ExtractLane(Lane), "Wasm64 could not extract signed i32 lane {} for conversion", Lane);
     Function.I64ExtendI32U();
@@ -53,7 +55,7 @@ namespace {
     Function.I64Shl();
     Function.I64Const(32);
     Function.I64ShrS();
-    Function.LocalSet(WasmScratchLocal0);
+    Function.LocalSet(OutLocal);
   }
 
   void EmitSignedI64Lane(CodeEmitter::FunctionEmitter& Function, uint8_t Lane, uint32_t SourceLocal) {
@@ -62,26 +64,28 @@ namespace {
     Function.LocalSet(WasmScratchLocal0);
   }
 
-  void EmitAccumulatePrecisionFlag(CodeEmitter::FunctionEmitter& Function) {
+  void EmitAccumulatePrecisionFlag(CodeEmitter::FunctionEmitter& Function, uint32_t FlagsLocal = WasmForeignGenerationLocal) {
     Function.I64ExtendI32U();
     Function.I64Const(5);
     Function.I64Shl();
-    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.LocalGet(FlagsLocal);
     Function.I64Or();
-    Function.LocalSet(WasmForeignGenerationLocal);
+    Function.LocalSet(FlagsLocal);
   }
 
-  void EmitAccumulateI32ToF32Precision(CodeEmitter::FunctionEmitter& Function) {
+  void EmitAccumulateI32ToF32Precision(CodeEmitter::FunctionEmitter& Function, uint32_t S0Local = WasmScratchLocal0,
+                                       uint32_t ArithLocal = WasmArithmeticResultLocal,
+                                       uint32_t FlagsLocal = WasmForeignGenerationLocal) {
     // i32 converts exactly to f64, so compare the widened f32 result with the
     // exact source value to identify PE raised by this lane.
-    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(S0Local);
     Function.F64ConvertI64S();
-    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalGet(ArithLocal);
     Function.I32WrapI64();
     Function.F32ReinterpretI32();
     Function.F64PromoteF32();
     Function.F64Ne();
-    EmitAccumulatePrecisionFlag(Function);
+    EmitAccumulatePrecisionFlag(Function, FlagsLocal);
   }
 
   void EmitAccumulateI64ToF64Precision(CodeEmitter::FunctionEmitter& Function) {
@@ -197,6 +201,17 @@ namespace {
       Function.F32x4ConvertI32x4S();
       Function.LocalSet(DestinationLocal);
       Function.Else();
+      if (Context.FastMem != nullptr) {
+        Function.LocalGet(WasmStateParameter);
+        Function.LocalGet(WasmSystemVectorLocal);
+        Context.FastMem->EmitCall(Function, WasmFastMemKind::VectorI32ToF32Slow, 0u);
+        Function.LocalSet(WasmSecondaryVectorLocal);
+        EmitSSEStoredFaultExitIf(Context);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        Function.LocalSet(DestinationLocal);
+        Function.End();
+        return;
+      }
       for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
         EmitSignedI32Lane(Function, Lane, WasmSystemVectorLocal);
         EmitSignedI32ToF32Bits(Function, WasmScratchLocal0, WasmScratchLocal1, WasmArithmeticResultLocal);
@@ -238,5 +253,44 @@ void EmitVectorIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, c
   case IR::IROps::OP_VECTOR_STOF: EmitVectorSignedIntegerToFloat(Context, CodeNode, IROp); return;
   default: EmitUnsupported(IROp); return;
   }
+}
+__attribute__((minsize)) WasmCompiledInternalHelper BuildVectorI32ToF32SlowHelper(bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::I64, CodeEmitter::ValType::V128};
+  Type.Results = {CodeEmitter::ValType::V128};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params,
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::V128, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::I64},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  constexpr uint32_t State = 0, VecA = 1;
+  constexpr uint32_t S0 = 2, S1 = 3, Arith = 4, Flags = 5, Res = 6, MxTmp = 7, UnmTmp = 8, PendTmp = 9, FaultTmp = 10;
+
+  EmitLoadMXCSRMode(Fn, State, S1);
+  Fn.V128Const(std::array<uint8_t, 16> {});
+  Fn.LocalSet(Res);
+  Fn.I64Const(0);
+  Fn.LocalSet(Flags);
+
+  for (uint8_t Lane = 0; Lane < 4; ++Lane) {
+    EmitSignedI32Lane(Fn, Lane, VecA, S0);
+    EmitSignedI32ToF32Bits(Fn, S0, S1, Arith);
+    EmitAccumulateI32ToF32Precision(Fn, S0, Arith, Flags);
+
+    Fn.LocalGet(Res);
+    Fn.LocalGet(Arith);
+    Fn.I32WrapI64();
+    Require(Fn.I32x4ReplaceLane(Lane), "Wasm64 I32ToF32 helper replace lane");
+    Fn.LocalSet(Res);
+  }
+  EmitSSECheckAndStoreFault(Fn, State, Flags, MxTmp, UnmTmp, PendTmp, FaultTmp, true);
+  Fn.LocalGet(Res);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 } // namespace FEXCore::CPU::Wasm64

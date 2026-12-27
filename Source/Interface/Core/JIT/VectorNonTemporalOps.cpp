@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#include "PureStoreSpanProbe.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 
 #include <bit>
@@ -89,17 +90,14 @@ namespace {
       EmitFPRValue(Function, Context.IR, Op->Value);
       Require(Function.V128Store(0, 0), "Wasm64 MRU non-temporal vector store128");
       Function.Else();
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 16));
-      Function.LocalGet(WasmPageCacheLocal);
-      Function.LocalGet(WasmMemorySeqReadTagLocal);
-      Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
-      Function.LocalTee(WasmMemFastPtrLocal);
+      EmitInlinePureStoreSpanProbe(Function, WasmMemFastAddrLocal, WasmMemoryPageSize - 16,
+                                   WasmMemFastPtrLocal, WasmPageCacheLocal, WasmMemorySeqReadTagLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
       Function.I64Eqz();
       Function.IfUnlikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       EmitFPRValue(Function, Context.IR, Op->Value);
-      EmitGuestMemoryVectorStore(Context, IROp->Size);
+      EmitGuestMemoryVectorStore(Context, IROp->Size, 0, false);
       Function.Else();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
@@ -109,6 +107,7 @@ namespace {
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Sub();
       Function.LocalSet(WriteDeltaLocal);
+      Context.InvalidateVerifiedSpansForDelta(WriteDeltaLocal);
       Function.LocalGet(WasmMemFastPtrLocal);
       EmitFPRValue(Function, Context.IR, Op->Value);
       Require(Function.V128Store(0, 0), "Wasm64 MRU refill non-temporal vector store128");
@@ -159,22 +158,19 @@ namespace {
       Function.LocalGet(WasmSystemVectorLocal);
       Require(Function.V128Store(16, 0), "Wasm64 MRU non-temporal vector pair store high");
       Function.Else();
-      Function.LocalGet(WasmMemFastAddrLocal);
-      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 32));
-      Function.LocalGet(WasmPageCacheLocal);
-      Function.LocalGet(WasmMemorySeqReadTagLocal);
-      Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
-      Function.LocalTee(WasmMemFastPtrLocal);
+      EmitInlinePureStoreSpanProbe(Function, WasmMemFastAddrLocal, WasmMemoryPageSize - 32,
+                                   WasmMemFastPtrLocal, WasmPageCacheLocal, WasmMemorySeqReadTagLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
       Function.I64Eqz();
       Function.IfUnlikely();
       Function.LocalGet(WasmMemFastAddrLocal);
       EmitFPRValue(Function, Context.IR, Op->ValueLow);
-      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit, 0, false);
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Const(16);
       Function.I64Add();
       Function.LocalGet(WasmSystemVectorLocal);
-      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit, 0, false);
       Function.Else();
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
@@ -184,6 +180,7 @@ namespace {
       Function.LocalGet(WasmMemFastAddrLocal);
       Function.I64Sub();
       Function.LocalSet(WriteDeltaLocal);
+      Context.InvalidateVerifiedSpansForDelta(WriteDeltaLocal);
       Function.LocalGet(WasmMemFastPtrLocal);
       EmitFPRValue(Function, Context.IR, Op->ValueLow);
       Require(Function.V128Store(0, 0), "Wasm64 MRU refill non-temporal vector pair store low");
@@ -398,12 +395,9 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
   Function.Else();
   // Refill MRU once for the full span; on genuine page-crossing/fault, store each 16B
   // chunk directly from WasmScratchLocal0 + I*16 without touching any intermediate ADD/COPY local.
-  Function.LocalGet(WasmMemFastAddrLocal);
-  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - SpanBytes));
-  Function.LocalGet(WasmPageCacheLocal);
-  Function.LocalGet(WasmMemorySeqReadTagLocal);
-  Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
-  Function.LocalTee(WasmMemFastPtrLocal);
+  EmitInlinePureStoreSpanProbe(Function, WasmMemFastAddrLocal, WasmMemoryPageSize - SpanBytes,
+                               WasmMemFastPtrLocal, WasmPageCacheLocal, WasmMemorySeqReadTagLocal);
+  Function.LocalGet(WasmMemFastPtrLocal);
   Function.I64Eqz();
   Function.IfUnlikely();
   for (uint32_t I = 0; I < Count; ++I) {
@@ -413,7 +407,7 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
       Function.I64Add();
     }
     EmitFPRValue(Function, IR, Run[I].Op->Value);
-    EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+    EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit, 0, false);
   }
   Function.Else();
   Function.LocalGet(WasmMemFastAddrLocal);
@@ -424,6 +418,7 @@ uint32_t TryEmitVectorNonTemporalRun(LoweringContext& Context, IR::Ref FirstNode
   Function.LocalGet(WasmMemFastAddrLocal);
   Function.I64Sub();
   Function.LocalSet(WriteDeltaLocal);
+  Context.InvalidateVerifiedSpansForDelta(WriteDeltaLocal);
   for (uint32_t I = 0; I < Count; ++I) {
     Function.LocalGet(WasmMemFastPtrLocal);
     EmitFPRValue(Function, IR, Run[I].Op->Value);

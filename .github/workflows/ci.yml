@@ -7,6 +7,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      lane:
+        type: choice
+        description: Work to run
+        default: all
+        options: [all, host, wasm64, gui, memory, snapshot, units, scalar, spans, cir]
       sdk_release_tag:
         description: "wasys-dev/distro release tag providing the Linux64-ABI Wasm64 SDK closure"
         required: false
@@ -14,14 +19,118 @@ on:
         default: sdk-736384fad
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.lane || github.event_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.plan.outputs.required }}
+      suites: ${{ steps.plan.outputs.suites }}
+      snapshot: ${{ steps.plan.outputs.snapshot }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          LANE: ${{ inputs.lane || (github.event_name == 'push' && 'all') || '' }}
+        run: python3 scripts/ci-plan.py
+
+  units:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'units')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.plan.outputs.suites) }}
+        tool: [gcc, clang]
+    env:
+      CC: ${{ matrix.tool }}
+      CXX: ${{ matrix.tool == 'gcc' && 'g++' || 'clang++' }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-units
+      CCACHE_MAXSIZE: 96M
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install compiler cache
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ccache
+      - uses: actions/cache@v4
+        with:
+          path: .ccache-units
+          key: u1-${{ runner.arch }}-${{ matrix.suite }}-${{ matrix.tool }}-${{ hashFiles('test/remote-units/**', 'Source/Interface/Core/JIT/*.h', 'Source/Interface/Core/Runtime/*.h') }}
+          restore-keys: |
+            u1-${{ runner.arch }}-${{ matrix.suite }}-${{ matrix.tool }}-
+      - name: Run ASan and UBSan units
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/results"
+          mkdir -p "$out"
+          ccache -z
+          bash test/remote-units/run.sh "$SUITE" "$out" 2>&1 | tee "$out/run.log"
+      - name: Collect binaries, provenance and logs
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/results"
+          { echo "$GITHUB_SHA"; "$CC" --version; "$CXX" --version; ccache -s; } > metadata.txt
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.suite }}-${{ matrix.tool }}-${{ github.sha }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 3
+          if-no-files-found: error
+
+  memory:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'memory')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test SSE scans, copies and precise fault recovery on native Linux
+        run: python3 test/libc-memory/run.py --output-dir "$RUNNER_TEMP/libc-memory"
+      - name: Verify the native result bundle
+        run: |
+          cd "$RUNNER_TEMP/libc-memory"
+          sha256sum -c SHA256SUMS
+          cat RESULTS.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: libc-memory-x86_64-${{ github.sha }}
+          path: ${{ runner.temp }}/libc-memory/
+          retention-days: 5
+          if-no-files-found: error
+
   host-and-v8:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'host-and-v8')
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-host
+      CCACHE_MAXSIZE: 450M
+      CCACHE_COMPILERCHECK: content
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     name: Host Tests & Multi-Arch V8 E2E
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -29,6 +138,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: false
+          persist-credentials: false
 
       - name: Initialize External/FEX & required build submodules
         run: |
@@ -54,21 +164,29 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build clang lld python3 \
+            cmake ninja-build clang lld python3 ccache \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
 
-      - name: Build & run host ctest suite (39/39)
+      - uses: actions/cache/restore@v4
+        id: host-cache
+        with:
+          path: .ccache-host
+          key: host-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            host-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build and run host tests
         run: |
           set -euo pipefail
           cmake -S . -B build-host -G Ninja \
             -DBUILD_TESTS=ON \
             -DWAFEX_STANDALONE=ON
           cmake --build build-host -j"$(nproc)"
-          ctest --test-dir build-host --output-on-failure
+          ctest --test-dir build-host --output-on-failure --output-junit results.xml
 
       - name: Build FEX-IR & V8 probes (build-fex-ir)
         run: |
@@ -95,7 +213,41 @@ jobs:
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
           scripts/check-elf-reference.sh build-fex-ir/Bin/WasmIRProbe
 
+      - uses: actions/cache/save@v4
+        if: always() && !cancelled() && steps.host-cache.outputs.cache-hit != 'true' && steps.host-cache.outputs.cache-primary-key != ''
+        with:
+          path: .ccache-host
+          key: ${{ steps.host-cache.outputs.cache-primary-key }}
+
+      - name: Collect host build results
+        if: always()
+        run: |
+          mkdir -p host-results
+          git rev-parse HEAD > host-results/revision.txt
+          git submodule status External/FEX >> host-results/revision.txt
+          if command -v ccache >/dev/null; then ccache -s | tee host-results/ccache.txt; fi
+          for f in build-host/results.xml build-host/Testing/Temporary/LastTest.log build-fex-ir/TestGuestIR build-fex-ir/Bin/WasmIRProbe build-fex-ir/WafexGuestELFProbe; do
+            if test -f "$f"; then cp "$f" host-results/; fi
+          done
+          (cd host-results && sha256sum ./* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: host-results-${{ github.sha }}
+          path: host-results/
+          retention-days: 5
+          if-no-files-found: error
+
   build-wasm64:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'build-wasm64')
+    env:
+      CCACHE_MAXSIZE: 600M
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-wasm
+      CMAKE_EXPORT_COMPILE_COMMANDS: 'ON'
+      CCACHE_COMPILERCHECK: content
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     name: Build Wasm64 (wafex + wafex-server)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -103,6 +255,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: false
+          persist-credentials: false
 
       - name: Initialize External/FEX & required build submodules
         run: |
@@ -130,14 +283,23 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build zstd ccache python3 jq curl
+            cmake ninja-build zstd ccache python3 jq curl clang wabt
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: wasm-cache
         with:
-          path: ~/.cache/ccache
-          key: ccache-wasm64-${{ runner.os }}-${{ github.sha }}
+          path: .ccache-wasm
+          key: wasm64-v2-${{ runner.arch }}-${{ inputs.sdk_release_tag || 'sdk-736384fad' }}-${{ github.sha }}
           restore-keys: |
-            ccache-wasm64-${{ runner.os }}-
+            wasm64-v2-${{ runner.arch }}-${{ inputs.sdk_release_tag || 'sdk-736384fad' }}-
+
+      - name: Restore the pinned SDK download
+        id: sdk-download
+        if: inputs.sdk_release_tag == '' || inputs.sdk_release_tag == 'sdk-736384fad'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sdk-closure.nar.zst
+          key: sdk-nar-116c85b734dfa83f88c7115b4bafe7820af556406bc23c91580d09aeecd80f3b
 
       - name: Download & import Linux64-ABI Wasm64 SDK closure into /nix/store
         id: sdk
@@ -147,18 +309,28 @@ jobs:
           set -euo pipefail
           BASE_URL="https://github.com/wasys-dev/distro/releases/download/${SDK_TAG}"
           MANIFEST="/tmp/sdk-manifest.json"
-          ARCHIVE="/tmp/sdk-closure.nar.zst"
+          ARCHIVE="$RUNNER_TEMP/sdk-closure.nar.zst"
           curl -fL --retry 3 -o "$MANIFEST" "${BASE_URL}/sdk-manifest.json"
-          curl -fL --retry 3 -o "$ARCHIVE" "${BASE_URL}/sdk-closure.nar.zst"
+          if [[ "$SDK_TAG" == sdk-736384fad ]]; then
+            echo "39df876c8534fe236fec3b2898c08ba974c4c0011344951e92a3ac477a1aaf78  $MANIFEST" | sha256sum -c -
+          fi
+          if [[ ! -f "$ARCHIVE" ]]; then
+            curl -fL --retry 3 -o "$ARCHIVE" "${BASE_URL}/sdk-closure.nar.zst"
+          fi
           EXPECTED_SHA="$(jq -r '.closureSha256' "$MANIFEST")"
           ACTUAL_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
           test "$EXPECTED_SHA" = "$ACTUAL_SHA"
           zstd -dc "$ARCHIVE" | nix-store --import >/dev/null
-          rm -f "$ARCHIVE"
           SDK_ROOT="$(jq -r '.sdkPath' "$MANIFEST")"
           test -d "$SDK_ROOT"
           echo "sdk_tag=$SDK_TAG" >> "$GITHUB_OUTPUT"
           echo "sdk_root=$SDK_ROOT" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/save@v4
+        if: (inputs.sdk_release_tag == '' || inputs.sdk_release_tag == 'sdk-736384fad') && steps.sdk-download.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/sdk-closure.nar.zst
+          key: sdk-nar-116c85b734dfa83f88c7115b4bafe7820af556406bc23c91580d09aeecd80f3b
 
       - name: Configure & build Wasm64 wafex + wafex-server
         env:
@@ -224,7 +396,59 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - name: Build the snapshot compiler and both execution profiles
+        if: needs.plan.outputs.snapshot == 'true'
+        env:
+          WAFEX_FREESTANDING_CC: clang
+          WAFEX_SNAPSHOT_JOBS: '3'
+          WAFEX_SNAPSHOT_CCACHE: '1'
+        run: |
+          set -euo pipefail
+          cmake --build /tmp/wafex-wasm64-build --parallel 3 --target FEXOfflineCompiler
+          scripts/snapshot-ci/stage-and-build-snapshot.sh \
+            --repo-root "$PWD" --sdk-build-dir /tmp/wafex-wasm64-build \
+            --output-dir "$RUNNER_TEMP/snapshot"
+          ccache -s
+      - name: Check both memory widths and translation permissions
+        if: needs.plan.outputs.snapshot == 'true'
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/snapshot"
+          mkdir -p "$RUNNER_TEMP/checks"
+          node test/snapshot-span-permissions.mjs --pkg "$pkg" --out "$RUNNER_TEMP/checks/permissions.json"
+          node test/snapshot-span-aliases.mjs --pkg "$pkg" --out "$RUNNER_TEMP/checks/aliases.json"
+          node test/mem32-snapshot-smoke.mjs --pkg "$pkg"
+          git rev-parse HEAD > "$pkg/revisions.txt"
+          git -C External/FEX rev-parse HEAD >> "$pkg/revisions.txt"
+          python3 scripts/snapshot-ci/package-inputs.py /tmp/wafex-wasm64-build "$pkg"
+          (cd "$pkg" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.snapshot == 'true'
+        with:
+          name: snapshot-${{ github.sha }}
+          path: ${{ runner.temp }}/snapshot/
+          if-no-files-found: error
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snapshot-checks-${{ github.sha }}
+          path: ${{ runner.temp }}/checks/
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - uses: actions/cache/save@v4
+        if: always() && !cancelled() && steps.wasm-cache.outputs.cache-hit != 'true' && steps.wasm-cache.outputs.cache-primary-key != ''
+        with:
+          path: .ccache-wasm
+          key: ${{ steps.wasm-cache.outputs.cache-primary-key }}
+
   build-wasm64-gui:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'build-wasm64-gui')
     name: Build Wasm64 GUI Bridge (wafex + wafex-server)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -232,6 +456,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: false
+          persist-credentials: false
 
       - name: Initialize External/FEX & required build submodules
         run: |
@@ -270,7 +495,6 @@ jobs:
           key: ccache-wasm64-gui-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
             ccache-wasm64-gui-${{ runner.os }}-
-            ccache-wasm64-${{ runner.os }}-
 
       - name: Download & import Linux64-ABI Wasm64 SDK closure into /nix/store
         id: sdk
@@ -538,3 +762,32 @@ jobs:
           path: ${{ runner.temp }}/wafex-wasm64-gui/
           if-no-files-found: error
           retention-days: 14
+
+  pr-gate:
+    if: always()
+    needs: [plan, units, memory, host-and-v8, build-wasm64, build-wasm64-gui]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify the exact set of required jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          enabled = set(json.loads(results['plan']['outputs'].get('required') or '[]')) | {'plan'}
+          failed = enabled - set(results)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              for key in ('SOURCE', 'BASE', 'GITHUB_SHA'):
+                  print(f"- {key} `{os.getenv(key)}`", file=out)
+              for name, job in results.items():
+                  expected = 'success' if name in enabled else 'skipped'
+                  print(f"- {name} {job['result']} (expected {expected})", file=out)
+                  if job['result'] != expected:
+                      failed.add(name)
+          if failed:
+              raise SystemExit(f"Unexpected job results: {sorted(failed)}")
+          PY

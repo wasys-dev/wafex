@@ -129,6 +129,39 @@ namespace {
     EmitNarrowInstruction(Context.Function, IROp->ElementSize, false);
     Context.Function.LocalSet(DestinationLocal);
   }
+  void EmitVectorUnsignedNarrowPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    constexpr const char* Operation = "VUQXTNPair";
+    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 {} currently supports only 128-bit vectors", Operation);
+    Require(IROp->ElementSize == IR::OpSize::i32Bit, "Wasm64 {} currently supports only 64-to-32-bit narrowing", Operation);
+
+    const auto* Op = Context.IR.GetOp<IR::IROp_VUQXTNPair>(CodeNode);
+    const uint32_t DestinationLocal = VectorNarrowDestinationLocal(CodeNode);
+    auto& Function = Context.Function;
+
+    // Evaluate both sources before updating the destination local so aliasing
+    // between Dest and VectorLower/VectorUpper remains safe.
+    EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
+    Function.LocalSet(WasmSystemVectorLocal);
+    EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
+    Function.LocalSet(WasmSecondaryVectorLocal);
+
+    Function.V128Const(std::array<uint8_t, 16> {});
+    for (uint32_t Lane = 0; Lane < 4; ++Lane) {
+      const uint32_t SrcLocal = Lane < 2 ? WasmSystemVectorLocal : WasmSecondaryVectorLocal;
+      Function.LocalGet(SrcLocal);
+      Require(Function.I64x2ExtractLane(static_cast<uint8_t>(Lane & 1)), "Wasm64 {} could not extract i64 source lane", Operation);
+      Function.LocalSet(WasmScratchLocal2);
+      Function.I64Const(static_cast<int64_t>(UINT64_C(0xFFFFFFFF)));
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(static_cast<int64_t>(UINT64_C(0xFFFFFFFF)));
+      Function.I64GtU();
+      Function.Select();
+      Function.I32WrapI64();
+      Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 {} could not insert i32 result lane", Operation);
+    }
+    Function.LocalSet(DestinationLocal);
+  }
 } // namespace
 
 void EmitVectorNarrow(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -136,6 +169,7 @@ void EmitVectorNarrow(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp
   case IR::IROps::OP_VSQXTN: EmitVectorNarrowSingle(Context, CodeNode, IROp); return;
   case IR::IROps::OP_VSQXTNPAIR: EmitVectorNarrowPair<IR::IROp_VSQXTNPair>(Context, CodeNode, IROp, false, "VSQXTNPair"); return;
   case IR::IROps::OP_VSQXTUNPAIR: EmitVectorNarrowPair<IR::IROp_VSQXTUNPair>(Context, CodeNode, IROp, true, "VSQXTUNPair"); return;
+  case IR::IROps::OP_VUQXTNPAIR: EmitVectorUnsignedNarrowPair(Context, CodeNode, IROp); return;
   default: EmitUnsupported(IROp); return;
   }
 }

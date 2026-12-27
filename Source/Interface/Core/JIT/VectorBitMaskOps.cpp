@@ -51,8 +51,30 @@ void EmitVectorBitMask(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
   const uint32_t LaneBits = BytesPerLane * 8;
   Require(LaneBits <= SourceBits, "Wasm64 VSignBitMask lane size exceeds source vector size");
 
+  // Z2-w300: Algebraic SIMD identity: bitmask(vcmpltz(v, B)) == bitmask(v, B)
+  // for all B in {1,2,4,8} and widths {64,128,256}. Bypass OP_VCMPLTZ when
+  // its result feeds VSignBitMask immediately (same block, adjacent node) and
+  // its source register matches the live SSA operand without clobbering.
+  // Safe fail-closed guard: only bypass when VCMPLTZ is the exact preceding
+  // IR node (CodeNode ID == MaskSource ID + 1 via WrapNode, which guarantees
+  // zero intervening writes to v's physical register post-RA).
+  IR::OrderedNodeWrapper MaskSource = Op->Vector;
+  if (!MaskSource.IsInvalid() && !MaskSource.IsImmediate()) {
+    const auto* PrevHeader = Context.IR.GetOp<IR::IROp_Header>(MaskSource);
+    const uint32_t CurId = Context.IR.WrapNode(CodeNode).ID().Value;
+    const uint32_t SrcId = MaskSource.ID().Value;
+    if (PrevHeader != nullptr && PrevHeader->Op == IR::IROps::OP_VCMPLTZ &&
+        PrevHeader->ElementSize == Op->LaneSize && PrevHeader->Size == Op->VectorSize &&
+        CurId > SrcId && (CurId - SrcId) == 1u) {
+      const auto* LtZero = Context.IR.GetOp<IR::IROp_VCMPLTZ>(MaskSource);
+      if (LtZero != nullptr && !LtZero->Vector.IsInvalid() && !LtZero->Vector.IsImmediate()) {
+        MaskSource = LtZero->Vector;
+      }
+    }
+  }
+
   if (Op->VectorSize == IR::OpSize::i256Bit) {
-    const IR::PhysicalRegister SourceRegister = VectorBitMaskAllocatedSourceRegister(Context.IR, Op->Vector);
+    const IR::PhysicalRegister SourceRegister = VectorBitMaskAllocatedSourceRegister(Context.IR, MaskSource);
     const uint32_t LowLocal = LocalForRegister(SourceRegister);
     const uint32_t HighLocal = HighLocalForRegister(SourceRegister);
 
@@ -66,7 +88,7 @@ void EmitVectorBitMask(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
     Context.Function.I32Shl();
     Context.Function.I32Or();
   } else {
-    EmitFPRValue(Context.Function, Context.IR, Op->Vector);
+    EmitFPRValue(Context.Function, Context.IR, MaskSource);
     EmitBitmaskInstruction(Context.Function, BytesPerLane);
 
     // Wasm bitmask instructions operate on all 128 bits. A 64-bit guest

@@ -290,13 +290,18 @@ void LoweringContext::Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header*
       }
       return;
     }
-    Require(RegisterWidth == 128, "Wasm64 VInsGPR currently supports 128-bit vectors outside the paired i256 path");
+    Require(RegisterWidth == 64 || RegisterWidth == 128,
+            "Wasm64 VInsGPR currently supports 64/128-bit vectors outside the paired i256 path");
 
     // Push the original vector before reading the scalar. If destination and
     // input alias the same IR local, the value is already safely on stack.
     EmitVectorValue(Function, IR, Op->DestVector, GuestEntry);
     EmitGPRLaneValue(Function, IR, Op->Src, Width, GuestEntry);
     EmitReplaceLane(Function, Width, Op->DestIdx);
+    if (RegisterWidth == 64) {
+      Function.I64Const(0);
+      Require(Function.I64x2ReplaceLane(1), "Wasm64 could not zero upper lane for 64-bit VInsGPR");
+    }
     Function.LocalSet(VectorDestinationLocal(CodeNode));
     return;
   }

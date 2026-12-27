@@ -203,17 +203,8 @@ void EmitVariableShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR
   EmitShiftFlagsNZ(Context.Function, Width);
   EmitShiftFlagsCarry(Context.Function, Width, Op->Shift, Op->InvertCF, ConstCount);
   Context.Function.I64Or();
-  if (Op->Shift == IR::ShiftType::ASR) {
-    // Native ASR flag lowering does not write OF.
-    Context.Function.LocalGet(WasmNZCVLocal);
-    Context.Function.I64ExtendI32U();
-    Context.Function.I64Const(PackedVMask);
-    Context.Function.I64And();
-    Context.Function.I64Or();
-  } else {
-    EmitShiftFlagsOverflow(Context.Function, Width);
-    Context.Function.I64Or();
-  }
+  EmitShiftFlagsOverflow(Context.Function, Width);
+  Context.Function.I64Or();
   Context.Function.I32WrapI64();
   Context.Function.LocalSet(WasmNZCVLocal);
   if (!ConstCount) {

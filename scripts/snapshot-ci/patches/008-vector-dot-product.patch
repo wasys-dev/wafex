@@ -1,0 +1,26 @@
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -4148,7 +4148,21 @@
+   auto Odd2_16b = RHSSigned ? _VSXTL2(Size, OpSize::i8Bit, Odd) : _VUXTL2(Size, OpSize::i8Bit, Odd);
+   auto ResMul_Odd = _VMul(Size, OpSize::i16Bit, Odd1_16b, Odd2_16b);
+ 
+-  auto DotProduct = _VSAdALP(Size, OpSize::i16Bit, _VSAddLP(Size, OpSize::i16Bit, ResMul_Even), ResMul_Odd);
++  Ref DotProduct;
++  if (!LHSSigned && !RHSSigned) {
++    // Unsigned byte products can reach 255*255 = 65025 (0xfe01), setting bit 15.
++    // VSAddLP/VSAdALP sign-extend i16->i32 and subtract 0x10000 per such lane.
++    // Pairwise-add unsigned u16->u32 using existing zero-extend/unzip/add ops.
++    auto Even0 = _VUnZip(Size, OpSize::i16Bit, ResMul_Even, ResMul_Even);
++    auto Even1 = _VUnZip2(Size, OpSize::i16Bit, ResMul_Even, ResMul_Even);
++    auto Odd0 = _VUnZip(Size, OpSize::i16Bit, ResMul_Odd, ResMul_Odd);
++    auto Odd1 = _VUnZip2(Size, OpSize::i16Bit, ResMul_Odd, ResMul_Odd);
++    auto PairE = _VAdd(Size, OpSize::i32Bit, _VUXTL(Size, OpSize::i16Bit, Even0), _VUXTL(Size, OpSize::i16Bit, Even1));
++    auto PairO = _VAdd(Size, OpSize::i32Bit, _VUXTL(Size, OpSize::i16Bit, Odd0), _VUXTL(Size, OpSize::i16Bit, Odd1));
++    DotProduct = _VAdd(Size, OpSize::i32Bit, PairE, PairO);
++  } else {
++    DotProduct = _VSAdALP(Size, OpSize::i16Bit, _VSAddLP(Size, OpSize::i16Bit, ResMul_Even), ResMul_Odd);
++  }
+   if (Saturating) {
+     if (LHSSigned && RHSSigned) {
+       auto NegDotProduct = _VNeg(Size, OpSize::i32Bit, DotProduct);

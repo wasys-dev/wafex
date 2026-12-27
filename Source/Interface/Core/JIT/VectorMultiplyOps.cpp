@@ -61,7 +61,8 @@ void EmitVectorMultiply(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
     EmitPMulHRSW(Context, CodeNode, IROp->Size);
     return;
   }
-  Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VMul supports only 128-bit vectors");
+  Require(IROp->Size == IR::OpSize::i64Bit || IROp->Size == IR::OpSize::i128Bit,
+          "Wasm64 VMul supports only 64/128-bit vectors");
   const uint32_t ElementBytes = VectorElementBytes(IROp->ElementSize);
   const auto* Multiply = Context.IR.GetOp<IR::IROp_VMul>(CodeNode);
   auto& Function = Context.Function;
@@ -106,6 +107,10 @@ void EmitVectorMultiply(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
   default: Require(false, "unreachable VMul lane size {}", ElementBytes); return;
   }
 
+  if (IROp->Size == IR::OpSize::i64Bit) {
+    Function.I64Const(0);
+    Require(Function.I64x2ReplaceLane(1), "Wasm64 could not zero upper lane for 64-bit VMul");
+  }
   Function.LocalSet(VectorDestinationLocal(CodeNode));
 }
 } // namespace FEXCore::CPU::Wasm64

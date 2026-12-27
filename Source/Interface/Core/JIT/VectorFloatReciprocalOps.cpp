@@ -213,6 +213,14 @@ namespace {
 
     // Build the result directly on the Wasm operand stack from a zero vector
     // so source/destination aliasing is safe and unused upper lanes are zero.
+    if (Context.FastMem != nullptr) {
+      const uint32_t Mode = (ReciprocalSquareRoot ? 1u : 0u) | (IsSSEApproximation ? 2u : 0u) | (LaneCount << 2);
+      EmitFPRValue(Function, Context.IR, Op->Vector);
+      Function.I32Const(static_cast<int32_t>(Mode));
+      Context.FastMem->EmitCall(Function, WasmFastMemKind::VectorRecipF32, 0u);
+      Function.LocalSet(DestinationLocal);
+      return;
+    }
     Function.V128Const(std::array<uint8_t, 16> {});
     for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
       EmitFPRValue(Function, Context.IR, Op->Vector);
@@ -308,5 +316,120 @@ void EmitVectorFloatReciprocal(LoweringContext& Context, IR::Ref CodeNode, const
     return;
   default: EmitUnsupported(IROp); return;
   }
+}
+
+__attribute__((minsize)) WasmCompiledInternalHelper BuildVectorRecipF32Helper(bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::V128, CodeEmitter::ValType::I32};
+  Type.Results = {CodeEmitter::ValType::V128};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params,
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::V128, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  constexpr uint32_t Vec = 0, Mode = 1, Bits = 2, Res = 3, Lane = 4, Lanes = 5, Tmp = 6;
+  // Bits = current f32 zero-extended in i64
+  auto IsExpOnes = [&]() {
+    Fn.LocalGet(Bits); Fn.I64Const(F32ExponentMask); Fn.I64And(); Fn.I64Const(F32ExponentMask); Fn.I64Eq();
+  };
+  auto IsFracNZ = [&]() {
+    Fn.LocalGet(Bits); Fn.I64Const(F32FractionMask); Fn.I64And(); Fn.I64Eqz(); Fn.I32Eqz();
+  };
+  auto IsNeg = [&]() {
+    Fn.LocalGet(Bits); Fn.I64Const(F32SignMask); Fn.I64And(); Fn.I64Eqz(); Fn.I32Eqz();
+  };
+  auto IsSub = [&]() {
+    Fn.LocalGet(Bits); Fn.I64Const(F32ExponentMask); Fn.I64And(); Fn.I64Eqz(); IsFracNZ(); Fn.I32And();
+  };
+  auto StoreZero = [&]() { Fn.LocalGet(Bits); Fn.I64Const(F32SignMask); Fn.I64And(); Fn.LocalSet(Bits); };
+
+  Fn.V128Const(std::array<uint8_t, 16> {});
+  Fn.LocalSet(Res);
+  Fn.LocalGet(Mode);
+  Fn.I32Const(2);
+  Fn.I32ShrU();
+  Fn.LocalSet(Lanes);
+  Fn.I32Const(0);
+  Fn.LocalSet(Lane);
+
+  for (uint8_t I = 0; I < 4; ++I) {
+    Fn.I32Const(I);
+    Fn.LocalGet(Lanes);
+    Fn.I32LtU();
+    Fn.If();
+    Fn.LocalGet(Vec);
+    Require(Fn.I32x4ExtractLane(I), "Wasm64 VRecip helper extract lane");
+    Fn.I64ExtendI32U();
+    Fn.LocalSet(Bits);
+
+    // Subnormal input flush if Mode & 2
+    Fn.LocalGet(Mode);
+    Fn.I32Const(2);
+    Fn.I32And();
+    Fn.If();
+    IsSub();
+    Fn.If();
+    StoreZero();
+    Fn.End();
+    Fn.End();
+
+    // NaN
+    IsExpOnes(); IsFracNZ(); Fn.I32And();
+    Fn.If();
+    Fn.LocalGet(Bits); Fn.I64Const(F32QuietNaNBit); Fn.I64Or(); Fn.LocalSet(Bits);
+    Fn.Else();
+    // Inf
+    IsExpOnes(); Fn.LocalGet(Bits); Fn.I64Const(F32FractionMask); Fn.I64And(); Fn.I64Eqz(); Fn.I32And();
+    Fn.If();
+    Fn.LocalGet(Mode); Fn.I32Const(1); Fn.I32And(); IsNeg(); Fn.I32And();
+    Fn.If(); Fn.I64Const(F32IndefiniteNaN); Fn.LocalSet(Bits);
+    Fn.Else(); StoreZero();
+    Fn.End();
+    Fn.Else();
+    // Zero
+    Fn.LocalGet(Bits); Fn.I64Const(F32MagnitudeMask); Fn.I64And(); Fn.I64Eqz();
+    Fn.If();
+    Fn.LocalGet(Bits); Fn.I64Const(F32SignMask); Fn.I64And(); Fn.I64Const(F32Infinity); Fn.I64Or(); Fn.LocalSet(Bits);
+    Fn.Else();
+    // Finite
+    Fn.LocalGet(Mode); Fn.I32Const(1); Fn.I32And();
+    Fn.LocalTee(Tmp);
+    IsNeg();
+    Fn.I32And();
+    Fn.If();
+    Fn.I64Const(F32IndefiniteNaN); Fn.LocalSet(Bits);
+    Fn.Else();
+    Fn.I32Const(std::bit_cast<int32_t>(uint32_t {0x3f800000}));
+    Fn.F32ReinterpretI32();
+    Fn.LocalGet(Tmp);
+    Fn.If();
+    Fn.LocalGet(Bits); Fn.I32WrapI64(); Fn.F32ReinterpretI32(); Fn.F32Sqrt();
+    Fn.I32ReinterpretF32(); Fn.LocalSet(Tmp);
+    Fn.Else();
+    Fn.LocalGet(Bits); Fn.I32WrapI64(); Fn.LocalSet(Tmp);
+    Fn.End();
+    Fn.LocalGet(Tmp); Fn.F32ReinterpretI32();
+    Fn.F32Div(); Fn.I32ReinterpretF32(); Fn.I64ExtendI32U(); Fn.LocalSet(Bits);
+    Fn.End();
+    Fn.End();
+    Fn.End();
+    Fn.End();
+
+    // Subnormal output flush if Mode & 2
+    Fn.LocalGet(Mode); Fn.I32Const(2); Fn.I32And();
+    Fn.If(); IsSub(); Fn.If(); StoreZero(); Fn.End(); Fn.End();
+
+    Fn.LocalGet(Res);
+    Fn.LocalGet(Bits); Fn.I32WrapI64();
+    Require(Fn.I32x4ReplaceLane(I), "Wasm64 VRecip helper replace lane");
+    Fn.LocalSet(Res);
+    Fn.End();
+  }
+  Fn.LocalGet(Res);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 } // namespace FEXCore::CPU::Wasm64

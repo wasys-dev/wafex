@@ -1,0 +1,28 @@
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
+@@ -122,7 +122,25 @@
+ 
+ void OpDispatchBuilder::AVX128_StoreXMMRegister(uint32_t XMM, const Ref Src, bool High) {
+   if (High) {
++#if defined(ARCHITECTURE_wasm64)
++    // Persist YMM[255:128] immediately so synchronous #PF exits
++    // (which only materialize GPR/XMM/NZCV/PF/AF) never leave stale or zeroed
++    // upper lanes in SnapshotAvxHigh upon demand-page retry, including across
++    // vzeroupper or multi-write sequences. Keep RegCache populated for intra-
++    // block reads/peepholes without setting Written (zero duplicate EndBlock store).
++    const uint8_t Idx = AVXHigh0Index + XMM;
++    const uint64_t Bit = (1ull << (uint64_t)Idx);
++    StoreContextHelper(CacheIndexToOpSize(Idx), CacheIndexClass(Idx), Src, CacheIndexToContextOffset(Idx));
++    RegCache.Value[Idx] = Src;
++    RegCache.Cached |= Bit;
++    RegCache.Written &= ~Bit;
++    RegCache.PrevDef[Idx] = RegCache.LastDef[Idx];
++    RegCache.PrevDefIndex[Idx] = RegCache.LastDefIndex[Idx];
++    RegCache.LastDef[Idx] = Src;
++    RegCache.LastDefIndex[Idx] = RegCache.Index;
++#else
+     StoreContext(AVXHigh0Index + XMM, Src);
++#endif
+   } else {
+     StoreXMMRegister(XMM, Src);
+   }

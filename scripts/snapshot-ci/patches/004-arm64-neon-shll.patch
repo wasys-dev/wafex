@@ -1,0 +1,17 @@
+--- a/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp
+@@ -1229,6 +1229,14 @@
+         } else if ((Insn & 0xBFFFFC00u) == 0x0EA1B800u) { // FCVTZS Vd.{2s,4s}, Vn.{2s,4s}
+           Ref V = Emitter._Vector_FToZS(Q ? OpSize::i128Bit : OpSize::i64Bit, OpSize::i32Bit, B.ReadVec(Rn)).Node;
+           B.WriteVec(Rd, V);
++        } else if ((Insn & 0xBF3FFC00u) == 0x2E213800u && SizeBits < 3u) { // SHLL / SHLL2 (vector, shift by element size)
++          OpSize SrcElem = SizeBits == 0u ? OpSize::i8Bit : SizeBits == 1u ? OpSize::i16Bit : OpSize::i32Bit;
++          OpSize DstElem = SizeBits == 0u ? OpSize::i16Bit : SizeBits == 1u ? OpSize::i32Bit : OpSize::i64Bit;
++          uint32_t Shift = 8u << SizeBits;
++          Ref Vn = B.ReadVec(Rn);
++          Ref Wide = Q ? Emitter._VUXTL2(OpSize::i128Bit, SrcElem, Vn).Node
++                       : Emitter._VUXTL(OpSize::i128Bit, SrcElem, Vn).Node;
++          B.WriteVec(Rd, Emitter._VShlI(OpSize::i128Bit, DstElem, Wide, Shift).Node);
+         } else if ((Insn & 0xBFFFFC00u) == 0x0E21A800u) { // FCVTNS Vd.{2s,4s}, Vn.{2s,4s}
+           Ref V = Emitter._Vector_FToS(Q ? OpSize::i128Bit : OpSize::i64Bit, OpSize::i32Bit, B.ReadVec(Rn)).Node;
+           B.WriteVec(Rd, V);

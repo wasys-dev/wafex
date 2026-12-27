@@ -97,16 +97,18 @@ namespace {
     Function.I32And();
   }
 
-  void EmitAccumulateLaneMXCSRFlags(CodeEmitter::FunctionEmitter& Function, uint32_t Scalar1Local, uint32_t Scalar2Local, uint32_t ElementBytes) {
+  void EmitAccumulateLaneMXCSRFlags(CodeEmitter::FunctionEmitter& Function, uint32_t Scalar1Local, uint32_t Scalar2Local,
+                                    uint32_t ElementBytes, uint32_t DazLocal = WasmForeignGenerationLocal,
+                                    uint32_t FlagsLocal = WasmArithmeticResultLocal) {
     // MINPS/MINPD/MAXPS/MAXPD set IE for any NaN. Accumulate that lane result
     // independently so NaNs in one lane do not suppress DE in another lane.
     EmitIsNaN(Function, Scalar1Local, ElementBytes);
     EmitIsNaN(Function, Scalar2Local, ElementBytes);
     Function.I32Or();
     Function.I64ExtendI32U();
-    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalGet(FlagsLocal);
     Function.I64Or();
-    Function.LocalSet(WasmArithmeticResultLocal);
+    Function.LocalSet(FlagsLocal);
 
     // A denormal operand raises DE for its lane only if neither same-lane
     // operand is NaN, and only when DAZ is disabled.
@@ -118,18 +120,19 @@ namespace {
     Function.I32Or();
     Function.I32Eqz();
     Function.I32And();
-    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.LocalGet(DazLocal);
     Function.I64Eqz();
     Function.I32And();
     Function.I64ExtendI32U();
     Function.I64Const(MXCSRDenormalFlag);
     Function.I64Mul();
-    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalGet(FlagsLocal);
     Function.I64Or();
-    Function.LocalSet(WasmArithmeticResultLocal);
+    Function.LocalSet(FlagsLocal);
   }
 
-  void EmitDAZNormalizedBits(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal, uint32_t ElementBytes) {
+  void EmitDAZNormalizedBits(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal, uint32_t ElementBytes,
+                             uint32_t DazLocal = WasmForeignGenerationLocal) {
     const uint64_t SignMask = ElementBytes == sizeof(float) ? 0x8000'0000ULL : 0x8000'0000'0000'0000ULL;
 
     // DAZ converts subnormal inputs to signed zero before comparison and source
@@ -139,7 +142,7 @@ namespace {
     Function.I64And();
     Function.LocalGet(BitsLocal);
     EmitIsDenormal(Function, BitsLocal, ElementBytes);
-    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.LocalGet(DazLocal);
     Function.I64Eqz();
     Function.I32Eqz();
     Function.I32And();
@@ -161,6 +164,8 @@ namespace {
     if (Context.HasHoistedDefaultMxcsr) {
       Function.LocalGet(WasmDefaultMxcsrLocal);
       Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32Eq();
       return;
     }
     Function.LocalGet(WasmStateParameter);
@@ -239,16 +244,37 @@ namespace {
     Function.IfLikely();
     EmitFastBody();
     Function.Else();
-    // x86 minps/maxps/minpd/maxpd under MXCSR=0x9FC0 apply DAZ to comparison inputs ONLY
-    // (do NOT flush outputs) and return original unflushed src1/src2 (src2 on NaN or equal).
+    // x86 minps/maxps/minpd/maxpd under MXCSR=0x9FC0 (DAZ=1) flush subnormal operands
+    // to signed zero before compare and return the DAZ-flushed selected operand.
     EmitCheckFtzDazMXCSR(Context);
     Function.IfLikely();
     if (!IsDeadVectorFloatMinMaxResult(CodeNode, Operation)) {
       const bool IsF32 = (ElementBytes == sizeof(float));
+      // H3-w287: Read-only input-flush elision using H3-w274 FlushedF32XmmMask.
+      auto IsFlushedF32Op = [&](IR::OrderedNodeWrapper W) noexcept -> bool {
+        if (!IsF32 || W.IsInvalid()) return false;
+        const IR::PhysicalRegister Reg = W.IsImmediate() ? IR::PhysicalRegister {W} : IR::PhysicalRegister {Context.IR.GetNode(W)};
+        const auto Bit = LoweringContext::FlushedF32XmmBit(Reg);
+        return Bit.has_value() && (Context.FlushedF32XmmMask & (UINT64_C(1) << *Bit)) != 0;
+      };
+      // H3-w307: Deduplicate FTZ input flush when Vector1 == Vector2 (IsSameOperand).
+      const bool SameVec = IsSameOperand(Op->Vector1, Op->Vector2);
+      if (!IsFlushedF32Op(Op->Vector1)) {
+        EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
+        Function.LocalSet(WasmSystemVectorLocal);
+        if (SameVec) {
+          Function.LocalGet(WasmSystemVectorLocal);
+          Function.LocalSet(WasmSecondaryVectorLocal);
+        }
+      }
+      if (!SameVec && !IsFlushedF32Op(Op->Vector2)) {
+        EmitFlushSubnormals(Context, WasmSecondaryVectorLocal, IsF32);
+        Function.LocalSet(WasmSecondaryVectorLocal);
+      }
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalGet(WasmSecondaryVectorLocal);
-      EmitFlushSubnormalsToZero(Function, WasmSystemVectorLocal, IsF32);
-      EmitFlushSubnormalsToZero(Function, WasmSecondaryVectorLocal, IsF32);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSecondaryVectorLocal);
       if (IsF32) {
         if (Kind == FloatMinMaxKind::Min) Function.F32x4Lt(); else Function.F32x4Gt();
       } else {
@@ -258,6 +284,29 @@ namespace {
       Function.LocalSet(VectorFloatMinMaxDestinationLocal(CodeNode));
     }
     Function.Else();
+    if (Context.FastMem != nullptr) {
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Function.I32Const(Kind == FloatMinMaxKind::Max ? 1 : 0);
+      Context.FastMem->EmitCall(Function,
+                                ElementBytes == sizeof(float) ? WasmFastMemKind::VectorFloatMinMaxF32Slow
+                                                              : WasmFastMemKind::VectorFloatMinMaxF64Slow,
+                                0u);
+      if (IsDeadVectorFloatMinMaxResult(CodeNode, Operation)) {
+        Function.Drop();
+      } else {
+        Function.LocalSet(WasmSystemVectorLocal);
+      }
+      EmitSSEStoredFaultExitIf(Context);
+      if (!IsDeadVectorFloatMinMaxResult(CodeNode, Operation)) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalSet(VectorFloatMinMaxDestinationLocal(CodeNode));
+      }
+      Function.End();
+      Function.End();
+      return;
+    }
 
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset), "Wasm64 {} could not load MXCSR", Operation);
@@ -343,5 +392,86 @@ void EmitVectorFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR:
   case IR::IROps::OP_VFMAX: EmitVectorFloatMinMax<IR::IROp_VFMax>(Context, CodeNode, IROp, FloatMinMaxKind::Max, "VFMax"); return;
   default: EmitUnsupported(IROp); return;
   }
+}
+
+__attribute__((minsize)) WasmCompiledInternalHelper BuildVectorFloatMinMaxSlowHelper(bool IsF32, bool UseMem32Table32) {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::I64, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128, CodeEmitter::ValType::I32};
+  Type.Results = {CodeEmitter::ValType::V128};
+  CodeEmitter::FunctionEmitter Fn(
+    Type.Params,
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::V128, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+     CodeEmitter::ValType::I64},
+    UseMem32Table32 ? CodeEmitter::FunctionEmitter::LocalLayout::FirstUse : CodeEmitter::FunctionEmitter::LocalLayout::Declared);
+  if (UseMem32Table32) {
+    Fn.SetAddressMode(CodeEmitter::ModuleConfig {CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+  }
+  constexpr uint32_t State = 0, VecA = 1, VecB = 2, IsMax = 3;
+  constexpr uint32_t Daz = 4, Flags = 5, S0 = 6, S1 = 7, Res = 8, MxTmp = 9, UnmTmp = 10, PendTmp = 11, FaultTmp = 12;
+  const uint32_t ElementBytes = IsF32 ? sizeof(float) : sizeof(double);
+  const uint32_t LaneCount = 16 / ElementBytes;
+
+  Fn.LocalGet(State);
+  Require(Fn.I64Load32U(MXCSROffset), "Wasm64 VFMinMax helper could not load MXCSR");
+  Fn.I64Const(MXCSRDAZBit);
+  Fn.I64ShrU();
+  Fn.I64Const(1);
+  Fn.I64And();
+  Fn.LocalSet(Daz);
+  Fn.I64Const(0);
+  Fn.LocalSet(Flags);
+
+  for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
+    EmitLaneBits(Fn, VecA, Lane, ElementBytes, S0, "VFMinMaxHelper");
+    EmitLaneBits(Fn, VecB, Lane, ElementBytes, S1, "VFMinMaxHelper");
+    EmitAccumulateLaneMXCSRFlags(Fn, S0, S1, ElementBytes, Daz, Flags);
+  }
+
+  Fn.LocalGet(State);
+  Fn.LocalGet(State);
+  Require(Fn.I64Load32U(MXCSROffset), "Wasm64 VFMinMax helper could not reload MXCSR");
+  Fn.LocalGet(Flags);
+  Fn.I64Or();
+  Require(Fn.I64Store32(MXCSROffset), "Wasm64 VFMinMax helper could not store MXCSR flags");
+  EmitSSECheckAndStoreFault(Fn, State, Flags, MxTmp, UnmTmp, PendTmp, FaultTmp, false);
+
+  Fn.LocalGet(VecA);
+  for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
+    EmitLaneBits(Fn, VecA, Lane, ElementBytes, S0, "VFMinMaxHelper");
+    EmitLaneBits(Fn, VecB, Lane, ElementBytes, S1, "VFMinMaxHelper");
+    EmitDAZNormalizedBits(Fn, S0, ElementBytes, Daz);
+    Fn.LocalSet(S0);
+    EmitDAZNormalizedBits(Fn, S1, ElementBytes, Daz);
+    Fn.LocalSet(S1);
+
+    Fn.LocalGet(S0);
+    Fn.LocalGet(S1);
+    Fn.LocalGet(IsMax);
+    Fn.If();
+    EmitFloatValueFromBits(Fn, S0, ElementBytes);
+    EmitFloatValueFromBits(Fn, S1, ElementBytes);
+    if (IsF32) Fn.F32Gt(); else Fn.F64Gt();
+    Fn.LocalSet(MxTmp);
+    Fn.Else();
+    EmitFloatValueFromBits(Fn, S1, ElementBytes);
+    EmitFloatValueFromBits(Fn, S0, ElementBytes);
+    if (IsF32) Fn.F32Gt(); else Fn.F64Gt();
+    Fn.LocalSet(MxTmp);
+    Fn.End();
+    Fn.LocalGet(MxTmp);
+    Fn.Select();
+    if (IsF32) {
+      Fn.I32WrapI64();
+      Require(Fn.I32x4ReplaceLane(Lane), "Wasm64 VFMinMax helper replace f32 lane");
+    } else {
+      Require(Fn.I64x2ReplaceLane(Lane), "Wasm64 VFMinMax helper replace f64 lane");
+    }
+  }
+  Fn.LocalSet(Res);
+  Fn.LocalGet(Res);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size), Fn.TakeBranchHints()};
 }
 } // namespace FEXCore::CPU::Wasm64

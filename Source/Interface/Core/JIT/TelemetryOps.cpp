@@ -4,6 +4,11 @@
 namespace FEXCore::CPU::Wasm64 {
 void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header*) {
   Require(Context.SystemImports != nullptr, "Wasm64 telemetry lowering has no system imports");
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  if (!Context.SystemImports->TelemetrySetValue.has_value()) {
+    return;
+  }
+#endif
   Require(Context.SystemImports->TelemetrySetValue.has_value(), "Wasm64 telemetry lowering has no runtime import");
 
   const auto* Op = Context.IR.GetOp<IR::IROp_TelemetrySetValue>(CodeNode);

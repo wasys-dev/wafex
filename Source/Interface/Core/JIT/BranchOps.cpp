@@ -60,16 +60,22 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
   }
 
   const auto EmitI32BitFromTop = [&](uint32_t Shift, bool Invert = false) {
-    Function.I32Const(static_cast<int32_t>(Shift));
-    Function.I32ShrU();
-    if (Shift < 31) {
-      Function.I32Const(1);
-      Function.I32And();
+    if (Shift == 31) {
+      Function.I32Const(0);
+      Invert ? Function.I32GeS() : Function.I32LtS();
+      return;
     }
     if (Invert) {
-      Function.I32Const(1);
-      Function.I32Xor();
+      Function.I32Const(static_cast<int32_t>(31u - Shift));
+      Function.I32Shl();
+      Function.I32Const(0);
+      Function.I32GeS();
+      return;
     }
+    Function.I32Const(static_cast<int32_t>(Shift));
+    Function.I32ShrU();
+    Function.I32Const(1);
+    Function.I32And();
   };
 
   switch (Condition) {
@@ -101,10 +107,15 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
   switch (Condition) {
   case IR::CondClass::UGT:
   case IR::CondClass::ULE:
+    // Shift Z into bit 31 and C into bit 30, then extract {Z, C} == 0b01 (Z=0, C=1).
+    (void)Carry;
+    (void)Zero;
     Function.LocalGet(WasmNZCVLocal);
-    Function.I32Const(Carry | Zero);
-    Function.I32And();
-    Function.I32Const(Carry);
+    Function.I32Const(1);
+    Function.I32Shl();
+    Function.I32Const(30);
+    Function.I32ShrU();
+    Function.I32Const(1);
     Condition == IR::CondClass::UGT ? Function.I32Eq() : Function.I32Ne();
     return;
   case IR::CondClass::SGE:
@@ -113,21 +124,28 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
   case IR::CondClass::SLE:
     // Fold overflow into the sign bit. Preserve Z for the two predicates
     // that need it, regardless of the unused low bits in the flag word.
-    Function.LocalGet(WasmNZCVLocal);
-    Function.LocalGet(WasmNZCVLocal);
-    Function.I32Const(3);
-    Function.I32Shl();
     if (Condition == IR::CondClass::SGE || Condition == IR::CondClass::SLT) {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(3);
+      Function.I32Shl();
       Function.I32Xor();
       Function.I32Const(0);
       Condition == IR::CondClass::SGE ? Function.I32GeS() : Function.I32LtS();
       return;
     }
-    Function.I32Const(INT32_MIN);
+    // (NZCV >>u 30) puts {S, Z} in bits {1, 0}; ((NZCV >>u 27) & 2) puts V in bit 1.
+    // XOR gives {S ^ V, Z} with bits 31..2 cleared: == 0 iff SGT (Z==0 && S==V).
+    (void)Zero;
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(30);
+    Function.I32ShrU();
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(27);
+    Function.I32ShrU();
+    Function.I32Const(2);
     Function.I32And();
     Function.I32Xor();
-    Function.I32Const(INT32_MIN | Zero);
-    Function.I32And();
     Function.I32Eqz();
     if (Condition == IR::CondClass::SLE) {
       Function.I32Eqz();
@@ -196,8 +214,15 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
                                   IR::CondClass Condition, uint32_t Width, bool SignedOverflow, uint64_t GuestEntry) {
   const bool SignSet = SignedOverflow ? Condition == IR::CondClass::VS
                                       : Condition == IR::CondClass::MI;
+  const bool Cmp2IsZero = !SignedOverflow && IsZeroConstantForWidth(IR, CondJump->Cmp2, Width);
   if (Width == 32) {
     const auto Operand = [&](IR::OrderedNodeWrapper Value) { EmitCompareOperand(Function, IR, Value, Width, GuestEntry); };
+    if (Cmp2IsZero) {
+      Operand(CondJump->Cmp1);
+      Function.I32Const(0);
+      SignSet ? Function.I32LtS() : Function.I32GeS();
+      return;
+    }
     if (SignedOverflow) {
       // The sign bit of (a ^ b) & (a ^ (a - b)) is subtraction overflow.
       Operand(CondJump->Cmp1);
@@ -218,9 +243,14 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
   }
 
   if (!SignedOverflow) {
-    EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry, false);
-    EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, false);
-    Function.I64Sub();
+    if (Cmp2IsZero) {
+      // (a - 0) << (64 - Width) only observes bit (Width - 1) of a; skip mask and sub.
+      EmitValue(Function, IR, CondJump->Cmp1, GuestEntry);
+    } else {
+      EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry, false);
+      EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, false);
+      Function.I64Sub();
+    }
     if (Width < 64) {
       Function.I64Const(64 - Width);
       Function.I64Shl();
@@ -239,19 +269,29 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
   EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, false);
   Function.LocalSet(WasmScratchLocal1);
 
-  // ((a ^ b) & (a ^ (a - b)))[Width - 1] is subtraction overflow.
+  // C3-w231: ((a ^ b) & (a ^ (a - b)))[Width - 1] without WasmArithmeticResultLocal
+  // spill (-4 B, -3 ops on all widths) and sign-bit lt_s/ge_s 0 for w64 (-10..-11 B).
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64Xor();
+  Function.LocalGet(WasmScratchLocal0);
   Function.LocalGet(WasmScratchLocal0);
   Function.LocalGet(WasmScratchLocal1);
   Function.I64Sub();
-  Function.LocalSet(WasmArithmeticResultLocal);
-
-  Function.LocalGet(WasmScratchLocal0);
-  Function.LocalGet(WasmScratchLocal1);
-  Function.I64Xor();
-  Function.LocalGet(WasmScratchLocal0);
-  Function.LocalGet(WasmArithmeticResultLocal);
   Function.I64Xor();
   Function.I64And();
+  if (Width == 64) {
+    Function.I64Const(0);
+    SignSet ? Function.I64LtS() : Function.I64GeS();
+    return;
+  }
+  if (Width == 16 && SignSet) {
+    Function.I64Const(48);
+    Function.I64Shl();
+    Function.I64Const(0);
+    Function.I64LtS();
+    return;
+  }
   Function.I64Const(std::bit_cast<int64_t>(uint64_t {1} << (Width - 1)));
   Function.I64And();
   Function.I64Eqz();
@@ -304,9 +344,41 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
     const uint64_t Bit = RequireInlineConstant(IR, CondJump->Cmp2, "bit-test condition");
     Require(Bit < Width, "Wasm64 bit-test condition index {} is outside its {}-bit operand", Bit, Width);
     EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry);
+    if (Condition == IR::CondClass::TSTNZ && Width == 64 && Bit == 0) {
+      Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32And();
+      return;
+    }
+    // C3-w228: Sign-bit TSTZ/TSTNZ uses lt_s/ge_s 0 (-5..-11 B, canonical 0/1);
+    // high 64-bit bits [34..62] avoid 6..10 B SLEB128 masks (-1..-7 B, canonical 0/1).
+    if (Width == 32 && Bit == 31) {
+      Function.I32Const(0);
+      Condition == IR::CondClass::TSTNZ ? Function.I32LtS() : Function.I32GeS();
+      return;
+    }
+    if (Width == 64 && Bit == 63) {
+      Function.I64Const(0);
+      Condition == IR::CondClass::TSTNZ ? Function.I64LtS() : Function.I64GeS();
+      return;
+    }
+    if (Width == 64 && Bit >= 34 && Bit <= 62) {
+      Function.I64Const(static_cast<int64_t>(Bit));
+      Function.I64ShrU();
+      Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32And();
+      if (Condition == IR::CondClass::TSTZ) {
+        Function.I32Eqz();
+      }
+      return;
+    }
     if (Width == 32) {
       Function.I32Const(std::bit_cast<int32_t>(uint32_t {1} << Bit));
       Function.I32And();
+      if (Condition == IR::CondClass::TSTNZ && (AllowNonCanonicalTruthy || Bit == 0)) {
+        return;
+      }
       Function.I32Eqz();
     } else {
       Function.I64Const(std::bit_cast<int64_t>(uint64_t {1} << Bit));
@@ -354,6 +426,32 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
   if (Condition == IR::CondClass::EQ && (Cmp2IsZero || Cmp1IsZero)) {
     EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
     Width == 32 ? Function.I32Eqz() : Function.I64Eqz();
+    return;
+  }
+  if (Condition == IR::CondClass::NEQ && (Cmp2IsZero || Cmp1IsZero)) {
+    EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
+    Width == 32 ? Function.I32Eqz() : Function.I64Eqz();
+    Function.I32Eqz();
+    return;
+  }
+  const bool IsZeroUle = (Cmp2IsZero && Condition == IR::CondClass::ULE) ||
+                         (Cmp1IsZero && Condition == IR::CondClass::UGE);
+  const bool IsZeroUgt = (Cmp2IsZero && Condition == IR::CondClass::UGT) ||
+                         (Cmp1IsZero && Condition == IR::CondClass::ULT);
+  if (IsZeroUle || IsZeroUgt) {
+    EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
+    if (IsZeroUle) {
+      Width == 32 ? Function.I32Eqz() : Function.I64Eqz();
+      return;
+    }
+    if (AllowNonCanonicalTruthy && Width <= 32) {
+      if (Width < 32) {
+        Function.I32WrapI64();
+      }
+      return;
+    }
+    Width == 32 ? Function.I32Eqz() : Function.I64Eqz();
+    Function.I32Eqz();
     return;
   }
 
@@ -426,14 +524,30 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.LocalSet(WasmStackGuestPageLocal);
   }
   if (HasMruPageCache) {
+    // C3-w222: Chain sentinel reset via local.tee to drop redundant reloads (-6..-14 B).
+    const bool HasRead34 = HasMultiPageBucketMru || HasQuadReadMru;
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
-    Function.LocalSet(WasmMruReadPageLocal);
-    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
-    Function.LocalSet(WasmMruRead2PageLocal);
-    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
-    Function.LocalSet(WasmMruWritePageLocal);
-    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
-    Function.LocalSet(WasmMruWrite2PageLocal);
+    Function.LocalTee(WasmMruReadPageLocal);
+    Function.LocalTee(WasmMruRead2PageLocal);
+    Function.LocalTee(WasmMruWritePageLocal);
+    if (HasRead34 || HasMultiPageBucketMru) {
+      Function.LocalTee(WasmMruWrite2PageLocal);
+      if (HasRead34) {
+        Function.LocalTee(WasmMruRead3PageLocal);
+        if (HasMultiPageBucketMru) {
+          Function.LocalTee(WasmMruRead4PageLocal);
+          Function.LocalTee(WasmMruWrite3PageLocal);
+          Function.LocalSet(WasmMruWrite4PageLocal);
+        } else {
+          Function.LocalSet(WasmMruRead4PageLocal);
+        }
+      } else {
+        Function.LocalTee(WasmMruWrite3PageLocal);
+        Function.LocalSet(WasmMruWrite4PageLocal);
+      }
+    } else {
+      Function.LocalSet(WasmMruWrite2PageLocal);
+    }
   }
   return;
 }
@@ -448,7 +562,10 @@ uint32_t DepthToDispatchLoop(const LoweringContext& Context) {
 
 std::optional<uint32_t> DirectBranchDepth(const LoweringContext& Context, uint32_t Target) {
   if (Context.NextBlockIndex && Target >= *Context.NextBlockIndex) {
-    return Target - *Context.NextBlockIndex;
+    return (Target - *Context.NextBlockIndex) + Context.MruMissExtraDepth;
+  }
+  if (Context.MruInnerLoopHeaderBlock && Target == *Context.MruInnerLoopHeaderBlock) {
+    return DepthToDispatchLoop(Context);
   }
   if (Context.LoopStartsAtEntry) {
     Require(Target == 0, "Wasm64 unexpected interior backedge to IR block {}", Target);
@@ -458,7 +575,8 @@ std::optional<uint32_t> DirectBranchDepth(const LoweringContext& Context, uint32
 }
 
 void EmitBlockJump(LoweringContext& Context, uint32_t Target) {
-  if (Target == Context.NextBlockIndex) {
+  if (Target == Context.NextBlockIndex &&
+      (Context.MruMissExtraDepth == 0 || Target <= Context.MruInnerLoopLastBlock)) {
     return; // The next body follows the enclosing block's end.
   }
   if (const auto Depth = DirectBranchDepth(Context, Target)) {
@@ -614,12 +732,14 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
 void LoweringContext::Op_Jump(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   (void)IROp;
   const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
+  EmitChargeCurrentBlockBudget(*this);
   EmitBlockJump(*this, GetBlockIndex(Jump->TargetBlock, "jump"));
   SawTerminator = true;
 }
 
 void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   (void)IROp;
+  EmitChargeCurrentBlockBudget(*this);
   const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
   const uint32_t TrueTargetIndex = GetBlockIndex(Jump->TrueBlock, "conditional true branch");
   const uint32_t FalseTargetIndex = GetBlockIndex(Jump->FalseBlock, "conditional false branch");
@@ -630,7 +750,9 @@ void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   } else if (TrueDepth || FalseDepth) {
     // Prefer to leave the adjacent body on the fallthrough path. A mixed
     // edge can still branch forward past an indexed backward transfer.
-    const bool Invert = !TrueDepth || (FalseDepth && TrueTargetIndex == NextBlockIndex);
+    const bool NextIsInsideLoop =
+      (MruMissExtraDepth == 0 || (NextBlockIndex && *NextBlockIndex <= MruInnerLoopLastBlock));
+    const bool Invert = !TrueDepth || (FalseDepth && NextIsInsideLoop && TrueTargetIndex == NextBlockIndex);
     EmitCondJumpCondition(Function, IR, Jump, GuestEntry, Invert, true);
     Require(Function.BrIf(Invert ? *FalseDepth : *TrueDepth), "Wasm64 could not encode a direct conditional jump");
     EmitBlockJump(*this, Invert ? TrueTargetIndex : FalseTargetIndex);
@@ -645,7 +767,8 @@ void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   SawTerminator = true;
 }
 
-void EmitCondJumpFromLocal(LoweringContext& Context, IR::Ref CodeNode, uint32_t CondLocal) {
+void EmitCondJumpFromLocal(LoweringContext& Context, IR::Ref CodeNode, uint32_t CondLocal, bool CondIsI32) {
+  EmitChargeCurrentBlockBudget(Context);
   auto& Function = Context.Function;
   const auto* Jump = Context.IR.GetOp<IR::IROp_CondJump>(CodeNode);
   const uint32_t TrueTargetIndex = Context.GetBlockIndex(Jump->TrueBlock, "conditional true branch");
@@ -655,9 +778,13 @@ void EmitCondJumpFromLocal(LoweringContext& Context, IR::Ref CodeNode, uint32_t 
   if (TrueTargetIndex == FalseTargetIndex) {
     EmitBlockJump(Context, TrueTargetIndex);
   } else if (TrueDepth || FalseDepth) {
-    const bool Invert = !TrueDepth || (FalseDepth && TrueTargetIndex == Context.NextBlockIndex);
+    const bool NextIsInsideLoop =
+      (Context.MruMissExtraDepth == 0 || (Context.NextBlockIndex && *Context.NextBlockIndex <= Context.MruInnerLoopLastBlock));
+    const bool Invert = !TrueDepth || (FalseDepth && NextIsInsideLoop && TrueTargetIndex == Context.NextBlockIndex);
     Function.LocalGet(CondLocal);
-    Function.I32WrapI64();
+    if (!CondIsI32) {
+      Function.I32WrapI64();
+    }
     if (Invert) {
       Function.I32Eqz();
     }
@@ -667,7 +794,9 @@ void EmitCondJumpFromLocal(LoweringContext& Context, IR::Ref CodeNode, uint32_t 
     Function.I64Const(TrueTargetIndex);
     Function.I64Const(FalseTargetIndex);
     Function.LocalGet(CondLocal);
-    Function.I32WrapI64();
+    if (!CondIsI32) {
+      Function.I32WrapI64();
+    }
     Function.Select();
     Function.LocalSet(WasmBlockIndexLocal);
     Require(Function.Br(DepthToDispatchLoop(Context)), "Wasm64 could not branch from an IR conditional back to its dispatch loop");
@@ -676,6 +805,10 @@ void EmitCondJumpFromLocal(LoweringContext& Context, IR::Ref CodeNode, uint32_t 
 }
 
 void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  // Charge the owning BB's exact guest instruction count before exiting on
+  // syscall / int 0x80 (H1 W180/W181: 25/25 exits audited; only Op_Syscall
+  // returned consumed=0 after executing prefix instructions).
+  EmitChargeCurrentBlockBudget(*this);
   auto Reason = WasmExitReason::Syscall;
   const bool IsDecodedSyscall =
     IROp->Op == IR::IROps::OP_WASMSYSCALL && IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst;
@@ -1962,6 +2095,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   if (!CheckTF && !WritesCsIdx && HasConstRIP && EntryPointTargets != nullptr) {
     for (const auto& Target : *EntryPointTargets) {
       if (Target.GuestRIP == ConstRIP) {
+        EmitChargeCurrentBlockBudget(*this);
         EmitBlockJump(*this, Target.BlockIndex);
         SawTerminator = true;
         return;
@@ -1976,6 +2110,11 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
   }
   Function.LocalSet(WasmScratchLocal1);
+  // Charge the current BB once BEFORE any internal ReturnTargets /
+  // EntryPointTargets short-circuit jump OR shared/inline tail exit below.
+  // Exit->NewRIP has already been evaluated above, and none of the target
+  // comparisons or deferred flag replays below can fault.
+  EmitChargeCurrentBlockBudget(*this);
 
   if (!CheckTF && !WritesCsIdx && !HasConstRIP) {
     if (Exit->Hint == IR::BranchHint::Return && ReturnTargets != nullptr && !ReturnTargets->empty()) {
@@ -2005,16 +2144,11 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
                 EmitConditionalBlockJump(*this, Target.BlockIndex);
               }
             }
-            if (EntryPointTargets->size() <= 4u) {
-              for (const auto& Target : *EntryPointTargets) {
-                if (Target.GuestRIP == GuestEntry) {
-                  Function.LocalGet(WasmScratchLocal1);
-                  Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
-                  Function.I64Eq();
-                  EmitConditionalBlockJump(*this, Target.BlockIndex);
-                }
-              }
-            }
+            // Do not emit a speculative ret-to-GuestEntry back-edge when
+            // ReturnTargets is empty: it pulls ret's WasmFastMemLoad64 call
+            // into loop @4 (forcing per-iteration TurboFan spills and
+            // blocking loop unrolling). Normal tail exit still dispatches to
+            // GuestEntry via TailCache/MIC if a caller really returns there.
           }
         } else {
           if (EntryPointTargets->size() <= 4u) {
@@ -2040,9 +2174,6 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     ActiveDeferredReturnFlags.reset();
   }
 
-  Function.LocalGet(WasmStateParameter);
-  Function.LocalGet(WasmScratchLocal1);
-  Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
   const bool IsSelfCall = HasConstRIP && ConstRIP == GuestEntry && GuestAddressSize == IR::OpSize::i64Bit &&
                           !WritesCsIdx && SystemImports && SystemImports->ResolveTailTarget &&
                           SystemImports->TailBlockType && SelfReturnCallRelocs != nullptr;
@@ -2075,27 +2206,33 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   const uint32_t TotalDirtyWeight = CountDirtyStores(DirtyRegisters);
   const uint32_t ExitDirtyWeight = CountDirtyStores(ExitDirtyRegisters);
   const uint32_t SavedDirtyWeight = TotalDirtyWeight > ExitDirtyWeight ? (TotalDirtyWeight - ExitDirtyWeight) : 0u;
-  const bool InlineForSmallerDirty =
-    HasSmallerExitDirty && SavedDirtyWeight >= 3u && ExitDirtyWeight <= 12u && ExternalExitFunctionCount <= 8u;
-  const bool InlineForConstRip =
-    HasConstRIP && ExternalExitFunctionCount <= 4u && ExitDirtyWeight <= 8u;
+  // Rebased H1-w155: route sibling exits through SharedTailExitDepth (one
+  // materialized epilogue + one TailProbeHelper call site per function).
+  // EmitChargeCurrentBlockBudget(*this) right below still runs BEFORE the
+  // branch so every exit arm charges its own exact CurrentBlockGuestInsns.
   const bool PreferInlineTailExit =
     !IsSelfCall && GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
-    (InlineForSmallerDirty || InlineForConstRip);
+    HasSmallerExitDirty && ExitDirtyWeight == 0u;
+  (void)SavedDirtyWeight;
   if (SharedTailExitDepth != 0 && !IsSelfCall && !IsDirectModuleTarget &&
       !HasDirectModuleReturns && !HasDirectModuleIndirects && !PreferInlineTailExit) {
+    // C3-w202: State.rip store is hoisted once at the SharedTailExitDepth landing
+    // (saves (N-1)*7B = -91B across py_re_6448ab's 14 sibling exits).
     const auto Depth = Function.CurrentControlDepth();
     Require(Depth >= SharedTailExitDepth, "Wasm64 shared tail exit block is not open");
     Require(Function.Br(Depth - SharedTailExitDepth), "Wasm64 could not branch to shared tail exit");
     SawTerminator = true;
     return;
   }
+  Function.LocalGet(WasmStateParameter);
+  Function.LocalGet(WasmScratchLocal1);
+  Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
   EmitTailExitSequence(Function, PreferInlineTailExit ? ExitDirtyRegisters : DirtyRegisters,
                        SystemImports, ImportTracker, WritesCsIdx,
                        GuestAddressSize == IR::OpSize::i64Bit,
                        HasConstRIP ? std::optional<uint64_t> {ConstRIP} : std::nullopt,
                        GuestEntry, SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, FastMem,
-                       Exit->Hint == IR::BranchHint::Return);
+                       Exit->Hint == IR::BranchHint::Return, nullptr, PrivateGlobalMIC);
   SawTerminator = true;
   return;
 }

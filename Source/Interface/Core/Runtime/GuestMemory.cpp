@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/Runtime/GuestMemory.h"
+#include "GuestAtomic.h"
 #include "Interface/Core/Helpers/CodeInvalidation.h"
 #include "Interface/Core/FrameProfile.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
@@ -23,6 +24,11 @@
 #include <span>
 
 namespace FEXCore::CPU {
+using GuestAtomic::ApplyAtomicOperation;
+using GuestAtomic::ExecuteFastPathAtomic;
+using GuestAtomic::IsValidAtomicOperation;
+using GuestAtomic::ShouldWriteAtomic;
+using GuestAtomic::WidthMask;
 namespace {
   constinit thread_local WasmJitExecutionState ThreadJitExecutionState {};
 
@@ -552,36 +558,6 @@ namespace {
     case 8: return WriteUnaligned<uint64_t>(Bytes, Value);
     }
     __builtin_unreachable();
-  }
-
-  uint64_t WidthMask(uint32_t Width) noexcept {
-    return Width == 8 ? std::numeric_limits<uint64_t>::max() : ((uint64_t {1} << (Width * 8)) - 1);
-  }
-
-  bool IsValidAtomicOperation(uint32_t Operation) noexcept {
-    return Operation <= static_cast<uint32_t>(WasmGuestAtomicOperation::Negate);
-  }
-
-  uint64_t ApplyAtomicOperation(uint64_t Old, uint64_t Value, uint64_t Expected, uint32_t Width, uint32_t Operation) noexcept {
-    const uint64_t Mask = WidthMask(Width);
-    Value &= Mask;
-
-    switch (static_cast<WasmGuestAtomicOperation>(Operation)) {
-    case WasmGuestAtomicOperation::CompareExchange: return Old == (Expected & Mask) ? Value : Old;
-    case WasmGuestAtomicOperation::Swap: return Value;
-    case WasmGuestAtomicOperation::Add: return (Old + Value) & Mask;
-    case WasmGuestAtomicOperation::Subtract: return (Old - Value) & Mask;
-    case WasmGuestAtomicOperation::And: return Old & Value;
-    case WasmGuestAtomicOperation::Clear: return Old & ~Value & Mask;
-    case WasmGuestAtomicOperation::Or: return Old | Value;
-    case WasmGuestAtomicOperation::Xor: return Old ^ Value;
-    case WasmGuestAtomicOperation::Negate: return (uint64_t {0} - Old) & Mask;
-    }
-    __builtin_unreachable();
-  }
-
-  bool ShouldWriteAtomic(uint64_t Old, uint64_t Expected, uint32_t Width, uint32_t Operation) noexcept {
-    return Operation != static_cast<uint32_t>(WasmGuestAtomicOperation::CompareExchange) || Old == (Expected & WidthMask(Width));
   }
 
   bool EqualBytes(const uint8_t* Left, const uint8_t* Right, uint32_t Width) noexcept {
@@ -1336,44 +1312,6 @@ WafexMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, FEXCore::C
   }
   WafexMemoryStoreVectorImpl<false>(Address, Value, Frame, Width, {});
 }
-
-#if defined(ARCHITECTURE_wasm64)
-  template<typename T>
-  uint64_t ExecuteFastPathAtomic(uint64_t HostAddress, uint64_t Value, uint64_t Expected, uint32_t Operation) noexcept {
-    auto* Ptr = reinterpret_cast<T*>(static_cast<uintptr_t>(HostAddress));
-    switch (static_cast<WasmGuestAtomicOperation>(Operation)) {
-    case WasmGuestAtomicOperation::CompareExchange: {
-      T ExpectedVal = static_cast<T>(Expected);
-      __atomic_compare_exchange_n(Ptr, &ExpectedVal, static_cast<T>(Value), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-      return static_cast<uint64_t>(ExpectedVal);
-    }
-    case WasmGuestAtomicOperation::Swap:
-      return static_cast<uint64_t>(__atomic_exchange_n(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
-    case WasmGuestAtomicOperation::Add:
-      return static_cast<uint64_t>(__atomic_fetch_add(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
-    case WasmGuestAtomicOperation::Subtract:
-      return static_cast<uint64_t>(__atomic_fetch_sub(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
-    case WasmGuestAtomicOperation::And:
-      return static_cast<uint64_t>(__atomic_fetch_and(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
-    case WasmGuestAtomicOperation::Clear:
-      return static_cast<uint64_t>(__atomic_fetch_and(Ptr, static_cast<T>(~static_cast<T>(Value)), __ATOMIC_SEQ_CST));
-    case WasmGuestAtomicOperation::Or:
-      return static_cast<uint64_t>(__atomic_fetch_or(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
-    case WasmGuestAtomicOperation::Xor:
-      return static_cast<uint64_t>(__atomic_fetch_xor(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
-    case WasmGuestAtomicOperation::Negate: {
-      T Old = __atomic_load_n(Ptr, __ATOMIC_RELAXED);
-      for (;;) {
-        const T New = static_cast<T>(T {0} - Old);
-        if (__atomic_compare_exchange_n(Ptr, &Old, New, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-          return static_cast<uint64_t>(Old);
-        }
-      }
-    }
-    }
-    __builtin_unreachable();
-  }
-#endif
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t WafexMemoryAtomic(uint64_t Address, uint64_t Value, uint64_t Expected,
                                                                FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, uint32_t Operation) {
