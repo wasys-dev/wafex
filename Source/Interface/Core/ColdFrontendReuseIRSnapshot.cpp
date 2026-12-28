@@ -3350,7 +3350,7 @@ bool ColdProbeFallbackReuseSession::PeekRequiredBranchPagePC(
   ColdFrontendReuseKeyView P2Probe = QueryKey;
   P2Probe.HasPage2 = true;
 
-  auto MatchesPeekCandidate = [&](uint32_t Idx, uint64_t& OutCandP2) -> bool {
+  auto MatchesPeekCandidate = [&](uint32_t Idx, uint64_t& OutCandP2, size_t& OutP1Len) -> bool {
     const auto& N = Slots_[Idx];
     if (!N.Active || N.Data.Key.Compat32 || !N.Data.Key.HasPage2) {
       return false;
@@ -3409,7 +3409,27 @@ bool ColdProbeFallbackReuseSession::PeekRequiredBranchPagePC(
       return false;
     }
     OutCandP2 = CandP2;
+    OutP1Len = StoredP1Len;
     return true;
+  };
+
+  // Z3 W465 conflict hardening: strictly prefer the longest exact full P1Span
+  // match (never let a shorter prefix collision mask a longer exact match),
+  // and fail-closed (return false) if two distinct Page2Deltas tie on the exact
+  // same longest P1Span.
+  bool Found = false;
+  bool AmbiguousTie = false;
+  size_t BestP1Len = 0U;
+  uint64_t BestP2 = 0ULL;
+  auto RecordCand = [&](uint64_t CandP2, size_t P1Len) noexcept {
+    if (!Found || P1Len > BestP1Len) {
+      Found = true;
+      BestP1Len = P1Len;
+      BestP2 = CandP2;
+      AmbiguousTie = false;
+    } else if (P1Len == BestP1Len && CandP2 != BestP2) {
+      AmbiguousTie = true;
+    }
   };
 
   if (!Prefix4Index_.empty()) {
@@ -3443,11 +3463,20 @@ bool ColdProbeFallbackReuseSession::PeekRequiredBranchPagePC(
            Prefix4Index_[Pos] != kInvalidSlotIdx;
            Pos = (Pos + 1U) & Mask) {
         const uint32_t Idx = Prefix4Index_[Pos];
+        uint64_t CandP2 = 0ULL;
+        size_t P1Len = 0U;
         if (Slots_[Idx].PrefixTier == Tier &&
             Slots_[Idx].Prefix4Hash == THash &&
-            MatchesPeekCandidate(Idx, OutPage2BasePC)) {
-          return true;
+            MatchesPeekCandidate(Idx, CandP2, P1Len)) {
+          RecordCand(CandP2, P1Len);
         }
+      }
+      if (Found) {
+        if (AmbiguousTie) {
+          return false;
+        }
+        OutPage2BasePC = BestP2;
+        return true;
       }
     }
   }
@@ -3456,11 +3485,17 @@ bool ColdProbeFallbackReuseSession::PeekRequiredBranchPagePC(
     const uint8_t B0 = EPtr[0];
     if (((ShortFirstByteMask_[B0 >> 6] >> (B0 & 63U)) & 1ULL) != 0ULL) {
       for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+        uint64_t CandP2 = 0ULL;
+        size_t P1Len = 0U;
         if (Slots_[Idx].PrefixTier == 0U && Slots_[Idx].EntryByteLen > 0U &&
             Slots_[Idx].FirstByte == B0 &&
-            MatchesPeekCandidate(Idx, OutPage2BasePC)) {
-          return true;
+            MatchesPeekCandidate(Idx, CandP2, P1Len)) {
+          RecordCand(CandP2, P1Len);
         }
+      }
+      if (Found && !AmbiguousTie) {
+        OutPage2BasePC = BestP2;
+        return true;
       }
     }
   }
