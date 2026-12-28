@@ -15013,7 +15013,24 @@ int main() {
                           const FrontendPCRebindPolicy StrictPol68 {false, false, false, false};
                           struct InlRec68 {
                             size_t BinIdx {0}; uint64_t EOff {0};
+                            uint32_t OrigMarkers {0}; uint32_t OrigOps {0};
+                            uint32_t OrigDecInsns {0}; uint32_t OrigSpanBytes {0};
+                            uint32_t OrigReads {0}; uint32_t OrigMarkerCount {0};
+                            uint32_t OrigMarkerFlags {0};
                             std::vector<uint8_t> RefWasm;
+                          };
+                          auto CountMarkersAndOps68 = [](const FEXCore::IR::IRListView& V, uint32_t& OutMarkers, uint32_t& OutOps) {
+                            OutMarkers = 0U;
+                            OutOps = 0U;
+                            for (auto [BN, BH] : V.GetBlocks()) {
+                              (void)BH;
+                              for (auto [EN, EO] : V.GetCode(BN)) {
+                                (void)EN;
+                                if (!EO) { continue; }
+                                ++OutOps;
+                                if (EO->Op == FEXCore::IR::IROps::OP_GUESTOPCODE) { ++OutMarkers; }
+                              }
+                            }
                           };
                           std::vector<InlRec68> InlList;
                           size_t InlEval = 0U, InlFullyInSpan = 0U, InlSound = 0U, InlFailClosed = 0U;
@@ -15103,10 +15120,16 @@ int main() {
                               MA.DecodedInstructions = static_cast<uint32_t>(GA.TotalInstructions);
                               MA.DecodedBytes = 4096U; MA.ExactExceptionBoundaryPC = EA + Sp.Page1SpanBytes;
                               MA.PageAuthFlags = 0x5ULL; MA.CodePageEpoch = 468ULL; MA.SessionId = 4680ULL;
+                              uint32_t OMk = 0U, OOps = 0U;
+                              CountMarkersAndOps68(*GA.IRView, OMk, OOps);
+                              MA.VerifiedSnapshotReads = Sp.Page1SpanBytes + Sp.Page2SpanBytes;
+                              MA.VerifiedMarkerCount = OMk;
+                              MA.SnapshotMarkerFlags = 0x1U;
                               CHECK(InlRawA.RecordExactFrontendView(KA, *GA.IRView, MA));
                               CHECK(InlLZA.RecordExactFrontendView(KA, *GA.IRView, MA));
                               ++InlSound;
-                              InlList.push_back({BI, EOff, {}});
+                              InlList.push_back({BI, EOff, OMk, OOps, MA.DecodedInstructions, Sp.Page1SpanBytes,
+                                                 MA.VerifiedSnapshotReads, MA.VerifiedMarkerCount, MA.SnapshotMarkerFlags, {}});
                             }
                             Ctx68->DestroyThread(Thr68); Ctx68.reset();
                             munmap(PA, B.MapLen); munmap(PB, B.MapLen);
@@ -15122,12 +15145,16 @@ int main() {
                           InlRawB.SetEnableInMemoryLZ(false);
                           ColdProbeFallbackReuseSession InlLZB(1024U, 16ULL * 1024ULL * 1024ULL);
                           InlLZB.SetEnableInMemoryLZ(true);
+                          ColdProbeFallbackReuseSession InlHotB(1024U, 16ULL * 1024ULL * 1024ULL);
+                          InlHotB.SetEnableInMemoryLZ(true);
+                          InlHotB.SetHotDecodedCapacity(256U);
                           size_t II = 0U;
                           CHECK(InlRawB.ImportBatch(InlWire.data(), InlWire.size(), &II, 4680ULL) && II == InlSound);
                           CHECK(InlLZB.ImportBatch(InlWire.data(), InlWire.size(), &II, 4680ULL) && II == InlSound);
+                          CHECK(InlHotB.ImportBatch(InlWire.data(), InlWire.size(), &II, 4680ULL) && II == InlSound);
 
                           double InlPureSum = 0.0, InlRawSum = 0.0, InlLZSum = 0.0;
-                          size_t InlExact = 0U;
+                          size_t InlExact = 0U, InlMarkerExact = 0U;
                           auto WasmEq68 = [](const auto& A, const std::vector<uint8_t>& B) {
                             return A.size() == B.size() && (B.empty() || std::memcmp(A.data(), B.data(), B.size()) == 0);
                           };
@@ -15215,7 +15242,34 @@ int main() {
                                 CHECK(InlLZB.TryReuseByContentBlindDifferentPCView(KBList[J], S68, OM68, RR68, &InSpanPol68));
                                 auto W = FEXCore::CPU::CompileWasm64IR(
                                     S68.RestoreIRListView(), KBList[J].EntryPC, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
-                                if (Rnd == 0U) { CHECK(WasmEq68(W, InlList[Idxs[J]].RefWasm)); }
+                                if (Rnd == 0U) {
+                                  CHECK(WasmEq68(W, InlList[Idxs[J]].RefWasm));
+                                  const auto& IR = InlList[Idxs[J]];
+                                  uint32_t RMk = 0U, ROps = 0U;
+                                  CountMarkersAndOps68(S68.RestoreIRListView(), RMk, ROps);
+                                  const bool RawMetaOk =
+                                      (RMk == IR.OrigMarkers) && (ROps == IR.OrigOps) &&
+                                      (OM68.DecodedInstructions == IR.OrigDecInsns) &&
+                                      (OM68.DecodedBytes == 4096U) &&
+                                      (OM68.VerifiedSnapshotReads == IR.OrigReads) &&
+                                      (OM68.VerifiedMarkerCount == IR.OrigMarkerCount) &&
+                                      (OM68.SnapshotMarkerFlags == IR.OrigMarkerFlags) &&
+                                      (OM68.ExactExceptionBoundaryPC == KBList[J].EntryPC + IR.OrigSpanBytes);
+                                  // Verify HotTier round-trip (1st decode -> promote, 2nd hit) preserves identical markers + metadata!
+                                  CHECK(InlHotB.TryReuseByContentBlindDifferentPCView(KBList[J], S68, OM68, RR68, &InSpanPol68));
+                                  CHECK(InlHotB.TryReuseByContentBlindDifferentPCView(KBList[J], S68, OM68, RR68, &InSpanPol68));
+                                  uint32_t HMk = 0U, HOps = 0U;
+                                  CountMarkersAndOps68(S68.RestoreIRListView(), HMk, HOps);
+                                  const bool HotMetaOk =
+                                      (HMk == IR.OrigMarkers) && (HOps == IR.OrigOps) &&
+                                      (OM68.DecodedInstructions == IR.OrigDecInsns) &&
+                                      (OM68.DecodedBytes == 4096U) &&
+                                      (OM68.VerifiedSnapshotReads == IR.OrigReads) &&
+                                      (OM68.VerifiedMarkerCount == IR.OrigMarkerCount) &&
+                                      (OM68.SnapshotMarkerFlags == IR.OrigMarkerFlags) &&
+                                      (OM68.ExactExceptionBoundaryPC == KBList[J].EntryPC + IR.OrigSpanBytes);
+                                  if (RawMetaOk && HotMetaOk) { ++InlMarkerExact; }
+                                }
                               }
                               InlLZSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TL).count() / 1e6;
                             }
@@ -15438,12 +15492,29 @@ int main() {
                                            !ColdFrontendReuseCache::IsKeyViewWellFormed(KW6) &&
                                            !ColdFrontendReuseCache::IsKeyViewWellFormed(KW7);
                           }
+                          // 3-round clean cold ImportBatch(BPLZ5K) measurement for Z3 W470!
+                          double Imp4664MinMs = 1e9;
+                          for (int R70 = 0; R70 < 3; ++R70) {
+                            ColdProbeFallbackReuseSession Proc70(kMaxE5K, kMaxB5K);
+                            Proc70.SetEnableInMemoryLZ(true);
+                            size_t Imp70 = 0U;
+                            auto T70 = Clock54::now();
+                            CHECK(Proc70.ImportBatch(BPLZ5K.data(), BPLZ5K.size(), &Imp70, 4611ULL) && Imp70 == Sess5K.Size());
+                            const double Ms70 = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T70).count() / 1e6;
+                            if (Ms70 < Imp4664MinMs) { Imp4664MinMs = Ms70; }
+                          }
                           std::printf("[PASS] Z3 W469 FastLz77AndBitnessSafety: deser_mbps=%.1f rebind_lz_us=%.2f w467_ro_lz_saved_pct=%.1f w468_ro_lz_saved_pct=%.1f cross_bitness_ok=%d cross_bitness_false_hits=%zu wrap_reject_ok=%d adv_cases=%zu/%zu mixed_format_ok=%d steady_allocs=0\n",
                                       DeserMBps, RebindUs58, OutW467RoLZPct, ILZPct,
                                       CrossBitOk ? 1 : 0, CrossBitFalseHits,
                                       WrapRejectOk ? 1 : 0, AdvLZOk, kAdvLZTotal, Mixed5Ok ? 1 : 0);
+                          std::printf("[PASS] Z3 W470 FastImportAndInSpanMarkerAudit: import_4664_ms=%.2f import_4664_3r_min_ms=%.2f max_chunk_deser_ms=%.2f deser_mbps=%.1f ser_ms=%.2f inspan_marker_exact=%zu/%zu cross_bitness_ok=%d wrap_reject_ok=%d blob_pool_leaks=%zu adv_cases=%zu/%zu mixed_format_ok=%d steady_allocs=0\n",
+                                      Deser5KMs, Imp4664MinMs, MaxChunkDeser6K, DeserMBps, Ser5KMs,
+                                      InlMarkerExact, InlSound,
+                                      CrossBitOk ? 1 : 0, WrapRejectOk ? 1 : 0,
+                                      Leaks6K, AdvLZOk, kAdvLZTotal, Mixed5Ok ? 1 : 0);
                           std::fflush(stdout);
                           CHECK(CrossBitOk && CrossBitFalseHits == 0U && WrapRejectOk &&
+                                InlMarkerExact == InlSound && Leaks6K == 0U &&
                                 AdvLZOk == kAdvLZTotal && Mixed5Ok);
                         }
                       }
