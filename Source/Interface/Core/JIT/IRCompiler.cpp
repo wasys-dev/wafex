@@ -17167,6 +17167,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         };
       }
 #endif
+      // Post-RA OP_CONSTANT defines a register. Treat it as a barrier even
+      // if only the later consumer uses the value. OP_INLINECONSTANT, by
+      // contrast, is encoded at its use and has no local to initialize.
+      const auto IsFusionMarker = [&](IR::IROps Op, size_t Index) {
+        return Op == IR::IROps::OP_GUESTOPCODE || Op == IR::IROps::OP_INLINECONSTANT ||
+               Op == IR::IROps::OP_INVALIDATEFLAGS || (Index < DeadFlagSkip.size() && DeadFlagSkip[Index]);
+      };
       switch (IROp->Op) {
       case IR::IROps::OP_BEGINBLOCK:
       case IR::IROps::OP_ENDBLOCK:
@@ -17669,9 +17676,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             size_t K = Start;
             while (K < BlockOps.size()) {
               const auto NOp = BlockOps[K].second->Op;
-              if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                  NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
-                  (K < DeadFlagSkip.size() && DeadFlagSkip[K])) {
+              if (IsFusionMarker(NOp, K)) {
                 ++K;
                 continue;
               }
@@ -18312,9 +18317,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           size_t NextIdx = ProducerIdx + 1;
           while (NextIdx < BlockOps.size()) {
             const auto NOp = BlockOps[NextIdx].second->Op;
-            if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
-                (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
+            if (IsFusionMarker(NOp, NextIdx)) {
               ++NextIdx;
               continue;
             }
@@ -18399,9 +18402,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           size_t NextIdx = CurOpIndex + 1;
           while (NextIdx < BlockOps.size()) {
             const auto NOp = BlockOps[NextIdx].second->Op;
-            if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
-                (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
+            if (IsFusionMarker(NOp, NextIdx)) {
               ++NextIdx;
               continue;
             }
@@ -18466,9 +18467,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           size_t NextIdx = CurOpIndex + 1;
           while (NextIdx < BlockOps.size()) {
             const auto NOp = BlockOps[NextIdx].second->Op;
-            if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
-                (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
+            if (IsFusionMarker(NOp, NextIdx)) {
               ++NextIdx;
               continue;
             }
@@ -18559,9 +18558,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             for (size_t Back = CurOpIndex; Back > 0; --Back) {
               const size_t Idx = Back - 1;
               const auto* BH = BlockOps[Idx].second;
-              if (BH->Op == IR::IROps::OP_GUESTOPCODE || BH->Op == IR::IROps::OP_INLINECONSTANT ||
-                  BH->Op == IR::IROps::OP_CONSTANT || BH->Op == IR::IROps::OP_INVALIDATEFLAGS ||
-                  (Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx])) {
+              if (IsFusionMarker(BH->Op, Idx)) {
                 continue;
               }
               if (BH->Op == IR::IROps::OP_AND || BH->Op == IR::IROps::OP_ANDWITHFLAGS) {
@@ -18588,9 +18585,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             bool SafeSkip = true;
             for (; NextIdx < BlockOps.size() && NextIdx <= CurOpIndex + 8; ++NextIdx) {
               const auto NOp = BlockOps[NextIdx].second->Op;
-              if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
-                (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
+              if (IsFusionMarker(NOp, NextIdx)) {
                 continue;
               }
               if (NOp == IR::IROps::OP_AND) {
@@ -18808,9 +18803,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           size_t NextIdx = CurOpIndex + 1;
           while (NextIdx < BlockOps.size()) {
             const auto NOp = BlockOps[NextIdx].second->Op;
-            if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
-                (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
+            if (IsFusionMarker(NOp, NextIdx)) {
               ++NextIdx;
               continue;
             }
@@ -18916,9 +18909,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           size_t NextIdx = CurOpIndex + 1;
           while (NextIdx < BlockOps.size()) {
             const auto NOp = BlockOps[NextIdx].second->Op;
-            if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
-                (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
+            if (IsFusionMarker(NOp, NextIdx)) {
               ++NextIdx;
               continue;
             }
@@ -19008,9 +18999,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             size_t NextIdx = CurOpIndex + 1;
             while (NextIdx < BlockOps.size()) {
               const auto NOp = BlockOps[NextIdx].second->Op;
-              if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                  NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
-                  (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
+              if (IsFusionMarker(NOp, NextIdx)) {
                 ++NextIdx;
                 continue;
               }
@@ -19196,9 +19185,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             bool SafeSkip = true;
             for (; NextIdx < BlockOps.size() && NextIdx <= CurOpIndex + 8; ++NextIdx) {
               const auto NOp = BlockOps[NextIdx].second->Op;
-              if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
-                (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
+              if (IsFusionMarker(NOp, NextIdx)) {
                 continue;
               }
               if (NOp == IR::IROps::OP_AND) {

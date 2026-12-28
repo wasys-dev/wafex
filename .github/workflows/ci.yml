@@ -422,6 +422,7 @@ jobs:
           node test/snapshot-span-aliases.mjs --pkg "$pkg" --out "$RUNNER_TEMP/checks/aliases.json"
           node test/mem32-snapshot-smoke.mjs --pkg "$pkg"
           node test/snapshot-call-budget.mjs "$pkg/compiler.wasm"
+          node test/snapshot-shift-constant.mjs "$pkg/compiler.wasm"
           git rev-parse HEAD > "$pkg/revisions.txt"
           git -C External/FEX rev-parse HEAD >> "$pkg/revisions.txt"
           python3 scripts/snapshot-ci/package-inputs.py /tmp/wafex-wasm64-build "$pkg"
