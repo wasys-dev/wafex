@@ -79,6 +79,10 @@ try {
     assert.equal(first.relocatablePC?.multiExit, true, hex);
     assert.equal(first.relocatablePC.exitMinOffset, minExit, hex);
     assert.equal(first.relocatablePC.exitMaxOffset, maxExit, hex);
+    if (!first.block.equals(second.block)) {
+      console.error('LINKED_PC_DIFF_A '+first.block.toString('base64'));
+      console.error('LINKED_PC_DIFF_B '+second.block.toString('base64'));
+    }
     assert.deepEqual(first.block, second.block, 'independent multi-block compilation: '+hex);
     assert(canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {memoryPages:1, ...flags}));
     assert(!canReuseLinkedGuestPC({...first.relocatablePC, exitMaxOffset:4095n}, bytes, b, bytes, {memoryPages:1, ...flags}));
