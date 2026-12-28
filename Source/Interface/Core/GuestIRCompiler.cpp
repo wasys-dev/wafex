@@ -336,6 +336,7 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   const bool PostDispatchSnapshot = IsPost && dispatch_snapshot();
   const bool EmitPostSnapshotMarkers = EmitSnapshotMarkers && PostDispatchSnapshot && memory_snapshot();
+  const bool EmitPreSnapshotMarkers = EmitSnapshotMarkers && !IsPost && memory_snapshot();
   const bool RecordPostSnapshotOperations = PostDispatchSnapshot && report_snapshot_operations();
   // Track only the flag writers admitted by the straight-line memory
   // profile. FEX normalizes carry at ordinary exits, after a possible miss.
@@ -349,6 +350,13 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
       (void)CodeNode;
       ++TotalOps;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
+      if (EmitPreSnapshotMarkers && Op->Op == FEXCore::IR::OP_GUESTOPCODE &&
+          !(ExpectedDecoded && EmittedMarkers == ExpectedDecoded &&
+            IsDanglingExitMarker(IR, BlockNode, CodeNode))) {
+        // Pre-RA has no post-allocation carry normalization.
+        record_snapshot_marker(IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode)->GuestEntryOffset, false);
+        ++EmittedMarkers;
+      }
       if (EmitPostSnapshotMarkers) {
         switch (Op->Op) {
         case FEXCore::IR::OP_ANDWITHFLAGS:
@@ -911,31 +919,20 @@ struct GuestIRCompiler::Impl {
         if (OutPreRAPayload) {
           *OutPreRAPayload = std::move(ProbeCtx.PayloadBytes);
         }
-        if (OutTelemetry) {
-          CollectIRTelemetry(*Generated.IRView, *OutTelemetry, false, OutDecodedInsns, false);
-          OutTelemetry->PostRA = false;
-        }
+        bool EmitMarkers = false;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
         if (memory_snapshot()) {
           set_snapshot_decoded_end(ProbeCtx.DecodedBytes);
-          uint32_t EmittedMarkers = 0u;
-          for (auto [BlockNode, BlockHeader] : Generated.IRView->GetBlocks()) {
-            (void)BlockHeader;
-            for (auto [CodeNode, Op] : Generated.IRView->GetCode(BlockNode)) {
-              if (Op->Op == FEXCore::IR::OP_GUESTOPCODE) {
-                if (OutDecodedInsns != 0u && EmittedMarkers == OutDecodedInsns &&
-                    IsDanglingExitMarker(*Generated.IRView, BlockNode, CodeNode)) {
-                  break;
-                }
-                record_snapshot_marker(
-                    Generated.IRView->GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode)->GuestEntryOffset,
-                    false);
-                ++EmittedMarkers;
-              }
-            }
-          }
+          EmitMarkers = true;
         }
 #endif
+        if (OutTelemetry) {
+          CollectIRTelemetry(*Generated.IRView, *OutTelemetry, false, OutDecodedInsns, EmitMarkers);
+          OutTelemetry->PostRA = false;
+        } else if (EmitMarkers) {
+          IRPassTelemetry Scratch {};
+          CollectIRTelemetry(*Generated.IRView, Scratch, false, OutDecodedInsns, true);
+        }
         return true;
       }
       if (!Generated.IRView || !Generated.IRView->PostRA()) {
@@ -1830,13 +1827,17 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       Result.PreRARejectOpName = std::move(BuiltinCtx.RejectOpName);
     }
     if (Result.Telemetry.ShortCircuitedBeforeRA) {
-#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
-      if (auto* Dest = snapshot_cold_destination(); Dest != nullptr) {
-        *Dest = PreRAPayload;
-      }
-#endif
       Result.Success = true;
       Result.ShortCircuitedBeforeRA = true;
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+      // The snapshot entry consumes its explicit destination, not the result
+      // payload. Transfer ownership once; ordinary callers still receive the
+      // complete payload in GuestIRCompileResult.
+      if (auto* Dest = snapshot_cold_destination(); Dest != nullptr) {
+        *Dest = std::move(PreRAPayload);
+        return Result;
+      }
+#endif
       Result.PreRAPayloadBytes = std::move(PreRAPayload);
       return Result;
     }
