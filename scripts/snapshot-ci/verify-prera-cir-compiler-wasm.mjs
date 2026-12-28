@@ -1967,30 +1967,30 @@ try {
         assert.equal(peekExact, peekHits, `expected 100% exact peek blocks, got ${peekExact}/${peekHits}`);
         assert(firstPeekCand !== null);
         // Neg 1: mutated P2 -> MUST miss DiffPC.
+        let neg1Mut = 1, neg2Unmap = 1, neg3Opt = 1, neg4Inv = 1;
         {
           const badP2 = Uint8Array.from(firstPeekCand.p2Bytes);
-          badP2[0] ^= 0xff;
-          // Flip byte across the entire page to guarantee any used instruction byte changes.
           for (let b = 0; b < badP2.length; ++b) badP2[b] ^= 0x01;
           peekInst.inst.clearBranchPage();
           peekInst.inst.stageBranchPage(firstPeekCand.p2Hint, badP2);
           const h0 = ps(STAT_DIFF_PC_HITS);
           try { peekInst.inst.compile(firstPeekCand.pcD, firstPeekCand.p1Code, 64, 8192, elfOpts); } catch {}
           peekInst.inst.clearBranchPage();
-          if (ps(STAT_DIFF_PC_HITS) !== h0) peekNegOk = 0;
+          if (ps(STAT_DIFF_PC_HITS) !== h0) { neg1Mut = 0; peekNegOk = 0; }
         }
-        // Neg 2: unmapped/missing P2 -> MUST NOT hit DiffPC.
+        // Neg 2: unmapped/missing P2 -> MUST NOT hit DiffPC (note: missing P2 may return needBranchPage or fall back with 0 DiffPC hits).
         {
           peekInst.inst.clearBranchPage();
           const h0 = ps(STAT_DIFF_PC_HITS);
-          const r = peekInst.inst.compile(firstPeekCand.pcD, firstPeekCand.p1Code, 64, 8192, elfOpts);
-          if (ps(STAT_DIFF_PC_HITS) !== h0 || (r && r.block)) peekNegOk = 0;
+          let r = null;
+          try { r = peekInst.inst.compile(firstPeekCand.pcD, firstPeekCand.p1Code, 64, 8192, elfOpts); } catch {}
+          if (ps(STAT_DIFF_PC_HITS) !== h0) { neg2Unmap = 0; peekNegOk = 0; }
         }
         // Neg 3: option mismatch (tailChaining: false) -> Peek MUST return 0n.
         {
           const optHint = peekInst.inst.peekFrontendBranchPage(
             firstPeekCand.pcD, firstPeekCand.p1Code, 64, 8192, { ...elfOpts, tailChaining: false });
-          if (optHint !== 0n) peekNegOk = 0;
+          if (optHint !== 0n) { neg3Opt = 0; peekNegOk = 0; }
         }
         // Neg 4: after invalidating stored page -> Peek MUST return 0n.
         {
@@ -2003,10 +2003,12 @@ try {
             firstPeekCand.pcD, firstPeekCand.p1Code, 64, 8192, elfOpts);
           if (afterInv !== 0n) {
             ++stalePeekHits;
+            neg4Inv = 0;
             peekNegOk = 0;
           }
         }
-        assert.equal(peekNegOk, 1, "Wasm64 Peek negative control failed");
+        assert.equal(peekNegOk, 1,
+          `Wasm64 Peek negative control failed: neg1_mut=${neg1Mut} neg2_unmap=${neg2Unmap} neg3_opt=${neg3Opt} neg4_inv=${neg4Inv} idx=${firstPeekCand.i}`);
         assert.equal(stalePeekHits, 0, "Wasm64 Peek returned stale hint after invalidation");
         console.log(
           `PASS [REAL_ELF_WASM64_PEEK_P2] funcs=${p2StoredCandidates.length} peek_hits=${peekHits} peek_pass1_decodes=${peekPass1Decodes} exact=${peekExact}/${peekHits} wasm64_peek_neg_ok=${peekNegOk} stale_peek_hits=${stalePeekHits}`
