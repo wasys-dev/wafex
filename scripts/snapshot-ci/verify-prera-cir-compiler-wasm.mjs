@@ -1772,9 +1772,10 @@ try {
         hotPop.inst.preRAColdControl(CTRL_RESET, 0n);
         for (let k = 0; k < hot64Ids.length; ++k) {
           const i = hot64Ids[k];
-          const pc = hotPopBase + BigInt(k) * 0x10000n + 0x100n;
+          const pc = hotPopBase + BigInt(k) * 0x10000n + (realElf500[i].va & 0xfffn);
           const r = hotPop.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
-          assert(r && r.block && WebAssembly.validate(r.block));
+          assert(r && r.block && WebAssembly.validate(r.block),
+            `HotTier populate failed at k=${k} idx=${i} va=0x${realElf500[i].va.toString(16)} res=${JSON.stringify(r)}`);
         }
         const exp = hotPop.inst.exportFrontendBatchBlobPoolLZSince(0n);
         hotBlob = exp.blob;
@@ -1803,7 +1804,7 @@ try {
           const t0 = performance.now();
           for (let k = 0; k < hot64Ids.length; ++k) {
             const i = hot64Ids[k];
-            const pc = base + BigInt(k) * 0x10000n + 0x100n;
+            const pc = base + BigInt(k) * 0x10000n + (realElf500[i].va & 0xfffn);
             const r = inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
             assert(r && r.block && WebAssembly.validate(r.block));
             if (blocks) blocks.push(Buffer.from(r.block));
@@ -1846,9 +1847,10 @@ try {
         assert(hotEntries <= 64, `expected hot_entries <= 64, got ${hotEntries}`);
         // Invalidate one page and verify HotTier serves 0 stale hits.
         let staleHits = 0;
-        const invPc = 0xf8000100n;
         const invIdx = hot64Ids[0];
-        hot64.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, hotPopBase + 0x100n);
+        const invOff = realElf500[invIdx].va & 0xfffn;
+        const invPc = 0xf8000000n + invOff;
+        hot64.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, hotPopBase + invOff);
         const hBefore = Number(hot64.inst.preRAColdStats(STAT_HOT_HITS));
         const invOut = hot64.inst.compile(invPc, realElf500[invIdx].code, 64, 8192, elfOpts);
         assert(invOut && invOut.block && WebAssembly.validate(invOut.block));
