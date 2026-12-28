@@ -1139,6 +1139,16 @@ int main() {
             Tag, BlkHdr / 1e6, P.IrEmitOpLoopNs / 1e6, P.IrEmitEpilogueNs / 1e6,
             P.IrEmitHelpersNs / 1e6, P.IrEmitFinishNs / 1e6);
         std::printf(
+            "REAL_ELF_OPLOOP tag=%s span=%.2f post=%.2f mem=%.2f(%llu) ctx=%.2f(%llu) "
+            "alu=%.2f(%llu) br=%.2f(%llu) vec=%.2f(%llu) other=%.2f(%llu)\n",
+            Tag, P.OpLoopSpanNs / 1e6, P.OpLoopPostNs / 1e6,
+            P.OpLoopEmitMemNs / 1e6, (unsigned long long)P.OpLoopCntMem,
+            P.OpLoopEmitCtxNs / 1e6, (unsigned long long)P.OpLoopCntCtx,
+            P.OpLoopEmitAluNs / 1e6, (unsigned long long)P.OpLoopCntAlu,
+            P.OpLoopEmitBrNs / 1e6, (unsigned long long)P.OpLoopCntBr,
+            P.OpLoopEmitVecNs / 1e6, (unsigned long long)P.OpLoopCntVec,
+            P.OpLoopEmitOtherNs / 1e6, (unsigned long long)P.OpLoopCntOther);
+        std::printf(
             "REAL_ELF_PASSES tag=%s x87=%.2f vec=%.2f memeff=%.2f smc=%.2f localctx=%.2f "
             "deadflagalu=%.2f alg=%.2f flagsel=%.2f ctxacc=%.2f\n",
             Tag,
@@ -1154,6 +1164,20 @@ int main() {
 
       const ProfileResult Sb = RunProfile("SB32", 32u, false, 5);
       const ProfileResult Mb = RunProfile("MB64", 64u, true, 5);
+      // Verify 276/276 real GCC functions compile cleanly with stub CPUID/SoftFloatCompare imports.
+      Compiler.SetHostStubSysImportsForTest(true);
+      size_t Ok276 = 0;
+      for (size_t I = 0; I < Funcs.size(); ++I) {
+        const auto& F = Funcs[I];
+        const auto R = Compiler.CompileRegion(
+            FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
+            32u, false, 4, /*EnableTailChaining=*/true, {},
+            Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, false);
+        if (R.Success && R.DecodedInstructions > 0u && !R.WasmModuleBytes.empty()) ++Ok276;
+      }
+      Compiler.SetHostStubSysImportsForTest(false);
+      std::printf("REAL_ELF_ALL276 ok=%zu/%zu\n", Ok276, Funcs.size());
+      CHECK(Ok276 == Funcs.size());
       constexpr uint64_t RefSbDigest = 0xb6e2213b1b86e144ULL;
       constexpr uint64_t RefMbDigest = 0xbedf241bcde50bfdULL;
       constexpr double RefSbMs = 37.75;

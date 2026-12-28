@@ -48,6 +48,22 @@ struct CompilePhaseProfile {
   uint64_t IrEmitEpilogueNs {0};
   uint64_t IrEmitHelpersNs {0};
   uint64_t IrEmitFinishNs {0};
+  // Z2 W529 sub-breakdown of IrEmitOpLoopNs:
+  uint64_t OpLoopSpanNs {0};
+  uint64_t OpLoopMxcsrNs {0};
+  uint64_t OpLoopPostNs {0};
+  uint64_t OpLoopEmitMemNs {0};
+  uint64_t OpLoopEmitCtxNs {0};
+  uint64_t OpLoopEmitAluNs {0};
+  uint64_t OpLoopEmitBrNs {0};
+  uint64_t OpLoopEmitVecNs {0};
+  uint64_t OpLoopEmitOtherNs {0};
+  uint64_t OpLoopCntMem {0};
+  uint64_t OpLoopCntCtx {0};
+  uint64_t OpLoopCntAlu {0};
+  uint64_t OpLoopCntBr {0};
+  uint64_t OpLoopCntVec {0};
+  uint64_t OpLoopCntOther {0};
 };
 
 CompilePhaseProfile* ActiveCompilePhaseProfile() noexcept;

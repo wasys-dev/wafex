@@ -139,6 +139,10 @@ public:
   // Wafex::ColdIR::ExportPreRAToCIR3 inside the boundary-guarded Pre-RA hook.
   void SetPreRACir3Mode(const PreRACir3ModeOptions& Options) noexcept;
 
+  // Test-only (default OFF): import stub WafexCPUID / WafexSoftFloatCompare on
+  // non-snapshot host builds so real-ELF64 profilers compile all 276/276 functions.
+  void SetHostStubSysImportsForTest(bool Enable) noexcept;
+
   // Opt-in (default OFF) ColdFrontendReuseCache attachment for storing verified
   // single-block fallback artifacts on Pre-RA decline (exact-match, one-shot).
   void SetColdFrontendReuseCache(ColdFrontendReuseCache* Cache,

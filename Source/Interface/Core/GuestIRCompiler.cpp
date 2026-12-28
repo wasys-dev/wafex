@@ -465,6 +465,7 @@ struct GuestIRCompiler::Impl {
   void* PreRAProbeUserData {nullptr};
 #if WAFEX_HAS_PRERA_CIR3_E2E
   PreRACir3ModeOptions PreRACir3Mode {};
+  bool HostStubSysImportsForTest {false};
   ColdFrontendReuseCache* ReuseCache {nullptr};
   ColdProbeFallbackReuseSession* ReuseSession {nullptr};
   uint64_t ReuseSessionId {1u};
@@ -1507,6 +1508,13 @@ void GuestIRCompiler::SetPreRACir3Mode(const PreRACir3ModeOptions& Options) noex
 #endif
 }
 
+void GuestIRCompiler::SetHostStubSysImportsForTest(bool Enable) noexcept {
+  if (!Impl_) {
+    return;
+  }
+  Impl_->HostStubSysImportsForTest = Enable;
+}
+
 void GuestIRCompiler::SetColdFrontendReuseCache(ColdFrontendReuseCache* Cache,
                                                 uint64_t SessionId,
                                                 uint64_t CodePageEpoch,
@@ -1826,6 +1834,21 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       Imports.ResolveTailTarget = *ResolveIdx;
       Imports.DirectFunctionBaseIndex = *ResolveIdx + 1;
     }
+#if !defined(WAFEX_SNAPSHOT_COMPILER)
+    if (Impl_->HostStubSysImportsForTest) {
+      using CodeEmitter::ValType;
+      const uint32_t CpuidType = Builder.GetOrAddType({{ValType::I64, ValType::I64, ValType::I64}, {ValType::V128}});
+      const uint32_t SoftCmpType = Builder.GetOrAddType({{ValType::I64, ValType::I32, ValType::V128, ValType::V128}, {ValType::I64}});
+      if (const auto Idx = Builder.TryImportFunction("env", "WafexCPUID", CpuidType)) {
+        Imports.CPUID = *Idx;
+        Imports.DirectFunctionBaseIndex = *Idx + 1;
+      }
+      if (const auto Idx = Builder.TryImportFunction("env", "WafexSoftFloatCompare", SoftCmpType)) {
+        Imports.SoftFloatCompare = *Idx;
+        Imports.DirectFunctionBaseIndex = *Idx + 1;
+      }
+    }
+#endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     // Standalone ExternalMM routes syscalls through the kernel trap boundary;
     // never emit inline ThreadDispatchRemoveCodeEntry getpid shortcuts.
