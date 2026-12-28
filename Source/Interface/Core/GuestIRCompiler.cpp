@@ -55,6 +55,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <sys/mman.h>
 #include <unordered_map>
 #include <utility>
@@ -2421,10 +2422,15 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     const auto ModuleView = Builder.FinalizeWithGlobalsView({});
     Result.WasmModuleBytes.assign(ModuleView.begin(), ModuleView.end());
   } else {
+    // Z2 W533: Grow-only PrivateGlobals template (every entry is identical sentinel 0x100000000).
     thread_local std::vector<CodeEmitter::ModuleBuilder::GlobalDef> PrivateGlobals;
-    PrivateGlobals.assign(
-        Compilation.PrivateGlobalCount, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
-    const auto ModuleView = Builder.FinalizeWithGlobalsView(PrivateGlobals);
+    if (PrivateGlobals.size() < Compilation.PrivateGlobalCount) {
+      PrivateGlobals.resize(
+          Compilation.PrivateGlobalCount, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
+    }
+    const auto ModuleView = Builder.FinalizeWithGlobalsView(
+        std::span<const CodeEmitter::ModuleBuilder::GlobalDef>(
+            PrivateGlobals.data(), Compilation.PrivateGlobalCount));
     Result.WasmModuleBytes.assign(ModuleView.begin(), ModuleView.end());
   }
   if (CacheActive) {

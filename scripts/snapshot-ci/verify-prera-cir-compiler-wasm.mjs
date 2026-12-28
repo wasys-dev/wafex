@@ -1254,6 +1254,186 @@ try {
     instB.close();
   }
 
+  // 5b-w533. Real ELF64 (100 untouched GCC functions from libz.so.1 + libc.so.6)
+  //          across two separate real Node/V8 Wasm64 cir-compiler.wasm instances
+  //          (Inst A -> BlobPool export -> Cold Inst B import at shifted ASLR base,
+  //          samepc_hits=0, InMemLZ=1).
+  const extractElf64Funcs = (elfPath, maxCount) => {
+    let buf;
+    try {
+      buf = readFileSync(elfPath);
+    } catch {
+      return [];
+    }
+    if (buf.length < 64 || buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46 || buf[4] !== 2) {
+      return [];
+    }
+    const ePhoff = Number(buf.readBigUInt64LE(32));
+    const eShoff = Number(buf.readBigUInt64LE(40));
+    const ePhentsize = buf.readUInt16LE(54);
+    const ePhnum = buf.readUInt16LE(56);
+    const eShentsize = buf.readUInt16LE(58);
+    const eShnum = buf.readUInt16LE(60);
+    const loads = [];
+    for (let i = 0; i < ePhnum; ++i) {
+      const off = ePhoff + i * ePhentsize;
+      if (buf.readUInt32LE(off) !== 1) continue; // PT_LOAD
+      const pOffset = Number(buf.readBigUInt64LE(off + 8));
+      const pVaddr = buf.readBigUInt64LE(off + 16);
+      const pFilesz = Number(buf.readBigUInt64LE(off + 32));
+      loads.push({ pOffset, pVaddr, pFilesz });
+    }
+    const vaToFile = (va, sz) => {
+      for (const seg of loads) {
+        if (va >= seg.pVaddr && va + BigInt(sz) <= seg.pVaddr + BigInt(seg.pFilesz)) {
+          return seg.pOffset + Number(va - seg.pVaddr);
+        }
+      }
+      return -1;
+    };
+    const seen = new Set();
+    const out = [];
+    for (let s = 0; s < eShnum && out.length < maxCount; ++s) {
+      const sh = eShoff + s * eShentsize;
+      const shType = buf.readUInt32LE(sh + 4);
+      if (shType !== 11 && shType !== 2) continue; // SHT_DYNSYM / SHT_SYMTAB
+      const shOff = Number(buf.readBigUInt64LE(sh + 24));
+      const shSize = Number(buf.readBigUInt64LE(sh + 32));
+      const shEnt = Number(buf.readBigUInt64LE(sh + 56));
+      if (shEnt < 24) continue;
+      for (let e = 0; e + shEnt <= shSize && out.length < maxCount; e += shEnt) {
+        const eo = shOff + e;
+        const stInfo = buf[eo + 4];
+        const stShndx = buf.readUInt16LE(eo + 6);
+        const stValue = buf.readBigUInt64LE(eo + 8);
+        const stSize = Number(buf.readBigUInt64LE(eo + 16));
+        if ((stInfo & 0xf) !== 2 || stShndx === 0 || stSize < 12 || stSize > 512) continue;
+        if (seen.has(stValue)) continue;
+        const fo = vaToFile(stValue, stSize);
+        if (fo < 0 || fo + stSize > buf.length) continue;
+        seen.add(stValue);
+        out.push({ va: stValue, code: Uint8Array.from(buf.subarray(fo, fo + stSize)) });
+      }
+    }
+    return out;
+  };
+  const realElfFuncs = [
+    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libz.so.1", 50),
+    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libc.so.6", 100),
+  ].slice(0, 100);
+  if (realElfFuncs.length === 100) {
+    const ELF_BASE_A = 0x10000000n;
+    const ELF_BASE_B = 0x20000000n;
+    const elfOpts = { multiblock: true, tailChaining: true, branchPage: true };
+    const acceptedIdx = [];
+    let elfBlob;
+    let elfEntryCount = 0;
+    let elfSerMs = 0;
+    let instAMs = 0;
+    const instAElf = createSnapshotCompiler(trialMod, {
+      dispatch: true,
+      memoryProvider: "external",
+      externalProfile: "general",
+      mem32Table32: true,
+    });
+    try {
+      assert.equal(instAElf.setFrontendInMemoryLZ(true), 1);
+      assert.equal(instAElf.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+      instAElf.preRAColdControl(CTRL_RESET, 0n);
+      const tA0 = performance.now();
+      for (let i = 0; i < realElfFuncs.length; ++i) {
+        const pcA = ELF_BASE_A + BigInt(i) * 0x10000n + 0x100n;
+        try {
+          const r = instAElf.compile(pcA, realElfFuncs[i].code, 64, 8192, elfOpts);
+          if (r && r.block && WebAssembly.validate(r.block)) {
+            acceptedIdx.push(i);
+          }
+        } catch {
+          // Skip functions needing imports not stubbed in standalone cir-compiler.wasm (e.g. cpuid/fucomip).
+        }
+      }
+      instAMs = performance.now() - tA0;
+      const tS0 = performance.now();
+      const exp = instAElf.exportFrontendBatchBlobPoolSince(0n);
+      elfSerMs = performance.now() - tS0;
+      elfBlob = exp.blob;
+      elfEntryCount = exp.entryCount;
+    } finally {
+      instAElf.close();
+    }
+    const elfRefBlocks = [];
+    const elfVerifiedIdx = [];
+    let elfRefDecodes = 0;
+    let elfRefRa = 0;
+    const instBElfRef = createSnapshotCompiler(trialMod, {
+      dispatch: true,
+      memoryProvider: "external",
+      externalProfile: "general",
+      mem32Table32: true,
+    });
+    try {
+      assert.equal(instBElfRef.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+      instBElfRef.preRAColdControl(CTRL_RESET, 0n);
+      for (const i of acceptedIdx) {
+        const pcB = ELF_BASE_B + BigInt(i) * 0x10000n + 0x100n;
+        try {
+          const r = instBElfRef.compile(pcB, realElfFuncs[i].code, 64, 8192, elfOpts);
+          if (r && r.block && WebAssembly.validate(r.block)) {
+            elfVerifiedIdx.push(i);
+            elfRefBlocks.push(Buffer.from(r.block));
+          }
+        } catch {
+          // Skip any function failing fresh compile.
+        }
+      }
+      elfRefDecodes = Number(instBElfRef.preRAColdStats(STAT_TOTAL_DECODES));
+      elfRefRa = Number(instBElfRef.preRAColdStats(STAT_TOTAL_RA_RUNS));
+    } finally {
+      instBElfRef.close();
+    }
+    const instBElf = createSnapshotCompiler(trialMod, {
+      dispatch: true,
+      memoryProvider: "external",
+      externalProfile: "general",
+      mem32Table32: true,
+    });
+    try {
+      const elfStat = (m) => Number(instBElf.preRAColdStats(m));
+      assert.equal(instBElf.setFrontendInMemoryLZ(true), 1);
+      assert.equal(instBElf.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+      instBElf.preRAColdControl(CTRL_RESET, 0n);
+      const tD0 = performance.now();
+      const importedElf = instBElf.importFrontendBatch(elfBlob, 2n, false);
+      const elfDeserMs = performance.now() - tD0;
+      assert.equal(importedElf, elfEntryCount, `expected ${elfEntryCount} imported ELF64 entries, got ${importedElf}`);
+      let elfExact = 0;
+      const tB0 = performance.now();
+      for (let k = 0; k < elfVerifiedIdx.length; ++k) {
+        const i = elfVerifiedIdx[k];
+        const pcB = ELF_BASE_B + BigInt(i) * 0x10000n + 0x100n;
+        const r = instBElf.compile(pcB, realElfFuncs[i].code, 64, 8192, elfOpts);
+        assert(r && r.block && WebAssembly.validate(r.block));
+        assert.equal(Buffer.compare(Buffer.from(r.block), elfRefBlocks[k]), 0,
+          `REAL_ELF_WASM64_BLOBPOOL mismatch at idx=${i}`);
+        ++elfExact;
+      }
+      const instBMs = performance.now() - tB0;
+      const bElfDec = elfStat(STAT_TOTAL_DECODES);
+      const bElfRa = elfStat(STAT_TOTAL_RA_RUNS);
+      assert(elfVerifiedIdx.length >= 50, `expected >=50 real ELF64 functions, got ${elfVerifiedIdx.length}`);
+      assert(bElfDec < elfRefDecodes, `expected ELF64 instB_decode (${bElfDec}) < ref (${elfRefDecodes})`);
+      assert(bElfRa < elfRefRa, `expected ELF64 instB_ra (${bElfRa}) < ref (${elfRefRa})`);
+      const savedPct = instAMs > 0 ? ((instAMs - instBMs) / instAMs) * 100 : 0;
+      console.log(
+        `PASS [REAL_ELF_WASM64_BLOBPOOL] funcs=${realElfFuncs.length} accepted=${elfVerifiedIdx.length} exact=${elfExact}/${elfVerifiedIdx.length} blob_bytes=${elfBlob.byteLength} ser_ms=${elfSerMs.toFixed(2)} deser_ms=${elfDeserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instB_ms=${instBMs.toFixed(1)} instB_saved_pct=${savedPct.toFixed(1)} instB_decode=${bElfDec} instB_ra=${bElfRa}`
+      );
+    } finally {
+      instBElf.close();
+    }
+  } else {
+    console.log(`SKIP [REAL_ELF_WASM64_BLOBPOOL] found=${realElfFuncs.length}`);
+  }
+
   // 5. Ordinary linked-JIT compile-time micro-benchmark (Pre-RA/reuse OFF).
   compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
   const BENCH_FIXTURES = [

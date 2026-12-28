@@ -32,7 +32,7 @@ constexpr uint8_t kGuestXmmCount = 16u;
 constexpr uint8_t kCir3VecTempBase = 16u;
 static_assert(kCir3VecSlots == 24u);
 
-constexpr uint32_t kMaxFastSSA = 512u;
+constexpr uint32_t kMaxFastSSA = 1024u;
 constexpr uint32_t kMaxPreScanOps = 512u;
 constexpr size_t kFastMapCap = 16u;
 constexpr size_t kMaxCir3BufBytes = kCir3HeaderBytes + kCir3MaxRecords * kCir3RecordBytes;
@@ -1439,7 +1439,9 @@ template<bool AllowMultiBlock>
   RecordVec Records;
   auto Emit = [&](Cir3Op Op, uint8_t Width, uint8_t Dst, uint8_t Src, uint8_t Src2,
                   uint8_t FlagsMode, uint64_t Imm, uint16_t Reserved = 0u) noexcept -> const char* {
-    if (Op == Cir3Op::Load || Op == Cir3Op::Store || Op == Cir3Op::LoadScaled ||
+    if (Op == Cir3Op::Add || Op == Cir3Op::Sub || Op == Cir3Op::And ||
+        Op == Cir3Op::Or || Op == Cir3Op::Xor ||
+        Op == Cir3Op::Load || Op == Cir3Op::Store || Op == Cir3Op::LoadScaled ||
         Op == Cir3Op::StoreScaled || Op == Cir3Op::LoadTls || Op == Cir3Op::Bfe ||
         Op == Cir3Op::Bfi || Op == Cir3Op::SelectCc || Op == Cir3Op::Ctz ||
         Op == Cir3Op::Clz || Op == Cir3Op::RotateFlags || Op == Cir3Op::ShiftFlags ||
@@ -5816,9 +5818,7 @@ template<bool AllowMultiBlock>
     case FEXCore::IR::IROps::OP_WASMSHIFTALU: {
       const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmShiftALU>(CN);
       const auto W = AluSizeToWidth(IROp->Size);
-      const auto Src1 = ResolveSsaSlot(P->Src1);
-      const auto Src2 = ResolveSsaSlot(P->Src2);
-      if (!W || !Src1 || !Src2) {
+      if (!W) {
         return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmShiftALU");
       }
       const uint8_t MaxBits = static_cast<uint8_t>((*W) * 8u);
@@ -5841,18 +5841,50 @@ template<bool AllowMultiBlock>
       case 4: AluOp = Cir3Op::Xor; break;
       default: return Reject(Input.EntryRIP, "unsupported_alu_op", "WasmShiftALU");
       }
-      uint8_t Rhs = *Src2;
-      if (P->ShiftAmt != 0u) {
-        const auto ShTmp = AllocRawTemp();
-        if (!ShTmp) return Reject(Input.EntryRIP, "temp_slot_overflow", "WasmShiftALU");
-        if (const char* E = Emit(ShOp, *W, *ShTmp, *Src2, 0u, kCir3FlagImmMode, P->ShiftAmt); E) {
+      std::optional<uint8_t> Src1 = ResolveSsaSlot(P->Src1);
+      if (!Src1) {
+        const auto C1 = TryResolveConst(IR, P->Src1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmShiftALU");
+        Src1 = AllocRawTemp();
+        if (!Src1) return Reject(Input.EntryRIP, "temp_slot_overflow", "WasmShiftALU");
+        if (const char* E = Emit(Cir3Op::Const, *W, *Src1, 0u, 0u, kCir3FlagImmMode, C1->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, "WasmShiftALU");
         }
-        Rhs = *ShTmp;
+      }
+      uint8_t Rhs = 0u;
+      uint8_t AluFm = 0u;
+      uint64_t AluImm = 0u;
+      if (const auto Src2 = ResolveSsaSlot(P->Src2)) {
+        Rhs = *Src2;
+        if (P->ShiftAmt != 0u) {
+          const auto ShTmp = AllocRawTemp();
+          if (!ShTmp) return Reject(Input.EntryRIP, "temp_slot_overflow", "WasmShiftALU");
+          if (const char* E = Emit(ShOp, *W, *ShTmp, *Src2, 0u, kCir3FlagImmMode, P->ShiftAmt); E) {
+            return Reject(Input.EntryRIP, E, "WasmShiftALU");
+          }
+          Rhs = *ShTmp;
+        }
+      } else if (const auto C2 = TryResolveConst(IR, P->Src2, Input.EntryRIP)) {
+        const uint64_t Mask = WidthMask(*W);
+        uint64_t V = C2->Value & Mask;
+        if (P->ShiftAmt != 0u) {
+          if (P->ShiftKind == 0) {
+            V = (V << P->ShiftAmt) & Mask;
+          } else if (P->ShiftKind == 1) {
+            V = V >> P->ShiftAmt;
+          } else {
+            const uint64_t Sign = (V >> (MaxBits - 1u)) & 1u;
+            V = (V >> P->ShiftAmt) | (Sign ? ((Mask << (MaxBits - P->ShiftAmt)) & Mask) : 0ULL);
+          }
+        }
+        AluFm = kCir3FlagImmMode;
+        AluImm = V;
+      } else {
+        return Reject(Input.EntryRIP, "unsupported_alu_operand", "WasmShiftALU");
       }
       const auto Dst = AllocSsaTemp(CN);
       if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "WasmShiftALU");
-      if (const char* E = Emit(AluOp, *W, *Dst, *Src1, Rhs, 0u, 0u); E) {
+      if (const char* E = Emit(AluOp, *W, *Dst, *Src1, Rhs, AluFm, AluImm); E) {
         return Reject(Input.EntryRIP, E, "WasmShiftALU");
       }
       break;
@@ -5911,8 +5943,16 @@ template<bool AllowMultiBlock>
       default:
         return Reject(Input.EntryRIP, "unsupported_atomic_op", OpName);
       }
-      const auto Base = ResolveSsaSlot(Addr);
-      if (!Base) return Reject(Input.EntryRIP, "unsupported_atomic_addr", OpName);
+      std::optional<uint8_t> Base = ResolveSsaSlot(Addr);
+      if (!Base) {
+        const auto AddrC = TryResolveConst(IR, Addr, Input.EntryRIP);
+        if (!AddrC) return Reject(Input.EntryRIP, "unsupported_atomic_addr", OpName);
+        Base = AllocRawTemp();
+        if (!Base) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
+        if (const char* E = Emit(Cir3Op::Const, 8u, *Base, 0u, 0u, kCir3FlagImmMode, AddrC->Value); E) {
+          return Reject(Input.EntryRIP, E, OpName);
+        }
+      }
       uint8_t Fm = static_cast<uint8_t>(Kind << 4);
       uint8_t Src2Slot = 0u;
       uint64_t ImmVal = 0u;
@@ -5943,8 +5983,17 @@ template<bool AllowMultiBlock>
       }
       const auto* C = IR.GetOp<FEXCore::IR::IROp_CAS>(CN);
       const auto W = MemSizeToWidth(IROp->Size);
-      const auto Base = ResolveSsaSlot(C->Addr);
-      if (!W || !Base) return Reject(Input.EntryRIP, "unsupported_cas_operand", "CAS");
+      if (!W) return Reject(Input.EntryRIP, "unsupported_cas_operand", "CAS");
+      std::optional<uint8_t> Base = ResolveSsaSlot(C->Addr);
+      if (!Base) {
+        const auto AddrC = TryResolveConst(IR, C->Addr, Input.EntryRIP);
+        if (!AddrC) return Reject(Input.EntryRIP, "unsupported_cas_operand", "CAS");
+        Base = AllocRawTemp();
+        if (!Base) return Reject(Input.EntryRIP, "temp_slot_overflow", "CAS");
+        if (const char* E = Emit(Cir3Op::Const, 8u, *Base, 0u, 0u, kCir3FlagImmMode, AddrC->Value); E) {
+          return Reject(Input.EntryRIP, E, "CAS");
+        }
+      }
       std::optional<uint8_t> ExpSlot = ResolveSsaSlot(C->Expected);
       if (!ExpSlot) {
         const auto ExpC = TryResolveConst(IR, C->Expected, Input.EntryRIP);

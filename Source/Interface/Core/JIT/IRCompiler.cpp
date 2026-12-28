@@ -21653,7 +21653,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const auto BodyView = Function.Finish();
   fextl::vector<uint8_t> Body(BodyView.Data, BodyView.Data + BodyView.Size);
   const auto BranchHintSpan = Function.GetBranchHints();
-  fextl::vector<CodeEmitter::BranchHint> BranchHints(BranchHintSpan.begin(), BranchHintSpan.end());
+  fextl::vector<CodeEmitter::BranchHint> BranchHints;
+  if (!BranchHintSpan.empty()) {
+    BranchHints.assign(BranchHintSpan.begin(), BranchHintSpan.end());
+  }
   if (PhaseProf) {
     const uint64_t ProfEnd = PhaseProfileNowNs();
     const uint64_t FnIrSetup = PhaseProf->IrSetupAndScanNs - ProfPrevIrSetup;

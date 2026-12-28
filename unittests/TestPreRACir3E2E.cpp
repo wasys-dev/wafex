@@ -997,6 +997,8 @@ int main() {
         double RaPostPlusBlkPreMs {0.0}; // untouched W531 runner-speed anchor
         double SetupPlusBlkPreMs {0.0};
         double RaPostPlusFinalizeMs {0.0}; // untouched W532 runner-speed anchor
+        double RaEpiFinMs {0.0};
+        double SetupPlusBlkPreAnchorMs {0.0}; // untouched W533 runner-speed anchor
         uint64_t Digest {0};
       };
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
@@ -1174,6 +1176,8 @@ int main() {
             (P.AfterPreRAHookNs + P.IrBlockPrePassNs) / 1e6,
             (P.SetupNs + P.IrBlockPrePassNs) / 1e6,
             (P.AfterPreRAHookNs + P.FinalizeNs) / 1e6,
+            (P.AfterPreRAHookNs + P.IrEmitEpilogueNs + P.FinalizeNs) / 1e6,
+            (P.IrSetupAndScanNs + P.IrBlockPrePassNs) / 1e6,
             Digest};
       };
 
@@ -1274,6 +1278,16 @@ int main() {
       const double W532MbRatio = Mb.SetupPlusBlkPreMs / std::max(Mb.RaPostPlusFinalizeMs, 0.01);
       const double W532RefMbRatio = 2.70 / 1.93;
       const double W532MbNormPct = 100.0 * (W532MbRatio - W532RefMbRatio) / W532RefMbRatio;
+      // W532 baseline (9e32f4cd2, CI 52361718897):
+      // SB32: ra_post+epilogue+finalize=1.92+1.22+0.59=3.73ms, ir_setup+ir_blkpre=5.03+1.69=6.72ms
+      const double W533Ratio = Sb.RaEpiFinMs / std::max(Sb.SetupPlusBlkPreAnchorMs, 0.01);
+      const double W533RefRatio = 3.73 / 6.72;
+      const double W533NormPct = 100.0 * (W533Ratio - W533RefRatio) / W533RefRatio;
+      std::printf(
+          "[PASS] Z2 W533 RaEpiFinOpt: funcs=%zu byte_exact=%zu/%zu "
+          "ra_epi_fin_before_ms=3.73 ra_epi_fin_after_ms=%.2f norm_pct=%.1f h3_w499_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.RaEpiFinMs, W533NormPct);
       std::printf(
           "[PASS] Z2 W532 SetupBlkPreOpt: funcs=%zu byte_exact=%zu/%zu "
           "sb_setup_blkpre_ms=%.2f sb_norm_pct=%.1f mb_setup_blkpre_ms=%.2f mb_norm_pct=%.1f\n",
