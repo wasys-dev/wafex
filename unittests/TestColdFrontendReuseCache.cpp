@@ -637,6 +637,130 @@ void TestPcBloomNoFalseNegatives() {
   assert(!Cache.HasEntryForGuestPC(0x200000ULL + 63ULL * 0x1000ULL));
 }
 
+void TestDefaultCapacityNoSelfEvictionAnd64To64() {
+  static_assert(ColdFrontendReuseCache::kDefaultMaxEntries >= 512U);
+  ColdFrontendReuseCache Cache;
+  assert(Cache.Size() == 0U);
+  assert(Cache.Capacity() == ColdFrontendReuseCache::kDefaultMaxEntries);
+
+  // Store 380 distinct entries (Alpine boot filtered-store count) and confirm
+  // zero self-evictions and 100% hit rate under 32 -> 64 BudgetProof fallback.
+  constexpr uint64_t kCount = 380ULL;
+  for (uint64_t I = 0; I < kCount; ++I) {
+    auto K = MakeBaseKey();
+    K.EntryPC = 0x400000ULL + I * 0x40ULL;
+    K.BasePC = K.EntryPC;
+    K.RegionCodeSize = 4U;
+    K.DecodedBytes = 4U;
+    K.GuestBytes = {0x48, 0x89, 0xF8, 0xC3};
+    K.MaxInstructions = 32U;
+    K.BudgetContextSafe = true;
+    K.BudgetMemoryPages = 16ULL;
+    K.EnableMultiblock = false;
+    K.MultiblockClosed = true;
+    K.ReadOnlyMemory = true;
+    K.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+    auto A = MakeBaseArtifact();
+    A.DecodedInstructions = 2U;
+    A.DecodedBytes = 4U;
+    A.ExactExceptionBoundaryPC = K.EntryPC + 3ULL;
+    A.WasPostRA = true;
+    A.HasTrailingPartialInsn = false;
+    A.MultiblockClosed = true;
+    A.ProducerMaxInstructions = 32U;
+    A.Payload = {static_cast<uint8_t>(I & 0xFFU), static_cast<uint8_t>((I >> 8) & 0xFFU)};
+    assert(Cache.Store(K, A));
+    assert(Cache.HasEntryForGuestPC(K.EntryPC));
+  }
+  assert(Cache.Size() == kCount);
+  assert(Cache.Stats().Evictions == 0ULL);
+
+  for (uint64_t I = 0; I < kCount; ++I) {
+    auto Q = MakeBaseKey();
+    Q.EntryPC = 0x400000ULL + I * 0x40ULL;
+    Q.BasePC = Q.EntryPC;
+    Q.RegionCodeSize = 4U;
+    Q.DecodedBytes = 4U;
+    Q.GuestBytes = {0x48, 0x89, 0xF8, 0xC3};
+    Q.MaxInstructions = 64U;
+    Q.BudgetContextSafe = true;
+    Q.BudgetMemoryPages = 16ULL;
+    Q.EnableMultiblock = true;
+    Q.EnableTailChaining = true;
+    Q.ReadOnlyMemory = false;
+    Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+    assert(Cache.TakeCommonFrontend(Q, Out, R));
+    assert(R == ReuseRejectReason::None);
+    assert(Out.Payload.size() == 2U &&
+           Out.Payload[0] == static_cast<uint8_t>(I & 0xFFU) &&
+           Out.Payload[1] == static_cast<uint8_t>((I >> 8) & 0xFFU));
+  }
+  assert(Cache.Size() == 0U);
+  assert(Cache.Stats().Hits == kCount);
+  assert(!Cache.HasEntryForGuestPC(0x400000ULL));
+
+  // Verify 64 -> 64 SingleBlockColdProbe -> SingleBlockJIT & MultiBlockJIT -> MultiBlockJIT
+  // coexist cleanly alongside 32 -> 64, and PageAuthFlags / ReadOnlyMemory / HasPage2 stay strict.
+  {
+    auto S64 = MakeBaseKey();
+    S64.EntryPC = 0x500000ULL;
+    S64.BasePC = S64.EntryPC;
+    S64.MaxInstructions = 64U;
+    S64.EnableMultiblock = false;
+    S64.ReadOnlyMemory = true;
+    S64.PageAuthFlags = 0x5ULL;
+    S64.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+    assert(Cache.Store(S64, MakeBaseArtifact()));
+
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+
+    // Probe-to-probe ReadOnlyMemory drift must still reject.
+    auto QProbe = S64;
+    QProbe.ReadOnlyMemory = false;
+    assert(!Cache.TakeCommonFrontend(QProbe, Out, R));
+    assert(R == ReuseRejectReason::OptionsMismatch);
+
+    // PageAuthFlags drift must reject.
+    auto QAuth = S64;
+    QAuth.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    QAuth.ReadOnlyMemory = false;
+    QAuth.PageAuthFlags = 0x7ULL;
+    assert(!Cache.TakeCommonFrontend(QAuth, Out, R));
+    assert(R == ReuseRejectReason::PageAuthMismatch);
+
+    // HasPage2 (WantBranchPage) drift must reject.
+    auto QPage2 = S64;
+    QPage2.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    QPage2.ReadOnlyMemory = false;
+    QPage2.HasPage2 = true;
+    QPage2.Page2Base = 0x501000ULL;
+    QPage2.Page2Size = 16U;
+    assert(!Cache.TakeCommonFrontend(QPage2, Out, R));
+    assert(R == ReuseRejectReason::BoundaryMismatch);
+
+    // Valid 64 -> 64 SingleBlockColdProbe -> SingleBlockJIT hits.
+    auto Q64 = S64;
+    Q64.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    Q64.ReadOnlyMemory = false;
+    assert(Cache.TakeCommonFrontend(Q64, Out, R));
+    assert(R == ReuseRejectReason::None);
+
+    // Valid 64 -> 64 MultiBlockJIT -> MultiBlockJIT hits strictly.
+    auto M64 = S64;
+    M64.EntryPC = 0x502000ULL;
+    M64.BasePC = M64.EntryPC;
+    M64.EnableMultiblock = true;
+    M64.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    M64.ReadOnlyMemory = false;
+    assert(Cache.Store(M64, MakeBaseArtifact()));
+    assert(Cache.Take(M64, Out, R));
+    assert(R == ReuseRejectReason::None);
+  }
+}
+
 void TestLruEvictionAndStress() {
   ColdFrontendReuseCache Cache(4U);
   for (uint64_t I = 0; I < 64ULL; ++I) {
@@ -684,6 +808,7 @@ int main() {
   TestCommonFrontendCrossModeReuse();
   TestMaxInstructionsEquivalence();
   TestPcBloomNoFalseNegatives();
+  TestDefaultCapacityNoSelfEvictionAnd64To64();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();

@@ -166,11 +166,17 @@ bool ColdFrontendReuseCache::HasEntryForGuestPC(uint64_t EntryPC) const noexcept
   return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
 }
 
+void ColdFrontendReuseCache::SetPcBloomBit(uint64_t EntryPC) noexcept {
+  const uint32_t Bit = GuestPCBloomBit(EntryPC);
+  PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+}
+
 void ColdFrontendReuseCache::RebuildPcBloom() noexcept {
-  PcBloom_[0] = PcBloom_[1] = PcBloom_[2] = PcBloom_[3] = 0ULL;
+  for (auto& W : PcBloom_) {
+    W = 0ULL;
+  }
   for (const auto& E : Entries_) {
-    const uint32_t Bit = GuestPCBloomBit(E.Key.EntryPC);
-    PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+    SetPcBloomBit(E.Key.EntryPC);
   }
 }
 
@@ -241,12 +247,18 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
     }
   }
 
+  bool Evicted = false;
   while (Entries_.size() >= MaxEntries_) {
     Entries_.pop_back();
     ++Stats_.Evictions;
+    Evicted = true;
   }
   Entries_.push_front(Entry{Key, Artifact});
-  RebuildPcBloom();
+  if (Evicted) {
+    RebuildPcBloom();
+  } else {
+    SetPcBloomBit(Key.EntryPC);
+  }
   return true;
 }
 
@@ -384,7 +396,6 @@ bool ColdFrontendReuseCache::PeekCommonFrontend(const ColdFrontendReuseKey& Key,
 size_t ColdFrontendReuseCache::InvalidateAll() noexcept {
   const size_t Removed = Entries_.size();
   Entries_.clear();
-  RebuildPcBloom();
   if (Removed > 0U) {
     RebuildPcBloom();
   }

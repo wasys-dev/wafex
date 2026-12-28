@@ -120,7 +120,9 @@ struct ColdFrontendReuseStats {
 //      Invalidate* method.
 class ColdFrontendReuseCache {
 public:
-  static constexpr size_t kDefaultMaxEntries = 16;
+  // Lazy std::list allocation (0 heap bytes until Store); 512 avoids
+  // self-eviction across Alpine boots (~380 filtered BudgetProof stores).
+  static constexpr size_t kDefaultMaxEntries = 512;
 
   explicit ColdFrontendReuseCache(size_t MaxEntries = kDefaultMaxEntries) noexcept;
 
@@ -189,7 +191,7 @@ public:
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;
   [[nodiscard]] static uint32_t GuestPCBloomBit(uint64_t EntryPC) noexcept {
     const uint64_t H = EntryPC * 11400714819323198485ULL;
-    return static_cast<uint32_t>((H >> 56) & 255U);
+    return static_cast<uint32_t>((H >> 53) & 2047U);
   }
 
 private:
@@ -200,13 +202,14 @@ private:
 
   using EntryList = std::list<Entry>;
   void RecordReject(ReuseRejectReason Reason) noexcept;
+  void SetPcBloomBit(uint64_t EntryPC) noexcept;
   void RebuildPcBloom() noexcept;
   EntryList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
                                               ReuseRejectReason& OutReason,
                                               bool AllowCommonFrontend = false) const noexcept;
 
   size_t MaxEntries_ {kDefaultMaxEntries};
-  uint64_t PcBloom_[4] {}; // 256-bit PC bloom filter (rebuilt on mutate).
+  uint64_t PcBloom_[32] {}; // 2048-bit PC bloom filter (keeps FP low at 512 entries).
   EntryList Entries_ {};   // Front = MRU, Back = LRU
   ColdFrontendReuseStats Stats_ {};
 };

@@ -21,6 +21,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <string_view>
 #include <sys/mman.h>
 #include <vector>
 
@@ -1095,6 +1097,156 @@ int main() {
     }
     ICtx->DestroyThread(IThr);
     ICtx.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+  }
+
+  // Step 12: Empirical real-FEX audit of additional closed/indirect exit shapes
+  // & negative controls (ret imm16, SIB jump/call tables, RIP-relative indirect
+  // jmp, cmov/ALU-computed indirect targets, ud2/int3/hlt).
+  // Informational ONLY — does NOT widen IsTerminalExitForBudgetProof yet!
+  std::printf("[STEP] 12 empirical indirect/table/ALU/trap BudgetProof audit\n");
+  std::fflush(stdout);
+  {
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto ACtx = FEXCore::Context::Context::CreateNewContext(HF);
+    ACtx->SetSignalDelegator(&SigDel);
+    ACtx->SetSyscallHandler(&SysH);
+    CHECK(ACtx->InitCore());
+    auto* AImpl = static_cast<FEXCore::Context::ContextImpl*>(ACtx.get());
+    auto* AThr = ACtx->CreateThread();
+    CHECK(AThr && AThr->PassManager && AThr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*AThr->PassManager);
+    {
+      auto* TF = AThr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    static constexpr uint8_t C_RetImm16[]  = {0xC2, 0x08, 0x00};                                           // ret $8
+    static constexpr uint8_t C_JmpSib[]    = {0xFF, 0x24, 0xD0};                                           // jmp *(%rax,%rdx,8)
+    static constexpr uint8_t C_JmpRip[]    = {0xFF, 0x25, 0x34, 0x12, 0x00, 0x00};                         // jmp *0x1234(%rip)
+    static constexpr uint8_t C_CallSib[]   = {0xFF, 0x14, 0xD0};                                           // call *(%rax,%rdx,8)
+    static constexpr uint8_t C_CmovJmp[]   = {0x48, 0x85, 0xF6, 0x48, 0x0F, 0x45, 0xC2, 0xFF, 0xE0};       // test rsi,rsi; cmovne rax,rdx; jmp *rax
+    static constexpr uint8_t C_AddJmp[]    = {0x48, 0x01, 0xD0, 0xFF, 0xE0};                               // add rax,rdx; jmp *rax
+    static constexpr uint8_t C_ShlAddJmp[] = {0x48, 0xC1, 0xE2, 0x03, 0x48, 0x01, 0xD0, 0xFF, 0xE0};       // shl rdx,3; add rax,rdx; jmp *rax
+    static constexpr uint8_t C_ZextAddJmp[]= {0x89, 0xD2, 0x48, 0x01, 0xD0, 0xFF, 0xE0};                   // mov edx,edx; add rax,rdx; jmp *rax
+    static constexpr uint8_t C_CmovCall[]  = {0x48, 0x85, 0xF6, 0x48, 0x0F, 0x45, 0xC2, 0xFF, 0xD0};       // test rsi,rsi; cmovne rax,rdx; call *rax
+    static constexpr uint8_t C_Ud2[]       = {0x0F, 0x0B};                                                 // ud2
+    static constexpr uint8_t C_Int3[]      = {0xCC};                                                       // int3
+    static constexpr uint8_t C_Hlt[]       = {0xF4};                                                       // hlt
+
+    struct W417Case { const char* Name; const uint8_t* Code; size_t Size; uint64_t Off; bool IsTrap; };
+    const W417Case Cases[] = {
+      {"ret_imm16",    C_RetImm16,   sizeof(C_RetImm16),   0xA80u, false},
+      {"jmp_sib_idx",  C_JmpSib,     sizeof(C_JmpSib),     0xAC0u, false},
+      {"jmp_rip_ind",  C_JmpRip,     sizeof(C_JmpRip),     0xB00u, false},
+      {"call_sib_idx", C_CallSib,    sizeof(C_CallSib),    0xB40u, false},
+      {"cmov_jmp_ind", C_CmovJmp,    sizeof(C_CmovJmp),    0xB80u, false},
+      {"alu_add_jmp",  C_AddJmp,     sizeof(C_AddJmp),     0xBC0u, false},
+      {"shl_add_jmp",  C_ShlAddJmp,  sizeof(C_ShlAddJmp),  0xC00u, false},
+      {"zext_add_jmp", C_ZextAddJmp, sizeof(C_ZextAddJmp), 0xC40u, false},
+      {"cmov_call_ind",C_CmovCall,   sizeof(C_CmovCall),   0xC80u, false},
+      {"neg_ud2",      C_Ud2,        sizeof(C_Ud2),        0xCC0u, true},
+      {"neg_int3",     C_Int3,       sizeof(C_Int3),       0xD00u, true},
+      {"neg_hlt",      C_Hlt,        sizeof(C_Hlt),        0xD40u, true},
+    };
+    for (const auto& WC : Cases) {
+      const uint64_t PC = CodeBase + WC.Off;
+      std::memcpy(CodePage + WC.Off, WC.Code, WC.Size);
+      Thread->CurrentFrame->State.rip = PC;
+      Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, PC, 32u);
+      auto GenS = CtxImpl->GenerateIR(Thread, PC, false, 32u);
+      CHECK(GenS.IRView && GenS.IRView->PostRA());
+      const auto SD = GenS.IRView->GetDataSize();
+      const auto SL = GenS.IRView->GetListSize();
+      std::vector<uint8_t> SDC(SD), SLC(SL);
+      std::memcpy(SDC.data(), reinterpret_cast<const void*>(GenS.IRView->GetData()), SD);
+      std::memcpy(SLC.data(), reinterpret_cast<const void*>(GenS.IRView->GetListData()), SL);
+
+      size_t Blocks = 0, Exits = 0;
+      unsigned Hint = 99U;
+      int RetBlkInv = -1, NewRipImm = -1;
+      std::string_view NewRipOp = "none";
+      std::string Chain;
+      for (auto [BN, BH] : GenS.IRView->GetBlocks()) {
+        (void)BH;
+        ++Blocks;
+        for (auto [CN, CH] : GenS.IRView->GetCode(BN)) {
+          if (CH->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
+            ++Exits;
+            const auto* EX = GenS.IRView->GetOp<FEXCore::IR::IROp_ExitFunction>(CN);
+            Hint = static_cast<unsigned>(EX->Hint);
+            RetBlkInv = EX->CallReturnBlock.IsInvalid() ? 1 : 0;
+            NewRipImm = EX->NewRIP.IsImmediate() ? 1 : 0;
+            FEXCore::IR::OrderedNodeWrapper Ref = EX->NewRIP;
+            for (int Hop = 0; Hop < 8; ++Hop) {
+              if (!Chain.empty()) Chain += "->";
+              if (Ref.IsInvalid()) { Chain += "INV"; break; }
+              if (Ref.IsImmediate()) {
+                if (Hop == 0) NewRipOp = "PhysReg";
+                Chain += "PhysReg";
+                break;
+              }
+              const auto* H = GenS.IRView->GetOp<FEXCore::IR::IROp_Header>(Ref);
+              if (!H) { Chain += "NULL"; break; }
+              const std::string_view Nm = FEXCore::IR::GetName(H->Op);
+              if (Hop == 0) NewRipOp = Nm;
+              Chain.append(Nm.data(), Nm.size());
+              if (H->Op == FEXCore::IR::IROps::OP_COPY) {
+                Ref = GenS.IRView->GetOp<FEXCore::IR::IROp_Copy>(Ref)->Source;
+                continue;
+              }
+              break;
+            }
+          }
+        }
+      }
+      if (Chain.empty()) Chain = "none";
+      const bool TermOk = CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenS.IRView);
+      const bool ClosedOk = CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenS.IRView, PC, WC.Size, false);
+      if (WC.IsTrap) {
+        CHECK(!TermOk && !ClosedOk);
+      }
+
+      AThr->CurrentFrame->State.rip = PC;
+      AThr->FrontendDecoder->SetupDecodeInstructionsAtEntry(AThr, PC, 64u);
+      auto GenM = AImpl->GenerateIR(AThr, PC, false, 64u);
+      CHECK(GenM.IRView && GenM.IRView->PostRA());
+      const auto MD = GenM.IRView->GetDataSize();
+      const auto ML = GenM.IRView->GetListSize();
+      const bool DataEq = (SD == MD) && (std::memcmp(SDC.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SD) == 0);
+      const bool ListEq = (SL == ML) && (std::memcmp(SLC.data(), reinterpret_cast<const void*>(GenM.IRView->GetListData()), SL) == 0);
+      int WasmEq = -1;
+      size_t SWasmSz = 0, MWasmSz = 0;
+      if (!WC.IsTrap) {
+        const auto SW = FEXCore::CPU::CompileWasm64IR(
+            *GenS.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        const auto MW = FEXCore::CPU::CompileWasm64IR(
+            *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        SWasmSz = SW.FunctionBody.size();
+        MWasmSz = MW.FunctionBody.size();
+        WasmEq = BytesEqual(SW.FunctionBody, MW.FunctionBody) ? 1 : 0;
+      }
+      std::printf("[AUDIT] Z3 W417 %s: ir_data_eq=%d ir_list_eq=%d wasm_eq=%d s_data=%zu m_data=%zu s_wasm=%zu m_wasm=%zu term_ok=%d blocks=%zu exits=%zu hint=%u ret_blk_inv=%d newrip_imm=%d newrip_op=%.*s chain=%s\n",
+                  WC.Name, DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq,
+                  SD, MD, SWasmSz, MWasmSz, TermOk ? 1 : 0, Blocks, Exits,
+                  Hint, RetBlkInv, NewRipImm,
+                  static_cast<int>(NewRipOp.size()), NewRipOp.data(), Chain.c_str());
+      std::fflush(stdout);
+    }
+    ACtx->DestroyThread(AThr);
+    ACtx.reset();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
   }
 
