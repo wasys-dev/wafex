@@ -245,6 +245,10 @@ struct WasmSystemImports {
   std::optional<uint32_t> HoistFastMemImportBase;
   // Static AOT mode: skip SMC TailCache epoch checks on cross-region direct calls/returns.
   bool OmitDirectModuleEpochCheck = false;
+  // When OmitDirectModuleEpochCheck is set for a closed looping bundle (e.g.
+  // same-page indirect-jump batch), keep the 1-in-256 WriterStatePtr (run->irq)
+  // prologue poll so pending IRQs are never delayed until full budget exhaustion.
+  bool PollWriterStateOnOmitEpoch = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and
   // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
   // at *DirectFunctionBaseIndex + 1 + i).
