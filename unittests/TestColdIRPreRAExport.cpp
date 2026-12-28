@@ -181,8 +181,9 @@ public:
           std::printf("  B%zu id=%u\n", Bi++, View.GetID(BN).Value);
           for (auto [CN, Op] : View.GetCode(BN)) {
             if (!Op) break;
-            std::printf("    %%%u %s sz=%u numArgs=%u", View.GetID(CN).Value,
-                        FEXCore::IR::GetName(Op->Op), static_cast<unsigned>(Op->Size),
+            const std::string_view OpN = FEXCore::IR::GetName(Op->Op);
+            std::printf("    %%%u %.*s sz=%u numArgs=%u", View.GetID(CN).Value,
+                        static_cast<int>(OpN.size()), OpN.data(), static_cast<unsigned>(Op->Size),
                         static_cast<unsigned>(FEXCore::IR::GetArgs(Op->Op)));
             for (uint8_t a = 0; a < FEXCore::IR::GetArgs(Op->Op); ++a) {
               if (!Op->Args[a].IsInvalid() && !Op->Args[a].IsImmediate())
@@ -190,10 +191,7 @@ public:
               else if (Op->Args[a].IsImmediate())
                 std::printf(" imm");
             }
-            if (Op->Op == FEXCore::IR::IROps::OP_STOREREGISTER || Op->Op == FEXCore::IR::IROps::OP_LOADREGISTER) {
-              const FEXCore::IR::PhysicalRegister PR(CN);
-              std::printf(" [cls=%u reg=%u]", static_cast<unsigned>(PR.AsRegClass()), static_cast<unsigned>(PR.Reg));
-            } else if (Op->Op == FEXCore::IR::IROps::OP_STORECONTEXT) {
+            if (Op->Op == FEXCore::IR::IROps::OP_STORECONTEXT) {
               const auto* Sc = View.GetOp<FEXCore::IR::IROp_StoreContext>(CN);
               std::printf(" [cls=%u off=%u]", static_cast<unsigned>(Sc->Class), static_cast<unsigned>(Sc->Offset));
             } else if (Op->Op == FEXCore::IR::IROps::OP_LOADCONTEXT) {
