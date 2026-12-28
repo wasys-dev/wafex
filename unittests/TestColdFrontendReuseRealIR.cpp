@@ -8982,6 +8982,139 @@ int main() {
                 OffMs, OnMs, Miss1024Ns, Hit1024AvgProbes, Comp1024.size(), SteadyAllocs46);
     std::fflush(stdout);
 
+    // Step 41: Z3 W447 — Un-saturated 16K-bit (2 KiB) RawPrefix16Bloom_ /
+    // Prefix4Bloom_ / PcBloom_ at full 1024 & 2048 production capacity.
+    std::printf("[STEP] 41 Z3 W447 16K-bit Bloom scale proof at 1024 and 2048 entries\n");
+    std::fflush(stdout);
+    {
+      // Unbiased 1024-distinct-key prologue-colliding miss bench on Sess1024.
+      const uint64_t Probes1024M0 = Sess1024.SessionStats().DiffPCProbes;
+      auto TM1024 = Clock::now();
+      for (uint64_t It = 0ULL; It < 1024ULL; ++It) {
+        uint8_t MC[20]; MakeP16(900000ULL + It, MC);
+        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        CHECK(!Sess1024.TryReuseByContentBlindDifferentPCView(
+            MakeK1024(0x7f4100000000ULL + It * 0x1000ULL, MC, 20U, 0U, 64U, 0U, 446ULL), Sc1024, OM, RR, &PiePolicy));
+      }
+      const double Miss1024U_Ns =
+          static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TM1024).count()) / 1024.0;
+      const uint64_t Miss1024Probes = Sess1024.SessionStats().DiffPCProbes - Probes1024M0;
+
+      // Full 2048-entry session: 1536 Prefix16 (every 16th downgraded 64->1) + 256 Prefix8 + 256 Prefix4.
+      ColdProbeFallbackReuseSession Sess2048(2048U, 16ULL * 1024ULL * 1024ULL);
+      for (uint64_t I = 0ULL; I < 1536ULL; ++I) {
+        uint8_t C[20]; MakeP16(I, C);
+        const uint64_t Entry = 0x100000000ULL + I * 0x1000ULL;
+        auto V = T16.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
+        ColdFrontendSnapshotMeta M = M16; M.ExactExceptionBoundaryPC = Entry + 20U;
+        const uint32_t MaxI = ((I & 15ULL) == 0ULL) ? 1U : 64U;
+        const uint32_t Downg = ((I & 15ULL) == 0ULL) ? 64U : 0U;
+        CHECK(Sess2048.RecordExactFrontendView(MakeK1024(Entry, C, 20U, 20U, MaxI, Downg, 447ULL), V, M));
+      }
+      for (uint32_t I = 0U; I < 256U; ++I) {
+        uint8_t C[11]; MakeP8(I, C);
+        const uint64_t Entry = 0x110000000ULL + static_cast<uint64_t>(I) * 0x1000ULL;
+        auto V = T8.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
+        ColdFrontendSnapshotMeta M = M8; M.ExactExceptionBoundaryPC = Entry + 11U;
+        CHECK(Sess2048.RecordExactFrontendView(MakeK1024(Entry, C, 11U, 11U, 64U, 0U, 447ULL), V, M));
+      }
+      for (uint32_t I = 0U; I < 256U; ++I) {
+        uint8_t C[6]; MakeP4(I, C);
+        const uint64_t Entry = 0x120000000ULL + static_cast<uint64_t>(I) * 0x1000ULL;
+        auto V = T4.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
+        ColdFrontendSnapshotMeta M = M4; M.ExactExceptionBoundaryPC = Entry + 6U;
+        CHECK(Sess2048.RecordExactFrontendView(MakeK1024(Entry, C, 6U, 6U, 64U, 0U, 447ULL), V, M));
+      }
+      CHECK(Sess2048.Size() == 2048U);
+      T16.RestoreIRListView().GetHeader()->OriginalRIP = MainB[0] + 0x700U;
+      T8.RestoreIRListView().GetHeader()->OriginalRIP = MainB[0] + 0x700U;
+      T4.RestoreIRListView().GetHeader()->OriginalRIP = MainB[0] + 0x700U;
+
+      // 2048 shifted-ASLR hit sweep with zero steady allocs.
+      unsigned long long SteadyAllocs47 = 0ULL;
+      const uint64_t Probes2048_0 = Sess2048.SessionStats().DiffPCProbes;
+      size_t Hits2048 = 0U;
+      for (uint64_t I = 0ULL; I < 1536ULL; ++I) {
+        uint8_t C[20]; MakeP16(I, C);
+        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        CHECK(Sess2048.TryReuseByContentBlindDifferentPCView(
+            MakeK1024(0x7e1000000000ULL + I * 0x1000ULL, C, 20U, 0U, 64U, 0U, 447ULL), Sc1024, OM, RR, &PiePolicy));
+        if (Sc1024.Data.get() != SDP1024 || Sc1024.ListData.get() != SLP1024 ||
+            Sc1024.DataCapacity != SDC1024 || Sc1024.ListCapacity != SLC1024) { ++SteadyAllocs47; }
+        ++Hits2048;
+      }
+      for (uint32_t I = 0U; I < 256U; ++I) {
+        uint8_t C[11]; MakeP8(I, C);
+        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        CHECK(Sess2048.TryReuseByContentBlindDifferentPCView(
+            MakeK1024(0x7e2000000000ULL + static_cast<uint64_t>(I) * 0x1000ULL, C, 11U, 0U, 64U, 0U, 447ULL), Sc1024, OM, RR, &PiePolicy));
+        ++Hits2048;
+      }
+      for (uint32_t I = 0U; I < 256U; ++I) {
+        uint8_t C[6]; MakeP4(I, C);
+        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        CHECK(Sess2048.TryReuseByContentBlindDifferentPCView(
+            MakeK1024(0x7e3000000000ULL + static_cast<uint64_t>(I) * 0x1000ULL, C, 6U, 0U, 64U, 0U, 447ULL), Sc1024, OM, RR, &PiePolicy));
+        ++Hits2048;
+      }
+      const double Hit2048AvgProbes =
+          static_cast<double>(Sess2048.SessionStats().DiffPCProbes - Probes2048_0) / 2048.0;
+
+      // Unbiased 2048-distinct-key prologue-colliding miss bench on Sess2048 (zero allocs).
+      unsigned long long MissAllocs47 = 0ULL;
+      const uint64_t Probes2048M0 = Sess2048.SessionStats().DiffPCProbes;
+      size_t Raw16FP = 0U;
+      auto TM2048 = Clock::now();
+      for (uint64_t It = 0ULL; It < 2048ULL; ++It) {
+        uint8_t MC[20]; MakeP16(800000ULL + It, MC);
+        if (Sess2048.MayContainContentPrefix(MC, 20U)) { ++Raw16FP; }
+        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        CHECK(!Sess2048.TryReuseByContentBlindDifferentPCView(
+            MakeK1024(0x7e4000000000ULL + It * 0x1000ULL, MC, 20U, 0U, 64U, 0U, 447ULL), Sc1024, OM, RR, &PiePolicy));
+        if (Sc1024.Data.get() != SDP1024 || Sc1024.ListData.get() != SLP1024 ||
+            Sc1024.DataCapacity != SDC1024 || Sc1024.ListCapacity != SLC1024) { ++MissAllocs47; }
+      }
+      const double Miss2048U_Ns =
+          static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TM2048).count()) / 2048.0;
+      const uint64_t Miss2048Probes = Sess2048.SessionStats().DiffPCProbes - Probes2048M0;
+      size_t PcBloomFP = 0U;
+      for (uint64_t It = 0ULL; It < 2048ULL; ++It) {
+        if (Sess2048.MayContainEntryPC(0x7e5000000000ULL + It * 0x1000ULL)) { ++PcBloomFP; }
+      }
+
+      // Full 2048-entry compressed CFIR export/import round-trip + shifted ASLR hits.
+      std::vector<uint8_t> Comp2048;
+      CHECK(Sess2048.ExportBatchCompressedSince(0ULL, Comp2048));
+      ColdProbeFallbackReuseSession Sess2048B(2048U, 16ULL * 1024ULL * 1024ULL);
+      size_t Imp2048 = 0U;
+      auto TImp0 = Clock::now();
+      CHECK(Sess2048B.ImportBatch(Comp2048.data(), Comp2048.size(), &Imp2048, 3ULL));
+      const double Import2048Us =
+          static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TImp0).count()) / 1000.0;
+      CHECK(Imp2048 == 2048U && Sess2048B.Size() == 2048U);
+      {
+        uint8_t C0[20]; MakeP16(0ULL, C0); // downgraded 64->1 entry!
+        uint8_t C8[11]; MakeP8(17U, C8);
+        uint8_t C4[6];  MakeP4(17U, C4);
+        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        CHECK(Sess2048B.TryReuseByContentBlindDifferentPCView(MakeK1024(0x7e6000000000ULL, C0, 20U, 0U, 64U, 0U, 3ULL), Sc1024, OM, RR, &PiePolicy));
+        CHECK(Sess2048B.TryReuseByContentBlindDifferentPCView(MakeK1024(0x7e7000000000ULL, C8, 11U, 0U, 64U, 0U, 3ULL), Sc1024, OM, RR, &PiePolicy));
+        CHECK(Sess2048B.TryReuseByContentBlindDifferentPCView(MakeK1024(0x7e8000000000ULL, C4, 6U, 0U, 64U, 0U, 3ULL), Sc1024, OM, RR, &PiePolicy));
+      }
+
+      std::printf("[AUDIT-W447-BLOOM] s1024_miss_probes=%llu s2048_hits=%zu s2048_table_sz=%zu s2048_raw16_fp=%zu/2048 s2048_miss_probes=%llu s2048_pc_fp=%zu/2048\n",
+                  static_cast<unsigned long long>(Miss1024Probes), Hits2048,
+                  Sess2048.PrefixIndexTableSize(), Raw16FP,
+                  static_cast<unsigned long long>(Miss2048Probes), PcBloomFP);
+      std::fflush(stdout);
+      CHECK(Hits2048 == 2048U && Hit2048AvgProbes <= 1.75 && MissAllocs47 == 0ULL && SteadyAllocs47 == 0ULL);
+
+      std::printf("[PASS] Z3 W447 Scale2048Bloom16K: scale1024_miss_ns=%.2f scale1024_hit_probes=%.2f scale2048_miss_ns=%.2f scale2048_hit_probes=%.2f comp_2048_bytes=%zu import_2048_us=%.1f miss_allocs=%llu rebind_steady_allocs=%llu\n",
+                  Miss1024U_Ns, Hit1024AvgProbes, Miss2048U_Ns, Hit2048AvgProbes,
+                  Comp2048.size(), Import2048Us, MissAllocs47, SteadyAllocs47);
+      std::fflush(stdout);
+    }
+
     Ctx40->DestroyThread(Thr40);
     Ctx40.reset();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");

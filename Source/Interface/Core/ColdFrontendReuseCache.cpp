@@ -311,8 +311,10 @@ bool ColdFrontendReuseCache::HasEntryOnPage(uint64_t Address) const noexcept {
 }
 
 void ColdFrontendReuseCache::SetPcBloomBit(uint64_t EntryPC) noexcept {
-  const uint32_t Bit = GuestPCBloomBit(EntryPC);
-  PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+  const uint32_t B1 = GuestPCBloomBit(EntryPC);
+  const uint32_t B2 = GuestPCBloomBit2(EntryPC);
+  PcBloom_[B1 >> 6] |= (1ULL << (B1 & 63U));
+  PcBloom_[B2 >> 6] |= (1ULL << (B2 & 63U));
 }
 
 void ColdFrontendReuseCache::SetPageBloomForRange(uint64_t Base, uint64_t Size) noexcept {

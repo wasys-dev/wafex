@@ -727,10 +727,6 @@ uint64_t ComputeTierPrefixModeHashView(uint8_t Tier,
   return MixContentU64(H, Flags);
 }
 
-inline uint32_t Prefix4BloomBit(uint64_t Prefix4Hash) noexcept {
-  return static_cast<uint32_t>((Prefix4Hash >> 20) & 4095U);
-}
-
 inline uint32_t RawTierBloomBitFromHash(uint64_t BytesHash) noexcept {
   return static_cast<uint32_t>((BytesHash >> 52) & 4095U);
 }
@@ -1513,8 +1509,10 @@ bool ColdProbeFallbackReuseSession::HasEntryOnPage(uint64_t Address) const noexc
 }
 
 void ColdProbeFallbackReuseSession::SetPcBloomBit(uint64_t EntryPC) noexcept {
-  const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
-  PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+  const uint32_t B1 = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
+  const uint32_t B2 = ColdFrontendReuseCache::GuestPCBloomBit2(EntryPC);
+  PcBloom_[B1 >> 6] |= (1ULL << (B1 & 63U));
+  PcBloom_[B2 >> 6] |= (1ULL << (B2 & 63U));
 }
 
 void ColdProbeFallbackReuseSession::SetPageBloomForRange(uint64_t Base, uint64_t Size) noexcept {
@@ -1596,12 +1594,14 @@ void ColdProbeFallbackReuseSession::IndexInsert(uint32_t SlotIdx) noexcept {
     const uint8_t Tier = Slots_[SlotIdx].PrefixTier;
     if (Tier >= 1U) {
       Prefix4IndexInsert(SlotIdx);
-      const uint32_t Bit = Prefix4BloomBit(Slots_[SlotIdx].Prefix4Hash);
-      Prefix4Bloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
-      const uint32_t RBit = RawTierBloomBitFromHash(Slots_[SlotIdx].RawPrefixHash);
-      if (Tier == 3U) { RawPrefix16Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
-      else if (Tier == 2U) { RawPrefix8Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
-      else { RawPrefix4Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+      Bloom16KSet(Prefix4Bloom_, Slots_[SlotIdx].Prefix4Hash);
+      if (Tier == 3U) {
+        Bloom16KSet(RawPrefix16Bloom_, Slots_[SlotIdx].RawPrefixHash);
+      } else {
+        const uint32_t RBit = RawTierBloomBitFromHash(Slots_[SlotIdx].RawPrefixHash);
+        if (Tier == 2U) { RawPrefix8Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+        else { RawPrefix4Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+      }
     } else {
       const uint8_t B = Slots_[SlotIdx].FirstByte;
       ShortFirstByteMask_[B >> 6] |= (1ULL << (B & 63U));
@@ -1678,12 +1678,14 @@ void ColdProbeFallbackReuseSession::RebuildPrefixFilters() noexcept {
     }
     const uint8_t Tier = N.PrefixTier;
     if (Tier >= 1U) {
-      const uint32_t Bit = Prefix4BloomBit(N.Prefix4Hash);
-      Prefix4Bloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
-      const uint32_t RBit = RawTierBloomBitFromHash(N.RawPrefixHash);
-      if (Tier == 3U) { RawPrefix16Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
-      else if (Tier == 2U) { RawPrefix8Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
-      else { RawPrefix4Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+      Bloom16KSet(Prefix4Bloom_, N.Prefix4Hash);
+      if (Tier == 3U) {
+        Bloom16KSet(RawPrefix16Bloom_, N.RawPrefixHash);
+      } else {
+        const uint32_t RBit = RawTierBloomBitFromHash(N.RawPrefixHash);
+        if (Tier == 2U) { RawPrefix8Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+        else { RawPrefix4Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+      }
     } else {
       const uint8_t B = N.FirstByte;
       ShortFirstByteMask_[B >> 6] |= (1ULL << (B & 63U));
@@ -2468,12 +2470,14 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       const uint8_t Tier = Slots_[Target].PrefixTier;
       if (Tier >= 1U) {
         Prefix4IndexInsert(Target);
-        const uint32_t Bit = Prefix4BloomBit(Slots_[Target].Prefix4Hash);
-        Prefix4Bloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
-        const uint32_t RBit = RawTierBloomBitFromHash(Slots_[Target].RawPrefixHash);
-        if (Tier == 3U) { RawPrefix16Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
-        else if (Tier == 2U) { RawPrefix8Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
-        else { RawPrefix4Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+        Bloom16KSet(Prefix4Bloom_, Slots_[Target].Prefix4Hash);
+        if (Tier == 3U) {
+          Bloom16KSet(RawPrefix16Bloom_, Slots_[Target].RawPrefixHash);
+        } else {
+          const uint32_t RBit = RawTierBloomBitFromHash(Slots_[Target].RawPrefixHash);
+          if (Tier == 2U) { RawPrefix8Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+          else { RawPrefix4Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+        }
       } else {
         const uint8_t B = Slots_[Target].FirstByte;
         ShortFirstByteMask_[B >> 6] |= (1ULL << (B & 63U));
@@ -3073,18 +3077,20 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
         continue;
       }
       const uint64_t RawH = HashPrefixBytes64(EPtr, PLen);
-      const uint32_t RBit = RawTierBloomBitFromHash(RawH);
-      const bool RawHit = (Tier == 3U)
-                              ? (((RawPrefix16Bloom_[RBit >> 6] >> (RBit & 63U)) & 1ULL) != 0ULL)
-                              : (Tier == 2U)
-                                    ? (((RawPrefix8Bloom_[RBit >> 6] >> (RBit & 63U)) & 1ULL) != 0ULL)
-                                    : (((RawPrefix4Bloom_[RBit >> 6] >> (RBit & 63U)) & 1ULL) != 0ULL);
+      bool RawHit = false;
+      if (Tier == 3U) {
+        RawHit = Bloom16KTest(RawPrefix16Bloom_, RawH);
+      } else {
+        const uint32_t RBit = RawTierBloomBitFromHash(RawH);
+        RawHit = (Tier == 2U)
+                     ? (((RawPrefix8Bloom_[RBit >> 6] >> (RBit & 63U)) & 1ULL) != 0ULL)
+                     : (((RawPrefix4Bloom_[RBit >> 6] >> (RBit & 63U)) & 1ULL) != 0ULL);
+      }
       if (!RawHit) {
         continue;
       }
       const uint64_t THash = ComputeTierPrefixModeHashView(Tier, RawH, QueryKey);
-      const uint32_t Bit = Prefix4BloomBit(THash);
-      if (((Prefix4Bloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) == 0ULL) {
+      if (!Bloom16KTest(Prefix4Bloom_, THash)) {
         continue;
       }
       for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(THash)) & Mask;
@@ -4041,12 +4047,14 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
         const uint8_t Tier = Slots_[Target].PrefixTier;
         if (Tier >= 1U) {
           Prefix4IndexInsert(Target);
-          const uint32_t Bit = Prefix4BloomBit(Slots_[Target].Prefix4Hash);
-          Prefix4Bloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
-          const uint32_t RBit = RawTierBloomBitFromHash(Slots_[Target].RawPrefixHash);
-          if (Tier == 3U) { RawPrefix16Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
-          else if (Tier == 2U) { RawPrefix8Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
-          else { RawPrefix4Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+          Bloom16KSet(Prefix4Bloom_, Slots_[Target].Prefix4Hash);
+          if (Tier == 3U) {
+            Bloom16KSet(RawPrefix16Bloom_, Slots_[Target].RawPrefixHash);
+          } else {
+            const uint32_t RBit = RawTierBloomBitFromHash(Slots_[Target].RawPrefixHash);
+            if (Tier == 2U) { RawPrefix8Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+            else { RawPrefix4Bloom_[RBit >> 6] |= (1ULL << (RBit & 63U)); }
+          }
         } else {
           const uint8_t B = Slots_[Target].FirstByte;
           ShortFirstByteMask_[B >> 6] |= (1ULL << (B & 63U));
@@ -4153,8 +4161,10 @@ ColdCIRPayloadCache::ColdCIRPayloadCache(size_t MaxEntries, size_t MaxTotalBytes
     : MaxEntries_(MaxEntries), MaxTotalBytes_(MaxTotalBytes) {}
 
 void ColdCIRPayloadCache::SetPcBloomBit(uint64_t EntryPC) noexcept {
-  const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
-  PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+  const uint32_t B1 = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
+  const uint32_t B2 = ColdFrontendReuseCache::GuestPCBloomBit2(EntryPC);
+  PcBloom_[B1 >> 6] |= (1ULL << (B1 & 63U));
+  PcBloom_[B2 >> 6] |= (1ULL << (B2 & 63U));
 }
 
 void ColdCIRPayloadCache::SetPageBloomForRange(uint64_t Base, uint64_t Size) noexcept {

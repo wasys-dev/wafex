@@ -288,14 +288,17 @@ public:
   size_t InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept;
   size_t InvalidateSession(uint64_t SessionId) noexcept;
 
-  // Inline O(1) 3-instruction pre-filter so callers skip ALL key construction,
-  // GuestBytes copy, and hashing on non-reused JIT compiles (never false-negative).
+  // Inline O(1) pre-filter (16384-bit / 2 KiB L1D-resident, 2 independent
+  // bits) so callers skip ALL key construction, GuestBytes copy, and hashing
+  // on non-reused JIT compiles (never false-negative; Z3 W447).
   [[nodiscard]] bool MayContainEntryPC(uint64_t EntryPC) const noexcept {
     if (ActiveCount_ == 0U) {
       return false;
     }
-    const uint32_t Bit = GuestPCBloomBit(EntryPC);
-    return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+    const uint32_t B1 = GuestPCBloomBit(EntryPC);
+    const uint32_t B2 = GuestPCBloomBit2(EntryPC);
+    return ((PcBloom_[B1 >> 6] >> (B1 & 63U)) & 1ULL) != 0ULL &&
+           ((PcBloom_[B2 >> 6] >> (B2 & 63U)) & 1ULL) != 0ULL;
   }
   // O(1) zero-hash PC and 4 KiB page filters (never false-negative).
   [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
@@ -348,9 +351,17 @@ public:
   [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
                                           uint64_t BBase, uint64_t BSize) noexcept;
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;
+  static constexpr uint32_t kPcBloomBits = 16384U;
+  static constexpr uint32_t kPcBloomWords = 256U;
+  static constexpr uint32_t kPcBloomMask = 16383U;
   [[nodiscard]] static uint32_t GuestPCBloomBit(uint64_t EntryPC) noexcept {
     const uint64_t H = EntryPC * 11400714819323198485ULL;
-    return static_cast<uint32_t>((H >> 52) & 4095U);
+    return static_cast<uint32_t>((H >> 50) & kPcBloomMask);
+  }
+  [[nodiscard]] static uint32_t GuestPCBloomBit2(uint64_t EntryPC) noexcept {
+    uint64_t H = EntryPC * 11400714819323198485ULL;
+    H = (H ^ (H >> 32)) * 0xbf58476d1ce4e5b9ULL;
+    return static_cast<uint32_t>((H >> 50) & kPcBloomMask);
   }
   [[nodiscard]] static uint32_t PageBloomBit(uint64_t Address) noexcept {
     const uint64_t Page = Address >> 12;
@@ -412,7 +423,7 @@ private:
   size_t MaxTotalBytes_ {kDefaultMaxTotalBytes};
   size_t MaxSingleEntryBytes_ {kDefaultMaxSingleEntryBytes};
   size_t TotalStorageBytes_ {0};
-  uint64_t PcBloom_[64] {};        // 4096-bit PC bloom filter.
+  uint64_t PcBloom_[kPcBloomWords] {}; // 16384-bit (2 KiB) PC bloom filter.
   uint64_t PageBloom_[4] {};       // 256-bit 4 KiB page bloom filter.
   bool PageBloomSaturated_ {false};
   std::vector<SlotNode> Slots_ {}; // Flat intrusive LRU (zero per-entry node heap allocs).
