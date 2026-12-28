@@ -4191,50 +4191,106 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       }
       if (E->Hint == FEXCore::IR::BranchHint::Call) {
         const auto Target = TryResolveInlineConst(IR, E->NewRIP, Input.EntryRIP);
-        if (!Target || !IsCanonicalRIP(*Target) || !LastPush || !LastPush->IsCallRetAddr ||
-            Records.size() < 2u || LastPush->SubRecIdx >= Records.size() ||
-            TotalStores == 0u || TotalStores > kCir3MaxStores) {
-          return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
-        }
-        std::vector<Cir3Record> SavedTail;
-        bool TailOk = true;
-        for (size_t k = LastPush->SubRecIdx + 1u; k < Records.size(); ++k) {
-          const auto OpK = static_cast<Cir3Op>(Records[k].Op);
-          const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf ||
-                                  OpK == Cir3Op::LoadAf || OpK == Cir3Op::Xor);
-          if (WritesGpr && Records[k].Dst == kGuestRspSlot) {
-            TailOk = false;
+        // Fast path: fold adjacent trailing Push(ret_addr) + Exit(Call, const_target)
+        // into native term_kind=3 (CallRel), saving explicit STORE+SUB records.
+        if (Target && IsCanonicalRIP(*Target) && LastPush && LastPush->IsCallRetAddr &&
+            Records.size() >= 2u && LastPush->SubRecIdx < Records.size() &&
+            LastPush->RecIdx + 1u == LastPush->SubRecIdx &&
+            TotalStores > 0u && TotalStores <= kCir3MaxStores) {
+          std::vector<Cir3Record> SavedTail;
+          bool TailOk = true;
+          for (size_t k = LastPush->SubRecIdx + 1u; k < Records.size(); ++k) {
+            const auto OpK = static_cast<Cir3Op>(Records[k].Op);
+            const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf ||
+                                    OpK == Cir3Op::LoadAf || OpK == Cir3Op::Xor);
+            const bool ReadsSrc = (OpK == Cir3Op::Xor || OpK == Cir3Op::StoreNzcv ||
+                                   OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf);
+            if ((WritesGpr && Records[k].Dst == kGuestRspSlot) ||
+                (ReadsSrc && Records[k].Src == kGuestRspSlot)) {
+              TailOk = false;
+              break;
+            }
+            if (OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert ||
+                OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf || OpK == Cir3Op::LoadAf ||
+                OpK == Cir3Op::StoreNzcv || OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf ||
+                (OpK == Cir3Op::Xor && (Records[k].FlagsMode & kCir3FlagImmMode) != 0u &&
+                 Records[k].Imm == kCarryInvertMask)) {
+              SavedTail.push_back(Records[k]);
+            } else {
+              TailOk = false;
+              break;
+            }
+          }
+          if (TailOk) {
+            const uint64_t RetAddr = LastPush->RetAddr;
+            Records.resize(LastPush->RecIdx); // drop explicit STORE+SUB; CallRel performs push+rsp-=8!
+            for (const auto& R : SavedTail) Records.push_back(R);
+            if (!IsCanonicalRIP(RetAddr)) return Reject(Input.EntryRIP, "non_canonical_ret_addr", "ExitFunction");
+            if (PendingStoreRip) {
+              if (!PendingStoreRip->ConstRip || *PendingStoreRip->ConstRip != *Target) {
+                return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+              }
+              PendingStoreRip.reset();
+            }
+            TermKind = static_cast<uint8_t>(Cir3TermKind::CallRel);
+            B.HasCallStore = true;
+            FallthroughRIP = RetAddr;
+            TakenRIP = *Target;
+            SawTerm = true;
             break;
           }
-          if (OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert ||
-              OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf || OpK == Cir3Op::LoadAf ||
-              OpK == Cir3Op::StoreNzcv || OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf ||
-              (OpK == Cir3Op::Xor && (Records[k].FlagsMode & kCir3FlagImmMode) != 0u &&
-               Records[k].Imm == kCarryInvertMask)) {
-            SavedTail.push_back(Records[k]);
+        }
+        // Fallback when CallRel folding does not apply (inline-const return address
+        // push, non-flag ops after Push, or indirect CALL *reg / CALL *[mem]):
+        // keep the emitted architectural stack push + rsp-=8 records intact and exit
+        // via DirectJmp (const target) or IndirectJmp (reg target). Zero wire changes;
+        // Phase 2/3 still enforce probe_write, canonical RIP, and full rollback.
+        if (Target) {
+          if (!IsCanonicalRIP(*Target)) {
+            return Reject(Input.EntryRIP, "non_canonical_exit_rip", "ExitFunction");
+          }
+          uint64_t RetAddr = 0u;
+          if (!E->CallReturnAddress.IsInvalid()) {
+            const auto CallRet = TryResolveInlineConst(IR, E->CallReturnAddress, Input.EntryRIP);
+            if (!CallRet || !IsCanonicalRIP(*CallRet)) {
+              return Reject(Input.EntryRIP, "non_canonical_ret_addr", "ExitFunction");
+            }
+            RetAddr = *CallRet;
+          } else if (Input.GuestCodeBytes <= UINT64_MAX - Input.EntryRIP) {
+            RetAddr = Input.EntryRIP + Input.GuestCodeBytes;
           } else {
-            TailOk = false;
-            break;
+            return Reject(Input.EntryRIP, "non_canonical_ret_addr", "ExitFunction");
           }
+          if (!IsCanonicalRIP(RetAddr)) {
+            return Reject(Input.EntryRIP, "non_canonical_ret_addr", "ExitFunction");
+          }
+          if (PendingStoreRip) {
+            if (!PendingStoreRip->ConstRip || *PendingStoreRip->ConstRip != *Target) {
+              return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+            }
+            PendingStoreRip.reset();
+          }
+          TermKind = static_cast<uint8_t>(Cir3TermKind::DirectJmp);
+          CondKind = 0u;
+          FallthroughRIP = RetAddr;
+          TakenRIP = *Target;
+          SawTerm = true;
+          break;
         }
-        if (!TailOk) {
+        const auto TargetSlot = TryResolveRegSlot(IR, E->NewRIP);
+        if (!TargetSlot || *TargetSlot > kCir3MaxTempSlot || !UseTemp(*TargetSlot)) {
           return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
         }
-        // Fold the trailing Push(ret_addr) + Exit(Call) into native term_kind=3 (CallRel).
-        const uint64_t RetAddr = LastPush->RetAddr;
-        Records.resize(LastPush->RecIdx); // drop explicit STORE+SUB; CallRel performs push+rsp-=8!
-        for (const auto& R : SavedTail) Records.push_back(R);
-        if (!IsCanonicalRIP(RetAddr)) return Reject(Input.EntryRIP, "non_canonical_ret_addr", "ExitFunction");
         if (PendingStoreRip) {
-          if (!PendingStoreRip->ConstRip || *PendingStoreRip->ConstRip != *Target) {
+          if (!PendingStoreRip->RegSlot || *PendingStoreRip->RegSlot != *TargetSlot) {
             return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
           }
           PendingStoreRip.reset();
         }
-        TermKind = static_cast<uint8_t>(Cir3TermKind::CallRel);
-        B.HasCallStore = true;
-        FallthroughRIP = RetAddr;
-        TakenRIP = *Target;
+        TermKind = static_cast<uint8_t>(Cir3TermKind::IndirectJmp);
+        CondKind = *TargetSlot;
+        FallthroughRIP = 0u;
+        TakenRIP = 0u;
         SawTerm = true;
         break;
       }
