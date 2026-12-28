@@ -9251,11 +9251,15 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               uint32_t Nat512Funcs = 0u, Nat512Runs = 0u, Nat512Mismatches = 0u;
               uint32_t Nat512C3 = 0u, Nat512C4 = 0u, Nat512Mem = 0u, Nat512Vec = 0u, Nat512Div = 0u;
               uint32_t Nat512Cand = 0u, Nat512SkipEdge = 0u, Nat512SkipOp = 0u, Nat512SkipDec = 0u, Nat512SkipExec = 0u;
+              uint32_t Nat512EdgeC3Call = 0u, Nat512EdgeC3Ind = 0u, Nat512EdgeC4Call = 0u, Nat512EdgeC4Ind = 0u, Nat512EdgeOther = 0u;
               uint32_t Nat512FailSegv = 0u, Nat512FailGpr = 0u, Nat512FailXmm = 0u, Nat512FailRfl = 0u, Nat512FailMem = 0u, Nat512FailStk = 0u;
               uint64_t Nat512FirstPc = 0ULL;
               uint8_t Nat512FirstFailKind = 0u;
               uint64_t Nat512FirstGot = 0ULL, Nat512FirstExp = 0ULL;
               uint32_t Nat512FirstDetail = 0u;
+              uint8_t Nat512FirstBytes[32]{};
+              uint32_t Nat512FirstLen = 0u;
+              uint32_t Nat512FirstMeta = 0u;
 #if defined(__x86_64__)
               auto CheckSafeX64Leaf512 = [](const uint8_t* Code, size_t Len,
                                             std::vector<std::pair<size_t, uint8_t>>& OutExtJmp) -> bool {
@@ -9599,6 +9603,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     const uint8_t Term = P.PreBytes[32];
                     if (Term != WAFEX_CIR3_TERM_RET && Term != WAFEX_CIR3_TERM_STRAIGHTLINE &&
                         Term != WAFEX_CIR3_TERM_DIRECT_JMP && Term != WAFEX_CIR3_TERM_DIRECT_JCC) {
+                      if (Term == WAFEX_CIR3_TERM_CALL_REL) ++Nat512EdgeC3Call;
+                      else if (Term == WAFEX_CIR3_TERM_INDIRECT_JMP) ++Nat512EdgeC3Ind;
+                      else ++Nat512EdgeOther;
                       ++Nat512SkipEdge; continue;
                     }
                     AnyRet = (Term == WAFEX_CIR3_TERM_RET);
@@ -9607,10 +9614,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     RecCnt = Rd32(P.PreBytes.data() + 36u);
                   } else {
                     const uint8_t BC = P.PreBytes[16];
-                    if (BC == 0u || BC > 32u) { ++Nat512SkipEdge; continue; }
+                    if (BC == 0u || BC > 32u) { ++Nat512EdgeOther; ++Nat512SkipEdge; continue; }
                     RecCnt = Rd32(P.PreBytes.data() + 20u);
                     RecStartOff = WAFEX_CIR4_HEADER_BYTES + static_cast<uint32_t>(BC) * WAFEX_CIR4_BLOCK_BYTES;
                     bool EdgesOk = true;
+                    uint8_t BadTk = 0xffu;
                     for (uint32_t bi = 0u; bi < BC; ++bi) {
                       const uint8_t* Bd = P.PreBytes.data() + WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(bi) * WAFEX_CIR4_BLOCK_BYTES;
                       const uint8_t Tk = Bd[4];
@@ -9623,9 +9631,14 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                             (Tk == WAFEX_CIR3_TERM_DIRECT_JCC && (Ef & WAFEX_CIR4_EDGE_FT_INTERNAL) == 0)) {
                           AppendRet = true;
                         }
-                      } else { EdgesOk = false; break; }
+                      } else { BadTk = Tk; EdgesOk = false; break; }
                     }
-                    if (!EdgesOk) { ++Nat512SkipEdge; continue; }
+                    if (!EdgesOk) {
+                      if (BadTk == WAFEX_CIR3_TERM_CALL_REL) ++Nat512EdgeC4Call;
+                      else if (BadTk == WAFEX_CIR3_TERM_INDIRECT_JMP) ++Nat512EdgeC4Ind;
+                      else ++Nat512EdgeOther;
+                      ++Nat512SkipEdge; continue;
+                    }
                   }
                   if (P.PreBytes.size() < RecStartOff + static_cast<size_t>(RecCnt) * WAFEX_CIR3_RECORD_BYTES) continue;
                   bool SkipOp = false, HasMem = false, HasVec = false, HasDiv = false, HasUndefFlags = false, HasUndefAf = false;
@@ -9727,6 +9740,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                         Nat512FirstDetail = static_cast<uint32_t>(gW512SigNo);
                         Nat512FirstGot = static_cast<uint64_t>(gW512SigRip - reinterpret_cast<uintptr_t>(Rwx512));
                         Nat512FirstExp = static_cast<uint64_t>(gW512SigAddr);
+                        Nat512FirstLen = static_cast<uint32_t>(std::min<size_t>(CopyLen, 32u));
+                        std::memcpy(Nat512FirstBytes, P.GuestCode.data(), Nat512FirstLen);
+                        Nat512FirstMeta = (IsC3 ? 0x100u : 0x200u) | (HasMem ? 0x1000u : 0u) | (IsC3 ? static_cast<uint32_t>(P.PreBytes[32]) : 0u);
                       }
                       ++Nat512Mismatches;
                       break;
@@ -9801,12 +9817,18 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               if (NatStk512 != MAP_FAILED) munmap(NatStk512, 4096u);
               if (NatMem512 != MAP_FAILED) munmap(NatMem512, 4096u);
 #endif
-              std::printf("[AUDIT-W512-NAT-DIAG] cand=%u skip_edge=%u skip_op=%u skip_dec=%u skip_exec=%u pass_funcs=%u runs=%u mm=%u segv=%u gpr=%u xmm=%u rfl=%u mem=%u stk=%u first_kind=%u first_pc=0x%llx detail=%u got=0x%llx exp=0x%llx\n",
-                          Nat512Cand, Nat512SkipEdge, Nat512SkipOp, Nat512SkipDec, Nat512SkipExec,
+              std::printf("[AUDIT-W512-NAT-DIAG] cand=%u skip_edge=%u (c3_call=%u c3_ind=%u c4_call=%u c4_ind=%u other=%u) skip_op=%u skip_dec=%u skip_exec=%u pass_funcs=%u runs=%u mm=%u segv=%u gpr=%u xmm=%u rfl=%u mem=%u stk=%u first_kind=%u first_pc=0x%llx detail=%u meta=0x%x got=0x%llx exp=0x%llx\n",
+                          Nat512Cand, Nat512SkipEdge, Nat512EdgeC3Call, Nat512EdgeC3Ind, Nat512EdgeC4Call, Nat512EdgeC4Ind, Nat512EdgeOther,
+                          Nat512SkipOp, Nat512SkipDec, Nat512SkipExec,
                           Nat512Funcs, Nat512Runs, Nat512Mismatches,
                           Nat512FailSegv, Nat512FailGpr, Nat512FailXmm, Nat512FailRfl, Nat512FailMem, Nat512FailStk,
-                          Nat512FirstFailKind, (unsigned long long)Nat512FirstPc, Nat512FirstDetail,
+                          Nat512FirstFailKind, (unsigned long long)Nat512FirstPc, Nat512FirstDetail, Nat512FirstMeta,
                           (unsigned long long)Nat512FirstGot, (unsigned long long)Nat512FirstExp);
+              if (Nat512FirstLen > 0u) {
+                std::printf("[AUDIT-W512-NAT-BYTES] ");
+                for (uint32_t bi = 0u; bi < Nat512FirstLen; ++bi) std::printf("%02x ", Nat512FirstBytes[bi]);
+                std::printf("\n");
+              }
               std::fflush(stdout);
               CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 40u);
               uint32_t MsAfter512 = 0u, AppMsAfter512 = 0u;
