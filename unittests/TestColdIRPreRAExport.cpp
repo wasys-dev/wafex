@@ -8545,7 +8545,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               // H3 W509: table-driven single-pass validate_cir3/cir4 (kCir3ValOpTable[15]) +
               // table-driven ColdIRPreRAExport (kCir3RecInfo[83] + StepLivenessGpr fast path).
               // Bit-for-bit verified against b976905b baseline (CI 52387266255).
-              constexpr uint64_t kW509BaseDigest = 0x8865afc65a3284fcULL;
+              // Updated in H3 W511 (0x8865afc65a3284fc -> 0x99ec928c04f537d0): +1 signed 128/64 IDIVQ unlocked in first 9 binaries (total 3999 -> 4001/4323).
+              constexpr uint64_t kW509BaseDigest = 0x99ec928c04f537d0ULL;
               constexpr double kW509ValBeforeUs = 9307.8;
               constexpr double kW509ValBeforeRatio = 1.848345;
               constexpr double kW509ExpBeforeMs = 46.583;
