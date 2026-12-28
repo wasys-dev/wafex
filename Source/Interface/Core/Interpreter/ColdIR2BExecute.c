@@ -512,10 +512,6 @@ WAFEX_CIR_INLINE void init_shadow_state_meta(Cir3ShadowState *st, const uint8_t 
   }
 }
 
-WAFEX_CIR_INLINE void init_shadow_state(Cir3ShadowState *st, const uint8_t *frame) {
-  init_shadow_state_meta(st, frame, 0u);
-}
-
 WAFEX_CIR_NOINLINE static uint32_t validate_cir3_record_cold(
     uint8_t op, uint8_t width, uint8_t dst, uint8_t src, uint8_t src2,
     uint8_t fm, uint16_t reserved, uint64_t imm,
@@ -4624,16 +4620,6 @@ WAFEX_CIR_INLINE int commit_cir3_phase3_meta(Cir3ShadowState *st,
     st->vec_dirty_mask = 0u;
   }
   return commit_cir3_phase3_slow(st, frame, mem_ops, completed_insns, next_rip, taken, out_result);
-}
-
-WAFEX_CIR_INLINE int commit_cir3_phase3(Cir3ShadowState *st,
-                                        uint8_t *frame,
-                                        const WafexColdIRMemOps *mem_ops,
-                                        uint32_t completed_insns,
-                                        uint64_t next_rip,
-                                        uint32_t taken,
-                                        WafexColdIR2BResult *out_result) {
-  return commit_cir3_phase3_meta(st, frame, 0u, mem_ops, completed_insns, next_rip, taken, out_result);
 }
 
 typedef struct Cir4BlkInfo {
