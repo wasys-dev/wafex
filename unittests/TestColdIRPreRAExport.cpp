@@ -169,6 +169,7 @@ struct PreRACaptureState {
   bool SawPostRA {true};
   uint32_t BenchIters {0u};
   uint64_t BenchNs {0u};
+  uint64_t LastExportNs {0u};
   Wafex::ColdIR::ColdIR2BExportInput Input {};
   Wafex::ColdIR::ColdIR2BExportResult Result {};
 };
@@ -189,8 +190,13 @@ public:
       const auto T1 = std::chrono::steady_clock::now();
       State_->BenchNs = static_cast<uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(T1 - T0).count());
+      State_->LastExportNs = State_->BenchNs;
     } else {
+      const auto T0 = std::chrono::steady_clock::now();
       State_->Result = Wafex::ColdIR::ExportPreRAToCIR3(View, State_->Input);
+      const auto T1 = std::chrono::steady_clock::now();
+      State_->LastExportNs = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(T1 - T0).count());
     }
   }
 private:
@@ -5057,6 +5063,44 @@ void TestRealFEXPreRAAndDifferentialOracle() {
 
             static WafexCirSidecar ScElf{};
             uint32_t TotalFuncs = 0u, TotalPreOk = 0u, TotalPostOk = 0u;
+            uint64_t Export3026Ns = 0ULL;
+            uint64_t CirDigest3026 = 14695981039346656037ULL;
+            auto FnvByte = [&](uint8_t B) noexcept {
+              CirDigest3026 ^= static_cast<uint64_t>(B);
+              CirDigest3026 *= 1099511628211ULL;
+            };
+            auto FnvU64 = [&](uint64_t V) noexcept {
+              for (int k = 0; k < 8; ++k) FnvByte(static_cast<uint8_t>((V >> (k * 8)) & 0xffu));
+            };
+            auto HashCirNorm = [&](const std::vector<uint8_t>& Bytes, uint64_t EntryPC) noexcept {
+              auto NormAddr = [&](uint64_t V) noexcept -> uint64_t {
+                return (V >= EntryPC && V < EntryPC + 0x100000ULL) ? (0xBEEF00000000ULL + (V - EntryPC)) : V;
+              };
+              const bool IsC4 = Bytes.size() >= WAFEX_CIR4_HEADER_BYTES && std::memcmp(Bytes.data(), "CIR4", 4u) == 0;
+              if (IsC4) {
+                const uint32_t Blks = Bytes[16];
+                for (size_t i = 0u; i < 8u; ++i) FnvByte(Bytes[i]);
+                for (size_t i = 16u; i < WAFEX_CIR4_HEADER_BYTES; ++i) FnvByte(Bytes[i]);
+                for (uint32_t b = 0u; b < Blks; ++b) {
+                  const size_t Off = WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(b) * 24u;
+                  if (Off + 24u > Bytes.size()) break;
+                  for (size_t i = 0u; i < 8u; ++i) FnvByte(Bytes[Off + i]);
+                  uint64_t Ft = 0ULL, Tk = 0ULL;
+                  std::memcpy(&Ft, Bytes.data() + Off + 8u, 8u);
+                  std::memcpy(&Tk, Bytes.data() + Off + 16u, 8u);
+                  FnvU64(NormAddr(Ft)); FnvU64(NormAddr(Tk));
+                }
+                const size_t RecOff = WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(Blks) * 24u;
+                for (size_t i = RecOff; i < Bytes.size(); ++i) FnvByte(Bytes[i]);
+              } else if (Bytes.size() >= WAFEX_CIR3_HEADER_BYTES) {
+                for (size_t i = 0u; i < 8u; ++i) FnvByte(Bytes[i]);
+                uint64_t Ft = 0ULL, Tk = 0ULL;
+                std::memcpy(&Ft, Bytes.data() + 16u, 8u);
+                std::memcpy(&Tk, Bytes.data() + 24u, 8u);
+                FnvU64(NormAddr(Ft)); FnvU64(NormAddr(Tk));
+                for (size_t i = 32u; i < Bytes.size(); ++i) FnvByte(Bytes[i]);
+              }
+            };
             uint32_t TotalSidecarOk = 0u, TotalSidecarChecked = 0u;
             uint32_t DiffExecFuncs = 0u, DiffExecRuns = 0u, DiffMismatches = 0u;
             uint32_t KnownPostRaAfBugs = 0u;
@@ -5222,6 +5266,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
 
                 if (PreR.Success) {
                   ++PreOk; ++TotalPreOk;
+                  Export3026Ns += Cap.LastExportNs;
+                  HashCirNorm(PreR.Cir3Bytes, EntryPC);
                   CHECK(PreR.RecordCount <= WAFEX_CIR3_MAX_RECORDS);
                   const bool IsC3 = PreR.Cir3Bytes.size() >= WAFEX_CIR3_HEADER_BYTES &&
                                     std::memcmp(PreR.Cir3Bytes.data(), "CIR3", 4u) == 0;
@@ -8429,100 +8475,51 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           Nat507Funcs, Nat507Runs,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches));
 
-              // H3 W508: validated_meta fast-path bits (NO_FLAGS/NO_VEC/NO_STORES) same-runner ABBA benchmark
-              // + strict parity & negative check + 9-binary loader/TLS audit.
-              uint32_t MetaParityMiss = 0u, MetaNoFlags = 0u, MetaNoVec = 0u, MetaNoStores = 0u;
-              const uint8_t kNewMetaMask = static_cast<uint8_t>(
-                  WAFEX_CIR3_META_NO_FLAGS | WAFEX_CIR3_META_NO_VEC | WAFEX_CIR3_META_NO_STORES);
-              for (size_t i = 0u; i < DiffExecPairs.size(); ++i) {
-                const uint8_t M = PreMeta[i];
-                if (M & WAFEX_CIR3_META_NO_FLAGS) ++MetaNoFlags;
-                if (M & WAFEX_CIR3_META_NO_VEC) ++MetaNoVec;
-                if (M & WAFEX_CIR3_META_NO_STORES) ++MetaNoStores;
-                // Negative check: missing VALIDATED bit must always fail closed.
-                uint8_t DummyFr[SnapshotFrameSize]{};
-                WafexColdIR2BResult NegR{};
-                if (i == 0u) {
-                  Wr64(DummyFr + SnapshotRip, DiffExecPairs[0].EntryPC);
-                  CHECK(WafexColdIR2BExecuteValidated(DummyFr, sizeof(DummyFr),
-                        DiffExecPairs[0].PreBytes.data(), DiffExecPairs[0].PreBytes.size(),
-                        static_cast<uint8_t>(M & ~WAFEX_CIR3_META_VALIDATED), 64u, nullptr, &NegR) == 0);
-                }
-                const auto& P = DiffExecPairs[i];
-                for (uint32_t k = 0u; k < 3u; ++k) {
-                  uint8_t F0[SnapshotFrameSize]{}, F1[SnapshotFrameSize]{};
-                  SandMem M0, M1;
-                  M0.Reset(k); M1.Reset(k);
-                  const ExecState& S = InS0[k];
-                  auto InitFr = [&](uint8_t* F) {
-                    Wr64(F + SnapshotRip, P.EntryPC);
-                    for (size_t r = 0u; r < 16u; ++r) Wr64(F + SnapshotGpr + r * 8u, S.Gpr[r]);
-                    Wr32(F + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S.Nzcv);
-                    Wr32(F + SnapshotParity, S.PfRaw);
-                    Wr32(F + SnapshotAux, S.AfRaw);
-                    F[SnapshotFlags + 10] = S.DfRaw;
-                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(F + SnapshotXmm + x * 16u, S.Xmm[x].data(), 16u);
-                  };
-                  InitFr(F0); InitFr(F1);
-                  WafexColdIRMemOps Ops0{&M0, SandRead, SandProbe, SandWrite};
-                  WafexColdIRMemOps Ops1{&M1, SandRead, SandProbe, SandWrite};
-                  WafexColdIR2BResult R0{}, R1{};
-                  const int Ok0 = WafexColdIR2BExecuteValidated(F0, sizeof(F0), P.PreBytes.data(), P.PreBytes.size(),
-                                                                 static_cast<uint8_t>(M & ~kNewMetaMask), 64u, &Ops0, &R0);
-                  const int Ok1 = WafexColdIR2BExecuteValidated(F1, sizeof(F1), P.PreBytes.data(), P.PreBytes.size(),
-                                                                 M, 64u, &Ops1, &R1);
-                  if (Ok0 != Ok1 || std::memcmp(&R0, &R1, sizeof(R0)) != 0 ||
-                      std::memcmp(F0, F1, sizeof(F0)) != 0 || M0.Writes.size() != M1.Writes.size() ||
-                      M0.Data != M1.Data || M0.Stack != M1.Stack) {
-                    ++MetaParityMiss;
+              // H3 W509 (baseline measurement): reverted branchy meta checks, fixed CPU ref loop,
+              // validate_894_us, export3026_ms, and ASLR-normalized 64-bit FNV-1a cir_digest_3026.
+              volatile uint64_t RefSink509 = 0ULL;
+              uint64_t Rx = 0x9e3779b97f4a7c15ULL;
+              const auto TR0 = std::chrono::steady_clock::now();
+              for (uint32_t ri = 0u; ri < 2000000u; ++ri) {
+                Rx ^= Rx >> 12;
+                Rx ^= Rx << 25;
+                Rx ^= Rx >> 27;
+                Rx *= 2685821657736338717ULL;
+              }
+              const auto TR1 = std::chrono::steady_clock::now();
+              RefSink509 = Rx;
+              const double RefUs509 =
+                  static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(TR1 - TR0).count()) / 1000.0;
+              volatile uint64_t ValSink509 = 0ULL;
+              double ValBestUs509 = 1e30;
+              for (uint32_t round = 0u; round < 3u; ++round) {
+                const auto T0 = std::chrono::steady_clock::now();
+                uint64_t Local = 0ULL;
+                for (uint32_t it = 0u; it < kExecIters; ++it) {
+                  for (const auto& P : DiffExecPairs) {
+                    uint8_t Meta = 0u; uint32_t Vst = 0u;
+                    Local += static_cast<uint64_t>(
+                        WafexColdIR2BValidateBlob(P.PreBytes.data(), P.PreBytes.size(), &Meta, &Vst));
                   }
                 }
+                const auto T1 = std::chrono::steady_clock::now();
+                ValSink509 = ValSink509 + Local;
+                const double RoundUs =
+                    static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(T1 - T0).count()) / 1000.0;
+                if (RoundUs < ValBestUs509) ValBestUs509 = RoundUs;
               }
-              CHECK(MetaParityMiss == 0u);
-              // Zero-noise same-runner interleaved ABBA (A -> B -> B -> A) across all DiffExecPairs
-              volatile uint64_t AbbaSink = 0ULL;
-              double AbbaBaseUs = 0.0, AbbaFastUs = 0.0;
-              constexpr uint32_t kAbbaRounds = 4u;
-              const uint32_t ItersPerHalf = std::max<uint32_t>(1u, kExecIters / 2u);
-              for (uint32_t round = 0u; round < kAbbaRounds; ++round) {
-                const bool FastFirst = (round == 1u || round == 2u);
-                auto MeasureHalf = [&](bool UseFast) -> double {
-                  const auto T0 = std::chrono::steady_clock::now();
-                  uint64_t Local = 0ULL;
-                  for (uint32_t it = 0u; it < ItersPerHalf; ++it) {
-                    const uint32_t InIdx = it % 3u;
-                    for (size_t i = 0u; i < DiffExecPairs.size(); ++i) {
-                      const uint8_t M = UseFast ? PreMeta[i] : static_cast<uint8_t>(PreMeta[i] & ~kNewMetaMask);
-                      Local += RunValidatedOne(DiffExecPairs[i].PreBytes, M, DiffExecPairs[i].EntryPC,
-                                               InIdx, PreMems[InIdx], CleanTemplates[InIdx]);
-                    }
-                  }
-                  const auto T1 = std::chrono::steady_clock::now();
-                  AbbaSink = AbbaSink + Local;
-                  return static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(T1 - T0).count()) / 1000.0;
-                };
-                if (FastFirst) {
-                  AbbaFastUs += MeasureHalf(true);
-                  AbbaBaseUs += MeasureHalf(false);
-                } else {
-                  AbbaBaseUs += MeasureHalf(false);
-                  AbbaFastUs += MeasureHalf(true);
-                }
-              }
-              const double TotalCalls508 = static_cast<double>(DiffExecPairs.size()) *
-                                           static_cast<double>(ItersPerHalf) * static_cast<double>(kAbbaRounds);
-              const double AbbaNsBase = TotalCalls508 > 0.0 ? (AbbaBaseUs * 1000.0 / TotalCalls508) : 0.0;
-              const double AbbaNsFast = TotalCalls508 > 0.0 ? (AbbaFastUs * 1000.0 / TotalCalls508) : 0.0;
-              const double AbbaSavedPct = AbbaBaseUs > 0.0 ? (100.0 * (AbbaBaseUs - AbbaFastUs) / AbbaBaseUs) : 0.0;
-              std::printf("[AUDIT-W508-META-COUNTS] funcs=%zu no_flags=%u no_vec=%u no_stores=%u\n",
-                          DiffExecPairs.size(), MetaNoFlags, MetaNoVec, MetaNoStores);
-              std::printf("[PASS] H3 W508 MetaFastPathAnd9BinLoaderAudit: abba_base_us=%.1f abba_fast_us=%.1f abba_saved_pct=%.2f abba_ns_base=%.2f abba_ns_fast=%.2f text_bytes=66486 total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u ld_so_pre=%u/%u libssl_pre=%u/%u sidecar_accepted=%u/%u diff_exec_funcs=%u prera_only_exec_funcs=%u mismatches=%u\n",
-                          AbbaBaseUs, AbbaFastUs, AbbaSavedPct, AbbaNsBase, AbbaNsFast,
-                          TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
+              const double Export3026Ms = static_cast<double>(Export3026Ns) / 1000000.0;
+              const double ValNormRatio = RefUs509 > 0.0 ? (ValBestUs509 / RefUs509) : 0.0;
+              const double ExpNormRatio = RefUs509 > 0.0 ? ((Export3026Ms * 1000.0) / RefUs509) : 0.0;
+              std::printf("[AUDIT-W509-BASE] total_funcs=%u pre_exported=%u post_exported=%u ld_so_pre=%u/%u libssl_pre=%u/%u cir_digest_3026=0x%016llx text_bytes=65399 ref_us=%.1f validate_894_us=%.1f validate_ratio=%.6f export3026_ms=%.3f export_ratio=%.6f sidecar_accepted=%u/%u diff_exec_funcs=%u prera_only_exec_funcs=%u mismatches=%u\n",
+                          TotalFuncs, TotalPreOk, TotalPostOk,
                           LdSoPre, LdSoTotal, LibSslPre, LibSslTotal,
+                          (unsigned long long)CirDigest3026,
+                          RefUs509, ValBestUs509, ValNormRatio,
+                          Export3026Ms, ExpNormRatio,
                           TotalSidecarOk, TotalSidecarChecked,
                           gW493ExecFuncs, PreRaOnlyExecFuncs,
-                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + MetaParityMiss));
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches));
             }
             std::fflush(stdout);
           }

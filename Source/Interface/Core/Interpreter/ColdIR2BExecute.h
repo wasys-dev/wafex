@@ -216,9 +216,6 @@ enum WafexColdIR2BMetaFlags {
   WAFEX_CIR3_META_NEEDS_WRITE = 0x04u,
   WAFEX_CIR3_META_MULTI_STORE = 0x08u,
   WAFEX_CIR3_META_IS_CIR4 = 0x10u,
-  WAFEX_CIR3_META_NO_FLAGS = 0x20u,
-  WAFEX_CIR3_META_NO_VEC = 0x40u,
-  WAFEX_CIR3_META_NO_STORES = 0x80u,
 };
 
 /* Validates an untrusted CIR3/CIR4 blob statically (zero frame/mem_ops access).
