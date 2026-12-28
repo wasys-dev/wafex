@@ -1674,7 +1674,6 @@ static uint32_t shadow_load_with_forward(const Cir3ShadowState *st,
   if (!is_canonical_same_page_ea(ea, width)) {
     return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
   }
-  const uint64_t ld_end = ea + (uint64_t)width;
   if (st->pending_store_count != 0u) {
     const uint64_t ld_end = ea + (uint64_t)width;
     for (uint32_t j = st->pending_store_count; j > 0u; --j) {
@@ -4271,6 +4270,7 @@ static int exec_cir4_multiblock(uint8_t *frame,
       uint32_t t = 0u;
       if (edge_flags & (uint8_t)WAFEX_CIR4_EDGE_TEMP_PRED) {
         const uint8_t *pred = rec;
+        const uint8_t pw = pred[1];
         const uint32_t sbit = (pw == 4u) ? 31u : 63u;
         const uint64_t mask = (pw == 4u) ? 0xffffffffULL : 0xffffffffffffffffULL;
         const uint64_t a = st.slots[pred[3]] & mask;
