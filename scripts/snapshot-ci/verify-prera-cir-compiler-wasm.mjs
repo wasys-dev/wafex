@@ -397,13 +397,19 @@ try {
   assert(afterInv.block && WebAssembly.validate(afterInv.block));
   assert.equal(stat(STAT_REUSE_HITS), 0, "invalidated entry must not hit reuse");
 
-  // 4a-indirect-call. Z3 W416 indirect BranchHint::Call (call *%rax / call *0x1234(%rip))
+  // 4a-indirect-call. Z3 W416/W417 indirect BranchHint::Call (call *%rax) and ret imm16
   //                   WafexProbeReadOnlyColdSnapshot(32) -> WafexCompileSnapshot(64, mb+tc+bp)
-  //                   MUST HIT reuse (bit-exact Wasm, zero second decode/RA), while direct
-  //                   `call rel32` MUST be skipped (stores=0, skipped>=1, hits=0).
+  //                   MUST HIT reuse (bit-exact Wasm, zero second decode/RA).
+  //                   Note: call *disp(%rip) pairs OP_WASMLOADMEMTSO + OP_PUSH so SnapshotLimit
+  //                   isolates it to MaxInstructions=1 in memory_snapshot() mode (stores=0, hits=0).
+  //                   Direct `call rel32` MUST remain skipped (stores=0, skipped>=1, hits=0).
   const IND_CALL_REG_CODE = Uint8Array.from([
     0x0f, 0x31,       // rdtsc (declines Pre-RA cleanly, keeps indirect call live)
     0xff, 0xd0,       // call *%rax
+  ]);
+  const RET_IMM16_CODE = Uint8Array.from([
+    0x0f, 0x31,             // rdtsc (declines Pre-RA cleanly)
+    0xc2, 0x08, 0x00,       // ret $8
   ]);
   const IND_CALL_RIP_CODE = Uint8Array.from([
     0x0f, 0x31,                         // rdtsc (declines Pre-RA cleanly)
@@ -417,11 +423,11 @@ try {
   const baseIndCallReg = compiler.compile(0x407000n, IND_CALL_REG_CODE, 64, 8192, {
     multiblock: true, tailChaining: true, branchPage: true,
   });
-  const baseIndCallRip = compiler.compile(0x407200n, IND_CALL_RIP_CODE, 64, 8192, {
+  const baseRetImm16 = compiler.compile(0x407100n, RET_IMM16_CODE, 64, 8192, {
     multiblock: true, tailChaining: true, branchPage: true,
   });
   assert(baseIndCallReg.block && WebAssembly.validate(baseIndCallReg.block));
-  assert(baseIndCallRip.block && WebAssembly.validate(baseIndCallRip.block));
+  assert(baseRetImm16.block && WebAssembly.validate(baseRetImm16.block));
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
 
   compiler.preRAColdControl(CTRL_RESET, 0n);
@@ -439,18 +445,30 @@ try {
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 1);
 
   compiler.preRAColdControl(CTRL_RESET, 0n);
+  const pRetImm16 = compiler.compile(0x407100n, RET_IMM16_CODE, 32, 8192, {
+    coldTrial: true, coldProbe: true, coldReadOnly: true,
+  });
+  assert.equal(pRetImm16.coldDeclined, true);
+  assert.equal(stat(STAT_REUSE_STORES), 1, "ret imm16 must be eligible");
+  const rRetImm16 = compiler.compile(0x407100n, RET_IMM16_CODE, 64, 8192, {
+    multiblock: true, tailChaining: true, branchPage: true,
+  });
+  assert.equal(Buffer.compare(rRetImm16.block, baseRetImm16.block), 0, "ret imm16 reused Wasm must match baseline");
+  assert.equal(stat(STAT_REUSE_HITS), 1, "ret imm16 32->64 must hit reuse");
+  assert.equal(stat(STAT_TOTAL_DECODES), 1);
+  assert.equal(stat(STAT_TOTAL_RA_RUNS), 1);
+
+  compiler.preRAColdControl(CTRL_RESET, 0n);
   const pIndRip = compiler.compile(0x407200n, IND_CALL_RIP_CODE, 32, 8192, {
     coldTrial: true, coldProbe: true, coldReadOnly: true,
   });
   assert.equal(pIndRip.coldDeclined, true);
-  assert.equal(stat(STAT_REUSE_STORES), 1, "indirect call *disp(%rip) must be eligible");
+  assert.equal(stat(STAT_REUSE_STORES), 0, "SnapshotLimit-isolated call *disp(%rip) must not store 32->64");
   const rIndRip = compiler.compile(0x407200n, IND_CALL_RIP_CODE, 64, 8192, {
     multiblock: true, tailChaining: true, branchPage: true,
   });
-  assert.equal(Buffer.compare(rIndRip.block, baseIndCallRip.block), 0, "indirect call *disp(%rip) reused Wasm must match baseline");
-  assert.equal(stat(STAT_REUSE_HITS), 1, "indirect call *disp(%rip) 32->64 must hit reuse");
-  assert.equal(stat(STAT_TOTAL_DECODES), 1);
-  assert.equal(stat(STAT_TOTAL_RA_RUNS), 1);
+  assert(rIndRip.block && WebAssembly.validate(rIndRip.block));
+  assert.equal(stat(STAT_REUSE_HITS), 0);
 
   compiler.preRAColdControl(CTRL_RESET, 0n);
   const pDirCall = compiler.compile(0x407400n, DIR_CALL_REL_CODE, 32, 8192, {

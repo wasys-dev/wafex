@@ -5,6 +5,7 @@
 #include <Interface/IR/IntrusiveIRList.h>
 
 #include <cstring>
+#include <limits>
 #include <new>
 
 namespace Wafex::GuestIR {
@@ -429,15 +430,21 @@ bool ColdProbeFallbackReuseSession::HasEntryForGuestPC(uint64_t EntryPC) const n
   return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
 }
 
+void ColdProbeFallbackReuseSession::SetPcBloomBit(uint64_t EntryPC) noexcept {
+  const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
+  PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+}
+
 void ColdProbeFallbackReuseSession::RebuildPcBloom() noexcept {
-  PcBloom_[0] = PcBloom_[1] = PcBloom_[2] = PcBloom_[3] = 0ULL;
+  for (auto& W : PcBloom_) {
+    W = 0ULL;
+  }
   for (const auto& E : Entries_) {
-    const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(E.Key.EntryPC);
-    PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+    SetPcBloomBit(E.Key.EntryPC);
   }
 }
 
-void ColdProbeFallbackReuseSession::ClearAndRecycle(SlotList::iterator It) noexcept {
+void ColdProbeFallbackReuseSession::ClearAndRecycleNoBloom(SlotList::iterator It) noexcept {
   It->Key.GuestBytes.clear();
   It->MetaView = {};
   It->Snapshot.DataSize = 0;
@@ -446,6 +453,10 @@ void ColdProbeFallbackReuseSession::ClearAndRecycle(SlotList::iterator It) noexc
   It->Snapshot.MultiblockClosed = false;
   It->Snapshot.ProducerMaxInstructions = 0;
   FreeSlots_.splice(FreeSlots_.begin(), Entries_, It);
+}
+
+void ColdProbeFallbackReuseSession::ClearAndRecycle(SlotList::iterator It) noexcept {
+  ClearAndRecycleNoBloom(It);
   RebuildPcBloom();
 }
 
@@ -510,6 +521,9 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
         Key.MaxInstructions == 32U &&
         Key.EntryPC == Key.BasePC &&
         Key.RegionCodeSize > 0U &&
+        Key.RegionCodeSize <= 4096ULL - (Key.EntryPC & 4095ULL) &&
+        Key.RegionCodeSize <= std::numeric_limits<uint64_t>::max() - Key.EntryPC &&
+        Key.DecodedBytes == Key.RegionCodeSize &&
         Meta.ProducerMaxInstructions == 32U &&
         Key.BudgetContextSafe &&
         !Meta.HasTrailingPartialInsn &&
@@ -544,10 +558,12 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
       break;
     }
   }
+  bool Evicted = false;
   if (Target == Entries_.end()) {
     if (Entries_.size() >= MaxEntries_) {
       Target = std::prev(Entries_.end());
       ++CacheStats_.Evictions;
+      Evicted = true;
       Entries_.splice(Entries_.begin(), Entries_, Target);
     } else if (!FreeSlots_.empty()) {
       Target = FreeSlots_.begin();
@@ -565,7 +581,6 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     ++SessionStats_.ProducerRejects;
     return false;
   }
-  (void)ReplacingExisting;
 
   // Preserve GuestBytes vector capacity across recycled slots.
   auto SavedBytes = std::move(Target->Key.GuestBytes);
@@ -583,7 +598,11 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
   Target->MetaView.ProducerMaxInstructions = Target->Snapshot.ProducerMaxInstructions;
   Target->MetaView.Payload.clear();
 
-  RebuildPcBloom();
+  if (Evicted) {
+    RebuildPcBloom();
+  } else if (!ReplacingExisting) {
+    SetPcBloomBit(Key.EntryPC);
+  }
   ++SessionStats_.ProducerStores;
   return true;
 }
@@ -668,8 +687,11 @@ bool ColdProbeFallbackReuseSession::TryConsumeCommonFrontendForJitFallback(
 size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {
   size_t Removed = 0;
   while (!Entries_.empty()) {
-    ClearAndRecycle(Entries_.begin());
+    ClearAndRecycleNoBloom(Entries_.begin());
     ++Removed;
+  }
+  if (Removed > 0U) {
+    RebuildPcBloom();
   }
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
@@ -686,12 +708,15 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPC(uint64_t PC) noexcept {
         (K.HasPage2 && ColdFrontendReuseCache::PointInRange(PC, K.Page2Base, K.Page2Size));
     if (Match) {
       auto Next = std::next(It);
-      ClearAndRecycle(It);
+      ClearAndRecycleNoBloom(It);
       It = Next;
       ++Removed;
     } else {
       ++It;
     }
+  }
+  if (Removed > 0U) {
+    RebuildPcBloom();
   }
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
@@ -711,12 +736,15 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPageRange(uint64_t Base, uint6
         (K.HasPage2 && ColdFrontendReuseCache::RangesOverlap(K.Page2Base, K.Page2Size, Base, Size));
     if (Match) {
       auto Next = std::next(It);
-      ClearAndRecycle(It);
+      ClearAndRecycleNoBloom(It);
       It = Next;
       ++Removed;
     } else {
       ++It;
     }
+  }
+  if (Removed > 0U) {
+    RebuildPcBloom();
   }
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
@@ -728,12 +756,15 @@ size_t ColdProbeFallbackReuseSession::InvalidateBeforeEpoch(uint64_t MinEpoch) n
   for (auto It = Entries_.begin(); It != Entries_.end();) {
     if (It->Key.CodePageEpoch < MinEpoch) {
       auto Next = std::next(It);
-      ClearAndRecycle(It);
+      ClearAndRecycleNoBloom(It);
       It = Next;
       ++Removed;
     } else {
       ++It;
     }
+  }
+  if (Removed > 0U) {
+    RebuildPcBloom();
   }
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
@@ -745,12 +776,15 @@ size_t ColdProbeFallbackReuseSession::InvalidateSession(uint64_t SessionId) noex
   for (auto It = Entries_.begin(); It != Entries_.end();) {
     if (It->Key.SessionId == SessionId) {
       auto Next = std::next(It);
-      ClearAndRecycle(It);
+      ClearAndRecycleNoBloom(It);
       It = Next;
       ++Removed;
     } else {
       ++It;
     }
+  }
+  if (Removed > 0U) {
+    RebuildPcBloom();
   }
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;

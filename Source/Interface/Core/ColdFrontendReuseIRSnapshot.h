@@ -192,7 +192,9 @@ private:
   using SlotList = std::list<DirectSlot>;
 
   void RecordReject(ReuseRejectReason Reason) noexcept;
+  void SetPcBloomBit(uint64_t EntryPC) noexcept;
   void RebuildPcBloom() noexcept;
+  void ClearAndRecycleNoBloom(SlotList::iterator It) noexcept;
   void ClearAndRecycle(SlotList::iterator It) noexcept;
   SlotList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
                                              ReuseRejectReason& OutReason,
@@ -205,7 +207,7 @@ private:
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
   bool StoreOnlyBudgetProofEligible_ {false};
-  uint64_t PcBloom_[4] {}; // 256-bit PC bloom filter (rebuilt on mutate).
+  uint64_t PcBloom_[32] {}; // 2048-bit PC bloom filter (keeps FP low at 512 entries).
   SlotList Entries_ {};   // Front = MRU, Back = LRU (zero serialize/deserialize).
   SlotList FreeSlots_ {}; // Recycled slots preserving buffer capacities.
   ColdFrontendReuseStats CacheStats_ {};
