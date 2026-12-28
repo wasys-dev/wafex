@@ -4807,10 +4807,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                  256u, false},
                 {"bash",
                  {"/bin/bash", "/usr/bin/bash", nullptr, nullptr},
-                 256u, false},
+                 512u, false},
                 {"libstdc++.so.6",
                  {"/usr/lib/x86_64-linux-gnu/libstdc++.so.6", "/lib/x86_64-linux-gnu/libstdc++.so.6", nullptr, nullptr},
-                 350u, false},
+                 750u, false},
             };
 
             struct W491AuthState {
@@ -5342,7 +5342,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 MakeCir3Rec(R, WAFEX_CIR3_OP_SHL, 8u, 17u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 3u);
                 MakeCir3Rec(R, WAFEX_CIR3_OP_SHIFT_FLAGS, 8u, 18u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, (17u << 8) | 16u, 3u);
                 MakeCir3Rec(R, WAFEX_CIR3_OP_COPY, 8u, 3u, 18u, 0u, 0u, 0u, 0u);
-                if (RunSynthCir3(kSynthPc, R, 4u, S0, false, Out, Er) == 1 && Er.status == 0u) ++RsvOpOk;
+                const int Rc = RunSynthCir3(kSynthPc, R, 4u, S0, false, Out, Er);
+                if (Rc == 1 && Er.status == 0u) ++RsvOpOk;
+                else std::printf("[RSV-FAIL] case=1_ShiftFlags rc=%d st=%u\n", Rc, Er.status);
               }
               // 2) DivRem HAS_UPPER: rsv=up_slot
               {
@@ -5350,15 +5352,18 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 MakeCir3Rec(R, WAFEX_CIR3_OP_CONST, 8u, 16u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 1u);
                 MakeCir3Rec(R, WAFEX_CIR3_OP_CONST, 8u, 17u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 0u);
                 MakeCir3Rec(R, WAFEX_CIR3_OP_DIV_REM, 8u, 0u, 17u, 0u, 0x81u, 16u, 2ULL);
-                if (RunSynthCir3(kSynthPc, R, 3u, S0, false, Out, Er) == 1 && Er.status == 0u &&
-                    Out.Gpr[0] == (1ULL << 63)) ++RsvOpOk;
+                const int Rc = RunSynthCir3(kSynthPc, R, 3u, S0, false, Out, Er);
+                if (Rc == 1 && Er.status == 0u && Out.Gpr[0] == (1ULL << 63)) ++RsvOpOk;
+                else std::printf("[RSV-FAIL] case=2_DivRem rc=%d st=%u g0=0x%llx\n", Rc, Er.status, (unsigned long long)Out.Gpr[0]);
               }
               // 3) Cas: rsv=exp_slot
               {
                 std::vector<uint8_t> R;
                 MakeCir3Rec(R, WAFEX_CIR3_OP_LOAD, 8u, 16u, 7u, 0u, 0u, 0u, 0u);
                 MakeCir3Rec(R, WAFEX_CIR3_OP_CAS, 8u, 0u, 7u, 0u, WAFEX_CIR3_FM_IMM_MODE, 16u, 0x55aaULL);
-                if (RunSynthCir3(kSynthPc, R, 2u, S0, true, Out, Er) == 1 && Er.status == 0u) ++RsvOpOk;
+                const int Rc = RunSynthCir3(kSynthPc, R, 2u, S0, true, Out, Er);
+                if (Rc == 1 && Er.status == 0u) ++RsvOpOk;
+                else std::printf("[RSV-FAIL] case=3_Cas rc=%d st=%u\n", Rc, Er.status);
               }
               // 4) CasPair: fm=0 stage + fm=1 exec rsv=(expLo<<8)|expHi
               {
@@ -5369,14 +5374,18 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 MakeCir3Rec(R, WAFEX_CIR3_OP_CONST, 8u, 19u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 0x22ULL);
                 MakeCir3Rec(R, WAFEX_CIR3_OP_CAS_PAIR, 8u, 0u, 18u, 19u, 0u, 0u, 0u);
                 MakeCir3Rec(R, WAFEX_CIR3_OP_CAS_PAIR, 8u, 0u, 7u, 2u, 1u, (16u << 8) | 17u, 0u);
-                if (RunSynthCir3(kSynthPc, R, 6u, S0, true, Out, Er) == 1 && Er.status == 0u) ++RsvOpOk;
+                const int Rc = RunSynthCir3(kSynthPc, R, 6u, S0, true, Out, Er);
+                if (Rc == 1 && Er.status == 0u) ++RsvOpOk;
+                else std::printf("[RSV-FAIL] case=4_CasPair rc=%d st=%u\n", Rc, Er.status);
               }
               // 5) VecBsl: rsv=src3
               {
                 std::vector<uint8_t> R;
                 MakeCir3Rec(R, WAFEX_CIR3_OP_VEC_MOV, 16u, 16u, 0u, 0u, 0u, 0u, 0u);
                 MakeCir3Rec(R, WAFEX_CIR3_OP_VEC_BSL, 16u, 0u, 1u, 2u, 0u, 16u, 0u);
-                if (RunSynthCir3(kSynthPc, R, 2u, S0, false, Out, Er) == 1 && Er.status == 0u) ++RsvOpOk;
+                const int Rc = RunSynthCir3(kSynthPc, R, 2u, S0, false, Out, Er);
+                if (Rc == 1 && Er.status == 0u) ++RsvOpOk;
+                else std::printf("[RSV-FAIL] case=5_VecBsl rc=%d st=%u\n", Rc, Er.status);
               }
               // 6) VecAluExt fm=90 (lo64) + fm=91 (hi64 merge reading dst!)
               {
@@ -5384,9 +5393,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 MakeCir3Rec(R, WAFEX_CIR3_OP_VEC_ALU_EXT, 8u, 16u, 0u, 0u, 90u, 0u, 0x0102030405060708ULL);
                 MakeCir3Rec(R, WAFEX_CIR3_OP_VEC_ALU_EXT, 8u, 16u, 0u, 0u, 91u, 0u, 0x1112131415161718ULL);
                 MakeCir3Rec(R, WAFEX_CIR3_OP_VEC_MOV, 16u, 0u, 16u, 0u, 0u, 0u, 0u);
-                if (RunSynthCir3(kSynthPc, R, 3u, S0, false, Out, Er) == 1 && Er.status == 0u &&
+                const int Rc = RunSynthCir3(kSynthPc, R, 3u, S0, false, Out, Er);
+                if (Rc == 1 && Er.status == 0u &&
                     Rd64(Out.Xmm[0].data()) == 0x0102030405060708ULL &&
                     Rd64(Out.Xmm[0].data() + 8u) == 0x1112131415161718ULL) ++RsvOpOk;
+                else std::printf("[RSV-FAIL] case=6_Vec91 rc=%d st=%u\n", Rc, Er.status);
               }
             }
             CHECK(RsvOpOk == 6u);
