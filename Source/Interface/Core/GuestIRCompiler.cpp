@@ -1932,118 +1932,6 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Impl::DirectCallSite CallSite {};
   std::vector<uint8_t> PreRAPayload;
 
-#if WAFEX_HAS_PRERA_CIR3_E2E
-  struct BuiltinPreRACtx {
-    PreRACir3ModeOptions Opts {};
-    std::string RejectReason;
-    std::string RejectOpName;
-  } BuiltinCtx {Impl_->PreRACir3Mode, {}, {}};
-
-  struct AutoProbeGuard {
-    GuestIRCompiler::Impl* ImplPtr {nullptr};
-    PreRAColdProbeFn PrevHook {nullptr};
-    void* PrevUD {nullptr};
-    ~AutoProbeGuard() {
-      if (ImplPtr) {
-        ImplPtr->PreRAProbe = PrevHook;
-        ImplPtr->PreRAProbeUserData = PrevUD;
-      }
-    }
-  } AutoGuard {nullptr, nullptr, nullptr};
-
-  if (Impl_->PreRACir3Mode.Enabled && Impl_->PreRAProbe == nullptr) {
-    auto BuiltinProbe = +[](const FEXCore::IR::IRListView& PreRAView,
-                            uint64_t ProbeEntryPC,
-                            uint32_t ProbeDecodedBytes,
-                            void* UD) -> PreRAColdProbeResult {
-      auto* C = static_cast<BuiltinPreRACtx*>(UD);
-      Wafex::ColdIR::ColdIR2BExportInput In {};
-      In.EntryRIP = ProbeEntryPC;
-      In.GuestCodeBytes = ProbeDecodedBytes;
-      In.ExpectedGuestInsns = 0u;
-      In.CodePageWritable = C->Opts.CodePageWritable;
-      In.ReadOnlyMemory = C->Opts.ReadOnlyMemory;
-      In.HasTrapFlag = C->Opts.HasTrapFlag;
-      auto Exp = Wafex::ColdIR::ExportPreRAToCIR3(PreRAView, In);
-      if (Exp.Success && !Exp.Cir3Bytes.empty()) {
-        return {true, std::move(Exp.Cir3Bytes)};
-      }
-      C->RejectReason = std::move(Exp.RejectReason);
-      C->RejectOpName = std::move(Exp.RejectOpName);
-      return {false, {}};
-    };
-    AutoGuard.ImplPtr = Impl_.get();
-    AutoGuard.PrevHook = Impl_->PreRAProbe;
-    AutoGuard.PrevUD = Impl_->PreRAProbeUserData;
-    Impl_->PreRAProbe = BuiltinProbe;
-    Impl_->PreRAProbeUserData = &BuiltinCtx;
-  }
-
-  // Zero-copy exact-match reuse key view (shared by producer store and consumer lookup).
-  ColdFrontendReuseKeyView ReuseView {};
-  const bool IsPreRAColdProbe =
-      Impl_->PreRACir3Mode.Enabled || AutoGuard.ImplPtr != nullptr || Impl_->PreRAProbe != nullptr;
-  const bool NeedReuseView =
-      (Impl_->ReuseSession != nullptr || Impl_->ReuseCache != nullptr) &&
-      Code != nullptr && CodeSize > 0 &&
-      CodeSize <= UINT32_MAX && Arch == FEXCore::GuestArch::X86_64 &&
-      (IsPreRAColdProbe ||
-       Impl_->ReuseCache != nullptr ||
-       Impl_->ReuseExactFrontendCapture ||
-       Impl_->ReuseDiffPCFrontendReuse ||
-       (Impl_->ReuseSession != nullptr && Impl_->ReuseSession->MayContainEntryPC(EntryPC)));
-  const bool CanUseReuse = NeedReuseView;
-  if (CanUseReuse) {
-    ReuseView.GuestArch = static_cast<uint8_t>(Arch);
-    ReuseView.EntryPC = EntryPC;
-    ReuseView.BasePC = BasePC;
-    ReuseView.RegionCodeSize = static_cast<uint32_t>(CodeSize);
-    ReuseView.DecodedBytes = static_cast<uint32_t>(CodeSize);
-    ReuseView.HasPage2 = false;
-    ReuseView.Page2Base = 0u;
-    ReuseView.Page2Size = 0u;
-#if defined(WAFEX_SNAPSHOT_COMPILER)
-    uint64_t P2Base = 0;
-    size_t P2Size = 0;
-    if (snapshot_branch_page_allowed() && snapshot_get_page2(&P2Base, &P2Size)) {
-      ReuseView.HasPage2 = true;
-      ReuseView.Page2Base = P2Base;
-      ReuseView.Page2Size = static_cast<uint32_t>(P2Size);
-      ReuseView.Page2BytesPtr = snapshot_get_page2_ptr();
-      ReuseView.Page2BytesSize = P2Size;
-    }
-#endif
-    ReuseView.GuestBytesPtr = Code;
-    ReuseView.GuestBytesSize = CodeSize;
-    ReuseView.MaxInstructions = MaxInstructions;
-    // Independent producer & consumer safety gate for the narrow 32 -> 64
-    // budget exception (no speculative GPRs, alternate ISA, TF, or debugger).
-    ReuseView.BudgetContextSafe =
-        !IsThumb && LiveSpecGPRs.empty() && !Compat32 &&
-        !Impl_->PreRACir3Mode.HasTrapFlag &&
-        !FEXCore::Context::BLOCK_DEBUGGING &&
-        !Impl_->CtxImpl->Config.SingleStepConfig() &&
-        !Impl_->CtxImpl->Config.GdbServer() &&
-        Impl_->Thread && Impl_->Thread->CurrentFrame &&
-        !Impl_->Thread->CurrentFrame->State.flags[FEXCore::X86State::RFLAG_TF_RAW_LOC];
-    ReuseView.BudgetMemoryPages = MemoryPages;
-    ReuseView.Compat32 = Compat32;
-    ReuseView.EnableMultiblock = EnableMultiblock;
-    ReuseView.EnableTailChaining = EnableTailChaining;
-    ReuseView.HoistFastMemHelpers = HoistFastMemHelpers;
-    ReuseView.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck;
-    ReuseView.InlineExternalTLB = InlineExternalTLB;
-    ReuseView.ReadOnlyMemory = Impl_->PreRACir3Mode.ReadOnlyMemory;
-    ReuseView.TrapFlagOrSingleStep = Impl_->PreRACir3Mode.HasTrapFlag;
-    ReuseView.AddressMode = static_cast<uint8_t>(AddressMode);
-    ReuseView.DispatchMode = 0u;
-    ReuseView.RegionKind = EnableMultiblock ? FrontendRegionKind::MultiBlockJIT
-                                           : FrontendRegionKind::SingleBlockJIT;
-    ReuseView.CodePageEpoch = Impl_->ReuseCodePageEpoch;
-    ReuseView.PageAuthFlags = Impl_->ReusePageAuthFlags;
-    ReuseView.SessionId = Impl_->ReuseSessionId;
-  }
-
   bool AlreadyTriedInlinedLeaf = false;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   auto TryEmitInlinedLeaf = [&]() -> bool {
@@ -2199,6 +2087,119 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     return false;
   };
 #endif
+
+#if WAFEX_HAS_PRERA_CIR3_E2E
+  struct BuiltinPreRACtx {
+    PreRACir3ModeOptions Opts {};
+    std::string RejectReason;
+    std::string RejectOpName;
+  } BuiltinCtx {Impl_->PreRACir3Mode, {}, {}};
+
+  struct AutoProbeGuard {
+    GuestIRCompiler::Impl* ImplPtr {nullptr};
+    PreRAColdProbeFn PrevHook {nullptr};
+    void* PrevUD {nullptr};
+    ~AutoProbeGuard() {
+      if (ImplPtr) {
+        ImplPtr->PreRAProbe = PrevHook;
+        ImplPtr->PreRAProbeUserData = PrevUD;
+      }
+    }
+  } AutoGuard {nullptr, nullptr, nullptr};
+
+  if (Impl_->PreRACir3Mode.Enabled && Impl_->PreRAProbe == nullptr) {
+    auto BuiltinProbe = +[](const FEXCore::IR::IRListView& PreRAView,
+                            uint64_t ProbeEntryPC,
+                            uint32_t ProbeDecodedBytes,
+                            void* UD) -> PreRAColdProbeResult {
+      auto* C = static_cast<BuiltinPreRACtx*>(UD);
+      Wafex::ColdIR::ColdIR2BExportInput In {};
+      In.EntryRIP = ProbeEntryPC;
+      In.GuestCodeBytes = ProbeDecodedBytes;
+      In.ExpectedGuestInsns = 0u;
+      In.CodePageWritable = C->Opts.CodePageWritable;
+      In.ReadOnlyMemory = C->Opts.ReadOnlyMemory;
+      In.HasTrapFlag = C->Opts.HasTrapFlag;
+      auto Exp = Wafex::ColdIR::ExportPreRAToCIR3(PreRAView, In);
+      if (Exp.Success && !Exp.Cir3Bytes.empty()) {
+        return {true, std::move(Exp.Cir3Bytes)};
+      }
+      C->RejectReason = std::move(Exp.RejectReason);
+      C->RejectOpName = std::move(Exp.RejectOpName);
+      return {false, {}};
+    };
+    AutoGuard.ImplPtr = Impl_.get();
+    AutoGuard.PrevHook = Impl_->PreRAProbe;
+    AutoGuard.PrevUD = Impl_->PreRAProbeUserData;
+    Impl_->PreRAProbe = BuiltinProbe;
+    Impl_->PreRAProbeUserData = &BuiltinCtx;
+  }
+
+  // Zero-copy exact-match reuse key view (shared by producer store and consumer lookup).
+  ColdFrontendReuseKeyView ReuseView {};
+  const bool IsPreRAColdProbe =
+      Impl_->PreRACir3Mode.Enabled || AutoGuard.ImplPtr != nullptr || Impl_->PreRAProbe != nullptr;
+  const bool NeedReuseView =
+      (Impl_->ReuseSession != nullptr || Impl_->ReuseCache != nullptr) &&
+      Code != nullptr && CodeSize > 0 &&
+      CodeSize <= UINT32_MAX && Arch == FEXCore::GuestArch::X86_64 &&
+      (IsPreRAColdProbe ||
+       Impl_->ReuseCache != nullptr ||
+       Impl_->ReuseExactFrontendCapture ||
+       Impl_->ReuseDiffPCFrontendReuse ||
+       (Impl_->ReuseSession != nullptr && Impl_->ReuseSession->MayContainEntryPC(EntryPC)));
+  const bool CanUseReuse = NeedReuseView;
+  if (CanUseReuse) {
+    ReuseView.GuestArch = static_cast<uint8_t>(Arch);
+    ReuseView.EntryPC = EntryPC;
+    ReuseView.BasePC = BasePC;
+    ReuseView.RegionCodeSize = static_cast<uint32_t>(CodeSize);
+    ReuseView.DecodedBytes = static_cast<uint32_t>(CodeSize);
+    ReuseView.HasPage2 = false;
+    ReuseView.Page2Base = 0u;
+    ReuseView.Page2Size = 0u;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    uint64_t P2Base = 0;
+    size_t P2Size = 0;
+    if (snapshot_branch_page_allowed() && snapshot_get_page2(&P2Base, &P2Size)) {
+      ReuseView.HasPage2 = true;
+      ReuseView.Page2Base = P2Base;
+      ReuseView.Page2Size = static_cast<uint32_t>(P2Size);
+      ReuseView.Page2BytesPtr = snapshot_get_page2_ptr();
+      ReuseView.Page2BytesSize = P2Size;
+    }
+#endif
+    ReuseView.GuestBytesPtr = Code;
+    ReuseView.GuestBytesSize = CodeSize;
+    ReuseView.MaxInstructions = MaxInstructions;
+    // Independent producer & consumer safety gate for the narrow 32 -> 64
+    // budget exception (no speculative GPRs, alternate ISA, TF, or debugger).
+    ReuseView.BudgetContextSafe =
+        !IsThumb && LiveSpecGPRs.empty() && !Compat32 &&
+        !Impl_->PreRACir3Mode.HasTrapFlag &&
+        !FEXCore::Context::BLOCK_DEBUGGING &&
+        !Impl_->CtxImpl->Config.SingleStepConfig() &&
+        !Impl_->CtxImpl->Config.GdbServer() &&
+        Impl_->Thread && Impl_->Thread->CurrentFrame &&
+        !Impl_->Thread->CurrentFrame->State.flags[FEXCore::X86State::RFLAG_TF_RAW_LOC];
+    ReuseView.BudgetMemoryPages = MemoryPages;
+    ReuseView.Compat32 = Compat32;
+    ReuseView.EnableMultiblock = EnableMultiblock;
+    ReuseView.EnableTailChaining = EnableTailChaining;
+    ReuseView.HoistFastMemHelpers = HoistFastMemHelpers;
+    ReuseView.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck;
+    ReuseView.InlineExternalTLB = InlineExternalTLB;
+    ReuseView.ReadOnlyMemory = Impl_->PreRACir3Mode.ReadOnlyMemory;
+    ReuseView.TrapFlagOrSingleStep = Impl_->PreRACir3Mode.HasTrapFlag;
+    ReuseView.AddressMode = static_cast<uint8_t>(AddressMode);
+    ReuseView.DispatchMode = 0u;
+    ReuseView.RegionKind = EnableMultiblock ? FrontendRegionKind::MultiBlockJIT
+                                           : FrontendRegionKind::SingleBlockJIT;
+    ReuseView.CodePageEpoch = Impl_->ReuseCodePageEpoch;
+    ReuseView.PageAuthFlags = Impl_->ReusePageAuthFlags;
+    ReuseView.SessionId = Impl_->ReuseSessionId;
+  }
+
   bool ReusedFromCache = false;
   if (CanUseReuse && !Impl_->PreRACir3Mode.Enabled && AutoGuard.ImplPtr == nullptr &&
       Impl_->PreRAProbe == nullptr) {
