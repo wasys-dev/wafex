@@ -96,12 +96,7 @@ struct PostRAOracle {
       return {0, 0, false};
     }
     std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
-        FEXCore::Core::InternalThreadState*, uint64_t Address) override {
-      for (const auto& [Base, Size] : Ranges) {
-        if (Address >= Base && Address < Base + Size) {
-          return FEXCore::ExecutableFileSectionInfo {nullptr, Base, Base + Size, 0};
-        }
-      }
+        FEXCore::Core::InternalThreadState*, uint64_t) override {
       return std::nullopt;
     }
   };

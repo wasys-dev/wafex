@@ -45,7 +45,6 @@ void request_snapshot_page() { need_page = true; }
 bool dispatch_snapshot() { return dispatch != 0; }
 bool memory_snapshot() { return dispatch == 2; }
 unsigned snapshot_get_reads() { return reads; }
-unsigned snapshot_get_markers() { return markers; }
 bool snapshot_branch_page_allowed() { return branch_page_allowed; }
 bool snapshot_has_page2() { return page2_staged && page2_size != 0; }
 bool snapshot_get_page2(uint64_t* out_base, size_t* out_size) {
@@ -118,6 +117,7 @@ void set_isolated_split_store(bool value) { split_store = value; }
 // One straight-line guest block. Post-RA markers must still describe the
 // complete instruction stream in execution order before a block can run.
 static unsigned markers;
+unsigned snapshot_get_markers() { return markers; }
 static uint32_t last_decoded_bytes = 0u;
 static uint64_t marker_base;
 static bool in_batch_compile = false;
