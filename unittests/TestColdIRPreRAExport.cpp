@@ -6017,6 +6017,20 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           TotalFuncs, TotalPreOk, Unlocked17to32, StillGt32,
                           TotalSidecarOk, TotalSidecarChecked,
                           DiffExecRuns, (DiffMismatches + ValMismatches), SidecarNorm);
+              uint32_t TempOvfAfter = 0u, WasmExtAluAfter = 0u, AndWidthAfter = 0u;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K.rfind("temp_slot_overflow", 0) == 0) TempOvfAfter += V;
+                else if (K == "unsupported_ir_op:WasmExtendALU") WasmExtAluAfter += V;
+                else if (K == "unsupported_alu_width:And") AndWidthAfter += V;
+              }
+              const double PrePct = TotalFuncs ? (100.0 * static_cast<double>(TotalPreOk) / static_cast<double>(TotalFuncs)) : 0.0;
+              CHECK(TotalSidecarOk == TotalPreOk && TotalSidecarChecked == TotalPreOk);
+              CHECK(DiffMismatches == 0u && ValMismatches == 0u);
+              std::printf("[PASS] H3 W497 Coverage92Plus: total_funcs=%u pre_before=1603 pre_after=%u pre_pct=%.1f temp_overflow_after=%u wasm_extend_alu_after=%u and_width_after=%u sidecar_accepted=%u/%u diff_exec_runs=%u mismatches=%u\n",
+                          TotalFuncs, TotalPreOk, PrePct,
+                          TempOvfAfter, WasmExtAluAfter, AndWidthAfter,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          DiffExecRuns, (DiffMismatches + ValMismatches));
             }
             std::fflush(stdout);
           }
