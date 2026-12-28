@@ -1739,6 +1739,7 @@ try {
       const bumpMiss = (k) => missBreakdown.set(k, (missBreakdown.get(k) || 0) + 1);
       const p1Miss77 = new Map();
       const bumpP1M = (k) => p1Miss77.set(k, (p1Miss77.get(k) || 0) + 1);
+      const callRel32Samples = [];
       let p1MissCount = 0;
       const p2StoredCandidates = [];
       const tRun0 = performance.now();
@@ -1791,7 +1792,18 @@ try {
               if (usedP2InA500.has(i)) bumpP1M("inA_used_p2");
               else if (peekH !== 0n) bumpP1M("peek_hit_p2");
               else if (hasSyscall) bumpP1M("has_syscall");
-              else if (hasCallRel) bumpP1M("has_call_rel32");
+              else if (hasCallRel) {
+                bumpP1M("has_call_rel32");
+                if (callRel32Samples.length < 5) {
+                  let e8Pos = -1;
+                  for (let b = 0; b + 5 <= c.length; ++b) {
+                    if (c[b] === 0xe8) { e8Pos = b; break; }
+                  }
+                  callRel32Samples.push(
+                    `i=${i}:len=${c.length}:e8=${e8Pos}:p2A=${usedP2InA500.has(i) ? 1 : 0}:b=${Buffer.from(c.subarray(0, 16)).toString("hex")}`
+                  );
+                }
+              }
               else if (hasRipRel) bumpP1M("has_rip_rel");
               else if (hasMovabs) bumpP1M("has_movabs");
               else if (startsEndbr) bumpP1M("endbr64_other");
@@ -1850,6 +1862,9 @@ try {
         .join(",") || "none";
       console.log(
         `AUDIT [W541_P1MISS77] total=${p1MissCount} breakdown=${p1MissStr}`
+      );
+      console.log(
+        `AUDIT [W546_CALL_REL32_MISS] count=${p1Miss77.get("has_call_rel32") || 0} samples=${callRel32Samples.join(";") || "none"}`
       );
       console.log(
         `PASS [REAL_ELF_WASM64_500_CHAIN] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} p2_staged=${p2StagedA} mem_off_kb=${memOffKb} mem_lz_kb=${memLzKb} blob_bytes=${blobC.byteLength} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} instD_decode=${dDec} instD_ra=${dRa} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb} cache_ratio=${cacheRatio}x`
@@ -2344,9 +2359,6 @@ try {
         console.log(
           `AUDIT [W543_REUSE_DECOMP_DETAIL] ro_raw_stores=${roRawStores} ro_lz_stores=${roLzStores} ro_raw_deser_ms=${rrDeserMs.toFixed(2)} ro_lz_deser_ms=${rlDeserMs.toFixed(2)} ro_raw_exec_ms=${rrExecMs.toFixed(1)} ro_lz_exec_ms=${(rlMs - rlDeserMs).toFixed(1)} rw_saved_pct=${(jMs > 0 ? ((jMs - rwMs) / jMs) * 100 : 0).toFixed(1)}`
         );
-        console.log(
-          `PASS [REAL_ELF_WASM64_REUSE_DECOMP] funcs=${verified500.length} rounds=${decompRounds} jit_mb_ms=${jMs.toFixed(1)} ro_raw_exec_ms=${rrExecMs.toFixed(1)} ro_raw_exec_saved_pct=${rrExecSaved.toFixed(1)} ro_raw_net_ms=${rrMs.toFixed(1)} ro_raw_net_saved_pct=${rrSaved.toFixed(1)} ro_lz_net_ms=${rlMs.toFixed(1)} ro_lz_net_saved_pct=${rlSaved.toFixed(1)} rw_lz_peek_net_ms=${rwMs.toFixed(1)} deser_ms=${rlDeserMs.toFixed(2)} exact=${roRawExact}/${verified500.length}`
-        );
 
         // Z2 W544: Split ro_raw's +28.2ms overhead into exact HITs vs MISSes vs jit_mb
         // (same rotated fresh-instance cold runs + exact call counts + decoded/RA + byte counts).
@@ -2494,6 +2506,9 @@ try {
         const rmMs = sRoMissMs / decompRounds;
         const hitsSavedPct = jhMs > 0 ? ((jhMs - rhMs) / jhMs) * 100 : 0;
         const missOverheadPct = jmMs > 0 ? ((rmMs - jmMs) / jmMs) * 100 : 0;
+        console.log(
+          `PASS [REAL_ELF_WASM64_REUSE_DECOMP] funcs=${verified500.length} rounds=${decompRounds} hits=${hitList.length} jit_mb_ms=${jMs.toFixed(1)} ro_raw_exec_ms=${rrExecMs.toFixed(1)} ro_raw_exec_saved_pct=${rrExecSaved.toFixed(1)} ro_raw_net_ms=${rrMs.toFixed(1)} ro_raw_net_saved_pct=${rrSaved.toFixed(1)} ro_lz_net_ms=${rlMs.toFixed(1)} ro_lz_net_saved_pct=${rlSaved.toFixed(1)} rw_lz_peek_net_ms=${rwMs.toFixed(1)} deser_ms=${rlDeserMs.toFixed(2)} exact=${roRawExact}/${verified500.length}`
+        );
         console.log(
           `AUDIT [W544_RORAW_SPLIT] jit_hits282_ms=${jhMs.toFixed(1)} ro_raw_hits282_ms=${rhMs.toFixed(1)} hits_saved_pct=${hitsSavedPct.toFixed(1)} jit_miss218_ms=${jmMs.toFixed(1)} ro_raw_miss218_ms=${rmMs.toFixed(1)} miss_overhead_pct=${missOverheadPct.toFixed(1)} jit_calls=${jitCalls} ro_raw_calls=${roCalls}`
         );

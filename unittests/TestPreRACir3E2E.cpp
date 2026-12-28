@@ -1440,6 +1440,16 @@ int main() {
       const double W545Ratio = Sb.CfgSccMs / std::max(Sb.AllOpsMs + Sb.OpLoopMs, 0.01);
       const double W545RefRatio = 0.51 / 4.69;
       const double W545NormPct = 100.0 * (W545Ratio - W545RefRatio) / W545RefRatio;
+      // W545 baseline (88d176617, CI 52392799550):
+      // SB32: liveafter_ext=0.72ms, untouched allops_scan+op_loop=1.42+5.70=7.12ms
+      const double W546Ratio = Sb.LiveAfterExtMs / std::max(Sb.AllOpsMs + Sb.OpLoopMs, 0.01);
+      const double W546RefRatio = 0.72 / 7.12;
+      const double W546NormPct = 100.0 * (W546Ratio - W546RefRatio) / W546RefRatio;
+      std::printf(
+          "[PASS] Z2 W546 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=liveafter_ext before_ms=0.72 after_ms=%.2f norm_pct=%.1f h3_w509_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.LiveAfterExtMs, W546NormPct);
       std::printf(
           "[PASS] Z2 W545 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=cfg_scc_locals before_ms=0.51 after_ms=%.2f norm_pct=%.1f z3_w466_folded=1\n",

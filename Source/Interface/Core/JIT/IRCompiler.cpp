@@ -7383,10 +7383,23 @@ inline constexpr auto kTempGprOpFlags = []() constexpr {
   }
   return T;
 }();
+// Z2 W546: Single L1-resident op metadata table replacing out-of-line
+// IR::GetRAArgs() and IR::GetHasDest() calls in ReadTempGPRMask/DefTempGPRMask
+// (accelerates liveafter_ext, ElideExtLoad, and tempgpr simultaneously).
+inline const auto kTempGprMeta = []() {
+  std::array<uint8_t, kTgpTableSize> T {};
+  for (size_t I = 0; I < static_cast<size_t>(IR::IROps::OP_LAST) && I < kTgpTableSize; ++I) {
+    const auto Op = static_cast<IR::IROps>(I);
+    const uint8_t Args = static_cast<uint8_t>(std::min<uint8_t>(IR::GetRAArgs(Op), 15u));
+    const uint8_t HasD = IR::GetHasDest(Op) ? 0x10u : 0u;
+    T[I] = static_cast<uint8_t>(Args | HasD);
+  }
+  return T;
+}();
 
 uint32_t ReadTempGPRMask(const IR::IRListView& IR, IR::Ref Node, const IR::IROp_Header* Header) noexcept {
   uint32_t Mask = 0u;
-  const uint8_t NumArgs = IR::GetRAArgs(Header->Op);
+  const uint8_t NumArgs = static_cast<uint8_t>(kTempGprMeta[static_cast<size_t>(Header->Op)] & 0x0Fu);
   for (uint8_t i = 0; i < NumArgs; ++i) {
     Mask |= TempGPRMaskForWrapper(IR, Header->Args[i]);
   }
@@ -7427,7 +7440,7 @@ uint32_t ReadTempGPRMask(const IR::IRListView& IR, IR::Ref Node, const IR::IROp_
 
 uint32_t DefTempGPRMask(const IR::IRListView& IR, IR::Ref Node, const IR::IROp_Header* Header) noexcept {
   uint32_t Mask = 0u;
-  if (IR::GetHasDest(Header->Op)) {
+  if ((kTempGprMeta[static_cast<size_t>(Header->Op)] & 0x10u) != 0u) {
     Mask |= TempGPRBit(IR::PhysicalRegister(Node));
   }
   if ((kTempGprOpFlags[static_cast<size_t>(Header->Op)] & kTgpDefExtra) == 0u) {
@@ -16389,16 +16402,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           continue;
         }
         const auto [OpNode, OpHeader] = BlockOps[Rev];
-        switch (OpHeader->Op) {
-        case IR::IROps::OP_BEGINBLOCK:
-        case IR::IROps::OP_ENDBLOCK:
-        case IR::IROps::OP_INVALIDATEFLAGS:
-        case IR::IROps::OP_GUESTOPCODE:
-        case IR::IROps::OP_INLINECONSTANT:
-        case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+        if ((kTempGprOpFlags[static_cast<size_t>(OpHeader->Op)] & kTgpSkipMarker) != 0u) {
           continue;
-        default:
-          break;
         }
         const uint32_t DefMask = DefTempGPRMask(IR, OpNode, OpHeader);
         uint32_t ReadMask = ReadTempGPRMask(IR, OpNode, OpHeader);
