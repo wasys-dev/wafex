@@ -8432,7 +8432,8 @@ int main() {
     };
 
     // Pass A: Reuse = OFF baseline (save reference Wasm64 bodies for all 250 compiles).
-    std::vector<std::vector<uint8_t>> RefWasm(kInvocs * 25U);
+    using WasmBody39 = decltype(FEXCore::CPU::Wasm64IRCompileResult::FunctionBody);
+    std::vector<WasmBody39> RefWasm(kInvocs * 25U);
     size_t OffDecode = 0U, OffRA = 0U;
     auto TOff0 = Clock::now();
     for (size_t Inv = 0U; Inv < kInvocs; ++Inv) {
@@ -8467,7 +8468,7 @@ int main() {
         const auto& F = Seq[I];
         const uint64_t Base = (F.Kind == 0U) ? MainB[E] : (F.Kind == 1U) ? JccB[E] : RipB[E];
         const uint64_t Entry = Base + F.Off;
-        std::vector<uint8_t> OutW;
+        WasmBody39 OutW;
         bool Hit = false;
 
         if (Inv > 0U) {
