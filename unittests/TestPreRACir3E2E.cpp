@@ -846,11 +846,17 @@ int main() {
   {
     const pid_t ElfPid = ::fork();
     if (ElfPid == 0) {
-      struct ElfFunc {
+      struct ElfSeg {
         std::vector<uint8_t> Bytes;
         uint64_t BasePC {0};
         const char* Lib {""};
       };
+      struct ElfFunc {
+        size_t SegIdx {0};
+        uint64_t EntryPC {0};
+        const char* Lib {""};
+      };
+      std::vector<ElfSeg> Segs;
       auto LoadLib = [&](const char* LibName, const char* Path, size_t MaxFuncs, uint64_t LoadBase,
                          std::vector<ElfFunc>& Out) {
         const int Fd = ::open(Path, O_RDONLY);
@@ -892,6 +898,17 @@ int main() {
         }
         if (RxFileSz == 0 || RxFileOff + RxFileSz > FileSz) return;
 
+        const uint64_t SegBaseVA = RxVAddr & ~4095ULL;
+        const uint64_t Lead = RxVAddr - SegBaseVA;
+        const size_t SegBytes = static_cast<size_t>((Lead + RxFileSz + 4095ULL) & ~4095ULL);
+        ElfSeg Seg;
+        Seg.Bytes.assign(SegBytes, 0U);
+        std::memcpy(Seg.Bytes.data() + Lead, FileBuf.data() + RxFileOff, static_cast<size_t>(RxFileSz));
+        Seg.BasePC = LoadBase;
+        Seg.Lib = LibName;
+        const size_t SegIdx = Segs.size();
+        Segs.push_back(std::move(Seg));
+
         std::vector<std::pair<uint64_t, uint64_t>> Syms;
         for (uint16_t S = 0; S < Eh->e_shnum; ++S) {
           const auto* Sh = reinterpret_cast<const Elf64_Shdr*>(
@@ -923,18 +940,14 @@ int main() {
         for (const auto& [Va, Sz] : Syms) {
           if (Va == Prev) continue;
           Prev = Va;
-          const uint64_t Off = RxFileOff + (Va - RxVAddr);
-          const uint64_t Rem = RxFileSz - (Va - RxVAddr);
-          const size_t CopyLen = static_cast<size_t>(std::min<uint64_t>(Rem, 4096ULL));
-          if (CopyLen < 16U || Off + CopyLen > FileSz) continue;
           ElfFunc F;
-          F.Bytes.assign(FileBuf.data() + Off, FileBuf.data() + Off + CopyLen);
-          F.BasePC = LoadBase + (Va - RxVAddr);
+          F.SegIdx = SegIdx;
+          F.EntryPC = LoadBase + (Va - SegBaseVA);
           F.Lib = LibName;
-          Out.push_back(std::move(F));
+          Out.push_back(F);
           if (++Added >= MaxFuncs) break;
         }
-        std::printf("REAL_ELF_LOADED lib=%s count=%zu\n", LibName, Added);
+        std::printf("REAL_ELF_LOADED lib=%s count=%zu seg_bytes=%zu\n", LibName, Added, SegBytes);
       };
 
       std::vector<ElfFunc> Funcs;
@@ -963,17 +976,24 @@ int main() {
         std::vector<uint64_t> WarmHashes;
         OkIdx.reserve(Funcs.size());
         WarmHashes.reserve(Funcs.size());
+        size_t Fails = 0;
         for (size_t I = 0; I < Funcs.size(); ++I) {
           const auto& F = Funcs[I];
+          const auto& Seg = Segs[F.SegIdx];
           const auto R = Compiler.CompileRegion(
-              FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
+              FEXCore::GuestArch::X86_64, Seg.Bytes.data(), Seg.Bytes.size(), Seg.BasePC, F.EntryPC,
               MaxInsns, false, 4, /*EnableTailChaining=*/true, {},
               Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, EnableMB);
           if (R.Success && R.DecodedInstructions > 0u && !R.WasmModuleBytes.empty()) {
             OkIdx.push_back(I);
             WarmHashes.push_back(FnvMix(1469598103934665603ULL, R.WasmModuleBytes));
+          } else if (++Fails <= 5) {
+            std::printf("REAL_ELF_FAIL tag=%s lib=%s entry=0x%llx err=%s\n",
+                        Tag, F.Lib, (unsigned long long)F.EntryPC, R.Error.c_str());
           }
         }
+        std::printf("REAL_ELF_WARM tag=%s ok=%zu fail=%zu total=%zu\n",
+                    Tag, OkIdx.size(), Fails, Funcs.size());
         CHECK(OkIdx.size() >= 200U);
 
         FEXCore::CPU::CompilePhaseProfile P {};
@@ -986,8 +1006,9 @@ int main() {
         for (int Iter = 0; Iter < Iters; ++Iter) {
           for (size_t K = 0; K < OkIdx.size(); ++K) {
             const auto& F = Funcs[OkIdx[K]];
+            const auto& Seg = Segs[F.SegIdx];
             const auto R = Compiler.CompileRegion(
-                FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
+                FEXCore::GuestArch::X86_64, Seg.Bytes.data(), Seg.Bytes.size(), Seg.BasePC, F.EntryPC,
                 MaxInsns, false, 4, /*EnableTailChaining=*/true, {},
                 Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, EnableMB);
             if (R.Success && !R.WasmModuleBytes.empty()) {
