@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -1222,10 +1223,10 @@ void TestByteBudgetAndAntiThrash4xReplay() {
                SK, kB + 2, 4U, QV, false, nullptr, 0ULL, 0ULL, true, 2U) ==
            ReuseRejectReason::BytesMismatch);
     QueryBuf[5] ^= 0x01U;
-    QV.GuestBytesSize = 5U; // Too short for [2, 6) -> BytesMismatch.
+    QV.GuestBytesSize = 5U; // Too short for [2, 6) -> BoundaryMismatch under PC-anchored containment.
     assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
                SK, kB + 2, 4U, QV, false, nullptr, 0ULL, 0ULL, true, 2U) ==
-           ReuseRejectReason::BytesMismatch);
+           ReuseRejectReason::BoundaryMismatch);
     std::cout << "[PASS] Z3 W428 SpanOffsetBoundsCache: well_formed=1 subrange_match=1 outer_ignored=1 inner_tamper_reject=1 short_reject=1\n";
   }
 
@@ -1474,6 +1475,101 @@ void TestSameEntryPCMultiKeyCoexistence() {
   std::cout << "[PASS] Z3 W429 SameEntryPCCoexistenceCache: keys=4 hits=16 steady_allocs=0 exact_pref=1 p2_only_inval=1 pc_inval=3\n";
 }
 
+void TestPcAnchoredSpanContainmentAndFastLookup() {
+  constexpr uint64_t kPageBase = 0xB00000ULL;
+  constexpr uint64_t kEntryPC = 0xB00080ULL;
+  constexpr size_t kSpanLen = 16U;
+  std::vector<uint8_t> Page4K(4096U, 0x90U);
+  for (size_t I = 0; I < kSpanLen; ++I) {
+    Page4K[0x80U + I] = static_cast<uint8_t>(0x30U + I);
+  }
+
+  // Direction 1: Stored with BasePC==EntryPC (0xB00080, size=0xF80, span=[0, 16)),
+  // queried with BasePC==PageBase (0xB00000, size=4096).
+  auto SEntry = MakeBaseKey();
+  SEntry.EntryPC = kEntryPC; SEntry.BasePC = kEntryPC;
+  SEntry.RegionCodeSize = 0xF80U; SEntry.DecodedBytes = 0xF80U;
+  SEntry.GuestBytes.assign(Page4K.begin() + 0x80, Page4K.end());
+
+  auto QPage = MakeKeyView(SEntry);
+  QPage.BasePC = kPageBase; QPage.RegionCodeSize = 4096U; QPage.DecodedBytes = 4096U;
+  QPage.GuestBytesPtr = Page4K.data(); QPage.GuestBytesSize = 4096U;
+
+  // Positive match across BasePC==EntryPC -> BasePC==PageBase.
+  assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+             SEntry, Page4K.data() + 0x80, kSpanLen, QPage, false, nullptr, 0ULL, 0ULL, true, 0U) ==
+         ReuseRejectReason::None);
+  // Untouched prefix/tail outside [0xB00080, 0xB00090) safely ignored.
+  Page4K[0x00U] ^= 0xFFU; Page4K[0x200U] ^= 0xFFU;
+  assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+             SEntry, Page4K.data() + 0x80, kSpanLen, QPage, false, nullptr, 0ULL, 0ULL, true, 0U) ==
+         ReuseRejectReason::None);
+  Page4K[0x00U] ^= 0xFFU; Page4K[0x200U] ^= 0xFFU;
+
+  // Direction 2: Stored with BasePC==PageBase (0xB00000, size=4096, span=[0x80, 0x90)),
+  // queried with BasePC==EntryPC (0xB00080, size=0xF80).
+  auto SPage = SEntry;
+  SPage.BasePC = kPageBase; SPage.RegionCodeSize = 4096U; SPage.DecodedBytes = 4096U;
+  SPage.GuestBytes = Page4K;
+  auto QEntry = MakeKeyView(SEntry);
+  QEntry.GuestBytesPtr = Page4K.data() + 0x80; QEntry.GuestBytesSize = 0xF80U;
+  assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+             SPage, Page4K.data() + 0x80, kSpanLen, QEntry, false, nullptr, 0ULL, 0ULL, true, 0x80U) ==
+         ReuseRejectReason::None);
+
+  // Negatives: starts after, ends before, different 4 KiB page, 1-byte tamper, legacy non-sliced.
+  {
+    auto QAfter = QPage; QAfter.BasePC = kEntryPC + 1ULL; QAfter.RegionCodeSize = 0xF7FU;
+    QAfter.GuestBytesPtr = Page4K.data() + 0x81; QAfter.GuestBytesSize = 0xF7FU;
+    assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+               SEntry, Page4K.data() + 0x80, kSpanLen, QAfter, false, nullptr, 0ULL, 0ULL, true, 0U) ==
+           ReuseRejectReason::BoundaryMismatch);
+
+    auto QShort = QPage; QShort.RegionCodeSize = 0x8FU; QShort.GuestBytesSize = 0x8FU;
+    assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+               SEntry, Page4K.data() + 0x80, kSpanLen, QShort, false, nullptr, 0ULL, 0ULL, true, 0U) ==
+           ReuseRejectReason::BoundaryMismatch);
+
+    auto QDiffPg = QPage; QDiffPg.BasePC = kPageBase + 0x1000ULL;
+    assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+               SEntry, Page4K.data() + 0x80, kSpanLen, QDiffPg, false, nullptr, 0ULL, 0ULL, true, 0U) ==
+           ReuseRejectReason::BoundaryMismatch);
+
+    std::vector<uint8_t> Bad = Page4K;
+    Bad[0x80U + kSpanLen - 1U] ^= 0x01U;
+    auto QBad = QPage; QBad.GuestBytesPtr = Bad.data();
+    assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+               SEntry, Page4K.data() + 0x80, kSpanLen, QBad, false, nullptr, 0ULL, 0ULL, true, 0U) ==
+           ReuseRejectReason::BytesMismatch);
+
+    // Legacy non-sliced (AllowSpanPrefix=false) keeps strict BasePC equality.
+    assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+               SEntry, SEntry.GuestBytes.data(), SEntry.GuestBytes.size(), QPage, false, nullptr, 0ULL, 0ULL, false, 0U) ==
+           ReuseRejectReason::BoundaryMismatch);
+  }
+
+  // Zero-full-page-hash fast-path timing & 0-alloc proof (1000 hits).
+  const std::vector<uint8_t> StoredSpan(Page4K.begin() + 0x80, Page4K.begin() + 0x80 + kSpanLen);
+#if !WAFEX_TEST_HAS_ASAN
+  g_alloc_count = 0ULL;
+  g_count_allocs = true;
+#endif
+  const auto T0 = std::chrono::steady_clock::now();
+  for (int I = 0; I < 1000; ++I) {
+    const auto R = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+        SEntry, StoredSpan.data(), kSpanLen, QPage, false, nullptr, 0ULL, 0ULL, true, 0U);
+    assert(R == ReuseRejectReason::None);
+  }
+  const double Ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - T0).count() / 1000.0;
+#if !WAFEX_TEST_HAS_ASAN
+  g_count_allocs = false;
+  assert(g_alloc_count == 0ULL);
+#endif
+  std::cout << "[PASS] Z3 W430 PcAnchoredContainmentCache: bidir=1 neg_bounds=3 tamper_reject=1 outer_ignored=1 legacy_strict=1 allocs=0 ns="
+            << Ns << "\n";
+}
+
 void TestLruEvictionAndStress() {
   ColdFrontendReuseCache Cache(4U);
   for (uint64_t I = 0; I < 64ULL; ++I) {
@@ -1529,6 +1625,7 @@ int main() {
   TestRepeatableCrossExecReuse();
   TestByteBudgetAndAntiThrash4xReplay();
   TestSameEntryPCMultiKeyCoexistence();
+  TestPcAnchoredSpanContainmentAndFastLookup();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();

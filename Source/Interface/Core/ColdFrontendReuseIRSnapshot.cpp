@@ -907,24 +907,31 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
                                                          : D.Key.GuestBytes.size();
       ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
           D.Key, StoredBytes, StoredLen, Query, AllowCommonFrontend, &D.MetaView,
-          Slots_[Idx].BytesHash, 0ULL, Slots_[Idx].Page1SpanSliced, Slots_[Idx].Page1SpanOffset);
+          Slots_[Idx].BytesHash, 0ULL, Slots_[Idx].Page1SpanSliced, Slots_[Idx].Page1SpanOffset,
+          Slots_[Idx].Page2SpanSliced);
       if (Reason == ReuseRejectReason::None && D.Key.HasPage2 &&
           (D.Snapshot.Page2BytesSize > 0U || Query.Page2BytesSize > 0U)) {
         const uint8_t* StoredP2 = D.Snapshot.Page2BytesPtr();
         const size_t StoredP2Len = D.Snapshot.Page2BytesSize;
         if (Slots_[Idx].Page2SpanSliced) {
           const size_t Off2 = static_cast<size_t>(Slots_[Idx].Page2SpanOffset);
-          if (StoredP2Len == 0U || Off2 > Query.Page2BytesSize ||
-              Query.Page2BytesSize - Off2 < StoredP2Len ||
-              StoredP2 == nullptr || Query.Page2BytesPtr == nullptr ||
-              std::memcmp(StoredP2, Query.Page2BytesPtr + Off2, StoredP2Len) != 0) {
-            Reason = ReuseRejectReason::BytesMismatch;
+          if (StoredP2Len == 0U || Off2 > std::numeric_limits<uint64_t>::max() - D.Key.Page2Base) {
+            Reason = ReuseRejectReason::BoundaryMismatch;
+          } else {
+            const uint64_t P2StartPC = D.Key.Page2Base + static_cast<uint64_t>(Off2);
+            if ((Query.Page2Base & ~4095ULL) != (P2StartPC & ~4095ULL) ||
+                Query.Page2Base > P2StartPC ||
+                (P2StartPC - Query.Page2Base) > Query.Page2BytesSize ||
+                StoredP2Len > Query.Page2BytesSize - static_cast<size_t>(P2StartPC - Query.Page2Base)) {
+              Reason = ReuseRejectReason::BoundaryMismatch;
+            } else if (StoredP2 == nullptr || Query.Page2BytesPtr == nullptr ||
+                       std::memcmp(StoredP2, Query.Page2BytesPtr + (P2StartPC - Query.Page2Base),
+                                   StoredP2Len) != 0) {
+              Reason = ReuseRejectReason::BytesMismatch;
+            }
           }
         } else if (StoredP2Len != Query.Page2BytesSize ||
                    StoredP2 == nullptr || Query.Page2BytesPtr == nullptr ||
-                   (Slots_[Idx].Page2BytesHash != 0ULL &&
-                    Slots_[Idx].Page2BytesHash !=
-                        ColdFrontendReuseCache::HashGuestBytes64(Query.Page2BytesPtr, Query.Page2BytesSize)) ||
                    std::memcmp(StoredP2, Query.Page2BytesPtr, Query.Page2BytesSize) != 0) {
           Reason = ReuseRejectReason::BytesMismatch;
         }

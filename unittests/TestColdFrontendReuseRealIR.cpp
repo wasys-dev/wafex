@@ -3511,6 +3511,187 @@ int main() {
     munmap(RawPage23, 8192u);
   }
 
+  // Step 24: Z3 W430 — Guest-PC-anchored span containment (BasePC==EntryPC vs
+  // BasePC==PageBase on BOTH Page1 and Page2) + zero-full-page-hash fast lookup.
+  std::printf("[STEP] 24 Z3 W430 PC-anchored containment + zero-full-page-hash lookup\n");
+  std::fflush(stdout);
+  {
+    void* RawPage24 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage24 != MAP_FAILED);
+    auto* Page24 = static_cast<uint8_t*>(RawPage24);
+    const uint64_t Base24 = reinterpret_cast<uintptr_t>(Page24);
+    const uint64_t P2Base24 = Base24 + 0x1000u;
+    std::memset(Page24, 0x90, 8192u);
+    LocalSysH SysH24; SysH24.Base = Base24; SysH24.Size = 8192ULL;
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto MbCtx24 = FEXCore::Context::Context::CreateNewContext(HF);
+    MbCtx24->SetSignalDelegator(&SigDel);
+    MbCtx24->SetSyscallHandler(&SysH24);
+    CHECK(MbCtx24->InitCore());
+    auto* MbImpl24 = static_cast<FEXCore::Context::ContextImpl*>(MbCtx24.get());
+    auto* MbThr24 = MbCtx24->CreateThread();
+    CHECK(MbThr24 && MbThr24->PassManager && MbThr24->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*MbThr24->PassManager);
+    {
+      auto* TF = MbThr24->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    // 24a: Page1 cross-slice containment (stored BasePC==EntryPC=0x080, queried BasePC==PageBase=0x000).
+    static constexpr uint8_t Loop24[] = {
+      0x31, 0xC0, 0x48, 0x85, 0xFF, 0x74, 0x08,
+      0x48, 0x01, 0xF8, 0x48, 0xFF, 0xCF, 0x75, 0xF8, 0xC3
+    };
+    const uint64_t LoopPC24 = Base24 + 0x080u;
+    std::memcpy(Page24 + 0x080u, Loop24, sizeof(Loop24));
+    MbThr24->CurrentFrame->State.rip = LoopPC24;
+    MbThr24->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr24, LoopPC24, 64u);
+    auto GenL24 = MbImpl24->GenerateIR(MbThr24, LoopPC24, false, 64u);
+    CHECK(GenL24.IRView && GenL24.IRView->PostRA() && GenL24.TotalInstructions > 0U);
+    const auto SpansL24 = ComputeExactDecodedPageSpans(
+        MbThr24->FrontendDecoder.get(), LoopPC24, 0xF80U, false, 0ULL, 0U, false);
+    CHECK(SpansL24.Sound && SpansL24.Page1Offset == 0U && SpansL24.Page1SpanBytes == sizeof(Loop24));
+    const auto FreshL24W = FEXCore::CPU::CompileWasm64IR(
+        *GenL24.IRView, LoopPC24, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+
+    ColdProbeFallbackReuseSession Sess24;
+    ColdFrontendReuseKeyView KStoreL24 {};
+    KStoreL24.GuestArch = KeyA.GuestArch;
+    KStoreL24.EntryPC = LoopPC24; KStoreL24.BasePC = LoopPC24;
+    KStoreL24.RegionCodeSize = 0xF80U; KStoreL24.DecodedBytes = 0xF80U;
+    KStoreL24.GuestBytesPtr = Page24 + 0x080u; KStoreL24.GuestBytesSize = 0xF80U;
+    KStoreL24.ProvenPage1Offset = SpansL24.Page1Offset;
+    KStoreL24.ProvenPage1SpanBytes = SpansL24.Page1SpanBytes;
+    KStoreL24.MaxInstructions = 64U; KStoreL24.BudgetContextSafe = true; KStoreL24.BudgetMemoryPages = 16ULL;
+    KStoreL24.EnableMultiblock = true; KStoreL24.EnableTailChaining = true;
+    KStoreL24.HoistFastMemHelpers = true; KStoreL24.InlineExternalTLB = true;
+    KStoreL24.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    KStoreL24.CodePageEpoch = 19ULL; KStoreL24.PageAuthFlags = 0x5ULL; KStoreL24.SessionId = 430ULL;
+    ColdFrontendSnapshotMeta ML24 {};
+    ML24.DecodedInstructions = static_cast<uint32_t>(GenL24.TotalInstructions);
+    ML24.DecodedBytes = 0xF80U;
+    ML24.ExactExceptionBoundaryPC = LoopPC24 + sizeof(Loop24);
+    ML24.PageAuthFlags = 0x5ULL; ML24.CodePageEpoch = 19ULL; ML24.SessionId = 430ULL;
+    CHECK(Sess24.RecordExactFrontendView(KStoreL24, *GenL24.IRView, ML24));
+
+    auto QPageL24 = KStoreL24;
+    QPageL24.BasePC = Base24; QPageL24.RegionCodeSize = 4096U; QPageL24.DecodedBytes = 4096U;
+    QPageL24.GuestBytesPtr = Page24; QPageL24.GuestBytesSize = 4096U;
+    QPageL24.ProvenPage1Offset = 0U; QPageL24.ProvenPage1SpanBytes = 0U;
+    for (int Exec = 0; Exec < 4; ++Exec) {
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(Sess24.TryReuseExactRepeatableView(QPageL24, V, OM, RR) && V.has_value() && RR == ReuseRejectReason::None);
+      const auto W = FEXCore::CPU::CompileWasm64IR(
+          *V, LoopPC24, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+      CHECK(BytesEqual(W.FunctionBody, FreshL24W.FunctionBody));
+    }
+    // Page1 negatives (after start, before end, diff page, tamper) + outer ignored.
+    {
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      auto QAfter = QPageL24; QAfter.BasePC = LoopPC24 + 1ULL; QAfter.RegionCodeSize = 0xF7FU;
+      QAfter.GuestBytesPtr = Page24 + 0x081u; QAfter.GuestBytesSize = 0xF7FU;
+      CHECK(!Sess24.TryReuseExactRepeatableView(QAfter, V, OM, RR) && RR == ReuseRejectReason::BoundaryMismatch);
+      auto QShort = QPageL24; QShort.RegionCodeSize = 0x08FU; QShort.GuestBytesSize = 0x08FU;
+      CHECK(!Sess24.TryReuseExactRepeatableView(QShort, V, OM, RR) && RR == ReuseRejectReason::BoundaryMismatch);
+      auto QDiffPg = QPageL24; QDiffPg.BasePC = Base24 + 0x1000u;
+      CHECK(!Sess24.TryReuseExactRepeatableView(QDiffPg, V, OM, RR) && RR == ReuseRejectReason::BoundaryMismatch);
+      std::vector<uint8_t> Buf(Page24, Page24 + 4096U);
+      Buf[0x080U + sizeof(Loop24) - 1U] ^= 0x01U;
+      auto QBad = QPageL24; QBad.GuestBytesPtr = Buf.data();
+      CHECK(!Sess24.TryReuseExactRepeatableView(QBad, V, OM, RR) && RR == ReuseRejectReason::BytesMismatch);
+      Buf[0x080U + sizeof(Loop24) - 1U] ^= 0x01U;
+      Buf[0x000U] ^= 0xFFU; Buf[0x400U] ^= 0xFFU;
+      CHECK(Sess24.TryReuseExactRepeatableView(QBad, V, OM, RR) && RR == ReuseRejectReason::None);
+    }
+
+    // Time 1000 4 KiB page-view lookups (zero full-page hash, direct tight memcmp).
+    const auto T0 = std::chrono::steady_clock::now();
+    for (int I = 0; I < 1000; ++I) {
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(Sess24.TryReuseExactRepeatableView(QPageL24, V, OM, RR));
+    }
+    const double Lookup4kNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now() - T0).count() / 1000.0;
+
+    // 24b: Cross-page Page2 containment (stored Page2Base=0x1300, queried Page2Base=0x1000).
+    static constexpr uint8_t P1_24[] = {0x85, 0xFF, 0x0F, 0x84, 0x04, 0x03, 0x00, 0x00, 0xC3};
+    static constexpr uint8_t P2_24[] = {0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3};
+    std::memcpy(Page24 + 0xFF4u, P1_24, sizeof(P1_24));
+    std::memcpy(Page24 + 0x1300u, P2_24, sizeof(P2_24));
+    const uint64_t MidPC24 = Base24 + 0xFF4u;
+    MbThr24->CurrentFrame->State.rip = MidPC24;
+    MbThr24->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr24, MidPC24, 64u);
+    auto GenP2_24 = MbImpl24->GenerateIR(MbThr24, MidPC24, false, 64u);
+    CHECK(GenP2_24.IRView && GenP2_24.IRView->PostRA() && GenP2_24.TotalInstructions > 0U);
+    const auto SpansP2_24 = ComputeExactDecodedPageSpans(
+        MbThr24->FrontendDecoder.get(), MidPC24, 0x00CU, true, P2Base24 + 0x300u, 0xD00U, false);
+    CHECK(SpansP2_24.Sound && SpansP2_24.HasPage2);
+    CHECK(SpansP2_24.Page2Offset == 0U && SpansP2_24.Page2SpanBytes == sizeof(P2_24));
+
+    auto KStoreP2 = KStoreL24;
+    KStoreP2.EntryPC = MidPC24; KStoreP2.BasePC = MidPC24;
+    KStoreP2.RegionCodeSize = 0x00CU; KStoreP2.DecodedBytes = 0x00CU;
+    KStoreP2.GuestBytesPtr = Page24 + 0xFF4u; KStoreP2.GuestBytesSize = 0x00CU;
+    KStoreP2.ProvenPage1Offset = SpansP2_24.Page1Offset;
+    KStoreP2.ProvenPage1SpanBytes = SpansP2_24.Page1SpanBytes;
+    KStoreP2.HasPage2 = true;
+    KStoreP2.Page2Base = P2Base24 + 0x300u; KStoreP2.Page2Size = 0xD00U;
+    KStoreP2.Page2BytesPtr = Page24 + 0x1300u; KStoreP2.Page2BytesSize = 0xD00U;
+    KStoreP2.ProvenPage2Offset = SpansP2_24.Page2Offset;
+    KStoreP2.ProvenPage2SpanBytes = SpansP2_24.Page2SpanBytes;
+    ColdFrontendSnapshotMeta MP2_24 = ML24;
+    MP2_24.DecodedInstructions = static_cast<uint32_t>(GenP2_24.TotalInstructions);
+    MP2_24.DecodedBytes = 0x00CU; MP2_24.ExactExceptionBoundaryPC = MidPC24 + sizeof(P1_24);
+    CHECK(Sess24.RecordExactFrontendView(KStoreP2, *GenP2_24.IRView, MP2_24));
+
+    auto QFullP2 = KStoreP2;
+    QFullP2.BasePC = Base24; QFullP2.RegionCodeSize = 4096U; QFullP2.DecodedBytes = 4096U;
+    QFullP2.GuestBytesPtr = Page24; QFullP2.GuestBytesSize = 4096U;
+    QFullP2.ProvenPage1Offset = 0U; QFullP2.ProvenPage1SpanBytes = 0U;
+    QFullP2.Page2Base = P2Base24; QFullP2.Page2Size = 4096U;
+    QFullP2.Page2BytesPtr = Page24 + 0x1000u; QFullP2.Page2BytesSize = 4096U;
+    QFullP2.ProvenPage2Offset = 0U; QFullP2.ProvenPage2SpanBytes = 0U;
+    {
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(Sess24.TryReuseExactRepeatableView(QFullP2, V, OM, RR) && V.has_value() && RR == ReuseRejectReason::None);
+      auto QP2After = QFullP2; QP2After.Page2Base = P2Base24 + 0x301u; QP2After.Page2Size = 0xCFFU;
+      QP2After.Page2BytesPtr = Page24 + 0x1301u; QP2After.Page2BytesSize = 0xCFFU;
+      CHECK(!Sess24.TryReuseExactRepeatableView(QP2After, V, OM, RR) && RR == ReuseRejectReason::BoundaryMismatch);
+      auto QP2Short = QFullP2; QP2Short.Page2Size = 0x305U; QP2Short.Page2BytesSize = 0x305U;
+      CHECK(!Sess24.TryReuseExactRepeatableView(QP2Short, V, OM, RR) && RR == ReuseRejectReason::BoundaryMismatch);
+      std::vector<uint8_t> P2Bad(Page24 + 0x1000u, Page24 + 0x2000u);
+      P2Bad[0x300U] ^= 0x01U;
+      auto QP2T = QFullP2; QP2T.Page2BytesPtr = P2Bad.data();
+      CHECK(!Sess24.TryReuseExactRepeatableView(QP2T, V, OM, RR) && RR == ReuseRejectReason::BytesMismatch);
+      P2Bad[0x300U] ^= 0x01U;
+      P2Bad[0x000U] ^= 0xFFU; P2Bad[0x800U] ^= 0xFFU;
+      CHECK(Sess24.TryReuseExactRepeatableView(QP2T, V, OM, RR) && RR == ReuseRejectReason::None);
+    }
+
+    std::printf("[PASS] Z3 W430 PcAnchoredContainmentRealIR: p1_cross_slice_hit=1 p1_4x=1 p1_neg_bounds=3 p1_tamper_reject=1 p1_outer_ignored=1 p2_cross_slice_hit=1 p2_neg_bounds=2 p2_tamper_reject=1 p2_outer_ignored=1 lookup_4k_ns=%.1f\n",
+                Lookup4kNs);
+    std::fflush(stdout);
+
+    MbCtx24->DestroyThread(MbThr24);
+    MbCtx24.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage24, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

@@ -92,7 +92,8 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatchViewWithBytes(
     uint64_t StoredBytesHash,
     uint64_t QueryBytesHash,
     bool AllowSpanPrefix,
-    size_t StoredBytesOffset) noexcept {
+    size_t StoredBytesOffset,
+    bool DeferPage2BoundaryCheck) noexcept {
   if (Stored.EntryPC != Query.EntryPC) {
     return (Stored.SessionId != Query.SessionId) ? ReuseRejectReason::SessionMismatch
            : (Stored.GuestArch != Query.GuestArch) ? ReuseRejectReason::ArchMismatch
@@ -113,12 +114,35 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatchViewWithBytes(
                               AllowCommonFrontend && Stored.MultiblockClosed)) {
     return ReuseRejectReason::MultiblockMismatch;
   }
-  if (Stored.BasePC != Query.BasePC ||
-      Stored.RegionCodeSize != Query.RegionCodeSize ||
-      Stored.DecodedBytes != Query.DecodedBytes ||
-      Stored.HasPage2 != Query.HasPage2 ||
-      Stored.Page2Base != Query.Page2Base ||
-      Stored.Page2Size != Query.Page2Size) {
+  if (Stored.HasPage2 != Query.HasPage2) {
+    return ReuseRejectReason::BoundaryMismatch;
+  }
+  if (!DeferPage2BoundaryCheck &&
+      (Stored.Page2Base != Query.Page2Base || Stored.Page2Size != Query.Page2Size)) {
+    return ReuseRejectReason::BoundaryMismatch;
+  }
+  // When AllowSpanPrefix is true (proven decoded span), allow guest-PC-anchored
+  // containment across distinct BasePC slices (e.g. BasePC==EntryPC vs PageBase)
+  // on the same 4 KiB page. Otherwise enforce exact boundary equality.
+  size_t QuerySpanOffset = StoredBytesOffset;
+  if (AllowSpanPrefix) {
+    if (StoredBytesSize == 0U ||
+        StoredBytesOffset > std::numeric_limits<uint64_t>::max() - Stored.BasePC) {
+      return ReuseRejectReason::BoundaryMismatch;
+    }
+    const uint64_t StoredStartPC = Stored.BasePC + static_cast<uint64_t>(StoredBytesOffset);
+    if ((Query.BasePC & ~4095ULL) != (StoredStartPC & ~4095ULL) ||
+        Query.BasePC > StoredStartPC) {
+      return ReuseRejectReason::BoundaryMismatch;
+    }
+    const uint64_t RelOff64 = StoredStartPC - Query.BasePC;
+    if (RelOff64 > Query.GuestBytesSize || StoredBytesSize > Query.GuestBytesSize - RelOff64) {
+      return ReuseRejectReason::BoundaryMismatch;
+    }
+    QuerySpanOffset = static_cast<size_t>(RelOff64);
+  } else if (Stored.BasePC != Query.BasePC ||
+             Stored.RegionCodeSize != Query.RegionCodeSize ||
+             Stored.DecodedBytes != Query.DecodedBytes) {
     return ReuseRejectReason::BoundaryMismatch;
   }
   // Narrow explicit 32 -> 64 budget equivalence proof (never generalized to
@@ -181,16 +205,16 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatchViewWithBytes(
     return ReuseRejectReason::EpochMismatch;
   }
   if (AllowSpanPrefix) {
-    // Exact decoded-span sub-range [StoredBytesOffset, StoredBytesOffset + StoredBytesSize)
-    // match: fail-closed unless Query covers the entire sub-range and matches byte-for-byte.
+    // Guest-PC-anchored decoded-span match: Query[QuerySpanOffset, +StoredBytesSize)
+    // was already proven contained on the same 4 KiB page above.
     if (StoredBytesSize == 0U ||
-        StoredBytesOffset > Query.GuestBytesSize ||
-        Query.GuestBytesSize - StoredBytesOffset < StoredBytesSize) {
+        QuerySpanOffset > Query.GuestBytesSize ||
+        Query.GuestBytesSize - QuerySpanOffset < StoredBytesSize) {
       return ReuseRejectReason::BytesMismatch;
     }
     if (StoredBytesPtr == nullptr || Query.GuestBytesPtr == nullptr ||
         (StoredBytesHash != 0ULL && QueryBytesHash != 0ULL && StoredBytesHash != QueryBytesHash) ||
-        std::memcmp(StoredBytesPtr, Query.GuestBytesPtr + StoredBytesOffset, StoredBytesSize) != 0) {
+        std::memcmp(StoredBytesPtr, Query.GuestBytesPtr + QuerySpanOffset, StoredBytesSize) != 0) {
       return ReuseRejectReason::BytesMismatch;
     }
     return ReuseRejectReason::None;
