@@ -976,7 +976,7 @@ WAFEX_CIR_NOINLINE static uint32_t validate_cir3_record_cold(
     }
     case WAFEX_CIR3_OP_SCALAR_FALU_INSERT: {
       if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
-      if (fm > 3u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+      if (fm > 5u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
       if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
           src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
           src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) {
@@ -1508,6 +1508,9 @@ WAFEX_CIR_INLINE uint32_t validate_cir3_record(const uint8_t *rec,
         break;
       case WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP:
         if (reserved > 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+        break;
+      case WAFEX_CIR3_OP_PACKED_FALU_CMP:
+        if (reserved > 1u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
         break;
       case WAFEX_CIR3_OP_SHIFT_FLAGS:
       case WAFEX_CIR3_OP_CAS_PAIR:
@@ -3740,29 +3743,49 @@ WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_cold(
       if (width == 4u) {
         const uint32_t abits = (uint32_t)(src_lo & 0xffffffffULL);
         const uint32_t bbits = (uint32_t)(st->vec_lo[src2] & 0xffffffffULL);
-        float a = 0.0f, b = 0.0f, r = 0.0f;
+        float a = 0.0f, b = 0.0f;
         __builtin_memcpy(&a, &abits, 4u);
         __builtin_memcpy(&b, &bbits, 4u);
-        if (fm == 0u) r = a + b;
-        else if (fm == 1u) r = a - b;
-        else if (fm == 2u) r = a * b;
-        else r = a / b;
         uint32_t rbits = 0u;
-        __builtin_memcpy(&rbits, &r, 4u);
+        if (fm <= 3u) {
+          float r = 0.0f;
+          if (fm == 0u) r = a + b;
+          else if (fm == 1u) r = a - b;
+          else if (fm == 2u) r = a * b;
+          else r = a / b;
+          __builtin_memcpy(&rbits, &r, 4u);
+        } else {
+          const int a_nan = ((abits & 0x7f800000u) == 0x7f800000u) && ((abits & 0x007fffffu) != 0u);
+          const int b_nan = ((bbits & 0x7f800000u) == 0x7f800000u) && ((bbits & 0x007fffffu) != 0u);
+          const int unord = a_nan || b_nan;
+          if (fm == 4u) rbits = (!unord && (a < b)) ? abits : bbits;
+          else          rbits = (!unord && (a > b)) ? abits : bbits;
+        }
         st->vec_lo[dst] = (src_lo & 0xffffffff00000000ULL) | (uint64_t)rbits;
         st->vec_hi[dst] = src_hi;
       } else {
         const uint64_t abits = src_lo;
         const uint64_t bbits = st->vec_lo[src2];
-        double a = 0.0, b = 0.0, r = 0.0;
+        double a = 0.0, b = 0.0;
         __builtin_memcpy(&a, &abits, 8u);
         __builtin_memcpy(&b, &bbits, 8u);
-        if (fm == 0u) r = a + b;
-        else if (fm == 1u) r = a - b;
-        else if (fm == 2u) r = a * b;
-        else r = a / b;
         uint64_t rbits = 0u;
-        __builtin_memcpy(&rbits, &r, 8u);
+        if (fm <= 3u) {
+          double r = 0.0;
+          if (fm == 0u) r = a + b;
+          else if (fm == 1u) r = a - b;
+          else if (fm == 2u) r = a * b;
+          else r = a / b;
+          __builtin_memcpy(&rbits, &r, 8u);
+        } else {
+          const int a_nan = ((abits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL) &&
+                            ((abits & 0x000fffffffffffffULL) != 0ULL);
+          const int b_nan = ((bbits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL) &&
+                            ((bbits & 0x000fffffffffffffULL) != 0ULL);
+          const int unord = a_nan || b_nan;
+          if (fm == 4u) rbits = (!unord && (a < b)) ? abits : bbits;
+          else          rbits = (!unord && (a > b)) ? abits : bbits;
+        }
         st->vec_lo[dst] = rbits;
         st->vec_hi[dst] = src_hi;
       }
@@ -3975,9 +3998,10 @@ WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_cold(
       if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
       const uint64_t a_words[2] = {st->vec_lo[src], st->vec_hi[src]};
       const uint64_t b_words[2] = {st->vec_lo[src2], st->vec_hi[src2]};
+      const int nwords = (read_u16_le(rec + 6) == 1u) ? 1 : 2;
       uint64_t out_words[2] = {0u, 0u};
       if (width == 4u) {
-        for (int w = 0; w < 2; ++w) {
+        for (int w = 0; w < nwords; ++w) {
           uint64_t res_w = 0u;
           for (int lane = 0; lane < 2; ++lane) {
             const uint32_t shift = (uint32_t)(lane * 32);
@@ -4018,7 +4042,7 @@ WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_cold(
           out_words[w] = res_w;
         }
       } else {
-        for (int w = 0; w < 2; ++w) {
+        for (int w = 0; w < nwords; ++w) {
           const uint64_t abits = a_words[w];
           const uint64_t bbits = b_words[w];
           const int a_nan = ((abits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL) &&

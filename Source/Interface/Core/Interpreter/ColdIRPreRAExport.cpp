@@ -388,6 +388,8 @@ inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
   FEXCore::IR::IROps::OP_VFSUBSCALARINSERT,
   FEXCore::IR::IROps::OP_VFMULSCALARINSERT,
   FEXCore::IR::IROps::OP_VFDIVSCALARINSERT,
+  FEXCore::IR::IROps::OP_VFMINSCALARINSERT,
+  FEXCore::IR::IROps::OP_VFMAXSCALARINSERT,
   FEXCore::IR::IROps::OP_VFSQRTSCALARINSERT,
   FEXCore::IR::IROps::OP_VFADD,
   FEXCore::IR::IROps::OP_VFSUB,
@@ -1569,7 +1571,7 @@ template<bool AllowMultiBlock>
     } else if (Op == Cir3Op::ScalarFCmp) {
       if (Dst != 0u || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
     } else if (Op == Cir3Op::ScalarFAluInsert) {
-      if (FlagsMode > 3u) return "invalid_scalar_fp_mode";
+      if (FlagsMode > 5u) return "invalid_scalar_fp_mode";
       if (Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
     } else if (Op == Cir3Op::ScalarFConvertCmp) {
       if (FlagsMode > 4u) return "invalid_scalar_fp_mode";
@@ -1586,7 +1588,7 @@ template<bool AllowMultiBlock>
       }
     } else if (Op == Cir3Op::PackedFAluCmp) {
       if (FlagsMode > 13u) return "invalid_scalar_fp_mode";
-      if (Reserved != 0u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
+      if (Reserved > 1u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
     } else if (Op == Cir3Op::VecInsertElem) {
       if (Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 > kCir3MaxTempSlot) return "slot_oob";
     } else if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) {
@@ -4185,11 +4187,15 @@ template<bool AllowMultiBlock>
     case FEXCore::IR::IROps::OP_VFADDSCALARINSERT:
     case FEXCore::IR::IROps::OP_VFSUBSCALARINSERT:
     case FEXCore::IR::IROps::OP_VFMULSCALARINSERT:
-    case FEXCore::IR::IROps::OP_VFDIVSCALARINSERT: {
+    case FEXCore::IR::IROps::OP_VFDIVSCALARINSERT:
+    case FEXCore::IR::IROps::OP_VFMINSCALARINSERT:
+    case FEXCore::IR::IROps::OP_VFMAXSCALARINSERT: {
       const char* OpName = (IROp->Op == FEXCore::IR::IROps::OP_VFADDSCALARINSERT) ? "VFAddScalarInsert"
                          : (IROp->Op == FEXCore::IR::IROps::OP_VFSUBSCALARINSERT) ? "VFSubScalarInsert"
                          : (IROp->Op == FEXCore::IR::IROps::OP_VFMULSCALARINSERT) ? "VFMulScalarInsert"
-                         : "VFDivScalarInsert";
+                         : (IROp->Op == FEXCore::IR::IROps::OP_VFDIVSCALARINSERT) ? "VFDivScalarInsert"
+                         : (IROp->Op == FEXCore::IR::IROps::OP_VFMINSCALARINSERT) ? "VFMinScalarInsert"
+                         : "VFMaxScalarInsert";
       if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
         return Reject(Input.EntryRIP, "unsupported_vec_width", OpName);
       }
@@ -4207,9 +4213,15 @@ template<bool AllowMultiBlock>
       } else if (IROp->Op == FEXCore::IR::IROps::OP_VFMULSCALARINSERT) {
         const auto* P = IR.GetOp<FEXCore::IR::IROp_VFMulScalarInsert>(CN);
         Fm = 2u; V1 = P->Vector1; V2 = P->Vector2;
-      } else {
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_VFDIVSCALARINSERT) {
         const auto* P = IR.GetOp<FEXCore::IR::IROp_VFDivScalarInsert>(CN);
         Fm = 3u; V1 = P->Vector1; V2 = P->Vector2;
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_VFMINSCALARINSERT) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_VFMinScalarInsert>(CN);
+        Fm = 4u; V1 = P->Vector1; V2 = P->Vector2;
+      } else {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_VFMaxScalarInsert>(CN);
+        Fm = 5u; V1 = P->Vector1; V2 = P->Vector2;
       }
       const auto S1 = ResolveVecSlot(V1);
       const auto S2 = ResolveVecSlot(V2);
@@ -4255,9 +4267,10 @@ template<bool AllowMultiBlock>
     case FEXCore::IR::IROps::OP_VFCMPORD:
     case FEXCore::IR::IROps::OP_VFCMPUNO: {
       const char* OpName = "PackedFp";
-      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit && IROp->Size != FEXCore::IR::OpSize::i64Bit) {
         return Reject(Input.EntryRIP, "unsupported_vec_width", OpName);
       }
+      const uint16_t Rsv = (IROp->Size == FEXCore::IR::OpSize::i64Bit) ? 1u : 0u;
       const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? 4u
                        : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? 8u : 0u;
       if (EW == 0u) return Reject(Input.EntryRIP, "unsupported_fp_width", OpName);
@@ -4283,7 +4296,7 @@ template<bool AllowMultiBlock>
       if (!S1 || !S2) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
       const auto Dst = AllocVecTemp(CN);
       if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
-      if (const char* E = Emit(Cir3Op::PackedFAluCmp, EW, *Dst, *S1, *S2, Fm, 0u, 0u); E) {
+      if (const char* E = Emit(Cir3Op::PackedFAluCmp, EW, *Dst, *S1, *S2, Fm, 0u, Rsv); E) {
         return Reject(Input.EntryRIP, E, OpName);
       }
       break;

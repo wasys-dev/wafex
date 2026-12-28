@@ -1561,6 +1561,8 @@ try {
     // 2) Inst A (InMemLZ=1, BASE_A): populate all 500 funcs with real ELF64 P2 retry, measure mem_lz_kb + cache_kb_lz + instA_ms + ser_ms.
     const accepted500 = [];
     const singlePage500 = [];
+    const storedInA500 = new Set();
+    const usedP2InA500 = new Set();
     const rejectCounts500 = new Map();
     const bumpRej500 = (k) => rejectCounts500.set(k, (rejectCounts500.get(k) || 0) + 1);
     let memLzKb = 0;
@@ -1583,8 +1585,16 @@ try {
       const tA0 = performance.now();
       for (let i = 0; i < realElf500.length; ++i) {
         try {
+          const st0 = Number(a500.inst.preRAColdStats(STAT_REUSE_STORES));
           const { r, usedP2, p1Len } = compileWithElfP2(a500.inst, BASE_A, i, elfOpts);
-          if (usedP2) ++p2StagedA;
+          const stDelta = Number(a500.inst.preRAColdStats(STAT_REUSE_STORES)) - st0;
+          if (usedP2) {
+            ++p2StagedA;
+            usedP2InA500.add(i);
+          }
+          if (stDelta > 0) {
+            storedInA500.add(i);
+          }
           if (r && r.block && WebAssembly.validate(r.block)) {
             accepted500.push(i);
             if (!usedP2 && p1Len === realElf500[i].code.length) {
@@ -1723,21 +1733,37 @@ try {
       let p1Hits = 0;
       let p2RetryHits = 0;
       let realMisses = 0;
+      const missBreakdown = new Map();
+      const bumpMiss = (k) => missBreakdown.set(k, (missBreakdown.get(k) || 0) + 1);
       const tRun0 = performance.now();
       for (let k = 0; k < verified500.length; ++k) {
         const i = verified500[k];
         const dh0 = ds(STAT_DIFF_PC_HITS);
         const dd0 = ds(STAT_TOTAL_DECODES);
         const dr0 = ds(STAT_TOTAL_RA_RUNS);
+        const rj0 = ds(STAT_DIFF_PC_REJECTS);
+        const pc0 = ds(STAT_DIFF_PC_PAGE_CROSS_REJECTS);
         const { r, usedP2 } = compileWithElfP2(d500.inst, BASE_D, i, elfOpts);
         assert(r && r.block && WebAssembly.validate(r.block));
         const dHit = ds(STAT_DIFF_PC_HITS) - dh0;
         const dDec = ds(STAT_TOTAL_DECODES) - dd0;
+        const dRej = ds(STAT_DIFF_PC_REJECTS) - rj0;
+        const dPcRej = ds(STAT_DIFF_PC_PAGE_CROSS_REJECTS) - pc0;
         if (dHit > 0) {
           if (usedP2) ++p2RetryHits;
           else ++p1Hits;
         } else if (dDec > 0) {
           ++realMisses;
+          const inA = storedInA500.has(i);
+          if (!inA) {
+            bumpMiss(usedP2 ? "not_stored_p2" : "not_stored_p1");
+          } else if (dPcRej > 0) {
+            bumpMiss(usedP2 ? "stored_p2_pcross_rej" : "stored_p1_pcross_rej");
+          } else if (dRej > 0) {
+            bumpMiss(usedP2 ? "stored_p2_rebind_rej" : "stored_p1_rebind_rej");
+          } else {
+            bumpMiss(usedP2 ? "stored_p2_lookup_miss" : "stored_p1_lookup_miss");
+          }
         }
         const gotBuf = Buffer.from(r.block);
         const refBuf = refBlocks500[k];
@@ -1777,6 +1803,13 @@ try {
         .slice(0, 5)
         .map(([k, v]) => `${k}:${v}`)
         .join(",") || "none";
+      const missStr = [...missBreakdown.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `${k}:${v}`)
+        .join(",") || "none";
+      console.log(
+        `AUDIT [W540_MISS218] instA_stored=${storedInA500.size} instD_p1_hits=${p1Hits} instD_p2_retry_hits=${p2RetryHits} instD_real_misses=${realMisses} breakdown=${missStr}`
+      );
       console.log(
         `PASS [REAL_ELF_WASM64_500_CHAIN] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} p2_staged=${p2StagedA} mem_off_kb=${memOffKb} mem_lz_kb=${memLzKb} blob_bytes=${blobC.byteLength} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} instD_decode=${dDec} instD_ra=${dRa} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb} cache_ratio=${cacheRatio}x`
       );

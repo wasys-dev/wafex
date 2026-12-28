@@ -1907,15 +1907,82 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
     return Unique;
   };
 
+  // Z2 W540: Single L1-hot OP_LAST+1 table replacing the 94-case switch in
+  // NormalizeWasmLocalContextForwarding and filtering zero-effect nodes out of Nodes
+  // before the inner loop (100% bit-identical to original switch & MatchThreeWay scan).
+  static constexpr size_t kLcOpTableSize = static_cast<size_t>(IR::IROps::OP_LAST) + 1;
+  constexpr uint8_t kLcClearPending = 1u << 0;
+  constexpr uint8_t kLcResetActive  = 1u << 1;
+  constexpr uint8_t kLcSpecial      = 1u << 2;
+  static constexpr auto kLocalCtxOpFlags = []() constexpr {
+    std::array<uint8_t, kLcOpTableSize> T {};
+    auto Set = [&](IR::IROps Op, uint8_t Bits) constexpr {
+      const size_t Idx = static_cast<size_t>(Op);
+      if (Idx < kLcOpTableSize) T[Idx] |= Bits;
+    };
+    for (IR::IROps Op : {
+      IR::OP_ATOMICFETCHADD, IR::OP_ATOMICFETCHAND, IR::OP_ATOMICFETCHCLR, IR::OP_ATOMICFETCHNEG,
+      IR::OP_ATOMICFETCHOR, IR::OP_ATOMICFETCHSUB, IR::OP_ATOMICFETCHXOR, IR::OP_ATOMICSWAP,
+      IR::OP_CACHELINECLEAN, IR::OP_CACHELINECLEAR, IR::OP_CACHELINEZERO, IR::OP_CAS,
+      IR::OP_CASPAIR, IR::OP_CYCLECOUNTER, IR::OP_DIV, IR::OP_LOADCONTEXTINDEXED,
+      IR::OP_LOADCONTEXTPAIR, IR::OP_LOADMEM, IR::OP_LOADMEMPAIR, IR::OP_LOADMEMTSO,
+      IR::OP_MEMCPY, IR::OP_MEMSET, IR::OP_POP, IR::OP_POPTWO,
+      IR::OP_PROCESSORID, IR::OP_PUSH, IR::OP_PUSHTWO, IR::OP_RDRAND,
+      IR::OP_RMWHANDLE, IR::OP_STOREMEM, IR::OP_STOREMEMPAIR, IR::OP_STOREMEMTSO,
+      IR::OP_STORESTACKMEM, IR::OP_TELEMETRYSETVALUE, IR::OP_UDIV, IR::OP_VBROADCASTFROMMEM,
+      IR::OP_VLOADNONTEMPORAL, IR::OP_VLOADTWOGPRS, IR::OP_VLOADVECTORELEMENT, IR::OP_VLOADVECTORGATHERMASKED,
+      IR::OP_VLOADVECTORGATHERMASKEDQPS, IR::OP_VLOADVECTORMASKED, IR::OP_VSTORENONTEMPORAL, IR::OP_VSTORENONTEMPORALPAIR,
+      IR::OP_VSTOREVECTORELEMENT, IR::OP_VSTOREVECTORMASKED, IR::OP_WASMCHECKALIGNMENT, IR::OP_WASMCHECKMXCSR,
+      IR::OP_WASMCHECKX87PENDINGINVALID, IR::OP_WASMCHECKXSTATE, IR::OP_WASMGATHERBEGIN, IR::OP_WASMGATHEREND,
+      IR::OP_WASMLOADMEM, IR::OP_WASMLOADMEMTSO, IR::OP_WASMLOADSEGMENTDESCRIPTOR, IR::OP_WASMLOADVECTORMASKED,
+      IR::OP_WASMREPMEMCPY32, IR::OP_WASMREPMEMSET32, IR::OP_WASMVBROADCASTFROMMEM, IR::OP_WASMVLOADCONTEXTELEMENT,
+      IR::OP_WASMVLOADNONTEMPORAL, IR::OP_WASMVLOADVECTORELEMENT, IR::OP_WASMVLOADVECTORGATHERMASKED, IR::OP_WASMVLOADVECTORGATHERMASKEDQPS,
+      IR::OP_WASMX87EXAMINE, IR::OP_WASMX87INTEGERSTORE, IR::OP_WASMX87LOADNARROW, IR::OP_WASMX87WAIT,
+      IR::OP_XGETBV,
+    }) {
+      Set(Op, kLcClearPending);
+    }
+    for (IR::IROps Op : {
+      IR::OP_BREAK, IR::OP_CALLBACKRETURN, IR::OP_CPUID, IR::OP_EXITFUNCTION,
+      IR::OP_JUMP, IR::OP_STORECONTEXTINDEXED, IR::OP_STORECONTEXTPAIR, IR::OP_SYSCALL,
+      IR::OP_THUNK, IR::OP_WASMSYSCALL, IR::OP_WASMX87BINARYSTACK, IR::OP_WASMX87EXTRACT,
+      IR::OP_WASMX87REMAINDER, IR::OP_WASMX87SQRT, IR::OP_WASMX87TRIG,
+    }) {
+      Set(Op, kLcResetActive);
+    }
+    for (IR::IROps Op : {
+      IR::OP_STORECONTEXT, IR::OP_LOADCONTEXT, IR::OP_CONTEXTCLEAR, IR::OP_CONDJUMP,
+      IR::OP_XOR, IR::OP_AND,
+    }) {
+      Set(Op, kLcSpecial);
+    }
+    return T;
+  }();
+  auto LocalCtxFlags = [](IR::IROps Op) noexcept -> uint8_t {
+    const size_t Idx = static_cast<size_t>(Op);
+    return (Idx < kLcOpTableSize) ? kLocalCtxOpFlags[Idx] : 0u;
+  };
+
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     ActiveCount = 0;
     Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      Nodes.push_back(Node);
+      if (LocalCtxFlags(Header->Op) != 0u) {
+        Nodes.push_back(Node);
+      }
     }
 
     for (IR::Ref Node : Nodes) {
       const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+      const uint8_t LcF = LocalCtxFlags(Header->Op);
+      if ((LcF & kLcSpecial) == 0u) {
+        if ((LcF & kLcClearPending) != 0u) {
+          ClearPendingStores();
+        } else if ((LcF & kLcResetActive) != 0u) {
+          ActiveCount = 0;
+        }
+        continue;
+      }
       switch (Header->Op) {
       case IR::OP_STORECONTEXT: {
         const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
@@ -1999,83 +2066,6 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
         }
         break;
       }
-      case IR::OP_LOADMEM:
-      case IR::OP_LOADMEMPAIR:
-      case IR::OP_LOADMEMTSO:
-      case IR::OP_STOREMEM:
-      case IR::OP_STOREMEMPAIR:
-      case IR::OP_STOREMEMTSO:
-      case IR::OP_WASMLOADMEM:
-      case IR::OP_WASMLOADMEMTSO:
-      case IR::OP_CAS:
-      case IR::OP_CASPAIR:
-      case IR::OP_ATOMICSWAP:
-      case IR::OP_ATOMICFETCHADD:
-      case IR::OP_ATOMICFETCHSUB:
-      case IR::OP_ATOMICFETCHAND:
-      case IR::OP_ATOMICFETCHCLR:
-      case IR::OP_ATOMICFETCHOR:
-      case IR::OP_ATOMICFETCHXOR:
-      case IR::OP_ATOMICFETCHNEG:
-      case IR::OP_LOADCONTEXTINDEXED:
-      case IR::OP_LOADCONTEXTPAIR:
-      case IR::OP_DIV:
-      case IR::OP_UDIV:
-      // Z2-w322: Every other op that can raise a guest-visible fault (memory, alignment, x87/MXCSR/XSTATE
-      // checks, gather parts) or reads CpuState behind the IR's back must flush pending StoreContexts:
-      // otherwise a dead-store-eliminated AVX-high/MMX slot leaves the *pre-block* value in the frame at
-      // #PF/#GP time (e.g. vmovdqu ymm2,[rsi]; vpbroadcastd/vbroadcasti128/vpmaskmovd ymm2,[bad] reported
-      // the stale ymm2[255:128] to the signal frame).
-      case IR::OP_PUSH:
-      case IR::OP_POP:
-      case IR::OP_PUSHTWO:
-      case IR::OP_POPTWO:
-      case IR::OP_STORESTACKMEM:
-      case IR::OP_MEMCPY:
-      case IR::OP_MEMSET:
-      case IR::OP_VBROADCASTFROMMEM:
-      case IR::OP_VLOADVECTORELEMENT:
-      case IR::OP_VSTOREVECTORELEMENT:
-      case IR::OP_VLOADNONTEMPORAL:
-      case IR::OP_VSTORENONTEMPORAL:
-      case IR::OP_VSTORENONTEMPORALPAIR:
-      case IR::OP_VLOADTWOGPRS:
-      case IR::OP_VLOADVECTORMASKED:
-      case IR::OP_VSTOREVECTORMASKED:
-      case IR::OP_VLOADVECTORGATHERMASKED:
-      case IR::OP_VLOADVECTORGATHERMASKEDQPS:
-      case IR::OP_CACHELINECLEAR:
-      case IR::OP_CACHELINECLEAN:
-      case IR::OP_CACHELINEZERO:
-      case IR::OP_WASMCHECKALIGNMENT:
-      case IR::OP_WASMCHECKMXCSR:
-      case IR::OP_WASMCHECKXSTATE:
-      case IR::OP_WASMCHECKX87PENDINGINVALID:
-      case IR::OP_WASMX87WAIT:
-      case IR::OP_WASMX87INTEGERSTORE:
-      case IR::OP_WASMLOADVECTORMASKED:
-      case IR::OP_WASMREPMEMCPY32:
-      case IR::OP_WASMREPMEMSET32:
-      case IR::OP_WASMVBROADCASTFROMMEM:
-      case IR::OP_WASMVLOADNONTEMPORAL:
-      case IR::OP_WASMVLOADVECTORELEMENT:
-      case IR::OP_WASMVLOADVECTORGATHERMASKED:
-      case IR::OP_WASMVLOADVECTORGATHERMASKEDQPS:
-      case IR::OP_WASMGATHERBEGIN:
-      case IR::OP_WASMGATHEREND:
-      case IR::OP_WASMVLOADCONTEXTELEMENT:
-      case IR::OP_WASMLOADSEGMENTDESCRIPTOR:
-      case IR::OP_XGETBV:
-      case IR::OP_CYCLECOUNTER:
-      case IR::OP_PROCESSORID:
-      case IR::OP_RDRAND:
-      case IR::OP_TELEMETRYSETVALUE:
-      // H2-w401: RMW fault boundary & non-mm[]-mutating x87 helpers touching CpuStateFrame flags/state.
-      case IR::OP_RMWHANDLE:
-      case IR::OP_WASMX87EXAMINE:
-      case IR::OP_WASMX87LOADNARROW:
-        ClearPendingStores();
-        break;
       case IR::OP_CONTEXTCLEAR: {
         // Z2-w322: VZEROUPPER/VZEROALL zero CpuState::avx_high directly. Forwarding an earlier
         // StoreContext of an AVX-high slot across the clear returned the stale YMM[255:128].
@@ -2083,26 +2073,6 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
         InvalidateRange(Clear->Offset, Clear->Size);
         break;
       }
-      case IR::OP_SYSCALL:
-      case IR::OP_WASMSYSCALL:
-      // H2-w401: WafexCPUID reads/writes CpuState frame and may trap/exit.
-      case IR::OP_CPUID:
-      case IR::OP_THUNK:
-      case IR::OP_STORECONTEXTINDEXED:
-      case IR::OP_STORECONTEXTPAIR:
-      // Z3-w362: These 5 x87 stack helpers mutate CpuState::mm[0..7] directly in C++;
-      // ClearPendingStores() alone leaves ActiveStores[].Value live for stale FPR forwarding.
-      case IR::OP_WASMX87BINARYSTACK:
-      case IR::OP_WASMX87EXTRACT:
-      case IR::OP_WASMX87REMAINDER:
-      case IR::OP_WASMX87SQRT:
-      case IR::OP_WASMX87TRIG:
-      case IR::OP_EXITFUNCTION:
-      case IR::OP_CALLBACKRETURN:
-      case IR::OP_JUMP:
-      case IR::OP_BREAK:
-        ActiveCount = 0;
-        break;
       case IR::OP_CONDJUMP: {
         const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
         if (!CJ->FromNZCV && (CJ->CompareSize == IR::OpSize::i32Bit || CJ->CompareSize == IR::OpSize::i64Bit)) {

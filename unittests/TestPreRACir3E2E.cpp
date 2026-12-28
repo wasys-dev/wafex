@@ -1008,6 +1008,8 @@ int main() {
         double AlgAnchorMs {0.0}; // untouched W538 runner-speed anchor (allops_scan + op_loop)
         double PassDeadFlagAluMs {0.0};
         double DeadFlagAluAnchorMs {0.0}; // untouched W539 runner-speed anchor (allops_scan + op_loop)
+        double PassLocalCtxMs {0.0};
+        double LocalCtxAnchorMs {0.0}; // untouched W540 runner-speed anchor (allops_scan + op_loop)
         uint64_t Digest {0};
       };
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
@@ -1195,6 +1197,8 @@ int main() {
             (P.IrAllOpsScanNs + P.IrEmitOpLoopNs) / 1e6,
             P.PassDeadFlagALUNs / 1e6,
             (P.IrAllOpsScanNs + P.IrEmitOpLoopNs) / 1e6,
+            P.PassLocalCtxNs / 1e6,
+            (P.IrAllOpsScanNs + P.IrEmitOpLoopNs) / 1e6,
             Digest};
       };
 
@@ -1329,6 +1333,16 @@ int main() {
       const double W539Ratio = Sb.PassDeadFlagAluMs / std::max(Sb.DeadFlagAluAnchorMs, 0.01);
       const double W539RefRatio = 0.70 / 5.95;
       const double W539NormPct = 100.0 * (W539Ratio - W539RefRatio) / W539RefRatio;
+      // W537 baseline (c0b7ffbdc, CI 52375499068):
+      // SB32: localctx=0.46ms, untouched allops_scan+op_loop=1.20+4.75=5.95ms
+      const double W540Ratio = Sb.PassLocalCtxMs / std::max(Sb.LocalCtxAnchorMs, 0.01);
+      const double W540RefRatio = 0.46 / 5.95;
+      const double W540NormPct = 100.0 * (W540Ratio - W540RefRatio) / W540RefRatio;
+      std::printf(
+          "[PASS] Z2 W540 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=localctx before_ms=0.46 after_ms=%.2f norm_pct=%.1f h3_w507_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.PassLocalCtxMs, W540NormPct);
       std::printf(
           "[PASS] Z2 W539 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=deadflagalu before_ms=0.70 after_ms=%.2f norm_pct=%.1f h3_w506_folded=1 z3_w462_folded=1\n",
