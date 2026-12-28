@@ -1576,12 +1576,6 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(OutS.DfRaw == 0xffu);
   }
 
-  Ctx->DestroyThread(Thread);
-  Ctx.reset();
-  FEXCore::Config::Shutdown();
-  munmap(CP, 4096u);
-  munmap(DP1, 4096u);
-  munmap(DP2, 4096u);
   // Case 34: movdqa xmm2, xmm0; paddd xmm0, xmm1; psubd xmm2, xmm1; jmp +0x20
   {
     const uint64_t Entry = CodeBase + 0x9c0u;
@@ -1704,6 +1698,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(!Both.Pre.Success && Both.Pre.RejectReason == "condjump_non_nzcv");
   }
 
+  Ctx->DestroyThread(Thread);
+  Ctx.reset();
+  FEXCore::Config::Shutdown();
+  munmap(CP, 4096u);
+  munmap(DP1, 4096u);
+  munmap(DP2, 4096u);
   std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (42 groups)\n");
   std::fflush(stdout);
 }
