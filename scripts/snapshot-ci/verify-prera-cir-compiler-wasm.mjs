@@ -397,8 +397,99 @@ try {
   assert(afterInv.block && WebAssembly.validate(afterInv.block));
   assert.equal(stat(STAT_REUSE_HITS), 0, "invalidated entry must not hit reuse");
 
+  // 4a-indirect-call. Z3 W416 indirect BranchHint::Call (call *%rax / call *0x1234(%rip))
+  //                   WafexProbeReadOnlyColdSnapshot(32) -> WafexCompileSnapshot(64, mb+tc+bp)
+  //                   MUST HIT reuse (bit-exact Wasm, zero second decode/RA), while direct
+  //                   `call rel32` MUST be skipped (stores=0, skipped>=1, hits=0).
+  const IND_CALL_REG_CODE = Uint8Array.from([
+    0x0f, 0x31,       // rdtsc (declines Pre-RA cleanly, keeps indirect call live)
+    0xff, 0xd0,       // call *%rax
+  ]);
+  const IND_CALL_RIP_CODE = Uint8Array.from([
+    0x0f, 0x31,                         // rdtsc (declines Pre-RA cleanly)
+    0xff, 0x15, 0x34, 0x12, 0x00, 0x00, // call *0x1234(%rip)
+  ]);
+  const DIR_CALL_REL_CODE = Uint8Array.from([
+    0x0f, 0x31,                         // rdtsc (declines Pre-RA cleanly)
+    0xe8, 0x00, 0x20, 0x00, 0x00,       // call +0x2000 (out-of-page direct call!)
+  ]);
+  compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
+  const baseIndCallReg = compiler.compile(0x407000n, IND_CALL_REG_CODE, 64, 8192, {
+    multiblock: true, tailChaining: true, branchPage: true,
+  });
+  const baseIndCallRip = compiler.compile(0x407200n, IND_CALL_RIP_CODE, 64, 8192, {
+    multiblock: true, tailChaining: true, branchPage: true,
+  });
+  assert(baseIndCallReg.block && WebAssembly.validate(baseIndCallReg.block));
+  assert(baseIndCallRip.block && WebAssembly.validate(baseIndCallRip.block));
+  assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
+
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  const pIndReg = compiler.compile(0x407000n, IND_CALL_REG_CODE, 32, 8192, {
+    coldTrial: true, coldProbe: true, coldReadOnly: true,
+  });
+  assert.equal(pIndReg.coldDeclined, true);
+  assert.equal(stat(STAT_REUSE_STORES), 1, "indirect call *%rax must be eligible");
+  const rIndReg = compiler.compile(0x407000n, IND_CALL_REG_CODE, 64, 8192, {
+    multiblock: true, tailChaining: true, branchPage: true,
+  });
+  assert.equal(Buffer.compare(rIndReg.block, baseIndCallReg.block), 0, "indirect call *%rax reused Wasm must match baseline");
+  assert.equal(stat(STAT_REUSE_HITS), 1, "indirect call *%rax 32->64 must hit reuse");
+  assert.equal(stat(STAT_TOTAL_DECODES), 1);
+  assert.equal(stat(STAT_TOTAL_RA_RUNS), 1);
+
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  const pIndRip = compiler.compile(0x407200n, IND_CALL_RIP_CODE, 32, 8192, {
+    coldTrial: true, coldProbe: true, coldReadOnly: true,
+  });
+  assert.equal(pIndRip.coldDeclined, true);
+  assert.equal(stat(STAT_REUSE_STORES), 1, "indirect call *disp(%rip) must be eligible");
+  const rIndRip = compiler.compile(0x407200n, IND_CALL_RIP_CODE, 64, 8192, {
+    multiblock: true, tailChaining: true, branchPage: true,
+  });
+  assert.equal(Buffer.compare(rIndRip.block, baseIndCallRip.block), 0, "indirect call *disp(%rip) reused Wasm must match baseline");
+  assert.equal(stat(STAT_REUSE_HITS), 1, "indirect call *disp(%rip) 32->64 must hit reuse");
+  assert.equal(stat(STAT_TOTAL_DECODES), 1);
+  assert.equal(stat(STAT_TOTAL_RA_RUNS), 1);
+
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  const pDirCall = compiler.compile(0x407400n, DIR_CALL_REL_CODE, 32, 8192, {
+    coldTrial: true, coldProbe: true, coldReadOnly: true,
+  });
+  assert.equal(pDirCall.coldDeclined, true);
+  assert.equal(stat(STAT_REUSE_STORES), 0, "direct call rel32 must remain ineligible");
+  assert(stat(STAT_REUSE_SKIPPED_INELIGIBLE) >= 1, "expected direct call rel32 skipped");
+  const afterDirCall = compiler.compile(0x407400n, DIR_CALL_REL_CODE, 64, 8192, {
+    multiblock: true, tailChaining: true, branchPage: true,
+  });
+  assert(afterDirCall.needBranchPage !== undefined || (afterDirCall.block && WebAssembly.validate(afterDirCall.block)),
+    "direct call rel32 fallback must either request branch page or emit valid Wasm");
+  assert.equal(stat(STAT_REUSE_HITS), 0, "direct call rel32 must NOT hit 64-insn reuse");
+
+  // 5. Ordinary linked-JIT compile-time micro-benchmark (Pre-RA/reuse OFF).
+  compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
+  const BENCH_FIXTURES = [
+    DECLINE_CODE,
+    OPEN_DECLINE_CODE,
+    IND_CALL_REG_CODE,
+    IND_CALL_RIP_CODE,
+    Uint8Array.from([0x48, 0x8b, 0x07, 0x48, 0x83, 0xc0, 0x08, 0x48, 0x89, 0x06, 0xc3]),
+  ];
+  const BENCH_ITERS = 200;
+  const benchStart = performance.now();
+  for (let i = 0; i < BENCH_ITERS; ++i) {
+    const fx = BENCH_FIXTURES[i % BENCH_FIXTURES.length];
+    const pc = 0x500000n + BigInt((i % 64) * 0x40);
+    const out = compiler.compile(pc, fx, 64, 8192, {
+      multiblock: true, tailChaining: true, branchPage: true,
+    });
+    assert(out.block && out.block.byteLength > 0);
+  }
+  const benchMs = performance.now() - benchStart;
+  console.log(`JIT_LINKED_BENCH blocks=${BENCH_ITERS} total_ms=${benchMs.toFixed(1)} avg_ms=${(benchMs / BENCH_ITERS).toFixed(3)}`);
+
   console.log(
-    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 ro_budget_32_to_64=1 eligible_filter_no_evict=1 cutoff_32_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec} prera_xmm_exec=${preraXmmExec}`
+    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 ro_budget_32_to_64=1 eligible_filter_no_evict=1 cutoff_32_reject=1 indirect_call_32_to_64=1 direct_call_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec} prera_xmm_exec=${preraXmmExec}`
   );
 } finally {
   compiler.close();

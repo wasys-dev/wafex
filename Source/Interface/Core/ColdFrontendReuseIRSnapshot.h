@@ -107,9 +107,9 @@ struct CapturedIRListSnapshot {
   // from a single-block cold probe into MultiBlockJIT. Returns true ONLY
   // when !HasPage2, CodeSize > 0, BlockCount == 1, no OP_CONDJUMP/OP_JUMP,
   // no out-of-range/OP_DUMMY opcode, no OP_SYSCALL/OP_WASMSYSCALL, non-empty
-  // block, and the single exit is Return or a truly indirect dynamic jump
+  // block, and the single exit is Return or a truly indirect dynamic jump/call
   // (rejects all numeric direct jumps/calls because FEX multiblock lowers
-  // direct branches differently).
+  // direct branches differently and FindDirectCall only matches 0xe8).
   [[nodiscard]] static bool IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
                                                      uint64_t BasePC,
                                                      size_t CodeSize,
@@ -118,7 +118,8 @@ struct CapturedIRListSnapshot {
   // Stronger check required to stamp ProducerMaxInstructions=32 for the
   // narrow 32 -> 64 budget equivalence proof: single block, no CONDJUMP/JUMP,
   // no OP_DUMMY, and single OP_EXITFUNCTION that is Return or truly indirect
-  // dynamic jump (rejects numeric out-of-region jumps, calls, fallthrough).
+  // dynamic jump/call (CallReturnBlock invalid; rejects direct 0xe8 calls,
+  // numeric jumps, syscalls, and fallthrough).
   [[nodiscard]] static bool IsTerminalExitForBudgetProof(
       const FEXCore::IR::IRListView& IRView) noexcept;
 };
@@ -177,6 +178,8 @@ public:
 
   [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
   [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
+  // O(1) zero-hash PC filter for non-matching JIT lookups (never false-negative).
+  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
   [[nodiscard]] size_t Size() const noexcept { return Entries_.size(); }
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
 
@@ -189,6 +192,7 @@ private:
   using SlotList = std::list<DirectSlot>;
 
   void RecordReject(ReuseRejectReason Reason) noexcept;
+  void RebuildPcBloom() noexcept;
   void ClearAndRecycle(SlotList::iterator It) noexcept;
   SlotList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
                                              ReuseRejectReason& OutReason,
@@ -201,6 +205,7 @@ private:
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
   bool StoreOnlyBudgetProofEligible_ {false};
+  uint64_t PcBloom_[4] {}; // 256-bit PC bloom filter (rebuilt on mutate).
   SlotList Entries_ {};   // Front = MRU, Back = LRU (zero serialize/deserialize).
   SlotList FreeSlots_ {}; // Recycled slots preserving buffer capacities.
   ColdFrontendReuseStats CacheStats_ {};
