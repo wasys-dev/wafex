@@ -1142,6 +1142,57 @@ int32_t cold_frontend_export_batch_blob_pool_lz_chunk(uint64_t since_seq,
   }
   return static_cast<int32_t>(needed);
 }
+extern "C" __attribute__((export_name("WafexColdFrontendPeekBranchPage")))
+uint64_t cold_frontend_peek_branch_page(uint64_t entry_pc,
+                                        uint32_t bytes_ptr,
+                                        uint32_t bytes_len,
+                                        uint32_t max_insns,
+                                        uint32_t dispatch_flags,
+                                        uint64_t budget_pages) {
+  if (bytes_ptr == 0u || bytes_len == 0u || bytes_len > 4096u || (pre_ra_flags & 16u) == 0u) {
+    return 0ULL;
+  }
+  const bool tail_chaining = (dispatch_flags & WAFEX_SNAPSHOT_FLAG_TAIL_CHAINING) != 0;
+  const bool mem32_table32 = (dispatch_flags & WAFEX_SNAPSHOT_FLAG_MEM32_TABLE32) != 0;
+  const bool hoist_fastmem = (dispatch_flags & WAFEX_SNAPSHOT_FLAG_HOIST_FASTMEM) != 0;
+  const bool elide_budget = (dispatch_flags & WAFEX_SNAPSHOT_FLAG_ELIDE_STRAIGHTLINE_BUDGET_CHECK) != 0;
+  const bool multiblock = (dispatch_flags & WAFEX_SNAPSHOT_FLAG_MULTIBLOCK) != 0;
+  const bool inline_tlb = (dispatch_flags & WAFEX_SNAPSHOT_FLAG_INLINE_TLB) != 0;
+  const bool compat32 = (dispatch_flags & WAFEX_SNAPSHOT_FLAG_COMPAT32) != 0;
+  if (compat32 || !multiblock) {
+    return 0ULL;
+  }
+  Wafex::GuestIR::ColdFrontendReuseKeyView q {};
+  q.GuestArch = static_cast<uint8_t>(FEXCore::GuestArch::X86_64);
+  q.EntryPC = entry_pc;
+  q.BasePC = entry_pc;
+  q.RegionCodeSize = bytes_len;
+  q.DecodedBytes = bytes_len;
+  q.HasPage2 = false;
+  q.GuestBytesPtr = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(bytes_ptr));
+  q.GuestBytesSize = bytes_len;
+  q.MaxInstructions = max_insns;
+  q.BudgetContextSafe = true;
+  q.BudgetMemoryPages = budget_pages;
+  q.Compat32 = false;
+  q.EnableMultiblock = true;
+  q.EnableTailChaining = tail_chaining;
+  q.HoistFastMemHelpers = hoist_fastmem;
+  q.ElideStraightlineBudgetCheck = elide_budget;
+  q.InlineExternalTLB = inline_tlb;
+  q.ReadOnlyMemory = false;
+  q.TrapFlagOrSingleStep = false;
+  q.AddressMode = static_cast<uint8_t>(
+      mem32_table32 ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
+                    : Wafex::GuestIR::WasmAddressMode::Mem64Table64);
+  q.DispatchMode = 0u;
+  q.RegionKind = Wafex::GuestIR::FrontendRegionKind::MultiBlockJIT;
+  q.CodePageEpoch = pre_ra_code_page_epoch;
+  q.PageAuthFlags = 0u;
+  q.SessionId = pre_ra_session_id;
+  uint64_t p2_base = 0ULL;
+  return get_pre_ra_reuse_session().PeekRequiredBranchPagePC(q, p2_base) ? p2_base : 0ULL;
+}
 extern "C" __attribute__((export_name("WafexColdFrontendImportBatch")))
 int32_t cold_frontend_import_batch(uint32_t in_ptr,
                                    uint32_t in_len,

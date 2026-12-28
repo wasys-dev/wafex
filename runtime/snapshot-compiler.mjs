@@ -537,6 +537,30 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       const hasMore = metaView.getBigUint64(16, true) !== 0n;
       return { blob: bytes(bufPtr + 24, res).slice(), newSeq, entryCount, hasMore };
     },
+    peekFrontendBranchPage(address, snapshot, limit, memoryPages, {
+      tailChaining=false,
+      mem32Table32: callMem32=mem32Table32,
+      hoistFastMem: callHoist=hoistFastMem,
+      elideStraightlineBudgetCheck: callElideBudget=elideStraightlineBudgetCheck,
+      multiblock: callMultiblock=multiblock,
+      inlineTlb: callInlineTlb=inlineTlb,
+      compat32: callCompat32=compat32,
+    }={}) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendBatchBuffer === 'function' &&
+        typeof e.WafexColdFrontendPeekBranchPage === 'function');
+      if (!(snapshot instanceof Uint8Array) || snapshot.byteLength === 0 || snapshot.byteLength > 4096) {
+        return 0n;
+      }
+      const ptr = e.WafexColdFrontendBatchBuffer(snapshot.byteLength) >>> 0;
+      assert(ptr > 0, 'WafexColdFrontendBatchBuffer peek alloc failed');
+      bytes(ptr, snapshot.byteLength).set(snapshot);
+      const flags = (tailChaining?0x100:0) | (callMem32?0x200:0) | (callHoist?0x400:0) |
+        (callElideBudget?0x800:0) | (callMultiblock?0x1000:0) | (callInlineTlb?0x2000:0) |
+        (callCompat32?0x4000:0);
+      return BigInt(e.WafexColdFrontendPeekBranchPage(
+        BigInt(address), ptr, snapshot.byteLength >>> 0, limit >>> 0, flags >>> 0, BigInt(memoryPages)));
+    },
     importFrontendBatch(blob, overrideSessionId = 0n, merge = false) {
       assert(!closed && !busy &&
         typeof e.WafexColdFrontendBatchBuffer === 'function' &&

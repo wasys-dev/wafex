@@ -880,6 +880,7 @@ constexpr uint8_t kDfReader = 1u << 0;
 constexpr uint8_t kDfWriter = 1u << 1;
 constexpr uint8_t kDfSkip   = 1u << 2;
 constexpr uint8_t kDfCand   = 1u << 3;
+constexpr uint8_t kDfFlagNeutral = 1u << 4;
 static constexpr auto kDeadFlagOpFlags = []() constexpr {
   std::array<uint8_t, kDfOpTableSize> T {};
   auto Set = [&](IR::IROps Op, uint8_t Bits) constexpr {
@@ -932,6 +933,19 @@ static constexpr auto kDeadFlagOpFlags = []() constexpr {
       IR::OP_ADDNZCV, IR::OP_TESTNZ, IR::OP_TESTZ, IR::OP_CARRYINVERT,
   }) {
     Set(Op, kDfCand);
+  }
+  for (IR::IROps Op : {
+      IR::OP_ADD, IR::OP_ADDSHIFT, IR::OP_AND, IR::OP_ASHR,
+      IR::OP_BFE, IR::OP_CONSTANT, IR::OP_COPY, IR::OP_INLINECONSTANT,
+      IR::OP_LOADCONTEXT, IR::OP_LOADREGISTER, IR::OP_LSHL, IR::OP_LSHR,
+      IR::OP_MUL, IR::OP_NOT, IR::OP_OR, IR::OP_PARITY,
+      IR::OP_SBFE, IR::OP_SUB, IR::OP_SUBSHIFT, IR::OP_WASMABS,
+      IR::OP_WASMADDRSCALEADD, IR::OP_WASMBITFIELDANDSHIFT, IR::OP_WASMBITSELECT, IR::OP_WASMEXTENDALU,
+      IR::OP_WASMFLOATMULADD, IR::OP_WASMMADD, IR::OP_WASMMASKALU, IR::OP_WASMMINMAX,
+      IR::OP_WASMROTXOR, IR::OP_WASMSHIFTALU, IR::OP_WASMTHREEWAYCMP, IR::OP_WASMVECTORFLOATMULADD,
+      IR::OP_WASMXORMUL, IR::OP_XOR,
+  }) {
+    Set(Op, kDfFlagNeutral);
   }
   return T;
 }();
@@ -1141,33 +1155,9 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
         if (H->Op == IR::OP_NZCVSELECT) {
           const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Nodes[J]);
           const bool CondOk = CarryInvertNode != nullptr
-              ? (Sel->Cond == IR::CondClass::EQ || Sel->Cond == IR::CondClass::NEQ ||
-                 Sel->Cond == IR::CondClass::SLT || Sel->Cond == IR::CondClass::SLE ||
-                 Sel->Cond == IR::CondClass::SGT || Sel->Cond == IR::CondClass::SGE)
-              : IsIntegerCompareCondition(Sel->Cond);
-          if (CondOk) {
-            SelPool.push_back(Nodes[J]);
-            continue;
-          }
+          if ((DeadFlagOpFlag(H->Op) & kDfFlagNeutral) == 0u && !IsFlagNeutralGap(CurrentIR, Nodes[J])) {
           break;
-        }
-        if (H->Op == IR::OP_CONDJUMP) {
-          if (CurrentIR.GetOp<IR::IROp_CondJump>(Nodes[J])->FromNZCV) break;
-          continue;
-        }
-        if (IsNZCVReaderOp(CurrentIR, H)) {
-          break;
-        }
-        if (IsUnconditionalNZCVWriterOp(H->Op)) {
-          DeadAfter = true;
-          break;
-        }
-        if (!IsFlagNeutralGap(CurrentIR, Nodes[J]) && H->Op != IR::OP_CONSTANT && H->Op != IR::OP_INLINECONSTANT &&
-            H->Op != IR::OP_LOADREGISTER && H->Op != IR::OP_LOADCONTEXT &&
-            H->Op != IR::OP_BFE && H->Op != IR::OP_SBFE &&
-            H->Op != IR::OP_ADD && H->Op != IR::OP_SUB &&
-            H->Op != IR::OP_AND && H->Op != IR::OP_OR && H->Op != IR::OP_XOR &&
-            H->Op != IR::OP_ADDSHIFT && H->Op != IR::OP_SUBSHIFT &&
+        }HIFT &&
             H->Op != IR::OP_LSHL && H->Op != IR::OP_LSHR && H->Op != IR::OP_ASHR &&
             H->Op != IR::OP_NOT && H->Op != IR::OP_COPY && H->Op != IR::OP_MUL &&
             H->Op != IR::OP_WASMMADD && H->Op != IR::OP_WASMADDRSCALEADD &&

@@ -111,6 +111,8 @@ assert(trialExports.has("WafexColdFrontendExportBatchBlobPoolSince"), "cir-compi
 assert(trialExports.has("WafexColdFrontendExportBatchBlobPoolLZSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchBlobPoolLZSince");
 assert(trialExports.has("WafexColdFrontendExportBatchBlobPoolLZChunk"), "cir-compiler.wasm missing WafexColdFrontendExportBatchBlobPoolLZChunk");
 assert(!normalExports.has("WafexColdFrontendExportBatchBlobPoolLZChunk"), "default compiler.wasm must NOT export WafexColdFrontendExportBatchBlobPoolLZChunk");
+assert(trialExports.has("WafexColdFrontendPeekBranchPage"), "cir-compiler.wasm missing WafexColdFrontendPeekBranchPage");
+assert(!normalExports.has("WafexColdFrontendPeekBranchPage"), "default compiler.wasm must NOT export WafexColdFrontendPeekBranchPage");
 assert(trialExports.has("WafexColdFrontendImportBatch"), "cir-compiler.wasm missing WafexColdFrontendImportBatch");
 
 // Locked WafexPreRAColdControl(op, val) contract (#6133):
@@ -1735,6 +1737,10 @@ try {
       let realMisses = 0;
       const missBreakdown = new Map();
       const bumpMiss = (k) => missBreakdown.set(k, (missBreakdown.get(k) || 0) + 1);
+      const p1Miss77 = new Map();
+      const bumpP1M = (k) => p1Miss77.set(k, (p1Miss77.get(k) || 0) + 1);
+      let p1MissCount = 0;
+      const p2StoredCandidates = [];
       const tRun0 = performance.now();
       for (let k = 0; k < verified500.length; ++k) {
         const i = verified500[k];
@@ -1749,6 +1755,9 @@ try {
         const dDec = ds(STAT_TOTAL_DECODES) - dd0;
         const dRej = ds(STAT_DIFF_PC_REJECTS) - rj0;
         const dPcRej = ds(STAT_DIFF_PC_PAGE_CROSS_REJECTS) - pc0;
+        if (usedP2 && storedInA500.has(i)) {
+          p2StoredCandidates.push({ k, i });
+        }
         if (dHit > 0) {
           if (usedP2) ++p2RetryHits;
           else ++p1Hits;
@@ -1763,6 +1772,31 @@ try {
             bumpMiss(usedP2 ? "stored_p2_rebind_rej" : "stored_p1_rebind_rej");
           } else {
             bumpMiss(usedP2 ? "stored_p2_lookup_miss" : "stored_p1_lookup_miss");
+            if (!usedP2) {
+              ++p1MissCount;
+              const fn = realElf500[i];
+              const c = fn.code;
+              const pageOff = fn.va & 0xfffn;
+              const pcD = BASE_D + BigInt(i) * 0x100000n + pageOff;
+              const p1Slice = c.length + Number(pageOff) > 4096 ? c.subarray(0, 4096 - Number(pageOff)) : c;
+              const peekH = d500.inst.peekFrontendBranchPage(pcD, p1Slice, 64, 8192, elfOpts);
+              let hasSyscall = false, hasCallRel = false, hasRipRel = false, hasMovabs = false, startsEndbr = false;
+              startsEndbr = c.length >= 4 && c[0] === 0xf3 && c[1] === 0x0f && c[2] === 0x1e && c[3] === 0xfa;
+              for (let b = 0; b + 1 < c.length; ++b) {
+                if (c[b] === 0x0f && c[b + 1] === 0x05) hasSyscall = true;
+                if (c[b] === 0xe8 && b + 5 <= c.length) hasCallRel = true;
+                if (c[b] === 0x05 && b >= 1 && (c[b - 1] === 0x8b || c[b - 1] === 0x8d || c[b - 1] === 0x89)) hasRipRel = true;
+                if (b + 1 < c.length && c[b] === 0x48 && c[b + 1] >= 0xb8 && c[b + 1] <= 0xbf) hasMovabs = true;
+              }
+              if (usedP2InA500.has(i)) bumpP1M("inA_used_p2");
+              else if (peekH !== 0n) bumpP1M("peek_hit_p2");
+              else if (hasSyscall) bumpP1M("has_syscall");
+              else if (hasCallRel) bumpP1M("has_call_rel32");
+              else if (hasRipRel) bumpP1M("has_rip_rel");
+              else if (hasMovabs) bumpP1M("has_movabs");
+              else if (startsEndbr) bumpP1M("endbr64_other");
+              else bumpP1M("other");
+            }
           }
         }
         const gotBuf = Buffer.from(r.block);
@@ -1809,6 +1843,13 @@ try {
         .join(",") || "none";
       console.log(
         `AUDIT [W540_MISS218] instA_stored=${storedInA500.size} instD_p1_hits=${p1Hits} instD_p2_retry_hits=${p2RetryHits} instD_real_misses=${realMisses} breakdown=${missStr}`
+      );
+      const p1MissStr = [...p1Miss77.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `${k}:${v}`)
+        .join(",") || "none";
+      console.log(
+        `AUDIT [W541_P1MISS77] total=${p1MissCount} breakdown=${p1MissStr}`
       );
       console.log(
         `PASS [REAL_ELF_WASM64_500_CHAIN] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} p2_staged=${p2StagedA} mem_off_kb=${memOffKb} mem_lz_kb=${memLzKb} blob_bytes=${blobC.byteLength} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} instD_decode=${dDec} instD_ra=${dRa} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb} cache_ratio=${cacheRatio}x`
@@ -1880,6 +1921,99 @@ try {
       console.log(
         `PASS [REAL_ELF_WASM64_500_CHUNKED_EVICT] funcs=${realElf500.length} chunks=${chunks500.length} exact=${oooExact}/${verified500.length} ooo_dup_safe=1 max_chunk_kb=${Math.round(maxChunkBytes / 1024)} max_chunk_ser_ms=${maxChunkSerMs.toFixed(2)} max_chunk_deser_ms=${maxChunkDeserMs.toFixed(2)} tight128_evict_ok=1 stale_hits=${tightStaleHits} p1_hits=${p1Hits} p2_retry_hits=${p2RetryHits} real_misses=${realMisses}`
       );
+
+      // Z2 W541: Opt-in PeekRequiredBranchPagePC() inside real Node/V8 Wasm64 (Z3 W464 fold)
+      // + all 4 fail-closed negative controls (mutated P2, unmapped P2, invalidate, opt mismatch).
+      let peekHits = 0;
+      let peekPass1Decodes = 0;
+      let peekExact = 0;
+      let stalePeekHits = 0;
+      let peekNegOk = 1;
+      const peekInst = makeTrackedInst();
+      try {
+        const ps = (m) => Number(peekInst.inst.preRAColdStats(m));
+        assert.equal(peekInst.inst.setFrontendInMemoryLZ(true), 1);
+        assert.equal(peekInst.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+        peekInst.inst.preRAColdControl(CTRL_RESET, 0n);
+        assert.equal(peekInst.inst.importFrontendBatch(blobC, 7n, false), entryCountC);
+        let firstPeekCand = null;
+        for (const { k, i } of p2StoredCandidates) {
+          const fn = realElf500[i];
+          const pageOff = fn.va & 0xfffn;
+          const pcD = BASE_D + BigInt(i) * 0x100000n + pageOff;
+          const maxP1 = 4096 - Number(pageOff);
+          const p1Code = fn.code.length > maxP1 ? fn.code.subarray(0, maxP1) : fn.code;
+          const p2Hint = peekInst.inst.peekFrontendBranchPage(pcD, p1Code, 64, 8192, elfOpts);
+          if (p2Hint === 0n) continue;
+          const elfP2Va = p2Hint - (pcD - fn.va);
+          const p2Bytes = fn.readPage4k(elfP2Va);
+          if (!p2Bytes) continue;
+          if (!firstPeekCand) firstPeekCand = { i, pcD, p1Code, p2Hint, p2Bytes };
+          peekInst.inst.clearBranchPage();
+          peekInst.inst.stageBranchPage(p2Hint, p2Bytes);
+          const h0 = ps(STAT_DIFF_PC_HITS);
+          const d0 = ps(STAT_TOTAL_DECODES);
+          const r = peekInst.inst.compile(pcD, p1Code, 64, 8192, elfOpts);
+          peekInst.inst.clearBranchPage();
+          assert(r && r.block && WebAssembly.validate(r.block));
+          if (ps(STAT_DIFF_PC_HITS) > h0) {
+            ++peekHits;
+            peekPass1Decodes += ps(STAT_TOTAL_DECODES) - d0;
+            if (Buffer.compare(Buffer.from(r.block), refBlocks500[k]) === 0) ++peekExact;
+          }
+        }
+        assert(peekHits > 0, `expected peek_hits > 0 across ${p2StoredCandidates.length} P2 candidates`);
+        assert.equal(peekPass1Decodes, 0, `expected 0 Pass-1 decodes on peek hits, got ${peekPass1Decodes}`);
+        assert.equal(peekExact, peekHits, `expected 100% exact peek blocks, got ${peekExact}/${peekHits}`);
+        assert(firstPeekCand !== null);
+        // Neg 1: mutated P2 -> MUST miss DiffPC.
+        {
+          const badP2 = Uint8Array.from(firstPeekCand.p2Bytes);
+          badP2[0] ^= 0xff;
+          // Flip byte across the entire page to guarantee any used instruction byte changes.
+          for (let b = 0; b < badP2.length; ++b) badP2[b] ^= 0x01;
+          peekInst.inst.clearBranchPage();
+          peekInst.inst.stageBranchPage(firstPeekCand.p2Hint, badP2);
+          const h0 = ps(STAT_DIFF_PC_HITS);
+          try { peekInst.inst.compile(firstPeekCand.pcD, firstPeekCand.p1Code, 64, 8192, elfOpts); } catch {}
+          peekInst.inst.clearBranchPage();
+          if (ps(STAT_DIFF_PC_HITS) !== h0) peekNegOk = 0;
+        }
+        // Neg 2: unmapped/missing P2 -> MUST NOT hit DiffPC.
+        {
+          peekInst.inst.clearBranchPage();
+          const h0 = ps(STAT_DIFF_PC_HITS);
+          const r = peekInst.inst.compile(firstPeekCand.pcD, firstPeekCand.p1Code, 64, 8192, elfOpts);
+          if (ps(STAT_DIFF_PC_HITS) !== h0 || (r && r.block)) peekNegOk = 0;
+        }
+        // Neg 3: option mismatch (tailChaining: false) -> Peek MUST return 0n.
+        {
+          const optHint = peekInst.inst.peekFrontendBranchPage(
+            firstPeekCand.pcD, firstPeekCand.p1Code, 64, 8192, { ...elfOpts, tailChaining: false });
+          if (optHint !== 0n) peekNegOk = 0;
+        }
+        // Neg 4: after invalidating stored page -> Peek MUST return 0n.
+        {
+          const fn = realElf500[firstPeekCand.i];
+          const off = BigInt(firstPeekCand.i) * 0x100000n + (fn.va & 0xfffn);
+          peekInst.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, BASE_A + off);
+          peekInst.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, BASE_B + off);
+          peekInst.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, BASE_C + off);
+          const afterInv = peekInst.inst.peekFrontendBranchPage(
+            firstPeekCand.pcD, firstPeekCand.p1Code, 64, 8192, elfOpts);
+          if (afterInv !== 0n) {
+            ++stalePeekHits;
+            peekNegOk = 0;
+          }
+        }
+        assert.equal(peekNegOk, 1, "Wasm64 Peek negative control failed");
+        assert.equal(stalePeekHits, 0, "Wasm64 Peek returned stale hint after invalidation");
+        console.log(
+          `PASS [REAL_ELF_WASM64_PEEK_P2] funcs=${p2StoredCandidates.length} peek_hits=${peekHits} peek_pass1_decodes=${peekPass1Decodes} exact=${peekExact}/${peekHits} wasm64_peek_neg_ok=${peekNegOk} stale_peek_hits=${stalePeekHits}`
+        );
+      } finally {
+        peekInst.inst.close();
+      }
     } finally {
       d500.inst.close();
     }
