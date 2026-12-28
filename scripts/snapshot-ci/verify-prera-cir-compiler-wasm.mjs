@@ -154,20 +154,31 @@ try {
 
   // Alpine startup: isolate the first RMW from a block with later memory
   // accesses. A prefix retry without an export destination must still run RA.
-  const rmw = Buffer.from("4809742488488b7008488974cc88ebd4", "hex");
-  const probeRmw = () => compiler.compile(0x40403cn, rmw, 32, 8192,
+  // Note: H3@d70d235a+ now exports the original 4-insn RMW+load+store+jmp block
+  // directly in Pre-RA CIR3; append rdtsc;ret on rmwRetry so Pre-RA declines the
+  // outer block and genuinely exercises HookGuard.Reset() on the recursive prefix retry.
+  const rmwDirect = Buffer.from("4809742488488b7008488974cc88ebd4", "hex");
+  const rmwRetry = Buffer.from("4809742488488b7008488974cc880f31c3", "hex");
+  const probeRmwRetry = () => compiler.compile(0x40403cn, rmwRetry, 32, 8192,
     {coldTrial: true, coldProbe: true});
-  const referenceRmw = probeRmw();
+  const referenceRmw = probeRmwRetry();
   assert(referenceRmw.coldIR || referenceRmw.coldDeclined);
   compiler.preRAColdControl(CTRL_SET_FLAGS, 1n);
   compiler.preRAColdControl(CTRL_RESET, 0n);
-  const retryRmw = probeRmw();
+  const retryRmw = probeRmwRetry();
   assert.equal(retryRmw.coldDeclined, referenceRmw.coldDeclined);
   assert.deepEqual(retryRmw.coldIR, referenceRmw.coldIR);
   assert.equal(stat(STAT_TOTAL_DECODES), 2, "expected an isolated RMW prefix retry");
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 2, "prefix must run without the outer hook");
   assert.equal(stat(STAT_PRERA_HITS), 0);
-  console.log("PASS [PRERA_RMW_RETRY] nested_prefix=1 matched_postra=1");
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  const directRmw = compiler.compile(0x40403cn, rmwDirect, 32, 8192,
+    {coldTrial: true, coldProbe: true});
+  assert(directRmw.coldIR && directRmw.coldIR.toString("ascii", 0, 4) === "CIR3",
+    "expected Pre-RA CIR3 export on 4-insn RMW+load+store+jmp block");
+  assert.equal(stat(STAT_PRERA_HITS), 1);
+  assert.equal(stat(STAT_TOTAL_RA_RUNS), 0);
+  console.log("PASS [PRERA_RMW_RETRY] nested_prefix=1 matched_postra=1 direct_prera_rmw=1");
 
   // 2. Opt-in Pre-RA Hit (RA == 0, frontend decode == 1, valid CIR3).
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
@@ -210,6 +221,7 @@ try {
   assert.equal(Buffer.compare(tryDec.block, baseDecline.block), 0, "try-cold fallback Wasm must match baseline");
   assert.equal(stat(STAT_TOTAL_DECODES), 1, "single-call try-cold decline must decode once");
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 1, "single-call try-cold decline must run RA once");
+  assert.equal(stat(STAT_REUSE_STORES), 0, "non-probe WafexTryColdSnapshot must not store into reuse session");
 
   // 3c. Page-tail NeedPage (status 4) MUST win over Pre-RA short-circuit.
   compiler.preRAColdControl(CTRL_RESET, 0n);
@@ -290,6 +302,29 @@ try {
   assert.equal(stat(STAT_TOTAL_DECODES), 1, "32->64 reuse must perform ZERO second decode");
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 1, "32->64 reuse must perform ZERO second RA");
 
+  // 4a-ro-budget-pos. Read-only cold probe (WafexProbeReadOnlyColdSnapshot, coldReadOnly:true,
+  //                   count=32) -> WafexCompileSnapshot (count=64, mb+tc+branchPage) MUST HIT
+  //                   reuse with ZERO second decode/RA and bit-for-bit identical Wasm!
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  const roBudget32Probe = compiler.compile(0x404c00n, DECLINE_CODE, 32, 8192, {
+    coldTrial: true,
+    coldProbe: true,
+    coldReadOnly: true,
+  });
+  assert.equal(roBudget32Probe.coldDeclined, true);
+  assert.equal(stat(STAT_TOTAL_DECODES), 1);
+  assert.equal(stat(STAT_REUSE_STORES), 1);
+  const reusedRoBudget64 = compiler.compile(0x404c00n, DECLINE_CODE, 64, 8192, {
+    multiblock: true,
+    tailChaining: true,
+    branchPage: true,
+  });
+  assert(reusedRoBudget64.block && WebAssembly.validate(reusedRoBudget64.block));
+  assert.equal(Buffer.compare(reusedRoBudget64.block, baseBudget64.block), 0, "RO 32->64 (+branchPage) reused Wasm must match fresh baseline");
+  assert.equal(stat(STAT_REUSE_HITS), 1, "read-only closed 32-insn probe must satisfy 64-insn mb+tc+branchPage fallback");
+  assert.equal(stat(STAT_TOTAL_DECODES), 1, "RO 32->64 reuse must perform ZERO second decode");
+  assert.equal(stat(STAT_TOTAL_RA_RUNS), 1, "RO 32->64 reuse must perform ZERO second RA");
+
   // 4a-budget-neg. Negative 32-instruction cutoff: mfence + 33x NOP + RET decoded with
   //                count=32 (declines Pre-RA, DecodedInstructions == 32, truncated by budget!)
   //                -> count=64 mb+tc+branchPage MUST REJECT and decode fresh all 35 insns!
@@ -338,7 +373,7 @@ try {
   assert.equal(stat(STAT_REUSE_HITS), 0, "invalidated entry must not hit reuse");
 
   console.log(
-    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 cutoff_32_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec}`
+    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 ro_budget_32_to_64=1 cutoff_32_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec}`
   );
 } finally {
   compiler.close();

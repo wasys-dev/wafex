@@ -98,8 +98,9 @@ struct CapturedIRListSnapshot {
   // from a single-block cold probe into MultiBlockJIT. Returns true ONLY
   // when !HasPage2, CodeSize > 0, BlockCount == 1, no OP_CONDJUMP/OP_JUMP,
   // no out-of-range/OP_DUMMY opcode, no OP_SYSCALL/OP_WASMSYSCALL, non-empty
-  // block, and the single exit is Return, indirect jump, or a non-inlined
-  // Call/direct jump whose target is provably outside [BasePC, BasePC + CodeSize).
+  // block, and the single exit is Return or a truly indirect dynamic jump
+  // (rejects all numeric direct jumps/calls because FEX multiblock lowers
+  // direct branches differently).
   [[nodiscard]] static bool IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
                                                      uint64_t BasePC,
                                                      size_t CodeSize,

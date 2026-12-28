@@ -977,6 +977,9 @@ struct GuestIRCompiler::Impl {
       if ((ReuseSession != nullptr || ReuseCache != nullptr) &&
           ReuseStoreKeyTemplate != nullptr &&
           ProbeCtx.Invoked && !ProbeCtx.Accepted && !EnableMultiblock &&
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+          snapshot_cold_probe_active() &&
+#endif
           ProvenSpan > 0u && ProvenSpan <= Region.CodeSize &&
           (Region.EntryPC & 4095ULL) + ProvenSpan <= 4096ULL) {
         ColdFrontendSnapshotMeta Meta {};

@@ -495,11 +495,11 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   // JIT fallbacks act as consumers of ColdProbeFallbackReuseSession.
   // Keep page_auth_flags strictly to page-authorization & frontend-decode security bits.
   // Backend options (multiblock, tail_chaining, inline_tlb, hoist_fastmem,
-  // elide_straightline_budget, mem32_table32) live in their own typed fields on
-  // ColdFrontendReuseKey so closed single-block probes can reuse the common frontend
-  // stage into multiblock+tail_chaining JIT without erasing backend differences.
+  // elide_straightline_budget, mem32_table32) and CIR-export-only cold_read_only
+  // live in their own typed fields on ColdFrontendReuseKey so closed single-block
+  // read-only probes can reuse the common frontend stage into multiblock+tail_chaining
+  // JIT without erasing security or backend differences.
   const uint64_t page_auth_flags =
-      (cold_read_only ? 1ULL : 0ULL) |
       (static_cast<uint64_t>(mode) << 1) |
       (compat32 ? 8ULL : 0ULL) |
       (page2_staged ? 16ULL : 0ULL);
