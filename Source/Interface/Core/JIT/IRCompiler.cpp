@@ -20067,9 +20067,46 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       HasSSEFloatFastPathOp && Context.HasHoistedDefaultMxcsr && !CheckTF &&
       Context.FastMem != nullptr && !(Context.SystemImports && Context.SystemImports->NativeFloatMath);
     for (size_t Idx = 0; Idx < BlockOps.size(); ++Idx) {
-      const uint64_t OpT0 = PhaseProf ? PhaseProfileNowNs() : 0;
-      Context.EntryColdReloadGPRMask = PendingEntryColdReloadGPRMask;
       const auto [CodeNode, IROp] = BlockOps[Idx];
+      // Z2 W529: Real-ELF64 op_loop sub-profile showed 63.8% of visited ops are
+      // `other` markers/inline constants. Fast-path pure no-op markers and
+      // guest-opcode RIP updates directly without entering EmitBlockOp or
+      // running span/MXCSR/alias/invalidation checks (100% byte-exact).
+      switch (IROp->Op) {
+      case IR::IROps::OP_BEGINBLOCK:
+      case IR::IROps::OP_ENDBLOCK:
+      case IR::IROps::OP_INVALIDATEFLAGS:
+      case IR::IROps::OP_INLINECONSTANT:
+      case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+        if (Context.SawTerminator) {
+          Idx = BlockOps.size();
+        }
+        continue;
+      case IR::IROps::OP_GUESTOPCODE:
+        if (Context.SawTerminator) {
+          Idx = BlockOps.size();
+          continue;
+        }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+        if (RepEntryFlagsBase == 0u && !PendingMaskedLoadDstLocal.has_value())
+#endif
+        {
+          const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(CodeNode);
+          Require(Marker != nullptr, "Wasm64 GuestOpcode marker missing payload");
+          Context.CurrentGuestRIP =
+            ResolveSignedGuestOffset(GuestEntry, static_cast<uint32_t>(Marker->GuestEntryOffset));
+          Context.PendingGuestRIP = true;
+          if (Context.CurrentBlockSeenMarker) {
+            ++Context.CurrentBlockCompletedInsns;
+          }
+          Context.CurrentBlockSeenMarker = true;
+          continue;
+        }
+        break;
+      default:
+        break;
+      }
+      Context.EntryColdReloadGPRMask = PendingEntryColdReloadGPRMask;
       // H2-w341 P0: Never run 64-bit WholeSpan planning/emission inside an active ZeroCallMru
       // hot block. WholeSpan's `Idx = *EndIdx; continue;` skips ZeroCallMruHasSnapshot (17683)
       // while subsequent ops still break to $miss, causing reachable Function.Unreachable()
@@ -20763,90 +20800,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
       }
-      const uint64_t OpEmitT0 = PhaseProf ? PhaseProfileNowNs() : 0;
       const bool KeepGoing = EmitBlockOp(Idx, CodeNode, IROp);
-      const uint64_t OpPostT0 = PhaseProf ? PhaseProfileNowNs() : 0;
-      if (PhaseProf) {
-        PhaseProf->OpLoopSpanNs += OpEmitT0 - OpT0;
-        const uint64_t D = OpPostT0 - OpEmitT0;
-        switch (IROp->Op) {
-        case IR::IROps::OP_LOADMEM:
-        case IR::IROps::OP_WASMLOADMEM:
-        case IR::IROps::OP_LOADMEMTSO:
-        case IR::IROps::OP_WASMLOADMEMTSO:
-        case IR::IROps::OP_STOREMEM:
-        case IR::IROps::OP_STOREMEMTSO:
-        case IR::IROps::OP_LOADMEMPAIR:
-        case IR::IROps::OP_STOREMEMPAIR:
-        case IR::IROps::OP_PUSH:
-        case IR::IROps::OP_POP:
-        case IR::IROps::OP_PUSHTWO:
-        case IR::IROps::OP_POPTWO:
-          PhaseProf->OpLoopEmitMemNs += D; ++PhaseProf->OpLoopCntMem; break;
-        case IR::IROps::OP_LOADREGISTER:
-        case IR::IROps::OP_STOREREGISTER:
-        case IR::IROps::OP_LOADCONTEXT:
-        case IR::IROps::OP_STORECONTEXT:
-        case IR::IROps::OP_LOADCONTEXTPAIR:
-        case IR::IROps::OP_STORECONTEXTPAIR:
-        case IR::IROps::OP_COPY:
-          PhaseProf->OpLoopEmitCtxNs += D; ++PhaseProf->OpLoopCntCtx; break;
-        case IR::IROps::OP_ADD:
-        case IR::IROps::OP_SUB:
-        case IR::IROps::OP_MUL:
-        case IR::IROps::OP_AND:
-        case IR::IROps::OP_OR:
-        case IR::IROps::OP_XOR:
-        case IR::IROps::OP_NOT:
-        case IR::IROps::OP_NEG:
-        case IR::IROps::OP_LSHL:
-        case IR::IROps::OP_LSHR:
-        case IR::IROps::OP_ASHR:
-        case IR::IROps::OP_ROR:
-        case IR::IROps::OP_BFE:
-        case IR::IROps::OP_SBFE:
-        case IR::IROps::OP_ADDWITHFLAGS:
-        case IR::IROps::OP_SUBWITHFLAGS:
-        case IR::IROps::OP_ANDWITHFLAGS:
-        case IR::IROps::OP_ADDNZCV:
-        case IR::IROps::OP_SUBNZCV:
-        case IR::IROps::OP_TESTNZ:
-        case IR::IROps::OP_TESTZ:
-        case IR::IROps::OP_ADDSHIFT:
-        case IR::IROps::OP_SUBSHIFT:
-        case IR::IROps::OP_WASMADDRSCALEADD:
-        case IR::IROps::OP_WASMMADD:
-        case IR::IROps::OP_WASMSHIFTALU:
-        case IR::IROps::OP_WASMMASKALU:
-        case IR::IROps::OP_WASMBITSELECT:
-        case IR::IROps::OP_WASMBITFIELDANDSHIFT:
-        case IR::IROps::OP_WASMROTXOR:
-        case IR::IROps::OP_WASMABS:
-        case IR::IROps::OP_WASMXORMUL:
-        case IR::IROps::OP_WASMEXTENDALU:
-          PhaseProf->OpLoopEmitAluNs += D; ++PhaseProf->OpLoopCntAlu; break;
-        case IR::IROps::OP_JUMP:
-        case IR::IROps::OP_CONDJUMP:
-        case IR::IROps::OP_EXITFUNCTION:
-        case IR::IROps::OP_SELECT:
-        case IR::IROps::OP_NZCVSELECT:
-        case IR::IROps::OP_NZCVSELECTINCREMENT:
-          PhaseProf->OpLoopEmitBrNs += D; ++PhaseProf->OpLoopCntBr; break;
-        case IR::IROps::OP_VFADD:
-        case IR::IROps::OP_VFSUB:
-        case IR::IROps::OP_VFMUL:
-        case IR::IROps::OP_VFDIV:
-        case IR::IROps::OP_F80CMP:
-        case IR::IROps::OP_F80ADD:
-        case IR::IROps::OP_F80SUB:
-        case IR::IROps::OP_F80MUL:
-        case IR::IROps::OP_F80DIV:
-        case IR::IROps::OP_FCMP:
-          PhaseProf->OpLoopEmitVecNs += D; ++PhaseProf->OpLoopCntVec; break;
-        default:
-          PhaseProf->OpLoopEmitOtherNs += D; ++PhaseProf->OpLoopCntOther; break;
-        }
-      }
       ClearPendingColdReload(CodeNode, IROp);
       if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid || Context.CachedPageBaseValid) {
         bool InvalidateAll = false;
@@ -20990,9 +20944,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.CachedPageBaseRaw = 0;
           Context.CachedPageBaseValid = false;
         }
-      }
-      if (PhaseProf) {
-        PhaseProf->OpLoopPostNs += PhaseProfileNowNs() - OpPostT0;
       }
       if (!KeepGoing) {
         break;

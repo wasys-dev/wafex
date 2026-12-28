@@ -2239,24 +2239,17 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     ExitDirtyRegisters.NZCV != DirtyRegisters.NZCV ||
     ExitDirtyRegisters.PF != DirtyRegisters.PF ||
     ExitDirtyRegisters.AF != DirtyRegisters.AF;
-  auto CountDirtyStores = [](const GuestRegisterMask& Mask) noexcept -> uint32_t {
-    return static_cast<uint32_t>(std::popcount(Mask.GPRMask)) +
-           static_cast<uint32_t>(std::popcount(Mask.ExtGPRMask)) +
-           2u * (static_cast<uint32_t>(std::popcount(Mask.XMMMask)) +
-                 static_cast<uint32_t>(std::popcount(Mask.ExtVecMask))) +
-           (Mask.NZCV ? 1u : 0u) + (Mask.PF ? 1u : 0u) + (Mask.AF ? 1u : 0u);
-  };
-  const uint32_t TotalDirtyWeight = CountDirtyStores(DirtyRegisters);
-  const uint32_t ExitDirtyWeight = CountDirtyStores(ExitDirtyRegisters);
-  const uint32_t SavedDirtyWeight = TotalDirtyWeight > ExitDirtyWeight ? (TotalDirtyWeight - ExitDirtyWeight) : 0u;
+  const bool ExitDirtyEmpty =
+    (ExitDirtyRegisters.GPRMask | ExitDirtyRegisters.ExtGPRMask |
+     ExitDirtyRegisters.XMMMask | ExitDirtyRegisters.ExtVecMask) == 0u &&
+    !ExitDirtyRegisters.NZCV && !ExitDirtyRegisters.PF && !ExitDirtyRegisters.AF;
   // Rebased H1-w155: route sibling exits through SharedTailExitDepth (one
   // materialized epilogue + one TailProbeHelper call site per function).
   // EmitChargeCurrentBlockBudget(*this) right below still runs BEFORE the
   // branch so every exit arm charges its own exact CurrentBlockGuestInsns.
   const bool PreferInlineTailExit =
     !IsSelfCall && GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
-    HasSmallerExitDirty && ExitDirtyWeight == 0u;
-  (void)SavedDirtyWeight;
+    HasSmallerExitDirty && ExitDirtyEmpty;
   if (SharedTailExitDepth != 0 && !IsSelfCall && !IsDirectModuleTarget &&
       !HasDirectModuleReturns && !HasDirectModuleIndirects && !PreferInlineTailExit) {
     // C3-w202: State.rip store is hoisted once at the SharedTailExitDepth landing

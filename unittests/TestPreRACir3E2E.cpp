@@ -990,6 +990,7 @@ int main() {
         double IrSetupMs {0.0};
         double AllOpsMs {0.0};
         double MruPlansMs {0.0};
+        double OpLoopMs {0.0};
         double RefUntouchedMs {0.0}; // deadflagalu + ra_post (runner-speed anchor)
         uint64_t Digest {0};
       };
@@ -1139,16 +1140,6 @@ int main() {
             Tag, BlkHdr / 1e6, P.IrEmitOpLoopNs / 1e6, P.IrEmitEpilogueNs / 1e6,
             P.IrEmitHelpersNs / 1e6, P.IrEmitFinishNs / 1e6);
         std::printf(
-            "REAL_ELF_OPLOOP tag=%s span=%.2f post=%.2f mem=%.2f(%llu) ctx=%.2f(%llu) "
-            "alu=%.2f(%llu) br=%.2f(%llu) vec=%.2f(%llu) other=%.2f(%llu)\n",
-            Tag, P.OpLoopSpanNs / 1e6, P.OpLoopPostNs / 1e6,
-            P.OpLoopEmitMemNs / 1e6, (unsigned long long)P.OpLoopCntMem,
-            P.OpLoopEmitCtxNs / 1e6, (unsigned long long)P.OpLoopCntCtx,
-            P.OpLoopEmitAluNs / 1e6, (unsigned long long)P.OpLoopCntAlu,
-            P.OpLoopEmitBrNs / 1e6, (unsigned long long)P.OpLoopCntBr,
-            P.OpLoopEmitVecNs / 1e6, (unsigned long long)P.OpLoopCntVec,
-            P.OpLoopEmitOtherNs / 1e6, (unsigned long long)P.OpLoopCntOther);
-        std::printf(
             "REAL_ELF_PASSES tag=%s x87=%.2f vec=%.2f memeff=%.2f smc=%.2f localctx=%.2f "
             "deadflagalu=%.2f alg=%.2f flagsel=%.2f ctxacc=%.2f\n",
             Tag,
@@ -1159,25 +1150,42 @@ int main() {
         return ProfileResult {
             OkIdx.size(), Exact, T / 1e6,
             P.IrSetupAndScanNs / 1e6, P.IrAllOpsScanNs / 1e6, P.IrMruPlansNs / 1e6,
+            P.IrEmitOpLoopNs / 1e6,
             (P.PassDeadFlagALUNs + P.AfterPreRAHookNs) / 1e6, Digest};
       };
 
       const ProfileResult Sb = RunProfile("SB32", 32u, false, 5);
       const ProfileResult Mb = RunProfile("MB64", 64u, true, 5);
-      // Verify 276/276 real GCC functions compile cleanly with stub CPUID/SoftFloatCompare imports.
+      // Verify 276/276 real GCC functions compile cleanly & deterministically with stub CPUID/SoftFloatCompare imports.
       Compiler.SetHostStubSysImportsForTest(true);
       size_t Ok276 = 0;
+      size_t Exact276 = 0;
+      std::vector<uint64_t> StubHashes(Funcs.size(), 0);
       for (size_t I = 0; I < Funcs.size(); ++I) {
         const auto& F = Funcs[I];
         const auto R = Compiler.CompileRegion(
             FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
             32u, false, 4, /*EnableTailChaining=*/true, {},
             Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, false);
-        if (R.Success && R.DecodedInstructions > 0u && !R.WasmModuleBytes.empty()) ++Ok276;
+        if (R.Success && R.DecodedInstructions > 0u && !R.WasmModuleBytes.empty()) {
+          ++Ok276;
+          StubHashes[I] = FnvMix(1469598103934665603ULL, R.WasmModuleBytes);
+        }
+      }
+      for (size_t I = 0; I < Funcs.size(); ++I) {
+        const auto& F = Funcs[I];
+        const auto R = Compiler.CompileRegion(
+            FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
+            32u, false, 4, /*EnableTailChaining=*/true, {},
+            Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, false);
+        if (R.Success && !R.WasmModuleBytes.empty() &&
+            FnvMix(1469598103934665603ULL, R.WasmModuleBytes) == StubHashes[I]) {
+          ++Exact276;
+        }
       }
       Compiler.SetHostStubSysImportsForTest(false);
-      std::printf("REAL_ELF_ALL276 ok=%zu/%zu\n", Ok276, Funcs.size());
-      CHECK(Ok276 == Funcs.size());
+      std::printf("REAL_ELF_ALL276 ok=%zu/%zu exact=%zu/%zu\n", Ok276, Funcs.size(), Exact276, Funcs.size());
+      CHECK(Ok276 == Funcs.size() && Exact276 == Funcs.size());
       constexpr uint64_t RefSbDigest = 0xb6e2213b1b86e144ULL;
       constexpr uint64_t RefMbDigest = 0xbedf241bcde50bfdULL;
       constexpr double RefSbMs = 37.75;
@@ -1198,6 +1206,24 @@ int main() {
       const double MbRefPairRatio = (0.94 + 1.43) / 1.48;
       const double SbNormDeltaPct = 100.0 * (SbPairRatio - SbRefPairRatio) / SbRefPairRatio;
       const double MbNormDeltaPct = 100.0 * (MbPairRatio - MbRefPairRatio) / MbRefPairRatio;
+      // W528 baseline (5a6ba0dd0, CI 52333121211):
+      // SB32: op_loop=6.38ms, total=35.55ms, deadflagalu+ra_post=0.76+2.11=2.87ms
+      // MB64: op_loop=6.33ms, total=32.97ms, deadflagalu+ra_post=0.74+2.09=2.83ms
+      const double SbOpRatio = Sb.OpLoopMs / std::max(Sb.RefUntouchedMs, 0.01);
+      const double SbRefOpRatio = 6.38 / 2.87;
+      const double SbOpNormPct = 100.0 * (SbOpRatio - SbRefOpRatio) / SbRefOpRatio;
+      const double SbTotRatio = Sb.TotalMs / std::max(Sb.RefUntouchedMs, 0.01);
+      const double SbRefTotRatio = 35.55 / 2.87;
+      const double SbTotNormPct = 100.0 * (SbTotRatio - SbRefTotRatio) / SbRefTotRatio;
+      const double MbOpRatio = Mb.OpLoopMs / std::max(Mb.RefUntouchedMs, 0.01);
+      const double MbRefOpRatio = 6.33 / 2.83;
+      const double MbOpNormPct = 100.0 * (MbOpRatio - MbRefOpRatio) / MbRefOpRatio;
+      std::printf(
+          "[PASS] Z2 W529 OpLoopOpt: funcs=%zu byte_exact=%zu/%zu "
+          "op_loop_before_ms=6.38 op_loop_after_ms=%.2f op_loop_norm_pct=%.1f "
+          "mb_op_loop_after_ms=%.2f mb_op_loop_norm_pct=%.1f total_norm_pct=%.1f\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.OpLoopMs, SbOpNormPct, Mb.OpLoopMs, MbOpNormPct, SbTotNormPct);
       std::printf(
           "[PASS] Z2 W528 IrSetupOpt: funcs=%zu byte_exact=%zu/%zu "
           "sb_allops_mru=%.2f+%.2f=%.2fms sb_ref=%.2fms sb_ratio=%.3f(ref=%.3f) sb_norm_pct=%.1f "
