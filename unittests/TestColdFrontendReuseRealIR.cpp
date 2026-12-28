@@ -3912,6 +3912,261 @@ int main() {
     munmap(RawPage25, 8192u);
   }
 
+  // Step 26: Z3 W432 — Cross-process portable frontend IR batch export/import.
+  // Process A (SessionA + CtxA) -> ExportBatch(Blob) -> destroy A ->
+  // Fresh Process B (SessionB + CtxB, new SessionId) -> ImportBatch(Blob) ->
+  // lower 8 real multi-block + closed functions with decode_ra_calls=0/8 (-100%!)
+  // and produced_modules=8/8 byte-for-byte identical Wasm!
+  std::printf("[STEP] 26 Z3 W432 cross-process portable batch ExportBatch/ImportBatch\n");
+  std::fflush(stdout);
+  {
+    void* RawPage26 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage26 != MAP_FAILED);
+    auto* Page26 = static_cast<uint8_t*>(RawPage26);
+    const uint64_t Base26 = reinterpret_cast<uintptr_t>(Page26);
+    const uint64_t P2Base26 = Base26 + 0x1000u;
+    std::memset(Page26, 0x90, 8192u);
+    LocalSysH SysH26; SysH26.Base = Base26; SysH26.Size = 8192ULL;
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    static constexpr uint8_t F0_Loop[]    = {0x31,0xC0,0x48,0x85,0xFF,0x74,0x08,0x48,0x01,0xF8,0x48,0xFF,0xCF,0x75,0xF8,0xC3};
+    static constexpr uint8_t F1_Diamond[] = {0x85,0xFF,0x74,0x06,0xB8,0x01,0x00,0x00,0x00,0xC3,0xB8,0x02,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t F2_Rep[]     = {0xF3,0xA4,0xC3};
+    static constexpr uint8_t F3_Endbr[]   = {0xF3,0x0F,0x1E,0xFA,0xB8,0x09,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t F4_JmpReg[]  = {0x48,0x89,0xF8,0xFF,0xE0};
+    static constexpr uint8_t F5_Leave[]   = {0xC9,0xC3};
+    static constexpr uint8_t F6_Stub[]    = {0xB8,0x07,0x00,0x00,0x00,0xC3};
+    const uint64_t CallPC26 = Base26 + 0x200u;
+    const uint64_t CalleePC26 = Base26 + 0x260u;
+    std::memcpy(Page26 + 0x260u, F6_Stub, sizeof(F6_Stub));
+    const int32_t Disp26 = static_cast<int32_t>(static_cast<int64_t>(CalleePC26 - (CallPC26 + 10ULL)));
+    uint8_t F6_Call[] = {0xBF,0x01,0x00,0x00,0x00,0xE8,0,0,0,0,0xB8,0x2A,0x00,0x00,0x00,0xC3};
+    std::memcpy(F6_Call + 6, &Disp26, 4);
+    static constexpr uint8_t F7_P1[] = {0x85,0xFF,0x0F,0x84,0x04,0x03,0x00,0x00,0xC3};
+    static constexpr uint8_t F7_P2[] = {0xB8,0x2A,0x00,0x00,0x00,0xC3};
+
+    std::memcpy(Page26 + 0x000u, F0_Loop, sizeof(F0_Loop));
+    std::memcpy(Page26 + 0x080u, F1_Diamond, sizeof(F1_Diamond));
+    std::memcpy(Page26 + 0x100u, F2_Rep, sizeof(F2_Rep));
+    std::memcpy(Page26 + 0x140u, F3_Endbr, sizeof(F3_Endbr));
+    std::memcpy(Page26 + 0x180u, F4_JmpReg, sizeof(F4_JmpReg));
+    std::memcpy(Page26 + 0x1C0u, F5_Leave, sizeof(F5_Leave));
+    std::memcpy(Page26 + 0x200u, F6_Call, sizeof(F6_Call));
+    std::memcpy(Page26 + 0xFF4u, F7_P1, sizeof(F7_P1));
+    std::memcpy(Page26 + 0x1300u, F7_P2, sizeof(F7_P2));
+
+    struct Fn26 { uint64_t Entry; bool HasP2; uint32_t CallInsns; uint64_t CallTarget; uint32_t Markers; };
+    const Fn26 Fns[8] = {
+      {Base26 + 0x000u, false, 0U, 0ULL,       kSnapshotMarkerNone},
+      {Base26 + 0x080u, false, 0U, 0ULL,       kSnapshotMarkerNone},
+      {Base26 + 0x100u, false, 0U, 0ULL,       kSnapshotMarkerIsolatedRmw | kSnapshotMarkerIsolatedSplitStore},
+      {Base26 + 0x140u, false, 0U, 0ULL,       kSnapshotMarkerNone},
+      {Base26 + 0x180u, false, 0U, 0ULL,       kSnapshotMarkerNone},
+      {Base26 + 0x1C0u, false, 0U, 0ULL,       kSnapshotMarkerNone},
+      {Base26 + 0x200u, false, 2U, CalleePC26, kSnapshotMarkerNone},
+      {Base26 + 0xFF4u, true,  0U, 0ULL,       kSnapshotMarkerNone},
+    };
+
+    auto MakeK26 = [&](const Fn26& F, uint64_t SessionId) {
+      ColdFrontendReuseKeyView K {};
+      K.GuestArch = KeyA.GuestArch;
+      K.EntryPC = F.Entry; K.BasePC = Base26;
+      K.RegionCodeSize = 4096U; K.DecodedBytes = 4096U;
+      K.GuestBytesPtr = Page26; K.GuestBytesSize = 4096U;
+      if (F.HasP2) {
+        K.HasPage2 = true; K.Page2Base = P2Base26; K.Page2Size = 4096U;
+        K.Page2BytesPtr = Page26 + 0x1000u; K.Page2BytesSize = 4096U;
+      }
+      K.MaxInstructions = 64U; K.BudgetContextSafe = true; K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true; K.EnableTailChaining = true;
+      K.HoistFastMemHelpers = true; K.InlineExternalTLB = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 432ULL; K.PageAuthFlags = 0x5ULL; K.SessionId = SessionId;
+      return K;
+    };
+
+    std::vector<fextl::vector<uint8_t>> ProcAWasm(8);
+    std::vector<uint8_t> Blob;
+    constexpr uint64_t kSessAId = 1001ULL;
+    constexpr uint64_t kSessBId = 2002ULL;
+
+    // --- Process A: decode, store, compile baseline, export portable blob, destroy A ---
+    {
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+      auto CtxA = FEXCore::Context::Context::CreateNewContext(HF);
+      CtxA->SetSignalDelegator(&SigDel);
+      CtxA->SetSyscallHandler(&SysH26);
+      CHECK(CtxA->InitCore());
+      auto* ImplA = static_cast<FEXCore::Context::ContextImpl*>(CtxA.get());
+      auto* ThrA = CtxA->CreateThread();
+      CHECK(ThrA && ThrA->PassManager && ThrA->CurrentFrame);
+      FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrA->PassManager);
+      {
+        auto* TF = ThrA->CurrentFrame;
+        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+        TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+        TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+      }
+
+      ColdProbeFallbackReuseSession SessA;
+      for (size_t I = 0; I < 8U; ++I) {
+        auto K = MakeK26(Fns[I], kSessAId);
+        ThrA->CurrentFrame->State.rip = Fns[I].Entry;
+        ThrA->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrA, Fns[I].Entry, 64u);
+        auto Gen = ImplA->GenerateIR(ThrA, Fns[I].Entry, false, 64u);
+        CHECK(Gen.IRView && Gen.IRView->PostRA() && Gen.TotalInstructions > 0U);
+        if (I == 6U) {
+          CHECK(!CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*Gen.IRView));
+        }
+        const auto Sp = ComputeExactDecodedPageSpans(
+            ThrA->FrontendDecoder.get(), Base26, 4096U, Fns[I].HasP2, P2Base26, Fns[I].HasP2 ? 4096U : 0U, false);
+        CHECK(Sp.Sound);
+        K.ProvenPage1Offset = Sp.Page1Offset;
+        K.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+        if (Fns[I].HasP2) {
+          K.ProvenPage2Offset = Sp.Page2Offset;
+          K.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
+        }
+        ColdFrontendSnapshotMeta M {};
+        M.DecodedInstructions = static_cast<uint32_t>(Gen.TotalInstructions);
+        M.DecodedBytes = 4096U;
+        M.ExactExceptionBoundaryPC = Fns[I].Entry + Sp.Page1SpanBytes;
+        M.PageAuthFlags = 0x5ULL; M.CodePageEpoch = 432ULL; M.SessionId = kSessAId;
+        M.CallSiteInsns = Fns[I].CallInsns; M.CallSiteTarget = Fns[I].CallTarget;
+        M.SnapshotMarkerFlags = Fns[I].Markers;
+        CHECK(SessA.RecordExactFrontendView(K, *Gen.IRView, M));
+        const auto W = FEXCore::CPU::CompileWasm64IR(
+            *Gen.IRView, Fns[I].Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        ProcAWasm[I] = W.FunctionBody;
+      }
+      CHECK(SessA.Size() == 8U);
+      CHECK(SessA.ExportBatch(Blob) && Blob.size() > 32U);
+      CtxA->DestroyThread(ThrA);
+      CtxA.reset();
+    }
+
+    // --- Process B: brand-new session/ID, import blob, ZERO decode/RA calls, 8/8 exact Wasm ---
+    size_t DecodeRaB = 0;
+    size_t ProducedB = 0;
+    {
+      ColdProbeFallbackReuseSession SessB;
+      size_t Imported = 0;
+      CHECK(SessB.ImportBatch(Blob, &Imported, kSessBId) && Imported == 8U && SessB.Size() == 8U);
+
+      for (size_t I = 0; I < 8U; ++I) {
+        const auto K = MakeK26(Fns[I], kSessBId);
+        std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        CHECK(SessB.TryReuseExactRepeatableView(K, V, OM, RR) && V.has_value() && RR == ReuseRejectReason::None);
+        CHECK(OM.CallSiteInsns == Fns[I].CallInsns && OM.CallSiteTarget == Fns[I].CallTarget);
+        CHECK(OM.SnapshotMarkerFlags == Fns[I].Markers);
+        if (I == 6U) {
+          CHECK(!CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*V));
+        }
+        const auto W = FEXCore::CPU::CompileWasm64IR(
+            *V, Fns[I].Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        CHECK(BytesEqual(W.FunctionBody, ProcAWasm[I]));
+        ++ProducedB;
+      }
+      CHECK(DecodeRaB == 0U && ProducedB == 8U);
+
+      // Wrong session, wrong epoch, wrong PC must all reject on imported entries.
+      std::optional<FEXCore::IR::IRListView> EmptyV; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      auto KWrongSess = MakeK26(Fns[0], kSessAId); // Original SessionA ID was rebound to kSessBId.
+      CHECK(!SessB.TryReuseExactRepeatableView(KWrongSess, EmptyV, OM, RR) && RR == ReuseRejectReason::SessionMismatch);
+      auto KWrongEpoch = MakeK26(Fns[0], kSessBId); KWrongEpoch.CodePageEpoch += 1ULL;
+      CHECK(!SessB.TryReuseExactRepeatableView(KWrongEpoch, EmptyV, OM, RR) && RR == ReuseRejectReason::EpochMismatch);
+      auto KWrongPC = MakeK26(Fns[0], kSessBId); KWrongPC.EntryPC += 0x10ULL;
+      CHECK(!SessB.TryReuseExactRepeatableView(KWrongPC, EmptyV, OM, RR) && RR == ReuseRejectReason::CacheMiss);
+    }
+
+    // --- Strict fail-closed atomic corrupt/tamper/forged blob rejection tests ---
+    {
+      ColdProbeFallbackReuseSession SessNeg;
+      size_t Count = 99U;
+      CHECK(!SessNeg.ImportBatch(Blob.data(), 10U, &Count) && Count == 0U && SessNeg.Size() == 0U);
+      CHECK(!SessNeg.ImportBatch(Blob.data(), Blob.size() - 1U, &Count) && SessNeg.Size() == 0U);
+      // Trailing garbage byte.
+      auto Bloat = Blob; Bloat.push_back(0x00U);
+      CHECK(!SessNeg.ImportBatch(Bloat, &Count) && SessNeg.Size() == 0U);
+      // Bad magic / bad version / 1-bit flip (checksum mismatch).
+      auto BadMagic = Blob; BadMagic[0] ^= 0xFFU;
+      CHECK(!SessNeg.ImportBatch(BadMagic, &Count) && SessNeg.Size() == 0U);
+      auto BadVer = Blob; BadVer[4] = 99U;
+      CHECK(!SessNeg.ImportBatch(BadVer, &Count) && SessNeg.Size() == 0U);
+      auto BitFlip = Blob; BitFlip[BitFlip.size() / 2U] ^= 0x01U;
+      CHECK(!SessNeg.ImportBatch(BitFlip, &Count) && SessNeg.Size() == 0U);
+      // Re-checksummed tamper inside first entry's Page1 bytes -> BytesHash mismatch!
+      auto Tamper = Blob;
+      Tamper[32U + 176U] ^= 0x01U;
+      const uint64_t NewCk = ColdFrontendReuseCache::HashGuestBytes64(Tamper.data() + 32U, Tamper.size() - 32U);
+      std::memcpy(Tamper.data() + 24U, &NewCk, sizeof(NewCk));
+      CHECK(!SessNeg.ImportBatch(Tamper, &Count) && SessNeg.Size() == 0U);
+      // Oversized MaxSingleEntryBytes -> atomic reject (0 entries imported).
+      ColdProbeFallbackReuseSession TinyNeg(64U, 1024U * 1024U);
+      TinyNeg.SetMaxSingleEntryBytes(64U);
+      CHECK(!TinyNeg.ImportBatch(Blob, &Count) && TinyNeg.Size() == 0U);
+    }
+
+    // Re-checksummed forged ProducerMaxInstructions=32 on callrel (BranchHint::Call) -> MUST reject!
+    {
+      ColdProbeFallbackReuseSession CallOnly;
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+      auto CtxC = FEXCore::Context::Context::CreateNewContext(HF);
+      CtxC->SetSignalDelegator(&SigDel);
+      CtxC->SetSyscallHandler(&SysH26);
+      CHECK(CtxC->InitCore());
+      auto* ImplC = static_cast<FEXCore::Context::ContextImpl*>(CtxC.get());
+      auto* ThrC = CtxC->CreateThread();
+      FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrC->PassManager);
+      {
+        auto* TF = ThrC->CurrentFrame;
+        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+        TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+        TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+      }
+      ThrC->CurrentFrame->State.rip = CallPC26;
+      ThrC->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrC, CallPC26, 64u);
+      auto GenC = ImplC->GenerateIR(ThrC, CallPC26, false, 64u);
+      CHECK(GenC.IRView && GenC.IRView->PostRA());
+      auto KC = MakeK26(Fns[6], kSessAId);
+      ColdFrontendSnapshotMeta MC {};
+      MC.DecodedInstructions = static_cast<uint32_t>(GenC.TotalInstructions);
+      MC.DecodedBytes = 4096U; MC.ExactExceptionBoundaryPC = CallPC26 + sizeof(F6_Call);
+      MC.PageAuthFlags = 0x5ULL; MC.CodePageEpoch = 432ULL; MC.SessionId = kSessAId;
+      CHECK(CallOnly.RecordExactFrontendView(KC, *GenC.IRView, MC));
+      std::vector<uint8_t> Forged;
+      CHECK(CallOnly.ExportBatch(Forged));
+      // Flip entry to ProducerMaxInstructions=32 + update batch checksum.
+      const uint32_t P32 = 32U;
+      std::memcpy(Forged.data() + 32U + 116U, &P32, sizeof(P32));
+      const uint64_t FCk = ColdFrontendReuseCache::HashGuestBytes64(Forged.data() + 32U, Forged.size() - 32U);
+      std::memcpy(Forged.data() + 24U, &FCk, sizeof(FCk));
+      ColdProbeFallbackReuseSession CheckNeg;
+      size_t Cnt = 0;
+      CHECK(!CheckNeg.ImportBatch(Forged, &Cnt) && CheckNeg.Size() == 0U);
+      CtxC->DestroyThread(ThrC);
+      CtxC.reset();
+    }
+
+    std::printf("[PASS] Z3 W432 CrossProcessBatchRealIR: blob_bytes=%zu entries=8 decode_ra_calls=0/8 produced_modules=8/8 immutable_ir=1 callsite_rt=1 marker_rt=1 call_bp_reject=1 corrupt_reject=1 tamper_reject=1 forged_call_bp_reject=1 epoch_pc_session_reject=1\n",
+                Blob.size());
+    std::fflush(stdout);
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage26, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

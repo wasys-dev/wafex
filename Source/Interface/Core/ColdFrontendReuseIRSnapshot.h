@@ -331,6 +331,25 @@ public:
   [[nodiscard]] size_t MaxSingleEntryBytes() const noexcept { return MaxSingleEntryBytes_; }
   [[nodiscard]] size_t TotalStorageBytes() const noexcept { return TotalStorageBytes_; }
 
+  // Cross-process portable batch export/import for validated same-PC frontend
+  // snapshots (zero raw pointers, zero cross-PC relocation, full FNV64 checksum).
+  // ImportBatch is atomic and strictly fail-closed: validates every header,
+  // checksum, [Offset, Span] bound, IRListView geometry, WasPostRA, and
+  // BudgetProof (including BranchHint::Call rejection) BEFORE mutating *this.
+  static constexpr uint32_t kPortableBatchMagic = 0x52494643U;   // "CFIR"
+  static constexpr uint32_t kPortableBatchVersion = 1U;
+  static constexpr uint32_t kPortableEntryMagic = 0x45495243U;   // "CRIE"
+  static constexpr uint32_t kMaxPortableBatchEntries = 16384U;
+
+  [[nodiscard]] bool ExportBatch(std::vector<uint8_t>& OutBlob) const;
+  [[nodiscard]] bool ImportBatch(const uint8_t* Data,
+                                 size_t Size,
+                                 size_t* OutImportedCount = nullptr,
+                                 uint64_t OverrideSessionId = 0ULL);
+  [[nodiscard]] bool ImportBatch(const std::vector<uint8_t>& Blob,
+                                 size_t* OutImportedCount = nullptr,
+                                 uint64_t OverrideSessionId = 0ULL);
+
   [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
   [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
   // Inline O(1) 3-instruction pre-filter so callers skip ALL key construction,
