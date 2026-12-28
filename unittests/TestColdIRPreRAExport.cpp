@@ -9260,8 +9260,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               uint8_t Nat512FirstBytes[32]{};
               uint32_t Nat512FirstLen = 0u;
               uint32_t Nat512FirstMeta = 0u;
+              uint32_t Nat512DecFailHist[512]{};
 #if defined(__x86_64__)
-              auto CheckSafeX64Leaf512 = [](const uint8_t* Code, size_t Len,
+              auto CheckSafeX64Leaf512 = [&](const uint8_t* Code, size_t Len,
                                             std::vector<std::pair<size_t, uint8_t>>& OutExtJmp,
                                             std::vector<size_t>& OutExtCall) -> bool {
                 OutExtJmp.clear();
@@ -9271,8 +9272,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (Pos >= Len) return false;
                   const uint8_t Mod = (Mrm >> 6) & 3u;
                   const uint8_t Rm = Mrm & 7u;
-                  if (Addr32) return false;
-                  if (Mod == 0u && Rm == 5u) return false; // RIP-relative
+                  if (Addr32) { ++Nat512DecFailHist[0x1ff]; return false; }
+                  if (Mod == 0u && Rm == 5u) { ++Nat512DecFailHist[0x1fe]; return false; } // RIP-relative
                   if (Mod != 3u && Rm == 4u) {
                     if (Pos >= Len) return false;
                     const uint8_t Sib = Code[Pos++];
@@ -9296,7 +9297,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     else if (b == 0xf2u) { PF2 = true; ++i; }
                     else if (b == 0xf3u) { PF3 = true; ++i; }
                     else if (b >= 0x40u && b <= 0x4fu) { AnyRex = true; RexW = (b & 0x08u) != 0; ++i; }
-                    else if (b == 0x64u || b == 0x65u || b == 0x2eu || b == 0x3eu || b == 0x26u || b == 0x36u || b == 0xf0u) {
+                    else if (b == 0x2eu || b == 0x3eu) { ++i; } // cs/ds branch hint or multi-byte cs nop
+                    else if (b == 0x64u || b == 0x65u || b == 0x26u || b == 0x36u || b == 0xf0u) {
                       return false; // segment overrides / lock prefix
                     } else break;
                   }
@@ -9304,7 +9306,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (i >= Len) return false;
                   const uint8_t Op = Code[i++];
                   const size_t ImmSz = P66 ? 2u : 4u;
-                  if (Op == 0xc3u || Op == 0x90u || Op == 0x98u || Op == 0x99u || Op == 0xfcu || Op == 0xfdu || Op == 0xf8u || Op == 0xf9u || Op == 0xf5u) {
+                  if (Op == 0xc3u || Op == 0xc9u || Op == 0x90u || Op == 0x98u || Op == 0x99u || Op == 0xfcu || Op == 0xfdu || Op == 0xf8u || Op == 0xf9u || Op == 0xf5u) {
                     continue;
                   }
                   if ((Op >= 0x50u && Op <= 0x5fu) || (Op >= 0x91u && Op <= 0x97u)) continue;
@@ -9439,8 +9441,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       if (!HasModRm(Code[i++], i, P67)) return false;
                       if (i + 1u > Len) return false; i += 1u; continue;
                     }
+                    ++Nat512DecFailHist[0x100u + Op2];
                     return false;
                   }
+                  ++Nat512DecFailHist[Op];
                   return false;
                 }
                 return true;
@@ -9698,7 +9702,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   }
                   std::vector<std::pair<size_t, uint8_t>> ExtJmp;
                   std::vector<size_t> ExtCall;
-                  if (!CheckSafeX64Leaf512(P.GuestCode.data(), CopyLen, ExtJmp, ExtCall)) { ++Nat512SkipDec; continue; }
+                  if (!CheckSafeX64Leaf512(P.GuestCode.data(), CopyLen, ExtJmp, ExtCall)) {
+                    ++Nat512SkipDec;
+                    continue;
+                  }
                   uint8_t Meta = 0u; uint32_t Vst = 0u;
                   if (WafexColdIR2BValidateBlob(P.PreBytes.data(), P.PreBytes.size(), &Meta, &Vst) != 1) continue;
                   std::memcpy(Rwx512, P.GuestCode.data(), CopyLen);
@@ -9854,7 +9861,31 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                         }
                       }
                     }
-                    if (!Match) { ++Nat512Mismatches; break; }
+                    if (!Match) {
+                      if (Nat512Mismatches < 6u) {
+                        std::printf("[AUDIT-W512-MM] idx=%u pc=0x%llx k=%u is_c4=%u bc=%u copy_len=%zu next_rip=0x%llx rel_next=%lld ext_jmp=%zu ext_call=%zu has_mem=%u\n",
+                                    Nat512Mismatches, (unsigned long long)P.EntryPC, k,
+                                    static_cast<unsigned>(IsC4), static_cast<unsigned>(IsC4 ? P.PreBytes[16] : 1u),
+                                    CopyLen, (unsigned long long)R.next_rip,
+                                    static_cast<long long>(R.next_rip - P.EntryPC),
+                                    ExtJmp.size(), ExtCall.size(), static_cast<unsigned>(HasMem));
+                        std::printf("[AUDIT-W512-MM-G] cir_rsp=0x%llx nat_rsp=0x%llx exit_flag=%llu\n",
+                                    (unsigned long long)Rd64(Fr + SnapshotGpr + 32u),
+                                    (unsigned long long)Rd64(static_cast<uint8_t*>(Rwx512) + 2048u),
+                                    (unsigned long long)Rd64(static_cast<uint8_t*>(Rwx512) + 2064u));
+                        for (size_t bi = 0u; bi < std::min<size_t>(CopyLen, 96u); ++bi) {
+                          std::printf("%02x%s", P.GuestCode[bi], (bi + 1u == std::min<size_t>(CopyLen, 96u)) ? "\n" : " ");
+                        }
+                        if (Nat512FirstFailKind == 2u) {
+                          std::printf("  GPR[%u] cir=0x%llx nat=0x%llx\n", Nat512FirstDetail,
+                                      (unsigned long long)Nat512FirstGot, (unsigned long long)Nat512FirstExp);
+                        } else if (Nat512FirstFailKind == 3u) {
+                          std::printf("  XMM[%u] cir_lo=0x%llx nat_lo=0x%llx\n", Nat512FirstDetail,
+                                      (unsigned long long)Nat512FirstGot, (unsigned long long)Nat512FirstExp);
+                        }
+                      }
+                      ++Nat512Mismatches; break;
+                    }
                     ++FnOk;
                   }
                   if (FnOk == 3u) {
@@ -9885,6 +9916,14 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               if (Nat512FirstLen > 0u) {
                 std::printf("[AUDIT-W512-NAT-BYTES] ");
                 for (uint32_t bi = 0u; bi < Nat512FirstLen; ++bi) std::printf("%02x ", Nat512FirstBytes[bi]);
+                std::printf("\n");
+              }
+              {
+                std::vector<std::pair<uint32_t, uint32_t>> TopDec;
+                for (uint32_t hi = 0u; hi < 512u; ++hi) if (Nat512DecFailHist[hi]) TopDec.emplace_back(Nat512DecFailHist[hi], hi);
+                std::sort(TopDec.begin(), TopDec.end(), [](const auto& a, const auto& b){ return a.first > b.first; });
+                std::printf("[AUDIT-W512-DEC-TOP]");
+                for (size_t hi = 0u; hi < TopDec.size() && hi < 10u; ++hi) std::printf(" 0x%x:%u", TopDec[hi].second, TopDec[hi].first);
                 std::printf("\n");
               }
               std::fflush(stdout);
