@@ -1951,7 +1951,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   bool ReusedFromCache = false;
   if (CanUseReuse && !Impl_->PreRACir3Mode.Enabled && AutoGuard.ImplPtr == nullptr &&
       Impl_->PreRAProbe == nullptr) {
-    CapturedIRListSnapshot Snap {};
+    thread_local CapturedIRListSnapshot DiffPCScratchSnap {};
+    CapturedIRListSnapshot& Snap = DiffPCScratchSnap;
     std::optional<FEXCore::IR::IRListView> RepeatableView {};
     ColdFrontendSnapshotMeta OutMeta {};
     ReuseRejectReason Reason = ReuseRejectReason::None;
@@ -1968,7 +1969,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
               ReuseView, RepeatableView, OutMeta, Reason);
         }
       }
-      if (!GotRepeatable && Impl_->ReuseDiffPCFrontendReuse && EnableMultiblock) {
+      if (!GotRepeatable && Impl_->ReuseDiffPCFrontendReuse && EnableMultiblock &&
+          Impl_->ReuseSession->MayContainContentPrefix(Code, CodeSize)) {
         const FrontendPCRebindPolicy PiePol{
             /*AllowRipRelativeData=*/true,
             /*AllowExact64Call=*/true,

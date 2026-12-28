@@ -276,6 +276,23 @@ public:
     return Ok;
   }
 
+  // Fast-path epilogue store: emits `local.get StateParam; local.get LogicalVal; <StoreOp> Offset`
+  // bypassing LocalGet's alias/peephole scans while keeping Mem64/Mem32/FirstUse 100% byte-exact.
+  bool EmitStoreStateLocal(uint32_t StateParam, uint32_t LogicalVal, uint8_t StoreOp,
+                           uint32_t AlignLog2, uint64_t Offset) {
+    if (__builtin_expect(!WrapMem32Addresses && ActiveReadAliasMask == 0 &&
+                         ConsumeDeadLocal == UINT32_MAX, 1)) {
+      Body.EmitOpcodeAndULEB128(Wasm::LocalGet, StateParam);
+      Body.EmitOpcodeAndULEB128(Wasm::LocalGet, LocalIndex(LogicalVal));
+      Body.EmitOpcodeAndMemArg(StoreOp, AlignLog2, Offset);
+      ResetPeepholeTrackers();
+      return true;
+    }
+    LocalGet(StateParam);
+    LocalGet(LogicalVal);
+    return EmitMemoryAccess(StoreOp, Offset, AlignLog2, AlignLog2, 0);
+  }
+
 private:
   static void EmitLocalDeclarations(CodeBuffer& Out, std::span<const ValType> Locals) {
     // The prefix counts runs, not locals. Coalesce adjacent types only so

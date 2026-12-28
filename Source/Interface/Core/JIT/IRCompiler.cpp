@@ -498,57 +498,57 @@ bool TryEmitSharedColdExit(LoweringContext& Context, WasmExitReason Reason) {
 
 void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask) {
   constexpr uint32_t GPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
-  for (uint32_t Register = 0; Register < GuestGPRCount; ++Register) {
-    if ((Mask.GPRMask & (1u << Register)) == 0) {
-      continue;
-    }
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmFixedRegisterLocalBase + Register);
+  uint32_t GprBits = Mask.GPRMask & ((uint32_t {1} << GuestGPRCount) - 1u);
+  while (GprBits != 0u) {
+    const uint32_t Register = static_cast<uint32_t>(std::countr_zero(GprBits));
+    GprBits &= GprBits - 1u;
     const uint32_t Offset = GPRStateOffset + Register * sizeof(uint64_t);
-    Require(Function.I64Store(Offset), "Wasm64 could not store guest GPR {}", Register);
+    Require(Function.EmitStoreStateLocal(WasmStateParameter, WasmFixedRegisterLocalBase + Register,
+                                         CodeEmitter::Wasm::I64Store, 3, Offset),
+            "Wasm64 could not store guest GPR {}", Register);
   }
 
   constexpr uint32_t PFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw);
   constexpr uint32_t AFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.af_raw);
   if (Mask.PF) {
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmFixedRegisterLocalBase + GuestPFRegister);
-    Require(Function.I64Store32(PFOffset), "Wasm64 could not store guest PF state");
+    Require(Function.EmitStoreStateLocal(WasmStateParameter, WasmFixedRegisterLocalBase + GuestPFRegister,
+                                         CodeEmitter::Wasm::I64Store32, 2, PFOffset),
+            "Wasm64 could not store guest PF state");
   }
   if (Mask.AF) {
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmFixedRegisterLocalBase + GuestAFRegister);
-    Require(Function.I64Store32(AFOffset), "Wasm64 could not store guest AF state");
+    Require(Function.EmitStoreStateLocal(WasmStateParameter, WasmFixedRegisterLocalBase + GuestAFRegister,
+                                         CodeEmitter::Wasm::I64Store32, 2, AFOffset),
+            "Wasm64 could not store guest AF state");
   }
   if (Mask.NZCV) {
     constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmNZCVLocal);
-    Require(Function.I32Store(NZCVOffset), "Wasm64 could not store guest NZCV state");
+    Require(Function.EmitStoreStateLocal(WasmStateParameter, WasmNZCVLocal,
+                                         CodeEmitter::Wasm::I32Store, 2, NZCVOffset),
+            "Wasm64 could not store guest NZCV state");
   }
   EmitMaterializeVectorRegisters(Function, WasmStateParameter, WasmFixedFPRLocalBase, Mask.XMMMask);
   if (Mask.ExtGPRMask != 0) {
     static_assert(offsetof(FEXCore::Core::CpuStateFrame, State) == 0);
     constexpr uint32_t ExtGPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtGPR[0]);
-    for (uint32_t Register = 0; Register < GuestExtGPRCount; ++Register) {
-      if ((Mask.ExtGPRMask & (1u << Register)) == 0) {
-        continue;
-      }
-      Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmExtGPRLocalBase + Register);
+    uint32_t ExtGprBits = Mask.ExtGPRMask & ((uint32_t {1} << GuestExtGPRCount) - 1u);
+    while (ExtGprBits != 0u) {
+      const uint32_t Register = static_cast<uint32_t>(std::countr_zero(ExtGprBits));
+      ExtGprBits &= ExtGprBits - 1u;
       const uint32_t Offset = ExtGPRStateOffset + Register * sizeof(uint64_t);
-      Require(Function.I64Store(Offset), "Wasm64 could not store guest ExtGPR {}", Register);
+      Require(Function.EmitStoreStateLocal(WasmStateParameter, WasmExtGPRLocalBase + Register,
+                                           CodeEmitter::Wasm::I64Store, 3, Offset),
+              "Wasm64 could not store guest ExtGPR {}", Register);
     }
   }
   if (Mask.ExtVecMask != 0) {
     constexpr uint32_t ExtVecStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtVec[0][0]);
-    for (uint32_t Register = 0; Register < GuestExtVecCount; ++Register) {
-      if ((Mask.ExtVecMask & (1u << Register)) == 0) {
-        continue;
-      }
+    uint32_t ExtVecBits = Mask.ExtVecMask & ((uint32_t {1} << GuestExtVecCount) - 1u);
+    while (ExtVecBits != 0u) {
+      const uint32_t Register = static_cast<uint32_t>(std::countr_zero(ExtVecBits));
+      ExtVecBits &= ExtVecBits - 1u;
+      const uint32_t Offset = ExtVecStateOffset + Register * 16u;
       Function.LocalGet(WasmStateParameter);
       Function.LocalGet(WasmExtVecLocalBase + Register);
-      const uint32_t Offset = ExtVecStateOffset + Register * 16u;
       Require(Function.V128Store(Offset, 4), "Wasm64 could not store guest ExtVec {}", Register);
     }
   }

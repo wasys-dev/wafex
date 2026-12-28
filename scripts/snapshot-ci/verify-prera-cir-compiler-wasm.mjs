@@ -791,6 +791,16 @@ try {
       name: "call_rel32_64",
       code: Uint8Array.from([0xe8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0xc3]), // call +1; ret; ret (same-page)
     },
+    {
+      name: "prologue_a",
+      // endbr64; push rbp; mov rbp, rsp; mov rax, rdi; add rax, 1; pop rbp; ret
+      code: Uint8Array.from([0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf8, 0x48, 0x83, 0xc0, 0x01, 0x5d, 0xc3]),
+    },
+    {
+      name: "prologue_b",
+      // endbr64; push rbp; mov rbp, rsp; mov rax, rsi; add rax, 2; pop rbp; ret (identical first 8 bytes!)
+      code: Uint8Array.from([0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf0, 0x48, 0x83, 0xc0, 0x02, 0x5d, 0xc3]),
+    },
   ];
   const ASLR_BASES = [0x700000n, 0x800000n, 0x900000n, 0xa00000n];
   const compileDiffWorkload = (flags) => {
@@ -840,8 +850,38 @@ try {
   const pcCrossRej = stat(STAT_DIFF_PC_PAGE_CROSS_REJECTS) - pcRejBefore;
   assert(stat(STAT_DIFF_PC_HITS) === diffHitsBefore, "0xFF8 page-cross must NOT hit diff-PC reuse");
   assert(pcCrossRej >= 1, `expected DiffPCPageCrossRejects >= 1 on 0xFF8 trap, got ${pcCrossRej}`);
+  // 2-page ASLR crossing test: jmp across 4 KiB page boundary (0x700ff0 -> 0x701010)
+  // shifted to (0x800ff0 -> 0x801010) with identical page-crossing offset.
+  const P2_PAGE1_TAIL = Uint8Array.from([0x48, 0x89, 0xf8, 0xeb, 0x1b]); // mov rax, rdi; jmp +0x1b (target = +0x20 = page2+0x10)
+  const P2_PAGE2 = new Uint8Array(64);
+  P2_PAGE2.set([0x48, 0x83, 0xc0, 0x05, 0xc3], 0x10); // add rax, 5; ret
+  compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
+  compiler.stageBranchPage(0x701000n, P2_PAGE2);
+  const p2Base0 = compiler.compile(0x700ff0n, P2_PAGE1_TAIL, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+  compiler.clearBranchPage();
+  compiler.stageBranchPage(0x801000n, P2_PAGE2);
+  const p2Base1 = compiler.compile(0x800ff0n, P2_PAGE1_TAIL, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+  compiler.clearBranchPage();
+  assert(p2Base0.block && p2Base1.block && WebAssembly.validate(p2Base0.block) && WebAssembly.validate(p2Base1.block));
+  assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  compiler.stageBranchPage(0x701000n, P2_PAGE2);
+  const p2On0 = compiler.compile(0x700ff0n, P2_PAGE1_TAIL, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+  compiler.clearBranchPage();
+  const p2HitsBefore = stat(STAT_DIFF_PC_HITS);
+  const p2DecBefore = stat(STAT_TOTAL_DECODES);
+  compiler.stageBranchPage(0x801000n, P2_PAGE2);
+  const p2On1 = compiler.compile(0x800ff0n, P2_PAGE1_TAIL, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+  compiler.clearBranchPage();
+  assert(p2On0.block && p2On1.block);
+  assert.equal(Buffer.compare(Buffer.from(p2On0.block), Buffer.from(p2Base0.block)), 0, "page2 ASLR base0 mismatch");
+  assert.equal(Buffer.compare(Buffer.from(p2On1.block), Buffer.from(p2Base1.block)), 0, "page2 ASLR base1 mismatch");
+  const p2HitsDelta = stat(STAT_DIFF_PC_HITS) - p2HitsBefore;
+  const p2DecDelta = stat(STAT_TOTAL_DECODES) - p2DecBefore;
+  assert.equal(p2HitsDelta, 1, `expected 1 page2 ASLR diff-PC hit, got ${p2HitsDelta}`);
+  assert.equal(p2DecDelta, 0, `expected 0 decodes on page2 ASLR hit, got ${p2DecDelta}`);
   console.log(
-    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 exact64_call_guard=1 page_cross_reject=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
+    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 exact64_call_guard=1 page_cross_reject=1 prologue_tier_ok=1 page2_aslr_ok=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
   );
   // Restore mode=3 clean state for subsequent checks.
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
