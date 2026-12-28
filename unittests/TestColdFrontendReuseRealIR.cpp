@@ -11425,73 +11425,43 @@ int main() {
               FirstEntryOff += 12U + BL;
             }
             const size_t EntryHdrSz = FirstEntryOff;
-            // Detect PortableEntryHeader size by checking EntryMagic after blob table.
-            size_t P1FieldOff = EntryHdrSz;
-            {
-              // PortableEntryHeader ends right before P1Id (16 bytes before IRWirePtr).
-              // Locate kPortableEntryMagic=0x45495243 -> known layout: find next P1Id via EH.DataSize/ListSize.
-              // Simpler: use exact sizeof via offset difference on single-entry BlobPool!
-              std::vector<uint8_t> OneBP;
-              ColdProbeFallbackReuseSession OneS(8U, 4ULL * 1024ULL * 1024ULL);
-              OneS.SetEnableInMemoryLZ(true);
-              size_t OI = 0U;
-              CHECK(OneS.ImportBatch(Agg50.Bins54[0].CfirBlob.data(), Agg50.Bins54[0].CfirBlob.size(), &OI, 4570ULL));
-              const uint64_t OneCur = OneS.CurrentInsertSeq() - 1ULL;
-              CHECK(OneS.ExportBatchBlobPoolSince(OneCur, OneBP));
-              uint32_t OB0 = 0U; std::memcpy(&OB0, OneBP.data() + 36U, 4U);
-              // OneBP = 32 (BH) + 4 (BlobCnt) + 12+OB0 (Blob0) + EH + 4 (P1Id) + 4 (P2Id) + 4 (IRWireLen) + 4 (IsLZ+Pad) + IRWireLen.
-              // Wait: scan backwards or compute directly from IRWireLen.
-              size_t EStart = 36U + 12U + OB0;
-              uint32_t IRWL = 0U;
-              for (size_t Probe = EStart + 64U; Probe + 16U <= OneBP.size(); ++Probe) {
-                uint32_t P1C = 0U, P2C = 0U, WL = 0U;
-                std::memcpy(&P1C, OneBP.data() + Probe, 4U);
-                std::memcpy(&P2C, OneBP.data() + Probe + 4U, 4U);
-                std::memcpy(&WL, OneBP.data() + Probe + 8U, 4U);
-                if (P1C == 0U && (P2C == 0xFFFFFFFFU || P2C < 4U) &&
-                    OneBP[Probe + 12U] <= 1U && OneBP[Probe + 13U] == 0U &&
-                    OneBP[Probe + 14U] == 0U && OneBP[Probe + 15U] == 0U &&
-                    Probe + 16U + WL == OneBP.size()) {
-                  P1FieldOff = EntryHdrSz + (Probe - EStart);
-                  IRWL = WL; (void)IRWL;
-                  break;
-                }
-              }
-            }
-            CHECK(P1FieldOff > EntryHdrSz);
+            // sizeof(PortableEntryHeader) == 176U (static_assert in ColdFrontendReuseIRSnapshot.cpp).
+            const size_t P1FieldOff = EntryHdrSz + 176U;
             size_t AdvOk = 0U; constexpr size_t kAdvTotal = 9U;
-            auto CheckAdvFail = [&](std::vector<uint8_t> Bad) {
+            auto CheckAdvFail = [&](const char* Name, std::vector<uint8_t> Bad) {
               ColdProbeFallbackReuseSession Neg(kChainMaxEntries, kChainMaxBytes);
               Neg.SetEnableInMemoryLZ(true);
               size_t Dummy = 0U;
               if (!Neg.ImportBatch(Bad.data(), Bad.size(), &Dummy, 4571ULL) && Neg.Size() == 0U) {
                 ++AdvOk;
+              } else {
+                std::printf("[ADV-FAIL] case=%s accepted_or_dirty size=%zu\n", Name, Neg.Size());
               }
             };
             // (1) Raw bitflip (checksum mismatch).
-            { auto B = BP1000; B[B.size() / 2U] ^= 0x40U; CheckAdvFail(std::move(B)); }
+            { auto B = BP1000; B[B.size() / 2U] ^= 0x40U; CheckAdvFail("bitflip", std::move(B)); }
             // (2) Truncated blob table (re-checksummed).
-            { auto B = BP1000; B.resize(40U); ReCkBP(B); CheckAdvFail(std::move(B)); }
+            { auto B = BP1000; B.resize(40U); ReCkBP(B); CheckAdvFail("trunc_blob", std::move(B)); }
             // (3) Truncated entry payload (re-checksummed).
-            { auto B = BP1000; B.pop_back(); ReCkBP(B); CheckAdvFail(std::move(B)); }
+            { auto B = BP1000; B.pop_back(); ReCkBP(B); CheckAdvFail("trunc_entry", std::move(B)); }
             // (4) Trailing garbage byte (re-checksummed).
-            { auto B = BP1000; B.push_back(0xAAU); ReCkBP(B); CheckAdvFail(std::move(B)); }
+            { auto B = BP1000; B.push_back(0xAAU); ReCkBP(B); CheckAdvFail("trailing", std::move(B)); }
             // (5) Out-of-range blob index (re-checksummed).
-            { auto B = BP1000; uint32_t BadIdx = WireBlobCount + 99U; std::memcpy(B.data() + P1FieldOff, &BadIdx, 4U); ReCkBP(B); CheckAdvFail(std::move(B)); }
+            { auto B = BP1000; uint32_t BadIdx = WireBlobCount + 99U; std::memcpy(B.data() + P1FieldOff, &BadIdx, 4U); ReCkBP(B); CheckAdvFail("bad_blob_idx", std::move(B)); }
             // (6) Tampered blob byte (BlobHash mismatch, re-checksummed).
-            { auto B = BP1000; B[48U] ^= 0x01U; ReCkBP(B); CheckAdvFail(std::move(B)); }
+            { auto B = BP1000; B[48U] ^= 0x01U; ReCkBP(B); CheckAdvFail("tampered_blob", std::move(B)); }
             // (7) LZ77 decompression bomb (oversized DataSize, re-checksummed).
             {
               auto B = BP1000;
               uint32_t Huge = static_cast<uint32_t>(CapturedIRListSnapshot::kMaxDataBytes + 1U);
-              // EH.DataSize is 24 bytes before P1FieldOff (check EH layout: DataSize(4)+ListSize(4)+Reserved(4)+Reserved2(4)+BytesHash(8)+Page2BytesHash(8) = 32B before P1Id!).
+              // EH tail: DataSize(4)+ListSize(4)+Reserved2(4)+pad(4)+BytesHash(8)+Page2BytesHash(8) = 32B before P1Id.
               std::memcpy(B.data() + P1FieldOff - 32U, &Huge, 4U);
-              ReCkBP(B); CheckAdvFail(std::move(B));
+              ReCkBP(B); CheckAdvFail("lz_bomb", std::move(B));
             }
             // (8) Unknown flag bit (re-checksummed).
-            { auto B = BP1000; uint32_t Fl = 0U; std::memcpy(&Fl, B.data() + 12U, 4U); Fl |= (1U << 31); std::memcpy(B.data() + 12U, &Fl, 4U); ReCkBP(B); CheckAdvFail(std::move(B)); }
+            { auto B = BP1000; uint32_t Fl = 0U; std::memcpy(&Fl, B.data() + 12U, 4U); Fl |= (1U << 31); std::memcpy(B.data() + 12U, &Fl, 4U); ReCkBP(B); CheckAdvFail("unknown_flag", std::move(B)); }
             // (9) Non-zero reserved pad byte (re-checksummed).
-            { auto B = BP1000; B[P1FieldOff + 13U] = 0x01U; ReCkBP(B); CheckAdvFail(std::move(B)); }
+            { auto B = BP1000; B[P1FieldOff + 13U] = 0x01U; ReCkBP(B); CheckAdvFail("bad_pad", std::move(B)); }
             CHECK(AdvOk == kAdvTotal);
 
             // Mixed-format compatibility: raw (Flags==0) + ZeroSkip8 + LZ77 + BlobPool into ONE InMemLZ cache!
