@@ -6,6 +6,10 @@
 #   4) Mixed constant branch + dual-target alternating indirect jump
 #      (exercises FallbackDynMicBase + FallbackDynMicWay1Base + ConstMicSlots)
 #   5) Dual-target indirect jump preserving RFLAGS.CF and GPRs across every hop
+#   6) Same-page data-address lea(%rip) alongside real code target jmp *%r8
+#      (speculative candidate filter must ignore data bytes safely)
+#   7) Runtime jump to unbundled cross-page target (4 KiB-separated code page)
+#      verifying fallback through MIC/TailCache
 
 .text
 .global _start
@@ -23,6 +27,14 @@ c3_table:
   .quad c3_t0
   .quad c3_t1
   .quad c3_t2
+
+.text
+.align 16
+samepage_data_blob:
+  .byte 0xcc, 0xf4, 0x00, 0x00
+  .align 8
+samepage_data_magic:
+  .quad 0xdeadbeefcafebabe
 
 .text
 .type write_hex16, @function
@@ -240,6 +252,51 @@ c3_t2:
   movq $0x8877665544332211, %r14
   call check_eq
 
+  # Case 8: same-page data-address lea(%rip) mixed with real code target jmp *%r8
+  # (500 iters, exp = 5000, data magic intact)
+  movl $8, %r12d
+  xorl %eax, %eax
+  movl $500, %edi
+  lea samepage_data_blob(%rip), %r15
+  lea .Lc8_a(%rip), %r8
+  lea .Lc8_a(%rip), %r9
+.Lc8_loop:
+  xchgq %r9, %r8
+  jmp *%r8
+.Lc8_a:
+  addl $10, %eax
+  decl %edi
+  jne .Lc8_loop
+  movq %rax, %r13
+  movq $5000, %r14
+  call check_eq
+  movl $9, %r12d
+  movq 8(%r15), %r13
+  movq $0xdeadbeefcafebabe, %r14
+  call check_eq
+
+  # Case 10: runtime jump to unbundled cross-page target (separate 4 KiB page)
+  # (300 iters, exp = 900)
+  movl $10, %r12d
+  xorl %eax, %eax
+  movl $300, %edi
+  lea .Lc10_same(%rip), %r8
+  lea c10_ext_target(%rip), %r9
+.Lc10_loop:
+  xchgq %r9, %r8
+  jmp *%r8
+.Lc10_same:
+  addl $2, %eax
+  jmp .Lc10_next
+.Lc10_back:
+  addl $0, %eax
+.Lc10_next:
+  decl %edi
+  jne .Lc10_loop
+  movq %rax, %r13
+  movq $900, %r14
+  call check_eq
+
   # All cases passed.
   movl $1, %eax
   movl $1, %edi
@@ -250,3 +307,8 @@ c3_t2:
   movl $60, %eax
   xorl %edi, %edi
   syscall
+
+.p2align 12
+c10_ext_target:
+  addl $4, %eax
+  jmp .Lc10_back

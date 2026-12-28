@@ -42,8 +42,10 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 
 #include "Interface/IR/WasmPasses.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <sys/mman.h>
 #include <utility>
@@ -552,7 +554,256 @@ struct GuestIRCompiler::Impl {
     uint64_t Target {};
   };
 
+  struct IndirectJumpSite {
+    static constexpr size_t MaxCandidates = 4u;
+    bool Active {false};
+    bool IsPure {false};
+    bool SawDynamicIndirectJump {false};
+    bool SawCallExit {false};
+    uint32_t EntryInstructions {};
+    uint32_t EntryBytes {};
+    std::vector<uint64_t> Candidates;
+    std::vector<uint64_t> EntryOpPCs;
+    std::vector<uint64_t> ConstExitRIPs;
+  };
+
 #if defined(WAFEX_SNAPSHOT_COMPILER)
+  static bool IsPureForClosedBundle(FEXCore::IR::IROps Op) noexcept {
+    using namespace FEXCore::IR;
+    switch (Op) {
+    case OP_STOREMEM:
+    case OP_STOREMEMPAIR:
+    case OP_STOREMEMTSO:
+    case OP_VSTORENONTEMPORAL:
+    case OP_VSTORENONTEMPORALPAIR:
+    case OP_VSTOREVECTORELEMENT:
+    case OP_VSTOREVECTORMASKED:
+    case OP_WASMX87INTEGERSTORE:
+    case OP_ATOMICFETCHADD:
+    case OP_ATOMICFETCHAND:
+    case OP_ATOMICFETCHCLR:
+    case OP_ATOMICFETCHNEG:
+    case OP_ATOMICFETCHOR:
+    case OP_ATOMICFETCHSUB:
+    case OP_ATOMICFETCHXOR:
+    case OP_ATOMICSWAP:
+    case OP_CAS:
+    case OP_CASPAIR:
+    case OP_SYSCALL:
+    case OP_THUNK:
+    case OP_CALLBACKRETURN:
+    case OP_THREADREMOVECODEENTRY:
+    case OP_BREAK:
+      return false;
+    default:
+      return true;
+    }
+  }
+
+  static bool TryResolveConstRIPNode(const FEXCore::IR::IRListView& View,
+                                     FEXCore::IR::OrderedNodeWrapper Value,
+                                     uint64_t EntryPC,
+                                     uint64_t& Out) noexcept {
+    using namespace FEXCore::IR;
+    if (Value.IsInvalid() || Value.IsImmediate()) {
+      return false;
+    }
+    const auto* Header = View.GetOp<IROp_Header>(Value);
+    if (!Header) {
+      return false;
+    }
+    switch (Header->Op) {
+    case OP_CONSTANT:
+      Out = View.GetOp<IROp_Constant>(Value)->Constant;
+      return true;
+    case OP_INLINECONSTANT:
+      Out = View.GetOp<IROp_InlineConstant>(Value)->Constant;
+      return true;
+    case OP_ENTRYPOINTOFFSET: {
+      const auto Off = static_cast<uint64_t>(View.GetOp<IROp_EntrypointOffset>(Value)->Offset);
+      if (Off > std::numeric_limits<uint64_t>::max() - EntryPC) {
+        return false;
+      }
+      Out = EntryPC + Off;
+      return true;
+    }
+    case OP_INLINEENTRYPOINTOFFSET: {
+      const auto Off = static_cast<uint64_t>(View.GetOp<IROp_InlineEntrypointOffset>(Value)->Offset);
+      if (Off > std::numeric_limits<uint64_t>::max() - EntryPC) {
+        return false;
+      }
+      Out = EntryPC + Off;
+      return true;
+    }
+    default:
+      return false;
+    }
+  }
+
+  static bool RewriteSingleRunExport(std::vector<uint8_t>& Bytes, uint32_t FirstRegionFuncIndex) {
+    size_t pos = 8;
+    auto ReadUleb = [&](size_t& p) -> uint32_t {
+      uint32_t v = 0, sh = 0;
+      while (p < Bytes.size()) {
+        const uint8_t x = Bytes[p++];
+        v |= uint32_t{x & 0x7fu} << sh;
+        if (!(x & 0x80u)) break;
+        sh += 7u;
+      }
+      return v;
+    };
+    while (pos < Bytes.size()) {
+      const uint8_t sid = Bytes[pos++];
+      const size_t szPos = pos;
+      const uint32_t ssz = ReadUleb(pos);
+      const size_t bStart = pos;
+      const size_t bEnd = bStart + ssz;
+      if (sid == 7u && bEnd <= Bytes.size()) {
+        // Rewrite Export section to strictly 1 export ("run" -> FirstRegionFuncIndex)
+        // so snapshot-block.mjs's single-entry ABI contract accepts the module unchanged.
+        std::vector<uint8_t> NewSec;
+        NewSec.push_back(1u); // export count = 1
+        NewSec.push_back(3u); // name len = 3
+        NewSec.push_back('r');
+        NewSec.push_back('u');
+        NewSec.push_back('n');
+        NewSec.push_back(0u); // func export kind
+        uint32_t fnIdx = FirstRegionFuncIndex;
+        do {
+          uint8_t x = static_cast<uint8_t>(fnIdx & 0x7fu);
+          fnIdx >>= 7u;
+          if (fnIdx) x |= 0x80u;
+          NewSec.push_back(x);
+        } while (fnIdx);
+        std::vector<uint8_t> SecLen;
+        uint32_t newSz = static_cast<uint32_t>(NewSec.size());
+        do {
+          uint8_t x = static_cast<uint8_t>(newSz & 0x7fu);
+          newSz >>= 7u;
+          if (newSz) x |= 0x80u;
+          SecLen.push_back(x);
+        } while (newSz);
+        Bytes.erase(Bytes.begin() + static_cast<ptrdiff_t>(szPos),
+                    Bytes.begin() + static_cast<ptrdiff_t>(bEnd));
+        Bytes.insert(Bytes.begin() + static_cast<ptrdiff_t>(szPos),
+                     SecLen.begin(), SecLen.end());
+        Bytes.insert(Bytes.begin() + static_cast<ptrdiff_t>(szPos + SecLen.size()),
+                     NewSec.begin(), NewSec.end());
+        return true;
+      }
+      pos = bEnd;
+    }
+    return false;
+  }
+
+  static void AnalyzeRegionForIndirectBundle(const GuestRegionSpec& Region,
+                                               const FEXCore::IR::IRListView& View,
+                                               uint32_t DecodedInsns,
+                                               uint32_t DecodedBytes,
+                                               IndirectJumpSite& Out,
+                                               bool CollectCandidates) {
+    using namespace FEXCore::IR;
+    Out = {};
+    if (DecodedInsns == 0 || DecodedBytes == 0 ||
+        Region.EntryPC < Region.BasePC ||
+        Region.EntryPC - Region.BasePC > Region.CodeSize ||
+        DecodedBytes > Region.CodeSize - (Region.EntryPC - Region.BasePC)) {
+      return;
+    }
+    const uint64_t PageBase = Region.EntryPC & ~4095ULL;
+    const uint64_t EntryEnd = Region.EntryPC + DecodedBytes;
+    bool Pure = true;
+    std::vector<uint64_t> RawCands;
+
+    for (auto [Block, Header] : View.GetBlocks()) {
+      (void)Header;
+      for (auto [Node, Op] : View.GetCode(Block)) {
+        if (!IsPureForClosedBundle(Op->Op)) {
+          Pure = false;
+        }
+        if (Op->Op == OP_GUESTOPCODE) {
+          const uint32_t Off = View.GetOp<IROp_GuestOpcode>(Node)->GuestEntryOffset;
+          if (Off < DecodedBytes) {
+            const uint64_t OpPC = Region.EntryPC + Off;
+            if (Out.EntryOpPCs.empty() || Out.EntryOpPCs.back() != OpPC) {
+              if (Out.EntryOpPCs.size() < 64u) {
+                Out.EntryOpPCs.push_back(OpPC);
+              }
+            }
+          }
+          continue;
+        }
+        if (Op->Op == OP_EXITFUNCTION) {
+          const auto* Exit = View.GetOp<IROp_ExitFunction>(Node);
+          if (Exit->Hint == BranchHint::Call) {
+            Out.SawCallExit = true;
+          }
+          uint64_t ConstRIP = 0;
+          if (TryResolveConstRIPNode(View, Exit->NewRIP, Region.EntryPC, ConstRIP)) {
+            if (std::find(Out.ConstExitRIPs.begin(), Out.ConstExitRIPs.end(), ConstRIP) ==
+                Out.ConstExitRIPs.end()) {
+              Out.ConstExitRIPs.push_back(ConstRIP);
+            }
+          } else if (Exit->Hint == BranchHint::None) {
+            Out.SawDynamicIndirectJump = true;
+          }
+          continue;
+        }
+        if (!CollectCandidates || Op->Size != OpSize::i64Bit) {
+          continue;
+        }
+        if (Op->Op == OP_INLINEENTRYPOINTOFFSET || Op->Op == OP_ENTRYPOINTOFFSET ||
+            Op->Op == OP_CONSTANT || Op->Op == OP_INLINECONSTANT) {
+          uint64_t Cand = 0;
+          if (TryResolveConstRIPNode(View, View.WrapNode(Node), Region.EntryPC, Cand)) {
+            if (Cand < (1ULL << 47) &&
+                (Cand & ~4095ULL) == PageBase &&
+                Cand >= EntryEnd &&
+                Cand >= Region.BasePC &&
+                Cand - Region.BasePC < Region.CodeSize &&
+                std::find(RawCands.begin(), RawCands.end(), Cand) == RawCands.end()) {
+              if (RawCands.size() < IndirectJumpSite::MaxCandidates) {
+                RawCands.push_back(Cand);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    Out.IsPure = Pure;
+    Out.EntryInstructions = DecodedInsns;
+    Out.EntryBytes = DecodedBytes;
+    if (CollectCandidates && Pure && Out.SawDynamicIndirectJump && !RawCands.empty()) {
+      for (uint64_t Cand : RawCands) {
+        if (std::find(Out.ConstExitRIPs.begin(), Out.ConstExitRIPs.end(), Cand) ==
+            Out.ConstExitRIPs.end()) {
+          Out.Candidates.push_back(Cand);
+        }
+      }
+      Out.Active = !Out.Candidates.empty();
+    }
+  }
+
+  static bool LooksLikeDataAddress(const GuestRegionSpec& Region, uint64_t CandPC) noexcept {
+    if (CandPC < Region.BasePC || CandPC - Region.BasePC >= Region.CodeSize) {
+      return true;
+    }
+    const size_t Off = static_cast<size_t>(CandPC - Region.BasePC);
+    const size_t Rem = Region.CodeSize - Off;
+    const uint8_t b0 = Region.Code[Off];
+    if (b0 == 0xCCu || b0 == 0xF4u) {
+      return true;
+    }
+    if (Rem >= 2u) {
+      const uint8_t b1 = Region.Code[Off + 1u];
+      if ((b0 == 0x00u && b1 == 0x00u) || (b0 == 0x0Fu && b1 == 0x0Bu)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // A trailing E8 byte alone is ambiguous: it can be part of a displacement
   // or immediate. Require a post-RA instruction boundary at exactly end - 5.
   void FindDirectCall(const GuestRegionSpec& Region, const FEXCore::IR::IRListView& View,
@@ -593,7 +844,9 @@ struct GuestIRCompiler::Impl {
       bool EnableMultiblock = false,
       uint32_t* OutDecodedBytes = nullptr,
       bool Compat32 = false,
-      [[maybe_unused]] DirectCallSite* CallSite = nullptr) {
+      [[maybe_unused]] DirectCallSite* CallSite = nullptr,
+      [[maybe_unused]] IndirectJumpSite* IndirectSite = nullptr,
+      [[maybe_unused]] bool CollectIndirectCandidates = false) {
     if (OutDecodedBytes) {
       *OutDecodedBytes = 0u;
     }
@@ -767,7 +1020,7 @@ struct GuestIRCompiler::Impl {
         if (Limit < OutDecodedInsns) {
           auto Prefix = Region;
           Prefix.MaxInstructions = Limit;
-          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
+          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite, IndirectSite, CollectIndirectCandidates);
         }
       }
 #endif
@@ -830,6 +1083,12 @@ struct GuestIRCompiler::Impl {
           // lowering a caller module that would be discarded on status 5.
           if (snapshot_try_request_branch_page(CallSite->Target)) return false;
         }
+      }
+      if (IndirectSite && !Compat32 && EnableMultiblock && memory_snapshot() &&
+          (!CallSite || !CallSite->Instructions)) {
+        AnalyzeRegionForIndirectBundle(
+            Region, *Generated.IRView, OutDecodedInsns,
+            OutDecodedBytes ? *OutDecodedBytes : 0u, *IndirectSite, CollectIndirectCandidates);
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
@@ -1332,11 +1591,14 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
   Impl::DirectCallSite CallSite {};
+  Impl::IndirectJumpSite IndirectSite {};
   if (!Impl_->CompileSingleRegionIR(
           Arch, Spec, Imports,
           Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
           EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
-          EnableTailChaining ? &CallSite : nullptr)) {
+          EnableTailChaining ? &CallSite : nullptr,
+          EnableTailChaining ? &IndirectSite : nullptr,
+          EnableTailChaining)) {
     return Result;
   }
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
@@ -1419,61 +1681,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                       LeafMod.DecodedBytes.size() == 3u &&
                       CallerInsns + LeafMod.DecodedInstructions[1] + LeafMod.DecodedInstructions[2] <= 64u) {
                     auto Bytes = LeafMod.WasmModuleBytes;
-                    size_t pos = 8;
-                    auto ReadUleb = [&](size_t& p) -> uint32_t {
-                      uint32_t v = 0, sh = 0;
-                      while (p < Bytes.size()) {
-                        uint8_t x = Bytes[p++];
-                        v |= uint32_t{x & 0x7fu} << sh;
-                        if (!(x & 0x80u)) break;
-                        sh += 7u;
-                      }
-                      return v;
-                    };
-                    bool Renamed = false;
-                    while (pos < Bytes.size()) {
-                      const uint8_t sid = Bytes[pos++];
-                      const size_t szPos = pos;
-                      const uint32_t ssz = ReadUleb(pos);
-                      const size_t bStart = pos;
-                      const size_t bEnd = bStart + ssz;
-                      if (sid == 7u && bEnd <= Bytes.size()) {
-                        // Rewrite Export section to strictly 1 export ("run" -> b0 / FirstRegionFuncIndex)
-                        // so snapshot-block.mjs's single-entry ABI contract accepts the module unchanged.
-                        std::vector<uint8_t> NewSec;
-                        NewSec.push_back(1u); // export count = 1
-                        NewSec.push_back(3u); // name len = 3
-                        NewSec.push_back('r');
-                        NewSec.push_back('u');
-                        NewSec.push_back('n');
-                        NewSec.push_back(0u); // func export kind
-                        uint32_t fnIdx = LeafMod.FirstRegionFuncIndex;
-                        do {
-                          uint8_t x = static_cast<uint8_t>(fnIdx & 0x7fu);
-                          fnIdx >>= 7u;
-                          if (fnIdx) x |= 0x80u;
-                          NewSec.push_back(x);
-                        } while (fnIdx);
-                        std::vector<uint8_t> SecLen;
-                        uint32_t newSz = static_cast<uint32_t>(NewSec.size());
-                        do {
-                          uint8_t x = static_cast<uint8_t>(newSz & 0x7fu);
-                          newSz >>= 7u;
-                          if (newSz) x |= 0x80u;
-                          SecLen.push_back(x);
-                        } while (newSz);
-                        Bytes.erase(Bytes.begin() + static_cast<ptrdiff_t>(szPos),
-                                    Bytes.begin() + static_cast<ptrdiff_t>(bEnd));
-                        Bytes.insert(Bytes.begin() + static_cast<ptrdiff_t>(szPos),
-                                     SecLen.begin(), SecLen.end());
-                        Bytes.insert(Bytes.begin() + static_cast<ptrdiff_t>(szPos + SecLen.size()),
-                                     NewSec.begin(), NewSec.end());
-                        Renamed = true;
-                        break;
-                      }
-                      pos = bEnd;
-                    }
-                    if (Renamed) {
+                    if (Impl::RewriteSingleRunExport(Bytes, LeafMod.FirstRegionFuncIndex)) {
                       if (!SamePage) {
                         snapshot_record_used_page2(
                             P2Base, static_cast<uint32_t>(TargetPC - P2Base),
@@ -1490,6 +1698,185 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                   }
                 }
               }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Z2 W483: Generalize H1-w306 batch bundling to same-page indirect jumps whose
+  // candidate targets are statically materialized in the entry region (e.g.
+  // `lea disp(%rip)` + `xchg` + `jmp *%r8`, computed-goto/state-machine loops).
+  // All bundled targets live strictly on EntryPC's verified 4 KiB page and are
+  // proven pure non-storing (zero stores/atomics/syscalls/calls/invalidations),
+  // so SMC invalidation covers the entire module atomically. Any runtime target
+  // outside the bundle falls straight through EmitDirectReturnDispatch to the
+  // full epoch-checked PrivateGlobalMIC / TailCache / ResolveTailTarget path.
+  if (memory_snapshot() && !Compat32 && EnableMultiblock && EnableTailChaining &&
+      Arch == FEXCore::GuestArch::X86_64 &&
+      !snapshot_has_branch_page_request() &&
+      !CallSite.Instructions && IndirectSite.Active &&
+      Impl_->Thread && Impl_->Thread->FrontendDecoder) {
+    struct LeafBatchGuard {
+      LeafBatchGuard() { snapshot_begin_leaf_batch(); }
+      ~LeafBatchGuard() { snapshot_end_leaf_batch(); }
+    } BatchGuard;
+
+    const uint64_t PageBase = EntryPC & ~4095ULL;
+    const uint64_t PageEnd = PageBase + 4096ULL;
+    const uint32_t BundleInsnCap = std::min<uint32_t>(MaxInstructions, 64u);
+    uint32_t TotalInsns = IndirectSite.EntryInstructions;
+    uint64_t MaxEnd = EntryPC + IndirectSite.EntryBytes;
+
+    struct ValidTarget {
+      uint64_t PC {};
+      uint32_t Insns {};
+      uint32_t Bytes {};
+      std::vector<uint64_t> ConstExitRIPs;
+    };
+    std::vector<ValidTarget> ValidTargets;
+    std::vector<uint64_t> ValidTargetPCs;
+
+    for (uint64_t CandPC : IndirectSite.Candidates) {
+      if (Impl::LooksLikeDataAddress(Spec, CandPC)) {
+        continue;
+      }
+      if (TotalInsns >= BundleInsnCap) {
+        break;
+      }
+      const uint32_t CandMax = std::min<uint32_t>(16u, BundleInsnCap - TotalInsns);
+      GuestRegionSpec CandRegion {Code, CodeSize, BasePC, CandPC, CandMax, false, false};
+      uint32_t CandInsns = 0;
+      uint32_t CandBytes = 0;
+      FEXCore::CPU::Wasm64IRCompileResult CandComp;
+      std::string CandErr;
+      Impl::IndirectJumpSite CandSite {};
+      snapshot_reset_batch_region(CandPC);
+      if (!Impl_->CompileSingleRegionIR(
+              Arch, CandRegion, Imports, CandInsns, nullptr, CandComp, CandErr,
+              /*EnableMultiblock=*/true, &CandBytes, /*Compat32=*/false,
+              nullptr, &CandSite, /*CollectIndirectCandidates=*/false)) {
+        continue;
+      }
+      if (!CandSite.IsPure || CandSite.SawCallExit ||
+          CandInsns == 0 || CandInsns > CandMax || CandBytes == 0 ||
+          CandPC + CandBytes > BasePC + CodeSize ||
+          CandPC + CandBytes > PageEnd ||
+          CandPC + CandBytes - EntryPC > CodeSize ||
+          CandPC + CandBytes - EntryPC > 0xffffu) {
+        continue;
+      }
+      ValidTargets.push_back({CandPC, CandInsns, CandBytes, std::move(CandSite.ConstExitRIPs)});
+      ValidTargetPCs.push_back(CandPC);
+      TotalInsns += CandInsns;
+      MaxEnd = std::max<uint64_t>(MaxEnd, CandPC + CandBytes);
+    }
+
+    if (!ValidTargets.empty()) {
+      // Optionally include one interior loop header (e.g. `xchg; jmp *%r8`)
+      // jumped back to by a bundled target so the entire loop stays intra-module.
+      std::optional<GuestRegionSpec> HdrRegion;
+      uint32_t HdrInsns = 0;
+      uint32_t HdrBytes = 0;
+      if (TotalInsns < BundleInsnCap) {
+        uint64_t FoundHdr = 0;
+        for (const auto& T : ValidTargets) {
+          for (uint64_t ExitRIP : T.ConstExitRIPs) {
+            if (ExitRIP > EntryPC &&
+                ExitRIP < EntryPC + IndirectSite.EntryBytes &&
+                std::find(IndirectSite.EntryOpPCs.begin(), IndirectSite.EntryOpPCs.end(), ExitRIP) !=
+                    IndirectSite.EntryOpPCs.end() &&
+                std::find(ValidTargetPCs.begin(), ValidTargetPCs.end(), ExitRIP) ==
+                    ValidTargetPCs.end()) {
+              FoundHdr = ExitRIP;
+              break;
+            }
+          }
+          if (FoundHdr != 0) {
+            break;
+          }
+        }
+        if (FoundHdr != 0) {
+          const uint32_t HdrMax = std::min<uint32_t>(IndirectSite.EntryInstructions, BundleInsnCap - TotalInsns);
+          GuestRegionSpec ProbeHdr {Code, CodeSize, BasePC, FoundHdr, HdrMax, false, false};
+          FEXCore::CPU::Wasm64IRCompileResult HdrComp;
+          std::string HdrErr;
+          Impl::IndirectJumpSite HdrSite {};
+          snapshot_reset_batch_region(FoundHdr);
+          if (Impl_->CompileSingleRegionIR(
+                  Arch, ProbeHdr, Imports, HdrInsns, nullptr, HdrComp, HdrErr,
+                  /*EnableMultiblock=*/true, &HdrBytes, /*Compat32=*/false,
+                  nullptr, &HdrSite, /*CollectIndirectCandidates=*/false) &&
+              HdrSite.IsPure && !HdrSite.SawCallExit && HdrSite.SawDynamicIndirectJump &&
+              HdrInsns > 0 && HdrInsns <= HdrMax && HdrBytes > 0 &&
+              FoundHdr + HdrBytes <= PageEnd &&
+              FoundHdr + HdrBytes - EntryPC <= CodeSize &&
+              FoundHdr + HdrBytes - EntryPC <= 0xffffu) {
+            ProbeHdr.MaxInstructions = HdrInsns;
+            ProbeHdr.AllowedIndirectTargets = ValidTargetPCs;
+            HdrRegion = std::move(ProbeHdr);
+            TotalInsns += HdrInsns;
+            MaxEnd = std::max<uint64_t>(MaxEnd, FoundHdr + HdrBytes);
+          }
+        }
+      }
+
+      std::vector<GuestRegionSpec> BundleRegions;
+      BundleRegions.reserve(1u + ValidTargets.size() + (HdrRegion.has_value() ? 1u : 0u));
+      GuestRegionSpec EntryReg {Code, CodeSize, BasePC, EntryPC, IndirectSite.EntryInstructions, false, false};
+      EntryReg.AllowedIndirectTargets = ValidTargetPCs;
+      BundleRegions.push_back(std::move(EntryReg));
+      for (const auto& T : ValidTargets) {
+        BundleRegions.push_back({Code, CodeSize, BasePC, T.PC, T.Insns, false, false});
+      }
+      if (HdrRegion.has_value()) {
+        BundleRegions.push_back(std::move(*HdrRegion));
+      }
+
+      const uint64_t PreBundleBytes = MaxEnd - EntryPC;
+      if (PreBundleBytes > 0 && PreBundleBytes <= CodeSize && PreBundleBytes <= 0xffffu &&
+          TotalInsns <= BundleInsnCap) {
+        const bool PrevOmit = g_inline_leaf_omit_epoch;
+        g_inline_leaf_omit_epoch = true;
+        const auto BatchMod = CompileBatchRegionsExternalMM(
+            Arch, std::span<const GuestRegionSpec>(BundleRegions.data(), BundleRegions.size()), MemoryPages,
+            /*EnableTailChaining=*/true, /*EnableDirectModuleCalls=*/true,
+            AddressMode, HoistFastMemHelpers, /*ElideStraightlineBudgetCheck=*/false,
+            /*EnableMultiblock=*/true, InlineExternalTLB, Compat32,
+            snapshot_reset_batch_region);
+        g_inline_leaf_omit_epoch = PrevOmit;
+        if (BatchMod.Success && BatchMod.RegionCount == BundleRegions.size() &&
+            BatchMod.DecodedInstructions.size() == BundleRegions.size() &&
+            BatchMod.DecodedBytes.size() == BundleRegions.size() &&
+            BatchMod.WasmModuleBytes.size() <= 50000u) {
+          uint32_t ActualInsns = 0;
+          uint64_t ActualMaxEnd = EntryPC + BatchMod.DecodedBytes[0];
+          bool BoundsOk = BatchMod.DecodedInstructions[0] > 0 && BatchMod.DecodedBytes[0] > 0;
+          for (size_t i = 0; i < BundleRegions.size() && BoundsOk; ++i) {
+            if (BatchMod.DecodedInstructions[i] == 0 || BatchMod.DecodedBytes[i] == 0) {
+              BoundsOk = false;
+              break;
+            }
+            ActualInsns += BatchMod.DecodedInstructions[i];
+            const uint64_t RegEnd = BundleRegions[i].EntryPC + BatchMod.DecodedBytes[i];
+            if (RegEnd > PageEnd || RegEnd > BasePC + CodeSize) {
+              BoundsOk = false;
+              break;
+            }
+            ActualMaxEnd = std::max<uint64_t>(ActualMaxEnd, RegEnd);
+          }
+          const uint64_t ActualBytes = (ActualMaxEnd > EntryPC) ? (ActualMaxEnd - EntryPC) : 0u;
+          if (BoundsOk && ActualInsns <= BundleInsnCap &&
+              ActualBytes > 0 && ActualBytes <= CodeSize && ActualBytes <= 0xffffu) {
+            auto Bytes = BatchMod.WasmModuleBytes;
+            if (Impl::RewriteSingleRunExport(Bytes, BatchMod.FirstRegionFuncIndex)) {
+              Result.Success = true;
+              Result.Error.clear();
+              Result.WasmModuleBytes = std::move(Bytes);
+              Result.DecodedInstructions = ActualInsns;
+              Result.DecodedBytes = static_cast<uint32_t>(ActualBytes);
+              return Result;
             }
           }
         }
