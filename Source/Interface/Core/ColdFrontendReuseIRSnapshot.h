@@ -237,6 +237,7 @@ struct ColdProbeFallbackStats {
   uint64_t ExactRepeatableStores {0};
   uint64_t ExactRepeatableHits {0};
   uint64_t CommonFrontendRepeatableHits {0};
+  uint64_t ImmediateHandoffHits {0};
 };
 
 // Producer/consumer helper coupling ColdFrontendReuseCache with deep-copied
@@ -453,6 +454,7 @@ private:
   uint32_t Head_ {kInvalidSlotIdx};  // MRU
   uint32_t Tail_ {kInvalidSlotIdx};  // LRU
   uint32_t FreeHead_ {kInvalidSlotIdx};
+  uint32_t LastDeclinedSlotIdx_ {kInvalidSlotIdx};
   size_t ActiveCount_ {0};
   uint64_t NextInsertSeq_ {1ULL};
   ColdFrontendReuseStats CacheStats_ {};

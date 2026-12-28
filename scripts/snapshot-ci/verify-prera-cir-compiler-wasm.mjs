@@ -123,6 +123,7 @@ const STAT_COLD_IR_CACHE_HITS = 9;
 const STAT_EXACT_REPEAT_HITS = 10;
 const STAT_WASM_EMIT_COUNT = 11;
 const STAT_COLD_IR_GEN = 12;
+const STAT_IMMEDIATE_HANDOFF_HITS = 13;
 
 // Verified real x86-64 guest sequences:
 //   HIT:     mov %rdi, %rax; mov %rsi, %rcx; jmp +0x20 (v1 Pre-RA CIR3 hit, no flags)
@@ -639,6 +640,79 @@ try {
   const m3Ms = runNonReusable(3n);
   const m3DeltaPct = m1Ms > 0 ? (((m3Ms - m1Ms) / m1Ms) * 100) : 0;
   console.log(`PASS [MODE3_OVERHEAD_CHECK] pairs=150 mode1_ms=${m1Ms.toFixed(1)} mode3_ms=${m3Ms.toFixed(1)} delta_pct=${m3DeltaPct.toFixed(2)}`);
+
+  // 4c-w513. Expanded sound 32->64 BudgetProof differential test + 1-slot immediate handoff:
+  //   Positive: DECLINE_CODE (ret), BACKWARD_JMP_CODE (same-page backward jmp rel8),
+  //             UD2_CODE (unconditional trap).
+  //   Negative: OPEN_FWD_JMP_CODE (in-page forward jmp rel8), OPEN_DECLINE_CODE (jcc),
+  //             DIR_CALL_REL_CODE (direct call), IND_CALL_REG_CODE (indirect call), CUTOFF_CODE.
+  const BACKWARD_JMP_CODE = Uint8Array.from([
+    0x0f, 0x31,       // rdtsc (declines Pre-RA)
+    0xeb, 0xdc,       // jmp -0x24 (0x630040 + 4 - 0x24 = 0x630020 < BasePC, same 4 KiB page)
+  ]);
+  const UD2_CODE = Uint8Array.from([
+    0x0f, 0x31,       // rdtsc (declines Pre-RA)
+    0x0f, 0x0b,       // ud2 (unconditional trap terminator)
+  ]);
+  const OPEN_FWD_JMP_CODE = Uint8Array.from([
+    0x0f, 0x31,       // rdtsc (declines Pre-RA)
+    0xeb, 0x04,       // jmp +4 (forward in-page target -> MUST reject!)
+    0x90, 0x90, 0x90, 0x90,
+    0xc3,
+  ]);
+  const POS_SHAPES = [
+    { name: "ret", pc: 0x630000n, code: DECLINE_CODE },
+    { name: "backward_jmp", pc: 0x630040n, code: BACKWARD_JMP_CODE },
+    { name: "ud2_trap", pc: 0x630080n, code: UD2_CODE },
+  ];
+  const NEG_SHAPES = [
+    { name: "fwd_jmp", pc: 0x630100n, code: OPEN_FWD_JMP_CODE },
+    { name: "fwd_jcc", pc: 0x630140n, code: OPEN_DECLINE_CODE },
+    { name: "dir_call", pc: 0x630180n, code: DIR_CALL_REL_CODE },
+    { name: "ind_call", pc: 0x6301c0n, code: IND_CALL_REG_CODE },
+    { name: "cutoff32", pc: 0x630200n, code: CUTOFF_CODE },
+  ];
+  compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
+  const w513Baselines = new Map();
+  for (const s of POS_SHAPES) {
+    const b = compiler.compile(s.pc, s.code, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+    assert(b.block && WebAssembly.validate(b.block), `baseline failed for ${s.name}`);
+    w513Baselines.set(s.name, Buffer.from(b.block));
+  }
+  assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  let posOk = 0;
+  for (const s of POS_SHAPES) {
+    const p = compiler.compile(s.pc, s.code, 32, 8192, { coldTrial: true, coldProbe: true, coldReadOnly: true });
+    assert.equal(p.coldDeclined, true, `expected Pre-RA decline for ${s.name}`);
+    const decBefore = stat(STAT_TOTAL_DECODES);
+    const raBefore = stat(STAT_TOTAL_RA_RUNS);
+    const j = compiler.compile(s.pc, s.code, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+    assert(j.block && WebAssembly.validate(j.block), `fallback failed for ${s.name}`);
+    assert.equal(Buffer.compare(Buffer.from(j.block), w513Baselines.get(s.name)), 0,
+      `W513 byte-exact mismatch for ${s.name}`);
+    assert.equal(stat(STAT_TOTAL_DECODES), decBefore, `W513 must skip decode on ${s.name}`);
+    assert.equal(stat(STAT_TOTAL_RA_RUNS), raBefore, `W513 must skip RA on ${s.name}`);
+    ++posOk;
+  }
+  const w513HandoffHits = stat(STAT_IMMEDIATE_HANDOFF_HITS);
+  assert.equal(w513HandoffHits, POS_SHAPES.length,
+    `expected ${POS_SHAPES.length} immediate 1-slot handoff hits, got ${w513HandoffHits}`);
+  let negOk = 0;
+  for (const s of NEG_SHAPES) {
+    const hitsBefore = stat(STAT_REUSE_HITS);
+    const storesBefore = stat(STAT_REUSE_STORES);
+    const p = compiler.compile(s.pc, s.code, 32, 8192, { coldTrial: true, coldProbe: true, coldReadOnly: true });
+    assert.equal(p.coldDeclined, true, `expected Pre-RA decline for neg ${s.name}`);
+    assert.equal(stat(STAT_REUSE_STORES), storesBefore, `neg ${s.name} must NOT store`);
+    const j = compiler.compile(s.pc, s.code, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+    assert(j.block || j.needBranchPage !== undefined);
+    assert.equal(stat(STAT_REUSE_HITS), hitsBefore, `neg ${s.name} must NOT hit reuse`);
+    ++negOk;
+  }
+  console.log(
+    `PASS [Z2_W513_COLD_DECLINE_DECODE_CUT] closed_shapes=${posOk}/${POS_SHAPES.length} neg_reject=${negOk}/${NEG_SHAPES.length} wasm_byte_exact=1 immediate_handoff_hits=${w513HandoffHits} mode1_ms=${m1Ms.toFixed(1)} mode3_ms=${m3Ms.toFixed(1)}`
+  );
 
   // Re-run mode=15 workload right before export so instA holds the exact 5 CFIR entries.
   runSameCode4x(compiler, 15n, instAWasm);

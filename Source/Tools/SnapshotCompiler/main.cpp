@@ -896,6 +896,7 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   case 10u: return cur.ExactRepeatableHits - pre_ra_stats_base.ExactRepeatableHits;
   case 11u: return pre_ra_wasm_module_emit_count;
   case 12u: return pre_ra_cold_ir_gen;
+  case 13u: return cur.ImmediateHandoffHits - pre_ra_stats_base.ImmediateHandoffHits;
   default: return 0u;
   }
 }
