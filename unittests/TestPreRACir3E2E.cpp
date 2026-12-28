@@ -219,12 +219,12 @@ int main() {
   static constexpr uint8_t kNot[]         = {0x48u, 0xf7u, 0xd7u, 0x48u, 0x89u, 0xf8u, 0xebu, 0x20u};
   static constexpr uint8_t kLoadMem[]     = {0x48u, 0x8bu, 0x47u, 0x08u, 0xebu, 0x20u};
   // Guaranteed unsupported by Pre-RA CIR3 exporter -> must decline and run RA once on same IR.
-  // H3 W500 unlocked scalar FP addsd/subsd (ScalarFAluInsert=79); use rdtsc (OP_CYCLECOUNTER)
-  // so Pre-RA declines cleanly while full Wasm64 JIT compiles normally.
+  // H3 W500 unlocked addsd/subsd (ScalarFAluInsert=79); use sqrtsd/minsd (OP_VFSQRTSCALARINSERT /
+  // OP_VFMINSCALARINSERT) which need no host system imports (zero SIGILL) and decline cleanly in Pre-RA.
   static constexpr uint8_t kRdtsc[]       = {
-      0x48u, 0x89u, 0xf8u, 0x0fu, 0x31u, 0x90u, 0x90u, 0xc3u};
+      0x48u, 0x89u, 0xf8u, 0xf2u, 0x0fu, 0x51u, 0xc0u, 0xc3u};
   static constexpr uint8_t kAesDec[]      = {
-      0x0fu, 0x31u, 0x90u, 0x90u, 0xc3u};
+      0xf2u, 0x0fu, 0x5du, 0xc1u, 0xc3u};
 
   GuestIRCompiler Compiler;
   PostRAOracle Oracle;
@@ -423,9 +423,9 @@ int main() {
     constexpr uint64_t kSess = 202u, kEpoch = 11u, kAuth = 1u;
     constexpr uint64_t kClosedPC = 0x5100b000ULL;
     constexpr uint64_t kOpenPC = 0x5100c000ULL;
-    // Open block: mov rax, rdi; rdtsc; test rax, rax; je +2; nop; nop; ret (in-region je -> MultiblockClosed=false)
+    // Open block: mov rax, rdi; sqrtsd xmm0, xmm0; test rax, rax; je +2; nop; nop; ret (in-region je -> MultiblockClosed=false)
     static constexpr uint8_t kOpenRdtsc[] = {
-        0x48u, 0x89u, 0xf8u, 0x0fu, 0x31u,
+        0x48u, 0x89u, 0xf8u, 0xf2u, 0x0fu, 0x51u, 0xc0u,
         0x48u, 0x85u, 0xc0u, 0x74u, 0x02u, 0x90u, 0x90u, 0xc3u};
 
     Compiler.SetColdFrontendReuseSession(nullptr);
@@ -479,13 +479,13 @@ int main() {
     std::fprintf(stderr, "[STEP] part5 budget-32-to-64\n"); std::fflush(stderr);
     constexpr uint64_t kBudgetPC = 0x5100d000ULL;
     constexpr uint64_t kCutoffPC = 0x5100e000ULL;
-    // Negative 32-insn cutoff: rdtsc + 33x NOP + RET at count=32 -> count=64 MUST reject.
-    // Starting with rdtsc (OP_CYCLECOUNTER) guarantees Pre-RA declines so the block
+    // Negative 32-insn cutoff: sqrtsd + 33x NOP + RET at count=32 -> count=64 MUST reject.
+    // Starting with sqrtsd (OP_VFSQRTSCALARINSERT, unbacked by CIR3) guarantees Pre-RA declines so the block
     // enters the reuse cache with DecodedInstructions == 32 (cutoff), not short-circuited before RA.
-    uint8_t kCutoff[36];
-    kCutoff[0] = 0x0fu; kCutoff[1] = 0x31u; // rdtsc
-    std::memset(kCutoff + 2, 0x90, 33);
-    kCutoff[35] = 0xc3;
+    uint8_t kCutoff[38];
+    kCutoff[0] = 0xf2u; kCutoff[1] = 0x0fu; kCutoff[2] = 0x51u; kCutoff[3] = 0xc0u; // sqrtsd xmm0, xmm0
+    std::memset(kCutoff + 4, 0x90, 33);
+    kCutoff[37] = 0xc3;
 
     Compiler.SetColdFrontendReuseSession(nullptr);
     Compiler.SetPreRACir3Mode({false, false, false, false});
