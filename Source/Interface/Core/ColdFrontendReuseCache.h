@@ -165,6 +165,8 @@ public:
   size_t InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept;
   size_t InvalidateSession(uint64_t SessionId) noexcept;
 
+  // O(1) zero-hash PC filter (never false-negative; true may still miss/reject).
+  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
   [[nodiscard]] size_t Size() const noexcept { return Entries_.size(); }
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
   [[nodiscard]] const ColdFrontendReuseStats& Stats() const noexcept { return Stats_; }
@@ -185,6 +187,10 @@ public:
   [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
                                           uint64_t BBase, uint64_t BSize) noexcept;
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;
+  [[nodiscard]] static uint32_t GuestPCBloomBit(uint64_t EntryPC) noexcept {
+    const uint64_t H = EntryPC * 11400714819323198485ULL;
+    return static_cast<uint32_t>((H >> 56) & 255U);
+  }
 
 private:
   struct Entry {
@@ -194,12 +200,14 @@ private:
 
   using EntryList = std::list<Entry>;
   void RecordReject(ReuseRejectReason Reason) noexcept;
+  void RebuildPcBloom() noexcept;
   EntryList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
                                               ReuseRejectReason& OutReason,
                                               bool AllowCommonFrontend = false) const noexcept;
 
   size_t MaxEntries_ {kDefaultMaxEntries};
-  EntryList Entries_ {}; // Front = MRU, Back = LRU
+  uint64_t PcBloom_[4] {}; // 256-bit PC bloom filter (rebuilt on mutate).
+  EntryList Entries_ {};   // Front = MRU, Back = LRU
   ColdFrontendReuseStats Stats_ {};
 };
 

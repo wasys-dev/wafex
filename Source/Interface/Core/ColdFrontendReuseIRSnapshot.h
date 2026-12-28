@@ -177,6 +177,8 @@ public:
 
   [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
   [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
+  // O(1) zero-hash PC filter for non-matching JIT lookups (never false-negative).
+  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
   [[nodiscard]] size_t Size() const noexcept { return Entries_.size(); }
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
 
@@ -189,6 +191,7 @@ private:
   using SlotList = std::list<DirectSlot>;
 
   void RecordReject(ReuseRejectReason Reason) noexcept;
+  void RebuildPcBloom() noexcept;
   void ClearAndRecycle(SlotList::iterator It) noexcept;
   SlotList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
                                              ReuseRejectReason& OutReason,
@@ -201,6 +204,7 @@ private:
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
   bool StoreOnlyBudgetProofEligible_ {false};
+  uint64_t PcBloom_[4] {}; // 256-bit PC bloom filter (rebuilt on mutate).
   SlotList Entries_ {};   // Front = MRU, Back = LRU (zero serialize/deserialize).
   SlotList FreeSlots_ {}; // Recycled slots preserving buffer capacities.
   ColdFrontendReuseStats CacheStats_ {};

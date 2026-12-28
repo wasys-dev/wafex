@@ -158,6 +158,22 @@ bool ColdFrontendReuseCache::PointInRange(uint64_t Point, uint64_t Base, uint64_
   return Point >= Base && Point <= End;
 }
 
+bool ColdFrontendReuseCache::HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
+  if (Entries_.empty()) {
+    return false;
+  }
+  const uint32_t Bit = GuestPCBloomBit(EntryPC);
+  return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+}
+
+void ColdFrontendReuseCache::RebuildPcBloom() noexcept {
+  PcBloom_[0] = PcBloom_[1] = PcBloom_[2] = PcBloom_[3] = 0ULL;
+  for (const auto& E : Entries_) {
+    const uint32_t Bit = GuestPCBloomBit(E.Key.EntryPC);
+    PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+  }
+}
+
 void ColdFrontendReuseCache::RecordReject(ReuseRejectReason Reason) noexcept {
   switch (Reason) {
   case ReuseRejectReason::None:
@@ -230,6 +246,7 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
     ++Stats_.Evictions;
   }
   Entries_.push_front(Entry{Key, Artifact});
+  RebuildPcBloom();
   return true;
 }
 
@@ -238,7 +255,7 @@ ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Query,
                                           ReuseRejectReason& OutReason,
                                           bool AllowCommonFrontend) const noexcept {
   OutReason = ReuseRejectReason::CacheMiss;
-  if (Entries_.empty()) {
+  if (Entries_.empty() || (!HasEntryForGuestPC(Query.EntryPC) && !HasEntryForGuestPC(Query.BasePC))) {
     return Entries_.end();
   }
 
@@ -297,6 +314,7 @@ bool ColdFrontendReuseCache::Take(const ColdFrontendReuseKey& Key,
   std::advance(It, std::distance(Entries_.cbegin(), ConstIt));
   OutArtifact = std::move(It->Artifact);
   Entries_.erase(It);
+  RebuildPcBloom();
   ++Stats_.Hits;
   OutReason = ReuseRejectReason::None;
   return true;
@@ -339,6 +357,7 @@ bool ColdFrontendReuseCache::TakeCommonFrontend(const ColdFrontendReuseKey& Key,
   std::advance(It, std::distance(Entries_.cbegin(), ConstIt));
   OutArtifact = std::move(It->Artifact);
   Entries_.erase(It);
+  RebuildPcBloom();
   ++Stats_.Hits;
   OutReason = ReuseRejectReason::None;
   return true;
@@ -365,6 +384,10 @@ bool ColdFrontendReuseCache::PeekCommonFrontend(const ColdFrontendReuseKey& Key,
 size_t ColdFrontendReuseCache::InvalidateAll() noexcept {
   const size_t Removed = Entries_.size();
   Entries_.clear();
+  RebuildPcBloom();
+  if (Removed > 0U) {
+    RebuildPcBloom();
+  }
   Stats_.Invalidations += Removed;
   return Removed;
 }
@@ -383,6 +406,9 @@ size_t ColdFrontendReuseCache::InvalidateByPC(uint64_t PC) noexcept {
     } else {
       ++It;
     }
+  }
+  if (Removed > 0U) {
+    RebuildPcBloom();
   }
   Stats_.Invalidations += Removed;
   return Removed;
@@ -406,6 +432,9 @@ size_t ColdFrontendReuseCache::InvalidateByPageRange(uint64_t Base, uint64_t Siz
       ++It;
     }
   }
+  if (Removed > 0U) {
+    RebuildPcBloom();
+  }
   Stats_.Invalidations += Removed;
   return Removed;
 }
@@ -420,6 +449,9 @@ size_t ColdFrontendReuseCache::InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept
       ++It;
     }
   }
+  if (Removed > 0U) {
+    RebuildPcBloom();
+  }
   Stats_.Invalidations += Removed;
   return Removed;
 }
@@ -433,6 +465,9 @@ size_t ColdFrontendReuseCache::InvalidateSession(uint64_t SessionId) noexcept {
     } else {
       ++It;
     }
+  }
+  if (Removed > 0U) {
+    RebuildPcBloom();
   }
   Stats_.Invalidations += Removed;
   return Removed;

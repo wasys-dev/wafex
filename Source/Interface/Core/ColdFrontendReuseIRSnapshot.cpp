@@ -416,6 +416,22 @@ void ColdProbeFallbackReuseSession::RecordReject(ReuseRejectReason Reason) noexc
   }
 }
 
+bool ColdProbeFallbackReuseSession::HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
+  if (Entries_.empty()) {
+    return false;
+  }
+  const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
+  return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+}
+
+void ColdProbeFallbackReuseSession::RebuildPcBloom() noexcept {
+  PcBloom_[0] = PcBloom_[1] = PcBloom_[2] = PcBloom_[3] = 0ULL;
+  for (const auto& E : Entries_) {
+    const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(E.Key.EntryPC);
+    PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+  }
+}
+
 void ColdProbeFallbackReuseSession::ClearAndRecycle(SlotList::iterator It) noexcept {
   It->Key.GuestBytes.clear();
   It->MetaView = {};
@@ -425,6 +441,7 @@ void ColdProbeFallbackReuseSession::ClearAndRecycle(SlotList::iterator It) noexc
   It->Snapshot.MultiblockClosed = false;
   It->Snapshot.ProducerMaxInstructions = 0;
   FreeSlots_.splice(FreeSlots_.begin(), Entries_, It);
+  RebuildPcBloom();
 }
 
 ColdProbeFallbackReuseSession::SlotList::const_iterator
@@ -432,7 +449,7 @@ ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReuseKey& Que
                                                  ReuseRejectReason& OutReason,
                                                  bool AllowCommonFrontend) const noexcept {
   OutReason = ReuseRejectReason::CacheMiss;
-  if (Entries_.empty()) {
+  if (Entries_.empty() || (!HasEntryForGuestPC(Query.EntryPC) && !HasEntryForGuestPC(Query.BasePC))) {
     return Entries_.end();
   }
   bool SawSameSessionMismatch = false;
@@ -472,13 +489,32 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     const FEXCore::IR::IRListView& IRView,
     const ColdFrontendSnapshotMeta& Meta) {
   if (MaxEntries_ == 0U ||
-      !ColdFrontendReuseCache::IsKeyWellFormed(Key) ||
       Key.RegionKind != FrontendRegionKind::SingleBlockColdProbe ||
       Key.EnableMultiblock) {
     ++SessionStats_.ProducerRejects;
     return false;
   }
-  if (Meta.PageAuthFlags != Key.PageAuthFlags ||
+  // Zero-copy fast-path filter: reject non-BudgetProof-eligible probes on
+  // cheap scalar flags BEFORE key validation, IR memcpy, GuestBytes copy,
+  // or LRU eviction.
+  if (StoreOnlyBudgetProofEligible_ &&
+      !(Key.MultiblockClosed &&
+        !Key.HasPage2 &&
+        !Key.Compat32 &&
+        !Key.TrapFlagOrSingleStep &&
+        Key.MaxInstructions == 32U &&
+        Key.EntryPC == Key.BasePC &&
+        Key.RegionCodeSize > 0U &&
+        Meta.ProducerMaxInstructions == 32U &&
+        Key.BudgetContextSafe &&
+        !Meta.HasTrailingPartialInsn &&
+        Meta.DecodedInstructions > 0U &&
+        Meta.DecodedInstructions < 32U)) {
+    ++SessionStats_.ProducerSkippedIneligible;
+    return false;
+  }
+  if (!ColdFrontendReuseCache::IsKeyWellFormed(Key) ||
+      Meta.PageAuthFlags != Key.PageAuthFlags ||
       Meta.CodePageEpoch != Key.CodePageEpoch ||
       Meta.SessionId != Key.SessionId ||
       Meta.DecodedBytes != Key.DecodedBytes ||
@@ -486,19 +522,6 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
       (Meta.ProducerMaxInstructions != 0U &&
        (Meta.ProducerMaxInstructions != Key.MaxInstructions || !Key.BudgetContextSafe))) {
     ++SessionStats_.ProducerRejects;
-    return false;
-  }
-
-  // Zero-copy filter: skip non-BudgetProof-eligible probes before touching
-  // CaptureIRListViewInto, GuestBytes, or evicting a valid LRU entry.
-  if (StoreOnlyBudgetProofEligible_ &&
-      !(Key.MultiblockClosed &&
-        Meta.ProducerMaxInstructions == 32U &&
-        Key.BudgetContextSafe &&
-        !Meta.HasTrailingPartialInsn &&
-        Meta.DecodedInstructions > 0U &&
-        Meta.DecodedInstructions < 32U)) {
-    ++SessionStats_.ProducerSkippedIneligible;
     return false;
   }
 
@@ -555,6 +578,7 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
   Target->MetaView.ProducerMaxInstructions = Target->Snapshot.ProducerMaxInstructions;
   Target->MetaView.Payload.clear();
 
+  RebuildPcBloom();
   ++SessionStats_.ProducerStores;
   return true;
 }
@@ -569,6 +593,12 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
     OutReason = ReuseRejectReason::BoundaryMismatch;
     RecordReject(OutReason);
     ++SessionStats_.ConsumerRejects;
+    return false;
+  }
+  if (!HasEntryForGuestPC(QueryKey.EntryPC)) {
+    OutReason = ReuseRejectReason::CacheMiss;
+    RecordReject(OutReason);
+    ++SessionStats_.ConsumerMisses;
     return false;
   }
   const auto ConstIt = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);

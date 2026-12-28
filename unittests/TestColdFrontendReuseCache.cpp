@@ -620,6 +620,23 @@ void TestMaxInstructionsEquivalence() {
   }
 }
 
+void TestPcBloomNoFalseNegatives() {
+  ColdFrontendReuseCache Cache(4U);
+  assert(!Cache.HasEntryForGuestPC(0x401000ULL));
+  for (uint64_t I = 0; I < 64ULL; ++I) {
+    auto K = MakeBaseKey();
+    K.EntryPC = 0x200000ULL + I * 0x1000ULL;
+    K.BasePC = K.EntryPC;
+    assert(Cache.Store(K, MakeBaseArtifact()));
+    assert(Cache.HasEntryForGuestPC(K.EntryPC));
+  }
+  for (uint64_t I = 60ULL; I < 64ULL; ++I) {
+    assert(Cache.HasEntryForGuestPC(0x200000ULL + I * 0x1000ULL));
+  }
+  assert(Cache.InvalidateAll() == 4U);
+  assert(!Cache.HasEntryForGuestPC(0x200000ULL + 63ULL * 0x1000ULL));
+}
+
 void TestLruEvictionAndStress() {
   ColdFrontendReuseCache Cache(4U);
   for (uint64_t I = 0; I < 64ULL; ++I) {
@@ -666,6 +683,7 @@ int main() {
   TestAntiMasqueradeMultiblock();
   TestCommonFrontendCrossModeReuse();
   TestMaxInstructionsEquivalence();
+  TestPcBloomNoFalseNegatives();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();
