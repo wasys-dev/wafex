@@ -5548,9 +5548,9 @@ int main() {
       std::memcpy(P1 + 0xFF8u, C1_StackFrame, 8u);
       CapturedIRListSnapshot Rebound; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
       CHECK(!Sess31.TryReuseByContentBlindDifferentPCView(MakeK31(1U, 0xFF8u, 0U, 0U), Rebound, OM, RR, &PiePolicy));
-      // Place C16_Call prefix (16 B, stored span > 96 B) at offset 0xFE0 (only 32 B left before page end!).
-      std::memcpy(P1 + 0xFE0u, C16_Call, sizeof(C16_Call));
-      CHECK(!Sess31.TryReuseByContentBlindDifferentPCView(MakeK31(1U, 0xFE0u, 0U, 0U), Rebound, OM, RR, &PiePolicy));
+      // Place C16_Call prefix (stored span >= 10 B) at offset 0xFF9 (only 7 B left before page end!).
+      std::memcpy(P1 + 0xFF9u, C16_Call, 7u);
+      CHECK(!Sess31.TryReuseByContentBlindDifferentPCView(MakeK31(1U, 0xFF9u, 0U, 0U), Rebound, OM, RR, &PiePolicy));
     }
     const bool PageCrossReject = (Sess31.SessionStats().DiffPCPageCrossRejects >= CrossBefore + 2ULL);
     CHECK(PageCrossReject);
