@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: MIT
+#include "Interface/Core/ColdFrontendReuseCache.h"
+#include "Interface/Core/GuestIRCompiler.h"
+#include "Interface/Core/Interpreter/ColdIR2BExecute.h"
+#include "Interface/Core/Interpreter/ColdIR2BExport.h"
+#include "Interface/IR/IntrusiveIRList.h"
+#include "Interface/IR/PassManager.h"
+#include "Interface/IR/WasmPasses.h"
+
+#include <Common/HostFeatures.h>
+#include <FEXCore/Config/Config.h>
+#include <FEXCore/Core/Context.h>
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/HostFeatures.h>
+#include <FEXCore/Core/SignalDelegator.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/HLE/SyscallHandler.h>
+#include <FEXCore/IR/IR.h>
+#include <Interface/Context/Context.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <optional>
+#include <vector>
+
+namespace FEX {
+void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
+} // namespace FEX
+
+namespace {
+void Require(bool Cond, const char* Msg, int Line) {
+  if (!Cond) {
+    std::fprintf(stderr, "CHECK FAILED at %s:%d: %s\n", __FILE__, Line, Msg);
+    std::exit(1);
+  }
+}
+#define CHECK(cond) Require((cond), #cond, __LINE__)
+
+struct MemState {
+  uint64_t Base {0};
+  std::vector<uint8_t> Data;
+  bool AllowRead {true};
+};
+
+int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
+  auto* M = static_cast<MemState*>(Ctx);
+  if (!M || !M->AllowRead || Addr < M->Base) return 0;
+  const uint64_t Off = Addr - M->Base;
+  if (Off + Width > M->Data.size()) return 0;
+  uint64_t V = 0;
+  std::memcpy(&V, M->Data.data() + Off, Width);
+  *OutVal = V;
+  return 1;
+}
+int MemProbeWrite(void*, uint64_t, uint8_t) { return 0; }
+int MemWrite(void*, uint64_t, uint8_t, uint64_t) { return 0; }
+
+WafexColdIR2BResult ExecCir3(const std::vector<uint8_t>& Bytes,
+                             uint64_t EntryRIP,
+                             const std::array<uint64_t, 16>& InGpr,
+                             MemState* Mem,
+                             int* OutRc,
+                             std::array<uint64_t, 16>& OutGpr) {
+  std::vector<uint8_t> Frame(sizeof(FEXCore::Core::CpuStateFrame), 0u);
+  std::memcpy(Frame.data() + offsetof(FEXCore::Core::CpuStateFrame, State.rip), &EntryRIP, 8u);
+  std::memcpy(Frame.data() + offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
+              InGpr.data(), sizeof(InGpr));
+  WafexColdIRMemOps Ops {Mem, MemRead, MemProbeWrite, MemWrite};
+  WafexColdIR2BResult Res {};
+  *OutRc = WafexColdIR2BExecute(Frame.data(), Frame.size(),
+                                Bytes.data(), Bytes.size(), 64u, &Ops, &Res);
+  std::memcpy(OutGpr.data(),
+              Frame.data() + offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
+              sizeof(OutGpr));
+  return Res;
+}
+
+// Helper for differential oracle: compiles the exact same x86-64 bytes through
+// full FEX passes + RA and exports Post-RA CIR3 via ExportPostRAToCIR2B.
+struct PostRAOracle {
+  struct DummySig final : public FEXCore::SignalDelegator {};
+  struct DummySys final : public FEXCore::HLE::SyscallHandler {
+    std::vector<std::pair<uint64_t, uint64_t>> Ranges;
+    std::optional<ExecutableFileSectionInfo> LookupExecutableFileSection(
+        FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+      for (const auto& [Base, Size] : Ranges) {
+        if (Address >= Base && Address < Base + Size) {
+          return ExecutableFileSectionInfo {nullptr, Base, Base + Size, 0};
+        }
+      }
+      return std::nullopt;
+    }
+  };
+  DummySig Sig;
+  DummySys Sys;
+  fextl::unique_ptr<FEXCore::Context::Context> Ctx;
+  FEXCore::Context::ContextImpl* Impl {nullptr};
+  FEXCore::Core::InternalThreadState* Thread {nullptr};
+  alignas(16) FEXCore::Core::CPUState::gdt_segment GDT[32] {};
+
+  PostRAOracle() {
+    // Relies on GuestIRCompiler having already initialized FEXCore::Config.
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    auto HF = FEX::FetchHostFeatures();
+    FEX::ApplyWasmHostFeatures(HF);
+    HF.SupportsCodeByteValidation = false;
+    Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+    Ctx->SetSignalDelegator(&Sig);
+    Ctx->SetSyscallHandler(&Sys);
+    CHECK(Ctx->InitCore());
+    Impl = static_cast<FEXCore::Context::ContextImpl*>(Ctx.get());
+    Thread = Ctx->CreateThread();
+    CHECK(Thread && Thread->PassManager);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thread->PassManager);
+    auto* F = Thread->CurrentFrame;
+    F->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = GDT;
+    F->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = GDT;
+    F->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+    auto* CS = FEXCore::Core::CPUState::GetSegmentFromIndex(F->State, F->State.cs_idx);
+    FEXCore::Core::CPUState::SetGDTBase(CS, 0);
+    FEXCore::Core::CPUState::SetGDTLimit(CS, 0xfffff);
+    F->State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*CS);
+    CS->L = 1; CS->D = 0;
+  }
+  ~PostRAOracle() {
+    if (Ctx && Thread) Ctx->DestroyThread(Thread);
+    Ctx.reset();
+  }
+
+  std::vector<uint8_t> ExportPostRA(uint64_t EntryPC, uint32_t CodeBytes, uint32_t MaxInsns) {
+    Sys.Ranges.push_back({EntryPC, CodeBytes});
+    Thread->FrontendDecoder->ResetExecutableRangeCache();
+    Thread->CurrentFrame->State.rip = EntryPC;
+    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryPC, MaxInsns);
+    auto Gen = Impl->GenerateIR(Thread, EntryPC, false, MaxInsns);
+    CHECK(Gen.IRView && Gen.IRView->PostRA());
+    Wafex::ColdIR::ColdIR2BExportInput In {};
+    In.EntryRIP = EntryPC;
+    In.GuestCodeBytes = CodeBytes;
+    In.ExpectedGuestInsns = static_cast<uint32_t>(Gen.TotalInstructions);
+    In.SkipCyclic = true;
+    auto Res = Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, In);
+    CHECK(Res.Success && !Res.Cir3Bytes.empty());
+    return std::move(Res.Cir3Bytes);
+  }
+};
+
+void AssertDiffMatch(const char* Name,
+                     const std::vector<uint8_t>& PreCir,
+                     const std::vector<uint8_t>& PostCir,
+                     uint64_t EntryPC,
+                     const std::array<uint64_t, 16>& InGpr,
+                     MemState* Mem,
+                     uint32_t ExpStatus,
+                     uint64_t ExpNextRip,
+                     uint32_t ExpInsns,
+                     std::array<uint64_t, 16>& OutGpr) {
+  int PreRc = -1, PostRc = -1;
+  std::array<uint64_t, 16> PostGpr {};
+  const auto PreRes = ExecCir3(PreCir, EntryPC, InGpr, Mem, &PreRc, OutGpr);
+  const auto PostRes = ExecCir3(PostCir, EntryPC, InGpr, Mem, &PostRc, PostGpr);
+  if (PreRc != PostRc || PreRes.status != PostRes.status ||
+      PreRes.completed_insns != PostRes.completed_insns ||
+      PreRes.next_rip != PostRes.next_rip || OutGpr != PostGpr) {
+    std::fprintf(stderr, "DIFF MISMATCH on %s: rc=%d/%d status=%u/%u insns=%u/%u rip=0x%llx/0x%llx\n",
+                 Name, PreRc, PostRc, PreRes.status, PostRes.status,
+                 PreRes.completed_insns, PostRes.completed_insns,
+                 (unsigned long long)PreRes.next_rip, (unsigned long long)PostRes.next_rip);
+    std::exit(1);
+  }
+  CHECK(PreRes.status == ExpStatus);
+  if (ExpStatus == WAFEX_CIR3_OK) {
+    CHECK(PreRc == 1);
+    CHECK(PreRes.next_rip == ExpNextRip);
+    CHECK(PreRes.completed_insns == ExpInsns);
+  }
+}
+} // namespace
+
+int main() {
+  using Wafex::GuestIR::ColdFrontendReuseCache;
+  using Wafex::GuestIR::ColdFrontendReuseKey;
+  using Wafex::GuestIR::ColdFrontendArtifact;
+  using Wafex::GuestIR::FrontendRegionKind;
+  using Wafex::GuestIR::GuestIRCompiler;
+  using Wafex::GuestIR::ReuseRejectReason;
+
+  // Real x86-64 guest sequences (identical to H3 W454 real-FEX coverage).
+  static constexpr uint8_t kMovCopy[]     = {0x48u, 0x89u, 0xf8u, 0x48u, 0x89u, 0xf1u, 0xebu, 0x20u};
+  static constexpr uint8_t kZeroExtConst[]= {0x89u, 0xf8u, 0xb9u, 0x78u, 0x56u, 0x34u, 0x12u, 0xebu, 0x20u};
+  static constexpr uint8_t kLeaChain[]    = {0x48u, 0x8du, 0x44u, 0x37u, 0x20u,
+                                             0x48u, 0x8du, 0x48u, 0x10u,
+                                             0x48u, 0x89u, 0xcau, 0xebu, 0x20u};
+  static constexpr uint8_t kNot[]         = {0x48u, 0xf7u, 0xd7u, 0x48u, 0x89u, 0xf8u, 0xebu, 0x20u};
+  static constexpr uint8_t kLoadMem[]     = {0x48u, 0x8bu, 0x47u, 0x08u, 0xebu, 0x20u};
+  // Unsupported by v1 Pre-RA CIR3 exporter -> must decline and run RA once on same IR.
+  static constexpr uint8_t kStoreMem[]    = {0x48u, 0x89u, 0x07u, 0xebu, 0x20u};
+  static constexpr uint8_t kIndJmp[]      = {0xffu, 0xe0u};
+  static constexpr uint8_t kAddFlags[]    = {0x48u, 0x01u, 0xf0u, 0x48u, 0x39u, 0xf8u, 0xebu, 0x20u};
+
+  GuestIRCompiler Compiler;
+  PostRAOracle Oracle;
+
+  auto RunPositive = [&](const char* Name, const uint8_t* Code, size_t Len,
+                         uint64_t EntryPC, uint32_t ExpInsns,
+                         const std::array<uint64_t, 16>& InGpr,
+                         MemState* Mem, uint32_t ExpStatus,
+                         std::array<uint64_t, 16>& OutGpr) {
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Res = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, Code, Len, EntryPC, EntryPC, 16u);
+    CHECK(Res.Success);
+    CHECK(Res.ShortCircuitedBeforeRA);
+    CHECK(Res.Telemetry.ShortCircuitedBeforeRA);
+    CHECK(Res.Telemetry.PreRAHookInvoked);
+    CHECK(Res.Telemetry.PreRAHookAccepted);
+    CHECK(Res.Telemetry.RARunCount == 0u);
+    CHECK(Res.Telemetry.FrontendDecodeCount == 1u);
+    CHECK(!Res.Telemetry.PostRA);
+    CHECK(Res.WasmModuleBytes.empty());
+    CHECK(Res.PreRAPayloadBytes.size() >= Wafex::ColdIR::kCir3HeaderBytes);
+    CHECK(std::memcmp(Res.PreRAPayloadBytes.data(), Wafex::ColdIR::kCir3Magic, 4u) == 0);
+
+    const auto PostCir = Oracle.ExportPostRA(EntryPC, static_cast<uint32_t>(Len), 16u);
+    AssertDiffMatch(Name, Res.PreRAPayloadBytes, PostCir, EntryPC, InGpr, Mem,
+                    ExpStatus, EntryPC + Len + 0x20ULL, ExpInsns, OutGpr);
+  };
+
+  // Part 1: Real Pre-RA CIR3 Hits (RARunCount == 0, FrontendDecodeCount == 1)
+  {
+    std::array<uint64_t, 16> In{}, Out{};
+    In[7] = 0x1122334455667788ULL; In[6] = 0xaabbccddeeff0011ULL;
+    RunPositive("MovCopy", kMovCopy, sizeof(kMovCopy), 0x51000000ULL, 3u, In, nullptr, WAFEX_CIR3_OK, Out);
+    CHECK(Out[0] == In[7] && Out[1] == In[6]);
+  }
+  {
+    std::array<uint64_t, 16> In{}, Out{};
+    In[7] = 0xffffffffdeadbeefULL;
+    RunPositive("ZeroExtConst", kZeroExtConst, sizeof(kZeroExtConst), 0x51001000ULL, 3u, In, nullptr, WAFEX_CIR3_OK, Out);
+    CHECK(Out[0] == 0x00000000deadbeefULL && Out[1] == 0x0000000012345678ULL);
+  }
+  {
+    std::array<uint64_t, 16> In{}, Out{};
+    In[7] = 0x1000ULL; In[6] = 0x234ULL;
+    RunPositive("LeaChain", kLeaChain, sizeof(kLeaChain), 0x51002000ULL, 4u, In, nullptr, WAFEX_CIR3_OK, Out);
+    CHECK(Out[0] == 0x1254ULL && Out[1] == 0x1264ULL && Out[2] == 0x1264ULL);
+  }
+  {
+    std::array<uint64_t, 16> In{}, Out{};
+    In[7] = 0x0f0f0f0f12345678ULL;
+    RunPositive("Not", kNot, sizeof(kNot), 0x51003000ULL, 3u, In, nullptr, WAFEX_CIR3_OK, Out);
+    CHECK(Out[7] == ~In[7] && Out[0] == ~In[7]);
+  }
+  {
+    MemState Mem {0x60000000ULL, std::vector<uint8_t>(16u, 0u), true};
+    const uint64_t Magic = 0x0123456789abcdefULL;
+    std::memcpy(Mem.Data.data() + 8u, &Magic, 8u);
+    std::array<uint64_t, 16> In{}, Out{};
+    In[7] = 0x60000000ULL;
+    RunPositive("LoadMemHit", kLoadMem, sizeof(kLoadMem), 0x51004000ULL, 2u, In, &Mem, WAFEX_CIR3_OK, Out);
+    CHECK(Out[0] == Magic);
+
+    // Unmapped load fault -> exact rollback (GPRs preserved).
+    Mem.AllowRead = false;
+    std::array<uint64_t, 16> FaultOut{};
+    In[0] = 0xfeedfacecafebeefULL;
+    RunPositive("LoadMemFault", kLoadMem, sizeof(kLoadMem), 0x51004000ULL, 2u, In, &Mem, WAFEX_CIR3_ERR_MEM_READ_FAULT, FaultOut);
+    CHECK(FaultOut[0] == In[0]);
+  }
+
+  // Part 2: Real Pre-RA Declines -> Same-IR Single-RA Fallback (RARunCount == 1, FrontendDecodeCount == 1)
+  auto RunDecline = [&](const uint8_t* Code, size_t Len, uint64_t EntryPC) {
+    Compiler.SetPreRACir3Mode({false, false, false, false});
+    const auto Base = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, Code, Len, EntryPC, EntryPC, 16u);
+    CHECK(Base.Success && Base.Telemetry.PostRA && Base.Telemetry.RARunCount == 1u);
+
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Dec = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, Code, Len, EntryPC, EntryPC, 16u);
+    CHECK(Dec.Success);
+    CHECK(!Dec.ShortCircuitedBeforeRA);
+    CHECK(!Dec.Telemetry.ShortCircuitedBeforeRA);
+    CHECK(Dec.Telemetry.PreRAHookInvoked);
+    CHECK(!Dec.Telemetry.PreRAHookAccepted);
+    CHECK(Dec.Telemetry.FrontendDecodeCount == 1u);
+    CHECK(Dec.Telemetry.RARunCount == 1u);
+    CHECK(Dec.Telemetry.PostRA);
+    CHECK(!Dec.PreRARejectReason.empty());
+    CHECK(Dec.PreRAPayloadBytes.empty());
+    CHECK(Dec.WasmModuleBytes == Base.WasmModuleBytes);
+    return Base;
+  };
+
+  const auto StoreMemBase = RunDecline(kStoreMem, sizeof(kStoreMem), 0x51005000ULL);
+  (void)RunDecline(kIndJmp, sizeof(kIndJmp), 0x51006000ULL);
+  (void)RunDecline(kAddFlags, sizeof(kAddFlags), 0x51007000ULL);
+
+  // Boundary declines: Pre-RA hook must reject BEFORE invoking ExportPreRAToCIR3.
+  static constexpr uint8_t kCrossPage[] = {
+      0x48u, 0x89u, 0xf8u, 0x48u, 0x01u, 0xf0u,
+      0x48u, 0xb8u, 0x78u, 0x56u, 0x34u, 0x12u, 0x00u, 0x00u, 0x00u, 0x00u, 0xc3u,
+  };
+  static constexpr uint8_t kTruncated[] = {0x48u, 0x89u, 0xf8u, 0x48u, 0xb8u};
+  Compiler.SetPreRACir3Mode({true, false, false, false});
+  const auto Cross = Compiler.CompileRegion(
+      FEXCore::GuestArch::X86_64, kCrossPage, sizeof(kCrossPage), 0x51008ff9ULL, 0x51008ff9ULL, 16u);
+  CHECK(Cross.Success && !Cross.ShortCircuitedBeforeRA && !Cross.Telemetry.PreRAHookInvoked);
+  CHECK(Cross.Telemetry.RARunCount == 1u && Cross.Telemetry.PostRA);
+  const auto Trunc = Compiler.CompileRegion(
+      FEXCore::GuestArch::X86_64, kTruncated, sizeof(kTruncated), 0x5100a000ULL, 0x5100a000ULL, 16u);
+  CHECK(!Trunc.ShortCircuitedBeforeRA && !Trunc.Telemetry.PreRAHookInvoked);
+
+  // Part 3: Real ColdFrontendReuseCache Producer -> Consumer inside GuestIRCompiler
+  {
+    ColdFrontendReuseCache Cache(16u);
+    constexpr uint64_t kSess = 101u, kEpoch = 7u, kAuth = 3u;
+    constexpr uint64_t kStorePC = 0x51005000ULL;
+
+    // Producer: cold-probe decline stores real deep-copied IRListView snapshot.
+    Compiler.SetColdFrontendReuseCache(&Cache, kSess, kEpoch, kAuth);
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Prod = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kStoreMem, sizeof(kStoreMem), kStorePC, kStorePC, 16u);
+    CHECK(Prod.Success && !Prod.ShortCircuitedBeforeRA && Prod.Telemetry.PreRAHookInvoked);
+    CHECK(Prod.Telemetry.FrontendDecodeCount == 1u && Prod.Telemetry.RARunCount == 1u);
+    CHECK(Cache.Size() == 1u);
+
+    // Negative anti-masquerade check: MultiBlock query must REJECT (leave entry intact).
+    ColdFrontendReuseKey BadKey {};
+    BadKey.GuestArch = static_cast<uint8_t>(FEXCore::GuestArch::X86_64);
+    BadKey.EntryPC = kStorePC; BadKey.BasePC = kStorePC;
+    BadKey.RegionCodeSize = sizeof(kStoreMem); BadKey.DecodedBytes = sizeof(kStoreMem);
+    BadKey.GuestBytes.assign(kStoreMem, kStoreMem + sizeof(kStoreMem));
+    BadKey.MaxInstructions = 16u; BadKey.EnableMultiblock = true;
+    BadKey.ReadOnlyMemory = false; BadKey.TrapFlagOrSingleStep = false;
+    BadKey.AddressMode = static_cast<uint8_t>(Wafex::GuestIR::WasmAddressMode::Mem64Table64);
+    BadKey.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    BadKey.CodePageEpoch = kEpoch; BadKey.PageAuthFlags = kAuth; BadKey.SessionId = kSess;
+    ColdFrontendArtifact DummyArt {};
+    ReuseRejectReason Reason = ReuseRejectReason::None;
+    CHECK(!Cache.Peek(BadKey, DummyArt, Reason) && Reason == ReuseRejectReason::MultiblockMismatch);
+    BadKey.EnableMultiblock = false; BadKey.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    BadKey.GuestBytes[0] ^= 0x01u;
+    CHECK(!Cache.Peek(BadKey, DummyArt, Reason) && Reason == ReuseRejectReason::BytesMismatch);
+    BadKey.GuestBytes[0] ^= 0x01u; BadKey.CodePageEpoch = kEpoch + 1u;
+    CHECK(!Cache.Peek(BadKey, DummyArt, Reason) && Reason == ReuseRejectReason::EpochMismatch);
+    BadKey.CodePageEpoch = kEpoch; BadKey.PageAuthFlags = kAuth ^ 1u;
+    CHECK(!Cache.Peek(BadKey, DummyArt, Reason) && Reason == ReuseRejectReason::PageAuthMismatch);
+    BadKey.PageAuthFlags = kAuth; BadKey.SessionId = kSess + 1u;
+    CHECK(!Cache.Peek(BadKey, DummyArt, Reason) && Reason == ReuseRejectReason::SessionMismatch);
+
+    // Consumer: immediate single-block JIT fallback reuses snapshot with 0 decode, 0 RA.
+    Compiler.SetPreRACir3Mode({false, false, false, false});
+    const auto Reused = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kStoreMem, sizeof(kStoreMem), kStorePC, kStorePC, 16u);
+    CHECK(Reused.Success);
+    CHECK(Reused.Telemetry.ReusedFrontendIR);
+    CHECK(Reused.Telemetry.FrontendDecodeCount == 0u);
+    CHECK(Reused.Telemetry.RARunCount == 0u);
+    CHECK(Reused.Telemetry.PostRA);
+    CHECK(Reused.WasmModuleBytes == StoreMemBase.WasmModuleBytes);
+    CHECK(Cache.Stats().Hits == 1u);
+    CHECK(Cache.Size() == 0u); // one-shot consumed
+
+    // Second fallback misses and recompiles cleanly.
+    const auto Miss = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kStoreMem, sizeof(kStoreMem), kStorePC, kStorePC, 16u);
+    CHECK(Miss.Success && !Miss.Telemetry.ReusedFrontendIR);
+    CHECK(Miss.Telemetry.FrontendDecodeCount == 1u && Miss.Telemetry.RARunCount == 1u);
+    CHECK(Miss.WasmModuleBytes == StoreMemBase.WasmModuleBytes);
+    Compiler.SetColdFrontendReuseCache(nullptr);
+  }
+
+  std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=5 reuse=1");
+  return 0;
+}

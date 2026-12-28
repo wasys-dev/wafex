@@ -20,7 +20,10 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 
 #include "Common/HostFeatures.h"
 #include "Interface/Context/Context.h"
+#include "Interface/Core/ColdFrontendReuseCache.h"
+#include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
 #include "Interface/Core/CodeManager.h"
+#include "Interface/Core/Interpreter/ColdIRPreRAExport.h"
 #include "Interface/Core/Runtime/PersistentBlockCache.h"
 #include "Interface/Core/Frontends/GuestFrontend.h"
 #include "Interface/Core/JIT/IRCompiler.h"
@@ -425,6 +428,11 @@ struct GuestIRCompiler::Impl {
   std::vector<HostMapping> HostMappings;
   PreRAColdProbeFn PreRAProbe {nullptr};
   void* PreRAProbeUserData {nullptr};
+  PreRACir3ModeOptions PreRACir3Mode {};
+  ColdFrontendReuseCache* ReuseCache {nullptr};
+  uint64_t ReuseSessionId {1u};
+  uint64_t ReuseCodePageEpoch {1u};
+  uint64_t ReusePageAuthFlags {1u};
   FEXCore::Core::CPUState::gdt_segment GDT[32] {};
   bool X86GdtInitialized {false};
 
@@ -596,7 +604,8 @@ struct GuestIRCompiler::Impl {
       uint32_t* OutDecodedBytes = nullptr,
       bool Compat32 = false,
       [[maybe_unused]] DirectCallSite* CallSite = nullptr,
-      std::vector<uint8_t>* OutPreRAPayload = nullptr) {
+      std::vector<uint8_t>* OutPreRAPayload = nullptr,
+      const ColdFrontendReuseKey* ReuseStoreKeyTemplate = nullptr) {
     if (OutDecodedBytes) {
       *OutDecodedBytes = 0u;
     }
@@ -886,8 +895,35 @@ struct GuestIRCompiler::Impl {
         return false;
       }
       OutDecodedInsns = static_cast<uint32_t>(Generated.TotalInstructions);
+      const uint32_t ProvenSpan = ComputeDecodedSpanBytes(true);
       if (OutDecodedBytes) {
-        *OutDecodedBytes = ComputeDecodedSpanBytes(true);
+        *OutDecodedBytes = ProvenSpan;
+      }
+      // Producer: capture verified single-block Post-RA IRListView after a
+      // Pre-RA cold-probe decline so an immediate matching single-block JIT
+      // fallback can compile without re-decoding or re-running RA.
+      if (ReuseCache != nullptr && ReuseStoreKeyTemplate != nullptr &&
+          ProbeCtx.Invoked && !ProbeCtx.Accepted && !EnableMultiblock &&
+          ProvenSpan > 0u && ProvenSpan <= Region.CodeSize &&
+          (Region.EntryPC & 4095ULL) + ProvenSpan <= 4096ULL) {
+        ColdFrontendSnapshotMeta Meta {};
+        Meta.DecodedInstructions = OutDecodedInsns;
+        Meta.DecodedBytes = ProvenSpan;
+        Meta.ExactExceptionBoundaryPC = Region.EntryPC + ProvenSpan;
+        Meta.PageAuthFlags = ReusePageAuthFlags;
+        Meta.HasTrailingPartialInsn = false;
+        Meta.CodePageEpoch = ReuseCodePageEpoch;
+        Meta.SessionId = ReuseSessionId;
+        ColdFrontendArtifact Art {};
+        if (CapturedIRListSnapshot::CaptureToArtifact(*Generated.IRView, Meta, Art)) {
+          ColdFrontendReuseKey StoreKey = *ReuseStoreKeyTemplate;
+          StoreKey.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+          StoreKey.EnableMultiblock = false;
+          StoreKey.CodePageEpoch = ReuseCodePageEpoch;
+          StoreKey.PageAuthFlags = ReusePageAuthFlags;
+          StoreKey.SessionId = ReuseSessionId;
+          (void)ReuseCache->Store(StoreKey, Art);
+        }
       }
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (OutDecodedBytes) {
@@ -1178,6 +1214,26 @@ void GuestIRCompiler::SetPreRAColdProbe(PreRAColdProbeFn Hook, void* UserData) n
   }
   Impl_->PreRAProbe = Hook;
   Impl_->PreRAProbeUserData = Hook ? UserData : nullptr;
+}
+
+void GuestIRCompiler::SetPreRACir3Mode(const PreRACir3ModeOptions& Options) noexcept {
+  if (!Impl_) {
+    return;
+  }
+  Impl_->PreRACir3Mode = Options;
+}
+
+void GuestIRCompiler::SetColdFrontendReuseCache(ColdFrontendReuseCache* Cache,
+                                                uint64_t SessionId,
+                                                uint64_t CodePageEpoch,
+                                                uint64_t PageAuthFlags) noexcept {
+  if (!Impl_) {
+    return;
+  }
+  Impl_->ReuseCache = Cache;
+  Impl_->ReuseSessionId = SessionId;
+  Impl_->ReuseCodePageEpoch = CodePageEpoch;
+  Impl_->ReusePageAuthFlags = PageAuthFlags;
 }
 
 namespace {
@@ -1477,19 +1533,132 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
   Impl::DirectCallSite CallSite {};
   std::vector<uint8_t> PreRAPayload;
-  if (!Impl_->CompileSingleRegionIR(
-          Arch, Spec, Imports,
-          Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
-          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
-          EnableTailChaining ? &CallSite : nullptr,
-          Impl_->PreRAProbe != nullptr ? &PreRAPayload : nullptr)) {
-    return Result;
+
+  struct BuiltinPreRACtx {
+    PreRACir3ModeOptions Opts {};
+    std::string RejectReason;
+    std::string RejectOpName;
+  } BuiltinCtx {Impl_->PreRACir3Mode, {}, {}};
+
+  struct AutoProbeGuard {
+    GuestIRCompiler::Impl* ImplPtr {nullptr};
+    PreRAColdProbeFn PrevHook {nullptr};
+    void* PrevUD {nullptr};
+    ~AutoProbeGuard() {
+      if (ImplPtr) {
+        ImplPtr->PreRAProbe = PrevHook;
+        ImplPtr->PreRAProbeUserData = PrevUD;
+      }
+    }
+  } AutoGuard {nullptr, nullptr, nullptr};
+
+  if (Impl_->PreRACir3Mode.Enabled && Impl_->PreRAProbe == nullptr) {
+    auto BuiltinProbe = +[](const FEXCore::IR::IRListView& PreRAView,
+                            uint64_t ProbeEntryPC,
+                            uint32_t ProbeDecodedBytes,
+                            void* UD) -> PreRAColdProbeResult {
+      auto* C = static_cast<BuiltinPreRACtx*>(UD);
+      Wafex::ColdIR::ColdIR2BExportInput In {};
+      In.EntryRIP = ProbeEntryPC;
+      In.GuestCodeBytes = ProbeDecodedBytes;
+      In.ExpectedGuestInsns = 0u;
+      In.CodePageWritable = C->Opts.CodePageWritable;
+      In.ReadOnlyMemory = C->Opts.ReadOnlyMemory;
+      In.HasTrapFlag = C->Opts.HasTrapFlag;
+      auto Exp = Wafex::ColdIR::ExportPreRAToCIR3(PreRAView, In);
+      if (Exp.Success && !Exp.Cir3Bytes.empty()) {
+        return {true, std::move(Exp.Cir3Bytes)};
+      }
+      C->RejectReason = std::move(Exp.RejectReason);
+      C->RejectOpName = std::move(Exp.RejectOpName);
+      return {false, {}};
+    };
+    AutoGuard.ImplPtr = Impl_.get();
+    AutoGuard.PrevHook = Impl_->PreRAProbe;
+    AutoGuard.PrevUD = Impl_->PreRAProbeUserData;
+    Impl_->PreRAProbe = BuiltinProbe;
+    Impl_->PreRAProbeUserData = &BuiltinCtx;
   }
-  if (Result.Telemetry.ShortCircuitedBeforeRA) {
-    Result.Success = true;
-    Result.ShortCircuitedBeforeRA = true;
-    Result.PreRAPayloadBytes = std::move(PreRAPayload);
-    return Result;
+
+  // Exact-match reuse key template (shared by producer store and consumer lookup).
+  ColdFrontendReuseKey ReuseKey {};
+  const bool CanUseReuse =
+      Impl_->ReuseCache != nullptr && Code != nullptr && CodeSize > 0 &&
+      CodeSize <= UINT32_MAX && Arch == FEXCore::GuestArch::X86_64;
+  if (CanUseReuse) {
+    ReuseKey.GuestArch = static_cast<uint8_t>(Arch);
+    ReuseKey.EntryPC = EntryPC;
+    ReuseKey.BasePC = BasePC;
+    ReuseKey.RegionCodeSize = static_cast<uint32_t>(CodeSize);
+    ReuseKey.DecodedBytes = static_cast<uint32_t>(CodeSize);
+    ReuseKey.HasPage2 = false;
+    ReuseKey.Page2Base = 0u;
+    ReuseKey.Page2Size = 0u;
+    ReuseKey.GuestBytes.assign(Code, Code + CodeSize);
+    ReuseKey.MaxInstructions = MaxInstructions;
+    ReuseKey.Compat32 = Compat32;
+    ReuseKey.EnableMultiblock = EnableMultiblock;
+    ReuseKey.EnableTailChaining = EnableTailChaining;
+    ReuseKey.HoistFastMemHelpers = HoistFastMemHelpers;
+    ReuseKey.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck;
+    ReuseKey.InlineExternalTLB = InlineExternalTLB;
+    ReuseKey.ReadOnlyMemory = Impl_->PreRACir3Mode.ReadOnlyMemory;
+    ReuseKey.TrapFlagOrSingleStep = Impl_->PreRACir3Mode.HasTrapFlag;
+    ReuseKey.AddressMode = static_cast<uint8_t>(AddressMode);
+    ReuseKey.DispatchMode = 0u;
+    ReuseKey.RegionKind = EnableMultiblock ? FrontendRegionKind::MultiBlockJIT
+                                           : FrontendRegionKind::SingleBlockJIT;
+    ReuseKey.CodePageEpoch = Impl_->ReuseCodePageEpoch;
+    ReuseKey.PageAuthFlags = Impl_->ReusePageAuthFlags;
+    ReuseKey.SessionId = Impl_->ReuseSessionId;
+  }
+
+  bool ReusedFromCache = false;
+  if (CanUseReuse && !Impl_->PreRACir3Mode.Enabled && AutoGuard.ImplPtr == nullptr &&
+      Impl_->PreRAProbe == nullptr) {
+    ColdFrontendArtifact CachedArt {};
+    ReuseRejectReason Reason = ReuseRejectReason::None;
+    if (Impl_->ReuseCache->Take(ReuseKey, CachedArt, Reason)) {
+      CapturedIRListSnapshot Snap {};
+      if (CapturedIRListSnapshot::RestoreFromArtifact(CachedArt, Snap) && Snap.WasPostRA) {
+        auto BlockImports = Imports;
+        if (Impl_->Thread && Impl_->Thread->CurrentFrame) {
+          BlockImports.NamedVectorConstants = Impl_->Thread->CurrentFrame->Pointers.NamedVectorConstants;
+        }
+        Compilation = FEXCore::CPU::CompileWasm64IR(
+            Snap.RestoreIRListView(), EntryPC, false, std::nullopt, BlockImports,
+            FEXCore::IR::OpSize::i64Bit);
+        Result.DecodedInstructions = Snap.DecodedInstructions;
+        Result.DecodedBytes = Snap.DecodedBytes;
+        Result.Telemetry.PostRA = true;
+        Result.Telemetry.ReusedFrontendIR = true;
+        Result.Telemetry.FrontendDecodeCount = 0u;
+        Result.Telemetry.RARunCount = 0u;
+        ReusedFromCache = true;
+      }
+    }
+  }
+
+  if (!ReusedFromCache) {
+    if (!Impl_->CompileSingleRegionIR(
+            Arch, Spec, Imports,
+            Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
+            EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
+            EnableTailChaining ? &CallSite : nullptr,
+            Impl_->PreRAProbe != nullptr ? &PreRAPayload : nullptr,
+            CanUseReuse ? &ReuseKey : nullptr)) {
+      return Result;
+    }
+    if (!BuiltinCtx.RejectReason.empty()) {
+      Result.PreRARejectReason = std::move(BuiltinCtx.RejectReason);
+      Result.PreRARejectOpName = std::move(BuiltinCtx.RejectOpName);
+    }
+    if (Result.Telemetry.ShortCircuitedBeforeRA) {
+      Result.Success = true;
+      Result.ShortCircuitedBeforeRA = true;
+      Result.PreRAPayloadBytes = std::move(PreRAPayload);
+      return Result;
+    }
   }
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   if (const auto* Dest = snapshot_cold_destination(); Dest && !Dest->empty()) {

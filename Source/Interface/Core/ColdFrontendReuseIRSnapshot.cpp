@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MIT
+#include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
+
+#include <FEXCore/IR/IR.h>
+#include <Interface/IR/IntrusiveIRList.h>
+
+#include <cstring>
+#include <new>
+
+namespace Wafex::GuestIR {
+namespace {
+
+struct SnapshotPayloadHeader {
+  uint32_t Magic {0};
+  uint32_t Version {0};
+  uint32_t Flags {0}; // bit 0: WasPostRA, bit 1: HasTrailingPartialInsn
+  uint32_t Reserved {0};
+  uint32_t DataSize {0};
+  uint32_t ListSize {0};
+  uint32_t DecodedInstructions {0};
+  uint32_t DecodedBytes {0};
+  uint64_t ExactExceptionBoundaryPC {0};
+  uint64_t PageAuthFlags {0};
+  uint64_t CodePageEpoch {0};
+  uint64_t SessionId {0};
+};
+static_assert(sizeof(SnapshotPayloadHeader) == 64U);
+
+constexpr uint32_t kFlagWasPostRA = 1U << 0;
+constexpr uint32_t kFlagHasTrailingPartialInsn = 1U << 1;
+
+CapturedIRListSnapshot::AlignedBuffer AllocateAlignedCopy(const void* Src, size_t Size) {
+  if (!Src || Size == 0U) {
+    return {};
+  }
+  uint8_t* Raw = static_cast<uint8_t*>(
+      ::operator new[](Size, std::align_val_t{CapturedIRListSnapshot::kBufferAlignment}, std::nothrow));
+  if (!Raw) {
+    return {};
+  }
+  std::memcpy(Raw, Src, Size);
+  return CapturedIRListSnapshot::AlignedBuffer(Raw);
+}
+
+bool ValidateBufferGeometry(uintptr_t DataPtr, size_t DataSize,
+                            uintptr_t ListPtr, size_t ListSize) noexcept {
+  if (DataPtr == 0U || ListPtr == 0U) {
+    return false;
+  }
+  if (DataSize == 0U || DataSize > CapturedIRListSnapshot::kMaxDataBytes) {
+    return false;
+  }
+  if (ListSize < (sizeof(FEXCore::IR::OrderedNode) * 2U) ||
+      ListSize > CapturedIRListSnapshot::kMaxListBytes) {
+    return false;
+  }
+  if ((ListSize % sizeof(FEXCore::IR::OrderedNode)) != 0U) {
+    return false;
+  }
+  if ((ListPtr % alignof(FEXCore::IR::OrderedNode)) != 0U) {
+    return false;
+  }
+  if ((DataPtr % alignof(FEXCore::IR::IROp_Header)) != 0U) {
+    return false;
+  }
+  return true;
+}
+
+} // namespace
+
+bool CapturedIRListSnapshot::IsValid() const noexcept {
+  return ValidateBufferGeometry(
+      reinterpret_cast<uintptr_t>(Data.get()), DataSize,
+      reinterpret_cast<uintptr_t>(ListData.get()), ListSize);
+}
+
+FEXCore::IR::IRListView CapturedIRListSnapshot::RestoreIRListView() const {
+  return FEXCore::IR::IRListView(
+      static_cast<void*>(Data.get()),
+      static_cast<void*>(ListData.get()),
+      DataSize,
+      ListSize);
+}
+
+bool CapturedIRListSnapshot::CaptureIRListView(const FEXCore::IR::IRListView& IRView,
+                                               const ColdFrontendSnapshotMeta& Meta,
+                                               CapturedIRListSnapshot& OutSnapshot) {
+  const uintptr_t SrcData = IRView.GetData();
+  const size_t SrcDataSize = IRView.GetDataSize();
+  const uintptr_t SrcList = IRView.GetListData();
+  const size_t SrcListSize = IRView.GetListSize();
+
+  if (!ValidateBufferGeometry(SrcData, SrcDataSize, SrcList, SrcListSize)) {
+    return false;
+  }
+
+  AlignedBuffer DataCopy = AllocateAlignedCopy(reinterpret_cast<const void*>(SrcData), SrcDataSize);
+  AlignedBuffer ListCopy = AllocateAlignedCopy(reinterpret_cast<const void*>(SrcList), SrcListSize);
+  if (!DataCopy || !ListCopy) {
+    return false;
+  }
+
+  CapturedIRListSnapshot Tmp;
+  Tmp.Data = std::move(DataCopy);
+  Tmp.DataSize = SrcDataSize;
+  Tmp.ListData = std::move(ListCopy);
+  Tmp.ListSize = SrcListSize;
+  Tmp.WasPostRA = IRView.PostRA();
+  Tmp.DecodedInstructions = Meta.DecodedInstructions;
+  Tmp.DecodedBytes = Meta.DecodedBytes;
+  Tmp.ExactExceptionBoundaryPC = Meta.ExactExceptionBoundaryPC;
+  Tmp.PageAuthFlags = Meta.PageAuthFlags;
+  Tmp.HasTrailingPartialInsn = Meta.HasTrailingPartialInsn;
+  Tmp.CodePageEpoch = Meta.CodePageEpoch;
+  Tmp.SessionId = Meta.SessionId;
+
+  OutSnapshot = std::move(Tmp);
+  return true;
+}
+
+bool CapturedIRListSnapshot::SerializePayload(std::vector<uint8_t>& OutPayload) const {
+  if (!IsValid()) {
+    return false;
+  }
+  SnapshotPayloadHeader Hdr {};
+  Hdr.Magic = kPayloadMagic;
+  Hdr.Version = kPayloadVersion;
+  Hdr.Flags = (WasPostRA ? kFlagWasPostRA : 0U) |
+              (HasTrailingPartialInsn ? kFlagHasTrailingPartialInsn : 0U);
+  Hdr.DataSize = static_cast<uint32_t>(DataSize);
+  Hdr.ListSize = static_cast<uint32_t>(ListSize);
+  Hdr.DecodedInstructions = DecodedInstructions;
+  Hdr.DecodedBytes = DecodedBytes;
+  Hdr.ExactExceptionBoundaryPC = ExactExceptionBoundaryPC;
+  Hdr.PageAuthFlags = PageAuthFlags;
+  Hdr.CodePageEpoch = CodePageEpoch;
+  Hdr.SessionId = SessionId;
+
+  const size_t Total = sizeof(Hdr) + DataSize + ListSize;
+  OutPayload.resize(Total);
+  std::memcpy(OutPayload.data(), &Hdr, sizeof(Hdr));
+  std::memcpy(OutPayload.data() + sizeof(Hdr), Data.get(), DataSize);
+  std::memcpy(OutPayload.data() + sizeof(Hdr) + DataSize, ListData.get(), ListSize);
+  return true;
+}
+
+bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payload,
+                                                CapturedIRListSnapshot& OutSnapshot) {
+  if (Payload.size() < sizeof(SnapshotPayloadHeader)) {
+    return false;
+  }
+  SnapshotPayloadHeader Hdr {};
+  std::memcpy(&Hdr, Payload.data(), sizeof(Hdr));
+  if (Hdr.Magic != kPayloadMagic || Hdr.Version != kPayloadVersion || Hdr.Reserved != 0U) {
+    return false;
+  }
+  if ((Hdr.Flags & ~(kFlagWasPostRA | kFlagHasTrailingPartialInsn)) != 0U) {
+    return false;
+  }
+  const size_t DataLen = static_cast<size_t>(Hdr.DataSize);
+  const size_t ListLen = static_cast<size_t>(Hdr.ListSize);
+  if (DataLen == 0U || DataLen > kMaxDataBytes ||
+      ListLen < (sizeof(FEXCore::IR::OrderedNode) * 2U) || ListLen > kMaxListBytes ||
+      (ListLen % sizeof(FEXCore::IR::OrderedNode)) != 0U) {
+    return false;
+  }
+  if (Payload.size() != sizeof(Hdr) + DataLen + ListLen) {
+    return false;
+  }
+
+  AlignedBuffer DataCopy = AllocateAlignedCopy(Payload.data() + sizeof(Hdr), DataLen);
+  AlignedBuffer ListCopy = AllocateAlignedCopy(Payload.data() + sizeof(Hdr) + DataLen, ListLen);
+  if (!DataCopy || !ListCopy) {
+    return false;
+  }
+
+  CapturedIRListSnapshot Tmp;
+  Tmp.Data = std::move(DataCopy);
+  Tmp.DataSize = DataLen;
+  Tmp.ListData = std::move(ListCopy);
+  Tmp.ListSize = ListLen;
+  Tmp.WasPostRA = (Hdr.Flags & kFlagWasPostRA) != 0U;
+  Tmp.HasTrailingPartialInsn = (Hdr.Flags & kFlagHasTrailingPartialInsn) != 0U;
+  Tmp.DecodedInstructions = Hdr.DecodedInstructions;
+  Tmp.DecodedBytes = Hdr.DecodedBytes;
+  Tmp.ExactExceptionBoundaryPC = Hdr.ExactExceptionBoundaryPC;
+  Tmp.PageAuthFlags = Hdr.PageAuthFlags;
+  Tmp.CodePageEpoch = Hdr.CodePageEpoch;
+  Tmp.SessionId = Hdr.SessionId;
+
+  // Verify the restored IR header agrees with the recorded WasPostRA bit
+  // so callers can never relabel Pre-RA IR as Post-RA or vice versa.
+  if (!Tmp.IsValid()) {
+    return false;
+  }
+  const auto Restored = Tmp.RestoreIRListView();
+  if (Restored.GetHeader() == nullptr || Restored.PostRA() != Tmp.WasPostRA) {
+    return false;
+  }
+
+  OutSnapshot = std::move(Tmp);
+  return true;
+}
+
+bool CapturedIRListSnapshot::CaptureToArtifact(const FEXCore::IR::IRListView& IRView,
+                                               const ColdFrontendSnapshotMeta& Meta,
+                                               ColdFrontendArtifact& OutArtifact) {
+  CapturedIRListSnapshot Snap;
+  if (!CaptureIRListView(IRView, Meta, Snap)) {
+    return false;
+  }
+  std::vector<uint8_t> Payload;
+  if (!Snap.SerializePayload(Payload)) {
+    return false;
+  }
+  OutArtifact.DecodedInstructions = Snap.DecodedInstructions;
+  OutArtifact.DecodedBytes = Snap.DecodedBytes;
+  OutArtifact.ExactExceptionBoundaryPC = Snap.ExactExceptionBoundaryPC;
+  OutArtifact.PageAuthFlags = Snap.PageAuthFlags;
+  OutArtifact.HasTrailingPartialInsn = Snap.HasTrailingPartialInsn;
+  OutArtifact.WasPostRA = Snap.WasPostRA;
+  OutArtifact.Payload = std::move(Payload);
+  return true;
+}
+
+bool CapturedIRListSnapshot::RestoreFromArtifact(const ColdFrontendArtifact& Artifact,
+                                                 CapturedIRListSnapshot& OutSnapshot) {
+  CapturedIRListSnapshot Tmp;
+  if (!DeserializePayload(Artifact.Payload, Tmp)) {
+    return false;
+  }
+  if (Tmp.WasPostRA != Artifact.WasPostRA ||
+      Tmp.PageAuthFlags != Artifact.PageAuthFlags ||
+      Tmp.DecodedInstructions != Artifact.DecodedInstructions ||
+      Tmp.DecodedBytes != Artifact.DecodedBytes ||
+      Tmp.ExactExceptionBoundaryPC != Artifact.ExactExceptionBoundaryPC ||
+      Tmp.HasTrailingPartialInsn != Artifact.HasTrailingPartialInsn) {
+    return false;
+  }
+  OutSnapshot = std::move(Tmp);
+  return true;
+}
+
+} // namespace Wafex::GuestIR

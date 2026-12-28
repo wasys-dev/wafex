@@ -48,8 +48,18 @@ struct IRPassTelemetry {
   bool ShortCircuitedBeforeRA {false};
   bool PreRAHookInvoked {false};
   bool PreRAHookAccepted {false};
+  bool ReusedFrontendIR {false};
   uint32_t FrontendDecodeCount {0};
   uint32_t RARunCount {0};
+};
+
+class ColdFrontendReuseCache;
+
+struct PreRACir3ModeOptions {
+  bool Enabled {false};
+  bool CodePageWritable {false};
+  bool ReadOnlyMemory {false};
+  bool HasTrapFlag {false};
 };
 
 struct PreRAColdProbeResult {
@@ -73,6 +83,8 @@ struct GuestIRCompileResult {
   std::vector<uint8_t> WasmModuleBytes;
   bool ShortCircuitedBeforeRA {false};
   std::vector<uint8_t> PreRAPayloadBytes;
+  std::string PreRARejectReason;
+  std::string PreRARejectOpName;
   IRPassTelemetry Telemetry {};
 };
 
@@ -119,6 +131,17 @@ public:
   // with non-empty PayloadBytes short-circuits before RA; returning
   // Accepted=false continues straight into RA with zero re-decode.
   void SetPreRAColdProbe(PreRAColdProbeFn Hook, void* UserData = nullptr) noexcept;
+
+  // Opt-in (default OFF) built-in Pre-RA CIR3 export mode using
+  // Wafex::ColdIR::ExportPreRAToCIR3 inside the boundary-guarded Pre-RA hook.
+  void SetPreRACir3Mode(const PreRACir3ModeOptions& Options) noexcept;
+
+  // Opt-in (default OFF) ColdFrontendReuseCache attachment for storing verified
+  // single-block fallback artifacts on Pre-RA decline (exact-match, one-shot).
+  void SetColdFrontendReuseCache(ColdFrontendReuseCache* Cache,
+                                 uint64_t SessionId = 1u,
+                                 uint64_t CodePageEpoch = 1u,
+                                 uint64_t PageAuthFlags = 1u) noexcept;
 
   GuestIRCompileResult CompileRegion(
       FEXCore::GuestArch Arch,
