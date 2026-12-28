@@ -49,16 +49,16 @@ struct MemState {
 
 int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
   auto* M = static_cast<MemState*>(Ctx);
-  if (!M || !M->AllowRead || Addr < M->Base) return 0;
+  if (!M || !M->AllowRead || Addr < M->Base) return -1;
   const uint64_t Off = Addr - M->Base;
-  if (Off + Width > M->Data.size()) return 0;
+  if (Off + Width > M->Data.size()) return -1;
   uint64_t V = 0;
   std::memcpy(&V, M->Data.data() + Off, Width);
   *OutVal = V;
-  return 1;
+  return 0;
 }
-int MemProbeWrite(void*, uint64_t, uint8_t) { return 0; }
-int MemWrite(void*, uint64_t, uint8_t, uint64_t) { return 0; }
+int MemProbeWrite(void*, uint64_t, uint8_t) { return -1; }
+int MemWrite(void*, uint64_t, uint8_t, uint64_t) { return -1; }
 
 WafexColdIR2BResult ExecCir3(const std::vector<uint8_t>& Bytes,
                              uint64_t EntryRIP,
@@ -178,7 +178,11 @@ void AssertDiffMatch(const char* Name,
                  (unsigned long long)PreRes.next_rip, (unsigned long long)PostRes.next_rip);
     std::exit(1);
   }
-  CHECK(PreRes.status == ExpStatus);
+  if (PreRes.status != ExpStatus) {
+    std::fprintf(stderr, "STATUS MISMATCH on %s: got=%u exp=%u rc=%d\n",
+                 Name, PreRes.status, ExpStatus, PreRc);
+    std::exit(1);
+  }
   if (ExpStatus == WAFEX_CIR3_OK) {
     CHECK(PreRc == 1);
     CHECK(PreRes.next_rip == ExpNextRip);
