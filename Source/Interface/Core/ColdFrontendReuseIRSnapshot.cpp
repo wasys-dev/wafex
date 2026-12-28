@@ -871,6 +871,7 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   N.Page2SpanSliced = false;
   N.Page1SpanOffset = 0U;
   N.Page2SpanOffset = 0U;
+  N.InsertSeq = 0ULL;
   N.BytesHash = 0ULL;
   N.Page2BytesHash = 0ULL;
   auto& D = N.Data;
@@ -1279,6 +1280,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   Slots_[Target].Page2BytesHash = (StorePage2Len > 0U)
       ? ColdFrontendReuseCache::HashGuestBytes64(StorePage2Ptr, StorePage2Len)
       : 0ULL;
+  Slots_[Target].InsertSeq = NextInsertSeq_++;
 
   Dst.MetaView.DecodedInstructions = Dst.Snapshot.DecodedInstructions;
   Dst.MetaView.DecodedBytes = Dst.Snapshot.DecodedBytes;
@@ -1725,17 +1727,30 @@ struct ValidatedPortableEntry {
 } // namespace
 
 bool ColdProbeFallbackReuseSession::ExportBatch(std::vector<uint8_t>& OutBlob) const {
+  return ExportBatchSince(0ULL, OutBlob, nullptr);
+}
+
+bool ColdProbeFallbackReuseSession::ExportBatchSince(uint64_t SinceSeq,
+                                                     std::vector<uint8_t>& OutBlob,
+                                                     uint64_t* OutMaxSeq) const {
   OutBlob.clear();
+  if (OutMaxSeq) {
+    *OutMaxSeq = SinceSeq;
+  }
   if (ActiveCount_ > kMaxPortableBatchEntries) {
     return false;
   }
-  // Compute exact total payload size first (single output allocation).
+  // Compute exact total payload size first (zero allocs when OutBlob capacity suffices).
   size_t PayloadSize = 0U;
   uint32_t EntryCount = 0U;
+  uint64_t MaxSeq = SinceSeq;
   for (uint32_t Idx = Tail_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Prev) {
     const auto& N = Slots_[Idx];
     const auto& S = N.Data.Snapshot;
-    if (!N.Active || !S.IsValid() || !S.CompactStorage) {
+    if (!N.Active || N.InsertSeq <= SinceSeq) {
+      continue;
+    }
+    if (!S.IsValid() || !S.CompactStorage) {
       return false;
     }
     const size_t EntryBytes =
@@ -1748,6 +1763,9 @@ bool ColdProbeFallbackReuseSession::ExportBatch(std::vector<uint8_t>& OutBlob) c
       return false;
     }
     PayloadSize += EntryBytes;
+    if (N.InsertSeq > MaxSeq) {
+      MaxSeq = N.InsertSeq;
+    }
     ++EntryCount;
   }
 
@@ -1756,6 +1774,9 @@ bool ColdProbeFallbackReuseSession::ExportBatch(std::vector<uint8_t>& OutBlob) c
   // Export LRU -> MRU so sequential import naturally restores MRU -> LRU order.
   for (uint32_t Idx = Tail_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Prev) {
     const auto& N = Slots_[Idx];
+    if (!N.Active || N.InsertSeq <= SinceSeq) {
+      continue;
+    }
     const auto& K = N.Data.Key;
     const auto& S = N.Data.Snapshot;
     PortableEntryHeader EH {};
@@ -1834,7 +1855,17 @@ bool ColdProbeFallbackReuseSession::ExportBatch(std::vector<uint8_t>& OutBlob) c
   BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(
       OutBlob.data() + sizeof(PortableBatchHeader), PayloadSize);
   std::memcpy(OutBlob.data(), &BH, sizeof(BH));
+  if (OutMaxSeq) {
+    *OutMaxSeq = MaxSeq;
+  }
   return true;
+}
+
+bool ColdProbeFallbackReuseSession::ImportBatchMerge(const uint8_t* Data,
+                                                     size_t Size,
+                                                     size_t* OutMergedCount,
+                                                     uint64_t OverrideSessionId) {
+  return ImportBatch(Data, Size, OutMergedCount, OverrideSessionId);
 }
 
 bool ColdProbeFallbackReuseSession::ImportBatch(const std::vector<uint8_t>& Blob,
@@ -2187,6 +2218,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     Slots_[Target].Page2SpanOffset = EH.Page2SpanOffset;
     Slots_[Target].BytesHash = EH.BytesHash;
     Slots_[Target].Page2BytesHash = EH.Page2BytesHash;
+    Slots_[Target].InsertSeq = NextInsertSeq_++;
 
     Dst.MetaView.DecodedInstructions = S.DecodedInstructions;
     Dst.MetaView.DecodedBytes = S.DecodedBytes;

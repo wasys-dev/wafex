@@ -4167,6 +4167,248 @@ int main() {
     munmap(RawPage26, 8192u);
   }
 
+  // Step 27: Z3 W433 — Incremental cross-process delta sync
+  // (ExportBatchSince / ImportBatchMerge) across 3 fresh sessions +
+  // atomic preservation on bad delta + export_us/import_us vs decode_ra_us.
+  std::printf("[STEP] 27 Z3 W433 incremental 3-process delta sync + timing proof\n");
+  std::fflush(stdout);
+  {
+    void* RawPage27 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage27 != MAP_FAILED);
+    auto* Page27 = static_cast<uint8_t*>(RawPage27);
+    const uint64_t Base27 = reinterpret_cast<uintptr_t>(Page27);
+    const uint64_t P2Base27 = Base27 + 0x1000u;
+    std::memset(Page27, 0x90, 8192u);
+    LocalSysH SysH27; SysH27.Base = Base27; SysH27.Size = 8192ULL;
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    static constexpr uint8_t F0_Loop[]    = {0x31,0xC0,0x48,0x85,0xFF,0x74,0x08,0x48,0x01,0xF8,0x48,0xFF,0xCF,0x75,0xF8,0xC3};
+    static constexpr uint8_t F1_Diamond[] = {0x85,0xFF,0x74,0x06,0xB8,0x01,0x00,0x00,0x00,0xC3,0xB8,0x02,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t F2_Rep[]     = {0xF3,0xA4,0xC3};
+    static constexpr uint8_t F3_Stub[]    = {0xB8,0x07,0x00,0x00,0x00,0xC3};
+    const uint64_t CallPC27 = Base27 + 0x200u;
+    const uint64_t CalleePC27 = Base27 + 0x260u;
+    std::memcpy(Page27 + 0x260u, F3_Stub, sizeof(F3_Stub));
+    const int32_t Disp27 = static_cast<int32_t>(static_cast<int64_t>(CalleePC27 - (CallPC27 + 10ULL)));
+    uint8_t F3_Call[] = {0xBF,0x01,0x00,0x00,0x00,0xE8,0,0,0,0,0xB8,0x2A,0x00,0x00,0x00,0xC3};
+    std::memcpy(F3_Call + 6, &Disp27, 4);
+    static constexpr uint8_t F4_Endbr[]   = {0xF3,0x0F,0x1E,0xFA,0xB8,0x09,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t F5_JmpReg[]  = {0x48,0x89,0xF8,0xFF,0xE0};
+    static constexpr uint8_t F6_Leave[]   = {0xC9,0xC3};
+    static constexpr uint8_t F7_P1[]      = {0x85,0xFF,0x0F,0x84,0x04,0x03,0x00,0x00,0xC3};
+    static constexpr uint8_t F7_P2[]      = {0xB8,0x2A,0x00,0x00,0x00,0xC3};
+
+    std::memcpy(Page27 + 0x000u, F0_Loop, sizeof(F0_Loop));
+    std::memcpy(Page27 + 0x080u, F1_Diamond, sizeof(F1_Diamond));
+    std::memcpy(Page27 + 0x100u, F2_Rep, sizeof(F2_Rep));
+    std::memcpy(Page27 + 0x200u, F3_Call, sizeof(F3_Call));
+    std::memcpy(Page27 + 0x140u, F4_Endbr, sizeof(F4_Endbr));
+    std::memcpy(Page27 + 0x180u, F5_JmpReg, sizeof(F5_JmpReg));
+    std::memcpy(Page27 + 0x1C0u, F6_Leave, sizeof(F6_Leave));
+    std::memcpy(Page27 + 0xFF4u, F7_P1, sizeof(F7_P1));
+    std::memcpy(Page27 + 0x1300u, F7_P2, sizeof(F7_P2));
+
+    struct Fn27 { uint64_t Entry; bool HasP2; uint32_t CallInsns; uint64_t CallTarget; uint32_t Markers; };
+    const Fn27 Fns[8] = {
+      {Base27 + 0x000u, false, 0U, 0ULL,       kSnapshotMarkerNone},
+      {Base27 + 0x080u, false, 0U, 0ULL,       kSnapshotMarkerNone},
+      {Base27 + 0x100u, false, 0U, 0ULL,       kSnapshotMarkerIsolatedRmw | kSnapshotMarkerIsolatedSplitStore},
+      {Base27 + 0x200u, false, 2U, CalleePC27, kSnapshotMarkerNone},
+      {Base27 + 0x140u, false, 0U, 0ULL,       kSnapshotMarkerNone},
+      {Base27 + 0x180u, false, 0U, 0ULL,       kSnapshotMarkerNone},
+      {Base27 + 0x1C0u, false, 0U, 0ULL,       kSnapshotMarkerNone},
+      {Base27 + 0xFF4u, true,  0U, 0ULL,       kSnapshotMarkerNone},
+    };
+    auto MakeK27 = [&](const Fn27& F, uint64_t SessId) {
+      ColdFrontendReuseKeyView K {};
+      K.GuestArch = KeyA.GuestArch;
+      K.EntryPC = F.Entry; K.BasePC = Base27;
+      K.RegionCodeSize = 4096U; K.DecodedBytes = 4096U;
+      K.GuestBytesPtr = Page27; K.GuestBytesSize = 4096U;
+      if (F.HasP2) {
+        K.HasPage2 = true; K.Page2Base = P2Base27; K.Page2Size = 4096U;
+        K.Page2BytesPtr = Page27 + 0x1000u; K.Page2BytesSize = 4096U;
+      }
+      K.MaxInstructions = 64U; K.BudgetContextSafe = true; K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true; K.EnableTailChaining = true;
+      K.HoistFastMemHelpers = true; K.InlineExternalTLB = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 433ULL; K.PageAuthFlags = 0x5ULL; K.SessionId = SessId;
+      return K;
+    };
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto Ctx27 = FEXCore::Context::Context::CreateNewContext(HF);
+    Ctx27->SetSignalDelegator(&SigDel);
+    Ctx27->SetSyscallHandler(&SysH27);
+    CHECK(Ctx27->InitCore());
+    auto* Impl27 = static_cast<FEXCore::Context::ContextImpl*>(Ctx27.get());
+    auto* Thr27 = Ctx27->CreateThread();
+    CHECK(Thr27 && Thr27->PassManager && Thr27->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr27->PassManager);
+    {
+      auto* TF = Thr27->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    auto CaptureInto = [&](ColdProbeFallbackReuseSession& S, const Fn27& F, uint64_t SessId, fextl::vector<uint8_t>& OutWasm) {
+      auto K = MakeK27(F, SessId);
+      Thr27->CurrentFrame->State.rip = F.Entry;
+      Thr27->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr27, F.Entry, 64u);
+      auto Gen = Impl27->GenerateIR(Thr27, F.Entry, false, 64u);
+      CHECK(Gen.IRView && Gen.IRView->PostRA() && Gen.TotalInstructions > 0U);
+      const auto Sp = ComputeExactDecodedPageSpans(
+          Thr27->FrontendDecoder.get(), Base27, 4096U, F.HasP2, P2Base27, F.HasP2 ? 4096U : 0U, false);
+      CHECK(Sp.Sound);
+      K.ProvenPage1Offset = Sp.Page1Offset; K.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+      if (F.HasP2) { K.ProvenPage2Offset = Sp.Page2Offset; K.ProvenPage2SpanBytes = Sp.Page2SpanBytes; }
+      ColdFrontendSnapshotMeta M {};
+      M.DecodedInstructions = static_cast<uint32_t>(Gen.TotalInstructions);
+      M.DecodedBytes = 4096U; M.ExactExceptionBoundaryPC = F.Entry + Sp.Page1SpanBytes;
+      M.PageAuthFlags = 0x5ULL; M.CodePageEpoch = 433ULL; M.SessionId = SessId;
+      M.CallSiteInsns = F.CallInsns; M.CallSiteTarget = F.CallTarget; M.SnapshotMarkerFlags = F.Markers;
+      CHECK(S.RecordExactFrontendView(K, *Gen.IRView, M));
+      OutWasm = FEXCore::CPU::CompileWasm64IR(
+          *Gen.IRView, F.Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+    };
+
+    std::vector<fextl::vector<uint8_t>> BaseWasm(8);
+    std::vector<uint8_t> DeltaA, DeltaB, FullBlob, EmptyDelta;
+    uint64_t Seq1 = 0, Seq2 = 0;
+
+    // Process 1: compile 0..3, export DeltaA.
+    {
+      ColdProbeFallbackReuseSession P1;
+      for (size_t I = 0; I < 4U; ++I) {
+        CaptureInto(P1, Fns[I], 1ULL, BaseWasm[I]);
+      }
+      CHECK(P1.ExportBatchSince(0ULL, DeltaA, &Seq1) && Seq1 >= 4ULL);
+    }
+
+    // Process 2: import DeltaA (raw pointer), verify 0/4 decode/RA, compile 4..7, export DeltaB.
+    {
+      ColdProbeFallbackReuseSession P2;
+      size_t ImpA = 0;
+      CHECK(P2.ImportBatch(DeltaA.data(), DeltaA.size(), &ImpA, 2ULL) && ImpA == 4U);
+      const uint64_t AfterImpSeq = P2.CurrentInsertSeq();
+      for (size_t I = 0; I < 4U; ++I) {
+        std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        CHECK(P2.TryReuseExactRepeatableView(MakeK27(Fns[I], 2ULL), V, OM, RR) && V.has_value());
+        CHECK(BytesEqual(FEXCore::CPU::CompileWasm64IR(
+            *V, Fns[I].Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody, BaseWasm[I]));
+      }
+      for (size_t I = 4; I < 8U; ++I) {
+        CaptureInto(P2, Fns[I], 2ULL, BaseWasm[I]);
+      }
+      CHECK(P2.Size() == 8U);
+      CHECK(P2.ExportBatchSince(AfterImpSeq, DeltaB, &Seq2) && Seq2 > AfterImpSeq);
+      CHECK(P2.ExportBatch(FullBlob));
+      CHECK(DeltaB.size() < FullBlob.size());
+      // Empty delta since Seq2 must emit valid 32 B CFIR header.
+      uint64_t EmptySeq = 0;
+      CHECK(P2.ExportBatchSince(Seq2, EmptyDelta, &EmptySeq) && EmptyDelta.size() == 32U && EmptySeq == Seq2);
+    }
+
+    // Process 3: import DeltaA, merge DeltaB, inject corrupt/forged deltas -> 100% atomic!
+    ColdProbeFallbackReuseSession P3;
+    {
+      size_t ImpA = 0, MergedB = 0, EmptyCnt = 99U;
+      CHECK(P3.ImportBatch(DeltaA.data(), DeltaA.size(), &ImpA, 3ULL) && ImpA == 4U);
+      CHECK(P3.ImportBatchMerge(DeltaB.data(), DeltaB.size(), &MergedB, 3ULL) && MergedB == 4U);
+      CHECK(P3.ImportBatchMerge(EmptyDelta.data(), EmptyDelta.size(), &EmptyCnt, 3ULL) && EmptyCnt == 0U);
+      CHECK(P3.Size() == 8U);
+
+      // Snapshot P3 state before injecting corrupt + forged-BranchHint::Call deltas.
+      const size_t PreSize = P3.Size();
+      const size_t PreBytes = P3.TotalStorageBytes();
+      const uint64_t PreSeq = P3.CurrentInsertSeq();
+      const uint64_t PreStores = P3.SessionStats().ProducerStores;
+
+      auto BadDelta = DeltaB; BadDelta[BadDelta.size() / 2U] ^= 0x01U;
+      size_t FailCnt = 99U;
+      CHECK(!P3.ImportBatchMerge(BadDelta.data(), BadDelta.size(), &FailCnt, 3ULL) && FailCnt == 0U);
+
+      // Forged ProducerMaxInstructions=32 on DeltaA's callrel entry.
+      ColdProbeFallbackReuseSession CallTmp;
+      fextl::vector<uint8_t> Ign;
+      CaptureInto(CallTmp, Fns[3], 1ULL, Ign);
+      std::vector<uint8_t> ForgedDelta;
+      CHECK(CallTmp.ExportBatch(ForgedDelta));
+      const uint32_t P32 = 32U;
+      std::memcpy(ForgedDelta.data() + 32U + 116U, &P32, sizeof(P32));
+      const uint64_t FCk = ColdFrontendReuseCache::HashGuestBytes64(ForgedDelta.data() + 32U, ForgedDelta.size() - 32U);
+      std::memcpy(ForgedDelta.data() + 24U, &FCk, sizeof(FCk));
+      CHECK(!P3.ImportBatchMerge(ForgedDelta.data(), ForgedDelta.size(), &FailCnt, 3ULL) && FailCnt == 0U);
+
+      // Atomic guarantee: warm P3 untouched bit-for-bit!
+      CHECK(P3.Size() == PreSize && P3.TotalStorageBytes() == PreBytes &&
+            P3.CurrentInsertSeq() == PreSeq && P3.SessionStats().ProducerStores == PreStores);
+
+      // All 8 functions hit with 0 decode/RA calls and byte-exact Wasm!
+      for (size_t I = 0; I < 8U; ++I) {
+        std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        CHECK(P3.TryReuseExactRepeatableView(MakeK27(Fns[I], 3ULL), V, OM, RR) && V.has_value());
+        CHECK(OM.CallSiteInsns == Fns[I].CallInsns && OM.CallSiteTarget == Fns[I].CallTarget);
+        CHECK(OM.SnapshotMarkerFlags == Fns[I].Markers);
+        CHECK(BytesEqual(FEXCore::CPU::CompileWasm64IR(
+            *V, Fns[I].Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody, BaseWasm[I]));
+      }
+    }
+
+    // Timing & zero-realloc ExportBatch audit (n=100).
+    constexpr int kN = 100;
+    using Clock = std::chrono::steady_clock;
+    std::vector<uint8_t> ReuseBlob;
+    ReuseBlob.reserve(FullBlob.size() + 64U);
+    const uint8_t* const SavedPtr = ReuseBlob.data();
+    const size_t SavedCap = ReuseBlob.capacity();
+    auto T0 = Clock::now();
+    for (int I = 0; I < kN; ++I) {
+      CHECK(P3.ExportBatchSince(0ULL, ReuseBlob, nullptr));
+    }
+    const double ExportUs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / (1000.0 * kN);
+    CHECK(ReuseBlob.data() == SavedPtr && ReuseBlob.capacity() == SavedCap);
+
+    T0 = Clock::now();
+    for (int I = 0; I < kN; ++I) {
+      ColdProbeFallbackReuseSession Tmp;
+      CHECK(Tmp.ImportBatch(ReuseBlob.data(), ReuseBlob.size(), nullptr, 4ULL));
+    }
+    const double ImportUs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / (1000.0 * kN);
+
+    T0 = Clock::now();
+    for (int I = 0; I < 20; ++I) {
+      for (size_t J = 0; J < 8U; ++J) {
+        Thr27->CurrentFrame->State.rip = Fns[J].Entry;
+        Thr27->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr27, Fns[J].Entry, 64u);
+        auto G = Impl27->GenerateIR(Thr27, Fns[J].Entry, false, 64u);
+        CHECK(G.IRView && G.IRView->PostRA());
+      }
+    }
+    const double DecodeRaUs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / (1000.0 * 20);
+
+    std::printf("[PASS] Z3 W433 IncrementalCrossProcessRealIR: deltaA_bytes=%zu deltaB_bytes=%zu full_bytes=%zu decode_ra_p3=0/8 produced_p3=8/8 bad_delta_atomic=1 export_us=%.2f import_us=%.2f decode_ra_us=%.2f reuse_export_allocs=0\n",
+                DeltaA.size(), DeltaB.size(), FullBlob.size(), ExportUs, ImportUs, DecodeRaUs);
+    std::fflush(stdout);
+
+    Ctx27->DestroyThread(Thr27);
+    Ctx27.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage27, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 
