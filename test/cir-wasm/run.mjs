@@ -13,9 +13,13 @@ assert(WebAssembly.Module.exports(load(trialPath)).some(e => e.name==='WafexProb
   'experimental compiler is missing WafexProbeColdSnapshot');
 assert(WebAssembly.Module.exports(load(trialPath)).some(e => e.name==='WafexProbeReadOnlyColdSnapshot'),
   'experimental compiler is missing WafexProbeReadOnlyColdSnapshot');
+assert(!WebAssembly.Module.exports(load(normalPath)).some(e => e.name==='WafexGetCirRelocationMaskV1'));
+let trial;
 const compiler = createSnapshotCompiler(load(trialPath), {
+  onReady(e) { trial = e; },
   dispatch:true, memoryProvider:'external', externalProfile:'general', mem32Table32:true,
 });
+assert.equal(trial.WafexGetCirRelocationMaskV1(), 0);
 const fixtures = [
   ['add', 0x400000n, '4889d84801c8c3', 3],
   ['lea', 0x400040n, '488d44b708c3', 2],
@@ -98,6 +102,26 @@ try {
   const pageBoundary = compiler.compile(0x400fffn, Uint8Array.of(0x48), 1, 8192,
     {coldTrial:true,coldProbe:true});
   assert.deepEqual(pageBoundary, {needPage:0x401000n}, 'NeedPage must win over cold-probe decline');
+  assert.equal(trial.WafexGetCirRelocationMaskV1(), 0);
+  for (const hex of ['4889d8', '488b03', '488d0413', 'eb12', '7408', '488d0511000000']) {
+    const input = Uint8Array.from(Buffer.from(hex, 'hex'));
+    const compile = pc => compiler.compile(pc, input, 1, 8192, {coldTrial:true,coldProbe:true});
+    const a = compile(0x401010n);
+    const mask = trial.WafexGetCirRelocationMaskV1();
+    console.log('CIR relocation proof', hex, mask);
+    if (hex === 'eb12' || hex === '7408') assert.equal(mask, 7);
+    if (hex === '488d0511000000') assert.equal(mask, 0);
+    if (!mask) continue;
+    assert([3,7].includes(mask));
+    const expected = Buffer.from(a.coldIR);
+    for (let i=0;i<3;i++) if (mask & (1<<i)) {
+      const off = 8 + 8*i;
+      expected.writeBigUInt64LE(expected.readBigUInt64LE(off) + 0x200000n, off);
+    }
+    const b = compile(0x601010n);
+    assert.equal(trial.WafexGetCirRelocationMaskV1(), mask);
+    assert.deepEqual(Buffer.from(b.coldIR), expected);
+  }
 
   // Only the Wasm-target FEX dispatcher emits the aligned-vector guard.
   // Check both the exported stream and its execution on a real Wasm engine.
