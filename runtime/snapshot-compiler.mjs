@@ -555,7 +555,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       const ptr = e.WafexColdFrontendBatchBuffer(snapshot.byteLength) >>> 0;
       assert(ptr > 0, 'WafexColdFrontendBatchBuffer peek alloc failed');
       bytes(ptr, snapshot.byteLength).set(snapshot);
-      const flags = (tailChaining?0x100:0) | (callMem32?0x200:0) | (callHoist?0x400:0) |
+      const flags = (hasMemory?2:+dispatch) | (tailChaining?0x100:0) | (callMem32?0x200:0) | (callHoist?0x400:0) |
         (callElideBudget?0x800:0) | (callMultiblock?0x1000:0) | (callInlineTlb?0x2000:0) |
         (callCompat32?0x4000:0);
       return BigInt(e.WafexColdFrontendPeekBranchPage(

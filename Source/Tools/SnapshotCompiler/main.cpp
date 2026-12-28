@@ -1188,7 +1188,8 @@ uint64_t cold_frontend_peek_branch_page(uint64_t entry_pc,
   q.DispatchMode = 0u;
   q.RegionKind = Wafex::GuestIR::FrontendRegionKind::MultiBlockJIT;
   q.CodePageEpoch = pre_ra_code_page_epoch;
-  q.PageAuthFlags = 0u;
+  const uint32_t mode = WafexSnapshotUnpackDispatchMode(dispatch_flags);
+  q.PageAuthFlags = (static_cast<uint64_t>(mode) << 1) | 16ULL;
   q.SessionId = pre_ra_session_id;
   uint64_t p2_base = 0ULL;
   return get_pre_ra_reuse_session().PeekRequiredBranchPagePC(q, p2_base) ? p2_base : 0ULL;
