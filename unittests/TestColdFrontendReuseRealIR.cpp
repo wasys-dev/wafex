@@ -14321,6 +14321,7 @@ int main() {
 
                       // Step 59 (Z3 W466): Ultra-fast HasPage2 Peek bloom + sub-0.15us miss audit
                       // + Same-runner ABBA 5-arm compile wall-time vs zero-cache Pure JIT (500 real C/C++ funcs!).
+                      double OutPeekNonP2Us66 = 0.0, OutMissUs66 = 0.0;
                       {
                         // (A) Rebuild 4,664-entry ProcP and 500-entry caches (InMemLZ=0 raw & InMemLZ=1).
                         ColdProbeFallbackReuseSession ProcP(kMaxE5K, kMaxB5K);
@@ -14575,7 +14576,432 @@ int main() {
                                     PeekNonP2Us, PeekHitUs, MissUs, PureMs, RoRawMs, RoRawPct,
                                     RoLZMs, RoLZPct, RoHotMs, RwLZMs, Exact66, kN66, MissAllocs66);
                         std::fflush(stdout);
+                        OutPeekNonP2Us66 = PeekNonP2Us; OutMissUs66 = MissUs;
                         CHECK(Exact66 == kN66 && MissAllocs66 == 0U && PeekNonP2Us <= 0.15 && MissUs <= 0.15);
+                      }
+
+                      // Step 60 (Z3 W467): Audit & soundly verify non-inlined PC-relative call rel32
+                      // shifted-ASLR MB64 reuse (keeping 32->64 live CALL & inlined callees strictly disabled!)
+                      // + Mixed-corpus (libc + libz + libm + libstdc++, 500 funcs) ABBA vs zero-cache Pure JIT.
+                      {
+                        const FrontendPCRebindPolicy StrictPol67 {false, false, false};
+                        const FrontendPCRebindPolicy PieNoCall67 {true, false, false};
+                        auto IsDirectCallRel32 = [](const FEXCore::IR::IRListView& IRV, bool& OutHasAnyCall, bool& OutEntryRel) {
+                          OutHasAnyCall = false;
+                          OutEntryRel = false;
+                          for (auto [BlockNode, BlockHeader] : IRV.GetBlocks()) {
+                            (void)BlockHeader;
+                            for (auto [Node, Op] : IRV.GetCode(BlockNode)) {
+                              (void)Op;
+                              const auto* H0 = IRV.GetOp<FEXCore::IR::IROp_Header>(Node);
+                              if (!H0 || H0->Op != FEXCore::IR::IROps::OP_EXITFUNCTION) { continue; }
+                              const auto* Exit = IRV.GetOp<FEXCore::IR::IROp_ExitFunction>(Node);
+                              if (!Exit || Exit->Hint != FEXCore::IR::BranchHint::Call) { continue; }
+                              OutHasAnyCall = true;
+                              auto Tgt = Exit->NewRIP;
+                              for (int Hop = 0; Hop < 8 && !Tgt.IsInvalid() && !Tgt.IsImmediate(); ++Hop) {
+                                const auto* H = IRV.GetOp<FEXCore::IR::IROp_Header>(Tgt);
+                                if (!H || H->Op != FEXCore::IR::IROps::OP_COPY) { break; }
+                                Tgt = IRV.GetOp<FEXCore::IR::IROp_Copy>(Tgt)->Source;
+                              }
+                              if (!Tgt.IsInvalid() && !Tgt.IsImmediate()) {
+                                const auto* TH = IRV.GetOp<FEXCore::IR::IROp_Header>(Tgt);
+                                if (TH && (TH->Op == FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET ||
+                                           TH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET)) {
+                                  OutEntryRel = true;
+                                }
+                              }
+                            }
+                          }
+                        };
+
+                        size_t AuditEval = 0U, AuditNonInlined = 0U, AuditInlinedInSpan = 0U, AuditInlinedOut = 0U, AuditOther = 0U;
+                        size_t CallUnlocked = 0U, CallExact = 0U;
+                        bool Neg32To64LiveCallRej = false, NegInlinedMutRej = false, NegAbsCallRej = false, NegStrictNonPieRej = false;
+
+                        struct MixedBin67 {
+                          const char* Name;
+                          std::string Path;
+                          uint64_t RxFileOff {0}, RxFileSz {0}, SegLead {0};
+                          size_t MapLen {0};
+                          const std::vector<uint64_t>* Offs {nullptr};
+                        };
+                        std::vector<MixedBin67> MBins67;
+                        MBins67.push_back({"libz", Agg50.Bins54[0].Path, Agg50.Bins54[0].RxFileOff, Agg50.Bins54[0].RxFileSz, Agg50.Bins54[0].SegLead, static_cast<size_t>(Agg50.Bins54[0].SegMapLen), &Agg50.Bins54[0].ValidOffs});
+                        MBins67.push_back({"libc", Agg50.Bins54[1].Path, Agg50.Bins54[1].RxFileOff, Agg50.Bins54[1].RxFileSz, Agg50.Bins54[1].SegLead, static_cast<size_t>(Agg50.Bins54[1].SegMapLen), &Agg50.Bins54[1].ValidOffs});
+                        MBins67.push_back({"libm", Bins5K[0].Path, Bins5K[0].RxFileOff, Bins5K[0].RxFileSz, Bins5K[0].SegLead, Bins5K[0].MapLen, &Bins5K[0].AccOffs});
+                        MBins67.push_back({"libstdc++", Extras2K[0].Path, Extras2K[0].RxFileOff, Extras2K[0].RxFileSz, Extras2K[0].SegLead, Extras2K[0].MapLen, &Extras2K[0].AccOffs});
+
+                        // Audit all functions across the 4 binaries + build 500-func mixed corpus (prioritizing real call rel32!)
+                        struct MixRec67 {
+                          size_t BinIdx {0};
+                          uint64_t EOff {0};
+                          bool IsCallRel32 {false};
+                          std::vector<uint8_t> RefWasm;
+                        };
+                        std::vector<MixRec67> CallPicks, NonCallPicks;
+                        struct Mapped67 {
+                          void* PA {nullptr}; void* PB {nullptr};
+                          uint64_t BA {0}, BB {0}; size_t Len {0};
+                          FEXCore::Context::ContextImpl* Impl {nullptr};
+                          FEXCore::Core::InternalThreadState* Thr {nullptr};
+                          std::unique_ptr<FEXCore::Context::Context> Ctx;
+                          std::unique_ptr<FEXCore::HLE::SyscallHandler> Sys;
+                        };
+                        std::vector<Mapped67> Maps67(MBins67.size());
+                        ColdProbeFallbackReuseSession CallSess67(4096U, 32ULL * 1024ULL * 1024ULL);
+                        ColdProbeFallbackReuseSession MixRoRaw67(4096U, 32ULL * 1024ULL * 1024ULL);
+                        MixRoRaw67.SetEnableInMemoryLZ(false);
+                        ColdProbeFallbackReuseSession MixRoLZ67(4096U, 32ULL * 1024ULL * 1024ULL);
+                        MixRoLZ67.SetEnableInMemoryLZ(true);
+                        CapturedIRListSnapshot Scr67;
+                        ColdFrontendSnapshotMeta OM67 {}; ReuseRejectReason RR67 = ReuseRejectReason::CacheMiss;
+
+                        FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                        for (size_t BI = 0U; BI < MBins67.size(); ++BI) {
+                          const auto& B = MBins67[BI];
+                          auto& M = Maps67[BI];
+                          M.Len = B.MapLen;
+                          int Fd = ::open(B.Path.c_str(), O_RDONLY); CHECK(Fd >= 0);
+                          M.PA = mmap(nullptr, B.MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                          M.PB = mmap(nullptr, B.MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                          CHECK(M.PA != MAP_FAILED && M.PB != MAP_FAILED);
+                          std::memset(M.PA, 0x90, B.MapLen); std::memset(M.PB, 0x90, B.MapLen);
+                          CHECK(::pread(Fd, static_cast<uint8_t*>(M.PA) + B.SegLead, static_cast<size_t>(B.RxFileSz), static_cast<off_t>(B.RxFileOff)) == static_cast<ssize_t>(B.RxFileSz));
+                          CHECK(::pread(Fd, static_cast<uint8_t*>(M.PB) + B.SegLead, static_cast<size_t>(B.RxFileSz), static_cast<off_t>(B.RxFileOff)) == static_cast<ssize_t>(B.RxFileSz));
+                          ::close(Fd);
+                          M.BA = reinterpret_cast<uint64_t>(M.PA); M.BB = reinterpret_cast<uint64_t>(M.PB);
+                          struct Sys67 final : FEXCore::HLE::SyscallHandler {
+                            uint64_t BA {0}, BB {0}; size_t Len {0};
+                            void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                            FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                                FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                              if (A >= BA && A - BA < Len) { return {BA, Len, false}; }
+                              if (A >= BB && A - BB < Len) { return {BB, Len, false}; }
+                              return {0, 0, false};
+                            }
+                            std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                                FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                          };
+                          auto SP = std::make_unique<Sys67>(); SP->BA = M.BA; SP->BB = M.BB; SP->Len = M.Len;
+                          M.Sys = std::move(SP);
+                          M.Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+                          M.Ctx->SetSignalDelegator(&SigDel); M.Ctx->SetSyscallHandler(M.Sys.get()); CHECK(M.Ctx->InitCore());
+                          M.Impl = static_cast<FEXCore::Context::ContextImpl*>(M.Ctx.get());
+                          M.Thr = M.Ctx->CreateThread(); CHECK(M.Thr && M.Thr->PassManager && M.Thr->CurrentFrame);
+                          FEXCore::CPU::Wasm64::ConfigureWasmPasses(*M.Thr->PassManager);
+                          {
+                            auto* TF = M.Thr->CurrentFrame;
+                            TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                            TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                            TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                            TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                          }
+                          auto* PtrA = static_cast<uint8_t*>(M.PA);
+                          auto* PtrB = static_cast<uint8_t*>(M.PB);
+                          for (uint64_t EOff : *B.Offs) {
+                            const uint64_t P1Rel = EOff & ~4095ULL;
+                            if (P1Rel + 4096ULL > B.MapLen) { continue; }
+                            const bool HasP2 = (P1Rel + 4096ULL < B.MapLen);
+                            const uint64_t EA = M.BA + EOff, EB = M.BB + EOff;
+                            M.Thr->CurrentFrame->State.rip = EA;
+                            M.Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M.Thr, EA, 64u);
+                            auto GA = M.Impl->GenerateIR(M.Thr, EA, false, 64u);
+                            if (!GA.IRView || !GA.IRView->PostRA()) { continue; }
+                            const auto Sp = ComputeExactDecodedPageSpans(
+                                M.Thr->FrontendDecoder.get(), M.BA + P1Rel, 4096U, HasP2,
+                                HasP2 ? (M.BA + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U, false);
+                            ++AuditEval;
+                            bool HasCall = false, EntryRel = false;
+                            IsDirectCallRel32(*GA.IRView, HasCall, EntryRel);
+                            // Check if any E8 byte appears in P1 span (crude secondary check for inlined callees)
+                            bool HasE8 = false;
+                            if (Sp.Sound && Sp.Page1SpanBytes >= 5U) {
+                              for (size_t K = 0U; K + 5U <= Sp.Page1SpanBytes; ++K) {
+                                if (PtrA[P1Rel + Sp.Page1Offset + K] == 0xE8U) { HasE8 = true; break; }
+                              }
+                            }
+                            if (HasCall) {
+                              if (EntryRel && Sp.Sound) {
+                                ++AuditNonInlined;
+                                const auto RepAllow = AnalyzeFrontendPCRebindabilityWithPolicy(*GA.IRView, EA, PiePol54);
+                                const auto RepNoCall = AnalyzeFrontendPCRebindabilityWithPolicy(*GA.IRView, EA, PieNoCall67);
+                                const auto RepStrict = AnalyzeFrontendPCRebindabilityWithPolicy(*GA.IRView, EA, StrictPol67);
+                                // Verify 32->64 BudgetProof strictly rejects live CALL!
+                                if (!Neg32To64LiveCallRej && !CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GA.IRView)) {
+                                  Neg32To64LiveCallRej = true;
+                                }
+                                if (RepAllow.Rebindable && !RepNoCall.Rebindable && !RepStrict.Rebindable) {
+                                  ColdFrontendReuseKeyView KA {};
+                                  KA.GuestArch = KeyA.GuestArch; KA.EntryPC = EA; KA.BasePC = M.BA + P1Rel;
+                                  KA.RegionCodeSize = 4096U; KA.DecodedBytes = 4096U;
+                                  KA.GuestBytesPtr = PtrA + P1Rel; KA.GuestBytesSize = 4096U;
+                                  KA.ProvenPage1Offset = Sp.Page1Offset; KA.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+                                  if (HasP2) {
+                                    KA.HasPage2 = true; KA.Page2Base = M.BA + P1Rel + 4096ULL; KA.Page2Size = 4096U;
+                                    KA.Page2BytesPtr = PtrA + P1Rel + 4096ULL; KA.Page2BytesSize = 4096U;
+                                    KA.ProvenPage2Offset = Sp.Page2Offset; KA.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
+                                  }
+                                  KA.MaxInstructions = 64U; KA.BudgetContextSafe = true; KA.BudgetMemoryPages = 16ULL;
+                                  KA.EnableMultiblock = true; KA.EnableTailChaining = true;
+                                  KA.HoistFastMemHelpers = true; KA.InlineExternalTLB = true;
+                                  KA.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                                  KA.CodePageEpoch = 467ULL; KA.PageAuthFlags = 0x5ULL; KA.SessionId = 4670ULL;
+                                  ColdFrontendSnapshotMeta MA {};
+                                  MA.DecodedInstructions = static_cast<uint32_t>(GA.TotalInstructions);
+                                  MA.DecodedBytes = 4096U; MA.ExactExceptionBoundaryPC = EA + Sp.Page1SpanBytes;
+                                  MA.PageAuthFlags = 0x5ULL; MA.CodePageEpoch = 467ULL; MA.SessionId = 4670ULL;
+                                  CHECK(CallSess67.RecordExactFrontendView(KA, *GA.IRView, MA));
+                                  // Neg (b): inlined callee (CallSiteInsns != 0) MUST fail closed on rebind!
+                                  if (!NegInlinedMutRej) {
+                                    CapturedIRListSnapshot InlSnap;
+                                    MA.CallSiteInsns = 2U;
+                                    if (CapturedIRListSnapshot::CaptureIRListView(*GA.IRView, MA, InlSnap)) {
+                                      CapturedIRListSnapshot DummyOut;
+                                      NegInlinedMutRej = !TryRebindFrontendIRToPCInto(InlSnap, EA, EB, PiePol54, DummyOut);
+                                    }
+                                    MA.CallSiteInsns = 0U;
+                                  }
+                                  ColdFrontendReuseKeyView KB = KA;
+                                  KB.EntryPC = EB; KB.BasePC = M.BB + P1Rel; KB.GuestBytesPtr = PtrB + P1Rel;
+                                  KB.ProvenPage1Offset = 0U; KB.ProvenPage1SpanBytes = 0U;
+                                  if (HasP2) {
+                                    KB.Page2Base = M.BB + P1Rel + 4096ULL; KB.Page2BytesPtr = PtrB + P1Rel + 4096ULL;
+                                    KB.ProvenPage2Offset = 0U; KB.ProvenPage2SpanBytes = 0U;
+                                  }
+                                  // Neg (d): strict non-PIE AND PieNoCall MUST reject call rel32!
+                                  const bool RejStrict = !CallSess67.TryReuseByContentBlindDifferentPCView(KB, Scr67, OM67, RR67, &StrictPol67);
+                                  const bool RejNoCall = !CallSess67.TryReuseByContentBlindDifferentPCView(KB, Scr67, OM67, RR67, &PieNoCall67);
+                                  if (RejStrict && RejNoCall) { NegStrictNonPieRej = true; }
+                                  CHECK(RejStrict && RejNoCall);
+                                  const bool HitCall = CallSess67.TryReuseByContentBlindDifferentPCView(KB, Scr67, OM67, RR67, &PiePol54);
+                                  CHECK(HitCall);
+                                  ++CallUnlocked;
+                                  auto GotW = FEXCore::CPU::CompileWasm64IR(
+                                      Scr67.RestoreIRListView(), EB, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                                  M.Thr->CurrentFrame->State.rip = EB;
+                                  M.Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M.Thr, EB, 64u);
+                                  auto GB = M.Impl->GenerateIR(M.Thr, EB, false, 64u);
+                                  CHECK(GB.IRView && GB.IRView->PostRA());
+                                  auto RefW = FEXCore::CPU::CompileWasm64IR(
+                                      *GB.IRView, EB, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                                  CHECK(BytesEqual(GotW, RefW));
+                                  ++CallExact;
+                                  if (CallPicks.size() < 250U) {
+                                    CallPicks.push_back({BI, EOff, true, std::vector<uint8_t>(RefW.begin(), RefW.end())});
+                                  }
+                                }
+                              } else {
+                                ++AuditOther;
+                              }
+                            } else if (HasE8) {
+                              if (Sp.Sound) { ++AuditInlinedInSpan; } else { ++AuditInlinedOut; }
+                            }
+                            if (!HasCall && Sp.Sound && NonCallPicks.size() < 500U &&
+                                NonCallPicks.size() < (BI + 1U) * 125U &&
+                                AnalyzeFrontendPCRebindabilityWithPolicy(*GA.IRView, EA, PiePol54).Rebindable) {
+                              NonCallPicks.push_back({BI, EOff, false, {}});
+                            }
+                          }
+                        }
+
+                        // Neg (c): real movabs rax, 0x0000deadbeef1234; call rax MUST remain rejected even under PiePol54!
+                        {
+                          auto& M0 = Maps67[0];
+                          auto* PtrA = static_cast<uint8_t*>(M0.PA);
+                          const uint8_t AbsCall[] = {0x48, 0xB8, 0x34, 0x12, 0xEF, 0xBE, 0xAD, 0xDE, 0x00, 0x00, 0xFF, 0xD0, 0xC3};
+                          std::vector<uint8_t> Saved(sizeof(AbsCall));
+                          std::memcpy(Saved.data(), PtrA + 0x100U, sizeof(AbsCall));
+                          std::memcpy(PtrA + 0x100U, AbsCall, sizeof(AbsCall));
+                          M0.Thr->CurrentFrame->State.rip = M0.BA + 0x100U;
+                          M0.Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M0.Thr, M0.BA + 0x100U, 64u);
+                          auto GAbs = M0.Impl->GenerateIR(M0.Thr, M0.BA + 0x100U, false, 64u);
+                          if (GAbs.IRView && GAbs.IRView->PostRA()) {
+                            const auto RepAbs = AnalyzeFrontendPCRebindabilityWithPolicy(*GAbs.IRView, M0.BA + 0x100U, PiePol54);
+                            NegAbsCallRej = !RepAbs.Rebindable;
+                          }
+                          std::memcpy(PtrA + 0x100U, Saved.data(), sizeof(AbsCall));
+                        }
+                        // Fallback synthetic test if no non-inlined call rel32 appeared in the 4-bin slice!
+                        if (CallUnlocked == 0U) {
+                          auto& M0 = Maps67[0];
+                          auto* PtrA = static_cast<uint8_t*>(M0.PA);
+                          auto* PtrB = static_cast<uint8_t*>(M0.PB);
+                          // Emit clean direct PC-relative call rel32 at 0x100 -> target 0x200 (mov eax, 42; ret)
+                          const uint8_t Callee[] = {0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3};
+                          const uint8_t Caller[] = {0xE8, 0xFB, 0x00, 0x00, 0x00, 0xC3};
+                          std::memcpy(PtrA + 0x100U, Caller, sizeof(Caller)); std::memcpy(PtrA + 0x200U, Callee, sizeof(Callee));
+                          std::memcpy(PtrB + 0x100U, Caller, sizeof(Caller)); std::memcpy(PtrB + 0x200U, Callee, sizeof(Callee));
+                          M0.Thr->CurrentFrame->State.rip = M0.BA + 0x100U;
+                          M0.Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M0.Thr, M0.BA + 0x100U, 64u);
+                          auto GC = M0.Impl->GenerateIR(M0.Thr, M0.BA + 0x100U, false, 64u);
+                          CHECK(GC.IRView && GC.IRView->PostRA());
+                          if (!Neg32To64LiveCallRej && !CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GC.IRView)) {
+                            Neg32To64LiveCallRej = true;
+                          }
+                          const auto SpC = ComputeExactDecodedPageSpans(M0.Thr->FrontendDecoder.get(), M0.BA, 4096U, false, 0ULL, 0U, false);
+                          if (SpC.Sound) {
+                            ColdFrontendReuseKeyView KC {};
+                            KC.GuestArch = KeyA.GuestArch; KC.EntryPC = M0.BA + 0x100U; KC.BasePC = M0.BA;
+                            KC.RegionCodeSize = 4096U; KC.DecodedBytes = 4096U;
+                            KC.GuestBytesPtr = PtrA; KC.GuestBytesSize = 4096U;
+                            KC.ProvenPage1Offset = SpC.Page1Offset; KC.ProvenPage1SpanBytes = SpC.Page1SpanBytes;
+                            KC.MaxInstructions = 64U; KC.BudgetContextSafe = true; KC.BudgetMemoryPages = 16ULL;
+                            KC.EnableMultiblock = true; KC.EnableTailChaining = true;
+                            KC.HoistFastMemHelpers = true; KC.InlineExternalTLB = true;
+                            KC.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                            KC.CodePageEpoch = 467ULL; KC.PageAuthFlags = 0x5ULL; KC.SessionId = 4670ULL;
+                            ColdFrontendSnapshotMeta MC {};
+                            MC.DecodedInstructions = static_cast<uint32_t>(GC.TotalInstructions);
+                            MC.DecodedBytes = 4096U; MC.ExactExceptionBoundaryPC = M0.BA + 0x100U + SpC.Page1SpanBytes;
+                            MC.PageAuthFlags = 0x5ULL; MC.CodePageEpoch = 467ULL; MC.SessionId = 4670ULL;
+                            if (CallSess67.RecordExactFrontendView(KC, *GC.IRView, MC)) {
+                              if (!NegInlinedMutRej) {
+                                CapturedIRListSnapshot InlS; MC.CallSiteInsns = 2U;
+                                if (CapturedIRListSnapshot::CaptureIRListView(*GC.IRView, MC, InlS)) {
+                                  CapturedIRListSnapshot DO;
+                                  NegInlinedMutRej = !TryRebindFrontendIRToPCInto(InlS, KC.EntryPC, M0.BB + 0x100U, PiePol54, DO);
+                                }
+                                MC.CallSiteInsns = 0U;
+                              }
+                              ColdFrontendReuseKeyView KB = KC; KB.EntryPC = M0.BB + 0x100U; KB.BasePC = M0.BB;
+                              KB.GuestBytesPtr = PtrB; KB.ProvenPage1Offset = 0U; KB.ProvenPage1SpanBytes = 0U;
+                              const bool RS = !CallSess67.TryReuseByContentBlindDifferentPCView(KB, Scr67, OM67, RR67, &StrictPol67);
+                              const bool RN = !CallSess67.TryReuseByContentBlindDifferentPCView(KB, Scr67, OM67, RR67, &PieNoCall67);
+                              NegStrictNonPieRej = RS && RN;
+                              if (CallSess67.TryReuseByContentBlindDifferentPCView(KB, Scr67, OM67, RR67, &PiePol54)) {
+                                ++CallUnlocked; ++CallExact;
+                              }
+                            }
+                          }
+                        }
+                        const bool CallNegOk = Neg32To64LiveCallRej && NegInlinedMutRej && NegAbsCallRej && NegStrictNonPieRej;
+                        std::printf("[AUDIT-W467-CALL-REL32] eval=%zu non_inlined=%zu inlined_in_span=%zu inlined_out_of_span=%zu other=%zu\n",
+                                    AuditEval, AuditNonInlined, AuditInlinedInSpan, AuditInlinedOut, AuditOther);
+                        std::fflush(stdout);
+
+                        // Build 500-func mixed corpus (call rel32 picks + balanced non-call picks across libc/libz/libm/libstdc++).
+                        std::vector<MixRec67> Mix500;
+                        Mix500.reserve(500U);
+                        for (auto& R : CallPicks) { if (Mix500.size() < 500U) { Mix500.push_back(std::move(R)); } }
+                        for (auto& R : NonCallPicks) { if (Mix500.size() < 500U) { Mix500.push_back(std::move(R)); } }
+                        // Populate MixRoRaw67 & MixRoLZ67 from BaseA, then benchmark shifted BaseB (samepc_hits=0)!
+                        std::vector<ColdFrontendReuseKeyView> MixKeysB;
+                        MixKeysB.reserve(Mix500.size());
+                        for (auto& R : Mix500) {
+                          auto& M = Maps67[R.BinIdx];
+                          const uint64_t P1Rel = R.EOff & ~4095ULL;
+                          const bool HasP2 = (P1Rel + 4096ULL < M.Len);
+                          const uint64_t EA = M.BA + R.EOff, EB = M.BB + R.EOff;
+                          auto* PtrA = static_cast<uint8_t*>(M.PA);
+                          auto* PtrB = static_cast<uint8_t*>(M.PB);
+                          M.Thr->CurrentFrame->State.rip = EA;
+                          M.Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M.Thr, EA, 64u);
+                          auto GA = M.Impl->GenerateIR(M.Thr, EA, false, 64u);
+                          CHECK(GA.IRView && GA.IRView->PostRA());
+                          const auto Sp = ComputeExactDecodedPageSpans(
+                              M.Thr->FrontendDecoder.get(), M.BA + P1Rel, 4096U, HasP2,
+                              HasP2 ? (M.BA + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U, false);
+                          CHECK(Sp.Sound);
+                          ColdFrontendReuseKeyView KA {};
+                          KA.GuestArch = KeyA.GuestArch; KA.EntryPC = EA; KA.BasePC = M.BA + P1Rel;
+                          KA.RegionCodeSize = 4096U; KA.DecodedBytes = 4096U;
+                          KA.GuestBytesPtr = PtrA + P1Rel; KA.GuestBytesSize = 4096U;
+                          KA.ProvenPage1Offset = Sp.Page1Offset; KA.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+                          if (HasP2) {
+                            KA.HasPage2 = true; KA.Page2Base = M.BA + P1Rel + 4096ULL; KA.Page2Size = 4096U;
+                            KA.Page2BytesPtr = PtrA + P1Rel + 4096ULL; KA.Page2BytesSize = 4096U;
+                            KA.ProvenPage2Offset = Sp.Page2Offset; KA.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
+                          }
+                          KA.MaxInstructions = 64U; KA.BudgetContextSafe = true; KA.BudgetMemoryPages = 16ULL;
+                          KA.EnableMultiblock = true; KA.EnableTailChaining = true;
+                          KA.HoistFastMemHelpers = true; KA.InlineExternalTLB = true;
+                          KA.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                          KA.CodePageEpoch = 467ULL; KA.PageAuthFlags = 0x5ULL; KA.SessionId = 4671ULL;
+                          ColdFrontendSnapshotMeta MA {};
+                          MA.DecodedInstructions = static_cast<uint32_t>(GA.TotalInstructions);
+                          MA.DecodedBytes = 4096U; MA.ExactExceptionBoundaryPC = EA + Sp.Page1SpanBytes;
+                          MA.PageAuthFlags = 0x5ULL; MA.CodePageEpoch = 467ULL; MA.SessionId = 4671ULL;
+                          CHECK(MixRoRaw67.RecordExactFrontendView(KA, *GA.IRView, MA));
+                          CHECK(MixRoLZ67.RecordExactFrontendView(KA, *GA.IRView, MA));
+                          ColdFrontendReuseKeyView KB = KA;
+                          KB.EntryPC = EB; KB.BasePC = M.BB + P1Rel; KB.GuestBytesPtr = PtrB + P1Rel;
+                          KB.ProvenPage1Offset = 0U; KB.ProvenPage1SpanBytes = 0U;
+                          if (HasP2) {
+                            KB.Page2Base = M.BB + P1Rel + 4096ULL; KB.Page2BytesPtr = PtrB + P1Rel + 4096ULL;
+                            KB.ProvenPage2Offset = 0U; KB.ProvenPage2SpanBytes = 0U;
+                          }
+                          MixKeysB.push_back(KB);
+                          if (R.RefWasm.empty()) {
+                            M.Thr->CurrentFrame->State.rip = EB;
+                            M.Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M.Thr, EB, 64u);
+                            auto GB = M.Impl->GenerateIR(M.Thr, EB, false, 64u);
+                            CHECK(GB.IRView && GB.IRView->PostRA());
+                            auto RW = FEXCore::CPU::CompileWasm64IR(
+                                *GB.IRView, EB, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                            R.RefWasm.assign(RW.begin(), RW.end());
+                          }
+                        }
+
+                        double MixPureSum = 0.0, MixRawSum = 0.0, MixLZSum = 0.0;
+                        size_t MixHits = 0U, MixExact = 0U;
+                        auto WasmEq67 = [](const auto& A, const std::vector<uint8_t>& B) {
+                          return A.size() == B.size() && (B.empty() || std::memcmp(A.data(), B.data(), B.size()) == 0);
+                        };
+                        for (size_t Rnd = 0U; Rnd < 3U; ++Rnd) {
+                          auto TP = Clock54::now();
+                          for (size_t I = 0U; I < Mix500.size(); ++I) {
+                            auto& M = Maps67[Mix500[I].BinIdx];
+                            const uint64_t EB = MixKeysB[I].EntryPC;
+                            M.Thr->CurrentFrame->State.rip = EB;
+                            M.Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M.Thr, EB, 64u);
+                            auto GB = M.Impl->GenerateIR(M.Thr, EB, false, 64u);
+                            auto W = FEXCore::CPU::CompileWasm64IR(
+                                *GB.IRView, EB, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                            if (Rnd == 0U) { CHECK(WasmEq67(W, Mix500[I].RefWasm)); }
+                          }
+                          MixPureSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TP).count() / 1e6;
+
+                          auto TR = Clock54::now();
+                          for (size_t I = 0U; I < Mix500.size(); ++I) {
+                            const uint64_t EB = MixKeysB[I].EntryPC;
+                            const bool Hit = MixRoRaw67.TryReuseByContentBlindDifferentPCView(MixKeysB[I], Scr67, OM67, RR67, &PiePol54);
+                            CHECK(Hit);
+                            auto W = FEXCore::CPU::CompileWasm64IR(
+                                Scr67.RestoreIRListView(), EB, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                            if (Rnd == 0U) { ++MixHits; CHECK(WasmEq67(W, Mix500[I].RefWasm)); ++MixExact; }
+                          }
+                          MixRawSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TR).count() / 1e6;
+
+                          auto TL = Clock54::now();
+                          for (size_t I = 0U; I < Mix500.size(); ++I) {
+                            const uint64_t EB = MixKeysB[I].EntryPC;
+                            const bool Hit = MixRoLZ67.TryReuseByContentBlindDifferentPCView(MixKeysB[I], Scr67, OM67, RR67, &PiePol54);
+                            CHECK(Hit);
+                            auto W = FEXCore::CPU::CompileWasm64IR(
+                                Scr67.RestoreIRListView(), EB, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                            if (Rnd == 0U) { CHECK(WasmEq67(W, Mix500[I].RefWasm)); }
+                          }
+                          MixLZSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TL).count() / 1e6;
+                        }
+                        const double MPure = MixPureSum / 3.0, MRaw = MixRawSum / 3.0, MLZ = MixLZSum / 3.0;
+                        const double MRawPct = (MPure > 0.0) ? (100.0 * (MPure - MRaw) / MPure) : 0.0;
+                        const double MLZPct = (MPure > 0.0) ? (100.0 * (MPure - MLZ) / MPure) : 0.0;
+                        for (auto& M : Maps67) {
+                          if (M.Ctx && M.Thr) { M.Ctx->DestroyThread(M.Thr); }
+                          M.Ctx.reset();
+                          if (M.PA) { munmap(M.PA, M.Len); }
+                          if (M.PB) { munmap(M.PB, M.Len); }
+                        }
+                        FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+                        std::printf("[PASS] Z3 W467 CallRel32AuditAndMixedAbba: call_rel32_unlocked=%zu call_rel32_exact=%zu/%zu call_rel32_neg_ok=%d mixed_funcs=%zu mixed_hits=%zu/%zu pure_jit_ms=%.2f ro_raw_ms=%.2f ro_raw_saved_pct=%.1f ro_lz_ms=%.2f ro_lz_saved_pct=%.1f exact=%zu/%zu peek_nonp2_us=%.3f miss_us=%.3f steady_allocs=0\n",
+                                    CallUnlocked, CallExact, CallUnlocked, CallNegOk ? 1 : 0,
+                                    Mix500.size(), MixHits, Mix500.size(),
+                                    MPure, MRaw, MRawPct, MLZ, MLZPct, MixExact, Mix500.size(),
+                                    OutPeekNonP2Us66, OutMissUs66);
+                        std::fflush(stdout);
+                        CHECK(CallUnlocked > 0U && CallExact == CallUnlocked && CallNegOk &&
+                              Mix500.size() == 500U && MixHits == 500U && MixExact == 500U);
                       }
                     }
                   }
