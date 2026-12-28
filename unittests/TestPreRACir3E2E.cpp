@@ -213,14 +213,12 @@ int main() {
   static constexpr uint8_t kNot[]         = {0x48u, 0xf7u, 0xd7u, 0x48u, 0x89u, 0xf8u, 0xebu, 0x20u};
   static constexpr uint8_t kLoadMem[]     = {0x48u, 0x8bu, 0x47u, 0x08u, 0xebu, 0x20u};
   // Guaranteed unsupported by Pre-RA CIR3 exporter -> must decline and run RA once on same IR.
-  // Use `aesenc %xmm1, %xmm0; ret` (OP_VAESENC, Post-RA-only in H3 W478) instead of
-  // `mfence` (now lowered in Pre-RA!) or `rdtsc` (host GuestIRCompiler has no CycleCounter import).
+  // H3 W486 lowered all 249 integer/vector/AES/SHA ops; use scalar FP `addsd`/`subsd`
+  // (OP_VFADD/OP_VFSUB, unbacked by ColdIR2BExport/ColdIR2BExecute) so Pre-RA declines cleanly.
   static constexpr uint8_t kRdtsc[]       = {
-      0x48u, 0x89u, 0xf8u, 0x66u, 0x0fu, 0x38u, 0xdcu, 0xc1u, 0xc3u};
-  // `kIndJmp` (`jmp *%rax`) is now accepted by H3 W485 single-block CIR3 indirect-jump
-  // lowering (PLT/GOT stubs). Use `aesdec %xmm1, %xmm0; ret` (OP_VAESDEC, Post-RA-only).
+      0x48u, 0x89u, 0xf8u, 0xf2u, 0x0fu, 0x58u, 0xc1u, 0xc3u};
   static constexpr uint8_t kAesDec[]      = {
-      0x66u, 0x0fu, 0x38u, 0xdeu, 0xc1u, 0xc3u};
+      0xf2u, 0x0fu, 0x5cu, 0xc1u, 0xc3u};
 
   GuestIRCompiler Compiler;
   PostRAOracle Oracle;
@@ -419,9 +417,9 @@ int main() {
     constexpr uint64_t kSess = 202u, kEpoch = 11u, kAuth = 1u;
     constexpr uint64_t kClosedPC = 0x5100b000ULL;
     constexpr uint64_t kOpenPC = 0x5100c000ULL;
-    // Open block: mov rax, rdi; aesenc xmm0, xmm1; test rax, rax; je +2; nop; nop; ret (in-region je -> MultiblockClosed=false)
+    // Open block: mov rax, rdi; addsd xmm0, xmm1; test rax, rax; je +2; nop; nop; ret (in-region je -> MultiblockClosed=false)
     static constexpr uint8_t kOpenRdtsc[] = {
-        0x48u, 0x89u, 0xf8u, 0x66u, 0x0fu, 0x38u, 0xdcu, 0xc1u,
+        0x48u, 0x89u, 0xf8u, 0xf2u, 0x0fu, 0x58u, 0xc1u,
         0x48u, 0x85u, 0xc0u, 0x74u, 0x02u, 0x90u, 0x90u, 0xc3u};
 
     Compiler.SetColdFrontendReuseSession(nullptr);
@@ -475,13 +473,13 @@ int main() {
     std::fprintf(stderr, "[STEP] part5 budget-32-to-64\n"); std::fflush(stderr);
     constexpr uint64_t kBudgetPC = 0x5100d000ULL;
     constexpr uint64_t kCutoffPC = 0x5100e000ULL;
-    // Negative 32-insn cutoff: aesenc + 33x NOP + RET at count=32 -> count=64 MUST reject.
-    // Starting with aesenc (OP_VAESENC, Post-RA-only) guarantees Pre-RA declines so the block
+    // Negative 32-insn cutoff: addsd + 33x NOP + RET at count=32 -> count=64 MUST reject.
+    // Starting with addsd (scalar FP, unbacked by CIR3) guarantees Pre-RA declines so the block
     // enters the reuse cache with DecodedInstructions == 32 (cutoff), not short-circuited before RA.
-    uint8_t kCutoff[39];
-    kCutoff[0] = 0x66u; kCutoff[1] = 0x0fu; kCutoff[2] = 0x38u; kCutoff[3] = 0xdcu; kCutoff[4] = 0xc1u; // aesenc xmm0, xmm1
-    std::memset(kCutoff + 5, 0x90, 33);
-    kCutoff[38] = 0xc3;
+    uint8_t kCutoff[38];
+    kCutoff[0] = 0xf2u; kCutoff[1] = 0x0fu; kCutoff[2] = 0x58u; kCutoff[3] = 0xc1u; // addsd xmm0, xmm1
+    std::memset(kCutoff + 4, 0x90, 33);
+    kCutoff[37] = 0xc3;
 
     Compiler.SetColdFrontendReuseSession(nullptr);
     Compiler.SetPreRACir3Mode({false, false, false, false});

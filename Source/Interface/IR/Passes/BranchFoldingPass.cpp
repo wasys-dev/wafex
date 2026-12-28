@@ -1105,18 +1105,31 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   struct RewriteItem {
     IR::Ref SubNode;
     IR::Ref CarryInvertNode {nullptr};
-    std::vector<IR::Ref> SelNodes;
-    bool RemoveSub;
+    uint32_t SelOffset {0};
+    uint32_t SelCount {0};
+    bool RemoveSub {false};
   };
   thread_local std::vector<RewriteItem> Rewrites;
   Rewrites.clear();
+  thread_local std::vector<IR::Ref> SelPool;
+  SelPool.clear();
   thread_local std::vector<IR::Ref> Nodes;
   Nodes.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
+    bool BlockHasSub = false;
+    bool BlockHasNZCVSel = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      if (Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_SUBWITHFLAGS) {
+        BlockHasSub = true;
+      } else if (Header->Op == IR::OP_NZCVSELECT) {
+        BlockHasNZCVSel = true;
+      }
       Nodes.push_back(Node);
+    }
+    if (!BlockHasSub || !BlockHasNZCVSel) {
+      continue;
     }
     for (size_t I = 0; I < Nodes.size(); ++I) {
       IR::Ref SubNode = Nodes[I];
@@ -1136,7 +1149,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       if (Src1W.IsInvalid() || Src2W.IsInvalid() || !Src1W.IsPointer() || !Src2W.IsPointer()) {
         continue;
       }
-      std::vector<IR::Ref> SelNodes;
+      const uint32_t SelStart = static_cast<uint32_t>(SelPool.size());
       IR::Ref CarryInvertNode = nullptr;
       bool DeadAfter = false;
       for (size_t J = I + 1; J < Nodes.size(); ++J) {
@@ -1169,7 +1182,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
                  Sel->Cond == IR::CondClass::SGT || Sel->Cond == IR::CondClass::SGE)
               : IsIntegerCompareCondition(Sel->Cond);
           if (CondOk) {
-            SelNodes.push_back(Nodes[J]);
+            SelPool.push_back(Nodes[J]);
             continue;
           }
           break;
@@ -1202,8 +1215,9 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           break;
         }
       }
-      if (!SelNodes.empty()) {
-        Rewrites.push_back({SubNode, CarryInvertNode, std::move(SelNodes), DeadAfter});
+      const uint32_t SelCount = static_cast<uint32_t>(SelPool.size()) - SelStart;
+      if (SelCount > 0u) {
+        Rewrites.push_back({SubNode, CarryInvertNode, SelStart, SelCount, DeadAfter});
       }
     }
   }
@@ -1219,7 +1233,8 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
     const IR::Ref Src2 = CurrentIR.GetNode(
         IsSubNZCV ? CurrentIR.GetOp<IR::IROp_SubNZCV>(Item.SubNode)->Src2
                   : CurrentIR.GetOp<IR::IROp_SubWithFlags>(Item.SubNode)->Src2);
-    for (IR::Ref SelNode : Item.SelNodes) {
+    for (uint32_t K = 0u; K < Item.SelCount; ++K) {
+      const IR::Ref SelNode = SelPool[Item.SelOffset + K];
       CurrentIR = IREmit->ViewIR();
       const auto* SelOp = CurrentIR.GetOp<IR::IROp_NZCVSelect>(SelNode);
       IREmit->SetWriteCursorBefore(SelNode);

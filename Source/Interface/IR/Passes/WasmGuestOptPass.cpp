@@ -201,7 +201,6 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     }
 
     for (IR::Ref Node : Nodes) {
-      CurrentIR = IREmit->ViewIR();
       const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
       if (Header->Size != IR::OpSize::i32Bit && Header->Size != IR::OpSize::i64Bit) {
         continue;
@@ -244,6 +243,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         RegionMask |= RegHasConst | RegHasDeadConstCand;
         IREmit->ReplaceUsesWithAfter(Node, C.Node, Node);
         ToRemove.push_back(Node);
+        CurrentIR = IREmit->ViewIR();
       };
 
       switch (Header->Op) {
@@ -1622,7 +1622,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
     IR::Ref Value;
     IR::Ref LastStoreNode {nullptr};
   };
-  std::array<CachedSlot, 64> ActiveStores {};
+  std::array<CachedSlot, 64> ActiveStores;
   size_t ActiveCount = 0;
   thread_local std::vector<IR::Ref> Nodes;
   Nodes.clear();

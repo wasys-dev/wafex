@@ -94,6 +94,7 @@ assert(!normalExports.has("WafexPreRAColdControl"), "default compiler.wasm must 
 assert(!normalExports.has("WafexPreRAColdStats"), "default compiler.wasm must not export WafexPreRAColdStats");
 assert(!normalExports.has("WafexColdFrontendBatchBuffer"), "default compiler.wasm must not export WafexColdFrontendBatchBuffer");
 assert(!normalExports.has("WafexColdFrontendExportBatchSince"), "default compiler.wasm must not export WafexColdFrontendExportBatchSince");
+assert(!normalExports.has("WafexColdFrontendExportBatchCompressedSince"), "default compiler.wasm must not export WafexColdFrontendExportBatchCompressedSince");
 assert(!normalExports.has("WafexColdFrontendImportBatch"), "default compiler.wasm must not export WafexColdFrontendImportBatch");
 
 const trialExports = new Set(WebAssembly.Module.exports(trialMod).map((e) => e.name));
@@ -101,6 +102,7 @@ assert(trialExports.has("WafexPreRAColdControl"), "cir-compiler.wasm missing Waf
 assert(trialExports.has("WafexPreRAColdStats"), "cir-compiler.wasm missing WafexPreRAColdStats");
 assert(trialExports.has("WafexColdFrontendBatchBuffer"), "cir-compiler.wasm missing WafexColdFrontendBatchBuffer");
 assert(trialExports.has("WafexColdFrontendExportBatchSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchSince");
+assert(trialExports.has("WafexColdFrontendExportBatchCompressedSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchCompressedSince");
 assert(trialExports.has("WafexColdFrontendImportBatch"), "cir-compiler.wasm missing WafexColdFrontendImportBatch");
 
 // Locked WafexPreRAColdControl(op, val) contract (#6133):
@@ -944,6 +946,101 @@ try {
   console.log(
     `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 pie_ext4_ok=1 adv_const_call_reject=1 exact64_call_guard=1 page_cross_reject=1 prologue_tier_ok=1 page2_aslr_ok=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
   );
+
+  // 4c-bis. Real 2-Wasm-Instance Cross-Process ASLR Transfer:
+  // Instance A compiles our 14 PIE funcs at BaseA (0x700000) -> exports compressed CFIR.
+  // Fresh Instance B imports (overrideSessionId=2) and compiles at shifted BaseB (0xB00000)
+  // -> must hit diff-PC reuse with reduced decode/RA and 100% byte-exact Wasm64!
+  const ASLR_BASE_A = 0x700000n;
+  const ASLR_BASE_B = 0xb00000n;
+  const instAAslr = createSnapshotCompiler(trialMod, {
+    dispatch: true,
+    memoryProvider: "external",
+    externalProfile: "general",
+    mem32Table32: true,
+  });
+  let aslrRawBytes = 0;
+  let aslrCompBlob;
+  let aslrEntryCount = 0;
+  try {
+    assert.equal(instAAslr.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+    instAAslr.preRAColdControl(CTRL_RESET, 0n);
+    for (let i = 0; i < DIFF_PC_FUNCS.length; ++i) {
+      const r = instAAslr.compile(ASLR_BASE_A + BigInt(i * 0x40), DIFF_PC_FUNCS[i].code, 64, 8192, {
+        multiblock: true, tailChaining: true, branchPage: true,
+      });
+      assert(r.block && WebAssembly.validate(r.block));
+    }
+    const rawExp = instAAslr.exportFrontendBatchSince(0n);
+    const compExp = instAAslr.exportFrontendBatchCompressedSince(0n);
+    assert(rawExp.blob.byteLength > 32 && compExp.blob.byteLength > 16);
+    assert(compExp.entryCount > 0 && compExp.entryCount === rawExp.entryCount);
+    aslrRawBytes = rawExp.blob.byteLength;
+    aslrCompBlob = compExp.blob;
+    aslrEntryCount = compExp.entryCount;
+  } finally {
+    instAAslr.close();
+  }
+  const instBAslrBase = createSnapshotCompiler(trialMod, {
+    dispatch: true,
+    memoryProvider: "external",
+    externalProfile: "general",
+    mem32Table32: true,
+  });
+  const baseBRef = [];
+  let baseBDecodes = 0;
+  let baseBRa = 0;
+  try {
+    assert.equal(instBAslrBase.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+    instBAslrBase.preRAColdControl(CTRL_RESET, 0n);
+    for (let i = 0; i < DIFF_PC_FUNCS.length; ++i) {
+      const r = instBAslrBase.compile(ASLR_BASE_B + BigInt(i * 0x40), DIFF_PC_FUNCS[i].code, 64, 8192, {
+        multiblock: true, tailChaining: true, branchPage: true,
+      });
+      assert(r.block && WebAssembly.validate(r.block));
+      baseBRef.push(Buffer.from(r.block));
+    }
+    baseBDecodes = Number(instBAslrBase.preRAColdStats(STAT_TOTAL_DECODES));
+    baseBRa = Number(instBAslrBase.preRAColdStats(STAT_TOTAL_RA_RUNS));
+  } finally {
+    instBAslrBase.close();
+  }
+  const instBAslr = createSnapshotCompiler(trialMod, {
+    dispatch: true,
+    memoryProvider: "external",
+    externalProfile: "general",
+    mem32Table32: true,
+  });
+  try {
+    const bastat = (m) => Number(instBAslr.preRAColdStats(m));
+    assert.equal(instBAslr.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+    instBAslr.preRAColdControl(CTRL_RESET, 0n);
+    const badComp = aslrCompBlob.slice();
+    badComp[badComp.length - 1] ^= 0xff;
+    assert(instBAslr.importFrontendBatch(badComp, 2n, false) < 0, "tampered compressed CFIR blob must be rejected");
+    const importedAslr = instBAslr.importFrontendBatch(aslrCompBlob, 2n, false);
+    assert.equal(importedAslr, aslrEntryCount, `expected ${aslrEntryCount} imported ASLR entries, got ${importedAslr}`);
+    for (let i = 0; i < DIFF_PC_FUNCS.length; ++i) {
+      const r = instBAslr.compile(ASLR_BASE_B + BigInt(i * 0x40), DIFF_PC_FUNCS[i].code, 64, 8192, {
+        multiblock: true, tailChaining: true, branchPage: true,
+      });
+      assert(r.block && WebAssembly.validate(r.block));
+      assert.equal(Buffer.compare(Buffer.from(r.block), baseBRef[i]), 0,
+        `CROSS_PROCESS_WASM_ASLR mismatch for ${DIFF_PC_FUNCS[i].name} @ BaseB`);
+    }
+    const bAslrHits = bastat(STAT_DIFF_PC_HITS);
+    const bAslrDec = bastat(STAT_TOTAL_DECODES);
+    const bAslrRa = bastat(STAT_TOTAL_RA_RUNS);
+    assert(bAslrHits >= DIFF_PC_FUNCS.length - 2,
+      `expected >=${DIFF_PC_FUNCS.length - 2} cross-process ASLR diff-PC hits, got ${bAslrHits}`);
+    assert(bAslrDec < baseBDecodes, `expected instB_decode (${bAslrDec}) < baseB_decode (${baseBDecodes})`);
+    assert(bAslrRa < baseBRa, `expected instB_ra (${bAslrRa}) < baseB_ra (${baseBRa})`);
+    console.log(
+      `PASS [CROSS_PROCESS_WASM_ASLR] blob_bytes=${aslrCompBlob.byteLength} raw_bytes=${aslrRawBytes} imported=${importedAslr} instB_decode=${bAslrDec} instB_ra=${bAslrRa} instB_diff_pc_hits=${bAslrHits} wasm_byte_exact=1 tamper_reject=1`
+    );
+  } finally {
+    instBAslr.close();
+  }
   // Restore mode=3 clean state for subsequent checks.
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
   compiler.preRAColdControl(CTRL_RESET, 0n);
