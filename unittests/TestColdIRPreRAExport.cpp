@@ -7836,10 +7836,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     if (Op == WAFEX_CIR3_OP_LOAD || Op == WAFEX_CIR3_OP_STORE ||
                         Op == WAFEX_CIR3_OP_LOAD_SCALED || Op == WAFEX_CIR3_OP_STORE_SCALED ||
                         Op == WAFEX_CIR3_OP_VEC_LOAD || Op == WAFEX_CIR3_OP_VEC_STORE ||
-                        Op == WAFEX_CIR3_OP_LOAD_PAIR || Op == WAFEX_CIR3_OP_STORE_PAIR ||
                         Op == WAFEX_CIR3_OP_ATOMIC_RMW || Op == WAFEX_CIR3_OP_CAS ||
                         Op == WAFEX_CIR3_OP_CAS_PAIR || Op == WAFEX_CIR3_OP_STACK_PUSH_POP ||
-                        Op == WAFEX_CIR3_OP_PUSH_TWO || Op == WAFEX_CIR3_OP_POP_TWO ||
                         Op == WAFEX_CIR3_OP_CHECK_ALIGN || Op == WAFEX_CIR3_OP_LOAD_CTX_FIELD ||
                         Op == WAFEX_CIR3_OP_LOAD_TLS || Op == WAFEX_CIR3_OP_DIV_REM) return false;
                     // Reject writes to RSP (slot 4) on GPR-writing ops.
