@@ -774,11 +774,13 @@ struct GuestIRCompiler::Impl {
       };
       struct PreRAHookGuard {
         FEXCore::IR::PassManager* PM {nullptr};
-        ~PreRAHookGuard() {
+        void Reset() {
           if (PM) {
             PM->SetPreRAHook(nullptr, nullptr);
+            PM = nullptr;
           }
         }
+        ~PreRAHookGuard() { Reset(); }
       } HookGuard {nullptr};
       if (PreRAProbe != nullptr && OutPreRAPayload != nullptr && Thread->PassManager) {
         auto Adapter = +[](FEXCore::IR::IREmitter* IREmit, void* UD) -> bool {
@@ -852,6 +854,11 @@ struct GuestIRCompiler::Impl {
 
       const uint64_t BeforeRARuns = Thread->PassManager ? Thread->PassManager->GetRARunCount() : 0u;
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
+      // The callback writes into this invocation's ProbeCtx. SnapshotLimit
+      // can retry a shorter prefix without a Pre-RA destination on the same
+      // pass manager. Do not let that retry short-circuit into the outer
+      // context and leave the inner invocation without a payload.
+      HookGuard.Reset();
       const uint64_t AfterRARuns = Thread->PassManager ? Thread->PassManager->GetRARunCount() : 0u;
       if (OutTelemetry) {
         OutTelemetry->FrontendDecodeCount += 1u;
