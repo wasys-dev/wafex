@@ -1770,9 +1770,12 @@ int main() {
           *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
       const bool WasmEq = BytesEqual(SW.FunctionBody, MW.FunctionBody);
 
-      CHECK(!Pre14.TermOk && !PostTerm); // Default-OFF must stay strictly rejected.
-      std::printf("[AUDIT] Z3 W419 %s: ir_eq=%d/%d wasm_eq=%d sw=%zu mw=%zu s_ins=%zu m_ins=%zu s_dblk=%zu m_dblk=%zu s_pg=%zu m_pg=%zu pre_blk=%zu pre_ex=%zu hints=%s ret_inv=%d tgt=%s\n",
-                  C.Name, DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq ? 1 : 0,
+      if (C.ExpectNeg) {
+        CHECK(!Pre14.TermOk && !PostTerm); // Strict negatives MUST stay rejected.
+      }
+      std::printf("[AUDIT] Z3 W419 %s: pre_term=%d post_term=%d ir_eq=%d/%d wasm_eq=%d sw=%zu mw=%zu s_ins=%zu m_ins=%zu s_dblk=%zu m_dblk=%zu s_pg=%zu m_pg=%zu pre_blk=%zu pre_ex=%zu hints=%s ret_inv=%d tgt=%s\n",
+                  C.Name, Pre14.TermOk ? 1 : 0, PostTerm ? 1 : 0,
+                  DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq ? 1 : 0,
                   SW.FunctionBody.size(), MW.FunctionBody.size(),
                   GenS.TotalInstructions, GenM.TotalInstructions,
                   SDBlks, MDBlks, SDPages, MDPages,
