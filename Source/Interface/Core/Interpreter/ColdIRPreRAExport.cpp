@@ -1439,7 +1439,9 @@ template<bool AllowMultiBlock>
   RecordVec Records;
   auto Emit = [&](Cir3Op Op, uint8_t Width, uint8_t Dst, uint8_t Src, uint8_t Src2,
                   uint8_t FlagsMode, uint64_t Imm, uint16_t Reserved = 0u) noexcept -> const char* {
-    if (Op == Cir3Op::Load || Op == Cir3Op::Store || Op == Cir3Op::LoadScaled ||
+    if (Op == Cir3Op::Add || Op == Cir3Op::Sub || Op == Cir3Op::And ||
+        Op == Cir3Op::Or || Op == Cir3Op::Xor ||
+        Op == Cir3Op::Load || Op == Cir3Op::Store || Op == Cir3Op::LoadScaled ||
         Op == Cir3Op::StoreScaled || Op == Cir3Op::LoadTls || Op == Cir3Op::Bfe ||
         Op == Cir3Op::Bfi || Op == Cir3Op::SelectCc || Op == Cir3Op::Ctz ||
         Op == Cir3Op::Clz || Op == Cir3Op::RotateFlags || Op == Cir3Op::ShiftFlags ||
@@ -5943,8 +5945,17 @@ template<bool AllowMultiBlock>
       }
       const auto* C = IR.GetOp<FEXCore::IR::IROp_CAS>(CN);
       const auto W = MemSizeToWidth(IROp->Size);
-      const auto Base = ResolveSsaSlot(C->Addr);
-      if (!W || !Base) return Reject(Input.EntryRIP, "unsupported_cas_operand", "CAS");
+      if (!W) return Reject(Input.EntryRIP, "unsupported_cas_operand", "CAS");
+      std::optional<uint8_t> Base = ResolveSsaSlot(C->Addr);
+      if (!Base) {
+        const auto AddrC = TryResolveConst(IR, C->Addr, Input.EntryRIP);
+        if (!AddrC) return Reject(Input.EntryRIP, "unsupported_cas_operand", "CAS");
+        Base = AllocRawTemp();
+        if (!Base) return Reject(Input.EntryRIP, "temp_slot_overflow", "CAS");
+        if (const char* E = Emit(Cir3Op::Const, 8u, *Base, 0u, 0u, kCir3FlagImmMode, AddrC->Value); E) {
+          return Reject(Input.EntryRIP, E, "CAS");
+        }
+      }
       std::optional<uint8_t> ExpSlot = ResolveSsaSlot(C->Expected);
       if (!ExpSlot) {
         const auto ExpC = TryResolveConst(IR, C->Expected, Input.EntryRIP);

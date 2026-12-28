@@ -6031,6 +6031,156 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           TempOvfAfter, WasmExtAluAfter, AndWidthAfter,
                           TotalSidecarOk, TotalSidecarChecked,
                           DiffExecRuns, (DiffMismatches + ValMismatches));
+
+              // H3 W498: Explicit adversarial multi-store atomic rollback & cap-17 rejection checks
+              // (3rd store #PF rollback, overlapping reverse-order rollback, unreadable old-value 0 writes, 17-store reject).
+              uint32_t MsRbOk = 1u;
+              {
+                struct AdvMem {
+                  uint8_t Bytes[64]{};
+                  uint64_t Base = 0x500000ULL;
+                  uint64_t FailWriteAddr = 0ULL;
+                  uint64_t FailReadAddr = 0ULL;
+                  uint32_t WriteCalls = 0u;
+                };
+                auto AdvRead = [](void* Ctx, uint64_t Addr, uint8_t W, uint64_t* Out) -> int {
+                  auto* M = static_cast<AdvMem*>(Ctx);
+                  if (M->FailReadAddr && Addr == M->FailReadAddr) return -1;
+                  if (Addr < M->Base || Addr + W > M->Base + sizeof(M->Bytes)) return -1;
+                  uint64_t V = 0ULL;
+                  std::memcpy(&V, M->Bytes + (Addr - M->Base), W);
+                  *Out = V;
+                  return 0;
+                };
+                auto AdvProbe = [](void* Ctx, uint64_t Addr, uint8_t W) -> int {
+                  auto* M = static_cast<AdvMem*>(Ctx);
+                  return (Addr >= M->Base && Addr + W <= M->Base + sizeof(M->Bytes)) ? 0 : -1;
+                };
+                auto AdvWrite = [](void* Ctx, uint64_t Addr, uint8_t W, uint64_t Val) -> int {
+                  auto* M = static_cast<AdvMem*>(Ctx);
+                  ++M->WriteCalls;
+                  if (M->FailWriteAddr && Addr == M->FailWriteAddr) return -1;
+                  if (Addr < M->Base || Addr + W > M->Base + sizeof(M->Bytes)) return -1;
+                  std::memcpy(M->Bytes + (Addr - M->Base), &Val, W);
+                  return 0;
+                };
+                auto PushRec = [](std::vector<uint8_t>& B, uint8_t Op, uint8_t W, uint8_t Dst,
+                                  uint8_t Src, uint8_t Src2, uint8_t Fm, uint64_t Imm) {
+                  const size_t P = B.size();
+                  B.resize(P + WAFEX_CIR3_RECORD_BYTES, 0u);
+                  B[P + 0] = Op; B[P + 1] = W; B[P + 2] = Dst; B[P + 3] = Src; B[P + 4] = Src2; B[P + 5] = Fm;
+                  std::memcpy(B.data() + P + 8, &Imm, 8u);
+                };
+                auto MakeCir3 = [](uint64_t Rip, const std::vector<uint8_t>& Recs) {
+                  std::vector<uint8_t> B(WAFEX_CIR3_HEADER_BYTES + Recs.size(), 0u);
+                  std::memcpy(B.data(), "CIR3", 4u);
+                  Wr32(B.data() + 4u, static_cast<uint32_t>(B.size()));
+                  Wr64(B.data() + 8u, Rip);
+                  Wr64(B.data() + 16u, Rip + 4u);
+                  Wr16(B.data() + 34u, 1u);
+                  Wr32(B.data() + 36u, static_cast<uint32_t>(Recs.size() / WAFEX_CIR3_RECORD_BYTES));
+                  if (!Recs.empty()) std::memcpy(B.data() + WAFEX_CIR3_HEADER_BYTES, Recs.data(), Recs.size());
+                  return B;
+                };
+
+                constexpr uint64_t kRip = 0x401000ULL;
+                uint8_t Fr[SnapshotFrameSize]{};
+                // Case 1: 3 stores, 3rd store faults -> stores 1 & 2 rolled back to exact original bytes.
+                {
+                  std::vector<uint8_t> R;
+                  PushRec(R, WAFEX_CIR3_OP_STORE, 8u, 0u, 0u, 1u, WAFEX_CIR3_FM_IMM_MODE, 0ULL);
+                  PushRec(R, WAFEX_CIR3_OP_STORE, 8u, 0u, 0u, 2u, WAFEX_CIR3_FM_IMM_MODE, 8ULL);
+                  PushRec(R, WAFEX_CIR3_OP_STORE, 8u, 0u, 0u, 3u, WAFEX_CIR3_FM_IMM_MODE, 16ULL);
+                  const auto Blob = MakeCir3(kRip, R);
+                  AdvMem M{};
+                  for (size_t i = 0u; i < sizeof(M.Bytes); ++i) M.Bytes[i] = static_cast<uint8_t>(0xa0u + i);
+                  uint8_t Orig[64]{};
+                  std::memcpy(Orig, M.Bytes, sizeof(Orig));
+                  M.FailWriteAddr = M.Base + 16ULL;
+                  std::memset(Fr, 0, sizeof(Fr));
+                  Wr64(Fr + SnapshotRip, kRip);
+                  Wr64(Fr + SnapshotGpr + 0u, M.Base);
+                  Wr64(Fr + SnapshotGpr + 8u, 0x1111111111111111ULL);
+                  Wr64(Fr + SnapshotGpr + 16u, 0x2222222222222222ULL);
+                  Wr64(Fr + SnapshotGpr + 24u, 0x3333333333333333ULL);
+                  WafexColdIRMemOps Ops{&M, AdvRead, AdvProbe, AdvWrite};
+                  WafexColdIR2BResult Res{};
+                  const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), Blob.data(), Blob.size(), 8u, &Ops, &Res);
+                  MsRbOk &= (Ok == 0 && Res.status == WAFEX_CIR3_ERR_MEM_WRITE_FAULT &&
+                             std::memcmp(M.Bytes, Orig, sizeof(Orig)) == 0);
+                }
+                // Case 2: 3 overlapping stores (8B@0, 4B@2, 2B@4), 3rd faults -> exact reverse-order undo.
+                {
+                  std::vector<uint8_t> R;
+                  PushRec(R, WAFEX_CIR3_OP_STORE, 8u, 0u, 0u, 1u, WAFEX_CIR3_FM_IMM_MODE, 0ULL);
+                  PushRec(R, WAFEX_CIR3_OP_STORE, 4u, 0u, 0u, 2u, WAFEX_CIR3_FM_IMM_MODE, 2ULL);
+                  PushRec(R, WAFEX_CIR3_OP_STORE, 2u, 0u, 0u, 3u, WAFEX_CIR3_FM_IMM_MODE, 4ULL);
+                  const auto Blob = MakeCir3(kRip, R);
+                  AdvMem M{};
+                  for (size_t i = 0u; i < sizeof(M.Bytes); ++i) M.Bytes[i] = static_cast<uint8_t>(0x30u + i);
+                  uint8_t Orig[64]{};
+                  std::memcpy(Orig, M.Bytes, sizeof(Orig));
+                  M.FailWriteAddr = M.Base + 4ULL;
+                  std::memset(Fr, 0, sizeof(Fr));
+                  Wr64(Fr + SnapshotRip, kRip);
+                  Wr64(Fr + SnapshotGpr + 0u, M.Base);
+                  Wr64(Fr + SnapshotGpr + 8u, 0xdeadbeefcafebabeULL);
+                  Wr64(Fr + SnapshotGpr + 16u, 0x55667788ULL);
+                  Wr64(Fr + SnapshotGpr + 24u, 0x99aaULL);
+                  WafexColdIRMemOps Ops{&M, AdvRead, AdvProbe, AdvWrite};
+                  WafexColdIR2BResult Res{};
+                  const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), Blob.data(), Blob.size(), 8u, &Ops, &Res);
+                  MsRbOk &= (Ok == 0 && Res.status == WAFEX_CIR3_ERR_MEM_WRITE_FAULT &&
+                             std::memcmp(M.Bytes, Orig, sizeof(Orig)) == 0);
+                }
+                // Case 3: Unreadable old value on store #2 -> ZERO writes performed.
+                {
+                  std::vector<uint8_t> R;
+                  PushRec(R, WAFEX_CIR3_OP_STORE, 8u, 0u, 0u, 1u, WAFEX_CIR3_FM_IMM_MODE, 0ULL);
+                  PushRec(R, WAFEX_CIR3_OP_STORE, 8u, 0u, 0u, 2u, WAFEX_CIR3_FM_IMM_MODE, 8ULL);
+                  const auto Blob = MakeCir3(kRip, R);
+                  AdvMem M{};
+                  M.FailReadAddr = M.Base + 8ULL;
+                  std::memset(Fr, 0, sizeof(Fr));
+                  Wr64(Fr + SnapshotRip, kRip);
+                  Wr64(Fr + SnapshotGpr + 0u, M.Base);
+                  Wr64(Fr + SnapshotGpr + 8u, 0x123456789abcdef0ULL);
+                  Wr64(Fr + SnapshotGpr + 16u, 0x0fedcba987654321ULL);
+                  WafexColdIRMemOps Ops{&M, AdvRead, AdvProbe, AdvWrite};
+                  WafexColdIR2BResult Res{};
+                  const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), Blob.data(), Blob.size(), 8u, &Ops, &Res);
+                  MsRbOk &= (Ok == 0 && Res.status == WAFEX_CIR3_ERR_MEM_READ_FAULT && M.WriteCalls == 0u);
+                }
+                // Case 4: 17 stores (> WAFEX_CIR3_MAX_STORES=16) strictly rejected with ZERO writes.
+                {
+                  std::vector<uint8_t> R;
+                  for (uint64_t k = 0u; k < 17u; ++k) {
+                    PushRec(R, WAFEX_CIR3_OP_STORE, 1u, 0u, 0u, 1u, WAFEX_CIR3_FM_IMM_MODE, k);
+                  }
+                  const auto Blob = MakeCir3(kRip, R);
+                  AdvMem M{};
+                  std::memset(Fr, 0, sizeof(Fr));
+                  Wr64(Fr + SnapshotRip, kRip);
+                  Wr64(Fr + SnapshotGpr + 0u, M.Base);
+                  WafexColdIRMemOps Ops{&M, AdvRead, AdvProbe, AdvWrite};
+                  WafexColdIR2BResult Res{};
+                  const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), Blob.data(), Blob.size(), 8u, &Ops, &Res);
+                  MsRbOk &= (Ok == 0 && Res.status == WAFEX_CIR3_ERR_MULTI_STORE && M.WriteCalls == 0u);
+                }
+              }
+              CHECK(MsRbOk == 1u);
+
+              uint32_t MultiStoreAfter = 0u, VecAndAfter = 0u, CasAfter = 0u;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K.rfind("multiple_stores_unsupported", 0) == 0) MultiStoreAfter += V;
+                else if (K == "invalid_width:And") VecAndAfter += V;
+                else if (K == "unsupported_cas_operand:CAS") CasAfter += V;
+              }
+              std::printf("[PASS] H3 W498 MultiStoreAndVecAnd: total_funcs=%u pre_before=1663 pre_after=%u pre_pct=%.1f multi_store_after=%u vec_and_after=%u cas_after=%u sidecar_accepted=%u/%u diff_exec_runs=%u mismatches=%u multistore_rollback_ok=%u\n",
+                          TotalFuncs, TotalPreOk, PrePct,
+                          MultiStoreAfter, VecAndAfter, CasAfter,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          DiffExecRuns, (DiffMismatches + ValMismatches), MsRbOk);
             }
             std::fflush(stdout);
           }
