@@ -276,6 +276,21 @@ struct ReuseVsInstallSummary {
   uint64_t RebindDeclines {0};
 };
 
+// Zero-overhead read-only audit of DiffPC prefix bucket depth & decline counters (Z3 W474).
+struct DiffPCCollisionAudit {
+  uint64_t DiffPCProbes {0};
+  uint64_t PageCrossRejects {0};
+  uint64_t RebindDeclines {0};
+  size_t TierCounts[4] {0, 0, 0, 0};
+  size_t PrefixIndexSize {0};
+  uint32_t TopPrefix4 {0};
+  size_t TopPrefix4Count {0};
+  size_t MaxBucketBefore {0};
+  double AvgBucketBefore {0.0};
+  size_t MaxBucketAfter {0};
+  double AvgBucketAfter {0.0};
+};
+
 // Policy controlling which structurally proven PC-relative shapes are allowed
 // during different-PC frontend IR rebinding. Defaults preserve strict W436
 // conservatism; PIE exact-mode callers may opt into RIP-relative data refs
@@ -658,6 +673,7 @@ public:
                        R.RebindDeclines;
     return R;
   }
+  [[nodiscard]] DiffPCCollisionAudit GetDiffPCCollisionAudit() const;
   void GetGuestBlobPoolStats(size_t& OutLiveBlobs, size_t& OutLiveBytes,
                              size_t& OutSlotCount) const noexcept;
   // Strict internal invariant check for leak audits & stress fuzzing (Z3 W462).

@@ -1487,6 +1487,16 @@ int main() {
       const double W553Ratio = Sb.OpLoopMs / std::max(Sb.CfgSccMs + Sb.DeadFlagRmwMs, 0.01);
       const double W553RefRatio = 3.79 / 1.06;
       const double W553NormPct = 100.0 * (W553Ratio - W553RefRatio) / W553RefRatio;
+      // W553 baseline (15c283d35, CI 52410874079):
+      // SB32: epilogue=0.90ms, untouched mru_plans+deadflag_rmw=1.66+0.61=2.27ms
+      const double W554Ratio = Sb.EpilogueMs / std::max(Sb.MruPlansMs + Sb.DeadFlagRmwMs, 0.01);
+      const double W554RefRatio = 0.90 / 2.27;
+      const double W554NormPct = 100.0 * (W554Ratio - W554RefRatio) / W554RefRatio;
+      std::printf(
+          "[PASS] Z2 W554 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=epilogue before_ms=0.90 after_ms=%.2f norm_pct=%.1f z3_w474_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.EpilogueMs, W554NormPct);
       std::printf(
           "[PASS] Z2 W553 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=op_loop before_ms=3.79 after_ms=%.2f norm_pct=%.1f\n",

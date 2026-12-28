@@ -152,6 +152,9 @@ const STAT_H1_TRY = 24;
 const STAT_H1_BATCH = 25;
 const STAT_H1_BATCH_DECL = 26;
 const STAT_H1_SCAN_DECL = 27;
+const STAT_REUSE_LOOKUP_ATTEMPTS = 28;
+const STAT_REUSE_REBIND_DECLINES = 29;
+const STAT_REUSE_CONTENT_MISSES = 30;
 
 // Verified real x86-64 guest sequences:
 //   HIT:     mov %rdi, %rax; mov %rsi, %rcx; jmp +0x20 (v1 Pre-RA CIR3 hit, no flags)
@@ -2404,6 +2407,9 @@ try {
         const missList = [];
         let roRawCacheKb = 0;
         let roLzCacheKb = 0;
+        let roLookupAttempts = 0;
+        let roRebindDeclines = 0;
+        let roContentMisses = 0;
         {
           const probeRo = makeTrackedInst();
           try {
@@ -2423,6 +2429,10 @@ try {
               if (ps(STAT_DIFF_PC_HITS) > h0) hitList.push(k);
               else missList.push(k);
             }
+            roLookupAttempts = ps(STAT_REUSE_LOOKUP_ATTEMPTS);
+            roRebindDeclines = ps(STAT_REUSE_REBIND_DECLINES);
+            roContentMisses = ps(STAT_REUSE_CONTENT_MISSES);
+            assert.equal(roRebindDeclines, ps(STAT_DIFF_PC_REJECTS));
           } finally {
             probeRo.inst.close();
           }
@@ -2513,7 +2523,7 @@ try {
         const hitsSavedPct = jhMs > 0 ? ((jhMs - rhMs) / jhMs) * 100 : 0;
         const missOverheadPct = jmMs > 0 ? ((rmMs - jmMs) / jmMs) * 100 : 0;
         console.log(
-          `PASS [REAL_ELF_WASM64_REUSE_DECOMP] funcs=${verified500.length} rounds=${decompRounds} hits=${hitList.length} jit_mb_ms=${jMs.toFixed(1)} ro_raw_exec_ms=${rrExecMs.toFixed(1)} ro_raw_exec_saved_pct=${rrExecSaved.toFixed(1)} ro_raw_net_ms=${rrMs.toFixed(1)} ro_raw_net_saved_pct=${rrSaved.toFixed(1)} ro_lz_net_ms=${rlMs.toFixed(1)} ro_lz_net_saved_pct=${rlSaved.toFixed(1)} rw_lz_peek_net_ms=${rwMs.toFixed(1)} deser_ms=${rlDeserMs.toFixed(2)} exact=${roRawExact}/${verified500.length}`
+          `PASS [REAL_ELF_WASM64_REUSE_DECOMP] funcs=${verified500.length} rounds=${decompRounds} hits=${hitList.length} lookup_attempts=${roLookupAttempts} rebind_declines=${roRebindDeclines} content_misses=${roContentMisses} jit_mb_ms=${jMs.toFixed(1)} ro_raw_exec_ms=${rrExecMs.toFixed(1)} ro_raw_exec_saved_pct=${rrExecSaved.toFixed(1)} ro_raw_net_ms=${rrMs.toFixed(1)} ro_raw_net_saved_pct=${rrSaved.toFixed(1)} ro_lz_net_ms=${rlMs.toFixed(1)} ro_lz_net_saved_pct=${rlSaved.toFixed(1)} rw_lz_peek_net_ms=${rwMs.toFixed(1)} deser_ms=${rlDeserMs.toFixed(2)} exact=${roRawExact}/${verified500.length}`
         );
         console.log(
           `AUDIT [W544_RORAW_SPLIT] jit_hits282_ms=${jhMs.toFixed(1)} ro_raw_hits282_ms=${rhMs.toFixed(1)} hits_saved_pct=${hitsSavedPct.toFixed(1)} jit_miss218_ms=${jmMs.toFixed(1)} ro_raw_miss218_ms=${rmMs.toFixed(1)} miss_overhead_pct=${missOverheadPct.toFixed(1)} jit_calls=${jitCalls} ro_raw_calls=${roCalls}`
@@ -2538,6 +2548,7 @@ try {
           let inspanRa = 0;
           let inspanSkippedDouble = 0;
           let inspanTryCalls = 0, inspanBatchCalls = 0, inspanBatchDecl = 0, inspanScanDecl = 0;
+          let inspanLookupAttempts = 0, inspanRebindDeclines = 0, inspanContentMisses = 0;
           const hit282Set = new Set(hitList);
           const inspanHitSet = new Set();
           const aIn = makeTrackedInst();
@@ -2601,6 +2612,10 @@ try {
               const batchCalls = rs(STAT_H1_BATCH);
               const batchDecl = rs(STAT_H1_BATCH_DECL);
               const scanDecl = rs(STAT_H1_SCAN_DECL);
+              const lookupAttempts = rs(STAT_REUSE_LOOKUP_ATTEMPTS);
+              const rebindDeclines = rs(STAT_REUSE_REBIND_DECLINES);
+              const contentMisses = rs(STAT_REUSE_CONTENT_MISSES);
+              assert.equal(rebindDeclines, rs(STAT_DIFF_PC_REJECTS));
               assert.equal(rs(STAT_REUSE_STORES) - st0, 0);
               assert.equal(rs(STAT_EXACT_REPEAT_HITS), 0);
               let exact = 0;
@@ -2611,7 +2626,7 @@ try {
                   `inspan RO mismatch (lz=${enableLz}, idx=${verified500[k]})`);
                 ++exact;
               }
-              return { netMs, execMs: netMs - deserMs, hits, decs, ras, skippedDouble, tryCalls, batchCalls, batchDecl, scanDecl, exact };
+              return { netMs, execMs: netMs - deserMs, hits, decs, ras, skippedDouble, tryCalls, batchCalls, batchDecl, scanDecl, lookupAttempts, rebindDeclines, contentMisses, exact };
             } finally {
               ri.inst.close();
             }
@@ -2631,6 +2646,9 @@ try {
                 inspanBatchCalls = res.batchCalls;
                 inspanBatchDecl = res.batchDecl;
                 inspanScanDecl = res.scanDecl;
+                inspanLookupAttempts = res.lookupAttempts;
+                inspanRebindDeclines = res.rebindDeclines;
+                inspanContentMisses = res.contentMisses;
               } else {
                 const res = runInspanRo(true);
                 sInRlNet += res.netMs;
@@ -2774,7 +2792,7 @@ try {
             `AUDIT [W551_INSPAN_TIME] extra_count=${exCount} jit_hits282_ms=${j282Ms.toFixed(1)} ro_raw_hits282_ms=${r282Ms.toFixed(1)} jit_extra_ms=${jExMs.toFixed(1)} ro_raw_extra_ms=${rExMs.toFixed(1)} try_calls=${inspanTryCalls} try_batch_calls=${inspanBatchCalls} batch_declines=${inspanBatchDecl} decl_scan=${inspanScanDecl} skipped_double=${inspanSkippedDouble}`
           );
           console.log(
-            `PASS [REAL_ELF_WASM64_INSPAN_CALL] funcs=${verified500.length} hits_before=${hitsBefore} hits_after=${inspanHits} h1_w306_skipped_double_compile=${inspanSkippedDouble} exact=${inspanExact}/${verified500.length} wasm64_inspan_call_neg_ok=${inspanNegOk} ro_raw_exec_saved_pct=${inRrExecPct.toFixed(1)} ro_raw_net_saved_pct=${inRrNetPct.toFixed(1)} ro_lz_net_saved_pct=${inRlNetPct.toFixed(1)}`
+            `PASS [REAL_ELF_WASM64_INSPAN_CALL] funcs=${verified500.length} hits_before=${hitsBefore} hits_after=${inspanHits} lookup_attempts=${inspanLookupAttempts} rebind_declines=${inspanRebindDeclines} content_misses=${inspanContentMisses} h1_w306_skipped_double_compile=${inspanSkippedDouble} exact=${inspanExact}/${verified500.length} wasm64_inspan_call_neg_ok=${inspanNegOk} ro_raw_exec_saved_pct=${inRrExecPct.toFixed(1)} ro_raw_net_saved_pct=${inRrNetPct.toFixed(1)} ro_lz_net_saved_pct=${inRlNetPct.toFixed(1)}`
           );
         }
 

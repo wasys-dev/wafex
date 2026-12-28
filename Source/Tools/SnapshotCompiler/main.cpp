@@ -974,6 +974,25 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   case 25u: return h1_w306_try_batch_calls;
   case 26u: return h1_w306_batch_declines;
   case 27u: return h1_w306_decl_scan;
+  case 28u: {
+    const auto r = get_pre_ra_reuse_session().GetReuseVsInstallSummary();
+    const uint64_t base_attempts =
+        pre_ra_stats_base.ConsumerHits + pre_ra_stats_base.DiffPCHits +
+        pre_ra_stats_base.ConsumerMisses + pre_ra_stats_base.ConsumerRejects +
+        pre_ra_stats_base.DiffPCMisses + pre_ra_stats_base.DiffPCRejects;
+    return r.LookupAttempts - base_attempts;
+  }
+  case 29u: {
+    const auto r = get_pre_ra_reuse_session().GetReuseVsInstallSummary();
+    return r.RebindDeclines - pre_ra_stats_base.DiffPCRejects;
+  }
+  case 30u: {
+    const auto r = get_pre_ra_reuse_session().GetReuseVsInstallSummary();
+    const uint64_t base_misses =
+        pre_ra_stats_base.ConsumerMisses + pre_ra_stats_base.ConsumerRejects +
+        pre_ra_stats_base.DiffPCMisses;
+    return r.ContentOrOptionMisses - base_misses;
+  }
   default: return 0u;
   }
 }

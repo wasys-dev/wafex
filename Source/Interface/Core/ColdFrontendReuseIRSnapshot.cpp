@@ -766,7 +766,14 @@ uint64_t ComputeTierPrefixModeHash(uint8_t Tier,
       (K.ReadOnlyMemory ? (1ULL << 6) : 0ULL) |
       (K.TrapFlagOrSingleStep ? (1ULL << 7) : 0ULL) |
       (K.HasPage2 ? (1ULL << 8) : 0ULL);
-  return MixContentU64(H, Flags);
+  H = MixContentU64(H, Flags);
+  // Z3 W474: HasPage2 entries strictly require identical EntryPC & 4095ULL in both
+  // TryReuseByContentBlindDifferentPCView and PeekRequiredBranchPagePC. Mixing it here
+  // eliminates cross-page-offset prologue collision storms (e.g. endbr64/push rbp) in O(1).
+  if (K.HasPage2) {
+    H = MixContentU64(H, K.EntryPC & 4095ULL);
+  }
+  return H;
 }
 
 uint64_t ComputeTierPrefixModeHashView(uint8_t Tier,
@@ -792,7 +799,11 @@ uint64_t ComputeTierPrefixModeHashView(uint8_t Tier,
       (K.ReadOnlyMemory ? (1ULL << 6) : 0ULL) |
       (K.TrapFlagOrSingleStep ? (1ULL << 7) : 0ULL) |
       (K.HasPage2 ? (1ULL << 8) : 0ULL);
-  return MixContentU64(H, Flags);
+  H = MixContentU64(H, Flags);
+  if (K.HasPage2) {
+    H = MixContentU64(H, K.EntryPC & 4095ULL);
+  }
+  return H;
 }
 
 inline uint32_t RawTierBloomBitFromHash(uint64_t BytesHash) noexcept {
@@ -5194,6 +5205,74 @@ const uint8_t* ColdProbeFallbackReuseSession::SlotP2Ptr(const SlotNode& N) const
     return GuestBlobPool_[N.P2PoolIdx].Bytes.get();
   }
   return N.Data.Snapshot.Page2BytesPtr();
+}
+
+DiffPCCollisionAudit ColdProbeFallbackReuseSession::GetDiffPCCollisionAudit() const {
+  DiffPCCollisionAudit A {};
+  A.DiffPCProbes = SessionStats_.DiffPCProbes;
+  A.PageCrossRejects = SessionStats_.DiffPCPageCrossRejects;
+  A.RebindDeclines = SessionStats_.DiffPCRejects;
+  A.PrefixIndexSize = Prefix4Index_.size();
+  std::vector<uint32_t> P4s;
+  std::vector<uint64_t> HBefore;
+  std::vector<uint64_t> HAfter;
+  P4s.reserve(ActiveCount_);
+  HBefore.reserve(ActiveCount_);
+  HAfter.reserve(ActiveCount_);
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    const auto& N = Slots_[Idx];
+    if (!N.Active || !(N.PCRebindable || N.PCRebindablePIE) || N.EntryByteLen == 0U) {
+      continue;
+    }
+    if (N.PrefixTier < 4U) {
+      ++A.TierCounts[N.PrefixTier];
+    }
+    if (N.PrefixTier >= 1U) {
+      P4s.push_back(N.Prefix4Bytes);
+      HAfter.push_back(N.Prefix4Hash);
+      // Reconstruct the exact pre-W474 hash (without EntryPC & 4095ULL for HasPage2).
+      auto KNoOff = N.Data.Key;
+      KNoOff.HasPage2 = false;
+      const uint64_t BaseH = ComputeTierPrefixModeHash(N.PrefixTier, N.RawPrefixHash, KNoOff);
+      HBefore.push_back(N.Data.Key.HasPage2 ? (BaseH ^ 0x9E3779B97F4A7C15ULL) : BaseH);
+    }
+  }
+  auto Summarize = [](std::vector<uint32_t>& V, uint32_t& TopKey, size_t& TopCnt) {
+    if (V.empty()) { return; }
+    std::sort(V.begin(), V.end());
+    size_t Run = 1U;
+    TopKey = V[0]; TopCnt = 1U;
+    for (size_t I = 1U; I < V.size(); ++I) {
+      if (V[I] == V[I - 1U]) {
+        ++Run;
+      } else {
+        if (Run > TopCnt) { TopCnt = Run; TopKey = V[I - 1U]; }
+        Run = 1U;
+      }
+    }
+    if (Run > TopCnt) { TopCnt = Run; TopKey = V.back(); }
+  };
+  auto SummarizeU64 = [](std::vector<uint64_t>& V, size_t& OutMax, double& OutAvg) {
+    if (V.empty()) { OutMax = 0U; OutAvg = 0.0; return; }
+    std::sort(V.begin(), V.end());
+    size_t Distinct = 1U, Run = 1U, MaxR = 1U;
+    for (size_t I = 1U; I < V.size(); ++I) {
+      if (V[I] == V[I - 1U]) {
+        ++Run;
+      } else {
+        if (Run > MaxR) { MaxR = Run; }
+        ++Distinct;
+        Run = 1U;
+      }
+    }
+    if (Run > MaxR) { MaxR = Run; }
+    OutMax = MaxR;
+    OutAvg = static_cast<double>(V.size()) / static_cast<double>(Distinct);
+  };
+  Summarize(P4s, A.TopPrefix4, A.TopPrefix4Count);
+  SummarizeU64(HBefore, A.MaxBucketBefore, A.AvgBucketBefore);
+  SummarizeU64(HAfter, A.MaxBucketAfter, A.AvgBucketAfter);
+  return A;
 }
 
 void ColdProbeFallbackReuseSession::GetStorageBreakdown(size_t& OutGuestBytes,

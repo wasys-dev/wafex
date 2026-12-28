@@ -5051,26 +5051,24 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         uint32_t BaseGlobal;
       };
       constexpr size_t MaxMixedConstSites = 14u;
-      const size_t MaxConstSites = PureConstFits ? 16u : MaxMixedConstSites;
-      // C3-w237: Reuse ConstMicSlots storage across cold compiles (0 malloc/free per MIC block).
-      thread_local fextl::vector<ConstMicSlot> ConstMicSlots;
-      ConstMicSlots.clear();
-      if (ConstMicSlots.capacity() < MaxConstSites) {
-        ConstMicSlots.reserve(MaxConstSites);
-      }
+      constexpr size_t MaxConstSlotCap = 16u;
+      const size_t MaxConstSites = PureConstFits ? MaxConstSlotCap : MaxMixedConstSites;
+      // Z2 W554: Stack array eliminates TLS lookup + vector clear/push_back overhead (cap <= 16).
+      std::array<ConstMicSlot, MaxConstSlotCap> ConstMicSlots {};
+      size_t NumConstMicSlots = 0u;
       if (PrivateGlobalMIC->Allocated + 2u <= WasmPrivateGlobalMICTracker::MaxGlobals &&
           (!NeedDynFallback || FallbackDynMicBase.has_value()))
       for (uint64_t TargetRIP : ConstRIPs) {
-        if (ConstMicSlots.size() >= MaxConstSites) {
+        if (NumConstMicSlots >= MaxConstSites) {
           break;
         }
         const std::optional<uint32_t> Base = PrivateGlobalMIC->Allocate(2u);
         if (!Base.has_value()) {
           break;
         }
-        ConstMicSlots.push_back(ConstMicSlot {TargetRIP, *Base});
+        ConstMicSlots[NumConstMicSlots++] = ConstMicSlot {TargetRIP, *Base};
       }
-      if (!ConstMicSlots.empty()) {
+      if (NumConstMicSlots != 0u) {
         Require(Function.Block(), "Wasm64 could not open multi-const MIC miss block");
         // Reuse C3-w103 invariant: frame[1920] != 0 implies bound frame (skip L2Pointer load on hit).
         Function.LocalGet(WasmStateParameter);
@@ -5086,7 +5084,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         // shared ReturnCallIndirect via a typed i64 $Hit block (cuts py_re_6448ab rci
         // 12 -> 2 and eliminates duplicate state-get / [i32.wrap_i64] / tail-call tails).
         const bool CoalesceHitTail =
-          (ConstMicSlots.size() + (FallbackDynMicBase.has_value() ? 1u : 0u)) >= 2u;
+          (NumConstMicSlots + (FallbackDynMicBase.has_value() ? 1u : 0u)) >= 2u;
         if (CoalesceHitTail) {
           Function.LocalGet(WasmStateParameter);
           Require(Function.Block(CodeEmitter::ValType::I64), "Wasm64 could not open multi-const MIC hit block");
@@ -5127,27 +5125,35 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         };
         uint64_t DispatchBaseRIP = 0;
         bool UseDispatchBaseDelta = false;
-        // C3-w235: Pick optimal DispatchBaseRIP across all ConstMicSlots (matches refill cost model).
-        if (ConstMicSlots.size() >= 4u) {
+        // Z2 W554: Precompute FullBytes once in O(N) and early-abort inner delta sum when
+        // it cannot beat BestNetSaved (strictly preserves byte-exact tie-breaking).
+        if (NumConstMicSlots >= 4u) {
+          size_t FullBytes = 0;
+          for (size_t I = 0; I < NumConstMicSlots; ++I) {
+            FullBytes += 2u + SleB64Len(std::bit_cast<int64_t>(ConstMicSlots[I].RIP));
+          }
           size_t BestNetSaved = 0;
-          for (const auto& Cand : ConstMicSlots) {
-            const uint64_t CandBase = Cand.RIP;
-            const size_t SetupCost = 2u + 1u + SleB64Len(std::bit_cast<int64_t>(CandBase)) + 1u + 2u;
-            size_t FullBytes = 0;
-            size_t DeltaBytes = 0;
-            for (const auto& Entry : ConstMicSlots) {
-              const int64_t AbsV = std::bit_cast<int64_t>(Entry.RIP);
-              const int64_t DeltaV = std::bit_cast<int64_t>(Entry.RIP - CandBase);
-              FullBytes += 1u + SleB64Len(AbsV) + 1u;
-              DeltaBytes += (DeltaV == 0) ? 1u : (1u + SleB64Len(DeltaV) + 1u);
+          for (size_t CI = 0; CI < NumConstMicSlots; ++CI) {
+            const uint64_t CandBase = ConstMicSlots[CI].RIP;
+            const size_t SetupCost = 6u + SleB64Len(std::bit_cast<int64_t>(CandBase));
+            if (FullBytes <= SetupCost + BestNetSaved) {
+              continue;
             }
-            if (FullBytes > DeltaBytes + SetupCost) {
-              const size_t Net = FullBytes - DeltaBytes - SetupCost;
-              if (Net > BestNetSaved) {
-                BestNetSaved = Net;
-                DispatchBaseRIP = CandBase;
-                UseDispatchBaseDelta = true;
+            const size_t Limit = FullBytes - SetupCost - BestNetSaved;
+            size_t DeltaBytes = 0;
+            bool Beat = true;
+            for (size_t I = 0; I < NumConstMicSlots; ++I) {
+              const int64_t DeltaV = std::bit_cast<int64_t>(ConstMicSlots[I].RIP - CandBase);
+              DeltaBytes += (DeltaV == 0) ? 1u : (2u + SleB64Len(DeltaV));
+              if (DeltaBytes >= Limit) {
+                Beat = false;
+                break;
               }
+            }
+            if (Beat) {
+              BestNetSaved = FullBytes - DeltaBytes - SetupCost;
+              DispatchBaseRIP = CandBase;
+              UseDispatchBaseDelta = true;
             }
           }
           if (UseDispatchBaseDelta) {
@@ -5157,7 +5163,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
             Function.LocalSet(WasmScratchLocal0);
           }
         }
-        for (size_t SlotIdx = 0; SlotIdx < ConstMicSlots.size(); ++SlotIdx) {
+        for (size_t SlotIdx = 0; SlotIdx < NumConstMicSlots; ++SlotIdx) {
           const auto& Entry = ConstMicSlots[SlotIdx];
           if (UseDispatchBaseDelta) {
             const int64_t Delta = std::bit_cast<int64_t>(Entry.RIP - DispatchBaseRIP);
@@ -5189,7 +5195,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
           Function.End();
           // Matched Entry.RIP but stale/cold: skip later const entries and dyn fallback.
           // C3-w235: Final coalesced entry falls straight into the trailing br 1 ($Miss) (-2 B, -1 op).
-          if (!CoalesceHitTail || SlotIdx + 1u < ConstMicSlots.size()) {
+          if (!CoalesceHitTail || SlotIdx + 1u < NumConstMicSlots) {
             Require(Function.Br(CoalesceHitTail ? 2u : 1u), "Wasm64 could not branch to miss after stale multi-const MIC");
           }
           Function.End();
@@ -5244,7 +5250,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         // (cuts py_re_6448ab tailExt32u 11->1, py_json_5848b0 7->1).
         // (2) Use exact wrapping 64-bit BaseRIP-relative delta in SlotTmpLocal when
         // LEB128 savings strictly exceed setup bytes (strictly bijective over 2^64).
-        const size_t RefillArms = ConstMicSlots.size() + (FallbackDynMicBase.has_value() ? 1u : 0u);
+        const size_t RefillArms = NumConstMicSlots + (FallbackDynMicBase.has_value() ? 1u : 0u);
         const bool HoistExt32u = TailProbeI32 && RefillArms >= 2u;
         if (HoistExt32u) {
           Function.LocalGet(WasmNZCVLocal);
@@ -5260,7 +5266,8 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
           Function.I64Sub();
           Function.LocalSet(SlotTmpLocal);
         }
-        for (const auto& Entry : ConstMicSlots) {
+        for (size_t SlotIdx = 0; SlotIdx < NumConstMicSlots; ++SlotIdx) {
+          const auto& Entry = ConstMicSlots[SlotIdx];
           if (UseRefillRipDelta) {
             const int64_t Delta = std::bit_cast<int64_t>(Entry.RIP - RefillDeltaBase);
             Function.LocalGet(SlotTmpLocal);
@@ -5369,10 +5376,14 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
           Function.LocalGet(WasmStateParameter);
           Require(Function.Block(CodeEmitter::ValType::I64), "Wasm64 could not open hoisted MIC hit coalesce block");
         }
-        for (const auto& Way : {*MicBase, MicWay1Base.value_or(UINT32_MAX), MicWay2Base.value_or(UINT32_MAX), MicWay3Base.value_or(UINT32_MAX)}) {
-          if (Way == UINT32_MAX) {
-            continue;
-          }
+        std::array<uint32_t, 4> Ways {};
+        size_t NumWays = 0u;
+        Ways[NumWays++] = *MicBase;
+        if (MicWay1Base.has_value()) { Ways[NumWays++] = *MicWay1Base; }
+        if (MicWay2Base.has_value()) { Ways[NumWays++] = *MicWay2Base; }
+        if (MicWay3Base.has_value()) { Ways[NumWays++] = *MicWay3Base; }
+        for (size_t WI = 0; WI < NumWays; ++WI) {
+          const uint32_t Way = Ways[WI];
           Function.LocalGet(CurEpLocal);
           Function.GlobalGet(Way + 2u);
           Function.I64Eq();
@@ -5649,10 +5660,14 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
             Function.LocalGet(WasmStateParameter);
             Require(Function.Block(CodeEmitter::ValType::I64), "Wasm64 could not open dynamic MIC hit coalesce block");
           }
-          for (const auto& Way : {*MicBase, MicWay1Base.value_or(UINT32_MAX), MicWay2Base.value_or(UINT32_MAX), MicWay3Base.value_or(UINT32_MAX)}) {
-            if (Way == UINT32_MAX) {
-              continue;
-            }
+          std::array<uint32_t, 4> Ways {};
+          size_t NumWays = 0u;
+          Ways[NumWays++] = *MicBase;
+          if (MicWay1Base.has_value()) { Ways[NumWays++] = *MicWay1Base; }
+          if (MicWay2Base.has_value()) { Ways[NumWays++] = *MicWay2Base; }
+          if (MicWay3Base.has_value()) { Ways[NumWays++] = *MicWay3Base; }
+          for (size_t WI = 0; WI < NumWays; ++WI) {
+            const uint32_t Way = Ways[WI];
             Function.LocalGet(CurEpLocal);
             Function.GlobalGet(Way + 2u);
             Function.I64Eq();
