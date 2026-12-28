@@ -4167,114 +4167,7 @@ size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexc
   if (SrcLen < 0x6F000000ULL) {
     BaseOff += static_cast<uint32_t>(SrcLen) + 65536U;
   }
-  auto Hash4 = [](const uint8_t* P) noexcept -> uint32_t {
-    uint32_t V = 0U;
-    std::memcpy(&V, P, 4U);
-    return ((V * 2654435761U) >> 19) & (kHashSize - 1U);
-  };
-  auto MatchAt = [&](size_t Pos, uint32_t PrevStamped) noexcept -> size_t {
-    if (PrevStamped < CurBase) {
-      return 0U;
-    }
-    const size_t Prev = static_cast<size_t>(PrevStamped - CurBase);
-    if (Pos <= Prev || (Pos - Prev) > 65535U) {
-      return 0U;
-    }
-    size_t MaxLen = SrcLen - Pos;
-    if (MaxLen > 131U) { MaxLen = 131U; }
-    size_t MatchLen = 0U;
-    while (MatchLen + 8U <= MaxLen) {
-      uint64_t A = 0ULL, B = 0ULL;
-      std::memcpy(&A, Src + Prev + MatchLen, 8U);
-      std::memcpy(&B, Src + Pos + MatchLen, 8U);
-      const uint64_t Diff = A ^ B;
-      if (Diff != 0ULL) {
-#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        return MatchLen + static_cast<size_t>(__builtin_ctzll(Diff) >> 3);
-#else
-        break;
-#endif
-      }
-      MatchLen += 8U;
-    }
-    while (MatchLen < MaxLen && Src[Prev + MatchLen] == Src[Pos + MatchLen]) {
-      ++MatchLen;
-    }
-    return MatchLen;
-  };
-  auto BestMatch = [&](size_t Pos, size_t& OutPrev) noexcept -> size_t {
-    const uint32_t H = Hash4(Src + Pos);
-    const uint32_t P0 = Table[H][0];
-    const uint32_t P1 = Table[H][1];
-    Table[H][1] = P0;
-    Table[H][0] = CurBase + static_cast<uint32_t>(Pos);
-    const size_t L0 = MatchAt(Pos, P0);
-    const size_t L1 = MatchAt(Pos, P1);
-    if (L1 > L0) {
-      OutPrev = static_cast<size_t>(P1 - CurBase);
-      return L1;
-    }
-    OutPrev = (P0 >= CurBase) ? static_cast<size_t>(P0 - CurBase) : 0U;
-    return L0;
-  };
-  size_t Pos = 0U;
-  size_t LitStart = 0U;
-  const size_t Limit = (SrcLen >= 4U) ? (SrcLen - 3U) : 0U;
-  while (Pos < Limit) {
-    size_t Prev = 0U;
-    size_t MatchLen = BestMatch(Pos, Prev);
-    if (MatchLen >= 4U) {
-      // 1-step lazy match (same wire format, zero decode overhead).
-      while (MatchLen < 131U && Pos + 1U < Limit) {
-        size_t NextPrev = 0U;
-        const size_t NextLen = BestMatch(Pos + 1U, NextPrev);
-        if (NextLen > MatchLen + 1U) {
-          ++Pos;
-          Prev = NextPrev;
-          MatchLen = NextLen;
-          continue;
-        }
-        break;
-      }
-      FlushLZLiteralsRaw(Src, LitStart, Pos, OutPtr);
-      const uint16_t Dist = static_cast<uint16_t>(Pos - Prev);
-      OutPtr[0] = static_cast<uint8_t>(0x80U | (MatchLen - 4U));
-      OutPtr[1] = static_cast<uint8_t>(Dist & 0xFFU);
-      OutPtr[2] = static_cast<uint8_t>((Dist >> 8) & 0xFFU);
-      OutPtr += 3U;
-      Pos += MatchLen;
-      LitStart = Pos;
-      continue;
-    }
-    ++Pos;
-  }
-  FlushLZLiteralsRaw(Src, LitStart, SrcLen, OutPtr);
-  return static_cast<size_t>(OutPtr - OutBuf);
-}
-
-// Fast 2-way greedy LZ77 encoder for cold in-memory stores (Z3 W475): exact same wire
-// format as CompressLZ77Raw (100% compatible with DecompressLZ77Raw/SplitRaw),
-// keeping the 2-way 8K table for high compression ratio (W455 <=45%, mem_ratio >=2.40x)
-// while dropping the 1-step lazy-match loop and gating MatchAt on a fast 4B compare.
-size_t CompressLZ77FastInMem(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexcept {
-  const uint64_t RawLen64 = static_cast<uint64_t>(SrcLen);
-  std::memcpy(OutBuf, &RawLen64, sizeof(RawLen64));
-  uint8_t* OutPtr = OutBuf + sizeof(RawLen64);
-  if (SrcLen == 0U) {
-    return sizeof(RawLen64);
-  }
-  constexpr uint32_t kHashSize = 8192U;
-  thread_local uint32_t Table[kHashSize][2];
-  thread_local uint32_t BaseOff = 0U;
-  if (BaseOff == 0U || SrcLen >= 0x6F000000ULL || BaseOff > 0x6F000000U - static_cast<uint32_t>(SrcLen)) {
-    std::memset(Table, 0, sizeof(Table));
-    BaseOff = 1U;
-  }
-  const uint32_t CurBase = BaseOff;
-  if (SrcLen < 0x6F000000ULL) {
-    BaseOff += static_cast<uint32_t>(SrcLen) + 65536U;
-  }
-  auto MatchAtFast = [&](size_t Pos, uint32_t PrevStamped, uint32_t Cur4) noexcept -> size_t {
+  auto MatchAt = [&](size_t Pos, uint32_t PrevStamped, uint32_t Cur4) noexcept -> size_t {
     if (PrevStamped < CurBase) {
       return 0U;
     }
@@ -4309,10 +4202,7 @@ size_t CompressLZ77FastInMem(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf)
     }
     return MatchLen;
   };
-  size_t Pos = 0U;
-  size_t LitStart = 0U;
-  const size_t Limit = (SrcLen >= 4U) ? (SrcLen - 3U) : 0U;
-  while (Pos < Limit) {
+  auto BestMatch = [&](size_t Pos, size_t& OutPrev) noexcept -> size_t {
     uint32_t Cur4 = 0U;
     std::memcpy(&Cur4, Src + Pos, 4U);
     const uint32_t H = ((Cur4 * 2654435761U) >> 19) & (kHashSize - 1U);
@@ -4320,16 +4210,34 @@ size_t CompressLZ77FastInMem(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf)
     const uint32_t P1 = Table[H][1];
     Table[H][1] = P0;
     Table[H][0] = CurBase + static_cast<uint32_t>(Pos);
-    const size_t L0 = MatchAtFast(Pos, P0, Cur4);
-    const size_t L1 = MatchAtFast(Pos, P1, Cur4);
-    size_t MatchLen = L0;
-    uint32_t BestStamped = P0;
+    const size_t L0 = MatchAt(Pos, P0, Cur4);
+    const size_t L1 = MatchAt(Pos, P1, Cur4);
     if (L1 > L0) {
-      MatchLen = L1;
-      BestStamped = P1;
+      OutPrev = static_cast<size_t>(P1 - CurBase);
+      return L1;
     }
+    OutPrev = (P0 >= CurBase) ? static_cast<size_t>(P0 - CurBase) : 0U;
+    return L0;
+  };
+  size_t Pos = 0U;
+  size_t LitStart = 0U;
+  const size_t Limit = (SrcLen >= 4U) ? (SrcLen - 3U) : 0U;
+  while (Pos < Limit) {
+    size_t Prev = 0U;
+    size_t MatchLen = BestMatch(Pos, Prev);
     if (MatchLen >= 4U) {
-      const size_t Prev = static_cast<size_t>(BestStamped - CurBase);
+      // 1-step lazy match (same wire format, zero decode overhead).
+      while (MatchLen < 131U && Pos + 1U < Limit) {
+        size_t NextPrev = 0U;
+        const size_t NextLen = BestMatch(Pos + 1U, NextPrev);
+        if (NextLen > MatchLen + 1U) {
+          ++Pos;
+          Prev = NextPrev;
+          MatchLen = NextLen;
+          continue;
+        }
+        break;
+      }
       FlushLZLiteralsRaw(Src, LitStart, Pos, OutPtr);
       const uint16_t Dist = static_cast<uint16_t>(Pos - Prev);
       OutPtr[0] = static_cast<uint8_t>(0x80U | (MatchLen - 4U));
@@ -5287,7 +5195,7 @@ bool ColdProbeFallbackReuseSession::CompressRawIRIntoScratch(const uint8_t* Data
   }
   std::memcpy(InMemLZRawScratch_.get(), DataPtr, DataSize);
   std::memcpy(InMemLZRawScratch_.get() + DataSize, ListPtr, ListSize);
-  OutCompLen = CompressLZ77FastInMem(InMemLZRawScratch_.get(), RawLen, InMemLZCompScratch_.get());
+  OutCompLen = CompressLZ77Raw(InMemLZRawScratch_.get(), RawLen, InMemLZCompScratch_.get());
   return OutCompLen > sizeof(uint64_t) && OutCompLen <= std::numeric_limits<uint32_t>::max();
 }
 
