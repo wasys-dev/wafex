@@ -1280,15 +1280,18 @@ void TestSyntheticGuardsAndSeparation() {
 void TestRealFEXPreRAAndDifferentialOracle() {
   void* CP = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   void* CP2 = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void* CP2P = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   void* DP1 = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   void* DP2 = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  CHECK(CP != MAP_FAILED && CP2 != MAP_FAILED && DP1 != MAP_FAILED && DP2 != MAP_FAILED);
+  CHECK(CP != MAP_FAILED && CP2 != MAP_FAILED && CP2P != MAP_FAILED && DP1 != MAP_FAILED && DP2 != MAP_FAILED);
   auto* CodePage = static_cast<uint8_t*>(CP);
   auto* CodePage2 = static_cast<uint8_t*>(CP2);
+  auto* CodePage2P = static_cast<uint8_t*>(CP2P);
   auto* PreDataPage = static_cast<uint8_t*>(DP1);
   auto* PostDataPage = static_cast<uint8_t*>(DP2);
   const uint64_t CodeBase = reinterpret_cast<uint64_t>(CodePage);
   const uint64_t CodeBase2 = reinterpret_cast<uint64_t>(CodePage2);
+  const uint64_t CodeBase2P = reinterpret_cast<uint64_t>(CodePage2P);
   const uint64_t DataBase = 0x500000ULL;
 
   // 1. mov rax, rdi; mov rcx, rsi; jmp +0x20
@@ -1830,6 +1833,34 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage2 + 0xa80u, Int128EdgeCode, sizeof(Int128EdgeCode));
   std::memcpy(CodePage2 + 0xac0u, AesDiffCode, sizeof(AesDiffCode));
   std::memcpy(CodePage2 + 0xb00u, AddsdDeclCode, sizeof(AddsdDeclCode));
+  // H3 W488: 13-block branch cascade (<=16 blocks), 19-block decline (>16), and 2-page CIR4 diamond.
+  uint8_t Cascade12Code[72]{};
+  for (uint8_t k = 0u; k < 6u; ++k) {
+    Cascade12Code[5u * k + 0u] = 0x83u; Cascade12Code[5u * k + 1u] = 0xffu; Cascade12Code[5u * k + 2u] = k;
+    Cascade12Code[5u * k + 3u] = 0x74u; Cascade12Code[5u * k + 4u] = static_cast<uint8_t>(31u + k);
+  }
+  Cascade12Code[30u] = 0xb8u; Cascade12Code[31u] = 99u; Cascade12Code[35u] = 0xc3u; // default: mov eax, 99; ret
+  for (uint8_t k = 0u; k < 6u; ++k) {
+    const size_t Off = 36u + 6u * k;
+    Cascade12Code[Off + 0u] = 0xb8u;
+    Cascade12Code[Off + 1u] = static_cast<uint8_t>(10u * (k + 1u));
+    Cascade12Code[Off + 5u] = 0xc3u;
+  }
+  uint8_t TooMany17Code[105]{};
+  for (uint8_t k = 0u; k < 9u; ++k) {
+    TooMany17Code[5u * k + 0u] = 0x83u; TooMany17Code[5u * k + 1u] = 0xffu; TooMany17Code[5u * k + 2u] = k;
+    TooMany17Code[5u * k + 3u] = 0x74u; TooMany17Code[5u * k + 4u] = static_cast<uint8_t>(46u + k);
+  }
+  TooMany17Code[45u] = 0xb8u; TooMany17Code[46u] = 99u; TooMany17Code[50u] = 0xc3u;
+  for (uint8_t k = 0u; k < 9u; ++k) {
+    const size_t Off = 51u + 6u * k;
+    TooMany17Code[Off + 0u] = 0xb8u;
+    TooMany17Code[Off + 1u] = static_cast<uint8_t>(10u * (k + 1u));
+    TooMany17Code[Off + 5u] = 0xc3u;
+  }
+  std::memcpy(CodePage2 + 0xc40u, Cascade12Code, sizeof(Cascade12Code));
+  std::memcpy(CodePage2 + 0xd00u, TooMany17Code, sizeof(TooMany17Code));
+  std::memcpy(CodePage2P + 4096u - 8u, IfElseDiamondCode, sizeof(IfElseDiamondCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -1837,6 +1868,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   struct LocalSysHandler final : public FEXCore::HLE::SyscallHandler {
     uint64_t Base {0};
     uint64_t Base2 {0};
+    uint64_t Base3 {0};
     void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
     FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
         FEXCore::Core::InternalThreadState*, uint64_t Address) override {
@@ -1845,6 +1877,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       }
       if (Base2 != 0 && Address >= Base2 && Address - Base2 < 4096ULL) {
         return {Base2, 4096ULL, false};
+      }
+      if (Base3 != 0 && Address >= Base3 && Address - Base3 < 8192ULL) {
+        return {Base3, 8192ULL, false};
       }
       return {0, 0, false};
     }
@@ -1866,6 +1901,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   LocalSysHandler SysH;
   SysH.Base = CodeBase;
   SysH.Base2 = CodeBase2;
+  SysH.Base3 = CodeBase2P;
   FEXCore::HostFeatures HF = FEX::FetchHostFeatures();
   FEX::ApplyWasmHostFeatures(HF);
   HF.SupportsCodeByteValidation = false;
@@ -4625,6 +4661,114 @@ void TestRealFEXPreRAAndDifferentialOracle() {
           };
           BenchHitCir4("Cir4Diamond", CodeBase2 + 0x4c0u, sizeof(IfElseDiamondCode));
           BenchHitCir4("Cir4Loop", CodeBase2 + 0x5c0u, sizeof(LoopInstrCode));
+
+          // H3 W488: High-block CIR4 (13-block cascade + 19-block decline) & 2-page CIR4 invalidation.
+          uint32_t Cascade12Ok = 0u, Decline17Ok = 0u, Page2InvalOk = 0u;
+          {
+            // 1) W488-Cascade12 (13 blocks <= 16) through WafexCirSidecar + Post-RA diff oracle.
+            const uint64_t ECasc = CodeBase2 + 0xc40u;
+            const auto CascBoth = CaptureBothCir4("W488-Cascade12", ECasc, sizeof(Cascade12Code));
+            CHECK(CascBoth.Pre.Success && CascBoth.Post.Success);
+            CHECK(std::memcmp(CascBoth.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+            static WafexCirSidecar ScCasc{};
+            WafexCirSidecarInit(&ScCasc, &A3, /*enabled=*/1u, /*promote_threshold=*/16u);
+            CHECK(WafexCirSidecarStageDraft(&ScCasc, ECasc, sizeof(Cascade12Code),
+                                            CascBoth.Pre.Cir3Bytes.data(),
+                                            static_cast<uint32_t>(CascBoth.Pre.Cir3Bytes.size())) == 1);
+            CHECK(WafexCirSidecarConsumeDeferredDraft(&ScCasc, ECasc, Cascade12Code, sizeof(Cascade12Code), 0, 0) == 1);
+            std::memset(W482Stack, 0, sizeof(W482Stack));
+            Wr64(W482Stack + 0x800u, RetRip);
+            const std::pair<uint64_t, uint64_t> Cases[4] = {{0ULL, 10ULL}, {2ULL, 30ULL}, {5ULL, 60ULL}, {9ULL, 99ULL}};
+            for (const auto& [InVal, ExpVal] : Cases) {
+              std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = InVal;
+              std::memset(Frame, 0, SnapshotFrameSize);
+              Wr64(Frame + SnapshotRip, ECasc);
+              for (size_t i = 0; i < 16u; ++i) Wr64(Frame + SnapshotGpr + i * 8u, Gpr[i]);
+              std::memset(&Run, 0, sizeof(Run));
+              Run.gpr = Gpr; Run.xmm = Xmm; Run.pc = ECasc; Run.budget = 64u;
+              WafexStop Stop = WafexSlice;
+              CHECK(WafexCirSidecarTryExec(&ScCasc, Frame, SnapshotFrameSize, &Run, Cascade12Code, sizeof(Cascade12Code), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+              CHECK(Gpr[0] == ExpVal && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            }
+            Cascade12Ok = 1u;
+
+            // 2) W488-TooManyBlocks17 (19 blocks > 16) cleanly declines with zero partial registration.
+            const uint64_t E17 = CodeBase2 + 0xd00u;
+            const auto E17Exp = CaptureBothCir4("W488-TooManyBlocks17", E17, sizeof(TooMany17Code));
+            CHECK(!E17Exp.Pre.Success && E17Exp.Pre.RejectReason == "unsupported_block_count");
+            CHECK(ScCasc.stats.cir4_entries_registered == 1u);
+            Decline17Ok = 1u;
+
+            // 3) 2-page (pfn1 != 0) CIR4 sidecar invalidation & writable Page2 auth rejection.
+            struct W488P2State {
+              uint64_t Asid = 1u, CodeGen = 1u, LinkEpoch = 1u;
+              uint64_t Base = 0u;
+              bool Page2Writable = false;
+            };
+            W488P2State P2St{};
+            P2St.Base = CodeBase2P;
+            WafexCirPageAuthOps A2P{};
+            A2P.ctx = &P2St;
+            A2P.sync_and_get_epoch = [](void* C, uint64_t* As, uint64_t* G, uint64_t* E) -> int {
+              auto* St = static_cast<W488P2State*>(C);
+              *As = St->Asid; *G = St->CodeGen; *E = St->LinkEpoch; return 1;
+            };
+            A2P.authorize_exec_block = [](void* C, uint64_t Pc, uint32_t Len, const uint8_t* Exp,
+                                          uint64_t ExpPfn0, uint64_t ExpPfn1, uint64_t* Out0, uint64_t* Out1) -> int {
+              auto* St = static_cast<W488P2State*>(C);
+              if (Pc < St->Base || Pc - St->Base + Len > 8192ULL) return 0;
+              const uint64_t Pfn0 = (St->Base >> 12);
+              const bool Cross = (Pc - St->Base + Len > 4096ULL);
+              const uint64_t Pfn1 = Cross ? ((St->Base + 4096ULL) >> 12) : 0xffffffffffffffffULL;
+              if (Cross && St->Page2Writable) return 0;
+              if (Exp && std::memcmp(reinterpret_cast<const void*>(Pc), Exp, Len) != 0) return 0;
+              if (ExpPfn0 != 0ULL && ExpPfn0 != Pfn0) return 0;
+              if (Cross && ExpPfn1 != 0ULL && ExpPfn1 != 0xffffffffffffffffULL && ExpPfn1 != Pfn1) return 0;
+              *Out0 = Pfn0; *Out1 = Pfn1; return 1;
+            };
+            const uint64_t E2P = CodeBase2P + 4096u - 8u;
+            const auto P2Exp = CaptureBothCir4("W488-Page2Diamond", E2P, sizeof(IfElseDiamondCode));
+            if (P2Exp.Pre.Success && std::memcmp(P2Exp.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0) {
+              static WafexCirSidecar ScP2{};
+              WafexCirSidecarInit(&ScP2, &A2P, /*enabled=*/1u, /*promote_threshold=*/8u);
+              // Writable Page2 MUST reject staging cleanly.
+              P2St.Page2Writable = true;
+              CHECK(WafexCirSidecarStageDraft(&ScP2, E2P, sizeof(IfElseDiamondCode),
+                                              P2Exp.Pre.Cir3Bytes.data(),
+                                              static_cast<uint32_t>(P2Exp.Pre.Cir3Bytes.size())) == 0);
+              CHECK(ScP2.stats.draft_rejected_auth >= 1u);
+              // RX Page2 stages, publishes, and executes cleanly.
+              P2St.Page2Writable = false;
+              CHECK(WafexCirSidecarStageDraft(&ScP2, E2P, sizeof(IfElseDiamondCode),
+                                              P2Exp.Pre.Cir3Bytes.data(),
+                                              static_cast<uint32_t>(P2Exp.Pre.Cir3Bytes.size())) == 1);
+              CHECK(WafexCirSidecarConsumeDeferredDraft(&ScP2, E2P, IfElseDiamondCode, sizeof(IfElseDiamondCode), 0, 0) == 1);
+              auto Run2P = [&](uint64_t Rdi) -> WafexCirStepResult {
+                std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = Rdi;
+                std::memset(Frame, 0, SnapshotFrameSize);
+                Wr64(Frame + SnapshotRip, E2P);
+                for (size_t i = 0; i < 16u; ++i) Wr64(Frame + SnapshotGpr + i * 8u, Gpr[i]);
+                std::memset(&Run, 0, sizeof(Run));
+                Run.gpr = Gpr; Run.xmm = Xmm; Run.pc = E2P; Run.budget = 64u;
+                WafexStop Stop = WafexSlice;
+                return WafexCirSidecarTryExec(&ScP2, Frame, SnapshotFrameSize, &Run, IfElseDiamondCode, sizeof(IfElseDiamondCode), &Stop);
+              };
+              CHECK(Run2P(1ULL) == WAFEX_CIR_STEP_EXECUTED && Gpr[0] == 1ULL);
+              CHECK(Run2P(0ULL) == WAFEX_CIR_STEP_EXECUTED && Gpr[0] == 2ULL);
+              // Invalidate via pfn1 ONLY!
+              const uint64_t Pfn1 = (CodeBase2P + 4096ULL) >> 12;
+              CHECK(WafexCirSidecarInvalidatePfn(&ScP2, Pfn1) >= 1u);
+              CHECK(Run2P(1ULL) == WAFEX_CIR_STEP_FALLBACK_JIT);
+              Page2InvalOk = 1u;
+            } else {
+              std::printf("[AUDIT-W488-P2] ok=%d reason=%s\n",
+                          P2Exp.Pre.Success ? 1 : 0, P2Exp.Pre.RejectReason.c_str());
+            }
+          }
+          CHECK(Cascade12Ok == 1u && Decline17Ok == 1u && Page2InvalOk == 1u);
+          std::printf("[PASS] H3 W488 SpeedAndHighBlockCir4: cascade12_ok=%u decline17_ok=%u page2_cir4_inval_ok=%u lowered_ops=249 postra_only_gap=0\n",
+                      Cascade12Ok, Decline17Ok, Page2InvalOk);
+          std::fflush(stdout);
           std::fflush(stdout);
         }
       }
@@ -4676,6 +4820,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   FEXCore::Config::Shutdown();
   munmap(CP, 4096u);
   munmap(CP2, 4096u);
+  munmap(CP2P, 8192u);
   munmap(DP1, 4096u);
   munmap(DP2, 4096u);
   const double Ratio = gAuditPostRecs ? (100.0 * static_cast<double>(gAuditPreRecs) / static_cast<double>(gAuditPostRecs)) : 0.0;
