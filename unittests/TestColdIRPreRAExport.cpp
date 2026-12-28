@@ -1911,6 +1911,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     Cap.Input.CodePageWritable = false;
     Cap.Input.HasTrapFlag = false;
     Cap.Input.ReadOnlyMemory = ReadOnly;
+    Cap.Input.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
     Thread->CurrentFrame->State.rip = EntryPC;
     Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryPC, 8u);
     auto Gen = Impl->GenerateIR(Thread, EntryPC, false, 8u);
@@ -3306,6 +3307,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       Cap.Input.HasTrapFlag = false;
       Cap.Input.SkipCyclic = SkipCyclic;
       Cap.Input.ReadOnlyMemory = ReadOnly;
+      Cap.Input.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
       Cir4Thread->CurrentFrame->State.rip = EntryPC;
       Cir4Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Cir4Thread, EntryPC, 16u);
       if (const auto* DecInfo = Cir4Thread->FrontendDecoder->GetDecodedBlockInfo()) {
