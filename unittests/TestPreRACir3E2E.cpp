@@ -213,8 +213,10 @@ int main() {
   static constexpr uint8_t kNot[]         = {0x48u, 0xf7u, 0xd7u, 0x48u, 0x89u, 0xf8u, 0xebu, 0x20u};
   static constexpr uint8_t kLoadMem[]     = {0x48u, 0x8bu, 0x47u, 0x08u, 0xebu, 0x20u};
   // Guaranteed unsupported by Pre-RA CIR3 exporter -> must decline and run RA once on same IR.
-  // Use `mfence; ret` (OP_FENCE) instead of `rdtsc` because host GuestIRCompiler has no CycleCounter import.
-  static constexpr uint8_t kRdtsc[]       = {0x48u, 0x89u, 0xf8u, 0x0fu, 0xaeu, 0xf0u, 0xc3u};
+  // Use `aesenc %xmm1, %xmm0; ret` (OP_VAESENC, Post-RA-only in H3 W478) instead of
+  // `mfence` (now lowered in Pre-RA!) or `rdtsc` (host GuestIRCompiler has no CycleCounter import).
+  static constexpr uint8_t kRdtsc[]       = {
+      0x48u, 0x89u, 0xf8u, 0x66u, 0x0fu, 0x38u, 0xdcu, 0xc1u, 0xc3u};
   static constexpr uint8_t kIndJmp[]      = {0xffu, 0xe0u};
 
   GuestIRCompiler Compiler;
@@ -414,9 +416,9 @@ int main() {
     constexpr uint64_t kSess = 202u, kEpoch = 11u, kAuth = 1u;
     constexpr uint64_t kClosedPC = 0x5100b000ULL;
     constexpr uint64_t kOpenPC = 0x5100c000ULL;
-    // Open block: mov rax, rdi; mfence; test rax, rax; je +2; nop; nop; ret (in-region je -> MultiblockClosed=false)
+    // Open block: mov rax, rdi; aesenc xmm0, xmm1; test rax, rax; je +2; nop; nop; ret (in-region je -> MultiblockClosed=false)
     static constexpr uint8_t kOpenRdtsc[] = {
-        0x48u, 0x89u, 0xf8u, 0x0fu, 0xaeu, 0xf0u,
+        0x48u, 0x89u, 0xf8u, 0x66u, 0x0fu, 0x38u, 0xdcu, 0xc1u,
         0x48u, 0x85u, 0xc0u, 0x74u, 0x02u, 0x90u, 0x90u, 0xc3u};
 
     Compiler.SetColdFrontendReuseSession(nullptr);
@@ -470,13 +472,13 @@ int main() {
     std::fprintf(stderr, "[STEP] part5 budget-32-to-64\n"); std::fflush(stderr);
     constexpr uint64_t kBudgetPC = 0x5100d000ULL;
     constexpr uint64_t kCutoffPC = 0x5100e000ULL;
-    // Negative 32-insn cutoff: mfence + 33x NOP + RET at count=32 -> count=64 MUST reject.
-    // Starting with mfence guarantees Pre-RA declines so the block enters the reuse cache
-    // with DecodedInstructions == 32 (cutoff), not short-circuited before RA.
-    uint8_t kCutoff[37];
-    kCutoff[0] = 0x0fu; kCutoff[1] = 0xaeu; kCutoff[2] = 0xf0u; // mfence
-    std::memset(kCutoff + 3, 0x90, 33);
-    kCutoff[36] = 0xc3;
+    // Negative 32-insn cutoff: aesenc + 33x NOP + RET at count=32 -> count=64 MUST reject.
+    // Starting with aesenc (OP_VAESENC, Post-RA-only) guarantees Pre-RA declines so the block
+    // enters the reuse cache with DecodedInstructions == 32 (cutoff), not short-circuited before RA.
+    uint8_t kCutoff[39];
+    kCutoff[0] = 0x66u; kCutoff[1] = 0x0fu; kCutoff[2] = 0x38u; kCutoff[3] = 0xdcu; kCutoff[4] = 0xc1u; // aesenc xmm0, xmm1
+    std::memset(kCutoff + 5, 0x90, 33);
+    kCutoff[38] = 0xc3;
 
     Compiler.SetColdFrontendReuseSession(nullptr);
     Compiler.SetPreRACir3Mode({false, false, false, false});

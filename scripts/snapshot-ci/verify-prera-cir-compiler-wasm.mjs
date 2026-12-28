@@ -323,10 +323,10 @@ try {
   //                   count=32) followed by ineligible open & 32-insn cutoff probes MUST skip
   //                   storing the ineligible probes without evicting 0x404c00n, so
   //                   WafexCompileSnapshot (count=64, mb+tc+branchPage) STILL hits reuse!
-  const CUTOFF_CODE = new Uint8Array(37);
-  CUTOFF_CODE[0] = 0x0f; CUTOFF_CODE[1] = 0xae; CUTOFF_CODE[2] = 0xf0; // mfence
-  CUTOFF_CODE.fill(0x90, 3, 36);
-  CUTOFF_CODE[36] = 0xc3;
+  const CUTOFF_CODE = new Uint8Array(36);
+  CUTOFF_CODE[0] = 0x0f; CUTOFF_CODE[1] = 0x31; // rdtsc (declines Pre-RA; mfence is now lowered by H3 W478)
+  CUTOFF_CODE.fill(0x90, 2, 35);
+  CUTOFF_CODE[35] = 0xc3;
   compiler.preRAColdControl(CTRL_RESET, 0n);
   const roBudget32Probe = compiler.compile(0x404c00n, DECLINE_CODE, 32, 8192, {
     coldTrial: true,
