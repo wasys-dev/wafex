@@ -9896,6 +9896,27 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                         for (size_t bi = 0u; bi < std::min<size_t>(CopyLen, 96u); ++bi) {
                           std::printf("%02x%s", P.GuestCode[bi], (bi + 1u == std::min<size_t>(CopyLen, 96u)) ? "\n" : " ");
                         }
+                        for (size_t x = 0u; x < 4u; ++x) {
+                          std::printf("[AUDIT-W512-XMM] x=%zu in=(%016llx,%016llx) cir=(%016llx,%016llx) nat=(%016llx,%016llx)\n",
+                                      x,
+                                      (unsigned long long)Rd64(S.Xmm[x].data()), (unsigned long long)Rd64(S.Xmm[x].data() + 8u),
+                                      (unsigned long long)Rd64(Fr + SnapshotXmm + x * 16u), (unsigned long long)Rd64(Fr + SnapshotXmm + x * 16u + 8u),
+                                      (unsigned long long)Rd64(gW506NatXmms[x]), (unsigned long long)Rd64(gW506NatXmms[x] + 8u));
+                        }
+                        if (IsC3 && P.PreBytes.size() >= 40u) {
+                          const size_t NRec = (P.PreBytes.size() - 40u) / 16u;
+                          for (size_t ri = 0u; ri < NRec; ++ri) {
+                            const uint8_t* rp = P.PreBytes.data() + 40u + ri * 16u;
+                            const uint16_t rsv = static_cast<uint16_t>(rp[6]) | (static_cast<uint16_t>(rp[7]) << 8);
+                            std::printf("[AUDIT-W512-REC] %02zu op=%u w=%u dst=%u src=%u src2=%u fm=%u rsv=%u imm=0x%llx\n",
+                                        ri, rp[0], rp[1], rp[2], rp[3], rp[4], rp[5], rsv, (unsigned long long)Rd64(rp + 8u));
+                          }
+                        }
+                        for (int so = -48; so <= 0; so += 8) {
+                          const size_t b = static_cast<size_t>(3064 + so);
+                          std::printf("[AUDIT-W512-STK] off=%d cir=0x%016llx nat=0x%016llx\n",
+                                      so, (unsigned long long)Rd64(CirStk + b), (unsigned long long)Rd64(static_cast<uint8_t*>(NatStk512) + b));
+                        }
                       }
                       ++Nat512Mismatches; break;
                     }
