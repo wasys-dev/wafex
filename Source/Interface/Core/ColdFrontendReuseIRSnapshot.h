@@ -126,6 +126,7 @@ struct CapturedIRListSnapshot {
 struct ColdProbeFallbackStats {
   uint64_t ProducerStores {0};
   uint64_t ProducerRejects {0};
+  uint64_t ProducerSkippedIneligible {0};
   uint64_t ConsumerHits {0};
   uint64_t ConsumerMisses {0};
   uint64_t ConsumerRejects {0};
@@ -168,6 +169,12 @@ public:
   size_t InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept;
   size_t InvalidateSession(uint64_t SessionId) noexcept;
 
+  // Opt-in zero-copy producer filter: when true, RecordDeclinedColdProbe
+  // skips entries ineligible for 32->64 BudgetProof BEFORE any IR memcpy,
+  // allocation, or LRU eviction (default false preserves all existing callers).
+  void SetStoreOnlyBudgetProofEligible(bool Enabled) noexcept { StoreOnlyBudgetProofEligible_ = Enabled; }
+  [[nodiscard]] bool StoreOnlyBudgetProofEligible() const noexcept { return StoreOnlyBudgetProofEligible_; }
+
   [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
   [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
   [[nodiscard]] size_t Size() const noexcept { return Entries_.size(); }
@@ -193,6 +200,7 @@ private:
                                     ReuseRejectReason& OutReason);
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
+  bool StoreOnlyBudgetProofEligible_ {false};
   SlotList Entries_ {};   // Front = MRU, Back = LRU (zero serialize/deserialize).
   SlotList FreeSlots_ {}; // Recycled slots preserving buffer capacities.
   ColdFrontendReuseStats CacheStats_ {};

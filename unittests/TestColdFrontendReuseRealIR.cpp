@@ -821,6 +821,136 @@ int main() {
     std::fflush(stdout);
   }
 
+  // Step 10: Zero-copy StoreOnlyBudgetProofEligible filter proof +
+  // empirical real-FEX audit of out-of-4KiB-page call/jmp rel32
+  // (informational only; does NOT weaken IsTerminalExitForBudgetProof).
+  std::printf("[STEP] 10 StoreOnlyBudgetProofEligible + out-of-page call/jmp audit\n");
+  std::fflush(stdout);
+  {
+    // 10a. Filter skips open & cutoff probes without evicting a valid eligible slot.
+    ColdProbeFallbackReuseSession FilteredSess(1U);
+    CHECK(!FilteredSess.StoreOnlyBudgetProofEligible());
+    FilteredSess.SetStoreOnlyBudgetProofEligible(true);
+    CHECK(FilteredSess.StoreOnlyBudgetProofEligible());
+
+    Thread->CurrentFrame->State.rip = EntryA;
+    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryA, 32u);
+    auto GenAElig = CtxImpl->GenerateIR(Thread, EntryA, false, 32u);
+    CHECK(GenAElig.IRView && GenAElig.IRView->PostRA());
+    ColdFrontendReuseKey KElig = KeyA;
+    KElig.MaxInstructions = 32U;
+    KElig.BudgetContextSafe = true;
+    KElig.BudgetMemoryPages = 16ULL;
+    KElig.EnableMultiblock = false;
+    KElig.MultiblockClosed = true;
+    ColdFrontendSnapshotMeta MElig = MetaA;
+    MElig.DecodedInstructions = static_cast<uint32_t>(GenAElig.TotalInstructions);
+    MElig.HasTrailingPartialInsn = false;
+    MElig.MultiblockClosed = true;
+    MElig.ProducerMaxInstructions = 32U;
+    CHECK(FilteredSess.RecordDeclinedColdProbe(KElig, *GenAElig.IRView, MElig));
+    CHECK(FilteredSess.Size() == 1U);
+    CHECK(FilteredSess.SessionStats().ProducerStores == 1U);
+    CHECK(FilteredSess.SessionStats().ProducerSkippedIneligible == 0U);
+
+    // Open block (MultiblockClosed=false) -> skipped, eligible slot preserved!
+    auto KIneligOpen = KElig; KIneligOpen.EntryPC = CodeBase + 0x800u; KIneligOpen.BasePC = KIneligOpen.EntryPC; KIneligOpen.MultiblockClosed = false;
+    auto MIneligOpen = MElig; MIneligOpen.MultiblockClosed = false; MIneligOpen.ProducerMaxInstructions = 0U;
+    CHECK(!FilteredSess.RecordDeclinedColdProbe(KIneligOpen, *GenAElig.IRView, MIneligOpen));
+    CHECK(FilteredSess.SessionStats().ProducerSkippedIneligible == 1U);
+    CHECK(FilteredSess.Size() == 1U);
+
+    // Cutoff/no-ProducerMaxInstructions block -> skipped, eligible slot preserved!
+    auto KIneligCut = KElig; KIneligCut.EntryPC = CodeBase + 0x840u; KIneligCut.BasePC = KIneligCut.EntryPC;
+    auto MIneligCut = MElig; MIneligCut.DecodedInstructions = 32U; MIneligCut.ProducerMaxInstructions = 0U;
+    CHECK(!FilteredSess.RecordDeclinedColdProbe(KIneligCut, *GenAElig.IRView, MIneligCut));
+    CHECK(FilteredSess.SessionStats().ProducerSkippedIneligible == 2U);
+    CHECK(FilteredSess.Size() == 1U);
+
+    // Eligible entry still hits under 32->64 BudgetProof.
+    auto QElig64 = KElig;
+    QElig64.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    QElig64.EnableMultiblock = true;
+    QElig64.EnableTailChaining = true;
+    QElig64.MaxInstructions = 64U;
+    CapturedIRListSnapshot EligSnap;
+    ColdFrontendSnapshotMeta EligOutM {};
+    CHECK(FilteredSess.TryConsumeCommonFrontendForJitFallback(QElig64, EligSnap, EligOutM, Reason));
+    CHECK(Reason == ReuseRejectReason::None);
+    CHECK(FilteredSess.Size() == 0U);
+    std::printf("[PASS] Z3 W415 StoreOnlyBudgetProofEligible: stores=1 skipped=2 preserved=1 hit=1\n");
+
+    // 10b. Empirical real-FEX audit: out-of-4KiB-page call/jmp rel32
+    // (count=32, mb=false) vs (count=64, mb=true, tc=true).
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto AuditCtx = FEXCore::Context::Context::CreateNewContext(HF);
+    AuditCtx->SetSignalDelegator(&SigDel);
+    AuditCtx->SetSyscallHandler(&SysH);
+    CHECK(AuditCtx->InitCore());
+    auto* AuditImpl = static_cast<FEXCore::Context::ContextImpl*>(AuditCtx.get());
+    auto* AuditThr = AuditCtx->CreateThread();
+    CHECK(AuditThr && AuditThr->PassManager && AuditThr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*AuditThr->PassManager);
+    {
+      auto* TF = AuditThr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    struct AuditCase { const char* Name; const uint8_t* Code; size_t Size; uint64_t Off; };
+    static constexpr uint8_t A_CallOut[] = {0x48, 0x89, 0xF8, 0xE8, 0xF8, 0x1F, 0x00, 0x00}; // mov rax,rdi; call +0x2000
+    static constexpr uint8_t A_JmpOut[]  = {0xE9, 0xFB, 0x1F, 0x00, 0x00};                   // jmp +0x2000
+    const AuditCase ACases[] = {
+      {"call_out_2000", A_CallOut, sizeof(A_CallOut), 0x880u},
+      {"jmp_out_2000", A_JmpOut, sizeof(A_JmpOut), 0x8C0u},
+    };
+    for (const auto& AC : ACases) {
+      const uint64_t PC = CodeBase + AC.Off;
+      std::memcpy(CodePage + AC.Off, AC.Code, AC.Size);
+      Thread->CurrentFrame->State.rip = PC;
+      Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, PC, 32u);
+      auto GenS = CtxImpl->GenerateIR(Thread, PC, false, 32u);
+      CHECK(GenS.IRView && GenS.IRView->PostRA());
+      const auto SDataSize = GenS.IRView->GetDataSize();
+      const auto SListSize = GenS.IRView->GetListSize();
+      std::vector<uint8_t> SDataCopy(SDataSize), SListCopy(SListSize);
+      std::memcpy(SDataCopy.data(), reinterpret_cast<const void*>(GenS.IRView->GetData()), SDataSize);
+      std::memcpy(SListCopy.data(), reinterpret_cast<const void*>(GenS.IRView->GetListData()), SListSize);
+      const auto SWasm = FEXCore::CPU::CompileWasm64IR(
+          *GenS.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+
+      AuditThr->CurrentFrame->State.rip = PC;
+      AuditThr->FrontendDecoder->SetupDecodeInstructionsAtEntry(AuditThr, PC, 64u);
+      auto GenM = AuditImpl->GenerateIR(AuditThr, PC, false, 64u);
+      CHECK(GenM.IRView && GenM.IRView->PostRA());
+      const auto MDataSize = GenM.IRView->GetDataSize();
+      const auto MListSize = GenM.IRView->GetListSize();
+      const bool IrDataEq = (SDataSize == MDataSize) && (std::memcmp(SDataCopy.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SDataSize) == 0);
+      const bool IrListEq = (SListSize == MListSize) && (std::memcmp(SListCopy.data(), reinterpret_cast<const void*>(GenM.IRView->GetListData()), SListSize) == 0);
+      const auto MWasm = FEXCore::CPU::CompileWasm64IR(
+          *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+      const bool WasmEq = BytesEqual(SWasm.FunctionBody, MWasm.FunctionBody);
+      std::printf("[AUDIT] Z3 W415 out_of_page_%s: ir_data_eq=%d ir_list_eq=%d wasm_eq=%d s_data=%zu m_data=%zu s_wasm=%zu m_wasm=%zu\n",
+                  AC.Name, IrDataEq ? 1 : 0, IrListEq ? 1 : 0, WasmEq ? 1 : 0,
+                  SDataSize, MDataSize, SWasm.FunctionBody.size(), MWasm.FunctionBody.size());
+      std::fflush(stdout);
+    }
+    AuditCtx->DestroyThread(AuditThr);
+    AuditCtx.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

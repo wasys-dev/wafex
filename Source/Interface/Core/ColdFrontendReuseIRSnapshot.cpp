@@ -489,6 +489,19 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     return false;
   }
 
+  // Zero-copy filter: skip non-BudgetProof-eligible probes before touching
+  // CaptureIRListViewInto, GuestBytes, or evicting a valid LRU entry.
+  if (StoreOnlyBudgetProofEligible_ &&
+      !(Key.MultiblockClosed &&
+        Meta.ProducerMaxInstructions == 32U &&
+        Key.BudgetContextSafe &&
+        !Meta.HasTrailingPartialInsn &&
+        Meta.DecodedInstructions > 0U &&
+        Meta.DecodedInstructions < 32U)) {
+    ++SessionStats_.ProducerSkippedIneligible;
+    return false;
+  }
+
   // Reuse an existing matching slot, or recycle a free/LRU slot so steady-state
   // declined cold probes do ONE memcpy per buffer and ZERO serialization/alloc churn.
   SlotList::iterator Target = Entries_.end();
