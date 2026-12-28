@@ -1116,6 +1116,13 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   add_executable(TestFusedPackedSignZero unittests/TestFusedPackedSignZero.cpp)
   add_test(NAME FusedPackedSignZero COMMAND TestFusedPackedSignZero)
 
+  add_executable(TestColdFrontendReuseCache
+    unittests/TestColdFrontendReuseCache.cpp
+    Source/Interface/Core/ColdFrontendReuseCache.cpp)
+  target_include_directories(TestColdFrontendReuseCache PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME ColdFrontendReuseCache COMMAND TestColdFrontendReuseCache)
+
   add_executable(TestGuestSleep
     unittests/TestGuestSleep.cpp
     Source/Tools/LinuxEmulation/GuestSleep.cpp)
@@ -1450,6 +1457,7 @@ if(_wafex_top_fex)
 
     add_library(WafexGuestIR STATIC
       Source/Interface/Core/CodeManager.cpp
+      Source/Interface/Core/ColdFrontendReuseCache.cpp
       Source/Interface/Core/GuestIRCompiler.cpp
       Source/Interface/Core/Runtime/PersistentBlockCache.cpp
       Source/Interface/Core/Helpers/CPUFeatures.cpp

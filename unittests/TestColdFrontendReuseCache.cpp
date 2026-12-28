@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: MIT
+#include "Interface/Core/ColdFrontendReuseCache.h"
+
+#include <cassert>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <vector>
+
+namespace {
+
+using namespace Wafex::GuestIR;
+
+ColdFrontendReuseKey MakeBaseKey() {
+  ColdFrontendReuseKey K {};
+  K.GuestArch = 1U;
+  K.EntryPC = 0x401000ULL;
+  K.BasePC = 0x401000ULL;
+  K.RegionCodeSize = 8U;
+  K.DecodedBytes = 8U;
+  K.HasPage2 = false;
+  K.Page2Base = 0ULL;
+  K.Page2Size = 0U;
+  K.GuestBytes = {0x48, 0x89, 0xD8, 0x48, 0x83, 0xC0, 0x01, 0xC3};
+  K.MaxInstructions = 64U;
+  K.Compat32 = false;
+  K.EnableMultiblock = false;
+  K.EnableTailChaining = true;
+  K.HoistFastMemHelpers = true;
+  K.ElideStraightlineBudgetCheck = false;
+  K.InlineExternalTLB = true;
+  K.ReadOnlyMemory = false;
+  K.TrapFlagOrSingleStep = false;
+  K.AddressMode = 1U;
+  K.DispatchMode = 2U;
+  K.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+  K.CodePageEpoch = 42ULL;
+  K.PageAuthFlags = 0x5ULL; // R|X
+  K.SessionId = 7ULL;
+  return K;
+}
+
+ColdFrontendArtifact MakeBaseArtifact(uint64_t PageAuthFlags = 0x5ULL) {
+  ColdFrontendArtifact A {};
+  A.DecodedInstructions = 3U;
+  A.DecodedBytes = 8U;
+  A.ExactExceptionBoundaryPC = 0x401007ULL;
+  A.PageAuthFlags = PageAuthFlags;
+  A.HasTrailingPartialInsn = false;
+  A.WasPostRA = false;
+  A.Payload = {0xCA, 0xFE, 0xBA, 0xBE, 0x11, 0x22, 0x33, 0x44};
+  return A;
+}
+
+void TestPositiveOneShotFallback() {
+  ColdFrontendReuseCache Cache;
+  const auto StoreKey = MakeBaseKey();
+  const auto Art = MakeBaseArtifact();
+  assert(Cache.Store(StoreKey, Art));
+  assert(Cache.Size() == 1U);
+
+  auto QueryKey = StoreKey;
+  QueryKey.RegionKind = FrontendRegionKind::SingleBlockJIT;
+
+  // Peek does not consume the entry or mutate stats.
+  ColdFrontendArtifact Peeked {};
+  ReuseRejectReason Reason = ReuseRejectReason::CacheMiss;
+  assert(Cache.Peek(QueryKey, Peeked, Reason));
+  assert(Reason == ReuseRejectReason::None);
+  assert(Peeked.Payload == Art.Payload);
+  assert(Peeked.DecodedInstructions == 3U);
+  assert(Peeked.DecodedBytes == 8U);
+  assert(Peeked.ExactExceptionBoundaryPC == 0x401007ULL);
+  assert(Peeked.PageAuthFlags == 0x5ULL);
+  assert(Cache.Size() == 1U);
+  assert(Cache.Stats().Hits == 0U);
+
+  // First Take succeeds and consumes the entry.
+  ColdFrontendArtifact Taken {};
+  assert(Cache.Take(QueryKey, Taken, Reason));
+  assert(Reason == ReuseRejectReason::None);
+  assert(Taken.Payload == Art.Payload);
+  assert(Taken.DecodedInstructions == 3U);
+  assert(Taken.ExactExceptionBoundaryPC == 0x401007ULL);
+  assert(Taken.PageAuthFlags == 0x5ULL);
+  assert(!Taken.HasTrailingPartialInsn);
+  assert(!Taken.WasPostRA);
+  assert(Cache.Size() == 0U);
+  assert(Cache.Stats().Hits == 1U);
+
+  // Second Take must miss (one-shot consumption).
+  ColdFrontendArtifact Taken2 {};
+  Taken2.Payload = {0xAA};
+  assert(!Cache.Take(QueryKey, Taken2, Reason));
+  assert(Reason == ReuseRejectReason::CacheMiss);
+  assert(Taken2.Payload == std::vector<uint8_t>({0xAA})); // untouched
+  assert(Cache.Stats().Misses == 1U);
+}
+
+void TestAntiMasqueradeMultiblock() {
+  // SingleBlockColdProbe MUST NEVER be reused as MultiBlockJIT.
+  {
+    ColdFrontendReuseCache Cache;
+    const auto StoreKey = MakeBaseKey();
+    assert(Cache.Store(StoreKey, MakeBaseArtifact()));
+
+    auto Q = StoreKey;
+    Q.EnableMultiblock = true;
+    Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.Take(Q, Out, R));
+    assert(R == ReuseRejectReason::MultiblockMismatch);
+    assert(Cache.Stats().RejectMultiblock == 1U);
+
+    // Also reject when EnableMultiblock flips alone.
+    auto Q2 = StoreKey;
+    Q2.EnableMultiblock = true;
+    assert(!Cache.Take(Q2, Out, R));
+    assert(R == ReuseRejectReason::MultiblockMismatch);
+    assert(Cache.Stats().RejectMultiblock == 2U);
+
+    // Also reject when RegionKind flips alone.
+    auto Q3 = StoreKey;
+    Q3.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    assert(!Cache.Take(Q3, Out, R));
+    assert(R == ReuseRejectReason::MultiblockMismatch);
+    assert(Cache.Stats().RejectMultiblock == 3U);
+  }
+
+  // MultiBlockJIT MUST NEVER be reused as SingleBlockColdProbe or SingleBlockJIT.
+  {
+    ColdFrontendReuseCache Cache;
+    auto StoreKey = MakeBaseKey();
+    StoreKey.EnableMultiblock = true;
+    StoreKey.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    assert(Cache.Store(StoreKey, MakeBaseArtifact()));
+
+    auto Q = StoreKey;
+    Q.EnableMultiblock = false;
+    Q.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.Take(Q, Out, R));
+    assert(R == ReuseRejectReason::MultiblockMismatch);
+
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    assert(!Cache.Take(Q, Out, R));
+    assert(R == ReuseRejectReason::MultiblockMismatch);
+    assert(Cache.Stats().RejectMultiblock == 2U);
+  }
+
+  // Pure compatibility matrix sanity.
+  assert(ColdFrontendReuseCache::IsRegionKindCompatible(
+      FrontendRegionKind::SingleBlockColdProbe, false,
+      FrontendRegionKind::SingleBlockJIT, false));
+  assert(!ColdFrontendReuseCache::IsRegionKindCompatible(
+      FrontendRegionKind::SingleBlockColdProbe, false,
+      FrontendRegionKind::MultiBlockJIT, true));
+  assert(!ColdFrontendReuseCache::IsRegionKindCompatible(
+      FrontendRegionKind::MultiBlockJIT, true,
+      FrontendRegionKind::SingleBlockColdProbe, false));
+  assert(ColdFrontendReuseCache::IsRegionKindCompatible(
+      FrontendRegionKind::MultiBlockJIT, true,
+      FrontendRegionKind::MultiBlockJIT, true));
+}
+
+void TestByteTamper() {
+  ColdFrontendReuseCache Cache;
+  const auto StoreKey = MakeBaseKey();
+  assert(Cache.Store(StoreKey, MakeBaseArtifact()));
+
+  for (size_t I = 0; I < StoreKey.GuestBytes.size(); ++I) {
+    auto Q = StoreKey;
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    Q.GuestBytes[I] ^= 0x01U; // 1-bit flip
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.Take(Q, Out, R));
+    assert(R == ReuseRejectReason::BytesMismatch);
+  }
+  assert(Cache.Stats().RejectBytes == StoreKey.GuestBytes.size());
+  assert(Cache.Size() == 1U); // failed Take must not consume entry
+}
+
+void TestBoundaryAndOptionMismatches() {
+  auto AssertReject = [](const ColdFrontendReuseKey& StoreKey,
+                         const ColdFrontendReuseKey& QueryKey,
+                         ReuseRejectReason Expected) {
+    ColdFrontendReuseCache Cache;
+    assert(Cache.Store(StoreKey, MakeBaseArtifact(StoreKey.PageAuthFlags)));
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.Take(QueryKey, Out, R));
+    assert(R == Expected);
+  };
+
+  const auto Base = MakeBaseKey();
+  auto MakeQ = [&]() {
+    auto Q = Base;
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    return Q;
+  };
+
+  // Arch
+  { auto Q = MakeQ(); Q.GuestArch ^= 1U; AssertReject(Base, Q, ReuseRejectReason::ArchMismatch); }
+
+  // Boundaries
+  { auto Q = MakeQ(); Q.EntryPC += 1ULL; AssertReject(Base, Q, ReuseRejectReason::BoundaryMismatch); }
+  { auto Q = MakeQ(); Q.BasePC += 0x1000ULL; AssertReject(Base, Q, ReuseRejectReason::BoundaryMismatch); }
+  {
+    auto Q = MakeQ();
+    Q.RegionCodeSize -= 1U;
+    Q.GuestBytes.pop_back();
+    AssertReject(Base, Q, ReuseRejectReason::BoundaryMismatch);
+  }
+  { auto Q = MakeQ(); Q.DecodedBytes -= 1U; AssertReject(Base, Q, ReuseRejectReason::BoundaryMismatch); }
+  {
+    auto Q = MakeQ();
+    Q.HasPage2 = true;
+    Q.Page2Base = 0x402000ULL;
+    Q.Page2Size = 4U;
+    AssertReject(Base, Q, ReuseRejectReason::BoundaryMismatch);
+  }
+  {
+    auto S = Base;
+    S.HasPage2 = true;
+    S.Page2Base = 0x402000ULL;
+    S.Page2Size = 4U;
+    auto Q = S;
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    Q.Page2Base = 0x403000ULL;
+    AssertReject(S, Q, ReuseRejectReason::BoundaryMismatch);
+    Q.Page2Base = 0x402000ULL;
+    Q.Page2Size = 8U;
+    AssertReject(S, Q, ReuseRejectReason::BoundaryMismatch);
+  }
+
+  // Individual compile options
+  { auto Q = MakeQ(); Q.MaxInstructions += 1U; AssertReject(Base, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeQ(); Q.Compat32 = !Q.Compat32; AssertReject(Base, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeQ(); Q.EnableTailChaining = !Q.EnableTailChaining; AssertReject(Base, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeQ(); Q.HoistFastMemHelpers = !Q.HoistFastMemHelpers; AssertReject(Base, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeQ(); Q.ElideStraightlineBudgetCheck = !Q.ElideStraightlineBudgetCheck; AssertReject(Base, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeQ(); Q.InlineExternalTLB = !Q.InlineExternalTLB; AssertReject(Base, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeQ(); Q.ReadOnlyMemory = !Q.ReadOnlyMemory; AssertReject(Base, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeQ(); Q.TrapFlagOrSingleStep = !Q.TrapFlagOrSingleStep; AssertReject(Base, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeQ(); Q.AddressMode ^= 1U; AssertReject(Base, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeQ(); Q.DispatchMode ^= 1U; AssertReject(Base, Q, ReuseRejectReason::OptionsMismatch); }
+}
+
+void TestAuthEpochSessionAndInvalidation() {
+  // PageAuthFlags, CodePageEpoch, SessionId mismatches
+  {
+    ColdFrontendReuseCache Cache;
+    const auto S = MakeBaseKey();
+    assert(Cache.Store(S, MakeBaseArtifact()));
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+
+    auto QAuth = S;
+    QAuth.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    QAuth.PageAuthFlags = 0x7ULL; // R|W|X instead of R|X
+    assert(!Cache.Take(QAuth, Out, R));
+    assert(R == ReuseRejectReason::PageAuthMismatch);
+    assert(Cache.Stats().RejectPageAuth == 1U);
+
+    auto QEpoch = S;
+    QEpoch.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    QEpoch.CodePageEpoch = 43ULL;
+    assert(!Cache.Take(QEpoch, Out, R));
+    assert(R == ReuseRejectReason::EpochMismatch);
+    assert(Cache.Stats().RejectEpoch == 1U);
+
+    auto QSession = S;
+    QSession.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    QSession.SessionId = 99ULL;
+    assert(!Cache.Take(QSession, Out, R));
+    assert(R == ReuseRejectReason::SessionMismatch);
+    assert(Cache.Stats().RejectSession == 1U);
+  }
+
+  // Same-session preference when two sessions share EntryPC
+  {
+    ColdFrontendReuseCache Cache;
+    auto S1 = MakeBaseKey();
+    S1.SessionId = 1ULL;
+    auto A1 = MakeBaseArtifact();
+    A1.Payload = {0x01};
+    auto S2 = MakeBaseKey();
+    S2.SessionId = 2ULL;
+    auto A2 = MakeBaseArtifact();
+    A2.Payload = {0x02};
+    assert(Cache.Store(S1, A1));
+    assert(Cache.Store(S2, A2)); // S2 is now MRU
+
+    auto Q1 = S1;
+    Q1.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+    assert(Cache.Take(Q1, Out, R));
+    assert(Out.Payload == std::vector<uint8_t>({0x01}));
+    assert(Cache.Size() == 1U);
+  }
+
+  // InvalidateBeforeEpoch
+  {
+    ColdFrontendReuseCache Cache;
+    auto K1 = MakeBaseKey(); K1.EntryPC = 0x1000ULL; K1.BasePC = 0x1000ULL; K1.CodePageEpoch = 10ULL;
+    auto K2 = MakeBaseKey(); K2.EntryPC = 0x2000ULL; K2.BasePC = 0x2000ULL; K2.CodePageEpoch = 20ULL;
+    assert(Cache.Store(K1, MakeBaseArtifact()));
+    assert(Cache.Store(K2, MakeBaseArtifact()));
+    assert(Cache.InvalidateBeforeEpoch(15ULL) == 1U);
+    assert(Cache.Size() == 1U);
+    assert(Cache.Stats().Invalidations == 1U);
+  }
+
+  // InvalidateByPageRange (incl. Page2 SMC and uint64_t overflow safety)
+  {
+    ColdFrontendReuseCache Cache;
+    auto K = MakeBaseKey();
+    K.EntryPC = 0x401ff8ULL;
+    K.BasePC = 0x401ff8ULL;
+    K.HasPage2 = true;
+    K.Page2Base = 0x402000ULL;
+    K.Page2Size = 4U;
+    assert(Cache.Store(K, MakeBaseArtifact()));
+    assert(Cache.InvalidateByPageRange(0x402000ULL, 4096ULL) == 1U);
+    assert(Cache.Size() == 0U);
+
+    // Overflow-safe upper-edge range
+    auto KHi = MakeBaseKey();
+    KHi.EntryPC = std::numeric_limits<uint64_t>::max() - 7ULL;
+    KHi.BasePC = std::numeric_limits<uint64_t>::max() - 7ULL;
+    assert(Cache.Store(KHi, MakeBaseArtifact()));
+    assert(Cache.InvalidateByPageRange(std::numeric_limits<uint64_t>::max() - 3ULL, 16ULL) == 1U);
+    assert(Cache.Size() == 0U);
+  }
+
+  // InvalidateByPC, InvalidateSession, InvalidateAll
+  {
+    ColdFrontendReuseCache Cache;
+    auto K1 = MakeBaseKey(); K1.SessionId = 1ULL;
+    auto K2 = MakeBaseKey(); K2.SessionId = 2ULL; K2.EntryPC = 0x500000ULL; K2.BasePC = 0x500000ULL;
+    assert(Cache.Store(K1, MakeBaseArtifact()));
+    assert(Cache.Store(K2, MakeBaseArtifact()));
+    assert(Cache.InvalidateByPC(0x401003ULL) == 1U);
+    assert(Cache.Size() == 1U);
+    assert(Cache.InvalidateSession(2ULL) == 1U);
+    assert(Cache.Size() == 0U);
+    assert(Cache.Store(K1, MakeBaseArtifact()));
+    assert(Cache.InvalidateAll() == 1U);
+    assert(Cache.Size() == 0U);
+  }
+
+  // Artifact PageAuthFlags mismatch rejected at Store
+  {
+    ColdFrontendReuseCache Cache;
+    const auto K = MakeBaseKey();
+    auto BadArt = MakeBaseArtifact(0x1ULL);
+    assert(!Cache.Store(K, BadArt));
+    assert(Cache.Size() == 0U);
+  }
+}
+
+void TestLruEvictionAndStress() {
+  ColdFrontendReuseCache Cache(4U);
+  for (uint64_t I = 0; I < 64ULL; ++I) {
+    auto K = MakeBaseKey();
+    K.EntryPC = 0x100000ULL + I * 0x1000ULL;
+    K.BasePC = K.EntryPC;
+    auto A = MakeBaseArtifact();
+    A.Payload = {static_cast<uint8_t>(I)};
+    assert(Cache.Store(K, A));
+    assert(Cache.Size() <= 4U);
+  }
+  assert(Cache.Size() == 4U);
+  assert(Cache.Stats().Evictions == 60ULL);
+
+  // Oldest (I=0) must be evicted; newest (I=60..63) must remain.
+  for (uint64_t I : {0ULL, 59ULL}) {
+    auto Q = MakeBaseKey();
+    Q.EntryPC = 0x100000ULL + I * 0x1000ULL;
+    Q.BasePC = Q.EntryPC;
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.Take(Q, Out, R));
+    assert(R == ReuseRejectReason::CacheMiss);
+  }
+  for (uint64_t I = 60ULL; I < 64ULL; ++I) {
+    auto Q = MakeBaseKey();
+    Q.EntryPC = 0x100000ULL + I * 0x1000ULL;
+    Q.BasePC = Q.EntryPC;
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+    assert(Cache.Take(Q, Out, R));
+    assert(R == ReuseRejectReason::None);
+    assert(Out.Payload == std::vector<uint8_t>({static_cast<uint8_t>(I)}));
+  }
+  assert(Cache.Size() == 0U);
+}
+
+} // namespace
+
+int main() {
+  TestPositiveOneShotFallback();
+  TestAntiMasqueradeMultiblock();
+  TestByteTamper();
+  TestBoundaryAndOptionMismatches();
+  TestAuthEpochSessionAndInvalidation();
+  TestLruEvictionAndStress();
+  std::cout << "COLD_FRONTEND_REUSE_CACHE_OK\n";
+  return 0;
+}
