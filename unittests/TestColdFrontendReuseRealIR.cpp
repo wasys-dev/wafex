@@ -7238,6 +7238,15 @@ int main() {
     ImportsMbTail.MemoryStore = 2U;
     ImportsMbTail.ResolveTailTarget = 100U;
     ImportsMbTail.TailBlockType = 1U;
+    ImportsMbTail.NativeFloatMath = true;
+    ImportsMbTail.SSEFloat32 = 10U;
+    ImportsMbTail.SSEFloat64 = 11U;
+    ImportsMbTail.SoftFloatBinary = 12U;
+    ImportsMbTail.SoftFloatConvert = 13U;
+    ImportsMbTail.SoftFloatFromInteger = 14U;
+    ImportsMbTail.SoftFloatToInteger = 15U;
+    ImportsMbTail.SoftFloatUnary = 16U;
+    ImportsMbTail.SoftFloatCompare = 17U;
 
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
     auto Ctx36 = FEXCore::Context::Context::CreateNewContext(HF);
@@ -7359,8 +7368,6 @@ int main() {
 
     // Store & audit all 40 functions at Bases[0]; verify byte-exact Wasm64 across Bases[1..3].
     for (size_t I = 0U; I < 40U; ++I) {
-      std::printf("[W442-TRY] %zu %s\n", I, Corpus40[I].Name);
-      std::fflush(stdout);
       const uint32_t Off = static_cast<uint32_t>(I * 0x40U);
       const uint64_t Entry0 = Bases[0] + Off;
       Thr36->CurrentFrame->State.rip = Entry0;
