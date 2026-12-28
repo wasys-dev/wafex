@@ -6,6 +6,7 @@
 #include "Interpreter/ColdIR2BExport.h"
 // A non-null destination exists only for the separate CIR trial entry.
 std::vector<uint8_t>* snapshot_cold_destination();
+void snapshot_set_cold_relocation_proof(uint32_t Mask, uint32_t RejectReason);
 bool snapshot_cold_probe_active();
 bool snapshot_cold_read_only();
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
@@ -25,6 +26,9 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include "Interface/Core/ColdFrontendReuseCache.h"
 #include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
 #include "Interface/Core/Interpreter/ColdIRPreRAExport.h"
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+#include "Interface/Core/Interpreter/PreRARelocationProof.h"
+#endif
 #else
 #define WAFEX_HAS_PRERA_CIR3_E2E 0
 #endif
@@ -1699,9 +1703,26 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
 #if WAFEX_HAS_PRERA_CIR3_E2E
   struct BuiltinPreRACtx {
     PreRACir3ModeOptions Opts {};
+    bool ProofEnabled {false};
+    size_t ProofCodeSize {0u};
+    uint64_t ProofEntry {0u};
+    uint32_t RelocationMask {0u};
+    uint32_t ProofReject {0u};
     std::string RejectReason;
     std::string RejectOpName;
-  } BuiltinCtx {Impl_->PreRACir3Mode, {}, {}};
+  } BuiltinCtx {};
+  BuiltinCtx.Opts = Impl_->PreRACir3Mode;
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  // Only the immutable single-page snapshot trial supplies proof bytes. Other
+  // users of the Pre-RA hook keep the existing export behavior and mask zero.
+  if (snapshot_cold_destination() && Arch == FEXCore::GuestArch::X86_64 &&
+      !Compat32 && !IsThumb && LiveSpecGPRs.empty() && !EnableMultiblock &&
+      !EnableTailChaining && Code && BasePC == EntryPC) {
+    BuiltinCtx.ProofEnabled = true;
+    BuiltinCtx.ProofCodeSize = CodeSize;
+    BuiltinCtx.ProofEntry = EntryPC;
+  }
+#endif
 
   struct AutoProbeGuard {
     GuestIRCompiler::Impl* ImplPtr {nullptr};
@@ -1730,6 +1751,13 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       In.HasTrapFlag = C->Opts.HasTrapFlag;
       auto Exp = Wafex::ColdIR::ExportPreRAToCIR3(PreRAView, In);
       if (Exp.Success && !Exp.Cir3Bytes.empty()) {
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+        if (C->ProofEnabled && ProbeEntryPC == C->ProofEntry &&
+            ProbeDecodedBytes <= C->ProofCodeSize) {
+          C->RelocationMask = Wafex::ColdIR::ProvePreRACir3Relocation(
+              PreRAView, In, Exp, C->ProofReject, true);
+        }
+#endif
         return {true, std::move(Exp.Cir3Bytes)};
       }
       C->RejectReason = std::move(Exp.RejectReason);
@@ -1868,6 +1896,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
       if (auto* Dest = snapshot_cold_destination(); Dest != nullptr) {
         *Dest = PreRAPayload;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+        snapshot_set_cold_relocation_proof(BuiltinCtx.RelocationMask, BuiltinCtx.ProofReject);
+#endif
       }
 #endif
       Result.Success = true;
