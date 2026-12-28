@@ -8238,6 +8238,324 @@ int main() {
     for (int E = 0; E < 4; ++E) { munmap(Pages[E], kRegionSz); }
   }
 
+  // Step 39: Z3 W445 — Honest apples-to-apples OFF vs ON benchmark on the exact
+  // same 10-exec repeated Alpine/BusyBox invocation sequence (mirroring wasys
+  // split-alpine + batch-alpine: 3 same-PC shell/subshell + 6 shifted-ASLR PIE
+  // subprocesses across 25 real-FEX functions incl. 3 fail-closed traps, 3
+  // SnapshotLimit 64->1 downgrades, and 2 HasPage2 crossings).
+  std::printf("[STEP] 39 Z3 W445 repeated 10-exec sequence OFF vs ON benchmark\n");
+  std::fflush(stdout);
+  {
+    constexpr size_t kExecs = 7U; // Base[0] (Exec 0 + same-PC Exec 1..3) + 6 shifted ASLR bases Base[1..6]
+    constexpr size_t kInvocs = 10U;
+    constexpr size_t kRegionSz = 8192U;
+    uint8_t* MainP[kExecs] {}; uint8_t* JccP[kExecs] {}; uint8_t* RipP[kExecs] {};
+    uint64_t MainB[kExecs] {}; uint64_t JccB[kExecs] {}; uint64_t RipB[kExecs] {};
+    auto Alloc8K = [&](uint8_t*& OutP, uint64_t& OutB) {
+      void* P = mmap(nullptr, kRegionSz, PROT_READ | PROT_WRITE | PROT_EXEC,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      CHECK(P != MAP_FAILED);
+      OutP = static_cast<uint8_t*>(P);
+      std::memset(OutP, 0x90, kRegionSz);
+      OutB = reinterpret_cast<uint64_t>(OutP);
+    };
+    for (size_t E = 0U; E < kExecs; ++E) {
+      Alloc8K(MainP[E], MainB[E]);
+      Alloc8K(JccP[E], JccB[E]);
+      Alloc8K(RipP[E], RipB[E]);
+    }
+    // Guarantee mix of +Delta and -Delta relative to Base[0].
+    for (size_t I = 0U; I < kExecs; ++I) {
+      for (size_t J = I + 1U; J < kExecs; ++J) {
+        if (MainB[J] < MainB[I]) { std::swap(MainB[I], MainB[J]); std::swap(MainP[I], MainP[J]); }
+      }
+    }
+    std::swap(MainB[0], MainB[3]); std::swap(MainP[0], MainP[3]);
+
+    struct LocalSysH39 final : FEXCore::HLE::SyscallHandler {
+      uint64_t Bs[kExecs * 3U] {};
+      void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+      FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+          FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+        for (uint64_t B : Bs) {
+          if (B != 0ULL && Address >= B && Address - B < kRegionSz) { return {B, kRegionSz, false}; }
+        }
+        return {0, 0, false};
+      }
+      std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+          FEXCore::Core::InternalThreadState*, uint64_t) override {
+        return std::nullopt;
+      }
+    } SysH39;
+    for (size_t E = 0U; E < kExecs; ++E) {
+      SysH39.Bs[E * 3U + 0U] = MainB[E];
+      SysH39.Bs[E * 3U + 1U] = JccB[E];
+      SysH39.Bs[E * 3U + 2U] = RipB[E];
+    }
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+    ImportsMbTail.NativeFloatMath = true;
+    ImportsMbTail.SSEFloat32 = 10U;
+    ImportsMbTail.SSEFloat64 = 11U;
+    ImportsMbTail.SoftFloatBinary = 12U;
+    ImportsMbTail.SoftFloatConvert = 13U;
+    ImportsMbTail.SoftFloatFromInteger = 14U;
+    ImportsMbTail.SoftFloatToInteger = 15U;
+    ImportsMbTail.SoftFloatUnary = 16U;
+    ImportsMbTail.SoftFloatCompare = 17U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto Ctx39 = FEXCore::Context::Context::CreateNewContext(HF);
+    Ctx39->SetSignalDelegator(&SigDel);
+    Ctx39->SetSyscallHandler(&SysH39);
+    CHECK(Ctx39->InitCore());
+    auto* Impl39 = static_cast<FEXCore::Context::ContextImpl*>(Ctx39.get());
+    auto* Thr39 = Ctx39->CreateThread();
+    CHECK(Thr39 && Thr39->PassManager && Thr39->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr39->PassManager);
+    {
+      auto* TF = Thr39->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    static constexpr uint8_t Q01_Alu[]        = {0x89,0xF8,0x01,0xF0,0xC3};
+    static constexpr uint8_t Q02_MemCopy[]    = {0x48,0x8B,0x06,0x48,0x89,0x07,0xC3};
+    static constexpr uint8_t Q03_Cmov[]       = {0x39,0xF7,0x89,0xF8,0x0F,0x4C,0xC6,0xC3};
+    static constexpr uint8_t Q04_Diamond[]    = {0x85,0xFF,0x74,0x06,0xB8,0x01,0x00,0x00,0x00,0xC3,0xB8,0x02,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t Q05_StackFrm[]   = {0x55,0x48,0x89,0xE5,0x48,0x89,0xF8,0x48,0x01,0xF0,0x5D,0xC3};
+    static constexpr uint8_t Q06_LoopSum[]    = {0x31,0xC0,0x48,0x85,0xF6,0x74,0x06,0x01,0xF8,0xFF,0xCE,0x75,0xFA,0xC3};
+    static constexpr uint8_t Q07_Strlen[]     = {0x48,0x31,0xC0,0x80,0x3C,0x07,0x00,0x74,0x05,0x48,0xFF,0xC0,0xEB,0xF5,0xC3};
+    static constexpr uint8_t Q08_Strcmp[]     = {0x8A,0x07,0x8A,0x16,0x38,0xD0,0x75,0x0C,0x84,0xC0,0x74,0x08,0x48,0xFF,0xC7,0x48,0xFF,0xC6,0xEB,0xEC,0x28,0xD0,0x0F,0xBE,0xC0,0xC3};
+    static constexpr uint8_t Q09_Memcpy[]     = {0x48,0x85,0xD2,0x74,0x0F,0x8A,0x06,0x88,0x07,0x48,0xFF,0xC6,0x48,0xFF,0xC7,0x48,0xFF,0xCA,0xEB,0xEC,0xC3};
+    static constexpr uint8_t Q10_Memset[]     = {0x48,0x85,0xD2,0x74,0x0B,0x40,0x88,0x37,0x48,0xFF,0xC7,0x48,0xFF,0xCA,0xEB,0xF0,0xC3};
+    static constexpr uint8_t Q11_SwitchCas[]  = {0x83,0xFF,0x00,0x74,0x08,0x83,0xFF,0x01,0x74,0x09,0x31,0xC0,0xC3,0xB8,0x0B,0x00,0x00,0x00,0xC3,0xB8,0x16,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t Q12_SimdChr[]    = {0x66,0x0F,0xEF,0xC0,0xF3,0x0F,0x6F,0x0F,0x66,0x0F,0x74,0xC8,0x66,0x0F,0xD7,0xC1,0xC3};
+    static constexpr uint8_t Q13_FpAddsd[]    = {0xF2,0x0F,0x58,0xC1,0xC3};
+    static constexpr uint8_t Q14_FsCanary[]   = {0x55,0x48,0x89,0xE5,0x64,0x48,0x8B,0x04,0x25,0x28,0x00,0x00,0x00,0x48,0x31,0xF8,0x5D,0xC3};
+    static constexpr uint8_t Q15_RipLoad[]    = {0x8B,0x05,0x00,0x10,0x00,0x00,0xC3};
+    static constexpr uint8_t Q16_PltGot[]     = {0xF3,0x0F,0x1E,0xFA,0xFF,0x25,0x00,0x20,0x00,0x00};
+    static constexpr uint8_t Q17_PicSwitch[]  = {0x83,0xFF,0x03,0x77,0x10,0x48,0x8D,0x05,0x00,0x10,0x00,0x00,0x48,0x63,0x14,0xB8,0x48,0x01,0xD0,0xFF,0xE0,0xB8,0xFF,0xFF,0xFF,0xFF,0xC3};
+    static constexpr uint8_t Q18_IndCallRip[] = {0xFF,0x15,0x00,0x20,0x00,0x00}; // 64->1
+    static constexpr uint8_t Q19_RmwCmp[]     = {0xF0,0x48,0x0F,0xB1,0x37,0xC3}; // 64->1
+    static constexpr uint8_t Q20_SplitStore[] = {0x48,0x89,0x77,0x03,0xC3}; // 64->1
+    static constexpr uint8_t Q21_AdvCstJmp[]  = {0x48,0xB8,0x00,0x10,0x40,0x00,0x00,0x00,0x00,0x00,0xFF,0xE0};
+    static constexpr uint8_t Q22_AdvCstCall[] = {0x48,0xB8,0x00,0x10,0x40,0x00,0x00,0x00,0x00,0x00,0xFF,0xD0,0xC3};
+    static constexpr uint8_t Q23_AdvSysc[]    = {0x0F,0x05,0xC3};
+    static constexpr uint8_t P2_Jcc[]         = {0x48,0x85,0xFF,0x0F,0x84,0x03,0x03,0x00,0x00,0xC3};
+    static constexpr uint8_t P2_JccTgt[]      = {0xB8,0x2A,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t P2_Rip[]         = {0x8B,0x05,0x00,0xFF,0xFF,0xFF,0xE9,0x01,0x03,0x00,0x00};
+    static constexpr uint8_t P2_RipTgt[]      = {0x83,0xC0,0x07,0xC3};
+
+    struct SeqFn {
+      const uint8_t* Code; size_t Len;
+      uint32_t Kind; // 0=Main, 1=P2Jcc, 2=P2Rip
+      uint32_t Off;
+      uint32_t DecMax; // 64 normal, 1 SnapshotLimit-downgraded
+      uint32_t DowngFrom;
+      uint32_t Markers;
+      bool ExpectDiffPC;
+    };
+    const SeqFn Seq[25] = {
+      {Q01_Alu,        sizeof(Q01_Alu),        0U, 0x000U, 64U, 0U,  0U, true},
+      {Q02_MemCopy,    sizeof(Q02_MemCopy),    0U, 0x040U, 64U, 0U,  0U, true},
+      {Q03_Cmov,       sizeof(Q03_Cmov),       0U, 0x080U, 64U, 0U,  0U, true},
+      {Q04_Diamond,    sizeof(Q04_Diamond),    0U, 0x0C0U, 64U, 0U,  0U, true},
+      {Q05_StackFrm,   sizeof(Q05_StackFrm),   0U, 0x100U, 64U, 0U,  0U, true},
+      {Q06_LoopSum,    sizeof(Q06_LoopSum),    0U, 0x140U, 64U, 0U,  0U, true},
+      {Q07_Strlen,     sizeof(Q07_Strlen),     0U, 0x180U, 64U, 0U,  0U, true},
+      {Q08_Strcmp,     sizeof(Q08_Strcmp),     0U, 0x1C0U, 64U, 0U,  0U, true},
+      {Q09_Memcpy,     sizeof(Q09_Memcpy),     0U, 0x200U, 64U, 0U,  0U, true},
+      {Q10_Memset,     sizeof(Q10_Memset),     0U, 0x240U, 64U, 0U,  0U, true},
+      {Q11_SwitchCas,  sizeof(Q11_SwitchCas),  0U, 0x280U, 64U, 0U,  0U, true},
+      {Q12_SimdChr,    sizeof(Q12_SimdChr),    0U, 0x2C0U, 64U, 0U,  0U, true},
+      {Q13_FpAddsd,    sizeof(Q13_FpAddsd),    0U, 0x300U, 64U, 0U,  0U, true},
+      {Q14_FsCanary,   sizeof(Q14_FsCanary),   0U, 0x340U, 64U, 0U,  0U, true},
+      {Q15_RipLoad,    sizeof(Q15_RipLoad),    0U, 0x380U, 64U, 0U,  0U, true},
+      {Q16_PltGot,     sizeof(Q16_PltGot),     0U, 0x3C0U, 64U, 0U,  0U, true},
+      {Q17_PicSwitch,  sizeof(Q17_PicSwitch),  0U, 0x400U, 64U, 0U,  0U, true},
+      {Q18_IndCallRip, sizeof(Q18_IndCallRip), 0U, 0x440U, 1U,  64U, 0U, true},
+      {Q19_RmwCmp,     sizeof(Q19_RmwCmp),     0U, 0x480U, 1U,  64U, kSnapshotMarkerIsolatedRmw, true},
+      {Q20_SplitStore, sizeof(Q20_SplitStore), 0U, 0x4C0U, 1U,  64U, kSnapshotMarkerIsolatedSplitStore, true},
+      {Q21_AdvCstJmp,  sizeof(Q21_AdvCstJmp),  0U, 0x500U, 64U, 0U,  0U, false},
+      {Q22_AdvCstCall, sizeof(Q22_AdvCstCall), 0U, 0x540U, 64U, 0U,  0U, false},
+      {Q23_AdvSysc,    sizeof(Q23_AdvSysc),    0U, 0x580U, 64U, 0U,  0U, false},
+      {P2_Jcc,         sizeof(P2_Jcc),         1U, 0xFF4U, 64U, 0U,  0U, true},
+      {P2_Rip,         sizeof(P2_Rip),         2U, 0xFF4U, 64U, 0U,  0U, true},
+    };
+    for (size_t E = 0U; E < kExecs; ++E) {
+      for (size_t I = 0U; I < 23U; ++I) {
+        std::memcpy(MainP[E] + Seq[I].Off, Seq[I].Code, Seq[I].Len);
+      }
+      std::memcpy(JccP[E] + 0xFF4U, P2_Jcc, sizeof(P2_Jcc));
+      std::memcpy(JccP[E] + 0x1300U, P2_JccTgt, sizeof(P2_JccTgt));
+      std::memcpy(RipP[E] + 0xFF4U, P2_Rip, sizeof(P2_Rip));
+      std::memcpy(RipP[E] + 0x1300U, P2_RipTgt, sizeof(P2_RipTgt));
+    }
+
+    // 10 invocations: 0=cold(Base0), 1..3=same-PC(Base0), 4..9=shifted ASLR(Base1..6).
+    const size_t ExecIdx[kInvocs] = {0, 0, 0, 0, 1, 2, 3, 4, 5, 6};
+    const FrontendPCRebindPolicy PiePolicy{true, true, false};
+    using Clock = std::chrono::steady_clock;
+
+    auto MakeK39 = [&](size_t E, const SeqFn& F, uint32_t P1Off, uint32_t P1Span,
+                       uint32_t P2Off, uint32_t P2Span, uint32_t MaxInsns, uint32_t Downg) {
+      ColdFrontendReuseKeyView K {};
+      K.GuestArch = KeyA.GuestArch;
+      const uint64_t Base = (F.Kind == 0U) ? MainB[E] : (F.Kind == 1U) ? JccB[E] : RipB[E];
+      uint8_t* Ptr = (F.Kind == 0U) ? MainP[E] : (F.Kind == 1U) ? JccP[E] : RipP[E];
+      K.EntryPC = Base + F.Off; K.BasePC = Base;
+      K.RegionCodeSize = 4096U; K.DecodedBytes = 4096U;
+      K.GuestBytesPtr = Ptr; K.GuestBytesSize = 4096U;
+      K.ProvenPage1Offset = P1Off; K.ProvenPage1SpanBytes = P1Span;
+      if (F.Kind != 0U) {
+        K.HasPage2 = true; K.Page2Base = Base + 4096ULL; K.Page2Size = 4096U;
+        K.Page2BytesPtr = Ptr + 4096U; K.Page2BytesSize = 4096U;
+        K.ProvenPage2Offset = P2Off; K.ProvenPage2SpanBytes = P2Span;
+      }
+      K.MaxInstructions = MaxInsns; K.SnapshotLimitDowngradedFrom = Downg;
+      K.BudgetContextSafe = true; K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true; K.EnableTailChaining = true;
+      K.HoistFastMemHelpers = true; K.InlineExternalTLB = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 445ULL; K.PageAuthFlags = 0x5ULL; K.SessionId = 445ULL;
+      return K;
+    };
+
+    // Pass A: Reuse = OFF baseline (save reference Wasm64 bodies for all 250 compiles).
+    std::vector<std::vector<uint8_t>> RefWasm(kInvocs * 25U);
+    size_t OffDecode = 0U, OffRA = 0U;
+    auto TOff0 = Clock::now();
+    for (size_t Inv = 0U; Inv < kInvocs; ++Inv) {
+      const size_t E = ExecIdx[Inv];
+      for (size_t I = 0U; I < 25U; ++I) {
+        const auto& F = Seq[I];
+        const uint64_t Base = (F.Kind == 0U) ? MainB[E] : (F.Kind == 1U) ? JccB[E] : RipB[E];
+        const uint64_t Entry = Base + F.Off;
+        Thr39->CurrentFrame->State.rip = Entry;
+        Thr39->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr39, Entry, F.DecMax);
+        auto G = Impl39->GenerateIR(Thr39, Entry, false, F.DecMax);
+        CHECK(G.IRView && G.IRView->PostRA());
+        ++OffDecode; ++OffRA;
+        RefWasm[Inv * 25U + I] = FEXCore::CPU::CompileWasm64IR(
+            *G.IRView, Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+      }
+    }
+    const double OffMs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        Clock::now() - TOff0).count() / 1e6;
+
+    // Pass B: Reuse = ON (same-PC + diff-PC ProvenRebindPolicyMask + SnapshotLimit 64->1).
+    ColdProbeFallbackReuseSession Sess45;
+    CapturedIRListSnapshot Scratch45;
+    void* SDP = nullptr; void* SLP = nullptr; size_t SDC = 0, SLC = 0;
+    unsigned long long SteadyAllocs45 = 0ULL;
+    size_t OnDecode = 0U, OnRA = 0U, SamePCHits = 0U, DiffPCHits = 0U, WasmExact = 0U;
+
+    auto TOn0 = Clock::now();
+    for (size_t Inv = 0U; Inv < kInvocs; ++Inv) {
+      const size_t E = ExecIdx[Inv];
+      for (size_t I = 0U; I < 25U; ++I) {
+        const auto& F = Seq[I];
+        const uint64_t Base = (F.Kind == 0U) ? MainB[E] : (F.Kind == 1U) ? JccB[E] : RipB[E];
+        const uint64_t Entry = Base + F.Off;
+        std::vector<uint8_t> OutW;
+        bool Hit = false;
+
+        if (Inv > 0U) {
+          // 1) Try same-PC repeatable reuse (covers Exec 1..3 including fail-closed traps!).
+          auto QS = MakeK39(E, F, 0U, 0U, 0U, 0U, F.DecMax, F.DowngFrom);
+          // For Exec 4..9, also test realistic Max=64 query against 64->1 downgraded entries!
+          std::optional<FEXCore::IR::IRListView> SameV;
+          ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+          if (E == 0U && Sess45.TryReuseExactRepeatableView(QS, SameV, OM, RR) && SameV.has_value()) {
+            ++SamePCHits;
+            Hit = true;
+            OutW = FEXCore::CPU::CompileWasm64IR(
+                *SameV, Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+          } else {
+            // 2) Try blind diff-PC reuse with requested MaxInstructions=64!
+            auto QD = MakeK39(E, F, 0U, 0U, 0U, 0U, 64U, 0U);
+            if (Sess45.TryReuseByContentBlindDifferentPCView(QD, Scratch45, OM, RR, &PiePolicy)) {
+              ++DiffPCHits;
+              Hit = true;
+              if (SDP == nullptr) {
+                SDP = Scratch45.Data.get(); SLP = Scratch45.ListData.get();
+                SDC = Scratch45.DataCapacity; SLC = Scratch45.ListCapacity;
+              } else if (Scratch45.Data.get() != SDP || Scratch45.ListData.get() != SLP ||
+                         Scratch45.DataCapacity != SDC || Scratch45.ListCapacity != SLC) {
+                ++SteadyAllocs45;
+              }
+              OutW = FEXCore::CPU::CompileWasm64IR(
+                  Scratch45.RestoreIRListView(), Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+            }
+          }
+        }
+        if (!Hit) {
+          Thr39->CurrentFrame->State.rip = Entry;
+          Thr39->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr39, Entry, F.DecMax);
+          auto G = Impl39->GenerateIR(Thr39, Entry, false, F.DecMax);
+          CHECK(G.IRView && G.IRView->PostRA());
+          ++OnDecode; ++OnRA;
+          if (Inv == 0U) {
+            const bool IsP2 = (F.Kind != 0U);
+            const auto Sp = ComputeExactDecodedPageSpans(
+                Thr39->FrontendDecoder.get(), Base, 4096U, IsP2,
+                IsP2 ? (Base + 4096ULL) : 0ULL, IsP2 ? 4096U : 0U, false);
+            CHECK(Sp.Sound);
+            auto KS = MakeK39(E, F, Sp.Page1Offset, Sp.Page1SpanBytes,
+                              Sp.Page2Offset, Sp.Page2SpanBytes, F.DecMax, F.DowngFrom);
+            ColdFrontendSnapshotMeta MS {};
+            MS.DecodedInstructions = static_cast<uint32_t>(G.TotalInstructions);
+            MS.DecodedBytes = 4096U; MS.ExactExceptionBoundaryPC = Entry + Sp.Page1SpanBytes;
+            MS.PageAuthFlags = 0x5ULL; MS.CodePageEpoch = 445ULL; MS.SessionId = 445ULL;
+            MS.SnapshotMarkerFlags = F.Markers;
+            CHECK(Sess45.RecordExactFrontendView(KS, *G.IRView, MS));
+            // Pre-size Scratch45 during cold Exec 0 so Exec 4..9 measure 0 steady allocs!
+            if (F.ExpectDiffPC) {
+              CapturedIRListSnapshot TmpS;
+              CHECK(CapturedIRListSnapshot::CaptureIRListView(*G.IRView, MS, TmpS));
+              CHECK(TryRebindFrontendIRToPCInto(TmpS, Entry, Entry, PiePolicy, Scratch45));
+            }
+          }
+          OutW = FEXCore::CPU::CompileWasm64IR(
+              *G.IRView, Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+        }
+        CHECK(BytesEqual(OutW, RefWasm[Inv * 25U + I]));
+        ++WasmExact;
+      }
+    }
+    const double OnMs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        Clock::now() - TOn0).count() / 1e6;
+    const double DecodeSavedPct = 100.0 * static_cast<double>(OffDecode - OnDecode) / static_cast<double>(OffDecode);
+    const double RaSavedPct = 100.0 * static_cast<double>(OffRA - OnRA) / static_cast<double>(OffRA);
+
+    CHECK(OffDecode == 250U && OffRA == 250U);
+    CHECK(OnDecode == 43U && OnRA == 43U);
+    CHECK(SamePCHits == 75U && DiffPCHits == 132U);
+    CHECK(WasmExact == 250U && SteadyAllocs45 == 0ULL);
+
+    std::printf("[PASS] Z3 W445 RepeatedExecSeqAndHandoff: off_decode=%zu off_ra=%zu off_ms=%.2f on_decode=%zu on_ra=%zu on_diffpc_hits=%zu on_samepc_hits=%zu on_wasm_exact=%zu/250 on_ms=%.2f decode_saved_pct=%.1f ra_saved_pct=%.1f rebind_steady_allocs=%llu\n",
+                OffDecode, OffRA, OffMs, OnDecode, OnRA, DiffPCHits, SamePCHits,
+                WasmExact, OnMs, DecodeSavedPct, RaSavedPct, SteadyAllocs45);
+    std::fflush(stdout);
+
+    Ctx39->DestroyThread(Thr39);
+    Ctx39.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    for (size_t E = 0U; E < kExecs; ++E) {
+      munmap(MainP[E], kRegionSz); munmap(JccP[E], kRegionSz); munmap(RipP[E], kRegionSz);
+    }
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 
