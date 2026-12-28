@@ -1434,6 +1434,283 @@ try {
     console.log(`SKIP [REAL_ELF_WASM64_BLOBPOOL] found=${realElfFuncs.length}`);
   }
 
+  // 5b-w534. Scale real Node/V8 Wasm64 cir-compiler.wasm InMemLZ+BlobPool to
+  //          500 untouched C/C++ ELF64 functions (libz.so.1 + libc.so.6 + libstdc++.so.6)
+  //          across a 4-instance shifted-ASLR incremental relay chain
+  //          (Inst A -> Inst B -> Inst C -> Cold Inst D, samepc_hits=0).
+  const realElf500 = [
+    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libz.so.1", 150),
+    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libc.so.6", 300),
+    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libstdc++.so.6", 300),
+  ].slice(0, 500);
+  if (realElf500.length === 500) {
+    const BASE_A = 0x10000000n;
+    const BASE_B = 0x20000000n;
+    const BASE_C = 0x30000000n;
+    const BASE_D = 0x40000000n;
+    const elfOpts = { multiblock: true, tailChaining: true, branchPage: true };
+    const makeTrackedInst = () => {
+      let memRef = null;
+      const inst = createSnapshotCompiler(trialMod, {
+        dispatch: true,
+        memoryProvider: "external",
+        externalProfile: "general",
+        mem32Table32: true,
+        onReady: (_e, mem) => { memRef = mem; },
+      });
+      return { inst, memBytes: () => memRef ? memRef.buffer.byteLength : 0 };
+    };
+
+    // 1) Measure Wasm64 linear-memory growth with InMemLZ=0 across all 500 funcs.
+    let memOffKb = 0;
+    const off500 = makeTrackedInst();
+    try {
+      assert.equal(off500.inst.setFrontendInMemoryLZ(false), 0);
+      assert.equal(off500.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+      off500.inst.preRAColdControl(CTRL_RESET, 0n);
+      const m0 = off500.memBytes();
+      for (let i = 0; i < realElf500.length; ++i) {
+        const pc = BASE_A + BigInt(i) * 0x10000n + 0x100n;
+        try {
+          off500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+        } catch {
+          // Skip functions needing imports not stubbed in standalone cir-compiler.wasm.
+        }
+      }
+      memOffKb = Math.round((off500.memBytes() - m0) / 1024);
+    } finally {
+      off500.inst.close();
+    }
+
+    // 2) Inst A (InMemLZ=1, BASE_A): populate all 500 funcs, measure mem_lz_kb + instA_ms + ser_ms.
+    const accepted500 = [];
+    let memLzKb = 0;
+    let instAMs = 0;
+    let serMs = 0;
+    let blobA;
+    let entryCountA = 0;
+    const a500 = makeTrackedInst();
+    try {
+      assert.equal(a500.inst.setFrontendInMemoryLZ(true), 1);
+      assert.equal(a500.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+      a500.inst.preRAColdControl(CTRL_RESET, 0n);
+      const m0 = a500.memBytes();
+      const tA0 = performance.now();
+      for (let i = 0; i < realElf500.length; ++i) {
+        const pc = BASE_A + BigInt(i) * 0x10000n + 0x100n;
+        try {
+          const r = a500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+          if (r && r.block && WebAssembly.validate(r.block)) {
+            accepted500.push(i);
+          }
+        } catch {
+          // Skip functions needing imports not stubbed in standalone cir-compiler.wasm.
+        }
+      }
+      instAMs = performance.now() - tA0;
+      memLzKb = Math.round((a500.memBytes() - m0) / 1024);
+      const tS0 = performance.now();
+      const expA = a500.inst.exportFrontendBatchBlobPoolSince(0n);
+      serMs = performance.now() - tS0;
+      blobA = expA.blob;
+      entryCountA = expA.entryCount;
+      assert(blobA.byteLength > 32 && entryCountA > 0, "Inst A 500-func BlobPool export empty");
+    } finally {
+      a500.inst.close();
+    }
+
+    // 3) Inst B (BASE_B): import blobA, compile first third at shifted base, relay export blobB.
+    let blobB;
+    let entryCountB = 0;
+    const third = Math.max(1, Math.floor(accepted500.length / 3));
+    const b500 = makeTrackedInst();
+    try {
+      assert.equal(b500.inst.setFrontendInMemoryLZ(true), 1);
+      assert.equal(b500.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+      b500.inst.preRAColdControl(CTRL_RESET, 0n);
+      assert.equal(b500.inst.importFrontendBatch(blobA, 2n, false), entryCountA);
+      for (let k = 0; k < third; ++k) {
+        const i = accepted500[k];
+        const pc = BASE_B + BigInt(i) * 0x10000n + 0x100n;
+        const r = b500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+        assert(r && r.block && WebAssembly.validate(r.block));
+      }
+      assert.equal(Number(b500.inst.preRAColdStats(STAT_EXACT_REPEAT_HITS)), 0, "Inst B must have samepc_hits=0");
+      const expB = b500.inst.exportFrontendBatchBlobPoolSince(0n);
+      blobB = expB.blob;
+      entryCountB = expB.entryCount;
+      assert(entryCountB >= entryCountA, `Inst B relay count ${entryCountB} < ${entryCountA}`);
+    } finally {
+      b500.inst.close();
+    }
+
+    // 4) Inst C (BASE_C): import blobB, compile middle third at shifted base, relay export blobC.
+    let blobC;
+    let entryCountC = 0;
+    const c500 = makeTrackedInst();
+    try {
+      assert.equal(c500.inst.setFrontendInMemoryLZ(true), 1);
+      assert.equal(c500.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+      c500.inst.preRAColdControl(CTRL_RESET, 0n);
+      assert.equal(c500.inst.importFrontendBatch(blobB, 3n, false), entryCountB);
+      for (let k = third; k < Math.min(accepted500.length, third * 2); ++k) {
+        const i = accepted500[k];
+        const pc = BASE_C + BigInt(i) * 0x10000n + 0x100n;
+        const r = c500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+        assert(r && r.block && WebAssembly.validate(r.block));
+      }
+      assert.equal(Number(c500.inst.preRAColdStats(STAT_EXACT_REPEAT_HITS)), 0, "Inst C must have samepc_hits=0");
+      const expC = c500.inst.exportFrontendBatchBlobPoolSince(0n);
+      blobC = expC.blob;
+      entryCountC = expC.entryCount;
+      assert(entryCountC >= entryCountB, `Inst C relay count ${entryCountC} < ${entryCountB}`);
+    } finally {
+      c500.inst.close();
+    }
+
+    // 5) Fresh baseline Inst D_ref (flags=0n, BASE_D) for 100% byte-exact comparison.
+    const verified500 = [];
+    const refBlocks500 = [];
+    let refDec500 = 0;
+    let refRa500 = 0;
+    const dRef500 = makeTrackedInst();
+    try {
+      assert.equal(dRef500.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+      dRef500.inst.preRAColdControl(CTRL_RESET, 0n);
+      for (const i of accepted500) {
+        const pc = BASE_D + BigInt(i) * 0x10000n + 0x100n;
+        try {
+          const r = dRef500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+          if (r && r.block && WebAssembly.validate(r.block)) {
+            verified500.push(i);
+            refBlocks500.push(Buffer.from(r.block));
+          }
+        } catch {
+          // Skip any function failing fresh compile.
+        }
+      }
+      refDec500 = Number(dRef500.inst.preRAColdStats(STAT_TOTAL_DECODES));
+      refRa500 = Number(dRef500.inst.preRAColdStats(STAT_TOTAL_RA_RUNS));
+    } finally {
+      dRef500.inst.close();
+    }
+
+    // 6) Cold Inst D (BASE_D): import relayed blobC, compile all verified funcs, check exact match.
+    const d500 = makeTrackedInst();
+    try {
+      const ds = (m) => Number(d500.inst.preRAColdStats(m));
+      assert.equal(d500.inst.setFrontendInMemoryLZ(true), 1);
+      assert.equal(d500.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+      d500.inst.preRAColdControl(CTRL_RESET, 0n);
+      const tD0 = performance.now();
+      const importedD = d500.inst.importFrontendBatch(blobC, 4n, false);
+      const deserMs = performance.now() - tD0;
+      assert.equal(importedD, entryCountC, `Inst D imported ${importedD} != ${entryCountC}`);
+      let exact500 = 0;
+      const tRun0 = performance.now();
+      for (let k = 0; k < verified500.length; ++k) {
+        const i = verified500[k];
+        const pc = BASE_D + BigInt(i) * 0x10000n + 0x100n;
+        const r = d500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+        assert(r && r.block && WebAssembly.validate(r.block));
+        assert.equal(Buffer.compare(Buffer.from(r.block), refBlocks500[k]), 0,
+          `REAL_ELF_WASM64_500_CHAIN mismatch at idx=${i}`);
+        ++exact500;
+      }
+      const instDMs = performance.now() - tRun0;
+      const dDec = ds(STAT_TOTAL_DECODES);
+      const dRa = ds(STAT_TOTAL_RA_RUNS);
+      assert.equal(ds(STAT_EXACT_REPEAT_HITS), 0, "Inst D must have samepc_hits=0");
+      assert(verified500.length >= 250, `expected >=250 verified real C/C++ funcs, got ${verified500.length}`);
+      assert(dDec < refDec500, `expected instD_decode (${dDec}) < ref (${refDec500})`);
+      assert(dRa < refRa500, `expected instD_ra (${dRa}) < ref (${refRa500})`);
+      const savedPct500 = instAMs > 0 ? ((instAMs - instDMs) / instAMs) * 100 : 0;
+      console.log(
+        `PASS [REAL_ELF_WASM64_500_CHAIN] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} mem_off_kb=${memOffKb} mem_lz_kb=${memLzKb} blob_bytes=${blobC.byteLength} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} instD_decode=${dDec} instD_ra=${dRa}`
+      );
+    } finally {
+      d500.inst.close();
+    }
+  } else {
+    console.log(`SKIP [REAL_ELF_WASM64_500_CHAIN] found=${realElf500.length}`);
+  }
+
+  // 5b-w534b. Real-ELF64 Pre-RA CIR export vs full single-block JIT benchmark
+  //           inside real compiled Wasm64 cir-compiler.wasm (100 untouched GCC funcs).
+  if (realElfFuncs.length === 100) {
+    const PRERA_BASE = 0x50000000n;
+    const preraExportedIdx = [];
+    let preraDeclined = 0;
+    let fallbackOk = 0;
+    let preraPayloadBytes = 0;
+    let preraMs = 0;
+    let jitMs = 0;
+    const preraInst = createSnapshotCompiler(trialMod, {
+      dispatch: true,
+      memoryProvider: "external",
+      externalProfile: "general",
+      mem32Table32: true,
+    });
+    try {
+      assert.equal(preraInst.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
+      preraInst.preRAColdControl(CTRL_RESET, 0n);
+      for (let i = 0; i < realElfFuncs.length; ++i) {
+        const pc = PRERA_BASE + BigInt(i) * 0x10000n + 0x100n;
+        try {
+          const t0 = performance.now();
+          const out = preraInst.compile(pc, realElfFuncs[i].code, 32, 8192, {
+            coldTrial: true, coldProbe: true, coldReadOnly: true,
+          });
+          const dt = performance.now() - t0;
+          if (out && out.coldIR) {
+            const magic = out.coldIR.toString("ascii", 0, 4);
+            assert(magic === "CIR3" || magic === "CIR4", `unexpected Pre-RA magic: ${magic}`);
+            preraExportedIdx.push(i);
+            preraPayloadBytes += out.coldIR.byteLength;
+            preraMs += dt;
+          } else if (out && out.coldDeclined) {
+            ++preraDeclined;
+            const fb = preraInst.compile(pc, realElfFuncs[i].code, 32, 8192);
+            if (fb && fb.block && WebAssembly.validate(fb.block)) {
+              ++fallbackOk;
+            }
+          }
+        } catch {
+          // Skip functions needing imports not stubbed in standalone cir-compiler.wasm.
+        }
+      }
+    } finally {
+      preraInst.close();
+    }
+    const jitInst = createSnapshotCompiler(trialMod, {
+      dispatch: true,
+      memoryProvider: "external",
+      externalProfile: "general",
+      mem32Table32: true,
+    });
+    try {
+      assert.equal(jitInst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+      jitInst.preRAColdControl(CTRL_RESET, 0n);
+      const tJ0 = performance.now();
+      for (const i of preraExportedIdx) {
+        const pc = PRERA_BASE + BigInt(i) * 0x10000n + 0x100n;
+        const r = jitInst.compile(pc, realElfFuncs[i].code, 32, 8192);
+        assert(r && r.block && WebAssembly.validate(r.block));
+      }
+      jitMs = performance.now() - tJ0;
+    } finally {
+      jitInst.close();
+    }
+    assert(preraExportedIdx.length > 0, "expected >=1 real ELF64 Pre-RA CIR export");
+    assert.equal(fallbackOk, preraDeclined, `expected all declined Pre-RA funcs (${preraDeclined}) to fall back cleanly, got ${fallbackOk}`);
+    const preraSavedPct = jitMs > 0 ? ((jitMs - preraMs) / jitMs) * 100 : 0;
+    console.log(
+      `PASS [REAL_ELF_WASM64_PRERA_CIR] funcs=${realElfFuncs.length} exported=${preraExportedIdx.length} declined=${preraDeclined} fallback_ok=${fallbackOk} payload_bytes=${preraPayloadBytes} prera_ms=${preraMs.toFixed(2)} jit_ms=${jitMs.toFixed(2)} prera_saved_pct=${preraSavedPct.toFixed(1)}`
+    );
+  } else {
+    console.log(`SKIP [REAL_ELF_WASM64_PRERA_CIR] found=${realElfFuncs.length}`);
+  }
+
   // 5. Ordinary linked-JIT compile-time micro-benchmark (Pre-RA/reuse OFF).
   compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
   const BENCH_FIXTURES = [

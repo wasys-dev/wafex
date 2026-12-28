@@ -9115,111 +9115,138 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
   };
-  auto IsNonMemoryOp = [](IR::IROps Op) noexcept -> bool {
-    switch (Op) {
-    case IR::IROps::OP_BEGINBLOCK:
-    case IR::IROps::OP_ENDBLOCK:
-    case IR::IROps::OP_CODEBLOCK:
-    case IR::IROps::OP_GUESTOPCODE:
-    case IR::IROps::OP_INVALIDATEFLAGS:
-    case IR::IROps::OP_JUMP:
-    case IR::IROps::OP_CONDJUMP:
-    case IR::IROps::OP_EXITFUNCTION:
-    case IR::IROps::OP_LOADCONTEXT:
-    case IR::IROps::OP_STORECONTEXT:
-    case IR::IROps::OP_LOADCONTEXTPAIR:
-    case IR::IROps::OP_STORECONTEXTPAIR:
-    case IR::IROps::OP_SPILLREGISTER:
-    case IR::IROps::OP_FILLREGISTER:
-    case IR::IROps::OP_CONSTANT:
-    case IR::IROps::OP_INLINECONSTANT:
-    case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
-    case IR::IROps::OP_ENTRYPOINTOFFSET:
-    case IR::IROps::OP_COPY:
-    case IR::IROps::OP_LOADREGISTER:
-    case IR::IROps::OP_STOREREGISTER:
-    case IR::IROps::OP_LOADPF:
-    case IR::IROps::OP_STOREPF:
-    case IR::IROps::OP_LOADAF:
-    case IR::IROps::OP_STOREAF:
-    case IR::IROps::OP_LOADNZCV:
-    case IR::IROps::OP_STORENZCV:
-    case IR::IROps::OP_ADD:
-    case IR::IROps::OP_SUB:
-    case IR::IROps::OP_ADDWITHFLAGS:
-    case IR::IROps::OP_SUBWITHFLAGS:
-    case IR::IROps::OP_ADDNZCV:
-    case IR::IROps::OP_SUBNZCV:
-    case IR::IROps::OP_ADDSHIFT:
-    case IR::IROps::OP_SUBSHIFT:
-    case IR::IROps::OP_AND:
-    case IR::IROps::OP_OR:
-    case IR::IROps::OP_XOR:
-    case IR::IROps::OP_ANDN:
-    case IR::IROps::OP_ANDWITHFLAGS:
-    case IR::IROps::OP_TESTNZ:
-    case IR::IROps::OP_TESTZ:
-    case IR::IROps::OP_LSHL:
-    case IR::IROps::OP_LSHR:
-    case IR::IROps::OP_ASHR:
-    case IR::IROps::OP_ROR:
-    case IR::IROps::OP_NEG:
-    case IR::IROps::OP_NOT:
-    case IR::IROps::OP_MUL:
-    case IR::IROps::OP_UMUL:
-    case IR::IROps::OP_WASMMADD:
-    case IR::IROps::OP_WASMADDRSCALEADD:
-    case IR::IROps::OP_WASMBITFIELDANDSHIFT:
-    case IR::IROps::OP_WASMROTXOR:
-    case IR::IROps::OP_WASMXORMUL:
-    case IR::IROps::OP_WASMMASKALU:
-    case IR::IROps::OP_WASMSHIFTALU:
-    case IR::IROps::OP_WASMBITSELECT:
-    case IR::IROps::OP_WASMEXTENDALU:
-    case IR::IROps::OP_WASMMINMAX:
-    case IR::IROps::OP_WASMABS:
-    case IR::IROps::OP_WASMTHREEWAYCMP:
-    case IR::IROps::OP_BFE:
-    case IR::IROps::OP_SBFE:
-    case IR::IROps::OP_BFI:
-    case IR::IROps::OP_SELECT:
-    case IR::IROps::OP_NZCVSELECT:
-    case IR::IROps::OP_ADC:
-    case IR::IROps::OP_SBB:
-    case IR::IROps::OP_ADCZERO:
-    case IR::IROps::OP_ADCWITHFLAGS:
-    case IR::IROps::OP_SBBWITHFLAGS:
-    case IR::IROps::OP_ADCZEROWITHFLAGS:
-    case IR::IROps::OP_ADCNZCV:
-    case IR::IROps::OP_SBBNZCV:
-    case IR::IROps::OP_CARRYINVERT:
-    case IR::IROps::OP_RMIFNZCV:
-    case IR::IROps::OP_SETSMALLNZV:
-    case IR::IROps::OP_SHIFTFLAGS:
-    case IR::IROps::OP_ROTATEFLAGS:
-    case IR::IROps::OP_CONDADDNZCV:
-    case IR::IROps::OP_CONDSUBNZCV:
-    case IR::IROps::OP_CMPPAIRZ:
-    case IR::IROps::OP_NZCVSELECTINCREMENT:
-    case IR::IROps::OP_NZCVSELECTV:
-    case IR::IROps::OP_SYSCALL:
-    case IR::IROps::OP_WASMSYSCALL:
-      return true;
-    default:
-      return false;
-    }
+  // Z2 W534: Single L1-resident compile-time property table replacing 5 separate
+  // switch/if-chain classifications (IsNonMemoryOp 88 cases, HasSSEFloatFastPathOp
+  // 37 clauses, HasSyscallOrThunk 6 clauses, WritesMXCSR 10 clauses,
+  // HasComplexExitOrString 10 clauses, IsBlockTerminator 8 clauses).
+  enum PreScanOpFlag : uint8_t {
+    kOpNonMemory = 1u << 0,
+    kOpSSEFloatFast = 1u << 1,
+    kOpSyscallOrThunk = 1u << 2,
+    kOpWritesMXCSR = 1u << 3,
+    kOpComplexExitOrStr = 1u << 4,
+    kOpBreakTerm = 1u << 5,
+    kOpFastIgnore = 1u << 6,
+    kOpAnySideFlag = kOpSSEFloatFast | kOpSyscallOrThunk | kOpWritesMXCSR | kOpComplexExitOrStr,
   };
+  static constexpr size_t kPreScanOpTableSize = static_cast<size_t>(IR::IROps::OP_LAST) + 1;
+  static constexpr auto kPreScanOpFlags = []() constexpr {
+    std::array<uint8_t, kPreScanOpTableSize> T {};
+    auto Set = [&](IR::IROps Op, uint8_t Flag) constexpr {
+      const size_t Idx = static_cast<size_t>(Op);
+      if (Idx < kPreScanOpTableSize) {
+        T[Idx] |= Flag;
+      }
+    };
+    const IR::IROps NonMemOps[] = {
+      IR::IROps::OP_BEGINBLOCK, IR::IROps::OP_ENDBLOCK, IR::IROps::OP_CODEBLOCK,
+      IR::IROps::OP_GUESTOPCODE, IR::IROps::OP_INVALIDATEFLAGS, IR::IROps::OP_JUMP,
+      IR::IROps::OP_CONDJUMP, IR::IROps::OP_EXITFUNCTION, IR::IROps::OP_LOADCONTEXT,
+      IR::IROps::OP_STORECONTEXT, IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_STORECONTEXTPAIR,
+      IR::IROps::OP_SPILLREGISTER, IR::IROps::OP_FILLREGISTER, IR::IROps::OP_CONSTANT,
+      IR::IROps::OP_INLINECONSTANT, IR::IROps::OP_INLINEENTRYPOINTOFFSET, IR::IROps::OP_ENTRYPOINTOFFSET,
+      IR::IROps::OP_COPY, IR::IROps::OP_LOADREGISTER, IR::IROps::OP_STOREREGISTER,
+      IR::IROps::OP_LOADPF, IR::IROps::OP_STOREPF, IR::IROps::OP_LOADAF,
+      IR::IROps::OP_STOREAF, IR::IROps::OP_LOADNZCV, IR::IROps::OP_STORENZCV,
+      IR::IROps::OP_ADD, IR::IROps::OP_SUB, IR::IROps::OP_ADDWITHFLAGS,
+      IR::IROps::OP_SUBWITHFLAGS, IR::IROps::OP_ADDNZCV, IR::IROps::OP_SUBNZCV,
+      IR::IROps::OP_ADDSHIFT, IR::IROps::OP_SUBSHIFT, IR::IROps::OP_AND,
+      IR::IROps::OP_OR, IR::IROps::OP_XOR, IR::IROps::OP_ANDN,
+      IR::IROps::OP_ANDWITHFLAGS, IR::IROps::OP_TESTNZ, IR::IROps::OP_TESTZ,
+      IR::IROps::OP_LSHL, IR::IROps::OP_LSHR, IR::IROps::OP_ASHR,
+      IR::IROps::OP_ROR, IR::IROps::OP_NEG, IR::IROps::OP_NOT,
+      IR::IROps::OP_MUL, IR::IROps::OP_UMUL, IR::IROps::OP_WASMMADD,
+      IR::IROps::OP_WASMADDRSCALEADD, IR::IROps::OP_WASMBITFIELDANDSHIFT, IR::IROps::OP_WASMROTXOR,
+      IR::IROps::OP_WASMXORMUL, IR::IROps::OP_WASMMASKALU, IR::IROps::OP_WASMSHIFTALU,
+      IR::IROps::OP_WASMBITSELECT, IR::IROps::OP_WASMEXTENDALU, IR::IROps::OP_WASMMINMAX,
+      IR::IROps::OP_WASMABS, IR::IROps::OP_WASMTHREEWAYCMP, IR::IROps::OP_BFE,
+      IR::IROps::OP_SBFE, IR::IROps::OP_BFI, IR::IROps::OP_SELECT,
+      IR::IROps::OP_NZCVSELECT, IR::IROps::OP_ADC, IR::IROps::OP_SBB,
+      IR::IROps::OP_ADCZERO, IR::IROps::OP_ADCWITHFLAGS, IR::IROps::OP_SBBWITHFLAGS,
+      IR::IROps::OP_ADCZEROWITHFLAGS, IR::IROps::OP_ADCNZCV, IR::IROps::OP_SBBNZCV,
+      IR::IROps::OP_CARRYINVERT, IR::IROps::OP_RMIFNZCV, IR::IROps::OP_SETSMALLNZV,
+      IR::IROps::OP_SHIFTFLAGS, IR::IROps::OP_ROTATEFLAGS, IR::IROps::OP_CONDADDNZCV,
+      IR::IROps::OP_CONDSUBNZCV, IR::IROps::OP_CMPPAIRZ, IR::IROps::OP_NZCVSELECTINCREMENT,
+      IR::IROps::OP_NZCVSELECTV, IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL,
+    };
+    for (auto Op : NonMemOps) Set(Op, kOpNonMemory);
+
+    const IR::IROps SseFloatOps[] = {
+      IR::IROps::OP_VFADDSCALARINSERT, IR::IROps::OP_VFSUBSCALARINSERT, IR::IROps::OP_WASMFLOATMULADD,
+      IR::IROps::OP_VFMULSCALARINSERT, IR::IROps::OP_VFDIVSCALARINSERT, IR::IROps::OP_VFSQRTSCALARINSERT,
+      IR::IROps::OP_VFADD, IR::IROps::OP_VFSUB, IR::IROps::OP_VFMUL,
+      IR::IROps::OP_WASMVECTORFLOATMULADD, IR::IROps::OP_VFDIV, IR::IROps::OP_VFSQRT,
+      IR::IROps::OP_VFMIN, IR::IROps::OP_VFMAX, IR::IROps::OP_VFCMPEQ,
+      IR::IROps::OP_VFCMPNEQ, IR::IROps::OP_VFCMPLT, IR::IROps::OP_VFCMPGT,
+      IR::IROps::OP_VFCMPLE, IR::IROps::OP_VFCMPORD, IR::IROps::OP_VFCMPUNO,
+      IR::IROps::OP_VECTOR_STOF, IR::IROps::OP_FCMP, IR::IROps::OP_VFMINSCALARINSERT,
+      IR::IROps::OP_VFMAXSCALARINSERT, IR::IROps::OP_VFCMPSCALARINSERT, IR::IROps::OP_VECTOR_FTOF,
+      IR::IROps::OP_VFTOFSCALARINSERT, IR::IROps::OP_FLOAT_FTOF, IR::IROps::OP_VECTOR_FTOI,
+      IR::IROps::OP_VFTOISCALARINSERT, IR::IROps::OP_VSTOFGPRINSERT, IR::IROps::OP_FLOAT_TOGPR_ZS,
+      IR::IROps::OP_FLOAT_TOGPR_S, IR::IROps::OP_VFADDP, IR::IROps::OP_VFADDV,
+      IR::IROps::OP_VECTOR_FTOS, IR::IROps::OP_VECTOR_FTOZS, IR::IROps::OP_VECTOR_F64TOI32,
+    };
+    for (auto Op : SseFloatOps) Set(Op, kOpSSEFloatFast);
+
+    const IR::IROps SysThunkOps[] = {
+      IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CONTEXTCLEAR, IR::IROps::OP_THUNK,
+      IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_CALLBACKRETURN,
+    };
+    for (auto Op : SysThunkOps) Set(Op, kOpSyscallOrThunk);
+
+    const IR::IROps MxcsrOps[] = {
+      IR::IROps::OP_SETROUNDINGMODE, IR::IROps::OP_PUSHROUNDINGMODE, IR::IROps::OP_POPROUNDINGMODE,
+      IR::IROps::OP_WASMCHECKMXCSR, IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CONTEXTCLEAR,
+      IR::IROps::OP_THUNK, IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL,
+      IR::IROps::OP_CALLBACKRETURN,
+    };
+    for (auto Op : MxcsrOps) Set(Op, kOpWritesMXCSR);
+
+    const IR::IROps ComplexExitOps[] = {
+      IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_THUNK,
+      IR::IROps::OP_MEMCPY, IR::IROps::OP_MEMSET, IR::IROps::OP_WASMREPMEMCPY32,
+      IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_BREAK, IR::IROps::OP_CPUID,
+      IR::IROps::OP_CALLBACKRETURN,
+    };
+    for (auto Op : ComplexExitOps) Set(Op, kOpComplexExitOrStr);
+
+    const IR::IROps BreakTermOps[] = {
+      IR::IROps::OP_JUMP, IR::IROps::OP_CONDJUMP, IR::IROps::OP_EXITFUNCTION,
+      IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_BREAK,
+      IR::IROps::OP_CPUID, IR::IROps::OP_CALLBACKRETURN,
+    };
+    for (auto Op : BreakTermOps) Set(Op, kOpBreakTerm);
+
+    // Zero dest, zero RA args, non-memory, no side-effect flags, no BlockArm64Sp effect.
+    const IR::IROps FastIgnoreOps[] = {
+      IR::IROps::OP_BEGINBLOCK, IR::IROps::OP_ENDBLOCK, IR::IROps::OP_INVALIDATEFLAGS,
+      IR::IROps::OP_INLINECONSTANT, IR::IROps::OP_INLINEENTRYPOINTOFFSET,
+    };
+    for (auto Op : FastIgnoreOps) Set(Op, kOpFastIgnore);
+    return T;
+  }();
   struct PreScanConstTracker {
     const IR::IRListView& IR;
     uint64_t Entry;
-    std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownGPR {};
-    std::array<std::optional<uint64_t>, Wasm64FixedGPRCount> KnownFixed {};
+    static_assert(Wasm64AllocatedGPRCount <= 32 && Wasm64FixedGPRCount <= 32);
+    uint32_t KnownGPRMask = 0;
+    uint32_t KnownFixedMask = 0;
+    std::array<uint64_t, Wasm64AllocatedGPRCount> KnownGPR {};
+    std::array<uint64_t, Wasm64FixedGPRCount> KnownFixed {};
     std::optional<uint64_t> LastConstantRIP;
 
-    void Reset() {
-      KnownGPR.fill(std::nullopt);
-      KnownFixed.fill(std::nullopt);
+    void Reset() noexcept {
+      KnownGPRMask = 0;
+      KnownFixedMask = 0;
       LastConstantRIP.reset();
+    }
+
+    bool HasKnownFixed(uint32_t Reg, uint64_t& Out) const noexcept {
+      if (Reg < Wasm64FixedGPRCount && (KnownFixedMask & (1u << Reg)) != 0u) {
+        Out = KnownFixed[Reg];
+        return true;
+      }
+      return false;
     }
 
     bool Resolve(IR::OrderedNodeWrapper Value, uint64_t& Out) const {
@@ -9230,22 +9257,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         return false;
       }
       const IR::PhysicalRegister Reg = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
-      if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount && KnownGPR[Reg.Reg].has_value()) {
-        Out = *KnownGPR[Reg.Reg];
+      if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount &&
+          (KnownGPRMask & (1u << Reg.Reg)) != 0u) {
+        Out = KnownGPR[Reg.Reg];
         return true;
       }
-      if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount && KnownFixed[Reg.Reg].has_value()) {
-        Out = *KnownFixed[Reg.Reg];
+      if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount &&
+          (KnownFixedMask & (1u << Reg.Reg)) != 0u) {
+        Out = KnownFixed[Reg.Reg];
         return true;
       }
       return false;
     }
 
-    void ClearReg(IR::PhysicalRegister Reg) {
+    void ClearReg(IR::PhysicalRegister Reg) noexcept {
       if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount) {
-        KnownGPR[Reg.Reg].reset();
+        KnownGPRMask &= ~(1u << Reg.Reg);
       } else if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount) {
-        KnownFixed[Reg.Reg].reset();
+        KnownFixedMask &= ~(1u << Reg.Reg);
       }
     }
 
@@ -9263,22 +9292,30 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
 
-    void SetDest(IR::Ref CodeNode, uint64_t Value) {
+    void SetDest(IR::Ref CodeNode, uint64_t Value) noexcept {
       const IR::PhysicalRegister Reg(CodeNode);
       if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount) {
         KnownGPR[Reg.Reg] = Value;
+        KnownGPRMask |= (1u << Reg.Reg);
       } else if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount) {
         KnownFixed[Reg.Reg] = Value;
+        KnownFixedMask |= (1u << Reg.Reg);
       }
     }
 
     void Observe(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-      if (IR::GetHasDest(IROp->Op)) {
+      ObserveWithHasDest(CodeNode, IROp, IR::GetHasDest(IROp->Op));
+    }
+
+    void ObserveWithHasDest(IR::Ref CodeNode, const IR::IROp_Header* IROp, bool HasDest) {
+      if (HasDest && (KnownGPRMask | KnownFixedMask) != 0u) {
         ClearReg(IR::PhysicalRegister(CodeNode));
       }
       switch (IROp->Op) {
       case IR::IROps::OP_STOREREGISTER:
-        ClearReg(IR::PhysicalRegister(CodeNode));
+        if ((KnownGPRMask | KnownFixedMask) != 0u) {
+          ClearReg(IR::PhysicalRegister(CodeNode));
+        }
         break;
       case IR::IROps::OP_PUSHTWO:
         ClearWrapper(IR.GetOp<IR::IROp_PushTwo>(CodeNode)->Addr);
@@ -9334,24 +9371,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const auto* Op = IR.GetOp<IR::IROp_MemCpy>(CodeNode);
         ClearWrapper(Op->OutDstAddress);
         ClearWrapper(Op->OutSrcAddress);
-        KnownFixed[FEXCore::X86State::REG_RCX].reset();
-        KnownFixed[FEXCore::X86State::REG_RSI].reset();
-        KnownFixed[FEXCore::X86State::REG_RDI].reset();
+        KnownFixedMask &= ~((1u << FEXCore::X86State::REG_RCX) |
+                            (1u << FEXCore::X86State::REG_RSI) |
+                            (1u << FEXCore::X86State::REG_RDI));
         break;
       }
       case IR::IROps::OP_WASMREPMEMCPY32: {
         const auto* Op = IR.GetOp<IR::IROp_WasmRepMemCpy32>(CodeNode);
         ClearWrapper(Op->OutDstAddress);
         ClearWrapper(Op->OutSrcAddress);
-        KnownFixed[FEXCore::X86State::REG_RCX].reset();
-        KnownFixed[FEXCore::X86State::REG_RSI].reset();
-        KnownFixed[FEXCore::X86State::REG_RDI].reset();
+        KnownFixedMask &= ~((1u << FEXCore::X86State::REG_RCX) |
+                            (1u << FEXCore::X86State::REG_RSI) |
+                            (1u << FEXCore::X86State::REG_RDI));
         break;
       }
       case IR::IROps::OP_MEMSET:
       case IR::IROps::OP_WASMREPMEMSET32:
-        KnownFixed[FEXCore::X86State::REG_RCX].reset();
-        KnownFixed[FEXCore::X86State::REG_RDI].reset();
+        KnownFixedMask &= ~((1u << FEXCore::X86State::REG_RCX) |
+                            (1u << FEXCore::X86State::REG_RDI));
         break;
       case IR::IROps::OP_LOADCONTEXTPAIR: {
         const auto* Op = IR.GetOp<IR::IROp_LoadContextPair>(CodeNode);
@@ -9362,9 +9399,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_LOADCONTEXTINDEXED:
       case IR::IROps::OP_CONTEXTCLEAR:
       case IR::IROps::OP_THUNK:
-        KnownGPR.fill(std::nullopt);
-        KnownFixed.fill(std::nullopt);
-        LastConstantRIP.reset();
+        Reset();
         break;
       case IR::IROps::OP_CONSTANT:
         SetDest(CodeNode, IR.GetOp<IR::IROp_Constant>(CodeNode)->Constant);
@@ -9489,6 +9524,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     BlockOwnerRIP[BlockIdx] = RunningMarkerRIP;
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       Scratch.AllOps.emplace_back(CodeNode, IROp);
+      const uint8_t OpFlags = kPreScanOpFlags[static_cast<size_t>(IROp->Op)];
+      if (OpFlags & kOpFastIgnore) {
+        continue;
+      }
       if (IROp->Op == IR::IROps::OP_GUESTOPCODE) {
         ++BlockGuestInsnCount[BlockIdx];
         RunningMarkerRIP =
@@ -9501,13 +9540,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         if (BlockFirstMarkerRIP[BlockIdx] == 0) {
           BlockFirstMarkerRIP[BlockIdx] = RunningMarkerRIP;
         }
+        continue;
       }
-      if (Block.TermNode == nullptr && IsBlockTerminator(IROp->Op)) {
+      if (Block.TermNode == nullptr && (OpFlags & kOpBreakTerm)) {
         Block.TermNode = CodeNode;
         Block.TermOp = IROp->Op;
         Block.OpTermLen = static_cast<uint32_t>(Scratch.AllOps.size()) - Block.OpStart;
       }
-      if (!IsNonMemoryOp(IROp->Op)) {
+      if (!(OpFlags & kOpNonMemory)) {
         HasPotentialGuestMem = true;
         if (IROp->Op != IR::IROps::OP_LOADMEM &&
             IROp->Op != IR::IROps::OP_LOADMEMPAIR &&
@@ -9667,13 +9707,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
         if (IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst) {
           HasDecodedSyscall = true;
-          const auto KnownRAX = ConstTracker.KnownFixed[FEXCore::X86State::REG_RAX];
+          uint64_t KnownRAXVal = 0;
+          const bool HasKnownRAX = ConstTracker.HasKnownFixed(FEXCore::X86State::REG_RAX, KnownRAXVal);
           const bool CanInlineX86Syscall =
             SystemImports.ResolveTailTarget && SystemImports.TailBlockType &&
             (SystemImports.FastSyscall || SystemImports.InlineArm64GetpidOffset);
           if (CanInlineX86Syscall &&
-              (!KnownRAX.has_value() || *KnownRAX == 0 || *KnownRAX == 1 || *KnownRAX == 24 ||
-               *KnownRAX == 39 || *KnownRAX == 110 || *KnownRAX == 186 || *KnownRAX == 228)) {
+              (!HasKnownRAX || KnownRAXVal == 0 || KnownRAXVal == 1 || KnownRAXVal == 24 ||
+               KnownRAXVal == 39 || KnownRAXVal == 110 || KnownRAXVal == 186 || KnownRAXVal == 228)) {
             HasInlineableSyscall = true;
           }
           if (GuestAddressSize == IR::OpSize::i64Bit) {
@@ -9687,40 +9728,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                  SystemImports.FastSyscall && (SystemImports.RawSyscallFlags || SystemImports.RawSyscall0)) {
         HasInlineableSyscall = true;
       }
-      if (IROp->Op == IR::IROps::OP_VFADDSCALARINSERT || IROp->Op == IR::IROps::OP_VFSUBSCALARINSERT ||
-          IROp->Op == IR::IROps::OP_WASMFLOATMULADD ||
-          IROp->Op == IR::IROps::OP_VFMULSCALARINSERT || IROp->Op == IR::IROps::OP_VFDIVSCALARINSERT ||
-          IROp->Op == IR::IROps::OP_VFSQRTSCALARINSERT || IROp->Op == IR::IROps::OP_VFADD ||
-          IROp->Op == IR::IROps::OP_VFSUB || IROp->Op == IR::IROps::OP_VFMUL ||
-          IROp->Op == IR::IROps::OP_WASMVECTORFLOATMULADD ||
-          IROp->Op == IR::IROps::OP_VFDIV || IROp->Op == IR::IROps::OP_VFSQRT ||
-          IROp->Op == IR::IROps::OP_VFMIN || IROp->Op == IR::IROps::OP_VFMAX ||
-          IROp->Op == IR::IROps::OP_VFCMPEQ || IROp->Op == IR::IROps::OP_VFCMPNEQ ||
-          IROp->Op == IR::IROps::OP_VFCMPLT || IROp->Op == IR::IROps::OP_VFCMPGT ||
-          IROp->Op == IR::IROps::OP_VFCMPLE || IROp->Op == IR::IROps::OP_VFCMPORD ||
-          IROp->Op == IR::IROps::OP_VFCMPUNO || IROp->Op == IR::IROps::OP_VECTOR_STOF ||
-          IROp->Op == IR::IROps::OP_FCMP || IROp->Op == IR::IROps::OP_VFMINSCALARINSERT ||
-          IROp->Op == IR::IROps::OP_VFMAXSCALARINSERT || IROp->Op == IR::IROps::OP_VFCMPSCALARINSERT ||
-          IROp->Op == IR::IROps::OP_VECTOR_FTOF || IROp->Op == IR::IROps::OP_VFTOFSCALARINSERT ||
-          IROp->Op == IR::IROps::OP_FLOAT_FTOF || IROp->Op == IR::IROps::OP_VECTOR_FTOI ||
-          IROp->Op == IR::IROps::OP_VFTOISCALARINSERT || IROp->Op == IR::IROps::OP_VSTOFGPRINSERT ||
-          IROp->Op == IR::IROps::OP_FLOAT_TOGPR_ZS || IROp->Op == IR::IROps::OP_FLOAT_TOGPR_S ||
-          IROp->Op == IR::IROps::OP_VFADDP || IROp->Op == IR::IROps::OP_VFADDV ||
-          IROp->Op == IR::IROps::OP_VECTOR_FTOS || IROp->Op == IR::IROps::OP_VECTOR_FTOZS ||
-          IROp->Op == IR::IROps::OP_VECTOR_F64TOI32) {
-        HasSSEFloatFastPathOp = true;
-      }
-      if (IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED || IROp->Op == IR::IROps::OP_CONTEXTCLEAR ||
-          IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_SYSCALL ||
-          IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
-        HasSyscallOrThunk = true;
-      }
-      if (IROp->Op == IR::IROps::OP_SETROUNDINGMODE || IROp->Op == IR::IROps::OP_PUSHROUNDINGMODE ||
-          IROp->Op == IR::IROps::OP_POPROUNDINGMODE || IROp->Op == IR::IROps::OP_WASMCHECKMXCSR ||
-          IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED || IROp->Op == IR::IROps::OP_CONTEXTCLEAR ||
-          IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_SYSCALL ||
-          IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
-        WritesMXCSR = true;
+      if (OpFlags & kOpAnySideFlag) {
+        if (OpFlags & kOpSSEFloatFast) HasSSEFloatFastPathOp = true;
+        if (OpFlags & kOpSyscallOrThunk) HasSyscallOrThunk = true;
+        if (OpFlags & kOpWritesMXCSR) WritesMXCSR = true;
+        if (OpFlags & kOpComplexExitOrStr) {
+          HasComplexExitOrString = true;
+          AnyBlockHasComplexExit = true;
+        }
       }
       if (IROp->Op == IR::IROps::OP_STORECONTEXT) {
         const uint32_t Off = IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset;
@@ -9741,14 +9756,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       } else if (IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED || IROp->Op == IR::IROps::OP_CONTEXTCLEAR ||
                  IROp->Op == IR::IROps::OP_THUNK) {
         WritesSystemFlags = true;
-      }
-      if (IROp->Op == IR::IROps::OP_SYSCALL || IROp->Op == IR::IROps::OP_WASMSYSCALL ||
-          IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_MEMCPY ||
-          IROp->Op == IR::IROps::OP_MEMSET || IROp->Op == IR::IROps::OP_WASMREPMEMCPY32 ||
-          IROp->Op == IR::IROps::OP_WASMREPMEMSET32 || IROp->Op == IR::IROps::OP_BREAK ||
-          IROp->Op == IR::IROps::OP_CPUID || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
-        HasComplexExitOrString = true;
-        AnyBlockHasComplexExit = true;
       }
       if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
         const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
@@ -9824,7 +9831,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           HasExplicitLoopBackEdge = true;
         }
       }
-      if (IR::GetHasDest(IROp->Op)) {
+      const bool OpHasDest = IR::GetHasDest(IROp->Op);
+      if (OpHasDest) {
         MarkDirtyPhysicalRegister(IR::PhysicalRegister(CodeNode));
       }
       const uint8_t NumArgs = IR::GetRAArgs(IROp->Op);
@@ -10144,11 +10152,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       default: break;
       }
-      ConstTracker.Observe(CodeNode, IROp);
-      if (IROp->Op == IR::IROps::OP_JUMP || IROp->Op == IR::IROps::OP_CONDJUMP ||
-          IROp->Op == IR::IROps::OP_EXITFUNCTION || IROp->Op == IR::IROps::OP_SYSCALL ||
-          IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_BREAK ||
-          IROp->Op == IR::IROps::OP_CPUID || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+      ConstTracker.ObserveWithHasDest(CodeNode, IROp, OpHasDest);
+      if (OpFlags & kOpBreakTerm) {
         break;
       }
 
