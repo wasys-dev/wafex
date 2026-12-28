@@ -3674,55 +3674,83 @@ size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexc
     return sizeof(RawLen64);
   }
   constexpr uint32_t kInvalid = 0xFFFFFFFFU;
-  constexpr uint32_t kHashSize = 16384U;
-  thread_local uint32_t Table[kHashSize];
+  constexpr uint32_t kHashSize = 8192U;
+  thread_local uint32_t Table[kHashSize][2];
   std::memset(Table, 0xFF, sizeof(Table));
   auto Hash4 = [](const uint8_t* P) noexcept -> uint32_t {
     uint32_t V = 0U;
     std::memcpy(&V, P, 4U);
-    return ((V * 2654435761U) >> 18) & (kHashSize - 1U);
+    return ((V * 2654435761U) >> 19) & (kHashSize - 1U);
+  };
+  auto MatchAt = [&](size_t Pos, uint32_t Prev) noexcept -> size_t {
+    if (Prev == kInvalid || Pos <= Prev || (Pos - Prev) > 65535U) {
+      return 0U;
+    }
+    size_t MaxLen = SrcLen - Pos;
+    if (MaxLen > 131U) { MaxLen = 131U; }
+    size_t MatchLen = 0U;
+    while (MatchLen + 8U <= MaxLen) {
+      uint64_t A = 0ULL, B = 0ULL;
+      std::memcpy(&A, Src + Prev + MatchLen, 8U);
+      std::memcpy(&B, Src + Pos + MatchLen, 8U);
+      const uint64_t Diff = A ^ B;
+      if (Diff != 0ULL) {
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        return MatchLen + static_cast<size_t>(__builtin_ctzll(Diff) >> 3);
+#else
+        break;
+#endif
+      }
+      MatchLen += 8U;
+    }
+    while (MatchLen < MaxLen && Src[Prev + MatchLen] == Src[Pos + MatchLen]) {
+      ++MatchLen;
+    }
+    return MatchLen;
+  };
+  auto BestMatch = [&](size_t Pos, uint32_t& OutPrev) noexcept -> size_t {
+    const uint32_t H = Hash4(Src + Pos);
+    const uint32_t P0 = Table[H][0];
+    const uint32_t P1 = Table[H][1];
+    Table[H][1] = P0;
+    Table[H][0] = static_cast<uint32_t>(Pos);
+    size_t L0 = MatchAt(Pos, P0);
+    size_t L1 = MatchAt(Pos, P1);
+    if (L1 > L0) {
+      OutPrev = P1;
+      return L1;
+    }
+    OutPrev = P0;
+    return L0;
   };
   size_t Pos = 0U;
   size_t LitStart = 0U;
   const size_t Limit = (SrcLen >= 4U) ? (SrcLen - 3U) : 0U;
   while (Pos < Limit) {
-    const uint32_t H = Hash4(Src + Pos);
-    const uint32_t Prev = Table[H];
-    Table[H] = static_cast<uint32_t>(Pos);
-    if (Prev != kInvalid && (Pos - Prev) > 0U && (Pos - Prev) <= 65535U) {
-      size_t MaxLen = SrcLen - Pos;
-      if (MaxLen > 131U) { MaxLen = 131U; }
-      size_t MatchLen = 0U;
-      while (MatchLen + 8U <= MaxLen) {
-        uint64_t A = 0ULL, B = 0ULL;
-        std::memcpy(&A, Src + Prev + MatchLen, 8U);
-        std::memcpy(&B, Src + Pos + MatchLen, 8U);
-        const uint64_t Diff = A ^ B;
-        if (Diff != 0ULL) {
-#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-          MatchLen += static_cast<size_t>(__builtin_ctzll(Diff) >> 3);
-          goto match_done;
-#else
-          break;
-#endif
+    uint32_t Prev = kInvalid;
+    size_t MatchLen = BestMatch(Pos, Prev);
+    if (MatchLen >= 4U) {
+      // 1-step lazy match (same wire format, zero decode overhead).
+      while (MatchLen < 131U && Pos + 1U < Limit) {
+        uint32_t NextPrev = kInvalid;
+        const size_t NextLen = BestMatch(Pos + 1U, NextPrev);
+        if (NextLen > MatchLen + 1U) {
+          ++Pos;
+          Prev = NextPrev;
+          MatchLen = NextLen;
+          continue;
         }
-        MatchLen += 8U;
+        break;
       }
-      while (MatchLen < MaxLen && Src[Prev + MatchLen] == Src[Pos + MatchLen]) {
-        ++MatchLen;
-      }
-    match_done:
-      if (MatchLen >= 4U) {
-        FlushLZLiteralsRaw(Src, LitStart, Pos, OutPtr);
-        const uint16_t Dist = static_cast<uint16_t>(Pos - Prev);
-        OutPtr[0] = static_cast<uint8_t>(0x80U | (MatchLen - 4U));
-        OutPtr[1] = static_cast<uint8_t>(Dist & 0xFFU);
-        OutPtr[2] = static_cast<uint8_t>((Dist >> 8) & 0xFFU);
-        OutPtr += 3U;
-        Pos += MatchLen;
-        LitStart = Pos;
-        continue;
-      }
+      FlushLZLiteralsRaw(Src, LitStart, Pos, OutPtr);
+      const uint16_t Dist = static_cast<uint16_t>(Pos - Prev);
+      OutPtr[0] = static_cast<uint8_t>(0x80U | (MatchLen - 4U));
+      OutPtr[1] = static_cast<uint8_t>(Dist & 0xFFU);
+      OutPtr[2] = static_cast<uint8_t>((Dist >> 8) & 0xFFU);
+      OutPtr += 3U;
+      Pos += MatchLen;
+      LitStart = Pos;
+      continue;
     }
     ++Pos;
   }
