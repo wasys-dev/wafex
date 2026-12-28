@@ -7086,6 +7086,278 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           TotalSidecarOk, TotalSidecarChecked,
                           ToGprAfter, VfToFAfter, VsToFAfter, VfCmpAfter,
                           gW493ExecFuncs, DiffExecRuns, (DiffMismatches + ValMismatches), Ns710);
+
+              // H3 W504: Native x86-64 oracle for widened condjump_non_nzcv temp_pred (0x04)
+              // (1B/2B unsigned/signed/MI-PL-VS-VC + TSTZ/TSTNZ const/reg) + WasmMaskALU (4B/8B)
+              // + strict temp_pred validator negative controls + AUDIT-W504-UNDEF-TEMP14.
+              uint32_t CjNonNzcvPass = 0u, CjNonNzcvTotal = 0u;
+              uint32_t MaskAluPass = 0u, MaskAluTotal = 0u;
+              {
+                auto PushR504 = [](std::vector<uint8_t>& B, uint8_t Op, uint8_t W, uint8_t Dst,
+                                   uint8_t Src, uint8_t Src2, uint8_t Fm, uint64_t Imm = 0ULL) {
+                  const size_t P = B.size();
+                  B.resize(P + WAFEX_CIR3_RECORD_BYTES, 0u);
+                  B[P + 0] = Op; B[P + 1] = W; B[P + 2] = Dst; B[P + 3] = Src; B[P + 4] = Src2; B[P + 5] = Fm;
+                  std::memcpy(B.data() + P + 8, &Imm, 8u);
+                };
+                auto MakeCir4One = [](uint64_t EntryRip, uint8_t CondKind, const std::vector<uint8_t>& R,
+                                      uint8_t TermKind = WAFEX_CIR3_TERM_DIRECT_JCC,
+                                      uint8_t EdgeFlags = WAFEX_CIR4_EDGE_TEMP_PRED,
+                                      uint16_t OverrideRecCount = 0xffffu) {
+                  const uint16_t RC = (OverrideRecCount == 0xffffu)
+                                          ? static_cast<uint16_t>(R.size() / WAFEX_CIR3_RECORD_BYTES)
+                                          : OverrideRecCount;
+                  std::vector<uint8_t> B4(WAFEX_CIR4_HEADER_BYTES + WAFEX_CIR4_BLOCK_BYTES + R.size(), 0u);
+                  std::memcpy(B4.data(), "CIR4", 4u);
+                  Wr32(B4.data() + 4u, static_cast<uint32_t>(B4.size()));
+                  Wr64(B4.data() + 8u, EntryRip);
+                  B4[16] = 1u; B4[17] = 1u; B4[18] = WAFEX_CIR4_HDR_FLAG_SAFE_PRED;
+                  Wr32(B4.data() + 20u, RC);
+                  uint8_t* Bd = B4.data() + WAFEX_CIR4_HEADER_BYTES;
+                  Wr16(Bd + 0u, 0u); Wr16(Bd + 2u, RC);
+                  Bd[4] = TermKind; Bd[5] = CondKind;
+                  Bd[6] = EdgeFlags; Bd[7] = 1u;
+                  Wr64(Bd + 8u, EntryRip + 4u);
+                  Wr64(Bd + 16u, EntryRip + 16u);
+                  if (!R.empty()) {
+                    std::memcpy(B4.data() + WAFEX_CIR4_HEADER_BYTES + WAFEX_CIR4_BLOCK_BYTES, R.data(), R.size());
+                  }
+                  return B4;
+                };
+                constexpr uint64_t kRip504 = 0x406000ULL;
+                const uint8_t BaseFlags = static_cast<uint8_t>(WAFEX_CIR3_FM_WRITE_NZCV | WAFEX_CIR3_FM_DISCARD_DST);
+
+                // Negative validator controls for temp_pred (0x04)
+                uint32_t NegOk = 0u;
+                {
+                  uint8_t Meta = 0u; uint32_t St = 0u;
+                  // 1) width=1 rejected directly by validator
+                  std::vector<uint8_t> R1;
+                  PushR504(R1, WAFEX_CIR3_OP_SUB, 1u, 0u, 0u, 1u, BaseFlags, 0ULL);
+                  auto B1 = MakeCir4One(kRip504, 2u, R1);
+                  if (WafexColdIR2BValidateBlob(B1.data(), B1.size(), &Meta, &St) == 0 && St != WAFEX_CIR3_OK) ++NegOk;
+                  // 2) term_kind=StraightLine rejected with temp_pred
+                  std::vector<uint8_t> R2;
+                  PushR504(R2, WAFEX_CIR3_OP_SUB, 4u, 0u, 0u, 1u, BaseFlags, 0ULL);
+                  auto B2 = MakeCir4One(kRip504, 0u, R2, WAFEX_CIR3_TERM_STRAIGHTLINE, WAFEX_CIR4_EDGE_TEMP_PRED);
+                  if (WafexColdIR2BValidateBlob(B2.data(), B2.size(), &Meta, &St) == 0 && St != WAFEX_CIR3_OK) ++NegOk;
+                  // 3) rec_count=0 rejected with temp_pred
+                  std::vector<uint8_t> R3;
+                  auto B3 = MakeCir4One(kRip504, 4u, R3, WAFEX_CIR3_TERM_DIRECT_JCC, WAFEX_CIR4_EDGE_TEMP_PRED, 0u);
+                  if (WafexColdIR2BValidateBlob(B3.data(), B3.size(), &Meta, &St) == 0 && St != WAFEX_CIR3_OK) ++NegOk;
+                  // 4) dst != 0 rejected on trailing temp_pred
+                  std::vector<uint8_t> R4;
+                  PushR504(R4, WAFEX_CIR3_OP_SUB, 4u, 1u, 0u, 1u, BaseFlags, 0ULL);
+                  auto B4 = MakeCir4One(kRip504, 4u, R4);
+                  if (WafexColdIR2BValidateBlob(B4.data(), B4.size(), &Meta, &St) == 0 && St != WAFEX_CIR3_OK) ++NegOk;
+                }
+                CHECK(NegOk == 4u);
+
+#if defined(__x86_64__)
+                auto EvalJccFlags = [](uint8_t Jcc, uint64_t Rfl) noexcept -> bool {
+                  const bool CF = (Rfl & (1ULL << 0)) != 0u;
+                  const bool ZF = (Rfl & (1ULL << 6)) != 0u;
+                  const bool SF = (Rfl & (1ULL << 7)) != 0u;
+                  const bool OF = (Rfl & (1ULL << 11)) != 0u;
+                  switch (Jcc) {
+                  case 0u: return OF;
+                  case 1u: return !OF;
+                  case 2u: return CF;
+                  case 3u: return !CF;
+                  case 4u: return ZF;
+                  case 5u: return !ZF;
+                  case 6u: return CF || ZF;
+                  case 7u: return !CF && !ZF;
+                  case 8u: return SF;
+                  case 9u: return !SF;
+                  case 12u: return SF != OF;
+                  case 13u: return SF == OF;
+                  case 14u: return ZF || (SF != OF);
+                  case 15u: return !ZF && (SF == OF);
+                  default: return false;
+                  }
+                };
+                // 1B & 2B: 14 jcc codes x 2 widths x 3 operand pairs = 84 native PUSHFQ oracle cases
+                const uint8_t Jccs[] = {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 12u, 13u, 14u, 15u};
+                const uint64_t Pairs8[][2] = {
+                    {0xdeadbeef000000ffULL, 0xcafebabe00000001ULL},
+                    {0x1122334455667780ULL, 0x8877665544332201ULL},
+                    {0xabcdef012345677fULL, 0x0fedcba98765437fULL},
+                };
+                const uint64_t Pairs16[][2] = {
+                    {0xdeadbeef0000ffffULL, 0xcafebabe00000001ULL},
+                    {0x1122334455668000ULL, 0x8877665544330001ULL},
+                    {0xabcdef0123457fffULL, 0x0fedcba987657fffULL},
+                };
+                uint8_t Fr[SnapshotFrameSize]{};
+                for (uint8_t W : {uint8_t{1u}, uint8_t{2u}}) {
+                  const uint32_t Bits = static_cast<uint32_t>(W) * 8u;
+                  const uint64_t WMask = (W == 1u) ? 0xffULL : 0xffffULL;
+                  for (size_t pi = 0u; pi < 3u; ++pi) {
+                    const uint64_t A = (W == 1u) ? Pairs8[pi][0] : Pairs16[pi][0];
+                    const uint64_t Bv = (W == 1u) ? Pairs8[pi][1] : Pairs16[pi][1];
+                    uint64_t NativeRfl = 0u;
+                    if (W == 1u) {
+                      __asm__ volatile("cmpb %b2, %b1\n\tpushfq\n\tpopq %0\n\t"
+                                       : "=r"(NativeRfl) : "r"(A), "r"(Bv) : "cc");
+                    } else {
+                      __asm__ volatile("cmpw %w2, %w1\n\tpushfq\n\tpopq %0\n\t"
+                                       : "=r"(NativeRfl) : "r"(A), "r"(Bv) : "cc");
+                    }
+                    for (uint8_t J : Jccs) {
+                      const bool IsSigned = (J >= 12u && J <= 15u);
+                      const bool IsShiftTop = (J == 0u || J == 1u || J == 8u || J == 9u);
+                      std::vector<uint8_t> R;
+                      if (IsSigned) {
+                        PushR504(R, WAFEX_CIR3_OP_BFE, 4u, 16u, 7u, 0u,
+                                 static_cast<uint8_t>(WAFEX_CIR3_FM_IMM_MODE | WAFEX_CIR3_FM_SIGN_EXTEND), Bits);
+                        PushR504(R, WAFEX_CIR3_OP_BFE, 4u, 17u, 6u, 0u,
+                                 static_cast<uint8_t>(WAFEX_CIR3_FM_IMM_MODE | WAFEX_CIR3_FM_SIGN_EXTEND), Bits);
+                      } else if (IsShiftTop) {
+                        PushR504(R, WAFEX_CIR3_OP_SHL, 4u, 16u, 7u, 0u, WAFEX_CIR3_FM_IMM_MODE, 32u - Bits);
+                        PushR504(R, WAFEX_CIR3_OP_SHL, 4u, 17u, 6u, 0u, WAFEX_CIR3_FM_IMM_MODE, 32u - Bits);
+                      } else {
+                        PushR504(R, WAFEX_CIR3_OP_AND, 4u, 16u, 7u, 0u, WAFEX_CIR3_FM_IMM_MODE, WMask);
+                        PushR504(R, WAFEX_CIR3_OP_AND, 4u, 17u, 6u, 0u, WAFEX_CIR3_FM_IMM_MODE, WMask);
+                      }
+                      PushR504(R, WAFEX_CIR3_OP_SUB, 4u, 0u, 16u, 17u, BaseFlags, 0ULL);
+                      auto Blob = MakeCir4One(kRip504, J, R);
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kRip504);
+                      Wr64(Fr + SnapshotGpr + 7u * 8u, A);
+                      Wr64(Fr + SnapshotGpr + 6u * 8u, Bv);
+                      const uint8_t SeedNzcv = (pi & 1u) ? 0xa5u : 0x5au;
+                      const uint32_t SeedPf = (pi & 1u) ? 0x77u : 0x03u;
+                      const uint32_t SeedAf = (pi & 1u) ? 0x10u : 0x00u;
+                      Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)] = SeedNzcv;
+                      Wr32(Fr + SnapshotParity, SeedPf);
+                      Wr32(Fr + SnapshotAux, SeedAf);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), Blob.data(), Blob.size(), 8u, nullptr, &Res);
+                      const uint64_t ExpRip = EvalJccFlags(J, NativeRfl) ? (kRip504 + 16u) : (kRip504 + 4u);
+                      ++CjNonNzcvTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK && Res.next_rip == ExpRip &&
+                          Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)] == SeedNzcv &&
+                          Rd32(Fr + SnapshotParity) == SeedPf && Rd32(Fr + SnapshotAux) == SeedAf) {
+                        ++CjNonNzcvPass;
+                      }
+                    }
+                  }
+                }
+                // TSTZ/TSTNZ const bit index (8 cases: 0, 7, 31, 63 x Z/NZ)
+                const uint64_t TstVal = 0x8000000080000080ULL;
+                const uint8_t TstBits[] = {0u, 7u, 31u, 63u};
+                for (uint8_t Bit : TstBits) {
+                  const bool BitSet = ((TstVal >> Bit) & 1ULL) != 0ULL;
+                  for (int is_nz = 0; is_nz < 2; ++is_nz) {
+                    std::vector<uint8_t> R;
+                    PushR504(R, WAFEX_CIR3_OP_AND, 8u, 0u, 7u, 0u,
+                             static_cast<uint8_t>(BaseFlags | WAFEX_CIR3_FM_IMM_MODE), 1ULL << Bit);
+                    auto Blob = MakeCir4One(kRip504, is_nz ? 5u : 4u, R);
+                    std::memset(Fr, 0, sizeof(Fr));
+                    Wr64(Fr + SnapshotRip, kRip504);
+                    Wr64(Fr + SnapshotGpr + 7u * 8u, TstVal);
+                    Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)] = 0xc3u;
+                    Wr32(Fr + SnapshotParity, 0x55u);
+                    Wr32(Fr + SnapshotAux, 0x10u);
+                    WafexColdIR2BResult Res{};
+                    const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), Blob.data(), Blob.size(), 8u, nullptr, &Res);
+                    const bool ExpTaken = is_nz ? BitSet : !BitSet;
+                    ++CjNonNzcvTotal;
+                    if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                        Res.next_rip == (ExpTaken ? kRip504 + 16u : kRip504 + 4u) &&
+                        Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)] == 0xc3u &&
+                        Rd32(Fr + SnapshotParity) == 0x55u && Rd32(Fr + SnapshotAux) == 0x10u) {
+                      ++CjNonNzcvPass;
+                    }
+                  }
+                }
+                // WasmMaskALU native x86-64 oracle: 4 ALUOps x 5 tuples x 2 widths = 40 cases
+                const uint64_t MaskT[][3] = {
+                    {0xffffffffffffffffULL, 0x123456789abcdef0ULL, 0x00ff00ff00ff00ffULL},
+                    {0x0123456789abcdefULL, 0xfedcba9876543210ULL, 0x00000000ffffffffULL},
+                    {0x8000000080000000ULL, 0x0000000100000001ULL, 0x7fffffff7fffffffULL},
+                    {0xdeadbeefcafebabeULL, 0x1111222233334444ULL, 0ULL},
+                    {0x0000000000000005ULL, 0xfffffffffffffffcULL, 0xffffffffffffffffULL},
+                };
+                const uint8_t AluCirOps[] = {WAFEX_CIR3_OP_ADD, WAFEX_CIR3_OP_SUB, WAFEX_CIR3_OP_XOR, WAFEX_CIR3_OP_OR};
+                for (uint8_t W : {uint8_t{4u}, uint8_t{8u}}) {
+                  const uint64_t WMask = (W == 4u) ? 0xffff'ffffULL : ~0ULL;
+                  for (uint8_t aop = 0u; aop < 4u; ++aop) {
+                    for (size_t ti = 0u; ti < 5u; ++ti) {
+                      const uint64_t S1 = MaskT[ti][0];
+                      const uint64_t S2 = MaskT[ti][1];
+                      const uint64_t Mk = MaskT[ti][2] & WMask;
+                      std::vector<uint8_t> R;
+                      PushR504(R, WAFEX_CIR3_OP_AND, W, 16u, 7u, 0u, WAFEX_CIR3_FM_IMM_MODE, Mk);
+                      PushR504(R, AluCirOps[aop], W, 0u, 16u, 6u, 0u, 0ULL);
+                      std::vector<uint8_t> B(WAFEX_CIR3_HEADER_BYTES + R.size(), 0u);
+                      std::memcpy(B.data(), "CIR3", 4u);
+                      Wr32(B.data() + 4u, static_cast<uint32_t>(B.size()));
+                      Wr64(B.data() + 8u, kRip504);
+                      Wr64(B.data() + 16u, kRip504 + 16u);
+                      Wr16(B.data() + 34u, 2u);
+                      Wr32(B.data() + 36u, static_cast<uint32_t>(R.size() / WAFEX_CIR3_RECORD_BYTES));
+                      std::memcpy(B.data() + WAFEX_CIR3_HEADER_BYTES, R.data(), R.size());
+                      uint64_t Exp = 0u;
+                      if (W == 4u) {
+                        uint32_t t = static_cast<uint32_t>(S1), u = static_cast<uint32_t>(S2), m = static_cast<uint32_t>(Mk);
+                        switch (aop) {
+                        case 0u: __asm__ volatile("andl %2, %0\n\taddl %1, %0\n\t" : "+r"(t) : "r"(u), "r"(m) : "cc"); break;
+                        case 1u: __asm__ volatile("andl %2, %0\n\tsubl %1, %0\n\t" : "+r"(t) : "r"(u), "r"(m) : "cc"); break;
+                        case 2u: __asm__ volatile("andl %2, %0\n\txorl %1, %0\n\t" : "+r"(t) : "r"(u), "r"(m) : "cc"); break;
+                        default: __asm__ volatile("andl %2, %0\n\torl %1, %0\n\t"  : "+r"(t) : "r"(u), "r"(m) : "cc"); break;
+                        }
+                        Exp = t;
+                      } else {
+                        uint64_t t = S1, u = S2, m = Mk;
+                        switch (aop) {
+                        case 0u: __asm__ volatile("andq %2, %0\n\taddq %1, %0\n\t" : "+r"(t) : "r"(u), "r"(m) : "cc"); break;
+                        case 1u: __asm__ volatile("andq %2, %0\n\tsubq %1, %0\n\t" : "+r"(t) : "r"(u), "r"(m) : "cc"); break;
+                        case 2u: __asm__ volatile("andq %2, %0\n\txorq %1, %0\n\t" : "+r"(t) : "r"(u), "r"(m) : "cc"); break;
+                        default: __asm__ volatile("andq %2, %0\n\torq %1, %0\n\t"  : "+r"(t) : "r"(u), "r"(m) : "cc"); break;
+                        }
+                        Exp = t;
+                      }
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kRip504);
+                      Wr64(Fr + SnapshotGpr + 7u * 8u, S1);
+                      Wr64(Fr + SnapshotGpr + 6u * 8u, S2);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B.data(), B.size(), 8u, nullptr, &Res);
+                      ++MaskAluTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK && Rd64(Fr + SnapshotGpr + 0u) == Exp) {
+                        ++MaskAluPass;
+                      }
+                    }
+                  }
+                }
+#endif
+              }
+              CHECK(CjNonNzcvTotal >= 64u && CjNonNzcvPass == CjNonNzcvTotal);
+              CHECK(MaskAluTotal >= 32u && MaskAluPass == MaskAluTotal);
+              uint32_t CjAfter504 = 0u, WasmMaskAluAfter504 = 0u, UndefTempTotal = 0u;
+              std::string UndefTempBreakdown;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K == "condjump_non_nzcv:CondJump") CjAfter504 += V;
+                else if (K == "unsupported_ir_op:WasmMaskALU") WasmMaskAluAfter504 += V;
+                else if (K.rfind("cir4_undef_cross_block_temp", 0) == 0) {
+                  UndefTempTotal += V;
+                  if (!UndefTempBreakdown.empty()) UndefTempBreakdown += ',';
+                  const std::string Sub = (K.size() > 28u && K[27] == ':') ? K.substr(28u) : "unclassified";
+                  UndefTempBreakdown += Sub + ':' + std::to_string(V);
+                }
+              }
+              if (UndefTempBreakdown.empty()) UndefTempBreakdown = "none";
+              std::printf("[AUDIT-W504-UNDEF-TEMP14] total=%u breakdown=%s\n",
+                          UndefTempTotal, UndefTempBreakdown.c_str());
+              std::printf("[PASS] H3 W504 CondJumpAndWasmMaskAlu: condjump_non_nzcv_cases=%u/%u wasm_mask_alu_cases=%u/%u total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u condjump_non_nzcv_after=%u wasm_mask_alu_after=%u sidecar_accepted=%u/%u diff_exec_funcs=%u diff_exec_runs=%u mismatches=%u\n",
+                          CjNonNzcvPass, CjNonNzcvTotal,
+                          MaskAluPass, MaskAluTotal,
+                          TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
+                          CjAfter504, WasmMaskAluAfter504,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          gW493ExecFuncs, DiffExecRuns, (DiffMismatches + ValMismatches));
             }
             std::fflush(stdout);
           }
