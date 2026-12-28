@@ -34,6 +34,28 @@ try {
   const fallback = compiler.compile(0x400000n, Buffer.from(caller,'hex'), 16, 8192,
     {tailChaining:true, branchPage:false});
   assert(WebAssembly.validate(fallback.block));
+  // CALL rel32; ADD eax,1; RET. The leaf is MOV eax,42; RET.
+  // Reuse the same PC on short and long slices, including a staged second page.
+  for (const crossPage of [false, true]) {
+    const leaf = 'b82a000000c3';
+    const code = crossPage ? 'e8fb0f000083c001c3' : 'e80400000083c001c3' + leaf;
+    for (const budget of [4, 64, 2]) {
+      if (crossPage) {
+        assert.deepEqual(compile(code, budget), {needBranchPage:0x401000n});
+        compiler.stageBranchPage(0x401000n, Buffer.from(leaf, 'hex'));
+      }
+      const result = compile(code, budget);
+      assert(WebAssembly.validate(result.block));
+      const decoded = result.telemetry.decoded;
+      assert(decoded > 0 && decoded <= budget);
+      if (budget === 64) assert.equal(decoded, 5, 'caller, leaf and continuation should still link');
+      // FEX may already decode the fallthrough and a local call target as
+      // ordinary blocks. The short-slice contract is the total bound above,
+      // not a one-instruction region.
+      if (crossPage && budget === 64) assert.equal(compiler.getUsedBranchPage(), 0x401000n);
+      console.log('CALL_BUDGET_OK', {crossPage, budget, decoded});
+    }
+  }
   console.log('SNAPSHOT_CALL_BOUNDARIES_OK');
 } finally {
   compiler.close();
