@@ -1502,6 +1502,17 @@ if(_wafex_top_fex)
       WAFEX_EXPERIMENTAL_CIR_SIDECAR=1)
     target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
 
+    add_executable(TestColdIRPreRAExport
+      unittests/TestColdIRPreRAExport.cpp
+      Source/Interface/Core/Interpreter/ColdIRPreRAExport.cpp
+      Source/Interface/Core/Interpreter/ColdIR2BExecute.c
+    )
+    target_include_directories(TestColdIRPreRAExport PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Interpreter"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime")
+    target_link_libraries(TestColdIRPreRAExport PRIVATE WafexGuestIR)
+    add_test(NAME ColdIRPreRAExport COMMAND TestColdIRPreRAExport)
+
     option(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST "Build opt-in TestScalarFpHelpersProd against production SSE/x87 helpers" OFF)
     if(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST)
       add_executable(TestScalarFpHelpersProd unittests/TestScalarFpHelpersProd.cpp)
