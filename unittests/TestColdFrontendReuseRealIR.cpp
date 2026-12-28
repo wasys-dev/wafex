@@ -13179,24 +13179,32 @@ int main() {
                       CHECK(EndbrGuardOk && FalsePrefixHits == 0U);
                     }
 
-                    // (2) Non-contiguous BranchPage2 (P2 = P1 + 0x10000 != P1 + 4096) shifted-ASLR proof + negative controls!
+                    // (2) Non-contiguous BranchPage2 (P2 != P1 + 4096) shifted-ASLR proof + negative controls!
                     bool BranchP2Ok = false, BranchP2NegOk = false;
                     {
-                      constexpr size_t kSpanLen = 0x12000U; // P1 at +0x0000, gap 0x1000..0xFFFF, P2 at +0x10000
-                      constexpr size_t kP2Delta = 0x10000U;
+                      // Use a real conditional cross-page branch (test edi,edi; je rel32 -> P2+0x100)
+                      // across an unbranched gap page (0x1000..0x1FFF) with kP2Delta = 0x2000 (strictly != 4096!).
+                      constexpr size_t kSpanLen = 0x3000U; // P1 at +0x0000, gap 0x1000..0x1FFF, P2 at +0x2000
+                      constexpr size_t kP2Delta = 0x2000U;
+                      static_assert(kP2Delta != 4096U, "P2 must be non-contiguous with P1");
                       auto MapBranchPair = [&](void*& OutP) {
                         OutP = mmap(nullptr, kSpanLen, PROT_READ | PROT_WRITE | PROT_EXEC,
                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                         CHECK(OutP != MAP_FAILED);
                         std::memset(OutP, 0xCC, kSpanLen);
                         auto* B = static_cast<uint8_t*>(OutP);
-                        // At P1+0x200: mov eax, edi (89 F8); add eax, 7 (83 C0 07); jmp rel32 -> P2+0x100
-                        const uint8_t Head[] = {0x89, 0xF8, 0x83, 0xC0, 0x07, 0xE9, 0x00, 0x00, 0x00, 0x00};
-                        std::memcpy(B + 0x200, Head, sizeof(Head));
-                        const int32_t Disp = static_cast<int32_t>((kP2Delta + 0x100U) - (0x200U + sizeof(Head)));
-                        std::memcpy(B + 0x200 + 6U, &Disp, 4U);
-                        // At P2+0x100: imul eax, eax, 3 (6B C0 03); ret (C3)
-                        const uint8_t Tail[] = {0x6B, 0xC0, 0x03, 0xC3};
+                        // At P1+0x200: test edi,edi (85 FF); je rel32 -> P2+0x100 (0F 84 disp32);
+                        //              mov eax, 11 (B8 0B 00 00 00); ret (C3)
+                        const uint8_t Head[] = {
+                            0x85, 0xFF,
+                            0x0F, 0x84, 0x00, 0x00, 0x00, 0x00,
+                            0xB8, 0x0B, 0x00, 0x00, 0x00,
+                            0xC3};
+                        std::memcpy(B + 0x200U, Head, sizeof(Head));
+                        const int32_t Disp = static_cast<int32_t>((kP2Delta + 0x100U) - (0x200U + 8U));
+                        std::memcpy(B + 0x200U + 4U, &Disp, 4U);
+                        // At P2+0x100: imul eax, edi, 3 (6B C7 03); ret (C3)
+                        const uint8_t Tail[] = {0x6B, 0xC7, 0x03, 0xC3};
                         std::memcpy(B + kP2Delta + 0x100U, Tail, sizeof(Tail));
                       };
                       void* PA2 = nullptr; void* PB2 = nullptr;
@@ -13237,8 +13245,15 @@ int main() {
                       ThrA2->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrA2, BaseA2 + 0x200U, 64u);
                       auto GA2 = ImplA2->GenerateIR(ThrA2, BaseA2 + 0x200U, false, 64u);
                       CHECK(GA2.IRView && GA2.IRView->PostRA());
+                      const auto* InfoA2 = ThrA2->FrontendDecoder->GetDecodedBlockInfo();
                       const auto SpA2 = ComputeExactDecodedPageSpans(
                           ThrA2->FrontendDecoder.get(), BaseA2, 4096U, true, BaseA2 + kP2Delta, 4096U, false);
+                      std::printf("[DIAG-W463-P2] delta=0x%zx sound=%d has_p2=%d p1_off=%u p1_span=%u p2_off=%u p2_span=%u blocks=%zu pages=%zu insns=%zu\n",
+                                  kP2Delta, SpA2.Sound ? 1 : 0, SpA2.HasPage2 ? 1 : 0,
+                                  SpA2.Page1Offset, SpA2.Page1SpanBytes, SpA2.Page2Offset, SpA2.Page2SpanBytes,
+                                  InfoA2 ? InfoA2->Blocks.size() : 0U, InfoA2 ? InfoA2->CodePages.size() : 0U,
+                                  GA2.TotalInstructions);
+                      std::fflush(stdout);
                       CHECK(SpA2.Sound && SpA2.HasPage2 && SpA2.Page2SpanBytes > 0U);
                       ColdProbeFallbackReuseSession SessA2(16U, 4ULL * 1024ULL * 1024ULL);
                       ColdFrontendReuseKeyView KA2 {};
