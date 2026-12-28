@@ -503,6 +503,142 @@ int main() {
   }
   std::printf("[PASS] Z3 W407 CommonFrontendReuseRealIR: closed_mb_tail_exact=1 tail_diff=%d open_jcc_reject=1\n", TailDiff ? 1 : 0);
 
+  // Step 8: Exhaustive real-FEX IsIRViewMultiblockClosed terminator matrix.
+  // Positive (closed): ret, rdtsc; ret, jmp *%rax, syscall; ret, out-of-region jmp +0x800.
+  // Negative (open):   in-region je +0x4, in-region jmp +0x4, in-region call +0x8, HasPage2=true.
+  std::printf("[STEP] 8 exhaustive IsIRViewMultiblockClosed real-FEX matrix\n");
+  std::fflush(stdout);
+  {
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto MbCtx2 = FEXCore::Context::Context::CreateNewContext(HF);
+    MbCtx2->SetSignalDelegator(&SigDel);
+    MbCtx2->SetSyscallHandler(&SysH);
+    CHECK(MbCtx2->InitCore());
+    auto* MbCtxImpl2 = static_cast<FEXCore::Context::ContextImpl*>(MbCtx2.get());
+    auto* MbThread2 = MbCtx2->CreateThread();
+    CHECK(MbThread2 && MbThread2->PassManager && MbThread2->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*MbThread2->PassManager);
+    {
+      auto* TF = MbThread2->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    struct TermCase {
+      const char* Name;
+      const uint8_t* Code;
+      size_t Size;
+      uint64_t Offset;
+      bool ExpectClosed;
+      bool ForcePage2;
+    };
+    static constexpr uint8_t C_Ret[] = {0xC3};
+    static constexpr uint8_t C_RdtscRet[] = {0x0F, 0x31, 0xC3};
+    static constexpr uint8_t C_JmpInd[] = {0xFF, 0xE0};
+    static constexpr uint8_t C_SyscallRet[] = {0x0F, 0x05, 0xC3};
+    static constexpr uint8_t C_JmpOut[] = {0xE9, 0xFB, 0x07, 0x00, 0x00}; // jmp +0x800 from PC
+    static constexpr uint8_t C_JeIn[] = {0x48, 0x85, 0xFF, 0x74, 0x04, 0x90, 0x90, 0x90, 0x90, 0xC3};
+    static constexpr uint8_t C_JmpIn[] = {0xEB, 0x04, 0x90, 0x90, 0x90, 0x90, 0xC3};
+    static constexpr uint8_t C_CallIn[] = {0xE8, 0x08, 0x00, 0x00, 0x00, 0xC3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3};
+
+    const TermCase Cases[] = {
+      {"ret", C_Ret, sizeof(C_Ret), 0x400u, true, false},
+      {"rdtsc_ret", C_RdtscRet, sizeof(C_RdtscRet), 0x440u, true, false},
+      {"jmp_ind", C_JmpInd, sizeof(C_JmpInd), 0x480u, true, false},
+      {"syscall_ret", C_SyscallRet, sizeof(C_SyscallRet), 0x4C0u, true, false},
+      {"jmp_out_800", C_JmpOut, sizeof(C_JmpOut), 0x500u, true, false},
+      {"ret_page2", C_Ret, sizeof(C_Ret), 0x540u, false, true},
+      {"je_in", C_JeIn, sizeof(C_JeIn), 0x580u, false, false},
+      {"jmp_in", C_JmpIn, sizeof(C_JmpIn), 0x5C0u, false, false},
+      {"call_in", C_CallIn, sizeof(C_CallIn), 0x600u, false, false},
+    };
+
+    for (const auto& TC : Cases) {
+      const uint64_t PC = CodeBase + TC.Offset;
+      std::memcpy(CodePage + TC.Offset, TC.Code, TC.Size);
+
+      Thread->CurrentFrame->State.rip = PC;
+      Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, PC, 64u);
+      auto GenS = CtxImpl->GenerateIR(Thread, PC, false, 64u);
+      CHECK(GenS.IRView && GenS.IRView->PostRA());
+      const bool Closed = CapturedIRListSnapshot::IsIRViewMultiblockClosed(
+          *GenS.IRView, PC, TC.Size, TC.ForcePage2);
+      if (Closed != TC.ExpectClosed) {
+        std::fprintf(stderr, "[FAIL] IsIRViewMultiblockClosed(%s) got=%d expected=%d\n",
+                     TC.Name, Closed ? 1 : 0, TC.ExpectClosed ? 1 : 0);
+        std::abort();
+      }
+
+      ColdFrontendReuseKey K {};
+      K.GuestArch = KeyA.GuestArch;
+      K.EntryPC = PC;
+      K.BasePC = PC;
+      K.RegionCodeSize = static_cast<uint32_t>(TC.Size);
+      K.DecodedBytes = static_cast<uint32_t>(TC.Size);
+      K.HasPage2 = TC.ForcePage2;
+      K.Page2Base = TC.ForcePage2 ? (CodeBase + 0x1000ULL) : 0ULL;
+      K.Page2Size = TC.ForcePage2 ? 64U : 0U;
+      K.GuestBytes.assign(TC.Code, TC.Code + TC.Size);
+      K.MaxInstructions = 64U;
+      K.EnableMultiblock = false;
+      K.MultiblockClosed = Closed;
+      K.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+      K.CodePageEpoch = 11ULL;
+      K.PageAuthFlags = 0x5ULL;
+      K.SessionId = 101ULL;
+      ColdFrontendSnapshotMeta M {};
+      M.DecodedInstructions = static_cast<uint32_t>(GenS.TotalInstructions);
+      M.DecodedBytes = static_cast<uint32_t>(TC.Size);
+      M.ExactExceptionBoundaryPC = PC + TC.Size - 1ULL;
+      M.PageAuthFlags = 0x5ULL;
+      M.CodePageEpoch = 11ULL;
+      M.SessionId = 101ULL;
+      M.MultiblockClosed = Closed;
+
+      ColdProbeFallbackReuseSession Sess;
+      CHECK(Sess.RecordDeclinedColdProbe(K, *GenS.IRView, M));
+      auto Q = K;
+      Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      Q.EnableMultiblock = true;
+      Q.EnableTailChaining = true;
+      Q.InlineExternalTLB = true;
+      Q.HoistFastMemHelpers = true;
+      CapturedIRListSnapshot OutSnap;
+      ColdFrontendSnapshotMeta OutMeta {};
+      if (TC.ExpectClosed) {
+        CHECK(Sess.TryConsumeCommonFrontendForJitFallback(Q, OutSnap, OutMeta, Reason));
+        CHECK(Reason == ReuseRejectReason::None);
+        MbThread2->CurrentFrame->State.rip = PC;
+        MbThread2->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThread2, PC, 64u);
+        auto GenMb = MbCtxImpl2->GenerateIR(MbThread2, PC, false, 64u);
+        CHECK(GenMb.IRView && GenMb.IRView->PostRA());
+        const auto FreshMb = FEXCore::CPU::CompileWasm64IR(
+            *GenMb.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        const auto ReusedMb = FEXCore::CPU::CompileWasm64IR(
+            OutSnap.RestoreIRListView(), PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        CHECK(BytesEqual(ReusedMb.FunctionBody, FreshMb.FunctionBody));
+      } else {
+        CHECK(!Sess.TryConsumeCommonFrontendForJitFallback(Q, OutSnap, OutMeta, Reason));
+        CHECK(Reason == ReuseRejectReason::MultiblockMismatch);
+      }
+      std::printf("[PASS] IsIRViewMultiblockClosed case=%s closed=%d\n", TC.Name, Closed ? 1 : 0);
+    }
+    MbCtx2->DestroyThread(MbThread2);
+    MbCtx2.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

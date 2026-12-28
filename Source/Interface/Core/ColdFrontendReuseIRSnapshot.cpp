@@ -228,13 +228,15 @@ bool PointInRegionClosed(uint64_t Point, uint64_t Base, uint64_t Size) noexcept 
 
 bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
                                                       uint64_t BasePC,
-                                                      uint64_t CodeSize,
+                                                      size_t CodeSize,
                                                       bool HasPage2) noexcept {
-  if (HasPage2 || CodeSize == 0ULL || IRView.GetHeader() == nullptr) {
+  if (HasPage2 || CodeSize == 0U || IRView.GetHeader() == nullptr) {
     return false;
   }
 
+  const uint64_t RegionSize = static_cast<uint64_t>(CodeSize);
   size_t BlockCount = 0;
+  size_t BodyOpCount = 0;
   size_t ExitCount = 0;
   bool ClosedExit = false;
   bool SawSyscall = false;
@@ -246,8 +248,12 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
       return false;
     }
     for (auto [Node, Header] : IRView.GetCode(BlockNode)) {
-      if (!Header) {
+      if (!Header || Header->Op == FEXCore::IR::IROps::OP_INVALID) {
         return false;
+      }
+      if (Header->Op != FEXCore::IR::IROps::OP_BEGINBLOCK &&
+          Header->Op != FEXCore::IR::IROps::OP_ENDBLOCK) {
+        ++BodyOpCount;
       }
       switch (Header->Op) {
       case FEXCore::IR::IROps::OP_CONDJUMP:
@@ -270,9 +276,11 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
           ClosedExit = true;
           break;
         }
-        if (Exit->Hint == FEXCore::IR::BranchHint::Call) {
-          ClosedExit = Exit->CallReturnBlock.IsInvalid();
-          break;
+        // Call exits with an inlined CallReturnBlock or targeting inside
+        // [BasePC, BasePC + CodeSize) are NOT closed under multiblock.
+        if (Exit->Hint == FEXCore::IR::BranchHint::Call &&
+            !Exit->CallReturnBlock.IsInvalid()) {
+          return false;
         }
         if (Exit->NewRIP.IsImmediate()) {
           return false;
@@ -285,13 +293,13 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
         case FEXCore::IR::IROps::OP_INLINECONSTANT: {
           const uint64_t Target = static_cast<uint64_t>(
               IRView.GetOp<FEXCore::IR::IROp_InlineConstant>(Exit->NewRIP)->Constant);
-          ClosedExit = !PointInRegionClosed(Target, BasePC, CodeSize);
+          ClosedExit = !PointInRegionClosed(Target, BasePC, RegionSize);
           break;
         }
         case FEXCore::IR::IROps::OP_CONSTANT: {
           const uint64_t Target = static_cast<uint64_t>(
               IRView.GetOp<FEXCore::IR::IROp_Constant>(Exit->NewRIP)->Constant);
-          ClosedExit = !PointInRegionClosed(Target, BasePC, CodeSize);
+          ClosedExit = !PointInRegionClosed(Target, BasePC, RegionSize);
           break;
         }
         case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET: {
@@ -300,7 +308,7 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
           if (SOff < 0 || static_cast<uint64_t>(SOff) > (std::numeric_limits<uint64_t>::max() - BasePC)) {
             return false;
           }
-          ClosedExit = !PointInRegionClosed(BasePC + static_cast<uint64_t>(SOff), BasePC, CodeSize);
+          ClosedExit = !PointInRegionClosed(BasePC + static_cast<uint64_t>(SOff), BasePC, RegionSize);
           break;
         }
         case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET: {
@@ -309,7 +317,7 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
           if (SOff < 0 || static_cast<uint64_t>(SOff) > (std::numeric_limits<uint64_t>::max() - BasePC)) {
             return false;
           }
-          ClosedExit = !PointInRegionClosed(BasePC + static_cast<uint64_t>(SOff), BasePC, CodeSize);
+          ClosedExit = !PointInRegionClosed(BasePC + static_cast<uint64_t>(SOff), BasePC, RegionSize);
           break;
         }
         case FEXCore::IR::IROps::OP_LOADCONTEXT:
@@ -329,7 +337,8 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
     }
   }
 
-  return (BlockCount == 1U) && ((ExitCount == 1U && ClosedExit) || (ExitCount == 0U && SawSyscall));
+  return (BlockCount == 1U) && (BodyOpCount > 0U) &&
+         ((ExitCount == 1U && ClosedExit) || (ExitCount == 0U && SawSyscall));
 }
 
 bool CapturedIRListSnapshot::CaptureToArtifact(const FEXCore::IR::IRListView& IRView,
