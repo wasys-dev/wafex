@@ -1004,6 +1004,37 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       break;
     }
 
+    case FEXCore::IR::IROps::OP_ALLOCATEGPR: {
+      if (!AllocSsaTemp(CN)) return Reject(Input.EntryRIP, "temp_slot_overflow", "AllocateGPR");
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_RMWHANDLE: {
+      const auto* H = IR.GetOp<FEXCore::IR::IROp_RMWHandle>(CN);
+      const auto Dst = AllocSsaTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "RMWHandle");
+      if (H->Value.IsInvalid()) break;
+      if (const auto C = TryResolveConst(IR, H->Value, Input.EntryRIP)) {
+        if (auto E = Emit(Cir3Op::Const, 8u, *Dst, 0u, 0u, kCir3FlagImmMode, C->Value); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "RMWHandle");
+        }
+        if (C->IsEntrypointOffset) SsaEpOffset[IR.GetID(CN).Value] = C->Value;
+      } else {
+        const auto Src = ResolveSsaSlot(H->Value);
+        if (!Src) return Reject(Input.EntryRIP, "undef_ssa_operand", "RMWHandle");
+        if (auto E = Emit(Cir3Op::Copy, 8u, *Dst, *Src, 0u, 0u, 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "RMWHandle");
+        }
+        if (const auto SrcId = NodeIdOf(H->Value)) {
+          if (auto It = SsaEpOffset.find(*SrcId); It != SsaEpOffset.end()) {
+            SsaEpOffset[IR.GetID(CN).Value] = It->second;
+          }
+          if (RspDerivedNodes.count(*SrcId) != 0u) MarkRspDerived(CN, *Dst);
+        }
+      }
+      break;
+    }
+
     case FEXCore::IR::IROps::OP_POP: {
       const auto* P = IR.GetOp<FEXCore::IR::IROp_Pop>(CN);
       if (P->Size != FEXCore::IR::OpSize::i64Bit) {
@@ -1011,28 +1042,30 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
       const auto Addr = ResolveSsaSlot(P->InoutAddr);
       if (!Addr) return Reject(Input.EntryRIP, "undef_ssa_operand", "Pop");
-      const auto ValDst = AllocSsaTemp(CN);
-      if (!ValDst) return Reject(Input.EntryRIP, "temp_slot_overflow", "Pop");
-      const auto NewRspDst = AllocRawTemp();
-      if (!NewRspDst) return Reject(Input.EntryRIP, "temp_slot_overflow", "Pop");
+      std::optional<uint8_t> ValDst;
       if (!P->OutValue.IsInvalid() && !P->OutValue.IsImmediate()) {
-        if (const auto OutId = NodeIdOf(P->OutValue)) {
-          SsaToSlot.emplace(*OutId, *ValDst);
-        }
+        ValDst = AllocSsaTemp(IR.GetNode(P->OutValue));
+      } else {
+        ValDst = AllocSsaTemp(CN);
       }
+      if (!ValDst) return Reject(Input.EntryRIP, "temp_slot_overflow", "Pop");
+      SsaToSlot[IR.GetID(CN).Value] = *ValDst;
+      // Match MemoryOps.cpp:3301-3302: load [InoutAddr] into OutValue, then
+      // increment InoutAddr in-place by 8 (safe because InoutAddr is a private
+      // RMWHandle temp slot in Pre-RA IR).
       const size_t LoadIdx = Records.size();
       if (auto E = Emit(Cir3Op::Load, 8u, *ValDst, *Addr, 0u, 0u, 0u); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "Pop");
       }
       const size_t AddIdx = Records.size();
-      if (auto E = Emit(Cir3Op::Add, 8u, *NewRspDst, *Addr, 0u, kCir3FlagImmMode, 8ULL); !E.empty()) {
+      if (auto E = Emit(Cir3Op::Add, 8u, *Addr, *Addr, 0u, kCir3FlagImmMode, 8ULL); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "Pop");
       }
       LastPush.reset();
       PendingPush.reset();
       PendingPop.reset();
       if (IsRspDerivedNode(P->InoutAddr)) {
-        LastPop = PendingPopInfo{*ValDst, *NewRspDst, LoadIdx, AddIdx};
+        LastPop = PendingPopInfo{*ValDst, *Addr, LoadIdx, AddIdx};
       } else {
         LastPop.reset();
       }

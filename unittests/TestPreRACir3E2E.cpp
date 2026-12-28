@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/ColdFrontendReuseCache.h"
+#include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
 #include "Interface/Core/GuestIRCompiler.h"
 #include "Interface/Core/Interpreter/ColdIR2BExecute.h"
 #include "Interface/Core/Interpreter/ColdIR2BExport.h"
