@@ -1485,6 +1485,45 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0xebu, 0x03u,
       0x48u, 0x89u, 0x16u,
       0xebu, 0x20u};
+  // H3 W482: Real-FEX CALL shapes + musl bounded CIR4 loops + callee-saved prologue/epilogue.
+  const uint8_t CallRaxCode[] = {0xffu, 0xd0u};                           // call *%rax
+  const uint8_t CallIndRspCode[] = {0xffu, 0x14u, 0x24u};                 // call *(%rsp)
+  const uint8_t CallIndMemCode[] = {0xffu, 0x57u, 0x08u};                 // call *8(%rdi)
+  const uint8_t CondCallCir4Code[] = {
+      0x48u, 0x85u, 0xffu,                                                // test rdi, rdi
+      0x74u, 0x05u,                                                       // jz +5 -> 10 (.ret)
+      0xe8u, 0x20u, 0x00u, 0x00u, 0x00u,                                  // call +0x20 (ret=10, tgt=42)
+      0xc3u};                                                             // .ret: ret
+  const uint8_t StrlenCode[] = {
+      0x31u, 0xc0u,                                                       // xor eax, eax
+      0x80u, 0x3cu, 0x07u, 0x00u,                                         // .L: cmp byte [rdi+rax], 0
+      0x74u, 0x05u,                                                       // jz +5 -> 13
+      0x48u, 0xffu, 0xc0u,                                                // inc rax
+      0xebu, 0xf5u,                                                       // jmp -11 -> 2
+      0xc3u};                                                             // ret
+  const uint8_t StrcmpCode[] = {
+      0x0fu, 0xb6u, 0x07u,                                                // .L: movzx eax, byte [rdi]
+      0x0fu, 0xb6u, 0x0eu,                                                // movzx ecx, byte [rsi]
+      0x39u, 0xc8u,                                                       // cmp eax, ecx
+      0x75u, 0x0cu,                                                       // jne +12 -> 22
+      0x85u, 0xc0u,                                                       // test eax, eax
+      0x74u, 0x08u,                                                       // jz +8 -> 22
+      0x48u, 0xffu, 0xc7u,                                                // inc rdi
+      0x48u, 0xffu, 0xc6u,                                                // inc rsi
+      0xebu, 0xeau,                                                       // jmp -22 -> 0
+      0x29u, 0xc8u,                                                       // sub eax, ecx
+      0xc3u};                                                             // ret
+  const uint8_t PrologueRetCode[] = {
+      0x55u,                                                              // push rbp
+      0x48u, 0x89u, 0xe5u,                                                // mov rbp, rsp
+      0x48u, 0x85u, 0xffu,                                                // test rdi, rdi
+      0x74u, 0x04u,                                                       // jz +4 -> 13
+      0x8bu, 0x07u,                                                       // mov eax, [rdi]
+      0x5du,                                                              // pop rbp
+      0xc3u,                                                              // ret
+      0x31u, 0xc0u,                                                       // xor eax, eax
+      0x5du,                                                              // pop rbp
+      0xc3u};                                                             // ret
 
   std::memcpy(CodePage2 + 0x000u, PshufbCode, sizeof(PshufbCode));
   std::memcpy(CodePage2 + 0x040u, PmulhCode, sizeof(PmulhCode));
@@ -1515,6 +1554,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage2 + 0x680u, NullCheckLoadRetCode, sizeof(NullCheckLoadRetCode));
   std::memcpy(CodePage2 + 0x6c0u, SwitchCascadeCode, sizeof(SwitchCascadeCode));
   std::memcpy(CodePage2 + 0x700u, StoreDiamondCode, sizeof(StoreDiamondCode));
+  std::memcpy(CodePage2 + 0x740u, CallRaxCode, sizeof(CallRaxCode));
+  std::memcpy(CodePage2 + 0x780u, CallIndRspCode, sizeof(CallIndRspCode));
+  std::memcpy(CodePage2 + 0x7c0u, CallIndMemCode, sizeof(CallIndMemCode));
+  std::memcpy(CodePage2 + 0x800u, CondCallCir4Code, sizeof(CondCallCir4Code));
+  std::memcpy(CodePage2 + 0x840u, StrlenCode, sizeof(StrlenCode));
+  std::memcpy(CodePage2 + 0x880u, StrcmpCode, sizeof(StrcmpCode));
+  std::memcpy(CodePage2 + 0x8c0u, PrologueRetCode, sizeof(PrologueRetCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -1863,10 +1909,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                0, Entry, 0u, OutS);
   }
 
-  // Case 15: Negative real-FEX: call *%rsp and jmp *%rax MUST fail closed.
+  // Case 15: Negative real-FEX: jmp *%rax MUST fail closed (call *%rsp is now proven in W482).
   {
-    const auto CallRspBoth = CaptureBoth("CallRsp-Neg", CodeBase + 0x380u, sizeof(CallRspCode), 1u);
-    CHECK(!CallRspBoth.Pre.Success);
     const auto IndBoth = CaptureBoth("IndJmp-Neg", CodeBase + 0x3c0u, sizeof(IndJmpCode), 1u);
     CHECK(!IndBoth.Pre.Success);
   }
@@ -3560,6 +3604,255 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   (unsigned long long)Sc.stats.cir4_insns_executed,
                   (unsigned long long)NegRejects);
       std::fflush(stdout);
+
+      // H3 W482: Real-FEX CALL shapes (direct + indirect + conditional CIR4) with
+      // unwritable-stack #PF rollback proof + musl strlen/strcmp/prologue-epilogue loops.
+      {
+        struct W482AuthState {
+          uint64_t Asid = 1u;
+          uint64_t CodeGen = 1u;
+          uint64_t LinkEpoch = 1u;
+          uint64_t CodeBase = 0u;
+          uint64_t CodeBase2 = 0u;
+          uint64_t StackBase = 0u;
+          uint8_t* StackPage = nullptr;
+          bool StackRO = false;
+          uint64_t DataBase = 0u;
+          uint8_t* DataPage = nullptr;
+          uint32_t Writes = 0u;
+        };
+        static uint8_t W482Stack[4096]{};
+        static uint8_t W482Data[4096]{};
+        static WafexCirSidecar Sc2{};
+        W482AuthState S2{};
+        S2.CodeBase = CodeBase;
+        S2.CodeBase2 = CodeBase2;
+        S2.StackBase = 0x730000ULL;
+        S2.StackPage = W482Stack;
+        S2.DataBase = DataBase;
+        S2.DataPage = W482Data;
+        WafexCirPageAuthOps A2{};
+        A2.ctx = &S2;
+        A2.sync_and_get_epoch = [](void* C, uint64_t* As, uint64_t* G, uint64_t* E) -> int {
+          auto* St = static_cast<W482AuthState*>(C);
+          *As = St->Asid; *G = St->CodeGen; *E = St->LinkEpoch; return 1;
+        };
+        A2.authorize_exec_block = [](void* C, uint64_t Pc, uint32_t Len, const uint8_t* Exp,
+                                     uint64_t ExpPfn, uint64_t, uint64_t* Out0, uint64_t* Out1) -> int {
+          auto* St = static_cast<W482AuthState*>(C);
+          const uint64_t Base = (Pc >= St->CodeBase && Pc - St->CodeBase < 4096ULL) ? St->CodeBase
+                              : (Pc >= St->CodeBase2 && Pc - St->CodeBase2 < 4096ULL) ? St->CodeBase2
+                              : 0ULL;
+          if (Base == 0ULL || Len == 0u || Pc - Base + Len > 4096ULL) return 0;
+          if (Exp && std::memcmp(reinterpret_cast<const void*>(Pc), Exp, Len) != 0) return 0;
+          const uint64_t Pfn = (Base >> 12);
+          if (ExpPfn != 0ULL && ExpPfn != Pfn) return 0;
+          *Out0 = Pfn; *Out1 = 0xffffffffffffffffULL; return 1;
+        };
+        A2.mem_ops.ctx = &S2;
+        A2.mem_ops.read = [](void* C, uint64_t Addr, uint8_t W, uint64_t* Out) -> int {
+          auto* St = static_cast<W482AuthState*>(C);
+          if (!Out || (W != 1u && W != 2u && W != 4u && W != 8u)) return -1;
+          uint64_t V = 0u;
+          if (Addr >= St->StackBase && Addr - St->StackBase <= 4096ULL - W) {
+            std::memcpy(&V, St->StackPage + (Addr - St->StackBase), W); *Out = V; return 0;
+          }
+          if (Addr >= St->DataBase && Addr - St->DataBase <= 4096ULL - W) {
+            std::memcpy(&V, St->DataPage + (Addr - St->DataBase), W); *Out = V; return 0;
+          }
+          return -1;
+        };
+        A2.mem_ops.probe_write = [](void* C, uint64_t Addr, uint8_t W) -> int {
+          auto* St = static_cast<W482AuthState*>(C);
+          if (W != 1u && W != 2u && W != 4u && W != 8u) return -1;
+          if (Addr >= St->StackBase && Addr - St->StackBase <= 4096ULL - W) return St->StackRO ? -1 : 0;
+          return -1;
+        };
+        A2.mem_ops.write = [](void* C, uint64_t Addr, uint8_t W, uint64_t Val) -> int {
+          auto* St = static_cast<W482AuthState*>(C);
+          if (W != 1u && W != 2u && W != 4u && W != 8u) return -1;
+          if (Addr >= St->StackBase && Addr - St->StackBase <= 4096ULL - W && !St->StackRO) {
+            std::memcpy(St->StackPage + (Addr - St->StackBase), &Val, W);
+            ++St->Writes; return 0;
+          }
+          return -1;
+        };
+        A2.exec_fn = nullptr;
+        WafexCirSidecarInit(&Sc2, &A2, /*enabled=*/1u, /*promote_threshold=*/8u);
+
+        auto RunS2 = [&](uint64_t EntryPC, const uint8_t* Code, uint32_t Len,
+                         uint64_t* G, uint64_t (*X)[2], uint8_t F[SnapshotFrameSize],
+                         WafexRun& R, uint32_t Budget = 64u) -> WafexCirStepResult {
+          std::memset(F, 0, SnapshotFrameSize);
+          Wr64(F + SnapshotRip, EntryPC);
+          for (size_t i = 0; i < 16u; ++i) Wr64(F + SnapshotGpr + i * 8u, G[i]);
+          std::memset(&R, 0, sizeof(R));
+          R.gpr = G; R.xmm = X; R.pc = EntryPC; R.budget = Budget;
+          WafexStop Stop = WafexSlice;
+          return WafexCirSidecarTryExec(&Sc2, F, SnapshotFrameSize, &R, Code, Len, &Stop);
+        };
+
+        auto StageS2 = [&](const char* Name, uint64_t EntryPC, const uint8_t* Code, uint32_t Len,
+                           bool Multi, bool ExpectRoReject = false) -> bool {
+          if (ExpectRoReject) {
+            const auto Ro = Multi ? CaptureBothCir4(Name, EntryPC, Len, false, true)
+                                  : CaptureBoth(Name, EntryPC, Len, 1u, true);
+            CHECK(!Ro.Pre.Success && Ro.Pre.RejectReason == "memory_write_unavailable");
+          }
+          const auto D = Multi ? CaptureBothCir4(Name, EntryPC, Len)
+                               : CaptureBoth(Name, EntryPC, Len, 1u);
+          if (!D.Pre.Success) {
+            std::printf("[AUDIT-W482-DECLINE] %s reason=%s op=%s\n",
+                        Name, D.Pre.RejectReason.c_str(), D.Pre.RejectOpName.c_str());
+            return false;
+          }
+          CHECK(WafexCirSidecarStageDraft(&Sc2, EntryPC, Len, D.Pre.Cir3Bytes.data(),
+                                          static_cast<uint32_t>(D.Pre.Cir3Bytes.size())) == 1);
+          CHECK(WafexCirSidecarConsumeDeferredDraft(&Sc2, EntryPC, Code, Len, 0, 0) == 1);
+          return true;
+        };
+
+        uint32_t CallOk = 0u, PfOk = 0u, MuslOk = 0u;
+        const uint64_t Rsp0 = S2.StackBase + 0x800u;
+        const uint64_t RetRip = 0x604000ULL;
+        const uint64_t TgtRip = 0x605000ULL;
+
+        auto TestCallShape = [&](const char* Name, uint64_t EntryPC, const uint8_t* Code, uint32_t Len,
+                                 bool Multi, uint64_t ExpectedTarget, uint64_t ExpectedRet,
+                                 auto&& SeedFn) {
+          if (!StageS2(Name, EntryPC, Code, Len, Multi, /*ExpectRoReject=*/true)) return;
+          // 1) Normal writable stack.
+          std::memset(W482Stack, 0, sizeof(W482Stack));
+          std::memset(Gpr, 0, sizeof(Gpr));
+          SeedFn(Gpr);
+          S2.StackRO = false; S2.Writes = 0u;
+          const uint64_t OrigRsp = Gpr[4];
+          CHECK(RunS2(EntryPC, Code, Len, Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+          CHECK(Gpr[4] == OrigRsp - 8ULL && Rd64(W482Stack + (OrigRsp - 8ULL - S2.StackBase)) == ExpectedRet);
+          CHECK(Run.pc == ExpectedTarget && S2.Writes == 1u);
+          // 2) Unwritable stack (#PF): RIP, RSP untouched, zero writes, clean JIT fallback!
+          std::memset(W482Stack, 0xaa, sizeof(W482Stack));
+          std::memset(Gpr, 0, sizeof(Gpr));
+          SeedFn(Gpr);
+          S2.StackRO = true; S2.Writes = 0u;
+          CHECK(RunS2(EntryPC, Code, Len, Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+          CHECK(Run.pc == EntryPC && Gpr[4] == OrigRsp && S2.Writes == 0u);
+          S2.StackRO = false;
+          ++CallOk; ++PfOk;
+        };
+
+        // 1) call rel32
+        const uint64_t ECallRel = CodeBase + 0x280u;
+        TestCallShape("W482-CallRel", ECallRel, CallRelCode, sizeof(CallRelCode), false,
+                      ECallRel + sizeof(CallRelCode) + 0x20ULL, ECallRel + sizeof(CallRelCode),
+                      [&](uint64_t* G) { G[4] = Rsp0; });
+        // 2) call *%rax
+        const uint64_t ECallRax = CodeBase2 + 0x740u;
+        TestCallShape("W482-CallRax", ECallRax, CallRaxCode, sizeof(CallRaxCode), false,
+                      TgtRip, ECallRax + sizeof(CallRaxCode),
+                      [&](uint64_t* G) { G[4] = Rsp0; G[0] = TgtRip; });
+        // 3) call *%rsp
+        const uint64_t ECallRsp = CodeBase + 0x380u;
+        TestCallShape("W482-CallRsp", ECallRsp, CallRspCode, sizeof(CallRspCode), false,
+                      Rsp0, ECallRsp + sizeof(CallRspCode),
+                      [&](uint64_t* G) { G[4] = Rsp0; });
+        // 4) call *(%rsp)
+        const uint64_t ECallIndRsp = CodeBase2 + 0x780u;
+        TestCallShape("W482-CallIndRsp", ECallIndRsp, CallIndRspCode, sizeof(CallIndRspCode), false,
+                      TgtRip, ECallIndRsp + sizeof(CallIndRspCode),
+                      [&](uint64_t* G) { G[4] = Rsp0; Wr64(W482Stack + 0x800u, TgtRip); });
+        // 5) call *8(%rdi)
+        const uint64_t ECallIndMem = CodeBase2 + 0x7c0u;
+        TestCallShape("W482-CallIndMem", ECallIndMem, CallIndMemCode, sizeof(CallIndMemCode), false,
+                      TgtRip, ECallIndMem + sizeof(CallIndMemCode),
+                      [&](uint64_t* G) { G[4] = Rsp0; G[7] = S2.DataBase + 0x20u; Wr64(W482Data + 0x28u, TgtRip); });
+        // 6) Multi-block CIR4 conditional CALL: test rdi,rdi; jz .ret; call +0x20; .ret: ret
+        const uint64_t ECondCall = CodeBase2 + 0x800u;
+        if (StageS2("W482-CondCallCir4", ECondCall, CondCallCir4Code, sizeof(CondCallCir4Code), true, true)) {
+          std::memset(W482Stack, 0, sizeof(W482Stack));
+          Wr64(W482Stack + 0x800u, RetRip);
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 1ULL;
+          S2.StackRO = false; S2.Writes = 0u;
+          CHECK(RunS2(ECondCall, CondCallCir4Code, sizeof(CondCallCir4Code), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+          CHECK(Gpr[4] == Rsp0 - 8ULL && Rd64(W482Stack + 0x7f8u) == ECondCall + 10ULL && Run.pc == ECondCall + 10ULL + 0x20ULL);
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 0ULL;
+          CHECK(RunS2(ECondCall, CondCallCir4Code, sizeof(CondCallCir4Code), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+          CHECK(Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+          S2.StackRO = true; S2.Writes = 0u;
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 1ULL;
+          CHECK(RunS2(ECondCall, CondCallCir4Code, sizeof(CondCallCir4Code), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+          CHECK(Run.pc == ECondCall && Gpr[4] == Rsp0 && S2.Writes == 0u);
+          S2.StackRO = false;
+          ++CallOk; ++PfOk;
+        }
+
+        // Musl loop 1: strlen byte scan ("hi\0" -> 2; 40B string -> STEP_LIMIT fallback)
+        const uint64_t EStrlen = CodeBase2 + 0x840u;
+        if (StageS2("W482-Strlen", EStrlen, StrlenCode, sizeof(StrlenCode), true)) {
+          std::memset(W482Data, 0, 256u);
+          std::memcpy(W482Data + 0x10u, "hi", 3u);
+          std::memset(W482Stack, 0, sizeof(W482Stack));
+          Wr64(W482Stack + 0x800u, RetRip);
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S2.DataBase + 0x10u;
+          CHECK(RunS2(EStrlen, StrlenCode, sizeof(StrlenCode), Gpr, Xmm, Frame, Run, 64u) == WAFEX_CIR_STEP_EXECUTED);
+          CHECK(Gpr[0] == 2ULL && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+          std::memset(W482Data + 0x40u, 'a', 40u); W482Data[0x40u + 40u] = 0u;
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S2.DataBase + 0x40u;
+          CHECK(RunS2(EStrlen, StrlenCode, sizeof(StrlenCode), Gpr, Xmm, Frame, Run, 256u) == WAFEX_CIR_STEP_FALLBACK_JIT);
+          CHECK(Gpr[0] == 0ULL && Gpr[4] == Rsp0 && Run.pc == EStrlen);
+          ++MuslOk;
+        }
+
+        // Musl loop 2: strcmp dual-load compare ("ab"=="ab", "ab"<"ad", 40B -> STEP_LIMIT fallback)
+        const uint64_t EStrcmp = CodeBase2 + 0x880u;
+        if (StageS2("W482-Strcmp", EStrcmp, StrcmpCode, sizeof(StrcmpCode), true)) {
+          std::memset(W482Data, 0, 256u);
+          std::memcpy(W482Data + 0x10u, "ab", 3u);
+          std::memcpy(W482Data + 0x20u, "ab", 3u);
+          std::memcpy(W482Data + 0x30u, "ad", 3u);
+          std::memset(W482Stack, 0, sizeof(W482Stack));
+          Wr64(W482Stack + 0x800u, RetRip);
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S2.DataBase + 0x10u; Gpr[6] = S2.DataBase + 0x20u;
+          CHECK(RunS2(EStrcmp, StrcmpCode, sizeof(StrcmpCode), Gpr, Xmm, Frame, Run, 64u) == WAFEX_CIR_STEP_EXECUTED);
+          CHECK(Gpr[0] == 0ULL && Run.pc == RetRip);
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S2.DataBase + 0x10u; Gpr[6] = S2.DataBase + 0x30u;
+          CHECK(RunS2(EStrcmp, StrcmpCode, sizeof(StrcmpCode), Gpr, Xmm, Frame, Run, 64u) == WAFEX_CIR_STEP_EXECUTED);
+          CHECK((Gpr[0] & 0xffffffffULL) == 0xfffffffeULL && Run.pc == RetRip);
+          std::memset(W482Data + 0x80u, 'x', 40u); W482Data[0x80u + 40u] = 0u;
+          std::memset(W482Data + 0xc0u, 'x', 40u); W482Data[0xc0u + 40u] = 0u;
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S2.DataBase + 0x80u; Gpr[6] = S2.DataBase + 0xc0u;
+          CHECK(RunS2(EStrcmp, StrcmpCode, sizeof(StrcmpCode), Gpr, Xmm, Frame, Run, 256u) == WAFEX_CIR_STEP_FALLBACK_JIT);
+          CHECK(Gpr[4] == Rsp0 && Run.pc == EStrcmp);
+          ++MuslOk;
+        }
+
+        // Musl shape 3: callee-saved prologue + early-return + epilogue + stack #PF rollback.
+        const uint64_t EPro = CodeBase2 + 0x8c0u;
+        if (StageS2("W482-PrologueRet", EPro, PrologueRetCode, sizeof(PrologueRetCode), true, true)) {
+          std::memset(W482Stack, 0, sizeof(W482Stack));
+          Wr64(W482Stack + 0x800u, RetRip);
+          Wr32(W482Data + 0x10u, 0x13579bdfu);
+          S2.StackRO = false; S2.Writes = 0u;
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[5] = 0xfeedbeefULL; Gpr[7] = 0ULL;
+          CHECK(RunS2(EPro, PrologueRetCode, sizeof(PrologueRetCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+          CHECK(Gpr[0] == 0ULL && Gpr[5] == 0xfeedbeefULL && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[5] = 0xfeedbeefULL; Gpr[7] = S2.DataBase + 0x10u;
+          CHECK(RunS2(EPro, PrologueRetCode, sizeof(PrologueRetCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+          CHECK(Gpr[0] == 0x13579bdfULL && Gpr[5] == 0xfeedbeefULL && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+          S2.StackRO = true; S2.Writes = 0u;
+          std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[5] = 0xfeedbeefULL; Gpr[7] = S2.DataBase + 0x10u;
+          CHECK(RunS2(EPro, PrologueRetCode, sizeof(PrologueRetCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+          CHECK(Gpr[4] == Rsp0 && Gpr[5] == 0xfeedbeefULL && Run.pc == EPro && S2.Writes == 0u);
+          S2.StackRO = false;
+          ++MuslOk; ++PfOk;
+        }
+
+        std::printf("[PASS] H3 W482 CallAndMuslSidecarE2E: call_shapes=%u/6 stack_pf_rollback=%u/7 musl_loops=%u/3 sidecar_exec_blocks=%llu sidecar_exec_insns=%llu\n",
+                    CallOk, PfOk, MuslOk,
+                    (unsigned long long)(Sc2.stats.blocks_executed + Sc2.stats.cir4_blocks_executed),
+                    (unsigned long long)(Sc2.stats.insns_executed + Sc2.stats.cir4_insns_executed));
+        std::fflush(stdout);
+      }
     }
 
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");

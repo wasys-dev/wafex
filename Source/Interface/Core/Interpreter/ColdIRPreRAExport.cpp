@@ -635,7 +635,8 @@ template<bool AllowMultiBlock>
     size_t BlockCount,
     size_t BlockIdx = 0u,
     Cir4SharedState* Shared = nullptr,
-    Cir4BlockOut* OutBlk = nullptr);
+    Cir4BlockOut* OutBlk = nullptr,
+    uint32_t MaxScanSsaId = kMaxFastSSA - 1u);
 
 [[gnu::noinline]] static ColdIR2BExportResult LowerPreRAToCIR4Impl(
     const FEXCore::IR::IRListView& IR,
@@ -678,6 +679,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   // Zero-allocation fast pre-scan: reject unsupported opcodes, RO stores,
   // over-budget ops/SSA IDs, or missing/malformed terminators before touching
   // any lowering state or heap memory.
+  uint32_t MaxScanSsaId = 0u;
   {
     uint32_t TotalScanOps = 0u;
     const uint32_t MaxTotalScanOps = (BlockCount == 1u) ? kMaxPreScanOps : (kMaxPreScanOps * 4u);
@@ -693,6 +695,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (Id >= kMaxFastSSA) {
           return Reject(Input.EntryRIP, "ssa_id_overflow");
         }
+        if (Id > MaxScanSsaId) MaxScanSsaId = Id;
         const auto Op = IROp->Op;
         if (ScanSawTerm && Op != FEXCore::IR::IROps::OP_ENDBLOCK && Op != FEXCore::IR::IROps::OP_DUMMY) {
           return Reject(Input.EntryRIP, "op_after_terminator", FEXCore::IR::GetName(Op));
@@ -747,10 +750,10 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   }
 
   if (BlockCount == 1u) {
-    return LowerPreRAToCIR3Impl<false>(IR, Input, Blocks, BlockCount);
+    return LowerPreRAToCIR3Impl<false>(IR, Input, Blocks, BlockCount, 0u, nullptr, nullptr, MaxScanSsaId);
   }
   if (BlockCount == 3u) {
-    ColdIR2BExportResult Res = LowerPreRAToCIR3Impl<false>(IR, Input, Blocks, BlockCount);
+    ColdIR2BExportResult Res = LowerPreRAToCIR3Impl<false>(IR, Input, Blocks, BlockCount, 0u, nullptr, nullptr, MaxScanSsaId);
     if (Res.Success) return Res;
     if (Res.RejectReason == "condjump_non_nzcv" ||
         Res.RejectReason == "condjump_non_stub_target" ||
@@ -773,7 +776,8 @@ template<bool AllowMultiBlock>
     size_t BlockCount,
     size_t BlockIdx,
     Cir4SharedState* Shared,
-    Cir4BlockOut* OutBlk) {
+    Cir4BlockOut* OutBlk,
+    uint32_t MaxScanSsaId) {
   auto FindBlock = [&](uint32_t ID) -> std::optional<FEXCore::IR::Ref> {
     for (size_t i = 0u; i < BlockCount; ++i) if (Blocks[i].ID == ID) return Blocks[i].Node;
     return std::nullopt;
@@ -834,8 +838,10 @@ template<bool AllowMultiBlock>
   };
 
   // Stack-only liveness for dead GPR/Vec temp recycling inside LowerPreRAToCIR3Impl
-  // (ExportPreRAToCIR3 fast decline stays zero-init-free and zero-alloc).
-  uint16_t LastUseOpIdx[kMaxFastSSA]{};
+  // (only zeroes up to MaxScanSsaId+1 entries instead of all 1024 B on small CIR3 hits!).
+  uint16_t LastUseOpIdx[kMaxFastSSA];
+  const uint32_t ClearSsaCount = (MaxScanSsaId < kMaxFastSSA) ? (MaxScanSsaId + 1u) : kMaxFastSSA;
+  std::fill_n(LastUseOpIdx, ClearSsaCount, uint16_t{0u});
   uint16_t FirstGprWriteOpIdx[kGuestGPRCount];
   uint16_t FirstVecWriteOpIdx[kGuestXmmCount];
   for (uint32_t r = 0u; r < kGuestGPRCount; ++r) FirstGprWriteOpIdx[r] = 0xffffu;
@@ -6179,7 +6185,7 @@ template<bool AllowMultiBlock>
           return Reject(Input.EntryRIP, "memory_write_unavailable", "ExitFunction");
         }
         const auto Target = TryResolveConst(IR, E->NewRIP, Input.EntryRIP);
-        if (!Target || !IsCanonicalRIP(Target->Value) || !LastPush || !LastPush->IsCallRetAddr ||
+        if (!LastPush || !LastPush->IsCallRetAddr ||
             LastPush->ValIsRsp || !IsCanonicalRIP(LastPush->RetAddr) ||
             TotalStores == 0u || TotalStores > kCir3MaxStores ||
             LastPush->StoreRecIdx >= Records.size() || LastPush->SubRecIdx >= Records.size()) {
@@ -6190,6 +6196,51 @@ template<bool AllowMultiBlock>
           if (!ExplicitRet || ExplicitRet->Value != LastPush->RetAddr) {
             return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
           }
+        }
+        if (!Target) {
+          // Proven indirect CALL (call *%rax, call *%rsp, call *(%rsp), call *8(%rdi)):
+          // keep the explicit Store(RSP-8, RetAddr) + Sub(RSP, 8) in Records so
+          // ColdIR2BExecute.c probes stack writability in Phase 2 and rolls back
+          // RIP/RSP/GPRs/flags with zero partial writes on #PF, then exit via IndirectJmp.
+          if (PendingStoreRip) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+          auto TargetSlot = ResolveSsaSlot(E->NewRIP);
+          if (!TargetSlot) return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+          const size_t PushStart = std::min(LastPush->StoreRecIdx, LastPush->SubRecIdx);
+          bool OverwrittenInPushTail = false;
+          for (size_t k = PushStart; k < Records.Count; ++k) {
+            if (RecWritesGprSlot(Records.Data[k], *TargetSlot)) {
+              OverwrittenInPushTail = true;
+              break;
+            }
+          }
+          if (OverwrittenInPushTail) {
+            if (*TargetSlot != kGuestRspSlot || Records.Count >= kCir3MaxRecords) {
+              return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+            }
+            const auto SaveTmp = AllocRawTemp();
+            if (!SaveTmp) return Reject(Input.EntryRIP, "temp_slot_overflow", "ExitFunction");
+            for (size_t k = Records.Count; k > PushStart; --k) {
+              Records.Data[k] = Records.Data[k - 1u];
+            }
+            Cir3Record SaveRec{};
+            SaveRec.Op = static_cast<uint8_t>(Cir3Op::Copy);
+            SaveRec.Width = 8u;
+            SaveRec.Dst = *SaveTmp;
+            SaveRec.Src = kGuestRspSlot;
+            Records.Data[PushStart] = SaveRec;
+            ++Records.Count;
+            TargetSlot = SaveTmp;
+          }
+          TermKind = static_cast<uint8_t>(Cir3TermKind::IndirectJmp);
+          CondKind = *TargetSlot;
+          FallthroughRIP = 0u;
+          TakenRIP = 0u;
+          EdgeFlags = 0u;
+          SawTerm = true;
+          break;
+        }
+        if (!IsCanonicalRIP(Target->Value)) {
+          return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
         }
         const size_t TailStart = std::max(LastPush->StoreRecIdx, LastPush->SubRecIdx) + 1u;
         size_t DropIdxs[5]{};
@@ -6756,7 +6807,7 @@ template<bool AllowMultiBlock>
         if (RecReadsGprSlot(R, Slot)) return true;
         if (RecWritesGprSlot(R, Slot)) return false;
       }
-      return false;
+      return TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) && CondKind == Slot;
     };
     auto IsTempVecLiveAfter = [&](size_t AfterIdx, uint8_t Slot) noexcept -> bool {
       for (size_t k = AfterIdx; k < Records.Count; ++k) {
@@ -6832,6 +6883,9 @@ template<bool AllowMultiBlock>
     bool LivePf = true;
     bool LiveAf = true;
     uint64_t LiveGprTemp = 0ULL; // bits 0..47 -> slots 16..63
+    if (TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) && IsTempSlot(CondKind)) {
+      LiveGprTemp |= (1ULL << (CondKind - kCir3TempSlotBase));
+    }
     uint8_t LiveVecTemp = 0u;    // bits 0..7  -> slots 16..23
     auto MarkGprRead = [&](uint8_t Slot) noexcept {
       if (IsTempSlot(Slot)) LiveGprTemp |= (1ULL << (Slot - kCir3TempSlotBase));
@@ -7117,6 +7171,9 @@ template<bool AllowMultiBlock>
           (R.FlagsMode & kCir3FlagDiscardDst) == 0u) {
         DefG(R.Dst);
       }
+    }
+    if (TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) && IsTempSlot(CondKind)) {
+      UseG(CondKind);
     }
     OutBlk->LocalDefMask = LocalDef;
     OutBlk->UpwardUseMask = UpwardUse;
