@@ -1155,17 +1155,29 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
         if (H->Op == IR::OP_NZCVSELECT) {
           const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Nodes[J]);
           const bool CondOk = CarryInvertNode != nullptr
-          if ((DeadFlagOpFlag(H->Op) & kDfFlagNeutral) == 0u && !IsFlagNeutralGap(CurrentIR, Nodes[J])) {
+              ? (Sel->Cond == IR::CondClass::EQ || Sel->Cond == IR::CondClass::NEQ ||
+                 Sel->Cond == IR::CondClass::SLT || Sel->Cond == IR::CondClass::SLE ||
+                 Sel->Cond == IR::CondClass::SGT || Sel->Cond == IR::CondClass::SGE)
+              : IsIntegerCompareCondition(Sel->Cond);
+          if (CondOk) {
+            SelPool.push_back(Nodes[J]);
+            continue;
+          }
           break;
-        }HIFT &&
-            H->Op != IR::OP_LSHL && H->Op != IR::OP_LSHR && H->Op != IR::OP_ASHR &&
-            H->Op != IR::OP_NOT && H->Op != IR::OP_COPY && H->Op != IR::OP_MUL &&
-            H->Op != IR::OP_WASMMADD && H->Op != IR::OP_WASMADDRSCALEADD &&
-            H->Op != IR::OP_WASMBITFIELDANDSHIFT && H->Op != IR::OP_WASMROTXOR &&
-            H->Op != IR::OP_WASMXORMUL &&
-            H->Op != IR::OP_WASMMASKALU &&
-            H->Op != IR::OP_WASMSHIFTALU && H->Op != IR::OP_WASMBITSELECT && H->Op != IR::OP_WASMEXTENDALU && H->Op != IR::OP_WASMMINMAX && H->Op != IR::OP_WASMABS && H->Op != IR::OP_WASMTHREEWAYCMP && H->Op != IR::OP_WASMFLOATMULADD &&
-            H->Op != IR::OP_WASMVECTORFLOATMULADD && H->Op != IR::OP_PARITY) {
+        }
+        if (H->Op == IR::OP_CONDJUMP) {
+          if (CurrentIR.GetOp<IR::IROp_CondJump>(Nodes[J])->FromNZCV) break;
+          continue;
+        }
+        if (IsNZCVReaderOp(CurrentIR, H)) {
+          break;
+        }
+        if (IsUnconditionalNZCVWriterOp(H->Op)) {
+          DeadAfter = true;
+          break;
+        }
+        if ((DeadFlagOpFlag(H->Op) & kDfFlagNeutral) == 0u &&
+            !IsFlagNeutralGap(CurrentIR, Nodes[J])) {
           break;
         }
       }
