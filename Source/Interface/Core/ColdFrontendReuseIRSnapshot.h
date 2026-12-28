@@ -142,8 +142,22 @@ struct CapturedIRListSnapshot {
   uint32_t CallSiteBytes {0};
   uint64_t CallSiteTarget {0};
   uint32_t SnapshotMarkerFlags {kSnapshotMarkerNone};
+  // Cached structural rebindability proof mask (Z3 W442). Computed strictly
+  // from the actual immutable IR at Store/Import time (NEVER trusted from wire
+  // bytes) and keyed by ProvenRebindSourcePC to skip full IR re-walk on hits.
+  static constexpr uint8_t kRebindMaskNone = 0U;
+  static constexpr uint8_t kRebindMaskStrict = 1U << 0;
+  static constexpr uint8_t kRebindMaskPieRipRel = 1U << 1;
+  static constexpr uint8_t kRebindMaskPieExact64 = 1U << 2;
+  uint8_t ProvenRebindPolicyMask {0};
+  uint64_t ProvenRebindSourcePC {0};
 
   [[nodiscard]] bool IsValid() const noexcept;
+  // Precompute & cache ProvenRebindPolicyMask on an immutable snapshot for
+  // standalone TryRebindFrontendIRToPCInto callers (returns computed mask).
+  uint8_t PrecomputeRebindPolicyMask(uint64_t ExpectedEntryPC,
+                                     bool AllowExact64Call,
+                                     bool HasPage2 = false) noexcept;
 
   // Restore an IRListView backed strictly by this snapshot's owned buffers.
   // Caller must ensure IsValid() is true and keep *this alive while using the view.
