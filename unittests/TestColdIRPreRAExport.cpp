@@ -4568,7 +4568,15 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             std::memset(Xmm, 0, sizeof(Xmm));
             Xmm[0][0] = Ab; Xmm[0][1] = 0xdeadbeefcafebabeULL;
             Xmm[1][0] = Bb; Xmm[1][1] = 0x1122334455667788ULL;
-            CHECK(RunS3(EAddsd, AddsdDeclCode, sizeof(AddsdDeclCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            std::memset(Frame, 0, SnapshotFrameSize);
+            Wr64(Frame + SnapshotRip, EAddsd);
+            Wr64(Frame + SnapshotFsBase, S3.TlsBase);
+            for (size_t i = 0; i < 16u; ++i) Wr64(Frame + SnapshotGpr + i * 8u, Gpr[i]);
+            for (size_t i = 0; i < 16u; ++i) std::memcpy(Frame + SnapshotXmm + i * 16u, Xmm[i], 16u);
+            std::memset(&Run, 0, sizeof(Run));
+            Run.gpr = Gpr; Run.xmm = Xmm; Run.pc = EAddsd; Run.fs_base = S3.TlsBase; Run.budget = 64u;
+            WafexStop AddsdStop = WafexSlice;
+            CHECK(WafexCirSidecarTryExec(&Sc3, Frame, SnapshotFrameSize, &Run, AddsdDeclCode, sizeof(AddsdDeclCode), &AddsdStop) == WAFEX_CIR_STEP_EXECUTED);
             CHECK(Xmm[0][0] == Sb && Xmm[0][1] == 0xdeadbeefcafebabeULL &&
                   Xmm[1][0] == Bb && Xmm[1][1] == 0x1122334455667788ULL &&
                   Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
