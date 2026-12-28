@@ -192,6 +192,8 @@ void AssertDiffMatch(const char* Name,
 } // namespace
 
 int main() {
+  // Opt into single-block decode on host to match cir-compiler.wasm (dispatch_snapshot()).
+  setenv("WAFEX_HOST_SINGLEBLOCK", "1", 1);
   using Wafex::GuestIR::ColdFrontendReuseCache;
   using Wafex::GuestIR::ColdFrontendReuseKey;
   using Wafex::GuestIR::ColdFrontendArtifact;
@@ -208,7 +210,8 @@ int main() {
   static constexpr uint8_t kNot[]         = {0x48u, 0xf7u, 0xd7u, 0x48u, 0x89u, 0xf8u, 0xebu, 0x20u};
   static constexpr uint8_t kLoadMem[]     = {0x48u, 0x8bu, 0x47u, 0x08u, 0xebu, 0x20u};
   // Guaranteed unsupported by Pre-RA CIR3 exporter -> must decline and run RA once on same IR.
-  static constexpr uint8_t kRdtsc[]       = {0x48u, 0x89u, 0xf8u, 0x48u, 0x01u, 0xf0u, 0x0fu, 0x31u, 0xc3u};
+  // Use `mfence; ret` (OP_FENCE) instead of `rdtsc` because host GuestIRCompiler has no CycleCounter import.
+  static constexpr uint8_t kRdtsc[]       = {0x48u, 0x89u, 0xf8u, 0x0fu, 0xaeu, 0xf0u, 0xc3u};
   static constexpr uint8_t kIndJmp[]      = {0xffu, 0xe0u};
 
   GuestIRCompiler Compiler;
@@ -408,9 +411,10 @@ int main() {
     constexpr uint64_t kSess = 202u, kEpoch = 11u, kAuth = 1u;
     constexpr uint64_t kClosedPC = 0x5100b000ULL;
     constexpr uint64_t kOpenPC = 0x5100c000ULL;
-    // Open block: rdtsc; test rax, rax; je +2; nop; nop; ret (in-region je -> MultiblockClosed=false)
+    // Open block: mov rax, rdi; mfence; test rax, rax; je +2; nop; nop; ret (in-region je -> MultiblockClosed=false)
     static constexpr uint8_t kOpenRdtsc[] = {
-        0x0fu, 0x31u, 0x48u, 0x85u, 0xc0u, 0x74u, 0x02u, 0x90u, 0x90u, 0xc3u};
+        0x48u, 0x89u, 0xf8u, 0x0fu, 0xaeu, 0xf0u,
+        0x48u, 0x85u, 0xc0u, 0x74u, 0x02u, 0x90u, 0x90u, 0xc3u};
 
     Compiler.SetColdFrontendReuseSession(nullptr);
     Compiler.SetPreRACir3Mode({false, false, false, false});
