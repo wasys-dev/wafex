@@ -725,7 +725,7 @@ try {
   compiler.preRAColdControl(CTRL_RESET, 0n);
   const sysPc = 0x630300n;
   const sysDec0 = stat(STAT_TOTAL_DECODES);
-  const sysSb = compiler.compile(sysPc, SYSCALL_RET_CODE, 32, 8192, { multiblock: false, tailChaining: true, branchPage: true });
+  const sysSb = compiler.compile(sysPc, SYSCALL_RET_CODE, 32, 8192, { multiblock: false, tailChaining: true, branchPage: false });
   const sysSbDecoded = stat(STAT_TOTAL_DECODES) - sysDec0;
   const sysDec1 = stat(STAT_TOTAL_DECODES);
   const sysMb = compiler.compile(sysPc, SYSCALL_RET_CODE, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
