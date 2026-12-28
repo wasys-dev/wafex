@@ -1999,6 +1999,7 @@ try {
           peekInst.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, BASE_A + off);
           peekInst.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, BASE_B + off);
           peekInst.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, BASE_C + off);
+          peekInst.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, BASE_D + off);
           const afterInv = peekInst.inst.peekFrontendBranchPage(
             firstPeekCand.pcD, firstPeekCand.p1Code, 64, 8192, elfOpts);
           if (afterInv !== 0n) {
