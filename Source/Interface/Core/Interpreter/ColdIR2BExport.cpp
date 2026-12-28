@@ -4226,8 +4226,20 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
             return false;
           }
           if (!E->CallReturnAddress.IsInvalid()) {
-            const auto CallRet = TryResolveInlineConst(IR, E->CallReturnAddress, Input.EntryRIP);
-            if (!CallRet || !IsCanonicalRIP(*CallRet) || *CallRet != LastPush->RetAddr) {
+            if (const auto CallRet = TryResolveInlineConst(IR, E->CallReturnAddress, Input.EntryRIP)) {
+              if (!IsCanonicalRIP(*CallRet) || *CallRet != LastPush->RetAddr) {
+                return false;
+              }
+            } else if (const auto CallRetSlot = TryResolveRegSlot(IR, E->CallReturnAddress)) {
+              // Post-RA FEX replaces OP_ENTRYPOINTOFFSET operands with PhysicalRegister immediates.
+              if (!LastEpOffsetDef || LastEpOffsetDef->first != *CallRetSlot ||
+                  LastEpOffsetDef->second != LastPush->RetAddr) {
+                return false;
+              }
+              if (!LastPush->IsInlineConst && *CallRetSlot != LastPush->ValSlot) {
+                return false;
+              }
+            } else {
               return false;
             }
           } else if (Input.GuestCodeBytes > UINT64_MAX - Input.EntryRIP ||
