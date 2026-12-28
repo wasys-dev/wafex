@@ -376,7 +376,7 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "indirect_exit_unsupported");
   }
 
-  // 4. Negative unsupported op honesty guard (OP_ADCWITHFLAGS rejected cleanly).
+  // 4. Negative unsupported op honesty guard (OP_UDIV rejected cleanly).
   {
     SynthPreRAIR B;
     FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
@@ -386,15 +386,15 @@ void TestSyntheticGuardsAndSeparation() {
     Ld->Class = FEXCore::IR::RegClass::GPR; Ld->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
     FEXCore::IR::IROp_InlineConstant* C1 = nullptr;
     auto C1W = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &C1);
-    C1->Constant = 1;
-    FEXCore::IR::IROp_AdcWithFlags* Awf = nullptr;
-    auto AwfW = B.AppendOp(FEXCore::IR::IROps::OP_ADCWITHFLAGS, FEXCore::IR::OpSize::i64Bit, &Awf);
-    Awf->Src1 = LdW; Awf->Src2 = C1W;
-    B.LinkNext(BeginW, LdW); B.LinkNext(LdW, C1W); B.LinkNext(C1W, AwfW);
+    C1->Constant = 2;
+    FEXCore::IR::IROp_UDiv* Div = nullptr;
+    auto DivW = B.AppendOp(FEXCore::IR::IROps::OP_UDIV, FEXCore::IR::OpSize::i64Bit, &Div);
+    Div->Lower = LdW; Div->Divisor = C1W;
+    B.LinkNext(BeginW, LdW); B.LinkNext(LdW, C1W); B.LinkNext(C1W, DivW);
     FEXCore::IR::IROp_InlineConstant* TC = nullptr;
     auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
     TC->Constant = static_cast<int64_t>(kTarget);
-    B.LinkNext(AwfW, TCW);
+    B.LinkNext(DivW, TCW);
     MakeExit(B, CBW, CB, TCW, TCW);
     auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
     Wafex::ColdIR::ColdIR2BExportInput In;
@@ -650,7 +650,54 @@ void TestSyntheticGuardsAndSeparation() {
   }
 
 
-  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (10 cases)\n");
+  // 11. Synthetic OP_POP aliasing (pop %rsp: OutValue == InoutAddr must NOT add +8)
+  //     and stale LastFlagDstSlot invalidation before OP_STOREPF.
+  {
+    SynthPreRAIR B;
+    FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+    auto* CB = MakeBase(B, HdrW, CBW, BeginW);
+    FEXCore::IR::IROp_LoadContext* Rsp = nullptr;
+    auto RspW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &Rsp);
+    Rsp->Class = FEXCore::IR::RegClass::GPR; Rsp->Offset = static_cast<uint32_t>(kGprBase + 4u * 8u);
+    FEXCore::IR::IROp_InlineConstant* C1 = nullptr;
+    auto C1W = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &C1);
+    C1->Constant = 1;
+    FEXCore::IR::IROp_AddWithFlags* Awf = nullptr;
+    auto AwfW = B.AppendOp(FEXCore::IR::IROps::OP_ADDWITHFLAGS, FEXCore::IR::OpSize::i64Bit, &Awf);
+    Awf->Src1 = RspW; Awf->Src2 = C1W;
+    FEXCore::IR::IROp_Pop* Pop = nullptr;
+    auto PopW = B.AppendOp(FEXCore::IR::IROps::OP_POP, FEXCore::IR::OpSize::i64Bit, &Pop);
+    Pop->Size = FEXCore::IR::OpSize::i64Bit; Pop->InoutAddr = RspW; Pop->OutValue = AwfW;
+    FEXCore::IR::IROp_StorePF* StPf = nullptr;
+    auto StPfW = B.AppendOp(FEXCore::IR::IROps::OP_STOREPF, FEXCore::IR::OpSize::i64Bit, &StPf);
+    StPf->Value = AwfW;
+    FEXCore::IR::IROp_StoreContext* StRax = nullptr;
+    auto StRaxW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StRax);
+    StRax->Class = FEXCore::IR::RegClass::GPR; StRax->Value = AwfW; StRax->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
+    FEXCore::IR::IROp_InlineConstant* TC = nullptr;
+    auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
+    TC->Constant = static_cast<int64_t>(kTarget);
+    B.LinkNext(BeginW, RspW); B.LinkNext(RspW, C1W); B.LinkNext(C1W, AwfW);
+    B.LinkNext(AwfW, PopW); B.LinkNext(PopW, StPfW); B.LinkNext(StPfW, StRaxW); B.LinkNext(StRaxW, TCW);
+    MakeExit(B, CBW, CB, TCW, TCW);
+    auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
+    Wafex::ColdIR::ColdIR2BExportInput In;
+    In.EntryRIP = kEntry; In.ExpectedGuestInsns = 2u;
+    const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
+    CHECK(Res.Success);
+    uint8_t Page[4096] {};
+    const uint64_t Popped = 0x0fULL; // parity(0x0f) = 4 (even -> pf_raw=0x0f)
+    Wr64(Page + 0x100u, Popped);
+    TestMem M {Page, 0x500000ULL, 4096u, false, 0u};
+    WafexColdIRMemOps Ops {&M, TestMemRead, TestMemProbeWrite, TestMemWrite};
+    ExecState InS {}, OutS {};
+    InS.Gpr[4] = 0x500100ULL;
+    WafexColdIR2BResult Er {};
+    CHECK(RunCir3Raw(Res, kEntry, InS, &Ops, OutS, Er) == 1);
+    CHECK(OutS.Gpr[0] == Popped && OutS.PfRaw == 0x0fULL);
+  }
+
+  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (11 cases)\n");
   std::fflush(stdout);
 }
 
@@ -720,6 +767,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   const uint8_t Popcnt64Code[] = {0xf3u, 0x48u, 0x0fu, 0xb8u, 0xc7u, 0xebu, 0x20u};
   // 25. ror edi, 5; mov eax, edi; jmp +0x20
   const uint8_t Ror32ImmCode[] = {0xc1u, 0xcfu, 0x05u, 0x89u, 0xf8u, 0xebu, 0x20u};
+  // 26. pop rsp; jmp +0x20
+  const uint8_t PopRspCode[] = {0x5cu, 0xebu, 0x20u};
+  // 27. adc rdi, rsi; mov rax, rdi; jmp +0x20
+  const uint8_t AdcFlagsCode[] = {0x48u, 0x11u, 0xf7u, 0x48u, 0x89u, 0xf8u, 0xebu, 0x20u};
+  // 28. sbb rdi, rsi; mov rax, rdi; jmp +0x20
+  const uint8_t SbbFlagsCode[] = {0x48u, 0x19u, 0xf7u, 0x48u, 0x89u, 0xf8u, 0xebu, 0x20u};
 
   std::memcpy(CodePage + 0x000u, MovCopyCode, sizeof(MovCopyCode));
   std::memcpy(CodePage + 0x040u, ZeroExtConstCode, sizeof(ZeroExtConstCode));
@@ -746,6 +799,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage + 0x6c0u, TzcntLzcntCode, sizeof(TzcntLzcntCode));
   std::memcpy(CodePage + 0x700u, Popcnt64Code, sizeof(Popcnt64Code));
   std::memcpy(CodePage + 0x740u, Ror32ImmCode, sizeof(Ror32ImmCode));
+  std::memcpy(CodePage + 0x780u, PopRspCode, sizeof(PopRspCode));
+  std::memcpy(CodePage + 0x7c0u, AdcFlagsCode, sizeof(AdcFlagsCode));
+  std::memcpy(CodePage + 0x800u, SbbFlagsCode, sizeof(SbbFlagsCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -1233,13 +1289,67 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(OutS.Gpr[0] == 0xc091a2b3ULL);
   }
 
+  // Case 25: pop rsp; jmp +0x20 (OutValue == InoutAddr must NOT add +8)
+  {
+    const uint64_t Entry = CodeBase + 0x780u;
+    const auto Both = CaptureBoth("PopRsp", Entry, sizeof(PopRspCode), 2u);
+    std::memset(PreDataPage, 0, 4096u);
+    std::memset(PostDataPage, 0, 4096u);
+    const uint64_t NewRsp = 0x600120ULL;
+    Wr64(PreDataPage + 0x100u, NewRsp);
+    Wr64(PostDataPage + 0x100u, NewRsp);
+    TestMem PreM {PreDataPage, DataBase, 4096u, false, 0u};
+    TestMem PostM {PostDataPage, DataBase, 4096u, false, 0u};
+    ExecState InS {}, OutS {};
+    InS.Gpr[4] = DataBase + 0x100u;
+    AssertPreRAPostRADiffMatch("PopRsp-Hit", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               1, Entry + sizeof(PopRspCode) + 0x20ULL, 2u, OutS);
+    CHECK(OutS.Gpr[4] == NewRsp);
+
+    InS.Gpr[4] = 0x7000'0000'0000ULL;
+    AssertPreRAPostRADiffMatch("PopRsp-Fault", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               0, Entry, 0u, OutS);
+  }
+
+  // Case 26: adc rdi, rsi; mov rax, rdi; jmp +0x20 (exact NZCV+PF+AF for CF=0 & CF=1)
+  {
+    const uint64_t Entry = CodeBase + 0x7c0u;
+    const auto Both = CaptureBoth("AdcFlags", Entry, sizeof(AdcFlagsCode), 3u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0x0fULL; InS.Gpr[6] = 0x00ULL; InS.Nzcv = 0x2000'0000u; // FEX inverted CF=1 (nzcv.29=1 -> CF=0)
+    AssertPreRAPostRADiffMatch("AdcFlags-CF0", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(AdcFlagsCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 0x0fULL);
+
+    InS.Gpr[7] = 0x0fULL; InS.Gpr[6] = 0x00ULL; InS.Nzcv = 0x0000'0000u; // FEX inverted CF=0 (nzcv.29=0 -> CF=1)
+    AssertPreRAPostRADiffMatch("AdcFlags-CF1", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(AdcFlagsCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 0x10ULL);
+  }
+
+  // Case 27: sbb rdi, rsi; mov rax, rdi; jmp +0x20 (exact NZCV+PF+AF for CF=0 & CF=1)
+  {
+    const uint64_t Entry = CodeBase + 0x800u;
+    const auto Both = CaptureBoth("SbbFlags", Entry, sizeof(SbbFlagsCode), 3u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0x10ULL; InS.Gpr[6] = 0x01ULL; InS.Nzcv = 0x2000'0000u; // CF=0
+    AssertPreRAPostRADiffMatch("SbbFlags-CF0", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(SbbFlagsCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 0x0fULL);
+
+    InS.Gpr[7] = 0x10ULL; InS.Gpr[6] = 0x01ULL; InS.Nzcv = 0x0000'0000u; // CF=1
+    AssertPreRAPostRADiffMatch("SbbFlags-CF1", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(SbbFlagsCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 0x0eULL);
+  }
+
   Ctx->DestroyThread(Thread);
   Ctx.reset();
   FEXCore::Config::Shutdown();
   munmap(CP, 4096u);
   munmap(DP1, 4096u);
   munmap(DP2, 4096u);
-  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (24 groups)\n");
+  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (27 groups)\n");
   std::fflush(stdout);
 }
 

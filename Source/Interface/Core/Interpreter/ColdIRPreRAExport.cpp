@@ -335,7 +335,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         Op == Cir3Op::StoreScaled || Op == Cir3Op::LoadTls || Op == Cir3Op::Bfe ||
         Op == Cir3Op::Bfi || Op == Cir3Op::SelectCc || Op == Cir3Op::Ctz ||
         Op == Cir3Op::Clz || Op == Cir3Op::RotateFlags || Op == Cir3Op::ShiftFlags ||
-        Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV) {
+        Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::AdcSbb) {
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
     } else if (Op == Cir3Op::BitCount || Op == Cir3Op::Rev) {
       if (Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
@@ -371,17 +371,18 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   auto EmitBinaryAlu = [&](FEXCore::IR::Ref CN, const FEXCore::IR::IROp_Header* IROp, Cir3Op Op,
                            FEXCore::IR::OrderedNodeWrapper S1,
                            FEXCore::IR::OrderedNodeWrapper S2,
-                           bool SetsFlag = false) -> std::string {
+                           bool SetsFlag = false,
+                           uint8_t ExtraFlags = 0u) -> std::string {
     const auto W = AluSizeToWidth(IROp->Size);
     if (!W) return "unsupported_alu_width";
     const auto Dst = AllocSsaTemp(CN);
     if (!Dst) return "temp_slot_overflow";
-    const uint8_t BaseFlags = SetsFlag ? kCir3FlagWriteNZCV : uint8_t{0u};
+    const uint8_t BaseFlags = static_cast<uint8_t>((SetsFlag ? kCir3FlagWriteNZCV : uint8_t{0u}) | ExtraFlags);
     const bool Commutative = (Op == Cir3Op::Add || Op == Cir3Op::And || Op == Cir3Op::Or || Op == Cir3Op::Xor);
     const auto C1 = TryResolveConst(IR, S1, Input.EntryRIP);
     const auto C2 = TryResolveConst(IR, S2, Input.EntryRIP);
     std::string Err;
-    if (C1 && C2 && !SetsFlag) {
+    if (C1 && C2 && !SetsFlag && Op != Cir3Op::AdcSbb) {
       const uint64_t A = C1->Value & WidthMask(*W);
       const uint64_t B = C2->Value & WidthMask(*W);
       uint64_t Folded = 0u;
@@ -1156,15 +1157,25 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (auto E = Emit(Cir3Op::Load, 8u, *ValDst, *Addr, 0u, 0u, 0u); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "Pop");
       }
-      const size_t AddIdx = Records.size();
-      if (auto E = Emit(Cir3Op::Add, 8u, *Addr, *Addr, 0u, kCir3FlagImmMode, 8ULL); !E.empty()) {
-        return Reject(Input.EntryRIP, std::move(E), "Pop");
+      if (LastFlagDstSlot && (*ValDst == *LastFlagDstSlot || *Addr == *LastFlagDstSlot)) {
+        LastFlagRecIdx.reset();
+        LastFlagDstSlot.reset();
       }
       LastPush.reset();
       PendingPush.reset();
       PendingPop.reset();
-      if (IsRspDerivedNode(P->InoutAddr)) {
-        LastPop = PendingPopInfo{*ValDst, *Addr, LoadIdx, AddIdx};
+      // Match ColdIR2BExport.cpp:1675: for `pop %rsp` (OutValue == InoutAddr),
+      // do NOT increment RSP after overwriting it with the popped value.
+      if (*ValDst != *Addr) {
+        const size_t AddIdx = Records.size();
+        if (auto E = Emit(Cir3Op::Add, 8u, *Addr, *Addr, 0u, kCir3FlagImmMode, 8ULL); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "Pop");
+        }
+        if (IsRspDerivedNode(P->InoutAddr)) {
+          LastPop = PendingPopInfo{*ValDst, *Addr, LoadIdx, AddIdx};
+        } else {
+          LastPop.reset();
+        }
       } else {
         LastPop.reset();
       }
@@ -1586,6 +1597,49 @@ ColdIR2BExportResult ExportPreRAToCIR3(
                                  IR.GetOp<FEXCore::IR::IROp_AndWithFlags>(CN)->Src1,
                                  IR.GetOp<FEXCore::IR::IROp_AndWithFlags>(CN)->Src2, true); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "AndWithFlags");
+      }
+      break;
+
+    case FEXCore::IR::IROps::OP_ADC:
+      if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "Adc");
+      }
+      if (auto E = EmitBinaryAlu(CN, IROp, Cir3Op::AdcSbb,
+                                 IR.GetOp<FEXCore::IR::IROp_Adc>(CN)->Src1,
+                                 IR.GetOp<FEXCore::IR::IROp_Adc>(CN)->Src2, false, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "Adc");
+      }
+      if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "Adc");
+      }
+      break;
+    case FEXCore::IR::IROps::OP_SBB:
+      if (auto E = EmitBinaryAlu(CN, IROp, Cir3Op::AdcSbb,
+                                 IR.GetOp<FEXCore::IR::IROp_Sbb>(CN)->Src1,
+                                 IR.GetOp<FEXCore::IR::IROp_Sbb>(CN)->Src2, false, 0x20u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "Sbb");
+      }
+      break;
+    case FEXCore::IR::IROps::OP_ADCWITHFLAGS:
+      if (!Records.empty() && Records.back().Op == static_cast<uint8_t>(Cir3Op::CarryInvert)) {
+        Records.pop_back();
+      } else if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "AdcWithFlags");
+      }
+      if (auto E = EmitBinaryAlu(CN, IROp, Cir3Op::AdcSbb,
+                                 IR.GetOp<FEXCore::IR::IROp_AdcWithFlags>(CN)->Src1,
+                                 IR.GetOp<FEXCore::IR::IROp_AdcWithFlags>(CN)->Src2, true, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "AdcWithFlags");
+      }
+      if (auto E = Emit(Cir3Op::CarryInvert, 4u, 0u, 0u, 0u, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "AdcWithFlags");
+      }
+      break;
+    case FEXCore::IR::IROps::OP_SBBWITHFLAGS:
+      if (auto E = EmitBinaryAlu(CN, IROp, Cir3Op::AdcSbb,
+                                 IR.GetOp<FEXCore::IR::IROp_SbbWithFlags>(CN)->Src1,
+                                 IR.GetOp<FEXCore::IR::IROp_SbbWithFlags>(CN)->Src2, true, 0x20u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "SbbWithFlags");
       }
       break;
 
