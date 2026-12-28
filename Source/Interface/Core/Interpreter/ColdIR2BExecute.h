@@ -205,6 +205,31 @@ typedef struct WafexColdIR2BResult {
   uint32_t committed_store; // number of stores committed in Phase 3 (0..WAFEX_CIR3_MAX_STORES)
 } WafexColdIR2BResult;
 
+enum WafexColdIR2BMetaFlags {
+  WAFEX_CIR3_META_VALIDATED = 0x01u,
+  WAFEX_CIR3_META_NEEDS_READ = 0x02u,
+  WAFEX_CIR3_META_NEEDS_WRITE = 0x04u,
+  WAFEX_CIR3_META_MULTI_STORE = 0x08u,
+  WAFEX_CIR3_META_IS_CIR4 = 0x10u,
+};
+
+/* Validates an untrusted CIR3/CIR4 blob statically (zero frame/mem_ops access).
+ * Returns 1 on success and writes WAFEX_CIR3_META_* bits into *out_meta_flags;
+ * returns 0 on failure and writes WafexColdIR2BStatus into *out_status. */
+int WafexColdIR2BValidateBlob(const uint8_t *buf, size_t buf_len,
+                              uint8_t *out_meta_flags, uint32_t *out_status);
+
+/* Fast execution path for IMMUTABLE blobs already accepted by
+ * WafexColdIR2BValidateBlob() (e.g. WafexCirSidecar's validated pool).
+ * Untrusted callers MUST use WafexColdIR2BExecute(). Still enforces frame size,
+ * VALIDATED flag, entry RIP match, budget, mem_ops contracts, max_steps,
+ * canonical/same-page EA, probe_write, store cap, forwarding, and rollback. */
+int WafexColdIR2BExecuteValidated(uint8_t *frame, size_t frame_size,
+                                  const uint8_t *buf, size_t buf_len,
+                                  uint8_t meta_flags, uint32_t budget,
+                                  const WafexColdIRMemOps *mem_ops,
+                                  WafexColdIR2BResult *out_result);
+
 int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
                          const uint8_t *buf, size_t buf_len,
                          uint32_t budget, const WafexColdIRMemOps *mem_ops,

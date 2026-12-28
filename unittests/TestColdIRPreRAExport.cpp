@@ -5744,6 +5744,226 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               std::printf("[PASS] H3 W494 CirExecOpt: funcs=%u iters=%u pre_exec_us=%.1f post_exec_us=%.1f exec_ratio_pct=%.1f ref_work_us=%.1f pre_norm_vs_ref=%.3f mismatches=%u sidecar_accepted=%u/%u\n",
                           gW493ExecFuncs, kExecIters, gW493PreExecUs, gW493PostExecUs,
                           ExecRatio, RefUs, PreNorm, DiffMismatches, TotalSidecarOk, TotalSidecarChecked);
+
+              // H3 W495: Sub-profile validate / setup+teardown / exec_loop + verify pre-validated fast path.
+              std::vector<uint8_t> PreMeta(DiffExecPairs.size(), 0u);
+              for (size_t i = 0u; i < DiffExecPairs.size(); ++i) {
+                uint8_t Meta = 0u;
+                uint32_t Vst = 0u;
+                const int Vok = WafexColdIR2BValidateBlob(
+                    DiffExecPairs[i].PreBytes.data(), DiffExecPairs[i].PreBytes.size(), &Meta, &Vst);
+                CHECK(Vok == 1 && Vst == WAFEX_CIR3_OK && (Meta & WAFEX_CIR3_META_VALIDATED) != 0u);
+                PreMeta[i] = Meta;
+              }
+
+              auto RunValidatedOne = [&](const std::vector<uint8_t>& Bytes, uint8_t Meta, uint64_t Entry,
+                                         uint32_t InIdx, SandMem& Mem, const SandMem& CleanTemplate) noexcept -> uint32_t {
+                Mem.Writes.clear();
+                const ExecState& S = InS0[InIdx];
+                WafexColdIRMemOps Ops{&Mem, SandRead, SandProbe, SandWrite};
+                Wr64(Frame + SnapshotRip, Entry);
+                for (size_t i = 0u; i < 16u; ++i) Wr64(Frame + SnapshotGpr + i * 8u, S.Gpr[i]);
+                Wr32(Frame + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S.Nzcv);
+                Wr32(Frame + SnapshotParity, S.PfRaw);
+                Wr32(Frame + SnapshotAux, S.AfRaw);
+                Frame[SnapshotFlags + 10] = S.DfRaw;
+                WafexColdIR2BResult Er{};
+                (void)WafexColdIR2BExecuteValidated(Frame, sizeof(Frame), Bytes.data(), Bytes.size(), Meta, 64u, &Ops, &Er);
+                for (const auto& W : Mem.Writes) {
+                  if (uint8_t* P = Mem.MapPtr(W.Addr, W.Width)) {
+                    const uint64_t Off = (W.Addr >= kSandDataBase) ? (W.Addr - kSandDataBase) : (W.Addr - kSandStackBase);
+                    const uint8_t* Src = (W.Addr >= kSandDataBase) ? CleanTemplate.Data.data() : CleanTemplate.Stack.data();
+                    std::memcpy(P, Src + Off, W.Width);
+                  }
+                }
+                return Er.completed_insns;
+              };
+
+              // Parity check: untrusted WafexColdIR2BExecute vs WafexColdIR2BExecuteValidated across all 398x3=1194 runs.
+              uint32_t ValMismatches = 0u;
+              for (size_t i = 0u; i < DiffExecPairs.size(); ++i) {
+                const auto& P = DiffExecPairs[i];
+                for (uint32_t k = 0u; k < 3u; ++k) {
+                  uint8_t F1[SnapshotFrameSize]{}, F2[SnapshotFrameSize]{};
+                  SandMem M1, M2;
+                  M1.Reset(k); M2.Reset(k);
+                  const ExecState& S = InS0[k];
+                  auto InitFrame = [&](uint8_t* F) {
+                    Wr64(F + SnapshotRip, P.EntryPC);
+                    for (size_t r = 0u; r < 16u; ++r) Wr64(F + SnapshotGpr + r * 8u, S.Gpr[r]);
+                    Wr32(F + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S.Nzcv);
+                    Wr32(F + SnapshotParity, S.PfRaw);
+                    Wr32(F + SnapshotAux, S.AfRaw);
+                    F[SnapshotFlags + 10] = S.DfRaw;
+                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(F + SnapshotXmm + x * 16u, S.Xmm[x], 16u);
+                  };
+                  InitFrame(F1); InitFrame(F2);
+                  WafexColdIRMemOps Ops1{&M1, SandRead, SandProbe, SandWrite};
+                  WafexColdIRMemOps Ops2{&M2, SandRead, SandProbe, SandWrite};
+                  WafexColdIR2BResult R1{}, R2{};
+                  const int Ok1 = WafexColdIR2BExecute(F1, sizeof(F1), P.PreBytes.data(), P.PreBytes.size(), 64u, &Ops1, &R1);
+                  const int Ok2 = WafexColdIR2BExecuteValidated(F2, sizeof(F2), P.PreBytes.data(), P.PreBytes.size(), PreMeta[i], 64u, &Ops2, &R2);
+                  if (Ok1 != Ok2 || std::memcmp(&R1, &R2, sizeof(R1)) != 0 ||
+                      std::memcmp(F1, F2, sizeof(F1)) != 0 || M1.Writes.size() != M2.Writes.size() ||
+                      M1.Data != M2.Data || M1.Stack != M2.Stack) {
+                    ++ValMismatches;
+                  }
+                }
+              }
+              CHECK(ValMismatches == 0u);
+
+              // Sub-profile (a): validate_us across 398 x 50
+              volatile uint64_t ValSink = 0ULL;
+              const auto TV0 = std::chrono::steady_clock::now();
+              for (uint32_t it = 0u; it < kExecIters; ++it) {
+                for (const auto& P : DiffExecPairs) {
+                  uint8_t Meta = 0u; uint32_t Vst = 0u;
+                  ValSink = ValSink + static_cast<uint64_t>(
+                      WafexColdIR2BValidateBlob(P.PreBytes.data(), P.PreBytes.size(), &Meta, &Vst));
+                }
+              }
+              const auto TV1 = std::chrono::steady_clock::now();
+
+              // Sub-profile (b): setup_teardown_us (0-record valid CIR3 DIRECT_JMP stub across 398 x 50)
+              std::vector<uint8_t> StubBlob(WAFEX_CIR3_HEADER_BYTES, 0u);
+              std::memcpy(StubBlob.data(), "CIR3", 4u);
+              Wr32(StubBlob.data() + 4u, static_cast<uint32_t>(WAFEX_CIR3_HEADER_BYTES));
+              Wr64(StubBlob.data() + 8u, 0x400000ULL);
+              Wr64(StubBlob.data() + 16u, 0x400004ULL);
+              Wr64(StubBlob.data() + 24u, 0x400008ULL);
+              StubBlob[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_DIRECT_JMP);
+              Wr16(StubBlob.data() + 34u, 1u);
+              uint8_t StubMeta = 0u; uint32_t StubVst = 0u;
+              CHECK(WafexColdIR2BValidateBlob(StubBlob.data(), StubBlob.size(), &StubMeta, &StubVst) == 1);
+              volatile uint64_t StSink = 0ULL;
+              for (const auto& P : DiffExecPairs) {
+                (void)P;
+                StSink = StSink + RunValidatedOne(StubBlob, StubMeta, 0x400000ULL, 0u, PreMems[0], CleanTemplates[0]);
+              }
+              const auto TST0 = std::chrono::steady_clock::now();
+              for (uint32_t it = 0u; it < kExecIters; ++it) {
+                const uint32_t InIdx = it % 3u;
+                for (size_t i = 0u; i < DiffExecPairs.size(); ++i) {
+                  StSink = StSink + RunValidatedOne(StubBlob, StubMeta, 0x400000ULL, InIdx, PreMems[InIdx], CleanTemplates[InIdx]);
+                }
+              }
+              const auto TST1 = std::chrono::steady_clock::now();
+
+              // Sub-profile (c): sidecar_us (pre-validated WafexColdIR2BExecuteValidated across 398 x 50)
+              volatile uint64_t ScSink = 0ULL;
+              for (size_t i = 0u; i < DiffExecPairs.size(); ++i) {
+                ScSink = ScSink + RunValidatedOne(DiffExecPairs[i].PreBytes, PreMeta[i], DiffExecPairs[i].EntryPC, 0u, PreMems[0], CleanTemplates[0]);
+              }
+              const auto TS0 = std::chrono::steady_clock::now();
+              for (uint32_t it = 0u; it < kExecIters; ++it) {
+                const uint32_t InIdx = it % 3u;
+                for (size_t i = 0u; i < DiffExecPairs.size(); ++i) {
+                  ScSink = ScSink + RunValidatedOne(DiffExecPairs[i].PreBytes, PreMeta[i], DiffExecPairs[i].EntryPC, InIdx, PreMems[InIdx], CleanTemplates[InIdx]);
+                }
+              }
+              const auto TS1 = std::chrono::steady_clock::now();
+              CHECK(ValSink > 0ULL && StSink > 0ULL && ScSink > 0ULL);
+
+              const double ValidateUs = static_cast<double>(
+                  std::chrono::duration_cast<std::chrono::nanoseconds>(TV1 - TV0).count()) / 1000.0;
+              const double SetupTeardownUs = static_cast<double>(
+                  std::chrono::duration_cast<std::chrono::nanoseconds>(TST1 - TST0).count()) / 1000.0;
+              const double SidecarUs = static_cast<double>(
+                  std::chrono::duration_cast<std::chrono::nanoseconds>(TS1 - TS0).count()) / 1000.0;
+              const double ExecLoopUs = (SidecarUs > SetupTeardownUs) ? (SidecarUs - SetupTeardownUs) : 0.0;
+              const double SidecarNorm = RefUs > 0.0 ? (SidecarUs / RefUs) : 0.0;
+              const double SidecarSpeedupPct = gW493PreExecUs > 0.0
+                  ? (100.0 * (gW493PreExecUs - SidecarUs) / gW493PreExecUs)
+                  : 0.0;
+
+              // Adversarial rejection + sidecar lazy-validate end-to-end checks.
+              uint32_t AdvOk = 1u;
+              {
+                uint8_t DummyMeta = 0u; uint32_t DummySt = 0u;
+                std::vector<uint8_t> BadMagic = StubBlob;
+                BadMagic[0] = 'X';
+                AdvOk &= (WafexColdIR2BValidateBlob(BadMagic.data(), BadMagic.size(), &DummyMeta, &DummySt) == 0);
+                AdvOk &= (WafexColdIR2BValidateBlob(StubBlob.data(), 12u, &DummyMeta, &DummySt) == 0);
+                std::vector<uint8_t> BadOp(WAFEX_CIR3_HEADER_BYTES + WAFEX_CIR3_RECORD_BYTES, 0u);
+                std::memcpy(BadOp.data(), "CIR3", 4u);
+                Wr32(BadOp.data() + 4u, static_cast<uint32_t>(BadOp.size()));
+                Wr64(BadOp.data() + 8u, 0x400000ULL);
+                Wr64(BadOp.data() + 16u, 0x400004ULL);
+                Wr16(BadOp.data() + 34u, 1u);
+                Wr32(BadOp.data() + 36u, 1u);
+                BadOp[WAFEX_CIR3_HEADER_BYTES] = 250u; // invalid opcode
+                AdvOk &= (WafexColdIR2BValidateBlob(BadOp.data(), BadOp.size(), &DummyMeta, &DummySt) == 0);
+
+                uint8_t TF[SnapshotFrameSize]{};
+                Wr64(TF + SnapshotRip, 0x400000ULL);
+                WafexColdIR2BResult Tr{};
+                // Missing VALIDATED flag must reject.
+                AdvOk &= (WafexColdIR2BExecuteValidated(TF, sizeof(TF), StubBlob.data(), StubBlob.size(), 0u, 10u, nullptr, &Tr) == 0);
+                // Entry RIP mismatch must reject.
+                Wr64(TF + SnapshotRip, 0x400004ULL);
+                AdvOk &= (WafexColdIR2BExecuteValidated(TF, sizeof(TF), StubBlob.data(), StubBlob.size(), StubMeta, 10u, nullptr, &Tr) == 0);
+                // Insufficient budget must reject.
+                Wr64(TF + SnapshotRip, 0x400000ULL);
+                AdvOk &= (WafexColdIR2BExecuteValidated(TF, sizeof(TF), StubBlob.data(), StubBlob.size(), StubMeta, 0u, nullptr, &Tr) == 0);
+                // Missing mem_ops when NEEDS_READ must reject.
+                AdvOk &= (WafexColdIR2BExecuteValidated(
+                    TF, sizeof(TF), StubBlob.data(), StubBlob.size(),
+                    static_cast<uint8_t>(StubMeta | WAFEX_CIR3_META_NEEDS_READ), 10u, nullptr, &Tr) == 0);
+
+                // Sidecar lazy-validate + fast-path + fail-closed malformed blob check.
+                uint8_t DummyCode[8] = {0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u};
+                const uint64_t ScPc = reinterpret_cast<uint64_t>(DummyCode);
+                W491AuthState ScASt{ScPc, 4096u, 1u, 1u, 1u};
+                WafexCirPageAuthOps ScAuth = EAuth;
+                ScAuth.ctx = &ScASt;
+                ScAuth.exec_fn = nullptr;
+                static WafexCirSidecar ScW495{};
+                WafexCirSidecarInit(&ScW495, &ScAuth, 1u, 16u);
+                std::vector<uint8_t> GoodSc = StubBlob;
+                Wr64(GoodSc.data() + 8u, ScPc);
+                const int RegGood = WafexCirSidecarRegisterRecordEx(
+                    &ScW495, ScPc, DummyCode, 4u, GoodSc.data(), static_cast<uint32_t>(GoodSc.size()),
+                    WAFEX_CIR_SRC_REAL_FEX_IR);
+                AdvOk &= (RegGood == 1);
+                if (RegGood == 1) {
+                  const uint32_t Slot = wafex_cir_pc_hash_find(&ScW495, 1u, ScPc);
+                  AdvOk &= (Slot != WAFEX_CIR_SIDECAR_SLOT_NONE && ScW495.records[Slot].validated_meta == 0u);
+                  struct WafexRun Run{};
+                  enum WafexStop Stop = WafexSlice;
+                  Run.pc = ScPc; Run.budget = 16u;
+                  Wr64(TF + SnapshotRip, ScPc);
+                  const int Step1 = WafexCirSidecarTryExec(&ScW495, TF, sizeof(TF), &Run, DummyCode, 4u, &Stop);
+                  AdvOk &= (Step1 == WAFEX_CIR_STEP_EXECUTED &&
+                            (ScW495.records[Slot].validated_meta & WAFEX_CIR3_META_VALIDATED) != 0u);
+                  Run.pc = ScPc; Run.budget = 16u;
+                  Wr64(TF + SnapshotRip, ScPc);
+                  const int Step2 = WafexCirSidecarTryExec(&ScW495, TF, sizeof(TF), &Run, DummyCode, 4u, &Stop);
+                  AdvOk &= (Step2 == WAFEX_CIR_STEP_EXECUTED && Run.pc == 0x400008ULL);
+                }
+                // Bad op blob registered inside sidecar must fail closed on TryExec without executing.
+                std::vector<uint8_t> BadSc = BadOp;
+                Wr64(BadSc.data() + 8u, ScPc);
+                const int RegBad = WafexCirSidecarRegisterRecordEx(
+                    &ScW495, ScPc, DummyCode, 4u, BadSc.data(), static_cast<uint32_t>(BadSc.size()),
+                    WAFEX_CIR_SRC_REAL_FEX_IR);
+                if (RegBad == 1) {
+                  const uint32_t Slot = wafex_cir_pc_hash_find(&ScW495, 1u, ScPc);
+                  struct WafexRun Run{};
+                  enum WafexStop Stop = WafexSlice;
+                  Run.pc = ScPc; Run.budget = 16u;
+                  Wr64(TF + SnapshotRip, ScPc);
+                  const int StepBad = WafexCirSidecarTryExec(&ScW495, TF, sizeof(TF), &Run, DummyCode, 4u, &Stop);
+                  AdvOk &= (StepBad != WAFEX_CIR_STEP_EXECUTED &&
+                            ScW495.records[Slot].validated_meta == 0u);
+                }
+              }
+              CHECK(AdvOk == 1u);
+
+              std::printf("[AUDIT-W495-EXEC-SPLIT] total_us=%.1f validate_us=%.1f setup_teardown_us=%.1f exec_loop_us=%.1f\n",
+                          gW493PreExecUs, ValidateUs, SetupTeardownUs, ExecLoopUs);
+              std::printf("[PASS] H3 W495 SidecarPrevalidatedExec: funcs=%u iters=%u untrusted_us=%.1f untrusted_norm=%.3f sidecar_us=%.1f sidecar_norm=%.3f sidecar_speedup_pct=%.1f ref_work_us=%.1f mismatches=%u adversarial_reject_ok=%u\n",
+                          gW493ExecFuncs, kExecIters, gW493PreExecUs, PreNorm,
+                          SidecarUs, SidecarNorm, SidecarSpeedupPct, RefUs, ValMismatches, AdvOk);
             }
             std::fflush(stdout);
           }

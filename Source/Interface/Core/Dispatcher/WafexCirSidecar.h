@@ -122,7 +122,7 @@ struct WafexCirSidecarRecord {
     uint8_t has_pfn1;
     uint8_t format;      /* WAFEX_CIR_FMT_CIR3 or WAFEX_CIR_FMT_CIR4 */
     uint8_t clock_ref;   /* Second-chance clock reference bit (hit or promoted). */
-    uint8_t pad0;
+    uint8_t validated_meta; /* WAFEX_CIR3_META_* cached once validated; 0 = unvalidated. */
     uint32_t hits;
     uint32_t guest_len;
     uint32_t blob_len;
@@ -646,6 +646,7 @@ static inline void wafex_cir_detach_slot(struct WafexCirSidecar *sc,
     r->has_guest_bytes = 0u;
     r->has_pfn1 = 0u;
     r->clock_ref = 0u;
+    r->validated_meta = 0u;
     r->hits = 0u;
     r->guest_len = 0u;
     r->blob_len = 0u;
@@ -948,6 +949,7 @@ static inline int wafex_cir_register_cir3_internal(
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
     r->clock_ref = 0u;
+    r->validated_meta = 0u;
     r->hits = inherited_hits;
     r->guest_len = guest_len;
     r->blob_len = cir3_len;
@@ -1135,6 +1137,7 @@ static inline int wafex_cir_register_cir4_internal(
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
     r->clock_ref = 0u;
+    r->validated_meta = 0u;
     r->hits = inherited_hits;
     r->guest_len = guest_len;
     r->blob_len = cir4_len;
@@ -1685,8 +1688,21 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                               step_budget, &sc->auth.mem_ops, &cres);
     } else {
 #if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-        ok = WafexColdIR2BExecute(frame, frame_size, rec->blob, rec->blob_len,
-                                  step_budget, &sc->auth.mem_ops, &cres);
+        if ((rec->validated_meta & (uint8_t)WAFEX_CIR3_META_VALIDATED) == 0u) {
+            uint8_t meta = 0u;
+            uint32_t vst = 0u;
+            if (!WafexColdIR2BValidateBlob(rec->blob, rec->blob_len, &meta, &vst)) {
+                ok = 0;
+                cres.status = vst;
+            } else {
+                rec->validated_meta = meta;
+                ok = WafexColdIR2BExecuteValidated(frame, frame_size, rec->blob, rec->blob_len,
+                                                   meta, step_budget, &sc->auth.mem_ops, &cres);
+            }
+        } else {
+            ok = WafexColdIR2BExecuteValidated(frame, frame_size, rec->blob, rec->blob_len,
+                                               rec->validated_meta, step_budget, &sc->auth.mem_ops, &cres);
+        }
 #else
         ok = 0;
 #endif
