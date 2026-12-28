@@ -13413,7 +13413,7 @@ int main() {
                       // (A) Gather real untouched ELF64 contiguous P1->P2 functions from libc/libstdc++/libcrypto/libssl
                       // already in ProcBC (exported via BlobPoolLZ chunks) and test no-Peek vs Peek at fresh shifted bases!
                       auto RunRealP2Peek = [&](const std::string& Path, uint64_t RxFileOff, uint64_t RxFileSz,
-                                               uint64_t SegLead, size_t MapLen, uint64_t OrigBaseA,
+                                               uint64_t SegLead, size_t MapLen,
                                                const std::vector<uint64_t>& Offs) {
                         int Fd = ::open(Path.c_str(), O_RDONLY); CHECK(Fd >= 0);
                         void* PP = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -13532,7 +13532,6 @@ int main() {
                             const bool PeekRejStrict = !ProcBC.PeekRequiredBranchPagePC(K1Only, BadH, &StrictP);
                             PeekNegOk = PeekNegOk && MissMut && MissNoP2 && PeekRejNX && MissNXP2 && PeekRejOpt && PeekRejStrict;
                           }
-                          (void)OrigBaseA;
                         }
                         CtxPk->DestroyThread(ThrPk); CtxPk.reset();
                         FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
@@ -13540,13 +13539,13 @@ int main() {
                       };
                       for (size_t I = 0U; I < 4U; ++I) {
                         const auto& SB = Agg50.Bins54[I];
-                        RunRealP2Peek(SB.Path, SB.RxFileOff, SB.RxFileSz, SB.SegLead, static_cast<size_t>(SB.SegMapLen), SB.OrigBaseA, SB.ValidOffs);
+                        RunRealP2Peek(SB.Path, SB.RxFileOff, SB.RxFileSz, SB.SegLead, static_cast<size_t>(SB.SegMapLen), SB.ValidOffs);
                       }
                       for (const auto& EX : Extras2K) {
-                        RunRealP2Peek(EX.Path, EX.RxFileOff, EX.RxFileSz, EX.SegLead, EX.MapLen, EX.OrigBaseA, EX.AccOffs);
+                        RunRealP2Peek(EX.Path, EX.RxFileOff, EX.RxFileSz, EX.SegLead, EX.MapLen, EX.AccOffs);
                       }
                       for (const auto& BN : Bins5K) {
-                        RunRealP2Peek(BN.Path, BN.RxFileOff, BN.RxFileSz, BN.SegLead, BN.MapLen, BN.OrigBaseA, BN.AccOffs);
+                        RunRealP2Peek(BN.Path, BN.RxFileOff, BN.RxFileSz, BN.SegLead, BN.MapLen, BN.AccOffs);
                       }
 
                       // (B) Also verify Peek on a NON-CONTIGUOUS BranchPage2 (delta=0x2000 != 4096) via BlobPoolLZ!
