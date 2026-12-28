@@ -5294,8 +5294,7 @@ int main(int argc, char** argv) {
         CHECK(!NegExp.Success && NegExp.RejectReason == "unsupported_call_exit");
       }
 
-      std::printf("[PASS] H3 W451 Real-FEX CALL proof: callrel_term=%u pushcallrel_b=%zu callrax_b=%zu callmemrbx_b=%zu callmemrip_b=%zu callrsp_rejected=%d callmemrsp_rejected=%d neg_proofs=5
-",
+      std::printf("[PASS] H3 W451 Real-FEX CALL proof: callrel_term=%u pushcallrel_b=%zu callrax_b=%zu callmemrbx_b=%zu callmemrip_b=%zu callrsp_rejected=%d callmemrsp_rejected=%d neg_proofs=5\n",
                   static_cast<unsigned>(CallRelTerm), PushCallRelExp.Cir3Bytes.size(),
                   CallRaxExp.Cir3Bytes.size(), CallMemRbxExp.Cir3Bytes.size(),
                   CallMemRipExp.Cir3Bytes.size(), CallRspRejected ? 1 : 0, CallMemRspRejected ? 1 : 0);
