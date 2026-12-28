@@ -4973,6 +4973,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             uint32_t DiffExecFuncs = 0u, DiffExecRuns = 0u, DiffMismatches = 0u;
             uint32_t KnownPostRaAfBugs = 0u;
             uint32_t LibcPostOnlyGaps = 0u;
+            uint32_t TotalDeclined = 0u;
+            std::map<std::string, uint32_t> TotalDeclReasons;
             uint64_t TotalBothPreRecs = 0u, TotalBothPostRecs = 0u;
             struct BenchFuncPair {
               std::vector<uint8_t> PreBytes;
@@ -5158,10 +5160,14 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                   (unsigned long long)ScElf.stats.draft_rejected_auth);
                     }
                   }
-                } else if (Spec.IsLibc) {
+                } else {
                   const std::string Key = PreR.RejectReason +
                       (PreR.RejectOpName.empty() ? "" : (":" + PreR.RejectOpName));
-                  ++AllDeclReasons[Key];
+                  ++TotalDeclined;
+                  ++TotalDeclReasons[Key];
+                  if (Spec.IsLibc) {
+                    ++AllDeclReasons[Key];
+                  }
                 }
                 if (PostR.Success) {
                   ++PostOk; ++TotalPostOk;
@@ -5472,6 +5478,21 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             CHECK(RsvOpOk == 6u);
             std::printf("[AUDIT-W492-LIVENESS] opcodes_audited=77 fixes_applied=4 reserved_op_tests=%u/6\n", RsvOpOk);
 
+            {
+              std::vector<std::pair<uint32_t, std::string>> SortedAllDecl;
+              for (const auto& [K, V] : TotalDeclReasons) SortedAllDecl.emplace_back(V, K);
+              std::sort(SortedAllDecl.begin(), SortedAllDecl.end(), [](const auto& A, const auto& B) {
+                return A.first != B.first ? (A.first > B.first) : (A.second < B.second);
+              });
+              std::string TopStr;
+              for (size_t i = 0u; i < SortedAllDecl.size() && i < 10u; ++i) {
+                if (i > 0u) TopStr += ',';
+                TopStr += SortedAllDecl[i].second + ':' + std::to_string(SortedAllDecl[i].first);
+              }
+              std::printf("[AUDIT-W494-DECLINE-TOP10] total_declined=%u top=%s\n",
+                          TotalDeclined, TopStr.c_str());
+            }
+
             const double TotalRatio = TotalBothPostRecs
                 ? (100.0 * static_cast<double>(TotalBothPreRecs) / static_cast<double>(TotalBothPostRecs))
                 : 0.0;
@@ -5592,9 +5613,54 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             }
 #endif
 
-            // H3 W493 (2): Real WafexColdIR2BExecute interpreter runtime benchmark across all diff-exec funcs.
+            // H3 W493/W494 (2): Real WafexColdIR2BExecute interpreter runtime benchmark (50 iters)
+            // normalized against an untouched deterministic reference workload, plus opcode profile.
             {
-              constexpr uint32_t kExecIters = 10u;
+              uint64_t OpFreq[80]{};
+              uint32_t Cir3Pairs = 0u, Cir4Pairs = 0u;
+              uint64_t TotalPreRecsBench = 0u;
+              for (const auto& P : DiffExecPairs) {
+                const auto& B = P.PreBytes;
+                if (B.size() >= WAFEX_CIR4_HEADER_BYTES && std::memcmp(B.data(), "CIR4", 4u) == 0) {
+                  ++Cir4Pairs;
+                  const uint8_t Blks = B[16];
+                  uint32_t NRecs = 0u;
+                  std::memcpy(&NRecs, B.data() + 20u, 4u);
+                  const size_t Off0 = static_cast<size_t>(WAFEX_CIR4_HEADER_BYTES) +
+                                      static_cast<size_t>(Blks) * WAFEX_CIR4_BLOCK_BYTES;
+                  for (uint32_t i = 0u; i < NRecs && Off0 + (size_t)(i + 1u) * 16u <= B.size(); ++i) {
+                    const uint8_t Op = B[Off0 + (size_t)i * 16u];
+                    if (Op < 80u) ++OpFreq[Op];
+                    ++TotalPreRecsBench;
+                  }
+                } else if (B.size() >= WAFEX_CIR3_HEADER_BYTES && std::memcmp(B.data(), "CIR3", 4u) == 0) {
+                  ++Cir3Pairs;
+                  uint32_t NRecs = 0u;
+                  std::memcpy(&NRecs, B.data() + 36u, 4u);
+                  for (uint32_t i = 0u; i < NRecs && WAFEX_CIR3_HEADER_BYTES + (size_t)(i + 1u) * 16u <= B.size(); ++i) {
+                    const uint8_t Op = B[WAFEX_CIR3_HEADER_BYTES + (size_t)i * 16u];
+                    if (Op < 80u) ++OpFreq[Op];
+                    ++TotalPreRecsBench;
+                  }
+                }
+              }
+              std::vector<std::pair<uint64_t, uint32_t>> TopOps;
+              for (uint32_t op = 0u; op < 80u; ++op) {
+                if (OpFreq[op] > 0u) TopOps.emplace_back(OpFreq[op], op);
+              }
+              std::sort(TopOps.begin(), TopOps.end(), [](const auto& A, const auto& B) {
+                return A.first != B.first ? (A.first > B.first) : (A.second < B.second);
+              });
+              std::string OpStr;
+              for (size_t i = 0u; i < TopOps.size() && i < 16u; ++i) {
+                if (i > 0u) OpStr += ',';
+                OpStr += std::to_string(TopOps[i].second) + ':' + std::to_string(TopOps[i].first);
+              }
+              std::printf("[AUDIT-W494-OPFREQ] cir3=%u cir4=%u total_recs=%llu top16=%s\n",
+                          Cir3Pairs, Cir4Pairs, (unsigned long long)TotalPreRecsBench, OpStr.c_str());
+
+              constexpr uint32_t kExecIters = 50u;
+              constexpr uint32_t kRefIters = 1000000u;
               uint8_t Frame[SnapshotFrameSize]{};
               ExecState InS0[3] = {MakeSandState(0u), MakeSandState(1u), MakeSandState(2u)};
               SandMem CleanTemplates[3];
@@ -5626,12 +5692,27 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 }
                 return Er.completed_insns;
               };
+              auto RunRefWork = []() noexcept -> uint64_t {
+                uint64_t x = 0x9e3779b97f4a7c15ULL;
+                for (uint32_t i = 0u; i < kRefIters; ++i) {
+                  x ^= x >> 12;
+                  x ^= x << 25;
+                  x ^= x >> 27;
+                  x *= 0x2545f4914f6cdd1dULL;
+                }
+                return x;
+              };
               volatile uint64_t Sink = 0ULL;
+              volatile uint64_t RefSink = 0ULL;
               // Warmup
               for (const auto& P : DiffExecPairs) {
                 Sink = Sink + RunBenchOne(P.PreBytes, P.EntryPC, 0u, PreMems[0], CleanTemplates[0]);
                 Sink = Sink + RunBenchOne(P.PostBytes, P.EntryPC, 0u, PostMems[0], CleanTemplates[0]);
               }
+              RefSink = RunRefWork();
+              const auto TR0 = std::chrono::steady_clock::now();
+              RefSink = RefSink + RunRefWork();
+              const auto TR1 = std::chrono::steady_clock::now();
               const auto TP0 = std::chrono::steady_clock::now();
               for (uint32_t it = 0u; it < kExecIters; ++it) {
                 const uint32_t InIdx = it % 3u;
@@ -5648,12 +5729,21 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 }
               }
               const auto TQ1 = std::chrono::steady_clock::now();
-              CHECK(Sink > 0ULL);
+              CHECK(Sink > 0ULL && RefSink != 0ULL);
+              const double RefUs = static_cast<double>(
+                  std::chrono::duration_cast<std::chrono::nanoseconds>(TR1 - TR0).count()) / 1000.0;
               gW493ExecFuncs = static_cast<uint32_t>(DiffExecPairs.size());
               gW493PreExecUs = static_cast<double>(
                   std::chrono::duration_cast<std::chrono::nanoseconds>(TP1 - TP0).count()) / 1000.0;
               gW493PostExecUs = static_cast<double>(
                   std::chrono::duration_cast<std::chrono::nanoseconds>(TQ1 - TQ0).count()) / 1000.0;
+              const double ExecRatio = gW493PostExecUs > 0.0
+                  ? (100.0 * gW493PreExecUs / gW493PostExecUs)
+                  : 0.0;
+              const double PreNorm = RefUs > 0.0 ? (gW493PreExecUs / RefUs) : 0.0;
+              std::printf("[PASS] H3 W494 CirExecOpt: funcs=%u iters=%u pre_exec_us=%.1f post_exec_us=%.1f exec_ratio_pct=%.1f ref_work_us=%.1f pre_norm_vs_ref=%.3f mismatches=%u sidecar_accepted=%u/%u\n",
+                          gW493ExecFuncs, kExecIters, gW493PreExecUs, gW493PostExecUs,
+                          ExecRatio, RefUs, PreNorm, DiffMismatches, TotalSidecarOk, TotalSidecarChecked);
             }
             std::fflush(stdout);
           }
