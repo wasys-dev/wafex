@@ -93,11 +93,13 @@ const normalExports = new Set(WebAssembly.Module.exports(normalMod).map((e) => e
 assert(!normalExports.has("WafexPreRAColdControl"), "default compiler.wasm must not export WafexPreRAColdControl");
 assert(!normalExports.has("WafexPreRAColdStats"), "default compiler.wasm must not export WafexPreRAColdStats");
 assert(!normalExports.has("WafexGetCirRelocationMaskV1"), "default compiler must not export CIR proof metadata");
+assert(!normalExports.has("WafexGetPreRAProofRejectV1"), "default compiler must not export proof diagnostics");
 
 const trialExports = new Set(WebAssembly.Module.exports(trialMod).map((e) => e.name));
 assert(trialExports.has("WafexPreRAColdControl"), "cir-compiler.wasm missing WafexPreRAColdControl");
 assert(trialExports.has("WafexPreRAColdStats"), "cir-compiler.wasm missing WafexPreRAColdStats");
 assert(trialExports.has("WafexGetCirRelocationMaskV1"), "cir-compiler.wasm missing relocation mask");
+assert(trialExports.has("WafexGetPreRAProofRejectV1"), "cir-compiler.wasm missing proof diagnostics");
 
 // Locked WafexPreRAColdControl(op, val) contract (#6133):
 const CTRL_QUERY = 0;
@@ -492,6 +494,10 @@ try {
   // at a different PC must equal a header-only rebase, byte for byte.
   {
     const mask = () => rawTrial.WafexGetCirRelocationMaskV1() >>> 0;
+    const proofDiagnostic = () => {
+      const d = rawTrial.WafexGetPreRAProofRejectV1() >>> 0;
+      return `proof_line=${d >>> 16} proof_op=${d & 0xffff}`;
+    };
     const options = {coldTrial:true, coldProbe:true};
     const checkRebase = (code, count, expectedMask) => {
       const pc = 0x430000n, nextPC = 0x450000n, delta = nextPC - pc;
@@ -499,11 +505,11 @@ try {
       const first = compiler.compile(pc, code, count, 8192, options);
       assert(first.coldIR, 'expected a Pre-RA CIR3 result');
       assert.equal(stat(STAT_PRERA_HITS), hits + 1, 'first result must be Pre-RA');
-      assert.equal(mask(), expectedMask, 'unexpected proof on original PC');
+      assert.equal(mask(), expectedMask, `unexpected proof on original PC: ${proofDiagnostic()}`);
       const second = compiler.compile(nextPC, code, count, 8192, options);
       assert(second.coldIR, 'expected a second Pre-RA CIR3 result');
       assert.equal(stat(STAT_PRERA_HITS), hits + 2, 'second result must be Pre-RA');
-      assert.equal(mask(), expectedMask, 'unexpected proof on relocated PC');
+      assert.equal(mask(), expectedMask, `unexpected proof on relocated PC: ${proofDiagnostic()}`);
       const rebased = Buffer.from(first.coldIR);
       rebased.writeBigUInt64LE(nextPC, 8);
       if (expectedMask & 2) rebased.writeBigUInt64LE(rebased.readBigUInt64LE(16) + delta, 16);
@@ -532,9 +538,11 @@ try {
       const result = compiler.compile(0x430000n, rejected[i], 8, 8192, options);
       if (i < 2) assert(result.coldIR, 'PC data must be rejected by proof after a successful export');
       assert.equal(mask(), 0, 'unproved PC data or control flow must not relocate');
+      if (i < 2) assert.notEqual(rawTrial.WafexGetPreRAProofRejectV1() >>> 0, 0, 'missing proof rejection diagnostic');
     }
     compiler.compile(0x430000n, HIT_CODE, 8, 8192); // ordinary JIT clears proof
     assert.equal(mask(), 0, 'proof must not leak into a later request');
+    assert.equal(rawTrial.WafexGetPreRAProofRejectV1() >>> 0, 0, 'diagnostic must not leak into a later request');
     console.log('PASS [PRERA_PC_PROVENANCE] mov=1 gpr_alu=1 jmp=1 jcc=1 rip_reject=1 literal_reject=1 stale=0');
   }
 

@@ -18,8 +18,16 @@ namespace Wafex::ColdIR {
 // Only exit offsets may depend on the entry PC. This is not page authorization.
 [[nodiscard]] inline uint32_t ProvePreRACir3Relocation(
     const FEXCore::IR::IRListView& IR, const ColdIR2BExportInput& Input,
-    const ColdIR2BExportResult& Result, bool EnableX86_64Proof = false) noexcept {
+    const ColdIR2BExportResult& Result, uint32_t& RejectReason, bool EnableX86_64Proof = false) noexcept {
   using namespace FEXCore::IR;
+  // Diagnostic only: high 16 bits are the source line, low 16 the IR op.
+  // It is never used as an authorization or relocation mask.
+  RejectReason = 0u;
+  uint32_t CurrentOp = 0u;
+  auto Reject = [&](uint32_t Line) noexcept {
+    RejectReason = (Line << 16u) | (CurrentOp & 0xffffu);
+    return 0u;
+  };
   constexpr uint64_t kUserLimit = 1ULL << 47;
   constexpr uint32_t kMaxSSA = 512u; // Same bound as ExportPreRAToCIR3.
   constexpr uint64_t kGprBase = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
@@ -36,10 +44,10 @@ namespace Wafex::ColdIR {
       Result.GuestInsns > kCir3MaxGuestInsns ||
       (Input.ExpectedGuestInsns && Input.ExpectedGuestInsns != Result.GuestInsns) ||
       Result.RecordCount > kCir3MaxRecords ||
-      Result.Cir3Bytes.size() != kCir3HeaderBytes + Result.RecordCount * kCir3RecordBytes) return 0u;
+      Result.Cir3Bytes.size() != kCir3HeaderBytes + Result.RecordCount * kCir3RecordBytes) return Reject(__LINE__);
 
   const auto Kind = static_cast<Cir3TermKind>(Result.TermKind);
-  if (Kind != Cir3TermKind::DirectJmp && Kind != Cir3TermKind::DirectJcc) return 0u;
+  if (Kind != Cir3TermKind::DirectJmp && Kind != Cir3TermKind::DirectJcc) return Reject(__LINE__);
   const bool Conditional = Kind == Cir3TermKind::DirectJcc;
   const auto& Bytes = Result.Cir3Bytes;
   auto ReadLE = [&](size_t At, unsigned Count) noexcept {
@@ -47,12 +55,12 @@ namespace Wafex::ColdIR {
     for (unsigned I = 0u; I < Count; ++I) V |= uint64_t{Bytes[At + I]} << (I * 8u);
     return V;
   };
-  for (size_t I = 0u; I < sizeof(kCir3Magic); ++I) if (Bytes[I] != kCir3Magic[I]) return 0u;
+  for (size_t I = 0u; I < sizeof(kCir3Magic); ++I) if (Bytes[I] != kCir3Magic[I]) return Reject(__LINE__);
   if (ReadLE(4u, 4u) != Bytes.size() || ReadLE(8u, 8u) != Input.EntryRIP ||
       ReadLE(16u, 8u) != Result.FallthroughRIP || ReadLE(24u, 8u) != Result.TakenRIP ||
       ReadLE(32u, 1u) != Result.TermKind || ReadLE(33u, 1u) != Result.CondKind ||
       ReadLE(34u, 2u) != Result.GuestInsns || ReadLE(36u, 4u) != Result.RecordCount ||
-      (!Conditional && (Result.FallthroughRIP != 0u || Result.CondKind != 0u))) return 0u;
+      (!Conditional && (Result.FallthroughRIP != 0u || Result.CondKind != 0u))) return Reject(__LINE__);
 
   // A second, wire-level fail-closed check. No literal or address records are
   // accepted. Immediate fields below are solely bitfield parameters, checked
@@ -68,50 +76,52 @@ namespace Wafex::ColdIR {
   for (uint32_t I = 0u; I < Result.RecordCount; ++I) {
     const size_t At = kCir3HeaderBytes + I * kCir3RecordBytes;
     const auto Op = static_cast<Cir3Op>(Bytes[At]);
+    CurrentOp = 0x8000u | static_cast<uint32_t>(Op); // wire op, not an IR op
     const uint8_t W = Bytes[At + 1u], D = Bytes[At + 2u], S = Bytes[At + 3u];
     const uint8_t S2 = Bytes[At + 4u], Flags = Bytes[At + 5u];
     const uint64_t Imm = ReadLE(At + 8u, 8u);
-    if ((W != 1u && W != 2u && W != 4u && W != 8u) || ReadLE(At + 6u, 2u) != 0u) return 0u;
+    if ((W != 1u && W != 2u && W != 4u && W != 8u) || ReadLE(At + 6u, 2u) != 0u) return Reject(__LINE__);
     switch (Op) {
     case Cir3Op::Copy:
     case Cir3Op::Not:
-      if (Flags || Imm || S2 || !KnownSlot(S) || !DefineSlot(D)) return 0u;
+      if (Flags || Imm || S2 || !KnownSlot(S) || !DefineSlot(D)) return Reject(__LINE__);
       break;
     case Cir3Op::Add: case Cir3Op::Sub: case Cir3Op::And: case Cir3Op::Or: case Cir3Op::Xor:
       if ((Flags & ~kFlagWrites) || Imm || !KnownSlot(S) || !KnownSlot(S2) ||
-          (!(Flags & kCir3FlagDiscardDst) && !DefineSlot(D))) return 0u;
+          (!(Flags & kCir3FlagDiscardDst) && !DefineSlot(D))) return Reject(__LINE__);
       break;
     case Cir3Op::Bfe: case Cir3Op::Bfi: {
       const uint64_t Width = Imm & 0xffu, Lsb = (Imm >> 8u) & 0xffu;
       if ((Flags & ~(kCir3FlagImmMode | kCir3FlagSignExtend)) || !(Flags & kCir3FlagImmMode) ||
           (Imm >> 16u) || !Width || Width + Lsb > uint64_t{W} * 8u || !KnownSlot(S) ||
-          (Op == Cir3Op::Bfi && !KnownSlot(S2)) || (Op == Cir3Op::Bfe && S2) || !DefineSlot(D)) return 0u;
+          (Op == Cir3Op::Bfi && !KnownSlot(S2)) || (Op == Cir3Op::Bfe && S2) || !DefineSlot(D)) return Reject(__LINE__);
       break;
     }
     case Cir3Op::LoadNzcv: case Cir3Op::LoadPf: case Cir3Op::LoadAf:
-      if (Flags || Imm || S || S2 || !DefineSlot(D)) return 0u;
+      if (Flags || Imm || S || S2 || !DefineSlot(D)) return Reject(__LINE__);
       break;
     case Cir3Op::StoreNzcv: case Cir3Op::StorePf: case Cir3Op::StoreAf:
-      if (Flags || Imm || S2 || !KnownSlot(S)) return 0u;
+      if (Flags || Imm || S2 || !KnownSlot(S)) return Reject(__LINE__);
       break;
     case Cir3Op::CarryInvert:
-      if (Flags || Imm || S || S2) return 0u;
+      if (Flags || Imm || S || S2) return Reject(__LINE__);
       break;
-    default: return 0u;
+    default: return Reject(__LINE__);
     }
   }
 
+  CurrentOp = 0u;
   std::array<Ref, 3> Blocks{};
   std::array<uint32_t, 3> BlockIDs{};
   size_t BlockCount = 0u;
   for (auto [BN, BH] : IR.GetBlocks()) {
-    if (!BH || BlockCount == Blocks.size()) return 0u;
+    if (!BH || BlockCount == Blocks.size()) return Reject(__LINE__);
     const auto* B = IR.GetOp<IROp_CodeBlock>(BN);
-    if (!B || (BlockCount == 0u && B->GuestEntryOffset != 0u)) return 0u;
+    if (!B || (BlockCount == 0u && B->GuestEntryOffset != 0u)) return Reject(__LINE__);
     Blocks[BlockCount] = BN;
     BlockIDs[BlockCount++] = IR.GetID(BN).Value;
   }
-  if (BlockCount != (Conditional ? 3u : 1u)) return 0u;
+  if (BlockCount != (Conditional ? 3u : 1u)) return Reject(__LINE__);
   auto IsGprOffset = [&](uint64_t Offset) noexcept {
     return Offset >= kGprBase && Offset - kGprBase < 16u * kGprStride &&
            (Offset - kGprBase) % kGprStride == 0u;
@@ -170,162 +180,165 @@ namespace Wafex::ColdIR {
     bool SawTerm = false, SawRipStore = false;
     uint32_t Ops = 0u;
     for (auto [N, H] : IR.GetCode(Blocks[B])) {
-      if (!H || ++Ops > kMaxSSA || IR.GetID(N).Value >= kMaxSSA) return 0u;
+      if (!H || ++Ops > kMaxSSA || IR.GetID(N).Value >= kMaxSSA) return Reject(__LINE__);
       const auto Op = H->Op;
+      CurrentOp = static_cast<uint32_t>(Op);
       const bool Structural = Op == IROps::OP_DUMMY || Op == IROps::OP_BEGINBLOCK ||
                               Op == IROps::OP_ENDBLOCK || Op == IROps::OP_CODEBLOCK;
       if (Structural) continue;
-      if (SawTerm || (OffsetNode && Op != IROps::OP_STORECONTEXT && Op != IROps::OP_EXITFUNCTION)) return 0u;
+      // FEX may flush flags after materializing the exit offset. Every data
+      // operand below must still be proven without marking the offset known.
+      if (SawTerm) return Reject(__LINE__);
       // Branch stubs may only contain their own offset and exit. They cannot
       // contribute dataflow, guest instructions, or side effects to the body.
       if (B != 0u && Op != IROps::OP_INLINEENTRYPOINTOFFSET && Op != IROps::OP_ENTRYPOINTOFFSET &&
-          Op != IROps::OP_EXITFUNCTION) return 0u;
+          Op != IROps::OP_EXITFUNCTION) return Reject(__LINE__);
       switch (Op) {
       case IROps::OP_GUESTOPCODE: {
         const uint32_t Offset = IR.GetOp<IROp_GuestOpcode>(N)->GuestEntryOffset;
         if (B || GuestOps >= kCir3MaxGuestInsns || Offset >= Input.GuestCodeBytes ||
-            (!GuestOps ? Offset != 0u : Offset <= LastGuestOffset)) return 0u;
+            (!GuestOps ? Offset != 0u : Offset <= LastGuestOffset)) return Reject(__LINE__);
         LastGuestOffset = Offset;
         ++GuestOps;
         break;
       }
       case IROps::OP_INVALIDATEFLAGS:
       case IROps::OP_CARRYINVERT:
-        if (!GuestOps) return 0u;
+        if (!GuestOps) return Reject(__LINE__);
         break;
       case IROps::OP_LOADREGISTER: {
         const auto* L = IR.GetOp<IROp_LoadRegister>(N);
-        if (!GuestOps || !Scalar(H->Size) || L->Class != RegClass::GPR || L->Reg >= 16u || !Define(N)) return 0u;
+        if (!GuestOps || !Scalar(H->Size) || L->Class != RegClass::GPR || L->Reg >= 16u || !Define(N)) return Reject(__LINE__);
         break;
       }
       case IROps::OP_LOADCONTEXT: {
         const auto* L = IR.GetOp<IROp_LoadContext>(N);
         if (!GuestOps || !Scalar(H->Size) || L->Class != RegClass::GPR ||
-            !IsGprOffset(L->Offset) || !Define(N)) return 0u;
+            !IsGprOffset(L->Offset) || !Define(N)) return Reject(__LINE__);
         break;
       }
       case IROps::OP_STOREREGISTER: {
         const PhysicalRegister D(N);
         if (!GuestOps || !Scalar(H->Size) || D.AsRegClass() != RegClass::GPRFixed || D.Reg >= 16u ||
-            !IsKnown(IR.GetOp<IROp_StoreRegister>(N)->Value)) return 0u;
+            !IsKnown(IR.GetOp<IROp_StoreRegister>(N)->Value)) return Reject(__LINE__);
         break;
       }
       case IROps::OP_STORECONTEXT: {
         const auto* S = IR.GetOp<IROp_StoreContext>(N);
-        if (!GuestOps || !Scalar(H->Size) || S->Class != RegClass::GPR) return 0u;
+        if (!GuestOps || !Scalar(H->Size) || S->Class != RegClass::GPR) return Reject(__LINE__);
         if (S->Offset == kRipOffset) {
-          if (H->Size != OpSize::i64Bit || SawRipStore || !IsOffsetNode(S->Value, OffsetNode)) return 0u;
+          if (H->Size != OpSize::i64Bit || SawRipStore || !IsOffsetNode(S->Value, OffsetNode)) return Reject(__LINE__);
           SawRipStore = true; // The exporter elides this only for the same exit target.
-        } else if (!IsGprOffset(S->Offset) || !IsKnown(S->Value)) return 0u;
+        } else if (!IsGprOffset(S->Offset) || !IsKnown(S->Value)) return Reject(__LINE__);
         break;
       }
       case IROps::OP_COPY:
-        if (!GuestOps || !Scalar(H->Size) || !IsKnown(IR.GetOp<IROp_Copy>(N)->Source) || !Define(N)) return 0u;
+        if (!GuestOps || !Scalar(H->Size) || !IsKnown(IR.GetOp<IROp_Copy>(N)->Source) || !Define(N)) return Reject(__LINE__);
         break;
       case IROps::OP_ADD:
-        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_Add>(N))) return 0u;
+        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_Add>(N))) return Reject(__LINE__);
         break;
       case IROps::OP_SUB:
-        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_Sub>(N))) return 0u;
+        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_Sub>(N))) return Reject(__LINE__);
         break;
       case IROps::OP_AND:
-        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_And>(N))) return 0u;
+        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_And>(N))) return Reject(__LINE__);
         break;
       case IROps::OP_OR:
-        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_Or>(N))) return 0u;
+        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_Or>(N))) return Reject(__LINE__);
         break;
       case IROps::OP_XOR:
-        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_Xor>(N))) return 0u;
+        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_Xor>(N))) return Reject(__LINE__);
         break;
       case IROps::OP_ADDWITHFLAGS:
-        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_AddWithFlags>(N))) return 0u;
+        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_AddWithFlags>(N))) return Reject(__LINE__);
         break;
       case IROps::OP_SUBWITHFLAGS:
-        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_SubWithFlags>(N))) return 0u;
+        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_SubWithFlags>(N))) return Reject(__LINE__);
         break;
       case IROps::OP_ANDWITHFLAGS:
-        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_AndWithFlags>(N))) return 0u;
+        if (!Scalar(H->Size) || !Binary(N, IR.GetOp<IROp_AndWithFlags>(N))) return Reject(__LINE__);
         break;
       case IROps::OP_ADDNZCV: {
         const auto* P = IR.GetOp<IROp_AddNZCV>(N);
-        if (!FlagWidth(H->Size) || !IsKnown(P->Src1) || !IsKnown(P->Src2)) return 0u;
+        if (!FlagWidth(H->Size) || !IsKnown(P->Src1) || !IsKnown(P->Src2)) return Reject(__LINE__);
         break;
       }
       case IROps::OP_SUBNZCV: {
         const auto* P = IR.GetOp<IROp_SubNZCV>(N);
-        if (!FlagWidth(H->Size) || !IsKnown(P->Src1) || !IsKnown(P->Src2)) return 0u;
+        if (!FlagWidth(H->Size) || !IsKnown(P->Src1) || !IsKnown(P->Src2)) return Reject(__LINE__);
         break;
       }
       case IROps::OP_TESTNZ: {
         const auto* P = IR.GetOp<IROp_TestNZ>(N);
-        if (!FlagWidth(H->Size) || !IsKnown(P->Src1) || !IsKnown(P->Src2)) return 0u;
+        if (!FlagWidth(H->Size) || !IsKnown(P->Src1) || !IsKnown(P->Src2)) return Reject(__LINE__);
         break;
       }
       case IROps::OP_LOADNZCV: case IROps::OP_LOADPF: case IROps::OP_LOADAF:
         // These operations read architectural flags, never a PC operand.
-        if (!GuestOps || !Define(N)) return 0u;
+        if (!GuestOps || !Define(N)) return Reject(__LINE__);
         break;
       case IROps::OP_STORENZCV:
-        if (!IsKnown(IR.GetOp<IROp_StoreNZCV>(N)->Value)) return 0u;
+        if (!IsKnown(IR.GetOp<IROp_StoreNZCV>(N)->Value)) return Reject(__LINE__);
         break;
       case IROps::OP_STOREPF:
-        if (!IsKnown(IR.GetOp<IROp_StorePF>(N)->Value)) return 0u;
+        if (!IsKnown(IR.GetOp<IROp_StorePF>(N)->Value)) return Reject(__LINE__);
         break;
       case IROps::OP_STOREAF:
-        if (!IsKnown(IR.GetOp<IROp_StoreAF>(N)->Value)) return 0u;
+        if (!IsKnown(IR.GetOp<IROp_StoreAF>(N)->Value)) return Reject(__LINE__);
         break;
       case IROps::OP_BFE:
-        if (!Scalar(H->Size) || !IsKnown(IR.GetOp<IROp_Bfe>(N)->Src) || !Define(N)) return 0u;
+        if (!Scalar(H->Size) || !IsKnown(IR.GetOp<IROp_Bfe>(N)->Src) || !Define(N)) return Reject(__LINE__);
         break;
       case IROps::OP_BFI: {
         const auto* P = IR.GetOp<IROp_Bfi>(N);
-        if (!Scalar(H->Size) || !IsKnown(P->Dest) || !IsKnown(P->Src) || !Define(N)) return 0u;
+        if (!Scalar(H->Size) || !IsKnown(P->Dest) || !IsKnown(P->Src) || !Define(N)) return Reject(__LINE__);
         break;
       }
       case IROps::OP_INLINEENTRYPOINTOFFSET:
       case IROps::OP_ENTRYPOINTOFFSET: {
-        if (!GuestOps || (Conditional && B == 0u) || H->Size != OpSize::i64Bit || OffsetNode) return 0u;
+        if (!GuestOps || (Conditional && B == 0u) || H->Size != OpSize::i64Bit || OffsetNode) return Reject(__LINE__);
         const int64_t Offset = Op == IROps::OP_INLINEENTRYPOINTOFFSET
             ? IR.GetOp<IROp_InlineEntrypointOffset>(N)->Offset
             : IR.GetOp<IROp_EntrypointOffset>(N)->Offset;
-        if (!ResolveOffset(Offset, OffsetTarget)) return 0u;
+        if (!ResolveOffset(Offset, OffsetTarget)) return Reject(__LINE__);
         OffsetNode = N; // Deliberately never marked as a proven data value.
         break;
       }
       case IROps::OP_CONDJUMP: {
-        if (!Conditional || B != 0u || SawCond || OffsetNode || !GuestOps) return 0u;
+        if (!Conditional || B != 0u || SawCond || OffsetNode || !GuestOps) return Reject(__LINE__);
         const auto* C = IR.GetOp<IROp_CondJump>(N);
         const int CC = CondCode(C->Cond);
         if (!C->FromNZCV || !C->Cmp1.IsInvalid() || !C->Cmp2.IsInvalid() || CC < 0 ||
             static_cast<unsigned>(CC) != Result.CondKind || C->TrueBlock.IsInvalid() ||
-            C->FalseBlock.IsInvalid() || C->TrueBlock.IsImmediate() || C->FalseBlock.IsImmediate()) return 0u;
+            C->FalseBlock.IsInvalid() || C->TrueBlock.IsImmediate() || C->FalseBlock.IsImmediate()) return Reject(__LINE__);
         TrueID = C->TrueBlock.ID().Value;
         FalseID = C->FalseBlock.ID().Value;
         if (TrueID == FalseID || !((TrueID == BlockIDs[1] && FalseID == BlockIDs[2]) ||
-            (TrueID == BlockIDs[2] && FalseID == BlockIDs[1]))) return 0u;
+            (TrueID == BlockIDs[2] && FalseID == BlockIDs[1]))) return Reject(__LINE__);
         SawCond = SawTerm = true;
         break;
       }
       case IROps::OP_EXITFUNCTION: {
-        if ((Conditional && B == 0u) || !OffsetNode) return 0u;
+        if ((Conditional && B == 0u) || !OffsetNode) return Reject(__LINE__);
         const auto* E = IR.GetOp<IROp_ExitFunction>(N);
         if (E->Hint != BranchHint::None || E->PatchSiteAddress || E->PatchSiteSize ||
             !E->CallReturnAddress.IsInvalid() || !E->CallReturnBlock.IsInvalid() ||
-            !IsOffsetNode(E->NewRIP, OffsetNode)) return 0u;
+            !IsOffsetNode(E->NewRIP, OffsetNode)) return Reject(__LINE__);
         const uint64_t Expected = !Conditional || BlockIDs[B] == TrueID ? Result.TakenRIP : Result.FallthroughRIP;
-        if (OffsetTarget != Expected) return 0u;
+        if (OffsetTarget != Expected) return Reject(__LINE__);
         SawTerm = true;
         break;
       }
       default:
         // No constants (even numerically equal to a PC), memory, indirect
         // exits, PC-derived data, vector ops or unknown instructions.
-        return 0u;
+        return Reject(__LINE__);
       }
     }
-    if (!SawTerm || (B != 0u && !OffsetNode)) return 0u;
+    if (!SawTerm || (B != 0u && !OffsetNode)) return Reject(__LINE__);
   }
-  if (GuestOps != Result.GuestInsns || SawCond != Conditional) return 0u;
+  if (GuestOps != Result.GuestInsns || SawCond != Conditional) return Reject(__LINE__);
   // Entry and taken; conditional exits additionally relocate fallthrough.
   return Conditional ? 7u : 5u;
 }

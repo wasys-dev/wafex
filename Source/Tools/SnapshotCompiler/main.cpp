@@ -320,9 +320,18 @@ static std::vector<uint8_t>* cold_destination;
 // Per-request proof metadata, independent of the CIR3 wire format.
 static uint32_t candidate_relocation_mask;
 static uint32_t last_relocation_mask;
-void snapshot_set_cold_relocation_mask(uint32_t Mask) { candidate_relocation_mask = Mask; }
+static uint32_t candidate_proof_reject;
+static uint32_t last_proof_reject;
+void snapshot_set_cold_relocation_proof(uint32_t Mask, uint32_t RejectReason) {
+  candidate_relocation_mask = Mask;
+  candidate_proof_reject = RejectReason;
+}
 extern "C" __attribute__((export_name("WafexGetCirRelocationMaskV1")))
 uint32_t get_cir_relocation_mask() { return last_relocation_mask; }
+// Experimental diagnostics only: high 16 bits source line, low 16 IR op
+// (bit 15 denotes a CIR wire op). Zero means no recorded proof rejection.
+extern "C" __attribute__((export_name("WafexGetPreRAProofRejectV1")))
+uint32_t get_prera_proof_reject() { return last_proof_reject; }
 static bool cold_probe_active;
 static bool cold_read_only;
 static bool cold_probe_declined;
@@ -387,6 +396,8 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   candidate_relocation_mask = 0u;
   last_relocation_mask = 0u;
+  candidate_proof_reject = 0u;
+  last_proof_reject = 0u;
 #endif
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
@@ -573,6 +584,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     // Post-RA has no proof in this experiment. Publish only the proof from
     // this successful Pre-RA short circuit, never a previous attempt.
     last_relocation_mask = t.ShortCircuitedBeforeRA ? candidate_relocation_mask : 0u;
+    last_proof_reject = t.ShortCircuitedBeforeRA ? candidate_proof_reject : 0u;
     const uint32_t blk_cnt = t.ShortCircuitedBeforeRA ? t.PreBlockCount : t.PostBlockCount;
     const uint32_t op_cnt = t.ShortCircuitedBeforeRA ? t.PreTotalOps : t.PostTotalOps;
     send_result(cold_destination->data(), cold_destination->size(), out.DecodedInstructions,
