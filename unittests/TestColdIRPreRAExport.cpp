@@ -411,7 +411,7 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "indirect_exit_unsupported");
   }
 
-  // 4. Negative unsupported op honesty guard (OP_UDIV rejected cleanly).
+  // 4. Negative unsupported op honesty guard (OP_CASPAIR rejected cleanly).
   {
     SynthPreRAIR B;
     FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
@@ -419,17 +419,14 @@ void TestSyntheticGuardsAndSeparation() {
     FEXCore::IR::IROp_LoadContext* Ld = nullptr;
     auto LdW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &Ld);
     Ld->Class = FEXCore::IR::RegClass::GPR; Ld->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
-    FEXCore::IR::IROp_InlineConstant* C1 = nullptr;
-    auto C1W = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &C1);
-    C1->Constant = 2;
-    FEXCore::IR::IROp_UDiv* Div = nullptr;
-    auto DivW = B.AppendOp(FEXCore::IR::IROps::OP_UDIV, FEXCore::IR::OpSize::i64Bit, &Div);
-    Div->Lower = LdW; Div->Divisor = C1W;
-    B.LinkNext(BeginW, LdW); B.LinkNext(LdW, C1W); B.LinkNext(C1W, DivW);
+    FEXCore::IR::IROp_CASPair* Cp = nullptr;
+    auto CpW = B.AppendOp(FEXCore::IR::IROps::OP_CASPAIR, FEXCore::IR::OpSize::i64Bit, &Cp);
+    Cp->Addr = LdW;
+    B.LinkNext(BeginW, LdW); B.LinkNext(LdW, CpW);
     FEXCore::IR::IROp_InlineConstant* TC = nullptr;
     auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
     TC->Constant = static_cast<int64_t>(kTarget);
-    B.LinkNext(DivW, TCW);
+    B.LinkNext(CpW, TCW);
     MakeExit(B, CBW, CB, TCW, TCW);
     auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
     Wafex::ColdIR::ColdIR2BExportInput In;
@@ -1291,6 +1288,32 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0xf3u, 0x0fu, 0x70u, 0xc1u, 0x1bu,
       0xf2u, 0x0fu, 0x70u, 0xd1u, 0x1bu,
       0xebu, 0x20u};
+  // 71. mfence; lfence; sfence; jmp +0x20 (OP_FENCE)
+  const uint8_t FenceCode[] = {
+      0x0fu, 0xaeu, 0xf0u,
+      0x0fu, 0xaeu, 0xe8u,
+      0x0fu, 0xaeu, 0xf8u,
+      0xebu, 0x20u};
+  // 72. lock xadd [rdi], rsi; mov rax, rsi; jmp +0x20 (OP_ATOMICFETCHADD)
+  const uint8_t AtomicXaddCode[] = {
+      0xf0u, 0x48u, 0x0fu, 0xc1u, 0x37u,
+      0x48u, 0x89u, 0xf0u,
+      0xebu, 0x20u};
+  // 73. xor edx, edx; div rsi; jmp +0x20 (OP_UDIV + #DE fail-closed)
+  const uint8_t Div64Code[] = {
+      0x31u, 0xd2u,
+      0x48u, 0xf7u, 0xf6u,
+      0xebu, 0x20u};
+  // 74. cdq; idiv esi; jmp +0x20 (OP_DIV + #DE overflow fail-closed)
+  const uint8_t Idiv32Code[] = {
+      0x99u,
+      0xf7u, 0xfeu,
+      0xebu, 0x20u};
+  // 75. lock cmpxchg [rdi], rsi; mov rcx, rax; jmp +0x20 (OP_CAS)
+  const uint8_t AtomicCasCode[] = {
+      0xf0u, 0x48u, 0x0fu, 0xb1u, 0x37u,
+      0x48u, 0x89u, 0xc1u,
+      0xebu, 0x20u};
 
   std::memcpy(CodePage2 + 0x000u, PshufbCode, sizeof(PshufbCode));
   std::memcpy(CodePage2 + 0x040u, PmulhCode, sizeof(PmulhCode));
@@ -1302,6 +1325,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage2 + 0x1c0u, PclmulCode, sizeof(PclmulCode));
   std::memcpy(CodePage2 + 0x200u, PmovxCode, sizeof(PmovxCode));
   std::memcpy(CodePage2 + 0x240u, PshufhwlwCode, sizeof(PshufhwlwCode));
+  std::memcpy(CodePage2 + 0x280u, FenceCode, sizeof(FenceCode));
+  std::memcpy(CodePage2 + 0x2c0u, AtomicXaddCode, sizeof(AtomicXaddCode));
+  std::memcpy(CodePage2 + 0x300u, Div64Code, sizeof(Div64Code));
+  std::memcpy(CodePage2 + 0x340u, Idiv32Code, sizeof(Idiv32Code));
+  std::memcpy(CodePage2 + 0x380u, AtomicCasCode, sizeof(AtomicCasCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -2528,6 +2556,101 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                1, Entry + sizeof(PshufhwlwCode) + 0x20ULL, 3u, OutS);
   }
 
+  // Case 71: mfence; lfence; sfence; jmp +0x20 (OP_FENCE)
+  {
+    const uint64_t Entry = CodeBase2 + 0x280u;
+    const auto Both = CaptureBoth("Fence", Entry, sizeof(FenceCode), 4u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[0] = 0x1234ULL;
+    AssertPreRAPostRADiffMatch("Fence", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(FenceCode) + 0x20ULL, 4u, OutS);
+  }
+
+  // Case 72: lock xadd [rdi], rsi; mov rax, rsi; jmp +0x20 (OP_ATOMICFETCHADD)
+  {
+    const uint64_t Entry = CodeBase2 + 0x2c0u;
+    const auto Both = CaptureBoth("AtomicXadd", Entry, sizeof(AtomicXaddCode), 3u);
+    std::memset(PreDataPage, 0, 4096u);
+    std::memset(PostDataPage, 0, 4096u);
+    Wr64(PreDataPage + 0x80u, 40ULL);
+    Wr64(PostDataPage + 0x80u, 40ULL);
+    TestMem PreM {PreDataPage, DataBase, 4096u, false, 0u};
+    TestMem PostM {PostDataPage, DataBase, 4096u, false, 0u};
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = DataBase + 0x80u;
+    InS.Gpr[6] = 7ULL;
+    AssertPreRAPostRADiffMatch("AtomicXadd-Hit", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               1, Entry + sizeof(AtomicXaddCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 40ULL && OutS.Gpr[6] == 40ULL && Rd64(PreDataPage + 0x80u) == 47ULL);
+
+    PreM.ReadOnly = true; PostM.ReadOnly = true;
+    PreM.Writes = 0u; PostM.Writes = 0u;
+    AssertPreRAPostRADiffMatch("AtomicXadd-ROFault", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               0, Entry, 0u, OutS);
+    const auto RoExp = CaptureBoth("AtomicXadd-ExportRO", Entry, sizeof(AtomicXaddCode), 3u, /*ReadOnly=*/true);
+    CHECK(!RoExp.Pre.Success && RoExp.Pre.RejectReason == "memory_write_unavailable");
+  }
+
+  // Case 73: xor edx, edx; div rsi; jmp +0x20 (OP_UDIV + #DE div-by-zero fail-closed)
+  {
+    const uint64_t Entry = CodeBase2 + 0x300u;
+    const auto Both = CaptureBoth("Div64", Entry, sizeof(Div64Code), 3u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[0] = 100ULL;
+    InS.Gpr[6] = 7ULL;
+    AssertPreRAPostRADiffMatch("Div64-Hit", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, false,
+                               1, Entry + sizeof(Div64Code) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 14ULL && OutS.Gpr[2] == 2ULL);
+
+    InS.Gpr[6] = 0ULL;
+    AssertPreRAPostRADiffMatch("Div64-ZeroFault", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, false,
+                               0, Entry, 0u, OutS);
+  }
+
+  // Case 74: cdq; idiv esi; jmp +0x20 (OP_DIV + #DE overflow fail-closed)
+  {
+    const uint64_t Entry = CodeBase2 + 0x340u;
+    const auto Both = CaptureBoth("Idiv32", Entry, sizeof(Idiv32Code), 3u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[0] = static_cast<uint64_t>(static_cast<uint32_t>(-100));
+    InS.Gpr[6] = 7ULL;
+    AssertPreRAPostRADiffMatch("Idiv32-Hit", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, false,
+                               1, Entry + sizeof(Idiv32Code) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == static_cast<uint64_t>(static_cast<uint32_t>(-14)));
+    CHECK(OutS.Gpr[2] == static_cast<uint64_t>(static_cast<uint32_t>(-2)));
+
+    InS.Gpr[0] = 0x8000'0000ULL;
+    InS.Gpr[6] = 0xffff'ffffULL;
+    AssertPreRAPostRADiffMatch("Idiv32-OvfFault", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, false,
+                               0, Entry, 0u, OutS);
+  }
+
+  // Case 75: lock cmpxchg [rdi], rsi; mov rcx, rax; jmp +0x20 (OP_CAS)
+  {
+    const uint64_t Entry = CodeBase2 + 0x380u;
+    const auto Both = CaptureBoth("AtomicCas", Entry, sizeof(AtomicCasCode), 3u);
+    std::memset(PreDataPage, 0, 4096u);
+    std::memset(PostDataPage, 0, 4096u);
+    Wr64(PreDataPage + 0x90u, 11ULL);
+    Wr64(PostDataPage + 0x90u, 11ULL);
+    TestMem PreM {PreDataPage, DataBase, 4096u, false, 0u};
+    TestMem PostM {PostDataPage, DataBase, 4096u, false, 0u};
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = DataBase + 0x90u;
+    InS.Gpr[0] = 11ULL;
+    InS.Gpr[6] = 99ULL;
+    AssertPreRAPostRADiffMatch("AtomicCas-Match", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               1, Entry + sizeof(AtomicCasCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 11ULL && OutS.Gpr[1] == 11ULL && Rd64(PreDataPage + 0x90u) == 99ULL);
+
+    InS.Gpr[0] = 12ULL;
+    InS.Gpr[6] = 77ULL;
+    PreM.Writes = 0u; PostM.Writes = 0u;
+    AssertPreRAPostRADiffMatch("AtomicCas-Miss", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               1, Entry + sizeof(AtomicCasCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 99ULL && OutS.Gpr[1] == 99ULL && Rd64(PreDataPage + 0x90u) == 99ULL);
+  }
+
   Ctx->DestroyThread(Thread);
   Ctx.reset();
   FEXCore::Config::Shutdown();
@@ -2538,7 +2661,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   const double Ratio = gAuditPostRecs ? (100.0 * static_cast<double>(gAuditPreRecs) / static_cast<double>(gAuditPostRecs)) : 0.0;
   std::printf("[AUDIT] PreRA vs PostRA (%zu calls): pre_recs=%zu post_recs=%zu (ratio=%.1f%%) pre_bytes=%zu post_bytes=%zu\n",
               gAuditCalls, gAuditPreRecs, gAuditPostRecs, Ratio, gAuditPreBytes, gAuditPostBytes);
-  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (70 groups)\n");
+  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (75 groups)\n");
   std::fflush(stdout);
 }
 
