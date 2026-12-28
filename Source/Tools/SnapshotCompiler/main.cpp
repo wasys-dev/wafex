@@ -3,6 +3,9 @@
 #include "Runtime/ExternalGuestIsa.h"
 #include "Runtime/SnapshotFrame.h"
 #include "GuestIRCompiler.h"
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+#include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
+#endif
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
 #include <cstdio>
@@ -29,6 +32,9 @@ static bool page2_staged;
 static uint8_t page2_buf[4096];
 static uint64_t last_used_page2_base;
 static uint64_t last_page2_span;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+static uint64_t pre_ra_code_page_epoch = 1u;
+#endif
 // Optional i32 export argument from JS. Omitted arguments become zero.
 // Keep the full offset stream for existing callers and operation tracing.
 static constexpr uint32_t kMarkerCountMode = 0x4d430001u;
@@ -38,6 +44,8 @@ static bool marker_batch_rmw;
 void request_snapshot_page() { need_page = true; }
 bool dispatch_snapshot() { return dispatch != 0; }
 bool memory_snapshot() { return dispatch == 2; }
+unsigned snapshot_get_reads() { return reads; }
+unsigned snapshot_get_markers() { return markers; }
 bool snapshot_branch_page_allowed() { return branch_page_allowed; }
 bool snapshot_has_page2() { return page2_staged && page2_size != 0; }
 bool snapshot_get_page2(uint64_t* out_base, size_t* out_size) {
@@ -83,6 +91,9 @@ uint64_t branch_page_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
     page2_base = arg0;
     page2_size = arg1;
     page2_staged = true;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+    ++pre_ra_code_page_epoch;
+#endif
     return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(page2_buf));
   case 2u: return last_used_page2_base;
   case 3u: return last_page2_span;
@@ -90,6 +101,9 @@ uint64_t branch_page_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
     page2_staged = false;
     page2_base = 0;
     page2_size = 0;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+    ++pre_ra_code_page_epoch;
+#endif
     return 0;
   default: return 0;
   }
@@ -310,6 +324,15 @@ static char cold_decline_reason[48];
 static char cold_decline_op_name[48];
 static uint32_t cold_decline_reason_len;
 static uint32_t cold_decline_op_name_len;
+// Opt-in (default OFF) Pre-RA CIR3 + ColdProbeFallbackReuseSession control state.
+static uint32_t pre_ra_flags = 0u;
+static uint64_t pre_ra_export_hits = 0u;
+static uint64_t pre_ra_export_declines = 0u;
+static uint64_t pre_ra_total_ra_runs = 0u;
+static uint64_t pre_ra_total_frontend_decodes = 0u;
+static uint64_t pre_ra_session_id = 1u;
+static Wafex::GuestIR::ColdProbeFallbackReuseSession pre_ra_reuse_session;
+static Wafex::GuestIR::ColdProbeFallbackStats pre_ra_stats_base {};
 std::vector<uint8_t>* snapshot_cold_destination() { return cold_destination; }
 bool snapshot_cold_probe_active() { return cold_probe_active; }
 bool snapshot_cold_read_only() { return cold_read_only; }
@@ -466,8 +489,40 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  // Default OFF (pre_ra_flags == 0). Pre-RA export runs only on cold-probe calls
+  // (cold_destination != nullptr) so immediately following WafexCompileSnapshot
+  // JIT fallbacks act as consumers of ColdProbeFallbackReuseSession.
+  const uint64_t page_auth_flags =
+      (cold_read_only ? 1ULL : 0ULL) |
+      (static_cast<uint64_t>(mode) << 1) |
+      (compat32 ? 8ULL : 0ULL) |
+      (multiblock ? 16ULL : 0ULL) |
+      (tail_chaining ? 32ULL : 0ULL) |
+      (inline_tlb ? 64ULL : 0ULL) |
+      (hoist_fastmem ? 128ULL : 0ULL) |
+      (elide_straightline_budget ? 256ULL : 0ULL) |
+      (mem32_table32 ? 512ULL : 0ULL) |
+      (page2_staged ? 1024ULL : 0ULL);
+  const bool run_prera_export = (cold_destination != nullptr) && ((pre_ra_flags & 1u) != 0u);
+  const bool run_reuse_session = (pre_ra_flags & 2u) != 0u;
+  compiler->SetPreRACir3Mode({run_prera_export, false, cold_read_only, false});
+  compiler->SetColdFrontendReuseSession(
+      run_reuse_session ? &pre_ra_reuse_session : nullptr,
+      pre_ra_session_id, pre_ra_code_page_epoch, page_auth_flags);
+#endif
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  pre_ra_total_ra_runs += out.Telemetry.RARunCount;
+  pre_ra_total_frontend_decodes += out.Telemetry.FrontendDecodeCount;
+  if (out.Telemetry.ShortCircuitedBeforeRA) {
+    ++pre_ra_export_hits;
+  }
+  if (out.Telemetry.PreRAHookInvoked && !out.Telemetry.PreRAHookAccepted) {
+    ++pre_ra_export_declines;
+  }
+#endif
   code = nullptr;
   size = 0;
   page2_staged = false;
@@ -498,13 +553,37 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const bool missing_reads = isa == WafexGuestIsaX86_64 && !reads;
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   if (cold_destination && !cold_destination->empty()) {
-    if (!out.Success || !out.WasmModuleBytes.empty() || !t.PostRA || !t.PostTotalOps ||
+    const bool valid_stage = t.ShortCircuitedBeforeRA
+        ? (!t.PostRA && t.PreTotalOps > 0u)
+        : (t.PostRA && t.PostTotalOps > 0u);
+    if (!out.Success || !out.WasmModuleBytes.empty() || !valid_stage ||
         !out.DecodedInstructions || markers != out.DecodedInstructions ||
         out.DecodedInstructions > r.count || !out.DecodedBytes || out.DecodedBytes > r.length || missing_reads) return 3;
     last_decoded_bytes = out.DecodedBytes;
+    const uint32_t blk_cnt = t.ShortCircuitedBeforeRA ? t.PreBlockCount : t.PostBlockCount;
+    const uint32_t op_cnt = t.ShortCircuitedBeforeRA ? t.PreTotalOps : t.PostTotalOps;
     send_result(cold_destination->data(), cold_destination->size(), out.DecodedInstructions,
-                t.PostBlockCount, t.PostTotalOps, reads);
+                blk_cnt, op_cnt, reads);
     return 6;
+  }
+  if (t.ReusedFrontendIR) {
+    if (!out.Success || !t.PostRA || !t.PostTotalOps || !out.DecodedInstructions ||
+        out.DecodedInstructions > r.count || !out.DecodedBytes || out.DecodedBytes > r.length ||
+        t.FrontendDecodeCount != 0u || t.RARunCount != 0u ||
+        t.VerifiedSnapshotReads == 0u || t.VerifiedMarkerCount != out.DecodedInstructions ||
+        markers != out.DecodedInstructions || out.WasmModuleBytes.empty()) {
+      std::fprintf(stderr, "wafex: reuse_check_failed (%u insns, %u bytes, dec=%u, ra=%u, r=%u, m=%u/%u)\n",
+                   out.DecodedInstructions, out.DecodedBytes,
+                   t.FrontendDecodeCount, t.RARunCount,
+                   t.VerifiedSnapshotReads, markers, t.VerifiedMarkerCount);
+      marker_batch_active = false;
+      return 3;
+    }
+    last_decoded_bytes = (out.DecodedBytes <= 0xffffu) ? out.DecodedBytes : 0u;
+    marker_batch_active = false;
+    send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
+                t.PostBlockCount, t.PostTotalOps, t.VerifiedSnapshotReads);
+    return 0;
   }
 #endif
   if (!out.Success || !t.PostRA || !t.PostTotalOps || !out.DecodedInstructions ||
@@ -578,6 +657,52 @@ extern "C" __attribute__((export_name("WafexProbeColdSnapshot"))) int probe_cold
 }
 extern "C" __attribute__((export_name("WafexProbeReadOnlyColdSnapshot"))) int probe_read_only_cold_snapshot() {
   return run_cold_snapshot(true, true);
+}
+extern "C" __attribute__((export_name("WafexPreRAColdControl")))
+uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
+  switch (op) {
+  case 0u:
+    return pre_ra_flags;
+  case 1u:
+    pre_ra_flags = static_cast<uint32_t>(arg & 3u);
+    if ((pre_ra_flags & 2u) == 0u) {
+      (void)pre_ra_reuse_session.InvalidateAll();
+    }
+    if (compiler) {
+      compiler->SetPreRACir3Mode({false, false, false, false});
+      compiler->SetColdFrontendReuseSession(
+          ((pre_ra_flags & 2u) != 0u) ? &pre_ra_reuse_session : nullptr,
+          pre_ra_session_id, pre_ra_code_page_epoch, 0u);
+    }
+    return pre_ra_flags;
+  case 2u:
+    pre_ra_export_hits = 0u;
+    pre_ra_export_declines = 0u;
+    pre_ra_total_ra_runs = 0u;
+    pre_ra_total_frontend_decodes = 0u;
+    (void)pre_ra_reuse_session.InvalidateAll();
+    pre_ra_stats_base = pre_ra_reuse_session.SessionStats();
+    return 0u;
+  case 3u:
+    return pre_ra_reuse_session.InvalidateByPageRange(arg & ~4095ULL, 4096ULL);
+  default:
+    return 0u;
+  }
+}
+extern "C" __attribute__((export_name("WafexPreRAColdStats")))
+uint64_t pre_ra_cold_stats(uint32_t metric) {
+  const auto& cur = pre_ra_reuse_session.SessionStats();
+  switch (metric) {
+  case 0u: return pre_ra_export_hits;
+  case 1u: return pre_ra_export_declines;
+  case 2u: return pre_ra_total_ra_runs;
+  case 3u: return pre_ra_total_frontend_decodes;
+  case 4u: return cur.ProducerStores - pre_ra_stats_base.ProducerStores;
+  case 5u: return cur.ConsumerHits - pre_ra_stats_base.ConsumerHits;
+  case 6u: return cur.ConsumerRejects - pre_ra_stats_base.ConsumerRejects;
+  case 7u: return cur.Invalidations - pre_ra_stats_base.Invalidations;
+  default: return 0u;
+  }
 }
 #endif
 
@@ -717,6 +842,9 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
 }
 
 extern "C" __attribute__((export_name("WafexCloseCompiler"))) void close_compiler() {
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  (void)pre_ra_reuse_session.InvalidateAll();
+#endif
   compiler.reset();
 }
 

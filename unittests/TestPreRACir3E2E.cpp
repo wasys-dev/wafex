@@ -85,11 +85,21 @@ struct PostRAOracle {
   struct DummySig final : public FEXCore::SignalDelegator {};
   struct DummySys final : public FEXCore::HLE::SyscallHandler {
     std::vector<std::pair<uint64_t, uint64_t>> Ranges;
-    std::optional<ExecutableFileSectionInfo> LookupExecutableFileSection(
+    void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+    FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
         FEXCore::Core::InternalThreadState*, uint64_t Address) override {
       for (const auto& [Base, Size] : Ranges) {
         if (Address >= Base && Address < Base + Size) {
-          return ExecutableFileSectionInfo {nullptr, Base, Base + Size, 0};
+          return {Base, Size, false};
+        }
+      }
+      return {0, 0, false};
+    }
+    std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+        FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+      for (const auto& [Base, Size] : Ranges) {
+        if (Address >= Base && Address < Base + Size) {
+          return FEXCore::ExecutableFileSectionInfo {nullptr, Base, Base + Size, 0};
         }
       }
       return std::nullopt;

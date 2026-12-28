@@ -534,6 +534,10 @@ jobs:
             "$core/Interpreter/ColdIR2BExecute.c" test/cir-wasm/execute.c -o "$RUNNER_TEMP/cir-execute.wasm"
           node test/cir-wasm/run.mjs "$RUNNER_TEMP/snapshot/compiler.wasm" \
             "$RUNNER_TEMP/cir-compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm"
+          node scripts/snapshot-ci/verify-prera-cir-compiler-wasm.mjs \
+            "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/cir-compiler.wasm" \
+            | tee "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
+          grep -Eq '^PASS \[Z2_W488_PRERA_CIR_WASM_E2E\]' "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
           mkdir -p "$RUNNER_TEMP/checks"
           node test/cir-wasm/run-flags.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
             "$RUNNER_TEMP/cir-execute.wasm" | tee "$RUNNER_TEMP/checks/cold-flags.log"
@@ -547,6 +551,7 @@ jobs:
           name: experimental-cir-${{ github.sha }}
           path: |
             ${{ runner.temp }}/cir-compiler.wasm
+            ${{ runner.temp }}/cir-compiler-manifest.json
             ${{ runner.temp }}/cir-execute.wasm
             ${{ runner.temp }}/cir-linux/
           retention-days: 3

@@ -51,9 +51,12 @@ struct IRPassTelemetry {
   bool ReusedFrontendIR {false};
   uint32_t FrontendDecodeCount {0};
   uint32_t RARunCount {0};
+  uint32_t VerifiedSnapshotReads {0};
+  uint32_t VerifiedMarkerCount {0};
 };
 
 class ColdFrontendReuseCache;
+class ColdProbeFallbackReuseSession;
 
 struct PreRACir3ModeOptions {
   bool Enabled {false};
@@ -142,6 +145,13 @@ public:
                                  uint64_t SessionId = 1u,
                                  uint64_t CodePageEpoch = 1u,
                                  uint64_t PageAuthFlags = 1u) noexcept;
+
+  // Opt-in (default OFF) ColdProbeFallbackReuseSession attachment (preferred
+  // producer/consumer API with explicit stats & anti-masquerade checks).
+  void SetColdFrontendReuseSession(ColdProbeFallbackReuseSession* Session,
+                                   uint64_t SessionId = 1u,
+                                   uint64_t CodePageEpoch = 1u,
+                                   uint64_t PageAuthFlags = 1u) noexcept;
 
   GuestIRCompileResult CompileRegion(
       FEXCore::GuestArch Arch,

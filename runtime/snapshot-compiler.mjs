@@ -420,6 +420,14 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
     },
     clearBranchPage() {
       if (!closed && typeof e.WafexBranchPageControl === 'function') e.WafexBranchPageControl(4, 0n, 0);
+    },
+    preRAColdControl(op, arg = 0n) {
+      assert(!closed && !busy && typeof e.WafexPreRAColdControl === 'function');
+      return e.WafexPreRAColdControl(op >>> 0, BigInt(arg));
+    },
+    preRAColdStats(metric) {
+      assert(!closed && typeof e.WafexPreRAColdStats === 'function');
+      return e.WafexPreRAColdStats(metric >>> 0);
     }
   };
   if (warmup) {
