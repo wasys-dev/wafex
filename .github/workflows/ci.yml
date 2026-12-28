@@ -194,6 +194,13 @@ jobs:
           cmake --build build-host -j"$(nproc)"
           ctest --test-dir build-host --output-on-failure --output-junit results.xml
 
+      - name: Run ColdFrontendReuseCache unit test (visible step)
+        run: |
+          set -euo pipefail
+          test_log="$RUNNER_TEMP/TestColdFrontendReuseCache.log"
+          build-host/TestColdFrontendReuseCache | tee "$test_log"
+          grep -qx 'COLD_FRONTEND_REUSE_CACHE_OK' "$test_log"
+
       - name: Build FEX-IR & V8 probes (build-fex-ir)
         run: |
           set -euo pipefail
