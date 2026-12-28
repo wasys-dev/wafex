@@ -272,6 +272,14 @@ inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
   FEXCore::IR::IROps::OP_VECTORIMM,
   FEXCore::IR::IROps::OP_WASMVPMULHRSW,
   FEXCore::IR::IROps::OP_WASMVHORIZONTALSATWORD,
+  FEXCore::IR::IROps::OP_VUSHRNI,
+  FEXCore::IR::IROps::OP_VRSHRN,
+  FEXCore::IR::IROps::OP_VUSHRNI2,
+  FEXCore::IR::IROps::OP_VRSHRNPAIR,
+  FEXCore::IR::IROps::OP_VSRSHR,
+  FEXCore::IR::IROps::OP_VSQSHL,
+  FEXCore::IR::IROps::OP_VSSHLL,
+  FEXCore::IR::IROps::OP_VSSHLL2,
   FEXCore::IR::IROps::OP_CONDJUMP,
   FEXCore::IR::IROps::OP_EXITFUNCTION,
 };
@@ -4268,6 +4276,80 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       const uint8_t Fm = V->Subtract ? uint8_t{94u} : uint8_t{93u};
       if (const char* E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, Fm, 0u); E) {
         return Reject(Input.EntryRIP, E, "WasmVHorizontalSatWord");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VUSHRNI:
+    case FEXCore::IR::IROps::OP_VRSHRN:
+    case FEXCore::IR::IROps::OP_VUSHRNI2:
+    case FEXCore::IR::IROps::OP_VRSHRNPAIR: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW > 4u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_narrow_shift", "VNarrowShift");
+      }
+      if (IROp->Op == FEXCore::IR::IROps::OP_VUSHRNI || IROp->Op == FEXCore::IR::IROps::OP_VRSHRN) {
+        const bool IsRound = (IROp->Op == FEXCore::IR::IROps::OP_VRSHRN);
+        const auto Vec = IsRound ? IR.GetOp<FEXCore::IR::IROp_VRSHRN>(CN)->Vector : IR.GetOp<FEXCore::IR::IROp_VUShrNI>(CN)->Vector;
+        const uint8_t Sh = IsRound ? IR.GetOp<FEXCore::IR::IROp_VRSHRN>(CN)->BitShift : IR.GetOp<FEXCore::IR::IROp_VUShrNI>(CN)->BitShift;
+        const auto Src = ResolveVecSlot(Vec);
+        if (!Src) return Reject(Input.EntryRIP, "undef_vec_operand", IsRound ? "VRSHRN" : "VUShrNI");
+        const auto Dst = AllocVecTemp(CN);
+        if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", IsRound ? "VRSHRN" : "VUShrNI");
+        if (const char* E = Emit(Cir3Op::VecShiftI, *EW, *Dst, *Src, 0u, IsRound ? 5u : 3u, Sh); E) {
+          return Reject(Input.EntryRIP, E, IsRound ? "VRSHRN" : "VUShrNI");
+        }
+      } else {
+        const bool IsRound = (IROp->Op == FEXCore::IR::IROps::OP_VRSHRNPAIR);
+        const auto VL = IsRound ? IR.GetOp<FEXCore::IR::IROp_VRSHRNPair>(CN)->VectorLower : IR.GetOp<FEXCore::IR::IROp_VUShrNI2>(CN)->VectorLower;
+        const auto VU = IsRound ? IR.GetOp<FEXCore::IR::IROp_VRSHRNPair>(CN)->VectorUpper : IR.GetOp<FEXCore::IR::IROp_VUShrNI2>(CN)->VectorUpper;
+        const uint8_t Sh = IsRound ? IR.GetOp<FEXCore::IR::IROp_VRSHRNPair>(CN)->BitShift : IR.GetOp<FEXCore::IR::IROp_VUShrNI2>(CN)->BitShift;
+        const auto Src1 = ResolveVecSlot(VL);
+        const auto Src2 = ResolveVecSlot(VU);
+        if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", IsRound ? "VRSHRNPair" : "VUShrNI2");
+        const auto Dst = AllocVecTemp(CN);
+        if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", IsRound ? "VRSHRNPair" : "VUShrNI2");
+        if (const char* E = Emit(Cir3Op::VecShiftI, *EW, *Dst, *Src1, *Src2, IsRound ? 6u : 4u, Sh); E) {
+          return Reject(Input.EntryRIP, E, IsRound ? "VRSHRNPair" : "VUShrNI2");
+        }
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VSRSHR:
+    case FEXCore::IR::IROps::OP_VSQSHL: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW == 16u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_sat_shift", "VSatShift");
+      }
+      const bool IsSqshl = (IROp->Op == FEXCore::IR::IROps::OP_VSQSHL);
+      const auto Vec = IsSqshl ? IR.GetOp<FEXCore::IR::IROp_VSQSHL>(CN)->Vector : IR.GetOp<FEXCore::IR::IROp_VSRSHR>(CN)->Vector;
+      const uint8_t Sh = IsSqshl ? IR.GetOp<FEXCore::IR::IROp_VSQSHL>(CN)->BitShift : IR.GetOp<FEXCore::IR::IROp_VSRSHR>(CN)->BitShift;
+      const auto Src = ResolveVecSlot(Vec);
+      if (!Src) return Reject(Input.EntryRIP, "undef_vec_operand", IsSqshl ? "VSQSHL" : "VSRSHR");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", IsSqshl ? "VSQSHL" : "VSRSHR");
+      if (const char* E = Emit(Cir3Op::VecShiftI, *EW, *Dst, *Src, 0u, IsSqshl ? 8u : 7u, Sh); E) {
+        return Reject(Input.EntryRIP, E, IsSqshl ? "VSQSHL" : "VSRSHR");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VSSHLL:
+    case FEXCore::IR::IROps::OP_VSSHLL2: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW < 2u || *EW == 16u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_widen_shift", "VSSHLL");
+      }
+      const bool IsHigh = (IROp->Op == FEXCore::IR::IROps::OP_VSSHLL2);
+      const auto Vec = IsHigh ? IR.GetOp<FEXCore::IR::IROp_VSSHLL2>(CN)->Vector : IR.GetOp<FEXCore::IR::IROp_VSSHLL>(CN)->Vector;
+      const uint8_t Sh = IsHigh ? IR.GetOp<FEXCore::IR::IROp_VSSHLL2>(CN)->BitShift : IR.GetOp<FEXCore::IR::IROp_VSSHLL>(CN)->BitShift;
+      const auto Src = ResolveVecSlot(Vec);
+      if (!Src) return Reject(Input.EntryRIP, "undef_vec_operand", IsHigh ? "VSSHLL2" : "VSSHLL");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", IsHigh ? "VSSHLL2" : "VSSHLL");
+      if (const char* E = Emit(Cir3Op::VecShiftI, *EW, *Dst, *Src, 0u, IsHigh ? 10u : 9u, Sh); E) {
+        return Reject(Input.EntryRIP, E, IsHigh ? "VSSHLL2" : "VSSHLL");
       }
       break;
     }
