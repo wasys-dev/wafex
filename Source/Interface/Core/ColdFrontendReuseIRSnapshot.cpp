@@ -7080,6 +7080,9 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
             ActiveLenClasses_ &= static_cast<uint8_t>(~(1U << OldT));
           }
         }
+        if (Slots_[Target].Data.Key.HasPage2 && !Slots_[Target].Data.Key.Compat32 && HasPage2Count_ > 0U) {
+          --HasPage2Count_;
+        }
       }
       Slots_[Target].PCRebindable = false;
       Slots_[Target].PCRebindablePIE = false;

@@ -14376,6 +14376,12 @@ int main() {
                         constexpr size_t kN66 = 500U;
                         std::vector<ColdFrontendReuseKeyView> KeysP1(kN66), KeysP2(kN66);
                         std::vector<std::vector<uint8_t>> RefWasm(kN66);
+                        auto ToStdVec = [](const auto& B) {
+                          return std::vector<uint8_t>(B.begin(), B.end());
+                        };
+                        auto WasmBytesEq = [](const auto& A, const std::vector<uint8_t>& B) {
+                          return A.size() == B.size() && (B.empty() || std::memcmp(A.data(), B.data(), B.size()) == 0);
+                        };
                         for (size_t I = 0U; I < kN66; ++I) {
                           const uint64_t EOff = ABin.AccOffs[I];
                           const uint64_t P1Rel = EOff & ~4095ULL;
@@ -14399,8 +14405,8 @@ int main() {
                           Thr66->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr66, AB + EOff, 64u);
                           auto GR = Impl66->GenerateIR(Thr66, AB + EOff, false, 64u);
                           CHECK(GR.IRView && GR.IRView->PostRA());
-                          RefWasm[I] = FEXCore::CPU::CompileWasm64IR(
-                              *GR.IRView, AB + EOff, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                          RefWasm[I] = ToStdVec(FEXCore::CPU::CompileWasm64IR(
+                              *GR.IRView, AB + EOff, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody);
                         }
 
                         // (B) Measure peek_nonp2_us & miss_us on 256 truly unseen 4 KiB pages (8 rounds = 2048 calls)
@@ -14495,7 +14501,7 @@ int main() {
                             auto G = Impl66->GenerateIR(Thr66, EE, false, 64u);
                             auto W = FEXCore::CPU::CompileWasm64IR(
                                 *G.IRView, EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
-                            if (R == 0U && !BytesEqual(W, RefWasm[I])) { CHECK(false); }
+                            if (R == 0U && !WasmBytesEq(W, RefWasm[I])) { CHECK(false); }
                           }
                           PureJitSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T1).count() / 1e6;
 
@@ -14506,7 +14512,7 @@ int main() {
                             CHECK(RoRaw.TryReuseByContentBlindDifferentPCView(KeysP2[I], Scr66, OM66, RR66, &PiePol54));
                             auto W = FEXCore::CPU::CompileWasm64IR(
                                 Scr66.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
-                            if (R == 0U) { CHECK(BytesEqual(W, RefWasm[I])); ++Exact66; }
+                            if (R == 0U) { CHECK(WasmBytesEq(W, RefWasm[I])); ++Exact66; }
                           }
                           RoRawSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T2).count() / 1e6;
 
@@ -14517,7 +14523,7 @@ int main() {
                             CHECK(RoLZ.TryReuseByContentBlindDifferentPCView(KeysP2[I], Scr66, OM66, RR66, &PiePol54));
                             auto W = FEXCore::CPU::CompileWasm64IR(
                                 Scr66.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
-                            if (R == 0U) { CHECK(BytesEqual(W, RefWasm[I])); }
+                            if (R == 0U) { CHECK(WasmBytesEq(W, RefWasm[I])); }
                           }
                           RoLZSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T3).count() / 1e6;
 
@@ -14528,7 +14534,7 @@ int main() {
                             CHECK(RoHot.TryReuseByContentBlindDifferentPCView(KeysP2[I], Scr66, OM66, RR66, &PiePol54));
                             auto W = FEXCore::CPU::CompileWasm64IR(
                                 Scr66.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
-                            if (R == 0U) { CHECK(BytesEqual(W, RefWasm[I])); }
+                            if (R == 0U) { CHECK(WasmBytesEq(W, RefWasm[I])); }
                           }
                           RoHotSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T4).count() / 1e6;
 
@@ -14550,7 +14556,7 @@ int main() {
                             } else {
                               auto W = FEXCore::CPU::CompileWasm64IR(
                                   Scr66.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
-                              if (R == 0U) { CHECK(BytesEqual(W, RefWasm[I])); }
+                              if (R == 0U) { CHECK(WasmBytesEq(W, RefWasm[I])); }
                             }
                           }
                           RwLZSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T5).count() / 1e6;
