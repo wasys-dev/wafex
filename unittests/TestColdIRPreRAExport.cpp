@@ -1292,25 +1292,36 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   }
 
   // Case 25: pop rsp; jmp +0x20 (OutValue == InoutAddr must NOT add +8)
+  // Post-RA ColdIR2BExport (untouched) rejects OP_RMWHANDLE emitted by `pop rsp`,
+  // so verify Pre-RA directly against the exact architectural oracle.
   {
     const uint64_t Entry = CodeBase + 0x780u;
     const auto Both = CaptureBoth("PopRsp", Entry, sizeof(PopRspCode), 2u);
+    CHECK(Both.Pre.Success);
+    CHECK(!Both.Post.Success && Both.Post.RejectOpName == "RMWHandle");
     std::memset(PreDataPage, 0, 4096u);
-    std::memset(PostDataPage, 0, 4096u);
     const uint64_t NewRsp = 0x600120ULL;
     Wr64(PreDataPage + 0x100u, NewRsp);
-    Wr64(PostDataPage + 0x100u, NewRsp);
     TestMem PreM {PreDataPage, DataBase, 4096u, false, 0u};
-    TestMem PostM {PostDataPage, DataBase, 4096u, false, 0u};
+    WafexColdIRMemOps PreOps {&PreM, TestMemRead, TestMemProbeWrite, TestMemWrite};
     ExecState InS {}, OutS {};
     InS.Gpr[4] = DataBase + 0x100u;
-    AssertPreRAPostRADiffMatch("PopRsp-Hit", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
-                               1, Entry + sizeof(PopRspCode) + 0x20ULL, 2u, OutS);
+    WafexColdIR2BResult Er {};
+    CHECK(RunCir3Raw(Both.Pre, Entry, InS, &PreOps, OutS, Er) == 1);
+    CHECK(Er.next_rip == Entry + sizeof(PopRspCode) + 0x20ULL);
+    CHECK(Er.completed_insns == 2u);
     CHECK(OutS.Gpr[4] == NewRsp);
+    for (size_t i = 0; i < 16u; ++i) {
+      if (i != 4u) CHECK(OutS.Gpr[i] == InS.Gpr[i]);
+    }
+    CHECK(OutS.Nzcv == InS.Nzcv && OutS.PfRaw == InS.PfRaw && OutS.AfRaw == InS.AfRaw);
+    CHECK(PreM.Writes == 0u);
 
     InS.Gpr[4] = 0x7000'0000'0000ULL;
-    AssertPreRAPostRADiffMatch("PopRsp-Fault", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
-                               0, Entry, 0u, OutS);
+    CHECK(RunCir3Raw(Both.Pre, Entry, InS, &PreOps, OutS, Er) == 0);
+    CHECK(OutS.Gpr == InS.Gpr);
+    CHECK(OutS.Nzcv == InS.Nzcv && OutS.PfRaw == InS.PfRaw && OutS.AfRaw == InS.AfRaw);
+    CHECK(PreM.Writes == 0u);
   }
 
   // Case 26: adc rdi, rsi; mov rax, rdi; jmp +0x20 (exact NZCV+PF+AF for CF=0 & CF=1)
