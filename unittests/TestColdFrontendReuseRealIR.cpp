@@ -25,9 +25,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <elf.h>
+#include <fcntl.h>
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 namespace FEX {
@@ -9284,6 +9288,371 @@ int main() {
     for (size_t E = 0U; E < kExecs; ++E) {
       munmap(MainP[E], kRegionSz); munmap(JccP[E], kRegionSz); munmap(RipP[E], kRegionSz);
     }
+  }
+
+  // Step 43: Z3 W449 — Real Compiled Linux ELF64 ET_DYN PIE Evaluation
+  // (untouched system .text machine code at shifted OS mmap ASLR bases,
+  // samepc_hits == 0, honest reject-reason breakdown, 100% Wasm64 byte-exact).
+  std::printf("[STEP] 43 Z3 W449 real compiled Linux ELF64 PIE diff-PC ASLR evaluation\n");
+  std::fflush(stdout);
+  {
+    auto RejectReasonName = [](FrontendPCRebindRejectReason R) -> const char* {
+      switch (R) {
+      case FrontendPCRebindRejectReason::None: return "None";
+      case FrontendPCRebindRejectReason::InvalidIR: return "InvalidIR";
+      case FrontendPCRebindRejectReason::NonPostRAOrNull: return "NonPostRAOrNull";
+      case FrontendPCRebindRejectReason::OriginalRIPMismatch: return "OriginalRIPMismatch";
+      case FrontendPCRebindRejectReason::PatchableGuestOp: return "PatchableGuestOp";
+      case FrontendPCRebindRejectReason::PatchSiteNonZero: return "PatchSiteNonZero";
+      case FrontendPCRebindRejectReason::BreakOrFaultPC: return "BreakOrFaultPC";
+      case FrontendPCRebindRejectReason::SyscallOrThunk: return "SyscallOrThunk";
+      case FrontendPCRebindRejectReason::ValidateCodeBytes: return "ValidateCodeBytes";
+      case FrontendPCRebindRejectReason::RipRelativeDataRef: return "RipRelativeDataRef";
+      case FrontendPCRebindRejectReason::CallExitDisallowed: return "CallExitDisallowed";
+      case FrontendPCRebindRejectReason::ExitTargetUnproven: return "ExitTargetUnproven";
+      case FrontendPCRebindRejectReason::OffsetOverflow: return "OffsetOverflow";
+      case FrontendPCRebindRejectReason::DummyOrUnsupportedOp: return "DummyOrUnsupportedOp";
+      case FrontendPCRebindRejectReason::Compat32Mode: return "Compat32Mode";
+      }
+      return "Unknown";
+    };
+
+    struct RealElfSym43 { uint64_t VAddr; uint64_t Size; };
+    auto EvalRealElf = [&](const char* Label, const char* Path, size_t MaxFuncs) {
+      int Fd = ::open(Path, O_RDONLY);
+      if (Fd < 0) {
+        std::printf("[SKIP-W449] binary=%s missing\n", Path);
+        return false;
+      }
+      struct stat St {};
+      CHECK(::fstat(Fd, &St) == 0 && St.st_size > static_cast<off_t>(sizeof(Elf64_Ehdr)));
+      const size_t FileSz = static_cast<size_t>(St.st_size);
+      std::vector<uint8_t> FileBuf(FileSz);
+      size_t Got = 0U;
+      while (Got < FileSz) {
+        ssize_t N = ::read(Fd, FileBuf.data() + Got, FileSz - Got);
+        CHECK(N > 0);
+        Got += static_cast<size_t>(N);
+      }
+      ::close(Fd);
+
+      const auto* Eh = reinterpret_cast<const Elf64_Ehdr*>(FileBuf.data());
+      CHECK(std::memcmp(Eh->e_ident, ELFMAG, SELFMAG) == 0 &&
+            Eh->e_ident[EI_CLASS] == ELFCLASS64 &&
+            Eh->e_type == ET_DYN && Eh->e_machine == EM_X86_64);
+
+      // Find the primary PF_X PT_LOAD executable segment.
+      uint64_t RxFileOff = 0ULL, RxFileSz = 0ULL, RxVAddr = 0ULL, RxMemSz = 0ULL;
+      for (uint16_t I = 0U; I < Eh->e_phnum; ++I) {
+        const auto* Ph = reinterpret_cast<const Elf64_Phdr*>(
+            FileBuf.data() + Eh->e_phoff + static_cast<size_t>(I) * Eh->e_phentsize);
+        if (Ph->p_type == PT_LOAD && (Ph->p_flags & PF_X) != 0U && Ph->p_filesz > RxFileSz) {
+          RxFileOff = Ph->p_offset; RxFileSz = Ph->p_filesz;
+          RxVAddr = Ph->p_vaddr; RxMemSz = Ph->p_memsz;
+        }
+      }
+      CHECK(RxFileSz > 0ULL && RxFileOff + RxFileSz <= FileSz);
+
+      const uint64_t SegBaseVAddr = RxVAddr & ~4095ULL;
+      const uint64_t SegLead = RxVAddr - SegBaseVAddr;
+      const uint64_t SegSpan = ((SegLead + RxMemSz + 4095ULL) & ~4095ULL);
+      const size_t SegMapLen = static_cast<size_t>(SegSpan);
+      CHECK(SegMapLen > 0U && SegMapLen <= 4U * 1024U * 1024U);
+
+      // Collect deterministic STT_FUNC symbols (skip STT_GNU_IFUNC=10 and UNDEF)
+      // from SHT_SYMTAB and SHT_DYNSYM strictly inside the PF_X segment.
+      std::vector<RealElfSym43> Syms;
+      for (uint16_t S = 0U; S < Eh->e_shnum; ++S) {
+        const auto* Sh = reinterpret_cast<const Elf64_Shdr*>(
+            FileBuf.data() + Eh->e_shoff + static_cast<size_t>(S) * Eh->e_shentsize);
+        if (Sh->sh_type != SHT_SYMTAB && Sh->sh_type != SHT_DYNSYM) {
+          continue;
+        }
+        if (Sh->sh_entsize < sizeof(Elf64_Sym) || Sh->sh_offset + Sh->sh_size > FileSz) {
+          continue;
+        }
+        const size_t Count = static_cast<size_t>(Sh->sh_size / Sh->sh_entsize);
+        for (size_t K = 0U; K < Count; ++K) {
+          const auto* Sym = reinterpret_cast<const Elf64_Sym*>(
+              FileBuf.data() + Sh->sh_offset + K * Sh->sh_entsize);
+          const unsigned Type = ELF64_ST_TYPE(Sym->st_info);
+          if (Type != STT_FUNC || Sym->st_shndx == SHN_UNDEF || Sym->st_size < 8ULL) {
+            continue;
+          }
+          if (Sym->st_value >= RxVAddr && (Sym->st_value - RxVAddr) < RxFileSz) {
+            Syms.push_back({Sym->st_value, Sym->st_size});
+          }
+        }
+      }
+      // Manual sort + dedup by VAddr for deterministic evaluation.
+      for (size_t I = 0U; I < Syms.size(); ++I) {
+        for (size_t J = I + 1U; J < Syms.size(); ++J) {
+          if (Syms[J].VAddr < Syms[I].VAddr) { std::swap(Syms[I], Syms[J]); }
+        }
+      }
+      std::vector<RealElfSym43> Uniq;
+      for (const auto& Sym : Syms) {
+        if (Uniq.empty() || Uniq.back().VAddr != Sym.VAddr) { Uniq.push_back(Sym); }
+      }
+      if (Uniq.size() > MaxFuncs) { Uniq.resize(MaxFuncs); }
+      CHECK(!Uniq.empty());
+
+      // Map verbatim .text bytes at two distinct OS mmap ASLR bases.
+      void* PA = mmap(nullptr, SegMapLen, PROT_READ | PROT_WRITE | PROT_EXEC,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      void* PB = mmap(nullptr, SegMapLen, PROT_READ | PROT_WRITE | PROT_EXEC,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      CHECK(PA != MAP_FAILED && PB != MAP_FAILED && PA != PB);
+      auto* PtrA = static_cast<uint8_t*>(PA);
+      auto* PtrB = static_cast<uint8_t*>(PB);
+      std::memset(PtrA, 0x90, SegMapLen);
+      std::memset(PtrB, 0x90, SegMapLen);
+      std::memcpy(PtrA + SegLead, FileBuf.data() + RxFileOff, static_cast<size_t>(RxFileSz));
+      std::memcpy(PtrB + SegLead, FileBuf.data() + RxFileOff, static_cast<size_t>(RxFileSz));
+      const uint64_t BaseA = reinterpret_cast<uint64_t>(PtrA);
+      const uint64_t BaseB = reinterpret_cast<uint64_t>(PtrB);
+
+      struct LocalSysH43 final : FEXCore::HLE::SyscallHandler {
+        uint64_t BA {0}, BB {0}; size_t Len {0};
+        void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+        FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+            FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+          if (Address >= BA && Address - BA < Len) { return {BA, Len, false}; }
+          if (Address >= BB && Address - BB < Len) { return {BB, Len, false}; }
+          return {0, 0, false};
+        }
+        std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+            FEXCore::Core::InternalThreadState*, uint64_t) override {
+          return std::nullopt;
+        }
+      } SysH43;
+      SysH43.BA = BaseA; SysH43.BB = BaseB; SysH43.Len = SegMapLen;
+
+      FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+      ImportsMbTail.EnableMultiblock = true;
+      ImportsMbTail.InlineExternalTLB = true;
+      ImportsMbTail.HoistFastMemHelpers = true;
+      ImportsMbTail.MemoryLoad = 1U;
+      ImportsMbTail.MemoryStore = 2U;
+      ImportsMbTail.ResolveTailTarget = 100U;
+      ImportsMbTail.TailBlockType = 1U;
+      ImportsMbTail.NativeFloatMath = true;
+      ImportsMbTail.SSEFloat32 = 10U;
+      ImportsMbTail.SSEFloat64 = 11U;
+      ImportsMbTail.SoftFloatBinary = 12U;
+      ImportsMbTail.SoftFloatConvert = 13U;
+      ImportsMbTail.SoftFloatFromInteger = 14U;
+      ImportsMbTail.SoftFloatToInteger = 15U;
+      ImportsMbTail.SoftFloatUnary = 16U;
+      ImportsMbTail.SoftFloatCompare = 17U;
+
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+      auto Ctx43 = FEXCore::Context::Context::CreateNewContext(HF);
+      Ctx43->SetSignalDelegator(&SigDel);
+      Ctx43->SetSyscallHandler(&SysH43);
+      CHECK(Ctx43->InitCore());
+      auto* Impl43 = static_cast<FEXCore::Context::ContextImpl*>(Ctx43.get());
+      auto* Thr43 = Ctx43->CreateThread();
+      CHECK(Thr43 && Thr43->PassManager && Thr43->CurrentFrame);
+      FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr43->PassManager);
+      {
+        auto* TF = Thr43->CurrentFrame;
+        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+        TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+        TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+      }
+
+      const FrontendPCRebindPolicy PiePolicy{true, true, false};
+      using Clock = std::chrono::steady_clock;
+      using WasmBody43 = decltype(FEXCore::CPU::Wasm64IRCompileResult::FunctionBody);
+
+      auto MakeK43 = [&](uint64_t Base, uint8_t* Ptr, uint64_t EntryOff,
+                         uint32_t P1Off, uint32_t P1Span, uint32_t P2Off, uint32_t P2Span, bool& OutHasP2) {
+        const uint64_t P1Rel = EntryOff & ~4095ULL;
+        const bool HasP2 = (P1Rel + 4096ULL < SegMapLen);
+        OutHasP2 = HasP2;
+        ColdFrontendReuseKeyView K {};
+        K.GuestArch = KeyA.GuestArch;
+        K.EntryPC = Base + EntryOff;
+        K.BasePC = Base + P1Rel;
+        K.RegionCodeSize = 4096U; K.DecodedBytes = 4096U;
+        K.GuestBytesPtr = Ptr + P1Rel; K.GuestBytesSize = 4096U;
+        K.ProvenPage1Offset = P1Off; K.ProvenPage1SpanBytes = P1Span;
+        if (HasP2) {
+          K.HasPage2 = true;
+          K.Page2Base = Base + P1Rel + 4096ULL;
+          K.Page2Size = 4096U;
+          K.Page2BytesPtr = Ptr + P1Rel + 4096ULL;
+          K.Page2BytesSize = 4096U;
+          K.ProvenPage2Offset = P2Off;
+          K.ProvenPage2SpanBytes = P2Span;
+        }
+        K.MaxInstructions = 64U;
+        K.BudgetContextSafe = true; K.BudgetMemoryPages = 16ULL;
+        K.EnableMultiblock = true; K.EnableTailChaining = true;
+        K.HoistFastMemHelpers = true; K.InlineExternalTLB = true;
+        K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+        K.CodePageEpoch = 449ULL; K.PageAuthFlags = 0x5ULL; K.SessionId = 449ULL;
+        return K;
+      };
+
+      // OFF baseline: fresh decode+RA+Wasm64 at BaseA and BaseB.
+      std::vector<WasmBody43> RefB(Uniq.size());
+      std::vector<uint8_t> Valid(Uniq.size(), 0U);
+      size_t OffDecode = 0U, DecodeSkipped = 0U;
+      auto TOff0 = Clock::now();
+      for (size_t I = 0U; I < Uniq.size(); ++I) {
+        const uint64_t EntryOff = Uniq[I].VAddr - SegBaseVAddr;
+        const uint64_t EntryA = BaseA + EntryOff;
+        Thr43->CurrentFrame->State.rip = EntryA;
+        Thr43->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr43, EntryA, 64u);
+        auto GA = Impl43->GenerateIR(Thr43, EntryA, false, 64u);
+        if (!GA.IRView || !GA.IRView->PostRA()) { ++DecodeSkipped; continue; }
+        ++OffDecode;
+        (void)FEXCore::CPU::CompileWasm64IR(
+            *GA.IRView, EntryA, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        const uint64_t EntryB = BaseB + EntryOff;
+        Thr43->CurrentFrame->State.rip = EntryB;
+        Thr43->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr43, EntryB, 64u);
+        auto GB = Impl43->GenerateIR(Thr43, EntryB, false, 64u);
+        if (!GB.IRView || !GB.IRView->PostRA()) { ++DecodeSkipped; continue; }
+        ++OffDecode;
+        RefB[I] = FEXCore::CPU::CompileWasm64IR(
+            *GB.IRView, EntryB, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+        Valid[I] = 1U;
+      }
+      const double OffMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TOff0).count() / 1e6;
+
+      // ON: cold Exec 0 at BaseA, pure DiffPC Exec 1 at shifted ASLR BaseB (samepc_hits == 0).
+      ColdProbeFallbackReuseSession Sess49(2048U, 16ULL * 1024ULL * 1024ULL);
+      CapturedIRListSnapshot Scratch49;
+      void* SDP = nullptr; void* SLP = nullptr; size_t SDC = 0, SLC = 0;
+      unsigned long long SteadyAllocs49 = 0ULL;
+      size_t RejectCounts[16] {};
+      size_t SpanUnsoundRej = 0U, StoreFailRej = 0U, RebindMissRej = 0U;
+      size_t FuncsEval = 0U, Accepted = 0U, ExactMatch = 0U, OnDecode = 0U, DiffPCHits = 0U;
+
+      auto TOn0 = Clock::now();
+      for (size_t I = 0U; I < Uniq.size(); ++I) {
+        if (!Valid[I]) { continue; }
+        ++FuncsEval;
+        const uint64_t EntryOff = Uniq[I].VAddr - SegBaseVAddr;
+        const uint64_t P1Rel = EntryOff & ~4095ULL;
+        const uint64_t EntryA = BaseA + EntryOff;
+        Thr43->CurrentFrame->State.rip = EntryA;
+        Thr43->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr43, EntryA, 64u);
+        auto GA = Impl43->GenerateIR(Thr43, EntryA, false, 64u);
+        CHECK(GA.IRView && GA.IRView->PostRA());
+        ++OnDecode;
+        (void)FEXCore::CPU::CompileWasm64IR(
+            *GA.IRView, EntryA, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+
+        const bool HasP2A = (P1Rel + 4096ULL < SegMapLen);
+        const auto Sp = ComputeExactDecodedPageSpans(
+            Thr43->FrontendDecoder.get(), BaseA + P1Rel, 4096U, HasP2A,
+            HasP2A ? (BaseA + P1Rel + 4096ULL) : 0ULL, HasP2A ? 4096U : 0U, false);
+        bool Stored = false;
+        if (!Sp.Sound) {
+          ++SpanUnsoundRej;
+        } else {
+          bool UnusedP2 = false;
+          auto KA = MakeK43(BaseA, PtrA, EntryOff, Sp.Page1Offset, Sp.Page1SpanBytes,
+                            Sp.Page2Offset, Sp.Page2SpanBytes, UnusedP2);
+          ColdFrontendSnapshotMeta MA {};
+          MA.DecodedInstructions = static_cast<uint32_t>(GA.TotalInstructions);
+          MA.DecodedBytes = 4096U;
+          MA.ExactExceptionBoundaryPC = EntryA + Sp.Page1SpanBytes;
+          MA.PageAuthFlags = 0x5ULL; MA.CodePageEpoch = 449ULL; MA.SessionId = 449ULL;
+          if (!Sess49.RecordExactFrontendView(KA, *GA.IRView, MA)) {
+            ++StoreFailRej;
+          } else {
+            Stored = true;
+          }
+        }
+
+        // Exec 1 at shifted ASLR BaseB: pure DiffPC-only lookup (samepc_hits == 0).
+        const uint64_t EntryB = BaseB + EntryOff;
+        WasmBody43 OutW;
+        bool Hit = false;
+        if (Stored) {
+          bool UnusedP2B = false;
+          auto QB = MakeK43(BaseB, PtrB, EntryOff, 0U, 0U, 0U, 0U, UnusedP2B);
+          ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+          if (Sess49.TryReuseByContentBlindDifferentPCView(QB, Scratch49, OM, RR, &PiePolicy)) {
+            Hit = true;
+            ++DiffPCHits;
+            ++Accepted;
+            if (SDP == nullptr) {
+              SDP = Scratch49.Data.get(); SLP = Scratch49.ListData.get();
+              SDC = Scratch49.DataCapacity; SLC = Scratch49.ListCapacity;
+            } else if (Scratch49.Data.get() != SDP || Scratch49.ListData.get() != SLP ||
+                       Scratch49.DataCapacity != SDC || Scratch49.ListCapacity != SLC) {
+              ++SteadyAllocs49;
+            }
+            OutW = FEXCore::CPU::CompileWasm64IR(
+                Scratch49.RestoreIRListView(), EntryB, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+            CHECK(BytesEqual(OutW, RefB[I]));
+            ++ExactMatch;
+          } else {
+            const auto Rep = AnalyzeFrontendPCRebindabilityWithPolicy(*GA.IRView, EntryA, PiePolicy);
+            if (!Rep.Rebindable) {
+              const size_t Idx = static_cast<size_t>(Rep.RejectReason);
+              if (Idx < 16U) { ++RejectCounts[Idx]; }
+            } else {
+              if (RebindMissRej < 5U) {
+                std::printf("[AUDIT-W449-OTHER] binary=%s sym_idx=%zu rr=%u entry_off=0x%llx\n",
+                            Label, I, static_cast<unsigned>(RR), static_cast<unsigned long long>(EntryOff));
+              }
+              ++RebindMissRej;
+            }
+          }
+        }
+        if (!Hit) {
+          Thr43->CurrentFrame->State.rip = EntryB;
+          Thr43->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr43, EntryB, 64u);
+          auto GB = Impl43->GenerateIR(Thr43, EntryB, false, 64u);
+          CHECK(GB.IRView && GB.IRView->PostRA());
+          ++OnDecode;
+          (void)FEXCore::CPU::CompileWasm64IR(
+              *GB.IRView, EntryB, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        }
+      }
+      const double OnMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TOn0).count() / 1e6;
+      const size_t Rejected = FuncsEval - Accepted;
+      const double AcceptPct = (FuncsEval > 0U) ? (100.0 * static_cast<double>(Accepted) / static_cast<double>(FuncsEval)) : 0.0;
+      const double SavedPct = (OffDecode > 0U) ? (100.0 * static_cast<double>(OffDecode - OnDecode) / static_cast<double>(OffDecode)) : 0.0;
+
+      std::printf("[AUDIT-W449-REAL-ELF-BIN] binary=%s rx_bytes=%zu delta_signed=%lld decode_skipped=%zu\n",
+                  Label, static_cast<size_t>(RxFileSz),
+                  static_cast<long long>(static_cast<int64_t>(BaseB - BaseA)), DecodeSkipped);
+      for (size_t R = 1U; R < 16U; ++R) {
+        if (RejectCounts[R] > 0U) {
+          std::printf("[AUDIT-W449-REAL-ELF-REJECTS] binary=%s reason=%s count=%zu\n",
+                      Label, RejectReasonName(static_cast<FrontendPCRebindRejectReason>(R)), RejectCounts[R]);
+        }
+      }
+      if (SpanUnsoundRej > 0U) { std::printf("[AUDIT-W449-REAL-ELF-REJECTS] binary=%s reason=SpanUnsound count=%zu\n", Label, SpanUnsoundRej); }
+      if (StoreFailRej > 0U) { std::printf("[AUDIT-W449-REAL-ELF-REJECTS] binary=%s reason=StoreFailed count=%zu\n", Label, StoreFailRej); }
+      if (RebindMissRej > 0U) { std::printf("[AUDIT-W449-REAL-ELF-REJECTS] binary=%s reason=RebindOtherMiss count=%zu\n", Label, RebindMissRej); }
+
+      std::printf("[PASS] Z3 W449 RealElfPIEASLR: binary=%s funcs=%zu accepted=%zu rejected=%zu accept_pct=%.1f exact_wasm_match=%zu/%zu off_decode=%zu on_decode=%zu decode_saved_pct=%.1f off_ms=%.2f on_ms=%.2f rebind_steady_allocs=%llu\n",
+                  Label, FuncsEval, Accepted, Rejected, AcceptPct, ExactMatch, Accepted,
+                  OffDecode, OnDecode, SavedPct, OffMs, OnMs, SteadyAllocs49);
+      std::fflush(stdout);
+      CHECK(FuncsEval >= 50U && ExactMatch == Accepted && SteadyAllocs49 == 0ULL);
+
+      Ctx43->DestroyThread(Thr43);
+      Ctx43.reset();
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+      munmap(PA, SegMapLen);
+      munmap(PB, SegMapLen);
+      return true;
+    };
+
+    const bool OkZ = EvalRealElf("libz.so.1", "/lib/x86_64-linux-gnu/libz.so.1", 120U);
+    const bool OkZstd = EvalRealElf("libzstd.so.1", "/lib/x86_64-linux-gnu/libzstd.so.1", 200U);
+    CHECK(OkZ || OkZstd);
   }
 
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
