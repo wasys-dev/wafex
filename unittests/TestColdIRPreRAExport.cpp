@@ -1879,11 +1879,20 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(OutS.Gpr[0] == 30ULL); // 50 - 20 - 0 (NOT 29!)
   }
 
+  auto CheckPreOk = [](const char* Label, const Wafex::ColdIR::ColdIR2BExportResult& R) {
+    if (!R.Success) {
+      std::fprintf(stderr, "[FAIL] PreRA %s rejected: reason=%s op=%s\n",
+                   Label, R.RejectReason.c_str(), R.RejectOpName.c_str());
+      std::fflush(stderr);
+      std::exit(1);
+    }
+  };
+
   // Case 47: add dil, sil; setz/setc/seto/setp; jmp +0x20 (narrow 8-bit AddWithFlags)
   {
     const uint64_t Entry = CodeBase + 0xd00u;
     const auto Both = CaptureBoth("AddByteFlags", Entry, sizeof(AddByteFlagsCode), 6u);
-    CHECK(Both.Pre.Success);
+    CheckPreOk("AddByteFlags", Both.Pre);
     const uint8_t Edges[][2] = {{0x80u, 0x80u}, {0x7fu, 0x01u}, {0x00u, 0x00u}, {0xffu, 0x02u}};
     for (const auto& E : Edges) {
       const uint16_t Sum = static_cast<uint16_t>(E[0]) + static_cast<uint16_t>(E[1]);
@@ -1908,7 +1917,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   {
     const uint64_t Entry = CodeBase + 0xd40u;
     const auto Both = CaptureBoth("SubByteFlags", Entry, sizeof(SubByteFlagsCode), 6u);
-    CHECK(Both.Pre.Success);
+    CheckPreOk("SubByteFlags", Both.Pre);
     const uint8_t Edges[][2] = {{0x00u, 0x01u}, {0x80u, 0x01u}, {0x05u, 0x05u}, {0x7fu, 0xffu}};
     for (const auto& E : Edges) {
       const uint8_t R = static_cast<uint8_t>(E[0] - E[1]);
@@ -1932,7 +1941,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   {
     const uint64_t Entry = CodeBase + 0xd80u;
     const auto Both = CaptureBoth("CmpByteWord", Entry, sizeof(CmpByteWordCode), 5u);
-    CHECK(Both.Pre.Success);
+    CheckPreOk("CmpByteWord", Both.Pre);
     ExecState InS {}, OutS {};
     InS.Gpr[7] = 0x1241ULL; InS.Gpr[6] = 0xaa00ffULL;
     WafexColdIR2BResult Er {};
@@ -1947,7 +1956,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   {
     const uint64_t Entry = CodeBase + 0xdc0u;
     const auto Both = CaptureBoth("AddWordFlags", Entry, sizeof(AddWordFlagsCode), 4u);
-    CHECK(Both.Pre.Success);
+    CheckPreOk("AddWordFlags", Both.Pre);
     ExecState InS {}, OutS {};
     InS.Gpr[7] = 0x8000ULL; InS.Gpr[6] = 0x8000ULL;
     WafexColdIR2BResult Er {};
