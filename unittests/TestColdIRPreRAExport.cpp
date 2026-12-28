@@ -424,21 +424,29 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "unsupported_block_count");
   }
 
-  // 3. Negative indirect exit guard.
+  // 3. Negative mismatched StoreContext(rip) + indirect exit guard.
   {
     SynthPreRAIR B;
     FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
     auto* CB = MakeBase(B, HdrW, CBW, BeginW);
+    FEXCore::IR::IROp_InlineConstant* ConstRip = nullptr;
+    auto ConstRipW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &ConstRip);
+    ConstRip->Constant = static_cast<int64_t>(kTarget);
+    FEXCore::IR::IROp_StoreContext* StRip = nullptr;
+    auto StRipW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StRip);
+    StRip->Class = FEXCore::IR::RegClass::GPR;
+    StRip->Offset = static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+    StRip->Value = ConstRipW;
     FEXCore::IR::IROp_LoadContext* Ld = nullptr;
     auto LdW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &Ld);
     Ld->Class = FEXCore::IR::RegClass::GPR; Ld->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
-    B.LinkNext(BeginW, LdW);
+    B.LinkNext(BeginW, ConstRipW); B.LinkNext(ConstRipW, StRipW); B.LinkNext(StRipW, LdW);
     MakeExit(B, CBW, CB, LdW, LdW);
     auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
     Wafex::ColdIR::ColdIR2BExportInput In;
     In.EntryRIP = kEntry; In.ExpectedGuestInsns = 1u;
     const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
-    CHECK(!Res.Success && Res.RejectReason == "indirect_exit_unsupported");
+    CHECK(!Res.Success && Res.RejectReason == "mismatched_store_rip");
   }
 
   // 4. Negative unsupported op honesty guard (OP_VAESIMC rejected cleanly) + n=500 fast-decline timing.
@@ -1661,6 +1669,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0xffu, 0x24u, 0xfeu,                                                // jmp qword [rsi + rdi*8]
       0xb8u, 0xffu, 0xffu, 0xffu, 0xffu,                                  // mov eax, -1
       0xc3u};                                                             // ret
+  const uint8_t PltGotStubCode[] = {
+      0xf3u, 0x0fu, 0x1eu, 0xfau,                                         // endbr64
+      0xffu, 0x25u, 0x36u, 0x02u, 0x00u, 0x00u};                          // jmp qword [rip + 0x236] -> 0xc00
+  const uint8_t IndJmpVtableCode[] = {0xffu, 0x67u, 0x18u};               // jmp qword [rdi + 0x18]
+  const uint8_t IndJmpAluCode[] = {0x48u, 0x01u, 0xf8u, 0xffu, 0xe6u};    // add rax, rdi; jmp *%rsi
 
   std::memcpy(CodePage2 + 0x000u, PshufbCode, sizeof(PshufbCode));
   std::memcpy(CodePage2 + 0x040u, PmulhCode, sizeof(PmulhCode));
@@ -1701,6 +1714,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage2 + 0x900u, FsCanaryCode, sizeof(FsCanaryCode));
   std::memcpy(CodePage2 + 0x940u, SimdMemchrCode, sizeof(SimdMemchrCode));
   std::memcpy(CodePage2 + 0x980u, SwitchJumpTableCode, sizeof(SwitchJumpTableCode));
+  std::memcpy(CodePage2 + 0x9c0u, PltGotStubCode, sizeof(PltGotStubCode));
+  std::memcpy(CodePage2 + 0xa00u, IndJmpVtableCode, sizeof(IndJmpVtableCode));
+  std::memcpy(CodePage2 + 0xa40u, IndJmpAluCode, sizeof(IndJmpAluCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -2049,10 +2065,17 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                0, Entry, 0u, OutS);
   }
 
-  // Case 15: Negative real-FEX: jmp *%rax MUST fail closed (call *%rsp is now proven in W482).
+  // Case 15: Real-FEX single-block jmp *%rax (unlocked in W485, diff-matched vs Post-RA).
   {
-    const auto IndBoth = CaptureBoth("IndJmp-Neg", CodeBase + 0x3c0u, sizeof(IndJmpCode), 1u);
-    CHECK(!IndBoth.Pre.Success);
+    const uint64_t Entry = CodeBase + 0x3c0u;
+    const auto IndBoth = CaptureBoth("IndJmp-Diff", Entry, sizeof(IndJmpCode), 1u);
+    CHECK(IndBoth.Pre.Success && IndBoth.Post.Success);
+    ExecState InS {}, OutS {};
+    InS.Gpr[0] = 0x50004000ULL;
+    InS.Gpr[1] = 0x12345678ULL;
+    AssertPreRAPostRADiffMatch("IndJmp-Diff", IndBoth.Pre, IndBoth.Post, Entry, InS, nullptr, nullptr, true,
+                               1, 0x50004000ULL, 1u, OutS);
+    CHECK(OutS.Gpr[1] == 0x12345678ULL);
   }
 
   // Case 16: lea rax, [rip+0x10]; mov rcx, [rip+0x19]; jmp +0x20 (RIP-relative load diff oracle)
@@ -4005,6 +4028,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             uint8_t* DataPage = W482Data;
             uint64_t TlsBase = 0x740000ULL;
             uint8_t* TlsPage = nullptr;
+            uint64_t GotAddr = 0u;
+            uint8_t* GotPtr = nullptr;
+            bool GotMapped = true;
             bool TlsMapped = true;
             bool DataMapped = true;
           };
@@ -4013,6 +4039,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
           W483State S3{};
           S3.CodeBase = CodeBase; S3.CodeBase2 = CodeBase2;
           S3.DataBase = DataBase; S3.TlsPage = W483Tls;
+          S3.GotAddr = CodeBase2 + 0xc00u; S3.GotPtr = CodePage2 + 0xc00u;
           WafexCirPageAuthOps A3{};
           A3.ctx = &S3;
           A3.sync_and_get_epoch = [](void* C, uint64_t* As, uint64_t* G, uint64_t* E) -> int {
@@ -4044,6 +4071,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             }
             if (St->TlsMapped && Addr >= St->TlsBase && Addr - St->TlsBase <= 4096ULL - W) {
               std::memcpy(&V, St->TlsPage + (Addr - St->TlsBase), W); *Out = V; return 0;
+            }
+            if (St->GotMapped && St->GotAddr != 0u && Addr >= St->GotAddr && Addr - St->GotAddr <= 8ULL - W) {
+              std::memcpy(&V, St->GotPtr + (Addr - St->GotAddr), W); *Out = V; return 0;
             }
             return -1;
           };
@@ -4177,6 +4207,72 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                         SwExp.Pre.Success ? 1 : 0, SwExp.Pre.RejectReason.c_str(), SwExp.Pre.RejectOpName.c_str());
           }
 
+          // B3) Real single-block CIR3 PLT/GOT & indirect tail-call jumps through WafexCirSidecar.
+          uint32_t PltOk = 0u, PltPfOk = 0u;
+          auto StageCir3S3 = [&](const char* Label, uint64_t EntryPC, const uint8_t* Code,
+                                 uint32_t Len, uint32_t Insns) -> bool {
+            const auto E = CaptureBoth(Label, EntryPC, Len, Insns);
+            if (!E.Pre.Success || E.Pre.Cir3Bytes.size() < 4u ||
+                std::memcmp(E.Pre.Cir3Bytes.data(), "CIR3", 4u) != 0) {
+              std::printf("[AUDIT-W485-DECLINE] %s ok=%d reason=%s op=%s\n",
+                          Label, E.Pre.Success ? 1 : 0, E.Pre.RejectReason.c_str(), E.Pre.RejectOpName.c_str());
+              return false;
+            }
+            return WafexCirSidecarStageDraft(&Sc3, EntryPC, Len, E.Pre.Cir3Bytes.data(),
+                                             static_cast<uint32_t>(E.Pre.Cir3Bytes.size())) == 1 &&
+                   WafexCirSidecarConsumeDeferredDraft(&Sc3, EntryPC, Code, Len, 0, 0) == 1;
+          };
+          // 1) PltGotStub: endbr64; jmp qword [rip + 0x236] -> CodeBase2 + 0xc00
+          const uint64_t EPlt = CodeBase2 + 0x9c0u;
+          if (StageCir3S3("W485-PltGotStub", EPlt, PltGotStubCode, sizeof(PltGotStubCode), 2u)) {
+            constexpr uint64_t kPltTarget = 0x50003000ULL;
+            Wr64(CodePage2 + 0xc00u, kPltTarget);
+            S3.GotMapped = true;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[1] = 0xabcdefULL;
+            CHECK(RunS3(EPlt, PltGotStubCode, sizeof(PltGotStubCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Run.pc == kPltTarget && Gpr[4] == Rsp0 && Gpr[1] == 0xabcdefULL);
+            S3.GotMapped = false;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[1] = 0xabcdefULL;
+            CHECK(RunS3(EPlt, PltGotStubCode, sizeof(PltGotStubCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+            CHECK(Run.pc == EPlt && Gpr[4] == Rsp0 && Gpr[1] == 0xabcdefULL);
+            S3.GotMapped = true;
+            ++PltOk; ++PltPfOk;
+          }
+          // 2) IndJmpReg: jmp *%rax
+          const uint64_t EIndR = CodeBase + 0x3c0u;
+          if (StageCir3S3("W485-IndJmpReg", EIndR, IndJmpCode, sizeof(IndJmpCode), 1u)) {
+            constexpr uint64_t kRegTarget = 0x50004000ULL;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[0] = kRegTarget; Gpr[1] = 0x1234ULL;
+            CHECK(RunS3(EIndR, IndJmpCode, sizeof(IndJmpCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Run.pc == kRegTarget && Gpr[4] == Rsp0 && Gpr[1] == 0x1234ULL);
+            ++PltOk;
+          }
+          // 3) IndJmpVtable: jmp qword [rdi + 0x18]
+          const uint64_t EVtab = CodeBase2 + 0xa00u;
+          if (StageCir3S3("W485-IndJmpVtable", EVtab, IndJmpVtableCode, sizeof(IndJmpVtableCode), 1u)) {
+            constexpr uint64_t kVtabTarget = 0x50005000ULL;
+            Wr64(W482Data + 0x180u + 0x18u, kVtabTarget);
+            S3.DataMapped = true;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase + 0x180u;
+            CHECK(RunS3(EVtab, IndJmpVtableCode, sizeof(IndJmpVtableCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Run.pc == kVtabTarget && Gpr[4] == Rsp0);
+            S3.DataMapped = false;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase + 0x180u;
+            CHECK(RunS3(EVtab, IndJmpVtableCode, sizeof(IndJmpVtableCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+            CHECK(Run.pc == EVtab && Gpr[4] == Rsp0);
+            S3.DataMapped = true;
+            ++PltOk; ++PltPfOk;
+          }
+          // 4) IndJmpAlu: add rax, rdi; jmp *%rsi
+          const uint64_t EIndA = CodeBase2 + 0xa40u;
+          if (StageCir3S3("W485-IndJmpAlu", EIndA, IndJmpAluCode, sizeof(IndJmpAluCode), 2u)) {
+            constexpr uint64_t kAluTarget = 0x50006000ULL;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[0] = 10ULL; Gpr[7] = 32ULL; Gpr[6] = kAluTarget;
+            CHECK(RunS3(EIndA, IndJmpAluCode, sizeof(IndJmpAluCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Run.pc == kAluTarget && Gpr[0] == 42ULL && Gpr[4] == Rsp0);
+            ++PltOk;
+          }
+
           // C) 40-function real compiled BusyBox/musl corpus audit (logs every decline reason).
           uint32_t C40Ok = 0u, C40Cir3 = 0u, C40Cir4 = 0u, C40Decl = 0u;
           auto Audit40 = [&](const char* Name, const Wafex::ColdIR::ColdIR2BExportResult& R) {
@@ -4239,9 +4335,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       CanaryOk, SimdOk, CondCallOk, C40Ok);
           std::printf("[PASS] H3 W484 AlpineMusl40Complete: simd_memchr_ok=%u cir4_ind_jmp_ok=%u corpus_40_kept_out_of_jit=%u/40 synth_guards=17\n",
                       SimdOk, Cir4IndJmpOk, C40Ok);
+          std::printf("[PASS] H3 W485 PltIndJmpAndSpeed: plt_shapes=%u/4 pf_rollback=%u/2 corpus_40_kept_out_of_jit=%u/40\n",
+                      PltOk, PltPfOk, C40Ok);
           std::fflush(stdout);
           CHECK(SimdOk == 1u);
           CHECK(Cir4IndJmpOk == 1u);
+          CHECK(PltOk == 4u && PltPfOk == 2u && C40Ok == 40u);
         }
       }
     }

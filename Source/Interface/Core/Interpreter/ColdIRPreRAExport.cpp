@@ -532,6 +532,13 @@ struct Cir4SharedState {
   SmallNodeMap<uint8_t, kFastMapCap> NodeBaseGpr;
 };
 
+struct SingleBlockPreScan {
+  uint64_t LastUseValid[kMaxFastSSA / 64u];
+  uint16_t LastUseOpIdx[kMaxFastSSA];
+  uint16_t FirstGprWriteOpIdx[kGuestGPRCount];
+  uint16_t FirstVecWriteOpIdx[kGuestXmmCount];
+};
+
 [[nodiscard]] std::optional<uint64_t> TryParseExitStubBlock(
     const FEXCore::IR::IRListView& IR,
     FEXCore::IR::Ref BlockNode,
@@ -636,7 +643,8 @@ template<bool AllowMultiBlock>
     size_t BlockIdx = 0u,
     Cir4SharedState* Shared = nullptr,
     Cir4BlockOut* OutBlk = nullptr,
-    uint32_t MaxScanSsaId = kMaxFastSSA - 1u);
+    uint32_t MaxScanSsaId = kMaxFastSSA - 1u,
+    SingleBlockPreScan* PreLive = nullptr);
 
 [[gnu::noinline]] static ColdIR2BExportResult LowerPreRAToCIR4Impl(
     const FEXCore::IR::IRListView& IR,
@@ -680,14 +688,23 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   // over-budget ops/SSA IDs, or missing/malformed terminators before touching
   // any lowering state or heap memory.
   uint32_t MaxScanSsaId = 0u;
+  SingleBlockPreScan PreLive;
+  const bool RecordSingleLive = (BlockCount == 1u);
+  if (RecordSingleLive) {
+    std::memset(PreLive.LastUseValid, 0, sizeof(PreLive.LastUseValid));
+    std::memset(PreLive.FirstGprWriteOpIdx, 0xff, sizeof(PreLive.FirstGprWriteOpIdx));
+    std::memset(PreLive.FirstVecWriteOpIdx, 0xff, sizeof(PreLive.FirstVecWriteOpIdx));
+  }
   {
     uint32_t TotalScanOps = 0u;
-    const uint32_t MaxTotalScanOps = (BlockCount == 1u) ? kMaxPreScanOps : (kMaxPreScanOps * 4u);
+    const uint32_t MaxTotalScanOps = RecordSingleLive ? kMaxPreScanOps : (kMaxPreScanOps * 4u);
     for (size_t b = 0u; b < BlockCount; ++b) {
       uint32_t ScanInsns = 0u;
+      uint16_t ScanIdx = 0u;
       bool ScanSawTerm = false;
       for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
         if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
+        ++ScanIdx;
         if (++TotalScanOps > MaxTotalScanOps) {
           return Reject(Input.EntryRIP, "ir_op_count_overflow");
         }
@@ -735,6 +752,44 @@ ColdIR2BExportResult ExportPreRAToCIR3(
             return Reject(Input.EntryRIP, "memory_write_unavailable", FEXCore::IR::GetName(Op));
           }
         }
+        if (RecordSingleLive) {
+          if (Op == FEXCore::IR::IROps::OP_STOREREGISTER) {
+            const FEXCore::IR::PhysicalRegister DPR(CN);
+            if (DPR.AsRegClass() == FEXCore::IR::RegClass::FPRFixed && DPR.Reg < kGuestXmmCount) {
+              if (PreLive.FirstVecWriteOpIdx[DPR.Reg] == 0xffffu) PreLive.FirstVecWriteOpIdx[DPR.Reg] = ScanIdx;
+            } else if (DPR.AsRegClass() == FEXCore::IR::RegClass::GPRFixed && DPR.Reg < kGuestGPRCount) {
+              if (PreLive.FirstGprWriteOpIdx[DPR.Reg] == 0xffffu) PreLive.FirstGprWriteOpIdx[DPR.Reg] = ScanIdx;
+            }
+          } else if (Op == FEXCore::IR::IROps::OP_STORECONTEXT) {
+            const auto* Sc = IR.GetOp<FEXCore::IR::IROp_StoreContext>(CN);
+            if (Sc->Class == FEXCore::IR::RegClass::FPR) {
+              if (const auto Xi = GuestXmmFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
+                if (PreLive.FirstVecWriteOpIdx[*Xi] == 0xffffu) PreLive.FirstVecWriteOpIdx[*Xi] = ScanIdx;
+              }
+            } else if (Sc->Class == FEXCore::IR::RegClass::GPR) {
+              if (const auto Gi = GuestGprFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
+                if (PreLive.FirstGprWriteOpIdx[*Gi] == 0xffffu) PreLive.FirstGprWriteOpIdx[*Gi] = ScanIdx;
+              }
+            }
+          } else if (Op == FEXCore::IR::IROps::OP_PUSH || Op == FEXCore::IR::IROps::OP_POP ||
+                     Op == FEXCore::IR::IROps::OP_PUSHTWO || Op == FEXCore::IR::IROps::OP_POPTWO ||
+                     Op == FEXCore::IR::IROps::OP_RMWHANDLE) {
+            if (PreLive.FirstGprWriteOpIdx[kGuestRspSlot] == 0xffffu) {
+              PreLive.FirstGprWriteOpIdx[kGuestRspSlot] = ScanIdx;
+            }
+          }
+          const uint8_t NumArgs = FEXCore::IR::GetArgs(Op);
+          for (uint8_t A = 0u; A < NumArgs; ++A) {
+            const auto& Arg = IROp->Args[A];
+            if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+              const uint32_t ArgId = Arg.ID().Value;
+              if (ArgId < kMaxFastSSA) {
+                PreLive.LastUseOpIdx[ArgId] = ScanIdx;
+                PreLive.LastUseValid[ArgId >> 6] |= (1ULL << (ArgId & 63u));
+              }
+            }
+          }
+        }
         if (Op == FEXCore::IR::IROps::OP_JUMP ||
             Op == FEXCore::IR::IROps::OP_CONDJUMP ||
             Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
@@ -745,12 +800,12 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         return Reject(Input.EntryRIP, "missing_terminator");
       }
       // For CIR3 fast-path candidates (1 or 3 blocks), only pre-scan block 0 eagerly.
-      if (BlockCount == 1u) break;
+      if (RecordSingleLive) break;
     }
   }
 
-  if (BlockCount == 1u) {
-    return LowerPreRAToCIR3Impl<false>(IR, Input, Blocks, BlockCount, 0u, nullptr, nullptr, MaxScanSsaId);
+  if (RecordSingleLive) {
+    return LowerPreRAToCIR3Impl<false>(IR, Input, Blocks, BlockCount, 0u, nullptr, nullptr, MaxScanSsaId, &PreLive);
   }
   if (BlockCount == 3u) {
     ColdIR2BExportResult Res = LowerPreRAToCIR3Impl<false>(IR, Input, Blocks, BlockCount, 0u, nullptr, nullptr, MaxScanSsaId);
@@ -777,7 +832,8 @@ template<bool AllowMultiBlock>
     size_t BlockIdx,
     Cir4SharedState* Shared,
     Cir4BlockOut* OutBlk,
-    uint32_t MaxScanSsaId) {
+    uint32_t MaxScanSsaId,
+    SingleBlockPreScan* PreLive) {
   auto FindBlock = [&](uint32_t ID) -> std::optional<FEXCore::IR::Ref> {
     for (size_t i = 0u; i < BlockCount; ++i) if (Blocks[i].ID == ID) return Blocks[i].Node;
     return std::nullopt;
@@ -789,7 +845,8 @@ template<bool AllowMultiBlock>
 
   // Dedicated dynamic SSA temp-slot allocator strictly disjoint from guest GPRs 0..15.
   // All tracking structures live on the stack (zero heap allocations on decline).
-  Cir4SharedState LocalShared;
+  struct EmptyShared {};
+  [[maybe_unused]] std::conditional_t<AllowMultiBlock, EmptyShared, Cir4SharedState> LocalShared;
   Cir4SharedState& St = [&]() noexcept -> Cir4SharedState& {
     if constexpr (AllowMultiBlock) {
       return *Shared;
@@ -837,16 +894,16 @@ template<bool AllowMultiBlock>
     return Id < kMaxFastSSA && ((RspDerivedNodeBits[Id >> 6] & (1ULL << (Id & 63u))) != 0ULL);
   };
 
-  // Stack-only liveness for dead GPR/Vec temp recycling inside LowerPreRAToCIR3Impl
-  // (only zeroes up to MaxScanSsaId+1 entries instead of all 1024 B on small CIR3 hits!).
+  // Stack-only liveness for dead GPR/Vec temp recycling inside LowerPreRAToCIR3Impl.
+  // Single-block CIR3 hits reuse PreLive from the pre-scan pass to skip the 2nd IR walk.
   uint16_t LastUseOpIdx[kMaxFastSSA];
-  const uint32_t ClearSsaCount = (MaxScanSsaId < kMaxFastSSA) ? (MaxScanSsaId + 1u) : kMaxFastSSA;
-  std::fill_n(LastUseOpIdx, ClearSsaCount, uint16_t{0u});
   uint16_t FirstGprWriteOpIdx[kGuestGPRCount];
   uint16_t FirstVecWriteOpIdx[kGuestXmmCount];
-  for (uint32_t r = 0u; r < kGuestGPRCount; ++r) FirstGprWriteOpIdx[r] = 0xffffu;
-  for (uint32_t v = 0u; v < kGuestXmmCount; ++v) FirstVecWriteOpIdx[v] = 0xffffu;
-  {
+  if (AllowMultiBlock || !PreLive) {
+    const uint32_t ClearSsaCount = (MaxScanSsaId < kMaxFastSSA) ? (MaxScanSsaId + 1u) : kMaxFastSSA;
+    std::fill_n(LastUseOpIdx, ClearSsaCount, uint16_t{0u});
+    for (uint32_t r = 0u; r < kGuestGPRCount; ++r) FirstGprWriteOpIdx[r] = 0xffffu;
+    for (uint32_t v = 0u; v < kGuestXmmCount; ++v) FirstVecWriteOpIdx[v] = 0xffffu;
     uint16_t ScanIdx = 0u;
     for (auto [CN, IROp] : IR.GetCode(Blocks[BlockIdx].Node)) {
       ++ScanIdx;
@@ -901,6 +958,27 @@ template<bool AllowMultiBlock>
       }
     }
   }
+  const uint16_t* EffFirstGprWrite = (!AllowMultiBlock && PreLive) ? PreLive->FirstGprWriteOpIdx : FirstGprWriteOpIdx;
+  const uint16_t* EffFirstVecWrite = (!AllowMultiBlock && PreLive) ? PreLive->FirstVecWriteOpIdx : FirstVecWriteOpIdx;
+  auto GetLastUse = [&](uint32_t Id) noexcept -> uint16_t {
+    if constexpr (!AllowMultiBlock) {
+      if (PreLive) {
+        return ((PreLive->LastUseValid[Id >> 6] & (1ULL << (Id & 63u))) != 0ULL)
+                   ? PreLive->LastUseOpIdx[Id]
+                   : uint16_t{0u};
+      }
+    }
+    return LastUseOpIdx[Id];
+  };
+  auto ClearLastUse = [&](uint32_t Id) noexcept {
+    if constexpr (!AllowMultiBlock) {
+      if (PreLive) {
+        PreLive->LastUseValid[Id >> 6] &= ~(1ULL << (Id & 63u));
+        return;
+      }
+    }
+    LastUseOpIdx[Id] = 0u;
+  };
 
   auto& FreeGprTempMask = St.FreeGprTempMask;
   auto& GprSlotRefCount = St.GprSlotRefCount;
@@ -1282,14 +1360,16 @@ template<bool AllowMultiBlock>
   uint16_t GprWrittenBeforeMask = 0u;
   uint16_t VecWrittenBeforeMask = 0u;
   auto CanAliasGprRead = [&](uint32_t Id, uint8_t Reg, uint8_t W) noexcept -> bool {
-    return W == 8u && Reg < kGuestGPRCount && Id < kMaxFastSSA &&
+    const uint16_t LU = (Id < kMaxFastSSA) ? GetLastUse(Id) : uint16_t{0u};
+    return W == 8u && Reg < kGuestGPRCount &&
            ((GprWrittenBeforeMask & (1u << Reg)) == 0u) &&
-           LastUseOpIdx[Id] > 0u && LastUseOpIdx[Id] < FirstGprWriteOpIdx[Reg];
+           LU > 0u && LU < EffFirstGprWrite[Reg];
   };
   auto CanAliasVecRead = [&](uint32_t Id, uint8_t Xmm) noexcept -> bool {
-    return Xmm < kGuestXmmCount && Id < kMaxFastSSA &&
+    const uint16_t LU = (Id < kMaxFastSSA) ? GetLastUse(Id) : uint16_t{0u};
+    return Xmm < kGuestXmmCount &&
            ((VecWrittenBeforeMask & (1u << Xmm)) == 0u) &&
-           LastUseOpIdx[Id] > 0u && LastUseOpIdx[Id] < FirstVecWriteOpIdx[Xmm];
+           LU > 0u && LU < EffFirstVecWrite[Xmm];
   };
   auto IsFusableGprProducer = [](Cir3Op Op) noexcept -> bool {
     switch (Op) {
@@ -1441,7 +1521,7 @@ template<bool AllowMultiBlock>
     if (!Src) return false;
     if (*Src == ArchDst) return true;
     const auto SrcId = NodeIdOf(Val);
-    if (!SrcId || *SrcId >= kMaxFastSSA || LastUseOpIdx[*SrcId] != CurOpIdx ||
+    if (!SrcId || *SrcId >= kMaxFastSSA || GetLastUse(*SrcId) != CurOpIdx ||
         *Src < kCir3VecTempBase || Records.Count == 0u) {
       return false;
     }
@@ -1498,7 +1578,7 @@ template<bool AllowMultiBlock>
     }
     const auto SrcId = NodeIdOf(Val);
     if (ArchDst == kGuestRspSlot || !SrcId || *SrcId >= kMaxFastSSA ||
-        LastUseOpIdx[*SrcId] != CurOpIdx || !IsTempSlot(*Src) ||
+        GetLastUse(*SrcId) != CurOpIdx || !IsTempSlot(*Src) ||
         GprSlotRefCount[*Src] != 1u || GprSlotPinned[*Src] != 0u ||
         ((RspDerivedSlotMask & (1ULL << *Src)) != 0ULL) ||
         ((RspCopySlotMask & (1ULL << *Src)) != 0ULL) ||
@@ -2387,7 +2467,7 @@ template<bool AllowMultiBlock>
         if (!Src) return Reject(Input.EntryRIP, "undef_ssa_operand", "RMWHandle");
         const auto SrcId = NodeIdOf(H->Value);
         if (IsTempSlot(*Src) && SrcId && *SrcId < kMaxFastSSA &&
-            LastUseOpIdx[*SrcId] == CurOpIdx && GprSlotRefCount[*Src] == 1u &&
+            GetLastUse(*SrcId) == CurOpIdx && GprSlotRefCount[*Src] == 1u &&
             GprSlotPinned[*Src] == 0u) {
           SetSlot(IR.GetID(CN).Value, *Src);
           GprSlotPinned[*Src] = 1u;
@@ -2429,7 +2509,7 @@ template<bool AllowMultiBlock>
       SetSlot(IR.GetID(CN).Value, *ValDst);
       const uint32_t PopNodeId = IR.GetID(CN).Value;
       const bool PopValIsShared = (*ValDst == *Addr) ||
-          (PopNodeId < kMaxFastSSA && LastUseOpIdx[PopNodeId] != 0u);
+          (PopNodeId < kMaxFastSSA && GetLastUse(PopNodeId) != 0u);
       if (PopValIsShared) GprSlotPinned[*ValDst] = 1u;
       GprSlotPinned[*Addr] = 1u;
       // Match MemoryOps.cpp:3301-3302: load [InoutAddr] into OutValue, then
@@ -6367,9 +6447,6 @@ template<bool AllowMultiBlock>
       }
       const auto Target = TryResolveConst(IR, E->NewRIP, Input.EntryRIP);
       if (!Target) {
-        if constexpr (!AllowMultiBlock) {
-          return Reject(Input.EntryRIP, "indirect_exit_unsupported", "ExitFunction");
-        }
         if (PendingStoreRip) {
           return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
         }
@@ -6411,7 +6488,7 @@ template<bool AllowMultiBlock>
           VecSlotValid[Id >> 6] &= ~(1ULL << (Id & 63u));
           FreeVecTempMask |= static_cast<uint8_t>(1u << (Slot - kCir3VecTempBase));
         }
-        LastUseOpIdx[Id] = 0u;
+        ClearLastUse(Id);
         return;
       }
       if (HasSlot(Id)) {
@@ -6430,7 +6507,7 @@ template<bool AllowMultiBlock>
           GprSlotRefCount[Slot] = 0u;
           FreeGprTempMask |= (1ULL << Slot);
         }
-        LastUseOpIdx[Id] = 0u;
+        ClearLastUse(Id);
       }
     };
     if constexpr (!AllowMultiBlock) {
@@ -6439,13 +6516,13 @@ template<bool AllowMultiBlock>
         const auto& Arg = IROp->Args[A];
         if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
           const uint32_t ArgId = Arg.ID().Value;
-          if (ArgId < kMaxFastSSA && LastUseOpIdx[ArgId] == CurOpIdx) {
+          if (ArgId < kMaxFastSSA && GetLastUse(ArgId) == CurOpIdx) {
             TryRecycleId(ArgId);
           }
         }
       }
       const uint32_t DefId = IR.GetID(CN).Value;
-      if (DefId < kMaxFastSSA && LastUseOpIdx[DefId] == 0u) {
+      if (DefId < kMaxFastSSA && GetLastUse(DefId) == 0u) {
         TryRecycleId(DefId);
       }
     }
@@ -6515,7 +6592,8 @@ template<bool AllowMultiBlock>
       }
       return false;
     };
-    uint8_t Dropped1[kCir3MaxRecords]{};
+    uint8_t Dropped1[kCir3MaxRecords];
+    std::memset(Dropped1, 0, PassEndInit);
     // 1a) Fuse standalone StorePF(t) onto earlier DiscardDst Add/Sub with matching producer.
     if (AnyStorePfOrAf) for (size_t i = 0u; i < PassEndInit; ++i) {
       if (Dropped1[i]) continue;
@@ -6850,7 +6928,8 @@ template<bool AllowMultiBlock>
       }
       return false;
     };
-    uint8_t Dropped3[kCir3MaxRecords]{};
+    uint8_t Dropped3[kCir3MaxRecords];
+    std::memset(Dropped3, 0, Records.Count);
     for (size_t j = 1u; j < Records.Count; ++j) {
       if (Dropped3[j]) continue;
       const Cir3Record& C = Records.Data[j];
