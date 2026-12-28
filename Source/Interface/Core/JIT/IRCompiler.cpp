@@ -10287,7 +10287,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   }
   DirtyRegisters = AllDirtyRegisters;
-  auto RawBackedgeTargets = NeedsLoopBudgetCheck;
+  thread_local fextl::vector<uint8_t> RawBackedgeTargets;
+  RawBackedgeTargets.assign(NeedsLoopBudgetCheck.begin(), NeedsLoopBudgetCheck.end());
   const bool AnyRawInteriorBackedge =
     std::any_of(NeedsLoopBudgetCheck.begin() + 1, NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
   if (EntryPointTargets.size() <= 4) {
@@ -11205,7 +11206,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           BestSucc = MaxPathFrom[TargetIdx];
         }
       };
-      for (auto [CodeNode, IROp] : IR.GetCode(Blocks[I].Node)) {
+      for (auto [CodeNode, IROp] : BlockFullOps(I)) {
         if (IROp->Op == IR::IROps::OP_JUMP) {
           HasExplicitTerm = true;
           const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
@@ -11318,7 +11319,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           BestSucc = MaxPathFromHeader[TargetIdx];
         }
       };
-      for (auto [CodeNode, IROp] : IR.GetCode(Blocks[I].Node)) {
+      for (auto [CodeNode, IROp] : BlockFullOps(I)) {
         if (IROp->Op == IR::IROps::OP_JUMP) {
           HasExplicitTerm = true;
           const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
@@ -11947,7 +11948,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     UseBlockLabels && !LoopStartsAtEntry && GuestEntries.size() > 1 && NeedsLoopBudgetCheck[0] && !HasInteriorBackedge;
   const bool UseDispatchTable = UseBlockLabels && !LoopStartsAtEntry && !SingleLoopHeaderMultiEntry;
   const bool UseBlock0FastDispatch = UseDispatchTable && (NeedsLoopBudgetCheck[0] || (GuestEntries.size() == 1 && EntryBlockIndex == 0));
-  auto DispatchableBlock = RawBackedgeTargets;
+  thread_local fextl::vector<uint8_t> DispatchableBlock;
+  DispatchableBlock.assign(RawBackedgeTargets.begin(), RawBackedgeTargets.end());
   DispatchableBlock[EntryBlockIndex] = true;
   for (const auto& Target : EntryPointTargets) {
     DispatchableBlock[Target.BlockIndex] = true;
@@ -14705,7 +14707,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         Groups.clear();
       };
-      for (auto [ScanNode, ScanOp] : IR.GetCode(Block.Node)) {
+      for (auto [ScanNode, ScanOp] : BlockFullOps(BlockIndex)) {
         if (ScanOp->Op == IR::IROps::OP_GUESTOPCODE) {
           FlushGroups();
           continue;
@@ -14843,7 +14845,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         PendingLoadPairSafe = false;
       };
 
-      for (auto [ScanNode, ScanOp] : IR.GetCode(Block.Node)) {
+      for (auto [ScanNode, ScanOp] : BlockFullOps(BlockIndex)) {
         if (ScanOp->Op == IR::IROps::OP_GUESTOPCODE) {
           ResetMaskedWindow();
           continue;
@@ -21355,7 +21357,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
       SystemImports.UseMem32Table32));
   }
-  auto Body = Function.FinishAndTake();
+  const auto BodyView = Function.Finish();
+  fextl::vector<uint8_t> Body(BodyView.Data, BodyView.Data + BodyView.Size);
   if (PhaseProf) {
     // IrEmitLoopNs = total CompileWasm64IR minus IrSetupAndScanNs minus IrBlockPrePassNs
     // (handled cleanly by subtracting from total elapsed here via a per-call snapshot?
@@ -21366,7 +21369,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     (void)PreSum;
     PhaseProf->IrEmitLoopNs += TotalIr;
   }
-  auto BranchHints = Function.TakeBranchHints();
+  const auto BranchHintSpan = Function.GetBranchHints();
+  fextl::vector<CodeEmitter::BranchHint> BranchHints(BranchHintSpan.begin(), BranchHintSpan.end());
   Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
   return Wasm64IRCompileResult {
     .FunctionBody = std::move(Body),

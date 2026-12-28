@@ -335,6 +335,15 @@ public:
     Len = 0;
   }
 
+  void ShrinkIfExceeds(size_t MaxCap) {
+    if (__builtin_expect(Cap > MaxCap, 0)) {
+      fextl::vector<uint8_t>().swap(Data);
+      Buf = nullptr;
+      Len = 0;
+      Cap = 0;
+    }
+  }
+
   fextl::vector<uint8_t> TakeData() {
     Data.resize(Len);
     Buf = nullptr;

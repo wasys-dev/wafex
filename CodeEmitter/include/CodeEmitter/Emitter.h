@@ -119,22 +119,25 @@ class FunctionEmitter {
 public:
   enum class LocalLayout { Declared, FirstUse };
 
-  FunctionEmitter() = default;
+  FunctionEmitter() {
+    LocalReadAlias.fill(UINT32_MAX);
+  }
 
   FunctionEmitter(fextl::vector<ValType> Params, fextl::vector<ValType> Locals = {},
                   LocalLayout Layout = LocalLayout::Declared, uint32_t MaxRelocatedCallIndex = 127,
-                  size_t InitialBodyReserve = 0) {
+                  size_t InitialBodyReserve = 0)
+    : FunctionEmitter() {
     Reset(Params.size(), Locals, Layout, MaxRelocatedCallIndex, InitialBodyReserve);
   }
 
   void Reset(size_t ParamCount, const fextl::vector<ValType>& Locals,
              LocalLayout Layout = LocalLayout::Declared, uint32_t MaxRelocatedCallIndex = 127,
              size_t InitialBodyReserve = 0) {
-    LocalMap.clear();
     UsedTypes.clear();
     BranchHints.clear();
     ZExtFrames.clear();
     Body.Clear();
+    Body.ShrinkIfExceeds(131072);
     NumParams = static_cast<uint32_t>(ParamCount);
     IsFirstUseLayout = false;
     ControlDepth = 0;
@@ -146,8 +149,7 @@ public:
     LastZeroConstEnd = 0;
     Wrap32Aliases = {};
     Wrap32AliasNext = 0;
-    LocalReadAlias.fill(UINT32_MAX);
-    ActiveReadAliasMask = 0;
+    ClearAllLocalReadAliases();
     ConsumeDeadLocal = UINT32_MAX;
     ZExt32Locals = 0;
     ZExt32Reachable = true;
@@ -215,12 +217,35 @@ public:
       // The IR allocator names the whole register file. Keep its numbering
       // outside the emitter, but allocate only referenced Wasm locals.
       IsFirstUseLayout = true;
-      LocalMap.reserve(Locals.size());
-      for (const auto Type : Locals) {
-        LocalMap.push_back({Type, UINT32_MAX});
+      const bool CacheHit =
+        LocalMapMatchesCache &&
+        Locals.size() == CachedLocals.size() &&
+        (Locals.empty() ||
+         std::memcmp(Locals.data(), CachedLocals.data(), Locals.size() * sizeof(ValType)) == 0);
+      if (CacheHit) {
+        for (const uint32_t Slot : UsedLocalSlots) {
+          if (Slot < LocalMap.size()) {
+            LocalMap[Slot].Index = UINT32_MAX;
+          }
+        }
+        if (LocalMap.size() > Locals.size()) {
+          LocalMap.resize(Locals.size());
+        }
+      } else {
+        LocalMap.clear();
+        LocalMap.reserve(Locals.size());
+        for (const auto Type : Locals) {
+          LocalMap.push_back({Type, UINT32_MAX});
+        }
+        CachedLocals.assign(Locals.begin(), Locals.end());
+        LocalMapMatchesCache = true;
       }
+      UsedLocalSlots.clear();
       return;
     }
+    LocalMapMatchesCache = false;
+    LocalMap.clear();
+    UsedLocalSlots.clear();
     EmitLocalDeclarations(Body, Locals);
   }
 
@@ -281,6 +306,7 @@ private:
     if (Local.Index == UINT32_MAX) {
       Local.Index = NumParams + static_cast<uint32_t>(UsedTypes.size());
       UsedTypes.push_back(Local.Type);
+      UsedLocalSlots.push_back(Index - NumParams);
     }
     return Local.Index;
   }
@@ -2870,6 +2896,9 @@ private:
     uint32_t Index;
   };
   fextl::vector<LocalMapping> LocalMap;
+  fextl::vector<ValType> CachedLocals;
+  fextl::vector<uint32_t> UsedLocalSlots;
+  bool LocalMapMatchesCache = false;
   fextl::vector<ValType> UsedTypes;
   fextl::vector<BranchHint> BranchHints;
   CodeBuffer Body;
