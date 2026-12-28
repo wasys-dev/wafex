@@ -158,6 +158,12 @@ struct CapturedIRListSnapshot {
   uint8_t PrecomputeRebindPolicyMask(uint64_t ExpectedEntryPC,
                                      bool AllowExact64Call,
                                      bool HasPage2 = false) noexcept;
+  // Direct IRListView overload avoiding RestoreIRListView() on cold Store (Z3 W444).
+  [[nodiscard]] static uint8_t ComputeRebindPolicyMaskFromView(
+      const FEXCore::IR::IRListView& IRView,
+      uint64_t ExpectedEntryPC,
+      bool AllowExact64Call,
+      bool HasPage2 = false) noexcept;
 
   // Restore an IRListView backed strictly by this snapshot's owned buffers.
   // Caller must ensure IsValid() is true and keep *this alive while using the view.
@@ -438,6 +444,11 @@ public:
       ColdFrontendSnapshotMeta& OutMeta,
       ReuseRejectReason& OutReason,
       const FrontendPCRebindPolicy* Policy = nullptr);
+  // Opt-in toggle to disable diff-PC indexing (rebindability analysis +
+  // ContentIndex_ + Prefix4Index_ + RawPrefix*Bloom_) for same-PC-only sessions
+  // (e.g. mode=3) so cold stores pay zero diff-PC overhead (Z3 W444).
+  void SetEnableDiffPCIndex(bool Enable) noexcept { EnableDiffPCIndex_ = Enable; }
+  [[nodiscard]] bool EnableDiffPCIndex() const noexcept { return EnableDiffPCIndex_; }
   [[nodiscard]] size_t ContentIndexTableSize() const noexcept { return ContentIndex_.size(); }
   [[nodiscard]] size_t PrefixIndexTableSize() const noexcept { return Prefix4Index_.size(); }
 
@@ -578,6 +589,7 @@ private:
     uint64_t Page2BytesHash {0};
     uint64_t ContentHash {0};
     uint64_t Prefix4Hash {0};
+    uint64_t RawPrefixHash {0}; // Cached raw tier prefix hash (eliminates double-hash on Store/Rebuild, Z3 W444).
     uint32_t Prefix4Bytes {0};
     uint8_t EntryByteLen {0}; // min(PostBytes, 16) for tiered blind lookup.
     uint8_t PrefixTier {0};   // 0=1..3B, 1=4..7B, 2=8..15B, 3=>=16B
@@ -645,6 +657,7 @@ private:
   uint32_t TierCounts_[4] {};
   uint8_t ActiveLenClasses_ {0};     // bit 0=short, 1=P4, 2=P8, 3=P16.
   bool PageBloomSaturated_ {false};
+  bool EnableDiffPCIndex_ {true};
   std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).
   std::vector<uint32_t> PcIndex_ {}; // Flat power-of-2 open-addressed EntryPC index.
   std::vector<uint32_t> ContentIndex_ {}; // Secondary (BytesHash+Span+Mode) index for PC-rebindable entries.
