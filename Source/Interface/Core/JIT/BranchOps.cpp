@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "CompilePhaseProfile.h"
 #include "IRCompiler.h"
 #include "FastSyscallGate.h"
 #include "Interface/Core/Runtime/FastSyscallContext.h"
@@ -2263,6 +2264,8 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   Function.LocalGet(WasmStateParameter);
   Function.LocalGet(WasmScratchLocal1);
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
+  auto* W530Prof = ActiveCompilePhaseProfile();
+  const uint64_t W530TailT0 = W530Prof ? PhaseProfileNowNs() : 0;
   EmitTailExitSequence(Function, PreferInlineTailExit ? ExitDirtyRegisters : DirtyRegisters,
                        SystemImports, ImportTracker, WritesCsIdx,
                        GuestAddressSize == IR::OpSize::i64Bit,
@@ -2270,6 +2273,10 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
                        GuestEntry, SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, FastMem,
                        Exit->Hint == IR::BranchHint::Return, nullptr, PrivateGlobalMIC,
                        Exit->Hint == IR::BranchHint::Call);
+  if (W530Prof) {
+    W530Prof->W530TailSeqNs += PhaseProfileNowNs() - W530TailT0;
+    ++W530Prof->W530TailSeqCnt;
+  }
   SawTerminator = true;
   return;
 }

@@ -1140,6 +1140,21 @@ int main() {
             Tag, BlkHdr / 1e6, P.IrEmitOpLoopNs / 1e6, P.IrEmitEpilogueNs / 1e6,
             P.IrEmitHelpersNs / 1e6, P.IrEmitFinishNs / 1e6);
         std::printf(
+            "REAL_ELF_W530_SUB tag=%s exitfn=%.2f(%llu) tailseq=%.2f(%llu) condj=%.2f(%llu) jmp=%.2f(%llu) "
+            "sel=%.2f(%llu) ldreg=%.2f(%llu) streg=%.2f(%llu) copy=%.2f(%llu) mem=%.2f(%llu) alu=%.2f(%llu) oth=%.2f(%llu)\n",
+            Tag,
+            P.W530ExitFnNs / 1e6, (unsigned long long)P.W530ExitFnCnt,
+            P.W530TailSeqNs / 1e6, (unsigned long long)P.W530TailSeqCnt,
+            P.W530CondJmpNs / 1e6, (unsigned long long)P.W530CondJmpCnt,
+            P.W530JmpNs / 1e6, (unsigned long long)P.W530JmpCnt,
+            P.W530SelNs / 1e6, (unsigned long long)P.W530SelCnt,
+            P.W530LoadRegNs / 1e6, (unsigned long long)P.W530LoadRegCnt,
+            P.W530StoreRegNs / 1e6, (unsigned long long)P.W530StoreRegCnt,
+            P.W530CopyNs / 1e6, (unsigned long long)P.W530CopyCnt,
+            P.W530MemNs / 1e6, (unsigned long long)P.W530MemCnt,
+            P.W530AluNs / 1e6, (unsigned long long)P.W530AluCnt,
+            P.W530OtherNs / 1e6, (unsigned long long)P.W530OtherCnt);
+        std::printf(
             "REAL_ELF_PASSES tag=%s x87=%.2f vec=%.2f memeff=%.2f smc=%.2f localctx=%.2f "
             "deadflagalu=%.2f alg=%.2f flagsel=%.2f ctxacc=%.2f\n",
             Tag,

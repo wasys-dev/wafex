@@ -48,6 +48,18 @@ struct CompilePhaseProfile {
   uint64_t IrEmitEpilogueNs {0};
   uint64_t IrEmitHelpersNs {0};
   uint64_t IrEmitFinishNs {0};
+  // Temporary W530 op_loop sub-profile:
+  uint64_t W530ExitFnNs {0}, W530ExitFnCnt {0};
+  uint64_t W530TailSeqNs {0}, W530TailSeqCnt {0};
+  uint64_t W530CondJmpNs {0}, W530CondJmpCnt {0};
+  uint64_t W530JmpNs {0}, W530JmpCnt {0};
+  uint64_t W530SelNs {0}, W530SelCnt {0};
+  uint64_t W530LoadRegNs {0}, W530LoadRegCnt {0};
+  uint64_t W530StoreRegNs {0}, W530StoreRegCnt {0};
+  uint64_t W530CopyNs {0}, W530CopyCnt {0};
+  uint64_t W530MemNs {0}, W530MemCnt {0};
+  uint64_t W530AluNs {0}, W530AluCnt {0};
+  uint64_t W530OtherNs {0}, W530OtherCnt {0};
 };
 
 CompilePhaseProfile* ActiveCompilePhaseProfile() noexcept;

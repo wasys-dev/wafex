@@ -20851,7 +20851,58 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
       }
+      const uint64_t W530T0 = PhaseProf ? PhaseProfileNowNs() : 0;
       const bool KeepGoing = EmitBlockOp(Idx, CodeNode, IROp);
+      if (PhaseProf) {
+        const uint64_t D = PhaseProfileNowNs() - W530T0;
+        switch (IROp->Op) {
+        case IR::IROps::OP_EXITFUNCTION: PhaseProf->W530ExitFnNs += D; ++PhaseProf->W530ExitFnCnt; break;
+        case IR::IROps::OP_CONDJUMP: PhaseProf->W530CondJmpNs += D; ++PhaseProf->W530CondJmpCnt; break;
+        case IR::IROps::OP_JUMP: PhaseProf->W530JmpNs += D; ++PhaseProf->W530JmpCnt; break;
+        case IR::IROps::OP_SELECT:
+        case IR::IROps::OP_NZCVSELECT:
+        case IR::IROps::OP_NZCVSELECTINCREMENT: PhaseProf->W530SelNs += D; ++PhaseProf->W530SelCnt; break;
+        case IR::IROps::OP_LOADREGISTER: PhaseProf->W530LoadRegNs += D; ++PhaseProf->W530LoadRegCnt; break;
+        case IR::IROps::OP_STOREREGISTER: PhaseProf->W530StoreRegNs += D; ++PhaseProf->W530StoreRegCnt; break;
+        case IR::IROps::OP_COPY: PhaseProf->W530CopyNs += D; ++PhaseProf->W530CopyCnt; break;
+        case IR::IROps::OP_LOADMEM:
+        case IR::IROps::OP_WASMLOADMEM:
+        case IR::IROps::OP_LOADMEMTSO:
+        case IR::IROps::OP_WASMLOADMEMTSO:
+        case IR::IROps::OP_STOREMEM:
+        case IR::IROps::OP_STOREMEMTSO:
+        case IR::IROps::OP_LOADMEMPAIR:
+        case IR::IROps::OP_STOREMEMPAIR:
+        case IR::IROps::OP_PUSH:
+        case IR::IROps::OP_POP:
+        case IR::IROps::OP_PUSHTWO:
+        case IR::IROps::OP_POPTWO: PhaseProf->W530MemNs += D; ++PhaseProf->W530MemCnt; break;
+        case IR::IROps::OP_ADD:
+        case IR::IROps::OP_SUB:
+        case IR::IROps::OP_MUL:
+        case IR::IROps::OP_AND:
+        case IR::IROps::OP_OR:
+        case IR::IROps::OP_XOR:
+        case IR::IROps::OP_NOT:
+        case IR::IROps::OP_NEG:
+        case IR::IROps::OP_LSHL:
+        case IR::IROps::OP_LSHR:
+        case IR::IROps::OP_ASHR:
+        case IR::IROps::OP_ROR:
+        case IR::IROps::OP_BFE:
+        case IR::IROps::OP_SBFE:
+        case IR::IROps::OP_ADDWITHFLAGS:
+        case IR::IROps::OP_SUBWITHFLAGS:
+        case IR::IROps::OP_ANDWITHFLAGS:
+        case IR::IROps::OP_ADDNZCV:
+        case IR::IROps::OP_SUBNZCV:
+        case IR::IROps::OP_TESTNZ:
+        case IR::IROps::OP_TESTZ:
+        case IR::IROps::OP_ADDSHIFT:
+        case IR::IROps::OP_SUBSHIFT: PhaseProf->W530AluNs += D; ++PhaseProf->W530AluCnt; break;
+        default: PhaseProf->W530OtherNs += D; ++PhaseProf->W530OtherCnt; break;
+        }
+      }
       ClearPendingColdReload(CodeNode, IROp);
       if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid || Context.CachedPageBaseValid) {
         bool InvalidateAll = false;
