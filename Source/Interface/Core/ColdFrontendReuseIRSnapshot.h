@@ -479,6 +479,7 @@ public:
   static constexpr uint32_t kPortableBatchVersion = 1U;
   static constexpr uint32_t kPortableEntryMagic = 0x45495243U;   // "CRIE"
   static constexpr uint32_t kPortableFlagZeroSkip = 1U << 0;     // Lossless 8-byte bitmask zero-skip.
+  static constexpr uint32_t kPortableFlagLZ = 1U << 1;           // Lossless byte-oriented LZ77 (Z3 W451).
   static constexpr uint32_t kMaxPortableBatchEntries = 16384U;
 
   [[nodiscard]] bool ExportBatch(std::vector<uint8_t>& OutBlob) const;

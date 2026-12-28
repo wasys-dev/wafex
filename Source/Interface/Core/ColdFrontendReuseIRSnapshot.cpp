@@ -1227,13 +1227,27 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
             continue;
           }
         }
+        // A real x86 `ret` (BranchHint::Return) pops its target from guest stack
+        // memory [rsp]. In Post-RA IR, PhysicalRegister(Node) returns Invalid
+        // for LoadMem, so an earlier OP_CONSTANT (e.g. `movl $1, (%rdx); ret`)
+        // that shared the same physical register ID leaves a stale IsConst bit
+        // in RegConsts (Z3 W450: 14/14 real-ELF ExitTargetUnproven rejects).
+        // Still fail closed if `ret`'s target chases directly to a constant op.
+        if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
+          if (!TargetRef.IsImmediate()) {
+            const auto* TH = IRView.GetOp<FEXCore::IR::IROp_Header>(TargetRef);
+            if (!TH || IsConstantOp(TH->Op)) {
+              return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
+            }
+          }
+          ++Rep.NumReturnExits;
+          continue;
+        }
         // Fail closed on ANY constant-proven exit target (e.g., movabs rax, imm; jmp rax).
         if (WrapperIsKnownConst(Exit->NewRIP)) {
           return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
         }
-        if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
-          ++Rep.NumReturnExits;
-        } else if (Exit->Hint == FEXCore::IR::BranchHint::None) {
+        if (Exit->Hint == FEXCore::IR::BranchHint::None) {
           ++Rep.NumIndirectExits;
         } else {
           return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
@@ -3620,6 +3634,132 @@ bool ColdProbeFallbackReuseSession::ExportBatchSince(uint64_t SinceSeq,
   return true;
 }
 
+namespace {
+void CompressZeroSkip8(const uint8_t* Src, size_t SrcLen, std::vector<uint8_t>& OutPayload) {
+  OutPayload.clear();
+  OutPayload.reserve(sizeof(uint64_t) + ((SrcLen + 7U) / 8U) * 9U);
+  OutPayload.resize(sizeof(uint64_t));
+  const uint64_t RawLen64 = static_cast<uint64_t>(SrcLen);
+  std::memcpy(OutPayload.data(), &RawLen64, sizeof(RawLen64));
+  size_t Pos = 0U;
+  while (Pos < SrcLen) {
+    const size_t Group = (SrcLen - Pos < 8U) ? (SrcLen - Pos) : 8U;
+    uint8_t Mask = 0U;
+    uint8_t NonZero[8];
+    size_t NzCount = 0U;
+    for (size_t I = 0U; I < Group; ++I) {
+      const uint8_t B = Src[Pos + I];
+      if (B != 0U) {
+        Mask |= static_cast<uint8_t>(1U << I);
+        NonZero[NzCount++] = B;
+      }
+    }
+    OutPayload.push_back(Mask);
+    for (size_t I = 0U; I < NzCount; ++I) {
+      OutPayload.push_back(NonZero[I]);
+    }
+    Pos += Group;
+  }
+}
+
+void FlushLZLiterals(const uint8_t* Src, size_t Start, size_t End, std::vector<uint8_t>& Out) {
+  size_t Cur = Start;
+  while (Cur < End) {
+    const size_t Chunk = (End - Cur > 128U) ? 128U : (End - Cur);
+    Out.push_back(static_cast<uint8_t>(Chunk - 1U));
+    Out.insert(Out.end(), Src + Cur, Src + Cur + Chunk);
+    Cur += Chunk;
+  }
+}
+
+void CompressLZ77(const uint8_t* Src, size_t SrcLen, std::vector<uint8_t>& OutPayload) {
+  // Fast MIT-clean byte-oriented LZ77: 16K hash table, 65535B window,
+  // min_match=4, max_match=131, literals 1..128 (Z3 W451).
+  OutPayload.clear();
+  OutPayload.reserve(sizeof(uint64_t) + SrcLen / 2U + 64U);
+  OutPayload.resize(sizeof(uint64_t));
+  const uint64_t RawLen64 = static_cast<uint64_t>(SrcLen);
+  std::memcpy(OutPayload.data(), &RawLen64, sizeof(RawLen64));
+  if (SrcLen == 0U) {
+    return;
+  }
+  constexpr uint32_t kInvalid = 0xFFFFFFFFU;
+  constexpr uint32_t kHashSize = 16384U;
+  std::vector<uint32_t> Table(kHashSize, kInvalid);
+  auto Hash4 = [](const uint8_t* P) noexcept -> uint32_t {
+    uint32_t V = 0U;
+    std::memcpy(&V, P, 4U);
+    return ((V * 2654435761U) >> 18) & (kHashSize - 1U);
+  };
+  size_t Pos = 0U;
+  size_t LitStart = 0U;
+  const size_t Limit = (SrcLen >= 4U) ? (SrcLen - 3U) : 0U;
+  while (Pos < Limit) {
+    const uint32_t H = Hash4(Src + Pos);
+    const uint32_t Prev = Table[H];
+    Table[H] = static_cast<uint32_t>(Pos);
+    if (Prev != kInvalid && (Pos - Prev) > 0U && (Pos - Prev) <= 65535U) {
+      size_t MaxLen = SrcLen - Pos;
+      if (MaxLen > 131U) { MaxLen = 131U; }
+      size_t MatchLen = 0U;
+      while (MatchLen < MaxLen && Src[Prev + MatchLen] == Src[Pos + MatchLen]) {
+        ++MatchLen;
+      }
+      if (MatchLen >= 4U) {
+        FlushLZLiterals(Src, LitStart, Pos, OutPayload);
+        const uint16_t Dist = static_cast<uint16_t>(Pos - Prev);
+        OutPayload.push_back(static_cast<uint8_t>(0x80U | (MatchLen - 4U)));
+        OutPayload.push_back(static_cast<uint8_t>(Dist & 0xFFU));
+        OutPayload.push_back(static_cast<uint8_t>((Dist >> 8) & 0xFFU));
+        Pos += MatchLen;
+        LitStart = Pos;
+        continue;
+      }
+    }
+    ++Pos;
+  }
+  FlushLZLiterals(Src, LitStart, SrcLen, OutPayload);
+}
+
+bool DecompressLZ77(const uint8_t* In, size_t InSize, size_t RawLen, std::vector<uint8_t>& Out) {
+  Out.clear();
+  Out.resize(RawLen);
+  size_t InPos = sizeof(uint64_t);
+  size_t OutPos = 0U;
+  while (OutPos < RawLen) {
+    if (InPos >= InSize) {
+      return false;
+    }
+    const uint8_t Tag = In[InPos++];
+    if ((Tag & 0x80U) == 0U) {
+      const size_t LitLen = static_cast<size_t>(Tag) + 1U;
+      if (LitLen > InSize - InPos || LitLen > RawLen - OutPos) {
+        return false;
+      }
+      std::memcpy(Out.data() + OutPos, In + InPos, LitLen);
+      InPos += LitLen;
+      OutPos += LitLen;
+    } else {
+      if (InSize - InPos < 2U) {
+        return false;
+      }
+      const size_t MatchLen = static_cast<size_t>(Tag & 0x7FU) + 4U;
+      const size_t Dist = static_cast<size_t>(In[InPos]) |
+                          (static_cast<size_t>(In[InPos + 1U]) << 8);
+      InPos += 2U;
+      if (Dist == 0U || Dist > OutPos || MatchLen > RawLen - OutPos) {
+        return false;
+      }
+      for (size_t K = 0U; K < MatchLen; ++K) {
+        Out[OutPos + K] = Out[OutPos + K - Dist];
+      }
+      OutPos += MatchLen;
+    }
+  }
+  return InPos == InSize;
+}
+} // namespace
+
 bool ColdProbeFallbackReuseSession::ExportBatchCompressedSince(
     uint64_t SinceSeq,
     std::vector<uint8_t>& OutBlob,
@@ -3634,38 +3774,20 @@ bool ColdProbeFallbackReuseSession::ExportBatchCompressedSince(
   const uint8_t* Src = Raw.data() + sizeof(PortableBatchHeader);
   const size_t SrcLen = static_cast<size_t>(BH.TotalBytes);
 
-  // Reserve worst-case: header + 8B raw length + ceil(SrcLen/8)*9.
-  const size_t WorstPayload = sizeof(uint64_t) + ((SrcLen + 7U) / 8U) * 9U;
-  OutBlob.reserve(sizeof(PortableBatchHeader) + WorstPayload);
-  OutBlob.resize(sizeof(PortableBatchHeader) + sizeof(uint64_t));
-  const uint64_t RawLen64 = static_cast<uint64_t>(SrcLen);
-  std::memcpy(OutBlob.data() + sizeof(PortableBatchHeader), &RawLen64, sizeof(RawLen64));
+  std::vector<uint8_t> PayloadZS;
+  std::vector<uint8_t> PayloadLZ;
+  CompressZeroSkip8(Src, SrcLen, PayloadZS);
+  CompressLZ77(Src, SrcLen, PayloadLZ);
+  const bool UseLZ = (PayloadLZ.size() < PayloadZS.size());
+  const auto& Chosen = UseLZ ? PayloadLZ : PayloadZS;
 
-  size_t Pos = 0U;
-  while (Pos < SrcLen) {
-    const size_t Group = (SrcLen - Pos < 8U) ? (SrcLen - Pos) : 8U;
-    uint8_t Mask = 0U;
-    uint8_t NonZero[8];
-    size_t NzCount = 0U;
-    for (size_t I = 0U; I < Group; ++I) {
-      const uint8_t B = Src[Pos + I];
-      if (B != 0U) {
-        Mask |= static_cast<uint8_t>(1U << I);
-        NonZero[NzCount++] = B;
-      }
-    }
-    OutBlob.push_back(Mask);
-    for (size_t I = 0U; I < NzCount; ++I) {
-      OutBlob.push_back(NonZero[I]);
-    }
-    Pos += Group;
-  }
+  OutBlob.resize(sizeof(PortableBatchHeader) + Chosen.size());
+  std::memcpy(OutBlob.data() + sizeof(PortableBatchHeader), Chosen.data(), Chosen.size());
 
-  const size_t CompPayloadLen = OutBlob.size() - sizeof(PortableBatchHeader);
-  BH.Flags = kPortableFlagZeroSkip;
-  BH.TotalBytes = static_cast<uint64_t>(CompPayloadLen);
+  BH.Flags = UseLZ ? kPortableFlagLZ : kPortableFlagZeroSkip;
+  BH.TotalBytes = static_cast<uint64_t>(Chosen.size());
   BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(
-      OutBlob.data() + sizeof(PortableBatchHeader), CompPayloadLen);
+      OutBlob.data() + sizeof(PortableBatchHeader), Chosen.size());
   std::memcpy(OutBlob.data(), &BH, sizeof(BH));
   return true;
 }
@@ -3697,7 +3819,8 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
   PortableBatchHeader BH {};
   std::memcpy(&BH, Data, sizeof(BH));
   if (BH.Magic != kPortableBatchMagic || BH.Version != kPortableBatchVersion ||
-      (BH.Flags & ~kPortableFlagZeroSkip) != 0U || BH.EntryCount > kMaxPortableBatchEntries ||
+      (BH.Flags != 0U && BH.Flags != kPortableFlagZeroSkip && BH.Flags != kPortableFlagLZ) ||
+      BH.EntryCount > kMaxPortableBatchEntries ||
       BH.TotalBytes != static_cast<uint64_t>(Size - sizeof(PortableBatchHeader))) {
     return false;
   }
@@ -3707,11 +3830,12 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     return false;
   }
 
-  // Optional lossless zero-skip decompression with strict bomb/truncation/trailing guards.
+  // Optional lossless decompression (ZeroSkip v1 or LZ77 v1) with strict
+  // bomb/truncation/trailing guards.
   std::vector<uint8_t> DecompBuf;
   const uint8_t* PayloadData = Data + sizeof(PortableBatchHeader);
   size_t PayloadSize = static_cast<size_t>(BH.TotalBytes);
-  if ((BH.Flags & kPortableFlagZeroSkip) != 0U) {
+  if (BH.Flags == kPortableFlagZeroSkip || BH.Flags == kPortableFlagLZ) {
     if (PayloadSize < sizeof(uint64_t)) {
       return false;
     }
@@ -3728,32 +3852,38 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
       return false; // Decompression bomb guard BEFORE allocating!
     }
     const size_t RawLen = static_cast<size_t>(RawLen64);
-    DecompBuf.resize(RawLen);
-    size_t InPos = sizeof(uint64_t);
-    size_t OutPos = 0U;
-    while (OutPos < RawLen) {
-      if (InPos >= PayloadSize) {
-        return false; // Truncated mask byte.
+    if (BH.Flags == kPortableFlagLZ) {
+      if (!DecompressLZ77(PayloadData, PayloadSize, RawLen, DecompBuf)) {
+        return false;
       }
-      const uint8_t Mask = PayloadData[InPos++];
-      const size_t Group = (RawLen - OutPos < 8U) ? (RawLen - OutPos) : 8U;
-      if (Group < 8U && (Mask >> Group) != 0U) {
-        return false; // Non-canonical trailing bits.
+    } else {
+      DecompBuf.resize(RawLen);
+      size_t InPos = sizeof(uint64_t);
+      size_t OutPos = 0U;
+      while (OutPos < RawLen) {
+        if (InPos >= PayloadSize) {
+          return false; // Truncated mask byte.
+        }
+        const uint8_t Mask = PayloadData[InPos++];
+        const size_t Group = (RawLen - OutPos < 8U) ? (RawLen - OutPos) : 8U;
+        if (Group < 8U && (Mask >> Group) != 0U) {
+          return false; // Non-canonical trailing bits.
+        }
+        size_t Need = 0U;
+        for (size_t B = 0U; B < Group; ++B) {
+          Need += static_cast<size_t>((Mask >> B) & 1U);
+        }
+        if (Need > PayloadSize - InPos) {
+          return false; // Truncated data bytes.
+        }
+        for (size_t B = 0U; B < Group; ++B) {
+          DecompBuf[OutPos + B] = ((Mask >> B) & 1U) ? PayloadData[InPos++] : 0U;
+        }
+        OutPos += Group;
       }
-      size_t Need = 0U;
-      for (size_t B = 0U; B < Group; ++B) {
-        Need += static_cast<size_t>((Mask >> B) & 1U);
+      if (InPos != PayloadSize) {
+        return false; // Trailing garbage after stream end.
       }
-      if (Need > PayloadSize - InPos) {
-        return false; // Truncated data bytes.
-      }
-      for (size_t B = 0U; B < Group; ++B) {
-        DecompBuf[OutPos + B] = ((Mask >> B) & 1U) ? PayloadData[InPos++] : 0U;
-      }
-      OutPos += Group;
-    }
-    if (InPos != PayloadSize) {
-      return false; // Trailing garbage after stream end.
     }
     PayloadData = DecompBuf.data();
     PayloadSize = RawLen;

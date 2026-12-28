@@ -1036,14 +1036,14 @@ static inline int wafex_cir_validate_cir4_header(
 }
 
 /* Computes validated guest instruction count for a CIR4 header already checked by
- * wafex_cir_validate_cir4_header(). Rejects any block with guest_insns > 32 or sum == 0. */
+ * wafex_cir_validate_cir4_header(). Rejects any block with guest_insns > 64 or sum == 0. */
 static inline uint32_t wafex_cir4_guest_insns_from_header(
     const uint8_t *b,
     uint8_t nb) {
     uint32_t sum = 0u;
     for (uint8_t i = 0u; i < nb; ++i) {
         const uint32_t bi = (uint32_t)b[(size_t)WAFEX_CIR4_HDR_BYTES + (size_t)i * (size_t)WAFEX_CIR4_BLK_BYTES + 7u];
-        if (bi > 32u) return 0u;
+        if (bi > (uint32_t)WAFEX_CIR3_MAX_GUEST_INSNS) return 0u;
         sum += bi;
     }
     if (sum == 0u) return 0u;
