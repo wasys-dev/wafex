@@ -19006,10 +19006,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
             const uint32_t MaskedShift = static_cast<uint32_t>(ConstShift & (BitWidth - 1));
             size_t NextIdx = CurOpIndex + 1;
+            // Unlike an inline immediate, OP_CONSTANT writes a physical
+            // register. Moving the consumer ahead of it reads the old local.
             while (NextIdx < BlockOps.size()) {
               const auto NOp = BlockOps[NextIdx].second->Op;
               if (NOp == IR::IROps::OP_GUESTOPCODE || NOp == IR::IROps::OP_INLINECONSTANT ||
-                  NOp == IR::IROps::OP_CONSTANT || NOp == IR::IROps::OP_INVALIDATEFLAGS ||
+                  NOp == IR::IROps::OP_INVALIDATEFLAGS ||
                   (NextIdx < DeadFlagSkip.size() && DeadFlagSkip[NextIdx])) {
                 ++NextIdx;
                 continue;
