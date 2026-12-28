@@ -219,6 +219,8 @@ int main() {
                          const std::array<uint64_t, 16>& InGpr,
                          MemState* Mem, uint32_t ExpStatus,
                          std::array<uint64_t, 16>& OutGpr) {
+    std::fprintf(stderr, "[STEP] positive %s\n", Name);
+    std::fflush(stderr);
     Compiler.SetPreRACir3Mode({true, false, false, false});
     const auto Res = Compiler.CompileRegion(
         FEXCore::GuestArch::X86_64, Code, Len, EntryPC, EntryPC, 16u);
@@ -289,7 +291,9 @@ int main() {
   }
 
   // Part 2: Real Pre-RA Declines -> Same-IR Single-RA Fallback (RARunCount == 1, FrontendDecodeCount == 1)
-  auto RunDecline = [&](const uint8_t* Code, size_t Len, uint64_t EntryPC) {
+  auto RunDecline = [&](const char* Name, const uint8_t* Code, size_t Len, uint64_t EntryPC) {
+    std::fprintf(stderr, "[STEP] decline %s\n", Name);
+    std::fflush(stderr);
     Compiler.SetPreRACir3Mode({false, false, false, false});
     const auto Base = Compiler.CompileRegion(
         FEXCore::GuestArch::X86_64, Code, Len, EntryPC, EntryPC, 16u);
@@ -312,10 +316,11 @@ int main() {
     return Base;
   };
 
-  const auto RdtscBase = RunDecline(kRdtsc, sizeof(kRdtsc), 0x51005000ULL);
-  (void)RunDecline(kIndJmp, sizeof(kIndJmp), 0x51006000ULL);
+  const auto RdtscBase = RunDecline("kRdtsc", kRdtsc, sizeof(kRdtsc), 0x51005000ULL);
+  (void)RunDecline("kIndJmp", kIndJmp, sizeof(kIndJmp), 0x51006000ULL);
 
   // Boundary declines: Pre-RA hook must reject BEFORE invoking ExportPreRAToCIR3.
+  std::fprintf(stderr, "[STEP] boundary cross-page\n"); std::fflush(stderr);
   static constexpr uint8_t kCrossPage[] = {
       0x48u, 0x89u, 0xf8u, 0x48u, 0x01u, 0xf0u,
       0x48u, 0xb8u, 0x78u, 0x56u, 0x34u, 0x12u, 0x00u, 0x00u, 0x00u, 0x00u, 0xc3u,
@@ -326,11 +331,13 @@ int main() {
       FEXCore::GuestArch::X86_64, kCrossPage, sizeof(kCrossPage), 0x51008ff9ULL, 0x51008ff9ULL, 16u);
   CHECK(Cross.Success && !Cross.ShortCircuitedBeforeRA && !Cross.Telemetry.PreRAHookInvoked);
   CHECK(Cross.Telemetry.RARunCount == 1u && Cross.Telemetry.PostRA);
+  std::fprintf(stderr, "[STEP] boundary truncated\n"); std::fflush(stderr);
   const auto Trunc = Compiler.CompileRegion(
       FEXCore::GuestArch::X86_64, kTruncated, sizeof(kTruncated), 0x5100a000ULL, 0x5100a000ULL, 16u);
   CHECK(!Trunc.ShortCircuitedBeforeRA && !Trunc.Telemetry.PreRAHookInvoked);
 
   // Part 3: Real ColdFrontendReuseCache Producer -> Consumer inside GuestIRCompiler
+  std::fprintf(stderr, "[STEP] part3 producer\n"); std::fflush(stderr);
   {
     ColdFrontendReuseCache Cache(16u);
     constexpr uint64_t kSess = 101u, kEpoch = 7u, kAuth = 3u;
@@ -370,6 +377,7 @@ int main() {
     CHECK(!Cache.Peek(BadKey, DummyArt, Reason) && Reason == ReuseRejectReason::SessionMismatch);
 
     // Consumer: immediate single-block JIT fallback reuses snapshot with 0 decode, 0 RA.
+    std::fprintf(stderr, "[STEP] part3 consumer\n"); std::fflush(stderr);
     Compiler.SetPreRACir3Mode({false, false, false, false});
     const auto Reused = Compiler.CompileRegion(
         FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kRdtscPC, kRdtscPC, 16u);
@@ -383,6 +391,7 @@ int main() {
     CHECK(Cache.Size() == 0u); // one-shot consumed
 
     // Second fallback misses and recompiles cleanly.
+    std::fprintf(stderr, "[STEP] part3 miss\n"); std::fflush(stderr);
     const auto Miss = Compiler.CompileRegion(
         FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kRdtscPC, kRdtscPC, 16u);
     CHECK(Miss.Success && !Miss.Telemetry.ReusedFrontendIR);
@@ -393,6 +402,7 @@ int main() {
 
   // Part 4: Common-Frontend Cross-Mode Reuse (closed single-block decline ->
   // multiblock+tail_chaining JIT with backend options preserved; open block rejected).
+  std::fprintf(stderr, "[STEP] part4 common-frontend\n"); std::fflush(stderr);
   {
     Wafex::GuestIR::ColdProbeFallbackReuseSession Session(16u);
     constexpr uint64_t kSess = 202u, kEpoch = 11u, kAuth = 1u;
