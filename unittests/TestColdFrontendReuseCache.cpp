@@ -262,7 +262,13 @@ void TestCommonFrontendCrossModeReuse() {
   { auto Q = MakeCFQ(); Q.BasePC += 0x1000ULL; AssertCFReject(S, Q, ReuseRejectReason::BoundaryMismatch); }
   { auto Q = MakeCFQ(); Q.MaxInstructions += 1U; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
   { auto Q = MakeCFQ(); Q.Compat32 = !Q.Compat32; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
-  { auto Q = MakeCFQ(); Q.ReadOnlyMemory = !Q.ReadOnlyMemory; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
+  // ReadOnlyMemory mismatch MUST still reject on probe-to-probe common-frontend lookup.
+  {
+    auto QProbe = S;
+    QProbe.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+    QProbe.ReadOnlyMemory = !QProbe.ReadOnlyMemory;
+    AssertCFReject(S, QProbe, ReuseRejectReason::OptionsMismatch);
+  }
   { auto Q = MakeCFQ(); Q.TrapFlagOrSingleStep = !Q.TrapFlagOrSingleStep; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
   { auto Q = MakeCFQ(); Q.PageAuthFlags = 0x7ULL; AssertCFReject(S, Q, ReuseRejectReason::PageAuthMismatch); }
   { auto Q = MakeCFQ(); Q.CodePageEpoch += 1ULL; AssertCFReject(S, Q, ReuseRejectReason::EpochMismatch); }
@@ -500,17 +506,30 @@ void TestMaxInstructionsEquivalence() {
     return Q;
   };
 
-  // Positive: narrow 32 -> 64 proof with distinct pure Wasm-backend options
-  // hits common-frontend reuse; strict Take MUST still reject.
+  // Positive: narrow 32 -> 64 proof simulating WafexProbeReadOnlyColdSnapshot
+  // (ReadOnlyMemory=true, 32, mb=false, tc=false, hoist=false, tlb=false, addr=0)
+  // -> production MultiBlockJIT fallback (ReadOnlyMemory=false, 64, mb=true,
+  // tc=true, hoist=true, tlb=true, addr=1). Strict Take MUST still reject.
   {
     ColdFrontendReuseCache Cache;
-    const auto S = Make32Key();
+    auto S = Make32Key();
+    S.ReadOnlyMemory = true;
+    S.AddressMode = 0U;
+    S.ElideStraightlineBudgetCheck = false;
     assert(Cache.Store(S, Make32Artifact()));
-    const auto Q = Make64Query(S);
+    auto Q = Make64Query(S);
+    Q.ReadOnlyMemory = false;
+    Q.AddressMode = 1U;
+    Q.ElideStraightlineBudgetCheck = true;
     ColdFrontendArtifact Out {};
     ReuseRejectReason R = ReuseRejectReason::None;
     assert(!Cache.Take(Q, Out, R));
     assert(R == ReuseRejectReason::MultiblockMismatch);
+    auto QStrictRo = S;
+    QStrictRo.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    QStrictRo.ReadOnlyMemory = false;
+    assert(!Cache.Take(QStrictRo, Out, R));
+    assert(R == ReuseRejectReason::OptionsMismatch);
     assert(Cache.TakeCommonFrontend(Q, Out, R));
     assert(R == ReuseRejectReason::None);
     assert(Cache.Size() == 0U);

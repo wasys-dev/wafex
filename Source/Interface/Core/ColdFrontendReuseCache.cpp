@@ -104,9 +104,16 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseK
       StoredArtifact->DecodedBytes == Stored.DecodedBytes &&
       StoredArtifact->ExactExceptionBoundaryPC > Stored.EntryPC &&
       StoredArtifact->ExactExceptionBoundaryPC - Stored.EntryPC <= Stored.RegionCodeSize;
+  // ReadOnlyMemory (cold_read_only) ONLY gates CIR export (ExportPreRAToCIR3 /
+  // ExportPostRAToCIR2B); it never enters FEX GenerateIR or CompileWasm64IR.
+  // Allow it to differ ONLY when a cold probe falls back to a JIT query
+  // (strict Take/Peek and probe-to-probe reuse remain exact-match).
+  const bool ReadOnlyCompatible =
+      (Stored.ReadOnlyMemory == Query.ReadOnlyMemory) ||
+      (AllowCommonFrontend && Query.RegionKind != FrontendRegionKind::SingleBlockColdProbe);
   if ((Stored.MaxInstructions != Query.MaxInstructions && !BudgetProof) ||
       Stored.Compat32 != Query.Compat32 ||
-      Stored.ReadOnlyMemory != Query.ReadOnlyMemory ||
+      !ReadOnlyCompatible ||
       Stored.TrapFlagOrSingleStep != Query.TrapFlagOrSingleStep) {
     return ReuseRejectReason::OptionsMismatch;
   }

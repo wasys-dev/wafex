@@ -143,11 +143,12 @@ public:
 
   // Sound common-frontend one-shot consume for cold-probe-decline -> JIT
   // fallback. Enforces ALL frontend dimensions (arch, PCs, region bounds,
-  // Page2, exact GuestBytes, MaxInstructions, Compat32, ReadOnlyMemory,
+  // Page2, exact GuestBytes, MaxInstructions, Compat32,
   // TrapFlagOrSingleStep, CodePageEpoch, PageAuthFlags, SessionId). Allows
-  // pure Wasm-backend options (EnableTailChaining, HoistFastMemHelpers,
-  // ElideStraightlineBudgetCheck, InlineExternalTLB, AddressMode, DispatchMode)
-  // to differ so callers lower with the QUERY's backend options. Cross-mode
+  // pure CIR-export / Wasm-backend options (ReadOnlyMemory on JIT fallback,
+  // EnableTailChaining, HoistFastMemHelpers, ElideStraightlineBudgetCheck,
+  // InlineExternalTLB, AddressMode, DispatchMode) to differ so callers lower
+  // with the QUERY's backend options. Probe-to-probe ReadOnlyMemory stays strict. Cross-mode
   // SingleBlockColdProbe -> MultiBlockJIT requires Stored.MultiblockClosed.
   [[nodiscard]] bool TakeCommonFrontend(const ColdFrontendReuseKey& Key,
                                         ColdFrontendArtifact& OutArtifact,
