@@ -871,14 +871,20 @@ try {
   console.log(
     `AUDIT [DIFF_PC_PER_FUNC] ${[...dpOn19.perFuncHits.entries()].map(([k, v]) => `${k}=${v}`).join(" ")}`
   );
-  // Expect 3/3 hits for all non-constant, non-isolated shapes (adv_const_baseA is
-  // strictly rejected; ind_call_rip_got triggers SnapshotLimit MaxInstructions=1 retry).
+  // Expect 3/3 hits for all 12 eligible shapes (call_rel32_64 is leaf-inlined &
+  // guarded by W516/W441; ind_call_rip_got triggers SnapshotLimit MaxInstructions=1 retry).
+  // adv_const_baseA (literal movabs rax, 0x700000; ret) keeps its constant VERBATIM
+  // and passes Buffer.compare === 0 across all shifted bases.
   assert(dpOn19.diffHits >= (DIFF_PC_FUNCS.length - 2) * (ASLR_BASES.length - 1),
     `expected >=${(DIFF_PC_FUNCS.length - 2) * (ASLR_BASES.length - 1)} diff_pc_hits, got ${dpOn19.diffHits}`);
-  assert.equal(dpOn19.perFuncHits.get("adv_const_baseA"), 0, "adv_const_baseA must NOT diff-PC hit");
+  assert.equal(dpOn19.perFuncHits.get("call_rel32_64"), 0, "leaf-inlined call_rel32_64 must stay guarded");
   assert.equal(dpOn19.perFuncHits.get("plt_got_jmp"), ASLR_BASES.length - 1, "plt_got_jmp must hit 3/3");
   assert.equal(dpOn19.perFuncHits.get("pic_switch_jt"), ASLR_BASES.length - 1, "pic_switch_jt must hit 3/3");
   assert.equal(dpOn19.perFuncHits.get("rmw_cmpxchg"), ASLR_BASES.length - 1, "rmw_cmpxchg must hit 3/3");
+  assert.equal(dpOn19.perFuncHits.get("rip_rel_load"), ASLR_BASES.length - 1, "rip_rel_load must hit 3/3");
+  assert.equal(dpOn19.perFuncHits.get("rip_rel_lea"), ASLR_BASES.length - 1, "rip_rel_lea must hit 3/3");
+  assert.equal(dpOn19.perFuncHits.get("prologue_a"), ASLR_BASES.length - 1, "prologue_a must hit 3/3");
+  assert.equal(dpOn19.perFuncHits.get("prologue_b"), ASLR_BASES.length - 1, "prologue_b must hit 3/3");
   assert(dpOn19.decodes < dpOff.decodes, `expected on19_decode (${dpOn19.decodes}) < off_decode (${dpOff.decodes})`);
   assert(dpOn19.ra < dpOff.ra, `expected on19_ra (${dpOn19.ra}) < off_ra (${dpOff.ra})`);
   // Adversarial 0xFF8 page-boundary crossing trap: pure_alu (11 B) cached intra-page
