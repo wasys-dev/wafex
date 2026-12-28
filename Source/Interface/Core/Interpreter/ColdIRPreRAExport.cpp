@@ -1625,7 +1625,7 @@ template<bool AllowMultiBlock>
       }
       if (POp == Cir3Op::Load || POp == Cir3Op::LoadScaled || POp == Cir3Op::VecLoad ||
           POp == Cir3Op::StoreScaled || POp == Cir3Op::AtomicRmw || POp == Cir3Op::Cas ||
-          POp == Cir3Op::CasPair || POp == Cir3Op::StackPushPop || POp == Cir3Op::CheckAlign) {
+          POp == Cir3Op::CasPair || Prev.Op == 36u || POp == Cir3Op::CheckAlign) {
         return false;
       }
       const bool PureVecDst =

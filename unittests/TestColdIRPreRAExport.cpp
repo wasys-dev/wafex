@@ -9060,7 +9060,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               //      cross-page VecStore fault on store #2, strict WAFEX_CIR3_MAX_STORES=16u boundary).
               //   2) Expanded hardware native_x86_64 real-ELF64 Pre-RA-only differential oracle (>= 40 funcs,
               //      dual 4KB RW pages, full GPR + XMM + EFLAGS + stack + scratch-mem parity, mismatches=0).
-              uint32_t MsAdvOk = 1u;
+              uint32_t MsAdvOk512 = 1u;
               {
                 auto MakeHdr512 = [](uint8_t* B, uint32_t TotalBytes, uint32_t RecCnt) {
                   std::memset(B, 0, WAFEX_CIR3_HEADER_BYTES);
@@ -9125,7 +9125,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       Res.status != WAFEX_CIR3_OK || Res.committed_store != 3u ||
                       Rd64(Fr + SnapshotGpr + 3u * 8u) != 0x21222324ULL ||
                       std::memcmp(M.Buf, Expect, 12u) != 0) {
-                    MsAdvOk = 0u;
+                    MsAdvOk512 = 0u;
                   }
                 }
                 // (a2) Partial-overlap load-after-store must fail closed.
@@ -9142,7 +9142,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   WafexColdIR2BResult Res{};
                   if (WafexColdIR2BExecute(Fr, sizeof(Fr), B, sizeof(B), 8u, &Ops, &Res) != 0 ||
                       Res.status != WAFEX_CIR3_ERR_LOAD_AFTER_STORE) {
-                    MsAdvOk = 0u;
+                    MsAdvOk512 = 0u;
                   }
                 }
                 // (b) Overlapping store #0/@+0, #1/@+4, fault on store #2/@+16 -> exact zero-mutation rollback.
@@ -9167,7 +9167,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (WafexColdIR2BExecute(Fr, sizeof(Fr), B, sizeof(B), 8u, &Ops, &Res) != 0 ||
                       Res.status != WAFEX_CIR3_ERR_MEM_WRITE_FAULT ||
                       std::memcmp(M.Buf, Orig, 32u) != 0) {
-                    MsAdvOk = 0u;
+                    MsAdvOk512 = 0u;
                   }
                 }
                 // (c) ROLLBACK_FAILED fatal contract (already verified via sidecar in W511 + direct check here).
@@ -9184,7 +9184,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   WafexColdIR2BResult Res{};
                   if (WafexColdIR2BExecute(Fr, sizeof(Fr), B, sizeof(B), 8u, &Ops, &Res) != 0 ||
                       Res.status != WAFEX_CIR3_ERR_MEM_ROLLBACK_FAILED) {
-                    MsAdvOk = 0u;
+                    MsAdvOk512 = 0u;
                   }
                 }
                 // (d) Cross-page boundary fault on store #2 (16B VecStore crossing page1+0xff8 -> page2+0x000).
@@ -9215,7 +9215,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       (Mode == 0 && M.WriteCount != 0) ||
                       std::memcmp(M.Buf + 0xff8u, Orig0, 8u) != 0 ||
                       std::memcmp(M.Buf + 0x1ff8u, Orig1, 16u) != 0) {
-                    MsAdvOk = 0u;
+                    MsAdvOk512 = 0u;
                   }
                 }
                 // (e) Strict WAFEX_CIR3_MAX_STORES == 16u boundary (16 passes, 17 rejected).
@@ -9238,11 +9238,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       R16.status != WAFEX_CIR3_OK || R16.committed_store != 16u ||
                       WafexColdIR2BExecute(Fr, sizeof(Fr), B17, sizeof(B17), 8u, &Ops, &R17) != 0 ||
                       R17.status != WAFEX_CIR3_ERR_MULTI_STORE) {
-                    MsAdvOk = 0u;
+                    MsAdvOk512 = 0u;
                   }
                 }
               }
-              CHECK(MsAdvOk == 1u);
+              CHECK(MsAdvOk512 == 1u);
 
               // Expanded hardware native_x86_64 real-ELF64 Pre-RA-only differential oracle (>= 40 funcs).
               uint32_t Nat512Funcs = 0u, Nat512Runs = 0u, Nat512Mismatches = 0u;
@@ -9739,7 +9739,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           Nat512C3, Nat512C4, Nat512Mem, Nat512Vec, Nat512Div);
               std::printf("[PASS] H3 W512 MultiStoreAndNativeParity: multi_store_before=59 multi_store_after=%u app_multi_store_after=%u total_funcs=%u pre_exported=%u pre_pct=%.1f app_pre_exported=%u/%u prera_native_diff_funcs=%u prera_native_runs=%u ms_adv_ok=%u text_bytes=67221 mismatches=%u\n",
                           MsAfter512, AppMsAfter512, TotalFuncs, TotalPreOk, PrePct,
-                          AppPre512, AppTot512, Nat512Funcs, Nat512Runs, MsAdvOk,
+                          AppPre512, AppTot512, Nat512Funcs, Nat512Runs, MsAdvOk512,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
             }
             std::fflush(stdout);
