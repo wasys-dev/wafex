@@ -417,6 +417,97 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
     Out.PostRA = IR.PostRA();
   }
 }
+#if WAFEX_HAS_PRERA_CIR3_E2E
+// Strict fail-closed check proving a single-block Post-RA IRView has no
+// in-region multi-block continuation, so a MultiBlockJIT fallback may safely
+// reuse the common frontend IR while still lowering with its own backend options.
+bool IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
+                              uint64_t EntryPC,
+                              uint64_t BasePC,
+                              uint64_t CodeSize,
+                              bool HasPage2) noexcept {
+  if (HasPage2 || CodeSize == 0ULL || IRView.GetHeader() == nullptr ||
+      IRView.GetHeader()->BlockCount != 1u) {
+    return false;
+  }
+  const uint64_t RegionEnd =
+      (CodeSize > (UINT64_MAX - BasePC)) ? UINT64_MAX : (BasePC + CodeSize);
+  uint32_t ExitCount = 0u;
+  bool Closed = false;
+  for (auto [BlockNode, BlockHeader] : IRView.GetBlocks()) {
+    (void)BlockHeader;
+    for (auto [CodeNode, Op] : IRView.GetCode(BlockNode)) {
+      if (Op->Op == FEXCore::IR::IROps::OP_CONDJUMP ||
+          Op->Op == FEXCore::IR::IROps::OP_JUMP) {
+        return false;
+      }
+      if (Op->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
+        ++ExitCount;
+        if (ExitCount != 1u) {
+          return false;
+        }
+        const auto* E = IRView.GetOp<FEXCore::IR::IROp_ExitFunction>(CodeNode);
+        if (!E || E->PatchSiteAddress != 0 || E->PatchSiteSize != 0 ||
+            !E->CallReturnAddress.IsInvalid() || !E->CallReturnBlock.IsInvalid()) {
+          return false;
+        }
+        if (E->Hint == FEXCore::IR::BranchHint::Return) {
+          Closed = true;
+          continue;
+        }
+        if (E->Hint == FEXCore::IR::BranchHint::Call ||
+            E->NewRIP.IsInvalid() || E->NewRIP.IsImmediate()) {
+          return false;
+        }
+        const auto* NH = IRView.GetOp<FEXCore::IR::IROp_Header>(E->NewRIP);
+        if (!NH) {
+          return false;
+        }
+        switch (NH->Op) {
+        case FEXCore::IR::IROps::OP_LOADREGISTER:
+        case FEXCore::IR::IROps::OP_LOADCONTEXT:
+        case FEXCore::IR::IROps::OP_LOADMEM:
+        case FEXCore::IR::IROps::OP_LOADMEMTSO:
+        case FEXCore::IR::IROps::OP_WASMLOADMEM:
+        case FEXCore::IR::IROps::OP_WASMLOADMEMTSO:
+        case FEXCore::IR::IROps::OP_POP:
+        case FEXCore::IR::IROps::OP_ADD:
+          Closed = true;
+          break;
+        case FEXCore::IR::IROps::OP_INLINECONSTANT: {
+          const uint64_t T = static_cast<uint64_t>(
+              IRView.GetOp<FEXCore::IR::IROp_InlineConstant>(E->NewRIP)->Constant);
+          Closed = (T < BasePC || T >= RegionEnd);
+          break;
+        }
+        case FEXCore::IR::IROps::OP_CONSTANT: {
+          const uint64_t T = static_cast<uint64_t>(
+              IRView.GetOp<FEXCore::IR::IROp_Constant>(E->NewRIP)->Constant);
+          Closed = (T < BasePC || T >= RegionEnd);
+          break;
+        }
+        case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET: {
+          const uint64_t T = EntryPC + static_cast<uint64_t>(
+              IRView.GetOp<FEXCore::IR::IROp_InlineEntrypointOffset>(E->NewRIP)->Offset);
+          Closed = (T < BasePC || T >= RegionEnd);
+          break;
+        }
+        case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET: {
+          const uint64_t T = EntryPC + static_cast<uint64_t>(
+              IRView.GetOp<FEXCore::IR::IROp_EntrypointOffset>(E->NewRIP)->Offset);
+          Closed = (T < BasePC || T >= RegionEnd);
+          break;
+        }
+        default:
+          return false;
+        }
+      }
+    }
+  }
+  return ExitCount == 1u && Closed;
+}
+#endif
+
 } // namespace
 
 struct GuestIRCompiler::Impl {
@@ -526,6 +617,8 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     // The external scheduler currently charges one decoded basic block at a time.
     if (dispatch_snapshot()) FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+#else
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
 #endif
     FEXCore::HostFeatures HostFeatures = FEX::FetchHostFeatures();
 #if !defined(ARCHITECTURE_wasm64)
@@ -983,9 +1076,13 @@ struct GuestIRCompiler::Impl {
         Meta.VerifiedSnapshotReads = 1u;
         Meta.VerifiedMarkerCount = OutDecodedInsns;
 #endif
+        const bool IsClosed = IsIRViewMultiblockClosed(
+            *Generated.IRView, Region.EntryPC, Region.BasePC, Region.CodeSize, false);
+        Meta.MultiblockClosed = IsClosed;
         ColdFrontendReuseKey StoreKey = *ReuseStoreKeyTemplate;
         StoreKey.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
         StoreKey.EnableMultiblock = false;
+        StoreKey.MultiblockClosed = IsClosed;
         StoreKey.CodePageEpoch = ReuseCodePageEpoch;
         StoreKey.PageAuthFlags = ReusePageAuthFlags;
         StoreKey.SessionId = ReuseSessionId;
@@ -1706,14 +1803,16 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     ReuseRejectReason Reason = ReuseRejectReason::None;
     bool GotSnap = false;
     if (Impl_->ReuseSession != nullptr) {
-      GotSnap = Impl_->ReuseSession->TryConsumeForJitFallback(ReuseKey, Snap, OutMeta, Reason);
+      GotSnap = Impl_->ReuseSession->TryConsumeCommonFrontendForJitFallback(
+          ReuseKey, Snap, OutMeta, Reason);
     } else {
       ColdFrontendArtifact CachedArt {};
-      if (Impl_->ReuseCache->Take(ReuseKey, CachedArt, Reason)) {
+      if (Impl_->ReuseCache->TakeCommonFrontend(ReuseKey, CachedArt, Reason)) {
         GotSnap = CapturedIRListSnapshot::RestoreFromArtifact(CachedArt, Snap);
         OutMeta.ExactExceptionBoundaryPC = Snap.ExactExceptionBoundaryPC;
         OutMeta.VerifiedSnapshotReads = Snap.VerifiedSnapshotReads;
         OutMeta.VerifiedMarkerCount = Snap.VerifiedMarkerCount;
+        OutMeta.MultiblockClosed = Snap.MultiblockClosed;
       }
     }
     const uint32_t ExactDecodedBytes =

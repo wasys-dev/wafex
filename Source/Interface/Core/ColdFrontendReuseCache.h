@@ -49,6 +49,11 @@ struct ColdFrontendReuseKey {
   uint32_t MaxInstructions {0};
   bool Compat32 {false};
   bool EnableMultiblock {false};
+  // True ONLY when a single-block decode is provably closed with no
+  // in-region multi-block continuation (e.g. ends in ret/syscall/indirect
+  // jmp/out-of-region direct jmp with no in-region conditional target).
+  // Required to authorize cross-mode common-frontend reuse into MultiBlockJIT.
+  bool MultiblockClosed {false};
   bool EnableTailChaining {false};
   bool HoistFastMemHelpers {false};
   bool ElideStraightlineBudgetCheck {false};
@@ -127,6 +132,23 @@ public:
                           ColdFrontendArtifact& OutArtifact,
                           ReuseRejectReason& OutReason) const;
 
+  // Sound common-frontend one-shot consume for cold-probe-decline -> JIT
+  // fallback. Enforces ALL frontend dimensions (arch, PCs, region bounds,
+  // Page2, exact GuestBytes, MaxInstructions, Compat32, ReadOnlyMemory,
+  // TrapFlagOrSingleStep, CodePageEpoch, PageAuthFlags, SessionId). Allows
+  // pure Wasm-backend options (EnableTailChaining, HoistFastMemHelpers,
+  // ElideStraightlineBudgetCheck, InlineExternalTLB, AddressMode, DispatchMode)
+  // to differ so callers lower with the QUERY's backend options. Cross-mode
+  // SingleBlockColdProbe -> MultiBlockJIT requires Stored.MultiblockClosed.
+  [[nodiscard]] bool TakeCommonFrontend(const ColdFrontendReuseKey& Key,
+                                        ColdFrontendArtifact& OutArtifact,
+                                        ReuseRejectReason& OutReason);
+
+  // Non-consuming common-frontend compatibility check.
+  [[nodiscard]] bool PeekCommonFrontend(const ColdFrontendReuseKey& Key,
+                                        ColdFrontendArtifact& OutArtifact,
+                                        ReuseRejectReason& OutReason) const;
+
   size_t InvalidateAll() noexcept;
   size_t InvalidateByPC(uint64_t PC) noexcept;
   size_t InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept;
@@ -139,10 +161,12 @@ public:
   void ResetStats() noexcept { Stats_ = {}; }
 
   // Pure helper validating single-block vs multi-block compatibility.
+  // Cross-mode SingleBlockColdProbe -> MultiBlockJIT requires StoredMultiblockClosed.
   [[nodiscard]] static bool IsRegionKindCompatible(FrontendRegionKind StoredKind,
                                                    bool StoredMultiblock,
                                                    FrontendRegionKind QueryKind,
-                                                   bool QueryMultiblock) noexcept;
+                                                   bool QueryMultiblock,
+                                                   bool StoredMultiblockClosed = false) noexcept;
 
 private:
   struct Entry {
@@ -154,13 +178,15 @@ private:
 
   [[nodiscard]] static bool IsKeyWellFormed(const ColdFrontendReuseKey& Key) noexcept;
   [[nodiscard]] static ReuseRejectReason ValidateMatch(const ColdFrontendReuseKey& Stored,
-                                                       const ColdFrontendReuseKey& Query) noexcept;
+                                                       const ColdFrontendReuseKey& Query,
+                                                       bool AllowCommonFrontend = false) noexcept;
   [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
                                           uint64_t BBase, uint64_t BSize) noexcept;
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;
   void RecordReject(ReuseRejectReason Reason) noexcept;
   EntryList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
-                                              ReuseRejectReason& OutReason) const noexcept;
+                                              ReuseRejectReason& OutReason,
+                                              bool AllowCommonFrontend = false) const noexcept;
 
   size_t MaxEntries_ {kDefaultMaxEntries};
   EntryList Entries_ {}; // Front = MRU, Back = LRU

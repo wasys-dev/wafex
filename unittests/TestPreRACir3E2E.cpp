@@ -386,6 +386,66 @@ int main() {
     Compiler.SetColdFrontendReuseCache(nullptr);
   }
 
-  std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1");
+  // Part 4: Common-Frontend Cross-Mode Reuse (closed single-block decline ->
+  // multiblock+tail_chaining JIT with backend options preserved; open block rejected).
+  {
+    Wafex::GuestIR::ColdProbeFallbackReuseSession Session(16u);
+    constexpr uint64_t kSess = 202u, kEpoch = 11u, kAuth = 1u;
+    constexpr uint64_t kClosedPC = 0x5100b000ULL;
+    constexpr uint64_t kOpenPC = 0x5100c000ULL;
+    // Open block: rdtsc; test rax, rax; je +2; nop; nop; ret (in-region je -> MultiblockClosed=false)
+    static constexpr uint8_t kOpenRdtsc[] = {
+        0x0fu, 0x31u, 0x48u, 0x85u, 0xc0u, 0x74u, 0x02u, 0x90u, 0x90u, 0xc3u};
+
+    Compiler.SetColdFrontendReuseSession(nullptr);
+    Compiler.SetPreRACir3Mode({false, false, false, false});
+    const auto ClosedMbBase = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kClosedPC, kClosedPC, 16u,
+        false, 4, /*EnableTailChaining=*/true, {},
+        Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
+        /*EnableMultiblock=*/true);
+    CHECK(ClosedMbBase.Success && ClosedMbBase.Telemetry.PostRA);
+
+    // Positive: closed single-block decline -> multiblock+tail_chaining reuse (0 decode, 0 RA).
+    Compiler.SetColdFrontendReuseSession(&Session, kSess, kEpoch, kAuth);
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto ProdClosed = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kClosedPC, kClosedPC, 16u);
+    CHECK(ProdClosed.Success && !ProdClosed.ShortCircuitedBeforeRA && ProdClosed.Telemetry.PreRAHookInvoked);
+    CHECK(Session.SessionStats().ProducerStores == 1u);
+
+    Compiler.SetPreRACir3Mode({false, false, false, false});
+    const auto ReusedMb = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kClosedPC, kClosedPC, 16u,
+        false, 4, /*EnableTailChaining=*/true, {},
+        Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
+        /*EnableMultiblock=*/true);
+    CHECK(ReusedMb.Success);
+    CHECK(ReusedMb.Telemetry.ReusedFrontendIR);
+    CHECK(ReusedMb.Telemetry.FrontendDecodeCount == 0u);
+    CHECK(ReusedMb.Telemetry.RARunCount == 0u);
+    CHECK(ReusedMb.WasmModuleBytes == ClosedMbBase.WasmModuleBytes);
+    CHECK(Session.SessionStats().ConsumerHits == 1u);
+
+    // Negative: open single-block decline (in-region je) -> MUST reject multiblock reuse.
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto ProdOpen = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kOpenRdtsc, sizeof(kOpenRdtsc), kOpenPC, kOpenPC, 16u);
+    CHECK(ProdOpen.Success && !ProdOpen.ShortCircuitedBeforeRA && ProdOpen.Telemetry.PreRAHookInvoked);
+
+    const uint64_t RejBefore = Session.SessionStats().ConsumerRejects;
+    Compiler.SetPreRACir3Mode({false, false, false, false});
+    const auto OpenMb = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kOpenRdtsc, sizeof(kOpenRdtsc), kOpenPC, kOpenPC, 16u,
+        false, 4, /*EnableTailChaining=*/true, {},
+        Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
+        /*EnableMultiblock=*/true);
+    CHECK(OpenMb.Success && !OpenMb.Telemetry.ReusedFrontendIR);
+    CHECK(OpenMb.Telemetry.FrontendDecodeCount == 1u);
+    CHECK(Session.SessionStats().ConsumerRejects > RejBefore);
+    Compiler.SetColdFrontendReuseSession(nullptr);
+  }
+
+  std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1 common_frontend=1");
   return 0;
 }

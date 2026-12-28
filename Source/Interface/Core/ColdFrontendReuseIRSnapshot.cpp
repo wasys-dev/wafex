@@ -5,6 +5,7 @@
 #include <Interface/IR/IntrusiveIRList.h>
 
 #include <cstring>
+#include <limits>
 #include <new>
 
 namespace Wafex::GuestIR {
@@ -30,6 +31,7 @@ static_assert(sizeof(SnapshotPayloadHeader) == 72U);
 
 constexpr uint32_t kFlagWasPostRA = 1U << 0;
 constexpr uint32_t kFlagHasTrailingPartialInsn = 1U << 1;
+constexpr uint32_t kFlagMultiblockClosed = 1U << 2;
 
 CapturedIRListSnapshot::AlignedBuffer AllocateAlignedCopy(const void* Src, size_t Size) {
   if (!Src || Size == 0U) {
@@ -117,6 +119,7 @@ bool CapturedIRListSnapshot::CaptureIRListView(const FEXCore::IR::IRListView& IR
   Tmp.SessionId = Meta.SessionId;
   Tmp.VerifiedSnapshotReads = Meta.VerifiedSnapshotReads;
   Tmp.VerifiedMarkerCount = Meta.VerifiedMarkerCount;
+  Tmp.MultiblockClosed = Meta.MultiblockClosed;
 
   OutSnapshot = std::move(Tmp);
   return true;
@@ -130,7 +133,8 @@ bool CapturedIRListSnapshot::SerializePayload(std::vector<uint8_t>& OutPayload) 
   Hdr.Magic = kPayloadMagic;
   Hdr.Version = kPayloadVersion;
   Hdr.Flags = (WasPostRA ? kFlagWasPostRA : 0U) |
-              (HasTrailingPartialInsn ? kFlagHasTrailingPartialInsn : 0U);
+              (HasTrailingPartialInsn ? kFlagHasTrailingPartialInsn : 0U) |
+              (MultiblockClosed ? kFlagMultiblockClosed : 0U);
   Hdr.DataSize = static_cast<uint32_t>(DataSize);
   Hdr.ListSize = static_cast<uint32_t>(ListSize);
   Hdr.DecodedInstructions = DecodedInstructions;
@@ -160,7 +164,7 @@ bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payl
   if (Hdr.Magic != kPayloadMagic || Hdr.Version != kPayloadVersion || Hdr.Reserved != 0U) {
     return false;
   }
-  if ((Hdr.Flags & ~(kFlagWasPostRA | kFlagHasTrailingPartialInsn)) != 0U) {
+  if ((Hdr.Flags & ~(kFlagWasPostRA | kFlagHasTrailingPartialInsn | kFlagMultiblockClosed)) != 0U) {
     return false;
   }
   const size_t DataLen = static_cast<size_t>(Hdr.DataSize);
@@ -187,6 +191,7 @@ bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payl
   Tmp.ListSize = ListLen;
   Tmp.WasPostRA = (Hdr.Flags & kFlagWasPostRA) != 0U;
   Tmp.HasTrailingPartialInsn = (Hdr.Flags & kFlagHasTrailingPartialInsn) != 0U;
+  Tmp.MultiblockClosed = (Hdr.Flags & kFlagMultiblockClosed) != 0U;
   Tmp.DecodedInstructions = Hdr.DecodedInstructions;
   Tmp.DecodedBytes = Hdr.DecodedBytes;
   Tmp.ExactExceptionBoundaryPC = Hdr.ExactExceptionBoundaryPC;
@@ -208,6 +213,123 @@ bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payl
 
   OutSnapshot = std::move(Tmp);
   return true;
+}
+
+namespace {
+bool PointInRegionClosed(uint64_t Point, uint64_t Base, uint64_t Size) noexcept {
+  if (Size == 0ULL) {
+    return false;
+  }
+  const uint64_t Max = std::numeric_limits<uint64_t>::max();
+  const uint64_t End = ((Size - 1ULL) > (Max - Base)) ? Max : (Base + (Size - 1ULL));
+  return Point >= Base && Point <= End;
+}
+} // namespace
+
+bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
+                                                      uint64_t BasePC,
+                                                      uint64_t CodeSize,
+                                                      bool HasPage2) noexcept {
+  if (HasPage2 || CodeSize == 0ULL || IRView.GetHeader() == nullptr) {
+    return false;
+  }
+
+  size_t BlockCount = 0;
+  size_t ExitCount = 0;
+  bool ClosedExit = false;
+  bool SawSyscall = false;
+
+  for (auto [BlockNode, BlockHeader] : IRView.GetBlocks()) {
+    (void)BlockHeader;
+    ++BlockCount;
+    if (BlockCount > 1U) {
+      return false;
+    }
+    for (auto [Node, Header] : IRView.GetCode(BlockNode)) {
+      if (!Header) {
+        return false;
+      }
+      switch (Header->Op) {
+      case FEXCore::IR::IROps::OP_CONDJUMP:
+      case FEXCore::IR::IROps::OP_JUMP:
+        return false;
+      case FEXCore::IR::IROps::OP_SYSCALL:
+      case FEXCore::IR::IROps::OP_WASMSYSCALL:
+        SawSyscall = true;
+        break;
+      case FEXCore::IR::IROps::OP_EXITFUNCTION: {
+        ++ExitCount;
+        if (ExitCount > 1U) {
+          return false;
+        }
+        const auto* Exit = IRView.GetOp<FEXCore::IR::IROp_ExitFunction>(Node);
+        if (!Exit || Exit->NewRIP.IsInvalid()) {
+          return false;
+        }
+        if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
+          ClosedExit = true;
+          break;
+        }
+        if (Exit->Hint == FEXCore::IR::BranchHint::Call) {
+          ClosedExit = Exit->CallReturnBlock.IsInvalid();
+          break;
+        }
+        if (Exit->NewRIP.IsImmediate()) {
+          return false;
+        }
+        const auto* RipHdr = IRView.GetOp<FEXCore::IR::IROp_Header>(Exit->NewRIP);
+        if (!RipHdr) {
+          return false;
+        }
+        switch (RipHdr->Op) {
+        case FEXCore::IR::IROps::OP_INLINECONSTANT: {
+          const uint64_t Target = static_cast<uint64_t>(
+              IRView.GetOp<FEXCore::IR::IROp_InlineConstant>(Exit->NewRIP)->Constant);
+          ClosedExit = !PointInRegionClosed(Target, BasePC, CodeSize);
+          break;
+        }
+        case FEXCore::IR::IROps::OP_CONSTANT: {
+          const uint64_t Target = static_cast<uint64_t>(
+              IRView.GetOp<FEXCore::IR::IROp_Constant>(Exit->NewRIP)->Constant);
+          ClosedExit = !PointInRegionClosed(Target, BasePC, CodeSize);
+          break;
+        }
+        case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET: {
+          const int64_t SOff = static_cast<int64_t>(
+              IRView.GetOp<FEXCore::IR::IROp_InlineEntrypointOffset>(Exit->NewRIP)->Offset);
+          if (SOff < 0 || static_cast<uint64_t>(SOff) > (std::numeric_limits<uint64_t>::max() - BasePC)) {
+            return false;
+          }
+          ClosedExit = !PointInRegionClosed(BasePC + static_cast<uint64_t>(SOff), BasePC, CodeSize);
+          break;
+        }
+        case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET: {
+          const int64_t SOff = static_cast<int64_t>(
+              IRView.GetOp<FEXCore::IR::IROp_EntrypointOffset>(Exit->NewRIP)->Offset);
+          if (SOff < 0 || static_cast<uint64_t>(SOff) > (std::numeric_limits<uint64_t>::max() - BasePC)) {
+            return false;
+          }
+          ClosedExit = !PointInRegionClosed(BasePC + static_cast<uint64_t>(SOff), BasePC, CodeSize);
+          break;
+        }
+        case FEXCore::IR::IROps::OP_LOADCONTEXT:
+        case FEXCore::IR::IROps::OP_LOADREGISTER:
+        case FEXCore::IR::IROps::OP_LOADMEM:
+        case FEXCore::IR::IROps::OP_WASMLOADMEM:
+          ClosedExit = true;
+          break;
+        default:
+          return false;
+        }
+        break;
+      }
+      default:
+        break;
+      }
+    }
+  }
+
+  return (BlockCount == 1U) && ((ExitCount == 1U && ClosedExit) || (ExitCount == 0U && SawSyscall));
 }
 
 bool CapturedIRListSnapshot::CaptureToArtifact(const FEXCore::IR::IRListView& IRView,
@@ -263,7 +385,8 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
   if (Meta.PageAuthFlags != Key.PageAuthFlags ||
       Meta.CodePageEpoch != Key.CodePageEpoch ||
       Meta.SessionId != Key.SessionId ||
-      Meta.DecodedBytes != Key.DecodedBytes) {
+      Meta.DecodedBytes != Key.DecodedBytes ||
+      Meta.MultiblockClosed != Key.MultiblockClosed) {
     ++SessionStats_.ProducerRejects;
     return false;
   }
@@ -306,6 +429,43 @@ bool ColdProbeFallbackReuseSession::TryConsumeForJitFallback(
   OutMeta.SessionId = Tmp.SessionId;
   OutMeta.VerifiedSnapshotReads = Tmp.VerifiedSnapshotReads;
   OutMeta.VerifiedMarkerCount = Tmp.VerifiedMarkerCount;
+  OutMeta.MultiblockClosed = Tmp.MultiblockClosed;
+  OutSnapshot = std::move(Tmp);
+  OutReason = ReuseRejectReason::None;
+  ++SessionStats_.ConsumerHits;
+  return true;
+}
+
+bool ColdProbeFallbackReuseSession::TryConsumeCommonFrontendForJitFallback(
+    const ColdFrontendReuseKey& QueryKey,
+    CapturedIRListSnapshot& OutSnapshot,
+    ColdFrontendSnapshotMeta& OutMeta,
+    ReuseRejectReason& OutReason) {
+  ColdFrontendArtifact Art {};
+  if (!Cache_.TakeCommonFrontend(QueryKey, Art, OutReason)) {
+    if (OutReason == ReuseRejectReason::CacheMiss) {
+      ++SessionStats_.ConsumerMisses;
+    } else {
+      ++SessionStats_.ConsumerRejects;
+    }
+    return false;
+  }
+  CapturedIRListSnapshot Tmp;
+  if (!CapturedIRListSnapshot::RestoreFromArtifact(Art, Tmp)) {
+    OutReason = ReuseRejectReason::BytesMismatch;
+    ++SessionStats_.ConsumerRejects;
+    return false;
+  }
+  OutMeta.DecodedInstructions = Tmp.DecodedInstructions;
+  OutMeta.DecodedBytes = Tmp.DecodedBytes;
+  OutMeta.ExactExceptionBoundaryPC = Tmp.ExactExceptionBoundaryPC;
+  OutMeta.PageAuthFlags = Tmp.PageAuthFlags;
+  OutMeta.HasTrailingPartialInsn = Tmp.HasTrailingPartialInsn;
+  OutMeta.CodePageEpoch = Tmp.CodePageEpoch;
+  OutMeta.SessionId = Tmp.SessionId;
+  OutMeta.VerifiedSnapshotReads = Tmp.VerifiedSnapshotReads;
+  OutMeta.VerifiedMarkerCount = Tmp.VerifiedMarkerCount;
+  OutMeta.MultiblockClosed = Tmp.MultiblockClosed;
   OutSnapshot = std::move(Tmp);
   OutReason = ReuseRejectReason::None;
   ++SessionStats_.ConsumerHits;

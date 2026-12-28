@@ -200,15 +200,46 @@ try {
   assert.deepEqual(np, { needPage: 0x10001000n }, "page-tail partial insn must return NeedPage");
   assert.equal(stat(STAT_PRERA_HITS), 0, "Pre-RA must never short-circuit NeedPage");
 
-  // 4a. Same-instance anti-masquerade: declined single-block probe MUST NOT satisfy multiblock: true.
+  // 4a-pos. Common-frontend cross-mode reuse: closed single-block cold decline
+  //         (MultiblockClosed=true, ending in ret) -> multiblock+tailChaining JIT
+  //         reuses frontend IR with ZERO second decode and bit-for-bit identical Wasm!
+  compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
+  const baseDeclineMb = compiler.compile(0x404000n, DECLINE_CODE, 8, 8192, {
+    multiblock: true,
+    tailChaining: true,
+  });
+  assert(baseDeclineMb.block && WebAssembly.validate(baseDeclineMb.block));
+  assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
   compiler.preRAColdControl(CTRL_RESET, 0n);
-  const mbProbe = compiler.compile(0x404000n, DECLINE_CODE, 8, 8192, { coldTrial: true, coldProbe: true });
-  assert.equal(mbProbe.coldDeclined, true);
+  const mbClosedProbe = compiler.compile(0x404000n, DECLINE_CODE, 8, 8192, { coldTrial: true, coldProbe: true });
+  assert.equal(mbClosedProbe.coldDeclined, true);
+  assert.equal(stat(STAT_TOTAL_DECODES), 1);
+  const reusedMb = compiler.compile(0x404000n, DECLINE_CODE, 8, 8192, {
+    multiblock: true,
+    tailChaining: true,
+  });
+  assert(reusedMb.block && WebAssembly.validate(reusedMb.block));
+  assert.equal(Buffer.compare(reusedMb.block, baseDeclineMb.block), 0, "common-frontend multiblock+tailChaining Wasm must match fresh baseline");
+  assert.equal(stat(STAT_REUSE_HITS), 1, "closed single-block probe must hit multiblock+tailChaining common-frontend reuse");
+  assert.equal(stat(STAT_TOTAL_DECODES), 1, "common-frontend reuse must perform ZERO second decode");
+  assert.equal(stat(STAT_TOTAL_RA_RUNS), 1, "common-frontend reuse must perform ZERO second RA");
+
+  // 4a-neg. Open block anti-masquerade: declined single-block probe with in-region `je`
+  //         (MultiblockClosed=false) MUST NOT satisfy multiblock+tailChaining request.
+  const OPEN_DECLINE_CODE = Uint8Array.from([
+    0x0f, 0x31, 0x48, 0x85, 0xc0, 0x74, 0x02, 0x90, 0x90, 0xc3,
+  ]);
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  const mbOpenProbe = compiler.compile(0x404800n, OPEN_DECLINE_CODE, 8, 8192, { coldTrial: true, coldProbe: true });
+  assert.equal(mbOpenProbe.coldDeclined, true);
   const rejBeforeMb = stat(STAT_REUSE_REJECTS);
-  const afterMb = compiler.compile(0x404000n, DECLINE_CODE, 8, 8192, { multiblock: true });
+  const afterMb = compiler.compile(0x404800n, OPEN_DECLINE_CODE, 8, 8192, {
+    multiblock: true,
+    tailChaining: true,
+  });
   assert(afterMb.block && WebAssembly.validate(afterMb.block));
-  assert.equal(stat(STAT_REUSE_HITS), 0, "single-block probe must not hit multiblock request");
-  assert(stat(STAT_REUSE_REJECTS) > rejBeforeMb, "expected ReuseConsumerRejects increment on multiblock mismatch");
+  assert.equal(stat(STAT_REUSE_HITS), 0, "open single-block probe must not hit multiblock request");
+  assert(stat(STAT_REUSE_REJECTS) > rejBeforeMb, "expected ReuseConsumerRejects increment on open-block multiblock mismatch");
 
   // 4b. 1-bit guest byte tamper MUST NOT hit reuse.
   compiler.preRAColdControl(CTRL_RESET, 0n);
@@ -234,7 +265,7 @@ try {
   assert.equal(stat(STAT_REUSE_HITS), 0, "invalidated entry must not hit reuse");
 
   console.log(
-    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 anti_masquerade=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec}`
+    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec}`
   );
 } finally {
   compiler.close();

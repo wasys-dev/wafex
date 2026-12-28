@@ -25,6 +25,7 @@ struct ColdFrontendSnapshotMeta {
   uint64_t SessionId {0};
   uint32_t VerifiedSnapshotReads {0};
   uint32_t VerifiedMarkerCount {0};
+  bool MultiblockClosed {false};
 };
 
 // Deep-copy, arena-independent snapshot of a FEXCore::IR::IRListView.
@@ -35,7 +36,7 @@ struct CapturedIRListSnapshot {
   static constexpr size_t kMaxListBytes = 256U * 1024U;
   static constexpr size_t kBufferAlignment = 16U;
   static constexpr uint32_t kPayloadMagic = 0x53495243U; // "CRIS"
-  static constexpr uint32_t kPayloadVersion = 2U;
+  static constexpr uint32_t kPayloadVersion = 3U;
 
   struct AlignedDeleter {
     void operator()(uint8_t* Ptr) const noexcept {
@@ -62,6 +63,7 @@ struct CapturedIRListSnapshot {
   uint64_t SessionId {0};
   uint32_t VerifiedSnapshotReads {0};
   uint32_t VerifiedMarkerCount {0};
+  bool MultiblockClosed {false};
 
   [[nodiscard]] bool IsValid() const noexcept;
 
@@ -87,6 +89,16 @@ struct CapturedIRListSnapshot {
                                               ColdFrontendArtifact& OutArtifact);
   [[nodiscard]] static bool RestoreFromArtifact(const ColdFrontendArtifact& Artifact,
                                                 CapturedIRListSnapshot& OutSnapshot);
+
+  // Strictly fail-closed check authorizing cross-mode common-frontend reuse
+  // from a single-block cold probe into MultiBlockJIT. Returns true ONLY
+  // when !HasPage2, CodeSize > 0, BlockCount == 1, no OP_CONDJUMP/OP_JUMP,
+  // and the single exit is Return, Syscall, non-inlined Call, indirect jump,
+  // or a provably out-of-region direct target.
+  [[nodiscard]] static bool IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
+                                                     uint64_t BasePC,
+                                                     uint64_t CodeSize,
+                                                     bool HasPage2) noexcept;
 };
 
 struct ColdProbeFallbackStats {
@@ -118,6 +130,15 @@ public:
                                               CapturedIRListSnapshot& OutSnapshot,
                                               ColdFrontendSnapshotMeta& OutMeta,
                                               ReuseRejectReason& OutReason);
+
+  // Consumer: one-shot common-frontend reuse for production JIT fallback
+  // (including closed SingleBlockColdProbe -> MultiBlockJIT with distinct
+  // backend options). Caller MUST lower with QueryKey's backend options.
+  [[nodiscard]] bool TryConsumeCommonFrontendForJitFallback(
+      const ColdFrontendReuseKey& QueryKey,
+      CapturedIRListSnapshot& OutSnapshot,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason);
 
   size_t InvalidateAll() noexcept;
   size_t InvalidateByPC(uint64_t PC) noexcept;

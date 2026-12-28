@@ -493,17 +493,16 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   // Default OFF (pre_ra_flags == 0). Pre-RA export runs only on cold-probe calls
   // (cold_destination != nullptr) so immediately following WafexCompileSnapshot
   // JIT fallbacks act as consumers of ColdProbeFallbackReuseSession.
+  // Keep page_auth_flags strictly to page-authorization & frontend-decode security bits.
+  // Backend options (multiblock, tail_chaining, inline_tlb, hoist_fastmem,
+  // elide_straightline_budget, mem32_table32) live in their own typed fields on
+  // ColdFrontendReuseKey so closed single-block probes can reuse the common frontend
+  // stage into multiblock+tail_chaining JIT without erasing backend differences.
   const uint64_t page_auth_flags =
       (cold_read_only ? 1ULL : 0ULL) |
       (static_cast<uint64_t>(mode) << 1) |
       (compat32 ? 8ULL : 0ULL) |
-      (multiblock ? 16ULL : 0ULL) |
-      (tail_chaining ? 32ULL : 0ULL) |
-      (inline_tlb ? 64ULL : 0ULL) |
-      (hoist_fastmem ? 128ULL : 0ULL) |
-      (elide_straightline_budget ? 256ULL : 0ULL) |
-      (mem32_table32 ? 512ULL : 0ULL) |
-      (page2_staged ? 1024ULL : 0ULL);
+      (page2_staged ? 16ULL : 0ULL);
   const bool run_prera_export = (cold_destination != nullptr) && ((pre_ra_flags & 1u) != 0u);
   const bool run_reuse_session = (pre_ra_flags & 2u) != 0u;
   compiler->SetPreRACir3Mode({run_prera_export, false, cold_read_only, false});
