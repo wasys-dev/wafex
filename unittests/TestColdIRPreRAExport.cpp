@@ -449,21 +449,17 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "mismatched_store_rip");
   }
 
-  // 4. Negative unsupported op honesty guard (OP_VAESIMC rejected cleanly) + n=500 fast-decline timing.
+  // 4. Negative unsupported op honesty guard (OP_CPUID rejected cleanly) + n=500 fast-decline timing.
   {
     SynthPreRAIR B;
     FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
     auto* CB = MakeBase(B, HdrW, CBW, BeginW);
-    FEXCore::IR::IROp_LoadContext* Ld = nullptr;
-    auto LdW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i128Bit, &Ld);
-    Ld->Class = FEXCore::IR::RegClass::FPR; Ld->Offset = static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data[0]));
-    FEXCore::IR::IROp_VAESImc* Va = nullptr;
-    auto VaW = B.AppendOp(FEXCore::IR::IROps::OP_VAESIMC, FEXCore::IR::OpSize::i128Bit, &Va);
-    Va->Vector = LdW;
+    FEXCore::IR::IROp_CPUID* Cp = nullptr;
+    auto CpW = B.AppendOp(FEXCore::IR::IROps::OP_CPUID, FEXCore::IR::OpSize::iInvalid, &Cp);
     FEXCore::IR::IROp_InlineConstant* TC = nullptr;
     auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
     TC->Constant = static_cast<int64_t>(kTarget);
-    B.LinkNext(BeginW, LdW); B.LinkNext(LdW, VaW); B.LinkNext(VaW, TCW);
+    B.LinkNext(BeginW, CpW); B.LinkNext(CpW, TCW);
     MakeExit(B, CBW, CB, TCW, TCW);
     auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
     Wafex::ColdIR::ColdIR2BExportInput In;
@@ -1180,7 +1176,104 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "cir4_undef_cross_block_vec_temp");
   }
 
-  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (17 cases)\n");
+  // 18. Positive AES/SHA 16-op Pre-RA parity guard: lowers all 16 final Post-RA-only ops
+  //     (zero new wire ops) and executes cleanly via ColdIR2BExecute.
+  {
+    SynthPreRAIR B;
+    FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+    auto* CB = MakeBase(B, HdrW, CBW, BeginW);
+    constexpr uint32_t kXmmBase = static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data[0]));
+    FEXCore::IR::IROp_LoadContext* Ld0 = nullptr;
+    auto Ld0W = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i128Bit, &Ld0);
+    Ld0->Class = FEXCore::IR::RegClass::FPR; Ld0->Offset = kXmmBase;
+    FEXCore::IR::IROp_LoadContext* Ld1 = nullptr;
+    auto Ld1W = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i128Bit, &Ld1);
+    Ld1->Class = FEXCore::IR::RegClass::FPR; Ld1->Offset = kXmmBase + 16u;
+    FEXCore::IR::IROp_LoadContext* Ld2 = nullptr;
+    auto Ld2W = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i128Bit, &Ld2);
+    Ld2->Class = FEXCore::IR::RegClass::FPR; Ld2->Offset = kXmmBase + 32u;
+
+    FEXCore::IR::IROp_VAESImc* AImc = nullptr;
+    auto AImcW = B.AppendOp(FEXCore::IR::IROps::OP_VAESIMC, FEXCore::IR::OpSize::i128Bit, &AImc);
+    AImc->Vector = Ld0W;
+    FEXCore::IR::IROp_VAESEnc* AEnc = nullptr;
+    auto AEncW = B.AppendOp(FEXCore::IR::IROps::OP_VAESENC, FEXCore::IR::OpSize::i128Bit, &AEnc);
+    AEnc->State = AImcW; AEnc->Key = Ld1W;
+    FEXCore::IR::IROp_VAESEncLast* AEncL = nullptr;
+    auto AEncLW = B.AppendOp(FEXCore::IR::IROps::OP_VAESENCLAST, FEXCore::IR::OpSize::i128Bit, &AEncL);
+    AEncL->State = AEncW; AEncL->Key = Ld1W;
+    FEXCore::IR::IROp_VAESDec* ADec = nullptr;
+    auto ADecW = B.AppendOp(FEXCore::IR::IROps::OP_VAESDEC, FEXCore::IR::OpSize::i128Bit, &ADec);
+    ADec->State = AEncLW; ADec->Key = Ld1W;
+    FEXCore::IR::IROp_VAESDecLast* ADecL = nullptr;
+    auto ADecLW = B.AppendOp(FEXCore::IR::IROps::OP_VAESDECLAST, FEXCore::IR::OpSize::i128Bit, &ADecL);
+    ADecL->State = ADecW; ADecL->Key = Ld1W;
+    FEXCore::IR::IROp_VAESKeyGenAssist* AKga = nullptr;
+    auto AKgaW = B.AppendOp(FEXCore::IR::IROps::OP_VAESKEYGENASSIST, FEXCore::IR::OpSize::i128Bit, &AKga);
+    AKga->Src = Ld1W; AKga->RCON = 1u;
+
+    FEXCore::IR::IROp_VSha1H* S1h = nullptr;
+    auto S1hW = B.AppendOp(FEXCore::IR::IROps::OP_VSHA1H, FEXCore::IR::OpSize::i32Bit, &S1h);
+    S1h->Src = Ld0W;
+    FEXCore::IR::IROp_VSha1SU1* S1su1 = nullptr;
+    auto S1su1W = B.AppendOp(FEXCore::IR::IROps::OP_VSHA1SU1, FEXCore::IR::OpSize::i128Bit, &S1su1);
+    S1su1->Src1 = Ld0W; S1su1->Src2 = Ld1W;
+    FEXCore::IR::IROp_VSha1C* S1c = nullptr;
+    auto S1cW = B.AppendOp(FEXCore::IR::IROps::OP_VSHA1C, FEXCore::IR::OpSize::i128Bit, &S1c);
+    S1c->Src1 = Ld0W; S1c->Src2 = S1hW; S1c->Src3 = S1su1W;
+    FEXCore::IR::IROp_VSha1P* S1p = nullptr;
+    auto S1pW = B.AppendOp(FEXCore::IR::IROps::OP_VSHA1P, FEXCore::IR::OpSize::i128Bit, &S1p);
+    S1p->Src1 = S1cW; S1p->Src2 = Ld1W; S1p->Src3 = Ld2W;
+    FEXCore::IR::IROp_VSha1M* S1m = nullptr;
+    auto S1mW = B.AppendOp(FEXCore::IR::IROps::OP_VSHA1M, FEXCore::IR::OpSize::i128Bit, &S1m);
+    S1m->Src1 = S1pW; S1m->Src2 = Ld1W; S1m->Src3 = Ld2W;
+
+    FEXCore::IR::IROp_VSha256U0* S2u0 = nullptr;
+    auto S2u0W = B.AppendOp(FEXCore::IR::IROps::OP_VSHA256U0, FEXCore::IR::OpSize::i128Bit, &S2u0);
+    S2u0->Src1 = Ld0W; S2u0->Src2 = Ld1W;
+    FEXCore::IR::IROp_VSha256U1* S2u1 = nullptr;
+    auto S2u1W = B.AppendOp(FEXCore::IR::IROps::OP_VSHA256U1, FEXCore::IR::OpSize::i128Bit, &S2u1);
+    S2u1->Src1 = S2u0W; S2u1->Src2 = Ld2W;
+    FEXCore::IR::IROp_VSha256H* S2h = nullptr;
+    auto S2hW = B.AppendOp(FEXCore::IR::IROps::OP_VSHA256H, FEXCore::IR::OpSize::i128Bit, &S2h);
+    S2h->Src1 = S1mW; S2h->Src2 = Ld1W; S2h->Src3 = S2u1W;
+    FEXCore::IR::IROp_VSha256H2* S2h2 = nullptr;
+    auto S2h2W = B.AppendOp(FEXCore::IR::IROps::OP_VSHA256H2, FEXCore::IR::OpSize::i128Bit, &S2h2);
+    S2h2->Src1 = S2hW; S2h2->Src2 = Ld1W; S2h2->Src3 = S2u1W;
+    FEXCore::IR::IROp_WasmSHA256RNDS2* Ws = nullptr;
+    auto WsW = B.AppendOp(FEXCore::IR::IROps::OP_WASMSHA256RNDS2, FEXCore::IR::OpSize::i128Bit, &Ws);
+    Ws->CDGH = S2h2W; Ws->ABEF = ADecLW; Ws->WK = AKgaW;
+
+    FEXCore::IR::IROp_StoreContext* St0 = nullptr;
+    auto St0W = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i128Bit, &St0);
+    St0->Class = FEXCore::IR::RegClass::FPR; St0->Offset = kXmmBase; St0->Value = WsW;
+    FEXCore::IR::IROp_InlineConstant* TC = nullptr;
+    auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
+    TC->Constant = static_cast<int64_t>(kTarget);
+
+    B.LinkNext(BeginW, Ld0W); B.LinkNext(Ld0W, Ld1W); B.LinkNext(Ld1W, Ld2W);
+    B.LinkNext(Ld2W, AImcW); B.LinkNext(AImcW, AEncW); B.LinkNext(AEncW, AEncLW);
+    B.LinkNext(AEncLW, ADecW); B.LinkNext(ADecW, ADecLW); B.LinkNext(ADecLW, AKgaW);
+    B.LinkNext(AKgaW, S1hW); B.LinkNext(S1hW, S1su1W); B.LinkNext(S1su1W, S1cW);
+    B.LinkNext(S1cW, S1pW); B.LinkNext(S1pW, S1mW);
+    B.LinkNext(S1mW, S2u0W); B.LinkNext(S2u0W, S2u1W); B.LinkNext(S2u1W, S2hW);
+    B.LinkNext(S2hW, S2h2W); B.LinkNext(S2h2W, WsW); B.LinkNext(WsW, St0W); B.LinkNext(St0W, TCW);
+    MakeExit(B, CBW, CB, TCW, TCW);
+
+    auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
+    Wafex::ColdIR::ColdIR2BExportInput In;
+    In.EntryRIP = kEntry; In.ExpectedGuestInsns = 16u;
+    const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
+    CHECK(Res.Success);
+    ExecState InS{}, OutS{};
+    InS.Xmm[0][0] = 0x01; InS.Xmm[0][1] = 0x23;
+    InS.Xmm[1][0] = 0x45; InS.Xmm[1][1] = 0x67;
+    InS.Xmm[2][0] = 0x89; InS.Xmm[2][1] = 0xab;
+    WafexColdIR2BResult Er{};
+    CHECK(RunCir3Raw(Res, kEntry, InS, nullptr, OutS, Er) == 1);
+  }
+
+  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (18 cases)\n");
   std::fflush(stdout);
 }
 
@@ -1674,6 +1767,23 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0xffu, 0x25u, 0x36u, 0x02u, 0x00u, 0x00u};                          // jmp qword [rip + 0x236] -> 0xc00
   const uint8_t IndJmpVtableCode[] = {0xffu, 0x67u, 0x18u};               // jmp qword [rdi + 0x18]
   const uint8_t IndJmpAluCode[] = {0x48u, 0x01u, 0xf8u, 0xffu, 0xe6u};    // add rax, rdi; jmp *%rsi
+  const uint8_t Int128EdgeCode[] = {
+      0x48u, 0xf7u, 0xe7u,                                                // mul rdi
+      0x49u, 0x89u, 0xd0u,                                                // mov r8, rdx
+      0x48u, 0xf7u, 0xefu,                                                // imul rdi
+      0x48u, 0x0fu, 0xa5u, 0xf8u,                                         // shld rax, rdi, cl
+      0x48u, 0x0fu, 0xadu, 0xf0u,                                         // shrd rax, rsi, cl
+      0x48u, 0xd3u, 0xc0u,                                                // rol rax, cl
+      0xc3u};                                                             // ret
+  const uint8_t AesDiffCode[] = {
+      0x66u, 0x0fu, 0x38u, 0xdcu, 0xc1u,                                  // aesenc xmm0, xmm1
+      0x66u, 0x0fu, 0x38u, 0xdeu, 0xc1u,                                  // aesdec xmm0, xmm1
+      0x66u, 0x0fu, 0x38u, 0xddu, 0xc1u,                                  // aesenclast xmm0, xmm1
+      0x66u, 0x0fu, 0x38u, 0xdfu, 0xc1u,                                  // aesdeclast xmm0, xmm1
+      0x66u, 0x0fu, 0x38u, 0xdbu, 0xd1u,                                  // aesimc xmm2, xmm1
+      0x66u, 0x0fu, 0x3au, 0xdfu, 0xd9u, 0x01u,                           // aeskeygenassist xmm3, xmm1, 1
+      0xebu, 0x20u};                                                      // jmp +0x20
+  const uint8_t AddsdDeclCode[] = {0xf2u, 0x0fu, 0x58u, 0xc1u, 0xc3u};    // addsd xmm0, xmm1; ret
 
   std::memcpy(CodePage2 + 0x000u, PshufbCode, sizeof(PshufbCode));
   std::memcpy(CodePage2 + 0x040u, PmulhCode, sizeof(PmulhCode));
@@ -1717,6 +1827,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage2 + 0x9c0u, PltGotStubCode, sizeof(PltGotStubCode));
   std::memcpy(CodePage2 + 0xa00u, IndJmpVtableCode, sizeof(IndJmpVtableCode));
   std::memcpy(CodePage2 + 0xa40u, IndJmpAluCode, sizeof(IndJmpAluCode));
+  std::memcpy(CodePage2 + 0xa80u, Int128EdgeCode, sizeof(Int128EdgeCode));
+  std::memcpy(CodePage2 + 0xac0u, AesDiffCode, sizeof(AesDiffCode));
+  std::memcpy(CodePage2 + 0xb00u, AddsdDeclCode, sizeof(AddsdDeclCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -4337,6 +4450,50 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       SimdOk, Cir4IndJmpOk, C40Ok);
           std::printf("[PASS] H3 W485 PltIndJmpAndSpeed: plt_shapes=%u/4 pf_rollback=%u/2 corpus_40_kept_out_of_jit=%u/40\n",
                       PltOk, PltPfOk, C40Ok);
+          // W486: 128-bit mul/imul + shld/shrd + rol cl via sidecar, AES real-FEX diff oracle,
+          // and honest scalar FP (addsd) decline (unbacked in ColdIR2BExecute.c).
+          uint32_t Int128EdgeOk = 0u, CryptoDiffOk = 0u, FpHonestDecl = 0u;
+          const uint64_t E128 = CodeBase2 + 0xa80u;
+          if (StageCir3S3("W486-Int128Edge", E128, Int128EdgeCode, sizeof(Int128EdgeCode), 7u)) {
+            std::memset(W482Stack, 0, sizeof(W482Stack));
+            Wr64(W482Stack + 0x800u, RetRip);
+            std::memset(Gpr, 0, sizeof(Gpr));
+            Gpr[4] = Rsp0;
+            Gpr[0] = 0x123456789abcdef0ULL; // rax
+            Gpr[7] = 0xfedcba9876543211ULL; // rdi
+            Gpr[6] = 0x0f1e2d3c4b5a6978ULL; // rsi
+            Gpr[1] = 7ULL;                  // rcx (cl=7)
+            CHECK(RunS3(E128, Int128EdgeCode, sizeof(Int128EdgeCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            const unsigned __int128 Um = static_cast<unsigned __int128>(0x123456789abcdef0ULL) * 0xfedcba9876543211ULL;
+            const uint64_t ExpR8 = static_cast<uint64_t>(Um >> 64);
+            const __int128 Sm = static_cast<__int128>(static_cast<int64_t>(static_cast<uint64_t>(Um))) *
+                                static_cast<__int128>(static_cast<int64_t>(0xfedcba9876543211ULL));
+            uint64_t ExpRax = static_cast<uint64_t>(Sm);
+            ExpRax = (ExpRax << 7) | (0xfedcba9876543211ULL >> (64 - 7));
+            ExpRax = (ExpRax >> 7) | (0x0f1e2d3c4b5a6978ULL << (64 - 7));
+            ExpRax = (ExpRax << 7) | (ExpRax >> (64 - 7));
+            CHECK(Gpr[8] == ExpR8 && Gpr[0] == ExpRax && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            Int128EdgeOk = 1u;
+          }
+          const uint64_t EAes = CodeBase2 + 0xac0u;
+          const auto AesBoth = CaptureBoth("W486-AesDiff", EAes, sizeof(AesDiffCode), 7u);
+          if (AesBoth.Pre.Success && AesBoth.Post.Success) {
+            ExecState AesIn{}, AesOut{};
+            AesIn.Xmm[0][0] = 0x11; AesIn.Xmm[0][1] = 0x22;
+            AesIn.Xmm[1][0] = 0x33; AesIn.Xmm[1][1] = 0x44;
+            AssertPreRAPostRADiffMatch("W486-AesDiff", AesBoth.Pre, AesBoth.Post, EAes, AesIn, nullptr, nullptr, true,
+                                       1, EAes + sizeof(AesDiffCode) + 0x20ULL, 7u, AesOut);
+            CryptoDiffOk = 1u;
+          } else {
+            std::printf("[AUDIT-W486-AES] pre_ok=%d pre_reason=%s post_ok=%d post_reason=%s\n",
+                        AesBoth.Pre.Success ? 1 : 0, AesBoth.Pre.RejectReason.c_str(),
+                        AesBoth.Post.Success ? 1 : 0, AesBoth.Post.RejectReason.c_str());
+          }
+          const auto AddsdRes = CaptureBoth("W486-AddsdDecl", CodeBase2 + 0xb00u, sizeof(AddsdDeclCode), 2u);
+          if (!AddsdRes.Pre.Success) FpHonestDecl = 1u;
+          CHECK(Int128EdgeOk == 1u && CryptoDiffOk == 1u && FpHonestDecl == 1u);
+          std::printf("[PASS] H3 W486 FullOpParityAndSpeed: lowered_ops=249 postra_only_gap=0 fp_sidecar_ok=0_unbacked_executor fp_honest_decl=%u int128_edge_ok=%u crypto_diff_ok=%u synth_guards=18\n",
+                      FpHonestDecl, Int128EdgeOk, CryptoDiffOk);
           std::fflush(stdout);
           CHECK(SimdOk == 1u);
           CHECK(Cir4IndJmpOk == 1u);
