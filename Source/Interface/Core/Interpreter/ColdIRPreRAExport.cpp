@@ -6728,7 +6728,7 @@ template<bool AllowMultiBlock>
         ClearLastUse(Id);
       }
     };
-    if constexpr (!AllowMultiBlock) {
+    if (!AllowMultiBlock || (Shared && Shared->HasCrossBlkUseBits)) {
       if (FreeGprTempMask != ~0x0000'0000'0000'ffffULL || FreeVecTempMask != 0xffu) {
         const uint8_t RecNumArgs = FEXCore::IR::GetArgs(IROp->Op);
         for (uint8_t A = 0u; A < RecNumArgs; ++A) {

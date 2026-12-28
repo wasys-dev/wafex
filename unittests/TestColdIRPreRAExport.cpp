@@ -4683,6 +4683,17 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             std::printf("[AUDIT-W488-CASC] blocks=%u pre_recs=%u post_recs=%u bytes=%zu\n",
                         static_cast<unsigned>(CascBoth.Pre.Cir3Bytes[16]),
                         CascBoth.Pre.RecordCount, CascBoth.Post.RecordCount, CascBoth.Pre.Cir3Bytes.size());
+            {
+              const uint8_t* B = CascBoth.Pre.Cir3Bytes.data();
+              const uint8_t NB = B[16];
+              const size_t RecOff = WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(NB) * WAFEX_CIR4_BLOCK_BYTES;
+              std::printf("[AUDIT-W490-CASC-OPS]");
+              for (uint32_t r = 0u; r < CascBoth.Pre.RecordCount && RecOff + (r + 1u) * 16u <= CascBoth.Pre.Cir3Bytes.size(); ++r) {
+                const uint8_t* R = B + RecOff + r * 16u;
+                std::printf(" %u(w%u,d%u,s%u,fm%x)", R[0], R[1], R[2], R[3], R[5]);
+              }
+              std::printf("\n");
+            }
             static WafexCirSidecar ScCasc{};
             WafexCirSidecarInit(&ScCasc, &A3, /*enabled=*/1u, /*promote_threshold=*/16u);
             CHECK(WafexCirSidecarStageDraft(&ScCasc, ECasc, sizeof(Cascade12Code),
@@ -4961,7 +4972,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               if (PreR.Success) {
                 ++PreOk;
                 PreRecsTotal += PreR.RecordCount;
-                CHECK(PreR.RecordCount <= 256u);
+                CHECK(PreR.RecordCount <= WAFEX_CIR3_MAX_RECORDS);
                 const bool IsC3 = PreR.Cir3Bytes.size() >= WAFEX_CIR3_HEADER_BYTES &&
                                   std::memcmp(PreR.Cir3Bytes.data(), "CIR3", 4u) == 0;
                 const bool IsC4 = PreR.Cir3Bytes.size() >= WAFEX_CIR4_HEADER_BYTES &&
