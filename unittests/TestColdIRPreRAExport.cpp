@@ -545,12 +545,58 @@ void TestSyntheticGuardsAndSeparation() {
     B.LinkNext(Last, C1W);
     FEXCore::IR::OrderedNodeWrapper Acc = Last;
     Last = C1W;
+    // First verify 49 sequential dead-chained adds SUCCEED via dead-temp recycling (peak live <= 2).
+    {
+      SynthPreRAIR BSeq;
+      FEXCore::IR::OrderedNodeWrapper SHdrW, SCBW, SBeginW;
+      auto* SCB = MakeBase(BSeq, SHdrW, SCBW, SBeginW);
+      FEXCore::IR::IROp_LoadContext* SLd = nullptr;
+      auto SLast = BSeq.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &SLd);
+      SLd->Class = FEXCore::IR::RegClass::GPR; SLd->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
+      BSeq.LinkNext(SBeginW, SLast);
+      FEXCore::IR::IROp_InlineConstant* SC1 = nullptr;
+      auto SC1W = BSeq.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &SC1);
+      SC1->Constant = 1;
+      BSeq.LinkNext(SLast, SC1W);
+      FEXCore::IR::OrderedNodeWrapper SAcc = SLast;
+      SLast = SC1W;
+      for (int i = 0; i < 49; ++i) {
+        FEXCore::IR::IROp_Add* Add = nullptr;
+        auto AddW = BSeq.AppendOp(FEXCore::IR::IROps::OP_ADD, FEXCore::IR::OpSize::i64Bit, &Add);
+        Add->Src1 = SAcc; Add->Src2 = SC1W;
+        BSeq.LinkNext(SLast, AddW);
+        SAcc = AddW;
+        SLast = AddW;
+      }
+      FEXCore::IR::IROp_InlineConstant* STC = nullptr;
+      auto STCW = BSeq.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &STC);
+      STC->Constant = static_cast<int64_t>(kTarget);
+      BSeq.LinkNext(SLast, STCW);
+      MakeExit(BSeq, SCBW, SCB, STCW, STCW);
+      auto SView = BSeq.MakeView(SHdrW, SCBW, 1u, /*PostRA=*/false);
+      Wafex::ColdIR::ColdIR2BExportInput SIn;
+      SIn.EntryRIP = kEntry; SIn.ExpectedGuestInsns = 1u;
+      const auto SRes = Wafex::ColdIR::ExportPreRAToCIR3(SView, SIn);
+      CHECK(SRes.Success);
+    }
+    // Keep all 49 SSA values simultaneously live (49 > 48 free GPR temp slots 16..63 -> overflow).
+    FEXCore::IR::OrderedNodeWrapper LiveVals[49];
     for (int i = 0; i < 49; ++i) {
       FEXCore::IR::IROp_Add* Add = nullptr;
       auto AddW = B.AppendOp(FEXCore::IR::IROps::OP_ADD, FEXCore::IR::OpSize::i64Bit, &Add);
       Add->Src1 = Acc; Add->Src2 = C1W;
       B.LinkNext(Last, AddW);
       Acc = AddW;
+      Last = AddW;
+      LiveVals[i] = AddW;
+    }
+    FEXCore::IR::OrderedNodeWrapper Sink = LiveVals[0];
+    for (int i = 1; i < 49; ++i) {
+      FEXCore::IR::IROp_Add* Add = nullptr;
+      auto AddW = B.AppendOp(FEXCore::IR::IROps::OP_ADD, FEXCore::IR::OpSize::i64Bit, &Add);
+      Add->Src1 = Sink; Add->Src2 = LiveVals[i];
+      B.LinkNext(Last, AddW);
+      Sink = AddW;
       Last = AddW;
     }
     FEXCore::IR::IROp_InlineConstant* TC = nullptr;
