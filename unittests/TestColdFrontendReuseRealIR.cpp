@@ -10140,6 +10140,9 @@ int main() {
       size_t RSigill32 = 0U;
       size_t OIrNull = 0U, ONotClosed = 0U, ORipRej = 0U, OCapFail = 0U, ORebindFail = 0U;
       size_t ORebindReasons[16] {};
+      size_t NCHdrNull = 0U, NCBlkEmpty = 0U, NCTailNotExit = 0U, NCTailCallRetBlk = 0U;
+      size_t NCTailHintJmp = 0U, NCTailHintOther = 0U, NCTailTargetBad = 0U, NCHasDummy = 0U, NCMultiExit = 0U;
+      size_t NCTailOps[512] {}, NCTargetOps[512] {};
 
       const struct { const char* Path; size_t Limit; } Bins32[4] = {
         {"/lib/x86_64-linux-gnu/libz.so.1", 120U},
@@ -10290,7 +10293,74 @@ int main() {
             if (SawSysc) { ++RSyscall; }
             else if (SawCall) { ++RCall; }
             else if (SawBr || (GS.IRView->GetHeader() && GS.IRView->GetHeader()->BlockCount > 1U)) { ++RBranch; }
-            else { ++ROther; ++ONotClosed; }
+            else {
+              ++ROther; ++ONotClosed;
+              const auto* Hdr = GS.IRView->GetHeader();
+              if (!Hdr || Hdr->BlockCount != 1U) {
+                ++NCHdrNull;
+              } else {
+                for (auto [BN, BH] : GS.IRView->GetBlocks()) {
+                  (void)BH;
+                  const auto* Blk = GS.IRView->GetOp<FEXCore::IR::IROp_CodeBlock>(BN);
+                  if (!Blk || Blk->Last.IsInvalid()) { ++NCBlkEmpty; break; }
+                  auto CL = GS.IRView->at(Blk->Last); --CL;
+                  auto [TN, TO] = CL();
+                  if (!TO || TO->Op != FEXCore::IR::IROps::OP_EXITFUNCTION) {
+                    ++NCTailNotExit;
+                    if (TO && static_cast<size_t>(TO->Op) < 512U) { ++NCTailOps[static_cast<size_t>(TO->Op)]; }
+                    break;
+                  }
+                  const auto* Ex = GS.IRView->GetOp<FEXCore::IR::IROp_ExitFunction>(TN);
+                  if (!Ex || Ex->NewRIP.IsInvalid() || !Ex->CallReturnBlock.IsInvalid()) {
+                    ++NCTailCallRetBlk; break;
+                  }
+                  if (Ex->Hint == FEXCore::IR::BranchHint::Jump) { ++NCTailHintJmp; break; }
+                  if (Ex->Hint != FEXCore::IR::BranchHint::Return && Ex->Hint != FEXCore::IR::BranchHint::None) {
+                    ++NCTailHintOther; break;
+                  }
+                  if (Ex->Hint == FEXCore::IR::BranchHint::None) {
+                    FEXCore::IR::OrderedNodeWrapper Ref = Ex->NewRIP;
+                    bool BadTgt = true;
+                    size_t LastTgtOp = 511U;
+                    for (int Hop = 0; Hop < 8; ++Hop) {
+                      if (Ref.IsInvalid()) { break; }
+                      if (Ref.IsImmediate()) { BadTgt = !GS.IRView->PostRA(); break; }
+                      const auto* Tgt = GS.IRView->GetOp<FEXCore::IR::IROp_Header>(Ref);
+                      if (!Tgt) { break; }
+                      if (Tgt->Op == FEXCore::IR::IROps::OP_COPY) {
+                        Ref = GS.IRView->GetOp<FEXCore::IR::IROp_Copy>(Ref)->Source;
+                        continue;
+                      }
+                      LastTgtOp = static_cast<size_t>(Tgt->Op);
+                      if (Tgt->Op == FEXCore::IR::IROps::OP_LOADREGISTER ||
+                          Tgt->Op == FEXCore::IR::IROps::OP_LOADCONTEXT ||
+                          Tgt->Op == FEXCore::IR::IROps::OP_ALLOCATEGPR ||
+                          Tgt->Op == FEXCore::IR::IROps::OP_LOADMEM ||
+                          Tgt->Op == FEXCore::IR::IROps::OP_LOADMEMTSO ||
+                          Tgt->Op == FEXCore::IR::IROps::OP_WASMLOADMEM ||
+                          Tgt->Op == FEXCore::IR::IROps::OP_WASMLOADMEMTSO ||
+                          Tgt->Op == FEXCore::IR::IROps::OP_POP) {
+                        BadTgt = false;
+                      }
+                      break;
+                    }
+                    if (BadTgt) {
+                      ++NCTailTargetBad;
+                      if (LastTgtOp < 512U) { ++NCTargetOps[LastTgtOp]; }
+                      break;
+                    }
+                  }
+                  bool HD = false; size_t EC = 0U;
+                  for (auto [EN, EO] : GS.IRView->GetCode(BN)) {
+                    if (!EO || EO->Op == FEXCore::IR::IROps::OP_DUMMY) { HD = true; }
+                    if (EO && EO->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) { ++EC; }
+                  }
+                  if (HD) { ++NCHasDummy; }
+                  else if (EC != 1U) { ++NCMultiExit; }
+                  break;
+                }
+              }
+            }
             continue;
           }
           const auto RepStrict = AnalyzeFrontendPCRebindabilityWithPolicy(*GS.IRView, PCA, Strict32);
@@ -10396,8 +10466,29 @@ int main() {
       const double DeserMBps = (Agg50.DeserializeMs > 0.0)
           ? ((static_cast<double>(Agg50.RawWireBytes) / (1024.0 * 1024.0)) / (Agg50.DeserializeMs / 1000.0))
           : 0.0;
-      std::printf("[AUDIT-W453-OTHER69] total_other=%zu breakdown=ir_null:%zu,not_closed:%zu,rebind_policy:%zu(patch_nz:%zu,break_fault:%zu,exit_unprov:%zu,validate:%zu,compat32:%zu,dummy:%zu),cap_fail:%zu,rebind_fail:%zu unlocked=0 closed32to64_total=%zu exact_wasm=%zu/%zu\n",
-                  ROther, OIrNull, ONotClosed, ORipRej,
+      auto FmtTopOps = [](const size_t (&Arr)[512]) {
+        std::string S;
+        size_t Used[512] {};
+        for (int K = 0; K < 4; ++K) {
+          size_t BestOp = 0U, BestCnt = 0U;
+          for (size_t I = 0U; I < 512U; ++I) {
+            if (!Used[I] && Arr[I] > BestCnt) { BestCnt = Arr[I]; BestOp = I; }
+          }
+          if (BestCnt == 0U) { break; }
+          Used[BestOp] = 1U;
+          if (!S.empty()) { S += ','; }
+          S += std::to_string(BestOp) + ":" + std::to_string(BestCnt);
+        }
+        return S.empty() ? std::string("none") : S;
+      };
+      const std::string TopTailOps = FmtTopOps(NCTailOps);
+      const std::string TopTgtOps = FmtTopOps(NCTargetOps);
+      std::printf("[AUDIT-W453-OTHER69] total_other=%zu breakdown=ir_null:%zu,not_closed:%zu(hdr:%zu,empty:%zu,tail_not_exit:%zu[%s],call_ret_blk:%zu,hint_jmp:%zu,hint_other:%zu,target_bad:%zu[%s],dummy:%zu,multi_exit:%zu),rebind_policy:%zu(patch_nz:%zu,break_fault:%zu,exit_unprov:%zu,validate:%zu,compat32:%zu,dummy:%zu),cap_fail:%zu,rebind_fail:%zu unlocked=0 closed32to64_total=%zu exact_wasm=%zu/%zu\n",
+                  ROther, OIrNull, ONotClosed,
+                  NCHdrNull, NCBlkEmpty, NCTailNotExit, TopTailOps.c_str(),
+                  NCTailCallRetBlk, NCTailHintJmp, NCTailHintOther,
+                  NCTailTargetBad, TopTgtOps.c_str(), NCHasDummy, NCMultiExit,
+                  ORipRej,
                   ORebindReasons[static_cast<size_t>(FrontendPCRebindRejectReason::PatchSiteNonZero)],
                   ORebindReasons[static_cast<size_t>(FrontendPCRebindRejectReason::BreakOrFaultPC)],
                   ORebindReasons[static_cast<size_t>(FrontendPCRebindRejectReason::ExitTargetUnproven)],
