@@ -1121,6 +1121,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       return false;
     }
   };
+  uint16_t CurOpIdx = 0u;
   auto TryFuseVecStore = [&](uint8_t ArchDst, FEXCore::IR::OrderedNodeWrapper Val) noexcept -> bool {
     const auto Src = ResolveVecSlot(Val);
     if (!Src) return false;
@@ -1170,7 +1171,6 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     }
     return false;
   };
-  uint16_t CurOpIdx = 0u;
   for (auto [CN, IROp] : IR.GetCode(Blocks[0].Node)) {
     ++CurOpIdx;
     if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");

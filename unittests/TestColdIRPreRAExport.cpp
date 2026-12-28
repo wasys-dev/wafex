@@ -845,7 +845,8 @@ void TestSyntheticGuardsAndSeparation() {
     std::array<uint64_t, 16> InGpr{}, OutGpr{};
     InGpr[0] = 0x1111ULL;
     InGpr[3] = 0x9999ULL;
-    ExecCir3(Res, kEntry, InGpr, OutGpr);
+    WafexColdIR2BResult ExecRes{};
+    RunCir3(Res, kEntry, InGpr, OutGpr, ExecRes);
     CHECK(OutGpr[0] == 0x2222ULL && OutGpr[3] == 0x1111ULL);
   }
 
