@@ -143,6 +143,18 @@ ExactDecodedPageSpans ComputeExactDecodedPageSpans(
       P2Min = std::min(P2Min, Block.Entry);
       P2Max = std::max(P2Max, BlockEnd);
       SawP2 = true;
+    } else if (HasPage2 && Page1End == Page2BasePC &&
+               Block.Entry >= Page1BasePC && Block.Entry < Page1End &&
+               BlockEnd > Page1End && BlockEnd <= Page2End) {
+      // Sound contiguous P1 -> P2 straddling block: capture and fingerprint BOTH
+      // exact tail of P1 [Block.Entry, Page1End) AND exact head of P2 [Page2BasePC, BlockEnd).
+      // Zero assumptions about P2 from P1 alone; 3rd-page touches stay strictly rejected (Z3 W459).
+      P1Min = std::min(P1Min, Block.Entry);
+      P1Max = std::max(P1Max, Page1End);
+      SawP1 = true;
+      P2Min = std::min(P2Min, Page2BasePC);
+      P2Max = std::max(P2Max, BlockEnd);
+      SawP2 = true;
     } else {
       return FailClosed();
     }
@@ -3800,25 +3812,37 @@ void FlushLZLiteralsRaw(const uint8_t* Src, size_t Start, size_t End, uint8_t*& 
 }
 
 size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexcept {
-  // Fast MIT-clean byte-oriented LZ77: 16K hash table, 65535B window,
-  // min_match=4, max_match=131, literals 1..128, raw-pointer + ctzll (Z3 W453).
+  // Fast MIT-clean byte-oriented LZ77: 2-way 8K hash table with base-offset
+  // generation stamping (eliminates 64 KiB memset per call — Z3 W458),
+  // 65535B window, min_match=4, max_match=131, literals 1..128, ctzll.
   const uint64_t RawLen64 = static_cast<uint64_t>(SrcLen);
   std::memcpy(OutBuf, &RawLen64, sizeof(RawLen64));
   uint8_t* OutPtr = OutBuf + sizeof(RawLen64);
   if (SrcLen == 0U) {
     return sizeof(RawLen64);
   }
-  constexpr uint32_t kInvalid = 0xFFFFFFFFU;
   constexpr uint32_t kHashSize = 8192U;
   thread_local uint32_t Table[kHashSize][2];
-  std::memset(Table, 0xFF, sizeof(Table));
+  thread_local uint32_t BaseOff = 0U;
+  if (BaseOff == 0U || SrcLen >= 0x6F000000ULL || BaseOff > 0x6F000000U - static_cast<uint32_t>(SrcLen)) {
+    std::memset(Table, 0, sizeof(Table));
+    BaseOff = 1U;
+  }
+  const uint32_t CurBase = BaseOff;
+  if (SrcLen < 0x6F000000ULL) {
+    BaseOff += static_cast<uint32_t>(SrcLen) + 65536U;
+  }
   auto Hash4 = [](const uint8_t* P) noexcept -> uint32_t {
     uint32_t V = 0U;
     std::memcpy(&V, P, 4U);
     return ((V * 2654435761U) >> 19) & (kHashSize - 1U);
   };
-  auto MatchAt = [&](size_t Pos, uint32_t Prev) noexcept -> size_t {
-    if (Prev == kInvalid || Pos <= Prev || (Pos - Prev) > 65535U) {
+  auto MatchAt = [&](size_t Pos, uint32_t PrevStamped) noexcept -> size_t {
+    if (PrevStamped < CurBase) {
+      return 0U;
+    }
+    const size_t Prev = static_cast<size_t>(PrevStamped - CurBase);
+    if (Pos <= Prev || (Pos - Prev) > 65535U) {
       return 0U;
     }
     size_t MaxLen = SrcLen - Pos;
@@ -3843,31 +3867,31 @@ size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexc
     }
     return MatchLen;
   };
-  auto BestMatch = [&](size_t Pos, uint32_t& OutPrev) noexcept -> size_t {
+  auto BestMatch = [&](size_t Pos, size_t& OutPrev) noexcept -> size_t {
     const uint32_t H = Hash4(Src + Pos);
     const uint32_t P0 = Table[H][0];
     const uint32_t P1 = Table[H][1];
     Table[H][1] = P0;
-    Table[H][0] = static_cast<uint32_t>(Pos);
-    size_t L0 = MatchAt(Pos, P0);
-    size_t L1 = MatchAt(Pos, P1);
+    Table[H][0] = CurBase + static_cast<uint32_t>(Pos);
+    const size_t L0 = MatchAt(Pos, P0);
+    const size_t L1 = MatchAt(Pos, P1);
     if (L1 > L0) {
-      OutPrev = P1;
+      OutPrev = static_cast<size_t>(P1 - CurBase);
       return L1;
     }
-    OutPrev = P0;
+    OutPrev = (P0 >= CurBase) ? static_cast<size_t>(P0 - CurBase) : 0U;
     return L0;
   };
   size_t Pos = 0U;
   size_t LitStart = 0U;
   const size_t Limit = (SrcLen >= 4U) ? (SrcLen - 3U) : 0U;
   while (Pos < Limit) {
-    uint32_t Prev = kInvalid;
+    size_t Prev = 0U;
     size_t MatchLen = BestMatch(Pos, Prev);
     if (MatchLen >= 4U) {
       // 1-step lazy match (same wire format, zero decode overhead).
       while (MatchLen < 131U && Pos + 1U < Limit) {
-        uint32_t NextPrev = kInvalid;
+        size_t NextPrev = 0U;
         const size_t NextLen = BestMatch(Pos + 1U, NextPrev);
         if (NextLen > MatchLen + 1U) {
           ++Pos;
@@ -3898,6 +3922,53 @@ bool DecompressLZ77Raw(const uint8_t* In, size_t InSize, size_t RawLen, uint8_t*
   const uint8_t* const InEnd = In + InSize;
   uint8_t* OutPtr = Dst;
   uint8_t* const OutEnd = Dst + RawLen;
+  // Fast unguarded inner loop when >=132B output and >=130B input remain (Z3 W458).
+  while (static_cast<size_t>(OutEnd - OutPtr) >= 132U && static_cast<size_t>(InEnd - InPtr) >= 130U) {
+    const uint8_t Tag = *InPtr++;
+    if ((Tag & 0x80U) == 0U) {
+      const size_t LitLen = static_cast<size_t>(Tag) + 1U;
+      if (LitLen <= 16U) {
+        std::memcpy(OutPtr, InPtr, 16U);
+      } else {
+        std::memcpy(OutPtr, InPtr, LitLen);
+      }
+      InPtr += LitLen;
+      OutPtr += LitLen;
+    } else {
+      const size_t MatchLen = static_cast<size_t>(Tag & 0x7FU) + 4U;
+      const size_t Dist = static_cast<size_t>(InPtr[0]) |
+                          (static_cast<size_t>(InPtr[1]) << 8);
+      InPtr += 2U;
+      if (Dist == 0U || Dist > static_cast<size_t>(OutPtr - Dst)) {
+        return false;
+      }
+      const uint8_t* Src = OutPtr - Dist;
+      if (Dist >= 16U && MatchLen <= 16U) {
+        std::memcpy(OutPtr, Src, 16U);
+      } else if (Dist >= 16U) {
+        size_t K = 0U;
+        do {
+          std::memcpy(OutPtr + K, Src + K, 16U);
+          K += 16U;
+        } while (K + 16U <= MatchLen);
+        if (K + 8U <= MatchLen) {
+          std::memcpy(OutPtr + K, Src + K, 8U);
+          K += 8U;
+        }
+        while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
+      } else if (Dist >= 8U) {
+        size_t K = 0U;
+        do {
+          std::memcpy(OutPtr + K, Src + K, 8U);
+          K += 8U;
+        } while (K + 8U <= MatchLen);
+        while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
+      } else {
+        for (size_t K = 0U; K < MatchLen; ++K) { OutPtr[K] = Src[K]; }
+      }
+      OutPtr += MatchLen;
+    }
+  }
   while (OutPtr < OutEnd) {
     if (InPtr >= InEnd) {
       return false;
@@ -3965,6 +4036,434 @@ bool DecompressLZ77Raw(const uint8_t* In, size_t InSize, size_t RawLen, uint8_t*
     }
   }
   return InPtr == InEnd;
+}
+
+// Zero-scratch split-buffer LZ77 decompress straight into OutRebound.Data +
+// OutRebound.ListData (eliminates ~6.5 KiB scratch write + memcpy — Z3 W458).
+bool DecompressLZ77ToSplitRaw(const uint8_t* In, size_t InSize,
+                              uint8_t* DataDst, size_t DataLen,
+                              uint8_t* ListDst, size_t ListLen) noexcept {
+  const uint8_t* InPtr = In + sizeof(uint64_t);
+  const uint8_t* const InEnd = In + InSize;
+  size_t OutPos = 0U;
+  const size_t TotalLen = DataLen + ListLen;
+  // Phase 1: fast unguarded loop wholly inside DataDst.
+  if (DataLen >= 132U && static_cast<size_t>(InEnd - InPtr) >= 130U) {
+    const size_t SafeData = DataLen - 132U;
+    const uint8_t* const SafeIn = InEnd - 130U;
+    while (OutPos <= SafeData && InPtr <= SafeIn) {
+      const uint8_t Tag = *InPtr++;
+      uint8_t* const OutPtr = DataDst + OutPos;
+      if ((Tag & 0x80U) == 0U) {
+        const size_t LitLen = static_cast<size_t>(Tag) + 1U;
+        if (LitLen <= 16U) {
+          std::memcpy(OutPtr, InPtr, 16U);
+        } else {
+          std::memcpy(OutPtr, InPtr, LitLen);
+        }
+        InPtr += LitLen;
+        OutPos += LitLen;
+      } else {
+        const size_t MatchLen = static_cast<size_t>(Tag & 0x7FU) + 4U;
+        const size_t Dist = static_cast<size_t>(InPtr[0]) |
+                            (static_cast<size_t>(InPtr[1]) << 8);
+        InPtr += 2U;
+        if (Dist == 0U || Dist > OutPos) {
+          return false;
+        }
+        const uint8_t* Src = OutPtr - Dist;
+        if (Dist >= 16U && MatchLen <= 16U) {
+          std::memcpy(OutPtr, Src, 16U);
+        } else if (Dist >= 16U) {
+          size_t K = 0U;
+          do {
+            std::memcpy(OutPtr + K, Src + K, 16U);
+            K += 16U;
+          } while (K + 16U <= MatchLen);
+          if (K + 8U <= MatchLen) {
+            std::memcpy(OutPtr + K, Src + K, 8U);
+            K += 8U;
+          }
+          while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
+        } else if (Dist >= 8U) {
+          size_t K = 0U;
+          do {
+            std::memcpy(OutPtr + K, Src + K, 8U);
+            K += 8U;
+          } while (K + 8U <= MatchLen);
+          while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
+        } else {
+          for (size_t K = 0U; K < MatchLen; ++K) { OutPtr[K] = Src[K]; }
+        }
+        OutPos += MatchLen;
+      }
+    }
+  }
+  // Phase 2: exact boundary-safe tail covering end of DataDst + ListDst.
+  while (OutPos < TotalLen) {
+    if (InPtr >= InEnd) {
+      return false;
+    }
+    const uint8_t Tag = *InPtr++;
+    const size_t OutRem = TotalLen - OutPos;
+    const size_t InRem = static_cast<size_t>(InEnd - InPtr);
+    if ((Tag & 0x80U) == 0U) {
+      const size_t LitLen = static_cast<size_t>(Tag) + 1U;
+      if (LitLen > InRem || LitLen > OutRem) {
+        return false;
+      }
+      if (OutPos + LitLen <= DataLen) {
+        std::memcpy(DataDst + OutPos, InPtr, LitLen);
+      } else if (OutPos >= DataLen) {
+        std::memcpy(ListDst + (OutPos - DataLen), InPtr, LitLen);
+      } else {
+        const size_t First = DataLen - OutPos;
+        std::memcpy(DataDst + OutPos, InPtr, First);
+        std::memcpy(ListDst, InPtr + First, LitLen - First);
+      }
+      InPtr += LitLen;
+      OutPos += LitLen;
+    } else {
+      if (InRem < 2U) {
+        return false;
+      }
+      const size_t MatchLen = static_cast<size_t>(Tag & 0x7FU) + 4U;
+      const size_t Dist = static_cast<size_t>(InPtr[0]) |
+                          (static_cast<size_t>(InPtr[1]) << 8);
+      InPtr += 2U;
+      if (Dist == 0U || Dist > OutPos || MatchLen > OutRem) {
+        return false;
+      }
+      const size_t SrcPos = OutPos - Dist;
+      if (OutPos + MatchLen <= DataLen) {
+        uint8_t* OutPtr = DataDst + OutPos;
+        const uint8_t* Src = DataDst + SrcPos;
+        if (Dist >= 16U) {
+          size_t K = 0U;
+          while (K + 16U <= MatchLen) { std::memcpy(OutPtr + K, Src + K, 16U); K += 16U; }
+          while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
+        } else {
+          for (size_t K = 0U; K < MatchLen; ++K) { OutPtr[K] = Src[K]; }
+        }
+      } else if (OutPos >= DataLen && SrcPos >= DataLen) {
+        uint8_t* OutPtr = ListDst + (OutPos - DataLen);
+        const uint8_t* Src = ListDst + (SrcPos - DataLen);
+        if (Dist >= 16U) {
+          size_t K = 0U;
+          while (K + 16U <= MatchLen) { std::memcpy(OutPtr + K, Src + K, 16U); K += 16U; }
+          while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
+        } else {
+          for (size_t K = 0U; K < MatchLen; ++K) { OutPtr[K] = Src[K]; }
+        }
+      } else if (OutPos >= DataLen && SrcPos + MatchLen <= DataLen) {
+        std::memcpy(ListDst + (OutPos - DataLen), DataDst + SrcPos, MatchLen);
+      } else {
+        for (size_t K = 0U; K < MatchLen; ++K) {
+          const size_t SP = SrcPos + K;
+          const size_t DP = OutPos + K;
+          const uint8_t B = (SP < DataLen) ? DataDst[SP] : ListDst[SP - DataLen];
+          if (DP < DataLen) { DataDst[DP] = B; } else { ListDst[DP - DataLen] = B; }
+        }
+      }
+      OutPos += MatchLen;
+    }
+  }
+  return InPtr == InEnd;
+}
+
+// MIT-clean length-limited canonical Huffman (max 12-bit code, 4096-entry flat decode table).
+constexpr uint32_t kHuffMaxBits = 12U;
+constexpr uint32_t kHuffTableSize = 1U << kHuffMaxBits;
+
+struct HuffCode {
+  uint16_t Code {0};
+  uint8_t Len {0};
+};
+
+void BuildCanonicalHuffCodes(const uint8_t Lens[256], HuffCode OutCodes[256]) noexcept {
+  uint32_t Count[kHuffMaxBits + 1U] {};
+  for (uint32_t S = 0U; S < 256U; ++S) {
+    if (Lens[S] > 0U && Lens[S] <= kHuffMaxBits) {
+      ++Count[Lens[S]];
+    }
+  }
+  uint32_t NextCode[kHuffMaxBits + 1U] {};
+  uint32_t Code = 0U;
+  for (uint32_t Bits = 1U; Bits <= kHuffMaxBits; ++Bits) {
+    Code = (Code + Count[Bits - 1U]) << 1;
+    NextCode[Bits] = Code;
+  }
+  for (uint32_t S = 0U; S < 256U; ++S) {
+    const uint8_t L = Lens[S];
+    OutCodes[S] = (L > 0U && L <= kHuffMaxBits)
+        ? HuffCode{static_cast<uint16_t>(NextCode[L]++), L}
+        : HuffCode{0U, 0U};
+  }
+}
+
+void ComputeHuffLengths(const uint32_t Freq[256], uint8_t OutLens[256]) noexcept {
+  std::memset(OutLens, 0, 256U);
+  uint32_t ActiveSyms[256];
+  uint32_t NumActive = 0U;
+  for (uint32_t S = 0U; S < 256U; ++S) {
+    if (Freq[S] > 0U) { ActiveSyms[NumActive++] = S; }
+  }
+  if (NumActive == 0U) { return; }
+  if (NumActive == 1U) {
+    OutLens[ActiveSyms[0]] = 1U;
+    return;
+  }
+  struct Node {
+    uint64_t Weight;
+    int32_t Parent;
+    uint32_t Sym;
+    bool Used;
+  };
+  Node Nodes[512];
+  uint32_t N = 0U;
+  for (uint32_t I = 0U; I < NumActive; ++I) {
+    Nodes[N++] = {static_cast<uint64_t>(Freq[ActiveSyms[I]]), -1, ActiveSyms[I], false};
+  }
+  for (uint32_t Step = 0U; Step < NumActive - 1U; ++Step) {
+    int32_t A = -1, B = -1;
+    for (uint32_t I = 0U; I < N; ++I) {
+      if (Nodes[I].Used) { continue; }
+      if (A < 0 || Nodes[I].Weight < Nodes[A].Weight) { B = A; A = static_cast<int32_t>(I); }
+      else if (B < 0 || Nodes[I].Weight < Nodes[B].Weight) { B = static_cast<int32_t>(I); }
+    }
+    Nodes[A].Used = true;
+    Nodes[B].Used = true;
+    Nodes[A].Parent = static_cast<int32_t>(N);
+    Nodes[B].Parent = static_cast<int32_t>(N);
+    Nodes[N++] = {Nodes[A].Weight + Nodes[B].Weight, -1, 0U, false};
+  }
+  uint32_t MaxDepth = 0U;
+  for (uint32_t I = 0U; I < NumActive; ++I) {
+    uint32_t D = 0U;
+    int32_t Cur = Nodes[I].Parent;
+    while (Cur >= 0) { ++D; Cur = Nodes[Cur].Parent; }
+    OutLens[Nodes[I].Sym] = static_cast<uint8_t>((D > kHuffMaxBits) ? kHuffMaxBits : D);
+    if (D > MaxDepth) { MaxDepth = D; }
+  }
+  if (MaxDepth > kHuffMaxBits) {
+    // Package-free Kraft-budget fixup guaranteeing valid prefix-free <= 12-bit tree.
+    uint32_t Kraft = 0U;
+    for (uint32_t I = 0U; I < NumActive; ++I) {
+      Kraft += 1U << (kHuffMaxBits - OutLens[ActiveSyms[I]]);
+    }
+    while (Kraft > kHuffTableSize) {
+      int32_t Best = -1;
+      for (uint32_t I = 0U; I < NumActive; ++I) {
+        const uint8_t L = OutLens[ActiveSyms[I]];
+        if (L < kHuffMaxBits) {
+          if (Best < 0 || L > OutLens[ActiveSyms[Best]] ||
+              (L == OutLens[ActiveSyms[Best]] && Freq[ActiveSyms[I]] < Freq[ActiveSyms[Best]])) {
+            Best = static_cast<int32_t>(I);
+          }
+        }
+      }
+      if (Best < 0) { break; }
+      const uint32_t Sym = ActiveSyms[Best];
+      Kraft -= 1U << (kHuffMaxBits - OutLens[Sym] - 1U);
+      ++OutLens[Sym];
+    }
+    // Re-tighten if clamping left any slack (still valid either way, tighter is better).
+    while (Kraft < kHuffTableSize) {
+      int32_t Best = -1;
+      for (uint32_t I = 0U; I < NumActive; ++I) {
+        const uint32_t Sym = ActiveSyms[I];
+        const uint8_t L = OutLens[Sym];
+        if (L > 1U) {
+          const uint32_t Add = 1U << (kHuffMaxBits - L);
+          if (Kraft + Add <= kHuffTableSize) {
+            if (Best < 0 || Freq[Sym] > Freq[ActiveSyms[Best]]) {
+              Best = static_cast<int32_t>(I);
+            }
+          }
+        }
+      }
+      if (Best < 0) { break; }
+      const uint32_t Sym = ActiveSyms[Best];
+      Kraft += 1U << (kHuffMaxBits - OutLens[Sym]);
+      --OutLens[Sym];
+    }
+  }
+}
+
+inline uint32_t ReadBE32(const uint8_t* P) noexcept {
+  uint32_t W = 0U;
+  std::memcpy(&W, P, 4U);
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  return __builtin_bswap32(W);
+#else
+  return (static_cast<uint32_t>(P[0]) << 24) |
+         (static_cast<uint32_t>(P[1]) << 16) |
+         (static_cast<uint32_t>(P[2]) << 8) |
+         static_cast<uint32_t>(P[3]);
+#endif
+}
+
+inline void WriteBE32(uint8_t* P, uint32_t W) noexcept {
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  W = __builtin_bswap32(W);
+  std::memcpy(P, &W, 4U);
+#else
+  P[0] = static_cast<uint8_t>((W >> 24) & 0xFFU);
+  P[1] = static_cast<uint8_t>((W >> 16) & 0xFFU);
+  P[2] = static_cast<uint8_t>((W >> 8) & 0xFFU);
+  P[3] = static_cast<uint8_t>(W & 0xFFU);
+#endif
+}
+
+// 4-way interleaved (contiguous quarters) canonical Huffman decode (breaks serial
+// ~8-cycle/byte dependency chain into 4 independent OoO lanes — Z3 W458).
+bool DecompressCanonicalHuffRaw(const uint8_t* In, size_t InSize,
+                                size_t RawLen, uint8_t* Dst) noexcept {
+  if (RawLen == 0U) {
+    return InSize == 0U;
+  }
+  if (InSize < 2U) {
+    return false;
+  }
+  uint16_t NumSyms = 0U;
+  std::memcpy(&NumSyms, In, 2U);
+  const size_t TableHdr = 2U + static_cast<size_t>(NumSyms) * 2U;
+  if (NumSyms == 0U || NumSyms > 256U || InSize < TableHdr + 16U) {
+    return false;
+  }
+  uint8_t Lens[256] {};
+  uint32_t Kraft = 0U;
+  size_t Off = 2U;
+  for (uint16_t I = 0U; I < NumSyms; ++I) {
+    const uint8_t Sym = In[Off++];
+    const uint8_t Len = In[Off++];
+    if (Lens[Sym] != 0U || Len == 0U || Len > kHuffMaxBits) {
+      return false;
+    }
+    Lens[Sym] = Len;
+    Kraft += 1U << (kHuffMaxBits - Len);
+  }
+  if ((NumSyms == 1U && Kraft != (kHuffTableSize >> 1)) ||
+      (NumSyms > 1U && Kraft != kHuffTableSize)) {
+    return false;
+  }
+  const size_t TableEnd = TableHdr + 16U;
+  uint32_t LaneCompLen[4] {};
+  size_t TotalComp = 0U;
+  for (int L = 0; L < 4; ++L) {
+    std::memcpy(&LaneCompLen[L], In + Off, 4U);
+    Off += 4U;
+    if (LaneCompLen[L] > InSize - TableEnd - TotalComp) {
+      return false;
+    }
+    TotalComp += LaneCompLen[L];
+  }
+  if (TableEnd + TotalComp != InSize) {
+    return false;
+  }
+  HuffCode Codes[256];
+  BuildCanonicalHuffCodes(Lens, Codes);
+  thread_local uint16_t DecTable[kHuffTableSize];
+  if (NumSyms == 1U) {
+    std::memset(DecTable, 0, sizeof(DecTable));
+  }
+  for (uint32_t S = 0U; S < 256U; ++S) {
+    const uint8_t L = Codes[S].Len;
+    if (L == 0U) { continue; }
+    const uint32_t Base = static_cast<uint32_t>(Codes[S].Code) << (kHuffMaxBits - L);
+    const uint32_t Span = 1U << (kHuffMaxBits - L);
+    const uint16_t Entry = static_cast<uint16_t>(S | (static_cast<uint32_t>(L) << 8));
+    for (uint32_t K = 0U; K < Span; ++K) {
+      DecTable[Base + K] = Entry;
+    }
+  }
+  const size_t Q = RawLen / 4U;
+  size_t LaneRawLen[4] = {Q, Q, Q, RawLen - 3U * Q};
+  uint8_t* Out[4] = {Dst, Dst + Q, Dst + 2U * Q, Dst + 3U * Q};
+  const uint8_t* Ptr[4];
+  const uint8_t* End[4];
+  uint64_t BitBuf[4] {};
+  uint32_t BitCnt[4] {};
+  size_t Cur = Off;
+  for (int L = 0; L < 4; ++L) {
+    Ptr[L] = In + Cur;
+    End[L] = Ptr[L] + LaneCompLen[L];
+    Cur += LaneCompLen[L];
+  }
+  auto Refill4 = [&]() noexcept {
+    for (int L = 0; L < 4; ++L) {
+      if (BitCnt[L] <= 32U && static_cast<size_t>(End[L] - Ptr[L]) >= 4U) {
+        BitBuf[L] = (BitBuf[L] << 32) | static_cast<uint64_t>(ReadBE32(Ptr[L]));
+        BitCnt[L] += 32U;
+        Ptr[L] += 4U;
+      }
+    }
+  };
+  // Hot 4-lane parallel loop over shared quarter length Q.
+  size_t Pos = 0U;
+  Refill4();
+  while (Pos < Q) {
+    if (BitCnt[0] < 24U || BitCnt[1] < 24U || BitCnt[2] < 24U || BitCnt[3] < 24U) {
+      Refill4();
+      if (BitCnt[0] < kHuffMaxBits || BitCnt[1] < kHuffMaxBits ||
+          BitCnt[2] < kHuffMaxBits || BitCnt[3] < kHuffMaxBits) {
+        break; // Finish near end-of-stream with exact bounds checks.
+      }
+    }
+    const uint16_t E0 = DecTable[(BitBuf[0] >> (BitCnt[0] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
+    const uint16_t E1 = DecTable[(BitBuf[1] >> (BitCnt[1] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
+    const uint16_t E2 = DecTable[(BitBuf[2] >> (BitCnt[2] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
+    const uint16_t E3 = DecTable[(BitBuf[3] >> (BitCnt[3] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
+    Out[0][Pos] = static_cast<uint8_t>(E0 & 0xFFU);
+    Out[1][Pos] = static_cast<uint8_t>(E1 & 0xFFU);
+    Out[2][Pos] = static_cast<uint8_t>(E2 & 0xFFU);
+    Out[3][Pos] = static_cast<uint8_t>(E3 & 0xFFU);
+    BitCnt[0] -= static_cast<uint32_t>(E0 >> 8);
+    BitCnt[1] -= static_cast<uint32_t>(E1 >> 8);
+    BitCnt[2] -= static_cast<uint32_t>(E2 >> 8);
+    BitCnt[3] -= static_cast<uint32_t>(E3 >> 8);
+    ++Pos;
+    if (Pos < Q && BitCnt[0] >= kHuffMaxBits && BitCnt[1] >= kHuffMaxBits &&
+        BitCnt[2] >= kHuffMaxBits && BitCnt[3] >= kHuffMaxBits) {
+      const uint16_t F0 = DecTable[(BitBuf[0] >> (BitCnt[0] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
+      const uint16_t F1 = DecTable[(BitBuf[1] >> (BitCnt[1] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
+      const uint16_t F2 = DecTable[(BitBuf[2] >> (BitCnt[2] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
+      const uint16_t F3 = DecTable[(BitBuf[3] >> (BitCnt[3] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
+      Out[0][Pos] = static_cast<uint8_t>(F0 & 0xFFU);
+      Out[1][Pos] = static_cast<uint8_t>(F1 & 0xFFU);
+      Out[2][Pos] = static_cast<uint8_t>(F2 & 0xFFU);
+      Out[3][Pos] = static_cast<uint8_t>(F3 & 0xFFU);
+      BitCnt[0] -= static_cast<uint32_t>(F0 >> 8);
+      BitCnt[1] -= static_cast<uint32_t>(F1 >> 8);
+      BitCnt[2] -= static_cast<uint32_t>(F2 >> 8);
+      BitCnt[3] -= static_cast<uint32_t>(F3 >> 8);
+      ++Pos;
+    }
+  }
+  // Exact per-lane tail validation (bounds + trailing pad bits == 0).
+  for (int L = 0; L < 4; ++L) {
+    size_t LP = Pos;
+    while (LP < LaneRawLen[L]) {
+      while (BitCnt[L] <= 56U && Ptr[L] < End[L]) {
+        BitBuf[L] = (BitBuf[L] << 8) | static_cast<uint64_t>(*Ptr[L]++);
+        BitCnt[L] += 8U;
+      }
+      if (BitCnt[L] == 0U) { return false; }
+      const uint32_t Peek = (BitCnt[L] >= kHuffMaxBits)
+          ? static_cast<uint32_t>((BitBuf[L] >> (BitCnt[L] - kHuffMaxBits)) & (kHuffTableSize - 1U))
+          : static_cast<uint32_t>((BitBuf[L] << (kHuffMaxBits - BitCnt[L])) & (kHuffTableSize - 1U));
+      const uint16_t E = DecTable[Peek];
+      const uint32_t Len = static_cast<uint32_t>(E >> 8);
+      if (Len == 0U || Len > BitCnt[L]) { return false; }
+      Out[L][LP++] = static_cast<uint8_t>(E & 0xFFU);
+      BitCnt[L] -= Len;
+    }
+    if (Ptr[L] != End[L] || BitCnt[L] >= 8U) { return false; }
+    if (BitCnt[L] > 0U && (BitBuf[L] & ((1ULL << BitCnt[L]) - 1ULL)) != 0ULL) {
+      return false;
+    }
+  }
+  return true;
 }
 } // namespace
 
@@ -4175,17 +4674,29 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
       NewCallTarget = TargetEntryPC - Rel;
     }
   }
-  const uint8_t* SrcD = nullptr;
-  const uint8_t* SrcL = nullptr;
-  if (!DecompressSlotIRToScratch(Node, SrcD, SrcL)) {
-    return false;
-  }
   if (!EnsureAlignedCapacity(OutRebound.Data, OutRebound.DataCapacity, Source.DataSize) ||
       !EnsureAlignedCapacity(OutRebound.ListData, OutRebound.ListCapacity, Source.ListSize)) {
     return false;
   }
-  std::memcpy(OutRebound.Data.get(), SrcD, Source.DataSize);
-  std::memcpy(OutRebound.ListData.get(), SrcL, Source.ListSize);
+  // Zero-scratch split-buffer LZ77 decompress straight into OutRebound (Z3 W458).
+  const size_t CompOff = Source.DataOffset;
+  if (Node.InMemLZBytes == 0U || !Source.CompactStorage ||
+      CompOff + Node.InMemLZBytes > Source.CompactUsedBytes ||
+      Node.InMemLZBytes < sizeof(uint64_t) ||
+      Source.DataSize > std::numeric_limits<size_t>::max() - Source.ListSize) {
+    return false;
+  }
+  const uint8_t* CompPtr = Source.CompactStorage.get() + CompOff;
+  uint64_t StoredRawLen = 0ULL;
+  std::memcpy(&StoredRawLen, CompPtr, sizeof(StoredRawLen));
+  if (StoredRawLen != static_cast<uint64_t>(Source.DataSize + Source.ListSize)) {
+    return false;
+  }
+  if (!DecompressLZ77ToSplitRaw(CompPtr, Node.InMemLZBytes,
+                                OutRebound.Data.get(), Source.DataSize,
+                                OutRebound.ListData.get(), Source.ListSize)) {
+    return false;
+  }
   if (!PreVerified) {
     FEXCore::IR::IRListView CheckView(
         OutRebound.Data.get(), OutRebound.ListData.get(), Source.DataSize, Source.ListSize);
@@ -4600,6 +5111,428 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolSince(
   return true;
 }
 
+bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZSince(
+    uint64_t SinceSeq,
+    std::vector<uint8_t>& OutBlob,
+    uint64_t* OutMaxSeq) const {
+  OutBlob.clear();
+  if (OutMaxSeq) {
+    *OutMaxSeq = SinceSeq;
+  }
+  if (ActiveCount_ > kMaxPortableBatchEntries) {
+    return false;
+  }
+  struct WireBlobRef {
+    const uint8_t* Ptr {nullptr};
+    uint32_t Len {0};
+    uint64_t Hash {0};
+  };
+  std::vector<WireBlobRef> WireBlobs;
+  std::vector<uint32_t> PoolToWire(GuestBlobPool_.size(), kInvalidSlotIdx);
+  auto InternBlob = [&](uint32_t PoolIdx, const uint8_t* Ptr, size_t Len, uint64_t Hash) -> uint32_t {
+    if (!Ptr || Len == 0U) {
+      return kInvalidSlotIdx;
+    }
+    if (PoolIdx != kInvalidSlotIdx && PoolIdx < PoolToWire.size()) {
+      if (PoolToWire[PoolIdx] != kInvalidSlotIdx) {
+        return PoolToWire[PoolIdx];
+      }
+      const uint32_t Id = static_cast<uint32_t>(WireBlobs.size());
+      PoolToWire[PoolIdx] = Id;
+      WireBlobs.push_back({Ptr, static_cast<uint32_t>(Len), Hash});
+      return Id;
+    }
+    for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
+      if (WireBlobs[B].Hash == Hash && WireBlobs[B].Len == Len &&
+          std::memcmp(WireBlobs[B].Ptr, Ptr, Len) == 0) {
+        return B;
+      }
+    }
+    const uint32_t Id = static_cast<uint32_t>(WireBlobs.size());
+    WireBlobs.push_back({Ptr, static_cast<uint32_t>(Len), Hash});
+    return Id;
+  };
+  struct PendingEntryRef {
+    uint32_t SlotIdx {0};
+    uint32_t P1Id {kInvalidSlotIdx};
+    uint32_t P2Id {kInvalidSlotIdx};
+    uint32_t IRWireLen {0};
+    uint8_t IRIsLZ {0};
+  };
+  std::vector<PendingEntryRef> Entries;
+  Entries.reserve(ActiveCount_);
+  size_t IRRawBytes = 0U;
+  uint64_t MaxSeq = SinceSeq;
+  for (uint32_t Idx = Tail_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Prev) {
+    const auto& N = Slots_[Idx];
+    const auto& S = N.Data.Snapshot;
+    if (!N.Active || N.InsertSeq <= SinceSeq) {
+      continue;
+    }
+    const bool SlotOk = (N.InMemLZBytes == 0U)
+        ? (S.IsValid() && static_cast<bool>(S.CompactStorage))
+        : (S.CompactStorage && S.DataSize > 0U && S.ListSize > 0U);
+    if (!SlotOk ||
+        S.GuestBytesSize > std::numeric_limits<uint32_t>::max() ||
+        S.Page2BytesSize > std::numeric_limits<uint32_t>::max() ||
+        S.DataSize > std::numeric_limits<uint32_t>::max() ||
+        S.ListSize > std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
+    const uint32_t P1Id = InternBlob(N.P1PoolIdx, SlotP1Ptr(N), S.GuestBytesSize, N.BytesHash);
+    const uint32_t P2Id = InternBlob(N.P2PoolIdx, SlotP2Ptr(N), S.Page2BytesSize, N.Page2BytesHash);
+    const uint8_t IsLZ = (N.InMemLZBytes > 0U) ? 1U : 0U;
+    const uint32_t IRWireLen = IsLZ ? N.InMemLZBytes : static_cast<uint32_t>(S.DataSize + S.ListSize);
+    if (IRRawBytes > std::numeric_limits<uint32_t>::max() - IRWireLen) {
+      return false;
+    }
+    IRRawBytes += IRWireLen;
+    Entries.push_back({Idx, P1Id, P2Id, IRWireLen, IsLZ});
+    if (N.InsertSeq > MaxSeq) {
+      MaxSeq = N.InsertSeq;
+    }
+  }
+
+  // Section 1: raw BlobTable -> LZ77.
+  size_t BlobRawBytes = 0U;
+  for (const auto& WB : WireBlobs) {
+    if (BlobRawBytes > std::numeric_limits<uint32_t>::max() - (12U + WB.Len)) {
+      return false;
+    }
+    BlobRawBytes += 12U + WB.Len;
+  }
+  std::unique_ptr<uint8_t[]> BlobRaw(BlobRawBytes > 0U ? new uint8_t[BlobRawBytes] : nullptr);
+  {
+    uint8_t* P = BlobRaw.get();
+    for (const auto& WB : WireBlobs) {
+      std::memcpy(P, &WB.Len, 4U); P += 4U;
+      std::memcpy(P, &WB.Hash, 8U); P += 8U;
+      std::memcpy(P, WB.Ptr, WB.Len); P += WB.Len;
+    }
+  }
+  const size_t BlobCompCap = sizeof(uint64_t) + BlobRawBytes + (BlobRawBytes / 128U) + 16U;
+  std::unique_ptr<uint8_t[]> BlobComp(new uint8_t[BlobCompCap]);
+  const size_t BlobCompBytes = CompressLZ77Raw(BlobRaw.get(), BlobRawBytes, BlobComp.get());
+
+  // Section 2: raw EntryHeaders (192B/entry) -> LZ77.
+  constexpr size_t kHdrRecBytes = sizeof(PortableEntryHeader) + 16U;
+  const size_t HdrRawBytes = Entries.size() * kHdrRecBytes;
+  std::unique_ptr<uint8_t[]> HdrRaw(HdrRawBytes > 0U ? new uint8_t[HdrRawBytes] : nullptr);
+  {
+    uint8_t* OutPtr = HdrRaw.get();
+    for (const auto& ER : Entries) {
+      const auto& N = Slots_[ER.SlotIdx];
+      const auto& K = N.Data.Key;
+      const auto& S = N.Data.Snapshot;
+      PortableEntryHeader EH {};
+      EH.EntryMagic = kPortableEntryMagic;
+      EH.Flags = (K.HasPage2 ? kPEFlagHasPage2 : 0U) |
+                 (K.BudgetContextSafe ? kPEFlagBudgetContextSafe : 0U) |
+                 (K.Compat32 ? kPEFlagCompat32 : 0U) |
+                 (K.EnableMultiblock ? kPEFlagEnableMultiblock : 0U) |
+                 (K.MultiblockClosed ? kPEFlagMultiblockClosed : 0U) |
+                 (K.EnableTailChaining ? kPEFlagEnableTailChaining : 0U) |
+                 (K.HoistFastMemHelpers ? kPEFlagHoistFastMemHelpers : 0U) |
+                 (K.ElideStraightlineBudgetCheck ? kPEFlagElideStraightlineBudgetCheck : 0U) |
+                 (K.InlineExternalTLB ? kPEFlagInlineExternalTLB : 0U) |
+                 (K.ReadOnlyMemory ? kPEFlagReadOnlyMemory : 0U) |
+                 (K.TrapFlagOrSingleStep ? kPEFlagTrapFlagOrSingleStep : 0U) |
+                 (S.WasPostRA ? kPEFlagWasPostRA : 0U) |
+                 (S.HasTrailingPartialInsn ? kPEFlagHasTrailingPartialInsn : 0U) |
+                 (N.Page1SpanSliced ? kPEFlagPage1SpanSliced : 0U) |
+                 (N.Page2SpanSliced ? kPEFlagPage2SpanSliced : 0U);
+      EH.GuestArch = K.GuestArch;
+      EH.AddressMode = K.AddressMode;
+      EH.DispatchMode = K.DispatchMode;
+      EH.RegionKind = static_cast<uint8_t>(K.RegionKind);
+      EH.MaxInstructions = K.MaxInstructions;
+      EH.EntryPC = K.EntryPC;
+      EH.BasePC = K.BasePC;
+      EH.RegionCodeSize = K.RegionCodeSize;
+      EH.DecodedBytes = K.DecodedBytes;
+      EH.Page2Base = K.Page2Base;
+      EH.Page2Size = K.Page2Size;
+      EH.Page1SpanOffset = N.Page1SpanOffset;
+      EH.Page1SpanBytes = static_cast<uint32_t>(S.GuestBytesSize);
+      EH.Page2SpanOffset = N.Page2SpanOffset;
+      EH.Page2SpanBytes = static_cast<uint32_t>(S.Page2BytesSize);
+      EH.BudgetMemoryPages = K.BudgetMemoryPages;
+      EH.CodePageEpoch = K.CodePageEpoch;
+      EH.PageAuthFlags = K.PageAuthFlags;
+      EH.SessionId = K.SessionId;
+      EH.DecodedInstructions = S.DecodedInstructions;
+      EH.VerifiedSnapshotReads = S.VerifiedSnapshotReads;
+      EH.VerifiedMarkerCount = S.VerifiedMarkerCount;
+      EH.ProducerMaxInstructions = S.ProducerMaxInstructions;
+      EH.ExactExceptionBoundaryPC = S.ExactExceptionBoundaryPC;
+      EH.CallSiteInsns = S.CallSiteInsns;
+      EH.CallSiteBytes = S.CallSiteBytes;
+      EH.CallSiteTarget = S.CallSiteTarget;
+      EH.SnapshotMarkerFlags = S.SnapshotMarkerFlags;
+      EH.DataSize = static_cast<uint32_t>(S.DataSize);
+      EH.ListSize = static_cast<uint32_t>(S.ListSize);
+      if (K.SnapshotLimitDowngradedFrom != 0U) {
+        EH.Flags |= kPEFlagDowngraded;
+        EH.Reserved = K.SnapshotLimitDowngradedFrom;
+      } else {
+        EH.Reserved = 0U;
+      }
+      EH.BytesHash = N.BytesHash;
+      EH.Page2BytesHash = N.Page2BytesHash;
+
+      std::memcpy(OutPtr, &EH, sizeof(EH)); OutPtr += sizeof(EH);
+      std::memcpy(OutPtr, &ER.P1Id, 4U); OutPtr += 4U;
+      std::memcpy(OutPtr, &ER.P2Id, 4U); OutPtr += 4U;
+      std::memcpy(OutPtr, &ER.IRWireLen, 4U); OutPtr += 4U;
+      OutPtr[0] = ER.IRIsLZ; OutPtr[1] = 0U; OutPtr[2] = 0U; OutPtr[3] = 0U; OutPtr += 4U;
+    }
+  }
+  const size_t HdrCompCap = sizeof(uint64_t) + HdrRawBytes + (HdrRawBytes / 128U) + 16U;
+  std::unique_ptr<uint8_t[]> HdrComp(new uint8_t[HdrCompCap]);
+  const size_t HdrCompBytes = CompressLZ77Raw(HdrRaw.get(), HdrRawBytes, HdrComp.get());
+
+  // Section 3: 4-way parallel canonical Huffman (<=12-bit, contiguous quarters).
+  std::unique_ptr<uint8_t[]> IRRawBuf(IRRawBytes > 0U ? new uint8_t[IRRawBytes] : nullptr);
+  {
+    uint8_t* W = IRRawBuf.get();
+    for (const auto& ER : Entries) {
+      const auto& S = Slots_[ER.SlotIdx].Data.Snapshot;
+      if (ER.IRIsLZ) {
+        std::memcpy(W, S.CompactStorage.get() + S.DataOffset, ER.IRWireLen);
+        W += ER.IRWireLen;
+      } else {
+        std::memcpy(W, S.DataPtr(), S.DataSize); W += S.DataSize;
+        std::memcpy(W, S.ListPtr(), S.ListSize); W += S.ListSize;
+      }
+    }
+  }
+  uint32_t Freq[256] {};
+  {
+    uint32_t F0[256] {}, F1[256] {}, F2[256] {}, F3[256] {};
+    const uint8_t* P = IRRawBuf.get();
+    size_t I = 0U;
+    for (; I + 4U <= IRRawBytes; I += 4U) {
+      ++F0[P[I]]; ++F1[P[I + 1U]]; ++F2[P[I + 2U]]; ++F3[P[I + 3U]];
+    }
+    for (; I < IRRawBytes; ++I) { ++F0[P[I]]; }
+    for (uint32_t S = 0U; S < 256U; ++S) { Freq[S] = F0[S] + F1[S] + F2[S] + F3[S]; }
+  }
+  uint8_t Lens[256] {};
+  ComputeHuffLengths(Freq, Lens);
+  uint16_t NumSyms = 0U;
+  uint64_t TotalBits = 0ULL;
+  for (uint32_t S = 0U; S < 256U; ++S) {
+    if (Lens[S] > 0U) {
+      ++NumSyms;
+      TotalBits += static_cast<uint64_t>(Freq[S]) * static_cast<uint64_t>(Lens[S]);
+    }
+  }
+  // Upper-bound size for 4-way Huffman (4-byte length table + up to 1 pad byte/lane).
+  const size_t HuffTableHdr = 2U + static_cast<size_t>(NumSyms) * 2U + 16U;
+  const size_t HuffMaxEst = (IRRawBytes < 64U)
+      ? IRRawBytes
+      : (HuffTableHdr + static_cast<size_t>((TotalBits + 31ULL) >> 3));
+  const bool TryHuff = (IRRawBytes >= 64U) && (HuffMaxEst < IRRawBytes);
+
+  constexpr size_t kSecHdrBytes = 32U; // 7x uint32_t + IRMode + pad[3].
+  const size_t ReserveIR = TryHuff ? (HuffMaxEst + 64U) : IRRawBytes;
+  OutBlob.resize(sizeof(PortableBatchHeader) + kSecHdrBytes + BlobCompBytes + HdrCompBytes + ReserveIR);
+  uint8_t* BasePtr = OutBlob.data() + sizeof(PortableBatchHeader);
+  uint8_t* OutPtr = BasePtr + kSecHdrBytes;
+  std::memcpy(OutPtr, BlobComp.get(), BlobCompBytes); OutPtr += BlobCompBytes;
+  std::memcpy(OutPtr, HdrComp.get(), HdrCompBytes); OutPtr += HdrCompBytes;
+
+  uint8_t IRMode = 0U;
+  size_t IRCompBytes = IRRawBytes;
+  if (TryHuff) {
+    HuffCode Codes[256];
+    BuildCanonicalHuffCodes(Lens, Codes);
+    uint8_t* HStart = OutPtr;
+    std::memcpy(OutPtr, &NumSyms, 2U); OutPtr += 2U;
+    for (uint32_t S = 0U; S < 256U; ++S) {
+      if (Lens[S] > 0U) {
+        *OutPtr++ = static_cast<uint8_t>(S);
+        *OutPtr++ = Lens[S];
+      }
+    }
+    uint8_t* LaneLenPtr = OutPtr;
+    OutPtr += 16U;
+    const size_t Q = IRRawBytes / 4U;
+    const uint8_t* InLane[4] = {
+      IRRawBuf.get(), IRRawBuf.get() + Q, IRRawBuf.get() + 2U * Q, IRRawBuf.get() + 3U * Q
+    };
+    const size_t LaneRaw[4] = {Q, Q, Q, IRRawBytes - 3U * Q};
+    uint32_t LaneCompLen[4] {};
+    // Encode each quarter using 2-byte/4-byte batched bitbuf flushing.
+    for (int L = 0; L < 4; ++L) {
+      uint8_t* LStart = OutPtr;
+      const uint8_t* P = InLane[L];
+      const size_t N = LaneRaw[L];
+      uint64_t BitBuf = 0ULL;
+      uint32_t BitCnt = 0U;
+      size_t K = 0U;
+      for (; K + 2U <= N; K += 2U) {
+        const HuffCode C0 = Codes[P[K]];
+        const HuffCode C1 = Codes[P[K + 1U]];
+        BitBuf = (BitBuf << C0.Len) | static_cast<uint64_t>(C0.Code);
+        BitBuf = (BitBuf << C1.Len) | static_cast<uint64_t>(C1.Code);
+        BitCnt += C0.Len + C1.Len;
+        if (BitCnt >= 32U) {
+          BitCnt -= 32U;
+          WriteBE32(OutPtr, static_cast<uint32_t>(BitBuf >> BitCnt));
+          OutPtr += 4U;
+        }
+      }
+      for (; K < N; ++K) {
+        const HuffCode C0 = Codes[P[K]];
+        BitBuf = (BitBuf << C0.Len) | static_cast<uint64_t>(C0.Code);
+        BitCnt += C0.Len;
+        if (BitCnt >= 32U) {
+          BitCnt -= 32U;
+          WriteBE32(OutPtr, static_cast<uint32_t>(BitBuf >> BitCnt));
+          OutPtr += 4U;
+        }
+      }
+      while (BitCnt >= 8U) {
+        BitCnt -= 8U;
+        *OutPtr++ = static_cast<uint8_t>((BitBuf >> BitCnt) & 0xFFU);
+      }
+      if (BitCnt > 0U) {
+        *OutPtr++ = static_cast<uint8_t>((BitBuf << (8U - BitCnt)) & 0xFFU);
+      }
+      LaneCompLen[L] = static_cast<uint32_t>(OutPtr - LStart);
+    }
+    const size_t ActualHuff = static_cast<size_t>(OutPtr - HStart);
+    if (ActualHuff < IRRawBytes) {
+      for (int L = 0; L < 4; ++L) {
+        std::memcpy(LaneLenPtr + L * 4, &LaneCompLen[L], 4U);
+      }
+      IRMode = 1U;
+      IRCompBytes = ActualHuff;
+    } else {
+      OutPtr = HStart;
+    }
+  }
+  if (IRMode == 0U && IRRawBytes > 0U) {
+    std::memcpy(OutPtr, IRRawBuf.get(), IRRawBytes);
+    OutPtr += IRRawBytes;
+  }
+
+  const size_t TotalPayload = kSecHdrBytes + BlobCompBytes + HdrCompBytes + IRCompBytes;
+  OutBlob.resize(sizeof(PortableBatchHeader) + TotalPayload);
+  BasePtr = OutBlob.data() + sizeof(PortableBatchHeader);
+
+  const uint32_t U32BlobCount = static_cast<uint32_t>(WireBlobs.size());
+  const uint32_t U32BlobRaw = static_cast<uint32_t>(BlobRawBytes);
+  const uint32_t U32BlobComp = static_cast<uint32_t>(BlobCompBytes);
+  const uint32_t U32HdrRaw = static_cast<uint32_t>(HdrRawBytes);
+  const uint32_t U32HdrComp = static_cast<uint32_t>(HdrCompBytes);
+  const uint32_t U32IRRaw = static_cast<uint32_t>(IRRawBytes);
+  const uint32_t U32IRComp = static_cast<uint32_t>(IRCompBytes);
+  std::memcpy(BasePtr + 0U, &U32BlobCount, 4U);
+  std::memcpy(BasePtr + 4U, &U32BlobRaw, 4U);
+  std::memcpy(BasePtr + 8U, &U32BlobComp, 4U);
+  std::memcpy(BasePtr + 12U, &U32HdrRaw, 4U);
+  std::memcpy(BasePtr + 16U, &U32HdrComp, 4U);
+  std::memcpy(BasePtr + 20U, &U32IRRaw, 4U);
+  std::memcpy(BasePtr + 24U, &U32IRComp, 4U);
+  BasePtr[28U] = IRMode; BasePtr[29U] = 0U; BasePtr[30U] = 0U; BasePtr[31U] = 0U;
+
+  PortableBatchHeader BH {};
+  BH.Magic = kPortableBatchMagic;
+  BH.Version = kPortableBatchVersion;
+  BH.EntryCount = static_cast<uint32_t>(Entries.size());
+  BH.Flags = kPortableFlagBlobPoolLZ;
+  BH.TotalBytes = static_cast<uint64_t>(TotalPayload);
+  BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(
+      OutBlob.data() + sizeof(PortableBatchHeader), TotalPayload);
+  std::memcpy(OutBlob.data(), &BH, sizeof(BH));
+  if (OutMaxSeq) {
+    *OutMaxSeq = MaxSeq;
+  }
+  return true;
+}
+
+bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolLZ(
+    uint32_t EntryCount,
+    const uint8_t* PayloadData,
+    size_t PayloadSize,
+    size_t* OutImportedCount,
+    uint64_t OverrideSessionId) {
+  constexpr size_t kSecHdrBytes = 32U;
+  constexpr size_t kHdrRecBytes = sizeof(PortableEntryHeader) + 16U;
+  if (PayloadSize < kSecHdrBytes) {
+    return false;
+  }
+  uint32_t BlobCount = 0U, BlobRawBytes = 0U, BlobCompBytes = 0U;
+  uint32_t HdrRawBytes = 0U, HdrCompBytes = 0U, IRRawBytes = 0U, IRCompBytes = 0U;
+  std::memcpy(&BlobCount, PayloadData + 0U, 4U);
+  std::memcpy(&BlobRawBytes, PayloadData + 4U, 4U);
+  std::memcpy(&BlobCompBytes, PayloadData + 8U, 4U);
+  std::memcpy(&HdrRawBytes, PayloadData + 12U, 4U);
+  std::memcpy(&HdrCompBytes, PayloadData + 16U, 4U);
+  std::memcpy(&IRRawBytes, PayloadData + 20U, 4U);
+  std::memcpy(&IRCompBytes, PayloadData + 24U, 4U);
+  const uint8_t IRMode = PayloadData[28U];
+  if (IRMode > 1U || PayloadData[29U] != 0U || PayloadData[30U] != 0U || PayloadData[31U] != 0U ||
+      BlobCount > kMaxPortableBatchEntries * 2U ||
+      HdrRawBytes != static_cast<size_t>(EntryCount) * kHdrRecBytes) {
+    return false;
+  }
+  // Strict bomb guards BEFORE allocating any decompression buffer!
+  if (MaxTotalBytes_ > std::numeric_limits<size_t>::max() / 2U ||
+      BlobRawBytes > MaxTotalBytes_ * 2U ||
+      IRRawBytes > MaxTotalBytes_ * 2U ||
+      BlobCompBytes < sizeof(uint64_t) || HdrCompBytes < sizeof(uint64_t)) {
+    return false;
+  }
+  const size_t Rem = PayloadSize - kSecHdrBytes;
+  if (BlobCompBytes > Rem || HdrCompBytes > Rem - BlobCompBytes ||
+      IRCompBytes != Rem - BlobCompBytes - HdrCompBytes) {
+    return false;
+  }
+  const uint8_t* BlobCompPtr = PayloadData + kSecHdrBytes;
+  const uint8_t* HdrCompPtr = BlobCompPtr + BlobCompBytes;
+  const uint8_t* IRCompPtr = HdrCompPtr + HdrCompBytes;
+
+  uint64_t StoredBlobRaw = 0ULL, StoredHdrRaw = 0ULL;
+  std::memcpy(&StoredBlobRaw, BlobCompPtr, 8U);
+  std::memcpy(&StoredHdrRaw, HdrCompPtr, 8U);
+  if (StoredBlobRaw != BlobRawBytes || StoredHdrRaw != HdrRawBytes) {
+    return false;
+  }
+  std::unique_ptr<uint8_t[]> BlobRaw(BlobRawBytes > 0U ? new uint8_t[BlobRawBytes] : nullptr);
+  if (!DecompressLZ77Raw(BlobCompPtr, BlobCompBytes, BlobRawBytes, BlobRaw.get())) {
+    return false;
+  }
+  std::unique_ptr<uint8_t[]> HdrRaw(HdrRawBytes > 0U ? new uint8_t[HdrRawBytes] : nullptr);
+  if (!DecompressLZ77Raw(HdrCompPtr, HdrCompBytes, HdrRawBytes, HdrRaw.get())) {
+    return false;
+  }
+  const uint8_t* IRPtr = nullptr;
+  std::unique_ptr<uint8_t[]> IRDecomp;
+  if (IRMode == 0U) {
+    if (IRCompBytes != IRRawBytes) {
+      return false;
+    }
+    IRPtr = IRCompPtr;
+  } else {
+    IRDecomp.reset(IRRawBytes > 0U ? new uint8_t[IRRawBytes] : nullptr);
+    if (!DecompressCanonicalHuffRaw(IRCompPtr, IRCompBytes, IRRawBytes, IRDecomp.get())) {
+      return false;
+    }
+    IRPtr = IRDecomp.get();
+  }
+
+  // Zero-Flat-copy direct section import into ImportBatchBlobPoolCore (Z3 W459).
+  return ImportBatchBlobPoolCore(
+      EntryCount, BlobCount,
+      BlobRaw.get(), BlobRawBytes,
+      HdrRaw.get(), HdrRawBytes,
+      IRPtr, IRRawBytes,
+      /*InlineIR=*/false, OutImportedCount, OverrideSessionId);
+}
+
 bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
     uint32_t EntryCount,
     const uint8_t* PayloadData,
@@ -4609,13 +5542,31 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
   if (PayloadSize < sizeof(uint32_t)) {
     return false;
   }
-  size_t Off = 0U;
   uint32_t BlobCount = 0U;
-  std::memcpy(&BlobCount, PayloadData + Off, sizeof(BlobCount));
-  Off += sizeof(BlobCount);
+  std::memcpy(&BlobCount, PayloadData, sizeof(BlobCount));
   if (BlobCount > kMaxPortableBatchEntries * 2U) {
     return false;
   }
+  return ImportBatchBlobPoolCore(
+      EntryCount, BlobCount,
+      PayloadData + sizeof(uint32_t), PayloadSize - sizeof(uint32_t),
+      nullptr, 0U, nullptr, 0U,
+      /*InlineIR=*/true, OutImportedCount, OverrideSessionId);
+}
+
+bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
+    uint32_t EntryCount,
+    uint32_t BlobCount,
+    const uint8_t* BlobData,
+    size_t BlobSize,
+    const uint8_t* HdrData,
+    size_t HdrSize,
+    const uint8_t* IRData,
+    size_t IRSize,
+    bool InlineIR,
+    size_t* OutImportedCount,
+    uint64_t OverrideSessionId) {
+  size_t BOff = 0U;
   struct ParsedBlob {
     const uint8_t* Ptr {nullptr};
     uint32_t Len {0};
@@ -4623,26 +5574,33 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
   };
   std::vector<ParsedBlob> Blobs(BlobCount);
   for (uint32_t B = 0U; B < BlobCount; ++B) {
-    if (PayloadSize - Off < sizeof(uint32_t) + sizeof(uint64_t)) {
+    if (BlobSize - BOff < sizeof(uint32_t) + sizeof(uint64_t)) {
       return false;
     }
     uint32_t Len = 0U;
     uint64_t Hash = 0ULL;
-    std::memcpy(&Len, PayloadData + Off, sizeof(Len));
-    Off += sizeof(Len);
-    std::memcpy(&Hash, PayloadData + Off, sizeof(Hash));
-    Off += sizeof(Hash);
-    if (Len == 0U || Len > CapturedIRListSnapshot::kMaxDataBytes || PayloadSize - Off < Len) {
+    std::memcpy(&Len, BlobData + BOff, sizeof(Len));
+    BOff += sizeof(Len);
+    std::memcpy(&Hash, BlobData + BOff, sizeof(Hash));
+    BOff += sizeof(Hash);
+    if (Len == 0U || Len > CapturedIRListSnapshot::kMaxDataBytes || BlobSize - BOff < Len) {
       return false;
     }
-    const uint8_t* Ptr = PayloadData + Off;
-    Off += Len;
+    const uint8_t* Ptr = BlobData + BOff;
+    BOff += Len;
     if (ColdFrontendReuseCache::HashGuestBytes64(Ptr, Len) != Hash) {
       return false;
     }
     Blobs[B] = {Ptr, Len, Hash};
   }
-  const size_t EntriesStartOff = Off;
+  const uint8_t* EntHdrBase = InlineIR ? (BlobData + BOff) : HdrData;
+  const size_t EntHdrSize = InlineIR ? (BlobSize - BOff) : HdrSize;
+  if (!InlineIR && BOff != BlobSize) {
+    return false;
+  }
+  size_t Off = 0U;
+  size_t IROff = 0U;
+  constexpr size_t kHdrRecBytes = sizeof(PortableEntryHeader) + 16U;
   std::vector<uint8_t> Pass1Masks(EntryCount, CapturedIRListSnapshot::kRebindMaskNone);
   alignas(16) uint8_t StackData[2048];
   alignas(16) uint8_t StackList[2048];
@@ -4653,24 +5611,36 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
 
   // Pass 1: validate ALL entries atomically BEFORE mutating *this.
   for (uint32_t I = 0U; I < EntryCount; ++I) {
-    if (PayloadSize - Off < sizeof(PortableEntryHeader) + 16U) {
+    if (EntHdrSize - Off < kHdrRecBytes) {
       return false;
     }
     PortableEntryHeader EH {};
-    std::memcpy(&EH, PayloadData + Off, sizeof(EH));
+    std::memcpy(&EH, EntHdrBase + Off, sizeof(EH));
     Off += sizeof(EH);
     uint32_t P1Id = kInvalidSlotIdx, P2Id = kInvalidSlotIdx, IRWireLen = 0U;
-    std::memcpy(&P1Id, PayloadData + Off, sizeof(P1Id)); Off += sizeof(P1Id);
-    std::memcpy(&P2Id, PayloadData + Off, sizeof(P2Id)); Off += sizeof(P2Id);
-    std::memcpy(&IRWireLen, PayloadData + Off, sizeof(IRWireLen)); Off += sizeof(IRWireLen);
-    const uint8_t IRIsLZ = PayloadData[Off];
-    if (IRIsLZ > 1U || PayloadData[Off + 1U] != 0U || PayloadData[Off + 2U] != 0U ||
-        PayloadData[Off + 3U] != 0U || PayloadSize - Off - 4U < IRWireLen) {
+    std::memcpy(&P1Id, EntHdrBase + Off, sizeof(P1Id)); Off += sizeof(P1Id);
+    std::memcpy(&P2Id, EntHdrBase + Off, sizeof(P2Id)); Off += sizeof(P2Id);
+    std::memcpy(&IRWireLen, EntHdrBase + Off, sizeof(IRWireLen)); Off += sizeof(IRWireLen);
+    const uint8_t IRIsLZ = EntHdrBase[Off];
+    if (IRIsLZ > 1U || EntHdrBase[Off + 1U] != 0U || EntHdrBase[Off + 2U] != 0U ||
+        EntHdrBase[Off + 3U] != 0U) {
       return false;
     }
     Off += 4U;
-    const uint8_t* IRWirePtr = PayloadData + Off;
-    Off += IRWireLen;
+    const uint8_t* IRWirePtr = nullptr;
+    if (InlineIR) {
+      if (EntHdrSize - Off < IRWireLen) {
+        return false;
+      }
+      IRWirePtr = EntHdrBase + Off;
+      Off += IRWireLen;
+    } else {
+      if (IRSize - IROff < IRWireLen) {
+        return false;
+      }
+      IRWirePtr = IRData + IROff;
+      IROff += IRWireLen;
+    }
 
     const bool HasDowngraded = (EH.Flags & kPEFlagDowngraded) != 0U;
     if (EH.EntryMagic != kPortableEntryMagic || EH.Reserved2 != 0U ||
@@ -4794,26 +5764,77 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
           View, EH.EntryPC, Kind == FrontendRegionKind::MultiBlockJIT, HasPage2);
     }
   }
-  if (Off != PayloadSize) {
+  if (Off != EntHdrSize || (!InlineIR && IROff != IRSize)) {
     return false;
   }
 
-  // Pass 2: intern each unique blob ONCE into GuestBlobPool_ (pinned during commit),
-  // then copy pre-compressed InMemLZ IR straight into slots (zero recompression!).
+  // Pass 2: intern each unique blob ONCE in O(1) via local open-addressed hash table
+  // (replaces O(N^2) linear scan on 2K+ blobs — Z3 W459), pinned during commit.
   std::vector<uint32_t> LocalPool(BlobCount, kInvalidSlotIdx);
-  for (uint32_t B = 0U; B < BlobCount; ++B) {
-    LocalPool[B] = AcquireGuestBlob(Blobs[B].Ptr, Blobs[B].Len, Blobs[B].Hash);
+  {
+    const size_t NeedSlots = (GuestBlobPool_.size() + BlobCount + 16U) * 2U;
+    size_t Cap = 64U;
+    while (Cap < NeedSlots) { Cap <<= 1; }
+    const size_t Mask = Cap - 1U;
+    std::vector<uint32_t> BlobHT(Cap, kInvalidSlotIdx);
+    auto HTInsert = [&](uint32_t PoolIdx, uint64_t H) {
+      size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(H)) & Mask;
+      while (BlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
+      BlobHT[Pos] = PoolIdx;
+    };
+    for (uint32_t P = 0U; P < static_cast<uint32_t>(GuestBlobPool_.size()); ++P) {
+      if (GuestBlobPool_[P].RefCount > 0U) {
+        HTInsert(P, GuestBlobPool_[P].Hash);
+      }
+    }
+    for (uint32_t B = 0U; B < BlobCount; ++B) {
+      const auto& BL = Blobs[B];
+      uint32_t Found = kInvalidSlotIdx;
+      size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(BL.Hash)) & Mask;
+      while (BlobHT[Pos] != kInvalidSlotIdx) {
+        const uint32_t Cand = BlobHT[Pos];
+        auto& E = GuestBlobPool_[Cand];
+        if (E.RefCount > 0U && E.Hash == BL.Hash && E.Len == BL.Len &&
+            std::memcmp(E.Bytes.get(), BL.Ptr, BL.Len) == 0) {
+          Found = Cand;
+          ++E.RefCount;
+          break;
+        }
+        Pos = (Pos + 1U) & Mask;
+      }
+      if (Found == kInvalidSlotIdx) {
+        if (!GuestBlobFree_.empty()) {
+          Found = GuestBlobFree_.back(); GuestBlobFree_.pop_back();
+        } else {
+          Found = static_cast<uint32_t>(GuestBlobPool_.size()); GuestBlobPool_.emplace_back();
+        }
+        auto& E = GuestBlobPool_[Found];
+        E.Hash = BL.Hash; E.Len = BL.Len; E.RefCount = 1U;
+        E.Bytes.reset(new uint8_t[BL.Len]);
+        std::memcpy(E.Bytes.get(), BL.Ptr, BL.Len);
+        GuestBlobPoolBytes_ += BL.Len;
+        TotalStorageBytes_ += BL.Len;
+        BlobHT[Pos] = Found;
+      }
+      LocalPool[B] = Found;
+    }
   }
-  Off = EntriesStartOff;
+  Off = 0U;
+  IROff = 0U;
   for (uint32_t I = 0U; I < EntryCount; ++I) {
     PortableEntryHeader EH {};
-    std::memcpy(&EH, PayloadData + Off, sizeof(EH)); Off += sizeof(EH);
+    std::memcpy(&EH, EntHdrBase + Off, sizeof(EH)); Off += sizeof(EH);
     uint32_t P1Id = kInvalidSlotIdx, P2Id = kInvalidSlotIdx, IRWireLen = 0U;
-    std::memcpy(&P1Id, PayloadData + Off, sizeof(P1Id)); Off += sizeof(P1Id);
-    std::memcpy(&P2Id, PayloadData + Off, sizeof(P2Id)); Off += sizeof(P2Id);
-    std::memcpy(&IRWireLen, PayloadData + Off, sizeof(IRWireLen)); Off += sizeof(IRWireLen);
-    const uint8_t IRIsLZ = PayloadData[Off]; Off += 4U;
-    const uint8_t* IRWirePtr = PayloadData + Off; Off += IRWireLen;
+    std::memcpy(&P1Id, EntHdrBase + Off, sizeof(P1Id)); Off += sizeof(P1Id);
+    std::memcpy(&P2Id, EntHdrBase + Off, sizeof(P2Id)); Off += sizeof(P2Id);
+    std::memcpy(&IRWireLen, EntHdrBase + Off, sizeof(IRWireLen)); Off += sizeof(IRWireLen);
+    const uint8_t IRIsLZ = EntHdrBase[Off]; Off += 4U;
+    const uint8_t* IRWirePtr = nullptr;
+    if (InlineIR) {
+      IRWirePtr = EntHdrBase + Off; Off += IRWireLen;
+    } else {
+      IRWirePtr = IRData + IROff; IROff += IRWireLen;
+    }
 
     const auto Kind = static_cast<FrontendRegionKind>(EH.RegionKind);
     const bool HasPage2 = (EH.Flags & kPEFlagHasPage2) != 0U;
@@ -5120,7 +6141,8 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
   std::memcpy(&BH, Data, sizeof(BH));
   if (BH.Magic != kPortableBatchMagic || BH.Version != kPortableBatchVersion ||
       (BH.Flags != 0U && BH.Flags != kPortableFlagZeroSkip &&
-       BH.Flags != kPortableFlagLZ && BH.Flags != kPortableFlagBlobPool) ||
+       BH.Flags != kPortableFlagLZ && BH.Flags != kPortableFlagBlobPool &&
+       BH.Flags != kPortableFlagBlobPoolLZ) ||
       BH.EntryCount > kMaxPortableBatchEntries ||
       BH.TotalBytes != static_cast<uint64_t>(Size - sizeof(PortableBatchHeader))) {
     return false;
@@ -5132,6 +6154,11 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
   }
   if (BH.Flags == kPortableFlagBlobPool) {
     return ImportBatchBlobPool(
+        BH.EntryCount, Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes),
+        OutImportedCount, OverrideSessionId);
+  }
+  if (BH.Flags == kPortableFlagBlobPoolLZ) {
+    return ImportBatchBlobPoolLZ(
         BH.EntryCount, Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes),
         OutImportedCount, OverrideSessionId);
   }

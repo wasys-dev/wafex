@@ -385,6 +385,7 @@ inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
   FEXCore::IR::IROps::OP_VFSUBSCALARINSERT,
   FEXCore::IR::IROps::OP_VFMULSCALARINSERT,
   FEXCore::IR::IROps::OP_VFDIVSCALARINSERT,
+  FEXCore::IR::IROps::OP_AXFLAG,
   FEXCore::IR::IROps::OP_JUMP,
   FEXCore::IR::IROps::OP_CONDJUMP,
   FEXCore::IR::IROps::OP_EXITFUNCTION,
@@ -658,7 +659,7 @@ struct SingleBlockPreScan {
 
 [[nodiscard]] bool IsPureFlagTailOp(const Cir3Record& R) noexcept {
   const auto OpK = static_cast<Cir3Op>(R.Op);
-  return OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert ||
+  return OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert || OpK == Cir3Op::AxFlag ||
          OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf || OpK == Cir3Op::LoadAf ||
          OpK == Cir3Op::StoreNzcv || OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf ||
          (OpK == Cir3Op::Xor && (R.FlagsMode & kCir3FlagImmMode) != 0u && R.Imm == kCarryInvertMask);
@@ -777,7 +778,7 @@ static inline bool RecWritesGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexc
       Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf || Op == Cir3Op::StoreDf ||
       Op == Cir3Op::CarryInvert || Op == Cir3Op::RmifNzcv || Op == Cir3Op::RotateFlags ||
       Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::CheckAlign ||
-      Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert) {
+      Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert || Op == Cir3Op::AxFlag) {
     return false;
   }
   if (Op == Cir3Op::CasPair) {
@@ -800,7 +801,7 @@ static inline bool RecReadsGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexce
       Op == Cir3Op::VecSubI || Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr ||
       Op == Cir3Op::VecBsl || Op == Cir3Op::VecElem || Op == Cir3Op::VecToGpr ||
       Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb ||
-      Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert) {
+      Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert || Op == Cir3Op::AxFlag) {
     return false;
   }
   if (Op == Cir3Op::VecAluExt) {
@@ -1460,7 +1461,7 @@ template<bool AllowMultiBlock>
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
     } else if (Op == Cir3Op::BitCount || Op == Cir3Op::Rev) {
       if (Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
-    } else if (Op == Cir3Op::LoadNzcv || Op == Cir3Op::StoreNzcv || Op == Cir3Op::CarryInvert) {
+    } else if (Op == Cir3Op::LoadNzcv || Op == Cir3Op::StoreNzcv || Op == Cir3Op::CarryInvert || Op == Cir3Op::AxFlag) {
       if (Width != 4u) return "invalid_nzcv_width";
     } else if (Op == Cir3Op::LoadPf || Op == Cir3Op::LoadAf) {
       if (Width != 1u && Width != 4u && Width != 8u) return "invalid_flag_byte_width";
@@ -3998,6 +3999,13 @@ template<bool AllowMultiBlock>
       if (!S1 || !S2) return Reject(Input.EntryRIP, "undef_vec_operand", "FCmp");
       if (const char* E = Emit(Cir3Op::ScalarFCmp, EW, 0u, *S1, *S2, 0u, 0u); E) {
         return Reject(Input.EntryRIP, E, "FCmp");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_AXFLAG: {
+      if (const char* E = Emit(Cir3Op::AxFlag, 4u, 0u, 0u, 0u, 0u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "AXFlag");
       }
       break;
     }
@@ -6581,9 +6589,18 @@ template<bool AllowMultiBlock>
       const auto Addr   = IsW ? IR.GetOp<FEXCore::IR::IROp_WasmVLoadVectorElement>(CN)->Addr   : IR.GetOp<FEXCore::IR::IROp_VLoadVectorElement>(CN)->Addr;
       const uint8_t Idx = IsW ? IR.GetOp<FEXCore::IR::IROp_WasmVLoadVectorElement>(CN)->Index  : IR.GetOp<FEXCore::IR::IROp_VLoadVectorElement>(CN)->Index;
       const auto SrcV = ResolveVecSlot(DstSrc);
-      const auto Base = ResolveSsaSlot(Addr);
-      if (!SrcV || !Base || Idx >= (16u / *EW)) {
+      if (!SrcV || Idx >= (16u / *EW)) {
         return Reject(Input.EntryRIP, "unsupported_vec_load_elem", "VLoadVectorElement");
+      }
+      std::optional<uint8_t> Base = ResolveSsaSlot(Addr);
+      if (!Base) {
+        const auto AddrC = TryResolveConst(IR, Addr, Input.EntryRIP);
+        if (!AddrC) return Reject(Input.EntryRIP, "unsupported_vec_load_elem", "VLoadVectorElement");
+        Base = AllocRawTemp();
+        if (!Base) return Reject(Input.EntryRIP, "temp_slot_overflow", "VLoadVectorElement");
+        if (const char* E = Emit(Cir3Op::Const, 8u, *Base, 0u, 0u, kCir3FlagImmMode, AddrC->Value); E) {
+          return Reject(Input.EntryRIP, E, "VLoadVectorElement");
+        }
       }
       const auto Tmp = AllocRawTemp();
       const auto Dst = AllocVecTemp(CN);
@@ -6797,17 +6814,38 @@ template<bool AllowMultiBlock>
       if (CJ->FromNZCV && CJ->Cmp1.IsInvalid() && CJ->Cmp2.IsInvalid()) {
         Jcc = MapCondClassToX86Jcc(CJ->Cond);
       } else if (AllowMultiBlock && !CJ->FromNZCV && !CJ->Cmp1.IsInvalid() && !CJ->Cmp2.IsInvalid()) {
-        const auto CmpReg = ResolveSsaSlot(CJ->Cmp1);
+        std::optional<uint8_t> CmpReg = ResolveSsaSlot(CJ->Cmp1);
         const auto CmpConst = TryResolveConst(IR, CJ->Cmp2, Input.EntryRIP);
         const auto CmpReg2 = CmpConst ? std::optional<uint8_t>{} : ResolveSsaSlot(CJ->Cmp2);
         const auto CW = AluSizeToWidth(CJ->CompareSize);
-        if (!CmpReg || (!CmpConst && !CmpReg2) || !CW) {
+        if (!CW || (!CmpConst && !CmpReg2)) {
           return Reject(Input.EntryRIP, "condjump_non_nzcv", "CondJump");
+        }
+        if (!CmpReg) {
+          const auto C1C = TryResolveConst(IR, CJ->Cmp1, Input.EntryRIP);
+          if (!C1C) return Reject(Input.EntryRIP, "condjump_non_nzcv", "CondJump");
+          CmpReg = AllocRawTemp();
+          if (!CmpReg) return Reject(Input.EntryRIP, "temp_slot_overflow", "CondJump");
+          const uint8_t CwEmit = (*CW < 4u) ? uint8_t{4u} : *CW;
+          if (const char* E = Emit(Cir3Op::Const, CwEmit, *CmpReg, 0u, 0u, kCir3FlagImmMode,
+                                   C1C->Value & WidthMask(*CW)); E) {
+            return Reject(Input.EntryRIP, E, "CondJump");
+          }
         }
         const uint8_t BaseFlags = static_cast<uint8_t>(kCir3FlagWriteNZCV | kCir3FlagDiscardDst);
         if (CmpConst && (CJ->Cond == FEXCore::IR::CondClass::EQ || CJ->Cond == FEXCore::IR::CondClass::NEQ) &&
-            CmpConst->Value == 0u && (*CW == 4u || *CW == 8u)) {
-          if (const char* E = Emit(Cir3Op::And, *CW, 0u, *CmpReg, *CmpReg, BaseFlags, 0u); E) {
+            CmpConst->Value == 0u && (*CW == 1u || *CW == 2u || *CW == 4u || *CW == 8u)) {
+          uint8_t UseReg = *CmpReg;
+          const uint8_t EmitW = (*CW < 4u) ? uint8_t{4u} : *CW;
+          if (*CW < 4u) {
+            const auto MT = AllocRawTemp();
+            if (!MT) return Reject(Input.EntryRIP, "temp_slot_overflow", "CondJump");
+            if (const char* E = Emit(Cir3Op::And, 4u, *MT, *CmpReg, 0u, kCir3FlagImmMode, WidthMask(*CW)); E) {
+              return Reject(Input.EntryRIP, E, "CondJump");
+            }
+            UseReg = *MT;
+          }
+          if (const char* E = Emit(Cir3Op::And, EmitW, 0u, UseReg, UseReg, BaseFlags, 0u); E) {
             return Reject(Input.EntryRIP, E, "CondJump");
           }
           Jcc = (CJ->Cond == FEXCore::IR::CondClass::EQ) ? uint8_t{4u} : uint8_t{5u};
@@ -6816,6 +6854,14 @@ template<bool AllowMultiBlock>
                    CmpConst->Value < 64u) {
           if (const char* E = Emit(Cir3Op::And, 8u, 0u, *CmpReg, 0u,
                                    static_cast<uint8_t>(BaseFlags | kCir3FlagImmMode), 1ULL << CmpConst->Value); E) {
+            return Reject(Input.EntryRIP, E, "CondJump");
+          }
+          Jcc = (CJ->Cond == FEXCore::IR::CondClass::TSTZ) ? uint8_t{4u} : uint8_t{5u};
+          IsTempPred = true;
+        } else if (!CmpConst && CmpReg2 &&
+                   (CJ->Cond == FEXCore::IR::CondClass::TSTZ || CJ->Cond == FEXCore::IR::CondClass::TSTNZ) &&
+                   (*CW == 4u || *CW == 8u)) {
+          if (const char* E = Emit(Cir3Op::And, *CW, 0u, *CmpReg, *CmpReg2, BaseFlags, 0u); E) {
             return Reject(Input.EntryRIP, E, "CondJump");
           }
           Jcc = (CJ->Cond == FEXCore::IR::CondClass::TSTZ) ? uint8_t{4u} : uint8_t{5u};
@@ -7216,7 +7262,7 @@ template<bool AllowMultiBlock>
           Op == Cir3Op::SelectCc || Op == Cir3Op::AdcSbb || Op == Cir3Op::CondSubNZCV ||
           Op == Cir3Op::CondAddNZCV || Op == Cir3Op::RmifNzcv || Op == Cir3Op::ShiftFlags ||
           Op == Cir3Op::RotateFlags || Op == Cir3Op::CarryInvert || Op == Cir3Op::ShiftNzcv ||
-          Op == Cir3Op::BitTest || Op == Cir3Op::ScalarFCmp) {
+          Op == Cir3Op::BitTest || Op == Cir3Op::ScalarFCmp || Op == Cir3Op::AxFlag) {
         return true;
       }
       if (Op == Cir3Op::Add || Op == Cir3Op::Sub || Op == Cir3Op::And ||
@@ -7491,7 +7537,7 @@ template<bool AllowMultiBlock>
           }
         }
       } else if (Op == Cir3Op::Const || Op == Cir3Op::LoadNzcv || Op == Cir3Op::LoadPf ||
-                 Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::CarryInvert ||
+                 Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::CarryInvert || Op == Cir3Op::AxFlag ||
                  Op == Cir3Op::StoreDf || Op == Cir3Op::LoadTls) {
         // no slot reads
       } else {
@@ -7721,6 +7767,7 @@ template<bool AllowMultiBlock>
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 6u)  { MarkGprRead(R.Src); return; }
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 69u) { MarkGprRead(R.Src); MarkGprRead(R.Src2); return; }
       if (Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert) { MarkVecRead(R.Src); MarkVecRead(R.Src2); return; }
+      if (Op == Cir3Op::AxFlag) { return; }
       if (Op == Cir3Op::VecFromGpr) { MarkGprRead(R.Src); return; }
       if (Op == Cir3Op::VecInsertElem) { MarkVecRead(R.Src); MarkGprRead(R.Src2); return; }
       if (Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
@@ -7808,6 +7855,7 @@ template<bool AllowMultiBlock>
       if (Op == Cir3Op::LoadAf) { LiveAf = true; UpdateLiveTempsForKept(R); continue; }
       if (Op == Cir3Op::ShiftFlags) { LiveNzcv = true; LivePf = true; UpdateLiveTempsForKept(R); continue; }
       if (Op == Cir3Op::ScalarFCmp) { LiveNzcv = false; UpdateLiveTempsForKept(R); continue; }
+      if (Op == Cir3Op::AxFlag) { LiveNzcv = true; UpdateLiveTempsForKept(R); continue; }
       if (Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::RmifNzcv) {
         LiveNzcv = true; UpdateLiveTempsForKept(R); continue;
       }
@@ -7940,7 +7988,7 @@ template<bool AllowMultiBlock>
           Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::LoadTls) {
         DefG(R.Dst); continue;
       }
-      if (Op == Cir3Op::CarryInvert || Op == Cir3Op::StoreDf) continue;
+      if (Op == Cir3Op::CarryInvert || Op == Cir3Op::StoreDf || Op == Cir3Op::AxFlag) continue;
       UseG(R.Src);
       if (Op == Cir3Op::Store) { UseG(R.Src2); continue; }
       if (Op == Cir3Op::StoreScaled) { UseG(R.Dst); UseG(R.Src2); continue; }
@@ -8211,7 +8259,7 @@ template<bool AllowMultiBlock>
           Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::LoadTls) {
         DefG(R.Dst); return;
       }
-      if (Op == Cir3Op::CarryInvert || Op == Cir3Op::StoreDf) return;
+      if (Op == Cir3Op::CarryInvert || Op == Cir3Op::StoreDf || Op == Cir3Op::AxFlag) return;
       if (Op != Cir3Op::StoreNzcv && Op != Cir3Op::StorePf && Op != Cir3Op::StoreAf &&
           Op != Cir3Op::Store && Op != Cir3Op::StoreScaled &&
           Op != Cir3Op::RmifNzcv && Op != Cir3Op::CheckAlign &&

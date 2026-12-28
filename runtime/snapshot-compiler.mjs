@@ -489,6 +489,24 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       const entryCount = Number(metaView.getBigUint64(8, true));
       return { blob: bytes(bufPtr + 16, res).slice(), newSeq, entryCount };
     },
+    exportFrontendBatchBlobPoolLZSince(sinceSeq = 0n) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendBatchBuffer === 'function' &&
+        typeof e.WafexColdFrontendExportBatchBlobPoolLZSince === 'function');
+      const metaPtr = e.WafexColdFrontendBatchBuffer(16) >>> 0;
+      assert(metaPtr > 0, 'WafexColdFrontendBatchBuffer(16) failed');
+      let res = e.WafexColdFrontendExportBatchBlobPoolLZSince(BigInt(sinceSeq), 0, 0, metaPtr);
+      assert(res !== -1, 'WafexColdFrontendExportBatchBlobPoolLZSince size probe failed');
+      const need = res < 0 ? -res : res;
+      const bufPtr = e.WafexColdFrontendBatchBuffer(16 + need) >>> 0;
+      assert(bufPtr > 0, 'WafexColdFrontendBatchBuffer grow failed');
+      res = e.WafexColdFrontendExportBatchBlobPoolLZSince(BigInt(sinceSeq), bufPtr + 16, need, bufPtr);
+      assert(res >= 0 && res === need, `WafexColdFrontendExportBatchBlobPoolLZSince copy failed: ${res} vs ${need}`);
+      const metaView = new DataView(memory.buffer, bufPtr, 16);
+      const newSeq = metaView.getBigUint64(0, true);
+      const entryCount = Number(metaView.getBigUint64(8, true));
+      return { blob: bytes(bufPtr + 16, res).slice(), newSeq, entryCount };
+    },
     importFrontendBatch(blob, overrideSessionId = 0n, merge = false) {
       assert(!closed && !busy &&
         typeof e.WafexColdFrontendBatchBuffer === 'function' &&

@@ -481,6 +481,7 @@ public:
   static constexpr uint32_t kPortableFlagZeroSkip = 1U << 0;     // Lossless 8-byte bitmask zero-skip.
   static constexpr uint32_t kPortableFlagLZ = 1U << 1;           // Lossless byte-oriented LZ77 (Z3 W451).
   static constexpr uint32_t kPortableFlagBlobPool = 1U << 2;     // Deduped guest-blob table + direct InMemLZ IR (Z3 W456).
+  static constexpr uint32_t kPortableFlagBlobPoolLZ = 1U << 3;   // LZ77 BlobTable/Headers + canonical Huffman IR (Z3 W458).
   static constexpr uint32_t kMaxPortableBatchEntries = 16384U;
 
   [[nodiscard]] bool ExportBatch(std::vector<uint8_t>& OutBlob) const;
@@ -501,6 +502,12 @@ public:
   [[nodiscard]] bool ExportBatchBlobPoolSince(uint64_t SinceSeq,
                                               std::vector<uint8_t>& OutBlob,
                                               uint64_t* OutMaxSeq = nullptr) const;
+  // Compact BlobPool delta export (kPortableFlagBlobPoolLZ): LZ77-compresses
+  // deduplicated guest-blob table and entry headers, and packs concatenated
+  // InMemLZ IR streams with MIT-clean length-limited canonical Huffman (<=12-bit).
+  [[nodiscard]] bool ExportBatchBlobPoolLZSince(uint64_t SinceSeq,
+                                                std::vector<uint8_t>& OutBlob,
+                                                uint64_t* OutMaxSeq = nullptr) const;
   [[nodiscard]] uint64_t CurrentInsertSeq() const noexcept {
     return (NextInsertSeq_ > 1ULL) ? (NextInsertSeq_ - 1ULL) : 0ULL;
   }
@@ -671,6 +678,22 @@ private:
                                          size_t PayloadSize,
                                          size_t* OutImportedCount,
                                          uint64_t OverrideSessionId);
+  [[nodiscard]] bool ImportBatchBlobPoolCore(uint32_t EntryCount,
+                                             uint32_t BlobCount,
+                                             const uint8_t* BlobData,
+                                             size_t BlobSize,
+                                             const uint8_t* HdrData,
+                                             size_t HdrSize,
+                                             const uint8_t* IRData,
+                                             size_t IRSize,
+                                             bool InlineIR,
+                                             size_t* OutImportedCount,
+                                             uint64_t OverrideSessionId);
+  [[nodiscard]] bool ImportBatchBlobPoolLZ(uint32_t EntryCount,
+                                           const uint8_t* PayloadData,
+                                           size_t PayloadSize,
+                                           size_t* OutImportedCount,
+                                           uint64_t OverrideSessionId);
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
   size_t MaxTotalBytes_ {ColdFrontendReuseCache::kDefaultMaxTotalBytes};

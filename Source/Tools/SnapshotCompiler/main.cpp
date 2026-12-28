@@ -1026,6 +1026,41 @@ int32_t cold_frontend_export_batch_blob_pool_since(uint64_t since_seq,
   }
   return static_cast<int32_t>(needed);
 }
+extern "C" __attribute__((export_name("WafexColdFrontendExportBatchBlobPoolLZSince")))
+int32_t cold_frontend_export_batch_blob_pool_lz_since(uint64_t since_seq,
+                                                       uint32_t out_ptr,
+                                                       uint32_t out_cap,
+                                                       uint32_t out_meta_ptr) {
+  if (out_cap > kMaxCfirLinearBytes) {
+    return -1;
+  }
+  uint64_t new_seq = since_seq;
+  if (!pre_ra_reuse_session.ExportBatchBlobPoolLZSince(since_seq, pre_ra_cfir_export_buf, &new_seq)) {
+    return -1;
+  }
+  uint64_t entry_count = 0u;
+  if (pre_ra_cfir_export_buf.size() >= 12u) {
+    uint32_t raw_count = 0u;
+    std::memcpy(&raw_count, pre_ra_cfir_export_buf.data() + 8u, sizeof(raw_count));
+    entry_count = raw_count;
+  }
+  if (out_meta_ptr != 0u) {
+    uint64_t meta[2] = {new_seq, entry_count};
+    std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(out_meta_ptr)), meta, sizeof(meta));
+  }
+  const size_t needed = pre_ra_cfir_export_buf.size();
+  if (needed > static_cast<size_t>(INT32_MAX)) {
+    return -1;
+  }
+  if (out_ptr == 0u || out_cap < needed) {
+    return -static_cast<int32_t>(needed);
+  }
+  if (needed > 0u) {
+    std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(out_ptr)),
+                pre_ra_cfir_export_buf.data(), needed);
+  }
+  return static_cast<int32_t>(needed);
+}
 extern "C" __attribute__((export_name("WafexColdFrontendImportBatch")))
 int32_t cold_frontend_import_batch(uint32_t in_ptr,
                                    uint32_t in_len,

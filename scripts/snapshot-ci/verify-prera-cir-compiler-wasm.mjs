@@ -97,6 +97,7 @@ assert(!normalExports.has("WafexColdFrontendExportBatchSince"), "default compile
 assert(!normalExports.has("WafexColdFrontendExportBatchCompressedSince"), "default compiler.wasm must not export WafexColdFrontendExportBatchCompressedSince");
 assert(!normalExports.has("WafexColdFrontendSetInMemoryLZ"), "default compiler.wasm must not export WafexColdFrontendSetInMemoryLZ");
 assert(!normalExports.has("WafexColdFrontendExportBatchBlobPoolSince"), "default compiler.wasm must not export WafexColdFrontendExportBatchBlobPoolSince");
+assert(!normalExports.has("WafexColdFrontendExportBatchBlobPoolLZSince"), "default compiler.wasm must not export WafexColdFrontendExportBatchBlobPoolLZSince");
 assert(!normalExports.has("WafexColdFrontendImportBatch"), "default compiler.wasm must not export WafexColdFrontendImportBatch");
 
 const trialExports = new Set(WebAssembly.Module.exports(trialMod).map((e) => e.name));
@@ -107,6 +108,7 @@ assert(trialExports.has("WafexColdFrontendExportBatchSince"), "cir-compiler.wasm
 assert(trialExports.has("WafexColdFrontendExportBatchCompressedSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchCompressedSince");
 assert(trialExports.has("WafexColdFrontendSetInMemoryLZ"), "cir-compiler.wasm missing WafexColdFrontendSetInMemoryLZ");
 assert(trialExports.has("WafexColdFrontendExportBatchBlobPoolSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchBlobPoolSince");
+assert(trialExports.has("WafexColdFrontendExportBatchBlobPoolLZSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchBlobPoolLZSince");
 assert(trialExports.has("WafexColdFrontendImportBatch"), "cir-compiler.wasm missing WafexColdFrontendImportBatch");
 
 // Locked WafexPreRAColdControl(op, val) contract (#6133):
@@ -1492,6 +1494,7 @@ try {
     let cacheLzKb = 0;
     let instAMs = 0;
     let serMs = 0;
+    let blobRawBytes = 0;
     let blobA;
     let entryCountA = 0;
     const a500 = makeTrackedInst();
@@ -1515,12 +1518,14 @@ try {
       instAMs = performance.now() - tA0;
       memLzKb = Math.round((a500.memBytes() - m0) / 1024);
       cacheLzKb = Math.round(Number(a500.inst.preRAColdStats(STAT_CACHE_STORAGE_BYTES)) / 1024);
+      const expRawA = a500.inst.exportFrontendBatchBlobPoolSince(0n);
+      blobRawBytes = expRawA.blob.byteLength;
       const tS0 = performance.now();
-      const expA = a500.inst.exportFrontendBatchBlobPoolSince(0n);
+      const expA = a500.inst.exportFrontendBatchBlobPoolLZSince(0n);
       serMs = performance.now() - tS0;
       blobA = expA.blob;
       entryCountA = expA.entryCount;
-      assert(blobA.byteLength > 32 && entryCountA > 0, "Inst A 500-func BlobPool export empty");
+      assert(blobA.byteLength > 32 && entryCountA > 0, "Inst A 500-func BlobPoolLZ export empty");
     } finally {
       a500.inst.close();
     }
@@ -1542,7 +1547,7 @@ try {
         assert(r && r.block && WebAssembly.validate(r.block));
       }
       assert.equal(Number(b500.inst.preRAColdStats(STAT_EXACT_REPEAT_HITS)), 0, "Inst B must have samepc_hits=0");
-      const expB = b500.inst.exportFrontendBatchBlobPoolSince(0n);
+      const expB = b500.inst.exportFrontendBatchBlobPoolLZSince(0n);
       blobB = expB.blob;
       entryCountB = expB.entryCount;
       assert(entryCountB >= entryCountA, `Inst B relay count ${entryCountB} < ${entryCountA}`);
@@ -1566,7 +1571,7 @@ try {
         assert(r && r.block && WebAssembly.validate(r.block));
       }
       assert.equal(Number(c500.inst.preRAColdStats(STAT_EXACT_REPEAT_HITS)), 0, "Inst C must have samepc_hits=0");
-      const expC = c500.inst.exportFrontendBatchBlobPoolSince(0n);
+      const expC = c500.inst.exportFrontendBatchBlobPoolLZSince(0n);
       blobC = expC.blob;
       entryCountC = expC.entryCount;
       assert(entryCountC >= entryCountB, `Inst C relay count ${entryCountC} < ${entryCountB}`);
@@ -1632,8 +1637,12 @@ try {
       assert(dRa < refRa500, `expected instD_ra (${dRa}) < ref (${refRa500})`);
       const savedPct500 = instAMs > 0 ? ((instAMs - instDMs) / instAMs) * 100 : 0;
       const cacheRatio = cacheLzKb > 0 ? (cacheOffKb / cacheLzKb).toFixed(2) : "0.00";
+      const wireSavedPct = blobRawBytes > 0 ? ((blobRawBytes - blobA.byteLength) / blobRawBytes) * 100 : 0;
       console.log(
         `PASS [REAL_ELF_WASM64_500_CHAIN] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} mem_off_kb=${memOffKb} mem_lz_kb=${memLzKb} blob_bytes=${blobC.byteLength} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} instD_decode=${dDec} instD_ra=${dRa} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb} cache_ratio=${cacheRatio}x`
+      );
+      console.log(
+        `PASS [REAL_ELF_WASM64_500_BLOBPOOL_LZ] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} blob_raw_bytes=${blobRawBytes} blob_lz_bytes=${blobA.byteLength} wire_saved_pct=${wireSavedPct.toFixed(1)} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb}`
       );
     } finally {
       d500.inst.close();
@@ -1760,6 +1769,93 @@ try {
       );
       console.log(
         `PASS [REAL_ELF_WASM64_PRERA_CIR_ABBA] funcs=${realElfFuncs.length} rounds=${abbaRounds} exported=${preraExportedIdx.length} declined=${preraDeclinedIdx.length} prera_exp_ms=${preraExpMs.toFixed(1)} jit_exp_ms=${jitExpMs.toFixed(1)} exp_saved_pct=${expSavedPct.toFixed(1)} prera_all_ms=${preraAllMs.toFixed(1)} jit_all_ms=${jitAllMs.toFixed(1)} all_saved_pct=${allSavedPct.toFixed(1)} declines=${topDeclines || "none"}`
+      );
+
+      // Z2 W536: Opt-in memory-write Pre-RA CIR mode (coldReadOnly:false -> WafexProbeColdSnapshot)
+      // vs negative control memw=0 above (coldReadOnly:true -> memory_write_unavailable).
+      const memw0Exported = preraExportedIdx.length;
+      const memw0WriteRejects = declineCounts.get("memory_write_unavailable") || 0;
+      assert(memw0WriteRejects > 0, "memw=0 negative control must reject store-bearing funcs with memory_write_unavailable");
+      const memw1ExportedIdx = [];
+      const memw1DeclinedIdx = [];
+      const memw1DeclineCounts = new Map();
+      let memw1FallbackOk = 0;
+      let memw1PayloadBytes = 0;
+      preraInst.preRAColdControl(CTRL_RESET, 0n);
+      for (let i = 0; i < realElfFuncs.length; ++i) {
+        const pc = PRERA_BASE + BigInt(i) * 0x10000n + 0x100n;
+        try {
+          const out = preraInst.compile(pc, realElfFuncs[i].code, 32, 8192, {
+            coldTrial: true, coldProbe: true, coldReadOnly: false,
+          });
+          if (out && out.coldIR) {
+            const magic = out.coldIR.toString("ascii", 0, 4);
+            assert(magic === "CIR3" || magic === "CIR4", `unexpected memw=1 Pre-RA magic: ${magic}`);
+            memw1ExportedIdx.push(i);
+            memw1PayloadBytes += out.coldIR.byteLength;
+          } else if (out && out.coldDeclined) {
+            memw1DeclinedIdx.push(i);
+            const reasonKey = `${out.rejectReason || "unknown"}${out.rejectOpName ? ":" + out.rejectOpName : ""}`;
+            memw1DeclineCounts.set(reasonKey, (memw1DeclineCounts.get(reasonKey) || 0) + 1);
+            const fb = preraInst.compile(pc, realElfFuncs[i].code, 32, 8192);
+            if (fb && fb.block && WebAssembly.validate(fb.block)) {
+              ++memw1FallbackOk;
+            }
+          }
+        } catch {
+          // Skip functions needing imports not stubbed in standalone cir-compiler.wasm.
+        }
+      }
+      assert(memw1ExportedIdx.length > memw0Exported,
+        `expected memw=1 exported (${memw1ExportedIdx.length}) > memw=0 (${memw0Exported})`);
+      assert.equal(memw1FallbackOk, memw1DeclinedIdx.length,
+        `expected all declined memw=1 funcs (${memw1DeclinedIdx.length}) to fall back cleanly, got ${memw1FallbackOk}`);
+      assert.equal(memw1DeclineCounts.get("memory_write_unavailable") || 0, 0,
+        "memw=1 must not decline with memory_write_unavailable");
+
+      const runMemw1PreRa = (idxs, withFallback) => {
+        preraInst.preRAColdControl(CTRL_RESET, 0n);
+        const t0 = performance.now();
+        for (const i of idxs) {
+          const pc = PRERA_BASE + BigInt(i) * 0x10000n + 0x100n;
+          const out = preraInst.compile(pc, realElfFuncs[i].code, 32, 8192, {
+            coldTrial: true, coldProbe: true, coldReadOnly: false,
+          });
+          if (withFallback && out && out.coldDeclined) {
+            const fb = preraInst.compile(pc, realElfFuncs[i].code, 32, 8192);
+            assert(fb && fb.block);
+          }
+        }
+        return performance.now() - t0;
+      };
+      const memw1AllIdx = [...memw1ExportedIdx, ...memw1DeclinedIdx];
+      runMemw1PreRa(memw1ExportedIdx, false);
+      runJitSet(memw1ExportedIdx);
+      let m1ExpMs = 0, m1JitExpMs = 0, m1AllMs = 0, m1JitAllMs = 0;
+      for (let r = 0; r < abbaRounds; ++r) {
+        const pe1 = runMemw1PreRa(memw1ExportedIdx, false);
+        const je1 = runJitSet(memw1ExportedIdx);
+        const je2 = runJitSet(memw1ExportedIdx);
+        const pe2 = runMemw1PreRa(memw1ExportedIdx, false);
+        m1ExpMs += 0.5 * (pe1 + pe2);
+        m1JitExpMs += 0.5 * (je1 + je2);
+
+        const pa1 = runMemw1PreRa(memw1AllIdx, true);
+        const ja1 = runJitSet(memw1AllIdx);
+        const ja2 = runJitSet(memw1AllIdx);
+        const pa2 = runMemw1PreRa(memw1AllIdx, true);
+        m1AllMs += 0.5 * (pa1 + pa2);
+        m1JitAllMs += 0.5 * (ja1 + ja2);
+      }
+      const m1ExpSavedPct = m1JitExpMs > 0 ? ((m1JitExpMs - m1ExpMs) / m1JitExpMs) * 100 : 0;
+      const m1AllSavedPct = m1JitAllMs > 0 ? ((m1JitAllMs - m1AllMs) / m1JitAllMs) * 100 : 0;
+      const m1TopDeclines = [...memw1DeclineCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([k, v]) => `${k}:${v}`)
+        .join(",");
+      console.log(
+        `PASS [REAL_ELF_WASM64_PRERA_CIR_MEMW] funcs=${realElfFuncs.length} rounds=${abbaRounds} memw0_exported=${memw0Exported} memw1_exported=${memw1ExportedIdx.length} memw1_declined=${memw1DeclinedIdx.length} payload_bytes=${memw1PayloadBytes} prera_exp_ms=${m1ExpMs.toFixed(1)} jit_exp_ms=${m1JitExpMs.toFixed(1)} exp_saved_pct=${m1ExpSavedPct.toFixed(1)} prera_all_ms=${m1AllMs.toFixed(1)} jit_all_ms=${m1JitAllMs.toFixed(1)} all_saved_pct=${m1AllSavedPct.toFixed(1)} declines=${m1TopDeclines || "none"}`
       );
     } finally {
       preraInst.close();

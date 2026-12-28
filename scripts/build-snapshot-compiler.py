@@ -290,6 +290,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
             "WafexColdFrontendExportBatchCompressedSince",
             "WafexColdFrontendSetInMemoryLZ",
             "WafexColdFrontendExportBatchBlobPoolSince",
+            "WafexColdFrontendExportBatchBlobPoolLZSince",
             "WafexColdFrontendImportBatch",
         ]
         trial_export_flags = [f"-Wl,--export-if-defined={sym}" for sym in trial_explicit_exports]
