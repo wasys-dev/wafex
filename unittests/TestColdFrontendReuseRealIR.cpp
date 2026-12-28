@@ -1525,6 +1525,259 @@ int main() {
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
   }
 
+  // Step 14: Empirical real-FEX audit of direct `call rel32` (0xe8) —
+  // same-page fwd/bwd (with LIVE decodable callee), out-of-page, alu/mem
+  // prologue, `call +0`, plus strict negatives (32-insn cutoff, page-cross,
+  // same/out-of-page `jmp rel32`, `jcc` before `call`).
+  // Informational ONLY — does NOT add AllowDirectCallBudgetProof yet!
+  std::printf("[STEP] 14 empirical direct call rel32 (0xe8) audit (Pre-RA + Post-RA)\n");
+  std::fflush(stdout);
+  {
+    void* RawPage14 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE | PROT_EXEC,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage14 != MAP_FAILED);
+    auto* Page14 = static_cast<uint8_t*>(RawPage14);
+    const uint64_t Base14 = reinterpret_cast<uintptr_t>(Page14);
+    std::memset(Page14, 0xCC, 8192u);
+
+    auto EmitStub = [&](size_t Off, uint8_t Val) {
+      // mov eax, Val; ret
+      const uint8_t Stub[] = {0xB8, Val, 0x00, 0x00, 0x00, 0xC3};
+      std::memcpy(Page14 + Off, Stub, sizeof(Stub));
+    };
+    auto PatchRel32 = [&](size_t CallOff, uint64_t TargetPC) {
+      const uint64_t CallPC = Base14 + CallOff;
+      const int32_t Disp = static_cast<int32_t>(static_cast<int64_t>(TargetPC - (CallPC + 5ULL)));
+      Page14[CallOff] = 0xE8;
+      std::memcpy(Page14 + CallOff + 1, &Disp, 4);
+    };
+    auto PatchJmpRel32 = [&](size_t JmpOff, uint64_t TargetPC) {
+      const uint64_t JmpPC = Base14 + JmpOff;
+      const int32_t Disp = static_cast<int32_t>(static_cast<int64_t>(TargetPC - (JmpPC + 5ULL)));
+      Page14[JmpOff] = 0xE9;
+      std::memcpy(Page14 + JmpOff + 1, &Disp, 4);
+    };
+
+    // Live decodable callees on the SAME 4 KiB page.
+    EmitStub(0x080u, 7u);
+    EmitStub(0x100u, 8u);
+    EmitStub(0x230u, 9u);
+    EmitStub(0x420u, 10u);
+    EmitStub(0x520u, 11u);
+    EmitStub(0x1020u, 12u); // Target on page 2 for page-crossing call check
+
+    // 1. call_rel32_same_page_fwd at 0x040: mov edi, 1; call 0x080
+    {
+      const uint8_t Prefix[] = {0xBF, 0x01, 0x00, 0x00, 0x00};
+      std::memcpy(Page14 + 0x040u, Prefix, sizeof(Prefix));
+      PatchRel32(0x045u, Base14 + 0x080u);
+    }
+    // 2. call_rel32_same_page_bwd at 0x120: mov edi, 2; call 0x100
+    {
+      const uint8_t Prefix[] = {0xBF, 0x02, 0x00, 0x00, 0x00};
+      std::memcpy(Page14 + 0x120u, Prefix, sizeof(Prefix));
+      PatchRel32(0x125u, Base14 + 0x100u);
+    }
+    // 3. call_rel32_out_of_page at 0x180: mov edi, 3; call +0x2000
+    {
+      const uint8_t Prefix[] = {0xBF, 0x03, 0x00, 0x00, 0x00};
+      std::memcpy(Page14 + 0x180u, Prefix, sizeof(Prefix));
+      PatchRel32(0x185u, Base14 + 0x218Au);
+    }
+    // 4. call_rel32_with_alu_mem at 0x200: push rbp; mov rbp,rsp; mov rdi,[rdi+8]; xor esi,esi; call 0x230
+    {
+      const uint8_t Prefix[] = {0x55, 0x48, 0x89, 0xE5, 0x48, 0x8B, 0x7F, 0x08, 0x31, 0xF6};
+      std::memcpy(Page14 + 0x200u, Prefix, sizeof(Prefix));
+      PatchRel32(0x20Au, Base14 + 0x230u);
+    }
+    // 5. call_rel32_next_ip at 0x280: call +0; pop rax; ret
+    {
+      PatchRel32(0x280u, Base14 + 0x285u);
+      Page14[0x285u] = 0x58; // pop rax
+      Page14[0x286u] = 0xC3; // ret
+    }
+    // 6. neg_call_cutoff_32 at 0x300: 31 NOPs + call 0x080
+    {
+      std::memset(Page14 + 0x300u, 0x90, 31u);
+      PatchRel32(0x31Fu, Base14 + 0x080u);
+    }
+    // 7. neg_call_page2 straddling 0xFFE..0x1002
+    {
+      PatchRel32(0xFFEu, Base14 + 0x1020u);
+    }
+    // 8. neg_jmp_same_page at 0x400: jmp 0x420
+    {
+      PatchJmpRel32(0x400u, Base14 + 0x420u);
+    }
+    // 9. neg_jmp_out_of_page at 0x480: jmp +0x2000
+    {
+      PatchJmpRel32(0x480u, Base14 + 0x2485u);
+    }
+    // 10. neg_jcc_before_call at 0x500: test edi,edi; je 0x520; call 0x080
+    {
+      const uint8_t P[] = {0x85, 0xFF, 0x74, 0x1C}; // je +0x1C -> 0x504 + 0x1C = 0x520
+      std::memcpy(Page14 + 0x500u, P, sizeof(P));
+      PatchRel32(0x504u, Base14 + 0x080u);
+    }
+
+    struct Pre14Result {
+      bool Captured {false};
+      bool WasPostRA {true};
+      bool TermOk {false};
+      size_t Blocks {0};
+      size_t Exits {0};
+      std::string Hints {};
+      std::string TargetOp {};
+      bool CallRetBlkInv {true};
+    };
+    struct Pre14Pass final : public FEXCore::IR::Pass {
+      Pre14Result* Out {nullptr};
+      explicit Pre14Pass(Pre14Result* O) : Out(O) {}
+      void Run(FEXCore::IR::IREmitter* IREmit) override {
+        if (!Out || !IREmit) return;
+        const auto V = IREmit->ViewIR();
+        Pre14Result R {};
+        R.Captured = true;
+        R.WasPostRA = V.PostRA();
+        R.TermOk = CapturedIRListSnapshot::IsTerminalExitForBudgetProof(V);
+        for (auto [BN, BH] : V.GetBlocks()) {
+          (void)BH;
+          ++R.Blocks;
+          for (auto [CN, CH] : V.GetCode(BN)) {
+            if (!CH || CH->Op != FEXCore::IR::IROps::OP_EXITFUNCTION) continue;
+            ++R.Exits;
+            const auto* EX = V.GetOp<FEXCore::IR::IROp_ExitFunction>(CN);
+            if (!R.Hints.empty()) R.Hints += ",";
+            if (EX) {
+              R.Hints += std::to_string(static_cast<unsigned>(EX->Hint));
+              if (!EX->CallReturnBlock.IsInvalid()) R.CallRetBlkInv = false;
+              if (!R.TargetOp.empty()) R.TargetOp += "|";
+              if (EX->NewRIP.IsInvalid()) R.TargetOp += "INV";
+              else if (EX->NewRIP.IsImmediate()) R.TargetOp += "IMM";
+              else if (const auto* TH = V.GetOp<FEXCore::IR::IROp_Header>(EX->NewRIP)) {
+                const auto Nm = FEXCore::IR::GetName(TH->Op);
+                R.TargetOp.append(Nm.data(), Nm.size());
+              } else R.TargetOp += "NULL";
+            }
+          }
+        }
+        if (R.Hints.empty()) R.Hints = "none";
+        if (R.TargetOp.empty()) R.TargetOp = "none";
+        *Out = std::move(R);
+      }
+    };
+
+    Pre14Result Pre14 {};
+    auto S14Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+    S14Ctx->SetSignalDelegator(&SigDel);
+    S14Ctx->SetSyscallHandler(&SysH);
+    CHECK(S14Ctx->InitCore());
+    auto* S14Impl = static_cast<FEXCore::Context::ContextImpl*>(S14Ctx.get());
+    auto* S14Thr = S14Ctx->CreateThread();
+    CHECK(S14Thr && S14Thr->PassManager && S14Thr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*S14Thr->PassManager);
+    CHECK(S14Thr->PassManager->InsertPassBefore(fextl::make_unique<Pre14Pass>(&Pre14), "RA") != nullptr);
+    {
+      auto* TF = S14Thr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto M14Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+    M14Ctx->SetSignalDelegator(&SigDel);
+    M14Ctx->SetSyscallHandler(&SysH);
+    CHECK(M14Ctx->InitCore());
+    auto* M14Impl = static_cast<FEXCore::Context::ContextImpl*>(M14Ctx.get());
+    auto* M14Thr = M14Ctx->CreateThread();
+    CHECK(M14Thr && M14Thr->PassManager && M14Thr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*M14Thr->PassManager);
+    {
+      auto* TF = M14Thr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    struct W419Case { const char* Name; uint64_t Off; bool ExpectNeg; };
+    const W419Case Cases[] = {
+      {"call_rel32_same_page_fwd", 0x040u, false},
+      {"call_rel32_same_page_bwd", 0x120u, false},
+      {"call_rel32_out_of_page",   0x180u, false},
+      {"call_rel32_with_alu_mem",  0x200u, false},
+      {"call_rel32_next_ip",       0x280u, false},
+      {"neg_call_cutoff_32",       0x300u, true},
+      {"neg_call_page2",           0xFFEu, true},
+      {"neg_jmp_same_page",        0x400u, true},
+      {"neg_jmp_out_of_page",      0x480u, true},
+      {"neg_jcc_before_call",      0x500u, true},
+    };
+    for (const auto& C : Cases) {
+      const uint64_t PC = Base14 + C.Off;
+      Pre14 = {};
+      S14Thr->CurrentFrame->State.rip = PC;
+      S14Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(S14Thr, PC, 32u);
+      auto GenS = S14Impl->GenerateIR(S14Thr, PC, false, 32u);
+      CHECK(Pre14.Captured && !Pre14.WasPostRA);
+      CHECK(GenS.IRView && GenS.IRView->PostRA());
+      const auto* SInfo = S14Thr->FrontendDecoder->GetDecodedBlockInfo();
+      const size_t SDBlks = SInfo ? SInfo->Blocks.size() : 0U;
+      const size_t SDPages = SInfo ? SInfo->CodePages.size() : 0U;
+      const bool PostTerm = CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenS.IRView);
+      const auto SD = GenS.IRView->GetDataSize();
+      const auto SL = GenS.IRView->GetListSize();
+      std::vector<uint8_t> SDC(SD), SLC(SL);
+      std::memcpy(SDC.data(), reinterpret_cast<const void*>(GenS.IRView->GetData()), SD);
+      std::memcpy(SLC.data(), reinterpret_cast<const void*>(GenS.IRView->GetListData()), SL);
+      const auto SW = FEXCore::CPU::CompileWasm64IR(
+          *GenS.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+
+      M14Thr->CurrentFrame->State.rip = PC;
+      M14Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M14Thr, PC, 64u);
+      auto GenM = M14Impl->GenerateIR(M14Thr, PC, false, 64u);
+      CHECK(GenM.IRView && GenM.IRView->PostRA());
+      const auto* MInfo = M14Thr->FrontendDecoder->GetDecodedBlockInfo();
+      const size_t MDBlks = MInfo ? MInfo->Blocks.size() : 0U;
+      const size_t MDPages = MInfo ? MInfo->CodePages.size() : 0U;
+      const auto MD = GenM.IRView->GetDataSize();
+      const auto ML = GenM.IRView->GetListSize();
+      const bool DataEq = (SD == MD) && (std::memcmp(SDC.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SD) == 0);
+      const bool ListEq = (SL == ML) && (std::memcmp(SLC.data(), reinterpret_cast<const void*>(GenM.IRView->GetListData()), SL) == 0);
+      const auto MW = FEXCore::CPU::CompileWasm64IR(
+          *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+      const bool WasmEq = BytesEqual(SW.FunctionBody, MW.FunctionBody);
+
+      CHECK(!Pre14.TermOk && !PostTerm); // Default-OFF must stay strictly rejected.
+      std::printf("[AUDIT] Z3 W419 %s: ir_eq=%d/%d wasm_eq=%d sw=%zu mw=%zu s_ins=%zu m_ins=%zu s_dblk=%zu m_dblk=%zu s_pg=%zu m_pg=%zu pre_blk=%zu pre_ex=%zu hints=%s ret_inv=%d tgt=%s\n",
+                  C.Name, DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq ? 1 : 0,
+                  SW.FunctionBody.size(), MW.FunctionBody.size(),
+                  GenS.TotalInstructions, GenM.TotalInstructions,
+                  SDBlks, MDBlks, SDPages, MDPages,
+                  Pre14.Blocks, Pre14.Exits, Pre14.Hints.c_str(),
+                  Pre14.CallRetBlkInv ? 1 : 0, Pre14.TargetOp.c_str());
+      std::fflush(stdout);
+    }
+
+    M14Ctx->DestroyThread(M14Thr);
+    M14Ctx.reset();
+    S14Ctx->DestroyThread(S14Thr);
+    S14Ctx.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage14, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 
