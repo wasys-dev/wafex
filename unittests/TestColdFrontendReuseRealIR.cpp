@@ -9124,14 +9124,31 @@ int main() {
       {
         ColdProbeFallbackReuseSession SessTh(2048U, 16ULL * 1024ULL * 1024ULL);
         // Warm 512 hot functions (every 16th downgraded 64->1) at Exec 0.
+        // Use real freshly decoded IR for the 5 sampled functions so Wasm64
+        // byte-exactness compares genuine distinct movabs immediates.
         for (uint64_t H = 0ULL; H < 512ULL; ++H) {
           uint8_t C[20]; MakeP16(H, C);
           const uint64_t Entry = 0x200000000ULL + H * 0x1000ULL;
-          auto V = T16.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
-          ColdFrontendSnapshotMeta M = M16; M.ExactExceptionBoundaryPC = Entry + 20U; M.SessionId = 448ULL;
           const uint32_t MaxI = ((H & 15ULL) == 0ULL) ? 1U : 64U;
           const uint32_t Downg = ((H & 15ULL) == 0ULL) ? 64U : 0U;
-          CHECK(SessTh.RecordExactFrontendView(MakeK1024(Entry, C, 20U, 20U, MaxI, Downg, 448ULL), V, M));
+          if (H == 0ULL || H == 16ULL || H == 128ULL || H == 255ULL || H == 511ULL) {
+            const size_t SlotOff = (H == 0ULL) ? 0x00U : (H == 16ULL) ? 0x20U : (H == 128ULL) ? 0x40U : (H == 255ULL) ? 0x60U : 0x80U;
+            const uint64_t SrcPC = MainB[0] + 0x700U + SlotOff;
+            std::memcpy(MainP[0] + 0x700U + SlotOff, C, 20U);
+            Thr40->CurrentFrame->State.rip = SrcPC;
+            Thr40->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr40, SrcPC, MaxI);
+            auto G = Impl40->GenerateIR(Thr40, SrcPC, false, MaxI);
+            CHECK(G.IRView && G.IRView->PostRA());
+            ColdFrontendSnapshotMeta M {};
+            M.DecodedInstructions = static_cast<uint32_t>(G.TotalInstructions);
+            M.DecodedBytes = 20U; M.ExactExceptionBoundaryPC = SrcPC + 20U;
+            M.PageAuthFlags = 0x5ULL; M.CodePageEpoch = 446ULL; M.SessionId = 448ULL;
+            CHECK(SessTh.RecordExactFrontendView(MakeK1024(SrcPC, C, 20U, 20U, MaxI, Downg, 448ULL), *G.IRView, M));
+          } else {
+            auto V = T16.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
+            ColdFrontendSnapshotMeta M = M16; M.ExactExceptionBoundaryPC = Entry + 20U; M.SessionId = 448ULL;
+            CHECK(SessTh.RecordExactFrontendView(MakeK1024(Entry, C, 20U, 20U, MaxI, Downg, 448ULL), V, M));
+          }
         }
         // Exec 1: hit all 512 hot functions at shifted ASLR to promote SecondChance tokens.
         for (uint64_t H = 0ULL; H < 512ULL; ++H) {
