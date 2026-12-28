@@ -237,6 +237,23 @@ public:
                                        ReuseRejectReason& OutReason,
                                        bool AllowCommonFrontend = false);
 
+  // Repeatable non-destructive cross-exec lookup APIs: keep the entry cached,
+  // promote to MRU, and increment Hits without erasing or re-capturing.
+  // Invalidated strictly by Invalidate*, epoch/auth change, or bytes mismatch.
+  [[nodiscard]] bool LookupReusableView(const ColdFrontendReuseKeyView& Key,
+                                        ColdFrontendArtifact& OutArtifact,
+                                        ReuseRejectReason& OutReason,
+                                        bool AllowCommonFrontend = false);
+  [[nodiscard]] bool PeekReusableView(const ColdFrontendReuseKeyView& Key,
+                                      ColdFrontendArtifact& OutArtifact,
+                                      ReuseRejectReason& OutReason,
+                                      bool AllowCommonFrontend = false) const;
+  // Zero-copy non-owning pointer into the cached slot (valid until next mutating call).
+  [[nodiscard]] const ColdFrontendArtifact* LookupReusableDirect(
+      const ColdFrontendReuseKeyView& Key,
+      ReuseRejectReason& OutReason,
+      bool AllowCommonFrontend = false) noexcept;
+
   size_t InvalidateAll() noexcept;
   size_t InvalidateByPC(uint64_t PC) noexcept;
   size_t InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept;

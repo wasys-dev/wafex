@@ -711,6 +711,64 @@ bool ColdFrontendReuseCache::LookupAndTakeView(const ColdFrontendReuseKeyView& K
   return true;
 }
 
+const ColdFrontendArtifact* ColdFrontendReuseCache::LookupReusableDirect(
+    const ColdFrontendReuseKeyView& Key,
+    ReuseRejectReason& OutReason,
+    bool AllowCommonFrontend) noexcept {
+  if (!MayContainEntryPC(Key.EntryPC) && !MayContainEntryPC(Key.BasePC)) {
+    OutReason = ReuseRejectReason::CacheMiss;
+    RecordReject(OutReason);
+    return nullptr;
+  }
+  if (!IsKeyViewWellFormed(Key)) {
+    OutReason = ReuseRejectReason::BoundaryMismatch;
+    RecordReject(OutReason);
+    return nullptr;
+  }
+  const uint32_t Idx = FindBestCandidate(Key, OutReason, AllowCommonFrontend);
+  if (Idx == kInvalidSlotIdx) {
+    RecordReject(OutReason);
+    return nullptr;
+  }
+  MoveToFront(Idx);
+  ++Stats_.Hits;
+  OutReason = ReuseRejectReason::None;
+  return &Slots_[Idx].Data.Artifact;
+}
+
+bool ColdFrontendReuseCache::LookupReusableView(const ColdFrontendReuseKeyView& Key,
+                                                ColdFrontendArtifact& OutArtifact,
+                                                ReuseRejectReason& OutReason,
+                                                bool AllowCommonFrontend) {
+  const ColdFrontendArtifact* Art = LookupReusableDirect(Key, OutReason, AllowCommonFrontend);
+  if (!Art) {
+    return false;
+  }
+  AssignArtifactPreservingCapacity(OutArtifact, *Art);
+  return true;
+}
+
+bool ColdFrontendReuseCache::PeekReusableView(const ColdFrontendReuseKeyView& Key,
+                                              ColdFrontendArtifact& OutArtifact,
+                                              ReuseRejectReason& OutReason,
+                                              bool AllowCommonFrontend) const {
+  if (!MayContainEntryPC(Key.EntryPC) && !MayContainEntryPC(Key.BasePC)) {
+    OutReason = ReuseRejectReason::CacheMiss;
+    return false;
+  }
+  if (!IsKeyViewWellFormed(Key)) {
+    OutReason = ReuseRejectReason::BoundaryMismatch;
+    return false;
+  }
+  const uint32_t Idx = FindBestCandidate(Key, OutReason, AllowCommonFrontend);
+  if (Idx == kInvalidSlotIdx) {
+    return false;
+  }
+  AssignArtifactPreservingCapacity(OutArtifact, Slots_[Idx].Data.Artifact);
+  OutReason = ReuseRejectReason::None;
+  return true;
+}
+
 bool ColdFrontendReuseCache::Take(const ColdFrontendReuseKey& Key,
                                   ColdFrontendArtifact& OutArtifact,
                                   ReuseRejectReason& OutReason) {

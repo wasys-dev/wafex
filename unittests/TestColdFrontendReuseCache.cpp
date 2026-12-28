@@ -1049,6 +1049,81 @@ void TestZeroAllocFastPathAndKeyView() {
             << "\n";
 }
 
+void TestRepeatableCrossExecReuse() {
+  static constexpr uint8_t kCode[8] = {0x48, 0x89, 0xF8, 0x48, 0x83, 0xC0, 0x05, 0xC3};
+  std::vector<uint8_t> CodeVec(kCode, kCode + sizeof(kCode));
+  ColdFrontendReuseCache Cache;
+  auto StoreK = MakeBaseKey();
+  StoreK.EntryPC = 0x700000ULL;
+  StoreK.BasePC = StoreK.EntryPC;
+  StoreK.RegionCodeSize = sizeof(kCode);
+  StoreK.DecodedBytes = sizeof(kCode);
+  StoreK.GuestBytes = CodeVec;
+  StoreK.MaxInstructions = 32U;
+  StoreK.BudgetContextSafe = true;
+  StoreK.BudgetMemoryPages = 16ULL;
+  StoreK.EnableMultiblock = false;
+  StoreK.MultiblockClosed = true;
+  StoreK.ReadOnlyMemory = true;
+  StoreK.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+  auto StoreA = MakeBaseArtifact();
+  StoreA.DecodedInstructions = 3U;
+  StoreA.DecodedBytes = sizeof(kCode);
+  StoreA.ExactExceptionBoundaryPC = StoreK.EntryPC + sizeof(kCode);
+  StoreA.WasPostRA = true;
+  StoreA.MultiblockClosed = true;
+  StoreA.ProducerMaxInstructions = 32U;
+  StoreA.Payload = {0x11U, 0x22U, 0x33U, 0x44U};
+  assert(Cache.Store(StoreK, StoreA));
+  assert(Cache.Size() == 1U);
+
+  auto QV = MakeKeyView(StoreK);
+  QV.RegionKind = FrontendRegionKind::MultiBlockJIT;
+  QV.EnableMultiblock = true;
+  QV.EnableTailChaining = true;
+  QV.ReadOnlyMemory = false;
+  QV.MaxInstructions = 64U;
+  ColdFrontendArtifact OutArt {};
+  OutArt.Payload.reserve(StoreA.Payload.size());
+  ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+
+  // Peek must NOT increment Hits.
+  assert(Cache.PeekReusableView(QV, OutArt, R, true));
+  assert(R == ReuseRejectReason::None && Cache.Stats().Hits == 0U && Cache.Size() == 1U);
+
+  // 4 consecutive repeatable hits (exec 1..4) with 0 heap allocs & 0 evictions.
+#if !WAFEX_TEST_HAS_ASAN
+  g_alloc_count = 0;
+  g_count_allocs = true;
+#endif
+  for (int Exec = 0; Exec < 4; ++Exec) {
+    const ColdFrontendArtifact* Dir = Cache.LookupReusableDirect(QV, R, true);
+    assert(Dir != nullptr && R == ReuseRejectReason::None && Dir->Payload == StoreA.Payload);
+    assert(Cache.LookupReusableView(QV, OutArt, R, true));
+    assert(R == ReuseRejectReason::None && OutArt.Payload == StoreA.Payload);
+  }
+#if !WAFEX_TEST_HAS_ASAN
+  g_count_allocs = false;
+  assert(g_alloc_count == 0ULL);
+#endif
+  assert(Cache.Size() == 1U);
+  assert(Cache.Stats().Hits == 8U);
+  assert(Cache.Stats().Evictions == 0U);
+
+  // Strict invalidation guards: tampered byte, epoch bump, page-range invalidate.
+  uint8_t BadCode[8];
+  for (size_t I = 0; I < 8U; ++I) BadCode[I] = kCode[I];
+  BadCode[7] ^= 0x01U;
+  auto QBad = QV; QBad.GuestBytesPtr = BadCode;
+  assert(Cache.LookupReusableDirect(QBad, R, true) == nullptr && R == ReuseRejectReason::BytesMismatch);
+  auto QEpoch = QV; QEpoch.CodePageEpoch += 1ULL;
+  assert(Cache.LookupReusableDirect(QEpoch, R, true) == nullptr && R == ReuseRejectReason::EpochMismatch);
+  assert(Cache.InvalidateByPageRange(StoreK.BasePC & ~4095ULL, 4096ULL) == 1U);
+  assert(Cache.Size() == 0U);
+  assert(Cache.LookupReusableDirect(QV, R, true) == nullptr && R == ReuseRejectReason::CacheMiss);
+  std::cout << "[PASS] Z3 W425 RepeatableReuseCache: hits=8 size_kept=1 tamper_reject=1 epoch_reject=1 inval_miss=1\n";
+}
+
 void TestLruEvictionAndStress() {
   ColdFrontendReuseCache Cache(4U);
   for (uint64_t I = 0; I < 64ULL; ++I) {
@@ -1101,6 +1176,7 @@ int main() {
   TestOpenAddressedIndexAndBackwardShiftStress();
   TestWordHashAndPageBloomSoundness();
   TestZeroAllocFastPathAndKeyView();
+  TestRepeatableCrossExecReuse();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();

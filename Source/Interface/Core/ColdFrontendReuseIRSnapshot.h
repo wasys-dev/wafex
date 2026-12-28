@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <new>
+#include <optional>
 #include <vector>
 
 namespace FEXCore::IR {
@@ -216,6 +217,26 @@ public:
   [[nodiscard]] bool TryConsumeCommonFrontendForJitFallbackView(
       const ColdFrontendReuseKeyView& QueryKey,
       CapturedIRListSnapshot& OutSnapshot,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason);
+
+  // Repeatable non-destructive cross-exec reuse APIs: keep the immutable
+  // snapshot cached (ZERO re-capture on 2nd/3rd/4th exec), promote to MRU,
+  // increment Hits, and enforce full key/epoch/auth/bytes/BudgetProof guards.
+  // Returned view/pointer remains valid until the next mutating session call.
+  [[nodiscard]] const CapturedIRListSnapshot* LookupReusableSnapshotView(
+      const ColdFrontendReuseKeyView& QueryKey,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason,
+      bool AllowCommonFrontend = false) noexcept;
+  [[nodiscard]] bool TryReuseCommonFrontendRepeatableView(
+      const ColdFrontendReuseKeyView& QueryKey,
+      std::optional<FEXCore::IR::IRListView>& OutView,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason);
+  [[nodiscard]] bool TryReuseExactRepeatableView(
+      const ColdFrontendReuseKeyView& QueryKey,
+      std::optional<FEXCore::IR::IRListView>& OutView,
       ColdFrontendSnapshotMeta& OutMeta,
       ReuseRejectReason& OutReason);
 

@@ -2387,6 +2387,128 @@ int main() {
     munmap(RawPage18, 8192u);
   }
 
+  // Step 19: Repeatable non-destructive cross-exec reuse (1 store -> 4 consecutive
+  // CompileWasm64IR lowerings with alternating backend options) + byte-for-byte
+  // IR snapshot immutability differential proof + strict invalidation checks.
+  std::printf("[STEP] 19 repeatable 4x cross-exec reuse + IR immutability differential proof\n");
+  std::fflush(stdout);
+  {
+    ColdProbeFallbackReuseSession RepSess(8U);
+    RepSess.SetStoreOnlyBudgetProofEligible(true);
+
+    Thread->CurrentFrame->State.rip = EntryA;
+    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryA, 32u);
+    auto GenRep32 = CtxImpl->GenerateIR(Thread, EntryA, false, 32u);
+    CHECK(GenRep32.IRView && GenRep32.IRView->PostRA() && GenRep32.TotalInstructions > 0U);
+
+    // Build fresh Wasm baselines across 3 distinct backend option profiles.
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::CPU::WasmSystemImports ImportsMbNoTlb = Imports;
+    ImportsMbNoTlb.EnableMultiblock = true;
+    ImportsMbNoTlb.InlineExternalTLB = false;
+    ImportsMbNoTlb.HoistFastMemHelpers = false;
+    ImportsMbNoTlb.ResolveTailTarget = 100U;
+    ImportsMbNoTlb.TailBlockType = 1U;
+
+    const auto FreshW1 = FEXCore::CPU::CompileWasm64IR(
+        *GenRep32.IRView, EntryA, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
+    const auto FreshW2 = FEXCore::CPU::CompileWasm64IR(
+        *GenRep32.IRView, EntryA, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+    const auto FreshW3 = FEXCore::CPU::CompileWasm64IR(
+        *GenRep32.IRView, EntryA, false, std::nullopt, ImportsMbNoTlb, FEXCore::IR::OpSize::i64Bit);
+
+    ColdFrontendReuseKeyView RK = MakeKeyView(KeyA);
+    RK.MaxInstructions = 32U;
+    RK.BudgetContextSafe = true;
+    RK.BudgetMemoryPages = 16ULL;
+    RK.EnableMultiblock = false;
+    RK.MultiblockClosed = true;
+    RK.ReadOnlyMemory = true;
+    ColdFrontendSnapshotMeta RM = MetaA;
+    RM.DecodedInstructions = static_cast<uint32_t>(GenRep32.TotalInstructions);
+    RM.HasTrailingPartialInsn = false;
+    RM.MultiblockClosed = true;
+    RM.ProducerMaxInstructions = 32U;
+
+    // Store ONCE.
+    CHECK(RepSess.RecordDeclinedColdProbeView(RK, *GenRep32.IRView, RM));
+    CHECK(RepSess.SessionStats().ProducerStores == 1U);
+    CHECK(RepSess.Size() == 1U);
+
+    auto QRep = RK;
+    QRep.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    QRep.EnableMultiblock = true;
+    QRep.MaxInstructions = 64U;
+    QRep.ReadOnlyMemory = false;
+
+    ColdFrontendSnapshotMeta OutM {};
+    ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+    const CapturedIRListSnapshot* SnapPtr = RepSess.LookupReusableSnapshotView(QRep, OutM, RR, true);
+    CHECK(SnapPtr != nullptr && RR == ReuseRejectReason::None);
+    // Snapshot reference bytes before any CompileWasm64IR calls.
+    std::vector<uint8_t> RefData(SnapPtr->DataPtr(), SnapPtr->DataPtr() + SnapPtr->DataSize);
+    std::vector<uint8_t> RefList(SnapPtr->ListPtr(), SnapPtr->ListPtr() + SnapPtr->ListSize);
+    std::vector<uint8_t> RefGuest(SnapPtr->GuestBytesPtr(), SnapPtr->GuestBytesPtr() + SnapPtr->GuestBytesSize);
+    const size_t PreHits = RepSess.SessionStats().ConsumerHits;
+    CHECK(PreHits == 1U);
+
+    const FEXCore::CPU::WasmSystemImports* Profiles[4] = {
+      &Imports, &ImportsMbTail, &ImportsMbNoTlb, &ImportsMbTail
+    };
+    const fextl::vector<uint8_t>* Expected[4] = {
+      &FreshW1.FunctionBody, &FreshW2.FunctionBody, &FreshW3.FunctionBody, &FreshW2.FunctionBody
+    };
+    bool TailFlags[4] = {false, true, true, true};
+    bool TlbFlags[4] = {false, true, false, true};
+
+    for (int Exec = 0; Exec < 4; ++Exec) {
+      QRep.EnableTailChaining = TailFlags[Exec];
+      QRep.InlineExternalTLB = TlbFlags[Exec];
+      QRep.HoistFastMemHelpers = TlbFlags[Exec];
+      std::optional<FEXCore::IR::IRListView> View;
+      CHECK(RepSess.TryReuseCommonFrontendRepeatableView(QRep, View, OutM, RR));
+      CHECK(View.has_value() && RR == ReuseRejectReason::None);
+      const auto W = FEXCore::CPU::CompileWasm64IR(
+          *View, EntryA, false, std::nullopt, *Profiles[Exec], FEXCore::IR::OpSize::i64Bit);
+      CHECK(BytesEqual(W.FunctionBody, *Expected[Exec]));
+
+      // Verify byte-for-byte immutability of cached IRData + IRList + GuestBytes after lowering.
+      CHECK(std::memcmp(SnapPtr->DataPtr(), RefData.data(), RefData.size()) == 0);
+      CHECK(std::memcmp(SnapPtr->ListPtr(), RefList.data(), RefList.size()) == 0);
+      CHECK(std::memcmp(SnapPtr->GuestBytesPtr(), RefGuest.data(), RefGuest.size()) == 0);
+    }
+    CHECK(RepSess.SessionStats().ProducerStores == 1U);
+    CHECK(RepSess.SessionStats().ConsumerHits == PreHits + 4U);
+    CHECK(RepSess.CacheStats().Evictions == 0U);
+    CHECK(RepSess.Size() == 1U);
+
+    // Strict invalidation guards: byte tamper, epoch bump, page-range invalidate.
+    std::vector<uint8_t> BadBytes = RefGuest;
+    BadBytes.back() ^= 0xFFU;
+    auto QBad = QRep; QBad.GuestBytesPtr = BadBytes.data();
+    std::optional<FEXCore::IR::IRListView> EmptyView;
+    CHECK(!RepSess.TryReuseCommonFrontendRepeatableView(QBad, EmptyView, OutM, RR));
+    CHECK(RR == ReuseRejectReason::BytesMismatch && !EmptyView.has_value());
+    auto QEpoch = QRep; QEpoch.CodePageEpoch += 1ULL;
+    CHECK(!RepSess.TryReuseCommonFrontendRepeatableView(QEpoch, EmptyView, OutM, RR));
+    CHECK(RR == ReuseRejectReason::EpochMismatch && !EmptyView.has_value());
+    CHECK(RepSess.InvalidateByPageRange(EntryA & ~4095ULL, 4096ULL) == 1U);
+    CHECK(RepSess.Size() == 0U);
+    CHECK(!RepSess.TryReuseCommonFrontendRepeatableView(QRep, EmptyView, OutM, RR));
+    CHECK(RR == ReuseRejectReason::CacheMiss && !EmptyView.has_value());
+
+    std::printf("[PASS] Z3 W425 RepeatableCrossExecRealIR: stores=1 execs=4 wasm_exact=1 immutable_ir=1 tamper_reject=1 epoch_reject=1 inval_miss=1\n");
+    std::fflush(stdout);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

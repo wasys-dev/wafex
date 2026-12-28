@@ -1088,6 +1088,88 @@ bool ColdProbeFallbackReuseSession::TryConsumeCommonFrontendForJitFallback(
   return TryConsumeImpl(MakeKeyView(QueryKey), true, OutSnapshot, OutMeta, OutReason);
 }
 
+const CapturedIRListSnapshot* ColdProbeFallbackReuseSession::LookupReusableSnapshotView(
+    const ColdFrontendReuseKeyView& QueryKey,
+    ColdFrontendSnapshotMeta& OutMeta,
+    ReuseRejectReason& OutReason,
+    bool AllowCommonFrontend) noexcept {
+  if (!MayContainEntryPC(QueryKey.EntryPC)) {
+    OutReason = ReuseRejectReason::CacheMiss;
+    RecordReject(OutReason);
+    ++SessionStats_.ConsumerMisses;
+    return nullptr;
+  }
+  if (!ColdFrontendReuseCache::IsKeyViewWellFormed(QueryKey)) {
+    OutReason = ReuseRejectReason::BoundaryMismatch;
+    RecordReject(OutReason);
+    ++SessionStats_.ConsumerRejects;
+    return nullptr;
+  }
+  const uint32_t Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
+  if (Idx == kInvalidSlotIdx) {
+    RecordReject(OutReason);
+    if (OutReason == ReuseRejectReason::CacheMiss) {
+      ++SessionStats_.ConsumerMisses;
+    } else {
+      ++SessionStats_.ConsumerRejects;
+    }
+    return nullptr;
+  }
+  auto& D = Slots_[Idx].Data;
+  if (!D.Snapshot.IsValid()) {
+    ClearAndRecycle(Idx, D.Key.EntryPC);
+    OutReason = ReuseRejectReason::BytesMismatch;
+    RecordReject(OutReason);
+    ++SessionStats_.ConsumerRejects;
+    return nullptr;
+  }
+  MoveToFront(Idx);
+  const auto& S = D.Snapshot;
+  OutMeta.DecodedInstructions = S.DecodedInstructions;
+  OutMeta.DecodedBytes = S.DecodedBytes;
+  OutMeta.ExactExceptionBoundaryPC = S.ExactExceptionBoundaryPC;
+  OutMeta.PageAuthFlags = S.PageAuthFlags;
+  OutMeta.HasTrailingPartialInsn = S.HasTrailingPartialInsn;
+  OutMeta.CodePageEpoch = S.CodePageEpoch;
+  OutMeta.SessionId = S.SessionId;
+  OutMeta.VerifiedSnapshotReads = S.VerifiedSnapshotReads;
+  OutMeta.VerifiedMarkerCount = S.VerifiedMarkerCount;
+  OutMeta.MultiblockClosed = S.MultiblockClosed;
+  OutMeta.ProducerMaxInstructions = S.ProducerMaxInstructions;
+  OutReason = ReuseRejectReason::None;
+  ++CacheStats_.Hits;
+  ++SessionStats_.ConsumerHits;
+  return &S;
+}
+
+bool ColdProbeFallbackReuseSession::TryReuseCommonFrontendRepeatableView(
+    const ColdFrontendReuseKeyView& QueryKey,
+    std::optional<FEXCore::IR::IRListView>& OutView,
+    ColdFrontendSnapshotMeta& OutMeta,
+    ReuseRejectReason& OutReason) {
+  const CapturedIRListSnapshot* Snap = LookupReusableSnapshotView(QueryKey, OutMeta, OutReason, true);
+  if (!Snap) {
+    OutView.reset();
+    return false;
+  }
+  OutView.emplace(Snap->RestoreIRListView());
+  return true;
+}
+
+bool ColdProbeFallbackReuseSession::TryReuseExactRepeatableView(
+    const ColdFrontendReuseKeyView& QueryKey,
+    std::optional<FEXCore::IR::IRListView>& OutView,
+    ColdFrontendSnapshotMeta& OutMeta,
+    ReuseRejectReason& OutReason) {
+  const CapturedIRListSnapshot* Snap = LookupReusableSnapshotView(QueryKey, OutMeta, OutReason, false);
+  if (!Snap) {
+    OutView.reset();
+    return false;
+  }
+  OutView.emplace(Snap->RestoreIRListView());
+  return true;
+}
+
 size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {
   size_t Removed = 0;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
