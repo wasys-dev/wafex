@@ -170,16 +170,18 @@ int RunCir3Raw(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
   CHECK(std::memcmp(Exp.Cir3Bytes.data(), "CIR3", 4u) == 0);
   constexpr size_t kFlagsOff = static_cast<size_t>(SnapshotFlags);
   constexpr size_t kNzcvOff = kFlagsOff + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC);
-  constexpr size_t kPfOff = kFlagsOff + static_cast<size_t>(FEXCore::X86State::RFLAG_PF_RAW_LOC);
-  constexpr size_t kAfOff = kFlagsOff + static_cast<size_t>(FEXCore::X86State::RFLAG_AF_RAW_LOC);
+  constexpr size_t kPfOff = static_cast<size_t>(SnapshotParity);
+  constexpr size_t kAfOff = static_cast<size_t>(SnapshotAux);
+  static_assert(offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw) == SnapshotParity);
+  static_assert(offsetof(FEXCore::Core::CpuStateFrame, State.af_raw) == SnapshotAux);
   uint8_t Frame[SnapshotFrameSize] {};
   Wr64(Frame + SnapshotRip, EntryRIP);
   Wr64(Frame + SnapshotFsBase, InState.FsBase);
   Wr64(Frame + SnapshotGsBase, InState.GsBase);
   for (size_t i = 0; i < 16u; ++i) Wr64(Frame + SnapshotGpr + i * 8u, InState.Gpr[i]);
   Wr32(Frame + kNzcvOff, InState.Nzcv);
-  Frame[kPfOff] = InState.PfRaw;
-  Frame[kAfOff] = InState.AfRaw;
+  Wr32(Frame + kPfOff, InState.PfRaw);
+  Wr32(Frame + kAfOff, InState.AfRaw);
   std::memset(&ExecRes, 0, sizeof(ExecRes));
   const int Rc = WafexColdIR2BExecute(Frame, sizeof(Frame), Exp.Cir3Bytes.data(),
                                       Exp.Cir3Bytes.size(), 16u, MemOps, &ExecRes);
@@ -187,8 +189,8 @@ int RunCir3Raw(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
   OutState.FsBase = Rd64(Frame + SnapshotFsBase);
   OutState.GsBase = Rd64(Frame + SnapshotGsBase);
   OutState.Nzcv = Rd32(Frame + kNzcvOff);
-  OutState.PfRaw = Frame[kPfOff];
-  OutState.AfRaw = Frame[kAfOff];
+  OutState.PfRaw = static_cast<uint8_t>(Rd32(Frame + kPfOff) & 0xffu);
+  OutState.AfRaw = static_cast<uint8_t>(Rd32(Frame + kAfOff) & 0xffu);
   return Rc;
 }
 
