@@ -885,7 +885,7 @@ template<bool AllowMultiBlock>
         }
       }
     }
-    for (size_t B = 0u; B < BlockCount; ++B) {
+    if (BlockCount > 1u) for (size_t B = 0u; B < BlockCount; ++B) {
       if (B == BlockIdx) continue;
       for (auto [CN, IROp] : IR.GetCode(Blocks[B].Node)) {
         (void)CN;
@@ -977,6 +977,7 @@ template<bool AllowMultiBlock>
   bool AnyStorePfOrAf = false;
   bool AnyCarryInvert = false;
   bool AnyCopyOrVecMov = false;
+  bool AnyTempDst = false;
   RecordVec Records;
   auto Emit = [&](Cir3Op Op, uint8_t Width, uint8_t Dst, uint8_t Src, uint8_t Src2,
                   uint8_t FlagsMode, uint64_t Imm, uint16_t Reserved = 0u) noexcept -> const char* {
@@ -1074,6 +1075,7 @@ template<bool AllowMultiBlock>
     if (Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf) AnyStorePfOrAf = true;
     else if (Op == Cir3Op::CarryInvert) AnyCarryInvert = true;
     else if (Op == Cir3Op::Copy || Op == Cir3Op::VecMov) AnyCopyOrVecMov = true;
+    if (Dst >= kCir3TempSlotBase) AnyTempDst = true;
     Records.push_back(Cir3Record{static_cast<uint8_t>(Op), Width, Dst, Src, Src2, FlagsMode, Reserved, Imm});
     return nullptr;
   };
@@ -6173,7 +6175,8 @@ template<bool AllowMultiBlock>
     case FEXCore::IR::IROps::OP_EXITFUNCTION: {
       if (!AllowMultiBlock && BlockCount != 1u) return Reject(Input.EntryRIP, "exit_in_multiblock", "ExitFunction");
       const auto* E = IR.GetOp<FEXCore::IR::IROp_ExitFunction>(CN);
-      if (E->PatchSiteAddress != 0 || E->PatchSiteSize != 0 || !E->CallReturnBlock.IsInvalid()) {
+      if (E->PatchSiteAddress != 0 || E->PatchSiteSize != 0 ||
+          (!E->CallReturnBlock.IsInvalid() && !(AllowMultiBlock && E->Hint == FEXCore::IR::BranchHint::Call))) {
         return Reject(Input.EntryRIP, "patchable_exit_unsupported", "ExitFunction");
       }
       if (E->Hint != FEXCore::IR::BranchHint::Call && !E->CallReturnAddress.IsInvalid()) {
@@ -6234,6 +6237,7 @@ template<bool AllowMultiBlock>
             SaveRec.Src = kGuestRspSlot;
             Records.Data[PushStart] = SaveRec;
             ++Records.Count;
+            AnyTempDst = true;
             TargetSlot = SaveTmp;
           }
           TermKind = static_cast<uint8_t>(Cir3TermKind::IndirectJmp);
@@ -6804,7 +6808,7 @@ template<bool AllowMultiBlock>
 
   // Stack-only Pass 3: dead-temp Copy/VecMov -> producer Dst coalescing (single-block & 3-block stub-exit).
   // Strictly refuses to cross faulting/side-effect ops so fault-rollback guards remain intact.
-  const bool PruneDeadTemps = (!AllowMultiBlock) && (BlockCount == 1u || BlockCount == 3u);
+  const bool PruneDeadTemps = (!AllowMultiBlock) && AnyTempDst && (BlockCount == 1u || BlockCount == 3u);
   if constexpr (!AllowMultiBlock) if (PruneDeadTemps && AnyCopyOrVecMov && Records.Count > 1u) {
     auto IsTempGprLiveAfter = [&](size_t AfterIdx, uint8_t Slot) noexcept -> bool {
       for (size_t k = AfterIdx; k < Records.Count; ++k) {

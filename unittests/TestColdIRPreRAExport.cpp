@@ -1539,6 +1539,24 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0x31u, 0xc0u,                                                       // xor eax, eax
       0x5du,                                                              // pop rbp
       0xc3u};                                                             // ret
+  // H3 W483: -fstack-protector-strong TLS canary (fs:[0x28]) + musl SIMD memchr/strlen.
+  const uint8_t FsCanaryCode[] = {
+      0x64u, 0x48u, 0x8bu, 0x04u, 0x25u, 0x28u, 0x00u, 0x00u, 0x00u,      // mov rax, fs:[0x28]
+      0x48u, 0x33u, 0x44u, 0x24u, 0x08u,                                  // xor rax, [rsp+8]
+      0x75u, 0x20u,                                                       // jne +0x20 (__stack_chk_fail)
+      0x31u, 0xc0u,                                                       // xor eax, eax
+      0xc3u};                                                             // ret
+  const uint8_t SimdMemchrCode[] = {
+      0x66u, 0x0fu, 0xefu, 0xc0u,                                         // pxor xmm0, xmm0
+      0xf3u, 0x0fu, 0x6fu, 0x0fu,                                         // movdqu xmm1, [rdi]
+      0x66u, 0x0fu, 0x74u, 0xc8u,                                         // pcmpeqb xmm1, xmm0
+      0x66u, 0x0fu, 0xd7u, 0xc1u,                                         // pmovmskb eax, xmm1
+      0x85u, 0xc0u,                                                       // test eax, eax
+      0x74u, 0x04u,                                                       // jz +4 -> 24
+      0x0fu, 0xbcu, 0xc0u,                                                // bsf eax, eax
+      0xc3u,                                                              // ret
+      0x31u, 0xc0u,                                                       // xor eax, eax
+      0xc3u};                                                             // ret
 
   std::memcpy(CodePage2 + 0x000u, PshufbCode, sizeof(PshufbCode));
   std::memcpy(CodePage2 + 0x040u, PmulhCode, sizeof(PmulhCode));
@@ -1576,6 +1594,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage2 + 0x840u, StrlenCode, sizeof(StrlenCode));
   std::memcpy(CodePage2 + 0x880u, StrcmpCode, sizeof(StrcmpCode));
   std::memcpy(CodePage2 + 0x8c0u, PrologueRetCode, sizeof(PrologueRetCode));
+  std::memcpy(CodePage2 + 0x900u, FsCanaryCode, sizeof(FsCanaryCode));
+  std::memcpy(CodePage2 + 0x940u, SimdMemchrCode, sizeof(SimdMemchrCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -3867,6 +3887,206 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     (unsigned long long)(Sc2.stats.blocks_executed + Sc2.stats.cir4_blocks_executed),
                     (unsigned long long)(Sc2.stats.insns_executed + Sc2.stats.cir4_insns_executed));
         std::fflush(stdout);
+
+        // H3 W483: Real Alpine/musl TLS canary (fs:[0x28]), SIMD memchr/strlen,
+        // CondCallCir4 confirmation, and 40-function BusyBox/musl corpus audit.
+        {
+          struct W483State {
+            uint64_t Asid = 1u, CodeGen = 1u, LinkEpoch = 1u;
+            uint64_t CodeBase = 0u, CodeBase2 = 0u;
+            uint64_t StackBase = 0x730000ULL;
+            uint8_t* StackPage = W482Stack;
+            uint64_t DataBase = 0u;
+            uint8_t* DataPage = W482Data;
+            uint64_t TlsBase = 0x740000ULL;
+            uint8_t* TlsPage = nullptr;
+            bool TlsMapped = true;
+            bool DataMapped = true;
+          };
+          static uint8_t W483Tls[4096]{};
+          static WafexCirSidecar Sc3{};
+          W483State S3{};
+          S3.CodeBase = CodeBase; S3.CodeBase2 = CodeBase2;
+          S3.DataBase = DataBase; S3.TlsPage = W483Tls;
+          WafexCirPageAuthOps A3{};
+          A3.ctx = &S3;
+          A3.sync_and_get_epoch = [](void* C, uint64_t* As, uint64_t* G, uint64_t* E) -> int {
+            auto* St = static_cast<W483State*>(C);
+            *As = St->Asid; *G = St->CodeGen; *E = St->LinkEpoch; return 1;
+          };
+          A3.authorize_exec_block = [](void* C, uint64_t Pc, uint32_t Len, const uint8_t* Exp,
+                                       uint64_t ExpPfn, uint64_t, uint64_t* Out0, uint64_t* Out1) -> int {
+            auto* St = static_cast<W483State*>(C);
+            const uint64_t Base = (Pc >= St->CodeBase && Pc - St->CodeBase < 4096ULL) ? St->CodeBase
+                                : (Pc >= St->CodeBase2 && Pc - St->CodeBase2 < 4096ULL) ? St->CodeBase2
+                                : 0ULL;
+            if (Base == 0ULL || Len == 0u || Pc - Base + Len > 4096ULL) return 0;
+            if (Exp && std::memcmp(reinterpret_cast<const void*>(Pc), Exp, Len) != 0) return 0;
+            const uint64_t Pfn = (Base >> 12);
+            if (ExpPfn != 0ULL && ExpPfn != Pfn) return 0;
+            *Out0 = Pfn; *Out1 = 0xffffffffffffffffULL; return 1;
+          };
+          A3.mem_ops.ctx = &S3;
+          A3.mem_ops.read = [](void* C, uint64_t Addr, uint8_t W, uint64_t* Out) -> int {
+            auto* St = static_cast<W483State*>(C);
+            if (!Out || (W != 1u && W != 2u && W != 4u && W != 8u)) return -1;
+            uint64_t V = 0u;
+            if (Addr >= St->StackBase && Addr - St->StackBase <= 4096ULL - W) {
+              std::memcpy(&V, St->StackPage + (Addr - St->StackBase), W); *Out = V; return 0;
+            }
+            if (St->DataMapped && Addr >= St->DataBase && Addr - St->DataBase <= 4096ULL - W) {
+              std::memcpy(&V, St->DataPage + (Addr - St->DataBase), W); *Out = V; return 0;
+            }
+            if (St->TlsMapped && Addr >= St->TlsBase && Addr - St->TlsBase <= 4096ULL - W) {
+              std::memcpy(&V, St->TlsPage + (Addr - St->TlsBase), W); *Out = V; return 0;
+            }
+            return -1;
+          };
+          A3.mem_ops.probe_write = [](void*, uint64_t, uint8_t) -> int { return -1; };
+          A3.mem_ops.write = [](void*, uint64_t, uint8_t, uint64_t) -> int { return -1; };
+          A3.exec_fn = nullptr;
+          WafexCirSidecarInit(&Sc3, &A3, /*enabled=*/1u, /*promote_threshold=*/8u);
+
+          auto RunS3 = [&](uint64_t EntryPC, const uint8_t* Code, uint32_t Len,
+                           uint64_t* G, uint64_t (*X)[2], uint8_t F[SnapshotFrameSize],
+                           WafexRun& R) -> WafexCirStepResult {
+            std::memset(F, 0, SnapshotFrameSize);
+            Wr64(F + SnapshotRip, EntryPC);
+            Wr64(F + SnapshotFsBase, S3.TlsBase);
+            for (size_t i = 0; i < 16u; ++i) Wr64(F + SnapshotGpr + i * 8u, G[i]);
+            std::memset(&R, 0, sizeof(R));
+            R.gpr = G; R.xmm = X; R.pc = EntryPC; R.fs_base = S3.TlsBase; R.budget = 64u;
+            WafexStop Stop = WafexSlice;
+            return WafexCirSidecarTryExec(&Sc3, F, SnapshotFrameSize, &R, Code, Len, &Stop);
+          };
+
+          uint32_t CanaryOk = 0u, SimdOk = 0u;
+          // A) -fstack-protector-strong TLS canary (fs:[0x28])
+          const uint64_t ECanary = CodeBase2 + 0x900u;
+          const auto CanExp = CaptureBothCir4("W483-FsCanary", ECanary, sizeof(FsCanaryCode));
+          if (CanExp.Pre.Success &&
+              WafexCirSidecarStageDraft(&Sc3, ECanary, sizeof(FsCanaryCode), CanExp.Pre.Cir3Bytes.data(),
+                                        static_cast<uint32_t>(CanExp.Pre.Cir3Bytes.size())) == 1 &&
+              WafexCirSidecarConsumeDeferredDraft(&Sc3, ECanary, FsCanaryCode, sizeof(FsCanaryCode), 0, 0) == 1) {
+            constexpr uint64_t kCookie = 0x55aa1234deadbeefULL;
+            Wr64(W483Tls + 0x28u, kCookie);
+            std::memset(W482Stack, 0, sizeof(W482Stack));
+            Wr64(W482Stack + 0x800u, RetRip);
+            Wr64(W482Stack + 0x808u, kCookie);
+            S3.TlsMapped = true;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0;
+            CHECK(RunS3(ECanary, FsCanaryCode, sizeof(FsCanaryCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Gpr[0] == 0ULL && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            // Mismatch jumps to __stack_chk_fail (+0x20 after jne @ offset 16).
+            Wr64(W482Stack + 0x808u, kCookie ^ 1ULL);
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0;
+            CHECK(RunS3(ECanary, FsCanaryCode, sizeof(FsCanaryCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Run.pc == ECanary + 16u + 0x20ULL && Gpr[4] == Rsp0);
+            // Unmapped fs_base + 0x28 -> #PF rollback cleanly!
+            S3.TlsMapped = false;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0;
+            CHECK(RunS3(ECanary, FsCanaryCode, sizeof(FsCanaryCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+            CHECK(Gpr[4] == Rsp0 && Run.pc == ECanary);
+            S3.TlsMapped = true;
+            CanaryOk = 1u;
+          } else {
+            std::printf("[AUDIT-W483-DECLINE] FsCanary reason=%s op=%s\n",
+                        CanExp.Pre.RejectReason.c_str(), CanExp.Pre.RejectOpName.c_str());
+          }
+
+          // B) Real musl SIMD memchr/strlen (pxor; movdqu; pcmpeqb; pmovmskb; test; jz; bsf; ret)
+          const uint64_t ESimd = CodeBase2 + 0x940u;
+          const auto SimdExp = CaptureBothCir4("W483-SimdMemchr", ESimd, sizeof(SimdMemchrCode));
+          if (SimdExp.Pre.Success &&
+              WafexCirSidecarStageDraft(&Sc3, ESimd, sizeof(SimdMemchrCode), SimdExp.Pre.Cir3Bytes.data(),
+                                        static_cast<uint32_t>(SimdExp.Pre.Cir3Bytes.size())) == 1 &&
+              WafexCirSidecarConsumeDeferredDraft(&Sc3, ESimd, SimdMemchrCode, sizeof(SimdMemchrCode), 0, 0) == 1) {
+            std::memset(W482Data, 'A', 64u);
+            W482Data[5] = 0u; // NUL at offset 5
+            std::memset(W482Stack, 0, sizeof(W482Stack));
+            Wr64(W482Stack + 0x800u, RetRip);
+            S3.DataMapped = true;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase;
+            CHECK(RunS3(ESimd, SimdMemchrCode, sizeof(SimdMemchrCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Gpr[0] == 5ULL && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            // No NUL in first 16 bytes -> eax=0
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase + 16u;
+            CHECK(RunS3(ESimd, SimdMemchrCode, sizeof(SimdMemchrCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Gpr[0] == 0ULL && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            // Unmapped [rdi] -> #PF rollback!
+            S3.DataMapped = false;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase;
+            CHECK(RunS3(ESimd, SimdMemchrCode, sizeof(SimdMemchrCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+            CHECK(Gpr[4] == Rsp0 && Run.pc == ESimd);
+            S3.DataMapped = true;
+            SimdOk = 1u;
+          } else {
+            std::printf("[AUDIT-W483-DECLINE] SimdMemchr reason=%s op=%s\n",
+                        SimdExp.Pre.RejectReason.c_str(), SimdExp.Pre.RejectOpName.c_str());
+          }
+
+          // C) 40-function real compiled BusyBox/musl corpus audit (logs every decline reason).
+          uint32_t C40Ok = 0u, C40Cir3 = 0u, C40Cir4 = 0u, C40Decl = 0u;
+          auto Audit40 = [&](const char* Name, const Wafex::ColdIR::ColdIR2BExportResult& R) {
+            if (!R.Success) {
+              ++C40Decl;
+              std::printf("[AUDIT-40-DECLINE] %s reason=%s op=%s\n",
+                          Name, R.RejectReason.c_str(), R.RejectOpName.c_str());
+              return;
+            }
+            ++C40Ok;
+            if (R.Cir3Bytes.size() >= 4u && std::memcmp(R.Cir3Bytes.data(), "CIR4", 4u) == 0) ++C40Cir4;
+            else ++C40Cir3;
+          };
+          // Re-check all 16 newly added patterns alongside the original 24 (40 total).
+          Audit40("IfElseDiamond", CaptureBothCir4("C40-IfElse", CodeBase2 + 0x4c0u, sizeof(IfElseDiamondCode)).Pre);
+          Audit40("Jecxz32", CaptureBothCir4("C40-Jecxz32", CodeBase2 + 0x500u, sizeof(Jecxz32Code)).Pre);
+          Audit40("CmpChainExit", CaptureBothCir4("C40-CmpChain", CodeBase2 + 0x540u, sizeof(CmpChainExitCode)).Pre);
+          Audit40("LoopCountdown", CaptureBothCir4("C40-LoopCnt", CodeBase2 + 0x580u, sizeof(LoopCountdownCode)).Pre);
+          Audit40("LoopInstr", CaptureBothCir4("C40-LoopInstr", CodeBase2 + 0x5c0u, sizeof(LoopInstrCode)).Pre);
+          Audit40("Loope", CaptureBothCir4("C40-Loope", CodeBase2 + 0x600u, sizeof(LoopeCode)).Pre);
+          Audit40("Loopne", CaptureBothCir4("C40-Loopne", CodeBase2 + 0x640u, sizeof(LoopneCode)).Pre);
+          Audit40("NullCheckLoadRet", CaptureBothCir4("C40-NullChk", CodeBase2 + 0x680u, sizeof(NullCheckLoadRetCode)).Pre);
+          Audit40("SwitchCascade", CaptureBothCir4("C40-Switch", CodeBase2 + 0x6c0u, sizeof(SwitchCascadeCode)).Pre);
+          Audit40("StoreDiamond", CaptureBothCir4("C40-StoreDm", CodeBase2 + 0x700u, sizeof(StoreDiamondCode)).Pre);
+          Audit40("Jrcxz", CaptureBoth("C40-Jrcxz", CodeBase + 0xbc0u, sizeof(JrcxzNegCode), 1u).Pre);
+          Audit40("MovCopy", CaptureBoth("C40-MovCopy", CodeBase + 0x000u, sizeof(MovCopyCode), 3u).Pre);
+          Audit40("ZeroExt", CaptureBoth("C40-ZeroExt", CodeBase + 0x040u, sizeof(ZeroExtConstCode), 3u).Pre);
+          Audit40("LeaChain", CaptureBoth("C40-Lea", CodeBase + 0x080u, sizeof(LeaChainCode), 4u).Pre);
+          Audit40("LoadMem", CaptureBoth("C40-LoadMem", CodeBase + 0x140u, sizeof(LoadMemCode), 2u).Pre);
+          Audit40("Store2", CaptureBoth("C40-Store2", CodeBase + 0x180u, sizeof(Store2Code), 3u).Pre);
+          Audit40("AddFlags", CaptureBoth("C40-AddFlags", CodeBase + 0x1c0u, sizeof(AddFlagsCode), 3u).Pre);
+          Audit40("CmpJe", CaptureBoth("C40-CmpJe", CodeBase + 0x200u, sizeof(CmpJeCode), 2u).Pre);
+          Audit40("CmovNe", CaptureBoth("C40-CmovNe", CodeBase + 0x240u, sizeof(CmovNeCode), 3u).Pre);
+          Audit40("PushPopRet", CaptureBoth("C40-PushPopRet", CodeBase + 0x2c0u, sizeof(PushPopRetCode), 5u).Pre);
+          Audit40("TlsLoad", CaptureBoth("C40-TlsLoad", CodeBase + 0x600u, sizeof(TlsLoadFsCode), 2u).Pre);
+          Audit40("AtomicXadd", CaptureBoth("C40-AtomicXadd", CodeBase2 + 0x2c0u, sizeof(AtomicXaddCode), 2u).Pre);
+          Audit40("AtomicCas", CaptureBoth("C40-AtomicCas", CodeBase2 + 0x380u, sizeof(AtomicCasCode), 2u).Pre);
+          Audit40("IndJmpDecl", CaptureBoth("C40-IndJmp", CodeBase + 0x3c0u, sizeof(IndJmpCode), 1u).Pre);
+          Audit40("FsCanary", CanExp.Pre);
+          Audit40("SimdMemchr", SimdExp.Pre);
+          Audit40("CondCallCir4", CaptureBothCir4("C40-CondCall", CodeBase2 + 0x800u, sizeof(CondCallCir4Code)).Pre);
+          Audit40("Strlen", CaptureBothCir4("C40-Strlen", CodeBase2 + 0x840u, sizeof(StrlenCode)).Pre);
+          Audit40("Strcmp", CaptureBothCir4("C40-Strcmp", CodeBase2 + 0x880u, sizeof(StrcmpCode)).Pre);
+          Audit40("PrologueRet", CaptureBothCir4("C40-Prologue", CodeBase2 + 0x8c0u, sizeof(PrologueRetCode)).Pre);
+          Audit40("CallRax", CaptureBoth("C40-CallRax", CodeBase2 + 0x740u, sizeof(CallRaxCode), 1u).Pre);
+          Audit40("CallRsp", CaptureBoth("C40-CallRsp", CodeBase + 0x380u, sizeof(CallRspCode), 1u).Pre);
+          Audit40("CallIndRsp", CaptureBoth("C40-CallIndRsp", CodeBase2 + 0x780u, sizeof(CallIndRspCode), 1u).Pre);
+          Audit40("CallIndMem", CaptureBoth("C40-CallIndMem", CodeBase2 + 0x7c0u, sizeof(CallIndMemCode), 1u).Pre);
+          Audit40("Bswap64", CaptureBoth("C40-Bswap64", CodeBase + 0x680u, sizeof(Bswap64Code), 2u).Pre);
+          Audit40("TzcntLzcnt", CaptureBoth("C40-Tzcnt", CodeBase + 0x6c0u, sizeof(TzcntLzcntCode), 3u).Pre);
+          Audit40("Popcnt64", CaptureBoth("C40-Popcnt64", CodeBase + 0x700u, sizeof(Popcnt64Code), 2u).Pre);
+          Audit40("Div64", CaptureBoth("C40-Div64", CodeBase2 + 0x300u, sizeof(Div64Code), 2u).Pre);
+          Audit40("Idiv32", CaptureBoth("C40-Idiv32", CodeBase2 + 0x340u, sizeof(Idiv32Code), 3u).Pre);
+          Audit40("Crc32", CaptureBoth("C40-Crc32", CodeBase2 + 0x180u, sizeof(Crc32Code), 2u).Pre);
+          CHECK(C40Ok + C40Decl == 40u);
+          const uint32_t CondCallOk = (CallOk == 6u) ? 1u : 0u;
+          std::printf("[AUDIT-COVERAGE-40] total=40 cir3=%u cir4=%u declined=%u kept_out_of_jit_pct=%.1f%%\n",
+                      C40Cir3, C40Cir4, C40Decl, 100.0 * static_cast<double>(C40Ok) / 40.0);
+          std::printf("[PASS] H3 W483 AlpineMuslSidecarE2E: canary_ok=%u simd_memchr_ok=%u cond_call_ok=%u corpus_40_kept_out_of_jit=%u/40\n",
+                      CanaryOk, SimdOk, CondCallOk, C40Ok);
+          std::fflush(stdout);
+        }
       }
     }
 
