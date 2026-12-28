@@ -6568,8 +6568,14 @@ int main() {
                              : (It.Kind == 1U) ? P2JccBase[E]
                                                : P2RipBase[E];
         const uint64_t EntryE = BaseE + It.Off;
-        CHECK(!Sess34.MayContainEntryPC(EntryE));
         auto QE = MakeK34(E, It.Kind, It.Off, 0U, 0U, 0U, 0U);
+        {
+          // Exact-PC lookup MUST miss even if the 4096-bit PcBloom has an FP!
+          std::optional<FEXCore::IR::IRListView> ExactMissV;
+          ColdFrontendSnapshotMeta ExactMissM {};
+          ReuseRejectReason ExactMissR = ReuseRejectReason::None;
+          CHECK(!Sess34.TryReuseExactRepeatableView(QE, ExactMissV, ExactMissM, ExactMissR));
+        }
         ColdFrontendSnapshotMeta OM {};
         ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
         CHECK(Sess34.TryReuseByContentBlindDifferentPCView(QE, Scratch, OM, RR, &PiePolicy));
@@ -6882,8 +6888,14 @@ int main() {
       const auto& It = Corpus35[I];
       const uint64_t BB = (It.Kind == 0U) ? MBs[1] : (It.Kind == 1U) ? JBs[1] : RBs[1];
       const uint64_t EntryB = BB + It.Off;
-      CHECK(!SessB.MayContainEntryPC(EntryB));
       auto QB = MakeK35(1, It.Kind, It.Off, 0U, 0U, 0U, 0U, 2ULL);
+      {
+        // Exact-PC lookup MUST miss even if the 4096-bit PcBloom has an FP!
+        std::optional<FEXCore::IR::IRListView> ExactMissV;
+        ColdFrontendSnapshotMeta ExactMissM {};
+        ReuseRejectReason ExactMissR = ReuseRejectReason::None;
+        CHECK(!SessB.TryReuseExactRepeatableView(QB, ExactMissV, ExactMissM, ExactMissR));
+      }
       ColdFrontendSnapshotMeta OM {};
       ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
       CHECK(SessB.TryReuseByContentBlindDifferentPCView(QB, ScratchB, OM, RR, &PiePolicy));
