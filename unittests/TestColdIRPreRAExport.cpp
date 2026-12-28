@@ -4968,24 +4968,26 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                   std::memcmp(PreR.Cir3Bytes.data(), "CIR4", 4u) == 0;
                 CHECK(IsC3 || IsC4);
                 if (IsC3) ++Cir3Cnt; else ++Cir4Cnt;
-                // Only spans <= 2 pages are representable by WafexCirSidecar's pfn0/pfn1 auth.
+                // Sidecar validates guest bytes up to WAFEX_CIR_SIDECAR_GUEST_MAX (256 B);
+                // real callers pass DecodedBytes, not the full ELF symbol size.
+                const uint32_t ScLen = std::min<uint32_t>(CodeLen, WAFEX_CIR_SIDECAR_GUEST_MAX);
                 const uint64_t Pfn0 = (EntryPC >> 12);
-                const uint64_t LastPfn = ((EntryPC + static_cast<uint64_t>(CodeLen) - 1ULL) >> 12);
+                const uint64_t LastPfn = ((EntryPC + static_cast<uint64_t>(ScLen) - 1ULL) >> 12);
                 if (LastPfn <= Pfn0 + 1ULL) {
                   ++SidecarChecked;
                   WafexCirSidecarInit(&ScElf, &EAuth, /*enabled=*/1u, /*promote_threshold=*/16u);
                   const int St = WafexCirSidecarStageDraft(
-                      &ScElf, EntryPC, CodeLen, PreR.Cir3Bytes.data(),
+                      &ScElf, EntryPC, ScLen, PreR.Cir3Bytes.data(),
                       static_cast<uint32_t>(PreR.Cir3Bytes.size()));
                   const int Co = (St == 1)
                       ? WafexCirSidecarConsumeDeferredDraft(
-                            &ScElf, EntryPC, reinterpret_cast<const uint8_t*>(EntryPC), CodeLen, 0, 0)
+                            &ScElf, EntryPC, reinterpret_cast<const uint8_t*>(EntryPC), ScLen, 0, 0)
                       : 0;
                   if (St == 1 && Co == 1) {
                     ++SidecarOk;
                   } else {
                     std::printf("[AUDIT-W490-SIDECAR-REJECT] vaddr=0x%llx len=%u magic=%.4s recs=%u bytes=%zu st=%d co=%d rej_auth=%llu\n",
-                                (unsigned long long)Fn.VAddr, CodeLen,
+                                (unsigned long long)Fn.VAddr, ScLen,
                                 reinterpret_cast<const char*>(PreR.Cir3Bytes.data()),
                                 PreR.RecordCount, PreR.Cir3Bytes.size(), St, Co,
                                 (unsigned long long)ScElf.stats.draft_rejected_auth);
