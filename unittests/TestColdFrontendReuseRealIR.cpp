@@ -13890,7 +13890,7 @@ int main() {
                         }
                       }
                       struct Bin6KRec {
-                        std::string Path; size_t MapLen {0};
+                        std::string Path; void* HeldA {nullptr}; size_t MapLen {0};
                         uint64_t RxFileOff {0}, RxFileSz {0}, SegLead {0};
                         std::vector<uint64_t> AccOffs;
                       };
@@ -13977,7 +13977,7 @@ int main() {
                         auto IllH6 = +[](int) { if (InProbe6) { siglongjmp(Jmp6, 1); } _exit(132); };
                         struct sigaction NI {}, OI {}, OA {}; NI.sa_handler = IllH6; sigemptyset(&NI.sa_mask);
                         sigaction(SIGILL, &NI, &OI); sigaction(SIGABRT, &NI, &OA);
-                        Bin6KRec Rec {}; Rec.Path = Path; Rec.MapLen = MapLen;
+                        Bin6KRec Rec {}; Rec.Path = Path; Rec.HeldA = PA; Rec.MapLen = MapLen;
                         Rec.RxFileOff = RxFileOff; Rec.RxFileSz = RxFileSz; Rec.SegLead = SegLead;
                         CapturedIRListSnapshot Scr6;
                         size_t BEval = 0U, BAcc = 0U;
@@ -14037,11 +14037,12 @@ int main() {
                         sigaction(SIGILL, &OI, nullptr); sigaction(SIGABRT, &OA, nullptr);
                         Ctx6->DestroyThread(Thr6); Ctx6.reset();
                         FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
-                        munmap(PA, MapLen); munmap(PB, MapLen);
+                        munmap(PB, MapLen);
                         Total6K += BEval; Acc6K += BAcc;
                         std::printf("[AUDIT-W465-BIN6K] binary=%s eval=%zu accepted=%zu\n", Label, BEval, BAcc);
                         std::fflush(stdout);
                         if (!Rec.AccOffs.empty()) { Extra6K.push_back(std::move(Rec)); }
+                        else { munmap(PA, MapLen); }
                       };
                       EvalBin6K("libstdc++.so.6+ext2", "/usr/lib/x86_64-linux-gnu/libstdc++.so.6", 1550U, 600U);
                       EvalBin6K("libcrypto.so.3+ext2", "/usr/lib/x86_64-linux-gnu/libcrypto.so.3", 1000U, 600U);
@@ -14292,6 +14293,9 @@ int main() {
                       }
                       for (const auto& B6 : Extra6K) {
                         Verify6KBin(B6.Path, B6.RxFileOff, B6.RxFileSz, B6.SegLead, B6.MapLen, B6.AccOffs);
+                      }
+                      for (auto& B6 : Extra6K) {
+                        if (B6.HeldA) { munmap(B6.HeldA, B6.MapLen); B6.HeldA = nullptr; }
                       }
                       CHECK(ProcB6K.VerifyInternalInvariants());
                       (void)ProcB6K.InvalidateAll();
