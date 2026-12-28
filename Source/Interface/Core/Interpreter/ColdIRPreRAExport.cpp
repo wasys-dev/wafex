@@ -1498,7 +1498,7 @@ template<bool AllowMultiBlock>
     } else if (Op == Cir3Op::DivRem) {
       if ((FlagsMode & 0x80u) != 0u) {
         if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_div_width";
-        if ((FlagsMode & 0x20u) != 0u || Reserved > kCir3MaxTempSlot) return "slot_oob";
+        if (Reserved > kCir3MaxTempSlot) return "slot_oob";
       } else {
         if (Width != 4u && Width != 8u) return "invalid_div_width";
         if (Reserved != 0u) return "invalid_div_reserved";
@@ -6438,6 +6438,21 @@ template<bool AllowMultiBlock>
                 Se && Se->Width == *W && (Se->SrcSlot == *LowerSlot || Se->SrcSlot == LoOrig)) {
               UpperOk = true;
             }
+          }
+          if (!UpperOk && UpS) {
+            HasUpper = true;
+            UpRsv = static_cast<uint16_t>(*UpS);
+            UpperOk = true;
+          } else if (!UpperOk && UpC) {
+            const auto UpTmp = AllocRawTemp();
+            if (!UpTmp) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
+            const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+            if (const char* E = Emit(Cir3Op::Const, CW, *UpTmp, 0u, 0u, kCir3FlagImmMode, UpC->Value & WidthMask(*W)); E) {
+              return Reject(Input.EntryRIP, E, OpName);
+            }
+            HasUpper = true;
+            UpRsv = static_cast<uint16_t>(*UpTmp);
+            UpperOk = true;
           }
         }
         if (!UpperOk) return Reject(Input.EntryRIP, "unsupported_div_upper", OpName);

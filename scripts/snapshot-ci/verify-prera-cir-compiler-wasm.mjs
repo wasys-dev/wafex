@@ -2528,6 +2528,8 @@ try {
           let inspanEntries = 0;
           let inspanHits = 0;
           let inspanExact = 0;
+          let inspanDec = 0;
+          let inspanRa = 0;
           const aIn = makeTrackedInst();
           try {
             assert.equal(aIn.inst.setFrontendInMemoryLZ(true), 1);
@@ -2571,6 +2573,8 @@ try {
               assert.equal(ri.inst.importFrontendBatch(inspanBlob, 22n, false), inspanEntries);
               const deserMs = performance.now() - t0;
               const h0 = rs(STAT_DIFF_PC_HITS);
+              const d0 = rs(STAT_TOTAL_DECODES);
+              const r0 = rs(STAT_TOTAL_RA_RUNS);
               const st0 = rs(STAT_REUSE_STORES);
               const outBlocks = new Array(verified500.length);
               for (let k = 0; k < verified500.length; ++k) {
@@ -2580,6 +2584,8 @@ try {
               }
               const netMs = performance.now() - t0;
               const hits = rs(STAT_DIFF_PC_HITS) - h0;
+              const decs = rs(STAT_TOTAL_DECODES) - d0;
+              const ras = rs(STAT_TOTAL_RA_RUNS) - r0;
               assert.equal(rs(STAT_REUSE_STORES) - st0, 0);
               assert.equal(rs(STAT_EXACT_REPEAT_HITS), 0);
               let exact = 0;
@@ -2590,7 +2596,7 @@ try {
                   `inspan RO mismatch (lz=${enableLz}, idx=${verified500[k]})`);
                 ++exact;
               }
-              return { netMs, execMs: netMs - deserMs, hits, exact };
+              return { netMs, execMs: netMs - deserMs, hits, decs, ras, exact };
             } finally {
               ri.inst.close();
             }
@@ -2604,6 +2610,7 @@ try {
                 const res = runInspanRo(false);
                 sInRrExec += res.execMs; sInRrNet += res.netMs;
                 inspanHits = res.hits; inspanExact = res.exact;
+                inspanDec = res.decs; inspanRa = res.ras;
               } else {
                 const res = runInspanRo(true);
                 sInRlNet += res.netMs;
@@ -2624,32 +2631,39 @@ try {
           const baseCode = fnH.code.length > maxP1H ? fnH.code.subarray(0, maxP1H) : fnH.code;
           const pcNeg = 0xe8000000n + (fnH.va & 0xfffn);
           // (a) 1-byte mutation inside verified span -> MUST MISS DiffPC.
-          // Try up to 8 real hit entries to find a compiling 1-byte mutation (fallback: isolated throw).
-          for (let tryIdx = 0; tryIdx < Math.min(8, hitList.length); ++tryIdx) {
+          // Scan hit entries x safe byte offsets with ^=0x01 until a mutant compiles cleanly (negMutCompiled=1).
+          outerMut:
+          for (let tryIdx = 0; tryIdx < Math.min(16, hitList.length); ++tryIdx) {
             const fnM = realElf500[verified500[hitList[tryIdx]]];
             const maxP1M = 4096 - Number(fnM.va & 0xfffn);
             const codeM = fnM.code.length > maxP1M ? fnM.code.subarray(0, maxP1M) : fnM.code;
             const pcM = 0xe8000000n + (fnM.va & 0xfffn);
-            const mut = Uint8Array.from(codeM);
-            mut[Math.min(1, mut.length - 1)] ^= 0x01;
-            const ni = makeTrackedInst();
-            try {
-              const ns = (m) => Number(ni.inst.preRAColdStats(m));
-              assert.equal(ni.inst.setFrontendInMemoryLZ(true), 1);
-              assert.equal(ni.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_INSPAN), CTRL_RO_INSPAN);
-              ni.inst.preRAColdControl(CTRL_RESET, 0n);
-              assert.equal(ni.inst.importFrontendBatch(inspanBlob, 23n, false), inspanEntries);
-              const h0 = ns(STAT_DIFF_PC_HITS);
+            const candOffs = [];
+            for (const o of [codeM.length - 2, codeM.length - 3, Math.min(2, codeM.length - 1), Math.min(3, codeM.length - 1)]) {
+              if (o >= 0 && o < codeM.length && !candOffs.includes(o)) candOffs.push(o);
+            }
+            for (const off of candOffs) {
+              const mut = Uint8Array.from(codeM);
+              mut[off] ^= 0x01;
+              const ni = makeTrackedInst();
               try {
-                ni.inst.compile(pcM, mut, 64, 8192, elfOpts);
-                negMutCompiled = 1;
-                if (ns(STAT_DIFF_PC_HITS) !== h0) negMutMiss = 0;
-                break;
-              } catch {
-                // Unsupported opcode on this mutant; try next entry to get a compiling mutant.
+                const ns = (m) => Number(ni.inst.preRAColdStats(m));
+                assert.equal(ni.inst.setFrontendInMemoryLZ(true), 1);
+                assert.equal(ni.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_INSPAN), CTRL_RO_INSPAN);
+                ni.inst.preRAColdControl(CTRL_RESET, 0n);
+                assert.equal(ni.inst.importFrontendBatch(inspanBlob, 23n, false), inspanEntries);
+                const h0 = ns(STAT_DIFF_PC_HITS);
+                try {
+                  ni.inst.compile(pcM, mut, 64, 8192, elfOpts);
+                  negMutCompiled = 1;
+                  if (ns(STAT_DIFF_PC_HITS) !== h0) negMutMiss = 0;
+                  break outerMut;
+                } catch {
+                  // Unsupported opcode on this mutant; try next offset/entry.
+                }
+              } finally {
+                ni.inst.close();
               }
-            } finally {
-              ni.inst.close();
             }
           }
           // (b) Truncated / out-of-span bytes (cut off trailing byte) -> MUST NOT hit DiffPC.
@@ -2699,11 +2713,11 @@ try {
               ni.inst.close();
             }
           }
-          const inspanNegOk = (negMutMiss && negOutOfSpanRej && neg32to64Rej) ? 1 : 0;
+          const inspanNegOk = (negMutMiss && negMutCompiled && negOutOfSpanRej && negOosCompiled && neg32to64Rej && neg32to64Compiled) ? 1 : 0;
           assert.equal(inspanNegOk, 1,
-            `Wasm64 AllowInSpanInlinedCall neg control failed: mut=${negMutMiss} oos=${negOutOfSpanRej} 32to64=${neg32to64Rej}`);
+            `Wasm64 AllowInSpanInlinedCall neg control failed: mut=${negMutMiss}(c=${negMutCompiled}) oos=${negOutOfSpanRej}(c=${negOosCompiled}) 32to64=${neg32to64Rej}(c=${neg32to64Compiled})`);
           console.log(
-            `AUDIT [W547_INSPAN_DETAIL] stored_before=${storedInA500.size} stored_after=${inspanStored} entries=${inspanEntries} neg_mut_miss=${negMutMiss} neg_mut_compiled=${negMutCompiled} neg_out_of_span_rej=${negOutOfSpanRej} neg_oos_compiled=${negOosCompiled} neg_32to64_rej=${neg32to64Rej} neg_32to64_compiled=${neg32to64Compiled}`
+            `AUDIT [W548_INSPAN_DETAIL] stored_before=${storedInA500.size} stored_after=${inspanStored} entries=${inspanEntries} ro_raw_dec=${inspanDec} ro_raw_ra=${inspanRa} neg_mut_miss=${negMutMiss} neg_mut_compiled=${negMutCompiled} neg_out_of_span_rej=${negOutOfSpanRej} neg_oos_compiled=${negOosCompiled} neg_32to64_rej=${neg32to64Rej} neg_32to64_compiled=${neg32to64Compiled}`
           );
           console.log(
             `PASS [REAL_ELF_WASM64_INSPAN_CALL] funcs=${verified500.length} hits_before=${hitsBefore} hits_after=${inspanHits} exact=${inspanExact}/${verified500.length} wasm64_inspan_call_neg_ok=${inspanNegOk} ro_raw_exec_saved_pct=${inRrExecPct.toFixed(1)} ro_raw_net_saved_pct=${inRrNetPct.toFixed(1)} ro_lz_net_saved_pct=${inRlNetPct.toFixed(1)}`

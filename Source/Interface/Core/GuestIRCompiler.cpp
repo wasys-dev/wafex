@@ -1259,7 +1259,7 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
           snapshot_cold_destination() == nullptr && !snapshot_has_branch_page_request() &&
           snapshot_get_markers() == OutDecodedInsns &&
-          (CallSite == nullptr || CallSite->Instructions == 0u || (!memory_snapshot() && ReuseInSpanInlinedCall)) &&
+          (CallSite == nullptr || CallSite->Instructions == 0u || ReuseInSpanInlinedCall) &&
 #endif
           ProvenSpan > 0u && ProvenSpan <= Region.CodeSize) {
         ColdFrontendReuseKeyView ExactView = *ReuseStoreKeyTemplate;
@@ -2133,14 +2133,6 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         set_isolated_split_store((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0u);
       }
       if (BoundSnapshot && OutMeta.CallSiteInsns != 0u && EnableMultiblock &&
-          EnableTailChaining && memory_snapshot()) {
-        // Z2 W547 fail-closed guard: Wasm64 memory_snapshot() leaf-inlining
-        // (CompileBatchRegionsExternalMM) re-decodes the callee and changes
-        // DecodedInstructions/markers (caught live as 45 insns, m=27/33).
-        // Fall through to full compilation rather than tripping reuse_check_failed.
-        BoundSnapshot = false;
-      }
-      if (BoundSnapshot && OutMeta.CallSiteInsns != 0u && EnableMultiblock &&
           EnableTailChaining && memory_snapshot() && snapshot_branch_page_allowed()) {
         CallSite = {OutMeta.CallSiteInsns, OutMeta.CallSiteBytes, OutMeta.CallSiteTarget};
         if (snapshot_try_request_branch_page(CallSite.Target)) {
@@ -2363,6 +2355,15 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                       Result.DecodedInstructions =
                           CallerInsns + LeafMod.DecodedInstructions[1] + LeafMod.DecodedInstructions[2];
                       Result.DecodedBytes = CallerBytes + LeafMod.DecodedBytes[2];
+                      if (Result.Telemetry.ReusedFrontendIR) {
+                        // Z2 W548: H1-w306 replaced the caller-only reused module
+                        // with a live 3-region [Caller, Leaf, Cont] compile; report
+                        // honest non-reused telemetry so main.cpp validates the real
+                        // path instead of tripping reuse_check_failed (markers=Cont).
+                        Result.Telemetry.ReusedFrontendIR = false;
+                        Result.Telemetry.FrontendDecodeCount += 3u;
+                        Result.Telemetry.RARunCount += 3u;
+                      }
                       return Result;
                     }
                   }

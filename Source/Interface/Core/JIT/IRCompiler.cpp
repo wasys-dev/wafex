@@ -7120,6 +7120,70 @@ void ComputeFlagsLiveIn(
     return BlockIndexByNode.Find(Target.ID().Value);
   };
 
+  // Z2 W548: L1-resident op metadata table replacing the per-op switch in
+  // ComputeFlagsLiveIn (bits 0..2 = ReadMask, bits 3..5 = DefMask, bit 7 = special).
+  static constexpr size_t kFlTableSize = 512;
+  static constexpr uint8_t kFlSpecial = 0x80u;
+  static constexpr auto kFlagsLiveInfo = []() constexpr {
+    std::array<uint8_t, kFlTableSize> T {};
+    auto Set = [&](IR::IROps Op, uint8_t V) {
+      const size_t Idx = static_cast<size_t>(Op);
+      if (Idx < kFlTableSize) T[Idx] = V;
+    };
+    constexpr uint8_t DefNZCV = static_cast<uint8_t>(FlagBit_NZCV << 3);
+    constexpr uint8_t DefPF = static_cast<uint8_t>(FlagBit_PF << 3);
+    constexpr uint8_t DefAF = static_cast<uint8_t>(FlagBit_AF << 3);
+    for (auto Op : {IR::IROps::OP_JUMP, IR::IROps::OP_CONDJUMP, IR::IROps::OP_EXITFUNCTION,
+                    IR::IROps::OP_BREAK, IR::IROps::OP_CPUID, IR::IROps::OP_CALLBACKRETURN,
+                    IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_THUNK,
+                    IR::IROps::OP_LOADCONTEXT, IR::IROps::OP_LOADCONTEXTPAIR}) {
+      Set(Op, kFlSpecial);
+    }
+    for (auto Op : {IR::IROps::OP_MEMSET, IR::IROps::OP_MEMCPY,
+                    IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_WASMREPMEMCPY32,
+                    IR::IROps::OP_RMWHANDLE, IR::IROps::OP_ATOMICSWAP,
+                    IR::IROps::OP_ATOMICFETCHADD, IR::IROps::OP_ATOMICFETCHSUB,
+                    IR::IROps::OP_ATOMICFETCHAND, IR::IROps::OP_ATOMICFETCHCLR,
+                    IR::IROps::OP_ATOMICFETCHOR, IR::IROps::OP_ATOMICFETCHXOR,
+                    IR::IROps::OP_ATOMICFETCHNEG, IR::IROps::OP_DIV, IR::IROps::OP_UDIV,
+                    IR::IROps::OP_CAS, IR::IROps::OP_CASPAIR,
+                    IR::IROps::OP_WASMCHECKALIGNMENT, IR::IROps::OP_WASMCHECKXSTATE,
+                    IR::IROps::OP_WASMCHECKX87PENDINGINVALID, IR::IROps::OP_WASMX87WAIT,
+                    IR::IROps::OP_WASMCHECKMXCSR, IR::IROps::OP_LOADCONTEXTINDEXED,
+                    IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CONTEXTCLEAR}) {
+      Set(Op, FlagBit_All);
+    }
+    for (auto Op : {IR::IROps::OP_SUBNZCV, IR::IROps::OP_ADDNZCV,
+                    IR::IROps::OP_TESTNZ, IR::IROps::OP_TESTZ,
+                    IR::IROps::OP_ANDWITHFLAGS, IR::IROps::OP_SUBWITHFLAGS,
+                    IR::IROps::OP_ADDWITHFLAGS, IR::IROps::OP_STORENZCV,
+                    IR::IROps::OP_FCMP}) {
+      Set(Op, DefNZCV);
+    }
+    Set(IR::IROps::OP_STOREPF, DefPF);
+    Set(IR::IROps::OP_STOREAF, DefAF);
+    for (auto Op : {IR::IROps::OP_CARRYINVERT, IR::IROps::OP_ADCNZCV,
+                    IR::IROps::OP_SBBNZCV, IR::IROps::OP_ADCWITHFLAGS,
+                    IR::IROps::OP_SBBWITHFLAGS, IR::IROps::OP_CONDSUBNZCV,
+                    IR::IROps::OP_CONDADDNZCV, IR::IROps::OP_RMIFNZCV,
+                    IR::IROps::OP_SETSMALLNZV, IR::IROps::OP_AXFLAG,
+                    IR::IROps::OP_CMPPAIRZ}) {
+      Set(Op, static_cast<uint8_t>(FlagBit_NZCV | DefNZCV));
+    }
+    for (auto Op : {IR::IROps::OP_LOADNZCV, IR::IROps::OP_SELECT,
+                    IR::IROps::OP_NZCVSELECT, IR::IROps::OP_NZCVSELECTINCREMENT,
+                    IR::IROps::OP_NZCVSELECTV, IR::IROps::OP_NEG,
+                    IR::IROps::OP_ADC, IR::IROps::OP_SBB,
+                    IR::IROps::OP_ADCZERO, IR::IROps::OP_ADCZEROWITHFLAGS,
+                    IR::IROps::OP_SHIFTFLAGS, IR::IROps::OP_ROTATEFLAGS}) {
+      Set(Op, FlagBit_NZCV);
+    }
+    Set(IR::IROps::OP_LOADPF, FlagBit_PF);
+    Set(IR::IROps::OP_PARITY, FlagBit_PF);
+    Set(IR::IROps::OP_LOADAF, FlagBit_AF);
+    return T;
+  }();
+
   for (size_t Bi = 0; Bi < N; ++Bi) {
     const std::span<const OpPair> Ops = AllOps.subspan(Blocks[Bi].OpStart, Blocks[Bi].OpTermLen);
     uint8_t BlockGen = 0;
@@ -7127,160 +7191,79 @@ void ComputeFlagsLiveIn(
     bool SawTerminator = false;
     for (size_t Rev = Ops.size(); Rev-- > 0;) {
       const auto [Node, Header] = Ops[Rev];
-      if (Header->Op == IR::IROps::OP_BEGINBLOCK || Header->Op == IR::IROps::OP_ENDBLOCK ||
-          Header->Op == IR::IROps::OP_INVALIDATEFLAGS || Header->Op == IR::IROps::OP_GUESTOPCODE ||
-          Header->Op == IR::IROps::OP_INLINECONSTANT || Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+      const uint8_t Info = kFlagsLiveInfo[static_cast<size_t>(Header->Op)];
+      if (Info == 0u) {
         continue;
       }
-      uint8_t ReadMask = 0;
-      uint8_t DefMask = 0;
-      switch (Header->Op) {
-      case IR::IROps::OP_JUMP: {
-        const auto* Jump = IR.GetOp<IR::IROp_Jump>(Node);
-        int32_t Target = LookupBlock(Jump->TargetBlock);
-        Succs[Bi] = {Target, -1};
-        if (Target < 0) {
-          FixedLiveOut[Bi] = FlagBit_All;
+      uint8_t ReadMask = static_cast<uint8_t>(Info & 0x07u);
+      uint8_t DefMask = static_cast<uint8_t>((Info >> 3) & 0x07u);
+      if (Info & kFlSpecial) {
+        ReadMask = 0;
+        DefMask = 0;
+        switch (Header->Op) {
+        case IR::IROps::OP_JUMP: {
+          const auto* Jump = IR.GetOp<IR::IROp_Jump>(Node);
+          int32_t Target = LookupBlock(Jump->TargetBlock);
+          Succs[Bi] = {Target, -1};
+          if (Target < 0) {
+            FixedLiveOut[Bi] = FlagBit_All;
+          }
+          SawTerminator = true;
+          break;
         }
-        SawTerminator = true;
-        break;
-      }
-      case IR::IROps::OP_CONDJUMP: {
-        const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Node);
-        int32_t T = LookupBlock(Jump->TrueBlock);
-        int32_t F = LookupBlock(Jump->FalseBlock);
-        Succs[Bi] = {T, F};
-        if (T < 0 || F < 0) {
-          FixedLiveOut[Bi] = FlagBit_All;
+        case IR::IROps::OP_CONDJUMP: {
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Node);
+          int32_t T = LookupBlock(Jump->TrueBlock);
+          int32_t F = LookupBlock(Jump->FalseBlock);
+          Succs[Bi] = {T, F};
+          if (T < 0 || F < 0) {
+            FixedLiveOut[Bi] = FlagBit_All;
+          }
+          if (Jump->FromNZCV) {
+            ReadMask = FlagBit_NZCV;
+          }
+          SawTerminator = true;
+          break;
         }
-        if (Jump->FromNZCV) {
-          ReadMask = FlagBit_NZCV;
-        }
-        SawTerminator = true;
-        break;
-      }
-      case IR::IROps::OP_EXITFUNCTION:
-        if (InternalExitTarget[Bi] >= 0) {
-          Succs[Bi] = {InternalExitTarget[Bi], -1};
-        } else if (ReturnTargetsByBlock != nullptr && !(*ReturnTargetsByBlock)[Bi].empty() &&
-                   IR.GetOp<IR::IROp_ExitFunction>(Node)->Hint == IR::BranchHint::Return) {
-          UseReturnSuccs[Bi] = 1;
-        } else {
+        case IR::IROps::OP_EXITFUNCTION:
+          if (InternalExitTarget[Bi] >= 0) {
+            Succs[Bi] = {InternalExitTarget[Bi], -1};
+          } else if (ReturnTargetsByBlock != nullptr && !(*ReturnTargetsByBlock)[Bi].empty() &&
+                     IR.GetOp<IR::IROp_ExitFunction>(Node)->Hint == IR::BranchHint::Return) {
+            UseReturnSuccs[Bi] = 1;
+          } else {
+            FixedLiveOut[Bi] = FlagBit_All;
+            ReadMask = FlagBit_All;
+          }
+          SawTerminator = true;
+          break;
+        case IR::IROps::OP_BREAK:
+        case IR::IROps::OP_CPUID:
+        case IR::IROps::OP_CALLBACKRETURN:
+        case IR::IROps::OP_SYSCALL:
+        case IR::IROps::OP_WASMSYSCALL:
+        case IR::IROps::OP_THUNK:
           FixedLiveOut[Bi] = FlagBit_All;
           ReadMask = FlagBit_All;
+          SawTerminator = true;
+          break;
+        case IR::IROps::OP_LOADCONTEXT: {
+          const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
+          if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size))) {
+            ReadMask = FlagBit_All;
+          }
+          break;
         }
-        SawTerminator = true;
-        break;
-      case IR::IROps::OP_BREAK:
-      case IR::IROps::OP_CPUID:
-      case IR::IROps::OP_CALLBACKRETURN:
-      case IR::IROps::OP_SYSCALL:
-      case IR::IROps::OP_WASMSYSCALL:
-      case IR::IROps::OP_THUNK:
-        FixedLiveOut[Bi] = FlagBit_All;
-        ReadMask = FlagBit_All;
-        SawTerminator = true;
-        break;
-      case IR::IROps::OP_MEMSET:
-      case IR::IROps::OP_MEMCPY:
-      case IR::IROps::OP_WASMREPMEMSET32:
-      case IR::IROps::OP_WASMREPMEMCPY32:
-      case IR::IROps::OP_RMWHANDLE:
-      case IR::IROps::OP_ATOMICSWAP:
-      case IR::IROps::OP_ATOMICFETCHADD:
-      case IR::IROps::OP_ATOMICFETCHSUB:
-      case IR::IROps::OP_ATOMICFETCHAND:
-      case IR::IROps::OP_ATOMICFETCHCLR:
-      case IR::IROps::OP_ATOMICFETCHOR:
-      case IR::IROps::OP_ATOMICFETCHXOR:
-      case IR::IROps::OP_ATOMICFETCHNEG:
-      case IR::IROps::OP_DIV:
-      case IR::IROps::OP_UDIV:
-      // H2-w400: Align ComputeFlagsLiveIn with SuccEdgeMissingFaultFlags:14609-14649
-      // and EmitBlockOp:14770-14794 so cross-block flag liveness never treats flags
-      // as dead entering CAS/CASPAIR or x87/MXCSR/XSTATE/alignment fault barriers.
-      case IR::IROps::OP_CAS:
-      case IR::IROps::OP_CASPAIR:
-      case IR::IROps::OP_WASMCHECKALIGNMENT:
-      case IR::IROps::OP_WASMCHECKXSTATE:
-      case IR::IROps::OP_WASMCHECKX87PENDINGINVALID:
-      case IR::IROps::OP_WASMX87WAIT:
-      case IR::IROps::OP_WASMCHECKMXCSR:
-        ReadMask = FlagBit_All;
-        break;
-      case IR::IROps::OP_SUBNZCV:
-      case IR::IROps::OP_ADDNZCV:
-      case IR::IROps::OP_TESTNZ:
-      case IR::IROps::OP_TESTZ:
-      case IR::IROps::OP_ANDWITHFLAGS:
-      case IR::IROps::OP_SUBWITHFLAGS:
-      case IR::IROps::OP_ADDWITHFLAGS:
-      case IR::IROps::OP_STORENZCV:
-      case IR::IROps::OP_FCMP:
-        DefMask = FlagBit_NZCV;
-        break;
-      case IR::IROps::OP_STOREPF:
-        DefMask = FlagBit_PF;
-        break;
-      case IR::IROps::OP_STOREAF:
-        DefMask = FlagBit_AF;
-        break;
-      case IR::IROps::OP_CARRYINVERT:
-      case IR::IROps::OP_ADCNZCV:
-      case IR::IROps::OP_SBBNZCV:
-      case IR::IROps::OP_ADCWITHFLAGS:
-      case IR::IROps::OP_SBBWITHFLAGS:
-      case IR::IROps::OP_CONDSUBNZCV:
-      case IR::IROps::OP_CONDADDNZCV:
-      case IR::IROps::OP_RMIFNZCV:
-      case IR::IROps::OP_SETSMALLNZV:
-      case IR::IROps::OP_AXFLAG:
-      case IR::IROps::OP_CMPPAIRZ:
-        ReadMask = FlagBit_NZCV;
-        DefMask = FlagBit_NZCV;
-        break;
-      case IR::IROps::OP_LOADNZCV:
-      case IR::IROps::OP_SELECT:
-      case IR::IROps::OP_NZCVSELECT:
-      case IR::IROps::OP_NZCVSELECTINCREMENT:
-      case IR::IROps::OP_NZCVSELECTV:
-      case IR::IROps::OP_NEG:
-      case IR::IROps::OP_ADC:
-      case IR::IROps::OP_SBB:
-      case IR::IROps::OP_ADCZERO:
-      case IR::IROps::OP_ADCZEROWITHFLAGS:
-      case IR::IROps::OP_SHIFTFLAGS:
-      case IR::IROps::OP_ROTATEFLAGS:
-        ReadMask = FlagBit_NZCV;
-        break;
-      case IR::IROps::OP_LOADPF:
-      case IR::IROps::OP_PARITY:
-        ReadMask = FlagBit_PF;
-        break;
-      case IR::IROps::OP_LOADAF:
-        ReadMask = FlagBit_AF;
-        break;
-      case IR::IROps::OP_LOADCONTEXTINDEXED:
-      case IR::IROps::OP_STORECONTEXTINDEXED:
-      case IR::IROps::OP_CONTEXTCLEAR:
-        ReadMask = FlagBit_All;
-        break;
-      case IR::IROps::OP_LOADCONTEXT: {
-        const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
-        if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size))) {
-          ReadMask = FlagBit_All;
+        case IR::IROps::OP_LOADCONTEXTPAIR: {
+          const auto* Load = IR.GetOp<IR::IROp_LoadContextPair>(Node);
+          if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size) * 2)) {
+            ReadMask = FlagBit_All;
+          }
+          break;
         }
-        break;
-      }
-      case IR::IROps::OP_LOADCONTEXTPAIR: {
-        const auto* Load = IR.GetOp<IR::IROp_LoadContextPair>(Node);
-        if (ContextAccessOverlapsRawFlags(Load->Offset, ContextAccessBytes(Header->Size) * 2)) {
-          ReadMask = FlagBit_All;
+        default:
+          break;
         }
-        break;
-      }
-      default:
-        break;
       }
       if (DefMask) {
         BlockGen = static_cast<uint8_t>(BlockGen & ~DefMask);
