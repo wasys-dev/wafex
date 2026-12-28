@@ -517,6 +517,7 @@ int main() {
     ImportsMbTail.MemoryStore = 2U;
     ImportsMbTail.ResolveTailTarget = 100U;
     ImportsMbTail.TailBlockType = 1U;
+    ImportsMbTail.CycleCounter = 10U;
 
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
     auto MbCtx2 = FEXCore::Context::Context::CreateNewContext(HF);
@@ -566,6 +567,8 @@ int main() {
 
     for (const auto& TC : Cases) {
       const uint64_t PC = CodeBase + TC.Offset;
+      std::printf("[STEP 8] case=%s\n", TC.Name);
+      std::fflush(stdout);
       std::memcpy(CodePage + TC.Offset, TC.Code, TC.Size);
 
       Thread->CurrentFrame->State.rip = PC;
@@ -633,6 +636,7 @@ int main() {
         CHECK(Reason == ReuseRejectReason::MultiblockMismatch);
       }
       std::printf("[PASS] IsIRViewMultiblockClosed case=%s closed=%d\n", TC.Name, Closed ? 1 : 0);
+      std::fflush(stdout);
     }
     MbCtx2->DestroyThread(MbThread2);
     MbCtx2.reset();
