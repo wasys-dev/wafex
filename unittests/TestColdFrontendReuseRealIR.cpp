@@ -7085,13 +7085,13 @@ int main() {
             *Gen32.IRView, EntryA, 4096U, false);
         const auto Rep = AnalyzeFrontendPCRebindabilityWithPolicy(
             *Gen32.IRView, EntryA, StrictPolicy);
-        CHECK(Cls.ClosedOk && Rep.Rebindable);
+        CHECK(Cls.MultiblockClosed && Rep.Rebindable);
 
         ColdFrontendSnapshotMeta M32 {};
         M32.DecodedInstructions = static_cast<uint32_t>(Gen32.TotalInstructions);
         M32.DecodedBytes = 4096U; M32.ExactExceptionBoundaryPC = EntryA + 16U;
         M32.PageAuthFlags = 0x5ULL; M32.CodePageEpoch = 441ULL; M32.SessionId = 441ULL;
-        M32.MultiblockClosed = Cls.ClosedOk; M32.ProducerMaxInstructions = 32U;
+        M32.MultiblockClosed = Cls.MultiblockClosed; M32.ProducerMaxInstructions = 32U;
         CapturedIRListSnapshot Src32, Reb64;
         CHECK(CapturedIRListSnapshot::CaptureIRListView(*Gen32.IRView, M32, Src32));
         CHECK(TryRebindFrontendIRToPCInto(Src32, EntryA, EntryB, StrictPolicy, Reb64));
@@ -7153,7 +7153,7 @@ int main() {
         CHECK(GN.IRView && GN.IRView->PostRA());
         const auto Cls = CapturedIRListSnapshot::ClassifyClosedBlockForReuse(
             *GN.IRView, EntryN, 4096U, false);
-        const bool Rejected = !Cls.ClosedOk || (N.ExpectCutoff && GN.TotalInstructions >= 32U);
+        const bool Rejected = !Cls.MultiblockClosed || (N.ExpectCutoff && GN.TotalInstructions >= 32U);
         CHECK(Rejected);
         ++NegRejects;
       }
