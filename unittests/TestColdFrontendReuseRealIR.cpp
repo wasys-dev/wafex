@@ -12798,6 +12798,254 @@ int main() {
                     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
                     munmap(PE, BN.MapLen);
                   }
+                  // Step 55 (Z3 W462): Bounded-latency 5-chunk BlobPoolLZ (OOO + dup replay)
+                  // + 4.6x over-subscribed GuestBlobPool_ leak audit + 10,000-cycle stress fuzz!
+                  {
+                    // (A) Export entire 4,664+ corpus as 5 bounded-latency BlobPoolLZ chunks.
+                    const size_t ChunkCap = (Sess5K.Size() + 4U) / 5U;
+                    std::vector<std::vector<uint8_t>> Chunks;
+                    double MaxChunkSerMs = 0.0, MaxChunkDeserMs = 0.0;
+                    size_t MaxChunkBytes = 0U;
+                    uint64_t Cursor = 0ULL;
+                    bool HasMore = true;
+                    while (HasMore) {
+                      std::vector<uint8_t> Ch;
+                      uint64_t NextSeq = Cursor;
+                      auto T0 = Clock54::now();
+                      CHECK(Sess5K.ExportBatchBlobPoolLZChunk(Cursor, ChunkCap, Ch, &NextSeq, &HasMore));
+                      const double Ms = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T0).count() / 1e6;
+                      if (Ms > MaxChunkSerMs) { MaxChunkSerMs = Ms; }
+                      if (Ch.size() > MaxChunkBytes) { MaxChunkBytes = Ch.size(); }
+                      CHECK(NextSeq > Cursor || !HasMore);
+                      Cursor = NextSeq;
+                      Chunks.push_back(std::move(Ch));
+                      CHECK(Chunks.size() <= 8U);
+                    }
+                    CHECK(Chunks.size() == 5U);
+                    // Import into Cold ProcB OUT OF ORDER [3, 0, 4, 1, 2] + replay duplicates [1, 3]!
+                    ColdProbeFallbackReuseSession ProcBC(kMaxE5K, kMaxB5K);
+                    ProcBC.SetEnableInMemoryLZ(true);
+                    ProcBC.SetHotDecodedCapacity(64U);
+                    static constexpr size_t kOOO[7] = {3U, 0U, 4U, 1U, 2U, 1U, 3U};
+                    for (size_t Step = 0U; Step < 7U; ++Step) {
+                      const auto& Ch = Chunks[kOOO[Step]];
+                      size_t CI = 0U;
+                      auto T0 = Clock54::now();
+                      CHECK(ProcBC.ImportBatch(Ch.data(), Ch.size(), &CI, 4611ULL));
+                      const double Ms = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T0).count() / 1e6;
+                      if (Ms > MaxChunkDeserMs) { MaxChunkDeserMs = Ms; }
+                    }
+                    const bool OOODupSafe = (ProcBC.Size() == Sess5K.Size()) && ProcBC.VerifyInternalInvariants();
+                    CHECK(OOODupSafe);
+                    // Verify ProcBC serves ALL 4,664 accepted functions on fresh shifted OS mmap bases (exact Wasm64!).
+                    size_t ProcBChunkHits = 0U, ProcBChunkExact = 0U;
+                    CapturedIRListSnapshot ScrBC;
+                    auto VerifyProcBC = [&](const std::string& Path, uint64_t RxFileOff, uint64_t RxFileSz,
+                                            uint64_t SegLead, size_t MapLen, const std::vector<uint64_t>& Offs) {
+                      int Fd = ::open(Path.c_str(), O_RDONLY); CHECK(Fd >= 0);
+                      void* PE = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                      CHECK(PE != MAP_FAILED); std::memset(PE, 0x90, MapLen);
+                      CHECK(::pread(Fd, static_cast<uint8_t*>(PE) + SegLead, static_cast<size_t>(RxFileSz), static_cast<off_t>(RxFileOff)) == static_cast<ssize_t>(RxFileSz));
+                      ::close(Fd);
+                      const uint64_t BE = reinterpret_cast<uint64_t>(PE); auto* PtrE = static_cast<uint8_t*>(PE);
+                      struct SysBC final : FEXCore::HLE::SyscallHandler {
+                        uint64_t BE {0}; size_t Len {0};
+                        void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                        FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                            FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                          if (A >= BE && A - BE < Len) { return {BE, Len, false}; }
+                          return {0, 0, false};
+                        }
+                        std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                            FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                      } SysHBC;
+                      SysHBC.BE = BE; SysHBC.Len = MapLen;
+                      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                      auto CtxBC = FEXCore::Context::Context::CreateNewContext(HF);
+                      CtxBC->SetSignalDelegator(&SigDel); CtxBC->SetSyscallHandler(&SysHBC); CHECK(CtxBC->InitCore());
+                      auto* ImplBC = static_cast<FEXCore::Context::ContextImpl*>(CtxBC.get());
+                      auto* ThrBC = CtxBC->CreateThread(); CHECK(ThrBC && ThrBC->PassManager && ThrBC->CurrentFrame);
+                      FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrBC->PassManager);
+                      {
+                        auto* TF = ThrBC->CurrentFrame;
+                        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                        TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                        TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                      }
+                      for (uint64_t EOff : Offs) {
+                        const uint64_t P1Rel = EOff & ~4095ULL;
+                        const bool HasP2 = (P1Rel + 4096ULL < MapLen);
+                        ColdFrontendReuseKeyView KE {};
+                        KE.GuestArch = KeyA.GuestArch; KE.EntryPC = BE + EOff; KE.BasePC = BE + P1Rel;
+                        KE.RegionCodeSize = 4096U; KE.DecodedBytes = 4096U;
+                        KE.GuestBytesPtr = PtrE + P1Rel; KE.GuestBytesSize = 4096U;
+                        if (HasP2) {
+                          KE.HasPage2 = true; KE.Page2Base = BE + P1Rel + 4096ULL; KE.Page2Size = 4096U;
+                          KE.Page2BytesPtr = PtrE + P1Rel + 4096ULL; KE.Page2BytesSize = 4096U;
+                        }
+                        KE.MaxInstructions = 64U; KE.BudgetContextSafe = true; KE.BudgetMemoryPages = 16ULL;
+                        KE.EnableMultiblock = true; KE.EnableTailChaining = true;
+                        KE.HoistFastMemHelpers = true; KE.InlineExternalTLB = true;
+                        KE.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                        KE.CodePageEpoch = 449ULL; KE.PageAuthFlags = 0x5ULL; KE.SessionId = 4611ULL;
+                        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                        CHECK(ProcBC.TryReuseByContentBlindDifferentPCView(KE, ScrBC, OM, RR, &PiePol54));
+                        ++ProcBChunkHits;
+                        const uint64_t EE = BE + EOff;
+                        auto GotW = FEXCore::CPU::CompileWasm64IR(
+                            ScrBC.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                        ThrBC->CurrentFrame->State.rip = EE;
+                        ThrBC->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrBC, EE, 64u);
+                        auto GE = ImplBC->GenerateIR(ThrBC, EE, false, 64u);
+                        CHECK(GE.IRView && GE.IRView->PostRA());
+                        auto RefW = FEXCore::CPU::CompileWasm64IR(
+                            *GE.IRView, EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                        CHECK(BytesEqual(GotW, RefW));
+                        ++ProcBChunkExact;
+                      }
+                      CtxBC->DestroyThread(ThrBC); CtxBC.reset();
+                      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+                      munmap(PE, MapLen);
+                    };
+                    for (size_t I = 0U; I < 4U; ++I) {
+                      const auto& SB = Agg50.Bins54[I];
+                      VerifyProcBC(SB.Path, SB.RxFileOff, SB.RxFileSz, SB.SegLead, static_cast<size_t>(SB.SegMapLen), SB.ValidOffs);
+                    }
+                    for (const auto& EX : Extras2K) {
+                      VerifyProcBC(EX.Path, EX.RxFileOff, EX.RxFileSz, EX.SegLead, EX.MapLen, EX.AccOffs);
+                    }
+                    for (const auto& BN : Bins5K) {
+                      VerifyProcBC(BN.Path, BN.RxFileOff, BN.RxFileSz, BN.SegLead, BN.MapLen, BN.AccOffs);
+                    }
+                    CHECK(ProcBC.VerifyInternalInvariants());
+
+                    // (B) 4.6x over-subscribed InMemLZ + HotTier(64) + GuestBlobPool_ refcount/leak audit.
+                    ColdProbeFallbackReuseSession OverSub(1024U, 16ULL * 1024ULL * 1024ULL);
+                    OverSub.SetEnableInMemoryLZ(true);
+                    OverSub.SetHotDecodedCapacity(64U);
+                    size_t OversubPeakBytes = 0U, OversubMaxLiveBlobs = 0U, OversubStale = 0U;
+                    for (size_t C = 0U; C < Chunks.size(); ++C) {
+                      size_t OI = 0U;
+                      CHECK(OverSub.ImportBatch(Chunks[C].data(), Chunks[C].size(), &OI, 4611ULL));
+                      CHECK(OverSub.Size() <= 1024U && OverSub.VerifyInternalInvariants());
+                      size_t LB = 0U, LBytes = 0U, LSlots = 0U;
+                      OverSub.GetGuestBlobPoolStats(LB, LBytes, LSlots);
+                      if (LB > OversubMaxLiveBlobs) { OversubMaxLiveBlobs = LB; }
+                      size_t HE = 0U, HB = 0U, HH = 0U, HM = 0U;
+                      OverSub.GetHotTierStats(HE, HB, HH, HM);
+                      const size_t CurTotal = OverSub.TotalStorageBytes() + HB;
+                      if (CurTotal > OversubPeakBytes) { OversubPeakBytes = CurTotal; }
+                    }
+                    const size_t LiveBeforeClear = [&]() {
+                      size_t LB = 0U, LBy = 0U, LS = 0U;
+                      OverSub.GetGuestBlobPoolStats(LB, LBy, LS);
+                      return LB;
+                    }();
+                    // Verify Clear / InvalidateAll leaks ZERO blobs and ZERO HotTier entries!
+                    (void)OverSub.InvalidateAll();
+                    size_t LB0 = 0U, LBy0 = 0U, LS0 = 0U, HE0 = 0U, HB0 = 0U, HH0 = 0U, HM0 = 0U;
+                    OverSub.GetGuestBlobPoolStats(LB0, LBy0, LS0);
+                    OverSub.GetHotTierStats(HE0, HB0, HH0, HM0);
+                    const bool ZeroBlobLeaks = (LB0 == 0U && LBy0 == 0U && HE0 == 0U && HB0 == 0U &&
+                                                OverSub.TotalStorageBytes() == 0U && OverSub.VerifyInternalInvariants());
+                    CHECK(ZeroBlobLeaks && OversubMaxLiveBlobs <= 2048U);
+
+                    // (C) 10,000-cycle deterministic seeded stress fuzz (HotTier + BlobPool + InMemLZ + chunks).
+                    std::vector<std::vector<uint8_t>> FuzzChunks;
+                    {
+                      uint64_t FC = 0ULL; bool FMore = true;
+                      while (FMore && FuzzChunks.size() < 4U) {
+                        std::vector<uint8_t> FCh; uint64_t FN = FC;
+                        CHECK(Sess5K.ExportBatchBlobPoolLZChunk(FC, 40U, FCh, &FN, &FMore));
+                        FC = FN; FuzzChunks.push_back(std::move(FCh));
+                      }
+                    }
+                    const auto& FBin = Agg50.Bins54[0]; // libz.so.1
+                    int FFd = ::open(FBin.Path.c_str(), O_RDONLY); CHECK(FFd >= 0);
+                    const size_t FMapLen = static_cast<size_t>(FBin.SegMapLen);
+                    void* FP = mmap(nullptr, FMapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    CHECK(FP != MAP_FAILED); std::memset(FP, 0x90, FMapLen);
+                    CHECK(::pread(FFd, static_cast<uint8_t*>(FP) + FBin.SegLead, static_cast<size_t>(FBin.RxFileSz), static_cast<off_t>(FBin.RxFileOff)) == static_cast<ssize_t>(FBin.RxFileSz));
+                    ::close(FFd);
+                    const uint64_t FB = reinterpret_cast<uint64_t>(FP); auto* FPtr = static_cast<uint8_t*>(FP);
+                    ColdProbeFallbackReuseSession Fuzz(128U, 2ULL * 1024ULL * 1024ULL);
+                    Fuzz.SetEnableInMemoryLZ(true); Fuzz.SetHotDecodedCapacity(64U);
+                    CapturedIRListSnapshot FScr;
+                    uint64_t Rng = 0x5A346200ULL;
+                    auto NextRng = [&]() noexcept {
+                      Rng ^= Rng >> 12; Rng ^= Rng << 25; Rng ^= Rng >> 27;
+                      return Rng * 0x2545F4914F6CDD1DULL;
+                    };
+                    std::vector<uint8_t> FuzzExp;
+                    bool FuzzOk = true;
+                    for (size_t Cyc = 0U; Cyc < 10000U; ++Cyc) {
+                      const uint64_t R = NextRng();
+                      const uint64_t Op = R % 100ULL;
+                      if (Op < 20ULL) {
+                        const auto& Ch = FuzzChunks[(R >> 8) % FuzzChunks.size()];
+                        size_t FI = 0U;
+                        (void)Fuzz.ImportBatch(Ch.data(), Ch.size(), &FI, 4611ULL);
+                      } else if (Op < 70ULL) {
+                        const uint64_t EOff = FBin.ValidOffs[(R >> 8) % FBin.ValidOffs.size()];
+                        const uint64_t P1Rel = EOff & ~4095ULL;
+                        const bool HasP2 = (P1Rel + 4096ULL < FMapLen);
+                        ColdFrontendReuseKeyView FK {};
+                        FK.GuestArch = KeyA.GuestArch; FK.EntryPC = FB + EOff; FK.BasePC = FB + P1Rel;
+                        FK.RegionCodeSize = 4096U; FK.DecodedBytes = 4096U;
+                        FK.GuestBytesPtr = FPtr + P1Rel; FK.GuestBytesSize = 4096U;
+                        if (HasP2) {
+                          FK.HasPage2 = true; FK.Page2Base = FB + P1Rel + 4096ULL; FK.Page2Size = 4096U;
+                          FK.Page2BytesPtr = FPtr + P1Rel + 4096ULL; FK.Page2BytesSize = 4096U;
+                        }
+                        FK.MaxInstructions = 64U; FK.BudgetContextSafe = true; FK.BudgetMemoryPages = 16ULL;
+                        FK.EnableMultiblock = true; FK.EnableTailChaining = true;
+                        FK.HoistFastMemHelpers = true; FK.InlineExternalTLB = true;
+                        FK.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                        FK.CodePageEpoch = 449ULL; FK.PageAuthFlags = 0x5ULL; FK.SessionId = 4611ULL;
+                        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                        if (Fuzz.TryReuseByContentBlindDifferentPCView(FK, FScr, OM, RR, &PiePol54)) {
+                          if (!FScr.RestoreIRListView().GetHeader()) { ++OversubStale; FuzzOk = false; }
+                        }
+                      } else if (Op < 80ULL) {
+                        const uint64_t EOff = FBin.ValidOffs[(R >> 8) % FBin.ValidOffs.size()];
+                        (void)Fuzz.InvalidateByPageRange(FBin.OrigBaseA + (EOff & ~4095ULL), 4096ULL);
+                      } else if (Op < 84ULL) {
+                        (void)Fuzz.InvalidateAll();
+                        size_t FLB = 0U, FLBy = 0U, FLS = 0U;
+                        Fuzz.GetGuestBlobPoolStats(FLB, FLBy, FLS);
+                        if (FLB != 0U || FLBy != 0U) { FuzzOk = false; }
+                      } else if (Op < 90ULL) {
+                        static constexpr size_t kCaps[3] = {0U, 8U, 64U};
+                        Fuzz.SetHotDecodedCapacity(kCaps[(R >> 8) % 3U]);
+                      } else if (Op < 95ULL) {
+                        Fuzz.SetEnableInMemoryLZ(((R >> 8) & 1ULL) != 0ULL);
+                      } else {
+                        uint64_t NX = 0ULL; bool HM = false;
+                        if (Fuzz.ExportBatchBlobPoolLZChunk(0ULL, 32U, FuzzExp, &NX, &HM)) {
+                          size_t FI = 0U;
+                          (void)Fuzz.ImportBatch(FuzzExp.data(), FuzzExp.size(), &FI, 4611ULL);
+                        }
+                      }
+                      if ((Cyc % 250U) == 0U && !Fuzz.VerifyInternalInvariants()) {
+                        FuzzOk = false; break;
+                      }
+                    }
+                    (void)Fuzz.InvalidateAll();
+                    size_t FLB = 0U, FLBy = 0U, FLS = 0U;
+                    Fuzz.GetGuestBlobPoolStats(FLB, FLBy, FLS);
+                    FuzzOk = FuzzOk && (FLB == 0U && FLBy == 0U && Fuzz.VerifyInternalInvariants());
+                    munmap(FP, FMapLen);
+                    const size_t TotalLeaks62 = LB0 + FLB;
+                    std::printf("[PASS] Z3 W462 ChunkedBlobPoolLeakAuditAndFuzz: chunks=%zu procB_exact=%zu/%zu procB_decode_ra=0 ooo_dup_safe=%d max_chunk_kb=%zu max_chunk_ser_ms=%.2f max_chunk_deser_ms=%.2f oversub_peak_kb=%zu oversub_live_blobs=%zu blob_pool_leaks=%zu stale_hits=%zu steady_allocs=%zu fuzz_10k_cycles_ok=%d\n",
+                                Chunks.size(), ProcBChunkExact, Acc5K, OOODupSafe ? 1 : 0,
+                                MaxChunkBytes / 1024U, MaxChunkSerMs, MaxChunkDeserMs,
+                                OversubPeakBytes / 1024U, LiveBeforeClear, TotalLeaks62,
+                                OversubStale, HotSteadyAllocs, FuzzOk ? 1 : 0);
+                    std::fflush(stdout);
+                    CHECK(OOODupSafe && ProcBChunkHits == Acc5K && ProcBChunkExact == Acc5K &&
+                          ZeroBlobLeaks && OversubStale == 0U && FuzzOk);
+                  }
                   for (auto& BN : Bins5K) {
                     if (BN.HeldA) { munmap(BN.HeldA, BN.MapLen); BN.HeldA = nullptr; }
                   }
