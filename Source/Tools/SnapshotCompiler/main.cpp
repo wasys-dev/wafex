@@ -621,6 +621,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const bool run_reuse_session = (pre_ra_flags & 2u) != 0u;
   const bool run_inner_cir_cache = (pre_ra_flags & 4u) != 0u;
   const bool run_exact_jit_capture = (pre_ra_flags & 8u) != 0u;
+  const bool run_diff_pc_reuse = (pre_ra_flags & 16u) != 0u;
   if (run_prera_export && run_inner_cir_cache && !page2_staged) {
     if (const auto* cached = lookup_cir3_cache(
             r.pc, r.bytes, r.length, pre_ra_code_page_epoch, page_auth_flags,
@@ -656,7 +657,8 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   compiler->SetColdFrontendReuseSession(
       run_reuse_session ? &pre_ra_reuse_session : nullptr,
       pre_ra_session_id, pre_ra_code_page_epoch, page_auth_flags,
-      run_exact_jit_capture);
+      run_exact_jit_capture,
+      run_diff_pc_reuse);
 #endif
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
