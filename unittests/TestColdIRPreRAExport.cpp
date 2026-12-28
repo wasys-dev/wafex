@@ -5513,6 +5513,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               void* CmpPage = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
               CHECK(CmpPage != MAP_FAILED);
               const uint64_t CmpBase = reinterpret_cast<uint64_t>(CmpPage);
+              SysH.BaseElf = CmpBase;
+              SysH.SizeElf = 4096u;
               for (size_t ci = 0u; ci < sizeof(kCmpCases) / sizeof(kCmpCases[0]); ++ci) {
                 const auto& CC = kCmpCases[ci];
                 uint8_t* Code = static_cast<uint8_t*>(CmpPage) + ci * 32u;
@@ -5581,6 +5583,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (UnpackCheck("PRE", PreOut) && UnpackCheck("POST", PostOut)) ++PushfqOk;
                 }
               }
+              SysH.BaseElf = 0u;
+              SysH.SizeElf = 0u;
               munmap(CmpPage, 4096u);
               CHECK(PushfqOk == PushfqTotal);
               std::printf("[PASS] H3 W493 PostRaCmpNeg1AfFix: native_pushfq_cases=%u/%u known_postra_af_bugs=%u\n",
