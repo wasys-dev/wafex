@@ -990,18 +990,20 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
               Exit->Hint != FEXCore::IR::BranchHint::Call) {
             return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
           }
-          // Exact 64->64 MultiBlockJIT CALL allowed ONLY when target AND
-          // return address are structurally Entry-relative (never constants!).
+          // Exact 64->64 MultiBlockJIT CALL allowed ONLY when target (and
+          // optional CallReturnAddress) are structurally Entry-relative (never constants!).
           const auto TgtR = ChaseCopies(IRView, Exit->NewRIP);
           const auto RetR = ChaseCopies(IRView, Exit->CallReturnAddress);
           const auto* TgtH = (!TgtR.IsInvalid() && !TgtR.IsImmediate())
                                  ? IRView.GetOp<FEXCore::IR::IROp_Header>(TgtR)
                                  : nullptr;
-          const auto* RetH = (!RetR.IsInvalid() && !RetR.IsImmediate())
-                                 ? IRView.GetOp<FEXCore::IR::IROp_Header>(RetR)
-                                 : nullptr;
-          if (!TgtH || !IsEntrypointOffsetOp(TgtH->Op) ||
-              !RetH || !IsEntrypointOffsetOp(RetH->Op)) {
+          const bool RetOk = RetR.IsInvalid() ||
+              (!RetR.IsImmediate() &&
+               [&]() noexcept {
+                 const auto* RetH = IRView.GetOp<FEXCore::IR::IROp_Header>(RetR);
+                 return RetH && IsEntrypointOffsetOp(RetH->Op);
+               }());
+          if (!TgtH || !IsEntrypointOffsetOp(TgtH->Op) || !RetOk) {
             return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
           }
           if (TgtH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
