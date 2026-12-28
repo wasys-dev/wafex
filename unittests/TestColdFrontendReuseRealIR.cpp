@@ -5541,18 +5541,23 @@ int main() {
 
     // 31c: Strict 4 KiB page-boundary crossing adversarial traps!
     const uint64_t CrossBefore = Sess31.SessionStats().DiffPCPageCrossRejects;
+    const uint64_t BlindMissBefore = Sess31.SessionStats().DiffPCBlindPrefixMisses;
     {
-      // Place C1_StackFrame (18 B) at offset 0xFF8 (only 8 B left before page end!).
       uint8_t* P1 = ExecPages[1];
-      std::memset(P1 + 0xFF0u, 0x90, 16u);
-      std::memcpy(P1 + 0xFF8u, C1_StackFrame, 8u);
+      // Place C1_StackFrame (18 B, Tier 3) at 0xFEF (17 B left >= 16 B -> enters
+      // TryCandidate and triggers exact DiffPCPageCrossRejects!).
+      std::memset(P1 + 0xFE0u, 0x90, 32u);
+      std::memcpy(P1 + 0xFEFu, C1_StackFrame, 17u);
       CapturedIRListSnapshot Rebound; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
-      CHECK(!Sess31.TryReuseByContentBlindDifferentPCView(MakeK31(1U, 0xFF8u, 0U, 0U), Rebound, OM, RR, &PiePolicy));
-      // Place C16_Call prefix (stored span >= 10 B) at offset 0xFF9 (only 7 B left before page end!).
+      CHECK(!Sess31.TryReuseByContentBlindDifferentPCView(MakeK31(1U, 0xFEFu, 0U, 0U), Rebound, OM, RR, &PiePolicy));
+      // Place C16_Call prefix at offset 0xFF9 (7 B left < 16 B -> rejected even earlier by Tier 3 length filter!).
       std::memcpy(P1 + 0xFF9u, C16_Call, 7u);
       CHECK(!Sess31.TryReuseByContentBlindDifferentPCView(MakeK31(1U, 0xFF9u, 0U, 0U), Rebound, OM, RR, &PiePolicy));
     }
-    const bool PageCrossReject = (Sess31.SessionStats().DiffPCPageCrossRejects >= CrossBefore + 2ULL);
+    const bool PageCrossReject =
+        (Sess31.SessionStats().DiffPCPageCrossRejects >= CrossBefore + 1ULL) &&
+        ((Sess31.SessionStats().DiffPCPageCrossRejects - CrossBefore) +
+             (Sess31.SessionStats().DiffPCBlindPrefixMisses - BlindMissBefore) >= 2ULL);
     CHECK(PageCrossReject);
 
     // 31d: 256-entry O(1) blind prefix-bloom miss latency benchmark (0 allocs!).
