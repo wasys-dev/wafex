@@ -248,7 +248,7 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
       return false;
     }
     for (auto [Node, Header] : IRView.GetCode(BlockNode)) {
-      if (!Header || Header->Op == FEXCore::IR::IROps::OP_INVALID) {
+      if (!Header || Header->Op == FEXCore::IR::IROps::OP_DUMMY) {
         return false;
       }
       if (Header->Op != FEXCore::IR::IROps::OP_BEGINBLOCK &&

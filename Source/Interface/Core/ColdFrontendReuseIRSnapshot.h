@@ -93,7 +93,7 @@ struct CapturedIRListSnapshot {
   // Strictly fail-closed check authorizing cross-mode common-frontend reuse
   // from a single-block cold probe into MultiBlockJIT. Returns true ONLY
   // when !HasPage2, CodeSize > 0, BlockCount == 1, no OP_CONDJUMP/OP_JUMP,
-  // no OP_INVALID, non-empty block, and the single exit is Return, Syscall,
+  // no out-of-range/OP_DUMMY opcode, non-empty block, and the single exit is Return, Syscall,
   // indirect jump, or a non-inlined Call/direct jump whose target is provably
   // outside [BasePC, BasePC + CodeSize).
   [[nodiscard]] static bool IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
