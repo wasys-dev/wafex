@@ -13940,6 +13940,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     size_t B1LoadIdx = 0;
     bool SingleMemOpInLoadBlock = false; // Z3-w261: LoadBlock has strictly 1 load and 0 stores
   };
+  const bool MayPlanMru =
+    UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
+    !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
+    !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
+    FastMem.HoistTracker == nullptr && !HasDecodedSyscall &&
+    EntryPointTargets.size() <= 64;
 #ifdef WAFEX_ENABLE_RO_DIAMOND_MRU
   // H2-w324 (opt-in, default OFF): 4-block read-only diamond loop plan (e.g. Python
   // _sre ASCII lowercase scan 0x6433d6..0x6433f6):
@@ -13958,12 +13964,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     fextl::vector<std::optional<ZeroCallMruRoDiamondPlan>>().swap(MruRoDiamondPlans);
   }
   MruRoDiamondPlans.clear();
-  const bool MayPlanMru =
-    UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
-    !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
-    !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
-    FastMem.HoistTracker == nullptr && !HasDecodedSyscall &&
-    EntryPointTargets.size() <= 64;
   if (MayPlanMru && Blocks.size() >= 4) {
     MruRoDiamondPlans.assign(Blocks.size(), std::nullopt);
   }
