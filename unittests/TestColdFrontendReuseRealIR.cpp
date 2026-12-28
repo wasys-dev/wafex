@@ -135,10 +135,17 @@ int main() {
   std::memcpy(CodePage + 0x100u, BlockACode, sizeof(BlockACode));
   std::memcpy(CodePage + 0x200u, BlockBCode, sizeof(BlockBCode));
 
+  std::printf("[STEP] init FEXCore config & context\n");
+  std::fflush(stdout);
+  FEXCore::Config::Initialize();
+  FEXCore::Config::Load();
+  FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
+  FEXCore::Config::Set(FEXCore::Config::CONFIG_SMCCHECKS, "0");
+  FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+
   LocalSigDel SigDel;
   LocalSysH SysH;
   SysH.Base = CodeBase;
-  FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
   FEXCore::HostFeatures HF = FEX::FetchHostFeatures();
   FEX::ApplyWasmHostFeatures(HF);
   HF.SupportsCodeByteValidation = false;
@@ -169,6 +176,8 @@ int main() {
   Imports.DirectFlatGuestMemory = true;
   Imports.IsX86Guest = true;
 
+  std::printf("[STEP] 1 decode BlockA + capture snapshot\n");
+  std::fflush(stdout);
   // Step 1: Decode Block A, run passes, compile fresh baseline Wasm, and capture IRListView.
   Thread->CurrentFrame->State.rip = EntryA;
   Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryA, 64u);
@@ -212,6 +221,8 @@ int main() {
   ColdFrontendReuseCache Cache;
   CHECK(Cache.Store(KeyA, ArtA));
 
+  std::printf("[STEP] 2 clobber IREmitter with BlockB\n");
+  std::fflush(stdout);
   // Step 2: Clobber the originating IREmitter arena by compiling Block B on the same thread.
   Thread->CurrentFrame->State.rip = EntryB;
   Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryB, 64u);
@@ -222,6 +233,8 @@ int main() {
   CHECK(!FreshWasmB.FunctionBody.empty());
   CHECK(!BytesEqual(FreshWasmA.FunctionBody, FreshWasmB.FunctionBody));
 
+  std::printf("[STEP] 3 negative reuse guards\n");
+  std::fflush(stdout);
   // Step 3: Negative guards MUST reject before consuming the cached entry.
   ColdFrontendArtifact RejectedOut {};
   ReuseRejectReason Reason = ReuseRejectReason::None;
@@ -268,6 +281,8 @@ int main() {
   }
   CHECK(Cache.Size() == 1U);
 
+  std::printf("[STEP] 4 restore snapshot + compile Wasm64IR\n");
+  std::fflush(stdout);
   // Step 4: Exact same-session SingleBlockJIT fallback Take -> Restore -> CompileWasm64IR
   // MUST produce bit-for-bit identical Wasm bytes to FreshWasmA.
   auto QueryA = KeyA;
@@ -295,11 +310,15 @@ int main() {
       RestoredView, EntryA, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
   CHECK(BytesEqual(RestoredWasmA.FunctionBody, FreshWasmA.FunctionBody));
 
+  std::printf("[STEP] 5 strict one-shot second Take miss\n");
+  std::fflush(stdout);
   // Step 5: Second Take must miss (strict one-shot consumption).
   ColdFrontendArtifact SecondTake {};
   CHECK(!Cache.Take(QueryA, SecondTake, Reason));
   CHECK(Reason == ReuseRejectReason::CacheMiss);
 
+  std::printf("[STEP] 6 ColdProbeFallbackReuseSession e2e\n");
+  std::fflush(stdout);
   // Step 6: Exercise ColdProbeFallbackReuseSession producer -> consumer helper end-to-end.
   {
     ColdProbeFallbackReuseSession Session;
@@ -354,6 +373,7 @@ int main() {
 
   Ctx->DestroyThread(Thread);
   Ctx.reset();
+  FEXCore::Config::Shutdown();
   munmap(CodePage, 4096u);
   return 0;
 }
