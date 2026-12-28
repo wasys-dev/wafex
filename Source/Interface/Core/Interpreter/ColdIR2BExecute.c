@@ -157,11 +157,7 @@ static int is_canonical_same_page_ea(uint64_t ea, uint8_t width) {
   if (!is_canonical_rip(ea)) {
     return 0;
   }
-  const uint64_t last = ea + (uint64_t)(width - 1u);
-  if (last < ea || !is_canonical_rip(last)) {
-    return 0;
-  }
-  return (ea & ~4095ULL) == (last & ~4095ULL);
+  return (ea & 4095ULL) + (uint64_t)width <= 4096ULL;
 }
 
 static uint32_t popcount8(uint8_t x) {
@@ -4348,6 +4344,75 @@ static int check_mem_ops_for_meta(uint8_t meta, const WafexColdIRMemOps *mem_ops
   return 1;
 }
 
+WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_slow(
+    Cir3ShadowState *st,
+    const uint8_t *rec,
+    const WafexColdIRMemOps *mem_ops) {
+  return exec_cir3_record(st, rec, mem_ops);
+}
+
+static uint32_t exec_cir_records_fast(Cir3ShadowState *st,
+                                      const uint8_t *rec,
+                                      uint32_t count,
+                                      const WafexColdIRMemOps *mem_ops) {
+  uint64_t *const slots = st->slots;
+  uint32_t pending = st->pending_store_count;
+  void *const mem_ctx = mem_ops ? mem_ops->ctx : NULL;
+  int (*const read_fn)(void *, uint64_t, uint8_t, uint64_t *) = mem_ops ? mem_ops->read : NULL;
+  int (*const probe_fn)(void *, uint64_t, uint8_t) = mem_ops ? mem_ops->probe_write : NULL;
+
+  for (uint32_t i = 0; i < count; ++i, rec += WAFEX_CIR3_RECORD_BYTES) {
+    const uint8_t op = rec[0];
+    const uint8_t width = rec[1];
+    const uint64_t mask = width_mask(width);
+    if (op == (uint8_t)WAFEX_CIR3_OP_CONST) {
+      slots[rec[2]] = read_u64_le(rec + 8) & mask;
+    } else if (op == (uint8_t)WAFEX_CIR3_OP_COPY) {
+      slots[rec[2]] = slots[rec[3]] & mask;
+    } else if (op == (uint8_t)WAFEX_CIR3_OP_ADD && (rec[5] & ~0x01u) == 0u) {
+      const uint64_t b = (rec[5] & 0x01u) ? read_u64_le(rec + 8) : slots[rec[4]];
+      slots[rec[2]] = (slots[rec[3]] + b) & mask;
+    } else if (op == (uint8_t)WAFEX_CIR3_OP_SUB && (rec[5] & ~0x01u) == 0u) {
+      const uint64_t b = (rec[5] & 0x01u) ? read_u64_le(rec + 8) : slots[rec[4]];
+      slots[rec[2]] = (slots[rec[3]] - b) & mask;
+    } else if (op == (uint8_t)WAFEX_CIR3_OP_NOT) {
+      slots[rec[2]] = (~slots[rec[3]]) & mask;
+    } else if (op == (uint8_t)WAFEX_CIR3_OP_LOAD) {
+      const uint8_t fm = rec[5];
+      const uint64_t ea = slots[rec[3]] + ((fm & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) ? read_u64_le(rec + 8) : 0u);
+      uint64_t raw = 0u;
+      if (pending == 0u) {
+        if (!is_canonical_same_page_ea(ea, width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
+        if (read_fn(mem_ctx, ea, width, &raw) != 0) return (uint32_t)WAFEX_CIR3_ERR_MEM_READ_FAULT;
+      } else {
+        st->pending_store_count = pending;
+        const uint32_t err = shadow_load_with_forward(st, ea, width, mem_ops, &raw);
+        if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+      }
+      slots[rec[2]] = (fm & (uint8_t)WAFEX_CIR3_FM_SIGN_EXTEND)
+                          ? sign_extend_val(raw, width)
+                          : (raw & mask);
+    } else if (op == (uint8_t)WAFEX_CIR3_OP_STORE) {
+      const uint64_t ea = slots[rec[3]] + ((rec[5] & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) ? read_u64_le(rec + 8) : 0u);
+      if (!is_canonical_same_page_ea(ea, width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
+      if (probe_fn(mem_ctx, ea, width) != 0) return (uint32_t)WAFEX_CIR3_ERR_MEM_PROBE_FAULT;
+      if (pending >= (uint32_t)WAFEX_CIR3_MAX_STORES) return (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
+      if (pending >= 1u && !read_fn) return (uint32_t)WAFEX_CIR3_ERR_NO_MEM_OPS;
+      st->store_ea[pending] = ea;
+      st->store_width[pending] = width;
+      st->store_val[pending] = slots[rec[4]] & mask;
+      ++pending;
+    } else {
+      st->pending_store_count = pending;
+      const uint32_t err = exec_cir3_record_slow(st, rec, mem_ops);
+      if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+      pending = st->pending_store_count;
+    }
+  }
+  st->pending_store_count = pending;
+  return (uint32_t)WAFEX_CIR3_OK;
+}
+
 static int exec_cir4_ondemand(uint8_t *frame, const uint8_t *buf, uint8_t meta,
                               uint32_t budget, const WafexColdIRMemOps *mem_ops,
                               WafexColdIR2BResult *out_result) {
@@ -4386,9 +4451,10 @@ static int exec_cir4_ondemand(uint8_t *frame, const uint8_t *buf, uint8_t meta,
     const int temp_pred = (edge_flags & (uint8_t)WAFEX_CIR4_EDGE_TEMP_PRED) != 0;
     const uint32_t exec_recs = temp_pred ? ((uint32_t)rec_count - 1u) : (uint32_t)rec_count;
     const uint8_t *rec = rec_base + (size_t)rec_start * (size_t)WAFEX_CIR3_RECORD_BYTES;
-    for (uint32_t i = 0; i < exec_recs; ++i, rec += WAFEX_CIR3_RECORD_BYTES) {
-      const uint32_t err = exec_cir3_record(&st, rec, mem_ops);
+    if (exec_recs != 0u) {
+      const uint32_t err = exec_cir_records_fast(&st, rec, exec_recs, mem_ops);
       if (err != (uint32_t)WAFEX_CIR3_OK) return fail3(out_result, err);
+      rec += (size_t)exec_recs * (size_t)WAFEX_CIR3_RECORD_BYTES;
     }
     accum_insns += (uint32_t)guest_insns;
     ++step;
@@ -4514,8 +4580,8 @@ static int exec_cir3_validated(uint8_t *frame, const uint8_t *buf, uint8_t meta,
   init_shadow_state(&st, frame);
 
   const uint8_t *erec = buf + (size_t)WAFEX_CIR3_HEADER_BYTES;
-  for (uint32_t i = 0; i < rec_count; ++i, erec += WAFEX_CIR3_RECORD_BYTES) {
-    const uint32_t err = exec_cir3_record(&st, erec, mem_ops);
+  if (rec_count != 0u) {
+    const uint32_t err = exec_cir_records_fast(&st, erec, rec_count, mem_ops);
     if (err != (uint32_t)WAFEX_CIR3_OK) {
       return fail3(out_result, err);
     }
@@ -4527,7 +4593,7 @@ static int exec_cir3_validated(uint8_t *frame, const uint8_t *buf, uint8_t meta,
     taken = 1u;
     next_rip = taken_rip;
   } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) {
-    const uint32_t pf = pf_from_raw(st.pf_raw);
+    const uint32_t pf = ((cond_kind & 0x0eu) == 0x0au) ? pf_from_raw(st.pf_raw) : 0u;
     taken = eval_jcc(cond_kind, st.sf, st.zf, st.cf, st.of, pf);
     next_rip = taken ? taken_rip : fallthrough_rip;
   } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) {

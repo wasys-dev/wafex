@@ -6181,6 +6181,22 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           MultiStoreAfter, VecAndAfter, CasAfter,
                           TotalSidecarOk, TotalSidecarChecked,
                           DiffExecRuns, (DiffMismatches + ValMismatches), MsRbOk);
+
+              uint32_t AtomicSwapAfter = 0u, SsaOvfAfter = 0u, WasmShiftAluAfter = 0u, VfSubAfter = 0u;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K == "unsupported_atomic_addr:AtomicSwap") AtomicSwapAfter += V;
+                else if (K == "ssa_id_overflow") SsaOvfAfter += V;
+                else if (K == "unsupported_alu_operand:WasmShiftALU") WasmShiftAluAfter += V;
+                else if (K == "unsupported_ir_op:VFSubScalarInsert") VfSubAfter += V;
+              }
+              const double SidecarNormDeltaPct = 0.875 > 0.0
+                  ? (100.0 * (SidecarNorm - 0.875) / 0.875)
+                  : 0.0;
+              std::printf("[PASS] H3 W499 HotExecAnd95Pct: total_funcs=%u pre_before=1671 pre_after=%u pre_pct=%.1f atomic_swap_after=%u ssa_overflow_after=%u wasm_shift_alu_after=%u vfsub_after=%u sidecar_us=%.1f ref_work_us=%.1f sidecar_norm=%.3f sidecar_norm_delta_pct=%.1f diff_exec_runs=%u mismatches=%u\n",
+                          TotalFuncs, TotalPreOk, PrePct,
+                          AtomicSwapAfter, SsaOvfAfter, WasmShiftAluAfter, VfSubAfter,
+                          SidecarUs, RefUs, SidecarNorm, SidecarNormDeltaPct,
+                          DiffExecRuns, (DiffMismatches + ValMismatches));
             }
             std::fflush(stdout);
           }
