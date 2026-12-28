@@ -7,6 +7,8 @@
 
 #include <FEXCore/Core/GuestArch.h>
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cerrno>
 #include <cstddef>
@@ -621,6 +623,83 @@ void EmitNestedBlockJump(LoweringContext& Context, uint32_t Target) {
   Context.Function.I64Const(Target);
   Context.Function.LocalSet(WasmBlockIndexLocal);
   Require(Context.Function.Br(DepthToDispatchLoop(Context)), "Wasm64 could not branch from nested block to dispatcher");
+}
+
+// Return sites proven by the intra-region call graph still require the
+// actual popped guest RIP to match. Keep the first two sites on the original
+// straight-line path, and partition only larger remaining sets. Unknown
+// return addresses fall through to the ordinary tail exit.
+void EmitReturnTargetDispatch(LoweringContext& Context,
+                              const fextl::vector<LoweringContext::EntryPointTarget>& Targets) {
+  auto& Function = Context.Function;
+  auto EmitFlatMatch = [&](const auto& Target) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+    Function.I64Eq();
+    EmitConditionalBlockJump(Context, Target.BlockIndex, true);
+  };
+  if (Targets.size() < 12 || Targets.size() > 16) {
+    for (const auto& Target : Targets) {
+      EmitFlatMatch(Target);
+    }
+    return;
+  }
+
+  std::array<LoweringContext::EntryPointTarget, 16> Sorted {};
+  std::copy(Targets.begin() + 2, Targets.end(), Sorted.begin());
+  const size_t Count = Targets.size() - 2;
+  std::sort(Sorted.begin(), Sorted.begin() + Count,
+            [](const auto& A, const auto& B) { return A.GuestRIP < B.GuestRIP; });
+  // Do not reorder ambiguous guest addresses.
+  for (size_t I = 0; I < Count; ++I) {
+    if (Sorted[I].GuestRIP == Targets[0].GuestRIP || Sorted[I].GuestRIP == Targets[1].GuestRIP ||
+        (I != 0 && Sorted[I].GuestRIP == Sorted[I - 1].GuestRIP)) {
+      for (const auto& Target : Targets) {
+        EmitFlatMatch(Target);
+      }
+      return;
+    }
+  }
+
+  EmitFlatMatch(Targets[0]);
+  EmitFlatMatch(Targets[1]);
+  const uint32_t BaseDepth = Function.CurrentControlDepth();
+  auto EmitNestedMatch = [&](const auto& Target) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+    Function.I64Eq();
+    if (const auto Depth = DirectBranchDepth(Context, Target.BlockIndex)) {
+      // Forward structured depths are relative to the original block body;
+      // backedges already include the current nesting via DepthToDispatchLoop.
+      const bool Forward = Context.NextBlockIndex && Target.BlockIndex >= *Context.NextBlockIndex;
+      const uint32_t Extra = Forward ? Function.CurrentControlDepth() - BaseDepth : 0u;
+      Require(Function.BrIf(*Depth + Extra), "Wasm64 could not branch to nested return target");
+    } else {
+      Function.If();
+      Function.I64Const(Target.BlockIndex);
+      Function.LocalSet(WasmBlockIndexLocal);
+      Require(Function.Br(DepthToDispatchLoop(Context)), "Wasm64 could not dispatch nested return target");
+      Function.End();
+    }
+  };
+  auto EmitRange = [&](auto&& Self, size_t Begin, size_t End) -> void {
+    if (End - Begin <= 2) {
+      for (size_t I = Begin; I < End; ++I) {
+        EmitNestedMatch(Sorted[I]);
+      }
+      return;
+    }
+    const size_t Mid = Begin + (End - Begin) / 2;
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(std::bit_cast<int64_t>(Sorted[Mid].GuestRIP));
+    Function.I64LtU();
+    Function.If();
+    Self(Self, Begin, Mid);
+    Function.Else();
+    Self(Self, Mid, End);
+    Function.End();
+  };
+  EmitRange(EmitRange, 0, Count);
 }
 
 bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
@@ -2157,12 +2236,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
 
   if (!CheckTF && !WritesCsIdx && !HasConstRIP) {
     if (Exit->Hint == IR::BranchHint::Return && ReturnTargets != nullptr && !ReturnTargets->empty()) {
-      for (const auto& Target : *ReturnTargets) {
-        Function.LocalGet(WasmScratchLocal1);
-        Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
-        Function.I64Eq();
-        EmitConditionalBlockJump(*this, Target.BlockIndex, true);
-      }
+      EmitReturnTargetDispatch(*this, *ReturnTargets);
     } else if (EntryPointTargets != nullptr && !EntryPointTargets->empty()) {
       const size_t Limit =
         (Exit->Hint == IR::BranchHint::Return || Exit->Hint == IR::BranchHint::None) ? 128u : 4u;
