@@ -226,7 +226,14 @@ jobs:
                   raise SystemExit(f'Unexpected FEX host target: {arches}')
           print('FEX host CPUID uses the fixed x86-64-v3 baseline')
           PY
-          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe TestScalarFpHelpersProd
+          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR TestPreRAStageSplit WasmIRProbe WafexGuestELFProbe TestScalarFpHelpersProd
+
+      - name: Run Pre-RA stage-split test
+        run: |
+          set -euo pipefail
+          test_log="$RUNNER_TEMP/TestPreRAStageSplit.log"
+          build-fex-ir/TestPreRAStageSplit | tee "$test_log"
+          grep -Eq '^PASS \[Z2_W485_PRERA_STAGE_SPLIT\] cases=4$' "$test_log"
 
       - name: Run production scalar FP helper test
         run: |

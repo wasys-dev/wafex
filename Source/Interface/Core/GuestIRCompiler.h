@@ -10,6 +10,10 @@
 #include <string>
 #include <vector>
 
+namespace FEXCore::IR {
+class IRListView;
+} // namespace FEXCore::IR
+
 namespace Wafex::GuestIR {
 
 // Adaptive target address mode for emitted Wasm modules.
@@ -41,7 +45,23 @@ struct IRPassTelemetry {
   uint32_t PostWasmXorMulCount {0};
   uint32_t PostWasmMaskALUCount {0};
   bool PostRA {false};
+  bool ShortCircuitedBeforeRA {false};
+  bool PreRAHookInvoked {false};
+  bool PreRAHookAccepted {false};
+  uint32_t FrontendDecodeCount {0};
+  uint32_t RARunCount {0};
 };
+
+struct PreRAColdProbeResult {
+  bool Accepted {false};
+  std::vector<uint8_t> PayloadBytes;
+};
+
+using PreRAColdProbeFn = PreRAColdProbeResult (*)(
+    const FEXCore::IR::IRListView& PreRAView,
+    uint64_t EntryPC,
+    uint32_t DecodedBytes,
+    void* UserData);
 
 struct GuestIRCompileResult {
   bool Success {false};
@@ -51,6 +71,8 @@ struct GuestIRCompileResult {
   uint32_t DecodedInstructions {0};
   uint32_t DecodedBytes {0};
   std::vector<uint8_t> WasmModuleBytes;
+  bool ShortCircuitedBeforeRA {false};
+  std::vector<uint8_t> PreRAPayloadBytes;
   IRPassTelemetry Telemetry {};
 };
 
@@ -91,6 +113,12 @@ public:
 
   GuestIRCompiler(const GuestIRCompiler&) = delete;
   GuestIRCompiler& operator=(const GuestIRCompiler&) = delete;
+
+  // Optional default-OFF pre-RA cold-IR probe hook invoked immediately before
+  // register allocation on the exact same IREmitter. Returning Accepted=true
+  // with non-empty PayloadBytes short-circuits before RA; returning
+  // Accepted=false continues straight into RA with zero re-decode.
+  void SetPreRAColdProbe(PreRAColdProbeFn Hook, void* UserData = nullptr) noexcept;
 
   GuestIRCompileResult CompileRegion(
       FEXCore::GuestArch Arch,
