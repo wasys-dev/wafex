@@ -1792,6 +1792,209 @@ int main() {
     munmap(RawPage14, 8192u);
   }
 
+  // Step 15: URGENT live-fallthrough soundness audit for indirect CALL
+  // (56d4713f) vs control shapes (ret / ret imm16 / indirect jmp) +
+  // page-boundary checks (ret @ 4095, jmp *%rax @ 4095..4096) + DirectSlot
+  // zero-realloc recycling check.
+  std::printf("[STEP] 15 live-fallthrough indirect CALL soundness audit + boundary/DirectSlot\n");
+  std::fflush(stdout);
+  {
+    void* RawPage15 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage15 != MAP_FAILED);
+    auto* Page15 = static_cast<uint8_t*>(RawPage15);
+    const uint64_t Base15 = reinterpret_cast<uintptr_t>(Page15);
+    std::memset(Page15, 0x90, 8192u);
+
+    LocalSysH SysH15;
+    SysH15.Base = Base15;
+    SysH15.Size = 8192ULL;
+
+    auto S15Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+    S15Ctx->SetSignalDelegator(&SigDel);
+    S15Ctx->SetSyscallHandler(&SysH15);
+    CHECK(S15Ctx->InitCore());
+    auto* S15Impl = static_cast<FEXCore::Context::ContextImpl*>(S15Ctx.get());
+    auto* S15Thr = S15Ctx->CreateThread();
+    CHECK(S15Thr && S15Thr->PassManager && S15Thr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*S15Thr->PassManager);
+    {
+      auto* TF = S15Thr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto M15Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+    M15Ctx->SetSignalDelegator(&SigDel);
+    M15Ctx->SetSyscallHandler(&SysH15);
+    CHECK(M15Ctx->InitCore());
+    auto* M15Impl = static_cast<FEXCore::Context::ContextImpl*>(M15Ctx.get());
+    auto* M15Thr = M15Ctx->CreateThread();
+    CHECK(M15Thr && M15Thr->PassManager && M15Thr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*M15Thr->PassManager);
+    {
+      auto* TF = M15Thr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    // Real decodable fallthrough continuation: mov eax, 42; add rax, 1; ret
+    static constexpr uint8_t Cont[] = {
+      0xB8, 0x2A, 0x00, 0x00, 0x00,
+      0x48, 0x83, 0xC0, 0x01,
+      0xC3,
+    };
+    static constexpr uint8_t I_CallReg[]    = {0xFF, 0xD0};
+    static constexpr uint8_t I_CallMem[]    = {0xFF, 0x17};
+    static constexpr uint8_t I_CallRip[]    = {0xFF, 0x15, 0x34, 0x12, 0x00, 0x00};
+    static constexpr uint8_t I_CallSib[]    = {0xFF, 0x14, 0xD0};
+    static constexpr uint8_t I_CmovCall[]   = {0x48, 0x85, 0xF6, 0x48, 0x0F, 0x45, 0xC2, 0xFF, 0xD0};
+    static constexpr uint8_t K_Ret[]        = {0xC3};
+    static constexpr uint8_t K_RetImm16[]   = {0xC2, 0x08, 0x00};
+    static constexpr uint8_t K_JmpReg[]     = {0xFF, 0xE0};
+    static constexpr uint8_t K_JmpSib[]     = {0xFF, 0x24, 0xD0};
+    static constexpr uint8_t K_CallRel32[]  = {0xE8, 0x7B, 0x00, 0x00, 0x00}; // +0x80
+
+    struct W420Case { const char* Name; const uint8_t* Code; size_t Size; size_t Off; bool HasCont; bool ForceHasPage2; };
+    const W420Case Cases[] = {
+      {"icall_reg_cont",      I_CallReg,   sizeof(I_CallReg),   0x040u, true,  false},
+      {"icall_mem_cont",      I_CallMem,   sizeof(I_CallMem),   0x080u, true,  false},
+      {"icall_rip_cont",      I_CallRip,   sizeof(I_CallRip),   0x0C0u, true,  false},
+      {"icall_sib_cont",      I_CallSib,   sizeof(I_CallSib),   0x100u, true,  false},
+      {"cmov_icall_cont",     I_CmovCall,  sizeof(I_CmovCall),  0x140u, true,  false},
+      {"ctrl_ret_cont",       K_Ret,       sizeof(K_Ret),       0x180u, true,  false},
+      {"ctrl_ret_imm16_cont", K_RetImm16,  sizeof(K_RetImm16),  0x1C0u, true,  false},
+      {"ctrl_jmp_reg_cont",   K_JmpReg,    sizeof(K_JmpReg),    0x200u, true,  false},
+      {"ctrl_jmp_sib_cont",   K_JmpSib,    sizeof(K_JmpSib),    0x240u, true,  false},
+      {"ctrl_call_rel32_cont",K_CallRel32, sizeof(K_CallRel32), 0x280u, true,  false},
+      {"bound_ret_4095",      K_Ret,       sizeof(K_Ret),       0xFFFu, false, false},
+      {"bound_jmpreg_strad",  K_JmpReg,    sizeof(K_JmpReg),    0xFFFu, false, true},
+    };
+    for (const auto& C : Cases) {
+      std::memcpy(Page15 + C.Off, C.Code, C.Size);
+      if (C.HasCont) {
+        std::memcpy(Page15 + C.Off + C.Size, Cont, sizeof(Cont));
+      }
+      const uint64_t PC = Base15 + C.Off;
+      S15Thr->CurrentFrame->State.rip = PC;
+      S15Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(S15Thr, PC, 32u);
+      auto GenS = S15Impl->GenerateIR(S15Thr, PC, false, 32u);
+      CHECK(GenS.IRView && GenS.IRView->PostRA() && GenS.TotalInstructions > 0U);
+      const auto* SInfo = S15Thr->FrontendDecoder->GetDecodedBlockInfo();
+      const size_t SDBlks = SInfo ? SInfo->Blocks.size() : 0U;
+      const size_t SDPages = SInfo ? SInfo->CodePages.size() : 0U;
+      const bool TermOk = CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenS.IRView);
+      const bool ClosedOk = CapturedIRListSnapshot::IsIRViewMultiblockClosed(
+          *GenS.IRView, PC, C.Size, C.ForceHasPage2 || (SDPages > 1U));
+      const auto SD = GenS.IRView->GetDataSize();
+      const auto SL = GenS.IRView->GetListSize();
+      std::vector<uint8_t> SDC(SD), SLC(SL);
+      std::memcpy(SDC.data(), reinterpret_cast<const void*>(GenS.IRView->GetData()), SD);
+      std::memcpy(SLC.data(), reinterpret_cast<const void*>(GenS.IRView->GetListData()), SL);
+      const auto SW = FEXCore::CPU::CompileWasm64IR(
+          *GenS.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+
+      M15Thr->CurrentFrame->State.rip = PC;
+      M15Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M15Thr, PC, 64u);
+      auto GenM = M15Impl->GenerateIR(M15Thr, PC, false, 64u);
+      CHECK(GenM.IRView && GenM.IRView->PostRA() && GenM.TotalInstructions > 0U);
+      const auto* MInfo = M15Thr->FrontendDecoder->GetDecodedBlockInfo();
+      const size_t MDBlks = MInfo ? MInfo->Blocks.size() : 0U;
+      const size_t MDPages = MInfo ? MInfo->CodePages.size() : 0U;
+      const auto MD = GenM.IRView->GetDataSize();
+      const auto ML = GenM.IRView->GetListSize();
+      const bool DataEq = (SD == MD) && (std::memcmp(SDC.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SD) == 0);
+      const bool ListEq = (SL == ML) && (std::memcmp(SLC.data(), reinterpret_cast<const void*>(GenM.IRView->GetListData()), SL) == 0);
+      const auto MW = FEXCore::CPU::CompileWasm64IR(
+          *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+      const bool WasmEq = BytesEqual(SW.FunctionBody, MW.FunctionBody);
+      std::printf("[AUDIT] Z3 W420 %s: ir_eq=%d/%d wasm_eq=%d sw=%zu mw=%zu s_ins=%zu m_ins=%zu s_dblk=%zu m_dblk=%zu s_pg=%zu m_pg=%zu term=%d closed=%d\n",
+                  C.Name, DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq ? 1 : 0,
+                  SW.FunctionBody.size(), MW.FunctionBody.size(),
+                  GenS.TotalInstructions, GenM.TotalInstructions,
+                  SDBlks, MDBlks, SDPages, MDPages,
+                  TermOk ? 1 : 0, ClosedOk ? 1 : 0);
+      std::fflush(stdout);
+    }
+
+    // Boundary invariant checks: ret @ 4095 fits single page; straddling jmp *%rax rejects.
+    {
+      S15Thr->CurrentFrame->State.rip = Base15 + 0xFFFu;
+      S15Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(S15Thr, Base15 + 0xFFFu, 32u);
+      auto GenRetEnd = S15Impl->GenerateIR(S15Thr, Base15 + 0xFFFu, false, 32u);
+      CHECK(GenRetEnd.IRView && GenRetEnd.IRView->PostRA());
+      CHECK(CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenRetEnd.IRView, Base15 + 0xFFFu, 1U, false));
+      CHECK(!CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenRetEnd.IRView, Base15 + 0xFFFu, 2U, true));
+    }
+
+    // DirectSlot zero-realloc recycling check on ColdProbeFallbackReuseSession.
+    {
+      ColdProbeFallbackReuseSession PoolSess(2U);
+      const uint64_t PC = Base15 + 0x180u;
+      S15Thr->CurrentFrame->State.rip = PC;
+      S15Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(S15Thr, PC, 32u);
+      auto GenP = S15Impl->GenerateIR(S15Thr, PC, false, 32u);
+      CHECK(GenP.IRView && GenP.IRView->PostRA());
+      ColdFrontendReuseKey KP {};
+      KP.GuestArch = KeyA.GuestArch;
+      KP.EntryPC = PC; KP.BasePC = PC;
+      KP.RegionCodeSize = 1U; KP.DecodedBytes = 1U;
+      KP.GuestBytes = {0xC3};
+      KP.MaxInstructions = 32U; KP.BudgetContextSafe = true; KP.MultiblockClosed = true;
+      KP.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+      KP.CodePageEpoch = 1ULL; KP.PageAuthFlags = 0x5ULL; KP.SessionId = 7ULL;
+      ColdFrontendSnapshotMeta MP {};
+      MP.DecodedInstructions = 1U; MP.DecodedBytes = 1U;
+      MP.ExactExceptionBoundaryPC = PC + 1ULL;
+      MP.PageAuthFlags = 0x5ULL; MP.CodePageEpoch = 1ULL; MP.SessionId = 7ULL;
+      MP.MultiblockClosed = true; MP.ProducerMaxInstructions = 32U;
+
+      CapturedIRListSnapshot Out1, Out2;
+      ColdFrontendSnapshotMeta OM {};
+      ReuseRejectReason RR = ReuseRejectReason::None;
+      // Store #1 allocates A -> consume into Out1 (Out1 owns A = DataPtr1; FreeSlots_ has empty slot).
+      CHECK(PoolSess.RecordDeclinedColdProbe(KP, *GenP.IRView, MP));
+      CHECK(PoolSess.TryConsumeForJitFallback(KP, Out1, OM, RR));
+      const uint8_t* DataPtr1 = Out1.Data.get();
+      const uint8_t* ListPtr1 = Out1.ListData.get();
+      const size_t Cap1 = Out1.DataCapacity;
+      CHECK(DataPtr1 != nullptr && ListPtr1 != nullptr && Cap1 >= Out1.DataSize);
+      // Store #2 allocates B -> consume into Out1 swaps A into FreeSlots_ and B into Out1.
+      CHECK(PoolSess.RecordDeclinedColdProbe(KP, *GenP.IRView, MP));
+      CHECK(PoolSess.TryConsumeForJitFallback(KP, Out1, OM, RR));
+      CHECK(Out1.Data.get() != DataPtr1);
+      // Store #3 reuses A (zero alloc!) -> consume into Out1 returns exact DataPtr1/ListPtr1!
+      CHECK(PoolSess.RecordDeclinedColdProbe(KP, *GenP.IRView, MP));
+      CHECK(PoolSess.TryConsumeForJitFallback(KP, Out1, OM, RR));
+      CHECK(Out1.Data.get() == DataPtr1 && Out1.ListData.get() == ListPtr1);
+      (void)Out2;
+      std::printf("[PASS] Z3 W420 DirectSlotRecycle: zero_realloc=1 data_cap=%zu list_cap=%zu\n",
+                  Out1.DataCapacity, Out1.ListCapacity);
+      std::fflush(stdout);
+    }
+
+    M15Ctx->DestroyThread(M15Thr);
+    M15Ctx.reset();
+    S15Ctx->DestroyThread(S15Thr);
+    S15Ctx.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage15, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 
