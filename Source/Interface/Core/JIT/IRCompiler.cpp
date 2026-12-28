@@ -8415,7 +8415,6 @@ void SetActiveRepEntryFlagsBase(uint32_t LocalBase) noexcept;
 }
 #endif
 
-namespace FEXCore::CPU {
 namespace {
 thread_local CompilePhaseProfile* g_compile_phase_profile = nullptr;
 } // namespace
@@ -8427,7 +8426,6 @@ CompilePhaseProfile* ActiveCompilePhaseProfile() noexcept {
 void SetCompilePhaseProfile(CompilePhaseProfile* Profile) noexcept {
   g_compile_phase_profile = Profile;
 }
-} // namespace FEXCore::CPU
 
 Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF, std::optional<uint32_t> ThunkImport,
                                       const WasmSystemImports& SystemImports, IR::OpSize GuestAddressSize,
