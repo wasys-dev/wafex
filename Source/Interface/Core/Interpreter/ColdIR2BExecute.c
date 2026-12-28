@@ -4355,61 +4355,156 @@ static uint32_t exec_cir_records_fast(Cir3ShadowState *st,
                                       const uint8_t *rec,
                                       uint32_t count,
                                       const WafexColdIRMemOps *mem_ops) {
+  static const uint64_t kFastMasks[9] = {
+      0ULL, 0xffULL, 0xffffULL, 0ULL, 0xffffffffULL, 0ULL, 0ULL, 0ULL,
+      0xffffffffffffffffULL};
   uint64_t *const slots = st->slots;
-  uint32_t pending = st->pending_store_count;
-  void *const mem_ctx = mem_ops ? mem_ops->ctx : NULL;
-  int (*const read_fn)(void *, uint64_t, uint8_t, uint64_t *) = mem_ops ? mem_ops->read : NULL;
-  int (*const probe_fn)(void *, uint64_t, uint8_t) = mem_ops ? mem_ops->probe_write : NULL;
+  const uint8_t *const end = rec + (size_t)count * (size_t)WAFEX_CIR3_RECORD_BYTES;
 
-  for (uint32_t i = 0; i < count; ++i, rec += WAFEX_CIR3_RECORD_BYTES) {
+  for (; rec != end; rec += WAFEX_CIR3_RECORD_BYTES) {
     const uint8_t op = rec[0];
     const uint8_t width = rec[1];
-    const uint64_t mask = width_mask(width);
-    if (op == (uint8_t)WAFEX_CIR3_OP_CONST) {
-      slots[rec[2]] = read_u64_le(rec + 8) & mask;
-    } else if (op == (uint8_t)WAFEX_CIR3_OP_COPY) {
-      slots[rec[2]] = slots[rec[3]] & mask;
-    } else if (op == (uint8_t)WAFEX_CIR3_OP_ADD && (rec[5] & ~0x01u) == 0u) {
-      const uint64_t b = (rec[5] & 0x01u) ? read_u64_le(rec + 8) : slots[rec[4]];
-      slots[rec[2]] = (slots[rec[3]] + b) & mask;
-    } else if (op == (uint8_t)WAFEX_CIR3_OP_SUB && (rec[5] & ~0x01u) == 0u) {
-      const uint64_t b = (rec[5] & 0x01u) ? read_u64_le(rec + 8) : slots[rec[4]];
-      slots[rec[2]] = (slots[rec[3]] - b) & mask;
-    } else if (op == (uint8_t)WAFEX_CIR3_OP_NOT) {
-      slots[rec[2]] = (~slots[rec[3]]) & mask;
-    } else if (op == (uint8_t)WAFEX_CIR3_OP_LOAD) {
-      const uint8_t fm = rec[5];
-      const uint64_t ea = slots[rec[3]] + ((fm & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) ? read_u64_le(rec + 8) : 0u);
-      uint64_t raw = 0u;
-      if (pending == 0u) {
-        if (!is_canonical_same_page_ea(ea, width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
-        if (read_fn(mem_ctx, ea, width, &raw) != 0) return (uint32_t)WAFEX_CIR3_ERR_MEM_READ_FAULT;
-      } else {
-        st->pending_store_count = pending;
-        const uint32_t err = shadow_load_with_forward(st, ea, width, mem_ops, &raw);
-        if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+    switch (op) {
+      case WAFEX_CIR3_OP_CONST:
+        slots[rec[2]] = read_u64_le(rec + 8) & kFastMasks[width];
+        break;
+      case WAFEX_CIR3_OP_COPY:
+        slots[rec[2]] = slots[rec[3]] & kFastMasks[width];
+        break;
+      case WAFEX_CIR3_OP_NOT:
+        slots[rec[2]] = (~slots[rec[3]]) & kFastMasks[width];
+        break;
+      case WAFEX_CIR3_OP_ADD: {
+        const uint8_t fm = rec[5];
+        const uint64_t mask = kFastMasks[width];
+        const uint64_t a = slots[rec[3]] & mask;
+        const uint64_t b = ((fm & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) ? read_u64_le(rec + 8) : slots[rec[4]]) & mask;
+        const uint64_t res = (a + b) & mask;
+        if ((fm & ~0x01u) != 0u) {
+          const uint32_t sbit = (uint32_t)width * 8u - 1u;
+          if (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_NZCV) {
+            st->sf = (uint32_t)((res >> sbit) & 1u);
+            st->zf = (res == 0u) ? 1u : 0u;
+            st->cf = (res < a) ? 1u : 0u;
+            st->of = (uint32_t)((((~(a ^ b)) & (a ^ res)) >> sbit) & 1u);
+            st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_NZCV;
+          }
+          if (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_PF) {
+            const uint32_t old_pf = st->pf_raw;
+            st->pf_raw = (uint32_t)(res & 0xffu);
+            st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_PF;
+            if (!(fm & (uint8_t)WAFEX_CIR3_FM_WRITE_AF) && ((old_pf ^ st->pf_raw) & 0x10u) != 0u) {
+              st->af_raw = (st->af_raw ^ 0x10u) & 0x10u;
+              st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_AF;
+            }
+          }
+          if (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_AF) {
+            st->af_raw = (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_PF)
+                             ? (uint32_t)((a ^ b) & 0x10u)
+                             : (uint32_t)(((a ^ b ^ res) ^ st->pf_raw) & 0x10u);
+            st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_AF;
+          }
+          if (fm & (uint8_t)WAFEX_CIR3_FM_DISCARD_DST) break;
+        }
+        slots[rec[2]] = res;
+        break;
       }
-      slots[rec[2]] = (fm & (uint8_t)WAFEX_CIR3_FM_SIGN_EXTEND)
-                          ? sign_extend_val(raw, width)
-                          : (raw & mask);
-    } else if (op == (uint8_t)WAFEX_CIR3_OP_STORE) {
-      const uint64_t ea = slots[rec[3]] + ((rec[5] & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) ? read_u64_le(rec + 8) : 0u);
-      if (!is_canonical_same_page_ea(ea, width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
-      if (probe_fn(mem_ctx, ea, width) != 0) return (uint32_t)WAFEX_CIR3_ERR_MEM_PROBE_FAULT;
-      if (pending >= (uint32_t)WAFEX_CIR3_MAX_STORES) return (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
-      if (pending >= 1u && !read_fn) return (uint32_t)WAFEX_CIR3_ERR_NO_MEM_OPS;
-      st->store_ea[pending] = ea;
-      st->store_width[pending] = width;
-      st->store_val[pending] = slots[rec[4]] & mask;
-      ++pending;
-    } else {
-      st->pending_store_count = pending;
-      const uint32_t err = exec_cir3_record_slow(st, rec, mem_ops);
-      if (err != (uint32_t)WAFEX_CIR3_OK) return err;
-      pending = st->pending_store_count;
+      case WAFEX_CIR3_OP_SUB: {
+        const uint8_t fm = rec[5];
+        const uint64_t mask = kFastMasks[width];
+        const uint64_t a = slots[rec[3]] & mask;
+        const uint64_t b = ((fm & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) ? read_u64_le(rec + 8) : slots[rec[4]]) & mask;
+        const uint64_t res = (a - b) & mask;
+        if ((fm & ~0x01u) != 0u) {
+          const uint32_t sbit = (uint32_t)width * 8u - 1u;
+          if (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_NZCV) {
+            st->sf = (uint32_t)((res >> sbit) & 1u);
+            st->zf = (res == 0u) ? 1u : 0u;
+            st->cf = (a < b) ? 1u : 0u;
+            st->of = (uint32_t)((((a ^ b) & (a ^ res)) >> sbit) & 1u);
+            st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_NZCV;
+          }
+          if (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_PF) {
+            const uint32_t old_pf = st->pf_raw;
+            st->pf_raw = (uint32_t)(res & 0xffu);
+            st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_PF;
+            if (!(fm & (uint8_t)WAFEX_CIR3_FM_WRITE_AF) && ((old_pf ^ st->pf_raw) & 0x10u) != 0u) {
+              st->af_raw = (st->af_raw ^ 0x10u) & 0x10u;
+              st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_AF;
+            }
+          }
+          if (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_AF) {
+            st->af_raw = (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_PF)
+                             ? (uint32_t)((a ^ b) & 0x10u)
+                             : (uint32_t)(((a ^ b ^ res) ^ st->pf_raw) & 0x10u);
+            st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_AF;
+          }
+          if (fm & (uint8_t)WAFEX_CIR3_FM_DISCARD_DST) break;
+        }
+        slots[rec[2]] = res;
+        break;
+      }
+      case WAFEX_CIR3_OP_AND:
+      case WAFEX_CIR3_OP_OR:
+      case WAFEX_CIR3_OP_XOR: {
+        const uint8_t fm = rec[5];
+        const uint64_t mask = kFastMasks[width];
+        const uint64_t a = slots[rec[3]] & mask;
+        const uint64_t b = ((fm & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) ? read_u64_le(rec + 8) : slots[rec[4]]) & mask;
+        const uint64_t res = (op == (uint8_t)WAFEX_CIR3_OP_AND) ? (a & b)
+                           : (op == (uint8_t)WAFEX_CIR3_OP_OR)  ? (a | b) : (a ^ b);
+        if ((fm & ~0x01u) != 0u) {
+          if (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_NZCV) {
+            const uint32_t sbit = (uint32_t)width * 8u - 1u;
+            st->sf = (uint32_t)((res >> sbit) & 1u);
+            st->zf = (res == 0u) ? 1u : 0u;
+            st->cf = 0u; st->of = 0u; st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_NZCV;
+          }
+          if (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_PF) {
+            st->pf_raw = (uint32_t)(res & 0xffu);
+            st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_PF;
+          }
+          if (fm & (uint8_t)WAFEX_CIR3_FM_DISCARD_DST) break;
+        }
+        slots[rec[2]] = res;
+        break;
+      }
+      case WAFEX_CIR3_OP_LOAD: {
+        const uint8_t fm = rec[5];
+        const uint64_t ea = slots[rec[3]] + ((fm & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) ? read_u64_le(rec + 8) : 0u);
+        uint64_t raw = 0u;
+        if (st->pending_store_count == 0u) {
+          if (!is_canonical_same_page_ea(ea, width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
+          if (mem_ops->read(mem_ops->ctx, ea, width, &raw) != 0) return (uint32_t)WAFEX_CIR3_ERR_MEM_READ_FAULT;
+        } else {
+          const uint32_t err = shadow_load_with_forward(st, ea, width, mem_ops, &raw);
+          if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+        }
+        slots[rec[2]] = (fm & (uint8_t)WAFEX_CIR3_FM_SIGN_EXTEND)
+                            ? sign_extend_val(raw, width)
+                            : (raw & kFastMasks[width]);
+        break;
+      }
+      case WAFEX_CIR3_OP_STORE: {
+        const uint64_t ea = slots[rec[3]] + ((rec[5] & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) ? read_u64_le(rec + 8) : 0u);
+        if (!is_canonical_same_page_ea(ea, width)) return (uint32_t)WAFEX_CIR3_ERR_BAD_EA;
+        if (mem_ops->probe_write(mem_ops->ctx, ea, width) != 0) return (uint32_t)WAFEX_CIR3_ERR_MEM_PROBE_FAULT;
+        const uint32_t cnt = st->pending_store_count;
+        if (cnt >= (uint32_t)WAFEX_CIR3_MAX_STORES) return (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
+        if (cnt >= 1u && !mem_ops->read) return (uint32_t)WAFEX_CIR3_ERR_NO_MEM_OPS;
+        st->store_ea[cnt] = ea;
+        st->store_width[cnt] = width;
+        st->store_val[cnt] = slots[rec[4]] & kFastMasks[width];
+        st->pending_store_count = cnt + 1u;
+        break;
+      }
+      default: {
+        const uint32_t err = exec_cir3_record_slow(st, rec, mem_ops);
+        if (err != (uint32_t)WAFEX_CIR3_OK) return err;
+        break;
+      }
     }
   }
-  st->pending_store_count = pending;
   return (uint32_t)WAFEX_CIR3_OK;
 }
 
