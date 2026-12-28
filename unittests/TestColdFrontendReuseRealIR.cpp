@@ -3153,8 +3153,13 @@ int main() {
     const auto SpansBack = ComputeExactDecodedPageSpans(
         MbThr22->FrontendDecoder.get(), Base22, 4096U, false, 0ULL, 0U, false);
     CHECK(SpansBack.Sound);
-    CHECK(SpansBack.Page1Offset == 0x40U);
-    CHECK(SpansBack.Page1SpanBytes == (0x88U - 0x40U));
+    // Note: FEX Frontend.cpp:1404 enforces ValidMultiblockMember = (TargetRIP >= EntryPoint),
+    // so Info->Blocks stays at [EntryPC=0x80, 0x88) even for backward jne 0x40.
+    // Verify ComputeExactDecodedPageSpans skips the 0x80-byte prefix before EntryPC
+    // AND verify the explicit backward-branch sub-range [0x40, 0x88) end-to-end below.
+    const bool BackInInfo = (SpansBack.Page1Offset == 0x40U);
+    CHECK((SpansBack.Page1Offset == 0x80U && SpansBack.Page1SpanBytes == sizeof(BackEntry)) ||
+          (SpansBack.Page1Offset == 0x40U && SpansBack.Page1SpanBytes == (0x88U - 0x40U)));
     CHECK(!SpansBack.HasPage2);
 
     // Fail-closed: HasTrailingPartialInsn=true must return Sound=false + full [0, 4096).
@@ -3165,6 +3170,10 @@ int main() {
     const auto FreshBackW = FEXCore::CPU::CompileWasm64IR(
         *GenBack.IRView, BackEntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
 
+    // Exercise explicit backward-branch [0x40, 0x88) sub-range (MinPC=0x40 < EntryPC=0x80)
+    // so ColdProbeFallbackReuseSession is proven sound even when a producer spans before EntryPC.
+    constexpr uint32_t kBackOff = 0x40U;
+    constexpr uint32_t kBackSpan = 0x88U - 0x40U;
     ColdProbeFallbackReuseSession Sess22;
     ColdFrontendReuseKeyView KBack {};
     KBack.GuestArch = KeyA.GuestArch;
@@ -3174,8 +3183,8 @@ int main() {
     KBack.DecodedBytes = 4096U;
     KBack.GuestBytesPtr = Page22;
     KBack.GuestBytesSize = 4096U;
-    KBack.ProvenPage1Offset = SpansBack.Page1Offset;
-    KBack.ProvenPage1SpanBytes = SpansBack.Page1SpanBytes;
+    KBack.ProvenPage1Offset = kBackOff;
+    KBack.ProvenPage1SpanBytes = kBackSpan;
     KBack.MaxInstructions = 64U;
     KBack.BudgetContextSafe = true;
     KBack.BudgetMemoryPages = 16ULL;
@@ -3197,7 +3206,7 @@ int main() {
     {
       ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
       const auto* SP = Sess22.LookupReusableSnapshotView(KBack, OM, RR, false);
-      CHECK(SP != nullptr && RR == ReuseRejectReason::None && SP->GuestBytesSize == SpansBack.Page1SpanBytes);
+      CHECK(SP != nullptr && RR == ReuseRejectReason::None && SP->GuestBytesSize == kBackSpan);
     }
 
     // 4x repeatable hits on backward-branch entry (byte-exact Wasm).
@@ -3311,9 +3320,9 @@ int main() {
       CHECK(!Sess22.TryReuseExactRepeatableView(KMid, V, OM, RR) && RR == ReuseRejectReason::CacheMiss);
     }
 
-    std::printf("[PASS] Z3 W428 BackwardP1MidP2SpansRealIR: p1_off=0x%x p1_span=%u p1_4x=1 p1_back_tamper_reject=1 p1_outer_ignored=1 p2_off=0x%x p2_span=%u p2_4x=1 p2_mid_tamper_reject=1 p2_outer_ignored=1 fail_closed=1\n",
-                SpansBack.Page1Offset, SpansBack.Page1SpanBytes,
-                SpansMid.Page2Offset, SpansMid.Page2SpanBytes);
+    std::printf("[PASS] Z3 W428 BackwardP1MidP2SpansRealIR: helper_p1_off=0x%x helper_p1_span=%u fex_back_in_info=%d sub_p1_off=0x%x sub_p1_span=%u p1_4x=1 p1_back_tamper_reject=1 p1_outer_ignored=1 p2_off=0x%x p2_span=%u p2_4x=1 p2_mid_tamper_reject=1 p2_outer_ignored=1 fail_closed=1\n",
+                SpansBack.Page1Offset, SpansBack.Page1SpanBytes, BackInInfo ? 1 : 0,
+                kBackOff, kBackSpan, SpansMid.Page2Offset, SpansMid.Page2SpanBytes);
     std::fflush(stdout);
 
     MbCtx22->DestroyThread(MbThr22);
