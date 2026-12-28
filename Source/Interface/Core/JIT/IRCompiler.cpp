@@ -13984,9 +13984,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           continue;
         }
         if (Split) {
-          const bool CondHOk = !BlockDeferredCondTails[H].has_value() ||
+          const bool CondHOk = H >= BlockDeferredCondTails.size() || !BlockDeferredCondTails[H].has_value() ||
                                HInfo->LastMemIdx < BlockDeferredCondTails[H]->TriggerIdx;
-          const bool CondB1Ok = !BlockDeferredCondTails[H + 1].has_value() ||
+          const bool CondB1Ok = H + 1 >= BlockDeferredCondTails.size() || !BlockDeferredCondTails[H + 1].has_value() ||
                                 B1Info->LastMemIdx < BlockDeferredCondTails[H + 1]->TriggerIdx;
           if (CondHOk && CondB1Ok) {
             MruPlans[H] = ZeroCallMruLoopPlan {

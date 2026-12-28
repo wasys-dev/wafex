@@ -687,20 +687,26 @@ int main() {
         Total.IrFnCtorOnlyNs / 1e6, Total.IrDefUseNs / 1e6, Total.IrBudgetEmitNs / 1e6, Total.IrRestoreRestNs / 1e6,
         Total.IrFlagsLiveNs / 1e6, Total.IrDefCondTablesNs / 1e6, Total.IrTempGprLiveNs / 1e6,
         Total.IrDeadFlagRmwNs / 1e6, Total.IrLiveAfterExtNs / 1e6);
+    std::fflush(stdout);
 
     // Z2 W508: True multi-block (Blocks.size() >= 3) host profile coverage.
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    std::fprintf(stderr, "MB_INIT_BEGIN\n");
     {
       Wafex::GuestIR::GuestIRCompiler MBCompiler;
+      std::fprintf(stderr, "MB_INIT_OK\n");
       FEXCore::CPU::CompilePhaseProfile MBTotal {};
       for (const auto& C : kCases) {
         const uint64_t MBPC = C.BasePC + 0x100000ULL;
         FEXCore::CPU::CompilePhaseProfile CaseP {};
+        std::fprintf(stderr, "MB_WARM %s\n", C.Name);
         const auto W = MBCompiler.CompileRegion(
             FEXCore::GuestArch::X86_64, C.Code, C.Size, MBPC, MBPC, 64u,
             false, 4, /*EnableTailChaining=*/true, {},
             Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
             /*EnableMultiblock=*/true);
+        std::fprintf(stderr, "MB_WARM_DONE %s ok=%d blk=%u insn=%u\n", C.Name, (int)W.Success,
+                     W.Telemetry.PostBlockCount, W.DecodedInstructions);
         CHECK(W.Success && W.DecodedInstructions > 0u);
         FEXCore::CPU::SetCompilePhaseProfile(&CaseP);
         const uint64_t W0 = FEXCore::CPU::PhaseProfileNowNs();
