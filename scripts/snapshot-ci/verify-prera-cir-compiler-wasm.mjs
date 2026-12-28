@@ -397,19 +397,29 @@ try {
   assert(afterInv.block && WebAssembly.validate(afterInv.block));
   assert.equal(stat(STAT_REUSE_HITS), 0, "invalidated entry must not hit reuse");
 
-  // 4a-indirect-call. Z3 W416/W417 indirect BranchHint::Call (call *%rax) and ret imm16
-  //                   WafexProbeReadOnlyColdSnapshot(32) -> WafexCompileSnapshot(64, mb+tc+bp)
-  //                   MUST HIT reuse (bit-exact Wasm, zero second decode/RA).
-  //                   Note: call *disp(%rip) pairs OP_WASMLOADMEMTSO + OP_PUSH so SnapshotLimit
-  //                   isolates it to MaxInstructions=1 in memory_snapshot() mode (stores=0, hits=0).
-  //                   Direct `call rel32` MUST remain skipped (stores=0, skipped>=1, hits=0).
+  // 4a-indirect-call. Z3 W420 soundness lock:
+  //                   - `ret $8` and indirect `jmp *%rax` (with live fallthrough continuation
+  //                     bytes!) MUST HIT 32->64 reuse (bit-exact Wasm, zero second decode/RA).
+  //                   - `call *%rax` (with live fallthrough bytes `mov eax,42; add rax,1; ret`),
+  //                     `call *disp(%rip)`, and direct `call rel32` MUST ALL be rejected!
   const IND_CALL_REG_CODE = Uint8Array.from([
-    0x0f, 0x31,       // rdtsc (declines Pre-RA cleanly, keeps indirect call live)
-    0xff, 0xd0,       // call *%rax
+    0x0f, 0x31,                         // rdtsc (declines Pre-RA cleanly)
+    0xff, 0xd0,                         // call *%rax
+    0xb8, 0x2a, 0x00, 0x00, 0x00,       // mov eax, 42 (live fallthrough continuation!)
+    0x48, 0x83, 0xc0, 0x01,             // add rax, 1
+    0xc3,                               // ret
   ]);
   const RET_IMM16_CODE = Uint8Array.from([
-    0x0f, 0x31,             // rdtsc (declines Pre-RA cleanly)
-    0xc2, 0x08, 0x00,       // ret $8
+    0x0f, 0x31,                         // rdtsc (declines Pre-RA cleanly)
+    0xc2, 0x08, 0x00,                   // ret $8
+    0xb8, 0x2a, 0x00, 0x00, 0x00,       // mov eax, 42 (dead after ret)
+    0xc3,                               // ret
+  ]);
+  const IND_JMP_REG_CODE = Uint8Array.from([
+    0x0f, 0x31,                         // rdtsc (declines Pre-RA cleanly)
+    0xff, 0xe0,                         // jmp *%rax
+    0xb8, 0x2a, 0x00, 0x00, 0x00,       // mov eax, 42 (dead after indirect jmp)
+    0xc3,                               // ret
   ]);
   const IND_CALL_RIP_CODE = Uint8Array.from([
     0x0f, 0x31,                         // rdtsc (declines Pre-RA cleanly)
@@ -420,14 +430,14 @@ try {
     0xe8, 0x00, 0x20, 0x00, 0x00,       // call +0x2000 (out-of-page direct call!)
   ]);
   compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
-  const baseIndCallReg = compiler.compile(0x407000n, IND_CALL_REG_CODE, 64, 8192, {
-    multiblock: true, tailChaining: true, branchPage: true,
-  });
   const baseRetImm16 = compiler.compile(0x407100n, RET_IMM16_CODE, 64, 8192, {
     multiblock: true, tailChaining: true, branchPage: true,
   });
-  assert(baseIndCallReg.block && WebAssembly.validate(baseIndCallReg.block));
+  const baseIndJmpReg = compiler.compile(0x407180n, IND_JMP_REG_CODE, 64, 8192, {
+    multiblock: true, tailChaining: true, branchPage: true,
+  });
   assert(baseRetImm16.block && WebAssembly.validate(baseRetImm16.block));
+  assert(baseIndJmpReg.block && WebAssembly.validate(baseIndJmpReg.block));
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
 
   compiler.preRAColdControl(CTRL_RESET, 0n);
@@ -435,14 +445,13 @@ try {
     coldTrial: true, coldProbe: true, coldReadOnly: true,
   });
   assert.equal(pIndReg.coldDeclined, true);
-  assert.equal(stat(STAT_REUSE_STORES), 1, "indirect call *%rax must be eligible");
+  assert.equal(stat(STAT_REUSE_STORES), 0, "indirect call *%rax with live fallthrough must be rejected (Z3 W420)");
+  assert(stat(STAT_REUSE_SKIPPED_INELIGIBLE) >= 1, "expected indirect call *%rax skipped");
   const rIndReg = compiler.compile(0x407000n, IND_CALL_REG_CODE, 64, 8192, {
     multiblock: true, tailChaining: true, branchPage: true,
   });
-  assert.equal(Buffer.compare(rIndReg.block, baseIndCallReg.block), 0, "indirect call *%rax reused Wasm must match baseline");
-  assert.equal(stat(STAT_REUSE_HITS), 1, "indirect call *%rax 32->64 must hit reuse");
-  assert.equal(stat(STAT_TOTAL_DECODES), 1);
-  assert.equal(stat(STAT_TOTAL_RA_RUNS), 1);
+  assert(rIndReg.block && WebAssembly.validate(rIndReg.block));
+  assert.equal(stat(STAT_REUSE_HITS), 0, "indirect call *%rax must NOT hit 64-insn reuse");
 
   compiler.preRAColdControl(CTRL_RESET, 0n);
   const pRetImm16 = compiler.compile(0x407100n, RET_IMM16_CODE, 32, 8192, {
@@ -455,6 +464,20 @@ try {
   });
   assert.equal(Buffer.compare(rRetImm16.block, baseRetImm16.block), 0, "ret imm16 reused Wasm must match baseline");
   assert.equal(stat(STAT_REUSE_HITS), 1, "ret imm16 32->64 must hit reuse");
+  assert.equal(stat(STAT_TOTAL_DECODES), 1);
+  assert.equal(stat(STAT_TOTAL_RA_RUNS), 1);
+
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  const pIndJmp = compiler.compile(0x407180n, IND_JMP_REG_CODE, 32, 8192, {
+    coldTrial: true, coldProbe: true, coldReadOnly: true,
+  });
+  assert.equal(pIndJmp.coldDeclined, true);
+  assert.equal(stat(STAT_REUSE_STORES), 1, "indirect jmp *%rax must be eligible");
+  const rIndJmp = compiler.compile(0x407180n, IND_JMP_REG_CODE, 64, 8192, {
+    multiblock: true, tailChaining: true, branchPage: true,
+  });
+  assert.equal(Buffer.compare(rIndJmp.block, baseIndJmpReg.block), 0, "indirect jmp *%rax reused Wasm must match baseline");
+  assert.equal(stat(STAT_REUSE_HITS), 1, "indirect jmp *%rax 32->64 must hit reuse");
   assert.equal(stat(STAT_TOTAL_DECODES), 1);
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 1);
 
@@ -507,7 +530,7 @@ try {
   console.log(`JIT_LINKED_BENCH blocks=${BENCH_ITERS} total_ms=${benchMs.toFixed(1)} avg_ms=${(benchMs / BENCH_ITERS).toFixed(3)}`);
 
   console.log(
-    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 ro_budget_32_to_64=1 eligible_filter_no_evict=1 cutoff_32_reject=1 indirect_call_32_to_64=1 direct_call_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec} prera_xmm_exec=${preraXmmExec}`
+    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 ro_budget_32_to_64=1 eligible_filter_no_evict=1 cutoff_32_reject=1 indirect_call_reject=1 indirect_jmp_32_to_64=1 ret_imm16_32_to_64=1 direct_call_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec} prera_xmm_exec=${preraXmmExec}`
   );
 } finally {
   compiler.close();
