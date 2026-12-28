@@ -4466,7 +4466,7 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolSince(
 }
 
 bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
-    const PortableBatchHeader& BH,
+    uint32_t EntryCount,
     const uint8_t* PayloadData,
     size_t PayloadSize,
     size_t* OutImportedCount,
@@ -4508,7 +4508,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
     Blobs[B] = {Ptr, Len, Hash};
   }
   const size_t EntriesStartOff = Off;
-  std::vector<uint8_t> Pass1Masks(BH.EntryCount, CapturedIRListSnapshot::kRebindMaskNone);
+  std::vector<uint8_t> Pass1Masks(EntryCount, CapturedIRListSnapshot::kRebindMaskNone);
   alignas(16) uint8_t StackData[2048];
   alignas(16) uint8_t StackList[2048];
   CapturedIRListSnapshot::AlignedBuffer HeapData;
@@ -4517,7 +4517,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
   size_t HeapListCap = 0U;
 
   // Pass 1: validate ALL entries atomically BEFORE mutating *this.
-  for (uint32_t I = 0U; I < BH.EntryCount; ++I) {
+  for (uint32_t I = 0U; I < EntryCount; ++I) {
     if (PayloadSize - Off < sizeof(PortableEntryHeader) + 16U) {
       return false;
     }
@@ -4670,7 +4670,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
     LocalPool[B] = AcquireGuestBlob(Blobs[B].Ptr, Blobs[B].Len, Blobs[B].Hash);
   }
   Off = EntriesStartOff;
-  for (uint32_t I = 0U; I < BH.EntryCount; ++I) {
+  for (uint32_t I = 0U; I < EntryCount; ++I) {
     PortableEntryHeader EH {};
     std::memcpy(&EH, PayloadData + Off, sizeof(EH)); Off += sizeof(EH);
     uint32_t P1Id = kInvalidSlotIdx, P2Id = kInvalidSlotIdx, IRWireLen = 0U;
@@ -4899,17 +4899,16 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
           Slots_[Target].PrefixTier = Tier;
           ++TierCounts_[Tier]; ActiveLenClasses_ |= static_cast<uint8_t>(1U << Tier);
           if (Tier >= 1U) {
-            const uint32_t PBytes = TierPrefixBytes(Tier);
-            Slots_[Target].Prefix4Bytes = PBytes;
-            const uint64_t RawP = RawTierHash(EPtr, PBytes);
-            Slots_[Target].RawPrefixHash = RawP;
-            Slots_[Target].Prefix4Hash = ComputeTieredPrefixHash(Dst.Key, EPtr, PBytes);
-            if (Tier == 3U) { Bloom16KSet(RawPrefix16Bloom_, RawP); }
+            const uint64_t PHash = HashPrefixBytes64(EPtr, TierPrefixLen(Tier));
+            Slots_[Target].RawPrefixHash = PHash;
+            Slots_[Target].Prefix4Bytes = PackPrefix4(EPtr, 4U);
+            Slots_[Target].Prefix4Hash = ComputeTierPrefixModeHash(Tier, PHash, Dst.Key);
+            if (Tier == 3U) { Bloom16KSet(RawPrefix16Bloom_, PHash); }
             else if (Tier == 2U) {
-              const uint32_t R8 = static_cast<uint32_t>((RawP >> 52) & 4095U);
+              const uint32_t R8 = static_cast<uint32_t>((PHash >> 52) & 4095U);
               RawPrefix8Bloom_[R8 >> 6] |= (1ULL << (R8 & 63U));
             } else {
-              const uint32_t R4 = static_cast<uint32_t>((RawP >> 52) & 4095U);
+              const uint32_t R4 = static_cast<uint32_t>((PHash >> 52) & 4095U);
               RawPrefix4Bloom_[R4 >> 6] |= (1ULL << (R4 & 63U));
             }
             Bloom16KSet(Prefix4Bloom_, Slots_[Target].Prefix4Hash);
@@ -4920,12 +4919,25 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
         }
       }
     }
+    Dst.MetaView.DecodedInstructions = S.DecodedInstructions;
+    Dst.MetaView.DecodedBytes = S.DecodedBytes;
+    Dst.MetaView.ExactExceptionBoundaryPC = S.ExactExceptionBoundaryPC;
+    Dst.MetaView.PageAuthFlags = S.PageAuthFlags;
+    Dst.MetaView.HasTrailingPartialInsn = S.HasTrailingPartialInsn;
+    Dst.MetaView.WasPostRA = S.WasPostRA;
+    Dst.MetaView.MultiblockClosed = S.MultiblockClosed;
+    Dst.MetaView.ProducerMaxInstructions = S.ProducerMaxInstructions;
+    Dst.MetaView.Payload.clear();
+
     EnsureIndexCapacity();
-    if (ReplacingExisting) { IndexErase(Target, OldEntryPC); }
-    IndexInsert(Target);
-    if (Slots_[Target].PCRebindable) { ContentIndexInsert(Target); }
-    if (Slots_[Target].PCRebindablePIE && Slots_[Target].PrefixTier >= 1U) {
-      Prefix4IndexInsert(Target);
+    if (!ReplacingExisting) {
+      IndexInsert(Target);
+    } else {
+      if (Slots_[Target].PCRebindable) { ContentIndexInsert(Target); }
+      if ((Slots_[Target].PCRebindable || Slots_[Target].PCRebindablePIE) &&
+          Slots_[Target].PrefixTier >= 1U) {
+        Prefix4IndexInsert(Target);
+      }
     }
     if (Evicted || PageShapeChanged) {
       const size_t RefreshThresh = (MaxEntries_ / 2U > 64U) ? (MaxEntries_ / 2U) : 64U;
@@ -4940,7 +4952,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
     ReleaseGuestBlob(LocalPool[B]);
   }
   if (OutImportedCount) {
-    *OutImportedCount = static_cast<size_t>(BH.EntryCount);
+    *OutImportedCount = static_cast<size_t>(EntryCount);
   }
   return true;
 }
@@ -4985,7 +4997,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
   }
   if (BH.Flags == kPortableFlagBlobPool) {
     return ImportBatchBlobPool(
-        BH, Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes),
+        BH.EntryCount, Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes),
         OutImportedCount, OverrideSessionId);
   }
 

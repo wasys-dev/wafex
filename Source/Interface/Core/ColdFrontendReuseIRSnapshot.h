@@ -666,7 +666,7 @@ private:
   void ReleaseGuestBlob(uint32_t& Idx) noexcept;
   [[nodiscard]] const uint8_t* SlotP1Ptr(const SlotNode& N) const noexcept;
   [[nodiscard]] const uint8_t* SlotP2Ptr(const SlotNode& N) const noexcept;
-  [[nodiscard]] bool ImportBatchBlobPool(const PortableBatchHeader& BH,
+  [[nodiscard]] bool ImportBatchBlobPool(uint32_t EntryCount,
                                          const uint8_t* PayloadData,
                                          size_t PayloadSize,
                                          size_t* OutImportedCount,
