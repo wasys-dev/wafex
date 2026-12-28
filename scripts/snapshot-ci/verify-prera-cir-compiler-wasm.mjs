@@ -126,6 +126,7 @@ const STAT_COLD_IR_GEN = 12;
 const STAT_IMMEDIATE_HANDOFF_HITS = 13;
 const STAT_DIFF_PC_HITS = 14;
 const STAT_DIFF_PC_REJECTS = 15;
+const STAT_DIFF_PC_PAGE_CROSS_REJECTS = 16;
 
 // Verified real x86-64 guest sequences:
 //   HIT:     mov %rdi, %rax; mov %rsi, %rcx; jmp +0x20 (v1 Pre-RA CIR3 hit, no flags)
@@ -778,6 +779,18 @@ try {
         0xc3,                                                       // ret
       ]),
     },
+    {
+      name: "rip_rel_load",
+      code: Uint8Array.from([0x8b, 0x05, 0x10, 0x00, 0x00, 0x00, 0xc3]), // mov eax, [rip+0x10]; ret
+    },
+    {
+      name: "rip_rel_lea",
+      code: Uint8Array.from([0x48, 0x8d, 0x05, 0x10, 0x00, 0x00, 0x00, 0xc3]), // lea rax, [rip+0x10]; ret
+    },
+    {
+      name: "call_rel32_64",
+      code: Uint8Array.from([0xe8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0xc3]), // call +1; ret; ret (same-page)
+    },
   ];
   const ASLR_BASES = [0x700000n, 0x800000n, 0x900000n, 0xa00000n];
   const compileDiffWorkload = (flags) => {
@@ -815,8 +828,20 @@ try {
     `expected >=${DIFF_PC_FUNCS.length * (ASLR_BASES.length - 1)} diff_pc_hits, got ${dpOn19.diffHits}`);
   assert(dpOn19.decodes < dpOff.decodes, `expected on19_decode (${dpOn19.decodes}) < off_decode (${dpOff.decodes})`);
   assert(dpOn19.ra < dpOff.ra, `expected on19_ra (${dpOn19.ra}) < off_ra (${dpOff.ra})`);
+  // Adversarial 0xFF8 page-boundary crossing trap: pure_alu (11 B) cached intra-page
+  // must NOT match an 8 B slice ending at the 4 KiB page boundary 0x801000.
+  const pcRejBefore = stat(STAT_DIFF_PC_PAGE_CROSS_REJECTS);
+  const diffHitsBefore = stat(STAT_DIFF_PC_HITS);
+  const crossRes = compiler.compile(0x800ff8n, DIFF_PC_FUNCS[0].code.slice(0, 8), 64, 8192, {
+    multiblock: true, tailChaining: true, branchPage: true,
+  });
+  assert(crossRes.needBranchPage !== undefined || crossRes.needPage !== undefined || crossRes.block,
+    "0xFF8 page-cross compile must return safely");
+  const pcCrossRej = stat(STAT_DIFF_PC_PAGE_CROSS_REJECTS) - pcRejBefore;
+  assert(stat(STAT_DIFF_PC_HITS) === diffHitsBefore, "0xFF8 page-cross must NOT hit diff-PC reuse");
+  assert(pcCrossRej >= 1, `expected DiffPCPageCrossRejects >= 1 on 0xFF8 trap, got ${pcCrossRej}`);
   console.log(
-    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
+    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 exact64_call_ok=1 page_cross_reject=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
   );
   // Restore mode=3 clean state for subsequent checks.
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);

@@ -903,6 +903,7 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   case 13u: return cur.ImmediateHandoffHits - pre_ra_stats_base.ImmediateHandoffHits;
   case 14u: return cur.DiffPCHits - pre_ra_stats_base.DiffPCHits;
   case 15u: return cur.DiffPCRejects - pre_ra_stats_base.DiffPCRejects;
+  case 16u: return cur.DiffPCPageCrossRejects - pre_ra_stats_base.DiffPCPageCrossRejects;
   default: return 0u;
   }
 }

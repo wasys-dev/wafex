@@ -241,6 +241,18 @@ struct ColdProbeFallbackStats {
   uint64_t DiffPCHits {0};
   uint64_t DiffPCMisses {0};
   uint64_t DiffPCRejects {0};
+  uint64_t DiffPCPageCrossRejects {0};
+  uint64_t DiffPCBlindPrefixMisses {0};
+};
+
+// Policy controlling which structurally proven PC-relative shapes are allowed
+// during different-PC frontend IR rebinding. Defaults preserve strict W436
+// conservatism; PIE exact-mode callers may opt into RIP-relative data refs
+// and exact 64->64 MultiBlockJIT call rel32 (NEVER 32->64 BudgetProof CALL).
+struct FrontendPCRebindPolicy {
+  bool AllowRipRelativeData {false};
+  bool AllowExact64Call {false};
+  bool AllowSyscall {false};
 };
 
 // Fail-closed structural PC-rebindability analysis & transform for
@@ -285,6 +297,11 @@ struct FrontendPCRebindReport {
     uint64_t ExpectedEntryPC = 0ULL,
     bool AllowRipRelativeData = false) noexcept;
 
+[[nodiscard]] FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
+    const FEXCore::IR::IRListView& IRView,
+    uint64_t ExpectedEntryPC,
+    const FrontendPCRebindPolicy& Policy) noexcept;
+
 [[nodiscard]] bool TryRebindFrontendIRToPC(
     const CapturedIRListSnapshot& Source,
     uint64_t SourceEntryPC,
@@ -292,6 +309,14 @@ struct FrontendPCRebindReport {
     CapturedIRListSnapshot& OutRebound,
     FrontendPCRebindReport* OutReport = nullptr,
     bool AllowRipRelativeData = false);
+
+[[nodiscard]] bool TryRebindFrontendIRToPCWithPolicy(
+    const CapturedIRListSnapshot& Source,
+    uint64_t SourceEntryPC,
+    uint64_t TargetEntryPC,
+    const FrontendPCRebindPolicy& Policy,
+    CapturedIRListSnapshot& OutRebound,
+    FrontendPCRebindReport* OutReport = nullptr);
 
 // Producer/consumer helper coupling ColdFrontendReuseCache with deep-copied
 // CapturedIRListSnapshot for immediate cold-probe-decline -> JIT-fallback reuse.
@@ -376,8 +401,20 @@ public:
       const ColdFrontendReuseKeyView& QueryKey,
       CapturedIRListSnapshot& OutRebound,
       ColdFrontendSnapshotMeta& OutMeta,
-      ReuseRejectReason& OutReason);
+      ReuseRejectReason& OutReason,
+      const FrontendPCRebindPolicy* Policy = nullptr);
+  // O(1) SpanLen-free blind lookup for pre-decode callers (e.g., GuestIRCompiler):
+  // uses a 4096-bit Prefix4Bloom_ + Prefix4Index_ (and 256-bit first-byte mask
+  // for <4-byte entries) for zero-alloc fast miss, enforces strict 4 KiB
+  // page-boundary crossing soundness, and verifies full guest bytes verbatim.
+  [[nodiscard]] bool TryReuseByContentBlindDifferentPCView(
+      const ColdFrontendReuseKeyView& QueryKey,
+      CapturedIRListSnapshot& OutRebound,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason,
+      const FrontendPCRebindPolicy* Policy = nullptr);
   [[nodiscard]] size_t ContentIndexTableSize() const noexcept { return ContentIndex_.size(); }
+  [[nodiscard]] size_t PrefixIndexTableSize() const noexcept { return Prefix4Index_.size(); }
 
   size_t InvalidateAll() noexcept;
   size_t InvalidateByPC(uint64_t PC) noexcept;
@@ -474,12 +511,17 @@ private:
     bool Page1SpanSliced {false};
     bool Page2SpanSliced {false};
     bool PCRebindable {false};
+    bool PCRebindablePIE {false};
     uint32_t Page1SpanOffset {0};
     uint32_t Page2SpanOffset {0};
     uint64_t InsertSeq {0};
     uint64_t BytesHash {0};
     uint64_t Page2BytesHash {0};
     uint64_t ContentHash {0};
+    uint64_t Prefix4Hash {0};
+    uint32_t Prefix4Bytes {0};
+    uint8_t EntryByteLen {0}; // min(PostBytes, 4) for blind lookup fast filter.
+    uint8_t FirstByte {0};
     DirectSlot Data {};
   };
   static constexpr uint32_t kMaxEvictScan = 4U;
@@ -497,6 +539,9 @@ private:
   void IndexErase(uint32_t SlotIdx, uint64_t OldEntryPC) noexcept;
   void ContentIndexInsert(uint32_t SlotIdx) noexcept;
   void ContentIndexErase(uint32_t SlotIdx, uint64_t OldContentHash) noexcept;
+  void Prefix4IndexInsert(uint32_t SlotIdx) noexcept;
+  void Prefix4IndexErase(uint32_t SlotIdx, uint64_t OldPrefix4Hash) noexcept;
+  void RebuildPrefixFilters() noexcept;
   void UnlinkActive(uint32_t Idx) noexcept;
   void PushFrontActive(uint32_t Idx) noexcept;
   void MoveToFront(uint32_t Idx) noexcept;
@@ -523,10 +568,14 @@ private:
   bool StoreOnlyBudgetProofEligible_ {false};
   uint64_t PcBloom_[64] {};          // 4096-bit PC bloom filter.
   uint64_t PageBloom_[4] {};         // 256-bit 4 KiB page bloom filter.
+  uint64_t Prefix4Bloom_[64] {};     // 4096-bit 4-byte prefix bloom filter for blind diff-PC miss.
+  uint64_t ShortFirstByteMask_[4] {}; // 256-bit first-byte filter for <4-byte rebindable entries.
+  uint32_t ShortRebindableCount_ {0};
   bool PageBloomSaturated_ {false};
   std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).
   std::vector<uint32_t> PcIndex_ {}; // Flat power-of-2 open-addressed EntryPC index.
   std::vector<uint32_t> ContentIndex_ {}; // Secondary (BytesHash+Span+Mode) index for PC-rebindable entries.
+  std::vector<uint32_t> Prefix4Index_ {}; // Secondary O(1) 4-byte prefix index for blind diff-PC lookup.
   uint32_t Head_ {kInvalidSlotIdx};  // MRU
   uint32_t Tail_ {kInvalidSlotIdx};  // LRU
   uint32_t FreeHead_ {kInvalidSlotIdx};

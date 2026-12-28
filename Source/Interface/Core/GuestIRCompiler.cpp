@@ -1967,8 +1967,12 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         }
       }
       if (!GotRepeatable && Impl_->ReuseDiffPCFrontendReuse && EnableMultiblock) {
-        GotSnap = Impl_->ReuseSession->TryReuseByContentDifferentPCView(
-            ReuseView, Snap, OutMeta, Reason);
+        const FrontendPCRebindPolicy PiePol{
+            /*AllowRipRelativeData=*/true,
+            /*AllowExact64Call=*/true,
+            /*AllowSyscall=*/false};
+        GotSnap = Impl_->ReuseSession->TryReuseByContentBlindDifferentPCView(
+            ReuseView, Snap, OutMeta, Reason, &PiePol);
       }
     } else {
       ColdFrontendReuseKey LegacyKey {};
