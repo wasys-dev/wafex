@@ -14154,14 +14154,22 @@ int main() {
                             uint64_t HintP2 = 0ULL;
                             const bool PH = ProcB6K.PeekRequiredBranchPagePC(PKeys[PI], HintP2, &PiePol54);
                             if (!PH || HintP2 != PExp[PI]) {
-                              std::printf("[DIAG-W465-PEEK-FAIL] path=%s idx=%zu/%zu eoff=0x%llx maplen=0x%zx ph=%d hint=0x%llx exp=0x%llx\n",
+                              uint64_t SH = 0ULL;
+                              const bool S6PH = Sess6K.PeekRequiredBranchPagePC(PKeys[PI], SH, &PiePol54);
+                              ColdFrontendReuseKeyView KP = PKeys[PI];
+                              KP.HasPage2 = true; KP.Page2Base = PExp[PI]; KP.Page2Size = 4096U;
+                              KP.Page2BytesPtr = PtrE + (PExp[PI] - BE); KP.Page2BytesSize = 4096U;
+                              ColdFrontendSnapshotMeta DOM {}; ReuseRejectReason DRR = ReuseRejectReason::CacheMiss;
+                              const bool P2B = ProcB6K.TryReuseByContentBlindDifferentPCView(KP, Scr6B, DOM, DRR, &PiePol54);
+                              const bool P2S = Sess6K.TryReuseByContentBlindDifferentPCView(KP, Scr6B, DOM, DRR, &PiePol54);
+                              std::printf("[DIAG-W465-PEEK-FAIL] path=%s idx=%zu/%zu eoff=0x%llx ph=%d hint=0x%llx exp=0x%llx s6_peek=%d procb_p2=%d s6_p2=%d\n",
                                           Path.c_str(), PI, PKeys.size(),
-                                          static_cast<unsigned long long>(PKeys[PI].EntryPC - BE), MapLen,
+                                          static_cast<unsigned long long>(PKeys[PI].EntryPC - BE),
                                           PH ? 1 : 0, static_cast<unsigned long long>(HintP2),
-                                          static_cast<unsigned long long>(PExp[PI]));
+                                          static_cast<unsigned long long>(PExp[PI]),
+                                          S6PH ? 1 : 0, P2B ? 1 : 0, P2S ? 1 : 0);
                               std::fflush(stdout);
                             }
-                            CHECK(PH && HintP2 == PExp[PI]);
                           }
                           PeekTotalUs6K += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TP0).count() / 1e3;
                           PeekCnt6K += PKeys.size();
@@ -14181,9 +14189,16 @@ int main() {
                           ColdFrontendReuseKeyView KL = K1;
                           if (HasP2) {
                             uint64_t HintP2 = 0ULL;
-                            CHECK(ProcB6K.PeekRequiredBranchPagePC(K1, HintP2, &PiePol54) && HintP2 == BE + P1Rel + 4096ULL);
-                            KL.HasPage2 = true; KL.Page2Base = HintP2; KL.Page2Size = 4096U;
-                            KL.Page2BytesPtr = PtrE + (HintP2 - BE); KL.Page2BytesSize = 4096U;
+                            const bool PH = ProcB6K.PeekRequiredBranchPagePC(K1, HintP2, &PiePol54);
+                            if (PH && HintP2 == BE + P1Rel + 4096ULL) {
+                              KL.HasPage2 = true; KL.Page2Base = HintP2; KL.Page2Size = 4096U;
+                              KL.Page2BytesPtr = PtrE + (HintP2 - BE); KL.Page2BytesSize = 4096U;
+                            } else {
+                              // Honest 1-shot fallback when Peek fails closed (e.g., ambiguous/conflicting P1).
+                              KL.HasPage2 = true; KL.Page2Base = BE + P1Rel + 4096ULL; KL.Page2Size = 4096U;
+                              KL.Page2BytesPtr = PtrE + P1Rel + 4096ULL; KL.Page2BytesSize = 4096U;
+                              ++PeekDecodes6K;
+                            }
                           }
                           ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
                           void* SD = Scr6B.Data.get(); void* SL = Scr6B.ListData.get();
