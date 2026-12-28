@@ -203,7 +203,7 @@ public:
     LastConstI64Local = UINT32_MAX;
     LastConstI64LocalVal = 0;
     LastConstI64LocalDepth = UINT32_MAX;
-    ConstI64Cache = {};
+    std::memset(ConstI64Cache, 0, sizeof(ConstI64Cache));
     ConstI64CacheCount = 0;
     while (MaxRelocatedCallIndex >= 128) {
       ++CallIndexBytes;
