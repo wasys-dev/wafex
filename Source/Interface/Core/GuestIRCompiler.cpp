@@ -34,6 +34,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 
 #include "Interface/IR/WasmPasses.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <optional>
