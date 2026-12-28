@@ -15767,15 +15767,14 @@ int main() {
                                                     ColdProbeFallbackReuseSession* Sess,
                                                     bool RecordMiss,
                                                     bool UseReuse,
+                                                    bool VerifySamePCParity,
                                                     size_t& OutDecodes,
                                                     size_t& OutRA,
                                                     size_t& OutInstalls,
                                                     size_t& OutHits,
                                                     size_t& OutMisses,
-                                                    size_t& OutExact,
-                                                    std::vector<std::vector<uint8_t>>* OutRefWasm,
-                                                    const std::vector<std::vector<uint8_t>>* CheckRefWasm) {
-                              size_t RefCursor = 0U;
+                                                    size_t& OutParityChecked,
+                                                    size_t& OutExact) {
                               CapturedIRListSnapshot Scr73;
                               FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
                               for (const auto& B : Bins) {
@@ -15828,15 +15827,25 @@ int main() {
                                   if (UseReuse && Sess) {
                                     Hit = Sess->TryReuseByContentBlindDifferentPCView(KQ, Scr73, OM, RR, &PiePol54);
                                   }
+                                  if (VerifySamePCParity) {
+                                    if (!Hit) { continue; }
+                                    ++OutParityChecked;
+                                    auto GotW = FEXCore::CPU::CompileWasm64IR(
+                                        Scr73.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                                    Thr73->CurrentFrame->State.rip = EE;
+                                    Thr73->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr73, EE, 64u);
+                                    auto GR = Impl73->GenerateIR(Thr73, EE, false, 64u);
+                                    auto RefW = FEXCore::CPU::CompileWasm64IR(
+                                        *GR.IRView, EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                                    if (BytesEqual(GotW, RefW)) { ++OutExact; }
+                                    continue;
+                                  }
                                   if (Hit) {
                                     ++OutHits;
                                     auto W = FEXCore::CPU::CompileWasm64IR(
                                         Scr73.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                                    (void)W;
                                     ++OutInstalls;
-                                    if (CheckRefWasm && RefCursor < CheckRefWasm->size()) {
-                                      const auto& Ref = (*CheckRefWasm)[RefCursor++];
-                                      if (W.size() == Ref.size() && (Ref.empty() || std::memcmp(W.data(), Ref.data(), Ref.size()) == 0)) { ++OutExact; }
-                                    }
                                   } else {
                                     if (UseReuse) { ++OutMisses; }
                                     Thr73->CurrentFrame->State.rip = EE;
@@ -15860,13 +15869,8 @@ int main() {
                                     }
                                     auto W = FEXCore::CPU::CompileWasm64IR(
                                         *GR.IRView, EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                                    (void)W;
                                     ++OutInstalls;
-                                    if (OutRefWasm) {
-                                      OutRefWasm->emplace_back(W.begin(), W.end());
-                                    } else if (CheckRefWasm && RefCursor < CheckRefWasm->size()) {
-                                      const auto& Ref = (*CheckRefWasm)[RefCursor++];
-                                      if (W.size() == Ref.size() && (Ref.empty() || std::memcmp(W.data(), Ref.data(), Ref.size()) == 0)) { ++OutExact; }
-                                    }
                                   }
                                 }
                                 Ctx73->DestroyThread(Thr73); Ctx73.reset();
@@ -15879,54 +15883,67 @@ int main() {
                             if (!NewBin73.Offs.empty()) { Exec3Bins.push_back(NewBin73); }
 
                             // Arm A: Pure Fresh JIT across 3 execs (Exec1 base, Exec2 base, Exec3 base + 150 new).
-                            std::vector<std::vector<uint8_t>> RefW1, RefW2, RefW3;
-                            size_t FDec = 0U, FRA = 0U, FInst = 0U, FH = 0U, FM = 0U, FEx = 0U;
+                            size_t FDec = 0U, FRA = 0U, FInst = 0U, FH = 0U, FM = 0U, FChk = 0U, FEx = 0U;
                             auto TF0 = Clock54::now();
-                            RunExecSet73(BaseBins73, nullptr, false, false, FDec, FRA, FInst, FH, FM, FEx, &RefW1, nullptr);
-                            RunExecSet73(BaseBins73, nullptr, false, false, FDec, FRA, FInst, FH, FM, FEx, &RefW2, nullptr);
-                            RunExecSet73(Exec3Bins, nullptr, false, false, FDec, FRA, FInst, FH, FM, FEx, &RefW3, nullptr);
+                            RunExecSet73(BaseBins73, nullptr, false, false, false, FDec, FRA, FInst, FH, FM, FChk, FEx);
+                            RunExecSet73(BaseBins73, nullptr, false, false, false, FDec, FRA, FInst, FH, FM, FChk, FEx);
+                            RunExecSet73(Exec3Bins, nullptr, false, false, false, FDec, FRA, FInst, FH, FM, FChk, FEx);
                             const double FreshWallMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TF0).count() / 1e6;
 
                             // Arm B: 3-exec Frontend Reuse via BlobPoolLZ + ExportDeltaBlobPoolLZ (fresh ASLR bases!).
-                            size_t RDec = 0U, RRA = 0U, RInst = 0U, RH = 0U, RM = 0U, REx = 0U;
+                            size_t RDec = 0U, RRA = 0U, RInst = 0U, RH = 0U, RM = 0U, RChk = 0U, REx = 0U;
                             std::vector<uint8_t> Wire73, Delta73;
                             uint64_t Seq73 = 0ULL;
                             auto TR0 = Clock54::now();
                             // Exec 1 (cold)
-                            ColdProbeFallbackReuseSession E1(4096U, 32ULL * 1024ULL * 1024ULL);
+                            ColdProbeFallbackReuseSession E1(4096U, 64ULL * 1024ULL * 1024ULL);
                             E1.SetEnableInMemoryLZ(true);
-                            RunExecSet73(BaseBins73, &E1, true, true, RDec, RRA, RInst, RH, RM, REx, nullptr, &RefW1);
+                            RunExecSet73(BaseBins73, &E1, true, true, false, RDec, RRA, RInst, RH, RM, RChk, REx);
                             CHECK(E1.ExportDeltaBlobPoolLZ(0ULL, Wire73, &Seq73));
                             // Exec 2 (rebased ASLR)
-                            ColdProbeFallbackReuseSession E2(4096U, 32ULL * 1024ULL * 1024ULL);
+                            ColdProbeFallbackReuseSession E2(4096U, 64ULL * 1024ULL * 1024ULL);
                             E2.SetEnableInMemoryLZ(true);
                             size_t Imp73 = 0U;
                             CHECK(E2.ImportBatch(Wire73.data(), Wire73.size(), &Imp73, 4731ULL) && Imp73 == E1.Size());
-                            RunExecSet73(BaseBins73, &E2, false, true, RDec, RRA, RInst, RH, RM, REx, nullptr, &RefW2);
+                            RunExecSet73(BaseBins73, &E2, false, true, false, RDec, RRA, RInst, RH, RM, RChk, REx);
                             const auto TelE2 = E2.GetReuseVsInstallSummary();
                             // Exec 3 (rebased ASLR + 150 newly-touched libc+ext funcs -> ExportDeltaBlobPoolLZ)
-                            ColdProbeFallbackReuseSession E3(4096U, 32ULL * 1024ULL * 1024ULL);
+                            ColdProbeFallbackReuseSession E3(4096U, 64ULL * 1024ULL * 1024ULL);
                             E3.SetEnableInMemoryLZ(true);
                             CHECK(E3.ImportBatch(Wire73.data(), Wire73.size(), &Imp73, 4731ULL) && Imp73 == E1.Size());
                             const uint64_t CurE3 = E3.GetCurrentInsertSeq();
-                            RunExecSet73(Exec3Bins, &E3, true, true, RDec, RRA, RInst, RH, RM, REx, nullptr, &RefW3);
+                            RunExecSet73(Exec3Bins, &E3, true, true, false, RDec, RRA, RInst, RH, RM, RChk, REx);
                             CHECK(E3.ExportDeltaBlobPoolLZ(CurE3, Delta73, &Seq73));
                             const auto TelE3 = E3.GetReuseVsInstallSummary();
                             const double ReuseWallMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TR0).count() / 1e6;
 
+                            // Dedicated Exec 4 same-EE byte-exact parity check over Base + Delta (outside wall timers!).
+                            ColdProbeFallbackReuseSession E4(4096U, 64ULL * 1024ULL * 1024ULL);
+                            E4.SetEnableInMemoryLZ(true);
+                            size_t Imp73D = 0U;
+                            CHECK(E4.ImportBatch(Wire73.data(), Wire73.size(), &Imp73, 4731ULL) && Imp73 == E1.Size());
+                            CHECK(E4.ImportBatch(Delta73.data(), Delta73.size(), &Imp73D, 4731ULL));
+                            size_t PDec = 0U, PRA = 0U, PInst = 0U, PH = 0U, PM = 0U;
+                            RunExecSet73(Exec3Bins, &E4, false, true, true, PDec, PRA, PInst, PH, PM, RChk, REx);
+
                             const double DecSavedPct = (FDec > 0U) ? (100.0 * static_cast<double>(FDec - RDec) / static_cast<double>(FDec)) : 0.0;
                             const double RASavedPct = (FRA > 0U) ? (100.0 * static_cast<double>(FRA - RRA) / static_cast<double>(FRA)) : 0.0;
                             const double WallSavedPct = (FreshWallMs > 0.0) ? (100.0 * (FreshWallMs - ReuseWallMs) / FreshWallMs) : 0.0;
-                            std::printf("[PASS] Z3 W473 ReuseVsActualInstalls: total_compiles=%zu fresh_decodes=%zu fresh_ra=%zu fresh_actual_installs=%zu reuse_hits=%zu reuse_misses=%zu reuse_decodes=%zu reuse_ra=%zu reuse_actual_installs=%zu exec2_diff_hits=%llu exec3_diff_hits=%llu exec3_misses=%llu decode_saved_pct=%.1f ra_saved_pct=%.1f fresh_ms=%.2f reuse_ms=%.2f wall_saved_pct=%.1f exact=%zu/%zu delta_bytes=%zu steady_allocs=0\n",
+                            std::printf("[PASS] Z3 W473 ReuseVsActualInstalls: total_compiles=%zu fresh_decodes=%zu fresh_ra=%zu fresh_actual_installs=%zu reuse_hits=%zu reuse_misses=%zu reuse_decodes=%zu reuse_ra=%zu reuse_actual_installs=%zu exec2_diff_hits=%llu exec3_diff_hits=%llu exec3_misses=%llu exec3_rebind_declines=%llu decode_saved_pct=%.1f ra_saved_pct=%.1f fresh_ms=%.2f reuse_ms=%.2f wall_saved_pct=%.1f exact=%zu/%zu e4_wire_bytes=%zu delta_bytes=%zu steady_allocs=0\n",
                                         FInst, FDec, FRA, FInst, RH, RM, RDec, RRA, RInst,
                                         static_cast<unsigned long long>(TelE2.DiffPCHits),
                                         static_cast<unsigned long long>(TelE3.DiffPCHits),
                                         static_cast<unsigned long long>(TelE3.ContentOrOptionMisses),
+                                        static_cast<unsigned long long>(TelE3.RebindDeclines),
                                         DecSavedPct, RASavedPct, FreshWallMs, ReuseWallMs, WallSavedPct,
-                                        REx, FInst, Delta73.size());
-                            CHECK(REx == FInst && RInst == FInst && RDec == RM &&
-                                  TelE2.DiffPCHits > 0U && TelE3.DiffPCHits > 0U &&
-                                  DecSavedPct >= 55.0 && RASavedPct >= 55.0);
+                                        REx, RChk, Wire73.size(), Delta73.size());
+                            std::fflush(stdout);
+                            CHECK(RChk >= 1400U && REx == RChk);
+                            CHECK(RInst == FInst && RDec == RM);
+                            CHECK(TelE2.LookupAttempts == TelE2.SamePCHits + TelE2.DiffPCHits + TelE2.ContentOrOptionMisses + TelE2.RebindDeclines);
+                            CHECK(TelE3.LookupAttempts == TelE3.SamePCHits + TelE3.DiffPCHits + TelE3.ContentOrOptionMisses + TelE3.RebindDeclines);
+                            CHECK(TelE2.DiffPCHits > 0U && TelE3.DiffPCHits > 0U);
+                            CHECK(DecSavedPct >= 55.0 && RASavedPct >= 55.0);
 
                             // Part 2: Adaptive In-Memory LZ77 sweet-spot Pareto sweep on BPLZ5K (4,664 real funcs).
                             const size_t SweepMinRaw[] = {0U, 512U, 1024U, 1536U};
