@@ -152,50 +152,66 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   bool NeedFullWalk2 = false;
   bool NeedFullWalk4 = false;
 
-  auto IsWalk1Op = [](IR::IROps Op) noexcept -> bool {
-    switch (Op) {
-    case IR::OP_ADD:
-    case IR::OP_SUB:
-    case IR::OP_OR:
-    case IR::OP_XOR:
-    case IR::OP_AND:
-    case IR::OP_MUL:
-    case IR::OP_LSHL:
-    case IR::OP_LSHR:
-    case IR::OP_ASHR:
-    case IR::OP_BFE:
-    case IR::OP_SELECT:
-    case IR::OP_SBFE:
-    case IR::OP_NEG:
-    case IR::OP_NOT:
-      return true;
-    default:
-      return false;
+  // Z2 W538: Single L1-hot OP_LAST+1 dispatch table replacing 4 per-node switches
+  // in NormalizeWasmAlgebraic Walk #1 (100% bit-identical to original predicates).
+  static constexpr size_t kAlgOpTableSize = static_cast<size_t>(IR::IROps::OP_LAST) + 1;
+  constexpr uint8_t kAlgWalk1 = 1u << 0;
+  constexpr uint8_t kAlgWalk3 = 1u << 1;
+  constexpr uint8_t kAlgWalk2 = 1u << 2;
+  constexpr uint8_t kAlgWalk4 = 1u << 3;
+  constexpr uint8_t kAlgSpecial = 1u << 4;
+  static constexpr auto kAlgOpFlags = []() constexpr {
+    std::array<uint8_t, kAlgOpTableSize> T {};
+    auto Set = [&](IR::IROps Op, uint8_t Bits) constexpr {
+      const size_t Idx = static_cast<size_t>(Op);
+      if (Idx < kAlgOpTableSize) T[Idx] |= Bits;
+    };
+    // Special ops tracked in Walk #1 header check.
+    Set(IR::OP_BFE, kAlgSpecial);
+    Set(IR::OP_CONSTANT, kAlgSpecial);
+    Set(IR::OP_ENTRYPOINTOFFSET, kAlgSpecial);
+    Set(IR::OP_LOADNZCV, kAlgSpecial);
+    // Exact 14 ops from IsWalk1Op.
+    for (IR::IROps Op : {IR::OP_ADD, IR::OP_SUB, IR::OP_OR, IR::OP_XOR, IR::OP_AND,
+                         IR::OP_MUL, IR::OP_LSHL, IR::OP_LSHR, IR::OP_ASHR, IR::OP_BFE,
+                         IR::OP_SELECT, IR::OP_SBFE, IR::OP_NEG, IR::OP_NOT}) {
+      Set(Op, kAlgWalk1);
     }
-  };
-  auto IsWalk3Op = [](IR::IROps Op) noexcept -> bool {
-    switch (Op) {
-    case IR::OP_ADD:
-    case IR::OP_SUB:
-    case IR::OP_MUL:
-    case IR::OP_AND:
-    case IR::OP_OR:
-    case IR::OP_XOR:
-    case IR::OP_ADDSHIFT:
-    case IR::OP_SUBSHIFT:
-    case IR::OP_LOADMEM:
-    case IR::OP_LOADMEMTSO:
-    case IR::OP_STOREMEM:
-    case IR::OP_STOREMEMTSO:
-    case IR::OP_VFADDSCALARINSERT:
-    case IR::OP_VFSUBSCALARINSERT:
-    case IR::OP_VFADD:
-    case IR::OP_VFSUB:
-      return true;
-    default:
-      return false;
+    // Exact 16 ops from IsWalk3Op.
+    for (IR::IROps Op : {IR::OP_ADD, IR::OP_SUB, IR::OP_MUL, IR::OP_AND, IR::OP_OR,
+                         IR::OP_XOR, IR::OP_ADDSHIFT, IR::OP_SUBSHIFT, IR::OP_LOADMEM,
+                         IR::OP_LOADMEMTSO, IR::OP_STOREMEM, IR::OP_STOREMEMTSO,
+                         IR::OP_VFADDSCALARINSERT, IR::OP_VFSUBSCALARINSERT,
+                         IR::OP_VFADD, IR::OP_VFSUB}) {
+      Set(Op, kAlgWalk3);
     }
-  };
+    // Exact 35 ops from Walk2CheckArgs.
+    for (IR::IROps Op : {IR::OP_ADD, IR::OP_SUB, IR::OP_MUL, IR::OP_AND, IR::OP_OR,
+                         IR::OP_XOR, IR::OP_LSHL, IR::OP_LSHR, IR::OP_ASHR, IR::OP_ROR,
+                         IR::OP_ANDN, IR::OP_ADDSHIFT, IR::OP_SUBSHIFT, IR::OP_ORLSHL,
+                         IR::OP_ORLSHR, IR::OP_ORNROR, IR::OP_ADDWITHFLAGS,
+                         IR::OP_SUBWITHFLAGS, IR::OP_ADDNZCV, IR::OP_SUBNZCV,
+                         IR::OP_CONDJUMP, IR::OP_SELECT, IR::OP_STOREMEM,
+                         IR::OP_STOREMEMTSO, IR::OP_WASMMADD, IR::OP_WASMBITSELECT,
+                         IR::OP_WASMXORMUL, IR::OP_WASMADDRSCALEADD, IR::OP_WASMROTXOR,
+                         IR::OP_WASMMASKALU, IR::OP_WASMSHIFTALU, IR::OP_WASMMINMAX,
+                         IR::OP_WASMTHREEWAYCMP, IR::OP_WASMBITFIELDANDSHIFT,
+                         IR::OP_WASMABS}) {
+      Set(Op, kAlgWalk2);
+    }
+    // Exact 24 ops from HasConstArgForWalk4.
+    for (IR::IROps Op : {IR::OP_ADD, IR::OP_SUB, IR::OP_AND, IR::OP_OR, IR::OP_XOR,
+                         IR::OP_MUL, IR::OP_SUBNZCV, IR::OP_ADDNZCV, IR::OP_LSHL,
+                         IR::OP_LSHR, IR::OP_ASHR, IR::OP_ROR, IR::OP_SUBWITHFLAGS,
+                         IR::OP_ADDWITHFLAGS, IR::OP_TESTNZ, IR::OP_CONDJUMP,
+                         IR::OP_NZCVSELECT, IR::OP_NZCVSELECTINCREMENT, IR::OP_SELECT,
+                         IR::OP_COPY, IR::OP_STORECONTEXT, IR::OP_STOREMEM,
+                         IR::OP_STOREMEMTSO, IR::OP_EXITFUNCTION}) {
+      Set(Op, kAlgWalk4);
+    }
+    return T;
+  }();
+
   auto Walk2CheckArgs = [&](const IR::IROp_Header* Header, IR::Ref Node) noexcept -> uint8_t {
     switch (Header->Op) {
     case IR::OP_ADD:
@@ -334,33 +350,43 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     const uint32_t W3Start = static_cast<uint32_t>(Walk3Nodes.size());
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
       const IR::IROps Op = Header->Op;
-      if (Op == IR::OP_BFE) {
-        RegionMask |= RegHasBfe;
-      } else if (Op == IR::OP_CONSTANT) {
-        RegionMask |= RegHasConst | RegHasDeadConstCand;
-        DeadConstCands.push_back(Node);
-      } else if (Op == IR::OP_ENTRYPOINTOFFSET || Op == IR::OP_LOADNZCV) {
-        RegionMask |= RegHasDeadConstCand;
-        DeadConstCands.push_back(Node);
+      const size_t OpIdx = static_cast<size_t>(Op);
+      const uint8_t Flags = (OpIdx < kAlgOpTableSize) ? kAlgOpFlags[OpIdx] : 0u;
+      if (Flags == 0u) {
+        continue;
       }
-      if (IsWalk3Op(Op)) {
+      if ((Flags & kAlgSpecial) != 0u) {
+        if (Op == IR::OP_BFE) {
+          RegionMask |= RegHasBfe;
+        } else if (Op == IR::OP_CONSTANT) {
+          RegionMask |= RegHasConst | RegHasDeadConstCand;
+          DeadConstCands.push_back(Node);
+        } else if (Op == IR::OP_ENTRYPOINTOFFSET || Op == IR::OP_LOADNZCV) {
+          RegionMask |= RegHasDeadConstCand;
+          DeadConstCands.push_back(Node);
+        }
+      }
+      if ((Flags & kAlgWalk3) != 0u) {
         RegionMask |= RegHasWalk3;
         Walk3Nodes.push_back(Node);
       }
-      if (const uint8_t CheckArgs = Walk2CheckArgs(Header, Node); CheckArgs != 0u) {
-        for (uint8_t ArgIdx = 0; ArgIdx < CheckArgs; ++ArgIdx) {
-          const auto Arg = Header->Args[ArgIdx];
-          if (!Arg.IsInvalid() && Arg.IsPointer() &&
-              CurrentIR.GetOp<IR::IROp_Header>(CurrentIR.GetNode(Arg))->Op == IR::OP_BFE) {
-            Walk2Nodes.push_back(Node);
-            break;
+      if ((Flags & kAlgWalk2) != 0u) {
+        if (const uint8_t CheckArgs = Walk2CheckArgs(Header, Node); CheckArgs != 0u) {
+          for (uint8_t ArgIdx = 0; ArgIdx < CheckArgs; ++ArgIdx) {
+            const auto Arg = Header->Args[ArgIdx];
+            if (!Arg.IsInvalid() && Arg.IsPointer() &&
+                CurrentIR.GetOp<IR::IROp_Header>(CurrentIR.GetNode(Arg))->Op == IR::OP_BFE) {
+              Walk2Nodes.push_back(Node);
+              break;
+            }
           }
         }
       }
-      if (HasConstArgForWalk4(Header, Node)) {
+      if ((Flags & kAlgWalk4) != 0u && HasConstArgForWalk4(Header, Node)) {
         Walk4Nodes.push_back(Node);
       }
-      if ((Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) && IsWalk1Op(Op)) {
+      if ((Flags & kAlgWalk1) != 0u &&
+          (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
         Nodes.push_back(Node);
       }
     }

@@ -116,6 +116,7 @@ const CTRL_QUERY = 0;
 const CTRL_SET_FLAGS = 1;
 const CTRL_RESET = 2;
 const CTRL_INVALIDATE_PAGE = 3;
+const CTRL_SET_HOT_CAP = 4;
 
 // Locked WafexPreRAColdStats(slot) contract (#6133, 0..7) + additive slot 8:
 const STAT_PRERA_HITS = 0;
@@ -136,6 +137,10 @@ const STAT_DIFF_PC_HITS = 14;
 const STAT_DIFF_PC_REJECTS = 15;
 const STAT_DIFF_PC_PAGE_CROSS_REJECTS = 16;
 const STAT_CACHE_STORAGE_BYTES = 17;
+const STAT_HOT_ENTRIES = 18;
+const STAT_HOT_BYTES = 19;
+const STAT_HOT_HITS = 20;
+const STAT_HOT_MISSES = 21;
 
 // Verified real x86-64 guest sequences:
 //   HIT:     mov %rdi, %rax; mov %rsi, %rcx; jmp +0x20 (v1 Pre-RA CIR3 hit, no flags)
@@ -1295,6 +1300,32 @@ try {
       }
       return -1;
     };
+    const pageCache = new Map();
+    const readPage4k = (vaPage) => {
+      const key = vaPage.toString(16);
+      if (pageCache.has(key)) return pageCache.get(key);
+      const fo = vaToFile(vaPage, 4096);
+      if (fo >= 0 && fo + 4096 <= buf.length) {
+        const pg = Uint8Array.from(buf.subarray(fo, fo + 4096));
+        pageCache.set(key, pg);
+        return pg;
+      }
+      for (const seg of loads) {
+        const segEnd = seg.pVaddr + BigInt(seg.pFilesz);
+        if (vaPage >= seg.pVaddr && vaPage < segEnd) {
+          const avail = Math.min(4096, Number(segEnd - vaPage));
+          const off = seg.pOffset + Number(vaPage - seg.pVaddr);
+          if (avail > 0 && off + avail <= buf.length) {
+            const pg = new Uint8Array(4096);
+            pg.set(buf.subarray(off, off + avail), 0);
+            pageCache.set(key, pg);
+            return pg;
+          }
+        }
+      }
+      pageCache.set(key, null);
+      return null;
+    };
     const seen = new Set();
     const out = [];
     for (let s = 0; s < eShnum && out.length < maxCount; ++s) {
@@ -1316,7 +1347,7 @@ try {
         const fo = vaToFile(stValue, stSize);
         if (fo < 0 || fo + stSize > buf.length) continue;
         seen.add(stValue);
-        out.push({ va: stValue, code: Uint8Array.from(buf.subarray(fo, fo + stSize)) });
+        out.push({ va: stValue, code: Uint8Array.from(buf.subarray(fo, fo + stSize)), readPage4k });
       }
     }
     return out;
@@ -1450,10 +1481,46 @@ try {
   ].slice(0, 500);
   if (realElf500.length === 500) {
     const BASE_A = 0x10000000n;
-    const BASE_B = 0x20000000n;
-    const BASE_C = 0x30000000n;
-    const BASE_D = 0x40000000n;
+    const BASE_B = 0x40000000n;
+    const BASE_C = 0x70000000n;
+    const BASE_D = 0xa0000000n;
     const elfOpts = { multiblock: true, tailChaining: true, branchPage: true };
+    const compileWithElfP2 = (inst, base, i, opts) => {
+      const fn = realElf500[i];
+      const pageOff = fn.va & 0xfffn;
+      const pc = base + BigInt(i) * 0x100000n + pageOff;
+      const p1PageBase = pc & ~4095n;
+      const maxP1 = 4096 - Number(pageOff);
+      const p1Code = fn.code.length > maxP1 ? fn.code.subarray(0, maxP1) : fn.code;
+      let usedP2 = false;
+      inst.clearBranchPage();
+      try {
+        if (fn.code.length > maxP1) {
+          const nextElfPage = (fn.va & ~4095n) + 4096n;
+          const nextBytes = fn.readPage4k(nextElfPage);
+          if (nextBytes) {
+            inst.stageBranchPage(p1PageBase + 4096n, nextBytes);
+            usedP2 = true;
+          }
+        }
+        let r = inst.compile(pc, p1Code, 64, 8192, opts);
+        if (r && r.needBranchPage !== undefined) {
+          const p2Base = r.needBranchPage & ~4095n;
+          if (p2Base !== p1PageBase) {
+            const elfP2Va = p2Base - (pc - fn.va);
+            const p2Bytes = fn.readPage4k(elfP2Va);
+            if (p2Bytes) {
+              inst.stageBranchPage(p2Base, p2Bytes);
+              usedP2 = true;
+              r = inst.compile(pc, p1Code, 64, 8192, opts);
+            }
+          }
+        }
+        return { r, usedP2, p1Len: p1Code.length };
+      } finally {
+        inst.clearBranchPage();
+      }
+    };
     const makeTrackedInst = () => {
       let memRef = null;
       const inst = createSnapshotCompiler(trialMod, {
@@ -1476,9 +1543,8 @@ try {
       off500.inst.preRAColdControl(CTRL_RESET, 0n);
       const m0 = off500.memBytes();
       for (let i = 0; i < realElf500.length; ++i) {
-        const pc = BASE_A + BigInt(i) * 0x10000n + 0x100n;
         try {
-          off500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+          compileWithElfP2(off500.inst, BASE_A, i, elfOpts);
         } catch {
           // Skip functions needing imports not stubbed in standalone cir-compiler.wasm.
         }
@@ -1489,8 +1555,9 @@ try {
       off500.inst.close();
     }
 
-    // 2) Inst A (InMemLZ=1, BASE_A): populate all 500 funcs, measure mem_lz_kb + cache_kb_lz + instA_ms + ser_ms.
+    // 2) Inst A (InMemLZ=1, BASE_A): populate all 500 funcs with real ELF64 P2 retry, measure mem_lz_kb + cache_kb_lz + instA_ms + ser_ms.
     const accepted500 = [];
+    const singlePage500 = [];
     const rejectCounts500 = new Map();
     const bumpRej500 = (k) => rejectCounts500.set(k, (rejectCounts500.get(k) || 0) + 1);
     let memLzKb = 0;
@@ -1500,6 +1567,7 @@ try {
     let blobRawBytes = 0;
     let blobA;
     let entryCountA = 0;
+    let p2StagedA = 0;
     const a500 = makeTrackedInst();
     try {
       assert.equal(a500.inst.setFrontendInMemoryLZ(true), 1);
@@ -1508,11 +1576,14 @@ try {
       const m0 = a500.memBytes();
       const tA0 = performance.now();
       for (let i = 0; i < realElf500.length; ++i) {
-        const pc = BASE_A + BigInt(i) * 0x10000n + 0x100n;
         try {
-          const r = a500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+          const { r, usedP2, p1Len } = compileWithElfP2(a500.inst, BASE_A, i, elfOpts);
+          if (usedP2) ++p2StagedA;
           if (r && r.block && WebAssembly.validate(r.block)) {
             accepted500.push(i);
+            if (!usedP2 && p1Len === realElf500[i].code.length) {
+              singlePage500.push(i);
+            }
           } else if (r && r.needBranchPage !== undefined) {
             bumpRej500("need_branch_page");
           } else if (r && r.needPage !== undefined) {
@@ -1553,8 +1624,7 @@ try {
       assert.equal(b500.inst.importFrontendBatch(blobA, 2n, false), entryCountA);
       for (let k = 0; k < third; ++k) {
         const i = accepted500[k];
-        const pc = BASE_B + BigInt(i) * 0x10000n + 0x100n;
-        const r = b500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+        const { r } = compileWithElfP2(b500.inst, BASE_B, i, elfOpts);
         assert(r && r.block && WebAssembly.validate(r.block));
       }
       assert.equal(Number(b500.inst.preRAColdStats(STAT_EXACT_REPEAT_HITS)), 0, "Inst B must have samepc_hits=0");
@@ -1577,8 +1647,7 @@ try {
       assert.equal(c500.inst.importFrontendBatch(blobB, 3n, false), entryCountB);
       for (let k = third; k < Math.min(accepted500.length, third * 2); ++k) {
         const i = accepted500[k];
-        const pc = BASE_C + BigInt(i) * 0x10000n + 0x100n;
-        const r = c500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+        const { r } = compileWithElfP2(c500.inst, BASE_C, i, elfOpts);
         assert(r && r.block && WebAssembly.validate(r.block));
       }
       assert.equal(Number(c500.inst.preRAColdStats(STAT_EXACT_REPEAT_HITS)), 0, "Inst C must have samepc_hits=0");
@@ -1600,9 +1669,8 @@ try {
       assert.equal(dRef500.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
       dRef500.inst.preRAColdControl(CTRL_RESET, 0n);
       for (const i of accepted500) {
-        const pc = BASE_D + BigInt(i) * 0x10000n + 0x100n;
         try {
-          const r = dRef500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+          const { r } = compileWithElfP2(dRef500.inst, BASE_D, i, elfOpts);
           if (r && r.block && WebAssembly.validate(r.block)) {
             verified500.push(i);
             refBlocks500.push(Buffer.from(r.block));
@@ -1617,7 +1685,7 @@ try {
       dRef500.inst.close();
     }
 
-    // 6) Cold Inst D (BASE_D): import relayed blobC, compile all verified funcs, check exact match.
+    // 6) Cold Inst D (BASE_D): import relayed blobC, compile all verified funcs, check exact match + endbr64 P0 guard.
     const d500 = makeTrackedInst();
     try {
       const ds = (m) => Number(d500.inst.preRAColdStats(m));
@@ -1630,14 +1698,14 @@ try {
       assert.equal(importedD, entryCountC, `Inst D imported ${importedD} != ${entryCountC}`);
       let exact500 = 0;
       let mismatch500 = 0;
+      let endbr64FalsePrefixHits = 0;
       const tRun0 = performance.now();
       for (let k = 0; k < verified500.length; ++k) {
         const i = verified500[k];
-        const pc = BASE_D + BigInt(i) * 0x10000n + 0x100n;
         const dh0 = ds(STAT_DIFF_PC_HITS);
         const dd0 = ds(STAT_TOTAL_DECODES);
         const dr0 = ds(STAT_TOTAL_RA_RUNS);
-        const r = d500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+        const { r } = compileWithElfP2(d500.inst, BASE_D, i, elfOpts);
         assert(r && r.block && WebAssembly.validate(r.block));
         const gotBuf = Buffer.from(r.block);
         const refBuf = refBlocks500[k];
@@ -1645,6 +1713,12 @@ try {
           ++exact500;
         } else {
           ++mismatch500;
+          const dHit = ds(STAT_DIFF_PC_HITS) - dh0;
+          const c = realElf500[i].code;
+          if (dHit > 0 && gotBuf.length < refBuf.length && c.length >= 4 &&
+              c[0] === 0xf3 && c[1] === 0x0f && c[2] === 0x1e && c[3] === 0xfa) {
+            ++endbr64FalsePrefixHits;
+          }
           let off = -1;
           const minL = Math.min(gotBuf.length, refBuf.length);
           for (let b = 0; b < minL; ++b) {
@@ -1652,7 +1726,7 @@ try {
           }
           if (mismatch500 <= 5) {
             const hex = Buffer.from(realElf500[i].code.subarray(0, 32)).toString("hex");
-            console.log(`DIAG_MISMATCH_500 idx=${i} va=0x${realElf500[i].va.toString(16)} got_b=${gotBuf.length} ref_b=${refBuf.length} diff_off=${off} got_v=${off >= 0 ? gotBuf[off].toString(16) : "na"} ref_v=${off >= 0 ? refBuf[off].toString(16) : "na"} d_hit=${ds(STAT_DIFF_PC_HITS) - dh0} d_dec=${ds(STAT_TOTAL_DECODES) - dd0} d_ra=${ds(STAT_TOTAL_RA_RUNS) - dr0} bytes=${hex}`);
+            console.log(`DIAG_MISMATCH_500 idx=${i} va=0x${realElf500[i].va.toString(16)} got_b=${gotBuf.length} ref_b=${refBuf.length} diff_off=${off} got_v=${off >= 0 ? gotBuf[off].toString(16) : "na"} ref_v=${off >= 0 ? refBuf[off].toString(16) : "na"} d_hit=${dHit} d_dec=${ds(STAT_TOTAL_DECODES) - dd0} d_ra=${ds(STAT_TOTAL_RA_RUNS) - dr0} bytes=${hex}`);
           }
         }
       }
@@ -1660,9 +1734,10 @@ try {
       const dDec = ds(STAT_TOTAL_DECODES);
       const dRa = ds(STAT_TOTAL_RA_RUNS);
       assert.equal(ds(STAT_EXACT_REPEAT_HITS), 0, "Inst D must have samepc_hits=0");
-      assert(verified500.length >= 250, `expected >=250 verified real C/C++ funcs, got ${verified500.length}`);
+      assert(verified500.length >= 370, `expected >=370 verified real C/C++ funcs with P2 retry, got ${verified500.length}`);
       assert(dDec < refDec500, `expected instD_decode (${dDec}) < ref (${refDec500})`);
       assert(dRa < refRa500, `expected instD_ra (${dRa}) < ref (${refRa500})`);
+      assert.equal(endbr64FalsePrefixHits, 0, `endbr64 P0 false prefix regression: ${endbr64FalsePrefixHits}`);
       const savedPct500 = instAMs > 0 ? ((instAMs - instDMs) / instAMs) * 100 : 0;
       const cacheRatio = cacheLzKb > 0 ? (cacheOffKb / cacheLzKb).toFixed(2) : "0.00";
       const wireSavedPct = blobRawBytes > 0 ? ((blobRawBytes - blobA.byteLength) / blobRawBytes) * 100 : 0;
@@ -1672,14 +1747,122 @@ try {
         .map(([k, v]) => `${k}:${v}`)
         .join(",") || "none";
       console.log(
-        `PASS [REAL_ELF_WASM64_500_CHAIN] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} mem_off_kb=${memOffKb} mem_lz_kb=${memLzKb} blob_bytes=${blobC.byteLength} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} instD_decode=${dDec} instD_ra=${dRa} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb} cache_ratio=${cacheRatio}x`
+        `PASS [REAL_ELF_WASM64_500_CHAIN] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} p2_staged=${p2StagedA} mem_off_kb=${memOffKb} mem_lz_kb=${memLzKb} blob_bytes=${blobC.byteLength} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} instD_decode=${dDec} instD_ra=${dRa} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb} cache_ratio=${cacheRatio}x`
       );
       console.log(
-        `PASS [REAL_ELF_WASM64_500_BLOBPOOL_LZ] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} rejects=${topRej500} blob_raw_bytes=${blobRawBytes} blob_lz_bytes=${blobA.byteLength} wire_saved_pct=${wireSavedPct.toFixed(1)} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb}`
+        `PASS [REAL_ELF_WASM64_500_BLOBPOOL_LZ] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} endbr64_false_prefix_hits=${endbr64FalsePrefixHits} rejects=${topRej500} blob_raw_bytes=${blobRawBytes} blob_lz_bytes=${blobA.byteLength} wire_saved_pct=${wireSavedPct.toFixed(1)} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb}`
       );
       assert.equal(mismatch500, 0, `REAL_ELF_WASM64_500_CHAIN had ${mismatch500} mismatch(es)`);
     } finally {
       d500.inst.close();
+    }
+
+    // Z2 W538: Benchmark opt-in HotTier(64) vs HotTier(0) inside real Node/V8 Wasm64
+    // across 10 interleaved ABBA rounds of shifted-ASLR compiles (samepc_hits=0).
+    if (singlePage500.length >= 64) {
+      const hot64Ids = singlePage500.slice(0, 64);
+      const hotPopBase = 0xd0000000n;
+      const hotPop = makeTrackedInst();
+      let hotBlob;
+      let hotCount = 0;
+      try {
+        assert.equal(hotPop.inst.setFrontendInMemoryLZ(true), 1);
+        assert.equal(hotPop.inst.setFrontendHotDecodedCapacity(0), 0);
+        assert.equal(hotPop.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+        hotPop.inst.preRAColdControl(CTRL_RESET, 0n);
+        for (let k = 0; k < hot64Ids.length; ++k) {
+          const i = hot64Ids[k];
+          const pc = hotPopBase + BigInt(k) * 0x10000n + 0x100n;
+          const r = hotPop.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+          assert(r && r.block && WebAssembly.validate(r.block));
+        }
+        const exp = hotPop.inst.exportFrontendBatchBlobPoolLZSince(0n);
+        hotBlob = exp.blob;
+        hotCount = exp.entryCount;
+        assert(hotCount > 0, "HotTier 64-func BlobPoolLZ export empty");
+      } finally {
+        hotPop.inst.close();
+      }
+      const hot0 = makeTrackedInst();
+      const hot64 = makeTrackedInst();
+      try {
+        assert.equal(hot0.inst.setFrontendInMemoryLZ(true), 1);
+        assert.equal(hot0.inst.setFrontendHotDecodedCapacity(0), 0);
+        assert.equal(hot0.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+        hot0.inst.preRAColdControl(CTRL_RESET, 0n);
+        assert.equal(hot0.inst.importFrontendBatch(hotBlob, 10n, false), hotCount);
+
+        assert.equal(hot64.inst.setFrontendInMemoryLZ(true), 1);
+        assert.equal(hot64.inst.setFrontendHotDecodedCapacity(64), 64);
+        assert.equal(hot64.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+        hot64.inst.preRAColdControl(CTRL_RESET, 0n);
+        assert.equal(hot64.inst.importFrontendBatch(hotBlob, 11n, false), hotCount);
+
+        const runHotRound = (inst, base, checkBlocks) => {
+          const blocks = checkBlocks ? [] : null;
+          const t0 = performance.now();
+          for (let k = 0; k < hot64Ids.length; ++k) {
+            const i = hot64Ids[k];
+            const pc = base + BigInt(k) * 0x10000n + 0x100n;
+            const r = inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
+            assert(r && r.block && WebAssembly.validate(r.block));
+            if (blocks) blocks.push(Buffer.from(r.block));
+          }
+          return { ms: performance.now() - t0, blocks };
+        };
+
+        // Warmup round populates HotTier(64) at a fresh shifted base.
+        const w0 = runHotRound(hot0.inst, 0xd8000000n, true);
+        const w64 = runHotRound(hot64.inst, 0xd8000000n, true);
+        for (let k = 0; k < hot64Ids.length; ++k) {
+          assert.equal(Buffer.compare(w0.blocks[k], w64.blocks[k]), 0,
+            `HotTier warmup mismatch at k=${k}`);
+        }
+        let exactHot = 0;
+        let hot0Ms = 0;
+        let hot64Ms = 0;
+        const hotRounds = 10;
+        for (let r = 0; r < hotRounds; ++r) {
+          const bA = 0xe0000000n + BigInt(r * 2) * 0x01000000n;
+          const bB = 0xe0000000n + BigInt(r * 2 + 1) * 0x01000000n;
+          const a0 = runHotRound(hot0.inst, bA, r === 0);
+          const a64 = runHotRound(hot64.inst, bA, r === 0);
+          const b64 = runHotRound(hot64.inst, bB, false);
+          const b0 = runHotRound(hot0.inst, bB, false);
+          hot0Ms += 0.5 * (a0.ms + b0.ms);
+          hot64Ms += 0.5 * (a64.ms + b64.ms);
+          if (r === 0) {
+            for (let k = 0; k < hot64Ids.length; ++k) {
+              if (Buffer.compare(a0.blocks[k], a64.blocks[k]) === 0) ++exactHot;
+            }
+          }
+        }
+        assert.equal(exactHot, hot64Ids.length, `HotTier exact mismatch: ${exactHot}/${hot64Ids.length}`);
+        assert.equal(Number(hot0.inst.preRAColdStats(STAT_EXACT_REPEAT_HITS)), 0, "hot0 must have samepc_hits=0");
+        assert.equal(Number(hot64.inst.preRAColdStats(STAT_EXACT_REPEAT_HITS)), 0, "hot64 must have samepc_hits=0");
+        const hotHits = Number(hot64.inst.preRAColdStats(STAT_HOT_HITS));
+        const hotEntries = Number(hot64.inst.preRAColdStats(STAT_HOT_ENTRIES));
+        assert(hotHits > 0, `expected hot_hits > 0, got ${hotHits}`);
+        assert(hotEntries <= 64, `expected hot_entries <= 64, got ${hotEntries}`);
+        // Invalidate one page and verify HotTier serves 0 stale hits.
+        let staleHits = 0;
+        const invPc = 0xf8000100n;
+        const invIdx = hot64Ids[0];
+        hot64.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, hotPopBase + 0x100n);
+        const hBefore = Number(hot64.inst.preRAColdStats(STAT_HOT_HITS));
+        const invOut = hot64.inst.compile(invPc, realElf500[invIdx].code, 64, 8192, elfOpts);
+        assert(invOut && invOut.block && WebAssembly.validate(invOut.block));
+        const hAfter = Number(hot64.inst.preRAColdStats(STAT_HOT_HITS));
+        if (hAfter > hBefore) ++staleHits;
+        const hotSavedPct = hot0Ms > 0 ? ((hot0Ms - hot64Ms) / hot0Ms) * 100 : 0;
+        console.log(
+          `PASS [REAL_ELF_WASM64_HOTTIER] funcs=${hot64Ids.length} rounds=${hotRounds} hot0_ms=${hot0Ms.toFixed(1)} hot64_ms=${hot64Ms.toFixed(1)} hot_saved_pct=${hotSavedPct.toFixed(1)} exact=${exactHot}/${hot64Ids.length} stale_hits=${staleHits}`
+        );
+        assert.equal(staleHits, 0, "HotTier served stale hit after page invalidation");
+      } finally {
+        hot0.inst.close();
+        hot64.inst.close();
+      }
     }
 
     // Z2 W537: Scale 10-round interleaved ABBA PRERA_CIR_MEMW (coldReadOnly:false, H3 W503 folded)

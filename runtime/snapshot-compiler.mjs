@@ -471,6 +471,10 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         typeof e.WafexColdFrontendSetInMemoryLZ === 'function');
       return e.WafexColdFrontendSetInMemoryLZ(enable ? 1 : 0);
     },
+    setFrontendHotDecodedCapacity(maxEntries) {
+      assert(!closed && !busy && typeof e.WafexPreRAColdControl === 'function');
+      return Number(e.WafexPreRAColdControl(4, BigInt(maxEntries >>> 0)));
+    },
     exportFrontendBatchBlobPoolSince(sinceSeq = 0n) {
       assert(!closed && !busy &&
         typeof e.WafexColdFrontendBatchBuffer === 'function' &&

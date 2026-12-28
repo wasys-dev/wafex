@@ -2025,6 +2025,7 @@ uint32_t ColdProbeFallbackReuseSession::SelectEvictionVictim(uint32_t ExcludeIdx
 }
 
 void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexcept {
+  EvictHotForSlot(Idx);
   auto& N = Slots_[Idx];
   if (!N.Active) {
     return;
@@ -2348,9 +2349,23 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       if (K.EntryPC == Key.EntryPC &&
           K.BasePC == Key.BasePC &&
           K.SessionId == Key.SessionId &&
+          K.GuestArch == Key.GuestArch &&
+          K.AddressMode == Key.AddressMode &&
+          K.DispatchMode == Key.DispatchMode &&
           K.RegionKind == Key.RegionKind &&
           K.MaxInstructions == Key.MaxInstructions &&
           K.SnapshotLimitDowngradedFrom == Key.SnapshotLimitDowngradedFrom &&
+          K.BudgetContextSafe == Key.BudgetContextSafe &&
+          K.BudgetMemoryPages == Key.BudgetMemoryPages &&
+          K.Compat32 == Key.Compat32 &&
+          K.EnableMultiblock == Key.EnableMultiblock &&
+          K.MultiblockClosed == Key.MultiblockClosed &&
+          K.EnableTailChaining == Key.EnableTailChaining &&
+          K.HoistFastMemHelpers == Key.HoistFastMemHelpers &&
+          K.ElideStraightlineBudgetCheck == Key.ElideStraightlineBudgetCheck &&
+          K.InlineExternalTLB == Key.InlineExternalTLB &&
+          K.ReadOnlyMemory == Key.ReadOnlyMemory &&
+          K.TrapFlagOrSingleStep == Key.TrapFlagOrSingleStep &&
           K.HasPage2 == Key.HasPage2 &&
           K.Page2Base == Key.Page2Base &&
           K.Page2Size == Key.Page2Size &&
@@ -2436,6 +2451,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
 
   auto& Dst = Slots_[Target].Data;
   Slots_[Target].InMemLZBytes = 0U;
+  EvictHotForSlot(Target);
   ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
   ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
   bool CaptureOk = false;
@@ -3253,7 +3269,7 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
     if (std::memcmp(QueryKey.GuestBytesPtr + QStart, StoredP1Ptr, StoredP1Len) != 0) {
       return false;
     }
-    if (!RebindSlotToPCInto(N, QueryKey.EntryPC, EffPolicy, OutRebound)) {
+    if (!RebindSlotToPCInto(Idx, N, QueryKey.EntryPC, EffPolicy, OutRebound)) {
       ++SessionStats_.DiffPCRejects;
       return false;
     }
@@ -4305,6 +4321,31 @@ void ComputeHuffLengths(const uint32_t Freq[256], uint8_t OutLens[256]) noexcept
   }
 }
 
+inline uint64_t ReadBE64(const uint8_t* P) noexcept {
+  uint64_t W = 0ULL;
+  std::memcpy(&W, P, 8U);
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  return __builtin_bswap64(W);
+#else
+  return (static_cast<uint64_t>(P[0]) << 56) | (static_cast<uint64_t>(P[1]) << 48) |
+         (static_cast<uint64_t>(P[2]) << 40) | (static_cast<uint64_t>(P[3]) << 32) |
+         (static_cast<uint64_t>(P[4]) << 24) | (static_cast<uint64_t>(P[5]) << 16) |
+         (static_cast<uint64_t>(P[6]) << 8) | static_cast<uint64_t>(P[7]);
+#endif
+}
+
+inline void WriteBE64(uint8_t* P, uint64_t W) noexcept {
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  W = __builtin_bswap64(W);
+  std::memcpy(P, &W, 8U);
+#else
+  P[0] = static_cast<uint8_t>((W >> 56) & 0xFFU); P[1] = static_cast<uint8_t>((W >> 48) & 0xFFU);
+  P[2] = static_cast<uint8_t>((W >> 40) & 0xFFU); P[3] = static_cast<uint8_t>((W >> 32) & 0xFFU);
+  P[4] = static_cast<uint8_t>((W >> 24) & 0xFFU); P[5] = static_cast<uint8_t>((W >> 16) & 0xFFU);
+  P[6] = static_cast<uint8_t>((W >> 8) & 0xFFU); P[7] = static_cast<uint8_t>(W & 0xFFU);
+#endif
+}
+
 inline uint32_t ReadBE32(const uint8_t* P) noexcept {
   uint32_t W = 0U;
   std::memcpy(&W, P, 4U);
@@ -4405,55 +4446,50 @@ bool DecompressCanonicalHuffRaw(const uint8_t* In, size_t InSize,
     End[L] = Ptr[L] + LaneCompLen[L];
     Cur += LaneCompLen[L];
   }
-  auto Refill4 = [&]() noexcept {
+  // MSB-aligned 64-bit 4-lane parallel decode: bulk ReadBE64 refill + 4-symbol
+  // unroll (16 symbols per refill check, zero sub/mask per symbol — Z3 W461).
+  auto RefillMSB4 = [&]() noexcept {
     for (int L = 0; L < 4; ++L) {
-      if (BitCnt[L] <= 32U && static_cast<size_t>(End[L] - Ptr[L]) >= 4U) {
-        BitBuf[L] = (BitBuf[L] << 32) | static_cast<uint64_t>(ReadBE32(Ptr[L]));
-        BitCnt[L] += 32U;
-        Ptr[L] += 4U;
+      if (BitCnt[L] <= 56U && static_cast<size_t>(End[L] - Ptr[L]) >= 8U) {
+        const uint32_t AddBytes = (64U - BitCnt[L]) >> 3;
+        const uint64_t KeepMask = (BitCnt[L] == 0U) ? 0ULL : (~0ULL << (64U - BitCnt[L]));
+        BitBuf[L] = (BitBuf[L] & KeepMask) | (ReadBE64(Ptr[L]) >> BitCnt[L]);
+        Ptr[L] += AddBytes;
+        BitCnt[L] += AddBytes << 3;
       }
     }
   };
-  // Hot 4-lane parallel loop over shared quarter length Q.
   size_t Pos = 0U;
-  Refill4();
-  while (Pos < Q) {
-    if (BitCnt[0] < 24U || BitCnt[1] < 24U || BitCnt[2] < 24U || BitCnt[3] < 24U) {
-      Refill4();
-      if (BitCnt[0] < kHuffMaxBits || BitCnt[1] < kHuffMaxBits ||
-          BitCnt[2] < kHuffMaxBits || BitCnt[3] < kHuffMaxBits) {
-        break; // Finish near end-of-stream with exact bounds checks.
+  RefillMSB4();
+  while (Pos + 4U <= Q) {
+    if (BitCnt[0] < 48U || BitCnt[1] < 48U || BitCnt[2] < 48U || BitCnt[3] < 48U) {
+      RefillMSB4();
+      if (BitCnt[0] < 48U || BitCnt[1] < 48U || BitCnt[2] < 48U || BitCnt[3] < 48U) {
+        break;
       }
     }
-    const uint16_t E0 = DecTable[(BitBuf[0] >> (BitCnt[0] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
-    const uint16_t E1 = DecTable[(BitBuf[1] >> (BitCnt[1] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
-    const uint16_t E2 = DecTable[(BitBuf[2] >> (BitCnt[2] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
-    const uint16_t E3 = DecTable[(BitBuf[3] >> (BitCnt[3] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
-    Out[0][Pos] = static_cast<uint8_t>(E0 & 0xFFU);
-    Out[1][Pos] = static_cast<uint8_t>(E1 & 0xFFU);
-    Out[2][Pos] = static_cast<uint8_t>(E2 & 0xFFU);
-    Out[3][Pos] = static_cast<uint8_t>(E3 & 0xFFU);
-    BitCnt[0] -= static_cast<uint32_t>(E0 >> 8);
-    BitCnt[1] -= static_cast<uint32_t>(E1 >> 8);
-    BitCnt[2] -= static_cast<uint32_t>(E2 >> 8);
-    BitCnt[3] -= static_cast<uint32_t>(E3 >> 8);
-    ++Pos;
-    if (Pos < Q && BitCnt[0] >= kHuffMaxBits && BitCnt[1] >= kHuffMaxBits &&
-        BitCnt[2] >= kHuffMaxBits && BitCnt[3] >= kHuffMaxBits) {
-      const uint16_t F0 = DecTable[(BitBuf[0] >> (BitCnt[0] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
-      const uint16_t F1 = DecTable[(BitBuf[1] >> (BitCnt[1] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
-      const uint16_t F2 = DecTable[(BitBuf[2] >> (BitCnt[2] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
-      const uint16_t F3 = DecTable[(BitBuf[3] >> (BitCnt[3] - kHuffMaxBits)) & (kHuffTableSize - 1U)];
-      Out[0][Pos] = static_cast<uint8_t>(F0 & 0xFFU);
-      Out[1][Pos] = static_cast<uint8_t>(F1 & 0xFFU);
-      Out[2][Pos] = static_cast<uint8_t>(F2 & 0xFFU);
-      Out[3][Pos] = static_cast<uint8_t>(F3 & 0xFFU);
-      BitCnt[0] -= static_cast<uint32_t>(F0 >> 8);
-      BitCnt[1] -= static_cast<uint32_t>(F1 >> 8);
-      BitCnt[2] -= static_cast<uint32_t>(F2 >> 8);
-      BitCnt[3] -= static_cast<uint32_t>(F3 >> 8);
-      ++Pos;
+    for (int S = 0; S < 4; ++S, ++Pos) {
+      const uint16_t E0 = DecTable[BitBuf[0] >> 52];
+      const uint16_t E1 = DecTable[BitBuf[1] >> 52];
+      const uint16_t E2 = DecTable[BitBuf[2] >> 52];
+      const uint16_t E3 = DecTable[BitBuf[3] >> 52];
+      Out[0][Pos] = static_cast<uint8_t>(E0 & 0xFFU);
+      Out[1][Pos] = static_cast<uint8_t>(E1 & 0xFFU);
+      Out[2][Pos] = static_cast<uint8_t>(E2 & 0xFFU);
+      Out[3][Pos] = static_cast<uint8_t>(E3 & 0xFFU);
+      const uint32_t N0 = static_cast<uint32_t>(E0 >> 8);
+      const uint32_t N1 = static_cast<uint32_t>(E1 >> 8);
+      const uint32_t N2 = static_cast<uint32_t>(E2 >> 8);
+      const uint32_t N3 = static_cast<uint32_t>(E3 >> 8);
+      BitBuf[0] <<= N0; BitCnt[0] -= N0;
+      BitBuf[1] <<= N1; BitCnt[1] -= N1;
+      BitBuf[2] <<= N2; BitCnt[2] -= N2;
+      BitBuf[3] <<= N3; BitCnt[3] -= N3;
     }
+  }
+  // Convert MSB-aligned remaining bits back to LSB-aligned for exact tail check.
+  for (int L = 0; L < 4; ++L) {
+    BitBuf[L] = (BitCnt[L] > 0U) ? (BitBuf[L] >> (64U - BitCnt[L])) : 0ULL;
   }
   // Exact per-lane tail validation (bounds + trailing pad bits == 0).
   for (int L = 0; L < 4; ++L) {
@@ -4631,7 +4667,116 @@ bool ColdProbeFallbackReuseSession::DecompressSlotIRToScratch(
   return true;
 }
 
+void ColdProbeFallbackReuseSession::SetHotDecodedCapacity(size_t MaxEntries) {
+  for (const auto& HS : HotSlots_) {
+    if (HS.OwnerSlotIdx != kInvalidSlotIdx && HS.OwnerSlotIdx < Slots_.size()) {
+      Slots_[HS.OwnerSlotIdx].HotIdx = kInvalidSlotIdx;
+    }
+  }
+  HotSlots_.clear();
+  HotHead_ = kInvalidSlotIdx;
+  HotTail_ = kInvalidSlotIdx;
+  HotFree_ = kInvalidSlotIdx;
+  HotActiveCount_ = 0U;
+  HotBytes_ = 0U;
+  HotHits_ = 0U;
+  HotMisses_ = 0U;
+  HotDecodedCap_ = MaxEntries;
+  if (MaxEntries > 0U) {
+    HotSlots_.resize(MaxEntries);
+    for (uint32_t I = 0U; I < static_cast<uint32_t>(MaxEntries); ++I) {
+      HotSlots_[I].Next = (I + 1U < static_cast<uint32_t>(MaxEntries)) ? (I + 1U) : kInvalidSlotIdx;
+    }
+    HotFree_ = 0U;
+  }
+}
+
+void ColdProbeFallbackReuseSession::EvictHotForSlot(uint32_t SlotIdx) noexcept {
+  if (SlotIdx >= Slots_.size()) { return; }
+  const uint32_t HIdx = Slots_[SlotIdx].HotIdx;
+  Slots_[SlotIdx].HotIdx = kInvalidSlotIdx;
+  if (HIdx == kInvalidSlotIdx || HIdx >= HotSlots_.size()) { return; }
+  auto& HS = HotSlots_[HIdx];
+  if (HS.OwnerSlotIdx != SlotIdx) { return; }
+  if (HS.Prev != kInvalidSlotIdx) { HotSlots_[HS.Prev].Next = HS.Next; } else { HotHead_ = HS.Next; }
+  if (HS.Next != kInvalidSlotIdx) { HotSlots_[HS.Next].Prev = HS.Prev; } else { HotTail_ = HS.Prev; }
+  const size_t Freed = HS.DataSize + HS.ListSize;
+  HotBytes_ = (HotBytes_ >= Freed) ? (HotBytes_ - Freed) : 0U;
+  if (HotActiveCount_ > 0U) { --HotActiveCount_; }
+  HS.OwnerSlotIdx = kInvalidSlotIdx;
+  HS.DataSize = 0U;
+  HS.ListSize = 0U;
+  HS.Prev = kInvalidSlotIdx;
+  HS.Next = HotFree_;
+  HotFree_ = HIdx;
+}
+
+void ColdProbeFallbackReuseSession::HotMoveToFront(uint32_t HIdx) const noexcept {
+  if (HIdx == HotHead_ || HIdx == kInvalidSlotIdx || HIdx >= HotSlots_.size()) { return; }
+  auto& HS = HotSlots_[HIdx];
+  if (HS.Prev != kInvalidSlotIdx) { HotSlots_[HS.Prev].Next = HS.Next; }
+  if (HS.Next != kInvalidSlotIdx) { HotSlots_[HS.Next].Prev = HS.Prev; } else { HotTail_ = HS.Prev; }
+  HS.Prev = kInvalidSlotIdx;
+  HS.Next = HotHead_;
+  if (HotHead_ != kInvalidSlotIdx) { HotSlots_[HotHead_].Prev = HIdx; } else { HotTail_ = HIdx; }
+  HotHead_ = HIdx;
+}
+
+void ColdProbeFallbackReuseSession::HotPromoteDecoded(
+    uint32_t SlotIdx, const SlotNode& Node,
+    const uint8_t* DataPtr, size_t DataSize,
+    const uint8_t* ListPtr, size_t ListSize) const noexcept {
+  if (HotDecodedCap_ == 0U || HotSlots_.empty() || !DataPtr || !ListPtr ||
+      DataSize == 0U || ListSize == 0U) {
+    return;
+  }
+  uint32_t HIdx = kInvalidSlotIdx;
+  if (HotFree_ != kInvalidSlotIdx) {
+    HIdx = HotFree_;
+    HotFree_ = HotSlots_[HIdx].Next;
+    HotSlots_[HIdx].Prev = kInvalidSlotIdx;
+    HotSlots_[HIdx].Next = HotHead_;
+    if (HotHead_ != kInvalidSlotIdx) { HotSlots_[HotHead_].Prev = HIdx; } else { HotTail_ = HIdx; }
+    HotHead_ = HIdx;
+    ++HotActiveCount_;
+  } else if (HotTail_ != kInvalidSlotIdx) {
+    HIdx = HotTail_;
+    const uint32_t OldOwner = HotSlots_[HIdx].OwnerSlotIdx;
+    if (OldOwner != kInvalidSlotIdx && OldOwner < Slots_.size() && Slots_[OldOwner].HotIdx == HIdx) {
+      Slots_[OldOwner].HotIdx = kInvalidSlotIdx;
+    }
+    const size_t OldUsed = HotSlots_[HIdx].DataSize + HotSlots_[HIdx].ListSize;
+    HotBytes_ = (HotBytes_ >= OldUsed) ? (HotBytes_ - OldUsed) : 0U;
+    HotMoveToFront(HIdx);
+  } else {
+    return;
+  }
+  auto& HS = HotSlots_[HIdx];
+  if (!EnsureAlignedCapacity(HS.Data, HS.DataCap, DataSize) ||
+      !EnsureAlignedCapacity(HS.ListData, HS.ListCap, ListSize)) {
+    // Roll back into free list cleanly.
+    if (HS.Prev != kInvalidSlotIdx) { HotSlots_[HS.Prev].Next = HS.Next; } else { HotHead_ = HS.Next; }
+    if (HS.Next != kInvalidSlotIdx) { HotSlots_[HS.Next].Prev = HS.Prev; } else { HotTail_ = HS.Prev; }
+    if (HotActiveCount_ > 0U) { --HotActiveCount_; }
+    HS.OwnerSlotIdx = kInvalidSlotIdx;
+    HS.DataSize = 0U;
+    HS.ListSize = 0U;
+    HS.Prev = kInvalidSlotIdx;
+    HS.Next = HotFree_;
+    HotFree_ = HIdx;
+    return;
+  }
+  std::memcpy(HS.Data.get(), DataPtr, DataSize);
+  std::memcpy(HS.ListData.get(), ListPtr, ListSize);
+  HS.OwnerSlotIdx = SlotIdx;
+  HS.DataSize = DataSize;
+  HS.ListSize = ListSize;
+  HotBytes_ += DataSize + ListSize;
+  Node.HotIdx = HIdx;
+}
+
 bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
+    uint32_t SlotIdx,
     const SlotNode& Node,
     uint64_t TargetEntryPC,
     const FrontendPCRebindPolicy& Policy,
@@ -4693,24 +4838,46 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
       !EnsureAlignedCapacity(OutRebound.ListData, OutRebound.ListCapacity, Source.ListSize)) {
     return false;
   }
-  // Zero-scratch split-buffer LZ77 decompress straight into OutRebound (Z3 W458).
-  const size_t CompOff = Source.DataOffset;
-  if (Node.InMemLZBytes == 0U || !Source.CompactStorage ||
-      CompOff + Node.InMemLZBytes > Source.CompactUsedBytes ||
-      Node.InMemLZBytes < sizeof(uint64_t) ||
-      Source.DataSize > std::numeric_limits<size_t>::max() - Source.ListSize) {
-    return false;
+  // O(1) bounded HotTier decoded LRU fast-path (skips LZ77 decode — Z3 W460).
+  bool HotHit = false;
+  if (HotDecodedCap_ > 0U && Node.HotIdx != kInvalidSlotIdx && Node.HotIdx < HotSlots_.size()) {
+    const auto& HS = HotSlots_[Node.HotIdx];
+    if (HS.OwnerSlotIdx == SlotIdx &&
+        HS.DataSize == Source.DataSize && HS.ListSize == Source.ListSize &&
+        HS.Data && HS.ListData) {
+      std::memcpy(OutRebound.Data.get(), HS.Data.get(), Source.DataSize);
+      std::memcpy(OutRebound.ListData.get(), HS.ListData.get(), Source.ListSize);
+      HotMoveToFront(Node.HotIdx);
+      ++HotHits_;
+      HotHit = true;
+    }
   }
-  const uint8_t* CompPtr = Source.CompactStorage.get() + CompOff;
-  uint64_t StoredRawLen = 0ULL;
-  std::memcpy(&StoredRawLen, CompPtr, sizeof(StoredRawLen));
-  if (StoredRawLen != static_cast<uint64_t>(Source.DataSize + Source.ListSize)) {
-    return false;
-  }
-  if (!DecompressLZ77ToSplitRaw(CompPtr, Node.InMemLZBytes,
-                                OutRebound.Data.get(), Source.DataSize,
-                                OutRebound.ListData.get(), Source.ListSize)) {
-    return false;
+  if (!HotHit) {
+    // Zero-scratch split-buffer LZ77 decompress straight into OutRebound (Z3 W458).
+    const size_t CompOff = Source.DataOffset;
+    if (Node.InMemLZBytes == 0U || !Source.CompactStorage ||
+        CompOff + Node.InMemLZBytes > Source.CompactUsedBytes ||
+        Node.InMemLZBytes < sizeof(uint64_t) ||
+        Source.DataSize > std::numeric_limits<size_t>::max() - Source.ListSize) {
+      return false;
+    }
+    const uint8_t* CompPtr = Source.CompactStorage.get() + CompOff;
+    uint64_t StoredRawLen = 0ULL;
+    std::memcpy(&StoredRawLen, CompPtr, sizeof(StoredRawLen));
+    if (StoredRawLen != static_cast<uint64_t>(Source.DataSize + Source.ListSize)) {
+      return false;
+    }
+    if (!DecompressLZ77ToSplitRaw(CompPtr, Node.InMemLZBytes,
+                                  OutRebound.Data.get(), Source.DataSize,
+                                  OutRebound.ListData.get(), Source.ListSize)) {
+      return false;
+    }
+    if (HotDecodedCap_ > 0U) {
+      ++HotMisses_;
+      HotPromoteDecoded(SlotIdx, Node,
+                        OutRebound.Data.get(), Source.DataSize,
+                        OutRebound.ListData.get(), Source.ListSize);
+    }
   }
   if (!PreVerified) {
     FEXCore::IR::IRListView CheckView(
@@ -5378,7 +5545,7 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZSince(
     };
     const size_t LaneRaw[4] = {Q, Q, Q, IRRawBytes - 3U * Q};
     uint32_t LaneCompLen[4] {};
-    // Encode each quarter using 2-byte/4-byte batched bitbuf flushing.
+    // Encode each quarter using 4-symbol packed WriteBE64 bitbuf flushing (Z3 W461).
     for (int L = 0; L < 4; ++L) {
       uint8_t* LStart = OutPtr;
       const uint8_t* P = InLane[L];
@@ -5386,26 +5553,42 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZSince(
       uint64_t BitBuf = 0ULL;
       uint32_t BitCnt = 0U;
       size_t K = 0U;
-      for (; K + 2U <= N; K += 2U) {
+      for (; K + 4U <= N; K += 4U) {
         const HuffCode C0 = Codes[P[K]];
         const HuffCode C1 = Codes[P[K + 1U]];
-        BitBuf = (BitBuf << C0.Len) | static_cast<uint64_t>(C0.Code);
-        BitBuf = (BitBuf << C1.Len) | static_cast<uint64_t>(C1.Code);
-        BitCnt += C0.Len + C1.Len;
-        if (BitCnt >= 32U) {
-          BitCnt -= 32U;
-          WriteBE32(OutPtr, static_cast<uint32_t>(BitBuf >> BitCnt));
-          OutPtr += 4U;
+        const HuffCode C2 = Codes[P[K + 2U]];
+        const HuffCode C3 = Codes[P[K + 3U]];
+        const uint32_t L23 = C2.Len + C3.Len;
+        const uint32_t L123 = C1.Len + L23;
+        const uint32_t Len4 = C0.Len + L123;
+        const uint64_t Word4 = (static_cast<uint64_t>(C0.Code) << L123) |
+                               (static_cast<uint64_t>(C1.Code) << L23) |
+                               (static_cast<uint64_t>(C2.Code) << C3.Len) |
+                               static_cast<uint64_t>(C3.Code);
+        if (BitCnt + Len4 >= 64U) {
+          const uint32_t Room = 64U - BitCnt;
+          const uint32_t Rem = Len4 - Room;
+          WriteBE64(OutPtr, (BitBuf << Room) | (Word4 >> Rem));
+          OutPtr += 8U;
+          BitCnt = Rem;
+          BitBuf = (Rem > 0U) ? (Word4 & ((1ULL << Rem) - 1ULL)) : 0ULL;
+        } else {
+          BitBuf = (BitBuf << Len4) | Word4;
+          BitCnt += Len4;
         }
       }
       for (; K < N; ++K) {
         const HuffCode C0 = Codes[P[K]];
-        BitBuf = (BitBuf << C0.Len) | static_cast<uint64_t>(C0.Code);
-        BitCnt += C0.Len;
-        if (BitCnt >= 32U) {
-          BitCnt -= 32U;
-          WriteBE32(OutPtr, static_cast<uint32_t>(BitBuf >> BitCnt));
-          OutPtr += 4U;
+        if (BitCnt + C0.Len >= 64U) {
+          const uint32_t Room = 64U - BitCnt;
+          const uint32_t Rem = C0.Len - Room;
+          WriteBE64(OutPtr, (BitBuf << Room) | (static_cast<uint64_t>(C0.Code) >> Rem));
+          OutPtr += 8U;
+          BitCnt = Rem;
+          BitBuf = (Rem > 0U) ? (static_cast<uint64_t>(C0.Code) & ((1ULL << Rem) - 1ULL)) : 0ULL;
+        } else {
+          BitBuf = (BitBuf << C0.Len) | static_cast<uint64_t>(C0.Code);
+          BitCnt += C0.Len;
         }
       }
       while (BitCnt >= 8U) {
@@ -5875,10 +6058,24 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
         const uint32_t Idx = PcIndex_[Pos];
         const auto& K = Slots_[Idx].Data.Key;
         if (K.EntryPC == EH.EntryPC && K.BasePC == EH.BasePC &&
-            K.SessionId == EffSession && K.RegionKind == Kind &&
-            K.MaxInstructions == EH.MaxInstructions && K.HasPage2 == HasPage2 &&
-            K.Page2Base == EH.Page2Base && K.Page2Size == EH.Page2Size &&
-            K.CodePageEpoch == EH.CodePageEpoch && K.PageAuthFlags == EH.PageAuthFlags) {
+            K.SessionId == EffSession && K.GuestArch == EH.GuestArch &&
+            K.AddressMode == EH.AddressMode && K.DispatchMode == EH.DispatchMode &&
+            K.RegionKind == Kind && K.MaxInstructions == EH.MaxInstructions &&
+            K.SnapshotLimitDowngradedFrom == ((EH.Flags & kPEFlagDowngraded) != 0U ? EH.Reserved : 0U) &&
+            K.BudgetContextSafe == ((EH.Flags & kPEFlagBudgetContextSafe) != 0U) &&
+            K.BudgetMemoryPages == EH.BudgetMemoryPages &&
+            K.Compat32 == ((EH.Flags & kPEFlagCompat32) != 0U) &&
+            K.EnableMultiblock == EnableMb &&
+            K.MultiblockClosed == ((EH.Flags & kPEFlagMultiblockClosed) != 0U) &&
+            K.EnableTailChaining == ((EH.Flags & kPEFlagEnableTailChaining) != 0U) &&
+            K.HoistFastMemHelpers == ((EH.Flags & kPEFlagHoistFastMemHelpers) != 0U) &&
+            K.ElideStraightlineBudgetCheck == ((EH.Flags & kPEFlagElideStraightlineBudgetCheck) != 0U) &&
+            K.InlineExternalTLB == ((EH.Flags & kPEFlagInlineExternalTLB) != 0U) &&
+            K.ReadOnlyMemory == ((EH.Flags & kPEFlagReadOnlyMemory) != 0U) &&
+            K.TrapFlagOrSingleStep == ((EH.Flags & kPEFlagTrapFlagOrSingleStep) != 0U) &&
+            K.HasPage2 == HasPage2 && K.Page2Base == EH.Page2Base &&
+            K.Page2Size == EH.Page2Size && K.CodePageEpoch == EH.CodePageEpoch &&
+            K.PageAuthFlags == EH.PageAuthFlags) {
           Target = Idx; OldEntryPC = K.EntryPC; ReplacingExisting = true; break;
         }
       }
@@ -5938,6 +6135,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
 
     auto& Dst = Slots_[Target].Data;
     auto& S = Dst.Snapshot;
+    EvictHotForSlot(Target);
     ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
     ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
     if (!EnsureAlignedCapacity(S.CompactStorage, S.CompactCapacity, NeedBytes)) {
@@ -6446,10 +6644,24 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
         const uint32_t Idx = PcIndex_[Pos];
         const auto& K = Slots_[Idx].Data.Key;
         if (K.EntryPC == EH.EntryPC && K.BasePC == EH.BasePC &&
-            K.SessionId == EffSession && K.RegionKind == Kind &&
-            K.MaxInstructions == EH.MaxInstructions && K.HasPage2 == HasPage2 &&
-            K.Page2Base == EH.Page2Base && K.Page2Size == EH.Page2Size &&
-            K.CodePageEpoch == EH.CodePageEpoch && K.PageAuthFlags == EH.PageAuthFlags) {
+            K.SessionId == EffSession && K.GuestArch == EH.GuestArch &&
+            K.AddressMode == EH.AddressMode && K.DispatchMode == EH.DispatchMode &&
+            K.RegionKind == Kind && K.MaxInstructions == EH.MaxInstructions &&
+            K.SnapshotLimitDowngradedFrom == ((EH.Flags & kPEFlagDowngraded) != 0U ? EH.Reserved : 0U) &&
+            K.BudgetContextSafe == ((EH.Flags & kPEFlagBudgetContextSafe) != 0U) &&
+            K.BudgetMemoryPages == EH.BudgetMemoryPages &&
+            K.Compat32 == ((EH.Flags & kPEFlagCompat32) != 0U) &&
+            K.EnableMultiblock == EnableMb &&
+            K.MultiblockClosed == ((EH.Flags & kPEFlagMultiblockClosed) != 0U) &&
+            K.EnableTailChaining == ((EH.Flags & kPEFlagEnableTailChaining) != 0U) &&
+            K.HoistFastMemHelpers == ((EH.Flags & kPEFlagHoistFastMemHelpers) != 0U) &&
+            K.ElideStraightlineBudgetCheck == ((EH.Flags & kPEFlagElideStraightlineBudgetCheck) != 0U) &&
+            K.InlineExternalTLB == ((EH.Flags & kPEFlagInlineExternalTLB) != 0U) &&
+            K.ReadOnlyMemory == ((EH.Flags & kPEFlagReadOnlyMemory) != 0U) &&
+            K.TrapFlagOrSingleStep == ((EH.Flags & kPEFlagTrapFlagOrSingleStep) != 0U) &&
+            K.HasPage2 == HasPage2 && K.Page2Base == EH.Page2Base &&
+            K.Page2Size == EH.Page2Size && K.CodePageEpoch == EH.CodePageEpoch &&
+            K.PageAuthFlags == EH.PageAuthFlags) {
           Target = Idx;
           OldEntryPC = K.EntryPC;
           ReplacingExisting = true;
@@ -6536,6 +6748,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
       ClearAndRecycle(Target, OldEntryPC);
       return false;
     }
+    EvictHotForSlot(Target);
     ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
     ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
     uint8_t* Base = Dst.Snapshot.CompactStorage.get();

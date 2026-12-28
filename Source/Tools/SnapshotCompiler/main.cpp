@@ -873,6 +873,9 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
   case 3u:
     invalidate_cir3_cache_page(arg & ~4095ULL);
     return pre_ra_reuse_session.InvalidateByPageRange(arg & ~4095ULL, 4096ULL);
+  case 4u:
+    pre_ra_reuse_session.SetHotDecodedCapacity(static_cast<size_t>(arg));
+    return pre_ra_reuse_session.GetHotDecodedCapacity();
   default:
     return 0u;
   }
@@ -899,6 +902,17 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   case 15u: return cur.DiffPCRejects - pre_ra_stats_base.DiffPCRejects;
   case 16u: return cur.DiffPCPageCrossRejects - pre_ra_stats_base.DiffPCPageCrossRejects;
   case 17u: return pre_ra_reuse_session.TotalStorageBytes();
+  case 18u:
+  case 19u:
+  case 20u:
+  case 21u: {
+    size_t hot_entries = 0u, hot_bytes = 0u, hot_hits = 0u, hot_misses = 0u;
+    pre_ra_reuse_session.GetHotTierStats(hot_entries, hot_bytes, hot_hits, hot_misses);
+    if (metric == 18u) return hot_entries;
+    if (metric == 19u) return hot_bytes;
+    if (metric == 20u) return hot_hits;
+    return hot_misses;
+  }
   default: return 0u;
   }
 }
