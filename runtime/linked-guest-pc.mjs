@@ -20,9 +20,15 @@ export function canReuseLinkedGuestPC(proof, sourceBytes, candidatePC, candidate
       (proof.entryPC & 4095n) !== (candidatePC & 4095n) ||
       !sourceBytes.length || sourceBytes.length !== candidateBytes.length ||
       proof.exitOffset === 0n || proof.exitOffset < -4095n || proof.exitOffset > 4095n) return false;
+  const minExit = proof.multiExit === true ? proof.exitMinOffset : proof.exitOffset;
+  const maxExit = proof.multiExit === true ? proof.exitMaxOffset : proof.exitOffset;
+  if ((proof.multiExit !== undefined && proof.multiExit !== true) ||
+      typeof minExit !== 'bigint' || typeof maxExit !== 'bigint' ||
+      minExit < -4095n || minExit > proof.exitOffset || maxExit < proof.exitOffset || maxExit > 4095n ||
+      (proof.multiExit === true && minExit === maxExit)) return false;
   const inPage = pc => pc > 0n && pc < limit &&
     (pc & 4095n) + BigInt(sourceBytes.length) <= 4096n &&
-    (pc & 4095n) + proof.exitOffset >= 0n && (pc & 4095n) + proof.exitOffset < 4096n &&
+    (pc & 4095n) + minExit >= 0n && (pc & 4095n) + maxExit < 4096n &&
     pc + BigInt(sourceBytes.length) <= limit;
   if (!inPage(proof.entryPC) || !inPage(candidatePC)) return false;
   for (let i = 0; i < sourceBytes.length; ++i) if (sourceBytes[i] !== candidateBytes[i]) return false;

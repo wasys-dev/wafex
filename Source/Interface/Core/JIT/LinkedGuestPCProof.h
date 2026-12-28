@@ -52,6 +52,11 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
       case IROps::OP_STOREREGISTER: case IROps::OP_STORECONTEXT: case IROps::OP_COPY:
       case IROps::OP_ADD: case IROps::OP_SUB: case IROps::OP_AND: case IROps::OP_OR:
       case IROps::OP_XOR: case IROps::OP_INLINEENTRYPOINTOFFSET:
+      case IROps::OP_ADDWITHFLAGS: case IROps::OP_SUBWITHFLAGS: case IROps::OP_ANDWITHFLAGS:
+      case IROps::OP_ADDNZCV: case IROps::OP_SUBNZCV: case IROps::OP_TESTNZ: case IROps::OP_TESTZ:
+      case IROps::OP_LOADNZCV: case IROps::OP_STORENZCV: case IROps::OP_LOADPF: case IROps::OP_STOREPF:
+      case IROps::OP_LOADAF: case IROps::OP_STOREAF: case IROps::OP_CARRYINVERT: case IROps::OP_RMIFNZCV:
+      case IROps::OP_NZCVSELECT: case IROps::OP_NOT: case IROps::OP_BFE: case IROps::OP_SBFE: case IROps::OP_BFI:
         continue;
       default:
         if (!FirstUnsupported) FirstUnsupported = static_cast<uint32_t>(Op->Op) + 1;
@@ -62,14 +67,15 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
   return Shape;
 }
 
-// Proof for a single post-RA x86-64 block. An offset may only feed the
-// terminal exit; all other values must originate in guest GPRs. This deliberately
-// rejects constants, flags, memory, PC-as-data, spills and unknown operations.
-// The caller must recheck the exact code bytes and page at the new entry.
+// Proof for post-RA x86-64 blocks. Offsets may only feed terminal exits;
+// other values must originate in guest GPRs or architectural flags. No
+// constants, memory, PC-as-data, spills or unknown operations are accepted.
+// Multi-block graphs have one entry and only forward internal edges. The
+// caller must recheck the exact code bytes and page at the new entry.
 [[nodiscard]] inline std::optional<int64_t> ProveLinkedGuestPC(
     const IR::IRListView& List, uint64_t Entry, uint32_t DecodedBytes,
     uint32_t DecodedInstructions, LinkedPCProofStatus* Status = nullptr,
-    uint32_t* RejectedOp = nullptr) noexcept {
+    uint32_t* RejectedOp = nullptr, int64_t* MinExit = nullptr, int64_t* MaxExit = nullptr) noexcept {
   uint32_t CurrentOp = 0;
   if (RejectedOp) *RejectedOp = 0;
   auto Reject = [&](LinkedPCProofStatus Reason) noexcept -> std::optional<int64_t> {
@@ -91,22 +97,36 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
     return Reject(LinkedPCProofStatus::InvalidExtent);
   }
 
-  Ref Block {};
+  constexpr size_t MaxBlocks = 64;
+  std::array<Ref, MaxBlocks> Blocks {};
+  std::array<uint16_t, MaxNodes> BlockOrder {};
+  size_t BlockCount = 0;
+  size_t EntryCount = 0;
   for (auto [Node, Header] : List.GetBlocks()) {
-    if (!Header || Block) return Reject(LinkedPCProofStatus::NotSingleBlock);
+    if (!Header || BlockCount == MaxBlocks) return Reject(LinkedPCProofStatus::NotSingleBlock);
     const auto* B = List.GetOp<IROp_CodeBlock>(Node);
-    if (!B || B->GuestEntryOffset != 0) return Reject(LinkedPCProofStatus::NotSingleBlock);
-    Block = Node;
+    const auto Id = List.GetID(Node).Value;
+    if (!B || Id >= MaxNodes || BlockOrder[Id] || B->GuestEntryOffset >= DecodedBytes ||
+        (B->EntryPoint && B->GuestEntryOffset != 0)) return Reject(LinkedPCProofStatus::NotSingleBlock);
+    if (B->EntryPoint) ++EntryCount;
+    Blocks[BlockCount] = Node;
+    BlockOrder[Id] = static_cast<uint16_t>(++BlockCount);
   }
-  if (!Block) return Reject(LinkedPCProofStatus::NotSingleBlock);
+  if (!BlockCount || EntryCount != 1) return Reject(LinkedPCProofStatus::NotSingleBlock);
+  const auto* FirstBlock = List.GetOp<IROp_CodeBlock>(Blocks[0]);
+  if (!FirstBlock || !FirstBlock->EntryPoint || FirstBlock->GuestEntryOffset != 0)
+    return Reject(LinkedPCProofStatus::NotSingleBlock);
 
   std::array<bool, MaxNodes> Known {};
   std::array<bool, 32> ScratchGpr {};
   auto Gpr = [](PhysicalRegister R) noexcept {
     return (R.AsRegClass() == RegClass::GPR && R.Reg < 31) ||
-           (R.AsRegClass() == RegClass::GPRFixed && R.Reg < 16);
+           (R.AsRegClass() == RegClass::GPRFixed && R.Reg < 18);
   };
   auto Scalar = [](OpSize S) noexcept { return S == OpSize::i32Bit || S == OpSize::i64Bit; };
+  auto Integer = [](OpSize S) noexcept {
+    return S == OpSize::i8Bit || S == OpSize::i16Bit || S == OpSize::i32Bit || S == OpSize::i64Bit;
+  };
   auto IsGprOffset = [&](uint64_t O) noexcept {
     return O >= GprBase && O - GprBase < 16 * GprStride && (O - GprBase) % GprStride == 0;
   };
@@ -128,97 +148,191 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
     return true;
   };
 
-  uint32_t Markers = 0, LastOffset = 0;
+  auto ForwardTarget = [&](OrderedNodeWrapper V, size_t From) noexcept {
+    if (V.IsInvalid() || V.IsImmediate()) return false;
+    const auto Id = List.GetID(List.GetNode(V)).Value;
+    return Id < MaxNodes && BlockOrder[Id] > From + 1;
+  };
+  std::array<bool, 4096> SeenMarkers {};
+  uint32_t Markers = 0;
   size_t Nodes = 0;
-  Ref OffsetNode {};
-  int64_t ExitOffset = 0;
-  bool SawExit = false;
-  for (auto [N, H] : List.GetCode(Block)) {
-    CurrentOp = H ? static_cast<uint32_t>(H->Op) + 1 : 0;
-    if (!H || ++Nodes > MaxNodes || List.GetID(N).Value >= MaxNodes ||
-        (SawExit && H->Op != IROps::OP_ENDBLOCK && H->Op != IROps::OP_DUMMY)) return Reject(LinkedPCProofStatus::UnsupportedIR);
-    switch (H->Op) {
-    case IROps::OP_DUMMY:
-    case IROps::OP_BEGINBLOCK:
-    case IROps::OP_ENDBLOCK:
-    case IROps::OP_CODEBLOCK:
-    case IROps::OP_INVALIDATEFLAGS: // Liveness marker, emits no code.
-      break;
-    case IROps::OP_GUESTOPCODE: {
-      const uint32_t O = List.GetOp<IROp_GuestOpcode>(N)->GuestEntryOffset;
-      if (O >= DecodedBytes || (!Markers ? O != 0 : O <= LastOffset) || ++Markers > DecodedInstructions)
-        return Reject(LinkedPCProofStatus::UnsupportedIR);
-      LastOffset = O;
-      break;
-    }
-    case IROps::OP_LOADREGISTER: {
-      const auto* L = List.GetOp<IROp_LoadRegister>(N);
-      if (!Markers || !Scalar(H->Size) || L->Class != RegClass::GPR || L->Reg >= 16 || !Define(N))
-        return Reject(LinkedPCProofStatus::UnsupportedIR);
-      break;
-    }
-    case IROps::OP_LOADCONTEXT: {
-      const auto* L = List.GetOp<IROp_LoadContext>(N);
-      if (!Markers || !Scalar(H->Size) || L->Class != RegClass::GPR || !IsGprOffset(L->Offset) || !Define(N))
-        return Reject(LinkedPCProofStatus::UnsupportedIR);
-      break;
-    }
-    case IROps::OP_STOREREGISTER: {
-      const PhysicalRegister D(N);
-      if (!Markers || !Scalar(H->Size) || D.AsRegClass() != RegClass::GPRFixed || D.Reg >= 16 ||
-          !KnownValue(List.GetOp<IROp_StoreRegister>(N)->Value)) return Reject(LinkedPCProofStatus::UnsupportedIR);
-      break;
-    }
-    case IROps::OP_STORECONTEXT: {
-      const auto* S = List.GetOp<IROp_StoreContext>(N);
-      if (!Markers || !Scalar(H->Size) || S->Class != RegClass::GPR ||
-          !IsGprOffset(S->Offset) || !KnownValue(S->Value)) return Reject(LinkedPCProofStatus::UnsupportedIR);
-      break;
-    }
-    case IROps::OP_COPY:
-      if (!Markers || !Scalar(H->Size) || !KnownValue(List.GetOp<IROp_Copy>(N)->Source) || !Define(N))
-        return Reject(LinkedPCProofStatus::UnsupportedIR);
-      break;
-    case IROps::OP_ADD: case IROps::OP_SUB: case IROps::OP_AND: case IROps::OP_OR: case IROps::OP_XOR: {
-      // All these IR operations have the same two source fields, but use their
-      // own generated types rather than relying on a shared struct layout.
-      bool SourcesKnown = false;
+  size_t ExitCount = 0;
+  int64_t ExitOffset = 0, LowestExit = 0, HighestExit = 0;
+  for (size_t Bi = 0; Bi < BlockCount; ++Bi) {
+    Known.fill(false);
+    ScratchGpr.fill(false);
+    const auto* BlockHeader = List.GetOp<IROp_CodeBlock>(Blocks[Bi]);
+    uint32_t BlockMarkers = 0, LastOffset = 0;
+    Ref OffsetNode {};
+    int64_t BlockExitOffset = 0;
+    bool Terminated = false;
+    if (BlockCount > 1 && !BlockHeader->GuestBlockBoundary) return Reject(LinkedPCProofStatus::NotSingleBlock);
+    for (auto [N, H] : List.GetCode(Blocks[Bi])) {
+      CurrentOp = H ? static_cast<uint32_t>(H->Op) + 1 : 0;
+      if (!H || ++Nodes > MaxNodes || List.GetID(N).Value >= MaxNodes ||
+          (Terminated && H->Op != IROps::OP_ENDBLOCK && H->Op != IROps::OP_DUMMY)) return Reject(LinkedPCProofStatus::UnsupportedIR);
       switch (H->Op) {
-      case IROps::OP_ADD: { const auto* O = List.GetOp<IROp_Add>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
-      case IROps::OP_SUB: { const auto* O = List.GetOp<IROp_Sub>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
-      case IROps::OP_AND: { const auto* O = List.GetOp<IROp_And>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
-      case IROps::OP_OR: { const auto* O = List.GetOp<IROp_Or>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
-      case IROps::OP_XOR: { const auto* O = List.GetOp<IROp_Xor>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
-      default: break;
+      case IROps::OP_DUMMY:
+      case IROps::OP_BEGINBLOCK:
+      case IROps::OP_ENDBLOCK:
+      case IROps::OP_CODEBLOCK:
+      case IROps::OP_INVALIDATEFLAGS: // Liveness marker, emits no code.
+        break;
+      case IROps::OP_GUESTOPCODE: {
+        const uint32_t O = List.GetOp<IROp_GuestOpcode>(N)->GuestEntryOffset;
+        if (O >= DecodedBytes || SeenMarkers[O] || (!BlockMarkers ? O != BlockHeader->GuestEntryOffset : O <= LastOffset) ||
+            ++Markers > DecodedInstructions)
+          return Reject(LinkedPCProofStatus::UnsupportedIR);
+        SeenMarkers[O] = true;
+        ++BlockMarkers;
+        LastOffset = O;
+        break;
       }
-      if (!Markers || !Scalar(H->Size) || !SourcesKnown || !Define(N)) return Reject(LinkedPCProofStatus::UnsupportedIR);
-      break;
+      case IROps::OP_LOADREGISTER: {
+        const auto* L = List.GetOp<IROp_LoadRegister>(N);
+        if (!BlockMarkers || !Scalar(H->Size) || L->Class != RegClass::GPR || L->Reg >= 16 || !Define(N))
+          return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      }
+      case IROps::OP_LOADCONTEXT: {
+        const auto* L = List.GetOp<IROp_LoadContext>(N);
+        if (!BlockMarkers || !Scalar(H->Size) || L->Class != RegClass::GPR || !IsGprOffset(L->Offset) || !Define(N))
+          return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      }
+      case IROps::OP_STOREREGISTER: {
+        const PhysicalRegister D(N);
+        if (!BlockMarkers || !Scalar(H->Size) || D.AsRegClass() != RegClass::GPRFixed || D.Reg >= 16 ||
+            !KnownValue(List.GetOp<IROp_StoreRegister>(N)->Value)) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      }
+      case IROps::OP_STORECONTEXT: {
+        const auto* S = List.GetOp<IROp_StoreContext>(N);
+        if (!BlockMarkers || !Scalar(H->Size) || S->Class != RegClass::GPR ||
+            !IsGprOffset(S->Offset) || !KnownValue(S->Value)) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      }
+      case IROps::OP_COPY:
+        if (!BlockMarkers || !Scalar(H->Size) || !KnownValue(List.GetOp<IROp_Copy>(N)->Source) || !Define(N))
+          return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      case IROps::OP_ADD: case IROps::OP_SUB: case IROps::OP_AND: case IROps::OP_OR: case IROps::OP_XOR:
+      case IROps::OP_ADDWITHFLAGS: case IROps::OP_SUBWITHFLAGS: case IROps::OP_ANDWITHFLAGS: {
+        // All these IR operations have the same two source fields, but use their
+        // own generated types rather than relying on a shared struct layout.
+        bool SourcesKnown = false;
+        switch (H->Op) {
+        case IROps::OP_ADD: { const auto* O = List.GetOp<IROp_Add>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        case IROps::OP_SUB: { const auto* O = List.GetOp<IROp_Sub>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        case IROps::OP_AND: { const auto* O = List.GetOp<IROp_And>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        case IROps::OP_OR: { const auto* O = List.GetOp<IROp_Or>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        case IROps::OP_XOR: { const auto* O = List.GetOp<IROp_Xor>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        case IROps::OP_ADDWITHFLAGS: { const auto* O = List.GetOp<IROp_AddWithFlags>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        case IROps::OP_SUBWITHFLAGS: { const auto* O = List.GetOp<IROp_SubWithFlags>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        case IROps::OP_ANDWITHFLAGS: { const auto* O = List.GetOp<IROp_AndWithFlags>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        default: break;
+        }
+        if (!BlockMarkers || !Scalar(H->Size) || !SourcesKnown || !Define(N)) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      }
+      case IROps::OP_ADDNZCV: case IROps::OP_SUBNZCV: case IROps::OP_TESTNZ: case IROps::OP_TESTZ: {
+        bool SourcesKnown = false;
+        switch (H->Op) {
+        case IROps::OP_ADDNZCV: { const auto* O = List.GetOp<IROp_AddNZCV>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        case IROps::OP_SUBNZCV: { const auto* O = List.GetOp<IROp_SubNZCV>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        case IROps::OP_TESTNZ: { const auto* O = List.GetOp<IROp_TestNZ>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        case IROps::OP_TESTZ: { const auto* O = List.GetOp<IROp_TestZ>(N); SourcesKnown = KnownValue(O->Src1) && KnownValue(O->Src2); break; }
+        default: break;
+        }
+        if (!BlockMarkers || !Integer(H->Size) || !SourcesKnown) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      }
+      case IROps::OP_LOADNZCV:
+        if (!BlockMarkers || H->Size != OpSize::i32Bit || !Define(N)) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      case IROps::OP_LOADPF: case IROps::OP_LOADAF: {
+        const PhysicalRegister D(N);
+        const uint32_t Expected = H->Op == IROps::OP_LOADPF ? 16 : 17;
+        if (!BlockMarkers || !Integer(H->Size) || D.AsRegClass() != RegClass::GPRFixed || D.Reg != Expected || !Define(N))
+          return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      }
+      case IROps::OP_STORENZCV: case IROps::OP_STOREPF: case IROps::OP_STOREAF: {
+        bool SourceKnown = false;
+        if (H->Op == IROps::OP_STORENZCV) SourceKnown = KnownValue(List.GetOp<IROp_StoreNZCV>(N)->Value);
+        if (H->Op == IROps::OP_STOREPF) SourceKnown = KnownValue(List.GetOp<IROp_StorePF>(N)->Value);
+        if (H->Op == IROps::OP_STOREAF) SourceKnown = KnownValue(List.GetOp<IROp_StoreAF>(N)->Value);
+        if (!BlockMarkers || !Integer(H->Size) || !SourceKnown) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      }
+      case IROps::OP_CARRYINVERT:
+        if (!BlockMarkers) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      case IROps::OP_RMIFNZCV:
+        if (!BlockMarkers || !KnownValue(List.GetOp<IROp_RmifNZCV>(N)->Src)) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      case IROps::OP_NZCVSELECT: {
+        const auto* O = List.GetOp<IROp_NZCVSelect>(N);
+        if (!BlockMarkers || !Integer(H->Size) || !KnownValue(O->TrueVal) || !KnownValue(O->FalseVal) || !Define(N))
+          return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      }
+      case IROps::OP_NOT: case IROps::OP_BFE: case IROps::OP_SBFE: case IROps::OP_BFI: {
+        bool SourceKnown = false;
+        if (H->Op == IROps::OP_NOT) SourceKnown = KnownValue(List.GetOp<IROp_Not>(N)->Src);
+        if (H->Op == IROps::OP_BFE) SourceKnown = KnownValue(List.GetOp<IROp_Bfe>(N)->Src);
+        if (H->Op == IROps::OP_SBFE) SourceKnown = KnownValue(List.GetOp<IROp_Sbfe>(N)->Src);
+        if (H->Op == IROps::OP_BFI) { const auto* O = List.GetOp<IROp_Bfi>(N); SourceKnown = KnownValue(O->Dest) && KnownValue(O->Src); }
+        if (!BlockMarkers || !Integer(H->Size) || !SourceKnown || !Define(N)) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      }
+      case IROps::OP_JUMP: {
+        if (!BlockMarkers || OffsetNode || !ForwardTarget(List.GetOp<IROp_Jump>(N)->TargetBlock, Bi))
+          return Reject(LinkedPCProofStatus::UnsafeExit);
+        Terminated = true;
+        break;
+      }
+      case IROps::OP_CONDJUMP: {
+        const auto* J = List.GetOp<IROp_CondJump>(N);
+        if (!BlockMarkers || OffsetNode || !ForwardTarget(J->TrueBlock, Bi) || !ForwardTarget(J->FalseBlock, Bi) ||
+            (!J->FromNZCV && (!KnownValue(J->Cmp1) || !KnownValue(J->Cmp2))))
+          return Reject(LinkedPCProofStatus::UnsafeExit);
+        Terminated = true;
+        break;
+      }
+      case IROps::OP_INLINEENTRYPOINTOFFSET: {
+        if (!BlockMarkers || OffsetNode || H->Size != OpSize::i64Bit) return Reject(LinkedPCProofStatus::UnsafeExit);
+        BlockExitOffset = List.GetOp<IROp_InlineEntrypointOffset>(N)->Offset;
+        // Restrict the target to the same page and avoid a self-loop. No
+        // arithmetic on untrusted signed offsets until they have been bounded.
+        if (!BlockExitOffset || BlockExitOffset < -4095 || BlockExitOffset > 4095 ||
+            static_cast<int64_t>(Entry & 4095) + BlockExitOffset < 0 ||
+            static_cast<int64_t>(Entry & 4095) + BlockExitOffset > 4095) return Reject(LinkedPCProofStatus::UnsafeExit);
+        OffsetNode = N;
+        break;
+      }
+      case IROps::OP_EXITFUNCTION: {
+        const auto* E = List.GetOp<IROp_ExitFunction>(N);
+        if (!OffsetNode || E->Hint != BranchHint::None || E->PatchSiteAddress || E->PatchSiteSize ||
+            !E->CallReturnAddress.IsInvalid() || !E->CallReturnBlock.IsInvalid() ||
+            E->NewRIP.IsInvalid() || E->NewRIP.IsImmediate() || List.GetNode(E->NewRIP) != OffsetNode)
+          return Reject(LinkedPCProofStatus::UnsafeExit);
+        if (!ExitCount++) ExitOffset = LowestExit = HighestExit = BlockExitOffset;
+        if (BlockExitOffset < LowestExit) LowestExit = BlockExitOffset;
+        if (BlockExitOffset > HighestExit) HighestExit = BlockExitOffset;
+        Terminated = true;
+        break;
+      }
+      default:
+        return Reject(LinkedPCProofStatus::UnsupportedIR);
+      }
     }
-    case IROps::OP_INLINEENTRYPOINTOFFSET: {
-      if (!Markers || OffsetNode || H->Size != OpSize::i64Bit) return Reject(LinkedPCProofStatus::UnsafeExit);
-      ExitOffset = List.GetOp<IROp_InlineEntrypointOffset>(N)->Offset;
-      // Restrict the target to the same page and avoid a self-loop. No
-      // arithmetic on untrusted signed offsets until they have been bounded.
-      if (!ExitOffset || ExitOffset < -4095 || ExitOffset > 4095 ||
-          static_cast<int64_t>(Entry & 4095) + ExitOffset < 0 ||
-          static_cast<int64_t>(Entry & 4095) + ExitOffset > 4095) return Reject(LinkedPCProofStatus::UnsafeExit);
-      OffsetNode = N;
-      break;
-    }
-    case IROps::OP_EXITFUNCTION: {
-      const auto* E = List.GetOp<IROp_ExitFunction>(N);
-      if (!OffsetNode || E->Hint != BranchHint::None || E->PatchSiteAddress || E->PatchSiteSize ||
-          !E->CallReturnAddress.IsInvalid() || !E->CallReturnBlock.IsInvalid() ||
-          E->NewRIP.IsInvalid() || E->NewRIP.IsImmediate() || List.GetNode(E->NewRIP) != OffsetNode)
-        return Reject(LinkedPCProofStatus::UnsafeExit);
-      SawExit = true;
-      break;
-    }
-    default:
-      return Reject(LinkedPCProofStatus::UnsupportedIR);
-    }
+    CurrentOp = 0;
+    if (!BlockMarkers || !Terminated) return Reject(LinkedPCProofStatus::UnsafeExit);
   }
-  if (!SawExit || Markers != DecodedInstructions) return Reject(LinkedPCProofStatus::UnsafeExit);
+  if (!ExitCount || Markers != DecodedInstructions) return Reject(LinkedPCProofStatus::UnsafeExit);
+  if (MinExit) *MinExit = LowestExit;
+  if (MaxExit) *MaxExit = HighestExit;
   if (Status) *Status = LinkedPCProofStatus::Proven;
   return ExitOffset;
 }

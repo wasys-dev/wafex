@@ -785,6 +785,7 @@ struct GuestIRCompiler::Impl {
       }
 #endif
       std::optional<int64_t> RelocOffset;
+      int64_t MinExit = 0, MaxExit = 0;
       FEXCore::CPU::LinkedPCProofStatus ProofStatus = FEXCore::CPU::LinkedPCProofStatus::NotChecked;
       std::array<uint32_t, 6> Shape {};
       uint32_t RejectedOp = 0;
@@ -794,7 +795,8 @@ struct GuestIRCompiler::Impl {
           Imports.DirectModuleIndirectTargets.empty();
       if ((CanEmitRelocatable || Imports.ObserveLinkedGuestPC) && OutDecodedBytes) {
         const auto Proof = FEXCore::CPU::ProveLinkedGuestPC(*Generated.IRView, Region.EntryPC,
-            *OutDecodedBytes, OutDecodedInsns, &ProofStatus, Imports.ObserveLinkedGuestPC ? &RejectedOp : nullptr);
+            *OutDecodedBytes, OutDecodedInsns, &ProofStatus, Imports.ObserveLinkedGuestPC ? &RejectedOp : nullptr,
+            &MinExit, &MaxExit);
         if (Imports.ObserveLinkedGuestPC) {
           uint32_t FirstUnsupported = 0;
           Shape = FEXCore::CPU::ObserveLinkedPCShape(*Generated.IRView, FirstUnsupported);
@@ -812,6 +814,10 @@ struct GuestIRCompiler::Impl {
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
           *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
       OutCompilation.RelocatableGuestPCOffset = RelocOffset;
+      if (RelocOffset) {
+        OutCompilation.LinkedPCMinExit = MinExit;
+        OutCompilation.LinkedPCMaxExit = MaxExit;
+      }
       OutCompilation.LinkedPCObservation = static_cast<uint32_t>(ProofStatus);
       OutCompilation.LinkedPCShape = Shape;
       if (RejectedOp) {
@@ -1594,6 +1600,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       ? Builder.Finalize()
       : Builder.FinalizeWithGlobals(PrivateGlobals);
   Result.RelocatableGuestPCOffset = Compilation.RelocatableGuestPCOffset;
+  Result.LinkedPCMinExit = Compilation.LinkedPCMinExit;
+  Result.LinkedPCMaxExit = Compilation.LinkedPCMaxExit;
   Result.LinkedPCObservation = Compilation.LinkedPCObservation;
   Result.LinkedPCShape = Compilation.LinkedPCShape;
   Result.LinkedPCRejectedOp = Compilation.LinkedPCRejectedOp;

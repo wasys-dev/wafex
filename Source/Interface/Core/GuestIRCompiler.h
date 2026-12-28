@@ -56,6 +56,8 @@ struct GuestIRCompileResult {
   IRPassTelemetry Telemetry {};
   // Present only when the emitted module accepts State.rip as its entry base.
   std::optional<int64_t> RelocatableGuestPCOffset {};
+  int64_t LinkedPCMinExit {0};
+  int64_t LinkedPCMaxExit {0};
   uint32_t LinkedPCObservation {0};
   std::array<uint32_t, 6> LinkedPCShape {};
   std::string LinkedPCRejectedOp {};

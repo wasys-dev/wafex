@@ -339,11 +339,18 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
                            : adaptRegisterBlock(result.block,pages);
         const output = {block,telemetry:result.telemetry};
         if (relocatablePC) {
-          const exitOffset = e.WafexGetLinkedPCOffsetV1();
+          const get = e.WafexGetLinkedPCOffsetV1;
+          const exitOffset = get.length === 1 ? get(1) : get();
+          const minExit = get.length === 1 ? get(2) : exitOffset;
+          const maxExit = get.length === 1 ? get(3) : exitOffset;
           assert(typeof exitOffset === 'bigint' && exitOffset >= -4095n && exitOffset <= 4095n);
+          assert(typeof minExit === 'bigint' && typeof maxExit === 'bigint' &&
+            minExit >= -4095n && minExit <= exitOffset && exitOffset <= maxExit && maxExit <= 4095n &&
+            (exitOffset !== 0n || (minExit === 0n && maxExit === 0n)), 'invalid linked PC exit range');
           // A null proof means this is an ordinary, nonrelocatable module.
           output.relocatablePC = exitOffset === 0n ? null : Object.freeze({
             entryPC:address, exitOffset, memoryPages, mem32Table32:callMem32,
+            ...(minExit !== maxExit ? {multiExit:true, exitMinOffset:minExit, exitMaxOffset:maxExit} : {}),
             options:Object.freeze({tailChaining, multiblock:callMultiblock, hoistFastMem:callHoist,
               elideStraightlineBudgetCheck:callElideBudget, inlineTlb:callInlineTlb, branchPage:callBranchPage}),
           });

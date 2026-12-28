@@ -22,11 +22,13 @@ static bool need_page;
 #ifndef WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE
 #define WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE 0x01000000u
 #endif
-// Experimental single-block linked JIT base parameterization; no change to
-// the request/result layout or to default compilations.
+// Experimental linked JIT base parameterization; no change to the request
+// layout or to default compilations.
 static constexpr uint32_t kRelocatableLinkedPC = 0x02000000u;
 static constexpr uint32_t kObserveLinkedPC = 0x04000000u;
 static int64_t last_linked_pc_offset;
+static int64_t last_linked_pc_min_exit;
+static int64_t last_linked_pc_max_exit;
 static uint32_t last_linked_pc_observation;
 static std::array<uint32_t, 6> last_linked_pc_shape {};
 static std::string last_linked_pc_rejected_op;
@@ -307,8 +309,14 @@ extern "C" void send_result(const void*, size_t, uint32_t, uint32_t, uint32_t, u
 // One compiler per Wasm instance. Requests cannot change the scheduling
 // policy or retain a pointer into another request's bounded code snapshot.
 static std::unique_ptr<Wafex::GuestIR::GuestIRCompiler> compiler;
-extern "C" __attribute__((export_name("WafexGetLinkedPCOffsetV1"))) int64_t get_linked_pc_offset() {
-  return last_linked_pc_offset;
+extern "C" __attribute__((export_name("WafexGetLinkedPCOffsetV1"))) int64_t get_linked_pc_offset(uint32_t selector) {
+  // V1 callers use selector 0. They must not mistake a multi-exit proof
+  // for the original single-exit contract.
+  if (selector == 0) return last_linked_pc_min_exit == last_linked_pc_max_exit ? last_linked_pc_offset : 0;
+  if (selector == 1) return last_linked_pc_offset;
+  if (selector == 2) return last_linked_pc_min_exit;
+  if (selector == 3) return last_linked_pc_max_exit;
+  return 0;
 }
 
 extern "C" __attribute__((export_name("WafexGetLinkedPCObservationV1"))) uint32_t get_linked_pc_observation(uint32_t selector) {
@@ -327,6 +335,8 @@ extern "C" __attribute__((export_name("WafexGetLinkedPCObservationV1"))) uint32_
 
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
   last_linked_pc_offset = 0;
+  last_linked_pc_min_exit = 0;
+  last_linked_pc_max_exit = 0;
   last_linked_pc_observation = 0;
   last_linked_pc_shape = {};
   last_linked_pc_rejected_op.clear();
@@ -493,6 +503,8 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   marker_batch_active = false;
   if (want_relocatable_pc && out.RelocatableGuestPCOffset) {
     last_linked_pc_offset = *out.RelocatableGuestPCOffset;
+    last_linked_pc_min_exit = out.LinkedPCMinExit;
+    last_linked_pc_max_exit = out.LinkedPCMaxExit;
   }
   if (observe_linked_pc) {
     last_linked_pc_observation = out.LinkedPCObservation;
