@@ -1307,6 +1307,15 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
     }
     return false;
   }
+  // Defense-in-depth leaf-inline guard (Z2 W516 / Z3 W441): CallSiteInsns != 0 marks
+  // a caller whose direct call rel32 triggered leaf-inlining in GuestIRCompiler.
+  // Fail closed on DiffPC rebind; non-inlined CallSiteInsns == 0 calls remain supported.
+  if (Source.CallSiteInsns != 0U) {
+    if (OutReport) {
+      OutReport->RejectReason = FrontendPCRebindRejectReason::CallExitDisallowed;
+    }
+    return false;
+  }
   const auto SrcView = Source.RestoreIRListView();
   FrontendPCRebindReport Rep =
       AnalyzeFrontendPCRebindabilityWithPolicy(SrcView, SourceEntryPC, Policy);

@@ -834,18 +834,25 @@ try {
     assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, flags), flags);
     compiler.preRAColdControl(CTRL_RESET, 0n);
     const out = [];
+    const perFuncHits = new Map(DIFF_PC_FUNCS.map((f) => [f.name, 0]));
     for (let s = 0; s < ASLR_BASES.length; ++s) {
       for (let i = 0; i < DIFF_PC_FUNCS.length; ++i) {
+        const fn = DIFF_PC_FUNCS[i];
         const pc = ASLR_BASES[s] + BigInt(i * 0x40);
-        const r = compiler.compile(pc, DIFF_PC_FUNCS[i].code, 64, 8192, {
+        const hBefore = stat(STAT_DIFF_PC_HITS);
+        const r = compiler.compile(pc, fn.code, 64, 8192, {
           multiblock: true, tailChaining: true, branchPage: true,
         });
-        assert(r.block && WebAssembly.validate(r.block), `diff-pc compile failed for ${DIFF_PC_FUNCS[i].name} @ 0x${pc.toString(16)}`);
-        out.push({ key: `${DIFF_PC_FUNCS[i].name}@${s}`, bytes: Buffer.from(r.block) });
+        assert(r.block && WebAssembly.validate(r.block), `diff-pc compile failed for ${fn.name} @ 0x${pc.toString(16)}`);
+        if (s > 0) {
+          perFuncHits.set(fn.name, perFuncHits.get(fn.name) + (stat(STAT_DIFF_PC_HITS) - hBefore));
+        }
+        out.push({ key: `${fn.name}@${s}`, bytes: Buffer.from(r.block) });
       }
     }
     return {
       out,
+      perFuncHits,
       decodes: stat(STAT_TOTAL_DECODES),
       ra: stat(STAT_TOTAL_RA_RUNS),
       diffHits: stat(STAT_DIFF_PC_HITS),
@@ -861,8 +868,17 @@ try {
     assert.equal(Buffer.compare(dpOn19.out[i].bytes, dpOff.out[i].bytes), 0,
       `DIFF_PC Wasm mismatch for ${dpOff.out[i].key}`);
   }
-  assert(dpOn19.diffHits >= (DIFF_PC_FUNCS.length - 1) * (ASLR_BASES.length - 1),
-    `expected >=${(DIFF_PC_FUNCS.length - 1) * (ASLR_BASES.length - 1)} diff_pc_hits, got ${dpOn19.diffHits}`);
+  console.log(
+    `AUDIT [DIFF_PC_PER_FUNC] ${[...dpOn19.perFuncHits.entries()].map(([k, v]) => `${k}=${v}`).join(" ")}`
+  );
+  // Expect 3/3 hits for all non-constant, non-isolated shapes (adv_const_baseA is
+  // strictly rejected; ind_call_rip_got triggers SnapshotLimit MaxInstructions=1 retry).
+  assert(dpOn19.diffHits >= (DIFF_PC_FUNCS.length - 2) * (ASLR_BASES.length - 1),
+    `expected >=${(DIFF_PC_FUNCS.length - 2) * (ASLR_BASES.length - 1)} diff_pc_hits, got ${dpOn19.diffHits}`);
+  assert.equal(dpOn19.perFuncHits.get("adv_const_baseA"), 0, "adv_const_baseA must NOT diff-PC hit");
+  assert.equal(dpOn19.perFuncHits.get("plt_got_jmp"), ASLR_BASES.length - 1, "plt_got_jmp must hit 3/3");
+  assert.equal(dpOn19.perFuncHits.get("pic_switch_jt"), ASLR_BASES.length - 1, "pic_switch_jt must hit 3/3");
+  assert.equal(dpOn19.perFuncHits.get("rmw_cmpxchg"), ASLR_BASES.length - 1, "rmw_cmpxchg must hit 3/3");
   assert(dpOn19.decodes < dpOff.decodes, `expected on19_decode (${dpOn19.decodes}) < off_decode (${dpOff.decodes})`);
   assert(dpOn19.ra < dpOff.ra, `expected on19_ra (${dpOn19.ra}) < off_ra (${dpOff.ra})`);
   // Adversarial 0xFF8 page-boundary crossing trap: pure_alu (11 B) cached intra-page
