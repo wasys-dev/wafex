@@ -8479,17 +8479,17 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               // validate_894_us, export3026_ms, and ASLR-normalized 64-bit FNV-1a cir_digest_3026.
               volatile uint64_t RefSink509 = 0ULL;
               uint64_t Rx = 0x9e3779b97f4a7c15ULL;
-              const auto TR0 = std::chrono::steady_clock::now();
+              const auto TR509_0 = std::chrono::steady_clock::now();
               for (uint32_t ri = 0u; ri < 2000000u; ++ri) {
                 Rx ^= Rx >> 12;
                 Rx ^= Rx << 25;
                 Rx ^= Rx >> 27;
                 Rx *= 2685821657736338717ULL;
               }
-              const auto TR1 = std::chrono::steady_clock::now();
+              const auto TR509_1 = std::chrono::steady_clock::now();
               RefSink509 = Rx;
               const double RefUs509 =
-                  static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(TR1 - TR0).count()) / 1000.0;
+                  static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(TR509_1 - TR509_0).count()) / 1000.0;
               volatile uint64_t ValSink509 = 0ULL;
               double ValBestUs509 = 1e30;
               for (uint32_t round = 0u; round < 3u; ++round) {
