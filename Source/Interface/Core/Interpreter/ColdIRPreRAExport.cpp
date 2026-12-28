@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -666,10 +667,51 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     return Id < kMaxFastSSA && ((RspDerivedNodeBits[Id >> 6] & (1ULL << (Id & 63u))) != 0ULL);
   };
 
-  uint8_t NextTempSlot = kCir3TempSlotBase;
+  // Stack-only liveness for dead GPR/Vec temp recycling inside LowerPreRAToCIR3Impl
+  // (ExportPreRAToCIR3 fast decline stays zero-init-free and zero-alloc).
+  uint16_t LastUseOpIdx[kMaxFastSSA]{};
+  {
+    uint16_t ScanIdx = 0u;
+    for (auto [CN, IROp] : IR.GetCode(Blocks[0].Node)) {
+      (void)CN;
+      ++ScanIdx;
+      if (!IROp) break;
+      const uint8_t NumArgs = FEXCore::IR::GetArgs(IROp->Op);
+      for (uint8_t A = 0u; A < NumArgs; ++A) {
+        const auto& Arg = IROp->Args[A];
+        if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+          const uint32_t ArgId = Arg.ID().Value;
+          if (ArgId < kMaxFastSSA && LastUseOpIdx[ArgId] < ScanIdx) {
+            LastUseOpIdx[ArgId] = ScanIdx;
+          }
+        }
+      }
+    }
+    for (size_t B = 1u; B < BlockCount; ++B) {
+      for (auto [CN, IROp] : IR.GetCode(Blocks[B].Node)) {
+        (void)CN;
+        if (!IROp) break;
+        const uint8_t NumArgs = FEXCore::IR::GetArgs(IROp->Op);
+        for (uint8_t A = 0u; A < NumArgs; ++A) {
+          const auto& Arg = IROp->Args[A];
+          if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+            const uint32_t ArgId = Arg.ID().Value;
+            if (ArgId < kMaxFastSSA) LastUseOpIdx[ArgId] = 0xffffu;
+          }
+        }
+      }
+    }
+  }
+
+  uint64_t FreeGprTempMask = ~0x0000'0000'0000'ffffULL; // slots 16..63
+  uint8_t GprSlotRefCount[64u]{};
+  uint8_t GprSlotPinned[64u]{};
   auto AllocRawTemp = [&]() noexcept -> std::optional<uint8_t> {
-    if (NextTempSlot > kCir3MaxTempSlot) return std::nullopt;
-    return NextTempSlot++;
+    if (FreeGprTempMask == 0ULL) return std::nullopt;
+    const uint8_t Slot = static_cast<uint8_t>(std::countr_zero(FreeGprTempMask));
+    if (Slot > kCir3MaxTempSlot) return std::nullopt;
+    FreeGprTempMask &= ~(1ULL << Slot);
+    return Slot;
   };
   auto AllocSsaTemp = [&](FEXCore::IR::Ref Node) noexcept -> std::optional<uint8_t> {
     const uint32_t Id = IR.GetID(Node).Value;
@@ -678,6 +720,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     const auto Slot = AllocRawTemp();
     if (!Slot) return std::nullopt;
     SetSlot(Id, *Slot);
+    GprSlotRefCount[*Slot] = 1u;
     return Slot;
   };
   auto NodeIdOf = [&](FEXCore::IR::OrderedNodeWrapper Value) noexcept -> std::optional<uint32_t> {
@@ -690,7 +733,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     const uint8_t Slot = SsaToSlot[*Id];
     return IsTempSlot(Slot) ? std::optional<uint8_t>{Slot} : std::nullopt;
   };
-  uint8_t NextVecTemp = kCir3VecTempBase;
+  uint8_t FreeVecTempMask = 0xffu; // slots 16..23
   auto HasVecSlot = [&](uint32_t Id) noexcept -> bool {
     return Id < kMaxFastSSA && ((VecSlotValid[Id >> 6] & (1ULL << (Id & 63u))) != 0ULL);
   };
@@ -698,8 +741,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     const uint32_t Id = IR.GetID(Node).Value;
     if (Id >= kMaxFastSSA) return std::nullopt;
     if (HasVecSlot(Id)) return VecToSlot[Id];
-    if (NextVecTemp >= kCir3VecSlots) return std::nullopt;
-    const uint8_t Slot = NextVecTemp++;
+    if (FreeVecTempMask == 0u) return std::nullopt;
+    const uint8_t Bit = static_cast<uint8_t>(std::countr_zero(static_cast<unsigned>(FreeVecTempMask)));
+    if (Bit >= (kCir3VecSlots - kCir3VecTempBase)) return std::nullopt;
+    FreeVecTempMask &= static_cast<uint8_t>(~(1u << Bit));
+    const uint8_t Slot = static_cast<uint8_t>(kCir3VecTempBase + Bit);
     VecSlotValid[Id >> 6] |= (1ULL << (Id & 63u));
     VecToSlot[Id] = Slot;
     return Slot;
@@ -1001,7 +1047,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   uint64_t TakenRIP = 0u;
   std::optional<uint64_t> PendingStoreRip;
 
+  uint16_t CurOpIdx = 0u;
   for (auto [CN, IROp] : IR.GetCode(Blocks[0].Node)) {
+    ++CurOpIdx;
     if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
     if (SawTerm && IROp->Op != FEXCore::IR::IROps::OP_ENDBLOCK && IROp->Op != FEXCore::IR::IROps::OP_DUMMY) {
       return Reject(Input.EntryRIP, "op_after_terminator", FEXCore::IR::GetName(IROp->Op));
@@ -1729,6 +1777,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
       if (!ValDst) return Reject(Input.EntryRIP, "temp_slot_overflow", "Pop");
       SetSlot(IR.GetID(CN).Value, *ValDst);
+      GprSlotPinned[*ValDst] = 1u;
+      GprSlotPinned[*Addr] = 1u;
       // Match MemoryOps.cpp:3301-3302: load [InoutAddr] into OutValue, then
       // increment InoutAddr in-place by 8 (safe because InoutAddr is a private
       // RMWHandle temp slot in Pre-RA IR).
@@ -4569,6 +4619,52 @@ ColdIR2BExportResult ExportPreRAToCIR3(
 
     default:
       return Reject(Input.EntryRIP, "unsupported_ir_op", FEXCore::IR::GetName(IROp->Op));
+    }
+
+    // Recycle dead SSA-owned GPR/Vec temp slots whose last use was CurOpIdx (or unused defs).
+    auto TryRecycleId = [&](uint32_t Id) noexcept {
+      if (Id >= kMaxFastSSA) return;
+      if (HasVecSlot(Id)) {
+        const uint8_t Slot = VecToSlot[Id];
+        if (Slot >= kCir3VecTempBase && Slot < kCir3VecSlots) {
+          VecSlotValid[Id >> 6] &= ~(1ULL << (Id & 63u));
+          FreeVecTempMask |= static_cast<uint8_t>(1u << (Slot - kCir3VecTempBase));
+        }
+        LastUseOpIdx[Id] = 0u;
+        return;
+      }
+      if (HasSlot(Id)) {
+        const uint8_t Slot = SsaToSlot[Id];
+        const bool IsPinned = !IsTempSlot(Slot) || GprSlotPinned[Slot] != 0u ||
+            GprSlotRefCount[Slot] != 1u ||
+            ((RspDerivedSlotMask & (1ULL << Slot)) != 0ULL) ||
+            ((RspCopySlotMask & (1ULL << Slot)) != 0ULL) ||
+            (LastFlagDstSlot && *LastFlagDstSlot == Slot) ||
+            (LastPush && (LastPush->PushDstSlot == Slot || LastPush->AddrSlot == Slot)) ||
+            (PendingPush && PendingPush->OldRspSlot == Slot) ||
+            (LastPop && (LastPop->OutSlot == Slot || LastPop->NewRspSlot == Slot)) ||
+            (PendingPop && (PendingPop->OldRspSlot == Slot || PendingPop->OutSlot == Slot));
+        if (!IsPinned) {
+          SsaSlotValid[Id >> 6] &= ~(1ULL << (Id & 63u));
+          GprSlotRefCount[Slot] = 0u;
+          FreeGprTempMask |= (1ULL << Slot);
+        }
+        LastUseOpIdx[Id] = 0u;
+      }
+    };
+    const uint8_t RecNumArgs = FEXCore::IR::GetArgs(IROp->Op);
+    for (uint8_t A = 0u; A < RecNumArgs; ++A) {
+      const auto& Arg = IROp->Args[A];
+      if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+        const uint32_t ArgId = Arg.ID().Value;
+        if (ArgId < kMaxFastSSA && LastUseOpIdx[ArgId] == CurOpIdx) {
+          TryRecycleId(ArgId);
+        }
+      }
+    }
+    const uint32_t DefId = IR.GetID(CN).Value;
+    if (DefId < kMaxFastSSA && LastUseOpIdx[DefId] == 0u) {
+      TryRecycleId(DefId);
     }
   }
 

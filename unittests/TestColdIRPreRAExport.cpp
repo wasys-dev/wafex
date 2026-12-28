@@ -1056,10 +1056,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0xebu, 0x20u};
   // 65. pmulhrsw xmm0, xmm1; jmp +0x20 (OP_WASMVPMULHRSW)
   const uint8_t PmulhrswCode[] = {0x66u, 0x0fu, 0x38u, 0x0bu, 0xc1u, 0xebu, 0x20u};
-  // 66. phaddsw xmm0, xmm1; jmp +0x20 (OP_WASMVHORIZONTALSATWORD / VUnZip+VSQAdd)
-  const uint8_t PhaddswCode[] = {0x66u, 0x0fu, 0x38u, 0x03u, 0xc1u, 0xebu, 0x20u};
-  // 71. phsubsw xmm2, xmm1; jmp +0x20 (OP_WASMVHORIZONTALSATWORD / VUnZip+VSQSub)
-  const uint8_t PhsubswCode[] = {0x66u, 0x0fu, 0x38u, 0x07u, 0xd1u, 0xebu, 0x20u};
+  // 66. phaddsw xmm0, xmm1; phsubsw xmm2, xmm1; jmp +0x20 (OP_WASMVHORIZONTALSATWORD / dead-temp recycling)
+  const uint8_t PhsatCode[] = {
+      0x66u, 0x0fu, 0x38u, 0x03u, 0xc1u,
+      0x66u, 0x0fu, 0x38u, 0x07u, 0xd1u,
+      0xebu, 0x20u};
   // 67. crc32 eax, dil; crc32 rax, rsi; jmp +0x20 (OP_CRC32)
   const uint8_t Crc32Code[] = {
       0xf2u, 0x40u, 0x0fu, 0x38u, 0xf0u, 0xc7u,
@@ -1083,8 +1084,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage2 + 0x080u, PavgCode, sizeof(PavgCode));
   std::memcpy(CodePage2 + 0x0c0u, PackCode, sizeof(PackCode));
   std::memcpy(CodePage2 + 0x100u, PmulhrswCode, sizeof(PmulhrswCode));
-  std::memcpy(CodePage2 + 0x140u, PhaddswCode, sizeof(PhaddswCode));
-  std::memcpy(CodePage2 + 0x280u, PhsubswCode, sizeof(PhsubswCode));
+  std::memcpy(CodePage2 + 0x140u, PhsatCode, sizeof(PhsatCode));
   std::memcpy(CodePage2 + 0x180u, Crc32Code, sizeof(Crc32Code));
   std::memcpy(CodePage2 + 0x1c0u, PclmulCode, sizeof(PclmulCode));
   std::memcpy(CodePage2 + 0x200u, PmovxCode, sizeof(PmovxCode));
@@ -2257,17 +2257,18 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                1, Entry + sizeof(PmulhrswCode) + 0x20ULL, 2u, OutS);
   }
 
-  // Case 66: phaddsw xmm0, xmm1; jmp +0x20
+  // Case 66: phaddsw xmm0, xmm1; phsubsw xmm2, xmm1; jmp +0x20 (restored verbatim; tests vec dead-temp recycling)
   {
     const uint64_t Entry = CodeBase2 + 0x140u;
-    const auto Both = CaptureBoth("Phaddsw", Entry, sizeof(PhaddswCode), 2u);
+    const auto Both = CaptureBoth("Phsat", Entry, sizeof(PhsatCode), 3u);
     ExecState InS {}, OutS {};
     for (size_t i = 0; i < 16u; i += 2u) {
       Wr16(InS.Xmm[0].data() + i, static_cast<uint16_t>(0x7000u + i * 200u));
       Wr16(InS.Xmm[1].data() + i, static_cast<uint16_t>(0x2000u - i * 300u));
+      Wr16(InS.Xmm[2].data() + i, static_cast<uint16_t>(0x8100u + i * 100u));
     }
-    AssertPreRAPostRADiffMatch("Phaddsw", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + sizeof(PhaddswCode) + 0x20ULL, 2u, OutS);
+    AssertPreRAPostRADiffMatch("Phsat", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(PhsatCode) + 0x20ULL, 3u, OutS);
   }
 
   // Case 67: crc32 eax, dil; crc32 rax, rsi; jmp +0x20 (OP_CRC32)
@@ -2314,19 +2315,6 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                1, Entry + sizeof(PshufhwlwCode) + 0x20ULL, 3u, OutS);
   }
 
-  // Case 71: phsubsw xmm2, xmm1; jmp +0x20
-  {
-    const uint64_t Entry = CodeBase2 + 0x280u;
-    const auto Both = CaptureBoth("Phsubsw", Entry, sizeof(PhsubswCode), 2u);
-    ExecState InS {}, OutS {};
-    for (size_t i = 0; i < 16u; i += 2u) {
-      Wr16(InS.Xmm[2].data() + i, static_cast<uint16_t>(0x8100u + i * 100u));
-      Wr16(InS.Xmm[1].data() + i, static_cast<uint16_t>(0x2000u - i * 300u));
-    }
-    AssertPreRAPostRADiffMatch("Phsubsw", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + sizeof(PhsubswCode) + 0x20ULL, 2u, OutS);
-  }
-
   Ctx->DestroyThread(Thread);
   Ctx.reset();
   FEXCore::Config::Shutdown();
@@ -2334,7 +2322,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   munmap(CP2, 4096u);
   munmap(DP1, 4096u);
   munmap(DP2, 4096u);
-  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (71 groups)\n");
+  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (70 groups)\n");
   std::fflush(stdout);
 }
 
