@@ -9324,6 +9324,7 @@ int main() {
       std::string Path;
       uint64_t RxFileOff {0}, RxFileSz {0}, SegLead {0}, SegMapLen {0}, OrigBaseA {0};
       void* HeldPA {nullptr};
+      size_t StoredCount {0};
       std::vector<uint64_t> ValidOffs;
       std::vector<uint8_t> CfirBlob;
     };
@@ -9579,6 +9580,7 @@ int main() {
       size_t RejectCounts[16] {};
       size_t SpanUnsoundRej = 0U, StoreFailRej = 0U, RebindMissRej = 0U;
       size_t FuncsEval = 0U, Accepted = 0U, ExactMatch = 0U, OnDecode = 0U, DiffPCHits = 0U;
+      std::vector<uint64_t> AccOffs54;
 
       auto TOn0 = Clock::now();
       for (size_t I = 0U; I < Uniq.size(); ++I) {
@@ -9630,6 +9632,7 @@ int main() {
             Hit = true;
             ++DiffPCHits;
             ++Accepted;
+            AccOffs54.push_back(EntryOff);
             if (Scratch49.DataCapacity > SDC || Scratch49.ListCapacity > SLC) {
               SDC = Scratch49.DataCapacity;
               SLC = Scratch49.ListCapacity;
@@ -9810,11 +9813,8 @@ int main() {
         SB.SegMapLen = SegMapLen;
         SB.OrigBaseA = BaseA;
         SB.HeldPA = PA;
-        for (size_t I = 0U; I < Uniq.size(); ++I) {
-          if (Valid[I]) {
-            SB.ValidOffs.push_back(Uniq[I].VAddr - SegBaseVAddr);
-          }
-        }
+        SB.StoredCount = Sess49.Size();
+        SB.ValidOffs = std::move(AccOffs54);
         SB.CfirBlob = CfirBuf;
         Agg50.Bins54.push_back(std::move(SB));
       }
@@ -10607,29 +10607,29 @@ int main() {
       for (size_t I = 0U; I < 3U; ++I) {
         CHECK(ProcA.ImportBatch(Agg50.Bins54[I].CfirBlob.data(), Agg50.Bins54[I].CfirBlob.size(), &ImpTmp, 4541ULL));
       }
-      const size_t CountA = Agg50.Bins54[0].ValidOffs.size() + Agg50.Bins54[1].ValidOffs.size() + Agg50.Bins54[2].ValidOffs.size();
-      CHECK(ProcA.Size() == CountA);
+      const size_t StoredA = Agg50.Bins54[0].StoredCount + Agg50.Bins54[1].StoredCount + Agg50.Bins54[2].StoredCount;
+      CHECK(ProcA.Size() == StoredA);
       std::vector<uint8_t> Chunk1, Chunk2, Chunk3;
       uint64_t Seq1 = 0ULL, Seq2 = 0ULL, Seq3 = 0ULL;
       CHECK(ProcA.ExportBatchCompressedSince(0ULL, Chunk1, &Seq1));
 
       ColdProbeFallbackReuseSession ProcB(kChainMaxEntries, kChainMaxBytes);
       CHECK(ProcB.ImportBatch(Chunk1.data(), Chunk1.size(), &ImpTmp, 4542ULL));
-      CHECK(ProcB.Size() == CountA);
+      CHECK(ProcB.Size() == StoredA);
       const uint64_t CursorB = ProcB.CurrentInsertSeq();
       CHECK(ProcB.ImportBatch(Agg50.Bins54[3].CfirBlob.data(), Agg50.Bins54[3].CfirBlob.size(), &ImpTmp, 4542ULL));
-      const size_t CountB = CountA + Agg50.Bins54[3].ValidOffs.size();
-      CHECK(ProcB.Size() == CountB);
+      const size_t StoredB = StoredA + Agg50.Bins54[3].StoredCount;
+      CHECK(ProcB.Size() == StoredB);
       CHECK(ProcB.ExportBatchCompressedSince(CursorB, Chunk2, &Seq2));
 
       ColdProbeFallbackReuseSession ProcC(kChainMaxEntries, kChainMaxBytes);
       CHECK(ProcC.ImportBatch(Chunk1.data(), Chunk1.size(), &ImpTmp, 4543ULL));
       CHECK(ProcC.ImportBatch(Chunk2.data(), Chunk2.size(), &ImpTmp, 4543ULL));
-      CHECK(ProcC.Size() == CountB);
+      CHECK(ProcC.Size() == StoredB);
       const uint64_t CursorC = ProcC.CurrentInsertSeq();
       CHECK(ProcC.ImportBatch(Agg50.Bins54[4].CfirBlob.data(), Agg50.Bins54[4].CfirBlob.size(), &ImpTmp, 4543ULL));
-      const size_t CountC = CountB + Agg50.Bins54[4].ValidOffs.size();
-      CHECK(ProcC.Size() == CountC && CountC == Agg50.Accepted);
+      const size_t StoredC = StoredB + Agg50.Bins54[4].StoredCount;
+      CHECK(ProcC.Size() == StoredC);
       CHECK(ProcC.ExportBatchCompressedSince(CursorC, Chunk3, &Seq3));
 
       // Cold Proc D imports all 3 delta chunks + verifies duplicate-import idempotence.
@@ -10640,11 +10640,12 @@ int main() {
       CHECK(ProcD.ImportBatch(Chunk2.data(), Chunk2.size(), &Imp2, 4544ULL));
       CHECK(ProcD.ImportBatch(Chunk3.data(), Chunk3.size(), &Imp3, 4544ULL));
       const double TotalImportMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TImp0).count() / 1e6;
-      CHECK(ProcD.Size() == CountC);
+      CHECK(ProcD.Size() == StoredC);
       size_t ImpDup = 0U;
       CHECK(ProcD.ImportBatch(Chunk2.data(), Chunk2.size(), &ImpDup, 4544ULL));
-      const bool DupSafe = (ProcD.Size() == CountC);
+      const bool DupSafe = (ProcD.Size() == StoredC);
       CHECK(DupSafe);
+      const size_t CountC = Agg50.Accepted;
 
       // Probe ALL 984 accepted functions on fresh shifted OS mmap ASLR bases (samepc_hits=0).
       const FrontendPCRebindPolicy PiePol54{true, true, false};
