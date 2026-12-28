@@ -995,6 +995,8 @@ int main() {
         double PreRaMs {0.0};
         double WasmPassesMs {0.0};
         double RaPostPlusBlkPreMs {0.0}; // untouched W531 runner-speed anchor
+        double SetupPlusBlkPreMs {0.0};
+        double RaPostPlusFinalizeMs {0.0}; // untouched W532 runner-speed anchor
         uint64_t Digest {0};
       };
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
@@ -1170,6 +1172,8 @@ int main() {
             (P.PassDeadFlagALUNs + P.AfterPreRAHookNs) / 1e6,
             PreRaTotalMs, WasmPassesSumMs,
             (P.AfterPreRAHookNs + P.IrBlockPrePassNs) / 1e6,
+            (P.SetupNs + P.IrBlockPrePassNs) / 1e6,
+            (P.AfterPreRAHookNs + P.FinalizeNs) / 1e6,
             Digest};
       };
 
@@ -1261,6 +1265,20 @@ int main() {
       const double W531WasmRatio = Sb.WasmPassesMs / std::max(Sb.RaPostPlusBlkPreMs, 0.01);
       const double W531RefWasmRatio = 2.10 / 2.19;
       const double W531WasmNormPct = 100.0 * (W531WasmRatio - W531RefWasmRatio) / W531RefWasmRatio;
+      // W531 baseline (47875942b, CI 52359889505):
+      // SB32: setup+ir_blkpre=2.21+1.53=3.74ms, ra_post+finalize=1.41+0.50=1.91ms
+      // MB64: setup+ir_blkpre=1.17+1.53=2.70ms, ra_post+finalize=1.44+0.49=1.93ms
+      const double W532SbRatio = Sb.SetupPlusBlkPreMs / std::max(Sb.RaPostPlusFinalizeMs, 0.01);
+      const double W532RefSbRatio = 3.74 / 1.91;
+      const double W532SbNormPct = 100.0 * (W532SbRatio - W532RefSbRatio) / W532RefSbRatio;
+      const double W532MbRatio = Mb.SetupPlusBlkPreMs / std::max(Mb.RaPostPlusFinalizeMs, 0.01);
+      const double W532RefMbRatio = 2.70 / 1.93;
+      const double W532MbNormPct = 100.0 * (W532MbRatio - W532RefMbRatio) / W532RefMbRatio;
+      std::printf(
+          "[PASS] Z2 W532 SetupBlkPreOpt: funcs=%zu byte_exact=%zu/%zu "
+          "sb_setup_blkpre_ms=%.2f sb_norm_pct=%.1f mb_setup_blkpre_ms=%.2f mb_norm_pct=%.1f\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.SetupPlusBlkPreMs, W532SbNormPct, Mb.SetupPlusBlkPreMs, W532MbNormPct);
       std::printf(
           "[PASS] Z2 W531 PreRaOptAndFold: funcs=%zu byte_exact=%zu/%zu "
           "pre_ra_before_ms=4.88 pre_ra_after_ms=%.2f pre_ra_norm_pct=%.1f "

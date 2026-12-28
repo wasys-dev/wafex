@@ -480,6 +480,7 @@ public:
   static constexpr uint32_t kPortableEntryMagic = 0x45495243U;   // "CRIE"
   static constexpr uint32_t kPortableFlagZeroSkip = 1U << 0;     // Lossless 8-byte bitmask zero-skip.
   static constexpr uint32_t kPortableFlagLZ = 1U << 1;           // Lossless byte-oriented LZ77 (Z3 W451).
+  static constexpr uint32_t kPortableFlagBlobPool = 1U << 2;     // Deduped guest-blob table + direct InMemLZ IR (Z3 W456).
   static constexpr uint32_t kMaxPortableBatchEntries = 16384U;
 
   [[nodiscard]] bool ExportBatch(std::vector<uint8_t>& OutBlob) const;
@@ -495,6 +496,11 @@ public:
   [[nodiscard]] bool ExportBatchCompressedSince(uint64_t SinceSeq,
                                                 std::vector<uint8_t>& OutBlob,
                                                 uint64_t* OutMaxSeq = nullptr) const;
+  // Fast zero-recompress delta export (kPortableFlagBlobPool): emits a single
+  // deduplicated guest-blob table + direct pre-compressed InMemLZ IR bytes.
+  [[nodiscard]] bool ExportBatchBlobPoolSince(uint64_t SinceSeq,
+                                              std::vector<uint8_t>& OutBlob,
+                                              uint64_t* OutMaxSeq = nullptr) const;
   [[nodiscard]] uint64_t CurrentInsertSeq() const noexcept {
     return (NextInsertSeq_ > 1ULL) ? (NextInsertSeq_ - 1ULL) : 0ULL;
   }
@@ -660,6 +666,11 @@ private:
   void ReleaseGuestBlob(uint32_t& Idx) noexcept;
   [[nodiscard]] const uint8_t* SlotP1Ptr(const SlotNode& N) const noexcept;
   [[nodiscard]] const uint8_t* SlotP2Ptr(const SlotNode& N) const noexcept;
+  [[nodiscard]] bool ImportBatchBlobPool(uint32_t EntryCount,
+                                         const uint8_t* PayloadData,
+                                         size_t PayloadSize,
+                                         size_t* OutImportedCount,
+                                         uint64_t OverrideSessionId);
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
   size_t MaxTotalBytes_ {ColdFrontendReuseCache::kDefaultMaxTotalBytes};

@@ -16326,7 +16326,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         DeferredReadGprMask |= MruColdLiveIn;
       }
 
-      LiveAfterGpr.assign(BlockOps.size(), ~0u);
+      LiveAfterGpr.resize(BlockOps.size());
       uint32_t Live = (BlockIndex < TempGPRLiveOut.size() ? TempGPRLiveOut[BlockIndex] : ~0u) | DeferredReadGprMask;
       for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
         LiveAfterGpr[Rev] = Live;
@@ -16334,6 +16334,17 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           continue;
         }
         const auto [OpNode, OpHeader] = BlockOps[Rev];
+        switch (OpHeader->Op) {
+        case IR::IROps::OP_BEGINBLOCK:
+        case IR::IROps::OP_ENDBLOCK:
+        case IR::IROps::OP_INVALIDATEFLAGS:
+        case IR::IROps::OP_GUESTOPCODE:
+        case IR::IROps::OP_INLINECONSTANT:
+        case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+          continue;
+        default:
+          break;
+        }
         const uint32_t DefMask = DefTempGPRMask(IR, OpNode, OpHeader);
         uint32_t ReadMask = ReadTempGPRMask(IR, OpNode, OpHeader);
         if (Rev < FusedNZCVSelects.size() && FusedNZCVSelects[Rev].has_value()) {

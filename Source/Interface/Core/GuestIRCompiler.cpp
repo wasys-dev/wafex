@@ -56,6 +56,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include <cstring>
 #include <optional>
 #include <sys/mman.h>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -461,6 +462,7 @@ struct GuestIRCompiler::Impl {
   FEXCore::Context::ContextImpl* CtxImpl {nullptr};
   FEXCore::Core::InternalThreadState* Thread {nullptr};
   std::vector<HostMapping> HostMappings;
+  std::unordered_map<uint64_t, size_t> HostMappingIndex;
   PreRAColdProbeFn PreRAProbe {nullptr};
   void* PreRAProbeUserData {nullptr};
 #if WAFEX_HAS_PRERA_CIR3_E2E
@@ -495,22 +497,24 @@ struct GuestIRCompiler::Impl {
 #else
     // Reuse the allocation, not the preceding region's instruction bytes.
     // HostMappings and the decoder's executable ranges are appended together.
-    for (size_t I = 0; I < HostMappings.size(); ++I) {
+    if (const auto It = HostMappingIndex.find(BasePC); It != HostMappingIndex.end()) {
+      const size_t I = It->second;
       auto& M = HostMappings[I];
-      if (M.BasePC != BasePC) continue;
       const size_t Offset = static_cast<size_t>(BasePC & 4095ULL);
       if (Offset > M.MapLen || CodeSize > M.MapLen - Offset) {
         OutError = "Replacement x86 region exceeds its host mapping";
         return false;
       }
       auto* Dest = static_cast<uint8_t*>(M.MapAddr) + Offset;
-      std::memmove(Dest, Code, CodeSize);
-      if (CodeSize < M.CodeSize) {
-        std::memset(Dest + CodeSize, 0, M.CodeSize - CodeSize);
+      if (M.CodeSize != CodeSize || std::memcmp(Dest, Code, CodeSize) != 0) {
+        std::memmove(Dest, Code, CodeSize);
+        if (CodeSize < M.CodeSize) {
+          std::memset(Dest + CodeSize, 0, M.CodeSize - CodeSize);
+        }
+        M.CodeSize = CodeSize;
+        SyscallHandler.Ranges[I].Size = CodeSize;
+        Thread->FrontendDecoder->ResetExecutableRangeCache();
       }
-      M.CodeSize = CodeSize;
-      SyscallHandler.Ranges[I].Size = CodeSize;
-      Thread->FrontendDecoder->ResetExecutableRangeCache();
       return true;
     }
     if (CodeSize > UINT64_MAX - BasePC || BasePC + CodeSize > UINT64_MAX - 4095ULL) {
@@ -528,6 +532,7 @@ struct GuestIRCompiler::Impl {
       return false;
     }
     std::memcpy(reinterpret_cast<void*>(BasePC), Code, CodeSize);
+    HostMappingIndex.emplace(BasePC, HostMappings.size());
     HostMappings.push_back({BasePC, CodeSize, Mapped, MapLen});
     SyscallHandler.Ranges.push_back({BasePC, CodeSize});
     return true;

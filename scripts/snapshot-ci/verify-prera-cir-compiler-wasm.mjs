@@ -95,6 +95,8 @@ assert(!normalExports.has("WafexPreRAColdStats"), "default compiler.wasm must no
 assert(!normalExports.has("WafexColdFrontendBatchBuffer"), "default compiler.wasm must not export WafexColdFrontendBatchBuffer");
 assert(!normalExports.has("WafexColdFrontendExportBatchSince"), "default compiler.wasm must not export WafexColdFrontendExportBatchSince");
 assert(!normalExports.has("WafexColdFrontendExportBatchCompressedSince"), "default compiler.wasm must not export WafexColdFrontendExportBatchCompressedSince");
+assert(!normalExports.has("WafexColdFrontendSetInMemoryLZ"), "default compiler.wasm must not export WafexColdFrontendSetInMemoryLZ");
+assert(!normalExports.has("WafexColdFrontendExportBatchBlobPoolSince"), "default compiler.wasm must not export WafexColdFrontendExportBatchBlobPoolSince");
 assert(!normalExports.has("WafexColdFrontendImportBatch"), "default compiler.wasm must not export WafexColdFrontendImportBatch");
 
 const trialExports = new Set(WebAssembly.Module.exports(trialMod).map((e) => e.name));
@@ -103,6 +105,8 @@ assert(trialExports.has("WafexPreRAColdStats"), "cir-compiler.wasm missing Wafex
 assert(trialExports.has("WafexColdFrontendBatchBuffer"), "cir-compiler.wasm missing WafexColdFrontendBatchBuffer");
 assert(trialExports.has("WafexColdFrontendExportBatchSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchSince");
 assert(trialExports.has("WafexColdFrontendExportBatchCompressedSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchCompressedSince");
+assert(trialExports.has("WafexColdFrontendSetInMemoryLZ"), "cir-compiler.wasm missing WafexColdFrontendSetInMemoryLZ");
+assert(trialExports.has("WafexColdFrontendExportBatchBlobPoolSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchBlobPoolSince");
 assert(trialExports.has("WafexColdFrontendImportBatch"), "cir-compiler.wasm missing WafexColdFrontendImportBatch");
 
 // Locked WafexPreRAColdControl(op, val) contract (#6133):
@@ -621,17 +625,19 @@ try {
     `PASS [SAME_CODE_COMPILE_COUNTS] off_decode=${offReport.decode} off_ra=${offReport.ra} off_wasm_emit=${offReport.wasmEmit} off_ms=${offReport.ms.toFixed(1)} on_decode=${onReport.decode} on_ra=${onReport.ra} on_cold_ir_gen=${onReport.coldIrGen} on_cold_ir_cache_hits=${onReport.coldIrCacheHits} on_exact_repeat_hits=${onReport.exactRepeatHits} on_wasm_emit=${onReport.wasmEmit} on_ms=${onReport.ms.toFixed(1)}`
   );
 
-  // 4c-ovh. Non-reusable overhead check: mode=1 vs mode=3 on 150 non-reusable blocks (open/direct-call/cutoff).
+  // 4c-ovh. Interleaved ABBA non-reusable overhead check: 10 rounds of (M1,M3,M3,M1)
+  //         so CI runner CPU jitter cannot fake a spike or hide a real regression.
   const NON_REUSABLE = [
     { code: OPEN_DECLINE_CODE, count: 32 },
     { code: DIR_CALL_REL_CODE, count: 32 },
     { code: CUTOFF_CODE, count: 32 },
   ];
-  const runNonReusable = (flags) => {
+  const runNonReusableRound = (flags, startIdx, count) => {
     assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, flags), flags);
     compiler.preRAColdControl(CTRL_RESET, 0n);
     const t0 = performance.now();
-    for (let i = 0; i < 150; ++i) {
+    for (let k = 0; k < count; ++k) {
+      const i = startIdx + k;
       const fx = NON_REUSABLE[i % NON_REUSABLE.length];
       const pc = 0x620000n + BigInt((i % 32) * 0x40);
       const p = compiler.compile(pc, fx.code, fx.count, 8192, { coldTrial: true, coldProbe: true, coldReadOnly: true });
@@ -641,10 +647,30 @@ try {
     }
     return performance.now() - t0;
   };
-  const m1Ms = runNonReusable(1n);
-  const m3Ms = runNonReusable(3n);
+  // One untimed warmup pair per mode to stabilize Liftoff/TurboFan state.
+  runNonReusableRound(1n, 0, 6);
+  runNonReusableRound(3n, 0, 6);
+  const ovhRounds = 10;
+  const ovhPairsPerRound = 15;
+  let m1Ms = 0;
+  let m3Ms = 0;
+  const roundDeltas = [];
+  for (let r = 0; r < ovhRounds; ++r) {
+    const base = r * ovhPairsPerRound;
+    const t1a = runNonReusableRound(1n, base, ovhPairsPerRound);
+    const t3a = runNonReusableRound(3n, base, ovhPairsPerRound);
+    const t3b = runNonReusableRound(3n, base, ovhPairsPerRound);
+    const t1b = runNonReusableRound(1n, base, ovhPairsPerRound);
+    const r1 = 0.5 * (t1a + t1b);
+    const r3 = 0.5 * (t3a + t3b);
+    m1Ms += r1;
+    m3Ms += r3;
+    roundDeltas.push(r1 > 0 ? (((r3 - r1) / r1) * 100) : 0);
+  }
+  roundDeltas.sort((a, b) => a - b);
   const m3DeltaPct = m1Ms > 0 ? (((m3Ms - m1Ms) / m1Ms) * 100) : 0;
-  console.log(`PASS [MODE3_OVERHEAD_CHECK] pairs=150 mode1_ms=${m1Ms.toFixed(1)} mode3_ms=${m3Ms.toFixed(1)} delta_pct=${m3DeltaPct.toFixed(2)}`);
+  const m3MedDeltaPct = 0.5 * (roundDeltas[4] + roundDeltas[5]);
+  console.log(`PASS [MODE3_OVERHEAD_CHECK] pairs=${ovhRounds * ovhPairsPerRound} rounds=${ovhRounds} mode1_ms=${m1Ms.toFixed(1)} mode3_ms=${m3Ms.toFixed(1)} delta_pct=${m3DeltaPct.toFixed(2)} median_pair_delta_pct=${m3MedDeltaPct.toFixed(2)}`);
 
   // 4c-w513. Expanded sound 32->64 BudgetProof differential test + 1-slot immediate handoff:
   //   Positive: DECLINE_CODE (ret), BACKWARD_JMP_CODE (same-page backward jmp rel8),
@@ -1091,6 +1117,74 @@ try {
     );
   } finally {
     instBAslr.close();
+  }
+  // 5b-w532. Cross-instance BlobPool + InMemLZ verification in real Wasm64 cir-compiler.wasm (Z3 W456 fold).
+  let bpBlob;
+  let bpEntryCount = 0;
+  let bpSerMs = 0;
+  const instABp = createSnapshotCompiler(trialMod, {
+    dispatch: true,
+    memoryProvider: "external",
+    externalProfile: "general",
+    mem32Table32: true,
+  });
+  try {
+    assert.equal(instABp.setFrontendInMemoryLZ(true), 1);
+    assert.equal(instABp.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+    instABp.preRAColdControl(CTRL_RESET, 0n);
+    for (let i = 0; i < DIFF_PC_FUNCS.length; ++i) {
+      const r = instABp.compile(ASLR_BASE_A + BigInt(i * 0x40), DIFF_PC_FUNCS[i].code, 64, 8192, {
+        multiblock: true, tailChaining: true, branchPage: true,
+      });
+      assert(r.block && WebAssembly.validate(r.block));
+    }
+    const tSer0 = performance.now();
+    const bpExp = instABp.exportFrontendBatchBlobPoolSince(0n);
+    bpSerMs = performance.now() - tSer0;
+    assert(bpExp.blob.byteLength > 16 && bpExp.entryCount > 0);
+    bpBlob = bpExp.blob;
+    bpEntryCount = bpExp.entryCount;
+  } finally {
+    instABp.close();
+  }
+  const instBBp = createSnapshotCompiler(trialMod, {
+    dispatch: true,
+    memoryProvider: "external",
+    externalProfile: "general",
+    mem32Table32: true,
+  });
+  try {
+    const bpstat = (m) => Number(instBBp.preRAColdStats(m));
+    assert.equal(instBBp.setFrontendInMemoryLZ(true), 1);
+    assert.equal(instBBp.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+    instBBp.preRAColdControl(CTRL_RESET, 0n);
+    const badBp = bpBlob.slice();
+    badBp[badBp.length - 1] ^= 0xff;
+    assert(instBBp.importFrontendBatch(badBp, 2n, false) < 0, "tampered BlobPool CFIR blob must be rejected");
+    const tDeser0 = performance.now();
+    const importedBp = instBBp.importFrontendBatch(bpBlob, 2n, false);
+    const bpDeserMs = performance.now() - tDeser0;
+    assert.equal(importedBp, bpEntryCount, `expected ${bpEntryCount} imported BlobPool entries, got ${importedBp}`);
+    for (let i = 0; i < DIFF_PC_FUNCS.length; ++i) {
+      const r = instBBp.compile(ASLR_BASE_B + BigInt(i * 0x40), DIFF_PC_FUNCS[i].code, 64, 8192, {
+        multiblock: true, tailChaining: true, branchPage: true,
+      });
+      assert(r.block && WebAssembly.validate(r.block));
+      assert.equal(Buffer.compare(Buffer.from(r.block), baseBRef[i]), 0,
+        `CROSS_PROCESS_WASM_BLOBPOOL mismatch for ${DIFF_PC_FUNCS[i].name} @ BaseB`);
+    }
+    const bBpHits = bpstat(STAT_DIFF_PC_HITS);
+    const bBpDec = bpstat(STAT_TOTAL_DECODES);
+    const bBpRa = bpstat(STAT_TOTAL_RA_RUNS);
+    assert(bBpHits >= DIFF_PC_FUNCS.length - 2,
+      `expected >=${DIFF_PC_FUNCS.length - 2} BlobPool diff-PC hits, got ${bBpHits}`);
+    assert(bBpDec < baseBDecodes, `expected BlobPool instB_decode (${bBpDec}) < baseB_decode (${baseBDecodes})`);
+    assert(bBpRa < baseBRa, `expected BlobPool instB_ra (${bBpRa}) < baseB_ra (${baseBRa})`);
+    console.log(
+      `PASS [CROSS_PROCESS_WASM_BLOBPOOL] blob_bytes=${bpBlob.byteLength} ser_ms=${bpSerMs.toFixed(2)} deser_ms=${bpDeserMs.toFixed(2)} imported=${importedBp} instB_decode=${bBpDec} instB_ra=${bBpRa} instB_diff_pc_hits=${bBpHits} wasm_byte_exact=1 tamper_reject=1`
+    );
+  } finally {
+    instBBp.close();
   }
   // Restore mode=3 clean state for subsequent checks.
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
