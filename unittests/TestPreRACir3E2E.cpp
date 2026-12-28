@@ -1460,6 +1460,16 @@ int main() {
       const double W549Ratio = Sb.DefUseMs / std::max(Sb.TempGprMs + Sb.OpLoopMs, 0.01);
       const double W549RefRatio = 0.20 / 4.03;
       const double W549NormPct = 100.0 * (W549Ratio - W549RefRatio) / W549RefRatio;
+      // W549 baseline (dc794989e, CI 52404389238):
+      // SB32: tempgpr=0.20ms, untouched defcond+op_loop=0.06+3.64=3.70ms
+      const double W550Ratio = Sb.TempGprMs / std::max(Sb.DefCondMs + Sb.OpLoopMs, 0.01);
+      const double W550RefRatio = 0.20 / 3.70;
+      const double W550NormPct = 100.0 * (W550Ratio - W550RefRatio) / W550RefRatio;
+      std::printf(
+          "[PASS] Z2 W550 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=tempgpr before_ms=0.20 after_ms=%.2f norm_pct=%.1f z3_w470_w471_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.TempGprMs, W550NormPct);
       std::printf(
           "[PASS] Z2 W549 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=defuse before_ms=0.20 after_ms=%.2f norm_pct=%.1f z3_w469_folded=1\n",

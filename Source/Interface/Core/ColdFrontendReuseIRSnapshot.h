@@ -670,6 +670,7 @@ private:
   void RefreshAllBlooms() noexcept;
   void RebuildIndex() noexcept;
   void EnsureIndexCapacity();
+  void ReserveIndexCapacityForBatch(size_t AddEntries);
   void IndexInsert(uint32_t SlotIdx) noexcept;
   void IndexErase(uint32_t SlotIdx, uint64_t OldEntryPC) noexcept;
   void ContentIndexInsert(uint32_t SlotIdx) noexcept;
@@ -847,6 +848,23 @@ private:
   // Per-session decoded scratch for LookupReusableSnapshotView / *RepeatableView
   // when a matching slot is stored compressed (InMemLZBytes > 0U — Z3 W469).
   mutable CapturedIRListSnapshot RepeatableLZScratch_ {};
+  // Reusable scratch table for O(1) batch blob interning (Z3 W470).
+  mutable std::vector<uint32_t> BlobHTScratch_ {};
+  mutable std::vector<uint32_t> LocalPoolScratch_ {};
+  mutable std::vector<uint8_t> Pass1MasksScratch_ {};
+  // Reusable uninitialized scratch buffers for ExportBatchBlobPoolLZChunk
+  // (avoids glibc mmap/munmap churn on 14MB exports — Z3 W471).
+  mutable std::unique_ptr<uint8_t[]> ExportBlobRawScratch_ {};
+  mutable size_t ExportBlobRawCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> ExportBlobCompScratch_ {};
+  mutable size_t ExportBlobCompCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> ExportHdrRawScratch_ {};
+  mutable size_t ExportHdrRawCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> ExportHdrCompScratch_ {};
+  mutable size_t ExportHdrCompCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> ExportIRRawScratch_ {};
+  mutable size_t ExportIRRawCap_ {0};
+  mutable std::vector<uint32_t> ExportPoolToWireScratch_ {};
   ColdProbeFallbackStats SessionStats_ {};
 };
 

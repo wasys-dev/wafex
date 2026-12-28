@@ -7579,8 +7579,25 @@ void ComputeTempGPRLiveOut(
         break;
       }
       }
-      const uint32_t DefMask = DefTempGPRMask(IR, Node, Header);
-      const uint32_t ReadMask = ReadTempGPRMask(IR, Node, Header);
+      // Z2 W550: Single fused kTempGprMeta/TgpF lookup instead of calling
+      // DefTempGPRMask() and ReadTempGPRMask() separately (avoids 2 redundant
+      // table loads + calls per op on the hot tempgpr liveness scan).
+      const uint8_t Meta = kTempGprMeta[static_cast<size_t>(Header->Op)];
+      uint32_t DefMask = 0u;
+      if (Meta & 0x10u) {
+        DefMask = TempGPRBit(IR::PhysicalRegister(Node));
+      }
+      if (TgpF & kTgpDefExtra) {
+        DefMask |= DefTempGPRMask(IR, Node, Header);
+      }
+      uint32_t ReadMask = 0u;
+      const uint8_t NumArgs = static_cast<uint8_t>(Meta & 0x0Fu);
+      for (uint8_t i = 0; i < NumArgs; ++i) {
+        ReadMask |= TempGPRMaskForWrapper(IR, Header->Args[i]);
+      }
+      if (TgpF & kTgpReadExtra) {
+        ReadMask |= ReadTempGPRMask(IR, Node, Header);
+      }
       if (DefMask) {
         BlockGen &= ~DefMask;
         BlockKill |= DefMask;
