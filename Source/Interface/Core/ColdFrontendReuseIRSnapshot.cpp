@@ -284,9 +284,19 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
         }
         FEXCore::IR::OrderedNodeWrapper TargetRef = Exit->NewRIP;
         const FEXCore::IR::IROp_Header* RipHdr = nullptr;
+        bool IndirectPhysReg = false;
         for (int Hop = 0; Hop < 8; ++Hop) {
-          if (TargetRef.IsInvalid() || TargetRef.IsImmediate()) {
+          if (TargetRef.IsInvalid()) {
             return false;
+          }
+          if (TargetRef.IsImmediate()) {
+            // In Post-RA IR, an immediate Exit->NewRIP encodes a physical SRA
+            // register (e.g. jmp *%rax / call *%rax), never a constant target.
+            if (!IRView.PostRA()) {
+              return false;
+            }
+            IndirectPhysReg = true;
+            break;
           }
           RipHdr = IRView.GetOp<FEXCore::IR::IROp_Header>(TargetRef);
           if (!RipHdr) {
@@ -296,6 +306,10 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
             TargetRef = IRView.GetOp<FEXCore::IR::IROp_Copy>(TargetRef)->Source;
             continue;
           }
+          break;
+        }
+        if (IndirectPhysReg) {
+          ClosedExit = true;
           break;
         }
         if (!RipHdr || RipHdr->Op == FEXCore::IR::IROps::OP_COPY) {
