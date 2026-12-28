@@ -6039,7 +6039,9 @@ int main() {
       auto K = MakeK33(Entry, Code, sizeof(Code), sizeof(Code));
       ColdFrontendSnapshotMeta M = TmplMeta;
       M.ExactExceptionBoundaryPC = Entry + sizeof(Code);
-      CHECK(Sess33.RecordExactFrontendView(K, *GenTmpl.IRView, M));
+      auto View = TmplSnap.RestoreIRListView();
+      View.GetHeader()->OriginalRIP = Entry;
+      CHECK(Sess33.RecordExactFrontendView(K, View, M));
     }
 
     // Store short-tier entries (8B = Tier 2, 4B = Tier 1, 2B = Tier 0).
@@ -6061,6 +6063,7 @@ int main() {
       MS.DecodedBytes = static_cast<uint32_t>(ShortLens[S]);
       MS.ExactExceptionBoundaryPC = EntryS + ShortLens[S];
       MS.PageAuthFlags = 0x5ULL; MS.CodePageEpoch = 439ULL; MS.SessionId = 439ULL;
+      GS.IRView->GetHeader()->OriginalRIP = EntryS;
       CHECK(Sess33.RecordExactFrontendView(KS, *GS.IRView, MS));
     }
 
@@ -6121,7 +6124,9 @@ int main() {
       auto KC = MakeK33(EntryC, Cold, sizeof(Cold), sizeof(Cold));
       ColdFrontendSnapshotMeta MC = TmplMeta;
       MC.ExactExceptionBoundaryPC = EntryC + sizeof(Cold);
-      CHECK(Sess33.RecordExactFrontendView(KC, *GenTmpl.IRView, MC));
+      auto ViewC = TmplSnap.RestoreIRListView();
+      ViewC.GetHeader()->OriginalRIP = EntryC;
+      CHECK(Sess33.RecordExactFrontendView(KC, ViewC, MC));
     }
     size_t ScanKept = 0;
     for (uint64_t I = 0; I < kHot; ++I) {
