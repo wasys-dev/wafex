@@ -10735,9 +10735,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   constexpr uint32_t MaxHelpers = static_cast<uint32_t>(WasmFastMemKind::Count) + 4u;
   const uint32_t DirectBase = SystemImports.DirectFunctionBaseIndex.value_or(0);
   Require(DirectBase <= UINT32_MAX - MaxHelpers, "Wasm function index overflow");
+  const size_t EstimatedBodyReserve =
+    std::min<size_t>(std::max<size_t>(Locals.size() * 2 + 2048, Blocks.size() * 768 + 2048), 131072);
   CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals),
                                          CodeEmitter::FunctionEmitter::LocalLayout::FirstUse,
-                                         DirectBase + MaxHelpers};
+                                         DirectBase + MaxHelpers, EstimatedBodyReserve};
   if (SystemImports.UseMem32Table32) {
     Function.SetAddressMode(CodeEmitter::ModuleConfig {
         CodeEmitter::TableIndexWidth::I32,
@@ -13802,12 +13804,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (MruPlans.capacity() > CompileScratch::kVecCapLimit) {
     fextl::vector<std::optional<ZeroCallMruLoopPlan>>().swap(MruPlans);
   }
-  MruPlans.assign(Blocks.size(), std::nullopt);
+  MruPlans.clear();
   if (UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
       !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
       !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
       FastMem.HoistTracker == nullptr && !HasDecodedSyscall &&
       EntryPointTargets.size() <= 64) {
+    MruPlans.assign(Blocks.size(), std::nullopt);
     for (uint32_t H = 0; H < Blocks.size(); ++H) {
       if (!BlockInLoop[H] || Blocks[H].TermOp != IR::IROps::OP_CONDJUMP ||
           !BlockReturnTargets[H].empty() ||
@@ -14095,7 +14098,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const auto& Block = Blocks[BlockIndex];
-    const bool IsMruHeaderStart = MruPlans[BlockIndex].has_value();
+    const bool IsMruHeaderStart = !MruPlans.empty() && MruPlans[BlockIndex].has_value();
     const bool IsMruSecondBlock =
       ActiveMruPlan.has_value() && BlockIndex == ActiveMruPlan->LastBlock &&
       ActiveMruPlan->LastBlock > ActiveMruPlan->HeaderBlock;
@@ -15154,11 +15157,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #endif
       DeadFlagSkip.assign(BlockOps.size(), 0);
       DeadFlagDowngrade.assign(BlockOps.size(), 0);
-      ColdLoadFlagReplays.assign(BlockOps.size(), std::nullopt);
-      ColdEdgeReplayMasks.assign(BlockOps.size(), 0);
+      ColdLoadFlagReplays.clear();
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (memory_snapshot() && BlockIndex < BlockColdEdgeFlagReplays.size() &&
           BlockColdEdgeFlagReplays[BlockIndex].has_value()) {
+        ColdEdgeReplayMasks.assign(BlockOps.size(), 0);
         uint8_t M = BlockColdEdgeFlagReplays[BlockIndex]->MissingMask;
         for (size_t Fwd = 0; Fwd < BlockOps.size() && M != 0; ++Fwd) {
           const auto* H = BlockOps[Fwd].second;
@@ -15208,7 +15211,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
 #endif
       thread_local std::vector<uint8_t> IsColdReplayProducer;
-      IsColdReplayProducer.assign(BlockOps.size(), 0);
+      IsColdReplayProducer.clear();
       auto TryMatchColdLoadFlagReplay = [&](size_t LoadIdx) -> std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState> {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
         if (!memory_snapshot() || isolated_rmw()) {
@@ -15346,6 +15349,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             }
             if (St.Src1IsDest && !St.Src2IsImm && St.Src2Local == St.DestLocal) {
               return std::nullopt;
+            }
+            if (IsColdReplayProducer.empty()) {
+              IsColdReplayProducer.assign(BlockOps.size(), 0);
             }
             IsColdReplayProducer[Scan] = 1;
             return St;
@@ -15634,6 +15640,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Live = FlagBit_All;
           } else if (Live != FlagBit_All) {
             if (auto R = TryMatchColdLoadFlagReplay(Rev)) {
+              if (ColdLoadFlagReplays.empty()) {
+                ColdLoadFlagReplays.assign(BlockOps.size(), std::nullopt);
+              }
               ColdLoadFlagReplays[Rev] = *R;
             } else {
               Live = FlagBit_All;
@@ -15684,6 +15693,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_STOREMEMTSO:
           if (Live != FlagBit_All) {
             if (auto R = TryMatchColdLoadFlagReplay(Rev)) {
+              if (ColdLoadFlagReplays.empty()) {
+                ColdLoadFlagReplays.assign(BlockOps.size(), std::nullopt);
+              }
               ColdLoadFlagReplays[Rev] = *R;
             } else {
               Live = FlagBit_All;
@@ -15907,7 +15919,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 }
               }
             }
-            if (CanSkip && !IsColdReplayProducer[Rev]) {
+            if (CanSkip && (Rev >= IsColdReplayProducer.size() || !IsColdReplayProducer[Rev])) {
               DeadFlagSkip[Rev] = 1;
             } else {
               DeadFlagDowngrade[Rev] = 1;

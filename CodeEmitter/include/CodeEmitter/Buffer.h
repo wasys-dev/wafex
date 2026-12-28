@@ -20,33 +20,113 @@ namespace CodeEmitter {
 
 class CodeBuffer {
 public:
-  void Reserve(size_t Size) {
-    const size_t CurrentSize = Data.size();
-    const size_t MaxSize = Data.max_size();
-    if (Size > MaxSize - CurrentSize) {
-      Data.reserve(MaxSize);
-      return;
+  CodeBuffer() = default;
+
+  CodeBuffer(const CodeBuffer& Other) {
+    if (Other.Len != 0) {
+      Data.assign(Other.Buf, Other.Buf + Other.Len);
+      Buf = Data.data();
+      Len = Other.Len;
+      Cap = Data.size();
     }
-    Data.reserve(CurrentSize + Size);
+  }
+
+  CodeBuffer& operator=(const CodeBuffer& Other) {
+    if (this != &Other) {
+      if (Other.Len == 0) {
+        Len = 0;
+      } else {
+        Data.assign(Other.Buf, Other.Buf + Other.Len);
+        Buf = Data.data();
+        Len = Other.Len;
+        Cap = Data.size();
+      }
+    }
+    return *this;
+  }
+
+  CodeBuffer(CodeBuffer&& Other) noexcept
+    : Data(std::move(Other.Data)), Buf(Data.data()), Len(Other.Len), Cap(Data.size()) {
+    Other.Buf = nullptr;
+    Other.Len = 0;
+    Other.Cap = 0;
+  }
+
+  CodeBuffer& operator=(CodeBuffer&& Other) noexcept {
+    if (this != &Other) {
+      Data = std::move(Other.Data);
+      Buf = Data.data();
+      Len = Other.Len;
+      Cap = Data.size();
+      Other.Buf = nullptr;
+      Other.Len = 0;
+      Other.Cap = 0;
+    }
+    return *this;
+  }
+
+  void Reserve(size_t Size) {
+    if (__builtin_expect(Size > Cap - Len, 0)) {
+      GrowSlow(Size);
+    }
   }
 
   void Emit8(uint8_t V) {
-    Data.push_back(V);
+    if (__builtin_expect(Cap - Len < 1, 0)) {
+      GrowSlow(1);
+    }
+    Buf[Len++] = V;
+  }
+
+  void EmitU8x2(uint8_t A, uint8_t B) {
+    if (__builtin_expect(Cap - Len < 2, 0)) {
+      GrowSlow(2);
+    }
+    Buf[Len] = A;
+    Buf[Len + 1] = B;
+    Len += 2;
   }
 
   void Emit16(uint16_t V) {
-    Data.resize(Data.size() + 2);
-    memcpy(&Data[Data.size() - 2], &V, 2);
+    if (__builtin_expect(Cap - Len < 2, 0)) {
+      GrowSlow(2);
+    }
+    memcpy(Buf + Len, &V, 2);
+    Len += 2;
   }
 
   void Emit32(uint32_t V) {
-    Data.resize(Data.size() + 4);
-    memcpy(&Data[Data.size() - 4], &V, 4);
+    if (__builtin_expect(Cap - Len < 4, 0)) {
+      GrowSlow(4);
+    }
+    memcpy(Buf + Len, &V, 4);
+    Len += 4;
   }
 
   void Emit64(uint64_t V) {
-    Data.resize(Data.size() + 8);
-    memcpy(&Data[Data.size() - 8], &V, 8);
+    if (__builtin_expect(Cap - Len < 8, 0)) {
+      GrowSlow(8);
+    }
+    memcpy(Buf + Len, &V, 8);
+    Len += 8;
+  }
+
+  void EmitOpcodeAnd32(uint8_t Op, uint32_t V) {
+    if (__builtin_expect(Cap - Len < 5, 0)) {
+      GrowSlow(5);
+    }
+    Buf[Len] = Op;
+    memcpy(Buf + Len + 1, &V, 4);
+    Len += 5;
+  }
+
+  void EmitOpcodeAnd64(uint8_t Op, uint64_t V) {
+    if (__builtin_expect(Cap - Len < 9, 0)) {
+      GrowSlow(9);
+    }
+    Buf[Len] = Op;
+    memcpy(Buf + Len + 1, &V, 8);
+    Len += 9;
   }
 
   static size_t ULEB128Size(uint64_t V) noexcept {
@@ -63,7 +143,7 @@ public:
 
   void EmitULEB128(uint64_t V) {
     if (__builtin_expect(V < 0x80, 1)) {
-      Data.push_back(static_cast<uint8_t>(V));
+      Emit8(static_cast<uint8_t>(V));
       return;
     }
     uint8_t Tmp[10];
@@ -81,15 +161,7 @@ public:
 
   void EmitMemArg(uint32_t AlignLog2, uint64_t Offset) {
     if (__builtin_expect(AlignLog2 < 0x80u && Offset < 0x80u, 1)) {
-      const size_t Old = Data.size();
-      if (__builtin_expect(Old + 2 <= Data.capacity(), 1)) {
-        Data.resize(Old + 2);
-        Data[Old] = static_cast<uint8_t>(AlignLog2);
-        Data[Old + 1] = static_cast<uint8_t>(Offset);
-        return;
-      }
-      const uint8_t Pair[2] = {static_cast<uint8_t>(AlignLog2), static_cast<uint8_t>(Offset)};
-      Append(Pair, 2);
+      EmitU8x2(static_cast<uint8_t>(AlignLog2), static_cast<uint8_t>(Offset));
       return;
     }
     if (__builtin_expect(AlignLog2 < 0x80u, 1)) {
@@ -114,16 +186,13 @@ public:
 
   void EmitOpcodeAndMemArg(uint8_t Op, uint32_t AlignLog2, uint64_t Offset) {
     if (__builtin_expect(AlignLog2 < 0x80u && Offset < 0x80u, 1)) {
-      const size_t Old = Data.size();
-      if (__builtin_expect(Old + 3 <= Data.capacity(), 1)) {
-        Data.resize(Old + 3);
-        Data[Old] = Op;
-        Data[Old + 1] = static_cast<uint8_t>(AlignLog2);
-        Data[Old + 2] = static_cast<uint8_t>(Offset);
-        return;
+      if (__builtin_expect(Cap - Len < 3, 0)) {
+        GrowSlow(3);
       }
-      const uint8_t Triple[3] = {Op, static_cast<uint8_t>(AlignLog2), static_cast<uint8_t>(Offset)};
-      Append(Triple, 3);
+      Buf[Len] = Op;
+      Buf[Len + 1] = static_cast<uint8_t>(AlignLog2);
+      Buf[Len + 2] = static_cast<uint8_t>(Offset);
+      Len += 3;
       return;
     }
     if (__builtin_expect(AlignLog2 < 0x80u, 1)) {
@@ -150,15 +219,7 @@ public:
 
   void EmitOpcodeAndULEB128(uint8_t Op, uint64_t V) {
     if (__builtin_expect(V < 0x80, 1)) {
-      const size_t Old = Data.size();
-      if (__builtin_expect(Old + 2 <= Data.capacity(), 1)) {
-        Data.resize(Old + 2);
-        Data[Old] = Op;
-        Data[Old + 1] = static_cast<uint8_t>(V);
-      } else {
-        const uint8_t Pair[2] = {Op, static_cast<uint8_t>(V)};
-        Append(Pair, 2);
-      }
+      EmitU8x2(Op, static_cast<uint8_t>(V));
       return;
     }
     uint8_t Tmp[11];
@@ -177,7 +238,7 @@ public:
 
   void EmitSLEB128(int64_t V) {
     if (__builtin_expect(V >= -64 && V <= 63, 1)) {
-      Data.push_back(static_cast<uint8_t>(V & 0x7F));
+      Emit8(static_cast<uint8_t>(V & 0x7F));
       return;
     }
     uint8_t Tmp[10];
@@ -198,15 +259,7 @@ public:
 
   void EmitOpcodeAndSLEB128(uint8_t Op, int64_t V) {
     if (__builtin_expect(V >= -64 && V <= 63, 1)) {
-      const size_t Old = Data.size();
-      if (__builtin_expect(Old + 2 <= Data.capacity(), 1)) {
-        Data.resize(Old + 2);
-        Data[Old] = Op;
-        Data[Old + 1] = static_cast<uint8_t>(V & 0x7F);
-      } else {
-        const uint8_t Pair[2] = {Op, static_cast<uint8_t>(V & 0x7F)};
-        Append(Pair, 2);
-      }
+      EmitU8x2(Op, static_cast<uint8_t>(V & 0x7F));
       return;
     }
     uint8_t Tmp[11];
@@ -229,61 +282,89 @@ public:
     if (Size == 0 || Ptr == nullptr) {
       return;
     }
-    const size_t Old = Data.size();
-    Data.resize(Old + Size);
-    memcpy(Data.data() + Old, Ptr, Size);
+    if (__builtin_expect(Size > Cap - Len, 0)) {
+      GrowSlow(Size);
+    }
+    memcpy(Buf + Len, Ptr, Size);
+    Len += Size;
   }
 
   void Append(CodeBuffer const& Other) {
-    Append(Other.Data.data(), Other.Data.size());
+    Append(Other.Buf, Other.Len);
   }
 
   void Prepend(void const* Ptr, size_t Size) {
     if (Size == 0 || Ptr == nullptr) {
       return;
     }
-    const size_t Old = Data.size();
-    Data.resize(Old + Size);
-    if (Old != 0) {
-      memmove(Data.data() + Size, Data.data(), Old);
+    if (__builtin_expect(Size > Cap - Len, 0)) {
+      GrowSlow(Size);
     }
-    memcpy(Data.data(), Ptr, Size);
+    if (Len != 0) {
+      memmove(Buf + Size, Buf, Len);
+    }
+    memcpy(Buf, Ptr, Size);
+    Len += Size;
   }
 
   size_t Capacity() const {
-    return Data.capacity();
+    return Cap;
   }
 
   size_t Size() const {
-    return Data.size();
+    return Len;
   }
 
   uint8_t const* Ptr() const {
-    return Data.data();
+    return Buf;
   }
 
   void PatchByte(size_t Offset, uint8_t V) {
-    if (Offset < Data.size()) {
-      Data[Offset] = V;
+    if (Offset < Len) {
+      Buf[Offset] = V;
     }
   }
 
   void Truncate(size_t NewSize) {
-    if (NewSize < Data.size()) {
-      Data.resize(NewSize);
+    if (NewSize < Len) {
+      Len = NewSize;
     }
   }
 
   void Clear() {
-    Data.clear();
+    Len = 0;
   }
 
   fextl::vector<uint8_t> TakeData() {
+    Data.resize(Len);
+    Buf = nullptr;
+    Len = 0;
+    Cap = 0;
     return std::move(Data);
   }
 
 private:
+  __attribute__((noinline)) void GrowSlow(size_t Need) {
+    const size_t MaxSize = Data.max_size();
+    if (__builtin_expect(Need > MaxSize - Len, 0)) {
+      Data.resize(MaxSize);
+    } else {
+      const size_t Required = Len + Need;
+      const size_t Doubled = Cap <= MaxSize / 2 ? Cap * 2 : MaxSize;
+      size_t NewCap = Doubled > Required ? Doubled : Required;
+      if (NewCap < 64 && MaxSize >= 64) {
+        NewCap = 64;
+      }
+      Data.resize(NewCap);
+    }
+    Buf = Data.data();
+    Cap = Data.size();
+  }
+
   fextl::vector<uint8_t> Data;
+  uint8_t* Buf = nullptr;
+  size_t Len = 0;
+  size_t Cap = 0;
 };
 
 } // namespace CodeEmitter

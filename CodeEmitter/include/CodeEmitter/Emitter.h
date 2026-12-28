@@ -120,14 +120,16 @@ public:
   enum class LocalLayout { Declared, FirstUse };
 
   FunctionEmitter(fextl::vector<ValType> Params, fextl::vector<ValType> Locals = {},
-                  LocalLayout Layout = LocalLayout::Declared, uint32_t MaxRelocatedCallIndex = 127) {
+                  LocalLayout Layout = LocalLayout::Declared, uint32_t MaxRelocatedCallIndex = 127,
+                  size_t InitialBodyReserve = 0) {
     while (MaxRelocatedCallIndex >= 128) {
       ++CallIndexBytes;
       MaxRelocatedCallIndex >>= 7;
     }
     LocalReadAlias.fill(UINT32_MAX);
     NumParams = Params.size();
-    Body.Reserve(Locals.size() * 2 + 2048);
+    const size_t DefaultReserve = Locals.size() * 2 + 2048;
+    Body.Reserve(InitialBodyReserve > DefaultReserve ? InitialBodyReserve : DefaultReserve);
     if (Layout == LocalLayout::FirstUse) {
       // The IR allocator names the whole register file. Keep its numbering
       // outside the emitter, but allocate only referenced Wasm locals.
@@ -477,8 +479,7 @@ public:
     }
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
-    Body.Emit8(Wasm::I32Const);
-    Body.EmitSLEB128(V);
+    Body.EmitOpcodeAndSLEB128(Wasm::I32Const, V);
     LastI32ConstVal = static_cast<uint32_t>(V);
     LastI32ConstEnd = Body.Size();
     LastI32ConstWrapOff = SavedWrapOff;
@@ -489,11 +490,8 @@ public:
   }
   void F32Const(float V) {
     static_assert(sizeof(float) == sizeof(uint32_t) && std::numeric_limits<float>::is_iec559);
-    Body.Emit8(Wasm::F32Const);
-    const uint32_t Bits = std::bit_cast<uint32_t>(V);
-    for (unsigned Shift = 0; Shift < 32; Shift += 8) {
-      Body.Emit8(static_cast<uint8_t>(Bits >> Shift));
-    }
+    static_assert(std::endian::native == std::endian::little);
+    Body.EmitOpcodeAnd32(Wasm::F32Const, std::bit_cast<uint32_t>(V));
   }
   void V128Const(const std::array<uint8_t, 16>& Bytes) {
     Body.Emit8(Wasm::SIMD::Prefix);
@@ -541,8 +539,7 @@ public:
       }
       return;
     }
-    Body.Emit8(Wasm::I64Const);
-    Body.EmitSLEB128(V);
+    Body.EmitOpcodeAndSLEB128(Wasm::I64Const, V);
     LastI64ConstVal = UV;
     LastI64ConstOff = ConstOff;
     LastI64ConstEnd = Body.Size();
@@ -556,11 +553,8 @@ public:
   }
   void F64Const(double V) {
     static_assert(sizeof(double) == sizeof(uint64_t) && std::numeric_limits<double>::is_iec559);
-    Body.Emit8(Wasm::F64Const);
-    const uint64_t Bits = std::bit_cast<uint64_t>(V);
-    for (unsigned Shift = 0; Shift < 64; Shift += 8) {
-      Body.Emit8(static_cast<uint8_t>(Bits >> Shift));
-    }
+    static_assert(std::endian::native == std::endian::little);
+    Body.EmitOpcodeAnd64(Wasm::F64Const, std::bit_cast<uint64_t>(V));
   }
 
   // -- Arithmetic / comparison ----------------------------------------------
@@ -1958,8 +1952,7 @@ public:
     ResetPeepholeTrackers();
     PushZExtFrame(false, false);
     ++ControlDepth;
-    Body.Emit8(Wasm::Block);
-    Body.Emit8(Wasm::Empty);
+    Body.EmitU8x2(Wasm::Block, Wasm::Empty);
     return true;
   }
   bool Block(ValType Result) {
@@ -1969,8 +1962,7 @@ public:
     ResetPeepholeTrackers();
     PushZExtFrame(false, false);
     ++ControlDepth;
-    Body.Emit8(Wasm::Block);
-    Body.Emit8(static_cast<uint8_t>(Result));
+    Body.EmitU8x2(Wasm::Block, static_cast<uint8_t>(Result));
     return true;
   }
   uint32_t CurrentControlDepth() const {
@@ -1983,8 +1975,7 @@ public:
     ResetPeepholeTrackers();
     PushZExtFrame(false, true);
     ++ControlDepth;
-    Body.Emit8(Wasm::If);
-    Body.Emit8(Wasm::Empty);
+    Body.EmitU8x2(Wasm::If, Wasm::Empty);
     return true;
   }
   bool If(BranchHintKind Hint) {
@@ -1995,8 +1986,7 @@ public:
     PushZExtFrame(false, true);
     BranchHints.push_back(BranchHint{static_cast<uint32_t>(Body.Size()), static_cast<uint8_t>(Hint)});
     ++ControlDepth;
-    Body.Emit8(Wasm::If);
-    Body.Emit8(Wasm::Empty);
+    Body.EmitU8x2(Wasm::If, Wasm::Empty);
     return true;
   }
   bool IfLikely() {
@@ -2014,8 +2004,7 @@ public:
     PushZExtFrame(true, false);
     ZExt32Locals = 0;
     ++ControlDepth;
-    Body.Emit8(Wasm::Loop);
-    Body.Emit8(Wasm::Empty);
+    Body.EmitU8x2(Wasm::Loop, Wasm::Empty);
     return true;
   }
   // Branch depths 0..ControlDepth address an open block or the implicit
