@@ -7534,7 +7534,7 @@ void ComputeTempGPRLiveOut(
         BlockKill &= ~ReadMask;
       }
     }
-    if (!SawTerminator || DirectJumpTables[Bi].has_value()) {
+    if (!SawTerminator || (Bi < DirectJumpTables.size() && DirectJumpTables[Bi].has_value())) {
       FixedLiveOut[Bi] = ~0u;
     }
     Gen[Bi] = BlockGen;
@@ -11863,13 +11863,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   }
 
+  if (PhaseProf) {
+    PhaseProf->IrFnCtorPrologueNs += PhaseProfileNowNs() - ProfT3;
+  }
+  const uint64_t ProfFlagsT0 = PhaseProf ? PhaseProfileNowNs() : 0;
   // The initial entry and every backedge select block zero in this case.
   // Keep the block labels for forward jumps but drop the index and switch.
   auto& FlagsLiveIn = Scratch.FlagsLiveIn;
   FlagsLiveIn.clear();
   auto& FlagsLiveInIgnoringReturnExit = Scratch.FlagsLiveInIgnoringReturnExit;
   FlagsLiveInIgnoringReturnExit.clear();
-  if (!CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 96) {
+  const bool NeedCrossBlockFlagsLive =
+    Blocks.size() > 1 || Blocks[0].SelfLoopBranch != nullptr || InternalExitTarget[0] >= 0;
+  if (NeedCrossBlockFlagsLive && !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
+      EntryPointTargets.size() <= 96) {
     ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps, FlagsLiveIn);
     bool AnyReturnTarget = false;
     for (size_t Bi = 0; Bi < Blocks.size(); ++Bi) {
@@ -11881,6 +11888,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     if (AnyReturnTarget) {
       ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps, FlagsLiveInIgnoringReturnExit, &BlockReturnTargets);
     }
+  }
+  if (PhaseProf) {
+    PhaseProf->IrFlagsLiveNs += PhaseProfileNowNs() - ProfFlagsT0;
   }
   constexpr uint32_t MaxTableBlocks = 512;
   const bool UseBlockLabels = Blocks.size() > 1 && Blocks.size() <= MaxTableBlocks;
@@ -12258,12 +12268,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (BlockDirectJumpTables.capacity() > CompileScratch::kVecCapLimit) {
     fextl::vector<std::optional<DirectJumpTableInfo>>().swap(BlockDirectJumpTables);
   }
-  BlockDirectJumpTables.resize(Blocks.size());
-  for (auto& E : BlockDirectJumpTables) {
-    E.reset();
-  }
+  BlockDirectJumpTables.clear();
   if (ReadOnlyMemory.Read != nullptr && !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
       UseBlockLabels && EntryPointTargets.size() >= 2 && EntryPointTargets.size() <= 64) {
+    BlockDirectJumpTables.resize(Blocks.size());
     for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
       if ((UseDispatchTable && Blocks[Bi].SelfLoopBranch != nullptr) ||
           Blocks[Bi].TermOp != IR::IROps::OP_EXITFUNCTION || Blocks[Bi].OpTermLen < 2) {
@@ -12464,7 +12472,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_EXITFUNCTION: {
       if (InternalExitTarget[Bi] >= 0) {
         ++BlockPredCount[InternalExitTarget[Bi]];
-      } else if (BlockDirectJumpTables[Bi].has_value()) {
+      } else if (Bi < BlockDirectJumpTables.size() && BlockDirectJumpTables[Bi].has_value()) {
         for (const uint32_t T : BlockDirectJumpTables[Bi]->TargetBlocks) {
           if (T != std::numeric_limits<uint32_t>::max() && T < BlockPredCount.size()) {
             ++BlockPredCount[T];
@@ -12483,14 +12491,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #else
   constexpr bool SnapshotLoopMemory = false;
 #endif
+  const uint64_t ProfDefT0 = PhaseProf ? PhaseProfileNowNs() : 0;
   thread_local fextl::vector<std::optional<DeferredSelfLoopTail>> BlockDeferredSelfLoopTails;
   if (BlockDeferredSelfLoopTails.capacity() > CompileScratch::kVecCapLimit) {
     fextl::vector<std::optional<DeferredSelfLoopTail>>().swap(BlockDeferredSelfLoopTails);
   }
-  BlockDeferredSelfLoopTails.resize(Blocks.size());
-  for (auto& E : BlockDeferredSelfLoopTails) {
-    E.reset();
-  }
+  BlockDeferredSelfLoopTails.clear();
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const auto& Block = Blocks[BlockIndex];
     if (Block.SelfLoopBranch &&
@@ -12503,18 +12509,21 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
         FastMem.HoistTracker == nullptr && !HasDecodedSyscall &&
         EntryPointTargets.size() <= 64;
-      BlockDeferredSelfLoopTails[BlockIndex] = MatchDeferredSelfLoopTail(
+      auto Matched = MatchDeferredSelfLoopTail(
         IR, Block.Node, Block.SelfLoopBranch, SnapshotLoopMemory, AllowMruSingleLoadSubAssign);
+      if (Matched.has_value()) {
+        if (BlockDeferredSelfLoopTails.empty()) {
+          BlockDeferredSelfLoopTails.resize(Blocks.size());
+        }
+        BlockDeferredSelfLoopTails[BlockIndex] = std::move(Matched);
+      }
     }
   }
   thread_local fextl::vector<std::optional<DeferredCondJumpTail>> BlockDeferredCondTails;
   if (BlockDeferredCondTails.capacity() > CompileScratch::kVecCapLimit) {
     fextl::vector<std::optional<DeferredCondJumpTail>>().swap(BlockDeferredCondTails);
   }
-  BlockDeferredCondTails.resize(Blocks.size());
-  for (auto& E : BlockDeferredCondTails) {
-    E.reset();
-  }
+  BlockDeferredCondTails.clear();
   struct ColdEdgeFlagReplayPlan {
     uint8_t MissingMask = 0;
     fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> ReplayNodes;
@@ -12528,10 +12537,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (BlockColdEdgeFlagReplays.capacity() > CompileScratch::kVecCapLimit) {
     fextl::vector<std::optional<ColdEdgeFlagReplayPlan>>().swap(BlockColdEdgeFlagReplays);
   }
-  BlockColdEdgeFlagReplays.resize(Blocks.size());
-  for (auto& E : BlockColdEdgeFlagReplays) {
-    E.reset();
-  }
+  BlockColdEdgeFlagReplays.clear();
   uint8_t RegionDeferredExtRetFlagKinds = 0;
   struct SharedSubAssignReplayInfo {
     bool Active = false;
@@ -12545,11 +12551,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   };
   SharedSubAssignReplayInfo SharedSubAssignReplay;
   if (!FlagsLiveIn.empty() && EntryPointTargets.size() <= 96) {
+    BlockDeferredCondTails.resize(Blocks.size());
+    BlockColdEdgeFlagReplays.resize(Blocks.size());
     for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
       const auto& Block = Blocks[BlockIndex];
       const auto* SelfLoopBranch = (UseDispatchTable || SnapshotLoopMemory) ? Block.SelfLoopBranch : nullptr;
-      if (BlockDeferredSelfLoopTails[BlockIndex].has_value() || SelfLoopBranch ||
-          Block.TermOp != IR::IROps::OP_CONDJUMP) {
+      if ((BlockIndex < BlockDeferredSelfLoopTails.size() && BlockDeferredSelfLoopTails[BlockIndex].has_value()) ||
+          SelfLoopBranch || Block.TermOp != IR::IROps::OP_CONDJUMP) {
         continue;
       }
       const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Block.TermNode);
@@ -12563,8 +12571,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       uint8_t TLive = FlagsLiveIn[TIdx];
       uint8_t FLive = FlagsLiveIn[FIdx];
-      const bool HasSwitchCand = BlockDirectJumpTables[TIdx].has_value() ||
-                                 BlockDirectJumpTables[FIdx].has_value();
+      const bool HasSwitchCand = (static_cast<size_t>(TIdx) < BlockDirectJumpTables.size() && BlockDirectJumpTables[TIdx].has_value()) ||
+                                 (static_cast<size_t>(FIdx) < BlockDirectJumpTables.size() && BlockDirectJumpTables[FIdx].has_value());
       const bool CanIgnoreRet = !FlagsLiveInIgnoringReturnExit.empty();
       const bool MaybeExtRetDefer =
         CanIgnoreRet &&
@@ -13535,11 +13543,29 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     DirtyRegisters.NZCV = true;
   }
 
+  if (PhaseProf) {
+    PhaseProf->IrDefCondTablesNs += PhaseProfileNowNs() - ProfDefT0;
+  }
+  const uint64_t ProfTempT0 = PhaseProf ? PhaseProfileNowNs() : 0;
   auto& TempGPRLiveOut = Scratch.TempGPRLiveOut;
   TempGPRLiveOut.clear();
   if (!CheckTF) {
-    ComputeTempGPRLiveOut(IR, Blocks, BlockIndexByNode, InternalExitTarget,
-                          Scratch.AllOps, BlockReturnTargets, BlockDirectJumpTables, TempGPRLiveOut);
+    if (Blocks.size() == 1 && Blocks[0].SelfLoopBranch == nullptr && InternalExitTarget[0] < 0 &&
+        BlockReturnTargets[0].empty() && BlockDirectJumpTables.empty()) {
+      const IR::IROps Term = Blocks[0].TermOp;
+      if (Term == IR::IROps::OP_EXITFUNCTION || Term == IR::IROps::OP_BREAK ||
+          Term == IR::IROps::OP_CPUID || Term == IR::IROps::OP_CALLBACKRETURN ||
+          Term == IR::IROps::OP_SYSCALL || Term == IR::IROps::OP_WASMSYSCALL ||
+          Term == IR::IROps::OP_THUNK) {
+        TempGPRLiveOut.assign(1, 0u);
+      }
+    } else {
+      ComputeTempGPRLiveOut(IR, Blocks, BlockIndexByNode, InternalExitTarget,
+                            Scratch.AllOps, BlockReturnTargets, BlockDirectJumpTables, TempGPRLiveOut);
+    }
+  }
+  if (PhaseProf) {
+    PhaseProf->IrTempGprLiveNs += PhaseProfileNowNs() - ProfTempT0;
   }
 
   auto& SelfReturnCallRelocs = Scratch.SelfReturnCallRelocs;
@@ -13867,7 +13893,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (MruLoadCountOk(*HInfo) &&
           ((TH == static_cast<int32_t>(H) && FH >= HPlus1) ||
            (FH == static_cast<int32_t>(H) && TH >= HPlus1))) {
-        if (BlockDeferredSelfLoopTails[H].has_value()) {
+        if (H < BlockDeferredSelfLoopTails.size() && BlockDeferredSelfLoopTails[H].has_value()) {
           const auto& DT = *BlockDeferredSelfLoopTails[H];
           if (!(DT.IsSubAssign && RegionDeferredExtRetFlagKinds != 0) &&
               HInfo->LastMemIdx < DT.CondJumpIdx && !DT.ShouldSkip(HInfo->LoadIdx)) {
@@ -13876,7 +13902,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               HInfo->LoadCount == 1 && HInfo->StoreCount == 0};
           }
         } else {
-          const bool CondOk = !BlockDeferredCondTails[H].has_value() ||
+          const bool CondOk = H >= BlockDeferredCondTails.size() ||
+                              !BlockDeferredCondTails[H].has_value() ||
                               HInfo->LastMemIdx < BlockDeferredCondTails[H]->TriggerIdx;
           if (CondOk) {
             MruPlans[H] = ZeroCallMruLoopPlan {
@@ -13886,7 +13913,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         continue;
       }
-      if (BlockDeferredSelfLoopTails[H].has_value()) {
+      if (H < BlockDeferredSelfLoopTails.size() && BlockDeferredSelfLoopTails[H].has_value()) {
         continue;
       }
       // Case 2: 2-block natural loop [H, H+1] (H2-w302: accepts both OP_CONDJUMP latch
@@ -13900,7 +13927,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           !DispatchableBlock[H + 1] &&
           BlockPredCount[H + 1] == 1 &&
           (B1IsCond || B1IsJump) &&
-          !BlockDeferredSelfLoopTails[H + 1].has_value() &&
+          (H + 1 >= BlockDeferredSelfLoopTails.size() || !BlockDeferredSelfLoopTails[H + 1].has_value()) &&
           BlockReturnTargets[H + 1].empty() &&
           !MatchColdRetTail(IR, Blocks[H + 1].Node).has_value() &&
           ((TH == HPlus1 && FH >= HPlus1 + 1) || (FH == HPlus1 && TH >= HPlus1 + 1))) {
@@ -13972,13 +13999,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       //   StoreCount==0 on all 4 blocks, and H+1 read-only idempotent.
       if (!MruPlans[H].has_value() && H + 3 < Blocks.size() &&
           HInfo->LoadCount == 0 && HInfo->StoreCount == 0 &&
-          !BlockDeferredSelfLoopTails[H].has_value() &&
-          !BlockDeferredSelfLoopTails[H + 1].has_value() &&
-          !BlockDeferredSelfLoopTails[H + 2].has_value() &&
-          !BlockDeferredSelfLoopTails[H + 3].has_value() &&
-          !BlockDeferredCondTails[H + 1].has_value() &&
-          !BlockDeferredCondTails[H + 2].has_value() &&
-          !BlockDeferredCondTails[H + 3].has_value() &&
+          (H + 3 >= BlockDeferredSelfLoopTails.size() ||
+           (!BlockDeferredSelfLoopTails[H].has_value() &&
+            !BlockDeferredSelfLoopTails[H + 1].has_value() &&
+            !BlockDeferredSelfLoopTails[H + 2].has_value() &&
+            !BlockDeferredSelfLoopTails[H + 3].has_value())) &&
+          (H + 3 >= BlockDeferredCondTails.size() ||
+           (!BlockDeferredCondTails[H + 1].has_value() &&
+            !BlockDeferredCondTails[H + 2].has_value() &&
+            !BlockDeferredCondTails[H + 3].has_value())) &&
           TH != FH &&
           !Blocks[H + 1].Header->EntryPoint && !DispatchableBlock[H + 1] &&
           !Blocks[H + 2].Header->EntryPoint && !DispatchableBlock[H + 2] &&
@@ -14177,7 +14206,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       MruB0SavedLiveAfterGpr.clear();
       ActiveMruLoadBlockIndex = UINT32_MAX;
       if (ActiveMruPlan->IsDeferredSelfLoop) {
-        if (BlockDeferredSelfLoopTails[BlockIndex].has_value() &&
+        if (BlockIndex < BlockDeferredSelfLoopTails.size() &&
+            BlockDeferredSelfLoopTails[BlockIndex].has_value() &&
             BlockDeferredSelfLoopTails[BlockIndex]->IsSubAssign) {
           Function.I64Const(0);
           Function.LocalSet(WasmDeferredRetKindLocal);
@@ -14208,6 +14238,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         ZeroCallMruDeferExitDepth != 0 &&
         ActiveMruPlan->HeaderBlock == ActiveMruPlan->LastBlock &&
         ActiveMruPlan->SingleMemOpInLoadBlock &&
+        BlockIndex < BlockDeferredSelfLoopTails.size() &&
         BlockDeferredSelfLoopTails[BlockIndex].has_value() &&
         BlockDeferredSelfLoopTails[BlockIndex]->IsSubAssign &&
         ExactInsnBudgetMode && !CheckTF &&
@@ -14253,8 +14284,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       ActiveMruPlan.has_value() && ActiveMruPlan->HeaderBlock == BlockIndex &&
       ActiveMruPlan->LastBlock == BlockIndex;
     const auto* SelfLoopBranch = (UseDispatchTable && !SuppressSelfLoop) ? Block.SelfLoopBranch : nullptr;
-    std::optional<DeferredSelfLoopTail> DeferredTail = std::move(BlockDeferredSelfLoopTails[BlockIndex]);
-    std::optional<DeferredCondJumpTail> DeferredCondTail = std::move(BlockDeferredCondTails[BlockIndex]);
+    std::optional<DeferredSelfLoopTail> DeferredTail =
+      (BlockIndex < BlockDeferredSelfLoopTails.size()) ? std::move(BlockDeferredSelfLoopTails[BlockIndex]) : std::nullopt;
+    std::optional<DeferredCondJumpTail> DeferredCondTail =
+      (BlockIndex < BlockDeferredCondTails.size()) ? std::move(BlockDeferredCondTails[BlockIndex]) : std::nullopt;
     std::optional<DeferredReturnFlagsPlan> DeferredReturnFlags;
     if (!CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && !FlagsLiveIn.empty() &&
         !DeferredTail && !DeferredCondTail && !SelfLoopBranch &&
@@ -16077,7 +16110,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     // C1 W132: borrow instead of deep-copying TargetBlocks & MissReplayNodes.
     const DirectJumpTableInfo* DirectJumpTable = nullptr;
     if (!SelfLoopBranch && !DeferredTail && Context.NextBlockIndex.has_value() &&
-        BlockDirectJumpTables[BlockIndex].has_value()) {
+        BlockIndex < BlockDirectJumpTables.size() && BlockDirectJumpTables[BlockIndex].has_value()) {
       DirectJumpTable = &(*BlockDirectJumpTables[BlockIndex]);
       const uint64_t FirstPage = DirectJumpTable->TableAddr & ~WasmMemoryPageMask;
       const uint64_t LastPage =

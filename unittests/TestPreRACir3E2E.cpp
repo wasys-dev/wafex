@@ -643,6 +643,10 @@ int main() {
       Total.IrAllOpsScanNs += CaseP.IrAllOpsScanNs;
       Total.IrCfgSccLocalsNs += CaseP.IrCfgSccLocalsNs;
       Total.IrMruPlansNs += CaseP.IrMruPlansNs;
+      Total.IrFnCtorPrologueNs += CaseP.IrFnCtorPrologueNs;
+      Total.IrFlagsLiveNs += CaseP.IrFlagsLiveNs;
+      Total.IrDefCondTablesNs += CaseP.IrDefCondTablesNs;
+      Total.IrTempGprLiveNs += CaseP.IrTempGprLiveNs;
       Total.IrDeadFlagRmwNs += CaseP.IrDeadFlagRmwNs;
       Total.IrLiveAfterExtNs += CaseP.IrLiveAfterExtNs;
     }
@@ -672,9 +676,12 @@ int main() {
         Total.PassAlgNs / 1e6, Total.PassFlagSelNs / 1e6, Total.PassCtxAccNs / 1e6);
     std::printf(
         "PHASE_PROFILE_IR_PRE blocks_reorder=%.2f allops_scan=%.2f cfg_scc_locals=%.2f "
-        "mru_plans=%.2f deadflag_rmw=%.2f liveafter_ext=%.2f\n",
+        "mru_plans=%.2f(fn_pro=%.2f flagslive=%.2f defcond=%.2f tempgpr=%.2f) "
+        "deadflag_rmw=%.2f liveafter_ext=%.2f\n",
         Total.IrBlocksReorderNs / 1e6, Total.IrAllOpsScanNs / 1e6, Total.IrCfgSccLocalsNs / 1e6,
-        Total.IrMruPlansNs / 1e6, Total.IrDeadFlagRmwNs / 1e6, Total.IrLiveAfterExtNs / 1e6);
+        Total.IrMruPlansNs / 1e6, Total.IrFnCtorPrologueNs / 1e6, Total.IrFlagsLiveNs / 1e6,
+        Total.IrDefCondTablesNs / 1e6, Total.IrTempGprLiveNs / 1e6,
+        Total.IrDeadFlagRmwNs / 1e6, Total.IrLiveAfterExtNs / 1e6);
   }
 
   std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1 common_frontend=1 budget_32_to_64=1");

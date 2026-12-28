@@ -33,6 +33,10 @@ struct CompilePhaseProfile {
   uint64_t IrAllOpsScanNs {0};
   uint64_t IrCfgSccLocalsNs {0};
   uint64_t IrMruPlansNs {0};
+  uint64_t IrFnCtorPrologueNs {0};
+  uint64_t IrFlagsLiveNs {0};
+  uint64_t IrDefCondTablesNs {0};
+  uint64_t IrTempGprLiveNs {0};
   uint64_t IrDeadFlagRmwNs {0};
   uint64_t IrLiveAfterExtNs {0};
 };
