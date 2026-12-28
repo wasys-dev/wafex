@@ -9374,12 +9374,32 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
 
     void Observe(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-      ObserveWithHasDest(CodeNode, IROp, IR::GetHasDest(IROp->Op));
+      ObserveWithHasDest(CodeNode, IROp, (kTempGprMeta[static_cast<size_t>(IROp->Op)] & 0x10u) != 0u);
     }
 
     void ObserveWithHasDest(IR::Ref CodeNode, const IR::IROp_Header* IROp, bool HasDest) {
       if (HasDest && (KnownGPRMask | KnownFixedMask) != 0u) {
         ClearReg(IR::PhysicalRegister(CodeNode));
+      }
+      // Z2 W547: L1-resident op filter skipping the 19-case switch on non-tracking ops.
+      static constexpr auto kConstObserveOp = []() constexpr {
+        std::array<uint8_t, kTgpTableSize> T {};
+        for (auto Op : {IR::IROps::OP_STOREREGISTER, IR::IROps::OP_PUSHTWO, IR::IROps::OP_POP,
+                        IR::IROps::OP_POPTWO, IR::IROps::OP_CASPAIR, IR::IROps::OP_LOADMEMPAIR,
+                        IR::IROps::OP_DIV, IR::IROps::OP_UDIV, IR::IROps::OP_CPUID,
+                        IR::IROps::OP_XGETBV, IR::IROps::OP_MEMCPY, IR::IROps::OP_WASMREPMEMCPY32,
+                        IR::IROps::OP_MEMSET, IR::IROps::OP_WASMREPMEMSET32,
+                        IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_LOADCONTEXTINDEXED,
+                        IR::IROps::OP_CONTEXTCLEAR, IR::IROps::OP_THUNK, IR::IROps::OP_CONSTANT,
+                        IR::IROps::OP_ENTRYPOINTOFFSET, IR::IROps::OP_COPY,
+                        IR::IROps::OP_STORECONTEXT}) {
+          const size_t Idx = static_cast<size_t>(Op);
+          if (Idx < kTgpTableSize) T[Idx] = 1u;
+        }
+        return T;
+      }();
+      if (!kConstObserveOp[static_cast<size_t>(IROp->Op)]) {
+        return;
       }
       switch (IROp->Op) {
       case IR::IROps::OP_STOREREGISTER:
@@ -9901,7 +9921,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           HasExplicitLoopBackEdge = true;
         }
       }
-      const bool OpHasDest = IR::GetHasDest(IROp->Op);
+      const bool OpHasDest = (kTempGprMeta[static_cast<size_t>(IROp->Op)] & 0x10u) != 0u;
       if (OpHasDest) {
         MarkDirtyPhysicalRegister(IR::PhysicalRegister(CodeNode));
       }

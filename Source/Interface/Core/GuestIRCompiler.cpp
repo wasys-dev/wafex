@@ -491,6 +491,7 @@ struct GuestIRCompiler::Impl {
   bool ReuseExactFrontendCapture {false};
   bool ReuseDiffPCFrontendReuse {false};
   bool ReuseReadOnlyConsumer {false};
+  bool ReuseInSpanInlinedCall {false};
 #endif
   FEXCore::Core::CPUState::gdt_segment GDT[32] {};
   bool X86GdtInitialized {false};
@@ -1258,7 +1259,7 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
           snapshot_cold_destination() == nullptr && !snapshot_has_branch_page_request() &&
           snapshot_get_markers() == OutDecodedInsns &&
-          (CallSite == nullptr || CallSite->Instructions == 0u) &&
+          (CallSite == nullptr || CallSite->Instructions == 0u || ReuseInSpanInlinedCall) &&
 #endif
           ProvenSpan > 0u && ProvenSpan <= Region.CodeSize) {
         ColdFrontendReuseKeyView ExactView = *ReuseStoreKeyTemplate;
@@ -1603,6 +1604,17 @@ void GuestIRCompiler::SetColdFrontendReuseReadOnlyConsumer(bool ReadOnly) noexce
   Impl_->ReuseReadOnlyConsumer = ReadOnly;
 #else
   (void)ReadOnly;
+#endif
+}
+
+void GuestIRCompiler::SetColdFrontendReuseInSpanInlinedCall(bool Enable) noexcept {
+#if WAFEX_HAS_PRERA_CIR3_E2E
+  if (!Impl_) {
+    return;
+  }
+  Impl_->ReuseInSpanInlinedCall = Enable;
+#else
+  (void)Enable;
 #endif
 }
 
@@ -2057,7 +2069,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         const FrontendPCRebindPolicy PiePol{
             /*AllowRipRelativeData=*/true,
             /*AllowExact64Call=*/true,
-            /*AllowSyscall=*/false};
+            /*AllowSyscall=*/false,
+            /*AllowInSpanInlinedCall=*/Impl_->ReuseInSpanInlinedCall};
         GotSnap = Impl_->ReuseSession->TryReuseByContentBlindDifferentPCView(
             ReuseView, Snap, OutMeta, Reason, &PiePol);
       }

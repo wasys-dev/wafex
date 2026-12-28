@@ -2515,6 +2515,157 @@ try {
         console.log(
           `AUDIT [W544_RORAW_COUNTS] hits=${hitList.length} misses=${missList.length} jit_hit_dec=${jitHitDec} ro_hit_dec=${roHitDec} ro_hit_ra=${roHitRa} jit_miss_dec=${jitMissDec} ro_miss_dec=${roMissDec} ro_miss_ra=${roMissRa} jit_hit_b=${jitHitBytes} ro_hit_b=${roHitBytes} jit_miss_b=${jitMissBytes} ro_miss_b=${roMissBytes} ro_raw_cache_kb=${roRawCacheKb} ro_lz_cache_kb=${roLzCacheKb}`
         );
+
+        // Z2 W547: Opt-in AllowInSpanInlinedCall (bit 0x40 = 64n, Z3 W468 fold) inside real Node/V8 Wasm64.
+        // Populates Inst A with mode 19|64 (83n), measures hits/exact/ro_raw/ro_lz vs pure JIT (3 rotated rounds),
+        // and verifies 3 mandatory negative controls (mutated bytes, truncated/out-of-span, 32->64 live CALL).
+        {
+          const CTRL_RW_INSPAN = 19n | 64n; // 83n
+          const CTRL_RO_INSPAN = 19n | 32n | 64n; // 115n
+          const hitsBefore = hitList.length;
+          let inspanBlob = null;
+          let inspanStored = 0;
+          let inspanEntries = 0;
+          let inspanHits = 0;
+          let inspanExact = 0;
+          const aIn = makeTrackedInst();
+          try {
+            assert.equal(aIn.inst.setFrontendInMemoryLZ(true), 1);
+            assert.equal(aIn.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RW_INSPAN), CTRL_RW_INSPAN);
+            aIn.inst.preRAColdControl(CTRL_RESET, 0n);
+            const st0 = Number(aIn.inst.preRAColdStats(STAT_REUSE_STORES));
+            for (let k = 0; k < verified500.length; ++k) {
+              const { r } = compileCounted(aIn.inst, BASE_A, verified500[k], elfOpts);
+              assert(r && r.block);
+            }
+            inspanStored = Number(aIn.inst.preRAColdStats(STAT_REUSE_STORES)) - st0;
+            const exp = aIn.inst.exportFrontendBatch(21n);
+            inspanBlob = exp.blob;
+            inspanEntries = exp.entryCount;
+          } finally {
+            aIn.inst.close();
+          }
+          const runInspanJit = () => {
+            const ji = makeTrackedInst();
+            try {
+              assert.equal(ji.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+              ji.inst.preRAColdControl(CTRL_RESET, 0n);
+              const t0 = performance.now();
+              for (let k = 0; k < verified500.length; ++k) {
+                const { r } = compileCounted(ji.inst, BASE_D, verified500[k], elfOpts);
+                assert(r && r.block);
+              }
+              return performance.now() - t0;
+            } finally {
+              ji.inst.close();
+            }
+          };
+          const runInspanRo = (enableLz) => {
+            const ri = makeTrackedInst();
+            try {
+              const rs = (m) => Number(ri.inst.preRAColdStats(m));
+              assert.equal(ri.inst.setFrontendInMemoryLZ(enableLz), enableLz ? 1 : 0);
+              assert.equal(ri.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_INSPAN), CTRL_RO_INSPAN);
+              ri.inst.preRAColdControl(CTRL_RESET, 0n);
+              const t0 = performance.now();
+              assert.equal(ri.inst.importFrontendBatch(inspanBlob, 22n, false), inspanEntries);
+              const deserMs = performance.now() - t0;
+              const h0 = rs(STAT_DIFF_PC_HITS);
+              const st0 = rs(STAT_REUSE_STORES);
+              const outBlocks = new Array(verified500.length);
+              for (let k = 0; k < verified500.length; ++k) {
+                const { r } = compileCounted(ri.inst, BASE_D, verified500[k], elfOpts);
+                assert(r && r.block);
+                outBlocks[k] = r.block;
+              }
+              const netMs = performance.now() - t0;
+              const hits = rs(STAT_DIFF_PC_HITS) - h0;
+              assert.equal(rs(STAT_REUSE_STORES) - st0, 0);
+              assert.equal(rs(STAT_EXACT_REPEAT_HITS), 0);
+              let exact = 0;
+              for (let k = 0; k < verified500.length; ++k) {
+                const blk = outBlocks[k];
+                assert(WebAssembly.validate(blk));
+                assert.equal(Buffer.compare(Buffer.from(blk), refBlocks500[k]), 0,
+                  `inspan RO mismatch (lz=${enableLz}, idx=${verified500[k]})`);
+                ++exact;
+              }
+              return { netMs, execMs: netMs - deserMs, hits, exact };
+            } finally {
+              ri.inst.close();
+            }
+          };
+          let sInJ = 0, sInRrExec = 0, sInRrNet = 0, sInRlNet = 0;
+          const inOrders = [["J", "RR", "RL"], ["RL", "RR", "J"], ["RR", "J", "RL"]];
+          for (const ord of inOrders) {
+            for (const arm of ord) {
+              if (arm === "J") sInJ += runInspanJit();
+              else if (arm === "RR") {
+                const res = runInspanRo(false);
+                sInRrExec += res.execMs; sInRrNet += res.netMs;
+                inspanHits = res.hits; inspanExact = res.exact;
+              } else {
+                const res = runInspanRo(true);
+                sInRlNet += res.netMs;
+              }
+            }
+          }
+          const inJMs = sInJ / 3;
+          const inRrExecPct = inJMs > 0 ? ((inJMs - sInRrExec / 3) / inJMs) * 100 : 0;
+          const inRrNetPct = inJMs > 0 ? ((inJMs - sInRrNet / 3) / inJMs) * 100 : 0;
+          const inRlNetPct = inJMs > 0 ? ((inJMs - sInRlNet / 3) / inJMs) * 100 : 0;
+          // 3 mandatory Wasm64 negative controls under opt-in AllowInSpanInlinedCall (0x40):
+          let negMutMiss = 1, negOutOfSpanRej = 1, neg32to64Rej = 1;
+          const negInst = makeTrackedInst();
+          try {
+            const ns = (m) => Number(negInst.inst.preRAColdStats(m));
+            assert.equal(negInst.inst.setFrontendInMemoryLZ(true), 1);
+            assert.equal(negInst.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_INSPAN), CTRL_RO_INSPAN);
+            negInst.inst.preRAColdControl(CTRL_RESET, 0n);
+            assert.equal(negInst.inst.importFrontendBatch(inspanBlob, 23n, false), inspanEntries);
+            const hitK = hitList[0];
+            const fnH = realElf500[verified500[hitK]];
+            const maxP1H = 4096 - Number(fnH.va & 0xfffn);
+            const baseCode = fnH.code.length > maxP1H ? fnH.code.subarray(0, maxP1H) : fnH.code;
+            const pcNeg = 0xe8000000n + (fnH.va & 0xfffn);
+            // (a) 1-byte mutation inside verified span -> MUST MISS DiffPC.
+            {
+              const mut = Uint8Array.from(baseCode);
+              mut[Math.min(1, mut.length - 1)] ^= 0xff;
+              const h0 = ns(STAT_DIFF_PC_HITS);
+              try { negInst.inst.compile(pcNeg, mut, 64, 8192, elfOpts); } catch {}
+              if (ns(STAT_DIFF_PC_HITS) !== h0) negMutMiss = 0;
+            }
+            // (b) Truncated / out-of-span bytes (cut off trailing byte) -> MUST NOT hit DiffPC.
+            {
+              const trunc = baseCode.subarray(0, Math.max(1, baseCode.length - 1));
+              const h0 = ns(STAT_DIFF_PC_HITS);
+              try { negInst.inst.compile(pcNeg + 0x100000n, trunc, 64, 8192, elfOpts); } catch {}
+              if (ns(STAT_DIFF_PC_HITS) !== h0) negOutOfSpanRej = 0;
+            }
+            // (c) 32->64 live CALL under mode 19|64 -> MUST stay rejected (0 DiffPC hits).
+            {
+              const liveCall = Uint8Array.from([0x48, 0x89, 0xf8, 0xe8, 0x10, 0x00, 0x00, 0x00, 0xc3]);
+              negInst.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RW_INSPAN);
+              negInst.inst.preRAColdControl(CTRL_RESET, 0n);
+              try { negInst.inst.compile(0xe9000000n, liveCall, 32, 8192, elfOpts); } catch {}
+              const h0 = ns(STAT_DIFF_PC_HITS);
+              try { negInst.inst.compile(0xea000000n, liveCall, 64, 8192, elfOpts); } catch {}
+              if (ns(STAT_DIFF_PC_HITS) !== h0) neg32to64Rej = 0;
+            }
+          } finally {
+            negInst.inst.close();
+          }
+          const inspanNegOk = (negMutMiss && negOutOfSpanRej && neg32to64Rej) ? 1 : 0;
+          assert.equal(inspanNegOk, 1,
+            `Wasm64 AllowInSpanInlinedCall neg control failed: mut=${negMutMiss} oos=${negOutOfSpanRej} 32to64=${neg32to64Rej}`);
+          console.log(
+            `AUDIT [W547_INSPAN_DETAIL] stored_before=${storedInA500.size} stored_after=${inspanStored} entries=${inspanEntries} neg_mut_miss=${negMutMiss} neg_out_of_span_rej=${negOutOfSpanRej} neg_32to64_rej=${neg32to64Rej}`
+          );
+          console.log(
+            `PASS [REAL_ELF_WASM64_INSPAN_CALL] funcs=${verified500.length} hits_before=${hitsBefore} hits_after=${inspanHits} exact=${inspanExact}/${verified500.length} wasm64_inspan_call_neg_ok=${inspanNegOk} ro_raw_exec_saved_pct=${inRrExecPct.toFixed(1)} ro_raw_net_saved_pct=${inRrNetPct.toFixed(1)} ro_lz_net_saved_pct=${inRlNetPct.toFixed(1)}`
+          );
+        }
       }
     } finally {
       d500.inst.close();

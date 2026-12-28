@@ -163,6 +163,10 @@ public:
   // snapshots without running Store()/Record* compression on misses.
   void SetColdFrontendReuseReadOnlyConsumer(bool ReadOnly) noexcept;
 
+  // Z2 W547: Default-OFF opt-in proof allowing leaf-inlined call rel32 entries
+  // whose callee bytes lie strictly inside the verified P1/P2 span (Z3 W468).
+  void SetColdFrontendReuseInSpanInlinedCall(bool Enable) noexcept;
+
   GuestIRCompileResult CompileRegion(
       FEXCore::GuestArch Arch,
       const uint8_t* Code,

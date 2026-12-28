@@ -1445,6 +1445,16 @@ int main() {
       const double W546Ratio = Sb.LiveAfterExtMs / std::max(Sb.AllOpsMs + Sb.OpLoopMs, 0.01);
       const double W546RefRatio = 0.72 / 7.12;
       const double W546NormPct = 100.0 * (W546Ratio - W546RefRatio) / W546RefRatio;
+      // W546 baseline (e71da8722, CI 52394020471):
+      // SB32: allops_scan=1.02ms, untouched mru_plans+op_loop=1.70+3.77=5.47ms
+      const double W547Ratio = Sb.AllOpsMs / std::max(Sb.MruPlansMs + Sb.OpLoopMs, 0.01);
+      const double W547RefRatio = 1.02 / 5.47;
+      const double W547NormPct = 100.0 * (W547Ratio - W547RefRatio) / W547RefRatio;
+      std::printf(
+          "[PASS] Z2 W547 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=allops_scan before_ms=1.02 after_ms=%.2f norm_pct=%.1f z3_w468_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.AllOpsMs, W547NormPct);
       std::printf(
           "[PASS] Z2 W546 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=liveafter_ext before_ms=0.72 after_ms=%.2f norm_pct=%.1f h3_w509_folded=1\n",

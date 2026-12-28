@@ -803,6 +803,39 @@ inline uint32_t Page2Prefix4Bit(uint32_t P4) noexcept {
   return static_cast<uint32_t>((static_cast<uint64_t>(P4) * 0x9E3779B97F4A7C15ULL) >> 52) & 4095U;
 }
 
+// Strict overflow-safe proof that an inlined callee [CallSiteTarget, CallSiteTarget+CallSiteBytes)
+// is 100% contained within the verified P1 or P2 byte span (Z3 W468).
+bool IsCallSiteFullyInVerifiedSpan(const ColdFrontendReuseKey& K,
+                                   const CapturedIRListSnapshot& S,
+                                   uint32_t P1Off,
+                                   uint32_t P2Off) noexcept {
+  if (S.CallSiteBytes == 0U || S.CallSiteTarget == 0ULL ||
+      S.CallSiteBytes > std::numeric_limits<uint64_t>::max() - S.CallSiteTarget) {
+    return false;
+  }
+  const uint64_t Tgt = S.CallSiteTarget;
+  const uint64_t End = Tgt + static_cast<uint64_t>(S.CallSiteBytes);
+  if (S.GuestBytesSize > 0U &&
+      P1Off <= std::numeric_limits<uint64_t>::max() - K.BasePC &&
+      S.GuestBytesSize <= std::numeric_limits<uint64_t>::max() - (K.BasePC + P1Off)) {
+    const uint64_t P1Start = K.BasePC + P1Off;
+    const uint64_t P1End = P1Start + S.GuestBytesSize;
+    if (Tgt >= P1Start && End <= P1End) {
+      return true;
+    }
+  }
+  if (K.HasPage2 && S.Page2BytesSize > 0U &&
+      P2Off <= std::numeric_limits<uint64_t>::max() - K.Page2Base &&
+      S.Page2BytesSize <= std::numeric_limits<uint64_t>::max() - (K.Page2Base + P2Off)) {
+    const uint64_t P2Start = K.Page2Base + P2Off;
+    const uint64_t P2End = P2Start + S.Page2BytesSize;
+    if (Tgt >= P2Start && End <= P2End) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool SameRebindModeAndBudget(const ColdFrontendReuseKey& Stored,
                              const ColdFrontendReuseKeyView& Query) noexcept {
   const bool BudgetOk =
@@ -1349,10 +1382,17 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
     }
     return false;
   }
-  // Defense-in-depth leaf-inline guard (Z2 W516 / Z3 W441): CallSiteInsns != 0 marks
-  // a caller whose direct call rel32 triggered leaf-inlining in GuestIRCompiler.
-  // Fail closed on DiffPC rebind; non-inlined CallSiteInsns == 0 calls remain supported.
-  if (Source.CallSiteInsns != 0U) {
+  // Defense-in-depth leaf-inline guard (Z2 W516 / Z3 W468): CallSiteInsns != 0
+  // marks a caller whose direct call rel32 triggered leaf-inlining. Fail closed
+  // unless caller explicitly opts into AllowInSpanInlinedCall (under full PIE
+  // + AllowExact64Call) with valid CallSiteTarget/CallSiteBytes; callers with
+  // span metadata (TryMatchSlot/TryCandidate) also enforce full P1/P2 containment.
+  const bool AllowInlinedCall =
+      (Source.CallSiteInsns != 0U) &&
+      Policy.AllowInSpanInlinedCall && Policy.AllowExact64Call &&
+      Policy.AllowRipRelativeData &&
+      Source.CallSiteBytes > 0U && Source.CallSiteTarget != 0ULL;
+  if (Source.CallSiteInsns != 0U && !AllowInlinedCall) {
     if (OutReport) {
       OutReport->RejectReason = FrontendPCRebindRejectReason::CallExitDisallowed;
     }
@@ -1369,6 +1409,7 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
                             ? CapturedIRListSnapshot::kRebindMaskPieExact64
                             : 0U;
   const bool PreVerified =
+      !AllowInlinedCall &&
       (RequiredBit != 0U) &&
       (OutReport == nullptr) &&
       (Source.ProvenRebindSourcePC == SourceEntryPC) &&
@@ -2625,16 +2666,23 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   Slots_[Target].RawPrefixHash = 0ULL;
   Dst.Snapshot.ProvenRebindPolicyMask = CapturedIRListSnapshot::kRebindMaskNone;
   Dst.Snapshot.ProvenRebindSourcePC = 0ULL;
+  const bool InSpanInlinedOk =
+      (Dst.Snapshot.CallSiteInsns != 0U) &&
+      IsCallSiteFullyInVerifiedSpan(Dst.Key, Dst.Snapshot,
+                                    Slots_[Target].Page1SpanOffset,
+                                    Slots_[Target].Page2SpanOffset);
   if (EnableDiffPCIndex_ && !Key.Compat32 && !Dst.Snapshot.HasTrailingPartialInsn &&
-      Dst.Snapshot.CallSiteInsns == 0U) {
+      (Dst.Snapshot.CallSiteInsns == 0U || InSpanInlinedOk)) {
     // Use live IRView directly (skips RestoreIRListView() on cold Store!).
     const uint8_t Mask = CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
         IRView, Key.EntryPC, Key.RegionKind == FrontendRegionKind::MultiBlockJIT, Key.HasPage2);
-    Dst.Snapshot.ProvenRebindPolicyMask = Mask;
-    if (Mask != CapturedIRListSnapshot::kRebindMaskNone) {
+    Dst.Snapshot.ProvenRebindPolicyMask = InSpanInlinedOk
+        ? CapturedIRListSnapshot::kRebindMaskNone : Mask;
+    if (!InSpanInlinedOk && Mask != CapturedIRListSnapshot::kRebindMaskNone) {
       Dst.Snapshot.ProvenRebindSourcePC = Key.EntryPC;
     }
-    const bool StrictOk = (Mask & CapturedIRListSnapshot::kRebindMaskStrict) != 0U;
+    const bool StrictOk = !InSpanInlinedOk &&
+        ((Mask & CapturedIRListSnapshot::kRebindMaskStrict) != 0U);
     const bool PieOk = Mask != CapturedIRListSnapshot::kRebindMaskNone;
     if (StrictOk && !Key.HasPage2) {
       Slots_[Target].PCRebindable = true;
@@ -3091,7 +3139,14 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
         (N.Data.Key.MaxInstructions != 1U || N.Data.Snapshot.DecodedInstructions != 1U)) {
       return false;
     }
-    const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
+    if (N.Data.Snapshot.CallSiteInsns != 0U &&
+      !(EffPolicy.AllowInSpanInlinedCall && EffPolicy.AllowExact64Call &&
+        EffPolicy.AllowRipRelativeData &&
+        IsCallSiteFullyInVerifiedSpan(N.Data.Key, N.Data.Snapshot,
+                                      N.Page1SpanOffset, N.Page2SpanOffset))) {
+    return false;
+  }
+  const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
     const uint8_t* StoredP1Ptr = SlotP1Ptr(N);
     if (!StoredP1Ptr || StoredP1Len == 0U) {
       return false;
@@ -3246,7 +3301,14 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
         (N.Data.Key.MaxInstructions != 1U || N.Data.Snapshot.DecodedInstructions != 1U)) {
       return false;
     }
-    const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
+    if (N.Data.Snapshot.CallSiteInsns != 0U &&
+      !(EffPolicy.AllowInSpanInlinedCall && EffPolicy.AllowExact64Call &&
+        EffPolicy.AllowRipRelativeData &&
+        IsCallSiteFullyInVerifiedSpan(N.Data.Key, N.Data.Snapshot,
+                                      N.Page1SpanOffset, N.Page2SpanOffset))) {
+    return false;
+  }
+  const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
     const uint8_t* StoredP1Ptr = SlotP1Ptr(N);
     if (!StoredP1Ptr || StoredP1Len == 0U) {
       return false;
@@ -3557,7 +3619,14 @@ bool ColdProbeFallbackReuseSession::PeekRequiredBranchPagePC(
         !(N.Data.Key.MaxInstructions == 1U && N.Data.Snapshot.DecodedInstructions == 1U)) {
       return false;
     }
-    const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
+    if (N.Data.Snapshot.CallSiteInsns != 0U &&
+      !(PolicyPtr != nullptr && PolicyPtr->AllowInSpanInlinedCall &&
+        PolicyPtr->AllowExact64Call && PolicyPtr->AllowRipRelativeData &&
+        IsCallSiteFullyInVerifiedSpan(N.Data.Key, N.Data.Snapshot,
+                                      N.Page1SpanOffset, N.Page2SpanOffset))) {
+    return false;
+  }
+  const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
     const uint8_t* StoredP1Ptr = SlotP1Ptr(N);
     if (!StoredP1Ptr || StoredP1Len == 0U) {
       return false;
@@ -5019,7 +5088,14 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
   }
   const auto& Source = Node.Data.Snapshot;
   const uint64_t SourceEntryPC = Node.Data.Key.EntryPC;
-  if (Source.CallSiteInsns != 0U || Source.DataSize == 0U || Source.ListSize == 0U) {
+  const bool AllowInlinedCall =
+      (Source.CallSiteInsns != 0U) &&
+      Policy.AllowInSpanInlinedCall && Policy.AllowExact64Call &&
+      Policy.AllowRipRelativeData &&
+      IsCallSiteFullyInVerifiedSpan(Node.Data.Key, Source,
+                                    Node.Page1SpanOffset, Node.Page2SpanOffset);
+  if ((Source.CallSiteInsns != 0U && !AllowInlinedCall) ||
+      Source.DataSize == 0U || Source.ListSize == 0U) {
     return false;
   }
   const uint8_t RequiredBit =
@@ -5033,10 +5109,11 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
                             ? CapturedIRListSnapshot::kRebindMaskPieExact64
                             : 0U;
   const bool PreVerified =
+      !AllowInlinedCall &&
       (RequiredBit != 0U) &&
       (Source.ProvenRebindSourcePC == SourceEntryPC) &&
       ((Source.ProvenRebindPolicyMask & RequiredBit) != 0U);
-  if (RequiredBit != 0U && !PreVerified) {
+  if (!AllowInlinedCall && RequiredBit != 0U && !PreVerified) {
     return false; // O(1) policy reject without decompressing!
   }
   uint64_t NewBoundaryPC = 0ULL;
@@ -6598,10 +6675,15 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     Slots_[Target].InsertSeq = NextInsertSeq_++; Slots_[Target].RawPrefixHash = 0ULL;
     S.ProvenRebindPolicyMask = Pass1Masks[I];
     S.ProvenRebindSourcePC = (Pass1Masks[I] != CapturedIRListSnapshot::kRebindMaskNone) ? EH.EntryPC : 0ULL;
-    if (EnableDiffPCIndex_ && !Dst.Key.Compat32 && !S.HasTrailingPartialInsn && S.CallSiteInsns == 0U) {
+    const bool InSpanInlinedOk =
+        (S.CallSiteInsns != 0U) &&
+        IsCallSiteFullyInVerifiedSpan(Dst.Key, S, EH.Page1SpanOffset, EH.Page2SpanOffset);
+    if (EnableDiffPCIndex_ && !Dst.Key.Compat32 && !S.HasTrailingPartialInsn &&
+        (S.CallSiteInsns == 0U || InSpanInlinedOk)) {
       const uint8_t Mask = Pass1Masks[I];
-      const bool StrictOk = (Mask & CapturedIRListSnapshot::kRebindMaskStrict) != 0U;
-      const bool PieOk = Mask != CapturedIRListSnapshot::kRebindMaskNone;
+      const bool StrictOk = !InSpanInlinedOk &&
+          ((Mask & CapturedIRListSnapshot::kRebindMaskStrict) != 0U);
+      const bool PieOk = InSpanInlinedOk || (Mask != CapturedIRListSnapshot::kRebindMaskNone);
       if (StrictOk && !HasPage2) {
         Slots_[Target].PCRebindable = true;
         Slots_[Target].ContentHash = ComputeContentKeyHash(Dst.Key, EH.BytesHash, EH.Page1SpanBytes);
