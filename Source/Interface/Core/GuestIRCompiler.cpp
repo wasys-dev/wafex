@@ -4,6 +4,8 @@
 #include "Snapshot.h"
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
 #include "Interpreter/ColdIR2BExport.h"
+#include "Interface/Core/JIT/LinkedGuestPCProof.h"
+void snapshot_observe_linked_pc(uint64_t Entry, uint32_t Status);
 // A non-null destination exists only for the separate CIR trial entry.
 std::vector<uint8_t>* snapshot_cold_destination();
 bool snapshot_cold_probe_active();
@@ -1133,6 +1135,16 @@ struct GuestIRCompiler::Impl {
           // lowering a caller module that would be discarded on status 5.
           if (snapshot_try_request_branch_page(CallSite->Target)) return false;
         }
+      }
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+      // Track only the actual post-RA input to this lowering. Never change
+      // compilation options or feed the result back into the compiler.
+      if (!Compat32 && OutDecodedBytes && !snapshot_cold_destination()) {
+        FEXCore::CPU::LinkedPCProofStatus Status {};
+        (void)FEXCore::CPU::ProveLinkedGuestPC(
+            *Generated.IRView, Region.EntryPC, *OutDecodedBytes, OutDecodedInsns, &Status);
+        snapshot_observe_linked_pc(Region.EntryPC, static_cast<uint32_t>(Status));
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(

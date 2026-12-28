@@ -34,6 +34,18 @@ static uint64_t last_used_page2_base;
 static uint64_t last_page2_span;
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
 static uint64_t pre_ra_code_page_epoch = 1u;
+// Diagnostic state is scoped to this synchronous compiler request. An
+// inlined callee, second lowering, or unobserved entry cannot certify a module.
+static uint64_t observed_entry;
+static unsigned observed_regions;
+static uint32_t observed_status;
+void snapshot_observe_linked_pc(uint64_t entry, uint32_t status) {
+  observed_status = (++observed_regions == 1 && entry == observed_entry) ? status : 0u;
+}
+extern "C" __attribute__((export_name("WafexGetLinkedPCObservationV1")))
+uint32_t linked_pc_observation() {
+  return observed_status;
+}
 #endif
 // Optional i32 export argument from JS. Omitted arguments become zero.
 // Keep the full offset stream for existing callers and operation tracing.
@@ -510,6 +522,10 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   compiler->SetColdFrontendReuseSession(
       run_reuse_session ? &pre_ra_reuse_session : nullptr,
       pre_ra_session_id, pre_ra_code_page_epoch, page_auth_flags);
+#endif
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  observed_entry = r.pc;
+  observed_regions = observed_status = 0;
 #endif
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
