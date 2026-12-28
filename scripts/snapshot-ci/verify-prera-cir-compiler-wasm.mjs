@@ -28,7 +28,7 @@ const STACK_BASE = 0x700000n;
 const STACK_BYTES = 4096n;
 const RETURN_RIP = 0x400100n;
 
-function verifyPreRACirExecution(execWasmBytes, blob, entryPc, codeLength, jmpRel8) {
+function verifyPreRACirExecution(execWasmBytes, blob, entryPc, codeLength, jmpRel8, expectedInsns = 3) {
   const execMod = new WebAssembly.Module(execWasmBytes);
   const execInst = new WebAssembly.Instance(execMod, {});
   const ex = execInst.exports;
@@ -51,11 +51,11 @@ function verifyPreRACirExecution(execWasmBytes, blob, entryPc, codeLength, jmpRe
   const expectedTarget = entryPc + BigInt(codeLength) + BigInt(jmpRel8);
   const expectedRsp = STACK_BASE + STACK_BYTES - 8n;
 
-  // Success execution: mov %rdi,%rax; mov %rsi,%rcx; jmp +0x20 (3 insns, taken=1, zero mem ops).
+  // Success execution (taken=1, zero mem ops, rax == input rdi).
   const okStatus = ex.cir_run(blob.byteLength, entryPc, 8, 0x1111n, 0x2222n, inRdi, inRsi, RETURN_RIP);
   assert.equal(okStatus, 0, `Pre-RA CIR3 execution returned status ${okStatus}`);
   assert.equal(ex.cir_status(), 0, "Pre-RA CIR3 cir_status must be WAFEX_CIR3_OK (0)");
-  assert.equal(ex.cir_completed_insns(), 3, "Pre-RA CIR3 must retire 3 guest instructions");
+  assert.equal(ex.cir_completed_insns(), expectedInsns, `Pre-RA CIR3 must retire ${expectedInsns} guest instructions`);
   assert.equal(ex.cir_next_rip(), expectedTarget, "Pre-RA CIR3 next_rip mismatch");
   assert.equal(ex.cir_rip(), expectedTarget, "Pre-RA CIR3 frame rip mismatch");
   assert.equal(ex.cir_rax(), inRdi, "Pre-RA CIR3 rax must equal input rdi");
@@ -67,8 +67,8 @@ function verifyPreRACirExecution(execWasmBytes, blob, entryPc, codeLength, jmpRe
   assert.equal(ex.cir_mem_probes(), 0, "Pre-RA CIR3 jmp block must perform zero write probes");
   assert.equal(ex.cir_mem_writes(), 0, "Pre-RA CIR3 jmp block must perform zero memory writes");
 
-  // Budget rollback: budget=2 < 3 must return WAFEX_CIR3_ERR_INSUFFICIENT_BUDGET (9) with frame untouched.
-  const bStatus = ex.cir_run(blob.byteLength, entryPc, 2, 0x1111n, 0x2222n, inRdi, inRsi, RETURN_RIP);
+  // Budget rollback: budget=expectedInsns-1 must return WAFEX_CIR3_ERR_INSUFFICIENT_BUDGET (9) with frame untouched.
+  const bStatus = ex.cir_run(blob.byteLength, entryPc, expectedInsns - 1, 0x1111n, 0x2222n, inRdi, inRsi, RETURN_RIP);
   assert.equal(bStatus, 9, `Pre-RA CIR3 budget failure returned status ${bStatus}, expected 9`);
   assert.equal(ex.cir_status(), 9, "Pre-RA CIR3 cir_status must be 9 on insufficient budget");
   assert.equal(ex.cir_completed_insns(), 0, "Pre-RA CIR3 budget failure must retire 0 instructions");
@@ -103,7 +103,7 @@ const CTRL_SET_FLAGS = 1;
 const CTRL_RESET = 2;
 const CTRL_INVALIDATE_PAGE = 3;
 
-// Locked WafexPreRAColdStats(slot) contract (#6133, 0..7):
+// Locked WafexPreRAColdStats(slot) contract (#6133, 0..7) + additive slot 8:
 const STAT_PRERA_HITS = 0;
 const STAT_PRERA_DECLINES = 1;
 const STAT_TOTAL_RA_RUNS = 2;
@@ -112,13 +112,22 @@ const STAT_REUSE_STORES = 4;
 const STAT_REUSE_HITS = 5;
 const STAT_REUSE_REJECTS = 6;
 const STAT_REUSE_INVALIDATIONS = 7;
+const STAT_REUSE_SKIPPED_INELIGIBLE = 8;
 
 // Verified real x86-64 guest sequences:
 //   HIT:     mov %rdi, %rax; mov %rsi, %rcx; jmp +0x20 (v1 Pre-RA CIR3 hit, no flags)
+//   XMM_HIT: pxor %xmm0, %xmm0; movq %rdi, %xmm1; por %xmm1, %xmm0; movq %xmm0, %rax; jmp +0x20
 //   DECLINE: mov %rdi, %rax; add %rsi, %rax; rdtsc; ret (declines both Pre-RA & Post-RA)
 const HIT_CODE = Uint8Array.from([
   0x48, 0x89, 0xf8,
   0x48, 0x89, 0xf1,
+  0xeb, 0x20,
+]);
+const XMM_HIT_CODE = Uint8Array.from([
+  0x66, 0x0f, 0xef, 0xc0,
+  0x66, 0x48, 0x0f, 0x6e, 0xcf,
+  0x66, 0x0f, 0xeb, 0xc1,
+  0x66, 0x48, 0x0f, 0x7e, 0xc0,
   0xeb, 0x20,
 ]);
 const DECLINE_CODE = Uint8Array.from([
@@ -149,7 +158,7 @@ try {
   assert.equal(stat(STAT_REUSE_HITS), 0);
 
   // Capture baseline Wasm for DECLINE_CODE (Pre-RA/reuse OFF).
-  const baseDecline = compiler.compile(0x403000n, DECLINE_CODE, 8, 8192);
+  const baseDecline = compiler.compile(0x403000n, DECLINE_CODE, 32, 8192);
   assert(baseDecline.block && !baseDecline.coldIR && WebAssembly.validate(baseDecline.block));
 
   // Alpine startup: isolate the first RMW from a block with later memory
@@ -179,24 +188,37 @@ try {
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 0, "expected TotalRARuns == 0 on Pre-RA hit");
   assert.equal(stat(STAT_TOTAL_DECODES), 1, "expected TotalFrontendDecodes == 1");
 
-  // 2b. Optional real cir-execute.wasm execution of the emitted Pre-RA CIR3 bytes.
+  // 2b. Optional real cir-execute.wasm execution of the emitted Pre-RA CIR3 bytes
+  //     (both GPR HIT_CODE and SSE2 XMM_HIT_CODE with RA=0!).
   let preraCirExec = "skipped";
+  let preraXmmExec = "skipped";
   if (cirExecutePath) {
-    verifyPreRACirExecution(readFileSync(cirExecutePath), hit.coldIR, 0x402000n, HIT_CODE.length, 0x20);
+    const execWasmBytes = readFileSync(cirExecutePath);
+    verifyPreRACirExecution(execWasmBytes, hit.coldIR, 0x402000n, HIT_CODE.length, 0x20, 3);
     preraCirExec = "1";
+    compiler.preRAColdControl(CTRL_RESET, 0n);
+    const xmmHit = compiler.compile(0x402200n, XMM_HIT_CODE, 8, 8192, { coldTrial: true, coldProbe: true });
+    assert(xmmHit.coldIR && !xmmHit.block, "Pre-RA SSE2 XMM hit must return coldIR");
+    assert.equal(xmmHit.coldIR.toString("ascii", 0, 4), "CIR3", "Pre-RA XMM payload must have CIR3 magic");
+    assert.equal(stat(STAT_PRERA_HITS), 1, "expected PreRAExportHits == 1 on SSE2 XMM hit");
+    assert.equal(stat(STAT_TOTAL_RA_RUNS), 0, "expected TotalRARuns == 0 on SSE2 XMM hit");
+    assert.equal(stat(STAT_TOTAL_DECODES), 1, "expected TotalFrontendDecodes == 1 on SSE2 XMM hit");
+    verifyPreRACirExecution(execWasmBytes, xmmHit.coldIR, 0x402200n, XMM_HIT_CODE.length, 0x20, 5);
+    preraXmmExec = "1";
   }
 
   // 3. Opt-in Pre-RA Decline -> exact matching single-block JIT fallback reuse
-  //    (ZERO second decode + bit-for-bit identical Wasm vs baseline!).
+  //    (count=32 eligible under SetStoreOnlyBudgetProofEligible(true);
+  //    ZERO second decode + bit-for-bit identical Wasm vs baseline!).
   compiler.preRAColdControl(CTRL_RESET, 0n);
-  const dec = compiler.compile(0x403000n, DECLINE_CODE, 8, 8192, { coldTrial: true, coldProbe: true });
+  const dec = compiler.compile(0x403000n, DECLINE_CODE, 32, 8192, { coldTrial: true, coldProbe: true });
   assert.equal(dec.coldDeclined, true, "expected coldDeclined == true");
   assert.equal(stat(STAT_PRERA_DECLINES), 1, "expected PreRAExportDeclines == 1");
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 1, "expected TotalRARuns == 1 on decline");
   assert.equal(stat(STAT_TOTAL_DECODES), 1, "expected TotalFrontendDecodes == 1 after decline");
-  assert.equal(stat(STAT_REUSE_STORES), 1, "expected ReuseProducerStores == 1 after decline");
+  assert.equal(stat(STAT_REUSE_STORES), 1, "expected ReuseProducerStores == 1 after eligible count=32 decline");
 
-  const reused = compiler.compile(0x403000n, DECLINE_CODE, 8, 8192);
+  const reused = compiler.compile(0x403000n, DECLINE_CODE, 32, 8192);
   assert(reused.block && !reused.coldIR && WebAssembly.validate(reused.block), "fallback must emit valid Wasm");
   assert.equal(Buffer.compare(reused.block, baseDecline.block), 0, "reused Wasm must be bit-for-bit identical to baseline");
   assert.equal(stat(STAT_REUSE_HITS), 1, "expected ReuseConsumerHits == 1");
@@ -205,12 +227,13 @@ try {
 
   // 3b. Single-call WafexTryColdSnapshot parity on DECLINE_CODE.
   compiler.preRAColdControl(CTRL_RESET, 0n);
-  const tryDec = compiler.compile(0x403000n, DECLINE_CODE, 8, 8192, { coldTrial: true });
+  const tryDec = compiler.compile(0x403000n, DECLINE_CODE, 32, 8192, { coldTrial: true });
   assert(tryDec.block && !tryDec.coldIR && WebAssembly.validate(tryDec.block));
   assert.equal(Buffer.compare(tryDec.block, baseDecline.block), 0, "try-cold fallback Wasm must match baseline");
   assert.equal(stat(STAT_TOTAL_DECODES), 1, "single-call try-cold decline must decode once");
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 1, "single-call try-cold decline must run RA once");
   assert.equal(stat(STAT_REUSE_STORES), 0, "non-probe WafexTryColdSnapshot must not store into reuse session");
+  assert.equal(stat(STAT_REUSE_SKIPPED_INELIGIBLE), 0, "non-probe WafexTryColdSnapshot must bypass producer filter entirely");
 
   // 3c. Page-tail NeedPage (status 4) MUST win over Pre-RA short-circuit.
   compiler.preRAColdControl(CTRL_RESET, 0n);
@@ -219,20 +242,20 @@ try {
   assert.equal(stat(STAT_PRERA_HITS), 0, "Pre-RA must never short-circuit NeedPage");
 
   // 4a-pos. Common-frontend cross-mode reuse: closed single-block cold decline
-  //         (MultiblockClosed=true, ending in ret) -> multiblock+tailChaining JIT
+  //         (MultiblockClosed=true, count=32, ending in ret) -> multiblock+tailChaining JIT
   //         reuses frontend IR with ZERO second decode and bit-for-bit identical Wasm!
   compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
-  const baseDeclineMb = compiler.compile(0x404000n, DECLINE_CODE, 8, 8192, {
+  const baseDeclineMb = compiler.compile(0x404000n, DECLINE_CODE, 32, 8192, {
     multiblock: true,
     tailChaining: true,
   });
   assert(baseDeclineMb.block && WebAssembly.validate(baseDeclineMb.block));
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
   compiler.preRAColdControl(CTRL_RESET, 0n);
-  const mbClosedProbe = compiler.compile(0x404000n, DECLINE_CODE, 8, 8192, { coldTrial: true, coldProbe: true });
+  const mbClosedProbe = compiler.compile(0x404000n, DECLINE_CODE, 32, 8192, { coldTrial: true, coldProbe: true });
   assert.equal(mbClosedProbe.coldDeclined, true);
   assert.equal(stat(STAT_TOTAL_DECODES), 1);
-  const reusedMb = compiler.compile(0x404000n, DECLINE_CODE, 8, 8192, {
+  const reusedMb = compiler.compile(0x404000n, DECLINE_CODE, 32, 8192, {
     multiblock: true,
     tailChaining: true,
   });
@@ -242,22 +265,23 @@ try {
   assert.equal(stat(STAT_TOTAL_DECODES), 1, "common-frontend reuse must perform ZERO second decode");
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 1, "common-frontend reuse must perform ZERO second RA");
 
-  // 4a-neg. Open block anti-masquerade: declined single-block probe with in-region `je`
-  //         (MultiblockClosed=false) MUST NOT satisfy multiblock+tailChaining request.
+  // 4a-neg. Open block zero-copy filter + anti-masquerade: declined single-block probe
+  //         with in-region `je` (MultiblockClosed=false) MUST be skipped by
+  //         SetStoreOnlyBudgetProofEligible(true) (stores=0, skipped>=1, hits=0).
   const OPEN_DECLINE_CODE = Uint8Array.from([
     0x0f, 0x31, 0x48, 0x85, 0xc0, 0x74, 0x02, 0x90, 0x90, 0xc3,
   ]);
   compiler.preRAColdControl(CTRL_RESET, 0n);
-  const mbOpenProbe = compiler.compile(0x404800n, OPEN_DECLINE_CODE, 8, 8192, { coldTrial: true, coldProbe: true });
+  const mbOpenProbe = compiler.compile(0x404800n, OPEN_DECLINE_CODE, 32, 8192, { coldTrial: true, coldProbe: true });
   assert.equal(mbOpenProbe.coldDeclined, true);
-  const rejBeforeMb = stat(STAT_REUSE_REJECTS);
-  const afterMb = compiler.compile(0x404800n, OPEN_DECLINE_CODE, 8, 8192, {
+  assert.equal(stat(STAT_REUSE_STORES), 0, "open block must not be stored when StoreOnlyBudgetProofEligible is true");
+  assert(stat(STAT_REUSE_SKIPPED_INELIGIBLE) >= 1, "expected ProducerSkippedIneligible increment on open block");
+  const afterMb = compiler.compile(0x404800n, OPEN_DECLINE_CODE, 32, 8192, {
     multiblock: true,
     tailChaining: true,
   });
   assert(afterMb.block && WebAssembly.validate(afterMb.block));
   assert.equal(stat(STAT_REUSE_HITS), 0, "open single-block probe must not hit multiblock request");
-  assert(stat(STAT_REUSE_REJECTS) > rejBeforeMb, "expected ReuseConsumerRejects increment on open-block multiblock mismatch");
 
   // 4a-budget-pos. Narrow production cold 32 -> linked 64 (+ branchPage:true with no
   //                staged page2) budget equivalence proof: closed DECLINE_CODE (4 insns
@@ -292,8 +316,13 @@ try {
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 1, "32->64 reuse must perform ZERO second RA");
 
   // 4a-ro-budget-pos. Read-only cold probe (WafexProbeReadOnlyColdSnapshot, coldReadOnly:true,
-  //                   count=32) -> WafexCompileSnapshot (count=64, mb+tc+branchPage) MUST HIT
-  //                   reuse with ZERO second decode/RA and bit-for-bit identical Wasm!
+  //                   count=32) followed by ineligible open & 32-insn cutoff probes MUST skip
+  //                   storing the ineligible probes without evicting 0x404c00n, so
+  //                   WafexCompileSnapshot (count=64, mb+tc+branchPage) STILL hits reuse!
+  const CUTOFF_CODE = new Uint8Array(37);
+  CUTOFF_CODE[0] = 0x0f; CUTOFF_CODE[1] = 0xae; CUTOFF_CODE[2] = 0xf0; // mfence
+  CUTOFF_CODE.fill(0x90, 3, 36);
+  CUTOFF_CODE[36] = 0xc3;
   compiler.preRAColdControl(CTRL_RESET, 0n);
   const roBudget32Probe = compiler.compile(0x404c00n, DECLINE_CODE, 32, 8192, {
     coldTrial: true,
@@ -303,6 +332,16 @@ try {
   assert.equal(roBudget32Probe.coldDeclined, true);
   assert.equal(stat(STAT_TOTAL_DECODES), 1);
   assert.equal(stat(STAT_REUSE_STORES), 1);
+  assert.equal(stat(STAT_REUSE_SKIPPED_INELIGIBLE), 0);
+  // Ineligible probes must be skipped with zero store and zero eviction:
+  const skipOpen = compiler.compile(0x404800n, OPEN_DECLINE_CODE, 32, 8192, { coldTrial: true, coldProbe: true });
+  assert.equal(skipOpen.coldDeclined, true);
+  const skipCutoff = compiler.compile(0x404e00n, CUTOFF_CODE, 32, 8192, { coldTrial: true, coldProbe: true });
+  assert.equal(skipCutoff.coldDeclined, true);
+  assert.equal(stat(STAT_REUSE_STORES), 1, "ineligible probes must not store");
+  assert.equal(stat(STAT_REUSE_SKIPPED_INELIGIBLE), 2, "expected both ineligible probes skipped");
+  assert.equal(stat(STAT_TOTAL_DECODES), 3);
+  assert.equal(stat(STAT_TOTAL_RA_RUNS), 3);
   const reusedRoBudget64 = compiler.compile(0x404c00n, DECLINE_CODE, 64, 8192, {
     multiblock: true,
     tailChaining: true,
@@ -310,24 +349,22 @@ try {
   });
   assert(reusedRoBudget64.block && WebAssembly.validate(reusedRoBudget64.block));
   assert.equal(Buffer.compare(reusedRoBudget64.block, baseBudget64.block), 0, "RO 32->64 (+branchPage) reused Wasm must match fresh baseline");
-  assert.equal(stat(STAT_REUSE_HITS), 1, "read-only closed 32-insn probe must satisfy 64-insn mb+tc+branchPage fallback");
-  assert.equal(stat(STAT_TOTAL_DECODES), 1, "RO 32->64 reuse must perform ZERO second decode");
-  assert.equal(stat(STAT_TOTAL_RA_RUNS), 1, "RO 32->64 reuse must perform ZERO second RA");
+  assert.equal(stat(STAT_REUSE_HITS), 1, "read-only closed 32-insn probe must survive ineligible probes and satisfy 64-insn mb+tc+branchPage fallback");
+  assert.equal(stat(STAT_TOTAL_DECODES), 3, "RO 32->64 reuse must perform ZERO second decode");
+  assert.equal(stat(STAT_TOTAL_RA_RUNS), 3, "RO 32->64 reuse must perform ZERO second RA");
 
   // 4a-budget-neg. Negative 32-instruction cutoff: mfence + 33x NOP + RET decoded with
   //                count=32 (declines Pre-RA, DecodedInstructions == 32, truncated by budget!)
-  //                -> count=64 mb+tc+branchPage MUST REJECT and decode fresh all 35 insns!
-  const CUTOFF_CODE = new Uint8Array(37);
-  CUTOFF_CODE[0] = 0x0f; CUTOFF_CODE[1] = 0xae; CUTOFF_CODE[2] = 0xf0; // mfence
-  CUTOFF_CODE.fill(0x90, 3, 36);
-  CUTOFF_CODE[36] = 0xc3;
+  //                -> skipped by StoreOnlyBudgetProofEligible(true) (stores=0, skipped>=1),
+  //                and count=64 mb+tc+branchPage decodes fresh all 35 insns!
   compiler.preRAColdControl(CTRL_RESET, 0n);
   const cutoffProbe = compiler.compile(0x404e00n, CUTOFF_CODE, 32, 8192, {
     coldTrial: true,
     coldProbe: true,
   });
   assert.equal(cutoffProbe.coldDeclined, true);
-  const rejBeforeCutoff = stat(STAT_REUSE_REJECTS);
+  assert.equal(stat(STAT_REUSE_STORES), 0, "32-insn cutoff block must not be stored when StoreOnlyBudgetProofEligible is true");
+  assert(stat(STAT_REUSE_SKIPPED_INELIGIBLE) >= 1, "expected ProducerSkippedIneligible increment on 32-insn cutoff");
   const afterCutoff = compiler.compile(0x404e00n, CUTOFF_CODE, 64, 8192, {
     multiblock: true,
     tailChaining: true,
@@ -336,33 +373,32 @@ try {
   assert(afterCutoff.block && WebAssembly.validate(afterCutoff.block));
   assert.equal(afterCutoff.telemetry.decoded, 35, "cutoff fallback must decode all 35 instructions");
   assert.equal(stat(STAT_REUSE_HITS), 0, "32-insn cutoff block must NOT hit 64-insn reuse");
-  assert(stat(STAT_REUSE_REJECTS) > rejBeforeCutoff, "expected ReuseConsumerRejects increment on 32-insn cutoff");
 
   // 4b. 1-bit guest byte tamper MUST NOT hit reuse.
   compiler.preRAColdControl(CTRL_RESET, 0n);
-  const tamperProbe = compiler.compile(0x405000n, DECLINE_CODE, 8, 8192, { coldTrial: true, coldProbe: true });
+  const tamperProbe = compiler.compile(0x405000n, DECLINE_CODE, 32, 8192, { coldTrial: true, coldProbe: true });
   assert.equal(tamperProbe.coldDeclined, true);
   const tampered = DECLINE_CODE.slice();
   tampered[2] ^= 0x01;
   const rejBeforeTamper = stat(STAT_REUSE_REJECTS);
-  const afterTamper = compiler.compile(0x405000n, tampered, 8, 8192);
+  const afterTamper = compiler.compile(0x405000n, tampered, 32, 8192);
   assert(afterTamper.block && WebAssembly.validate(afterTamper.block));
   assert.equal(stat(STAT_REUSE_HITS), 0, "tampered bytes must not hit reuse");
   assert(stat(STAT_REUSE_REJECTS) > rejBeforeTamper, "expected ReuseConsumerRejects increment on byte tamper");
 
   // 4c. Explicit invalidation via WafexPreRAColdControl(3, pc) clears cached entry.
   compiler.preRAColdControl(CTRL_RESET, 0n);
-  const invProbe = compiler.compile(0x406000n, DECLINE_CODE, 8, 8192, { coldTrial: true, coldProbe: true });
+  const invProbe = compiler.compile(0x406000n, DECLINE_CODE, 32, 8192, { coldTrial: true, coldProbe: true });
   assert.equal(invProbe.coldDeclined, true);
   const invBefore = stat(STAT_REUSE_INVALIDATIONS);
   compiler.preRAColdControl(CTRL_INVALIDATE_PAGE, 0x406000n);
   assert(stat(STAT_REUSE_INVALIDATIONS) > invBefore, "expected ReuseInvalidations increment");
-  const afterInv = compiler.compile(0x406000n, DECLINE_CODE, 8, 8192);
+  const afterInv = compiler.compile(0x406000n, DECLINE_CODE, 32, 8192);
   assert(afterInv.block && WebAssembly.validate(afterInv.block));
   assert.equal(stat(STAT_REUSE_HITS), 0, "invalidated entry must not hit reuse");
 
   console.log(
-    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 ro_budget_32_to_64=1 cutoff_32_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec}`
+    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 ro_budget_32_to_64=1 eligible_filter_no_evict=1 cutoff_32_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec} prera_xmm_exec=${preraXmmExec}`
   );
 } finally {
   compiler.close();

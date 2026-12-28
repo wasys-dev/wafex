@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <list>
 #include <memory>
 #include <new>
 #include <vector>
@@ -53,8 +54,10 @@ struct CapturedIRListSnapshot {
 
   AlignedBuffer Data {};
   size_t DataSize {0};
+  size_t DataCapacity {0};
   AlignedBuffer ListData {};
   size_t ListSize {0};
+  size_t ListCapacity {0};
 
   bool WasPostRA {false};
   uint32_t DecodedInstructions {0};
@@ -87,6 +90,12 @@ struct CapturedIRListSnapshot {
                                               const ColdFrontendSnapshotMeta& Meta,
                                               CapturedIRListSnapshot& OutSnapshot);
 
+  // Deep-copy into OutSnapshot reusing existing aligned Data/ListData
+  // capacity when large enough (1 memcpy per buffer, 0 steady-state allocs).
+  [[nodiscard]] static bool CaptureIRListViewInto(const FEXCore::IR::IRListView& IRView,
+                                                  const ColdFrontendSnapshotMeta& Meta,
+                                                  CapturedIRListSnapshot& OutSnapshot);
+
   // Convenience helpers bridging directly to ColdFrontendArtifact.
   [[nodiscard]] static bool CaptureToArtifact(const FEXCore::IR::IRListView& IRView,
                                               const ColdFrontendSnapshotMeta& Meta,
@@ -117,6 +126,7 @@ struct CapturedIRListSnapshot {
 struct ColdProbeFallbackStats {
   uint64_t ProducerStores {0};
   uint64_t ProducerRejects {0};
+  uint64_t ProducerSkippedIneligible {0};
   uint64_t ConsumerHits {0};
   uint64_t ConsumerMisses {0};
   uint64_t ConsumerRejects {0};
@@ -159,12 +169,41 @@ public:
   size_t InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept;
   size_t InvalidateSession(uint64_t SessionId) noexcept;
 
+  // Opt-in zero-copy producer filter: when true, RecordDeclinedColdProbe
+  // skips entries ineligible for 32->64 BudgetProof BEFORE any IR memcpy,
+  // allocation, or LRU eviction (default false preserves all existing callers).
+  void SetStoreOnlyBudgetProofEligible(bool Enabled) noexcept { StoreOnlyBudgetProofEligible_ = Enabled; }
+  [[nodiscard]] bool StoreOnlyBudgetProofEligible() const noexcept { return StoreOnlyBudgetProofEligible_; }
+
   [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
-  [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return Cache_.Stats(); }
-  [[nodiscard]] size_t Size() const noexcept { return Cache_.Size(); }
+  [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
+  [[nodiscard]] size_t Size() const noexcept { return Entries_.size(); }
+  [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
 
 private:
-  ColdFrontendReuseCache Cache_;
+  struct DirectSlot {
+    ColdFrontendReuseKey Key {};
+    ColdFrontendArtifact MetaView {}; // Metadata only (Payload stays empty).
+    CapturedIRListSnapshot Snapshot {};
+  };
+  using SlotList = std::list<DirectSlot>;
+
+  void RecordReject(ReuseRejectReason Reason) noexcept;
+  void ClearAndRecycle(SlotList::iterator It) noexcept;
+  SlotList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
+                                             ReuseRejectReason& OutReason,
+                                             bool AllowCommonFrontend) const noexcept;
+  [[nodiscard]] bool TryConsumeImpl(const ColdFrontendReuseKey& QueryKey,
+                                    bool AllowCommonFrontend,
+                                    CapturedIRListSnapshot& OutSnapshot,
+                                    ColdFrontendSnapshotMeta& OutMeta,
+                                    ReuseRejectReason& OutReason);
+
+  size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
+  bool StoreOnlyBudgetProofEligible_ {false};
+  SlotList Entries_ {};   // Front = MRU, Back = LRU (zero serialize/deserialize).
+  SlotList FreeSlots_ {}; // Recycled slots preserving buffer capacities.
+  ColdFrontendReuseStats CacheStats_ {};
   ColdProbeFallbackStats SessionStats_ {};
 };
 

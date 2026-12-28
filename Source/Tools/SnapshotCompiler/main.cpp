@@ -505,6 +505,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       (page2_staged ? 16ULL : 0ULL);
   const bool run_prera_export = (cold_destination != nullptr) && ((pre_ra_flags & 1u) != 0u);
   const bool run_reuse_session = (pre_ra_flags & 2u) != 0u;
+  pre_ra_reuse_session.SetStoreOnlyBudgetProofEligible(true);
   compiler->SetPreRACir3Mode({run_prera_export, false, cold_read_only, false});
   compiler->SetColdFrontendReuseSession(
       run_reuse_session ? &pre_ra_reuse_session : nullptr,
@@ -664,6 +665,7 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     return pre_ra_flags;
   case 1u:
     pre_ra_flags = static_cast<uint32_t>(arg & 3u);
+    pre_ra_reuse_session.SetStoreOnlyBudgetProofEligible(true);
     if ((pre_ra_flags & 2u) == 0u) {
       (void)pre_ra_reuse_session.InvalidateAll();
     }
@@ -700,6 +702,7 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   case 5u: return cur.ConsumerHits - pre_ra_stats_base.ConsumerHits;
   case 6u: return cur.ConsumerRejects - pre_ra_stats_base.ConsumerRejects;
   case 7u: return cur.Invalidations - pre_ra_stats_base.Invalidations;
+  case 8u: return cur.ProducerSkippedIneligible - pre_ra_stats_base.ProducerSkippedIneligible;
   default: return 0u;
   }
 }
