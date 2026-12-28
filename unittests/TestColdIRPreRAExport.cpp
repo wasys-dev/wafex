@@ -36,6 +36,7 @@ alignas(16) uint8_t gW506NatXmms[16][16]{};
 uint64_t gW506NatHostSave[6]{};
 void* gW506NatCodePtr = nullptr;
 uint64_t gW506NatRflSeed = 0u;
+uint64_t gW512NatRflOut = 0u;
 uint64_t gW507NatStackPtr = 0u;
 uint64_t gW507NatSavedRsp = 0u;
 }
@@ -5519,7 +5520,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   }
                 } else if (PreR.Success) {
                   std::vector<uint8_t> Gc;
-                  if (CodeLen > 0u && CodeLen <= 256u) {
+                  if (CodeLen > 0u && CodeLen <= 512u) {
                     const auto* Src = reinterpret_cast<const uint8_t*>(EntryPC);
                     Gc.assign(Src, Src + CodeLen);
                   }
@@ -9052,6 +9053,694 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           DivPass, DivTotal, DivDeOk, DivUpperAfter,
                           TotalFuncs, TotalPreOk, PrePct,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches));
+
+              // H3 W512:
+              //   1) Multi-store adversarial audit (overlapping stores, load-after-store forwarding/reject,
+              //      store #3 fault -> exact zero-mutation rollback, ROLLBACK_FAILED fatal contract,
+              //      cross-page VecStore fault on store #2, strict WAFEX_CIR3_MAX_STORES=16u boundary).
+              //   2) Expanded hardware native_x86_64 real-ELF64 Pre-RA-only differential oracle (>= 40 funcs,
+              //      dual 4KB RW pages, full GPR + XMM + EFLAGS + stack + scratch-mem parity, mismatches=0).
+              uint32_t MsAdvOk = 1u;
+              {
+                auto MakeHdr512 = [](uint8_t* B, uint32_t TotalBytes, uint32_t RecCnt) {
+                  std::memset(B, 0, WAFEX_CIR3_HEADER_BYTES);
+                  std::memcpy(B, "CIR3", 4u);
+                  Wr32(B + 4u, TotalBytes);
+                  Wr64(B + 8u, 0x500000ULL);
+                  Wr64(B + 16u, 0x500004ULL);
+                  B[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_STRAIGHTLINE);
+                  Wr16(B + 34u, 1u);
+                  Wr32(B + 36u, RecCnt);
+                };
+                struct MsMem512 {
+                  uint8_t Buf[3u * 4096u]{};
+                  uint64_t Base = 0x50000000ULL;
+                  int ProbeFailPage = -1;
+                  int WriteFailIdx = -1;
+                  int WriteCount = 0;
+                  int UndoFail = 0;
+                };
+                auto MsRead512 = [](void* C, uint64_t Ea, uint8_t W, uint64_t* Out) -> int {
+                  auto* M = static_cast<MsMem512*>(C);
+                  if (Ea < M->Base || Ea + W > M->Base + sizeof(M->Buf)) return -1;
+                  uint64_t V = 0u; std::memcpy(&V, M->Buf + (Ea - M->Base), W); *Out = V; return 0;
+                };
+                auto MsProbe512 = [](void* C, uint64_t Ea, uint8_t W) -> int {
+                  auto* M = static_cast<MsMem512*>(C);
+                  if (Ea < M->Base || Ea + W > M->Base + sizeof(M->Buf)) return -1;
+                  const int Pg = static_cast<int>((Ea - M->Base) >> 12);
+                  if (Pg == M->ProbeFailPage) return -1;
+                  return 0;
+                };
+                auto MsWrite512 = [](void* C, uint64_t Ea, uint8_t W, uint64_t Val) -> int {
+                  auto* M = static_cast<MsMem512*>(C);
+                  if (Ea < M->Base || Ea + W > M->Base + sizeof(M->Buf)) return -1;
+                  const int Idx = M->WriteCount++;
+                  if (Idx == M->WriteFailIdx) return -1;
+                  if (M->UndoFail && M->WriteFailIdx >= 0 && Idx > M->WriteFailIdx) return -1;
+                  std::memcpy(M->Buf + (Ea - M->Base), &Val, W);
+                  return 0;
+                };
+
+                // (a) Overlapping multi-stores (8B@+0, 8B@+4, 4B@+2) + exact-match load forwarding.
+                {
+                  MsMem512 M{};
+                  for (size_t i = 0u; i < 32u; ++i) M.Buf[i] = static_cast<uint8_t>(0xa0u + i);
+                  uint8_t B[WAFEX_CIR3_HEADER_BYTES + 4u * WAFEX_CIR3_RECORD_BYTES]{};
+                  MakeHdr512(B, sizeof(B), 4u);
+                  MakeCir3Rec511(B + 40u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, 0ULL);
+                  MakeCir3Rec511(B + 56u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 1u, 1u, 0u, 4ULL);
+                  MakeCir3Rec511(B + 72u, WAFEX_CIR3_OP_STORE, 4u, 0u, 7u, 2u, 1u, 0u, 2ULL);
+                  MakeCir3Rec511(B + 88u, WAFEX_CIR3_OP_LOAD,  4u, 3u, 7u, 0u, 1u, 0u, 2ULL);
+                  uint8_t Fr[SnapshotFrameSize]{};
+                  Wr64(Fr + SnapshotRip, 0x500000ULL);
+                  Wr64(Fr + SnapshotGpr + 0u * 8u, 0x0102030405060708ULL);
+                  Wr64(Fr + SnapshotGpr + 1u * 8u, 0x1112131415161718ULL);
+                  Wr64(Fr + SnapshotGpr + 2u * 8u, 0x21222324ULL);
+                  Wr64(Fr + SnapshotGpr + 7u * 8u, M.Base);
+                  WafexColdIRMemOps Ops{&M, MsRead512, MsProbe512, MsWrite512};
+                  WafexColdIR2BResult Res{};
+                  const uint8_t Expect[12] = {0x08,0x07,0x24,0x23,0x22,0x21,0x16,0x15,0x14,0x13,0x12,0x11};
+                  if (WafexColdIR2BExecute(Fr, sizeof(Fr), B, sizeof(B), 8u, &Ops, &Res) != 1 ||
+                      Res.status != WAFEX_CIR3_OK || Res.committed_store != 3u ||
+                      Rd64(Fr + SnapshotGpr + 3u * 8u) != 0x21222324ULL ||
+                      std::memcmp(M.Buf, Expect, 12u) != 0) {
+                    MsAdvOk = 0u;
+                  }
+                }
+                // (a2) Partial-overlap load-after-store must fail closed.
+                {
+                  MsMem512 M{};
+                  uint8_t B[WAFEX_CIR3_HEADER_BYTES + 2u * WAFEX_CIR3_RECORD_BYTES]{};
+                  MakeHdr512(B, sizeof(B), 2u);
+                  MakeCir3Rec511(B + 40u, WAFEX_CIR3_OP_STORE, 4u, 0u, 7u, 0u, 1u, 0u, 2ULL);
+                  MakeCir3Rec511(B + 56u, WAFEX_CIR3_OP_LOAD,  8u, 3u, 7u, 0u, 1u, 0u, 0ULL);
+                  uint8_t Fr[SnapshotFrameSize]{};
+                  Wr64(Fr + SnapshotRip, 0x500000ULL);
+                  Wr64(Fr + SnapshotGpr + 7u * 8u, M.Base);
+                  WafexColdIRMemOps Ops{&M, MsRead512, MsProbe512, MsWrite512};
+                  WafexColdIR2BResult Res{};
+                  if (WafexColdIR2BExecute(Fr, sizeof(Fr), B, sizeof(B), 8u, &Ops, &Res) != 0 ||
+                      Res.status != WAFEX_CIR3_ERR_LOAD_AFTER_STORE) {
+                    MsAdvOk = 0u;
+                  }
+                }
+                // (b) Overlapping store #0/@+0, #1/@+4, fault on store #2/@+16 -> exact zero-mutation rollback.
+                {
+                  MsMem512 M{};
+                  for (size_t i = 0u; i < 32u; ++i) M.Buf[i] = static_cast<uint8_t>(0x50u + i);
+                  uint8_t Orig[32]{}; std::memcpy(Orig, M.Buf, 32u);
+                  M.WriteFailIdx = 2;
+                  uint8_t B[WAFEX_CIR3_HEADER_BYTES + 3u * WAFEX_CIR3_RECORD_BYTES]{};
+                  MakeHdr512(B, sizeof(B), 3u);
+                  MakeCir3Rec511(B + 40u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, 0ULL);
+                  MakeCir3Rec511(B + 56u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 1u, 1u, 0u, 4ULL);
+                  MakeCir3Rec511(B + 72u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 2u, 1u, 0u, 16ULL);
+                  uint8_t Fr[SnapshotFrameSize]{};
+                  Wr64(Fr + SnapshotRip, 0x500000ULL);
+                  Wr64(Fr + SnapshotGpr + 0u * 8u, 0xdeadbeef01020304ULL);
+                  Wr64(Fr + SnapshotGpr + 1u * 8u, 0xcafebabe11223344ULL);
+                  Wr64(Fr + SnapshotGpr + 2u * 8u, 0x9988776655443322ULL);
+                  Wr64(Fr + SnapshotGpr + 7u * 8u, M.Base);
+                  WafexColdIRMemOps Ops{&M, MsRead512, MsProbe512, MsWrite512};
+                  WafexColdIR2BResult Res{};
+                  if (WafexColdIR2BExecute(Fr, sizeof(Fr), B, sizeof(B), 8u, &Ops, &Res) != 0 ||
+                      Res.status != WAFEX_CIR3_ERR_MEM_WRITE_FAULT ||
+                      std::memcmp(M.Buf, Orig, 32u) != 0) {
+                    MsAdvOk = 0u;
+                  }
+                }
+                // (c) ROLLBACK_FAILED fatal contract (already verified via sidecar in W511 + direct check here).
+                {
+                  MsMem512 M{}; M.WriteFailIdx = 1; M.UndoFail = 1;
+                  uint8_t B[WAFEX_CIR3_HEADER_BYTES + 2u * WAFEX_CIR3_RECORD_BYTES]{};
+                  MakeHdr512(B, sizeof(B), 2u);
+                  MakeCir3Rec511(B + 40u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, 0ULL);
+                  MakeCir3Rec511(B + 56u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 1u, 1u, 0u, 8ULL);
+                  uint8_t Fr[SnapshotFrameSize]{};
+                  Wr64(Fr + SnapshotRip, 0x500000ULL);
+                  Wr64(Fr + SnapshotGpr + 7u * 8u, M.Base);
+                  WafexColdIRMemOps Ops{&M, MsRead512, MsProbe512, MsWrite512};
+                  WafexColdIR2BResult Res{};
+                  if (WafexColdIR2BExecute(Fr, sizeof(Fr), B, sizeof(B), 8u, &Ops, &Res) != 0 ||
+                      Res.status != WAFEX_CIR3_ERR_MEM_ROLLBACK_FAILED) {
+                    MsAdvOk = 0u;
+                  }
+                }
+                // (d) Cross-page boundary fault on store #2 (16B VecStore crossing page1+0xff8 -> page2+0x000).
+                for (int Mode = 0; Mode < 2; ++Mode) {
+                  MsMem512 M{};
+                  std::memset(M.Buf, 0x3cu, sizeof(M.Buf));
+                  uint8_t Orig0[8]{}, Orig1[16]{};
+                  std::memcpy(Orig0, M.Buf + 0xff8u, 8u);
+                  std::memcpy(Orig1, M.Buf + 0x1ff8u, 16u);
+                  if (Mode == 0) M.ProbeFailPage = 2;
+                  else M.WriteFailIdx = 2;
+                  uint8_t B[WAFEX_CIR3_HEADER_BYTES + 2u * WAFEX_CIR3_RECORD_BYTES]{};
+                  MakeHdr512(B, sizeof(B), 2u);
+                  MakeCir3Rec511(B + 40u, WAFEX_CIR3_OP_STORE,     8u,  0u, 7u, 0u, 1u, 0u, 0xff8ULL);
+                  MakeCir3Rec511(B + 56u, WAFEX_CIR3_OP_VEC_STORE, 16u, 0u, 8u, 0u, 1u, 0u, 0xff8ULL);
+                  uint8_t Fr[SnapshotFrameSize]{};
+                  Wr64(Fr + SnapshotRip, 0x500000ULL);
+                  Wr64(Fr + SnapshotGpr + 0u * 8u, 0xaaaaaaaaaaaaaaaaULL);
+                  Wr64(Fr + SnapshotGpr + 7u * 8u, M.Base);
+                  Wr64(Fr + SnapshotGpr + 8u * 8u, M.Base + 0x1000ULL);
+                  Wr64(Fr + SnapshotXmm,      0xbbbbbbbbbbbbbbbbULL);
+                  Wr64(Fr + SnapshotXmm + 8u, 0xccccccccccccccccULL);
+                  WafexColdIRMemOps Ops{&M, MsRead512, MsProbe512, MsWrite512};
+                  WafexColdIR2BResult Res{};
+                  const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B, sizeof(B), 8u, &Ops, &Res);
+                  const uint32_t ExpSt = (Mode == 0) ? WAFEX_CIR3_ERR_MEM_PROBE_FAULT : WAFEX_CIR3_ERR_MEM_WRITE_FAULT;
+                  if (Ok != 0 || Res.status != ExpSt ||
+                      (Mode == 0 && M.WriteCount != 0) ||
+                      std::memcmp(M.Buf + 0xff8u, Orig0, 8u) != 0 ||
+                      std::memcmp(M.Buf + 0x1ff8u, Orig1, 16u) != 0) {
+                    MsAdvOk = 0u;
+                  }
+                }
+                // (e) Strict WAFEX_CIR3_MAX_STORES == 16u boundary (16 passes, 17 rejected).
+                {
+                  MsMem512 M{};
+                  uint8_t B16[WAFEX_CIR3_HEADER_BYTES + 16u * WAFEX_CIR3_RECORD_BYTES]{};
+                  uint8_t B17[WAFEX_CIR3_HEADER_BYTES + 17u * WAFEX_CIR3_RECORD_BYTES]{};
+                  MakeHdr512(B16, sizeof(B16), 16u);
+                  MakeHdr512(B17, sizeof(B17), 17u);
+                  for (uint32_t i = 0u; i < 16u; ++i)
+                    MakeCir3Rec511(B16 + 40u + i * 16u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, i * 8ULL);
+                  for (uint32_t i = 0u; i < 17u; ++i)
+                    MakeCir3Rec511(B17 + 40u + i * 16u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, i * 8ULL);
+                  uint8_t Fr[SnapshotFrameSize]{};
+                  Wr64(Fr + SnapshotRip, 0x500000ULL);
+                  Wr64(Fr + SnapshotGpr + 7u * 8u, M.Base);
+                  WafexColdIRMemOps Ops{&M, MsRead512, MsProbe512, MsWrite512};
+                  WafexColdIR2BResult R16{}, R17{};
+                  if (WafexColdIR2BExecute(Fr, sizeof(Fr), B16, sizeof(B16), 8u, &Ops, &R16) != 1 ||
+                      R16.status != WAFEX_CIR3_OK || R16.committed_store != 16u ||
+                      WafexColdIR2BExecute(Fr, sizeof(Fr), B17, sizeof(B17), 8u, &Ops, &R17) != 0 ||
+                      R17.status != WAFEX_CIR3_ERR_MULTI_STORE) {
+                    MsAdvOk = 0u;
+                  }
+                }
+              }
+              CHECK(MsAdvOk == 1u);
+
+              // Expanded hardware native_x86_64 real-ELF64 Pre-RA-only differential oracle (>= 40 funcs).
+              uint32_t Nat512Funcs = 0u, Nat512Runs = 0u, Nat512Mismatches = 0u;
+              uint32_t Nat512C3 = 0u, Nat512C4 = 0u, Nat512Mem = 0u, Nat512Vec = 0u, Nat512Div = 0u;
+#if defined(__x86_64__)
+              auto CheckSafeX64Leaf512 = [](const uint8_t* Code, size_t Len) -> bool {
+                if (!Code || Len == 0u || Len > 512u) return false;
+                auto HasModRm = [&](uint8_t Mrm, size_t& Pos, bool Addr32) -> bool {
+                  if (Pos >= Len) return false;
+                  const uint8_t Mod = (Mrm >> 6) & 3u;
+                  const uint8_t Rm = Mrm & 7u;
+                  if (Addr32) return false;
+                  if (Mod == 0u && Rm == 5u) return false; // RIP-relative
+                  if (Mod != 3u && Rm == 4u) {
+                    if (Pos >= Len) return false;
+                    const uint8_t Sib = Code[Pos++];
+                    if (Mod == 0u && (Sib & 7u) == 5u) {
+                      if (Pos + 4u > Len) return false;
+                      Pos += 4u;
+                    }
+                  }
+                  if (Mod == 1u) { if (Pos + 1u > Len) return false; Pos += 1u; }
+                  else if (Mod == 2u) { if (Pos + 4u > Len) return false; Pos += 4u; }
+                  return true;
+                };
+                size_t i = 0u;
+                while (i < Len) {
+                  bool P66 = false, P67 = false, PF2 = false, PF3 = false, RexW = false;
+                  bool AnyRex = false;
+                  while (i < Len) {
+                    const uint8_t b = Code[i];
+                    if (b == 0x66u) { P66 = true; ++i; }
+                    else if (b == 0x67u) { P67 = true; ++i; }
+                    else if (b == 0xf2u) { PF2 = true; ++i; }
+                    else if (b == 0xf3u) { PF3 = true; ++i; }
+                    else if (b >= 0x40u && b <= 0x4fu) { AnyRex = true; RexW = (b & 0x08u) != 0; ++i; }
+                    else if (b == 0x64u || b == 0x65u || b == 0x2eu || b == 0x3eu || b == 0x26u || b == 0x36u || b == 0xf0u) {
+                      return false; // segment overrides / lock prefix
+                    } else break;
+                  }
+                  (void)AnyRex; (void)PF2; (void)PF3;
+                  if (i >= Len) return false;
+                  const uint8_t Op = Code[i++];
+                  const size_t ImmSz = P66 ? 2u : 4u;
+                  if (Op == 0xc3u || Op == 0x90u || Op == 0x98u || Op == 0x99u || Op == 0xfcu || Op == 0xfdu || Op == 0xf8u || Op == 0xf9u || Op == 0xf5u) {
+                    continue;
+                  }
+                  if ((Op >= 0x50u && Op <= 0x5fu) || (Op >= 0x91u && Op <= 0x97u)) continue;
+                  if (Op >= 0xb0u && Op <= 0xb7u) { if (i + 1u > Len) return false; i += 1u; continue; }
+                  if (Op >= 0xb8u && Op <= 0xbfu) { const size_t sz = RexW ? 8u : ImmSz; if (i + sz > Len) return false; i += sz; continue; }
+                  if (Op == 0x04u || Op == 0x0cu || Op == 0x14u || Op == 0x1cu || Op == 0x24u || Op == 0x2cu || Op == 0x34u || Op == 0x3cu || Op == 0xa8u) {
+                    if (i + 1u > Len) return false; i += 1u; continue;
+                  }
+                  if (Op == 0x05u || Op == 0x0du || Op == 0x15u || Op == 0x1du || Op == 0x25u || Op == 0x2du || Op == 0x35u || Op == 0x3du || Op == 0xa9u || Op == 0x68u) {
+                    if (i + ImmSz > Len) return false; i += ImmSz; continue;
+                  }
+                  if (Op == 0x6au) { if (i + 1u > Len) return false; i += 1u; continue; }
+                  // Short relative jumps/Jcc strictly within [0, Len)
+                  if ((Op >= 0x70u && Op <= 0x7fu) || Op == 0xebu) {
+                    if (i + 1u > Len) return false;
+                    const int8_t Rel = static_cast<int8_t>(Code[i++]);
+                    const long long Tgt = static_cast<long long>(i) + Rel;
+                    if (Tgt < 0 || Tgt >= static_cast<long long>(Len)) return false;
+                    continue;
+                  }
+                  if (Op == 0xe9u) {
+                    if (i + 4u > Len) return false;
+                    int32_t Rel = 0; std::memcpy(&Rel, Code + i, 4u); i += 4u;
+                    const long long Tgt = static_cast<long long>(i) + Rel;
+                    if (Tgt < 0 || Tgt >= static_cast<long long>(Len)) return false;
+                    continue;
+                  }
+                  // Common ModRM 1-byte opcodes (ALU, MOV, LEA, TEST, XCHG, MOVZX/SX, shifts, unary)
+                  if ((Op <= 0x3bu && (Op & 7u) <= 3u) ||
+                      (Op >= 0x84u && Op <= 0x8eu && Op != 0x8cu && Op != 0x8eu) ||
+                      Op == 0x63u || Op == 0x8fu || Op == 0xd0u || Op == 0xd1u || Op == 0xd2u || Op == 0xd3u) {
+                    if (i >= Len) return false;
+                    if (!HasModRm(Code[i++], i, P67)) return false;
+                    continue;
+                  }
+                  if (Op == 0x6bu || Op == 0x80u || Op == 0x82u || Op == 0x83u || Op == 0xc0u || Op == 0xc1u || Op == 0xc6u) {
+                    if (i >= Len) return false;
+                    if (!HasModRm(Code[i++], i, P67)) return false;
+                    if (i + 1u > Len) return false; i += 1u; continue;
+                  }
+                  if (Op == 0x69u || Op == 0x81u || Op == 0xc7u) {
+                    if (i >= Len) return false;
+                    if (!HasModRm(Code[i++], i, P67)) return false;
+                    if (i + ImmSz > Len) return false; i += ImmSz; continue;
+                  }
+                  if (Op == 0xf6u || Op == 0xf7u) {
+                    if (i >= Len) return false;
+                    const uint8_t Mrm = Code[i++];
+                    const uint8_t Reg = (Mrm >> 3) & 7u;
+                    if (!HasModRm(Mrm, i, P67)) return false;
+                    if (Reg == 0u || Reg == 1u) {
+                      const size_t sz = (Op == 0xf6u) ? 1u : ImmSz;
+                      if (i + sz > Len) return false; i += sz;
+                    }
+                    continue;
+                  }
+                  if (Op == 0xfeu) {
+                    if (i >= Len) return false;
+                    const uint8_t Mrm = Code[i++];
+                    if (((Mrm >> 3) & 7u) > 1u) return false;
+                    if (!HasModRm(Mrm, i, P67)) return false;
+                    continue;
+                  }
+                  if (Op == 0xffu) {
+                    if (i >= Len) return false;
+                    const uint8_t Mrm = Code[i++];
+                    const uint8_t Reg = (Mrm >> 3) & 7u;
+                    if (Reg != 0u && Reg != 1u && Reg != 6u) return false; // reject indirect call/jmp
+                    if (!HasModRm(Mrm, i, P67)) return false;
+                    continue;
+                  }
+                  if (Op == 0x0fu) {
+                    if (i >= Len) return false;
+                    const uint8_t Op2 = Code[i++];
+                    if (Op2 >= 0x80u && Op2 <= 0x8fu) {
+                      if (i + 4u > Len) return false;
+                      int32_t Rel = 0; std::memcpy(&Rel, Code + i, 4u); i += 4u;
+                      const long long Tgt = static_cast<long long>(i) + Rel;
+                      if (Tgt < 0 || Tgt >= static_cast<long long>(Len)) return false;
+                      continue;
+                    }
+                    if (Op2 == 0x70u || Op2 == 0x71u || Op2 == 0x72u || Op2 == 0x73u ||
+                        Op2 == 0xa4u || Op2 == 0xacu || Op2 == 0xbau || Op2 == 0xc2u || Op2 == 0xc4u || Op2 == 0xc5u || Op2 == 0xc6u) {
+                      if (i >= Len) return false;
+                      if (!HasModRm(Code[i++], i, P67)) return false;
+                      if (i + 1u > Len) return false; i += 1u; continue;
+                    }
+                    if (Op2 == 0x1fu || (Op2 >= 0x40u && Op2 <= 0x4fu) || (Op2 >= 0x90u && Op2 <= 0x9fu) ||
+                        Op2 == 0xafu || Op2 == 0xb6u || Op2 == 0xb7u || Op2 == 0xbeu || Op2 == 0xbfu ||
+                        Op2 == 0xbcu || Op2 == 0xbdu || Op2 == 0xa3u || Op2 == 0xabu || Op2 == 0xb3u || Op2 == 0xbbu ||
+                        Op2 == 0x10u || Op2 == 0x11u || Op2 == 0x12u || Op2 == 0x13u || Op2 == 0x14u || Op2 == 0x15u || Op2 == 0x16u || Op2 == 0x17u ||
+                        Op2 == 0x28u || Op2 == 0x29u || Op2 == 0x2au || Op2 == 0x2cu || Op2 == 0x2du || Op2 == 0x2eu || Op2 == 0x2fu ||
+                        (Op2 >= 0x50u && Op2 <= 0x6fu) || (Op2 >= 0x74u && Op2 <= 0x76u) || Op2 == 0x7eu || Op2 == 0x7fu ||
+                        (Op2 >= 0xc0u && Op2 <= 0xc1u) || (Op2 >= 0xd0u && Op2 <= 0xfeu)) {
+                      if (i >= Len) return false;
+                      if (!HasModRm(Code[i++], i, P67)) return false;
+                      continue;
+                    }
+                    if (Op2 == 0xc8u || Op2 == 0xc9u || Op2 == 0xcau || Op2 == 0xcbu || Op2 == 0xccu || Op2 == 0xcdu || Op2 == 0xceu || Op2 == 0xcfu || Op2 == 0x77u) {
+                      continue;
+                    }
+                    if (Op2 == 0x38u) {
+                      if (i + 2u > Len) return false;
+                      i += 1u; // op3
+                      if (!HasModRm(Code[i++], i, P67)) return false;
+                      continue;
+                    }
+                    if (Op2 == 0x3au) {
+                      if (i + 2u > Len) return false;
+                      i += 1u; // op3
+                      if (!HasModRm(Code[i++], i, P67)) return false;
+                      if (i + 1u > Len) return false; i += 1u; continue;
+                    }
+                    return false;
+                  }
+                  return false;
+                }
+                return true;
+              };
+
+              void* Rwx512 = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+              void* NatStk512 = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+              void* NatMem512 = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+              if (Rwx512 != MAP_FAILED && NatStk512 != MAP_FAILED && NatMem512 != MAP_FAILED) {
+                static sigjmp_buf gW512Jmp;
+                auto SigHandler512 = [](int) { siglongjmp(gW512Jmp, 1); };
+                struct sigaction SaNew{}, SaOldSegv{}, SaOldBus{}, SaOldIll{}, SaOldFpe{};
+                SaNew.sa_handler = SigHandler512;
+                sigemptyset(&SaNew.sa_mask);
+                sigaction(SIGSEGV, &SaNew, &SaOldSegv);
+                sigaction(SIGBUS,  &SaNew, &SaOldBus);
+                sigaction(SIGILL,  &SaNew, &SaOldIll);
+                sigaction(SIGFPE,  &SaNew, &SaOldFpe);
+
+                struct DualCtx512 {
+                  uint8_t* Stk; uint64_t StkBase;
+                  uint8_t* Mem; uint64_t MemBase;
+                };
+                auto DualRead512 = [](void* C, uint64_t Ea, uint8_t W, uint64_t* Out) -> int {
+                  const auto* D = static_cast<const DualCtx512*>(C);
+                  if (Ea >= D->StkBase && Ea + W <= D->StkBase + 4096u) {
+                    uint64_t V = 0u; std::memcpy(&V, D->Stk + (Ea - D->StkBase), W); *Out = V; return 0;
+                  }
+                  if (Ea >= D->MemBase && Ea + W <= D->MemBase + 4096u) {
+                    uint64_t V = 0u; std::memcpy(&V, D->Mem + (Ea - D->MemBase), W); *Out = V; return 0;
+                  }
+                  return -1;
+                };
+                auto DualProbe512 = [](void* C, uint64_t Ea, uint8_t W) -> int {
+                  const auto* D = static_cast<const DualCtx512*>(C);
+                  if (Ea >= D->StkBase && Ea + W <= D->StkBase + 4096u) return 0;
+                  if (Ea >= D->MemBase && Ea + W <= D->MemBase + 4096u) return 0;
+                  return -1;
+                };
+                auto DualWrite512 = [](void* C, uint64_t Ea, uint8_t W, uint64_t Val) -> int {
+                  auto* D = static_cast<DualCtx512*>(C);
+                  if (Ea >= D->StkBase && Ea + W <= D->StkBase + 4096u) {
+                    std::memcpy(D->Stk + (Ea - D->StkBase), &Val, W); return 0;
+                  }
+                  if (Ea >= D->MemBase && Ea + W <= D->MemBase + 4096u) {
+                    std::memcpy(D->Mem + (Ea - D->MemBase), &Val, W); return 0;
+                  }
+                  return -1;
+                };
+                auto RunNat512 = []() {
+                  __asm__ volatile(
+                      "movq %%rsp, gW507NatSavedRsp(%%rip)\n\t"
+                      "movq %%rbx, gW506NatHostSave+0(%%rip)\n\t"
+                      "movq %%rbp, gW506NatHostSave+8(%%rip)\n\t"
+                      "movq %%r12, gW506NatHostSave+16(%%rip)\n\t"
+                      "movq %%r13, gW506NatHostSave+24(%%rip)\n\t"
+                      "movq %%r14, gW506NatHostSave+32(%%rip)\n\t"
+                      "movq %%r15, gW506NatHostSave+40(%%rip)\n\t"
+                      "movdqu gW506NatXmms+0(%%rip), %%xmm0\n\t"
+                      "movdqu gW506NatXmms+16(%%rip), %%xmm1\n\t"
+                      "movdqu gW506NatXmms+32(%%rip), %%xmm2\n\t"
+                      "movdqu gW506NatXmms+48(%%rip), %%xmm3\n\t"
+                      "movdqu gW506NatXmms+64(%%rip), %%xmm4\n\t"
+                      "movdqu gW506NatXmms+80(%%rip), %%xmm5\n\t"
+                      "movdqu gW506NatXmms+96(%%rip), %%xmm6\n\t"
+                      "movdqu gW506NatXmms+112(%%rip), %%xmm7\n\t"
+                      "movdqu gW506NatXmms+128(%%rip), %%xmm8\n\t"
+                      "movdqu gW506NatXmms+144(%%rip), %%xmm9\n\t"
+                      "movdqu gW506NatXmms+160(%%rip), %%xmm10\n\t"
+                      "movdqu gW506NatXmms+176(%%rip), %%xmm11\n\t"
+                      "movdqu gW506NatXmms+192(%%rip), %%xmm12\n\t"
+                      "movdqu gW506NatXmms+208(%%rip), %%xmm13\n\t"
+                      "movdqu gW506NatXmms+224(%%rip), %%xmm14\n\t"
+                      "movdqu gW506NatXmms+240(%%rip), %%xmm15\n\t"
+                      "movq gW507NatStackPtr(%%rip), %%rsp\n\t"
+                      "pushfq\n\t"
+                      "andq $~0xcd5, (%%rsp)\n\t"
+                      "movq gW506NatRflSeed(%%rip), %%rax\n\t"
+                      "orq %%rax, (%%rsp)\n\t"
+                      "popfq\n\t"
+                      "movq gW506NatGprs+0(%%rip), %%rax\n\t"
+                      "movq gW506NatGprs+8(%%rip), %%rcx\n\t"
+                      "movq gW506NatGprs+16(%%rip), %%rdx\n\t"
+                      "movq gW506NatGprs+24(%%rip), %%rbx\n\t"
+                      "movq gW506NatGprs+40(%%rip), %%rbp\n\t"
+                      "movq gW506NatGprs+48(%%rip), %%rsi\n\t"
+                      "movq gW506NatGprs+56(%%rip), %%rdi\n\t"
+                      "movq gW506NatGprs+64(%%rip), %%r8\n\t"
+                      "movq gW506NatGprs+72(%%rip), %%r9\n\t"
+                      "movq gW506NatGprs+80(%%rip), %%r10\n\t"
+                      "movq gW506NatGprs+88(%%rip), %%r11\n\t"
+                      "movq gW506NatGprs+96(%%rip), %%r12\n\t"
+                      "movq gW506NatGprs+104(%%rip), %%r13\n\t"
+                      "movq gW506NatGprs+112(%%rip), %%r14\n\t"
+                      "movq gW506NatGprs+120(%%rip), %%r15\n\t"
+                      "call *gW506NatCodePtr(%%rip)\n\t"
+                      "pushfq\n\t"
+                      "popq gW512NatRflOut(%%rip)\n\t"
+                      "cld\n\t"
+                      "movq %%rax, gW506NatGprs+0(%%rip)\n\t"
+                      "movq %%rcx, gW506NatGprs+8(%%rip)\n\t"
+                      "movq %%rdx, gW506NatGprs+16(%%rip)\n\t"
+                      "movq %%rbx, gW506NatGprs+24(%%rip)\n\t"
+                      "movq %%rbp, gW506NatGprs+40(%%rip)\n\t"
+                      "movq %%rsi, gW506NatGprs+48(%%rip)\n\t"
+                      "movq %%rdi, gW506NatGprs+56(%%rip)\n\t"
+                      "movq %%r8, gW506NatGprs+64(%%rip)\n\t"
+                      "movq %%r9, gW506NatGprs+72(%%rip)\n\t"
+                      "movq %%r10, gW506NatGprs+80(%%rip)\n\t"
+                      "movq %%r11, gW506NatGprs+88(%%rip)\n\t"
+                      "movq %%r12, gW506NatGprs+96(%%rip)\n\t"
+                      "movq %%r13, gW506NatGprs+104(%%rip)\n\t"
+                      "movq %%r14, gW506NatGprs+112(%%rip)\n\t"
+                      "movq %%r15, gW506NatGprs+120(%%rip)\n\t"
+                      "movdqu %%xmm0, gW506NatXmms+0(%%rip)\n\t"
+                      "movdqu %%xmm1, gW506NatXmms+16(%%rip)\n\t"
+                      "movdqu %%xmm2, gW506NatXmms+32(%%rip)\n\t"
+                      "movdqu %%xmm3, gW506NatXmms+48(%%rip)\n\t"
+                      "movdqu %%xmm4, gW506NatXmms+64(%%rip)\n\t"
+                      "movdqu %%xmm5, gW506NatXmms+80(%%rip)\n\t"
+                      "movdqu %%xmm6, gW506NatXmms+96(%%rip)\n\t"
+                      "movdqu %%xmm7, gW506NatXmms+112(%%rip)\n\t"
+                      "movdqu %%xmm8, gW506NatXmms+128(%%rip)\n\t"
+                      "movdqu %%xmm9, gW506NatXmms+144(%%rip)\n\t"
+                      "movdqu %%xmm10, gW506NatXmms+160(%%rip)\n\t"
+                      "movdqu %%xmm11, gW506NatXmms+176(%%rip)\n\t"
+                      "movdqu %%xmm12, gW506NatXmms+192(%%rip)\n\t"
+                      "movdqu %%xmm13, gW506NatXmms+208(%%rip)\n\t"
+                      "movdqu %%xmm14, gW506NatXmms+224(%%rip)\n\t"
+                      "movdqu %%xmm15, gW506NatXmms+240(%%rip)\n\t"
+                      "movq gW507NatSavedRsp(%%rip), %%rsp\n\t"
+                      "movq gW506NatHostSave+0(%%rip), %%rbx\n\t"
+                      "movq gW506NatHostSave+8(%%rip), %%rbp\n\t"
+                      "movq gW506NatHostSave+16(%%rip), %%r12\n\t"
+                      "movq gW506NatHostSave+24(%%rip), %%r13\n\t"
+                      "movq gW506NatHostSave+32(%%rip), %%r14\n\t"
+                      "movq gW506NatHostSave+40(%%rip), %%r15\n\t"
+                      ::: "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
+                          "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+                          "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+                          "cc", "memory");
+                };
+
+                const uint64_t kStkBase512 = reinterpret_cast<uint64_t>(NatStk512);
+                const uint64_t kMemBase512 = reinterpret_cast<uint64_t>(NatMem512);
+                const uint64_t kRsp512 = kStkBase512 + 3072u;
+                for (const auto& P : PreRaOnlyPairs) {
+                  if (P.GuestCode.empty() || P.GuestCode.size() > 512u) continue;
+                  const bool IsC3 = (P.PreBytes.size() >= WAFEX_CIR3_HEADER_BYTES && std::memcmp(P.PreBytes.data(), "CIR3", 4u) == 0);
+                  const bool IsC4 = (P.PreBytes.size() >= WAFEX_CIR4_HEADER_BYTES && std::memcmp(P.PreBytes.data(), "CIR4", 4u) == 0);
+                  if (!IsC3 && !IsC4) continue;
+                  bool AppendRet = false;
+                  uint32_t RecStartOff = 0u, RecCnt = 0u;
+                  bool AnyRet = false;
+                  if (IsC3) {
+                    const uint8_t Term = P.PreBytes[32];
+                    if (Term != WAFEX_CIR3_TERM_RET && Term != WAFEX_CIR3_TERM_STRAIGHTLINE) continue;
+                    AnyRet = (Term == WAFEX_CIR3_TERM_RET);
+                    AppendRet = (Term == WAFEX_CIR3_TERM_STRAIGHTLINE);
+                    RecStartOff = WAFEX_CIR3_HEADER_BYTES;
+                    RecCnt = Rd32(P.PreBytes.data() + 36u);
+                  } else {
+                    const uint8_t BC = P.PreBytes[16];
+                    if (BC == 0u || BC > 32u) continue;
+                    RecCnt = Rd32(P.PreBytes.data() + 20u);
+                    RecStartOff = WAFEX_CIR4_HEADER_BYTES + static_cast<uint32_t>(BC) * WAFEX_CIR4_BLOCK_BYTES;
+                    bool EdgesOk = true;
+                    for (uint32_t bi = 0u; bi < BC; ++bi) {
+                      const uint8_t* Bd = P.PreBytes.data() + WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(bi) * WAFEX_CIR4_BLOCK_BYTES;
+                      const uint8_t Tk = Bd[4];
+                      const uint8_t Ef = Bd[6];
+                      const bool FtInt = (Ef & WAFEX_CIR4_EDGE_FT_INTERNAL) != 0;
+                      const bool TkInt = (Ef & WAFEX_CIR4_EDGE_TK_INTERNAL) != 0;
+                      if (Tk == WAFEX_CIR3_TERM_RET) AnyRet = true;
+                      else if (Tk == WAFEX_CIR3_TERM_STRAIGHTLINE && FtInt) {}
+                      else if (Tk == WAFEX_CIR3_TERM_DIRECT_JMP && TkInt) {}
+                      else if (Tk == WAFEX_CIR3_TERM_DIRECT_JCC && FtInt && TkInt) {}
+                      else { EdgesOk = false; break; }
+                    }
+                    if (!EdgesOk || !AnyRet) continue;
+                  }
+                  if (P.PreBytes.size() < RecStartOff + static_cast<size_t>(RecCnt) * WAFEX_CIR3_RECORD_BYTES) continue;
+                  bool SkipOp = false, HasMem = false, HasVec = false, HasDiv = false, HasUndefFlags = false;
+                  for (uint32_t i = 0u; i < RecCnt; ++i) {
+                    const uint8_t* Rec = P.PreBytes.data() + RecStartOff + static_cast<size_t>(i) * WAFEX_CIR3_RECORD_BYTES;
+                    const uint8_t Op = Rec[0];
+                    if (Op == WAFEX_CIR3_OP_LOAD_CTX_FIELD || Op == WAFEX_CIR3_OP_LOAD_TLS ||
+                        Op == WAFEX_CIR3_OP_ATOMIC_RMW || Op == WAFEX_CIR3_OP_CAS ||
+                        Op == WAFEX_CIR3_OP_CAS_PAIR || Op == WAFEX_CIR3_OP_CHECK_ALIGN) {
+                      SkipOp = true; break;
+                    }
+                    if (Op == WAFEX_CIR3_OP_LOAD || Op == WAFEX_CIR3_OP_STORE ||
+                        Op == WAFEX_CIR3_OP_LOAD_SCALED || Op == WAFEX_CIR3_OP_STORE_SCALED ||
+                        Op == WAFEX_CIR3_OP_VEC_LOAD || Op == WAFEX_CIR3_OP_VEC_STORE) HasMem = true;
+                    if (Op >= 44u && Op <= 57u) HasVec = true;
+                    if (Op >= 70u && Op <= 82u) HasVec = true;
+                    if (Op == WAFEX_CIR3_OP_DIV_REM) { HasDiv = true; HasUndefFlags = true; }
+                    if (Op == WAFEX_CIR3_OP_MULH || Op == WAFEX_CIR3_OP_BITCOUNT ||
+                        Op == WAFEX_CIR3_OP_SHL || Op == WAFEX_CIR3_OP_SHR || Op == WAFEX_CIR3_OP_SAR ||
+                        Op == WAFEX_CIR3_OP_ROTATE_NZCV || Op == WAFEX_CIR3_OP_SHIFT_FLAGS ||
+                        Op == WAFEX_CIR3_OP_SHIFT_NZCV) HasUndefFlags = true;
+                  }
+                  if (SkipOp) continue;
+                  size_t CopyLen = P.GuestCode.size();
+                  if (AppendRet) {
+                    const uint64_t Entry = Rd64(P.PreBytes.data() + 8u);
+                    const uint64_t Ft = Rd64(P.PreBytes.data() + 16u);
+                    if (Ft <= Entry || (Ft - Entry) > CopyLen) continue;
+                    CopyLen = static_cast<size_t>(Ft - Entry);
+                  }
+                  if (!CheckSafeX64Leaf512(P.GuestCode.data(), CopyLen)) continue;
+                  uint8_t Meta = 0u; uint32_t Vst = 0u;
+                  if (WafexColdIR2BValidateBlob(P.PreBytes.data(), P.PreBytes.size(), &Meta, &Vst) != 1) continue;
+                  std::memcpy(Rwx512, P.GuestCode.data(), CopyLen);
+                  if (AppendRet) static_cast<uint8_t*>(Rwx512)[CopyLen] = 0xc3u;
+                  gW506NatCodePtr = Rwx512;
+
+                  uint32_t FnOk = 0u;
+                  for (uint32_t k = 0u; k < 3u; ++k) {
+                    const ExecState& S = InS0[k];
+                    uint8_t CirStk[4096u]{}, CirMem[4096u]{};
+                    uint64_t Rng = 0x51200000deadbeefULL ^ (P.EntryPC * 0x9e3779b97f4a7c15ULL) ^ (k * 0xbf58476d1ce4e5b9ULL);
+                    for (size_t b = 0u; b < 4096u; b += 8u) {
+                      Rng ^= Rng >> 12; Rng ^= Rng << 25; Rng ^= Rng >> 27;
+                      const uint64_t Wv = Rng * 2685821657736338717ULL;
+                      std::memcpy(CirMem + b, &Wv, 8u);
+                    }
+                    std::memcpy(NatMem512, CirMem, 4096u);
+                    std::memset(NatStk512, 0, 4096u);
+                    Wr64(CirStk + 3072u, 0x40dead0000ULL);
+                    DualCtx512 DCtx{CirStk, kStkBase512, CirMem, kMemBase512};
+                    WafexColdIRMemOps DOps{&DCtx, DualRead512, DualProbe512, DualWrite512};
+                    uint8_t Fr[SnapshotFrameSize]{};
+                    Wr64(Fr + SnapshotRip, P.EntryPC);
+                    uint64_t SeedGpr[16]{};
+                    for (size_t r = 0u; r < 16u; ++r) {
+                      if (r == 4u) SeedGpr[r] = kRsp512;
+                      else if (HasMem) SeedGpr[r] = kMemBase512 + 1024u + ((r * 128u) & 0x7ffu);
+                      else SeedGpr[r] = S.Gpr[r];
+                      Wr64(Fr + SnapshotGpr + r * 8u, SeedGpr[r]);
+                    }
+                    Wr32(Fr + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S.Nzcv);
+                    Wr32(Fr + SnapshotParity, S.PfRaw);
+                    Wr32(Fr + SnapshotAux, S.AfRaw);
+                    Fr[SnapshotFlags + 10] = S.DfRaw;
+                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(Fr + SnapshotXmm + x * 16u, S.Xmm[x].data(), 16u);
+                    WafexColdIR2BResult R{};
+                    const int Ok = WafexColdIR2BExecuteValidated(Fr, sizeof(Fr), P.PreBytes.data(), P.PreBytes.size(), Meta, 64u, &DOps, &R);
+                    if (Ok != 1 || R.status != WAFEX_CIR3_OK) break;
+
+                    std::memcpy(gW506NatGprs, SeedGpr, sizeof(gW506NatGprs));
+                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(gW506NatXmms[x], S.Xmm[x].data(), 16u);
+                    const uint32_t NzcvB = (S.Nzcv >> 24) & 0xffu;
+                    const uint64_t SeedCF = ((NzcvB & 0x20u) == 0u) ? (1ULL << 0) : 0ULL;
+                    const uint64_t SeedZF = ((NzcvB & 0x40u) != 0u) ? (1ULL << 6) : 0ULL;
+                    const uint64_t SeedSF = ((NzcvB & 0x80u) != 0u) ? (1ULL << 7) : 0ULL;
+                    const uint64_t SeedOF = ((NzcvB & 0x10u) != 0u) ? (1ULL << 11) : 0ULL;
+                    const uint64_t SeedPF = ((__builtin_popcount(S.PfRaw & 0xffu) & 1) == 0) ? (1ULL << 2) : 0ULL;
+                    const uint64_t SeedAF = (((S.AfRaw ^ S.PfRaw) & 0x10u) != 0u) ? (1ULL << 4) : 0ULL;
+                    const uint64_t SeedDF = (S.DfRaw & 0x80u) ? (1ULL << 10) : 0ULL;
+                    gW506NatRflSeed = SeedCF | SeedPF | SeedAF | SeedZF | SeedSF | SeedOF | SeedDF;
+                    gW507NatStackPtr = kRsp512 + 8u;
+                    if (sigsetjmp(gW512Jmp, 1) != 0) {
+                      ++Nat512Mismatches;
+                      break;
+                    }
+                    RunNat512();
+
+                    bool Match = true;
+                    for (size_t r = 0u; r < 16u; ++r) {
+                      if (r == 4u) continue;
+                      if (Rd64(Fr + SnapshotGpr + r * 8u) != gW506NatGprs[r]) { Match = false; break; }
+                    }
+                    if (Match) {
+                      for (size_t x = 0u; x < 16u; ++x) {
+                        if (std::memcmp(Fr + SnapshotXmm + x * 16u, gW506NatXmms[x], 16u) != 0) { Match = false; break; }
+                      }
+                    }
+                    if (Match) {
+                      const uint32_t OutNzcv = (Rd32(Fr + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC)) >> 24) & 0xffu;
+                      const uint64_t OutCF = ((OutNzcv & 0x20u) == 0u) ? (1ULL << 0) : 0ULL;
+                      const uint64_t OutZF = ((OutNzcv & 0x40u) != 0u) ? (1ULL << 6) : 0ULL;
+                      const uint64_t OutSF = ((OutNzcv & 0x80u) != 0u) ? (1ULL << 7) : 0ULL;
+                      const uint64_t OutOF = ((OutNzcv & 0x10u) != 0u) ? (1ULL << 11) : 0ULL;
+                      const uint64_t OutPF = ((__builtin_popcount(Rd32(Fr + SnapshotParity) & 0xffu) & 1) == 0) ? (1ULL << 2) : 0ULL;
+                      const uint64_t OutAF = (((Rd32(Fr + SnapshotAux) ^ Rd32(Fr + SnapshotParity)) & 0x10u) != 0u) ? (1ULL << 4) : 0ULL;
+                      const uint64_t OutDF = (Fr[SnapshotFlags + 10] & 0x80u) ? (1ULL << 10) : 0ULL;
+                      const uint64_t CirRfl = OutCF | OutPF | OutAF | OutZF | OutSF | OutOF | OutDF;
+                      const uint64_t RflMask = HasUndefFlags ? 0x400ULL : 0xcd5ULL;
+                      if ((CirRfl & RflMask) != (gW512NatRflOut & RflMask)) Match = false;
+                    }
+                    if (Match) {
+                      if (std::memcmp(CirMem, NatMem512, 4096u) != 0 ||
+                          std::memcmp(CirStk, NatStk512, 3072u) != 0 ||
+                          std::memcmp(CirStk + 3080u, static_cast<uint8_t*>(NatStk512) + 3080u, 4096u - 3080u) != 0) {
+                        Match = false;
+                      }
+                    }
+                    if (!Match) { ++Nat512Mismatches; break; }
+                    ++FnOk;
+                  }
+                  if (FnOk == 3u) {
+                    ++Nat512Funcs;
+                    Nat512Runs += FnOk;
+                    if (IsC3) ++Nat512C3; else ++Nat512C4;
+                    if (HasMem) ++Nat512Mem;
+                    if (HasVec) ++Nat512Vec;
+                    if (HasDiv) ++Nat512Div;
+                  }
+                }
+                sigaction(SIGSEGV, &SaOldSegv, nullptr);
+                sigaction(SIGBUS,  &SaOldBus,  nullptr);
+                sigaction(SIGILL,  &SaOldIll,  nullptr);
+                sigaction(SIGFPE,  &SaOldFpe,  nullptr);
+              }
+              if (Rwx512 != MAP_FAILED) munmap(Rwx512, 4096u);
+              if (NatStk512 != MAP_FAILED) munmap(NatStk512, 4096u);
+              if (NatMem512 != MAP_FAILED) munmap(NatMem512, 4096u);
+#endif
+              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 40u);
+              uint32_t MsAfter512 = 0u, AppMsAfter512 = 0u;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K.find("multiple_stores_unsupported") != std::string::npos) MsAfter512 += V;
+              }
+              for (const auto& [K, V] : AppDeclReasons) {
+                if (K.find("multiple_stores_unsupported") != std::string::npos) AppMsAfter512 += V;
+              }
+              const uint32_t AppPre512 = PyPre + Z3Pre + TarPre + GrepPre;
+              const uint32_t AppTot512 = PyTotal + Z3Total + TarTotal + GrepTotal;
+              std::printf("[AUDIT-W512-NAT-MIX] cir3=%u cir4=%u mem=%u vec=%u div=%u\n",
+                          Nat512C3, Nat512C4, Nat512Mem, Nat512Vec, Nat512Div);
+              std::printf("[PASS] H3 W512 MultiStoreAndNativeParity: multi_store_before=59 multi_store_after=%u app_multi_store_after=%u total_funcs=%u pre_exported=%u pre_pct=%.1f app_pre_exported=%u/%u prera_native_diff_funcs=%u prera_native_runs=%u ms_adv_ok=%u text_bytes=67221 mismatches=%u\n",
+                          MsAfter512, AppMsAfter512, TotalFuncs, TotalPreOk, PrePct,
+                          AppPre512, AppTot512, Nat512Funcs, Nat512Runs, MsAdvOk,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
             }
             std::fflush(stdout);
           }
