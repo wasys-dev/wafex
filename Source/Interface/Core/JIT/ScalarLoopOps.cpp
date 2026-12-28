@@ -3731,6 +3731,8 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
   uint32_t NumLoads = 0;
   bool SawVCmpEq = false;
   Register VCmpDst {Register::Invalid()};
+  bool SawVCmpLtZ = false;
+  Register VCmpLtZDst {Register::Invalid()};
   bool SawMask = false;
   Register MaskReg {Register::Invalid()};
   bool SawMaskTest = false;
@@ -3950,14 +3952,34 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
       SawVCmpEq = true;
       continue;
     }
+    case IR::OP_VCMPLTZ: {
+      // x86 pmovmskb lowers to VCMPLTZ(v, i8) -> VSignBitMask(s, i8);
+      // bitmask(vcmpltz(v, i8), i8) == bitmask(v, i8).
+      if (SawHeaderCondJump || !SawVCmpEq || SawVCmpLtZ || SawMask ||
+          Op->Size != IR::OpSize::i128Bit || Op->ElementSize != IR::OpSize::i8Bit) {
+        return;
+      }
+      const auto* LtZ = IR.GetOp<IR::IROp_VCMPLTZ>(Node);
+      const Register Dst(Node);
+      if (!LtZ || !IsFPR(Dst) || VecOperand(LtZ->Vector) != VCmpDst) {
+        return;
+      }
+      VCmpLtZDst = Dst;
+      SawVCmpLtZ = true;
+      continue;
+    }
     case IR::OP_VSIGNBITMASK: {
       if (SawHeaderCondJump || !SawVCmpEq || SawMask || Op->Size != IR::OpSize::i32Bit) {
         return;
       }
       const auto* M = IR.GetOp<IR::IROp_VSignBitMask>(Node);
       const Register Dst(Node);
-      if (!M || M->VectorSize != IR::OpSize::i128Bit || M->LaneSize != IR::OpSize::i8Bit ||
-          VecOperand(M->Vector) != VCmpDst || !IsGPR(Dst)) {
+      if (!M || M->VectorSize != IR::OpSize::i128Bit || M->LaneSize != IR::OpSize::i8Bit || !IsGPR(Dst)) {
+        return;
+      }
+      const Register SrcV = VecOperand(M->Vector);
+      const bool MatchSrc = (SrcV == VCmpDst) || (SawVCmpLtZ && SrcV == VCmpLtZDst);
+      if (!MatchSrc) {
         return;
       }
       HeaderTracker.Invalidate(Dst);
@@ -4053,6 +4075,8 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
   uint32_t CarryInvertCount = 0;
   IR::CondClass BackEdgeCond {};
   bool SawBackEdge = false;
+  Register AfXorDst {Register::Invalid()};
+  bool AfXorPending {false};
   std::array<std::optional<Register>, 16> LatchWrittenGPRs {};
   uint32_t LatchWrittenCount = 0;
   auto RecordLatchWrite = [&](Register R) noexcept -> bool {
@@ -4076,18 +4100,43 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
     case IR::OP_CONSTANT:
     case IR::OP_ENTRYPOINTOFFSET:
     case IR::OP_STOREPF:
-    case IR::OP_STOREAF:
       continue;
+    case IR::OP_STOREAF: {
+      if (SawBackEdge) { return; }
+      if (AfXorPending) {
+        const auto* SAF = IR.GetOp<IR::IROp_StoreAF>(Node);
+        if (SAF && VecOperand(SAF->Value) == AfXorDst) {
+          AfXorPending = false;
+        }
+      }
+      continue;
+    }
     case IR::OP_LOADREGISTER: {
       if (SawBackEdge) { return; }
       const Register Out(Node);
       if (IsGPR(Out) && !RecordLatchWrite(Out)) { return; }
       continue;
     }
-    case IR::OP_XOR: {
+    case IR::OP_BFE: {
       if (SawBackEdge) { return; }
+      const auto* Bfe = IR.GetOp<IR::IROp_Bfe>(Node);
+      const Register Out(Node);
+      if (!Bfe || !IsGPR(Out) || Operand(Bfe->Src) != Out || Bfe->lsb != 0 || Bfe->Width != 32) {
+        return;
+      }
+      if (!RecordLatchWrite(Out)) { return; }
+      continue;
+    }
+    case IR::OP_XOR: {
+      if (SawBackEdge || AfXorPending) { return; }
       const Register Out(Node);
       if (Out.AsRegClass() == IR::RegClass::GPRFixed && Out.Reg == GuestAFRegister) {
+        continue;
+      }
+      // Allow a single x86_64 AF helper XOR into a scratch GPR consumed by OP_STOREAF.
+      if (IsGPR(Out) && RecordLatchWrite(Out)) {
+        AfXorDst = Out;
+        AfXorPending = true;
         continue;
       }
       return;
@@ -4283,7 +4332,7 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
       return;
     }
   }
-  if (!SawBackEdge || !SawPtrUpdate) {
+  if (!SawBackEdge || !SawPtrUpdate || AfXorPending) {
     return;
   }
 

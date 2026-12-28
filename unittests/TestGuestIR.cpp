@@ -5076,6 +5076,19 @@ int main(int argc, char** argv) {
       const uint32_t BitmaskCount = CountSimdOp(Compiled.FunctionBody, 0x64u); // i8x16.bitmask
       std::printf("[INFO] Z3 W400 VectorSearchBurst %s: i8x16.eq=%u v128.or=%u i8x16.bitmask=%u wasm=%zuB\n",
                   Case.first, EqCount, OrCount, BitmaskCount, Compiled.FunctionBody.size());
+      if (EqCount < 9u || OrCount < 3u || BitmaskCount < 6u) {
+        for (auto [BlockNode, BlockHeader] : Gen.IRView->GetBlocks()) {
+          std::printf("[DIAG] block=%u:", Gen.IRView->WrapNode(BlockNode).ID().Value);
+          for (auto [CodeNode, Op] : Gen.IRView->GetCode(BlockNode)) {
+            const std::string_view OpName {FEXCore::IR::GetName(Op->Op)};
+            std::printf(" %.*s", static_cast<int>(OpName.size()), OpName.data());
+            (void)CodeNode;
+          }
+          std::printf("\n");
+          (void)BlockHeader;
+        }
+        std::fflush(stdout);
+      }
       CHECK(EqCount >= 9u);      // 4 fast64 + 3 cold refinement + 1 tail16 + 1 fallback
       CHECK(OrCount >= 3u);      // 3 ORs across 4x-unrolled 64B chunk
       CHECK(BitmaskCount >= 6u); // 1 fast64 + 3 cold refinement + 1 tail16 + 1 fallback
