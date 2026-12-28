@@ -197,6 +197,7 @@ jobs:
       - name: Run ColdFrontendReuseCache unit test (visible step)
         run: |
           set -euo pipefail
+          cmake --build build-host -j"$(nproc)" --target TestColdFrontendReuseCache
           test_log="$RUNNER_TEMP/TestColdFrontendReuseCache.log"
           build-host/TestColdFrontendReuseCache | tee "$test_log"
           grep -qx 'COLD_FRONTEND_REUSE_CACHE_OK' "$test_log"

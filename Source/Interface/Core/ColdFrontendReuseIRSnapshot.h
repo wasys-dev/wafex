@@ -85,4 +85,49 @@ struct CapturedIRListSnapshot {
                                                 CapturedIRListSnapshot& OutSnapshot);
 };
 
+struct ColdProbeFallbackStats {
+  uint64_t ProducerStores {0};
+  uint64_t ProducerRejects {0};
+  uint64_t ConsumerHits {0};
+  uint64_t ConsumerMisses {0};
+  uint64_t ConsumerRejects {0};
+  uint64_t Invalidations {0};
+};
+
+// Producer/consumer helper coupling ColdFrontendReuseCache with deep-copied
+// CapturedIRListSnapshot for immediate cold-probe-decline -> JIT-fallback reuse.
+class ColdProbeFallbackReuseSession {
+public:
+  explicit ColdProbeFallbackReuseSession(
+      size_t MaxEntries = ColdFrontendReuseCache::kDefaultMaxEntries) noexcept;
+
+  // Producer: record a declined SingleBlockColdProbe IRListView for immediate
+  // compatible SingleBlockJIT fallback. Strictly rejects non-SingleBlockColdProbe
+  // keys, EnableMultiblock==true, metadata drift, or malformed/oversized IR.
+  bool RecordDeclinedColdProbe(const ColdFrontendReuseKey& Key,
+                               const FEXCore::IR::IRListView& IRView,
+                               const ColdFrontendSnapshotMeta& Meta);
+
+  // Consumer: one-shot exact-match lookup & IR restore for SingleBlockJIT fallback.
+  // Rejects EnableMultiblock==true / MultiBlockJIT with MultiblockMismatch.
+  [[nodiscard]] bool TryConsumeForJitFallback(const ColdFrontendReuseKey& QueryKey,
+                                              CapturedIRListSnapshot& OutSnapshot,
+                                              ColdFrontendSnapshotMeta& OutMeta,
+                                              ReuseRejectReason& OutReason);
+
+  size_t InvalidateAll() noexcept;
+  size_t InvalidateByPC(uint64_t PC) noexcept;
+  size_t InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept;
+  size_t InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept;
+  size_t InvalidateSession(uint64_t SessionId) noexcept;
+
+  [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
+  [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return Cache_.Stats(); }
+  [[nodiscard]] size_t Size() const noexcept { return Cache_.Size(); }
+
+private:
+  ColdFrontendReuseCache Cache_;
+  ColdProbeFallbackStats SessionStats_ {};
+};
+
 } // namespace Wafex::GuestIR

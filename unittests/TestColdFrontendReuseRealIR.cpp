@@ -24,6 +24,10 @@
 #include <sys/mman.h>
 #include <vector>
 
+namespace FEX {
+void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
+}
+
 namespace {
 
 using namespace Wafex::GuestIR;
@@ -293,6 +297,53 @@ int main() {
   ColdFrontendArtifact SecondTake {};
   CHECK(!Cache.Take(QueryA, SecondTake, Reason));
   CHECK(Reason == ReuseRejectReason::CacheMiss);
+
+  // Step 6: Exercise ColdProbeFallbackReuseSession producer -> consumer helper end-to-end.
+  {
+    ColdProbeFallbackReuseSession Session;
+    // Reject non-SingleBlockColdProbe or EnableMultiblock==true at producer boundary.
+    auto BadProdKey = KeyA;
+    BadProdKey.EnableMultiblock = true;
+    CHECK(!Session.RecordDeclinedColdProbe(BadProdKey, RestoredView, MetaA));
+    CHECK(Session.SessionStats().ProducerRejects == 1U);
+
+    // Reject metadata drift between key and snapshot meta.
+    auto BadMeta = MetaA;
+    BadMeta.CodePageEpoch = MetaA.CodePageEpoch + 1ULL;
+    CHECK(!Session.RecordDeclinedColdProbe(KeyA, RestoredView, BadMeta));
+    CHECK(Session.SessionStats().ProducerRejects == 2U);
+
+    // Valid producer store -> clobber not needed (RestoredView is already decoupled) -> reject MB -> hit -> miss.
+    CHECK(Session.RecordDeclinedColdProbe(KeyA, RestoredView, MetaA));
+    CHECK(Session.SessionStats().ProducerStores == 1U);
+    CHECK(Session.Size() == 1U);
+
+    CapturedIRListSnapshot ConsumedSnap;
+    ColdFrontendSnapshotMeta ConsumedMeta {};
+    auto MbQuery = KeyA;
+    MbQuery.EnableMultiblock = true;
+    MbQuery.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    CHECK(!Session.TryConsumeForJitFallback(MbQuery, ConsumedSnap, ConsumedMeta, Reason));
+    CHECK(Reason == ReuseRejectReason::MultiblockMismatch);
+    CHECK(Session.SessionStats().ConsumerRejects == 1U);
+
+    CHECK(Session.TryConsumeForJitFallback(QueryA, ConsumedSnap, ConsumedMeta, Reason));
+    CHECK(Reason == ReuseRejectReason::None);
+    CHECK(Session.SessionStats().ConsumerHits == 1U);
+    CHECK(ConsumedMeta.SessionId == MetaA.SessionId);
+    CHECK(ConsumedMeta.CodePageEpoch == MetaA.CodePageEpoch);
+    CHECK(ConsumedMeta.PageAuthFlags == MetaA.PageAuthFlags);
+    CHECK(ConsumedMeta.DecodedBytes == MetaA.DecodedBytes);
+    CHECK(ConsumedMeta.ExactExceptionBoundaryPC == MetaA.ExactExceptionBoundaryPC);
+
+    const auto SessionWasmA = FEXCore::CPU::CompileWasm64IR(
+        ConsumedSnap.RestoreIRListView(), EntryA, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
+    CHECK(BytesEqual(SessionWasmA.FunctionBody, FreshWasmA.FunctionBody));
+
+    CHECK(!Session.TryConsumeForJitFallback(QueryA, ConsumedSnap, ConsumedMeta, Reason));
+    CHECK(Reason == ReuseRejectReason::CacheMiss);
+    CHECK(Session.SessionStats().ConsumerMisses == 1U);
+  }
 
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());

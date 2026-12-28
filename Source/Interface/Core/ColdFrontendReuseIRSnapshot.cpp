@@ -241,4 +241,95 @@ bool CapturedIRListSnapshot::RestoreFromArtifact(const ColdFrontendArtifact& Art
   return true;
 }
 
+ColdProbeFallbackReuseSession::ColdProbeFallbackReuseSession(size_t MaxEntries) noexcept
+    : Cache_(MaxEntries) {}
+
+bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
+    const ColdFrontendReuseKey& Key,
+    const FEXCore::IR::IRListView& IRView,
+    const ColdFrontendSnapshotMeta& Meta) {
+  if (Key.RegionKind != FrontendRegionKind::SingleBlockColdProbe || Key.EnableMultiblock) {
+    ++SessionStats_.ProducerRejects;
+    return false;
+  }
+  if (Meta.PageAuthFlags != Key.PageAuthFlags ||
+      Meta.CodePageEpoch != Key.CodePageEpoch ||
+      Meta.SessionId != Key.SessionId ||
+      Meta.DecodedBytes != Key.DecodedBytes) {
+    ++SessionStats_.ProducerRejects;
+    return false;
+  }
+  ColdFrontendArtifact Art {};
+  if (!CapturedIRListSnapshot::CaptureToArtifact(IRView, Meta, Art) ||
+      !Cache_.Store(Key, Art)) {
+    ++SessionStats_.ProducerRejects;
+    return false;
+  }
+  ++SessionStats_.ProducerStores;
+  return true;
+}
+
+bool ColdProbeFallbackReuseSession::TryConsumeForJitFallback(
+    const ColdFrontendReuseKey& QueryKey,
+    CapturedIRListSnapshot& OutSnapshot,
+    ColdFrontendSnapshotMeta& OutMeta,
+    ReuseRejectReason& OutReason) {
+  ColdFrontendArtifact Art {};
+  if (!Cache_.Take(QueryKey, Art, OutReason)) {
+    if (OutReason == ReuseRejectReason::CacheMiss) {
+      ++SessionStats_.ConsumerMisses;
+    } else {
+      ++SessionStats_.ConsumerRejects;
+    }
+    return false;
+  }
+  CapturedIRListSnapshot Tmp;
+  if (!CapturedIRListSnapshot::RestoreFromArtifact(Art, Tmp)) {
+    OutReason = ReuseRejectReason::BytesMismatch;
+    ++SessionStats_.ConsumerRejects;
+    return false;
+  }
+  OutMeta.DecodedInstructions = Tmp.DecodedInstructions;
+  OutMeta.DecodedBytes = Tmp.DecodedBytes;
+  OutMeta.ExactExceptionBoundaryPC = Tmp.ExactExceptionBoundaryPC;
+  OutMeta.PageAuthFlags = Tmp.PageAuthFlags;
+  OutMeta.HasTrailingPartialInsn = Tmp.HasTrailingPartialInsn;
+  OutMeta.CodePageEpoch = Tmp.CodePageEpoch;
+  OutMeta.SessionId = Tmp.SessionId;
+  OutSnapshot = std::move(Tmp);
+  OutReason = ReuseRejectReason::None;
+  ++SessionStats_.ConsumerHits;
+  return true;
+}
+
+size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {
+  const size_t Removed = Cache_.InvalidateAll();
+  SessionStats_.Invalidations += Removed;
+  return Removed;
+}
+
+size_t ColdProbeFallbackReuseSession::InvalidateByPC(uint64_t PC) noexcept {
+  const size_t Removed = Cache_.InvalidateByPC(PC);
+  SessionStats_.Invalidations += Removed;
+  return Removed;
+}
+
+size_t ColdProbeFallbackReuseSession::InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept {
+  const size_t Removed = Cache_.InvalidateByPageRange(Base, Size);
+  SessionStats_.Invalidations += Removed;
+  return Removed;
+}
+
+size_t ColdProbeFallbackReuseSession::InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept {
+  const size_t Removed = Cache_.InvalidateBeforeEpoch(MinEpoch);
+  SessionStats_.Invalidations += Removed;
+  return Removed;
+}
+
+size_t ColdProbeFallbackReuseSession::InvalidateSession(uint64_t SessionId) noexcept {
+  const size_t Removed = Cache_.InvalidateSession(SessionId);
+  SessionStats_.Invalidations += Removed;
+  return Removed;
+}
+
 } // namespace Wafex::GuestIR
