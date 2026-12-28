@@ -332,8 +332,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   auto Emit = [&](Cir3Op Op, uint8_t Width, uint8_t Dst, uint8_t Src, uint8_t Src2,
                   uint8_t FlagsMode, uint64_t Imm, uint16_t Reserved = 0u) -> std::string {
     if (Op == Cir3Op::Load || Op == Cir3Op::Store || Op == Cir3Op::LoadScaled ||
-        Op == Cir3Op::StoreScaled || Op == Cir3Op::LoadTls || Op == Cir3Op::Bfi ||
-        Op == Cir3Op::SelectCc || Op == Cir3Op::Ctz || Op == Cir3Op::Clz) {
+        Op == Cir3Op::StoreScaled || Op == Cir3Op::LoadTls || Op == Cir3Op::Bfe ||
+        Op == Cir3Op::Bfi || Op == Cir3Op::SelectCc || Op == Cir3Op::Ctz ||
+        Op == Cir3Op::Clz || Op == Cir3Op::RotateFlags) {
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
     } else if (Op == Cir3Op::BitCount || Op == Cir3Op::Rev) {
       if (Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
@@ -722,6 +723,23 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           }
           if (RspDerivedNodes.count(*SrcId) != 0u && *W == 8u) MarkRspDerived(CN, *Dst);
         }
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_SBFE: {
+      const auto* Sb = IR.GetOp<FEXCore::IR::IROp_Sbfe>(CN);
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Src = ResolveSsaSlot(Sb->Src);
+      if (!W || !Src || static_cast<uint32_t>(Sb->Width) + static_cast<uint32_t>(Sb->lsb) > static_cast<uint32_t>(*W) * 8u) {
+        return Reject(Input.EntryRIP, "unsupported_sbfe", "Sbfe");
+      }
+      const auto Dst = AllocSsaTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "Sbfe");
+      const uint64_t Imm = static_cast<uint64_t>(Sb->Width) | (static_cast<uint64_t>(Sb->lsb) << 8);
+      if (auto E = Emit(Cir3Op::Bfe, *W, *Dst, *Src, 0u,
+                        static_cast<uint8_t>(kCir3FlagImmMode | kCir3FlagSignExtend), Imm); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "Sbfe");
       }
       break;
     }
@@ -1631,6 +1649,69 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (auto E = Emit(Cir3Op::LoadNzcv, 4u, *Dst, 0u, 0u, 0u, 0u); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "LoadNZCV");
       }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_RMIFNZCV: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_RmifNZCV>(CN);
+      const uint8_t Mask4 = static_cast<uint8_t>(P->Mask & 0x0fu);
+      if (Mask4 == 0u) break;
+      const uint8_t Rot = static_cast<uint8_t>(P->Rotate & 63u);
+      const uint8_t BaseFm = static_cast<uint8_t>(Mask4 << 4);
+      if (P->Src.IsInvalid()) {
+        if (auto E = Emit(Cir3Op::RmifNzcv, 8u, 0u, 0u, Rot, static_cast<uint8_t>(BaseFm | kCir3FlagImmMode), 0u); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "RmifNZCV");
+        }
+        break;
+      }
+      if (const auto C = TryResolveConst(IR, P->Src, Input.EntryRIP)) {
+        if (auto E = Emit(Cir3Op::RmifNzcv, 8u, 0u, 0u, Rot, static_cast<uint8_t>(BaseFm | kCir3FlagImmMode), C->Value); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "RmifNZCV");
+        }
+        break;
+      }
+      const auto Src = ResolveSsaSlot(P->Src);
+      if (!Src) return Reject(Input.EntryRIP, "unsupported_rmif_src", "RmifNZCV");
+      if (auto E = Emit(Cir3Op::RmifNzcv, 8u, 0u, *Src, Rot, BaseFm, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "RmifNZCV");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_ROTATEFLAGS: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_RotateFlags>(CN);
+      const auto W = MemSizeToWidth(P->Size);
+      if (!W) return Reject(Input.EntryRIP, "unsupported_rotateflags_width", "RotateFlags");
+      const uint64_t CntMask = (*W == 8u) ? 63ULL : 31ULL;
+      uint8_t Fm = P->Left ? 0x00u : 0x20u;
+      uint8_t Src2Slot = 0u;
+      uint64_t ImmVal = 0u;
+      if (const auto CntC = TryResolveConst(IR, P->Shift, Input.EntryRIP)) {
+        const uint64_t Masked = CntC->Value & CntMask;
+        if (Masked == 0u) break;
+        Fm |= kCir3FlagImmMode;
+        ImmVal = Masked;
+      } else {
+        const auto CntSlot = ResolveSsaSlot(P->Shift);
+        if (!CntSlot) return Reject(Input.EntryRIP, "unsupported_rotateflags_count", "RotateFlags");
+        Src2Slot = *CntSlot;
+      }
+      std::optional<uint8_t> ResSlot = ResolveSsaSlot(P->Result);
+      if (!ResSlot) {
+        const auto CR = TryResolveConst(IR, P->Result, Input.EntryRIP);
+        if (!CR) return Reject(Input.EntryRIP, "unsupported_rotateflags_result", "RotateFlags");
+        ResSlot = AllocRawTemp();
+        if (!ResSlot) return Reject(Input.EntryRIP, "temp_slot_overflow", "RotateFlags");
+        const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+        if (auto E = Emit(Cir3Op::Const, CW, *ResSlot, 0u, 0u, kCir3FlagImmMode, CR->Value & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "RotateFlags");
+        }
+      }
+      if (auto E = Emit(Cir3Op::RotateFlags, *W, 0u, *ResSlot, Src2Slot, Fm, ImmVal); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "RotateFlags");
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
       break;
     }
 
