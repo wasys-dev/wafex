@@ -2144,7 +2144,13 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
 
   // Evaluate NewRIP into WasmScratchLocal1 before short-circuit checks or storing
   // to State.rip, so internal entrypoint hits skip State.rip / register spills.
-  EmitValue(Function, IR, Exit->NewRIP, GuestEntry);
+  if (SystemImports && SystemImports->RelocatableGuestPC) {
+    // Proof admits only an i64 InlineEntrypointOffset at this exit.
+    const auto* Offset = IR.GetOp<IR::IROp_InlineEntrypointOffset>(Exit->NewRIP);
+    EmitGuestPC(GuestEntry + static_cast<uint64_t>(Offset->Offset));
+  } else {
+    EmitValue(Function, IR, Exit->NewRIP, GuestEntry);
+  }
   if (!Exit->NewRIP.IsImmediate() && IR.GetOp<IR::IROp_Header>(Exit->NewRIP)->Size == IR::OpSize::i32Bit) {
     NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
   }

@@ -20,6 +20,10 @@ static bool need_page;
 #ifndef WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE
 #define WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE 0x01000000u
 #endif
+// Experimental single-block linked JIT base parameterization; no change to
+// the request/result layout or to default compilations.
+static constexpr uint32_t kRelocatableLinkedPC = 0x02000000u;
+static int64_t last_linked_pc_offset;
 static bool branch_page_allowed;
 static bool need_branch_page;
 static uint64_t requested_branch_page;
@@ -297,7 +301,12 @@ extern "C" void send_result(const void*, size_t, uint32_t, uint32_t, uint32_t, u
 // One compiler per Wasm instance. Requests cannot change the scheduling
 // policy or retain a pointer into another request's bounded code snapshot.
 static std::unique_ptr<Wafex::GuestIR::GuestIRCompiler> compiler;
+extern "C" __attribute__((export_name("WafexGetLinkedPCOffsetV1"))) int64_t get_linked_pc_offset() {
+  return last_linked_pc_offset;
+}
+
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
+  last_linked_pc_offset = 0;
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
                 offsetof(Frame, State.gregs) == SnapshotGpr && offsetof(Frame, State.xmm) == SnapshotXmm &&
@@ -340,6 +349,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       WAFEX_SNAPSHOT_FLAG_COMPAT32 |
       WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS |
       WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE |
+      kRelocatableLinkedPC |
       (WAFEX_SNAPSHOT_ISA_MASK << WAFEX_SNAPSHOT_ISA_SHIFT);
   if ((r.dispatch & ~allowed_mask) != 0) return 2;
   const uint32_t isa = WafexSnapshotUnpackIsa(r.dispatch);
@@ -351,6 +361,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const bool inline_tlb = (r.dispatch & WAFEX_SNAPSHOT_FLAG_INLINE_TLB) != 0;
   const bool compat32 = (r.dispatch & WAFEX_SNAPSHOT_FLAG_COMPAT32) != 0;
   const bool want_branch_page = (r.dispatch & WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE) != 0;
+  const bool want_relocatable_pc = (r.dispatch & kRelocatableLinkedPC) != 0;
   report_markers = true;
   report_operations = (r.dispatch & WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS) == 0;
   const unsigned mode = WafexSnapshotUnpackDispatchMode(r.dispatch);
@@ -363,6 +374,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   if (hoist_fastmem && mode != 2) return 2;
   // Inline FastMem TLB (0x2000) requires HoistFastMem (0x0400).
   if (inline_tlb && !hoist_fastmem) return 2;
+  if (want_relocatable_pc && (mode != 2 || isa != WafexGuestIsaX86_64 || tail_chaining ||
+      multiblock || inline_tlb || hoist_fastmem || compat32 || want_branch_page ||
+      elide_straightline_budget)) return 2;
   // Opt-in compat32 guest decode (0x4000): x86 guest only.
   if (compat32 && isa != WafexGuestIsaX86_64) return 2;
   // Acyclic DAG prolog elision is sound only when an outer dispatcher enforces
@@ -406,7 +420,8 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
-                                          r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
+                                          r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32,
+                                          want_relocatable_pc);
   code = nullptr;
   size = 0;
   page2_staged = false;
@@ -452,6 +467,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     report_marker(marker_batch_count, marker_batch_rmw ? 1u : 0u);
   }
   marker_batch_active = false;
+  if (want_relocatable_pc && out.RelocatableGuestPCOffset) {
+    last_linked_pc_offset = *out.RelocatableGuestPCOffset;
+  }
   send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
               t.PostBlockCount, t.PostTotalOps, reads);
   return 0;

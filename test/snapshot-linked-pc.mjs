@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+// Real linked JIT differential: independently compile at A and B, then execute
+// A's parameterized module with B's frame and compare the complete frame with
+// an ordinary B compilation. Requires the snapshot compiler's memory64 host.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createSnapshotCompiler} from '../runtime/snapshot-compiler.mjs';
+import {instantiateMemoryBlock} from '../runtime/snapshot-block.mjs';
+import {canReuseLinkedGuestPC} from '../runtime/linked-guest-pc.mjs';
+
+const compiler = createSnapshotCompiler(new WebAssembly.Module(readFileSync(process.argv[2])),
+  {dispatch:true, memoryProvider:'external', externalProfile:'general'});
+const a = 0x400100n, b = 0x123450100n;
+const opts = {memoryPages:1, mem32Table32:false};
+const execute = (block, pc, budget) => {
+  const memory = new WebAssembly.Memory({address:'i64', shared:true, initial:1n, maximum:1n});
+  const frame = new DataView(memory.buffer, 0, 4160);
+  frame.setBigUint64(24, pc, true); // State.rip is the entry base
+  frame.setUint32(4112, budget, true); // CooperativeDispatchBudget
+  for (let i = 0; i < 16; ++i) frame.setBigUint64(32 + i * 8, 0x1122334400000000n + BigInt(i), true);
+  const instance = instantiateMemoryBlock(new WebAssembly.Module(block), memory, {}, {general:true});
+  const reason = instance.exports.run(0n);
+  return {reason, frame:Buffer.from(new Uint8Array(memory.buffer, 0, 4160))};
+};
+try {
+  // Two register moves plus a relative jump, and a straight fallthrough.
+  for (const [hex, count, offset] of [
+    ['4889d84889d1eb04', 3, 12n],
+    ['4889d8', 1, 3n],
+    ['4889d8ebf9', 2, -2n],
+  ]) {
+    const bytes = Buffer.from(hex, 'hex');
+    const first = compiler.compile(a, bytes, count, 1, {relocatablePC:true});
+    const second = compiler.compile(b, bytes, count, 1, {relocatablePC:true});
+    assert.equal(first.relocatablePC?.exitOffset, offset, hex);
+    assert.equal(second.relocatablePC?.exitOffset, offset, hex);
+    assert.deepEqual(first.block, second.block, 'independent PC compilations must be identical: '+hex);
+    assert(canReuseLinkedGuestPC(first.relocatablePC, bytes, b, Buffer.from(bytes), opts));
+    const ordinary = compiler.compile(b, bytes, count, 1);
+    for (const budget of [0, 1, 32]) {
+      assert.deepEqual(execute(first.block, b, budget), execute(ordinary.block, b, budget),
+        'rebased execution differs: '+hex+' budget='+budget);
+    }
+    const changed = Buffer.from(bytes);
+    changed[changed.length - 1] ^= 1;
+    assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, changed, opts));
+    assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, 0x400fffn, bytes, opts));
+    assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b + 1n, bytes, opts));
+    assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {...opts, memoryPages:2}));
+    assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {...opts, mem32Table32:true}));
+  }
+  // RIP as data, a memory load, an immediate, indirect exit and a call must
+  // retain the ordinary module, without a relocation proof.
+  for (const [hex, count] of [
+    ['488d0500000000', 1], ['488b0500000000', 1], ['48b80100000000000000', 1],
+    ['ffe0', 1], ['e800000000', 1],
+  ]) {
+    const bytes = Buffer.from(hex, 'hex');
+    const requested = compiler.compile(a, bytes, count, 1, {relocatablePC:true});
+    const ordinary = compiler.compile(a, bytes, count, 1);
+    assert.equal(requested.relocatablePC, null, hex);
+    assert.deepEqual(requested.block, ordinary.block, 'fallback changed: '+hex);
+  }
+  console.log('SNAPSHOT_LINKED_PC_OK');
+} finally {
+  compiler.close();
+}
