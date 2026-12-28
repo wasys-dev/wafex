@@ -2318,7 +2318,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
             Result.Telemetry.RARunCount += 3u;
             return Result;
           }
-          // Declined leaf: restore snapshot marker state in case CompileBatchRegionsExternalMM ran.
+          // Declined leaf: restore snapshot binding & marker state in case CompileBatchRegionsExternalMM ran.
+          (void)bind_snapshot(BasePC, Code, CodeSize);
           reset_snapshot_markers();
           set_snapshot_marker_base(EntryPC);
           set_snapshot_decoded_end(ExactDecodedBytes);
