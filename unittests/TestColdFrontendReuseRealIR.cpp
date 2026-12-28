@@ -9182,6 +9182,18 @@ int main() {
                   Sc1024.DataCapacity != SDC1024 || Sc1024.ListCapacity != SLC1024) { ++SteadyAllocs48; }
             }
           }
+          // Mid-flood Exec 2 boundary: re-hit the active hot working set once per 1024 cold inserts.
+          if ((K & 1023ULL) == 1023ULL) {
+            for (uint64_t H = 0ULL; H < 512ULL; ++H) {
+              uint8_t HC[20]; MakeP16(H, HC);
+              ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+              if (SessTh.TryReuseByContentBlindDifferentPCView(
+                      MakeK1024(0x7d2800000000ULL + (K & ~1023ULL) + H * 0x1000ULL, HC, 20U, 0U, 64U, 0U, 448ULL), Sc1024, OM, RR, &PiePolicy)) {
+                if (Sc1024.Data.get() != SDP1024 || Sc1024.ListData.get() != SLP1024 ||
+                    Sc1024.DataCapacity != SDC1024 || Sc1024.ListCapacity != SLC1024) { ++SteadyAllocs48; }
+              }
+            }
+          }
         }
         T16.RestoreIRListView().GetHeader()->OriginalRIP = MainB[0] + 0x700U;
 
@@ -9247,8 +9259,11 @@ int main() {
         const uint64_t EvictCount = SessTh.CacheStats().Evictions;
         const uint64_t BloomRebuilds = SessTh.BloomRefreshCount();
 
-        std::printf("[AUDIT-W448-THRASH] sample_wasm_exact=%zu/5 post_miss_probes=%llu peak_mib=%.2f\n",
-                    SampleExact, static_cast<unsigned long long>(PostThrashMissProbes),
+        std::printf("[AUDIT-W448-THRASH] hot_kept=%zu/512 evicts=%llu bloom_rebuilds=%llu stale=%zu miss_allocs=%llu steady_allocs=%llu sample_wasm_exact=%zu/5 post_miss_probes=%llu peak_mib=%.2f\n",
+                    HotKept, static_cast<unsigned long long>(EvictCount),
+                    static_cast<unsigned long long>(BloomRebuilds), StaleHits,
+                    MissAllocs48, SteadyAllocs48, SampleExact,
+                    static_cast<unsigned long long>(PostThrashMissProbes),
                     static_cast<double>(PeakBytes) / (1024.0 * 1024.0));
         std::fflush(stdout);
         CHECK(HotKept >= 380U && EvictCount >= 2500ULL && BloomRebuilds >= 1ULL && BloomRebuilds <= 8ULL &&
