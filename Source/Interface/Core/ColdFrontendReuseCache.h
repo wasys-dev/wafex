@@ -46,6 +46,11 @@ struct ColdFrontendReuseKey {
 
   // Compile options affecting frontend decoding / IR semantics.
   uint32_t MaxInstructions {0};
+  // Opt-in SnapshotLimit isolation downgrade marker (Z3 W443): non-zero ONLY
+  // when SnapshotLimit lowered an entry from SnapshotLimitDowngradedFrom (e.g.
+  // 64) down to MaxInstructions (e.g. 1) for ind_call_rip_got / RMW / split-store.
+  // Explicit single-step entries MUST leave this 0 so they never match Max=64.
+  uint32_t SnapshotLimitDowngradedFrom {0};
   // Set true only after verifying Arch==X86_64 and all unkeyed frontend
   // inputs (!IsThumb, no LiveSpecGPRs, !Compat32, !HasTrapFlag,
   // !BLOCK_DEBUGGING, !SingleStepConfig, !GdbServer, !RFLAG_TF_RAW_LOC).
@@ -109,6 +114,7 @@ struct ColdFrontendReuseKeyView {
   uint32_t ProvenPage2SpanBytes {0};
 
   uint32_t MaxInstructions {0};
+  uint32_t SnapshotLimitDowngradedFrom {0};
   bool BudgetContextSafe {false};
   uint64_t BudgetMemoryPages {0};
   bool Compat32 {false};
@@ -143,6 +149,7 @@ struct ColdFrontendReuseKeyView {
   V.GuestBytesPtr = K.GuestBytes.data();
   V.GuestBytesSize = K.GuestBytes.size();
   V.MaxInstructions = K.MaxInstructions;
+  V.SnapshotLimitDowngradedFrom = K.SnapshotLimitDowngradedFrom;
   V.BudgetContextSafe = K.BudgetContextSafe;
   V.BudgetMemoryPages = K.BudgetMemoryPages;
   V.Compat32 = K.Compat32;
