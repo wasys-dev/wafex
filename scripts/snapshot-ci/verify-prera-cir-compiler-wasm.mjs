@@ -113,6 +113,10 @@ const STAT_REUSE_HITS = 5;
 const STAT_REUSE_REJECTS = 6;
 const STAT_REUSE_INVALIDATIONS = 7;
 const STAT_REUSE_SKIPPED_INELIGIBLE = 8;
+const STAT_COLD_IR_CACHE_HITS = 9;
+const STAT_EXACT_REPEAT_HITS = 10;
+const STAT_WASM_EMIT_COUNT = 11;
+const STAT_COLD_IR_GEN = 12;
 
 // Verified real x86-64 guest sequences:
 //   HIT:     mov %rdi, %rax; mov %rsi, %rcx; jmp +0x20 (v1 Pre-RA CIR3 hit, no flags)
@@ -506,6 +510,78 @@ try {
   assert(afterDirCall.needBranchPage !== undefined || (afterDirCall.block && WebAssembly.validate(afterDirCall.block)),
     "direct call rel32 fallback must either request branch page or emit valid Wasm");
   assert.equal(stat(STAT_REUSE_HITS), 0, "direct call rel32 must NOT hit 64-insn reuse");
+
+  // 4c. Same-machine-code 4x repeated BusyBox-style cold+warm compile-count report:
+  //     mode=0 (pure JIT OFF) vs mode=3 (Pre-RA + CIR3 payload cache + repeatable reuse ON).
+  const MEM_LOOP_CODE = Uint8Array.from([
+    0x48, 0x8b, 0x07, 0x48, 0x83, 0xc0, 0x08, 0x48, 0x89, 0x06, 0xc3,
+  ]);
+  const SAME_CODE_WORKLOAD = [
+    { pc: 0x601000n, code: HIT_CODE, count: 8, cold: true },
+    { pc: 0x601100n, code: XMM_HIT_CODE, count: 8, cold: true },
+    { pc: 0x601200n, code: DECLINE_CODE, count: 32, cold: true },
+    { pc: 0x601200n, code: DECLINE_CODE, count: 64, cold: false, mb: true, tc: true, bp: true },
+    { pc: 0x601300n, code: RET_IMM16_CODE, count: 32, cold: true },
+    { pc: 0x601300n, code: RET_IMM16_CODE, count: 64, cold: false, mb: true, tc: true, bp: true },
+    { pc: 0x601400n, code: IND_JMP_REG_CODE, count: 32, cold: true },
+    { pc: 0x601400n, code: IND_JMP_REG_CODE, count: 64, cold: false, mb: true, tc: true, bp: true },
+    { pc: 0x601500n, code: MEM_LOOP_CODE, count: 64, cold: false, mb: true, tc: true, bp: true },
+    { pc: 0x601600n, code: OPEN_DECLINE_CODE, count: 64, cold: false, mb: true, tc: true, bp: true },
+  ];
+  const runSameCode4x = (flags) => {
+    assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, flags), flags);
+    compiler.preRAColdControl(CTRL_RESET, 0n);
+    const t0 = performance.now();
+    for (let execIdx = 0; execIdx < 4; ++execIdx) {
+      for (const item of SAME_CODE_WORKLOAD) {
+        if (flags === 0n) {
+          // Pure JIT baseline: every distinct block/request compiles via JIT (no Pre-RA CIR3).
+          const out = compiler.compile(item.pc, item.code, item.count, 8192, {
+            multiblock: Boolean(item.mb),
+            tailChaining: Boolean(item.tc),
+            branchPage: Boolean(item.bp),
+          });
+          assert(out.block && out.block.byteLength > 0);
+        } else if (item.cold) {
+          const out = compiler.compile(item.pc, item.code, item.count, 8192, {
+            coldTrial: true, coldProbe: true, coldReadOnly: true,
+          });
+          assert(out.coldIR || out.coldDeclined);
+        } else {
+          const out = compiler.compile(item.pc, item.code, item.count, 8192, {
+            multiblock: Boolean(item.mb),
+            tailChaining: Boolean(item.tc),
+            branchPage: Boolean(item.bp),
+          });
+          assert(out.block && out.block.byteLength > 0);
+        }
+      }
+    }
+    const ms = performance.now() - t0;
+    return {
+      decode: stat(STAT_TOTAL_DECODES),
+      ra: stat(STAT_TOTAL_RA_RUNS),
+      preraHits: stat(STAT_PRERA_HITS),
+      coldIrGen: stat(STAT_COLD_IR_GEN),
+      coldIrCacheHits: stat(STAT_COLD_IR_CACHE_HITS),
+      exactRepeatHits: stat(STAT_EXACT_REPEAT_HITS),
+      reuseHits: stat(STAT_REUSE_HITS),
+      wasmEmit: stat(STAT_WASM_EMIT_COUNT),
+      ms,
+    };
+  };
+  const offReport = runSameCode4x(0n);
+  const onReport = runSameCode4x(3n);
+  assert(onReport.decode < offReport.decode, `expected on_decode (${onReport.decode}) < off_decode (${offReport.decode})`);
+  assert(onReport.ra < offReport.ra, `expected on_ra (${onReport.ra}) < off_ra (${offReport.ra})`);
+  assert(onReport.wasmEmit < offReport.wasmEmit, `expected on_wasm_emit (${onReport.wasmEmit}) < off_wasm_emit (${offReport.wasmEmit})`);
+  assert(onReport.coldIrCacheHits === 6, `expected 6 CIR3 payload cache hits (2 blocks x 3 repeats), got ${onReport.coldIrCacheHits}`);
+  assert(onReport.coldIrGen === 2, `expected 2 fresh CIR3 generations (HIT+XMM_HIT), got ${onReport.coldIrGen}`);
+  assert(onReport.exactRepeatHits > 0, `expected repeatable exact frontend hits > 0, got ${onReport.exactRepeatHits}`);
+  assert(onReport.reuseHits > 0, `expected reuse hits > 0, got ${onReport.reuseHits}`);
+  console.log(
+    `PASS [SAME_CODE_COMPILE_COUNTS] off_decode=${offReport.decode} off_ra=${offReport.ra} off_wasm_emit=${offReport.wasmEmit} off_ms=${offReport.ms.toFixed(1)} on_decode=${onReport.decode} on_ra=${onReport.ra} on_cold_ir_gen=${onReport.coldIrGen} on_cold_ir_cache_hits=${onReport.coldIrCacheHits} on_exact_repeat_hits=${onReport.exactRepeatHits} on_wasm_emit=${onReport.wasmEmit} on_ms=${onReport.ms.toFixed(1)}`
+  );
 
   // 5. Ordinary linked-JIT compile-time micro-benchmark (Pre-RA/reuse OFF).
   compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);

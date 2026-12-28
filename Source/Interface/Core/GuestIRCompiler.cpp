@@ -649,7 +649,7 @@ struct GuestIRCompiler::Impl {
       [[maybe_unused]] DirectCallSite* CallSite = nullptr,
       std::vector<uint8_t>* OutPreRAPayload = nullptr
 #if WAFEX_HAS_PRERA_CIR3_E2E
-      , const ColdFrontendReuseKey* ReuseStoreKeyTemplate = nullptr
+      , const ColdFrontendReuseKeyView* ReuseStoreKeyTemplate = nullptr
 #endif
   ) {
     if (OutDecodedBytes) {
@@ -1056,6 +1056,8 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
         Meta.VerifiedSnapshotReads = snapshot_get_reads();
         Meta.VerifiedMarkerCount = snapshot_get_markers();
+        if (isolated_rmw()) Meta.SnapshotMarkerFlags |= kSnapshotMarkerIsolatedRmw;
+        if (isolated_split_store()) Meta.SnapshotMarkerFlags |= kSnapshotMarkerIsolatedSplitStore;
 #else
         Meta.VerifiedSnapshotReads = 1u;
         Meta.VerifiedMarkerCount = OutDecodedInsns;
@@ -1087,16 +1089,47 @@ struct GuestIRCompiler::Impl {
             Meta.ProducerMaxInstructions = Region.MaxInstructions;
           }
         }
-        ColdFrontendReuseKey StoreKey = *ReuseStoreKeyTemplate;
-        StoreKey.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
-        StoreKey.EnableMultiblock = false;
-        StoreKey.MultiblockClosed = IsClosed;
-        StoreKey.CodePageEpoch = ReuseCodePageEpoch;
-        StoreKey.PageAuthFlags = ReusePageAuthFlags;
-        StoreKey.SessionId = ReuseSessionId;
+        ColdFrontendReuseKeyView StoreView = *ReuseStoreKeyTemplate;
+        StoreView.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+        StoreView.EnableMultiblock = false;
+        StoreView.MultiblockClosed = IsClosed;
+        StoreView.CodePageEpoch = ReuseCodePageEpoch;
+        StoreView.PageAuthFlags = ReusePageAuthFlags;
+        StoreView.SessionId = ReuseSessionId;
         if (ReuseSession != nullptr) {
-          (void)ReuseSession->RecordDeclinedColdProbe(StoreKey, *Generated.IRView, Meta);
+          (void)ReuseSession->RecordDeclinedColdProbeView(StoreView, *Generated.IRView, Meta);
         } else {
+          ColdFrontendReuseKey StoreKey {};
+          StoreKey.GuestArch = StoreView.GuestArch;
+          StoreKey.EntryPC = StoreView.EntryPC;
+          StoreKey.BasePC = StoreView.BasePC;
+          StoreKey.RegionCodeSize = StoreView.RegionCodeSize;
+          StoreKey.DecodedBytes = StoreView.DecodedBytes;
+          StoreKey.HasPage2 = StoreView.HasPage2;
+          StoreKey.Page2Base = StoreView.Page2Base;
+          StoreKey.Page2Size = StoreView.Page2Size;
+          if (StoreView.GuestBytesPtr && StoreView.GuestBytesSize > 0u) {
+            StoreKey.GuestBytes.assign(StoreView.GuestBytesPtr,
+                                       StoreView.GuestBytesPtr + StoreView.GuestBytesSize);
+          }
+          StoreKey.MaxInstructions = StoreView.MaxInstructions;
+          StoreKey.BudgetContextSafe = StoreView.BudgetContextSafe;
+          StoreKey.BudgetMemoryPages = StoreView.BudgetMemoryPages;
+          StoreKey.Compat32 = StoreView.Compat32;
+          StoreKey.EnableMultiblock = StoreView.EnableMultiblock;
+          StoreKey.MultiblockClosed = StoreView.MultiblockClosed;
+          StoreKey.EnableTailChaining = StoreView.EnableTailChaining;
+          StoreKey.HoistFastMemHelpers = StoreView.HoistFastMemHelpers;
+          StoreKey.ElideStraightlineBudgetCheck = StoreView.ElideStraightlineBudgetCheck;
+          StoreKey.InlineExternalTLB = StoreView.InlineExternalTLB;
+          StoreKey.ReadOnlyMemory = StoreView.ReadOnlyMemory;
+          StoreKey.TrapFlagOrSingleStep = StoreView.TrapFlagOrSingleStep;
+          StoreKey.AddressMode = StoreView.AddressMode;
+          StoreKey.DispatchMode = StoreView.DispatchMode;
+          StoreKey.RegionKind = StoreView.RegionKind;
+          StoreKey.CodePageEpoch = StoreView.CodePageEpoch;
+          StoreKey.PageAuthFlags = StoreView.PageAuthFlags;
+          StoreKey.SessionId = StoreView.SessionId;
           ColdFrontendArtifact Art {};
           if (CapturedIRListSnapshot::CaptureToArtifact(*Generated.IRView, Meta, Art)) {
             (void)ReuseCache->Store(StoreKey, Art);
@@ -1159,6 +1192,61 @@ struct GuestIRCompiler::Impl {
           // lowering a caller module that would be discarded on status 5.
           if (snapshot_try_request_branch_page(CallSite->Target)) return false;
         }
+      }
+#endif
+#if WAFEX_HAS_PRERA_CIR3_E2E
+      if (ReuseSession != nullptr && ReuseStoreKeyTemplate != nullptr && !ProbeCtx.Invoked &&
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+          snapshot_cold_destination() == nullptr && !snapshot_has_branch_page_request() &&
+#endif
+          ProvenSpan > 0u && ProvenSpan <= Region.CodeSize) {
+        ColdFrontendReuseKeyView ExactView = *ReuseStoreKeyTemplate;
+        ExactView.RegionKind = EnableMultiblock ? FrontendRegionKind::MultiBlockJIT
+                                                : FrontendRegionKind::SingleBlockJIT;
+        ExactView.EnableMultiblock = EnableMultiblock;
+        ExactView.CodePageEpoch = ReuseCodePageEpoch;
+        ExactView.PageAuthFlags = ReusePageAuthFlags;
+        ExactView.SessionId = ReuseSessionId;
+        ExactView.MultiblockClosed =
+            (!EnableMultiblock && !ExactView.HasPage2)
+                ? CapturedIRListSnapshot::IsIRViewMultiblockClosed(
+                      *Generated.IRView, Region.BasePC, Region.CodeSize, false)
+                : false;
+        const auto Spans = ComputeExactDecodedPageSpans(
+            Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize,
+            ExactView.HasPage2, ExactView.Page2Base, ExactView.Page2Size, false);
+        if (Spans.Sound) {
+          ExactView.ProvenPage1Offset = Spans.Page1Offset;
+          ExactView.ProvenPage1SpanBytes = Spans.Page1SpanBytes;
+          if (Spans.HasPage2) {
+            ExactView.ProvenPage2Offset = Spans.Page2Offset;
+            ExactView.ProvenPage2SpanBytes = Spans.Page2SpanBytes;
+          }
+        }
+        ColdFrontendSnapshotMeta ExactMeta {};
+        ExactMeta.DecodedInstructions = OutDecodedInsns;
+        ExactMeta.DecodedBytes = static_cast<uint32_t>(Region.CodeSize);
+        ExactMeta.ExactExceptionBoundaryPC = Region.EntryPC + ProvenSpan;
+        ExactMeta.PageAuthFlags = ReusePageAuthFlags;
+        ExactMeta.HasTrailingPartialInsn = false;
+        ExactMeta.CodePageEpoch = ReuseCodePageEpoch;
+        ExactMeta.SessionId = ReuseSessionId;
+        ExactMeta.MultiblockClosed = ExactView.MultiblockClosed;
+        if (CallSite != nullptr) {
+          ExactMeta.CallSiteInsns = CallSite->Instructions;
+          ExactMeta.CallSiteBytes = CallSite->Bytes;
+          ExactMeta.CallSiteTarget = CallSite->Target;
+        }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+        ExactMeta.VerifiedSnapshotReads = snapshot_get_reads();
+        ExactMeta.VerifiedMarkerCount = snapshot_get_markers();
+        if (isolated_rmw()) ExactMeta.SnapshotMarkerFlags |= kSnapshotMarkerIsolatedRmw;
+        if (isolated_split_store()) ExactMeta.SnapshotMarkerFlags |= kSnapshotMarkerIsolatedSplitStore;
+#else
+        ExactMeta.VerifiedSnapshotReads = 1u;
+        ExactMeta.VerifiedMarkerCount = OutDecodedInsns;
+#endif
+        (void)ReuseSession->RecordExactFrontendView(ExactView, *Generated.IRView, ExactMeta);
       }
 #endif
       if (Prof) {
@@ -1772,26 +1860,38 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     Impl_->PreRAProbeUserData = &BuiltinCtx;
   }
 
-  // Exact-match reuse key template (shared by producer store and consumer lookup).
-  ColdFrontendReuseKey ReuseKey {};
+  // Zero-copy exact-match reuse key view (shared by producer store and consumer lookup).
+  ColdFrontendReuseKeyView ReuseView {};
   const bool CanUseReuse =
       (Impl_->ReuseSession != nullptr || Impl_->ReuseCache != nullptr) &&
       Code != nullptr && CodeSize > 0 &&
       CodeSize <= UINT32_MAX && Arch == FEXCore::GuestArch::X86_64;
   if (CanUseReuse) {
-    ReuseKey.GuestArch = static_cast<uint8_t>(Arch);
-    ReuseKey.EntryPC = EntryPC;
-    ReuseKey.BasePC = BasePC;
-    ReuseKey.RegionCodeSize = static_cast<uint32_t>(CodeSize);
-    ReuseKey.DecodedBytes = static_cast<uint32_t>(CodeSize);
-    ReuseKey.HasPage2 = false;
-    ReuseKey.Page2Base = 0u;
-    ReuseKey.Page2Size = 0u;
-    ReuseKey.GuestBytes.assign(Code, Code + CodeSize);
-    ReuseKey.MaxInstructions = MaxInstructions;
+    ReuseView.GuestArch = static_cast<uint8_t>(Arch);
+    ReuseView.EntryPC = EntryPC;
+    ReuseView.BasePC = BasePC;
+    ReuseView.RegionCodeSize = static_cast<uint32_t>(CodeSize);
+    ReuseView.DecodedBytes = static_cast<uint32_t>(CodeSize);
+    ReuseView.HasPage2 = false;
+    ReuseView.Page2Base = 0u;
+    ReuseView.Page2Size = 0u;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    uint64_t P2Base = 0;
+    size_t P2Size = 0;
+    if (snapshot_branch_page_allowed() && snapshot_get_page2(&P2Base, &P2Size)) {
+      ReuseView.HasPage2 = true;
+      ReuseView.Page2Base = P2Base;
+      ReuseView.Page2Size = static_cast<uint32_t>(P2Size);
+      ReuseView.Page2BytesPtr = snapshot_get_page2_ptr();
+      ReuseView.Page2BytesSize = P2Size;
+    }
+#endif
+    ReuseView.GuestBytesPtr = Code;
+    ReuseView.GuestBytesSize = CodeSize;
+    ReuseView.MaxInstructions = MaxInstructions;
     // Independent producer & consumer safety gate for the narrow 32 -> 64
     // budget exception (no speculative GPRs, alternate ISA, TF, or debugger).
-    ReuseKey.BudgetContextSafe =
+    ReuseView.BudgetContextSafe =
         !IsThumb && LiveSpecGPRs.empty() && !Compat32 &&
         !Impl_->PreRACir3Mode.HasTrapFlag &&
         !FEXCore::Context::BLOCK_DEBUGGING &&
@@ -1799,38 +1899,74 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         !Impl_->CtxImpl->Config.GdbServer() &&
         Impl_->Thread && Impl_->Thread->CurrentFrame &&
         !Impl_->Thread->CurrentFrame->State.flags[FEXCore::X86State::RFLAG_TF_RAW_LOC];
-    ReuseKey.BudgetMemoryPages = MemoryPages;
-    ReuseKey.Compat32 = Compat32;
-    ReuseKey.EnableMultiblock = EnableMultiblock;
-    ReuseKey.EnableTailChaining = EnableTailChaining;
-    ReuseKey.HoistFastMemHelpers = HoistFastMemHelpers;
-    ReuseKey.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck;
-    ReuseKey.InlineExternalTLB = InlineExternalTLB;
-    ReuseKey.ReadOnlyMemory = Impl_->PreRACir3Mode.ReadOnlyMemory;
-    ReuseKey.TrapFlagOrSingleStep = Impl_->PreRACir3Mode.HasTrapFlag;
-    ReuseKey.AddressMode = static_cast<uint8_t>(AddressMode);
-    ReuseKey.DispatchMode = 0u;
-    ReuseKey.RegionKind = EnableMultiblock ? FrontendRegionKind::MultiBlockJIT
+    ReuseView.BudgetMemoryPages = MemoryPages;
+    ReuseView.Compat32 = Compat32;
+    ReuseView.EnableMultiblock = EnableMultiblock;
+    ReuseView.EnableTailChaining = EnableTailChaining;
+    ReuseView.HoistFastMemHelpers = HoistFastMemHelpers;
+    ReuseView.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck;
+    ReuseView.InlineExternalTLB = InlineExternalTLB;
+    ReuseView.ReadOnlyMemory = Impl_->PreRACir3Mode.ReadOnlyMemory;
+    ReuseView.TrapFlagOrSingleStep = Impl_->PreRACir3Mode.HasTrapFlag;
+    ReuseView.AddressMode = static_cast<uint8_t>(AddressMode);
+    ReuseView.DispatchMode = 0u;
+    ReuseView.RegionKind = EnableMultiblock ? FrontendRegionKind::MultiBlockJIT
                                            : FrontendRegionKind::SingleBlockJIT;
-    ReuseKey.CodePageEpoch = Impl_->ReuseCodePageEpoch;
-    ReuseKey.PageAuthFlags = Impl_->ReusePageAuthFlags;
-    ReuseKey.SessionId = Impl_->ReuseSessionId;
+    ReuseView.CodePageEpoch = Impl_->ReuseCodePageEpoch;
+    ReuseView.PageAuthFlags = Impl_->ReusePageAuthFlags;
+    ReuseView.SessionId = Impl_->ReuseSessionId;
   }
 
   bool ReusedFromCache = false;
   if (CanUseReuse && !Impl_->PreRACir3Mode.Enabled && AutoGuard.ImplPtr == nullptr &&
       Impl_->PreRAProbe == nullptr) {
     CapturedIRListSnapshot Snap {};
+    std::optional<FEXCore::IR::IRListView> RepeatableView {};
     ColdFrontendSnapshotMeta OutMeta {};
     ReuseRejectReason Reason = ReuseRejectReason::None;
     bool GotSnap = false;
+    bool GotRepeatable = false;
     if (Impl_->ReuseSession != nullptr) {
-      GotSnap = Impl_->ReuseSession->TryConsumeCommonFrontendForJitFallback(
-          ReuseKey, Snap, OutMeta, Reason);
+      if (Impl_->ReuseSession->MayContainEntryPC(EntryPC)) {
+        GotRepeatable = Impl_->ReuseSession->TryReuseExactRepeatableView(
+            ReuseView, RepeatableView, OutMeta, Reason);
+        if (!GotRepeatable) {
+          GotRepeatable = Impl_->ReuseSession->TryReuseCommonFrontendRepeatableView(
+              ReuseView, RepeatableView, OutMeta, Reason);
+        }
+      }
     } else {
+      ColdFrontendReuseKey LegacyKey {};
+      LegacyKey.GuestArch = ReuseView.GuestArch;
+      LegacyKey.EntryPC = ReuseView.EntryPC;
+      LegacyKey.BasePC = ReuseView.BasePC;
+      LegacyKey.RegionCodeSize = ReuseView.RegionCodeSize;
+      LegacyKey.DecodedBytes = ReuseView.DecodedBytes;
+      LegacyKey.HasPage2 = ReuseView.HasPage2;
+      LegacyKey.Page2Base = ReuseView.Page2Base;
+      LegacyKey.Page2Size = ReuseView.Page2Size;
+      LegacyKey.GuestBytes.assign(Code, Code + CodeSize);
+      LegacyKey.MaxInstructions = ReuseView.MaxInstructions;
+      LegacyKey.BudgetContextSafe = ReuseView.BudgetContextSafe;
+      LegacyKey.BudgetMemoryPages = ReuseView.BudgetMemoryPages;
+      LegacyKey.Compat32 = ReuseView.Compat32;
+      LegacyKey.EnableMultiblock = ReuseView.EnableMultiblock;
+      LegacyKey.EnableTailChaining = ReuseView.EnableTailChaining;
+      LegacyKey.HoistFastMemHelpers = ReuseView.HoistFastMemHelpers;
+      LegacyKey.ElideStraightlineBudgetCheck = ReuseView.ElideStraightlineBudgetCheck;
+      LegacyKey.InlineExternalTLB = ReuseView.InlineExternalTLB;
+      LegacyKey.ReadOnlyMemory = ReuseView.ReadOnlyMemory;
+      LegacyKey.TrapFlagOrSingleStep = ReuseView.TrapFlagOrSingleStep;
+      LegacyKey.AddressMode = ReuseView.AddressMode;
+      LegacyKey.DispatchMode = ReuseView.DispatchMode;
+      LegacyKey.RegionKind = ReuseView.RegionKind;
+      LegacyKey.CodePageEpoch = ReuseView.CodePageEpoch;
+      LegacyKey.PageAuthFlags = ReuseView.PageAuthFlags;
+      LegacyKey.SessionId = ReuseView.SessionId;
       ColdFrontendArtifact CachedArt {};
-      if (Impl_->ReuseCache->TakeCommonFrontend(ReuseKey, CachedArt, Reason)) {
+      if (Impl_->ReuseCache->TakeCommonFrontend(LegacyKey, CachedArt, Reason)) {
         GotSnap = CapturedIRListSnapshot::RestoreFromArtifact(CachedArt, Snap);
+        OutMeta.DecodedInstructions = Snap.DecodedInstructions;
         OutMeta.ExactExceptionBoundaryPC = Snap.ExactExceptionBoundaryPC;
         OutMeta.VerifiedSnapshotReads = Snap.VerifiedSnapshotReads;
         OutMeta.VerifiedMarkerCount = Snap.VerifiedMarkerCount;
@@ -1838,11 +1974,15 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       }
     }
     const uint32_t ExactDecodedBytes =
-        (GotSnap && OutMeta.ExactExceptionBoundaryPC > EntryPC &&
+        ((GotRepeatable || GotSnap) && OutMeta.ExactExceptionBoundaryPC > EntryPC &&
          OutMeta.ExactExceptionBoundaryPC - EntryPC <= CodeSize)
             ? static_cast<uint32_t>(OutMeta.ExactExceptionBoundaryPC - EntryPC)
             : 0u;
-    if (GotSnap && Snap.WasPostRA && ExactDecodedBytes > 0u) {
+    const bool ViewPostRA = GotRepeatable
+        ? (RepeatableView.has_value() && RepeatableView->PostRA())
+        : (GotSnap && Snap.WasPostRA);
+    const uint32_t ViewInsns = GotRepeatable ? OutMeta.DecodedInstructions : Snap.DecodedInstructions;
+    if (ViewPostRA && ExactDecodedBytes > 0u) {
       bool BoundSnapshot = true;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       BoundSnapshot = bind_snapshot(BasePC, Code, CodeSize);
@@ -1850,14 +1990,23 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         reset_snapshot_markers();
         set_snapshot_marker_base(EntryPC);
         set_snapshot_decoded_end(ExactDecodedBytes);
+        set_isolated_rmw((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0u);
+        set_isolated_split_store((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0u);
+      }
+      if (BoundSnapshot && OutMeta.CallSiteInsns != 0u && EnableMultiblock &&
+          EnableTailChaining && memory_snapshot() && snapshot_branch_page_allowed()) {
+        CallSite = {OutMeta.CallSiteInsns, OutMeta.CallSiteBytes, OutMeta.CallSiteTarget};
+        if (snapshot_try_request_branch_page(CallSite.Target)) {
+          return Result;
+        }
       }
 #endif
       if (BoundSnapshot) {
-        auto RestoredView = Snap.RestoreIRListView();
+        auto RestoredView = GotRepeatable ? *RepeatableView : Snap.RestoreIRListView();
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-        CollectIRTelemetry(RestoredView, Result.Telemetry, true, Snap.DecodedInstructions, true);
+        CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, true);
 #else
-        CollectIRTelemetry(RestoredView, Result.Telemetry, true, Snap.DecodedInstructions, false);
+        CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, false);
 #endif
         auto BlockImports = Imports;
         if (Impl_->Thread && Impl_->Thread->CurrentFrame) {
@@ -1866,7 +2015,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         Compilation = FEXCore::CPU::CompileWasm64IR(
             RestoredView, EntryPC, false, std::nullopt, BlockImports,
             FEXCore::IR::OpSize::i64Bit);
-        Result.DecodedInstructions = Snap.DecodedInstructions;
+        Result.DecodedInstructions = ViewInsns;
         Result.DecodedBytes = ExactDecodedBytes;
         Result.Telemetry.PostRA = true;
         Result.Telemetry.ReusedFrontendIR = true;
@@ -1886,7 +2035,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
             EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
             EnableTailChaining ? &CallSite : nullptr,
             Impl_->PreRAProbe != nullptr ? &PreRAPayload : nullptr,
-            CanUseReuse ? &ReuseKey : nullptr)) {
+            CanUseReuse ? &ReuseView : nullptr)) {
       return Result;
     }
     if (!BuiltinCtx.RejectReason.empty()) {

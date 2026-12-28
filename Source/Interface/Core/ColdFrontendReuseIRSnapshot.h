@@ -5,16 +5,52 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <list>
 #include <memory>
 #include <new>
+#include <optional>
 #include <vector>
 
+namespace FEXCore::Frontend {
+class Decoder;
+}
 namespace FEXCore::IR {
 class IRListView;
 }
 
 namespace Wafex::GuestIR {
+
+// Exact tight [Offset, Offset + SpanBytes) decoded guest byte bounds relative
+// to Page1BasePC and Page2BasePC. Handles backward branches before EntryPC on
+// Page1 and arbitrary mid-page targets on Page2.
+struct ExactDecodedPageSpans {
+  bool Sound {false};
+  uint32_t Page1Offset {0};
+  uint32_t Page1SpanBytes {0};
+  bool HasPage2 {false};
+  uint32_t Page2Offset {0};
+  uint32_t Page2SpanBytes {0};
+};
+
+// Fail-closed helper computing tight [Offset, Span) across ALL decoded blocks
+// in Decoder->GetDecodedBlockInfo(). On any error (null, empty blocks,
+// BlockStatus != SUCCESS, Size == 0, HasTrailingPartialInsn, overflow, overlap,
+// block or CodePage outside Page1/Page2), fails closed returning Sound=false
+// with full [0, Page1Size) / [0, Page2Size).
+[[nodiscard]] ExactDecodedPageSpans ComputeExactDecodedPageSpans(
+    const FEXCore::Frontend::Decoder* Decoder,
+    uint64_t Page1BasePC,
+    size_t Page1Size,
+    bool HasPage2,
+    uint64_t Page2BasePC,
+    size_t Page2Size,
+    bool HasTrailingPartialInsn = false) noexcept;
+
+// Bitfield flags for ColdFrontendSnapshotMeta::SnapshotMarkerFlags preserving
+// SnapshotLimit isolation markers (e.g., isolated_rmw / isolated_split_store)
+// across cached hits so callers never silently drop isolation semantics.
+inline constexpr uint32_t kSnapshotMarkerNone = 0U;
+inline constexpr uint32_t kSnapshotMarkerIsolatedRmw = 1U << 0;
+inline constexpr uint32_t kSnapshotMarkerIsolatedSplitStore = 1U << 1;
 
 struct ColdFrontendSnapshotMeta {
   uint32_t DecodedInstructions {0};
@@ -30,6 +66,13 @@ struct ColdFrontendSnapshotMeta {
   // Nonzero (32) only when decoder proved a complete closed 32-insn probe
   // with a terminal exit (Return or indirect dynamic jump).
   uint32_t ProducerMaxInstructions {0};
+  // Optional DirectCallSite metadata preserved across exact MultiBlockJIT hits
+  // (all 0 when absent; avoids re-scanning Thread->FrontendDecoder).
+  uint32_t CallSiteInsns {0};
+  uint32_t CallSiteBytes {0};
+  uint64_t CallSiteTarget {0};
+  // Optional SnapshotLimit isolation markers (kSnapshotMarker* bitfield).
+  uint32_t SnapshotMarkerFlags {kSnapshotMarkerNone};
 };
 
 // Deep-copy, arena-independent snapshot of a FEXCore::IR::IRListView.
@@ -58,6 +101,30 @@ struct CapturedIRListSnapshot {
   AlignedBuffer ListData {};
   size_t ListSize {0};
   size_t ListCapacity {0};
+  // Optional single contiguous 16-byte-aligned slot buffer holding
+  // [Page1GuestBytes | Page2GuestBytes | pad16 | IRData | pad16 | IRList]
+  // (1 allocation instead of 3-4).
+  AlignedBuffer CompactStorage {};
+  size_t CompactCapacity {0};
+  size_t CompactUsedBytes {0};
+  size_t GuestBytesSize {0};
+  size_t Page2BytesSize {0};
+  size_t DataOffset {0};
+  size_t ListOffset {0};
+
+  [[nodiscard]] const uint8_t* DataPtr() const noexcept {
+    return CompactStorage ? (CompactStorage.get() + DataOffset) : Data.get();
+  }
+  [[nodiscard]] const uint8_t* ListPtr() const noexcept {
+    return CompactStorage ? (CompactStorage.get() + ListOffset) : ListData.get();
+  }
+  [[nodiscard]] const uint8_t* GuestBytesPtr() const noexcept {
+    return CompactStorage ? CompactStorage.get() : nullptr;
+  }
+  [[nodiscard]] const uint8_t* Page2BytesPtr() const noexcept {
+    return (CompactStorage && Page2BytesSize > 0U)
+        ? (CompactStorage.get() + GuestBytesSize) : nullptr;
+  }
 
   bool WasPostRA {false};
   uint32_t DecodedInstructions {0};
@@ -71,6 +138,10 @@ struct CapturedIRListSnapshot {
   uint32_t VerifiedMarkerCount {0};
   bool MultiblockClosed {false};
   uint32_t ProducerMaxInstructions {0};
+  uint32_t CallSiteInsns {0};
+  uint32_t CallSiteBytes {0};
+  uint64_t CallSiteTarget {0};
+  uint32_t SnapshotMarkerFlags {kSnapshotMarkerNone};
 
   [[nodiscard]] bool IsValid() const noexcept;
 
@@ -96,6 +167,23 @@ struct CapturedIRListSnapshot {
                                                   const ColdFrontendSnapshotMeta& Meta,
                                                   CapturedIRListSnapshot& OutSnapshot);
 
+  // Single-allocation compact capture into OutSnapshot.CompactStorage:
+  // [Page1GuestBytes | Page2GuestBytes | pad16 | IRData | pad16 | IRList]
+  // (reuses capacity on recycle).
+  [[nodiscard]] static bool CaptureIRListViewCompactInto(const FEXCore::IR::IRListView& IRView,
+                                                         const ColdFrontendSnapshotMeta& Meta,
+                                                         const uint8_t* GuestBytesPtr,
+                                                         size_t GuestBytesLen,
+                                                         CapturedIRListSnapshot& OutSnapshot);
+  [[nodiscard]] static bool CaptureIRListViewCompactWithPage2Into(
+      const FEXCore::IR::IRListView& IRView,
+      const ColdFrontendSnapshotMeta& Meta,
+      const uint8_t* Page1BytesPtr,
+      size_t Page1BytesLen,
+      const uint8_t* Page2BytesPtr,
+      size_t Page2BytesLen,
+      CapturedIRListSnapshot& OutSnapshot);
+
   // Convenience helpers bridging directly to ColdFrontendArtifact.
   [[nodiscard]] static bool CaptureToArtifact(const FEXCore::IR::IRListView& IRView,
                                               const ColdFrontendSnapshotMeta& Meta,
@@ -103,13 +191,27 @@ struct CapturedIRListSnapshot {
   [[nodiscard]] static bool RestoreFromArtifact(const ColdFrontendArtifact& Artifact,
                                                 CapturedIRListSnapshot& OutSnapshot);
 
+  // Single-pass fused tail-first classifier returning both reuse predicates.
+  // Rejects multi-block (BlockCount != 1) and non-terminal tail ops in O(1)
+  // before scanning the block body.
+  struct ClosedBlockClassification {
+    bool MultiblockClosed {false};
+    bool TerminalExitForBudgetProof {false};
+  };
+  [[nodiscard]] static ClosedBlockClassification ClassifyClosedBlockForReuse(
+      const FEXCore::IR::IRListView& IRView,
+      uint64_t BasePC,
+      size_t CodeSize,
+      bool HasPage2) noexcept;
+
   // Strictly fail-closed check authorizing cross-mode common-frontend reuse
   // from a single-block cold probe into MultiBlockJIT. Returns true ONLY
   // when !HasPage2, CodeSize > 0, BlockCount == 1, no OP_CONDJUMP/OP_JUMP,
   // no out-of-range/OP_DUMMY opcode, no OP_SYSCALL/OP_WASMSYSCALL, non-empty
-  // block, and the single exit is Return or a truly indirect dynamic jump/call
-  // (rejects all numeric direct jumps/calls because FEX multiblock lowers
-  // direct branches differently and FindDirectCall only matches 0xe8).
+  // block, and the single exit is Return or a truly indirect dynamic jump
+  // (rejects ALL calls including indirect CALL because FEX multiblock decodes
+  // the fallthrough continuation block after CALL; rejects all numeric direct
+  // jumps and syscalls).
   [[nodiscard]] static bool IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
                                                      uint64_t BasePC,
                                                      size_t CodeSize,
@@ -118,8 +220,8 @@ struct CapturedIRListSnapshot {
   // Stronger check required to stamp ProducerMaxInstructions=32 for the
   // narrow 32 -> 64 budget equivalence proof: single block, no CONDJUMP/JUMP,
   // no OP_DUMMY, and single OP_EXITFUNCTION that is Return or truly indirect
-  // dynamic jump/call (CallReturnBlock invalid; rejects direct 0xe8 calls,
-  // numeric jumps, syscalls, and fallthrough).
+  // dynamic jump (BranchHint::None only; strictly rejects ALL BranchHint::Call
+  // exits including indirect calls, numeric jumps, syscalls, and fallthrough).
   [[nodiscard]] static bool IsTerminalExitForBudgetProof(
       const FEXCore::IR::IRListView& IRView) noexcept;
 };
@@ -132,6 +234,9 @@ struct ColdProbeFallbackStats {
   uint64_t ConsumerMisses {0};
   uint64_t ConsumerRejects {0};
   uint64_t Invalidations {0};
+  uint64_t ExactRepeatableStores {0};
+  uint64_t ExactRepeatableHits {0};
+  uint64_t CommonFrontendRepeatableHits {0};
 };
 
 // Producer/consumer helper coupling ColdFrontendReuseCache with deep-copied
@@ -139,12 +244,25 @@ struct ColdProbeFallbackStats {
 class ColdProbeFallbackReuseSession {
 public:
   explicit ColdProbeFallbackReuseSession(
-      size_t MaxEntries = ColdFrontendReuseCache::kDefaultMaxEntries) noexcept;
+      size_t MaxEntries = ColdFrontendReuseCache::kDefaultMaxEntries,
+      size_t MaxTotalBytes = ColdFrontendReuseCache::kDefaultMaxTotalBytes) noexcept;
 
   // Producer: record a declined SingleBlockColdProbe IRListView for immediate
   // compatible SingleBlockJIT fallback. Strictly rejects non-SingleBlockColdProbe
   // keys, EnableMultiblock==true, metadata drift, or malformed/oversized IR.
   bool RecordDeclinedColdProbe(const ColdFrontendReuseKey& Key,
+                               const FEXCore::IR::IRListView& IRView,
+                               const ColdFrontendSnapshotMeta& Meta);
+  // Zero-copy producer path: rejects ineligible probes before ANY GuestBytes
+  // allocation, copy, or hash (copies directly into recycled slot on accept).
+  bool RecordDeclinedColdProbeView(const ColdFrontendReuseKeyView& Key,
+                                   const FEXCore::IR::IRListView& IRView,
+                                   const ColdFrontendSnapshotMeta& Meta);
+
+  // Exact-mode repeatable storage (supports MultiBlockJIT with loops, jcc,
+  // call rel32, and HasPage2=true with full Page2 byte validation & DirectCallSite
+  // metadata). Strictly isolates MultiBlockJIT from SingleBlockColdProbe/JIT.
+  bool RecordExactFrontendView(const ColdFrontendReuseKeyView& Key,
                                const FEXCore::IR::IRListView& IRView,
                                const ColdFrontendSnapshotMeta& Meta);
 
@@ -164,6 +282,38 @@ public:
       ColdFrontendSnapshotMeta& OutMeta,
       ReuseRejectReason& OutReason);
 
+  // Zero-copy span-based consumer lookup (zero GuestBytes alloc/copy/hash on miss).
+  [[nodiscard]] bool LookupAndTakeView(const ColdFrontendReuseKeyView& QueryKey,
+                                       CapturedIRListSnapshot& OutSnapshot,
+                                       ColdFrontendSnapshotMeta& OutMeta,
+                                       ReuseRejectReason& OutReason,
+                                       bool AllowCommonFrontend = false);
+  [[nodiscard]] bool TryConsumeCommonFrontendForJitFallbackView(
+      const ColdFrontendReuseKeyView& QueryKey,
+      CapturedIRListSnapshot& OutSnapshot,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason);
+
+  // Repeatable non-destructive cross-exec reuse APIs: keep the immutable
+  // snapshot cached (ZERO re-capture on 2nd/3rd/4th exec), promote to MRU,
+  // increment Hits, and enforce full key/epoch/auth/bytes/BudgetProof guards.
+  // Returned view/pointer remains valid until the next mutating session call.
+  [[nodiscard]] const CapturedIRListSnapshot* LookupReusableSnapshotView(
+      const ColdFrontendReuseKeyView& QueryKey,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason,
+      bool AllowCommonFrontend = false) noexcept;
+  [[nodiscard]] bool TryReuseCommonFrontendRepeatableView(
+      const ColdFrontendReuseKeyView& QueryKey,
+      std::optional<FEXCore::IR::IRListView>& OutView,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason);
+  [[nodiscard]] bool TryReuseExactRepeatableView(
+      const ColdFrontendReuseKeyView& QueryKey,
+      std::optional<FEXCore::IR::IRListView>& OutView,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason);
+
   size_t InvalidateAll() noexcept;
   size_t InvalidateByPC(uint64_t PC) noexcept;
   size_t InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept;
@@ -175,41 +325,99 @@ public:
   // allocation, or LRU eviction (default false preserves all existing callers).
   void SetStoreOnlyBudgetProofEligible(bool Enabled) noexcept { StoreOnlyBudgetProofEligible_ = Enabled; }
   [[nodiscard]] bool StoreOnlyBudgetProofEligible() const noexcept { return StoreOnlyBudgetProofEligible_; }
+  void SetMaxTotalBytes(size_t MaxBytes) noexcept { MaxTotalBytes_ = MaxBytes; }
+  [[nodiscard]] size_t MaxTotalBytes() const noexcept { return MaxTotalBytes_; }
+  void SetMaxSingleEntryBytes(size_t MaxBytes) noexcept { MaxSingleEntryBytes_ = MaxBytes; }
+  [[nodiscard]] size_t MaxSingleEntryBytes() const noexcept { return MaxSingleEntryBytes_; }
+  [[nodiscard]] size_t TotalStorageBytes() const noexcept { return TotalStorageBytes_; }
 
   [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
   [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
-  // O(1) zero-hash PC filter for non-matching JIT lookups (never false-negative).
-  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
-  [[nodiscard]] size_t Size() const noexcept { return Entries_.size(); }
+  // Inline O(1) 3-instruction pre-filter so callers skip ALL key construction,
+  // GuestBytes copy, and hashing on non-reused JIT compiles (never false-negative).
+  [[nodiscard]] bool MayContainEntryPC(uint64_t EntryPC) const noexcept {
+    if (ActiveCount_ == 0U) {
+      return false;
+    }
+    const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
+    return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+  }
+  // O(1) zero-hash PC and 4 KiB page filters (never false-negative).
+  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
+    return MayContainEntryPC(EntryPC);
+  }
+  [[nodiscard]] bool HasEntryOnPage(uint64_t Address) const noexcept;
+  [[nodiscard]] size_t IndexTableSize() const noexcept { return PcIndex_.size(); }
+  [[nodiscard]] size_t Size() const noexcept { return ActiveCount_; }
+  [[nodiscard]] size_t SlotStorageSize() const noexcept { return Slots_.size(); }
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
 
 private:
+  static constexpr uint32_t kInvalidSlotIdx = 0xFFFFFFFFU;
   struct DirectSlot {
     ColdFrontendReuseKey Key {};
     ColdFrontendArtifact MetaView {}; // Metadata only (Payload stays empty).
     CapturedIRListSnapshot Snapshot {};
   };
-  using SlotList = std::list<DirectSlot>;
+  struct SlotNode {
+    uint32_t Prev {kInvalidSlotIdx};
+    uint32_t Next {kInvalidSlotIdx};
+    bool Active {false};
+    uint8_t ReuseToken {0}; // Saturating second-chance token (0 for one-shot stores).
+    bool Page1SpanSliced {false};
+    bool Page2SpanSliced {false};
+    uint32_t Page1SpanOffset {0};
+    uint32_t Page2SpanOffset {0};
+    uint64_t BytesHash {0};
+    uint64_t Page2BytesHash {0};
+    DirectSlot Data {};
+  };
+  static constexpr uint32_t kMaxEvictScan = 4U;
+  static constexpr uint8_t kMaxReuseToken = 4U;
 
   void RecordReject(ReuseRejectReason Reason) noexcept;
   void SetPcBloomBit(uint64_t EntryPC) noexcept;
-  void RebuildPcBloom() noexcept;
-  void ClearAndRecycleNoBloom(SlotList::iterator It) noexcept;
-  void ClearAndRecycle(SlotList::iterator It) noexcept;
-  SlotList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
-                                             ReuseRejectReason& OutReason,
-                                             bool AllowCommonFrontend) const noexcept;
-  [[nodiscard]] bool TryConsumeImpl(const ColdFrontendReuseKey& QueryKey,
+  void SetPageBloomForRange(uint64_t Base, uint64_t Size) noexcept;
+  void SetPageBloomForKey(const ColdFrontendReuseKey& Key) noexcept;
+  [[nodiscard]] bool PageRangeMayHit(uint64_t Base, uint64_t Size) const noexcept;
+  void RebuildFilters() noexcept;
+  void RebuildIndex() noexcept;
+  void EnsureIndexCapacity();
+  void IndexInsert(uint32_t SlotIdx) noexcept;
+  void IndexErase(uint32_t SlotIdx, uint64_t OldEntryPC) noexcept;
+  void UnlinkActive(uint32_t Idx) noexcept;
+  void PushFrontActive(uint32_t Idx) noexcept;
+  void MoveToFront(uint32_t Idx) noexcept;
+  uint32_t SelectEvictionVictim(uint32_t ExcludeIdx = kInvalidSlotIdx) noexcept;
+  void ClearAndRecycleNoRebuild(uint32_t Idx) noexcept;
+  void ClearAndRecycle(uint32_t Idx, uint64_t OldEntryPC) noexcept;
+  uint32_t FindBestCandidate(const ColdFrontendReuseKeyView& Query,
+                             ReuseRejectReason& OutReason,
+                             bool AllowCommonFrontend) const noexcept;
+  [[nodiscard]] bool RecordExactFrontendViewImpl(const ColdFrontendReuseKeyView& Key,
+                                                 const FEXCore::IR::IRListView& IRView,
+                                                 const ColdFrontendSnapshotMeta& Meta,
+                                                 bool IsExactStore);
+  [[nodiscard]] bool TryConsumeImpl(const ColdFrontendReuseKeyView& QueryKey,
                                     bool AllowCommonFrontend,
                                     CapturedIRListSnapshot& OutSnapshot,
                                     ColdFrontendSnapshotMeta& OutMeta,
                                     ReuseRejectReason& OutReason);
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
+  size_t MaxTotalBytes_ {ColdFrontendReuseCache::kDefaultMaxTotalBytes};
+  size_t MaxSingleEntryBytes_ {ColdFrontendReuseCache::kDefaultMaxSingleEntryBytes};
+  size_t TotalStorageBytes_ {0};
   bool StoreOnlyBudgetProofEligible_ {false};
-  uint64_t PcBloom_[32] {}; // 2048-bit PC bloom filter (keeps FP low at 512 entries).
-  SlotList Entries_ {};   // Front = MRU, Back = LRU (zero serialize/deserialize).
-  SlotList FreeSlots_ {}; // Recycled slots preserving buffer capacities.
+  uint64_t PcBloom_[64] {};          // 4096-bit PC bloom filter.
+  uint64_t PageBloom_[4] {};         // 256-bit 4 KiB page bloom filter.
+  bool PageBloomSaturated_ {false};
+  std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).
+  std::vector<uint32_t> PcIndex_ {}; // Flat power-of-2 open-addressed EntryPC index.
+  uint32_t Head_ {kInvalidSlotIdx};  // MRU
+  uint32_t Tail_ {kInvalidSlotIdx};  // LRU
+  uint32_t FreeHead_ {kInvalidSlotIdx};
+  size_t ActiveCount_ {0};
   ColdFrontendReuseStats CacheStats_ {};
   ColdProbeFallbackStats SessionStats_ {};
 };

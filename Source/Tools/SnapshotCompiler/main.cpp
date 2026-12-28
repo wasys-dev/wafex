@@ -330,9 +330,121 @@ static uint64_t pre_ra_export_hits = 0u;
 static uint64_t pre_ra_export_declines = 0u;
 static uint64_t pre_ra_total_ra_runs = 0u;
 static uint64_t pre_ra_total_frontend_decodes = 0u;
+static uint64_t pre_ra_cold_ir_gen = 0u;
+static uint64_t pre_ra_cold_ir_cache_hits = 0u;
+static uint64_t pre_ra_wasm_module_emit_count = 0u;
 static uint64_t pre_ra_session_id = 1u;
 static Wafex::GuestIR::ColdProbeFallbackReuseSession pre_ra_reuse_session;
 static Wafex::GuestIR::ColdProbeFallbackStats pre_ra_stats_base {};
+struct ColdIRCacheEntry {
+  uint64_t EntryPC {0};
+  uint32_t DecodedBytes {0};
+  uint64_t CodePageEpoch {0};
+  uint64_t PageAuthFlags {0};
+  uint32_t MaxInstructions {0};
+  uint32_t Isa {0};
+  uint32_t AddrMode {0};
+  uint32_t Mode {0};
+  bool ReadOnly {false};
+  bool Compat32 {false};
+  uint32_t DecodedInsns {0};
+  uint32_t BlockCount {0};
+  uint32_t OpCount {0};
+  uint32_t VerifiedReads {0};
+  std::vector<uint8_t> GuestBytes;
+  std::vector<uint8_t> Cir3Bytes;
+  uint64_t LastUse {0};
+};
+static constexpr size_t kMaxColdIRCacheEntries = 512u;
+static constexpr size_t kMaxColdIRCacheBytes = 4u * 1024u * 1024u;
+static std::vector<ColdIRCacheEntry> pre_ra_cir3_cache;
+static size_t pre_ra_cir3_cache_bytes = 0u;
+static uint64_t pre_ra_cir3_cache_clock = 0u;
+static void clear_cir3_cache() {
+  pre_ra_cir3_cache.clear();
+  pre_ra_cir3_cache_bytes = 0u;
+}
+static size_t invalidate_cir3_cache_page(uint64_t page_base) {
+  const uint64_t page_end = (page_base <= UINT64_MAX - 4096ULL) ? (page_base + 4096ULL) : UINT64_MAX;
+  size_t removed = 0u;
+  size_t write = 0u;
+  for (size_t i = 0; i < pre_ra_cir3_cache.size(); ++i) {
+    auto& e = pre_ra_cir3_cache[i];
+    const uint64_t end = (e.EntryPC <= UINT64_MAX - e.DecodedBytes)
+        ? (e.EntryPC + e.DecodedBytes) : UINT64_MAX;
+    if (e.EntryPC < page_end && end > page_base) {
+      const size_t entry_bytes = e.GuestBytes.size() + e.Cir3Bytes.size();
+      if (pre_ra_cir3_cache_bytes >= entry_bytes) {
+        pre_ra_cir3_cache_bytes -= entry_bytes;
+      } else {
+        pre_ra_cir3_cache_bytes = 0u;
+      }
+      ++removed;
+    } else {
+      if (write != i) {
+        pre_ra_cir3_cache[write] = std::move(e);
+      }
+      ++write;
+    }
+  }
+  pre_ra_cir3_cache.resize(write);
+  return removed;
+}
+static const ColdIRCacheEntry* lookup_cir3_cache(
+    uint64_t pc, const uint8_t* bytes, size_t length,
+    uint64_t epoch, uint64_t page_auth, uint32_t max_insns,
+    uint32_t isa, uint32_t addr_mode, uint32_t mode,
+    bool read_only, bool compat32) {
+  for (auto& e : pre_ra_cir3_cache) {
+    if (e.EntryPC == pc && e.CodePageEpoch == epoch && e.PageAuthFlags == page_auth &&
+        e.MaxInstructions == max_insns && e.Isa == isa && e.AddrMode == addr_mode &&
+        e.Mode == mode && e.ReadOnly == read_only && e.Compat32 == compat32 &&
+        e.DecodedBytes > 0u && length >= e.DecodedBytes &&
+        std::memcmp(bytes, e.GuestBytes.data(), e.DecodedBytes) == 0) {
+      e.LastUse = ++pre_ra_cir3_cache_clock;
+      return &e;
+    }
+  }
+  return nullptr;
+}
+static void store_cir3_cache(ColdIRCacheEntry entry) {
+  const size_t entry_bytes = entry.GuestBytes.size() + entry.Cir3Bytes.size();
+  if (entry_bytes == 0u || entry_bytes > kMaxColdIRCacheBytes) {
+    return;
+  }
+  entry.LastUse = ++pre_ra_cir3_cache_clock;
+  for (auto& e : pre_ra_cir3_cache) {
+    if (e.EntryPC == entry.EntryPC && e.CodePageEpoch == entry.CodePageEpoch &&
+        e.PageAuthFlags == entry.PageAuthFlags && e.MaxInstructions == entry.MaxInstructions &&
+        e.Isa == entry.Isa && e.AddrMode == entry.AddrMode && e.Mode == entry.Mode &&
+        e.ReadOnly == entry.ReadOnly && e.Compat32 == entry.Compat32) {
+      const size_t old_bytes = e.GuestBytes.size() + e.Cir3Bytes.size();
+      pre_ra_cir3_cache_bytes = (pre_ra_cir3_cache_bytes >= old_bytes)
+          ? (pre_ra_cir3_cache_bytes - old_bytes) : 0u;
+      e = std::move(entry);
+      pre_ra_cir3_cache_bytes += entry_bytes;
+      return;
+    }
+  }
+  while (!pre_ra_cir3_cache.empty() &&
+         (pre_ra_cir3_cache.size() >= kMaxColdIRCacheEntries ||
+          pre_ra_cir3_cache_bytes + entry_bytes > kMaxColdIRCacheBytes)) {
+    size_t victim = 0u;
+    for (size_t i = 1; i < pre_ra_cir3_cache.size(); ++i) {
+      if (pre_ra_cir3_cache[i].LastUse < pre_ra_cir3_cache[victim].LastUse) {
+        victim = i;
+      }
+    }
+    const size_t v_bytes = pre_ra_cir3_cache[victim].GuestBytes.size() +
+                           pre_ra_cir3_cache[victim].Cir3Bytes.size();
+    pre_ra_cir3_cache_bytes = (pre_ra_cir3_cache_bytes >= v_bytes)
+        ? (pre_ra_cir3_cache_bytes - v_bytes) : 0u;
+    pre_ra_cir3_cache[victim] = std::move(pre_ra_cir3_cache.back());
+    pre_ra_cir3_cache.pop_back();
+  }
+  pre_ra_cir3_cache_bytes += entry_bytes;
+  pre_ra_cir3_cache.push_back(std::move(entry));
+}
 std::vector<uint8_t>* snapshot_cold_destination() { return cold_destination; }
 bool snapshot_cold_probe_active() { return cold_probe_active; }
 bool snapshot_cold_read_only() { return cold_read_only; }
@@ -505,6 +617,26 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       (page2_staged ? 16ULL : 0ULL);
   const bool run_prera_export = (cold_destination != nullptr) && ((pre_ra_flags & 1u) != 0u);
   const bool run_reuse_session = (pre_ra_flags & 2u) != 0u;
+  if (run_prera_export && run_reuse_session && !page2_staged) {
+    if (const auto* cached = lookup_cir3_cache(
+            r.pc, r.bytes, r.length, pre_ra_code_page_epoch, page_auth_flags,
+            r.count, isa, static_cast<uint32_t>(addr_mode), mode, cold_read_only, compat32)) {
+      ++pre_ra_export_hits;
+      ++pre_ra_cold_ir_cache_hits;
+      last_decoded_bytes = (cached->DecodedBytes <= 0xffffu) ? cached->DecodedBytes : 0u;
+      code = nullptr;
+      size = 0;
+      page2_staged = false;
+      page2_base = 0;
+      page2_size = 0;
+      branch_page_allowed = false;
+      marker_batch_active = false;
+      send_result(cached->Cir3Bytes.data(), cached->Cir3Bytes.size(),
+                  cached->DecodedInsns, cached->BlockCount, cached->OpCount,
+                  cached->VerifiedReads);
+      return 6;
+    }
+  }
   pre_ra_reuse_session.SetStoreOnlyBudgetProofEligible(true);
   compiler->SetPreRACir3Mode({run_prera_export, false, cold_read_only, false});
   compiler->SetColdFrontendReuseSession(
@@ -562,6 +694,29 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     last_decoded_bytes = out.DecodedBytes;
     const uint32_t blk_cnt = t.ShortCircuitedBeforeRA ? t.PreBlockCount : t.PostBlockCount;
     const uint32_t op_cnt = t.ShortCircuitedBeforeRA ? t.PreTotalOps : t.PostTotalOps;
+    if (t.ShortCircuitedBeforeRA) {
+      ++pre_ra_cold_ir_gen;
+      if (run_reuse_session && !page2_staged && out.DecodedBytes > 0u && out.DecodedBytes <= r.length) {
+        ColdIRCacheEntry entry {};
+        entry.EntryPC = r.pc;
+        entry.DecodedBytes = out.DecodedBytes;
+        entry.CodePageEpoch = pre_ra_code_page_epoch;
+        entry.PageAuthFlags = page_auth_flags;
+        entry.MaxInstructions = r.count;
+        entry.Isa = isa;
+        entry.AddrMode = static_cast<uint32_t>(addr_mode);
+        entry.Mode = mode;
+        entry.ReadOnly = cold_read_only;
+        entry.Compat32 = compat32;
+        entry.DecodedInsns = out.DecodedInstructions;
+        entry.BlockCount = blk_cnt;
+        entry.OpCount = op_cnt;
+        entry.VerifiedReads = reads;
+        entry.GuestBytes.assign(r.bytes, r.bytes + out.DecodedBytes);
+        entry.Cir3Bytes.assign(cold_destination->begin(), cold_destination->end());
+        store_cir3_cache(std::move(entry));
+      }
+    }
     send_result(cold_destination->data(), cold_destination->size(), out.DecodedInstructions,
                 blk_cnt, op_cnt, reads);
     return 6;
@@ -581,6 +736,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     }
     last_decoded_bytes = (out.DecodedBytes <= 0xffffu) ? out.DecodedBytes : 0u;
     marker_batch_active = false;
+    ++pre_ra_wasm_module_emit_count;
     send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
                 t.PostBlockCount, t.PostTotalOps, t.VerifiedSnapshotReads);
     return 0;
@@ -614,6 +770,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     report_marker(marker_batch_count, marker_batch_rmw ? 1u : 0u);
   }
   marker_batch_active = false;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  ++pre_ra_wasm_module_emit_count;
+#endif
   send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
               t.PostBlockCount, t.PostTotalOps, reads);
   return 0;
@@ -668,6 +827,7 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     pre_ra_reuse_session.SetStoreOnlyBudgetProofEligible(true);
     if ((pre_ra_flags & 2u) == 0u) {
       (void)pre_ra_reuse_session.InvalidateAll();
+      clear_cir3_cache();
     }
     if (compiler) {
       compiler->SetPreRACir3Mode({false, false, false, false});
@@ -681,10 +841,15 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     pre_ra_export_declines = 0u;
     pre_ra_total_ra_runs = 0u;
     pre_ra_total_frontend_decodes = 0u;
+    pre_ra_cold_ir_gen = 0u;
+    pre_ra_cold_ir_cache_hits = 0u;
+    pre_ra_wasm_module_emit_count = 0u;
+    clear_cir3_cache();
     (void)pre_ra_reuse_session.InvalidateAll();
     pre_ra_stats_base = pre_ra_reuse_session.SessionStats();
     return 0u;
   case 3u:
+    invalidate_cir3_cache_page(arg & ~4095ULL);
     return pre_ra_reuse_session.InvalidateByPageRange(arg & ~4095ULL, 4096ULL);
   default:
     return 0u;
@@ -703,6 +868,10 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   case 6u: return cur.ConsumerRejects - pre_ra_stats_base.ConsumerRejects;
   case 7u: return cur.Invalidations - pre_ra_stats_base.Invalidations;
   case 8u: return cur.ProducerSkippedIneligible - pre_ra_stats_base.ProducerSkippedIneligible;
+  case 9u: return pre_ra_cold_ir_cache_hits;
+  case 10u: return cur.ExactRepeatableHits - pre_ra_stats_base.ExactRepeatableHits;
+  case 11u: return pre_ra_wasm_module_emit_count;
+  case 12u: return pre_ra_cold_ir_gen;
   default: return 0u;
   }
 }
