@@ -831,6 +831,46 @@ static inline bool RecWritesVecSlotCir3(const Cir3Record& R, uint8_t Slot) noexc
   return false;
 }
 
+static inline bool RecReadsVecSlotCir3(const Cir3Record& R, uint8_t Slot) noexcept {
+  const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::ScalarFConvertCmp) {
+    return (R.FlagsMode == 0u || R.FlagsMode == 2u) ? (R.Src == Slot) : (R.Src == Slot || R.Src2 == Slot);
+  }
+  if (Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert || Op == Cir3Op::PackedFAluCmp) {
+    return R.Src == Slot || R.Src2 == Slot;
+  }
+  if (Op == Cir3Op::VecStore) return R.Src2 == Slot;
+  if (Op == Cir3Op::VecMov || Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem ||
+      Op == Cir3Op::VecPmovmskb || Op == Cir3Op::VecInsertElem) {
+    return R.Src == Slot;
+  }
+  if (Op == Cir3Op::VecXor && R.Dst == R.Src && R.Src == R.Src2) return false;
+  if (Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr ||
+      Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi ||
+      Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecShiftI ||
+      Op == Cir3Op::VecExtr || Op == Cir3Op::VecElem) {
+    if (R.Src == Slot) return true;
+    if (Op != Cir3Op::VecElem && R.Src2 == Slot) return true;
+    if (Op == Cir3Op::VecElem && R.FlagsMode != 0u && R.Src2 == Slot) return true;
+    return false;
+  }
+  if (Op == Cir3Op::VecBsl) return R.Src == Slot || R.Src2 == Slot || R.Reserved == Slot;
+  if (Op == Cir3Op::VecAluExt) {
+    if (R.FlagsMode == 91u) return R.Dst == Slot;
+    if (R.FlagsMode == 6u || R.FlagsMode == 69u || R.FlagsMode == 90u) return false;
+    if (R.Src == Slot) return true;
+    if (R.FlagsMode != 5u && R.FlagsMode != 9u && R.FlagsMode != 10u &&
+        !(R.FlagsMode >= 12u && R.FlagsMode <= 14u) &&
+        !(R.FlagsMode >= 38u && R.FlagsMode <= 43u) &&
+        R.FlagsMode != 50u && !(R.FlagsMode >= 54u && R.FlagsMode <= 57u) &&
+        R.FlagsMode != 59u && R.FlagsMode != 64u && R.FlagsMode != 86u) {
+      return R.Src2 == Slot;
+    }
+    return false;
+  }
+  return false;
+}
+
 static inline bool IsZeroExt32ProducerCir3(const Cir3Record& R) noexcept {
   const Cir3Op Op = static_cast<Cir3Op>(R.Op);
   if (Op == Cir3Op::Crc32 && R.FlagsMode == 0u) return true;
