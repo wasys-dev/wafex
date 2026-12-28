@@ -2149,15 +2149,16 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
         const uint8_t* StoredP2 = SlotP2Ptr(Slots_[Idx]);
         const size_t StoredP2Len = D.Snapshot.Page2BytesSize;
         if (Slots_[Idx].Page2SpanSliced) {
-          const size_t Off2 = static_cast<size_t>(Slots_[Idx].Page2SpanOffset);
+          const uint64_t Off2 = static_cast<uint64_t>(Slots_[Idx].Page2SpanOffset);
           if (StoredP2Len == 0U || Off2 > std::numeric_limits<uint64_t>::max() - D.Key.Page2Base) {
             Reason = ReuseRejectReason::BoundaryMismatch;
           } else {
-            const uint64_t P2StartPC = D.Key.Page2Base + static_cast<uint64_t>(Off2);
+            const uint64_t P2StartPC = D.Key.Page2Base + Off2;
             if ((Query.Page2Base & ~4095ULL) != (P2StartPC & ~4095ULL) ||
                 Query.Page2Base > P2StartPC ||
-                (P2StartPC - Query.Page2Base) > Query.Page2BytesSize ||
-                StoredP2Len > Query.Page2BytesSize - static_cast<size_t>(P2StartPC - Query.Page2Base)) {
+                (P2StartPC - Query.Page2Base) > static_cast<uint64_t>(Query.Page2BytesSize) ||
+                static_cast<uint64_t>(StoredP2Len) >
+                    static_cast<uint64_t>(Query.Page2BytesSize) - (P2StartPC - Query.Page2Base)) {
               Reason = ReuseRejectReason::BoundaryMismatch;
             } else if (StoredP2 == nullptr || Query.Page2BytesPtr == nullptr ||
                        std::memcmp(StoredP2, Query.Page2BytesPtr + (P2StartPC - Query.Page2Base),
@@ -2269,7 +2270,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       Key.RegionKind == FrontendRegionKind::MultiBlockJIT || Key.Page2BytesSize > 0U;
   if (Key.HasPage2 && RequirePage2Bytes &&
       (Key.Page2Size == 0U || Key.Page2BytesPtr == nullptr ||
-       Key.Page2BytesSize != static_cast<size_t>(Key.Page2Size))) {
+       static_cast<uint64_t>(Key.Page2BytesSize) != Key.Page2Size)) {
     ++SessionStats_.ProducerRejects;
     return false;
   }
@@ -3065,7 +3066,7 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
   OutReason = ReuseRejectReason::CacheMiss;
   if (ActiveCount_ == 0U || QueryKey.Compat32 || QueryKey.HasPage2 ||
       QueryKey.GuestBytesPtr == nullptr || QueryKey.GuestBytesSize == 0U ||
-      QueryKey.GuestBytesSize != static_cast<size_t>(QueryKey.RegionCodeSize) ||
+      static_cast<uint64_t>(QueryKey.GuestBytesSize) != QueryKey.RegionCodeSize ||
       QueryKey.EntryPC < QueryKey.BasePC ||
       QueryKey.EntryPC - QueryKey.BasePC >= QueryKey.GuestBytesSize) {
     ++SessionStats_.DiffPCMisses;
@@ -3223,7 +3224,7 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
   OutReason = ReuseRejectReason::CacheMiss;
   if (ActiveCount_ == 0U || QueryKey.Compat32 ||
       QueryKey.GuestBytesPtr == nullptr || QueryKey.GuestBytesSize == 0U ||
-      QueryKey.GuestBytesSize != static_cast<size_t>(QueryKey.RegionCodeSize) ||
+      static_cast<uint64_t>(QueryKey.GuestBytesSize) != QueryKey.RegionCodeSize ||
       QueryKey.EntryPC < QueryKey.BasePC ||
       QueryKey.EntryPC - QueryKey.BasePC >= QueryKey.GuestBytesSize) {
     ++SessionStats_.DiffPCBlindPrefixMisses;
@@ -3302,7 +3303,7 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
       }
       if (!QueryKey.HasPage2 || QueryKey.Page2BytesPtr == nullptr ||
           QueryKey.Page2BytesSize == 0U ||
-          QueryKey.Page2BytesSize != static_cast<size_t>(QueryKey.Page2Size)) {
+          static_cast<uint64_t>(QueryKey.Page2BytesSize) != QueryKey.Page2Size) {
         ++SessionStats_.DiffPCPageCrossRejects;
         ++SessionStats_.DiffPCRejects;
         return false;
@@ -3431,7 +3432,7 @@ bool ColdProbeFallbackReuseSession::PeekRequiredBranchPagePC(
   OutPage2BasePC = 0ULL;
   if (HasPage2Count_ == 0U || ActiveCount_ == 0U || QueryKey.Compat32 || QueryKey.HasPage2 ||
       QueryKey.GuestBytesPtr == nullptr || QueryKey.GuestBytesSize == 0U ||
-      QueryKey.GuestBytesSize != static_cast<size_t>(QueryKey.RegionCodeSize) ||
+      static_cast<uint64_t>(QueryKey.GuestBytesSize) != QueryKey.RegionCodeSize ||
       QueryKey.EntryPC < QueryKey.BasePC ||
       QueryKey.EntryPC - QueryKey.BasePC >= QueryKey.GuestBytesSize) {
     return false;
@@ -4120,17 +4121,189 @@ size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexc
   return static_cast<size_t>(OutPtr - OutBuf);
 }
 
+// Safe zero-UB LZ77 match copy helpers (Z3 W469):
+//  - CopyLZMatchFast16: caller guarantees Dist > 0, MatchLen >= 4, OutRem >= 16,
+//    MatchLen <= OutRem, and Dist <= OutPtr - Dst. May write up to 16B total
+//    (strictly within [OutPtr, OutPtr + 16) <= OutEnd) for short matches.
+//  - CopyLZMatchExact: writes EXACTLY MatchLen bytes (zero slack past MatchLen).
+inline void CopyLZMatchFast16(uint8_t* OutPtr, size_t Dist, size_t MatchLen) noexcept {
+  const uint8_t* Src = OutPtr - Dist;
+  if (Dist >= 16U) {
+    if (MatchLen <= 16U) {
+      std::memcpy(OutPtr, Src, 16U);
+      return;
+    }
+    size_t K = 0U;
+    do {
+      std::memcpy(OutPtr + K, Src + K, 16U);
+      K += 16U;
+    } while (K + 16U <= MatchLen);
+    if (K < MatchLen) {
+      std::memcpy(OutPtr + MatchLen - 16U, Src + MatchLen - 16U, 16U);
+    }
+    return;
+  }
+  if (Dist >= 8U) {
+    if (MatchLen <= 8U) {
+      std::memcpy(OutPtr, Src, 8U);
+      return;
+    }
+    if (MatchLen <= 16U) {
+      std::memcpy(OutPtr, Src, 8U);
+      std::memcpy(OutPtr + 8U, Src + 8U, 8U);
+      return;
+    }
+    size_t K = 0U;
+    do {
+      std::memcpy(OutPtr + K, Src + K, 8U);
+      K += 8U;
+    } while (K + 8U <= MatchLen);
+    if (K < MatchLen) {
+      std::memcpy(OutPtr + MatchLen - 8U, Src + MatchLen - 8U, 8U);
+    }
+    return;
+  }
+  if (Dist == 1U) {
+    if (MatchLen <= 16U) {
+      const uint64_t Pat = static_cast<uint64_t>(Src[0]) * 0x0101010101010101ULL;
+      std::memcpy(OutPtr, &Pat, 8U);
+      if (MatchLen > 8U) {
+        std::memcpy(OutPtr + 8U, &Pat, 8U);
+      }
+      return;
+    }
+    std::memset(OutPtr, Src[0], MatchLen);
+    return;
+  }
+  if (Dist == 2U) {
+    uint16_t V16 = 0U;
+    std::memcpy(&V16, Src, 2U);
+    const uint64_t Pat = static_cast<uint64_t>(V16) * 0x0001000100010001ULL;
+    if (MatchLen <= 16U) {
+      std::memcpy(OutPtr, &Pat, 8U);
+      if (MatchLen > 8U) {
+        std::memcpy(OutPtr + 8U, &Pat, 8U);
+      }
+      return;
+    }
+    size_t K = 0U;
+    do {
+      std::memcpy(OutPtr + K, &Pat, 8U);
+      K += 8U;
+    } while (K + 8U <= MatchLen);
+    while (K < MatchLen) {
+      OutPtr[K] = Src[K & 1U];
+      ++K;
+    }
+    return;
+  }
+  if (Dist == 4U) {
+    uint32_t V32 = 0U;
+    std::memcpy(&V32, Src, 4U);
+    const uint64_t Pat = static_cast<uint64_t>(V32) | (static_cast<uint64_t>(V32) << 32);
+    if (MatchLen <= 16U) {
+      std::memcpy(OutPtr, &Pat, 8U);
+      if (MatchLen > 8U) {
+        std::memcpy(OutPtr + 8U, &Pat, 8U);
+      }
+      return;
+    }
+    size_t K = 0U;
+    do {
+      std::memcpy(OutPtr + K, &Pat, 8U);
+      K += 8U;
+    } while (K + 8U <= MatchLen);
+    while (K < MatchLen) {
+      OutPtr[K] = Src[K & 3U];
+      ++K;
+    }
+    return;
+  }
+  // Dist == 3, 5, 6, 7: exact overlapping byte-by-byte copy.
+  for (size_t K = 0U; K < MatchLen; ++K) {
+    OutPtr[K] = Src[K];
+  }
+}
+
+inline void CopyLZMatchExact(uint8_t* OutPtr, size_t Dist, size_t MatchLen) noexcept {
+  const uint8_t* Src = OutPtr - Dist;
+  if (Dist >= 16U && MatchLen >= 16U) {
+    size_t K = 0U;
+    do {
+      std::memcpy(OutPtr + K, Src + K, 16U);
+      K += 16U;
+    } while (K + 16U <= MatchLen);
+    if (K < MatchLen) {
+      std::memcpy(OutPtr + MatchLen - 16U, Src + MatchLen - 16U, 16U);
+    }
+    return;
+  }
+  if (Dist >= 8U && MatchLen >= 8U) {
+    size_t K = 0U;
+    do {
+      std::memcpy(OutPtr + K, Src + K, 8U);
+      K += 8U;
+    } while (K + 8U <= MatchLen);
+    if (K < MatchLen) {
+      std::memcpy(OutPtr + MatchLen - 8U, Src + MatchLen - 8U, 8U);
+    }
+    return;
+  }
+  if (Dist == 1U) {
+    std::memset(OutPtr, Src[0], MatchLen);
+    return;
+  }
+  if (Dist == 2U) {
+    uint16_t V16 = 0U;
+    std::memcpy(&V16, Src, 2U);
+    const uint64_t Pat = static_cast<uint64_t>(V16) * 0x0001000100010001ULL;
+    size_t K = 0U;
+    while (K + 8U <= MatchLen) {
+      std::memcpy(OutPtr + K, &Pat, 8U);
+      K += 8U;
+    }
+    while (K < MatchLen) {
+      OutPtr[K] = Src[K & 1U];
+      ++K;
+    }
+    return;
+  }
+  if (Dist == 4U) {
+    uint32_t V32 = 0U;
+    std::memcpy(&V32, Src, 4U);
+    const uint64_t Pat = static_cast<uint64_t>(V32) | (static_cast<uint64_t>(V32) << 32);
+    size_t K = 0U;
+    while (K + 8U <= MatchLen) {
+      std::memcpy(OutPtr + K, &Pat, 8U);
+      K += 8U;
+    }
+    while (K < MatchLen) {
+      OutPtr[K] = Src[K & 3U];
+      ++K;
+    }
+    return;
+  }
+  for (size_t K = 0U; K < MatchLen; ++K) {
+    OutPtr[K] = Src[K];
+  }
+}
+
 bool DecompressLZ77Raw(const uint8_t* In, size_t InSize, size_t RawLen, uint8_t* Dst) noexcept {
+  if (!In || InSize < sizeof(uint64_t) || (RawLen > 0U && !Dst)) {
+    return false;
+  }
   const uint8_t* InPtr = In + sizeof(uint64_t);
   const uint8_t* const InEnd = In + InSize;
   uint8_t* OutPtr = Dst;
   uint8_t* const OutEnd = Dst + RawLen;
-  // Fast unguarded inner loop when >=132B output and >=130B input remain (Z3 W458).
+  // Phase 1a: fast unguarded loop when >=132B output and >=130B input remain.
   while (static_cast<size_t>(OutEnd - OutPtr) >= 132U && static_cast<size_t>(InEnd - InPtr) >= 130U) {
     const uint8_t Tag = *InPtr++;
     if ((Tag & 0x80U) == 0U) {
       const size_t LitLen = static_cast<size_t>(Tag) + 1U;
-      if (LitLen <= 16U) {
+      if (LitLen <= 8U) {
+        std::memcpy(OutPtr, InPtr, 8U);
+      } else if (LitLen <= 16U) {
         std::memcpy(OutPtr, InPtr, 16U);
       } else {
         std::memcpy(OutPtr, InPtr, LitLen);
@@ -4145,33 +4318,43 @@ bool DecompressLZ77Raw(const uint8_t* In, size_t InSize, size_t RawLen, uint8_t*
       if (Dist == 0U || Dist > static_cast<size_t>(OutPtr - Dst)) {
         return false;
       }
-      const uint8_t* Src = OutPtr - Dist;
-      if (Dist >= 16U && MatchLen <= 16U) {
-        std::memcpy(OutPtr, Src, 16U);
-      } else if (Dist >= 16U) {
-        size_t K = 0U;
-        do {
-          std::memcpy(OutPtr + K, Src + K, 16U);
-          K += 16U;
-        } while (K + 16U <= MatchLen);
-        if (K + 8U <= MatchLen) {
-          std::memcpy(OutPtr + K, Src + K, 8U);
-          K += 8U;
-        }
-        while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
-      } else if (Dist >= 8U) {
-        size_t K = 0U;
-        do {
-          std::memcpy(OutPtr + K, Src + K, 8U);
-          K += 8U;
-        } while (K + 8U <= MatchLen);
-        while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
-      } else {
-        for (size_t K = 0U; K < MatchLen; ++K) { OutPtr[K] = Src[K]; }
-      }
+      CopyLZMatchFast16(OutPtr, Dist, MatchLen);
       OutPtr += MatchLen;
     }
   }
+  // Phase 1b: safe 8B/16B interior fast loop while >=16B output and >=17B input remain
+  // (17B guarantees >=16B readable payload after the 1B Tag byte — zero over-read).
+  while (static_cast<size_t>(OutEnd - OutPtr) >= 16U && static_cast<size_t>(InEnd - InPtr) >= 17U) {
+    const uint8_t Tag = *InPtr++;
+    const size_t OutRem = static_cast<size_t>(OutEnd - OutPtr);
+    const size_t InRem = static_cast<size_t>(InEnd - InPtr);
+    if ((Tag & 0x80U) == 0U) {
+      const size_t LitLen = static_cast<size_t>(Tag) + 1U;
+      if (LitLen <= 8U) {
+        std::memcpy(OutPtr, InPtr, 8U);
+      } else if (LitLen <= 16U) {
+        std::memcpy(OutPtr, InPtr, 16U);
+      } else {
+        if (LitLen > InRem || LitLen > OutRem) {
+          return false;
+        }
+        std::memcpy(OutPtr, InPtr, LitLen);
+      }
+      InPtr += LitLen;
+      OutPtr += LitLen;
+    } else {
+      const size_t MatchLen = static_cast<size_t>(Tag & 0x7FU) + 4U;
+      const size_t Dist = static_cast<size_t>(InPtr[0]) |
+                          (static_cast<size_t>(InPtr[1]) << 8);
+      InPtr += 2U;
+      if (Dist == 0U || Dist > static_cast<size_t>(OutPtr - Dst) || MatchLen > OutRem) {
+        return false;
+      }
+      CopyLZMatchFast16(OutPtr, Dist, MatchLen);
+      OutPtr += MatchLen;
+    }
+  }
+  // Phase 2: exact boundary-safe tail (<=16B remaining in input or output).
   while (OutPtr < OutEnd) {
     if (InPtr >= InEnd) {
       return false;
@@ -4184,11 +4367,7 @@ bool DecompressLZ77Raw(const uint8_t* In, size_t InSize, size_t RawLen, uint8_t*
       if (LitLen > InRem || LitLen > OutRem) {
         return false;
       }
-      if (LitLen <= 16U && InRem >= 16U && OutRem >= 16U) {
-        std::memcpy(OutPtr, InPtr, 16U);
-      } else {
-        std::memcpy(OutPtr, InPtr, LitLen);
-      }
+      std::memcpy(OutPtr, InPtr, LitLen);
       InPtr += LitLen;
       OutPtr += LitLen;
     } else {
@@ -4203,38 +4382,7 @@ bool DecompressLZ77Raw(const uint8_t* In, size_t InSize, size_t RawLen, uint8_t*
       if (Dist == 0U || Dist > OutPos || MatchLen > OutRem) {
         return false;
       }
-      const uint8_t* Src = OutPtr - Dist;
-      if (Dist >= 16U && OutRem >= 16U && MatchLen <= 16U) {
-        std::memcpy(OutPtr, Src, 16U);
-      } else if (Dist >= 16U) {
-        size_t K = 0U;
-        while (K + 16U <= MatchLen) {
-          std::memcpy(OutPtr + K, Src + K, 16U);
-          K += 16U;
-        }
-        while (K + 8U <= MatchLen) {
-          std::memcpy(OutPtr + K, Src + K, 8U);
-          K += 8U;
-        }
-        while (K < MatchLen) {
-          OutPtr[K] = Src[K];
-          ++K;
-        }
-      } else if (Dist >= 8U) {
-        size_t K = 0U;
-        while (K + 8U <= MatchLen) {
-          std::memcpy(OutPtr + K, Src + K, 8U);
-          K += 8U;
-        }
-        while (K < MatchLen) {
-          OutPtr[K] = Src[K];
-          ++K;
-        }
-      } else {
-        for (size_t K = 0U; K < MatchLen; ++K) {
-          OutPtr[K] = Src[K];
-        }
-      }
+      CopyLZMatchExact(OutPtr, Dist, MatchLen);
       OutPtr += MatchLen;
     }
   }
@@ -4242,15 +4390,20 @@ bool DecompressLZ77Raw(const uint8_t* In, size_t InSize, size_t RawLen, uint8_t*
 }
 
 // Zero-scratch split-buffer LZ77 decompress straight into OutRebound.Data +
-// OutRebound.ListData (eliminates ~6.5 KiB scratch write + memcpy — Z3 W458).
+// OutRebound.ListData (eliminates ~6.5 KiB scratch write + memcpy — Z3 W458 / W469).
 bool DecompressLZ77ToSplitRaw(const uint8_t* In, size_t InSize,
                               uint8_t* DataDst, size_t DataLen,
                               uint8_t* ListDst, size_t ListLen) noexcept {
+  if (!In || InSize < sizeof(uint64_t) ||
+      DataLen > std::numeric_limits<size_t>::max() - ListLen ||
+      (DataLen > 0U && !DataDst) || (ListLen > 0U && !ListDst)) {
+    return false;
+  }
   const uint8_t* InPtr = In + sizeof(uint64_t);
   const uint8_t* const InEnd = In + InSize;
   size_t OutPos = 0U;
   const size_t TotalLen = DataLen + ListLen;
-  // Phase 1: fast unguarded loop wholly inside DataDst.
+  // Phase 1a: fast unguarded loop wholly inside DataDst.
   if (DataLen >= 132U && static_cast<size_t>(InEnd - InPtr) >= 130U) {
     const size_t SafeData = DataLen - 132U;
     const uint8_t* const SafeIn = InEnd - 130U;
@@ -4259,7 +4412,9 @@ bool DecompressLZ77ToSplitRaw(const uint8_t* In, size_t InSize,
       uint8_t* const OutPtr = DataDst + OutPos;
       if ((Tag & 0x80U) == 0U) {
         const size_t LitLen = static_cast<size_t>(Tag) + 1U;
-        if (LitLen <= 16U) {
+        if (LitLen <= 8U) {
+          std::memcpy(OutPtr, InPtr, 8U);
+        } else if (LitLen <= 16U) {
           std::memcpy(OutPtr, InPtr, 16U);
         } else {
           std::memcpy(OutPtr, InPtr, LitLen);
@@ -4274,32 +4429,48 @@ bool DecompressLZ77ToSplitRaw(const uint8_t* In, size_t InSize,
         if (Dist == 0U || Dist > OutPos) {
           return false;
         }
-        const uint8_t* Src = OutPtr - Dist;
-        if (Dist >= 16U && MatchLen <= 16U) {
-          std::memcpy(OutPtr, Src, 16U);
-        } else if (Dist >= 16U) {
-          size_t K = 0U;
-          do {
-            std::memcpy(OutPtr + K, Src + K, 16U);
-            K += 16U;
-          } while (K + 16U <= MatchLen);
-          if (K + 8U <= MatchLen) {
-            std::memcpy(OutPtr + K, Src + K, 8U);
-            K += 8U;
-          }
-          while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
-        } else if (Dist >= 8U) {
-          size_t K = 0U;
-          do {
-            std::memcpy(OutPtr + K, Src + K, 8U);
-            K += 8U;
-          } while (K + 8U <= MatchLen);
-          while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
-        } else {
-          for (size_t K = 0U; K < MatchLen; ++K) { OutPtr[K] = Src[K]; }
-        }
+        CopyLZMatchFast16(OutPtr, Dist, MatchLen);
         OutPos += MatchLen;
       }
+    }
+  }
+  // Phase 1b: safe 8B/16B interior loop inside DataDst down to 16B remaining
+  // (17B input guarantees >=16B readable payload after the 1B Tag — zero over-read).
+  while (OutPos < DataLen && DataLen - OutPos >= 16U && static_cast<size_t>(InEnd - InPtr) >= 17U) {
+    const uint8_t Tag = *InPtr;
+    const size_t DataRem = DataLen - OutPos;
+    const size_t InRem = static_cast<size_t>(InEnd - InPtr) - 1U;
+    if ((Tag & 0x80U) == 0U) {
+      const size_t LitLen = static_cast<size_t>(Tag) + 1U;
+      if (LitLen > DataRem) {
+        break;
+      }
+      if (LitLen > InRem) {
+        return false;
+      }
+      ++InPtr;
+      if (LitLen <= 8U) {
+        std::memcpy(DataDst + OutPos, InPtr, 8U);
+      } else if (LitLen <= 16U) {
+        std::memcpy(DataDst + OutPos, InPtr, 16U);
+      } else {
+        std::memcpy(DataDst + OutPos, InPtr, LitLen);
+      }
+      InPtr += LitLen;
+      OutPos += LitLen;
+    } else {
+      const size_t MatchLen = static_cast<size_t>(Tag & 0x7FU) + 4U;
+      if (MatchLen > DataRem) {
+        break;
+      }
+      const size_t Dist = static_cast<size_t>(InPtr[1]) |
+                          (static_cast<size_t>(InPtr[2]) << 8);
+      if (Dist == 0U || Dist > OutPos) {
+        return false;
+      }
+      InPtr += 3U;
+      CopyLZMatchFast16(DataDst + OutPos, Dist, MatchLen);
+      OutPos += MatchLen;
     }
   }
   // Phase 2: exact boundary-safe tail covering end of DataDst + ListDst.
@@ -4318,7 +4489,14 @@ bool DecompressLZ77ToSplitRaw(const uint8_t* In, size_t InSize,
       if (OutPos + LitLen <= DataLen) {
         std::memcpy(DataDst + OutPos, InPtr, LitLen);
       } else if (OutPos >= DataLen) {
-        std::memcpy(ListDst + (OutPos - DataLen), InPtr, LitLen);
+        const size_t ListOff = OutPos - DataLen;
+        if (LitLen <= 8U && InRem >= 8U && ListLen - ListOff >= 8U) {
+          std::memcpy(ListDst + ListOff, InPtr, 8U);
+        } else if (LitLen <= 16U && InRem >= 16U && ListLen - ListOff >= 16U) {
+          std::memcpy(ListDst + ListOff, InPtr, 16U);
+        } else {
+          std::memcpy(ListDst + ListOff, InPtr, LitLen);
+        }
       } else {
         const size_t First = DataLen - OutPos;
         std::memcpy(DataDst + OutPos, InPtr, First);
@@ -4339,24 +4517,13 @@ bool DecompressLZ77ToSplitRaw(const uint8_t* In, size_t InSize,
       }
       const size_t SrcPos = OutPos - Dist;
       if (OutPos + MatchLen <= DataLen) {
-        uint8_t* OutPtr = DataDst + OutPos;
-        const uint8_t* Src = DataDst + SrcPos;
-        if (Dist >= 16U) {
-          size_t K = 0U;
-          while (K + 16U <= MatchLen) { std::memcpy(OutPtr + K, Src + K, 16U); K += 16U; }
-          while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
-        } else {
-          for (size_t K = 0U; K < MatchLen; ++K) { OutPtr[K] = Src[K]; }
-        }
+        CopyLZMatchExact(DataDst + OutPos, Dist, MatchLen);
       } else if (OutPos >= DataLen && SrcPos >= DataLen) {
         uint8_t* OutPtr = ListDst + (OutPos - DataLen);
-        const uint8_t* Src = ListDst + (SrcPos - DataLen);
-        if (Dist >= 16U) {
-          size_t K = 0U;
-          while (K + 16U <= MatchLen) { std::memcpy(OutPtr + K, Src + K, 16U); K += 16U; }
-          while (K < MatchLen) { OutPtr[K] = Src[K]; ++K; }
+        if (ListLen - (OutPos - DataLen) >= 16U) {
+          CopyLZMatchFast16(OutPtr, Dist, MatchLen);
         } else {
-          for (size_t K = 0U; K < MatchLen; ++K) { OutPtr[K] = Src[K]; }
+          CopyLZMatchExact(OutPtr, Dist, MatchLen);
         }
       } else if (OutPos >= DataLen && SrcPos + MatchLen <= DataLen) {
         std::memcpy(ListDst + (OutPos - DataLen), DataDst + SrcPos, MatchLen);
@@ -4816,7 +4983,8 @@ bool ColdProbeFallbackReuseSession::DecompressSlotIRToScratch(
     return false;
   }
   const size_t CompOff = S.DataOffset;
-  if (CompOff + Node.InMemLZBytes > S.CompactUsedBytes ||
+  if (CompOff > S.CompactUsedBytes ||
+      Node.InMemLZBytes > S.CompactUsedBytes - CompOff ||
       Node.InMemLZBytes < sizeof(uint64_t)) {
     return false;
   }
@@ -5036,7 +5204,8 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
     // Zero-scratch split-buffer LZ77 decompress straight into OutRebound (Z3 W458).
     const size_t CompOff = Source.DataOffset;
     if (Node.InMemLZBytes == 0U || !Source.CompactStorage ||
-        CompOff + Node.InMemLZBytes > Source.CompactUsedBytes ||
+        CompOff > Source.CompactUsedBytes ||
+        Node.InMemLZBytes > Source.CompactUsedBytes - CompOff ||
         Node.InMemLZBytes < sizeof(uint64_t) ||
         Source.DataSize > std::numeric_limits<size_t>::max() - Source.ListSize) {
       return false;

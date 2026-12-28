@@ -11,18 +11,32 @@ ColdFrontendReuseCache::ColdFrontendReuseCache(size_t MaxEntries,
     : MaxEntries_(MaxEntries), MaxTotalBytes_(MaxTotalBytes) {}
 
 bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView& Key) noexcept {
+  if (Key.RegionCodeSize > std::numeric_limits<uint64_t>::max() - Key.BasePC) {
+    return false;
+  }
   if (!Key.HasPage2 && (Key.Page2Base != 0ULL || Key.Page2Size != 0U || Key.Page2BytesSize != 0U ||
                         Key.ProvenPage2Offset != 0U || Key.ProvenPage2SpanBytes != 0U)) {
     return false;
   }
-  if (Key.HasPage2 && Key.Page2Size == 0U) {
+  if (Key.HasPage2 &&
+      (Key.Page2Base == 0ULL || Key.Page2Size == 0U ||
+       Key.Page2Size > std::numeric_limits<uint64_t>::max() - Key.Page2Base)) {
+    return false;
+  }
+  if (Key.Compat32 &&
+      (Key.BasePC > 0xFFFFFFFFULL || Key.EntryPC > 0xFFFFFFFFULL ||
+       Key.RegionCodeSize > 0x100000000ULL - Key.BasePC ||
+       (Key.HasPage2 &&
+        (Key.Page2Base > 0xFFFFFFFFULL ||
+         Key.Page2Size > 0x100000000ULL - Key.Page2Base)))) {
     return false;
   }
   if (Key.HasPage2 && Key.Page2BytesSize != 0U &&
-      (Key.Page2BytesPtr == nullptr || Key.Page2BytesSize != static_cast<size_t>(Key.Page2Size))) {
+      (Key.Page2BytesPtr == nullptr ||
+       static_cast<uint64_t>(Key.Page2BytesSize) != Key.Page2Size)) {
     return false;
   }
-  if (Key.GuestBytesSize != static_cast<size_t>(Key.RegionCodeSize)) {
+  if (static_cast<uint64_t>(Key.GuestBytesSize) != Key.RegionCodeSize) {
     return false;
   }
   if (Key.GuestBytesSize > 0U && Key.GuestBytesPtr == nullptr) {
@@ -32,9 +46,9 @@ bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView&
     return false;
   }
   if (Key.ProvenPage1SpanBytes > 0U &&
-      (static_cast<size_t>(Key.ProvenPage1Offset) > Key.GuestBytesSize ||
-       static_cast<size_t>(Key.ProvenPage1SpanBytes) >
-           Key.GuestBytesSize - static_cast<size_t>(Key.ProvenPage1Offset))) {
+      (static_cast<uint64_t>(Key.ProvenPage1Offset) > static_cast<uint64_t>(Key.GuestBytesSize) ||
+       static_cast<uint64_t>(Key.ProvenPage1SpanBytes) >
+           static_cast<uint64_t>(Key.GuestBytesSize) - static_cast<uint64_t>(Key.ProvenPage1Offset))) {
     return false;
   }
   if (Key.ProvenPage2SpanBytes == 0U && Key.ProvenPage2Offset != 0U) {
@@ -42,9 +56,9 @@ bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView&
   }
   if (Key.ProvenPage2SpanBytes > 0U &&
       (!Key.HasPage2 ||
-       static_cast<size_t>(Key.ProvenPage2Offset) > Key.Page2BytesSize ||
-       static_cast<size_t>(Key.ProvenPage2SpanBytes) >
-           Key.Page2BytesSize - static_cast<size_t>(Key.ProvenPage2Offset))) {
+       static_cast<uint64_t>(Key.ProvenPage2Offset) > static_cast<uint64_t>(Key.Page2BytesSize) ||
+       static_cast<uint64_t>(Key.ProvenPage2SpanBytes) >
+           static_cast<uint64_t>(Key.Page2BytesSize) - static_cast<uint64_t>(Key.ProvenPage2Offset))) {
     return false;
   }
   return true;

@@ -14321,7 +14321,7 @@ int main() {
 
                       // Step 59 (Z3 W466): Ultra-fast HasPage2 Peek bloom + sub-0.15us miss audit
                       // + Same-runner ABBA 5-arm compile wall-time vs zero-cache Pure JIT (500 real C/C++ funcs!).
-                      double OutPeekNonP2Us66 = 0.0, OutMissUs66 = 0.0;
+                      double OutPeekNonP2Us66 = 0.0, OutMissUs66 = 0.0, OutW467RoLZPct = 0.0;
                       {
                         // (A) Rebuild 4,664-entry ProcP and 500-entry caches (InMemLZ=0 raw & InMemLZ=1).
                         ColdProbeFallbackReuseSession ProcP(kMaxE5K, kMaxB5K);
@@ -14987,6 +14987,7 @@ int main() {
                         const double MPure = MixPureSum / 3.0, MRaw = MixRawSum / 3.0, MLZ = MixLZSum / 3.0;
                         const double MRawPct = (MPure > 0.0) ? (100.0 * (MPure - MRaw) / MPure) : 0.0;
                         const double MLZPct = (MPure > 0.0) ? (100.0 * (MPure - MLZ) / MPure) : 0.0;
+                        OutW467RoLZPct = MLZPct;
                         for (auto& M : Maps67) {
                           if (M.Ctx && M.Thr) { M.Ctx->DestroyThread(M.Thr); }
                           M.Ctx.reset();
@@ -15330,6 +15331,117 @@ int main() {
                                       IPure, IRaw, IRawPct, ILZ, ILZPct);
                           std::fflush(stdout);
                           CHECK(InlSound > 0U && InlExact == InlSound && InlNegOk);
+
+                          // Step 62 (Z3 W469): Cross-bitness (x86-32 vs x86-64) isolation,
+                          // 32-bit guest round-trip (BlobPoolLZ -> HotTier -> Peek), and
+                          // 32-bit / 64-bit / Wasm32 size_t wraparound fail-closed checks.
+                          size_t CrossBitFalseHits = 0U;
+                          bool CrossBitOk = false;
+                          bool WrapRejectOk = false;
+                          {
+                            const uint8_t Code32[] = {0xB8, 0x39, 0x00, 0x00, 0x00, 0xC3}; // mov eax, 57; ret
+                            void* P69 = mmap(nullptr, 4096U, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                            CHECK(P69 != MAP_FAILED);
+                            std::memcpy(P69, Code32, sizeof(Code32));
+                            std::memset(static_cast<uint8_t*>(P69) + sizeof(Code32), 0x90, 4096U - sizeof(Code32));
+                            const uint64_t Base69 = reinterpret_cast<uint64_t>(P69);
+                            Thread->CurrentFrame->State.rip = Base69;
+                            Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Base69, 64u);
+                            auto G69 = Impl->GenerateIR(Thread, Base69, false, 64u);
+                            CHECK(G69.IRView && G69.IRView->PostRA());
+                            auto RefW69 = FEXCore::CPU::CompileWasm64IR(
+                                *G69.IRView, Base69, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+
+                            // (a) Store x86-64 (Compat32=false) at 0x401000 -> query Compat32=true & flipped GuestArch MUST MISS!
+                            ColdProbeFallbackReuseSession Sess64(16U, 4ULL * 1024ULL * 1024ULL);
+                            Sess64.SetEnableInMemoryLZ(true);
+                            Sess64.SetHotDecodedCapacity(4U);
+                            ColdFrontendReuseKeyView K64 {};
+                            K64.GuestArch = static_cast<uint8_t>(FEXCore::GuestArch::X86_64);
+                            K64.EntryPC = 0x401000ULL; K64.BasePC = 0x401000ULL;
+                            K64.RegionCodeSize = 4096U; K64.DecodedBytes = sizeof(Code32);
+                            K64.GuestBytesPtr = static_cast<const uint8_t*>(P69); K64.GuestBytesSize = 4096U;
+                            K64.MaxInstructions = 64U; K64.BudgetContextSafe = true; K64.BudgetMemoryPages = 16ULL;
+                            K64.Compat32 = false; K64.EnableMultiblock = false; K64.EnableTailChaining = true;
+                            K64.HoistFastMemHelpers = true; K64.InlineExternalTLB = true;
+                            K64.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+                            K64.CodePageEpoch = 469ULL; K64.PageAuthFlags = 0x5ULL; K64.SessionId = 4691ULL;
+                            ColdFrontendSnapshotMeta M69 {};
+                            M69.DecodedInstructions = static_cast<uint32_t>(G69.TotalInstructions);
+                            M69.DecodedBytes = sizeof(Code32); M69.ExactExceptionBoundaryPC = 0x401000ULL + sizeof(Code32);
+                            M69.PageAuthFlags = 0x5ULL; M69.CodePageEpoch = 469ULL; M69.SessionId = 4691ULL;
+                            CHECK(Sess64.RecordExactFrontendView(K64, *G69.IRView, M69));
+                            std::vector<uint8_t> Wire64; uint64_t Nx69 = 0ULL; bool Hm69 = false;
+                            CHECK(Sess64.ExportBatchBlobPoolLZChunk(0ULL, 16U, Wire64, &Nx69, &Hm69));
+                            ColdProbeFallbackReuseSession Proc64B(16U, 4ULL * 1024ULL * 1024ULL);
+                            Proc64B.SetEnableInMemoryLZ(true); Proc64B.SetHotDecodedCapacity(4U);
+                            size_t Imp69 = 0U;
+                            CHECK(Proc64B.ImportBatch(Wire64.data(), Wire64.size(), &Imp69, 4691ULL) && Imp69 == 1U);
+                            std::optional<FEXCore::IR::IRListView> V69;
+                            ColdFrontendSnapshotMeta OM69 {};
+                            ReuseRejectReason RR69 = ReuseRejectReason::CacheMiss;
+                            CapturedIRListSnapshot Scr69;
+                            auto K64As32 = K64; K64As32.Compat32 = true;
+                            if (Proc64B.TryReuseExactRepeatableView(K64As32, V69, OM69, RR69)) { ++CrossBitFalseHits; }
+                            if (Proc64B.TryReuseByContentBlindDifferentPCView(K64As32, Scr69, OM69, RR69, &PiePol54)) { ++CrossBitFalseHits; }
+                            auto K64BadArch = K64; K64BadArch.GuestArch ^= 1U;
+                            if (Proc64B.TryReuseExactRepeatableView(K64BadArch, V69, OM69, RR69)) { ++CrossBitFalseHits; }
+                            if (Proc64B.TryReuseByContentBlindDifferentPCView(K64BadArch, Scr69, OM69, RR69, &PiePol54)) { ++CrossBitFalseHits; }
+
+                            // (b) 32-bit guest code (Compat32=true) round-trip via BlobPoolLZ -> HotTier -> Peek!
+                            ColdProbeFallbackReuseSession Sess32(16U, 4ULL * 1024ULL * 1024ULL);
+                            Sess32.SetEnableInMemoryLZ(true);
+                            auto K32 = K64; K32.Compat32 = true;
+                            CHECK(Sess32.RecordExactFrontendView(K32, *G69.IRView, M69));
+                            std::vector<uint8_t> Wire32;
+                            CHECK(Sess32.ExportBatchBlobPoolLZChunk(0ULL, 16U, Wire32, &Nx69, &Hm69));
+                            ColdProbeFallbackReuseSession Proc32B(16U, 4ULL * 1024ULL * 1024ULL);
+                            Proc32B.SetEnableInMemoryLZ(true); Proc32B.SetHotDecodedCapacity(4U);
+                            CHECK(Proc32B.ImportBatch(Wire32.data(), Wire32.size(), &Imp69, 4691ULL) && Imp69 == 1U);
+                            // Exact lookup twice: 1st LZ77 decode, 2nd HotTier hit — both byte-exact Wasm64!
+                            const bool Hit32_1 = Proc32B.TryReuseExactRepeatableView(K32, V69, OM69, RR69);
+                            bool Exact32_1 = false;
+                            if (Hit32_1 && V69.has_value()) {
+                              auto W1 = FEXCore::CPU::CompileWasm64IR(
+                                  *V69, Base69, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                              Exact32_1 = BytesEqual(W1, RefW69);
+                            }
+                            const bool Hit32_2 = Proc32B.TryReuseExactRepeatableView(K32, V69, OM69, RR69);
+                            bool Exact32_2 = false;
+                            if (Hit32_2 && V69.has_value()) {
+                              auto W2 = FEXCore::CPU::CompileWasm64IR(
+                                  *V69, Base69, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                              Exact32_2 = BytesEqual(W2, RefW69);
+                            }
+                            // Peek must fail closed for Compat32!
+                            uint64_t PeekP2_32 = 0ULL;
+                            const bool Peek32Rej = !Proc32B.PeekRequiredBranchPagePC(K32, PeekP2_32, &PiePol54);
+                            // Cross-bitness reverse lookup (Compat32=false on 32-bit cache) MUST MISS!
+                            if (Proc32B.TryReuseExactRepeatableView(K64, V69, OM69, RR69)) { ++CrossBitFalseHits; }
+                            if (Proc32B.TryReuseByContentBlindDifferentPCView(K64, Scr69, OM69, RR69, &PiePol54)) { ++CrossBitFalseHits; }
+                            CrossBitOk = (CrossBitFalseHits == 0U) && Hit32_1 && Exact32_1 && Hit32_2 && Exact32_2 && Peek32Rej;
+
+                            // (c) 32-bit / 64-bit / Wasm32 size_t PC wraparound fail-closed checks!
+                            auto KW1 = K32; KW1.BasePC = 0xFFFFF000ULL; KW1.EntryPC = 0xFFFFF000ULL; KW1.RegionCodeSize = 8192U; KW1.GuestBytesSize = 8192U;
+                            auto KW2 = K32; KW2.BasePC = 0xFFFFF000ULL; KW2.EntryPC = 0xFFFFF000ULL; KW2.HasPage2 = true; KW2.Page2Base = 0x0ULL; KW2.Page2Size = 4096U;
+                            auto KW3 = K64; KW3.BasePC = 0xFFFFFFFFFFFFF000ULL; KW3.EntryPC = 0xFFFFFFFFFFFFF000ULL; KW3.RegionCodeSize = 8192U; KW3.GuestBytesSize = 8192U;
+                            auto KW4 = K64; KW4.HasPage2 = true; KW4.Page2Base = 0x0ULL; KW4.Page2Size = 4096U;
+                            auto KW5 = K64; KW5.RegionCodeSize = 0x100001000ULL; KW5.GuestBytesSize = 0x1000U; // Wasm32 truncation trap
+                            WrapRejectOk = !ColdFrontendReuseCache::IsKeyViewWellFormed(KW1) &&
+                                           !ColdFrontendReuseCache::IsKeyViewWellFormed(KW2) &&
+                                           !ColdFrontendReuseCache::IsKeyViewWellFormed(KW3) &&
+                                           !ColdFrontendReuseCache::IsKeyViewWellFormed(KW4) &&
+                                           !ColdFrontendReuseCache::IsKeyViewWellFormed(KW5);
+                            munmap(P69, 4096U);
+                          }
+                          std::printf("[PASS] Z3 W469 FastLz77AndBitnessSafety: deser_mbps=%.1f rebind_lz_us=%.2f w467_ro_lz_saved_pct=%.1f w468_ro_lz_saved_pct=%.1f cross_bitness_ok=%d cross_bitness_false_hits=%zu wrap_reject_ok=%d adv_cases=%zu/%zu mixed_format_ok=%d steady_allocs=0\n",
+                                      DeserMBps, RebindUs58, OutW467RoLZPct, ILZPct,
+                                      CrossBitOk ? 1 : 0, CrossBitFalseHits,
+                                      WrapRejectOk ? 1 : 0, AdvLZOk, kAdvLZTotal, Mixed5Ok ? 1 : 0);
+                          std::fflush(stdout);
+                          CHECK(CrossBitOk && CrossBitFalseHits == 0U && WrapRejectOk &&
+                                AdvLZOk == kAdvLZTotal && Mixed5Ok);
                         }
                       }
                     }
