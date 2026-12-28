@@ -11401,7 +11401,7 @@ int main() {
             AddR67("rebind_miss", RejMissAll);
             for (size_t R = 1U; R < 16U; ++R) {
               if (RejReasonsAll[R] > 0U) {
-                AddR67(RebindReasonName43(static_cast<FrontendPCRebindRejectReason>(R)), RejReasonsAll[R]);
+                AddR67(RejectReasonName(static_cast<FrontendPCRebindRejectReason>(R)), RejReasonsAll[R]);
               }
             }
             std::printf("[AUDIT-W457-REJECT67] total=%zu rejected=%zu breakdown=%s\n",
