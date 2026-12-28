@@ -252,7 +252,8 @@ public:
   // Fast-path prologue restore: emits `local.get StateParam; <LoadOp> Offset; local.set LogicalDst`
   // bypassing LocalSet's peephole scans while keeping Mem64/Mem32/FirstUse/ZExt32 exact.
   bool EmitRestoreStateLocal(uint32_t StateParam, uint8_t LoadOp, uint32_t AlignLog2,
-                             uint64_t Offset, uint32_t LogicalDst, bool IsZExt32) {
+                             uint64_t Offset, uint32_t LogicalDst, bool IsZExt32,
+                             bool ResetTrackers = true) {
     if (__builtin_expect(!WrapMem32Addresses && ActiveReadAliasMask == 0 &&
                          ControlDepth == 0 && ConsumeDeadLocal == UINT32_MAX, 1)) {
       if (ZExt32Reachable && LogicalDst < MaxTrackedAliasLocal) {
@@ -265,7 +266,9 @@ public:
       Body.EmitOpcodeAndULEB128(Wasm::LocalGet, StateParam);
       Body.EmitOpcodeAndMemArg(LoadOp, AlignLog2, Offset);
       Body.EmitOpcodeAndULEB128(Wasm::LocalSet, LocalIndex(LogicalDst));
-      ResetPeepholeTrackers();
+      if (ResetTrackers) {
+        ResetPeepholeTrackers();
+      }
       return true;
     }
     LocalGet(StateParam);
@@ -279,18 +282,25 @@ public:
   // Fast-path epilogue store: emits `local.get StateParam; local.get LogicalVal; <StoreOp> Offset`
   // bypassing LocalGet's alias/peephole scans while keeping Mem64/Mem32/FirstUse 100% byte-exact.
   bool EmitStoreStateLocal(uint32_t StateParam, uint32_t LogicalVal, uint8_t StoreOp,
-                           uint32_t AlignLog2, uint64_t Offset) {
+                           uint32_t AlignLog2, uint64_t Offset,
+                           bool ResetTrackers = true) {
     if (__builtin_expect(!WrapMem32Addresses && ActiveReadAliasMask == 0 &&
                          ConsumeDeadLocal == UINT32_MAX, 1)) {
       Body.EmitOpcodeAndULEB128(Wasm::LocalGet, StateParam);
       Body.EmitOpcodeAndULEB128(Wasm::LocalGet, LocalIndex(LogicalVal));
       Body.EmitOpcodeAndMemArg(StoreOp, AlignLog2, Offset);
-      ResetPeepholeTrackers();
+      if (ResetTrackers) {
+        ResetPeepholeTrackers();
+      }
       return true;
     }
     LocalGet(StateParam);
     LocalGet(LogicalVal);
     return EmitMemoryAccess(StoreOp, Offset, AlignLog2, AlignLog2, 0);
+  }
+
+  void FlushPeepholeTrackers() {
+    ResetPeepholeTrackers();
   }
 
 private:
@@ -674,19 +684,21 @@ public:
     }
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
-    if (const uint32_t CachedLocal = FindShorterConstI64CacheLocal(V); CachedLocal != UINT32_MAX) {
-      Body.EmitOpcodeAndULEB128(Wasm::LocalGet, LocalIndex(CachedLocal));
-      LastI64ConstOff = SIZE_MAX;
-      LastI64ConstEnd = SIZE_MAX;
-      LastPureLocalGetEnd = Body.Size();
-      LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
-      LastSimpleValOff = ConstOff;
-      LastSimpleValEnd = Body.Size();
-      PrevOperandZExt32End = PrevOperandWasZExt32Local ? Body.Size() : SIZE_MAX;
-      if (IsU32) {
-        LastZExt32ProducerEnd = Body.Size();
+    if (ConstI64CacheCount != 0) {
+      if (const uint32_t CachedLocal = FindShorterConstI64CacheLocal(V); CachedLocal != UINT32_MAX) {
+        Body.EmitOpcodeAndULEB128(Wasm::LocalGet, LocalIndex(CachedLocal));
+        LastI64ConstOff = SIZE_MAX;
+        LastI64ConstEnd = SIZE_MAX;
+        LastPureLocalGetEnd = Body.Size();
+        LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
+        LastSimpleValOff = ConstOff;
+        LastSimpleValEnd = Body.Size();
+        PrevOperandZExt32End = PrevOperandWasZExt32Local ? Body.Size() : SIZE_MAX;
+        if (IsU32) {
+          LastZExt32ProducerEnd = Body.Size();
+        }
+        return;
       }
-      return;
     }
     Body.EmitOpcodeAndSLEB128(Wasm::I64Const, V);
     LastI64ConstVal = UV;

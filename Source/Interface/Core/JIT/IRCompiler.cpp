@@ -497,6 +497,7 @@ bool TryEmitSharedColdExit(LoweringContext& Context, WasmExitReason Reason) {
 }
 
 void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask) {
+  bool EmittedAny = false;
   constexpr uint32_t GPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
   uint32_t GprBits = Mask.GPRMask & ((uint32_t {1} << GuestGPRCount) - 1u);
   while (GprBits != 0u) {
@@ -504,29 +505,37 @@ void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function, const
     GprBits &= GprBits - 1u;
     const uint32_t Offset = GPRStateOffset + Register * sizeof(uint64_t);
     Require(Function.EmitStoreStateLocal(WasmStateParameter, WasmFixedRegisterLocalBase + Register,
-                                         CodeEmitter::Wasm::I64Store, 3, Offset),
+                                         CodeEmitter::Wasm::I64Store, 3, Offset, false),
             "Wasm64 could not store guest GPR {}", Register);
+    EmittedAny = true;
   }
 
   constexpr uint32_t PFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw);
   constexpr uint32_t AFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.af_raw);
   if (Mask.PF) {
     Require(Function.EmitStoreStateLocal(WasmStateParameter, WasmFixedRegisterLocalBase + GuestPFRegister,
-                                         CodeEmitter::Wasm::I64Store32, 2, PFOffset),
+                                         CodeEmitter::Wasm::I64Store32, 2, PFOffset, false),
             "Wasm64 could not store guest PF state");
+    EmittedAny = true;
   }
   if (Mask.AF) {
     Require(Function.EmitStoreStateLocal(WasmStateParameter, WasmFixedRegisterLocalBase + GuestAFRegister,
-                                         CodeEmitter::Wasm::I64Store32, 2, AFOffset),
+                                         CodeEmitter::Wasm::I64Store32, 2, AFOffset, false),
             "Wasm64 could not store guest AF state");
+    EmittedAny = true;
   }
   if (Mask.NZCV) {
     constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
     Require(Function.EmitStoreStateLocal(WasmStateParameter, WasmNZCVLocal,
-                                         CodeEmitter::Wasm::I32Store, 2, NZCVOffset),
+                                         CodeEmitter::Wasm::I32Store, 2, NZCVOffset, false),
             "Wasm64 could not store guest NZCV state");
+    EmittedAny = true;
+  }
+  if (EmittedAny) {
+    Function.FlushPeepholeTrackers();
   }
   EmitMaterializeVectorRegisters(Function, WasmStateParameter, WasmFixedFPRLocalBase, Mask.XMMMask);
+  bool EmittedExt = false;
   if (Mask.ExtGPRMask != 0) {
     static_assert(offsetof(FEXCore::Core::CpuStateFrame, State) == 0);
     constexpr uint32_t ExtGPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtGPR[0]);
@@ -536,9 +545,13 @@ void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function, const
       ExtGprBits &= ExtGprBits - 1u;
       const uint32_t Offset = ExtGPRStateOffset + Register * sizeof(uint64_t);
       Require(Function.EmitStoreStateLocal(WasmStateParameter, WasmExtGPRLocalBase + Register,
-                                           CodeEmitter::Wasm::I64Store, 3, Offset),
+                                           CodeEmitter::Wasm::I64Store, 3, Offset, false),
               "Wasm64 could not store guest ExtGPR {}", Register);
+      EmittedExt = true;
     }
+  }
+  if (EmittedExt) {
+    Function.FlushPeepholeTrackers();
   }
   if (Mask.ExtVecMask != 0) {
     constexpr uint32_t ExtVecStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtVec[0][0]);
@@ -555,53 +568,66 @@ void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function, const
 }
 
 void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask) {
+  bool EmittedAny = false;
   constexpr uint32_t GPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
-  for (uint32_t Register = 0; Register < GuestGPRCount; ++Register) {
-    if ((Mask.GPRMask & (1u << Register)) == 0) {
-      continue;
-    }
+  uint32_t GprBits = Mask.GPRMask & ((uint32_t {1} << GuestGPRCount) - 1u);
+  while (GprBits != 0u) {
+    const uint32_t Register = static_cast<uint32_t>(std::countr_zero(GprBits));
+    GprBits &= GprBits - 1u;
     const uint32_t Offset = GPRStateOffset + Register * sizeof(uint64_t);
     Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I64Load, 3, Offset,
-                                           WasmFixedRegisterLocalBase + Register, false),
+                                           WasmFixedRegisterLocalBase + Register, false, false),
             "Wasm64 could not load guest GPR {}", Register);
+    EmittedAny = true;
   }
   if (Mask.PF) {
     Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I64Load32U, 2,
                                            offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw),
-                                           WasmFixedRegisterLocalBase + GuestPFRegister, true),
+                                           WasmFixedRegisterLocalBase + GuestPFRegister, true, false),
             "Wasm64 could not load guest PF state");
+    EmittedAny = true;
   }
   if (Mask.AF) {
     Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I64Load32U, 2,
                                            offsetof(FEXCore::Core::CpuStateFrame, State.af_raw),
-                                           WasmFixedRegisterLocalBase + GuestAFRegister, true),
+                                           WasmFixedRegisterLocalBase + GuestAFRegister, true, false),
             "Wasm64 could not load guest AF state");
+    EmittedAny = true;
   }
   if (Mask.NZCV) {
     constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
     Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I32Load, 2,
-                                           NZCVOffset, WasmNZCVLocal, false),
+                                           NZCVOffset, WasmNZCVLocal, false, false),
             "Wasm64 could not load guest NZCV state");
+    EmittedAny = true;
+  }
+  if (EmittedAny) {
+    Function.FlushPeepholeTrackers();
   }
   EmitRestoreVectorRegisters(Function, WasmStateParameter, WasmFixedFPRLocalBase, Mask.XMMMask);
+  bool EmittedExt = false;
   if (Mask.ExtGPRMask != 0) {
     constexpr uint32_t ExtGPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtGPR[0]);
-    for (uint32_t Register = 0; Register < GuestExtGPRCount; ++Register) {
-      if ((Mask.ExtGPRMask & (1u << Register)) == 0) {
-        continue;
-      }
+    uint32_t ExtGprBits = Mask.ExtGPRMask & ((uint32_t {1} << GuestExtGPRCount) - 1u);
+    while (ExtGprBits != 0u) {
+      const uint32_t Register = static_cast<uint32_t>(std::countr_zero(ExtGprBits));
+      ExtGprBits &= ExtGprBits - 1u;
       const uint32_t Offset = ExtGPRStateOffset + Register * sizeof(uint64_t);
       Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I64Load, 3, Offset,
-                                             WasmExtGPRLocalBase + Register, false),
+                                             WasmExtGPRLocalBase + Register, false, false),
               "Wasm64 could not load guest ExtGPR {}", Register);
+      EmittedExt = true;
     }
+  }
+  if (EmittedExt) {
+    Function.FlushPeepholeTrackers();
   }
   if (Mask.ExtVecMask != 0) {
     constexpr uint32_t ExtVecStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.GuestExt.ExtVec[0][0]);
-    for (uint32_t Register = 0; Register < GuestExtVecCount; ++Register) {
-      if ((Mask.ExtVecMask & (1u << Register)) == 0) {
-        continue;
-      }
+    uint32_t ExtVecBits = Mask.ExtVecMask & ((uint32_t {1} << GuestExtVecCount) - 1u);
+    while (ExtVecBits != 0u) {
+      const uint32_t Register = static_cast<uint32_t>(std::countr_zero(ExtVecBits));
+      ExtVecBits &= ExtVecBits - 1u;
       Function.LocalGet(WasmStateParameter);
       const uint32_t Offset = ExtVecStateOffset + Register * 16u;
       Require(Function.V128Load(Offset, 4), "Wasm64 could not load guest ExtVec {}", Register);
@@ -20038,7 +20064,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // any def of Base or control-flow/call, eliminating redundant -4096 masks on
       // ProbeReadSpan/ProbeWriteSpan hit arms (e.g. libz deflate_ab78) with zero
       // stale-page risk even when a cold miss executes.
-      if (Context.HasHoistedPageCache && GuestAddressSize == IR::OpSize::i64Bit &&
+      if (CanAny64BitSpan &&
           !Context.MruMissBreakDepth.has_value() && !Context.SawTerminator) {
         auto ExtractZeroOffBase = [&](IR::Ref Node, const IR::IROp_Header* H, uint32_t& OutRaw, uint32_t& OutLocal) -> bool {
           IR::OrderedNodeWrapper A {}, O {};

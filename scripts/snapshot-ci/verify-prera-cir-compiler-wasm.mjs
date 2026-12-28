@@ -801,6 +801,33 @@ try {
       // endbr64; push rbp; mov rbp, rsp; mov rax, rsi; add rax, 2; pop rbp; ret (identical first 8 bytes!)
       code: Uint8Array.from([0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf0, 0x48, 0x83, 0xc0, 0x02, 0x5d, 0xc3]),
     },
+    {
+      name: "plt_got_jmp",
+      // endbr64; jmp qword [rip + 0x2000]
+      code: Uint8Array.from([0xf3, 0x0f, 0x1e, 0xfa, 0xff, 0x25, 0x00, 0x20, 0x00, 0x00]),
+    },
+    {
+      name: "ind_call_rip_got",
+      // call qword [rip + 0x2000]; ret (-fno-plt indirect call)
+      code: Uint8Array.from([0xff, 0x15, 0x00, 0x20, 0x00, 0x00, 0xc3]),
+    },
+    {
+      name: "pic_switch_jt",
+      // cmp edi, 3; ja default; lea rax, [rip+0x1000]; movsxd rdx, [rax+rdi*4]; add rax, rdx; jmp rax; mov eax, -1; ret
+      code: Uint8Array.from([
+        0x83, 0xff, 0x03, 0x77, 0x10,
+        0x48, 0x8d, 0x05, 0x00, 0x10, 0x00, 0x00,
+        0x48, 0x63, 0x14, 0xb8,
+        0x48, 0x01, 0xd0,
+        0xff, 0xe0,
+        0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3,
+      ]),
+    },
+    {
+      name: "rmw_cmpxchg",
+      // lock cmpxchg [rdi], rsi; ret
+      code: Uint8Array.from([0xf0, 0x48, 0x0f, 0xb1, 0x37, 0xc3]),
+    },
   ];
   const ASLR_BASES = [0x700000n, 0x800000n, 0x900000n, 0xa00000n];
   const compileDiffWorkload = (flags) => {
@@ -880,8 +907,20 @@ try {
   const p2DecDelta = stat(STAT_TOTAL_DECODES) - p2DecBefore;
   assert.equal(p2HitsDelta, 1, `expected 1 page2 ASLR diff-PC hit, got ${p2HitsDelta}`);
   assert.equal(p2DecDelta, 0, `expected 0 decodes on page2 ASLR hit, got ${p2DecDelta}`);
+  // Adversarial constant-target indirect call (`movabs rax, 0x401000; call rax; ret`)
+  // MUST NEVER diff-PC reuse across ASLR bases.
+  const ADV_CONST_CALL = Uint8Array.from([0x48, 0xb8, 0x00, 0x10, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xd0, 0xc3]);
+  const ccBase0 = compiler.compile(0x700c00n, ADV_CONST_CALL, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+  const ccHitsBefore = stat(STAT_DIFF_PC_HITS);
+  const ccDecBefore = stat(STAT_TOTAL_DECODES);
+  const ccRaBefore = stat(STAT_TOTAL_RA_RUNS);
+  const ccBase1 = compiler.compile(0x800c00n, ADV_CONST_CALL, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+  assert(ccBase0.block && ccBase1.block && WebAssembly.validate(ccBase0.block) && WebAssembly.validate(ccBase1.block));
+  assert.equal(stat(STAT_DIFF_PC_HITS) - ccHitsBefore, 0, "adv_const_call must NOT hit diff-PC reuse");
+  assert.equal(stat(STAT_TOTAL_DECODES) - ccDecBefore, 1, "adv_const_call must re-decode across ASLR bases");
+  assert.equal(stat(STAT_TOTAL_RA_RUNS) - ccRaBefore, 1, "adv_const_call must re-run RA across ASLR bases");
   console.log(
-    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 exact64_call_guard=1 page_cross_reject=1 prologue_tier_ok=1 page2_aslr_ok=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
+    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 pie_ext4_ok=1 adv_const_call_reject=1 exact64_call_guard=1 page_cross_reject=1 prologue_tier_ok=1 page2_aslr_ok=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
   );
   // Restore mode=3 clean state for subsequent checks.
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);

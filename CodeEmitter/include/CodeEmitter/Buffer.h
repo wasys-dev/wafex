@@ -146,7 +146,10 @@ public:
       Emit8(static_cast<uint8_t>(V));
       return;
     }
-    uint8_t Tmp[10];
+    if (__builtin_expect(Cap - Len < 10, 0)) {
+      GrowSlow(10);
+    }
+    uint8_t* Out = Buf + Len;
     size_t N = 0;
     do {
       uint8_t Byte = V & 0x7F;
@@ -154,9 +157,9 @@ public:
       if (V != 0) {
         Byte |= 0x80;
       }
-      Tmp[N++] = Byte;
+      Out[N++] = Byte;
     } while (V != 0);
-    Append(Tmp, N);
+    Len += N;
   }
 
   void EmitMemArg(uint32_t AlignLog2, uint64_t Offset) {
@@ -165,8 +168,11 @@ public:
       return;
     }
     if (__builtin_expect(AlignLog2 < 0x80u, 1)) {
-      uint8_t Tmp[11];
-      Tmp[0] = static_cast<uint8_t>(AlignLog2);
+      if (__builtin_expect(Cap - Len < 11, 0)) {
+        GrowSlow(11);
+      }
+      uint8_t* Out = Buf + Len;
+      Out[0] = static_cast<uint8_t>(AlignLog2);
       size_t N = 1;
       uint64_t V = Offset;
       do {
@@ -175,9 +181,9 @@ public:
         if (V != 0) {
           Byte |= 0x80u;
         }
-        Tmp[N++] = Byte;
+        Out[N++] = Byte;
       } while (V != 0);
-      Append(Tmp, N);
+      Len += N;
       return;
     }
     EmitULEB128(AlignLog2);
@@ -196,9 +202,12 @@ public:
       return;
     }
     if (__builtin_expect(AlignLog2 < 0x80u, 1)) {
-      uint8_t Tmp[12];
-      Tmp[0] = Op;
-      Tmp[1] = static_cast<uint8_t>(AlignLog2);
+      if (__builtin_expect(Cap - Len < 12, 0)) {
+        GrowSlow(12);
+      }
+      uint8_t* Out = Buf + Len;
+      Out[0] = Op;
+      Out[1] = static_cast<uint8_t>(AlignLog2);
       size_t N = 2;
       uint64_t V = Offset;
       do {
@@ -207,9 +216,9 @@ public:
         if (V != 0) {
           Byte |= 0x80u;
         }
-        Tmp[N++] = Byte;
+        Out[N++] = Byte;
       } while (V != 0);
-      Append(Tmp, N);
+      Len += N;
       return;
     }
     Emit8(Op);
@@ -222,8 +231,11 @@ public:
       EmitU8x2(Op, static_cast<uint8_t>(V));
       return;
     }
-    uint8_t Tmp[11];
-    Tmp[0] = Op;
+    if (__builtin_expect(Cap - Len < 11, 0)) {
+      GrowSlow(11);
+    }
+    uint8_t* Out = Buf + Len;
+    Out[0] = Op;
     size_t N = 1;
     do {
       uint8_t Byte = V & 0x7F;
@@ -231,9 +243,9 @@ public:
       if (V != 0) {
         Byte |= 0x80;
       }
-      Tmp[N++] = Byte;
+      Out[N++] = Byte;
     } while (V != 0);
-    Append(Tmp, N);
+    Len += N;
   }
 
   void EmitSLEB128(int64_t V) {
@@ -241,7 +253,10 @@ public:
       Emit8(static_cast<uint8_t>(V & 0x7F));
       return;
     }
-    uint8_t Tmp[10];
+    if (__builtin_expect(Cap - Len < 10, 0)) {
+      GrowSlow(10);
+    }
+    uint8_t* Out = Buf + Len;
     size_t N = 0;
     // Canonical signed LEB128 (fits in 64 bits, loop terminates on sign bits).
     for (;;) {
@@ -249,11 +264,11 @@ public:
       V >>= 7; // Arithmetic shift; implementation-defined pre-C++20 but fine on our targets.
       bool SignBitSet = (Byte & 0x40) != 0;
       if ((V == 0 && !SignBitSet) || (V == -1 && SignBitSet)) {
-        Tmp[N++] = Byte;
-        Append(Tmp, N);
+        Out[N++] = Byte;
+        Len += N;
         return;
       }
-      Tmp[N++] = Byte | 0x80;
+      Out[N++] = Byte | 0x80;
     }
   }
 
@@ -262,19 +277,22 @@ public:
       EmitU8x2(Op, static_cast<uint8_t>(V & 0x7F));
       return;
     }
-    uint8_t Tmp[11];
-    Tmp[0] = Op;
+    if (__builtin_expect(Cap - Len < 11, 0)) {
+      GrowSlow(11);
+    }
+    uint8_t* Out = Buf + Len;
+    Out[0] = Op;
     size_t N = 1;
     for (;;) {
       uint8_t Byte = V & 0x7F;
       V >>= 7;
       bool SignBitSet = (Byte & 0x40) != 0;
       if ((V == 0 && !SignBitSet) || (V == -1 && SignBitSet)) {
-        Tmp[N++] = Byte;
-        Append(Tmp, N);
+        Out[N++] = Byte;
+        Len += N;
         return;
       }
-      Tmp[N++] = Byte | 0x80;
+      Out[N++] = Byte | 0x80;
     }
   }
 
