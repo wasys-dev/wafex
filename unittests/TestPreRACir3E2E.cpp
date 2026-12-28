@@ -202,10 +202,9 @@ int main() {
                                              0x48u, 0x89u, 0xcau, 0xebu, 0x20u};
   static constexpr uint8_t kNot[]         = {0x48u, 0xf7u, 0xd7u, 0x48u, 0x89u, 0xf8u, 0xebu, 0x20u};
   static constexpr uint8_t kLoadMem[]     = {0x48u, 0x8bu, 0x47u, 0x08u, 0xebu, 0x20u};
-  // Unsupported by v1 Pre-RA CIR3 exporter -> must decline and run RA once on same IR.
-  static constexpr uint8_t kStoreMem[]    = {0x48u, 0x89u, 0x07u, 0xebu, 0x20u};
+  // Guaranteed unsupported by Pre-RA CIR3 exporter -> must decline and run RA once on same IR.
+  static constexpr uint8_t kRdtsc[]       = {0x48u, 0x89u, 0xf8u, 0x48u, 0x01u, 0xf0u, 0x0fu, 0x31u, 0xc3u};
   static constexpr uint8_t kIndJmp[]      = {0xffu, 0xe0u};
-  static constexpr uint8_t kAddFlags[]    = {0x48u, 0x01u, 0xf0u, 0x48u, 0x39u, 0xf8u, 0xebu, 0x20u};
 
   GuestIRCompiler Compiler;
   PostRAOracle Oracle;
@@ -218,6 +217,13 @@ int main() {
     Compiler.SetPreRACir3Mode({true, false, false, false});
     const auto Res = Compiler.CompileRegion(
         FEXCore::GuestArch::X86_64, Code, Len, EntryPC, EntryPC, 16u);
+    if (!Res.Success || !Res.ShortCircuitedBeforeRA) {
+      std::fprintf(stderr, "POSITIVE FAILED on %s: ok=%d short=%d reason=%s op=%s err=%s\n",
+                   Name, Res.Success ? 1 : 0, Res.ShortCircuitedBeforeRA ? 1 : 0,
+                   Res.PreRARejectReason.c_str(), Res.PreRARejectOpName.c_str(),
+                   Res.Error.c_str());
+      std::exit(1);
+    }
     CHECK(Res.Success);
     CHECK(Res.ShortCircuitedBeforeRA);
     CHECK(Res.Telemetry.ShortCircuitedBeforeRA);
@@ -301,9 +307,8 @@ int main() {
     return Base;
   };
 
-  const auto StoreMemBase = RunDecline(kStoreMem, sizeof(kStoreMem), 0x51005000ULL);
+  const auto RdtscBase = RunDecline(kRdtsc, sizeof(kRdtsc), 0x51005000ULL);
   (void)RunDecline(kIndJmp, sizeof(kIndJmp), 0x51006000ULL);
-  (void)RunDecline(kAddFlags, sizeof(kAddFlags), 0x51007000ULL);
 
   // Boundary declines: Pre-RA hook must reject BEFORE invoking ExportPreRAToCIR3.
   static constexpr uint8_t kCrossPage[] = {
@@ -324,13 +329,13 @@ int main() {
   {
     ColdFrontendReuseCache Cache(16u);
     constexpr uint64_t kSess = 101u, kEpoch = 7u, kAuth = 3u;
-    constexpr uint64_t kStorePC = 0x51005000ULL;
+    constexpr uint64_t kRdtscPC = 0x51005000ULL;
 
     // Producer: cold-probe decline stores real deep-copied IRListView snapshot.
     Compiler.SetColdFrontendReuseCache(&Cache, kSess, kEpoch, kAuth);
     Compiler.SetPreRACir3Mode({true, false, false, false});
     const auto Prod = Compiler.CompileRegion(
-        FEXCore::GuestArch::X86_64, kStoreMem, sizeof(kStoreMem), kStorePC, kStorePC, 16u);
+        FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kRdtscPC, kRdtscPC, 16u);
     CHECK(Prod.Success && !Prod.ShortCircuitedBeforeRA && Prod.Telemetry.PreRAHookInvoked);
     CHECK(Prod.Telemetry.FrontendDecodeCount == 1u && Prod.Telemetry.RARunCount == 1u);
     CHECK(Cache.Size() == 1u);
@@ -338,9 +343,9 @@ int main() {
     // Negative anti-masquerade check: MultiBlock query must REJECT (leave entry intact).
     ColdFrontendReuseKey BadKey {};
     BadKey.GuestArch = static_cast<uint8_t>(FEXCore::GuestArch::X86_64);
-    BadKey.EntryPC = kStorePC; BadKey.BasePC = kStorePC;
-    BadKey.RegionCodeSize = sizeof(kStoreMem); BadKey.DecodedBytes = sizeof(kStoreMem);
-    BadKey.GuestBytes.assign(kStoreMem, kStoreMem + sizeof(kStoreMem));
+    BadKey.EntryPC = kRdtscPC; BadKey.BasePC = kRdtscPC;
+    BadKey.RegionCodeSize = sizeof(kRdtsc); BadKey.DecodedBytes = sizeof(kRdtsc);
+    BadKey.GuestBytes.assign(kRdtsc, kRdtsc + sizeof(kRdtsc));
     BadKey.MaxInstructions = 16u; BadKey.EnableMultiblock = true;
     BadKey.ReadOnlyMemory = false; BadKey.TrapFlagOrSingleStep = false;
     BadKey.AddressMode = static_cast<uint8_t>(Wafex::GuestIR::WasmAddressMode::Mem64Table64);
@@ -362,25 +367,25 @@ int main() {
     // Consumer: immediate single-block JIT fallback reuses snapshot with 0 decode, 0 RA.
     Compiler.SetPreRACir3Mode({false, false, false, false});
     const auto Reused = Compiler.CompileRegion(
-        FEXCore::GuestArch::X86_64, kStoreMem, sizeof(kStoreMem), kStorePC, kStorePC, 16u);
+        FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kRdtscPC, kRdtscPC, 16u);
     CHECK(Reused.Success);
     CHECK(Reused.Telemetry.ReusedFrontendIR);
     CHECK(Reused.Telemetry.FrontendDecodeCount == 0u);
     CHECK(Reused.Telemetry.RARunCount == 0u);
     CHECK(Reused.Telemetry.PostRA);
-    CHECK(Reused.WasmModuleBytes == StoreMemBase.WasmModuleBytes);
+    CHECK(Reused.WasmModuleBytes == RdtscBase.WasmModuleBytes);
     CHECK(Cache.Stats().Hits == 1u);
     CHECK(Cache.Size() == 0u); // one-shot consumed
 
     // Second fallback misses and recompiles cleanly.
     const auto Miss = Compiler.CompileRegion(
-        FEXCore::GuestArch::X86_64, kStoreMem, sizeof(kStoreMem), kStorePC, kStorePC, 16u);
+        FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kRdtscPC, kRdtscPC, 16u);
     CHECK(Miss.Success && !Miss.Telemetry.ReusedFrontendIR);
     CHECK(Miss.Telemetry.FrontendDecodeCount == 1u && Miss.Telemetry.RARunCount == 1u);
-    CHECK(Miss.WasmModuleBytes == StoreMemBase.WasmModuleBytes);
+    CHECK(Miss.WasmModuleBytes == RdtscBase.WasmModuleBytes);
     Compiler.SetColdFrontendReuseCache(nullptr);
   }
 
-  std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=5 reuse=1");
+  std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1");
   return 0;
 }

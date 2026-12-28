@@ -9,15 +9,79 @@
 //   4. Same-instance anti-masquerade (multiblock: true), 1-bit byte tamper,
 //      page-tail NeedPage (status 4), and explicit page invalidation
 //      (WafexPreRAColdControl(3, pc)) MUST NOT hit reuse or bypass page checks.
+//   5. Optional 3rd arg <cir-execute.wasm>: execute cir-compiler.wasm's emitted
+//      Pre-RA CIR3 bytes directly in the freestanding ColdIR2BExecute Wasm
+//      interpreter (both success and insufficient-budget rollback).
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createSnapshotCompiler } from "../../runtime/snapshot-compiler.mjs";
 
-const [normalPath, trialPath] = process.argv.slice(2);
+const [normalPath, trialPath, cirExecutePath] = process.argv.slice(2);
 if (!normalPath || !trialPath) {
-  console.error("usage: verify-prera-cir-compiler-wasm.mjs <compiler.wasm> <cir-compiler.wasm>");
+  console.error("usage: verify-prera-cir-compiler-wasm.mjs <compiler.wasm> <cir-compiler.wasm> [cir-execute.wasm]");
   process.exit(2);
+}
+
+const INITIAL_RAX = 0x123456789abcdef0n;
+const STACK_BASE = 0x700000n;
+const STACK_BYTES = 4096n;
+const RETURN_RIP = 0x400100n;
+
+function verifyPreRACirExecution(execWasmBytes, blob, entryPc, codeLength, jmpRel8) {
+  const execMod = new WebAssembly.Module(execWasmBytes);
+  const execInst = new WebAssembly.Instance(execMod, {});
+  const ex = execInst.exports;
+  assert(ex.memory instanceof WebAssembly.Memory, "cir-execute.wasm missing exported memory");
+  for (const name of [
+    "cir_blob_ptr", "cir_blob_capacity", "cir_run",
+    "cir_status", "cir_completed_insns", "cir_next_rip", "cir_taken",
+    "cir_committed_store", "cir_frame_unchanged",
+    "cir_rax", "cir_rsp", "cir_rip",
+    "cir_mem_reads", "cir_mem_probes", "cir_mem_writes",
+  ]) {
+    assert.equal(typeof ex[name], "function", `cir-execute.wasm missing export ${name}`);
+  }
+  const cap = ex.cir_blob_capacity();
+  assert(blob.byteLength > 0 && blob.byteLength <= cap, `Pre-RA CIR3 blob size ${blob.byteLength} exceeds capacity ${cap}`);
+  new Uint8Array(ex.memory.buffer, ex.cir_blob_ptr(), blob.byteLength).set(blob);
+
+  const inRdi = 0x1122334455667788n;
+  const inRsi = 0x99aabbccddeeff00n;
+  const expectedTarget = entryPc + BigInt(codeLength) + BigInt(jmpRel8);
+  const expectedRsp = STACK_BASE + STACK_BYTES - 8n;
+
+  // Success execution: mov %rdi,%rax; mov %rsi,%rcx; jmp +0x20 (3 insns, taken=1, zero mem ops).
+  const okStatus = ex.cir_run(blob.byteLength, entryPc, 8, 0x1111n, 0x2222n, inRdi, inRsi, RETURN_RIP);
+  assert.equal(okStatus, 0, `Pre-RA CIR3 execution returned status ${okStatus}`);
+  assert.equal(ex.cir_status(), 0, "Pre-RA CIR3 cir_status must be WAFEX_CIR3_OK (0)");
+  assert.equal(ex.cir_completed_insns(), 3, "Pre-RA CIR3 must retire 3 guest instructions");
+  assert.equal(ex.cir_next_rip(), expectedTarget, "Pre-RA CIR3 next_rip mismatch");
+  assert.equal(ex.cir_rip(), expectedTarget, "Pre-RA CIR3 frame rip mismatch");
+  assert.equal(ex.cir_rax(), inRdi, "Pre-RA CIR3 rax must equal input rdi");
+  assert.equal(ex.cir_rsp(), expectedRsp, "Pre-RA CIR3 rsp must remain unchanged on jmp");
+  assert.equal(ex.cir_taken(), 1, "Pre-RA CIR3 taken bit must be 1 on jmp");
+  assert.equal(ex.cir_committed_store(), 0, "Pre-RA CIR3 must commit zero stores");
+  assert.equal(ex.cir_frame_unchanged(), 0, "Pre-RA CIR3 successful run must update frame");
+  assert.equal(ex.cir_mem_reads(), 0, "Pre-RA CIR3 jmp block must perform zero memory reads");
+  assert.equal(ex.cir_mem_probes(), 0, "Pre-RA CIR3 jmp block must perform zero write probes");
+  assert.equal(ex.cir_mem_writes(), 0, "Pre-RA CIR3 jmp block must perform zero memory writes");
+
+  // Budget rollback: budget=2 < 3 must return WAFEX_CIR3_ERR_INSUFFICIENT_BUDGET (9) with frame untouched.
+  const bStatus = ex.cir_run(blob.byteLength, entryPc, 2, 0x1111n, 0x2222n, inRdi, inRsi, RETURN_RIP);
+  assert.equal(bStatus, 9, `Pre-RA CIR3 budget failure returned status ${bStatus}, expected 9`);
+  assert.equal(ex.cir_status(), 9, "Pre-RA CIR3 cir_status must be 9 on insufficient budget");
+  assert.equal(ex.cir_completed_insns(), 0, "Pre-RA CIR3 budget failure must retire 0 instructions");
+  assert.equal(ex.cir_next_rip(), 0n, "Pre-RA CIR3 budget failure must report next_rip == 0");
+  assert.equal(ex.cir_taken(), 0, "Pre-RA CIR3 budget failure must report taken == 0");
+  assert.equal(ex.cir_committed_store(), 0, "Pre-RA CIR3 budget failure must commit 0 stores");
+  assert.equal(ex.cir_frame_unchanged(), 1, "Pre-RA CIR3 budget failure must leave frame unchanged");
+  assert.equal(ex.cir_rax(), INITIAL_RAX, "Pre-RA CIR3 budget failure must preserve INITIAL_RAX");
+  assert.equal(ex.cir_rsp(), expectedRsp, "Pre-RA CIR3 budget failure must preserve rsp");
+  assert.equal(ex.cir_rip(), entryPc, "Pre-RA CIR3 budget failure must preserve entry rip");
+  assert.equal(ex.cir_mem_reads(), 0, "Pre-RA CIR3 budget failure must perform zero memory reads");
+  assert.equal(ex.cir_mem_probes(), 0, "Pre-RA CIR3 budget failure must perform zero write probes");
+  assert.equal(ex.cir_mem_writes(), 0, "Pre-RA CIR3 budget failure must perform zero memory writes");
 }
 
 const load = (p) => new WebAssembly.Module(readFileSync(p));
@@ -98,6 +162,13 @@ try {
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 0, "expected TotalRARuns == 0 on Pre-RA hit");
   assert.equal(stat(STAT_TOTAL_DECODES), 1, "expected TotalFrontendDecodes == 1");
 
+  // 2b. Optional real cir-execute.wasm execution of the emitted Pre-RA CIR3 bytes.
+  let preraCirExec = "skipped";
+  if (cirExecutePath) {
+    verifyPreRACirExecution(readFileSync(cirExecutePath), hit.coldIR, 0x402000n, HIT_CODE.length, 0x20);
+    preraCirExec = "1";
+  }
+
   // 3. Opt-in Pre-RA Decline -> exact matching single-block JIT fallback reuse
   //    (ZERO second decode + bit-for-bit identical Wasm vs baseline!).
   compiler.preRAColdControl(CTRL_RESET, 0n);
@@ -163,7 +234,7 @@ try {
   assert.equal(stat(STAT_REUSE_HITS), 0, "invalidated entry must not hit reuse");
 
   console.log(
-    "PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 anti_masquerade=1 tamper_reject=1 invalidate=1"
+    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 anti_masquerade=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec}`
   );
 } finally {
   compiler.close();

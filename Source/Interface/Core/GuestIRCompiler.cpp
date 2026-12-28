@@ -1722,31 +1722,39 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
             ? static_cast<uint32_t>(OutMeta.ExactExceptionBoundaryPC - EntryPC)
             : 0u;
     if (GotSnap && Snap.WasPostRA && ExactDecodedBytes > 0u) {
-      auto RestoredView = Snap.RestoreIRListView();
-      auto BlockImports = Imports;
-      if (Impl_->Thread && Impl_->Thread->CurrentFrame) {
-        BlockImports.NamedVectorConstants = Impl_->Thread->CurrentFrame->Pointers.NamedVectorConstants;
-      }
-      Compilation = FEXCore::CPU::CompileWasm64IR(
-          RestoredView, EntryPC, false, std::nullopt, BlockImports,
-          FEXCore::IR::OpSize::i64Bit);
+      bool BoundSnapshot = true;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-      if (memory_snapshot()) {
+      BoundSnapshot = bind_snapshot(BasePC, Code, CodeSize);
+      if (BoundSnapshot) {
+        reset_snapshot_markers();
+        set_snapshot_marker_base(EntryPC);
         set_snapshot_decoded_end(ExactDecodedBytes);
       }
-      CollectIRTelemetry(RestoredView, Result.Telemetry, true, Snap.DecodedInstructions, true);
-#else
-      CollectIRTelemetry(RestoredView, Result.Telemetry, true, Snap.DecodedInstructions, false);
 #endif
-      Result.DecodedInstructions = Snap.DecodedInstructions;
-      Result.DecodedBytes = ExactDecodedBytes;
-      Result.Telemetry.PostRA = true;
-      Result.Telemetry.ReusedFrontendIR = true;
-      Result.Telemetry.FrontendDecodeCount = 0u;
-      Result.Telemetry.RARunCount = 0u;
-      Result.Telemetry.VerifiedSnapshotReads = OutMeta.VerifiedSnapshotReads;
-      Result.Telemetry.VerifiedMarkerCount = OutMeta.VerifiedMarkerCount;
-      ReusedFromCache = true;
+      if (BoundSnapshot) {
+        auto RestoredView = Snap.RestoreIRListView();
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+        CollectIRTelemetry(RestoredView, Result.Telemetry, true, Snap.DecodedInstructions, true);
+#else
+        CollectIRTelemetry(RestoredView, Result.Telemetry, true, Snap.DecodedInstructions, false);
+#endif
+        auto BlockImports = Imports;
+        if (Impl_->Thread && Impl_->Thread->CurrentFrame) {
+          BlockImports.NamedVectorConstants = Impl_->Thread->CurrentFrame->Pointers.NamedVectorConstants;
+        }
+        Compilation = FEXCore::CPU::CompileWasm64IR(
+            RestoredView, EntryPC, false, std::nullopt, BlockImports,
+            FEXCore::IR::OpSize::i64Bit);
+        Result.DecodedInstructions = Snap.DecodedInstructions;
+        Result.DecodedBytes = ExactDecodedBytes;
+        Result.Telemetry.PostRA = true;
+        Result.Telemetry.ReusedFrontendIR = true;
+        Result.Telemetry.FrontendDecodeCount = 0u;
+        Result.Telemetry.RARunCount = 0u;
+        Result.Telemetry.VerifiedSnapshotReads = OutMeta.VerifiedSnapshotReads;
+        Result.Telemetry.VerifiedMarkerCount = OutMeta.VerifiedMarkerCount;
+        ReusedFromCache = true;
+      }
     }
   }
 
