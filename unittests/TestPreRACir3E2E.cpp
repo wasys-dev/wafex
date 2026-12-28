@@ -983,7 +983,13 @@ int main() {
         return H;
       };
 
-      auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) {
+      struct ProfileResult {
+        size_t Funcs {0};
+        size_t Exact {0};
+        double TotalMs {0.0};
+        uint64_t Digest {0};
+      };
+      auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
         // Probe warmup in disposable child(ren) so any isolated compiler trap (e.g. SIGILL)
         // is logged with bytes + backtrace instead of aborting the whole 276-function profile.
         struct ProbeState {
@@ -1136,10 +1142,29 @@ int main() {
             P.PassLocalCtxNs / 1e6, P.PassDeadFlagALUNs / 1e6, P.PassAlgNs / 1e6,
             P.PassFlagSelNs / 1e6, P.PassCtxAccNs / 1e6);
         CHECK(Exact == OkIdx.size());
+        return ProfileResult {OkIdx.size(), Exact, T / 1e6, Digest};
       };
 
-      RunProfile("SB32", 32u, false, 5);
-      RunProfile("MB64", 64u, true, 5);
+      const ProfileResult Sb = RunProfile("SB32", 32u, false, 5);
+      const ProfileResult Mb = RunProfile("MB64", 64u, true, 5);
+      constexpr uint64_t RefSbDigest = 0xb6e2213b1b86e144ULL;
+      constexpr uint64_t RefMbDigest = 0xbedf241bcde50bfdULL;
+      constexpr double RefSbMs = 37.75;
+      constexpr double RefMbMs = 29.73;
+      const bool SbMatch = (Sb.Digest == RefSbDigest);
+      const bool MbMatch = (Mb.Digest == RefMbDigest);
+      std::printf(
+          "REAL_ELF_BYTE_EXACT sb_match=%d(got=%016llx ref=%016llx) mb_match=%d(got=%016llx ref=%016llx)\n",
+          SbMatch ? 1 : 0, (unsigned long long)Sb.Digest, (unsigned long long)RefSbDigest,
+          MbMatch ? 1 : 0, (unsigned long long)Mb.Digest, (unsigned long long)RefMbDigest);
+      CHECK(SbMatch && MbMatch);
+      const double DeltaPct = 100.0 * (Sb.TotalMs - RefSbMs) / RefSbMs;
+      const double MbDeltaPct = 100.0 * (Mb.TotalMs - RefMbMs) / RefMbMs;
+      std::printf(
+          "[PASS] Z2 W527 RealElfJitProfileAndOpt: funcs=%zu byte_exact=%zu/%zu "
+          "total_before_ms=%.2f total_after_ms=%.2f delta_pct=%.1f mb_before_ms=%.2f mb_after_ms=%.2f mb_delta_pct=%.1f "
+          "top_phase=pre_ra+alg_5to1\n",
+          Sb.Funcs, Sb.Exact, Sb.Funcs, RefSbMs, Sb.TotalMs, DeltaPct, RefMbMs, Mb.TotalMs, MbDeltaPct);
       std::fflush(stdout);
       ::_exit(0);
     }

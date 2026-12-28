@@ -8467,6 +8467,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   using namespace Wasm64;
   auto* PhaseProf = ActiveCompilePhaseProfile();
   const uint64_t ProfT0 = PhaseProf ? PhaseProfileNowNs() : 0;
+  const uint64_t ProfPrevIrSetup = PhaseProf ? PhaseProf->IrSetupAndScanNs : 0;
+  const uint64_t ProfPrevIrBlkPre = PhaseProf ? PhaseProf->IrBlockPrePassNs : 0;
   uint64_t ProfT1 = ProfT0;
   uint64_t ProfT2 = ProfT0;
   uint64_t ProfT3 = ProfT0;
@@ -21487,8 +21489,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   fextl::vector<CodeEmitter::BranchHint> BranchHints(BranchHintSpan.begin(), BranchHintSpan.end());
   if (PhaseProf) {
     const uint64_t ProfEnd = PhaseProfileNowNs();
+    const uint64_t FnIrSetup = PhaseProf->IrSetupAndScanNs - ProfPrevIrSetup;
+    const uint64_t FnIrBlkPre = PhaseProf->IrBlockPrePassNs - ProfPrevIrBlkPre;
+    const uint64_t FnTotal = ProfEnd - ProfT0;
     PhaseProf->IrEmitFinishNs += ProfEnd - ProfFinishT0;
-    PhaseProf->IrEmitLoopNs += ProfEnd - ProfT0;
+    PhaseProf->IrEmitLoopNs += FnTotal > (FnIrSetup + FnIrBlkPre) ? (FnTotal - FnIrSetup - FnIrBlkPre) : 0;
   }
   Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
   return Wasm64IRCompileResult {
