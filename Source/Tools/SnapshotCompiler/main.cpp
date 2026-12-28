@@ -659,6 +659,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       pre_ra_session_id, pre_ra_code_page_epoch, page_auth_flags,
       run_exact_jit_capture,
       run_diff_pc_reuse);
+  compiler->SetColdFrontendReuseReadOnlyConsumer((pre_ra_flags & 32u) != 0u);
 #endif
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
@@ -846,8 +847,9 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     // Bitmask: 0x01=Pre-RA cold export, 0x02=cold-decline->JIT reuse,
     //          0x04=opt-in inner CIR3/CIR4 payload cache,
     //          0x08=opt-in same-PC MultiBlockJIT exact-frontend capture,
-    //          0x10=opt-in different-PC MultiBlockJIT frontend IR reuse.
-    pre_ra_flags = static_cast<uint32_t>(arg & 31u);
+    //          0x10=opt-in different-PC MultiBlockJIT frontend IR reuse,
+    //          0x20=opt-in readOnlyConsumer (lookup/reuse without Store on miss).
+    pre_ra_flags = static_cast<uint32_t>(arg & 63u);
     get_pre_ra_reuse_session().SetStoreOnlyBudgetProofEligible(true);
     if ((pre_ra_flags & 2u) == 0u) {
       (void)get_pre_ra_reuse_session().InvalidateAll();
@@ -862,6 +864,7 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
           pre_ra_session_id, pre_ra_code_page_epoch, 0u,
           (pre_ra_flags & 8u) != 0u,
           (pre_ra_flags & 16u) != 0u);
+      compiler->SetColdFrontendReuseReadOnlyConsumer((pre_ra_flags & 32u) != 0u);
     }
     return pre_ra_flags;
   case 2u:
@@ -901,6 +904,7 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
           pre_ra_session_id, pre_ra_code_page_epoch, 0u,
           (pre_ra_flags & 8u) != 0u,
           (pre_ra_flags & 16u) != 0u);
+      compiler->SetColdFrontendReuseReadOnlyConsumer((pre_ra_flags & 32u) != 0u);
     }
     return get_pre_ra_reuse_session().Capacity();
   }

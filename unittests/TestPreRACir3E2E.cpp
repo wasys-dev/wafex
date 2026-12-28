@@ -1425,6 +1425,16 @@ int main() {
           Sb.FnProMs, Sb.DefUseMs, Sb.BudgetEmitMs, Sb.RestoreMs,
           Sb.FlagsLiveMs, Sb.TempGprMs, Sb.DefCondMs,
           Top10.c_str());
+      // W542 baseline (56a287c1f, CI 52388895352):
+      // SB32: op_loop=3.63ms, untouched mru_plans+allops_scan=1.72+0.88=2.60ms
+      const double W543Ratio = Sb.OpLoopMs / std::max(Sb.MruPlansMs + Sb.AllOpsMs, 0.01);
+      const double W543RefRatio = 3.63 / 2.60;
+      const double W543NormPct = 100.0 * (W543Ratio - W543RefRatio) / W543RefRatio;
+      std::printf(
+          "[PASS] Z2 W543 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=op_loop_span_inv before_ms=3.63 after_ms=%.2f norm_pct=%.1f z3_w465_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.OpLoopMs, W543NormPct);
       std::printf(
           "[PASS] Z2 W542 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=deadflag_rmw before_ms=0.91 after_ms=%.2f norm_pct=%.1f\n",

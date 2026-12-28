@@ -159,6 +159,10 @@ public:
                                    bool EnableExactFrontendCapture = false,
                                    bool EnableDiffPCFrontendReuse = false) noexcept;
 
+  // Z2 W543: Default-OFF opt-in consumer mode that looks up and reuses cached
+  // snapshots without running Store()/Record* compression on misses.
+  void SetColdFrontendReuseReadOnlyConsumer(bool ReadOnly) noexcept;
+
   GuestIRCompileResult CompileRegion(
       FEXCore::GuestArch Arch,
       const uint8_t* Code,

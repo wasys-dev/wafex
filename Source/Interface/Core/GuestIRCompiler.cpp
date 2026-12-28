@@ -490,6 +490,7 @@ struct GuestIRCompiler::Impl {
   uint64_t ReusePageAuthFlags {1u};
   bool ReuseExactFrontendCapture {false};
   bool ReuseDiffPCFrontendReuse {false};
+  bool ReuseReadOnlyConsumer {false};
 #endif
   FEXCore::Core::CPUState::gdt_segment GDT[32] {};
   bool X86GdtInitialized {false};
@@ -1078,7 +1079,8 @@ struct GuestIRCompiler::Impl {
       // Pre-RA cold-probe decline (and after CollectIRTelemetry has emitted
       // exact snapshot markers) so an immediate matching single-block JIT
       // fallback can compile without re-decoding or re-running RA.
-      if ((ReuseSession != nullptr || ReuseCache != nullptr) &&
+      if (!ReuseReadOnlyConsumer &&
+          (ReuseSession != nullptr || ReuseCache != nullptr) &&
           ReuseStoreKeyTemplate != nullptr &&
           ProbeCtx.Invoked && !ProbeCtx.Accepted && !EnableMultiblock &&
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -1249,7 +1251,8 @@ struct GuestIRCompiler::Impl {
       }
 #endif
 #if WAFEX_HAS_PRERA_CIR3_E2E
-      if ((ReuseExactFrontendCapture || (ReuseDiffPCFrontendReuse && EnableMultiblock)) &&
+      if (!ReuseReadOnlyConsumer &&
+          (ReuseExactFrontendCapture || (ReuseDiffPCFrontendReuse && EnableMultiblock)) &&
           ReuseSession != nullptr &&
           ReuseStoreKeyTemplate != nullptr && !ProbeCtx.Invoked &&
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -1589,6 +1592,17 @@ void GuestIRCompiler::SetColdFrontendReuseSession(ColdProbeFallbackReuseSession*
   (void)PageAuthFlags;
   (void)EnableExactFrontendCapture;
   (void)EnableDiffPCFrontendReuse;
+#endif
+}
+
+void GuestIRCompiler::SetColdFrontendReuseReadOnlyConsumer(bool ReadOnly) noexcept {
+#if WAFEX_HAS_PRERA_CIR3_E2E
+  if (!Impl_) {
+    return;
+  }
+  Impl_->ReuseReadOnlyConsumer = ReadOnly;
+#else
+  (void)ReadOnly;
 #endif
 }
 

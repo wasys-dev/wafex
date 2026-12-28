@@ -2180,6 +2180,153 @@ try {
           `PASS [REAL_ELF_WASM64_COMBINED_STARTUP] funcs=${verified500.length} jit_ms=${jitMbMs.toFixed(1)} prera_ms=${preRaMs.toFixed(1)} prera_saved_pct=${preraSavedPct.toFixed(1)} reuse_peek_ms=${reusePeekMs.toFixed(1)} reuse_saved_pct=${reuseSavedPct.toFixed(1)} deser_ms=${deserMs.toFixed(2)} peek_saved_decodes=${combPeekSavedDec} exact=${combExact}/${verified500.length}`
         );
       }
+
+      // Z2 W543: 4-arm apples-to-apples decomposition of reuse_peek_ms vs zero-cache Pure JIT
+      // inside real Node/V8 Wasm64 (500 untouched funcs, 3 rotated fresh-instance cold rounds, exact=500/500).
+      // Bit 0x20 (32n) = opt-in readOnlyConsumer (lookup/reuse without Store()/InMemLZ on misses).
+      {
+        const CTRL_RO_CONSUMER = 19n | 32n; // 51n
+        const decompRounds = 3;
+        let sumJitMb = 0, sumRoRaw = 0, sumRoLz = 0, sumRwLzPeek = 0, sumRoRawDeser = 0, sumRoLzDeser = 0;
+        let roRawStores = -1, roLzStores = -1;
+        let roRawExact = 0, roLzExact = 0, rwExact = 0;
+        const runArmJitMb = () => {
+          const ji = makeTrackedInst();
+          try {
+            assert.equal(ji.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+            ji.inst.preRAColdControl(CTRL_RESET, 0n);
+            const t0 = performance.now();
+            for (let k = 0; k < verified500.length; ++k) {
+              const { r } = compileWithElfP2(ji.inst, BASE_D, verified500[k], elfOpts);
+              assert(r && r.block);
+            }
+            return performance.now() - t0;
+          } finally {
+            ji.inst.close();
+          }
+        };
+        const runArmReadOnly = (enableLz) => {
+          const ri = makeTrackedInst();
+          try {
+            const rs = (m) => Number(ri.inst.preRAColdStats(m));
+            assert.equal(ri.inst.setFrontendInMemoryLZ(enableLz), enableLz ? 1 : 0);
+            assert.equal(ri.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_CONSUMER), CTRL_RO_CONSUMER);
+            ri.inst.preRAColdControl(CTRL_RESET, 0n);
+            const t0 = performance.now();
+            for (let ci = 0; ci < chunks500.length; ++ci) {
+              const imp = ri.inst.importFrontendBatch(chunks500[ci].blob, enableLz ? 10n : 9n, ci > 0);
+              assert(imp >= 0, `RO decomp chunk import failed (lz=${enableLz}, ci=${ci})`);
+            }
+            const deserMs = performance.now() - t0;
+            const stores0 = rs(STAT_REUSE_STORES);
+            let exact = 0;
+            for (let k = 0; k < verified500.length; ++k) {
+              const i = verified500[k];
+              const { r } = compileWithElfP2(ri.inst, BASE_D, i, elfOpts);
+              assert(r && r.block && WebAssembly.validate(r.block));
+              assert.equal(Buffer.compare(Buffer.from(r.block), refBlocks500[k]), 0,
+                `RO decomp mismatch (lz=${enableLz}, idx=${i})`);
+              ++exact;
+            }
+            const totalMs = performance.now() - t0;
+            const storesDelta = rs(STAT_REUSE_STORES) - stores0;
+            assert.equal(storesDelta, 0, `readOnlyConsumer must perform 0 stores (lz=${enableLz}), got ${storesDelta}`);
+            assert.equal(rs(STAT_EXACT_REPEAT_HITS), 0, "RO decomp must have samepc_hits=0");
+            return { totalMs, deserMs, exact, storesDelta };
+          } finally {
+            ri.inst.close();
+          }
+        };
+        const runArmRwLzPeek = () => {
+          const ri = makeTrackedInst();
+          try {
+            const rs = (m) => Number(ri.inst.preRAColdStats(m));
+            assert.equal(ri.inst.setFrontendInMemoryLZ(true), 1);
+            assert.equal(ri.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+            ri.inst.preRAColdControl(CTRL_RESET, 0n);
+            const t0 = performance.now();
+            for (let ci = 0; ci < chunks500.length; ++ci) {
+              const imp = ri.inst.importFrontendBatch(chunks500[ci].blob, 11n, ci > 0);
+              assert(imp >= 0, `RW decomp chunk import failed (ci=${ci})`);
+            }
+            let exact = 0;
+            for (let k = 0; k < verified500.length; ++k) {
+              const i = verified500[k];
+              const fn = realElf500[i];
+              const pageOff = fn.va & 0xfffn;
+              const pcD = BASE_D + BigInt(i) * 0x100000n + pageOff;
+              const maxP1 = 4096 - Number(pageOff);
+              const p1Code = fn.code.length > maxP1 ? fn.code.subarray(0, maxP1) : fn.code;
+              const p2Hint = ri.inst.peekFrontendBranchPage(pcD, p1Code, 64, 8192, elfOpts);
+              let r = null;
+              if (p2Hint !== 0n) {
+                const elfP2Va = p2Hint - (pcD - fn.va);
+                const p2Bytes = fn.readPage4k(elfP2Va);
+                if (p2Bytes) {
+                  ri.inst.clearBranchPage();
+                  ri.inst.stageBranchPage(p2Hint, p2Bytes);
+                  r = ri.inst.compile(pcD, p1Code, 64, 8192, elfOpts);
+                  ri.inst.clearBranchPage();
+                }
+              }
+              if (!r || !r.block) {
+                r = compileWithElfP2(ri.inst, BASE_D, i, elfOpts).r;
+              }
+              assert(r && r.block && WebAssembly.validate(r.block));
+              assert.equal(Buffer.compare(Buffer.from(r.block), refBlocks500[k]), 0,
+                `RW decomp mismatch (idx=${i})`);
+              ++exact;
+            }
+            return { totalMs: performance.now() - t0, exact };
+          } finally {
+            ri.inst.close();
+          }
+        };
+        const dOrders = [
+          ["J", "RR", "RL", "RW"],
+          ["RW", "RL", "RR", "J"],
+          ["RL", "J", "RW", "RR"],
+        ];
+        for (const ord of dOrders) {
+          for (const arm of ord) {
+            if (arm === "J") sumJitMb += runArmJitMb();
+            else if (arm === "RR") {
+              const res = runArmReadOnly(false);
+              sumRoRaw += res.totalMs;
+              sumRoRawDeser += res.deserMs;
+              roRawExact = res.exact;
+              roRawStores = res.storesDelta;
+            } else if (arm === "RL") {
+              const res = runArmReadOnly(true);
+              sumRoLz += res.totalMs;
+              sumRoLzDeser += res.deserMs;
+              roLzExact = res.exact;
+              roLzStores = res.storesDelta;
+            } else {
+              const res = runArmRwLzPeek();
+              sumRwLzPeek += res.totalMs;
+              rwExact = res.exact;
+            }
+          }
+        }
+        const jMs = sumJitMb / decompRounds;
+        const rrMs = sumRoRaw / decompRounds;
+        const rlMs = sumRoLz / decompRounds;
+        const rwMs = sumRwLzPeek / decompRounds;
+        const rrDeserMs = sumRoRawDeser / decompRounds;
+        const rlDeserMs = sumRoLzDeser / decompRounds;
+        const rrSaved = jMs > 0 ? ((jMs - rrMs) / jMs) * 100 : 0;
+        const rlSaved = jMs > 0 ? ((jMs - rlMs) / jMs) * 100 : 0;
+        assert.equal(roRawExact, verified500.length);
+        assert.equal(roLzExact, verified500.length);
+        assert.equal(rwExact, verified500.length);
+        console.log(
+          `AUDIT [W543_REUSE_DECOMP_DETAIL] ro_raw_stores=${roRawStores} ro_lz_stores=${roLzStores} ro_raw_deser_ms=${rrDeserMs.toFixed(2)} ro_lz_deser_ms=${rlDeserMs.toFixed(2)} ro_raw_exec_ms=${(rrMs - rrDeserMs).toFixed(1)} ro_lz_exec_ms=${(rlMs - rlDeserMs).toFixed(1)} rw_saved_pct=${(jMs > 0 ? ((jMs - rwMs) / jMs) * 100 : 0).toFixed(1)}`
+        );
+        console.log(
+          `PASS [REAL_ELF_WASM64_REUSE_DECOMP] funcs=${verified500.length} rounds=${decompRounds} jit_mb_ms=${jMs.toFixed(1)} ro_raw_ms=${rrMs.toFixed(1)} ro_raw_saved_pct=${rrSaved.toFixed(1)} ro_lz_ms=${rlMs.toFixed(1)} ro_lz_saved_pct=${rlSaved.toFixed(1)} rw_lz_peek_ms=${rwMs.toFixed(1)} deser_ms=${rlDeserMs.toFixed(2)} exact=${roRawExact}/${verified500.length}`
+        );
+      }
     } finally {
       d500.inst.close();
     }

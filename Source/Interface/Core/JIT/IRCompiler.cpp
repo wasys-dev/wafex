@@ -20929,146 +20929,165 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       const bool KeepGoing = EmitBlockOp(Idx, CodeNode, IROp);
       ClearPendingColdReload(CodeNode, IROp);
       if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid || Context.CachedPageBaseValid) {
-        bool InvalidateAll = false;
-        uint32_t DefRaw[3] {};
-        uint32_t DefCount = 0;
-        auto AddDefWrapper = [&](IR::OrderedNodeWrapper W) noexcept {
-          if (W.IsInvalid()) {
-            return;
-          }
-          if (!W.IsImmediate()) {
-            const auto* H = IR.GetOp<IR::IROp_Header>(W);
-            if (H->Op == IR::IROps::OP_INLINECONSTANT || H->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
-              return;
-            }
-          }
-          const IR::PhysicalRegister R = W.IsImmediate() ? IR::PhysicalRegister(W) : IR::PhysicalRegister(IR.GetNode(W));
-          if (!R.IsInvalid() && R.Raw != 0u) {
-            if (DefCount < 3u) {
-              DefRaw[DefCount++] = R.Raw;
-            } else {
-              InvalidateAll = true;
-            }
-          }
+        // Z2 W543: Single L1-resident op table for post-op span/page invalidation
+        // (replaces 27-case switch + IR::GetHasDest() + skips PhysicalRegister on non-dest ops).
+        enum SpanInvBits : uint8_t {
+          kInvAll = 1u << 0,
+          kInvSpecial = 1u << 1,
+          kInvHasDest = 1u << 2,
         };
-        switch (IROp->Op) {
-        case IR::IROps::OP_THUNK:
-        case IR::IROps::OP_SYSCALL:
-        case IR::IROps::OP_WASMSYSCALL:
-        case IR::IROps::OP_CALLBACKRETURN:
-        case IR::IROps::OP_CONTEXTCLEAR:
-        case IR::IROps::OP_JUMP:
-        case IR::IROps::OP_CONDJUMP:
-        case IR::IROps::OP_EXITFUNCTION:
-        case IR::IROps::OP_STORECONTEXTPAIR:
-        case IR::IROps::OP_STORECONTEXTINDEXED:
-        case IR::IROps::OP_CPUID:
-        case IR::IROps::OP_MEMCPY:
-        case IR::IROps::OP_MEMSET:
-        case IR::IROps::OP_WASMREPMEMCPY32:
-        case IR::IROps::OP_WASMREPMEMSET32:
-        case IR::IROps::OP_THREADREMOVECODEENTRY:
-          InvalidateAll = true;
-          break;
-        case IR::IROps::OP_STORECONTEXT: {
-          const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
-          const uint64_t Bytes = ContextAccessBytes(IROp->Size);
-          constexpr uint64_t GPRBegin = offsetof(FEXCore::Core::CPUState, gregs[0]);
-          constexpr uint64_t GPREnd = offsetof(FEXCore::Core::CPUState, gregs[16]);
-          if (Store->Offset < GPREnd && static_cast<uint64_t>(Store->Offset) + Bytes > GPRBegin) {
-            InvalidateAll = true;
-          }
-          break;
-        }
-        case IR::IROps::OP_PUSHTWO:
-          AddDefWrapper(IR.GetOp<IR::IROp_PushTwo>(CodeNode)->Addr);
-          break;
-        case IR::IROps::OP_POP: {
-          const auto* Pop = IR.GetOp<IR::IROp_Pop>(CodeNode);
-          AddDefWrapper(Pop->InoutAddr);
-          AddDefWrapper(Pop->OutValue);
-          break;
-        }
-        case IR::IROps::OP_POPTWO: {
-          const auto* Pop = IR.GetOp<IR::IROp_PopTwo>(CodeNode);
-          AddDefWrapper(Pop->InoutAddr);
-          AddDefWrapper(Pop->OutValue1);
-          AddDefWrapper(Pop->OutValue2);
-          break;
-        }
-        case IR::IROps::OP_CASPAIR: {
-          const auto* Cas = IR.GetOp<IR::IROp_CASPair>(CodeNode);
-          AddDefWrapper(Cas->OutLo);
-          AddDefWrapper(Cas->OutHi);
-          break;
-        }
-        case IR::IROps::OP_LOADMEMPAIR: {
-          const auto* Pair = IR.GetOp<IR::IROp_LoadMemPair>(CodeNode);
-          AddDefWrapper(Pair->OutValue1);
-          AddDefWrapper(Pair->OutValue2);
-          break;
-        }
-        case IR::IROps::OP_LOADCONTEXTPAIR: {
-          const auto* Pair = IR.GetOp<IR::IROp_LoadContextPair>(CodeNode);
-          AddDefWrapper(Pair->OutValue1);
-          AddDefWrapper(Pair->OutValue2);
-          break;
-        }
-        case IR::IROps::OP_DIV: {
-          const auto* Div = IR.GetOp<IR::IROp_Div>(CodeNode);
-          AddDefWrapper(Div->OutQuotient);
-          AddDefWrapper(Div->OutRemainder);
-          break;
-        }
-        case IR::IROps::OP_UDIV: {
-          const auto* Div = IR.GetOp<IR::IROp_UDiv>(CodeNode);
-          AddDefWrapper(Div->OutQuotient);
-          AddDefWrapper(Div->OutRemainder);
-          break;
-        }
-        case IR::IROps::OP_XGETBV: {
-          const auto* Xgb = IR.GetOp<IR::IROp_XGetBV>(CodeNode);
-          AddDefWrapper(Xgb->OutEAX);
-          AddDefWrapper(Xgb->OutEDX);
-          break;
-        }
-        default:
-          break;
-        }
-        if (IR::GetHasDest(IROp->Op) || IROp->Op == IR::IROps::OP_STOREREGISTER) {
-          const uint32_t DstRaw = IR::PhysicalRegister(CodeNode).Raw;
-          if (DstRaw != 0u) {
-            if (DefCount < 3u) {
-              DefRaw[DefCount++] = DstRaw;
-            } else {
-              InvalidateAll = true;
+        static const auto kSpanInvOpFlags = []() {
+          std::array<uint8_t, kTgpTableSize> T {};
+          for (size_t I = 0; I < static_cast<size_t>(IR::IROps::OP_LAST) && I < kTgpTableSize; ++I) {
+            const auto Op = static_cast<IR::IROps>(I);
+            if (IR::GetHasDest(Op) || Op == IR::IROps::OP_STOREREGISTER) {
+              T[I] |= kInvHasDest;
             }
           }
-        }
-        auto MatchesDef = [&](uint32_t BaseRaw) noexcept {
-          if (InvalidateAll) {
-            return true;
-          }
-          for (uint32_t I = 0; I < DefCount; ++I) {
-            if (DefRaw[I] == BaseRaw) {
-              return true;
+          const IR::IROps InvAllOps[] = {
+            IR::IROps::OP_THUNK, IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_CALLBACKRETURN,
+            IR::IROps::OP_CONTEXTCLEAR, IR::IROps::OP_JUMP, IR::IROps::OP_CONDJUMP, IR::IROps::OP_EXITFUNCTION,
+            IR::IROps::OP_STORECONTEXTPAIR, IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CPUID, IR::IROps::OP_MEMCPY,
+            IR::IROps::OP_MEMSET, IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_THREADREMOVECODEENTRY,
+          };
+          for (auto Op : InvAllOps) T[static_cast<size_t>(Op)] |= kInvAll;
+          const IR::IROps InvSpecOps[] = {
+            IR::IROps::OP_STORECONTEXT, IR::IROps::OP_PUSHTWO, IR::IROps::OP_POP, IR::IROps::OP_POPTWO,
+            IR::IROps::OP_CASPAIR, IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_DIV,
+            IR::IROps::OP_UDIV, IR::IROps::OP_XGETBV,
+          };
+          for (auto Op : InvSpecOps) T[static_cast<size_t>(Op)] |= kInvSpecial;
+          return T;
+        }();
+        const uint8_t InvF = kSpanInvOpFlags[static_cast<size_t>(IROp->Op)];
+        if (InvF != 0u) {
+          bool InvalidateAll = (InvF & kInvAll) != 0u;
+          uint32_t DefRaw[3] {};
+          uint32_t DefCount = 0;
+          if (!InvalidateAll && (InvF & kInvSpecial) != 0u) {
+            auto AddDefWrapper = [&](IR::OrderedNodeWrapper W) noexcept {
+              if (W.IsInvalid()) {
+                return;
+              }
+              if (!W.IsImmediate()) {
+                const auto* H = IR.GetOp<IR::IROp_Header>(W);
+                if (H->Op == IR::IROps::OP_INLINECONSTANT || H->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+                  return;
+                }
+              }
+              const IR::PhysicalRegister R = W.IsImmediate() ? IR::PhysicalRegister(W) : IR::PhysicalRegister(IR.GetNode(W));
+              if (!R.IsInvalid() && R.Raw != 0u) {
+                if (DefCount < 3u) {
+                  DefRaw[DefCount++] = R.Raw;
+                } else {
+                  InvalidateAll = true;
+                }
+              }
+            };
+            switch (IROp->Op) {
+            case IR::IROps::OP_STORECONTEXT: {
+              const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
+              const uint64_t Bytes = ContextAccessBytes(IROp->Size);
+              constexpr uint64_t GPRBegin = offsetof(FEXCore::Core::CPUState, gregs[0]);
+              constexpr uint64_t GPREnd = offsetof(FEXCore::Core::CPUState, gregs[16]);
+              if (Store->Offset < GPREnd && static_cast<uint64_t>(Store->Offset) + Bytes > GPRBegin) {
+                InvalidateAll = true;
+              }
+              break;
+            }
+            case IR::IROps::OP_PUSHTWO:
+              AddDefWrapper(IR.GetOp<IR::IROp_PushTwo>(CodeNode)->Addr);
+              break;
+            case IR::IROps::OP_POP: {
+              const auto* Pop = IR.GetOp<IR::IROp_Pop>(CodeNode);
+              AddDefWrapper(Pop->InoutAddr);
+              AddDefWrapper(Pop->OutValue);
+              break;
+            }
+            case IR::IROps::OP_POPTWO: {
+              const auto* Pop = IR.GetOp<IR::IROp_PopTwo>(CodeNode);
+              AddDefWrapper(Pop->InoutAddr);
+              AddDefWrapper(Pop->OutValue1);
+              AddDefWrapper(Pop->OutValue2);
+              break;
+            }
+            case IR::IROps::OP_CASPAIR: {
+              const auto* Cas = IR.GetOp<IR::IROp_CASPair>(CodeNode);
+              AddDefWrapper(Cas->OutLo);
+              AddDefWrapper(Cas->OutHi);
+              break;
+            }
+            case IR::IROps::OP_LOADMEMPAIR: {
+              const auto* Pair = IR.GetOp<IR::IROp_LoadMemPair>(CodeNode);
+              AddDefWrapper(Pair->OutValue1);
+              AddDefWrapper(Pair->OutValue2);
+              break;
+            }
+            case IR::IROps::OP_LOADCONTEXTPAIR: {
+              const auto* Pair = IR.GetOp<IR::IROp_LoadContextPair>(CodeNode);
+              AddDefWrapper(Pair->OutValue1);
+              AddDefWrapper(Pair->OutValue2);
+              break;
+            }
+            case IR::IROps::OP_DIV: {
+              const auto* Div = IR.GetOp<IR::IROp_Div>(CodeNode);
+              AddDefWrapper(Div->OutQuotient);
+              AddDefWrapper(Div->OutRemainder);
+              break;
+            }
+            case IR::IROps::OP_UDIV: {
+              const auto* Div = IR.GetOp<IR::IROp_UDiv>(CodeNode);
+              AddDefWrapper(Div->OutQuotient);
+              AddDefWrapper(Div->OutRemainder);
+              break;
+            }
+            case IR::IROps::OP_XGETBV: {
+              const auto* Xgb = IR.GetOp<IR::IROp_XGetBV>(CodeNode);
+              AddDefWrapper(Xgb->OutEAX);
+              AddDefWrapper(Xgb->OutEDX);
+              break;
+            }
+            default:
+              break;
             }
           }
-          return false;
-        };
-        if (Context.VerifiedSpanValid && MatchesDef(Context.VerifiedSpanBaseRaw)) {
-          Context.VerifiedSpanValid = false;
-          Context.VerifiedSpanBaseRaw = 0;
-          Context.VerifiedSpanDeltaLocal = UINT32_MAX;
-        }
-        if (Context.VerifiedSpan2Valid && MatchesDef(Context.VerifiedSpan2BaseRaw)) {
-          Context.VerifiedSpan2Valid = false;
-          Context.VerifiedSpan2BaseRaw = 0;
-          Context.VerifiedSpan2DeltaLocal = UINT32_MAX;
-        }
-        if (Context.CachedPageBaseValid && MatchesDef(Context.CachedPageBaseRaw)) {
-          Context.CachedPageBaseRaw = 0;
-          Context.CachedPageBaseValid = false;
+          if (!InvalidateAll && (InvF & kInvHasDest) != 0u) {
+            const uint32_t DstRaw = IR::PhysicalRegister(CodeNode).Raw;
+            if (DstRaw != 0u) {
+              if (DefCount < 3u) {
+                DefRaw[DefCount++] = DstRaw;
+              } else {
+                InvalidateAll = true;
+              }
+            }
+          }
+          if (InvalidateAll || DefCount > 0u) {
+            auto MatchesDef = [&](uint32_t BaseRaw) noexcept {
+              if (InvalidateAll) {
+                return true;
+              }
+              for (uint32_t I = 0; I < DefCount; ++I) {
+                if (DefRaw[I] == BaseRaw) {
+                  return true;
+                }
+              }
+              return false;
+            };
+            if (Context.VerifiedSpanValid && MatchesDef(Context.VerifiedSpanBaseRaw)) {
+              Context.VerifiedSpanValid = false;
+              Context.VerifiedSpanBaseRaw = 0;
+              Context.VerifiedSpanDeltaLocal = UINT32_MAX;
+            }
+            if (Context.VerifiedSpan2Valid && MatchesDef(Context.VerifiedSpan2BaseRaw)) {
+              Context.VerifiedSpan2Valid = false;
+              Context.VerifiedSpan2BaseRaw = 0;
+              Context.VerifiedSpan2DeltaLocal = UINT32_MAX;
+            }
+            if (Context.CachedPageBaseValid && MatchesDef(Context.CachedPageBaseRaw)) {
+              Context.CachedPageBaseRaw = 0;
+              Context.CachedPageBaseValid = false;
+            }
+          }
         }
       }
       if (!KeepGoing) {
