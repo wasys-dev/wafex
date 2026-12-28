@@ -5120,6 +5120,11 @@ int main() {
       CHECK(Sess30.RecordExactFrontendView(KA, *GenA.IRView, MA));
 
       if (C.ExpectAccept) {
+        // Capture Snapshot(A) BEFORE GenB overwrites Thr30's IREmitter arena!
+        CapturedIRListSnapshot SrcSnap;
+        CHECK(CapturedIRListSnapshot::CaptureIRListView(*GenA.IRView, MA, SrcSnap));
+        const uint64_t OrigSrcRIP = SrcSnap.RestoreIRListView().GetHeader()->OriginalRIP;
+
         // Fresh compile at BaseB (ground truth).
         auto T0 = Clock::now();
         Thr30->CurrentFrame->State.rip = EntryB;
@@ -5131,14 +5136,17 @@ int main() {
             *GenB.IRView, EntryB, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
 
         // Rebound reuse from Snapshot(A) -> BaseB (zero decode, zero RA!).
-        CapturedIRListSnapshot SrcSnap;
-        CHECK(CapturedIRListSnapshot::CaptureIRListView(*GenA.IRView, MA, SrcSnap));
-        const uint64_t OrigSrcRIP = SrcSnap.RestoreIRListView().GetHeader()->OriginalRIP;
         CapturedIRListSnapshot Rebound;
         FrontendPCRebindReport RRep {};
         T0 = Clock::now();
-        CHECK(TryRebindFrontendIRToPC(SrcSnap, EntryA, EntryB, Rebound, &RRep, false));
+        const bool RebindOk = TryRebindFrontendIRToPC(SrcSnap, EntryA, EntryB, Rebound, &RRep, false);
         RebindTotalUs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / 1000.0;
+        if (!RebindOk) {
+          std::printf("[FAIL] W436 rebind failed corpus=%s reason=%u\n",
+                      C.Name, static_cast<unsigned>(RRep.RejectReason));
+          std::fflush(stdout);
+        }
+        CHECK(RebindOk);
         CHECK(SrcSnap.RestoreIRListView().GetHeader()->OriginalRIP == OrigSrcRIP);
         if (SrcSnap.RestoreIRListView().GetHeader()->OriginalRIP != OrigSrcRIP) {
           SrcImmut = false;
