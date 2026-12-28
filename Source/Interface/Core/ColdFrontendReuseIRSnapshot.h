@@ -584,6 +584,16 @@ public:
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
   void SetEnableInMemoryLZ(bool Enable) noexcept { EnableInMemoryLZ_ = Enable; }
   [[nodiscard]] bool IsInMemoryLZEnabled() const noexcept { return EnableInMemoryLZ_; }
+  // Opt-in (default 0 / OFF) bounded decoded-entry LRU cache for InMemLZ hot hits (Z3 W460).
+  void SetHotDecodedCapacity(size_t MaxEntries);
+  [[nodiscard]] size_t GetHotDecodedCapacity() const noexcept { return HotDecodedCap_; }
+  void GetHotTierStats(size_t& OutEntries, size_t& OutBytes,
+                       size_t& OutHits, size_t& OutMisses) const noexcept {
+    OutEntries = HotActiveCount_;
+    OutBytes = HotBytes_;
+    OutHits = HotHits_;
+    OutMisses = HotMisses_;
+  }
   void GetStorageBreakdown(size_t& OutGuestBytes, size_t& OutIRRawBytes,
                            size_t& OutIRStoredBytes, size_t& OutLZCount) const noexcept;
 
@@ -615,6 +625,7 @@ private:
     uint32_t InMemLZBytes {0}; // Nonzero iff IRData||IRList stored LZ77-compressed right after P1|P2 (Z3 W455).
     uint32_t P1PoolIdx {kInvalidSlotIdx}; // Deduplicated shared P1 guest page index (Z3 W455).
     uint32_t P2PoolIdx {kInvalidSlotIdx}; // Deduplicated shared P2 guest page index (Z3 W455).
+    mutable uint32_t HotIdx {kInvalidSlotIdx}; // O(1) link to bounded HotTier decoded LRU slot (Z3 W460).
     uint8_t EntryByteLen {0}; // min(PostBytes, 16) for tiered blind lookup.
     uint8_t PrefixTier {0};   // 0=1..3B, 1=4..7B, 2=8..15B, 3=>=16B
     uint8_t FirstByte {0};
@@ -665,10 +676,16 @@ private:
   [[nodiscard]] bool DecompressSlotIRToScratch(const SlotNode& Node,
                                                const uint8_t*& OutData,
                                                const uint8_t*& OutList) const noexcept;
-  [[nodiscard]] bool RebindSlotToPCInto(const SlotNode& Node,
+  [[nodiscard]] bool RebindSlotToPCInto(uint32_t SlotIdx,
+                                        const SlotNode& Node,
                                         uint64_t TargetEntryPC,
                                         const FrontendPCRebindPolicy& Policy,
                                         CapturedIRListSnapshot& OutRebound) const noexcept;
+  void EvictHotForSlot(uint32_t SlotIdx) noexcept;
+  void HotMoveToFront(uint32_t HIdx) const noexcept;
+  void HotPromoteDecoded(uint32_t SlotIdx, const SlotNode& Node,
+                         const uint8_t* DataPtr, size_t DataSize,
+                         const uint8_t* ListPtr, size_t ListSize) const noexcept;
   uint32_t AcquireGuestBlob(const uint8_t* Ptr, size_t Len, uint64_t Hash);
   void ReleaseGuestBlob(uint32_t& Idx) noexcept;
   [[nodiscard]] const uint8_t* SlotP1Ptr(const SlotNode& N) const noexcept;
@@ -777,6 +794,26 @@ private:
   size_t ActiveCount_ {0};
   uint64_t NextInsertSeq_ {1ULL};
   ColdFrontendReuseStats CacheStats_ {};
+  struct HotDecodedSlot {
+    uint32_t Prev {kInvalidSlotIdx};
+    uint32_t Next {kInvalidSlotIdx};
+    uint32_t OwnerSlotIdx {kInvalidSlotIdx};
+    CapturedIRListSnapshot::AlignedBuffer Data {};
+    size_t DataCap {0};
+    CapturedIRListSnapshot::AlignedBuffer ListData {};
+    size_t ListCap {0};
+    size_t DataSize {0};
+    size_t ListSize {0};
+  };
+  size_t HotDecodedCap_ {0};
+  mutable std::vector<HotDecodedSlot> HotSlots_ {};
+  mutable uint32_t HotHead_ {kInvalidSlotIdx};
+  mutable uint32_t HotTail_ {kInvalidSlotIdx};
+  mutable uint32_t HotFree_ {kInvalidSlotIdx};
+  mutable size_t HotActiveCount_ {0};
+  mutable size_t HotBytes_ {0};
+  mutable size_t HotHits_ {0};
+  mutable size_t HotMisses_ {0};
   ColdProbeFallbackStats SessionStats_ {};
 };
 

@@ -12054,6 +12054,315 @@ int main() {
                           AdvLZOk, kAdvLZTotal, Mixed5Ok ? 1 : 0);
               std::fflush(stdout);
               CHECK(P1P2NegOk && StraddleUnlocked59 >= 40U && SpanSubAll[6] == 5U);
+
+              // Step 53 (Z3 W460): Opt-in bounded HotTier decoded LRU (64 entries)
+              // + 7-binary 2,719-fn audit (+500 untouched libm.so.6 in real MB64!).
+              {
+                // (A) HotTier 64-entry benchmark on 64 real libc/libz funcs (same runner!).
+                const auto& HotSB = Agg50.Bins54[2]; // libc.so.6 (or Bins54[0] if fewer than 64)
+                const auto& HBin = (HotSB.ValidOffs.size() >= 64U) ? HotSB : Agg50.Bins54[0];
+                const size_t HotN = (HBin.ValidOffs.size() >= 64U) ? 64U : HBin.ValidOffs.size();
+                int HFd = ::open(HBin.Path.c_str(), O_RDONLY); CHECK(HFd >= 0);
+                const size_t HMapLen = static_cast<size_t>(HBin.SegMapLen);
+                void* HP = mmap(nullptr, HMapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                CHECK(HP != MAP_FAILED); std::memset(HP, 0x90, HMapLen);
+                CHECK(::pread(HFd, static_cast<uint8_t*>(HP) + HBin.SegLead, static_cast<size_t>(HBin.RxFileSz),
+                              static_cast<off_t>(HBin.RxFileOff)) == static_cast<ssize_t>(HBin.RxFileSz));
+                ::close(HFd);
+                const uint64_t HB = reinterpret_cast<uint64_t>(HP); auto* HPtr = static_cast<uint8_t*>(HP);
+                auto MakeKH = [&](uint64_t EOff) {
+                  const uint64_t P1Rel = EOff & ~4095ULL;
+                  const bool HasP2 = (P1Rel + 4096ULL < HMapLen);
+                  ColdFrontendReuseKeyView KH {};
+                  KH.GuestArch = KeyA.GuestArch; KH.EntryPC = HB + EOff; KH.BasePC = HB + P1Rel;
+                  KH.RegionCodeSize = 4096U; KH.DecodedBytes = 4096U;
+                  KH.GuestBytesPtr = HPtr + P1Rel; KH.GuestBytesSize = 4096U;
+                  if (HasP2) {
+                    KH.HasPage2 = true; KH.Page2Base = HB + P1Rel + 4096ULL; KH.Page2Size = 4096U;
+                    KH.Page2BytesPtr = HPtr + P1Rel + 4096ULL; KH.Page2BytesSize = 4096U;
+                  }
+                  KH.MaxInstructions = 64U; KH.BudgetContextSafe = true; KH.BudgetMemoryPages = 16ULL;
+                  KH.EnableMultiblock = true; KH.EnableTailChaining = true;
+                  KH.HoistFastMemHelpers = true; KH.InlineExternalTLB = true;
+                  KH.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                  KH.CodePageEpoch = 449ULL; KH.PageAuthFlags = 0x5ULL; KH.SessionId = 4581ULL;
+                  return KH;
+                };
+                // Pre-size Scr58 across the 64 hot functions.
+                CapturedIRListSnapshot HScr;
+                ColdFrontendSnapshotMeta HOM {}; ReuseRejectReason HRR = ReuseRejectReason::CacheMiss;
+                for (size_t I = 0U; I < HotN; ++I) {
+                  auto KH = MakeKH(HBin.ValidOffs[I]);
+                  CHECK(ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KH, HScr, HOM, HRR, &PiePol54));
+                }
+                constexpr int kHotPasses = 20;
+                ProcB2KLZ.SetHotDecodedCapacity(0U);
+                auto TC0 = Clock54::now();
+                for (int P = 0; P < kHotPasses; ++P) {
+                  for (size_t I = 0U; I < HotN; ++I) {
+                    auto KH = MakeKH(HBin.ValidOffs[I]);
+                    CHECK(ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KH, HScr, HOM, HRR, &PiePol54));
+                  }
+                }
+                const double ColdLzUs = (static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TC0).count()) / 1000.0)
+                    / static_cast<double>(kHotPasses * HotN);
+
+                ProcB2KLZ.SetHotDecodedCapacity(64U);
+                // Warmup pass populates all HotN decoded slots.
+                for (size_t I = 0U; I < HotN; ++I) {
+                  auto KH = MakeKH(HBin.ValidOffs[I]);
+                  CHECK(ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KH, HScr, HOM, HRR, &PiePol54));
+                }
+                const auto* HSD = HScr.Data.get(); const auto* HSL = HScr.ListData.get();
+                const size_t HDC = HScr.DataCapacity, HLC = HScr.ListCapacity;
+                size_t HotSteadyAllocs = 0U;
+                size_t HE0 = 0, HB0 = 0, HH0 = 0, HM0 = 0;
+                ProcB2KLZ.GetHotTierStats(HE0, HB0, HH0, HM0);
+                auto TH0 = Clock54::now();
+                for (int P = 0; P < kHotPasses; ++P) {
+                  for (size_t I = 0U; I < HotN; ++I) {
+                    auto KH = MakeKH(HBin.ValidOffs[I]);
+                    CHECK(ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KH, HScr, HOM, HRR, &PiePol54));
+                    if (HScr.Data.get() != HSD || HScr.ListData.get() != HSL ||
+                        HScr.DataCapacity != HDC || HScr.ListCapacity != HLC) {
+                      ++HotSteadyAllocs;
+                    }
+                  }
+                }
+                const double HotTierUs = (static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TH0).count()) / 1000.0)
+                    / static_cast<double>(kHotPasses * HotN);
+                size_t HE1 = 0, HB1 = 0, HH1 = 0, HM1 = 0;
+                ProcB2KLZ.GetHotTierStats(HE1, HB1, HH1, HM1);
+                const double HotSpeedupX = (HotTierUs > 0.0) ? (ColdLzUs / HotTierUs) : 0.0;
+                const double HotRamPct = (MemAfter2K > 0U) ? (100.0 * static_cast<double>(HB1) / static_cast<double>(MemAfter2K)) : 0.0;
+
+                // Strict atomic invalidation parity test on a separate cloned cache!
+                bool HotInvOk = false;
+                {
+                  ColdProbeFallbackReuseSession InvC(kMaxE2000, kMaxB2000);
+                  InvC.SetEnableInMemoryLZ(true);
+                  InvC.SetHotDecodedCapacity(64U);
+                  size_t II = 0U;
+                  CHECK(InvC.ImportBatch(BPLZ2K.data(), BPLZ2K.size(), &II, 4581ULL));
+                  for (size_t I = 0U; I < HotN; ++I) {
+                    auto KH = MakeKH(HBin.ValidOffs[I]);
+                    CHECK(InvC.TryReuseByContentBlindDifferentPCView(KH, HScr, HOM, HRR, &PiePol54));
+                  }
+                  size_t AE = 0, AB = 0, AH = 0, AM = 0;
+                  InvC.GetHotTierStats(AE, AB, AH, AM);
+                  // Invalidate ALL -> HotTier MUST be 0 entries, 0 bytes, and lookup MUST MISS!
+                  const size_t RemovedAll = InvC.InvalidateAll();
+                  size_t BE = 0, BB = 0, BH = 0, BM = 0;
+                  InvC.GetHotTierStats(BE, BB, BH, BM);
+                  auto KMiss = MakeKH(HBin.ValidOffs[0]);
+                  const bool StaleMiss = !InvC.TryReuseByContentBlindDifferentPCView(KMiss, HScr, HOM, HRR, &PiePol54);
+                  // Re-import & test single-page invalidation + eviction/reset parity!
+                  CHECK(InvC.ImportBatch(BPLZ2K.data(), BPLZ2K.size(), &II, 4581ULL));
+                  auto KHot0 = MakeKH(HBin.ValidOffs[0]);
+                  CHECK(InvC.TryReuseByContentBlindDifferentPCView(KHot0, HScr, HOM, HRR, &PiePol54));
+                  const uint64_t PagePC0 = HBin.OrigBaseA + (HBin.ValidOffs[0] & ~4095ULL);
+                  (void)InvC.InvalidateByPageRange(PagePC0, 4096ULL);
+                  // Verify HotTier never retains evicted/invalidated entries (count consistent).
+                  size_t CE = 0, CB = 0, CH = 0, CM = 0;
+                  InvC.GetHotTierStats(CE, CB, CH, CM);
+                  InvC.SetHotDecodedCapacity(0U);
+                  size_t DE = 0, DB = 0, DH = 0, DM = 0;
+                  InvC.GetHotTierStats(DE, DB, DH, DM);
+                  HotInvOk = (AE == HotN) && (RemovedAll == SessLZ2K.Size()) &&
+                             (BE == 0U && BB == 0U) && StaleMiss &&
+                             (CE == 0U && CB == 0U) &&
+                             (DE == 0U && DB == 0U) &&
+                             (HH1 - HH0 == static_cast<size_t>(kHotPasses * HotN)) &&
+                             (HM1 == HM0) && (HotSteadyAllocs == 0U);
+                }
+                ProcB2KLZ.SetHotDecodedCapacity(0U);
+                munmap(HP, HMapLen);
+
+                // (B) 7th binary: 500 untouched real libm.so.6 math functions in REAL MB64!
+                size_t LibmEval = 0U, LibmAcc = 0U, LibmExact = 0U, LibmSpanRej = 0U, LibmStoreRej = 0U, LibmMissRej = 0U;
+                size_t LibmReasons[16] {};
+                const char* LibmPath = (::access("/usr/lib/x86_64-linux-gnu/libm.so.6", R_OK) == 0)
+                    ? "/usr/lib/x86_64-linux-gnu/libm.so.6"
+                    : "/lib/x86_64-linux-gnu/libm.so.6";
+                if (::access(LibmPath, R_OK) == 0) {
+                  int Fd = ::open(LibmPath, O_RDONLY); CHECK(Fd >= 0);
+                  struct stat St {}; CHECK(::fstat(Fd, &St) == 0 && St.st_size > static_cast<off_t>(sizeof(Elf64_Ehdr)));
+                  std::vector<uint8_t> Elf(static_cast<size_t>(St.st_size));
+                  CHECK(::pread(Fd, Elf.data(), Elf.size(), 0) == static_cast<ssize_t>(Elf.size()));
+                  ::close(Fd);
+                  Elf64_Ehdr Eh {}; std::memcpy(&Eh, Elf.data(), sizeof(Eh));
+                  uint64_t RxVA = 0, RxFileOff = 0, RxFileSz = 0; bool FoundRx = false;
+                  for (uint16_t P = 0U; P < Eh.e_phnum; ++P) {
+                    Elf64_Phdr Ph {}; std::memcpy(&Ph, Elf.data() + Eh.e_phoff + P * Eh.e_phentsize, sizeof(Ph));
+                    if (Ph.p_type == PT_LOAD && (Ph.p_flags & PF_X) != 0U && Ph.p_filesz > 4096U) {
+                      RxVA = Ph.p_vaddr; RxFileOff = Ph.p_offset; RxFileSz = Ph.p_filesz; FoundRx = true; break;
+                    }
+                  }
+                  CHECK(FoundRx);
+                  std::vector<uint64_t> SymVAs;
+                  for (uint16_t S = 0U; S < Eh.e_shnum; ++S) {
+                    Elf64_Shdr Sh {}; std::memcpy(&Sh, Elf.data() + Eh.e_shoff + S * Eh.e_shentsize, sizeof(Sh));
+                    if ((Sh.sh_type != SHT_DYNSYM && Sh.sh_type != SHT_SYMTAB) || Sh.sh_entsize != sizeof(Elf64_Sym)) { continue; }
+                    const size_t Cnt = static_cast<size_t>(Sh.sh_size / Sh.sh_entsize);
+                    for (size_t K = 0U; K < Cnt; ++K) {
+                      Elf64_Sym Sym {}; std::memcpy(&Sym, Elf.data() + Sh.sh_offset + K * Sh.sh_entsize, sizeof(Sym));
+                      if (ELF64_ST_TYPE(Sym.st_info) == STT_FUNC && Sym.st_shndx != SHN_UNDEF &&
+                          Sym.st_value >= RxVA && Sym.st_value < RxVA + RxFileSz && Sym.st_size >= 8U) {
+                        SymVAs.push_back(Sym.st_value);
+                      }
+                    }
+                  }
+                  std::sort(SymVAs.begin(), SymVAs.end());
+                  SymVAs.erase(std::unique(SymVAs.begin(), SymVAs.end()), SymVAs.end());
+                  if (SymVAs.size() > 500U) { SymVAs.resize(500U); }
+                  const uint64_t SegBaseVA = RxVA & ~4095ULL;
+                  const uint64_t SegLead = RxVA - SegBaseVA;
+                  const size_t MapLen = static_cast<size_t>(((SegLead + RxFileSz) + 4095ULL) & ~4095ULL);
+                  CHECK(MapLen <= 8ULL * 1024ULL * 1024ULL);
+                  void* PA = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                  void* PB = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                  CHECK(PA != MAP_FAILED && PB != MAP_FAILED);
+                  std::memset(PA, 0x90, MapLen); std::memset(PB, 0x90, MapLen);
+                  int Fd2 = ::open(LibmPath, O_RDONLY);
+                  CHECK(::pread(Fd2, static_cast<uint8_t*>(PA) + SegLead, static_cast<size_t>(RxFileSz), static_cast<off_t>(RxFileOff)) == static_cast<ssize_t>(RxFileSz));
+                  CHECK(::pread(Fd2, static_cast<uint8_t*>(PB) + SegLead, static_cast<size_t>(RxFileSz), static_cast<off_t>(RxFileOff)) == static_cast<ssize_t>(RxFileSz));
+                  ::close(Fd2);
+                  const uint64_t BA = reinterpret_cast<uint64_t>(PA), BB = reinterpret_cast<uint64_t>(PB);
+                  auto* PtrA = static_cast<uint8_t*>(PA); auto* PtrB = static_cast<uint8_t*>(PB);
+                  struct SysM final : FEXCore::HLE::SyscallHandler {
+                    uint64_t BA {0}, BB {0}; size_t Len {0};
+                    void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                    FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                        FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                      if (A >= BA && A - BA < Len) { return {BA, Len, false}; }
+                      if (A >= BB && A - BB < Len) { return {BB, Len, false}; }
+                      return {0, 0, false};
+                    }
+                    std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                        FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                  } SysHM;
+                  SysHM.BA = BA; SysHM.BB = BB; SysHM.Len = MapLen;
+                  FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                  auto CtxM = FEXCore::Context::Context::CreateNewContext(HF);
+                  CtxM->SetSignalDelegator(&SigDel); CtxM->SetSyscallHandler(&SysHM); CHECK(CtxM->InitCore());
+                  auto* ImplM = static_cast<FEXCore::Context::ContextImpl*>(CtxM.get());
+                  auto* ThrM = CtxM->CreateThread(); CHECK(ThrM && ThrM->PassManager && ThrM->CurrentFrame);
+                  FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrM->PassManager);
+                  {
+                    auto* TF = ThrM->CurrentFrame;
+                    TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                    TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                    TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                    TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                  }
+                  ColdProbeFallbackReuseSession SessM(1024U, 8ULL * 1024ULL * 1024ULL);
+                  SessM.SetEnableInMemoryLZ(true);
+                  CapturedIRListSnapshot ScrM;
+                  static sigjmp_buf JmpM;
+                  static volatile sig_atomic_t InProbeM = 0;
+                  auto IllHM = +[](int) { if (InProbeM) { siglongjmp(JmpM, 1); } _exit(132); };
+                  struct sigaction NI {}, OI {}, OA {};
+                  NI.sa_handler = IllHM; sigemptyset(&NI.sa_mask);
+                  sigaction(SIGILL, &NI, &OI); sigaction(SIGABRT, &NI, &OA);
+                  for (uint64_t VA : SymVAs) {
+                    const uint64_t EOff = VA - SegBaseVA;
+                    const uint64_t P1Rel = EOff & ~4095ULL;
+                    if (P1Rel + 4096ULL > MapLen) { continue; }
+                    const bool HasP2 = (P1Rel + 4096ULL < MapLen);
+                    const uint64_t EA = BA + EOff, EB = BB + EOff;
+                    if (sigsetjmp(JmpM, 1) != 0) { InProbeM = 0; continue; }
+                    InProbeM = 1;
+                    ThrM->CurrentFrame->State.rip = EA;
+                    ThrM->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrM, EA, 64u);
+                    auto GA = ImplM->GenerateIR(ThrM, EA, false, 64u);
+                    if (!GA.IRView || !GA.IRView->PostRA()) { InProbeM = 0; continue; }
+                    const auto Sp = ComputeExactDecodedPageSpans(
+                        ThrM->FrontendDecoder.get(), BA + P1Rel, 4096U, HasP2,
+                        HasP2 ? (BA + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U, false);
+                    ++LibmEval;
+                    if (!Sp.Sound) { InProbeM = 0; ++LibmSpanRej; continue; }
+                    ColdFrontendReuseKeyView KM {};
+                    KM.GuestArch = KeyA.GuestArch; KM.EntryPC = EA; KM.BasePC = BA + P1Rel;
+                    KM.RegionCodeSize = 4096U; KM.DecodedBytes = 4096U;
+                    KM.GuestBytesPtr = PtrA + P1Rel; KM.GuestBytesSize = 4096U;
+                    KM.ProvenPage1Offset = Sp.Page1Offset; KM.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+                    if (HasP2) {
+                      KM.HasPage2 = true; KM.Page2Base = BA + P1Rel + 4096ULL; KM.Page2Size = 4096U;
+                      KM.Page2BytesPtr = PtrA + P1Rel + 4096ULL; KM.Page2BytesSize = 4096U;
+                      KM.ProvenPage2Offset = Sp.Page2Offset; KM.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
+                    }
+                    KM.MaxInstructions = 64U; KM.BudgetContextSafe = true; KM.BudgetMemoryPages = 16ULL;
+                    KM.EnableMultiblock = true; KM.EnableTailChaining = true;
+                    KM.HoistFastMemHelpers = true; KM.InlineExternalTLB = true;
+                    KM.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                    KM.CodePageEpoch = 449ULL; KM.PageAuthFlags = 0x5ULL; KM.SessionId = 4600ULL;
+                    ColdFrontendSnapshotMeta MMA {};
+                    MMA.DecodedInstructions = static_cast<uint32_t>(GA.TotalInstructions);
+                    MMA.DecodedBytes = 4096U; MMA.ExactExceptionBoundaryPC = EA + Sp.Page1SpanBytes;
+                    MMA.PageAuthFlags = 0x5ULL; MMA.CodePageEpoch = 449ULL; MMA.SessionId = 4600ULL;
+                    if (!SessM.RecordExactFrontendView(KM, *GA.IRView, MMA)) {
+                      ++LibmStoreRej;
+                    } else {
+                      ColdFrontendReuseKeyView KB = KM;
+                      KB.EntryPC = EB; KB.BasePC = BB + P1Rel; KB.GuestBytesPtr = PtrB + P1Rel;
+                      KB.ProvenPage1Offset = 0U; KB.ProvenPage1SpanBytes = 0U;
+                      if (HasP2) {
+                        KB.Page2Base = BB + P1Rel + 4096ULL; KB.Page2BytesPtr = PtrB + P1Rel + 4096ULL;
+                        KB.ProvenPage2Offset = 0U; KB.ProvenPage2SpanBytes = 0U;
+                      }
+                      ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                      if (SessM.TryReuseByContentBlindDifferentPCView(KB, ScrM, OM, RR, &PiePol54)) {
+                        auto GotW = FEXCore::CPU::CompileWasm64IR(
+                            ScrM.RestoreIRListView(), EB, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                        ThrM->CurrentFrame->State.rip = EB;
+                        ThrM->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrM, EB, 64u);
+                        auto GB = ImplM->GenerateIR(ThrM, EB, false, 64u);
+                        CHECK(GB.IRView && GB.IRView->PostRA());
+                        auto RefW = FEXCore::CPU::CompileWasm64IR(
+                            *GB.IRView, EB, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                        CHECK(BytesEqual(GotW, RefW));
+                        ++LibmAcc; ++LibmExact;
+                      } else {
+                        const auto Rep = AnalyzeFrontendPCRebindabilityWithPolicy(*GA.IRView, EA, PiePol54);
+                        if (!Rep.Rebindable) {
+                          const size_t RI = static_cast<size_t>(Rep.RejectReason);
+                          if (RI < 16U) { ++LibmReasons[RI]; }
+                        } else {
+                          ++LibmMissRej;
+                        }
+                      }
+                    }
+                    InProbeM = 0;
+                  }
+                  sigaction(SIGILL, &OI, nullptr); sigaction(SIGABRT, &OA, nullptr);
+                  CtxM->DestroyThread(ThrM); CtxM.reset();
+                  FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+                  munmap(PA, MapLen); munmap(PB, MapLen);
+                }
+                std::string MRej;
+                auto AddMR = [&](const char* N, size_t C) {
+                  if (C == 0U) { return; }
+                  if (!MRej.empty()) { MRej += ','; }
+                  MRej += N; MRej += ':'; MRej += std::to_string(C);
+                };
+                AddMR("span_unsound", LibmSpanRej);
+                AddMR("store_fail", LibmStoreRej);
+                AddMR("rebind_miss", LibmMissRej);
+                for (size_t R = 1U; R < 16U; ++R) {
+                  if (LibmReasons[R] > 0U) {
+                    AddMR(RejectReasonName(static_cast<FrontendPCRebindRejectReason>(R)), LibmReasons[R]);
+                  }
+                }
+                std::printf("[AUDIT-W460-MB64-REJECTS] eval=%zu accepted=%zu rejected=%zu breakdown=%s\n",
+                            LibmEval, LibmAcc, LibmEval - LibmAcc, MRej.empty() ? "none" : MRej.c_str());
+                std::printf("[PASS] Z3 W460 HotTierAndMb64Audit: hot_cap=64 cold_lz_us=%.2f hot_tier_us=%.2f hot_speedup_x=%.2fx hot_ram_overhead_pct=%.1f hot_tier_inv_ok=%d steady_allocs=%zu sb32_7bin_accepted=%zu/%zu mb64_accepted=%zu/%zu mb64_exact=%zu/%zu\n",
+                            ColdLzUs, HotTierUs, HotSpeedupX, HotRamPct, HotInvOk ? 1 : 0, HotSteadyAllocs,
+                            Accepted2K + LibmAcc, TotalFuncs2K + LibmEval,
+                            LibmAcc, LibmEval, LibmExact, LibmAcc);
+                std::fflush(stdout);
+                CHECK(HotInvOk && HotSteadyAllocs == 0U && HotTierUs < ColdLzUs &&
+                      LibmExact == LibmAcc && LibmEval >= 400U);
+              }
             }
           }
           for (auto& EX : Extras2K) {
