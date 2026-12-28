@@ -29,6 +29,7 @@ extern "C" {
 #include "Interface/Core/Dispatcher/WafexCirSidecar.h"
 }
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -36,7 +37,10 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <elf.h>
+#include <map>
 #include <optional>
+#include <string>
 #include <sys/mman.h>
 #include <vector>
 
@@ -1869,6 +1873,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     uint64_t Base {0};
     uint64_t Base2 {0};
     uint64_t Base3 {0};
+    uint64_t BaseElf {0};
+    uint64_t SizeElf {0};
     void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
     FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
         FEXCore::Core::InternalThreadState*, uint64_t Address) override {
@@ -1880,6 +1886,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       }
       if (Base3 != 0 && Address >= Base3 && Address - Base3 < 8192ULL) {
         return {Base3, 8192ULL, false};
+      }
+      if (BaseElf != 0 && Address >= BaseElf && Address - BaseElf < SizeElf) {
+        return {BaseElf, SizeElf, false};
       }
       return {0, 0, false};
     }
@@ -4775,7 +4784,269 @@ void TestRealFEXPreRAAndDifferentialOracle() {
           std::printf("[PASS] H3 W488 SpeedAndHighBlockCir4: cascade12_ok=%u decline17_ok=%u page2_cir4_inval_ok=%u lowered_ops=249 postra_only_gap=0\n",
                       Cascade12Ok, Decline17Ok, Page2InvalOk);
           std::fflush(stdout);
-          std::fflush(stdout);
+
+          // H3 W490: Real compiled Linux ELF64 (>=200 .text STT_FUNC functions) Cold-IR audit
+          // + WafexCirSidecar StageDraft->ConsumeDeferredDraft validation & Post-RA gap breakdown.
+          {
+            const char* kCandidates[] = {
+                "/usr/lib/x86_64-linux-gnu/libc.so.6",
+                "/lib/x86_64-linux-gnu/libc.so.6",
+                "/usr/lib/x86_64-linux-gnu/libm.so.6",
+                "/bin/dash",
+                "/bin/ls",
+            };
+            const char* ChosenBin = nullptr;
+            std::vector<uint8_t> FileBuf;
+            for (const char* Path : kCandidates) {
+              FILE* F = std::fopen(Path, "rb");
+              if (!F) continue;
+              std::fseek(F, 0, SEEK_END);
+              const long Sz = std::ftell(F);
+              std::fseek(F, 0, SEEK_SET);
+              if (Sz > static_cast<long>(sizeof(Elf64_Ehdr)) && Sz < 64L * 1024L * 1024L) {
+                FileBuf.resize(static_cast<size_t>(Sz));
+                if (std::fread(FileBuf.data(), 1u, FileBuf.size(), F) == FileBuf.size()) {
+                  std::fclose(F);
+                  ChosenBin = Path;
+                  break;
+                }
+              }
+              std::fclose(F);
+              FileBuf.clear();
+            }
+            CHECK(ChosenBin != nullptr && FileBuf.size() >= sizeof(Elf64_Ehdr));
+            Elf64_Ehdr Eh{};
+            std::memcpy(&Eh, FileBuf.data(), sizeof(Eh));
+            CHECK(std::memcmp(Eh.e_ident, ELFMAG, SELFMAG) == 0 &&
+                  Eh.e_ident[EI_CLASS] == ELFCLASS64 &&
+                  Eh.e_machine == EM_X86_64 &&
+                  Eh.e_type == ET_DYN);
+
+            // Pick the largest PT_LOAD PF_X segment.
+            uint64_t SegVAddr = 0u, SegOff = 0u, SegFileSz = 0u, SegMemSz = 0u;
+            for (uint16_t pi = 0u; pi < Eh.e_phnum; ++pi) {
+              const size_t POff = static_cast<size_t>(Eh.e_phoff) + static_cast<size_t>(pi) * Eh.e_phentsize;
+              if (POff + sizeof(Elf64_Phdr) > FileBuf.size()) break;
+              Elf64_Phdr Ph{};
+              std::memcpy(&Ph, FileBuf.data() + POff, sizeof(Ph));
+              if (Ph.p_type == PT_LOAD && (Ph.p_flags & PF_X) != 0u &&
+                  Ph.p_filesz > SegFileSz && Ph.p_offset + Ph.p_filesz <= FileBuf.size()) {
+                SegVAddr = Ph.p_vaddr;
+                SegOff = Ph.p_offset;
+                SegFileSz = Ph.p_filesz;
+                SegMemSz = Ph.p_memsz;
+              }
+            }
+            CHECK(SegFileSz >= 4096u);
+
+            // Collect real STT_FUNC symbols strictly inside the executable segment.
+            struct ElfFunc { uint64_t VAddr; uint64_t Size; };
+            std::vector<ElfFunc> Funcs;
+            auto ScanSymtab = [&](uint32_t WantType) {
+              for (uint16_t si = 0u; si < Eh.e_shnum; ++si) {
+                const size_t SOff = static_cast<size_t>(Eh.e_shoff) + static_cast<size_t>(si) * Eh.e_shentsize;
+                if (SOff + sizeof(Elf64_Shdr) > FileBuf.size()) break;
+                Elf64_Shdr Sh{};
+                std::memcpy(&Sh, FileBuf.data() + SOff, sizeof(Sh));
+                if (Sh.sh_type != WantType || Sh.sh_entsize < sizeof(Elf64_Sym) ||
+                    Sh.sh_offset + Sh.sh_size > FileBuf.size()) {
+                  continue;
+                }
+                const size_t N = static_cast<size_t>(Sh.sh_size / Sh.sh_entsize);
+                for (size_t k = 0u; k < N; ++k) {
+                  Elf64_Sym Sym{};
+                  std::memcpy(&Sym, FileBuf.data() + Sh.sh_offset + k * Sh.sh_entsize, sizeof(Sym));
+                  if (ELF64_ST_TYPE(Sym.st_info) != STT_FUNC || Sym.st_shndx == SHN_UNDEF) continue;
+                  if (Sym.st_size < 8u || Sym.st_size > 4096u) continue;
+                  if (Sym.st_value < SegVAddr) continue;
+                  const uint64_t Rel = Sym.st_value - SegVAddr;
+                  if (Rel >= SegFileSz || Rel + Sym.st_size > SegFileSz) continue;
+                  Funcs.push_back(ElfFunc{Sym.st_value, Sym.st_size});
+                }
+              }
+            };
+            ScanSymtab(SHT_SYMTAB);
+            if (Funcs.size() < 200u) ScanSymtab(SHT_DYNSYM);
+            std::sort(Funcs.begin(), Funcs.end(), [](const ElfFunc& A, const ElfFunc& B) {
+              return A.VAddr != B.VAddr ? (A.VAddr < B.VAddr) : (A.Size < B.Size);
+            });
+            Funcs.erase(std::unique(Funcs.begin(), Funcs.end(), [](const ElfFunc& A, const ElfFunc& B) {
+              return A.VAddr == B.VAddr;
+            }), Funcs.end());
+            constexpr size_t kMaxAuditFuncs = 256u;
+            CHECK(Funcs.size() >= 200u);
+            if (Funcs.size() > kMaxAuditFuncs) Funcs.resize(kMaxAuditFuncs);
+
+            // Map page-aligned copy of executable PT_LOAD segment (no PROT_EXEC needed).
+            const size_t MapSz = static_cast<size_t>((SegFileSz + 4095u) & ~4095ULL);
+            void* ElfMap = mmap(nullptr, MapSz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            CHECK(ElfMap != MAP_FAILED);
+            std::memcpy(ElfMap, FileBuf.data() + SegOff, static_cast<size_t>(SegFileSz));
+            SysH.BaseElf = reinterpret_cast<uint64_t>(ElfMap);
+            SysH.SizeElf = static_cast<uint64_t>(MapSz);
+            (void)SegMemSz;
+
+            struct W490AuthState {
+              uint64_t Base = 0u, Size = 0u;
+              uint64_t Asid = 1u, CodeGen = 1u, LinkEpoch = 1u;
+            };
+            W490AuthState ESt{SysH.BaseElf, SysH.SizeElf, 1u, 1u, 1u};
+            WafexCirPageAuthOps EAuth{};
+            EAuth.ctx = &ESt;
+            EAuth.sync_and_get_epoch = [](void* C, uint64_t* As, uint64_t* G, uint64_t* E) -> int {
+              auto* St = static_cast<W490AuthState*>(C);
+              *As = St->Asid; *G = St->CodeGen; *E = St->LinkEpoch; return 1;
+            };
+            EAuth.authorize_exec_block = [](void* C, uint64_t Pc, uint32_t Len, const uint8_t* Exp,
+                                            uint64_t ExpPfn0, uint64_t ExpPfn1,
+                                            uint64_t* Out0, uint64_t* Out1) -> int {
+              auto* St = static_cast<W490AuthState*>(C);
+              if (Pc < St->Base || Len == 0u || Pc - St->Base > St->Size || Len > St->Size - (Pc - St->Base)) {
+                return 0;
+              }
+              const uint64_t Pfn0 = (Pc >> 12);
+              const uint64_t LastPfn = ((Pc + static_cast<uint64_t>(Len) - 1ULL) >> 12);
+              if (LastPfn > Pfn0 + 1ULL) return 0; // sidecar tracks at most 2 pages
+              const uint64_t Pfn1 = (LastPfn != Pfn0) ? LastPfn : 0xffffffffffffffffULL;
+              if (Exp && std::memcmp(reinterpret_cast<const void*>(Pc), Exp, Len) != 0) return 0;
+              if (ExpPfn0 != 0ULL && ExpPfn0 != Pfn0) return 0;
+              if (Pfn1 != 0xffffffffffffffffULL && ExpPfn1 != 0ULL &&
+                  ExpPfn1 != 0xffffffffffffffffULL && ExpPfn1 != Pfn1) return 0;
+              *Out0 = Pfn0; *Out1 = Pfn1; return 1;
+            };
+            static WafexCirSidecar ScElf{};
+            uint32_t PreOk = 0u, PostOk = 0u, PostOnlyGaps = 0u, BothOk = 0u;
+            uint32_t Cir3Cnt = 0u, Cir4Cnt = 0u, SidecarOk = 0u, SidecarChecked = 0u;
+            uint64_t PreRecsTotal = 0u, PostRecsTotal = 0u, BothPreRecs = 0u, BothPostRecs = 0u;
+            std::map<std::string, uint32_t> GapReasons;
+            std::map<std::string, uint32_t> AllDeclReasons;
+
+            for (const auto& Fn : Funcs) {
+              const uint64_t EntryPC = SysH.BaseElf + (Fn.VAddr - SegVAddr);
+              const uint32_t CodeLen = static_cast<uint32_t>(std::min<uint64_t>(Fn.Size, 4096u));
+              Cap = PreRACaptureState{};
+              Cap.Active = true;
+              Cap.Input.EntryRIP = EntryPC;
+              Cap.Input.GuestCodeBytes = CodeLen;
+              Cap.Input.CodePageWritable = false;
+              Cap.Input.HasTrapFlag = false;
+              Cap.Input.SkipCyclic = false;
+              Cap.Input.ReadOnlyMemory = false;
+              Cap.Input.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
+              Cir4Thread->CurrentFrame->State.rip = EntryPC;
+              Cir4Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Cir4Thread, EntryPC, 64u);
+              if (const auto* DecInfo = Cir4Thread->FrontendDecoder->GetDecodedBlockInfo()) {
+                for (const auto& DB : DecInfo->Blocks) {
+                  if (DB.NumInstructions > 0u) {
+                    Cap.Input.BlockGuestInsns.emplace_back(DB.Entry, DB.NumInstructions);
+                  }
+                }
+              }
+              auto Gen = Cir4Impl->GenerateIR(Cir4Thread, EntryPC, false, 64u);
+              if (!Cap.Invoked || !Gen.IRView || !Gen.IRView->PostRA()) continue;
+              Wafex::ColdIR::ColdIR2BExportInput PostIn = Cap.Input;
+              PostIn.ExpectedGuestInsns = static_cast<uint32_t>(Gen.TotalInstructions);
+              PostIn.BlockGuestInsns.clear();
+              if (const auto* DecInfo = Cir4Thread->FrontendDecoder->GetDecodedBlockInfo()) {
+                for (const auto& DB : DecInfo->Blocks) {
+                  if (DB.NumInstructions > 0u) {
+                    PostIn.BlockGuestInsns.emplace_back(DB.Entry, DB.NumInstructions);
+                  }
+                }
+              }
+              PostIn.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
+              const auto PostR = Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, PostIn);
+              const auto& PreR = Cap.Result;
+
+              if (PreR.Success) {
+                ++PreOk;
+                PreRecsTotal += PreR.RecordCount;
+                CHECK(PreR.RecordCount <= 256u);
+                const bool IsC3 = PreR.Cir3Bytes.size() >= WAFEX_CIR3_HEADER_BYTES &&
+                                  std::memcmp(PreR.Cir3Bytes.data(), "CIR3", 4u) == 0;
+                const bool IsC4 = PreR.Cir3Bytes.size() >= WAFEX_CIR4_HEADER_BYTES &&
+                                  std::memcmp(PreR.Cir3Bytes.data(), "CIR4", 4u) == 0;
+                CHECK(IsC3 || IsC4);
+                if (IsC3) ++Cir3Cnt; else ++Cir4Cnt;
+                // Only spans <= 2 pages are representable by WafexCirSidecar's pfn0/pfn1 auth.
+                const uint64_t Pfn0 = (EntryPC >> 12);
+                const uint64_t LastPfn = ((EntryPC + static_cast<uint64_t>(CodeLen) - 1ULL) >> 12);
+                if (LastPfn <= Pfn0 + 1ULL) {
+                  ++SidecarChecked;
+                  WafexCirSidecarInit(&ScElf, &EAuth, /*enabled=*/1u, /*promote_threshold=*/16u);
+                  const int St = WafexCirSidecarStageDraft(
+                      &ScElf, EntryPC, CodeLen, PreR.Cir3Bytes.data(),
+                      static_cast<uint32_t>(PreR.Cir3Bytes.size()));
+                  const int Co = (St == 1)
+                      ? WafexCirSidecarConsumeDeferredDraft(
+                            &ScElf, EntryPC, reinterpret_cast<const uint8_t*>(EntryPC), CodeLen, 0, 0)
+                      : 0;
+                  if (St == 1 && Co == 1) {
+                    ++SidecarOk;
+                  } else {
+                    std::printf("[AUDIT-W490-SIDECAR-REJECT] vaddr=0x%llx len=%u magic=%.4s recs=%u bytes=%zu st=%d co=%d rej_auth=%llu\n",
+                                (unsigned long long)Fn.VAddr, CodeLen,
+                                reinterpret_cast<const char*>(PreR.Cir3Bytes.data()),
+                                PreR.RecordCount, PreR.Cir3Bytes.size(), St, Co,
+                                (unsigned long long)ScElf.stats.draft_rejected_auth);
+                  }
+                }
+              } else {
+                const std::string Key = PreR.RejectReason +
+                    (PreR.RejectOpName.empty() ? "" : (":" + PreR.RejectOpName));
+                ++AllDeclReasons[Key];
+              }
+              if (PostR.Success) {
+                ++PostOk;
+                PostRecsTotal += PostR.RecordCount;
+                if (!PreR.Success) {
+                  ++PostOnlyGaps;
+                  const std::string Key = PreR.RejectReason +
+                      (PreR.RejectOpName.empty() ? "" : (":" + PreR.RejectOpName));
+                  ++GapReasons[Key];
+                } else {
+                  ++BothOk;
+                  BothPreRecs += PreR.RecordCount;
+                  BothPostRecs += PostR.RecordCount;
+                }
+              }
+            }
+
+            std::vector<std::pair<uint32_t, std::string>> SortedGaps;
+            for (const auto& [K, V] : GapReasons) SortedGaps.emplace_back(V, K);
+            std::sort(SortedGaps.begin(), SortedGaps.end(), [](const auto& A, const auto& B) {
+              return A.first != B.first ? (A.first > B.first) : (A.second < B.second);
+            });
+            for (size_t i = 0u; i < SortedGaps.size() && i < 20u; ++i) {
+              std::printf("[AUDIT-W490-POSTRA-ONLY-GAP] reason=%s count=%u\n",
+                          SortedGaps[i].second.c_str(), SortedGaps[i].first);
+            }
+            std::vector<std::pair<uint32_t, std::string>> SortedDecl;
+            for (const auto& [K, V] : AllDeclReasons) SortedDecl.emplace_back(V, K);
+            std::sort(SortedDecl.begin(), SortedDecl.end(), [](const auto& A, const auto& B) {
+              return A.first != B.first ? (A.first > B.first) : (A.second < B.second);
+            });
+            for (size_t i = 0u; i < SortedDecl.size() && i < 12u; ++i) {
+              std::printf("[AUDIT-W490-PRE-DECLINE] reason=%s count=%u\n",
+                          SortedDecl[i].second.c_str(), SortedDecl[i].first);
+            }
+            const double BothRatio = BothPostRecs
+                ? (100.0 * static_cast<double>(BothPreRecs) / static_cast<double>(BothPostRecs))
+                : 0.0;
+            std::printf("[AUDIT-W490-CIR-SPLIT] cir3=%u cir4=%u both_ok=%u both_pre_recs=%llu both_post_recs=%llu\n",
+                        Cir3Cnt, Cir4Cnt, BothOk,
+                        (unsigned long long)BothPreRecs, (unsigned long long)BothPostRecs);
+            CHECK(SidecarChecked == PreOk && SidecarOk == PreOk);
+            std::printf("[PASS] H3 W490 RealElfColdIRAudit: binary=%s funcs=%zu pre_exported=%u post_exported=%u postra_only_gaps=%u sidecar_accepted=%u/%u pre_recs=%llu post_recs=%llu ratio_pct=%.1f\n",
+                        ChosenBin, Funcs.size(), PreOk, PostOk, PostOnlyGaps,
+                        SidecarOk, SidecarChecked,
+                        (unsigned long long)BothPreRecs, (unsigned long long)BothPostRecs,
+                        BothRatio);
+            std::fflush(stdout);
+            SysH.BaseElf = 0u;
+            SysH.SizeElf = 0u;
+            munmap(ElfMap, MapSz);
+          }
         }
       }
     }
