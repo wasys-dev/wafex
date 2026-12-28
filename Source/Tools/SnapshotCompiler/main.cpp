@@ -890,6 +890,79 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   default: return 0u;
   }
 }
+static std::vector<uint8_t> pre_ra_cfir_scratch;
+static std::vector<uint8_t> pre_ra_cfir_export_buf;
+static constexpr uint32_t kMaxCfirLinearBytes = 16u * 1024u * 1024u;
+extern "C" __attribute__((export_name("WafexColdFrontendBatchBuffer")))
+uint32_t cold_frontend_batch_buffer(uint32_t min_cap) {
+  if (min_cap > kMaxCfirLinearBytes) {
+    return 0u;
+  }
+  const uint32_t target = (min_cap < 64u) ? 64u : min_cap;
+  if (pre_ra_cfir_scratch.size() < target) {
+    pre_ra_cfir_scratch.resize(target);
+  }
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pre_ra_cfir_scratch.data()));
+}
+extern "C" __attribute__((export_name("WafexColdFrontendExportBatchSince")))
+int32_t cold_frontend_export_batch_since(uint64_t since_seq,
+                                         uint32_t out_ptr,
+                                         uint32_t out_cap,
+                                         uint32_t out_meta_ptr) {
+  if (out_cap > kMaxCfirLinearBytes) {
+    return -1;
+  }
+  uint64_t new_seq = since_seq;
+  if (!pre_ra_reuse_session.ExportBatchSince(since_seq, pre_ra_cfir_export_buf, &new_seq)) {
+    return -1;
+  }
+  uint64_t entry_count = 0u;
+  if (pre_ra_cfir_export_buf.size() >= 12u) {
+    uint32_t raw_count = 0u;
+    std::memcpy(&raw_count, pre_ra_cfir_export_buf.data() + 8u, sizeof(raw_count));
+    entry_count = raw_count;
+  }
+  if (out_meta_ptr != 0u) {
+    uint64_t meta[2] = {new_seq, entry_count};
+    std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(out_meta_ptr)), meta, sizeof(meta));
+  }
+  const size_t needed = pre_ra_cfir_export_buf.size();
+  if (needed > static_cast<size_t>(INT32_MAX)) {
+    return -1;
+  }
+  if (out_ptr == 0u || out_cap < needed) {
+    return -static_cast<int32_t>(needed);
+  }
+  if (needed > 0u) {
+    std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(out_ptr)),
+                pre_ra_cfir_export_buf.data(), needed);
+  }
+  return static_cast<int32_t>(needed);
+}
+extern "C" __attribute__((export_name("WafexColdFrontendImportBatch")))
+int32_t cold_frontend_import_batch(uint32_t in_ptr,
+                                   uint32_t in_len,
+                                   uint64_t override_session_id,
+                                   uint32_t merge_flag) {
+  if ((in_ptr == 0u && in_len > 0u) || in_len > kMaxCfirLinearBytes) {
+    return -1;
+  }
+  pre_ra_reuse_session.SetStoreOnlyBudgetProofEligible(true);
+  const uint8_t* ptr = (in_len > 0u)
+      ? reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(in_ptr))
+      : nullptr;
+  size_t count = 0u;
+  const bool ok = (merge_flag != 0u)
+      ? pre_ra_reuse_session.ImportBatchMerge(ptr, in_len, &count, override_session_id)
+      : pre_ra_reuse_session.ImportBatch(ptr, in_len, &count, override_session_id);
+  if (!ok || count > static_cast<size_t>(INT32_MAX)) {
+    return -1;
+  }
+  if (merge_flag == 0u && override_session_id != 0u) {
+    pre_ra_session_id = override_session_id;
+  }
+  return static_cast<int32_t>(count);
+}
 #endif
 
 extern "C" __attribute__((export_name("WafexGetLastDecodedBytes")))

@@ -285,6 +285,9 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
             *_explicit_exports,
             "WafexPreRAColdControl",
             "WafexPreRAColdStats",
+            "WafexColdFrontendBatchBuffer",
+            "WafexColdFrontendExportBatchSince",
+            "WafexColdFrontendImportBatch",
         ]
         trial_export_flags = [f"-Wl,--export-if-defined={sym}" for sym in trial_explicit_exports]
         trial_link = [

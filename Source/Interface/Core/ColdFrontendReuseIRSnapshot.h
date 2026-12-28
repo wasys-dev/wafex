@@ -331,6 +331,41 @@ public:
   [[nodiscard]] size_t MaxSingleEntryBytes() const noexcept { return MaxSingleEntryBytes_; }
   [[nodiscard]] size_t TotalStorageBytes() const noexcept { return TotalStorageBytes_; }
 
+  // Cross-process portable batch export/import for validated same-PC frontend
+  // snapshots (zero raw pointers, zero cross-PC relocation, full FNV64 checksum).
+  // ImportBatch is atomic and strictly fail-closed: validates every header,
+  // checksum, [Offset, Span] bound, IRListView geometry, WasPostRA, and
+  // BudgetProof (including BranchHint::Call rejection) BEFORE mutating *this.
+  static constexpr uint32_t kPortableBatchMagic = 0x52494643U;   // "CFIR"
+  static constexpr uint32_t kPortableBatchVersion = 1U;
+  static constexpr uint32_t kPortableEntryMagic = 0x45495243U;   // "CRIE"
+  static constexpr uint32_t kMaxPortableBatchEntries = 16384U;
+
+  [[nodiscard]] bool ExportBatch(std::vector<uint8_t>& OutBlob) const;
+  // Incremental delta export: serializes only entries with InsertSeq > SinceSeq
+  // (LRU -> MRU) reusing OutBlob capacity (0 allocs when capacity suffices).
+  // Emits a valid empty CFIR header when 0 entries match and sets *OutMaxSeq.
+  [[nodiscard]] bool ExportBatchSince(uint64_t SinceSeq,
+                                      std::vector<uint8_t>& OutBlob,
+                                      uint64_t* OutMaxSeq = nullptr) const;
+  [[nodiscard]] uint64_t CurrentInsertSeq() const noexcept {
+    return (NextInsertSeq_ > 1ULL) ? (NextInsertSeq_ - 1ULL) : 0ULL;
+  }
+  [[nodiscard]] bool ImportBatch(const uint8_t* Data,
+                                 size_t Size,
+                                 size_t* OutImportedCount = nullptr,
+                                 uint64_t OverrideSessionId = 0ULL);
+  [[nodiscard]] bool ImportBatch(const std::vector<uint8_t>& Blob,
+                                 size_t* OutImportedCount = nullptr,
+                                 uint64_t OverrideSessionId = 0ULL);
+  // Non-destructive atomic merge into an already-warm session (preserves live
+  // entries, deduplicates identical keys, enforces byte-budget + second-chance
+  // LRU, and leaves *this completely untouched on any validation failure).
+  [[nodiscard]] bool ImportBatchMerge(const uint8_t* Data,
+                                      size_t Size,
+                                      size_t* OutMergedCount = nullptr,
+                                      uint64_t OverrideSessionId = 0ULL);
+
   [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
   [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
   // Inline O(1) 3-instruction pre-filter so callers skip ALL key construction,
@@ -368,6 +403,7 @@ private:
     bool Page2SpanSliced {false};
     uint32_t Page1SpanOffset {0};
     uint32_t Page2SpanOffset {0};
+    uint64_t InsertSeq {0};
     uint64_t BytesHash {0};
     uint64_t Page2BytesHash {0};
     DirectSlot Data {};
@@ -418,6 +454,7 @@ private:
   uint32_t Tail_ {kInvalidSlotIdx};  // LRU
   uint32_t FreeHead_ {kInvalidSlotIdx};
   size_t ActiveCount_ {0};
+  uint64_t NextInsertSeq_ {1ULL};
   ColdFrontendReuseStats CacheStats_ {};
   ColdProbeFallbackStats SessionStats_ {};
 };

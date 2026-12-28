@@ -92,10 +92,16 @@ const trialMod = load(trialPath);
 const normalExports = new Set(WebAssembly.Module.exports(normalMod).map((e) => e.name));
 assert(!normalExports.has("WafexPreRAColdControl"), "default compiler.wasm must not export WafexPreRAColdControl");
 assert(!normalExports.has("WafexPreRAColdStats"), "default compiler.wasm must not export WafexPreRAColdStats");
+assert(!normalExports.has("WafexColdFrontendBatchBuffer"), "default compiler.wasm must not export WafexColdFrontendBatchBuffer");
+assert(!normalExports.has("WafexColdFrontendExportBatchSince"), "default compiler.wasm must not export WafexColdFrontendExportBatchSince");
+assert(!normalExports.has("WafexColdFrontendImportBatch"), "default compiler.wasm must not export WafexColdFrontendImportBatch");
 
 const trialExports = new Set(WebAssembly.Module.exports(trialMod).map((e) => e.name));
 assert(trialExports.has("WafexPreRAColdControl"), "cir-compiler.wasm missing WafexPreRAColdControl");
 assert(trialExports.has("WafexPreRAColdStats"), "cir-compiler.wasm missing WafexPreRAColdStats");
+assert(trialExports.has("WafexColdFrontendBatchBuffer"), "cir-compiler.wasm missing WafexColdFrontendBatchBuffer");
+assert(trialExports.has("WafexColdFrontendExportBatchSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchSince");
+assert(trialExports.has("WafexColdFrontendImportBatch"), "cir-compiler.wasm missing WafexColdFrontendImportBatch");
 
 // Locked WafexPreRAColdControl(op, val) contract (#6133):
 const CTRL_QUERY = 0;
@@ -512,13 +518,15 @@ try {
   assert.equal(stat(STAT_REUSE_HITS), 0, "direct call rel32 must NOT hit 64-insn reuse");
 
   // 4c. Same-machine-code 4x repeated BusyBox-style cold+warm compile-count report:
-  //     mode=0 (pure JIT OFF) vs mode=3 (Pre-RA + CIR3 payload cache + repeatable reuse ON).
+  //     mode=0 (pure JIT OFF) vs mode=3 (Pre-RA + CIR3/CIR4 payload cache + repeatable reuse ON).
+  const JECXZ32_CODE = Uint8Array.from([0x67, 0xe3, 0x20]); // H3 W479 CIR4 (!FromNZCV temp pred)
   const MEM_LOOP_CODE = Uint8Array.from([
     0x48, 0x8b, 0x07, 0x48, 0x83, 0xc0, 0x08, 0x48, 0x89, 0x06, 0xc3,
   ]);
   const SAME_CODE_WORKLOAD = [
-    { pc: 0x601000n, code: HIT_CODE, count: 8, cold: true },
-    { pc: 0x601100n, code: XMM_HIT_CODE, count: 8, cold: true },
+    { pc: 0x601000n, code: HIT_CODE, count: 8, cold: true, expectMagic: "CIR3" },
+    { pc: 0x601100n, code: XMM_HIT_CODE, count: 8, cold: true, expectMagic: "CIR3" },
+    { pc: 0x601180n, code: JECXZ32_CODE, count: 8, cold: true, expectMagic: "CIR4" },
     { pc: 0x601200n, code: DECLINE_CODE, count: 32, cold: true },
     { pc: 0x601200n, code: DECLINE_CODE, count: 64, cold: false, mb: true, tc: true, bp: true },
     { pc: 0x601300n, code: RET_IMM16_CODE, count: 32, cold: true },
@@ -528,60 +536,132 @@ try {
     { pc: 0x601500n, code: MEM_LOOP_CODE, count: 64, cold: false, mb: true, tc: true, bp: true },
     { pc: 0x601600n, code: OPEN_DECLINE_CODE, count: 64, cold: false, mb: true, tc: true, bp: true },
   ];
-  const runSameCode4x = (flags) => {
-    assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, flags), flags);
-    compiler.preRAColdControl(CTRL_RESET, 0n);
+  const runSameCode4x = (inst, flags, captureWasm = null) => {
+    const istat = (m) => Number(inst.preRAColdStats(m));
+    assert.equal(inst.preRAColdControl(CTRL_SET_FLAGS, flags), flags);
+    inst.preRAColdControl(CTRL_RESET, 0n);
     const t0 = performance.now();
     for (let execIdx = 0; execIdx < 4; ++execIdx) {
       for (const item of SAME_CODE_WORKLOAD) {
         if (flags === 0n) {
-          // Pure JIT baseline: every distinct block/request compiles via JIT (no Pre-RA CIR3).
-          const out = compiler.compile(item.pc, item.code, item.count, 8192, {
+          const out = inst.compile(item.pc, item.code, item.count, 8192, {
             multiblock: Boolean(item.mb),
             tailChaining: Boolean(item.tc),
             branchPage: Boolean(item.bp),
           });
           assert(out.block && out.block.byteLength > 0);
         } else if (item.cold) {
-          const out = compiler.compile(item.pc, item.code, item.count, 8192, {
+          const out = inst.compile(item.pc, item.code, item.count, 8192, {
             coldTrial: true, coldProbe: true, coldReadOnly: true,
           });
           assert(out.coldIR || out.coldDeclined);
+          if (item.expectMagic) {
+            assert(out.coldIR, `expected ${item.expectMagic} coldIR for pc=${item.pc.toString(16)}`);
+            assert.equal(out.coldIR.toString("ascii", 0, 4), item.expectMagic, `magic mismatch for pc=${item.pc.toString(16)}`);
+          }
         } else {
-          const out = compiler.compile(item.pc, item.code, item.count, 8192, {
+          const out = inst.compile(item.pc, item.code, item.count, 8192, {
             multiblock: Boolean(item.mb),
             tailChaining: Boolean(item.tc),
             branchPage: Boolean(item.bp),
           });
           assert(out.block && out.block.byteLength > 0);
+          if (captureWasm && execIdx === 0) {
+            captureWasm.set(item.pc.toString(16), Buffer.from(out.block));
+          } else if (captureWasm) {
+            const ref = captureWasm.get(item.pc.toString(16));
+            if (ref) assert.equal(Buffer.compare(Buffer.from(out.block), ref), 0, `wasm mismatch at pc=${item.pc.toString(16)}`);
+          }
         }
       }
     }
     const ms = performance.now() - t0;
     return {
-      decode: stat(STAT_TOTAL_DECODES),
-      ra: stat(STAT_TOTAL_RA_RUNS),
-      preraHits: stat(STAT_PRERA_HITS),
-      coldIrGen: stat(STAT_COLD_IR_GEN),
-      coldIrCacheHits: stat(STAT_COLD_IR_CACHE_HITS),
-      exactRepeatHits: stat(STAT_EXACT_REPEAT_HITS),
-      reuseHits: stat(STAT_REUSE_HITS),
-      wasmEmit: stat(STAT_WASM_EMIT_COUNT),
+      decode: istat(STAT_TOTAL_DECODES),
+      ra: istat(STAT_TOTAL_RA_RUNS),
+      preraHits: istat(STAT_PRERA_HITS),
+      coldIrGen: istat(STAT_COLD_IR_GEN),
+      coldIrCacheHits: istat(STAT_COLD_IR_CACHE_HITS),
+      exactRepeatHits: istat(STAT_EXACT_REPEAT_HITS),
+      reuseHits: istat(STAT_REUSE_HITS),
+      wasmEmit: istat(STAT_WASM_EMIT_COUNT),
       ms,
     };
   };
-  const offReport = runSameCode4x(0n);
-  const onReport = runSameCode4x(3n);
+  const offReport = runSameCode4x(compiler, 0n);
+  const instAWasm = new Map();
+  const onReport = runSameCode4x(compiler, 3n, instAWasm);
   assert(onReport.decode < offReport.decode, `expected on_decode (${onReport.decode}) < off_decode (${offReport.decode})`);
   assert(onReport.ra < offReport.ra, `expected on_ra (${onReport.ra}) < off_ra (${offReport.ra})`);
   assert(onReport.wasmEmit < offReport.wasmEmit, `expected on_wasm_emit (${onReport.wasmEmit}) < off_wasm_emit (${offReport.wasmEmit})`);
-  assert(onReport.coldIrCacheHits === 6, `expected 6 CIR3 payload cache hits (2 blocks x 3 repeats), got ${onReport.coldIrCacheHits}`);
-  assert(onReport.coldIrGen === 2, `expected 2 fresh CIR3 generations (HIT+XMM_HIT), got ${onReport.coldIrGen}`);
+  assert.equal(onReport.coldIrCacheHits, 9, `expected 9 CIR3/CIR4 payload cache hits (3 blocks x 3 repeats), got ${onReport.coldIrCacheHits}`);
+  assert.equal(onReport.coldIrGen, 3, `expected 3 fresh CIR3/CIR4 generations (HIT+XMM_HIT+JECXZ32), got ${onReport.coldIrGen}`);
   assert(onReport.exactRepeatHits > 0, `expected repeatable exact frontend hits > 0, got ${onReport.exactRepeatHits}`);
   assert(onReport.reuseHits > 0, `expected reuse hits > 0, got ${onReport.reuseHits}`);
   console.log(
     `PASS [SAME_CODE_COMPILE_COUNTS] off_decode=${offReport.decode} off_ra=${offReport.ra} off_wasm_emit=${offReport.wasmEmit} off_ms=${offReport.ms.toFixed(1)} on_decode=${onReport.decode} on_ra=${onReport.ra} on_cold_ir_gen=${onReport.coldIrGen} on_cold_ir_cache_hits=${onReport.coldIrCacheHits} on_exact_repeat_hits=${onReport.exactRepeatHits} on_wasm_emit=${onReport.wasmEmit} on_ms=${onReport.ms.toFixed(1)}`
   );
+
+  // 4d. Real 2-Wasm-Instance Cross-Process CFIR Batch Export -> Fresh Instance B Import:
+  const exported = compiler.exportFrontendBatchSince(0n);
+  assert(exported.blob.byteLength > 32 && exported.entryCount > 0, "expected non-empty CFIR export");
+  const deltaEmpty = compiler.exportFrontendBatchSince(exported.newSeq);
+  assert.equal(deltaEmpty.entryCount, 0, "expected empty incremental delta at head seq");
+
+  const instB = createSnapshotCompiler(trialMod, {
+    dispatch: true,
+    memoryProvider: "external",
+    externalProfile: "general",
+    mem32Table32: true,
+  });
+  try {
+    const bstat = (m) => Number(instB.preRAColdStats(m));
+    assert.equal(instB.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
+    instB.preRAColdControl(CTRL_RESET, 0n);
+
+    // Tampered blob must fail closed before mutating instB.
+    const badBlob = exported.blob.slice();
+    badBlob[badBlob.length - 1] ^= 0xff;
+    assert(instB.importFrontendBatch(badBlob, 2n, false) < 0, "tampered CFIR blob must be rejected");
+
+    const imported = instB.importFrontendBatch(exported.blob, 2n, false);
+    assert(imported > 0 && imported === exported.entryCount, `expected ${exported.entryCount} imported entries, got ${imported}`);
+    // Incremental merge of tampered blob must leave instB's warm session untouched.
+    assert(instB.importFrontendBatch(badBlob, 2n, true) < 0, "tampered merge CFIR blob must be rejected");
+    assert.equal(instB.importFrontendBatch(deltaEmpty.blob, 2n, true), 0, "empty incremental merge must succeed with 0");
+
+    const bt0 = performance.now();
+    for (const item of SAME_CODE_WORKLOAD) {
+      if (item.cold) {
+        const out = instB.compile(item.pc, item.code, item.count, 8192, {
+          coldTrial: true, coldProbe: true, coldReadOnly: true,
+        });
+        assert(out.coldIR || out.coldDeclined);
+      } else {
+        const out = instB.compile(item.pc, item.code, item.count, 8192, {
+          multiblock: Boolean(item.mb),
+          tailChaining: Boolean(item.tc),
+          branchPage: Boolean(item.bp),
+        });
+        assert(out.block && out.block.byteLength > 0);
+        const ref = instAWasm.get(item.pc.toString(16));
+        assert(ref && Buffer.compare(Buffer.from(out.block), ref) === 0,
+          `Instance B Wasm mismatch at pc=${item.pc.toString(16)}`);
+      }
+    }
+    const instBMs = performance.now() - bt0;
+    const instBDecode = bstat(STAT_TOTAL_DECODES);
+    const instBRa = bstat(STAT_TOTAL_RA_RUNS);
+    const instBExactHits = bstat(STAT_EXACT_REPEAT_HITS);
+    const instBWasmEmit = bstat(STAT_WASM_EMIT_COUNT);
+    assert(instBExactHits > 0, `expected instB exact repeatable hits > 0, got ${instBExactHits}`);
+    assert(instBDecode < SAME_CODE_WORKLOAD.length, `expected instB_decode (${instBDecode}) < ${SAME_CODE_WORKLOAD.length}`);
+    console.log(
+      `PASS [CROSS_PROCESS_WASM_CFIR] blob_bytes=${exported.blob.byteLength} imported=${imported} instB_decode=${instBDecode} instB_ra=${instBRa} instB_exact_repeat_hits=${instBExactHits} instB_wasm_emit=${instBWasmEmit} instB_ms=${instBMs.toFixed(1)} cold_ms=${offReport.ms.toFixed(1)} tamper_reject=1`
+    );
+  } finally {
+    instB.close();
+  }
 
   // 5. Ordinary linked-JIT compile-time micro-benchmark (Pre-RA/reuse OFF).
   compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);

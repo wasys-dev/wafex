@@ -871,6 +871,7 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   N.Page2SpanSliced = false;
   N.Page1SpanOffset = 0U;
   N.Page2SpanOffset = 0U;
+  N.InsertSeq = 0ULL;
   N.BytesHash = 0ULL;
   N.Page2BytesHash = 0ULL;
   auto& D = N.Data;
@@ -1279,6 +1280,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   Slots_[Target].Page2BytesHash = (StorePage2Len > 0U)
       ? ColdFrontendReuseCache::HashGuestBytes64(StorePage2Ptr, StorePage2Len)
       : 0ULL;
+  Slots_[Target].InsertSeq = NextInsertSeq_++;
 
   Dst.MetaView.DecodedInstructions = Dst.Snapshot.DecodedInstructions;
   Dst.MetaView.DecodedBytes = Dst.Snapshot.DecodedBytes;
@@ -1642,6 +1644,608 @@ size_t ColdProbeFallbackReuseSession::InvalidateSession(uint64_t SessionId) noex
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
+}
+
+namespace {
+
+struct PortableBatchHeader {
+  uint32_t Magic {0};
+  uint32_t Version {0};
+  uint32_t EntryCount {0};
+  uint32_t Flags {0};
+  uint64_t TotalBytes {0};
+  uint64_t Checksum64 {0};
+};
+static_assert(sizeof(PortableBatchHeader) == 32U);
+
+constexpr uint32_t kPEFlagHasPage2 = 1U << 0;
+constexpr uint32_t kPEFlagBudgetContextSafe = 1U << 1;
+constexpr uint32_t kPEFlagCompat32 = 1U << 2;
+constexpr uint32_t kPEFlagEnableMultiblock = 1U << 3;
+constexpr uint32_t kPEFlagMultiblockClosed = 1U << 4;
+constexpr uint32_t kPEFlagEnableTailChaining = 1U << 5;
+constexpr uint32_t kPEFlagHoistFastMemHelpers = 1U << 6;
+constexpr uint32_t kPEFlagElideStraightlineBudgetCheck = 1U << 7;
+constexpr uint32_t kPEFlagInlineExternalTLB = 1U << 8;
+constexpr uint32_t kPEFlagReadOnlyMemory = 1U << 9;
+constexpr uint32_t kPEFlagTrapFlagOrSingleStep = 1U << 10;
+constexpr uint32_t kPEFlagWasPostRA = 1U << 11;
+constexpr uint32_t kPEFlagHasTrailingPartialInsn = 1U << 12;
+constexpr uint32_t kPEFlagPage1SpanSliced = 1U << 13;
+constexpr uint32_t kPEFlagPage2SpanSliced = 1U << 14;
+constexpr uint32_t kPEFlagAllValid = (1U << 15) - 1U;
+
+struct PortableEntryHeader {
+  uint32_t EntryMagic {0};
+  uint32_t Flags {0};
+  uint8_t GuestArch {0};
+  uint8_t AddressMode {0};
+  uint8_t DispatchMode {0};
+  uint8_t RegionKind {0};
+  uint32_t MaxInstructions {0};
+  uint64_t EntryPC {0};
+  uint64_t BasePC {0};
+  uint32_t RegionCodeSize {0};
+  uint32_t DecodedBytes {0};
+  uint64_t Page2Base {0};
+  uint32_t Page2Size {0};
+  uint32_t Page1SpanOffset {0};
+  uint32_t Page1SpanBytes {0};
+  uint32_t Page2SpanOffset {0};
+  uint32_t Page2SpanBytes {0};
+  uint32_t Reserved {0};
+  uint64_t BudgetMemoryPages {0};
+  uint64_t CodePageEpoch {0};
+  uint64_t PageAuthFlags {0};
+  uint64_t SessionId {0};
+  uint32_t DecodedInstructions {0};
+  uint32_t VerifiedSnapshotReads {0};
+  uint32_t VerifiedMarkerCount {0};
+  uint32_t ProducerMaxInstructions {0};
+  uint64_t ExactExceptionBoundaryPC {0};
+  uint32_t CallSiteInsns {0};
+  uint32_t CallSiteBytes {0};
+  uint64_t CallSiteTarget {0};
+  uint32_t SnapshotMarkerFlags {0};
+  uint32_t DataSize {0};
+  uint32_t ListSize {0};
+  uint32_t Reserved2 {0};
+  uint64_t BytesHash {0};
+  uint64_t Page2BytesHash {0};
+};
+static_assert(sizeof(PortableEntryHeader) == 176U);
+
+struct ValidatedPortableEntry {
+  PortableEntryHeader Hdr {};
+  const uint8_t* P1Ptr {nullptr};
+  const uint8_t* P2Ptr {nullptr};
+  const uint8_t* DataPtr {nullptr};
+  const uint8_t* ListPtr {nullptr};
+  size_t NeedBytes {0};
+};
+
+} // namespace
+
+bool ColdProbeFallbackReuseSession::ExportBatch(std::vector<uint8_t>& OutBlob) const {
+  return ExportBatchSince(0ULL, OutBlob, nullptr);
+}
+
+bool ColdProbeFallbackReuseSession::ExportBatchSince(uint64_t SinceSeq,
+                                                     std::vector<uint8_t>& OutBlob,
+                                                     uint64_t* OutMaxSeq) const {
+  OutBlob.clear();
+  if (OutMaxSeq) {
+    *OutMaxSeq = SinceSeq;
+  }
+  if (ActiveCount_ > kMaxPortableBatchEntries) {
+    return false;
+  }
+  // Compute exact total payload size first (zero allocs when OutBlob capacity suffices).
+  size_t PayloadSize = 0U;
+  uint32_t EntryCount = 0U;
+  uint64_t MaxSeq = SinceSeq;
+  for (uint32_t Idx = Tail_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Prev) {
+    const auto& N = Slots_[Idx];
+    const auto& S = N.Data.Snapshot;
+    if (!N.Active || N.InsertSeq <= SinceSeq) {
+      continue;
+    }
+    if (!S.IsValid() || !S.CompactStorage) {
+      return false;
+    }
+    const size_t EntryBytes =
+        sizeof(PortableEntryHeader) + S.GuestBytesSize + S.Page2BytesSize + S.DataSize + S.ListSize;
+    if (S.GuestBytesSize > std::numeric_limits<uint32_t>::max() ||
+        S.Page2BytesSize > std::numeric_limits<uint32_t>::max() ||
+        S.DataSize > std::numeric_limits<uint32_t>::max() ||
+        S.ListSize > std::numeric_limits<uint32_t>::max() ||
+        EntryBytes > std::numeric_limits<size_t>::max() - PayloadSize) {
+      return false;
+    }
+    PayloadSize += EntryBytes;
+    if (N.InsertSeq > MaxSeq) {
+      MaxSeq = N.InsertSeq;
+    }
+    ++EntryCount;
+  }
+
+  OutBlob.resize(sizeof(PortableBatchHeader) + PayloadSize);
+  size_t Off = sizeof(PortableBatchHeader);
+  // Export LRU -> MRU so sequential import naturally restores MRU -> LRU order.
+  for (uint32_t Idx = Tail_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Prev) {
+    const auto& N = Slots_[Idx];
+    if (!N.Active || N.InsertSeq <= SinceSeq) {
+      continue;
+    }
+    const auto& K = N.Data.Key;
+    const auto& S = N.Data.Snapshot;
+    PortableEntryHeader EH {};
+    EH.EntryMagic = kPortableEntryMagic;
+    EH.Flags = (K.HasPage2 ? kPEFlagHasPage2 : 0U) |
+               (K.BudgetContextSafe ? kPEFlagBudgetContextSafe : 0U) |
+               (K.Compat32 ? kPEFlagCompat32 : 0U) |
+               (K.EnableMultiblock ? kPEFlagEnableMultiblock : 0U) |
+               (K.MultiblockClosed ? kPEFlagMultiblockClosed : 0U) |
+               (K.EnableTailChaining ? kPEFlagEnableTailChaining : 0U) |
+               (K.HoistFastMemHelpers ? kPEFlagHoistFastMemHelpers : 0U) |
+               (K.ElideStraightlineBudgetCheck ? kPEFlagElideStraightlineBudgetCheck : 0U) |
+               (K.InlineExternalTLB ? kPEFlagInlineExternalTLB : 0U) |
+               (K.ReadOnlyMemory ? kPEFlagReadOnlyMemory : 0U) |
+               (K.TrapFlagOrSingleStep ? kPEFlagTrapFlagOrSingleStep : 0U) |
+               (S.WasPostRA ? kPEFlagWasPostRA : 0U) |
+               (S.HasTrailingPartialInsn ? kPEFlagHasTrailingPartialInsn : 0U) |
+               (N.Page1SpanSliced ? kPEFlagPage1SpanSliced : 0U) |
+               (N.Page2SpanSliced ? kPEFlagPage2SpanSliced : 0U);
+    EH.GuestArch = K.GuestArch;
+    EH.AddressMode = K.AddressMode;
+    EH.DispatchMode = K.DispatchMode;
+    EH.RegionKind = static_cast<uint8_t>(K.RegionKind);
+    EH.MaxInstructions = K.MaxInstructions;
+    EH.EntryPC = K.EntryPC;
+    EH.BasePC = K.BasePC;
+    EH.RegionCodeSize = K.RegionCodeSize;
+    EH.DecodedBytes = K.DecodedBytes;
+    EH.Page2Base = K.Page2Base;
+    EH.Page2Size = K.Page2Size;
+    EH.Page1SpanOffset = N.Page1SpanOffset;
+    EH.Page1SpanBytes = static_cast<uint32_t>(S.GuestBytesSize);
+    EH.Page2SpanOffset = N.Page2SpanOffset;
+    EH.Page2SpanBytes = static_cast<uint32_t>(S.Page2BytesSize);
+    EH.BudgetMemoryPages = K.BudgetMemoryPages;
+    EH.CodePageEpoch = K.CodePageEpoch;
+    EH.PageAuthFlags = K.PageAuthFlags;
+    EH.SessionId = K.SessionId;
+    EH.DecodedInstructions = S.DecodedInstructions;
+    EH.VerifiedSnapshotReads = S.VerifiedSnapshotReads;
+    EH.VerifiedMarkerCount = S.VerifiedMarkerCount;
+    EH.ProducerMaxInstructions = S.ProducerMaxInstructions;
+    EH.ExactExceptionBoundaryPC = S.ExactExceptionBoundaryPC;
+    EH.CallSiteInsns = S.CallSiteInsns;
+    EH.CallSiteBytes = S.CallSiteBytes;
+    EH.CallSiteTarget = S.CallSiteTarget;
+    EH.SnapshotMarkerFlags = S.SnapshotMarkerFlags;
+    EH.DataSize = static_cast<uint32_t>(S.DataSize);
+    EH.ListSize = static_cast<uint32_t>(S.ListSize);
+    EH.Reserved = 0U;
+    EH.BytesHash = N.BytesHash;
+    EH.Page2BytesHash = N.Page2BytesHash;
+
+    std::memcpy(OutBlob.data() + Off, &EH, sizeof(EH));
+    Off += sizeof(EH);
+    if (S.GuestBytesSize > 0U) {
+      std::memcpy(OutBlob.data() + Off, S.GuestBytesPtr(), S.GuestBytesSize);
+      Off += S.GuestBytesSize;
+    }
+    if (S.Page2BytesSize > 0U) {
+      std::memcpy(OutBlob.data() + Off, S.Page2BytesPtr(), S.Page2BytesSize);
+      Off += S.Page2BytesSize;
+    }
+    std::memcpy(OutBlob.data() + Off, S.DataPtr(), S.DataSize);
+    Off += S.DataSize;
+    std::memcpy(OutBlob.data() + Off, S.ListPtr(), S.ListSize);
+    Off += S.ListSize;
+  }
+
+  PortableBatchHeader BH {};
+  BH.Magic = kPortableBatchMagic;
+  BH.Version = kPortableBatchVersion;
+  BH.EntryCount = EntryCount;
+  BH.Flags = 0U;
+  BH.TotalBytes = static_cast<uint64_t>(PayloadSize);
+  BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(
+      OutBlob.data() + sizeof(PortableBatchHeader), PayloadSize);
+  std::memcpy(OutBlob.data(), &BH, sizeof(BH));
+  if (OutMaxSeq) {
+    *OutMaxSeq = MaxSeq;
+  }
+  return true;
+}
+
+bool ColdProbeFallbackReuseSession::ImportBatchMerge(const uint8_t* Data,
+                                                     size_t Size,
+                                                     size_t* OutMergedCount,
+                                                     uint64_t OverrideSessionId) {
+  return ImportBatch(Data, Size, OutMergedCount, OverrideSessionId);
+}
+
+bool ColdProbeFallbackReuseSession::ImportBatch(const std::vector<uint8_t>& Blob,
+                                                size_t* OutImportedCount,
+                                                uint64_t OverrideSessionId) {
+  return ImportBatch(Blob.data(), Blob.size(), OutImportedCount, OverrideSessionId);
+}
+
+bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
+                                                size_t Size,
+                                                size_t* OutImportedCount,
+                                                uint64_t OverrideSessionId) {
+  if (OutImportedCount) {
+    *OutImportedCount = 0U;
+  }
+  if (MaxEntries_ == 0U || MaxTotalBytes_ == 0U || Data == nullptr ||
+      Size < sizeof(PortableBatchHeader)) {
+    return false;
+  }
+  PortableBatchHeader BH {};
+  std::memcpy(&BH, Data, sizeof(BH));
+  if (BH.Magic != kPortableBatchMagic || BH.Version != kPortableBatchVersion ||
+      BH.Flags != 0U || BH.EntryCount > kMaxPortableBatchEntries ||
+      BH.TotalBytes != static_cast<uint64_t>(Size - sizeof(PortableBatchHeader))) {
+    return false;
+  }
+  const uint64_t ActualChecksum = ColdFrontendReuseCache::HashGuestBytes64(
+      Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes));
+  if (ActualChecksum != BH.Checksum64) {
+    return false;
+  }
+
+  // Pass 1: strictly validate ALL entries before mutating *this (atomic!).
+  std::vector<ValidatedPortableEntry> Parsed;
+  Parsed.reserve(BH.EntryCount);
+  size_t Off = sizeof(PortableBatchHeader);
+  CapturedIRListSnapshot::AlignedBuffer ScratchData;
+  size_t ScratchDataCap = 0U;
+  CapturedIRListSnapshot::AlignedBuffer ScratchList;
+  size_t ScratchListCap = 0U;
+
+  for (uint32_t I = 0; I < BH.EntryCount; ++I) {
+    if (Size - Off < sizeof(PortableEntryHeader)) {
+      return false;
+    }
+    PortableEntryHeader EH {};
+    std::memcpy(&EH, Data + Off, sizeof(EH));
+    Off += sizeof(EH);
+
+    if (EH.EntryMagic != kPortableEntryMagic || EH.Reserved != 0U || EH.Reserved2 != 0U ||
+        (EH.Flags & ~kPEFlagAllValid) != 0U || EH.RegionKind > 2U) {
+      return false;
+    }
+    const auto Kind = static_cast<FrontendRegionKind>(EH.RegionKind);
+    const bool HasPage2 = (EH.Flags & kPEFlagHasPage2) != 0U;
+    const bool EnableMb = (EH.Flags & kPEFlagEnableMultiblock) != 0U;
+    const bool MbClosed = (EH.Flags & kPEFlagMultiblockClosed) != 0U;
+    const bool BudgetSafe = (EH.Flags & kPEFlagBudgetContextSafe) != 0U;
+    const bool WasPostRA = (EH.Flags & kPEFlagWasPostRA) != 0U;
+    const bool HasPartial = (EH.Flags & kPEFlagHasTrailingPartialInsn) != 0U;
+    if ((Kind == FrontendRegionKind::MultiBlockJIT && !EnableMb) ||
+        (Kind != FrontendRegionKind::MultiBlockJIT && EnableMb)) {
+      return false;
+    }
+    if (EH.RegionCodeSize == 0U || EH.Page1SpanBytes == 0U ||
+        EH.Page1SpanBytes > CapturedIRListSnapshot::kMaxDataBytes ||
+        EH.Page1SpanOffset > EH.RegionCodeSize ||
+        EH.Page1SpanBytes > EH.RegionCodeSize - EH.Page1SpanOffset) {
+      return false;
+    }
+    if (!HasPage2 && (EH.Page2Base != 0ULL || EH.Page2Size != 0U ||
+                      EH.Page2SpanOffset != 0U || EH.Page2SpanBytes != 0U)) {
+      return false;
+    }
+    if (HasPage2 && EH.Page2Size == 0U) {
+      return false;
+    }
+    if (HasPage2 && Kind == FrontendRegionKind::MultiBlockJIT && EH.Page2SpanBytes == 0U) {
+      return false;
+    }
+    if (EH.Page2SpanBytes > CapturedIRListSnapshot::kMaxDataBytes ||
+        (EH.Page2SpanBytes > 0U &&
+         (EH.Page2SpanOffset > EH.Page2Size ||
+          EH.Page2SpanBytes > EH.Page2Size - EH.Page2SpanOffset)) ||
+        (EH.Page2SpanBytes == 0U && EH.Page2SpanOffset != 0U)) {
+      return false;
+    }
+    if (EH.DataSize == 0U || EH.DataSize > CapturedIRListSnapshot::kMaxDataBytes ||
+        EH.ListSize < sizeof(FEXCore::IR::OrderedNode) * 2U ||
+        EH.ListSize > CapturedIRListSnapshot::kMaxListBytes ||
+        (EH.ListSize % sizeof(FEXCore::IR::OrderedNode)) != 0U) {
+      return false;
+    }
+    const size_t RawBytes = static_cast<size_t>(EH.Page1SpanBytes) +
+                            static_cast<size_t>(EH.Page2SpanBytes) +
+                            static_cast<size_t>(EH.DataSize) +
+                            static_cast<size_t>(EH.ListSize);
+    if (RawBytes > Size - Off) {
+      return false;
+    }
+    const size_t NeedDataOff = AlignUp16(static_cast<size_t>(EH.Page1SpanBytes) +
+                                         static_cast<size_t>(EH.Page2SpanBytes));
+    const size_t NeedDataAligned = AlignUp16(static_cast<size_t>(EH.DataSize));
+    if (NeedDataOff > std::numeric_limits<size_t>::max() - NeedDataAligned ||
+        NeedDataOff + NeedDataAligned > std::numeric_limits<size_t>::max() - static_cast<size_t>(EH.ListSize)) {
+      return false;
+    }
+    const size_t NeedBytes = NeedDataOff + NeedDataAligned + static_cast<size_t>(EH.ListSize);
+    if (NeedBytes > MaxSingleEntryBytes_ || NeedBytes > MaxTotalBytes_) {
+      return false;
+    }
+
+    const uint8_t* P1Ptr = Data + Off;
+    Off += EH.Page1SpanBytes;
+    const uint8_t* P2Ptr = (EH.Page2SpanBytes > 0U) ? (Data + Off) : nullptr;
+    Off += EH.Page2SpanBytes;
+    const uint8_t* DataPtr = Data + Off;
+    Off += EH.DataSize;
+    const uint8_t* ListPtr = Data + Off;
+    Off += EH.ListSize;
+
+    // Verify stored guest byte hashes match payloads verbatim.
+    if (EH.BytesHash != ColdFrontendReuseCache::HashGuestBytes64(P1Ptr, EH.Page1SpanBytes)) {
+      return false;
+    }
+    if (EH.Page2SpanBytes > 0U &&
+        EH.Page2BytesHash != ColdFrontendReuseCache::HashGuestBytes64(P2Ptr, EH.Page2SpanBytes)) {
+      return false;
+    }
+    if (EH.Page2SpanBytes == 0U && EH.Page2BytesHash != 0ULL) {
+      return false;
+    }
+
+    // Copy IRData / IRList into aligned scratch buffers to inspect IRListView safely.
+    if (!EnsureAlignedCapacity(ScratchData, ScratchDataCap, EH.DataSize) ||
+        !EnsureAlignedCapacity(ScratchList, ScratchListCap, EH.ListSize)) {
+      return false;
+    }
+    std::memcpy(ScratchData.get(), DataPtr, EH.DataSize);
+    std::memcpy(ScratchList.get(), ListPtr, EH.ListSize);
+    if (!ValidateBufferGeometry(reinterpret_cast<uintptr_t>(ScratchData.get()), EH.DataSize,
+                                reinterpret_cast<uintptr_t>(ScratchList.get()), EH.ListSize)) {
+      return false;
+    }
+    FEXCore::IR::IRListView View(ScratchData.get(), ScratchList.get(), EH.DataSize, EH.ListSize);
+    if (View.GetHeader() == nullptr || View.PostRA() != WasPostRA) {
+      return false;
+    }
+    if (EH.ProducerMaxInstructions != 0U &&
+        (EH.ProducerMaxInstructions != 32U ||
+         Kind != FrontendRegionKind::SingleBlockColdProbe ||
+         EnableMb || EH.MaxInstructions != 32U ||
+         !BudgetSafe || !MbClosed || !WasPostRA || HasPartial ||
+         EH.DecodedInstructions == 0U || EH.DecodedInstructions >= 32U ||
+         !CapturedIRListSnapshot::ClassifyClosedBlockForReuse(
+              View, EH.BasePC, EH.RegionCodeSize, HasPage2)
+              .TerminalExitForBudgetProof)) {
+      return false;
+    }
+
+    Parsed.push_back(ValidatedPortableEntry{EH, P1Ptr, P2Ptr, DataPtr, ListPtr, NeedBytes});
+  }
+  if (Off != Size) {
+    return false;
+  }
+
+  // Pass 2: commit all validated entries in exact LRU -> MRU order.
+  for (const auto& PE : Parsed) {
+    const auto& EH = PE.Hdr;
+    const auto Kind = static_cast<FrontendRegionKind>(EH.RegionKind);
+    const bool HasPage2 = (EH.Flags & kPEFlagHasPage2) != 0U;
+    const bool EnableMb = (EH.Flags & kPEFlagEnableMultiblock) != 0U;
+    const uint64_t EffSession = (OverrideSessionId != 0ULL) ? OverrideSessionId : EH.SessionId;
+    const bool P1Sliced =
+        (EH.Page1SpanOffset > 0U) || (EH.Page1SpanBytes < EH.RegionCodeSize);
+    const bool P2Sliced =
+        HasPage2 && (EH.Page2SpanBytes > 0U) &&
+        ((EH.Page2SpanOffset > 0U) || (EH.Page2SpanBytes < EH.Page2Size));
+
+    uint32_t Target = kInvalidSlotIdx;
+    bool ReplacingExisting = false;
+    uint64_t OldEntryPC = EH.EntryPC;
+    if (!PcIndex_.empty() && MayContainEntryPC(EH.EntryPC)) {
+      const size_t Mask = PcIndex_.size() - 1U;
+      for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(EH.EntryPC)) & Mask;
+           PcIndex_[Pos] != kInvalidSlotIdx;
+           Pos = (Pos + 1U) & Mask) {
+        const uint32_t Idx = PcIndex_[Pos];
+        const auto& K = Slots_[Idx].Data.Key;
+        if (K.EntryPC == EH.EntryPC && K.BasePC == EH.BasePC &&
+            K.SessionId == EffSession && K.RegionKind == Kind &&
+            K.MaxInstructions == EH.MaxInstructions && K.HasPage2 == HasPage2 &&
+            K.Page2Base == EH.Page2Base && K.Page2Size == EH.Page2Size &&
+            K.CodePageEpoch == EH.CodePageEpoch && K.PageAuthFlags == EH.PageAuthFlags) {
+          Target = Idx;
+          OldEntryPC = K.EntryPC;
+          ReplacingExisting = true;
+          break;
+        }
+      }
+    }
+    bool Evicted = false;
+    size_t OldTargetBytes = 0U;
+    if (Target == kInvalidSlotIdx) {
+      if (ActiveCount_ >= MaxEntries_ ||
+          (ActiveCount_ > 0U && PE.NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
+        Target = SelectEvictionVictim();
+        const bool ByteEvict = (ActiveCount_ < MaxEntries_);
+        OldEntryPC = Slots_[Target].Data.Key.EntryPC;
+        OldTargetBytes = Slots_[Target].Data.Snapshot.CompactUsedBytes;
+        TotalStorageBytes_ = (TotalStorageBytes_ >= OldTargetBytes)
+            ? (TotalStorageBytes_ - OldTargetBytes) : 0U;
+        Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
+        Slots_[Target].ReuseToken = 0U;
+        IndexErase(Target, OldEntryPC);
+        ++CacheStats_.Evictions;
+        if (ByteEvict) {
+          ++CacheStats_.ByteBudgetEvictions;
+        }
+        Evicted = true;
+        MoveToFront(Target);
+        while (ActiveCount_ > 1U && PE.NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+          const uint32_t ExtraIdx = SelectEvictionVictim(Target);
+          if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
+            break;
+          }
+          IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
+          ClearAndRecycleNoRebuild(ExtraIdx);
+          ++CacheStats_.Evictions;
+          ++CacheStats_.ByteBudgetEvictions;
+        }
+      } else {
+        EnsureIndexCapacity();
+        if (FreeHead_ != kInvalidSlotIdx) {
+          Target = FreeHead_;
+          FreeHead_ = Slots_[Target].Next;
+        } else {
+          if (Slots_.size() >= kInvalidSlotIdx) {
+            return false;
+          }
+          Target = static_cast<uint32_t>(Slots_.size());
+          Slots_.emplace_back();
+        }
+        Slots_[Target].Active = true;
+        Slots_[Target].ReuseToken = 0U;
+        ++ActiveCount_;
+        PushFrontActive(Target);
+      }
+    } else {
+      OldTargetBytes = Slots_[Target].Data.Snapshot.CompactUsedBytes;
+      TotalStorageBytes_ = (TotalStorageBytes_ >= OldTargetBytes)
+          ? (TotalStorageBytes_ - OldTargetBytes) : 0U;
+      Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
+      Slots_[Target].ReuseToken = 0U;
+      MoveToFront(Target);
+      while (ActiveCount_ > 1U && PE.NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+        const uint32_t ExtraIdx = SelectEvictionVictim(Target);
+        if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
+          break;
+        }
+        IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
+        ClearAndRecycleNoRebuild(ExtraIdx);
+        ++CacheStats_.Evictions;
+        ++CacheStats_.ByteBudgetEvictions;
+        Evicted = true;
+      }
+    }
+
+    auto& Dst = Slots_[Target].Data;
+    const size_t TotalGuest = static_cast<size_t>(EH.Page1SpanBytes) +
+                              static_cast<size_t>(EH.Page2SpanBytes);
+    const size_t DataOff = AlignUp16(TotalGuest);
+    const size_t ListOff = DataOff + AlignUp16(static_cast<size_t>(EH.DataSize));
+    if (!EnsureAlignedCapacity(Dst.Snapshot.CompactStorage, Dst.Snapshot.CompactCapacity, PE.NeedBytes)) {
+      ClearAndRecycle(Target, OldEntryPC);
+      return false;
+    }
+    uint8_t* Base = Dst.Snapshot.CompactStorage.get();
+    std::memcpy(Base, PE.P1Ptr, EH.Page1SpanBytes);
+    if (EH.Page2SpanBytes > 0U) {
+      std::memcpy(Base + EH.Page1SpanBytes, PE.P2Ptr, EH.Page2SpanBytes);
+    }
+    std::memcpy(Base + DataOff, PE.DataPtr, EH.DataSize);
+    std::memcpy(Base + ListOff, PE.ListPtr, EH.ListSize);
+
+    auto& S = Dst.Snapshot;
+    S.Data.reset(); S.DataCapacity = 0;
+    S.ListData.reset(); S.ListCapacity = 0;
+    S.GuestBytesSize = EH.Page1SpanBytes;
+    S.Page2BytesSize = EH.Page2SpanBytes;
+    S.CompactUsedBytes = PE.NeedBytes;
+    S.DataOffset = DataOff;
+    S.ListOffset = ListOff;
+    S.DataSize = EH.DataSize;
+    S.ListSize = EH.ListSize;
+    S.WasPostRA = (EH.Flags & kPEFlagWasPostRA) != 0U;
+    S.DecodedInstructions = EH.DecodedInstructions;
+    S.DecodedBytes = EH.DecodedBytes;
+    S.ExactExceptionBoundaryPC = EH.ExactExceptionBoundaryPC;
+    S.PageAuthFlags = EH.PageAuthFlags;
+    S.HasTrailingPartialInsn = (EH.Flags & kPEFlagHasTrailingPartialInsn) != 0U;
+    S.CodePageEpoch = EH.CodePageEpoch;
+    S.SessionId = EffSession;
+    S.VerifiedSnapshotReads = EH.VerifiedSnapshotReads;
+    S.VerifiedMarkerCount = EH.VerifiedMarkerCount;
+    S.MultiblockClosed = (EH.Flags & kPEFlagMultiblockClosed) != 0U;
+    S.ProducerMaxInstructions = EH.ProducerMaxInstructions;
+    S.CallSiteInsns = EH.CallSiteInsns;
+    S.CallSiteBytes = EH.CallSiteBytes;
+    S.CallSiteTarget = EH.CallSiteTarget;
+    S.SnapshotMarkerFlags = EH.SnapshotMarkerFlags;
+    TotalStorageBytes_ += PE.NeedBytes;
+
+    const bool PageShapeChanged = ReplacingExisting &&
+        (Dst.Key.RegionCodeSize != EH.RegionCodeSize ||
+         Dst.Key.HasPage2 != HasPage2 ||
+         Dst.Key.Page2Base != EH.Page2Base ||
+         Dst.Key.Page2Size != EH.Page2Size);
+    Dst.Key.GuestArch = EH.GuestArch;
+    Dst.Key.EntryPC = EH.EntryPC;
+    Dst.Key.BasePC = EH.BasePC;
+    Dst.Key.RegionCodeSize = EH.RegionCodeSize;
+    Dst.Key.DecodedBytes = EH.DecodedBytes;
+    Dst.Key.HasPage2 = HasPage2;
+    Dst.Key.Page2Base = EH.Page2Base;
+    Dst.Key.Page2Size = EH.Page2Size;
+    Dst.Key.GuestBytes.clear();
+    Dst.Key.MaxInstructions = EH.MaxInstructions;
+    Dst.Key.BudgetContextSafe = (EH.Flags & kPEFlagBudgetContextSafe) != 0U;
+    Dst.Key.BudgetMemoryPages = EH.BudgetMemoryPages;
+    Dst.Key.Compat32 = (EH.Flags & kPEFlagCompat32) != 0U;
+    Dst.Key.EnableMultiblock = EnableMb;
+    Dst.Key.MultiblockClosed = S.MultiblockClosed;
+    Dst.Key.EnableTailChaining = (EH.Flags & kPEFlagEnableTailChaining) != 0U;
+    Dst.Key.HoistFastMemHelpers = (EH.Flags & kPEFlagHoistFastMemHelpers) != 0U;
+    Dst.Key.ElideStraightlineBudgetCheck = (EH.Flags & kPEFlagElideStraightlineBudgetCheck) != 0U;
+    Dst.Key.InlineExternalTLB = (EH.Flags & kPEFlagInlineExternalTLB) != 0U;
+    Dst.Key.ReadOnlyMemory = (EH.Flags & kPEFlagReadOnlyMemory) != 0U;
+    Dst.Key.TrapFlagOrSingleStep = (EH.Flags & kPEFlagTrapFlagOrSingleStep) != 0U;
+    Dst.Key.AddressMode = EH.AddressMode;
+    Dst.Key.DispatchMode = EH.DispatchMode;
+    Dst.Key.RegionKind = Kind;
+    Dst.Key.CodePageEpoch = EH.CodePageEpoch;
+    Dst.Key.PageAuthFlags = EH.PageAuthFlags;
+    Dst.Key.SessionId = EffSession;
+
+    Slots_[Target].Page1SpanSliced = P1Sliced;
+    Slots_[Target].Page2SpanSliced = P2Sliced;
+    Slots_[Target].Page1SpanOffset = EH.Page1SpanOffset;
+    Slots_[Target].Page2SpanOffset = EH.Page2SpanOffset;
+    Slots_[Target].BytesHash = EH.BytesHash;
+    Slots_[Target].Page2BytesHash = EH.Page2BytesHash;
+    Slots_[Target].InsertSeq = NextInsertSeq_++;
+
+    Dst.MetaView.DecodedInstructions = S.DecodedInstructions;
+    Dst.MetaView.DecodedBytes = S.DecodedBytes;
+    Dst.MetaView.ExactExceptionBoundaryPC = S.ExactExceptionBoundaryPC;
+    Dst.MetaView.PageAuthFlags = S.PageAuthFlags;
+    Dst.MetaView.HasTrailingPartialInsn = S.HasTrailingPartialInsn;
+    Dst.MetaView.WasPostRA = S.WasPostRA;
+    Dst.MetaView.MultiblockClosed = S.MultiblockClosed;
+    Dst.MetaView.ProducerMaxInstructions = S.ProducerMaxInstructions;
+    Dst.MetaView.Payload.clear();
+
+    if (!ReplacingExisting) {
+      IndexInsert(Target);
+    }
+    if (Evicted || PageShapeChanged) {
+      RebuildFilters();
+    } else if (!ReplacingExisting) {
+      SetPcBloomBit(EH.EntryPC);
+      SetPageBloomForKey(Dst.Key);
+    }
+    ++SessionStats_.ProducerStores;
+    ++SessionStats_.ExactRepeatableStores;
+  }
+  if (OutImportedCount) {
+    *OutImportedCount = Parsed.size();
+  }
+  return true;
 }
 
 } // namespace Wafex::GuestIR
