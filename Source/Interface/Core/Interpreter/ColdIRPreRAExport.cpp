@@ -334,7 +334,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     if (Op == Cir3Op::Load || Op == Cir3Op::Store || Op == Cir3Op::LoadScaled ||
         Op == Cir3Op::StoreScaled || Op == Cir3Op::LoadTls || Op == Cir3Op::Bfe ||
         Op == Cir3Op::Bfi || Op == Cir3Op::SelectCc || Op == Cir3Op::Ctz ||
-        Op == Cir3Op::Clz || Op == Cir3Op::RotateFlags) {
+        Op == Cir3Op::Clz || Op == Cir3Op::RotateFlags || Op == Cir3Op::ShiftFlags ||
+        Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV) {
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
     } else if (Op == Cir3Op::BitCount || Op == Cir3Op::Rev) {
       if (Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
@@ -1649,6 +1650,114 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (auto E = Emit(Cir3Op::LoadNzcv, 4u, *Dst, 0u, 0u, 0u, 0u); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "LoadNZCV");
       }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_CONDSUBNZCV:
+    case FEXCore::IR::IROps::OP_CONDADDNZCV: {
+      const bool IsSub = (IROp->Op == FEXCore::IR::IROps::OP_CONDSUBNZCV);
+      const char* OpName = IsSub ? "CondSubNZCV" : "CondAddNZCV";
+      FEXCore::IR::OrderedNodeWrapper Src1W {}, Src2W {};
+      FEXCore::IR::CondClass CondC = FEXCore::IR::CondClass::EQ;
+      uint8_t FalseN = 0u;
+      if (IsSub) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_CondSubNZCV>(CN);
+        Src1W = P->Src1; Src2W = P->Src2; CondC = P->Cond; FalseN = P->FalseNZCV;
+      } else {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_CondAddNZCV>(CN);
+        Src1W = P->Src1; Src2W = P->Src2; CondC = P->Cond; FalseN = P->FalseNZCV;
+      }
+      const auto W = MemSizeToWidth(IROp->Size);
+      const auto Jcc = MapCondClassToX86Jcc(CondC);
+      if (!W || !Jcc || *Jcc == 10u || *Jcc == 11u) {
+        return Reject(Input.EntryRIP, "unsupported_cond_addsub_nzcv", OpName);
+      }
+      const uint8_t ConstW = (*W < 4u) ? uint8_t{4u} : *W;
+      std::optional<uint8_t> Src1 = ResolveSsaSlot(Src1W);
+      if (!Src1) {
+        const auto C1 = TryResolveConst(IR, Src1W, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_cond_addsub_src1", OpName);
+        Src1 = AllocRawTemp();
+        if (!Src1) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
+        if (auto E = Emit(Cir3Op::Const, ConstW, *Src1, 0u, 0u, kCir3FlagImmMode, C1->Value & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+      }
+      uint8_t Fm = static_cast<uint8_t>((*Jcc) << 4);
+      uint8_t Src2Slot = 0u;
+      uint64_t ImmVal = 0u;
+      if (const auto C2 = TryResolveConst(IR, Src2W, Input.EntryRIP)) {
+        Fm |= kCir3FlagImmMode;
+        ImmVal = C2->Value & WidthMask(*W);
+      } else {
+        const auto S2 = ResolveSsaSlot(Src2W);
+        if (!S2) return Reject(Input.EntryRIP, "unsupported_cond_addsub_src2", OpName);
+        Src2Slot = *S2;
+      }
+      if (auto E = Emit(IsSub ? Cir3Op::CondSubNZCV : Cir3Op::CondAddNZCV, *W, 0u, *Src1, Src2Slot,
+                        Fm, ImmVal, static_cast<uint16_t>(FalseN & 0x0fu)); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_SHIFTFLAGS: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_ShiftFlags>(CN);
+      const auto W = MemSizeToWidth(P->Size);
+      if (!W || IROp->Size != FEXCore::IR::OpSize::i64Bit) {
+        return Reject(Input.EntryRIP, "unsupported_shiftflags", "ShiftFlags");
+      }
+      uint8_t KindFm = 0x00u;
+      switch (P->Shift) {
+      case FEXCore::IR::ShiftType::LSL: KindFm = 0x00u; break;
+      case FEXCore::IR::ShiftType::LSR: KindFm = 0x20u; break;
+      case FEXCore::IR::ShiftType::ASR: KindFm = 0x40u; break;
+      default: return Reject(Input.EntryRIP, "unsupported_shiftflags_type", "ShiftFlags");
+      }
+      const uint8_t ConstW = (*W < 4u) ? uint8_t{4u} : *W;
+      std::optional<uint8_t> Src1 = ResolveSsaSlot(P->Src1);
+      if (!Src1) {
+        const auto C1 = TryResolveConst(IR, P->Src1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_shiftflags_src1", "ShiftFlags");
+        Src1 = AllocRawTemp();
+        if (!Src1) return Reject(Input.EntryRIP, "temp_slot_overflow", "ShiftFlags");
+        if (auto E = Emit(Cir3Op::Const, ConstW, *Src1, 0u, 0u, kCir3FlagImmMode, C1->Value & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "ShiftFlags");
+        }
+      }
+      std::optional<uint8_t> PfSlot = ResolveSsaSlot(P->PFInput);
+      if (!PfSlot) {
+        const auto CPf = TryResolveConst(IR, P->PFInput, Input.EntryRIP);
+        if (!CPf) return Reject(Input.EntryRIP, "unsupported_shiftflags_pf", "ShiftFlags");
+        PfSlot = AllocRawTemp();
+        if (!PfSlot) return Reject(Input.EntryRIP, "temp_slot_overflow", "ShiftFlags");
+        if (auto E = Emit(Cir3Op::Const, 8u, *PfSlot, 0u, 0u, kCir3FlagImmMode, CPf->Value); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), "ShiftFlags");
+        }
+      }
+      const auto ResSlot = ResolveSsaSlot(P->Result);
+      if (!ResSlot) return Reject(Input.EntryRIP, "unsupported_shiftflags_result", "ShiftFlags");
+      uint8_t Fm = static_cast<uint8_t>(KindFm | (P->InvertCF ? 0x02u : 0x00u));
+      uint8_t Src2Slot = 0u;
+      uint64_t ImmVal = 0u;
+      if (const auto ImmCnt = TryResolveConst(IR, P->Src2, Input.EntryRIP)) {
+        Fm |= kCir3FlagImmMode;
+        ImmVal = ImmCnt->Value & ((*W == 8u) ? 63ULL : 31ULL);
+      } else {
+        const auto CntSlot = ResolveSsaSlot(P->Src2);
+        if (!CntSlot) return Reject(Input.EntryRIP, "unsupported_shiftflags_count", "ShiftFlags");
+        Src2Slot = *CntSlot;
+      }
+      const auto Dst = AllocSsaTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "ShiftFlags");
+      const uint16_t Rsv = static_cast<uint16_t>((static_cast<uint16_t>(*ResSlot) << 8) | static_cast<uint16_t>(*PfSlot));
+      if (auto E = Emit(Cir3Op::ShiftFlags, *W, *Dst, *Src1, Src2Slot, Fm, ImmVal, Rsv); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), "ShiftFlags");
+      }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
       break;
     }
 
