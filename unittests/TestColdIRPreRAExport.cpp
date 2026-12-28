@@ -247,6 +247,11 @@ void AssertPreRAPostRADiffMatch(const char* Name,
   gAuditPostRecs += PostExp.RecordCount;
   gAuditPreBytes += PreExp.Cir3Bytes.size();
   gAuditPostBytes += PostExp.Cir3Bytes.size();
+  if (PreExp.RecordCount != PostExp.RecordCount) {
+    std::printf("[AUDIT-DIFF] %s pre=%u post=%u (%+d)\n",
+                Name, PreExp.RecordCount, PostExp.RecordCount,
+                static_cast<int>(PreExp.RecordCount) - static_cast<int>(PostExp.RecordCount));
+  }
   WafexColdIRMemOps PreOps {PreMem, TestMemRead, TestMemProbeWrite, TestMemWrite};
   WafexColdIRMemOps PostOps {PostMem, TestMemRead, TestMemProbeWrite, TestMemWrite};
   ExecState OutPostState {};
@@ -850,7 +855,116 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(OutGpr[0] == 0x2222ULL && OutGpr[3] == 0x1111ULL);
   }
 
-  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (13 cases)\n");
+  // 14. Fault-rollback negative guard: Add(t, RAX, 1) followed by potentially faulting LoadMem([RDI])
+  // before StoreContext(RAX, t) MUST NOT fuse Add's Dst into arch slot 0 across the faulting load.
+  {
+    SynthPreRAIR B;
+    FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+    auto* CB = MakeBase(B, HdrW, CBW, BeginW);
+    FEXCore::IR::IROp_LoadContext* LdA = nullptr;
+    auto LdAW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &LdA);
+    LdA->Class = FEXCore::IR::RegClass::GPR; LdA->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
+    B.LinkNext(BeginW, LdAW);
+    FEXCore::IR::IROp_InlineConstant* C1 = nullptr;
+    auto C1W = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &C1);
+    C1->Constant = 1;
+    B.LinkNext(LdAW, C1W);
+    FEXCore::IR::IROp_Add* Add = nullptr;
+    auto AddW = B.AppendOp(FEXCore::IR::IROps::OP_ADD, FEXCore::IR::OpSize::i64Bit, &Add);
+    Add->Src1 = LdAW; Add->Src2 = C1W;
+    B.LinkNext(C1W, AddW);
+    FEXCore::IR::IROp_LoadContext* LdD = nullptr;
+    auto LdDW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &LdD);
+    LdD->Class = FEXCore::IR::RegClass::GPR; LdD->Offset = static_cast<uint32_t>(kGprBase + 7u * 8u);
+    B.LinkNext(AddW, LdDW);
+    FEXCore::IR::IROp_LoadMem* Lm = nullptr;
+    auto LmW = B.AppendOp(FEXCore::IR::IROps::OP_LOADMEM, FEXCore::IR::OpSize::i64Bit, &Lm);
+    Lm->Class = FEXCore::IR::RegClass::GPR; Lm->Addr = LdDW;
+    Lm->OffsetType = FEXCore::IR::MemOffsetType::SXTX; Lm->OffsetScale = 1u;
+    B.LinkNext(LdDW, LmW);
+    FEXCore::IR::IROp_StoreContext* StA = nullptr;
+    auto StAW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StA);
+    StA->Class = FEXCore::IR::RegClass::GPR; StA->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
+    StA->Value = AddW;
+    B.LinkNext(LmW, StAW);
+    FEXCore::IR::IROp_StoreContext* StC = nullptr;
+    auto StCW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StC);
+    StC->Class = FEXCore::IR::RegClass::GPR; StC->Offset = static_cast<uint32_t>(kGprBase + 1u * 8u);
+    StC->Value = LmW;
+    B.LinkNext(StAW, StCW);
+    FEXCore::IR::IROp_InlineConstant* TC = nullptr;
+    auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
+    TC->Constant = static_cast<int64_t>(kTarget);
+    B.LinkNext(StCW, TCW);
+    MakeExit(B, CBW, CB, TCW, TCW);
+    auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
+    Wafex::ColdIR::ColdIR2BExportInput In;
+    In.EntryRIP = kEntry; In.ExpectedGuestInsns = 3u;
+    const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
+    CHECK(Res.Success);
+    uint8_t Page[64]{};
+    TestMem Mem{Page, 0x500000ULL, sizeof(Page), false, 0u};
+    WafexColdIRMemOps Ops{&Mem, TestMemRead, TestMemProbeWrite, TestMemWrite};
+    ExecState InS{}, OutS{};
+    InS.Gpr[0] = 0x41ULL;
+    InS.Gpr[7] = 0xdead0000ULL; // unmapped -> must fault & roll back RAX!
+    WafexColdIR2BResult Er{};
+    const int Rc = RunCir3Raw(Res, kEntry, InS, &Ops, OutS, Er);
+    CHECK(Rc != 1 && OutS.Gpr[0] == 0x41ULL && Mem.Writes == 0u);
+    // Also verify valid read succeeds and writes RAX = 0x42.
+    Wr64(Page, 0x12345678ULL);
+    InS.Gpr[7] = 0x500000ULL;
+    OutS = {}; Er = {};
+    CHECK(RunCir3Raw(Res, kEntry, InS, &Ops, OutS, Er) == 1);
+    CHECK(OutS.Gpr[0] == 0x42ULL && OutS.Gpr[1] == 0x12345678ULL);
+  }
+
+  // 15. Intervening-read negative guard: Add(t, RAX, 1) -> StoreContext(RCX, oldRAX) ->
+  // StoreContext(RAX, t) MUST NOT overwrite RAX before StoreContext(RCX, oldRAX) reads it.
+  {
+    SynthPreRAIR B;
+    FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+    auto* CB = MakeBase(B, HdrW, CBW, BeginW);
+    FEXCore::IR::IROp_LoadContext* LdA = nullptr;
+    auto LdAW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &LdA);
+    LdA->Class = FEXCore::IR::RegClass::GPR; LdA->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
+    B.LinkNext(BeginW, LdAW);
+    FEXCore::IR::IROp_InlineConstant* C1 = nullptr;
+    auto C1W = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &C1);
+    C1->Constant = 1;
+    B.LinkNext(LdAW, C1W);
+    FEXCore::IR::IROp_Add* Add = nullptr;
+    auto AddW = B.AppendOp(FEXCore::IR::IROps::OP_ADD, FEXCore::IR::OpSize::i64Bit, &Add);
+    Add->Src1 = LdAW; Add->Src2 = C1W;
+    B.LinkNext(C1W, AddW);
+    FEXCore::IR::IROp_StoreContext* StC = nullptr;
+    auto StCW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StC);
+    StC->Class = FEXCore::IR::RegClass::GPR; StC->Offset = static_cast<uint32_t>(kGprBase + 1u * 8u);
+    StC->Value = LdAW;
+    B.LinkNext(AddW, StCW);
+    FEXCore::IR::IROp_StoreContext* StA = nullptr;
+    auto StAW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StA);
+    StA->Class = FEXCore::IR::RegClass::GPR; StA->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
+    StA->Value = AddW;
+    B.LinkNext(StCW, StAW);
+    FEXCore::IR::IROp_InlineConstant* TC = nullptr;
+    auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
+    TC->Constant = static_cast<int64_t>(kTarget);
+    B.LinkNext(StAW, TCW);
+    MakeExit(B, CBW, CB, TCW, TCW);
+    auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
+    Wafex::ColdIR::ColdIR2BExportInput In;
+    In.EntryRIP = kEntry; In.ExpectedGuestInsns = 2u;
+    const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
+    CHECK(Res.Success);
+    std::array<uint64_t, 16> InGpr{}, OutGpr{};
+    InGpr[0] = 0x55ULL; InGpr[1] = 0xaaULL;
+    WafexColdIR2BResult Er{};
+    RunCir3(Res, kEntry, InGpr, OutGpr, Er);
+    CHECK(OutGpr[0] == 0x56ULL && OutGpr[1] == 0x55ULL);
+  }
+
+  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (15 cases)\n");
   std::fflush(stdout);
 }
 
