@@ -15567,8 +15567,12 @@ int main() {
                           // persistence chain (ProcA 1000 -> ProcB +150 -> delta -> ProcC / ProcD OOO+dup
                           // + empty delta + InvalidateAll cursor safety + exact Wasm64 parity!).
                           {
-                            std::vector<uint8_t> ChBase, ChDeltaSrc;
+                            std::vector<uint8_t> ChSkip, ChBase, ChDeltaSrc;
                             uint64_t CCur = 0ULL; bool CHm = true;
+                            // Skip the first 2,197 entries (Agg50+Extras2K) so ChBase (1,000) and
+                            // ChDeltaSrc (150) contain Bins5K[0..2] (libm/ld-linux/libssl) for real
+                            // Wasm64 parity verification in ProcC (non-vacuous procC_exact!).
+                            CHECK(Sess5K.ExportBatchBlobPoolLZChunk(CCur, 2197U, ChSkip, &CCur, &CHm) && CHm);
                             CHECK(Sess5K.ExportBatchBlobPoolLZChunk(CCur, 1000U, ChBase, &CCur, &CHm) && CHm);
                             CHECK(Sess5K.ExportBatchBlobPoolLZChunk(CCur, 150U, ChDeltaSrc, &CCur, &CHm) && CHm);
 
@@ -15662,7 +15666,7 @@ int main() {
                               }
                               CapturedIRListSnapshot Scr72; ColdFrontendSnapshotMeta OM72 {}; ReuseRejectReason RR72 = ReuseRejectReason::CacheMiss;
                               const uint64_t BE72 = reinterpret_cast<uint64_t>(PE); auto* PtrE72 = static_cast<uint8_t*>(PE);
-                              for (size_t K = 0U; K < std::min<size_t>(24U, B0.AccOffs.size()); ++K) {
+                              for (size_t K = 0U; K < B0.AccOffs.size() && ProcCCheck72 < 24U; ++K) {
                                 const uint64_t EOff = B0.AccOffs[K], P1Rel = EOff & ~4095ULL;
                                 const bool HasP2 = (P1Rel + 4096ULL < B0.MapLen);
                                 ColdFrontendReuseKeyView KQ {};
@@ -15706,7 +15710,7 @@ int main() {
                             std::fflush(stdout);
                             CHECK(EmptyDeltaOk72 && OooDupOk72 && ClearEvictOk72 &&
                                   DeltaWire72.size() < BPLZ5K.size() / 5U &&
-                                  ProcCExact72 == ProcCCheck72 &&
+                                  ProcCCheck72 >= 20U && ProcCExact72 == ProcCCheck72 &&
                                   MemRatio72 >= 2.20 && WireRatio71 >= 3.50 && Leaks6K == 0U);
                           }
                         }
