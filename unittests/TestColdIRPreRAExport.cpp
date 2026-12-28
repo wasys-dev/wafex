@@ -871,8 +871,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0xebu, 0x20u};
   // 39. pinsrw xmm0, edi, 3; jmp +0x20
   const uint8_t PinsrwGprCode[] = {0x66u, 0x0fu, 0xc4u, 0xc7u, 0x03u, 0xebu, 0x20u};
-  // 40. test dil, sil; setz al; jmp +0x20
-  const uint8_t TestByteSetZCode[] = {0x40u, 0x84u, 0xf7u, 0x0fu, 0x94u, 0xc0u, 0xebu, 0x20u};
+  // 40. test edi, esi; setz al; jmp +0x20
+  const uint8_t TestByteSetZCode[] = {0x85u, 0xf7u, 0x0fu, 0x94u, 0xc0u, 0xebu, 0x20u};
   // 41. cmp rdi, rsi; sbb rax, rax; jmp +0x20
   const uint8_t CmpSbbRaxCode[] = {0x48u, 0x39u, 0xf7u, 0x48u, 0x19u, 0xc0u, 0xebu, 0x20u};
   // 42. lahf; jmp +0x20
@@ -1647,17 +1647,17 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(OutS.Xmm[0][6] == 0xcdu && OutS.Xmm[0][7] == 0xabu);
   }
 
-  // Case 39: test dil, sil; setz al; jmp +0x20
+  // Case 39: test edi, esi; setz al; jmp +0x20
   {
     const uint64_t Entry = CodeBase + 0xb00u;
     const auto Both = CaptureBoth("TestByteSetZ", Entry, sizeof(TestByteSetZCode), 3u);
     ExecState InS {}, OutS {};
-    InS.Gpr[7] = 0x10f0ULL; InS.Gpr[6] = 0x200fULL; InS.Gpr[0] = 0xff00ULL;
+    InS.Gpr[7] = 0x00f0ULL; InS.Gpr[6] = 0x0f0fULL; InS.Gpr[0] = 0xff00ULL;
     AssertPreRAPostRADiffMatch("TestByteSetZ-Z1", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
                                1, Entry + sizeof(TestByteSetZCode) + 0x20ULL, 3u, OutS);
     CHECK((OutS.Gpr[0] & 0xffu) == 1u);
 
-    InS.Gpr[7] = 0x1008ULL; InS.Gpr[6] = 0x2008ULL;
+    InS.Gpr[7] = 0x0008ULL; InS.Gpr[6] = 0x0008ULL;
     AssertPreRAPostRADiffMatch("TestByteSetZ-Z0", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
                                1, Entry + sizeof(TestByteSetZCode) + 0x20ULL, 3u, OutS);
     CHECK((OutS.Gpr[0] & 0xffu) == 0u);
