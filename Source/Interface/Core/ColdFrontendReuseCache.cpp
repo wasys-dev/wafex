@@ -11,7 +11,8 @@ ColdFrontendReuseCache::ColdFrontendReuseCache(size_t MaxEntries,
     : MaxEntries_(MaxEntries), MaxTotalBytes_(MaxTotalBytes) {}
 
 bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView& Key) noexcept {
-  if (Key.RegionCodeSize > std::numeric_limits<uint64_t>::max() - Key.BasePC) {
+  if (Key.RegionCodeSize > 0U &&
+      (Key.RegionCodeSize - 1U) > std::numeric_limits<uint64_t>::max() - Key.BasePC) {
     return false;
   }
   if (!Key.HasPage2 && (Key.Page2Base != 0ULL || Key.Page2Size != 0U || Key.Page2BytesSize != 0U ||
@@ -20,7 +21,7 @@ bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView&
   }
   if (Key.HasPage2 &&
       (Key.Page2Base == 0ULL || Key.Page2Size == 0U ||
-       Key.Page2Size > std::numeric_limits<uint64_t>::max() - Key.Page2Base)) {
+       (Key.Page2Size - 1U) > std::numeric_limits<uint64_t>::max() - Key.Page2Base)) {
     return false;
   }
   if (Key.Compat32 &&
