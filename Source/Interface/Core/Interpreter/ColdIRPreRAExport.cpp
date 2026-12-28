@@ -386,6 +386,10 @@ inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
   FEXCore::IR::IROps::OP_VFMULSCALARINSERT,
   FEXCore::IR::IROps::OP_VFDIVSCALARINSERT,
   FEXCore::IR::IROps::OP_AXFLAG,
+  FEXCore::IR::IROps::OP_FLOAT_TOGPR_ZS,
+  FEXCore::IR::IROps::OP_VFTOFSCALARINSERT,
+  FEXCore::IR::IROps::OP_VSTOFGPRINSERT,
+  FEXCore::IR::IROps::OP_VFCMPSCALARINSERT,
   FEXCore::IR::IROps::OP_JUMP,
   FEXCore::IR::IROps::OP_CONDJUMP,
   FEXCore::IR::IROps::OP_EXITFUNCTION,
@@ -768,6 +772,7 @@ static inline bool IsFaultingOrSideEffectOpCir3(Cir3Op Op) noexcept {
 
 static inline bool RecWritesGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexcept {
   const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::ScalarFConvertCmp) return R.FlagsMode == 0u && R.Dst == Slot;
   if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd ||
       Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecFromGpr ||
       Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi || Op == Cir3Op::VecInsertElem ||
@@ -789,6 +794,7 @@ static inline bool RecWritesGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexc
 
 static inline bool RecReadsGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexcept {
   const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::ScalarFConvertCmp) return R.FlagsMode == 2u && R.Src2 == Slot;
   if (Op == Cir3Op::CasPair) {
     if (R.FlagsMode == 0u) return R.Src == Slot || R.Src2 == Slot;
     return R.Src == Slot || ((R.Reserved >> 8) & 0x3fu) == Slot || (R.Reserved & 0x3fu) == Slot;
@@ -834,6 +840,7 @@ static inline bool RecReadsGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexce
 
 static inline bool RecWritesVecSlotCir3(const Cir3Record& R, uint8_t Slot) noexcept {
   const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::ScalarFConvertCmp) return R.FlagsMode != 0u && R.Dst == Slot;
   if (Op == Cir3Op::VecLoad || Op == Cir3Op::VecMov || Op == Cir3Op::VecXor ||
       Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr || Op == Cir3Op::VecFromGpr ||
       Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi || Op == Cir3Op::VecInsertElem ||
@@ -847,6 +854,9 @@ static inline bool RecWritesVecSlotCir3(const Cir3Record& R, uint8_t Slot) noexc
 
 static inline bool RecReadsVecSlotCir3(const Cir3Record& R, uint8_t Slot) noexcept {
   const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::ScalarFConvertCmp) {
+    return (R.FlagsMode == 0u || R.FlagsMode == 2u) ? (R.Src == Slot) : (R.Src == Slot || R.Src2 == Slot);
+  }
   if (Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert) {
     return R.Src == Slot || R.Src2 == Slot;
   }
@@ -1543,6 +1553,17 @@ template<bool AllowMultiBlock>
     } else if (Op == Cir3Op::ScalarFAluInsert) {
       if (FlagsMode > 3u) return "invalid_scalar_fp_mode";
       if (Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
+    } else if (Op == Cir3Op::ScalarFConvertCmp) {
+      if (FlagsMode > 3u) return "invalid_scalar_fp_mode";
+      if (FlagsMode == 0u) {
+        if ((Reserved != 4u && Reserved != 8u) || Dst > kCir3MaxTempSlot || Src >= kCir3VecSlots || Src2 != 0u) return "slot_oob";
+      } else if (FlagsMode == 1u) {
+        if ((Reserved != 4u && Reserved != 8u) || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
+      } else if (FlagsMode == 2u) {
+        if ((Reserved != 4u && Reserved != 8u) || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 > kCir3MaxTempSlot) return "slot_oob";
+      } else {
+        if (Reserved > 7u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
+      }
     } else if (Op == Cir3Op::VecInsertElem) {
       if (Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 > kCir3MaxTempSlot) return "slot_oob";
     } else if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) {
@@ -4006,6 +4027,96 @@ template<bool AllowMultiBlock>
     case FEXCore::IR::IROps::OP_AXFLAG: {
       if (const char* E = Emit(Cir3Op::AxFlag, 4u, 0u, 0u, 0u, 0u, 0u); E) {
         return Reject(Input.EntryRIP, E, "AXFlag");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_FLOAT_TOGPR_ZS: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_Float_ToGPR_ZS>(CN);
+      if (!P->SSEInstruction) return Reject(Input.EntryRIP, "non_sse_float_togpr", "Float_ToGPR_ZS");
+      const uint8_t DstW = (IROp->Size == FEXCore::IR::OpSize::i32Bit) ? 4u
+                         : (IROp->Size == FEXCore::IR::OpSize::i64Bit) ? 8u : 0u;
+      const uint8_t SrcW = (P->SrcElementSize == FEXCore::IR::OpSize::i32Bit) ? 4u
+                         : (P->SrcElementSize == FEXCore::IR::OpSize::i64Bit) ? 8u : 0u;
+      if (DstW == 0u || SrcW == 0u) return Reject(Input.EntryRIP, "unsupported_fp_width", "Float_ToGPR_ZS");
+      const auto S = ResolveVecSlot(P->Scalar);
+      if (!S) return Reject(Input.EntryRIP, "undef_vec_operand", "Float_ToGPR_ZS");
+      const auto Dst = AllocSsaTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "Float_ToGPR_ZS");
+      if (const char* E = Emit(Cir3Op::ScalarFConvertCmp, DstW, *Dst, *S, 0u, 0u, 0u, SrcW); E) {
+        return Reject(Input.EntryRIP, E, "Float_ToGPR_ZS");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VFTOFSCALARINSERT: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_VFToFScalarInsert>(CN);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_width", "VFToFScalarInsert");
+      }
+      const uint8_t DstW = (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? 4u
+                         : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? 8u : 0u;
+      const uint8_t SrcW = (P->SrcElementSize == FEXCore::IR::OpSize::i32Bit) ? 4u
+                         : (P->SrcElementSize == FEXCore::IR::OpSize::i64Bit) ? 8u : 0u;
+      if (DstW == 0u || SrcW == 0u) return Reject(Input.EntryRIP, "unsupported_fp_width", "VFToFScalarInsert");
+      const auto S1 = ResolveVecSlot(P->Vector1);
+      const auto S2 = ResolveVecSlot(P->Vector2);
+      if (!S1 || !S2) return Reject(Input.EntryRIP, "undef_vec_operand", "VFToFScalarInsert");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VFToFScalarInsert");
+      if (const char* E = Emit(Cir3Op::ScalarFConvertCmp, DstW, *Dst, *S1, *S2, 1u, 0u, SrcW); E) {
+        return Reject(Input.EntryRIP, E, "VFToFScalarInsert");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VSTOFGPRINSERT: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_VSToFGPRInsert>(CN);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_width", "VSToFGPRInsert");
+      }
+      const uint8_t DstW = (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? 4u
+                         : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? 8u : 0u;
+      const uint8_t SrcW = (P->SrcElementSize == FEXCore::IR::OpSize::i32Bit) ? 4u
+                         : (P->SrcElementSize == FEXCore::IR::OpSize::i64Bit) ? 8u : 0u;
+      if (DstW == 0u || SrcW == 0u) return Reject(Input.EntryRIP, "unsupported_fp_width", "VSToFGPRInsert");
+      const auto V1 = ResolveVecSlot(P->Vector);
+      const auto G2 = ResolveSsaSlot(P->Src);
+      if (!V1) return Reject(Input.EntryRIP, "undef_vec_operand", "VSToFGPRInsert");
+      if (!G2) return Reject(Input.EntryRIP, "undef_ssa_operand", "VSToFGPRInsert");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VSToFGPRInsert");
+      if (const char* E = Emit(Cir3Op::ScalarFConvertCmp, DstW, *Dst, *V1, *G2, 2u, 0u, SrcW); E) {
+        return Reject(Input.EntryRIP, E, "VSToFGPRInsert");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VFCMPSCALARINSERT: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_VFCMPScalarInsert>(CN);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_width", "VFCMPScalarInsert");
+      }
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? 4u
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? 8u : 0u;
+      if (EW == 0u) return Reject(Input.EntryRIP, "unsupported_fp_width", "VFCMPScalarInsert");
+      uint16_t Pred = 0xffffu;
+      switch (P->Op) {
+      case FEXCore::IR::FloatCompareOp::EQ:  Pred = 0u; break;
+      case FEXCore::IR::FloatCompareOp::LT:  Pred = 1u; break;
+      case FEXCore::IR::FloatCompareOp::LE:  Pred = 2u; break;
+      case FEXCore::IR::FloatCompareOp::UNO: Pred = 3u; break;
+      case FEXCore::IR::FloatCompareOp::NEQ: Pred = 4u; break;
+      case FEXCore::IR::FloatCompareOp::ORD: Pred = 5u; break;
+      default: return Reject(Input.EntryRIP, "unsupported_fp_cmp_pred", "VFCMPScalarInsert");
+      }
+      const auto S1 = ResolveVecSlot(P->Vector1);
+      const auto S2 = ResolveVecSlot(P->Vector2);
+      if (!S1 || !S2) return Reject(Input.EntryRIP, "undef_vec_operand", "VFCMPScalarInsert");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VFCMPScalarInsert");
+      if (const char* E = Emit(Cir3Op::ScalarFConvertCmp, EW, *Dst, *S1, *S2, 3u, 0u, Pred); E) {
+        return Reject(Input.EntryRIP, E, "VFCMPScalarInsert");
       }
       break;
     }
@@ -7504,6 +7615,10 @@ template<bool AllowMultiBlock>
       } else if (Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert) {
         R.Src = ResolveVec(R.Src);
         R.Src2 = ResolveVec(R.Src2);
+      } else if (Op == Cir3Op::ScalarFConvertCmp) {
+        R.Src = ResolveVec(R.Src);
+        if (R.FlagsMode == 2u) R.Src2 = ResolveGpr(R.Src2);
+        else if (R.FlagsMode == 1u || R.FlagsMode == 3u) R.Src2 = ResolveVec(R.Src2);
       } else if (Op == Cir3Op::VecInsertElem) {
         R.Src = ResolveVec(R.Src);
         R.Src2 = ResolveGpr(R.Src2);
@@ -7767,6 +7882,12 @@ template<bool AllowMultiBlock>
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 6u)  { MarkGprRead(R.Src); return; }
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 69u) { MarkGprRead(R.Src); MarkGprRead(R.Src2); return; }
       if (Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert) { MarkVecRead(R.Src); MarkVecRead(R.Src2); return; }
+      if (Op == Cir3Op::ScalarFConvertCmp) {
+        MarkVecRead(R.Src);
+        if (R.FlagsMode == 2u) MarkGprRead(R.Src2);
+        else if (R.FlagsMode == 1u || R.FlagsMode == 3u) MarkVecRead(R.Src2);
+        return;
+      }
       if (Op == Cir3Op::AxFlag) { return; }
       if (Op == Cir3Op::VecFromGpr) { MarkGprRead(R.Src); return; }
       if (Op == Cir3Op::VecInsertElem) { MarkVecRead(R.Src); MarkGprRead(R.Src2); return; }
@@ -7951,6 +8072,13 @@ template<bool AllowMultiBlock>
       if (Op == Cir3Op::VecStore) { UseG(R.Src); UseV(R.Src2); continue; }
       if (Op == Cir3Op::ScalarFCmp) { UseV(R.Src); UseV(R.Src2); continue; }
       if (Op == Cir3Op::ScalarFAluInsert) { UseV(R.Src); UseV(R.Src2); DefV(R.Dst); continue; }
+      if (Op == Cir3Op::ScalarFConvertCmp) {
+        UseV(R.Src);
+        if (R.FlagsMode == 0u) DefG(R.Dst);
+        else if (R.FlagsMode == 2u) { UseG(R.Src2); DefV(R.Dst); }
+        else { UseV(R.Src2); DefV(R.Dst); }
+        continue;
+      }
       if (Op == Cir3Op::VecFromGpr) { UseG(R.Src); DefV(R.Dst); continue; }
       if (Op == Cir3Op::VecInsertElem) { UseV(R.Src); UseG(R.Src2); DefV(R.Dst); continue; }
       if (Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
@@ -8260,6 +8388,11 @@ template<bool AllowMultiBlock>
         DefG(R.Dst); return;
       }
       if (Op == Cir3Op::CarryInvert || Op == Cir3Op::StoreDf || Op == Cir3Op::AxFlag) return;
+      if (Op == Cir3Op::ScalarFConvertCmp) {
+        if (R.FlagsMode == 0u) DefG(R.Dst);
+        else if (R.FlagsMode == 2u) UseG(R.Src2);
+        return;
+      }
       if (Op != Cir3Op::StoreNzcv && Op != Cir3Op::StorePf && Op != Cir3Op::StoreAf &&
           Op != Cir3Op::Store && Op != Cir3Op::StoreScaled &&
           Op != Cir3Op::RmifNzcv && Op != Cir3Op::CheckAlign &&
@@ -8319,6 +8452,12 @@ template<bool AllowMultiBlock>
       if (Op == Cir3Op::VecAluExt && (R.FlagsMode == 6u || R.FlagsMode == 69u)) { DefV(R.Dst); return; }
       if (Op == Cir3Op::ScalarFCmp) { UseV(R.Src); UseV(R.Src2); return; }
       if (Op == Cir3Op::ScalarFAluInsert) { DefV(R.Dst); UseV(R.Src); UseV(R.Src2); return; }
+      if (Op == Cir3Op::ScalarFConvertCmp) {
+        if (R.FlagsMode == 0u) { UseV(R.Src); }
+        else if (R.FlagsMode == 2u) { DefV(R.Dst); UseV(R.Src); }
+        else { DefV(R.Dst); UseV(R.Src); UseV(R.Src2); }
+        return;
+      }
       if (Op == Cir3Op::VecLoad || Op == Cir3Op::VecFromGpr) { DefV(R.Dst); return; }
       if (Op == Cir3Op::VecStore) { UseV(R.Src2); return; }
       if (Op == Cir3Op::VecInsertElem) { DefV(R.Dst); UseV(R.Src); return; }

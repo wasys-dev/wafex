@@ -992,6 +992,36 @@ WAFEX_CIR_NOINLINE static uint32_t validate_cir3_record_cold(
       }
       return (uint32_t)WAFEX_CIR3_OK;
     }
+    case WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP: {
+      if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+      if (fm > 3u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+      if (imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+      if (fm == 0u) {
+        if (reserved != 4u && reserved != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+        if (src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) return (uint32_t)WAFEX_CIR3_ERR_BAD_SLOT;
+        if (src2 != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+        if (dst >= (uint8_t)WAFEX_CIR3_GPR_COUNT) *io_local_def |= (1ULL << dst);
+      } else if (fm == 1u) {
+        if (reserved != 4u && reserved != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+        if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+            src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+            src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) return (uint32_t)WAFEX_CIR3_ERR_BAD_SLOT;
+      } else if (fm == 2u) {
+        if (reserved != 4u && reserved != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+        if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+            src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) return (uint32_t)WAFEX_CIR3_ERR_BAD_SLOT;
+        if (src2 >= (uint8_t)WAFEX_CIR3_GPR_COUNT && (*io_local_def & (1ULL << src2)) == 0u) {
+          if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+          if (io_upward_use) *io_upward_use |= (1ULL << src2);
+        }
+      } else {
+        if (reserved > 7u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+        if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+            src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+            src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) return (uint32_t)WAFEX_CIR3_ERR_BAD_SLOT;
+      }
+      return (uint32_t)WAFEX_CIR3_OK;
+    }
     case WAFEX_CIR3_OP_STORE_DF: {
       if (width != 1u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
       if (fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
@@ -1461,6 +1491,9 @@ WAFEX_CIR_INLINE uint32_t validate_cir3_record(const uint8_t *rec,
         break;
       case WAFEX_CIR3_OP_LOAD_TLS:
         if ((reserved & ~0x0001u) != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+        break;
+      case WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP:
+        if (reserved > 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
         break;
       case WAFEX_CIR3_OP_SHIFT_FLAGS:
       case WAFEX_CIR3_OP_CAS_PAIR:
@@ -3656,6 +3689,170 @@ WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_cold(
       st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_NZCV;
       return (uint32_t)WAFEX_CIR3_OK;
     }
+    case WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP: {
+      const uint16_t rsv = read_u16_le(rec + 6);
+      if (fm == 0u) {
+        // Float_ToGPR_ZS (cvttss2si / cvttsd2si): strict UB-free NaN/Inf/range check -> x86 integer indefinite.
+        const uint32_t lerr = vec_ensure_loaded(st, src);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        const uint64_t indef = (width == 4u) ? 0x0000000080000000ULL : 0x8000000000000000ULL;
+        uint64_t out = indef;
+        if (rsv == 4u) {
+          const uint32_t abits = (uint32_t)(st->vec_lo[src] & 0xffffffffULL);
+          const int is_nan = ((abits & 0x7f800000u) == 0x7f800000u) && ((abits & 0x007fffffu) != 0u);
+          if (!is_nan) {
+            float f = 0.0f;
+            __builtin_memcpy(&f, &abits, 4u);
+            if (width == 4u) {
+              if (f >= -2147483648.0f && f < 2147483648.0f) {
+                out = (uint64_t)(uint32_t)(int32_t)f;
+              }
+            } else {
+              if (f >= -9223372036854775808.0f && f < 9223372036854775808.0f) {
+                out = (uint64_t)(int64_t)f;
+              }
+            }
+          }
+        } else {
+          const uint64_t abits = st->vec_lo[src];
+          const int is_nan = ((abits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL) &&
+                             ((abits & 0x000fffffffffffffULL) != 0ULL);
+          if (!is_nan) {
+            double d = 0.0;
+            __builtin_memcpy(&d, &abits, 8u);
+            if (width == 4u) {
+              if (d >= -2147483648.0 && d < 2147483648.0) {
+                out = (uint64_t)(uint32_t)(int32_t)d;
+              }
+            } else {
+              if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+                out = (uint64_t)(int64_t)d;
+              }
+            }
+          }
+        }
+        st->slots[dst] = out;
+        return (uint32_t)WAFEX_CIR3_OK;
+      }
+      if (fm == 1u) {
+        // VFToFScalarInsert (cvtss2sd / cvtsd2ss): preserve upper XMM bytes of vec[src].
+        uint32_t lerr = vec_ensure_loaded(st, src);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        lerr = vec_ensure_loaded(st, src2);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        const uint64_t pres_lo = st->vec_lo[src];
+        const uint64_t pres_hi = st->vec_hi[src];
+        if (width == 4u) {
+          uint32_t rbits = 0u;
+          if (rsv == 8u) {
+            double d = 0.0;
+            const uint64_t sbits = st->vec_lo[src2];
+            __builtin_memcpy(&d, &sbits, 8u);
+            const float f = (float)d;
+            __builtin_memcpy(&rbits, &f, 4u);
+          } else {
+            rbits = (uint32_t)(st->vec_lo[src2] & 0xffffffffULL);
+          }
+          st->vec_lo[dst] = (pres_lo & 0xffffffff00000000ULL) | (uint64_t)rbits;
+        } else {
+          uint64_t rbits = 0u;
+          if (rsv == 4u) {
+            float f = 0.0f;
+            const uint32_t sbits = (uint32_t)(st->vec_lo[src2] & 0xffffffffULL);
+            __builtin_memcpy(&f, &sbits, 4u);
+            const double d = (double)f;
+            __builtin_memcpy(&rbits, &d, 8u);
+          } else {
+            rbits = st->vec_lo[src2];
+          }
+          st->vec_lo[dst] = rbits;
+        }
+        st->vec_hi[dst] = pres_hi;
+        const uint32_t dbit = 1u << dst;
+        st->vec_loaded_mask |= dbit;
+        st->vec_dirty_mask |= dbit;
+        return (uint32_t)WAFEX_CIR3_OK;
+      }
+      if (fm == 2u) {
+        // VSToFGPRInsert (cvtsi2ss / cvtsi2sd): preserve upper XMM bytes of vec[src].
+        const uint32_t lerr = vec_ensure_loaded(st, src);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        const uint64_t pres_lo = st->vec_lo[src];
+        const uint64_t pres_hi = st->vec_hi[src];
+        const int64_t sval = (rsv == 4u) ? (int64_t)(int32_t)(uint32_t)(st->slots[src2] & 0xffffffffULL)
+                                         : (int64_t)st->slots[src2];
+        if (width == 4u) {
+          const float f = (rsv == 4u) ? (float)(int32_t)sval : (float)sval;
+          uint32_t rbits = 0u;
+          __builtin_memcpy(&rbits, &f, 4u);
+          st->vec_lo[dst] = (pres_lo & 0xffffffff00000000ULL) | (uint64_t)rbits;
+        } else {
+          const double d = (rsv == 4u) ? (double)(int32_t)sval : (double)sval;
+          uint64_t rbits = 0u;
+          __builtin_memcpy(&rbits, &d, 8u);
+          st->vec_lo[dst] = rbits;
+        }
+        st->vec_hi[dst] = pres_hi;
+        const uint32_t dbit = 1u << dst;
+        st->vec_loaded_mask |= dbit;
+        st->vec_dirty_mask |= dbit;
+        return (uint32_t)WAFEX_CIR3_OK;
+      }
+      // fm == 3u: VFCMPScalarInsert (cmpss / cmpsd), pred rsv in 0..7.
+      {
+        uint32_t lerr = vec_ensure_loaded(st, src);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        lerr = vec_ensure_loaded(st, src2);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        const uint64_t pres_lo = st->vec_lo[src];
+        const uint64_t pres_hi = st->vec_hi[src];
+        int match = 0;
+        if (width == 4u) {
+          const uint32_t abits = (uint32_t)(pres_lo & 0xffffffffULL);
+          const uint32_t bbits = (uint32_t)(st->vec_lo[src2] & 0xffffffffULL);
+          const int a_nan = ((abits & 0x7f800000u) == 0x7f800000u) && ((abits & 0x007fffffu) != 0u);
+          const int b_nan = ((bbits & 0x7f800000u) == 0x7f800000u) && ((bbits & 0x007fffffu) != 0u);
+          const int unord = a_nan || b_nan;
+          float a = 0.0f, b = 0.0f;
+          __builtin_memcpy(&a, &abits, 4u);
+          __builtin_memcpy(&b, &bbits, 4u);
+          if (rsv == 0u)      match = !unord && (a == b);
+          else if (rsv == 1u) match = !unord && (a < b);
+          else if (rsv == 2u) match = !unord && (a <= b);
+          else if (rsv == 3u) match = unord;
+          else if (rsv == 4u) match = unord || (a != b);
+          else if (rsv == 5u) match = !unord;
+          else if (rsv == 6u) match = unord || !(a < b);
+          else                match = unord || !(a <= b);
+          st->vec_lo[dst] = (pres_lo & 0xffffffff00000000ULL) | (match ? 0xffffffffULL : 0ULL);
+        } else {
+          const uint64_t abits = pres_lo;
+          const uint64_t bbits = st->vec_lo[src2];
+          const int a_nan = ((abits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL) &&
+                            ((abits & 0x000fffffffffffffULL) != 0ULL);
+          const int b_nan = ((bbits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL) &&
+                            ((bbits & 0x000fffffffffffffULL) != 0ULL);
+          const int unord = a_nan || b_nan;
+          double a = 0.0, b = 0.0;
+          __builtin_memcpy(&a, &abits, 8u);
+          __builtin_memcpy(&b, &bbits, 8u);
+          if (rsv == 0u)      match = !unord && (a == b);
+          else if (rsv == 1u) match = !unord && (a < b);
+          else if (rsv == 2u) match = !unord && (a <= b);
+          else if (rsv == 3u) match = unord;
+          else if (rsv == 4u) match = unord || (a != b);
+          else if (rsv == 5u) match = !unord;
+          else if (rsv == 6u) match = unord || !(a < b);
+          else                match = unord || !(a <= b);
+          st->vec_lo[dst] = match ? 0xffffffffffffffffULL : 0ULL;
+        }
+        st->vec_hi[dst] = pres_hi;
+        const uint32_t dbit = 1u << dst;
+        st->vec_loaded_mask |= dbit;
+        st->vec_dirty_mask |= dbit;
+        return (uint32_t)WAFEX_CIR3_OK;
+      }
+    }
     case WAFEX_CIR3_OP_STORE_NZCV: {
       // Matches init_shadow_state(), commit_cir3_phase3(), and OP_LOAD_NZCV=19u
       // (byte 3 of RFLAG_NZCV_LOC holds N, Z, !C, V, and preserved low nibble).
@@ -4499,16 +4696,10 @@ WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_slow(
   return exec_cir3_record(st, rec, mem_ops);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-#define WAFEX_CIR_INLINE_HOT static inline __attribute__((always_inline))
-#else
-#define WAFEX_CIR_INLINE_HOT WAFEX_CIR_INLINE
-#endif
-
-WAFEX_CIR_INLINE_HOT uint32_t exec_cir_records_fast(Cir3ShadowState *st,
-                                                     const uint8_t *rec,
-                                                     uint32_t count,
-                                                     const WafexColdIRMemOps *mem_ops) {
+WAFEX_CIR_INLINE uint32_t exec_cir_records_fast(Cir3ShadowState *st,
+                                                 const uint8_t *rec,
+                                                 uint32_t count,
+                                                 const WafexColdIRMemOps *mem_ops) {
   static const uint64_t kFastMasks[9] = {
       0ULL, 0xffULL, 0xffffULL, 0ULL, 0xffffffffULL, 0ULL, 0ULL, 0ULL,
       0xffffffffffffffffULL};

@@ -1001,6 +1001,8 @@ int main() {
         double SetupPlusBlkPreAnchorMs {0.0}; // untouched W533 runner-speed anchor
         double AllOpsAnchorMs {0.0}; // untouched W534 runner-speed anchor (mru_plans + ir_blkpre)
         double MruAnchorMs {0.0}; // untouched W535 runner-speed anchor (ir_blkpre + op_loop)
+        double DeadFlagRmwMs {0.0};
+        double DeadFlagAnchorMs {0.0}; // untouched W537 runner-speed anchor (allops_scan + op_loop)
         uint64_t Digest {0};
       };
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
@@ -1182,6 +1184,8 @@ int main() {
             (P.IrSetupAndScanNs + P.IrBlockPrePassNs) / 1e6,
             (P.IrMruPlansNs + P.IrBlockPrePassNs) / 1e6,
             (P.IrBlockPrePassNs + P.IrEmitOpLoopNs) / 1e6,
+            P.IrDeadFlagRmwNs / 1e6,
+            (P.IrAllOpsScanNs + P.IrEmitOpLoopNs) / 1e6,
             Digest};
       };
 
@@ -1301,6 +1305,16 @@ int main() {
       const double W535MbRatio = Mb.MruPlansMs / std::max(Mb.MruAnchorMs, 0.01);
       const double W535RefMbRatio = 1.37 / 3.74;
       const double W535MbNormPct = 100.0 * (W535MbRatio - W535RefMbRatio) / W535RefMbRatio;
+      // W535 baseline (e99bc0e55, CI 52370169380):
+      // SB32: deadflag_rmw=0.91ms, untouched allops_scan+op_loop=1.19+4.73=5.92ms
+      const double W537Ratio = Sb.DeadFlagRmwMs / std::max(Sb.DeadFlagAnchorMs, 0.01);
+      const double W537RefRatio = 0.91 / 5.92;
+      const double W537NormPct = 100.0 * (W537Ratio - W537RefRatio) / W537RefRatio;
+      std::printf(
+          "[PASS] Z2 W537 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=deadflag_rmw before_ms=0.91 after_ms=%.2f norm_pct=%.1f h3_w503_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.DeadFlagRmwMs, W537NormPct);
       std::printf(
           "[PASS] Z2 W535 MruPlansOpt: funcs=%zu byte_exact=%zu/%zu "
           "sb_before_ms=1.32 sb_after_ms=%.2f sb_norm_pct=%.1f "

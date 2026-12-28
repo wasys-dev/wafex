@@ -1443,9 +1443,10 @@ try {
   //          across a 4-instance shifted-ASLR incremental relay chain
   //          (Inst A -> Inst B -> Inst C -> Cold Inst D, samepc_hits=0).
   const realElf500 = [
-    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libz.so.1", 150),
-    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libc.so.6", 300),
-    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libstdc++.so.6", 300),
+    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libz.so.1", 120),
+    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libc.so.6", 150),
+    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libstdc++.so.6", 150),
+    ...extractElf64Funcs("/usr/lib/x86_64-linux-gnu/libm.so.6", 150),
   ].slice(0, 500);
   if (realElf500.length === 500) {
     const BASE_A = 0x10000000n;
@@ -1490,6 +1491,8 @@ try {
 
     // 2) Inst A (InMemLZ=1, BASE_A): populate all 500 funcs, measure mem_lz_kb + cache_kb_lz + instA_ms + ser_ms.
     const accepted500 = [];
+    const rejectCounts500 = new Map();
+    const bumpRej500 = (k) => rejectCounts500.set(k, (rejectCounts500.get(k) || 0) + 1);
     let memLzKb = 0;
     let cacheLzKb = 0;
     let instAMs = 0;
@@ -1510,9 +1513,17 @@ try {
           const r = a500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
           if (r && r.block && WebAssembly.validate(r.block)) {
             accepted500.push(i);
+          } else if (r && r.needBranchPage !== undefined) {
+            bumpRej500("need_branch_page");
+          } else if (r && r.needPage !== undefined) {
+            bumpRej500("need_page");
+          } else {
+            bumpRej500("invalid_or_empty");
           }
-        } catch {
-          // Skip functions needing imports not stubbed in standalone cir-compiler.wasm.
+        } catch (err) {
+          const msg = String(err && err.message ? err.message : err)
+            .replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32) || "trap";
+          bumpRej500(`err_${msg}`);
         }
       }
       instAMs = performance.now() - tA0;
@@ -1638,14 +1649,124 @@ try {
       const savedPct500 = instAMs > 0 ? ((instAMs - instDMs) / instAMs) * 100 : 0;
       const cacheRatio = cacheLzKb > 0 ? (cacheOffKb / cacheLzKb).toFixed(2) : "0.00";
       const wireSavedPct = blobRawBytes > 0 ? ((blobRawBytes - blobA.byteLength) / blobRawBytes) * 100 : 0;
+      const topRej500 = [...rejectCounts500.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([k, v]) => `${k}:${v}`)
+        .join(",") || "none";
       console.log(
         `PASS [REAL_ELF_WASM64_500_CHAIN] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} mem_off_kb=${memOffKb} mem_lz_kb=${memLzKb} blob_bytes=${blobC.byteLength} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} instD_decode=${dDec} instD_ra=${dRa} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb} cache_ratio=${cacheRatio}x`
       );
       console.log(
-        `PASS [REAL_ELF_WASM64_500_BLOBPOOL_LZ] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} blob_raw_bytes=${blobRawBytes} blob_lz_bytes=${blobA.byteLength} wire_saved_pct=${wireSavedPct.toFixed(1)} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb}`
+        `PASS [REAL_ELF_WASM64_500_BLOBPOOL_LZ] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} rejects=${topRej500} blob_raw_bytes=${blobRawBytes} blob_lz_bytes=${blobA.byteLength} wire_saved_pct=${wireSavedPct.toFixed(1)} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb}`
       );
     } finally {
       d500.inst.close();
+    }
+
+    // Z2 W537: Scale 10-round interleaved ABBA PRERA_CIR_MEMW (coldReadOnly:false, H3 W503 folded)
+    // across all 500 untouched real C/C++/math ELF64 funcs (libz + libc + libstdc++ + libm.so.6).
+    {
+      const P500_BASE = 0x60000000n;
+      const p500Exp = [];
+      const p500Dec = [];
+      const p500DecCounts = new Map();
+      let p500FbOk = 0;
+      let p500PayloadBytes = 0;
+      const p500Inst = makeTrackedInst();
+      const j500Inst = makeTrackedInst();
+      try {
+        assert.equal(p500Inst.inst.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
+        p500Inst.inst.preRAColdControl(CTRL_RESET, 0n);
+        assert.equal(j500Inst.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+        j500Inst.inst.preRAColdControl(CTRL_RESET, 0n);
+        for (let i = 0; i < realElf500.length; ++i) {
+          const pc = P500_BASE + BigInt(i) * 0x10000n + 0x100n;
+          try {
+            const out = p500Inst.inst.compile(pc, realElf500[i].code, 32, 8192, {
+              coldTrial: true, coldProbe: true, coldReadOnly: false,
+            });
+            if (out && out.coldIR) {
+              const magic = out.coldIR.toString("ascii", 0, 4);
+              assert(magic === "CIR3" || magic === "CIR4", `unexpected 500-fn Pre-RA magic: ${magic}`);
+              p500Exp.push(i);
+              p500PayloadBytes += out.coldIR.byteLength;
+              const j = j500Inst.inst.compile(pc, realElf500[i].code, 32, 8192);
+              assert(j && j.block && WebAssembly.validate(j.block));
+            } else if (out && out.coldDeclined) {
+              p500Dec.push(i);
+              const rk = `${out.rejectReason || "unknown"}${out.rejectOpName ? ":" + out.rejectOpName : ""}`;
+              p500DecCounts.set(rk, (p500DecCounts.get(rk) || 0) + 1);
+              const fb = p500Inst.inst.compile(pc, realElf500[i].code, 32, 8192);
+              if (fb && fb.block && WebAssembly.validate(fb.block)) {
+                ++p500FbOk;
+              }
+              const j = j500Inst.inst.compile(pc, realElf500[i].code, 32, 8192);
+              assert(j && j.block && WebAssembly.validate(j.block));
+            }
+          } catch {
+            // Skip functions needing imports not stubbed in standalone cir-compiler.wasm.
+          }
+        }
+        assert(p500Exp.length >= 250, `expected >=250 real 500-fn Pre-RA CIR exports, got ${p500Exp.length}`);
+        assert.equal(p500FbOk, p500Dec.length, `expected all declined 500-fn Pre-RA funcs (${p500Dec.length}) to fall back cleanly, got ${p500FbOk}`);
+        const runP500 = (idxs, withFb) => {
+          p500Inst.inst.preRAColdControl(CTRL_RESET, 0n);
+          const t0 = performance.now();
+          for (const i of idxs) {
+            const pc = P500_BASE + BigInt(i) * 0x10000n + 0x100n;
+            const out = p500Inst.inst.compile(pc, realElf500[i].code, 32, 8192, {
+              coldTrial: true, coldProbe: true, coldReadOnly: false,
+            });
+            if (withFb && out && out.coldDeclined) {
+              const fb = p500Inst.inst.compile(pc, realElf500[i].code, 32, 8192);
+              assert(fb && fb.block);
+            }
+          }
+          return performance.now() - t0;
+        };
+        const runJ500 = (idxs) => {
+          const t0 = performance.now();
+          for (const i of idxs) {
+            const pc = P500_BASE + BigInt(i) * 0x10000n + 0x100n;
+            const r = j500Inst.inst.compile(pc, realElf500[i].code, 32, 8192);
+            assert(r && r.block);
+          }
+          return performance.now() - t0;
+        };
+        const p500All = [...p500Exp, ...p500Dec];
+        runP500(p500Exp, false);
+        runJ500(p500Exp);
+        const r500 = 10;
+        let p500ExpMs = 0, j500ExpMs = 0, p500AllMs = 0, j500AllMs = 0;
+        for (let r = 0; r < r500; ++r) {
+          const pe1 = runP500(p500Exp, false);
+          const je1 = runJ500(p500Exp);
+          const je2 = runJ500(p500Exp);
+          const pe2 = runP500(p500Exp, false);
+          p500ExpMs += 0.5 * (pe1 + pe2);
+          j500ExpMs += 0.5 * (je1 + je2);
+          const pa1 = runP500(p500All, true);
+          const ja1 = runJ500(p500All);
+          const ja2 = runJ500(p500All);
+          const pa2 = runP500(p500All, true);
+          p500AllMs += 0.5 * (pa1 + pa2);
+          j500AllMs += 0.5 * (ja1 + ja2);
+        }
+        const p500ExpSaved = j500ExpMs > 0 ? ((j500ExpMs - p500ExpMs) / j500ExpMs) * 100 : 0;
+        const p500AllSaved = j500AllMs > 0 ? ((j500AllMs - p500AllMs) / j500AllMs) * 100 : 0;
+        const p500TopDec = [...p500DecCounts.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([k, v]) => `${k}:${v}`)
+          .join(",") || "none";
+        console.log(
+          `PASS [REAL_ELF_WASM64_500_PRERA_CIR] funcs=${realElf500.length} rounds=${r500} exported=${p500Exp.length} declined=${p500Dec.length} payload_bytes=${p500PayloadBytes} prera_exp_ms=${p500ExpMs.toFixed(1)} jit_exp_ms=${j500ExpMs.toFixed(1)} exp_saved_pct=${p500ExpSaved.toFixed(1)} prera_all_ms=${p500AllMs.toFixed(1)} jit_all_ms=${j500AllMs.toFixed(1)} all_saved_pct=${p500AllSaved.toFixed(1)} declines=${p500TopDec}`
+        );
+      } finally {
+        p500Inst.inst.close();
+        j500Inst.inst.close();
+      }
     }
   } else {
     console.log(`SKIP [REAL_ELF_WASM64_500_CHAIN] found=${realElf500.length}`);

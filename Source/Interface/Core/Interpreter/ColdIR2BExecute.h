@@ -157,6 +157,7 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_SCALAR_FCMP = 78u,      // FEX OP_FCMP: w=4|8, dst=0, src=vec1(0..23), src2=vec2(0..23), fm=0, rsv=0, imm=0; writes NZCV only (N=lt,Z=eq,!C=!lt,V=unord)
   WAFEX_CIR3_OP_SCALAR_FALU_INSERT = 79u, // FEX OP_VF{ADD,SUB,MUL,DIV}SCALARINSERT: w=4|8, dst/src/src2=vec(0..23), fm=0(add)|1(sub)|2(mul)|3(div), rsv=0, imm=0; preserves upper XMM bytes
   WAFEX_CIR3_OP_AXFLAG = 80u,           // FEX OP_AXFLAG: w=4, dst=src=src2=fm=rsv=imm=0; converts FCMP NZCV (N'=0,Z'=Z|V,C'=C&~V,V'=0), PF/AF untouched
+  WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP = 81u, // fm=0: Float_ToGPR_ZS(dst=gpr,src=vec,rsv=srcW), fm=1: VFToF(dst/src/src2=vec,rsv=srcW), fm=2: VSToF(dst/src=vec,src2=gpr,rsv=srcW), fm=3: VFCMP(dst/src/src2=vec,rsv=pred 0..7)
 };
 
 enum WafexColdIR2BStatus {
