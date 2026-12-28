@@ -2149,14 +2149,22 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // a sentinel forbidden by SnapshotDispatch.c:307, ExternalCodeCacheFreestanding.c:293,
   // and TailCache.h, so hot MIC hit paths can drop the redundant `i64.eqz; br_if` epoch check.
   if (Compilation.PrivateGlobalCount == 0u) {
-    const auto ModuleVec = Builder.Finalize();
-    Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+    auto ModuleVec = Builder.Finalize();
+    if constexpr (std::is_same_v<decltype(ModuleVec), std::vector<uint8_t>>) {
+      Result.WasmModuleBytes = std::move(ModuleVec);
+    } else {
+      Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+    }
   } else {
     thread_local std::vector<CodeEmitter::ModuleBuilder::GlobalDef> PrivateGlobals;
     PrivateGlobals.assign(
         Compilation.PrivateGlobalCount, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
-    const auto ModuleVec = Builder.FinalizeWithGlobals(PrivateGlobals);
-    Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+    auto ModuleVec = Builder.FinalizeWithGlobals(PrivateGlobals);
+    if constexpr (std::is_same_v<decltype(ModuleVec), std::vector<uint8_t>>) {
+      Result.WasmModuleBytes = std::move(ModuleVec);
+    } else {
+      Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+    }
   }
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
@@ -2799,14 +2807,22 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
 
   // C3-w114: Match single-region cold sentinel (UINT64_C(0x100000000), low-32 == 0).
   if (TotalBatchGlobals == 0u) {
-    const auto ModuleVec = Builder.Finalize();
-    Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+    auto ModuleVec = Builder.Finalize();
+    if constexpr (std::is_same_v<decltype(ModuleVec), std::vector<uint8_t>>) {
+      Result.WasmModuleBytes = std::move(ModuleVec);
+    } else {
+      Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+    }
   } else {
     thread_local std::vector<CodeEmitter::ModuleBuilder::GlobalDef> BatchGlobals;
     BatchGlobals.assign(
         TotalBatchGlobals, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
-    const auto ModuleVec = Builder.FinalizeWithGlobals(BatchGlobals);
-    Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+    auto ModuleVec = Builder.FinalizeWithGlobals(BatchGlobals);
+    if constexpr (std::is_same_v<decltype(ModuleVec), std::vector<uint8_t>>) {
+      Result.WasmModuleBytes = std::move(ModuleVec);
+    } else {
+      Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+    }
   }
   Result.RegionCount = static_cast<uint32_t>(ActiveRegions.size());
   Result.CompiledRegionIndices = std::move(ActiveIndices);
