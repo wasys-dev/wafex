@@ -2539,7 +2539,7 @@ try {
               assert(r && r.block);
             }
             inspanStored = Number(aIn.inst.preRAColdStats(STAT_REUSE_STORES)) - st0;
-            const exp = aIn.inst.exportFrontendBatch(21n);
+            const exp = aIn.inst.exportFrontendBatchBlobPoolLZSince(0n);
             inspanBlob = exp.blob;
             inspanEntries = exp.entryCount;
           } finally {
