@@ -217,7 +217,10 @@ int main() {
   // `mfence` (now lowered in Pre-RA!) or `rdtsc` (host GuestIRCompiler has no CycleCounter import).
   static constexpr uint8_t kRdtsc[]       = {
       0x48u, 0x89u, 0xf8u, 0x66u, 0x0fu, 0x38u, 0xdcu, 0xc1u, 0xc3u};
-  static constexpr uint8_t kIndJmp[]      = {0xffu, 0xe0u};
+  // `kIndJmp` (`jmp *%rax`) is now accepted by H3 W485 single-block CIR3 indirect-jump
+  // lowering (PLT/GOT stubs). Use `aesdec %xmm1, %xmm0; ret` (OP_VAESDEC, Post-RA-only).
+  static constexpr uint8_t kAesDec[]      = {
+      0x66u, 0x0fu, 0x38u, 0xdeu, 0xc1u, 0xc3u};
 
   GuestIRCompiler Compiler;
   PostRAOracle Oracle;
@@ -325,7 +328,7 @@ int main() {
   };
 
   const auto RdtscBase = RunDecline("kRdtsc", kRdtsc, sizeof(kRdtsc), 0x51005000ULL);
-  (void)RunDecline("kIndJmp", kIndJmp, sizeof(kIndJmp), 0x51006000ULL);
+  (void)RunDecline("kAesDec", kAesDec, sizeof(kAesDec), 0x51006000ULL);
 
   // Boundary declines: Pre-RA hook must reject BEFORE invoking ExportPreRAToCIR3.
   std::fprintf(stderr, "[STEP] boundary cross-page\n"); std::fflush(stderr);

@@ -90,9 +90,6 @@ uint64_t branch_page_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
     page2_base = arg0;
     page2_size = arg1;
     page2_staged = true;
-#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
-    ++pre_ra_code_page_epoch;
-#endif
     return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(page2_buf));
   case 2u: return last_used_page2_base;
   case 3u: return last_page2_span;
@@ -100,9 +97,6 @@ uint64_t branch_page_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
     page2_staged = false;
     page2_base = 0;
     page2_size = 0;
-#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
-    ++pre_ra_code_page_epoch;
-#endif
     return 0;
   default: return 0;
   }
