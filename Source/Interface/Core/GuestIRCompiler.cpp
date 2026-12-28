@@ -2300,17 +2300,14 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       if (BoundSnapshot) {
         auto RestoredView = GotRepeatable ? *RepeatableView : Snap.RestoreIRListView();
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-        CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, true);
-#else
-        CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, false);
-#endif
-#if defined(WAFEX_SNAPSHOT_COMPILER)
         if (CallSite.Instructions != 0u) {
-          // Z2 W549: Try H1-w306 leaf-inlining BEFORE running caller-only CompileWasm64IR
-          // so we skip the discarded double-compile completely while reporting honest
-          // non-reused decode/RA counts (zero relaxation to main.cpp:750).
+          // Z2 W549: Try H1-w306 leaf-inlining BEFORE running caller-only
+          // CollectIRTelemetry(markers)/CompileWasm64IR so we skip the discarded
+          // double-compile completely while reporting honest non-reused counts
+          // (zero relaxation to main.cpp:750).
           AlreadyTriedInlinedLeaf = true;
           if (TryEmitInlinedLeaf()) {
+            CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, false);
             snapshot_inc_h1_w306_skipped_double_compile();
             Result.Telemetry.PostRA = true;
             Result.Telemetry.ReusedFrontendIR = false;
@@ -2318,7 +2315,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
             Result.Telemetry.RARunCount += 3u;
             return Result;
           }
-          // Declined leaf: restore snapshot binding & marker state in case CompileBatchRegionsExternalMM ran.
+          // Declined leaf: restore snapshot binding & marker state before
+          // CollectIRTelemetry(EmitSnapshotMarkers=true) repopulates offsets[].
           (void)bind_snapshot(BasePC, Code, CodeSize);
           reset_snapshot_markers();
           set_snapshot_marker_base(EntryPC);
@@ -2326,6 +2324,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           set_isolated_rmw((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0u);
           set_isolated_split_store((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0u);
         }
+        CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, true);
+#else
+        CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, false);
 #endif
         auto BlockImports = Imports;
         if (Impl_->Thread && Impl_->Thread->CurrentFrame) {
