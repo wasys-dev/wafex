@@ -1502,6 +1502,10 @@ if(_wafex_top_fex)
       WAFEX_EXPERIMENTAL_CIR_SIDECAR=1)
     target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
 
+    add_executable(TestPreRAStageSplit unittests/TestPreRAStageSplit.cpp)
+    target_link_libraries(TestPreRAStageSplit PRIVATE WafexGuestIR)
+    add_test(NAME TestPreRAStageSplit COMMAND TestPreRAStageSplit)
+
     option(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST "Build opt-in TestScalarFpHelpersProd against production SSE/x87 helpers" OFF)
     if(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST)
       add_executable(TestScalarFpHelpersProd unittests/TestScalarFpHelpersProd.cpp)
