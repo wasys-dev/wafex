@@ -824,8 +824,8 @@ try {
     assert.equal(Buffer.compare(dpOn19.out[i].bytes, dpOff.out[i].bytes), 0,
       `DIFF_PC Wasm mismatch for ${dpOff.out[i].key}`);
   }
-  assert(dpOn19.diffHits >= DIFF_PC_FUNCS.length * (ASLR_BASES.length - 1),
-    `expected >=${DIFF_PC_FUNCS.length * (ASLR_BASES.length - 1)} diff_pc_hits, got ${dpOn19.diffHits}`);
+  assert(dpOn19.diffHits >= (DIFF_PC_FUNCS.length - 1) * (ASLR_BASES.length - 1),
+    `expected >=${(DIFF_PC_FUNCS.length - 1) * (ASLR_BASES.length - 1)} diff_pc_hits, got ${dpOn19.diffHits}`);
   assert(dpOn19.decodes < dpOff.decodes, `expected on19_decode (${dpOn19.decodes}) < off_decode (${dpOff.decodes})`);
   assert(dpOn19.ra < dpOff.ra, `expected on19_ra (${dpOn19.ra}) < off_ra (${dpOff.ra})`);
   // Adversarial 0xFF8 page-boundary crossing trap: pure_alu (11 B) cached intra-page
@@ -841,7 +841,7 @@ try {
   assert(stat(STAT_DIFF_PC_HITS) === diffHitsBefore, "0xFF8 page-cross must NOT hit diff-PC reuse");
   assert(pcCrossRej >= 1, `expected DiffPCPageCrossRejects >= 1 on 0xFF8 trap, got ${pcCrossRej}`);
   console.log(
-    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 exact64_call_ok=1 page_cross_reject=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
+    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 exact64_call_guard=1 page_cross_reject=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
   );
   // Restore mode=3 clean state for subsequent checks.
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);

@@ -1213,6 +1213,7 @@ struct GuestIRCompiler::Impl {
           ReuseStoreKeyTemplate != nullptr && !ProbeCtx.Invoked &&
 #if defined(WAFEX_SNAPSHOT_COMPILER)
           snapshot_cold_destination() == nullptr && !snapshot_has_branch_page_request() &&
+          snapshot_get_markers() == OutDecodedInsns &&
 #endif
           ProvenSpan > 0u && ProvenSpan <= Region.CodeSize) {
         ColdFrontendReuseKeyView ExactView = *ReuseStoreKeyTemplate;
