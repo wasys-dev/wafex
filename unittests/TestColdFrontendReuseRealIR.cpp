@@ -9116,6 +9116,134 @@ int main() {
                   Miss1024U_Ns, Hit1024AvgProbes, Miss2048U_Ns, Hit2048AvgProbes,
                   Comp2048.size(), Import2048Us, MissAllocs47, SteadyAllocs47);
       std::fflush(stdout);
+
+      // Step 42: Z3 W448 — Real node:26-alpine-scale 91%-thrash O(1) amortized
+      // eviction proof (512 hot ASLR + 4,096 cold one-shot flood at 2048/16 MiB).
+      std::printf("[STEP] 42 Z3 W448 4096-evict O(1) amortized thrash proof\n");
+      std::fflush(stdout);
+      {
+        ColdProbeFallbackReuseSession SessTh(2048U, 16ULL * 1024ULL * 1024ULL);
+        // Warm 512 hot functions (every 16th downgraded 64->1) at Exec 0.
+        for (uint64_t H = 0ULL; H < 512ULL; ++H) {
+          uint8_t C[20]; MakeP16(H, C);
+          const uint64_t Entry = 0x200000000ULL + H * 0x1000ULL;
+          auto V = T16.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
+          ColdFrontendSnapshotMeta M = M16; M.ExactExceptionBoundaryPC = Entry + 20U; M.SessionId = 448ULL;
+          const uint32_t MaxI = ((H & 15ULL) == 0ULL) ? 1U : 64U;
+          const uint32_t Downg = ((H & 15ULL) == 0ULL) ? 64U : 0U;
+          CHECK(SessTh.RecordExactFrontendView(MakeK1024(Entry, C, 20U, 20U, MaxI, Downg, 448ULL), V, M));
+        }
+        // Exec 1: hit all 512 hot functions at shifted ASLR to promote SecondChance tokens.
+        for (uint64_t H = 0ULL; H < 512ULL; ++H) {
+          uint8_t C[20]; MakeP16(H, C);
+          ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+          CHECK(SessTh.TryReuseByContentBlindDifferentPCView(
+              MakeK1024(0x7d1000000000ULL + H * 0x1000ULL, C, 20U, 0U, 64U, 0U, 448ULL), Sc1024, OM, RR, &PiePolicy));
+        }
+        T16.RestoreIRListView().GetHeader()->OriginalRIP = MainB[0] + 0x700U;
+
+        // Interleave 4,096 cold one-shot blocks while refreshing hot hits across Exec 2.
+        size_t PeakBytes = SessTh.TotalStorageBytes();
+        unsigned long long SteadyAllocs48 = 0ULL;
+        double Evict4096Ms = 0.0;
+        for (uint64_t K = 0ULL; K < 4096ULL; ++K) {
+          uint8_t C[20]; MakeP16(100000ULL + K, C);
+          const uint64_t Entry = 0x300000000ULL + K * 0x1000ULL;
+          auto V = T16.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
+          ColdFrontendSnapshotMeta M = M16; M.ExactExceptionBoundaryPC = Entry + 20U; M.SessionId = 448ULL;
+          auto T0 = Clock::now();
+          CHECK(SessTh.RecordExactFrontendView(MakeK1024(Entry, C, 20U, 20U, 64U, 0U, 448ULL), V, M));
+          Evict4096Ms += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / 1e6;
+          if (SessTh.TotalStorageBytes() > PeakBytes) { PeakBytes = SessTh.TotalStorageBytes(); }
+          if ((K & 7ULL) == 7ULL) {
+            const uint64_t H = (K >> 3) & 511ULL;
+            uint8_t HC[20]; MakeP16(H, HC);
+            ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+            if (SessTh.TryReuseByContentBlindDifferentPCView(
+                    MakeK1024(0x7d2000000000ULL + H * 0x1000ULL, HC, 20U, 0U, 64U, 0U, 448ULL), Sc1024, OM, RR, &PiePolicy)) {
+              if (Sc1024.Data.get() != SDP1024 || Sc1024.ListData.get() != SLP1024 ||
+                  Sc1024.DataCapacity != SDC1024 || Sc1024.ListCapacity != SLC1024) { ++SteadyAllocs48; }
+            }
+          }
+        }
+        T16.RestoreIRListView().GetHeader()->OriginalRIP = MainB[0] + 0x700U;
+
+        // Exec 3: measure surviving hot ASLR hits + byte-exact Wasm64 on 5 samples.
+        size_t HotKept = 0U;
+        size_t SampleExact = 0U;
+        for (uint64_t H = 0ULL; H < 512ULL; ++H) {
+          uint8_t HC[20]; MakeP16(H, HC);
+          const uint64_t QPC = 0x7d3000000000ULL + H * 0x1000ULL;
+          ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+          if (SessTh.TryReuseByContentBlindDifferentPCView(
+                  MakeK1024(QPC, HC, 20U, 0U, 64U, 0U, 448ULL), Sc1024, OM, RR, &PiePolicy)) {
+            ++HotKept;
+            if (Sc1024.Data.get() != SDP1024 || Sc1024.ListData.get() != SLP1024 ||
+                Sc1024.DataCapacity != SDC1024 || Sc1024.ListCapacity != SLC1024) { ++SteadyAllocs48; }
+            if (H == 0ULL || H == 16ULL || H == 128ULL || H == 255ULL || H == 511ULL) {
+              const uint64_t FreshPC = MainB[1] + 0x700U;
+              std::memcpy(MainP[1] + 0x700U, HC, 20U);
+              const uint32_t DecMax = ((H & 15ULL) == 0ULL) ? 1U : 64U;
+              Thr40->CurrentFrame->State.rip = FreshPC;
+              Thr40->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr40, FreshPC, DecMax);
+              auto G = Impl40->GenerateIR(Thr40, FreshPC, false, DecMax);
+              CHECK(G.IRView && G.IRView->PostRA());
+              auto RefW = FEXCore::CPU::CompileWasm64IR(
+                  *G.IRView, FreshPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+              // Rebind hit to FreshPC for apples-to-apples Wasm64 byte check.
+              CHECK(SessTh.TryReuseByContentBlindDifferentPCView(
+                  MakeK1024(FreshPC, HC, 20U, 0U, 64U, 0U, 448ULL), Sc1024, OM, RR, &PiePolicy));
+              auto GotW = FEXCore::CPU::CompileWasm64IR(
+                  Sc1024.RestoreIRListView(), FreshPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+              CHECK(BytesEqual(GotW, RefW));
+              ++SampleExact;
+            }
+          }
+        }
+
+        // Verify zero stale hits on earliest 256 evicted cold entries.
+        size_t StaleHits = 0U;
+        for (uint64_t K = 0ULL; K < 256ULL; ++K) {
+          uint8_t C[20]; MakeP16(100000ULL + K, C);
+          ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+          if (SessTh.TryReuseByContentBlindDifferentPCView(
+                  MakeK1024(0x7d4000000000ULL + K * 0x1000ULL, C, 20U, 0U, 64U, 0U, 448ULL), Sc1024, OM, RR, &PiePolicy)) {
+            ++StaleHits;
+          }
+        }
+
+        // Post-thrash unbiased 1024-distinct-key prologue-colliding miss bench.
+        unsigned long long MissAllocs48 = 0ULL;
+        const uint64_t ProbesTh0 = SessTh.SessionStats().DiffPCProbes;
+        auto TMTh = Clock::now();
+        for (uint64_t It = 0ULL; It < 1024ULL; ++It) {
+          uint8_t MC[20]; MakeP16(950000ULL + It, MC);
+          ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+          CHECK(!SessTh.TryReuseByContentBlindDifferentPCView(
+              MakeK1024(0x7d5000000000ULL + It * 0x1000ULL, MC, 20U, 0U, 64U, 0U, 448ULL), Sc1024, OM, RR, &PiePolicy));
+          if (Sc1024.Data.get() != SDP1024 || Sc1024.ListData.get() != SLP1024 ||
+              Sc1024.DataCapacity != SDC1024 || Sc1024.ListCapacity != SLC1024) { ++MissAllocs48; }
+        }
+        const double PostThrashMissNs =
+            static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TMTh).count()) / 1024.0;
+        const uint64_t PostThrashMissProbes = SessTh.SessionStats().DiffPCProbes - ProbesTh0;
+        const uint64_t EvictCount = SessTh.CacheStats().Evictions;
+        const uint64_t BloomRebuilds = SessTh.BloomRefreshCount();
+
+        std::printf("[AUDIT-W448-THRASH] sample_wasm_exact=%zu/5 post_miss_probes=%llu peak_mib=%.2f\n",
+                    SampleExact, static_cast<unsigned long long>(PostThrashMissProbes),
+                    static_cast<double>(PeakBytes) / (1024.0 * 1024.0));
+        std::fflush(stdout);
+        CHECK(HotKept >= 380U && EvictCount >= 2500ULL && BloomRebuilds >= 1ULL && BloomRebuilds <= 8ULL &&
+              PeakBytes <= 16ULL * 1024ULL * 1024ULL && StaleHits == 0U &&
+              MissAllocs48 == 0ULL && SteadyAllocs48 == 0ULL && SampleExact >= 1U);
+
+        std::printf("[PASS] Z3 W448 Thrash4096O1Evict: hot_kept=%zu/512 evict_count=%llu evict_4096_ms=%.2f post_thrash_miss_ns=%.2f bloom_rebuilds=%llu peak_bytes=%zu stale_hits=%zu miss_allocs=%llu rebind_steady_allocs=%llu\n",
+                    HotKept, static_cast<unsigned long long>(EvictCount), Evict4096Ms, PostThrashMissNs,
+                    static_cast<unsigned long long>(BloomRebuilds), PeakBytes, StaleHits,
+                    MissAllocs48, SteadyAllocs48);
+        std::fflush(stdout);
+      }
     }
 
     Ctx40->DestroyThread(Thr40);

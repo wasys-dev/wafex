@@ -426,6 +426,7 @@ private:
   uint64_t PcBloom_[kPcBloomWords] {}; // 16384-bit (2 KiB) PC bloom filter.
   uint64_t PageBloom_[4] {};       // 256-bit 4 KiB page bloom filter.
   bool PageBloomSaturated_ {false};
+  size_t EvictsSinceBloomRefresh_ {0};
   std::vector<SlotNode> Slots_ {}; // Flat intrusive LRU (zero per-entry node heap allocs).
   std::vector<uint32_t> PcIndex_ {}; // Flat power-of-2 open-addressed EntryPC index (backward-shift delete).
   uint32_t Head_ {kInvalidSlotIdx}; // MRU

@@ -451,6 +451,7 @@ public:
   [[nodiscard]] bool EnableDiffPCIndex() const noexcept { return EnableDiffPCIndex_; }
   [[nodiscard]] size_t ContentIndexTableSize() const noexcept { return ContentIndex_.size(); }
   [[nodiscard]] size_t PrefixIndexTableSize() const noexcept { return Prefix4Index_.size(); }
+  [[nodiscard]] uint64_t BloomRefreshCount() const noexcept { return BloomRefreshCount_; }
 
   size_t InvalidateAll() noexcept;
   size_t InvalidateByPC(uint64_t PC) noexcept;
@@ -607,6 +608,7 @@ private:
   void SetPageBloomForKey(const ColdFrontendReuseKey& Key) noexcept;
   [[nodiscard]] bool PageRangeMayHit(uint64_t Base, uint64_t Size) const noexcept;
   void RebuildFilters() noexcept;
+  void RefreshAllBlooms() noexcept;
   void RebuildIndex() noexcept;
   void EnsureIndexCapacity();
   void IndexInsert(uint32_t SlotIdx) noexcept;
@@ -688,6 +690,8 @@ private:
   uint8_t ActiveLenClasses_ {0};     // bit 0=short, 1=P4, 2=P8, 3=P16.
   bool PageBloomSaturated_ {false};
   bool EnableDiffPCIndex_ {true};
+  size_t EvictsSinceBloomRefresh_ {0};
+  uint64_t BloomRefreshCount_ {0};
   std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).
   std::vector<uint32_t> PcIndex_ {}; // Flat power-of-2 open-addressed EntryPC index.
   std::vector<uint32_t> ContentIndex_ {}; // Secondary (BytesHash+Span+Mode) index for PC-rebindable entries.

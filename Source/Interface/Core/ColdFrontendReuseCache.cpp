@@ -374,6 +374,7 @@ void ColdFrontendReuseCache::RebuildFilters() noexcept {
     W = 0ULL;
   }
   PageBloomSaturated_ = false;
+  EvictsSinceBloomRefresh_ = 0U;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
     const auto& K = Slots_[Idx].Data.Key;
     SetPcBloomBit(K.EntryPC);
@@ -677,6 +678,7 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
           IndexErase(EvictIdx, Slots_[EvictIdx].Data.Key.EntryPC);
           FreeActiveSlotNoRebuild(EvictIdx);
           ++Stats_.Evictions;
+          ++EvictsSinceBloomRefresh_;
           ++Stats_.ByteBudgetEvictions;
           Evicted = true;
         }
@@ -712,6 +714,7 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
     Slots_[Target].ReuseToken = 0U;
     MoveToFront(Target);
     ++Stats_.Evictions;
+    ++EvictsSinceBloomRefresh_;
     if (ByteEvict) {
       ++Stats_.ByteBudgetEvictions;
     }
@@ -724,6 +727,7 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
       IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
       FreeActiveSlotNoRebuild(ExtraIdx);
       ++Stats_.Evictions;
+      ++EvictsSinceBloomRefresh_;
       ++Stats_.ByteBudgetEvictions;
     }
   } else {
@@ -752,11 +756,13 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
   TotalStorageBytes_ += EntryBytes;
   IndexInsert(Target);
 
+  SetPcBloomBit(Key.EntryPC);
+  SetPageBloomForKey(Key);
   if (Evicted) {
-    RebuildFilters();
-  } else {
-    SetPcBloomBit(Key.EntryPC);
-    SetPageBloomForKey(Key);
+    const size_t RefreshThresh = std::max<size_t>(MaxEntries_ / 2U, 64U);
+    if (EvictsSinceBloomRefresh_ >= RefreshThresh) {
+      RebuildFilters();
+    }
   }
   return true;
 }

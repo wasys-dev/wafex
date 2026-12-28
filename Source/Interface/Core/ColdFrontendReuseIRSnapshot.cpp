@@ -1564,6 +1564,15 @@ bool ColdProbeFallbackReuseSession::PageRangeMayHit(uint64_t Base, uint64_t Size
   return false;
 }
 
+void ColdProbeFallbackReuseSession::RefreshAllBlooms() noexcept {
+  RebuildFilters();
+  if (EnableDiffPCIndex_) {
+    RebuildPrefixFilters();
+  }
+  EvictsSinceBloomRefresh_ = 0U;
+  ++BloomRefreshCount_;
+}
+
 void ColdProbeFallbackReuseSession::RebuildFilters() noexcept {
   for (auto& W : PcBloom_) {
     W = 0ULL;
@@ -2271,6 +2280,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       Slots_[Target].ReuseToken = 0U;
       IndexErase(Target, OldEntryPC);
       ++CacheStats_.Evictions;
+      ++EvictsSinceBloomRefresh_;
       if (ByteEvict) {
         ++CacheStats_.ByteBudgetEvictions;
       }
@@ -2284,6 +2294,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
         IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
         ClearAndRecycleNoRebuild(ExtraIdx);
         ++CacheStats_.Evictions;
+        ++EvictsSinceBloomRefresh_;
         ++CacheStats_.ByteBudgetEvictions;
       }
     } else {
@@ -2319,6 +2330,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
       ClearAndRecycleNoRebuild(ExtraIdx);
       ++CacheStats_.Evictions;
+      ++EvictsSinceBloomRefresh_;
       ++CacheStats_.ByteBudgetEvictions;
       Evicted = true;
     }
@@ -2487,7 +2499,17 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       ActiveLenClasses_ |= static_cast<uint8_t>(1U << Tier);
     }
   }
-  if (Evicted || PageShapeChanged) {
+  if (Evicted) {
+    SetPcBloomBit(Key.EntryPC);
+    SetPageBloomForKey(Dst.Key);
+    if (PageShapeChanged) {
+      RebuildFilters();
+    }
+    const size_t RefreshThresh = std::max<size_t>(MaxEntries_ / 2U, 64U);
+    if (EvictsSinceBloomRefresh_ >= RefreshThresh) {
+      RefreshAllBlooms();
+    }
+  } else if (PageShapeChanged) {
     RebuildFilters();
   } else if (!ReplacingExisting) {
     SetPcBloomBit(Key.EntryPC);
@@ -3826,6 +3848,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
         Slots_[Target].ReuseToken = 0U;
         IndexErase(Target, OldEntryPC);
         ++CacheStats_.Evictions;
+        ++EvictsSinceBloomRefresh_;
         if (ByteEvict) {
           ++CacheStats_.ByteBudgetEvictions;
         }
@@ -3839,6 +3862,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
           IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
           ClearAndRecycleNoRebuild(ExtraIdx);
           ++CacheStats_.Evictions;
+          ++EvictsSinceBloomRefresh_;
           ++CacheStats_.ByteBudgetEvictions;
         }
       } else {
@@ -3873,6 +3897,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
         IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
         ClearAndRecycleNoRebuild(ExtraIdx);
         ++CacheStats_.Evictions;
+        ++EvictsSinceBloomRefresh_;
         ++CacheStats_.ByteBudgetEvictions;
         Evicted = true;
       }
@@ -4064,7 +4089,17 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
         ActiveLenClasses_ |= static_cast<uint8_t>(1U << Tier);
       }
     }
-    if (Evicted || PageShapeChanged) {
+    if (Evicted) {
+      SetPcBloomBit(EH.EntryPC);
+      SetPageBloomForKey(Dst.Key);
+      if (PageShapeChanged) {
+        RebuildFilters();
+      }
+      const size_t RefreshThresh = std::max<size_t>(MaxEntries_ / 2U, 64U);
+      if (EvictsSinceBloomRefresh_ >= RefreshThresh) {
+        RefreshAllBlooms();
+      }
+    } else if (PageShapeChanged) {
       RebuildFilters();
     } else if (!ReplacingExisting) {
       SetPcBloomBit(EH.EntryPC);
