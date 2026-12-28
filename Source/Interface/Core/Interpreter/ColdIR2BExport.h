@@ -160,6 +160,9 @@ struct ColdIR2BExportInput {
   // Opt-in for callers whose external guest mapping is read-only. Any CIR
   // block that writes guest data memory is rejected before serialization.
   bool ReadOnlyMemory = false;
+  // Caller must independently establish an x86-64 guest (not compat mode).
+  // Disabled by default: IRListView does not encode the guest architecture.
+  bool EnableX86_64RelocationProof = false;
 };
 
 struct ColdIR2BExportResult {
@@ -172,6 +175,10 @@ struct ColdIR2BExportResult {
   uint8_t CondKind = 0;
   uint16_t GuestInsns = 0;
   uint32_t RecordCount = 0;
+  // CIR3 only. Zero means unproven. Bits 0/1/2 authorize changing the
+  // entry/fallthrough/taken header words at +8/+16/+24 respectively. A zero
+  // word is never relocated. All other bits are reserved and must be zero.
+  uint32_t RelocationMask {0};
   std::vector<uint8_t> Cir3Bytes;
   std::string RejectReason;
   std::string RejectOpName;

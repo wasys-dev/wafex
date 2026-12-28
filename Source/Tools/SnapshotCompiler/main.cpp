@@ -320,6 +320,16 @@ static std::vector<uint8_t>* cold_destination;
 static bool cold_probe_active;
 static bool cold_read_only;
 static bool cold_probe_declined;
+// Per-request side metadata; not part of the CIR3 kernel ABI.
+static uint32_t candidate_relocation_mask;
+static uint32_t last_relocation_mask;
+void snapshot_set_cold_relocation_mask(uint32_t Mask) {
+  candidate_relocation_mask = Mask;
+}
+extern "C" __attribute__((export_name("WafexGetCirRelocationMaskV1")))
+uint32_t get_cir_relocation_mask() {
+  return last_relocation_mask;
+}
 static char cold_decline_reason[48];
 static char cold_decline_op_name[48];
 static uint32_t cold_decline_reason_len;
@@ -378,6 +388,10 @@ void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpN
 #endif
 
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  candidate_relocation_mask = 0u;
+  last_relocation_mask = 0u;
+#endif
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
                 offsetof(Frame, State.gregs) == SnapshotGpr && offsetof(Frame, State.xmm) == SnapshotXmm &&
@@ -563,6 +577,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     const uint32_t op_cnt = t.ShortCircuitedBeforeRA ? t.PreTotalOps : t.PostTotalOps;
     send_result(cold_destination->data(), cold_destination->size(), out.DecodedInstructions,
                 blk_cnt, op_cnt, reads);
+    last_relocation_mask = candidate_relocation_mask;
     return 6;
   }
   if (t.ReusedFrontendIR) {
