@@ -3802,6 +3802,25 @@ bool DecompressLZ77Raw(const uint8_t* In, size_t InSize, size_t RawLen, uint8_t*
 }
 } // namespace
 
+void ColdProbeFallbackReuseSession::GetStorageBreakdown(size_t& OutGuestBytes,
+                                                        size_t& OutIRRawBytes,
+                                                        size_t& OutIRStoredBytes,
+                                                        size_t& OutLZCount) const noexcept {
+  OutGuestBytes = 0U;
+  OutIRRawBytes = 0U;
+  OutIRStoredBytes = 0U;
+  OutLZCount = 0U;
+  for (const auto& N : Slots_) {
+    if (!N.Active) { continue; }
+    const auto& S = N.Data.Snapshot;
+    const size_t G = S.GuestBytesSize + S.Page2BytesSize;
+    OutGuestBytes += G;
+    OutIRRawBytes += S.DataSize + S.ListSize;
+    OutIRStoredBytes += (S.CompactUsedBytes >= G) ? (S.CompactUsedBytes - G) : 0U;
+    if (N.InMemLZBytes > 0U) { ++OutLZCount; }
+  }
+}
+
 bool ColdProbeFallbackReuseSession::CompressRawIRIntoScratch(const uint8_t* DataPtr,
                                                              size_t DataSize,
                                                              const uint8_t* ListPtr,

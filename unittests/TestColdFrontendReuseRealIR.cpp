@@ -10781,8 +10781,11 @@ int main() {
         const size_t MemAfter = SessLZ55.TotalStorageBytes();
         const double MemRatio = (MemAfter > 0U) ? (static_cast<double>(MemBefore) / static_cast<double>(MemAfter)) : 0.0;
         const double MemPct = (MemBefore > 0U) ? (100.0 * static_cast<double>(MemAfter) / static_cast<double>(MemBefore)) : 0.0;
-        std::printf("[AUDIT-W455-MEM-SPLIT] stored=%zu accepted=%zu mem_before=%zu mem_after=%zu mem_pct=%.1f mem_ratio=%.2fx batch_delta_bytes=%zu batch_ratio=%.2fx\n",
+        size_t GB55 = 0U, IRR55 = 0U, IRS55 = 0U, LZC55 = 0U;
+        SessLZ55.GetStorageBreakdown(GB55, IRR55, IRS55, LZC55);
+        std::printf("[AUDIT-W455-MEM-SPLIT] stored=%zu accepted=%zu mem_before=%zu mem_after=%zu mem_pct=%.1f mem_ratio=%.2fx guest_bytes=%zu ir_raw=%zu ir_stored=%zu lz_entries=%zu batch_delta_bytes=%zu batch_ratio=%.2fx\n",
                     StoredC, CountC, MemBefore, MemAfter, MemPct, MemRatio,
+                    GB55, IRR55, IRS55, LZC55,
                     Chunk1.size() + Chunk2.size() + Chunk3.size(),
                     (Chunk1.size() + Chunk2.size() + Chunk3.size() > 0U)
                         ? (static_cast<double>(MemBefore) / static_cast<double>(Chunk1.size() + Chunk2.size() + Chunk3.size()))
@@ -10963,18 +10966,16 @@ int main() {
         std::printf("[AUDIT-W455-TIGHT6MIB] tight_6mib_entries=%zu/%zu tight_6mib_bytes=%zu raw_would_exceed=%d dup_import_safe=1 tamper_reject=1\n",
                     ProcDLZ.Size(), StoredC, ProcDLZ.TotalStorageBytes(),
                     (MemBefore > 6ULL * 1024ULL * 1024ULL) ? 1 : 0);
+        const double RebindUsPerFn = (Exact55 > 0U) ? ((RebindTotalNs / 1000.0) / static_cast<double>(Exact55)) : 0.0;
+        std::printf("[PASS] Z3 W455 InMemoryCompactCache: funcs=%zu mem_before_bytes=%zu mem_after_bytes=%zu mem_ratio=%.2fx rebind_us_per_fn=%.2f exec6_off_ms=%.2f exec6_on_ms=%.2f rebind_steady_allocs=%zu miss_allocs=%zu exact_wasm=%zu/%zu\n",
+                    CountC, MemBefore, MemAfter, MemRatio, RebindUsPerFn,
+                    Exec6OffMs, Exec6OnMs, SteadyAllocs55, MissAllocs55, Exact55, CountC);
         std::fflush(stdout);
         CHECK(Tight6MiBOk);
         CHECK(ProcDLZ.ImportBatch(C2LZ.data(), C2LZ.size(), &IT, 4554ULL));
         CHECK(ProcDLZ.Size() == StoredC);
         std::vector<uint8_t> BadLZ = C3LZ; BadLZ[BadLZ.size() / 2U] ^= 0x01U;
         CHECK(!ProcDLZ.ImportBatch(BadLZ.data(), BadLZ.size(), &IT, 4555ULL));
-
-        const double RebindUsPerFn = (Exact55 > 0U) ? ((RebindTotalNs / 1000.0) / static_cast<double>(Exact55)) : 0.0;
-        std::printf("[PASS] Z3 W455 InMemoryCompactCache: funcs=%zu mem_before_bytes=%zu mem_after_bytes=%zu mem_ratio=%.2fx rebind_us_per_fn=%.2f exec6_off_ms=%.2f exec6_on_ms=%.2f rebind_steady_allocs=%zu miss_allocs=%zu exact_wasm=%zu/%zu\n",
-                    CountC, MemBefore, MemAfter, MemRatio, RebindUsPerFn,
-                    Exec6OffMs, Exec6OnMs, SteadyAllocs55, MissAllocs55, Exact55, CountC);
-        std::fflush(stdout);
         CHECK(Exact55 == CountC && SteadyAllocs55 == 0U && MissAllocs55 == 0U && Exec6OnMs < Exec6OffMs);
       }
       for (auto& SB : Agg50.Bins54) {

@@ -571,6 +571,8 @@ public:
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
   void SetEnableInMemoryLZ(bool Enable) noexcept { EnableInMemoryLZ_ = Enable; }
   [[nodiscard]] bool IsInMemoryLZEnabled() const noexcept { return EnableInMemoryLZ_; }
+  void GetStorageBreakdown(size_t& OutGuestBytes, size_t& OutIRRawBytes,
+                           size_t& OutIRStoredBytes, size_t& OutLZCount) const noexcept;
 
 private:
   static constexpr uint32_t kInvalidSlotIdx = 0xFFFFFFFFU;
