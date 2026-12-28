@@ -682,6 +682,117 @@ int main() {
         Total.IrMruPlansNs / 1e6, Total.IrFnCtorPrologueNs / 1e6, Total.IrFlagsLiveNs / 1e6,
         Total.IrDefCondTablesNs / 1e6, Total.IrTempGprLiveNs / 1e6,
         Total.IrDeadFlagRmwNs / 1e6, Total.IrLiveAfterExtNs / 1e6);
+
+    // Z2 W508: True multi-block (Blocks.size() >= 3) host profile coverage.
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    {
+      Wafex::GuestIR::GuestIRCompiler MBCompiler;
+      FEXCore::CPU::CompilePhaseProfile MBTotal {};
+      for (const auto& C : kCases) {
+        FEXCore::CPU::CompilePhaseProfile CaseP {};
+        const auto W = MBCompiler.CompileRegion(
+            FEXCore::GuestArch::X86_64, C.Code, C.Size, C.BasePC, C.BasePC, 64u,
+            false, 4, /*EnableTailChaining=*/true, {},
+            Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
+            /*EnableMultiblock=*/true);
+        CHECK(W.Success && W.DecodedInstructions > 0u);
+        FEXCore::CPU::SetCompilePhaseProfile(&CaseP);
+        const uint64_t W0 = FEXCore::CPU::PhaseProfileNowNs();
+        uint32_t LastInsns = 0, LastBlocks = 0;
+        size_t LastBytes = 0;
+        for (int I = 0; I < kIters; ++I) {
+          const auto R = MBCompiler.CompileRegion(
+              FEXCore::GuestArch::X86_64, C.Code, C.Size, C.BasePC, C.BasePC, 64u,
+              false, 4, /*EnableTailChaining=*/true, {},
+              Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
+              /*EnableMultiblock=*/true);
+          CHECK(R.Success);
+          LastInsns = R.DecodedInstructions;
+          LastBlocks = R.Telemetry.PostBlockCount;
+          LastBytes = R.WasmModuleBytes.size();
+        }
+        CaseP.TotalNs = FEXCore::CPU::PhaseProfileNowNs() - W0;
+        FEXCore::CPU::SetCompilePhaseProfile(nullptr);
+        const uint64_t IrPre = CaseP.IrSetupAndScanNs + CaseP.IrBlockPrePassNs;
+        const uint64_t IrEmitOnly = CaseP.IrEmitLoopNs > IrPre ? (CaseP.IrEmitLoopNs - IrPre) : 0;
+        const uint64_t WP = CaseP.PassX87Ns + CaseP.PassVecNs + CaseP.PassMemEffNs +
+                            CaseP.PassSMCNs + CaseP.PassLocalCtxNs + CaseP.PassDeadFlagALUNs +
+                            CaseP.PassAlgNs + CaseP.PassFlagSelNs + CaseP.PassCtxAccNs;
+        std::printf(
+            "PHASE_PROFILE_MB case=%s blocks=%u insns=%u wasm_b=%zu calls=%llu total_ms=%.2f "
+            "setup=%.2f pre_ra=%.2f wasm_passes=%.2f ra_post=%.2f post_chk=%.2f "
+            "ir_setup=%.2f(fn_pro=%.2f) ir_blkpre=%.2f ir_emit=%.2f finalize=%.2f\n",
+            C.Name, LastBlocks, LastInsns, LastBytes, (unsigned long long)CaseP.Calls,
+            CaseP.TotalNs / 1e6, CaseP.SetupNs / 1e6, CaseP.BeforePreRAHookNs / 1e6,
+            WP / 1e6, CaseP.AfterPreRAHookNs / 1e6, CaseP.PostIRChecksNs / 1e6,
+            CaseP.IrSetupAndScanNs / 1e6, CaseP.IrFnCtorPrologueNs / 1e6,
+            CaseP.IrBlockPrePassNs / 1e6, IrEmitOnly / 1e6, CaseP.FinalizeNs / 1e6);
+        MBTotal.Calls += CaseP.Calls;
+        MBTotal.TotalNs += CaseP.TotalNs;
+        MBTotal.SetupNs += CaseP.SetupNs;
+        MBTotal.BeforePreRAHookNs += CaseP.BeforePreRAHookNs;
+        MBTotal.AfterPreRAHookNs += CaseP.AfterPreRAHookNs;
+        MBTotal.PostIRChecksNs += CaseP.PostIRChecksNs;
+        MBTotal.IrSetupAndScanNs += CaseP.IrSetupAndScanNs;
+        MBTotal.IrBlockPrePassNs += CaseP.IrBlockPrePassNs;
+        MBTotal.IrEmitLoopNs += IrEmitOnly;
+        MBTotal.FinalizeNs += CaseP.FinalizeNs;
+        MBTotal.PassX87Ns += CaseP.PassX87Ns;
+        MBTotal.PassVecNs += CaseP.PassVecNs;
+        MBTotal.PassMemEffNs += CaseP.PassMemEffNs;
+        MBTotal.PassSMCNs += CaseP.PassSMCNs;
+        MBTotal.PassLocalCtxNs += CaseP.PassLocalCtxNs;
+        MBTotal.PassDeadFlagALUNs += CaseP.PassDeadFlagALUNs;
+        MBTotal.PassAlgNs += CaseP.PassAlgNs;
+        MBTotal.PassFlagSelNs += CaseP.PassFlagSelNs;
+        MBTotal.PassCtxAccNs += CaseP.PassCtxAccNs;
+        MBTotal.IrBlocksReorderNs += CaseP.IrBlocksReorderNs;
+        MBTotal.IrAllOpsScanNs += CaseP.IrAllOpsScanNs;
+        MBTotal.IrCfgSccLocalsNs += CaseP.IrCfgSccLocalsNs;
+        MBTotal.IrMruPlansNs += CaseP.IrMruPlansNs;
+        MBTotal.IrFnCtorPrologueNs += CaseP.IrFnCtorPrologueNs;
+        MBTotal.IrFlagsLiveNs += CaseP.IrFlagsLiveNs;
+        MBTotal.IrDefCondTablesNs += CaseP.IrDefCondTablesNs;
+        MBTotal.IrTempGprLiveNs += CaseP.IrTempGprLiveNs;
+        MBTotal.IrDeadFlagRmwNs += CaseP.IrDeadFlagRmwNs;
+        MBTotal.IrLiveAfterExtNs += CaseP.IrLiveAfterExtNs;
+      }
+      const double MT = double(MBTotal.TotalNs);
+      const uint64_t MWP = MBTotal.PassX87Ns + MBTotal.PassVecNs + MBTotal.PassMemEffNs +
+                           MBTotal.PassSMCNs + MBTotal.PassLocalCtxNs + MBTotal.PassDeadFlagALUNs +
+                           MBTotal.PassAlgNs + MBTotal.PassFlagSelNs + MBTotal.PassCtxAccNs;
+      std::printf(
+          "PHASE_PROFILE_MB_TOTAL calls=%llu total_ms=%.2f avg_ms=%.3f "
+          "setup=%.2f(%.1f%%) pre_ra=%.2f(%.1f%%) wasm_passes=%.2f(%.1f%%) ra_post=%.2f(%.1f%%) "
+          "post_chk=%.2f(%.1f%%) ir_setup=%.2f(%.1f%%) ir_blkpre=%.2f(%.1f%%) ir_emit=%.2f(%.1f%%) "
+          "finalize=%.2f(%.1f%%)\n",
+          (unsigned long long)MBTotal.Calls, MT / 1e6, (MT / 1e6) / MBTotal.Calls,
+          MBTotal.SetupNs / 1e6, 100.0 * MBTotal.SetupNs / MT,
+          MBTotal.BeforePreRAHookNs / 1e6, 100.0 * MBTotal.BeforePreRAHookNs / MT,
+          MWP / 1e6, 100.0 * MWP / MT,
+          MBTotal.AfterPreRAHookNs / 1e6, 100.0 * MBTotal.AfterPreRAHookNs / MT,
+          MBTotal.PostIRChecksNs / 1e6, 100.0 * MBTotal.PostIRChecksNs / MT,
+          MBTotal.IrSetupAndScanNs / 1e6, 100.0 * MBTotal.IrSetupAndScanNs / MT,
+          MBTotal.IrBlockPrePassNs / 1e6, 100.0 * MBTotal.IrBlockPrePassNs / MT,
+          MBTotal.IrEmitLoopNs / 1e6, 100.0 * MBTotal.IrEmitLoopNs / MT,
+          MBTotal.FinalizeNs / 1e6, 100.0 * MBTotal.FinalizeNs / MT);
+      std::printf(
+          "PHASE_PROFILE_MB_IR_PRE blocks_reorder=%.2f allops_scan=%.2f cfg_scc_locals=%.2f "
+          "mru_plans=%.2f(fn_pro=%.2f flagslive=%.2f defcond=%.2f tempgpr=%.2f) "
+          "deadflag_rmw=%.2f liveafter_ext=%.2f\n",
+          MBTotal.IrBlocksReorderNs / 1e6, MBTotal.IrAllOpsScanNs / 1e6, MBTotal.IrCfgSccLocalsNs / 1e6,
+          MBTotal.IrMruPlansNs / 1e6, MBTotal.IrFnCtorPrologueNs / 1e6, MBTotal.IrFlagsLiveNs / 1e6,
+          MBTotal.IrDefCondTablesNs / 1e6, MBTotal.IrTempGprLiveNs / 1e6,
+          MBTotal.IrDeadFlagRmwNs / 1e6, MBTotal.IrLiveAfterExtNs / 1e6);
+      std::printf(
+          "PHASE_PROFILE_MB_WASM_PASSES total=%.2f(%.1f%%) x87=%.2f vec=%.2f memeff=%.2f smc=%.2f "
+          "localctx=%.2f deadflagalu=%.2f alg=%.2f flagsel=%.2f ctxacc=%.2f\n",
+          MWP / 1e6, 100.0 * MWP / MT,
+          MBTotal.PassX87Ns / 1e6, MBTotal.PassVecNs / 1e6, MBTotal.PassMemEffNs / 1e6,
+          MBTotal.PassSMCNs / 1e6, MBTotal.PassLocalCtxNs / 1e6, MBTotal.PassDeadFlagALUNs / 1e6,
+          MBTotal.PassAlgNs / 1e6, MBTotal.PassFlagSelNs / 1e6, MBTotal.PassCtxAccNs / 1e6);
+    }
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
   }
 
   std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1 common_frontend=1 budget_32_to_64=1");

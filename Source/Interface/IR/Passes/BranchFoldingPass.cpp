@@ -724,7 +724,8 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
     IR::Ref Block;
     IR::Ref Exit;
   };
-  std::vector<Candidate> Candidates;
+  thread_local std::vector<Candidate> Candidates;
+  Candidates.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     IR::Ref ExitNode = nullptr;
@@ -1107,7 +1108,8 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
     std::vector<IR::Ref> SelNodes;
     bool RemoveSub;
   };
-  std::vector<RewriteItem> Rewrites;
+  thread_local std::vector<RewriteItem> Rewrites;
+  Rewrites.clear();
   thread_local std::vector<IR::Ref> Nodes;
   Nodes.clear();
 

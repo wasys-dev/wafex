@@ -76,32 +76,96 @@ void NormalizeWasmNonX86IR(IR::IREmitter* IREmit) {
 class ContextAccessNormalization final : public IR::Pass {
 public:
   void Run(IR::IREmitter *IREmit) override {
+    const bool AllowSMC = (!Manager || Manager->IsX86GuestMode());
+    bool NeedSMC = false;
+    bool NeedDeadFlagALU = false;
+    bool HasSubForFlagSel = false;
+    bool HasNZCVSelect = false;
+    bool HasFormCtxAddr = false;
+    if (IREmit != nullptr) {
+      const IR::IRListView View = IREmit->ViewIR();
+      if (!View.PostRA()) {
+        for (auto [BlockNode, BlockHeader] : View.GetBlocks()) {
+          (void)BlockHeader;
+          for (auto [CodeNode, Op] : View.GetCode(BlockNode)) {
+            switch (Op->Op) {
+            case IR::OP_CONDJUMP:
+              if (AllowSMC && !NeedSMC &&
+                  View.GetOp<IR::IROp_CondJump>(CodeNode)->FromNZCV) {
+                NeedSMC = true;
+              }
+              break;
+            case IR::OP_ADDWITHFLAGS:
+            case IR::OP_ANDWITHFLAGS:
+            case IR::OP_ADDNZCV:
+            case IR::OP_TESTNZ:
+            case IR::OP_TESTZ:
+            case IR::OP_CARRYINVERT:
+              NeedDeadFlagALU = true;
+              break;
+            case IR::OP_SUBWITHFLAGS:
+            case IR::OP_SUBNZCV:
+              NeedDeadFlagALU = true;
+              HasSubForFlagSel = true;
+              break;
+            case IR::OP_NZCVSELECT:
+              HasNZCVSelect = true;
+              break;
+            case IR::OP_FORMCONTEXTADDRESS:
+              HasFormCtxAddr = true;
+              break;
+            default:
+              break;
+            }
+          }
+        }
+      } else {
+        // Post-RA guard preserves existing behavior.
+        NeedDeadFlagALU = true;
+        HasSubForFlagSel = true;
+        HasNZCVSelect = true;
+      }
+    }
+    const bool NeedFlagSelects = HasSubForFlagSel && HasNZCVSelect;
+    const bool NeedCtxAcc = HasFormCtxAddr;
     auto* Prof = ActiveCompilePhaseProfile();
     if (!Prof) {
-      if (!Manager || Manager->IsX86GuestMode()) {
+      if (NeedSMC) {
         NormalizeWasmSMCBranches(IREmit);
       }
       NormalizeWasmLocalContextForwarding(IREmit);
-      NormalizeWasmDeadFlagALU(IREmit);
+      if (NeedDeadFlagALU) {
+        NormalizeWasmDeadFlagALU(IREmit);
+      }
       NormalizeWasmAlgebraic(IREmit);
-      NormalizeWasmFlagSelects(IREmit);
-      NormalizeWasmContextAccesses(IREmit);
+      if (NeedFlagSelects) {
+        NormalizeWasmFlagSelects(IREmit);
+      }
+      if (NeedCtxAcc) {
+        NormalizeWasmContextAccesses(IREmit);
+      }
       return;
     }
     uint64_t T0 = PhaseProfileNowNs();
-    if (!Manager || Manager->IsX86GuestMode()) {
+    if (NeedSMC) {
       NormalizeWasmSMCBranches(IREmit);
     }
     uint64_t T1 = PhaseProfileNowNs();
     NormalizeWasmLocalContextForwarding(IREmit);
     uint64_t T2 = PhaseProfileNowNs();
-    NormalizeWasmDeadFlagALU(IREmit);
+    if (NeedDeadFlagALU) {
+      NormalizeWasmDeadFlagALU(IREmit);
+    }
     uint64_t T3 = PhaseProfileNowNs();
     NormalizeWasmAlgebraic(IREmit);
     uint64_t T4 = PhaseProfileNowNs();
-    NormalizeWasmFlagSelects(IREmit);
+    if (NeedFlagSelects) {
+      NormalizeWasmFlagSelects(IREmit);
+    }
     uint64_t T5 = PhaseProfileNowNs();
-    NormalizeWasmContextAccesses(IREmit);
+    if (NeedCtxAcc) {
+      NormalizeWasmContextAccesses(IREmit);
+    }
     uint64_t T6 = PhaseProfileNowNs();
     Prof->PassSMCNs += T1 - T0;
     Prof->PassLocalCtxNs += T2 - T1;

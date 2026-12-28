@@ -119,15 +119,96 @@ class FunctionEmitter {
 public:
   enum class LocalLayout { Declared, FirstUse };
 
+  FunctionEmitter() = default;
+
   FunctionEmitter(fextl::vector<ValType> Params, fextl::vector<ValType> Locals = {},
                   LocalLayout Layout = LocalLayout::Declared, uint32_t MaxRelocatedCallIndex = 127,
                   size_t InitialBodyReserve = 0) {
+    Reset(Params.size(), Locals, Layout, MaxRelocatedCallIndex, InitialBodyReserve);
+  }
+
+  void Reset(size_t ParamCount, const fextl::vector<ValType>& Locals,
+             LocalLayout Layout = LocalLayout::Declared, uint32_t MaxRelocatedCallIndex = 127,
+             size_t InitialBodyReserve = 0) {
+    LocalMap.clear();
+    UsedTypes.clear();
+    BranchHints.clear();
+    ZExtFrames.clear();
+    Body.Clear();
+    NumParams = static_cast<uint32_t>(ParamCount);
+    IsFirstUseLayout = false;
+    ControlDepth = 0;
+    LastLocalSetOffset = SIZE_MAX;
+    LastLocalSetEnd = 0;
+    LastLocalSetIndex = 0;
+    LastZeroConstKind = ZeroConstKind::None;
+    LastZeroConstOffset = SIZE_MAX;
+    LastZeroConstEnd = 0;
+    Wrap32Aliases = {};
+    Wrap32AliasNext = 0;
+    LocalReadAlias.fill(UINT32_MAX);
+    ActiveReadAliasMask = 0;
+    ConsumeDeadLocal = UINT32_MAX;
+    ZExt32Locals = 0;
+    ZExt32Reachable = true;
+    LastZExt32ProducerEnd = SIZE_MAX;
+    LastZExtLocalGetOffset = SIZE_MAX;
+    PrevOperandWasZExt32Local = false;
+    PrevOperandZExt32End = SIZE_MAX;
+    LastExtendU32Offset = SIZE_MAX;
+    LastExtendU32End = SIZE_MAX;
+    LastWrapFromZExt32Offset = SIZE_MAX;
+    LastWrapFromZExt32End = SIZE_MAX;
+    PrevZExtWrapOffset = SIZE_MAX;
+    PrevZExtWrapEnd = SIZE_MAX;
+    CurZExtLocalGetStart = SIZE_MAX;
+    FoldBitwiseWrapA = SIZE_MAX;
+    FoldBitwiseWrapB = SIZE_MAX;
+    FoldBitwiseEnd = SIZE_MAX;
+    FoldBitwiseOp64 = 0;
+    LastI64ConstVal = 0;
+    LastI64ConstEnd = SIZE_MAX;
+    LastPureLocalGetEnd = SIZE_MAX;
+    LastSimpleValOff = SIZE_MAX;
+    LastSimpleValEnd = SIZE_MAX;
+    LastSimpleValPrevWasLocalGet = false;
+    LastI32ConstVal = 0;
+    LastI32ConstOff = SIZE_MAX;
+    LastI32ConstEnd = SIZE_MAX;
+    LastI32ConstWrapOff = SIZE_MAX;
+    FoldShrUWrapOff = SIZE_MAX;
+    FoldShrUEnd = SIZE_MAX;
+    FoldShrUShift = 0;
+    LastDeadTeeOffset = SIZE_MAX;
+    LastDeadTeeEnd = 0;
+    LastDeadTeeLocal = UINT32_MAX;
+    WrapMem32Addresses = false;
+    CallIndexBytes = 1;
+    WrapTable32Indices = false;
+    ScratchI32A = UINT32_MAX;
+    ScratchI32B = UINT32_MAX;
+    ScratchI64A = UINT32_MAX;
+    ScratchI64B = UINT32_MAX;
+    ScratchF32 = UINT32_MAX;
+    ScratchF64 = UINT32_MAX;
+    ScratchV128 = UINT32_MAX;
+    PrevSimpleValLocalGetOff = SIZE_MAX;
+    CachedI32Param = UINT32_MAX;
+    CachedI32Local = UINT32_MAX;
+    CachedI32InitSetOff = SIZE_MAX;
+    CachedI32InitSetEnd = SIZE_MAX;
+    LastI64ConstOff = SIZE_MAX;
+    LastTeeFromLocal = UINT32_MAX;
+    LastTeePrevGetOff = SIZE_MAX;
+    LastConstI64Local = UINT32_MAX;
+    LastConstI64LocalVal = 0;
+    LastConstI64LocalDepth = UINT32_MAX;
+    ConstI64Cache = {};
+    ConstI64CacheCount = 0;
     while (MaxRelocatedCallIndex >= 128) {
       ++CallIndexBytes;
       MaxRelocatedCallIndex >>= 7;
     }
-    LocalReadAlias.fill(UINT32_MAX);
-    NumParams = Params.size();
     const size_t DefaultReserve = Locals.size() * 2 + 2048;
     Body.Reserve(InitialBodyReserve > DefaultReserve ? InitialBodyReserve : DefaultReserve);
     if (Layout == LocalLayout::FirstUse) {
@@ -138,11 +219,36 @@ public:
       for (const auto Type : Locals) {
         LocalMap.push_back({Type, UINT32_MAX});
       }
-      Locals.clear();
-      UsedTypes = std::move(Locals);
       return;
     }
     EmitLocalDeclarations(Body, Locals);
+  }
+
+  // Fast-path prologue restore: emits `local.get StateParam; <LoadOp> Offset; local.set LogicalDst`
+  // bypassing LocalSet's peephole scans while keeping Mem64/Mem32/FirstUse/ZExt32 exact.
+  bool EmitRestoreStateLocal(uint32_t StateParam, uint8_t LoadOp, uint32_t AlignLog2,
+                             uint64_t Offset, uint32_t LogicalDst, bool IsZExt32) {
+    if (__builtin_expect(!WrapMem32Addresses && ActiveReadAliasMask == 0 &&
+                         ControlDepth == 0 && ConsumeDeadLocal == UINT32_MAX, 1)) {
+      if (ZExt32Reachable && LogicalDst < MaxTrackedAliasLocal) {
+        if (IsZExt32) {
+          ZExt32Locals |= (uint64_t {1} << LogicalDst);
+        } else {
+          ZExt32Locals &= ~(uint64_t {1} << LogicalDst);
+        }
+      }
+      Body.EmitOpcodeAndULEB128(Wasm::LocalGet, StateParam);
+      Body.EmitOpcodeAndMemArg(LoadOp, AlignLog2, Offset);
+      Body.EmitOpcodeAndULEB128(Wasm::LocalSet, LocalIndex(LogicalDst));
+      ResetPeepholeTrackers();
+      return true;
+    }
+    LocalGet(StateParam);
+    const bool Ok = EmitMemoryAccess(LoadOp, Offset, AlignLog2, AlignLog2, 0);
+    if (Ok) {
+      LocalSet(LogicalDst);
+    }
+    return Ok;
   }
 
 private:

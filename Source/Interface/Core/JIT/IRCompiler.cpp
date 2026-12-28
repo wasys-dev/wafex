@@ -554,26 +554,28 @@ void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function, const Gue
     if ((Mask.GPRMask & (1u << Register)) == 0) {
       continue;
     }
-    Function.LocalGet(WasmStateParameter);
     const uint32_t Offset = GPRStateOffset + Register * sizeof(uint64_t);
-    Require(Function.I64Load(Offset), "Wasm64 could not load guest GPR {}", Register);
-    Function.LocalSet(WasmFixedRegisterLocalBase + Register);
+    Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I64Load, 3, Offset,
+                                           WasmFixedRegisterLocalBase + Register, false),
+            "Wasm64 could not load guest GPR {}", Register);
   }
   if (Mask.PF) {
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw)), "Wasm64 could not load guest PF state");
-    Function.LocalSet(WasmFixedRegisterLocalBase + GuestPFRegister);
+    Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I64Load32U, 2,
+                                           offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw),
+                                           WasmFixedRegisterLocalBase + GuestPFRegister, true),
+            "Wasm64 could not load guest PF state");
   }
   if (Mask.AF) {
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.af_raw)), "Wasm64 could not load guest AF state");
-    Function.LocalSet(WasmFixedRegisterLocalBase + GuestAFRegister);
+    Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I64Load32U, 2,
+                                           offsetof(FEXCore::Core::CpuStateFrame, State.af_raw),
+                                           WasmFixedRegisterLocalBase + GuestAFRegister, true),
+            "Wasm64 could not load guest AF state");
   }
   if (Mask.NZCV) {
     constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I32Load(NZCVOffset), "Wasm64 could not load guest NZCV state");
-    Function.LocalSet(WasmNZCVLocal);
+    Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I32Load, 2,
+                                           NZCVOffset, WasmNZCVLocal, false),
+            "Wasm64 could not load guest NZCV state");
   }
   EmitRestoreVectorRegisters(Function, WasmStateParameter, WasmFixedFPRLocalBase, Mask.XMMMask);
   if (Mask.ExtGPRMask != 0) {
@@ -582,10 +584,10 @@ void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function, const Gue
       if ((Mask.ExtGPRMask & (1u << Register)) == 0) {
         continue;
       }
-      Function.LocalGet(WasmStateParameter);
       const uint32_t Offset = ExtGPRStateOffset + Register * sizeof(uint64_t);
-      Require(Function.I64Load(Offset), "Wasm64 could not load guest ExtGPR {}", Register);
-      Function.LocalSet(WasmExtGPRLocalBase + Register);
+      Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I64Load, 3, Offset,
+                                             WasmExtGPRLocalBase + Register, false),
+              "Wasm64 could not load guest ExtGPR {}", Register);
     }
   }
   if (Mask.ExtVecMask != 0) {
@@ -10768,9 +10770,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   const size_t EstimatedBodyReserve =
     std::min<size_t>(std::max<size_t>(Locals.size() * 2 + 2048, Blocks.size() * 768 + 2048), 131072);
-  CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals),
-                                         CodeEmitter::FunctionEmitter::LocalLayout::FirstUse,
-                                         DirectBase + MaxHelpers, EstimatedBodyReserve};
+  thread_local CodeEmitter::FunctionEmitter ReusableFunction;
+  ReusableFunction.Reset(1, Locals, CodeEmitter::FunctionEmitter::LocalLayout::FirstUse,
+                         DirectBase + MaxHelpers, EstimatedBodyReserve);
+  auto& Function = ReusableFunction;
   if (SystemImports.UseMem32Table32) {
     Function.SetAddressMode(CodeEmitter::ModuleConfig {
         CodeEmitter::TableIndexWidth::I32,
@@ -10891,7 +10894,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     };
-    for (auto [CodeNode, IROp] : IR.GetCode(Blocks[EntryBlockIndex].Node)) {
+    for (auto [CodeNode, IROp] : BlockFullOps(EntryBlockIndex)) {
       // H2-w283 / H3-w206: Skip pure metadata markers that previously caused
       // this loop to break on iteration 0 (OP_GUESTOPCODE) of every guest block.
       if (IROp->Op == IR::IROps::OP_BEGINBLOCK ||
@@ -11461,12 +11464,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (HasHoistedPageCache) {
     constexpr uint32_t PageCachePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterEC);
     constexpr uint32_t SeqReadTagOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterECFillSRA);
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load(PageCachePtrOffset), "Wasm64 prologue could not load PageCache pointer");
-    Function.LocalSet(WasmPageCacheLocal);
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load(SeqReadTagOffset), "Wasm64 prologue could not load MemorySeqReadTag");
-    Function.LocalSet(WasmMemorySeqReadTagLocal);
+    Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I64Load, 3,
+                                           PageCachePtrOffset, WasmPageCacheLocal, false),
+            "Wasm64 prologue could not load PageCache pointer");
+    Require(Function.EmitRestoreStateLocal(WasmStateParameter, CodeEmitter::Wasm::I64Load, 3,
+                                           SeqReadTagOffset, WasmMemorySeqReadTagLocal, false),
+            "Wasm64 prologue could not load MemorySeqReadTag");
   }
   if (HasHoistedStackPage) {
     constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
