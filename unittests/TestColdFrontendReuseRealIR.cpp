@@ -9653,6 +9653,20 @@ int main() {
                                   (Ex && Ex->CallReturnAddress.IsInvalid()) ? 1 : 0,
                                   (Ex && Ex->CallReturnBlock.IsInvalid()) ? 1 : 0,
                                   Ex ? static_cast<unsigned>(Ex->PatchSiteSize) : 0U);
+                      if (std::strcmp(Label, "libz.so.1") == 0 && I == 44U && Ex) {
+                        const auto PR = FEXCore::IR::PhysicalRegister(Ex->NewRIP);
+                        std::printf("[AUDIT-W450-EXIT-PHYS] cls=%u reg=%u\n",
+                                    static_cast<unsigned>(PR.AsRegClass()), static_cast<unsigned>(PR.Reg));
+                        unsigned Seq44 = 0U;
+                        for (auto [ON, OO] : GA.IRView->GetCode(BN)) {
+                          if (!OO) { continue; }
+                          const auto DP = FEXCore::IR::PhysicalRegister(ON);
+                          std::printf("[AUDIT-W450-IR] seq=%u op=%u cls=%u reg=%u\n",
+                                      Seq44++, static_cast<unsigned>(OO->Op),
+                                      static_cast<unsigned>(DP.AsRegClass()),
+                                      static_cast<unsigned>(DP.Reg));
+                        }
+                      }
                     }
                   }
                 }
