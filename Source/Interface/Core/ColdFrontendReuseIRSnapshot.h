@@ -274,6 +274,11 @@ struct FrontendPCRebindPolicy {
   bool AllowRipRelativeData {false};
   bool AllowExact64Call {false};
   bool AllowSyscall {false};
+  // Opt-in proof for CallSiteInsns != 0 leaf-inlined call rel32 when 100% of
+  // [CallSiteTarget, CallSiteTarget + CallSiteBytes) is strictly contained inside
+  // the verified P1/P2 byte span (default false preserves all existing callers;
+  // NEVER allows 32->64 live CALL or any out-of-span byte — Z3 W468).
+  bool AllowInSpanInlinedCall {false};
 };
 
 // Fail-closed structural PC-rebindability analysis & transform for
