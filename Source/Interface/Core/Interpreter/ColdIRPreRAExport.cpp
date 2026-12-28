@@ -546,6 +546,8 @@ struct Cir4SharedState {
   SmallNodeMap<uint64_t, kFastMapCap> SsaEpOffset;
   SmallNodeMap<SignExtInfo, kFastMapCap> NodeSignExt;
   SmallNodeMap<uint8_t, kFastMapCap> NodeBaseGpr;
+  uint64_t CrossBlkUseBits[kMaxFastSSA / 64u];
+  bool HasCrossBlkUseBits = false;
   void InitFor(uint32_t MaxScanSsaId) noexcept {
     const size_t Words = std::min<size_t>(kMaxFastSSA / 64u, (static_cast<size_t>(MaxScanSsaId) >> 6) + 1u);
     std::memset(SsaSlotValid, 0, Words * sizeof(uint64_t));
@@ -558,6 +560,7 @@ struct Cir4SharedState {
     SsaEpOffset.Count = 0u;
     NodeSignExt.Count = 0u;
     NodeBaseGpr.Count = 0u;
+    HasCrossBlkUseBits = false;
   }
 };
 
@@ -989,17 +992,19 @@ template<bool AllowMultiBlock>
         }
       }
     }
-    if (BlockCount > 1u) for (size_t B = 0u; B < BlockCount; ++B) {
-      if (B == BlockIdx) continue;
-      for (auto [CN, IROp] : IR.GetCode(Blocks[B].Node)) {
-        (void)CN;
-        if (!IROp) break;
-        const uint8_t NumArgs = FEXCore::IR::GetArgs(IROp->Op);
-        for (uint8_t A = 0u; A < NumArgs; ++A) {
-          const auto& Arg = IROp->Args[A];
-          if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
-            const uint32_t ArgId = Arg.ID().Value;
-            if (ArgId < kMaxFastSSA) LastUseOpIdx[ArgId] = 0xffffu;
+    if (BlockCount > 1u && !(AllowMultiBlock && Shared && Shared->HasCrossBlkUseBits)) {
+      for (size_t B = 0u; B < BlockCount; ++B) {
+        if (B == BlockIdx) continue;
+        for (auto [CN, IROp] : IR.GetCode(Blocks[B].Node)) {
+          (void)CN;
+          if (!IROp) break;
+          const uint8_t NumArgs = FEXCore::IR::GetArgs(IROp->Op);
+          for (uint8_t A = 0u; A < NumArgs; ++A) {
+            const auto& Arg = IROp->Args[A];
+            if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+              const uint32_t ArgId = Arg.ID().Value;
+              if (ArgId < kMaxFastSSA) LastUseOpIdx[ArgId] = 0xffffu;
+            }
           }
         }
       }
@@ -1013,6 +1018,11 @@ template<bool AllowMultiBlock>
         return ((PreLive->LastUseValid[Id >> 6] & (1ULL << (Id & 63u))) != 0ULL)
                    ? PreLive->LastUseOpIdx[Id]
                    : uint16_t{0u};
+      }
+    } else {
+      if (Shared && Shared->HasCrossBlkUseBits && Id < kMaxFastSSA &&
+          (Shared->CrossBlkUseBits[Id >> 6] & (1ULL << (Id & 63u))) != 0ULL) {
+        return 0xffffu;
       }
     }
     return LastUseOpIdx[Id];
@@ -1103,6 +1113,7 @@ template<bool AllowMultiBlock>
   bool AnyStorePfOrAf = false;
   bool AnyCarryInvert = false;
   bool AnyCopyOrVecMov = false;
+  bool AnyTempSrcCopyOrVecMov = false;
   bool AnyTempDst = false;
   RecordVec Records;
   auto Emit = [&](Cir3Op Op, uint8_t Width, uint8_t Dst, uint8_t Src, uint8_t Src2,
@@ -1200,7 +1211,12 @@ template<bool AllowMultiBlock>
     if (Records.size() >= kCir3MaxRecords) return "record_count_overflow";
     if (Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf) AnyStorePfOrAf = true;
     else if (Op == Cir3Op::CarryInvert) AnyCarryInvert = true;
-    else if (Op == Cir3Op::Copy || Op == Cir3Op::VecMov) AnyCopyOrVecMov = true;
+    else if (Op == Cir3Op::Copy || Op == Cir3Op::VecMov) {
+      AnyCopyOrVecMov = true;
+      if ((Op == Cir3Op::Copy && IsTempSlot(Src)) || (Op == Cir3Op::VecMov && Src >= kCir3VecTempBase)) {
+        AnyTempSrcCopyOrVecMov = true;
+      }
+    }
     if (Dst >= kCir3TempSlotBase) AnyTempDst = true;
     Records.push_back(Cir3Record{static_cast<uint8_t>(Op), Width, Dst, Src, Src2, FlagsMode, Reserved, Imm});
     return nullptr;
@@ -6797,7 +6813,7 @@ template<bool AllowMultiBlock>
       return false;
     };
     uint8_t Dropped1[kCir3MaxRecords];
-    std::memset(Dropped1, 0, PassEndInit);
+    std::memset(Dropped1, 0, Records.Count);
     // 1a) Fuse standalone StorePF(t) onto earlier DiscardDst Add/Sub with matching producer.
     if (AnyStorePfOrAf) for (size_t i = 0u; i < PassEndInit; ++i) {
       if (Dropped1[i]) continue;
@@ -7119,7 +7135,7 @@ template<bool AllowMultiBlock>
   // Stack-only Pass 3: dead-temp Copy/VecMov -> producer Dst coalescing (single-block & 3-block stub-exit).
   // Strictly refuses to cross faulting/side-effect ops so fault-rollback guards remain intact.
   const bool PruneDeadTemps = (!AllowMultiBlock) && AnyTempDst && (BlockCount == 1u || BlockCount == 3u);
-  if constexpr (!AllowMultiBlock) if (PruneDeadTemps && AnyCopyOrVecMov && Records.Count > 1u) {
+  if constexpr (!AllowMultiBlock) if (PruneDeadTemps && AnyTempSrcCopyOrVecMov && Records.Count > 1u) {
     auto IsTempGprLiveAfter = [&](size_t AfterIdx, uint8_t Slot) noexcept -> bool {
       for (size_t k = AfterIdx; k < Records.Count; ++k) {
         const Cir3Record& R = Records.Data[k];
@@ -7566,13 +7582,52 @@ template<bool AllowMultiBlock>
     return Reject(Input.EntryRIP, "unsupported_block_count");
   }
   Cir4SharedState Shared;
-  Shared.InitFor(kMaxFastSSA - 1u);
+  // Compute cross-block SSA uses & MaxScanSsaId ONCE in O(BlockCount) instead of O(BlockCount^2).
+  uint32_t MaxScanId = 0u;
+  {
+    uint8_t DefBlk[kMaxFastSSA];
+    uint64_t DefSeen[kMaxFastSSA / 64u]{};
+    std::memset(Shared.CrossBlkUseBits, 0, sizeof(Shared.CrossBlkUseBits));
+    for (size_t b = 0u; b < BlockCount; ++b) {
+      for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
+        if (!IROp) break;
+        const uint32_t Id = IR.GetID(CN).Value;
+        if (Id < kMaxFastSSA) {
+          if (Id > MaxScanId) MaxScanId = Id;
+          DefBlk[Id] = static_cast<uint8_t>(b);
+          DefSeen[Id >> 6] |= (1ULL << (Id & 63u));
+        }
+      }
+    }
+    for (size_t b = 0u; b < BlockCount; ++b) {
+      for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
+        (void)CN;
+        if (!IROp) break;
+        const uint8_t NumArgs = FEXCore::IR::GetArgs(IROp->Op);
+        for (uint8_t A = 0u; A < NumArgs; ++A) {
+          const auto& Arg = IROp->Args[A];
+          if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+            const uint32_t ArgId = Arg.ID().Value;
+            if (ArgId < kMaxFastSSA) {
+              if (ArgId > MaxScanId) MaxScanId = ArgId;
+              if ((DefSeen[ArgId >> 6] & (1ULL << (ArgId & 63u))) == 0ULL ||
+                  DefBlk[ArgId] != static_cast<uint8_t>(b)) {
+                Shared.CrossBlkUseBits[ArgId >> 6] |= (1ULL << (ArgId & 63u));
+              }
+            }
+          }
+        }
+      }
+    }
+    Shared.InitFor(MaxScanId);
+    Shared.HasCrossBlkUseBits = true;
+  }
   Cir4BlockOut LB[kCir4MaxBlocks];
   uint32_t TotalRecs = 0u;
   uint32_t TotalGuestInsns = 0u;
   bool AnyVecUpwardUse = false;
   for (size_t i = 0u; i < BlockCount; ++i) {
-    ColdIR2BExportResult BR = LowerPreRAToCIR3Impl<true>(IR, Input, Blocks, BlockCount, i, &Shared, &LB[i]);
+    ColdIR2BExportResult BR = LowerPreRAToCIR3Impl<true>(IR, Input, Blocks, BlockCount, i, &Shared, &LB[i], MaxScanId);
     if (!BR.Success) return BR;
     if (LB[i].HasVecUpwardUse) AnyVecUpwardUse = true;
     if (!Input.BlockGuestInsns.empty() && Blocks[i].GuestBlockBoundary) {

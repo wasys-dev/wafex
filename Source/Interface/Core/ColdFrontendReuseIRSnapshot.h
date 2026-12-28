@@ -158,6 +158,12 @@ struct CapturedIRListSnapshot {
   uint8_t PrecomputeRebindPolicyMask(uint64_t ExpectedEntryPC,
                                      bool AllowExact64Call,
                                      bool HasPage2 = false) noexcept;
+  // Direct IRListView overload avoiding RestoreIRListView() on cold Store (Z3 W444).
+  [[nodiscard]] static uint8_t ComputeRebindPolicyMaskFromView(
+      const FEXCore::IR::IRListView& IRView,
+      uint64_t ExpectedEntryPC,
+      bool AllowExact64Call,
+      bool HasPage2 = false) noexcept;
 
   // Restore an IRListView backed strictly by this snapshot's owned buffers.
   // Caller must ensure IsValid() is true and keep *this alive while using the view.
@@ -438,8 +444,14 @@ public:
       ColdFrontendSnapshotMeta& OutMeta,
       ReuseRejectReason& OutReason,
       const FrontendPCRebindPolicy* Policy = nullptr);
+  // Opt-in toggle to disable diff-PC indexing (rebindability analysis +
+  // ContentIndex_ + Prefix4Index_ + RawPrefix*Bloom_) for same-PC-only sessions
+  // (e.g. mode=3) so cold stores pay zero diff-PC overhead (Z3 W444).
+  void SetEnableDiffPCIndex(bool Enable) noexcept { EnableDiffPCIndex_ = Enable; }
+  [[nodiscard]] bool EnableDiffPCIndex() const noexcept { return EnableDiffPCIndex_; }
   [[nodiscard]] size_t ContentIndexTableSize() const noexcept { return ContentIndex_.size(); }
   [[nodiscard]] size_t PrefixIndexTableSize() const noexcept { return Prefix4Index_.size(); }
+  [[nodiscard]] uint64_t BloomRefreshCount() const noexcept { return BloomRefreshCount_; }
 
   size_t InvalidateAll() noexcept;
   size_t InvalidateByPC(uint64_t PC) noexcept;
@@ -508,23 +520,25 @@ public:
     if (ActiveCount_ == 0U) {
       return false;
     }
-    const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
-    return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+    const uint32_t B1 = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
+    const uint32_t B2 = ColdFrontendReuseCache::GuestPCBloomBit2(EntryPC);
+    return ((PcBloom_[B1 >> 6] >> (B1 & 63U)) & 1ULL) != 0ULL &&
+           ((PcBloom_[B2 >> 6] >> (B2 & 63U)) & 1ULL) != 0ULL;
   }
   // O(1) zero-hash PC and 4 KiB page filters (never false-negative).
   [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
     return MayContainEntryPC(EntryPC);
   }
-  // Inline O(1) mode-independent tiered pre-filter (Prefix16 / Prefix8 /
-  // Prefix4 / Short gated by ActiveLenClasses_): zero KeyView, zero allocs,
-  // never false-negative. Eliminates endbr64 / push rbp prologue collisions.
+  // Inline O(1) mode-independent tiered pre-filter (Prefix16 16K 2-bit /
+  // Prefix8 / Prefix4 / Short gated by ActiveLenClasses_): zero KeyView, zero
+  // allocs, never false-negative. Eliminates endbr64 / push rbp prologue
+  // collisions and stays unsaturated across 1024-2048-fn sets (Z3 W447).
   [[nodiscard]] bool MayContainContentPrefix(const uint8_t* Bytes, size_t Avail) const noexcept {
     if (ActiveCount_ == 0U || ActiveLenClasses_ == 0U || Bytes == nullptr || Avail == 0U) {
       return false;
     }
     if ((ActiveLenClasses_ & (1U << 3)) != 0U && Avail >= 16U) {
-      const uint32_t B = RawTierBloomBit(Bytes, 16U);
-      if (((RawPrefix16Bloom_[B >> 6] >> (B & 63U)) & 1ULL) != 0ULL) {
+      if (Bloom16KTest(RawPrefix16Bloom_, RawTierHash(Bytes, 16U))) {
         return true;
       }
     }
@@ -578,6 +592,7 @@ private:
     uint64_t Page2BytesHash {0};
     uint64_t ContentHash {0};
     uint64_t Prefix4Hash {0};
+    uint64_t RawPrefixHash {0}; // Cached raw tier prefix hash (eliminates double-hash on Store/Rebuild, Z3 W444).
     uint32_t Prefix4Bytes {0};
     uint8_t EntryByteLen {0}; // min(PostBytes, 16) for tiered blind lookup.
     uint8_t PrefixTier {0};   // 0=1..3B, 1=4..7B, 2=8..15B, 3=>=16B
@@ -593,6 +608,7 @@ private:
   void SetPageBloomForKey(const ColdFrontendReuseKey& Key) noexcept;
   [[nodiscard]] bool PageRangeMayHit(uint64_t Base, uint64_t Size) const noexcept;
   void RebuildFilters() noexcept;
+  void RefreshAllBlooms() noexcept;
   void RebuildIndex() noexcept;
   void EnsureIndexCapacity();
   void IndexInsert(uint32_t SlotIdx) noexcept;
@@ -626,25 +642,56 @@ private:
   size_t MaxSingleEntryBytes_ {ColdFrontendReuseCache::kDefaultMaxSingleEntryBytes};
   size_t TotalStorageBytes_ {0};
   bool StoreOnlyBudgetProofEligible_ {false};
-  static constexpr uint32_t RawTierBloomBit(const uint8_t* Bytes, size_t Len) noexcept {
+  static constexpr uint32_t kBloom16KWords = 256U;
+  static constexpr uint32_t kBloom16KMask = 16383U;
+  static constexpr uint64_t MixBloom16K64(uint64_t H) noexcept {
+    H ^= H >> 30;
+    H *= 0xbf58476d1ce4e5b9ULL;
+    H ^= H >> 27;
+    H *= 0x94d049bb133111ebULL;
+    H ^= H >> 31;
+    return H;
+  }
+  static constexpr void Bloom16KSet(uint64_t (&Bloom)[kBloom16KWords], uint64_t Hash) noexcept {
+    const uint64_t M = MixBloom16K64(Hash);
+    const uint32_t B1 = static_cast<uint32_t>(M & kBloom16KMask);
+    const uint32_t B2 = static_cast<uint32_t>((M >> 14) & kBloom16KMask);
+    Bloom[B1 >> 6] |= (1ULL << (B1 & 63U));
+    Bloom[B2 >> 6] |= (1ULL << (B2 & 63U));
+  }
+  [[nodiscard]] static constexpr bool Bloom16KTest(const uint64_t (&Bloom)[kBloom16KWords],
+                                                   uint64_t Hash) noexcept {
+    const uint64_t M = MixBloom16K64(Hash);
+    const uint32_t B1 = static_cast<uint32_t>(M & kBloom16KMask);
+    const uint32_t B2 = static_cast<uint32_t>((M >> 14) & kBloom16KMask);
+    return ((Bloom[B1 >> 6] >> (B1 & 63U)) & 1ULL) != 0ULL &&
+           ((Bloom[B2 >> 6] >> (B2 & 63U)) & 1ULL) != 0ULL;
+  }
+  static constexpr uint64_t RawTierHash(const uint8_t* Bytes, size_t Len) noexcept {
     uint64_t H = 0xcbf29ce484222325ULL;
     for (size_t I = 0U; I < Len; ++I) {
       H ^= static_cast<uint64_t>(Bytes[I]);
       H *= 0x100000001b3ULL;
     }
-    return static_cast<uint32_t>((H >> 52) & 4095U);
+    return H;
   }
-  uint64_t PcBloom_[64] {};          // 4096-bit PC bloom filter.
-  uint64_t PageBloom_[4] {};         // 256-bit 4 KiB page bloom filter.
-  uint64_t Prefix4Bloom_[64] {};     // 4096-bit mode-mixed tiered prefix bloom filter.
-  uint64_t RawPrefix16Bloom_[64] {}; // 4096-bit inline 16-byte prefix pre-filter.
-  uint64_t RawPrefix8Bloom_[64] {};  // 4096-bit inline 8-byte prefix pre-filter.
-  uint64_t RawPrefix4Bloom_[64] {};  // 4096-bit inline 4-byte prefix pre-filter.
+  static constexpr uint32_t RawTierBloomBit(const uint8_t* Bytes, size_t Len) noexcept {
+    return static_cast<uint32_t>((RawTierHash(Bytes, Len) >> 52) & 4095U);
+  }
+  uint64_t PcBloom_[ColdFrontendReuseCache::kPcBloomWords] {}; // 16384-bit (2 KiB) PC bloom filter.
+  uint64_t PageBloom_[4] {};                                   // 256-bit 4 KiB page bloom filter.
+  uint64_t Prefix4Bloom_[kBloom16KWords] {};                   // 16384-bit (2 KiB) mode-mixed tiered prefix bloom.
+  uint64_t RawPrefix16Bloom_[kBloom16KWords] {};               // 16384-bit (2 KiB) inline 16-byte prefix pre-filter.
+  uint64_t RawPrefix8Bloom_[64] {};                            // 4096-bit inline 8-byte prefix pre-filter.
+  uint64_t RawPrefix4Bloom_[64] {};                            // 4096-bit inline 4-byte prefix pre-filter.
   uint64_t ShortFirstByteMask_[4] {}; // 256-bit first-byte filter for 1..3B entries.
   uint32_t ShortRebindableCount_ {0};
   uint32_t TierCounts_[4] {};
   uint8_t ActiveLenClasses_ {0};     // bit 0=short, 1=P4, 2=P8, 3=P16.
   bool PageBloomSaturated_ {false};
+  bool EnableDiffPCIndex_ {true};
+  size_t EvictsSinceBloomRefresh_ {0};
+  uint64_t BloomRefreshCount_ {0};
   std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).
   std::vector<uint32_t> PcIndex_ {}; // Flat power-of-2 open-addressed EntryPC index.
   std::vector<uint32_t> ContentIndex_ {}; // Secondary (BytesHash+Span+Mode) index for PC-rebindable entries.
@@ -744,8 +791,10 @@ public:
     if (ActiveCount_ == 0U) {
       return false;
     }
-    const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
-    return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+    const uint32_t B1 = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
+    const uint32_t B2 = ColdFrontendReuseCache::GuestPCBloomBit2(EntryPC);
+    return ((PcBloom_[B1 >> 6] >> (B1 & 63U)) & 1ULL) != 0ULL &&
+           ((PcBloom_[B2 >> 6] >> (B2 & 63U)) & 1ULL) != 0ULL;
   }
   void SetMaxTotalBytes(size_t MaxBytes) noexcept { MaxTotalBytes_ = MaxBytes; }
   void SetMaxSingleEntryBytes(size_t MaxBytes) noexcept { MaxSingleEntryBytes_ = MaxBytes; }
@@ -812,7 +861,7 @@ private:
   size_t MaxTotalBytes_ {kDefaultMaxTotalBytes};
   size_t MaxSingleEntryBytes_ {kDefaultMaxSingleEntryBytes};
   size_t TotalStorageBytes_ {0};
-  uint64_t PcBloom_[64] {};
+  uint64_t PcBloom_[ColdFrontendReuseCache::kPcBloomWords] {};
   uint64_t PageBloom_[4] {};
   bool PageBloomSaturated_ {false};
   std::vector<SlotNode> Slots_ {};
