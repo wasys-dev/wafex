@@ -26,7 +26,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <elf.h>
+#include <fcntl.h>
 #include <optional>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
@@ -837,6 +840,231 @@ int main() {
     int MbStatus = 0;
     CHECK(::waitpid(MbPid, &MbStatus, 0) == MbPid);
     CHECK(WIFEXITED(MbStatus) && WEXITSTATUS(MbStatus) == 0);
+  }
+
+  // Z2 W527: Real-ELF64 (>= 200 untouched GCC functions) 10-phase linked-JIT profile (default mode=0).
+  {
+    const pid_t ElfPid = ::fork();
+    if (ElfPid == 0) {
+      struct ElfFunc {
+        std::vector<uint8_t> Bytes;
+        uint64_t BasePC {0};
+        const char* Lib {""};
+      };
+      auto LoadLib = [&](const char* LibName, const char* Path, size_t MaxFuncs, uint64_t LoadBase,
+                         std::vector<ElfFunc>& Out) {
+        const int Fd = ::open(Path, O_RDONLY);
+        if (Fd < 0) {
+          std::printf("REAL_ELF_SKIP lib=%s path=%s\n", LibName, Path);
+          return;
+        }
+        struct stat St {};
+        if (::fstat(Fd, &St) != 0 || St.st_size <= static_cast<off_t>(sizeof(Elf64_Ehdr))) {
+          ::close(Fd);
+          return;
+        }
+        const size_t FileSz = static_cast<size_t>(St.st_size);
+        std::vector<uint8_t> FileBuf(FileSz);
+        size_t Got = 0U;
+        while (Got < FileSz) {
+          const ssize_t N = ::read(Fd, FileBuf.data() + Got, FileSz - Got);
+          if (N <= 0) break;
+          Got += static_cast<size_t>(N);
+        }
+        ::close(Fd);
+        if (Got != FileSz) return;
+
+        const auto* Eh = reinterpret_cast<const Elf64_Ehdr*>(FileBuf.data());
+        if (std::memcmp(Eh->e_ident, ELFMAG, SELFMAG) != 0 ||
+            Eh->e_ident[EI_CLASS] != ELFCLASS64 ||
+            Eh->e_type != ET_DYN || Eh->e_machine != EM_X86_64) {
+          return;
+        }
+        uint64_t RxFileOff = 0, RxFileSz = 0, RxVAddr = 0;
+        for (uint16_t I = 0; I < Eh->e_phnum; ++I) {
+          const auto* Ph = reinterpret_cast<const Elf64_Phdr*>(
+              FileBuf.data() + Eh->e_phoff + static_cast<size_t>(I) * Eh->e_phentsize);
+          if (Ph->p_type == PT_LOAD && (Ph->p_flags & PF_X) != 0 && Ph->p_filesz > RxFileSz) {
+            RxFileOff = Ph->p_offset;
+            RxFileSz = Ph->p_filesz;
+            RxVAddr = Ph->p_vaddr;
+          }
+        }
+        if (RxFileSz == 0 || RxFileOff + RxFileSz > FileSz) return;
+
+        std::vector<std::pair<uint64_t, uint64_t>> Syms;
+        for (uint16_t S = 0; S < Eh->e_shnum; ++S) {
+          const auto* Sh = reinterpret_cast<const Elf64_Shdr*>(
+              FileBuf.data() + Eh->e_shoff + static_cast<size_t>(S) * Eh->e_shentsize);
+          if ((Sh->sh_type != SHT_SYMTAB && Sh->sh_type != SHT_DYNSYM) ||
+              Sh->sh_entsize < sizeof(Elf64_Sym) || Sh->sh_offset + Sh->sh_size > FileSz) {
+            continue;
+          }
+          const size_t Cnt = static_cast<size_t>(Sh->sh_size / Sh->sh_entsize);
+          for (size_t K = 0; K < Cnt; ++K) {
+            const auto* Sym = reinterpret_cast<const Elf64_Sym*>(
+                FileBuf.data() + Sh->sh_offset + K * Sh->sh_entsize);
+            if (ELF64_ST_TYPE(Sym->st_info) != STT_FUNC || Sym->st_shndx == SHN_UNDEF ||
+                Sym->st_size < 16ULL) {
+              continue;
+            }
+            if (Sym->st_value >= RxVAddr && (Sym->st_value - RxVAddr) < RxFileSz) {
+              Syms.emplace_back(Sym->st_value, Sym->st_size);
+            }
+          }
+        }
+        for (size_t I = 0; I < Syms.size(); ++I) {
+          for (size_t J = I + 1; J < Syms.size(); ++J) {
+            if (Syms[J].first < Syms[I].first) std::swap(Syms[I], Syms[J]);
+          }
+        }
+        uint64_t Prev = ~0ULL;
+        size_t Added = 0;
+        for (const auto& [Va, Sz] : Syms) {
+          if (Va == Prev) continue;
+          Prev = Va;
+          const uint64_t Off = RxFileOff + (Va - RxVAddr);
+          const uint64_t Rem = RxFileSz - (Va - RxVAddr);
+          const size_t CopyLen = static_cast<size_t>(std::min<uint64_t>(Rem, 4096ULL));
+          if (CopyLen < 16U || Off + CopyLen > FileSz) continue;
+          ElfFunc F;
+          F.Bytes.assign(FileBuf.data() + Off, FileBuf.data() + Off + CopyLen);
+          F.BasePC = LoadBase + (Va - RxVAddr);
+          F.Lib = LibName;
+          Out.push_back(std::move(F));
+          if (++Added >= MaxFuncs) break;
+        }
+        std::printf("REAL_ELF_LOADED lib=%s count=%zu\n", LibName, Added);
+      };
+
+      std::vector<ElfFunc> Funcs;
+      LoadLib("libz", "/lib/x86_64-linux-gnu/libz.so.1", 80U, 0x71000000ULL, Funcs);
+      LoadLib("libzstd", "/lib/x86_64-linux-gnu/libzstd.so.1", 100U, 0x72000000ULL, Funcs);
+      LoadLib("libc", "/lib/x86_64-linux-gnu/libc.so.6", 100U, 0x73000000ULL, Funcs);
+      CHECK(Funcs.size() >= 200U);
+
+      Compiler.SetColdFrontendReuseSession(nullptr);
+      Compiler.SetColdFrontendReuseCache(nullptr);
+      Compiler.SetPreRACir3Mode({false, false, false, false});
+
+      auto FnvMix = [](uint64_t H, const std::vector<uint8_t>& Bytes) -> uint64_t {
+        for (uint8_t B : Bytes) {
+          H ^= B;
+          H *= 1099511628211ULL;
+        }
+        H ^= static_cast<uint64_t>(Bytes.size());
+        H *= 1099511628211ULL;
+        return H;
+      };
+
+      auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) {
+        // Warmup pass (also counts ok functions and checks determinism).
+        std::vector<size_t> OkIdx;
+        std::vector<uint64_t> WarmHashes;
+        OkIdx.reserve(Funcs.size());
+        WarmHashes.reserve(Funcs.size());
+        for (size_t I = 0; I < Funcs.size(); ++I) {
+          const auto& F = Funcs[I];
+          const auto R = Compiler.CompileRegion(
+              FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
+              MaxInsns, false, 4, /*EnableTailChaining=*/true, {},
+              Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, EnableMB);
+          if (R.Success && R.DecodedInstructions > 0u && !R.WasmModuleBytes.empty()) {
+            OkIdx.push_back(I);
+            WarmHashes.push_back(FnvMix(1469598103934665603ULL, R.WasmModuleBytes));
+          }
+        }
+        CHECK(OkIdx.size() >= 200U);
+
+        FEXCore::CPU::CompilePhaseProfile P {};
+        FEXCore::CPU::SetCompilePhaseProfile(&P);
+        uint64_t Digest = 1469598103934665603ULL;
+        size_t Exact = 0;
+        size_t TotalWasmBytes = 0;
+        uint64_t TotalInsns = 0;
+        const uint64_t W0 = FEXCore::CPU::PhaseProfileNowNs();
+        for (int Iter = 0; Iter < Iters; ++Iter) {
+          for (size_t K = 0; K < OkIdx.size(); ++K) {
+            const auto& F = Funcs[OkIdx[K]];
+            const auto R = Compiler.CompileRegion(
+                FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
+                MaxInsns, false, 4, /*EnableTailChaining=*/true, {},
+                Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, EnableMB);
+            if (R.Success && !R.WasmModuleBytes.empty()) {
+              const uint64_t H = FnvMix(1469598103934665603ULL, R.WasmModuleBytes);
+              if (Iter == 0) {
+                if (H == WarmHashes[K]) ++Exact;
+                Digest ^= H + 0x9e3779b97f4a7c15ULL + (Digest << 6) + (Digest >> 2);
+                TotalWasmBytes += R.WasmModuleBytes.size();
+                TotalInsns += R.DecodedInstructions;
+              }
+            }
+          }
+        }
+        P.TotalNs = FEXCore::CPU::PhaseProfileNowNs() - W0;
+        FEXCore::CPU::SetCompilePhaseProfile(nullptr);
+
+        const double T = static_cast<double>(P.TotalNs);
+        const uint64_t WP = P.PassX87Ns + P.PassVecNs + P.PassMemEffNs + P.PassSMCNs +
+                            P.PassLocalCtxNs + P.PassDeadFlagALUNs + P.PassAlgNs +
+                            P.PassFlagSelNs + P.PassCtxAccNs;
+        const uint64_t EmitParts = P.IrEmitOpLoopNs + P.IrEmitEpilogueNs +
+                                   P.IrEmitHelpersNs + P.IrEmitFinishNs;
+        const uint64_t BlkHdr = P.IrEmitLoopNs > EmitParts ? (P.IrEmitLoopNs - EmitParts) : 0;
+        const uint64_t NCalls = static_cast<uint64_t>(OkIdx.size()) * static_cast<uint64_t>(Iters);
+        std::printf(
+            "REAL_ELF_PROFILE tag=%s funcs=%zu exact=%zu/%zu iters=%d calls=%llu insns=%llu wasm_b=%zu "
+            "total_ms=%.2f avg_us=%.2f digest=%016llx\n",
+            Tag, OkIdx.size(), Exact, OkIdx.size(), Iters, (unsigned long long)NCalls,
+            (unsigned long long)TotalInsns, TotalWasmBytes, T / 1e6, (T / 1e3) / NCalls,
+            (unsigned long long)Digest);
+        std::printf(
+            "REAL_ELF_PHASES tag=%s setup=%.2f(%.1f%%) pre_ra=%.2f(%.1f%%) wasm_passes=%.2f(%.1f%%) "
+            "ra_post=%.2f(%.1f%%) post_chk=%.2f(%.1f%%) ir_setup=%.2f(%.1f%%) ir_blkpre=%.2f(%.1f%%) "
+            "ir_emit=%.2f(%.1f%%) finalize=%.2f(%.1f%%)\n",
+            Tag,
+            P.SetupNs / 1e6, 100.0 * P.SetupNs / T,
+            P.BeforePreRAHookNs / 1e6, 100.0 * P.BeforePreRAHookNs / T,
+            WP / 1e6, 100.0 * WP / T,
+            P.AfterPreRAHookNs / 1e6, 100.0 * P.AfterPreRAHookNs / T,
+            P.PostIRChecksNs / 1e6, 100.0 * P.PostIRChecksNs / T,
+            P.IrSetupAndScanNs / 1e6, 100.0 * P.IrSetupAndScanNs / T,
+            P.IrBlockPrePassNs / 1e6, 100.0 * P.IrBlockPrePassNs / T,
+            P.IrEmitLoopNs / 1e6, 100.0 * P.IrEmitLoopNs / T,
+            P.FinalizeNs / 1e6, 100.0 * P.FinalizeNs / T);
+        std::printf(
+            "REAL_ELF_IR_PRE tag=%s blocks_reorder=%.2f allops_scan=%.2f cfg_scc_locals=%.2f "
+            "mru_plans=%.2f(fn_pro=%.2f fn_ctor=%.2f defuse=%.2f budget=%.2f restore=%.2f "
+            "flagslive=%.2f defcond=%.2f tempgpr=%.2f) deadflag_rmw=%.2f liveafter_ext=%.2f\n",
+            Tag,
+            P.IrBlocksReorderNs / 1e6, P.IrAllOpsScanNs / 1e6, P.IrCfgSccLocalsNs / 1e6,
+            P.IrMruPlansNs / 1e6, P.IrFnCtorPrologueNs / 1e6, P.IrFnCtorOnlyNs / 1e6,
+            P.IrDefUseNs / 1e6, P.IrBudgetEmitNs / 1e6, P.IrRestoreRestNs / 1e6,
+            P.IrFlagsLiveNs / 1e6, P.IrDefCondTablesNs / 1e6, P.IrTempGprLiveNs / 1e6,
+            P.IrDeadFlagRmwNs / 1e6, P.IrLiveAfterExtNs / 1e6);
+        std::printf(
+            "REAL_ELF_IR_EMIT tag=%s blk_hdr=%.2f op_loop=%.2f epilogue=%.2f helpers=%.2f finish=%.2f\n",
+            Tag, BlkHdr / 1e6, P.IrEmitOpLoopNs / 1e6, P.IrEmitEpilogueNs / 1e6,
+            P.IrEmitHelpersNs / 1e6, P.IrEmitFinishNs / 1e6);
+        std::printf(
+            "REAL_ELF_PASSES tag=%s x87=%.2f vec=%.2f memeff=%.2f smc=%.2f localctx=%.2f "
+            "deadflagalu=%.2f alg=%.2f flagsel=%.2f ctxacc=%.2f\n",
+            Tag,
+            P.PassX87Ns / 1e6, P.PassVecNs / 1e6, P.PassMemEffNs / 1e6, P.PassSMCNs / 1e6,
+            P.PassLocalCtxNs / 1e6, P.PassDeadFlagALUNs / 1e6, P.PassAlgNs / 1e6,
+            P.PassFlagSelNs / 1e6, P.PassCtxAccNs / 1e6);
+        CHECK(Exact == OkIdx.size());
+      };
+
+      RunProfile("SB32", 32u, false, 5);
+      RunProfile("MB64", 64u, true, 5);
+      std::fflush(stdout);
+      ::_exit(0);
+    }
+    CHECK(ElfPid > 0);
+    int ElfStatus = 0;
+    CHECK(::waitpid(ElfPid, &ElfStatus, 0) == ElfPid);
+    CHECK(WIFEXITED(ElfStatus) && WEXITSTATUS(ElfStatus) == 0);
   }
 
   std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1 common_frontend=1 budget_32_to_64=1");
