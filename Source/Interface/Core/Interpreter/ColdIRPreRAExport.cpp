@@ -665,6 +665,178 @@ struct PendingPreAddPop {
   size_t LoadRecIdx = 0u;
 };
 
+static inline bool IsFusableGprProducerCir3(Cir3Op Op) noexcept {
+  switch (Op) {
+  case Cir3Op::Const: case Cir3Op::Copy: case Cir3Op::Add: case Cir3Op::Sub:
+  case Cir3Op::And: case Cir3Op::Or: case Cir3Op::Xor: case Cir3Op::Shl:
+  case Cir3Op::Shr: case Cir3Op::Sar: case Cir3Op::Not: case Cir3Op::Load:
+  case Cir3Op::LoadScaled: case Cir3Op::LoadTls: case Cir3Op::Select:
+  case Cir3Op::Ctz: case Cir3Op::Clz: case Cir3Op::Bfe: case Cir3Op::Bfi:
+  case Cir3Op::Mul: case Cir3Op::Ror: case Cir3Op::Rev: case Cir3Op::SelectCc:
+  case Cir3Op::AdcSbb: case Cir3Op::Mulh: case Cir3Op::BitCount:
+  case Cir3Op::LoadCtxField: case Cir3Op::Extr: case Cir3Op::Bswap:
+  case Cir3Op::VecToGpr: case Cir3Op::VecExtractElem: case Cir3Op::VecPmovmskb:
+  case Cir3Op::Crc32:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static inline bool IsFusableVecProducerCir3(const Cir3Record& R) noexcept {
+  const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::VecAluExt && (R.FlagsMode == 90u || R.FlagsMode == 91u)) return false;
+  switch (Op) {
+  case Cir3Op::VecLoad: case Cir3Op::VecMov: case Cir3Op::VecXor: case Cir3Op::VecAnd:
+  case Cir3Op::VecOr: case Cir3Op::VecFromGpr: case Cir3Op::VecZipLo: case Cir3Op::VecZipHi:
+  case Cir3Op::VecInsertElem: case Cir3Op::VecCmpEqB: case Cir3Op::VecAddI:
+  case Cir3Op::VecSubI: case Cir3Op::VecAluExt: case Cir3Op::VecShiftI:
+  case Cir3Op::VecExtr: case Cir3Op::VecBsl: case Cir3Op::VecElem:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static inline bool IsFaultingOrSideEffectOpCir3(Cir3Op Op) noexcept {
+  switch (Op) {
+  case Cir3Op::Load: case Cir3Op::Store: case Cir3Op::LoadScaled: case Cir3Op::StoreScaled:
+  case Cir3Op::LoadTls: case Cir3Op::VecLoad: case Cir3Op::VecStore: case Cir3Op::CheckAlign:
+  case Cir3Op::DivRem: case Cir3Op::AtomicRmw: case Cir3Op::Cas: case Cir3Op::CasPair:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static inline bool RecWritesGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexcept {
+  const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd ||
+      Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecFromGpr ||
+      Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi || Op == Cir3Op::VecInsertElem ||
+      Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecAluExt ||
+      Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr || Op == Cir3Op::VecBsl ||
+      Op == Cir3Op::VecElem || Op == Cir3Op::VecLoad || Op == Cir3Op::VecStore ||
+      Op == Cir3Op::Store || Op == Cir3Op::StoreScaled || Op == Cir3Op::StoreNzcv ||
+      Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf || Op == Cir3Op::StoreDf ||
+      Op == Cir3Op::CarryInvert || Op == Cir3Op::RmifNzcv || Op == Cir3Op::ShiftFlags ||
+      Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::CheckAlign) {
+    return false;
+  }
+  if (Op == Cir3Op::CasPair) {
+    return R.FlagsMode == 1u && (R.Dst == Slot || R.Src2 == Slot);
+  }
+  return R.Dst == Slot;
+}
+
+static inline bool RecReadsGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexcept {
+  const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::CasPair) {
+    if (R.FlagsMode == 0u) return R.Src == Slot || R.Src2 == Slot;
+    return R.Src == Slot || ((R.Reserved >> 8) & 0x3fu) == Slot || (R.Reserved & 0x3fu) == Slot;
+  }
+  if (Op == Cir3Op::Const || Op == Cir3Op::LoadNzcv || Op == Cir3Op::LoadPf ||
+      Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::CarryInvert ||
+      Op == Cir3Op::StoreDf || Op == Cir3Op::VecMov || Op == Cir3Op::VecXor ||
+      Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB ||
+      Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi || Op == Cir3Op::VecAddI ||
+      Op == Cir3Op::VecSubI || Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr ||
+      Op == Cir3Op::VecBsl || Op == Cir3Op::VecElem || Op == Cir3Op::VecToGpr ||
+      Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
+    return false;
+  }
+  if (Op == Cir3Op::VecAluExt) {
+    if (R.FlagsMode == 6u) return R.Src == Slot;
+    if (R.FlagsMode == 69u) return R.Src == Slot || R.Src2 == Slot;
+    return false;
+  }
+  if (Op == Cir3Op::VecInsertElem) return R.Src2 == Slot;
+  if (Op == Cir3Op::VecFromGpr) return R.Src == Slot;
+  if (Op == Cir3Op::LoadTls) return false;
+  if (R.Src == Slot) return true;
+  const bool ImmMode = (R.FlagsMode & kCir3FlagImmMode) != 0u;
+  if (!ImmMode && Op != Cir3Op::Copy && Op != Cir3Op::Not && Op != Cir3Op::Ctz &&
+      Op != Cir3Op::Clz && Op != Cir3Op::Rev && Op != Cir3Op::Bswap &&
+      Op != Cir3Op::BitCount && Op != Cir3Op::Bfe && Op != Cir3Op::StoreNzcv &&
+      Op != Cir3Op::StorePf && Op != Cir3Op::StoreAf && Op != Cir3Op::Load &&
+      Op != Cir3Op::RmifNzcv && !(Op == Cir3Op::AtomicRmw && (R.FlagsMode >> 4) == 7u) &&
+      R.Src2 == Slot) {
+    return true;
+  }
+  if (Op == Cir3Op::Store && R.Src2 == Slot) return true;
+  if (Op == Cir3Op::LoadScaled && R.Src2 == Slot) return true;
+  if (Op == Cir3Op::StoreScaled && (R.Src2 == Slot || R.Dst == Slot)) return true;
+  if (Op == Cir3Op::Cas && R.Reserved == Slot) return true;
+  if (Op == Cir3Op::DivRem && (R.FlagsMode & 0x80u) != 0u && R.Reserved == Slot) return true;
+  return false;
+}
+
+static inline bool RecWritesVecSlotCir3(const Cir3Record& R, uint8_t Slot) noexcept {
+  const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::VecLoad || Op == Cir3Op::VecMov || Op == Cir3Op::VecXor ||
+      Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr || Op == Cir3Op::VecFromGpr ||
+      Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi || Op == Cir3Op::VecInsertElem ||
+      Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI ||
+      Op == Cir3Op::VecAluExt || Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr ||
+      Op == Cir3Op::VecBsl || Op == Cir3Op::VecElem) {
+    return R.Dst == Slot;
+  }
+  return false;
+}
+
+static inline bool RecReadsVecSlotCir3(const Cir3Record& R, uint8_t Slot) noexcept {
+  const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::VecStore) return R.Src2 == Slot;
+  if (Op == Cir3Op::VecMov || Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem ||
+      Op == Cir3Op::VecPmovmskb || Op == Cir3Op::VecInsertElem) {
+    return R.Src == Slot;
+  }
+  if (Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr ||
+      Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi ||
+      Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecShiftI ||
+      Op == Cir3Op::VecExtr || Op == Cir3Op::VecElem) {
+    if (R.Src == Slot) return true;
+    if (Op != Cir3Op::VecElem && R.Src2 == Slot) return true;
+    if (Op == Cir3Op::VecElem && R.FlagsMode != 0u && R.Src2 == Slot) return true;
+    return false;
+  }
+  if (Op == Cir3Op::VecBsl) return R.Src == Slot || R.Src2 == Slot || R.Reserved == Slot;
+  if (Op == Cir3Op::VecAluExt) {
+    if (R.FlagsMode == 6u || R.FlagsMode == 69u || R.FlagsMode == 90u || R.FlagsMode == 91u) return false;
+    if (R.Src == Slot) return true;
+    if (R.FlagsMode != 5u && R.FlagsMode != 9u && R.FlagsMode != 10u &&
+        !(R.FlagsMode >= 12u && R.FlagsMode <= 14u) &&
+        !(R.FlagsMode >= 38u && R.FlagsMode <= 43u) &&
+        R.FlagsMode != 50u && !(R.FlagsMode >= 54u && R.FlagsMode <= 57u) &&
+        R.FlagsMode != 59u && R.FlagsMode != 64u && R.FlagsMode != 86u) {
+      return R.Src2 == Slot;
+    }
+    return false;
+  }
+  return false;
+}
+
+static inline bool IsZeroExt32ProducerCir3(const Cir3Record& R) noexcept {
+  const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+  if (Op == Cir3Op::Crc32 && R.FlagsMode == 0u) return true;
+  if ((R.FlagsMode & kCir3FlagSignExtend) != 0u) return false;
+  if (Op == Cir3Op::VecExtractElem && (R.Width == 1u || R.Width == 2u || R.Width == 4u)) return true;
+  if (R.Width != 4u) return false;
+  switch (Op) {
+  case Cir3Op::Const: case Cir3Op::Copy: case Cir3Op::Add: case Cir3Op::Sub:
+  case Cir3Op::And: case Cir3Op::Or: case Cir3Op::Xor: case Cir3Op::Shl:
+  case Cir3Op::Shr: case Cir3Op::Sar: case Cir3Op::Not: case Cir3Op::Mul:
+  case Cir3Op::Ror: case Cir3Op::Ctz: case Cir3Op::Clz: case Cir3Op::BitCount:
+  case Cir3Op::Bswap: case Cir3Op::Rev: case Cir3Op::Extr: case Cir3Op::Mulh:
+  case Cir3Op::Select: case Cir3Op::AdcSbb: case Cir3Op::Load:
+  case Cir3Op::LoadScaled: case Cir3Op::LoadTls: case Cir3Op::Bfe:
+  case Cir3Op::VecToGpr: case Cir3Op::VecPmovmskb: case Cir3Op::Crc32:
+    return true;
+  default:
+    return false;
+  }
+}
+
 } // namespace
 
 template<bool AllowMultiBlock>
@@ -1436,149 +1608,26 @@ template<bool AllowMultiBlock>
            LU > 0u && LU < EffFirstVecWrite[Xmm];
   };
   auto IsFusableGprProducer = [](Cir3Op Op) noexcept -> bool {
-    switch (Op) {
-    case Cir3Op::Const: case Cir3Op::Copy: case Cir3Op::Add: case Cir3Op::Sub:
-    case Cir3Op::And: case Cir3Op::Or: case Cir3Op::Xor: case Cir3Op::Shl:
-    case Cir3Op::Shr: case Cir3Op::Sar: case Cir3Op::Not: case Cir3Op::Load:
-    case Cir3Op::LoadScaled: case Cir3Op::LoadTls: case Cir3Op::Select:
-    case Cir3Op::Ctz: case Cir3Op::Clz: case Cir3Op::Bfe: case Cir3Op::Bfi:
-    case Cir3Op::Mul: case Cir3Op::Ror: case Cir3Op::Rev: case Cir3Op::SelectCc:
-    case Cir3Op::AdcSbb: case Cir3Op::Mulh: case Cir3Op::BitCount:
-    case Cir3Op::LoadCtxField: case Cir3Op::Extr: case Cir3Op::Bswap:
-    case Cir3Op::VecToGpr: case Cir3Op::VecExtractElem: case Cir3Op::VecPmovmskb:
-    case Cir3Op::Crc32:
-      return true;
-    default:
-      return false;
-    }
+    return IsFusableGprProducerCir3(Op);
   };
   auto IsFusableVecProducer = [](const Cir3Record& R) noexcept -> bool {
-    const Cir3Op Op = static_cast<Cir3Op>(R.Op);
-    if (Op == Cir3Op::VecAluExt && (R.FlagsMode == 90u || R.FlagsMode == 91u)) return false;
-    switch (Op) {
-    case Cir3Op::VecLoad: case Cir3Op::VecMov: case Cir3Op::VecXor: case Cir3Op::VecAnd:
-    case Cir3Op::VecOr: case Cir3Op::VecFromGpr: case Cir3Op::VecZipLo: case Cir3Op::VecZipHi:
-    case Cir3Op::VecInsertElem: case Cir3Op::VecCmpEqB: case Cir3Op::VecAddI:
-    case Cir3Op::VecSubI: case Cir3Op::VecAluExt: case Cir3Op::VecShiftI:
-    case Cir3Op::VecExtr: case Cir3Op::VecBsl: case Cir3Op::VecElem:
-      return true;
-    default:
-      return false;
-    }
+    return IsFusableVecProducerCir3(R);
   };
   uint16_t CurOpIdx = 0u;
   auto IsFaultingOrSideEffectOp = [](Cir3Op Op) noexcept -> bool {
-    switch (Op) {
-    case Cir3Op::Load: case Cir3Op::Store: case Cir3Op::LoadScaled: case Cir3Op::StoreScaled:
-    case Cir3Op::LoadTls: case Cir3Op::VecLoad: case Cir3Op::VecStore: case Cir3Op::CheckAlign:
-    case Cir3Op::DivRem: case Cir3Op::AtomicRmw: case Cir3Op::Cas: case Cir3Op::CasPair:
-      return true;
-    default:
-      return false;
-    }
+    return IsFaultingOrSideEffectOpCir3(Op);
   };
   auto RecWritesGprSlot = [](const Cir3Record& R, uint8_t Slot) noexcept -> bool {
-    const Cir3Op Op = static_cast<Cir3Op>(R.Op);
-    if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd ||
-        Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecFromGpr ||
-        Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi || Op == Cir3Op::VecInsertElem ||
-        Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecAluExt ||
-        Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr || Op == Cir3Op::VecBsl ||
-        Op == Cir3Op::VecElem || Op == Cir3Op::VecLoad || Op == Cir3Op::VecStore ||
-        Op == Cir3Op::Store || Op == Cir3Op::StoreScaled || Op == Cir3Op::StoreNzcv ||
-        Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf || Op == Cir3Op::StoreDf ||
-        Op == Cir3Op::CarryInvert || Op == Cir3Op::RmifNzcv || Op == Cir3Op::ShiftFlags ||
-        Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::CheckAlign) {
-      return false;
-    }
-    if (Op == Cir3Op::CasPair) {
-      return R.FlagsMode == 1u && (R.Dst == Slot || R.Src2 == Slot);
-    }
-    return R.Dst == Slot;
+    return RecWritesGprSlotCir3(R, Slot);
   };
   auto RecReadsGprSlot = [](const Cir3Record& R, uint8_t Slot) noexcept -> bool {
-    const Cir3Op Op = static_cast<Cir3Op>(R.Op);
-    if (Op == Cir3Op::CasPair) {
-      if (R.FlagsMode == 0u) return R.Src == Slot || R.Src2 == Slot;
-      return R.Src == Slot || ((R.Reserved >> 8) & 0x3fu) == Slot || (R.Reserved & 0x3fu) == Slot;
-    }
-    if (Op == Cir3Op::Const || Op == Cir3Op::LoadNzcv || Op == Cir3Op::LoadPf ||
-        Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::CarryInvert ||
-        Op == Cir3Op::StoreDf || Op == Cir3Op::VecMov || Op == Cir3Op::VecXor ||
-        Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB ||
-        Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi || Op == Cir3Op::VecAddI ||
-        Op == Cir3Op::VecSubI || Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr ||
-        Op == Cir3Op::VecBsl || Op == Cir3Op::VecElem || Op == Cir3Op::VecToGpr ||
-        Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
-      return false;
-    }
-    if (Op == Cir3Op::VecAluExt) {
-      if (R.FlagsMode == 6u) return R.Src == Slot;
-      if (R.FlagsMode == 69u) return R.Src == Slot || R.Src2 == Slot;
-      return false;
-    }
-    if (Op == Cir3Op::VecInsertElem) return R.Src2 == Slot;
-    if (Op == Cir3Op::VecFromGpr) return R.Src == Slot;
-    if (Op == Cir3Op::LoadTls) return false;
-    if (R.Src == Slot) return true;
-    const bool ImmMode = (R.FlagsMode & kCir3FlagImmMode) != 0u;
-    if (!ImmMode && Op != Cir3Op::Copy && Op != Cir3Op::Not && Op != Cir3Op::Ctz &&
-        Op != Cir3Op::Clz && Op != Cir3Op::Rev && Op != Cir3Op::Bswap &&
-        Op != Cir3Op::BitCount && Op != Cir3Op::Bfe && Op != Cir3Op::StoreNzcv &&
-        Op != Cir3Op::StorePf && Op != Cir3Op::StoreAf && Op != Cir3Op::Load &&
-        Op != Cir3Op::RmifNzcv && !(Op == Cir3Op::AtomicRmw && (R.FlagsMode >> 4) == 7u) &&
-        R.Src2 == Slot) {
-      return true;
-    }
-    if (Op == Cir3Op::Store && R.Src2 == Slot) return true;
-    if (Op == Cir3Op::LoadScaled && R.Src2 == Slot) return true;
-    if (Op == Cir3Op::StoreScaled && (R.Src2 == Slot || R.Dst == Slot)) return true;
-    if (Op == Cir3Op::Cas && R.Reserved == Slot) return true;
-    if (Op == Cir3Op::DivRem && (R.FlagsMode & 0x80u) != 0u && R.Reserved == Slot) return true;
-    return false;
+    return RecReadsGprSlotCir3(R, Slot);
   };
   auto RecWritesVecSlot = [](const Cir3Record& R, uint8_t Slot) noexcept -> bool {
-    const Cir3Op Op = static_cast<Cir3Op>(R.Op);
-    if (Op == Cir3Op::VecLoad || Op == Cir3Op::VecMov || Op == Cir3Op::VecXor ||
-        Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr || Op == Cir3Op::VecFromGpr ||
-        Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi || Op == Cir3Op::VecInsertElem ||
-        Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI ||
-        Op == Cir3Op::VecAluExt || Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr ||
-        Op == Cir3Op::VecBsl || Op == Cir3Op::VecElem) {
-      return R.Dst == Slot;
-    }
-    return false;
+    return RecWritesVecSlotCir3(R, Slot);
   };
   auto RecReadsVecSlot = [](const Cir3Record& R, uint8_t Slot) noexcept -> bool {
-    const Cir3Op Op = static_cast<Cir3Op>(R.Op);
-    if (Op == Cir3Op::VecStore) return R.Src2 == Slot;
-    if (Op == Cir3Op::VecMov || Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem ||
-        Op == Cir3Op::VecPmovmskb || Op == Cir3Op::VecInsertElem) {
-      return R.Src == Slot;
-    }
-    if (Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr ||
-        Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi ||
-        Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecShiftI ||
-        Op == Cir3Op::VecExtr || Op == Cir3Op::VecElem) {
-      if (R.Src == Slot) return true;
-      if (Op != Cir3Op::VecElem && R.Src2 == Slot) return true;
-      if (Op == Cir3Op::VecElem && R.FlagsMode != 0u && R.Src2 == Slot) return true;
-      return false;
-    }
-    if (Op == Cir3Op::VecBsl) return R.Src == Slot || R.Src2 == Slot || R.Reserved == Slot;
-    if (Op == Cir3Op::VecAluExt) {
-      if (R.FlagsMode == 6u || R.FlagsMode == 69u || R.FlagsMode == 90u || R.FlagsMode == 91u) return false;
-      if (R.Src == Slot) return true;
-      if (R.FlagsMode != 5u && R.FlagsMode != 9u && R.FlagsMode != 10u &&
-          !(R.FlagsMode >= 12u && R.FlagsMode <= 14u) &&
-          !(R.FlagsMode >= 38u && R.FlagsMode <= 43u) &&
-          R.FlagsMode != 50u && !(R.FlagsMode >= 54u && R.FlagsMode <= 57u) &&
-          R.FlagsMode != 59u && R.FlagsMode != 64u && R.FlagsMode != 86u) {
-        return R.Src2 == Slot;
-      }
-      return false;
-    }
-    return false;
+    return RecReadsVecSlotCir3(R, Slot);
   };
   auto TryFuseVecStore = [&](uint8_t ArchDst, FEXCore::IR::OrderedNodeWrapper Val) noexcept -> bool {
     const auto Src = ResolveVecSlot(Val);
@@ -1614,24 +1663,7 @@ template<bool AllowMultiBlock>
     return false;
   };
   auto IsZeroExt32Producer = [](const Cir3Record& R) noexcept -> bool {
-    const Cir3Op Op = static_cast<Cir3Op>(R.Op);
-    if (Op == Cir3Op::Crc32 && R.FlagsMode == 0u) return true;
-    if ((R.FlagsMode & kCir3FlagSignExtend) != 0u) return false;
-    if (Op == Cir3Op::VecExtractElem && (R.Width == 1u || R.Width == 2u || R.Width == 4u)) return true;
-    if (R.Width != 4u) return false;
-    switch (Op) {
-    case Cir3Op::Const: case Cir3Op::Copy: case Cir3Op::Add: case Cir3Op::Sub:
-    case Cir3Op::And: case Cir3Op::Or: case Cir3Op::Xor: case Cir3Op::Shl:
-    case Cir3Op::Shr: case Cir3Op::Sar: case Cir3Op::Not: case Cir3Op::Mul:
-    case Cir3Op::Ror: case Cir3Op::Ctz: case Cir3Op::Clz: case Cir3Op::BitCount:
-    case Cir3Op::Bswap: case Cir3Op::Rev: case Cir3Op::Extr: case Cir3Op::Mulh:
-    case Cir3Op::Select: case Cir3Op::AdcSbb: case Cir3Op::Load:
-    case Cir3Op::LoadScaled: case Cir3Op::LoadTls: case Cir3Op::Bfe:
-    case Cir3Op::VecToGpr: case Cir3Op::VecPmovmskb: case Cir3Op::Crc32:
-      return true;
-    default:
-      return false;
-    }
+    return IsZeroExt32ProducerCir3(R);
   };
   auto TryFuseGprStore = [&](uint8_t ArchDst, uint8_t W, FEXCore::IR::OrderedNodeWrapper Val) noexcept -> bool {
     const auto Src = ResolveSsaSlot(Val);
@@ -6953,7 +6985,11 @@ template<bool AllowMultiBlock>
 
   // Stack-only Pass 2: forward full-width Copy/VecMov + safe 32-bit Copy alias propagation
   // (also records reverse temp->arch alias on Copy(8, ArchDst, TempSrc) so dead temp coalesces).
-  if constexpr (!AllowMultiBlock) if (AnyCopyOrVecMov && Records.Count > 1u) {
+  // For CIR4 blocks, runs strictly block-local starting empty and excluding trailing kCir4EdgeTempPred.
+  const size_t PassEnd2 = (AllowMultiBlock && (EdgeFlags & kCir4EdgeTempPred) != 0u && Records.Count > 0u)
+                              ? (Records.Count - 1u)
+                              : Records.Count;
+  if (AnyCopyOrVecMov && PassEnd2 > 1u) {
     uint64_t GprAliasValid = 0ULL;
     uint8_t GprAliasOf[64u];
     uint64_t GprAlias32Valid = 0ULL;
@@ -7013,7 +7049,7 @@ template<bool AllowMultiBlock>
         return false;
       }
     };
-    for (size_t i = 0u; i < Records.Count; ++i) {
+    for (size_t i = 0u; i < PassEnd2; ++i) {
       Cir3Record& R = Records.Data[i];
       const Cir3Op Op = static_cast<Cir3Op>(R.Op);
       if ((GprAliasValid | GprAlias32Valid | static_cast<uint64_t>(VecAliasValid)) == 0ULL &&
@@ -7759,25 +7795,259 @@ template<bool AllowMultiBlock>
       }
     };
 
+    // Compute Vec temp (slots 16..23) LocalDef/UpwardUse masks for sound CIR4 Pass 3 Vec coalescing.
+    uint8_t VecLocalDef[kCir4MaxBlocks]{};
+    uint8_t VecUpwardUse[kCir4MaxBlocks]{};
+    bool AnyVecTempInRegion = false;
+    auto StepLivenessVec = [](const Cir3Record& R, uint8_t& Live, bool KillDef, bool MarkUse) noexcept {
+      const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+      auto UseV = [&](uint8_t S) noexcept {
+        if (MarkUse && S >= kCir3VecTempBase && S < kCir3VecSlots) {
+          Live |= static_cast<uint8_t>(1u << (S - kCir3VecTempBase));
+        }
+      };
+      auto DefV = [&](uint8_t S) noexcept {
+        if (KillDef && S >= kCir3VecTempBase && S < kCir3VecSlots) {
+          Live &= static_cast<uint8_t>(~(1u << (S - kCir3VecTempBase)));
+        }
+      };
+      if (Op == Cir3Op::VecAluExt && R.FlagsMode == 91u) { DefV(R.Dst); UseV(R.Dst); return; }
+      if (Op == Cir3Op::VecAluExt && R.FlagsMode == 90u) { DefV(R.Dst); return; }
+      if (Op == Cir3Op::VecAluExt && (R.FlagsMode == 6u || R.FlagsMode == 69u)) { DefV(R.Dst); return; }
+      if (Op == Cir3Op::VecLoad || Op == Cir3Op::VecFromGpr) { DefV(R.Dst); return; }
+      if (Op == Cir3Op::VecStore) { UseV(R.Src2); return; }
+      if (Op == Cir3Op::VecInsertElem) { DefV(R.Dst); UseV(R.Src); return; }
+      if (Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
+        UseV(R.Src); return;
+      }
+      if (Op == Cir3Op::VecBsl) { DefV(R.Dst); UseV(R.Src); UseV(R.Src2); UseV(static_cast<uint8_t>(R.Reserved)); return; }
+      if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd ||
+          Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecZipLo ||
+          Op == Cir3Op::VecZipHi || Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI ||
+          Op == Cir3Op::VecAluExt || Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr ||
+          Op == Cir3Op::VecElem) {
+        if (Op == Cir3Op::VecXor && R.Dst == R.Src && R.Src == R.Src2) { DefV(R.Dst); return; }
+        DefV(R.Dst);
+        UseV(R.Src);
+        const bool UnaryVecExt = (Op == Cir3Op::VecAluExt) &&
+            (R.FlagsMode == 5u || R.FlagsMode == 9u || R.FlagsMode == 10u ||
+             (R.FlagsMode >= 12u && R.FlagsMode <= 14u) ||
+             (R.FlagsMode >= 38u && R.FlagsMode <= 43u) ||
+             R.FlagsMode == 50u || (R.FlagsMode >= 54u && R.FlagsMode <= 57u) ||
+             R.FlagsMode == 59u || R.FlagsMode == 64u || R.FlagsMode == 86u);
+        if (Op != Cir3Op::VecMov && !(Op == Cir3Op::VecElem && R.FlagsMode == 0u) && !UnaryVecExt) {
+          UseV(R.Src2);
+        }
+      }
+    };
+    auto RecomputeBlockMasks = [&](size_t b) noexcept {
+      uint64_t NewDef = 0ULL, NewUp = 0ULL;
+      uint8_t VDef = 0u, VUp = 0u;
+      for (size_t r = 0u; r < LB[b].Records.Count; ++r) {
+        const Cir3Record& Rec = LB[b].Records.Data[r];
+        uint64_t Uses = 0ULL, All = ~0ULL;
+        StepLivenessGpr(Rec, Uses, /*KillDef=*/false, /*MarkUse=*/true);
+        StepLivenessGpr(Rec, All, /*KillDef=*/true, /*MarkUse=*/false);
+        const uint64_t Defs = ~All;
+        NewUp |= (Uses & ~NewDef);
+        NewDef |= Defs;
+        uint8_t VUses = 0u, VAll = 0xffu;
+        StepLivenessVec(Rec, VUses, /*KillDef=*/false, /*MarkUse=*/true);
+        StepLivenessVec(Rec, VAll, /*KillDef=*/true, /*MarkUse=*/false);
+        const uint8_t VDefs = static_cast<uint8_t>(~VAll);
+        VUp |= static_cast<uint8_t>(VUses & ~VDef);
+        VDef |= VDefs;
+      }
+      if (LB[b].TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) &&
+          IsTempSlot(LB[b].CondKind)) {
+        const uint64_t Bit = 1ULL << LB[b].CondKind;
+        if ((NewDef & Bit) == 0ULL) NewUp |= Bit;
+      }
+      LB[b].LocalDefMask = NewDef;
+      LB[b].UpwardUseMask = NewUp;
+      LB[b].HasVecUpwardUse = (VUp != 0u);
+      VecLocalDef[b] = VDef;
+      VecUpwardUse[b] = VUp;
+      if (VDef != 0u || VUp != 0u) AnyVecTempInRegion = true;
+    };
+    for (size_t b = 0u; b < BlockCount; ++b) {
+      uint8_t VDef = 0u, VUp = 0u;
+      for (size_t r = 0u; r < LB[b].Records.Count; ++r) {
+        const Cir3Record& Rec = LB[b].Records.Data[r];
+        uint8_t VUses = 0u, VAll = 0xffu;
+        StepLivenessVec(Rec, VUses, /*KillDef=*/false, /*MarkUse=*/true);
+        StepLivenessVec(Rec, VAll, /*KillDef=*/true, /*MarkUse=*/false);
+        const uint8_t VDefs = static_cast<uint8_t>(~VAll);
+        VUp |= static_cast<uint8_t>(VUses & ~VDef);
+        VDef |= VDefs;
+      }
+      VecLocalDef[b] = VDef;
+      VecUpwardUse[b] = VUp;
+      if (VDef != 0u || VUp != 0u) AnyVecTempInRegion = true;
+    }
+
     uint64_t LiveIn[kCir4MaxBlocks];
     uint64_t LiveOut[kCir4MaxBlocks];
-    std::memset(LiveIn, 0, BlockCount * sizeof(uint64_t));
-    std::memset(LiveOut, 0, BlockCount * sizeof(uint64_t));
-    for (size_t b = 0u; b < BlockCount; ++b) LiveIn[b] = LB[b].UpwardUseMask;
-    bool LiveChanged = true;
-    while (LiveChanged) {
-      LiveChanged = false;
-      for (size_t bi = BlockCount; bi > 0u; --bi) {
-        const size_t b = bi - 1u;
-        size_t Succs[2];
-        const size_t NS = SuccsOf(b, Succs);
-        uint64_t OutB = 0ULL;
-        for (size_t si = 0u; si < NS; ++si) OutB |= LiveIn[Succs[si]];
-        LiveOut[b] = OutB;
-        const uint64_t NextIn = LB[b].UpwardUseMask | (OutB & ~LB[b].LocalDefMask);
-        if (NextIn != LiveIn[b]) { LiveIn[b] = NextIn; LiveChanged = true; }
+    uint8_t LiveInVec[kCir4MaxBlocks];
+    uint8_t LiveOutVec[kCir4MaxBlocks];
+    auto SolveLiveness = [&]() noexcept {
+      std::memset(LiveIn, 0, BlockCount * sizeof(uint64_t));
+      std::memset(LiveOut, 0, BlockCount * sizeof(uint64_t));
+      std::memset(LiveInVec, 0, BlockCount);
+      std::memset(LiveOutVec, 0, BlockCount);
+      for (size_t b = 0u; b < BlockCount; ++b) {
+        LiveIn[b] = LB[b].UpwardUseMask;
+        LiveInVec[b] = VecUpwardUse[b];
+      }
+      bool LiveChanged = true;
+      while (LiveChanged) {
+        LiveChanged = false;
+        for (size_t bi = BlockCount; bi > 0u; --bi) {
+          const size_t b = bi - 1u;
+          size_t Succs[2];
+          const size_t NS = SuccsOf(b, Succs);
+          uint64_t OutB = 0ULL;
+          uint8_t OutV = 0u;
+          for (size_t si = 0u; si < NS; ++si) {
+            OutB |= LiveIn[Succs[si]];
+            OutV |= LiveInVec[Succs[si]];
+          }
+          LiveOut[b] = OutB;
+          LiveOutVec[b] = OutV;
+          const uint64_t NextIn = LB[b].UpwardUseMask | (OutB & ~LB[b].LocalDefMask);
+          const uint8_t NextInV = static_cast<uint8_t>(VecUpwardUse[b] | (OutV & ~VecLocalDef[b]));
+          if (NextIn != LiveIn[b] || NextInV != LiveInVec[b]) {
+            LiveIn[b] = NextIn;
+            LiveInVec[b] = NextInV;
+            LiveChanged = true;
+          }
+        }
+      }
+    };
+    SolveLiveness();
+
+    // LiveOut[b]-guarded Pass 3 for CIR4: coalesce dead-temp Copy/VecMov into producer Dst.
+    // Strictly excludes trailing kCir4EdgeTempPred record and never crosses faulting/side-effect ops.
+    bool AnyPass3Changed = false;
+    for (size_t b = 0u; b < BlockCount; ++b) {
+      if (LB[b].Records.Count <= 1u) continue;
+      const bool HasPred = ((LB[b].EdgeFlags & kCir4EdgeTempPred) != 0u);
+      const size_t PassEnd = HasPred ? (LB[b].Records.Count - 1u) : LB[b].Records.Count;
+      if (PassEnd <= 1u) continue;
+      uint64_t OutLiveGpr = LiveOut[b];
+      if (LB[b].TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) &&
+          IsTempSlot(LB[b].CondKind)) {
+        OutLiveGpr |= (1ULL << LB[b].CondKind);
+      }
+      const uint8_t OutLiveVec = LiveOutVec[b];
+      const bool AllowEmpty =
+          (LB[b].TermKind != static_cast<uint8_t>(Cir3TermKind::StraightLine)) ||
+          ((LB[b].EdgeFlags & kCir4EdgeFtInternal) != 0u);
+      auto IsTempGprLiveAfter = [&](size_t AfterIdx, uint8_t Slot) noexcept -> bool {
+        for (size_t k = AfterIdx; k < LB[b].Records.Count; ++k) {
+          const Cir3Record& R = LB[b].Records.Data[k];
+          if (RecReadsGprSlotCir3(R, Slot)) return true;
+          if (RecWritesGprSlotCir3(R, Slot) && (R.FlagsMode & kCir3FlagDiscardDst) == 0u) return false;
+        }
+        return (OutLiveGpr & (1ULL << Slot)) != 0ULL;
+      };
+      auto IsTempVecLiveAfter = [&](size_t AfterIdx, uint8_t Slot) noexcept -> bool {
+        for (size_t k = AfterIdx; k < LB[b].Records.Count; ++k) {
+          const Cir3Record& R = LB[b].Records.Data[k];
+          const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+          if (Op == Cir3Op::VecAluExt && R.FlagsMode == 91u && R.Dst == Slot) return true;
+          if (RecReadsVecSlotCir3(R, Slot)) return true;
+          if (RecWritesVecSlotCir3(R, Slot)) return false;
+        }
+        return (OutLiveVec & static_cast<uint8_t>(1u << (Slot - kCir3VecTempBase))) != 0u;
+      };
+      uint8_t Dropped3[kCir3MaxRecords];
+      std::memset(Dropped3, 0, LB[b].Records.Count);
+      size_t Kept3 = LB[b].Records.Count;
+      bool BlkChanged = false;
+      for (size_t j = 1u; j < PassEnd; ++j) {
+        if (Dropped3[j]) continue;
+        const Cir3Record& C = LB[b].Records.Data[j];
+        const Cir3Op COp = static_cast<Cir3Op>(C.Op);
+        if (COp == Cir3Op::Copy && (C.Width == 4u || C.Width == 8u) &&
+            C.FlagsMode == 0u && C.Imm == 0u && IsTempSlot(C.Src) && C.Dst != C.Src) {
+          const uint8_t TSrc = C.Src;
+          const uint8_t Dst = C.Dst;
+          if (IsTempGprLiveAfter(j + 1u, TSrc)) continue;
+          for (size_t p = j; p > 0u; --p) {
+            if (Dropped3[p - 1u]) continue;
+            Cir3Record& P = LB[b].Records.Data[p - 1u];
+            const Cir3Op POp = static_cast<Cir3Op>(P.Op);
+            if (RecWritesGprSlotCir3(P, TSrc) && (P.FlagsMode & kCir3FlagDiscardDst) == 0u) {
+              const bool WidthOk = (P.Width == C.Width) || (C.Width == 8u && IsZeroExt32ProducerCir3(P));
+              if (WidthOk && IsFusableGprProducerCir3(POp)) {
+                P.Dst = Dst;
+                Dropped3[j] = 1u;
+                --Kept3;
+                BlkChanged = true;
+                if (POp == Cir3Op::Copy && P.Width == 8u && P.FlagsMode == 0u &&
+                    P.Imm == 0u && P.Src == Dst && (AllowEmpty || Kept3 > 1u)) {
+                  Dropped3[p - 1u] = 1u;
+                  --Kept3;
+                }
+              }
+              break;
+            }
+            if (IsFaultingOrSideEffectOpCir3(POp)) break;
+            if (RecReadsGprSlotCir3(P, TSrc) || RecWritesGprSlotCir3(P, Dst) || RecReadsGprSlotCir3(P, Dst)) break;
+          }
+        } else if (COp == Cir3Op::VecMov && C.Width == 16u &&
+                   C.FlagsMode == 0u && C.Imm == 0u &&
+                   C.Src >= kCir3VecTempBase && C.Src < kCir3VecSlots && C.Dst != C.Src) {
+          const uint8_t TSrc = C.Src;
+          const uint8_t Dst = C.Dst;
+          if (IsTempVecLiveAfter(j + 1u, TSrc)) continue;
+          for (size_t p = j; p > 0u; --p) {
+            if (Dropped3[p - 1u]) continue;
+            Cir3Record& P = LB[b].Records.Data[p - 1u];
+            const Cir3Op POp = static_cast<Cir3Op>(P.Op);
+            if (RecWritesVecSlotCir3(P, TSrc)) {
+              if (IsFusableVecProducerCir3(P)) {
+                if (POp == Cir3Op::VecXor && P.Src == TSrc && P.Src2 == TSrc) {
+                  P.Src = Dst;
+                  P.Src2 = Dst;
+                }
+                P.Dst = Dst;
+                Dropped3[j] = 1u;
+                --Kept3;
+                BlkChanged = true;
+                if (POp == Cir3Op::VecMov && P.Width == 16u && P.FlagsMode == 0u &&
+                    P.Imm == 0u && P.Src == Dst && (AllowEmpty || Kept3 > 1u)) {
+                  Dropped3[p - 1u] = 1u;
+                  --Kept3;
+                }
+              }
+              break;
+            }
+            if (IsFaultingOrSideEffectOpCir3(POp)) break;
+            if (RecReadsVecSlotCir3(P, TSrc) || RecWritesVecSlotCir3(P, Dst) || RecReadsVecSlotCir3(P, Dst)) break;
+          }
+        }
+      }
+      if (BlkChanged) {
+        size_t W = 0u;
+        for (size_t r = 0u; r < LB[b].Records.Count; ++r) {
+          if (!Dropped3[r]) LB[b].Records.Data[W++] = LB[b].Records.Data[r];
+        }
+        LB[b].Records.Count = W;
+        RecomputeBlockMasks(b);
+        AnyPass3Changed = true;
       }
     }
+    if (AnyPass3Changed) {
+      AnyVecUpwardUse = false;
+      for (size_t b = 0u; b < BlockCount; ++b) {
+        if (LB[b].HasVecUpwardUse) AnyVecUpwardUse = true;
+      }
+      SolveLiveness();
+    }
+    (void)AnyVecTempInRegion;
+
     for (size_t b = 0u; b < BlockCount; ++b) {
       if (LB[b].Records.Count == 0u) continue;
       uint64_t Live = LiveOut[b];
@@ -7788,14 +8058,20 @@ template<bool AllowMultiBlock>
       const bool HasPred = ((LB[b].EdgeFlags & kCir4EdgeTempPred) != 0u);
       const size_t StartIdx = HasPred ? (LB[b].Records.Count - 1u) : LB[b].Records.Count;
       if (HasPred) StepLivenessGpr(LB[b].Records.Data[StartIdx], Live, /*KillDef=*/true, /*MarkUse=*/true);
+      const bool AllowEmpty =
+          (LB[b].TermKind != static_cast<uint8_t>(Cir3TermKind::StraightLine)) ||
+          ((LB[b].EdgeFlags & kCir4EdgeFtInternal) != 0u);
       uint8_t Drop[kCir3MaxRecords];
       std::memset(Drop, 0, LB[b].Records.Count);
+      size_t Kept = LB[b].Records.Count;
       bool DroppedAny = false;
       for (size_t idx = StartIdx; idx > 0u; --idx) {
         const size_t r = idx - 1u;
         const Cir3Record& Rec = LB[b].Records.Data[r];
-        if (IsPureDeadGprTempRec(Rec) && (Live & (1ULL << Rec.Dst)) == 0ULL) {
+        if (IsPureDeadGprTempRec(Rec) && (Live & (1ULL << Rec.Dst)) == 0ULL &&
+            (AllowEmpty || Kept > 1u)) {
           Drop[r] = 1u;
+          --Kept;
           DroppedAny = true;
           continue;
         }
@@ -7807,23 +8083,7 @@ template<bool AllowMultiBlock>
           if (!Drop[r]) LB[b].Records.Data[W++] = LB[b].Records.Data[r];
         }
         LB[b].Records.Count = W;
-        uint64_t NewDef = 0ULL, NewUp = 0ULL;
-        for (size_t r = 0u; r < LB[b].Records.Count; ++r) {
-          const Cir3Record& Rec = LB[b].Records.Data[r];
-          uint64_t Uses = 0ULL, All = ~0ULL;
-          StepLivenessGpr(Rec, Uses, /*KillDef=*/false, /*MarkUse=*/true);
-          StepLivenessGpr(Rec, All, /*KillDef=*/true, /*MarkUse=*/false);
-          const uint64_t Defs = ~All;
-          NewUp |= (Uses & ~NewDef);
-          NewDef |= Defs;
-        }
-        if (LB[b].TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) &&
-            IsTempSlot(LB[b].CondKind)) {
-          const uint64_t Bit = 1ULL << LB[b].CondKind;
-          if ((NewDef & Bit) == 0ULL) NewUp |= Bit;
-        }
-        LB[b].LocalDefMask = NewDef;
-        LB[b].UpwardUseMask = NewUp;
+        RecomputeBlockMasks(b);
       }
     }
     TotalRecs = 0u;
