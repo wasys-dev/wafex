@@ -13045,6 +13045,340 @@ int main() {
                     std::fflush(stdout);
                     CHECK(OOODupSafe && ProcBChunkHits == Acc5K && ProcBChunkExact == Acc5K &&
                           ZeroBlobLeaks && OversubStale == 0U && FuzzOk);
+
+                    // Step 56 (Z3 W463):
+                    // (1) Z2 W537 P0 SnapshotLimitDowngradedFrom endbr64 defense-in-depth guard
+                    // (2) Non-contiguous BranchPage2 (P2 != P1 + 4096) shifted-ASLR proof + neg controls
+                    // (3) Chunked import tight-cap (128 entries, 36x eviction pressure) + adversarial corruption
+                    bool EndbrGuardOk = false;
+                    size_t FalsePrefixHits = 0U;
+                    {
+                      // Build two real x86-64 endbr64 functions:
+                      //   A: endbr64; push rbp; mov rbp, rsp; mov eax, 1; ret
+                      //   B: endbr64; push rbp; mov rbp, rsp; mov eax, 42; ret
+                      // Store A with SnapshotLimitDowngradedFrom=64, MaxInstructions=3, DecodedInstructions=3
+                      // (simulating the exact Z2 W537 Limit=Position-1 endbr64 stub!).
+                      constexpr size_t kPGSz = 4096U;
+                      void* PEg = mmap(nullptr, kPGSz * 2U, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                      CHECK(PEg != MAP_FAILED);
+                      std::memset(PEg, 0x90, kPGSz * 2U);
+                      auto* PtrEg = static_cast<uint8_t*>(PEg);
+                      const uint64_t BEg = reinterpret_cast<uint64_t>(PEg);
+                      // endbr64 (F3 0F 1E FA), push rbp (55), mov rbp,rsp (48 89 E5)
+                      const uint8_t StubA[] = {0xF3, 0x0F, 0x1E, 0xFA, 0x55, 0x48, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3};
+                      const uint8_t FuncB[] = {0xF3, 0x0F, 0x1E, 0xFA, 0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3};
+                      std::memcpy(PtrEg + 0x100, StubA, sizeof(StubA));
+                      std::memcpy(PtrEg + kPGSz + 0x100, FuncB, sizeof(FuncB));
+                      // Single-insn code at 0x200: endbr64 (1 insn) -> verify legitimate 1-insn downgraded STILL hits!
+                      const uint8_t SingleA[] = {0xF3, 0x0F, 0x1E, 0xFA, 0xC3};
+                      std::memcpy(PtrEg + 0x200, SingleA, sizeof(SingleA));
+                      std::memcpy(PtrEg + kPGSz + 0x200, SingleA, sizeof(SingleA));
+
+                      struct SysEg final : FEXCore::HLE::SyscallHandler {
+                        uint64_t BE {0}; size_t Len {0};
+                        void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                        FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                            FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                          if (A >= BE && A - BE < Len) { return {BE, Len, false}; }
+                          return {0, 0, false};
+                        }
+                        std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                            FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                      } SysHEg;
+                      SysHEg.BE = BEg; SysHEg.Len = kPGSz * 2U;
+                      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                      auto CtxEg = FEXCore::Context::Context::CreateNewContext(HF);
+                      CtxEg->SetSignalDelegator(&SigDel); CtxEg->SetSyscallHandler(&SysHEg); CHECK(CtxEg->InitCore());
+                      auto* ImplEg = static_cast<FEXCore::Context::ContextImpl*>(CtxEg.get());
+                      auto* ThrEg = CtxEg->CreateThread(); CHECK(ThrEg && ThrEg->PassManager && ThrEg->CurrentFrame);
+                      FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrEg->PassManager);
+                      {
+                        auto* TF = ThrEg->CurrentFrame;
+                        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                        TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                        TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                      }
+                      ColdProbeFallbackReuseSession EgSess(16U, 4ULL * 1024ULL * 1024ULL);
+                      // Store multi-insn downgraded stub A (MaxInstructions=4, DowngradedFrom=64, DecodedInstructions=3)
+                      ThrEg->CurrentFrame->State.rip = BEg + 0x100;
+                      ThrEg->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrEg, BEg + 0x100, 3u);
+                      auto GStub = ImplEg->GenerateIR(ThrEg, BEg + 0x100, false, 3u);
+                      CHECK(GStub.IRView && GStub.IRView->PostRA());
+                      const auto SpStub = ComputeExactDecodedPageSpans(ThrEg->FrontendDecoder.get(), BEg, kPGSz, false, 0ULL, 0U, false);
+                      CHECK(SpStub.Sound);
+                      ColdFrontendReuseKeyView KS {};
+                      KS.GuestArch = KeyA.GuestArch; KS.EntryPC = BEg + 0x100; KS.BasePC = BEg;
+                      KS.RegionCodeSize = kPGSz; KS.DecodedBytes = kPGSz;
+                      KS.GuestBytesPtr = PtrEg; KS.GuestBytesSize = kPGSz;
+                      KS.ProvenPage1Offset = SpStub.Page1Offset; KS.ProvenPage1SpanBytes = SpStub.Page1SpanBytes;
+                      KS.MaxInstructions = 4U; KS.SnapshotLimitDowngradedFrom = 64U;
+                      KS.BudgetContextSafe = true; KS.BudgetMemoryPages = 16ULL;
+                      KS.EnableMultiblock = true; KS.EnableTailChaining = true;
+                      KS.HoistFastMemHelpers = true; KS.InlineExternalTLB = true;
+                      KS.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                      KS.CodePageEpoch = 463ULL; KS.PageAuthFlags = 0x5ULL; KS.SessionId = 4631ULL;
+                      ColdFrontendSnapshotMeta MS {};
+                      MS.DecodedInstructions = static_cast<uint32_t>(GStub.TotalInstructions);
+                      MS.DecodedBytes = kPGSz;
+                      MS.ExactExceptionBoundaryPC = BEg + 0x100 + SpStub.Page1SpanBytes;
+                      MS.PageAuthFlags = 0x5ULL; MS.CodePageEpoch = 463ULL; MS.SessionId = 4631ULL;
+                      CHECK(MS.DecodedInstructions == 3U);
+                      CHECK(EgSess.RecordExactFrontendView(KS, *GStub.IRView, MS));
+
+                      // Query B (unrelated endbr64 func, DowngradedFrom=0, MaxInstructions=64) via BOTH blind & known-span paths!
+                      ColdFrontendReuseKeyView KQ = KS;
+                      KQ.EntryPC = BEg + kPGSz + 0x100; KQ.BasePC = BEg + kPGSz;
+                      KQ.GuestBytesPtr = PtrEg + kPGSz;
+                      KQ.MaxInstructions = 64U; KQ.SnapshotLimitDowngradedFrom = 0U;
+                      KQ.ProvenPage1Offset = 0U; KQ.ProvenPage1SpanBytes = 0U;
+                      CapturedIRListSnapshot ScrEg; ColdFrontendSnapshotMeta OMEg {}; ReuseRejectReason RREg = ReuseRejectReason::CacheMiss;
+                      // Blind path (TryCandidate):
+                      if (EgSess.TryReuseByContentBlindDifferentPCView(KQ, ScrEg, OMEg, RREg, &PiePol54)) {
+                        ++FalsePrefixHits;
+                      }
+                      // Known-span path (TryMatchSlot) with matching prefix span bytes:
+                      KQ.ProvenPage1Offset = SpStub.Page1Offset; KQ.ProvenPage1SpanBytes = SpStub.Page1SpanBytes;
+                      const FrontendPCRebindPolicy StrictPol {false, false, false};
+                      if (EgSess.TryReuseByContentDifferentPCView(KQ, ScrEg, OMEg, RREg, &StrictPol)) {
+                        ++FalsePrefixHits;
+                      }
+
+                      // Now verify legitimate 1-insn downgraded (MaxInstructions=1, DecodedInstructions=1, DowngradedFrom=64) STILL HITS!
+                      ColdProbeFallbackReuseSession EgOne(16U, 4ULL * 1024ULL * 1024ULL);
+                      ThrEg->CurrentFrame->State.rip = BEg + 0x200;
+                      ThrEg->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrEg, BEg + 0x200, 1u);
+                      auto GOne = ImplEg->GenerateIR(ThrEg, BEg + 0x200, false, 1u);
+                      CHECK(GOne.IRView && GOne.IRView->PostRA() && GOne.TotalInstructions == 1U);
+                      const auto SpOne = ComputeExactDecodedPageSpans(ThrEg->FrontendDecoder.get(), BEg, kPGSz, false, 0ULL, 0U, false);
+                      CHECK(SpOne.Sound);
+                      ColdFrontendReuseKeyView K1 = KS;
+                      K1.EntryPC = BEg + 0x200; K1.ProvenPage1Offset = SpOne.Page1Offset; K1.ProvenPage1SpanBytes = SpOne.Page1SpanBytes;
+                      K1.MaxInstructions = 1U; K1.SnapshotLimitDowngradedFrom = 64U;
+                      ColdFrontendSnapshotMeta M1 {};
+                      M1.DecodedInstructions = 1U; M1.DecodedBytes = kPGSz;
+                      M1.ExactExceptionBoundaryPC = BEg + 0x200 + SpOne.Page1SpanBytes;
+                      M1.PageAuthFlags = 0x5ULL; M1.CodePageEpoch = 463ULL; M1.SessionId = 4631ULL;
+                      CHECK(EgOne.RecordExactFrontendView(K1, *GOne.IRView, M1));
+                      ColdFrontendReuseKeyView K1Q = K1;
+                      K1Q.EntryPC = BEg + kPGSz + 0x200; K1Q.BasePC = BEg + kPGSz;
+                      K1Q.GuestBytesPtr = PtrEg + kPGSz;
+                      K1Q.MaxInstructions = 64U; K1Q.SnapshotLimitDowngradedFrom = 0U;
+                      K1Q.ProvenPage1Offset = 0U; K1Q.ProvenPage1SpanBytes = 0U;
+                      const bool OneInsnBlindOk = EgOne.TryReuseByContentBlindDifferentPCView(K1Q, ScrEg, OMEg, RREg, &PiePol54);
+                      K1Q.ProvenPage1Offset = SpOne.Page1Offset; K1Q.ProvenPage1SpanBytes = SpOne.Page1SpanBytes;
+                      const bool OneInsnKnownOk = EgOne.TryReuseByContentDifferentPCView(K1Q, ScrEg, OMEg, RREg, &StrictPol);
+                      EndbrGuardOk = (FalsePrefixHits == 0U) && OneInsnBlindOk && OneInsnKnownOk;
+                      CtxEg->DestroyThread(ThrEg); CtxEg.reset();
+                      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+                      munmap(PEg, kPGSz * 2U);
+                      CHECK(EndbrGuardOk && FalsePrefixHits == 0U);
+                    }
+
+                    // (2) Non-contiguous BranchPage2 (P2 = P1 + 0x10000 != P1 + 4096) shifted-ASLR proof + negative controls!
+                    bool BranchP2Ok = false, BranchP2NegOk = false;
+                    {
+                      constexpr size_t kSpanLen = 0x12000U; // P1 at +0x0000, gap 0x1000..0xFFFF, P2 at +0x10000
+                      constexpr size_t kP2Delta = 0x10000U;
+                      auto MapBranchPair = [&](void*& OutP) {
+                        OutP = mmap(nullptr, kSpanLen, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                        CHECK(OutP != MAP_FAILED);
+                        std::memset(OutP, 0xCC, kSpanLen);
+                        auto* B = static_cast<uint8_t*>(OutP);
+                        // At P1+0x200: mov eax, edi (89 F8); add eax, 7 (83 C0 07); jmp rel32 -> P2+0x100
+                        const uint8_t Head[] = {0x89, 0xF8, 0x83, 0xC0, 0x07, 0xE9, 0x00, 0x00, 0x00, 0x00};
+                        std::memcpy(B + 0x200, Head, sizeof(Head));
+                        const int32_t Disp = static_cast<int32_t>((kP2Delta + 0x100U) - (0x200U + sizeof(Head)));
+                        std::memcpy(B + 0x200 + 6U, &Disp, 4U);
+                        // At P2+0x100: imul eax, eax, 3 (6B C0 03); ret (C3)
+                        const uint8_t Tail[] = {0x6B, 0xC0, 0x03, 0xC3};
+                        std::memcpy(B + kP2Delta + 0x100U, Tail, sizeof(Tail));
+                      };
+                      void* PA2 = nullptr; void* PB2 = nullptr;
+                      MapBranchPair(PA2); MapBranchPair(PB2);
+                      const uint64_t BaseA2 = reinterpret_cast<uint64_t>(PA2);
+                      const uint64_t BaseB2 = reinterpret_cast<uint64_t>(PB2);
+                      auto* PtrA2 = static_cast<uint8_t*>(PA2);
+                      auto* PtrB2 = static_cast<uint8_t*>(PB2);
+                      CHECK(BaseA2 != BaseB2);
+
+                      struct SysP2 final : FEXCore::HLE::SyscallHandler {
+                        uint64_t B {0}; size_t Len {0};
+                        void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                        FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                            FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                          if (A >= B && A - B < Len) { return {B, Len, false}; }
+                          return {0, 0, false};
+                        }
+                        std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                            FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                      };
+                      SysP2 SysA2; SysA2.B = BaseA2; SysA2.Len = kSpanLen;
+                      SysP2 SysB2; SysB2.B = BaseB2; SysB2.Len = kSpanLen;
+                      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                      auto CtxA2 = FEXCore::Context::Context::CreateNewContext(HF);
+                      CtxA2->SetSignalDelegator(&SigDel); CtxA2->SetSyscallHandler(&SysA2); CHECK(CtxA2->InitCore());
+                      auto* ImplA2 = static_cast<FEXCore::Context::ContextImpl*>(CtxA2.get());
+                      auto* ThrA2 = CtxA2->CreateThread(); CHECK(ThrA2 && ThrA2->PassManager && ThrA2->CurrentFrame);
+                      FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrA2->PassManager);
+                      {
+                        auto* TF = ThrA2->CurrentFrame;
+                        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                        TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                        TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                      }
+                      ThrA2->CurrentFrame->State.rip = BaseA2 + 0x200U;
+                      ThrA2->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrA2, BaseA2 + 0x200U, 64u);
+                      auto GA2 = ImplA2->GenerateIR(ThrA2, BaseA2 + 0x200U, false, 64u);
+                      CHECK(GA2.IRView && GA2.IRView->PostRA());
+                      const auto SpA2 = ComputeExactDecodedPageSpans(
+                          ThrA2->FrontendDecoder.get(), BaseA2, 4096U, true, BaseA2 + kP2Delta, 4096U, false);
+                      CHECK(SpA2.Sound && SpA2.HasPage2 && SpA2.Page2SpanBytes > 0U);
+                      ColdProbeFallbackReuseSession SessA2(16U, 4ULL * 1024ULL * 1024ULL);
+                      ColdFrontendReuseKeyView KA2 {};
+                      KA2.GuestArch = KeyA.GuestArch; KA2.EntryPC = BaseA2 + 0x200U; KA2.BasePC = BaseA2;
+                      KA2.RegionCodeSize = 4096U; KA2.DecodedBytes = 4096U;
+                      KA2.GuestBytesPtr = PtrA2; KA2.GuestBytesSize = 4096U;
+                      KA2.HasPage2 = true; KA2.Page2Base = BaseA2 + kP2Delta; KA2.Page2Size = 4096U;
+                      KA2.Page2BytesPtr = PtrA2 + kP2Delta; KA2.Page2BytesSize = 4096U;
+                      KA2.ProvenPage1Offset = SpA2.Page1Offset; KA2.ProvenPage1SpanBytes = SpA2.Page1SpanBytes;
+                      KA2.ProvenPage2Offset = SpA2.Page2Offset; KA2.ProvenPage2SpanBytes = SpA2.Page2SpanBytes;
+                      KA2.MaxInstructions = 64U; KA2.BudgetContextSafe = true; KA2.BudgetMemoryPages = 16ULL;
+                      KA2.EnableMultiblock = true; KA2.EnableTailChaining = true;
+                      KA2.HoistFastMemHelpers = true; KA2.InlineExternalTLB = true;
+                      KA2.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                      KA2.CodePageEpoch = 463ULL; KA2.PageAuthFlags = 0x5ULL; KA2.SessionId = 4632ULL;
+                      ColdFrontendSnapshotMeta MA2 {};
+                      MA2.DecodedInstructions = static_cast<uint32_t>(GA2.TotalInstructions);
+                      MA2.DecodedBytes = 4096U;
+                      MA2.ExactExceptionBoundaryPC = BaseA2 + 0x200U + SpA2.Page1SpanBytes;
+                      MA2.PageAuthFlags = 0x5ULL; MA2.CodePageEpoch = 463ULL; MA2.SessionId = 4632ULL;
+                      CHECK(SessA2.RecordExactFrontendView(KA2, *GA2.IRView, MA2));
+
+                      std::vector<uint8_t> WireP2; uint64_t NxP2 = 0ULL; bool HmP2 = false;
+                      CHECK(SessA2.ExportBatchBlobPoolLZChunk(0ULL, 16U, WireP2, &NxP2, &HmP2) && !HmP2);
+                      ColdProbeFallbackReuseSession SessB2(16U, 4ULL * 1024ULL * 1024ULL);
+                      SessB2.SetEnableInMemoryLZ(true); SessB2.SetHotDecodedCapacity(8U);
+                      size_t ImpP2 = 0U;
+                      CHECK(SessB2.ImportBatch(WireP2.data(), WireP2.size(), &ImpP2, 4632ULL) && ImpP2 == 1U);
+
+                      auto CtxB2 = FEXCore::Context::Context::CreateNewContext(HF);
+                      CtxB2->SetSignalDelegator(&SigDel); CtxB2->SetSyscallHandler(&SysB2); CHECK(CtxB2->InitCore());
+                      auto* ImplB2 = static_cast<FEXCore::Context::ContextImpl*>(CtxB2.get());
+                      auto* ThrB2 = CtxB2->CreateThread(); CHECK(ThrB2 && ThrB2->PassManager && ThrB2->CurrentFrame);
+                      FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrB2->PassManager);
+                      {
+                        auto* TF = ThrB2->CurrentFrame;
+                        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                        TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                        TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                      }
+                      auto MakeKB2 = [&]() {
+                        ColdFrontendReuseKeyView K = KA2;
+                        K.EntryPC = BaseB2 + 0x200U; K.BasePC = BaseB2;
+                        K.GuestBytesPtr = PtrB2;
+                        K.Page2Base = BaseB2 + kP2Delta; K.Page2BytesPtr = PtrB2 + kP2Delta;
+                        K.ProvenPage1Offset = 0U; K.ProvenPage1SpanBytes = 0U;
+                        K.ProvenPage2Offset = 0U; K.ProvenPage2SpanBytes = 0U;
+                        return K;
+                      };
+                      CapturedIRListSnapshot ScrP2; ColdFrontendSnapshotMeta OMP2 {}; ReuseRejectReason RRP2 = ReuseRejectReason::CacheMiss;
+                      auto KHit = MakeKB2();
+                      const bool HitP2 = SessB2.TryReuseByContentBlindDifferentPCView(KHit, ScrP2, OMP2, RRP2, &PiePol54);
+                      if (HitP2) {
+                        auto GotW2 = FEXCore::CPU::CompileWasm64IR(
+                            ScrP2.RestoreIRListView(), BaseB2 + 0x200U, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                        ThrB2->CurrentFrame->State.rip = BaseB2 + 0x200U;
+                        ThrB2->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrB2, BaseB2 + 0x200U, 64u);
+                        auto GB2 = ImplB2->GenerateIR(ThrB2, BaseB2 + 0x200U, false, 64u);
+                        CHECK(GB2.IRView && GB2.IRView->PostRA());
+                        auto RefW2 = FEXCore::CPU::CompileWasm64IR(
+                            *GB2.IRView, BaseB2 + 0x200U, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                        BranchP2Ok = BytesEqual(GotW2, RefW2) &&
+                                     (SessB2.SessionStats().ConsumerHits == 0U) &&
+                                     (SessB2.SessionStats().DiffPCHits == 1U);
+                      }
+                      // Negative control (a): neg_branch_p2_mutated (1-byte flip in BranchPage2 target!)
+                      PtrB2[kP2Delta + 0x102U] ^= 0x01U;
+                      auto KMut2 = MakeKB2();
+                      const bool MissMut2 = !SessB2.TryReuseByContentBlindDifferentPCView(KMut2, ScrP2, OMP2, RRP2, &PiePol54);
+                      PtrB2[kP2Delta + 0x102U] ^= 0x01U;
+                      // Negative control (b): neg_branch_p2_rel_offset_changed (P2' - P1' != P2 - P1)
+                      auto KRel2 = MakeKB2(); KRel2.Page2Base += 0x1000ULL;
+                      const bool MissRel2 = !SessB2.TryReuseByContentBlindDifferentPCView(KRel2, ScrP2, OMP2, RRP2, &PiePol54);
+                      // Negative control (c): neg_branch_p2_missing_or_nx
+                      auto KNo2 = MakeKB2(); KNo2.HasPage2 = false; KNo2.Page2Base = 0ULL; KNo2.Page2Size = 0U; KNo2.Page2BytesPtr = nullptr; KNo2.Page2BytesSize = 0U;
+                      const bool MissNo2 = !SessB2.TryReuseByContentBlindDifferentPCView(KNo2, ScrP2, OMP2, RRP2, &PiePol54);
+                      auto KNX2 = MakeKB2(); KNX2.PageAuthFlags = 0x1ULL;
+                      const bool MissNX2 = !SessB2.TryReuseByContentBlindDifferentPCView(KNX2, ScrP2, OMP2, RRP2, &PiePol54);
+                      BranchP2NegOk = MissMut2 && MissRel2 && MissNo2 && MissNX2;
+
+                      CtxA2->DestroyThread(ThrA2); CtxA2.reset();
+                      CtxB2->DestroyThread(ThrB2); CtxB2.reset();
+                      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+                      munmap(PA2, kSpanLen); munmap(PB2, kSpanLen);
+                      CHECK(BranchP2Ok && BranchP2NegOk);
+                    }
+
+                    // (3) Tight-cap chunked import (MaxEntries=128 -> 36x eviction pressure!) + adversarial chunk corruption!
+                    bool Chunk36xEvictOk = false, ChunkAdvOk = false;
+                    {
+                      ColdProbeFallbackReuseSession Tight(128U, 4ULL * 1024ULL * 1024ULL);
+                      Tight.SetEnableInMemoryLZ(true);
+                      Tight.SetHotDecodedCapacity(64U);
+                      bool TightInv = true;
+                      for (size_t C = 0U; C < Chunks.size(); ++C) {
+                        size_t TI = 0U;
+                        if (!Tight.ImportBatch(Chunks[C].data(), Chunks[C].size(), &TI, 4611ULL) ||
+                            Tight.Size() > 128U || !Tight.VerifyInternalInvariants()) {
+                          TightInv = false; break;
+                        }
+                      }
+                      // Adversarial chunk tests against Tight (must ALL reject cleanly with zero corruption!):
+                      const auto& GoodCh = Chunks[0];
+                      size_t AdvImp = 0U;
+                      const size_t SzBefore = Tight.Size();
+                      // (a) Truncated chunk at multiple lengths
+                      const bool RejTrunc1 = !Tight.ImportBatch(GoodCh.data(), GoodCh.size() / 2U, &AdvImp, 4611ULL);
+                      const bool RejTrunc2 = !Tight.ImportBatch(GoodCh.data(), 16U, &AdvImp, 4611ULL);
+                      const bool RejTrunc3 = !Tight.ImportBatch(GoodCh.data(), 0U, &AdvImp, 4611ULL);
+                      // (b) Corrupted header magic / entry count / section byte
+                      std::vector<uint8_t> BadMagic = GoodCh; BadMagic[0] ^= 0xFFU;
+                      const bool RejMagic = !Tight.ImportBatch(BadMagic.data(), BadMagic.size(), &AdvImp, 4611ULL);
+                      std::vector<uint8_t> BadCnt = GoodCh;
+                      if (BadCnt.size() > 20U) { BadCnt[16] ^= 0x01U; }
+                      const bool RejCnt = !Tight.ImportBatch(BadCnt.data(), BadCnt.size(), &AdvImp, 4611ULL);
+                      std::vector<uint8_t> BadMid = GoodCh;
+                      BadMid[BadMid.size() / 2U] ^= 0x5AU;
+                      const bool RejMid = !Tight.ImportBatch(BadMid.data(), BadMid.size(), &AdvImp, 4611ULL);
+                      // (c) Cursor edge cases: UINT64_MAX returns empty + HasMore=false; MaxEntries=1 returns 1 entry!
+                      std::vector<uint8_t> EdgeCh; uint64_t ENext = 0ULL; bool EMore = true;
+                      const bool EdgeMaxOk = Tight.ExportBatchBlobPoolLZChunk(std::numeric_limits<uint64_t>::max(), 16U, EdgeCh, &ENext, &EMore) &&
+                                             !EMore && ENext == std::numeric_limits<uint64_t>::max();
+                      size_t EImp = 0U;
+                      const bool EdgeOneOk = Tight.ExportBatchBlobPoolLZChunk(0ULL, 1U, EdgeCh, &ENext, &EMore) &&
+                                             EMore && ENext > 0ULL && EdgeCh.size() > 0U &&
+                                             Tight.ImportBatch(EdgeCh.data(), EdgeCh.size(), &EImp, 4611ULL) && EImp == 1U;
+                      const bool StillIntact = (Tight.Size() == SzBefore) && Tight.VerifyInternalInvariants();
+                      (void)Tight.InvalidateAll();
+                      size_t TLB = 0U, TLBy = 0U, TLS = 0U, THE = 0U, THB = 0U, THH = 0U, THM = 0U;
+                      Tight.GetGuestBlobPoolStats(TLB, TLBy, TLS);
+                      Tight.GetHotTierStats(THE, THB, THH, THM);
+                      Chunk36xEvictOk = TightInv && (TLB == 0U && TLBy == 0U && THE == 0U && THB == 0U &&
+                                                     Tight.TotalStorageBytes() == 0U && Tight.VerifyInternalInvariants());
+                      ChunkAdvOk = RejTrunc1 && RejTrunc2 && RejTrunc3 && RejMagic && RejCnt && RejMid &&
+                                   EdgeMaxOk && EdgeOneOk && StillIntact;
+                      CHECK(Chunk36xEvictOk && ChunkAdvOk);
+                    }
+
+                    std::printf("[PASS] Z3 W463 Endbr64GuardBranchP2AndChunkEvict: endbr64_downgrade_guard_ok=%d false_prefix_hits=%zu branch_p2_ok=%d branch_p2_neg_ok=%d chunk_36x_evict_ok=%d chunk_adv_ok=%d blob_pool_leaks=%zu stale_hits=%zu steady_allocs=%zu\n",
+                                EndbrGuardOk ? 1 : 0, FalsePrefixHits, BranchP2Ok ? 1 : 0, BranchP2NegOk ? 1 : 0,
+                                Chunk36xEvictOk ? 1 : 0, ChunkAdvOk ? 1 : 0, TotalLeaks62, OversubStale, HotSteadyAllocs);
+                    std::fflush(stdout);
                   }
                   for (auto& BN : Bins5K) {
                     if (BN.HeldA) { munmap(BN.HeldA, BN.MapLen); BN.HeldA = nullptr; }

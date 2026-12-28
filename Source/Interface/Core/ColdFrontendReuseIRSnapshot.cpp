@@ -3000,6 +3000,15 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
     if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
       return false;
     }
+    // Defense-in-depth (Z2 W537 / Z3 W463): reject multi-instruction downgraded
+    // stubs (e.g., Limit=Position-1 endbr64;push rbp;mov rbp,rsp) when queried
+    // with SnapshotLimitDowngradedFrom==0, while preserving legitimate 1-insn
+    // downgraded matches (e.g., ind_call_rip_got).
+    if (N.Data.Key.SnapshotLimitDowngradedFrom != 0U &&
+        QueryKey.SnapshotLimitDowngradedFrom == 0U &&
+        !(N.Data.Key.MaxInstructions == 1U && N.Data.Snapshot.DecodedInstructions == 1U)) {
+      return false;
+    }
     const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
     const uint8_t* StoredP1Ptr = SlotP1Ptr(N);
     if (!StoredP1Ptr || StoredP1Len == 0U) {
@@ -3148,6 +3157,15 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
       return false;
     }
     if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
+      return false;
+    }
+    // Defense-in-depth (Z2 W537 / Z3 W463): reject multi-instruction downgraded
+    // stubs (e.g., Limit=Position-1 endbr64;push rbp;mov rbp,rsp) when queried
+    // with SnapshotLimitDowngradedFrom==0, while preserving legitimate 1-insn
+    // downgraded matches (e.g., ind_call_rip_got).
+    if (N.Data.Key.SnapshotLimitDowngradedFrom != 0U &&
+        QueryKey.SnapshotLimitDowngradedFrom == 0U &&
+        !(N.Data.Key.MaxInstructions == 1U && N.Data.Snapshot.DecodedInstructions == 1U)) {
       return false;
     }
     const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
