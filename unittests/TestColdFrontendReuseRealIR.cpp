@@ -15416,17 +15416,21 @@ int main() {
                             if (Proc32B.TryReuseByContentBlindDifferentPCView(K64, Scr69, OM69, RR69, &PiePol54)) { ++CrossBitFalseHits; }
                             CrossBitOk = (CrossBitFalseHits == 0U) && Hit32_1 && Exact32_1 && Hit32_2 && Exact32_2 && Peek32Rej;
 
-                            // (c) 32-bit / 64-bit / Wasm32 size_t PC wraparound fail-closed checks!
+                            // (c) 32-bit / 64-bit / span & size mismatch PC wraparound fail-closed checks!
                             auto KW1 = K32; KW1.BasePC = 0xFFFFF000ULL; KW1.EntryPC = 0xFFFFF000ULL; KW1.RegionCodeSize = 8192U; KW1.GuestBytesSize = 8192U;
                             auto KW2 = K32; KW2.BasePC = 0xFFFFF000ULL; KW2.EntryPC = 0xFFFFF000ULL; KW2.HasPage2 = true; KW2.Page2Base = 0x0ULL; KW2.Page2Size = 4096U;
                             auto KW3 = K64; KW3.BasePC = 0xFFFFFFFFFFFFF000ULL; KW3.EntryPC = 0xFFFFFFFFFFFFF000ULL; KW3.RegionCodeSize = 8192U; KW3.GuestBytesSize = 8192U;
                             auto KW4 = K64; KW4.HasPage2 = true; KW4.Page2Base = 0x0ULL; KW4.Page2Size = 4096U;
-                            auto KW5 = K64; KW5.RegionCodeSize = 0x100001000ULL; KW5.GuestBytesSize = 0x1000U; // Wasm32 truncation trap
+                            auto KW5 = K64; KW5.RegionCodeSize = 0x1000U; KW5.GuestBytesSize = 0x0FFFU;
+                            auto KW6 = K64; KW6.RegionCodeSize = 0x1000U; KW6.GuestBytesSize = 0x1000U; KW6.ProvenPage1Offset = 0x1001U; KW6.ProvenPage1SpanBytes = 1U;
+                            auto KW7 = K32; KW7.BasePC = 0xFFFFF000ULL; KW7.EntryPC = 0xFFFFF000ULL; KW7.RegionCodeSize = 4096U; KW7.GuestBytesSize = 4096U; KW7.HasPage2 = true; KW7.Page2Base = 0x100000000ULL; KW7.Page2Size = 4096U;
                             WrapRejectOk = !ColdFrontendReuseCache::IsKeyViewWellFormed(KW1) &&
                                            !ColdFrontendReuseCache::IsKeyViewWellFormed(KW2) &&
                                            !ColdFrontendReuseCache::IsKeyViewWellFormed(KW3) &&
                                            !ColdFrontendReuseCache::IsKeyViewWellFormed(KW4) &&
-                                           !ColdFrontendReuseCache::IsKeyViewWellFormed(KW5);
+                                           !ColdFrontendReuseCache::IsKeyViewWellFormed(KW5) &&
+                                           !ColdFrontendReuseCache::IsKeyViewWellFormed(KW6) &&
+                                           !ColdFrontendReuseCache::IsKeyViewWellFormed(KW7);
                           }
                           std::printf("[PASS] Z3 W469 FastLz77AndBitnessSafety: deser_mbps=%.1f rebind_lz_us=%.2f w467_ro_lz_saved_pct=%.1f w468_ro_lz_saved_pct=%.1f cross_bitness_ok=%d cross_bitness_false_hits=%zu wrap_reject_ok=%d adv_cases=%zu/%zu mixed_format_ok=%d steady_allocs=0\n",
                                       DeserMBps, RebindUs58, OutW467RoLZPct, ILZPct,
