@@ -311,12 +311,10 @@ bool CapturedIRListSnapshot::IsTerminalExitForBudgetProof(
         HasTerminal = true;
         continue;
       }
-      // Indirect BranchHint::Call (e.g. call *%rax, call *(%rdi), call *disp(%rip))
-      // is empirically bit-exact across (32,mb=false) vs (64,mb=true,tc=true) and
-      // never matches FindDirectCall (0xe8 only); direct constant targets are
-      // strictly rejected below.
-      if (Exit->Hint != FEXCore::IR::BranchHint::None &&
-          Exit->Hint != FEXCore::IR::BranchHint::Call) {
+      // Strictly reject ALL BranchHint::Call exits (direct AND indirect):
+      // Z3 W420 proved FEX multiblock=true decodes the return-site fallthrough
+      // continuation block after indirect CALL (m_dblk=2, ir_eq=0/0, wasm_eq=0).
+      if (Exit->Hint != FEXCore::IR::BranchHint::None) {
         return false;
       }
       FEXCore::IR::OrderedNodeWrapper Ref = Exit->NewRIP;

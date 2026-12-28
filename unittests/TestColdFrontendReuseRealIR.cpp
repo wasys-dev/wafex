@@ -1047,7 +1047,10 @@ int main() {
         }
       }
       const bool TermOk = CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenS.IRView);
-      CHECK(TermOk);
+      // Z3 W420 revert: ALL BranchHint::Call exits (including indirect calls)
+      // MUST be strictly rejected because FEX multiblock decodes fallthrough.
+      CHECK(!TermOk);
+      CHECK(!CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenS.IRView, PC, CC.Size, false));
 
       IThr->CurrentFrame->State.rip = PC;
       IThr->FrontendDecoder->SetupDecodeInstructionsAtEntry(IThr, PC, 64u);
@@ -1061,9 +1064,9 @@ int main() {
       const auto MW = FEXCore::CPU::CompileWasm64IR(
           *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
       const bool WasmEq = BytesEqual(SW.FunctionBody, MW.FunctionBody);
-      CHECK(DataEq && ListEq && WasmEq);
-      std::printf("[PASS] Z3 W416 %s: ir_data_eq=1 ir_list_eq=1 wasm_eq=1 s_data=%zu s_wasm=%zu hint=%u ret_blk_inv=%d newrip_imm=%d newrip_op=%.*s\n",
-                  CC.Name, SD, SW.FunctionBody.size(),
+      std::printf("[PASS] Z3 W420 reverted_%s: rejected=1 (no_cont ir_eq=%d/%d wasm_eq=%d) s_data=%zu s_wasm=%zu hint=%u ret_blk_inv=%d newrip_imm=%d newrip_op=%.*s\n",
+                  CC.Name, DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq ? 1 : 0,
+                  SD, SW.FunctionBody.size(),
                   Hint, RetBlkInv, NewRipImm, static_cast<int>(NewRipOp.size()), NewRipOp.data());
       std::fflush(stdout);
     }
@@ -1922,6 +1925,16 @@ int main() {
       const auto MW = FEXCore::CPU::CompileWasm64IR(
           *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
       const bool WasmEq = BytesEqual(SW.FunctionBody, MW.FunctionBody);
+      // Lock down W420 soundness verdict: ALL CALL exits (direct & indirect)
+      // MUST reject; ALL 4 non-CALL live-fallthrough controls MUST accept & match bit-exact.
+      if (std::strncmp(C.Name, "icall_", 6) == 0 ||
+          std::strncmp(C.Name, "cmov_icall", 10) == 0 ||
+          std::strcmp(C.Name, "ctrl_call_rel32_cont") == 0) {
+        CHECK(!TermOk && !ClosedOk);
+      } else if (std::strncmp(C.Name, "ctrl_", 5) == 0) {
+        CHECK(TermOk && ClosedOk && MDBlks == 1U && GenS.TotalInstructions == GenM.TotalInstructions);
+        CHECK(DataEq && ListEq && WasmEq);
+      }
       std::printf("[AUDIT] Z3 W420 %s: ir_eq=%d/%d wasm_eq=%d sw=%zu mw=%zu s_ins=%zu m_ins=%zu s_dblk=%zu m_dblk=%zu s_pg=%zu m_pg=%zu term=%d closed=%d\n",
                   C.Name, DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq ? 1 : 0,
                   SW.FunctionBody.size(), MW.FunctionBody.size(),
