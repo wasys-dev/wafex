@@ -986,13 +986,14 @@ try {
 
   // 4c-ter. Closed SingleBlockColdProbe(32) -> shifted MultiBlock(64) Diff-PC under bit 4 (0x10).
   {
-    const C32_CLOSED_FP = Uint8Array.from([0x48, 0x89, 0xf8, 0xf2, 0x0f, 0x58, 0xc1, 0xc3]); // mov rax, rdi; addsd xmm0, xmm1; ret
+    // H3 W500 unlocked addsd/subsd (ScalarFAluInsert=79); use rdtsc (OP_CYCLECOUNTER) for genuine Pre-RA decline.
+    const C32_CLOSED_FP = Uint8Array.from([0x48, 0x89, 0xf8, 0x0f, 0x31, 0x90, 0x90, 0xc3]); // mov rax, rdi; rdtsc; nop; nop; ret
     const C32_SYSCALL = Uint8Array.from([0x0f, 0x05, 0xc3]);
     const C32_OPEN = Uint8Array.from([0x48, 0x85, 0xff, 0x74, 0x02, 0x90, 0x90, 0xc3]);
-    const C32_CUTOFF = new Uint8Array(38);
-    C32_CUTOFF.set([0xf2, 0x0f, 0x58, 0xc1], 0);
-    C32_CUTOFF.fill(0x90, 4, 37);
-    C32_CUTOFF[37] = 0xc3;
+    const C32_CUTOFF = new Uint8Array(36);
+    C32_CUTOFF.set([0x0f, 0x31], 0);
+    C32_CUTOFF.fill(0x90, 2, 35);
+    C32_CUTOFF[35] = 0xc3;
     assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
     const c32Base = compiler.compile(0x800e00n, C32_CLOSED_FP, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
     assert(c32Base.block && WebAssembly.validate(c32Base.block));
