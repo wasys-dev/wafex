@@ -10669,6 +10669,7 @@ int main() {
           PD = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
           CHECK(PD != MAP_FAILED);
         }
+        std::memset(PD, 0x90, MapLen);
         CHECK(::pread(Fd, static_cast<uint8_t*>(PD) + SB.SegLead, static_cast<size_t>(SB.RxFileSz),
                       static_cast<off_t>(SB.RxFileOff)) == static_cast<ssize_t>(SB.RxFileSz));
         ::close(Fd);
@@ -10678,21 +10679,14 @@ int main() {
 
         struct Sys54 final : FEXCore::HLE::SyscallHandler {
           uint64_t BD {0}; size_t Len {0};
-          FEXCore::HLE::SyscallABI GetSyscallABI(uint64_t) override { return {}; }
-          uint64_t HandleSyscall(FEXCore::Core::InternalThreadState*, FEXCore::HLE::SyscallArguments*) override { return 0; }
-          void* GuestMmap(bool, FEXCore::Core::InternalThreadState*, void*, size_t, int, int, int, off_t) override { return nullptr; }
-          int GuestMunmap(FEXCore::Core::InternalThreadState*, void*, size_t) override { return 0; }
-          FEXCore::Context::ExitReason ExecuteGuest(FEXCore::Core::InternalThreadState*, uint64_t) override { return FEXCore::Context::ExitReason::EXIT_NONE; }
-          bool LookupMemoryMap(FEXCore::Core::InternalThreadState*, uint64_t Addr, uint64_t* Start, uint64_t* Size, uint32_t* Prot) override {
-            if (Addr >= BD && Addr < BD + Len) {
-              if (Start) { *Start = BD; }
-              if (Size) { *Size = Len; }
-              if (Prot) { *Prot = PROT_READ | PROT_EXEC; }
-              return true;
-            }
-            return false;
+          void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+          FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+              FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+            if (Address >= BD && Address - BD < Len) { return {BD, Len, false}; }
+            return {0, 0, false};
           }
-          std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(FEXCore::Core::InternalThreadState*, uint64_t) override {
+          std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+              FEXCore::Core::InternalThreadState*, uint64_t) override {
             return std::nullopt;
           }
         } SysH54;
