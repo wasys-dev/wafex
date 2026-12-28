@@ -7652,11 +7652,6 @@ template<bool AllowMultiBlock>
     TotalRecs += static_cast<uint32_t>(LB[i].Records.size());
     TotalGuestInsns += LB[i].GuestInsns;
   }
-  if (TotalRecs > kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow");
-  if (TotalGuestInsns < kCir3MinGuestInsns) return Reject(Input.EntryRIP, "guest_insn_count_invalid");
-  size_t TotalBytes = kCir4HeaderBytes + BlockCount * kCir4BlockBytes + TotalRecs * kCir3RecordBytes;
-  if (TotalBytes > kCir4MaxBytes) return Reject(Input.EntryRIP, "cir4_byte_size_overflow");
-
   auto SuccsOf = [&](size_t b, size_t Out[2]) noexcept -> size_t {
     size_t N = 0u;
     const auto& B = LB[b];
@@ -7672,6 +7667,175 @@ template<bool AllowMultiBlock>
     }
     return N;
   };
+
+  // Cross-block backward liveness dead-GPR-temp pruning (stack-only, uint64_t[16]).
+  // Runs BEFORE TotalRecs / TotalBytes checks so dead ret Copy(tmp, rsp) and dead
+  // pure temp chains never bloat CIR4 exports or trip size/record limits.
+  {
+    auto IsPureDeadGprTempRec = [](const Cir3Record& R) noexcept -> bool {
+      if (!IsTempSlot(R.Dst)) return false;
+      const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+      if (Op == Cir3Op::Add || Op == Cir3Op::Sub || Op == Cir3Op::And ||
+          Op == Cir3Op::Or || Op == Cir3Op::Xor) {
+        return (R.FlagsMode & (kCir3FlagWriteNZCV | kCir3FlagWritePF | kCir3FlagWriteAF)) == 0u;
+      }
+      switch (Op) {
+      case Cir3Op::Const: case Cir3Op::Copy: case Cir3Op::Shl: case Cir3Op::Shr:
+      case Cir3Op::Sar: case Cir3Op::Not: case Cir3Op::Mul: case Cir3Op::Mulh:
+      case Cir3Op::Ror: case Cir3Op::Rev: case Cir3Op::Bfe: case Cir3Op::Bfi:
+      case Cir3Op::Ctz: case Cir3Op::Clz: case Cir3Op::BitCount: case Cir3Op::Extr:
+      case Cir3Op::Bswap: case Cir3Op::Select: case Cir3Op::SelectCc:
+      case Cir3Op::LoadCtxField: case Cir3Op::LoadTls:
+      case Cir3Op::LoadNzcv: case Cir3Op::LoadPf: case Cir3Op::LoadAf:
+        return true;
+      default:
+        return false;
+      }
+    };
+    auto StepLivenessGpr = [](const Cir3Record& R, uint64_t& Live, bool KillDef, bool MarkUse) noexcept {
+      const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+      auto UseG = [&](uint8_t S) noexcept { if (MarkUse && IsTempSlot(S)) Live |= (1ULL << S); };
+      auto DefG = [&](uint8_t S) noexcept { if (KillDef && IsTempSlot(S)) Live &= ~(1ULL << S); };
+      if (Op == Cir3Op::VecAluExt && (R.FlagsMode == 90u || R.FlagsMode == 91u)) return;
+      if (Op == Cir3Op::VecAluExt && R.FlagsMode == 6u)  { UseG(R.Src); return; }
+      if (Op == Cir3Op::VecAluExt && R.FlagsMode == 69u) { UseG(R.Src); UseG(R.Src2); return; }
+      if (Op == Cir3Op::VecLoad || Op == Cir3Op::VecFromGpr) { UseG(R.Src); return; }
+      if (Op == Cir3Op::VecStore) { UseG(R.Src); return; }
+      if (Op == Cir3Op::VecInsertElem) { UseG(R.Src2); return; }
+      if (Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
+        DefG(R.Dst); return;
+      }
+      if (Op == Cir3Op::VecBsl || Op == Cir3Op::VecMov || Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd ||
+          Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecZipLo ||
+          Op == Cir3Op::VecZipHi || Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI ||
+          Op == Cir3Op::VecAluExt || Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr ||
+          Op == Cir3Op::VecElem) {
+        return;
+      }
+      if (Op == Cir3Op::CasPair) {
+        if (R.FlagsMode == 0u) { UseG(R.Src); UseG(R.Src2); }
+        else {
+          DefG(R.Dst); DefG(R.Src2);
+          UseG(R.Src);
+          UseG(static_cast<uint8_t>((R.Reserved >> 8) & 0x3fu));
+          UseG(static_cast<uint8_t>(R.Reserved & 0x3fu));
+        }
+        return;
+      }
+      if (Op == Cir3Op::Const || Op == Cir3Op::LoadNzcv || Op == Cir3Op::LoadPf ||
+          Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::LoadTls) {
+        DefG(R.Dst); return;
+      }
+      if (Op == Cir3Op::CarryInvert || Op == Cir3Op::StoreDf) return;
+      if (Op != Cir3Op::StoreNzcv && Op != Cir3Op::StorePf && Op != Cir3Op::StoreAf &&
+          Op != Cir3Op::Store && Op != Cir3Op::StoreScaled &&
+          Op != Cir3Op::RmifNzcv && Op != Cir3Op::CheckAlign &&
+          Op != Cir3Op::CondSubNZCV && Op != Cir3Op::CondAddNZCV &&
+          (R.FlagsMode & kCir3FlagDiscardDst) == 0u) {
+        DefG(R.Dst);
+      }
+      UseG(R.Src);
+      if (Op == Cir3Op::Store) { UseG(R.Src2); return; }
+      if (Op == Cir3Op::StoreScaled) { UseG(R.Dst); UseG(R.Src2); return; }
+      if (Op == Cir3Op::LoadScaled) { UseG(R.Src2); return; }
+      if (Op == Cir3Op::Cas) { UseG(static_cast<uint8_t>(R.Reserved)); if ((R.FlagsMode & kCir3FlagImmMode) == 0u) UseG(R.Src2); return; }
+      if (Op == Cir3Op::DivRem) {
+        if ((R.FlagsMode & kCir3FlagImmMode) == 0u) UseG(R.Src2);
+        if ((R.FlagsMode & 0x80u) != 0u) UseG(static_cast<uint8_t>(R.Reserved));
+        return;
+      }
+      if (Op == Cir3Op::AtomicRmw) {
+        if ((R.FlagsMode & kCir3FlagImmMode) == 0u && (R.FlagsMode >> 4) != 7u) UseG(R.Src2);
+        return;
+      }
+      if (Op == Cir3Op::Bfi || Op == Cir3Op::Extr || (R.FlagsMode & kCir3FlagImmMode) == 0u) {
+        if (Op != Cir3Op::Copy && Op != Cir3Op::Not && Op != Cir3Op::Ctz &&
+            Op != Cir3Op::Clz && Op != Cir3Op::Rev && Op != Cir3Op::Bswap &&
+            Op != Cir3Op::BitCount && Op != Cir3Op::Bfe && Op != Cir3Op::StoreNzcv &&
+            Op != Cir3Op::StorePf && Op != Cir3Op::StoreAf && Op != Cir3Op::Load &&
+            Op != Cir3Op::RmifNzcv && Op != Cir3Op::CheckAlign) {
+          UseG(R.Src2);
+        }
+      }
+    };
+
+    uint64_t LiveIn[kCir4MaxBlocks];
+    uint64_t LiveOut[kCir4MaxBlocks];
+    std::memset(LiveIn, 0, BlockCount * sizeof(uint64_t));
+    std::memset(LiveOut, 0, BlockCount * sizeof(uint64_t));
+    for (size_t b = 0u; b < BlockCount; ++b) LiveIn[b] = LB[b].UpwardUseMask;
+    bool LiveChanged = true;
+    while (LiveChanged) {
+      LiveChanged = false;
+      for (size_t bi = BlockCount; bi > 0u; --bi) {
+        const size_t b = bi - 1u;
+        size_t Succs[2];
+        const size_t NS = SuccsOf(b, Succs);
+        uint64_t OutB = 0ULL;
+        for (size_t si = 0u; si < NS; ++si) OutB |= LiveIn[Succs[si]];
+        LiveOut[b] = OutB;
+        const uint64_t NextIn = LB[b].UpwardUseMask | (OutB & ~LB[b].LocalDefMask);
+        if (NextIn != LiveIn[b]) { LiveIn[b] = NextIn; LiveChanged = true; }
+      }
+    }
+    for (size_t b = 0u; b < BlockCount; ++b) {
+      if (LB[b].Records.Count == 0u) continue;
+      uint64_t Live = LiveOut[b];
+      if (LB[b].TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) &&
+          IsTempSlot(LB[b].CondKind)) {
+        Live |= (1ULL << LB[b].CondKind);
+      }
+      const bool HasPred = ((LB[b].EdgeFlags & kCir4EdgeTempPred) != 0u);
+      const size_t StartIdx = HasPred ? (LB[b].Records.Count - 1u) : LB[b].Records.Count;
+      if (HasPred) StepLivenessGpr(LB[b].Records.Data[StartIdx], Live, /*KillDef=*/true, /*MarkUse=*/true);
+      uint8_t Drop[kCir3MaxRecords];
+      std::memset(Drop, 0, LB[b].Records.Count);
+      bool DroppedAny = false;
+      for (size_t idx = StartIdx; idx > 0u; --idx) {
+        const size_t r = idx - 1u;
+        const Cir3Record& Rec = LB[b].Records.Data[r];
+        if (IsPureDeadGprTempRec(Rec) && (Live & (1ULL << Rec.Dst)) == 0ULL) {
+          Drop[r] = 1u;
+          DroppedAny = true;
+          continue;
+        }
+        StepLivenessGpr(Rec, Live, /*KillDef=*/true, /*MarkUse=*/true);
+      }
+      if (DroppedAny) {
+        size_t W = 0u;
+        for (size_t r = 0u; r < LB[b].Records.Count; ++r) {
+          if (!Drop[r]) LB[b].Records.Data[W++] = LB[b].Records.Data[r];
+        }
+        LB[b].Records.Count = W;
+        uint64_t NewDef = 0ULL, NewUp = 0ULL;
+        for (size_t r = 0u; r < LB[b].Records.Count; ++r) {
+          const Cir3Record& Rec = LB[b].Records.Data[r];
+          uint64_t Uses = 0ULL, All = ~0ULL;
+          StepLivenessGpr(Rec, Uses, /*KillDef=*/false, /*MarkUse=*/true);
+          StepLivenessGpr(Rec, All, /*KillDef=*/true, /*MarkUse=*/false);
+          const uint64_t Defs = ~All;
+          NewUp |= (Uses & ~NewDef);
+          NewDef |= Defs;
+        }
+        if (LB[b].TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) &&
+            IsTempSlot(LB[b].CondKind)) {
+          const uint64_t Bit = 1ULL << LB[b].CondKind;
+          if ((NewDef & Bit) == 0ULL) NewUp |= Bit;
+        }
+        LB[b].LocalDefMask = NewDef;
+        LB[b].UpwardUseMask = NewUp;
+      }
+    }
+    TotalRecs = 0u;
+    for (size_t b = 0u; b < BlockCount; ++b) {
+      TotalRecs += static_cast<uint32_t>(LB[b].Records.Count);
+    }
+  }
+
+  if (TotalRecs > kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow");
+  if (TotalGuestInsns < kCir3MinGuestInsns) return Reject(Input.EntryRIP, "guest_insn_count_invalid");
+  size_t TotalBytes = kCir4HeaderBytes + BlockCount * kCir4BlockBytes + TotalRecs * kCir3RecordBytes;
+  if (TotalBytes > kCir4MaxBytes) return Reject(Input.EntryRIP, "cir4_byte_size_overflow");
 
   uint64_t InDef[kCir4MaxBlocks];
   uint8_t Reach[kCir4MaxBlocks];
