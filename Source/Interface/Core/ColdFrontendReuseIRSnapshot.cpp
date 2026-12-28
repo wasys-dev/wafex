@@ -438,14 +438,6 @@ void ColdProbeFallbackReuseSession::RecordReject(ReuseRejectReason Reason) noexc
   }
 }
 
-bool ColdProbeFallbackReuseSession::HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
-  if (ActiveCount_ == 0U) {
-    return false;
-  }
-  const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
-  return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
-}
-
 bool ColdProbeFallbackReuseSession::HasEntryOnPage(uint64_t Address) const noexcept {
   if (ActiveCount_ == 0U) {
     return false;
@@ -661,15 +653,15 @@ void ColdProbeFallbackReuseSession::ClearAndRecycle(uint32_t Idx, uint64_t OldEn
   RebuildFilters();
 }
 
-uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReuseKey& Query,
+uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReuseKeyView& Query,
                                                           ReuseRejectReason& OutReason,
                                                           bool AllowCommonFrontend) const noexcept {
   OutReason = ReuseRejectReason::CacheMiss;
   if (ActiveCount_ == 0U || PcIndex_.empty()) {
     return kInvalidSlotIdx;
   }
-  const bool EntryBloom = HasEntryForGuestPC(Query.EntryPC);
-  const bool BaseBloom = HasEntryForGuestPC(Query.BasePC);
+  const bool EntryBloom = MayContainEntryPC(Query.EntryPC);
+  const bool BaseBloom = MayContainEntryPC(Query.BasePC);
   if (!EntryBloom && !BaseBloom) {
     return kInvalidSlotIdx;
   }
@@ -692,7 +684,7 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
         }
         continue;
       }
-      const ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatch(
+      const ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatchView(
           D.Key, Query, AllowCommonFrontend, &D.MetaView);
       if (Reason == ReuseRejectReason::None) {
         OutReason = ReuseRejectReason::None;
@@ -709,7 +701,7 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
     }
     if (OtherSessionIdx != kInvalidSlotIdx) {
       const auto& D = Slots_[OtherSessionIdx].Data;
-      OutReason = ColdFrontendReuseCache::ValidateMatch(
+      OutReason = ColdFrontendReuseCache::ValidateMatchView(
           D.Key, Query, AllowCommonFrontend, &D.MetaView);
       return kInvalidSlotIdx;
     }
@@ -722,7 +714,7 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
       const uint32_t Idx = PcIndex_[Pos];
       const auto& D = Slots_[Idx].Data;
       if (D.Key.SessionId == Query.SessionId && D.Key.BasePC == Query.BasePC) {
-        OutReason = ColdFrontendReuseCache::ValidateMatch(
+        OutReason = ColdFrontendReuseCache::ValidateMatchView(
             D.Key, Query, AllowCommonFrontend, &D.MetaView);
         return kInvalidSlotIdx;
       }
@@ -735,6 +727,13 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     const ColdFrontendReuseKey& Key,
     const FEXCore::IR::IRListView& IRView,
     const ColdFrontendSnapshotMeta& Meta) {
+  return RecordDeclinedColdProbeView(MakeKeyView(Key), IRView, Meta);
+}
+
+bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbeView(
+    const ColdFrontendReuseKeyView& Key,
+    const FEXCore::IR::IRListView& IRView,
+    const ColdFrontendSnapshotMeta& Meta) {
   if (MaxEntries_ == 0U ||
       Key.RegionKind != FrontendRegionKind::SingleBlockColdProbe ||
       Key.EnableMultiblock) {
@@ -742,7 +741,7 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     return false;
   }
   // Zero-copy fast-path filter: reject non-BudgetProof-eligible probes on
-  // cheap scalar flags BEFORE key validation, IR memcpy, GuestBytes copy,
+  // cheap scalar flags BEFORE key validation, IR memcpy, GuestBytes copy/hash,
   // or LRU eviction.
   if (StoreOnlyBudgetProofEligible_ &&
       !(Key.MultiblockClosed &&
@@ -763,7 +762,7 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     ++SessionStats_.ProducerSkippedIneligible;
     return false;
   }
-  if (!ColdFrontendReuseCache::IsKeyWellFormed(Key) ||
+  if (!ColdFrontendReuseCache::IsKeyViewWellFormed(Key) ||
       Meta.PageAuthFlags != Key.PageAuthFlags ||
       Meta.CodePageEpoch != Key.CodePageEpoch ||
       Meta.SessionId != Key.SessionId ||
@@ -780,7 +779,7 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
   uint32_t Target = kInvalidSlotIdx;
   bool ReplacingExisting = false;
   uint64_t OldEntryPC = Key.EntryPC;
-  if (!PcIndex_.empty() && HasEntryForGuestPC(Key.EntryPC)) {
+  if (!PcIndex_.empty() && MayContainEntryPC(Key.EntryPC)) {
     const size_t Mask = PcIndex_.size() - 1U;
     for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Key.EntryPC)) & Mask;
          PcIndex_[Pos] != kInvalidSlotIdx;
@@ -845,12 +844,39 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
        Dst.Key.HasPage2 != Key.HasPage2 ||
        Dst.Key.Page2Base != Key.Page2Base ||
        Dst.Key.Page2Size != Key.Page2Size);
-  // Preserve GuestBytes vector capacity across recycled slots.
-  auto SavedBytes = std::move(Dst.Key.GuestBytes);
-  Dst.Key = Key;
-  SavedBytes.assign(Key.GuestBytes.begin(), Key.GuestBytes.end());
-  Dst.Key.GuestBytes = std::move(SavedBytes);
-  Slots_[Target].BytesHash = ColdFrontendReuseCache::HashGuestBytes64(Dst.Key.GuestBytes);
+  // Copy scalar fields and reuse GuestBytes vector capacity (zero intermediate vector).
+  Dst.Key.GuestArch = Key.GuestArch;
+  Dst.Key.EntryPC = Key.EntryPC;
+  Dst.Key.BasePC = Key.BasePC;
+  Dst.Key.RegionCodeSize = Key.RegionCodeSize;
+  Dst.Key.DecodedBytes = Key.DecodedBytes;
+  Dst.Key.HasPage2 = Key.HasPage2;
+  Dst.Key.Page2Base = Key.Page2Base;
+  Dst.Key.Page2Size = Key.Page2Size;
+  if (Key.GuestBytesSize > 0U) {
+    Dst.Key.GuestBytes.assign(Key.GuestBytesPtr, Key.GuestBytesPtr + Key.GuestBytesSize);
+  } else {
+    Dst.Key.GuestBytes.clear();
+  }
+  Dst.Key.MaxInstructions = Key.MaxInstructions;
+  Dst.Key.BudgetContextSafe = Key.BudgetContextSafe;
+  Dst.Key.BudgetMemoryPages = Key.BudgetMemoryPages;
+  Dst.Key.Compat32 = Key.Compat32;
+  Dst.Key.EnableMultiblock = Key.EnableMultiblock;
+  Dst.Key.MultiblockClosed = Key.MultiblockClosed;
+  Dst.Key.EnableTailChaining = Key.EnableTailChaining;
+  Dst.Key.HoistFastMemHelpers = Key.HoistFastMemHelpers;
+  Dst.Key.ElideStraightlineBudgetCheck = Key.ElideStraightlineBudgetCheck;
+  Dst.Key.InlineExternalTLB = Key.InlineExternalTLB;
+  Dst.Key.ReadOnlyMemory = Key.ReadOnlyMemory;
+  Dst.Key.TrapFlagOrSingleStep = Key.TrapFlagOrSingleStep;
+  Dst.Key.AddressMode = Key.AddressMode;
+  Dst.Key.DispatchMode = Key.DispatchMode;
+  Dst.Key.RegionKind = Key.RegionKind;
+  Dst.Key.CodePageEpoch = Key.CodePageEpoch;
+  Dst.Key.PageAuthFlags = Key.PageAuthFlags;
+  Dst.Key.SessionId = Key.SessionId;
+  Slots_[Target].BytesHash = ColdFrontendReuseCache::HashGuestBytes64(Key.GuestBytesPtr, Key.GuestBytesSize);
 
   Dst.MetaView.DecodedInstructions = Dst.Snapshot.DecodedInstructions;
   Dst.MetaView.DecodedBytes = Dst.Snapshot.DecodedBytes;
@@ -869,28 +895,28 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     RebuildFilters();
   } else if (!ReplacingExisting) {
     SetPcBloomBit(Key.EntryPC);
-    SetPageBloomForKey(Key);
+    SetPageBloomForKey(Dst.Key);
   }
   ++SessionStats_.ProducerStores;
   return true;
 }
 
 bool ColdProbeFallbackReuseSession::TryConsumeImpl(
-    const ColdFrontendReuseKey& QueryKey,
+    const ColdFrontendReuseKeyView& QueryKey,
     bool AllowCommonFrontend,
     CapturedIRListSnapshot& OutSnapshot,
     ColdFrontendSnapshotMeta& OutMeta,
     ReuseRejectReason& OutReason) {
-  if (!ColdFrontendReuseCache::IsKeyWellFormed(QueryKey)) {
-    OutReason = ReuseRejectReason::BoundaryMismatch;
-    RecordReject(OutReason);
-    ++SessionStats_.ConsumerRejects;
-    return false;
-  }
-  if (!HasEntryForGuestPC(QueryKey.EntryPC)) {
+  if (!MayContainEntryPC(QueryKey.EntryPC)) {
     OutReason = ReuseRejectReason::CacheMiss;
     RecordReject(OutReason);
     ++SessionStats_.ConsumerMisses;
+    return false;
+  }
+  if (!ColdFrontendReuseCache::IsKeyViewWellFormed(QueryKey)) {
+    OutReason = ReuseRejectReason::BoundaryMismatch;
+    RecordReject(OutReason);
+    ++SessionStats_.ConsumerRejects;
     return false;
   }
   const uint32_t Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
@@ -936,12 +962,29 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
   return true;
 }
 
+bool ColdProbeFallbackReuseSession::LookupAndTakeView(
+    const ColdFrontendReuseKeyView& QueryKey,
+    CapturedIRListSnapshot& OutSnapshot,
+    ColdFrontendSnapshotMeta& OutMeta,
+    ReuseRejectReason& OutReason,
+    bool AllowCommonFrontend) {
+  return TryConsumeImpl(QueryKey, AllowCommonFrontend, OutSnapshot, OutMeta, OutReason);
+}
+
+bool ColdProbeFallbackReuseSession::TryConsumeCommonFrontendForJitFallbackView(
+    const ColdFrontendReuseKeyView& QueryKey,
+    CapturedIRListSnapshot& OutSnapshot,
+    ColdFrontendSnapshotMeta& OutMeta,
+    ReuseRejectReason& OutReason) {
+  return TryConsumeImpl(QueryKey, true, OutSnapshot, OutMeta, OutReason);
+}
+
 bool ColdProbeFallbackReuseSession::TryConsumeForJitFallback(
     const ColdFrontendReuseKey& QueryKey,
     CapturedIRListSnapshot& OutSnapshot,
     ColdFrontendSnapshotMeta& OutMeta,
     ReuseRejectReason& OutReason) {
-  return TryConsumeImpl(QueryKey, false, OutSnapshot, OutMeta, OutReason);
+  return TryConsumeImpl(MakeKeyView(QueryKey), false, OutSnapshot, OutMeta, OutReason);
 }
 
 bool ColdProbeFallbackReuseSession::TryConsumeCommonFrontendForJitFallback(
@@ -949,7 +992,7 @@ bool ColdProbeFallbackReuseSession::TryConsumeCommonFrontendForJitFallback(
     CapturedIRListSnapshot& OutSnapshot,
     ColdFrontendSnapshotMeta& OutMeta,
     ReuseRejectReason& OutReason) {
-  return TryConsumeImpl(QueryKey, true, OutSnapshot, OutMeta, OutReason);
+  return TryConsumeImpl(MakeKeyView(QueryKey), true, OutSnapshot, OutMeta, OutReason);
 }
 
 size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {

@@ -3,9 +3,43 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <new>
 #include <vector>
+
+#if defined(__SANITIZE_ADDRESS__)
+#define WAFEX_TEST_HAS_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define WAFEX_TEST_HAS_ASAN 1
+#else
+#define WAFEX_TEST_HAS_ASAN 0
+#endif
+#else
+#define WAFEX_TEST_HAS_ASAN 0
+#endif
+
+#if !WAFEX_TEST_HAS_ASAN
+static thread_local bool g_count_allocs = false;
+static thread_local uint64_t g_alloc_count = 0;
+
+__attribute__((noinline)) void* operator new(std::size_t Size) {
+  if (g_count_allocs) {
+    ++g_alloc_count;
+  }
+  if (void* P = std::malloc(Size ? Size : 1U)) {
+    return P;
+  }
+  throw std::bad_alloc();
+}
+__attribute__((noinline)) void* operator new[](std::size_t Size) { return ::operator new(Size); }
+__attribute__((noinline)) void operator delete(void* P) noexcept { std::free(P); }
+__attribute__((noinline)) void operator delete[](void* P) noexcept { std::free(P); }
+__attribute__((noinline)) void operator delete(void* P, std::size_t) noexcept { std::free(P); }
+__attribute__((noinline)) void operator delete[](void* P, std::size_t) noexcept { std::free(P); }
+#endif
 
 namespace {
 
@@ -900,6 +934,121 @@ void TestWordHashAndPageBloomSoundness() {
   assert(!Cache.HasEntryOnPage(0x4040000ULL));
 }
 
+void TestZeroAllocFastPathAndKeyView() {
+  static constexpr uint8_t kCode[8] = {0x48, 0x89, 0xF8, 0x48, 0x83, 0xC0, 0x01, 0xC3};
+  std::vector<uint8_t> CodeVec(kCode, kCode + sizeof(kCode));
+  assert(ColdFrontendReuseCache::HashGuestBytes64(kCode, sizeof(kCode)) ==
+         ColdFrontendReuseCache::HashGuestBytes64(CodeVec));
+
+  ColdFrontendReuseCache Cache;
+  auto StoreK = MakeBaseKey();
+  StoreK.EntryPC = 0x600000ULL;
+  StoreK.BasePC = StoreK.EntryPC;
+  StoreK.RegionCodeSize = sizeof(kCode);
+  StoreK.DecodedBytes = sizeof(kCode);
+  StoreK.GuestBytes = CodeVec;
+  StoreK.MaxInstructions = 32U;
+  StoreK.BudgetContextSafe = true;
+  StoreK.BudgetMemoryPages = 16ULL;
+  StoreK.EnableMultiblock = false;
+  StoreK.MultiblockClosed = true;
+  StoreK.ReadOnlyMemory = true;
+  StoreK.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+  auto StoreA = MakeBaseArtifact();
+  StoreA.DecodedInstructions = 3U;
+  StoreA.DecodedBytes = sizeof(kCode);
+  StoreA.ExactExceptionBoundaryPC = StoreK.EntryPC + sizeof(kCode);
+  StoreA.WasPostRA = true;
+  StoreA.MultiblockClosed = true;
+  StoreA.ProducerMaxInstructions = 32U;
+  StoreA.Payload = {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U};
+  assert(Cache.Store(StoreK, StoreA));
+
+  // Warm up one recycled slot & OutArtifact buffer.
+  ColdFrontendArtifact OutArt {};
+  OutArt.Payload.reserve(StoreA.Payload.size());
+  ReuseRejectReason R = ReuseRejectReason::None;
+  ColdFrontendReuseKeyView QV = MakeKeyView(StoreK);
+  QV.RegionKind = FrontendRegionKind::MultiBlockJIT;
+  QV.EnableMultiblock = true;
+  QV.EnableTailChaining = true;
+  QV.ReadOnlyMemory = false;
+  QV.MaxInstructions = 64U;
+  QV.GuestBytesPtr = kCode;
+  QV.GuestBytesSize = sizeof(kCode);
+  assert(Cache.LookupAndTakeView(QV, OutArt, R, true));
+  assert(R == ReuseRejectReason::None);
+  assert(Cache.Store(StoreK, StoreA));
+
+  uint64_t MissAllocs = 0;
+  uint64_t ViewMissAllocs = 0;
+  uint64_t RecycledHitAllocs = 0;
+
+  // 1. 10,000 MayContainEntryPC misses.
+#if !WAFEX_TEST_HAS_ASAN
+  g_alloc_count = 0;
+  g_count_allocs = true;
+#endif
+  for (uint64_t I = 0; I < 10000ULL; ++I) {
+    const uint64_t MissPC = 0x9000000ULL + I * 0x40ULL;
+    volatile bool Maybe = Cache.MayContainEntryPC(MissPC);
+    (void)Maybe;
+  }
+#if !WAFEX_TEST_HAS_ASAN
+  g_count_allocs = false;
+  MissAllocs = g_alloc_count;
+  assert(MissAllocs == 0ULL);
+#endif
+
+  // 2. 10,000 zero-copy LookupAndTakeView misses & bloom-collision rejects.
+#if !WAFEX_TEST_HAS_ASAN
+  g_alloc_count = 0;
+  g_count_allocs = true;
+#endif
+  for (uint64_t I = 0; I < 10000ULL; ++I) {
+    auto QMiss = QV;
+    QMiss.EntryPC = 0xA000000ULL + I * 0x40ULL;
+    QMiss.BasePC = QMiss.EntryPC;
+    assert(!Cache.LookupAndTakeView(QMiss, OutArt, R, true));
+  }
+  // Same PC but mismatched SessionId (forces index probe & ValidateMatchView!).
+  auto QBadSess = QV;
+  QBadSess.SessionId = StoreK.SessionId + 99ULL;
+  for (uint64_t I = 0; I < 1000ULL; ++I) {
+    assert(!Cache.LookupAndTakeView(QBadSess, OutArt, R, true));
+    assert(R == ReuseRejectReason::SessionMismatch);
+  }
+#if !WAFEX_TEST_HAS_ASAN
+  g_count_allocs = false;
+  ViewMissAllocs = g_alloc_count;
+  assert(ViewMissAllocs == 0ULL);
+#endif
+
+  // 3. 10,000 steady-state recycled Store + LookupAndTakeView cycles.
+#if !WAFEX_TEST_HAS_ASAN
+  g_alloc_count = 0;
+  g_count_allocs = true;
+#endif
+  for (uint64_t I = 0; I < 10000ULL; ++I) {
+    assert(Cache.LookupAndTakeView(QV, OutArt, R, true));
+    assert(R == ReuseRejectReason::None);
+    assert(Cache.Store(StoreK, StoreA));
+  }
+#if !WAFEX_TEST_HAS_ASAN
+  g_count_allocs = false;
+  RecycledHitAllocs = g_alloc_count;
+  assert(RecycledHitAllocs == 0ULL);
+#endif
+
+  std::cout << "[PASS] Z3 W423 ZeroAllocFastPath: miss_10k_allocs=" << MissAllocs
+            << " view_miss_10k_allocs=" << ViewMissAllocs
+            << " recycled_hit_10k_allocs=" << RecycledHitAllocs
+#if WAFEX_TEST_HAS_ASAN
+            << " (asan_mode=1)"
+#endif
+            << "\n";
+}
+
 void TestLruEvictionAndStress() {
   ColdFrontendReuseCache Cache(4U);
   for (uint64_t I = 0; I < 64ULL; ++I) {
@@ -951,6 +1100,7 @@ int main() {
   TestDefaultCapacityNoSelfEvictionAnd64To64();
   TestOpenAddressedIndexAndBackwardShiftStress();
   TestWordHashAndPageBloomSoundness();
+  TestZeroAllocFastPathAndKeyView();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();

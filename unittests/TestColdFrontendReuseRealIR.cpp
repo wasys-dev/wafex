@@ -2137,6 +2137,62 @@ int main() {
     munmap(RawPage16, 8192u);
   }
 
+  // Step 17: Zero-copy KeyView producer/consumer e2e on real FEX IR.
+  std::printf("[STEP] 17 zero-copy KeyView + MayContainEntryPC real-FEX e2e\n");
+  std::fflush(stdout);
+  {
+    ColdProbeFallbackReuseSession ViewSess(4U);
+    ViewSess.SetStoreOnlyBudgetProofEligible(true);
+    CHECK(!ViewSess.MayContainEntryPC(EntryA));
+
+    Thread->CurrentFrame->State.rip = EntryA;
+    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryA, 32u);
+    auto GenV = CtxImpl->GenerateIR(Thread, EntryA, false, 32u);
+    CHECK(GenV.IRView && GenV.IRView->PostRA());
+
+    ColdFrontendReuseKeyView KV = MakeKeyView(KeyA);
+    KV.MaxInstructions = 32U;
+    KV.BudgetContextSafe = true;
+    KV.BudgetMemoryPages = 16ULL;
+    KV.EnableMultiblock = false;
+    KV.MultiblockClosed = true;
+    KV.ReadOnlyMemory = true;
+    ColdFrontendSnapshotMeta MV = MetaA;
+    MV.DecodedInstructions = static_cast<uint32_t>(GenV.TotalInstructions);
+    MV.HasTrailingPartialInsn = false;
+    MV.MultiblockClosed = true;
+    MV.ProducerMaxInstructions = 32U;
+
+    // Ineligible open probe rejected via View before any copy/hash/IR memcpy.
+    auto KVOpen = KV;
+    KVOpen.MultiblockClosed = false;
+    auto MVOpen = MV;
+    MVOpen.MultiblockClosed = false;
+    MVOpen.ProducerMaxInstructions = 0U;
+    CHECK(!ViewSess.RecordDeclinedColdProbeView(KVOpen, *GenV.IRView, MVOpen));
+    CHECK(ViewSess.SessionStats().ProducerSkippedIneligible == 1U);
+    CHECK(ViewSess.Size() == 0U);
+
+    // Eligible store via View -> MayContainEntryPC true -> zero-copy consume hit!
+    CHECK(ViewSess.RecordDeclinedColdProbeView(KV, *GenV.IRView, MV));
+    CHECK(ViewSess.MayContainEntryPC(EntryA));
+    CHECK(!ViewSess.MayContainEntryPC(EntryA + 0x40ULL));
+    auto QV = KV;
+    QV.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    QV.EnableMultiblock = true;
+    QV.EnableTailChaining = true;
+    QV.ReadOnlyMemory = false;
+    QV.MaxInstructions = 64U;
+    CapturedIRListSnapshot VSnap {};
+    ColdFrontendSnapshotMeta VOutM {};
+    ReuseRejectReason VR = ReuseRejectReason::CacheMiss;
+    CHECK(ViewSess.TryConsumeCommonFrontendForJitFallbackView(QV, VSnap, VOutM, VR));
+    CHECK(VR == ReuseRejectReason::None && VSnap.IsValid());
+    CHECK(!ViewSess.MayContainEntryPC(EntryA));
+    std::printf("[PASS] Z3 W423 KeyViewRealIR: skipped=1 stored=1 bloom_miss=0 hit=1 cleared=1\n");
+    std::fflush(stdout);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

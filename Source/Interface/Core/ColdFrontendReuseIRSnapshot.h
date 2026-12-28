@@ -160,6 +160,11 @@ public:
   bool RecordDeclinedColdProbe(const ColdFrontendReuseKey& Key,
                                const FEXCore::IR::IRListView& IRView,
                                const ColdFrontendSnapshotMeta& Meta);
+  // Zero-copy producer path: rejects ineligible probes before ANY GuestBytes
+  // allocation, copy, or hash (copies directly into recycled slot on accept).
+  bool RecordDeclinedColdProbeView(const ColdFrontendReuseKeyView& Key,
+                                   const FEXCore::IR::IRListView& IRView,
+                                   const ColdFrontendSnapshotMeta& Meta);
 
   // Consumer: one-shot exact-match lookup & IR restore for SingleBlockJIT fallback.
   // Rejects EnableMultiblock==true / MultiBlockJIT with MultiblockMismatch.
@@ -173,6 +178,18 @@ public:
   // backend options). Caller MUST lower with QueryKey's backend options.
   [[nodiscard]] bool TryConsumeCommonFrontendForJitFallback(
       const ColdFrontendReuseKey& QueryKey,
+      CapturedIRListSnapshot& OutSnapshot,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason);
+
+  // Zero-copy span-based consumer lookup (zero GuestBytes alloc/copy/hash on miss).
+  [[nodiscard]] bool LookupAndTakeView(const ColdFrontendReuseKeyView& QueryKey,
+                                       CapturedIRListSnapshot& OutSnapshot,
+                                       ColdFrontendSnapshotMeta& OutMeta,
+                                       ReuseRejectReason& OutReason,
+                                       bool AllowCommonFrontend = false);
+  [[nodiscard]] bool TryConsumeCommonFrontendForJitFallbackView(
+      const ColdFrontendReuseKeyView& QueryKey,
       CapturedIRListSnapshot& OutSnapshot,
       ColdFrontendSnapshotMeta& OutMeta,
       ReuseRejectReason& OutReason);
@@ -191,8 +208,19 @@ public:
 
   [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
   [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
+  // Inline O(1) 3-instruction pre-filter so callers skip ALL key construction,
+  // GuestBytes copy, and hashing on non-reused JIT compiles (never false-negative).
+  [[nodiscard]] bool MayContainEntryPC(uint64_t EntryPC) const noexcept {
+    if (ActiveCount_ == 0U) {
+      return false;
+    }
+    const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
+    return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+  }
   // O(1) zero-hash PC and 4 KiB page filters (never false-negative).
-  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
+  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
+    return MayContainEntryPC(EntryPC);
+  }
   [[nodiscard]] bool HasEntryOnPage(uint64_t Address) const noexcept;
   [[nodiscard]] size_t IndexTableSize() const noexcept { return PcIndex_.size(); }
   [[nodiscard]] size_t Size() const noexcept { return ActiveCount_; }
@@ -229,10 +257,10 @@ private:
   void MoveToFront(uint32_t Idx) noexcept;
   void ClearAndRecycleNoRebuild(uint32_t Idx) noexcept;
   void ClearAndRecycle(uint32_t Idx, uint64_t OldEntryPC) noexcept;
-  uint32_t FindBestCandidate(const ColdFrontendReuseKey& Query,
+  uint32_t FindBestCandidate(const ColdFrontendReuseKeyView& Query,
                              ReuseRejectReason& OutReason,
                              bool AllowCommonFrontend) const noexcept;
-  [[nodiscard]] bool TryConsumeImpl(const ColdFrontendReuseKey& QueryKey,
+  [[nodiscard]] bool TryConsumeImpl(const ColdFrontendReuseKeyView& QueryKey,
                                     bool AllowCommonFrontend,
                                     CapturedIRListSnapshot& OutSnapshot,
                                     ColdFrontendSnapshotMeta& OutMeta,

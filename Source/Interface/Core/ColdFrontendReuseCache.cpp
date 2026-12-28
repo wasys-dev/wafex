@@ -9,17 +9,24 @@ namespace Wafex::GuestIR {
 ColdFrontendReuseCache::ColdFrontendReuseCache(size_t MaxEntries) noexcept
     : MaxEntries_(MaxEntries) {}
 
-bool ColdFrontendReuseCache::IsKeyWellFormed(const ColdFrontendReuseKey& Key) noexcept {
+bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView& Key) noexcept {
   if (!Key.HasPage2 && (Key.Page2Base != 0ULL || Key.Page2Size != 0U)) {
     return false;
   }
   if (Key.HasPage2 && Key.Page2Size == 0U) {
     return false;
   }
-  if (Key.GuestBytes.size() != static_cast<size_t>(Key.RegionCodeSize)) {
+  if (Key.GuestBytesSize != static_cast<size_t>(Key.RegionCodeSize)) {
+    return false;
+  }
+  if (Key.GuestBytesSize > 0U && Key.GuestBytesPtr == nullptr) {
     return false;
   }
   return true;
+}
+
+bool ColdFrontendReuseCache::IsKeyWellFormed(const ColdFrontendReuseKey& Key) noexcept {
+  return IsKeyViewWellFormed(MakeKeyView(Key));
 }
 
 bool ColdFrontendReuseCache::IsRegionKindCompatible(FrontendRegionKind StoredKind,
@@ -50,10 +57,10 @@ bool ColdFrontendReuseCache::IsRegionKindCompatible(FrontendRegionKind StoredKin
   return false;
 }
 
-ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseKey& Stored,
-                                                        const ColdFrontendReuseKey& Query,
-                                                        bool AllowCommonFrontend,
-                                                        const ColdFrontendArtifact* StoredArtifact) noexcept {
+ReuseRejectReason ColdFrontendReuseCache::ValidateMatchView(const ColdFrontendReuseKey& Stored,
+                                                             const ColdFrontendReuseKeyView& Query,
+                                                             bool AllowCommonFrontend,
+                                                             const ColdFrontendArtifact* StoredArtifact) noexcept {
   if (Stored.SessionId != Query.SessionId) {
     return ReuseRejectReason::SessionMismatch;
   }
@@ -133,10 +140,20 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseK
   if (Stored.CodePageEpoch != Query.CodePageEpoch) {
     return ReuseRejectReason::EpochMismatch;
   }
-  if (Stored.GuestBytes != Query.GuestBytes) {
+  if (Stored.GuestBytes.size() != Query.GuestBytesSize ||
+      (Query.GuestBytesSize > 0U &&
+       (Query.GuestBytesPtr == nullptr ||
+        std::memcmp(Stored.GuestBytes.data(), Query.GuestBytesPtr, Query.GuestBytesSize) != 0))) {
     return ReuseRejectReason::BytesMismatch;
   }
   return ReuseRejectReason::None;
+}
+
+ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseKey& Stored,
+                                                        const ColdFrontendReuseKey& Query,
+                                                        bool AllowCommonFrontend,
+                                                        const ColdFrontendArtifact* StoredArtifact) noexcept {
+  return ValidateMatchView(Stored, MakeKeyView(Query), AllowCommonFrontend, StoredArtifact);
 }
 
 bool ColdFrontendReuseCache::RangesOverlap(uint64_t ABase, uint64_t ASize,
@@ -159,10 +176,13 @@ bool ColdFrontendReuseCache::PointInRange(uint64_t Point, uint64_t Base, uint64_
   return Point >= Base && Point <= End;
 }
 
-uint64_t ColdFrontendReuseCache::HashGuestBytes64(const std::vector<uint8_t>& Bytes) noexcept {
-  uint64_t H = 0xcbf29ce484222325ULL ^ static_cast<uint64_t>(Bytes.size());
-  const uint8_t* P = Bytes.data();
-  size_t Remaining = Bytes.size();
+uint64_t ColdFrontendReuseCache::HashGuestBytes64(const uint8_t* Data, size_t Size) noexcept {
+  uint64_t H = 0xcbf29ce484222325ULL ^ static_cast<uint64_t>(Size);
+  if (!Data || Size == 0U) {
+    return H;
+  }
+  const uint8_t* P = Data;
+  size_t Remaining = Size;
   while (Remaining >= 8U) {
     uint64_t Word = 0ULL;
     std::memcpy(&Word, P, sizeof(Word));
@@ -182,12 +202,8 @@ uint64_t ColdFrontendReuseCache::HashGuestBytes64(const std::vector<uint8_t>& By
   return H;
 }
 
-bool ColdFrontendReuseCache::HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
-  if (ActiveCount_ == 0U) {
-    return false;
-  }
-  const uint32_t Bit = GuestPCBloomBit(EntryPC);
-  return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+uint64_t ColdFrontendReuseCache::HashGuestBytes64(const std::vector<uint8_t>& Bytes) noexcept {
+  return HashGuestBytes64(Bytes.data(), Bytes.size());
 }
 
 bool ColdFrontendReuseCache::HasEntryOnPage(uint64_t Address) const noexcept {
@@ -429,6 +445,50 @@ void ColdFrontendReuseCache::RecordReject(ReuseRejectReason Reason) noexcept {
   }
 }
 
+namespace {
+void AssignKeyPreservingCapacity(ColdFrontendReuseKey& Dst, const ColdFrontendReuseKey& Src) {
+  Dst.GuestArch = Src.GuestArch;
+  Dst.EntryPC = Src.EntryPC;
+  Dst.BasePC = Src.BasePC;
+  Dst.RegionCodeSize = Src.RegionCodeSize;
+  Dst.DecodedBytes = Src.DecodedBytes;
+  Dst.HasPage2 = Src.HasPage2;
+  Dst.Page2Base = Src.Page2Base;
+  Dst.Page2Size = Src.Page2Size;
+  Dst.GuestBytes.assign(Src.GuestBytes.begin(), Src.GuestBytes.end());
+  Dst.MaxInstructions = Src.MaxInstructions;
+  Dst.BudgetContextSafe = Src.BudgetContextSafe;
+  Dst.BudgetMemoryPages = Src.BudgetMemoryPages;
+  Dst.Compat32 = Src.Compat32;
+  Dst.EnableMultiblock = Src.EnableMultiblock;
+  Dst.MultiblockClosed = Src.MultiblockClosed;
+  Dst.EnableTailChaining = Src.EnableTailChaining;
+  Dst.HoistFastMemHelpers = Src.HoistFastMemHelpers;
+  Dst.ElideStraightlineBudgetCheck = Src.ElideStraightlineBudgetCheck;
+  Dst.InlineExternalTLB = Src.InlineExternalTLB;
+  Dst.ReadOnlyMemory = Src.ReadOnlyMemory;
+  Dst.TrapFlagOrSingleStep = Src.TrapFlagOrSingleStep;
+  Dst.AddressMode = Src.AddressMode;
+  Dst.DispatchMode = Src.DispatchMode;
+  Dst.RegionKind = Src.RegionKind;
+  Dst.CodePageEpoch = Src.CodePageEpoch;
+  Dst.PageAuthFlags = Src.PageAuthFlags;
+  Dst.SessionId = Src.SessionId;
+}
+
+void AssignArtifactPreservingCapacity(ColdFrontendArtifact& Dst, const ColdFrontendArtifact& Src) {
+  Dst.DecodedInstructions = Src.DecodedInstructions;
+  Dst.DecodedBytes = Src.DecodedBytes;
+  Dst.ExactExceptionBoundaryPC = Src.ExactExceptionBoundaryPC;
+  Dst.PageAuthFlags = Src.PageAuthFlags;
+  Dst.HasTrailingPartialInsn = Src.HasTrailingPartialInsn;
+  Dst.WasPostRA = Src.WasPostRA;
+  Dst.MultiblockClosed = Src.MultiblockClosed;
+  Dst.ProducerMaxInstructions = Src.ProducerMaxInstructions;
+  Dst.Payload.assign(Src.Payload.begin(), Src.Payload.end());
+}
+} // namespace
+
 bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
                                    const ColdFrontendArtifact& Artifact) {
   if (MaxEntries_ == 0U || !IsKeyWellFormed(Key)) {
@@ -468,14 +528,8 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
             E.Key.HasPage2 != Key.HasPage2 ||
             E.Key.Page2Base != Key.Page2Base ||
             E.Key.Page2Size != Key.Page2Size;
-        auto SavedBytes = std::move(E.Key.GuestBytes);
-        E.Key = Key;
-        SavedBytes.assign(Key.GuestBytes.begin(), Key.GuestBytes.end());
-        E.Key.GuestBytes = std::move(SavedBytes);
-        auto SavedPayload = std::move(E.Artifact.Payload);
-        E.Artifact = Artifact;
-        SavedPayload.assign(Artifact.Payload.begin(), Artifact.Payload.end());
-        E.Artifact.Payload = std::move(SavedPayload);
+        AssignKeyPreservingCapacity(E.Key, Key);
+        AssignArtifactPreservingCapacity(E.Artifact, Artifact);
         Slots_[Idx].BytesHash = NewBytesHash;
         MoveToFront(Idx);
         if (PageShapeChanged) {
@@ -512,14 +566,8 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
   }
 
   auto& Dst = Slots_[Target].Data;
-  auto SavedBytes = std::move(Dst.Key.GuestBytes);
-  Dst.Key = Key;
-  SavedBytes.assign(Key.GuestBytes.begin(), Key.GuestBytes.end());
-  Dst.Key.GuestBytes = std::move(SavedBytes);
-  auto SavedPayload = std::move(Dst.Artifact.Payload);
-  Dst.Artifact = Artifact;
-  SavedPayload.assign(Artifact.Payload.begin(), Artifact.Payload.end());
-  Dst.Artifact.Payload = std::move(SavedPayload);
+  AssignKeyPreservingCapacity(Dst.Key, Key);
+  AssignArtifactPreservingCapacity(Dst.Artifact, Artifact);
   Slots_[Target].BytesHash = NewBytesHash;
   IndexInsert(Target);
 
@@ -532,7 +580,7 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
   return true;
 }
 
-uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Query,
+uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKeyView& Query,
                                                    ReuseRejectReason& OutReason,
                                                    bool AllowCommonFrontend) const noexcept {
   OutReason = ReuseRejectReason::CacheMiss;
@@ -540,8 +588,8 @@ uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Q
     return kInvalidSlotIdx;
   }
 
-  const bool EntryBloom = HasEntryForGuestPC(Query.EntryPC);
-  const bool BaseBloom = HasEntryForGuestPC(Query.BasePC);
+  const bool EntryBloom = MayContainEntryPC(Query.EntryPC);
+  const bool BaseBloom = MayContainEntryPC(Query.BasePC);
   if (!EntryBloom && !BaseBloom) {
     return kInvalidSlotIdx;
   }
@@ -567,7 +615,7 @@ uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Q
         }
         continue;
       }
-      const ReuseRejectReason Reason = ValidateMatch(E.Key, Query, AllowCommonFrontend, &E.Artifact);
+      const ReuseRejectReason Reason = ValidateMatchView(E.Key, Query, AllowCommonFrontend, &E.Artifact);
       if (Reason == ReuseRejectReason::None) {
         OutReason = ReuseRejectReason::None;
         return Idx;
@@ -583,7 +631,7 @@ uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Q
     }
     if (OtherSessionIdx != kInvalidSlotIdx) {
       const auto& E = Slots_[OtherSessionIdx].Data;
-      OutReason = ValidateMatch(E.Key, Query, AllowCommonFrontend, &E.Artifact);
+      OutReason = ValidateMatchView(E.Key, Query, AllowCommonFrontend, &E.Artifact);
       return kInvalidSlotIdx;
     }
   }
@@ -597,7 +645,7 @@ uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Q
       const uint32_t Idx = PcIndex_[Pos];
       const auto& E = Slots_[Idx].Data;
       if (E.Key.SessionId == Query.SessionId && E.Key.BasePC == Query.BasePC) {
-        OutReason = ValidateMatch(E.Key, Query, AllowCommonFrontend, &E.Artifact);
+        OutReason = ValidateMatchView(E.Key, Query, AllowCommonFrontend, &E.Artifact);
         return kInvalidSlotIdx;
       }
     }
@@ -605,16 +653,22 @@ uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Q
   return kInvalidSlotIdx;
 }
 
-bool ColdFrontendReuseCache::Take(const ColdFrontendReuseKey& Key,
-                                  ColdFrontendArtifact& OutArtifact,
-                                  ReuseRejectReason& OutReason) {
-  if (!IsKeyWellFormed(Key)) {
+bool ColdFrontendReuseCache::LookupAndTakeView(const ColdFrontendReuseKeyView& Key,
+                                               ColdFrontendArtifact& OutArtifact,
+                                               ReuseRejectReason& OutReason,
+                                               bool AllowCommonFrontend) {
+  if (!MayContainEntryPC(Key.EntryPC) && !MayContainEntryPC(Key.BasePC)) {
+    OutReason = ReuseRejectReason::CacheMiss;
+    RecordReject(OutReason);
+    return false;
+  }
+  if (!IsKeyViewWellFormed(Key)) {
     OutReason = ReuseRejectReason::BoundaryMismatch;
     RecordReject(OutReason);
     return false;
   }
 
-  const uint32_t Idx = FindBestCandidate(Key, OutReason);
+  const uint32_t Idx = FindBestCandidate(Key, OutReason, AllowCommonFrontend);
   if (Idx == kInvalidSlotIdx) {
     RecordReject(OutReason);
     return false;
@@ -630,6 +684,12 @@ bool ColdFrontendReuseCache::Take(const ColdFrontendReuseKey& Key,
   return true;
 }
 
+bool ColdFrontendReuseCache::Take(const ColdFrontendReuseKey& Key,
+                                  ColdFrontendArtifact& OutArtifact,
+                                  ReuseRejectReason& OutReason) {
+  return LookupAndTakeView(MakeKeyView(Key), OutArtifact, OutReason, false);
+}
+
 bool ColdFrontendReuseCache::Peek(const ColdFrontendReuseKey& Key,
                                   ColdFrontendArtifact& OutArtifact,
                                   ReuseRejectReason& OutReason) const {
@@ -638,7 +698,7 @@ bool ColdFrontendReuseCache::Peek(const ColdFrontendReuseKey& Key,
     return false;
   }
 
-  const uint32_t Idx = FindBestCandidate(Key, OutReason);
+  const uint32_t Idx = FindBestCandidate(MakeKeyView(Key), OutReason);
   if (Idx == kInvalidSlotIdx) {
     return false;
   }
@@ -651,26 +711,7 @@ bool ColdFrontendReuseCache::Peek(const ColdFrontendReuseKey& Key,
 bool ColdFrontendReuseCache::TakeCommonFrontend(const ColdFrontendReuseKey& Key,
                                                 ColdFrontendArtifact& OutArtifact,
                                                 ReuseRejectReason& OutReason) {
-  if (!IsKeyWellFormed(Key)) {
-    OutReason = ReuseRejectReason::BoundaryMismatch;
-    RecordReject(OutReason);
-    return false;
-  }
-
-  const uint32_t Idx = FindBestCandidate(Key, OutReason, true);
-  if (Idx == kInvalidSlotIdx) {
-    RecordReject(OutReason);
-    return false;
-  }
-
-  const uint64_t OldPC = Slots_[Idx].Data.Key.EntryPC;
-  std::swap(OutArtifact, Slots_[Idx].Data.Artifact);
-  IndexErase(Idx, OldPC);
-  FreeActiveSlotNoRebuild(Idx);
-  RebuildFilters();
-  ++Stats_.Hits;
-  OutReason = ReuseRejectReason::None;
-  return true;
+  return LookupAndTakeView(MakeKeyView(Key), OutArtifact, OutReason, true);
 }
 
 bool ColdFrontendReuseCache::PeekCommonFrontend(const ColdFrontendReuseKey& Key,
@@ -681,7 +722,7 @@ bool ColdFrontendReuseCache::PeekCommonFrontend(const ColdFrontendReuseKey& Key,
     return false;
   }
 
-  const uint32_t Idx = FindBestCandidate(Key, OutReason, true);
+  const uint32_t Idx = FindBestCandidate(MakeKeyView(Key), OutReason, true);
   if (Idx == kInvalidSlotIdx) {
     return false;
   }

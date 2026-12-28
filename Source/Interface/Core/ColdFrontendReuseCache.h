@@ -76,6 +76,77 @@ struct ColdFrontendReuseKey {
   uint64_t SessionId {0};
 };
 
+// Zero-copy key view for hot consumer misses & producer reject fast-paths.
+// Avoids allocating/copying GuestBytes into a std::vector on non-reused blocks.
+struct ColdFrontendReuseKeyView {
+  uint8_t GuestArch {0};
+  uint64_t EntryPC {0};
+  uint64_t BasePC {0};
+
+  uint32_t RegionCodeSize {0};
+  uint32_t DecodedBytes {0};
+  bool HasPage2 {false};
+  uint64_t Page2Base {0};
+  uint32_t Page2Size {0};
+
+  const uint8_t* GuestBytesPtr {nullptr};
+  size_t GuestBytesSize {0};
+
+  uint32_t MaxInstructions {0};
+  bool BudgetContextSafe {false};
+  uint64_t BudgetMemoryPages {0};
+  bool Compat32 {false};
+  bool EnableMultiblock {false};
+  bool MultiblockClosed {false};
+  bool EnableTailChaining {false};
+  bool HoistFastMemHelpers {false};
+  bool ElideStraightlineBudgetCheck {false};
+  bool InlineExternalTLB {false};
+  bool ReadOnlyMemory {false};
+  bool TrapFlagOrSingleStep {false};
+  uint8_t AddressMode {0};
+  uint8_t DispatchMode {0};
+
+  FrontendRegionKind RegionKind {FrontendRegionKind::SingleBlockColdProbe};
+
+  uint64_t CodePageEpoch {0};
+  uint64_t PageAuthFlags {0};
+  uint64_t SessionId {0};
+};
+
+[[nodiscard]] inline ColdFrontendReuseKeyView MakeKeyView(const ColdFrontendReuseKey& K) noexcept {
+  ColdFrontendReuseKeyView V {};
+  V.GuestArch = K.GuestArch;
+  V.EntryPC = K.EntryPC;
+  V.BasePC = K.BasePC;
+  V.RegionCodeSize = K.RegionCodeSize;
+  V.DecodedBytes = K.DecodedBytes;
+  V.HasPage2 = K.HasPage2;
+  V.Page2Base = K.Page2Base;
+  V.Page2Size = K.Page2Size;
+  V.GuestBytesPtr = K.GuestBytes.data();
+  V.GuestBytesSize = K.GuestBytes.size();
+  V.MaxInstructions = K.MaxInstructions;
+  V.BudgetContextSafe = K.BudgetContextSafe;
+  V.BudgetMemoryPages = K.BudgetMemoryPages;
+  V.Compat32 = K.Compat32;
+  V.EnableMultiblock = K.EnableMultiblock;
+  V.MultiblockClosed = K.MultiblockClosed;
+  V.EnableTailChaining = K.EnableTailChaining;
+  V.HoistFastMemHelpers = K.HoistFastMemHelpers;
+  V.ElideStraightlineBudgetCheck = K.ElideStraightlineBudgetCheck;
+  V.InlineExternalTLB = K.InlineExternalTLB;
+  V.ReadOnlyMemory = K.ReadOnlyMemory;
+  V.TrapFlagOrSingleStep = K.TrapFlagOrSingleStep;
+  V.AddressMode = K.AddressMode;
+  V.DispatchMode = K.DispatchMode;
+  V.RegionKind = K.RegionKind;
+  V.CodePageEpoch = K.CodePageEpoch;
+  V.PageAuthFlags = K.PageAuthFlags;
+  V.SessionId = K.SessionId;
+  return V;
+}
+
 // Verified frontend result payload and exact boundary/exception metadata.
 struct ColdFrontendArtifact {
   uint32_t DecodedInstructions {0};
@@ -160,14 +231,31 @@ public:
                                         ColdFrontendArtifact& OutArtifact,
                                         ReuseRejectReason& OutReason) const;
 
+  // Zero-copy span-based one-shot consume (zero GuestBytes alloc/copy/hash on miss).
+  [[nodiscard]] bool LookupAndTakeView(const ColdFrontendReuseKeyView& Key,
+                                       ColdFrontendArtifact& OutArtifact,
+                                       ReuseRejectReason& OutReason,
+                                       bool AllowCommonFrontend = false);
+
   size_t InvalidateAll() noexcept;
   size_t InvalidateByPC(uint64_t PC) noexcept;
   size_t InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept;
   size_t InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept;
   size_t InvalidateSession(uint64_t SessionId) noexcept;
 
+  // Inline O(1) 3-instruction pre-filter so callers skip ALL key construction,
+  // GuestBytes copy, and hashing on non-reused JIT compiles (never false-negative).
+  [[nodiscard]] bool MayContainEntryPC(uint64_t EntryPC) const noexcept {
+    if (ActiveCount_ == 0U) {
+      return false;
+    }
+    const uint32_t Bit = GuestPCBloomBit(EntryPC);
+    return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+  }
   // O(1) zero-hash PC and 4 KiB page filters (never false-negative).
-  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
+  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
+    return MayContainEntryPC(EntryPC);
+  }
   [[nodiscard]] bool HasEntryOnPage(uint64_t Address) const noexcept;
   [[nodiscard]] size_t IndexTableSize() const noexcept { return PcIndex_.size(); }
   [[nodiscard]] size_t Size() const noexcept { return ActiveCount_; }
@@ -184,10 +272,15 @@ public:
                                                    bool QueryMultiblock,
                                                    bool StoredMultiblockClosed = false) noexcept;
   [[nodiscard]] static bool IsKeyWellFormed(const ColdFrontendReuseKey& Key) noexcept;
+  [[nodiscard]] static bool IsKeyViewWellFormed(const ColdFrontendReuseKeyView& Key) noexcept;
   [[nodiscard]] static ReuseRejectReason ValidateMatch(const ColdFrontendReuseKey& Stored,
                                                        const ColdFrontendReuseKey& Query,
                                                        bool AllowCommonFrontend = false,
                                                        const ColdFrontendArtifact* StoredArtifact = nullptr) noexcept;
+  [[nodiscard]] static ReuseRejectReason ValidateMatchView(const ColdFrontendReuseKey& Stored,
+                                                           const ColdFrontendReuseKeyView& Query,
+                                                           bool AllowCommonFrontend = false,
+                                                           const ColdFrontendArtifact* StoredArtifact = nullptr) noexcept;
   [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
                                           uint64_t BBase, uint64_t BSize) noexcept;
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;
@@ -211,6 +304,7 @@ public:
   }
   // Strict-aliasing-clean 8-byte word-unrolled hash (zero UB under UBSan).
   // Never used alone for equality; exact byte-by-byte compare still runs.
+  [[nodiscard]] static uint64_t HashGuestBytes64(const uint8_t* Data, size_t Size) noexcept;
   [[nodiscard]] static uint64_t HashGuestBytes64(const std::vector<uint8_t>& Bytes) noexcept;
 
 private:
@@ -241,7 +335,7 @@ private:
   void PushFrontActive(uint32_t Idx) noexcept;
   void MoveToFront(uint32_t Idx) noexcept;
   void FreeActiveSlotNoRebuild(uint32_t Idx) noexcept;
-  uint32_t FindBestCandidate(const ColdFrontendReuseKey& Query,
+  uint32_t FindBestCandidate(const ColdFrontendReuseKeyView& Query,
                              ReuseRejectReason& OutReason,
                              bool AllowCommonFrontend = false) const noexcept;
 
