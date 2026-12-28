@@ -558,7 +558,7 @@ int main() {
       {"ret", C_Ret, sizeof(C_Ret), 0x400u, true, false},
       {"rdtsc_ret", C_RdtscRet, sizeof(C_RdtscRet), 0x440u, true, false},
       {"jmp_ind", C_JmpInd, sizeof(C_JmpInd), 0x480u, true, false},
-      {"syscall_only", C_Syscall, sizeof(C_Syscall), 0x4C0u, true, false},
+      {"syscall_only", C_Syscall, sizeof(C_Syscall), 0x4C0u, false, false},
       {"syscall_tail_ret", C_SyscallTailRet, sizeof(C_SyscallTailRet), 0x4E0u, false, false},
       {"jmp_out_800", C_JmpOut, sizeof(C_JmpOut), 0x500u, true, false},
       {"ret_page2", C_Ret, sizeof(C_Ret), 0x540u, false, true},

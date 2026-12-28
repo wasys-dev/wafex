@@ -256,7 +256,6 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
   size_t BodyOpCount = 0;
   size_t ExitCount = 0;
   bool ClosedExit = false;
-  bool SawSyscall = false;
 
   for (auto [BlockNode, BlockHeader] : IRView.GetBlocks()) {
     (void)BlockHeader;
@@ -278,8 +277,8 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
         return false;
       case FEXCore::IR::IROps::OP_SYSCALL:
       case FEXCore::IR::IROps::OP_WASMSYSCALL:
-        SawSyscall = true;
-        break;
+        // Multiblock=true changes IR lowering around syscall; never treat as closed.
+        return false;
       case FEXCore::IR::IROps::OP_EXITFUNCTION: {
         ++ExitCount;
         if (ExitCount > 1U) {
@@ -383,8 +382,7 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
     }
   }
 
-  return (BlockCount == 1U) && (BodyOpCount > 0U) &&
-         ((ExitCount == 1U && ClosedExit) || (ExitCount == 0U && SawSyscall));
+  return (BlockCount == 1U) && (BodyOpCount > 0U) && (ExitCount == 1U) && ClosedExit;
 }
 
 bool CapturedIRListSnapshot::IsTerminalExitForBudgetProof(
@@ -404,7 +402,9 @@ bool CapturedIRListSnapshot::IsTerminalExitForBudgetProof(
     for (auto [Node, Op] : IRView.GetCode(BlockNode)) {
       if (!Op || Op->Op == FEXCore::IR::IROps::OP_DUMMY ||
           Op->Op == FEXCore::IR::IROps::OP_CONDJUMP ||
-          Op->Op == FEXCore::IR::IROps::OP_JUMP) {
+          Op->Op == FEXCore::IR::IROps::OP_JUMP ||
+          Op->Op == FEXCore::IR::IROps::OP_SYSCALL ||
+          Op->Op == FEXCore::IR::IROps::OP_WASMSYSCALL) {
         return false;
       }
       if (Op->Op != FEXCore::IR::IROps::OP_EXITFUNCTION) {
