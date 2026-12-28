@@ -23,8 +23,10 @@ struct SnapshotPayloadHeader {
   uint64_t PageAuthFlags {0};
   uint64_t CodePageEpoch {0};
   uint64_t SessionId {0};
+  uint32_t VerifiedSnapshotReads {0};
+  uint32_t VerifiedMarkerCount {0};
 };
-static_assert(sizeof(SnapshotPayloadHeader) == 64U);
+static_assert(sizeof(SnapshotPayloadHeader) == 72U);
 
 constexpr uint32_t kFlagWasPostRA = 1U << 0;
 constexpr uint32_t kFlagHasTrailingPartialInsn = 1U << 1;
@@ -113,6 +115,8 @@ bool CapturedIRListSnapshot::CaptureIRListView(const FEXCore::IR::IRListView& IR
   Tmp.HasTrailingPartialInsn = Meta.HasTrailingPartialInsn;
   Tmp.CodePageEpoch = Meta.CodePageEpoch;
   Tmp.SessionId = Meta.SessionId;
+  Tmp.VerifiedSnapshotReads = Meta.VerifiedSnapshotReads;
+  Tmp.VerifiedMarkerCount = Meta.VerifiedMarkerCount;
 
   OutSnapshot = std::move(Tmp);
   return true;
@@ -135,6 +139,8 @@ bool CapturedIRListSnapshot::SerializePayload(std::vector<uint8_t>& OutPayload) 
   Hdr.PageAuthFlags = PageAuthFlags;
   Hdr.CodePageEpoch = CodePageEpoch;
   Hdr.SessionId = SessionId;
+  Hdr.VerifiedSnapshotReads = VerifiedSnapshotReads;
+  Hdr.VerifiedMarkerCount = VerifiedMarkerCount;
 
   const size_t Total = sizeof(Hdr) + DataSize + ListSize;
   OutPayload.resize(Total);
@@ -187,6 +193,8 @@ bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payl
   Tmp.PageAuthFlags = Hdr.PageAuthFlags;
   Tmp.CodePageEpoch = Hdr.CodePageEpoch;
   Tmp.SessionId = Hdr.SessionId;
+  Tmp.VerifiedSnapshotReads = Hdr.VerifiedSnapshotReads;
+  Tmp.VerifiedMarkerCount = Hdr.VerifiedMarkerCount;
 
   // Verify the restored IR header agrees with the recorded WasPostRA bit
   // so callers can never relabel Pre-RA IR as Post-RA or vice versa.
@@ -296,6 +304,8 @@ bool ColdProbeFallbackReuseSession::TryConsumeForJitFallback(
   OutMeta.HasTrailingPartialInsn = Tmp.HasTrailingPartialInsn;
   OutMeta.CodePageEpoch = Tmp.CodePageEpoch;
   OutMeta.SessionId = Tmp.SessionId;
+  OutMeta.VerifiedSnapshotReads = Tmp.VerifiedSnapshotReads;
+  OutMeta.VerifiedMarkerCount = Tmp.VerifiedMarkerCount;
   OutSnapshot = std::move(Tmp);
   OutReason = ReuseRejectReason::None;
   ++SessionStats_.ConsumerHits;

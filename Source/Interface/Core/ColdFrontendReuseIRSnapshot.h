@@ -23,6 +23,8 @@ struct ColdFrontendSnapshotMeta {
   bool HasTrailingPartialInsn {false};
   uint64_t CodePageEpoch {0};
   uint64_t SessionId {0};
+  uint32_t VerifiedSnapshotReads {0};
+  uint32_t VerifiedMarkerCount {0};
 };
 
 // Deep-copy, arena-independent snapshot of a FEXCore::IR::IRListView.
@@ -33,7 +35,7 @@ struct CapturedIRListSnapshot {
   static constexpr size_t kMaxListBytes = 256U * 1024U;
   static constexpr size_t kBufferAlignment = 16U;
   static constexpr uint32_t kPayloadMagic = 0x53495243U; // "CRIS"
-  static constexpr uint32_t kPayloadVersion = 1U;
+  static constexpr uint32_t kPayloadVersion = 2U;
 
   struct AlignedDeleter {
     void operator()(uint8_t* Ptr) const noexcept {
@@ -58,6 +60,8 @@ struct CapturedIRListSnapshot {
   bool HasTrailingPartialInsn {false};
   uint64_t CodePageEpoch {0};
   uint64_t SessionId {0};
+  uint32_t VerifiedSnapshotReads {0};
+  uint32_t VerifiedMarkerCount {0};
 
   [[nodiscard]] bool IsValid() const noexcept;
 

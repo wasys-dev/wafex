@@ -186,6 +186,8 @@ int main() {
   MetaA.HasTrailingPartialInsn = false;
   MetaA.CodePageEpoch = 11ULL;
   MetaA.SessionId = 101ULL;
+  MetaA.VerifiedSnapshotReads = static_cast<uint32_t>(sizeof(BlockACode));
+  MetaA.VerifiedMarkerCount = static_cast<uint32_t>(GenA.TotalInstructions);
 
   ColdFrontendArtifact ArtA {};
   CHECK(CapturedIRListSnapshot::CaptureToArtifact(*GenA.IRView, MetaA, ArtA));
@@ -335,6 +337,8 @@ int main() {
     CHECK(ConsumedMeta.PageAuthFlags == MetaA.PageAuthFlags);
     CHECK(ConsumedMeta.DecodedBytes == MetaA.DecodedBytes);
     CHECK(ConsumedMeta.ExactExceptionBoundaryPC == MetaA.ExactExceptionBoundaryPC);
+    CHECK(ConsumedMeta.VerifiedSnapshotReads == MetaA.VerifiedSnapshotReads);
+    CHECK(ConsumedMeta.VerifiedMarkerCount == MetaA.VerifiedMarkerCount);
 
     const auto SessionWasmA = FEXCore::CPU::CompileWasm64IR(
         ConsumedSnap.RestoreIRListView(), EntryA, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
