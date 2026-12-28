@@ -12,4 +12,6 @@ void EmitArm64FillLoopPrefix(LoweringContext& Context, IR::Ref Block);
 void EmitDualStreamVectorCopyLoopPrefix(LoweringContext& Context, IR::Ref Block);
 void EmitVectorFillBurstLoopPrefix(LoweringContext& Context, IR::Ref Block);
 void EmitVectorArithBurstLoopPrefix(LoweringContext& Context, IR::Ref Block);
+void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlock, IR::Ref LatchBlock,
+                                     uint32_t InsnsPerIter, uint32_t BudgetReserve);
 } // namespace FEXCore::CPU::Wasm64
