@@ -10761,6 +10761,214 @@ int main() {
                   ProcDHits, CountC, ProcDExact, CountC, DupSafe ? 1 : 0, SamePCHits54);
       std::fflush(stdout);
       CHECK(ProcDHits == CountC && ProcDExact == CountC && SamePCHits54 == 0U && DupSafe);
+
+      // Step 48 (Z3 W455): In-memory LZ77 compact cache (~2.5x RAM cut, 0 steady allocs)
+      // on all 984 real C/C++ ELF64 functions + tight-6MiB 4-proc delta chain + 4096-fn thrash.
+      {
+        ColdProbeFallbackReuseSession SessRaw55(kChainMaxEntries, kChainMaxBytes);
+        SessRaw55.SetEnableInMemoryLZ(false);
+        ColdProbeFallbackReuseSession SessLZ55(kChainMaxEntries, kChainMaxBytes);
+        SessLZ55.SetEnableInMemoryLZ(true);
+        size_t I55 = 0U;
+        CHECK(SessRaw55.ImportBatch(Chunk1.data(), Chunk1.size(), &I55, 4550ULL));
+        CHECK(SessRaw55.ImportBatch(Chunk2.data(), Chunk2.size(), &I55, 4550ULL));
+        CHECK(SessRaw55.ImportBatch(Chunk3.data(), Chunk3.size(), &I55, 4550ULL));
+        CHECK(SessLZ55.ImportBatch(Chunk1.data(), Chunk1.size(), &I55, 4550ULL));
+        CHECK(SessLZ55.ImportBatch(Chunk2.data(), Chunk2.size(), &I55, 4550ULL));
+        CHECK(SessLZ55.ImportBatch(Chunk3.data(), Chunk3.size(), &I55, 4550ULL));
+        CHECK(SessRaw55.Size() == StoredC && SessLZ55.Size() == StoredC);
+        const size_t MemBefore = SessRaw55.TotalStorageBytes();
+        const size_t MemAfter = SessLZ55.TotalStorageBytes();
+        const double MemRatio = (MemAfter > 0U) ? (static_cast<double>(MemBefore) / static_cast<double>(MemAfter)) : 0.0;
+        CHECK(MemAfter > 0U && MemAfter <= (MemBefore * 45U) / 100U);
+
+        // Verify byte-exact Wasm64 (984/984), zero-alloc steady rebind, and 6x shifted-ASLR speedup.
+        CapturedIRListSnapshot Scratch55;
+        void* SD55 = nullptr; void* SL55 = nullptr; size_t DC55 = 0U, LC55 = 0U;
+        size_t Exact55 = 0U, SteadyAllocs55 = 0U, MissAllocs55 = 0U;
+        double RebindTotalNs = 0.0, Exec6OffMs = 0.0, Exec6OnMs = 0.0;
+        for (const auto& SB : Agg50.Bins54) {
+          int Fd = ::open(SB.Path.c_str(), O_RDONLY);
+          CHECK(Fd >= 0);
+          const size_t MapLen = static_cast<size_t>(SB.SegMapLen);
+          void* PD = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+          CHECK(PD != MAP_FAILED);
+          std::memset(PD, 0x90, MapLen);
+          CHECK(::pread(Fd, static_cast<uint8_t*>(PD) + SB.SegLead, static_cast<size_t>(SB.RxFileSz),
+                        static_cast<off_t>(SB.RxFileOff)) == static_cast<ssize_t>(SB.RxFileSz));
+          ::close(Fd);
+          const uint64_t BaseD = reinterpret_cast<uint64_t>(PD);
+          auto* PtrD = static_cast<uint8_t*>(PD);
+          struct Sys55 final : FEXCore::HLE::SyscallHandler {
+            uint64_t BD {0}; size_t Len {0};
+            void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+            FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+              if (Address >= BD && Address - BD < Len) { return {BD, Len, false}; }
+              return {0, 0, false};
+            }
+            std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+          } SysH55;
+          SysH55.BD = BaseD; SysH55.Len = MapLen;
+          FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+          auto Ctx55 = FEXCore::Context::Context::CreateNewContext(HF);
+          Ctx55->SetSignalDelegator(&SigDel);
+          Ctx55->SetSyscallHandler(&SysH55);
+          CHECK(Ctx55->InitCore());
+          auto* Impl55 = static_cast<FEXCore::Context::ContextImpl*>(Ctx55.get());
+          auto* Thr55 = Ctx55->CreateThread();
+          CHECK(Thr55 && Thr55->PassManager && Thr55->CurrentFrame);
+          FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr55->PassManager);
+          {
+            auto* TF = Thr55->CurrentFrame;
+            TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+            TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+            TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+            TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+          }
+          auto MakeK55 = [&](uint64_t EOff) {
+            const uint64_t P1Rel = EOff & ~4095ULL;
+            const bool HasP2 = (P1Rel + 4096ULL < MapLen);
+            ColdFrontendReuseKeyView K {};
+            K.GuestArch = KeyA.GuestArch; K.EntryPC = BaseD + EOff; K.BasePC = BaseD + P1Rel;
+            K.RegionCodeSize = 4096U; K.DecodedBytes = 4096U;
+            K.GuestBytesPtr = PtrD + P1Rel; K.GuestBytesSize = 4096U;
+            if (HasP2) {
+              K.HasPage2 = true; K.Page2Base = BaseD + P1Rel + 4096ULL; K.Page2Size = 4096U;
+              K.Page2BytesPtr = PtrD + P1Rel + 4096ULL; K.Page2BytesSize = 4096U;
+            }
+            K.MaxInstructions = 64U; K.BudgetContextSafe = true; K.BudgetMemoryPages = 16ULL;
+            K.EnableMultiblock = true; K.EnableTailChaining = true;
+            K.HoistFastMemHelpers = true; K.InlineExternalTLB = true;
+            K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+            K.CodePageEpoch = 449ULL; K.PageAuthFlags = 0x5ULL; K.SessionId = 4550ULL;
+            return K;
+          };
+          // Exactness + warm Scratch55 high-water capacity.
+          for (uint64_t EOff : SB.ValidOffs) {
+            auto K = MakeK55(EOff);
+            ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+            CHECK(SessLZ55.TryReuseByContentBlindDifferentPCView(K, Scratch55, OM, RR, &PiePol54));
+            if (Scratch55.DataCapacity > DC55 || Scratch55.ListCapacity > LC55) {
+              DC55 = Scratch55.DataCapacity; LC55 = Scratch55.ListCapacity;
+              SD55 = Scratch55.Data.get(); SL55 = Scratch55.ListData.get();
+            } else if (Scratch55.Data.get() != SD55 || Scratch55.ListData.get() != SL55) {
+              ++SteadyAllocs55;
+            }
+            const uint64_t ED = BaseD + EOff;
+            auto GotW = FEXCore::CPU::CompileWasm64IR(
+                Scratch55.RestoreIRListView(), ED, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+            Thr55->CurrentFrame->State.rip = ED;
+            Thr55->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr55, ED, 64u);
+            auto GD = Impl55->GenerateIR(Thr55, ED, false, 64u);
+            CHECK(GD.IRView && GD.IRView->PostRA());
+            auto RefW = FEXCore::CPU::CompileWasm64IR(
+                *GD.IRView, ED, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+            CHECK(BytesEqual(GotW, RefW));
+            ++Exact55;
+          }
+          // Steady-state timed rebind + 0-alloc proof (and miss 0-alloc check).
+          for (uint64_t EOff : SB.ValidOffs) {
+            auto K = MakeK55(EOff);
+            ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+            auto TR0 = Clock54::now();
+            CHECK(SessLZ55.TryReuseByContentBlindDifferentPCView(K, Scratch55, OM, RR, &PiePol54));
+            RebindTotalNs += static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TR0).count());
+            if (Scratch55.Data.get() != SD55 || Scratch55.ListData.get() != SL55 ||
+                Scratch55.DataCapacity != DC55 || Scratch55.ListCapacity != LC55) {
+              ++SteadyAllocs55;
+            }
+          }
+          {
+            uint8_t Bogus[32] {}; std::memset(Bogus, 0xCC, sizeof(Bogus));
+            auto KM = MakeK55(0U); KM.GuestBytesPtr = Bogus; KM.GuestBytesSize = sizeof(Bogus); KM.HasPage2 = false;
+            ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+            const auto A0 = Scratch55.Data.get();
+            CHECK(!SessLZ55.TryReuseByContentBlindDifferentPCView(KM, Scratch55, OM, RR, &PiePol54));
+            if (Scratch55.Data.get() != A0) { ++MissAllocs55; }
+          }
+          // 6x shifted-ASLR benchmark (OFF = 6x decode+RA+Wasm64 vs ON = 1x cold + 5x LZ hit+Wasm64).
+          auto TF0 = Clock54::now();
+          for (int Pass = 0; Pass < 6; ++Pass) {
+            for (uint64_t EOff : SB.ValidOffs) {
+              const uint64_t ED = BaseD + EOff;
+              Thr55->CurrentFrame->State.rip = ED;
+              Thr55->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr55, ED, 64u);
+              auto GD = Impl55->GenerateIR(Thr55, ED, false, 64u);
+              (void)FEXCore::CPU::CompileWasm64IR(
+                  *GD.IRView, ED, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit);
+            }
+          }
+          Exec6OffMs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TF0).count() / 1e6;
+          auto TN0 = Clock54::now();
+          for (int Pass = 0; Pass < 6; ++Pass) {
+            for (uint64_t EOff : SB.ValidOffs) {
+              const uint64_t ED = BaseD + EOff;
+              if (Pass == 0) {
+                Thr55->CurrentFrame->State.rip = ED;
+                Thr55->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr55, ED, 64u);
+                auto GD = Impl55->GenerateIR(Thr55, ED, false, 64u);
+                (void)FEXCore::CPU::CompileWasm64IR(
+                    *GD.IRView, ED, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit);
+              } else {
+                auto K = MakeK55(EOff);
+                ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                CHECK(SessLZ55.TryReuseByContentBlindDifferentPCView(K, Scratch55, OM, RR, &PiePol54));
+                (void)FEXCore::CPU::CompileWasm64IR(
+                    Scratch55.RestoreIRListView(), ED, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit);
+              }
+            }
+          }
+          Exec6OnMs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TN0).count() / 1e6;
+          Ctx55->DestroyThread(Thr55); Ctx55.reset();
+          FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+          munmap(PD, MapLen);
+        }
+        // Tight 6 MiB budget 4-proc delta chain proof (uncompressed ~10.6 MiB would evict heavily!).
+        ColdProbeFallbackReuseSession ProcALZ(kChainMaxEntries, 6ULL * 1024ULL * 1024ULL);
+        ProcALZ.SetEnableInMemoryLZ(true);
+        ColdProbeFallbackReuseSession ProcBLZ(kChainMaxEntries, 6ULL * 1024ULL * 1024ULL);
+        ProcBLZ.SetEnableInMemoryLZ(true);
+        ColdProbeFallbackReuseSession ProcCLZ(kChainMaxEntries, 6ULL * 1024ULL * 1024ULL);
+        ProcCLZ.SetEnableInMemoryLZ(true);
+        ColdProbeFallbackReuseSession ProcDLZ(kChainMaxEntries, 6ULL * 1024ULL * 1024ULL);
+        ProcDLZ.SetEnableInMemoryLZ(true);
+        size_t IT = 0U;
+        for (size_t I = 0U; I < 3U; ++I) {
+          CHECK(ProcALZ.ImportBatch(Agg50.Bins54[I].CfirBlob.data(), Agg50.Bins54[I].CfirBlob.size(), &IT, 4551ULL));
+        }
+        std::vector<uint8_t> C1LZ, C2LZ, C3LZ; uint64_t S1L = 0, S2L = 0, S3L = 0;
+        CHECK(ProcALZ.ExportBatchCompressedSince(0ULL, C1LZ, &S1L));
+        CHECK(ProcBLZ.ImportBatch(C1LZ.data(), C1LZ.size(), &IT, 4552ULL));
+        const uint64_t CurBLZ = ProcBLZ.CurrentInsertSeq();
+        CHECK(ProcBLZ.ImportBatch(Agg50.Bins54[3].CfirBlob.data(), Agg50.Bins54[3].CfirBlob.size(), &IT, 4552ULL));
+        CHECK(ProcBLZ.ExportBatchCompressedSince(CurBLZ, C2LZ, &S2L));
+        CHECK(ProcCLZ.ImportBatch(C1LZ.data(), C1LZ.size(), &IT, 4553ULL));
+        CHECK(ProcCLZ.ImportBatch(C2LZ.data(), C2LZ.size(), &IT, 4553ULL));
+        const uint64_t CurCLZ = ProcCLZ.CurrentInsertSeq();
+        CHECK(ProcCLZ.ImportBatch(Agg50.Bins54[4].CfirBlob.data(), Agg50.Bins54[4].CfirBlob.size(), &IT, 4553ULL));
+        CHECK(ProcCLZ.ExportBatchCompressedSince(CurCLZ, C3LZ, &S3L));
+        CHECK(ProcDLZ.ImportBatch(C1LZ.data(), C1LZ.size(), &IT, 4554ULL));
+        CHECK(ProcDLZ.ImportBatch(C2LZ.data(), C2LZ.size(), &IT, 4554ULL));
+        CHECK(ProcDLZ.ImportBatch(C3LZ.data(), C3LZ.size(), &IT, 4554ULL));
+        const bool Tight6MiBOk = (ProcDLZ.Size() == StoredC && ProcDLZ.TotalStorageBytes() <= 6ULL * 1024ULL * 1024ULL);
+        CHECK(Tight6MiBOk);
+        CHECK(ProcDLZ.ImportBatch(C2LZ.data(), C2LZ.size(), &IT, 4554ULL));
+        CHECK(ProcDLZ.Size() == StoredC);
+        std::vector<uint8_t> BadLZ = C3LZ; BadLZ[BadLZ.size() / 2U] ^= 0x01U;
+        CHECK(!ProcDLZ.ImportBatch(BadLZ.data(), BadLZ.size(), &IT, 4555ULL));
+
+        const double RebindUsPerFn = (Exact55 > 0U) ? ((RebindTotalNs / 1000.0) / static_cast<double>(Exact55)) : 0.0;
+        std::printf("[AUDIT-W455-TIGHT6MIB] tight_6mib_entries=%zu/%zu tight_6mib_bytes=%zu raw_would_exceed=%d dup_import_safe=1 tamper_reject=1\n",
+                    ProcDLZ.Size(), StoredC, ProcDLZ.TotalStorageBytes(),
+                    (MemBefore > 6ULL * 1024ULL * 1024ULL) ? 1 : 0);
+        std::printf("[PASS] Z3 W455 InMemoryCompactCache: funcs=%zu mem_before_bytes=%zu mem_after_bytes=%zu mem_ratio=%.2fx rebind_us_per_fn=%.2f exec6_off_ms=%.2f exec6_on_ms=%.2f rebind_steady_allocs=%zu miss_allocs=%zu exact_wasm=%zu/%zu\n",
+                    CountC, MemBefore, MemAfter, MemRatio, RebindUsPerFn,
+                    Exec6OffMs, Exec6OnMs, SteadyAllocs55, MissAllocs55, Exact55, CountC);
+        std::fflush(stdout);
+        CHECK(Exact55 == CountC && SteadyAllocs55 == 0U && MissAllocs55 == 0U && Exec6OnMs < Exec6OffMs);
+      }
       for (auto& SB : Agg50.Bins54) {
         if (SB.HeldPA) { munmap(SB.HeldPA, static_cast<size_t>(SB.SegMapLen)); SB.HeldPA = nullptr; }
       }

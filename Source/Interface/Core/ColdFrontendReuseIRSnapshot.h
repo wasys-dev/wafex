@@ -569,6 +569,8 @@ public:
   [[nodiscard]] size_t Size() const noexcept { return ActiveCount_; }
   [[nodiscard]] size_t SlotStorageSize() const noexcept { return Slots_.size(); }
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
+  void SetEnableInMemoryLZ(bool Enable) noexcept { EnableInMemoryLZ_ = Enable; }
+  [[nodiscard]] bool IsInMemoryLZEnabled() const noexcept { return EnableInMemoryLZ_; }
 
 private:
   static constexpr uint32_t kInvalidSlotIdx = 0xFFFFFFFFU;
@@ -595,6 +597,7 @@ private:
     uint64_t Prefix4Hash {0};
     uint64_t RawPrefixHash {0}; // Cached raw tier prefix hash (eliminates double-hash on Store/Rebuild, Z3 W444).
     uint32_t Prefix4Bytes {0};
+    uint32_t InMemLZBytes {0}; // Nonzero iff IRData||IRList stored LZ77-compressed right after P1|P2 (Z3 W455).
     uint8_t EntryByteLen {0}; // min(PostBytes, 16) for tiered blind lookup.
     uint8_t PrefixTier {0};   // 0=1..3B, 1=4..7B, 2=8..15B, 3=>=16B
     uint8_t FirstByte {0};
@@ -637,6 +640,18 @@ private:
                                     CapturedIRListSnapshot& OutSnapshot,
                                     ColdFrontendSnapshotMeta& OutMeta,
                                     ReuseRejectReason& OutReason);
+  [[nodiscard]] bool CompressRawIRIntoScratch(const uint8_t* DataPtr,
+                                              size_t DataSize,
+                                              const uint8_t* ListPtr,
+                                              size_t ListSize,
+                                              size_t& OutCompLen) const noexcept;
+  [[nodiscard]] bool DecompressSlotIRToScratch(const SlotNode& Node,
+                                               const uint8_t*& OutData,
+                                               const uint8_t*& OutList) const noexcept;
+  [[nodiscard]] bool RebindSlotToPCInto(const SlotNode& Node,
+                                        uint64_t TargetEntryPC,
+                                        const FrontendPCRebindPolicy& Policy,
+                                        CapturedIRListSnapshot& OutRebound) const noexcept;
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
   size_t MaxTotalBytes_ {ColdFrontendReuseCache::kDefaultMaxTotalBytes};
@@ -691,6 +706,13 @@ private:
   uint8_t ActiveLenClasses_ {0};     // bit 0=short, 1=P4, 2=P8, 3=P16.
   bool PageBloomSaturated_ {false};
   bool EnableDiffPCIndex_ {true};
+  bool EnableInMemoryLZ_ {false};
+  mutable std::unique_ptr<uint8_t[]> InMemLZScratch_ {};
+  mutable size_t InMemLZScratchCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> InMemLZRawScratch_ {};
+  mutable size_t InMemLZRawScratchCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> InMemLZCompScratch_ {};
+  mutable size_t InMemLZCompScratchCap_ {0};
   size_t EvictsSinceBloomRefresh_ {0};
   uint64_t BloomRefreshCount_ {0};
   std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).
