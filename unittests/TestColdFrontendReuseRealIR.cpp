@@ -9006,7 +9006,7 @@ int main() {
         uint8_t C[20]; MakeP16(I, C);
         const uint64_t Entry = 0x100000000ULL + I * 0x1000ULL;
         auto V = T16.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
-        ColdFrontendSnapshotMeta M = M16; M.ExactExceptionBoundaryPC = Entry + 20U;
+        ColdFrontendSnapshotMeta M = M16; M.ExactExceptionBoundaryPC = Entry + 20U; M.SessionId = 447ULL;
         const uint32_t MaxI = ((I & 15ULL) == 0ULL) ? 1U : 64U;
         const uint32_t Downg = ((I & 15ULL) == 0ULL) ? 64U : 0U;
         CHECK(Sess2048.RecordExactFrontendView(MakeK1024(Entry, C, 20U, 20U, MaxI, Downg, 447ULL), V, M));
@@ -9015,14 +9015,14 @@ int main() {
         uint8_t C[11]; MakeP8(I, C);
         const uint64_t Entry = 0x110000000ULL + static_cast<uint64_t>(I) * 0x1000ULL;
         auto V = T8.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
-        ColdFrontendSnapshotMeta M = M8; M.ExactExceptionBoundaryPC = Entry + 11U;
+        ColdFrontendSnapshotMeta M = M8; M.ExactExceptionBoundaryPC = Entry + 11U; M.SessionId = 447ULL;
         CHECK(Sess2048.RecordExactFrontendView(MakeK1024(Entry, C, 11U, 11U, 64U, 0U, 447ULL), V, M));
       }
       for (uint32_t I = 0U; I < 256U; ++I) {
         uint8_t C[6]; MakeP4(I, C);
         const uint64_t Entry = 0x120000000ULL + static_cast<uint64_t>(I) * 0x1000ULL;
         auto V = T4.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
-        ColdFrontendSnapshotMeta M = M4; M.ExactExceptionBoundaryPC = Entry + 6U;
+        ColdFrontendSnapshotMeta M = M4; M.ExactExceptionBoundaryPC = Entry + 6U; M.SessionId = 447ULL;
         CHECK(Sess2048.RecordExactFrontendView(MakeK1024(Entry, C, 6U, 6U, 64U, 0U, 447ULL), V, M));
       }
       CHECK(Sess2048.Size() == 2048U);
@@ -9063,11 +9063,9 @@ int main() {
       // Unbiased 2048-distinct-key prologue-colliding miss bench on Sess2048 (zero allocs).
       unsigned long long MissAllocs47 = 0ULL;
       const uint64_t Probes2048M0 = Sess2048.SessionStats().DiffPCProbes;
-      size_t Raw16FP = 0U;
       auto TM2048 = Clock::now();
       for (uint64_t It = 0ULL; It < 2048ULL; ++It) {
         uint8_t MC[20]; MakeP16(800000ULL + It, MC);
-        if (Sess2048.MayContainContentPrefix(MC, 20U)) { ++Raw16FP; }
         ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
         CHECK(!Sess2048.TryReuseByContentBlindDifferentPCView(
             MakeK1024(0x7e4000000000ULL + It * 0x1000ULL, MC, 20U, 0U, 64U, 0U, 447ULL), Sc1024, OM, RR, &PiePolicy));
@@ -9077,6 +9075,11 @@ int main() {
       const double Miss2048U_Ns =
           static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TM2048).count()) / 2048.0;
       const uint64_t Miss2048Probes = Sess2048.SessionStats().DiffPCProbes - Probes2048M0;
+      size_t Raw16FP = 0U;
+      for (uint64_t It = 0ULL; It < 2048ULL; ++It) {
+        uint8_t MC[20]; MakeP16(800000ULL + It, MC);
+        if (Sess2048.MayContainContentPrefix(MC, 20U)) { ++Raw16FP; }
+      }
       size_t PcBloomFP = 0U;
       for (uint64_t It = 0ULL; It < 2048ULL; ++It) {
         if (Sess2048.MayContainEntryPC(0x7e5000000000ULL + It * 0x1000ULL)) { ++PcBloomFP; }
