@@ -191,6 +191,7 @@ struct ColdFrontendReuseStats {
   uint64_t RejectArch {0};
   uint64_t Evictions {0};
   uint64_t ByteBudgetEvictions {0};
+  uint64_t SecondChancePromotions {0};
   uint64_t Invalidations {0};
 };
 
@@ -373,10 +374,13 @@ private:
     uint32_t Prev {kInvalidSlotIdx};
     uint32_t Next {kInvalidSlotIdx};
     bool Active {false};
+    uint8_t ReuseToken {0}; // Saturating second-chance token (0 for one-shot stores).
     uint64_t BytesHash {0};
     size_t StoredBytes {0};
     Entry Data {};
   };
+  static constexpr uint32_t kMaxEvictScan = 4U;
+  static constexpr uint8_t kMaxReuseToken = 4U;
 
   void RecordReject(ReuseRejectReason Reason) noexcept;
   void SetPcBloomBit(uint64_t EntryPC) noexcept;
@@ -391,6 +395,7 @@ private:
   void UnlinkActive(uint32_t Idx) noexcept;
   void PushFrontActive(uint32_t Idx) noexcept;
   void MoveToFront(uint32_t Idx) noexcept;
+  uint32_t SelectEvictionVictim(uint32_t ExcludeIdx = kInvalidSlotIdx) noexcept;
   void FreeActiveSlotNoRebuild(uint32_t Idx) noexcept;
   uint32_t FindBestCandidate(const ColdFrontendReuseKeyView& Query,
                              ReuseRejectReason& OutReason,

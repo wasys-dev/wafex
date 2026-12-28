@@ -489,6 +489,36 @@ void ColdFrontendReuseCache::MoveToFront(uint32_t Idx) noexcept {
   PushFrontActive(Idx);
 }
 
+uint32_t ColdFrontendReuseCache::SelectEvictionVictim(uint32_t ExcludeIdx) noexcept {
+  uint32_t Cand = (Tail_ == ExcludeIdx && Tail_ != kInvalidSlotIdx)
+                      ? Slots_[Tail_].Prev
+                      : Tail_;
+  for (uint32_t Step = 0U; Step < kMaxEvictScan && Cand != kInvalidSlotIdx; ++Step) {
+    if (Cand == ExcludeIdx) {
+      Cand = Slots_[Cand].Prev;
+      continue;
+    }
+    if (Slots_[Cand].ReuseToken > 0U) {
+      --Slots_[Cand].ReuseToken;
+      const uint32_t NextCand = Slots_[Cand].Prev;
+      MoveToFront(Cand);
+      ++Stats_.SecondChancePromotions;
+      Cand = (NextCand == ExcludeIdx && NextCand != kInvalidSlotIdx)
+                 ? Slots_[NextCand].Prev
+                 : NextCand;
+      continue;
+    }
+    return Cand;
+  }
+  if (Cand != kInvalidSlotIdx && Cand != ExcludeIdx) {
+    return Cand;
+  }
+  if (Tail_ != ExcludeIdx && Tail_ != kInvalidSlotIdx) {
+    return Tail_;
+  }
+  return (Tail_ != kInvalidSlotIdx) ? Slots_[Tail_].Prev : kInvalidSlotIdx;
+}
+
 void ColdFrontendReuseCache::FreeActiveSlotNoRebuild(uint32_t Idx) noexcept {
   auto& N = Slots_[Idx];
   if (!N.Active) {
@@ -496,6 +526,7 @@ void ColdFrontendReuseCache::FreeActiveSlotNoRebuild(uint32_t Idx) noexcept {
   }
   UnlinkActive(Idx);
   N.Active = false;
+  N.ReuseToken = 0U;
   --ActiveCount_;
   TotalStorageBytes_ = (TotalStorageBytes_ >= N.StoredBytes) ? (TotalStorageBytes_ - N.StoredBytes) : 0U;
   N.StoredBytes = 0U;
@@ -635,7 +666,7 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
         size_t EffectiveBytes = (TotalStorageBytes_ >= OldBytes) ? (TotalStorageBytes_ - OldBytes) : 0U;
         bool Evicted = false;
         while (ActiveCount_ > 1U && EntryBytes > MaxTotalBytes_ - EffectiveBytes) {
-          const uint32_t EvictIdx = (Tail_ == Idx) ? Slots_[Tail_].Prev : Tail_;
+          const uint32_t EvictIdx = SelectEvictionVictim(Idx);
           if (EvictIdx == kInvalidSlotIdx || EvictIdx == Idx) {
             break;
           }
@@ -656,6 +687,7 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
         AssignArtifactPreservingCapacity(E.Artifact, Artifact);
         Slots_[Idx].BytesHash = NewBytesHash;
         Slots_[Idx].StoredBytes = EntryBytes;
+        Slots_[Idx].ReuseToken = 0U;
         TotalStorageBytes_ = EffectiveBytes + EntryBytes;
         MoveToFront(Idx);
         if (Evicted || PageShapeChanged) {
@@ -669,12 +701,13 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
   bool Evicted = false;
   uint32_t Target = kInvalidSlotIdx;
   if (ActiveCount_ >= MaxEntries_ || (ActiveCount_ > 0U && EntryBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
-    Target = Tail_;
+    Target = SelectEvictionVictim();
     const bool ByteEvict = (ActiveCount_ < MaxEntries_);
     IndexErase(Target, Slots_[Target].Data.Key.EntryPC);
     TotalStorageBytes_ = (TotalStorageBytes_ >= Slots_[Target].StoredBytes)
         ? (TotalStorageBytes_ - Slots_[Target].StoredBytes) : 0U;
     Slots_[Target].StoredBytes = 0U;
+    Slots_[Target].ReuseToken = 0U;
     MoveToFront(Target);
     ++Stats_.Evictions;
     if (ByteEvict) {
@@ -682,7 +715,7 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
     }
     Evicted = true;
     while (ActiveCount_ > 1U && EntryBytes > MaxTotalBytes_ - TotalStorageBytes_) {
-      const uint32_t ExtraIdx = (Tail_ == Target) ? Slots_[Tail_].Prev : Tail_;
+      const uint32_t ExtraIdx = SelectEvictionVictim(Target);
       if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
         break;
       }
@@ -704,6 +737,7 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
       Slots_.emplace_back();
     }
     Slots_[Target].Active = true;
+    Slots_[Target].ReuseToken = 0U;
     ++ActiveCount_;
     PushFrontActive(Target);
   }
@@ -860,6 +894,9 @@ const ColdFrontendArtifact* ColdFrontendReuseCache::LookupReusableDirect(
   if (Idx == kInvalidSlotIdx) {
     RecordReject(OutReason);
     return nullptr;
+  }
+  if (Slots_[Idx].ReuseToken < kMaxReuseToken) {
+    ++Slots_[Idx].ReuseToken;
   }
   MoveToFront(Idx);
   ++Stats_.Hits;

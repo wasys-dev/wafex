@@ -363,6 +363,7 @@ private:
     uint32_t Prev {kInvalidSlotIdx};
     uint32_t Next {kInvalidSlotIdx};
     bool Active {false};
+    uint8_t ReuseToken {0}; // Saturating second-chance token (0 for one-shot stores).
     bool Page1SpanSliced {false};
     bool Page2SpanSliced {false};
     uint32_t Page1SpanOffset {0};
@@ -371,6 +372,8 @@ private:
     uint64_t Page2BytesHash {0};
     DirectSlot Data {};
   };
+  static constexpr uint32_t kMaxEvictScan = 4U;
+  static constexpr uint8_t kMaxReuseToken = 4U;
 
   void RecordReject(ReuseRejectReason Reason) noexcept;
   void SetPcBloomBit(uint64_t EntryPC) noexcept;
@@ -385,6 +388,7 @@ private:
   void UnlinkActive(uint32_t Idx) noexcept;
   void PushFrontActive(uint32_t Idx) noexcept;
   void MoveToFront(uint32_t Idx) noexcept;
+  uint32_t SelectEvictionVictim(uint32_t ExcludeIdx = kInvalidSlotIdx) noexcept;
   void ClearAndRecycleNoRebuild(uint32_t Idx) noexcept;
   void ClearAndRecycle(uint32_t Idx, uint64_t OldEntryPC) noexcept;
   uint32_t FindBestCandidate(const ColdFrontendReuseKeyView& Query,

@@ -826,6 +826,36 @@ void ColdProbeFallbackReuseSession::MoveToFront(uint32_t Idx) noexcept {
   PushFrontActive(Idx);
 }
 
+uint32_t ColdProbeFallbackReuseSession::SelectEvictionVictim(uint32_t ExcludeIdx) noexcept {
+  uint32_t Cand = (Tail_ == ExcludeIdx && Tail_ != kInvalidSlotIdx)
+                      ? Slots_[Tail_].Prev
+                      : Tail_;
+  for (uint32_t Step = 0U; Step < kMaxEvictScan && Cand != kInvalidSlotIdx; ++Step) {
+    if (Cand == ExcludeIdx) {
+      Cand = Slots_[Cand].Prev;
+      continue;
+    }
+    if (Slots_[Cand].ReuseToken > 0U) {
+      --Slots_[Cand].ReuseToken;
+      const uint32_t NextCand = Slots_[Cand].Prev;
+      MoveToFront(Cand);
+      ++CacheStats_.SecondChancePromotions;
+      Cand = (NextCand == ExcludeIdx && NextCand != kInvalidSlotIdx)
+                 ? Slots_[NextCand].Prev
+                 : NextCand;
+      continue;
+    }
+    return Cand;
+  }
+  if (Cand != kInvalidSlotIdx && Cand != ExcludeIdx) {
+    return Cand;
+  }
+  if (Tail_ != ExcludeIdx && Tail_ != kInvalidSlotIdx) {
+    return Tail_;
+  }
+  return (Tail_ != kInvalidSlotIdx) ? Slots_[Tail_].Prev : kInvalidSlotIdx;
+}
+
 void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexcept {
   auto& N = Slots_[Idx];
   if (!N.Active) {
@@ -833,6 +863,7 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   }
   UnlinkActive(Idx);
   N.Active = false;
+  N.ReuseToken = 0U;
   --ActiveCount_;
   TotalStorageBytes_ = (TotalStorageBytes_ >= N.Data.Snapshot.CompactUsedBytes)
       ? (TotalStorageBytes_ - N.Data.Snapshot.CompactUsedBytes) : 0U;
@@ -1130,13 +1161,14 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   if (Target == kInvalidSlotIdx) {
     if (ActiveCount_ >= MaxEntries_ ||
         (ActiveCount_ > 0U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
-      Target = Tail_;
+      Target = SelectEvictionVictim();
       const bool ByteEvict = (ActiveCount_ < MaxEntries_);
       OldEntryPC = Slots_[Target].Data.Key.EntryPC;
       OldTargetBytes = Slots_[Target].Data.Snapshot.CompactUsedBytes;
       TotalStorageBytes_ = (TotalStorageBytes_ >= OldTargetBytes)
           ? (TotalStorageBytes_ - OldTargetBytes) : 0U;
       Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
+      Slots_[Target].ReuseToken = 0U;
       IndexErase(Target, OldEntryPC);
       ++CacheStats_.Evictions;
       if (ByteEvict) {
@@ -1145,7 +1177,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       Evicted = true;
       MoveToFront(Target);
       while (ActiveCount_ > 1U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
-        const uint32_t ExtraIdx = (Tail_ == Target) ? Slots_[Tail_].Prev : Tail_;
+        const uint32_t ExtraIdx = SelectEvictionVictim(Target);
         if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
           break;
         }
@@ -1168,6 +1200,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
         Slots_.emplace_back();
       }
       Slots_[Target].Active = true;
+      Slots_[Target].ReuseToken = 0U;
       ++ActiveCount_;
       PushFrontActive(Target);
     }
@@ -1176,9 +1209,10 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     TotalStorageBytes_ = (TotalStorageBytes_ >= OldTargetBytes)
         ? (TotalStorageBytes_ - OldTargetBytes) : 0U;
     Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
+    Slots_[Target].ReuseToken = 0U;
     MoveToFront(Target);
     while (ActiveCount_ > 1U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
-      const uint32_t ExtraIdx = (Tail_ == Target) ? Slots_[Tail_].Prev : Tail_;
+      const uint32_t ExtraIdx = SelectEvictionVictim(Target);
       if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
         break;
       }
@@ -1444,6 +1478,9 @@ const CapturedIRListSnapshot* ColdProbeFallbackReuseSession::LookupReusableSnaps
     RecordReject(OutReason);
     ++SessionStats_.ConsumerRejects;
     return nullptr;
+  }
+  if (Slots_[Idx].ReuseToken < kMaxReuseToken) {
+    ++Slots_[Idx].ReuseToken;
   }
   MoveToFront(Idx);
   const auto& S = D.Snapshot;

@@ -1570,6 +1570,105 @@ void TestPcAnchoredSpanContainmentAndFastLookup() {
             << Ns << "\n";
 }
 
+void TestScanResistantSecondChanceEviction() {
+  constexpr uint64_t kRep = 513ULL;
+  constexpr uint64_t kFlood = 2500ULL;
+  constexpr size_t kCodeLen = 8U;
+  static constexpr uint8_t kCode[kCodeLen] = {0x48, 0x89, 0xF8, 0x48, 0x83, 0xC0, 0x01, 0xC3};
+
+  auto RunFlood = [&](bool HitOnce) -> std::pair<uint64_t, uint64_t> {
+    ColdFrontendReuseCache Cache; // Default 2048 entries, 16 MiB cap.
+    for (uint64_t I = 0; I < kRep; ++I) {
+      auto K = MakeBaseKey();
+      K.EntryPC = 0xC000000ULL + I * 0x40ULL;
+      K.BasePC = K.EntryPC;
+      K.RegionCodeSize = kCodeLen;
+      K.DecodedBytes = kCodeLen;
+      K.GuestBytes.assign(kCode, kCode + kCodeLen);
+      K.MaxInstructions = 64U;
+      K.EnableMultiblock = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      auto A = MakeBaseArtifact();
+      A.Payload = {static_cast<uint8_t>(I & 0xFFU), static_cast<uint8_t>((I >> 8) & 0xFFU)};
+      assert(Cache.Store(K, A));
+    }
+    if (HitOnce) {
+      const auto BaseK = MakeBaseKey();
+      for (uint64_t I = 0; I < kRep; ++I) {
+        auto Q = MakeKeyView(BaseK);
+        Q.EntryPC = 0xC000000ULL + I * 0x40ULL;
+        Q.BasePC = Q.EntryPC;
+        Q.RegionCodeSize = kCodeLen;
+        Q.DecodedBytes = kCodeLen;
+        Q.GuestBytesPtr = kCode;
+        Q.GuestBytesSize = kCodeLen;
+        Q.MaxInstructions = 64U;
+        Q.EnableMultiblock = true;
+        Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+        ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+        assert(Cache.LookupReusableDirect(Q, R, false) != nullptr && R == ReuseRejectReason::None);
+      }
+    }
+    // Flood with 2,500 one-shot blocks (> 2048 cache capacity).
+    for (uint64_t I = 0; I < kFlood; ++I) {
+      auto K = MakeBaseKey();
+      K.EntryPC = 0xD000000ULL + I * 0x40ULL;
+      K.BasePC = K.EntryPC;
+      K.RegionCodeSize = kCodeLen;
+      K.DecodedBytes = kCodeLen;
+      K.GuestBytes.assign(kCode, kCode + kCodeLen);
+      K.MaxInstructions = 64U;
+      K.EnableMultiblock = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      auto A = MakeBaseArtifact();
+      A.Payload = {0xEEU};
+      assert(Cache.Store(K, A));
+    }
+    assert(Cache.Size() == 2048U);
+    uint64_t Survived = 0;
+    const auto BaseK = MakeBaseKey();
+#if !WAFEX_TEST_HAS_ASAN
+    if (HitOnce) {
+      g_alloc_count = 0ULL;
+      g_count_allocs = true;
+    }
+#endif
+    for (uint64_t I = 0; I < kRep; ++I) {
+      auto Q = MakeKeyView(BaseK);
+      Q.EntryPC = 0xC000000ULL + I * 0x40ULL;
+      Q.BasePC = Q.EntryPC;
+      Q.RegionCodeSize = kCodeLen;
+      Q.DecodedBytes = kCodeLen;
+      Q.GuestBytesPtr = kCode;
+      Q.GuestBytesSize = kCodeLen;
+      Q.MaxInstructions = 64U;
+      Q.EnableMultiblock = true;
+      Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+      if (Cache.LookupReusableDirect(Q, R, false) != nullptr && R == ReuseRejectReason::None) {
+        ++Survived;
+      }
+    }
+#if !WAFEX_TEST_HAS_ASAN
+    if (HitOnce) {
+      g_count_allocs = false;
+      assert(g_alloc_count == 0ULL);
+    }
+#endif
+    return {Survived, Cache.Stats().SecondChancePromotions};
+  };
+
+  const auto [PlainSurvived, PlainPromos] = RunFlood(false);
+  const auto [ScSurvived, ScPromos] = RunFlood(true);
+  // Plain LRU (ReuseToken==0) loses ALL 513 blocks to a 2500-entry scan flood.
+  assert(PlainSurvived == 0ULL && PlainPromos == 0ULL);
+  // Second-chance (kMaxEvictScan=4) saves ~80% of the 513 repeating blocks in O(1)!
+  assert(ScSurvived >= 400ULL && ScPromos > 0ULL);
+  std::cout << "[PASS] Z3 W431 ScanResistanceCache: plain_lru=" << PlainSurvived << "/513"
+            << " second_chance=" << ScSurvived << "/513 promos=" << ScPromos
+            << " steady_allocs=0\n";
+}
+
 void TestLruEvictionAndStress() {
   ColdFrontendReuseCache Cache(4U);
   for (uint64_t I = 0; I < 64ULL; ++I) {
@@ -1626,6 +1725,7 @@ int main() {
   TestByteBudgetAndAntiThrash4xReplay();
   TestSameEntryPCMultiKeyCoexistence();
   TestPcAnchoredSpanContainmentAndFastLookup();
+  TestScanResistantSecondChanceEviction();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();
