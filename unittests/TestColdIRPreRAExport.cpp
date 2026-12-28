@@ -1074,7 +1074,105 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(Lo == InS.Gpr[0] && Hi == InS.Gpr[1]);
   }
 
-  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (16 cases)\n");
+  // 17. Negative CIR4 cross-block Vec temp must-alias guard:
+  //     Block 0 aliases VecTemp 16 -> xmm0; Block 1 clobbers xmm0; Block 2 preserves xmm0;
+  //     merge Block 3 reads upward-use VecTemp 16 -> MUST reject cir4_undef_cross_block_vec_temp.
+  {
+    SynthPreRAIR B;
+    FEXCore::IR::OrderedNodeWrapper HdrW, CB0W, Bg0W;
+    auto* CB0 = MakeBase(B, HdrW, CB0W, Bg0W);
+    auto AddBlk = [&](uint32_t Off, FEXCore::IR::OrderedNodeWrapper& CBW,
+                      FEXCore::IR::OrderedNodeWrapper& BgW) -> FEXCore::IR::IROp_CodeBlock* {
+      FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+      CBW = B.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, &CB);
+      CB->EntryPoint = false;
+      CB->GuestBlockBoundary = true;
+      CB->GuestEntryOffset = Off;
+      FEXCore::IR::IROp_BeginBlock* Bg = nullptr;
+      BgW = B.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, &Bg);
+      CB->Begin = BgW;
+      return CB;
+    };
+    FEXCore::IR::OrderedNodeWrapper CB1W, Bg1W, CB2W, Bg2W, CB3W, Bg3W;
+    auto* CB1 = AddBlk(4u, CB1W, Bg1W);
+    auto* CB2 = AddBlk(8u, CB2W, Bg2W);
+    auto* CB3 = AddBlk(12u, CB3W, Bg3W);
+    B.LinkNext(CB0W, CB1W); B.LinkNext(CB1W, CB2W); B.LinkNext(CB2W, CB3W);
+    constexpr uint32_t kXmmBase = static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data[0]));
+
+    // Block 0: rax == 0 ? B1 : B2; also vx = vxor(xmm0, xmm0); xmm0 = vx (temp 16 aliased to xmm0).
+    FEXCore::IR::IROp_LoadContext* LdRax = nullptr;
+    auto LdRaxW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &LdRax);
+    LdRax->Class = FEXCore::IR::RegClass::GPR; LdRax->Offset = static_cast<uint32_t>(kGprBase);
+    FEXCore::IR::IROp_InlineConstant* ZW = nullptr;
+    auto ZNode = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &ZW);
+    ZW->Constant = 0;
+    FEXCore::IR::IROp_LoadContext* LdX0 = nullptr;
+    auto LdX0W = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i128Bit, &LdX0);
+    LdX0->Class = FEXCore::IR::RegClass::FPR; LdX0->Offset = kXmmBase;
+    FEXCore::IR::IROp_VXor* VX = nullptr;
+    auto VXW = B.AppendOp(FEXCore::IR::IROps::OP_VXOR, FEXCore::IR::OpSize::i128Bit, &VX);
+    VX->Header.ElementSize = FEXCore::IR::OpSize::i64Bit;
+    VX->Vector1 = LdX0W; VX->Vector2 = LdX0W;
+    FEXCore::IR::IROp_StoreContext* StX0 = nullptr;
+    auto StX0W = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i128Bit, &StX0);
+    StX0->Class = FEXCore::IR::RegClass::FPR; StX0->Offset = kXmmBase; StX0->Value = VXW;
+    FEXCore::IR::IROp_CondJump* CJ = nullptr;
+    auto CJW = B.AppendOp(FEXCore::IR::IROps::OP_CONDJUMP, FEXCore::IR::OpSize::iInvalid, &CJ);
+    CJ->FromNZCV = false; CJ->Cond = FEXCore::IR::CondClass::EQ; CJ->CompareSize = FEXCore::IR::OpSize::i64Bit;
+    CJ->Cmp1 = LdRaxW; CJ->Cmp2 = ZNode; CJ->TrueBlock = CB1W; CJ->FalseBlock = CB2W;
+    FEXCore::IR::IROp_EndBlock* E0 = nullptr;
+    auto E0W = B.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, &E0);
+    E0->BlockHeader = CB0W;
+    B.LinkNext(Bg0W, LdRaxW); B.LinkNext(LdRaxW, ZNode); B.LinkNext(ZNode, LdX0W);
+    B.LinkNext(LdX0W, VXW); B.LinkNext(VXW, StX0W); B.LinkNext(StX0W, CJW); B.LinkNext(CJW, E0W);
+    CB0->Last = E0W;
+
+    // Block 1: clobbers xmm0 with xmm1, then jumps to B3.
+    FEXCore::IR::IROp_LoadContext* LdX1 = nullptr;
+    auto LdX1W = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i128Bit, &LdX1);
+    LdX1->Class = FEXCore::IR::RegClass::FPR; LdX1->Offset = kXmmBase + 16u;
+    FEXCore::IR::IROp_StoreContext* StX0b = nullptr;
+    auto StX0bW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i128Bit, &StX0b);
+    StX0b->Class = FEXCore::IR::RegClass::FPR; StX0b->Offset = kXmmBase; StX0b->Value = LdX1W;
+    FEXCore::IR::IROp_Jump* J1 = nullptr;
+    auto J1W = B.AppendOp(FEXCore::IR::IROps::OP_JUMP, FEXCore::IR::OpSize::iInvalid, &J1);
+    J1->TargetBlock = CB3W;
+    FEXCore::IR::IROp_EndBlock* E1 = nullptr;
+    auto E1W = B.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, &E1);
+    E1->BlockHeader = CB1W;
+    B.LinkNext(Bg1W, LdX1W); B.LinkNext(LdX1W, StX0bW); B.LinkNext(StX0bW, J1W); B.LinkNext(J1W, E1W);
+    CB1->Last = E1W;
+
+    // Block 2: leaves xmm0 untouched, jumps to B3.
+    FEXCore::IR::IROp_Jump* J2 = nullptr;
+    auto J2W = B.AppendOp(FEXCore::IR::IROps::OP_JUMP, FEXCore::IR::OpSize::iInvalid, &J2);
+    J2->TargetBlock = CB3W;
+    FEXCore::IR::IROp_EndBlock* E2 = nullptr;
+    auto E2W = B.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, &E2);
+    E2->BlockHeader = CB2W;
+    B.LinkNext(Bg2W, J2W); B.LinkNext(J2W, E2W);
+    CB2->Last = E2W;
+
+    // Block 3 (merge): reads upward-use VecTemp 16 (VXW) -> MUST reject!
+    FEXCore::IR::IROp_StoreContext* StX2 = nullptr;
+    auto StX2W = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i128Bit, &StX2);
+    StX2->Class = FEXCore::IR::RegClass::FPR; StX2->Offset = kXmmBase + 32u; StX2->Value = VXW;
+    FEXCore::IR::IROp_InlineConstant* TC = nullptr;
+    auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
+    TC->Constant = static_cast<int64_t>(kTarget);
+    B.LinkNext(Bg3W, StX2W); B.LinkNext(StX2W, TCW);
+    MakeExit(B, CB3W, CB3, TCW, TCW);
+
+    auto View = B.MakeView(HdrW, CB0W, 4u, /*PostRA=*/false);
+    Wafex::ColdIR::ColdIR2BExportInput In;
+    In.EntryRIP = kEntry; In.ExpectedGuestInsns = 4u;
+    In.BlockGuestInsns = {{kEntry, 1u}, {kEntry + 4u, 1u}, {kEntry + 8u, 1u}, {kEntry + 12u, 1u}};
+    const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
+    CHECK(!Res.Success && Res.RejectReason == "cir4_undef_cross_block_vec_temp");
+  }
+
+  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (17 cases)\n");
   std::fflush(stdout);
 }
 
@@ -1557,6 +1655,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0xc3u,                                                              // ret
       0x31u, 0xc0u,                                                       // xor eax, eax
       0xc3u};                                                             // ret
+  const uint8_t SwitchJumpTableCode[] = {
+      0x48u, 0x83u, 0xffu, 0x03u,                                         // cmp rdi, 3
+      0x77u, 0x03u,                                                       // ja +3 -> 9
+      0xffu, 0x24u, 0xfeu,                                                // jmp qword [rsi + rdi*8]
+      0xb8u, 0xffu, 0xffu, 0xffu, 0xffu,                                  // mov eax, -1
+      0xc3u};                                                             // ret
 
   std::memcpy(CodePage2 + 0x000u, PshufbCode, sizeof(PshufbCode));
   std::memcpy(CodePage2 + 0x040u, PmulhCode, sizeof(PmulhCode));
@@ -1596,6 +1700,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage2 + 0x8c0u, PrologueRetCode, sizeof(PrologueRetCode));
   std::memcpy(CodePage2 + 0x900u, FsCanaryCode, sizeof(FsCanaryCode));
   std::memcpy(CodePage2 + 0x940u, SimdMemchrCode, sizeof(SimdMemchrCode));
+  std::memcpy(CodePage2 + 0x980u, SwitchJumpTableCode, sizeof(SwitchJumpTableCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -3960,7 +4065,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             return WafexCirSidecarTryExec(&Sc3, F, SnapshotFrameSize, &R, Code, Len, &Stop);
           };
 
-          uint32_t CanaryOk = 0u, SimdOk = 0u;
+          uint32_t CanaryOk = 0u, SimdOk = 0u, Cir4IndJmpOk = 0u;
           // A) -fstack-protector-strong TLS canary (fs:[0x28])
           const uint64_t ECanary = CodeBase2 + 0x900u;
           const auto CanExp = CaptureBothCir4("W483-FsCanary", ECanary, sizeof(FsCanaryCode));
@@ -4001,15 +4106,19 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               WafexCirSidecarStageDraft(&Sc3, ESimd, sizeof(SimdMemchrCode), SimdExp.Pre.Cir3Bytes.data(),
                                         static_cast<uint32_t>(SimdExp.Pre.Cir3Bytes.size())) == 1 &&
               WafexCirSidecarConsumeDeferredDraft(&Sc3, ESimd, SimdMemchrCode, sizeof(SimdMemchrCode), 0, 0) == 1) {
-            std::memset(W482Data, 'A', 64u);
-            W482Data[5] = 0u; // NUL at offset 5
             std::memset(W482Stack, 0, sizeof(W482Stack));
             Wr64(W482Stack + 0x800u, RetRip);
             S3.DataMapped = true;
-            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase;
-            CHECK(RunS3(ESimd, SimdMemchrCode, sizeof(SimdMemchrCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
-            CHECK(Gpr[0] == 5ULL && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            // Match at byte 0, byte 7, and byte 15.
+            for (const uint32_t HitOff : {0u, 7u, 15u}) {
+              std::memset(W482Data, 'A', 64u);
+              W482Data[HitOff] = 0u;
+              std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase;
+              CHECK(RunS3(ESimd, SimdMemchrCode, sizeof(SimdMemchrCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+              CHECK(Gpr[0] == HitOff && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            }
             // No NUL in first 16 bytes -> eax=0
+            std::memset(W482Data, 'A', 64u);
             std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase + 16u;
             CHECK(RunS3(ESimd, SimdMemchrCode, sizeof(SimdMemchrCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
             CHECK(Gpr[0] == 0ULL && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
@@ -4021,9 +4130,54 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             S3.DataMapped = true;
             SimdOk = 1u;
           } else {
-            std::printf("[AUDIT-W483-DECLINE] SimdMemchr reason=%s op=%s\n",
+            std::printf("[AUDIT-W484-DECLINE] SimdMemchr reason=%s op=%s\n",
                         SimdExp.Pre.RejectReason.c_str(), SimdExp.Pre.RejectOpName.c_str());
           }
+          CHECK(SimdOk == 1u);
+
+          // B2) Real CIR4 indirect-jump / switch jump-table exit (cmp rdi, 3; ja .default; jmp [rsi + rdi*8]).
+          const uint64_t ESw = CodeBase2 + 0x980u;
+          const auto SwExp = CaptureBothCir4("W484-SwitchJumpTable", ESw, sizeof(SwitchJumpTableCode));
+          if (SwExp.Pre.Success &&
+              SwExp.Pre.Cir3Bytes.size() >= 4u &&
+              std::memcmp(SwExp.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0 &&
+              WafexCirSidecarStageDraft(&Sc3, ESw, sizeof(SwitchJumpTableCode), SwExp.Pre.Cir3Bytes.data(),
+                                        static_cast<uint32_t>(SwExp.Pre.Cir3Bytes.size())) == 1 &&
+              WafexCirSidecarConsumeDeferredDraft(&Sc3, ESw, SwitchJumpTableCode, sizeof(SwitchJumpTableCode), 0, 0) == 1) {
+            constexpr uint64_t kSwT0 = 0x50001000ULL;
+            constexpr uint64_t kSwT1 = 0x50001800ULL;
+            constexpr uint64_t kSwT2 = 0x50002000ULL;
+            constexpr uint64_t kSwT3 = 0x50002800ULL;
+            Wr64(W482Data + 0x100u + 0u, kSwT0);
+            Wr64(W482Data + 0x100u + 8u, kSwT1);
+            Wr64(W482Data + 0x100u + 16u, kSwT2);
+            Wr64(W482Data + 0x100u + 24u, kSwT3);
+            std::memset(W482Stack, 0, sizeof(W482Stack));
+            Wr64(W482Stack + 0x800u, RetRip);
+            S3.DataMapped = true;
+            // Taken table slots rdi=0 and rdi=2.
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 0ULL; Gpr[6] = S3.DataBase + 0x100u;
+            CHECK(RunS3(ESw, SwitchJumpTableCode, sizeof(SwitchJumpTableCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Run.pc == kSwT0 && Gpr[4] == Rsp0);
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 2ULL; Gpr[6] = S3.DataBase + 0x100u;
+            CHECK(RunS3(ESw, SwitchJumpTableCode, sizeof(SwitchJumpTableCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Run.pc == kSwT2 && Gpr[4] == Rsp0);
+            // Default branch (rdi=5 -> mov eax, -1; ret).
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 5ULL; Gpr[6] = S3.DataBase + 0x100u;
+            CHECK(RunS3(ESw, SwitchJumpTableCode, sizeof(SwitchJumpTableCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Gpr[0] == 0xffffffffULL && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            // Unmapped jump table -> #PF rollback cleanly with zero partial writes!
+            S3.DataMapped = false;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 1ULL; Gpr[6] = S3.DataBase + 0x100u;
+            CHECK(RunS3(ESw, SwitchJumpTableCode, sizeof(SwitchJumpTableCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+            CHECK(Gpr[4] == Rsp0 && Gpr[0] == 0ULL && Run.pc == ESw);
+            S3.DataMapped = true;
+            Cir4IndJmpOk = 1u;
+          } else {
+            std::printf("[AUDIT-W484-DECLINE] SwitchJumpTable ok=%d reason=%s op=%s\n",
+                        SwExp.Pre.Success ? 1 : 0, SwExp.Pre.RejectReason.c_str(), SwExp.Pre.RejectOpName.c_str());
+          }
+          CHECK(Cir4IndJmpOk == 1u);
 
           // C) 40-function real compiled BusyBox/musl corpus audit (logs every decline reason).
           uint32_t C40Ok = 0u, C40Cir3 = 0u, C40Cir4 = 0u, C40Decl = 0u;
@@ -4085,6 +4239,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       C40Cir3, C40Cir4, C40Decl, 100.0 * static_cast<double>(C40Ok) / 40.0);
           std::printf("[PASS] H3 W483 AlpineMuslSidecarE2E: canary_ok=%u simd_memchr_ok=%u cond_call_ok=%u corpus_40_kept_out_of_jit=%u/40\n",
                       CanaryOk, SimdOk, CondCallOk, C40Ok);
+          std::printf("[PASS] H3 W484 AlpineMusl40Complete: simd_memchr_ok=%u cir4_ind_jmp_ok=%u corpus_40_kept_out_of_jit=%u/40 synth_guards=17\n",
+                      SimdOk, Cir4IndJmpOk, C40Ok);
           std::fflush(stdout);
         }
       }
