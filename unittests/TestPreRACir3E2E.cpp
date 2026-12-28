@@ -27,6 +27,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 namespace FEX {
@@ -690,23 +692,23 @@ int main() {
     std::fflush(stdout);
 
     // Z2 W508: True multi-block (Blocks.size() >= 3) host profile coverage.
-    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
-    std::fprintf(stderr, "MB_INIT_BEGIN\n");
-    {
+    // Run in an isolated child process so GuestIRCompiler::~Impl()'s global
+    // FEXCore::Config::Shutdown() cannot disturb the parent's Compiler/Oracle.
+    std::fflush(stdout);
+    std::fflush(stderr);
+    const pid_t MbPid = ::fork();
+    if (MbPid == 0) {
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
       Wafex::GuestIR::GuestIRCompiler MBCompiler;
-      std::fprintf(stderr, "MB_INIT_OK\n");
       FEXCore::CPU::CompilePhaseProfile MBTotal {};
       for (const auto& C : kCases) {
         const uint64_t MBPC = C.BasePC + 0x100000ULL;
         FEXCore::CPU::CompilePhaseProfile CaseP {};
-        std::fprintf(stderr, "MB_WARM %s\n", C.Name);
         const auto W = MBCompiler.CompileRegion(
             FEXCore::GuestArch::X86_64, C.Code, C.Size, MBPC, MBPC, 64u,
             false, 4, /*EnableTailChaining=*/true, {},
             Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
             /*EnableMultiblock=*/true);
-        std::fprintf(stderr, "MB_WARM_DONE %s ok=%d blk=%u insn=%u\n", C.Name, (int)W.Success,
-                     W.Telemetry.PostBlockCount, W.DecodedInstructions);
         CHECK(W.Success && W.DecodedInstructions > 0u);
         FEXCore::CPU::SetCompilePhaseProfile(&CaseP);
         const uint64_t W0 = FEXCore::CPU::PhaseProfileNowNs();
@@ -803,8 +805,13 @@ int main() {
           MBTotal.PassX87Ns / 1e6, MBTotal.PassVecNs / 1e6, MBTotal.PassMemEffNs / 1e6,
           MBTotal.PassSMCNs / 1e6, MBTotal.PassLocalCtxNs / 1e6, MBTotal.PassDeadFlagALUNs / 1e6,
           MBTotal.PassAlgNs / 1e6, MBTotal.PassFlagSelNs / 1e6, MBTotal.PassCtxAccNs / 1e6);
+      std::fflush(stdout);
+      ::_exit(0);
     }
-    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    CHECK(MbPid > 0);
+    int MbStatus = 0;
+    CHECK(::waitpid(MbPid, &MbStatus, 0) == MbPid);
+    CHECK(WIFEXITED(MbStatus) && WEXITSTATUS(MbStatus) == 0);
   }
 
   std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1 common_frontend=1 budget_32_to_64=1");
