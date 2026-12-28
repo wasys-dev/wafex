@@ -1509,10 +1509,14 @@ void GuestIRCompiler::SetPreRACir3Mode(const PreRACir3ModeOptions& Options) noex
 }
 
 void GuestIRCompiler::SetHostStubSysImportsForTest(bool Enable) noexcept {
+#if WAFEX_HAS_PRERA_CIR3_E2E && !defined(WAFEX_SNAPSHOT_COMPILER)
   if (!Impl_) {
     return;
   }
   Impl_->HostStubSysImportsForTest = Enable;
+#else
+  (void)Enable;
+#endif
 }
 
 void GuestIRCompiler::SetColdFrontendReuseCache(ColdFrontendReuseCache* Cache,
@@ -1834,7 +1838,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       Imports.ResolveTailTarget = *ResolveIdx;
       Imports.DirectFunctionBaseIndex = *ResolveIdx + 1;
     }
-#if !defined(WAFEX_SNAPSHOT_COMPILER)
+#if WAFEX_HAS_PRERA_CIR3_E2E && !defined(WAFEX_SNAPSHOT_COMPILER)
     if (Impl_->HostStubSysImportsForTest) {
       using CodeEmitter::ValType;
       const uint32_t CpuidType = Builder.GetOrAddType({{ValType::I64, ValType::I64, ValType::I64}, {ValType::V128}});
