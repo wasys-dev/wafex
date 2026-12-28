@@ -233,7 +233,7 @@ jobs:
           set -euo pipefail
           test_log="$RUNNER_TEMP/TestPreRAStageSplit.log"
           build-fex-ir/TestPreRAStageSplit | tee "$test_log"
-          grep -Eq '^PASS \[Z2_W485_PRERA_STAGE_SPLIT\] cases=4$' "$test_log"
+          grep -Eq '^PASS \[Z2_W485_PRERA_STAGE_SPLIT\] cases=6$' "$test_log"
 
       - name: Run production scalar FP helper test
         run: |

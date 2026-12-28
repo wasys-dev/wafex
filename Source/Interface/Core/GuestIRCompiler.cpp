@@ -733,7 +733,8 @@ struct GuestIRCompiler::Impl {
       struct PreRAProbeCtx {
         PreRAColdProbeFn Hook {nullptr};
         void* UserData {nullptr};
-        uint64_t EntryPC {0};
+        FEXCore::Core::InternalThreadState* Thread {nullptr};
+        const GuestRegionSpec* Region {nullptr};
         uint32_t (*ComputeSpan)(void*) {nullptr};
         void* SpanCtx {nullptr};
         bool Invoked {false};
@@ -745,7 +746,7 @@ struct GuestIRCompiler::Impl {
         return (*static_cast<decltype(ComputeDecodedSpanBytes)*>(Ctx))(false);
       };
       PreRAProbeCtx ProbeCtx {
-        PreRAProbe, PreRAProbeUserData, Region.EntryPC, SpanThunk, &ComputeDecodedSpanBytes
+        PreRAProbe, PreRAProbeUserData, Thread, &Region, SpanThunk, &ComputeDecodedSpanBytes
       };
       struct PreRAHookGuard {
         FEXCore::IR::PassManager* PM {nullptr};
@@ -758,16 +759,62 @@ struct GuestIRCompiler::Impl {
       if (PreRAProbe != nullptr && OutPreRAPayload != nullptr && Thread->PassManager) {
         auto Adapter = +[](FEXCore::IR::IREmitter* IREmit, void* UD) -> bool {
           auto* Ctx = static_cast<PreRAProbeCtx*>(UD);
-          if (!Ctx || !Ctx->Hook || !IREmit) {
+          if (!Ctx || !Ctx->Hook || !IREmit || !Ctx->Thread || !Ctx->Region) {
             return false;
           }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+          if (snapshot_has_branch_page_request()) {
+            return false;
+          }
+          {
+            uint64_t Page2Base = 0;
+            size_t Page2Size = 0;
+            if (snapshot_branch_page_allowed() && snapshot_get_page2(&Page2Base, &Page2Size)) {
+              return false;
+            }
+          }
+#endif
           const FEXCore::IR::IRListView View = IREmit->ViewIR();
           if (View.PostRA()) {
             return false;
           }
-          Ctx->DecodedBytes = Ctx->ComputeSpan ? Ctx->ComputeSpan(Ctx->SpanCtx) : 0u;
+          // Fail closed if decoder metadata is missing, any block hit NOEXEC_INST or
+          // PARTIAL_DECODE_INST, or any decoded block crosses the entry 4 KiB page.
+          if (!Ctx->Thread->FrontendDecoder) {
+            return false;
+          }
+          const auto* BlockInfo = Ctx->Thread->FrontendDecoder->GetDecodedBlockInfo();
+          if (!BlockInfo || BlockInfo->Blocks.empty()) {
+            return false;
+          }
+          using Status = FEXCore::Frontend::Decoder::DecodedBlockStatus;
+          const uint64_t EntryPC = Ctx->Region->EntryPC;
+          const uint64_t EntryPage = EntryPC & ~4095ULL;
+          const uint64_t EntryPageEnd = EntryPage + 4096ULL;
+          for (const auto& Block : BlockInfo->Blocks) {
+            if (Block.BlockStatus == Status::NOEXEC_INST ||
+                Block.BlockStatus == Status::PARTIAL_DECODE_INST) {
+              return false;
+            }
+            if (Block.Size == 0u || Block.Size > UINT64_MAX - Block.Entry) {
+              return false;
+            }
+            if ((Block.Entry & ~4095ULL) != EntryPage ||
+                Block.Entry + Block.Size > EntryPageEnd) {
+              return false;
+            }
+          }
+          const uint32_t ProvenSpan = Ctx->ComputeSpan ? Ctx->ComputeSpan(Ctx->SpanCtx) : 0u;
+          if (ProvenSpan == 0u ||
+              ProvenSpan > Ctx->Region->CodeSize ||
+              EntryPC < Ctx->Region->BasePC ||
+              EntryPC - Ctx->Region->BasePC > Ctx->Region->CodeSize - ProvenSpan ||
+              (EntryPC & 4095ULL) + ProvenSpan > 4096ULL) {
+            return false;
+          }
+          Ctx->DecodedBytes = ProvenSpan;
           Ctx->Invoked = true;
-          auto Res = Ctx->Hook(View, Ctx->EntryPC, Ctx->DecodedBytes, Ctx->UserData);
+          auto Res = Ctx->Hook(View, EntryPC, ProvenSpan, Ctx->UserData);
           if (Res.Accepted && !Res.PayloadBytes.empty()) {
             Ctx->Accepted = true;
             Ctx->PayloadBytes = std::move(Res.PayloadBytes);
@@ -789,6 +836,34 @@ struct GuestIRCompiler::Impl {
         OutTelemetry->PreRAHookInvoked = ProbeCtx.Invoked;
         OutTelemetry->PreRAHookAccepted = ProbeCtx.Accepted;
       }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      // Defense in depth: never let a pre-RA short-circuit bypass branch-page
+      // requests, NX checks, or trailing partial-instruction prefix splitting.
+      if (snapshot_has_branch_page_request()) {
+        return false;
+      }
+      if (dispatch_snapshot()) {
+        using Status = FEXCore::Frontend::Decoder::DecodedBlockStatus;
+        const auto& Blocks = Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
+        if (Blocks.size() == 1 && Blocks[0].Entry == Region.EntryPC &&
+            (Blocks[0].BlockStatus == Status::NOEXEC_INST || Blocks[0].BlockStatus == Status::PARTIAL_DECODE_INST)) {
+          if (Generated.ShortCircuitedBeforeRA) {
+            OutError = "Pre-RA hook bypassed partial/noexec instruction guard";
+            return false;
+          }
+          const auto Count = Blocks[0].NumInstructions;
+          if (Count > 1 && Count <= Region.MaxInstructions) {
+            auto Prefix = Region;
+            Prefix.MaxInstructions = Count - 1;
+            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite, OutPreRAPayload);
+          }
+          if (Count == 1 && Region.CodeSize < 15 && Region.CodeSize == 4096 - (Region.EntryPC & 4095)) {
+            request_snapshot_page();
+            return false;
+          }
+        }
+      }
+#endif
       if (Generated.ShortCircuitedBeforeRA) {
         if (!ProbeCtx.Accepted || !Generated.IRView || Generated.IRView->PostRA()) {
           OutError = "Pre-RA hook short-circuited without a valid accepted payload";
@@ -806,30 +881,6 @@ struct GuestIRCompiler::Impl {
         }
         return true;
       }
-#if defined(WAFEX_SNAPSHOT_COMPILER)
-      if (snapshot_has_branch_page_request()) {
-        return false;
-      }
-      if (dispatch_snapshot()) {
-        // The FEX decoder counts its trailing partial instruction. Execute
-        // the complete prefix first, even when the missing byte is NX.
-        using Status = FEXCore::Frontend::Decoder::DecodedBlockStatus;
-        const auto& Blocks = Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
-        if (Blocks.size() == 1 && Blocks[0].Entry == Region.EntryPC &&
-            (Blocks[0].BlockStatus == Status::NOEXEC_INST || Blocks[0].BlockStatus == Status::PARTIAL_DECODE_INST)) {
-          const auto Count = Blocks[0].NumInstructions;
-          if (Count > 1 && Count <= Region.MaxInstructions) {
-            auto Prefix = Region;
-            Prefix.MaxInstructions = Count - 1;
-            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite, OutPreRAPayload);
-          }
-          if (Count == 1 && Region.CodeSize < 15 && Region.CodeSize == 4096 - (Region.EntryPC & 4095)) {
-            request_snapshot_page();
-            return false;
-          }
-        }
-      }
-#endif
       if (!Generated.IRView || !Generated.IRView->PostRA()) {
         OutError = "X86_64 GenerateIR did not produce postRA IR view";
         return false;

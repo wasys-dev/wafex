@@ -129,6 +129,56 @@ int main() {
   CHECK(AfterClear.Telemetry.PostRA);
   CHECK(AfterClear.WasmModuleBytes == Baseline.WasmModuleBytes);
 
-  std::puts("PASS [Z2_W485_PRERA_STAGE_SPLIT] cases=4");
+  // Case 5: Cross-page instruction crossing 0x50002000 (both pages mapped so the
+  // host decoder runs cleanly without SIGSEGV). Must fail closed before invoking
+  // or accepting the pre-RA short-circuit hook.
+  static constexpr uint8_t kPageTailCode[] = {
+      0x48u, 0x89u, 0xf8u,                         // mov rax, rdi (0x50001ff9..0x50001ffc)
+      0x48u, 0x01u, 0xf0u,                         // add rax, rsi (0x50001ffc..0x50001fff)
+      0x48u, 0xb8u, 0x78u, 0x56u, 0x34u, 0x12u,    // movabs rax, 0x12345678 (crosses 0x50002000)
+      0x00u, 0x00u, 0x00u, 0x00u,
+      0xc3u,                                       // ret (0x50002009)
+  };
+  static constexpr uint64_t kPageTailPC = 0x50001ff9ULL;
+  ProbeState PageTailState {};
+  PageTailState.ShouldAccept = true;
+  Compiler.SetPreRAColdProbe(TestProbe, &PageTailState);
+  const auto PageTail = Compiler.CompileRegion(
+      FEXCore::GuestArch::X86_64, kPageTailCode, sizeof(kPageTailCode), kPageTailPC, kPageTailPC, 16u);
+  CHECK(PageTail.Success);
+  CHECK(!PageTail.ShortCircuitedBeforeRA);
+  CHECK(!PageTail.Telemetry.ShortCircuitedBeforeRA);
+  CHECK(!PageTail.Telemetry.PreRAHookInvoked);
+  CHECK(!PageTail.Telemetry.PreRAHookAccepted);
+  CHECK(PageTailState.Calls == 0u);
+  CHECK(PageTail.Telemetry.RARunCount == 1u);
+  CHECK(PageTail.Telemetry.FrontendDecodeCount == 1u);
+  CHECK(PageTail.Telemetry.PostRA);
+  CHECK(PageTail.PreRAPayloadBytes.empty());
+
+  // Case 6: Mid-page truncated instruction / unproven span exceeding CodeSize.
+  // Must fail closed before invoking the pre-RA short-circuit hook.
+  static constexpr uint8_t kPartialCode[] = {
+      0x48u, 0x89u, 0xf8u, // mov rax, rdi (3B complete prefix)
+      0x48u, 0xb8u,        // truncated movabs rax, imm64 (2B; full decode spans 13B > CodeSize=5)
+  };
+  static constexpr uint64_t kPartialPC = 0x50004000ULL;
+  ProbeState PartialState {};
+  PartialState.ShouldAccept = true;
+  Compiler.SetPreRAColdProbe(TestProbe, &PartialState);
+  const auto Partial = Compiler.CompileRegion(
+      FEXCore::GuestArch::X86_64, kPartialCode, sizeof(kPartialCode), kPartialPC, kPartialPC, 16u);
+  CHECK(!Partial.ShortCircuitedBeforeRA);
+  CHECK(!Partial.Telemetry.ShortCircuitedBeforeRA);
+  CHECK(!Partial.Telemetry.PreRAHookInvoked);
+  CHECK(!Partial.Telemetry.PreRAHookAccepted);
+  CHECK(PartialState.Calls == 0u);
+  CHECK(Partial.PreRAPayloadBytes.empty());
+  if (Partial.Success) {
+    CHECK(Partial.Telemetry.PostRA);
+  }
+
+  Compiler.SetPreRAColdProbe(nullptr, nullptr);
+  std::puts("PASS [Z2_W485_PRERA_STAGE_SPLIT] cases=6");
   return 0;
 }
