@@ -1458,6 +1458,7 @@ if(_wafex_top_fex)
     add_library(WafexGuestIR STATIC
       Source/Interface/Core/CodeManager.cpp
       Source/Interface/Core/ColdFrontendReuseCache.cpp
+      Source/Interface/Core/ColdFrontendReuseIRSnapshot.cpp
       Source/Interface/Core/GuestIRCompiler.cpp
       Source/Interface/Core/Runtime/PersistentBlockCache.cpp
       Source/Interface/Core/Helpers/CPUFeatures.cpp
@@ -1515,6 +1516,9 @@ if(_wafex_top_fex)
       add_executable(TestScalarFpHelpersProd unittests/TestScalarFpHelpersProd.cpp)
       target_link_libraries(TestScalarFpHelpersProd PRIVATE WafexGuestIR)
     endif()
+
+    add_executable(TestColdFrontendReuseRealIR unittests/TestColdFrontendReuseRealIR.cpp)
+    target_link_libraries(TestColdFrontendReuseRealIR PRIVATE WafexGuestIR)
 
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/GuestELFProbe")
   endif()

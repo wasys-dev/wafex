@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: MIT
+#include "Interface/Core/ColdFrontendReuseCache.h"
+#include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
+#include "Interface/Core/JIT/IRCompiler.h"
+#include "Interface/IR/WasmPasses.h"
+
+#include <Common/HostFeatures.h>
+#include <FEXCore/Config/Config.h>
+#include <FEXCore/Core/Context.h>
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/GuestArch.h>
+#include <FEXCore/Core/HostFeatures.h>
+#include <FEXCore/Core/SignalDelegator.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/HLE/SyscallHandler.h>
+#include <FEXCore/IR/IR.h>
+#include <FEXCore/Utils/LogManager.h>
+#include <Interface/Context/Context.h>
+#include <Interface/IR/IntrusiveIRList.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sys/mman.h>
+#include <vector>
+
+namespace {
+
+using namespace Wafex::GuestIR;
+
+void Check(bool Cond, const char* Expr, int Line) {
+  if (!Cond) {
+    std::fprintf(stderr, "CHECK FAILED line %d: %s\n", Line, Expr);
+    std::abort();
+  }
+}
+#define CHECK(expr) Check((expr), #expr, __LINE__)
+
+struct LocalSigDel final : public FEXCore::SignalDelegator {};
+
+struct LocalSysH final : public FEXCore::HLE::SyscallHandler {
+  uint64_t Base {0};
+  void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+  FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+      FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+    if (Address >= Base && Address - Base < 4096ULL) {
+      return {Base, 4096ULL, false};
+    }
+    return {0, 0, false};
+  }
+  std::optional<FEXCore::ExecutableFileSectionInfo>
+  LookupExecutableFileSection(FEXCore::Core::InternalThreadState*, uint64_t) override {
+    return std::nullopt;
+  }
+};
+
+bool BytesEqual(const fextl::vector<uint8_t>& A, const fextl::vector<uint8_t>& B) {
+  return A.size() == B.size() && (A.empty() || std::memcmp(A.data(), B.data(), A.size()) == 0);
+}
+
+void TestSnapshotValidationRejectsMalformed() {
+  CapturedIRListSnapshot Out;
+
+  // Empty payload
+  std::vector<uint8_t> Empty;
+  CHECK(!CapturedIRListSnapshot::DeserializePayload(Empty, Out));
+
+  // Truncated header
+  std::vector<uint8_t> Short(32, 0);
+  CHECK(!CapturedIRListSnapshot::DeserializePayload(Short, Out));
+
+  // Bad magic
+  std::vector<uint8_t> BadMagic(64, 0);
+  BadMagic[0] = 0xDE;
+  CHECK(!CapturedIRListSnapshot::DeserializePayload(BadMagic, Out));
+
+  // Oversized claim
+  std::vector<uint8_t> Oversized(64, 0);
+  const uint32_t Magic = CapturedIRListSnapshot::kPayloadMagic;
+  const uint32_t Ver = CapturedIRListSnapshot::kPayloadVersion;
+  const uint32_t Huge = static_cast<uint32_t>(CapturedIRListSnapshot::kMaxDataBytes + 16U);
+  std::memcpy(Oversized.data() + 0, &Magic, 4);
+  std::memcpy(Oversized.data() + 4, &Ver, 4);
+  std::memcpy(Oversized.data() + 16, &Huge, 4);
+  std::memcpy(Oversized.data() + 20, &Huge, 4);
+  CHECK(!CapturedIRListSnapshot::DeserializePayload(Oversized, Out));
+}
+
+} // namespace
+
+int main() {
+  LogMan::Throw::InstallHandler([](const char* Msg) {
+    std::fprintf(stderr, "FEXCore THROW: %s\n", Msg ? Msg : "(null)");
+    std::abort();
+  });
+  LogMan::Msg::InstallHandler([](LogMan::DebugLevels, const char*) {});
+
+  TestSnapshotValidationRejectsMalformed();
+
+  uint8_t* CodePage = static_cast<uint8_t*>(
+      mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  CHECK(CodePage != MAP_FAILED);
+  const uint64_t CodeBase = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(CodePage));
+
+  // Block A (target for cold-probe capture -> clobber -> JIT fallback round-trip):
+  //   mov %rdi, %rax
+  //   lea 0x10(%rax, %rsi, 4), %rax
+  //   xor $0x55, %eax
+  //   ret
+  static constexpr uint8_t BlockACode[] = {
+    0x48, 0x89, 0xF8,
+    0x48, 0x8D, 0x44, 0xB0, 0x10,
+    0x83, 0xF0, 0x55,
+    0xC3,
+  };
+  // Block B (completely different block compiled on same thread to clobber IREmitter arena):
+  //   sub %rdx, %rcx
+  //   add %r8, %rcx
+  //   not %rcx
+  //   mov %rcx, %rax
+  //   ret
+  static constexpr uint8_t BlockBCode[] = {
+    0x48, 0x29, 0xD1,
+    0x4C, 0x01, 0xC1,
+    0x48, 0xF7, 0xD1,
+    0x48, 0x89, 0xC8,
+    0xC3,
+  };
+  const uint64_t EntryA = CodeBase + 0x100u;
+  const uint64_t EntryB = CodeBase + 0x200u;
+  std::memcpy(CodePage + 0x100u, BlockACode, sizeof(BlockACode));
+  std::memcpy(CodePage + 0x200u, BlockBCode, sizeof(BlockBCode));
+
+  LocalSigDel SigDel;
+  LocalSysH SysH;
+  SysH.Base = CodeBase;
+  FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+  FEXCore::HostFeatures HF = FEX::FetchHostFeatures();
+  FEX::ApplyWasmHostFeatures(HF);
+  HF.SupportsCodeByteValidation = false;
+  auto Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+  Ctx->SetSignalDelegator(&SigDel);
+  Ctx->SetSyscallHandler(&SysH);
+  CHECK(Ctx->InitCore());
+  auto* CtxImpl = static_cast<FEXCore::Context::ContextImpl*>(Ctx.get());
+  auto* Thread = Ctx->CreateThread();
+  CHECK(Thread && Thread->PassManager && Thread->CurrentFrame);
+  FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thread->PassManager);
+
+  static FEXCore::Core::CPUState::gdt_segment Gdt[32] {};
+  {
+    auto* TF = Thread->CurrentFrame;
+    TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+    TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+    TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+    auto* CS = FEXCore::Core::CPUState::GetSegmentFromIndex(TF->State, TF->State.cs_idx);
+    FEXCore::Core::CPUState::SetGDTBase(CS, 0);
+    FEXCore::Core::CPUState::SetGDTLimit(CS, 0xfffffu);
+    TF->State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*CS);
+    CS->L = 1;
+    CS->D = 0;
+  }
+
+  FEXCore::CPU::WasmSystemImports Imports {};
+  Imports.DirectFlatGuestMemory = true;
+  Imports.IsX86Guest = true;
+
+  // Step 1: Decode Block A, run passes, compile fresh baseline Wasm, and capture IRListView.
+  Thread->CurrentFrame->State.rip = EntryA;
+  Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryA, 64u);
+  auto GenA = CtxImpl->GenerateIR(Thread, EntryA, false, 64u);
+  CHECK(GenA.IRView && GenA.IRView->PostRA());
+  const auto FreshWasmA = FEXCore::CPU::CompileWasm64IR(
+      *GenA.IRView, EntryA, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
+  CHECK(!FreshWasmA.FunctionBody.empty());
+
+  ColdFrontendSnapshotMeta MetaA {};
+  MetaA.DecodedInstructions = static_cast<uint32_t>(GenA.TotalInstructions);
+  MetaA.DecodedBytes = static_cast<uint32_t>(sizeof(BlockACode));
+  MetaA.ExactExceptionBoundaryPC = EntryA + sizeof(BlockACode) - 1ULL;
+  MetaA.PageAuthFlags = 0x5ULL; // R|X
+  MetaA.HasTrailingPartialInsn = false;
+  MetaA.CodePageEpoch = 11ULL;
+  MetaA.SessionId = 101ULL;
+
+  ColdFrontendArtifact ArtA {};
+  CHECK(CapturedIRListSnapshot::CaptureToArtifact(*GenA.IRView, MetaA, ArtA));
+  CHECK(ArtA.WasPostRA);
+  CHECK(ArtA.DecodedBytes == sizeof(BlockACode));
+  CHECK(ArtA.PageAuthFlags == 0x5ULL);
+
+  ColdFrontendReuseKey KeyA {};
+  KeyA.GuestArch = static_cast<uint8_t>(FEXCore::GuestArch::X86_64);
+  KeyA.EntryPC = EntryA;
+  KeyA.BasePC = EntryA;
+  KeyA.RegionCodeSize = static_cast<uint32_t>(sizeof(BlockACode));
+  KeyA.DecodedBytes = static_cast<uint32_t>(sizeof(BlockACode));
+  KeyA.GuestBytes.assign(BlockACode, BlockACode + sizeof(BlockACode));
+  KeyA.MaxInstructions = 64U;
+  KeyA.EnableMultiblock = false;
+  KeyA.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+  KeyA.CodePageEpoch = 11ULL;
+  KeyA.PageAuthFlags = 0x5ULL;
+  KeyA.SessionId = 101ULL;
+
+  ColdFrontendReuseCache Cache;
+  CHECK(Cache.Store(KeyA, ArtA));
+
+  // Step 2: Clobber the originating IREmitter arena by compiling Block B on the same thread.
+  Thread->CurrentFrame->State.rip = EntryB;
+  Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryB, 64u);
+  auto GenB = CtxImpl->GenerateIR(Thread, EntryB, false, 64u);
+  CHECK(GenB.IRView && GenB.IRView->PostRA());
+  const auto FreshWasmB = FEXCore::CPU::CompileWasm64IR(
+      *GenB.IRView, EntryB, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
+  CHECK(!FreshWasmB.FunctionBody.empty());
+  CHECK(!BytesEqual(FreshWasmA.FunctionBody, FreshWasmB.FunctionBody));
+
+  // Step 3: Negative guards MUST reject before consuming the cached entry.
+  ColdFrontendArtifact RejectedOut {};
+  ReuseRejectReason Reason = ReuseRejectReason::None;
+
+  // Anti-masquerade: SingleBlockColdProbe MUST NEVER satisfy MultiBlockJIT.
+  {
+    auto Q = KeyA;
+    Q.EnableMultiblock = true;
+    Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    CHECK(!Cache.Take(Q, RejectedOut, Reason));
+    CHECK(Reason == ReuseRejectReason::MultiblockMismatch);
+  }
+  // 1-bit GuestBytes tamper
+  {
+    auto Q = KeyA;
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    Q.GuestBytes[3] ^= 0x01U;
+    CHECK(!Cache.Take(Q, RejectedOut, Reason));
+    CHECK(Reason == ReuseRejectReason::BytesMismatch);
+  }
+  // PageAuthFlags mismatch
+  {
+    auto Q = KeyA;
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    Q.PageAuthFlags = 0x7ULL;
+    CHECK(!Cache.Take(Q, RejectedOut, Reason));
+    CHECK(Reason == ReuseRejectReason::PageAuthMismatch);
+  }
+  // CodePageEpoch mismatch
+  {
+    auto Q = KeyA;
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    Q.CodePageEpoch = 12ULL;
+    CHECK(!Cache.Take(Q, RejectedOut, Reason));
+    CHECK(Reason == ReuseRejectReason::EpochMismatch);
+  }
+  // SessionId mismatch
+  {
+    auto Q = KeyA;
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    Q.SessionId = 202ULL;
+    CHECK(!Cache.Take(Q, RejectedOut, Reason));
+    CHECK(Reason == ReuseRejectReason::SessionMismatch);
+  }
+  CHECK(Cache.Size() == 1U);
+
+  // Step 4: Exact same-session SingleBlockJIT fallback Take -> Restore -> CompileWasm64IR
+  // MUST produce bit-for-bit identical Wasm bytes to FreshWasmA.
+  auto QueryA = KeyA;
+  QueryA.RegionKind = FrontendRegionKind::SingleBlockJIT;
+  ColdFrontendArtifact TakenArt {};
+  CHECK(Cache.Take(QueryA, TakenArt, Reason));
+  CHECK(Reason == ReuseRejectReason::None);
+  CHECK(Cache.Size() == 0U);
+
+  // Forged WasPostRA flag on RestoreFromArtifact MUST fail closed.
+  {
+    auto Forged = TakenArt;
+    Forged.WasPostRA = !Forged.WasPostRA;
+    CapturedIRListSnapshot ForgedSnap;
+    CHECK(!CapturedIRListSnapshot::RestoreFromArtifact(Forged, ForgedSnap));
+  }
+
+  CapturedIRListSnapshot RestoredSnap;
+  CHECK(CapturedIRListSnapshot::RestoreFromArtifact(TakenArt, RestoredSnap));
+  CHECK(RestoredSnap.WasPostRA);
+  const auto RestoredView = RestoredSnap.RestoreIRListView();
+  CHECK(RestoredView.PostRA());
+
+  const auto RestoredWasmA = FEXCore::CPU::CompileWasm64IR(
+      RestoredView, EntryA, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
+  CHECK(BytesEqual(RestoredWasmA.FunctionBody, FreshWasmA.FunctionBody));
+
+  // Step 5: Second Take must miss (strict one-shot consumption).
+  ColdFrontendArtifact SecondTake {};
+  CHECK(!Cache.Take(QueryA, SecondTake, Reason));
+  CHECK(Reason == ReuseRejectReason::CacheMiss);
+
+  std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
+              FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
+
+  Ctx->DestroyThread(Thread);
+  Ctx.reset();
+  munmap(CodePage, 4096u);
+  return 0;
+}
