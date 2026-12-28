@@ -1004,6 +1004,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       break;
     }
 
+    case FEXCore::IR::IROps::OP_ALLOCATEGPR: {
+      if (!AllocSsaTemp(CN)) return Reject(Input.EntryRIP, "temp_slot_overflow", "AllocateGPR");
+      break;
+    }
+
     case FEXCore::IR::IROps::OP_RMWHANDLE: {
       const auto* H = IR.GetOp<FEXCore::IR::IROp_RMWHandle>(CN);
       const auto Dst = AllocSsaTemp(CN);
