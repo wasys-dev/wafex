@@ -73,19 +73,38 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseK
       Stored.Page2Size != Query.Page2Size) {
     return ReuseRejectReason::BoundaryMismatch;
   }
-  // MaxInstructions equivalence (e.g. 32 -> 64) is sound in common-frontend
-  // mode ONLY for a fully terminated, closed, non-truncated block strictly
-  // shorter than BOTH limits. Cutoff blocks (DecodedInstructions >= limit)
-  // MUST fail closed with OptionsMismatch.
-  bool MaxInstructionsCompatible = (Stored.MaxInstructions == Query.MaxInstructions);
-  if (!MaxInstructionsCompatible && AllowCommonFrontend && StoredArtifact != nullptr &&
-      Stored.MultiblockClosed && !StoredArtifact->HasTrailingPartialInsn &&
+  // Narrow explicit 32 -> 64 budget equivalence proof (never generalized to
+  // smaller budgets or other region/mode changes). ProducerMaxInstructions is
+  // recorded only at capture when a complete, closed, non-truncated block
+  // with a terminal exit (Return or indirect jump) finished strictly below 32.
+  // Pure Wasm-backend options may still differ under AllowCommonFrontend so
+  // callers always lower with the QUERY's own backend options.
+  const bool BudgetProof =
+      AllowCommonFrontend &&
+      StoredArtifact != nullptr &&
+      Stored.MaxInstructions == 32U && Query.MaxInstructions == 64U &&
+      Stored.RegionKind == FrontendRegionKind::SingleBlockColdProbe &&
+      !Stored.EnableMultiblock &&
+      Query.RegionKind == FrontendRegionKind::MultiBlockJIT && Query.EnableMultiblock &&
+      Stored.MultiblockClosed && StoredArtifact->MultiblockClosed &&
+      StoredArtifact->ProducerMaxInstructions == Stored.MaxInstructions &&
+      StoredArtifact->WasPostRA && !StoredArtifact->HasTrailingPartialInsn &&
       StoredArtifact->DecodedInstructions > 0U &&
       StoredArtifact->DecodedInstructions < Stored.MaxInstructions &&
-      StoredArtifact->DecodedInstructions < Query.MaxInstructions) {
-    MaxInstructionsCompatible = true;
-  }
-  if (!MaxInstructionsCompatible ||
+      StoredArtifact->DecodedInstructions < Query.MaxInstructions &&
+      Stored.BudgetContextSafe && Query.BudgetContextSafe &&
+      Stored.BudgetMemoryPages == Query.BudgetMemoryPages &&
+      !Stored.Compat32 && !Query.Compat32 &&
+      !Stored.TrapFlagOrSingleStep && !Query.TrapFlagOrSingleStep &&
+      !Stored.HasPage2 && !Query.HasPage2 &&
+      Stored.EntryPC == Stored.BasePC && Stored.RegionCodeSize > 0U &&
+      Stored.RegionCodeSize <= 4096ULL - (Stored.EntryPC & 4095ULL) &&
+      Stored.RegionCodeSize <= std::numeric_limits<uint64_t>::max() - Stored.EntryPC &&
+      Stored.DecodedBytes == Stored.RegionCodeSize &&
+      StoredArtifact->DecodedBytes == Stored.DecodedBytes &&
+      StoredArtifact->ExactExceptionBoundaryPC > Stored.EntryPC &&
+      StoredArtifact->ExactExceptionBoundaryPC - Stored.EntryPC <= Stored.RegionCodeSize;
+  if ((Stored.MaxInstructions != Query.MaxInstructions && !BudgetProof) ||
       Stored.Compat32 != Query.Compat32 ||
       Stored.ReadOnlyMemory != Query.ReadOnlyMemory ||
       Stored.TrapFlagOrSingleStep != Query.TrapFlagOrSingleStep) {
@@ -172,6 +191,18 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
     return false;
   }
   if (Artifact.PageAuthFlags != Key.PageAuthFlags) {
+    return false;
+  }
+  if (Artifact.ProducerMaxInstructions != 0U &&
+      (Artifact.ProducerMaxInstructions != 32U ||
+       Key.MaxInstructions != 32U ||
+       !Key.BudgetContextSafe ||
+       !Key.MultiblockClosed ||
+       !Artifact.MultiblockClosed ||
+       !Artifact.WasPostRA ||
+       Artifact.HasTrailingPartialInsn ||
+       Artifact.DecodedInstructions == 0U ||
+       Artifact.DecodedInstructions >= 32U)) {
     return false;
   }
 

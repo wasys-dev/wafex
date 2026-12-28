@@ -26,6 +26,9 @@ struct ColdFrontendSnapshotMeta {
   uint32_t VerifiedSnapshotReads {0};
   uint32_t VerifiedMarkerCount {0};
   bool MultiblockClosed {false};
+  // Nonzero (32) only when decoder proved a complete closed 32-insn probe
+  // with a terminal exit (Return or indirect dynamic jump).
+  uint32_t ProducerMaxInstructions {0};
 };
 
 // Deep-copy, arena-independent snapshot of a FEXCore::IR::IRListView.
@@ -36,7 +39,7 @@ struct CapturedIRListSnapshot {
   static constexpr size_t kMaxListBytes = 256U * 1024U;
   static constexpr size_t kBufferAlignment = 16U;
   static constexpr uint32_t kPayloadMagic = 0x53495243U; // "CRIS"
-  static constexpr uint32_t kPayloadVersion = 3U;
+  static constexpr uint32_t kPayloadVersion = 4U;
 
   struct AlignedDeleter {
     void operator()(uint8_t* Ptr) const noexcept {
@@ -64,6 +67,7 @@ struct CapturedIRListSnapshot {
   uint32_t VerifiedSnapshotReads {0};
   uint32_t VerifiedMarkerCount {0};
   bool MultiblockClosed {false};
+  uint32_t ProducerMaxInstructions {0};
 
   [[nodiscard]] bool IsValid() const noexcept;
 
@@ -100,6 +104,13 @@ struct CapturedIRListSnapshot {
                                                      uint64_t BasePC,
                                                      size_t CodeSize,
                                                      bool HasPage2) noexcept;
+
+  // Stronger check required to stamp ProducerMaxInstructions=32 for the
+  // narrow 32 -> 64 budget equivalence proof: single block, no CONDJUMP/JUMP,
+  // no OP_DUMMY, and single OP_EXITFUNCTION that is Return or truly indirect
+  // dynamic jump (rejects numeric out-of-region jumps, calls, fallthrough).
+  [[nodiscard]] static bool IsTerminalExitForBudgetProof(
+      const FEXCore::IR::IRListView& IRView) noexcept;
 };
 
 struct ColdProbeFallbackStats {

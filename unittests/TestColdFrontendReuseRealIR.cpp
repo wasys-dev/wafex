@@ -547,7 +547,8 @@ int main() {
     static constexpr uint8_t C_Ret[] = {0xC3};
     static constexpr uint8_t C_RdtscRet[] = {0x0F, 0x31, 0xC3};
     static constexpr uint8_t C_JmpInd[] = {0xFF, 0xE0};
-    static constexpr uint8_t C_SyscallRet[] = {0x0F, 0x05, 0xC3};
+    static constexpr uint8_t C_Syscall[] = {0x0F, 0x05};
+    static constexpr uint8_t C_SyscallTailRet[] = {0x0F, 0x05, 0xC3};
     static constexpr uint8_t C_JmpOut[] = {0xE9, 0xFB, 0x07, 0x00, 0x00}; // jmp +0x800 from PC
     static constexpr uint8_t C_JeIn[] = {0x48, 0x85, 0xFF, 0x74, 0x04, 0x90, 0x90, 0x90, 0x90, 0xC3};
     static constexpr uint8_t C_JmpIn[] = {0xEB, 0x04, 0x90, 0x90, 0x90, 0x90, 0xC3};
@@ -557,7 +558,8 @@ int main() {
       {"ret", C_Ret, sizeof(C_Ret), 0x400u, true, false},
       {"rdtsc_ret", C_RdtscRet, sizeof(C_RdtscRet), 0x440u, true, false},
       {"jmp_ind", C_JmpInd, sizeof(C_JmpInd), 0x480u, true, false},
-      {"syscall_ret", C_SyscallRet, sizeof(C_SyscallRet), 0x4C0u, true, false},
+      {"syscall_only", C_Syscall, sizeof(C_Syscall), 0x4C0u, true, false},
+      {"syscall_tail_ret", C_SyscallTailRet, sizeof(C_SyscallTailRet), 0x4E0u, false, false},
       {"jmp_out_800", C_JmpOut, sizeof(C_JmpOut), 0x500u, true, false},
       {"ret_page2", C_Ret, sizeof(C_Ret), 0x540u, false, true},
       {"je_in", C_JeIn, sizeof(C_JeIn), 0x580u, false, false},
@@ -683,16 +685,22 @@ int main() {
     CHECK(GenA32.IRView && GenA32.IRView->PostRA());
     CHECK(GenA32.TotalInstructions > 0u && GenA32.TotalInstructions < 32u);
     CHECK(CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenA32.IRView, EntryA, sizeof(BlockACode), false));
+    CHECK(CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenA32.IRView));
 
     ColdFrontendReuseKey K32 = KeyA;
     K32.MaxInstructions = 32U;
+    K32.BudgetContextSafe = true;
+    K32.BudgetMemoryPages = 16ULL;
     K32.EnableMultiblock = false;
     K32.MultiblockClosed = true;
     K32.EnableTailChaining = false;
+    K32.HoistFastMemHelpers = false;
+    K32.InlineExternalTLB = false;
     ColdFrontendSnapshotMeta M32 = MetaA;
     M32.DecodedInstructions = static_cast<uint32_t>(GenA32.TotalInstructions);
     M32.HasTrailingPartialInsn = false;
     M32.MultiblockClosed = true;
+    M32.ProducerMaxInstructions = 32U;
 
     ColdProbeFallbackReuseSession Sess32;
     CHECK(Sess32.RecordDeclinedColdProbe(K32, *GenA32.IRView, M32));
@@ -701,11 +709,32 @@ int main() {
     Q64.RegionKind = FrontendRegionKind::MultiBlockJIT;
     Q64.EnableMultiblock = true;
     Q64.EnableTailChaining = true;
+    Q64.HoistFastMemHelpers = true;
+    Q64.InlineExternalTLB = true;
     Q64.MaxInstructions = 64U;
+    // Negative: unsafe consumer context or BudgetMemoryPages drift must reject.
     CapturedIRListSnapshot Snap32;
     ColdFrontendSnapshotMeta OutM32 {};
+    { auto QUnsafe = Q64; QUnsafe.BudgetContextSafe = false; CHECK(!Sess32.TryConsumeCommonFrontendForJitFallback(QUnsafe, Snap32, OutM32, Reason)); CHECK(Reason == ReuseRejectReason::OptionsMismatch); }
+    { auto QPages = Q64; QPages.BudgetMemoryPages = 32ULL; CHECK(!Sess32.TryConsumeCommonFrontendForJitFallback(QPages, Snap32, OutM32, Reason)); CHECK(Reason == ReuseRejectReason::OptionsMismatch); }
+    // Positive: airtight 32 -> 64 proof hits and preserves ProducerMaxInstructions.
     CHECK(Sess32.TryConsumeCommonFrontendForJitFallback(Q64, Snap32, OutM32, Reason));
     CHECK(Reason == ReuseRejectReason::None);
+    CHECK(OutM32.ProducerMaxInstructions == 32U);
+
+    // Negative: numeric out-of-region jmp +0x800 is MultiblockClosed but NOT
+    // a terminal exit for BudgetProof.
+    {
+      static constexpr uint8_t C_JmpOutBp[] = {0xE9, 0xFB, 0x07, 0x00, 0x00};
+      const uint64_t EntryJmpOut = CodeBase + 0x760u;
+      std::memcpy(CodePage + 0x760u, C_JmpOutBp, sizeof(C_JmpOutBp));
+      Thread->CurrentFrame->State.rip = EntryJmpOut;
+      Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryJmpOut, 32u);
+      auto GenJmpOut = CtxImpl->GenerateIR(Thread, EntryJmpOut, false, 32u);
+      CHECK(GenJmpOut.IRView && GenJmpOut.IRView->PostRA());
+      CHECK(CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenJmpOut.IRView, EntryJmpOut, sizeof(C_JmpOutBp), false));
+      CHECK(!CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenJmpOut.IRView));
+    }
 
     // Compare bit-for-bit against fresh (multiblock=true, MaxInstructions=64, tail_chaining=true).
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
@@ -758,6 +787,8 @@ int main() {
     KCut.DecodedBytes = 32U;
     KCut.GuestBytes.assign(CutoffCode, CutoffCode + sizeof(CutoffCode));
     KCut.MaxInstructions = 32U;
+    KCut.BudgetContextSafe = true;
+    KCut.BudgetMemoryPages = 16ULL;
     KCut.EnableMultiblock = false;
     KCut.MultiblockClosed = true;
     KCut.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
@@ -781,7 +812,7 @@ int main() {
     QCut64.MaxInstructions = 64U;
     CHECK(!Sess32.TryConsumeCommonFrontendForJitFallback(QCut64, Snap32, OutM32, Reason));
     CHECK(Reason == ReuseRejectReason::OptionsMismatch);
-    std::printf("[PASS] Z3 W410 MaxInstructionsEquivRealIR: 32_to_64_exact=1 cutoff_32_reject=1\n");
+    std::printf("[PASS] Z3 W411 BudgetProofRealIR: 32_to_64_exact=1 cutoff_32_reject=1 numeric_jmp_reject=1 ctx_pages_reject=1\n");
     std::fflush(stdout);
   }
 
