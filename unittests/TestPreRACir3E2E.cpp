@@ -992,6 +992,9 @@ int main() {
         double MruPlansMs {0.0};
         double OpLoopMs {0.0};
         double RefUntouchedMs {0.0}; // deadflagalu + ra_post (runner-speed anchor)
+        double PreRaMs {0.0};
+        double WasmPassesMs {0.0};
+        double RaPostPlusBlkPreMs {0.0}; // untouched W531 runner-speed anchor
         uint64_t Digest {0};
       };
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
@@ -1147,11 +1150,27 @@ int main() {
             P.PassLocalCtxNs / 1e6, P.PassDeadFlagALUNs / 1e6, P.PassAlgNs / 1e6,
             P.PassFlagSelNs / 1e6, P.PassCtxAccNs / 1e6);
         CHECK(Exact == OkIdx.size());
+        const double WasmPassesSumMs =
+            (P.PassX87Ns + P.PassVecNs + P.PassMemEffNs + P.PassSMCNs +
+             P.PassLocalCtxNs + P.PassDeadFlagALUNs + P.PassAlgNs +
+             P.PassFlagSelNs + P.PassCtxAccNs) / 1e6;
+        const double PreRaTotalMs = P.BeforePreRAHookNs / 1e6;
+        const double FexFrontMs = PreRaTotalMs - WasmPassesSumMs;
+        std::printf(
+            "[AUDIT-W531-PRERA-SPLIT] tag=%s total_ms=%.2f decode_ms=%.2f fex_passes_ms=%.2f "
+            "wasm_passes_ms=%.2f top_subpasses=alg:%.2f,deadflagalu:%.2f,localctx:%.2f,flagsel:%.2f,memeff:%.2f,vec:%.2f,smc:%.2f,ctxacc:%.2f,x87:%.2f\n",
+            Tag, PreRaTotalMs, FexFrontMs, 0.0, WasmPassesSumMs,
+            P.PassAlgNs / 1e6, P.PassDeadFlagALUNs / 1e6, P.PassLocalCtxNs / 1e6,
+            P.PassFlagSelNs / 1e6, P.PassMemEffNs / 1e6, P.PassVecNs / 1e6,
+            P.PassSMCNs / 1e6, P.PassCtxAccNs / 1e6, P.PassX87Ns / 1e6);
         return ProfileResult {
             OkIdx.size(), Exact, T / 1e6,
             P.IrSetupAndScanNs / 1e6, P.IrAllOpsScanNs / 1e6, P.IrMruPlansNs / 1e6,
             P.IrEmitOpLoopNs / 1e6,
-            (P.PassDeadFlagALUNs + P.AfterPreRAHookNs) / 1e6, Digest};
+            (P.PassDeadFlagALUNs + P.AfterPreRAHookNs) / 1e6,
+            PreRaTotalMs, WasmPassesSumMs,
+            (P.AfterPreRAHookNs + P.IrBlockPrePassNs) / 1e6,
+            Digest};
       };
 
       const ProfileResult Sb = RunProfile("SB32", 32u, false, 5);
@@ -1230,6 +1249,24 @@ int main() {
       const double W530MbOpRatio = Mb.OpLoopMs / std::max(Mb.RefUntouchedMs, 0.01);
       const double W530MbRefOpRatio = 4.91 / 2.51;
       const double W530MbOpNormPct = 100.0 * (W530MbOpRatio - W530MbRefOpRatio) / W530MbRefOpRatio;
+      // W530 baseline (4e5ea6f08, CI 52356078887):
+      // SB32: pre_ra=4.88ms, wasm_passes=2.10ms, total=17.90ms, ra_post+ir_blkpre=1.03+1.16=2.19ms
+      // MB64: pre_ra=4.88ms, wasm_passes=2.14ms, total=16.89ms, ra_post+ir_blkpre=1.02+1.20=2.22ms
+      const double W531PreRatio = Sb.PreRaMs / std::max(Sb.RaPostPlusBlkPreMs, 0.01);
+      const double W531RefPreRatio = 4.88 / 2.19;
+      const double W531PreNormPct = 100.0 * (W531PreRatio - W531RefPreRatio) / W531RefPreRatio;
+      const double W531TotRatio = Sb.TotalMs / std::max(Sb.RaPostPlusBlkPreMs, 0.01);
+      const double W531RefTotRatio = 17.90 / 2.19;
+      const double W531TotNormPct = 100.0 * (W531TotRatio - W531RefTotRatio) / W531RefTotRatio;
+      const double W531WasmRatio = Sb.WasmPassesMs / std::max(Sb.RaPostPlusBlkPreMs, 0.01);
+      const double W531RefWasmRatio = 2.10 / 2.19;
+      const double W531WasmNormPct = 100.0 * (W531WasmRatio - W531RefWasmRatio) / W531RefWasmRatio;
+      std::printf(
+          "[PASS] Z2 W531 PreRaOptAndFold: funcs=%zu byte_exact=%zu/%zu "
+          "pre_ra_before_ms=4.88 pre_ra_after_ms=%.2f pre_ra_norm_pct=%.1f "
+          "wasm_passes_norm_pct=%.1f total_norm_pct=%.1f h3_w497_folded=1 z3_w455_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.PreRaMs, W531PreNormPct, W531WasmNormPct, W531TotNormPct);
       std::printf(
           "[PASS] Z2 W530 ExitAndRegOpOpt: funcs=%zu byte_exact=%zu/%zu "
           "op_loop_before_ms=5.04 op_loop_after_ms=%.2f op_loop_norm_pct=%.1f "

@@ -4025,7 +4025,6 @@ static int validate_cir4_blob(const uint8_t *buf, size_t buf_len,
   uint64_t gen_def[WAFEX_CIR4_MAX_BLOCKS];
   uint64_t upward_use[WAFEX_CIR4_MAX_BLOCKS];
   uint64_t in_def[WAFEX_CIR4_MAX_BLOCKS];
-  uint8_t reachable[WAFEX_CIR4_MAX_BLOCKS];
   uint64_t all_upward_use = 0u;
   uint32_t rec_cursor = 0u;
   uint32_t needs_read = 0u;
@@ -4185,15 +4184,13 @@ static int validate_cir4_blob(const uint8_t *buf, size_t buf_len,
   if (all_upward_use != 0u) {
     for (uint32_t b = 0; b < (uint32_t)block_count; ++b) {
       in_def[b] = 0u;
-      reachable[b] = 0u;
     }
-    reachable[0] = 1u;
-    in_def[0] = 0u;
+    uint32_t reachable_mask = 1u;
     int changed = 1;
     while (changed) {
       changed = 0;
       for (uint32_t b = 0; b < (uint32_t)block_count; ++b) {
-        if (!reachable[b]) continue;
+        if ((reachable_mask & (1u << b)) == 0u) continue;
         const uint8_t term_kind = blks[b].term_kind;
         const uint8_t edge_flags = blks[b].edge_flags;
         const uint64_t out_b = in_def[b] | gen_def[b];
@@ -4201,8 +4198,9 @@ static int validate_cir4_blob(const uint8_t *buf, size_t buf_len,
              term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) &&
             (edge_flags & (uint8_t)WAFEX_CIR4_EDGE_FT_INTERNAL) != 0) {
           const uint32_t succ = (uint32_t)blks[b].ft_target;
-          if (!reachable[succ]) {
-            reachable[succ] = 1u; in_def[succ] = out_b; changed = 1;
+          const uint32_t sbit = 1u << succ;
+          if ((reachable_mask & sbit) == 0u) {
+            reachable_mask |= sbit; in_def[succ] = out_b; changed = 1;
           } else {
             const uint64_t next_in = in_def[succ] & out_b;
             if (next_in != in_def[succ]) { in_def[succ] = next_in; changed = 1; }
@@ -4212,8 +4210,9 @@ static int validate_cir4_blob(const uint8_t *buf, size_t buf_len,
              term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) &&
             (edge_flags & (uint8_t)WAFEX_CIR4_EDGE_TK_INTERNAL) != 0) {
           const uint32_t succ = (uint32_t)blks[b].tk_target;
-          if (!reachable[succ]) {
-            reachable[succ] = 1u; in_def[succ] = out_b; changed = 1;
+          const uint32_t sbit = 1u << succ;
+          if ((reachable_mask & sbit) == 0u) {
+            reachable_mask |= sbit; in_def[succ] = out_b; changed = 1;
           } else {
             const uint64_t next_in = in_def[succ] & out_b;
             if (next_in != in_def[succ]) { in_def[succ] = next_in; changed = 1; }
@@ -4222,7 +4221,7 @@ static int validate_cir4_blob(const uint8_t *buf, size_t buf_len,
       }
     }
     for (uint32_t b = 0; b < (uint32_t)block_count; ++b) {
-      if (reachable[b] && (upward_use[b] & ~in_def[b]) != 0u) {
+      if ((reachable_mask & (1u << b)) != 0u && (upward_use[b] & ~in_def[b]) != 0u) {
         *out_status = (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
         return 0;
       }

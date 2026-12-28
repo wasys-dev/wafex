@@ -79,6 +79,8 @@ public:
     const bool AllowSMC = (!Manager || Manager->IsX86GuestMode());
     bool NeedSMC = false;
     bool NeedDeadFlagALU = false;
+    bool NeedLocalCtx = false;
+    bool NeedAlg = false;
     bool HasSubForFlagSel = false;
     bool HasSelectOrCondOrSub = false;
     bool HasFormCtxAddr = false;
@@ -91,10 +93,15 @@ public:
             switch (Op->Op) {
             case IR::OP_CONDJUMP:
               HasSelectOrCondOrSub = true;
+              NeedLocalCtx = true;
               if (AllowSMC && !NeedSMC &&
                   View.GetOp<IR::IROp_CondJump>(CodeNode)->FromNZCV) {
                 NeedSMC = true;
               }
+              break;
+            case IR::OP_STORECONTEXT:
+            case IR::OP_LOADCONTEXT:
+              NeedLocalCtx = true;
               break;
             case IR::OP_ADDWITHFLAGS:
             case IR::OP_ANDWITHFLAGS:
@@ -110,8 +117,42 @@ public:
               HasSubForFlagSel = true;
               break;
             case IR::OP_SELECT:
+              HasSelectOrCondOrSub = true;
+              NeedAlg = true;
+              break;
             case IR::OP_SUB:
               HasSelectOrCondOrSub = true;
+              NeedAlg = true;
+              break;
+            case IR::OP_AND:
+            case IR::OP_XOR:
+              NeedLocalCtx = true;
+              NeedAlg = true;
+              break;
+            case IR::OP_ADD:
+            case IR::OP_OR:
+            case IR::OP_MUL:
+            case IR::OP_LSHL:
+            case IR::OP_LSHR:
+            case IR::OP_ASHR:
+            case IR::OP_BFE:
+            case IR::OP_SBFE:
+            case IR::OP_NEG:
+            case IR::OP_NOT:
+            case IR::OP_ADDSHIFT:
+            case IR::OP_SUBSHIFT:
+            case IR::OP_LOADMEM:
+            case IR::OP_LOADMEMTSO:
+            case IR::OP_STOREMEM:
+            case IR::OP_STOREMEMTSO:
+            case IR::OP_VFADDSCALARINSERT:
+            case IR::OP_VFSUBSCALARINSERT:
+            case IR::OP_VFADD:
+            case IR::OP_VFSUB:
+            case IR::OP_CONSTANT:
+            case IR::OP_ENTRYPOINTOFFSET:
+            case IR::OP_LOADNZCV:
+              NeedAlg = true;
               break;
             case IR::OP_FORMCONTEXTADDRESS:
               HasFormCtxAddr = true;
@@ -124,6 +165,8 @@ public:
       } else {
         // Post-RA guard preserves existing behavior.
         NeedDeadFlagALU = true;
+        NeedLocalCtx = true;
+        NeedAlg = true;
         HasSubForFlagSel = true;
         HasSelectOrCondOrSub = true;
       }
@@ -138,11 +181,15 @@ public:
       if (NeedSMC) {
         NormalizeWasmSMCBranches(IREmit);
       }
-      NormalizeWasmLocalContextForwarding(IREmit);
+      if (NeedLocalCtx) {
+        NormalizeWasmLocalContextForwarding(IREmit);
+      }
       if (NeedDeadFlagALU) {
         NormalizeWasmDeadFlagALU(IREmit);
       }
-      NormalizeWasmAlgebraic(IREmit);
+      if (NeedAlg) {
+        NormalizeWasmAlgebraic(IREmit);
+      }
       if (NeedFlagSelects) {
         NormalizeWasmFlagSelects(IREmit);
       }
@@ -156,13 +203,17 @@ public:
       NormalizeWasmSMCBranches(IREmit);
     }
     uint64_t T1 = PhaseProfileNowNs();
-    NormalizeWasmLocalContextForwarding(IREmit);
+    if (NeedLocalCtx) {
+      NormalizeWasmLocalContextForwarding(IREmit);
+    }
     uint64_t T2 = PhaseProfileNowNs();
     if (NeedDeadFlagALU) {
       NormalizeWasmDeadFlagALU(IREmit);
     }
     uint64_t T3 = PhaseProfileNowNs();
-    NormalizeWasmAlgebraic(IREmit);
+    if (NeedAlg) {
+      NormalizeWasmAlgebraic(IREmit);
+    }
     uint64_t T4 = PhaseProfileNowNs();
     if (NeedFlagSelects) {
       NormalizeWasmFlagSelects(IREmit);

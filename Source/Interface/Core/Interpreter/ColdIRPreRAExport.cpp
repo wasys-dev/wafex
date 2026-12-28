@@ -173,6 +173,7 @@ inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
   FEXCore::IR::IROps::OP_AND,
   FEXCore::IR::IROps::OP_OR,
   FEXCore::IR::IROps::OP_XOR,
+  FEXCore::IR::IROps::OP_WASMEXTENDALU,
   FEXCore::IR::IROps::OP_ADDSHIFT,
   FEXCore::IR::IROps::OP_SUBSHIFT,
   FEXCore::IR::IROps::OP_MUL,
@@ -552,8 +553,16 @@ struct BlockEntry {
   bool GuestBlockBoundary;
 };
 
+struct RecordSlice {
+  Cir3Record* Data = nullptr;
+  size_t Count = 0u;
+  size_t Cap = 0u;
+  [[nodiscard]] size_t size() const noexcept { return Count; }
+  [[nodiscard]] bool empty() const noexcept { return Count == 0u; }
+};
+
 struct Cir4BlockOut {
-  RecordVec Records;
+  RecordSlice Records;
   uint8_t TermKind = 0u;
   uint8_t CondKind = 0u;
   uint8_t EdgeFlags = 0u;
@@ -1258,8 +1267,98 @@ template<bool AllowMultiBlock>
   auto& GprSlotRefCount = St.GprSlotRefCount;
   auto& GprSlotPinned = St.GprSlotPinned;
   uint64_t CurOpScratchMask = 0ULL;
+  uint32_t SweepCurOpIdx = 0u;
+  uint32_t SweepCurDefId = 0xffffffffu;
+  uint32_t SweepCurArgs[8u]{};
+  uint8_t SweepCurNumArgs = 0u;
+  const std::optional<uint8_t>* SweepLastFlagDstSlot = nullptr;
+  const std::optional<PendingPushInfo>* SweepLastPush = nullptr;
+  const std::optional<PendingPreSubPush>* SweepPendingPush = nullptr;
+  const std::optional<PendingPopInfo>* SweepLastPop = nullptr;
+  const std::optional<PendingPreAddPop>* SweepPendingPop = nullptr;
+  const uint8_t* SweepTermKind = nullptr;
+  const uint8_t* SweepCondKind = nullptr;
+  auto SweepDeadTempSlots = [&]() noexcept -> bool {
+    if (SweepCurOpIdx == 0u) return false;
+    uint64_t LiveTempMask = CurOpScratchMask;
+    if (SweepLastFlagDstSlot && *SweepLastFlagDstSlot) {
+      LiveTempMask |= (1ULL << **SweepLastFlagDstSlot);
+    }
+    if (SweepLastPush && *SweepLastPush) {
+      LiveTempMask |= (1ULL << (*SweepLastPush)->PushDstSlot);
+      LiveTempMask |= (1ULL << (*SweepLastPush)->AddrSlot);
+    }
+    if (SweepPendingPush && *SweepPendingPush) {
+      LiveTempMask |= (1ULL << (*SweepPendingPush)->OldRspSlot);
+    }
+    if (SweepLastPop && *SweepLastPop) {
+      LiveTempMask |= (1ULL << (*SweepLastPop)->OutSlot);
+      LiveTempMask |= (1ULL << (*SweepLastPop)->NewRspSlot);
+    }
+    if (SweepPendingPop && *SweepPendingPop) {
+      LiveTempMask |= (1ULL << (*SweepPendingPop)->OldRspSlot);
+      LiveTempMask |= (1ULL << (*SweepPendingPop)->OutSlot);
+    }
+    if (SweepTermKind && SweepCondKind &&
+        *SweepTermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) &&
+        IsTempSlot(*SweepCondKind)) {
+      LiveTempMask |= (1ULL << *SweepCondKind);
+    }
+    if (SweepCurDefId < kMaxFastSSA && HasSlot(SweepCurDefId)) {
+      LiveTempMask |= (1ULL << SsaToSlot[SweepCurDefId]);
+    }
+    for (uint8_t a = 0u; a < SweepCurNumArgs; ++a) {
+      const uint32_t AId = SweepCurArgs[a];
+      if (AId < kMaxFastSSA && HasSlot(AId)) {
+        LiveTempMask |= (1ULL << SsaToSlot[AId]);
+      }
+    }
+    const uint32_t MaxId = (MaxScanSsaId < kMaxFastSSA) ? (MaxScanSsaId + 1u) : kMaxFastSSA;
+    const size_t NumWords = (static_cast<size_t>(MaxId) + 63u) >> 6;
+    for (size_t w = 0u; w < NumWords; ++w) {
+      uint64_t Bits = SsaSlotValid[w];
+      while (Bits != 0ULL) {
+        const uint32_t Bit = static_cast<uint32_t>(std::countr_zero(Bits));
+        Bits &= (Bits - 1ULL);
+        const uint32_t Id = static_cast<uint32_t>((w << 6) + Bit);
+        if (Id >= MaxId) break;
+        const uint8_t Slot = SsaToSlot[Id];
+        if (!IsTempSlot(Slot)) continue;
+        const uint16_t LU = GetLastUse(Id);
+        if (LU == 0xffffu || LU >= SweepCurOpIdx) {
+          LiveTempMask |= (1ULL << Slot);
+        }
+      }
+    }
+    const uint64_t Reclaim = (~0x0000'0000'0000'ffffULL) & ~FreeGprTempMask & ~LiveTempMask;
+    if (Reclaim == 0ULL) return false;
+    for (size_t w = 0u; w < NumWords; ++w) {
+      uint64_t Bits = SsaSlotValid[w];
+      while (Bits != 0ULL) {
+        const uint32_t Bit = static_cast<uint32_t>(std::countr_zero(Bits));
+        Bits &= (Bits - 1ULL);
+        const uint32_t Id = static_cast<uint32_t>((w << 6) + Bit);
+        if (Id >= MaxId) break;
+        const uint8_t Slot = SsaToSlot[Id];
+        if ((Reclaim & (1ULL << Slot)) != 0ULL) {
+          SsaSlotValid[w] &= ~(1ULL << Bit);
+        }
+      }
+    }
+    uint64_t R = Reclaim;
+    while (R != 0ULL) {
+      const uint32_t Slot = static_cast<uint32_t>(std::countr_zero(R));
+      R &= (R - 1ULL);
+      GprSlotRefCount[Slot] = 0u;
+      GprSlotPinned[Slot] = 0u;
+    }
+    RspDerivedSlotMask &= ~Reclaim;
+    RspCopySlotMask &= ~Reclaim;
+    FreeGprTempMask |= Reclaim;
+    return true;
+  };
   auto AllocRawTemp = [&]() noexcept -> std::optional<uint8_t> {
-    if (FreeGprTempMask == 0ULL) return std::nullopt;
+    if (FreeGprTempMask == 0ULL && !SweepDeadTempSlots()) return std::nullopt;
     const uint8_t Slot = static_cast<uint8_t>(std::countr_zero(FreeGprTempMask));
     if (Slot > kCir3MaxTempSlot) return std::nullopt;
     FreeGprTempMask &= ~(1ULL << Slot);
@@ -1465,7 +1564,10 @@ template<bool AllowMultiBlock>
                            FEXCore::IR::OrderedNodeWrapper S2,
                            bool SetsFlag = false,
                            uint8_t ExtraFlags = 0u) noexcept -> const char* {
-    const auto W = AluSizeToWidth(IROp->Size);
+    const auto W = (Op == Cir3Op::Add || Op == Cir3Op::Sub ||
+                    Op == Cir3Op::And || Op == Cir3Op::Or || Op == Cir3Op::Xor)
+                       ? MemSizeToWidth(IROp->Size)
+                       : AluSizeToWidth(IROp->Size);
     if (!W) return "unsupported_alu_width";
     const auto Dst = AllocSsaTemp(CN);
     if (!Dst) return "temp_slot_overflow";
@@ -1775,10 +1877,29 @@ template<bool AllowMultiBlock>
       FreeGprTempMask |= Bit;
     }
   };
+  SweepLastFlagDstSlot = &LastFlagDstSlot;
+  SweepLastPush = &LastPush;
+  SweepPendingPush = &PendingPush;
+  SweepLastPop = &LastPop;
+  SweepPendingPop = &PendingPop;
+  SweepTermKind = &TermKind;
+  SweepCondKind = &CondKind;
   for (auto [CN, IROp] : IR.GetCode(Blocks[BlockIdx].Node)) {
     if (CurOpScratchMask != 0ULL) ReclaimCurOpScratch();
     ++CurOpIdx;
+    SweepCurOpIdx = CurOpIdx;
+    SweepCurDefId = IR.GetID(CN).Value;
+    SweepCurNumArgs = 0u;
     if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
+    {
+      const uint8_t NArg = FEXCore::IR::GetArgs(IROp->Op);
+      for (uint8_t A = 0u; A < NArg && SweepCurNumArgs < 8u; ++A) {
+        const auto& Arg = IROp->Args[A];
+        if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+          SweepCurArgs[SweepCurNumArgs++] = Arg.ID().Value;
+        }
+      }
+    }
     if (SawTerm && IROp->Op != FEXCore::IR::IROps::OP_ENDBLOCK && IROp->Op != FEXCore::IR::IROps::OP_DUMMY) {
       return Reject(Input.EntryRIP, "op_after_terminator", FEXCore::IR::GetName(IROp->Op));
     }
@@ -2747,6 +2868,67 @@ template<bool AllowMultiBlock>
         return Reject(Input.EntryRIP, E, "Xor");
       }
       break;
+
+    case FEXCore::IR::IROps::OP_WASMEXTENDALU: {
+      // Exact mirror of Source/Interface/Core/JIT/ALUOps.cpp:694-744.
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmExtendALU>(CN);
+      if (P->ExtKind > 5u || P->AluOp > 4u || P->ShiftAmt > 63u) {
+        return Reject(Input.EntryRIP, "unsupported_wasm_extend_alu", "WasmExtendALU");
+      }
+      const auto Dst = AllocSsaTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "WasmExtendALU");
+      std::optional<uint8_t> S1 = ResolveSsaSlot(P->Src1);
+      if (!S1) {
+        const auto C1 = TryResolveConst(IR, P->Src1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "undef_ssa_operand", "WasmExtendALU");
+        S1 = AllocRawTemp();
+        if (!S1) return Reject(Input.EntryRIP, "temp_slot_overflow", "WasmExtendALU");
+        if (const char* E = Emit(Cir3Op::Const, 8u, *S1, 0u, 0u, kCir3FlagImmMode, C1->Value); E) {
+          return Reject(Input.EntryRIP, E, "WasmExtendALU");
+        }
+      }
+      std::optional<uint8_t> S2 = ResolveSsaSlot(P->Src2);
+      if (!S2) {
+        const auto C2 = TryResolveConst(IR, P->Src2, Input.EntryRIP);
+        if (!C2) return Reject(Input.EntryRIP, "undef_ssa_operand", "WasmExtendALU");
+        S2 = AllocRawTemp();
+        if (!S2) return Reject(Input.EntryRIP, "temp_slot_overflow", "WasmExtendALU");
+        if (const char* E = Emit(Cir3Op::Const, 8u, *S2, 0u, 0u, kCir3FlagImmMode, C2->Value); E) {
+          return Reject(Input.EntryRIP, E, "WasmExtendALU");
+        }
+      }
+      const auto ExtT = AllocRawTemp();
+      if (!ExtT) return Reject(Input.EntryRIP, "temp_slot_overflow", "WasmExtendALU");
+      const char* ExtErr = nullptr;
+      switch (P->ExtKind) {
+      case 0u: ExtErr = Emit(Cir3Op::And, 8u, *ExtT, *S2, 0u, kCir3FlagImmMode, 0xffULL); break;
+      case 1u: ExtErr = Emit(Cir3Op::And, 8u, *ExtT, *S2, 0u, kCir3FlagImmMode, 0xffffULL); break;
+      case 2u: ExtErr = Emit(Cir3Op::And, 8u, *ExtT, *S2, 0u, kCir3FlagImmMode, 0xffffffffULL); break;
+      case 3u: ExtErr = Emit(Cir3Op::Bfe, 8u, *ExtT, *S2, 0u, static_cast<uint8_t>(kCir3FlagImmMode | kCir3FlagSignExtend), 8ULL); break;
+      case 4u: ExtErr = Emit(Cir3Op::Bfe, 8u, *ExtT, *S2, 0u, static_cast<uint8_t>(kCir3FlagImmMode | kCir3FlagSignExtend), 16ULL); break;
+      case 5u: ExtErr = Emit(Cir3Op::Bfe, 8u, *ExtT, *S2, 0u, static_cast<uint8_t>(kCir3FlagImmMode | kCir3FlagSignExtend), 32ULL); break;
+      default: ExtErr = "unsupported_wasm_extend_alu"; break;
+      }
+      if (ExtErr) return Reject(Input.EntryRIP, ExtErr, "WasmExtendALU");
+      if (P->ShiftAmt != 0u) {
+        if (const char* E = Emit(Cir3Op::Shl, 8u, *ExtT, *ExtT, 0u, kCir3FlagImmMode, static_cast<uint64_t>(P->ShiftAmt)); E) {
+          return Reject(Input.EntryRIP, E, "WasmExtendALU");
+        }
+      }
+      Cir3Op AOp = Cir3Op::Add;
+      switch (P->AluOp) {
+      case 0u: AOp = Cir3Op::Add; break;
+      case 1u: AOp = Cir3Op::Sub; break;
+      case 2u: AOp = Cir3Op::And; break;
+      case 3u: AOp = Cir3Op::Or;  break;
+      case 4u: AOp = Cir3Op::Xor; break;
+      default: return Reject(Input.EntryRIP, "unsupported_wasm_extend_alu", "WasmExtendALU");
+      }
+      if (const char* E = Emit(AOp, 8u, *Dst, *S1, *ExtT, 0u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "WasmExtendALU");
+      }
+      break;
+    }
 
     case FEXCore::IR::IROps::OP_ADDSHIFT:
     case FEXCore::IR::IROps::OP_SUBSHIFT: {
@@ -7535,7 +7717,13 @@ template<bool AllowMultiBlock>
   }
 
   if constexpr (AllowMultiBlock) {
-    OutBlk->Records = Records;
+    if (Records.Count > OutBlk->Records.Cap) {
+      return Reject(Input.EntryRIP, "record_count_overflow");
+    }
+    if (Records.Count > 0u) {
+      std::memcpy(OutBlk->Records.Data, Records.Data, Records.Count * sizeof(Cir3Record));
+    }
+    OutBlk->Records.Count = Records.Count;
     OutBlk->TermKind = TermKind;
     OutBlk->CondKind = CondKind;
     OutBlk->EdgeFlags = EdgeFlags;
@@ -7774,13 +7962,20 @@ template<bool AllowMultiBlock>
     Shared.InitFor(MaxScanId);
     Shared.HasCrossBlkUseBits = true;
   }
+  static constexpr size_t kCir4RecPoolCap = kCir3MaxRecords * 4u;
+  Cir3Record RecPool[kCir4RecPoolCap];
+  size_t RecPoolUsed = 0u;
   Cir4BlockOut LB[kCir4MaxBlocks];
   uint32_t TotalRecs = 0u;
   uint32_t TotalGuestInsns = 0u;
   bool AnyVecUpwardUse = false;
   for (size_t i = 0u; i < BlockCount; ++i) {
+    LB[i].Records.Data = RecPool + RecPoolUsed;
+    LB[i].Records.Count = 0u;
+    LB[i].Records.Cap = kCir4RecPoolCap - RecPoolUsed;
     ColdIR2BExportResult BR = LowerPreRAToCIR3Impl<true>(IR, Input, Blocks, BlockCount, i, &Shared, &LB[i], MaxScanId);
     if (!BR.Success) return BR;
+    RecPoolUsed += LB[i].Records.Count;
     if (LB[i].HasVecUpwardUse) AnyVecUpwardUse = true;
     if (!Input.BlockGuestInsns.empty() && Blocks[i].GuestBlockBoundary) {
       const uint64_t BlkPC = Input.EntryRIP + static_cast<uint64_t>(Blocks[i].GuestEntryOffset);
@@ -8246,21 +8441,20 @@ template<bool AllowMultiBlock>
   for (size_t b = 0u; b < BlockCount; ++b) AnyGprUpwardUse |= LB[b].UpwardUseMask;
   if (AnyGprUpwardUse != 0ULL) {
     uint64_t InDef[kCir4MaxBlocks];
-    uint8_t Reach[kCir4MaxBlocks];
     std::memset(InDef, 0, BlockCount * sizeof(uint64_t));
-    std::memset(Reach, 0, BlockCount);
-    Reach[0] = 1u;
+    uint32_t ReachMask = 1u;
     bool Changed = true;
     while (Changed) {
       Changed = false;
       for (size_t b = 0u; b < BlockCount; ++b) {
-        if (!Reach[b]) continue;
+        if ((ReachMask & (1u << b)) == 0u) continue;
         const uint64_t OutB = InDef[b] | LB[b].LocalDefMask;
         size_t Succs[2];
         const size_t NS = SuccsOf(b, Succs);
         for (size_t si = 0u; si < NS; ++si) {
           const size_t s = Succs[si];
-          if (!Reach[s]) { Reach[s] = 1u; InDef[s] = OutB; Changed = true; }
+          const uint32_t SBit = 1u << s;
+          if ((ReachMask & SBit) == 0u) { ReachMask |= SBit; InDef[s] = OutB; Changed = true; }
           else {
             const uint64_t Next = InDef[s] & OutB;
             if (Next != InDef[s]) { InDef[s] = Next; Changed = true; }
@@ -8269,7 +8463,7 @@ template<bool AllowMultiBlock>
       }
     }
     for (size_t b = 0u; b < BlockCount; ++b) {
-      if (!Reach[b]) continue;
+      if ((ReachMask & (1u << b)) == 0u) continue;
       if ((LB[b].UpwardUseMask & ~InDef[b]) != 0ULL) {
         return Reject(Input.EntryRIP, "cir4_undef_cross_block_temp");
       }
@@ -8329,16 +8523,15 @@ template<bool AllowMultiBlock>
       }
     };
     uint8_t InVecAlias[kCir4MaxBlocks][kNumVecTemps];
-    uint8_t VecVisit[kCir4MaxBlocks]{};
+    uint32_t VecVisitMask = 1u;
     for (size_t b = 0u; b < BlockCount; ++b) {
       std::memset(InVecAlias[b], kNoVecAlias, kNumVecTemps);
     }
-    VecVisit[0] = 1u;
     bool VecChanged = true;
     while (VecChanged) {
       VecChanged = false;
       for (size_t b = 0u; b < BlockCount; ++b) {
-        if (!VecVisit[b]) continue;
+        if ((VecVisitMask & (1u << b)) == 0u) continue;
         uint8_t OutA[kNumVecTemps];
         std::memcpy(OutA, InVecAlias[b], kNumVecTemps);
         for (size_t i = 0u; i < LB[b].Records.Count; ++i) {
@@ -8348,8 +8541,9 @@ template<bool AllowMultiBlock>
         const size_t NS = SuccsOf(b, Succs);
         for (size_t si = 0u; si < NS; ++si) {
           const size_t s = Succs[si];
-          if (!VecVisit[s]) {
-            VecVisit[s] = 1u;
+          const uint32_t SBit = 1u << s;
+          if ((VecVisitMask & SBit) == 0u) {
+            VecVisitMask |= SBit;
             std::memcpy(InVecAlias[s], OutA, kNumVecTemps);
             VecChanged = true;
           } else {
@@ -8365,7 +8559,7 @@ template<bool AllowMultiBlock>
     }
     bool DroppedAnyNoop = false;
     for (size_t b = 0u; b < BlockCount; ++b) {
-      if (!VecVisit[b] || !LB[b].HasVecUpwardUse) continue;
+      if ((VecVisitMask & (1u << b)) == 0u || !LB[b].HasVecUpwardUse) continue;
       uint8_t CurA[kNumVecTemps];
       std::memcpy(CurA, InVecAlias[b], kNumVecTemps);
       uint8_t LocalVecDef = 0u;

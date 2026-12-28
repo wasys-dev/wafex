@@ -317,8 +317,14 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   auto FilterRemoved = [&](std::vector<IR::Ref>& Vec) {
     if (ToRemove.empty() || Vec.empty()) return;
     size_t Out = 0;
-    for (IR::Ref R : Vec) {
-      if (!IsInList(ToRemove, R)) Vec[Out++] = R;
+    if (ToRemove.size() > 8u) {
+      for (IR::Ref R : Vec) {
+        if (!std::binary_search(ToRemove.begin(), ToRemove.end(), R)) Vec[Out++] = R;
+      }
+    } else {
+      for (IR::Ref R : Vec) {
+        if (!IsInList(ToRemove, R)) Vec[Out++] = R;
+      }
     }
     Vec.resize(Out);
   };
@@ -657,8 +663,35 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
 
   const bool Walk1HadRemove = !ToRemove.empty();
   if (Walk1HadRemove) {
+    if (ToRemove.size() > 8u) {
+      std::sort(ToRemove.begin(), ToRemove.end());
+    }
     FilterRemoved(Walk2Nodes);
-    FilterRemoved(Walk3Nodes);
+    // Z2 W531: Filter Walk3Nodes while preserving exact per-block Walk3Blocks ranges
+    // (eliminates redundant full-IR BlkW3 re-scan whenever Walk #1 removes any node).
+    if (!Walk3Blocks.empty() && !Walk3Nodes.empty()) {
+      const bool UseBin = ToRemove.size() > 8u;
+      size_t NewNodeOut = 0;
+      size_t NewBlkOut = 0;
+      for (const auto& Range : Walk3Blocks) {
+        const uint32_t NewStart = static_cast<uint32_t>(NewNodeOut);
+        for (uint32_t K = 0; K < Range.Count; ++K) {
+          const IR::Ref R = Walk3Nodes[Range.Start + K];
+          const bool Removed = UseBin
+            ? std::binary_search(ToRemove.begin(), ToRemove.end(), R)
+            : IsInList(ToRemove, R);
+          if (!Removed) {
+            Walk3Nodes[NewNodeOut++] = R;
+          }
+        }
+        const uint32_t NewCount = static_cast<uint32_t>(NewNodeOut) - NewStart;
+        if (NewCount != 0u) {
+          Walk3Blocks[NewBlkOut++] = {NewStart, NewCount};
+        }
+      }
+      Walk3Nodes.resize(NewNodeOut);
+      Walk3Blocks.resize(NewBlkOut);
+    }
     FilterRemoved(Walk4Nodes);
     FilterRemoved(DeadConstCands);
   }
@@ -1602,11 +1635,11 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
     }
   };
-  if (UseCachedWalk3 && !Walk1HadRemove) {
+  if (UseCachedWalk3) {
     for (const auto& Range : Walk3Blocks) {
       RunWalk3Block(Walk3Nodes.data() + Range.Start, Range.Count);
     }
-  } else {
+  } else if (!Walk3Nodes.empty()) {
     for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
       thread_local std::vector<IR::Ref> BlkW3;
       BlkW3.clear();
@@ -1628,6 +1661,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
     }
     ToRemove.resize(RemOut);
+    if (ToRemove.size() > 8u) {
+      std::sort(ToRemove.begin(), ToRemove.end());
+    }
     FilterRemoved(Walk4Nodes);
     FilterRemoved(DeadConstCands);
     for (IR::Ref Node : ToRemove) {
@@ -1852,7 +1888,6 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
     }
 
     for (IR::Ref Node : Nodes) {
-      CurrentIR = IREmit->ViewIR();
       const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
       switch (Header->Op) {
       case IR::OP_STORECONTEXT: {
@@ -1891,6 +1926,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
             if (Slot.Offset == Load->Offset && Slot.Class == Load->Class) {
               if (Slot.Size == Header->Size) {
                 IREmit->ReplaceUsesWithAfter(Node, Slot.Value, Node);
+                CurrentIR = IREmit->ViewIR();
                 ToRemove.push_back(Node);
                 Forwarded = true;
                 break;
@@ -1904,6 +1940,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
                     IR::Ref Inner = CurrentIR.GetNode(Bfe->Src);
                     if (CurrentIR.GetOp<IR::IROp_Header>(Inner)->Size == IR::OpSize::i32Bit) {
                       IREmit->ReplaceUsesWithAfter(Node, Inner, Node);
+                      CurrentIR = IREmit->ViewIR();
                       ToRemove.push_back(Node);
                       Forwarded = true;
                       break;
@@ -2161,6 +2198,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
                   CurrentIR.GetNode(TW->Src1), CurrentIR.GetNode(TW->Src2),
                   CurrentIR.GetNode(CJ->TrueBlock), CurrentIR.GetNode(CJ->FalseBlock),
                   *Mapped, TW->CompareSize, false);
+              CurrentIR = IREmit->ViewIR();
               ToRemove.push_back(Node);
               if (ThreeWayRef->GetUses() == 0) {
                 ToRemove.push_back(ThreeWayRef);
@@ -2239,6 +2277,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
             ? IREmit->_XorShift(Header->Size, OtherRef, ShiftBase, ShiftKind, ShiftAmt).Node
             : IREmit->_AndShift(Header->Size, OtherRef, ShiftBase, ShiftKind, ShiftAmt).Node;
           IREmit->ReplaceUsesWithAfter(Node, Fused, Node);
+          CurrentIR = IREmit->ViewIR();
           ToRemove.push_back(Node);
           ToRemove.push_back(ShiftRef);
         }

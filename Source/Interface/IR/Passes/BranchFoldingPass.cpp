@@ -1023,11 +1023,27 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
     bool BlockHasDeadCand = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
       const IR::IROps Op = Header->Op;
-      if (Op == IR::OP_ADDWITHFLAGS || Op == IR::OP_SUBWITHFLAGS ||
-          Op == IR::OP_ANDWITHFLAGS || Op == IR::OP_SUBNZCV ||
-          Op == IR::OP_ADDNZCV || Op == IR::OP_TESTNZ ||
-          Op == IR::OP_TESTZ || Op == IR::OP_CARRYINVERT) {
+      switch (Op) {
+      case IR::OP_BEGINBLOCK:
+      case IR::OP_ENDBLOCK:
+      case IR::OP_INVALIDATEFLAGS:
+      case IR::OP_INLINECONSTANT:
+      case IR::OP_INLINEENTRYPOINTOFFSET:
+      case IR::OP_CONSTANT:
+      case IR::OP_ENTRYPOINTOFFSET:
+        continue;
+      case IR::OP_ADDWITHFLAGS:
+      case IR::OP_SUBWITHFLAGS:
+      case IR::OP_ANDWITHFLAGS:
+      case IR::OP_SUBNZCV:
+      case IR::OP_ADDNZCV:
+      case IR::OP_TESTNZ:
+      case IR::OP_TESTZ:
+      case IR::OP_CARRYINVERT:
         BlockHasDeadCand = true;
+        break;
+      default:
+        break;
       }
       Nodes.push_back(Node);
     }
@@ -1126,16 +1142,22 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   SelPool.clear();
   thread_local std::vector<IR::Ref> Nodes;
   Nodes.clear();
+  thread_local std::vector<IR::Ref> FoldNodes;
+  FoldNodes.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
     bool BlockHasSub = false;
     bool BlockHasNZCVSel = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      if (Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_SUBWITHFLAGS) {
+      const IR::IROps Op = Header->Op;
+      if (Op == IR::OP_SUBNZCV || Op == IR::OP_SUBWITHFLAGS) {
         BlockHasSub = true;
-      } else if (Header->Op == IR::OP_NZCVSELECT) {
+      } else if (Op == IR::OP_NZCVSELECT) {
         BlockHasNZCVSel = true;
+      }
+      if (Op == IR::OP_SELECT || Op == IR::OP_CONDJUMP || Op == IR::OP_SUB) {
+        FoldNodes.push_back(Node);
       }
       Nodes.push_back(Node);
     }
@@ -1271,21 +1293,22 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
 
   // Fold OP_SELECT comparing two operands and selecting between those same two operands into OP_WASMMINMAX,
   // and fold OP_AND + OP_CONDJUMP(EQ/NEQ, 0) into TSTZ/TSTNZ.
+  // Z2 W531: Reuse FoldNodes collected in Pass 1 (skip full second IR walk when no NZCVSelect rewrite occurred).
   CurrentIR = IREmit->ViewIR();
-  thread_local std::vector<IR::Ref> FoldNodes;
-  FoldNodes.clear();
-  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    (void)BlockHeader;
-    for (auto [CodeNode, OpHeader] : CurrentIR.GetCode(BlockNode)) {
-      if (OpHeader->Op == IR::OP_SELECT || OpHeader->Op == IR::OP_CONDJUMP || OpHeader->Op == IR::OP_SUB) {
-        FoldNodes.push_back(CodeNode);
+  if (!Rewrites.empty()) {
+    FoldNodes.clear();
+    for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+      (void)BlockHeader;
+      for (auto [CodeNode, OpHeader] : CurrentIR.GetCode(BlockNode)) {
+        if (OpHeader->Op == IR::OP_SELECT || OpHeader->Op == IR::OP_CONDJUMP || OpHeader->Op == IR::OP_SUB) {
+          FoldNodes.push_back(CodeNode);
+        }
       }
     }
   }
   thread_local std::vector<IR::Ref> DeadFoldOps;
   DeadFoldOps.clear();
   for (IR::Ref Node : FoldNodes) {
-    CurrentIR = IREmit->ViewIR();
     const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Node);
     if (H->Op == IR::OP_SELECT &&
         (H->Size == IR::OpSize::i32Bit || H->Size == IR::OpSize::i64Bit)) {
@@ -1334,6 +1357,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
             if (C2.IsPointer()) CurrentIR.GetNode(C2)->AddUse();
             auto MinMax = IREmit->_WasmMinMax(H->Size, C1, C2, Kind);
             IREmit->ReplaceUsesWithAfter(Node, MinMax.Node, Node);
+            CurrentIR = IREmit->ViewIR();
             DeadFoldOps.push_back(Node);
           }
         } else {
@@ -1417,6 +1441,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
                   ? IREmit->_WasmAbs(H->Size, CurrentIR.GetNode(XW))
                   : IREmit->_WasmAbs(H->Size, XW);
               IREmit->ReplaceUsesWithAfter(Node, AbsOp.Node, Node);
+              CurrentIR = IREmit->ViewIR();
               DeadFoldOps.push_back(Node);
               if (NegW.IsPointer()) {
                 IR::Ref NegNode = CurrentIR.GetNode(NegW);
@@ -1579,6 +1604,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
                   ? IREmit->_WasmThreeWayCmp(H->Size, A1, B1, Cmp1, Sig1)
                   : IREmit->_WasmThreeWayCmp(H->Size, B1, A1, Cmp1, Sig1);
               IREmit->ReplaceUsesWithAfter(Node, ThreeWay.Node, Node);
+              CurrentIR = IREmit->ViewIR();
               DeadFoldOps.push_back(Node);
               DeadFoldOps.push_back(LeftRef);
               DeadFoldOps.push_back(SignRef);
@@ -1647,6 +1673,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
                     ? IREmit->_WasmAbs(H->Size, CurrentIR.GetNode(XW))
                     : IREmit->_WasmAbs(H->Size, XW);
                 IREmit->ReplaceUsesWithAfter(Node, AbsOp.Node, Node);
+                CurrentIR = IREmit->ViewIR();
                 DeadFoldOps.push_back(Node);
                 DeadFoldOps.push_back(LeftRef);
               }
