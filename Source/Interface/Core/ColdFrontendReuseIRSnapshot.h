@@ -459,4 +459,157 @@ private:
   ColdProbeFallbackStats SessionStats_ {};
 };
 
+// Standalone same-PC/same-bytes/same-epoch/same-RO immutable CIR3/CIR4 payload
+// cache with portable CCIR v1 cross-process export/import (zero cross-PC
+// relocation, strictly opaque payload bytes).
+struct ColdCIRPayloadKeyView {
+  uint64_t EntryPC {0};
+  uint64_t BasePC {0};
+  uint32_t RegionCodeSize {0};
+  uint32_t Page1Offset {0};
+  uint32_t Page1SpanBytes {0}; // 0 => full GuestBytesSize
+  const uint8_t* GuestBytesPtr {nullptr};
+  size_t GuestBytesSize {0};
+  bool HasPage2 {false};
+  uint64_t Page2Base {0};
+  uint32_t Page2Size {0};
+  uint32_t Page2Offset {0};
+  uint32_t Page2SpanBytes {0}; // 0 => full Page2BytesSize
+  const uint8_t* Page2BytesPtr {nullptr};
+  size_t Page2BytesSize {0};
+  uint64_t CodePageEpoch {0};
+  bool ReadOnlyMemory {false};
+  uint32_t ModeFlags {0};
+  uint64_t SessionId {0};
+};
+
+struct ColdCIRPayloadStats {
+  uint64_t Hits {0};
+  uint64_t Misses {0};
+  uint64_t Stores {0};
+  uint64_t Evictions {0};
+  uint64_t Invalidations {0};
+  uint64_t ExportedEntries {0};
+  uint64_t ImportedEntries {0};
+  uint64_t SecondChancePromotions {0};
+};
+
+class ColdCIRPayloadCache {
+public:
+  static constexpr size_t kDefaultMaxEntries = 2048U;
+  static constexpr size_t kDefaultMaxTotalBytes = 4U * 1024U * 1024U;
+  static constexpr size_t kDefaultMaxSingleEntryBytes = 256U * 1024U;
+  static constexpr uint32_t kBatchMagic = 0x52494343U;   // "CCIR"
+  static constexpr uint32_t kBatchVersion = 1U;
+  static constexpr uint32_t kEntryMagic = 0x45494343U;   // "CCIE"
+  static constexpr uint32_t kMaxBatchEntries = 16384U;
+
+  explicit ColdCIRPayloadCache(size_t MaxEntries = kDefaultMaxEntries,
+                               size_t MaxTotalBytes = kDefaultMaxTotalBytes) noexcept;
+
+  [[nodiscard]] bool Store(const ColdCIRPayloadKeyView& Key,
+                           const uint8_t* PayloadPtr,
+                           size_t PayloadSize);
+  // Zero-copy lookup returning a non-owning pointer valid until next mutating call.
+  [[nodiscard]] bool Lookup(const ColdCIRPayloadKeyView& Key,
+                            const uint8_t*& OutPayloadPtr,
+                            size_t& OutPayloadSize) noexcept;
+
+  size_t InvalidateAll() noexcept;
+  size_t InvalidatePage(uint64_t PageBase) noexcept;
+
+  [[nodiscard]] bool ExportBatchSince(uint64_t SinceSeq,
+                                      std::vector<uint8_t>& OutBlob,
+                                      uint64_t* OutMaxSeq = nullptr) const;
+  [[nodiscard]] bool ImportBatch(const uint8_t* Data,
+                                 size_t Size,
+                                 size_t* OutImportedCount = nullptr,
+                                 uint64_t OverrideSessionId = 0ULL);
+  [[nodiscard]] bool ImportBatchMerge(const uint8_t* Data,
+                                      size_t Size,
+                                      size_t* OutMergedCount = nullptr,
+                                      uint64_t OverrideSessionId = 0ULL);
+
+  [[nodiscard]] bool MayContainEntryPC(uint64_t EntryPC) const noexcept {
+    if (ActiveCount_ == 0U) {
+      return false;
+    }
+    const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
+    return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+  }
+  void SetMaxTotalBytes(size_t MaxBytes) noexcept { MaxTotalBytes_ = MaxBytes; }
+  void SetMaxSingleEntryBytes(size_t MaxBytes) noexcept { MaxSingleEntryBytes_ = MaxBytes; }
+  [[nodiscard]] size_t MaxTotalBytes() const noexcept { return MaxTotalBytes_; }
+  [[nodiscard]] size_t MaxSingleEntryBytes() const noexcept { return MaxSingleEntryBytes_; }
+  [[nodiscard]] size_t TotalStorageBytes() const noexcept { return TotalStorageBytes_; }
+  [[nodiscard]] size_t Size() const noexcept { return ActiveCount_; }
+  [[nodiscard]] uint64_t CurrentInsertSeq() const noexcept {
+    return (NextInsertSeq_ > 1ULL) ? (NextInsertSeq_ - 1ULL) : 0ULL;
+  }
+  [[nodiscard]] const ColdCIRPayloadStats& Stats() const noexcept { return Stats_; }
+
+private:
+  static constexpr uint32_t kInvalidSlotIdx = 0xFFFFFFFFU;
+  static constexpr uint32_t kMaxEvictScan = 4U;
+  static constexpr uint8_t kMaxReuseToken = 4U;
+
+  struct SlotNode {
+    uint32_t Prev {kInvalidSlotIdx};
+    uint32_t Next {kInvalidSlotIdx};
+    bool Active {false};
+    uint8_t ReuseToken {0};
+    bool HasPage2 {false};
+    bool ReadOnlyMemory {false};
+    uint64_t EntryPC {0};
+    uint64_t BasePC {0};
+    uint32_t RegionCodeSize {0};
+    uint32_t Page1Offset {0};
+    uint32_t Page1SpanBytes {0};
+    uint64_t Page2Base {0};
+    uint32_t Page2Size {0};
+    uint32_t Page2Offset {0};
+    uint32_t Page2SpanBytes {0};
+    uint64_t CodePageEpoch {0};
+    uint32_t ModeFlags {0};
+    uint64_t SessionId {0};
+    uint32_t PayloadSize {0};
+    uint64_t P1Hash {0};
+    uint64_t P2Hash {0};
+    uint64_t PayloadHash {0};
+    uint64_t InsertSeq {0};
+    std::vector<uint8_t> Storage {}; // [Page1Span | Page2Span | Payload]
+  };
+
+  void SetPcBloomBit(uint64_t EntryPC) noexcept;
+  void SetPageBloomForRange(uint64_t Base, uint64_t Size) noexcept;
+  void SetPageBloomForSlot(const SlotNode& N) noexcept;
+  [[nodiscard]] bool PageMayHit(uint64_t PageBase) const noexcept;
+  void RebuildFilters() noexcept;
+  void RebuildIndex() noexcept;
+  void EnsureIndexCapacity();
+  void IndexInsert(uint32_t SlotIdx) noexcept;
+  void IndexErase(uint32_t SlotIdx, uint64_t OldEntryPC) noexcept;
+  void UnlinkActive(uint32_t Idx) noexcept;
+  void PushFrontActive(uint32_t Idx) noexcept;
+  void MoveToFront(uint32_t Idx) noexcept;
+  uint32_t SelectEvictionVictim(uint32_t ExcludeIdx = kInvalidSlotIdx) noexcept;
+  void ClearAndRecycleNoRebuild(uint32_t Idx) noexcept;
+
+  size_t MaxEntries_ {kDefaultMaxEntries};
+  size_t MaxTotalBytes_ {kDefaultMaxTotalBytes};
+  size_t MaxSingleEntryBytes_ {kDefaultMaxSingleEntryBytes};
+  size_t TotalStorageBytes_ {0};
+  uint64_t PcBloom_[64] {};
+  uint64_t PageBloom_[4] {};
+  bool PageBloomSaturated_ {false};
+  std::vector<SlotNode> Slots_ {};
+  std::vector<uint32_t> PcIndex_ {};
+  uint32_t Head_ {kInvalidSlotIdx};
+  uint32_t Tail_ {kInvalidSlotIdx};
+  uint32_t FreeHead_ {kInvalidSlotIdx};
+  size_t ActiveCount_ {0};
+  uint64_t NextInsertSeq_ {1ULL};
+  mutable ColdCIRPayloadStats Stats_ {};
+};
+
 } // namespace Wafex::GuestIR

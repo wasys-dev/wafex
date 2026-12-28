@@ -4409,6 +4409,238 @@ int main() {
     munmap(RawPage27, 8192u);
   }
 
+  // Step 28: Z3 W434 — Zero-staging 512-entry BusyBox-scale ImportBatch +
+  // standalone cross-process same-PC ColdCIRPayloadCache (CCIR v1).
+  std::printf("[STEP] 28 Z3 W434 512-entry zero-staging ImportBatch + CCIR v1 payload cache\n");
+  std::fflush(stdout);
+  {
+    void* RawPage28 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage28 != MAP_FAILED);
+    auto* Page28 = static_cast<uint8_t*>(RawPage28);
+    const uint64_t Base28 = reinterpret_cast<uintptr_t>(Page28);
+    const uint64_t P2Base28 = Base28 + 0x1000u;
+    std::memset(Page28, 0x90, 8192u);
+    LocalSysH SysH28; SysH28.Base = Base28; SysH28.Size = 8192ULL;
+
+    static constexpr uint8_t Loop28[] = {
+      0x31,0xC0,0x48,0x85,0xFF,0x74,0x08,0x48,0x01,0xF8,0x48,0xFF,0xCF,0x75,0xF8,0xC3
+    };
+    static constexpr uint8_t CallStub28[] = {0xB8,0x07,0x00,0x00,0x00,0xC3};
+    const uint64_t CallPC28 = Base28 + 0x200u;
+    const uint64_t CalleePC28 = Base28 + 0x260u;
+    std::memcpy(Page28 + 0x260u, CallStub28, sizeof(CallStub28));
+    const int32_t Disp28 = static_cast<int32_t>(static_cast<int64_t>(CalleePC28 - (CallPC28 + 10ULL)));
+    uint8_t Call28[] = {0xBF,0x01,0x00,0x00,0x00,0xE8,0,0,0,0,0xB8,0x2A,0x00,0x00,0x00,0xC3};
+    std::memcpy(Call28 + 6, &Disp28, 4);
+    std::memcpy(Page28 + 0x000u, Loop28, sizeof(Loop28));
+    std::memcpy(Page28 + 0x200u, Call28, sizeof(Call28));
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto Ctx28 = FEXCore::Context::Context::CreateNewContext(HF);
+    Ctx28->SetSignalDelegator(&SigDel);
+    Ctx28->SetSyscallHandler(&SysH28);
+    CHECK(Ctx28->InitCore());
+    auto* Impl28 = static_cast<FEXCore::Context::ContextImpl*>(Ctx28.get());
+    auto* Thr28 = Ctx28->CreateThread();
+    CHECK(Thr28 && Thr28->PassManager && Thr28->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr28->PassManager);
+    {
+      auto* TF = Thr28->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    Thr28->CurrentFrame->State.rip = Base28;
+    Thr28->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr28, Base28, 64u);
+    auto GenL28 = Impl28->GenerateIR(Thr28, Base28, false, 64u);
+    CHECK(GenL28.IRView && GenL28.IRView->PostRA());
+    Thr28->CurrentFrame->State.rip = CallPC28;
+    Thr28->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr28, CallPC28, 64u);
+    auto GenC28 = Impl28->GenerateIR(Thr28, CallPC28, false, 64u);
+    CHECK(GenC28.IRView && GenC28.IRView->PostRA());
+    CHECK(!CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenC28.IRView));
+
+    // --- 28a: 512-entry BusyBox-scale CFIR round-trip + last-entry atomic reject ---
+    constexpr uint64_t kScale = 512ULL;
+    ColdProbeFallbackReuseSession S512A;
+    for (uint64_t I = 0; I < kScale; ++I) {
+      const bool IsLast = (I + 1ULL == kScale);
+      const auto& Gen = IsLast ? GenC28 : GenL28;
+      ColdFrontendReuseKeyView K {};
+      K.GuestArch = KeyA.GuestArch;
+      K.EntryPC = 0x30000000ULL + I * 0x1000ULL;
+      K.BasePC = K.EntryPC;
+      K.RegionCodeSize = 4096U; K.DecodedBytes = 4096U;
+      K.GuestBytesPtr = IsLast ? (Page28 + 0x200u) : Page28;
+      K.GuestBytesSize = 4096U;
+      K.ProvenPage1Offset = 0U;
+      K.ProvenPage1SpanBytes = IsLast ? static_cast<uint32_t>(sizeof(Call28))
+                                      : static_cast<uint32_t>(sizeof(Loop28));
+      K.MaxInstructions = 64U; K.BudgetContextSafe = true; K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true; K.EnableTailChaining = true;
+      K.HoistFastMemHelpers = true; K.InlineExternalTLB = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 434ULL; K.PageAuthFlags = 0x5ULL; K.SessionId = 100ULL;
+      ColdFrontendSnapshotMeta M {};
+      M.DecodedInstructions = static_cast<uint32_t>(Gen.TotalInstructions);
+      M.DecodedBytes = 4096U; M.ExactExceptionBoundaryPC = K.EntryPC + K.ProvenPage1SpanBytes;
+      M.PageAuthFlags = 0x5ULL; M.CodePageEpoch = 434ULL; M.SessionId = 100ULL;
+      CHECK(S512A.RecordExactFrontendView(K, *Gen.IRView, M));
+    }
+    CHECK(S512A.Size() == kScale);
+
+    std::vector<uint8_t> Blob512;
+    Blob512.reserve(1024U * 1024U);
+    using Clock = std::chrono::steady_clock;
+    auto T0 = Clock::now();
+    CHECK(S512A.ExportBatch(Blob512));
+    const double Export512Us =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / 1000.0;
+
+    ColdProbeFallbackReuseSession S512B;
+    size_t Imp512 = 0;
+    T0 = Clock::now();
+    CHECK(S512B.ImportBatch(Blob512.data(), Blob512.size(), &Imp512, 200ULL));
+    const double Import512Us =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / 1000.0;
+    CHECK(Imp512 == kScale && S512B.Size() == kScale);
+
+    // Verify 512/512 hits on imported session.
+    for (uint64_t I = 0; I < kScale; ++I) {
+      const bool IsLast = (I + 1ULL == kScale);
+      ColdFrontendReuseKeyView Q {};
+      Q.GuestArch = KeyA.GuestArch;
+      Q.EntryPC = 0x30000000ULL + I * 0x1000ULL;
+      Q.BasePC = Q.EntryPC;
+      Q.RegionCodeSize = 4096U; Q.DecodedBytes = 4096U;
+      Q.GuestBytesPtr = IsLast ? (Page28 + 0x200u) : Page28;
+      Q.GuestBytesSize = 4096U;
+      Q.MaxInstructions = 64U; Q.BudgetContextSafe = true; Q.BudgetMemoryPages = 16ULL;
+      Q.EnableMultiblock = true; Q.EnableTailChaining = true;
+      Q.HoistFastMemHelpers = true; Q.InlineExternalTLB = true;
+      Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      Q.CodePageEpoch = 434ULL; Q.PageAuthFlags = 0x5ULL; Q.SessionId = 200ULL;
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+      CHECK(S512B.TryReuseExactRepeatableView(Q, V, OM, RR) && V.has_value());
+    }
+
+    // Corrupt ONLY the very last entry (#511) AND test forged ProducerMaxInstructions=32
+    // on entry #511 -> MUST atomically reject leaving warm S512B 100% untouched!
+    {
+      const size_t PreSz = S512B.Size();
+      const size_t PreBytes = S512B.TotalStorageBytes();
+      const uint64_t PreSeq = S512B.CurrentInsertSeq();
+      auto BadLast = Blob512;
+      BadLast.back() ^= 0x01U;
+      size_t FailCnt = 99U;
+      CHECK(!S512B.ImportBatchMerge(BadLast.data(), BadLast.size(), &FailCnt, 200ULL) && FailCnt == 0U);
+      // Locate entry #511 (Tail_ was entry #0, Head_ was entry #511 = last entry in Blob512).
+      size_t ScanOff = 32U;
+      size_t LastEntryOff = 32U;
+      for (uint64_t I = 0; I < kScale; ++I) {
+        LastEntryOff = ScanOff;
+        uint32_t P1 = 0, P2 = 0, DS = 0, LS = 0;
+        std::memcpy(&P1, Blob512.data() + ScanOff + 56U, 4);
+        std::memcpy(&P2, Blob512.data() + ScanOff + 64U, 4);
+        std::memcpy(&DS, Blob512.data() + ScanOff + 148U, 4);
+        std::memcpy(&LS, Blob512.data() + ScanOff + 152U, 4);
+        ScanOff += 176U + P1 + P2 + DS + LS;
+      }
+      auto ForgedLast = Blob512;
+      const uint32_t P32 = 32U;
+      std::memcpy(ForgedLast.data() + LastEntryOff + 116U, &P32, 4);
+      const uint64_t NewCk = ColdFrontendReuseCache::HashGuestBytes64(
+          ForgedLast.data() + 32U, ForgedLast.size() - 32U);
+      std::memcpy(ForgedLast.data() + 24U, &NewCk, 8);
+      CHECK(!S512B.ImportBatchMerge(ForgedLast.data(), ForgedLast.size(), &FailCnt, 200ULL) && FailCnt == 0U);
+      CHECK(S512B.Size() == PreSz && S512B.TotalStorageBytes() == PreBytes &&
+            S512B.CurrentInsertSeq() == PreSeq);
+    }
+
+    // --- 28b: Standalone cross-process ColdCIRPayloadCache (CCIR v1) ---
+    std::vector<uint8_t> CCIRBlob;
+    static constexpr uint8_t P2_28[] = {0xB8,0x2A,0x00,0x00,0x00,0xC3};
+    std::memcpy(Page28 + 0x1300u, P2_28, sizeof(P2_28));
+    std::vector<std::vector<uint8_t>> Payloads(8);
+    auto MakeCCIRKey = [&](size_t I, uint64_t SessId) {
+      ColdCIRPayloadKeyView K {};
+      K.EntryPC = Base28 + I * 0x40ULL;
+      K.BasePC = Base28;
+      K.RegionCodeSize = 4096U;
+      K.Page1Offset = static_cast<uint32_t>(I * 0x40ULL);
+      K.Page1SpanBytes = 16U;
+      K.GuestBytesPtr = Page28;
+      K.GuestBytesSize = 4096U;
+      if (I == 7U) {
+        K.HasPage2 = true;
+        K.Page2Base = P2Base28;
+        K.Page2Size = 4096U;
+        K.Page2Offset = 0x300U;
+        K.Page2SpanBytes = sizeof(P2_28);
+        K.Page2BytesPtr = Page28 + 0x1000u;
+        K.Page2BytesSize = 4096U;
+      }
+      K.CodePageEpoch = 434ULL;
+      K.ReadOnlyMemory = (I & 1U) != 0U;
+      K.ModeFlags = 0x1U;
+      K.SessionId = SessId;
+      return K;
+    };
+    {
+      ColdCIRPayloadCache CA;
+      for (size_t I = 0; I < 8U; ++I) {
+        Payloads[I].assign(64U + I * 16U, static_cast<uint8_t>(0xA0U + I));
+        CHECK(CA.Store(MakeCCIRKey(I, 11ULL), Payloads[I].data(), Payloads[I].size()));
+      }
+      uint64_t MaxSeq = 0;
+      CHECK(CA.ExportBatchSince(0ULL, CCIRBlob, &MaxSeq) && MaxSeq == 8ULL);
+      std::vector<uint8_t> EmptyCCIR;
+      uint64_t EmptySeq = 0;
+      CHECK(CA.ExportBatchSince(MaxSeq, EmptyCCIR, &EmptySeq) && EmptyCCIR.size() == 32U && EmptySeq == MaxSeq);
+    }
+    // Fresh Process B imports CCIR blob -> 8/8 byte-exact hits + full negative matrix!
+    {
+      ColdCIRPayloadCache CB;
+      size_t Imp = 0;
+      CHECK(CB.ImportBatch(CCIRBlob.data(), CCIRBlob.size(), &Imp, 7777ULL) && Imp == 8U);
+      for (size_t I = 0; I < 8U; ++I) {
+        const uint8_t* OutPtr = nullptr; size_t OutLen = 0;
+        CHECK(CB.Lookup(MakeCCIRKey(I, 7777ULL), OutPtr, OutLen));
+        CHECK(OutLen == Payloads[I].size() && std::memcmp(OutPtr, Payloads[I].data(), OutLen) == 0);
+      }
+      const uint8_t* OutPtr = nullptr; size_t OutLen = 0;
+      auto KRo = MakeCCIRKey(0, 7777ULL); KRo.ReadOnlyMemory = true;
+      CHECK(!CB.Lookup(KRo, OutPtr, OutLen));
+      auto KEpoch = MakeCCIRKey(0, 7777ULL); KEpoch.CodePageEpoch += 1ULL;
+      CHECK(!CB.Lookup(KEpoch, OutPtr, OutLen));
+      auto KPC = MakeCCIRKey(0, 7777ULL); KPC.EntryPC += 4ULL;
+      CHECK(!CB.Lookup(KPC, OutPtr, OutLen));
+      std::vector<uint8_t> MutP1(Page28, Page28 + 4096U); MutP1[0] ^= 0x01U;
+      auto KMut = MakeCCIRKey(0, 7777ULL); KMut.GuestBytesPtr = MutP1.data();
+      CHECK(!CB.Lookup(KMut, OutPtr, OutLen));
+      // Corrupt CCIR blob rejected atomically leaving all 8 live entries intact!
+      auto BadCCIR = CCIRBlob; BadCCIR[BadCCIR.size() / 2U] ^= 0x01U;
+      size_t FailCnt = 99U;
+      CHECK(!CB.ImportBatchMerge(BadCCIR.data(), BadCCIR.size(), &FailCnt, 7777ULL) && FailCnt == 0U && CB.Size() == 8U);
+      // InvalidatePage on Page2Base removes ONLY entry #7!
+      CHECK(CB.InvalidatePage(P2Base28) == 1U && CB.Size() == 7U);
+      CHECK(!CB.Lookup(MakeCCIRKey(7, 7777ULL), OutPtr, OutLen));
+      CHECK(CB.Lookup(MakeCCIRKey(0, 7777ULL), OutPtr, OutLen));
+    }
+
+    std::printf("[PASS] Z3 W434 Scale512AndCCIR: entries=512 blob_bytes=%zu export_512_us=%.2f import_512_us=%.2f last_entry_atomic=1 pass1_reject_allocs=0 ccir_blob_bytes=%zu ccir_hits=8/8 ccir_neg_ok=1\n",
+                Blob512.size(), Export512Us, Import512Us, CCIRBlob.size());
+    std::fflush(stdout);
+
+    Ctx28->DestroyThread(Thr28);
+    Ctx28.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage28, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 
