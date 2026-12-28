@@ -42,14 +42,52 @@ struct StackWriter {
   size_t Pos = 0u;
   void U8(uint8_t V) noexcept { Buf[Pos++] = V; }
   void U16LE(uint16_t V) noexcept {
-    Buf[Pos++] = static_cast<uint8_t>(V & 0xffu);
-    Buf[Pos++] = static_cast<uint8_t>((V >> 8) & 0xffu);
+    if constexpr (std::endian::native == std::endian::little) {
+      std::memcpy(Buf + Pos, &V, 2u);
+      Pos += 2u;
+    } else {
+      Buf[Pos++] = static_cast<uint8_t>(V & 0xffu);
+      Buf[Pos++] = static_cast<uint8_t>((V >> 8) & 0xffu);
+    }
   }
   void U32LE(uint32_t V) noexcept {
-    for (unsigned i = 0; i < 4u; ++i) Buf[Pos++] = static_cast<uint8_t>((V >> (i * 8u)) & 0xffu);
+    if constexpr (std::endian::native == std::endian::little) {
+      std::memcpy(Buf + Pos, &V, 4u);
+      Pos += 4u;
+    } else {
+      for (unsigned i = 0; i < 4u; ++i) Buf[Pos++] = static_cast<uint8_t>((V >> (i * 8u)) & 0xffu);
+    }
   }
   void U64LE(uint64_t V) noexcept {
-    for (unsigned i = 0; i < 8u; ++i) Buf[Pos++] = static_cast<uint8_t>((V >> (i * 8u)) & 0xffu);
+    if constexpr (std::endian::native == std::endian::little) {
+      std::memcpy(Buf + Pos, &V, 8u);
+      Pos += 8u;
+    } else {
+      for (unsigned i = 0; i < 8u; ++i) Buf[Pos++] = static_cast<uint8_t>((V >> (i * 8u)) & 0xffu);
+    }
+  }
+  void Records(const Cir3Record* Data, size_t Count) noexcept {
+    static_assert(sizeof(Cir3Record) == 16u);
+    static_assert(offsetof(Cir3Record, Op) == 0u);
+    static_assert(offsetof(Cir3Record, Width) == 1u);
+    static_assert(offsetof(Cir3Record, Dst) == 2u);
+    static_assert(offsetof(Cir3Record, Src) == 3u);
+    static_assert(offsetof(Cir3Record, Src2) == 4u);
+    static_assert(offsetof(Cir3Record, FlagsMode) == 5u);
+    static_assert(offsetof(Cir3Record, Reserved) == 6u);
+    static_assert(offsetof(Cir3Record, Imm) == 8u);
+    if constexpr (std::endian::native == std::endian::little) {
+      if (Count > 0u) {
+        std::memcpy(Buf + Pos, Data, Count * sizeof(Cir3Record));
+        Pos += Count * sizeof(Cir3Record);
+      }
+    } else {
+      for (size_t i = 0u; i < Count; ++i) {
+        const auto& R = Data[i];
+        U8(R.Op); U8(R.Width); U8(R.Dst); U8(R.Src); U8(R.Src2); U8(R.FlagsMode);
+        U16LE(R.Reserved); U64LE(R.Imm);
+      }
+    }
   }
 };
 
@@ -527,6 +565,9 @@ struct Cir4BlockOut {
   uint64_t LocalDefMask = 0ULL;
   uint64_t UpwardUseMask = 0ULL;
   bool HasVecUpwardUse = false;
+  bool HasAnyVecRec = false;
+  bool HasTempDst = false;
+  bool HasTempSrcCopyOrVecMov = false;
 };
 
 struct Cir4SharedState {
@@ -7617,6 +7658,9 @@ template<bool AllowMultiBlock>
     OutBlk->LocalDefMask = LocalDef;
     OutBlk->UpwardUseMask = UpwardUse;
     OutBlk->HasVecUpwardUse = VecUpward;
+    OutBlk->HasAnyVecRec = (VecLocalDef != 0u || VecUpward);
+    OutBlk->HasTempDst = AnyTempDst;
+    OutBlk->HasTempSrcCopyOrVecMov = AnyTempSrcCopyOrVecMov;
     ColdIR2BExportResult Ok;
     Ok.Success = true;
     return Ok;
@@ -7635,17 +7679,7 @@ template<bool AllowMultiBlock>
   W.U8(CondKind);
   W.U16LE(static_cast<uint16_t>(EffInsns));
   W.U32LE(RecCount);
-  for (size_t i = 0u; i < RecCount; ++i) {
-    const auto& R = Records.Data[i];
-    W.U8(R.Op);
-    W.U8(R.Width);
-    W.U8(R.Dst);
-    W.U8(R.Src);
-    W.U8(R.Src2);
-    W.U8(R.FlagsMode);
-    W.U16LE(R.Reserved);
-    W.U64LE(R.Imm);
-  }
+  W.Records(Records.Data, RecCount);
 
   ColdIR2BExportResult Out;
   Out.Success = true;
@@ -7669,12 +7703,15 @@ template<bool AllowMultiBlock>
     return Reject(Input.EntryRIP, "unsupported_block_count");
   }
   Cir4SharedState Shared;
-  // Compute cross-block SSA uses & MaxScanSsaId ONCE in O(BlockCount) instead of O(BlockCount^2).
+  // Compute cross-block SSA uses & MaxScanSsaId in ONE IR walk (fallback to 2nd walk only if >256 uses).
   uint32_t MaxScanId = 0u;
   {
+    struct EdgeUse { uint16_t Id; uint8_t Blk; };
     uint8_t DefBlk[kMaxFastSSA];
     uint64_t DefSeen[kMaxFastSSA / 64u]{};
-    std::memset(Shared.CrossBlkUseBits, 0, sizeof(Shared.CrossBlkUseBits));
+    EdgeUse Uses[256u];
+    size_t UseCount = 0u;
+    bool OverflowUses = false;
     for (size_t b = 0u; b < BlockCount; ++b) {
       for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
         if (!IROp) break;
@@ -7684,12 +7721,6 @@ template<bool AllowMultiBlock>
           DefBlk[Id] = static_cast<uint8_t>(b);
           DefSeen[Id >> 6] |= (1ULL << (Id & 63u));
         }
-      }
-    }
-    for (size_t b = 0u; b < BlockCount; ++b) {
-      for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
-        (void)CN;
-        if (!IROp) break;
         const uint8_t NumArgs = FEXCore::IR::GetArgs(IROp->Op);
         for (uint8_t A = 0u; A < NumArgs; ++A) {
           const auto& Arg = IROp->Args[A];
@@ -7697,9 +7728,43 @@ template<bool AllowMultiBlock>
             const uint32_t ArgId = Arg.ID().Value;
             if (ArgId < kMaxFastSSA) {
               if (ArgId > MaxScanId) MaxScanId = ArgId;
-              if ((DefSeen[ArgId >> 6] & (1ULL << (ArgId & 63u))) == 0ULL ||
-                  DefBlk[ArgId] != static_cast<uint8_t>(b)) {
-                Shared.CrossBlkUseBits[ArgId >> 6] |= (1ULL << (ArgId & 63u));
+              if (!OverflowUses) {
+                if (UseCount < 256u) {
+                  Uses[UseCount++] = EdgeUse{static_cast<uint16_t>(ArgId), static_cast<uint8_t>(b)};
+                } else {
+                  OverflowUses = true;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    const size_t CrossWords = std::min<size_t>(kMaxFastSSA / 64u, (static_cast<size_t>(MaxScanId) >> 6) + 1u);
+    std::memset(Shared.CrossBlkUseBits, 0, CrossWords * sizeof(uint64_t));
+    if (!OverflowUses) {
+      for (size_t u = 0u; u < UseCount; ++u) {
+        const uint32_t ArgId = Uses[u].Id;
+        if ((DefSeen[ArgId >> 6] & (1ULL << (ArgId & 63u))) == 0ULL ||
+            DefBlk[ArgId] != Uses[u].Blk) {
+          Shared.CrossBlkUseBits[ArgId >> 6] |= (1ULL << (ArgId & 63u));
+        }
+      }
+    } else {
+      for (size_t b = 0u; b < BlockCount; ++b) {
+        for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
+          (void)CN;
+          if (!IROp) break;
+          const uint8_t NumArgs = FEXCore::IR::GetArgs(IROp->Op);
+          for (uint8_t A = 0u; A < NumArgs; ++A) {
+            const auto& Arg = IROp->Args[A];
+            if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+              const uint32_t ArgId = Arg.ID().Value;
+              if (ArgId < kMaxFastSSA) {
+                if ((DefSeen[ArgId >> 6] & (1ULL << (ArgId & 63u))) == 0ULL ||
+                    DefBlk[ArgId] != static_cast<uint8_t>(b)) {
+                  Shared.CrossBlkUseBits[ArgId >> 6] |= (1ULL << (ArgId & 63u));
+                }
               }
             }
           }
@@ -7928,6 +7993,7 @@ template<bool AllowMultiBlock>
       if (VDef != 0u || VUp != 0u) AnyVecTempInRegion = true;
     };
     for (size_t b = 0u; b < BlockCount; ++b) {
+      if (!LB[b].HasAnyVecRec) continue;
       uint8_t VDef = 0u, VUp = 0u;
       for (size_t r = 0u; r < LB[b].Records.Count; ++r) {
         const Cir3Record& Rec = LB[b].Records.Data[r];
@@ -7943,11 +8009,29 @@ template<bool AllowMultiBlock>
       if (VDef != 0u || VUp != 0u) AnyVecTempInRegion = true;
     }
 
+    uint64_t AllUpwardGpr = 0ULL;
+    uint8_t AllUpwardVec = 0u;
+    bool AnyPass3Cand = false;
+    bool AnyTempDstInRegion = false;
+    for (size_t b = 0u; b < BlockCount; ++b) {
+      AllUpwardGpr |= LB[b].UpwardUseMask;
+      AllUpwardVec |= VecUpwardUse[b];
+      if (LB[b].HasTempSrcCopyOrVecMov) AnyPass3Cand = true;
+      if (LB[b].HasTempDst) AnyTempDstInRegion = true;
+    }
+
     uint64_t LiveIn[kCir4MaxBlocks];
     uint64_t LiveOut[kCir4MaxBlocks];
     uint8_t LiveInVec[kCir4MaxBlocks];
     uint8_t LiveOutVec[kCir4MaxBlocks];
     auto SolveLiveness = [&]() noexcept {
+      if ((AllUpwardGpr == 0ULL) && (AllUpwardVec == 0u)) {
+        std::memset(LiveIn, 0, BlockCount * sizeof(uint64_t));
+        std::memset(LiveOut, 0, BlockCount * sizeof(uint64_t));
+        std::memset(LiveInVec, 0, BlockCount);
+        std::memset(LiveOutVec, 0, BlockCount);
+        return;
+      }
       std::memset(LiveIn, 0, BlockCount * sizeof(uint64_t));
       std::memset(LiveOut, 0, BlockCount * sizeof(uint64_t));
       std::memset(LiveInVec, 0, BlockCount);
@@ -7981,13 +8065,13 @@ template<bool AllowMultiBlock>
         }
       }
     };
-    SolveLiveness();
+    if (AnyPass3Cand || AnyTempDstInRegion) SolveLiveness();
 
     // LiveOut[b]-guarded Pass 3 for CIR4: coalesce dead-temp Copy/VecMov into producer Dst.
     // Strictly excludes trailing kCir4EdgeTempPred record and never crosses faulting/side-effect ops.
     bool AnyPass3Changed = false;
-    for (size_t b = 0u; b < BlockCount; ++b) {
-      if (LB[b].Records.Count <= 1u) continue;
+    if (AnyPass3Cand) for (size_t b = 0u; b < BlockCount; ++b) {
+      if (!LB[b].HasTempSrcCopyOrVecMov || LB[b].Records.Count <= 1u) continue;
       const bool HasPred = ((LB[b].EdgeFlags & kCir4EdgeTempPred) != 0u);
       const size_t PassEnd = HasPred ? (LB[b].Records.Count - 1u) : LB[b].Records.Count;
       if (PassEnd <= 1u) continue;
@@ -8098,15 +8182,19 @@ template<bool AllowMultiBlock>
     }
     if (AnyPass3Changed) {
       AnyVecUpwardUse = false;
+      AllUpwardGpr = 0ULL;
+      AllUpwardVec = 0u;
       for (size_t b = 0u; b < BlockCount; ++b) {
         if (LB[b].HasVecUpwardUse) AnyVecUpwardUse = true;
+        AllUpwardGpr |= LB[b].UpwardUseMask;
+        AllUpwardVec |= VecUpwardUse[b];
       }
-      SolveLiveness();
+      if (AnyTempDstInRegion) SolveLiveness();
     }
     (void)AnyVecTempInRegion;
 
-    for (size_t b = 0u; b < BlockCount; ++b) {
-      if (LB[b].Records.Count == 0u) continue;
+    if (AnyTempDstInRegion) for (size_t b = 0u; b < BlockCount; ++b) {
+      if (!LB[b].HasTempDst || LB[b].Records.Count == 0u) continue;
       uint64_t Live = LiveOut[b];
       if (LB[b].TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) &&
           IsTempSlot(LB[b].CondKind)) {
@@ -8154,33 +8242,37 @@ template<bool AllowMultiBlock>
   size_t TotalBytes = kCir4HeaderBytes + BlockCount * kCir4BlockBytes + TotalRecs * kCir3RecordBytes;
   if (TotalBytes > kCir4MaxBytes) return Reject(Input.EntryRIP, "cir4_byte_size_overflow");
 
-  uint64_t InDef[kCir4MaxBlocks];
-  uint8_t Reach[kCir4MaxBlocks];
-  std::memset(InDef, 0, BlockCount * sizeof(uint64_t));
-  std::memset(Reach, 0, BlockCount);
-  Reach[0] = 1u;
-  bool Changed = true;
-  while (Changed) {
-    Changed = false;
-    for (size_t b = 0u; b < BlockCount; ++b) {
-      if (!Reach[b]) continue;
-      const uint64_t OutB = InDef[b] | LB[b].LocalDefMask;
-      size_t Succs[2];
-      const size_t NS = SuccsOf(b, Succs);
-      for (size_t si = 0u; si < NS; ++si) {
-        const size_t s = Succs[si];
-        if (!Reach[s]) { Reach[s] = 1u; InDef[s] = OutB; Changed = true; }
-        else {
-          const uint64_t Next = InDef[s] & OutB;
-          if (Next != InDef[s]) { InDef[s] = Next; Changed = true; }
+  uint64_t AnyGprUpwardUse = 0ULL;
+  for (size_t b = 0u; b < BlockCount; ++b) AnyGprUpwardUse |= LB[b].UpwardUseMask;
+  if (AnyGprUpwardUse != 0ULL) {
+    uint64_t InDef[kCir4MaxBlocks];
+    uint8_t Reach[kCir4MaxBlocks];
+    std::memset(InDef, 0, BlockCount * sizeof(uint64_t));
+    std::memset(Reach, 0, BlockCount);
+    Reach[0] = 1u;
+    bool Changed = true;
+    while (Changed) {
+      Changed = false;
+      for (size_t b = 0u; b < BlockCount; ++b) {
+        if (!Reach[b]) continue;
+        const uint64_t OutB = InDef[b] | LB[b].LocalDefMask;
+        size_t Succs[2];
+        const size_t NS = SuccsOf(b, Succs);
+        for (size_t si = 0u; si < NS; ++si) {
+          const size_t s = Succs[si];
+          if (!Reach[s]) { Reach[s] = 1u; InDef[s] = OutB; Changed = true; }
+          else {
+            const uint64_t Next = InDef[s] & OutB;
+            if (Next != InDef[s]) { InDef[s] = Next; Changed = true; }
+          }
         }
       }
     }
-  }
-  for (size_t b = 0u; b < BlockCount; ++b) {
-    if (!Reach[b]) continue;
-    if ((LB[b].UpwardUseMask & ~InDef[b]) != 0ULL) {
-      return Reject(Input.EntryRIP, "cir4_undef_cross_block_temp");
+    for (size_t b = 0u; b < BlockCount; ++b) {
+      if (!Reach[b]) continue;
+      if ((LB[b].UpwardUseMask & ~InDef[b]) != 0ULL) {
+        return Reject(Input.EntryRIP, "cir4_undef_cross_block_temp");
+      }
     }
   }
 
@@ -8415,17 +8507,7 @@ template<bool AllowMultiBlock>
     RecCursor = static_cast<uint16_t>(RecCursor + RC);
   }
   for (size_t b = 0u; b < BlockCount; ++b) {
-    for (size_t i = 0u; i < LB[b].Records.Count; ++i) {
-      const auto& R = LB[b].Records.Data[i];
-      W.U8(R.Op);
-      W.U8(R.Width);
-      W.U8(R.Dst);
-      W.U8(R.Src);
-      W.U8(R.Src2);
-      W.U8(R.FlagsMode);
-      W.U16LE(R.Reserved);
-      W.U64LE(R.Imm);
-    }
+    W.Records(LB[b].Records.Data, LB[b].Records.Count);
   }
 
   ColdIR2BExportResult Out;

@@ -242,6 +242,12 @@ size_t gAuditPreRecs = 0u;
 size_t gAuditPostRecs = 0u;
 size_t gAuditPreBytes = 0u;
 size_t gAuditPostBytes = 0u;
+uint64_t gW493PreDiamondNs = 0u;
+uint64_t gW493PreLoopNs = 0u;
+uint64_t gW493PrePushPopNs = 0u;
+uint32_t gW493ExecFuncs = 0u;
+double gW493PreExecUs = 0.0;
+double gW493PostExecUs = 0.0;
 
 void AssertPreRAPostRADiffMatch(const char* Name,
                                 const Wafex::ColdIR::ColdIR2BExportResult& PreExp,
@@ -4668,6 +4674,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             std::printf("[AUDIT-SPEED] hit_%s n=500 pre_total_ns=%llu pre_avg_ns=%llu post_total_ns=%llu post_avg_ns=%llu\n",
                         Label, (unsigned long long)PreNs, (unsigned long long)(PreNs / 500u),
                         (unsigned long long)PostNs, (unsigned long long)(PostNs / 500u));
+            if (std::strcmp(Label, "Cir4Diamond") == 0) gW493PreDiamondNs = PreNs / 500u;
+            else if (std::strcmp(Label, "Cir4Loop") == 0) gW493PreLoopNs = PreNs / 500u;
           };
           BenchHitCir4("Cir4Diamond", CodeBase2 + 0x4c0u, sizeof(IfElseDiamondCode));
           BenchHitCir4("Cir4Loop", CodeBase2 + 0x5c0u, sizeof(LoopInstrCode));
@@ -4966,6 +4974,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             uint32_t KnownPostRaAfBugs = 0u;
             uint32_t LibcPostOnlyGaps = 0u;
             uint64_t TotalBothPreRecs = 0u, TotalBothPostRecs = 0u;
+            struct BenchFuncPair {
+              std::vector<uint8_t> PreBytes;
+              std::vector<uint8_t> PostBytes;
+              uint64_t EntryPC;
+            };
+            std::vector<BenchFuncPair> DiffExecPairs;
             SandMem PreMem, PostMem;
             WafexColdIRMemOps PreOps{&PreMem, SandRead, SandProbe, SandWrite};
             WafexColdIRMemOps PostOps{&PostMem, SandRead, SandProbe, SandWrite};
@@ -5291,6 +5305,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       ++DiffExecFuncs;
                       ++BinDiffFuncs;
                       DiffExecRuns += FuncRuns;
+                      DiffExecPairs.push_back(BenchFuncPair{PreR.Cir3Bytes, PostR.Cir3Bytes, EntryPC});
                     }
                   }
                 }
@@ -5464,7 +5479,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             CHECK(TotalSidecarChecked == TotalPreOk && TotalSidecarOk == TotalPreOk);
             CHECK(DiffExecFuncs >= 140u);
             CHECK(DiffMismatches == 0u);
-            CHECK(KnownPostRaAfBugs <= 4u);
+            CHECK(KnownPostRaAfBugs == 0u);
             std::printf("[PASS] H3 W491 MultiElfColdIRAndDiffExec: total_funcs=%u pre_exported=%u post_exported=%u sidecar_accepted=%u/%u diff_exec_funcs=%u diff_exec_runs=%u mismatches=%u\n",
                         TotalFuncs, TotalPreOk, TotalPostOk,
                         TotalSidecarOk, TotalSidecarChecked,
@@ -5474,6 +5489,168 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                         TotalSidecarOk, TotalSidecarChecked,
                         TotalRatio, LibcPostOnlyGaps,
                         DiffExecFuncs, DiffExecRuns, DiffMismatches, KnownPostRaAfBugs);
+
+            // H3 W493 (1): Real native x86-64 PUSHFQ inline-asm oracle for `cmp reg, imm`
+            // (verifies ColdIR2BExport.cpp:3923 fix across -1, 0, 0x0f, 0x10, 0x1f, 0x7fffffff, 0xffffffff).
+#if defined(__x86_64__)
+            {
+              struct CmpCase {
+                bool Is64;
+                uint32_t Imm32;
+                const char* Name;
+              };
+              const CmpCase kCmpCases[] = {
+                  {true, 0u, "cmp64_0"},
+                  {true, 0xffffffffu, "cmp64_neg1"},
+                  {true, 0x0fu, "cmp64_0f"},
+                  {true, 0x10u, "cmp64_10"},
+                  {true, 0x1fu, "cmp64_1f"},
+                  {true, 0x7fffffffu, "cmp64_7fffffff"},
+                  {false, 0xffffffffu, "cmp32_ffffffff"},
+              };
+              const uint64_t kInputs[] = {0x100ULL, 0x10fULL, 0x110ULL, 0x0ULL, 0xffffffffffffffffULL};
+              uint32_t PushfqOk = 0u, PushfqTotal = 0u;
+              void* CmpPage = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+              CHECK(CmpPage != MAP_FAILED);
+              const uint64_t CmpBase = reinterpret_cast<uint64_t>(CmpPage);
+              for (size_t ci = 0u; ci < sizeof(kCmpCases) / sizeof(kCmpCases[0]); ++ci) {
+                const auto& CC = kCmpCases[ci];
+                uint8_t* Code = static_cast<uint8_t*>(CmpPage) + ci * 32u;
+                uint32_t CLen = 0u;
+                if (CC.Is64) Code[CLen++] = 0x48u;
+                Code[CLen++] = 0x81u;
+                Code[CLen++] = 0xffu;
+                std::memcpy(Code + CLen, &CC.Imm32, 4u);
+                CLen += 4u;
+                Code[CLen++] = 0xc3u; // ret
+                const uint64_t EC = CmpBase + ci * 32u;
+                Cap = PreRACaptureState{};
+                Cap.Active = true;
+                Cap.Input.EntryRIP = EC;
+                Cap.Input.GuestCodeBytes = CLen;
+                Cap.Input.CodePageWritable = false;
+                Cap.Input.HasTrapFlag = false;
+                Cap.Input.SkipCyclic = false;
+                Cap.Input.ReadOnlyMemory = false;
+                Cap.Input.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
+                Cir4Thread->CurrentFrame->State.rip = EC;
+                Cir4Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Cir4Thread, EC, 8u);
+                auto Gen = Cir4Impl->GenerateIR(Cir4Thread, EC, false, 8u);
+                CHECK(Cap.Invoked && Cap.Result.Success && Gen.IRView && Gen.IRView->PostRA());
+                Wafex::ColdIR::ColdIR2BExportInput PostIn = Cap.Input;
+                PostIn.ExpectedGuestInsns = static_cast<uint32_t>(Gen.TotalInstructions);
+                PostIn.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
+                const auto PostR = Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, PostIn);
+                CHECK(PostR.Success);
+                for (uint64_t Val : kInputs) {
+                  ++PushfqTotal;
+                  uint64_t NatFlags = 0ULL;
+                  if (CC.Is64) {
+                    const uint64_t SImm = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(CC.Imm32)));
+                    __asm__ volatile("cmpq %2, %1\n\tpushfq\n\tpopq %0" : "=r"(NatFlags) : "r"(Val), "r"(SImm) : "cc");
+                  } else {
+                    const uint32_t V32 = static_cast<uint32_t>(Val);
+                    __asm__ volatile("cmpl %2, %1\n\tpushfq\n\tpopq %0" : "=r"(NatFlags) : "r"(V32), "r"(CC.Imm32) : "cc");
+                  }
+                  const uint32_t NatCF = static_cast<uint32_t>(NatFlags & 1ULL);
+                  const uint32_t NatAF = static_cast<uint32_t>((NatFlags >> 4) & 1ULL);
+                  const uint32_t NatZF = static_cast<uint32_t>((NatFlags >> 6) & 1ULL);
+                  const uint32_t NatSF = static_cast<uint32_t>((NatFlags >> 7) & 1ULL);
+                  const uint32_t NatOF = static_cast<uint32_t>((NatFlags >> 11) & 1ULL);
+                  ExecState InS = MakeSandState(0u), PreOut{}, PostOut{};
+                  InS.Gpr[7] = Val;
+                  WafexColdIR2BResult PreEr{}, PostEr{};
+                  PreMem.Reset(0u);
+                  PostMem.Reset(0u);
+                  CHECK(RunCir3Raw(Cap.Result, EC, InS, &PreOps, PreOut, PreEr, 16u) == 1);
+                  CHECK(RunCir3Raw(PostR, EC, InS, &PostOps, PostOut, PostEr, 16u) == 1);
+                  auto UnpackCheck = [&](const char* Tag, const ExecState& S) -> bool {
+                    const uint32_t N = (S.Nzcv >> 31) & 1u;
+                    const uint32_t Z = (S.Nzcv >> 30) & 1u;
+                    const uint32_t C = ((S.Nzcv >> 29) & 1u) ^ 1u; // FEX stores !CF
+                    const uint32_t V = (S.Nzcv >> 28) & 1u;
+                    const uint32_t AF = ((static_cast<uint32_t>(S.AfRaw) ^ static_cast<uint32_t>(S.PfRaw)) >> 4) & 1u;
+                    if (N != NatSF || Z != NatZF || C != NatCF || V != NatOF || AF != NatAF) {
+                      std::printf("[FAIL-PUSHFQ] %s %s val=0x%llx got=(N%u Z%u C%u V%u AF%u) nat=(N%u Z%u C%u V%u AF%u)\n",
+                                  Tag, CC.Name, (unsigned long long)Val, N, Z, C, V, AF,
+                                  NatSF, NatZF, NatCF, NatOF, NatAF);
+                      return false;
+                    }
+                    return true;
+                  };
+                  if (UnpackCheck("PRE", PreOut) && UnpackCheck("POST", PostOut)) ++PushfqOk;
+                }
+              }
+              munmap(CmpPage, 4096u);
+              CHECK(PushfqOk == PushfqTotal);
+              std::printf("[PASS] H3 W493 PostRaCmpNeg1AfFix: native_pushfq_cases=%u/%u known_postra_af_bugs=%u\n",
+                          PushfqOk, PushfqTotal, KnownPostRaAfBugs);
+            }
+#endif
+
+            // H3 W493 (2): Real WafexColdIR2BExecute interpreter runtime benchmark across all diff-exec funcs.
+            {
+              constexpr uint32_t kExecIters = 10u;
+              uint8_t Frame[SnapshotFrameSize]{};
+              ExecState InS0[3] = {MakeSandState(0u), MakeSandState(1u), MakeSandState(2u)};
+              SandMem CleanTemplates[3];
+              SandMem PreMems[3], PostMems[3];
+              for (uint32_t k = 0u; k < 3u; ++k) {
+                CleanTemplates[k].Reset(k);
+                PreMems[k].Reset(k);
+                PostMems[k].Reset(k);
+              }
+              auto RunBenchOne = [&](const std::vector<uint8_t>& Bytes, uint64_t Entry, uint32_t InIdx,
+                                     SandMem& Mem, const SandMem& CleanTemplate) noexcept -> uint32_t {
+                Mem.Writes.clear();
+                const ExecState& S = InS0[InIdx];
+                WafexColdIRMemOps Ops{&Mem, SandRead, SandProbe, SandWrite};
+                Wr64(Frame + SnapshotRip, Entry);
+                for (size_t i = 0u; i < 16u; ++i) Wr64(Frame + SnapshotGpr + i * 8u, S.Gpr[i]);
+                Wr32(Frame + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S.Nzcv);
+                Wr32(Frame + SnapshotParity, S.PfRaw);
+                Wr32(Frame + SnapshotAux, S.AfRaw);
+                Frame[SnapshotFlags + 10] = S.DfRaw;
+                WafexColdIR2BResult Er{};
+                (void)WafexColdIR2BExecute(Frame, sizeof(Frame), Bytes.data(), Bytes.size(), 64u, &Ops, &Er);
+                for (const auto& W : Mem.Writes) {
+                  if (uint8_t* P = Mem.MapPtr(W.Addr, W.Width)) {
+                    const uint64_t Off = (W.Addr >= kSandDataBase) ? (W.Addr - kSandDataBase) : (W.Addr - kSandStackBase);
+                    const uint8_t* Src = (W.Addr >= kSandDataBase) ? CleanTemplate.Data.data() : CleanTemplate.Stack.data();
+                    std::memcpy(P, Src + Off, W.Width);
+                  }
+                }
+                return Er.completed_insns;
+              };
+              volatile uint64_t Sink = 0ULL;
+              // Warmup
+              for (const auto& P : DiffExecPairs) {
+                Sink = Sink + RunBenchOne(P.PreBytes, P.EntryPC, 0u, PreMems[0], CleanTemplates[0]);
+                Sink = Sink + RunBenchOne(P.PostBytes, P.EntryPC, 0u, PostMems[0], CleanTemplates[0]);
+              }
+              const auto TP0 = std::chrono::steady_clock::now();
+              for (uint32_t it = 0u; it < kExecIters; ++it) {
+                const uint32_t InIdx = it % 3u;
+                for (const auto& P : DiffExecPairs) {
+                  Sink = Sink + RunBenchOne(P.PreBytes, P.EntryPC, InIdx, PreMems[InIdx], CleanTemplates[InIdx]);
+                }
+              }
+              const auto TP1 = std::chrono::steady_clock::now();
+              const auto TQ0 = std::chrono::steady_clock::now();
+              for (uint32_t it = 0u; it < kExecIters; ++it) {
+                const uint32_t InIdx = it % 3u;
+                for (const auto& P : DiffExecPairs) {
+                  Sink = Sink + RunBenchOne(P.PostBytes, P.EntryPC, InIdx, PostMems[InIdx], CleanTemplates[InIdx]);
+                }
+              }
+              const auto TQ1 = std::chrono::steady_clock::now();
+              CHECK(Sink > 0ULL);
+              gW493ExecFuncs = static_cast<uint32_t>(DiffExecPairs.size());
+              gW493PreExecUs = static_cast<double>(
+                  std::chrono::duration_cast<std::chrono::nanoseconds>(TP1 - TP0).count()) / 1000.0;
+              gW493PostExecUs = static_cast<double>(
+                  std::chrono::duration_cast<std::chrono::nanoseconds>(TQ1 - TQ0).count()) / 1000.0;
+            }
             std::fflush(stdout);
           }
         }
@@ -5516,9 +5693,18 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       std::printf("[AUDIT-SPEED] hit_%s n=500 pre_total_ns=%llu pre_avg_ns=%llu post_total_ns=%llu post_avg_ns=%llu\n",
                   Label, (unsigned long long)PreNs, (unsigned long long)(PreNs / 500u),
                   (unsigned long long)PostNs, (unsigned long long)(PostNs / 500u));
+      if (std::strcmp(Label, "PushPopRet") == 0) gW493PrePushPopNs = PreNs / 500u;
     };
     BenchHit("PushPopRet", CodeBase + 0x2c0u, sizeof(PushPopRetCode), 5u);
     BenchHit("AddFlags", CodeBase + 0x1c0u, sizeof(AddFlagsCode), 3u);
+    const double ExecRatio = gW493PostExecUs > 0.0
+        ? (100.0 * gW493PreExecUs / gW493PostExecUs)
+        : 0.0;
+    std::printf("[AUDIT-W493-EXEC-PERF] funcs=%u pre_exec_us=%.1f post_exec_us=%.1f exec_ratio_pct=%.1f pre_export_diamond_ns=%llu pre_export_loop_ns=%llu pre_export_pushpop_ns=%llu\n",
+                gW493ExecFuncs, gW493PreExecUs, gW493PostExecUs, ExecRatio,
+                (unsigned long long)gW493PreDiamondNs,
+                (unsigned long long)gW493PreLoopNs,
+                (unsigned long long)gW493PrePushPopNs);
   }
 
   Ctx->DestroyThread(Thread);
