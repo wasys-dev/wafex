@@ -4883,37 +4883,55 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               const char* Candidates[4];
               size_t MaxFuncs;
               bool IsLibc;
+              bool Optional = false;
+              bool IsAppW510 = false;
             };
             const ElfBinSpec kBins[] = {
                 {"libc.so.6",
                  {"/usr/lib/x86_64-linux-gnu/libc.so.6", "/lib/x86_64-linux-gnu/libc.so.6", nullptr, nullptr},
-                 256u, true},
+                 256u, true, false, false},
                 {"libz.so.1",
                  {"/usr/lib/x86_64-linux-gnu/libz.so.1", "/lib/x86_64-linux-gnu/libz.so.1", nullptr, nullptr},
-                 256u, false},
+                 256u, false, false, false},
                 {"libzstd.so.1",
                  {"/usr/lib/x86_64-linux-gnu/libzstd.so.1", "/lib/x86_64-linux-gnu/libzstd.so.1", nullptr, nullptr},
-                 256u, false},
+                 256u, false, false, false},
                 {"bash",
                  {"/bin/bash", "/usr/bin/bash", nullptr, nullptr},
-                 512u, false},
+                 512u, false, false, false},
                 {"libstdc++.so.6",
                  {"/usr/lib/x86_64-linux-gnu/libstdc++.so.6", "/lib/x86_64-linux-gnu/libstdc++.so.6", nullptr, nullptr},
-                 750u, false},
+                 750u, false, false, false},
                 {"libcrypto.so.3",
                  {"/usr/lib/x86_64-linux-gnu/libcrypto.so.3", "/lib/x86_64-linux-gnu/libcrypto.so.3", nullptr, nullptr},
-                 500u, false},
+                 500u, false, false, false},
                 {"libm.so.6",
                  {"/usr/lib/x86_64-linux-gnu/libm.so.6", "/lib/x86_64-linux-gnu/libm.so.6", nullptr, nullptr},
-                 500u, false},
+                 500u, false, false, false},
                 {"libssl.so.3",
                  {"/usr/lib/x86_64-linux-gnu/libssl.so.3", "/lib/x86_64-linux-gnu/libssl.so.3", nullptr, nullptr},
-                 500u, false},
+                 500u, false, false, false},
                 {"ld-linux-x86-64.so.2",
                  {"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2", "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", nullptr},
-                 1024u, false},
+                 1024u, false, false, false},
+                {"python3",
+                 {"/usr/bin/python3", "/usr/bin/python3.12", "/usr/bin/python3.11", nullptr},
+                 400u, false, true, true},
+                {"libz3.so.4",
+                 {"/usr/lib/x86_64-linux-gnu/libz3.so.4", "/lib/x86_64-linux-gnu/libz3.so.4", nullptr, nullptr},
+                 400u, false, true, true},
+                {"tar",
+                 {"/usr/bin/tar", "/bin/tar", nullptr, nullptr},
+                 100u, false, true, true},
+                {"grep",
+                 {"/usr/bin/grep", "/bin/grep", nullptr, nullptr},
+                 100u, false, true, true},
             };
             uint32_t LdSoPre = 0u, LdSoTotal = 0u, LibSslPre = 0u, LibSslTotal = 0u;
+            uint32_t PyPre = 0u, PyTotal = 0u, Z3Pre = 0u, Z3Total = 0u;
+            uint32_t TarPre = 0u, TarTotal = 0u, GrepPre = 0u, GrepTotal = 0u;
+            std::map<std::string, uint32_t> AppDeclReasons;
+            size_t SpecIdx = 0u;
 
             struct W491AuthState {
               uint64_t Base = 0u, Size = 0u;
@@ -5137,6 +5155,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             WafexColdIRMemOps PostOps{&PostMem, SandRead, SandProbe, SandWrite};
 
             for (const auto& Spec : kBins) {
+              const size_t CurSpecIdx = SpecIdx++;
               const char* ChosenBin = nullptr;
               std::vector<uint8_t> FileBuf;
               for (const char* Path : Spec.Candidates) {
@@ -5156,6 +5175,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 }
                 std::fclose(F);
                 FileBuf.clear();
+              }
+              if (Spec.Optional && ChosenBin == nullptr) {
+                std::printf("[AUDIT-W510-SKIP] binary=%s reason=not_found\n", Spec.Label);
+                continue;
               }
               CHECK(ChosenBin != nullptr && FileBuf.size() >= sizeof(Elf64_Ehdr));
               Elf64_Ehdr Eh{};
@@ -5280,8 +5303,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
 
                 if (PreR.Success) {
                   ++PreOk; ++TotalPreOk;
-                  Export3026Ns += Cap.LastExportNs;
-                  HashCirNorm(PreR.Cir3Bytes, SysH.BaseElf, SysH.SizeElf);
+                  if (CurSpecIdx < 9u) {
+                    Export3026Ns += Cap.LastExportNs;
+                    HashCirNorm(PreR.Cir3Bytes, SysH.BaseElf, SysH.SizeElf);
+                  }
                   CHECK(PreR.RecordCount <= WAFEX_CIR3_MAX_RECORDS);
                   const bool IsC3 = PreR.Cir3Bytes.size() >= WAFEX_CIR3_HEADER_BYTES &&
                                     std::memcmp(PreR.Cir3Bytes.data(), "CIR3", 4u) == 0;
@@ -5320,6 +5345,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       (PreR.RejectOpName.empty() ? "" : (":" + PreR.RejectOpName));
                   ++TotalDeclined;
                   ++TotalDeclReasons[Key];
+                  if (Spec.IsAppW510) {
+                    ++AppDeclReasons[Key];
+                  }
                   if (PreR.RejectReason == "unsupported_block_count") {
                     ++StillGt32;
                   }
@@ -5486,6 +5514,14 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 LdSoPre = PreOk; LdSoTotal = static_cast<uint32_t>(Funcs.size());
               } else if (std::strcmp(Spec.Label, "libssl.so.3") == 0) {
                 LibSslPre = PreOk; LibSslTotal = static_cast<uint32_t>(Funcs.size());
+              } else if (std::strcmp(Spec.Label, "python3") == 0) {
+                PyPre = PreOk; PyTotal = static_cast<uint32_t>(Funcs.size());
+              } else if (std::strcmp(Spec.Label, "libz3.so.4") == 0) {
+                Z3Pre = PreOk; Z3Total = static_cast<uint32_t>(Funcs.size());
+              } else if (std::strcmp(Spec.Label, "tar") == 0) {
+                TarPre = PreOk; TarTotal = static_cast<uint32_t>(Funcs.size());
+              } else if (std::strcmp(Spec.Label, "grep") == 0) {
+                GrepPre = PreOk; GrepTotal = static_cast<uint32_t>(Funcs.size());
               }
               std::printf("[AUDIT-W491-BIN] binary=%s funcs=%zu pre=%u post=%u both=%u pre_recs=%llu post_recs=%llu ratio_pct=%.1f diff_exec_funcs=%u\n",
                           Spec.Label, Funcs.size(), PreOk, PostOk, BothOk,
@@ -8545,6 +8581,41 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           kW509ExpBeforeMs, Export3026Ms, ExpNormPct,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches));
               CHECK(DigestMatch == 1u);
+              std::vector<std::pair<uint32_t, std::string>> SortedAppDecl;
+              for (const auto& [K, V] : AppDeclReasons) {
+                SortedAppDecl.emplace_back(V, K);
+              }
+              std::sort(SortedAppDecl.begin(), SortedAppDecl.end(),
+                        [](const auto& A, const auto& B) { return A.first != B.first ? A.first > B.first : A.second < B.second; });
+              std::string AppTopNonX87;
+              for (const auto& [Cnt, Reason] : SortedAppDecl) {
+                if (Reason.find("F80") != std::string::npos ||
+                    Reason.find("Syscall") != std::string::npos ||
+                    Reason.find("MemSet") != std::string::npos ||
+                    Reason.find("MemCpy") != std::string::npos ||
+                    Reason.find("SetRoundingMode") != std::string::npos ||
+                    Reason.find("multiple_stores_unsupported") != std::string::npos) {
+                  continue;
+                }
+                if (!AppTopNonX87.empty()) AppTopNonX87 += ',';
+                AppTopNonX87 += Reason + ':' + std::to_string(Cnt);
+                if (AppTopNonX87.size() > 260u) break;
+              }
+              std::string AppTopAll;
+              for (size_t i = 0u; i < SortedAppDecl.size() && i < 12u; ++i) {
+                if (i) AppTopAll += ',';
+                AppTopAll += SortedAppDecl[i].second + ':' + std::to_string(SortedAppDecl[i].first);
+              }
+              std::printf("[AUDIT-W510-APP-DECLINES] python3_pre=%u/%u libz3_pre=%u/%u tar_pre=%u/%u grep_pre=%u/%u top_non_x87=%s\n",
+                          PyPre, PyTotal, Z3Pre, Z3Total, TarPre, TarTotal, GrepPre, GrepTotal,
+                          AppTopNonX87.empty() ? "none" : AppTopNonX87.c_str());
+              std::printf("[AUDIT-W510-APP-ALL] %s\n", AppTopAll.empty() ? "none" : AppTopAll.c_str());
+              std::printf("[PASS] H3 W510 TwelveBin4100PythonZ3Audit: total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u python3_pre=%u/%u libz3_pre=%u/%u sidecar_accepted=%u/%u diff_exec_funcs=%u diff_exec_runs=%u prera_only_exec_funcs=%u closed_gaps=0 mismatches=%u\n",
+                          TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
+                          PyPre, PyTotal, Z3Pre, Z3Total,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          DiffExecFuncs, DiffExecRuns, PreRaOnlyExecFuncs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches));
             }
             std::fflush(stdout);
           }
