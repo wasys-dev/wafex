@@ -1188,6 +1188,61 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
       break;
 
+    case FEXCore::IR::IROps::OP_ADDSHIFT:
+    case FEXCore::IR::IROps::OP_SUBSHIFT: {
+      const bool IsAdd = (IROp->Op == FEXCore::IR::IROps::OP_ADDSHIFT);
+      const char* OpName = IsAdd ? "AddShift" : "SubShift";
+      const auto W = AluSizeToWidth(IROp->Size);
+      FEXCore::IR::OrderedNodeWrapper S1 {}, S2 {};
+      FEXCore::IR::ShiftType ShiftKind = FEXCore::IR::ShiftType::LSL;
+      uint8_t ShiftAmt = 0u;
+      if (IsAdd) {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_AddShift>(CN);
+        S1 = P->Src1; S2 = P->Src2; ShiftKind = P->Shift; ShiftAmt = P->ShiftAmount;
+      } else {
+        const auto* P = IR.GetOp<FEXCore::IR::IROp_SubShift>(CN);
+        S1 = P->Src1; S2 = P->Src2; ShiftKind = P->Shift; ShiftAmt = P->ShiftAmount;
+      }
+      if (!W || ShiftAmt >= static_cast<uint8_t>((*W) * 8u)) {
+        return Reject(Input.EntryRIP, "unsupported_shift_amount", OpName);
+      }
+      const auto Dst = AllocSsaTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
+      std::optional<uint8_t> Src1 = ResolveSsaSlot(S1);
+      if (!Src1) {
+        const auto C1 = TryResolveConst(IR, S1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_alu_operand", OpName);
+        Src1 = AllocRawTemp();
+        if (!Src1) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
+        if (auto E = Emit(Cir3Op::Const, *W, *Src1, 0u, 0u, kCir3FlagImmMode, C1->Value & WidthMask(*W)); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+      }
+      const auto Src2 = ResolveSsaSlot(S2);
+      if (!Src2) return Reject(Input.EntryRIP, "unsupported_alu_operand", OpName);
+      uint8_t Rhs = *Src2;
+      if (ShiftAmt != 0u) {
+        Cir3Op ShOp = Cir3Op::Shl;
+        switch (ShiftKind) {
+        case FEXCore::IR::ShiftType::LSL: ShOp = Cir3Op::Shl; break;
+        case FEXCore::IR::ShiftType::LSR: ShOp = Cir3Op::Shr; break;
+        case FEXCore::IR::ShiftType::ASR: ShOp = Cir3Op::Sar; break;
+        case FEXCore::IR::ShiftType::ROR: ShOp = Cir3Op::Ror; break;
+        default: return Reject(Input.EntryRIP, "unsupported_shift_type", OpName);
+        }
+        const auto ShTmp = AllocRawTemp();
+        if (!ShTmp) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
+        if (auto E = Emit(ShOp, *W, *ShTmp, *Src2, 0u, kCir3FlagImmMode, ShiftAmt); !E.empty()) {
+          return Reject(Input.EntryRIP, std::move(E), OpName);
+        }
+        Rhs = *ShTmp;
+      }
+      if (auto E = Emit(IsAdd ? Cir3Op::Add : Cir3Op::Sub, *W, *Dst, *Src1, Rhs, 0u, 0u); !E.empty()) {
+        return Reject(Input.EntryRIP, std::move(E), OpName);
+      }
+      break;
+    }
+
     case FEXCore::IR::IROps::OP_MUL:
     case FEXCore::IR::IROps::OP_UMUL: {
       const bool IsUMul = (IROp->Op == FEXCore::IR::IROps::OP_UMUL);
