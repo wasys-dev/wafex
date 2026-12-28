@@ -6,6 +6,7 @@
 #include "Interpreter/ColdIR2BExport.h"
 // A non-null destination exists only for the separate CIR trial entry.
 std::vector<uint8_t>* snapshot_cold_destination();
+void snapshot_set_cold_relocation_mask(uint32_t Mask);
 bool snapshot_cold_probe_active();
 bool snapshot_cold_read_only();
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
@@ -787,6 +788,7 @@ struct GuestIRCompiler::Impl {
         Input.GuestCodeBytes = *OutDecodedBytes;
         Input.ExpectedGuestInsns = OutDecodedInsns;
         Input.SkipCyclic = true;
+        Input.EnableX86_64RelocationProof = true; // Single page, !Compat32 above.
         Input.ReadOnlyMemory = snapshot_cold_read_only();
         // Match the JIT path below. The exporter embeds the constant values,
         // never a compiler-frame address, into the immutable CIR payload.
@@ -798,6 +800,7 @@ struct GuestIRCompiler::Impl {
             Cold.Cir3Bytes.size() >= Wafex::ColdIR::kCir3HeaderBytes &&
             !std::memcmp(Cold.Cir3Bytes.data(), Wafex::ColdIR::kCir3Magic, 4)) {
           *Dest = std::move(Cold.Cir3Bytes);
+          snapshot_set_cold_relocation_mask(Cold.RelocationMask);
           return true;
         }
         if (snapshot_cold_probe_active()) {

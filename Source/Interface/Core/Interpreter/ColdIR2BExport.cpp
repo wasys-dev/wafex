@@ -244,6 +244,153 @@ struct LoweredBlock {
   bool SawTerm = false;
 };
 
+// Prove a deliberately small subset of the *post-RA IR*, not of the encoded
+// CIR records. An ordinary constant equal to a PC is not proof of a relative
+// value. Non-inline EntrypointOffset is materialized as a CIR Const and is
+// therefore excluded along with all constants.
+[[nodiscard]] uint32_t ProveCir3Relocation(
+    const FEXCore::IR::IRListView& IR, const ColdIR2BExportInput& Input,
+    const std::vector<BlockEntry>& Blocks, const LoweredBlock& B) {
+  using namespace FEXCore::IR;
+  if (!Input.EnableX86_64RelocationProof || !IR.PostRA() ||
+      Input.GuestCodeBytes == 0u || Input.GuestCodeBytes > 4096u ||
+      Input.ExpectedGuestInsns == 0u || Input.ExpectedGuestInsns > kCir3MaxGuestInsns ||
+      !IsCanonicalRIP(Input.EntryRIP) ||
+      Input.EntryRIP > UINT64_MAX - (Input.GuestCodeBytes - 1u) ||
+      (Input.EntryRIP >> 12) != ((Input.EntryRIP + Input.GuestCodeBytes - 1u) >> 12) ||
+      IR.GetHeader()->OriginalRIP != Input.EntryRIP || Blocks.empty() ||
+      Blocks[0].GuestEntryOffset != 0u) return 0u;
+
+  const auto Kind = static_cast<Cir3TermKind>(B.TermKind);
+  const bool Conditional = Kind == Cir3TermKind::DirectJcc;
+  if ((Conditional && Blocks.size() != 3u) ||
+      (!Conditional && (Blocks.size() != 1u ||
+       (Kind != Cir3TermKind::StraightLine && Kind != Cir3TermKind::DirectJmp)))) return 0u;
+
+  // First establish the *source* of every exit and the exact CFG. A target
+  // is accepted only when it is a full-width inline entry offset. Check its
+  // mathematical sum as well as the emitted address (no wrap or truncation).
+  std::array<Ref, 2> Targets{};
+  std::array<bool, 2> Seen{};
+  size_t TargetCount = 0;
+  unsigned CondCount = 0;
+  uint32_t GuestOps = 0;
+  for (size_t I = 0; I < Blocks.size(); ++I) {
+    unsigned Terms = 0;
+    for (auto [CN, H] : IR.GetCode(Blocks[I].Node)) {
+      if (!H) return 0u;
+      if (H->Op == IROps::OP_GUESTOPCODE && ++GuestOps > kCir3MaxGuestInsns) return 0u;
+      if (H->Op == IROps::OP_CONDJUMP) {
+        if (!Conditional || I != 0u || ++Terms != 1u || ++CondCount != 1u) return 0u;
+        const auto* C = IR.GetOp<IROp_CondJump>(CN);
+        if (!C->FromNZCV || !C->Cmp1.IsInvalid() || !C->Cmp2.IsInvalid() ||
+            !MapCondClassToX86Jcc(C->Cond) || C->TrueBlock.IsInvalid() ||
+            C->FalseBlock.IsInvalid() || C->TrueBlock.IsImmediate() || C->FalseBlock.IsImmediate()) return 0u;
+        const auto T = C->TrueBlock.ID().Value;
+        const auto F = C->FalseBlock.ID().Value;
+        if (T == F || !((T == Blocks[1].ID && F == Blocks[2].ID) ||
+                        (T == Blocks[2].ID && F == Blocks[1].ID))) return 0u;
+      } else if (H->Op == IROps::OP_EXITFUNCTION) {
+        if ((Conditional && I == 0u) || ++Terms != 1u || TargetCount >= Targets.size()) return 0u;
+        const auto* E = IR.GetOp<IROp_ExitFunction>(CN);
+        if (E->Hint != BranchHint::None || E->PatchSiteAddress != 0 || E->PatchSiteSize != 0 ||
+            !E->CallReturnAddress.IsInvalid() || !E->CallReturnBlock.IsInvalid() ||
+            E->NewRIP.IsInvalid() || E->NewRIP.IsImmediate()) return 0u;
+        const auto* TH = IR.GetOp<IROp_Header>(E->NewRIP);
+        if (!TH || TH->Op != IROps::OP_INLINEENTRYPOINTOFFSET || TH->Size != OpSize::i64Bit) return 0u;
+        const auto Offset = static_cast<int64_t>(IR.GetOp<IROp_InlineEntrypointOffset>(E->NewRIP)->Offset);
+        if (Offset >= 0) {
+          if (static_cast<uint64_t>(Offset) >= (1ULL << 47) - Input.EntryRIP) return 0u;
+        } else if (uint64_t{0} - static_cast<uint64_t>(Offset) > Input.EntryRIP) {
+          return 0u;
+        }
+        Targets[TargetCount++] = IR.GetNode(E->NewRIP);
+      }
+    }
+    if (Terms != 1u) return 0u;
+  }
+  // GuestOpcode markers are optional; the decoder supplies the budget count.
+  if ((GuestOps && GuestOps != Input.ExpectedGuestInsns) || TargetCount != (Conditional ? 2u : 1u) ||
+      CondCount != (Conditional ? 1u : 0u)) return 0u;
+
+  // Whitelist only 64-bit GPR copies and structural nodes. Check every value
+  // input as well: no PC-derived value may escape into the body, even through
+  // a Copy or a physical-register immediate. Reject all other operations,
+  // including memory, flags, constants, truncation, calls, returns and all
+  // non-inline entry offsets. A later optimizer cannot hide an entry offset
+  // in an accepted literal: no literal-producing operation is permitted.
+  auto GprSlot = [](std::optional<uint8_t> Slot) {
+    return Slot && (*Slot < kGuestGPRCount || *Slot >= kGuestFixedGPRCount);
+  };
+  auto IsLoad = [&](OrderedNodeWrapper V) {
+    if (V.IsInvalid() || V.IsImmediate()) return false;
+    const auto* H = IR.GetOp<IROp_Header>(V);
+    if (!H || H->Op != IROps::OP_LOADREGISTER || H->Size != OpSize::i64Bit) return false;
+    const auto* L = IR.GetOp<IROp_LoadRegister>(V);
+    return L->Class == RegClass::GPR && L->Reg < kGuestGPRCount && GprSlot(TryResolveRegSlot(IR, V));
+  };
+  auto IsCopyOfLoad = [&](OrderedNodeWrapper V) {
+    if (IsLoad(V)) return true;
+    if (V.IsInvalid() || V.IsImmediate()) return false;
+    const auto* H = IR.GetOp<IROp_Header>(V);
+    if (!H || H->Op != IROps::OP_COPY || H->Size != OpSize::i64Bit ||
+        !GprSlot(TryResolveRegSlot(IR, V))) return false;
+    return IsLoad(IR.GetOp<IROp_Copy>(V)->Source);
+  };
+  for (size_t I = 0; I < Blocks.size(); ++I) {
+    for (auto [CN, H] : IR.GetCode(Blocks[I].Node)) {
+      if (!H) return 0u;
+      switch (H->Op) {
+      case IROps::OP_DUMMY: case IROps::OP_BEGINBLOCK: case IROps::OP_ENDBLOCK:
+      case IROps::OP_CODEBLOCK: case IROps::OP_GUESTOPCODE:
+      case IROps::OP_EXITFUNCTION: case IROps::OP_CONDJUMP:
+        break; // Terminators were checked above.
+      case IROps::OP_INLINEENTRYPOINTOFFSET: {
+        bool Matched = false;
+        for (size_t T = 0; T < TargetCount; ++T) {
+          if (CN == Targets[T]) { Seen[T] = true; Matched = true; }
+        }
+        if (!Matched || H->Size != OpSize::i64Bit) return 0u;
+        break;
+      }
+      case IROps::OP_LOADREGISTER:
+        if (I != 0u || !IsLoad(IR.WrapNode(CN))) return 0u;
+        break;
+      case IROps::OP_COPY:
+        if (I != 0u || !IsCopyOfLoad(IR.WrapNode(CN))) return 0u;
+        break;
+      case IROps::OP_STOREREGISTER: {
+        const PhysicalRegister Dst(CN);
+        if (I != 0u || H->Size != OpSize::i64Bit || Dst.AsRegClass() != RegClass::GPRFixed ||
+            Dst.Reg >= kGuestGPRCount || !IsCopyOfLoad(IR.GetOp<IROp_StoreRegister>(CN)->Value)) return 0u;
+        break;
+      }
+      default: return 0u;
+      }
+    }
+  }
+  for (size_t T = 0; T < TargetCount; ++T) if (!Seen[T]) return 0u;
+
+  // Header provenance: straight-line fallthrough is the explicit exit offset;
+  // direct-jump fallthrough is synthesized as EntryRIP + GuestCodeBytes;
+  // Jcc takes both offsets from the validated exit stubs. Do not infer any
+  // provenance from equality to a numeric PC. Require canonical next PC.
+  if (Kind == Cir3TermKind::StraightLine) {
+    if (B.TkTarget != 0u || B.FtTarget == 0u || !IsCanonicalRIP(B.FtTarget)) return 0u;
+    return 3u;
+  }
+  if (Kind == Cir3TermKind::DirectJmp) {
+    const uint64_t Next = Input.EntryRIP + Input.GuestCodeBytes;
+    if (B.FtTarget != Next || Next == 0u || B.TkTarget == 0u ||
+        !IsCanonicalRIP(Next) || !IsCanonicalRIP(B.TkTarget)) return 0u;
+    return 7u;
+  }
+  if (B.FtTarget == 0u || B.TkTarget == 0u ||
+      !IsCanonicalRIP(B.FtTarget) || !IsCanonicalRIP(B.TkTarget)) return 0u;
+  return 7u;
+}
+
+
 [[nodiscard]] bool HasGuestMemoryWrite(const LoweredBlock& B) noexcept {
   // StoreCount/SawStore cover direct, scaled, vector, pair, push, and atomic
   // lowering. A folded CALL keeps its implicit stack write in HasCallStore /
@@ -6212,6 +6359,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       Out.CondKind = B0.CondKind;
       Out.GuestInsns = static_cast<uint16_t>(EffInsns);
       Out.RecordCount = RecCount;
+      Out.RelocationMask = ProveCir3Relocation(IR, Input, Blocks, B0);
       Out.Cir3Bytes = std::move(Bytes);
       return Out;
     } else if (Blocks.size() == 1u) {
