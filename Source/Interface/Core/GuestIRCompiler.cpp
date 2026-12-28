@@ -527,7 +527,10 @@ struct GuestIRCompiler::Impl {
     // The external scheduler currently charges one decoded basic block at a time.
     if (dispatch_snapshot()) FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
 #else
-    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    if (const char* SingleBlockEnv = std::getenv("WAFEX_HOST_SINGLEBLOCK");
+        SingleBlockEnv && SingleBlockEnv[0] == '1' && SingleBlockEnv[1] == '\0') {
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    }
 #endif
     FEXCore::HostFeatures HostFeatures = FEX::FetchHostFeatures();
 #if !defined(ARCHITECTURE_wasm64)

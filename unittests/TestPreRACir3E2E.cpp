@@ -192,6 +192,8 @@ void AssertDiffMatch(const char* Name,
 } // namespace
 
 int main() {
+  // Opt into single-block decode on host to match cir-compiler.wasm (dispatch_snapshot()).
+  setenv("WAFEX_HOST_SINGLEBLOCK", "1", 1);
   using Wafex::GuestIR::ColdFrontendReuseCache;
   using Wafex::GuestIR::ColdFrontendReuseKey;
   using Wafex::GuestIR::ColdFrontendArtifact;
